@@ -7,7 +7,8 @@ is in [GUIDE.md](GUIDE.md#claude-code-tabs); the wire format in [PROTOCOL.md](PR
 (§2 tokens, §3 "Claude Code tabs"). Code: `src/core/claude.odin`, `src/ui_claude.odin`, `src/core/claude_panels.odin`, `src/core/claude_status.odin`, `src/core/dead_tab.odin`,
 `src/core/claude_reload.odin`, `src/ui_claude_reload.odin`, `src/core/claude_accounts.odin`, `src/core/claude_disk.odin`,
 `integrations/claude-code/`, `tools/deckhand-cli/`. Codex tabs reuse this machinery (a Claude tab
-record with harness `.Codex`); what differs is in [CODEX.md](CODEX.md).
+record with harness `.Codex`); what differs is in [CODEX.md](CODEX.md). Antigravity tabs (Google's
+`agy`, harness `.Agy`) do too, with far less: §9.
 
 **Where it runs.** A Claude tab's process is a child of the session holder, like every terminal
 tab. The core runs everything else: tokens and the socket, the hooks' reports, held prompts and
@@ -832,3 +833,54 @@ their main windows.
   moved to another machine yet ([#115](https://github.com/McFalljb/deckhand/issues/115)).
 - A Claude-only session whose claude exits before SessionStart reported an id is not saved
   ([#146](https://github.com/McFalljb/deckhand/issues/146)).
+
+## 9. Antigravity tabs
+
+An Antigravity tab ([GUIDE.md](GUIDE.md#antigravity-tabs), `src/core/agy.odin`) is a Claude tab
+record with harness `.Agy`: Google's `agy` CLI in the tab, on agy's own sign-in, in the
+`antigravity-acp` app-data folder that pi's Antigravity extension uses. Deckhand adds no token,
+socket, hooks, settings, plugin, permission flag or gate, and never turns off agy's self-update.
+Status is agy's own OSC 7501: agy asks `ESC]7501;?` (BEL) and reports only once answered, as
+`app=antigravity`, with no `id=`. Its start-up `blocked:kind=auth` is held back for 3 s
+(`AGY_AUTH_DEBOUNCE`): an idle in that time replaces it unseen; still the latest then, it shows as
+waiting. Nothing is typed into it but the user's own drop (as on a Codex tab, while agy's OSC 7501
+says idle or done).
+
+What was learned from agy 1.5.18 (one spike, a throwaway profile) that later steps rely on:
+
+- `--gemini_dir` and `--app_data_dir` hold for the whole run; `agy --app_data_dir X help` is a
+  check that writes nothing (an unknown flag exits 2). `<gemini_dir>/config/` (plugins among it) is
+  shared by every app-data folder; `~/Library/Application Support/Antigravity/credential-user-scope`
+  is shared by every profile.
+- agy's status line (`--settings` `statusLine`) runs on every UI change with the full environment.
+  Its JSON has `conversation_id` (empty before the first prompt), the model, quotas, the plan tier
+  and **the signed-in user's email**. The rule for any step that reads it, or anything else agy
+  reports: **drop the email and every account identifier before anything is stored, logged or
+  sent on the wire** (the window, a hub, a paired browser, events); only the conversation id and
+  the fields a feature needs are kept.
+- Plugins (`plugin.json`, `hooks.json`, `mcp_config.json` under `<gemini_dir>/config/plugins/<name>`)
+  load without a trust prompt; hooks run with the plugin folder as cwd and the inherited
+  environment plus `PLUGIN_ROOT` and `PLUGIN_DATA`, with camelCase payloads (`conversationId`).
+  SessionStart fires at the first prompt, not on a resume. **A PreToolUse hook must answer
+  `{"decision":"ask"}` to leave the decision to agy's own prompt: `{}` blocks the tool.** agy asks
+  before each MCP tool call.
+
+The steps after this one:
+
+1. **Accounts** (after #211, which adds pi's Antigravity accounts): an account is an app-data
+   folder. #211's `"antigravity"` manifest row stays pi's item; a separate `Harness.Agy` row,
+   "Antigravity tabs", reuses `agy_detect` and `agy_install` (its install and version; today Agy
+   has no row). A `--gemini_dir`/`--app_data_dir` an agy rejects falls back to the default folder,
+   with a note in the tab (as `AGY_TAB_CMD` does now).
+2. **Conversation ids, rows and resume** (step 4), from `<gemini_dir>/antigravity-acp/
+   conversation_summaries.db` with the vendored SQLite (`src/sqlite`), its `conversation_summaries`
+   table only, never a conversation's own database or `brain/`. Open it `mode=ro` first, which
+   reads agy's `-wal` through its `-shm` while agy runs, so a new conversation shows at once;
+   `immutable=1` (what `src/sqlite` does today) only as the fallback when there is no `-shm` (agy
+   not running). To check before building it: that a read-only connection never blocks agy (no
+   lock held past a short read, `busy_timeout` 0 on our side, no checkpoint by us), and what a
+   read during agy's checkpoint returns. The tab's id: the newest row whose `workspace_uris` hold
+   the tab's folder and whose time is after the tab's start (or the status line, under the rule
+   above). Then `--conversation <id>` on Restart, restore and Resume; Agy-only sessions saved.
+3. **The plugin** (hooks and MCP tools): Deckhand's tools for agy, the rules above.
+

@@ -5,7 +5,8 @@
 # start, then idle; working, a permission, done).
 # Run 1 (agy-1.txt): + New session's picker lists Antigravity; its tab's status (the start's sign-in
 # block neither rings nor marks it), a permission (the waiting mark, the bell), done; nothing typed
-# into it; the palette's New Antigravity tab in a pi session; an exit and the dead-tab Restart; quit.
+# into it; the palette's New Antigravity tab in a pi session; an exit and the dead-tab Restart; a
+# signed-out agy (its sign-in block shows after 3 s; signing in clears it); quit.
 # Run 2 (agy-2.txt): the pi session comes back with its Antigravity tab (kind agy), which starts again
 # when shown (a new conversation: no id yet). Then the fake's log is checked. Needs build/deckhand
 # (./build.sh). Writes build/agy/ and build/shots/agy/.
@@ -48,11 +49,12 @@ starts = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 argv = [s for s in starts if "argv" in s]
 osc = [s for s in starts if "osc" in s]
 bad = []
-if len(argv) < 4: bad.append(f"{len(argv)} starts, want at least 4")
+if len(argv) < 5: bad.append(f"{len(argv)} starts, want at least 5")
 if not all(s["env_ok"] for s in argv): bad.append("a start's environment had a Deckhand token, socket or account")
 if not all(s["osc"] for s in osc): bad.append("a start's OSC 7501 query went unanswered")
 if any("--conversation" in s["argv"] for s in argv): bad.append("--conversation without a known id")
 if not any(s["argv"] == ["--model", "gemini-test"] for s in argv): bad.append("the user's flags never reached agy")
+if not any(s["argv"] == ["--agent", "signed-out"] for s in argv): bad.append("the signed-out start is missing")
 print("agy log: " + ("; ".join(bad) if bad else f"ok ({len(argv)} starts)"))
 sys.exit(1 if bad else 0)
 PY

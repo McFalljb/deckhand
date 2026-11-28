@@ -524,8 +524,8 @@ claude_rows :: proc(p: Project, out: ^[dynamic]Session) {
 		if o.home || o.agent != .Claude || o.project_id != p.id || o.pi_session_id == "" || session_listed(out[:], o.pi_session_id) do continue
 		if r, _ := claude_record(o.pi_session_id); r == nil {
 			t := time.unix(o.shown_at / 1e9, 0)
-			codex := len(o.tabs) > 0 && tab_harness(o.tabs[0]) == .Codex
-			append(out, Session{id = o.pi_session_id, untitled = codex ? "Untitled Codex session" : "Untitled Claude session", when_ = utc_minute(t), modified = t, claude = true, codex = codex})
+			h := len(o.tabs) > 0 ? tab_harness(o.tabs[0]) : Harness.Claude
+			append(out, Session{id = o.pi_session_id, untitled = harness_untitled(h), when_ = utc_minute(t), modified = t, claude = true, codex = h == .Codex})
 		}
 	}
 	claude_disk_rows(p, out)
@@ -845,8 +845,7 @@ open_session_title :: proc(s: ^Open_Session, refresh := true) -> string {
 	// a Claude-only session: its history entry's title (claude.odin; the first prompt, or the user's)
 	if s.agent == .Claude {
 		if r, _ := claude_record(s.pi_session_id); r != nil && r.title != "" do return strings.clone(r.title, context.temp_allocator)
-		if len(s.tabs) > 0 && tab_harness(s.tabs[0]) == .Codex do return "Untitled Codex session"
-		return "Untitled Claude session"
+		return harness_untitled(len(s.tabs) > 0 ? tab_harness(s.tabs[0]) : .Claude)
 	}
 	untitled := open_session_is_chat(s) ? "Untitled chat" : "Untitled session"
 	for l in state.sessions do if l.id == s.pi_session_id do return session_label(l)

@@ -560,12 +560,15 @@ tab), then `--conversation <id>` for a tab that has one (none yet) and the user'
 socket, hooks, settings or account go to it: `account` is refused (`"Antigravity tabs have no
 accounts yet …"`, as are the account commands with `"harness":"agy"`), `claude_prompt`, `claude_held
 send`, comments' Send now and every `send_text` but the user's own are refused (`"Deckhand types
-nothing into an Antigravity tab yet: type it in the tab yourself"`), and `set_claude_default_flags`
+nothing into an Antigravity tab yet: type it in the tab yourself"`), except the user's own drop (a
+`generated` `send_text` from this Mac's window: Codex's composer rule, and only while agy's OSC 7501
+says it is idle or done, with bracketed paste on: `"Antigravity is starting (or a screen of its own
+is open)"`, `"… is working"`, `"… is waiting for you"`), and `set_claude_default_flags`
 with `"harness":"agy"` is refused. Refused while agy is not installed (`agy_installed: false`;
 `"Antigravity (agy) is not installed: …"`), and for another machine whose core's hello does not list
 `agy_tabs` (`"on <machine>: its Deckhand is too old to start Antigravity tabs: …"`). Status is agy's
-own OSC 7501 (`app=antigravity`); its start's `blocked:kind=auth` is not shown until agy reports
-anything else. No `claude_sessions` entry is made yet. Snapshot: the tab entry adds `"harness":
+own OSC 7501 (`app=antigravity`); a `blocked:kind=auth` within 3 s of agy's start is not shown
+unless it is still the latest report then (agy says it for a moment at every start). No `claude_sessions` entry is made yet. Snapshot: the tab entry adds `"harness":
 "agy"`; top level `agy_installed`. On the state stream an Antigravity tab's kind is `agy_tab` (the
 fields of `claude_tab`): a reader that knows only `claude_tab` sees a kind it does not know, never a
 Claude Code tab.

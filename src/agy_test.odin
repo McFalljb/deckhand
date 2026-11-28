@@ -216,11 +216,18 @@ agy_new_tab :: proc(t: ^testing.T) {
 	testing.expect_value(t, ag_read_after(fmt.tprintf("%s/args", dir), 3000), "--model\nm\n")
 	envs := ag_read_after(fmt.tprintf("%s/env", dir), 1000)
 	for no in ([]string{"DECKHAND_CLAUDE_TOKEN", "DECKHAND_SOCKET", "DECKHAND_CLAUDE_TAB", "PI_DESK_", "AGY_CLI_DISABLE_AUTO_UPDATE", "DECKHAND_CLAUDE_ACCOUNT"}) do testing.expectf(t, !strings.contains(envs, no), "%s in an Antigravity tab's environment", no)
-	// nothing typed into it: not a held prompt, not anyone's send_text but the user's own
+	// nothing typed into it: not a held prompt, not anyone's send_text but the user's own; the
+	// user's drop (a generated paste from the window) is agy's own rule: here agy (a shell line)
+	// has reported no OSC 7501, so it is starting
 	pr := core.run_command(core.Claude_Prompt{tab_id = tab.id, text = "hello"}, AG_SCRIPT)
 	testing.expect(t, !pr.ok && pr.error == core.AGY_NO_TYPING, pr.error)
-	st := core.run_command(core.Send_Text{tab_id = tab.id, text = "hello", generated = true}, AG_UI)
+	st := core.run_command(core.Send_Text{tab_id = tab.id, text = "hello"}, AG_SCRIPT)
 	testing.expect(t, !st.ok && st.error == core.AGY_NO_TYPING, st.error)
+	st = core.run_command(core.Send_Text{tab_id = tab.id, text = "hello", generated = true}, AG_SCRIPT)
+	testing.expect(t, !st.ok && st.error == core.AGY_NO_TYPING, st.error)
+	st = core.run_command(core.Send_Text{tab_id = tab.id, text = "'/tmp/a.txt' ", generated = true}, AG_UI)
+	testing.expect(t, !st.ok && st.error == core.AGY_DROP_WHY[.Starting], st.error)
+	testing.expect_value(t, core.pane_drop_action(core.pane_drop_tab_of(tab)), core.Pane_Drop.Insert_Prompt)
 	testing.expect_value(t, core.claude_paste_message(tab, "Here are my comments."), core.AGY_NO_TYPING)
 	// no hooks: never the "hooks aren't running" bar, however long it waits
 	later := time.tick_add(time.tick_now(), core.CLAUDE_HOOKS_GRACE + time.Second)
@@ -261,14 +268,19 @@ agy_start_auth_block_held :: proc(t: ^testing.T) {
 	tab := core.Tab{id = 77, kind = core.Claude_Tab{harness = .Agy}}
 	auth := core.Prog_Summary{state = .Blocked, kind = .Auth, app = "antigravity", progress = -1}
 	idle := core.Prog_Summary{state = .Idle, app = "antigravity", progress = -1}
-	core.agy_heard_forget(77)
-	defer core.agy_heard_forget(77)
-	testing.expect(t, core.agy_status_hold(&tab, auth), "the start's sign-in block waits")
-	testing.expect(t, !core.agy_status_hold(&tab, idle), "its idle goes")
-	testing.expect(t, !core.agy_status_hold(&tab, auth), "a later sign-in block is news")
+	defer core.agy_started_forget(77)
+	// no start known (adopted from the holder): shown as it comes
+	core.agy_started_forget(77)
+	testing.expect(t, !core.agy_status_hold(&tab, auth), "no start: shown")
+	start := time.tick_now()
+	core.agy_started[77] = start
+	at :: proc(start: time.Tick, d: time.Duration) -> time.Tick {return time.tick_add(start, d)}
+	testing.expect(t, core.agy_status_hold(&tab, auth, at(start, 30 * time.Millisecond)), "the start's sign-in block waits")
+	testing.expect(t, core.agy_status_hold(&tab, auth, at(start, core.AGY_AUTH_DEBOUNCE - time.Millisecond)), "still within the debounce")
+	testing.expect(t, !core.agy_status_hold(&tab, idle, at(start, 30 * time.Millisecond)), "its idle goes at once")
+	testing.expect(t, !core.agy_status_hold(&tab, auth, at(start, core.AGY_AUTH_DEBOUNCE)), "still the latest at 3 s: shown")
 	perm := core.Prog_Summary{state = .Blocked, kind = .Permission, app = "antigravity", progress = -1}
-	core.agy_heard_forget(77)
-	testing.expect(t, !core.agy_status_hold(&tab, perm), "a permission block is never held")
+	testing.expect(t, !core.agy_status_hold(&tab, perm, at(start, time.Millisecond)), "a permission block is never held")
 	// never another harness's tab
 	cl := core.Tab{id = 78, kind = core.Claude_Tab{harness = .Claude}}
 	testing.expect(t, !core.agy_status_hold(&cl, auth))

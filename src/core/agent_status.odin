@@ -355,7 +355,7 @@ status_pump :: proc(tab_id: u64, t: ^Term) {
 	r.fresh = false
 	if !r.dirty do return
 	sum := prog_summary(r)
-	if agy_status_hold(tab, sum) do return // agy's sign-in block at its start (agy.odin): stays dirty until its next report
+	if agy_status_hold(tab, sum) do return // agy's sign-in block at its start (agy.odin): stays dirty, shown past AGY_AUTH_DEBOUNCE
 	if tab != nil && !prog_summary_differs(tab.prog, sum) {
 		if tab.prog.progress != sum.progress && time.tick_since(r.sent) < time.Second do return // progress only: at most once a second (stays dirty)
 		if tab.prog.progress == sum.progress {

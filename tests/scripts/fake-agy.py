@@ -19,6 +19,8 @@ src/core/agy.odin). It behaves like agy 1.5.18 where Deckhand can see it (the sp
   then `done` with the reply as msg. `!perm`: `blocked:kind=permission` ("Approve Bash: echo hi")
   until a line `y` (working, then done) or `n` (idle: a denied turn ends without done).
   `!exit N`: exits N. `/exit`: OSC 2 (empty title), idle, exit 0.
+- `--agent signed-out` (a flag Deckhand passes through): agy stays signed out: `blocked:kind=auth`
+  and `FAKE AGY SIGNED OUT` until a line `login`, then idle.
 - FAKE_AGY_LOG: JSON lines {"argv", "env_ok", "osc"}.
 """
 
@@ -144,7 +146,16 @@ def main():
     status = report if osc else (lambda *a, **k: None)
     # every start: a moment of "Sign in required", then idle (agy 1.5.18)
     status("state=blocked:kind=auth", "Sign in required")
-    time.sleep(0.03)
+    if "signed-out" in argv:
+        out("FAKE AGY SIGNED OUT\r\n")
+        while True:
+            line = read_message()
+            if line is None:
+                return
+            if line == "login":
+                break
+    else:
+        time.sleep(0.03)
     out(ESC + "[?2004h")  # bracketed paste
     status("state=idle")
     turn_ms = int(os.environ.get("FAKE_AGY_TURN_MS", "300"))

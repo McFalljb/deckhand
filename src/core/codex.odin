@@ -946,11 +946,14 @@ claude_harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, 
 // composer rule (codex_command_text), and Codex not working or blocked (Enter or a paste mid-turn
 // would steer it; a dialog would take it). The user typing beside it is fine: it is added to
 // their text, never sent. Held prompts have their own, stricter path (Claude_Deliver).
-codex_paste_refusal :: proc(tab: ^Tab, text: string) -> string {
+//
+// drop: the user's own drop of files (a generated paste from this Mac's window): an Antigravity tab
+// takes that one, under its own rule (agy_drop_refusal), and nothing else Deckhand would type.
+codex_paste_refusal :: proc(tab: ^Tab, text: string, drop := false) -> string {
 	ct, is := &tab.kind.(Claude_Tab)
 	if !is do return ""
 	switch ct.harness {
-	case .Agy:         return AGY_NO_TYPING // nothing but the user's own typing (agy.odin)
+	case .Agy:         return drop ? agy_drop_refusal(tab, text) : AGY_NO_TYPING // agy.odin
 	case .Claude, .Pi: return ""
 	case .Codex:
 	}

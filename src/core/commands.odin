@@ -1331,7 +1331,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// a Codex composer: only the user's own paste goes in as it is (codex.odin), decided here on
 		// the core's own state right before writing. generated only ever adds the check (anyone
 		// may set it; leaving it out exempts only the user's own UI paste): claiming it gains nothing
-		if c.generated || caller.kind != .UI || caller.hub do if why := codex_paste_refusal(tab, c.text); why != "" do return fail(why), false
+		// (an Antigravity tab: only the user's own drop, codex_paste_refusal's drop)
+		if c.generated || caller.kind != .UI || caller.hub do if why := codex_paste_refusal(tab, c.text, drop = c.generated && caller.kind == .UI && !caller.hub); why != "" do return fail(why), false
 		// into a shell from anyone but the user's own paste: a trailing newline runs the line
 		_, is_shell := tab.kind.(Shell_Tab)
 		submit := is_shell && caller.kind != .UI

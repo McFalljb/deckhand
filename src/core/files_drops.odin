@@ -3,7 +3,7 @@ package core
 // Drops across the Files tree's edges (the native window: ui_files_drops.odin).
 //
 // A tree drag released over a pane acts on that pane only, by what it shows (pane_drop_action):
-// a terminal gets the paths pasted shell-quoted; a pi, Claude Code or Codex tab gets them typed
+// a terminal gets the paths pasted shell-quoted; a pi, Claude Code, Codex or Antigravity tab gets them typed
 // into its prompt, never sent (the same paste: their composers take it as text); an editor,
 // Markdown, browser, Changes or app tab, or an empty pane, opens the files there as tabs. A
 // tab whose program is not running takes nothing.
@@ -33,7 +33,7 @@ Pane_Drop_Tab :: enum u8 {
 	Nothing, // no pane under the pointer
 	Empty, // a pane with no tab
 	Terminal, // a shell, running
-	Agent, // pi or Claude Code, running
+	Agent, // pi, Claude Code or Antigravity, running
 	Codex, // Codex, running
 	Document, // an editor, Markdown, browser, Changes or app tab
 	Exited, // a terminal or agent whose program is not running (or has no terminal yet)
@@ -49,8 +49,7 @@ pane_drop_tab_of :: proc(tab: ^Tab) -> Pane_Drop_Tab {
 		if !live do return .Exited
 		switch k.harness {
 		case .Codex:       return .Codex
-		case .Agy:         return .Document // nothing is typed into it (agy.odin): a drop opens the files here
-		case .Claude, .Pi: return .Agent
+		case .Claude, .Pi, .Agy: return .Agent // Antigravity: typed into its prompt, as Claude's (agy_drop_refusal)
 		}
 	case Editor_Tab, Markdown_Tab, Browser_Tab, Changes_Tab, App_Tab: return .Document
 	}

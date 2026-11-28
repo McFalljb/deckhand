@@ -981,7 +981,7 @@ claude_tab_gone :: proc(tab: ^Tab) {
 	window_state_changed()
 	delete_key(&claude_rt, tab.id)
 	codex_plain_forget(tab.id) // an old Codex's plain mark (codex.odin)
-	agy_heard_forget(tab.id) // agy.odin
+	agy_started_forget(tab.id) // agy.odin
 	claude_work_reset(tab.id) // its panels went with the exit (Tab_Exited)
 	if r, _ := claude_record(ct.session_id); r != nil do r.used = time.now()._nsec / 1e9
 }
@@ -1002,7 +1002,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 	#partial switch c in cmd {
 	case New_Claude_Tab:
 		claude_harness_check(c.harness)
-		if c.session != 0 do if why := files_only_refusal(find_session(c.session), c.harness == .Codex ? "Codex" : "Claude Code"); why != "" do return fail(why), false
+		if c.session != 0 do if why := files_only_refusal(find_session(c.session), harness_title(claude_kind_harness(c.harness))); why != "" do return fail(why), false
 		if mr, missing := claude_harness_missing(c.harness, caller); missing do return mr, false
 		s: ^Open_Session
 		if c.session != 0 {

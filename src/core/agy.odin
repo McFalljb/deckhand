@@ -13,19 +13,22 @@ package core
 //   - Deckhand adds no permission flag, setting, hook, plugin or MCP server: agy's own prompts
 //     are the only approvals, and its self-update is left on. No token goes into its environment:
 //     nothing it runs can reach Deckhand's socket.
-//   - Deckhand types nothing into it (no held prompts, no comments, no dropped paths but the
-//     user's own): there are no hooks to say its composer is empty yet.
+//   - Deckhand types nothing into it on its own (no held prompts, no comments, no one's send_text):
+//     there are no hooks to say its composer is empty yet. A file the user drops on it is typed
+//     into its prompt, never sent, as on Claude and Codex tabs (agy_drop_refusal).
 //   - No conversation id is known yet (agy reports it to hooks and its status line only), so a
 //     Restart, a restore and a relaunch start a new conversation. --conversation is passed only
 //     for a tab that has one (later steps).
 //   - Status is agy's own OSC 7501 (`app=antigravity`). agy reports `blocked:kind=auth` ("Sign
-//     in required") for a moment at every start, before its idle: that block is not shown until
-//     agy reports anything else in that run (agy_status_hold), so a start never rings or marks
-//     the tab.
+//     in required") for a moment at every start, before its idle: that block is held back for
+//     AGY_AUTH_DEBOUNCE after the start (agy_status_hold): a later report in that time replaces
+//     it, so a start never rings or marks the tab; a block still the latest then shows (agy
+//     really is signed out).
 
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
+import "core:time"
 
 AGY_APP_DATA_DIR :: "antigravity-acp" // pi's Antigravity extension's agy folder (decision: tabs share it)
 AGY_GET :: "https://antigravity.google/docs/getting-started"
@@ -175,9 +178,11 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 	append(&argv, ..args)
 	socket_forget_tab(tab_id) // no token: nothing agy runs reaches Deckhand (an earlier run's dies too)
 	env := pi_extra_env({})
-	agy_heard_forget(tab_id)
+	agy_started_forget(tab_id)
 	if !term_start(t, argv[:], cwd, env_with_legacy(env), {kind = .Agy}) do return false, ""
 	claude_run_started(tab_id, t, ct) // its pid in tokens.json, as a plain Codex tab's: never a token
+	if agy_started == nil do agy_started = make(map[u64]time.Tick, runtime.heap_allocator())
+	agy_started[tab_id] = time.tick_now()
 	return true, ""
 }
 
@@ -204,27 +209,61 @@ agy_label :: proc(label: string) -> string {
 
 // ---- status ----
 
-// The Antigravity tabs whose agy reported something other than its start's sign-in block in this
-// run (agy_status_hold).
-@(private = "file")
-agy_heard: map[u64]bool
+// How long agy's start-up `blocked:kind=auth` waits before it shows (agy_status_hold); a variable
+// for tests.
+AGY_AUTH_DEBOUNCE := 3 * time.Second
 
-agy_heard_forget :: proc(tab_id: u64) {delete_key(&agy_heard, tab_id)}
+// When each Antigravity tab's agy last started in this core (agy_start; gone with the tab). A tab
+// adopted from the session holder has none: its reports show as they come.
+agy_started: map[u64]time.Tick
 
-// Whether an Antigravity tab's OSC 7501 summary waits (status_pump): agy says `blocked:kind=auth`
-// for a moment at every start, before its first idle; until it says anything else in this run, a
-// sign-in block is not news (it would ring and mark the tab at each start).
-agy_status_hold :: proc(tab: ^Tab, sum: Prog_Summary) -> bool {
+agy_started_forget :: proc(tab_id: u64) {delete_key(&agy_started, tab_id)}
+
+// Whether an Antigravity tab's OSC 7501 summary waits (status_pump: it stays dirty and is looked at
+// again on the next pump): a `blocked:kind=auth` within AGY_AUTH_DEBOUNCE of agy's start. agy says
+// it for a moment at every start, before its first idle; the idle replaces it unseen. Still the
+// latest after that, it shows (waiting, the bell): agy wants a sign-in.
+agy_status_hold :: proc(tab: ^Tab, sum: Prog_Summary, now := time.Tick{}) -> bool {
 	if tab == nil do return false
 	ct, is := tab.kind.(Claude_Tab)
 	if !is || ct.harness != .Agy do return false
-	if agy_heard[tab.id] do return false
-	if sum.state == .Blocked && sum.kind == .Auth do return true
-	if sum.state != .None {
-		if agy_heard == nil do agy_heard = make(map[u64]bool, runtime.heap_allocator())
-		agy_heard[tab.id] = true
+	if sum.state != .Blocked || sum.kind != .Auth do return false
+	start, ok := agy_started[tab.id]
+	if !ok do return false
+	at := now == {} ? time.tick_now() : now
+	return time.tick_diff(start, at) < AGY_AUTH_DEBOUNCE
+}
+
+AGY_DROP_WHY := [Claude_Wait]string {
+	.None        = "",
+	.Not_Running = "Antigravity is not running in this tab",
+	.Sending     = "sending",
+	.Starting    = "Antigravity is starting (or a screen of its own is open)",
+	.Working     = "Antigravity is working",
+	.Waiting     = "Antigravity is waiting for you",
+	.Typing      = "",
+	.No_Paste    = "agy's input does not take pasted text now",
+}
+
+// Why a file the user dropped on an Antigravity tab cannot be typed into its prompt now ("" = it
+// can), as for a Codex tab (codex_paste_refusal): the composer rule (no leading / ! $ or @ word:
+// pane_drop_text quotes paths) and agy's own OSC 7501 saying it is idle or done, with bracketed
+// paste on (the text is pasted, never sent). Without hooks, OSC 7501 is all there is: before agy's
+// first report it is starting.
+agy_drop_refusal :: proc(tab: ^Tab, text: string) -> string {
+	if why := codex_command_text(text); why != "" do return why
+	if tab.status != .Running do return AGY_DROP_WHY[.Not_Running]
+	v := tab_status_view(tab^)
+	if v.source != .Osc7501 do return AGY_DROP_WHY[.Starting]
+	#partial switch v.state {
+	case .Blocked: return AGY_DROP_WHY[.Waiting]
+	case .Working: return AGY_DROP_WHY[.Working]
 	}
-	return false
+	if replica_process do return "" // a window's replica: the core decides again before writing
+	t := term_of(tab.id)
+	if t == nil || !t.running do return AGY_DROP_WHY[.Not_Running]
+	if !mode_on(t, 2004) do return AGY_DROP_WHY[.No_Paste]
+	return ""
 }
 
 AGY_NO_ACCOUNTS :: "Antigravity tabs have no accounts yet: they run on agy's own sign-in"

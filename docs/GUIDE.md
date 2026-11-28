@@ -1624,15 +1624,23 @@ default one, and the tab says so. This is a first step: no accounts, rows or res
   flags…** (the tab strip's **+**, a project's menu, the palette) asks for flags first.
 - **Status**: agy reports its own status, so its tab and session get the same marks, bell entries
   and counts as a Claude tab (working, waiting for your approval, done). agy says "Sign in
-  required" for a moment each time it starts: Deckhand ignores that until agy says anything else,
-  so a start never rings or marks the tab.
+  required" for a moment each time it starts: Deckhand waits 3 seconds before showing it, so a
+  start never rings or marks the tab; if agy still says so then, it really wants you to sign in,
+  and the tab shows that it is waiting for you.
+- **A fresh agy folder** (the first Antigravity tab, if pi's Antigravity models have not used it
+  yet) shows agy's own three setup screens in the tab: a colour scheme, Google's terms and data use,
+  and trusting the folder. On the terms screen, the box that lets Google collect your interaction
+  data is **ticked by default**: whether to leave it is your choice there. Deckhand does not change
+  it or answer any of these screens for you.
 - **Restart** (the bar over a tab whose agy exited), a tab restored after a relaunch, and a tab you
   reopen start a **new conversation**: Deckhand does not know agy's conversation ids yet. agy itself
   prints how to resume (`agy --conversation=<id>`) when it quits. An Antigravity-only session is not
   saved when Deckhand quits (it has no conversation id); an Antigravity tab in a pi session comes
   back as a tab.
-- **Nothing is typed into it**: messages from Atlas or a script, comments and dropped files never
-  go into an Antigravity tab (a dropped file opens in the pane instead); type into it yourself.
+- **Nothing is typed into it by Deckhand**: messages from Atlas or a script and comments never go
+  into an Antigravity tab; type into it yourself. **Files you drop** on it from Files or the
+  sidebar are typed into agy's prompt, never sent, as on a Claude or Codex tab, while agy is idle
+  (not while it works, waits for you or is starting; the drop says why).
 - **Extra flags** (yours only): `--model`, `--effort`, `--mode`, `--add-dir`, `--agent`,
   `--dangerously-skip-permissions` and `--sandbox`. Print mode, `--remote-*`, `-c`/`--continue`,
   `--conversation` (`-r`, `--resume`), `--settings` and `--project`/`--new-project` are refused,

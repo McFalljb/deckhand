@@ -307,46 +307,55 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   with no name signs in the default account. Gemini Enterprise
   signs in by agy's own browser flow (`authenticate`, its link shown, up to 5 minutes).
   `SUBSCRIPTION_REQUIRED` from agy becomes a message that links https://antigravity.google/docs/plans.
+- **Pi extension tools and system prompt bridge** (`lib/agy-mcp.ts`, `lib/agy-mcp-stdio.mjs`):
+  all non-built-in pi tools active in the tab (`browser_*`, `desk_show`, `app_*`, Home's `desk_*`,
+  `bash_bg`/`monitor`/`wake_later`, `todo`, `subagent`, and any installed pi extension tools —
+  excluding pi's built-in file/shell tools and `antigravity` itself) are served to agy through an
+  authenticated loopback TCP bridge reached by `agy-mcp-stdio.mjs` (configured via a `0600` file
+  in a `0700` temp dir; no secrets in argv, no extra env reads) and passed in `session/new` and
+  `session/resume` `mcpServers` (`deckhand-pi`). When agy invokes one of these tools, `decide`
+  auto-allows the `deckhand-pi` call, `antigravity.ts` emits a real pi `toolCall` (`stopReason:
+  "toolUse"`), parks the MCP `tools/call` response on a Promise until pi executes the tool under
+  pi's own guardrails, tokens and panels, and delivers the `toolResult` (including images) on the
+  next `streamSimple` call to unblock agy (same park-and-resume pattern as `pi-claude-bridge`).
+  Parallel MCP tool calls coalesce into one pi `toolUse` turn, and dynamic tool changes notify agy
+  via `notifications/tools/list_changed`. pi's skills (such as Atlas's `deckhand-desk`), appended
+  instructions and custom extension sections are forwarded via `session/new`
+  `_meta.antigravity.systemPrompt.append` when advertised (else prepended on a new session's first
+  prompt).
 - **Approvals** (`lib/agy-approvals.ts` `decide`, during a turn of a tab or of the tool; outside a
   turn, and in probes, everything is declined as before: `answerAgentRequest`). agy stays in its
   `default` mode (fail closed, as above), where it asks, and each request is answered once: agy's
   `allow_once` option, never `allow_always` (no `allow_once` offered: rejected), a rejection
   `reject_once` (else `cancelled`); a dialog takes the turn's abort signal and an abort answers
-  `cancelled`. The policy matches a pi tab's for pi's own tools (`lib/guardrails.ts`, which just
-  run): allowed with no dialog, except, in this order (refusals are a note, never a dialog):
-  - a path (locations, diffs, rawInput `TargetFile`/`AbsolutePath`/`path`/…) that is a
-    credential file, or a command whose words name one: rejected. Every readable path is checked,
-    however many and whatever else the call holds; an id-only request adds the tracked call's
-    paths and command to its own. `credentialPath` (`lib/credential-paths.ts`) is the core's
-    `credential_path` rule for rule, by name, never by a file's mode: pi's sign-ins in its agent dir
+  `cancelled`. Calls to Deckhand's own `deckhand-pi` MCP bridge (`isBridgeMcpCall`) are
+  auto-allowed because pi itself executes and gates them. The policy matches a pi tab's for pi's
+  own tools (`lib/guardrails.ts`, which just run): allowed with no dialog, except, in this order
+  (refusals are a note, never a dialog):
+  - a path (locations, diffs, rawInput `TargetFile`/`AbsolutePath`/`path`/…) that is an actual
+    credential or private-key file (`agentCredentialPath` in `lib/credential-paths.ts`), or a
+    command whose words name one: rejected. Every readable path is checked, however many and
+    whatever else the call holds; an id-only request adds the tracked call's paths and command to
+    its own. `agentCredentialPath` blocks real sign-in/token files: pi's sign-ins in its agent dir
     (`auth.json`, `oauth.json`, `mcp-auth.json`, `models-store.json`, `cursor-sdk*.json`,
-    `intercom/`) and, below it, secret folders on every part and secret-looking names
-    (`secretFolder`, `secretLookingName`: `.ssh`, `.aws`, `secrets/`, `.env*`, `id_*`, `*.pem`, …);
-    Claude's and Codex's sign-ins and state (their config folders but their own config, and any
-    folder holding Claude's marks); agy's tokens by name anywhere and every agy profile but the
-    user's config in it (`GEMINI.md`, `AGENTS.md`, skills), a profile nested in that config
-    included. `tests/credential-paths/cases.json` is read by both sides' tests. Not repeated: the
-    core's hard links, and Claude or Codex accounts that only Deckhand's own lists name. A search
-    in, or a read of a folder (not a file) in, a Codex home, an agy profile, a `.ssh`, or pi's
-    agent dir at its top, in `intercom/` and in a secret folder, is rejected too
-    (`credentialFolder`); in the agent dir's other folders (`extensions/`, `sessions/`) each file
-    is judged by its name. A search whose root lies above pi's agent dir, a Codex home,
-    Deckhand's antigravity folder, an agy profile or `~/.ssh` is rejected naming it ("would
-    search pi's credential folder ~/.pi/agent": `credentialFolderBelow`). Path fields are read in
-    `rawInput` and one level down (objects and arrays: `{ args: { AbsolutePath } }`,
-    `files: [{ path }]`); a read-only session rejects a request with a path it cannot read. In a
-    command, quotes and backslashes inside a word are dropped, `$'…'` decoded, braces expanded
-    (`{auth,x}.json`), `$HOME`/`${HOME}`/`~`/`~<this user>` expanded, and a glob in a folder that
-    holds credentials counts. A command Deckhand cannot read is checked by its title and every
-    string of its input, nested, for credentials (as a command line) and against guardrails'
-    block rules. Best effort, not seen: a path relative to a folder the command moves to
-    (`cd ~/.pi/agent && cat auth.json`) or to `$PWD`, a variable, a script; a command-line search
-    above a credential folder (`grep -r token ~`: only a `search` request's root is checked).
-    `.ssh` is guarded as a folder (a listing, a search, a glob), not file by file: `~/.ssh/id_rsa`
-    read by name outside pi's agent dir is not a credential path, as in the core. Usage is not
-    summed for a turn that ends early (an error before agy's answer). `credentialsInCommand`
-    works out the credential folders again for each word. After Esc every request is `cancelled`. The approvals mode is
-    pi-only (`/antigravity approvals`), not a Settings row;
+    `intercom/`) and secret folders/names below it; Claude's `.credentials.json` and
+    `.claude.json*`; Codex's `auth.json`; agy/Gemini token files (`acp_token.json`,
+    `oauth_creds.json`, `google_accounts.json`); and SSH private keys (`~/.ssh/id_*` excluding
+    `.pub`, `*.key`, `*.pem`, `*.p12`). Session transcripts (`~/.claude/projects/`,
+    `~/.codex/sessions/`), agy's own `brain/` and `tmp/` folders, and ordinary folders are allowed.
+    `agentCredentialFolder` refuses direct searches/listings only inside `.ssh`, `intercom/`, and
+    secret subfolders under pi's agent dir. (`credentialPath` remains in `lib/credential-paths.ts`
+    for `tests/credential-paths/cases.json` parity with the core's Settings file tree guard.) Path
+    fields are read in `rawInput` and one level down (objects and arrays: `{ args: { AbsolutePath }
+    }`, `files: [{ path }]`); a read-only session rejects a request with a path it cannot read. In
+    a command, quotes and backslashes inside a word are dropped, `$'…'` decoded, braces expanded
+    (`{auth,x}.json`), `$HOME`/`${HOME}`/`~`/`~<this user>` expanded, and a glob in a pure secret
+    folder counts. A command Deckhand cannot read is checked by its title and every string of its
+    input, nested, for credentials (as a command line) and against guardrails' block rules. Best
+    effort, not seen: a path relative to a folder the command moves to
+    (`cd ~/.pi/agent && cat auth.json`) or to `$PWD`, a variable, a script. Usage is not summed for
+    a turn that ends early (an error before agy's answer). After Esc every request is `cancelled`.
+    The approvals mode is pi-only (`/antigravity approvals`), not a Settings row;
   - `switch_mode`: rejected;
   - a command (kind `execute`, or rawInput `CommandLine`/`command_line`/`commandLine`/`command`, as
     t3code normalizes): guardrails' `checkCommand` with the tab's folder and PI_KIT_READONLY (the
@@ -370,7 +379,8 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   is "Antigravity is waiting for your answer". agy 1.5.18 also ends its turn when an action is
   rejected (`end_turn` 7 ms after the reject, or `cancelled`; its log: "CancelCascadeInvocation")
   and waits. When a turn ends right after Deckhand's own refusal (`Decision.refusedBy` "deckhand",
-  with no message or tool call after it), one follow-up prompt asks it to carry on without that
+  with no assistant text emitted after it — sibling `tool_call`s or concurrent approvals in a
+  parallel batch do not clear the refusal), one follow-up prompt asks it to carry on without that
   action (`[Deckhand] This was refused: …`), into the same answer, at most `AUTO_CONTINUES` (3)
   times a user turn. Never after the user's own no (the turn ends with a note) or Esc. t3code
   asks the user for every permission and has no such follow-up; its `cancelBehavior:
@@ -409,8 +419,12 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   sends again after it (its auto-retry) gets a note first that agy may already have it; Deckhand's own error texts do
   not match pi's retry patterns. Text streams as text, thoughts as thinking, tool calls, plan and
   approvals as lines of thinking and the status line, never as pi tool calls. Abort sends
-  `session/cancel` and waits 10 s, then stops the process. Usage is agy's per-turn
-  `PromptResponse.usage`; cost 0. pi's summaries (compaction, branch summaries) are answered
+  `session/cancel` and waits 10 s, then stops the process. Usage maps agy's per-turn
+  `PromptResponse.usage` onto `input`/`output`/`cacheRead`/`cacheWrite` (cost 0), while
+  `totalTokens` (which pi's `calculateContextTokens()` reads for the context meter) tracks ACP
+  `usage_update.used` (and updates the model's `contextWindow` from `usage_update.size`), falling
+  back to a per-round average when `usage_update` is absent on multi-round turns so summed tool-step
+  totals cannot blow past 100%. pi's summaries (compaction, branch summaries) are answered
   without agy; replays (`disableContinuation`) are refused.
 - **Locks and pruning** (`lib/agy-lock.ts`): a session's lock and `accounts.json.lock` are
   written to a temp file and hard-linked into place, so they appear whole and only when no lock is

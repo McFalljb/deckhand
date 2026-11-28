@@ -37,7 +37,8 @@ import os from "node:os";
 import path from "node:path";
 import { type AgentAnswer, answerAgentRequest } from "./acp.ts";
 import { checkCommand as guardrailsCheck, commandVerdict, configPaths, loadRules, redact } from "./guardrails.ts";
-import { credentialFolder, credentialFolderBelow, credentialPath } from "./credential-paths.ts";
+import { agentCredentialFolder, agentCredentialPath, credentialFolder, credentialFolderBelow, credentialPath } from "./credential-paths.ts";
+import { isBridgeMcpCall } from "./agy-mcp.ts";
 
 export type ApprovalMode = "allow" | "ask";
 export const APPROVAL_MODES: readonly ApprovalMode[] = ["allow", "ask"];
@@ -65,6 +66,8 @@ export interface ApprovalContext {
 	checkCommand?: typeof guardrailsCheck;
 	/** The environment the credential rules read (HOME, PI_CODING_AGENT_DIR, CODEX_HOME, CLAUDE_CONFIG_DIR). */
 	env?: NodeJS.ProcessEnv;
+	/** Deckhand's own pi-tool MCP bridge: calls to its tools are auto-allowed here because pi itself runs and gates them. */
+	bridgeMcp?: { server: string; hasTool: (name: string) => boolean };
 }
 
 export type Answer = AgentAnswer;
@@ -189,7 +192,7 @@ export function resolvePath(p: string, cwd: string, home = os.homedir()): string
 	return path.resolve(cwd, s);
 }
 
-export { canonical, credentialFolder, credentialFolderBelow, credentialPath } from "./credential-paths.ts";
+export { agentCredentialFolder, agentCredentialPath, canonical, credentialFolder, credentialFolderBelow, credentialPath } from "./credential-paths.ts";
 
 /** Every string in `v`, nested (objects and arrays), at most `max`. */
 export function stringsIn(v: unknown, max = 256): string[] {
@@ -256,14 +259,13 @@ export function credentialsInCommand(cmd: string, cwd: string, env: NodeJS.Proce
 		const glob = w.search(/[*?[]/);
 		if (glob >= 0) {
 			const dir = resolvePath(w.slice(0, glob).replace(/[^/]*$/, "") || ".", cwd, home);
-			// the folder holds credentials, or what the glob is made of names one there (`.claude.json*`),
-			// or any file there would be one (a Claude config folder's transcripts)
+			// the folder is a pure secret folder (.ssh, intercom), or the glob's literal prefix names a credential file there (`.claude.json*`)
 			const lit = w.slice(w.lastIndexOf("/", glob) + 1).split("/")[0].replace(/[*?[\]]/g, "");
-			if (dir && (credentialFolder(dir, env) || (lit && credentialPath(path.join(dir, lit), env)) || credentialPath(path.join(dir, "deckhand-glob-probe"), env))) out.push(w);
+			if (dir && (agentCredentialFolder(dir, env) || (lit && agentCredentialPath(path.join(dir, lit), env)))) out.push(w);
 			continue;
 		}
 		const abs = resolvePath(w, cwd, home);
-		if (abs && credentialPath(abs, env)) out.push(w);
+		if (abs && agentCredentialPath(abs, env)) out.push(w);
 	}
 	return out;
 }
@@ -395,6 +397,10 @@ export async function decide(method: string, params: any, c: ApprovalContext): P
 	const reject = (why: string, what = title): Decision => ({ answer: c.signal?.aborted ? CANCELLED : rejectOnce(params), note: `✗ ${why}: ${what}`, allowed: false, refusedBy: why === "you declined" ? "user" : "deckhand" });
 	const once = allowOnce(params);
 	const allow = (what: string): Decision => (once ? { answer: once, note: `✓ ${what}`, allowed: true } : reject("refused (agy offered no one-time approval)"));
+	// Calls to our own pi-tool MCP bridge are executed and gated by pi itself (guardrails, readonly,
+	// Deckhand caller policy, TUI confirmations), so agy's prompt is auto-allowed once.
+	const bridgedTool = isBridgeMcpCall(tc, c.bridgeMcp);
+	if (bridgedTool) return allow(`pi tool: ${bridgedTool}`);
 	const env = c.env ?? process.env; // env-read-ok: credentialPath's names only
 	const cmd = commandOf(tc);
 	const kind = typeof tc.kind === "string" && tc.kind ? tc.kind : cmd ? "execute" : "other";
@@ -406,28 +412,19 @@ export async function decide(method: string, params: any, c: ApprovalContext): P
 		return (await confirm(c, header, body)) ? allow(`you allowed: ${what}`) : reject("you declined", what);
 	};
 
-	// credential files: never read, changed or named by a command
+	// actual credential files: never read, changed or named by a command
 	const creds = known.filter((p) => {
 		const abs = resolvePath(p, c.cwd, home);
-		return !!abs && credentialPath(abs, env);
+		return !!abs && agentCredentialPath(abs, env);
 	});
 	if (creds.length) return reject("refused (a protected credential file)", clip(creds[0], 120));
-	// a search in a folder that holds credentials, or a read of one of its folders (a listing):
-	// what it would match is not known. A file there is judged by its name (above): pi's own
-	// settings.json in its agent dir may be read, as in Deckhand
+	// a search in or listing of a pure secret folder (.ssh, pi's intercom/, secret subfolders in pi's agent dir)
 	if (READ_KINDS.has(kind)) {
 		const folder = known.find((p) => {
 			const abs = resolvePath(p, c.cwd, home);
-			return !!abs && credentialFolder(abs, env) && (kind === "search" || fs.statSync(abs, { throwIfNoEntry: false })?.isFile() !== true);
+			return !!abs && agentCredentialFolder(abs, env) && (kind === "search" || fs.statSync(abs, { throwIfNoEntry: false })?.isFile() !== true);
 		});
 		if (folder) return reject("refused (a folder with credentials in it)", clip(folder, 120));
-		// a search above one would reach it (a home-wide grep)
-		if (kind === "search")
-			for (const p of known) {
-				const abs = resolvePath(p, c.cwd, home);
-				const below = abs && credentialFolderBelow(abs, env);
-				if (below) return reject(`refused (would search ${below})`, clip(p, 120));
-			}
 	}
 	// read-only: a path Deckhand cannot read could be anything
 	if (c.readonly && !complete) return reject("refused (read-only session; a path Deckhand cannot read)");

@@ -39,6 +39,7 @@ import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger } from "./agy-ledger.ts";
 import { type ApprovalContext, type Decision, decide, readonlySession } from "./agy-approvals.ts";
 import { answerAgentRequest } from "./acp.ts";
+import { createPiToolBridge, extractPiSystemPrompt, extractPiTools, extractTrailingToolResults, type McpCallResult, type PiToolBridge } from "./agy-mcp.ts";
 
 
 export const PROVIDER_ID = "antigravity";
@@ -137,7 +138,7 @@ export const SUMMARY_TEXT =
 	"This conversation is held by Google Antigravity: its agy session keeps the whole context, so pi did not summarize it. Ask the agent to recall anything from earlier.";
 
 /** One pi model for an agy model. Thinking is on offer when agy has thought levels. */
-export function piModel(m: { id: string; name: string }, reasoning: boolean, provider = PROVIDER_ID, account = "default") {
+export function piModel(m: { id: string; name: string; contextWindow?: number }, reasoning: boolean, provider = PROVIDER_ID, account = "default") {
 	const where = account === "default" ? "Antigravity" : `Antigravity: ${account}`;
 	return {
 		id: m.id,
@@ -148,7 +149,7 @@ export function piModel(m: { id: string; name: string }, reasoning: boolean, pro
 		reasoning,
 		input: ["text", "image"] as ("text" | "image")[],
 		cost: { ...ZERO_COST },
-		contextWindow: CONTEXT_WINDOW,
+		contextWindow: typeof m.contextWindow === "number" && m.contextWindow > 0 ? m.contextWindow : CONTEXT_WINDOW,
 		maxTokens: MAX_TOKENS,
 	};
 }
@@ -156,10 +157,20 @@ export function piModel(m: { id: string; name: string }, reasoning: boolean, pro
 export type PiModel = ReturnType<typeof piModel>;
 
 /** The model list: `default` first, then the account's, without duplicates. */
-export function modelList(models: AgyModel[], thinking: string[], provider = PROVIDER_ID, account = "default"): PiModel[] {
+export function modelList(
+	models: AgyModel[],
+	thinking: string[],
+	provider = PROVIDER_ID,
+	account = "default",
+	contextWindows?: ReadonlyMap<string, number>,
+): PiModel[] {
 	const seen = new Set([DEFAULT_MODEL_ID]);
-	const out = [piModel({ id: DEFAULT_MODEL_ID, name: "default" }, false, provider, account)];
-	for (const m of models) if (!seen.has(m.id)) (seen.add(m.id), out.push(piModel(m, thinking.length > 0, provider, account)));
+	const out = [piModel({ id: DEFAULT_MODEL_ID, name: "default", contextWindow: contextWindows?.get(DEFAULT_MODEL_ID) }, false, provider, account)];
+	for (const m of models)
+		if (!seen.has(m.id)) {
+			seen.add(m.id);
+			out.push(piModel({ ...m, contextWindow: contextWindows?.get(m.id) }, thinking.length > 0, provider, account));
+		}
 	return out;
 }
 
@@ -190,7 +201,17 @@ export function catchUpText(messages: any[]): string {
 		if (m?.role === "user") lines.push(`User: ${textOf(m.content)}`);
 		else if (m?.role === "assistant") {
 			const t = textOf(m.content);
-			if (t) lines.push(`Assistant: ${t}`);
+			const calls = Array.isArray(m.content)
+				? m.content
+						.filter((b: any) => b?.type === "toolCall" && typeof b.name === "string")
+						.map((b: any) => `[tool call: ${b.name}(${clip1(JSON.stringify(b.arguments ?? {}), 200)})]`)
+				: [];
+			const part = [t, ...calls].filter(Boolean).join("\n");
+			if (part) lines.push(`Assistant: ${part}`);
+		} else if (m?.role === "toolResult") {
+			const name = typeof m.toolName === "string" && m.toolName ? m.toolName : "tool";
+			const body = clip1(textOf(m.content), 500);
+			lines.push(`Tool result (${name}${m.isError ? ", error" : ""}): ${body}`);
 		}
 	}
 	let body = lines.join("\n\n");
@@ -233,8 +254,24 @@ export function planTurn(
 			last = i;
 			break;
 		}
-	const blocks = convo.slice(last + 1).filter((m) => m.role === "user").flatMap(userBlocks);
-	if (blocks.length === 0) return { error: "Antigravity: there is no new message to send" };
+	const tail = convo.slice(last + 1);
+	const blocks = tail.filter((m) => m.role === "user").flatMap(userBlocks);
+	const trailingTools = tail.filter((m) => m.role === "toolResult");
+	if (blocks.length === 0 && trailingTools.length === 0) return { error: "Antigravity: there is no new message to send" };
+	if (blocks.length === 0 && trailingTools.length > 0) {
+		// Unparked tool results (e.g. after a restart or dropped session): carry them into a fresh session.
+		const summary = trailingTools
+			.map((m) => `[Tool result for ${m.toolName || m.toolCallId || "tool"}${m.isError ? " (error)" : ""}]: ${textOf(m.content)}`)
+			.join("\n\n");
+		const prior = last >= 0 ? convo.slice(0, last + 1) : [];
+		return {
+			blocks: [
+				...(prior.length ? [{ type: "text", text: catchUpText(prior) }] : []),
+				{ type: "text", text: `${summary}\n\nContinue from these tool results.` },
+			],
+			mode: "new",
+		};
+	}
 	if (last < 0) return { blocks, mode: "new" };
 	const answer = convo[last];
 	if (answer.provider === provider && typeof answer.responseId === "string" && answer.responseId) {
@@ -343,6 +380,17 @@ class Answer {
 		const prev = i >= 0 ? String(this.msg.content[i].thinking) : "";
 		this.thinking(`${prev && !prev.endsWith("\n") ? "\n" : ""}${line}\n`);
 	}
+	/** Emits a complete pi `toolCall` block (used when bridging an agy MCP tool call into pi). */
+	toolCall(id: string, name: string, args: Record<string, unknown>) {
+		this.start();
+		this.close();
+		const block = { type: "toolCall", id, name, arguments: args };
+		this.msg.content.push(block);
+		const index = this.msg.content.length - 1;
+		this.stream.push({ type: "toolcall_start", contentIndex: index, partial: this.msg });
+		this.stream.push({ type: "toolcall_delta", contentIndex: index, delta: JSON.stringify(args), partial: this.msg });
+		this.stream.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: this.msg });
+	}
 	/** Before the answer to a follow-up prompt: the text so far ends in a blank line. */
 	gap() {
 		const last = [...this.msg.content].reverse().find((b: any) => b.type === "text");
@@ -365,11 +413,31 @@ const clip1 = (s: unknown, n = 120) => {
 	return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
 
-/** agy's PromptResponse.usage as pi's usage (Antigravity 1.5: input leaves out the cached part). */
-export function usageOf(u: any) {
+/**
+ * Maps agy's usage onto pi's `AssistantMessage.usage`:
+ * - `input`/`output`/`cacheRead`/`cacheWrite` carry agy's per-turn `PromptResponse.usage` (so pi's
+ *   session totals stay accurate).
+ * - `totalTokens` is what pi's `calculateContextTokens()` reads for the context-window meter and
+ *   auto-compaction (`usage.totalTokens || input + output + cacheRead + cacheWrite`). Because agy's
+ *   `PromptResponse.usage` sums every internal tool-call inference step in one turn (which can reach
+ *   10M+ tokens on a long turn), we prefer ACP `usage_update.used` (the exact current context window
+ *   occupancy), falling back to a per-round average only when no `usage_update` arrived and a turn
+ *   ran multiple internal inference rounds (3+) or exceeded the context window.
+ */
+export function usageOf(u: any, contextUsed?: number, inferenceRounds = 1, contextWindow = CONTEXT_WINDOW) {
 	const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.round(x) : 0);
 	const input = n(u?.inputTokens), cacheRead = n(u?.cachedReadTokens), output = n(u?.outputTokens), cacheWrite = n(u?.cachedWriteTokens);
-	return { input, output, cacheRead, cacheWrite, totalTokens: input + cacheRead + cacheWrite + output, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const sum = input + cacheRead + cacheWrite + output;
+	const used = typeof contextUsed === "number" && Number.isFinite(contextUsed) && contextUsed > 0 ? Math.round(contextUsed) : undefined;
+	const rounds = Math.max(1, Math.round(inferenceRounds));
+	const cap = contextWindow > 0 ? contextWindow : CONTEXT_WINDOW;
+	const totalTokens =
+		used !== undefined
+			? used
+			: sum > 0 && (rounds >= 3 || sum > cap)
+				? Math.min(cap, Math.round(sum / rounds))
+				: sum;
+	return { input, output, cacheRead, cacheWrite, totalTokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 }
 
 // ---- the provider ----
@@ -416,6 +484,35 @@ export interface AntigravityOptions {
 	onOpened?: () => void;
 }
 
+interface ParkedCall {
+	id: string;
+	name: string;
+	args: Record<string, unknown>;
+	resolve: (r: McpCallResult) => void;
+}
+
+interface ActiveTurn {
+	/** The currently open pi Answer stream, or undefined while parked waiting for pi to run bridged tool(s). */
+	answer: Answer | undefined;
+	/** AbortSignal for the currently open pi leg. */
+	legSignal?: AbortSignal;
+	legAbortListener?: () => void;
+	/** Parked MCP tools/call promises awaiting pi toolResult delivery, keyed by toolCallId. */
+	parked: Map<string, ParkedCall>;
+	/** MCP calls waiting to be flushed into a pi `toolUse` turn. */
+	queued: ParkedCall[];
+	flushTimer?: NodeJS.Timeout;
+	aborted: boolean;
+	/** Enqueues a bridged MCP tool call on this active turn and schedules flushing it to pi. */
+	enqueue: (call: ParkedCall) => void;
+	/** Aborts the turn: cancels agy, settles any parked MCP promises with error, wakes the turn loop. */
+	abort: (reason?: string) => void;
+	/** Attaches a new pi Answer leg and delivers matching toolResults to unpark agy. */
+	resume: (answer: Answer, signal: AbortSignal | undefined, results: { toolCallId: string; content: McpCallResult["content"]; isError?: boolean }[], steerText: string) => void;
+	/** Resolves once the background agy turn has completely cleaned up. */
+	done: Promise<void>;
+}
+
 interface SessionState {
 	agy?: AgySession;
 	acpSessionId?: string;
@@ -425,20 +522,33 @@ interface SessionState {
 	busy: boolean;
 	/** The blocks of the last turn that reached agy (session/prompt went out) and failed. */
 	failedSent?: string;
+	/** Local MCP bridge exposing pi's active extension tools to agy. */
+	bridge?: PiToolBridge;
+	/** Whether the live `st.agy` session was opened with `st.bridge` mounted in `mcpServers`. */
+	bridgeMounted?: boolean;
+	/** Active (possibly parked) agy turn for this pi session. */
+	activeTurn?: ActiveTurn;
+	/** Monotonic counter for synthetic pi toolCallIds emitted for bridged MCP calls. */
+	toolCallSeq: number;
 }
 
 /** The provider, its live model list and the agy sessions it holds. */
 export function createAntigravity(o: AntigravityOptions) {
 	const pid = o.providerId ?? PROVIDER_ID, account = o.account ?? "default";
 	const explain = o.explain ?? ((m: string) => m);
-	let models: PiModel[] = modelList(o.initialModels?.models ?? [], o.initialModels?.thinking ?? [], pid, account);
+	const contextWindows = new Map<string, number>();
+	let lastAgyModels: AgyModel[] = o.initialModels?.models ?? [];
+	let lastThinking: string[] = o.initialModels?.thinking ?? [];
+	let models: PiModel[] = modelList(lastAgyModels, lastThinking, pid, account, contextWindows);
 	let registry: Registry | undefined;
 	const sessions = new Map<string, SessionState>();
 	const ledger: Ledger | undefined = o.ledgerDir ? fileLedger(o.ledgerDir) : undefined;
 	const auth = { type: "api_key" as const, source: `agy (${o.agyPath})` };
 
 	const setModels = async (list: AgyModel[], thinking: string[]) => {
-		const next = modelList(list, thinking, pid, account);
+		lastAgyModels = list;
+		lastThinking = thinking;
+		const next = modelList(list, thinking, pid, account, contextWindows);
 		if (next.length > 1) o.onModels?.(next.length - 1, list, thinking);
 		if (JSON.stringify(next) === JSON.stringify(models)) return false;
 		models = next;
@@ -447,15 +557,32 @@ export function createAntigravity(o: AntigravityOptions) {
 		return true;
 	};
 
+	const noteContextWindow = (modelId: string, size: number | undefined) => {
+		if (!(typeof size === "number" && Number.isFinite(size) && size > 0)) return;
+		const rounded = Math.round(size);
+		if (contextWindows.get(modelId) === rounded) return;
+		contextWindows.set(modelId, rounded);
+		const next = modelList(lastAgyModels, lastThinking, pid, account, contextWindows);
+		if (JSON.stringify(next) === JSON.stringify(models)) return;
+		models = next;
+		void registry?.refresh({ providers: [pid], allowNetwork: false }).catch(() => {});
+	};
+
 	const drop = (st: SessionState) => {
 		const a = st.agy;
 		st.agy = undefined;
+		st.bridgeMounted = false;
 		if (a) void a.close().catch(() => {});
 	};
 
 	/** The turn's agy session; `lost`: it was to resume a session and agy started a new one instead (no session/resume). */
-	async function ensureSession(st: SessionState, plan: Exclude<TurnPlan, { error: string }>, apiKey: string | undefined): Promise<{ agy: AgySession; lost: boolean }> {
-		if (plan.mode === "continue" && st.agy?.conn.alive) return { agy: st.agy, lost: false };
+	async function ensureSession(
+		st: SessionState,
+		plan: Exclude<TurnPlan, { error: string }>,
+		apiKey: string | undefined,
+		systemPrompt?: string,
+	): Promise<{ agy: AgySession; lost: boolean }> {
+		if (plan.mode === "continue" && st.agy?.conn.alive && (!st.bridge || st.bridgeMounted)) return { agy: st.agy, lost: false };
 		drop(st);
 		let resumeId = plan.mode === "resume" ? plan.resumeId : plan.mode === "continue" ? st.acpSessionId : undefined;
 		// a session another pi session took in the meantime is not picked up: a new one, caught up
@@ -466,6 +593,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		const claimedNow = !!resumeId && !!ledger && resumeId !== st.acpSessionId;
 		const unclaim = () => claimedNow && ledger!.release(resumeId!, st);
 		let agy: AgySession | undefined;
+		const mcpServers = st.bridge ? [st.bridge.mcpServerSpec] : [];
 		const open = (rid: string | undefined) => AgySession.open({
 			agyPath: o.agyPath,
 			cwd: o.cwd(),
@@ -475,6 +603,8 @@ export function createAntigravity(o: AntigravityOptions) {
 			authMethod: how.authMethod,
 			signInHint: how.signInHint,
 			resumeId: rid,
+			mcpServers,
+			systemPrompt: rid ? undefined : systemPrompt,
 			spawnImpl: o.spawnImpl,
 			// only while a turn runs (st.sink), and only this session's: an update after the turn
 			// ended (agy's background work) has nowhere to go in pi and is dropped
@@ -484,7 +614,10 @@ export function createAntigravity(o: AntigravityOptions) {
 			// a request outside a turn (nobody to ask, nothing to show it in) is declined
 			answer: (m, p) => (st.sink ? st.sink.answer(m, p) : answerAgentRequest(m, p)),
 			onExit: () => {
-				if (agy && st.agy === agy) st.agy = undefined;
+				if (agy && st.agy === agy) {
+					st.agy = undefined;
+					st.bridgeMounted = false;
+				}
 			},
 		});
 		try {
@@ -504,22 +637,29 @@ export function createAntigravity(o: AntigravityOptions) {
 			st.produced = plan.mode === "resume" && agy.sessionId === resumeId ? ledger?.read(agy.sessionId) ?? [] : [];
 		} else if (plan.mode === "new") st.produced = [];
 		st.agy = agy;
+		st.bridgeMounted = !!st.bridge;
 		st.acpSessionId = agy.sessionId;
 		void setModels(agy.models, agy.thinkingLevels);
 		return { agy, lost: !!wanted && agy.sessionId !== wanted };
 	}
 
+	function nextTimestamp(st: SessionState, ts: number): number {
+		const newest = st.produced.at(-1)?.ts ?? 0;
+		return ts <= newest ? newest + 1 : ts;
+	}
+
 	function streamSimple(model: any, context: any, options?: any) {
 		const stream = new EventStream();
 		const answer = new Answer(model, stream);
-		void run(model, context?.messages ?? [], options ?? {}, answer).catch((e) => {
+		void run(model, context ?? {}, options ?? {}, answer).catch((e) => {
 			// never leaves pi waiting
 			if (answer.msg.stopReason === "pending") answer.finish("error", `Antigravity: ${(e as Error)?.message ?? e}`);
 		});
 		return stream;
 	}
 
-	async function run(model: any, messages: any[], options: any, answer: Answer) {
+	async function run(model: any, context: any, options: any, answer: Answer) {
+		const messages: any[] = Array.isArray(context?.messages) ? context.messages : [];
 		const signal: AbortSignal | undefined = options.signal;
 		if (signal?.aborted) return answer.finish("aborted", "Request was aborted");
 		if (isSummaryRequest(messages)) {
@@ -529,84 +669,243 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (options.disableContinuation) return answer.finish("error", "Antigravity keeps its own conversation: replaying a request is not supported");
 		const key = typeof options.sessionId === "string" && options.sessionId ? options.sessionId : "default";
 		let st = sessions.get(key);
-		if (!st) sessions.set(key, (st = { produced: [], busy: false }));
+		if (!st) sessions.set(key, (st = { produced: [], busy: false, toolCallSeq: 0 }));
+
+		const bridgedTools = extractPiTools(context);
+		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools);
+
+		// If a prior turn is parked waiting for pi to execute bridged MCP tool(s):
+		if (st.activeTurn && !st.activeTurn.answer) {
+			const { results, steerText } = extractTrailingToolResults(messages);
+			const matched = results.filter((r) => st!.activeTurn!.parked.has(r.toolCallId));
+			if (matched.length > 0) {
+				if (st.bridge) st.bridge.setTools(bridgedTools);
+				answer.msg.timestamp = nextTimestamp(st, answer.msg.timestamp);
+				if (st.acpSessionId) answer.msg.responseId = st.acpSessionId;
+				st.activeTurn.resume(answer, signal, matched, steerText);
+				return;
+			}
+			// Pi sent a different turn (aborted during tool execution, compacted, branched): abort the abandoned parked turn first.
+			const old = st.activeTurn;
+			old.abort("Turn interrupted");
+			await Promise.race([old.done, new Promise((r) => setTimeout(r, 1500))]);
+			if (st.activeTurn === old) {
+				drop(st);
+				st.activeTurn = undefined;
+				st.busy = false;
+			}
+		}
+
 		if (st.busy) return answer.finish("error", "Antigravity is still answering the previous message");
 		// an answer is known by its timestamp (planTurn): two in one millisecond get distinct ones
-		const newest = st.produced.at(-1)?.ts ?? 0;
-		if (answer.msg.timestamp <= newest) answer.msg.timestamp = newest + 1;
+		answer.msg.timestamp = nextTimestamp(st, answer.msg.timestamp);
 		// every answer from here is on the record (planTurn knows it), and names the agy session it
 		// belongs to, even one that ends before its prompt: the next turn then continues that session
-		let recorded = false, dispatched = false, sentKey = "";
-		const record = (ok: boolean) => {
-			if (recorded) return;
-			recorded = true;
-			st!.produced.push({ ts: answer.msg.timestamp, ok });
-			if (dispatched) st!.failedSent = ok ? undefined : sentKey;
+		let dispatched = false, sentKey = "";
+		const recordedAnswers = new WeakSet<Answer>();
+		const recordAnswer = (ans: Answer, ok: boolean, updateFailedSent = true) => {
+			if (recordedAnswers.has(ans)) return;
+			recordedAnswers.add(ans);
+			st!.produced.push({ ts: ans.msg.timestamp, ok });
+			if (dispatched && updateFailedSent) st!.failedSent = ok ? undefined : sentKey;
 			if (st!.acpSessionId) ledger?.write(st!.acpSessionId, st!.produced);
 		};
 		if (st.acpSessionId) answer.msg.responseId = st.acpSessionId;
 		const owner = st;
 		let plan = planTurn(messages, st, pid, (id, ts) => !!ledger && ledger.free(id, owner) && endsAt(ledger.read(id), ts));
 		if ("error" in plan) {
-			record(false);
+			recordAnswer(answer, false);
 			return answer.finish("error", plan.error);
 		}
 		st.busy = true;
 		const titles = new Map<string, string>();
 		let modeNoted = false;
-		let aborted = false;
 		let waiting = false;
 		// this turn's own signal: pi's stop (Esc), and the turn's end, close its dialogs
 		const turnAc = new AbortController();
 		const turnSignal = turnAc.signal;
-		if (signal?.aborted) turnAc.abort();
-		else signal?.addEventListener("abort", () => turnAc.abort(), { once: true });
-		const onAbort = () => {
-			aborted = true;
-			st!.agy?.cancel();
+
+		const ABORT = Symbol("abort"), GONE = Symbol("no answer");
+		let resolveAbort!: (v: typeof ABORT) => void;
+		const abortSeen = new Promise<typeof ABORT>((r) => (resolveAbort = r));
+
+		let resolveDone!: () => void;
+		const done = new Promise<void>((r) => (resolveDone = r));
+
+		const activeTurn: ActiveTurn = {
+			answer,
+			parked: new Map(),
+			queued: [],
+			aborted: false,
+			enqueue(call) {
+				activeTurn.parked.set(call.id, call);
+				activeTurn.queued.push(call);
+				scheduleFlush();
+			},
+			abort(reason = "Request was aborted") {
+				if (activeTurn.aborted) return;
+				activeTurn.aborted = true;
+				if (activeTurn.flushTimer) {
+					clearTimeout(activeTurn.flushTimer);
+					activeTurn.flushTimer = undefined;
+				}
+				detachLegSignal();
+				turnAc.abort();
+				for (const c of activeTurn.parked.values()) c.resolve({ content: [{ type: "text", text: reason }], isError: true });
+				activeTurn.parked.clear();
+				activeTurn.queued.length = 0;
+				st!.agy?.cancel();
+				resolveAbort(ABORT);
+			},
+			resume(nextAnswer, nextSignal, results, steerText) {
+				if (activeTurn.aborted) {
+					nextAnswer.finish("aborted", "Request was aborted");
+					return;
+				}
+				activeTurn.answer = nextAnswer;
+				nextAnswer.start();
+				attachLegSignal(nextSignal);
+				for (let i = 0; i < results.length; i++) {
+					const r = results[i];
+					const c = activeTurn.parked.get(r.toolCallId);
+					if (!c) continue;
+					activeTurn.parked.delete(r.toolCallId);
+					const content = [...r.content];
+					if (steerText && i === results.length - 1) content.push({ type: "text", text: `\n[User steer: ${steerText}]` });
+					c.resolve({ content, ...(r.isError ? { isError: true } : {}) });
+				}
+				if (activeTurn.queued.length > 0) scheduleFlush();
+			},
+			done,
 		};
+
+		const detachLegSignal = () => {
+			if (activeTurn.legSignal && activeTurn.legAbortListener) {
+				activeTurn.legSignal.removeEventListener("abort", activeTurn.legAbortListener);
+			}
+			activeTurn.legSignal = undefined;
+			activeTurn.legAbortListener = undefined;
+		};
+		const attachLegSignal = (sig: AbortSignal | undefined) => {
+			detachLegSignal();
+			if (!sig) return;
+			const onLegAbort = () => activeTurn.abort("Request was aborted");
+			activeTurn.legSignal = sig;
+			activeTurn.legAbortListener = onLegAbort;
+			if (sig.aborted) onLegAbort();
+			else sig.addEventListener("abort", onLegAbort, { once: true });
+		};
+
+		const flushQueued = () => {
+			if (activeTurn.flushTimer) {
+				clearTimeout(activeTurn.flushTimer);
+				activeTurn.flushTimer = undefined;
+			}
+			const ans = activeTurn.answer;
+			if (!ans || activeTurn.aborted || activeTurn.queued.length === 0) return;
+			activeTurn.answer = undefined;
+			detachLegSignal();
+			const batch = activeTurn.queued.splice(0);
+			for (const c of batch) ans.toolCall(c.id, c.name, c.args);
+			if (st!.agy?.contextUsed && st!.agy.contextUsed > 0) ans.msg.usage.totalTokens = st!.agy.contextUsed;
+			if (st!.acpSessionId) ans.msg.responseId = st!.acpSessionId;
+			recordAnswer(ans, true, false);
+			ans.finish("toolUse");
+		};
+
+		const scheduleFlush = () => {
+			if (activeTurn.flushTimer || !activeTurn.answer || activeTurn.aborted || activeTurn.queued.length === 0) return;
+			activeTurn.flushTimer = setTimeout(flushQueued, 5);
+		};
+
+		const finishCurrent = (stopReason: string, errorMessage?: string, ok = false, usageVal?: ReturnType<typeof usageOf>) => {
+			const ans = activeTurn.answer;
+			if (!ans) return;
+			activeTurn.answer = undefined;
+			if (usageVal) ans.msg.usage = usageVal;
+			if (st!.acpSessionId) ans.msg.responseId = st!.acpSessionId;
+			recordAnswer(ans, ok);
+			if (ans.msg.stopReason === "pending") ans.finish(stopReason, errorMessage);
+		};
+
+		st.activeTurn = activeTurn;
+		attachLegSignal(signal);
+
 		try {
+			// Create or update the local pi-tool MCP bridge when pi has non-built-in extension tools
+			if (bridgedTools.length > 0) {
+				if (!st.bridge) {
+					st.bridge = await createPiToolBridge(
+						bridgedTools,
+						(name, args) => {
+							const turn = st!.activeTurn;
+							if (!turn || turn.aborted) return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
+							const id = `agy_mcp_${++st!.toolCallSeq}`;
+							return new Promise<McpCallResult>((resolve) => turn.enqueue({ id, name, args, resolve }));
+						},
+						{ instructions: piSystemPrompt },
+					);
+				} else {
+					st.bridge.setTools(bridgedTools);
+				}
+			} else if (st.bridge) {
+				st.bridge.setTools([]);
+			}
+
 			let agy: AgySession;
+			let gotLost = false;
 			try {
-				const got = await ensureSession(st, plan, typeof options.apiKey === "string" ? options.apiKey : undefined);
+				const got = await ensureSession(st, plan, typeof options.apiKey === "string" ? options.apiKey : undefined, piSystemPrompt);
 				agy = got.agy;
+				gotLost = got.lost;
 				o.onOpened?.();
 				// agy could not resume (it does not offer session/resume): its new session gets pi's transcript first
-				if (got.lost) plan = { mode: "new", blocks: [{ type: "text", text: catchUpText(plan.prior ?? []) }, ...plan.blocks] };
+				if (gotLost) plan = { mode: "new", blocks: [{ type: "text", text: catchUpText(plan.prior ?? []) }, ...plan.blocks] };
 				// before every prompt (agy may have changed them since): its default mode, refused if
 				// it cannot be set again, then the chosen model against agy's current options
 				await agy.setMode("default");
 				await agy.selectModel(model.id);
 				await agy.selectThinking(options.reasoning);
 			} catch (e) {
-				if (st.acpSessionId) answer.msg.responseId = st.acpSessionId;
-				record(false);
-				return answer.finish("error", explain((e as Error).message)); // SignInRequired names the account's command
+				return finishCurrent("error", explain((e as Error).message), false); // SignInRequired names the account's command
 			}
-			answer.msg.responseId = agy.sessionId;
-			if (signal?.aborted) return answer.finish("aborted", "Request was aborted");
-			// listening from here: an abort while pi's onPayload hook runs is not lost
-			const ABORT = Symbol("abort"), GONE = Symbol("no answer");
-			const abortSeen = new Promise<typeof ABORT>((resolve) => signal?.addEventListener("abort", () => resolve(ABORT), { once: true }));
-			signal?.addEventListener("abort", onAbort, { once: true });
+			if (activeTurn.answer) activeTurn.answer.msg.responseId = agy.sessionId;
+			if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
 			// pi's auto-retry sends a failed turn's message again; agy may have it already
-			sentKey = JSON.stringify(plan.blocks);
+			const firstBlocks = piSystemPrompt && !agy.systemPromptApplied && (plan.mode === "new" || gotLost) ? [{ type: "text", text: piSystemPrompt }, ...plan.blocks] : plan.blocks;
+			sentKey = JSON.stringify(firstBlocks);
 			const retried = plan.mode !== "new" && st.failedSent === sentKey;
-			let payload: any = { sessionId: agy.sessionId, prompt: retried ? [{ type: "text", text: RETRY_NOTE }, ...plan.blocks] : plan.blocks };
+			let payload: any = { sessionId: agy.sessionId, prompt: retried ? [{ type: "text", text: RETRY_NOTE }, ...firstBlocks] : firstBlocks };
 			const replaced = await options.onPayload?.(payload, model);
 			if (replaced !== undefined) payload = replaced;
 			// aborted before the prompt went out: nothing reached agy, so there is no turn to cancel
-			if (aborted || signal?.aborted) return answer.finish("aborted", "Request was aborted");
-			answer.start();
+			if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
+			activeTurn.answer?.start();
 			// what this prompt's updates said: agy's last refused action with nothing after it, and
 			// an ask_question agy is waiting on (answered by the next prompt)
 			let refused: Decision | undefined;
 			let question: { id: string; text: string; input: any } | undefined;
+			let inferenceRounds = 1;
+			let toolFinishedSinceStep = false;
+			const markModelStep = () => {
+				if (toolFinishedSinceStep) {
+					inferenceRounds++;
+					toolFinishedSinceStep = false;
+				}
+			};
+			if (agy.contextSize) noteContextWindow(model.id, agy.contextSize);
 			st.sink = {
 				update: (u: any) => {
-					if (refused && ((u?.sessionUpdate === "agent_message_chunk" && String(u.content?.text ?? "").trim()) || u?.sessionUpdate === "tool_call")) refused = undefined;
+					const ans = activeTurn.answer;
+					// Only clear an unhandled refusal once agy actually writes text after it; a sibling
+					// tool_call in a parallel batch is often canceled when another call is refused and
+					// must not hide the refusal from AUTO_CONTINUES.
+					if (refused && u?.sessionUpdate === "agent_message_chunk" && String(u.content?.text ?? "").trim()) refused = undefined;
 					void options.onProviderStreamEvent?.(u, model);
 					switch (u?.sessionUpdate) {
+						case "usage_update":
+							if (agy.contextSize) noteContextWindow(model.id, agy.contextSize);
+							break;
 						case "current_mode_update":
 						case "config_option_update": {
 							// agy left its default mode mid-turn: what it does now cannot be undone, but it is shown,
@@ -614,23 +913,26 @@ export function createAntigravity(o: AntigravityOptions) {
 							const mode = agy.currentMode;
 							if (mode && mode !== "default" && !modeNoted) {
 								modeNoted = true;
-								answer.note(`⚠ Antigravity switched to its ${clip1(mode, 40)} mode during this turn; Deckhand sets its default mode again before the next message, and refuses the message if it cannot`);
+								ans?.note(`⚠ Antigravity switched to its ${clip1(mode, 40)} mode during this turn; Deckhand sets its default mode again before the next message, and refuses the message if it cannot`);
 							}
 							break;
 						}
 						case "agent_message_chunk":
+							markModelStep();
 							if (u.content?.type === "text") {
-								answer.text(String(u.content.text ?? ""));
+								ans?.text(String(u.content.text ?? ""));
 								if (question) question.text += String(u.content.text ?? "");
 							}
 							break;
 						case "agent_thought_chunk":
-							if (u.content?.type === "text") answer.thinking(String(u.content.text ?? ""));
+							markModelStep();
+							if (u.content?.type === "text") ans?.thinking(String(u.content.text ?? ""));
 							break;
 						case "tool_call": {
+							markModelStep();
 							const title = clip1(u.title || u.kind || "a tool");
 							titles.set(String(u.toolCallId), title);
-							answer.note(`→ ${title}`);
+							ans?.note(`→ ${title}`);
 							o.status?.(`Antigravity: ${title}`);
 							if (isAskQuestion(u)) question = { id: String(u.toolCallId), text: "", input: u.rawInput };
 							break;
@@ -638,32 +940,40 @@ export function createAntigravity(o: AntigravityOptions) {
 						case "tool_call_update": {
 							const title = u.title ? clip1(u.title) : titles.get(String(u.toolCallId)) ?? "a tool";
 							if (u.title) titles.set(String(u.toolCallId), title);
-							if (u.status === "failed") answer.note(`✗ ${title} failed`);
+							if (u.status === "failed") ans?.note(`✗ ${title} failed`);
+							if (u.status === "completed" || u.status === "failed") toolFinishedSinceStep = true;
 							if (question?.id === String(u.toolCallId) && (u.status === "completed" || u.status === "failed")) question = undefined;
 							break;
 						}
 						case "plan":
 							if (Array.isArray(u.entries) && u.entries.length)
-								answer.note(`Plan: ${u.entries.map((e: any) => `${e?.status === "completed" ? "[x]" : e?.status === "in_progress" ? "[>]" : "[ ]"} ${clip1(e?.content, 60)}`).join("; ")}`);
+								ans?.note(`Plan: ${u.entries.map((e: any) => `${e?.status === "completed" ? "[x]" : e?.status === "in_progress" ? "[>]" : "[ ]"} ${clip1(e?.content, 60)}`).join("; ")}`);
 							break;
 					}
 				},
 				answer: async (method: string, params: any) => {
 					const c = o.approvals?.() ?? { cwd: o.cwd(), hasUI: false, readonly: readonlySession(), mode: "allow" as const };
-					const d = await decide(method, params, { ...c, signal: turnSignal });
-					if (answer.msg.stopReason === "pending") answer.note(d.note); // the turn may have ended while a dialog was open
-					refused = d.refusedBy ? d : undefined;
+					const bridgeMcp = st!.bridge ? { server: st!.bridge.serverName, hasTool: (n: string) => st!.bridge!.hasTool(n) } : undefined;
+					const d = await decide(method, params, { ...c, bridgeMcp, signal: turnSignal });
+					const ans = activeTurn.answer;
+					if (ans && ans.msg.stopReason === "pending") ans.note(d.note); // the turn may have ended while a dialog was open
+					// Keep an unhandled refusal across concurrent approvals in a parallel batch; a user
+					// decline takes precedence over an automatic Deckhand refusal.
+					if (d.refusedBy && (!refused || d.refusedBy === "user")) refused = d;
 					return d.answer;
 				},
 			};
 			let response: any;
-			let blocks: unknown[] = payload.prompt ?? plan.blocks;
+			let blocks: unknown[] = payload.prompt ?? firstBlocks;
 			let continued = 0, answered = 0;
 			const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 };
+			const turnUsage = () => usageOf(usage, agy.contextUsed, inferenceRounds, agy.contextSize ?? contextWindows.get(model.id) ?? model.contextWindow ?? CONTEXT_WINDOW);
 			for (let follow = false; ; follow = true) {
 				refused = undefined;
 				question = undefined;
 				if (follow) {
+					inferenceRounds++;
+					toolFinishedSinceStep = false;
 					// a follow-up prompt (after a refusal, an answer) as the first: agy's default mode set
 					// again (it may have left it), refused if it cannot be, the chosen model and thinking
 					try {
@@ -671,9 +981,7 @@ export function createAntigravity(o: AntigravityOptions) {
 						await agy.selectModel(model.id);
 						await agy.selectThinking(options.reasoning);
 					} catch (e) {
-						record(false);
-						answer.msg.usage = usageOf(usage);
-						return answer.finish("error", explain((e as Error).message));
+						return finishCurrent("error", explain((e as Error).message), false, turnUsage());
 					}
 				}
 				try {
@@ -687,14 +995,12 @@ export function createAntigravity(o: AntigravityOptions) {
 						clearTimeout(timer);
 					}
 				} catch (e) {
-					record(false);
-					if (aborted) return answer.finish("aborted", "Request was aborted");
-					return answer.finish("error", explain((e as Error).message));
+					if (activeTurn.aborted) return finishCurrent("aborted", "Request was aborted", false);
+					return finishCurrent("error", explain((e as Error).message), false);
 				}
-				if (aborted) {
+				if (activeTurn.aborted) {
 					if (response === GONE) drop(st); // agy did not end the turn: its process goes
-					record(false);
-					return answer.finish("aborted", "Request was aborted");
+					return finishCurrent("aborted", "Request was aborted", false);
 				}
 				for (const k of Object.keys(usage) as (keyof typeof usage)[]) if (typeof response?.usage?.[k] === "number") usage[k] += response.usage[k];
 				const stopped = response?.stopReason === "end_turn" || response?.stopReason === "cancelled";
@@ -704,16 +1010,16 @@ export function createAntigravity(o: AntigravityOptions) {
 				if (refused && stopped) {
 					const r: Decision = refused;
 					if (r.refusedBy === "user") {
-						answer.note("Antigravity stopped: you declined that action");
+						activeTurn.answer?.note("Antigravity stopped: you declined that action");
 						response = { ...response, stopReason: "end_turn" };
 					} else if (continued < AUTO_CONTINUES) {
 						continued++;
-						answer.note(`↻ Deckhand asks Antigravity to carry on without it (${continued} of ${AUTO_CONTINUES})`);
-						answer.gap();
+						activeTurn.answer?.note(`↻ Deckhand asks Antigravity to carry on without it (${continued} of ${AUTO_CONTINUES})`);
+						activeTurn.answer?.gap();
 						blocks = [{ type: "text", text: continueText(r.note) }];
 						continue;
 					} else {
-						answer.note(`Antigravity stopped after a refused action (Deckhand asked it to carry on ${AUTO_CONTINUES} times)`);
+						activeTurn.answer?.note(`Antigravity stopped after a refused action (Deckhand asked it to carry on ${AUTO_CONTINUES} times)`);
 						response = { ...response, stopReason: "end_turn" };
 					}
 				}
@@ -723,15 +1029,13 @@ export function createAntigravity(o: AntigravityOptions) {
 					const q = parseAskQuestion(question.text, question.input);
 					if (c?.hasUI && c.ui && q.options.length) {
 						const pick = await pickAnswer(c.ui, q, turnSignal);
-						if (signal?.aborted) {
-							record(true); // agy's turn ended; only the picker was stopped
-							answer.msg.usage = usageOf(usage);
-							return answer.finish("aborted", "Request was aborted");
+						if (activeTurn.aborted || activeTurn.legSignal?.aborted) {
+							return finishCurrent("aborted", "Request was aborted", true, turnUsage());
 						}
 						if (pick !== undefined) {
 							answered++;
-							answer.note(`? ${clip1(q.question || "Antigravity asks", 80)} → ${clip1(pick, 80)}`);
-							answer.gap();
+							activeTurn.answer?.note(`? ${clip1(q.question || "Antigravity asks", 80)} → ${clip1(pick, 80)}`);
+							activeTurn.answer?.gap();
 							blocks = [{ type: "text", text: pick }];
 							continue;
 						}
@@ -740,22 +1044,30 @@ export function createAntigravity(o: AntigravityOptions) {
 				}
 				break;
 			}
-			answer.msg.usage = usageOf(usage);
 			const reason = response?.stopReason;
 			const ok = reason === "end_turn" || reason === "max_tokens" || reason === "max_turn_requests";
-			record(ok);
-			if (reason === "end_turn" || reason === "max_turn_requests") return answer.finish("stop");
-			if (reason === "max_tokens") return answer.finish("length");
-			if (reason === "refusal") return answer.finish("error", "Antigravity refused to answer this");
-			if (reason === "cancelled") return answer.finish("error", "Antigravity cancelled the turn");
-			return answer.finish("error", `Antigravity ended the turn (${clip1(reason ?? "no stop reason", 40)})`);
+			const u = turnUsage();
+			if (reason === "end_turn" || reason === "max_turn_requests") return finishCurrent("stop", undefined, ok, u);
+			if (reason === "max_tokens") return finishCurrent("length", undefined, ok, u);
+			if (reason === "refusal") return finishCurrent("error", "Antigravity refused to answer this", false, u);
+			if (reason === "cancelled") return finishCurrent("error", "Antigravity cancelled the turn", false, u);
+			return finishCurrent("error", `Antigravity ended the turn (${clip1(reason ?? "no stop reason", 40)})`, false, u);
 		} finally {
-			record(false);
+			if (activeTurn.flushTimer) {
+				clearTimeout(activeTurn.flushTimer);
+				activeTurn.flushTimer = undefined;
+			}
+			for (const c of activeTurn.parked.values()) c.resolve({ content: [{ type: "text", text: "Antigravity turn ended" }], isError: true });
+			activeTurn.parked.clear();
+			activeTurn.queued.length = 0;
+			if (activeTurn.answer) recordAnswer(activeTurn.answer, false);
 			turnAc.abort(); // a dialog still open for this turn closes with it
-			signal?.removeEventListener("abort", onAbort);
+			detachLegSignal();
 			st.sink = undefined;
+			if (st.activeTurn === activeTurn) st.activeTurn = undefined;
 			st.busy = false;
 			o.status?.(waiting ? WAITING_STATUS : undefined);
+			resolveDone();
 		}
 	}
 
@@ -801,14 +1113,23 @@ export function createAntigravity(o: AntigravityOptions) {
 			// each session's locks go only once its agy has ended
 			await Promise.all(
 				all.map(async (st) => {
+					if (st.activeTurn) {
+						for (const c of st.activeTurn.parked.values()) c.resolve({ content: [{ type: "text", text: "Session closed" }], isError: true });
+						st.activeTurn.parked.clear();
+						st.activeTurn.queued.length = 0;
+					}
 					await st.agy?.close().catch(() => {});
+					await st.bridge?.close().catch(() => {});
 					ledger?.releaseAll(st);
 				}),
 			);
 		},
 		/** SIGTERM to every agy process, synchronously (pi's process exits). */
 		killAll() {
-			for (const st of sessions.values()) st.agy?.conn.killNow();
+			for (const st of sessions.values()) {
+				st.agy?.conn.killNow();
+				st.bridge?.cleanupSync();
+			}
 		},
 	};
 }

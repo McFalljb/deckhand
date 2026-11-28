@@ -289,8 +289,16 @@ names the command to run.
 
 **Using it.**
 
-- The answer streams as text; agy's thinking, the tools it runs and its plan show as thinking, and
-  what it is doing shows in the status line. pi's own tools are not used: agy uses its own.
+- The answer streams as text; agy's thinking, its own built-in tools and its plan show as thinking,
+  and what it is doing shows in the status line.
+- **Deckhand and pi extensions.** Every non-built-in pi extension tool active in the tab
+  (`browser_*`, `desk_show`, `app_*`, Atlas's `desk_*` in Home, `bash_bg`/`monitor`/`wake_later`,
+  `todo`, `subagent`, and any other pi extension you installed) is bridged into the agy session
+  through a local per-session MCP server (`deckhand-pi`). When agy calls one of those tools, pi
+  itself runs it under pi's own policies, Deckhand tokens, TUI rendering and panels, and returns
+  the result (including screenshots) to agy. pi's skills (such as Atlas's `deckhand-desk` skill),
+  appended instructions and custom extension prompt sections are forwarded to new agy sessions as
+  well.
 - agy keeps the conversation itself. When pi compacts, it keeps a short note instead of a summary.
   Deckhand goes on in agy's session only when it holds exactly the conversation you see. If another
   model answered earlier, you went back in `/tree`, `/fork`ed or `/resume`d an older branch, or
@@ -301,20 +309,27 @@ names the command to run.
 **Approvals.** agy runs in its `default` mode, where it asks before it edits a file or runs a
 command, and Deckhand answers each time, the way a pi tab treats pi's own tools: the action just
 runs, with no question, wherever the file is. Deckhand approves it for that one time only, so agy
-never keeps a standing permission. Deckhand asks you only where you asked it to. The exceptions:
+never keeps a standing permission. Calls to Deckhand's own `deckhand-pi` MCP bridge are allowed
+automatically because pi itself gates and runs them. Deckhand asks you only where you asked it to.
+The exceptions:
 
 - **Commands** go through your guardrails rules (the same `ask` and `block` rules as pi's own
   shell commands, from pi's guardrails config and the project's `.pi/guardrails.json`): a `block`
   rule refuses the command, an `ask` rule asks you first. Your rules apply even with the optional
   guardrails extension off.
 - **A read-only session** (a read-only job) refuses every edit, every command that changes
-  something, and agy's other tools (MCP tools, subagents); reads and searches still run.
-- **Credential files** are never read or changed, by the same rule as Deckhand's own file views:
-  pi's sign-ins and any secret-looking file in its agent folder, Claude Code's and Codex's, and
-  everything in an Antigravity profile but your own config there (`GEMINI.md`, `AGENTS.md`,
-  skills). A command that names one is refused too, and so is a search of one of those folders
-  (or `.ssh`). This is a best effort for commands: one that first moves to such a folder
-  (`cd ~/.pi/agent && cat auth.json`) is not caught.
+  something, and agy's other tools (external MCP tools, subagents); reads, searches and bridged pi
+  tools (which enforce read-only in pi) still run.
+- **Credential files** are never read or changed: pi's sign-ins (`auth.json`, `oauth.json`,
+  `mcp-auth.json`, `models-store.json`, `cursor-sdk*.json`, `intercom/`) and secret-named files
+  inside its agent folder, Claude Code's `.credentials.json` and `.claude.json*`, Codex's
+  `auth.json`, Antigravity/Gemini token files (`acp_token.json`, `oauth_creds.json`,
+  `google_accounts.json`), and SSH private keys (`~/.ssh/id_*`, `*.key`, `*.pem`, `*.p12`).
+  Session transcripts (`~/.claude/projects/`, `~/.codex/sessions/`), agy's own `brain/` and `tmp/`
+  folders, and ordinary folders are allowed. A command naming a protected credential file, or a
+  search/listing directly inside `.ssh` or `intercom/`, is refused too. This is a best effort for
+  commands: one that first moves to such a folder (`cd ~/.pi/agent && cat auth.json`) is not
+  caught.
 - **agy asking to leave its default mode** is refused, so its requests keep coming to Deckhand.
 - With **`/antigravity approvals ask`**, every action is asked first.
 

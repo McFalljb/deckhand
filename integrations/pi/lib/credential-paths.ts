@@ -71,44 +71,57 @@ const userHome = (d: string) => {
 	return parent === "/Users" || parent === "/home" || d === "/root" || d === "/var/root";
 };
 
-interface Where {
+interface AgentWhere {
 	home: string;
 	homes: string[];
 	agentDirs: string[];
+	codexAuth: string;
+}
+
+interface Where extends AgentWhere {
 	claudeDirs: string[];
 	codexHomes: string[];
-	codexAuth: string;
 	agyDirs: string[];
 	agyProfiles: string[];
 	agyData: string[];
 }
 
-// env-read-ok: HOME, PI_CODING_AGENT_DIR, CLAUDE_CONFIG_DIR, CODEX_HOME by name
-function whereOf(env: NodeJS.ProcessEnv): Where {
+// env-read-ok: HOME, PI_CODING_AGENT_DIR, CODEX_HOME by name
+function agentWhereOf(env: NodeJS.ProcessEnv): AgentWhere {
 	const home = path.resolve(env.HOME || os.homedir());
 	const homes = both(home);
-	const tooHigh = (d: string) => d === "/" || homes.some((h) => d === h || under(h, d));
 	const agentDir = path.resolve(expandHome(env.PI_CODING_AGENT_DIR || path.join(home, ".pi", "agent"), home));
+	const codexEnv = env.CODEX_HOME && path.isAbsolute(env.CODEX_HOME) ? path.resolve(env.CODEX_HOME) : undefined;
+	return {
+		home,
+		homes,
+		agentDirs: both(agentDir),
+		codexAuth: codexEnv ? path.join(codexEnv, "auth.json") : path.join(home, ".codex", "auth.json"),
+	};
+}
+
+// env-read-ok: HOME, PI_CODING_AGENT_DIR, CLAUDE_CONFIG_DIR, CODEX_HOME by name
+function whereOf(env: NodeJS.ProcessEnv): Where {
+	const base = agentWhereOf(env);
+	const { home, homes } = base;
+	const tooHigh = (d: string) => d === "/" || homes.some((h) => d === h || under(h, d));
 	const claude = [path.join(home, ".claude"), ...(env.CLAUDE_CONFIG_DIR && path.isAbsolute(env.CLAUDE_CONFIG_DIR) ? [path.resolve(env.CLAUDE_CONFIG_DIR)] : [])];
 	const codexEnv = env.CODEX_HOME && path.isAbsolute(env.CODEX_HOME) ? path.resolve(env.CODEX_HOME) : undefined;
 	const codex = [path.join(home, ".codex"), ...(codexEnv ? [codexEnv] : [])].filter((d) => !tooHigh(d));
 	const root = dataRoot(env);
 	return {
-		home,
-		homes,
-		agentDirs: both(agentDir),
+		...base,
 		claudeDirs: claude.flatMap(both),
 		codexHomes: codex.flatMap(both),
-		codexAuth: codexEnv ? path.join(codexEnv, "auth.json") : path.join(home, ".codex", "auth.json"),
 		agyDirs: profileDirs(root, env).flatMap(both),
 		agyProfiles: both(path.join(root, "profiles")),
 		agyData: both(root),
 	};
 }
 
-const homeOrAbove = (d: string, w: Where) => d === "" || d === "/" || d === "." || w.homes.some((h) => d === h || under(h, d));
+const homeOrAbove = (d: string, w: AgentWhere) => d === "" || d === "/" || d === "." || w.homes.some((h) => d === h || under(h, d));
 
-function agentRule(p: string, w: Where): boolean {
+function agentRule(p: string, w: AgentWhere): boolean {
 	const lp = p.toLowerCase();
 	for (const ad of w.agentDirs) {
 		const a = ad.toLowerCase().replace(/\/+$/, "");
@@ -182,15 +195,14 @@ export function credentialPath(p: string, env: NodeJS.ProcessEnv = process.env):
 	return false;
 }
 
-function agentSecretFile(p: string, w: Where): boolean {
+function agentSecretFile(p: string, w: AgentWhere, codexAuthReal: string | undefined): boolean {
 	if (agentRule(p, w)) return true;
 	const base = path.basename(p).toLowerCase();
 	// Claude Code's actual credential/account files only (never transcripts under ~/.claude/projects/, plans, etc.)
 	if (base === ".credentials.json" || base === ".claude.json" || base.startsWith(".claude.json.")) return true;
 	// Codex's actual sign-in file only (never transcripts under ~/.codex/sessions/)
 	if (base === "auth.json" && path.basename(path.dirname(p)).toLowerCase() === ".codex") return true;
-	const ra = canonical(w.codexAuth);
-	if (p === w.codexAuth || (ra && (p === ra || canonical(p) === ra))) return true;
+	if (p === w.codexAuth || (codexAuthReal && (p === codexAuthReal || canonical(p) === codexAuthReal))) return true;
 	// agy's and Gemini's actual token files only (never brain/ artifacts, tmp/, or conversation_summaries.db)
 	if (AGY_TOKEN_FILES.has(base)) return true;
 	// SSH private keys inside any .ssh folder (config, known_hosts, *.pub are not private keys)
@@ -203,17 +215,41 @@ function agentSecretFile(p: string, w: Where): boolean {
 }
 
 /**
+ * Reusable checker for one approval decision: resolves HOME, PI_CODING_AGENT_DIR and CODEX_HOME
+ * once instead of re-reading accounts.json and calling realpath on every path or command word.
+ */
+export function agentCredentialChecker(env: NodeJS.ProcessEnv = process.env) { // env-read-ok: agentWhereOf's names
+	const w = agentWhereOf(env);
+	const codexAuthReal = canonical(w.codexAuth);
+	return {
+		isPath(p: string): boolean {
+			const abs = path.resolve(p);
+			for (const c of both(abs)) if (agentSecretFile(c, w, codexAuthReal)) return true;
+			return false;
+		},
+		isFolder(p: string): boolean {
+			for (const c of both(path.resolve(p))) {
+				if (path.basename(c).toLowerCase() === ".ssh") return true;
+				for (const ad of w.agentDirs) {
+					if (homeOrAbove(ad, w) || !under(c, ad)) continue;
+					const parts = c.slice(ad.length + 1).toLowerCase().split("/");
+					if (parts[0] === "intercom" || parts.some(secretFolder)) return true;
+				}
+			}
+			return false;
+		},
+	};
+}
+
+/**
  * Whether `p` is an actual credential or private-key file an agent should not read or change:
  * pi's sign-ins and secret-named files in its agent dir, Claude's `.credentials.json` / `.claude.json*`,
  * Codex's `auth.json`, agy's `acp_token.json` / `oauth_creds.json` / `google_accounts.json`, and
  * SSH private keys. Session transcripts (`~/.claude/projects/`, `~/.codex/sessions/`), agy's own
  * `brain/` and `tmp/` folders, and ordinary config files are allowed.
  */
-export function agentCredentialPath(p: string, env: NodeJS.ProcessEnv = process.env): boolean { // env-read-ok: whereOf's names
-	const w = whereOf(env);
-	const abs = path.resolve(p);
-	for (const c of both(abs)) if (agentSecretFile(c, w)) return true;
-	return false;
+export function agentCredentialPath(p: string, env: NodeJS.ProcessEnv = process.env): boolean { // env-read-ok: agentWhereOf's names
+	return agentCredentialChecker(env).isPath(p);
 }
 
 /**
@@ -222,17 +258,8 @@ export function agentCredentialPath(p: string, env: NodeJS.ProcessEnv = process.
  * `~/.pi/agent`, Antigravity profiles) are not blocked whole so transcripts, extensions, brain/
  * artifacts and `$TMPDIR` remain usable.
  */
-export function agentCredentialFolder(p: string, env: NodeJS.ProcessEnv = process.env): boolean { // env-read-ok: whereOf's names
-	const w = whereOf(env);
-	for (const c of both(path.resolve(p))) {
-		if (path.basename(c).toLowerCase() === ".ssh") return true;
-		for (const ad of w.agentDirs) {
-			if (homeOrAbove(ad, w) || !under(c, ad)) continue;
-			const parts = c.slice(ad.length + 1).toLowerCase().split("/");
-			if (parts[0] === "intercom" || parts.some(secretFolder)) return true;
-		}
-	}
-	return false;
+export function agentCredentialFolder(p: string, env: NodeJS.ProcessEnv = process.env): boolean { // env-read-ok: agentWhereOf's names
+	return agentCredentialChecker(env).isFolder(p);
 }
 
 /**

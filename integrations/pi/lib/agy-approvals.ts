@@ -37,7 +37,7 @@ import os from "node:os";
 import path from "node:path";
 import { type AgentAnswer, answerAgentRequest } from "./acp.ts";
 import { checkCommand as guardrailsCheck, commandVerdict, configPaths, loadRules, redact } from "./guardrails.ts";
-import { agentCredentialFolder, agentCredentialPath, credentialFolder, credentialFolderBelow, credentialPath } from "./credential-paths.ts";
+import { agentCredentialChecker, agentCredentialFolder, agentCredentialPath, credentialFolder, credentialFolderBelow, credentialPath } from "./credential-paths.ts";
 import { isBridgeMcpCall } from "./agy-mcp.ts";
 
 export type ApprovalMode = "allow" | "ask";
@@ -82,12 +82,17 @@ export interface Decision {
 	 * ("deckhand"; agy may be asked to carry on without it), or the user in a dialog ("user").
 	 */
 	refusedBy?: "deckhand" | "user";
+	/**
+	 * True for routine auto-allowed actions (read-only inspections and bridged pi tools, which pi
+	 * already renders natively) that shouldn't flood the thinking stream.
+	 */
+	quiet?: boolean;
 }
 
 export const readonlySession = () => process.env.PI_KIT_READONLY === "1";
 
 const ELICITATION = new Set(["session/elicitation", "_session/elicitation", "elicitation/create"]);
-const READ_KINDS = new Set(["read", "search", "think", "fetch"]);
+export const READ_KINDS = new Set(["read", "search", "think", "fetch"]);
 const MUTATION_KINDS = new Set(["edit", "delete", "move"]);
 const COMMAND_FIELDS = ["CommandLine", "command_line", "commandLine", "command"] as const;
 const CWD_FIELDS = ["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"] as const;
@@ -254,6 +259,7 @@ export function credentialsInCommand(cmd: string, cwd: string, env: NodeJS.Proce
 		.flatMap((w) => braces(w))
 		.map((w) => (me && (w === `~${me}` || w.startsWith(`~${me}/`)) ? `~${w.slice(me.length + 1)}` : w))
 		.filter((w) => w && /[./~*?[]/.test(w) && !w.startsWith("-"));
+	const creds = agentCredentialChecker(env);
 	const out: string[] = [];
 	for (const w of words.slice(0, 512)) {
 		const glob = w.search(/[*?[]/);
@@ -261,11 +267,11 @@ export function credentialsInCommand(cmd: string, cwd: string, env: NodeJS.Proce
 			const dir = resolvePath(w.slice(0, glob).replace(/[^/]*$/, "") || ".", cwd, home);
 			// the folder is a pure secret folder (.ssh, intercom), or the glob's literal prefix names a credential file there (`.claude.json*`)
 			const lit = w.slice(w.lastIndexOf("/", glob) + 1).split("/")[0].replace(/[*?[\]]/g, "");
-			if (dir && (agentCredentialFolder(dir, env) || (lit && agentCredentialPath(path.join(dir, lit), env)))) out.push(w);
+			if (dir && (creds.isFolder(dir) || (lit && creds.isPath(path.join(dir, lit))))) out.push(w);
 			continue;
 		}
 		const abs = resolvePath(w, cwd, home);
-		if (abs && agentCredentialPath(abs, env)) out.push(w);
+		if (abs && creds.isPath(abs)) out.push(w);
 	}
 	return out;
 }
@@ -396,11 +402,11 @@ export async function decide(method: string, params: any, c: ApprovalContext): P
 	const title = clip(tc.title || tc.kind || "an action");
 	const reject = (why: string, what = title): Decision => ({ answer: c.signal?.aborted ? CANCELLED : rejectOnce(params), note: `✗ ${why}: ${what}`, allowed: false, refusedBy: why === "you declined" ? "user" : "deckhand" });
 	const once = allowOnce(params);
-	const allow = (what: string): Decision => (once ? { answer: once, note: `✓ ${what}`, allowed: true } : reject("refused (agy offered no one-time approval)"));
+	const allow = (what: string, quiet = false): Decision => (once ? { answer: once, note: `✓ ${what}`, allowed: true, ...(quiet ? { quiet: true } : {}) } : reject("refused (agy offered no one-time approval)"));
 	// Calls to our own pi-tool MCP bridge are executed and gated by pi itself (guardrails, readonly,
 	// Deckhand caller policy, TUI confirmations), so agy's prompt is auto-allowed once.
 	const bridgedTool = isBridgeMcpCall(tc, c.bridgeMcp);
-	if (bridgedTool) return allow(`pi tool: ${bridgedTool}`);
+	if (bridgedTool) return allow(`pi tool: ${bridgedTool}`, true);
 	const env = c.env ?? process.env; // env-read-ok: credentialPath's names only
 	const cmd = commandOf(tc);
 	const kind = typeof tc.kind === "string" && tc.kind ? tc.kind : cmd ? "execute" : "other";
@@ -412,17 +418,18 @@ export async function decide(method: string, params: any, c: ApprovalContext): P
 		return (await confirm(c, header, body)) ? allow(`you allowed: ${what}`) : reject("you declined", what);
 	};
 
+	const credCheck = known.length ? agentCredentialChecker(env) : undefined;
 	// actual credential files: never read, changed or named by a command
 	const creds = known.filter((p) => {
 		const abs = resolvePath(p, c.cwd, home);
-		return !!abs && agentCredentialPath(abs, env);
+		return !!abs && credCheck!.isPath(abs);
 	});
 	if (creds.length) return reject("refused (a protected credential file)", clip(creds[0], 120));
 	// a search in or listing of a pure secret folder (.ssh, pi's intercom/, secret subfolders in pi's agent dir)
 	if (READ_KINDS.has(kind)) {
 		const folder = known.find((p) => {
 			const abs = resolvePath(p, c.cwd, home);
-			return !!abs && agentCredentialFolder(abs, env) && (kind === "search" || fs.statSync(abs, { throwIfNoEntry: false })?.isFile() !== true);
+			return !!abs && credCheck!.isFolder(abs) && (kind === "search" || fs.statSync(abs, { throwIfNoEntry: false })?.isFile() !== true);
 		});
 		if (folder) return reject("refused (a folder with credentials in it)", clip(folder, 120));
 	}
@@ -477,7 +484,7 @@ export async function decide(method: string, params: any, c: ApprovalContext): P
 
 	if (c.readonly && !READ_KINDS.has(kind)) return reject("refused (read-only session)");
 	if (c.mode === "ask") return confirmed("Allow this Antigravity action?", title, title, "refused (approvals: ask, and no UI)");
-	return allow(`allowed: ${title}`);
+	return allow(`allowed: ${title}`, READ_KINDS.has(kind));
 }
 
 // ---- tool calls named by id only ----

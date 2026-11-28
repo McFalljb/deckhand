@@ -289,8 +289,8 @@ names the command to run.
 
 **Using it.**
 
-- The answer streams as text; agy's thinking, its own built-in tools and its plan show as thinking,
-  and what it is doing shows in the status line.
+- The answer streams as text; agy's thinking, its plan, commands, edits and any refusals or
+  confirmations show as thinking, while routine file reads and live tool activity show in the status line.
 - **Deckhand and pi extensions.** Every non-built-in pi extension tool active in the tab
   (`browser_*`, `desk_show`, `app_*`, Atlas's `desk_*` in Home, `bash_bg`/`monitor`/`wake_later`,
   `todo`, `subagent`, and any other pi extension you installed) is bridged into the agy session
@@ -346,9 +346,10 @@ agy stops its turn when Deckhand refuses an action. Deckhand then asks it to car
 action and to report what it did and didn't do. The rest of the answer follows in the same reply,
 and a line in the thinking says so. Deckhand asks at most 3 times per message, and never after you
 said no yourself or pressed Esc. Then the answer just says agy stopped.
-Each approval shows as one line in the thinking, for example `✓ ran: npm test`, `✓ allowed: edit
-app.ts`, `✓ you allowed: npm publish` or `✗ blocked by guardrails: rm -rf build`; secrets in a
-command are hidden. Stopping the turn (Esc) while Deckhand is asking dismisses the question and
+Commands, edits, user confirmations and refusals each show as one line in the thinking, for example
+`✓ ran: npm test`, `✓ allowed: edit app.ts`, `✓ you allowed: npm publish` or `✗ blocked by
+guardrails: rm -rf build` (routine auto-allowed reads and bridged pi tools stay out of the thinking
+stream so model thoughts stay readable); secrets in a command are hidden. Stopping the turn (Esc) while Deckhand is asking dismisses the question and
 refuses the action. This guards what agy asks to do. It is not a sandbox: what agy does without
 asking is not seen.
 

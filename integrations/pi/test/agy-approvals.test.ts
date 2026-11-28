@@ -91,7 +91,9 @@ test("default: each request answered with agy's allow_once, never allow_always; 
 		assert.match(th, /✓ ran: npm test\n/);
 		assert.match(th, /✓ allowed: edit a\.ts\n/);
 		assert.match(th, /✓ allowed: edit notes\.md\n/, "a relative path is the tab's folder");
-		assert.match(th, /✓ allowed: Run view_file\?\n/);
+		assert.match(th, /✓ allowed: MCP Tool deploy\?\n/);
+		assert.doesNotMatch(th, /Run view_file/, "auto-allowed reads stay out of thinking (status bar only)");
+		assert.doesNotMatch(th, /^→ /m, "no duplicate → line before approval notes");
 		const answers = p.read().filter((m) => m.method === undefined && m.id >= 1000);
 		assert.equal(answers.length, 5);
 		assert.ok(answers.every((a) => !JSON.stringify(a).includes('"always"')), "never the standing grant");
@@ -786,4 +788,36 @@ test("a follow-up prompt sets the chosen thinking level again (agy may have chan
 	assert.ok(i2 > i1, "a follow-up went out");
 	assert.ok(ms.slice(i1, i2).includes("set thinking_level=high"), ms.join(", "));
 	await ag.closeAll();
+});
+
+test("quiet thinking stream: auto-allowed reads and bridged pi tools are quiet; refused calls skip redundant failed notes", async () => {
+	const p = project({ rules: [{ name: "nuke", pattern: "rm -rf", action: "block" }] });
+	const opts = [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }];
+	const base = { cwd: p.cwd, hasUI: false, readonly: false, mode: "allow" as const };
+	const readOk = await decide("session/request_permission", { toolCall: { toolCallId: "r1", kind: "read", title: "File a.ts", locations: [{ path: path.join(p.cwd, "a.ts") }] }, options: opts }, base);
+	assert.equal(readOk.allowed, true);
+	assert.equal(readOk.quiet, true, "auto-allowed read is quiet");
+	const readRefused = await decide("session/request_permission", { toolCall: { toolCallId: "r2", kind: "read", title: "File auth.json", locations: [{ path: credFile() }] }, options: opts }, base);
+	assert.equal(readRefused.allowed, false);
+	assert.equal(readRefused.quiet, undefined, "refused read is never quiet");
+	const bridgedOk = await decide(
+		"session/request_permission",
+		{ toolCall: { toolCallId: "b1", kind: "other", title: "MCP Tool browser_tabs?", rawInput: { ServerName: "deckhand-pi", ToolName: "browser_tabs" } }, options: opts },
+		{ ...base, bridgeMcp: { server: "deckhand-pi", hasTool: (n) => n === "browser_tabs" } },
+	);
+	assert.equal(bridgedOk.allowed, true);
+	assert.equal(bridgedOk.quiet, true, "auto-allowed bridged pi tool is quiet");
+	const cmdOk = await decide("session/request_permission", { toolCall: { toolCallId: "c1", kind: "execute", rawInput: { CommandLine: "ls" } }, options: opts }, base);
+	assert.equal(cmdOk.allowed, true);
+	assert.equal(cmdOk.quiet, undefined, "executed command stays visible");
+
+	// In a real turn, a refused command logs only the refusal line (no duplicate `→` or `✗ run_command failed`).
+	const { ag, turn } = tab(p);
+	try {
+		const msg = await turn(`run: rm -rf build\nread: ${p.cwd}/README.md\nrun: ls`);
+		const th = thinkingOf(msg);
+		assert.equal(th, "✗ blocked by guardrails: rm -rf build\n✓ ran: ls\n");
+	} finally {
+		await ag.closeAll();
+	}
 });

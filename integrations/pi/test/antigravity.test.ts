@@ -1754,14 +1754,18 @@ test("pi's request hooks: onPayload sees (and may replace) the prompt; onProvide
 	}
 });
 
-test("session_before_compact: an Antigravity session's compaction is a note, without asking agy; other models' are left to pi", async () => {
+test("session_before_compact: automatic threshold/overflow compaction is cancelled (agy compacts itself); manual compaction is a note; other models are left to pi", async () => {
 	await withEnv(accountsEnv().env, async () => {
 		const pi = await loadExtension();
 		await pi.start();
 		const [h] = pi.extensions[0].handlers.get("session_before_compact");
-		const event = { preparation: { firstKeptEntryId: "e7", tokensBefore: 123456 } };
-		assert.deepEqual(await h(event, { ...pi.ctx, model: { provider: "antigravity", id: "default" } }), { compaction: { summary: SUMMARY_TEXT, firstKeptEntryId: "e7", tokensBefore: 123456 } });
-		assert.equal(await h(event, { ...pi.ctx, model: { provider: "anthropic", id: "x" } }), undefined);
+		const base = { preparation: { firstKeptEntryId: "e7", tokensBefore: 123456 } };
+		const agyCtx = { ...pi.ctx, model: { provider: "antigravity", id: "default" } };
+		assert.deepEqual(await h({ ...base, reason: "threshold" }, agyCtx), { cancel: true }, "auto threshold compaction cancelled so pi never loops against agy's context");
+		assert.deepEqual(await h({ ...base, reason: "overflow" }, agyCtx), { cancel: true }, "auto overflow compaction cancelled");
+		assert.deepEqual(await h({ ...base, reason: "manual" }, agyCtx), { compaction: { summary: SUMMARY_TEXT, firstKeptEntryId: "e7", tokensBefore: 123456 } });
+		assert.deepEqual(await h(base, agyCtx), { compaction: { summary: SUMMARY_TEXT, firstKeptEntryId: "e7", tokensBefore: 123456 } });
+		assert.equal(await h({ ...base, reason: "threshold" }, { ...pi.ctx, model: { provider: "anthropic", id: "x" } }), undefined);
 		await pi.fire("session_shutdown");
 	});
 });

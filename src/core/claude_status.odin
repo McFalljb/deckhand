@@ -172,15 +172,19 @@ claude_status_tick :: proc(now := time.Tick{}) {
 claude_hooks_silent :: proc(tab: ^Tab, now := time.Tick{}) -> bool {
 	if replica_process do return tab.live.claude_quiet // the core's (Tab_Live)
 	ct, is := &tab.kind.(Claude_Tab)
-	if is && harness_is_codex(ct.harness) && codex_plain_version(tab.id) != "" do return false // started without hooks (codex.odin): its bar says so
-	if is && harness_is_codex(ct.harness) && tab.status == .Running {
+	if !is do return false
+	switch ct.harness {
+	case .Codex:
+		if codex_plain_version(tab.id) != "" do return false // started without hooks (codex.odin): its bar says so
+		if tab.status != .Running do return false
 		// Codex: no hook in this run, CLAUDE_HOOKS_GRACE after its first turn began (OSC 7501)
 		r, has := status_rt[tab.id]
 		if !has || r.start != claude_wait_run(tab.id) || r.heard || r.worked == {} do return false
 		now := now == {} ? time.tick_now() : now
 		return time.tick_diff(r.worked, now) >= CLAUDE_HOOKS_GRACE
+	case .Claude, .Pi: // Claude Code's rule, below
 	}
-	if !is || tab.status != .Running || ct.turn != .Unknown do return false
+	if tab.status != .Running || ct.turn != .Unknown do return false
 	r, has := status_rt[tab.id]
 	if !has || r.start != claude_wait_run(tab.id) || r.up == {} do return false
 	now := now == {} ? time.tick_now() : now
@@ -250,7 +254,7 @@ codex_signed_out_due :: proc(tab: ^Tab) -> bool {
 // The version a tab's Claude Code started with, when it is old ("" = new enough or unknown).
 @(private = "file")
 old_version :: proc(tab: ^Tab) -> string {
-	if ct, is := tab.kind.(Claude_Tab); is && harness_is_codex(ct.harness) do return "" // Codex's rule is codex_start's
+	if ct, is := tab.kind.(Claude_Tab); is && !harness_is_claude(ct.harness) do return "" // Claude Code's minimum only (Codex's rule is codex_start's)
 	v := tab.reload.version
 	if !claude_version_below(v, CLAUDE_MIN_VERSION) do return ""
 	return v
@@ -262,12 +266,14 @@ claude_status_message :: proc(tab: ^Tab, now := time.Tick{}) -> string {
 	if tab == nil do return ""
 	if _, is := tab.kind.(Claude_Tab); !is || tab.status != .Running do return ""
 	if replica_process do return tab.live.claude_status // the core's (Tab_Live): its dismissals, its harness
-	if ct := tab.kind.(Claude_Tab); harness_is_codex(ct.harness) {
+	switch tab.kind.(Claude_Tab).harness {
+	case .Codex:
 		if rt_of(tab.id).dismissed do return ""
 		if codex_signed_out_due(tab) do return CODEX_SIGNED_OUT
 		if v := codex_plain_version(tab.id); v != "" do return codex_plain_text(v, codex_update_hint(harness_path(.Codex))) // started without its hooks (codex.odin)
 		if claude_hooks_silent(tab, now) do return CODEX_HOOKS_SILENT
 		return "" // a Codex too old to start at all never starts (codex_start)
+	case .Claude, .Pi: // Claude Code's bars, below
 	}
 	old := old_version(tab)
 	if claude_hooks_silent(tab, now) {
@@ -293,9 +299,13 @@ claude_status_dismiss :: proc(tab: ^Tab, now := time.Tick{}) {
 		if claude_status_dismiss_send != nil do claude_status_dismiss_send(tab.id)
 		return
 	}
-	if ct, is := tab.kind.(Claude_Tab); is && harness_is_codex(ct.harness) {
-		rt_of(tab.id).dismissed = true // its bars, for this run
-		return
+	if ct, is := tab.kind.(Claude_Tab); is {
+		switch ct.harness {
+		case .Codex:
+			rt_of(tab.id).dismissed = true // its bars, for this run
+			return
+		case .Claude, .Pi: // below
+		}
 	}
 	if claude_hooks_silent(tab, now) {
 		rt_of(tab.id).dismissed = true

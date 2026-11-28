@@ -105,14 +105,14 @@ status_bar :: proc(p: ^core.Pane) {
 		button(cid(STATUS_IDS[1]), "Dismiss", false, ui_hover == Hit(Hit_Claude(3)))
 		// no command to copy for nix or mise (claude_update_command): their package manager updates it;
 		// a Codex tab's bars (signed out, hooks silent: codex.odin) say what to do in Codex itself
-		if core.tab_harness(t^) != .Codex && (hooks || status_update_command(t) != "") do button(cid(STATUS_IDS[0]), go_label, true, ui_hover == Hit(Hit_Claude(2)))
+		if core.harness_is_claude(core.tab_harness(t^)) && (hooks || status_update_command(t) != "") do button(cid(STATUS_IDS[0]), go_label, true, ui_hover == Hit(Hit_Claude(2)))
 	}
 }
 
 claude_hit :: proc() -> Hit {
 	p := hit_pane() // the bars' hit tests: the pane under the pointer (ui_panes.odin)
 	if t, _, _ := status_tab(p); t != nil {
-		for id, i in STATUS_IDS do if clay.PointerOver(cid(id)) && !(i == 0 && core.tab_harness(t^) == .Codex) do return Hit_Claude(2 + i)
+		for id, i in STATUS_IDS do if clay.PointerOver(cid(id)) && !(i == 0 && !core.harness_is_claude(core.tab_harness(t^))) do return Hit_Claude(2 + i)
 	}
 	if t, _ := held_tab(p); t == nil do return nil
 	for id, i in CLAUDE_BAR_IDS do if clay.PointerOver(cid(id)) do return Hit_Claude(i)

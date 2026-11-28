@@ -99,12 +99,15 @@ reload_message :: proc(restart: bool) -> (msg: string, can: bool) {
 // The running Claude tabs a bar is about (update: the update bar; harness .Codex: the Codex bar,
 // which has no update bar).
 claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Reload_Counts) {
-	codex := harness_is_codex(harness)
-	if codex && update do return
+	want := claude_kind_harness(harness)
+	switch want {
+	case .Codex:       if update do return // no update bar
+	case .Claude, .Pi:
+	}
 	for &s in state.open_sessions {
 		if s.home || s.machine != 0 do continue // another machine's tabs are its core's
 		for &t in s.tabs {
-			if ct, is := t.kind.(Claude_Tab); !is || t.machine != 0 || harness_is_codex(ct.harness) != codex do continue
+			if ct, is := t.kind.(Claude_Tab); !is || t.machine != 0 || claude_kind_harness(ct.harness) != want do continue
 			if t.status == .Exited && restart_waiting(t.id) && strings.has_prefix(t.reload.note, "restarting") {
 				n.reloading += 1
 				continue
@@ -126,11 +129,13 @@ claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Rel
 }
 
 claude_bar_shows :: proc(update: bool, harness := Harness.Claude) -> bool {
-	if harness_is_codex(harness) {
+	switch harness {
+	case .Codex:
 		info := state.reload.codex
 		if update || info.dismissed do return false
 		n := claude_reload_counts(false, .Codex)
 		return n.idle + n.busy + n.no_bridge + n.queued + n.reloading > 0 || info.from_save
+	case .Claude, .Pi: // Claude Code's bars, below
 	}
 	info := state.reload.claude
 	if update {
@@ -147,7 +152,7 @@ claude_reload_silent_tab :: proc(update: bool) -> (tab: ^Tab, why: string) {
 	for &s in state.open_sessions {
 		if s.home do continue
 		for &t in s.tabs {
-			if ct, is := t.kind.(Claude_Tab); !is || harness_is_codex(ct.harness) || t.status != .Running || t.reload.queued != .Restart do continue
+			if ct, is := t.kind.(Claude_Tab); !is || !harness_is_claude(ct.harness) || t.status != .Running || t.reload.queued != .Restart do continue
 			if update ? !claude_reload_outdated(&t) : !t.reload.stale do continue
 			i := strings.index(t.reload.note, CLAUDE_SILENT_NOTE)
 			if i < 0 do continue
@@ -159,7 +164,10 @@ claude_reload_silent_tab :: proc(update: bool) -> (tab: ^Tab, why: string) {
 
 // The bar's text, and whether its Restart button shows.
 claude_reload_message :: proc(update: bool, harness := Harness.Claude) -> (msg: string, can: bool) {
-	if harness_is_codex(harness) do return codex_reload_message()
+	switch harness {
+	case .Codex:       return codex_reload_message()
+	case .Claude, .Pi: // Claude Code's, below
+	}
 	n := claude_reload_counts(update)
 	head := "Claude Code settings changed"
 	if update do head = fmt.tprintf("Claude Code updated to %s", claude_version_label(state.reload.claude.version))

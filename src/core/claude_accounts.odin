@@ -174,8 +174,8 @@ chosen_of :: proc(harness: Harness) -> ^string {
 	}
 	return &state.settings.claude_account_default
 }
-@(private = "file")
-last_of :: proc(harness: Harness) -> ^string {
+// The account the user last started a tab of harness in (claude_account_pick's fallback).
+claude_account_last_of :: proc(harness: Harness) -> ^string {
 	switch harness {
 	case .Codex:       return &state.settings.codex_account_last
 	case .Claude, .Pi:
@@ -239,7 +239,7 @@ claude_accounts_refresh :: proc() {
 // A label from a folder's name: ".claude-work" -> "Work", "claude_personal" -> "Personal",
 // "acme-claude" -> "Acme-claude", ".claude" -> "Claude" (.Codex: ".codex-work" -> "Work"). Temp.
 claude_account_label_of :: proc(dir: string, harness: Harness) -> string {
-	word := harness_is_codex(harness) ? "codex" : "claude"
+	word := harness_word(harness)
 	name := filepath.base(dir)
 	name = strings.trim_left(name, ".")
 	low := strings.to_lower(name, context.temp_allocator)
@@ -272,7 +272,7 @@ Accounts_Key :: struct {
 }
 
 @(private = "file")
-accounts_cache: [2]struct {
+accounts_cache: [Harness]struct {
 	key:  Accounts_Key,
 	list: [dynamic]Claude_Account, // strings heap
 	ok:   bool,
@@ -286,7 +286,7 @@ claude_accounts :: proc(harness: Harness) -> []Claude_Account {
 	// frame: a frame or a core tick, so also while the window is hidden, and in a separate core
 	list := settings_of(harness)
 	key := Accounts_Key{frame = app_frames_called + core_loop.ticks, gen = claude_accounts_gen, settings = raw_data(list^), n = len(list^), home = home_dir_now(), def = env_default(harness), chosen = chosen_of(harness)^}
-	c := &accounts_cache[harness_is_codex(harness) ? 1 : 0]
+	c := &accounts_cache[claude_kind_harness(harness)]
 	same := c.ok && c.key.frame == key.frame && c.key.gen == key.gen && c.key.settings == key.settings && c.key.n == key.n && c.key.home == key.home && c.key.def == key.def && c.key.chosen == key.chosen
 	if !same {
 		for a in c.list {
@@ -321,7 +321,7 @@ accounts_make :: proc(harness: Harness) -> []Claude_Account {
 		if slice.contains(seen[:], real) || slice.contains(seen[:], d) do return
 		st := setting_of(d, harness)
 		if src != .Default && st != nil && st.removed do return
-		label := src == .Default ? (harness_is_codex(harness) ? "Codex" : "Claude") : claude_account_label_of(d, harness)
+		label := src == .Default ? harness_short(harness) : claude_account_label_of(d, harness)
 		if st != nil && st.label != "" do label = st.label
 		// two of one name: the later one by its folder
 		for a in out do if strings.equal_fold(a.label, label) do label = path_tilde(d)
@@ -331,7 +331,7 @@ accounts_make :: proc(harness: Harness) -> []Claude_Account {
 	def := env_default(harness)
 	add(&out, &seen, def, .Default, harness)
 	if home := home_config(harness); home != "" && home != def && path_kind(home) == .Dir do add(&out, &seen, home, .Home, harness)
-	if !harness_is_codex(harness) do for d in found_dirs do add(&out, &seen, d, .Found, harness) // Codex homes are only added by hand
+	if harness_is_claude(harness) do for d in found_dirs do add(&out, &seen, d, .Found, harness) // Codex homes are only added by hand
 	for s in settings_of(harness)^ do if s.added && path_kind(s.dir) == .Dir && !(harness_is_codex(harness) && codex_home_too_high(s.dir)) do add(&out, &seen, s.dir, .Added, harness)
 	chosen := 0
 	for a, i in out do if i > 0 && a.dir == chosen_of(harness)^ do chosen = i
@@ -370,7 +370,7 @@ claude_account_dirs :: proc(harness: Harness) -> []string {
 	}
 	add(&out, home_config(harness), harness)
 	add(&out, env_default(harness), harness)
-	if !harness_is_codex(harness) do for d in found_dirs do add(&out, d, harness)
+	if harness_is_claude(harness) do for d in found_dirs do add(&out, d, harness)
 	// a removed folder stays guarded while it holds Claude Code's (Codex's) files (a hand-added
 	// one without them was never Claude's: removing it gives it back)
 	for s in settings_of(harness)^ do if !s.removed || marked(s.dir, harness) do add(&out, s.dir, harness)
@@ -391,7 +391,7 @@ claude_account_resolve :: proc(name: string, harness: Harness) -> (dir: string, 
 		if i > 0 do strings.write_string(&b, ", ")
 		strings.write_string(&b, a.label)
 	}
-	return "", fmt.tprintf("no such %s account (Settings → %s accounts: %s)", harness_is_codex(harness) ? "Codex" : "Claude", harness_is_codex(harness) ? "Codex" : "Claude", strings.to_string(b))
+	return "", fmt.tprintf("no such %s account (Settings → %s accounts: %s)", harness_short(harness), harness_short(harness), strings.to_string(b))
 }
 
 // The folder a tab or record's account is ("" = the default: legacy entries). Temp.
@@ -422,7 +422,7 @@ claude_account_tag :: proc(account: string, harness: Harness) -> string {
 claude_account_pick :: proc(p: ^Project, harness: Harness) -> string {
 	if p != nil do for r in state.claude_history do if r.harness == harness && r.project == p.cwd && r.account != "" && claude_account_known(r.account, harness) do return r.account
 	if d := chosen_of(harness)^; d != "" && claude_account_known(d, harness) do return d
-	if l := last_of(harness)^; l != "" && claude_account_known(l, harness) do return l
+	if l := claude_account_last_of(harness)^; l != "" && claude_account_known(l, harness) do return l
 	return env_default(harness)
 }
 
@@ -452,8 +452,8 @@ claude_account_env :: proc(account: string, harness: Harness) -> []string {
 claude_accounts_restore :: proc(st: json.Object) {
 	heap := runtime.heap_allocator()
 	claude_accounts_gen += 1
-	for harness in ([2]Harness{.Claude, .Codex}) {
-		key := harness_is_codex(harness) ? "codex_" : "claude_"
+	for harness in CLAUDE_ACCOUNT_HARNESSES {
+		key := strings.concatenate({harness_word(harness), "_"}, context.temp_allocator)
 		list_now := settings_of(harness)
 		if list, ok := st[strings.concatenate({key, "accounts"}, context.temp_allocator)].(json.Array); ok {
 			for x in list_now^ {
@@ -476,8 +476,8 @@ claude_accounts_restore :: proc(st: json.Object) {
 			}
 		}
 		if l, ok := st[strings.concatenate({key, "account_last"}, context.temp_allocator)].(json.String); ok && filepath.is_abs(string(l)) {
-			delete(last_of(harness)^, heap)
-			last_of(harness)^ = strings.clone(clean_dir(string(l)), heap)
+			delete(claude_account_last_of(harness)^, heap)
+			claude_account_last_of(harness)^ = strings.clone(clean_dir(string(l)), heap)
 		}
 		if l, ok := st[strings.concatenate({key, "account_default"}, context.temp_allocator)].(json.String); ok && filepath.is_abs(string(l)) {
 			delete(chosen_of(harness)^, heap)
@@ -518,8 +518,8 @@ claude_account_items :: proc(items: ^[dynamic]Menu_Item, label: string, cmd: Com
 		return
 	}
 	accts := claude_accounts(harness)
-	if len(accts) < 2 || !(harness_is_codex(harness) ? codex_installed() : claude_installed()) {
-		append(items, Menu_Item{label = harness_is_codex(harness) ? codex_label(label) : claude_label(label), cmd = cmd})
+	if len(accts) < 2 || !harness_tab_installed(harness) {
+		append(items, Menu_Item{label = harness_tab_label(harness, label), cmd = cmd})
 		return
 	}
 	pick := claude_account_pick(find_project(pid), harness)
@@ -546,8 +546,8 @@ claude_account_dir_refused :: proc(d: string, harness: Harness) -> string {
 		rx := fs_real(x)
 		return x == d || rx == rd || within(x, d) || within(rx, rd)
 	}
-	what := harness_is_codex(harness) ? "a Codex home" : "a Claude Code config folder"
-	pick := harness_is_codex(harness) ? "pick the Codex home itself" : "pick the Claude Code config folder itself"
+	what := claude_account_what(harness)
+	pick := fmt.tprintf("pick the %s itself", claude_account_noun(harness))
 	if d == "/" || holds(d, rd, h) || (harness_is_codex(harness) && codex_home_too_high(d)) do return fmt.tprintf("%s is not your home folder or above it", what)
 	for p in state.projects do if p.machine == 0 && holds(d, rd, p.cwd) do return fmt.tprintf("it holds the project %s: %s", p.label != "" ? p.label : p.cwd, pick)
 	if holds(d, rd, state.settings.home_dir) do return fmt.tprintf("it holds Deckhand's main folder: %s", pick)
@@ -555,12 +555,17 @@ claude_account_dir_refused :: proc(d: string, harness: Harness) -> string {
 	// never one harness's folder as the other's, nor (a Codex home) one inside another: one guard
 	// would cover the other's files. The same harness's own folder: itself (a removed one added
 	// again; a listed one: "already an account")
-	for same in ([2]bool{true, false}) {
-		if !harness_is_codex(harness) && same do continue // Claude's own folders nest as before
-		other := same ? harness : harness_is_codex(harness) ? Harness.Claude : Harness.Codex
+	// the harness's own first, then each other's
+	own := claude_kind_harness(harness)
+	order := make([dynamic]Harness, 0, len(CLAUDE_ACCOUNT_HARNESSES), context.temp_allocator)
+	append(&order, own)
+	for o in CLAUDE_ACCOUNT_HARNESSES do if o != own do append(&order, o)
+	for other in order {
+		same := other == own
+		if harness_is_claude(harness) && same do continue // Claude's own folders nest as before
 		for o in claude_account_dirs(other) {
 			if same && (o == d || fs_real(o) == rd) do continue
-			if holds(d, rd, o) || holds(o, fs_real(o), d) do return fmt.tprintf("it is, is inside, or holds %s (%s)", harness_is_codex(other) ? "a Codex home" : "a Claude Code config folder", path_tilde(o))
+			if holds(d, rd, o) || holds(o, fs_real(o), d) do return fmt.tprintf("it is, is inside, or holds %s (%s)", claude_account_what(other), path_tilde(o))
 		}
 	}
 	return ""
@@ -634,7 +639,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		claude_harness_check(c.harness)
 		d, err := claude_account_resolve(c.account, c.harness)
 		if err != "" || d == "" do return fail(err != "" ? err : "account is needed"), false
-		if d == env_default(c.harness) do return fail(harness_is_codex(c.harness) ? "the default account stays (it is what `codex` uses in your shell)" : "the default account stays (it is what `claude` uses in your shell)"), false
+		if d == env_default(c.harness) do return fail(fmt.tprintf("the default account stays (it is what `%s` uses in your shell)", harness_word(c.harness))), false
 		st := setting_of(d, c.harness)
 		if st == nil {
 			list := settings_of(c.harness)
@@ -643,7 +648,7 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		}
 		st.removed = true
 		st.added = false
-		for s in ([2]^string{last_of(c.harness), chosen_of(c.harness)}) do if s^ == d {
+		for s in ([2]^string{claude_account_last_of(c.harness), chosen_of(c.harness)}) do if s^ == d {
 			delete(s^, heap)
 			s^ = ""
 		}
@@ -666,8 +671,8 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 
 // The snapshot's accounts (no secrets: labels and folders): Claude's, then Codex's.
 claude_accounts_json :: proc(b: ^strings.Builder) {
-	for harness in ([2]Harness{.Claude, .Codex}) {
-		strings.write_string(b, harness_is_codex(harness) ? `,"codex_accounts":[` : `,"claude_accounts":[`)
+	for harness in CLAUDE_ACCOUNT_HARNESSES {
+		fmt.sbprintf(b, `,"%s_accounts":[`, harness_word(harness))
 		for a, i in claude_accounts(harness) {
 			if i > 0 do strings.write_byte(b, ',')
 			strings.write_string(b, `{"label":`)

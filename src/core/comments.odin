@@ -844,7 +844,7 @@ claude_send_refusal :: proc(tab: ^Tab) -> string {
 	case "Claude is working", "sending":           return "Claude is working: wait for its turn to end"
 	case "Claude is waiting for you":               return "Claude is waiting for you: answer Claude first"
 	case "Claude is starting":                      return "Claude is starting: wait until it is ready"
-	case "you are typing a message":                return harness_is_codex(ct.harness) ? "you are typing a message in Codex: send or clear it first" : "you are typing a message in Claude: send or clear it first"
+	case "you are typing a message":                return fmt.tprintf("you are typing a message in %s: send or clear it first", harness_short(ct.harness))
 	case "Codex is working":                        return "Codex is working: wait for its turn to end"
 	case "Codex is waiting for you":                return "Codex is waiting for you: answer Codex first"
 	}

@@ -45,7 +45,12 @@ pane_drop_tab_of :: proc(tab: ^Tab) -> Pane_Drop_Tab {
 	switch k in tab.kind {
 	case Shell_Tab:  return live ? .Terminal : .Exited
 	case Pi_Tab:     return live ? .Agent : .Exited
-	case Claude_Tab: return !live ? .Exited : harness_is_codex(k.harness) ? .Codex : .Agent
+	case Claude_Tab:
+		if !live do return .Exited
+		switch k.harness {
+		case .Codex:       return .Codex
+		case .Claude, .Pi: return .Agent
+		}
 	case Editor_Tab, Markdown_Tab, Browser_Tab, Changes_Tab, App_Tab: return .Document
 	}
 	return .Nothing

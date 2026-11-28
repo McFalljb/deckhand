@@ -509,7 +509,7 @@ sessions_with_new :: proc(section: Sort_Section, list: []Session, project: u64 =
 claude_rows :: proc(p: Project, out: ^[dynamic]Session) {
 	row :: proc(r: Claude_Record) -> Session {
 		t := time.unix(r.used, 0)
-		s := Session{id = r.id, title = r.title, untitled = harness_is_codex(r.harness) ? "Untitled Codex session" : "Untitled Claude session", when_ = utc_minute(t), modified = t, claude = true, account = r.account, codex = harness_is_codex(r.harness)}
+		s := Session{id = r.id, title = r.title, untitled = harness_untitled(r.harness), when_ = utc_minute(t), modified = t, claude = true, account = r.account, codex = harness_is_codex(r.harness)}
 		if f := claude_disk_of(r.id); f != nil {
 			if f.created != {} do s.when_ = utc_minute(f.created)
 			s.gone = f.gone

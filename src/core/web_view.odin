@@ -456,10 +456,13 @@ web_view_new_choices :: proc(b: ^strings.Builder) {
 	tabs :: proc(b: ^strings.Builder, no: u64, harness: Harness) {
 		strings.write_byte(b, '[')
 		on: bool
-		if no == 0 do on = harness_is_codex(harness) ? codex_installed() : claude_installed()
+		if no == 0 do on = harness_tab_installed(harness)
 		else {
 			_, claude, cx := machine_harnesses(no)
-			on = harness_is_codex(harness) ? cx : claude
+			switch harness {
+			case .Codex:       on = cx
+			case .Claude, .Pi: on = claude
+			}
 		}
 		if on {
 			items := make([dynamic]Menu_Item, context.temp_allocator)

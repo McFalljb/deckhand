@@ -146,6 +146,9 @@ def main():
         # the zstd decoder the core links (src/zstd): build.sh builds it too
         if subprocess.run([os.path.join(ROOT, "scripts", "build-zstd.sh")]).returncode != 0:
             sys.exit("unit.py: scripts/build-zstd.sh failed")
+        # SQLite the core links (src/sqlite, read only): build.sh builds it too
+        if subprocess.run([os.path.join(ROOT, "scripts", "build-sqlite.sh")]).returncode != 0:
+            sys.exit("unit.py: scripts/build-sqlite.sh failed")
         for pkg, binary, _ in packages():
             if subprocess.run(build_cmd(pkg, binary)).returncode != 0:
                 sys.exit(f"unit.py: the test build failed: {binary}")

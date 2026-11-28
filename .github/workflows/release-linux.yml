@@ -17,6 +17,8 @@ on:
       - scripts/pack-linux.sh
       - scripts/build-zstd.sh
       - vendor/zstd/**
+      - scripts/build-sqlite.sh
+      - vendor/sqlite/**
       - scripts/check-release-build.sh
       - tests/linux-release-check.sh
   # (GitHub runs it by hand only once this file is on main)

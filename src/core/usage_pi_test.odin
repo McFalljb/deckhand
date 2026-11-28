@@ -116,6 +116,7 @@ usage_pi_scan_and_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, oc_row.line, "7d $0.19")
 }
 
+when TEST_HOOKS {
 @(test)
 usage_pi_incremental_cache :: proc(t: ^testing.T) {
 	usage_pi_reset_for_test()
@@ -158,3 +159,4 @@ usage_pi_incremental_cache :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(r4.entries), 0)
 	usage_pi_result_free(r4)
 }
+} // when TEST_HOOKS

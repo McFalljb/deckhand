@@ -962,8 +962,9 @@ disk_banner_keeps_its_buttons :: proc(t: ^testing.T) {
 }
 
 // The USAGE section (ui_usage.odin): every kind of row (bars near and at their limits, a reset
+// Usage rows (ui_usage.odin): every state (fresh, warm, full/limit reached, reset time
 // passed, faded, no plan limits, signed out, a long error, a long name), unfolded and folded, in
-// the narrowest left column and the default one, every look: no text or icon overlaps another or
+// a narrow right sidebar and the default one, every look: no text or icon overlaps another or
 // leaves the column, and every bar's percent is drawn.
 @(test)
 usage_section_layout :: proc(t: ^testing.T) {
@@ -985,17 +986,18 @@ usage_section_layout :: proc(t: ^testing.T) {
 	defer {
 		state.usage = saved
 		state.sidebar.folded[.Usage] = false
-		state.layout.left_width = core.LEFT_WIDTH_DEFAULT
+		state.layout.right_width = core.RIGHT_WIDTH_DEFAULT
+		state.layout.right_open = true
 	}
 	state.usage = entries
-	state.layout.left_open, state.layout.left_tab = true, .Sessions
+	state.layout.right_open = true
 	for folded in ([]bool{false, true}) {
 		state.sidebar.folded[.Usage] = folded
-		for lw in ([]f32{200, core.LEFT_WIDTH_DEFAULT}) {
-			state.layout.left_width = lw
+		for rw in ([]f32{200, core.RIGHT_WIDTH_DEFAULT}) {
+			state.layout.right_width = rw
 			for look in core.Theme_Id {
 				state.settings.theme = look
-				where_ := fmt.tprintf("usage folded=%v left=%v %v", folded, lw, look)
+				where_ := fmt.tprintf("usage folded=%v right=%v %v", folded, rw, look)
 				cmds := ui_layout(1280, AUDIT_H)
 				for b in audit(cmds, where_, 1280) do testing.expectf(t, false, "%s", b)
 				// every row drawn, and each bar's percent (a narrow column drops the reset time first)
@@ -1012,8 +1014,8 @@ usage_section_layout :: proc(t: ^testing.T) {
 }
 
 // Review #1: the window tells the core the USAGE section can be seen (usage_visible) only when it
-// was drawn unfolded in the open left column's Sessions tab, By project: not folded, on the Files
-// or Jobs tab, in the Attention view, or with the column closed.
+// was drawn unfolded in the open right sidebar: not folded or with the right sidebar closed.
+// Switching or closing the left sidebar does not hide it.
 @(test)
 usage_visible_only_when_drawn :: proc(t: ^testing.T) {
 	context.allocator = au_reset("")
@@ -1025,27 +1027,25 @@ usage_visible_only_when_drawn :: proc(t: ^testing.T) {
 		state.sidebar.folded[.Usage] = false
 		state.sidebar.view = .Projects
 		state.layout.left_open, state.layout.left_tab = true, .Sessions
+		state.layout.right_open = true
 	}
 	state.usage = []core.Usage_Account{{key = "codex:/a", home = "/a", label = "Codex", status = .Ok, read_at = now - 60, windows = []core.Usage_Window{{used_percent = 42, window_mins = 300}}}}
 	shown :: proc() -> bool {
 		ui_layout(1280, AUDIT_H)
 		return usage_visible_now()
 	}
-	state.layout.left_open, state.layout.left_tab, state.sidebar.view = true, .Sessions, .Projects
+	state.layout.right_open, state.sidebar.folded[.Usage] = true, false
 	testing.expect(t, shown(), "drawn: visible")
 	state.sidebar.folded[.Usage] = true
 	testing.expect(t, !shown(), "folded")
 	state.sidebar.folded[.Usage] = false
 	state.layout.left_tab = .Files
-	testing.expect(t, !shown(), "the Files tab")
-	state.layout.left_tab = .Jobs
-	testing.expect(t, !shown(), "the Jobs tab")
-	state.layout.left_tab = .Sessions
-	state.sidebar.view = .Attention
-	testing.expect(t, !shown(), "the Attention view")
-	state.sidebar.view = .Projects
+	testing.expect(t, shown(), "left column on Files tab: right sidebar still shows usage")
 	state.layout.left_open = false
-	testing.expect(t, !shown(), "the column closed")
-	state.layout.left_open = true
+	testing.expect(t, shown(), "left column closed: right sidebar still shows usage")
+	state.layout.left_open, state.layout.left_tab = true, .Sessions
+	state.layout.right_open = false
+	testing.expect(t, !shown(), "right column closed")
+	state.layout.right_open = true
 	testing.expect(t, shown(), "back")
 }

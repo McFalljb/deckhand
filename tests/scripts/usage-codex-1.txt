@@ -43,11 +43,11 @@ shot usage-codex/section
 hover usagerow 0
 wait 700
 shot usage-codex/hover
-# a narrow column: every percent still shows
-ui_command {"type":"set_layout","left_width":200}
+# a narrow right sidebar: every percent still shows
+ui_command {"type":"set_layout","right_width":200}
 wait 300
 shot usage-codex/narrow
-ui_command {"type":"set_layout","left_width":300}
+ui_command {"type":"set_layout","right_width":320}
 wait 200
 # Refresh usage from the palette: every home read again (Key's now fails: its last good read stays)
 replace_in_file $homedir/codex-key/fake-usage.json apikey|error

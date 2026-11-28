@@ -640,7 +640,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 			if len(state.pending_confirmations) > 0 do confirm_bar(state.pending_confirmations[0])
 			if clay.UI(clay.ID("body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight}}) {
 				centre(cs)
-				if state.layout.right_open do right_column(cs)
+				if state.layout.right_open do right_column(cs, h)
 				if state.layout.drawer_pinned do drawer_pinned_column()
 			}
 		}
@@ -1313,7 +1313,7 @@ panels_scroll_clamp :: proc() -> bool {
 // Right column: the current session's pi tab panels, published by its
 // bridge (subagents, shells, todos), as foldable sections.
 @(private = "file")
-right_column :: proc(cs: ^core.Open_Session) {
+right_column :: proc(cs: ^core.Open_Session, h: f32) {
 	th := theme()
 	_, right := column_widths()
 	col_w := right * app.dpi
@@ -1354,6 +1354,7 @@ right_column :: proc(cs: ^core.Open_Session) {
 				}
 			}
 		}
+		usage_section(inner_w - px(2 * PAD_ROW), h) // pinned at the foot of the right sidebar (ui_usage.odin)
 	}
 }
 
@@ -1595,8 +1596,11 @@ ui_hit :: proc() -> Hit {
 	if h := files_hit(); h != nil do return h
 	if h := jobs_hit(); h != nil do return h
 	if h := sidebar_hit(); h != nil do return h
-	if pt := core.right_panels_tab(core.cur()); pt != nil && state.layout.right_open {
-		for p, i in pt.panels do if panel_has_body(p) && clay.PointerOver(clay.ID("panelhead", u32(i))) do return Hit_Panel_Head(p.id)
+	if state.layout.right_open {
+		if h := usage_hit(); h != nil do return h
+		if pt := core.right_panels_tab(core.cur()); pt != nil {
+			for p, i in pt.panels do if panel_has_body(p) && clay.PointerOver(clay.ID("panelhead", u32(i))) do return Hit_Panel_Head(p.id)
+		}
 	}
 	if cs := core.cur(); cs != nil {
 		for t, i in cs.tabs do if clay.PointerOver(clay.ID("tabclose", u32(i))) do return Hit_Close_Tab(t.id)

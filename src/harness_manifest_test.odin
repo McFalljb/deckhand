@@ -76,10 +76,6 @@ item_of :: proc(items: []core.Harness_Item, id: string) -> core.Harness_Item {
 harness_manifest_rows_are_whole :: proc(t: ^testing.T) {
 	ids := make(map[string]bool, allocator = context.temp_allocator)
 	for h in core.Harness {
-		// Antigravity has no row yet: its install (Google's installer) and version (agy_detect)
-		// come with the accounts step (PR #211's agy_install.odin); the setup sheet and Settings
-		// skip a harness without one
-		if h == .Agy do continue
 		n := 0
 		for r in core.HARNESS_MANIFEST do if r.harness == h && r.kind == .Harness do n += 1
 		testing.expectf(t, n == 1, "%v has one harness row (%d)", h, n)
@@ -90,7 +86,9 @@ harness_manifest_rows_are_whole :: proc(t: ^testing.T) {
 		testing.expectf(t, r.why != "" && r.source != "", "%s has a reason and a source", r.id)
 		switch r.kind {
 		case .Built_In:    testing.expectf(t, r.install == "" && r.need == .Required, "%s ships in Deckhand: nothing to install", r.id)
-		case .Harness:     testing.expectf(t, r.install != "", "%s has an install command", r.id)
+		case .Harness:
+			if r.detect == .Agy do testing.expectf(t, r.install == "", "%s uses Install agy… (agy_install.odin)", r.id)
+			else do testing.expectf(t, r.install != "", "%s has an install command", r.id)
 		case .Third_Party:
 			// agy: no checklist command (Install agy… is the Settings row's own: agy_install.odin; agy is never run)
 			if r.detect == .Agy do testing.expectf(t, r.install == "" && r.update_any == "", "%s is never installed by Deckhand", r.id)
@@ -359,6 +357,21 @@ harness_checklist_states :: proc(t: ^testing.T) {
 	f.asking[.Pi] = true
 	pi = item_of(core.harness_checklist(f), "pi")
 	testing.expect(t, pi.state == .Unchecked && pi.action == .None && pi.version == "" && core.harness_item_text(pi) == pi.note && pi.note != "", core.harness_item_text(pi))
+
+	// Antigravity tabs row: missing (no shell command: Settings' Install agy… handles it), ok,
+	// too old, and asking
+	f = facts_both(root)
+	ag := item_of(core.harness_checklist(f), "agy")
+	testing.expect(t, ag.state == .Missing && ag.action == .None && ag.command == "", "agy missing")
+	f.installed[.Agy], f.bin[.Agy], f.version[.Agy] = true, "/u/.local/bin/agy", "1.5.18"
+	ag = item_of(core.harness_checklist(f), "agy")
+	testing.expect(t, ag.state == .Ok && ag.version == "1.5.18" && ag.where_ == "/u/.local/bin/agy" && core.harness_item_text(ag) == "1.5.18", core.harness_item_text(ag))
+	f.version[.Agy] = "1.5.0"
+	ag = item_of(core.harness_checklist(f), "agy")
+	testing.expect(t, ag.state == .Too_Old && ag.action == .None && strings.contains(ag.note, core.AGY_RECOMMENDED_VERSION), ag.note)
+	f.bin[.Agy], f.version[.Agy], f.asking[.Agy] = "", "", true
+	ag = item_of(core.harness_checklist(f), "agy")
+	testing.expect(t, ag.state == .Unchecked && strings.contains(ag.note, "Antigravity"), ag.note)
 }
 
 @(test)

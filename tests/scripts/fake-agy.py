@@ -38,7 +38,7 @@ BEL = "\x07"
 PASTE_START = ESC + "[200~"
 PASTE_END = ESC + "[201~"
 LOG = os.environ.get("FAKE_AGY_LOG", "")
-VALUE_FLAGS = {"--model", "--effort", "--mode", "--add-dir", "--agent", "--conversation"}
+VALUE_FLAGS = {"--model", "--effort", "--mode", "--add-dir", "--agent", "--conversation", "--gemini_dir", "--app_data_dir"}
 SWITCHES = {"--dangerously-skip-permissions", "--sandbox"}
 NEVER_ENV = ("DECKHAND_CLAUDE_TOKEN", "DECKHAND_SOCKET", "DECKHAND_CLAUDE_TAB", "DECKHAND_CLAUDE_ACCOUNT", "DECKHAND_CODEX_ACCOUNT", "PI_DESK_CLAUDE_TOKEN", "AGY_CLI_DISABLE_AUTO_UPDATE", "GEMINI_HOME")
 
@@ -129,11 +129,33 @@ def main():
     argv = sys.argv[1:]
     why = check_args(argv)
     bad_env = [n for n in NEVER_ENV if n in os.environ]
-    log({"argv": argv, "env_ok": not bad_env})
+    gemini_dir = ""
+    app_data_dir = ""
+    user_argv = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--gemini_dir" and i + 1 < len(argv):
+            gemini_dir = argv[i + 1]
+            i += 2
+        elif argv[i] == "--app_data_dir" and i + 1 < len(argv):
+            app_data_dir = argv[i + 1]
+            i += 2
+        else:
+            user_argv.append(argv[i])
+            i += 1
+    log({
+        "argv": user_argv,
+        "gemini_dir": gemini_dir,
+        "app_data_dir": app_data_dir,
+        "file_storage": os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", ""),
+        "env_ok": not bad_env,
+    })
     if why:
         out("FAKE AGY ARGS BAD: " + why + "\r\n")
         sys.exit(3)
-    out("FAKE AGY ARGS OK " + " ".join(argv) + "\r\n")
+    out("FAKE AGY ARGS OK " + " ".join(user_argv) + "\r\n")
+    if gemini_dir:
+        out("FAKE AGY DIR " + gemini_dir + "\r\n")
     if "--conversation" in argv:
         out("resume " + argv[argv.index("--conversation") + 1] + "\r\n")
     out(("FAKE AGY ENV BAD: " + ",".join(bad_env)) if bad_env else "FAKE AGY ENV OK")

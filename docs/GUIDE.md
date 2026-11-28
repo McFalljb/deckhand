@@ -1614,14 +1614,21 @@ An Antigravity tab runs Google's [Antigravity CLI](https://antigravity.google/do
 (`agy`) in a terminal tab, in the session's folder, with your login shell's environment and
 **agy's own sign-in and settings**. Deckhand adds no settings, hooks, plugins or permission flags:
 agy's own prompts are the only approvals, and agy keeps updating itself as it does in a terminal.
-Tabs use the same agy folder as pi's Antigravity models (agy's `antigravity-acp`), so your sign-in
-and conversations are shared with them; an agy that no longer takes that folder runs on its
-default one, and the tab says so. This is a first step: no accounts, rows or resume yet.
+Tabs use your configured Antigravity account profile (`--gemini_dir` and `--app_data_dir
+antigravity-acp`, shared with pi's Antigravity models, see
+[Antigravity accounts](#antigravity-accounts)); an agy that no longer takes those flags runs on its
+default folder, and the tab says so.
 
-- **Start one**: **New session** and pick **Antigravity** (listed once agy is installed), **New
-  Antigravity tab** in a project's menu, **New Antigravity tab here** in a session's menu, or the
-  palette's **New Antigravity tab** (in the session on screen). **New Antigravity tab with
-  flags…** (the tab strip's **+**, a project's menu, the palette) asks for flags first.
+- **Start one**: **New session** and pick **Antigravity** (listed once agy is installed; once per
+  account when you have several), **New Antigravity tab** in a project's menu, **New Antigravity tab
+  here** in a session's menu, or the palette's **New Antigravity tab** (in the session on screen).
+  **New Antigravity tab with flags…** (the tab strip's **+**, a project's menu, the palette) asks
+  for flags first.
+- **Accounts**: Antigravity tabs share the accounts listed in Settings › Coding agents › Antigravity
+  (`accounts.json`, see [Antigravity accounts](#antigravity-accounts)). With one account there is no
+  account UI; with several, the picker and menus list each account and tabs show their account's
+  name. Only the keychain account uses the system keychain; every other account runs with file token
+  storage (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`) so signing in never overwrites the keychain sign-in.
 - **Status**: agy reports its own status, so its tab and session get the same marks, bell entries
   and counts as a Claude tab (working, waiting for your approval, done). agy says "Sign in
   required" for a moment each time it starts: Deckhand waits 3 seconds before showing it, so a
@@ -2072,10 +2079,12 @@ recommended items. **Install…**, **Update…** and **Show…** open the setup 
 step, where the command shows and runs. **Refresh** looks again. pi's card shows only when pi is
 installed; Claude Code's files once it has been used.
 
-pi's card also has **Antigravity (through pi)**: whether Google's Antigravity CLI (agy) is there
-for pi's Antigravity models (see [Google Antigravity in pi tabs](#google-antigravity-in-pi-tabs-preview)).
+pi's card also has **Antigravity (through pi)**, and Antigravity's card has **Antigravity tabs**:
+whether Google's Antigravity CLI (agy) is there for pi's Antigravity models (see
+[Google Antigravity in pi tabs](#google-antigravity-in-pi-tabs-preview)) and Antigravity tabs (see
+[Antigravity tabs](#antigravity-tabs)).
 Deckhand finds it the way pi does: the path set with `/antigravity path`, else `agy` on your
-`PATH`, and shows the version agy last reported in a pi tab. It never runs agy to look.
+`PATH` (or `~/.local/bin`), and shows the version agy last reported. It never runs agy to look.
 
 On a Mac the row offers **Install agy…** when agy is missing, and **Update agy…** when the agy
 it found is `~/.local/bin/agy` (where Google's installer puts it) and older than 1.5.18; an agy

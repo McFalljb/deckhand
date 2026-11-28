@@ -546,7 +546,11 @@ wire_read_struct :: proc(v: json.Value, data: rawptr, name: string, st: runtime.
 				if !is do return strings.concatenate({".", st.names[k], ": wants true or false"}, context.temp_allocator)
 				cx = bool(b)
 			}
-			(^Harness)(rawptr(uintptr(data) + st.offsets[k]))^ = cx ? .Codex : .Claude
+			h := cx ? Harness.Codex : Harness.Claude
+			if name == "Claude_Record" {
+				if hs, hok := obj["harness"].(json.String); hok && hs == "agy" do h = .Agy
+			}
+			(^Harness)(rawptr(uintptr(data) + st.offsets[k]))^ = h
 			continue
 		}
 		x, has := obj[wire_key(st.names[k], st.tags[k])]

@@ -694,6 +694,7 @@ workspace_json :: proc() -> string {
 	if st.claude_account_default != "" do ks(&w, "claude_account_default", st.claude_account_default)
 	if st.codex_account_last != "" do ks(&w, "codex_account_last", st.codex_account_last)
 	if st.codex_account_default != "" do ks(&w, "codex_account_default", st.codex_account_default)
+	if st.agy_account_last != "" do ks(&w, "agy_account_last", st.agy_account_last)
 	if st.home_dir != "" do ks(&w, "home_dir", st.home_dir)
 	if st.folders != {} {
 		k(&w, "folders")

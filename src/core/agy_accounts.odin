@@ -946,6 +946,23 @@ agy_account_holding :: proc(path: string) -> string {
 
 // ---- commands ----
 
+// The account whose profile folder is dir (exact or real path; ok false: none). Temp.
+agy_account_by_dir :: proc(dir: string) -> (a: Agy_Account, ok: bool) {
+	c := clean_abs(dir)
+	if c == "" do return {}, false
+	rc := fs_real(c)
+	for x in agy_accounts() {
+		if x.dir == c || (rc != "" && fs_real(x.dir) == rc) do return x, true
+	}
+	return {}, false
+}
+
+// Whether any configured Google account holds the OS keychain.
+agy_keychain_exists :: proc() -> bool {
+	for a in agy_accounts() do if a.keyring do return true
+	return false
+}
+
 // The account named by its name, label (any case) or folder; err says which there are.
 agy_account_resolve :: proc(name: string) -> (a: Agy_Account, err: string) {
 	n := strings.trim_space(name)
@@ -1107,7 +1124,12 @@ agy_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: 
 		if a.keyring do return fail(agy_keyring_remove_hint(a.name)), false
 		// the folder is never deleted: it is remembered as removed (and stays guarded while it holds agy's files)
 		ed := Edit{remove = true, name = a.name, dir = path_kind(a.dir) == .Dir ? a.dir : ""}
-		return run(&ed)
+		res, ch := run(&ed)
+		if ch && state.settings.agy_account_last == a.dir {
+			delete(state.settings.agy_account_last, runtime.heap_allocator())
+			state.settings.agy_account_last = ""
+		}
+		return res, ch
 	case Set_Antigravity_Account_Default:
 		name := ""
 		if strings.trim_space(c.account) != "" {

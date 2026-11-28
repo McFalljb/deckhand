@@ -36,6 +36,21 @@ ag_cmd :: proc(dir: string) -> string {
 }
 
 @(private = "file")
+ag_saved_data: string
+@(private = "file")
+ag_saved_data_ok: bool
+@(private = "file")
+ag_saved_disable_upd: string
+@(private = "file")
+ag_saved_disable_upd_ok: bool
+@(private = "file")
+ag_saved_file_tok: string
+@(private = "file")
+ag_saved_file_tok_ok: bool
+@(private = "file")
+ag_data_tmp: string
+
+@(private = "file")
 ag_reset :: proc() -> runtime.Allocator {
 	context.allocator = runtime.heap_allocator()
 	for _, t in core.terms {
@@ -50,19 +65,34 @@ ag_reset :: proc() -> runtime.Allocator {
 	core.persist = {}
 	core.platform = {quit = proc() {}}
 	win_os = {set_clipboard = proc(s: string) {}}
+	ag_saved_data, ag_saved_data_ok = os.lookup_env("DECKHAND_DATA_DIR", runtime.heap_allocator())
+	ag_saved_disable_upd, ag_saved_disable_upd_ok = os.lookup_env("AGY_CLI_DISABLE_AUTO_UPDATE", runtime.heap_allocator())
+	ag_saved_file_tok, ag_saved_file_tok_ok = os.lookup_env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", runtime.heap_allocator())
+	ag_data_tmp = ag_dir("data")
+	os.set_env("DECKHAND_DATA_DIR", ag_data_tmp)
+	os.unset_env("AGY_CLI_DISABLE_AUTO_UPDATE")
+	os.unset_env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	os.set_env("DECKHAND_CLAUDE_CMD", "sleep 30")
 	os.set_env("DECKHAND_AGY_CMD", "sleep 30")
 	core.harness_found[.Agy] = .Yes
 	core.claude_status_reset()
+	core.agy_accounts_gen += 1
 	return runtime.heap_allocator()
 }
 
 @(private = "file")
 ag_done :: proc() {
 	os.unset_env("DECKHAND_AGY_CMD")
+	if ag_saved_data_ok do os.set_env("DECKHAND_DATA_DIR", ag_saved_data)
+	else do os.unset_env("DECKHAND_DATA_DIR")
+	if ag_saved_disable_upd_ok do os.set_env("AGY_CLI_DISABLE_AUTO_UPDATE", ag_saved_disable_upd)
+	else do os.unset_env("AGY_CLI_DISABLE_AUTO_UPDATE")
+	if ag_saved_file_tok_ok do os.set_env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", ag_saved_file_tok)
+	else do os.unset_env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
 	core.harness_found[.Agy] = .Unknown
+	core.agy_accounts_gen += 1
 }
 
 @(private = "file")
@@ -106,7 +136,9 @@ agy_user_flags :: proc(t: ^testing.T) {
 		{"--remote-agent", "--remote-agent is refused: a remote agent runs elsewhere, not in this tab"},
 		{"--remote-control", "--remote-control is refused: a remote connection is not the tab's"},
 		{"--gemini_dir=/x", "--gemini_dir is refused: Deckhand picks agy's folder"},
+		{"--gemini-dir=/x", "--gemini-dir is refused: Deckhand picks agy's folder"},
 		{"--app_data_dir", "--app_data_dir is refused: Deckhand picks agy's folder"},
+		{"--app-data-dir", "--app-data-dir is refused: Deckhand picks agy's folder"},
 	}
 	for b in bad do testing.expect_value(t, core.agy_args_check({b[0]}), b[1])
 	// a word: a subcommand (acp, plugin, update…) or a prompt
@@ -146,24 +178,34 @@ agy_argv :: proc(t: ^testing.T) {
 	testing.expect(t, core.agy_id_ok(id) && !core.agy_id_ok("abc") && !core.agy_id_ok(""))
 }
 
-// AGY_TAB_CMD under /bin/sh: agy from PATH, else ~/.local/bin; --app_data_dir antigravity-acp when
-// that agy takes it (its `help` exits 0 with it), else agy's default folder with a note; not found:
-// how to install it, exit 127.
+// AGY_TAB_CMD under /bin/sh: agy from PATH, else ~/.local/bin; --gemini_dir (when _dh_agy_dir is
+// set) and --app_data_dir antigravity-acp when that agy takes them (its `help` exits 0), else
+// fallback with a note; not found: how to install it, exit 127.
 @(test)
 agy_tab_cmd_script :: proc(t: ^testing.T) {
-	run :: proc(home, path: string, args: ..string) -> (out: string, code: i32) {
+	run_script :: proc(script, home, path: string, args: ..string) -> (out: string, code: i32) {
 		argv := make([dynamic]string, context.temp_allocator)
-		append(&argv, "/usr/bin/env", "-i", fmt.tprintf("HOME=%s", home), fmt.tprintf("PATH=%s", path), "/bin/sh", "-c", core.AGY_TAB_CMD, "agy")
+		append(&argv, "/usr/bin/env", "-i", fmt.tprintf("HOME=%s", home), fmt.tprintf("PATH=%s", path), "/bin/sh", "-c", script, "agy")
 		append(&argv, ..args)
 		desc := os.Process_Desc{command = argv[:]}
 		state, stdout, stderr, err := os.process_exec(desc, context.temp_allocator)
 		if err != nil do return "", -1
 		return strings.concatenate({string(stdout), string(stderr)}, context.temp_allocator), i32(state.exit_code)
 	}
-	stub :: proc(dir: string, takes_flag: bool) {
+	run :: proc(home, path: string, args: ..string) -> (out: string, code: i32) {
+		return run_script(core.AGY_TAB_CMD, home, path, ..args)
+	}
+	stub :: proc(dir: string, takes_gemini, takes_app: bool) {
 		os.make_directory_all(dir)
-		// `help` with --app_data_dir: exit 0 (1.5.18) or 2 (a newer agy without the flag); else its argv
-		check := takes_flag ? "exit 0" : `case "$1" in --app_data_dir) echo "flags provided but not defined: -app_data_dir" >&2; exit 2;; esac; exit 0`
+		// `help` with --gemini_dir / --app_data_dir: exit 0 or 2; else its argv
+		check := "exit 0"
+		if !takes_gemini && !takes_app {
+			check = `case "$*" in *--gemini_dir*|*--app_data_dir*) echo "flag not defined" >&2; exit 2;; esac; exit 0`
+		} else if !takes_gemini {
+			check = `case "$*" in *--gemini_dir*) echo "flag not defined: -gemini_dir" >&2; exit 2;; esac; exit 0`
+		} else if !takes_app {
+			check = `case "$*" in *--app_data_dir*) echo "flag not defined: -app_data_dir" >&2; exit 2;; esac; exit 0`
+		}
 		script := fmt.tprintf("#!/bin/sh\ncase \"$*\" in *help) %s;; esac\nprintf 'ARGV:%%s\\n' \"$*\"\n", check)
 		p := fmt.tprintf("%s/agy", dir)
 		_ = os.write_entire_file(p, transmute([]u8)script)
@@ -171,18 +213,32 @@ agy_tab_cmd_script :: proc(t: ^testing.T) {
 	}
 	home := ag_dir("home")
 	bin := ag_dir("bin")
-	stub(bin, true)
+	stub(bin, true, true)
 	out, code := run(home, fmt.tprintf("%s:/usr/bin:/bin", bin), "--model", "m")
 	testing.expect_value(t, code, 0)
 	testing.expect_value(t, out, "ARGV:--app_data_dir antigravity-acp --model m\n")
-	// an agy without the flag: its default folder, said once
+	// with an account folder (spaces included): passes both --gemini_dir and --app_data_dir
+	acct_script := fmt.tprintf("_dh_agy_dir='/tmp/my agy/prof'; %s", core.AGY_TAB_CMD)
+	out, code = run_script(acct_script, home, fmt.tprintf("%s:/usr/bin:/bin", bin), "--model", "m")
+	testing.expect_value(t, code, 0)
+	testing.expect_value(t, out, "ARGV:--gemini_dir /tmp/my agy/prof --app_data_dir antigravity-acp --model m\n")
+	// an agy that drops --gemini_dir but keeps --app_data_dir: note + --app_data_dir
+	no_gem := ag_dir("nogem")
+	stub(no_gem, false, true)
+	out, code = run_script(acct_script, home, fmt.tprintf("%s:/usr/bin:/bin", no_gem), "--sandbox")
+	testing.expect_value(t, code, 0)
+	testing.expect(t, strings.contains(out, "does not take --gemini_dir") && strings.has_suffix(out, "ARGV:--app_data_dir antigravity-acp --sandbox\n"), out)
+	// an agy that drops both flags: note + plain agy
 	old := ag_dir("old")
-	stub(old, false)
+	stub(old, false, false)
+	out, code = run_script(acct_script, home, fmt.tprintf("%s:/usr/bin:/bin", old), "--sandbox")
+	testing.expect_value(t, code, 0)
+	testing.expect(t, strings.contains(out, "does not take --gemini_dir or --app_data_dir") && strings.has_suffix(out, "ARGV:--sandbox\n"), out)
 	out, code = run(home, fmt.tprintf("%s:/usr/bin:/bin", old), "--sandbox")
 	testing.expect_value(t, code, 0)
 	testing.expect(t, strings.contains(out, "does not take --app_data_dir") && strings.has_suffix(out, "ARGV:--sandbox\n"), out)
 	// not on PATH, in ~/.local/bin: started from there, with a line saying so
-	stub(fmt.tprintf("%s/.local/bin", home), true)
+	stub(fmt.tprintf("%s/.local/bin", home), true, true)
 	out, code = run(home, "/usr/bin:/bin")
 	testing.expect_value(t, code, 0)
 	testing.expect(t, strings.contains(out, "is not on your login shell's PATH") && strings.has_suffix(out, "ARGV:--app_data_dir antigravity-acp\n"), out)
@@ -213,9 +269,10 @@ agy_new_tab :: proc(t: ^testing.T) {
 	ct, is := tab.kind.(core.Claude_Tab)
 	testing.expect(t, is && ct.harness == .Agy && tab.title == "Antigravity", tab.title)
 	testing.expect_value(t, core.open_session_harness(s), core.Harness.Agy)
-	testing.expect_value(t, ag_read_after(fmt.tprintf("%s/args", dir), 3000), "--model\nm\n")
+	def_dir := fmt.tprintf("%s/antigravity/profiles/default", ag_data_tmp)
+	testing.expect_value(t, ag_read_after(fmt.tprintf("%s/args", dir), 3000), fmt.tprintf("--gemini_dir\n%s\n--app_data_dir\nantigravity-acp\n--model\nm\n", def_dir))
 	envs := ag_read_after(fmt.tprintf("%s/env", dir), 1000)
-	for no in ([]string{"DECKHAND_CLAUDE_TOKEN", "DECKHAND_SOCKET", "DECKHAND_CLAUDE_TAB", "PI_DESK_", "AGY_CLI_DISABLE_AUTO_UPDATE", "DECKHAND_CLAUDE_ACCOUNT"}) do testing.expectf(t, !strings.contains(envs, no), "%s in an Antigravity tab's environment", no)
+	for no in ([]string{"DECKHAND_CLAUDE_TOKEN", "DECKHAND_SOCKET", "DECKHAND_CLAUDE_TAB", "PI_DESK_", "AGY_CLI_DISABLE_AUTO_UPDATE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "DECKHAND_CLAUDE_ACCOUNT"}) do testing.expectf(t, !strings.contains(envs, no), "%s in an Antigravity tab's environment", no)
 	// nothing typed into it: not a held prompt, not anyone's send_text but the user's own; the
 	// user's drop (a generated paste from the window) is agy's own rule: here agy (a shell line)
 	// has reported no OSC 7501, so it is starting
@@ -245,9 +302,9 @@ agy_new_tab :: proc(t: ^testing.T) {
 	testing.expect(t, !r.ok && strings.contains(r.error, "only the user sets Antigravity's flags"), r.error)
 	r = core.run_command(core.New_Claude_Tab{session = s.id, harness = .Agy, args = {"-c"}}, AG_UI)
 	testing.expect(t, !r.ok && strings.contains(r.error, "-c is refused"), r.error)
-	// no accounts yet
+	// unknown account is refused; Claude's account commands point to Antigravity accounts
 	r = core.run_command(core.New_Claude_Tab{session = s.id, harness = .Agy, account = "/x"}, AG_UI)
-	testing.expect(t, !r.ok, "an account")
+	testing.expect(t, !r.ok && strings.contains(r.error, "no such Antigravity account"), r.error)
 	r = core.run_command(core.Add_Claude_Account{dir = dir, harness = .Agy}, AG_UI)
 	testing.expect(t, !r.ok && r.error == core.AGY_NO_ACCOUNTS, r.error)
 	// no permission default of Deckhand's for agy
@@ -383,4 +440,70 @@ agy_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.claude_mode_of_args(.Agy, {"--mode=accept-edits"}), "acceptEdits")
 	testing.expect_value(t, core.claude_mode_of_args(.Agy, {"--mode", "plan", "--dangerously-skip-permissions"}), "bypassPermissions")
 	testing.expect_value(t, core.claude_mode_of_args(.Agy, {"--mode", "bogus"}), "")
+}
+
+// Accounts in Antigravity tabs (agy_accounts.odin + agy.odin): picker rows, --gemini_dir, file
+// token storage for non-keyring accounts, default choice, removed/missing account refusals, and
+// workspace save/restore of the tab's account and agy_account_last.
+@(test)
+agy_accounts_in_tabs :: proc(t: ^testing.T) {
+	context.allocator = ag_reset()
+	defer ag_done()
+	dir := ag_dir("acct-proj")
+	pid := core.run_command(core.Add_Project{cwd = dir}, AG_UI).created_id
+	p := core.find_project(pid)
+	// one account (default): no account tags, one picker row
+	testing.expect(t, !core.claude_accounts_many(.Agy))
+	testing.expect_value(t, core.claude_account_tag("", .Agy), "")
+	// add a second account (a profile under profiles/work)
+	r := core.run_command(core.Add_Antigravity_Account{name = "work", label = "Work"}, AG_UI)
+	testing.expect(t, r.ok, r.error)
+	testing.expect(t, core.claude_accounts_many(.Agy))
+	work_dir := fmt.tprintf("%s/antigravity/profiles/work", ag_data_tmp)
+	def_dir := fmt.tprintf("%s/antigravity/profiles/default", ag_data_tmp)
+	testing.expect_value(t, core.claude_account_tag(work_dir, .Agy), "Work")
+	testing.expect_value(t, core.claude_account_tag(def_dir, .Agy), "Default")
+	// picker lists both accounts, picked first
+	choices := core.new_session_choices(p, "")
+	agy_labels := make([dynamic]string, context.temp_allocator)
+	for c in choices do if h, ok := core.harness_of(c.cmd); ok && h == .Agy do append(&agy_labels, c.label)
+	testing.expect_value(t, strings.join(agy_labels[:], "|", context.temp_allocator), "Antigravity · Default|Antigravity · Work")
+	// start a tab on Work (by label): --gemini_dir is work_dir, file-mode token storage is set
+	out_work := ag_dir("out-work")
+	os.set_env("DECKHAND_AGY_CMD", ag_cmd(out_work))
+	r = core.run_command(core.New_Claude_Session{project_id = pid, harness = .Agy, account = "Work"}, AG_UI)
+	testing.expect(t, r.ok, r.error)
+	testing.expect_value(t, ag_read_after(fmt.tprintf("%s/args", out_work), 3000), fmt.tprintf("--gemini_dir\n%s\n--app_data_dir\nantigravity-acp\n", work_dir))
+	envs_work := ag_read_after(fmt.tprintf("%s/env", out_work), 1000)
+	testing.expect(t, strings.contains(envs_work, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"), "non-keyring account runs in file mode")
+	testing.expect_value(t, state.settings.agy_account_last, work_dir)
+	// next pick follows agy_account_last; explicit default wins over last
+	testing.expect_value(t, core.claude_account_pick(p, .Agy), work_dir)
+	// in-place folder added, then removed on disk: refused to start
+	ext_dir := ag_dir("ext-prof")
+	r = core.run_command(core.Add_Antigravity_Account{dir = ext_dir, label = "Ext"}, AG_UI)
+	testing.expect(t, r.ok, r.error)
+	testing.expect(t, core.run_command(core.Set_Antigravity_Account_Default{account = "Ext"}, AG_UI).ok)
+	testing.expect_value(t, core.claude_account_pick(p, .Agy), ext_dir)
+	os.remove_all(ext_dir)
+	core.agy_accounts_gen += 1
+	r = core.run_command(core.New_Claude_Session{project_id = pid, harness = .Agy, account = "Ext"}, AG_UI)
+	testing.expect(t, !r.ok && strings.contains(r.error, "is gone"), r.error)
+	// workspace.json saves and restores a pi session's Antigravity tab's account + agy_account_last
+	chat := core.run_command(core.New_Chat{project_id = pid}, AG_UI)
+	testing.expect(t, chat.ok, chat.error)
+	os.set_env("DECKHAND_AGY_CMD", "sleep 30")
+	testing.expect(t, core.run_command(core.New_Claude_Tab{session = chat.created_id, harness = .Agy, account = "work"}, AG_UI).ok)
+	saved := core.workspace_json()
+	testing.expect(t, strings.contains(saved, `"agy_account_last"`), saved)
+	// removing Work clears agy_account_last and prevents restoring/starting a tab on Work
+	testing.expect(t, core.run_command(core.Remove_Antigravity_Account{account = "work"}, AG_UI).ok)
+	testing.expect_value(t, state.settings.agy_account_last, "")
+	s := core.find_session(chat.created_id)
+	tab := &s.tabs[len(s.tabs) - 1]
+	ct := &tab.kind.(core.Claude_Tab)
+	term := core.new_term(99999)
+	defer core.drop_term(99999)
+	ok, why := core.agy_start(s, term, 99999, ct, dir)
+	testing.expect(t, !ok && strings.contains(why, "no longer in Settings → Antigravity accounts"), why)
 }

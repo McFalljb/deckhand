@@ -356,6 +356,7 @@ Settings :: struct {
 	codex_accounts:        [dynamic]Claude_Account_Setting,
 	codex_account_last:    string,
 	codex_account_default: string,
+	agy_account_last:      string, // the Antigravity profile folder a new Antigravity tab last started with (agy_accounts.odin)
 	harness_flags: [Harness]string, // the user's default flags per harness, one line as typed (harness_flags.odin; user-only, this Mac's)
 }
 

@@ -106,6 +106,18 @@ shot agy/signed-out
 type login
 key enter
 waitstate 10000 open_sessions.2.tabs.0.agent_status.osc7501.state idle
+# 10. accounts: add a second Antigravity account; the picker lists both, and a tab on Work runs
+# with its profile (--gemini_dir) in file token storage mode
+ui_command {"type":"add_antigravity_account","name":"work","label":"Work"}
+assert_result ok true
+clickid new
+eventually
+assert_menurows pi|Antigravity · Default|Antigravity · Work|-|With flags…
+key escape
+ui_command {"type":"new_claude_tab","session":$session,"harness":"agy","account":"Work"}
+assert_result ok true
+eventually
+waitfor FAKE AGY DIR 10000
 command {"type":"open_session","project_id":$project,"pi_session_id":"aaaa-1"}
 assert_result ok true
 ui_command {"type":"quit"}

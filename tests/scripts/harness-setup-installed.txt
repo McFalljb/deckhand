@@ -5,7 +5,7 @@ wait 1500
 assert_state focus.id setup
 assert_state focus.step agents
 assert_state focus.steps 4
-assert_state focus.agents.# 11
+assert_state focus.agents.# 12
 assert_state focus.agents.0.id pi
 assert_state focus.agents.0.state ok
 assert_state focus.agents.0.version 1.5.0
@@ -39,6 +39,10 @@ assert_state focus.agents.9.state built_in
 assert_state focus.agents.10.id codex
 assert_state focus.agents.10.state missing
 assert_state focus.agents.10.command npm install -g @openai/codex@latest
+# Antigravity tabs (not installed here): one collapsed row, no shell install (Settings has Install agy…)
+assert_state focus.agents.11.id agy
+assert_state focus.agents.11.state missing
+assert_state focus.agents.11.action none
 shot harness-setup/installed-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200

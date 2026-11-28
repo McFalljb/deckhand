@@ -188,18 +188,20 @@ chosen_of :: proc(harness: Harness) -> ^string {
 claude_account_last_of :: proc(harness: Harness) -> ^string {
 	switch harness {
 	case .Codex:       return &state.settings.codex_account_last
-	case .Agy:         return &agy_no_account
+	case .Agy:         return &state.settings.agy_account_last
 	case .Claude, .Pi:
 	}
 	return &state.settings.claude_account_last
 }
 // The environment's default: CLAUDE_CONFIG_DIR, else ~/.claude; CODEX_HOME (never HOME or above
-// it), else ~/.codex.
+// it), else ~/.codex; for Antigravity, Deckhand's own default profile (<data>/antigravity/profiles/default).
 @(private = "file")
 env_default :: proc(harness: Harness) -> string {
 	switch harness {
 	case .Codex:       return codex_home()
-	case .Agy:         return "" // agy's own default; no account folder yet
+	case .Agy:
+		p := agy_profiles_root()
+		return p != "" ? strings.concatenate({p, "/default"}, context.temp_allocator) : ""
 	case .Claude, .Pi:
 	}
 	return claude_config_dir()
@@ -295,6 +297,20 @@ accounts_cache: [Harness]struct {
 // Made once a frame or core tick (the rows, menus and tags all ask): again when anything it reads
 // changed.
 claude_accounts :: proc(harness: Harness) -> []Claude_Account {
+	if harness == .Agy {
+		accts := agy_accounts()
+		out := make([]Claude_Account, len(accts), context.temp_allocator)
+		for a, i in accts {
+			src := Claude_Account_Source.Added
+			switch a.source {
+			case .Default:         src = .Default
+			case .Found:           src = .Found
+			case .Profile, .Added: src = .Added
+			}
+			out[i] = Claude_Account{label = a.label, dir = a.dir, source = src, default = a.source == .Default, chosen = a.chosen}
+		}
+		return out
+	}
 	heap := runtime.heap_allocator()
 	// frame: a frame or a core tick, so also while the window is hidden, and in a separate core
 	list := settings_of(harness)
@@ -374,6 +390,7 @@ claude_accounts_many :: proc(harness: Harness) -> bool {return len(claude_accoun
 // codex_credential: ~/.codex, the default, every home added, also removed ones that still hold
 // Codex's files; never HOME or above it). Temp.
 claude_account_dirs :: proc(harness: Harness) -> []string {
+	if harness == .Agy do return agy_profile_dirs()
 	out := make([dynamic]string, context.temp_allocator)
 	add :: proc(out: ^[dynamic]string, d: string, harness: Harness) {
 		c := clean_dir(d)
@@ -390,11 +407,16 @@ claude_account_dirs :: proc(harness: Harness) -> []string {
 	return out[:]
 }
 
-// The account named by its label (any case) or folder; "" names none (err ""). Only configured
-// accounts: never a folder an agent makes up.
+// The account named by its label (any case) or folder (or name, for Antigravity); "" names none
+// (err ""). Only configured accounts: never a folder an agent makes up.
 claude_account_resolve :: proc(name: string, harness: Harness) -> (dir: string, err: string) {
 	n := strings.trim_space(name)
 	if n == "" do return "", ""
+	if harness == .Agy {
+		a, aerr := agy_account_resolve(n)
+		if aerr != "" do return "", aerr
+		return a.dir, ""
+	}
 	accts := claude_accounts(harness)
 	c := clean_dir(n)
 	for a in accts do if c != "" && (a.dir == c || fs_real(c) == fs_real(a.dir)) do return a.dir, ""
@@ -416,6 +438,10 @@ claude_account_dir :: proc(account: string, harness: Harness) -> string {
 // Whether an account folder is configured now (a tab's or record's, at its start).
 claude_account_known :: proc(account: string, harness: Harness) -> bool {
 	d := claude_account_dir(account, harness)
+	if harness == .Agy {
+		_, ok := agy_account_by_dir(d)
+		return ok
+	}
 	for a in claude_accounts(harness) do if a.dir == d do return true
 	return false
 }
@@ -425,15 +451,21 @@ claude_account_tag :: proc(account: string, harness: Harness) -> string {
 	accts := claude_accounts(harness)
 	if len(accts) < 2 do return ""
 	d := claude_account_dir(account, harness)
-	for a in accts do if a.dir == d do return a.label
+	rd := fs_real(d)
+	for a in accts do if a.dir == d || (rd != "" && fs_real(a.dir) == rd) do return a.label
 	return path_tilde(d)
 }
 
-// The account a new Claude (.Codex: Codex) session of p starts with: the project's last used, else
-// the default the user chose, else the last used anywhere, else the environment's default (each
-// only while configured).
+// The account a new Claude (.Codex: Codex, .Agy: Antigravity) session of p starts with: the
+// project's last used, else the default the user chose, else the last used anywhere, else the
+// environment's default (each only while configured).
 claude_account_pick :: proc(p: ^Project, harness: Harness) -> string {
 	if p != nil do for r in state.claude_history do if r.harness == harness && r.project == p.cwd && r.account != "" && claude_account_known(r.account, harness) do return r.account
+	if harness == .Agy {
+		for a in agy_accounts() do if a.chosen && a.source != .Default do return a.dir
+		if l := state.settings.agy_account_last; l != "" && claude_account_known(l, .Agy) do return l
+		return env_default(.Agy)
+	}
 	if d := chosen_of(harness)^; d != "" && claude_account_known(d, harness) do return d
 	if l := claude_account_last_of(harness)^; l != "" && claude_account_known(l, harness) do return l
 	return env_default(harness)
@@ -499,6 +531,10 @@ claude_accounts_restore :: proc(st: json.Object) {
 		}
 	}
 	claude_accounts_refresh()
+	if l, ok := st["agy_account_last"].(json.String); ok && filepath.is_abs(string(l)) {
+		delete(state.settings.agy_account_last, heap)
+		state.settings.agy_account_last = strings.clone(clean_dir(string(l)), heap)
+	}
 	agy_accounts_refresh() // agy's profiles (agy_accounts.odin)
 	// an added account's projects and transcripts: the next scan (at launch the first scan ran
 	// before the settings came back)

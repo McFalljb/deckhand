@@ -27,6 +27,8 @@ package core
 
 import "base:runtime"
 import "core:fmt"
+import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
@@ -39,20 +41,44 @@ AGY_NO_TYPING :: "Deckhand types nothing into an Antigravity tab yet: type it in
 AGY_REMOTE :: "its Deckhand is too old to start Antigravity tabs: update Deckhand there (Update in its row's menu in the sidebar), then try again" // after "on <machine>: " (machine_route.odin)
 
 // agy, or why there is none: the login shell's PATH, then ~/.local/bin (Google's installer's
-// folder); its hidden --app_data_dir when this agy takes it, else its default folder with a note.
-AGY_TAB_CMD :: HARNESS_FOUND_AGY_SH + `command -v agy >/dev/null 2>&1 || { case "${HOME:-}" in /*) if [ -f "$HOME/.local/bin/agy" ] && [ -x "$HOME/.local/bin/agy" ]; then printf '%s\n' "Deckhand: Antigravity is installed at $HOME/.local/bin/agy but is not on your login shell's PATH; starting it from there. Add ~/.local/bin to PATH in your shell's login profile (~/.zprofile for zsh) so other tools find it too."; PATH="$HOME/.local/bin:$PATH"; export PATH; fi;; esac; }; command -v agy >/dev/null 2>&1 || { printf '%s\n' "Antigravity (agy) was not found on your login shell's PATH:" "  $PATH" "nor in ~/.local/bin." "Install it with Google's installer (` + AGY_GET + `), then open an Antigravity tab again."; exit 127; }; if agy --app_data_dir ` + AGY_APP_DATA_DIR + ` help >/dev/null 2>&1; then exec agy --app_data_dir ` + AGY_APP_DATA_DIR + ` "$@"; fi; printf '%s\n' "Deckhand: this agy does not take --app_data_dir, so this tab runs on agy's default folder: its sign-in and conversations are not the ones pi's Antigravity uses."; exec agy "$@"`
+// folder); its hidden --gemini_dir (when an account profile is set in _dh_agy_dir) and
+// --app_data_dir when this agy takes them, else its default folder with a note.
+AGY_TAB_CMD :: HARNESS_FOUND_AGY_SH + `command -v agy >/dev/null 2>&1 || { case "${HOME:-}" in /*) if [ -f "$HOME/.local/bin/agy" ] && [ -x "$HOME/.local/bin/agy" ]; then printf '%s\n' "Deckhand: Antigravity is installed at $HOME/.local/bin/agy but is not on your login shell's PATH; starting it from there. Add ~/.local/bin to PATH in your shell's login profile (~/.zprofile for zsh) so other tools find it too."; PATH="$HOME/.local/bin:$PATH"; export PATH; fi;; esac; }; command -v agy >/dev/null 2>&1 || { printf '%s\n' "Antigravity (agy) was not found on your login shell's PATH:" "  $PATH" "nor in ~/.local/bin." "Install it with Google's installer (` + AGY_GET + `), then open an Antigravity tab again."; exit 127; }; if [ -n "${_dh_agy_note:-}" ]; then printf '%s\n' "$_dh_agy_note"; fi; if [ -n "${_dh_agy_dir:-}" ]; then if agy --gemini_dir "$_dh_agy_dir" --app_data_dir ` + AGY_APP_DATA_DIR + ` help >/dev/null 2>&1; then exec agy --gemini_dir "$_dh_agy_dir" --app_data_dir ` + AGY_APP_DATA_DIR + ` "$@"; fi; if agy --app_data_dir ` + AGY_APP_DATA_DIR + ` help >/dev/null 2>&1; then printf '%s\n' "Deckhand: this agy does not take --gemini_dir, so this tab runs on agy's default folder: its sign-in and conversations are not the account's."; exec agy --app_data_dir ` + AGY_APP_DATA_DIR + ` "$@"; fi; printf '%s\n' "Deckhand: this agy does not take --gemini_dir or --app_data_dir, so this tab runs on agy's default folder: its sign-in and conversations are not the account's."; exec agy "$@"; fi; if agy --app_data_dir ` + AGY_APP_DATA_DIR + ` help >/dev/null 2>&1; then exec agy --app_data_dir ` + AGY_APP_DATA_DIR + ` "$@"; fi; printf '%s\n' "Deckhand: this agy does not take --app_data_dir, so this tab runs on agy's default folder: its sign-in and conversations are not the ones pi's Antigravity uses."; exec agy "$@"`
 
-// What an Antigravity tab runs: DECKHAND_AGY_CMD (tests: a fake agy, given the same "$@"), else
-// agy (AGY_TAB_CMD); in test mode never the real agy.
-agy_tab_cmd :: proc(bin := "") -> string {
-	if c := hook_env(.Agy_Cmd); c != "" do return c
+// Unexported shell variables for AGY_TAB_CMD (never in agy's environment). Temp.
+@(private = "file")
+agy_account_sh :: proc(dir, note: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	if filepath.is_abs(dir) {
+		strings.write_string(&b, "_dh_agy_dir=")
+		strings.write_string(&b, sh_quote(dir))
+		strings.write_string(&b, "; ")
+	}
+	if note != "" {
+		strings.write_string(&b, "_dh_agy_note=")
+		strings.write_string(&b, sh_quote(note))
+		strings.write_string(&b, "; ")
+	}
+	return strings.to_string(b)
+}
+
+// What an Antigravity tab runs: DECKHAND_AGY_CMD (tests: a fake agy, given the same "$@" with
+// --gemini_dir and --app_data_dir when account_dir is set), else agy (AGY_TAB_CMD); in test mode
+// never the real agy.
+agy_tab_cmd :: proc(bin := "", account_dir := "", note := "") -> string {
+	if c := hook_env(.Agy_Cmd); c != "" {
+		if filepath.is_abs(account_dir) {
+			return fmt.tprintf("set -- --gemini_dir %s --app_data_dir %s \"$@\"; %s", sh_quote(account_dir), AGY_APP_DATA_DIR, c)
+		}
+		return c
+	}
 	when TEST_HOOKS {
 		if test_mode() {
 			test_mode_refused("agy")
 			return TEST_NO_AGY_CMD
 		}
 	}
-	return strings.concatenate({harness_found_sh(bin), AGY_TAB_CMD}, context.temp_allocator)
+	return strings.concatenate({harness_found_sh(bin), agy_account_sh(account_dir, note), AGY_TAB_CMD}, context.temp_allocator)
 }
 
 when TEST_HOOKS {
@@ -104,7 +130,9 @@ AGY_FLAGS_REFUSED := [?][2]string {
 	{"--project", "projects are agy's own, not per tab"},
 	{"--new-project", "projects are agy's own, not per tab"},
 	{"--gemini_dir", "Deckhand picks agy's folder"},
+	{"--gemini-dir", "Deckhand picks agy's folder"},
 	{"--app_data_dir", "Deckhand picks agy's folder"},
+	{"--app-data-dir", "Deckhand picks agy's folder"},
 }
 
 // Why these flags cannot go to an Antigravity tab ("" = they can).
@@ -153,11 +181,19 @@ agy_args :: proc(resume: string, user: []string) -> (args: []string, why: string
 
 // ---- the start ----
 
-// Starts agy in the tab's terminal (claude_start's .Agy). No token, no account (agy's own
-// sign-in), Deckhand's nothing but the folder it shares with pi.
+// Starts agy in the tab's terminal (claude_start's .Agy). No token, no socket: Deckhand adds
+// nothing but the account's profile (--gemini_dir, --app_data_dir antigravity-acp) and file-mode
+// token storage for non-keyring accounts (agy_accounts.odin).
 agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, flags := true, defaults := false) -> (ok: bool, why: string) {
-	if ct.account != "" {
-		why = "Antigravity tabs have no accounts yet: this tab names one. Open a new Antigravity tab."
+	acct_dir := claude_account_dir(ct.account, .Agy)
+	acct, has_acct := agy_account_by_dir(acct_dir)
+	if ct.account != "" && !has_acct {
+		why = fmt.tprintf("This Antigravity tab's account (%s) is no longer in Settings → Antigravity accounts: add it again, then Restart.", path_tilde(ct.account))
+		term_note(t, why)
+		return false, why
+	}
+	if has_acct && acct.missing {
+		why = fmt.tprintf("This Antigravity tab's account folder (%s) is gone.", path_tilde(acct.dir))
 		term_note(t, why)
 		return false, why
 	}
@@ -174,10 +210,27 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 		term_note(t, why)
 		return false, why
 	}
-	argv := shell_script_argv(login_shell(), agy_tab_cmd(harness_path(.Agy)), "agy")
+	run_dir, note := "", ""
+	if has_acct {
+		run_dir = acct.dir
+		if acct.source == .Default || acct.source == .Profile {
+			os.make_directory_all(acct.dir, {.Read_User, .Write_User, .Execute_User})
+		}
+		if acct.method == "oauth-personal" && !acct.keyring && !agy_signed_in_file(acct.dir) && agy_keychain_exists() {
+			note = fmt.tprintf("Deckhand: %s has no sign-in file of its own yet; agy may use the system keychain's sign-in until you sign in here (/login) or with /antigravity login %s.", acct.label, acct.name)
+		}
+	}
+	argv := shell_script_argv(login_shell(), agy_tab_cmd(harness_path(.Agy), run_dir, note), "agy")
 	append(&argv, ..args)
 	socket_forget_tab(tab_id) // no token: nothing agy runs reaches Deckhand (an earlier run's dies too)
-	env := pi_extra_env({})
+	extra := make([dynamic]string, context.temp_allocator)
+	if has_acct {
+		// Keyring vs file token storage (agy_accounts.odin): at most one Google account holds the
+		// OS keychain; every other account runs in file mode so a sign-in never overwrites it.
+		if acct.keyring do append(&extra, "!AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+		else do append(&extra, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
+	}
+	env := pi_extra_env(extra[:])
 	agy_started_forget(tab_id)
 	if !term_start(t, argv[:], cwd, env_with_legacy(env), {kind = .Agy}) do return false, ""
 	claude_run_started(tab_id, t, ct) // its pid in tokens.json, as a plain Codex tab's: never a token
@@ -266,4 +319,4 @@ agy_drop_refusal :: proc(tab: ^Tab, text: string) -> string {
 	return ""
 }
 
-AGY_NO_ACCOUNTS :: "Antigravity tabs have no accounts yet: they run on agy's own sign-in"
+AGY_NO_ACCOUNTS :: "Antigravity accounts use Settings → Antigravity accounts (add_antigravity_account)"

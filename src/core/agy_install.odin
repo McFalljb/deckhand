@@ -262,7 +262,8 @@ agy_install_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 	case Install_Agy:
 		if agy_inst.phase == .Running do return fail("agy is being installed: wait for it"), false
 		harness_checklist_refresh(bump = false) // what is there now
-		it := harness_item("antigravity")
+		it := harness_item("agy")
+		if it == nil do it = harness_item("antigravity")
 		if it == nil do return fail("no Antigravity row in the checklist"), false
 		offer, note := agy_install_offer(it^)
 		if offer == .None {
@@ -306,6 +307,7 @@ agy_install_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 			window_toast(fmt.tprintf("agy %s is at %s", c.version, fs_display(target)))
 		}
 		agy_set(&agy_inst.step, "")
+		agy_recheck()
 		harness_checklist_refresh()
 		agy_changed()
 		return {ok = true}, true

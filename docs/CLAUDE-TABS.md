@@ -837,14 +837,18 @@ their main windows.
 ## 9. Antigravity tabs
 
 An Antigravity tab ([GUIDE.md](GUIDE.md#antigravity-tabs), `src/core/agy.odin`) is a Claude tab
-record with harness `.Agy`: Google's `agy` CLI in the tab, on agy's own sign-in, in the
-`antigravity-acp` app-data folder that pi's Antigravity extension uses. Deckhand adds no token,
+record with harness `.Agy`: Google's `agy` CLI in the tab, in the chosen Antigravity account's
+profile (`--gemini_dir <profile> --app_data_dir antigravity-acp`, shared with pi's Antigravity
+extension, `agy_accounts.odin`; falls back to agy's default folder with a note if an `agy` rejects
+those flags). Non-keyring accounts run with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, matching pi's
+keyring rule. Deckhand adds no token,
 socket, hooks, settings, plugin, permission flag or gate, and never turns off agy's self-update.
 Status is agy's own OSC 7501: agy asks `ESC]7501;?` (BEL) and reports only once answered, as
 `app=antigravity`, with no `id=`. Its start-up `blocked:kind=auth` is held back for 3 s
 (`AGY_AUTH_DEBOUNCE`): an idle in that time replaces it unseen; still the latest then, it shows as
 waiting. Nothing is typed into it but the user's own drop (as on a Codex tab, while agy's OSC 7501
-says idle or done).
+says idle or done). The checklist has a separate `Harness.Agy` row (`"agy"`, **Antigravity tabs**)
+reusing `agy_detect` and `agy_install`, while `"antigravity"` stays pi's item.
 
 What was learned from agy 1.5.18 (one spike, a throwaway profile) that later steps rely on:
 
@@ -867,12 +871,7 @@ What was learned from agy 1.5.18 (one spike, a throwaway profile) that later ste
 
 The steps after this one:
 
-1. **Accounts** (after #211, which adds pi's Antigravity accounts): an account is an app-data
-   folder. #211's `"antigravity"` manifest row stays pi's item; a separate `Harness.Agy` row,
-   "Antigravity tabs", reuses `agy_detect` and `agy_install` (its install and version; today Agy
-   has no row). A `--gemini_dir`/`--app_data_dir` an agy rejects falls back to the default folder,
-   with a note in the tab (as `AGY_TAB_CMD` does now).
-2. **Conversation ids, rows and resume** (step 4), from `<gemini_dir>/antigravity-acp/
+1. **Conversation ids, rows and resume** (step 4), from `<gemini_dir>/antigravity-acp/
    conversation_summaries.db` with the vendored SQLite (`src/sqlite`), its `conversation_summaries`
    table only, never a conversation's own database or `brain/`. Open it `mode=ro` first, which
    reads agy's `-wal` through its `-shm` while agy runs, so a new conversation shows at once;
@@ -882,5 +881,5 @@ The steps after this one:
    read during agy's checkpoint returns. The tab's id: the newest row whose `workspace_uris` hold
    the tab's folder and whose time is after the tab's start (or the status line, under the rule
    above). Then `--conversation <id>` on Restart, restore and Resume; Agy-only sessions saved.
-3. **The plugin** (hooks and MCP tools): Deckhand's tools for agy, the rules above.
+2. **The plugin** (hooks and MCP tools): Deckhand's tools for agy, the rules above.
 

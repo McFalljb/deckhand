@@ -129,6 +129,7 @@ harness_binary :: proc(h: Harness) -> string {
 		when TEST_HOOKS {
 			if ODIN_TEST || test_mode() do return ""
 		}
+		if b, _ := agy_detect(); b != "" do return b
 	case .Codex:
 		if b := hook_env(.Codex_Bin); filepath.is_abs(b) do return b
 		when TEST_HOOKS {
@@ -338,6 +339,7 @@ pi_installed :: proc() -> bool {
 }
 pi_installed_now :: proc() -> bool {return harness_installed_now(.Pi)}
 pi_recheck :: proc() {harness_recheck(.Pi)}
+agy_recheck :: proc() {harness_recheck(.Agy)}
 
 // ---- the one "New session" ----
 
@@ -399,17 +401,16 @@ new_session_choices :: proc(p: ^Project, cwd: string) -> []Menu_Item {
 			cmd: Command = New_Chat{project_id = p.id}
 			if cwd != "" do cmd = Worktree_Session{project_id = p.id, path = cwd}
 			append(&out, Menu_Item{label = HARNESSES[.Pi].name, icon = harness_icon(.Pi), cmd = cmd})
-		case .Agy:
-			// a project or a checkout of it, or Chats; no accounts yet (agy.odin)
-			if !agy_installed() do continue
-			if p.group == .Chats {
-				if cwd != "" do continue
-			} else if p.group != .Projects do continue
-			append(&out, Menu_Item{label = HARNESSES[.Agy].name, icon = harness_icon(.Agy), cmd = New_Claude_Session{project_id = p.id, cwd = cwd, harness = .Agy}})
-		case .Claude, .Codex:
+		case .Claude, .Codex, .Agy:
 			if h == .Codex {
 				// a project or a checkout of it, or Chats
 				if !codex_installed() do continue
+				if p.group == .Chats {
+					if cwd != "" do continue
+				} else if p.group != .Projects do continue
+			} else if h == .Agy {
+				// a project or a checkout of it, or Chats
+				if !agy_installed() do continue
 				if p.group == .Chats {
 					if cwd != "" do continue
 				} else if p.group != .Projects do continue

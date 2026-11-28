@@ -29,7 +29,8 @@ LOG="$W/agy.log"
 fail=0
 for n in 1 2; do
   RUN=$(mktemp -d "${TMPDIR:-/tmp}/pdx.XXXXXX")
-  env HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/agy-$n.txt \
+  env -u AGY_CLI_DISABLE_AUTO_UPDATE -u AGY_CLI_FORCE_FILE_TOKEN_STORAGE -u GEMINI_HOME \
+    HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/agy-$n.txt \
     DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" DECKHAND_CMD='exec sleep 600' \
     DECKHAND_AGY_BIN="$W/bin/agy" \
     DECKHAND_AGY_CMD="exec python3 -I '$ROOT/tests/scripts/fake-agy.py' \"\$@\"" \
@@ -43,18 +44,24 @@ for n in 1 2; do
 done
 # what the fake agy saw: every start answered OSC 7501 and had a clean environment; never a
 # --conversation (no id is known yet)
-python3 -I - "$LOG" <<'PY' || fail=1
+python3 -I - "$LOG" "$W/data" <<'PY' || fail=1
 import json, sys
 starts = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+data_dir = sys.argv[2]
 argv = [s for s in starts if "argv" in s]
 osc = [s for s in starts if "osc" in s]
 bad = []
-if len(argv) < 5: bad.append(f"{len(argv)} starts, want at least 5")
+if len(argv) < 6: bad.append(f"{len(argv)} starts, want at least 6")
 if not all(s["env_ok"] for s in argv): bad.append("a start's environment had a Deckhand token, socket or account")
 if not all(s["osc"] for s in osc): bad.append("a start's OSC 7501 query went unanswered")
 if any("--conversation" in s["argv"] for s in argv): bad.append("--conversation without a known id")
 if not any(s["argv"] == ["--model", "gemini-test"] for s in argv): bad.append("the user's flags never reached agy")
 if not any(s["argv"] == ["--agent", "signed-out"] for s in argv): bad.append("the signed-out start is missing")
+if not all(s.get("app_data_dir") == "antigravity-acp" for s in argv): bad.append("a start missed --app_data_dir antigravity-acp")
+def_dir = f"{data_dir}/antigravity/profiles/default"
+work_dir = f"{data_dir}/antigravity/profiles/work"
+if not any(s.get("gemini_dir") == def_dir and s.get("file_storage") == "" for s in argv): bad.append("default account start missing or forced file storage")
+if not any(s.get("gemini_dir") == work_dir and s.get("file_storage") == "1" for s in argv): bad.append("work account start missing --gemini_dir or file token storage")
 print("agy log: " + ("; ".join(bad) if bad else f"ok ({len(argv)} starts)"))
 sys.exit(1 if bad else 0)
 PY

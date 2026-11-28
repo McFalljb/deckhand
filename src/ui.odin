@@ -623,6 +623,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	fleet_tally_frame() // once per frame: the pill's, the machine headers', the Dock's (ui_fleet.odin)
 	deck_sync() // a session shown again: the Deck view goes (ui_deck.odin)
 	settings_page_sync() // and the Settings page (ui_settings_page.odin)
+	usage_page_sync() // and the Usage page (ui_usage_page.odin)
 	clay.SetLayoutDimensions({w, h})
 	chrome_scroll_flush() // the wheel since the last layout, once (chrome_scroll.odin)
 	clay.BeginLayout()
@@ -806,6 +807,7 @@ centre :: proc(cs: ^core.Open_Session) {
 		// session current, the Deck view in the empty centre's place (ui_deck.odin)
 		if clay.UI(clay.ID("panes"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}}}) {
 			if settings_page_shown() do settings_page_layout() // Settings (ui_settings_page.odin): no pane under it
+			else if usage_page_shown() do usage_page_layout() // full Usage page (ui_usage_page.odin)
 			else if deck_shown() do deck_layout()
 			// zoomed (zoom_pane): that pane alone fills the area; the others are not laid out (not drawn, not hit)
 			else if zp := core.session_pane(cs, core.session_zoomed(cs)); zp != nil do pane_layout(cs, zp)
@@ -1478,7 +1480,9 @@ Hit :: union {
 	Hit_Machine_More, // its header's "…": its menu
 	Hit_Machine_Add, // + Add a machine…
 	Hit_Machine_Add_Folder, // + Add folder on <machine>… (its empty list)
-	Hit_Usage_Row, // a USAGE row: its hover (ui_usage.odin)
+	Hit_Usage_Row, // a USAGE row: hover and click to open the Usage page (ui_usage.odin)
+	Hit_Usage_Open, // right sidebar USAGE header's Details button (ui_usage_page.odin)
+	Hit_Upage, // the full Usage page's controls (ui_usage_page.odin)
 	// the toolbar, settings popover, shortcuts sheet (ui_toolbar.odin)
 	Hit_Button,
 	Hit_Pop,
@@ -1576,6 +1580,7 @@ ui_hit :: proc() -> Hit {
 	if state.home_open && clay.PointerOver(clay.ID("drawer")) do return drawer_hit() // nothing under the drawer is hit
 	if h := deck_hit(); h != nil do return h // the Deck view's cards (ui_deck.odin)
 	if h := settings_page_hit(); h != nil do return h // the Settings page (ui_settings_page.odin)
+	if h := usage_page_hit(); h != nil do return h // the Usage page (ui_usage_page.odin)
 	if h := empty_hit(); h != nil do return h
 	if clay.PointerOver(clay.ID("new")) do return Hit_New{}
 	if len(state.pending_confirmations) > 0 {

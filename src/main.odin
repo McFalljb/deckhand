@@ -854,6 +854,7 @@ event :: proc(e: ^sapp.Event) {
 	if browser_polish_event(fp, e) do return // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
 	if state.focus_widget != "" && widget_event(e) do return
 	if state.focus_widget == "" && deck_event(e) do return // the Deck view: its keys, wheel, a card's menu (ui_deck.odin)
+	if state.focus_widget == "" && usage_page_event(e) do return // the full Usage page: Esc, R (ui_usage_page.odin)
 	if (state.focus_widget == "" || state.focus_widget == "settings_page") && settings_page_event(e) do return // the Settings page: its keys without its field, wheel (ui_settings_page.odin)
 	if drawer_event(e) do return // the drawer: resizing, the mouse in Atlas's terminal
 	if files_event(e) do return // the Files tab: rows, drag, its keys (ui_files.odin)
@@ -978,8 +979,10 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Palette_Row: // only while the palette has focus (widget_event)
 		case Hit_Home:      ui_do(core.Set_Home{open = !state.home_open})
 		case Hit_Close_Session: ui_do(core.Close_Session{session = u64(hit)})
-		case Hit_Chat, Hit_Open_Row, Hit_Pin_Project, Hit_Pin_Session, Hit_New_In, Hit_Add_Project, Hit_Sort, Hit_Fold, Hit_Filter, Hit_Filter_Clear, Hit_Quick, Hit_Waiting_Filtered, Hit_More_Project, Hit_More_Session, Hit_More_Open, Hit_Show_More, Hit_Group, Hit_Kids, Hit_Info_Session, Hit_New_Job_In, Hit_Machine, Hit_Machine_Head, Hit_Machine_More, Hit_Machine_Add, Hit_Machine_Add_Folder, Hit_Attention, Hit_Usage_Row:
+		case Hit_Chat, Hit_Open_Row, Hit_Pin_Project, Hit_Pin_Session, Hit_New_In, Hit_Add_Project, Hit_Sort, Hit_Fold, Hit_Filter, Hit_Filter_Clear, Hit_Quick, Hit_Waiting_Filtered, Hit_More_Project, Hit_More_Session, Hit_More_Open, Hit_Show_More, Hit_Group, Hit_Kids, Hit_Info_Session, Hit_New_Job_In, Hit_Machine, Hit_Machine_Head, Hit_Machine_More, Hit_Machine_Add, Hit_Machine_Add_Folder, Hit_Attention:
 			sidebar_click(hit, app.pointer)
+		case Hit_Usage_Row, Hit_Usage_Open: usage_page_open() // open the full Usage page (ui_usage_page.odin)
+		case Hit_Upage:     usage_page_click(int(hit)) // the full Usage page (ui_usage_page.odin)
 		case Hit_Agent:     drawer_click(hit)
 		case Hit_Files: // files_event took it
 		case Hit_Reload:    reload_click(hit) // the hot-reload bars

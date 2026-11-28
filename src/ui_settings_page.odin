@@ -177,6 +177,7 @@ sp_open :: proc(section: Maybe(core.Setting_Section)) {
 	if !settings_page_shown() {
 		ui_hover = nil // the pane's hover is not the page's
 		deck.on = false // the Deck view gives way; the session under it stays under the page
+		usage_page_off() // and the Usage page
 		spage.sel, spage.top = -1, true
 		// as the Deck view: no session on screen, so no pane is laid out or gets a key (waits for
 		// the core's answer: the page shows at once, on a separate core too)

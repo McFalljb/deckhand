@@ -26,9 +26,10 @@ USAGE_STALE_ALPHA :: 0.5 // a read over an hour old
 // reads usage only then). ui_layout clears it; usage_section sets it.
 usage_section_shown: bool
 
-// What client_facts sends as usage_visible: the section drawn unfolded in the last layout, its
-// header inside the right sidebar's visible part, and the right sidebar still open.
+// What client_facts sends as usage_visible: the Usage page is open, or the section was drawn
+// unfolded in the last layout with the right sidebar still open.
 usage_visible_now :: proc() -> bool {
+	if usage_page_shown() do return true
 	if !usage_section_shown do return false
 	// and still so now: a layout made before a change (closing the right column) while
 	// frames were stopped must not say so for a frame
@@ -85,11 +86,15 @@ usage_header :: proc(n: int) {
 			a := fade(label_id, 7, folded || ui_hover == hit ? 1 : 0, DUR_HOVER)
 			icon(folded ? .Chevron_Right : .Chevron_Down, with_alpha(col, a), ICON_SIZE_SM - 2)
 		}
+		open_id := clay.ID("usage_open")
+		_, oem := overlay(open_id, false, ui_hover == Hit(Hit_Usage_Open{}))
+		if clay.UI(open_id)({layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_1), pu(PAD_ROW), 0, 0}, childAlignment = {y = .Center}}}) {
+			clay.Text("Details", txt(mix(th.text_muted, th.text, oem), FONT_UI_SMALL))
+		}
 	}
 }
 
 // A bar's colour by its level.
-@(private = "file")
 usage_level_col :: proc(l: core.Usage_Level) -> core.Rgba {
 	th := theme()
 	switch l {
@@ -101,7 +106,6 @@ usage_level_col :: proc(l: core.Usage_Level) -> core.Rgba {
 }
 
 // The text colour of a percent: the bar's for a warning or a full one, else the body's.
-@(private = "file")
 usage_pct_col :: proc(l: core.Usage_Level) -> core.Rgba {
 	return l == .Normal ? theme().text_secondary : usage_level_col(l)
 }
@@ -215,8 +219,9 @@ usage_row_tip :: proc(i: int) -> string {
 	return core.usage_tip(state.usage[i], core.usage_now())
 }
 
-// Which usage row or header is under the pointer (ui.odin right column hits).
+// Which usage row or header control is under the pointer (ui.odin right column hits).
 usage_hit :: proc() -> Hit {
+	if clay.PointerOver(clay.ID("usage_open")) do return Hit_Usage_Open{}
 	if clay.PointerOver(clay.ID("navhead", u32(core.Sidebar_Fold.Usage))) do return Hit_Fold(.Usage)
 	for _, i in state.usage do if clay.PointerOver(clay.ID("usagerow", u32(i))) do return Hit_Usage_Row(i)
 	return nil

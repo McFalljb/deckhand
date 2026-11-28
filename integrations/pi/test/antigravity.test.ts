@@ -1265,7 +1265,7 @@ test("a turn: agy's text as text, its thoughts and tool calls as thinking, usage
 		const { events, msg } = await r.turn("hello");
 		assert.equal(msg.stopReason, "stop");
 		assert.equal(textOfMsg(msg), "You said: hello (model gemini-3.8-pro, mode default, thinking high, turn 1)");
-		assert.equal(thinkingOf(msg), "Thinking about it.\n→ Read README.md\nPlan: [>] Answer\n");
+		assert.equal(thinkingOf(msg), "Thinking about it.\nPlan: [>] Answer\n");
 		assert.deepEqual(msg.content.map((b: any) => b.type), ["thinking", "text"]);
 		assert.deepEqual(msg.usage, { input: 1200, output: 80, cacheRead: 300, cacheWrite: 0, totalTokens: 1580, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 		assert.match(msg.responseId, /^sess-/);
@@ -1681,7 +1681,8 @@ test("approvals inside a turn (no UI, no guardrails rules: lib/agy-approvals.ts)
 	try {
 		const { msg } = await r.turn("permission please");
 		assert.equal(textOfMsg(msg), 'permission:{"outcome":{"outcome":"selected","optionId":"allow"}}', "allow_once, never allow_always");
-		assert.match(thinkingOf(msg), /→ Run rm -rf build\n✓ ran: rm -rf build\n/);
+		assert.match(thinkingOf(msg), /^✓ ran: rm -rf build\n/);
+		assert.doesNotMatch(thinkingOf(msg), /→ Run rm -rf build/);
 		const q = await r.turn("question");
 		assert.match(thinkingOf(q.msg), /✗ question not answered \(no UI\): Which file\?/);
 		assert.equal(textOfMsg(q.msg), 'question:{"outcome":{"outcome":"cancelled"}}');
@@ -2180,6 +2181,7 @@ test("models at start: the cached list is in /model when the provider registers,
 	await withEnv(a.env, async () => {
 		const pi = await loadExtension();
 		assert.deepEqual(modelIds(pi), ["default", "gemini-old"], "from the cache, before session_start");
+		assert.equal(prov(pi, "antigravity").getModels()[0].reasoning, true, "default exposes thinking levels once known");
 		assert.equal(prov(pi, "antigravity").getModels()[1].reasoning, true, "its thinking levels too");
 		await pi.start();
 		assert.deepEqual(spawned(f), [], "background listing off in tests: nothing started");

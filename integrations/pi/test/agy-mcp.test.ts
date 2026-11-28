@@ -163,6 +163,11 @@ test("end-to-end: bridged pi tools run through pi (stopReason toolUse -> toolRes
 		const msgs: any[] = [sys, user('mcp-call: desk_show {"path":"README.md"}')];
 		const leg1 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-mcp-1" }));
 		assert.equal(leg1.msg.stopReason, "toolUse", leg1.msg.errorMessage);
+		assert.deepEqual(
+			leg1.msg.content.filter((b: any) => b.type === "thinking"),
+			[],
+			"bridged pi tool calls do not create spurious thinking blocks above pi's native toolCall",
+		);
 		const calls1 = toolCallsOf(leg1.msg);
 		assert.equal(calls1.length, 1);
 		assert.equal(calls1[0].name, "desk_show");

@@ -68,8 +68,10 @@ export async function delegate(o: DelegateRun): Promise<string> {
 	const answer = async (method: string, params: any) => {
 		const d = await decide(method, params, { ...o.approvals(), signal: o.signal });
 		if (!d.allowed) declined.push(d.note.replace(/^✗ /, ""));
-		notes.push(d.note);
-		show();
+		if (!d.quiet) {
+			notes.push(d.note);
+			show();
+		}
 		return d.answer;
 	};
 	agy = await o.open(onUpdate, answer);

@@ -385,9 +385,11 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   times a user turn. Never after the user's own no (the turn ends with a note) or Esc. t3code
   asks the user for every permission and has no such follow-up; its `cancelBehavior:
   "wait-for-prompt"` only waits out a user's cancel. `fs/*` and `terminal/*` stay "method not
-  found". Each answer is one line of thinking
-  (`✓ ran: npm test`, `✗ blocked by guardrails: rm -rf …`; commands redacted and clipped, never
-  file contents). Unlike t3code: no "allow for this thread" (Deckhand never stores a grant), agy's
+  found". Commands, mutations, non-bridged `other` tools, user confirmations, questions and refusals
+  each add one line of thinking (`✓ ran: npm test`, `✗ blocked by guardrails: rm -rf …`; commands
+  redacted and clipped, never file contents), while routine auto-allowed reads/searches and bridged
+  pi tools (which pi already renders as native `toolCall` blocks) set `quiet: true` and show in the
+  tab's status line only. Unlike t3code: no "allow for this thread" (Deckhand never stores a grant), agy's
   own `auto` mode is not offered, reads of credential files are refused rather than always
   allowed, and the default is to allow everywhere (a pi tab's) rather than to ask or to keep
   changes inside the workspace.
@@ -417,8 +419,10 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   transcript as text first. A turn that reached agy (`session/prompt` went out) and then failed
   or was aborted stays in agy's session, though pi may drop it from its transcript; a message pi
   sends again after it (its auto-retry) gets a note first that agy may already have it; Deckhand's own error texts do
-  not match pi's retry patterns. Text streams as text, thoughts as thinking, tool calls, plan and
-  approvals as lines of thinking and the status line, never as pi tool calls. Abort sends
+  not match pi's retry patterns. Text streams as text, thoughts as thinking, and plan, failures,
+  commands, mutations, confirmations and refusals as single lines of thinking (routine auto-allowed
+  reads/searches and live tool-call activity show in the status line, while bridged pi extension
+  tools stream as native pi `toolCall` blocks). Abort sends
   `session/cancel` and waits 10 s, then stops the process. Usage maps agy's per-turn
   `PromptResponse.usage` onto `input`/`output`/`cacheRead`/`cacheWrite` (cost 0), while
   `totalTokens` (which pi's `calculateContextTokens()` reads for the context meter) tracks ACP

@@ -20,9 +20,11 @@
 // - Each turn sends agy only the user messages after the last answer (planTurn). When pi's
 //   transcript is no longer the one agy has (another provider answered before; the user went back
 //   in /tree), a new agy session starts with pi's transcript as text in front of the message.
-// - agy's text streams as pi text, its thoughts as pi thinking, and its tool calls, plan and what
-//   was approved or refused as short lines of thinking (and the tab's status line), never as pi
-//   tool calls: pi's tools are not offered to agy and pi runs nothing for it.
+// - agy's text streams as pi text, its thoughts as pi thinking, and its plan, failures, commands,
+//   mutations, user confirmations and refusals as short lines of thinking (one line per decision;
+//   routine auto-allowed reads/searches and bridged pi tools go to the tab's status line only so
+//   real model thinking stays readable). Non-built-in pi extension tools are bridged over MCP and
+//   emitted as native pi tool calls.
 // - agy's requests during a turn (approvals, questions) are answered by lib/agy-approvals.ts with
 //   the tab's UI, folder, read-only flag and the account's approvals mode (options.approvals);
 //   outside a turn they are declined.
@@ -39,7 +41,7 @@ import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger } from "./agy-ledger.ts";
 import { type ApprovalContext, type Decision, decide, readonlySession } from "./agy-approvals.ts";
 import { answerAgentRequest } from "./acp.ts";
-import { createPiToolBridge, extractPiSystemPrompt, extractPiTools, extractTrailingToolResults, type McpCallResult, type PiToolBridge } from "./agy-mcp.ts";
+import { createPiToolBridge, extractPiSystemPrompt, extractPiTools, extractTrailingToolResults, isBridgeMcpCall, type McpCallResult, type PiToolBridge } from "./agy-mcp.ts";
 
 
 export const PROVIDER_ID = "antigravity";
@@ -50,6 +52,8 @@ const CONTEXT_WINDOW = 1_000_000;
 const MAX_TOKENS = 65_536;
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const CANCEL_WAIT_MS = 10_000;
+/** Coalescing window so parallel bridged MCP tool calls land in one pi toolUse batch. */
+const FLUSH_COALESCE_MS = 15;
 
 /** How often one user turn asks agy to carry on after a refused action. */
 export const AUTO_CONTINUES = 3;
@@ -165,7 +169,7 @@ export function modelList(
 	contextWindows?: ReadonlyMap<string, number>,
 ): PiModel[] {
 	const seen = new Set([DEFAULT_MODEL_ID]);
-	const out = [piModel({ id: DEFAULT_MODEL_ID, name: "default", contextWindow: contextWindows?.get(DEFAULT_MODEL_ID) }, false, provider, account)];
+	const out = [piModel({ id: DEFAULT_MODEL_ID, name: "default", contextWindow: contextWindows?.get(DEFAULT_MODEL_ID) }, thinking.length > 0, provider, account)];
 	for (const m of models)
 		if (!seen.has(m.id)) {
 			seen.add(m.id);
@@ -719,6 +723,9 @@ export function createAntigravity(o: AntigravityOptions) {
 		}
 		st.busy = true;
 		const titles = new Map<string, string>();
+		const refusedCallIds = new Set<string>();
+		const bridgedCallIds = new Set<string>();
+		let lastPlan = "";
 		let modeNoted = false;
 		let waiting = false;
 		// this turn's own signal: pi's stop (Esc), and the turn's end, close its dialogs
@@ -815,7 +822,7 @@ export function createAntigravity(o: AntigravityOptions) {
 
 		const scheduleFlush = () => {
 			if (activeTurn.flushTimer || !activeTurn.answer || activeTurn.aborted || activeTurn.queued.length === 0) return;
-			activeTurn.flushTimer = setTimeout(flushQueued, 5);
+			activeTurn.flushTimer = setTimeout(flushQueued, FLUSH_COALESCE_MS);
 		};
 
 		const finishCurrent = (stopReason: string, errorMessage?: string, ok = false, usageVal?: ReturnType<typeof usageOf>) => {
@@ -930,24 +937,37 @@ export function createAntigravity(o: AntigravityOptions) {
 							break;
 						case "tool_call": {
 							markModelStep();
+							const id = String(u.toolCallId);
 							const title = clip1(u.title || u.kind || "a tool");
-							titles.set(String(u.toolCallId), title);
-							ans?.note(`→ ${title}`);
+							titles.set(id, title);
+							const bridgeMcp = st!.bridge ? { server: st!.bridge.serverName, hasTool: (n: string) => st!.bridge!.hasTool(n) } : undefined;
+							if (isBridgeMcpCall(u, bridgeMcp)) bridgedCallIds.add(id);
 							o.status?.(`Antigravity: ${title}`);
-							if (isAskQuestion(u)) question = { id: String(u.toolCallId), text: "", input: u.rawInput };
+							if (isAskQuestion(u)) question = { id, text: "", input: u.rawInput };
 							break;
 						}
 						case "tool_call_update": {
-							const title = u.title ? clip1(u.title) : titles.get(String(u.toolCallId)) ?? "a tool";
-							if (u.title) titles.set(String(u.toolCallId), title);
-							if (u.status === "failed") ans?.note(`✗ ${title} failed`);
-							if (u.status === "completed" || u.status === "failed") toolFinishedSinceStep = true;
-							if (question?.id === String(u.toolCallId) && (u.status === "completed" || u.status === "failed")) question = undefined;
+							const id = String(u.toolCallId);
+							const title = u.title ? clip1(u.title) : titles.get(id) ?? "a tool";
+							if (u.title) titles.set(id, title);
+							if (u.status === "failed" && !refusedCallIds.has(id) && !bridgedCallIds.has(id)) ans?.note(`✗ ${title} failed`);
+							if (u.status === "completed" || u.status === "failed") {
+								toolFinishedSinceStep = true;
+								titles.delete(id);
+								refusedCallIds.delete(id);
+								bridgedCallIds.delete(id);
+							}
+							if (question?.id === id && (u.status === "completed" || u.status === "failed")) question = undefined;
 							break;
 						}
 						case "plan":
-							if (Array.isArray(u.entries) && u.entries.length)
-								ans?.note(`Plan: ${u.entries.map((e: any) => `${e?.status === "completed" ? "[x]" : e?.status === "in_progress" ? "[>]" : "[ ]"} ${clip1(e?.content, 60)}`).join("; ")}`);
+							if (Array.isArray(u.entries) && u.entries.length) {
+								const line = `Plan: ${u.entries.map((e: any) => `${e?.status === "completed" ? "[x]" : e?.status === "in_progress" ? "[>]" : "[ ]"} ${clip1(e?.content, 60)}`).join("; ")}`;
+								if (line !== lastPlan) {
+									lastPlan = line;
+									ans?.note(line);
+								}
+							}
 							break;
 					}
 				},
@@ -955,8 +975,10 @@ export function createAntigravity(o: AntigravityOptions) {
 					const c = o.approvals?.() ?? { cwd: o.cwd(), hasUI: false, readonly: readonlySession(), mode: "allow" as const };
 					const bridgeMcp = st!.bridge ? { server: st!.bridge.serverName, hasTool: (n: string) => st!.bridge!.hasTool(n) } : undefined;
 					const d = await decide(method, params, { ...c, bridgeMcp, signal: turnSignal });
+					const callId = typeof params?.toolCall?.toolCallId === "string" ? params.toolCall.toolCallId : "";
+					if (!d.allowed && callId) refusedCallIds.add(callId);
 					const ans = activeTurn.answer;
-					if (ans && ans.msg.stopReason === "pending") ans.note(d.note); // the turn may have ended while a dialog was open
+					if (ans && ans.msg.stopReason === "pending" && !d.quiet) ans.note(d.note); // the turn may have ended while a dialog was open
 					// Keep an unhandled refusal across concurrent approvals in a parallel batch; a user
 					// decline takes precedence over an automatic Deckhand refusal.
 					if (d.refusedBy && (!refused || d.refusedBy === "user")) refused = d;

@@ -1,0 +1,551 @@
+package core
+
+// Local token and cost usage from pi session transcripts (docs/GUIDE.md "Usage"; usage.odin):
+// aggregates assistant turn usage from `<pi_agent_dir>/sessions/*/*.jsonl` across every provider
+// used in pi — Antigravity (`antigravity`, `antigravity-<name>`) and every other pi provider
+// (`anthropic`, `claude-bridge`, `openai`, `openai-codex`, `google`, `openrouter`, `opencode-go`,
+// …). Reads only regular `.jsonl` session transcripts modified within the last 30 days, with an
+// incremental `(mtime, size)` cache per file so repeated scans take milliseconds. Never reads any
+// credential file, never makes network requests, and never spawns a child process.
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:mem"
+import "core:mem/virtual"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+
+USAGE_MODELS_MAX :: 8
+USAGE_PI_POLL_EVERY :: 30 // s between incremental transcript scans while visible
+USAGE_PI_WINDOW_SECS :: 30 * 24 * 3600 // 30 days
+USAGE_PI_FILE_MAX :: 64 * 1024 * 1024 // skip abnormally huge files
+
+// Local token & cost totals for one time window (today / 7d / 30d).
+Usage_Period :: struct {
+	turns:       i64,
+	input:       i64,
+	output:      i64,
+	cache_read:  i64,
+	cache_write: i64,
+	cost:        f64, // USD (0 for subscriptions or unpriced providers)
+}
+
+// Per-model breakdown inside a provider's local usage row.
+Usage_Model_Totals :: struct {
+	model: string,
+	today: Usage_Period,
+	week:  Usage_Period,
+	month: Usage_Period,
+}
+
+// Worker result handed back via Usage_Pi_Done (heap-allocated).
+Usage_Pi_Result :: struct {
+	entries: [dynamic]Usage_Account,
+}
+
+// Internal command: the pi transcript scan finished.
+Usage_Pi_Done :: struct {
+	result: ^Usage_Pi_Result `cmd:"-,borrow"`,
+}
+
+usage_period_tokens :: proc(p: Usage_Period) -> i64 {
+	return p.input + p.output + p.cache_read + p.cache_write
+}
+
+usage_period_add :: proc(dst: ^Usage_Period, src: Usage_Period) {
+	dst.turns += src.turns
+	dst.input += src.input
+	dst.output += src.output
+	dst.cache_read += src.cache_read
+	dst.cache_write += src.cache_write
+	dst.cost += src.cost
+}
+
+// Human-friendly token count: "842", "4.2k", "420k", "1.4M", "142M", "1.2B". Temp.
+usage_tokens_text :: proc(n: i64) -> string {
+	v := max(n, 0)
+	switch {
+	case v < 1_000:
+		return fmt.tprintf("%d", v)
+	case v < 10_000:
+		return fmt.tprintf("%.1fk", f64(v) / 1e3)
+	case v < 1_000_000:
+		return fmt.tprintf("%.0fk", f64(v) / 1e3)
+	case v < 10_000_000:
+		return fmt.tprintf("%.1fM", f64(v) / 1e6)
+	case v < 1_000_000_000:
+		return fmt.tprintf("%.0fM", f64(v) / 1e6)
+	}
+	return fmt.tprintf("%.1fB", f64(v) / 1e9)
+}
+
+// Human-friendly USD cost: "", "<$0.01", "$6.71", "$142". Temp.
+usage_cost_text :: proc(c: f64) -> string {
+	if c <= 0 do return ""
+	if c < 0.01 do return "<$0.01"
+	if c < 100 do return fmt.tprintf("$%.2f", c)
+	return fmt.tprintf("$%.0f", c)
+}
+
+// Whether a pi provider id belongs to Antigravity (.Antigravity) or another pi provider (.Pi).
+usage_provider_source :: proc(provider: string) -> Usage_Source {
+	if provider == "antigravity" || strings.has_prefix(provider, "antigravity-") do return .Antigravity
+	return .Pi
+}
+
+// Display label for a pi provider id. Temp.
+usage_provider_label :: proc(provider: string) -> string {
+	if provider == "antigravity" do return "Antigravity"
+	if strings.has_prefix(provider, "antigravity-") {
+		acct := provider[len("antigravity-"):]
+		return acct != "" ? fmt.tprintf("Antigravity · %s", acct) : "Antigravity"
+	}
+	switch provider {
+	case "anthropic":         return "Anthropic (pi)"
+	case "claude-bridge":     return "Claude (pi)"
+	case "openai":            return "OpenAI (pi)"
+	case "openai-codex":      return "Codex (pi)"
+	case "google":            return "Google (pi)"
+	case "google-gemini-cli": return "Gemini CLI (pi)"
+	case "openrouter":        return "OpenRouter (pi)"
+	case "opencode-go":       return "OpenCode (pi)"
+	case "xai":               return "xAI (pi)"
+	case "mistral":           return "Mistral (pi)"
+	case "groq":              return "Groq (pi)"
+	case "deepseek":          return "DeepSeek (pi)"
+	case "amazon-bedrock":    return "Bedrock (pi)"
+	case "google-vertex":     return "Vertex (pi)"
+	}
+	pretty, _ := strings.replace_all(provider, "-", " ", context.temp_allocator)
+	return fmt.tprintf("%s (pi)", usage_plan_name(pretty))
+}
+
+// Local midnight (Unix seconds) for `now`, falling back to now - 24h across DST edge cases.
+usage_local_day_start :: proc(now: i64) -> i64 {
+	c, _ := unix_to_local(now)
+	if t, ok := local_to_unix({c.year, c.month, c.day, 0, 0}); ok do return t
+	return now - 24 * 3600
+}
+
+// ---- incremental transcript cache (owned by the worker under mu) ----
+
+@(private = "file")
+Pi_Usage_Turn :: struct {
+	ts:          i64,
+	provider:    string, // heap
+	model:       string, // heap
+	input:       i64,
+	output:      i64,
+	cache_read:  i64,
+	cache_write: i64,
+	cost:        f64,
+}
+
+@(private = "file")
+Pi_File_Entry :: struct {
+	mtime: i64,
+	size:  i64,
+	turns: [dynamic]Pi_Usage_Turn,
+}
+
+@(private = "file")
+pi_usage_cache: struct {
+	mu:    sync.Mutex,
+	files: map[string]Pi_File_Entry,
+}
+
+@(private = "file")
+pi_file_entry_free :: proc(e: ^Pi_File_Entry) {
+	heap := runtime.heap_allocator()
+	for t in e.turns {
+		delete(t.provider, heap)
+		delete(t.model, heap)
+	}
+	delete(e.turns)
+}
+
+@(private = "file")
+pi_cache_clear :: proc() {
+	sync.mutex_lock(&pi_usage_cache.mu)
+	defer sync.mutex_unlock(&pi_usage_cache.mu)
+	heap := runtime.heap_allocator()
+	for k, &v in pi_usage_cache.files {
+		pi_file_entry_free(&v)
+		delete(k, heap)
+	}
+	clear(&pi_usage_cache.files)
+}
+
+usage_account_owned_free :: proc(a: ^Usage_Account) {
+	heap := runtime.heap_allocator()
+	delete(a.key, heap)
+	delete(a.home, heap)
+	delete(a.label, heap)
+	delete(a.plan, heap)
+	delete(a.credits, heap)
+	delete(a.error, heap)
+	delete(a.account_hash, heap)
+	delete(a.no_limits_why, heap)
+	delete(a.live_note, heap)
+	delete(a.provider, heap)
+	for h in a.also do delete(h, heap)
+	delete(a.also, heap)
+	for w in a.windows do delete(w.name, heap)
+	delete(a.windows, heap)
+	for m in a.models do delete(m.model, heap)
+	delete(a.models, heap)
+}
+
+usage_pi_result_free :: proc(r: ^Usage_Pi_Result) {
+	if r == nil do return
+	for &e in r.entries do usage_account_owned_free(&e)
+	delete(r.entries)
+	free(r, runtime.heap_allocator())
+}
+
+// Parses one pi session `.jsonl` file for assistant turns with non-zero usage.
+@(private = "file")
+pi_parse_file :: proc(path: string, fallback_ts: i64, out: ^[dynamic]Pi_Usage_Turn) {
+	heap := runtime.heap_allocator()
+	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	if err != nil || len(data) == 0 do return
+	rest := string(data)
+	for len(rest) > 0 {
+		nl := strings.index_byte(rest, '\n')
+		line: string
+		if nl >= 0 {
+			line = rest[:nl]
+			rest = rest[nl + 1:]
+		} else {
+			line = rest
+			rest = ""
+		}
+		if len(line) < 20 do continue
+		// fast substring pre-filter avoids JSON parsing on user messages, tool results, etc.
+		if !strings.contains(line, `"usage"`) || !strings.contains(line, `"assistant"`) do continue
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		val, jerr := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+		if jerr != nil do continue
+		obj, ok := val.(json.Object)
+		if !ok do continue
+		if typ, tok := obj["type"].(json.String); !tok || string(typ) != "message" do continue
+		msg, mok := obj["message"].(json.Object)
+		if !mok do continue
+		if role, rok := msg["role"].(json.String); !rok || string(role) != "assistant" do continue
+		u, uok := msg["usage"].(json.Object)
+		if !uok do continue
+
+		prov_raw := string(msg["provider"].(json.String) or_else "")
+		prov := strings.to_lower(strings.trim_space(prov_raw), context.temp_allocator)
+		if prov == "" do continue
+		prov = cut_utf8(prov, USAGE_TEXT_MAX)
+		model := cut_utf8(strings.trim_space(string(msg["model"].(json.String) or_else "")), USAGE_TEXT_MAX)
+
+		num_i64 :: proc(o: json.Object, k: string) -> i64 {
+			#partial switch x in o[k] {
+			case json.Integer: return max(i64(x), 0)
+			case json.Float:   return max(i64(x), 0)
+			}
+			return 0
+		}
+		num_f64 :: proc(o: json.Object, k: string) -> f64 {
+			#partial switch x in o[k] {
+			case json.Integer: return max(f64(x), 0)
+			case json.Float:   return max(f64(x), 0)
+			}
+			return 0
+		}
+
+		inp := num_i64(u, "input")
+		outp := num_i64(u, "output")
+		cr := num_i64(u, "cacheRead")
+		cw := num_i64(u, "cacheWrite")
+		cost := 0.0
+		if co, cok := u["cost"].(json.Object); cok do cost = num_f64(co, "total")
+		if inp == 0 && outp == 0 && cr == 0 && cw == 0 && cost <= 0 do continue
+
+		ts_ms := num_i64(msg, "timestamp")
+		ts := ts_ms > 1_000_000_000_000 ? ts_ms / 1000 : (ts_ms > 0 ? ts_ms : fallback_ts)
+		append(out, Pi_Usage_Turn{
+			ts          = ts,
+			provider    = strings.clone(prov, heap),
+			model       = strings.clone(model, heap),
+			input       = inp,
+			output      = outp,
+			cache_read  = cr,
+			cache_write = cw,
+			cost        = cost,
+		})
+	}
+}
+
+// Scans `<root>/*/*.jsonl` (updating the incremental cache when `use_cache` is true) and builds
+// heap-owned `Usage_Account` rows (Antigravity first, then other pi providers by 7d activity).
+usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_Pi_Result {
+	heap := runtime.heap_allocator()
+	res := new(Usage_Pi_Result, heap)
+	res.entries = make([dynamic]Usage_Account, heap)
+	if root == "" do return res
+
+	cutoff := now - USAGE_PI_WINDOW_SECS
+	week_start := now - 7 * 24 * 3600
+	today_start := usage_local_day_start(now)
+
+	scan_arena: virtual.Arena
+	_ = virtual.arena_init_growing(&scan_arena)
+	defer virtual.arena_destroy(&scan_arena)
+	sa := virtual.arena_allocator(&scan_arena)
+
+	Model_Agg :: struct {
+		today, week, month: Usage_Period,
+	}
+	Prov_Agg :: struct {
+		today, week, month: Usage_Period,
+		latest_ts:          i64,
+		models:             map[string]Model_Agg,
+	}
+	provs := make(map[string]Prov_Agg, allocator = sa)
+
+	add_turns :: proc(provs: ^map[string]Prov_Agg, turns: []Pi_Usage_Turn, cutoff, week_start, today_start: i64, sa: mem.Allocator) {
+		for t in turns {
+			if t.ts < cutoff do continue
+			p := Usage_Period{turns = 1, input = t.input, output = t.output, cache_read = t.cache_read, cache_write = t.cache_write, cost = t.cost}
+			if !(t.provider in provs) {
+				provs[strings.clone(t.provider, sa)] = Prov_Agg{models = make(map[string]Model_Agg, allocator = sa)}
+			}
+			pa := &provs[t.provider]
+			if t.ts > pa.latest_ts do pa.latest_ts = t.ts
+			usage_period_add(&pa.month, p)
+			if t.ts >= week_start do usage_period_add(&pa.week, p)
+			if t.ts >= today_start do usage_period_add(&pa.today, p)
+			if t.model != "" {
+				if !(t.model in pa.models) {
+					pa.models[strings.clone(t.model, sa)] = {}
+				}
+				ma := &pa.models[t.model]
+				usage_period_add(&ma.month, p)
+				if t.ts >= week_start do usage_period_add(&ma.week, p)
+				if t.ts >= today_start do usage_period_add(&ma.today, p)
+			}
+		}
+	}
+
+	if use_cache do sync.mutex_lock(&pi_usage_cache.mu)
+	defer if use_cache do sync.mutex_unlock(&pi_usage_cache.mu)
+
+	seen := make(map[string]bool, allocator = sa)
+	dirs, derr := os.read_all_directory_by_path(root, sa)
+	if derr == nil {
+		for d in dirs {
+			if d.type != .Directory do continue
+			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+			files, ferr := os.read_all_directory_by_path(d.fullpath, context.temp_allocator)
+			if ferr != nil do continue
+			for f in files {
+				if f.type != .Regular || !strings.has_suffix(f.name, ".jsonl") do continue
+				if f.size <= 0 || f.size > USAGE_PI_FILE_MAX do continue
+				mtime := f.modification_time._nsec / 1e9
+				if mtime < cutoff do continue
+				if use_cache {
+					seen[strings.clone(f.fullpath, sa)] = true
+					if entry, ok := &pi_usage_cache.files[f.fullpath]; ok && entry.mtime == mtime && entry.size == f.size {
+						add_turns(&provs, entry.turns[:], cutoff, week_start, today_start, sa)
+						continue
+					}
+					if old, had := &pi_usage_cache.files[f.fullpath]; had {
+						pi_file_entry_free(old)
+						old.mtime, old.size = mtime, f.size
+						old.turns = make([dynamic]Pi_Usage_Turn, heap)
+						pi_parse_file(f.fullpath, mtime, &old.turns)
+						add_turns(&provs, old.turns[:], cutoff, week_start, today_start, sa)
+					} else {
+						ne := Pi_File_Entry{mtime = mtime, size = f.size, turns = make([dynamic]Pi_Usage_Turn, heap)}
+						pi_parse_file(f.fullpath, mtime, &ne.turns)
+						pi_usage_cache.files[strings.clone(f.fullpath, heap)] = ne
+						add_turns(&provs, ne.turns[:], cutoff, week_start, today_start, sa)
+					}
+				} else {
+					turns := make([dynamic]Pi_Usage_Turn, heap)
+					pi_parse_file(f.fullpath, mtime, &turns)
+					add_turns(&provs, turns[:], cutoff, week_start, today_start, sa)
+					for t in turns {
+						delete(t.provider, heap)
+						delete(t.model, heap)
+					}
+					delete(turns)
+				}
+			}
+		}
+	}
+
+	// Evict deleted or aged-out files from the cache.
+	if use_cache {
+		drop_keys := make([dynamic]string, context.temp_allocator)
+		for k in pi_usage_cache.files do if !seen[k] do append(&drop_keys, k)
+		for k in drop_keys {
+			if e, ok := &pi_usage_cache.files[k]; ok do pi_file_entry_free(e)
+			delete_key(&pi_usage_cache.files, k)
+			delete(k, heap)
+		}
+	}
+
+	// Materialize sorted Usage_Account rows (Antigravity first, then other pi providers).
+	keys := make([dynamic]string, 0, len(provs), context.temp_allocator)
+	for k in provs do append(&keys, k)
+	sort_ctx := provs
+	context.user_ptr = &sort_ctx
+	slice.sort_by(keys[:], proc(a, b: string) -> bool {
+		m := (^map[string]Prov_Agg)(context.user_ptr)
+		sa, sb := usage_provider_source(a), usage_provider_source(b)
+		if sa != sb do return sa == .Antigravity
+		if sa == .Antigravity {
+			if a == "antigravity" != (b == "antigravity") do return a == "antigravity"
+			return a < b
+		}
+		pa, pb := m[a], m[b]
+		if pa.week.cost != pb.week.cost do return pa.week.cost > pb.week.cost
+		ta, tb := usage_period_tokens(pa.week), usage_period_tokens(pb.week)
+		if ta != tb do return ta > tb
+		ma, mb := usage_period_tokens(pa.month), usage_period_tokens(pb.month)
+		if ma != mb do return ma > mb
+		return a < b
+	})
+
+	counts: [Usage_Source]int
+	for prov in keys {
+		src := usage_provider_source(prov)
+		if counts[src] >= USAGE_ACCOUNTS_MAX do continue
+		counts[src] += 1
+		pa := provs[prov]
+		// Top models by 30d cost then tokens.
+		mkeys := make([dynamic]string, 0, len(pa.models), context.temp_allocator)
+		for mk in pa.models do append(&mkeys, mk)
+		msort := pa.models
+		context.user_ptr = &msort
+		slice.sort_by(mkeys[:], proc(a, b: string) -> bool {
+			mm := (^map[string]Model_Agg)(context.user_ptr)
+			ma, mb := mm[a], mm[b]
+			if ma.month.cost != mb.month.cost do return ma.month.cost > mb.month.cost
+			ta, tb := usage_period_tokens(ma.month), usage_period_tokens(mb.month)
+			if ta != tb do return ta > tb
+			return a < b
+		})
+		n_models := min(len(mkeys), USAGE_MODELS_MAX)
+		models := make([]Usage_Model_Totals, n_models, heap)
+		for mk, i in mkeys[:n_models] {
+			ma := pa.models[mk]
+			models[i] = Usage_Model_Totals{model = strings.clone(mk, heap), today = ma.today, week = ma.week, month = ma.month}
+		}
+		append(&res.entries, Usage_Account{
+			key      = strings.clone(usage_key(src, prov), heap),
+			source   = src,
+			home     = strings.clone(root, heap),
+			label    = strings.clone(usage_provider_label(prov), heap),
+			provider = strings.clone(prov, heap),
+			status   = .Ok,
+			read_at  = now,
+			today    = pa.today,
+			week     = pa.week,
+			month    = pa.month,
+			models   = models,
+		})
+	}
+	return res
+}
+
+// ---- scheduling & state (core thread) ----
+
+@(private = "file")
+usage_pi_state: struct {
+	entries:  [dynamic]Usage_Account, // heap-owned latest scan
+	scanning: bool,
+	scanned:  bool, // initial scan completed (or started)
+	next_at:  i64,
+	forced:   bool,
+}
+
+usage_pi_entries :: proc() -> []Usage_Account {return usage_pi_state.entries[:]}
+
+usage_pi_force :: proc() {
+	usage_pi_state.forced = true
+}
+
+usage_pi_done_apply :: proc(res: ^Usage_Pi_Result) {
+	defer usage_pi_result_free(res)
+	usage_pi_state.scanning = false
+	for &e in usage_pi_state.entries do usage_account_owned_free(&e)
+	clear(&usage_pi_state.entries)
+	if res != nil {
+		for e in res.entries do append(&usage_pi_state.entries, e)
+		clear(&res.entries) // ownership moved into usage_pi_state.entries
+	}
+	usage_bump_gen()
+}
+
+// Called from usage_tick on the core thread: runs one initial local scan once a window attaches
+// (so pi-only and Antigravity users see rows immediately), then refreshes incrementally every
+// USAGE_PI_POLL_EVERY seconds while usage is visible or forced.
+usage_pi_tick :: proc(now: i64, auto: bool) {
+	if usage_pi_state.scanning do return
+	when TEST_HOOKS {
+		if ODIN_TEST && !usage_reads_in_unit_tests do return
+	}
+	// Initial scan runs as soon as a visible window is attached (even before usage_visible is set,
+	// avoiding the chicken-and-egg when no Codex/Claude accounts exist yet).
+	is_win, f := window_link_is_window(), window_facts()
+	when TEST_HOOKS {
+		if usage_test_facts != nil do is_win, f = true, usage_test_facts
+	}
+	initial := !usage_pi_state.scanned && is_win && f != nil && !f.hidden
+	due := usage_pi_state.forced || initial || (auto && now >= usage_pi_state.next_at)
+	if !due do return
+
+	root := sessions_root(runtime.heap_allocator())
+	if root == "" {
+		usage_pi_state.forced = false
+		usage_pi_state.scanned = true
+		usage_pi_state.next_at = now + USAGE_PI_POLL_EVERY
+		return
+	}
+	usage_pi_state.forced = false
+	usage_pi_state.scanned = true
+	usage_pi_state.scanning = true
+	usage_pi_state.next_at = now + USAGE_PI_POLL_EVERY
+
+	Job :: struct {
+		root: string, // heap
+		now:  i64,
+	}
+	t := thread.create_and_start_with_poly_data(Job{root, now}, proc(j: Job) {
+		defer free_all(context.temp_allocator)
+		res := usage_pi_scan_dir(j.root, j.now, true)
+		inbox_submit(Usage_Pi_Done{result = res}, {kind = .Internal})
+		delete(j.root, runtime.heap_allocator())
+		if platform.wake != nil do platform.wake()
+	}, self_cleanup = true)
+	if t == nil {
+		delete(root, runtime.heap_allocator())
+		usage_pi_state.scanning = false
+	}
+}
+
+when TEST_HOOKS {
+	usage_pi_reset_for_test :: proc() {
+		for &e in usage_pi_state.entries do usage_account_owned_free(&e)
+		clear(&usage_pi_state.entries)
+		usage_pi_state.scanning = false
+		usage_pi_state.scanned = false
+		usage_pi_state.next_at = 0
+		usage_pi_state.forced = false
+		pi_cache_clear()
+	}
+	usage_pi_set_for_test :: proc(res: ^Usage_Pi_Result) {
+		usage_pi_done_apply(res)
+		usage_publish_for_test()
+	}
+}

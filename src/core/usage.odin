@@ -63,8 +63,8 @@ USAGE_SOURCE_NAMES := [Usage_Source]string {
 USAGE_SOURCE_FROM := [Usage_Source]string {
 	.Codex       = "Codex app-server",
 	.Claude      = "Claude Code",
-	.Pi          = "pi",
-	.Antigravity = "Antigravity",
+	.Pi          = "pi sessions",
+	.Antigravity = "Antigravity (pi sessions)",
 }
 
 // Which of a source's ways gave an entry's numbers (Claude Code has two; Codex one: None).
@@ -128,6 +128,12 @@ Usage_Account :: struct {
 	extra_at:     i64, // Claude Code: when the background read that gave the model windows ran (0 = none)
 	no_limits_why: string, // No_Limits: the sign-in ("" = an API key; Claude Code: "Bedrock"…)
 	live_note:    string, // Claude Code: why a running tab of it sends no live numbers ("" = none; usage_claude.odin)
+	// Local transcript totals (pi & Antigravity: usage_pi.odin); zero for plan-limit-only rows.
+	provider:     string,
+	today:        Usage_Period,
+	week:         Usage_Period,
+	month:        Usage_Period,
+	models:       []Usage_Model_Totals,
 }
 
 USAGE_WINDOWS_MAX :: 8
@@ -446,10 +452,12 @@ usage_row :: proc(e: Usage_Account, now: i64) -> Usage_Row {
 	case .Signed_Out: r.note = "signed out"
 	case .Error:      r.note = e.error != "" ? fmt.tprintf("can't read: %s", e.error) : "can't read"
 	case .Ok:
-		if len(bars) == 0 do r.note = "no limits reported"
+		if len(bars) == 0 && e.month.turns > 0 {
+			r.note = usage_local_note(e)
+		} else if len(bars) == 0 do r.note = "no limits reported"
 		else if e.limit_hit do r.note = "limit reached" // in words too, not only the bar's colour
 	}
-	// the folded line: the fullest window, else what the row says instead
+	// the folded line: the fullest window, else local summary, else what the row says instead
 	if r.fullest >= 0 {
 		b := bars[r.fullest]
 		r.line = b.percent >= 0 ? fmt.tprintf("%s %d%%", b.label, b.percent) : fmt.tprintf("%s ?", b.label)
@@ -457,13 +465,48 @@ usage_row :: proc(e: Usage_Account, now: i64) -> Usage_Row {
 		r.line = bars[0].note
 	} else if len(bars) > 0 {
 		r.line = fmt.tprintf("%s ?", bars[0].label) // no percent known
+	} else if e.status == .Ok && e.month.turns > 0 {
+		r.line = usage_local_line(e)
 	} else {
 		r.line = r.note
 	}
 	if e.status == .Ok && e.limit_hit && len(bars) > 0 do r.line = fmt.tprintf("limit reached · %s", r.line)
-	if r.age != "" do r.line = fmt.tprintf("%s · %s", r.line, r.age)
+	if r.age != "" && !(e.status == .Ok && len(bars) == 0 && e.month.turns > 0) do r.line = fmt.tprintf("%s · %s", r.line, r.age)
 	r.tip = usage_tip(e, now)
 	return r
+}
+
+// Compact 1-line local summary for unfolded pi / Antigravity rows. Temp.
+usage_local_note :: proc(e: Usage_Account) -> string {
+	has_cost := e.month.cost > 0
+	part :: proc(lbl: string, p: Usage_Period, show_cost: bool, with_tok: bool) -> string {
+		tok := usage_tokens_text(usage_period_tokens(p))
+		if show_cost && p.cost > 0 {
+			c := usage_cost_text(p.cost)
+			return with_tok ? fmt.tprintf("%s %s (%s)", lbl, c, tok) : fmt.tprintf("%s %s", lbl, c)
+		}
+		return fmt.tprintf("%s %s tok", lbl, tok)
+	}
+	if e.today.turns > 0 {
+		if e.week.turns > e.today.turns do return fmt.tprintf("%s · %s", part("today", e.today, has_cost, true), part("7d", e.week, has_cost, false))
+		return part("today", e.today, has_cost, true)
+	}
+	if e.week.turns > 0 {
+		if e.month.turns > e.week.turns do return fmt.tprintf("%s · %s", part("7d", e.week, has_cost, true), part("30d", e.month, has_cost, false))
+		return part("7d", e.week, has_cost, true)
+	}
+	return part("30d", e.month, has_cost, true)
+}
+
+// Ultra-compact folded line for pi / Antigravity rows ("today $1.24", "today 1.4M", "7d 12.8M"). Temp.
+usage_local_line :: proc(e: Usage_Account) -> string {
+	val :: proc(lbl: string, p: Usage_Period) -> string {
+		if p.cost > 0 do return fmt.tprintf("%s %s", lbl, usage_cost_text(p.cost))
+		return fmt.tprintf("%s %s", lbl, usage_tokens_text(usage_period_tokens(p)))
+	}
+	if e.today.turns > 0 do return val("today", e.today)
+	if e.week.turns > 0 do return val("7d", e.week)
+	return val("30d", e.month)
 }
 
 // The hover: "Plus plan · 5h 42%, resets 15:40 · wk 18%, resets Tue 9:00 · credits: none ·
@@ -484,6 +527,28 @@ usage_tip :: proc(e: Usage_Account, now: i64) -> string {
 			append(&parts, s)
 		}
 		if e.limit_hit do append(&parts, "a limit is reached")
+		if len(e.windows) == 0 && e.month.turns > 0 {
+			add_period :: proc(parts: ^[dynamic]string, lbl: string, p: Usage_Period) {
+				if p.turns <= 0 do return
+				tok := usage_tokens_text(usage_period_tokens(p))
+				if p.cost > 0 do append(parts, fmt.tprintf("%s: %s (%s tok, %d turns)", lbl, usage_cost_text(p.cost), tok, p.turns))
+				else do append(parts, fmt.tprintf("%s: %s tok (%d turns)", lbl, tok, p.turns))
+			}
+			add_period(&parts, "Today", e.today)
+			add_period(&parts, "7d", e.week)
+			add_period(&parts, "30d", e.month)
+			if len(e.models) > 0 {
+				mb := strings.builder_make(context.temp_allocator)
+				strings.write_string(&mb, "models: ")
+				for m, mi in e.models[:min(len(e.models), 3)] {
+					if mi > 0 do strings.write_string(&mb, ", ")
+					tok := usage_tokens_text(usage_period_tokens(m.month))
+					if m.month.cost > 0 do fmt.sbprintf(&mb, "%s (%s, %s)", m.model, usage_cost_text(m.month.cost), tok)
+					else do fmt.sbprintf(&mb, "%s (%s)", m.model, tok)
+				}
+				append(&parts, strings.to_string(mb))
+			}
+		}
 	}
 	if e.credits != "" do append(&parts, fmt.tprintf("credits: %s", e.credits))
 	switch e.status {
@@ -623,10 +688,29 @@ usage_publish :: proc() {
 		}
 		append(&views, v)
 	}
+	for pe in usage_pi_entries() {
+		ms := make([]Usage_Model_Totals, len(pe.models), a)
+		for m, mi in pe.models do ms[mi] = {model = strings.clone(m.model, a), today = m.today, week = m.week, month = m.month}
+		append(&views, Usage_Account{
+			key      = strings.clone(pe.key, a),
+			source   = pe.source,
+			home     = strings.clone(pe.home, a),
+			label    = strings.clone(pe.label, a),
+			provider = strings.clone(pe.provider, a),
+			status   = pe.status,
+			read_at  = pe.read_at,
+			today    = pe.today,
+			week     = pe.week,
+			month    = pe.month,
+			models   = ms,
+		})
+	}
 	state.usage = views[:]
 	usage.published = usage.gen
 	window_state_changed()
 }
+
+usage_bump_gen :: proc() {usage.gen += 1}
 
 // The accounts' keys, one per line (temp): what the view was made from (a Claude account's line
 // has its live note: a tab started or gone changes it).
@@ -707,8 +791,9 @@ usage_tick :: proc() {
 		usage_claude_tabs_tidy()
 	}
 	if usage.gen != usage.published do usage_publish()
-	if usage.reading != "" do return
 	auto := usage_auto_ok()
+	usage_pi_tick(now, auto)
+	if usage.reading != "" do return
 	for acct in usage_accounts() {
 		r := record_of(usage_key(acct.source, acct.dir))
 		if r == nil {
@@ -796,6 +881,10 @@ usage_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 			r.forced = true
 			n += 1
 		}
+		if len(usage_pi_entries()) > 0 {
+			usage_pi_force()
+			n += len(usage_pi_entries())
+		}
 		if n == 0 {
 			if len(accts) > 0 do return fail("nothing to read now: Claude Code's usage comes from its tabs' status line (Check Claude usage in the background is off)"), false
 			return fail("no account to read usage of: Codex and Claude Code are not installed"), false
@@ -813,6 +902,9 @@ usage_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		if r == nil || c.read == nil do return {ok = true}, false
 		usage_record_apply(r, c.read^)
 		return {ok = true}, true
+	case Usage_Pi_Done:
+		usage_pi_done_apply(c.result)
+		return {ok = true}, false
 	}
 	return fail("not a usage command"), false
 }
@@ -1053,6 +1145,7 @@ when TEST_HOOKS {
 		usage.checked = 0
 		usage.gen += 1
 		usage_claude_tabs_reset_for_test()
+		usage_pi_reset_for_test()
 		usage_publish()
 	}
 	// Tests: a read's outcome for an account's home, as Usage_Done brings it (now: usage_now).
@@ -1135,6 +1228,26 @@ usage_snapshot_json :: proc(b: ^strings.Builder, entries: []Usage_Account) {
 		json_quote(b, r.note)
 		strings.write_string(b, `,"line":`)
 		json_quote(b, r.line)
+		if e.provider != "" {
+			strings.write_string(b, `,"provider":`)
+			json_quote(b, e.provider)
+		}
+		if e.month.turns > 0 {
+			write_period :: proc(b: ^strings.Builder, name: string, p: Usage_Period) {
+				fmt.sbprintf(b, `,"%s":{"turns":%d,"input":%d,"output":%d,"cache_read":%d,"cache_write":%d,"total_tokens":%d,"cost":%.4f}`, name, p.turns, p.input, p.output, p.cache_read, p.cache_write, usage_period_tokens(p), p.cost)
+			}
+			write_period(b, "today", e.today)
+			write_period(b, "week", e.week)
+			write_period(b, "month", e.month)
+			strings.write_string(b, `,"models":[`)
+			for m, mi in e.models {
+				if mi > 0 do strings.write_byte(b, ',')
+				strings.write_string(b, `{"model":`)
+				json_quote(b, m.model)
+				fmt.sbprintf(b, `,"turns":%d,"total_tokens":%d,"cost":%.4f}`, m.month.turns, usage_period_tokens(m.month), m.month.cost)
+			}
+			strings.write_byte(b, ']')
+		}
 		strings.write_byte(b, '}')
 	}
 	strings.write_byte(b, ']')

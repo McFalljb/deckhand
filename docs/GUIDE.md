@@ -921,11 +921,14 @@ do is up to the chats folder's own instructions, which you write: its `AGENTS.md
 ### Usage
 
 The **USAGE** section at the bottom of the right sidebar (below Todos, Subagents and Background
-shells) shows how much of each coding-agent account's plan limits you have used, as the agent itself reports
-it: one row per Codex account (Settings › Coding agents › Codex), once Codex is installed, and
-one per Claude Code account (Settings › Coding agents › Claude Code: each config folder its own
-row, even two folders signed in to one account), once Claude Code is installed. pi and
-Antigravity rows, other machines' accounts and a full Usage page come later.
+shells) shows how much of each coding-agent account's plan limits and recent local token/cost spend
+you have used: one row per Codex account (Settings › Coding agents › Codex), once Codex is
+installed; one per Claude Code account (Settings › Coding agents › Claude Code: each config folder
+its own row, even two folders signed in to one account), once Claude Code is installed; and one per
+provider used in pi sessions over the last 30 days — **Antigravity** (per account) and every other
+pi provider (Anthropic, OpenAI, Google, OpenRouter, OpenCode, and custom providers), aggregated
+incrementally from `~/.pi/agent/sessions/` with zero network calls and zero credential reads.
+Other machines' accounts come later.
 
 - **A row**: the account's name and how old its numbers are (*4m ago*), then one bar per limit
   window: **5h** (the five-hour window) and **wk** (the weekly one), each with the percent used

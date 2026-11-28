@@ -981,6 +981,8 @@ usage_section_layout :: proc(t: ^testing.T) {
 		{key = "codex:/d", home = "/d", label = "Key", status = .No_Limits, read_at = now - 60},
 		{key = "codex:/e", home = "/e", label = "Out", status = .Signed_Out},
 		{key = "codex:/f", home = "/f", label = "Broken", status = .Error, error = "codex app-server ended without an answer (is Codex installed and new enough?)"},
+		{key = "antigravity:antigravity", source = .Antigravity, home = "/sessions", label = "Antigravity", provider = "antigravity", status = .Ok, read_at = now - 30, today = {turns = 4, input = 200_000, output = 40_000, cache_read = 1_200_000}, week = {turns = 18, input = 900_000, output = 180_000, cache_read = 8_000_000}, month = {turns = 50, input = 2_000_000, output = 400_000, cache_read = 20_000_000}},
+		{key = "pi:openai", source = .Pi, home = "/sessions", label = "OpenAI (pi)", provider = "openai", status = .Ok, read_at = now - 30, today = {turns = 3, input = 150_000, output = 30_000, cache_read = 240_000, cost = 1.24}, week = {turns = 12, input = 600_000, output = 120_000, cache_read = 1_200_000, cost = 6.71}, month = {turns = 30, input = 1_500_000, output = 300_000, cache_read = 3_000_000, cost = 18.40}},
 	}
 	saved := state.usage
 	defer {

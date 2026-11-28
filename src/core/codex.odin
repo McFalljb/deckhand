@@ -934,6 +934,7 @@ path_under :: proc(p, dir: string) -> bool {return dir != "" && len(p) > len(dir
 claude_harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, missing: bool) {
 	switch harness {
 	case .Codex:       return codex_missing(caller)
+	case .Agy:         return agy_missing(caller)
 	case .Claude, .Pi: return claude_missing(caller) // .Pi: never a Claude tab's (claude_harness_check)
 	}
 	return claude_missing(caller)
@@ -947,7 +948,12 @@ claude_harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, 
 // their text, never sent. Held prompts have their own, stricter path (Claude_Deliver).
 codex_paste_refusal :: proc(tab: ^Tab, text: string) -> string {
 	ct, is := &tab.kind.(Claude_Tab)
-	if !is || !harness_is_codex(ct.harness) do return ""
+	if !is do return ""
+	switch ct.harness {
+	case .Agy:         return AGY_NO_TYPING // nothing but the user's own typing (agy.odin)
+	case .Claude, .Pi: return ""
+	case .Codex:
+	}
 	if !replica_process && codex_plain_version(tab.id) != "" do return CODEX_PLAIN_REFUSAL // nothing typed into a plain tab
 	if why := codex_command_text(text); why != "" do return why
 	w := replica_process ? tab.live.claude_wait : claude_wait_of(tab, ct) // a window's replica: the core's (Tab_Live)

@@ -386,6 +386,7 @@ workspace_json :: proc() -> string {
 			if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
 				switch ct.harness {
 				case .Codex:       kind = "codex"
+				case .Agy:         kind = "agy" // an older Deckhand drops it too (never claude on its id)
 				case .Claude, .Pi:
 				}
 			}
@@ -510,8 +511,13 @@ workspace_json :: proc() -> string {
 		w.first = true
 		k(&w, "claude_sessions")
 		strings.write_byte(&w.b, '[')
-		for r, i in state.claude_history {
-			if i > 0 do strings.write_byte(&w.b, ',')
+		written := 0
+		for r in state.claude_history {
+			// an Antigravity conversation is not saved yet (agy.odin): an older Deckhand would read
+			// one as Claude Code's
+			if r.harness == .Agy do continue
+			if written > 0 do strings.write_byte(&w.b, ',')
+			written += 1
 			open_obj(&w)
 			ks(&w, "id", r.id)
 			ks(&w, "cwd", r.cwd)
@@ -524,7 +530,7 @@ workspace_json :: proc() -> string {
 			if r.account != "" do ks(&w, "account", r.account)
 			switch r.harness {
 			case .Codex:       kb(&w, "codex", true) // a Codex conversation (codex.odin)
-			case .Claude, .Pi:
+			case .Claude, .Pi, .Agy: // .Agy: never here (above)
 			}
 			if len(r.args) > 0 {
 				k(&w, "args")
@@ -952,14 +958,14 @@ workspace_restore :: proc(text: string) -> string {
 				if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
 				continue
 			}
-			if kind == "claude" || kind == "codex" {
-				// Claude Code: resumed with --resume once its session is focused (claude.odin); Codex: codex resume (codex.odin)
+			if kind == "claude" || kind == "codex" || kind == "agy" {
+				// Claude Code: resumed with --resume once its session is focused (claude.odin); Codex: codex resume (codex.odin); Antigravity: agy (agy.odin)
 				id, _ := to["claude_session_id"].(json.String)
 				cwd, _ := to["cwd"].(json.String)
 				args := make([dynamic]string, context.temp_allocator)
 				if a, aok := to["args"].(json.Array); aok do for v in a do if x, xok := v.(json.String); xok do append(&args, string(x))
 				acct, _ := to["account"].(json.String) // an older file's "readonly" is ignored: a full agent from its next start
-				append(&tabs, Restore_Tab{kind = .Claude, cwd = cwd, claude_id = id, args = args[:], account = string(acct), harness = kind == "codex" ? .Codex : .Claude, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], held = held})
+				append(&tabs, Restore_Tab{kind = .Claude, cwd = cwd, claude_id = id, args = args[:], account = string(acct), harness = kind == "codex" ? .Codex : kind == "agy" ? .Agy : .Claude, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], held = held})
 				continue
 			}
 			if kind != "shell" do continue // the pi tab is always made; unknown kinds are dropped

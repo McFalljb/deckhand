@@ -107,6 +107,23 @@ codex_access_choices :: proc(args: []string) -> []Codex_Access {
 // (the defaults in).
 claude_mode_of_args :: proc(h: Harness, args: []string) -> string {
 	switch h {
+	case .Agy:
+		// skipping permissions first, else the last --mode (agy 1.5.18: accept-edits, auto, plan)
+		mode := ""
+		for a, i in args {
+			if a == "--dangerously-skip-permissions" || a == "--dangerously-skip-permissions=true" do return "bypassPermissions"
+			v := ""
+			if a == "--mode" do v = i + 1 < len(args) ? args[i + 1] : ""
+			else if strings.has_prefix(a, "--mode=") do v = a[len("--mode="):]
+			else do continue
+			switch v {
+			case "accept-edits": mode = "acceptEdits"
+			case "plan":         mode = "plan"
+			case "auto":         mode = "auto"
+			case:                mode = "" // agy warns and runs its default
+			}
+		}
+		return mode
 	case .Codex:
 		// the strongest, whatever the order: bypass, full access, never asks, approves for you
 		rank := 0

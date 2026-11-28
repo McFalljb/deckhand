@@ -416,13 +416,25 @@ wire_write :: proc(b: ^strings.Builder, data: rawptr, ti: ^runtime.Type_Info) {
 			return
 		}
 		strings.write_byte(b, '{')
-		wire_write_lower(b, wire_variant_name(vt))
+		wire_write_lower(b, wire_union_name(data, vt))
 		strings.write_byte(b, ':')
 		wire_write(b, data, vt)
 		strings.write_byte(b, '}')
 	case:
 		strings.write_string(b, "null")
 	}
+}
+
+// An Antigravity tab (a Claude_Tab with harness .Agy, agy.odin) goes as the variant `agy_tab`, its
+// fields Claude_Tab's: a reader that knows only claude_tab (an older window, hub or browser) reads a
+// kind it does not know (nil: never a Claude Code tab it could resume or restart as one); this
+// version reads it back as a Claude_Tab with harness .Agy (state_read.odin).
+STATE_WIRE_AGY_TAB :: "Agy_Tab"
+
+// The name a union value goes by: its variant's (wire_variant_name), but an Antigravity tab's.
+wire_union_name :: proc(data: rawptr, vt: ^runtime.Type_Info) -> string {
+	if vt.id == typeid_of(Claude_Tab) && (^Claude_Tab)(data).harness == .Agy do return STATE_WIRE_AGY_TAB
+	return wire_variant_name(vt)
 }
 
 // A union variant's name on the wire (before lowercasing): its type's name.

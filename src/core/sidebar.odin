@@ -120,6 +120,7 @@ Harness :: enum u8 {
 	Pi,
 	Claude,
 	Codex, // a Codex CLI tab is a Claude tab record with harness .Codex (codex.odin)
+	Agy, // Google's Antigravity CLI (agy) tab: a Claude tab record with harness .Agy (agy.odin)
 }
 
 // A harness's name, its logo (an Icon that draws a logos.odin mark; .None while it has none)
@@ -133,6 +134,7 @@ HARNESSES := [Harness]Harness_Mark {
 	.Pi     = {name = "pi", logo = .Logo_Pi, glyph = .Harness_Pi},
 	.Claude = {name = "Claude Code", logo = .Logo_Claude if LOGO_CLAUDE_ON else .None, glyph = .Harness_Claude}, // logos.odin: LOGO_CLAUDE_ON
 	.Codex  = {name = "Codex", logo = .None, glyph = .Harness_Codex}, // no logo of its own: a plain prompt glyph
+	.Agy    = {name = "Antigravity", logo = .None, glyph = .Harness_Agy}, // no logo of its own: a plain arch glyph
 }
 
 // The icon a harness shows: its logo, else its glyph.

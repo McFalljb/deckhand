@@ -81,6 +81,8 @@ Hook :: enum u8 {
 	Agy_Bin_Dir, // the folder Install agy puts agy in instead of ~/.local/bin (agy_install.odin)
 	Agy_Signed, // 1: Install agy's signature and notarization verdict says yes (a fixture is not Google's: agy_install.odin)
 	Claude_Managed_Dir, // Claude Code's managed settings folder instead of /Library/Application Support/ClaudeCode ("" = none; usage_claude.odin)
+	Agy_Cmd, // what an Antigravity tab runs instead of agy (agy.odin)
+	Agy_Bin, // the agy binary the lookup finds (agy.odin); test mode and unit tests find agy only so
 }
 
 when TEST_HOOKS {
@@ -132,6 +134,8 @@ when TEST_HOOKS {
 		.Agy_Bin_Dir      = "DECKHAND_TEST_AGY_BIN_DIR",
 		.Agy_Signed       = "DECKHAND_TEST_AGY_SIGNED",
 		.Claude_Managed_Dir = "DECKHAND_CLAUDE_MANAGED_DIR",
+		.Agy_Cmd          = "DECKHAND_AGY_CMD",
+		.Agy_Bin          = "DECKHAND_AGY_BIN",
 	}
 }
 

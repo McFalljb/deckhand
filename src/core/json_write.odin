@@ -311,6 +311,7 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 	case "harness_ct": // a Claude command's harness: "codex" or nothing (Claude's wire is unchanged)
 		switch (^Harness)(data)^ {
 		case .Codex:       kv_str(w, f.key, "codex")
+		case .Agy:         kv_str(w, f.key, "agy")
 		case .Claude, .Pi:
 		}
 	case "images": write_prompt_images(w.b, (^[]Prompt_Image)(data)^)
@@ -423,6 +424,7 @@ write_command_hook :: proc(w: ^Jw, cmd: Command, mode: Cmd_Mode) -> bool {
 		kv_u64(w, "project_id", c.project_id)
 		switch c.harness {
 		case .Codex:       kv_str(w, "harness", "codex")
+		case .Agy:         kv_str(w, "harness", "agy")
 		case .Claude, .Pi:
 		}
 		if c.account != "" do kv_str(w, "account", c.account)
@@ -943,6 +945,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 	fmt.sbprintf(b, `,"pi_installed":%v`, pi_installed()) // pi found (harness.odin): stat, else the login shell's answer
 	fmt.sbprintf(b, `,"claude_installed":%v`, claude_installed()) // Claude Code found (claude.odin): new_claude_session would start
 	fmt.sbprintf(b, `,"codex_installed":%v`, codex_installed()) // Codex found (codex.odin): new_claude_session harness codex would start
+	fmt.sbprintf(b, `,"agy_installed":%v`, agy_installed()) // agy found (agy.odin): new_claude_session harness agy would start
 	if !writing_tab_view do claude_accounts_json(b) // the Claude Code accounts (claude_accounts.odin): labels and folders; the full snapshot only
 	if !writing_tab_view do agy_accounts_json(b) // the Antigravity accounts (agy_accounts.odin): names, labels, folders, how each signs in
 	if !writing_tab_view { // other machines over SSH (machines.odin): never their ssh target; [] for none
@@ -962,7 +965,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 			// its install or update, Update's offer, linger, its coding agents (machine_install.odin)
 			fmt.sbprintf(b, `,"job":"%s","job_note":`, strings.to_lower(fmt.tprint(m.job), context.temp_allocator))
 			json_quote(b, m.job_note)
-			fmt.sbprintf(b, `,"update":"%s","linger":"%s","codex":%v,"checklist":[`, strings.to_lower(fmt.tprint(m.update), context.temp_allocator), strings.to_lower(fmt.tprint(m.linger), context.temp_allocator), m.codex) // codex: Codex tabs may start there (its hello's codex_tabs)
+			fmt.sbprintf(b, `,"update":"%s","linger":"%s","codex":%v,"agy":%v,"checklist":[`, strings.to_lower(fmt.tprint(m.update), context.temp_allocator), strings.to_lower(fmt.tprint(m.linger), context.temp_allocator), m.codex, m.agy) // codex: Codex tabs may start there (its hello's codex_tabs)
 			for c, k in m.checklist {
 				if k > 0 do strings.write_byte(b, ',')
 				strings.write_string(b, `{"id":`)

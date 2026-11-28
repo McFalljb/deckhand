@@ -1434,7 +1434,7 @@ restarts never get it.
 
 **Flags for a tab.** To start Claude Code, Codex or pi with command-line flags of your own (a
 model, a permission mode, `--mcp-config`, Codex's `-m`, `-s`, `-a`, `-p`, `--search`, pi's
-`--model` or `--thinking`), use **New Claude tab with flags…** or **New Codex tab with flags…**
+`--model` or `--thinking`), use **New Claude tab with flags…**, **New Codex tab with flags…** or **New Antigravity tab with flags…**
 (the tab strip's **+**, a project's menu and the palette, while that agent is installed) or **New
 session with flags…** (the **+**, a project's menu, the palette, and **With flags…** at the end of
 the New session picker; with more than one agent installed it asks which: **pi with flags…**,
@@ -1607,6 +1607,39 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   `skills/`, `rules/` are yours). [CODEX.md](CODEX.md) has the details.
 - **Usage**: each account's 5-hour and weekly limits show in the Sessions tab's USAGE section,
   read from Codex itself ([Usage](#usage)).
+
+### Antigravity tabs
+
+An Antigravity tab runs Google's [Antigravity CLI](https://antigravity.google/docs/getting-started)
+(`agy`) in a terminal tab, in the session's folder, with your login shell's environment and
+**agy's own sign-in and settings**. Deckhand adds no settings, hooks, plugins or permission flags:
+agy's own prompts are the only approvals, and agy keeps updating itself as it does in a terminal.
+Tabs use the same agy folder as pi's Antigravity models (agy's `antigravity-acp`), so your sign-in
+and conversations are shared with them; an agy that no longer takes that folder runs on its
+default one, and the tab says so. This is a first step: no accounts, rows or resume yet.
+
+- **Start one**: **New session** and pick **Antigravity** (listed once agy is installed), **New
+  Antigravity tab** in a project's menu, **New Antigravity tab here** in a session's menu, or the
+  palette's **New Antigravity tab** (in the session on screen). **New Antigravity tab with
+  flags…** (the tab strip's **+**, a project's menu, the palette) asks for flags first.
+- **Status**: agy reports its own status, so its tab and session get the same marks, bell entries
+  and counts as a Claude tab (working, waiting for your approval, done). agy says "Sign in
+  required" for a moment each time it starts: Deckhand ignores that until agy says anything else,
+  so a start never rings or marks the tab.
+- **Restart** (the bar over a tab whose agy exited), a tab restored after a relaunch, and a tab you
+  reopen start a **new conversation**: Deckhand does not know agy's conversation ids yet. agy itself
+  prints how to resume (`agy --conversation=<id>`) when it quits. An Antigravity-only session is not
+  saved when Deckhand quits (it has no conversation id); an Antigravity tab in a pi session comes
+  back as a tab.
+- **Nothing is typed into it**: messages from Atlas or a script, comments and dropped files never
+  go into an Antigravity tab (a dropped file opens in the pane instead); type into it yourself.
+- **Extra flags** (yours only): `--model`, `--effort`, `--mode`, `--add-dir`, `--agent`,
+  `--dangerously-skip-permissions` and `--sandbox`. Print mode, `--remote-*`, `-c`/`--continue`,
+  `--conversation` (`-r`, `--resume`), `--settings` and `--project`/`--new-project` are refused,
+  with why, as is any other flag or word. The tab's badge says **bypass**, **plan**, **accept edits**
+  or **auto** when its flags choose one.
+- **Not installed**: install agy with Google's installer (it puts `agy` in `~/.local/bin`), then
+  **Refresh shell environment** or restart Deckhand.
 
 ### Comments for the agent
 
@@ -3359,7 +3392,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | New browser tab |  | a web page in the session on screen (its address field takes the keyboard) |
 | New Claude tab | ⌥⌘T | Claude Code in the session on screen, with Deckhand's plugin |
 | New Codex tab |  | Codex in the session on screen, with Deckhand's hooks and tools ([Codex tabs](#codex-tabs)) |
-| New Claude tab with flags…, New Codex tab with flags… |  | the same, with flags you type on one line first ([Flags for a tab](#claude-code-tabs)) |
+| New Antigravity tab |  | agy in the session on screen, on agy's own sign-in ([Antigravity tabs](#antigravity-tabs)) |
+| New Claude tab with flags…, New Codex tab with flags…, New Antigravity tab with flags… |  | the same, with flags you type on one line first ([Flags for a tab](#claude-code-tabs)) |
 | New session with flags… |  | a new session in the selected project, picking the agent, with flags you type first |
 | Default Claude Code flags…, Default Codex flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Coding agents; only you, at this Mac) |
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |

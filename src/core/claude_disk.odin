@@ -687,6 +687,7 @@ claude_disk_resume :: proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Resu
 		// its title (session_index.jsonl) goes with it, as a Claude row's
 		if r.ok && f.title != "" do if rec, _ := claude_record(f.id); rec != nil && rec.title == "" do rec.title = strings.clone(f.title)
 		return r, ch
+	case .Agy: return fail("an Antigravity conversation is not resumed from its row yet"), false // none listed yet (agy.odin)
 	case .Claude, .Pi: // Claude Code's transcript, below
 	}
 	if mr, missing := claude_missing(caller); missing do return mr, false
@@ -885,6 +886,7 @@ claude_scan_projects :: proc(projects: ^[dynamic]Project) {
 		case .Codex:
 			append(&codex_homes, Disk_Home{account = sd.dir, root = sd.override})
 			continue
+		case .Agy: continue // none scanned yet (agy.odin)
 		case .Claude, .Pi: // Claude Code's projects/, below
 		}
 		root := strings.concatenate({sd.dir, "/projects"}, context.temp_allocator)

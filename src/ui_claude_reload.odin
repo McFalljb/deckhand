@@ -90,7 +90,7 @@ tab_line :: proc(s: ^core.Open_Session, t: ^core.Tab, update: bool) -> string {
 		case .No_Bridge:
 			ct, _ := t.kind.(core.Claude_Tab)
 			switch ct.harness {
-			case .Codex:       what = "no conversation yet: new settings apply when you restart it"
+			case .Codex, .Agy: what = "no conversation yet: new settings apply when you restart it"
 			case .Claude, .Pi: what = "never reported its conversation (its hooks did not run)"
 			}
 		}

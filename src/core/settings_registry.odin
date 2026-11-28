@@ -252,6 +252,7 @@ setting_for_row :: proc(path: string) -> ^Setting {
 			case .Pi:     id = "pi_status"
 			case .Claude: id = "claude_status"
 			case .Codex:  id = "codex_status"
+			case .Agy:    id = "pi_status" // no Antigravity row yet (#211 adds it)
 			}
 		}
 		return setting_by_id(id)

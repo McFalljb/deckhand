@@ -99,6 +99,7 @@ claude_harness_check :: proc(h: Harness, loc := #caller_location) {
 claude_kind_harness :: proc(h: Harness) -> Harness {
 	switch h {
 	case .Codex:       return .Codex
+	case .Agy:         return .Agy
 	case .Claude, .Pi: return .Claude
 	}
 	return .Claude
@@ -284,6 +285,7 @@ claude_wait_of :: proc(tab: ^Tab, ct: ^Claude_Tab) -> Claude_Wait {
 	rt := claude_rt[tab.id]
 	if rt.enter_due != {} do return .Sending
 	switch ct.harness {
+	case .Agy: return .Starting // nothing is typed into it (agy.odin): never ready
 	case .Codex:
 		// Codex (codex.odin) starts its session, and so its hooks, at the first prompt: before that
 		// its own OSC 7501 alone says it is idle. It must always say so (it reports nothing while a
@@ -363,7 +365,7 @@ claude_command_text :: proc(text: string) -> string {
 claude_paste_message :: proc(tab: ^Tab, text: string, slash := false) -> string {
 	ct, is := &tab.kind.(Claude_Tab)
 	if !is do return "not a Claude tab"
-	if slash && harness_is_codex(ct.harness) do return "not Deckhand's own command"
+	if slash && !harness_is_claude(ct.harness) do return "not Deckhand's own command"
 	if ok, why := claude_ready(tab, ct); !ok do return why
 	if slash {
 		if text != CLAUDE_MODEL_COMMAND do return "not Deckhand's own command"
@@ -398,7 +400,7 @@ claude_tick :: proc() {
 				case .Codex:
 					v := tab_status_view(tab)
 					if (v.source == .Osc7501 && (v.state == .Working || v.state == .Blocked)) || ct.turn == .Waiting do enter = false
-				case .Claude, .Pi: // its Enter goes
+				case .Claude, .Pi, .Agy: // its Enter goes (an Antigravity tab never has one: agy.odin)
 				}
 				if t := term_of(tab.id); enter && t != nil && t.running do pty_write(&t.pty, transmute([]u8)string("\r"))
 				window_state_changed()
@@ -485,6 +487,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	}
 	switch ct.harness {
 	case .Codex:       return codex_start(s, t, tab_id, ct, cwd, flags, defaults) // codex.odin: its own flags' rule and account; no plugin
+	case .Agy:         return agy_start(s, t, tab_id, ct, cwd, flags, defaults) // agy.odin: a plain tab on agy's own sign-in
 	case .Claude, .Pi: // claude, below (.Pi: never, claude_harness_check)
 	}
 	plugin := claude_plugin_dir()
@@ -723,6 +726,9 @@ clone_strings :: proc(list: []string) -> []string {
 @(private = "file")
 history_touch :: proc(id, cwd, project: string, args: []string, account: string, harness: Harness) {
 	claude_harness_check(harness)
+	// no Antigravity entry yet (agy.odin): the stream and workspace.json would carry it as Claude
+	// Code's to an older reader
+	if harness == .Agy do return
 	// every entry records its account's folder (the default's when the tab has none); a Codex
 	// conversation its Codex home
 	rec := Claude_Record{id = strings.clone(id), cwd = strings.clone(cwd), project = strings.clone(project), used = time.now()._nsec / 1e9, args = clone_strings(args), account = strings.clone(claude_account_dir(account, harness)), harness = harness}
@@ -975,6 +981,7 @@ claude_tab_gone :: proc(tab: ^Tab) {
 	window_state_changed()
 	delete_key(&claude_rt, tab.id)
 	codex_plain_forget(tab.id) // an old Codex's plain mark (codex.odin)
+	agy_heard_forget(tab.id) // agy.odin
 	claude_work_reset(tab.id) // its panels went with the exit (Tab_Exited)
 	if r, _ := claude_record(ct.session_id); r != nil do r.used = time.now()._nsec / 1e9
 }
@@ -1132,6 +1139,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			r, ch := claude_open_session(p, cwd, id, args, caller, account, harness = .Codex)
 			if !r.ok do return r, ch
 			return {ok = true, created_id = find_session(r.created_id).tabs[0].id}, true
+		case .Agy: return fail("an Antigravity conversation is not resumed from its row yet"), false // no records yet (agy.odin)
 		case .Claude, .Pi: // Claude Code's, below
 		}
 		if mr, missing := claude_missing(caller); missing do return mr, false
@@ -1246,6 +1254,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 				// turn: Enter would steer it); Send now skips just the wait for what the user typed
 				if w := claude_wait_of(tab, ct); w != .None && w != .Typing do return fail(CODEX_WAIT_WHY[w]), false
 				return claude_apply(Claude_Deliver{tab_id = c.tab_id, force = true}, caller, request_id)
+			case .Agy: return fail(AGY_NO_TYPING), false
 			case .Claude, .Pi: // Claude Code's rule, below
 			}
 			// the user's call goes into whatever they typed, never into a dialog (its Enter would
@@ -1303,7 +1312,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		for r in c.records {
 			// as a report would be: an id that can go into argv, no flags Deckhand sets, an absolute
 			// project, a one-line title of at most CLAUDE_TITLE_MAX
-			if !harness_tab_id_ok(r.harness, r.id) || len(state.claude_history) >= CLAUDE_HISTORY_MAX do continue
+			if r.harness == .Agy || !harness_tab_id_ok(r.harness, r.id) || len(state.claude_history) >= CLAUDE_HISTORY_MAX do continue
 			if harness_tab_args_check(r.harness, r.args) != "" || !strings.has_prefix(r.project, "/") do continue
 			if old, _ := claude_record(r.id); old != nil do continue
 			title := cut_utf8(strings.trim_space(one_line(r.title, context.temp_allocator)), CLAUDE_TITLE_MAX)

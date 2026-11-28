@@ -148,6 +148,7 @@ marked :: proc(d: string, harness: Harness) -> bool {
 	case .Codex:
 		if k, _ := path_stat(strings.concatenate({d, "/auth.json"}, context.temp_allocator)); k == .File do return true
 		return path_kind(strings.concatenate({d, "/sessions"}, context.temp_allocator)) == .Dir
+	case .Agy:         return false // no accounts yet (agy.odin)
 	case .Claude, .Pi: // .Pi: never an account's (claude_harness_check)
 	}
 	for f in ([2]string{".claude.json", ".credentials.json"}) {
@@ -156,12 +157,20 @@ marked :: proc(d: string, harness: Harness) -> bool {
 	return false
 }
 
+// Antigravity tabs have no accounts yet (agy.odin): an empty list and default, never written
+// (claude_account_apply refuses .Agy).
+@(private = "file")
+agy_no_accounts: [dynamic]Claude_Account_Setting
+@(private = "file")
+agy_no_account: string
+
 // The harness's own settings and folders (.Codex: Codex's). .Pi has no accounts: never asked
 // (claude_harness_check), it gets Claude's as the codex bool's false did.
 @(private = "file")
 settings_of :: proc(harness: Harness) -> ^[dynamic]Claude_Account_Setting {
 	switch harness {
 	case .Codex:       return &state.settings.codex_accounts
+	case .Agy:         return &agy_no_accounts
 	case .Claude, .Pi:
 	}
 	return &state.settings.claude_accounts
@@ -170,6 +179,7 @@ settings_of :: proc(harness: Harness) -> ^[dynamic]Claude_Account_Setting {
 chosen_of :: proc(harness: Harness) -> ^string {
 	switch harness {
 	case .Codex:       return &state.settings.codex_account_default
+	case .Agy:         return &agy_no_account
 	case .Claude, .Pi:
 	}
 	return &state.settings.claude_account_default
@@ -178,6 +188,7 @@ chosen_of :: proc(harness: Harness) -> ^string {
 claude_account_last_of :: proc(harness: Harness) -> ^string {
 	switch harness {
 	case .Codex:       return &state.settings.codex_account_last
+	case .Agy:         return &agy_no_account
 	case .Claude, .Pi:
 	}
 	return &state.settings.claude_account_last
@@ -188,6 +199,7 @@ claude_account_last_of :: proc(harness: Harness) -> ^string {
 env_default :: proc(harness: Harness) -> string {
 	switch harness {
 	case .Codex:       return codex_home()
+	case .Agy:         return "" // agy's own default; no account folder yet
 	case .Claude, .Pi:
 	}
 	return claude_config_dir()
@@ -196,6 +208,7 @@ env_default :: proc(harness: Harness) -> string {
 home_config :: proc(harness: Harness) -> string {
 	switch harness {
 	case .Codex:       return codex_home_config()
+	case .Agy:         return ""
 	case .Claude, .Pi:
 	}
 	return claude_home_config()
@@ -436,6 +449,7 @@ claude_account_env :: proc(account: string, harness: Harness) -> []string {
 	marker, name := "DECKHAND_CLAUDE_ACCOUNT", "CLAUDE_CONFIG_DIR"
 	switch harness {
 	case .Codex:       marker, name = "DECKHAND_CODEX_ACCOUNT", "CODEX_HOME"
+	case .Agy:         return nil
 	case .Claude, .Pi:
 	}
 	out := make([dynamic]string, context.temp_allocator)
@@ -600,6 +614,13 @@ account_holding_why :: proc(path: string) -> string {
 claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 	heap := runtime.heap_allocator()
 	defer if changed do claude_accounts_gen += 1
+	// Antigravity tabs have no accounts yet (agy.odin)
+	#partial switch c in cmd {
+	case Add_Claude_Account:         if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
+	case Rename_Claude_Account:      if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
+	case Remove_Claude_Account:      if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
+	case Set_Claude_Account_Default: if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
+	}
 	#partial switch c in cmd {
 	case Add_Claude_Account:
 		claude_harness_check(c.harness)

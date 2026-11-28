@@ -69,4 +69,5 @@ Icon :: enum u8 {
 	File_Binary, // an archive box: a lid and a handle
 	File_Agent, // a four-pointed sparkle
 	Eye_Off, // an eye struck through: the Files tab's ignored files hidden
+	Harness_Agy, // Antigravity: an arch (an "A" without its bar) over a short base line
 }

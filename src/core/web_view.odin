@@ -461,6 +461,7 @@ web_view_new_choices :: proc(b: ^strings.Builder) {
 			_, claude, cx := machine_harnesses(no)
 			switch harness {
 			case .Codex:       on = cx
+			case .Agy:         on = false // not offered on other machines yet (agy.odin)
 			case .Claude, .Pi: on = claude
 			}
 		}

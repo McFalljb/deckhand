@@ -207,6 +207,7 @@ install_layout :: proc(h: Harness, real, agent_dir: string) -> Install_Layout {
 	case .Codex:
 		if strings.contains(real, CODEX_STANDALONE_DIR) do return .Managed // Codex's own installer (codex.odin)
 		if strings.contains(real, "/node_modules/") do return .Npm
+	case .Agy: // Google's installer only (it updates itself)
 	}
 	return .Unknown
 }
@@ -354,6 +355,7 @@ harness_version_of :: proc(h: Harness, bin: string) -> string {
 		return v
 	case .Codex:
 		return codex_version_of(bin)
+	case .Agy: // not read yet: #211's agy_detect reads it
 	}
 	return ""
 }

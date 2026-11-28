@@ -174,6 +174,7 @@ claude_hooks_silent :: proc(tab: ^Tab, now := time.Tick{}) -> bool {
 	ct, is := &tab.kind.(Claude_Tab)
 	if !is do return false
 	switch ct.harness {
+	case .Agy: return false // no hooks (agy.odin)
 	case .Codex:
 		if codex_plain_version(tab.id) != "" do return false // started without hooks (codex.odin): its bar says so
 		if tab.status != .Running do return false
@@ -273,6 +274,7 @@ claude_status_message :: proc(tab: ^Tab, now := time.Tick{}) -> string {
 		if v := codex_plain_version(tab.id); v != "" do return codex_plain_text(v, codex_update_hint(harness_path(.Codex))) // started without its hooks (codex.odin)
 		if claude_hooks_silent(tab, now) do return CODEX_HOOKS_SILENT
 		return "" // a Codex too old to start at all never starts (codex_start)
+	case .Agy: return "" // no hooks, no bars (agy.odin)
 	case .Claude, .Pi: // Claude Code's bars, below
 	}
 	old := old_version(tab)
@@ -301,7 +303,7 @@ claude_status_dismiss :: proc(tab: ^Tab, now := time.Tick{}) {
 	}
 	if ct, is := tab.kind.(Claude_Tab); is {
 		switch ct.harness {
-		case .Codex:
+		case .Codex, .Agy:
 			rt_of(tab.id).dismissed = true // its bars, for this run
 			return
 		case .Claude, .Pi: // below

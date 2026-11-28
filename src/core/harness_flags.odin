@@ -108,6 +108,7 @@ harness_args_check :: proc(h: Harness, args: []string) -> string {
 	switch h {
 	case .Claude: return claude_args_check(args)
 	case .Codex:  return codex_args_check(args)
+	case .Agy:    return agy_args_check(args)
 	case .Pi:     return pi_args_check(args)
 	}
 	return ""

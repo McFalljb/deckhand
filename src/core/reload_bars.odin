@@ -102,6 +102,7 @@ claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Rel
 	want := claude_kind_harness(harness)
 	switch want {
 	case .Codex:       if update do return // no update bar
+	case .Agy:         return // no settings bar yet (agy.odin)
 	case .Claude, .Pi:
 	}
 	for &s in state.open_sessions {
@@ -135,6 +136,7 @@ claude_bar_shows :: proc(update: bool, harness := Harness.Claude) -> bool {
 		if update || info.dismissed do return false
 		n := claude_reload_counts(false, .Codex)
 		return n.idle + n.busy + n.no_bridge + n.queued + n.reloading > 0 || info.from_save
+	case .Agy: return false // no settings bar yet (agy.odin)
 	case .Claude, .Pi: // Claude Code's bars, below
 	}
 	info := state.reload.claude
@@ -166,6 +168,7 @@ claude_reload_silent_tab :: proc(update: bool) -> (tab: ^Tab, why: string) {
 claude_reload_message :: proc(update: bool, harness := Harness.Claude) -> (msg: string, can: bool) {
 	switch harness {
 	case .Codex:       return codex_reload_message()
+	case .Agy:         return "", false
 	case .Claude, .Pi: // Claude Code's, below
 	}
 	n := claude_reload_counts(update)

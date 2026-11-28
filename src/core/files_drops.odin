@@ -49,6 +49,7 @@ pane_drop_tab_of :: proc(tab: ^Tab) -> Pane_Drop_Tab {
 		if !live do return .Exited
 		switch k.harness {
 		case .Codex:       return .Codex
+		case .Agy:         return .Document // nothing is typed into it (agy.odin): a drop opens the files here
 		case .Claude, .Pi: return .Agent
 		}
 	case Editor_Tab, Markdown_Tab, Browser_Tab, Changes_Tab, App_Tab: return .Document

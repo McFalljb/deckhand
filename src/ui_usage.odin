@@ -1,6 +1,6 @@
 package main
 
-// The USAGE section at the foot of the Sessions tab (docs/GUIDE.md "Usage"): each coding-agent
+// The USAGE section at the bottom of the right sidebar (docs/GUIDE.md "Usage"): each coding-agent
 // account's plan limits as its agent reports them (core/usage.odin). Unfolded: a row per account,
 // its name and the read's age, then one bar per limit window (5h, wk) with its percent and reset
 // time. Folded: one line per account, its fullest window. A bar is amber from 80% and red from 95%
@@ -27,30 +27,47 @@ USAGE_STALE_ALPHA :: 0.5 // a read over an hour old
 usage_section_shown: bool
 
 // What client_facts sends as usage_visible: the section drawn unfolded in the last layout, its
-// header inside the list's visible part (not scrolled out of it), and the column still showing it.
+// header inside the right sidebar's visible part, and the right sidebar still open.
 usage_visible_now :: proc() -> bool {
 	if !usage_section_shown do return false
-	// and still so now: a layout made before a change (the Files tab, the column closed) while
+	// and still so now: a layout made before a change (closing the right column) while
 	// frames were stopped must not say so for a frame
-	if !state.layout.left_open || state.layout.left_tab != .Sessions || state.sidebar.view != .Projects || state.sidebar.folded[.Usage] do return false
+	if !state.layout.right_open || state.sidebar.folded[.Usage] do return false
 	head := clay.GetElementData(clay.ID("navhead", u32(core.Sidebar_Fold.Usage)))
-	nav := clay.GetElementData(clay.ID("nav"))
-	if !head.found || !nav.found do return false
-	h, n := head.boundingBox, nav.boundingBox
-	return h.y < n.y + n.height && h.y + h.height > n.y
+	col := clay.GetElementData(clay.ID("right"))
+	if !head.found || !col.found do return false
+	h, r := head.boundingBox, col.boundingBox
+	return h.y < r.y + r.height && h.y + h.height > r.y
 }
 
-// The section (nothing while no account has usage to show: neither Codex nor Claude Code installed).
-usage_section :: proc(text_w_max: f32) {
+// The section, pinned to the bottom of the right sidebar (nothing while no account has usage to
+// show). Hugs its rows up to ~60% of the column height, then scrolls so the panels above stay usable.
+usage_section :: proc(text_w_max, win_h: f32) {
 	if len(state.usage) == 0 do return
+	th := theme()
 	rows := core.usage_rows(state.usage, core.usage_now())
-	gap(GAP_SECTION)
-	usage_header(len(rows))
 	folded := state.sidebar.folded[.Usage]
 	usage_section_shown = !folded
-	for r, i in rows {
-		if folded do usage_line(r, i, text_w_max)
-		else do usage_row_full(r, i, text_w_max)
+	max_list_h := max(px(140), (win_h - px(TAB_STRIP_H + HEADER_H + 2 * SP_3 + SP_2)) * 0.6)
+	gap(SP_2)
+	if clay.UI(clay.ID("usage_box"))({
+		layout = {
+			sizing = {clay.SizingGrow(), clay.SizingFit()},
+			layoutDirection = .TopToBottom,
+			padding = {0, 0, pu(SP_2), 0},
+		},
+		border = {color = cc(th.border), width = {top = pu(core.BORDER_W)}},
+	}) {
+		usage_header(len(rows))
+		if clay.UI(clay.ID("usage_list"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit({max = max_list_h})}, layoutDirection = .TopToBottom},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		}) {
+			for r, i in rows {
+				if folded do usage_line(r, i, text_w_max)
+				else do usage_row_full(r, i, text_w_max)
+			}
+		}
 	}
 }
 
@@ -198,8 +215,9 @@ usage_row_tip :: proc(i: int) -> string {
 	return core.usage_tip(state.usage[i], core.usage_now())
 }
 
-// Which usage row is under the pointer (sidebar_hit).
+// Which usage row or header is under the pointer (ui.odin right column hits).
 usage_hit :: proc() -> Hit {
+	if clay.PointerOver(clay.ID("navhead", u32(core.Sidebar_Fold.Usage))) do return Hit_Fold(.Usage)
 	for _, i in state.usage do if clay.PointerOver(clay.ID("usagerow", u32(i))) do return Hit_Usage_Row(i)
 	return nil
 }

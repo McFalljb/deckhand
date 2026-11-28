@@ -17,7 +17,7 @@ package core
 //     wire (STATE_WIRE_SKIPS), never in get_state. Claude Code gives no account id Deckhand keeps:
 //     two config folders are two rows.
 //   - It reads only while the user can see it: the window says the USAGE section was drawn unfolded
-//     (Window_Facts.usage_visible: the left column open on the Sessions tab, By project) and it is
+//     (Window_Facts.usage_visible: the right sidebar open, USAGE unfolded and in view) and it is
 //     not hidden, minimised or occluded; then every USAGE_POLL_EVERY, and USAGE_AFTER_STOP after a
 //     Codex turn of that account ended; or when the user asks (Refresh usage, the user's only).
 //     One read at a time. A Claude account's numbers also come from its tabs' status line

@@ -920,8 +920,8 @@ do is up to the chats folder's own instructions, which you write: its `AGENTS.md
 
 ### Usage
 
-The **USAGE** section at the foot of the Sessions tab (after Chats and the other machines) shows
-how much of each coding-agent account's plan limits you have used, as the agent itself reports
+The **USAGE** section at the bottom of the right sidebar (below Todos, Subagents and Background
+shells) shows how much of each coding-agent account's plan limits you have used, as the agent itself reports
 it: one row per Codex account (Settings › Coding agents › Codex), once Codex is installed, and
 one per Claude Code account (Settings › Coding agents › Claude Code: each config folder its own
 row, even two folders signed in to one account), once Claude Code is installed. pi and
@@ -948,9 +948,9 @@ Antigravity rows, other machines' accounts and a full Usage page come later.
   since the read, it says *reset at 15:40, no new data* instead of an old percent. A read that
   fails keeps the last numbers (the hover says why). After a restart the last numbers show again,
   with their age.
-- **When it reads**: only while you can see the section: the left column open on the Sessions
-  tab (By project, not the Attention view), the section unfolded and scrolled into view, and the
-  window shown (not hidden, minimised, on another Space or behind a locked screen). Then every 5
+- **When it reads**: only while you can see the section: the right sidebar open, the section
+  unfolded and in view, and the window shown (not hidden, minimised, on another Space or behind a
+  locked screen). Then every 5
   minutes, and 30 seconds after a turn in a Codex tab of that account ends (at most once a minute
   per account), one account at a time. A Claude Code account's background check waits while one
   of its tabs gave newer numbers (below). **Refresh usage** (the palette) reads every account now,
@@ -1606,7 +1606,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   `CODEX_HOME`, else `~/.codex`) sets nothing. Like `~/.codex`, every account's sign-in, sessions
   and state stay out of the editor and Files (its `config.toml`, `AGENTS.md`, `prompts/`,
   `skills/`, `rules/` are yours). [CODEX.md](CODEX.md) has the details.
-- **Usage**: each account's 5-hour and weekly limits show in the Sessions tab's USAGE section,
+- **Usage**: each account's 5-hour and weekly limits show in the right sidebar's USAGE section,
   read from Codex itself ([Usage](#usage)).
 
 ### Antigravity tabs

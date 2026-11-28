@@ -2,7 +2,7 @@
 # The USAGE section's rows from a saved workspace (docs/GUIDE.md "Usage"; src/ui_usage.odin):
 # a fresh read, one two hours old (faded) whose 5h window reset since, and a signed-out account.
 # It starts folded (one line per account, no read while folded); unfolded while the app is hidden
-# (still no read); shown on the Files tab (no read); the Sessions tab again: the accounts due are
+# (still no read); shown with the right sidebar closed (no read); the right sidebar open again: the accounts due are
 # read, not the fresh one (each read fails
 # here: the fake app-server answers an error, so the last good numbers stay and say why). A narrow column, light and dark.
 # Never a real codex: tests/scripts/fake-codex.py's app-server mode. Writes build/usage-section/

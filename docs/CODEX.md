@@ -48,7 +48,7 @@ it, never starting `claude` on its id) and its history entry with `"codex": true
 - **Settings bar** (§9): a Codex file a running Codex reads only at start changed: "Codex settings
   changed — Restart N idle Codex tabs", over the centre and in a browser's strip.
 - **Usage** (§6b): each account's plan limits (5h and weekly windows, plan, credits) in the
-  Sessions tab's USAGE section, read from Codex's own app-server.
+  right sidebar's USAGE section, read from Codex's own app-server.
 
 ## What does not yet
 

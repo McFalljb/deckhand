@@ -182,6 +182,59 @@ export function credentialPath(p: string, env: NodeJS.ProcessEnv = process.env):
 	return false;
 }
 
+function agentSecretFile(p: string, w: Where): boolean {
+	if (agentRule(p, w)) return true;
+	const base = path.basename(p).toLowerCase();
+	// Claude Code's actual credential/account files only (never transcripts under ~/.claude/projects/, plans, etc.)
+	if (base === ".credentials.json" || base === ".claude.json" || base.startsWith(".claude.json.")) return true;
+	// Codex's actual sign-in file only (never transcripts under ~/.codex/sessions/)
+	if (base === "auth.json" && path.basename(path.dirname(p)).toLowerCase() === ".codex") return true;
+	const ra = canonical(w.codexAuth);
+	if (p === w.codexAuth || (ra && (p === ra || canonical(p) === ra))) return true;
+	// agy's and Gemini's actual token files only (never brain/ artifacts, tmp/, or conversation_summaries.db)
+	if (AGY_TOKEN_FILES.has(base)) return true;
+	// SSH private keys inside any .ssh folder (config, known_hosts, *.pub are not private keys)
+	const parts = p.toLowerCase().split("/");
+	const sshIdx = parts.lastIndexOf(".ssh");
+	if (sshIdx >= 0 && sshIdx < parts.length - 1) {
+		if (!base.endsWith(".pub") && (base.startsWith("id_") || base.endsWith(".key") || base.endsWith(".pem") || base.endsWith(".p12"))) return true;
+	}
+	return false;
+}
+
+/**
+ * Whether `p` is an actual credential or private-key file an agent should not read or change:
+ * pi's sign-ins and secret-named files in its agent dir, Claude's `.credentials.json` / `.claude.json*`,
+ * Codex's `auth.json`, agy's `acp_token.json` / `oauth_creds.json` / `google_accounts.json`, and
+ * SSH private keys. Session transcripts (`~/.claude/projects/`, `~/.codex/sessions/`), agy's own
+ * `brain/` and `tmp/` folders, and ordinary config files are allowed.
+ */
+export function agentCredentialPath(p: string, env: NodeJS.ProcessEnv = process.env): boolean { // env-read-ok: whereOf's names
+	const w = whereOf(env);
+	const abs = path.resolve(p);
+	for (const c of both(abs)) if (agentSecretFile(c, w)) return true;
+	return false;
+}
+
+/**
+ * Pure secret folders an agent should not list or search directly: `.ssh`, pi's `intercom/`, and
+ * secret-named folders under pi's agent dir. Broader folders (`~`, `~/.claude`, `~/.codex`,
+ * `~/.pi/agent`, Antigravity profiles) are not blocked whole so transcripts, extensions, brain/
+ * artifacts and `$TMPDIR` remain usable.
+ */
+export function agentCredentialFolder(p: string, env: NodeJS.ProcessEnv = process.env): boolean { // env-read-ok: whereOf's names
+	const w = whereOf(env);
+	for (const c of both(path.resolve(p))) {
+		if (path.basename(c).toLowerCase() === ".ssh") return true;
+		for (const ad of w.agentDirs) {
+			if (homeOrAbove(ad, w) || !under(c, ad)) continue;
+			const parts = c.slice(ad.length + 1).toLowerCase().split("/");
+			if (parts[0] === "intercom" || parts.some(secretFolder)) return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Whether `p` is a folder that holds credentials, or lies inside one: a Codex home, an agy profile
  * (Deckhand's profiles folder included), any `.ssh`, and pi's agent dir at its top and in its

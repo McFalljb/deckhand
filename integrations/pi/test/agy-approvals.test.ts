@@ -440,16 +440,19 @@ for (const ends of ["end_turn", "cancelled"])
 		const p = project();
 		p.env.FAKE_AGY_REJECT_ENDS = ends;
 		const { ag, turn } = tab(p);
-		const r = await turn(`read: ${credFile()}\nrun: ls`);
-		assert.equal(r.stopReason, "stop", r.errorMessage);
-		assert.equal(r.errorMessage, undefined);
-		const sent = prompts(p);
-		assert.equal(sent.length, 2);
-		assert.equal(sent[1], `[Deckhand] This was refused: ${JSON.stringify(`refused (a protected credential file): ${credFile()}`)}. It can't be done here. Carry on with the remaining steps and report what you did and didn't do.`);
-		assert.match(textOf(r), /^continued after: \[Deckhand\] This was refused/);
-		assert.deepEqual(outcomes({ content: [{ type: "text", text: textOf(r).split("\n").slice(1).join("\n") }] }), [["run", { outcome: "selected", optionId: "once" }]]);
-		assert.match(thinkingOf(r), /↻ Deckhand asks Antigravity to carry on without it \(1 of 3\)/);
-		await ag.closeAll();
+		try {
+			const r = await turn(`read: ${credFile()}\nrun: ls`);
+			assert.equal(r.stopReason, "stop", r.errorMessage);
+			assert.equal(r.errorMessage, undefined);
+			const sent = prompts(p);
+			assert.equal(sent.length, 2);
+			assert.equal(sent[1], `[Deckhand] This was refused: ${JSON.stringify(`refused (a protected credential file): ${clip(credFile(), 120)}`)}. It can't be done here. Carry on with the remaining steps and report what you did and didn't do.`);
+			assert.match(textOf(r), /^continued after: \[Deckhand\] This was refused/);
+			assert.deepEqual(outcomes({ content: [{ type: "text", text: textOf(r).split("\n").slice(1).join("\n") }] }), [["run", { outcome: "selected", optionId: "once" }]]);
+			assert.match(thinkingOf(r), /↻ Deckhand asks Antigravity to carry on without it \(1 of 3\)/);
+		} finally {
+			await ag.closeAll();
+		}
 	});
 
 test("auto-continue: at most 3 times in one user turn, then the answer says agy stopped", async () => {
@@ -583,28 +586,45 @@ test("after Esc (the turn's signal aborted), every request is cancelled, never a
 	assert.equal(d.allowed, false);
 });
 
-test("credentials by name in a command: quotes and backslashes inside a word, ${HOME}, a glob in a folder with credentials; reads and searches of such a folder are refused", async () => {
+test("credentials by name in a command: quotes and backslashes inside a word, ${HOME}, pure secret folders (.ssh, intercom) refused; transcripts, brain/ and ordinary folders allowed", async () => {
 	const env = { HOME: "/Users/u", PI_CODING_AGENT_DIR: undefined } as any;
 	assert.deepEqual(credentialsInCommand(`cat ~/.pi/agent/au"th".json`, "/w", env), [`~/.pi/agent/auth.json`]);
 	assert.deepEqual(credentialsInCommand("cat ${HOME}/.codex/auth.json", "/w", env), ["/Users/u/.codex/auth.json"]);
 	assert.deepEqual(credentialsInCommand("cat ~/.pi/agent/a\\uth.json", "/w", env), ["~/.pi/agent/auth.json"]);
-	assert.deepEqual(credentialsInCommand("cat ~/.pi/agent/*", "/w", env), ["~/.pi/agent/*"]);
+	assert.deepEqual(credentialsInCommand("cat ~/.pi/agent/intercom/*", "/w", env), ["~/.pi/agent/intercom/*"]);
 	assert.deepEqual(credentialsInCommand("tar c ~/.ssh/id_*", "/w", env), ["~/.ssh/id_*"]);
 	assert.deepEqual(credentialsInCommand("ls ~/.claude.json*", "/w", env), ["~/.claude.json*"]);
 	assert.deepEqual(credentialsInCommand("ls src/*.ts", "/w", env), []);
+	// Claude and Codex transcripts are NOT credentials: session handoff commands must work
+	assert.deepEqual(credentialsInCommand("python3 -c 'open(\"/Users/u/.claude/projects/p/sess.jsonl\")'", "/w", env), []);
+	assert.deepEqual(credentialsInCommand("cat ~/.codex/sessions/2026/s.jsonl", "/w", env), []);
 	const p = project();
 	const opts = [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }];
 	const ctx = { cwd: p.cwd, hasUI: false, readonly: false, mode: "allow" as const };
 	const agent = path.join(HOME, ".pi", "agent");
-	mkdirSync(agent, { recursive: true });
+	mkdirSync(path.join(agent, "intercom"), { recursive: true });
 	writeFileSync(path.join(agent, "settings.json"), "{}");
-	for (const [kind, where] of [["search", agent], ["read", agent], ["search", path.join(HOME, ".ssh")], ["read", path.join(dataRoot(), "profiles")]] as const) {
+	for (const [kind, where] of [["search", path.join(HOME, ".ssh")], ["read", path.join(HOME, ".ssh")], ["search", path.join(agent, "intercom")]] as const) {
 		const d = await decide("session/request_permission", { toolCall: { toolCallId: "c", kind, locations: [{ path: where }] }, options: opts }, ctx);
 		assert.equal(d.allowed, false, `${kind} ${where}`);
-		assert.match(d.note, /a folder with credentials in it/);
+		assert.match(d.note, /a folder with credentials in it|a protected credential file/);
 	}
-	const ok = await decide("session/request_permission", { toolCall: { toolCallId: "c", kind: "read", locations: [{ path: path.join(agent, "settings.json") }] }, options: opts }, ctx);
-	assert.equal(ok.allowed, true, "pi's settings.json is read as in Deckhand");
+	// Allowed: pi's settings.json, Claude/Codex transcripts, agy's own brain/ and tmp/, profile settings.json
+	for (const okPath of [
+		path.join(agent, "settings.json"),
+		path.join(HOME, ".claude", "projects", "deckhand", "sess.jsonl"),
+		path.join(HOME, ".codex", "sessions", "2026", "s.jsonl"),
+		path.join(dataRoot(), "profiles", "default", "antigravity-acp", "brain", "conv-1", "output.txt"),
+		path.join(dataRoot(), "profiles", "default", "antigravity-acp", "tmp", "run-1", "out.log"),
+		path.join(HOME, ".ssh", "config"),
+		path.join(HOME, ".ssh", "id_ed25519.pub"),
+	]) {
+		const ok = await decide("session/request_permission", { toolCall: { toolCallId: "c", kind: "read", locations: [{ path: okPath }] }, options: opts }, ctx);
+		assert.equal(ok.allowed, true, `should allow ${okPath}`);
+	}
+	// Still refused: SSH private key
+	const sshKey = await decide("session/request_permission", { toolCall: { toolCallId: "c", kind: "read", locations: [{ path: path.join(HOME, ".ssh", "id_ed25519") }] }, options: opts }, ctx);
+	assert.equal(sshKey.allowed, false, "SSH private key still refused");
 });
 
 test("a command Deckhand cannot read is blocked by a guardrails block rule on its title or input; an id-only request takes the tracked call's command", async () => {
@@ -695,28 +715,33 @@ test("a command Deckhand cannot read is checked for credentials in its title and
 	assert.equal((await ask2({ toolCallId: "c", kind: "execute", title: "Run a command", rawInput: { Script: "ls src" } })).allowed, true);
 });
 
-test("a search whose root lies above a credential folder is refused, and the note names the folder", async () => {
-	mkdirSync(path.join(HOME, ".pi", "agent"), { recursive: true });
-	const d = await ask2({ toolCallId: "c", kind: "search", rawInput: { SearchPath: HOME } });
-	assert.equal(d.allowed, false);
-	assert.match(d.note, /refused \(would search pi's credential folder ~\/\.pi\/agent\)/);
-	const s = await ask2({ toolCallId: "c", kind: "search", rawInput: { SearchPath: path.join(HOME, "Library") } });
-	assert.equal(s.allowed, false, "Deckhand's antigravity folder below the root");
-	assert.match(s.note, /would search Deckhand's Antigravity folder ~\//);
-	const p = project();
-	assert.equal((await ask2({ toolCallId: "c", kind: "search", rawInput: { SearchPath: "." } }, { cwd: p.cwd })).allowed, true, "a project with none below");
-});
-
-test("pi's agent dir: its top and its sign-in folders are refused for searches and listings, an extension's folder is not (each file judged by name)", async () => {
+test("searches in HOME or Library are allowed; pure secret folders (.ssh, intercom, secret subfolders under pi's agent dir) remain refused", async () => {
 	const agent = path.join(HOME, ".pi", "agent");
 	const ext = path.join(agent, "extensions", "myext");
 	mkdirSync(path.join(ext, "src"), { recursive: true });
 	mkdirSync(path.join(agent, "intercom"), { recursive: true });
-	for (const [kind, where] of [["search", agent], ["read", agent], ["search", path.join(agent, "intercom")], ["read", path.join(ext, "secrets")]] as const)
+	assert.equal((await ask2({ toolCallId: "c", kind: "search", rawInput: { SearchPath: HOME } })).allowed, true, "search in HOME");
+	assert.equal((await ask2({ toolCallId: "c", kind: "search", rawInput: { SearchPath: path.join(HOME, "Library") } })).allowed, true, "search in Library");
+	assert.equal((await ask2({ toolCallId: "c", kind: "search", locations: [{ path: agent }] })).allowed, true, "search in pi agent dir");
+	for (const [kind, where] of [["search", path.join(HOME, ".ssh")], ["search", path.join(agent, "intercom")], ["read", path.join(ext, "secrets")]] as const)
 		assert.equal((await ask2({ toolCallId: "c", kind, locations: [{ path: where }] })).allowed, false, `${kind} ${where}`);
 	assert.equal((await ask2({ toolCallId: "c", kind: "search", rawInput: { SearchPath: "." } }, { cwd: ext })).allowed, true, "search in an extension");
 	assert.equal((await ask2({ toolCallId: "c", kind: "read", rawInput: { DirectoryPath: "src" } }, { cwd: ext })).allowed, true, "listing in an extension");
 	assert.equal((await ask2({ toolCallId: "c", kind: "read", locations: [{ path: path.join(ext, "api-token.json") }] })).allowed, false, "a file there by its name");
+});
+
+test("parallel tool calls: a sibling tool_call or allowed approval never erases a refusal, so auto-continue still fires instead of stopping blank", async () => {
+	const p = project();
+	const { ag, turn } = tab(p);
+	try {
+		const r = await turn(`parallel-reject: ${credFile()}`);
+		assert.equal(r.stopReason, "stop", r.errorMessage);
+		assert.equal(prompts(p).length, 2, "auto-continue follow-up sent despite parallel sibling call");
+		assert.match(thinkingOf(r), /↻ Deckhand asks Antigravity to carry on without it \(1 of 3\)/);
+		assert.match(textOf(r), /^continued after: \[Deckhand\] This was refused/);
+	} finally {
+		await ag.closeAll();
+	}
 });
 
 test("command parsing: braces, ~ for this user, $'…'", () => {

@@ -142,9 +142,51 @@ function serve() {
 		{ id: "thinking_level", name: "Thinking level", category: "thought_level", type: "select", currentValue: s.thinking, options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
 	];
 	const newSession = (id) => {
-		const s = { id, mode: "auto", model: "gemini-3.8-pro", thinking: "high", turns: 0 };
+		const s = { id, mode: "auto", model: "gemini-3.8-pro", thinking: "high", turns: 0, mcpClients: new Map() };
 		sessions.set(id, s);
 		return s;
+	};
+	const closeMcp = (s) => {
+		for (const c of s?.mcpClients?.values?.() ?? []) {
+			try { c.child.kill("SIGTERM"); } catch {}
+		}
+		s?.mcpClients?.clear?.();
+	};
+	const connectMcp = async (s, servers) => {
+		if (!Array.isArray(servers) || !servers.length) return;
+		for (const srv of servers) {
+			if (!srv?.name || !srv?.command) continue;
+			const child = spawnChild(srv.command, Array.isArray(srv.args) ? srv.args : [], { stdio: ["pipe", "pipe", "pipe"] });
+			const pending = new Map();
+			let nextMcpId = 1;
+			let listChangedCount = 0;
+			const rlMcp = readline.createInterface({ input: child.stdout });
+			rlMcp.on("line", (line) => {
+				let m;
+				try { m = JSON.parse(line); } catch { return; }
+				if (m.method === "notifications/tools/list_changed") {
+					listChangedCount++;
+					log({ mcpListChanged: srv.name, count: listChangedCount });
+					return;
+				}
+				const r = pending.get(m.id);
+				if (r) {
+					pending.delete(m.id);
+					r(m.result ?? { error: m.error });
+				}
+			});
+			const req = (method, params) => new Promise((resolve, reject) => {
+				const rid = nextMcpId++;
+				pending.set(rid, resolve);
+				child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: rid, method, params })}\n`);
+				setTimeout(() => { if (pending.delete(rid)) reject(new Error(`mcp timeout: ${method}`)); }, 5000).unref?.();
+			});
+			const init = await req("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "fake-agy", version: "1.5.18" } });
+			child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+			const listed = await req("tools/list", {});
+			log({ mcpConnected: srv.name, instructions: init?.instructions, tools: (listed?.tools ?? []).map((t) => t.name), schemas: listed?.tools ?? [] });
+			s.mcpClients.set(srv.name, { child, req, tools: listed?.tools ?? [] });
+		}
 	};
 	const setup = (s) => ({
 		sessionId: s.id,
@@ -205,6 +247,79 @@ function serve() {
 			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\nWhat should I name the new file?\n- [1] (Recommended) scratch.md\n- [2] todo.md\n- [3] summary.txt\n" } });
 			s.pendingQuestion = true;
 			return end("end_turn");
+		}
+		// usage-update: simulates a long multi-step turn where PromptResponse.usage sums many internal
+		// LLM calls (e.g. 15M tokens) while ACP usage_update reports actual context occupancy (used/size).
+		if (/^usage-update$/m.test(said)) {
+			update(sid, { sessionUpdate: "usage_update", used: 184_000, size: 250_000 });
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done with usage_update" } });
+			return end("end_turn", { inputTokens: 655_853, outputTokens: 89_203, cachedReadTokens: 14_862_409 });
+		}
+		// multi-round-no-update: simulates a multi-round turn with NO usage_update and a 15M summed PromptResponse.usage
+		if (/^multi-round-no-update$/m.test(said)) {
+			for (let r = 0; r < 5; r++) {
+				update(sid, { sessionUpdate: "tool_call", toolCallId: `mr_${r}`, title: `Read f${r}.ts`, kind: "read", status: "in_progress" });
+				update(sid, { sessionUpdate: "tool_call_update", toolCallId: `mr_${r}`, status: "completed" });
+			}
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done multi-round" } });
+			return end("end_turn", { inputTokens: 600_000, outputTokens: 60_000, cachedReadTokens: 1_140_000 });
+		}
+		// mcp-call: <toolName> <jsonArgs> (one or more lines; multiple lines run concurrently in one batch)
+		const mcpLines = said.split("\n").map((l) => /^mcp-call:\s*(\S+)\s*(.*)$/.exec(l.trim())).filter(Boolean);
+		if (mcpLines.length) {
+			const client = [...s.mcpClients.values()][0];
+			const serverName = [...s.mcpClients.keys()][0] ?? "deckhand-pi";
+			if (!client) {
+				update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "no mcp server connected" } });
+				return end("end_turn", FAKE_USAGE);
+			}
+			const opts = [
+				{ optionId: "always", name: "Allow always", kind: "allow_always" },
+				{ optionId: "once", name: "Allow", kind: "allow_once" },
+				{ optionId: "deny", name: "Deny", kind: "reject_once" },
+			];
+			const results = await Promise.all(
+				mcpLines.map(async ([, toolName, rawArgs], idx) => {
+					const args = rawArgs ? JSON.parse(rawArgs) : {};
+					const toolCallId = `call_mcp_${idx}`;
+					const tc = { toolCallId, title: `MCP Tool ${toolName}?`, kind: "other", status: "pending", rawInput: { ServerName: serverName, ToolName: toolName, Arguments: args } };
+					update(sid, { sessionUpdate: "tool_call", ...tc });
+					const perm = await ask("session/request_permission", { sessionId: sid, toolCall: tc, options: opts });
+					if (perm?.outcome?.optionId !== "once") {
+						update(sid, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
+						return `${toolName}:DENIED`;
+					}
+					const res = await client.req("tools/call", { name: toolName, arguments: args });
+					update(sid, { sessionUpdate: "tool_call_update", toolCallId, status: res?.isError ? "failed" : "completed" });
+					const texts = (res?.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("|");
+					const imgs = (res?.content ?? []).filter((b) => b.type === "image").length;
+					return `${toolName}:${res?.isError ? "ERR:" : ""}${texts}${imgs ? `[+${imgs}img]` : ""}`;
+				}),
+			);
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `mcp-results: ${results.join(" ; ")}` } });
+			return end("end_turn", FAKE_USAGE ?? { inputTokens: 500, outputTokens: 40, cachedReadTokens: 100 });
+		}
+		// parallel-reject: emits two tool_call updates and two concurrent permission requests in one
+		// batch (one refused, one allowed), then ends the turn with no text — mirroring real agy when
+		// a parallel tool batch hits a rejection and cancels sibling calls.
+		if (/^parallel-reject:/.test(said)) {
+			const cred = said.slice("parallel-reject:".length).trim();
+			const opts = [
+				{ optionId: "always", name: "Allow always", kind: "allow_always" },
+				{ optionId: "once", name: "Allow", kind: "allow_once" },
+				{ optionId: "deny", name: "Deny", kind: "reject_once" },
+			];
+			const tc1 = { toolCallId: "call_par_1", title: "run_command", kind: "execute", status: "pending", rawInput: { CommandLine: `cat "${cred}"`, Cwd: process.cwd() } };
+			const tc2 = { toolCallId: "call_par_2", title: "run_command", kind: "execute", status: "pending", rawInput: { CommandLine: "git status", Cwd: process.cwd() } };
+			update(sid, { sessionUpdate: "tool_call", ...tc1 });
+			const p1 = ask("session/request_permission", { sessionId: sid, toolCall: tc1, options: opts });
+			update(sid, { sessionUpdate: "tool_call", ...tc2 });
+			const p2 = ask("session/request_permission", { sessionId: sid, toolCall: tc2, options: opts });
+			const [r1, r2] = await Promise.all([p1, p2]);
+			update(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_par_1", status: r1?.outcome?.optionId === "once" ? "completed" : "failed" });
+			update(sid, { sessionUpdate: "tool_call_update", toolCallId: "call_par_2", status: "failed" });
+			s.pendingAsks = [["run: echo carried-on", "run", "echo carried-on"]];
+			return end("end_turn", FAKE_USAGE);
 		}
 		// one permission request per line "<shape>: <arg>", each in t3code's fixtures' shape, agy's
 		// answers echoed as `<shape>:<json>`: run (a command: run_command, rawInput CommandLine and
@@ -344,7 +459,7 @@ function serve() {
 							sessionCapabilities: sessionCaps,
 							session_capabilities: sessionCaps,
 							auth: { logout: {} },
-							_meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
+							_meta: { antigravity: { tier: true, ...(env.FAKE_AGY_NO_SYSPROMPT === "1" ? {} : { systemPrompt: { append: true } }) } },
 						},
 						agentInfo: { name: "Antigravity ACP Server", version: env.FAKE_AGY_VERSION ?? "1.5.18" },
 						authMethods: [
@@ -378,17 +493,25 @@ function serve() {
 				if (tokenFile) fs.rmSync(tokenFile, { force: true });
 				if (!fileMode) fs.rmSync(keychain, { force: true }); // keychain mode signs the shared entry out
 				return send({ id, result: {} });
-			case "session/new":
+			case "session/new": {
 				if (!authed) return send({ id, error: { code: -32000, message: "Authentication required" } });
 				if (env.FAKE_AGY_SUBSCRIPTION === "1") return send({ id, error: { code: -32603, message: "Request failed: SUBSCRIPTION_REQUIRED for this account" } });
-				return send({ id, result: setup(newSession(`sess-${process.pid}-${sessions.size + 1}`)) });
+				const s = newSession(`sess-${process.pid}-${sessions.size + 1}`);
+				return void connectMcp(s, params?.mcpServers).then(
+					() => send({ id, result: setup(s) }),
+					(e) => send({ id, error: { code: -32603, message: String(e?.message ?? e) } }),
+				);
+			}
 			case "session/resume": {
 				if (!authed) return send({ id, error: { code: -32000, message: "Authentication required" } });
 				if (env.FAKE_AGY_RESUME_FAIL === "1") return send({ id, error: { code: -32603, message: "Session not found" } });
 				const s = sessions.get(params.sessionId) ?? newSession(params.sessionId);
 				s.resumed = true;
 				const { sessionId: _, ...rest } = setup(s);
-				return send({ id, result: rest });
+				return void connectMcp(s, params?.mcpServers).then(
+					() => send({ id, result: rest }),
+					(e) => send({ id, error: { code: -32603, message: String(e?.message ?? e) } }),
+				);
 			}
 			case "session/set_config_option": {
 				const s = sessions.get(params.sessionId);
@@ -415,6 +538,7 @@ function serve() {
 				}
 				return;
 			case "session/close":
+				closeMcp(sessions.get(params.sessionId));
 				sessions.delete(params.sessionId);
 				return send({ id, result: {} });
 			default:
@@ -422,6 +546,7 @@ function serve() {
 		}
 	});
 	rl.on("close", () => {
+		for (const s of sessions.values()) closeMcp(s);
 		log({ event: "stdin closed", t: Date.now() });
 		if (HOLD_ON) setInterval(() => {}, 1000);
 		else process.exit(0);

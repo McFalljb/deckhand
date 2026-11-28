@@ -48,6 +48,10 @@ export interface AgySessionOptions {
 	cwd: string;
 	/** Resume this agy session id instead of starting a new one (session/resume, when advertised). */
 	resumeId?: string;
+	/** MCP servers mounted into the session (`session/new` and `session/resume`). */
+	mcpServers?: unknown[];
+	/** Extra system instructions appended on `session/new` when agy advertises `_meta.antigravity.systemPrompt.append`. */
+	systemPrompt?: string;
 	/** agy's arguments (the account's profile: agyArgs); `acp` alone by default. */
 	args?: string[];
 	/** Makes the process's own TMPDIR folder right before agy starts (agy-accounts runDir); removed when it ends. */
@@ -79,6 +83,11 @@ export class AgySession {
 	modes: any;
 	models: AgyModel[] = [];
 	agentVersion = "";
+	/** Whether `systemPrompt` was delivered via `session/new` `_meta.antigravity.systemPrompt.append`. */
+	systemPromptApplied = false;
+	/** Latest context-window occupancy and capacity from ACP `usage_update` notifications. */
+	contextUsed?: number;
+	contextSize?: number;
 	private signInSeen = false;
 	private signInWaiters: ((url: string) => void)[] = [];
 	busy = false;
@@ -158,10 +167,16 @@ export class AgySession {
 		let created: any;
 		try {
 			const caps = this.initialize?.agentCapabilities ?? {};
+			const mcpServers = Array.isArray(o.mcpServers) ? o.mcpServers : [];
+			const canAppendSys = caps?._meta?.antigravity?.systemPrompt?.append === true;
+			const sysMeta = o.systemPrompt && canAppendSys ? { _meta: { antigravity: { systemPrompt: { append: o.systemPrompt } } } } : {};
 			if (o.resumeId && caps?.sessionCapabilities?.resume != null) {
-				const r = await this.untilSignIn(this.conn.request("session/resume", { sessionId: o.resumeId, cwd: o.cwd, mcpServers: [] }, STARTUP_TIMEOUT_MS));
+				const r = await this.untilSignIn(this.conn.request("session/resume", { sessionId: o.resumeId, cwd: o.cwd, mcpServers }, STARTUP_TIMEOUT_MS));
 				created = { ...r, sessionId: o.resumeId };
-			} else created = await this.untilSignIn(this.conn.request("session/new", { cwd: o.cwd, mcpServers: [] }, STARTUP_TIMEOUT_MS));
+			} else {
+				created = await this.untilSignIn(this.conn.request("session/new", { cwd: o.cwd, mcpServers, ...sysMeta }, STARTUP_TIMEOUT_MS));
+				if (o.systemPrompt && canAppendSys) this.systemPromptApplied = true;
+			}
 		} catch (e) {
 			throw signedOut(e) ? new SignInRequired(this.hint) : e;
 		}
@@ -173,7 +188,7 @@ export class AgySession {
 		await this.setMode("default");
 	}
 
-	/** agy's session/update for this session: config_option_update replaces the options, current_mode_update sets the mode (and the mode option's value, as t3code does). */
+	/** agy's session/update for this session: config_option_update, current_mode_update, usage_update. */
 	track(p: any) {
 		if (!this.sessionId || p?.sessionId !== this.sessionId) return;
 		const u = p.update;
@@ -182,6 +197,11 @@ export class AgySession {
 			const id = u.currentModeId;
 			if (this.modes) this.modes = { ...this.modes, currentModeId: id };
 			this.configOptions = this.configOptions.map((x: any) => (x?.category === "mode" && x?.type === "select" ? { ...x, currentValue: id } : x));
+		} else if (u?.sessionUpdate === "usage_update") {
+			const used = typeof u.used === "number" ? u.used : typeof u.contextTokens === "number" ? u.contextTokens : undefined;
+			const size = typeof u.size === "number" ? u.size : typeof u.contextWindow === "number" ? u.contextWindow : undefined;
+			if (typeof used === "number" && Number.isFinite(used) && used >= 0) this.contextUsed = Math.round(used);
+			if (typeof size === "number" && Number.isFinite(size) && size > 0) this.contextSize = Math.round(size);
 		}
 	}
 

@@ -1331,7 +1331,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// a Codex composer: only the user's own paste goes in as it is (codex.odin), decided here on
 		// the core's own state right before writing. generated only ever adds the check (anyone
 		// may set it; leaving it out exempts only the user's own UI paste): claiming it gains nothing
-		if c.generated || caller.kind != .UI || caller.hub do if why := codex_paste_refusal(tab, c.text); why != "" do return fail(why), false
+		// (an Antigravity tab: only the user's own drop, codex_paste_refusal's drop)
+		if c.generated || caller.kind != .UI || caller.hub do if why := codex_paste_refusal(tab, c.text, drop = c.generated && caller.kind == .UI && !caller.hub); why != "" do return fail(why), false
 		// into a shell from anyone but the user's own paste: a trailing newline runs the line
 		_, is_shell := tab.kind.(Shell_Tab)
 		submit := is_shell && caller.kind != .UI
@@ -1627,11 +1628,17 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return fail(CHATS_READONLY_REMOVED), false
 	case Set_Claude_Default_Flags:
 		claude_harness_check(c.harness)
-		on := harness_is_codex(c.harness) ? &state.settings.codex_full_access : &state.settings.claude_skip_permissions
+		on := &state.settings.claude_skip_permissions
+		warning := CLAUDE_SKIP_CONFIRM
+		switch c.harness {
+		case .Codex:       on, warning = &state.settings.codex_full_access, CODEX_FULL_ACCESS_CONFIRM
+		case .Agy:         return fail("Antigravity tabs have no such default: agy's own prompts are its approvals (give --dangerously-skip-permissions as a tab's flag)"), false
+		case .Claude, .Pi:
+		}
 		if on^ == c.skip_permissions do return {ok = true}, false
 		// on: the user confirms first, with the warning (a saved setting coming back does not ask)
 		if c.skip_permissions && caller.kind != .Internal {
-			gr, go_on, ch := confirm_gate(cmd, .Settings_Write, caller, c.confirm, harness_is_codex(c.harness) ? CODEX_FULL_ACCESS_CONFIRM : CLAUDE_SKIP_CONFIRM, force_ask = true)
+			gr, go_on, ch := confirm_gate(cmd, .Settings_Write, caller, c.confirm, warning, force_ask = true)
 			if !go_on do return gr, ch
 		}
 		on^ = c.skip_permissions
@@ -2021,7 +2028,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			claude_disk_rescan()
 			// an added account's projects (scan_projects: on the Rescan worker)
 			// (one running: once more after it, so every account added at once is scanned)
-			if a, is := cmd.(Add_Claude_Account); is && !harness_is_codex(a.harness) && caller.kind == .UI { // a Codex home holds no projects
+			if a, is := cmd.(Add_Claude_Account); is && harness_is_claude(a.harness) && caller.kind == .UI { // a Codex home holds no projects
 				if scan_thread == nil do run_command(Rescan{}, {kind = .Internal})
 				else do claude_rescan_again = true
 			}
@@ -2158,13 +2165,13 @@ restore_tab :: proc(s: ^Open_Session, rt: Restore_Tab) -> u64 {
 	}
 	if rt.kind == .Claude {
 		claude_harness_check(rt.harness)
-		if rt.claude_id != "" && !(harness_is_codex(rt.harness) ? codex_id_ok(rt.claude_id) : claude_id_ok(rt.claude_id)) do return 0
-		if (harness_is_codex(rt.harness) ? codex_args_check(rt.args) : claude_args_check(rt.args)) != "" do return 0
+		if rt.claude_id != "" && !harness_tab_id_ok(rt.harness, rt.claude_id) do return 0
+		if harness_tab_args_check(rt.harness, rt.args) != "" do return 0
 		args := make([]string, len(rt.args))
 		for a, i in rt.args do args[i] = strings.clone(a)
 		// its account: an absolute folder; checked again at its start (claude_start: configured only)
 		acct := filepath.is_abs(rt.account) ? rt.account : ""
-		return pane_add_tab(s, Tab{id = new_id(), kind = Claude_Tab{session_id = strings.clone(rt.claude_id), args = args, account = strings.clone(acct), harness = rt.harness}, title = strings.clone(harness_is_codex(rt.harness) ? "Codex" : "Claude"), status = .Not_Started, cwd = strings.clone(rt.cwd)}).id
+		return pane_add_tab(s, Tab{id = new_id(), kind = Claude_Tab{session_id = strings.clone(rt.claude_id), args = args, account = strings.clone(acct), harness = rt.harness}, title = strings.clone(harness_short(rt.harness)), status = .Not_Started, cwd = strings.clone(rt.cwd)}).id
 	}
 	if rt.kind != .Shell do return 0
 	title := rt.title != "" ? strings.clone(rt.title) : fmt.aprintf("shell %d", len(s.tabs))
@@ -2380,7 +2387,7 @@ same_target :: proc(a, b: Command) -> bool {
 		return ok
 	case Claude_Restart_Changed:
 		y, ok := b.(Claude_Restart_Changed)
-		return ok && x.update == y.update && x.all == y.all && harness_is_codex(x.harness) == harness_is_codex(y.harness)
+		return ok && x.update == y.update && x.all == y.all && claude_kind_harness(x.harness) == claude_kind_harness(y.harness)
 	case Claude_Restart_Anyway:
 		y, ok := b.(Claude_Restart_Anyway)
 		return ok && x.tab_id == y.tab_id
@@ -2661,7 +2668,7 @@ start_restored_tabs :: proc(s: ^Open_Session, claude := false) {
 			if !claude_tab_installed_now(&tab) { // installed since it was restored: looked up again (its harness's: codex.odin)
 				// not installed (any more): nothing starts, the tab says why and shows as exited; no
 				// bell entry, no retry (Restart, once it is installed)
-				term_note(t, harness_is_codex(tab.kind.(Claude_Tab).harness) ? CODEX_MISSING : CLAUDE_MISSING)
+				term_note(t, harness_tab_missing_text(tab.kind.(Claude_Tab).harness))
 				tab.status, tab.exit = .Exited, {known = true, code = 127}
 				continue
 			}

@@ -219,7 +219,7 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `set_folder` | `kind` (`sessions`, `jobs`, `memory`, `atlas`, `chats`), `path` (absolute or `~/…`; `""` = the default `<home_dir>/<kind>`) | **user only**; a subfolder's override. It must exist (chats: not yet, made on the first chat). A sessions folder must be named `sessions` (pi-kit writes `<PI_KIT_NOTES_DIR>/sessions/`; Deckhand passes its parent). An override equal to the default is stored as the default. Chats: chats already in the old folder stay there, it becomes an ordinary project (rescan), the new folder leaves Projects and gets its `AGENTS.md` starter. Old name for chats: `set_chats_dir` `{path}` (still accepted) |
 | `setup_sheet` | `open` | **user only**; the first-run sheet: open (step 1), or close. Closing marks `settings.setup_seen`: it does not open by itself again. It opens by itself at start while `home_dir` is unset and `setup_seen` is false (test mode: only with `DECKHAND_FIRST_RUN=1`) |
 | `set_claude_default_flags` | `skip_permissions`, `harness`?, `confirm`? | **this Mac's user only** (`User_Here`: never an agent, a script, a pi tab or another machine's core); default Claude Code flags for each start of a Claude tab the user makes (off by default; Settings › Coding agents › Claude Code, the palette). Turning it on is always confirmed by the user (`needs_confirmation` with the warning; resend with `confirm`). `skip_permissions`: `--dangerously-skip-permissions` is added after the tab's flags at the start of a `new_claude_tab`, `new_claude_session` or `claude_resume` whose caller is `ui`, a restored tab when shown, and the user's restart (not when the flags name it or set `--permission-mode`; not past 16 flags). It is never saved into a tab's flags or the history, so turning it off takes it from every later start. Never an agent's, a script's, a panel's or an app's start. Saved; `settings.claude_skip_permissions` in the snapshot. With `"harness": "codex"`: Codex tabs' **Full access in new Codex tabs**, `--dangerously-bypass-approvals-and-sandbox` at the same starts of a Codex tab, the same way (confirmed; not when the tab's flags set `-s`, `-a`, `--approve-for-me`, a `-c` of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, or name it); `settings.codex_full_access` |
-| `set_harness_flags` | `harness`, `flags` | **this Mac's user only** (`User_Here`); Settings › Coding agents › **Default … flags…**: one line of flags for `harness` (`pi`, `claude` or `codex`), split as a shell splits words (quotes honoured, nothing expanded; `""` = none) and checked by that harness's rule (a refusal says why). At each start of that harness whose caller is `ui` (Claude and Codex: the same starts as `set_claude_default_flags`; pi: `new_chat`, `worktree_session`) they go before the tab's own `args`; a default the tab's args name too (Codex: short and long one flag, `-c` by its key) is left out; all of them past 16 flags. Never saved into a tab or the history; never an agent's, a script's, a panel's or an app's start. Saved (`<harness>_flags` in `workspace.json`'s settings); not in `get_state`'s snapshot and blank in a hub's or a paired browser's state stream (flags may hold a secret); in events and the log by length only (`new_chat`'s `args` by count), and a refusal names a flag, never its value |
+| `set_harness_flags` | `harness`, `flags` | **this Mac's user only** (`User_Here`); Settings › Coding agents › **Default … flags…**: one line of flags for `harness` (`pi`, `claude`, `codex` or `agy`), split as a shell splits words (quotes honoured, nothing expanded; `""` = none) and checked by that harness's rule (a refusal says why). At each start of that harness whose caller is `ui` (Claude and Codex: the same starts as `set_claude_default_flags`; pi: `new_chat`, `worktree_session`) they go before the tab's own `args`; a default the tab's args name too (Codex: short and long one flag, `-c` by its key) is left out; all of them past 16 flags. Never saved into a tab or the history; never an agent's, a script's, a panel's or an app's start. Saved (`<harness>_flags` in `workspace.json`'s settings); not in `get_state`'s snapshot and blank in a hub's or a paired browser's state stream (flags may hold a secret); in events and the log by length only (`new_chat`'s `args` by count), and a refusal names a flag, never its value |
 | `set_pi_extension` | `name`, `on` | **this Mac's user only** (`User_Here`: never an agent, a script, a pi tab or another machine's core); turn one of the pi integration's optional extensions (`integrations/pi/extensions.json` `required: false`: `guardrails`, `shell`, `notes`) on or off. Each pi start loads it with `-e` or not (docs/HARNESSES.md §3); running tabs keep theirs, and a running pi tab that started with others is offered a restart (`pi_restart_updated`, the "pi extensions changed" bar). Refused for a name that is not an optional extension of this build. Saved; `settings.pi_extensions` (`{name: on}`, the effective value, default from the manifest) in the snapshot |
 | `set_chats_readonly` | `on` | **removed** (Start chats read-only): always refused (`"Start chats read-only was removed: …"`); chats start as full agents and what a chat's agent may do is set by the chats folder's `AGENTS.md` / `CLAUDE.md`. Kept in the command table for the grow-only API (`schema/released-v1.json`), still `User_Here`. A saved `settings.chats_readonly` is ignored; `settings.chats_readonly` is no longer in `get_state` |
 | `set_pinned` | one of `cwd`, `project_id`, `pi_session_id`; `pinned`, `index`? | pins (or unpins) a project or a session (a project's or a chat; `pi_session_id` may be a Claude session id of `claude_sessions`: its row) at the top of its left-column section; `index` places it among the pinned and moves an already pinned one. Pinning needs a known target; unpinning also clears entries for projects (`cwd`) or sessions that are gone. A full list (500) drops entries whose folder is gone, else its oldest |
@@ -528,7 +528,7 @@ installed: install it with …"`).
 
 **Codex tabs** ([CODEX.md](CODEX.md), `src/core/codex.odin`) are Claude tabs with `"harness":
 "codex"`: `new_claude_tab` and `new_claude_session` take `harness` (`"claude"`, the default, or
-`"codex"`; anything else: `"harness must be claude or codex"`), with the same callers (anyone; an
+`"codex"`, or `"agy"` below; anything else: `"harness must be claude, codex or agy"`), with the same callers (anyone; an
 agent's opens behind). A Codex start runs `codex --no-daemon -C <cwd>` with Deckhand's hooks for
 that run (`codex resume <id> …` for `resume`, a `claude_resume` of its row, a restore); it is refused
 while Codex is not installed (`codex_installed: false`; `"Codex is not installed: install it with
@@ -550,6 +550,28 @@ entry and its `claude_sessions` entry add `"harness": "codex"` (also a conversat
 Codex's `sessions/` folder, `"found": true`; `open_session` with its id resumes it); a Codex tab adds `signed_out: true`
 while `codex login status` said signed out and its Codex has not reported OSC 7501 in this run;
 top level `codex_installed`.
+
+**Antigravity tabs** (`src/core/agy.odin`; the user's view in GUIDE.md "Antigravity tabs") are Claude
+tabs with `"harness": "agy"`: Google's `agy` in the tab's folder, `$SHELL -l -c` running agy with
+`--app_data_dir antigravity-acp` when that agy takes it (else its default folder, with a line in the
+tab), then `--conversation <id>` for a tab that has one (none yet) and the user's `args` (agy's rule:
+`--model`, `--effort`, `--mode`, `--add-dir`, `--agent`, `--dangerously-skip-permissions`,
+`--sandbox`; e.g. `"-c is refused: it would pick another conversation than the tab's"`). No token,
+socket, hooks, settings or account go to it: `account` is refused (`"Antigravity tabs have no
+accounts yet …"`, as are the account commands with `"harness":"agy"`), `claude_prompt`, `claude_held
+send`, comments' Send now and every `send_text` but the user's own are refused (`"Deckhand types
+nothing into an Antigravity tab yet: type it in the tab yourself"`), except the user's own drop (a
+`generated` `send_text` from this Mac's window: Codex's composer rule, and only while agy's OSC 7501
+says it is idle or done, with bracketed paste on: `"Antigravity is starting (or a screen of its own
+is open)"`, `"… is working"`, `"… is waiting for you"`), and `set_claude_default_flags`
+with `"harness":"agy"` is refused. Refused while agy is not installed (`agy_installed: false`;
+`"Antigravity (agy) is not installed: …"`), and for another machine whose core's hello does not list
+`agy_tabs` (`"on <machine>: its Deckhand is too old to start Antigravity tabs: …"`). Status is agy's
+own OSC 7501 (`app=antigravity`); a `blocked:kind=auth` within 3 s of agy's start is not shown
+unless it is still the latest report then (agy says it for a moment at every start). No `claude_sessions` entry is made yet. Snapshot: the tab entry adds `"harness":
+"agy"`; top level `agy_installed`. On the state stream an Antigravity tab's kind is `agy_tab` (the
+fields of `claude_tab`): a reader that knows only `claude_tab` sees a kind it does not know, never a
+Claude Code tab.
 
 | Command | Args | Effect |
 |---|---|---|
@@ -1354,7 +1376,7 @@ answers `no_window` at once. A window that detaches ends every wait with `no_win
 **The framed hello.** A hello (plain or challenge) with `"framed": true` asks for framed mode.
 The reply is the connection's last line. Beside the usual fields it carries `framed: true`,
 `generation` (the wire's, `1`), `version` (the core's release version, `""` in a development
-build), `features` (`["challenge_hello", "codex_tabs", "hub_add_project", "pi_handoff"]`; `codex_tabs`: a hub may start and resume
+build), `features` (`["challenge_hello", "codex_tabs", "hub_add_project", "pi_handoff", "agy_tabs"]`; `agy_tabs`: a hub may start Antigravity tabs here, and this core streams them as `agy_tab`; `codex_tabs`: a hub may start and resume
 Codex tabs here, [CODEX.md](CODEX.md) §8; `hub_add_project`: a hub may add a folder here as a project, §5a
 "Working on another machine"; `pi_handoff`: a hub may send a copy of one of its pi conversations here
 (`pi_handoff_part`, §5a); a hub reads them from each machine's hello), `methods` (the commands this caller may send),
@@ -1411,7 +1433,7 @@ from the `uname -sm` probe) through `skew_check`; `state.machines`
 text, cleaned: printable runes only, no bidi controls; `version` at most 64 bytes, `error` 128),
 `job` and `job_note` (`machine_install`), `update` (`none`, `button`, `command`), `linger`
 (`unknown`, `on`, `off`), `codex` (its hello's features list `codex_tabs`: Codex tabs may be
-started there) and `checklist` (`[{id, state, version, command}]`: that core's coding agents
+started there), `agy` (its hello's features list `agy_tabs`) and `checklist` (`[{id, state, version, command}]`: that core's coding agents
 checklist, from its `live.checklist`, which a core fills only while a hub is attached; ids this
 build knows, at most 16, commands cleaned, at most 512 bytes; `version`: what it found there,
 cleaned, at most 64 bytes, `""` when not known or from an older core; shown read-only with Copy).

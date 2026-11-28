@@ -152,6 +152,12 @@ ACTIONS := [?]Action {
 		if cs.machine != 0 && !core.codex_offered(cs.id) do return nil, false // another machine's: its Codex (harness.odin)
 		return core.New_Claude_Tab{session = cs.id, harness = .Codex}, true
 	}},
+	// Antigravity (agy.odin): agy in the session on screen's folder, this Mac's only
+	{id = "new_agy_tab", label = "New Antigravity tab", title = proc() -> string {return core.agy_label("New Antigravity tab")}, make = proc() -> (core.Command, bool) {
+		cs := core.cur()
+		if cs == nil || cs.home || cs.missing || !core.agy_offered(cs.id) do return nil, false
+		return core.New_Claude_Tab{session = cs.id, harness = .Agy}, true
+	}},
 	// the same starts with the user's flags first (ui_flags.odin): the palette asks for them
 	{id = "new_claude_tab_flags", label = "New Claude tab with flags…", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
@@ -163,6 +169,11 @@ ACTIONS := [?]Action {
 		if cs == nil || cs.home || cs.missing || !core.codex_offered(cs.id) do return nil, false // another machine's: its Codex (harness.odin)
 		return core.New_Claude_Tab{session = cs.id, harness = .Codex}, true
 	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Codex})}},
+	{id = "new_agy_tab_flags", label = "New Antigravity tab with flags…", make = proc() -> (core.Command, bool) {
+		cs := core.cur()
+		if cs == nil || cs.home || cs.missing || !core.agy_offered(cs.id) do return nil, false
+		return core.New_Claude_Tab{session = cs.id, harness = .Agy}, true
+	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Agy})}},
 	{id = "new_session_flags", label = "New session with flags…", make = proc() -> (core.Command, bool) {
 		if core.find_project(state.selected_project) == nil || !flags_picker_any(state.selected_project) do return nil, false
 		return core.New_Chat{project_id = state.selected_project}, true

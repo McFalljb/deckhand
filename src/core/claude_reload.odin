@@ -374,7 +374,7 @@ claude_version_label :: proc(v: string) -> string {
 // Whether a Claude tab started with another claude than the one on disk.
 claude_reload_outdated :: proc(t: ^Tab) -> bool {
 	v := state.reload.claude.ident
-	if tab_harness(t^) == .Codex do return false // claude's version is not Codex's (codex.odin)
+	if !harness_is_claude(tab_harness(t^)) do return false // claude's version is not Codex's or agy's
 	return v != "" && t.reload.version != "" && t.reload.version != v
 }
 

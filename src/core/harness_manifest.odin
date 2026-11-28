@@ -167,6 +167,11 @@ HARNESS_MANIFEST := [?]Harness_Row {
 		why = "Runs Codex tabs and sessions (Deckhand's hooks load with each tab, nothing is installed in ~/.codex)",
 		source = "https://github.com/openai/codex (README: npm install -g @openai/codex)",
 	},
+	{
+		harness = .Agy, id = "agy", name = "Antigravity tabs", kind = .Harness, need = .Required, min_version = AGY_MIN_VERSION, detect = .Agy,
+		why = "Runs Antigravity tabs and sessions (shares Google's agy CLI with pi's Antigravity)",
+		source = "https://antigravity.google/docs/getting-started (Google's own installer; on a Mac, Settings' Install agy… does its steps with more checks and never runs agy: agy_install.odin)",
+	},
 }
 
 // pi's official installer (README "Getting started"; it pins pi's dependencies and installs Node
@@ -207,6 +212,7 @@ install_layout :: proc(h: Harness, real, agent_dir: string) -> Install_Layout {
 	case .Codex:
 		if strings.contains(real, CODEX_STANDALONE_DIR) do return .Managed // Codex's own installer (codex.odin)
 		if strings.contains(real, "/node_modules/") do return .Npm
+	case .Agy: // Google's installer only (it updates itself)
 	}
 	return .Unknown
 }
@@ -354,6 +360,8 @@ harness_version_of :: proc(h: Harness, bin: string) -> string {
 		return v
 	case .Codex:
 		return codex_version_of(bin)
+	case .Agy:
+		return agy_seen_version(bin)
 	}
 	return ""
 }
@@ -531,6 +539,16 @@ harness_facts_now :: proc() -> Harness_Facts {
 	project := settings_project_cwd() // the project on screen's .pi/settings.json too
 	for r in HARNESS_MANIFEST do if r.detect == .Pi_Package do f.packages[r.detect_arg] = pi_package_find(f.agent_dir, r.detect_arg, project)
 	f.agy_bin, f.agy_version = agy_detect()
+	if f.agy_bin != "" {
+		if f.bin[.Agy] == "" {
+			f.bin[.Agy] = f.agy_bin
+			r := fs_real(f.agy_bin)
+			f.real[.Agy] = r != "" ? r : f.agy_bin
+		}
+		if f.version[.Agy] == "" do f.version[.Agy] = f.agy_version
+		f.installed[.Agy] = true
+		f.asking[.Agy] = false
+	}
 	return f
 }
 
@@ -542,6 +560,22 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 		h := r.harness
 		switch r.kind {
 		case .Harness:
+			if r.detect == .Agy {
+				// Google's agy: Install agy… / Update agy… is Settings' own (agy_install.odin); never a checklist shell command
+				if !f.installed[h] {
+					it.state = .Missing
+					break
+				}
+				if f.asking[h] {
+					it.state, it.note = .Unchecked, fmt.tprintf("Looking for %s in the login shell…", HARNESSES[h].name)
+					break
+				}
+				it.state, it.version, it.where_ = .Ok, f.version[h], f.bin[h]
+				if it.version != "" && r.min_version != "" && claude_version_below(it.version, r.min_version) {
+					it.state, it.note = .Too_Old, fmt.tprintf("Update agy to %s or newer with Google's installer: %s", AGY_RECOMMENDED_VERSION, AGY_INSTALL_URL)
+				}
+				break
+			}
 			if !f.installed[h] {
 				it.state, it.action = .Missing, .Install
 				p := harness_plan(r, .Install, .Unknown, "", "")
@@ -665,6 +699,7 @@ harness_checklist_refresh :: proc(full := false, bump := true) {
 		pi_recheck()
 		claude_recheck()
 		codex_recheck()
+		agy_recheck()
 	}
 	f := harness_facts_probe != nil ? harness_facts_probe() : harness_facts_now()
 	items_asking = harness_facts_probe == nil && harness_lookup_asking()
@@ -742,7 +777,7 @@ harness_item_text :: proc(it: Harness_Item) -> string {
 	case .Too_Old:       return fmt.tprintf("%s, older than %s", it.version != "" ? it.version : "an old version", r.min_version)
 	case .Ok:
 		v := it.version != "" ? it.version : "version unknown"
-		if r.kind == .Harness && it.where_ != "" do return fmt.tprintf("%s · %s", v, INSTALL_LAYOUT_NAMES[it.layout])
+		if r.kind == .Harness && r.detect != .Agy && it.where_ != "" do return fmt.tprintf("%s · %s", v, INSTALL_LAYOUT_NAMES[it.layout])
 		return v
 	}
 	return ""

@@ -501,6 +501,15 @@ wire_read :: proc(v: json.Value, data: rawptr, ti: ^runtime.Type_Info, a: runtim
 		obj, ok := v.(json.Object)
 		if !ok || len(obj) != 1 do return ": wants {\"variant\": value}"
 		for key, x in obj {
+			// an Antigravity tab (state_wire.odin: STATE_WIRE_AGY_TAB): a Claude_Tab, harness .Agy
+			if strings.equal_fold(key, STATE_WIRE_AGY_TAB) {
+				for vt in t.variants do if vt.id == typeid_of(Claude_Tab) {
+					reflect.set_union_variant_typeid(any{data, ti.id}, vt.id)
+					if e := wire_read(x, data, vt, a); e != "" do return strings.concatenate({".", key, e}, context.temp_allocator)
+					(^Claude_Tab)(data).harness = .Agy
+					return ""
+				}
+			}
 			for vt in t.variants do if strings.equal_fold(wire_variant_name(vt), key) {
 				reflect.set_union_variant_typeid(any{data, ti.id}, vt.id)
 				if e := wire_read(x, data, vt, a); e != "" do return strings.concatenate({".", key, e}, context.temp_allocator)
@@ -537,7 +546,11 @@ wire_read_struct :: proc(v: json.Value, data: rawptr, name: string, st: runtime.
 				if !is do return strings.concatenate({".", st.names[k], ": wants true or false"}, context.temp_allocator)
 				cx = bool(b)
 			}
-			(^Harness)(rawptr(uintptr(data) + st.offsets[k]))^ = cx ? .Codex : .Claude
+			h := cx ? Harness.Codex : Harness.Claude
+			if name == "Claude_Record" {
+				if hs, hok := obj["harness"].(json.String); hok && hs == "agy" do h = .Agy
+			}
+			(^Harness)(rawptr(uintptr(data) + st.offsets[k]))^ = h
 			continue
 		}
 		x, has := obj[wire_key(st.names[k], st.tags[k])]

@@ -394,7 +394,10 @@ harness_settings_tip :: proc(path: string, on_button: bool) -> string {
 	it := core.harness_item(path[len(core.HARNESS_SETTINGS_ROW):])
 	if it == nil do return ""
 	r := core.HARNESS_MANIFEST[it.row]
-	if on_button do return fmt.tprintf("Open the coding agents checklist: `%s`", it.command)
+	if on_button {
+		if r.detect == .Agy do return "Install or update agy, Google's Antigravity CLI (asks before downloading)"
+		return fmt.tprintf("Open the coding agents checklist: `%s`", it.command)
+	}
 	return fmt.tprintf("%s: %s. %s", r.name, core.harness_item_text(it^), r.why)
 }
 

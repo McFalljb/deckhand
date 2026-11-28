@@ -24,6 +24,7 @@ HARNESS_NPM_PACKAGES := [Harness]string {
 	.Pi     = PI_PACKAGE,
 	.Claude = "@anthropic-ai/claude-code",
 	.Codex  = "@openai/codex",
+	.Agy    = "", // Google's installer, not npm
 }
 
 // "v22.3.0" or "22.3.0" -> {22, 3, 0}; ok = false for anything else.
@@ -158,7 +159,7 @@ harness_real_dir :: proc(p: string) -> string {
 // only, never run. Temp.
 volta_target :: proc(h: Harness, bin: string) -> string {
 	real := fs_real(bin)
-	if real == "" || filepath.base(real) != "volta-shim" do return bin
+	if real == "" || filepath.base(real) != "volta-shim" || HARNESS_NPM_PACKAGES[h] == "" do return bin
 	home := filepath.dir(filepath.dir(real)) // <volta home>/bin/volta-shim
 	pkg := HARNESS_NPM_PACKAGES[h]
 	for sub in ([]string{"/lib/node_modules/", "/node_modules/"}) {

@@ -59,14 +59,22 @@ agy_detect :: proc(root := "", path := "") -> (bin, version: string) {
 		}
 	}
 	if bin == "" || root == "" do return
+	return bin, agy_seen_version(bin, root)
+}
+
+// The version agy last reported for bin (agy-seen.json), trusted only while bin's size and mtime
+// match what was recorded ("" = unknown). Temp.
+agy_seen_version :: proc(bin: string, root := "") -> string {
+	root := root != "" ? root : agy_root()
+	if bin == "" || root == "" do return ""
 	o := agy_json(strings.concatenate({root, "/agy-seen.json"}, context.temp_allocator))
-	if o == nil do return
+	if o == nil do return ""
 	p, _ := o["path"].(json.String)
 	v, _ := o["version"].(json.String)
 	size, _ := o["size"].(json.Integer)
 	mtime, _ := o["mtime"].(json.Integer)
-	if p != bin || v == "" do return
+	if p != bin || v == "" do return ""
 	k, st := path_stat(bin)
-	if k != .File || i64(size) != st.size || i64(mtime) != st.mtime / 1_000_000_000 do return
-	return bin, strings.clone(v, context.temp_allocator)
+	if k != .File || i64(size) != st.size || i64(mtime) != st.mtime / 1_000_000_000 do return ""
+	return strings.clone(v, context.temp_allocator)
 }

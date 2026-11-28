@@ -28,6 +28,7 @@ the CEF distribution and are copied into the app bundle (see "In the app bundle"
 | [Odin](https://github.com/odin-lang/Odin) core and runtime libraries | the language's runtime, `core:` packages | linked in by the Odin compiler | zlib |
 | [stb_truetype, stb_image](https://github.com/nothings/stb) (via Odin's `vendor:stb`) | text on non-macOS backends; images | compiled from the Odin distribution by `build.sh` / linked from it | MIT OR Public Domain (Unlicense) |
 | [Zstandard (zstd)](https://github.com/facebook/zstd) 1.5.7, its decoder only | reading Codex's compressed conversation files (`src/core/codex_disk.odin`) | `vendor/zstd/zstddeclib.c`, zstd's single-file decoder generated unchanged by its `build/single_file_libs/create_single_file_decoder.sh` from the release tarball (version and sha256 in `vendor/zstd/VERSION`), compiled by `scripts/build-zstd.sh` into the core | BSD-3-Clause (zstd is BSD-3-Clause OR GPL-2.0; used under BSD-3-Clause) |
+| [SQLite](https://www.sqlite.org/) 3.54.1 | reading Antigravity's conversation list, read only (`src/sqlite`) | `vendor/sqlite/sqlite3.c` and `sqlite3.h`, the release's amalgamation unchanged (version, URL, SHA3-256 and SHA-256 in `vendor/sqlite/VERSION`), compiled by `scripts/build-sqlite.sh` into the core | public domain (no licence needed; see below) |
 | pi logo, Clawd (Claude Code's mascot) | which agent a session runs (rows, tabs, picker) | the marks' pixel grids and colours in `src/logos.odin`; reference copies and sources in `assets/harness/` (Clawd: from Claude Code 2.1.318's own terminal art) | pi: MIT (pi's licence); Clawd: © Anthropic, PBC, its marks under Anthropic's trademark guidelines, see `assets/harness/README.md` |
 | [Tomorrow theme](https://github.com/chriskempson/tomorrow-theme) colours | the `ghostty` look's light variant (`src/theme.odin`) | colour values only | MIT |
 | [xterm.js](https://github.com/xtermjs/xterm.js) (`@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0) | the browser client's terminals (`web/`) | npm packages pinned in `web/package-lock.json`, bundled into `web/dist/app.js` by `web/build.mjs` and served by the core | MIT |
@@ -1996,6 +1997,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### SQLite
+
+SQLite is in the public domain; no licence text is required. From
+https://www.sqlite.org/copyright.html and the header of `vendor/sqlite/sqlite3.c`:
+
+```
+The author disclaims copyright to this source code.  In place of
+a legal notice, here is a blessing:
+
+   May you do good and not evil.
+   May you find forgiveness for yourself and forgive others.
+   May you share freely, never taking more than you give.
 ```
 
 ### Zstandard (zstd)

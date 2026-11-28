@@ -242,13 +242,13 @@ labels_w :: proc(labels: []string) -> f32 {
 // else pi.
 comments_agent_word :: proc(s: ^core.Open_Session) -> string {
 	if s == nil || s.agent != .Claude do return "pi"
-	return core.open_session_harness(s) == .Codex ? "Codex" : "Claude"
+	return core.harness_short(core.open_session_harness(s))
 }
 
 // Who the strip's comments go to now: the Claude or Codex tab on screen (comments_claude_target)
 // or a Claude-only session's, else pi.
 comments_to_word :: proc(s: ^core.Open_Session) -> string {
-	if s != nil do if tab := core.comments_claude_target(s); tab != nil do return core.tab_harness(tab^) == .Codex ? "Codex" : "Claude"
+	if s != nil do if tab := core.comments_claude_target(s); tab != nil do return core.harness_short(core.tab_harness(tab^))
 	return comments_agent_word(s)
 }
 

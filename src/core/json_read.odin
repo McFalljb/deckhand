@@ -442,7 +442,7 @@ harness_key :: proc(r: ^Rd) -> Harness {
 	s := get_str(r, "harness")
 	defer delete(s, r.a)
 	for k, h in HARNESS_KEYS do if k == s do return h
-	if r.err == "" do r.err = "harness must be pi, claude or codex"
+	if r.err == "" do r.err = "harness must be pi, claude, codex or agy"
 	return .Pi
 }
 
@@ -456,8 +456,9 @@ harness_claude_tab :: proc(r: ^Rd) -> Harness {
 	switch string(s) {
 	case "claude": return .Claude
 	case "codex":  return .Codex
+	case "agy":    return .Agy
 	}
-	if r.err == "" do r.err = "harness must be claude or codex"
+	if r.err == "" do r.err = "harness must be claude, codex or agy"
 	return .Claude
 }
 

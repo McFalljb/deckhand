@@ -1171,7 +1171,7 @@ tab_label :: proc(cs: ^core.Open_Session, tab: core.Tab) -> (ic: core.Icon, labe
 	// a Claude-only session's main tab: Claude and where it runs
 	if cs != nil && cs.agent == .Claude && len(cs.tabs) > 0 && cs.tabs[0].id == tab.id {
 		_, place := core.session_place(cs)
-		who := is_claude && core.harness_is_codex(ct.harness) ? "Codex" : "Claude"
+		who := is_claude ? core.harness_short(ct.harness) : "Claude"
 		label = tag != "" ? fmt.tprintf("%s · %s · %s", who, tag, place) : fmt.tprintf("%s · %s", who, place)
 	}
 	if tab.status == .Exited do extra = "exited"

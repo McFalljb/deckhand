@@ -73,12 +73,14 @@ HARNESS_GUARD_PATHS := [Harness][2]string {
 	.Pi     = {`$_pa/bin/pi`, `$HOME/.pi/agent/bin/pi`},
 	.Claude = {`$HOME/.local/bin/claude`, `$HOME/.claude/local/claude`},
 	.Codex  = {`/opt/homebrew/bin/codex`, `/usr/local/bin/codex`}, // npm's global bin is on PATH: command -v finds it
+	.Agy    = {`$HOME/.local/bin/agy`, `$HOME/.local/bin/agy`}, // Google's installer; the checklist installs no agy (#211)
 }
 
 HARNESS_BIN_NAMES := [Harness]string {
 	.Pi     = "pi",
 	.Claude = "claude",
 	.Codex  = "codex",
+	.Agy    = "agy",
 }
 
 // After the click, Enter is not the terminal's for this long: the habitual Enter (Next) must not

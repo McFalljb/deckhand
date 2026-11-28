@@ -999,7 +999,7 @@ codex_wire_and_persist :: proc(t: ^testing.T) {
 	cmd, err = core.parse_command(`{"type":"new_claude_tab","session":1,"harness":"claude"}`, context.temp_allocator)
 	testing.expect(t, err == "" && cmd.(core.New_Claude_Tab).harness == .Claude)
 	_, err = core.parse_command(`{"type":"new_claude_tab","session":1,"harness":"gpt"}`, context.temp_allocator)
-	testing.expect_value(t, err, "harness must be claude or codex")
+	testing.expect_value(t, err, "harness must be claude, codex or agy")
 	testing.expect(t, strings.contains(core.command_json(core.New_Claude_Session{project_id = 3, harness = .Codex}, true), `"harness":"codex"`))
 	testing.expect(t, !strings.contains(core.command_json(core.New_Claude_Session{project_id = 3, harness = .Claude}, true), `harness`), "Claude's wire is unchanged")
 	// the window's commands to its core (command_wire_json): the harness crosses, both commands

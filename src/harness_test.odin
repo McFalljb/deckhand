@@ -680,6 +680,7 @@ harness_folders_match_tab_commands :: proc(t: ^testing.T) {
 		.Pi     = core.PI_TAB_CMD,
 		.Claude = core.CLAUDE_TAB_CMD,
 		.Codex  = core.CODEX_TAB_CMD,
+		.Agy    = core.AGY_TAB_CMD,
 	}
 	for h in core.Harness {
 		dirs := core.harness_folders(h, "/H", "/A")

@@ -1,0 +1,126 @@
+# Antigravity tabs, run 1 (tests/scripts/agy.sh): a fake agy (fake-agy.py) that answers as agy 1.5.18
+# does where Deckhand sees it. + New session's picker lists Antigravity; its tab's own OSC 7501
+# status (the start's moment of blocked:kind=auth neither rings nor marks it); a permission is the
+# waiting mark and a bell entry; Deckhand types nothing into it; the palette's New Antigravity tab in
+# a pi session; an exit and Restart; quit (run 2).
+wait 1500
+command {"type":"add_project","cwd":"$homedir/proj"}
+command {"type":"rescan"}
+wait 300
+assert_state agy_installed true
+# 1. + New session: the picker lists pi and Antigravity (no Claude Code or Codex here); Antigravity,
+# with flags typed first, while the window is behind (its start must not ring)
+window_active off
+clickid new
+eventually
+assert_menurows pi|Antigravity|-|With flags…
+shot agy/picker
+key escape
+ui_command {"type":"new_claude_session","project_id":$project,"harness":"agy","args":["--model","gemini-test"]}
+assert_result ok true
+eventually
+assert_state open_sessions.# 1
+assert_state open_sessions.0.agent claude
+assert_state open_sessions.0.tabs.0.kind claude
+assert_state open_sessions.0.tabs.0.harness agy
+waitfor FAKE AGY ARGS OK --model gemini-test 10000
+waitfor FAKE AGY ENV OK 5000
+assert_not_screen FAKE AGY NO 7501
+# 2. its start: Deckhand answered the query; the sign-in block at its start is held back, its idle
+# shows; nothing rang and nothing is unread
+waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state idle
+assert_state open_sessions.0.tabs.0.agent_status.unseen false
+command {"type":"notifications_list"}
+assert_result data.notifications.# 0
+window_active on
+shot agy/new-tab
+# 3. a prompt: working, then done
+type say hi
+key enter
+waitfor PROMPT: say hi 10000
+waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state done
+# 4. a permission while the window is behind: the waiting mark and a bell entry
+window_active off
+type !perm
+key enter
+waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state blocked
+assert_state open_sessions.0.tabs.0.agent_status.dot waiting
+assert_state open_sessions.0.agent_status waiting
+command {"type":"notifications_list","limit":1}
+assert_result data.notifications.0.kind waiting
+window_active on
+shot agy/permission
+# 5. Deckhand types nothing into it: no held prompt, no generated text (its answer is the user's)
+control_command {"type":"claude_prompt","tab_id":$tab,"text":"from atlas"}
+assert_result error Deckhand types nothing into an Antigravity tab yet: type it in the tab yourself
+assert_state open_sessions.0.tabs.0.held 0
+type y
+key enter
+waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state done
+# 6. a pi session: the palette's New Antigravity tab there
+command {"type":"open_session","project_id":$project,"pi_session_id":"aaaa-1"}
+assert_result ok true
+eventually
+assert_state open_sessions.# 2
+key k cmd
+type new antigravity tab
+assert_palette 0 action:new_agy_tab
+key enter
+eventually
+assert_state open_sessions.1.tabs.# 2
+assert_state open_sessions.1.tabs.1.harness agy
+waitfor FAKE AGY ENV OK 10000
+waitstate 10000 open_sessions.1.tabs.1.agent_status.osc7501.state idle
+# 7. agy exits: the dead-tab bar; Restart starts agy again in the same tab (a new conversation)
+type !exit 1
+key enter
+waitstate 10000 open_sessions.1.tabs.1.status exited
+assert_state open_sessions.1.tabs.1.exit code 1
+hover dead_restart
+eventually
+assert_tip Start Antigravity again in this tab (a new conversation: Deckhand does not know its conversation yet)
+shot agy/dead-tab
+clickid dead_restart
+waitstate 10000 open_sessions.1.tabs.1.status running
+waitstate 10000 open_sessions.1.tabs.1.agent_status.osc7501.state idle
+# 8. agy's own flags rule: a flag it would take for another conversation is refused
+ui_command {"type":"new_claude_tab","session":$session,"harness":"agy","args":["-c"]}
+assert_result error -c is refused: it would pick another conversation than the tab's
+# 9. agy really signed out: its start's sign-in block is still the latest after 3 s, so it shows
+# (the waiting mark, a bell entry); before that, nothing. Signing in (its idle) clears it. An
+# Antigravity-only session (not saved), then back to the pi session for run 2
+window_active off
+ui_command {"type":"new_claude_session","project_id":$project,"harness":"agy","args":["--agent","signed-out"]}
+assert_result ok true
+eventually
+assert_state open_sessions.# 3
+waitfor FAKE AGY SIGNED OUT 10000
+assert_state open_sessions.2.tabs.0.agent_status.unseen false
+waitstate 8000 open_sessions.2.tabs.0.agent_status.dot waiting
+assert_state open_sessions.2.tabs.0.agent_status.osc7501.state blocked
+command {"type":"notifications_list","limit":1}
+assert_result data.notifications.0.kind waiting
+assert_result data.notifications.0.title Untitled Antigravity session
+window_active on
+shot agy/signed-out
+type login
+key enter
+waitstate 10000 open_sessions.2.tabs.0.agent_status.osc7501.state idle
+# 10. accounts: add a second Antigravity account; the picker lists both, and a tab on Work runs
+# with its profile (--gemini_dir) in file token storage mode
+ui_command {"type":"add_antigravity_account","name":"work","label":"Work"}
+assert_result ok true
+clickid new
+eventually
+assert_menurows pi|Antigravity · Default|Antigravity · Work|-|With flags…
+key escape
+ui_command {"type":"new_claude_tab","session":$session,"harness":"agy","account":"Work"}
+assert_result ok true
+eventually
+waitfor FAKE AGY DIR 10000
+command {"type":"open_session","project_id":$project,"pi_session_id":"aaaa-1"}
+assert_result ok true
+ui_command {"type":"quit"}
+assert_result error needs_confirmation
+ui_command {"type":"quit","confirm":"$token"}
+wait 2000

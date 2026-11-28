@@ -248,6 +248,11 @@ draw_icon :: proc(ic: core.Icon, x, y, w, h: f32, col: core.Rgba, param: u8 = 0)
 		stroke_line(P(ox, s, 3.5), P(oy, s, 4.5), P(ox, s, 7.5), P(oy, s, 8), sw, col, true)
 		stroke_line(P(ox, s, 7.5), P(oy, s, 8), P(ox, s, 3.5), P(oy, s, 11.5), sw, col, true)
 		stroke_line(P(ox, s, 9), P(oy, s, 12), P(ox, s, 13.5), P(oy, s, 12), sw, col, true)
+	case .Harness_Agy:
+		// an arch: two legs meeting in a rounded top, over a short base line
+		stroke_line(P(ox, s, 3), P(oy, s, 12.5), P(ox, s, 8), P(oy, s, 3), sw, col, true)
+		stroke_line(P(ox, s, 8), P(oy, s, 3), P(ox, s, 13), P(oy, s, 12.5), sw, col, true)
+		stroke_line(P(ox, s, 6), P(oy, s, 13.5), P(ox, s, 10), P(oy, s, 13.5), sw, col, true)
 	case .Harness_Claude:
 		// an asterisk: three strokes through the middle
 		cx, cy, r := P(ox, s, 8), P(oy, s, 8), 5.5 * s

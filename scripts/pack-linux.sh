@@ -36,6 +36,8 @@ mkdir -p "$S" "$OUT"
 DECKHAND_WEB_REQUIRED=1 scripts/build-web.sh
 # the zstd decoder the core links (src/zstd, vendor/zstd): build/zstd/libzstddec.a
 scripts/build-zstd.sh
+# SQLite the core links, read only (src/sqlite, vendor/sqlite): build/sqlite/libsqlite3.a
+scripts/build-sqlite.sh
 odin build src/coremain -out:"$S/deckhand-core-serve" -o:speed -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true -define:DECKHAND_VERSION="$VERSION"
 odin build src/holder -out:"$S/deckhand-core" -o:speed
 odin build tools/deckhand-cli -out:"$S/deckhand" -o:speed

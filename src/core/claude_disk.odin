@@ -521,7 +521,7 @@ claude_disk_scan :: proc(p: ^Project, chats: bool) {
 	n := 0
 	for c in cands {
 		rec, _ := claude_record(c.id)
-		if rec != nil && !harness_is_codex(rec.harness) { // a Codex claim on Claude Code's own transcript never hides it (codex_claim_drop)
+		if rec != nil && harness_is_claude(rec.harness) { // a Codex claim on Claude Code's own transcript never hides it (codex_claim_drop)
 			// Deckhand's own: its row is the history's; only what the file tells
 			append(out, Claude_Disk{id = strings.clone(c.id), account = strings.clone(c.account), modified = c.modified, created = c.created, harness = .Claude})
 			continue
@@ -562,7 +562,7 @@ claude_disk_scan :: proc(p: ^Project, chats: bool) {
 	}
 	// history entries of this project whose transcript is gone (stat only)
 	for r in state.claude_history {
-		if r.project != p.cwd || harness_is_codex(r.harness) do continue // a Codex conversation has no Claude transcript (codex.odin)
+		if r.project != p.cwd || !harness_is_claude(r.harness) do continue // a Codex conversation has no Claude transcript (codex.odin)
 		have := false
 		for f in out do if f.id == r.id do have = true
 		if have do continue
@@ -613,7 +613,7 @@ claude_disk_of :: proc(id: string) -> ^Claude_Disk {
 // A found transcript of project p's with this id: the listed rows first, else by stat in each
 // account's folders for p (an agent's open_session of a project not selected). Temp.
 claude_disk_lookup :: proc(p: ^Project, id: string) -> (f: Claude_Disk, ok: bool) {
-	if r, _ := claude_record(id); r != nil && !harness_is_codex(r.harness) do return {}, false
+	if r, _ := claude_record(id); r != nil && harness_is_claude(r.harness) do return {}, false
 	if f, ok = claude_disk_find(p, id); ok do return
 	// a Codex conversation listed for p (its scan's rows only: the selected project and Chats)
 	if p == nil do return {}, false
@@ -626,7 +626,7 @@ claude_disk_lookup :: proc(p: ^Project, id: string) -> (f: Claude_Disk, ok: bool
 claude_disk_find :: proc(p: ^Project, id: string) -> (f: Claude_Disk, ok: bool) {
 	if p == nil || !claude_id_ok(id) do return {}, false
 	list := p.group == .Chats ? state.claude_disk_chats[:] : (p.id == state.selected_project ? state.claude_disk[:] : nil)
-	for x in list do if x.listed && !harness_is_codex(x.harness) && x.id == id do return x, true
+	for x in list do if x.listed && harness_is_claude(x.harness) && x.id == id do return x, true
 	for a in claude_accounts(.Claude) {
 		root := strings.concatenate({a.dir, "/projects"}, context.temp_allocator)
 		if path_kind(root) != .Dir do continue
@@ -648,7 +648,7 @@ claude_disk_rows :: proc(p: Project, out: ^[dynamic]Session) {
 	list := p.group == .Chats ? state.claude_disk_chats[:] : (p.id == state.selected_project ? state.claude_disk[:] : nil)
 	for f in list {
 		if !f.listed || session_listed(out[:], f.id) do continue
-		append(out, Session{id = f.id, title = f.title, untitled = harness_is_codex(f.harness) ? "Untitled Codex session" : "Untitled Claude session", when_ = utc_minute(f.created), modified = f.modified, claude = true, codex = harness_is_codex(f.harness), account = f.account, found = true})
+		append(out, Session{id = f.id, title = f.title, untitled = harness_untitled(f.harness), when_ = utc_minute(f.created), modified = f.modified, claude = true, codex = harness_is_codex(f.harness), account = f.account, found = true})
 	}
 }
 
@@ -673,7 +673,7 @@ claude_disk_json :: proc(b: ^strings.Builder, p: ^Project, list: []Claude_Disk, 
 			strings.write_string(b, `,"account":`)
 			json_quote(b, tag)
 		}
-		if harness_is_codex(f.harness) do strings.write_string(b, `,"harness":"codex"`)
+		claude_harness_json(b, f.harness)
 		strings.write_string(b, `,"found":true,"open":false}`)
 	}
 }
@@ -681,11 +681,14 @@ claude_disk_json :: proc(b: ^strings.Builder, p: ^Project, list: []Claude_Disk, 
 // A found row clicked (open_session): resumed in a Claude-only session under its account, by
 // the transcript's path; the history keeps it from now on (with its title).
 claude_disk_resume :: proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Result, bool) {
-	if harness_is_codex(f.harness) {
+	switch f.harness {
+	case .Codex:
 		r, ch := codex_disk_resume(p, f, caller)
 		// its title (session_index.jsonl) goes with it, as a Claude row's
 		if r.ok && f.title != "" do if rec, _ := claude_record(f.id); rec != nil && rec.title == "" do rec.title = strings.clone(f.title)
 		return r, ch
+	case .Agy: return fail("an Antigravity conversation is not resumed from its row yet"), false // none listed yet (agy.odin)
+	case .Claude, .Pi: // Claude Code's transcript, below
 	}
 	if mr, missing := claude_missing(caller); missing do return mr, false
 	if !claude_account_known(f.account, .Claude) do return fail("its Claude account is no longer in Settings → Claude accounts"), false
@@ -879,9 +882,12 @@ claude_scan_prepare :: proc() {
 claude_scan_projects :: proc(projects: ^[dynamic]Project) {
 	codex_homes := make([dynamic]Disk_Home, context.temp_allocator)
 	for sd in claude_scan_dirs {
-		if harness_is_codex(sd.harness) {
+		switch sd.harness {
+		case .Codex:
 			append(&codex_homes, Disk_Home{account = sd.dir, root = sd.override})
 			continue
+		case .Agy: continue // none scanned yet (agy.odin)
+		case .Claude, .Pi: // Claude Code's projects/, below
 		}
 		root := strings.concatenate({sd.dir, "/projects"}, context.temp_allocator)
 		dirs, err := os.read_all_directory_by_path(root, context.temp_allocator)

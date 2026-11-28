@@ -106,7 +106,25 @@ codex_access_choices :: proc(args: []string) -> []Codex_Access {
 // The mode a tab's start flags set ("" = none stated, or none worth a badge). args: as they went
 // (the defaults in).
 claude_mode_of_args :: proc(h: Harness, args: []string) -> string {
-	if harness_is_codex(h) {
+	switch h {
+	case .Agy:
+		// skipping permissions first, else the last --mode (agy 1.5.18: accept-edits, auto, plan)
+		mode := ""
+		for a, i in args {
+			if a == "--dangerously-skip-permissions" || a == "--dangerously-skip-permissions=true" do return "bypassPermissions"
+			v := ""
+			if a == "--mode" do v = i + 1 < len(args) ? args[i + 1] : ""
+			else if strings.has_prefix(a, "--mode=") do v = a[len("--mode="):]
+			else do continue
+			switch v {
+			case "accept-edits": mode = "acceptEdits"
+			case "plan":         mode = "plan"
+			case "auto":         mode = "auto"
+			case:                mode = "" // agy warns and runs its default
+			}
+		}
+		return mode
+	case .Codex:
 		// the strongest, whatever the order: bypass, full access, never asks, approves for you
 		rank := 0
 		for c in codex_access_choices(args) {
@@ -126,6 +144,7 @@ claude_mode_of_args :: proc(h: Harness, args: []string) -> string {
 		case 1: return CODEX_MODE_APPROVES
 		}
 		return ""
+	case .Claude, .Pi: // Claude Code's flags, below
 	}
 	mode := ""
 	for a, i in args {
@@ -168,7 +187,7 @@ claude_mode_forget :: proc(tab_id: u64) {delete_key(&mode_floor, tab_id)}
 // with skip-permissions (mode_floor). A Codex tab's reports are not looked at (Codex's hooks carry
 // none). True if it changed.
 claude_mode_report :: proc(tab_id: u64, ct: ^Claude_Tab, reported: string) -> bool {
-	if harness_is_codex(ct.harness) do return false
+	if !harness_is_claude(ct.harness) do return false
 	w := claude_mode_word(reported)
 	if w == "" do return false
 	if tab_id in mode_floor {

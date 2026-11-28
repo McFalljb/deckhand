@@ -119,7 +119,7 @@ harness_command_defaults :: proc(t: ^testing.T) {
 	}
 	// pi is no Claude tab's harness
 	_, err := parse_command(`{"type":"new_claude_tab","session":1,"harness":"pi"}`, context.temp_allocator)
-	testing.expect_value(t, err, "harness must be claude or codex")
+	testing.expect_value(t, err, "harness must be claude, codex or agy")
 }
 
 // A Restore_Session queued from another thread (inbox_submit copies it: command_clone) keeps each
@@ -148,6 +148,7 @@ harness_claude_kind_one_rule :: proc(t: ^testing.T) {
 		.Pi     = .Claude,
 		.Claude = .Claude,
 		.Codex  = .Codex,
+		.Agy    = .Agy,
 	}
 	for h in Harness {
 		testing.expect_value(t, claude_kind_harness(h), want[h])

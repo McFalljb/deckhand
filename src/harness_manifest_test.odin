@@ -86,7 +86,9 @@ harness_manifest_rows_are_whole :: proc(t: ^testing.T) {
 		testing.expectf(t, r.why != "" && r.source != "", "%s has a reason and a source", r.id)
 		switch r.kind {
 		case .Built_In:    testing.expectf(t, r.install == "" && r.need == .Required, "%s ships in Deckhand: nothing to install", r.id)
-		case .Harness:     testing.expectf(t, r.install != "", "%s has an install command", r.id)
+		case .Harness:
+			if r.detect == .Agy do testing.expectf(t, r.install == "", "%s uses Install agy… (agy_install.odin)", r.id)
+			else do testing.expectf(t, r.install != "", "%s has an install command", r.id)
 		case .Third_Party:
 			// agy: no checklist command (Install agy… is the Settings row's own: agy_install.odin; agy is never run)
 			if r.detect == .Agy do testing.expectf(t, r.install == "" && r.update_any == "", "%s is never installed by Deckhand", r.id)
@@ -242,7 +244,7 @@ harness_plans_aim_at_the_detected_copy :: proc(t: ^testing.T) {
 facts_both :: proc(root: string) -> core.Harness_Facts {
 	f: core.Harness_Facts
 	f.agent_dir = fmt.tprintf("%s/.pi/agent", root)
-	f.installed = {.Pi = true, .Claude = true, .Codex = true}
+	f.installed = {.Pi = true, .Claude = true, .Codex = true, .Agy = false}
 	// pi from npm under a prefix with its npm; Claude Code from its native installer; Codex from npm
 	prefix := fmt.tprintf("%s/opt", root)
 	pi_real := fmt.tprintf("%s/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js", prefix)
@@ -253,10 +255,10 @@ facts_both :: proc(root: string) -> core.Harness_Facts {
 	codex_real := fmt.tprintf("%s/lib/node_modules/@openai/codex/bin/codex.js", prefix)
 	hm_write(codex_real, "#!/bin/sh\nexit 1\n", 0o755)
 	hm_link(codex_real, fmt.tprintf("%s/bin/codex", prefix))
-	f.bin = {.Pi = fmt.tprintf("%s/bin/pi", prefix), .Claude = c.bin, .Codex = fmt.tprintf("%s/bin/codex", prefix)}
-	f.real = {.Pi = pi_real, .Claude = c.real, .Codex = codex_real}
-	f.version = {.Pi = "1.5.0", .Claude = "2.1.300", .Codex = "0.167.2"}
-	f.integration = {.Pi = true, .Claude = true, .Codex = true}
+	f.bin = {.Pi = fmt.tprintf("%s/bin/pi", prefix), .Claude = c.bin, .Codex = fmt.tprintf("%s/bin/codex", prefix), .Agy = ""}
+	f.real = {.Pi = pi_real, .Claude = c.real, .Codex = codex_real, .Agy = ""}
+	f.version = {.Pi = "1.5.0", .Claude = "2.1.300", .Codex = "0.167.2", .Agy = ""}
+	f.integration = {.Pi = true, .Claude = true, .Codex = true, .Agy = false}
 	f.packages = make(map[string]core.Pi_Package_Found, allocator = context.temp_allocator)
 	f.packages["pi-subagents"] = {listed = true, spec = "0.84.0", installed = "0.84.0"}
 	f.packages["@juicesharp/rpiv-todo"] = {listed = true, spec = "2.15.0"}
@@ -292,7 +294,7 @@ harness_checklist_states :: proc(t: ^testing.T) {
 
 	// too old: Update aimed at the detected copy (its path, the npm next to it)
 	f = facts_both(root)
-	f.version = {.Pi = "1.3.2", .Claude = "2.1.100", .Codex = "0.141.0"}
+	f.version = {.Pi = "1.3.2", .Claude = "2.1.100", .Codex = "0.141.0", .Agy = ""}
 	items = core.harness_checklist(f)
 	pi, cl := item_of(items, "pi"), item_of(items, "claude")
 	// Codex older than 0.163.0 (OSC 7501): Update with the npm next to it
@@ -304,7 +306,7 @@ harness_checklist_states :: proc(t: ^testing.T) {
 	testing.expect_value(t, item_of(items, "pi-integration").state, core.Harness_Item_State.Not_Loaded)
 
 	// too old on nix and mise: shown only
-	f.real = {.Pi = "/nix/store/abc-pi-1.3.2/bin/pi", .Claude = "/Users/u/.local/share/mise/installs/npm-anthropic-ai-claude-code/2.1.100/bin/claude", .Codex = f.real[.Codex]}
+	f.real = {.Pi = "/nix/store/abc-pi-1.3.2/bin/pi", .Claude = "/Users/u/.local/share/mise/installs/npm-anthropic-ai-claude-code/2.1.100/bin/claude", .Codex = f.real[.Codex], .Agy = ""}
 	items = core.harness_checklist(f)
 	pi, cl = item_of(items, "pi"), item_of(items, "claude")
 	testing.expect(t, pi.action == .Update && !pi.runnable && pi.command == "nix profile upgrade pi" && pi.note != "")
@@ -355,6 +357,21 @@ harness_checklist_states :: proc(t: ^testing.T) {
 	f.asking[.Pi] = true
 	pi = item_of(core.harness_checklist(f), "pi")
 	testing.expect(t, pi.state == .Unchecked && pi.action == .None && pi.version == "" && core.harness_item_text(pi) == pi.note && pi.note != "", core.harness_item_text(pi))
+
+	// Antigravity tabs row: missing (no shell command: Settings' Install agy… handles it), ok,
+	// too old, and asking
+	f = facts_both(root)
+	ag := item_of(core.harness_checklist(f), "agy")
+	testing.expect(t, ag.state == .Missing && ag.action == .None && ag.command == "", "agy missing")
+	f.installed[.Agy], f.bin[.Agy], f.version[.Agy] = true, "/u/.local/bin/agy", "1.5.18"
+	ag = item_of(core.harness_checklist(f), "agy")
+	testing.expect(t, ag.state == .Ok && ag.version == "1.5.18" && ag.where_ == "/u/.local/bin/agy" && core.harness_item_text(ag) == "1.5.18", core.harness_item_text(ag))
+	f.version[.Agy] = "1.5.0"
+	ag = item_of(core.harness_checklist(f), "agy")
+	testing.expect(t, ag.state == .Too_Old && ag.action == .None && strings.contains(ag.note, core.AGY_RECOMMENDED_VERSION), ag.note)
+	f.bin[.Agy], f.version[.Agy], f.asking[.Agy] = "", "", true
+	ag = item_of(core.harness_checklist(f), "agy")
+	testing.expect(t, ag.state == .Unchecked && strings.contains(ag.note, "Antigravity"), ag.note)
 }
 
 @(test)

@@ -107,7 +107,7 @@ codex_id_ok :: proc(id: string) -> bool {
 
 // The tab's kind of id: a Codex tab's must be a UUID, a Claude tab's claude_id_ok.
 claude_tab_id_ok :: proc(ct: ^Claude_Tab, id: string) -> bool {
-	return harness_is_codex(ct.harness) ? codex_id_ok(id) : claude_id_ok(id)
+	return harness_tab_id_ok(ct.harness, id)
 }
 
 // ---- the command line ----
@@ -580,7 +580,7 @@ codex_command_text :: proc(text: string) -> string {
 
 // The rule for this tab's harness (claude_prompt, claude_paste_message).
 claude_tab_command_text :: proc(ct: ^Claude_Tab, text: string) -> string {
-	return harness_is_codex(ct.harness) ? codex_command_text(text) : claude_command_text(text)
+	return harness_tab_command_text(ct.harness, text)
 }
 
 // ---- is Codex installed, which version, signed in? ----
@@ -743,7 +743,7 @@ CODEX_MISSING_HINT :: "Codex is still not installed (or not on your login PATH):
 
 // claude_installed_now or codex_installed_now, for the tab's harness.
 claude_tab_installed_now :: proc(tab: ^Tab) -> bool {
-	if ct, is := tab.kind.(Claude_Tab); is && harness_is_codex(ct.harness) do return codex_installed_now()
+	if ct, is := tab.kind.(Claude_Tab); is do return harness_tab_installed_now(ct.harness)
 	return claude_installed_now()
 }
 
@@ -934,6 +934,7 @@ path_under :: proc(p, dir: string) -> bool {return dir != "" && len(p) > len(dir
 claude_harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, missing: bool) {
 	switch harness {
 	case .Codex:       return codex_missing(caller)
+	case .Agy:         return agy_missing(caller)
 	case .Claude, .Pi: return claude_missing(caller) // .Pi: never a Claude tab's (claude_harness_check)
 	}
 	return claude_missing(caller)
@@ -945,9 +946,17 @@ claude_harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, 
 // composer rule (codex_command_text), and Codex not working or blocked (Enter or a paste mid-turn
 // would steer it; a dialog would take it). The user typing beside it is fine: it is added to
 // their text, never sent. Held prompts have their own, stricter path (Claude_Deliver).
-codex_paste_refusal :: proc(tab: ^Tab, text: string) -> string {
+//
+// drop: the user's own drop of files (a generated paste from this Mac's window): an Antigravity tab
+// takes that one, under its own rule (agy_drop_refusal), and nothing else Deckhand would type.
+codex_paste_refusal :: proc(tab: ^Tab, text: string, drop := false) -> string {
 	ct, is := &tab.kind.(Claude_Tab)
-	if !is || !harness_is_codex(ct.harness) do return ""
+	if !is do return ""
+	switch ct.harness {
+	case .Agy:         return drop ? agy_drop_refusal(tab, text) : AGY_NO_TYPING // agy.odin
+	case .Claude, .Pi: return ""
+	case .Codex:
+	}
 	if !replica_process && codex_plain_version(tab.id) != "" do return CODEX_PLAIN_REFUSAL // nothing typed into a plain tab
 	if why := codex_command_text(text); why != "" do return why
 	w := replica_process ? tab.live.claude_wait : claude_wait_of(tab, ct) // a window's replica: the core's (Tab_Live)
@@ -961,8 +970,8 @@ codex_paste_refusal :: proc(tab: ^Tab, text: string) -> string {
 // Whether id is a Claude Code conversation Deckhand can see: its history's, the disk index's, or a
 // transcript of p's (by stat, claude_disk_find; no scan). A Codex tab never claims one.
 claude_conversation_seen :: proc(p: ^Project, id: string) -> bool {
-	if r, _ := claude_record(id); r != nil && !harness_is_codex(r.harness) do return true
-	if f := claude_disk_of(id); f != nil && !harness_is_codex(f.harness) do return true
+	if r, _ := claude_record(id); r != nil && harness_is_claude(r.harness) do return true
+	if f := claude_disk_of(id); f != nil && harness_is_claude(f.harness) do return true
 	_, ok := claude_disk_find(p, id)
 	return ok
 }

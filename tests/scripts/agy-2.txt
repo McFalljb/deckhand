@@ -1,0 +1,19 @@
+# Antigravity tabs, run 2 (tests/scripts/agy.sh): the same data dir. The pi session comes back with
+# its Antigravity tab (workspace.json's kind "agy"); it was the session and tab on screen, so agy
+# starts again at once (a new conversation: Deckhand knows no id yet). The Antigravity-only session
+# of run 1 is not saved (no conversation id).
+wait 1500
+window_active on
+assert_state open_sessions.# 1
+assert_state open_sessions.0.tabs.# 2
+assert_state open_sessions.0.tabs.1.harness agy
+waitfor FAKE AGY ARGS OK 10000
+waitfor FAKE AGY ENV OK 5000
+waitstate 10000 open_sessions.0.tabs.1.status running
+waitstate 10000 open_sessions.0.tabs.1.agent_status.osc7501.state idle
+assert_state open_sessions.0.tabs.1.agent_status.unseen false
+shot agy/restored
+ui_command {"type":"quit"}
+assert_result error needs_confirmation
+ui_command {"type":"quit","confirm":"$token"}
+wait 2000

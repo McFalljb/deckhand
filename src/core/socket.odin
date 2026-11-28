@@ -1142,7 +1142,11 @@ core_installed :: proc() -> bool {
 // there, a folder; an older core would take a relative or ~ path against its own working directory).
 // pi_handoff: a hub may send a copy of one of its pi transcripts here, which this core forks into
 // a new pi session (pi_handoff_part, pi_handoff.odin; an older core has no such command).
-CORE_FEATURES := [?]string{"challenge_hello", FEATURE_CODEX_TABS, FEATURE_HUB_ADD_PROJECT, FEATURE_PI_HANDOFF}
+// agy_tabs: a hub may start Antigravity tabs here (an older core refuses the harness), and this
+// core's state stream carries them as agy_tab (state_wire.odin: an older reader never takes one
+// for a Claude tab).
+CORE_FEATURES := [?]string{"challenge_hello", FEATURE_CODEX_TABS, FEATURE_HUB_ADD_PROJECT, FEATURE_PI_HANDOFF, FEATURE_AGY_TABS}
+FEATURE_AGY_TABS :: "agy_tabs"
 FEATURE_CODEX_TABS :: "codex_tabs"
 FEATURE_HUB_ADD_PROJECT :: "hub_add_project"
 FEATURE_PI_HANDOFF :: "pi_handoff"
@@ -1279,6 +1283,7 @@ Held_Kind :: enum u8 {
 	Pi,
 	Claude,
 	Codex, // a Codex tab's codex (codex.odin): never adopted as a Claude tab, nor the reverse
+	Agy, // an Antigravity tab's agy (agy.odin): never adopted as a Claude or Codex tab, nor the reverse
 }
 
 HELD_KIND_NAMES := [Held_Kind]string {
@@ -1287,6 +1292,7 @@ HELD_KIND_NAMES := [Held_Kind]string {
 	.Pi      = "pi",
 	.Claude  = "claude",
 	.Codex   = "codex",
+	.Agy     = "agy",
 }
 
 Held_Start :: struct {

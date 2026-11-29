@@ -640,6 +640,7 @@ Command :: union {
 	Mark_All_Read, // ⌥⇧⌘U (mark_read.odin)
 	Refresh_Usage, // the USAGE section's accounts read now (usage.odin)
 	Usage_Done,
+	Usage_Pi_Done, // local pi/Antigravity transcript scan finished (usage_pi.odin)
 	Claude_Usage_Report, // a Claude tab's status line numbers (usage_claude.odin)
 	Set_Claude_Usage, // Settings' two Claude usage switches (usage_claude.odin)
 	Rescan_Done,
@@ -2058,7 +2059,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return notify_apply(cmd, caller)
 	case Program_Status, Set_Unread:
 		return status_apply(cmd, caller)
-	case Refresh_Usage, Usage_Done:
+	case Refresh_Usage, Usage_Done, Usage_Pi_Done:
 		return usage_apply(cmd, caller)
 	case Claude_Usage_Report:
 		return usage_claude_report_apply(c)

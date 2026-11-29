@@ -207,6 +207,20 @@ pi_integration_args :: proc() -> []string {
 	return args
 }
 
+// Scheduled jobs load only the optional `memory` extension when enabled (no interactive TUI
+// extensions): gives jobs the frozen USER.md/MEMORY.md snapshot and queued memory_* tools.
+pi_job_memory_args :: proc() -> []string {
+	if pi_too_old() || !pi_extension_on("memory") do return nil
+	dir := pi_integration_dir()
+	if dir == "" do return nil
+	p := fmt.tprintf("%s/extensions/memory", dir)
+	if path_kind(p) != .Dir do return nil
+	out := make([]string, 2, context.temp_allocator)
+	out[0] = "-e"
+	out[1] = p
+	return out
+}
+
 // Which optional extensions a pi start loads now: bit i = the manifest's entry i (the same choices
 // as pi_integration_args). A pi tab keeps the value it started with (Tab.reload.extras).
 pi_integration_extras :: proc() -> u64 {

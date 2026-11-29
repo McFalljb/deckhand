@@ -113,10 +113,10 @@ const forcePush = { toolName: "bash", input: { command: "git push --force origin
 
 // ---- the manifest and the skill ----
 
-test("manifest: guardrails, shell, notes, agents and model-rules are optional, with their defaults and a one-line description; each folder exists", () => {
+test("manifest: guardrails, shell, notes, agents, model-rules and memory are optional, with their defaults and a one-line description; each folder exists", () => {
 	const m = JSON.parse(readFileSync(path.join(ROOT, "extensions.json"), "utf8"));
 	const opt = m.extensions.filter((e: any) => !e.required);
-	assert.deepEqual(opt.map((e: any) => [e.name, e.default]), [["guardrails", true], ["shell", true], ["notes", false], ["agents", true], ["model-rules", true]]);
+	assert.deepEqual(opt.map((e: any) => [e.name, e.default]), [["guardrails", true], ["shell", true], ["notes", false], ["agents", true], ["model-rules", true], ["memory", true]]);
 	for (const e of m.extensions) assert.ok(existsSync(path.join(ROOT, "extensions", e.name, "index.ts")), e.name);
 	for (const e of opt) assert.ok(typeof e.does === "string" && e.does && !e.does.includes("\n") && e.does.length <= 120, `${e.name}: one line for Settings`);
 });

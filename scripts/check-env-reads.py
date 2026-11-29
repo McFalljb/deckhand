@@ -60,6 +60,7 @@ MARKER = "env-read-ok:"
 # the shipped pi integration: what it reads of Deckhand's (deckhandEnv / envToken) and pi-kit's
 TS_KNOWN = {
     "DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR",
+    "DECKHAND_JOB", "DECKHAND_RUN_DIR",
     "PI_CODING_AGENT_DIR", "PI_KIT_NOTES_DIR", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD",
     "PI_KIT_SHELL_LOG_CAP", "PI_KIT_SHELL_CHECKIN_MS", "PI_KIT_NOTES_REMIND_PERCENT",
 }

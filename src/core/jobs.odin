@@ -1164,6 +1164,7 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 job_argv :: proc(pi, session_dir, session_id, model, atlas_prompt, preamble, prompt: string, access: Job_Access) -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
 	append(&argv, pi, "--mode", "json", "--session-dir", session_dir, "--session-id", session_id)
+	append(&argv, ..pi_job_memory_args())
 	if model != "" do append(&argv, "--model", model)
 	if access == .Read {
 		ro := PI_READONLY_ARGS

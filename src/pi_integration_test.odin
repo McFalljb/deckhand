@@ -456,3 +456,40 @@ pi_too_old_before_the_probe :: proc(t: ^testing.T) {
 	state.reload.pi_version = "1.3.9"
 	testing.expect(t, core.pi_too_old())
 }
+
+// Scheduled jobs load only the optional `memory` extension when enabled (no interactive TUI
+// extensions), and omit it when turned off in settings.
+@(test)
+pi_job_memory_extension_loaded_when_enabled :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	old_s := state^
+	defer state^ = old_s
+	state^ = core.State{}
+	dir := pin_dir(t)
+	defer os.remove_all(dir)
+	mem_manifest := `{"extensions":[{"name":"bridge","required":true},{"name":"memory","required":false,"default":true,"does":"shared memory"}]}`
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/extensions.json", dir), transmute([]u8)mem_manifest) == nil)
+	testing.expect(t, os.make_directory_all(fmt.tprintf("%s/extensions/memory", dir)) == nil)
+	core.pi_integration_override = dir
+	defer core.pi_integration_override = ""
+	core.pi_integration_forget()
+	defer core.pi_integration_forget()
+
+	want_path := fmt.tprintf("%s/extensions/memory", dir)
+	argv := core.job_argv("/bin/pi", "/s", "uuid", "", "", "/pre.md", "x", .Full)
+	found_mem := false
+	for i := 0; i < len(argv) - 1; i += 1 {
+		if argv[i] == "-e" {
+			testing.expect_value(t, argv[i + 1], want_path)
+			found_mem = true
+		}
+	}
+	testing.expect(t, found_mem, "job_argv loads -e .../extensions/memory when enabled")
+
+	// Turning memory off removes -e from job_argv
+	r := core.run_command(core.Set_Pi_Extension{name = "memory", on = false}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	for a in core.job_argv("/bin/pi", "/s", "uuid", "", "", "/pre.md", "x", .Full) {
+		testing.expect(t, a != "-e", "job_argv omits -e when memory is off")
+	}
+}

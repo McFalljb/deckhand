@@ -135,6 +135,7 @@ MOD_DENIED_COMMANDS := [?]string {
 	"skill_lint",
 	"skill_record_use",
 	"memory_recall",
+	"rule_propose",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.

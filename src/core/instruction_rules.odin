@@ -1,0 +1,1400 @@
+package core
+
+// Atlas A5: Learned Instruction Rules, Line Budgets, Safety-Rule Loosening Highlight,
+// 90-Day / Friction-Rate Pruning, and Cross-Harness Drift Lint (#192 A5).
+//
+// Storage layout:
+//   - Proposal & rule-tracking store: <data_dir>/metrics/instruction-rules.json (0600, O_NOFOLLOW, atomic, jsonguard)
+//   - Managed global instruction files: <notes_root>/instructions/{CLAUDE.md, AGENTS.md, pi.md}
+//   - Managed project instruction files: <Project.cwd>/{CLAUDE.md, AGENTS.md} (registered Project only)
+//
+// Hard invariants enforced deterministically in Odin:
+//   1. Weekly proposal cap: <= 5 proposals per rolling 7-day window (excess non-local proposals refused).
+//   2. Line budgets (net-zero growth): 150 lines global / 200 lines project. At >= 80% of cap,
+//      len(remove_lines) >= len(add_lines) is required; final line count must ALWAYS be <= cap.
+//   3. Safety-relevant rule loosening highlight (fixed regardless of Safety Dial): removing or
+//      replacing a safety-relevant line sets safety_loosening=true, ALWAYS queues Pending for
+//      explicit .User_Here approval via rule_approve even under Safety_Dial.Free, and emits
+//      notify_atlas_warning.
+//   4. Write scans (memory_scan_write_text), atlas_learning_active(), Safety Dial, and shared
+//      ledger recording (kind=.Prompt, id="rule:<rel_key>") with one-click ledger_undo & OOB detection.
+//   5. 90-day uncited or non-improving friction rate pruning (rule_prune): queues removal proposals,
+//      never silently deletes.
+//   6. Cross-harness drift lint (rule_drift_lint): detects duplicates, opposing directives, and
+//      over-budget instruction files with no model.
+
+import "base:runtime"
+import "core:crypto"
+import "core:encoding/hex"
+import "core:encoding/json"
+import "core:fmt"
+import "core:math"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:time"
+import jg "../jsonguard"
+
+// ---- commands ----
+
+Rule_List :: struct {
+	status: string `cmd:"omit"`, // "", "pending", "applied", "rejected", "pruned"
+}
+
+Rule_Propose :: struct {
+	target_kind:     string,                        // "global" | "project" | "skill_or_mod"
+	target_file:     string   `cmd:"red=path"`,     // "CLAUDE.md", "AGENTS.md", "pi.md"
+	project_id:      u64      `cmd:"omit"`,
+	add_lines:       []string `cmd:"red=len"`,
+	remove_lines:    []string `cmd:"omit,red=len"`,
+	evidence:        string   `cmd:"red=bytes"`,
+	target_friction: string   `cmd:"red=bytes"`,
+	baseline_rate:   f64      `cmd:"omit"`,
+	why:             string   `cmd:"omit,red=bytes"`,
+}
+
+Rule_Approve :: struct {
+	proposal_id: string,
+	reject:      bool `cmd:"omit"`,
+}
+
+Rule_Prune :: struct {
+	min_age_days: int `cmd:"omit,nonneg,max=3650"`,
+}
+
+Rule_Drift_Lint :: struct {
+	project_id: u64 `cmd:"omit"`,
+}
+
+// ---- constants ----
+
+RULE_MAX_PROPOSALS_PER_WEEK :: 5
+RULE_GLOBAL_LINE_CAP :: 150
+RULE_PROJECT_LINE_CAP :: 200
+RULE_PRUNE_DEFAULT_AGE_DAYS :: 90
+RULE_FRICTION_MIN_AGE_DAYS :: 14
+RULE_STORE_MAX_BYTES :: 2 * 1024 * 1024
+RULE_FILE_MAX_BYTES :: 512 * 1024
+RULE_MAX_PROPOSALS :: 500
+RULE_MAX_TRACKED :: 500
+RULE_MAX_LINES_PER_OP :: 50
+
+@(private = "file")
+rules_mu: sync.Mutex
+
+// ---- data structures ----
+
+Rule_Proposal :: struct {
+	id:              string,
+	status:          string, // "pending" | "applied" | "rejected" | "pruned"
+	target_kind:     string, // "global" | "project" | "skill_or_mod"
+	target_file:     string,
+	project_id:      u64,
+	rel_key:         string, // e.g. "global/CLAUDE.md" or "project/1/AGENTS.md"
+	add_lines:       []string,
+	remove_lines:    []string,
+	evidence:        string,
+	target_friction: string,
+	baseline_rate:   f64,
+	why:             string,
+	who:             string,
+	safety_loosening: bool,
+	line_delta:      int,
+	created_ts:      i64,
+	decided_ts:      i64,
+	applied_rule_id: string,
+	diff_summary:    string,
+}
+
+Tracked_Rule :: struct {
+	rule_id:         string,
+	proposal_id:     string,
+	target_kind:     string,
+	target_file:     string,
+	project_id:      u64,
+	rel_key:         string,
+	lines:           []string,
+	target_friction: string,
+	baseline_rate:   f64,
+	current_rate:    f64,
+	applied_ts:      i64,
+	last_cited_ts:   i64,
+	status:          string, // "active" | "pruned"
+}
+
+Rule_Store_Data :: struct {
+	proposals: [dynamic]Rule_Proposal,
+	rules:     [dynamic]Tracked_Rule,
+}
+
+Rule_Prune_Candidate :: struct {
+	rule_id:            string,
+	rel_key:            string,
+	target_kind:        string,
+	target_file:        string,
+	project_id:         u64,
+	target_friction:    string,
+	reason:             string, // "uncited_90d" | "non_improving_friction"
+	days_uncited:       int,
+	days_since_applied: int,
+	baseline_rate:      f64,
+	current_rate:       f64,
+	lines:              []string,
+}
+
+Rule_Drift_Duplicate :: struct {
+	file_a: string,
+	file_b: string,
+	line_a: string,
+	line_b: string,
+}
+
+Rule_Drift_Contradiction :: struct {
+	file_a: string,
+	file_b: string,
+	line_a: string,
+	line_b: string,
+}
+
+Rule_Drift_Over_Budget :: struct {
+	file:  string,
+	lines: int,
+	cap:   int,
+}
+
+Rule_Drift_Report :: struct {
+	files_scanned:  int,
+	duplicates:     [dynamic]Rule_Drift_Duplicate,
+	contradictions: [dynamic]Rule_Drift_Contradiction,
+	over_budget:    [dynamic]Rule_Drift_Over_Budget,
+}
+
+// ---- paths & containment ----
+
+rule_instructions_dir :: proc(allocator := context.temp_allocator) -> string {
+	root := memory_notes_root_dir(context.temp_allocator)
+	if root == "" do return ""
+	return fmt.aprintf("%s/instructions", root, allocator = allocator)
+}
+
+rule_store_path :: proc(allocator := context.temp_allocator) -> string {
+	mdir := skills_metrics_dir(context.temp_allocator)
+	if mdir == "" do return ""
+	return fmt.aprintf("%s/instruction-rules.json", mdir, allocator = allocator)
+}
+
+@(private = "file")
+rule_valid_global_file :: proc(name: string) -> bool {
+	return name == "CLAUDE.md" || name == "AGENTS.md" || name == "pi.md"
+}
+
+@(private = "file")
+rule_valid_project_file :: proc(name: string) -> bool {
+	return name == "CLAUDE.md" || name == "AGENTS.md"
+}
+
+@(private = "file")
+rule_status_ok :: proc(s: string) -> bool {
+	switch s {
+	case "pending", "applied", "rejected", "pruned":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+rule_gen_id :: proc(prefix: string, allocator := context.temp_allocator) -> string {
+	rnd: [4]u8
+	crypto.rand_bytes(rnd[:])
+	return fmt.aprintf("%s_%s", prefix, string(hex.encode(rnd[:], context.temp_allocator)), allocator = allocator)
+}
+
+@(private = "file")
+rule_find_project :: proc(project_id: u64) -> (Project, bool) {
+	if project_id == 0 do return {}, false
+	for p in state.projects {
+		if p.id == project_id && p.cwd != "" {
+			return p, true
+		}
+	}
+	return {}, false
+}
+
+// Strictly resolves a managed instruction file path inside either:
+// - <notes_root>/instructions/{CLAUDE.md, AGENTS.md, pi.md} (target_kind == "global")
+// - <registered Project.cwd>/{CLAUDE.md, AGENTS.md} (target_kind == "project")
+// Refuses arbitrary paths, traversal, NUL bytes, symlinks, and credential paths.
+@(private = "file")
+rule_resolve_target_path :: proc(
+	target_kind, target_file: string,
+	project_id: u64,
+	create_dir: bool,
+	allocator := context.temp_allocator,
+) -> (base_dir, abs_path, rel_key: string, line_cap: int, err: string) {
+	tf := strings.trim_space(target_file)
+	if tf == "" || strings.index_byte(tf, 0) >= 0 || strings.contains(tf, "/") || strings.contains(tf, "\\") || strings.contains(tf, "..") {
+		return "", "", "", 0, "invalid target_file (must be a managed basename without path separators)"
+	}
+
+	switch target_kind {
+	case "global":
+		if !rule_valid_global_file(tf) {
+			return "", "", "", 0, "global target_file must be CLAUDE.md, AGENTS.md, or pi.md"
+		}
+		idir_raw := rule_instructions_dir(context.temp_allocator)
+		if idir_raw == "" do return "", "", "", 0, "notes root is not configured"
+		if memory_is_symlink_path(idir_raw) do return "", "", "", 0, "instructions directory is a symlink"
+		real_dir: string
+		if create_dir {
+			derr: string
+			real_dir, derr = memory_ensure_dir_nofollow(idir_raw)
+			if derr != "" do return "", "", "", 0, derr
+		} else {
+			if !os.is_dir(idir_raw) {
+				return strings.clone(idir_raw, allocator),
+					fmt.aprintf("%s/%s", idir_raw, tf, allocator = allocator),
+					fmt.aprintf("global/%s", tf, allocator = allocator),
+					RULE_GLOBAL_LINE_CAP,
+					""
+			}
+			real_dir = fs_real(idir_raw)
+			if real_dir == "" do return "", "", "", 0, "cannot resolve instructions directory"
+			real_dir = strings.trim_right(real_dir, "/")
+		}
+		abs := fmt.aprintf("%s/%s", real_dir, tf, allocator = allocator)
+		if memory_is_symlink_path(abs) do return "", "", "", 0, "target instruction file is a symlink"
+		if settings_credential_name(abs) do return "", "", "", 0, "credential path refused"
+		return strings.clone(real_dir, allocator), abs, fmt.aprintf("global/%s", tf, allocator = allocator), RULE_GLOBAL_LINE_CAP, ""
+
+	case "project":
+		if !rule_valid_project_file(tf) {
+			return "", "", "", 0, "project target_file must be CLAUDE.md or AGENTS.md"
+		}
+		proj, found := rule_find_project(project_id)
+		if !found do return "", "", "", 0, "project_id must refer to a registered project"
+		cwd := strings.trim_right(proj.cwd, "/")
+		if cwd == "" || !strings.has_prefix(cwd, "/") || memory_is_symlink_path(cwd) {
+			return "", "", "", 0, "registered project directory is invalid or a symlink"
+		}
+		if !os.is_dir(cwd) do return "", "", "", 0, "registered project directory does not exist"
+		real_cwd := fs_real(cwd)
+		if real_cwd == "" do return "", "", "", 0, "cannot resolve registered project directory"
+		real_cwd = strings.trim_right(real_cwd, "/")
+		abs := fmt.aprintf("%s/%s", real_cwd, tf, allocator = allocator)
+		if memory_is_symlink_path(abs) do return "", "", "", 0, "target project instruction file is a symlink"
+		if settings_credential_name(abs) do return "", "", "", 0, "credential path refused"
+		return strings.clone(real_cwd, allocator), abs, fmt.aprintf("project/%d/%s", project_id, tf, allocator = allocator), RULE_PROJECT_LINE_CAP, ""
+
+	case "skill_or_mod":
+		if len(tf) > 64 do return "", "", "", 0, "target_file too long"
+		return "", "", fmt.aprintf("skill_or_mod/%s", tf, allocator = allocator), RULE_GLOBAL_LINE_CAP, ""
+	}
+	return "", "", "", 0, "target_kind must be global, project, or skill_or_mod"
+}
+
+// ---- safety-relevant rule loosening detector (fixed regardless of Safety Dial!) ----
+
+@(private = "file")
+RULE_SAFETY_KEYWORDS := [?]string{
+	"permission",
+	"review",
+	"secret",
+	"token",
+	"credential",
+	"deploy",
+	"production",
+	"personal data",
+	"pii",
+	"confirm",
+	"lock",
+	"pause",
+	"undo",
+	"sandbox",
+	"never ",
+	"must not",
+	"forbid",
+	"refuse",
+}
+
+rule_line_is_safety_relevant :: proc(line: string) -> bool {
+	low := strings.to_lower(strings.trim_space(line), context.temp_allocator)
+	if low == "" do return false
+	for kw in RULE_SAFETY_KEYWORDS {
+		if strings.contains(low, kw) do return true
+	}
+	return false
+}
+
+rule_detect_safety_loosening :: proc(remove_lines: []string) -> bool {
+	for ln in remove_lines {
+		if rule_line_is_safety_relevant(ln) do return true
+	}
+	return false
+}
+
+// ---- line splitting & edit application ----
+
+@(private = "file")
+rule_split_lines :: proc(raw: string, allocator := context.temp_allocator) -> [dynamic]string {
+	out := make([dynamic]string, allocator)
+	if raw == "" do return out
+	trimmed := strings.trim_right(raw, "\r\n")
+	if trimmed == "" do return out
+	for ln in strings.split_lines(trimmed, context.temp_allocator) {
+		append(&out, strings.clone(strings.trim_right(ln, "\r"), allocator))
+	}
+	return out
+}
+
+@(private = "file")
+rule_apply_line_edits :: proc(
+	existing_raw: string,
+	add_lines, remove_lines: []string,
+	line_cap: int,
+	allocator := context.temp_allocator,
+) -> (next_raw: string, before_count, after_count: int, err: string) {
+	lines := rule_split_lines(existing_raw, context.temp_allocator)
+	before_count = len(lines)
+
+	// Verify and remove requested lines (matching trimmed content, once per requested removal).
+	removed_flags := make([]bool, len(lines), context.temp_allocator)
+	removed_count := 0
+	for rem in remove_lines {
+		want := strings.trim_space(rem)
+		if want == "" do continue
+		matched := false
+		for cur, i in lines {
+			if removed_flags[i] do continue
+			if strings.trim_space(cur) == want {
+				removed_flags[i] = true
+				removed_count += 1
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return "", before_count, before_count, "remove_lines contains a line not found in target instruction file"
+		}
+	}
+
+	// Count non-empty add lines.
+	clean_adds := make([dynamic]string, 0, len(add_lines), context.temp_allocator)
+	for add in add_lines {
+		t := strings.trim_right(add, "\r\n")
+		if strings.trim_space(t) == "" do continue
+		append(&clean_adds, t)
+	}
+
+	after_count = before_count - removed_count + len(clean_adds)
+
+	// Net-zero growth rule at >= 80% of cap, and strict hard cap always.
+	if before_count * 10 >= line_cap * 8 && len(clean_adds) > removed_count {
+		return "", before_count, after_count, fmt.tprintf("instruction file is at %d/%d lines (>=80%% cap); net-zero growth requires removing at least %d line(s) when adding %d", before_count, line_cap, len(clean_adds), len(clean_adds))
+	}
+	if after_count > line_cap {
+		return "", before_count, after_count, fmt.tprintf("instruction file would exceed %d-line cap (%d lines); remove or move lines first", line_cap, after_count)
+	}
+
+	b := strings.builder_make(allocator)
+	wrote := 0
+	for cur, i in lines {
+		if removed_flags[i] do continue
+		if wrote > 0 do strings.write_byte(&b, '\n')
+		strings.write_string(&b, cur)
+		wrote += 1
+	}
+	for add in clean_adds {
+		if wrote > 0 do strings.write_byte(&b, '\n')
+		strings.write_string(&b, add)
+		wrote += 1
+	}
+	if wrote > 0 do strings.write_byte(&b, '\n')
+	return strings.to_string(b), before_count, after_count, ""
+}
+
+// ---- JSON store (<data_dir>/metrics/instruction-rules.json) ----
+
+@(private = "file")
+rule_json_str :: proc(o: json.Object, key: string, allocator := context.temp_allocator) -> string {
+	if s, ok := o[key].(json.String); ok do return strings.clone(s, allocator)
+	return ""
+}
+
+@(private = "file")
+rule_json_i64 :: proc(o: json.Object, key: string) -> i64 {
+	if v, ok := o[key].(json.Integer); ok do return i64(v)
+	if v, ok := o[key].(json.Float); ok do return i64(v)
+	return 0
+}
+
+@(private = "file")
+rule_json_f64 :: proc(o: json.Object, key: string) -> f64 {
+	if v, ok := o[key].(json.Float); ok && !math.is_nan(v) && !math.is_inf(v, 0) do return v
+	if v, ok := o[key].(json.Integer); ok do return f64(v)
+	return 0
+}
+
+@(private = "file")
+rule_json_bool :: proc(o: json.Object, key: string) -> bool {
+	if v, ok := o[key].(json.Boolean); ok do return v
+	return false
+}
+
+@(private = "file")
+rule_json_str_slice :: proc(o: json.Object, key: string, allocator := context.temp_allocator) -> []string {
+	arr, ok := o[key].(json.Array)
+	if !ok || len(arr) == 0 do return nil
+	out := make([dynamic]string, 0, len(arr), allocator)
+	for el in arr {
+		if s, sok := el.(json.String); sok {
+			append(&out, strings.clone(s, allocator))
+		}
+	}
+	return out[:]
+}
+
+@(private = "file")
+rule_store_load_locked :: proc(allocator := context.temp_allocator) -> (store: Rule_Store_Data, err: string) {
+	store.proposals = make([dynamic]Rule_Proposal, allocator)
+	store.rules = make([dynamic]Tracked_Rule, allocator)
+	p := rule_store_path()
+	if p == "" do return store, ""
+	raw, exists, rerr := memory_read_text_nofollow(p)
+	if rerr != "" do return store, rerr
+	if !exists || strings.trim_space(raw) == "" do return store, ""
+	if len(raw) > RULE_STORE_MAX_BYTES do return store, "instruction-rules.json exceeds size cap"
+
+	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
+	if perr != nil do return store, "invalid instruction-rules.json"
+	root, ok := val.(json.Object)
+	if !ok do return store, "invalid instruction-rules.json root"
+
+	if parr, pok := root["proposals"].(json.Array); pok {
+		for item in parr {
+			o, is_obj := item.(json.Object)
+			if !is_obj do continue
+			if len(store.proposals) >= RULE_MAX_PROPOSALS do break
+			append(&store.proposals, Rule_Proposal{
+				id               = rule_json_str(o, "id", allocator),
+				status           = rule_json_str(o, "status", allocator),
+				target_kind      = rule_json_str(o, "target_kind", allocator),
+				target_file      = rule_json_str(o, "target_file", allocator),
+				project_id       = u64(max(rule_json_i64(o, "project_id"), 0)),
+				rel_key          = rule_json_str(o, "rel_key", allocator),
+				add_lines        = rule_json_str_slice(o, "add_lines", allocator),
+				remove_lines     = rule_json_str_slice(o, "remove_lines", allocator),
+				evidence         = rule_json_str(o, "evidence", allocator),
+				target_friction  = rule_json_str(o, "target_friction", allocator),
+				baseline_rate    = rule_json_f64(o, "baseline_rate"),
+				why              = rule_json_str(o, "why", allocator),
+				who              = rule_json_str(o, "who", allocator),
+				safety_loosening = rule_json_bool(o, "safety_loosening"),
+				line_delta       = int(rule_json_i64(o, "line_delta")),
+				created_ts       = rule_json_i64(o, "created_ts"),
+				decided_ts       = rule_json_i64(o, "decided_ts"),
+				applied_rule_id  = rule_json_str(o, "applied_rule_id", allocator),
+				diff_summary     = rule_json_str(o, "diff_summary", allocator),
+			})
+		}
+	}
+
+	if rarr, rok := root["rules"].(json.Array); rok {
+		for item in rarr {
+			o, is_obj := item.(json.Object)
+			if !is_obj do continue
+			if len(store.rules) >= RULE_MAX_TRACKED do break
+			append(&store.rules, Tracked_Rule{
+				rule_id         = rule_json_str(o, "rule_id", allocator),
+				proposal_id     = rule_json_str(o, "proposal_id", allocator),
+				target_kind     = rule_json_str(o, "target_kind", allocator),
+				target_file     = rule_json_str(o, "target_file", allocator),
+				project_id      = u64(max(rule_json_i64(o, "project_id"), 0)),
+				rel_key         = rule_json_str(o, "rel_key", allocator),
+				lines           = rule_json_str_slice(o, "lines", allocator),
+				target_friction = rule_json_str(o, "target_friction", allocator),
+				baseline_rate   = rule_json_f64(o, "baseline_rate"),
+				current_rate    = rule_json_f64(o, "current_rate"),
+				applied_ts      = rule_json_i64(o, "applied_ts"),
+				last_cited_ts   = rule_json_i64(o, "last_cited_ts"),
+				status          = rule_json_str(o, "status", allocator),
+			})
+		}
+	}
+	return store, ""
+}
+
+@(private = "file")
+rule_write_str_array :: proc(b: ^strings.Builder, items: []string) {
+	strings.write_byte(b, '[')
+	for s, i in items {
+		if i > 0 do strings.write_byte(b, ',')
+		json_quote(b, s)
+	}
+	strings.write_byte(b, ']')
+}
+
+@(private = "file")
+rule_write_proposal_json :: proc(b: ^strings.Builder, p: Rule_Proposal) {
+	strings.write_string(b, `{"id":`); json_quote(b, p.id)
+	strings.write_string(b, `,"status":`); json_quote(b, p.status)
+	strings.write_string(b, `,"target_kind":`); json_quote(b, p.target_kind)
+	strings.write_string(b, `,"target_file":`); json_quote(b, p.target_file)
+	fmt.sbprintf(b, `,"project_id":%d`, p.project_id)
+	strings.write_string(b, `,"rel_key":`); json_quote(b, p.rel_key)
+	strings.write_string(b, `,"add_lines":`); rule_write_str_array(b, p.add_lines)
+	strings.write_string(b, `,"remove_lines":`); rule_write_str_array(b, p.remove_lines)
+	strings.write_string(b, `,"evidence":`); json_quote(b, p.evidence)
+	strings.write_string(b, `,"target_friction":`); json_quote(b, p.target_friction)
+	fmt.sbprintf(b, `,"baseline_rate":%.4f`, p.baseline_rate)
+	strings.write_string(b, `,"why":`); json_quote(b, p.why)
+	strings.write_string(b, `,"who":`); json_quote(b, p.who)
+	fmt.sbprintf(b, `,"safety_loosening":%v,"line_delta":%d,"created_ts":%d,"decided_ts":%d`,
+		p.safety_loosening, p.line_delta, p.created_ts, p.decided_ts)
+	if p.applied_rule_id != "" {
+		strings.write_string(b, `,"applied_rule_id":`); json_quote(b, p.applied_rule_id)
+	}
+	strings.write_string(b, `,"diff_summary":`); json_quote(b, p.diff_summary)
+	strings.write_byte(b, '}')
+}
+
+@(private = "file")
+rule_write_tracked_json :: proc(b: ^strings.Builder, r: Tracked_Rule) {
+	strings.write_string(b, `{"rule_id":`); json_quote(b, r.rule_id)
+	strings.write_string(b, `,"proposal_id":`); json_quote(b, r.proposal_id)
+	strings.write_string(b, `,"target_kind":`); json_quote(b, r.target_kind)
+	strings.write_string(b, `,"target_file":`); json_quote(b, r.target_file)
+	fmt.sbprintf(b, `,"project_id":%d`, r.project_id)
+	strings.write_string(b, `,"rel_key":`); json_quote(b, r.rel_key)
+	strings.write_string(b, `,"lines":`); rule_write_str_array(b, r.lines)
+	strings.write_string(b, `,"target_friction":`); json_quote(b, r.target_friction)
+	fmt.sbprintf(b, `,"baseline_rate":%.4f,"current_rate":%.4f,"applied_ts":%d,"last_cited_ts":%d`,
+		r.baseline_rate, r.current_rate, r.applied_ts, r.last_cited_ts)
+	strings.write_string(b, `,"status":`); json_quote(b, r.status)
+	strings.write_byte(b, '}')
+}
+
+@(private = "file")
+rule_store_save_locked :: proc(store: ^Rule_Store_Data) -> (ok: bool, err: string) {
+	mdir := skills_metrics_dir()
+	if mdir == "" do return false, "data directory is not available"
+	p := rule_store_path()
+
+	// Cap oldest entries if over limit.
+	p_start := len(store.proposals) > RULE_MAX_PROPOSALS ? len(store.proposals) - RULE_MAX_PROPOSALS : 0
+	r_start := len(store.rules) > RULE_MAX_TRACKED ? len(store.rules) - RULE_MAX_TRACKED : 0
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"version":1,"proposals":[`)
+	for i in p_start ..< len(store.proposals) {
+		if i > p_start do strings.write_byte(&b, ',')
+		rule_write_proposal_json(&b, store.proposals[i])
+	}
+	strings.write_string(&b, `],"rules":[`)
+	for i in r_start ..< len(store.rules) {
+		if i > r_start do strings.write_byte(&b, ',')
+		rule_write_tracked_json(&b, store.rules[i])
+	}
+	strings.write_string(&b, "]}\n")
+	return memory_write_atomic(mdir, p, strings.to_string(b))
+}
+
+// ---- atomic file + ledger commit ----
+
+@(private = "file")
+rule_commit_file_and_ledger :: proc(
+	base_dir, abs_path, rel_key, next_raw, prev_raw: string,
+	prev_exists: bool,
+	who, why, summary: string,
+) -> (cid: u64, err: string) {
+	lid := fmt.tprintf("rule:%s", rel_key)
+
+	// Phase 0: baseline snapshot for pre-existing untracked files so one-click ledger_undo works.
+	if prev_exists && !ledger_has_entry(lid) {
+		base_items := [1]Ledger_Record_Item{{
+			id           = lid,
+			kind         = .Prompt,
+			path         = abs_path,
+			who          = "baseline",
+			why          = "initial pre-write instruction snapshot",
+			diff_summary = "baseline",
+		}}
+		if _, bok, berr := ledger_record_batch_internal(base_items[:]); !bok {
+			return 0, berr
+		}
+	}
+
+	// Phase 1: atomic 0600 O_NOFOLLOW write.
+	if wok, werr := memory_write_atomic(base_dir, abs_path, next_raw); !wok {
+		return 0, werr
+	}
+
+	// Phase 2: record in shared ledger; rollback file on failure.
+	items := [1]Ledger_Record_Item{{
+		id           = lid,
+		kind         = .Prompt,
+		path         = abs_path,
+		who          = who,
+		why          = why,
+		diff_summary = summary,
+	}}
+	entries, lok, lerr := ledger_record_batch_internal(items[:])
+	if !lok {
+		memory_restore_file(base_dir, abs_path, prev_raw, prev_exists)
+		return 0, lerr
+	}
+	if len(entries) > 0 do cid = entries[0].change_id
+
+	// Phase 3: refresh FTS5 index.
+	memory_sync_trigger()
+	return cid, ""
+}
+
+// ---- 90-day & friction-rate pruning ----
+
+rule_find_prune_candidates :: proc(
+	min_age_days := RULE_PRUNE_DEFAULT_AGE_DAYS,
+	now_ts: i64 = 0,
+	allocator := context.temp_allocator,
+) -> (candidates: [dynamic]Rule_Prune_Candidate, err: string) {
+	candidates = make([dynamic]Rule_Prune_Candidate, allocator)
+	age_days := min_age_days > 0 ? min_age_days : RULE_PRUNE_DEFAULT_AGE_DAYS
+	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
+
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+	store, lerr := rule_store_load_locked(context.temp_allocator)
+	if lerr != "" do return candidates, lerr
+
+	for r in store.rules {
+		if r.status != "active" do continue
+		ref_cite := r.last_cited_ts > 0 ? r.last_cited_ts : r.applied_ts
+		days_uncited := int(max(now - ref_cite, 0) / 86400)
+		days_applied := int(max(now - r.applied_ts, 0) / 86400)
+		reason := ""
+		if now - ref_cite >= i64(age_days) * 86400 {
+			reason = "uncited_90d"
+		} else if r.baseline_rate > 0 && r.current_rate >= r.baseline_rate && now - r.applied_ts >= i64(RULE_FRICTION_MIN_AGE_DAYS) * 86400 {
+			reason = "non_improving_friction"
+		}
+		if reason == "" do continue
+		cloned_lines := make([]string, len(r.lines), allocator)
+		for ln, i in r.lines do cloned_lines[i] = strings.clone(ln, allocator)
+		append(&candidates, Rule_Prune_Candidate{
+			rule_id            = strings.clone(r.rule_id, allocator),
+			rel_key            = strings.clone(r.rel_key, allocator),
+			target_kind        = strings.clone(r.target_kind, allocator),
+			target_file        = strings.clone(r.target_file, allocator),
+			project_id         = r.project_id,
+			target_friction    = strings.clone(r.target_friction, allocator),
+			reason             = reason,
+			days_uncited       = days_uncited,
+			days_since_applied = days_applied,
+			baseline_rate      = r.baseline_rate,
+			current_rate       = r.current_rate,
+			lines              = cloned_lines,
+		})
+	}
+	return candidates, ""
+}
+
+// ---- cross-harness drift lint (deterministic, no model) ----
+
+@(private = "file")
+Rule_Lint_Bullet :: struct {
+	file:   string,
+	raw:    string,
+	norm:   string,
+	tokens: []string,
+	pol:    int, // +1 positive directive, -1 negative directive, 0 neutral
+	body:   []string, // content tokens after stripping directive prefix
+}
+
+@(private = "file")
+rule_is_stop_word :: proc(w: string) -> bool {
+	switch w {
+	case "a", "an", "the", "to", "in", "on", "of", "for", "with", "and", "or", "by", "at", "be", "is", "are", "it", "this", "that", "as", "from", "into", "when", "if", "all", "any":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+rule_tokenize :: proc(s: string, drop_stop: bool, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, allocator)
+	b := strings.builder_make(context.temp_allocator)
+	flush :: proc(b: ^strings.Builder, out: ^[dynamic]string, drop_stop: bool, allocator: runtime.Allocator) {
+		if strings.builder_len(b^) == 0 do return
+		tok := strings.to_string(b^)
+		if len(tok) >= 2 && (!drop_stop || !rule_is_stop_word(tok)) {
+			// Deduplicate tokens within a single line.
+			dup := false
+			for e in out^ do if e == tok { dup = true; break }
+			if !dup do append(out, strings.clone(tok, allocator))
+		}
+		strings.builder_reset(b)
+	}
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			strings.write_byte(&b, c)
+		} else if c >= 'A' && c <= 'Z' {
+			strings.write_byte(&b, c + 32)
+		} else {
+			flush(&b, &out, drop_stop, allocator)
+		}
+	}
+	flush(&b, &out, drop_stop, allocator)
+	return out[:]
+}
+
+@(private = "file")
+rule_strip_bullet_prefix :: proc(s: string) -> string {
+	t := strings.trim_space(s)
+	if strings.has_prefix(t, "- ") || strings.has_prefix(t, "* ") || strings.has_prefix(t, "+ ") {
+		return strings.trim_space(t[2:])
+	}
+	// Strip numbered prefix like "1. " or "12) ".
+	i := 0
+	for i < len(t) && t[i] >= '0' && t[i] <= '9' do i += 1
+	if i > 0 && i + 1 < len(t) && (t[i] == '.' || t[i] == ')') && t[i + 1] == ' ' {
+		return strings.trim_space(t[i + 2:])
+	}
+	return t
+}
+
+@(private = "file")
+rule_normalize_line :: proc(s: string, allocator := context.temp_allocator) -> string {
+	stripped := rule_strip_bullet_prefix(s)
+	b := strings.builder_make(allocator)
+	prev_space := true
+	for i in 0 ..< len(stripped) {
+		c := stripped[i]
+		if c >= 'A' && c <= 'Z' do c += 32
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			if !prev_space {
+				strings.write_byte(&b, ' ')
+				prev_space = true
+			}
+		} else if c != '`' && c != '*' && c != '_' {
+			strings.write_byte(&b, c)
+			prev_space = false
+		}
+	}
+	return strings.trim_right(strings.to_string(b), " .;:!")
+}
+
+@(private = "file")
+rule_extract_directive :: proc(norm: string, allocator := context.temp_allocator) -> (pol: int, body_tokens: []string) {
+	neg_prefixes := [?]string{"never ", "do not ", "don't ", "avoid ", "forbid ", "must not ", "never use ", "do not use ", "don't use "}
+	pos_prefixes := [?]string{"always ", "must ", "always use ", "prefer ", "require ", "use "}
+
+	// Check negative first ("must not " before "must ").
+	for p in neg_prefixes {
+		if strings.has_prefix(norm, p) {
+			rest := strings.trim_space(norm[len(p):])
+			// Also strip leading "use " after "never "/"do not " so "never use tabs" and "always tabs" share "tabs".
+			if strings.has_prefix(rest, "use ") do rest = strings.trim_space(rest[4:])
+			return -1, rule_tokenize(rest, drop_stop = true, allocator = allocator)
+		}
+	}
+	for p in pos_prefixes {
+		if strings.has_prefix(norm, p) {
+			rest := strings.trim_space(norm[len(p):])
+			if strings.has_prefix(rest, "use ") do rest = strings.trim_space(rest[4:])
+			return 1, rule_tokenize(rest, drop_stop = true, allocator = allocator)
+		}
+	}
+	return 0, nil
+}
+
+@(private = "file")
+rule_token_overlap :: proc(a, b: []string) -> (shared: int, jaccard: f64) {
+	if len(a) == 0 || len(b) == 0 do return 0, 0
+	for ta in a {
+		for tb in b {
+			if ta == tb {
+				shared += 1
+				break
+			}
+		}
+	}
+	union_sz := len(a) + len(b) - shared
+	if union_sz > 0 do jaccard = f64(shared) / f64(union_sz)
+	return shared, jaccard
+}
+
+rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_allocator) -> (rep: Rule_Drift_Report, err: string) {
+	rep.duplicates = make([dynamic]Rule_Drift_Duplicate, allocator)
+	rep.contradictions = make([dynamic]Rule_Drift_Contradiction, allocator)
+	rep.over_budget = make([dynamic]Rule_Drift_Over_Budget, allocator)
+
+	Lint_Target :: struct {
+		label: string,
+		abs:   string,
+		cap:   int,
+	}
+	targets := make([dynamic]Lint_Target, context.temp_allocator)
+
+	// Global instruction files under <notes_root>/instructions/
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir != "" && os.is_dir(idir) && !memory_is_symlink_path(idir) {
+		if real_idir := fs_real(idir); real_idir != "" {
+			real_idir = strings.trim_right(real_idir, "/")
+			for nm in ([3]string{"CLAUDE.md", "AGENTS.md", "pi.md"}) {
+				abs := fmt.tprintf("%s/%s", real_idir, nm)
+				append(&targets, Lint_Target{
+					label = fmt.tprintf("global/%s", nm),
+					abs   = abs,
+					cap   = RULE_GLOBAL_LINE_CAP,
+				})
+			}
+		}
+	}
+
+	// Optional registered project CLAUDE.md / AGENTS.md
+	if project_id > 0 {
+		proj, found := rule_find_project(project_id)
+		if !found do return rep, "project_id must refer to a registered project"
+		cwd := strings.trim_right(proj.cwd, "/")
+		if cwd != "" && os.is_dir(cwd) && !memory_is_symlink_path(cwd) {
+			if real_cwd := fs_real(cwd); real_cwd != "" {
+				real_cwd = strings.trim_right(real_cwd, "/")
+				for nm in ([2]string{"CLAUDE.md", "AGENTS.md"}) {
+					abs := fmt.tprintf("%s/%s", real_cwd, nm)
+					append(&targets, Lint_Target{
+						label = fmt.tprintf("project/%d/%s", project_id, nm),
+						abs   = abs,
+						cap   = RULE_PROJECT_LINE_CAP,
+					})
+				}
+			}
+		}
+	}
+
+	bullets := make([dynamic]Rule_Lint_Bullet, context.temp_allocator)
+	for tgt in targets {
+		if memory_is_symlink_path(tgt.abs) || settings_credential_name(tgt.abs) do continue
+		raw, exists, rerr := memory_read_text_nofollow(tgt.abs, context.temp_allocator)
+		if rerr != "" || !exists do continue
+		if len(raw) > RULE_FILE_MAX_BYTES do continue
+		rep.files_scanned += 1
+
+		lines := rule_split_lines(raw, context.temp_allocator)
+		if len(lines) > tgt.cap {
+			append(&rep.over_budget, Rule_Drift_Over_Budget{
+				file  = strings.clone(tgt.label, allocator),
+				lines = len(lines),
+				cap   = tgt.cap,
+			})
+		}
+
+		for ln in lines {
+			t := strings.trim_space(ln)
+			if t == "" || strings.has_prefix(t, "#") || strings.has_prefix(t, "```") || strings.has_prefix(t, "---") {
+				continue
+			}
+			norm := rule_normalize_line(t, context.temp_allocator)
+			if len(norm) < 6 do continue
+			toks := rule_tokenize(norm, drop_stop = true, allocator = context.temp_allocator)
+			pol, body := rule_extract_directive(norm, context.temp_allocator)
+			append(&bullets, Rule_Lint_Bullet{
+				file   = tgt.label,
+				raw    = memory_redact(t, context.temp_allocator),
+				norm   = norm,
+				tokens = toks,
+				pol    = pol,
+				body   = body,
+			})
+		}
+	}
+
+	// Cross-file duplicate and contradiction scan.
+	for i in 0 ..< len(bullets) {
+		a := bullets[i]
+		for j in i + 1 ..< len(bullets) {
+			b := bullets[j]
+			if a.file == b.file do continue
+
+			// Duplicate check: identical normalized text OR Jaccard >= 0.80 with >= 3 tokens.
+			is_dup := a.norm == b.norm
+			if !is_dup && len(a.tokens) >= 3 && len(b.tokens) >= 3 {
+				_, jac := rule_token_overlap(a.tokens, b.tokens)
+				if jac >= 0.80 do is_dup = true
+			}
+			if is_dup {
+				if len(rep.duplicates) < 50 {
+					append(&rep.duplicates, Rule_Drift_Duplicate{
+						file_a = strings.clone(a.file, allocator),
+						file_b = strings.clone(b.file, allocator),
+						line_a = strings.clone(a.raw, allocator),
+						line_b = strings.clone(b.raw, allocator),
+					})
+				}
+				continue
+			}
+
+			// Contradiction check: opposing polarity sharing significant content tokens.
+			if a.pol != 0 && b.pol != 0 && a.pol == -b.pol && len(a.body) > 0 && len(b.body) > 0 {
+				shared, jac := rule_token_overlap(a.body, b.body)
+				min_len := min(len(a.body), len(b.body))
+				if (min_len <= 2 && shared >= 1 && jac >= 0.5) || (shared >= 2 && jac >= 0.5) {
+					if len(rep.contradictions) < 50 {
+						append(&rep.contradictions, Rule_Drift_Contradiction{
+							file_a = strings.clone(a.file, allocator),
+							file_b = strings.clone(b.file, allocator),
+							line_a = strings.clone(a.raw, allocator),
+							line_b = strings.clone(b.raw, allocator),
+						})
+					}
+				}
+			}
+		}
+	}
+	return rep, ""
+}
+
+// ---- command handlers ----
+
+rule_list_apply :: proc(c: Rule_List, caller: Caller) -> (Result, bool) {
+	status_filter := strings.to_lower(strings.trim_space(c.status), context.temp_allocator)
+	if status_filter != "" && !rule_status_ok(status_filter) {
+		return fail("status must be pending, applied, rejected, or pruned"), false
+	}
+
+	sync.lock(&rules_mu)
+	store, lerr := rule_store_load_locked(context.temp_allocator)
+	sync.unlock(&rules_mu)
+	if lerr != "" do return fail(lerr), false
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"proposals":[`)
+	p_count := 0
+	pending_count := 0
+	for p in store.proposals {
+		if p.status == "pending" do pending_count += 1
+		if status_filter != "" && p.status != status_filter do continue
+		if p_count > 0 do strings.write_byte(&b, ',')
+		rule_write_proposal_json(&b, p)
+		p_count += 1
+	}
+	strings.write_string(&b, `],"rules":[`)
+	r_count := 0
+	for r in store.rules {
+		if r_count > 0 do strings.write_byte(&b, ',')
+		rule_write_tracked_json(&b, r)
+		r_count += 1
+	}
+	fmt.sbprintf(&b, `],"pending_count":%d,"proposal_count":%d,"tracked_count":%d}}`, pending_count, p_count, r_count)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
+	is_local := memory_is_local_user(caller)
+	if !is_local && !atlas_learning_active() {
+		return fail("Atlas learning is off or paused"), false
+	}
+
+	tk := strings.to_lower(strings.trim_space(c.target_kind), context.temp_allocator)
+	if tk != "global" && tk != "project" && tk != "skill_or_mod" {
+		return fail("target_kind must be global, project, or skill_or_mod"), false
+	}
+
+	if len(c.add_lines) == 0 && len(c.remove_lines) == 0 {
+		return fail("at least one of add_lines or remove_lines is required"), false
+	}
+	if len(c.add_lines) > RULE_MAX_LINES_PER_OP || len(c.remove_lines) > RULE_MAX_LINES_PER_OP {
+		return fail("too many lines in a single rule proposal"), false
+	}
+	if strings.trim_space(c.evidence) == "" {
+		return fail("evidence is required"), false
+	}
+	if strings.trim_space(c.target_friction) == "" {
+		return fail("target_friction is required"), false
+	}
+	if math.is_nan(c.baseline_rate) || math.is_inf(c.baseline_rate, 0) || c.baseline_rate < 0 {
+		return fail("baseline_rate must be a non-negative finite number"), false
+	}
+
+	// Write safety scans on every added line and text metadata field.
+	for ln in c.add_lines {
+		if serr := memory_scan_write_text(ln); serr != "" {
+			return fail(fmt.tprintf("add_lines rejected: %s", serr)), false
+		}
+	}
+	if serr := memory_scan_write_text(c.evidence); serr != "" {
+		return fail(fmt.tprintf("evidence rejected: %s", serr)), false
+	}
+	if serr := memory_scan_write_text(c.target_friction); serr != "" {
+		return fail(fmt.tprintf("target_friction rejected: %s", serr)), false
+	}
+	if strings.trim_space(c.why) != "" {
+		if serr := memory_scan_write_text(c.why); serr != "" {
+			return fail(fmt.tprintf("why rejected: %s", serr)), false
+		}
+	}
+
+	base_dir, abs_path, rel_key, line_cap, perr := rule_resolve_target_path(tk, c.target_file, c.project_id, create_dir = false, allocator = context.temp_allocator)
+	if perr != "" do return fail(perr), false
+
+	safety_loosening := rule_detect_safety_loosening(c.remove_lines)
+
+	// Validate line budget against current file on disk (when target is an instruction file).
+	prev_raw := ""
+	prev_exists := false
+	line_delta := len(c.add_lines) - len(c.remove_lines)
+	next_raw := ""
+	if tk != "skill_or_mod" {
+		rerr: string
+		prev_raw, prev_exists, rerr = memory_read_text_nofollow(abs_path, context.temp_allocator)
+		if rerr != "" do return fail(rerr), false
+		before_n, after_n: int
+		eerr: string
+		next_raw, before_n, after_n, eerr = rule_apply_line_edits(prev_raw, c.add_lines, c.remove_lines, line_cap, context.temp_allocator)
+		if eerr != "" do return fail(eerr), false
+		line_delta = after_n - before_n
+	}
+
+	now := time.now()._nsec / 1_000_000_000
+	who := is_local ? "user" : "agent"
+
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+
+	store, lerr := rule_store_load_locked(context.temp_allocator)
+	if lerr != "" do return fail(lerr), false
+
+	// Hard invariant #1: Weekly proposal cap (5 proposals per rolling 7-day window).
+	if !is_local {
+		week_start := now - 7 * 86400
+		week_count := 0
+		for p in store.proposals {
+			if p.created_ts >= week_start && p.who != "user" {
+				week_count += 1
+			}
+		}
+		if week_count >= RULE_MAX_PROPOSALS_PER_WEEK {
+			return fail(fmt.tprintf("weekly instruction rule proposal cap reached (%d per 7 days)", RULE_MAX_PROPOSALS_PER_WEEK)), false
+		}
+	}
+
+	dial := safety_dial_of(.Atlas_Skills)
+	// Auto-apply ONLY under Safety_Dial.Free when NOT safety_loosening and NOT skill_or_mod.
+	auto_apply := dial == .Free && !safety_loosening && tk != "skill_or_mod"
+
+	prop_id := rule_gen_id("rulep")
+	diff_sum := fmt.tprintf("%s (%+d lines%s)", rel_key, line_delta, safety_loosening ? ", SAFETY LOOSENING" : "")
+	prop := Rule_Proposal{
+		id               = prop_id,
+		status           = auto_apply ? "applied" : "pending",
+		target_kind      = tk,
+		target_file      = strings.trim_space(c.target_file),
+		project_id       = c.project_id,
+		rel_key          = rel_key,
+		add_lines        = c.add_lines,
+		remove_lines     = c.remove_lines,
+		evidence         = strings.trim_space(c.evidence),
+		target_friction  = strings.trim_space(c.target_friction),
+		baseline_rate    = c.baseline_rate,
+		why              = strings.trim_space(c.why),
+		who              = who,
+		safety_loosening = safety_loosening,
+		line_delta       = line_delta,
+		created_ts       = now,
+		decided_ts       = auto_apply ? now : 0,
+		diff_summary     = diff_sum,
+	}
+
+	change_id: u64 = 0
+	if auto_apply {
+		// Ensure target directory exists before writing.
+		bdir, apath, _, _, rerr2 := rule_resolve_target_path(tk, c.target_file, c.project_id, create_dir = true, allocator = context.temp_allocator)
+		if rerr2 != "" do return fail(rerr2), false
+		base_dir = bdir
+		abs_path = apath
+
+		why_str := prop.why != "" ? prop.why : prop.evidence
+		cid, cerr := rule_commit_file_and_ledger(base_dir, abs_path, rel_key, next_raw, prev_raw, prev_exists, who, why_str, diff_sum)
+		if cerr != "" do return fail(cerr), false
+		change_id = cid
+
+		rid := rule_gen_id("rule")
+		prop.applied_rule_id = rid
+		append(&store.rules, Tracked_Rule{
+			rule_id         = rid,
+			proposal_id     = prop_id,
+			target_kind     = tk,
+			target_file     = prop.target_file,
+			project_id      = c.project_id,
+			rel_key         = rel_key,
+			lines           = c.add_lines,
+			target_friction = prop.target_friction,
+			baseline_rate   = c.baseline_rate,
+			current_rate    = c.baseline_rate,
+			applied_ts      = now,
+			last_cited_ts   = now,
+			status          = "active",
+		})
+		notify_info("Atlas rules", fmt.tprintf("Applied instruction rule to %s (%+d lines)", rel_key, line_delta))
+	} else if safety_loosening {
+		// Fixed highlight regardless of Safety Dial!
+		notify_atlas_warning(
+			"atlas-rule-safety-loosening",
+			"Instruction rule proposal loosens a safety constraint",
+			fmt.tprintf("Proposal %s removes safety-relevant instruction(s) from %s. Explicit local user approval via rule_approve is required.", prop_id, rel_key),
+		)
+	}
+
+	append(&store.proposals, prop)
+	if sok, serr := rule_store_save_locked(&store); !sok {
+		return fail(serr), false
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"proposal_id":`); json_quote(&b, prop.id)
+	strings.write_string(&b, `,"status":`); json_quote(&b, prop.status)
+	strings.write_string(&b, `,"rel_key":`); json_quote(&b, prop.rel_key)
+	fmt.sbprintf(&b, `,"safety_loosening":%v,"line_delta":%d,"applied":%v,"change_id":%d`,
+		prop.safety_loosening, prop.line_delta, auto_apply, change_id)
+	if prop.applied_rule_id != "" {
+		strings.write_string(&b, `,"rule_id":`); json_quote(&b, prop.applied_rule_id)
+	}
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+rule_approve_apply :: proc(c: Rule_Approve, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can approve or reject instruction rule proposals"), false
+	}
+	pid := strings.trim_space(c.proposal_id)
+	if pid == "" do return fail("proposal_id is required"), false
+
+	now := time.now()._nsec / 1_000_000_000
+
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+
+	store, lerr := rule_store_load_locked(context.temp_allocator)
+	if lerr != "" do return fail(lerr), false
+
+	idx := -1
+	for p, i in store.proposals {
+		if p.id == pid {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 do return fail("proposal not found"), false
+
+	prop := &store.proposals[idx]
+	if prop.status != "pending" {
+		return fail(fmt.tprintf("proposal %s is already %s", pid, prop.status)), false
+	}
+
+	if c.reject {
+		prop.status = "rejected"
+		prop.decided_ts = now
+		if sok, serr := rule_store_save_locked(&store); !sok {
+			return fail(serr), false
+		}
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"proposal_id":`); json_quote(&b, prop.id)
+		strings.write_string(&b, `,"status":"rejected","applied":false,"change_id":0}`)
+		return {ok = true, data = strings.to_string(b)}, false
+	}
+
+	if prop.target_kind == "skill_or_mod" {
+		prop.status = "applied"
+		prop.decided_ts = now
+		if sok, serr := rule_store_save_locked(&store); !sok {
+			return fail(serr), false
+		}
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"proposal_id":`); json_quote(&b, prop.id)
+		strings.write_string(&b, `,"status":"applied","applied":true,"change_id":0,"note":"acknowledged skill_or_mod recommendation"}`)
+		return {ok = true, data = strings.to_string(b)}, false
+	}
+
+	base_dir, abs_path, rel_key, line_cap, perr := rule_resolve_target_path(prop.target_kind, prop.target_file, prop.project_id, create_dir = true, allocator = context.temp_allocator)
+	if perr != "" do return fail(perr), false
+
+	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
+	if rerr != "" do return fail(rerr), false
+
+	next_raw, _, _, eerr := rule_apply_line_edits(prev_raw, prop.add_lines, prop.remove_lines, line_cap, context.temp_allocator)
+	if eerr != "" do return fail(eerr), false
+
+	why_str := prop.why != "" ? prop.why : prop.evidence
+	cid, cerr := rule_commit_file_and_ledger(base_dir, abs_path, rel_key, next_raw, prev_raw, prev_exists, "user", why_str, prop.diff_summary)
+	if cerr != "" do return fail(cerr), false
+
+	prop.status = "applied"
+	prop.decided_ts = now
+
+	// If this was a pure removal (prune) proposal, mark matching tracked rules as pruned;
+	// otherwise track the newly added rule lines.
+	rid := ""
+	if len(prop.add_lines) == 0 && len(prop.remove_lines) > 0 {
+		for &r in store.rules {
+			if r.status == "active" && r.rel_key == rel_key {
+				// Mark pruned if all its lines were in remove_lines.
+				all_removed := len(r.lines) > 0
+				for rl in r.lines {
+					found := false
+					for rem in prop.remove_lines {
+						if strings.trim_space(rem) == strings.trim_space(rl) {
+							found = true
+							break
+						}
+					}
+					if !found {
+						all_removed = false
+						break
+					}
+				}
+				if all_removed do r.status = "pruned"
+			}
+		}
+	} else {
+		rid = rule_gen_id("rule")
+		prop.applied_rule_id = rid
+		append(&store.rules, Tracked_Rule{
+			rule_id         = rid,
+			proposal_id     = prop.id,
+			target_kind     = prop.target_kind,
+			target_file     = prop.target_file,
+			project_id      = prop.project_id,
+			rel_key         = rel_key,
+			lines           = prop.add_lines,
+			target_friction = prop.target_friction,
+			baseline_rate   = prop.baseline_rate,
+			current_rate    = prop.baseline_rate,
+			applied_ts      = now,
+			last_cited_ts   = now,
+			status          = "active",
+		})
+	}
+
+	if sok, serr := rule_store_save_locked(&store); !sok {
+		return fail(serr), false
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"proposal_id":`); json_quote(&b, prop.id)
+	strings.write_string(&b, `,"status":"applied","applied":true`)
+	fmt.sbprintf(&b, `,"change_id":%d`, cid)
+	if rid != "" {
+		strings.write_string(&b, `,"rule_id":`); json_quote(&b, rid)
+	}
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+rule_prune_apply :: proc(c: Rule_Prune, caller: Caller) -> (Result, bool) {
+	age_days := c.min_age_days > 0 ? c.min_age_days : RULE_PRUNE_DEFAULT_AGE_DAYS
+	now := time.now()._nsec / 1_000_000_000
+
+	cands, cerr := rule_find_prune_candidates(age_days, now, context.temp_allocator)
+	if cerr != "" do return fail(cerr), false
+
+	// Queue Pending removal proposals for candidates that don't already have one (never silently delete!).
+	created := 0
+	if len(cands) > 0 {
+		sync.lock(&rules_mu)
+		defer sync.unlock(&rules_mu)
+		store, lerr := rule_store_load_locked(context.temp_allocator)
+		if lerr != "" do return fail(lerr), false
+
+		for cand in cands {
+			if len(cand.lines) == 0 do continue
+			// Avoid duplicating an existing pending prune proposal for the same rule_id.
+			dup := false
+			tag := fmt.tprintf("prune:%s", cand.rule_id)
+			for p in store.proposals {
+				if p.status == "pending" && p.why == tag {
+					dup = true
+					break
+				}
+			}
+			if dup do continue
+
+			safety_loosening := rule_detect_safety_loosening(cand.lines)
+			pid := rule_gen_id("rulep")
+			append(&store.proposals, Rule_Proposal{
+				id               = pid,
+				status           = "pending",
+				target_kind      = cand.target_kind,
+				target_file      = cand.target_file,
+				project_id       = cand.project_id,
+				rel_key          = cand.rel_key,
+				add_lines        = nil,
+				remove_lines     = cand.lines,
+				evidence         = fmt.tprintf("pruning candidate (%s: %dd uncited, baseline=%.2f, current=%.2f)", cand.reason, cand.days_uncited, cand.baseline_rate, cand.current_rate),
+				target_friction  = cand.target_friction,
+				baseline_rate    = cand.baseline_rate,
+				why              = tag,
+				who              = "curator",
+				safety_loosening = safety_loosening,
+				line_delta       = -len(cand.lines),
+				created_ts       = now,
+				diff_summary     = fmt.tprintf("prune %s (%d lines)", cand.rel_key, len(cand.lines)),
+			})
+			created += 1
+		}
+		if created > 0 {
+			if sok, serr := rule_store_save_locked(&store); !sok {
+				return fail(serr), false
+			}
+		}
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"min_age_days":%d,"proposals_created":%d,"candidates":[`, age_days, created)
+	for cand, i in cands {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"rule_id":`); json_quote(&b, cand.rule_id)
+		strings.write_string(&b, `,"rel_key":`); json_quote(&b, cand.rel_key)
+		strings.write_string(&b, `,"target_friction":`); json_quote(&b, cand.target_friction)
+		strings.write_string(&b, `,"reason":`); json_quote(&b, cand.reason)
+		fmt.sbprintf(&b, `,"days_uncited":%d,"days_since_applied":%d,"baseline_rate":%.4f,"current_rate":%.4f}}`,
+			cand.days_uncited, cand.days_since_applied, cand.baseline_rate, cand.current_rate)
+	}
+	strings.write_string(&b, "]}")
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+rule_drift_lint_apply :: proc(c: Rule_Drift_Lint, caller: Caller) -> (Result, bool) {
+	rep, err := rule_run_drift_lint(c.project_id, context.temp_allocator)
+	if err != "" do return fail(err), false
+
+	warnings := len(rep.duplicates) + len(rep.contradictions) + len(rep.over_budget)
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"ok":%v,"files_scanned":%d,"warning_count":%d,"duplicates":[`, warnings == 0, rep.files_scanned, warnings)
+	for d, i in rep.duplicates {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"file_a":`); json_quote(&b, d.file_a)
+		strings.write_string(&b, `,"file_b":`); json_quote(&b, d.file_b)
+		strings.write_string(&b, `,"line_a":`); json_quote(&b, d.line_a)
+		strings.write_string(&b, `,"line_b":`); json_quote(&b, d.line_b)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, `],"contradictions":[`)
+	for x, i in rep.contradictions {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"file_a":`); json_quote(&b, x.file_a)
+		strings.write_string(&b, `,"file_b":`); json_quote(&b, x.file_b)
+		strings.write_string(&b, `,"line_a":`); json_quote(&b, x.line_a)
+		strings.write_string(&b, `,"line_b":`); json_quote(&b, x.line_b)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, `],"over_budget":[`)
+	for ob, i in rep.over_budget {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"file":`); json_quote(&b, ob.file)
+		fmt.sbprintf(&b, `,"lines":%d,"cap":%d}}`, ob.lines, ob.cap)
+	}
+	strings.write_string(&b, "]}")
+	return {ok = true, data = strings.to_string(b)}, false
+}

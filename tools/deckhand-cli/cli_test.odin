@@ -1901,3 +1901,68 @@ cli_skill_subcommands_and_prompt_recall_hooks :: proc(t: ^testing.T) {
 	hso_cx := get_obj(out_obj(&c_cx), "hookSpecificOutput")
 	testing.expect_value(t, get_text(hso_cx, "additionalContext"), "Deckhand comments (1).")
 }
+
+@(test)
+curator_and_rules_cli_subcommands :: proc(t: ^testing.T) {
+	// 1. curator report [--apply-archival]
+	f_cur: Fake
+	f_cur.replies["curator_report"] = `{"ok":true,"data":{"generated_ts":1700000000,"prompt_seeded":true,"first_run_report_only":true,"applied_archival":false,"report_md":"# Atlas Weekly Curator Report"}}`
+	c_cur := test_ctx(&f_cur)
+	testing.expect_value(t, run(&c_cur, {"curator", "report", "--apply-archival"}), 0)
+	testing.expect(t, strings.contains(f_cur.sent[0], `"type":"curator_report"`))
+	testing.expect(t, strings.contains(f_cur.sent[0], `"apply_archival":true`))
+
+	// 2. rules list
+	f_ls: Fake
+	f_ls.replies["rule_list"] = `{"ok":true,"data":{"proposals":[],"rules":[],"pending_count":0,"proposal_count":0,"tracked_count":0}}`
+	c_ls := test_ctx(&f_ls)
+	testing.expect_value(t, run(&c_ls, {"rules", "list", "--status", "pending"}), 0)
+	testing.expect(t, strings.contains(f_ls.sent[0], `"type":"rule_list"`))
+	testing.expect(t, strings.contains(f_ls.sent[0], `"status":"pending"`))
+
+	// 3. rules propose
+	f_pr: Fake
+	f_pr.replies["rule_propose"] = `{"ok":true,"data":{"proposal_id":"rulep_12345678","status":"pending","rel_key":"global/AGENTS.md","safety_loosening":false,"line_delta":1,"applied":false,"change_id":0}}`
+	c_pr := test_ctx(&f_pr)
+	testing.expect_value(t, run(&c_pr, {"rules", "propose", "--kind", "global", "--file", "AGENTS.md", "--add", "- Run tests.", "--evidence", "Caught bug", "--friction", "ci-breaks", "--baseline-rate", "0.25"}), 0)
+	testing.expect(t, strings.contains(f_pr.sent[0], `"type":"rule_propose"`))
+	testing.expect(t, strings.contains(f_pr.sent[0], `"target_file":"AGENTS.md"`))
+
+	// 4. rules approve & reject
+	f_ap: Fake
+	f_ap.replies["rule_approve"] = `{"ok":true,"data":{"proposal_id":"rulep_12345678","status":"applied","applied":true,"change_id":5}}`
+	c_ap := test_ctx(&f_ap)
+	testing.expect_value(t, run(&c_ap, {"rules", "approve", "rulep_12345678"}), 0)
+	testing.expect(t, strings.contains(f_ap.sent[0], `"type":"rule_approve"`))
+	testing.expect(t, strings.contains(f_ap.sent[0], `"proposal_id":"rulep_12345678"`))
+
+	f_rj: Fake
+	f_rj.replies["rule_approve"] = `{"ok":true,"data":{"proposal_id":"rulep_12345678","status":"rejected","applied":false,"change_id":0}}`
+	c_rj := test_ctx(&f_rj)
+	testing.expect_value(t, run(&c_rj, {"rules", "reject", "rulep_12345678"}), 0)
+	testing.expect(t, strings.contains(f_rj.sent[0], `"reject":true`))
+
+	// 5. rules prune & lint
+	f_pn: Fake
+	f_pn.replies["rule_prune"] = `{"ok":true,"data":{"min_age_days":90,"proposals_created":0,"candidates":[]}}`
+	c_pn := test_ctx(&f_pn)
+	testing.expect_value(t, run(&c_pn, {"rules", "prune", "--min-age-days", "90"}), 0)
+	testing.expect(t, strings.contains(f_pn.sent[0], `"type":"rule_prune"`))
+
+	f_ln: Fake
+	f_ln.replies["rule_drift_lint"] = `{"ok":true,"data":{"ok":true,"files_scanned":2,"warning_count":0,"duplicates":[],"contradictions":[],"over_budget":[]}}`
+	c_ln := test_ctx(&f_ln)
+	testing.expect_value(t, run(&c_ln, {"rules", "lint", "--project-id", "42"}), 0)
+	testing.expect(t, strings.contains(f_ln.sent[0], `"type":"rule_drift_lint"`))
+	testing.expect(t, strings.contains(f_ln.sent[0], `"project_id":42`))
+
+	// 6. usage errors
+	f_bad: Fake
+	c_b1 := test_ctx(&f_bad)
+	testing.expect_value(t, run(&c_b1, {"rules", "propose", "--kind", "bogus", "--file", "AGENTS.md", "--add", "x", "--evidence", "e", "--friction", "f"}), 2)
+	c_b2 := test_ctx(&f_bad)
+	testing.expect_value(t, run(&c_b2, {"rules", "approve"}), 2)
+	c_b3 := test_ctx(&f_bad)
+	testing.expect_value(t, run(&c_b3, {"curator", "bogus"}), 2)
+	testing.expect_value(t, len(f_bad.sent), 0)
+}

@@ -700,6 +700,55 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 // (<data_dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md), keeping `draft` skills reachable
 // via search/recall without always-listing them, and NEVER overwriting user-owned skills outside
 // Deckhand's managed root.
+@(private = "package")
+skills_scan_all :: proc(allocator := context.temp_allocator) -> (records: [dynamic]Skill_Record, err: string) {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	return skills_scan_all_locked(allocator)
+}
+
+// Transitions an agent-written, non-pinned, non-locked skill's status ("stale" or "archived")
+// atomically, recording in the shared ledger and syncing active harness exports (never deletes).
+@(private = "package")
+skill_curator_transition :: proc(name, new_status, why: string) -> (cid: u64, changed: bool, err: string) {
+	if !skill_name_ok(name) do return 0, false, "invalid skill name"
+	if new_status != "stale" && new_status != "archived" do return 0, false, "invalid curator status"
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	sdir_raw := skills_store_dir()
+	if sdir_raw == "" do return 0, false, "skills directory is not configured"
+	sdir, derr := memory_ensure_dir_nofollow(sdir_raw)
+	if derr != "" do return 0, false, derr
+
+	abs_path := fmt.tprintf("%s/%s/SKILL.md", sdir, name)
+	prev_raw, exists, rerr := memory_read_text_nofollow(abs_path)
+	if rerr != "" do return 0, false, rerr
+	if !exists do return 0, false, "skill does not exist"
+
+	meta, body, fm_ok, fm_err := skill_parse_frontmatter(prev_raw, context.temp_allocator)
+	if !fm_ok do return 0, false, fm_err
+	meta.name = name
+
+	// Hard safety invariant: NEVER touch user-written, pinned, or locked skills.
+	if meta.created_by != "agent" || meta.pinned || meta.locked {
+		return 0, false, ""
+	}
+	if meta.status == new_status || meta.status == "archived" {
+		return 0, false, ""
+	}
+
+	next_meta := meta
+	next_meta.status = new_status
+	next_meta.version += 1
+	next_raw := skill_format_markdown(next_meta, body)
+	summary := fmt.tprintf("curator %s skill %s (v%d)", new_status, name, next_meta.version)
+	c_id, cerr := skill_commit_ledger_and_sync(sdir, abs_path, name, next_raw, prev_raw, true, "curator", why, summary)
+	if cerr != "" do return 0, false, cerr
+	return c_id, true, ""
+}
+
 skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: string) {
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)

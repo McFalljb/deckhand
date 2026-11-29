@@ -88,13 +88,11 @@ guess them, use what `tab.describe` lists. Input events:
 
 ## The user's comments
 
-The user can point at part of a page or app frame in Deckhand and write a comment for you. Pending
-comments arrive **by themselves** with the user's next message (as context, with image paths to
-Read). `deckhand comments [TAB]` lists the ones still pending.
+Pending page/app comments arrive automatically with the user's next message (with image paths to Read). `deckhand comments [TAB]` lists pending comments.
 
-## Memory, skills, papercuts & review
+## Memory, skills, rules & curator
 
-`deckhand memory search|open|write|remember|loaded`; `deckhand skill list|write|lint|graduate|use|recall`; `deckhand papercut [--target skill|tool|deckhand --name N --tried ... --expected ... --actual ...|list]`; `deckhand review digest|run|status`.
+`deckhand memory search|open|write|remember|loaded`; `deckhand skill list|write|lint|graduate|use|recall`; `deckhand papercut [--target skill|tool|deckhand --name N --tried ... --expected ... --actual ...|list]`; `deckhand review digest|run|status`; `deckhand curator report [--apply-archival]`; `deckhand rules list|propose|approve|reject|prune|lint`.
 
 ## API
 

@@ -437,25 +437,9 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-papercut_list_apply :: proc(c: Papercut_List, caller: Caller) -> (Result, bool) {
-	kind_filter := ""
-	if strings.trim_space(c.target_kind) != "" {
-		k, ok := papercut_valid_target_kind(c.target_kind)
-		if !ok do return fail("target_kind must be skill, tool, or deckhand"), false
-		kind_filter = k
-	}
-	proj_filter := memory_sanitize_tag(c.project)
-	if s, is_proj := memory_caller_project_session(caller); is_proj {
-		if s == nil do return fail("project session unavailable"), false
-		proj_filter = memory_sanitize_tag(memory_project_label(s.cwd))
-	}
-	limit := c.limit > 0 ? min(c.limit, 500) : 50
-
-	mem_dir := memory_store_dir()
-	entries := papercut_read_entries(mem_dir, kind_filter, proj_filter, context.temp_allocator)
-
-	// Group by (target_kind, target_name) with counts.
-	groups := make([dynamic]Papercut_Group, context.temp_allocator)
+@(private = "package")
+papercut_group_entries :: proc(entries: []Papercut_Entry, allocator := context.temp_allocator) -> [dynamic]Papercut_Group {
+	groups := make([dynamic]Papercut_Group, allocator)
 	idx_by_key := make(map[string]int, 16, context.temp_allocator)
 	for e in entries {
 		key := fmt.tprintf("%s/%s", e.target_kind, e.target_name)
@@ -481,6 +465,35 @@ papercut_list_apply :: proc(c: Papercut_List, caller: Caller) -> (Result, bool) 
 		if a.target_kind != b.target_kind do return a.target_kind < b.target_kind
 		return a.target_name < b.target_name
 	})
+	return groups
+}
+
+@(private = "package")
+papercut_collect_groups :: proc(allocator := context.temp_allocator) -> (total: int, groups: [dynamic]Papercut_Group) {
+	mem_dir := memory_store_dir()
+	entries := papercut_read_entries(mem_dir, "", "", allocator)
+	return len(entries), papercut_group_entries(entries[:], allocator)
+}
+
+papercut_list_apply :: proc(c: Papercut_List, caller: Caller) -> (Result, bool) {
+	kind_filter := ""
+	if strings.trim_space(c.target_kind) != "" {
+		k, ok := papercut_valid_target_kind(c.target_kind)
+		if !ok do return fail("target_kind must be skill, tool, or deckhand"), false
+		kind_filter = k
+	}
+	proj_filter := memory_sanitize_tag(c.project)
+	if s, is_proj := memory_caller_project_session(caller); is_proj {
+		if s == nil do return fail("project session unavailable"), false
+		proj_filter = memory_sanitize_tag(memory_project_label(s.cwd))
+	}
+	limit := c.limit > 0 ? min(c.limit, 500) : 50
+
+	mem_dir := memory_store_dir()
+	entries := papercut_read_entries(mem_dir, kind_filter, proj_filter, context.temp_allocator)
+
+	// Group by (target_kind, target_name) with counts.
+	groups := papercut_group_entries(entries[:], context.temp_allocator)
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"total":%d,"groups":[`, len(entries))

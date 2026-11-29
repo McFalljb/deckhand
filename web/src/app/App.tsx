@@ -12,7 +12,7 @@ import { SessionPanes } from "./Panes.tsx";
 import { Deck } from "./Deck.tsx";
 import { RightPanels, TopBar } from "./Bars.tsx";
 import { AtlasPage } from "./AtlasPage.tsx";
-import { Palette, useShortcuts } from "./Palette.tsx";
+import { ModPromptModal, Palette, useShortcuts } from "./Palette.tsx";
 import { Bell } from "./Bell.tsx";
 import { ConfirmBar, CopySheet, LinkSheet, Menu, Sheet, Toasts, type ToastItem } from "./Overlays.tsx";
 import { PanelsSheet, PhoneHome, PhoneSession, SelectSheet } from "./Phone.tsx";
@@ -232,6 +232,7 @@ function Root() {
         <>
           <ConfirmBar />
           {overlay.palette ? <Palette /> : null}
+          <ModPromptModal />
           {overlay.bell ? <Bell /> : null}
           <Menu />
           <Sheet />

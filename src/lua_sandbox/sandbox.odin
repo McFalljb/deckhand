@@ -70,7 +70,7 @@ Run_Result :: struct {
 	peak_mem_bytes:    int,
 }
 
-@(private = "file")
+@(private)
 Sandbox :: struct {
 	cfg:              Config,
 	mem_used:         int,
@@ -82,16 +82,17 @@ Sandbox :: struct {
 	budget_reason:    string,
 	log_bytes:        int,
 	log_capped:       bool,
+	loading:          bool, // Mod_VM: true ONLY during initial init.lua execution (enforces load-time-only deck.on / deck.action)
 }
 
-@(private = "file")
+@(private)
 sandbox_from_state :: proc "contextless" (L: ^State) -> ^Sandbox {
 	ud: rawptr
 	lua_getallocf(L, &ud)
 	return (^Sandbox)(ud)
 }
 
-@(private = "file")
+@(private)
 lua_alloc_cb :: proc "c" (ud: rawptr, ptr: rawptr, osize: c.size_t, nsize: c.size_t) -> rawptr {
 	sb := (^Sandbox)(ud)
 	old_size := ptr != nil ? int(osize) : 0
@@ -119,7 +120,7 @@ lua_alloc_cb :: proc "c" (ud: rawptr, ptr: rawptr, osize: c.size_t, nsize: c.siz
 	return p
 }
 
-@(private = "file")
+@(private)
 check_budget :: proc "c" (L: ^State, sb: ^Sandbox, step: i64) -> cstring {
 	if sb.budget_exceeded {
 		if sb.budget_reason == "execution deadline exceeded" do return "execution deadline exceeded"
@@ -142,7 +143,7 @@ check_budget :: proc "c" (L: ^State, sb: ^Sandbox, step: i64) -> cstring {
 	return nil
 }
 
-@(private = "file")
+@(private)
 hook_cb :: proc "c" (L: ^State, ar: ^Debug) {
 	sb := sandbox_from_state(L)
 	if sb == nil do return
@@ -231,7 +232,7 @@ sandbox_load_cb :: proc "c" (L: ^State) -> c.int {
 	return 2
 }
 
-@(private = "file")
+@(private)
 deck_readonly_newindex :: proc "c" (L: ^State) -> c.int {
 	lua_pushstring(L, "deck table is read-only")
 	return lua_error(L)
@@ -274,7 +275,7 @@ sanitize_log_line :: proc(raw: string, allocator := context.allocator) -> string
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private)
 deck_log_cb :: proc "c" (L: ^State) -> c.int {
 	sb := sandbox_from_state(L)
 	if sb == nil do return 0
@@ -346,7 +347,7 @@ push_json_cb :: proc "c" (L: ^State) -> c.int {
 
 // deck.call(cmd_type, args_table?) -> result table on ok==true, raises Lua error on failure.
 // All host allocations live in a per-call virtual.Arena destroyed BEFORE any lua_error longjmp.
-@(private = "file")
+@(private)
 deck_call_cb :: proc "c" (L: ^State) -> c.int {
 	sb := sandbox_from_state(L)
 	if sb == nil {
@@ -510,7 +511,7 @@ deck_call_cb :: proc "c" (L: ^State) -> c.int {
 
 // ---- Lua <-> JSON codec ----
 
-@(private = "file")
+@(private)
 write_json_string :: proc(b: ^strings.Builder, s: string) {
 	strings.write_byte(b, '"')
 	for i := 0; i < len(s); i += 1 {
@@ -673,7 +674,7 @@ lua_to_json :: proc(L: ^State, idx: c.int, b: ^strings.Builder, depth: int, seen
 	}
 }
 
-@(private = "file")
+@(private)
 json_to_lua :: proc(L: ^State, v: json.Value, depth: int) -> string {
 	if depth > MAX_JSON_DEPTH do return "JSON nesting depth exceeded (max 32)"
 	if lua_checkstack(L, 4) == 0 do return "Lua stack overflow"
@@ -711,7 +712,7 @@ json_to_lua :: proc(L: ^State, v: json.Value, depth: int) -> string {
 	return ""
 }
 
-@(private = "file")
+@(private)
 open_safe_libs :: proc(L: ^State) {
 	// Open ONLY safe standard libraries: base, table, string, math, utf8, coroutine.
 	// Never open io, os, package, or debug.

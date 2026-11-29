@@ -176,6 +176,9 @@ init :: proc "c" () {
 	// the session holder: tabs whose processes it kept since the last run get them back now
 	// (holder_adopt.odin); with keep_sessions on it is connected (or launched) here
 	core.holder_adopt_all()
+	if !core.autotest_active || core.hook_env(.Data_Dir) != "" {
+		core.mod_host_on_startup(core.hc.previous == "crash")
+	}
 	core.harness_no_sudo_sweep(at_quit = false) // no-sudo folders of runs whose Deckhand is gone (harness_install.odin)
 	// Claude's projects (claude_disk.odin), on the Rescan worker, with the saved accounts (added
 	// ones in, removed ones out)
@@ -691,10 +694,10 @@ event :: proc(e: ^sapp.Event) {
 	// a key's repeats after an overlay or sheet opened or closed go nowhere: the key that opened
 	// or closed it (Esc, Enter, ⌘W), one held in the terminal under it (ui_bell.odin)
 	if popover_repeat_event(e) do return
-	// the job sheet (ui_job_sheet.odin) is modal: it takes all input, the
-	// global ⌘ shortcuts too (they would move the keyboard from under it),
-	// and files dropped on it go nowhere; ⌘Q still quits
-	if job_sheet_open() {
+	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin) take all input, the
+	// global ⌘ shortcuts too (they would move the keyboard from under them),
+	// and files dropped on them go nowhere; ⌘Q still quits
+	if job_sheet_open() || mod_prompt_open() {
 		#partial switch e.type {
 		case .KEY_DOWN, .KEY_UP, .CHAR, .MOUSE_DOWN, .MOUSE_UP, .MOUSE_MOVE, .MOUSE_SCROLL, .CLIPBOARD_PASTED, .FILES_DROPPED:
 			if e.type == .KEY_DOWN {
@@ -702,7 +705,7 @@ event :: proc(e: ^sapp.Event) {
 				app.key_taken = false
 			}
 			if (e.type == .CHAR || e.type == .KEY_UP) && app.key_taken do return
-			if e.type == .FILES_DROPPED || job_sheet_event(e) do return // dropped files: sidebar_drop refuses them too
+			if e.type == .FILES_DROPPED || (job_sheet_open() ? job_sheet_event(e) : mod_prompt_event(e)) do return
 		}
 	}
 	// a peek (ui_peek.odin) is for looking: like the bell's popover it takes the keys and clicks

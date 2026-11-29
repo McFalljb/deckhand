@@ -17,6 +17,7 @@ import { setTermFont, termFontSize } from "./Term.tsx";
 import { openJobSheet } from "./JobSheet.tsx";
 import { toggleAtlas } from "./Bars.tsx";
 import { paletteShows, atlasShown } from "./phone.ts";
+import { buildModPaletteEntry, RESTART_WITHOUT_MODS_CMD } from "./mods.ts";
 
 export interface Action {
   id: string;
@@ -166,6 +167,7 @@ export const ACTIONS: Action[] = [
   { id: "mark_all_read", label: "Mark all sessions as read", run: (app) => app.run({ type: "mark_all_read" }) },
   // a phone's Deck is its own screen: the Mac's session stays on screen there
   { id: "show_deck", label: "Show the Deck", run: (app) => (app.phone ? app.go({ screen: "deck" }) : app.run({ type: "show_no_session" }).then(() => app.go({ screen: "deck" }))) },
+  { id: "restart_without_mods", label: "Restart without mods", run: (app) => app.run(RESTART_WITHOUT_MODS_CMD).then((r) => r.ok && app.toast("Mods paused")) },
   { id: "unpair", label: "Unpair this browser", run: (app) => app.unpair() },
 ];
 
@@ -287,9 +289,24 @@ export function Palette() {
       if (sc <= 0) continue;
       out.push({ g: 2, s: sc, r: { key: "a" + a.id, label, detail: a.detail?.(app) ?? "", keys: a.keys ? keysLabel(a.keys) : "", run: () => a.run(app) } });
     }
+    for (const ma of store.modActions) {
+      const entry = buildModPaletteEntry(ma);
+      const sc = Math.max(score(entry.label, query), score(entry.detail, query) * 0.8);
+      if (sc <= 0) continue;
+      out.push({
+        g: 3,
+        s: sc,
+        r: {
+          key: entry.key,
+          label: entry.label,
+          detail: entry.detail,
+          run: () => void app.run(entry.command),
+        },
+      });
+    }
     if (query) out.sort((a, b) => b.s - a.s || a.g - b.g);
     return out.map((x) => x.r);
-  }, [q, app.store.web, app.store.currentSession]);
+  }, [q, app.store.web, app.store.currentSession, app.store.modActions]);
 
   useEffect(() => setSel(0), [q]);
   useEffect(() => {
@@ -340,6 +357,67 @@ export function Palette() {
             </div>
           ))}
         </div>
+      </div>
+    </div>
+  );
+}
+
+export function ModPromptModal() {
+  const app = useApp();
+  const prompt = app.store.modPrompt;
+  const [val, setVal] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setVal("");
+    if (prompt?.kind === "input") inputRef.current?.focus();
+  }, [prompt?.request_id]);
+
+  if (!prompt) return null;
+
+  const reply = (accepted: boolean, value = "") => {
+    void app.run({ type: "mod_ui_prompt_reply", request_id: prompt.request_id, accepted, value });
+  };
+
+  return (
+    <div class="scrim" onMouseDown={() => reply(false)}>
+      <div class="palette" role="dialog" aria-label={prompt.prompt} onMouseDown={(e) => e.stopPropagation()}>
+        <div class="pal-field">
+          <span class="pal-label">[mod:{prompt.mod_id}] {prompt.prompt}</span>
+        </div>
+        {prompt.kind === "input" ? (
+          <form
+            class="atlas-search-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              reply(true, val);
+            }}
+          >
+            <input
+              ref={inputRef}
+              class="atlas-search-input"
+              placeholder={prompt.placeholder || "Type a response…"}
+              value={val}
+              onInput={(e) => setVal((e.target as HTMLInputElement).value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  reply(false);
+                }
+              }}
+            />
+            <button type="button" class="btn small" onClick={() => reply(false)}>Cancel</button>
+            <button type="submit" class="btn primary small">OK</button>
+          </form>
+        ) : (
+          <div class="pal-list" role="listbox">
+            {(prompt.items || []).map((item, i) => (
+              <div key={i} class="pal-row" role="option" onClick={() => reply(true, item)}>
+                <span class="pal-label">{item}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

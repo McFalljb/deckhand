@@ -756,6 +756,14 @@ socket_publish :: proc(ev: Event, pre_line := "") {
 			conn_push(c, full_line, force = true) // completes this connection's own pending request
 			continue
 		}
+		// Always deliver mod.action events directly to the target mod's own .Mod connection
+		// (even for display-only mods that do not hold .Read_State and therefore cannot subscribe).
+		if ma, is_ma := ev.(Mod_Action_Event); is_ma && !c.subscribed {
+			if c.caller.kind == .Mod && c.caller.mod_id == ma.mod_id && .Display in c.caller.mod_caps {
+				conn_push(c, line)
+			}
+			continue
+		}
 		if !c.subscribed || private do continue // a web page's content goes to its requester only
 		if has_origin && c.ref == origin.ref do continue // its own event
 		if !event_visible_to(ev, c.caller) || !ring_visible_to(re, c.caller) || !ring_matches(c, re) do continue
@@ -1013,7 +1021,7 @@ conn_push :: proc(c: ^Conn, line: string, force := false) -> bool {
 	defer sync.unlock(&c.mu)
 	if c.closing do return false
 	if !force && c.out_bytes + len(line) > socket_out_cap do return false
-	append(&c.out, strings.concatenate({line, "\n"}))
+	append(&c.out, strings.concatenate({line, "\n"}, runtime.heap_allocator()))
 	c.out_bytes += len(line) + 1
 	sync.cond_broadcast(&c.cond)
 	return true
@@ -1042,11 +1050,11 @@ conn_writer :: proc(c: ^Conn) {
 		sync.cond_broadcast(&c.cond) // a reader may wait for room
 		sync.unlock(&c.mu)
 		ok := sock_write_all(c.fd, transmute([]u8)line)
-		delete(line)
+		delete(line, runtime.heap_allocator())
 		if !ok {
 			sock_shutdown(c.fd) // the reader sees the end and cleans up
 			sync.lock(&c.mu)
-			for l in c.out do delete(l)
+			for l in c.out do delete(l, runtime.heap_allocator())
 			clear(&c.out)
 			c.out_bytes = 0
 			c.closing = true

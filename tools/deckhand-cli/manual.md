@@ -94,13 +94,9 @@ Pending page/app comments arrive automatically with the user's next message (wit
 
 `deckhand memory search|open|write|remember|loaded`; `deckhand skill list|write|lint|graduate|use|recall`; `deckhand papercut [--target skill|tool|deckhand --name N --tried ... --expected ... --actual ...|list]`; `deckhand review digest|run|status`; `deckhand curator report [--apply-archival]`; `deckhand rules list|propose|approve|reject|prune|lint`.
 
-## API
+## API & Mods
 
-`deckhand api list|describe CMD|call CMD [JSON|--stdin|k=v...]` calls schema commands (untrusted-data commands refused: use subcommands above).
-
-## Lua (`deckhand do`)
-
-`deckhand do FILE.lua [--cap CAP...] [--timeout S] [--max-mem-mb N] [--max-instructions N] [-- ARGS...]` runs sandboxed Lua 5.4 as `mod` (JSON on stdout).
+`deckhand api list|describe CMD|call CMD [JSON|--stdin|k=v...]` (untrusted-data commands refused: use subcommands above). `deckhand do FILE.lua [--cap C...] [--timeout S] [-- ARGS...]` runs Lua 5.4 as `mod`. `deckhand mod list|check|reload|propose|approve|disable|revert|pause` manages mods.
 
 ## Output and errors
 

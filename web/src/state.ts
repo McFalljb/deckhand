@@ -91,6 +91,22 @@ export interface MachineView {
   os?: string;
 }
 
+export interface ModRegisteredAction {
+  mod_id: string;
+  action_id: string;
+  title: string;
+  subtitle?: string;
+}
+
+export interface ModUIPrompt {
+  request_id: number;
+  mod_id: string;
+  kind: "none" | "input" | "pick";
+  prompt: string;
+  placeholder?: string;
+  items?: string[];
+}
+
 // The browser's sections (src/core/web_view.odin): the views the core computes for a browser,
 // keyed so a delta carries only the rows that changed.
 //   web: the small part; webo:<id> an open session's row; webm other machines; webtree the
@@ -290,6 +306,14 @@ export class Store {
   }
   get sidebar(): Json {
     return this.sec("view").sidebar ?? {};
+  }
+  get modActions(): ModRegisteredAction[] {
+    return this.sec("mods").mod_actions ?? [];
+  }
+  get modPrompt(): ModUIPrompt | null {
+    const p = this.sec("mods").mod_prompt as ModUIPrompt | undefined;
+    if (!p || !p.request_id || !p.kind || p.kind === "none") return null;
+    return p;
   }
 
   get web(): WebView | null {

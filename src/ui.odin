@@ -653,6 +653,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		job_sheet_layout(w, h) // the job sheet (ui_job_sheet.odin)
 		peek_layout(w, h) // a peeked tab over the centre (ui_peek.odin)
 		if palette_is_open() do palette_layout(w, h)
+		if mod_prompt_open() do mod_prompt_layout(w, h)
 		term_link_tip_layout() // a terminal link's URL while ⌘ is held (term_links.odin)
 		toast_layout(w, h) // a menu choice's outcome (toast.odin)
 		tooltip_layout(w, h)

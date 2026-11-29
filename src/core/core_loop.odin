@@ -72,6 +72,7 @@ core_tick_body :: proc() {
 	wt_window_tick() // a separate window's worktree switcher: its repository read here too (worktrees.odin)
 	app_boxes_tick() // an inspected app tab's boxes (app_tab_core.odin)
 	tab_host_tick() // the window's calls and requests past their deadline (tabhost_route.odin)
+	mod_host_tick() // supervised Lua mod hosts: reap crashes, expire mod_ui_prompt timeouts (mod_host.odin)
 	term_streams_flush() // what the terminals parsed this tick, to the window's copies (term_stream.odin)
 }
 
@@ -206,6 +207,8 @@ Idle_Facts :: struct {
 }
 
 // What keeps the core now.
+// Live Lua mod hosts (mod_host.odin) are intentionally NOT counted here: they monitor the
+// keepalive pipe and exit cleanly when the core idles out after CORE_IDLE_EXIT (10 minutes).
 core_idle_facts :: proc() -> (f: Idle_Facts) {
 	f.window = window_attached()
 	f.job_run = jobs_any_running()

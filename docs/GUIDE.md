@@ -2164,16 +2164,24 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   runs an OpenAI GPT model (your `~/.pi/agent/rules/gpt.md` overrides the bundled copy; steps back
   if another extension already set `gpt_rules`).
 - **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
-  `memory_write`, `remember`, `memory_read`, `memory_note` and `memory_update` over
+  `memory_write`, `remember`, `memory_read`, `memory_note`, `memory_update`, `skill_list`, and
+  `skill_write` over
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, `MEMORY.md` 4,000-char Loaded cap,
   unbounded `recall/<kind>.md` Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`, `daily/YYYY-MM-DD.md`,
-  `.history/`, `changes.log`) and Deckhand's local SQLite FTS5 search index across Claude Code, pi,
+  `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
+  with deterministic no-model linting via `skill_lint`, draft-by-default agent writes that graduate
+  to `active` after 3+ real uses or local-user `skill_graduate`, privacy-safe per-skill usage
+  events via `skill_record_use` in `<data_dir>/metrics/skill-usage.jsonl`, and active cross-harness
+  export across pi, Claude Code, and Codex), and Deckhand's local SQLite FTS5 search index across
+  Claude Code, pi,
   and Codex transcripts (filterable by `kind` and `harness`, with caller scoping, secret/email
   redaction, and data fencing). Typed entries carry stable `^mem_...` IDs and compare-and-swap
   `v:N` versions; Loaded-tier overflows and (in `balanced` mode) untrusted sources (`tool_output`,
   `web`, `job`, `pasted`) auto-route to Recall. Includes secret/PEM/invisible-Unicode/prompt-injection
-  write scans, `FORGOTTEN.md` and `locked`-entry guards, a 20-changes/day agent write cap, and
-  cross-harness frozen `memory_loaded` snapshots (with up to 5 scoped recent sessions) for pi,
+  write scans, `FORGOTTEN.md` and `locked`-entry guards, a 20-changes/day agent write cap,
+  cross-harness frozen `memory_loaded` snapshots (with up to 5 scoped recent sessions), and
+  optional no-model prompt-time recall (`memory_recall`, strictly `<= 600` chars, controlled by
+  `set_prompt_recall`) for pi,
   Claude Code, and Codex when `atlas_learns` is on and not paused. Tracked memory notes, skills,
   prompts, and Lua mods are recorded in
   Deckhand's shared provenance ledger (`<data_dir>/ledger.json`, plain `0600` atomic JSON like

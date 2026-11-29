@@ -1,0 +1,1547 @@
+package core
+
+// Atlas A4 shared Deckhand-owned skills folder, no-model skill linter, graduation,
+// per-skill privacy-safe usage events, cross-harness serving, and prompt-time recall (#192 A4).
+//
+// Storage layout:
+//   - Skills:       <notes_root>/skills/<slug>/SKILL.md  (0600, O_NOFOLLOW, atomic rename)
+//   - Usage log:    <data_dir>/metrics/skill-usage.jsonl (0600, O_NOFOLLOW, append-only, NO prompt text)
+//   - Usage stats:  <data_dir>/metrics/skill-stats.json  (0600, O_NOFOLLOW, atomic; keeps SKILL.md hash-clean in ledger)
+//   - Harness sync: <data_dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md (active skills only; never overwrites user skills)
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:math"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:time"
+import "core:unicode/utf8"
+import jg "../jsonguard"
+import sq "../sqlite"
+
+// ---- commands ----
+
+Skill_List :: struct {
+	status: string `cmd:"omit"`, // "", "draft", "active", "stale", "archived"
+}
+
+Skill_Write :: struct {
+	op:               string,                       // "add", "update", "archive"
+	name:             string,                       // strict slug [a-z0-9][a-z0-9_-]{0,63}
+	description:      string `cmd:"omit,red=bytes"`,
+	body:             string `cmd:"omit,red=bytes"`,
+	expected_version: int    `cmd:"omit,nonneg"`,   // CAS version for update/archive
+	evidence:         string `cmd:"omit,red=bytes"`,
+	locked:           bool   `cmd:"omit"`,
+	unlock:           bool   `cmd:"omit"`,
+	why:              string `cmd:"omit,red=bytes"`,
+}
+
+Skill_Lint :: struct {
+	content: string `cmd:"red=bytes"`,
+}
+
+Skill_Graduate :: struct {
+	name:             string,
+	expected_version: int    `cmd:"omit,nonneg"`,
+	pinned:           bool   `cmd:"omit"`,
+	why:              string `cmd:"omit,red=bytes"`,
+}
+
+Skill_Record_Use :: struct {
+	name:           string,
+	version:        int    `cmd:"omit,nonneg"`,
+	trigger:        string,                     // "agent" | "user"
+	harness:        string,                     // "pi" | "claude" | "codex"
+	cost_delta_usd: f64    `cmd:"omit"`,        // non-negative USD delta
+}
+
+Memory_Recall :: struct {
+	prompt:     string `cmd:"red=len"`,
+	project_id: u64    `cmd:"omit"`,
+	limit:      int    `cmd:"omit,nonneg"`,
+}
+
+// ---- constants & runtime state ----
+
+SKILL_NAME_MAX :: 64
+SKILL_BODY_MAX :: 32 * 1024
+SKILL_DESC_MAX :: 512
+SKILL_EVIDENCE_MAX :: 512
+SKILL_DAILY_AGENT_WRITE_CAP :: 20
+SKILL_GRADUATE_MIN_USES :: 3
+MEMORY_RECALL_DEFAULT_LIMIT :: 3
+MEMORY_RECALL_MAX_LIMIT :: 5
+MEMORY_RECALL_MAX_CHARS :: 600
+
+// Overridable in tests.
+skill_daily_agent_cap := SKILL_DAILY_AGENT_WRITE_CAP
+
+@(private = "file")
+skills_mu: sync.Mutex
+
+// ---- data structures ----
+
+Skill_Meta :: struct {
+	name:         string,
+	description:  string,
+	version:      int,
+	created_by:   string, // "user" | "agent"
+	status:       string, // "draft" | "active" | "stale" | "archived"
+	locked:       bool,
+	pinned:       bool,
+	usage_count:  int,
+	last_used_ts: i64,
+	evidence:     string,
+}
+
+Skill_Stat :: struct {
+	usage_count:       int,
+	last_used_ts:      i64,
+	graduated_version: int,
+	version_uses:      int,
+	last_version:      int,
+}
+
+Skill_Record :: struct {
+	meta:             Skill_Meta,
+	effective_status: string, // "active" when draft & graduated_version == meta.version
+	always_listed:    bool,
+	rel_path:         string, // skills/<slug>/SKILL.md
+	abs_path:         string,
+	body:             string,
+}
+
+// ---- validation & paths ----
+
+skill_name_ok :: proc(s: string) -> bool {
+	if len(s) == 0 || len(s) > SKILL_NAME_MAX do return false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		is_alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !is_alnum do return false
+		} else {
+			if !is_alnum && c != '_' && c != '-' do return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+skill_status_ok :: proc(s: string) -> bool {
+	switch s {
+	case "draft", "active", "stale", "archived":
+		return true
+	}
+	return false
+}
+
+@(private = "package")
+skills_store_dir :: proc(allocator := context.temp_allocator) -> string {
+	main_root := state.settings.home_dir
+	if main_root == "" do main_root = notes_root()
+	if main_root == "" do main_root = notes_env_user()
+	if main_root == "" do return ""
+	trimmed := strings.trim_right(main_root, "/")
+	return fmt.aprintf("%s/skills", trimmed, allocator = allocator)
+}
+
+@(private = "file")
+skills_data_base_dir :: proc(allocator := context.temp_allocator) -> string {
+	if home_root != "" do return strings.trim_right(home_root, "/")
+	d := data_dir(allocator)
+	if d == "" do return ""
+	return strings.trim_right(d, "/")
+}
+
+skills_metrics_dir :: proc(allocator := context.temp_allocator) -> string {
+	d := skills_data_base_dir(context.temp_allocator)
+	if d == "" do return ""
+	return fmt.aprintf("%s/metrics", d, allocator = allocator)
+}
+
+skills_usage_log_path :: proc(allocator := context.temp_allocator) -> string {
+	d := skills_metrics_dir(context.temp_allocator)
+	if d == "" do return ""
+	return fmt.aprintf("%s/skill-usage.jsonl", d, allocator = allocator)
+}
+
+skills_stats_path :: proc(allocator := context.temp_allocator) -> string {
+	d := skills_metrics_dir(context.temp_allocator)
+	if d == "" do return ""
+	return fmt.aprintf("%s/skill-stats.json", d, allocator = allocator)
+}
+
+skills_harness_export_root :: proc(allocator := context.temp_allocator) -> string {
+	d := skills_data_base_dir(context.temp_allocator)
+	if d == "" do return ""
+	return fmt.aprintf("%s/harness-skills", d, allocator = allocator)
+}
+
+@(private = "file")
+skills_resolve_file_path :: proc(skills_dir, name: string) -> (abs_path, rel_path, err: string) {
+	if !skill_name_ok(name) do return "", "", "invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"
+	real_root, rerr := memory_ensure_dir_nofollow(skills_dir)
+	if rerr != "" do return "", "", rerr
+	sub := fmt.tprintf("%s/%s", real_root, name)
+	if memory_is_symlink_path(sub) do return "", "", "refused symlink in skills directory"
+	abs_path = fmt.tprintf("%s/SKILL.md", sub)
+	if memory_is_symlink_path(abs_path) do return "", "", "refused symlink for SKILL.md"
+	rel_path = fmt.tprintf("skills/%s/SKILL.md", name)
+	return abs_path, rel_path, ""
+}
+
+// ---- YAML frontmatter parsing & formatting ----
+
+@(private = "file")
+skill_unquote_yaml :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	s := strings.trim_space(raw)
+	if len(s) >= 2 && s[0] == '"' && s[len(s) - 1] == '"' {
+		inner := s[1:len(s) - 1]
+		b := strings.builder_make(allocator)
+		i := 0
+		for i < len(inner) {
+			if inner[i] == '\\' && i + 1 < len(inner) {
+				nx := inner[i + 1]
+				switch nx {
+				case '"':  strings.write_byte(&b, '"')
+				case '\\': strings.write_byte(&b, '\\')
+				case 'n':  strings.write_byte(&b, '\n')
+				case 't':  strings.write_byte(&b, '\t')
+				case:      strings.write_byte(&b, nx)
+				}
+				i += 2
+			} else {
+				strings.write_byte(&b, inner[i])
+				i += 1
+			}
+		}
+		return strings.to_string(b)
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s) - 1] == '\'' {
+		inner := s[1:len(s) - 1]
+		out, _ := strings.replace_all(inner, "''", "'", allocator)
+		return out
+	}
+	return allocator == context.temp_allocator ? s : strings.clone(s, allocator)
+}
+
+@(private = "file")
+skill_quote_yaml :: proc(s: string, allocator := context.temp_allocator) -> string {
+	clean := one_line(s, context.temp_allocator)
+	b := strings.builder_make(allocator)
+	strings.write_byte(&b, '"')
+	for i in 0 ..< len(clean) {
+		c := clean[i]
+		switch c {
+		case '"':  strings.write_string(&b, `\"`)
+		case '\\': strings.write_string(&b, `\\`)
+		case:      strings.write_byte(&b, c)
+		}
+	}
+	strings.write_byte(&b, '"')
+	return strings.to_string(b)
+}
+
+skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> (meta: Skill_Meta, body: string, ok: bool, err: string) {
+	norm, _ := strings.replace_all(raw, "\r\n", "\n", context.temp_allocator)
+	if !strings.has_prefix(norm, "---\n") {
+		return {}, "", false, "missing YAML frontmatter opening delimiter (---)"
+	}
+	rest := norm[4:]
+	end_idx := -1
+	lines := strings.split(rest, "\n", context.temp_allocator)
+	pos := 0
+	for l, idx in lines {
+		if strings.trim_space(l) == "---" {
+			end_idx = idx
+			break
+		}
+		pos += len(l) + 1
+	}
+	if end_idx < 0 {
+		return {}, "", false, "missing YAML frontmatter closing delimiter (---)"
+	}
+
+	meta = Skill_Meta{
+		version    = 1,
+		created_by = "user",
+		status     = "active",
+	}
+
+	for l in lines[:end_idx] {
+		lt := strings.trim_space(l)
+		if lt == "" || strings.has_prefix(lt, "#") do continue
+		colon := strings.index_byte(lt, ':')
+		if colon <= 0 do continue
+		k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
+		v := strings.trim_space(lt[colon + 1:])
+		switch k {
+		case "name":
+			meta.name = skill_unquote_yaml(v, allocator)
+		case "description":
+			meta.description = skill_unquote_yaml(v, allocator)
+		case "version":
+			sv := strings.trim_prefix(skill_unquote_yaml(v, context.temp_allocator), "v:")
+			if n, pok := strconv.parse_int(sv); pok && n > 0 {
+				meta.version = n
+			}
+		case "created_by":
+			cb := strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator)
+			if cb == "user" || cb == "agent" do meta.created_by = cb
+		case "status":
+			st := strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator)
+			if skill_status_ok(st) do meta.status = st
+		case "locked":
+			meta.locked = strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator) == "true"
+		case "pinned":
+			meta.pinned = strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator) == "true"
+		case "usage_count":
+			if n, pok := strconv.parse_int(skill_unquote_yaml(v, context.temp_allocator)); pok && n >= 0 {
+				meta.usage_count = n
+			}
+		case "last_used_ts":
+			if n, pok := strconv.parse_i64(skill_unquote_yaml(v, context.temp_allocator)); pok && n >= 0 {
+				meta.last_used_ts = n
+			}
+		case "evidence":
+			meta.evidence = skill_unquote_yaml(v, allocator)
+		}
+	}
+
+	body_start := pos + len(lines[end_idx])
+	if body_start < len(rest) && rest[body_start] == '\n' do body_start += 1
+	b_raw := body_start <= len(rest) ? strings.trim_space(rest[body_start:]) : ""
+	body = allocator == context.temp_allocator ? b_raw : strings.clone(b_raw, allocator)
+	return meta, body, true, ""
+}
+
+skill_format_markdown :: proc(meta: Skill_Meta, body: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, "---\n")
+	fmt.sbprintf(&b, "name: %s\n", meta.name)
+	fmt.sbprintf(&b, "description: %s\n", skill_quote_yaml(meta.description))
+	fmt.sbprintf(&b, "version: %d\n", max(1, meta.version))
+	fmt.sbprintf(&b, "created_by: %s\n", meta.created_by == "user" ? "user" : "agent")
+	fmt.sbprintf(&b, "status: %s\n", skill_status_ok(meta.status) ? meta.status : "draft")
+	fmt.sbprintf(&b, "locked: %v\n", meta.locked)
+	fmt.sbprintf(&b, "pinned: %v\n", meta.pinned)
+	fmt.sbprintf(&b, "usage_count: %d\n", max(0, meta.usage_count))
+	fmt.sbprintf(&b, "last_used_ts: %d\n", max(i64(0), meta.last_used_ts))
+	fmt.sbprintf(&b, "evidence: %s\n", skill_quote_yaml(meta.evidence))
+	strings.write_string(&b, "---\n\n")
+	trimmed_body := strings.trim_space(body)
+	if trimmed_body != "" {
+		strings.write_string(&b, trimmed_body)
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
+// ---- deterministic no-model skill linter ----
+
+@(private = "file")
+skill_line_numbered_step :: proc(line: string) -> (step_num: int, rest: string, ok: bool) {
+	t := strings.trim_left(line, " \t")
+	if len(t) < 3 do return 0, "", false
+	i := 0
+	for i < len(t) && t[i] >= '0' && t[i] <= '9' do i += 1
+	if i == 0 || i + 1 >= len(t) || t[i] != '.' do return 0, "", false
+	if t[i + 1] != ' ' && t[i + 1] != '\t' do return 0, "", false
+	n, pok := strconv.parse_int(t[:i])
+	if !pok || n <= 0 do return 0, "", false
+	r := strings.trim_space(t[i + 2:])
+	if r == "" do return 0, "", false
+	return n, r, true
+}
+
+@(private = "file")
+skill_has_inline_backtick_cmd :: proc(s: string) -> bool {
+	i := 0
+	for i < len(s) {
+		if s[i] == '`' {
+			end := strings.index_byte(s[i + 1:], '`')
+			if end > 0 {
+				inner := strings.trim_space(s[i + 1:i + 1 + end])
+				if len(inner) > 0 do return true
+				i += end + 2
+				continue
+			}
+			break
+		}
+		i += 1
+	}
+	return false
+}
+
+@(private = "file")
+skill_step_has_concrete_check :: proc(step_text: string) -> bool {
+	if strings.contains(step_text, "```") do return true
+	if skill_has_inline_backtick_cmd(step_text) do return true
+	low := strings.to_lower(step_text, context.temp_allocator)
+	for kw in ([]string{
+		"verify", "check", "expect", "exit 0", "assert",
+		"returns 0", "status 0", "passes", "confirm",
+	}) {
+		if strings.contains(low, kw) do return true
+	}
+	return false
+}
+
+@(private = "file")
+skill_is_table_sep :: proc(line: string) -> bool {
+	t := strings.trim_space(line)
+	if !strings.has_prefix(t, "|") do return false
+	has_dash := false
+	for i in 0 ..< len(t) {
+		c := t[i]
+		if c == '-' {
+			has_dash = true
+		} else if c != '|' && c != ':' && c != ' ' && c != '\t' {
+			return false
+		}
+	}
+	return has_dash
+}
+
+@(private = "file")
+skill_recovery_is_placeholder :: proc(line: string) -> (bad_phrase: string, hit: bool) {
+	low := strings.to_lower(strings.trim_space(line), context.temp_allocator)
+	if low == "" || strings.has_prefix(low, "#") || skill_is_table_sep(low) do return "", false
+
+	check_weak :: proc(s: string) -> (string, bool) {
+		c := strings.trim_right(strings.trim_space(s), ".!")
+		if c == "" do return "", false
+		for ph in ([]string{"try again", "try it again", "just retry"}) {
+			if strings.contains(c, ph) do return ph, true
+		}
+		for exact in ([]string{"retry", "retry it", "retry the command", "retry the step", "rerun", "rerun it", "re-run", "tbd", "todo", "n/a", "none", "see above"}) {
+			if c == exact do return exact, true
+		}
+		return "", false
+	}
+
+	// Check table cells individually when line is a Markdown table row.
+	if strings.has_prefix(low, "|") {
+		cells := strings.split(low, "|", context.temp_allocator)
+		for cell in cells {
+			if ph, ok := check_weak(cell); ok do return ph, true
+		}
+		return "", false
+	}
+
+	// Non-table bullet/paragraph line under Error Recovery.
+	clean := strings.trim_left(low, "-*+0123456789. \t")
+	if ph, ok := check_weak(clean); ok do return ph, true
+	if colon := strings.index_byte(clean, ':'); colon > 0 && colon + 1 < len(clean) {
+		if ph, ok := check_weak(clean[colon + 1:]); ok do return ph, true
+	}
+	return "", false
+}
+
+// Deterministic no-model skill linter (Uber addition to #192 A4):
+//   1. Write safety scan (secrets, PEM, bidi/invisible/control Unicode, prompt injection).
+//   2. Valid YAML frontmatter with valid slug `name` and non-empty `description`.
+//   3. Contains numbered steps (1., 2., ...).
+//   4. Each numbered step includes a concrete command or verifiable check.
+//   5. Contains an `## Error Recovery` / `## Troubleshooting` section or `| Error | Recovery |`
+//      table with concrete recovery actions (explicitly rejecting placeholders like "try again" / "retry").
+skill_lint_markdown :: proc(content: string, allocator := context.temp_allocator) -> (issues: []string, ok: bool) {
+	out := make([dynamic]string, allocator)
+
+	// 1. Write safety scan (reusing A2 scanner with multi-line Markdown body support)
+	if scan_err := memory_scan_write_text_opts(content, SKILL_BODY_MAX, allow_tabs = true); scan_err != "" {
+		append(&out, strings.clone(scan_err, allocator))
+	}
+
+	// 2. Frontmatter validation
+	meta, body, fm_ok, fm_err := skill_parse_frontmatter(content)
+	if !fm_ok {
+		append(&out, strings.clone(fm_err, allocator))
+		return out[:], false
+	}
+	if !skill_name_ok(meta.name) {
+		append(&out, strings.clone("frontmatter `name` must be a valid slug ([a-z0-9][a-z0-9_-]{0,63})", allocator))
+	}
+	if strings.trim_space(meta.description) == "" {
+		append(&out, strings.clone("frontmatter `description` must be non-empty", allocator))
+	} else if len(meta.description) > SKILL_DESC_MAX {
+		append(&out, fmt.aprintf("frontmatter `description` exceeds %d bytes", SKILL_DESC_MAX, allocator = allocator))
+	}
+
+	// 3 & 4. Numbered steps with concrete commands/checks
+	Step_Block :: struct {
+		num:  int,
+		text: strings.Builder,
+	}
+	steps := make([dynamic]Step_Block, context.temp_allocator)
+	in_fence := false
+	in_recovery := false
+	has_recovery_heading := false
+	has_recovery_table := false
+	recovery_action_lines := 0
+
+	lines := strings.split_lines(body, context.temp_allocator)
+	for raw_line in lines {
+		t := strings.trim_space(raw_line)
+		if strings.has_prefix(t, "```") {
+			in_fence = !in_fence
+			if len(steps) > 0 && !in_recovery {
+				strings.write_byte(&steps[len(steps) - 1].text, '\n')
+				strings.write_string(&steps[len(steps) - 1].text, raw_line)
+			}
+			continue
+		}
+
+		if !in_fence && strings.has_prefix(t, "#") {
+			low_h := strings.to_lower(strings.trim_left(t, "# \t"), context.temp_allocator)
+			if strings.has_prefix(low_h, "error recovery") || strings.has_prefix(low_h, "troubleshooting") || strings.has_prefix(low_h, "error-recovery") {
+				in_recovery = true
+				has_recovery_heading = true
+			} else {
+				in_recovery = false
+			}
+			continue
+		}
+
+		// Detect standalone | Error | Recovery | table even outside a dedicated heading
+		if !in_fence && strings.has_prefix(t, "|") {
+			low_t := strings.to_lower(t, context.temp_allocator)
+			if (strings.contains(low_t, "| error") || strings.contains(low_t, "| symptom") || strings.contains(low_t, "| failure")) &&
+			   (strings.contains(low_t, "| recovery") || strings.contains(low_t, "| fix") || strings.contains(low_t, "| action")) {
+				has_recovery_table = true
+				in_recovery = true
+				continue
+			}
+		}
+
+		if in_recovery {
+			if t == "" || skill_is_table_sep(t) do continue
+			// Skip table header row if we already entered via heading
+			low_t := strings.to_lower(t, context.temp_allocator)
+			if strings.has_prefix(low_t, "|") &&
+			   (strings.contains(low_t, "| error") || strings.contains(low_t, "| symptom")) &&
+			   (strings.contains(low_t, "| recovery") || strings.contains(low_t, "| fix") || strings.contains(low_t, "| action")) {
+				has_recovery_table = true
+				continue
+			}
+			if bad, is_bad := skill_recovery_is_placeholder(t); is_bad {
+				append(&out, fmt.aprintf("error recovery contains useless placeholder %q; provide a concrete recovery action", bad, allocator = allocator))
+			} else {
+				recovery_action_lines += 1
+			}
+			continue
+		}
+
+		if !in_fence {
+			if n, _, is_step := skill_line_numbered_step(raw_line); is_step {
+				sb := strings.builder_make(context.temp_allocator)
+				strings.write_string(&sb, raw_line)
+				append(&steps, Step_Block{num = n, text = sb})
+				continue
+			}
+		}
+
+		if len(steps) > 0 {
+			strings.write_byte(&steps[len(steps) - 1].text, '\n')
+			strings.write_string(&steps[len(steps) - 1].text, raw_line)
+		}
+	}
+
+	if len(steps) < 2 {
+		append(&out, strings.clone("skill must contain at least 2 numbered steps (1., 2., ...)", allocator))
+	} else {
+		for &st in steps {
+			if !skill_step_has_concrete_check(strings.to_string(st.text)) {
+				append(&out, fmt.aprintf("step %d must include a concrete command (backticks/code block) or verifiable check (verify/check/expect/exit 0/assert)", st.num, allocator = allocator))
+			}
+		}
+	}
+
+	// 5. Error Recovery section / table check
+	if !has_recovery_heading && !has_recovery_table {
+		append(&out, strings.clone("skill must include an `## Error Recovery` (or `## Troubleshooting` / `| Error | Recovery |` table) section", allocator))
+	} else if recovery_action_lines == 0 {
+		append(&out, strings.clone("error recovery section must include at least one concrete recovery action", allocator))
+	}
+
+	return out[:], len(out) == 0
+}
+
+// ---- runtime usage stats (<data_dir>/metrics/skill-stats.json) ----
+// Stored separately from SKILL.md so skill_record_use NEVER modifies SKILL.md out-of-band
+// and ledger_check always stays clean!
+
+@(private = "file")
+skills_stats_load_locked :: proc(allocator := context.temp_allocator) -> map[string]Skill_Stat {
+	stats := make(map[string]Skill_Stat, 16, allocator)
+	p := skills_stats_path()
+	if p == "" do return stats
+	raw, exists, err := memory_read_text_nofollow(p)
+	if err != "" || !exists || strings.trim_space(raw) == "" do return stats
+	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
+	if perr != nil do return stats
+	root, ok := val.(json.Object)
+	if !ok do return stats
+	for k, v in root {
+		if !skill_name_ok(k) do continue
+		o, is_obj := v.(json.Object)
+		if !is_obj do continue
+		st: Skill_Stat
+		if uc, uok := o["usage_count"].(json.Integer); uok && uc >= 0 do st.usage_count = int(uc)
+		else if ucf, ufok := o["usage_count"].(json.Float); ufok && ucf >= 0 do st.usage_count = int(ucf)
+		if ts, tok := o["last_used_ts"].(json.Integer); tok && ts >= 0 do st.last_used_ts = i64(ts)
+		else if tsf, tfok := o["last_used_ts"].(json.Float); tfok && tsf >= 0 do st.last_used_ts = i64(tsf)
+		if gv, gok := o["graduated_version"].(json.Integer); gok && gv >= 0 do st.graduated_version = int(gv)
+		else if gvf, gfok := o["graduated_version"].(json.Float); gfok && gvf >= 0 do st.graduated_version = int(gvf)
+		if vu, vok := o["version_uses"].(json.Integer); vok && vu >= 0 do st.version_uses = int(vu)
+		else if vuf, vfok := o["version_uses"].(json.Float); vfok && vuf >= 0 do st.version_uses = int(vuf)
+		if lv, lok := o["last_version"].(json.Integer); lok && lv >= 0 do st.last_version = int(lv)
+		else if lvf, lfok := o["last_version"].(json.Float); lfok && lvf >= 0 do st.last_version = int(lvf)
+		stats[strings.clone(k, allocator)] = st
+	}
+	return stats
+}
+
+@(private = "file")
+skills_stats_save_locked :: proc(stats: map[string]Skill_Stat) -> (ok: bool, err: string) {
+	mdir := skills_metrics_dir()
+	if mdir == "" do return false, "data directory is not available"
+	p := skills_stats_path()
+	keys := make([dynamic]string, 0, len(stats), context.temp_allocator)
+	for k in stats do append(&keys, k)
+	slice.sort(keys[:])
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '{')
+	for k, i in keys {
+		if i > 0 do strings.write_byte(&b, ',')
+		st := stats[k]
+		json_quote(&b, k)
+		fmt.sbprintf(&b, `:{{"usage_count":%d,"last_used_ts":%d,"graduated_version":%d,"version_uses":%d,"last_version":%d}}`,
+			st.usage_count, st.last_used_ts, st.graduated_version, st.version_uses, st.last_version)
+	}
+	strings.write_string(&b, "}\n")
+	return memory_write_atomic(mdir, p, strings.to_string(b))
+}
+
+// ---- scanning skills & cross-harness serving ----
+
+@(private = "file")
+skill_effective_status :: proc(meta: Skill_Meta, st: Skill_Stat) -> string {
+	if meta.status == "draft" && st.graduated_version > 0 && st.graduated_version == meta.version {
+		return "active"
+	}
+	return meta.status
+}
+
+@(private = "file")
+skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records: [dynamic]Skill_Record, err: string) {
+	records = make([dynamic]Skill_Record, allocator)
+	sdir := skills_store_dir()
+	if sdir == "" || !os.is_dir(sdir) do return records, ""
+	if memory_is_symlink_path(sdir) do return records, "skills directory is a symlink"
+	real_root := fs_real(sdir)
+	if real_root == "" do return records, ""
+	real_root = strings.trim_right(real_root, "/")
+
+	stats := skills_stats_load_locked(context.temp_allocator)
+
+	d := posix.opendir(strings.clone_to_cstring(real_root, context.temp_allocator))
+	if d == nil do return records, ""
+	defer posix.closedir(d)
+
+	names := make([dynamic]string, context.temp_allocator)
+	for {
+		ent := posix.readdir(d)
+		if ent == nil do break
+		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
+		if nm == "." || nm == ".." || !skill_name_ok(nm) do continue
+		append(&names, nm)
+	}
+	slice.sort(names[:])
+
+	for nm in names {
+		sub := fmt.tprintf("%s/%s", real_root, nm)
+		if memory_is_symlink_path(sub) || !os.is_dir(sub) do continue
+		real_sub := fs_real(sub)
+		if real_sub == "" || !strings.has_prefix(real_sub, fmt.tprintf("%s/", real_root)) do continue
+		f := fmt.tprintf("%s/SKILL.md", real_sub)
+		raw, exists, rerr := memory_read_text_nofollow(f, context.temp_allocator)
+		if rerr != "" || !exists do continue
+		meta, body, fm_ok, _ := skill_parse_frontmatter(raw, allocator)
+		if !fm_ok do continue
+		// Always key skill identity on the validated directory slug `nm` (ignoring mismatched frontmatter `name:`).
+		meta.name = strings.clone(nm, allocator)
+		st := stats[nm]
+		if st.usage_count > meta.usage_count do meta.usage_count = st.usage_count
+		if st.last_used_ts > meta.last_used_ts do meta.last_used_ts = st.last_used_ts
+		eff := skill_effective_status(meta, st)
+		append(&records, Skill_Record{
+			meta             = meta,
+			effective_status = eff,
+			always_listed    = eff == "active",
+			rel_path         = fmt.aprintf("skills/%s/SKILL.md", nm, allocator = allocator),
+			abs_path         = strings.clone(f, allocator),
+			body             = body,
+		})
+	}
+	return records, ""
+}
+
+// Exports ONLY effective `status: active` skills to Deckhand's managed harness-skills directory
+// (<data_dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md), keeping `draft` skills reachable
+// via search/recall without always-listing them, and NEVER overwriting user-owned skills outside
+// Deckhand's managed root.
+skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: string) {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	return skills_sync_harnesses_locked(export_root)
+}
+
+@(private = "file")
+skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, err: string) {
+	root := export_root != "" ? strings.trim_right(export_root, "/") : skills_harness_export_root()
+	if root == "" do return 0, ""
+
+	records, serr := skills_scan_all_locked(context.temp_allocator)
+	if serr != "" do return 0, serr
+
+	active_set := make(map[string]Skill_Record, len(records), context.temp_allocator)
+	for rec in records {
+		if rec.effective_status == "active" {
+			active_set[rec.meta.name] = rec
+		}
+	}
+	active_count = len(active_set)
+
+	real_export, rerr := memory_ensure_dir_nofollow(root)
+	if rerr != "" do return active_count, rerr
+
+	for harness in ([3]string{"pi", "claude", "codex"}) {
+		hdir := fmt.tprintf("%s/%s", real_export, harness)
+		real_hdir, herr := memory_ensure_dir_nofollow(hdir)
+		if herr != "" do return active_count, herr
+
+		// Remove stale managed skill copies that are no longer active.
+		if dp := posix.opendir(strings.clone_to_cstring(real_hdir, context.temp_allocator)); dp != nil {
+			defer posix.closedir(dp)
+			for {
+				ent := posix.readdir(dp)
+				if ent == nil do break
+				nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
+				if nm == "." || nm == ".." || !skill_name_ok(nm) do continue
+				if !(nm in active_set) {
+					stale_dir := fmt.tprintf("%s/%s", real_hdir, nm)
+					st: posix.stat_t
+					if posix.lstat(strings.clone_to_cstring(stale_dir, context.temp_allocator), &st) != .OK ||
+					   posix.S_ISLNK(st.st_mode) || !posix.S_ISDIR(st.st_mode) {
+						continue
+					}
+					stale_file := fmt.tprintf("%s/SKILL.md", stale_dir)
+					fst: posix.stat_t
+					if posix.lstat(strings.clone_to_cstring(stale_file, context.temp_allocator), &fst) == .OK &&
+					   !posix.S_ISLNK(fst.st_mode) && posix.S_ISREG(fst.st_mode) {
+						_ = posix.unlink(strings.clone_to_cstring(stale_file, context.temp_allocator))
+					}
+					_ = posix.rmdir(strings.clone_to_cstring(stale_dir, context.temp_allocator))
+				}
+			}
+		}
+
+		// Write active skills atomically inside Deckhand's managed export directory.
+		for name, rec in active_set {
+			dest_dir := fmt.tprintf("%s/%s", real_hdir, name)
+			dest_file := fmt.tprintf("%s/SKILL.md", dest_dir)
+			out_meta := rec.meta
+			out_meta.status = "active"
+			content := skill_format_markdown(out_meta, rec.body)
+			if wok, werr := memory_write_atomic(real_export, dest_file, content); !wok {
+				return active_count, werr
+			}
+		}
+	}
+	return active_count, ""
+}
+
+// ---- command handlers ----
+
+skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
+	status_filter := strings.to_lower(strings.trim_space(c.status), context.temp_allocator)
+	if status_filter != "" && !skill_status_ok(status_filter) {
+		return fail("status must be draft, active, stale, or archived"), false
+	}
+
+	sync.lock(&skills_mu)
+	records, serr := skills_scan_all_locked(context.temp_allocator)
+	sync.unlock(&skills_mu)
+	if serr != "" do return fail(serr), false
+
+	active_count := 0
+	draft_count := 0
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"skills":[`)
+	n := 0
+	for rec in records {
+		if rec.effective_status == "active" do active_count += 1
+		if rec.effective_status == "draft" do draft_count += 1
+		if status_filter != "" && rec.effective_status != status_filter do continue
+		if n > 0 do strings.write_byte(&b, ',')
+		strings.write_byte(&b, '{')
+		strings.write_string(&b, `"name":`); json_quote(&b, rec.meta.name)
+		strings.write_string(&b, `,"description":`); json_quote(&b, memory_redact(rec.meta.description))
+		fmt.sbprintf(&b, `,"version":%d`, rec.meta.version)
+		strings.write_string(&b, `,"created_by":`); json_quote(&b, rec.meta.created_by)
+		strings.write_string(&b, `,"status":`); json_quote(&b, rec.effective_status)
+		fmt.sbprintf(&b, `,"always_listed":%v,"locked":%v,"pinned":%v,"usage_count":%d,"last_used_ts":%d`,
+			rec.always_listed, rec.meta.locked, rec.meta.pinned, rec.meta.usage_count, rec.meta.last_used_ts)
+		strings.write_string(&b, `,"evidence":`); json_quote(&b, memory_redact(rec.meta.evidence))
+		strings.write_string(&b, `,"path":`); json_quote(&b, rec.rel_path)
+		strings.write_byte(&b, '}')
+		n += 1
+	}
+	fmt.sbprintf(&b, `],"active_count":%d,"draft_count":%d,"total":%d}}`, active_count, draft_count, n)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+skill_lint_apply :: proc(c: Skill_Lint, caller: Caller) -> (Result, bool) {
+	issues, ok := skill_lint_markdown(c.content)
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"ok":%v,"issues":[`, ok)
+	for iss, i in issues {
+		if i > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, iss)
+	}
+	strings.write_string(&b, "]}")
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+@(private = "file")
+skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string) -> (cid: u64, err: string) {
+	lid := fmt.tprintf("skill:%s", name)
+
+	// Phase 0: baseline snapshot for pre-existing untracked files so one-click Undo works.
+	if prev_exists && !ledger_has_entry(lid) {
+		base_items := [1]Ledger_Record_Item{{
+			id           = lid,
+			kind         = .Skill,
+			path         = abs_path,
+			who          = "baseline",
+			why          = "initial pre-write snapshot",
+			diff_summary = "baseline",
+		}}
+		if _, bok, berr := ledger_record_batch_internal(base_items[:]); !bok {
+			return 0, berr
+		}
+	}
+
+	// Phase 1: atomic 0600 O_NOFOLLOW write.
+	if wok, werr := memory_write_atomic(skills_dir, abs_path, next_raw); !wok {
+		return 0, werr
+	}
+
+	// Phase 2: record in shared ledger; rollback file on failure.
+	items := [1]Ledger_Record_Item{{
+		id           = lid,
+		kind         = .Skill,
+		path         = abs_path,
+		who          = who,
+		why          = why,
+		diff_summary = summary,
+	}}
+	entries, lok, lerr := ledger_record_batch_internal(items[:])
+	if !lok {
+		memory_restore_file(skills_dir, abs_path, prev_raw, prev_exists)
+		return 0, lerr
+	}
+	if len(entries) > 0 do cid = entries[0].change_id
+
+	// Phase 3: trigger FTS5 index refresh and cross-harness active export.
+	memory_sync_trigger()
+	_, _ = skills_sync_harnesses_locked()
+	return cid, ""
+}
+
+skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
+	is_local := memory_is_local_user(caller)
+	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
+	switch op {
+	case "add", "update", "archive":
+	case:
+		return fail("op must be add, update, or archive"), false
+	}
+
+	name := strings.trim_space(c.name)
+	if !skill_name_ok(name) {
+		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
+	}
+
+	if !is_local && !atlas_learning_active() {
+		return fail("Atlas learning is off or paused"), false
+	}
+
+	if (c.locked || c.unlock) && !is_local {
+		return fail("only the local user can lock or unlock skills"), false
+	}
+	if c.locked && c.unlock {
+		return fail("cannot set both locked and unlock"), false
+	}
+
+	dial := safety_dial_of(.Atlas_Skills)
+	if !is_local && dial == .Strict {
+		return fail("strict mode requires user approval for skill writes"), false
+	}
+
+	raw_dir := skills_store_dir()
+	if raw_dir == "" do return fail("notes root is not configured"), false
+	skills_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return fail(derr), false
+
+	abs_path, rel_path, perr := skills_resolve_file_path(skills_dir, name)
+	if perr != "" do return fail(perr), false
+
+	if op == "update" || op == "archive" {
+		if c.expected_version <= 0 {
+			return fail("expected_version (> 0) is required for compare-and-swap on update and archive"), false
+		}
+	}
+
+	who := memory_who_label(caller)
+	why := strings.trim_space(c.why)
+	if why == "" do why = fmt.tprintf("skill_write %s %s", op, name)
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	// Daily agent write cap
+	if !is_local {
+		recent := ledger_count_recent_changes(.Skill, 86400, exclude_user = true)
+		if recent >= skill_daily_agent_cap {
+			return fail(fmt.tprintf("daily skill write limit reached (%d/%d changes in 24h)", recent, skill_daily_agent_cap)), false
+		}
+	}
+
+	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path)
+	if rerr != "" do return fail(rerr), false
+
+	existing_meta: Skill_Meta
+	existing_body := ""
+	if prev_exists {
+		fm_ok: bool
+		fm_err: string
+		existing_meta, existing_body, fm_ok, fm_err = skill_parse_frontmatter(prev_raw)
+		if !fm_ok do return fail(fmt.tprintf("existing SKILL.md has invalid frontmatter: %s", fm_err)), false
+	}
+
+	next_meta: Skill_Meta
+	next_body := ""
+	summary := ""
+
+	switch op {
+	case "add":
+		if prev_exists {
+			return fail(fmt.tprintf("skill %q already exists; use op=update with expected_version=%d", name, existing_meta.version)), false
+		}
+		desc := strings.trim_space(c.description)
+		if desc == "" do return fail("description is required for op=add"), false
+		if len(desc) > SKILL_DESC_MAX do return fail(fmt.tprintf("description exceeds %d bytes", SKILL_DESC_MAX)), false
+		if serr := memory_scan_write_text_opts(desc, SKILL_DESC_MAX, allow_tabs = false); serr != "" {
+			return fail(serr), false
+		}
+		ev := strings.trim_space(c.evidence)
+		if ev != "" {
+			if serr := memory_scan_write_text_opts(ev, SKILL_EVIDENCE_MAX, allow_tabs = false); serr != "" {
+				return fail(serr), false
+			}
+		}
+		next_body = strings.trim_space(c.body)
+		if next_body == "" do return fail("body is required for op=add"), false
+
+		next_meta = Skill_Meta{
+			name       = name,
+			description = desc,
+			version    = 1,
+			created_by = is_local ? "user" : "agent",
+			status     = is_local ? "active" : "draft",
+			locked     = is_local && c.locked,
+			pinned     = false,
+			evidence   = ev,
+		}
+		summary = fmt.tprintf("add skill:%s v1 (%s)", name, next_meta.status)
+
+	case "update":
+		if !prev_exists {
+			return fail(fmt.tprintf("skill %q not found", name)), false
+		}
+		if existing_meta.version != c.expected_version {
+			return fail(fmt.tprintf("version conflict: expected v%d, current is v%d", c.expected_version, existing_meta.version)), false
+		}
+		if existing_meta.locked && !is_local {
+			return fail("skill is locked; only the local user can edit or unlock it"), false
+		}
+		if !is_local && dial == .Balanced && existing_meta.created_by == "user" {
+			return fail("balanced mode refuses agent edits to user-owned skills"), false
+		}
+
+		next_meta = existing_meta
+		next_meta.name = name
+		next_meta.version += 1
+		if desc := strings.trim_space(c.description); desc != "" {
+			if len(desc) > SKILL_DESC_MAX do return fail(fmt.tprintf("description exceeds %d bytes", SKILL_DESC_MAX)), false
+			if serr := memory_scan_write_text_opts(desc, SKILL_DESC_MAX, allow_tabs = false); serr != "" {
+				return fail(serr), false
+			}
+			next_meta.description = desc
+		}
+		if ev := strings.trim_space(c.evidence); ev != "" {
+			if serr := memory_scan_write_text_opts(ev, SKILL_EVIDENCE_MAX, allow_tabs = false); serr != "" {
+				return fail(serr), false
+			}
+			next_meta.evidence = ev
+		}
+		if is_local {
+			if c.locked do next_meta.locked = true
+			else if c.unlock do next_meta.locked = false
+		} else {
+			// Agent updates ALWAYS reset status back to draft until re-graduated or approved by user.
+			next_meta.status = "draft"
+		}
+		next_body = strings.trim_space(c.body) != "" ? strings.trim_space(c.body) : existing_body
+		summary = fmt.tprintf("update skill:%s v%d", name, next_meta.version)
+
+	case "archive":
+		if !prev_exists {
+			return fail(fmt.tprintf("skill %q not found", name)), false
+		}
+		if existing_meta.version != c.expected_version {
+			return fail(fmt.tprintf("version conflict: expected v%d, current is v%d", c.expected_version, existing_meta.version)), false
+		}
+		if existing_meta.locked && !is_local {
+			return fail("skill is locked; only the local user can archive it"), false
+		}
+		if !is_local && dial == .Balanced && existing_meta.created_by == "user" {
+			return fail("balanced mode refuses agent archiving of user-owned skills"), false
+		}
+		next_meta = existing_meta
+		next_meta.name = name
+		next_meta.version += 1
+		next_meta.status = "archived"
+		next_meta.pinned = false
+		next_body = existing_body
+		summary = fmt.tprintf("archive skill:%s v%d", name, next_meta.version)
+	}
+
+	next_raw := skill_format_markdown(next_meta, next_body)
+
+	// Write safety scan on full rendered SKILL.md for all add/update writes.
+	if op == "add" || op == "update" {
+		if serr := memory_scan_write_text_opts(next_raw, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
+			return fail(serr), false
+		}
+		// Deterministic no-model skill linter for agent-written skills.
+		if !is_local {
+			issues, lint_ok := skill_lint_markdown(next_raw)
+			if !lint_ok {
+				return fail(fmt.tprintf("skill lint failed: %s", strings.join(issues, "; ", context.temp_allocator))), false
+			}
+		}
+	}
+
+	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, who, why, summary)
+	if cerr != "" do return fail(cerr), false
+
+	// Balanced mode announces agent skill writes via notification (+ Change Log via ledger above).
+	if !is_local && dial == .Balanced {
+		notify_info("Atlas Skills", fmt.tprintf("%s (%s)", summary, who))
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '{')
+	strings.write_string(&b, `"name":`); json_quote(&b, next_meta.name)
+	fmt.sbprintf(&b, `,"version":%d`, next_meta.version)
+	strings.write_string(&b, `,"status":`); json_quote(&b, next_meta.status)
+	strings.write_string(&b, `,"created_by":`); json_quote(&b, next_meta.created_by)
+	fmt.sbprintf(&b, `,"locked":%v,"pinned":%v`, next_meta.locked, next_meta.pinned)
+	strings.write_string(&b, `,"path":`); json_quote(&b, rel_path)
+	fmt.sbprintf(&b, `,"change_id":%d}}`, cid)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+skill_graduate_apply :: proc(c: Skill_Graduate, caller: Caller) -> (Result, bool) {
+	name := strings.trim_space(c.name)
+	if !skill_name_ok(name) {
+		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
+	}
+
+	raw_dir := skills_store_dir()
+	if raw_dir == "" do return fail("notes root is not configured"), false
+	skills_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return fail(derr), false
+
+	abs_path, rel_path, perr := skills_resolve_file_path(skills_dir, name)
+	if perr != "" do return fail(perr), false
+
+	who := memory_who_label(caller)
+	why := strings.trim_space(c.why)
+	if why == "" do why = fmt.tprintf("graduate skill:%s", name)
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path)
+	if rerr != "" do return fail(rerr), false
+	if !prev_exists do return fail(fmt.tprintf("skill %q not found", name)), false
+
+	meta, body, fm_ok, fm_err := skill_parse_frontmatter(prev_raw)
+	if !fm_ok do return fail(fm_err), false
+	if c.expected_version > 0 && meta.version != c.expected_version {
+		return fail(fmt.tprintf("version conflict: expected v%d, current is v%d", c.expected_version, meta.version)), false
+	}
+	if meta.status == "archived" {
+		return fail("cannot graduate an archived skill"), false
+	}
+
+	stats := skills_stats_load_locked(context.temp_allocator)
+	if st, has := stats[name]; has {
+		if st.usage_count > meta.usage_count do meta.usage_count = st.usage_count
+		if st.last_used_ts > meta.last_used_ts do meta.last_used_ts = st.last_used_ts
+	}
+
+	meta.name = name
+	meta.version += 1
+	meta.status = "active"
+	if c.pinned do meta.pinned = true
+
+	next_raw := skill_format_markdown(meta, body)
+	summary := fmt.tprintf("graduate skill:%s v%d (active%s)", name, meta.version, meta.pinned ? ", pinned" : "")
+	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, who, why, summary)
+	if cerr != "" do return fail(cerr), false
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '{')
+	strings.write_string(&b, `"name":`); json_quote(&b, meta.name)
+	fmt.sbprintf(&b, `,"version":%d,"status":"active","pinned":%v,"usage_count":%d`, meta.version, meta.pinned, meta.usage_count)
+	strings.write_string(&b, `,"path":`); json_quote(&b, rel_path)
+	fmt.sbprintf(&b, `,"change_id":%d}}`, cid)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, bool) {
+	is_local := memory_is_local_user(caller)
+	if !is_local && !atlas_learning_active() {
+		return fail("Atlas learning is off or paused"), false
+	}
+
+	name := strings.trim_space(c.name)
+	if !skill_name_ok(name) {
+		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
+	}
+	trigger := strings.to_lower(strings.trim_space(c.trigger), context.temp_allocator)
+	if trigger != "agent" && trigger != "user" {
+		return fail("trigger must be agent or user"), false
+	}
+	if !is_local && trigger == "user" {
+		return fail("non-local callers cannot set trigger=user"), false
+	}
+	harness := strings.to_lower(strings.trim_space(c.harness), context.temp_allocator)
+	if harness != "pi" && harness != "claude" && harness != "codex" {
+		return fail("harness must be pi, claude, or codex"), false
+	}
+	if math.is_nan(c.cost_delta_usd) || math.is_inf(c.cost_delta_usd, 0) || c.cost_delta_usd < 0 {
+		return fail("cost_delta_usd must be a non-negative finite number"), false
+	}
+
+	raw_dir := skills_store_dir()
+	if raw_dir == "" do return fail("notes root is not configured"), false
+	skills_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return fail(derr), false
+
+	abs_path, _, perr := skills_resolve_file_path(skills_dir, name)
+	if perr != "" do return fail(perr), false
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	raw_skill, exists, rerr := memory_read_text_nofollow(abs_path)
+	if rerr != "" do return fail(rerr), false
+	if !exists do return fail(fmt.tprintf("skill %q not found", name)), false
+
+	meta, _, fm_ok, fm_err := skill_parse_frontmatter(raw_skill)
+	if !fm_ok do return fail(fm_err), false
+	if meta.status == "archived" do return fail("cannot record use of an archived skill"), false
+
+	ver := c.version > 0 ? c.version : meta.version
+	now_t := time.now()
+	now_unix := time.time_to_unix(now_t)
+
+	// 1. Append strictly privacy-safe usage event to <data_dir>/metrics/skill-usage.jsonl.
+	//    NEVER stores prompt text, arguments, or file contents!
+	mdir := skills_metrics_dir()
+	if mdir == "" do return fail("data directory is not available"), false
+	if _, merr := memory_ensure_dir_nofollow(mdir); merr != "" {
+		return fail(merr), false
+	}
+	log_path := skills_usage_log_path()
+	eb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&eb, `{"ts":`); json_quote(&eb, log_stamp(now_t))
+	strings.write_string(&eb, `,"skill":`); json_quote(&eb, name)
+	fmt.sbprintf(&eb, `,"version":%d`, ver)
+	strings.write_string(&eb, `,"trigger":`); json_quote(&eb, trigger)
+	strings.write_string(&eb, `,"harness":`); json_quote(&eb, harness)
+	fmt.sbprintf(&eb, `,"cost_delta_usd":%.6f}}`, c.cost_delta_usd)
+	memory_metrics_append_to(log_path, strings.to_string(eb))
+
+	// 2. Update dynamic usage counters in <data_dir>/metrics/skill-stats.json (NOT SKILL.md!)
+	//    so ledger_check never flags usage bumps as out_of_band.
+	stats := skills_stats_load_locked(context.temp_allocator)
+	cur := stats[name]
+	prev_count := max(meta.usage_count, cur.usage_count)
+	next_count := prev_count + 1
+	ver_uses := cur.last_version == meta.version ? cur.version_uses + 1 : 1
+	grad_ver := cur.graduated_version
+	was_active := skill_effective_status(meta, cur) == "active"
+	// Under Safety_Dial.Strict, NEVER auto-graduate via skill_record_use (only explicit local user skill_graduate).
+	// Under .Balanced / .Free, auto-graduate only after SKILL_GRADUATE_MIN_USES on the current version.
+	if meta.status == "draft" && safety_dial_of(.Atlas_Skills) != .Strict && ver_uses >= SKILL_GRADUATE_MIN_USES {
+		grad_ver = meta.version
+	}
+	next_stat := Skill_Stat{
+		usage_count       = next_count,
+		last_used_ts      = now_unix,
+		graduated_version = grad_ver,
+		version_uses      = ver_uses,
+		last_version      = meta.version,
+	}
+	stats[name] = next_stat
+	if sok, serr := skills_stats_save_locked(stats); !sok {
+		return fail(serr), false
+	}
+
+	eff_status := skill_effective_status(meta, next_stat)
+	graduated := meta.status == "draft" && !was_active && eff_status == "active"
+	if graduated {
+		_, _ = skills_sync_harnesses_locked()
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '{')
+	strings.write_string(&b, `"skill":`); json_quote(&b, name)
+	fmt.sbprintf(&b, `,"version":%d,"usage_count":%d,"last_used_ts":%d`, ver, next_count, now_unix)
+	strings.write_string(&b, `,"status":`); json_quote(&b, eff_status)
+	fmt.sbprintf(&b, `,"graduated":%v}}`, graduated)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// ---- prompt-time no-model recall (memory_recall, <= 600 chars) ----
+
+@(private = "file")
+memory_recall_empty_result :: proc() -> Result {
+	return {ok = true, data = `{"ok":true,"context":"","hits":[],"chars":0}`}
+}
+
+@(private = "file")
+memory_recall_extract_project_tag :: proc(text: string) -> string {
+	idx := strings.index(text, "project:")
+	if idx < 0 do return ""
+	rest := text[idx + 8:]
+	end := 0
+	for end < len(rest) {
+		c := rest[end]
+		if c == ' ' || c == ']' || c == '\t' || c == '\n' || c == '\r' do break
+		end += 1
+	}
+	return strings.to_lower(rest[:end], context.temp_allocator)
+}
+
+@(private = "file")
+memory_recall_filter_project_lines :: proc(body, scope_proj_tag: string) -> (filtered: string, any_kept: bool) {
+	if scope_proj_tag == "" do return body, true
+	lines := strings.split_lines(body, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	kept := 0
+	for l in lines {
+		lt := strings.trim_space(l)
+		if lt == "" do continue
+		ptag := memory_recall_extract_project_tag(lt)
+		if ptag != "" && ptag != scope_proj_tag do continue
+		if kept > 0 do strings.write_byte(&b, '\n')
+		strings.write_string(&b, lt)
+		kept += 1
+	}
+	return strings.to_string(b), kept > 0
+}
+
+@(private = "file")
+memory_recall_skill_slug_from_title :: proc(title: string) -> string {
+	t := strings.trim_prefix(title, "skills/")
+	if slash := strings.index_byte(t, '/'); slash > 0 {
+		slug := t[:slash]
+		if skill_name_ok(slug) do return slug
+	}
+	return ""
+}
+
+@(private = "file")
+memory_recall_best_line :: proc(body: string, tokens: []string) -> string {
+	lines := strings.split_lines(body, context.temp_allocator)
+	best := ""
+	best_hits := -1
+	for raw_l in lines {
+		lt := strings.trim_space(raw_l)
+		if lt == "" || strings.has_prefix(lt, "#") do continue
+		low := strings.to_lower(lt, context.temp_allocator)
+		hits := 0
+		for tok in tokens {
+			if len(tok) < 2 do continue
+			if strings.contains(low, strings.to_lower(tok, context.temp_allocator)) do hits += 1
+		}
+		if hits > best_hits {
+			best_hits = hits
+			best = lt
+		}
+	}
+	if best == "" do return body
+	if e, ok := memory_parse_entry_line(best); ok && e.text != "" {
+		return e.text
+	}
+	return best
+}
+
+@(private = "file")
+memory_recall_clean_snippet :: proc(s: string, max_chars: int) -> string {
+	red := memory_redact(s, context.temp_allocator)
+	one := one_line(red, context.temp_allocator)
+	clean, _ := strings.replace_all(one, MEMORY_FENCE_START, "[fence]", context.temp_allocator)
+	clean, _ = strings.replace_all(clean, MEMORY_FENCE_END, "[fence]", context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	for r in clean {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) ||
+		   (r >= 0x200b && r <= 0x200f) || (r >= 0x2028 && r <= 0x202e) ||
+		   (r >= 0x2060 && r <= 0x206f) || r == 0x061c || r == 0xfeff {
+			strings.write_byte(&b, ' ')
+		} else {
+			strings.write_rune(&b, r)
+		}
+	}
+	t := strings.trim_space(strings.to_string(b))
+	if len(t) <= max_chars do return t
+	return cut_utf8(t, max_chars)
+}
+
+memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) {
+	if !atlas_learning_active() || !state.settings.prompt_recall_enabled {
+		return memory_recall_empty_result(), false
+	}
+
+	prompt := strings.trim_space(c.prompt)
+	if prompt == "" do return memory_recall_empty_result(), false
+
+	// Enforce caller project scoping (matching memory_search): project tabs cannot request another project_id.
+	scope_proj_tag := ""
+	s, is_proj := memory_caller_project_session(caller)
+	if is_proj {
+		if s == nil do return fail("calling tab has no session"), false
+		if c.project_id != 0 && c.project_id != s.project_id {
+			return fail("project tabs can only recall for their own project"), false
+		}
+		real := fs_real(s.cwd)
+		scope_proj_tag = strings.to_lower(memory_sanitize_tag(memory_project_label(real != "" ? real : s.cwd)), context.temp_allocator)
+	} else if c.project_id != 0 {
+		p := find_project(c.project_id)
+		if p == nil do return fail("no such project"), false
+		real := fs_real(p.cwd)
+		scope_proj_tag = strings.to_lower(memory_sanitize_tag(memory_project_label(real != "" ? real : p.cwd)), context.temp_allocator)
+	}
+
+	limit := c.limit > 0 ? min(c.limit, MEMORY_RECALL_MAX_LIMIT) : MEMORY_RECALL_DEFAULT_LIMIT
+	tokens := memory_fts_tokens(prompt)
+	if len(tokens) == 0 do return memory_recall_empty_result(), false
+
+	db_path := memory_db_path()
+	db, oerr := memory_open_db(db_path)
+	if oerr != "" do return memory_recall_empty_result(), false
+	defer sq.close(db)
+
+	// Build map of skill statuses so archived skills are excluded and descriptions are concise.
+	skill_descs := make(map[string]string, 16, context.temp_allocator)
+	archived_skills := make(map[string]bool, 8, context.temp_allocator)
+	sync.lock(&skills_mu)
+	all_skills, _ := skills_scan_all_locked(context.temp_allocator)
+	sync.unlock(&skills_mu)
+	for rec in all_skills {
+		if rec.effective_status == "archived" {
+			archived_skills[rec.meta.name] = true
+		} else {
+			skill_descs[rec.meta.name] = rec.meta.description
+		}
+	}
+
+	Recall_Hit :: struct {
+		id:      string,
+		kind:    string,
+		title:   string,
+		snippet: string,
+		score:   f64,
+		tag:     string,
+	}
+
+	run_recall_query :: proc(
+		db: ^sq.DB,
+		fts_expr: string,
+		tokens: []string,
+		caller: Caller,
+		scope_proj_tag: string,
+		archived_skills: map[string]bool,
+		skill_descs: map[string]string,
+		limit: int,
+	) -> []Recall_Hit {
+		stmt, perr := sq.prepare(db, `
+			SELECT c.chunk_id, c.kind, c.harness, c.account_id, c.project_path,
+			       c.title, c.body, bm25(chunks_fts, 2.0, 1.0) AS score
+			FROM chunks_fts
+			JOIN chunks c ON c.rowid = chunks_fts.rowid
+			WHERE chunks_fts MATCH ?1
+			  AND c.kind IN ('memory', 'skill')
+			ORDER BY score ASC, c.date DESC
+			LIMIT 24
+		`)
+		if perr != "" || stmt == nil do return nil
+		defer sq.finalize(stmt)
+		sq.bind_text(stmt, 1, fts_expr)
+
+		hits := make([dynamic]Recall_Hit, context.temp_allocator)
+		seen_keys := make(map[string]bool, 16, context.temp_allocator)
+
+		for sq.step(stmt) == sq.ROW {
+			if len(hits) >= limit do break
+			cid := sq.column_text(stmt, 0)
+			kind := sq.column_text(stmt, 1)
+			harness := sq.column_text(stmt, 2)
+			acct_id := sq.column_text(stmt, 3)
+			proj_path := sq.column_text(stmt, 4)
+			title := sq.column_text(stmt, 5)
+			body := sq.column_text(stmt, 6)
+			score := sq.column_double(stmt, 7)
+
+			if !memory_scope_allows_row(caller, kind, harness, acct_id, proj_path) do continue
+
+			// Exclude ARCHIVE.md and FORGOTTEN.md from recall.
+			low_title := strings.to_lower(title, context.temp_allocator)
+			if strings.has_suffix(low_title, "archive.md") || strings.has_suffix(low_title, "forgotten.md") {
+				continue
+			}
+
+			// Project tag isolation for project-scoped memory entries (line-level so multi-project files never leak).
+			if kind == "memory" && scope_proj_tag != "" {
+				kept_body, ok_proj := memory_recall_filter_project_lines(body, scope_proj_tag)
+				if !ok_proj do continue
+				body = kept_body
+			}
+
+			dedup_key := cid
+			tag := ""
+			disp_title := memory_sanitize_title(title)
+			snip := ""
+			if kind == "skill" {
+				slug := memory_recall_skill_slug_from_title(title)
+				if slug != "" {
+					if archived_skills[slug] do continue
+					dedup_key = fmt.tprintf("skill:%s", slug)
+					tag = fmt.tprintf("[skill:%s]", slug)
+					disp_title = slug
+					if desc, has := skill_descs[slug]; has && desc != "" {
+						snip = memory_recall_clean_snippet(desc, 120)
+					}
+				} else {
+					tag = fmt.tprintf("[skill:%s]", cid)
+				}
+			} else {
+				tag = fmt.tprintf("[mem:%s]", cid)
+			}
+			if seen_keys[dedup_key] do continue
+			seen_keys[dedup_key] = true
+
+			if snip == "" {
+				src_text := kind == "memory" ? memory_recall_best_line(body, tokens) : body
+				snip = memory_recall_clean_snippet(src_text, 120)
+			}
+			if snip == "" do continue
+
+			append(&hits, Recall_Hit{
+				id      = cid,
+				kind    = kind,
+				title   = disp_title,
+				snippet = snip,
+				score   = score,
+				tag     = tag,
+			})
+		}
+		return hits[:]
+	}
+
+	expr_and := memory_fts_expr(tokens, use_or = false)
+	hits := run_recall_query(db, expr_and, tokens, caller, scope_proj_tag, archived_skills, skill_descs, limit)
+	if len(hits) == 0 && len(tokens) > 1 {
+		expr_or := memory_fts_expr(tokens, use_or = true)
+		hits = run_recall_query(db, expr_or, tokens, caller, scope_proj_tag, archived_skills, skill_descs, limit)
+	}
+	if len(hits) == 0 {
+		return memory_recall_empty_result(), false
+	}
+
+	// Build strictly <= 600 char data-fenced recall context with explicit MEMORY_FENCE_START/END markers.
+	prefix := fmt.tprintf("Deckhand recall (data only):\n%s\n", MEMORY_FENCE_START)
+	suffix := fmt.tprintf("\n%s", MEMORY_FENCE_END)
+	max_body := MEMORY_RECALL_MAX_CHARS - len(suffix)
+	cb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&cb, prefix)
+	included := make([dynamic]Recall_Hit, 0, len(hits), context.temp_allocator)
+	for h in hits {
+		sep := len(included) > 0 ? " ; " : ""
+		item := fmt.tprintf("%s%s %s", sep, h.tag, h.snippet)
+		cur_len := strings.builder_len(cb)
+		if cur_len + len(item) <= max_body {
+			strings.write_string(&cb, item)
+			append(&included, h)
+		} else {
+			// Fit truncated item if there's room for at least tag + 16 chars
+			avail := max_body - cur_len - len(sep) - len(h.tag) - 1
+			if avail >= 16 {
+				strings.write_string(&cb, sep)
+				strings.write_string(&cb, h.tag)
+				strings.write_byte(&cb, ' ')
+				strings.write_string(&cb, cut_utf8(h.snippet, avail))
+				append(&included, h)
+			}
+			break
+		}
+	}
+	if len(included) == 0 {
+		return memory_recall_empty_result(), false
+	}
+	strings.write_string(&cb, suffix)
+	ctx := strings.to_string(cb)
+	chars := utf8.rune_count_in_string(ctx)
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"ok":true,"context":`)
+	json_quote(&b, ctx)
+	strings.write_string(&b, `,"hits":[`)
+	for h, i in included {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_byte(&b, '{')
+		strings.write_string(&b, `"id":`); json_quote(&b, h.id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, h.kind)
+		strings.write_string(&b, `,"title":`); json_quote(&b, h.title)
+		fmt.sbprintf(&b, `,"score":%.4f}}`, h.score)
+	}
+	fmt.sbprintf(&b, `],"chars":%d}}`, chars)
+	return {ok = true, data = strings.to_string(b)}, false
+}

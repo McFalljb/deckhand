@@ -1212,11 +1212,13 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 				title      = prompt_preview(c.title),
 				ts         = time.now(),
 			})
+			recall_data := (atlas_learning_active() && state.settings.prompt_recall_enabled) ? `{"recall_available":true}` : ""
 			if r, _ := claude_record(ct.session_id); r != nil {
 				r.used = time.now()._nsec / 1e9 // its row's "last active"
 				if r.title == "" && c.title != "" do r.title = strings.clone(cut_utf8(strings.trim_space(one_line(c.title, context.temp_allocator)), CLAUDE_TITLE_MAX))
-				return {ok = true}, true
+				return {ok = true, data = recall_data}, true
 			}
+			if recall_data != "" do return {ok = true, data = recall_data}, true
 		case "idle", "error":
 			ct.turn = .Idle // StopFailure ends the turn too
 			if harness_is_codex(ct.harness) do usage_codex_turn_ended(ct.account) // its usage read soon after (usage.odin)

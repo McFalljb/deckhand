@@ -476,6 +476,68 @@ export default function memory(pi: ExtensionAPI) {
 				return text(`Recorded papercut ^${d.id} for ${d.target_kind}/${d.target_name} in ${d.file} [recall]`);
 			},
 		});
+
+		pi.registerTool({
+			name: "skill_list",
+			label: "List shared skills",
+			description: "List Deckhand-managed shared skills (<notes_root>/skills/) with status (draft/active/stale/archived), usage_count, created_by, locked, and pinned metadata.",
+			promptSnippet: "List Deckhand shared skills and their status/usage metadata",
+			parameters: Type.Object({
+				status: Type.Optional(Type.Union([Type.Literal("draft"), Type.Literal("active"), Type.Literal("stale"), Type.Literal("archived")], { description: "Optional status filter" })),
+			}),
+			async execute(_id, p, signal) {
+				if (!hasCoreConnection()) {
+					throw new Error("skill_list requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "skill_list",
+					...(typeof p.status === "string" && p.status ? { status: p.status } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "skill_list failed");
+				const skills = Array.isArray(r.data?.skills) ? r.data.skills : [];
+				if (!skills.length) return text("No shared skills found.");
+				return text(skills.map((s: R) => `${s.name} [v${s.version}, ${s.status}, by:${s.created_by}, uses:${s.usage_count}${s.locked ? ", locked" : ""}${s.pinned ? ", pinned" : ""}] — ${s.description}`).join("\n"));
+			},
+		});
+
+		pi.registerTool({
+			name: "skill_write",
+			label: "Write a shared skill",
+			description: "Add, update, or archive a shared Markdown skill (<notes_root>/skills/<name>/SKILL.md) via Deckhand core (enforcing write scans, no-model skill linter, Safety Dial, CAS expected_version, draft-by-default for agents, and ledger backups).",
+			promptSnippet: "Add, update, or archive a Deckhand shared skill (SKILL.md)",
+			parameters: Type.Object({
+				op: Type.Union([Type.Literal("add"), Type.Literal("update"), Type.Literal("archive")], { description: "Operation: add, update, or archive" }),
+				name: Type.String({ description: "Skill slug ([a-z0-9][a-z0-9_-]{0,63})" }),
+				description: Type.Optional(Type.String({ description: "One-line skill description (required for add)" })),
+				body: Type.Optional(Type.String({ description: "Markdown body with numbered steps (concrete commands/checks) and ## Error Recovery section" })),
+				expected_version: Type.Optional(Type.Number({ description: "Expected version N for compare-and-swap (required for update/archive)" })),
+				evidence: Type.Optional(Type.String({ description: "Optional provenance/evidence note" })),
+				why: Type.Optional(Type.String({ description: "Reason for the change (recorded in ledger)" })),
+			}),
+			async execute(_id, p, signal) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; skill_write is not allowed.");
+				}
+				if (!hasCoreConnection()) {
+					throw new Error("skill_write requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "skill_write",
+					op: p.op,
+					name: p.name,
+					...(typeof p.description === "string" && p.description ? { description: p.description } : {}),
+					...(typeof p.body === "string" && p.body ? { body: p.body } : {}),
+					...(typeof p.expected_version === "number" && p.expected_version > 0 ? { expected_version: p.expected_version } : {}),
+					...(typeof p.evidence === "string" && p.evidence ? { evidence: p.evidence } : {}),
+					...(typeof p.why === "string" && p.why ? { why: p.why } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "skill_write failed");
+				const d = r.data ?? {};
+				return text(`skill_write ${p.op}: ${d.name} v${d.version} [${d.status}] (${d.path})`);
+			},
+		});
 	};
 
 	const loadFrozenSnapshot = (): Promise<string | undefined> => {
@@ -540,8 +602,36 @@ export default function memory(pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event) => {
 		if (yielded) return undefined;
 		const snap = await loadFrozenSnapshot();
-		if (!snap) return undefined;
-		const base = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
-		return { systemPrompt: base ? `${base}\n\n${snap}` : snap };
+		let recall = "";
+		const prompt = typeof event?.prompt === "string" ? event.prompt.trim() : "";
+		if (prompt && hasCoreConnection()) {
+			try {
+				const r = await callCore({ type: "memory_recall", prompt: prompt.slice(0, 1024) }, 2000);
+				if (r?.ok && typeof r.data?.context === "string" && r.data.context.trim()) {
+					recall = r.data.context.trim().slice(0, 600);
+				}
+			} catch {
+				// Fail open so prompts are never blocked by recall errors or timeouts.
+			}
+		}
+		if (!snap && !recall) return undefined;
+		const out: {
+			systemPrompt?: string;
+			message?: { customType: string; content: string; display: boolean; details: undefined };
+		} = {};
+		if (snap) {
+			const base = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
+			out.systemPrompt = base ? `${base}\n\n${snap}` : snap;
+		}
+		if (recall) {
+			// Return dynamic per-turn recall as a user-role custom message so systemPrompt stays strictly frozen at session start.
+			out.message = {
+				customType: "deckhand-recall",
+				content: recall,
+				display: false,
+				details: undefined,
+			};
+		}
+		return out;
 	});
 }

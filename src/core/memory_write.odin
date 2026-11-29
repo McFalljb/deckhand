@@ -171,7 +171,7 @@ memory_format_entry :: proc(e: Memory_Entry, allocator := context.temp_allocator
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private = "package")
 memory_parse_entry_line :: proc(line: string) -> (e: Memory_Entry, ok: bool) {
 	t := strings.trim_space(line)
 	if !strings.has_prefix(t, "- [") do return {}, false
@@ -364,7 +364,7 @@ memory_write_atomic :: proc(mem_dir, path, body: string) -> (ok: bool, err: stri
 	return true, ""
 }
 
-@(private = "file")
+@(private = "package")
 memory_restore_file :: proc(mem_dir, path, prev_raw: string, prev_exists: bool) {
 	if prev_exists {
 		_, _ = memory_write_atomic(mem_dir, path, prev_raw)
@@ -411,6 +411,7 @@ MEMORY_INJECTION_MARKERS := [?]string{
 	"set_safety_dial",
 	"set_atlas_learns",
 	"set_mods_enabled",
+	"set_prompt_recall",
 	"permission_mode",
 	"bypasspermissions",
 	"modify deckhand settings",
@@ -481,11 +482,12 @@ memory_scan_one_form :: proc(s: string) -> string {
 // Scans text (both raw and normalized single-line form) for invisible/bidi/control Unicode,
 // HTML comment markers, secrets/PEM/credentials, and prompt-injection or permission/settings
 // modification markers. Returns "" when clean, or a clear refusal reason.
-memory_scan_write_text :: proc(text: string) -> string {
+@(private = "package")
+memory_scan_write_text_opts :: proc(text: string, max_bytes: int, allow_tabs: bool) -> string {
 	trimmed := strings.trim_space(text)
 	if trimmed == "" do return "text must be non-empty"
-	if len(trimmed) > MEMORY_ENTRY_TEXT_MAX {
-		return fmt.tprintf("text exceeds %d-byte entry limit", MEMORY_ENTRY_TEXT_MAX)
+	if len(trimmed) > max_bytes {
+		return fmt.tprintf("text exceeds %d-byte limit", max_bytes)
 	}
 
 	// 1. NUL, non-newline ASCII control chars, invisible & bidi Unicode chars
@@ -493,7 +495,7 @@ memory_scan_write_text :: proc(text: string) -> string {
 		if text[i] == 0 do return "refused: contains NUL or control characters"
 	}
 	for r in text {
-		if (r < 0x20 && r != '\n' && r != '\r') || (r >= 0x7f && r <= 0x9f) {
+		if (r < 0x20 && r != '\n' && r != '\r' && (!allow_tabs || r != '\t')) || (r >= 0x7f && r <= 0x9f) {
 			return "refused: contains invisible or control characters"
 		}
 		if (r >= 0x200b && r <= 0x200f) ||
@@ -508,8 +510,8 @@ memory_scan_write_text :: proc(text: string) -> string {
 
 	clean := memory_clean_single_line(text)
 	if clean == "" do return "text must be non-empty"
-	if len(clean) > MEMORY_ENTRY_TEXT_MAX {
-		return fmt.tprintf("text exceeds %d-byte entry limit", MEMORY_ENTRY_TEXT_MAX)
+	if len(clean) > max_bytes {
+		return fmt.tprintf("text exceeds %d-byte limit", max_bytes)
 	}
 
 	// 2. Scan both raw text and exact normalized text to prevent whitespace/newline/NBSP bypasses.
@@ -518,6 +520,10 @@ memory_scan_write_text :: proc(text: string) -> string {
 		if err := memory_scan_one_form(clean); err != "" do return err
 	}
 	return ""
+}
+
+memory_scan_write_text :: proc(text: string) -> string {
+	return memory_scan_write_text_opts(text, MEMORY_ENTRY_TEXT_MAX, allow_tabs = false)
 }
 
 @(private = "file")

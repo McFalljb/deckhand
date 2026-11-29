@@ -350,7 +350,7 @@ ensure_0600_nofollow :: proc(path: string) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 memory_open_db :: proc(path: string) -> (db: ^sq.DB, err: string) {
 	if path == "" do return nil, "data directory is not available"
 	if !ensure_0600_nofollow(path) do return nil, "refused to open memory index database (symlink or inaccessible)"
@@ -438,7 +438,7 @@ memory_drop_tables :: proc(db: ^sq.DB) -> string {
 
 // ---- metrics log (JSONL, 0600, O_NOFOLLOW, rotated at LOG_FILE_CAP) ----
 
-@(private = "file")
+@(private = "package")
 memory_metrics_append_to :: proc(path, json_line: string) {
 	if path == "" || memory_is_symlink(path) do return
 	line := fmt.tprintf("%s\n", json_line)
@@ -1815,7 +1815,7 @@ memory_sync_run_blocking :: proc(full: bool) -> (stats: Memory_Sync_Stats, err: 
 
 // ---- FTS5 query builder ----
 
-@(private = "file")
+@(private = "package")
 memory_fts_tokens :: proc(raw: string) -> []string {
 	tokens := make([dynamic]string, context.temp_allocator)
 	cur := strings.builder_make(context.temp_allocator)
@@ -1849,7 +1849,7 @@ memory_is_stopword :: proc(tok: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_fts_expr :: proc(tokens: []string, use_or: bool) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	n := 0
@@ -2060,7 +2060,7 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 }
 
 // Verifies whether caller may open a row with (kind, harness, account_id, project_path). Fail closed.
-@(private = "file")
+@(private = "package")
 memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, row_project_path: string) -> bool {
 	if kind == "memory" || kind == "skill" do return true
 	if kind != "transcript" do return false

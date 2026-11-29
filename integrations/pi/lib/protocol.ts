@@ -394,6 +394,7 @@ export const BROWSER_COMMANDS: ReadonlySet<string> = new Set([
 	"memory_search", "memory_open", "memory_rebuild",
 	"memory_write", "remember", "memory_loaded",
 	"papercut_report",
+	"skill_list", "skill_write", "skill_lint", "skill_record_use", "memory_recall",
 ]);
 /** Why a command may not go over deckhand:command / deckhand:control:command, or undefined. */
 export function browserRefusal(cmd: unknown): string | undefined {

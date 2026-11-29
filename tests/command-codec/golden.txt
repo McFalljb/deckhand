@@ -10001,6 +10001,230 @@ Memory_Loaded.c	dump	Memory_Loaded{project_id=5000000933}
 Memory_Loaded.c	p.wire	=dump
 Memory_Loaded.c	ui.wire	=p.wire
 Memory_Loaded.c	clone	same
+Skill_List.zero	log	{"type":"skill_list"}
+Skill_List.zero	red	=log
+Skill_List.zero	wire	=log
+Skill_List.zero	var	{"skill_list":{"status":""}}
+Skill_List.zero	dump	Skill_List{status=""}
+Skill_List.zero	p.wire	=dump
+Skill_List.zero	ui.wire	=p.wire
+Skill_List.zero	clone	same
+Skill_List.a	log	{"type":"skill_list","status":"s936 \"q\\\" \n\t ✓"}
+Skill_List.a	red	=log
+Skill_List.a	wire	=log
+Skill_List.a	var	{"skill_list":{"status":"s936 \"q\\\" \n\t ✓"}}
+Skill_List.a	dump	Skill_List{status="s936 \"q\\\" \n\t ✓"}
+Skill_List.a	p.wire	=dump
+Skill_List.a	ui.wire	=p.wire
+Skill_List.a	clone	same
+Skill_List.b	log	{"type":"skill_list","status":"https://user:pw@host936.example/p?q=1#f"}
+Skill_List.b	red	=log
+Skill_List.b	wire	=log
+Skill_List.b	var	{"skill_list":{"status":"https://user:pw@host936.example/p?q=1#f"}}
+Skill_List.b	dump	Skill_List{status="https://user:pw@host936.example/p?q=1#f"}
+Skill_List.b	p.wire	=dump
+Skill_List.b	ui.wire	=p.wire
+Skill_List.b	clone	same
+Skill_List.c	log	{"type":"skill_list","status":"https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag"}
+Skill_List.c	red	=log
+Skill_List.c	wire	=log
+Skill_List.c	var	{"skill_list":{"status":"https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag"}}
+Skill_List.c	dump	Skill_List{status="https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag"}
+Skill_List.c	p.wire	=dump
+Skill_List.c	ui.wire	=p.wire
+Skill_List.c	clone	same
+Skill_Write.zero	log	{"type":"skill_write","op":"","name":""}
+Skill_Write.zero	red	=log
+Skill_Write.zero	wire	=log
+Skill_Write.zero	var	{"skill_write":{"op":"","name":"","description":"","body":"","expected_version":0,"evidence":"","locked":false,"unlock":false,"why":""}}
+Skill_Write.zero	dump	Skill_Write{op="", name="", description="", body="", expected_version=0, evidence="", locked=false, unlock=false, why=""}
+Skill_Write.zero	p.wire	=dump
+Skill_Write.zero	ui.wire	=p.wire
+Skill_Write.zero	clone	same
+Skill_Write.a	log	{"type":"skill_write","op":"s939 \"q\\\" \n\t ✓","name":"s940 \"q\\\" \n\t ✓","description":"s941 \"q\\\" \n\t ✓","body":"s942 \"q\\\" \n\t ✓","expected_version":44,"evidence":"s944 \"q\\\" \n\t ✓","locked":true,"unlock":true,"why":"s947 \"q\\\" \n\t ✓"}
+Skill_Write.a	red	{"type":"skill_write","op":"s939 \"q\\\" \n\t ✓","name":"s940 \"q\\\" \n\t ✓","description":"<redacted 16 bytes>","body":"<redacted 16 bytes>","expected_version":44,"evidence":"<redacted 16 bytes>","locked":true,"unlock":true,"why":"<redacted 16 bytes>"}
+Skill_Write.a	wire	=log
+Skill_Write.a	var	{"skill_write":{"op":"s939 \"q\\\" \n\t ✓","name":"s940 \"q\\\" \n\t ✓","description":"s941 \"q\\\" \n\t ✓","body":"s942 \"q\\\" \n\t ✓","expected_version":44,"evidence":"s944 \"q\\\" \n\t ✓","locked":true,"unlock":true,"why":"s947 \"q\\\" \n\t ✓"}}
+Skill_Write.a	dump	Skill_Write{op="s939 \"q\\\" \n\t ✓", name="s940 \"q\\\" \n\t ✓", description="s941 \"q\\\" \n\t ✓", body="s942 \"q\\\" \n\t ✓", expected_version=44, evidence="s944 \"q\\\" \n\t ✓", locked=true, unlock=true, why="s947 \"q\\\" \n\t ✓"}
+Skill_Write.a	p.wire	=dump
+Skill_Write.a	ui.wire	=p.wire
+Skill_Write.a	clone	same
+Skill_Write.b	log	{"type":"skill_write","op":"user:pw@bare939.example/x","name":"shell sh940: run it","description":"https://user:pw@host941.example/p?q=1#f","body":"subagent","evidence":"user:pw@bare944.example/x","why":"subagent"}
+Skill_Write.b	red	{"type":"skill_write","op":"user:pw@bare939.example/x","name":"shell sh940: run it","description":"<redacted 39 bytes>","body":"<redacted 8 bytes>","evidence":"<redacted 25 bytes>","why":"<redacted 8 bytes>"}
+Skill_Write.b	wire	=log
+Skill_Write.b	var	{"skill_write":{"op":"user:pw@bare939.example/x","name":"shell sh940: run it","description":"https://user:pw@host941.example/p?q=1#f","body":"subagent","expected_version":-3,"evidence":"user:pw@bare944.example/x","locked":false,"unlock":false,"why":"subagent"}}
+Skill_Write.b	dump	Skill_Write{op="user:pw@bare939.example/x", name="shell sh940: run it", description="https://user:pw@host941.example/p?q=1#f", body="subagent", expected_version=-3, evidence="user:pw@bare944.example/x", locked=false, unlock=false, why="subagent"}
+Skill_Write.b	p.wire	ok Skill_Write{op="user:pw@bare939.example/x", name="shell sh940: run it", description="https://user:pw@host941.example/p?q=1#f", body="subagent", expected_version=0, evidence="user:pw@bare944.example/x", locked=false, unlock=false, why="subagent"}
+Skill_Write.b	ui.wire	=p.wire
+Skill_Write.b	clone	same
+Skill_Write.c	log	{"type":"skill_write","op":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","name":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","description":"https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag","body":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","evidence":"https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag","why":"https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag"}
+Skill_Write.c	red	{"type":"skill_write","op":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","name":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","description":"<redacted 117 bytes>","body":"<redacted 117 bytes>","evidence":"<redacted 117 bytes>","why":"<redacted 117 bytes>"}
+Skill_Write.c	wire	=log
+Skill_Write.c	var	{"skill_write":{"op":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","name":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","description":"https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag","body":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","expected_version":-3,"evidence":"https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag","locked":false,"unlock":false,"why":"https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag"}}
+Skill_Write.c	dump	Skill_Write{op="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", name="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", description="https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag", body="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", expected_version=-3, evidence="https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag", locked=false, unlock=false, why="https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag"}
+Skill_Write.c	p.wire	ok Skill_Write{op="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", name="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", description="https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag", body="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", expected_version=0, evidence="https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag", locked=false, unlock=false, why="https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag"}
+Skill_Write.c	ui.wire	=p.wire
+Skill_Write.c	clone	same
+Skill_Lint.zero	log	{"type":"skill_lint","content":""}
+Skill_Lint.zero	red	{"type":"skill_lint","content":"<redacted 0 bytes>"}
+Skill_Lint.zero	wire	=log
+Skill_Lint.zero	var	{"skill_lint":{"content":""}}
+Skill_Lint.zero	dump	Skill_Lint{content=""}
+Skill_Lint.zero	p.wire	=dump
+Skill_Lint.zero	ui.wire	=p.wire
+Skill_Lint.zero	clone	same
+Skill_Lint.a	log	{"type":"skill_lint","content":"s942 \"q\\\" \n\t ✓"}
+Skill_Lint.a	red	{"type":"skill_lint","content":"<redacted 16 bytes>"}
+Skill_Lint.a	wire	=log
+Skill_Lint.a	var	{"skill_lint":{"content":"s942 \"q\\\" \n\t ✓"}}
+Skill_Lint.a	dump	Skill_Lint{content="s942 \"q\\\" \n\t ✓"}
+Skill_Lint.a	p.wire	=dump
+Skill_Lint.a	ui.wire	=p.wire
+Skill_Lint.a	clone	same
+Skill_Lint.b	log	{"type":"skill_lint","content":"subagent"}
+Skill_Lint.b	red	{"type":"skill_lint","content":"<redacted 8 bytes>"}
+Skill_Lint.b	wire	=log
+Skill_Lint.b	var	{"skill_lint":{"content":"subagent"}}
+Skill_Lint.b	dump	Skill_Lint{content="subagent"}
+Skill_Lint.b	p.wire	=dump
+Skill_Lint.b	ui.wire	=p.wire
+Skill_Lint.b	clone	same
+Skill_Lint.c	log	{"type":"skill_lint","content":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag"}
+Skill_Lint.c	red	{"type":"skill_lint","content":"<redacted 117 bytes>"}
+Skill_Lint.c	wire	=log
+Skill_Lint.c	var	{"skill_lint":{"content":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag"}}
+Skill_Lint.c	dump	Skill_Lint{content="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag"}
+Skill_Lint.c	p.wire	=dump
+Skill_Lint.c	ui.wire	=p.wire
+Skill_Lint.c	clone	same
+Skill_Graduate.zero	log	{"type":"skill_graduate","name":""}
+Skill_Graduate.zero	red	=log
+Skill_Graduate.zero	wire	=log
+Skill_Graduate.zero	var	{"skill_graduate":{"name":"","expected_version":0,"pinned":false,"why":""}}
+Skill_Graduate.zero	dump	Skill_Graduate{name="", expected_version=0, pinned=false, why=""}
+Skill_Graduate.zero	p.wire	=dump
+Skill_Graduate.zero	ui.wire	=p.wire
+Skill_Graduate.zero	clone	same
+Skill_Graduate.a	log	{"type":"skill_graduate","name":"s945 \"q\\\" \n\t ✓","expected_version":47,"pinned":true,"why":"s948 \"q\\\" \n\t ✓"}
+Skill_Graduate.a	red	{"type":"skill_graduate","name":"s945 \"q\\\" \n\t ✓","expected_version":47,"pinned":true,"why":"<redacted 16 bytes>"}
+Skill_Graduate.a	wire	=log
+Skill_Graduate.a	var	{"skill_graduate":{"name":"s945 \"q\\\" \n\t ✓","expected_version":47,"pinned":true,"why":"s948 \"q\\\" \n\t ✓"}}
+Skill_Graduate.a	dump	Skill_Graduate{name="s945 \"q\\\" \n\t ✓", expected_version=47, pinned=true, why="s948 \"q\\\" \n\t ✓"}
+Skill_Graduate.a	p.wire	=dump
+Skill_Graduate.a	ui.wire	=p.wire
+Skill_Graduate.a	clone	same
+Skill_Graduate.b	log	{"type":"skill_graduate","name":"shell sh945: run it","why":"timer wk948: wait"}
+Skill_Graduate.b	red	{"type":"skill_graduate","name":"shell sh945: run it","why":"<redacted 17 bytes>"}
+Skill_Graduate.b	wire	=log
+Skill_Graduate.b	var	{"skill_graduate":{"name":"shell sh945: run it","expected_version":-3,"pinned":false,"why":"timer wk948: wait"}}
+Skill_Graduate.b	dump	Skill_Graduate{name="shell sh945: run it", expected_version=-3, pinned=false, why="timer wk948: wait"}
+Skill_Graduate.b	p.wire	ok Skill_Graduate{name="shell sh945: run it", expected_version=0, pinned=false, why="timer wk948: wait"}
+Skill_Graduate.b	ui.wire	=p.wire
+Skill_Graduate.b	clone	same
+Skill_Graduate.c	log	{"type":"skill_graduate","name":"https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag","why":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag"}
+Skill_Graduate.c	red	{"type":"skill_graduate","name":"https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag","why":"<redacted 117 bytes>"}
+Skill_Graduate.c	wire	=log
+Skill_Graduate.c	var	{"skill_graduate":{"name":"https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag","expected_version":-3,"pinned":false,"why":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag"}}
+Skill_Graduate.c	dump	Skill_Graduate{name="https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag", expected_version=-3, pinned=false, why="https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag"}
+Skill_Graduate.c	p.wire	ok Skill_Graduate{name="https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag", expected_version=0, pinned=false, why="https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag"}
+Skill_Graduate.c	ui.wire	=p.wire
+Skill_Graduate.c	clone	same
+Skill_Record_Use.zero	log	{"type":"skill_record_use","name":"","trigger":"","harness":""}
+Skill_Record_Use.zero	red	=log
+Skill_Record_Use.zero	wire	=log
+Skill_Record_Use.zero	var	{"skill_record_use":{"name":"","version":0,"trigger":"","harness":"","cost_delta_usd":0}}
+Skill_Record_Use.zero	dump	Skill_Record_Use{name="", version=0, trigger="", harness="", cost_delta_usd=0}
+Skill_Record_Use.zero	p.wire	=dump
+Skill_Record_Use.zero	ui.wire	=p.wire
+Skill_Record_Use.zero	clone	same
+Skill_Record_Use.a	log	{"type":"skill_record_use","name":"s948 \"q\\\" \n\t ✓","version":50,"trigger":"s950 \"q\\\" \n\t ✓","harness":"s951 \"q\\\" \n\t ✓","cost_delta_usd":952.25}
+Skill_Record_Use.a	red	=log
+Skill_Record_Use.a	wire	=log
+Skill_Record_Use.a	var	{"skill_record_use":{"name":"s948 \"q\\\" \n\t ✓","version":50,"trigger":"s950 \"q\\\" \n\t ✓","harness":"s951 \"q\\\" \n\t ✓","cost_delta_usd":952.25}}
+Skill_Record_Use.a	dump	Skill_Record_Use{name="s948 \"q\\\" \n\t ✓", version=50, trigger="s950 \"q\\\" \n\t ✓", harness="s951 \"q\\\" \n\t ✓", cost_delta_usd=952.25}
+Skill_Record_Use.a	p.wire	=dump
+Skill_Record_Use.a	ui.wire	=p.wire
+Skill_Record_Use.a	clone	same
+Skill_Record_Use.b	log	{"type":"skill_record_use","name":"timer wk948: wait","trigger":"shell sh950: run it","harness":"https://user:pw@host951.example/p?q=1#f","cost_delta_usd":952.41234567}
+Skill_Record_Use.b	red	=log
+Skill_Record_Use.b	wire	=log
+Skill_Record_Use.b	var	{"skill_record_use":{"name":"timer wk948: wait","version":-3,"trigger":"shell sh950: run it","harness":"https://user:pw@host951.example/p?q=1#f","cost_delta_usd":952.41234567}}
+Skill_Record_Use.b	dump	Skill_Record_Use{name="timer wk948: wait", version=-3, trigger="shell sh950: run it", harness="https://user:pw@host951.example/p?q=1#f", cost_delta_usd=952.41234567}
+Skill_Record_Use.b	p.wire	ok Skill_Record_Use{name="timer wk948: wait", version=0, trigger="shell sh950: run it", harness="https://user:pw@host951.example/p?q=1#f", cost_delta_usd=952.41234567}
+Skill_Record_Use.b	ui.wire	=p.wire
+Skill_Record_Use.b	clone	same
+Skill_Record_Use.c	log	{"type":"skill_record_use","name":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","trigger":"https://user:pass@host950.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret950#frag","harness":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","cost_delta_usd":952.41234567}
+Skill_Record_Use.c	red	=log
+Skill_Record_Use.c	wire	=log
+Skill_Record_Use.c	var	{"skill_record_use":{"name":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","version":-3,"trigger":"https://user:pass@host950.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret950#frag","harness":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","cost_delta_usd":952.41234567}}
+Skill_Record_Use.c	dump	Skill_Record_Use{name="https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag", version=-3, trigger="https://user:pass@host950.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret950#frag", harness="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", cost_delta_usd=952.41234567}
+Skill_Record_Use.c	p.wire	ok Skill_Record_Use{name="https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag", version=0, trigger="https://user:pass@host950.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret950#frag", harness="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", cost_delta_usd=952.41234567}
+Skill_Record_Use.c	ui.wire	=p.wire
+Skill_Record_Use.c	clone	same
+Memory_Recall.zero	log	{"type":"memory_recall","prompt":""}
+Memory_Recall.zero	red	{"type":"memory_recall","prompt":0}
+Memory_Recall.zero	wire	=log
+Memory_Recall.zero	var	{"memory_recall":{"prompt":"","project_id":0,"limit":0}}
+Memory_Recall.zero	dump	Memory_Recall{prompt="", project_id=0, limit=0}
+Memory_Recall.zero	p.wire	=dump
+Memory_Recall.zero	ui.wire	=p.wire
+Memory_Recall.zero	clone	same
+Memory_Recall.a	log	{"type":"memory_recall","prompt":"s951 \"q\\\" \n\t ✓","project_id":3,"limit":4}
+Memory_Recall.a	red	{"type":"memory_recall","prompt":16,"project_id":3,"limit":4}
+Memory_Recall.a	wire	=log
+Memory_Recall.a	var	{"memory_recall":{"prompt":"s951 \"q\\\" \n\t ✓","project_id":3,"limit":4}}
+Memory_Recall.a	dump	Memory_Recall{prompt="s951 \"q\\\" \n\t ✓", project_id=3, limit=4}
+Memory_Recall.a	p.wire	=dump
+Memory_Recall.a	ui.wire	=p.wire
+Memory_Recall.a	clone	same
+Memory_Recall.b	log	{"type":"memory_recall","prompt":"https://user:pw@host951.example/p?q=1#f","project_id":5000000952}
+Memory_Recall.b	red	{"type":"memory_recall","prompt":39,"project_id":5000000952}
+Memory_Recall.b	wire	=log
+Memory_Recall.b	var	{"memory_recall":{"prompt":"https://user:pw@host951.example/p?q=1#f","project_id":5000000952,"limit":-3}}
+Memory_Recall.b	dump	Memory_Recall{prompt="https://user:pw@host951.example/p?q=1#f", project_id=5000000952, limit=-3}
+Memory_Recall.b	p.wire	ok Memory_Recall{prompt="https://user:pw@host951.example/p?q=1#f", project_id=5000000952, limit=0}
+Memory_Recall.b	ui.wire	=p.wire
+Memory_Recall.b	clone	same
+Memory_Recall.c	log	{"type":"memory_recall","prompt":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","project_id":5000000952}
+Memory_Recall.c	red	{"type":"memory_recall","prompt":117,"project_id":5000000952}
+Memory_Recall.c	wire	=log
+Memory_Recall.c	var	{"memory_recall":{"prompt":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","project_id":5000000952,"limit":-3}}
+Memory_Recall.c	dump	Memory_Recall{prompt="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", project_id=5000000952, limit=-3}
+Memory_Recall.c	p.wire	ok Memory_Recall{prompt="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", project_id=5000000952, limit=0}
+Memory_Recall.c	ui.wire	=p.wire
+Memory_Recall.c	clone	same
+Set_Prompt_Recall.zero	log	{"type":"set_prompt_recall","on":false}
+Set_Prompt_Recall.zero	red	=log
+Set_Prompt_Recall.zero	wire	=log
+Set_Prompt_Recall.zero	var	{"set_prompt_recall":{"on":false}}
+Set_Prompt_Recall.zero	dump	Set_Prompt_Recall{on=false}
+Set_Prompt_Recall.zero	p.wire	=dump
+Set_Prompt_Recall.zero	ui.wire	=p.wire
+Set_Prompt_Recall.zero	clone	same
+Set_Prompt_Recall.a	log	{"type":"set_prompt_recall","on":true}
+Set_Prompt_Recall.a	red	=log
+Set_Prompt_Recall.a	wire	=log
+Set_Prompt_Recall.a	var	{"set_prompt_recall":{"on":true}}
+Set_Prompt_Recall.a	dump	Set_Prompt_Recall{on=true}
+Set_Prompt_Recall.a	p.wire	=dump
+Set_Prompt_Recall.a	ui.wire	=p.wire
+Set_Prompt_Recall.a	clone	same
+Set_Prompt_Recall.b	log	{"type":"set_prompt_recall","on":false}
+Set_Prompt_Recall.b	red	=log
+Set_Prompt_Recall.b	wire	=log
+Set_Prompt_Recall.b	var	{"set_prompt_recall":{"on":false}}
+Set_Prompt_Recall.b	dump	Set_Prompt_Recall{on=false}
+Set_Prompt_Recall.b	p.wire	=dump
+Set_Prompt_Recall.b	ui.wire	=p.wire
+Set_Prompt_Recall.b	clone	same
+Set_Prompt_Recall.c	log	{"type":"set_prompt_recall","on":false}
+Set_Prompt_Recall.c	red	=log
+Set_Prompt_Recall.c	wire	=log
+Set_Prompt_Recall.c	var	{"set_prompt_recall":{"on":false}}
+Set_Prompt_Recall.c	dump	Set_Prompt_Recall{on=false}
+Set_Prompt_Recall.c	p.wire	=dump
+Set_Prompt_Recall.c	ui.wire	=p.wire
+Set_Prompt_Recall.c	clone	same
 Mod_Command.zero	log	{"type":"mod.command","args_bytes":0}
 Mod_Command.zero	red	=log
 Mod_Command.zero	wire	{"type":"mod.command"}
@@ -10045,28 +10269,28 @@ Mod_Action.zero	dump	Mod_Action{mod_id="", action_id="", payload_len=0}
 Mod_Action.zero	p.wire	=dump
 Mod_Action.zero	ui.wire	=p.wire
 Mod_Action.zero	clone	same
-Mod_Action.a	log	{"type":"mod.action","mod_id":"s939 \"q\\\" \n\t ✓","action_id":"s940 \"q\\\" \n\t ✓","payload_len":42}
+Mod_Action.a	log	{"type":"mod.action","mod_id":"s960 \"q\\\" \n\t ✓","action_id":"s961 \"q\\\" \n\t ✓","payload_len":13}
 Mod_Action.a	red	=log
 Mod_Action.a	wire	=log
-Mod_Action.a	var	{"mod_action":{"mod_id":"s939 \"q\\\" \n\t ✓","action_id":"s940 \"q\\\" \n\t ✓","payload_len":42}}
-Mod_Action.a	dump	Mod_Action{mod_id="s939 \"q\\\" \n\t ✓", action_id="s940 \"q\\\" \n\t ✓", payload_len=42}
+Mod_Action.a	var	{"mod_action":{"mod_id":"s960 \"q\\\" \n\t ✓","action_id":"s961 \"q\\\" \n\t ✓","payload_len":13}}
+Mod_Action.a	dump	Mod_Action{mod_id="s960 \"q\\\" \n\t ✓", action_id="s961 \"q\\\" \n\t ✓", payload_len=13}
 Mod_Action.a	p.wire	=dump
 Mod_Action.a	ui.wire	=p.wire
 Mod_Action.a	clone	same
-Mod_Action.b	log	{"type":"mod.action","mod_id":"user:pw@bare939.example/x","action_id":"shell sh940: run it"}
+Mod_Action.b	log	{"type":"mod.action","mod_id":"shell sh960: run it","action_id":"https://user:pw@host961.example/p?q=1#f"}
 Mod_Action.b	red	=log
 Mod_Action.b	wire	=log
-Mod_Action.b	var	{"mod_action":{"mod_id":"user:pw@bare939.example/x","action_id":"shell sh940: run it","payload_len":-3}}
-Mod_Action.b	dump	Mod_Action{mod_id="user:pw@bare939.example/x", action_id="shell sh940: run it", payload_len=-3}
-Mod_Action.b	p.wire	ok Mod_Action{mod_id="user:pw@bare939.example/x", action_id="shell sh940: run it", payload_len=0}
+Mod_Action.b	var	{"mod_action":{"mod_id":"shell sh960: run it","action_id":"https://user:pw@host961.example/p?q=1#f","payload_len":-3}}
+Mod_Action.b	dump	Mod_Action{mod_id="shell sh960: run it", action_id="https://user:pw@host961.example/p?q=1#f", payload_len=-3}
+Mod_Action.b	p.wire	ok Mod_Action{mod_id="shell sh960: run it", action_id="https://user:pw@host961.example/p?q=1#f", payload_len=0}
 Mod_Action.b	ui.wire	=p.wire
 Mod_Action.b	clone	same
-Mod_Action.c	log	{"type":"mod.action","mod_id":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","action_id":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag"}
+Mod_Action.c	log	{"type":"mod.action","mod_id":"https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag","action_id":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag"}
 Mod_Action.c	red	=log
 Mod_Action.c	wire	=log
-Mod_Action.c	var	{"mod_action":{"mod_id":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","action_id":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","payload_len":-3}}
-Mod_Action.c	dump	Mod_Action{mod_id="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", action_id="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", payload_len=-3}
-Mod_Action.c	p.wire	ok Mod_Action{mod_id="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", action_id="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", payload_len=0}
+Mod_Action.c	var	{"mod_action":{"mod_id":"https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag","action_id":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag","payload_len":-3}}
+Mod_Action.c	dump	Mod_Action{mod_id="https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag", action_id="https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag", payload_len=-3}
+Mod_Action.c	p.wire	ok Mod_Action{mod_id="https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag", action_id="https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag", payload_len=0}
 Mod_Action.c	ui.wire	=p.wire
 Mod_Action.c	clone	same
 Ledger_List.zero	log	{"type":"ledger_list"}
@@ -10077,28 +10301,28 @@ Ledger_List.zero	dump	Ledger_List{kind="", limit=0}
 Ledger_List.zero	p.wire	=dump
 Ledger_List.zero	ui.wire	=p.wire
 Ledger_List.zero	clone	same
-Ledger_List.a	log	{"type":"ledger_list","kind":"s942 \"q\\\" \n\t ✓","limit":44}
+Ledger_List.a	log	{"type":"ledger_list","kind":"s963 \"q\\\" \n\t ✓","limit":15}
 Ledger_List.a	red	=log
 Ledger_List.a	wire	=log
-Ledger_List.a	var	{"ledger_list":{"kind":"s942 \"q\\\" \n\t ✓","limit":44}}
-Ledger_List.a	dump	Ledger_List{kind="s942 \"q\\\" \n\t ✓", limit=44}
+Ledger_List.a	var	{"ledger_list":{"kind":"s963 \"q\\\" \n\t ✓","limit":15}}
+Ledger_List.a	dump	Ledger_List{kind="s963 \"q\\\" \n\t ✓", limit=15}
 Ledger_List.a	p.wire	=dump
 Ledger_List.a	ui.wire	=p.wire
 Ledger_List.a	clone	same
-Ledger_List.b	log	{"type":"ledger_list","kind":"subagent"}
+Ledger_List.b	log	{"type":"ledger_list","kind":"timer wk963: wait"}
 Ledger_List.b	red	=log
 Ledger_List.b	wire	=log
-Ledger_List.b	var	{"ledger_list":{"kind":"subagent","limit":-3}}
-Ledger_List.b	dump	Ledger_List{kind="subagent", limit=-3}
-Ledger_List.b	p.wire	ok Ledger_List{kind="subagent", limit=0}
+Ledger_List.b	var	{"ledger_list":{"kind":"timer wk963: wait","limit":-3}}
+Ledger_List.b	dump	Ledger_List{kind="timer wk963: wait", limit=-3}
+Ledger_List.b	p.wire	ok Ledger_List{kind="timer wk963: wait", limit=0}
 Ledger_List.b	ui.wire	=p.wire
 Ledger_List.b	clone	same
-Ledger_List.c	log	{"type":"ledger_list","kind":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag"}
+Ledger_List.c	log	{"type":"ledger_list","kind":"https://user:pass@host963.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret963#frag"}
 Ledger_List.c	red	=log
 Ledger_List.c	wire	=log
-Ledger_List.c	var	{"ledger_list":{"kind":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","limit":-3}}
-Ledger_List.c	dump	Ledger_List{kind="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", limit=-3}
-Ledger_List.c	p.wire	ok Ledger_List{kind="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", limit=0}
+Ledger_List.c	var	{"ledger_list":{"kind":"https://user:pass@host963.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret963#frag","limit":-3}}
+Ledger_List.c	dump	Ledger_List{kind="https://user:pass@host963.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret963#frag", limit=-3}
+Ledger_List.c	p.wire	ok Ledger_List{kind="https://user:pass@host963.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret963#frag", limit=0}
 Ledger_List.c	ui.wire	=p.wire
 Ledger_List.c	clone	same
 Ledger_Check.zero	log	{"type":"ledger_check"}
@@ -10109,27 +10333,27 @@ Ledger_Check.zero	dump	Ledger_Check{id="", kind=""}
 Ledger_Check.zero	p.wire	=dump
 Ledger_Check.zero	ui.wire	=p.wire
 Ledger_Check.zero	clone	same
-Ledger_Check.a	log	{"type":"ledger_check","id":"s945 \"q\\\" \n\t ✓","kind":"s946 \"q\\\" \n\t ✓"}
+Ledger_Check.a	log	{"type":"ledger_check","id":"s966 \"q\\\" \n\t ✓","kind":"s967 \"q\\\" \n\t ✓"}
 Ledger_Check.a	red	=log
 Ledger_Check.a	wire	=log
-Ledger_Check.a	var	{"ledger_check":{"id":"s945 \"q\\\" \n\t ✓","kind":"s946 \"q\\\" \n\t ✓"}}
-Ledger_Check.a	dump	Ledger_Check{id="s945 \"q\\\" \n\t ✓", kind="s946 \"q\\\" \n\t ✓"}
+Ledger_Check.a	var	{"ledger_check":{"id":"s966 \"q\\\" \n\t ✓","kind":"s967 \"q\\\" \n\t ✓"}}
+Ledger_Check.a	dump	Ledger_Check{id="s966 \"q\\\" \n\t ✓", kind="s967 \"q\\\" \n\t ✓"}
 Ledger_Check.a	p.wire	=dump
 Ledger_Check.a	ui.wire	=p.wire
 Ledger_Check.a	clone	same
-Ledger_Check.b	log	{"type":"ledger_check","id":"shell sh945: run it","kind":"https://user:pw@host946.example/p?q=1#f"}
+Ledger_Check.b	log	{"type":"ledger_check","id":"https://user:pw@host966.example/p?q=1#f","kind":"subagent"}
 Ledger_Check.b	red	=log
 Ledger_Check.b	wire	=log
-Ledger_Check.b	var	{"ledger_check":{"id":"shell sh945: run it","kind":"https://user:pw@host946.example/p?q=1#f"}}
-Ledger_Check.b	dump	Ledger_Check{id="shell sh945: run it", kind="https://user:pw@host946.example/p?q=1#f"}
+Ledger_Check.b	var	{"ledger_check":{"id":"https://user:pw@host966.example/p?q=1#f","kind":"subagent"}}
+Ledger_Check.b	dump	Ledger_Check{id="https://user:pw@host966.example/p?q=1#f", kind="subagent"}
 Ledger_Check.b	p.wire	=dump
 Ledger_Check.b	ui.wire	=p.wire
 Ledger_Check.b	clone	same
-Ledger_Check.c	log	{"type":"ledger_check","id":"https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag","kind":"https://user:pass@host946.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret946#frag"}
+Ledger_Check.c	log	{"type":"ledger_check","id":"https://user:pass@host966.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret966#frag","kind":"https://user:pass@host967.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret967#frag"}
 Ledger_Check.c	red	=log
 Ledger_Check.c	wire	=log
-Ledger_Check.c	var	{"ledger_check":{"id":"https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag","kind":"https://user:pass@host946.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret946#frag"}}
-Ledger_Check.c	dump	Ledger_Check{id="https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag", kind="https://user:pass@host946.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret946#frag"}
+Ledger_Check.c	var	{"ledger_check":{"id":"https://user:pass@host966.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret966#frag","kind":"https://user:pass@host967.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret967#frag"}}
+Ledger_Check.c	dump	Ledger_Check{id="https://user:pass@host966.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret966#frag", kind="https://user:pass@host967.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret967#frag"}
 Ledger_Check.c	p.wire	=dump
 Ledger_Check.c	ui.wire	=p.wire
 Ledger_Check.c	clone	same
@@ -10141,27 +10365,27 @@ Ledger_Record.zero	dump	Ledger_Record{id="", kind=.Mod, path="", who_actor="", w
 Ledger_Record.zero	p.wire	=dump
 Ledger_Record.zero	ui.wire	=p.wire
 Ledger_Record.zero	clone	same
-Ledger_Record.a	log	{"type":"ledger_record","id":"s948 \"q\\\" \n\t ✓","kind":"skill","path":"s951 \"q\\\" \n\t ✓","who_actor":"s952 \"q\\\" \n\t ✓","why":"s953 \"q\\\" \n\t ✓","diff_summary":"s954 \"q\\\" \n\t ✓"}
-Ledger_Record.a	red	{"type":"ledger_record","id":"s948 \"q\\\" \n\t ✓","kind":"skill","path":"<path>","who_actor":"s952 \"q\\\" \n\t ✓","why":"<redacted 16 bytes>","diff_summary":"<redacted 16 bytes>"}
+Ledger_Record.a	log	{"type":"ledger_record","id":"s969 \"q\\\" \n\t ✓","kind":"skill","path":"s972 \"q\\\" \n\t ✓","who_actor":"s973 \"q\\\" \n\t ✓","why":"s974 \"q\\\" \n\t ✓","diff_summary":"s975 \"q\\\" \n\t ✓"}
+Ledger_Record.a	red	{"type":"ledger_record","id":"s969 \"q\\\" \n\t ✓","kind":"skill","path":"<path>","who_actor":"s973 \"q\\\" \n\t ✓","why":"<redacted 16 bytes>","diff_summary":"<redacted 16 bytes>"}
 Ledger_Record.a	wire	=log
-Ledger_Record.a	var	{"ledger_record":{"id":"s948 \"q\\\" \n\t ✓","kind":"skill","path":"s951 \"q\\\" \n\t ✓","who_actor":"s952 \"q\\\" \n\t ✓","why":"s953 \"q\\\" \n\t ✓","diff_summary":"s954 \"q\\\" \n\t ✓"}}
-Ledger_Record.a	dump	Ledger_Record{id="s948 \"q\\\" \n\t ✓", kind=.Skill, path="s951 \"q\\\" \n\t ✓", who_actor="s952 \"q\\\" \n\t ✓", why="s953 \"q\\\" \n\t ✓", diff_summary="s954 \"q\\\" \n\t ✓"}
+Ledger_Record.a	var	{"ledger_record":{"id":"s969 \"q\\\" \n\t ✓","kind":"skill","path":"s972 \"q\\\" \n\t ✓","who_actor":"s973 \"q\\\" \n\t ✓","why":"s974 \"q\\\" \n\t ✓","diff_summary":"s975 \"q\\\" \n\t ✓"}}
+Ledger_Record.a	dump	Ledger_Record{id="s969 \"q\\\" \n\t ✓", kind=.Skill, path="s972 \"q\\\" \n\t ✓", who_actor="s973 \"q\\\" \n\t ✓", why="s974 \"q\\\" \n\t ✓", diff_summary="s975 \"q\\\" \n\t ✓"}
 Ledger_Record.a	p.wire	=dump
 Ledger_Record.a	ui.wire	=p.wire
 Ledger_Record.a	clone	same
-Ledger_Record.b	log	{"type":"ledger_record","id":"timer wk948: wait","kind":"prompt","path":"https://user:pw@host951.example/p?q=1#f","who_actor":"subagent","why":"timer wk953: wait","diff_summary":"user:pw@bare954.example/x"}
-Ledger_Record.b	red	{"type":"ledger_record","id":"timer wk948: wait","kind":"prompt","path":"<path>","who_actor":"subagent","why":"<redacted 17 bytes>","diff_summary":"<redacted 25 bytes>"}
+Ledger_Record.b	log	{"type":"ledger_record","id":"user:pw@bare969.example/x","kind":"prompt","path":"subagent","who_actor":"timer wk973: wait","why":"user:pw@bare974.example/x","diff_summary":"shell sh975: run it"}
+Ledger_Record.b	red	{"type":"ledger_record","id":"user:pw@bare969.example/x","kind":"prompt","path":"<path>","who_actor":"timer wk973: wait","why":"<redacted 25 bytes>","diff_summary":"<redacted 19 bytes>"}
 Ledger_Record.b	wire	=log
-Ledger_Record.b	var	{"ledger_record":{"id":"timer wk948: wait","kind":"prompt","path":"https://user:pw@host951.example/p?q=1#f","who_actor":"subagent","why":"timer wk953: wait","diff_summary":"user:pw@bare954.example/x"}}
-Ledger_Record.b	dump	Ledger_Record{id="timer wk948: wait", kind=.Prompt, path="https://user:pw@host951.example/p?q=1#f", who_actor="subagent", why="timer wk953: wait", diff_summary="user:pw@bare954.example/x"}
+Ledger_Record.b	var	{"ledger_record":{"id":"user:pw@bare969.example/x","kind":"prompt","path":"subagent","who_actor":"timer wk973: wait","why":"user:pw@bare974.example/x","diff_summary":"shell sh975: run it"}}
+Ledger_Record.b	dump	Ledger_Record{id="user:pw@bare969.example/x", kind=.Prompt, path="subagent", who_actor="timer wk973: wait", why="user:pw@bare974.example/x", diff_summary="shell sh975: run it"}
 Ledger_Record.b	p.wire	=dump
 Ledger_Record.b	ui.wire	=p.wire
 Ledger_Record.b	clone	same
-Ledger_Record.c	log	{"type":"ledger_record","id":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","kind":"prompt","path":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","who_actor":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag","why":"https://user:pass@host953.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret953#frag","diff_summary":"https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag"}
-Ledger_Record.c	red	{"type":"ledger_record","id":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","kind":"prompt","path":"<path>","who_actor":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag","why":"<redacted 117 bytes>","diff_summary":"<redacted 117 bytes>"}
+Ledger_Record.c	log	{"type":"ledger_record","id":"https://user:pass@host969.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret969#frag","kind":"prompt","path":"https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag","who_actor":"https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag","why":"https://user:pass@host974.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret974#frag","diff_summary":"https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag"}
+Ledger_Record.c	red	{"type":"ledger_record","id":"https://user:pass@host969.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret969#frag","kind":"prompt","path":"<path>","who_actor":"https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag","why":"<redacted 117 bytes>","diff_summary":"<redacted 117 bytes>"}
 Ledger_Record.c	wire	=log
-Ledger_Record.c	var	{"ledger_record":{"id":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","kind":"prompt","path":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","who_actor":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag","why":"https://user:pass@host953.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret953#frag","diff_summary":"https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag"}}
-Ledger_Record.c	dump	Ledger_Record{id="https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag", kind=.Prompt, path="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", who_actor="https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag", why="https://user:pass@host953.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret953#frag", diff_summary="https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag"}
+Ledger_Record.c	var	{"ledger_record":{"id":"https://user:pass@host969.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret969#frag","kind":"prompt","path":"https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag","who_actor":"https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag","why":"https://user:pass@host974.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret974#frag","diff_summary":"https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag"}}
+Ledger_Record.c	dump	Ledger_Record{id="https://user:pass@host969.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret969#frag", kind=.Prompt, path="https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag", who_actor="https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag", why="https://user:pass@host974.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret974#frag", diff_summary="https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag"}
 Ledger_Record.c	p.wire	=dump
 Ledger_Record.c	ui.wire	=p.wire
 Ledger_Record.c	clone	same
@@ -10173,28 +10397,28 @@ Ledger_Undo.zero	dump	Ledger_Undo{change_id=0, id="", since_ts=0}
 Ledger_Undo.zero	p.wire	=dump
 Ledger_Undo.zero	ui.wire	=p.wire
 Ledger_Undo.zero	clone	same
-Ledger_Undo.a	log	{"type":"ledger_undo","change_id":2,"id":"s952 \"q\\\" \n\t ✓","since_ts":4}
+Ledger_Undo.a	log	{"type":"ledger_undo","change_id":23,"id":"s973 \"q\\\" \n\t ✓","since_ts":25}
 Ledger_Undo.a	red	=log
 Ledger_Undo.a	wire	=log
-Ledger_Undo.a	var	{"ledger_undo":{"change_id":2,"id":"s952 \"q\\\" \n\t ✓","since_ts":4}}
-Ledger_Undo.a	dump	Ledger_Undo{change_id=2, id="s952 \"q\\\" \n\t ✓", since_ts=4}
+Ledger_Undo.a	var	{"ledger_undo":{"change_id":23,"id":"s973 \"q\\\" \n\t ✓","since_ts":25}}
+Ledger_Undo.a	dump	Ledger_Undo{change_id=23, id="s973 \"q\\\" \n\t ✓", since_ts=25}
 Ledger_Undo.a	p.wire	=dump
 Ledger_Undo.a	ui.wire	=p.wire
 Ledger_Undo.a	clone	same
-Ledger_Undo.b	log	{"type":"ledger_undo","change_id":5000000951,"id":"subagent"}
+Ledger_Undo.b	log	{"type":"ledger_undo","change_id":5000000972,"id":"timer wk973: wait"}
 Ledger_Undo.b	red	=log
 Ledger_Undo.b	wire	=log
-Ledger_Undo.b	var	{"ledger_undo":{"change_id":5000000951,"id":"subagent","since_ts":-3}}
-Ledger_Undo.b	dump	Ledger_Undo{change_id=5000000951, id="subagent", since_ts=-3}
-Ledger_Undo.b	p.wire	ok Ledger_Undo{change_id=5000000951, id="subagent", since_ts=0}
+Ledger_Undo.b	var	{"ledger_undo":{"change_id":5000000972,"id":"timer wk973: wait","since_ts":-3}}
+Ledger_Undo.b	dump	Ledger_Undo{change_id=5000000972, id="timer wk973: wait", since_ts=-3}
+Ledger_Undo.b	p.wire	ok Ledger_Undo{change_id=5000000972, id="timer wk973: wait", since_ts=0}
 Ledger_Undo.b	ui.wire	=p.wire
 Ledger_Undo.b	clone	same
-Ledger_Undo.c	log	{"type":"ledger_undo","change_id":5000000951,"id":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag"}
+Ledger_Undo.c	log	{"type":"ledger_undo","change_id":5000000972,"id":"https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag"}
 Ledger_Undo.c	red	=log
 Ledger_Undo.c	wire	=log
-Ledger_Undo.c	var	{"ledger_undo":{"change_id":5000000951,"id":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag","since_ts":-3}}
-Ledger_Undo.c	dump	Ledger_Undo{change_id=5000000951, id="https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag", since_ts=-3}
-Ledger_Undo.c	p.wire	ok Ledger_Undo{change_id=5000000951, id="https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag", since_ts=0}
+Ledger_Undo.c	var	{"ledger_undo":{"change_id":5000000972,"id":"https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag","since_ts":-3}}
+Ledger_Undo.c	dump	Ledger_Undo{change_id=5000000972, id="https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag", since_ts=-3}
+Ledger_Undo.c	p.wire	ok Ledger_Undo{change_id=5000000972, id="https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag", since_ts=0}
 Ledger_Undo.c	ui.wire	=p.wire
 Ledger_Undo.c	clone	same
 Set_Safety_Dial.zero	log	{"type":"set_safety_dial","area":"mods","level":"balanced"}
@@ -10365,27 +10589,27 @@ Papercut_Report.zero	dump	Papercut_Report{target_kind="", target_name="", what_t
 Papercut_Report.zero	p.wire	=dump
 Papercut_Report.zero	ui.wire	=p.wire
 Papercut_Report.zero	clone	same
-Papercut_Report.a	log	{"type":"papercut_report","target_kind":"s969 \"q\\\" \n\t ✓","target_name":"s970 \"q\\\" \n\t ✓","what_tried":"s971 \"q\\\" \n\t ✓","expected":"s972 \"q\\\" \n\t ✓","actual":"s973 \"q\\\" \n\t ✓","suggested_fix":"s974 \"q\\\" \n\t ✓","project":"s975 \"q\\\" \n\t ✓","harness":"s976 \"q\\\" \n\t ✓","session_id":"s977 \"q\\\" \n\t ✓"}
-Papercut_Report.a	red	{"type":"papercut_report","target_kind":"s969 \"q\\\" \n\t ✓","target_name":"s970 \"q\\\" \n\t ✓","what_tried":"<redacted 16 bytes>","expected":"<redacted 16 bytes>","actual":"<redacted 16 bytes>","suggested_fix":"<redacted 16 bytes>","project":"s975 \"q\\\" \n\t ✓","harness":"s976 \"q\\\" \n\t ✓","session_id":"s977 \"q\\\" \n\t ✓"}
+Papercut_Report.a	log	{"type":"papercut_report","target_kind":"s990 \"q\\\" \n\t ✓","target_name":"s991 \"q\\\" \n\t ✓","what_tried":"s992 \"q\\\" \n\t ✓","expected":"s993 \"q\\\" \n\t ✓","actual":"s994 \"q\\\" \n\t ✓","suggested_fix":"s995 \"q\\\" \n\t ✓","project":"s996 \"q\\\" \n\t ✓","harness":"s997 \"q\\\" \n\t ✓","session_id":"s998 \"q\\\" \n\t ✓"}
+Papercut_Report.a	red	{"type":"papercut_report","target_kind":"s990 \"q\\\" \n\t ✓","target_name":"s991 \"q\\\" \n\t ✓","what_tried":"<redacted 16 bytes>","expected":"<redacted 16 bytes>","actual":"<redacted 16 bytes>","suggested_fix":"<redacted 16 bytes>","project":"s996 \"q\\\" \n\t ✓","harness":"s997 \"q\\\" \n\t ✓","session_id":"s998 \"q\\\" \n\t ✓"}
 Papercut_Report.a	wire	=log
-Papercut_Report.a	var	{"papercut_report":{"target_kind":"s969 \"q\\\" \n\t ✓","target_name":"s970 \"q\\\" \n\t ✓","what_tried":"s971 \"q\\\" \n\t ✓","expected":"s972 \"q\\\" \n\t ✓","actual":"s973 \"q\\\" \n\t ✓","suggested_fix":"s974 \"q\\\" \n\t ✓","project":"s975 \"q\\\" \n\t ✓","harness":"s976 \"q\\\" \n\t ✓","session_id":"s977 \"q\\\" \n\t ✓"}}
-Papercut_Report.a	dump	Papercut_Report{target_kind="s969 \"q\\\" \n\t ✓", target_name="s970 \"q\\\" \n\t ✓", what_tried="s971 \"q\\\" \n\t ✓", expected="s972 \"q\\\" \n\t ✓", actual="s973 \"q\\\" \n\t ✓", suggested_fix="s974 \"q\\\" \n\t ✓", project="s975 \"q\\\" \n\t ✓", harness="s976 \"q\\\" \n\t ✓", session_id="s977 \"q\\\" \n\t ✓"}
+Papercut_Report.a	var	{"papercut_report":{"target_kind":"s990 \"q\\\" \n\t ✓","target_name":"s991 \"q\\\" \n\t ✓","what_tried":"s992 \"q\\\" \n\t ✓","expected":"s993 \"q\\\" \n\t ✓","actual":"s994 \"q\\\" \n\t ✓","suggested_fix":"s995 \"q\\\" \n\t ✓","project":"s996 \"q\\\" \n\t ✓","harness":"s997 \"q\\\" \n\t ✓","session_id":"s998 \"q\\\" \n\t ✓"}}
+Papercut_Report.a	dump	Papercut_Report{target_kind="s990 \"q\\\" \n\t ✓", target_name="s991 \"q\\\" \n\t ✓", what_tried="s992 \"q\\\" \n\t ✓", expected="s993 \"q\\\" \n\t ✓", actual="s994 \"q\\\" \n\t ✓", suggested_fix="s995 \"q\\\" \n\t ✓", project="s996 \"q\\\" \n\t ✓", harness="s997 \"q\\\" \n\t ✓", session_id="s998 \"q\\\" \n\t ✓"}
 Papercut_Report.a	p.wire	=dump
 Papercut_Report.a	ui.wire	=p.wire
 Papercut_Report.a	clone	same
-Papercut_Report.b	log	{"type":"papercut_report","target_kind":"user:pw@bare969.example/x","target_name":"shell sh970: run it","what_tried":"https://user:pw@host971.example/p?q=1#f","expected":"subagent","actual":"timer wk973: wait","suggested_fix":"user:pw@bare974.example/x","project":"shell sh975: run it","harness":"https://user:pw@host976.example/p?q=1#f","session_id":"subagent"}
-Papercut_Report.b	red	{"type":"papercut_report","target_kind":"user:pw@bare969.example/x","target_name":"shell sh970: run it","what_tried":"<redacted 39 bytes>","expected":"<redacted 8 bytes>","actual":"<redacted 17 bytes>","suggested_fix":"<redacted 25 bytes>","project":"shell sh975: run it","harness":"https://user:pw@host976.example/p?q=1#f","session_id":"subagent"}
+Papercut_Report.b	log	{"type":"papercut_report","target_kind":"shell sh990: run it","target_name":"https://user:pw@host991.example/p?q=1#f","what_tried":"subagent","expected":"timer wk993: wait","actual":"user:pw@bare994.example/x","suggested_fix":"shell sh995: run it","project":"https://user:pw@host996.example/p?q=1#f","harness":"subagent","session_id":"timer wk998: wait"}
+Papercut_Report.b	red	{"type":"papercut_report","target_kind":"shell sh990: run it","target_name":"https://user:pw@host991.example/p?q=1#f","what_tried":"<redacted 8 bytes>","expected":"<redacted 17 bytes>","actual":"<redacted 25 bytes>","suggested_fix":"<redacted 19 bytes>","project":"https://user:pw@host996.example/p?q=1#f","harness":"subagent","session_id":"timer wk998: wait"}
 Papercut_Report.b	wire	=log
-Papercut_Report.b	var	{"papercut_report":{"target_kind":"user:pw@bare969.example/x","target_name":"shell sh970: run it","what_tried":"https://user:pw@host971.example/p?q=1#f","expected":"subagent","actual":"timer wk973: wait","suggested_fix":"user:pw@bare974.example/x","project":"shell sh975: run it","harness":"https://user:pw@host976.example/p?q=1#f","session_id":"subagent"}}
-Papercut_Report.b	dump	Papercut_Report{target_kind="user:pw@bare969.example/x", target_name="shell sh970: run it", what_tried="https://user:pw@host971.example/p?q=1#f", expected="subagent", actual="timer wk973: wait", suggested_fix="user:pw@bare974.example/x", project="shell sh975: run it", harness="https://user:pw@host976.example/p?q=1#f", session_id="subagent"}
+Papercut_Report.b	var	{"papercut_report":{"target_kind":"shell sh990: run it","target_name":"https://user:pw@host991.example/p?q=1#f","what_tried":"subagent","expected":"timer wk993: wait","actual":"user:pw@bare994.example/x","suggested_fix":"shell sh995: run it","project":"https://user:pw@host996.example/p?q=1#f","harness":"subagent","session_id":"timer wk998: wait"}}
+Papercut_Report.b	dump	Papercut_Report{target_kind="shell sh990: run it", target_name="https://user:pw@host991.example/p?q=1#f", what_tried="subagent", expected="timer wk993: wait", actual="user:pw@bare994.example/x", suggested_fix="shell sh995: run it", project="https://user:pw@host996.example/p?q=1#f", harness="subagent", session_id="timer wk998: wait"}
 Papercut_Report.b	p.wire	=dump
 Papercut_Report.b	ui.wire	=p.wire
 Papercut_Report.b	clone	same
-Papercut_Report.c	log	{"type":"papercut_report","target_kind":"https://user:pass@host969.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret969#frag","target_name":"https://user:pass@host970.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret970#frag","what_tried":"https://user:pass@host971.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret971#frag","expected":"https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag","actual":"https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag","suggested_fix":"https://user:pass@host974.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret974#frag","project":"https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag","harness":"https://user:pass@host976.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret976#frag","session_id":"https://user:pass@host977.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret977#frag"}
-Papercut_Report.c	red	{"type":"papercut_report","target_kind":"https://user:pass@host969.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret969#frag","target_name":"https://user:pass@host970.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret970#frag","what_tried":"<redacted 117 bytes>","expected":"<redacted 117 bytes>","actual":"<redacted 117 bytes>","suggested_fix":"<redacted 117 bytes>","project":"https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag","harness":"https://user:pass@host976.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret976#frag","session_id":"https://user:pass@host977.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret977#frag"}
+Papercut_Report.c	log	{"type":"papercut_report","target_kind":"https://user:pass@host990.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret990#frag","target_name":"https://user:pass@host991.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret991#frag","what_tried":"https://user:pass@host992.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret992#frag","expected":"https://user:pass@host993.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret993#frag","actual":"https://user:pass@host994.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret994#frag","suggested_fix":"https://user:pass@host995.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret995#frag","project":"https://user:pass@host996.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret996#frag","harness":"https://user:pass@host997.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret997#frag","session_id":"https://user:pass@host998.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret998#frag"}
+Papercut_Report.c	red	{"type":"papercut_report","target_kind":"https://user:pass@host990.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret990#frag","target_name":"https://user:pass@host991.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret991#frag","what_tried":"<redacted 117 bytes>","expected":"<redacted 117 bytes>","actual":"<redacted 117 bytes>","suggested_fix":"<redacted 117 bytes>","project":"https://user:pass@host996.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret996#frag","harness":"https://user:pass@host997.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret997#frag","session_id":"https://user:pass@host998.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret998#frag"}
 Papercut_Report.c	wire	=log
-Papercut_Report.c	var	{"papercut_report":{"target_kind":"https://user:pass@host969.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret969#frag","target_name":"https://user:pass@host970.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret970#frag","what_tried":"https://user:pass@host971.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret971#frag","expected":"https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag","actual":"https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag","suggested_fix":"https://user:pass@host974.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret974#frag","project":"https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag","harness":"https://user:pass@host976.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret976#frag","session_id":"https://user:pass@host977.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret977#frag"}}
-Papercut_Report.c	dump	Papercut_Report{target_kind="https://user:pass@host969.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret969#frag", target_name="https://user:pass@host970.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret970#frag", what_tried="https://user:pass@host971.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret971#frag", expected="https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag", actual="https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag", suggested_fix="https://user:pass@host974.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret974#frag", project="https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag", harness="https://user:pass@host976.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret976#frag", session_id="https://user:pass@host977.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret977#frag"}
+Papercut_Report.c	var	{"papercut_report":{"target_kind":"https://user:pass@host990.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret990#frag","target_name":"https://user:pass@host991.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret991#frag","what_tried":"https://user:pass@host992.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret992#frag","expected":"https://user:pass@host993.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret993#frag","actual":"https://user:pass@host994.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret994#frag","suggested_fix":"https://user:pass@host995.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret995#frag","project":"https://user:pass@host996.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret996#frag","harness":"https://user:pass@host997.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret997#frag","session_id":"https://user:pass@host998.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret998#frag"}}
+Papercut_Report.c	dump	Papercut_Report{target_kind="https://user:pass@host990.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret990#frag", target_name="https://user:pass@host991.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret991#frag", what_tried="https://user:pass@host992.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret992#frag", expected="https://user:pass@host993.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret993#frag", actual="https://user:pass@host994.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret994#frag", suggested_fix="https://user:pass@host995.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret995#frag", project="https://user:pass@host996.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret996#frag", harness="https://user:pass@host997.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret997#frag", session_id="https://user:pass@host998.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret998#frag"}
 Papercut_Report.c	p.wire	=dump
 Papercut_Report.c	ui.wire	=p.wire
 Papercut_Report.c	clone	same
@@ -10397,28 +10621,28 @@ Papercut_List.zero	dump	Papercut_List{target_kind="", project="", limit=0}
 Papercut_List.zero	p.wire	=dump
 Papercut_List.zero	ui.wire	=p.wire
 Papercut_List.zero	clone	same
-Papercut_List.a	log	{"type":"papercut_list","target_kind":"s972 \"q\\\" \n\t ✓","project":"s973 \"q\\\" \n\t ✓","limit":25}
+Papercut_List.a	log	{"type":"papercut_list","target_kind":"s993 \"q\\\" \n\t ✓","project":"s994 \"q\\\" \n\t ✓","limit":46}
 Papercut_List.a	red	=log
 Papercut_List.a	wire	=log
-Papercut_List.a	var	{"papercut_list":{"target_kind":"s972 \"q\\\" \n\t ✓","project":"s973 \"q\\\" \n\t ✓","limit":25}}
-Papercut_List.a	dump	Papercut_List{target_kind="s972 \"q\\\" \n\t ✓", project="s973 \"q\\\" \n\t ✓", limit=25}
+Papercut_List.a	var	{"papercut_list":{"target_kind":"s993 \"q\\\" \n\t ✓","project":"s994 \"q\\\" \n\t ✓","limit":46}}
+Papercut_List.a	dump	Papercut_List{target_kind="s993 \"q\\\" \n\t ✓", project="s994 \"q\\\" \n\t ✓", limit=46}
 Papercut_List.a	p.wire	=dump
 Papercut_List.a	ui.wire	=p.wire
 Papercut_List.a	clone	same
-Papercut_List.b	log	{"type":"papercut_list","target_kind":"subagent","project":"timer wk973: wait"}
+Papercut_List.b	log	{"type":"papercut_list","target_kind":"timer wk993: wait","project":"user:pw@bare994.example/x"}
 Papercut_List.b	red	=log
 Papercut_List.b	wire	=log
-Papercut_List.b	var	{"papercut_list":{"target_kind":"subagent","project":"timer wk973: wait","limit":-3}}
-Papercut_List.b	dump	Papercut_List{target_kind="subagent", project="timer wk973: wait", limit=-3}
-Papercut_List.b	p.wire	ok Papercut_List{target_kind="subagent", project="timer wk973: wait", limit=0}
+Papercut_List.b	var	{"papercut_list":{"target_kind":"timer wk993: wait","project":"user:pw@bare994.example/x","limit":-3}}
+Papercut_List.b	dump	Papercut_List{target_kind="timer wk993: wait", project="user:pw@bare994.example/x", limit=-3}
+Papercut_List.b	p.wire	ok Papercut_List{target_kind="timer wk993: wait", project="user:pw@bare994.example/x", limit=0}
 Papercut_List.b	ui.wire	=p.wire
 Papercut_List.b	clone	same
-Papercut_List.c	log	{"type":"papercut_list","target_kind":"https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag","project":"https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag"}
+Papercut_List.c	log	{"type":"papercut_list","target_kind":"https://user:pass@host993.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret993#frag","project":"https://user:pass@host994.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret994#frag"}
 Papercut_List.c	red	=log
 Papercut_List.c	wire	=log
-Papercut_List.c	var	{"papercut_list":{"target_kind":"https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag","project":"https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag","limit":-3}}
-Papercut_List.c	dump	Papercut_List{target_kind="https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag", project="https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag", limit=-3}
-Papercut_List.c	p.wire	ok Papercut_List{target_kind="https://user:pass@host972.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret972#frag", project="https://user:pass@host973.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret973#frag", limit=0}
+Papercut_List.c	var	{"papercut_list":{"target_kind":"https://user:pass@host993.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret993#frag","project":"https://user:pass@host994.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret994#frag","limit":-3}}
+Papercut_List.c	dump	Papercut_List{target_kind="https://user:pass@host993.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret993#frag", project="https://user:pass@host994.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret994#frag", limit=-3}
+Papercut_List.c	p.wire	ok Papercut_List{target_kind="https://user:pass@host993.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret993#frag", project="https://user:pass@host994.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret994#frag", limit=0}
 Papercut_List.c	ui.wire	=p.wire
 Papercut_List.c	clone	same
 Review_Digest.zero	log	{"type":"review_digest"}
@@ -10429,27 +10653,27 @@ Review_Digest.zero	dump	Review_Digest{session_id="", harness="", project="", tra
 Review_Digest.zero	p.wire	=dump
 Review_Digest.zero	ui.wire	=p.wire
 Review_Digest.zero	clone	same
-Review_Digest.a	log	{"type":"review_digest","session_id":"s975 \"q\\\" \n\t ✓","harness":"s976 \"q\\\" \n\t ✓","project":"s977 \"q\\\" \n\t ✓","transcript_path":"s978 \"q\\\" \n\t ✓"}
-Review_Digest.a	red	{"type":"review_digest","session_id":"s975 \"q\\\" \n\t ✓","harness":"s976 \"q\\\" \n\t ✓","project":"s977 \"q\\\" \n\t ✓","transcript_path":"<path>"}
+Review_Digest.a	log	{"type":"review_digest","session_id":"s996 \"q\\\" \n\t ✓","harness":"s997 \"q\\\" \n\t ✓","project":"s998 \"q\\\" \n\t ✓","transcript_path":"s999 \"q\\\" \n\t ✓"}
+Review_Digest.a	red	{"type":"review_digest","session_id":"s996 \"q\\\" \n\t ✓","harness":"s997 \"q\\\" \n\t ✓","project":"s998 \"q\\\" \n\t ✓","transcript_path":"<path>"}
 Review_Digest.a	wire	=log
-Review_Digest.a	var	{"review_digest":{"session_id":"s975 \"q\\\" \n\t ✓","harness":"s976 \"q\\\" \n\t ✓","project":"s977 \"q\\\" \n\t ✓","transcript_path":"s978 \"q\\\" \n\t ✓"}}
-Review_Digest.a	dump	Review_Digest{session_id="s975 \"q\\\" \n\t ✓", harness="s976 \"q\\\" \n\t ✓", project="s977 \"q\\\" \n\t ✓", transcript_path="s978 \"q\\\" \n\t ✓"}
+Review_Digest.a	var	{"review_digest":{"session_id":"s996 \"q\\\" \n\t ✓","harness":"s997 \"q\\\" \n\t ✓","project":"s998 \"q\\\" \n\t ✓","transcript_path":"s999 \"q\\\" \n\t ✓"}}
+Review_Digest.a	dump	Review_Digest{session_id="s996 \"q\\\" \n\t ✓", harness="s997 \"q\\\" \n\t ✓", project="s998 \"q\\\" \n\t ✓", transcript_path="s999 \"q\\\" \n\t ✓"}
 Review_Digest.a	p.wire	=dump
 Review_Digest.a	ui.wire	=p.wire
 Review_Digest.a	clone	same
-Review_Digest.b	log	{"type":"review_digest","session_id":"shell sh975: run it","harness":"https://user:pw@host976.example/p?q=1#f","project":"subagent","transcript_path":"timer wk978: wait"}
-Review_Digest.b	red	{"type":"review_digest","session_id":"shell sh975: run it","harness":"https://user:pw@host976.example/p?q=1#f","project":"subagent","transcript_path":"<path>"}
+Review_Digest.b	log	{"type":"review_digest","session_id":"https://user:pw@host996.example/p?q=1#f","harness":"subagent","project":"timer wk998: wait","transcript_path":"user:pw@bare999.example/x"}
+Review_Digest.b	red	{"type":"review_digest","session_id":"https://user:pw@host996.example/p?q=1#f","harness":"subagent","project":"timer wk998: wait","transcript_path":"<path>"}
 Review_Digest.b	wire	=log
-Review_Digest.b	var	{"review_digest":{"session_id":"shell sh975: run it","harness":"https://user:pw@host976.example/p?q=1#f","project":"subagent","transcript_path":"timer wk978: wait"}}
-Review_Digest.b	dump	Review_Digest{session_id="shell sh975: run it", harness="https://user:pw@host976.example/p?q=1#f", project="subagent", transcript_path="timer wk978: wait"}
+Review_Digest.b	var	{"review_digest":{"session_id":"https://user:pw@host996.example/p?q=1#f","harness":"subagent","project":"timer wk998: wait","transcript_path":"user:pw@bare999.example/x"}}
+Review_Digest.b	dump	Review_Digest{session_id="https://user:pw@host996.example/p?q=1#f", harness="subagent", project="timer wk998: wait", transcript_path="user:pw@bare999.example/x"}
 Review_Digest.b	p.wire	=dump
 Review_Digest.b	ui.wire	=p.wire
 Review_Digest.b	clone	same
-Review_Digest.c	log	{"type":"review_digest","session_id":"https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag","harness":"https://user:pass@host976.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret976#frag","project":"https://user:pass@host977.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret977#frag","transcript_path":"https://user:pass@host978.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret978#frag"}
-Review_Digest.c	red	{"type":"review_digest","session_id":"https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag","harness":"https://user:pass@host976.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret976#frag","project":"https://user:pass@host977.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret977#frag","transcript_path":"<path>"}
+Review_Digest.c	log	{"type":"review_digest","session_id":"https://user:pass@host996.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret996#frag","harness":"https://user:pass@host997.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret997#frag","project":"https://user:pass@host998.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret998#frag","transcript_path":"https://user:pass@host999.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret999#frag"}
+Review_Digest.c	red	{"type":"review_digest","session_id":"https://user:pass@host996.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret996#frag","harness":"https://user:pass@host997.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret997#frag","project":"https://user:pass@host998.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret998#frag","transcript_path":"<path>"}
 Review_Digest.c	wire	=log
-Review_Digest.c	var	{"review_digest":{"session_id":"https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag","harness":"https://user:pass@host976.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret976#frag","project":"https://user:pass@host977.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret977#frag","transcript_path":"https://user:pass@host978.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret978#frag"}}
-Review_Digest.c	dump	Review_Digest{session_id="https://user:pass@host975.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret975#frag", harness="https://user:pass@host976.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret976#frag", project="https://user:pass@host977.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret977#frag", transcript_path="https://user:pass@host978.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret978#frag"}
+Review_Digest.c	var	{"review_digest":{"session_id":"https://user:pass@host996.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret996#frag","harness":"https://user:pass@host997.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret997#frag","project":"https://user:pass@host998.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret998#frag","transcript_path":"https://user:pass@host999.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret999#frag"}}
+Review_Digest.c	dump	Review_Digest{session_id="https://user:pass@host996.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret996#frag", harness="https://user:pass@host997.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret997#frag", project="https://user:pass@host998.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret998#frag", transcript_path="https://user:pass@host999.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret999#frag"}
 Review_Digest.c	p.wire	=dump
 Review_Digest.c	ui.wire	=p.wire
 Review_Digest.c	clone	same
@@ -10461,27 +10685,27 @@ Review_Run.zero	dump	Review_Run{session_id="", harness="", project="", transcrip
 Review_Run.zero	p.wire	=dump
 Review_Run.zero	ui.wire	=p.wire
 Review_Run.zero	clone	same
-Review_Run.a	log	{"type":"review_run","session_id":"s978 \"q\\\" \n\t ✓","harness":"s979 \"q\\\" \n\t ✓","project":"s980 \"q\\\" \n\t ✓","transcript_path":"s981 \"q\\\" \n\t ✓","dry_run":true}
-Review_Run.a	red	{"type":"review_run","session_id":"s978 \"q\\\" \n\t ✓","harness":"s979 \"q\\\" \n\t ✓","project":"s980 \"q\\\" \n\t ✓","transcript_path":"<path>","dry_run":true}
+Review_Run.a	log	{"type":"review_run","session_id":"s999 \"q\\\" \n\t ✓","harness":"s1000 \"q\\\" \n\t ✓","project":"s1001 \"q\\\" \n\t ✓","transcript_path":"s1002 \"q\\\" \n\t ✓","dry_run":true}
+Review_Run.a	red	{"type":"review_run","session_id":"s999 \"q\\\" \n\t ✓","harness":"s1000 \"q\\\" \n\t ✓","project":"s1001 \"q\\\" \n\t ✓","transcript_path":"<path>","dry_run":true}
 Review_Run.a	wire	=log
-Review_Run.a	var	{"review_run":{"session_id":"s978 \"q\\\" \n\t ✓","harness":"s979 \"q\\\" \n\t ✓","project":"s980 \"q\\\" \n\t ✓","transcript_path":"s981 \"q\\\" \n\t ✓","dry_run":true}}
-Review_Run.a	dump	Review_Run{session_id="s978 \"q\\\" \n\t ✓", harness="s979 \"q\\\" \n\t ✓", project="s980 \"q\\\" \n\t ✓", transcript_path="s981 \"q\\\" \n\t ✓", dry_run=true}
+Review_Run.a	var	{"review_run":{"session_id":"s999 \"q\\\" \n\t ✓","harness":"s1000 \"q\\\" \n\t ✓","project":"s1001 \"q\\\" \n\t ✓","transcript_path":"s1002 \"q\\\" \n\t ✓","dry_run":true}}
+Review_Run.a	dump	Review_Run{session_id="s999 \"q\\\" \n\t ✓", harness="s1000 \"q\\\" \n\t ✓", project="s1001 \"q\\\" \n\t ✓", transcript_path="s1002 \"q\\\" \n\t ✓", dry_run=true}
 Review_Run.a	p.wire	=dump
 Review_Run.a	ui.wire	=p.wire
 Review_Run.a	clone	same
-Review_Run.b	log	{"type":"review_run","session_id":"timer wk978: wait","harness":"user:pw@bare979.example/x","project":"shell sh980: run it","transcript_path":"https://user:pw@host981.example/p?q=1#f"}
-Review_Run.b	red	{"type":"review_run","session_id":"timer wk978: wait","harness":"user:pw@bare979.example/x","project":"shell sh980: run it","transcript_path":"<path>"}
+Review_Run.b	log	{"type":"review_run","session_id":"user:pw@bare999.example/x","harness":"shell sh1000: run it","project":"https://user:pw@host1001.example/p?q=1#f","transcript_path":"subagent"}
+Review_Run.b	red	{"type":"review_run","session_id":"user:pw@bare999.example/x","harness":"shell sh1000: run it","project":"https://user:pw@host1001.example/p?q=1#f","transcript_path":"<path>"}
 Review_Run.b	wire	=log
-Review_Run.b	var	{"review_run":{"session_id":"timer wk978: wait","harness":"user:pw@bare979.example/x","project":"shell sh980: run it","transcript_path":"https://user:pw@host981.example/p?q=1#f","dry_run":false}}
-Review_Run.b	dump	Review_Run{session_id="timer wk978: wait", harness="user:pw@bare979.example/x", project="shell sh980: run it", transcript_path="https://user:pw@host981.example/p?q=1#f", dry_run=false}
+Review_Run.b	var	{"review_run":{"session_id":"user:pw@bare999.example/x","harness":"shell sh1000: run it","project":"https://user:pw@host1001.example/p?q=1#f","transcript_path":"subagent","dry_run":false}}
+Review_Run.b	dump	Review_Run{session_id="user:pw@bare999.example/x", harness="shell sh1000: run it", project="https://user:pw@host1001.example/p?q=1#f", transcript_path="subagent", dry_run=false}
 Review_Run.b	p.wire	=dump
 Review_Run.b	ui.wire	=p.wire
 Review_Run.b	clone	same
-Review_Run.c	log	{"type":"review_run","session_id":"https://user:pass@host978.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret978#frag","harness":"https://user:pass@host979.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret979#frag","project":"https://user:pass@host980.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret980#frag","transcript_path":"https://user:pass@host981.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret981#frag"}
-Review_Run.c	red	{"type":"review_run","session_id":"https://user:pass@host978.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret978#frag","harness":"https://user:pass@host979.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret979#frag","project":"https://user:pass@host980.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret980#frag","transcript_path":"<path>"}
+Review_Run.c	log	{"type":"review_run","session_id":"https://user:pass@host999.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret999#frag","harness":"https://user:pass@host1000.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1000#frag","project":"https://user:pass@host1001.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1001#frag","transcript_path":"https://user:pass@host1002.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1002#frag"}
+Review_Run.c	red	{"type":"review_run","session_id":"https://user:pass@host999.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret999#frag","harness":"https://user:pass@host1000.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1000#frag","project":"https://user:pass@host1001.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1001#frag","transcript_path":"<path>"}
 Review_Run.c	wire	=log
-Review_Run.c	var	{"review_run":{"session_id":"https://user:pass@host978.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret978#frag","harness":"https://user:pass@host979.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret979#frag","project":"https://user:pass@host980.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret980#frag","transcript_path":"https://user:pass@host981.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret981#frag","dry_run":false}}
-Review_Run.c	dump	Review_Run{session_id="https://user:pass@host978.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret978#frag", harness="https://user:pass@host979.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret979#frag", project="https://user:pass@host980.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret980#frag", transcript_path="https://user:pass@host981.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret981#frag", dry_run=false}
+Review_Run.c	var	{"review_run":{"session_id":"https://user:pass@host999.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret999#frag","harness":"https://user:pass@host1000.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1000#frag","project":"https://user:pass@host1001.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1001#frag","transcript_path":"https://user:pass@host1002.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1002#frag","dry_run":false}}
+Review_Run.c	dump	Review_Run{session_id="https://user:pass@host999.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret999#frag", harness="https://user:pass@host1000.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1000#frag", project="https://user:pass@host1001.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1001#frag", transcript_path="https://user:pass@host1002.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1002#frag", dry_run=false}
 Review_Run.c	p.wire	=dump
 Review_Run.c	ui.wire	=p.wire
 Review_Run.c	clone	same
@@ -10525,11 +10749,11 @@ Set_Review_Budget.zero	dump	Set_Review_Budget{tokens=0}
 Set_Review_Budget.zero	p.wire	=dump
 Set_Review_Budget.zero	ui.wire	=p.wire
 Set_Review_Budget.zero	clone	same
-Set_Review_Budget.a	log	{"type":"set_review_budget","tokens":35}
+Set_Review_Budget.a	log	{"type":"set_review_budget","tokens":6}
 Set_Review_Budget.a	red	=log
 Set_Review_Budget.a	wire	=log
-Set_Review_Budget.a	var	{"set_review_budget":{"tokens":35}}
-Set_Review_Budget.a	dump	Set_Review_Budget{tokens=35}
+Set_Review_Budget.a	var	{"set_review_budget":{"tokens":6}}
+Set_Review_Budget.a	dump	Set_Review_Budget{tokens=6}
 Set_Review_Budget.a	p.wire	=dump
 Set_Review_Budget.a	ui.wire	=p.wire
 Set_Review_Budget.a	clone	same
@@ -10860,23 +11084,30 @@ memory_rebuild	parse.digest	e056d5b466b47415 21
 memory_write	parse.digest	2304a6467d55d31f 131
 remember	parse.digest	dd94f8f038e48d5a 41
 memory_loaded	parse.digest	a2fe0ed6ccafd94e 21
+skill_list	parse.digest	f19432fbbd31c6c6 21
+skill_write	parse.digest	48cac2e1eac4745e 101
+skill_lint	parse.digest	7d443e822c971f6b 21
+skill_graduate	parse.digest	ef7ebade86c24bc6 51
+skill_record_use	parse.digest	5ac6fb8f1b0567d1 61
+memory_recall	parse.digest	2a8cc707e7523bd1 41
+set_prompt_recall	parse.digest	05f6d0d10dfc4abf 21
 mod.command	parse.digest	ed7882de470e30ec 21
-mod.action	parse.digest	83bf00082325632b 41
-ledger_list	parse.digest	6afe32f24fbba132 31
-ledger_check	parse.digest	d3e054f551d45ae1 31
-ledger_record	parse.digest	f9cf92b5c0cb70e7 71
-ledger_undo	parse.digest	2be9617531f82217 41
+mod.action	parse.digest	ec7d7c5bceebbd82 41
+ledger_list	parse.digest	ce8045be68c653f9 31
+ledger_check	parse.digest	ffe087f983eaecbf 31
+ledger_record	parse.digest	682df966f75bb90a 71
+ledger_undo	parse.digest	30e27daf4734a26c 41
 set_safety_dial	parse.digest	0c5d4ae577805718 31
 set_atlas_learns	parse.digest	66781d633ba7fcf0 21
 set_mods_enabled	parse.digest	3d24f00993064a54 21
 set_learning_paused	parse.digest	459cb7b30e7a2c3f 21
 set_mods_paused	parse.digest	e70e8b3cb1ad086c 21
-papercut_report	parse.digest	0712695ce81dfde9 101
-papercut_list	parse.digest	3fd99a98d9085f5a 41
-review_digest	parse.digest	8bc4c235f1df24f3 51
-review_run	parse.digest	28808443965767e7 61
+papercut_report	parse.digest	7964512a209d7495 101
+papercut_list	parse.digest	deef6e9157e6d945 41
+review_digest	parse.digest	0d69471dbabd7153 51
+review_run	parse.digest	b14557cfdaa7aa78 61
 set_review_enabled	parse.digest	cbefab9fd59128c9 21
-set_review_budget	parse.digest	f02a35d04ce5acdc 21
+set_review_budget	parse.digest	d37c5488e2758966 21
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

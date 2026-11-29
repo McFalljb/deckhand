@@ -1942,8 +1942,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// (the bridge publishes them again after it reconnects)
 		if c.agent == .Unknown do tab_clear_panels(tab)
 		comments_bridge_status(ps, was, c.agent) // pending comments: the bridge went away, or is back
-		// Semantic events: prompt.submitted when a turn starts, turn.finished when it ends.
-		if (was != .Working && c.agent == .Working) || (c.agent == .Working && c.prompt_title != "") {
+		// Semantic events: prompt.submitted when a turn starts from idle (or carries an explicit
+		// prompt_title), never on bridge reconnect (.Unknown -> .Working) or error retry alone;
+		// turn.finished when a working turn ends or pauses for input.
+		if (was == .Idle && c.agent == .Working) || (c.agent == .Working && c.prompt_title != "") {
 			emit_event(Prompt_Submitted_Event{
 				session_id = ps.id,
 				tab_id     = tab.id,

@@ -40,7 +40,10 @@ socket_hello_ms := 5000 // a connection must say hello within this (tests lower 
 socket_max_conns := 64 // connections beyond this are refused (tests lower it)
 socket_out_cap := 4 << 20 // bytes queued for one connection before its subscription drops (tests lower it)
 EVENT_RING_CAP :: 1024 // recent events kept for subscribe since=<seq> replay
+EVENT_RING_MAX_BYTES :: 4 * 1024 * 1024 // total byte cap across buffered ring entries
+EVENT_RING_ENTRY_MAX :: 256 * 1024 // single event line larger than this is not stored verbatim in the ring
 event_ring_cap := EVENT_RING_CAP // tests lower it
+event_ring_max_bytes := EVENT_RING_MAX_BYTES // tests lower it
 
 @(private = "file")
 Token_Entry :: struct {
@@ -136,8 +139,10 @@ Server :: struct {
 	origins:      map[u64]Origin, // request id -> the connection that sent it
 	bridge_calls: map[string]Bridge_Call, // our request id on a bridge -> the command waiting for it
 	tab_session:  map[u64]u64, // tab -> open session, kept from State (ids are never reused)
-	ring:         [dynamic]Ring_Event, // bounded replay ring (event_ring_cap)
-	ring_head:    int, // index of the oldest entry once len(ring) == cap
+	ring:         [dynamic]Ring_Event, // bounded circular replay ring (event_ring_cap, event_ring_max_bytes)
+	ring_head:    int, // index of the oldest entry in ring
+	ring_count:   int, // number of live entries in ring
+	ring_bytes:   int, // total bytes of Ring_Event.line currently stored in ring
 	ring_last_seq: u64, // highest seq pushed into the ring
 	claude_pids:  map[u64]i32, // a Claude tab -> its process (the login shell that execs claude): its token's hellos must come from below it
 	// tokens.json (keep_sessions; socket_tokens_enable): tabs whose process lives in the holder
@@ -243,7 +248,8 @@ socket_stop :: proc(pump: proc() = nil) {
 	srv.path = ""
 	srv.running = false
 	event_ring_cap = EVENT_RING_CAP
-	events_reset()
+	event_ring_max_bytes = EVENT_RING_MAX_BYTES
+	socket_ring_reset()
 }
 
 // A fresh random token for `caller` (64 hex chars). Never logged or put in
@@ -379,9 +385,17 @@ socket_forget_tab :: proc(tab_id: u64) {
 // Clears and frees the replay ring (srv.mu held).
 @(private = "file")
 ring_clear_locked :: proc() {
-	for re in srv.ring do delete(re.line, runtime.heap_allocator())
+	if len(srv.ring) > 0 {
+		for i in 0 ..< srv.ring_count {
+			idx := (srv.ring_head + i) % len(srv.ring)
+			delete(srv.ring[idx].line, runtime.heap_allocator())
+			srv.ring[idx] = {}
+		}
+	}
 	clear(&srv.ring)
 	srv.ring_head = 0
+	srv.ring_count = 0
+	srv.ring_bytes = 0
 	srv.ring_last_seq = 0
 }
 
@@ -443,23 +457,55 @@ event_to_ring :: proc(ev: Event, line: string, origin_ref: u64) -> Ring_Event {
 	return re
 }
 
-// Pushes one Ring_Event into the bounded ring (srv.mu held).
+// Evicts the oldest entry from the circular replay ring (srv.mu held, ring_count > 0).
 @(private = "file")
-ring_push_locked :: proc(re: Ring_Event) {
+ring_pop_oldest_locked :: proc() {
+	oldest := &srv.ring[srv.ring_head]
+	srv.ring_bytes -= len(oldest.line)
+	delete(oldest.line, runtime.heap_allocator())
+	oldest^ = {}
+	srv.ring_head = (srv.ring_head + 1) % len(srv.ring)
+	srv.ring_count -= 1
+}
+
+// Pushes one Ring_Event into the bounded circular ring (srv.mu held).
+// Enforces both entry count (event_ring_cap) and total byte (event_ring_max_bytes) bounds.
+@(private = "file")
+ring_push_locked :: proc(re_in: Ring_Event) {
+	re := re_in
 	cap := max(event_ring_cap, 1)
 	if srv.ring.allocator.procedure == nil {
-		srv.ring = make([dynamic]Ring_Event, 0, min(cap, 64), runtime.heap_allocator())
+		srv.ring = make([dynamic]Ring_Event, cap, cap, runtime.heap_allocator())
+	} else if len(srv.ring) != cap {
+		// Cap changed (tests): clear and resize to the new capacity.
+		for i in 0 ..< srv.ring_count {
+			idx := (srv.ring_head + i) % len(srv.ring)
+			delete(srv.ring[idx].line, runtime.heap_allocator())
+			srv.ring[idx] = {}
+		}
+		srv.ring_head = 0
+		srv.ring_count = 0
+		srv.ring_bytes = 0
+		resize(&srv.ring, cap)
 	}
-	if len(srv.ring) > cap {
-		// Cap was lowered (tests): trim to keep the newest `cap` entries.
-		ring_clear_locked()
+	// Unusually huge single events (e.g. > 256 KiB) are not stored verbatim in the replay ring;
+	// live delivery still sends them directly, while replay skips the oversized payload.
+	if len(re.line) > EVENT_RING_ENTRY_MAX {
+		delete(re.line, runtime.heap_allocator())
+		re.line = ""
 	}
-	if len(srv.ring) < cap {
-		append(&srv.ring, re)
+	max_b := max(event_ring_max_bytes, 1)
+	for srv.ring_count > 0 && (srv.ring_count >= cap || srv.ring_bytes + len(re.line) > max_b) {
+		ring_pop_oldest_locked()
+	}
+	if len(re.line) <= max_b {
+		idx := (srv.ring_head + srv.ring_count) % len(srv.ring)
+		srv.ring[idx] = re
+		srv.ring_count += 1
+		srv.ring_bytes += len(re.line)
 	} else {
-		delete(srv.ring[srv.ring_head].line, runtime.heap_allocator())
-		srv.ring[srv.ring_head] = re
-		srv.ring_head = (srv.ring_head + 1) % cap
+		// Single event exceeds the configured byte cap: drop its payload so ring_bytes stays bounded.
+		delete(re.line, runtime.heap_allocator())
 	}
 	if re.seq > srv.ring_last_seq do srv.ring_last_seq = re.seq
 }
@@ -502,31 +548,44 @@ ring_matches :: proc(c: ^Conn, re: Ring_Event) -> bool {
 }
 
 // Replays buffered events with seq > since to `c` (srv.mu held, atomically with c.subscribed = true).
+// Explicit since == 0 replays from seq 1. If since > ring_last_seq (core restarted and reset its
+// sequence epoch), sends a `missed` notice and replays all visible matching events in the new run.
 @(private = "file")
 ring_replay_locked :: proc(c: ^Conn, since: u64) {
 	cur := srv.ring_last_seq
-	if since >= cur do return
-	n := len(srv.ring)
-	if n == 0 {
-		if !conn_push(c, missed_event_json(since + 1, cur)) {
-			c.subscribed = false
-			conn_push(c, `{"v":1,"type":"event","event":"dropped","error":"subscriber too slow: events dropped and subscription ended; subscribe again"}`, force = true)
-		}
-		return
-	}
-	oldest_idx := srv.ring_head % n
-	oldest_seq := srv.ring[oldest_idx].seq
-	if oldest_seq > since + 1 {
-		if !conn_push(c, missed_event_json(since + 1, oldest_seq - 1)) {
+	if since == cur do return // up to date (including since == 0 when cur == 0)
+	n := srv.ring_count
+	replay_after := since
+	if since > cur {
+		// Core restarted (sequence epoch reset): notify client and replay current ring.
+		if !conn_push(c, missed_event_json(1, max(cur, 1))) {
 			c.subscribed = false
 			conn_push(c, `{"v":1,"type":"event","event":"dropped","error":"subscriber too slow: events dropped and subscription ended; subscribe again"}`, force = true)
 			return
 		}
+		if cur == 0 || n == 0 do return
+		replay_after = 0
+	} else {
+		if n == 0 {
+			if !conn_push(c, missed_event_json(since + 1, cur)) {
+				c.subscribed = false
+				conn_push(c, `{"v":1,"type":"event","event":"dropped","error":"subscriber too slow: events dropped and subscription ended; subscribe again"}`, force = true)
+			}
+			return
+		}
+		oldest_seq := srv.ring[srv.ring_head].seq
+		if oldest_seq > since + 1 {
+			if !conn_push(c, missed_event_json(since + 1, oldest_seq - 1)) {
+				c.subscribed = false
+				conn_push(c, `{"v":1,"type":"event","event":"dropped","error":"subscriber too slow: events dropped and subscription ended; subscribe again"}`, force = true)
+				return
+			}
+		}
 	}
 	for i in 0 ..< n {
-		re := srv.ring[(oldest_idx + i) % n]
-		if re.seq <= since do continue
-		if re.private || re.line == "" do continue // private Finished_Event never goes to subscribers
+		re := srv.ring[(srv.ring_head + i) % len(srv.ring)]
+		if re.seq <= replay_after do continue
+		if re.private || re.line == "" do continue // private or oversized event never goes to subscribers
 		if re.origin_ref != 0 && c.ref == re.origin_ref do continue // its own event
 		if !ring_visible_to(re, c.caller) || !ring_matches(c, re) do continue
 		if !conn_push(c, re.line) {
@@ -1070,7 +1129,7 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 		c.subscribed, c.sub_session, c.sub_tab = true, m.session, m.tab_id
 		cur_seq := srv.ring_last_seq
 		conn_push(c, reply_json(m.id, {ok = true, data = fmt.tprintf(`{{"seq":%d}}`, cur_seq)}), force = true)
-		if m.since > 0 do ring_replay_locked(c, m.since)
+		if m.has_since do ring_replay_locked(c, m.since)
 		sync.unlock(&srv.mu)
 	case "unsubscribe":
 		sync.lock(&srv.mu)

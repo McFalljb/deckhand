@@ -325,6 +325,11 @@ prompt_preview :: proc(raw: string, allocator := context.temp_allocator) -> stri
 	if i := strings.index_any(s, "\r\n"); i >= 0 do s = s[:i]
 	clean := strings.trim_space(one_line(s, context.temp_allocator))
 	if clean == "" do return ""
+	// Baseline secret redaction from jobs_note.odin (known token patterns, PEM headers, etc.).
+	clean = redact_secrets(clean)
+	for marker in ([]string{"[REDACTED PRIVATE KEY]", "[REDACTED JWT]", "[REDACTED]"}) {
+		clean, _ = strings.replace_all(clean, marker, "<redacted>", context.temp_allocator)
+	}
 	// Redact token-by-token on whitespace boundaries.
 	fields := strings.fields(clean, context.temp_allocator)
 	b := strings.builder_make(context.temp_allocator)
@@ -332,6 +337,13 @@ prompt_preview :: proc(raw: string, allocator := context.temp_allocator) -> stri
 	for tok, i in fields {
 		if i > 0 do strings.write_byte(&b, ' ')
 		if redact_next {
+			// "Authorization: Bearer <token>" or "my password is <secret>" or "secret = <val>":
+			// keep the scheme/connector word and keep redact_next active for the actual credential.
+			low := strings.to_lower(tok, context.temp_allocator)
+			if prompt_is_auth_scheme(tok) || low == "is" || tok == "=" || tok == ":" {
+				strings.write_string(&b, tok)
+				continue
+			}
 			strings.write_string(&b, "<redacted>")
 			redact_next = false
 			continue
@@ -341,7 +353,13 @@ prompt_preview :: proc(raw: string, allocator := context.temp_allocator) -> stri
 			redact_next = true
 			continue
 		}
-		if prompt_is_secret_label(tok) {
+		if prompt_is_secret_label(tok) || prompt_is_secret_flag(tok) {
+			strings.write_string(&b, tok)
+			redact_next = true
+			continue
+		}
+		// Natural-language "<secret-noun> is <val>" (e.g. "my password is hunter2").
+		if i + 2 < len(fields) && strings.to_lower(fields[i + 1], context.temp_allocator) == "is" && prompt_is_secret_noun(tok) {
 			strings.write_string(&b, tok)
 			redact_next = true
 			continue
@@ -359,13 +377,29 @@ prompt_preview :: proc(raw: string, allocator := context.temp_allocator) -> stri
 @(private = "file")
 prompt_is_auth_scheme :: proc(tok: string) -> bool {
 	low := strings.to_lower(tok, context.temp_allocator)
-	return low == "bearer" || low == "basic" || low == "token" || low == "authorization:"
+	return low == "bearer" || low == "basic" || low == "token" || low == "digest" || low == "authorization:"
 }
 
 @(private = "file")
 prompt_is_secret_label :: proc(tok: string) -> bool {
 	if !strings.has_suffix(tok, ":") do return false
 	return prompt_key_sensitive(tok[:len(tok) - 1])
+}
+
+@(private = "file")
+prompt_is_secret_flag :: proc(tok: string) -> bool {
+	if !strings.has_prefix(tok, "--") || strings.index_byte(tok, '=') >= 0 do return false
+	return prompt_key_sensitive(tok[2:])
+}
+
+@(private = "file")
+prompt_is_secret_noun :: proc(tok: string) -> bool {
+	low := strings.to_lower(strings.trim(tok, "\"'`,;()[]{}<>"), context.temp_allocator)
+	switch low {
+	case "password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "passphrase", "credential", "key":
+		return true
+	}
+	return false
 }
 
 @(private = "file")
@@ -377,13 +411,32 @@ prompt_key_sensitive :: proc(k: string) -> bool {
 	return false
 }
 
+// Redacts user:pass@ credentials from any scheme://user:pass@host URI (postgres://, redis://, etc.).
 @(private = "file")
-prompt_redact_token :: proc(tok: string) -> string {
-	// URLs: strip credentials and secret query parameters.
+prompt_redact_uri :: proc(tok: string) -> string {
 	if strings.has_prefix(tok, "http://") || strings.has_prefix(tok, "https://") {
 		return browser_url_redacted(tok)
 	}
-	// KEY=VALUE or KEY:VALUE assignments where KEY looks sensitive.
+	sep := strings.index(tok, "://")
+	if sep <= 0 do return tok
+	rest := tok[sep + 3:]
+	// Authority ends at first '/', '?', or '#'.
+	auth_end := len(rest)
+	if i := strings.index_any(rest, "/?#"); i >= 0 do auth_end = i
+	auth := rest[:auth_end]
+	if at := strings.last_index_byte(auth, '@'); at >= 0 {
+		return strings.concatenate({tok[:sep + 3], "<redacted>@", rest[at + 1:]}, context.temp_allocator)
+	}
+	return tok
+}
+
+@(private = "file")
+prompt_redact_token :: proc(tok: string) -> string {
+	// Any URI with scheme:// (http, https, postgres, redis, mysql, mongodb+srv, amqp, ftp, ...).
+	if strings.index(tok, "://") > 0 {
+		return prompt_redact_uri(tok)
+	}
+	// KEY=VALUE or --flag=VALUE assignments where KEY or VALUE looks sensitive.
 	if eq := strings.index_byte(tok, '='); eq > 0 && eq < len(tok) - 1 {
 		if prompt_key_sensitive(tok[:eq]) do return strings.concatenate({tok[:eq + 1], "<redacted>"}, context.temp_allocator)
 		if prompt_looks_like_secret(tok[eq + 1:]) do return strings.concatenate({tok[:eq + 1], "<redacted>"}, context.temp_allocator)
@@ -404,18 +457,28 @@ prompt_looks_like_secret :: proc(raw: string) -> bool {
 	}
 	// JWT: eyJ... with at least one dot.
 	if strings.has_prefix(t, "eyJ") && strings.index_byte(t, '.') >= 0 do return true
-	// Long opaque hex/base64-like token (>= 24 chars, has digits and letters, no slashes/spaces).
-	if len(t) >= 24 && strings.index_byte(t, '/') < 0 {
-		has_digit, has_alpha, all_tok := false, false, true
+	// Long opaque hex/base64/AWS-style secret (>= 24 chars).
+	// Tokens containing '/' are allowed when they don't look like filesystem paths
+	// (not starting with '/', './', '../', '~/' and containing upper + lower + digit).
+	if len(t) >= 24 {
+		has_slash := strings.index_byte(t, '/') >= 0
+		if has_slash && (strings.has_prefix(t, "/") || strings.has_prefix(t, "./") || strings.has_prefix(t, "../") || strings.has_prefix(t, "~/")) {
+			return false
+		}
+		has_digit, has_lower, has_upper, all_tok := false, false, false, true
 		for c in transmute([]u8)t {
 			switch c {
 			case '0' ..= '9': has_digit = true
-			case 'a' ..= 'z', 'A' ..= 'Z': has_alpha = true
-			case '-', '_', '+', '=':
+			case 'a' ..= 'z': has_lower = true
+			case 'A' ..= 'Z': has_upper = true
+			case '-', '_', '+', '=', '/':
 			case: all_tok = false
 			}
 		}
-		if all_tok && has_digit && has_alpha do return true
+		if all_tok && has_digit {
+			if has_slash do return has_lower && has_upper
+			if has_lower || has_upper do return true
+		}
 	}
 	return false
 }

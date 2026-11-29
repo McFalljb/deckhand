@@ -103,6 +103,30 @@ events_prompt_preview_redaction_and_truncation :: proc(t: ^testing.T) {
 	p5 := prompt_preview("token ghp_1234567890abcdefghijklmnop")
 	testing.expect(t, !strings.contains(p5, "ghp_"), "GitHub token redacted")
 
+	// Review round 1 regression cases:
+	p6 := prompt_preview("Authorization: Bearer abc123def456")
+	testing.expect(t, !strings.contains(p6, "abc123def456"), "Authorization: Bearer credential redacted")
+	testing.expect_value(t, p6, "Authorization: Bearer <redacted>")
+
+	p7 := prompt_preview("connect postgres://admin:s3cretpw@db:5432/app")
+	testing.expect(t, !strings.contains(p7, "s3cretpw"), "postgres URI password redacted")
+	testing.expect(t, strings.contains(p7, "postgres://<redacted>@db:5432/app"), "postgres URI host preserved")
+
+	p8 := prompt_preview("aws secret wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+	testing.expect(t, !strings.contains(p8, "wJalrXUtnFEMI"), "AWS/base64 secret with slash redacted")
+	testing.expect(t, strings.contains(p8, "<redacted>"), "AWS secret replaced with marker")
+
+	p9 := prompt_preview("login --password hunter2 now")
+	testing.expect(t, !strings.contains(p9, "hunter2"), "CLI --password value redacted")
+	testing.expect_value(t, p9, "login --password <redacted> now")
+
+	p10 := prompt_preview("my password is hunter2")
+	testing.expect(t, !strings.contains(p10, "hunter2"), "natural-language password redacted")
+	testing.expect_value(t, p10, "my password is <redacted>")
+
+	// Normal file paths must NOT be falsely redacted.
+	testing.expect_value(t, prompt_preview("Edit src/core/events.odin please"), "Edit src/core/events.odin please")
+
 	// Tight truncation cap at PROMPT_PREVIEW_MAX bytes.
 	long := strings.repeat("a", 200, context.temp_allocator)
 	cut := prompt_preview(long)
@@ -145,6 +169,18 @@ events_status_dedup_turn_finished_and_prompt_submitted :: proc(t: ^testing.T) {
 	s.active_tab = 101
 	session_panes_init(&s)
 	append(&state.open_sessions, s)
+
+	// --- pi: bridge reconnect (.Unknown -> .Working without title) does NOT emit prompt.submitted ---
+	run_command(Pi_Status_Update{tab_id = 101, agent = .Working}, {kind = .Panel, tab_id = 101})
+	testing.expect_value(t, len(ev_find("prompt.submitted")), 0)
+	// Return to idle, then start a real turn with prompt_title; also test error -> working without title.
+	run_command(Pi_Status_Update{tab_id = 101, agent = .Error}, {kind = .Panel, tab_id = 101})
+	run_command(Pi_Status_Update{tab_id = 101, agent = .Working}, {kind = .Panel, tab_id = 101}) // error retry without title: no prompt.submitted
+	testing.expect_value(t, len(ev_find("prompt.submitted")), 0)
+	run_command(Pi_Status_Update{tab_id = 101, agent = .Idle}, {kind = .Panel, tab_id = 101})
+
+	// Clear captured events before the main transition sequence.
+	ev_capture_start()
 
 	// --- pi: idle -> working -> working (no-op) -> idle (question) -> idle (no-op) ---
 	run_command(Pi_Status_Update{tab_id = 101, agent = .Working, prompt_title = "Check sk-1234567890abcdef"}, {kind = .Panel, tab_id = 101})

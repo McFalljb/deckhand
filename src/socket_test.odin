@@ -35,6 +35,7 @@ sk_start :: proc(t: ^testing.T) -> string {
 	}
 	clear(&core.terms)
 	core.inbox_drain()
+	core.events_reset()
 	state^ = core.State {
 		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
 	}
@@ -57,6 +58,7 @@ sk_pin: string
 @(private = "file")
 sk_stop :: proc() {
 	core.socket_stop(proc() {core.inbox_drain()})
+	core.events_reset()
 	core.socket_line_max = 1 << 20
 	core.socket_out_cap = 4 << 20
 	core.socket_hello_ms = 5000
@@ -1757,4 +1759,92 @@ socket_subscribe_since_visibility_filters_and_privacy :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(tc_recv(by_sess), "seq"), "5")
 	testing.expect_value(t, core.json_path(tc_recv(by_sess), "seq"), "7")
 	testing.expect_value(t, tc_recv(by_sess, 60), "")
+}
+
+@(test)
+socket_subscribe_since_zero_restart_and_byte_cap :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_ = sk_start(t)
+	defer sk_stop()
+
+	// 1. since > cur when cur == 0 (fresh core after restart, no events yet): emits missed{1..1}.
+	c_empty, _ := tc_hello(core.socket_mint_token({kind = .Control}))
+	defer tc_close(c_empty)
+	rep0 := tc_req(c_empty, "r0", `{"id":"r0","v":1,"type":"subscribe","since":500}`)
+	testing.expect_value(t, core.json_path(rep0, "result.ok"), "true")
+	testing.expect_value(t, core.json_path(rep0, "result.data.seq"), "0")
+	m0 := tc_recv(c_empty)
+	testing.expect_value(t, core.json_path(m0, "event"), "missed")
+	testing.expect_value(t, core.json_path(m0, "from"), "1")
+	testing.expect_value(t, core.json_path(m0, "to"), "1")
+
+	// Emit 3 events (seq 1, 2, 3).
+	for i in 1 ..= 3 {
+		core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("z%d", i)})
+	}
+
+	// 2. Omitted since: live-only (replays nothing).
+	c_live, _ := tc_hello(core.socket_mint_token({kind = .Control}))
+	defer tc_close(c_live)
+	testing.expect_value(t, core.json_path(tc_req(c_live, "sl", `{"id":"sl","v":1,"type":"subscribe"}`), "result.ok"), "true")
+	testing.expect_value(t, tc_recv(c_live, 60), "")
+
+	// 3. Explicit since: 0 replays from seq 1 (including seq 1!).
+	c_zero, _ := tc_hello(core.socket_mint_token({kind = .Control}))
+	defer tc_close(c_zero)
+	testing.expect_value(t, core.json_path(tc_req(c_zero, "sz", `{"id":"sz","v":1,"type":"subscribe","since":0}`), "result.ok"), "true")
+	for want in 1 ..= 3 {
+		ev := tc_recv(c_zero)
+		testing.expect_value(t, core.json_path(ev, "event"), "tab.status_changed")
+		testing.expect_value(t, core.json_path(ev, "seq"), fmt.tprintf("%d", want))
+	}
+	testing.expect_value(t, tc_recv(c_zero, 60), "")
+
+	// 4. since > cur when cur == 3 (core restarted): emits missed{1..3} then replays 1, 2, 3!
+	c_restart, _ := tc_hello(core.socket_mint_token({kind = .Control}))
+	defer tc_close(c_restart)
+	rep_r := tc_req(c_restart, "sr", `{"id":"sr","v":1,"type":"subscribe","since":500}`)
+	testing.expect_value(t, core.json_path(rep_r, "result.ok"), "true")
+	testing.expect_value(t, core.json_path(rep_r, "result.data.seq"), "3")
+	mr := tc_recv(c_restart)
+	testing.expect_value(t, core.json_path(mr, "event"), "missed")
+	testing.expect_value(t, core.json_path(mr, "from"), "1")
+	testing.expect_value(t, core.json_path(mr, "to"), "3")
+	for want in 1 ..= 3 {
+		ev := tc_recv(c_restart)
+		testing.expect_value(t, core.json_path(ev, "event"), "tab.status_changed")
+		testing.expect_value(t, core.json_path(ev, "seq"), fmt.tprintf("%d", want))
+	}
+
+	// 5. Byte-cap eviction: lower event_ring_max_bytes so only ~2 events fit, emit 5 events,
+	//    subscribe with since: 0 -> gets missed{1..oldest-1} + newest events!
+	core.events_reset()
+	core.event_ring_cap = 1024
+	core.event_ring_max_bytes = 380 // each Tab_Status_Event JSON line is ~150 bytes -> keeps at most 2
+	for i in 1 ..= 5 {
+		core.emit_event(core.Tab_Status_Event{session_id = 30, tab_id = 31, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("b%d", i)})
+	}
+	c_bytes, _ := tc_hello(core.socket_mint_token({kind = .Control}))
+	defer tc_close(c_bytes)
+	testing.expect_value(t, core.json_path(tc_req(c_bytes, "sb", `{"id":"sb","v":1,"type":"subscribe","since":0}`), "result.ok"), "true")
+	mb := tc_recv(c_bytes)
+	testing.expect_value(t, core.json_path(mb, "event"), "missed")
+	testing.expect_value(t, core.json_path(mb, "from"), "1")
+	// At least seq 1..3 evicted by byte cap; remaining events arrive in order through seq 5.
+	testing.expect(t, core.json_path(mb, "to") != "0", "byte cap evicted oldest entries")
+	last_seq := ""
+	for _ in 0 ..< 5 {
+		l := tc_recv(c_bytes, 100)
+		if l == "" do break
+		last_seq = core.json_path(l, "seq")
+	}
+	testing.expect_value(t, last_seq, "5")
+
+	// 6. socket_stop preserves event_current_seq (does not reset seq back to 1 within the same run).
+	seq_before_stop := core.event_current_seq()
+	testing.expect(t, seq_before_stop == 5, "seq is 5 before socket_stop")
+	core.socket_stop(proc() {core.inbox_drain()})
+	testing.expect_value(t, core.event_current_seq(), seq_before_stop)
+	core.emit_event(core.Tab_Status_Event{session_id = 30, tab_id = 31, harness = "pi", from = "working", to = "idle"})
+	testing.expect_value(t, core.event_current_seq(), seq_before_stop + 1)
 }

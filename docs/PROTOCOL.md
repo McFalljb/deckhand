@@ -1105,14 +1105,19 @@ any event has been emitted). Optional fields:
   tab/session, or caller's tab) and matching semantic events (`tab.status_changed`, `turn.finished`,
   `tab.exited`, `session.opened`, `session.closed`, `prompt.submitted`); unfiltered ones get
   everything. A `panel` caller's subscription is always limited to its own session.
-- `"since": <seq>` (`u64`; omitted or `0` = live-only) — atomically replays buffered events with
-  `seq > since` in ascending `seq` order from the core's bounded replay ring (1024 recent events)
-  before live events begin, with no gap or duplicate between replay and live delivery. If the ring
-  has already overwritten `since + 1`, the core first sends a gap notice
+- `"since": <seq>` (`u64`; omitted = live-only; explicit `"since": 0` replays from `seq` 1) —
+  atomically replays buffered events with `seq > since` in ascending `seq` order from the core's
+  bounded replay ring (1024 recent events, 4 MiB total byte cap; individual lines over 256 KiB are
+  delivered live only and skipped on replay) before live events begin, with no gap or duplicate
+  between replay and live delivery. If the ring has already overwritten `since + 1` (by count or
+  byte cap), the core first sends a gap notice
   `{"v":1,"type":"event","event":"missed","from":<since+1>,"to":<oldest_seq-1>}` and then replays
-  the remaining buffered events that are visible and matching. Visibility (`event_visible_to`),
-  own-token suppression, subscription filters, and privacy (`private: true` `finished` events never
-  enter the public replay ring) apply identically during replay and live delivery.
+  the remaining buffered events that are visible and matching. If `since > current_seq` (the core
+  restarted and reset its sequence epoch), the core sends `missed` (`from: 1, to: max(current_seq,
+  1)`) and then replays all visible matching events currently in the new run's ring so the client
+  detects the restart and catches up cleanly. Visibility (`event_visible_to`), own-token
+  suppression, subscription filters, and privacy (`private: true` `finished` events never enter the
+  public replay ring) apply identically during replay and live delivery.
 
 Every emitted event carries a strictly increasing `"seq": N` (starting at 1 per core run):
 
@@ -1130,10 +1135,12 @@ Semantic lifecycle events (each with `seq` and RFC 3339 UTC `ts`):
   `from`/`to`: `idle`, `working`, `waiting`, `error`, `exited`. `harness` is omitted for non-agent
   tabs; `reason` (`bridge`, `osc7501`, `hooks`, `permission`, `question`, `auth`, `exited`) is
   omitted when absent.
-- `turn.finished` — emitted when an agent turn finishes (`working` → `idle`, `waiting`, or `error`
-  across pi, Claude Code, Codex, and OSC 7501-only harnesses):
+- `turn.finished` — emitted when an agent turn pauses for user input or finishes (`working` →
+  `idle`, `waiting`, or `error` across pi, Claude Code, Codex, and OSC 7501-only harnesses):
   `{"v":1,"type":"event","event":"turn.finished","seq":N,"session_id":S,"tab_id":T,"harness":"claude","status":"idle","question":true,"ts":"…"}`.
-  `question` is omitted when false.
+  `status: "waiting"` fires when the agent pauses for user input or approval mid-turn, and a
+  subsequent `turn.finished` with `"idle"` or `"error"` fires when the turn completes. `question`
+  is omitted when false.
 - `tab.exited` — emitted when a tab's process exits:
   `{"v":1,"type":"event","event":"tab.exited","seq":N,"session_id":S,"tab_id":T,"kind":"claude","harness":"claude","exit_code":0,"ts":"…"}`.
   `harness` is omitted for non-agent tabs; `exit_code` is present when the process exited normally

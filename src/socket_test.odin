@@ -2060,23 +2060,38 @@ socket_hello_as_mod_downgrade :: proc(t: ^testing.T) {
 	core.socket_forget_tab(777)
 	testing.expect_value(t, tc_cmd(c6, `{"type":"get_state"}`), "")
 
-	// 8. Parked confirmation from an as_mod-derived connection is rejected after connection closes (Fix 8b)
-	_, target_tab, _ := sk_pi_tab(t, dir)
+	// 8. Parked confirmation from an as_mod-derived connection is rejected after connection closes (Fix 8b & R2 Fix 4/5)
+	// Use close_session with ask: true so confirm_gate is always reached deterministically.
+	sess_id, _, _ := sk_pi_tab(t, dir)
 	c7 := tc_connect()
 	r7 := tc_req(c7, "h7", fmt.tprintf(`{{"id":"h7","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["run_process"]}}`, ctrl_tok))
 	testing.expect_value(t, core.json_path(r7, "result.ok"), "true")
-	// Trigger close_tab via c7 -> parked confirmation
-	g_park := tc_cmd(c7, fmt.tprintf(`{{"type":"close_tab","tab_id":%d}}`, target_tab))
+	// Trigger close_session via c7 -> parked confirmation in state.pending_confirmations
+	g_park := tc_cmd(c7, fmt.tprintf(`{{"type":"close_session","session":%d,"ask":true}}`, sess_id))
 	testing.expect_value(t, core.json_path(g_park, "result.ok"), "false")
-	parked_tok := core.json_path(g_park, "result.needs_confirmation.token")
-	testing.expect(t, parked_tok != "", g_park)
+	testing.expect_value(t, core.json_path(g_park, "result.error"), "needs_confirmation")
+	testing.expect(t, len(state.pending_confirmations) > 0, "confirmation must be parked")
+	parked_tok := strings.clone(state.pending_confirmations[len(state.pending_confirmations) - 1].token, context.temp_allocator)
+	testing.expect(t, parked_tok != "", "parked confirmation token present")
 	// Close c7 and wait for conn_finish to remove its conn_mod_live entry
 	tc_close(c7)
 	time.sleep(50 * time.Millisecond)
 	core.inbox_drain()
 	// UI confirming the stale parked token must now be refused
-	cr := core.run_command(core.Close_Tab{tab_id = target_tab, confirm = parked_tok}, sk_ui)
+	cr := core.run_command(core.Close_Session{session = sess_id, confirm = parked_tok}, sk_ui)
 	testing.expect(t, !cr.ok, "parked confirmation from closed as_mod connection must be refused")
+
+	// R2 Fix 4: A fresh `do` connection can park a new confirmation (dead entry pruned, not poisoning dedupe/quota)
+	c7b := tc_connect()
+	defer tc_close(c7b)
+	r7b := tc_req(c7b, "h7b", fmt.tprintf(`{{"id":"h7b","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["run_process"]}}`, ctrl_tok))
+	testing.expect_value(t, core.json_path(r7b, "result.ok"), "true")
+	g_park2 := tc_cmd(c7b, fmt.tprintf(`{{"type":"close_session","session":%d,"ask":true}}`, sess_id))
+	testing.expect_value(t, core.json_path(g_park2, "result.ok"), "false")
+	testing.expect_value(t, core.json_path(g_park2, "result.error"), "needs_confirmation")
+	testing.expect(t, len(state.pending_confirmations) > 0, "fresh do run parked new confirmation")
+	parked_tok2 := strings.clone(state.pending_confirmations[len(state.pending_confirmations) - 1].token, context.temp_allocator)
+	testing.expect(t, parked_tok2 != parked_tok, "fresh confirmation has a new token (not dead dedupe)")
 
 	// 9. framed: true + as_mod: true is refused BEFORE framed window attach (Fix 9)
 	c8 := tc_connect()

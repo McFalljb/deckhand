@@ -669,7 +669,7 @@ lua_to_json :: proc(L: ^State, idx: c.int, b: ^strings.Builder, depth: int, seen
 		return ""
 	case:
 		tn := lua_typename(L, t)
-		return fmt.tprintf("cannot encode Lua %s to JSON", tn != nil ? string(tn) : "value")
+		return fmt.aprintf("cannot encode Lua %s to JSON", tn != nil ? string(tn) : "value", allocator = alloc)
 	}
 }
 

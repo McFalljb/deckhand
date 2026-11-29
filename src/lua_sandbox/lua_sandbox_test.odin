@@ -297,6 +297,23 @@ lua_sandbox_pattern_backtracking_bounded :: proc(t: ^testing.T) {
 	testing.expect(t, !r.ok, "catastrophic pattern must fail")
 	testing.expect(t, strings.contains(r.error, "step limit"), r.error)
 	testing.expect(t, elapsed < 2 * time.Second, "must abort promptly")
+
+	// R2 Fix 1a: %b() quadratic bomb rejected quickly
+	t1 := time.tick_now()
+	r_bal := run(`return string.find(string.rep("(", 20000), "%b()")`)
+	testing.expect(t, !r_bal.ok && strings.contains(r_bal.error, "step limit"), r_bal.error)
+	testing.expect(t, time.tick_since(t1) < 2 * time.Second, "%b() bomb must abort promptly")
+
+	// R2 Fix 1b: plain lmemfind quadratic bomb rejected quickly
+	t2 := time.tick_now()
+	r_plain := run(`return string.find(string.rep("a", 50000), string.rep("a", 25000) .. "b", 1, true)`)
+	testing.expect(t, !r_plain.ok && strings.contains(r_plain.error, "step limit"), r_plain.error)
+	testing.expect(t, time.tick_since(t2) < 2 * time.Second, "lmemfind bomb must abort promptly")
+
+	// R2 Fix 1c: ordinary 1.1 MB linear scan succeeds
+	r_lin := run(`return string.rep("x", 1100000):find("%d")`)
+	testing.expectf(t, r_lin.ok, "1.1 MB linear scan must succeed, got: %s", r_lin.error)
+	testing.expect_value(t, r_lin.result_json, "null")
 }
 
 @(test)

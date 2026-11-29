@@ -2,5 +2,5 @@ lua_version=5.4.7
 tarball=https://www.lua.org/ftp/lua-5.4.7.tar.gz
 tarball_sha256=9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30
 kept=src/*.c and src/*.h from the tarball (lua.c and luac.c left out)
-patches=lstrlib.c: added MatchState.matchsteps cap (MAXMATCHSTEPS=1000000) to bound exponential backtracking in pattern matching
+patches=lstrlib.c: added MatchState.work byte-work budget (MAXMATCHWORK=16MiB) across match/expand/balance/bracket/capture/lmemfind to bound quadratic/exponential pattern matching
 licence=MIT (https://www.lua.org/license.html; vendor/lua/LICENSE)

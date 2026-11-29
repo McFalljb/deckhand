@@ -1631,6 +1631,14 @@ do_cli_arg_parsing_and_execution :: proc(t: ^testing.T) {
 	testing.expect(t, !verify_as_mod_welcome(no_caps, {"display"}))
 	testing.expect(t, !verify_as_mod_welcome(wider_caps, {"display"}))
 
+	// R2 Fix 3: hello envelope must have type=="result" AND id=="h"
+	good_env, _ := parse_obj(`{"type":"result","id":"h","result":{"ok":true,"data":{"caller":"mod","mod_caps":["display"]}}}`)
+	wrong_id, _ := parse_obj(`{"type":"result","id":"other","result":{"ok":true,"data":{"caller":"mod","mod_caps":["display"]}}}`)
+	wrong_type, _ := parse_obj(`{"type":"event","id":"h","result":{"ok":true,"data":{"caller":"mod","mod_caps":["display"]}}}`)
+	testing.expect(t, verify_as_mod_hello_reply(good_env, {"display"}))
+	testing.expect(t, !verify_as_mod_hello_reply(wrong_id, {"display"}))
+	testing.expect(t, !verify_as_mod_hello_reply(wrong_type, {"display"}))
+
 	// 9. End-to-end mock server returning welcome WITHOUT caller:"mod" -> deckhand do fails before sending any command (Fix 6)
 	sock_path := fmt.tprintf("/tmp/dh-do-nomod-%d.sock", posix.getpid())
 	posix.unlink(strings.clone_to_cstring(sock_path, context.temp_allocator))

@@ -49,10 +49,15 @@ test("deckhandAgentSpecs defines worker, reviewer, researcher and simplifier usi
 	}
 
 	// All four use subagentOnlyExtensions (never `extensions`) so ambient provider extensions
-	// (such as antigravity or claude-bridge) still load in detached async runs.
+	// still load in detached async runs, and explicitly include Deckhand's bundled antigravity
+	// extension so `antigravity/*` models resolve in detached runners without settings.json hacks.
 	for (const s of specs) {
 		assert.equal(s.definition.extensions, undefined, `${s.name} should use subagentOnlyExtensions`);
 		assert.ok((s.definition.subagentOnlyExtensions?.length ?? 0) > 0, `${s.name} should load subagentOnlyExtensions`);
+		assert.ok(
+			s.definition.subagentOnlyExtensions?.some((p) => p.endsWith("antigravity/index.ts")),
+			`${s.name} must include bundled antigravity extension for detached async runs`,
+		);
 		for (const p of [...(s.definition.subagentOnlyExtensions ?? []), ...(s.definition.skillPath ?? [])]) {
 			assert.ok(existsSync(p), `${s.name}: missing bundled path ${p}`);
 		}
@@ -283,15 +288,19 @@ test("model-rules adds gpt_rules only for GPT models, expands ~ in PI_CODING_AGE
 	}
 });
 
-test("extractPiSystemPrompt includes Deckhand subagents hint when subagents_enable is bridged", () => {
-	const prompt = extractPiSystemPrompt({}, [{ name: "subagents_enable" }, { name: "browser_open" }]);
+test("extractPiSystemPrompt prefers Deckhand/pi tools (bash_bg, subagent, browser/todo) over built-ins when bridged", () => {
+	const prompt = extractPiSystemPrompt({}, [{ name: "subagents_enable" }, { name: "bash_bg" }, { name: "browser_tabs" }]);
 	assert.ok(prompt);
 	assert.match(prompt, /deckhand\.reviewer/);
 	assert.match(prompt, /deckhand\.researcher/);
 	assert.match(prompt, /deckhand\.simplifier/);
 	assert.match(prompt, /deckhand\.worker/);
+	assert.match(prompt, /prefer bash_bg \/ monitor \/ wake_later/);
+	assert.match(prompt, /over built-in invoke_subagent/);
+	assert.match(prompt, /Prefer Deckhand\/pi MCP tools/);
 
-	const withoutSubagents = extractPiSystemPrompt({}, [{ name: "browser_open" }]);
-	assert.ok(withoutSubagents);
-	assert.doesNotMatch(withoutSubagents, /deckhand\.reviewer/);
+	const withoutSubagentsOrShell = extractPiSystemPrompt({}, [{ name: "browser_open" }]);
+	assert.ok(withoutSubagentsOrShell);
+	assert.doesNotMatch(withoutSubagentsOrShell, /deckhand\.reviewer/);
+	assert.doesNotMatch(withoutSubagentsOrShell, /bash_bg/);
 });

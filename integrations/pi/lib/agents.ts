@@ -178,6 +178,7 @@ export function deckhandAgentSpecs(integrationDir: string, availableTools?: Read
 	const guardrailsReadonly = ext("guardrails/readonly.ts");
 	const shellIndex = ext("shell/index.ts");
 	const modelRulesIndex = ext("model-rules/index.ts");
+	const antigravityIndex = ext("antigravity/index.ts");
 	const worktreeSkill = path.resolve(integrationDir, "skills/worktree-discipline");
 
 	const webTools = availableTools
@@ -215,7 +216,7 @@ export function deckhandAgentSpecs(integrationDir: string, availableTools?: Read
 					"shell_list",
 					"contact_supervisor",
 				],
-				subagentOnlyExtensions: [guardrailsIndex, shellIndex, modelRulesIndex],
+				subagentOnlyExtensions: [guardrailsIndex, shellIndex, modelRulesIndex, antigravityIndex],
 			},
 		},
 		{
@@ -233,7 +234,7 @@ export function deckhandAgentSpecs(integrationDir: string, availableTools?: Read
 				defaultContext: "fresh",
 				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
 				tools: ["read", "grep", "find", "ls", "bash", "contact_supervisor"],
-				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex],
+				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex, antigravityIndex],
 			},
 		},
 		{
@@ -253,7 +254,7 @@ export function deckhandAgentSpecs(integrationDir: string, availableTools?: Read
 				defaultAsync: true,
 				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
 				tools: ["read", "grep", "find", "ls", "bash", ...webTools, "contact_supervisor"],
-				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex],
+				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex, antigravityIndex],
 			},
 		},
 		{
@@ -271,7 +272,7 @@ export function deckhandAgentSpecs(integrationDir: string, availableTools?: Read
 				defaultContext: "fresh",
 				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
 				tools: ["read", "grep", "find", "ls", "bash", "contact_supervisor"],
-				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex],
+				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex, antigravityIndex],
 			},
 		},
 	];

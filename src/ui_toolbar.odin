@@ -491,7 +491,7 @@ settings_layout :: proc(w, h: f32) {
 	}
 	// over the right column it covers the column's width (inside its padding),
 	// so nothing in the column shows half-covered beside it
-	if d := clay.GetElementData(clay.ID("right")); d.found && state.layout.right_open && x + box_w > d.boundingBox.x {
+	if d := clay.GetElementData(clay.ID("right")); d.found && right_column_shown() && x + box_w > d.boundingBox.x {
 		b := d.boundingBox
 		box_w = max(box_w, b.width - px(2 * SP_2))
 		x = b.x + b.width - px(SP_2) - box_w

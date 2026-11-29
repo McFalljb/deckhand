@@ -417,11 +417,11 @@ export function markerWrite(toolName: string, input: unknown, redactedHere: bool
 	return "This would write a [REDACTED] marker into the file. Guardrails hid a secret from you when you read it, so writing the marker back would destroy the real value. Leave that part of the file as it is (edit only around it), or ask the user to change it.";
 }
 
-export function guardrails(readonly: boolean): (pi: ExtensionAPI) => void {
-	return (pi) => register(pi, readonly);
+export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean }): (pi: ExtensionAPI) => void {
+	return (pi) => register(pi, readonly, opts?.forceReadOnly === true);
 }
 
-function register(pi: ExtensionAPI, readonly: boolean): void {
+function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): void {
 	// Why this copy stepped back ("" = it acts). Another guardrails extension's hooks would run next
 	// to ours (pi runs every copy's), asking twice for one command: one that claims GUARDRAILS_CAP
 	// (then or later), or pi-kit's, which makes no claim: its /guardrails registered from its own
@@ -470,7 +470,23 @@ function register(pi: ExtensionAPI, readonly: boolean): void {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (!standing()) return undefined;
+		// Forced read-only entry points (extensions/guardrails/readonly.ts for read-only subagents)
+		// never yield read-only blocking to an ambient non-readonly guardrails extension.
+		if (forceReadOnly && readonly) {
+			if (event.toolName === "edit" || event.toolName === "write") {
+				return { block: true, reason: "This is a read-only session; file changes are not allowed." };
+			}
+			if (SHELL_TOOLS.has(event.toolName)) {
+				return { block: true, reason: "This is a read-only session; background shell tools are not allowed." };
+			}
+		}
+		if (!standing()) {
+			if (forceReadOnly && readonly && event.toolName === "bash") {
+				const v = commandVerdict(String((event.input as { command?: unknown }).command ?? ""), true, []);
+				if (v.block) return { block: true, reason: v.block };
+			}
+			return undefined;
+		}
 		const marker = markerWrite(event.toolName, event.input, redactedHere);
 		if (marker) return { block: true, reason: marker };
 		if (readonly && (event.toolName === "edit" || event.toolName === "write")) {

@@ -13,7 +13,7 @@ package core
 //     manifest's `default`). Jobs run `pi --mode json` and get none: the required parts are inert
 //     there (each starts only in the interactive TUI) and the optional ones are the user's choice
 //     for tabs.
-//   - Optional extensions: guardrails, shell, notes (pi-kit's, bundled). A choice applies at a
+//   - Optional extensions: guardrails, shell, notes, agents, model-rules (bundled). A choice applies at a
 //     tab's next start: each pi tab records which it started with (Tab.reload.extras,
 //     pi_integration_extras), and one that differs from the choices now is outdated for the
 //     restart bar (reload_outdated, ui_reload.odin: "pi extensions changed — Restart N idle tabs").

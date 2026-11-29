@@ -1104,7 +1104,10 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 			for d in NEW_FOLDERS do add(w, fmt.tprintf("%s/%s", cfg, d), sc, .Exists, ids)
 			add(w, fmt.tprintf("%s/settings.json", cfg), sc, .Keys, ids)
 		}
-		if plugin := claude_plugin_dir(); plugin != "" do for f in PLUGIN_FILES do add(w, fmt.tprintf("%s/%s", plugin, f), "", .File, ids)
+		if plugin := claude_plugin_dir(); plugin != "" {
+			for f in PLUGIN_FILES do add(w, fmt.tprintf("%s/%s", plugin, f), "", .File, ids)
+			add(w, fmt.tprintf("%s/agents", plugin), "", .Folder, ids)
+		}
 		for c in cwds {
 			// instructions: the cwd (watched for being made) and every folder above it
 			d, _ := filepath.clean(c, context.temp_allocator)

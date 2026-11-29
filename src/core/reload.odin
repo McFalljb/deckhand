@@ -1040,7 +1040,9 @@ reload_build :: proc(cwds: []string) {
 			add_file(fmt.tprintf("%s/extensions.json", pd), "")
 			add_dir(fmt.tprintf("%s/extensions", pd), "")
 			add_dir(fmt.tprintf("%s/lib", pd), "")
-			add_dir(fmt.tprintf("%s/skills", pd), RELOAD_SCOPE_ATLAS) // Atlas's desk skill
+			add_dir(fmt.tprintf("%s/skills", pd), "")
+			add_dir(fmt.tprintf("%s/prompts", pd), "")
+			add_dir(fmt.tprintf("%s/rules", pd), "")
 		}
 	}
 	// keep what was known of sources still watched

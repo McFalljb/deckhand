@@ -9,7 +9,7 @@ installs the harnesses. The Claude and Codex tabs themselves: [CLAUDE-TABS.md](C
 
 | | pi | Claude Code | Codex |
 |---|---|---|---|
-| Deckhand's part | `integrations/pi`: extensions, Atlas's skill (§3) | `integrations/claude-code`: a plugin (hooks, the `deckhand` command, a skill) (§5) | none on disk: hooks and an MCP server, both the bundled CLI (§5a) |
+| Deckhand's part | `integrations/pi`: extensions, bundled subagents/skills/prompts/rules, Atlas's skill (§3) | `integrations/claude-code`: a plugin (hooks, the `deckhand` command, a skill, bundled subagents) (§5) | none on disk: hooks and an MCP server, both the bundled CLI (§5a) |
 | Loaded with | `-e <dir>` per extension | `--plugin-dir <dir>` | `-c hooks.…`, `-c hooks.state=…`, `-c mcp_servers.deckhand=…` |
 | Minimum | 1.4.0 (`PI_MIN_VERSION`) | 2.1.295 (`CLAUDE_MIN_VERSION`) | 0.163.0 (`CODEX_MIN_VERSION`) |
 | Older than that | starts without the integration; a bar with the update command | starts; status from the hooks only; a bar saying how to update | from 0.157.0 (`--no-daemon`): starts plain (no hooks, MCP server or token; nothing typed into it); a bar saying how to update. Older: not started; the tab says how to update |
@@ -40,7 +40,7 @@ across an update (`src/core/core_versions.odin`).
 ## 1. Origin: pi-kit
 
 Every pi feature of Deckhand's (the bridge, panels, Atlas's desk tools, the browser and app-tab
-tools, and the optional guardrails, shell and notes) came from
+tools, and the optional guardrails, shell, notes, bundled subagents/skills/prompts, and model-rules) came from
 [pi-kit](https://github.com/McFalljb/pi-kit), and the extension API use is unchanged. §3's table
 names each extension's pi-kit source. The Claude integration was always Deckhand's own
 (`integrations/claude-code`, `--plugin-dir`).
@@ -94,6 +94,8 @@ does, in load order.
 | `guardrails` (optional, on) | `extensions/guardrails` (`core.ts` → `lib/guardrails.ts`) | always (every mode); read-only with `PI_KIT_READONLY=1` |
 | `shell` (optional, on) | `extensions/shell` (`lines.ts` → `lib/shell.ts`) | always but read-only sessions |
 | `notes` (optional, off) | `extensions/notes` | interactive and print runs, not pi-subagents children |
+| `agents` (optional, on) | `agents/`, `skills/`, `prompts/` (+ `researcher`, `simplifier`) | registers `deckhand.worker`, `deckhand.reviewer`, `deckhand.researcher`, `deckhand.simplifier` via `pi-subagents:runtime-agent-register:v1`; exposes bundled skills (excluding `deckhand-desk`) and prompts via `resources_discover` |
+| `model-rules` (optional, on) | `extensions/model-rules` + `rules/gpt.md` | GPT models only (`~/.pi/agent/rules/gpt.md` wins; steps back if `gpt_rules` is already set) |
 | `skills/deckhand-desk` (Atlas) | `skills/desk` | `--skill`, Atlas only |
 
 `lib/text.ts` carries the helpers the rows need from pi-kit's shell and guardrails (`clip`,

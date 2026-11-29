@@ -1,0 +1,164 @@
+package deckhand_cli
+
+// `deckhand memory` CLI subcommands (Atlas A1 read-only SQLite FTS5 search):
+//   deckhand memory search <query> [--limit N] [--kind transcript|memory|skill]
+//                          [--project-id ID] [--account NAME] [--all-accounts]
+//                          [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+//   deckhand memory open <id> [--before N] [--after N]
+//   deckhand memory rebuild [--full]
+//
+// Prints one JSON object per call matching the rest of `deckhand`.
+// Exit status: 0 ok, 1 command/transport error, 2 usage.
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:strconv"
+import "core:strings"
+
+MEMORY_USAGE :: `Usage:
+  deckhand memory search <query> [--limit N] [--kind transcript|memory|skill] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+  deckhand memory open <id> [--before N] [--after N]
+  deckhand memory rebuild [--full]`
+
+@(private = "file")
+memory_transport :: proc(c: ^Ctx) -> (^Transport, string) {
+	if c.tr != nil do return c.tr, ""
+	path, token := tab_env(c)
+	if token == "" {
+		if path == "" do path = c.getenv("DECKHAND_SOCKET")
+		token = c.getenv("DECKHAND_CONTROL_TOKEN")
+	}
+	if path == "" || token == "" {
+		return nil, "not connected to Deckhand (DECKHAND_SOCKET and DECKHAND_CLAUDE_TOKEN or DECKHAND_CONTROL_TOKEN must be set)"
+	}
+	t := new(Transport)
+	t^ = real_transport(path, token, 5000)
+	c.tr = t
+	return t, ""
+}
+
+parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+		return "memory", "", MEMORY_USAGE
+	}
+	sub := args[0]
+	rest := args[1:]
+	w := jw_begin()
+	switch sub {
+	case "search":
+		name = "memory search"
+		f, ferr := parse_flags(rest, {"limit", "kind", "project-id", "account", "since", "until"}, {"all-accounts"})
+		if ferr != "" do return name, "", ferr
+		query := strings.trim_space(strings.join(f.pos[:], " "))
+		if query == "" do return name, "", "QUERY is required: `deckhand memory search <query>`"
+		jw_str(&w, "type", "memory_search")
+		jw_str(&w, "query", query)
+		if s, ok := f.vals["limit"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n < 1 || n > 50 do return name, "", "--limit must be a whole number between 1 and 50"
+			jw_int(&w, "limit", n)
+		}
+		if s, ok := f.vals["kind"]; ok {
+			if s != "transcript" && s != "memory" && s != "skill" {
+				return name, "", "--kind must be transcript, memory, or skill"
+			}
+			jw_str(&w, "kind", s)
+		}
+		if s, ok := f.vals["project-id"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n <= 0 do return name, "", "--project-id must be a positive project id"
+			jw_int(&w, "project_id", n)
+		}
+		if s, ok := f.vals["account"]; ok {
+			if strings.trim_space(s) == "" do return name, "", "--account cannot be empty"
+			jw_str(&w, "account", strings.trim_space(s))
+		}
+		if f.bools["all-accounts"] {
+			jw_bool(&w, "all_accounts", true)
+		}
+		if s, ok := f.vals["since"]; ok {
+			jw_str(&w, "since", strings.trim_space(s))
+		}
+		if s, ok := f.vals["until"]; ok {
+			jw_str(&w, "until", strings.trim_space(s))
+		}
+		return name, jw_end(&w), ""
+
+	case "open":
+		name = "memory open"
+		f, ferr := parse_flags(rest, {"before", "after"}, nil)
+		if ferr != "" do return name, "", ferr
+		if len(f.pos) < 1 || strings.trim_space(f.pos[0]) == "" {
+			return name, "", "ID is required: `deckhand memory open <id> [--before N] [--after N]`"
+		}
+		if len(f.pos) > 1 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[1])
+		jw_str(&w, "type", "memory_open")
+		jw_str(&w, "id", strings.trim_space(f.pos[0]))
+		if s, ok := f.vals["before"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n < 0 || n > 50 do return name, "", "--before must be a whole number between 0 and 50"
+			jw_int(&w, "before", n)
+		}
+		if s, ok := f.vals["after"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n < 0 || n > 50 do return name, "", "--after must be a whole number between 0 and 50"
+			jw_int(&w, "after", n)
+		}
+		return name, jw_end(&w), ""
+
+	case "rebuild":
+		name = "memory rebuild"
+		f, ferr := parse_flags(rest, nil, {"full"})
+		if ferr != "" do return name, "", ferr
+		if len(f.pos) > 0 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
+		jw_str(&w, "type", "memory_rebuild")
+		if f.bools["full"] do jw_bool(&w, "full", true)
+		return name, jw_end(&w), ""
+
+	case:
+		return "memory", "", fmt.aprintf("unknown memory subcommand %q\n%s", sub, MEMORY_USAGE)
+	}
+}
+
+run_memory :: proc(c: ^Ctx, args: []string) -> int {
+	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+		println_out(c, MEMORY_USAGE)
+		return 0
+	}
+	name, cmd, uerr := parse_memory_cli(args)
+	if uerr != "" {
+		w := jw_begin()
+		jw_bool(&w, "ok", false)
+		jw_str(&w, "command", name)
+		jw_str(&w, "error", uerr)
+		jw_str(&w, "usage", MEMORY_USAGE)
+		println_out(c, jw_end(&w))
+		return 2
+	}
+	t, terr := memory_transport(c)
+	if terr != "" {
+		println_out(c, local_error(name, terr))
+		return 1
+	}
+	result, err := t.call(t, cmd, DEFAULT_TIMEOUT_MS)
+	if err != "" {
+		println_out(c, local_error(name, err))
+		return 1
+	}
+	if !is_true(result, "ok") {
+		req := Req{name = name}
+		println_out(c, error_out(&req, result))
+		return 1
+	}
+	data := get_obj(result, "data")
+	w := jw_begin()
+	jw_bool(&w, "ok", true)
+	jw_str(&w, "command", name)
+	if data != nil {
+		if raw, merr := json.marshal(data); merr == nil {
+			jw_raw(&w, "data", string(raw))
+		}
+	}
+	println_out(c, jw_end(&w))
+	return 0
+}

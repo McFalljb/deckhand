@@ -123,6 +123,9 @@ run :: proc(c: ^Ctx, args: []string) -> int {
 		mcp_serve(c) // Codex tabs: these commands as MCP tools over stdio (mcp.odin)
 		return 0
 	}
+	if args[0] == "memory" {
+		return run_memory(c, args[1:])
+	}
 	out, code := command(c, args)
 	println_out(c, out)
 	return code

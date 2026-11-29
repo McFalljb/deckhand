@@ -92,6 +92,9 @@ fs_copy_paths :: proc(from, to: string, caller: Caller) -> (a, b: string, err: s
 	}
 	b, _, e = fs_check(to, caller)
 	if e != "" do return "", "", e
+	if !review_prompt_write_allowed(caller, b) {
+		return "", "", "only the local user can modify Atlas review prompts under prompts/"
+	}
 	return a, b, ""
 }
 

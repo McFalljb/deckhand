@@ -2598,16 +2598,31 @@ memory_rebuild_apply :: proc(c: Memory_Rebuild, caller: Caller) -> (r: Result, c
 	return {ok = true, data = data}, false
 }
 
+@(private = "file")
+memory_is_prior_stopword :: proc(tok: string) -> bool {
+	low := strings.to_lower(tok, context.temp_allocator)
+	switch low {
+	case "the", "and", "for", "that", "this", "with", "from", "into",
+	     "please", "use", "same", "have", "just", "your", "about", "what", "when", "make", "like":
+		return true
+	}
+	return false
+}
+
 // Fast non-blocking FTS5 lookup used by the deterministic review digest builder to detect
 // whether a user prompt repeats a topic from an earlier indexed transcript (excluding the
 // current transcript path). Never blocks for sync and never returns raw paths.
 @(private = "package")
 memory_has_prior_transcript_match :: proc(query, exclude_path: string) -> bool {
-	tokens := memory_fts_tokens(query)
-	if len(tokens) < 2 do return false
-	// Use up to 6 distinctive tokens with AND to avoid false positives on common words.
-	lim := min(len(tokens), 6)
-	fts_expr := memory_fts_expr(tokens[:lim], use_or = false)
+	raw_tokens := memory_fts_tokens(query)
+	tokens := make([dynamic]string, 0, len(raw_tokens), context.temp_allocator)
+	for tok in raw_tokens {
+		if len(tok) < 3 || memory_is_prior_stopword(tok) do continue
+		append(&tokens, tok)
+		if len(tokens) >= 6 do break
+	}
+	if len(tokens) < 3 do return false
+	fts_expr := memory_fts_expr(tokens[:], use_or = false)
 	if fts_expr == "" do return false
 
 	db_path := memory_db_path()

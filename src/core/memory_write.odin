@@ -701,6 +701,7 @@ Memory_Staged_File :: struct {
 @(private = "file")
 Memory_File_Batch :: struct {
 	mem_dir:     string,
+	caller:      Caller,
 	files:       [8]Memory_Staged_File,
 	count:       int,
 	dirty_order: [8]int,
@@ -820,6 +821,13 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 	// Phase 1: write dirty files in crash-safe dirty_order; rollback 0..k-1 on failure.
 	for k in 0 ..< b.dirty_count {
 		f := &b.files[b.dirty_order[k]]
+		if !review_prompt_write_allowed(b.caller, f.abs) {
+			for j := k - 1; j >= 0; j -= 1 {
+				prev := &b.files[b.dirty_order[j]]
+				memory_restore_file(b.mem_dir, prev.abs, prev.prev_raw, prev.prev_exists)
+			}
+			return 0, "only the local user can modify Atlas review prompts under prompts/"
+		}
 		if wok, werr := memory_write_atomic(b.mem_dir, f.abs, f.next_raw); !wok {
 			for j := k - 1; j >= 0; j -= 1 {
 				prev := &b.files[b.dirty_order[j]]
@@ -966,7 +974,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 		}
 	}
 
-	batch := Memory_File_Batch{mem_dir = mem_dir}
+	batch := Memory_File_Batch{mem_dir = mem_dir, caller = caller}
 
 	switch op {
 	case "add":

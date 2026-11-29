@@ -46,6 +46,10 @@ REVIEW_DIGEST_ITEM_MAX :: 240
 REVIEW_DIGEST_MAX_BYTES :: 8192
 REVIEW_DIGEST_FENCE_START :: "<<<REVIEW_DIGEST_START>>>"
 REVIEW_DIGEST_FENCE_END :: "<<<REVIEW_DIGEST_END>>>"
+PAPERCUT_DAILY_AGENT_CAP :: 20
+
+// Overridable in tests if needed.
+papercut_daily_agent_cap := PAPERCUT_DAILY_AGENT_CAP
 
 // ---- commands ----
 
@@ -304,6 +308,11 @@ papercut_read_entries :: proc(mem_dir, kind_filter, project_filter: string, allo
 }
 
 papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bool) {
+	is_local := memory_is_local_user(caller)
+	if !is_local && !atlas_learning_active() {
+		return fail("Atlas learning is off or paused"), false
+	}
+
 	tk, tk_ok := papercut_valid_target_kind(c.target_kind)
 	if !tk_ok do return fail("target_kind must be skill, tool, or deckhand"), false
 
@@ -338,13 +347,15 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	if derr != "" do return fail(derr), false
 
 	proj := memory_sanitize_tag(c.project)
-	if proj == "" {
-		if s, is_proj := memory_caller_project_session(caller); is_proj && s != nil {
-			proj = memory_sanitize_tag(memory_project_label(s.cwd))
-		}
-	}
 	harness := memory_sanitize_tag(strings.to_lower(strings.trim_space(c.harness), context.temp_allocator))
 	sid := papercut_sanitize_name(c.session_id)
+	// Anti-spoofing: project sessions ALWAYS get stamped with their real project & session ID.
+	if s, is_proj := memory_caller_project_session(caller); is_proj {
+		if s == nil do return fail("project session unavailable"), false
+		proj = memory_sanitize_tag(memory_project_label(s.cwd))
+		real_sid := s.pi_session_id != "" ? s.pi_session_id : fmt.tprintf("%d", s.id)
+		sid = papercut_sanitize_name(real_sid)
+	}
 
 	entry := Papercut_Entry{
 		id            = papercut_gen_id(),
@@ -368,6 +379,10 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 
 	sync.lock(&papercut_mu)
 	defer sync.unlock(&papercut_mu)
+
+	if !is_local && papercut_count_recent_agent(86400) >= papercut_daily_agent_cap {
+		return fail(fmt.tprintf("daily agent papercut cap reached (%d/day)", papercut_daily_agent_cap)), false
+	}
 
 	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs)
 	if rerr != "" do return fail(rerr), false
@@ -430,6 +445,10 @@ papercut_list_apply :: proc(c: Papercut_List, caller: Caller) -> (Result, bool) 
 		kind_filter = k
 	}
 	proj_filter := memory_sanitize_tag(c.project)
+	if s, is_proj := memory_caller_project_session(caller); is_proj {
+		if s == nil do return fail("project session unavailable"), false
+		proj_filter = memory_sanitize_tag(memory_project_label(s.cwd))
+	}
 	limit := c.limit > 0 ? min(c.limit, 500) : 50
 
 	mem_dir := memory_store_dir()
@@ -714,12 +733,142 @@ review_extract_cmd_from_obj :: proc(o: json.Object) -> string {
 }
 
 @(private = "file")
+review_has_nonzero_exit_code :: proc(low: string) -> bool {
+	prefixes := [?]string{
+		"exited with status",
+		"exited with code",
+		"exit status",
+		"exit code",
+	}
+	for pre in prefixes {
+		rest := low
+		for {
+			idx := strings.index(rest, pre)
+			if idx < 0 do break
+			after := rest[idx + len(pre):]
+			rest = after
+			i := 0
+			for i < len(after) && (after[i] == ' ' || after[i] == ':' || after[i] == '=' || after[i] == '\t') {
+				i += 1
+			}
+			if i >= len(after) do continue
+			sign := 1
+			if after[i] == '-' {
+				sign = -1
+				i += 1
+			}
+			start := i
+			for i < len(after) && after[i] >= '0' && after[i] <= '9' {
+				i += 1
+			}
+			if i == start do continue
+			if code, ok := strconv.parse_int(after[start:i]); ok && code * sign != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+@(private = "package")
 review_output_looks_error :: proc(s: string) -> bool {
 	low := strings.to_lower(s, context.temp_allocator)
 	if strings.contains(low, "permission denied") || strings.contains(low, "user denied") do return true
-	if strings.contains(low, "exit code: 1") || strings.contains(low, "exit code 1") || strings.contains(low, "exited with code 1") || strings.contains(low, "exited with status 1") do return true
+	if review_has_nonzero_exit_code(low) do return true
 	if strings.has_prefix(low, "error:") || strings.contains(low, "\nerror:") do return true
 	return false
+}
+
+// Canonical transcript roots Deckhand knows about: configured Claude accounts / CLAUDE_CONFIG_DIR /
+// ~/.claude, configured Codex accounts / CODEX_HOME / ~/.codex, and PI_CODING_AGENT_DIR / ~/.pi/agent.
+@(private = "file")
+review_known_transcript_roots :: proc(allocator := context.temp_allocator) -> []string {
+	roots := make([dynamic]string, 0, 8, allocator)
+	add_root :: proc(roots: ^[dynamic]string, dir: string, allocator: runtime.Allocator) {
+		if dir == "" do return
+		real := fs_real(dir)
+		if real == "" do return
+		real = strings.trim_right(real, "/")
+		if real == "" do return
+		for existing in roots^ {
+			if existing == real do return
+		}
+		append(roots, strings.clone(real, allocator))
+	}
+	for d in claude_account_dirs(.Claude) do add_root(&roots, d, allocator)
+	for d in claude_account_dirs(.Codex) do add_root(&roots, d, allocator)
+	add_root(&roots, pi_agent_dir(), allocator)
+	return roots[:]
+}
+
+// Opens and reads a transcript file safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG,
+// size bound, credential refusal, and canonical fd_real_path containment inside Deckhand's
+// known transcript roots).
+@(private = "file")
+review_read_transcript_contained :: proc(transcript_path: string, allocator := context.temp_allocator) -> (data: []u8, real_path: string, err: string) {
+	if transcript_path == "" || !filepath.is_abs(transcript_path) {
+		return nil, "", "transcript_path must be an absolute path inside a configured transcript root"
+	}
+	cpath := strings.clone_to_cstring(transcript_path, context.temp_allocator)
+	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 {
+		return nil, "", "cannot safely read transcript file (missing, symlink, or unreadable)"
+	}
+	defer posix.close(fd)
+
+	sb: posix.stat_t
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) {
+		return nil, "", "cannot safely read transcript file (not a regular file)"
+	}
+	if sb.st_size < 0 || i64(sb.st_size) > MEMORY_MAX_TRANSCRIPT_BYTES {
+		return nil, "", "cannot safely read transcript file (oversized)"
+	}
+
+	real := fd_real_path(fd)
+	if real == "" {
+		return nil, "", "cannot resolve canonical transcript path"
+	}
+	low_base := strings.to_lower(filepath.base(real), context.temp_allocator)
+	if !strings.has_suffix(low_base, ".jsonl") {
+		return nil, "", "transcript_path must be a .jsonl transcript file"
+	}
+	for cid in credential_ids() {
+		if cid.dev == u64(sb.st_dev) && cid.inode == u64(sb.st_ino) {
+			return nil, "", "cannot safely read transcript file (credential path refused)"
+		}
+	}
+
+	roots := review_known_transcript_roots(context.temp_allocator)
+	contained := false
+	for r in roots {
+		if within(real, r) {
+			contained = true
+			break
+		}
+	}
+	if !contained {
+		return nil, "", "transcript_path must be inside a configured Claude, pi, or Codex transcript root"
+	}
+
+	if sb.st_size == 0 do return nil, strings.clone(real, allocator), ""
+
+	buf := make([dynamic]u8, 0, int(sb.st_size), allocator)
+	chunk: [16 * 1024]u8
+	for {
+		n := posix.read(fd, raw_data(chunk[:]), len(chunk))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			delete(buf)
+			return nil, "", "cannot safely read transcript file (read error)"
+		}
+		if n == 0 do break
+		if i64(len(buf)) + i64(n) > MEMORY_MAX_TRANSCRIPT_BYTES {
+			delete(buf)
+			return nil, "", "cannot safely read transcript file (oversized)"
+		}
+		append(&buf, ..chunk[:n])
+	}
+	return buf[:], strings.clone(real, allocator), ""
 }
 
 @(private = "file")
@@ -762,17 +911,11 @@ review_build_digest :: proc(
 
 	transcript_real := ""
 	if transcript_path != "" {
-		data, _, rok := memory_read_regular_file(
-			transcript_path,
-			MEMORY_MAX_TRANSCRIPT_BYTES,
-			check_cred = true,
-			allocator = context.temp_allocator,
-		)
-		if !rok {
-			return d, "cannot safely read transcript file (missing, symlink, oversized, or credential)"
+		data, real_p, rerr := review_read_transcript_contained(transcript_path, context.temp_allocator)
+		if rerr != "" {
+			return d, rerr
 		}
-		transcript_real = fs_real(transcript_path)
-		if transcript_real == "" do transcript_real = transcript_path
+		transcript_real = real_p
 
 		h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
 		if h == "" do h = review_detect_harness(string(data))
@@ -830,12 +973,14 @@ review_build_digest :: proc(
 			if err_now {
 				if key != "" do failed_keys^[key] = true
 				low := strings.to_lower(out_text, context.temp_allocator)
-				if strings.contains(low, "permission") || strings.contains(low, "denied") || strings.contains(low, "rejected") {
+				if strings.contains(low, "permission") ||
+					strings.contains(low, "denied") ||
+					strings.contains(low, "interrupted") ||
+					strings.contains(low, "rejected") ||
+					strings.contains(low, "aborted") ||
+					strings.contains(low, "cancel") {
 					pending_interrupt^ = true
-					pending_interrupt_reason^ = "denied permission"
-				} else {
-					pending_interrupt^ = true
-					pending_interrupt_reason^ = "tool error"
+					pending_interrupt_reason^ = "denied permission/interrupt"
 				}
 			} else if key != "" && failed_keys^[key] {
 				delete_key(failed_keys, key)
@@ -939,7 +1084,7 @@ review_build_digest :: proc(
 					msg, mok := o["message"].(json.Object)
 					if !mok do continue
 					role, _ := msg["role"].(json.String)
-					if sr, srok := msg["stopReason"].(json.String); srok && (sr == "aborted" || sr == "error") {
+					if sr, srok := msg["stopReason"].(json.String); srok && sr == "aborted" {
 						pending_interrupt = true
 						pending_interrupt_reason = string(sr)
 					}
@@ -1171,18 +1316,21 @@ review_budget_path :: proc(allocator := context.temp_allocator) -> string {
 }
 
 @(private = "file")
-review_budget_load :: proc(path: string, now_unix: i64, allocator := context.temp_allocator) -> [dynamic]Review_Budget_Entry {
-	out := make([dynamic]Review_Budget_Entry, allocator)
-	if path == "" do return out
+review_budget_load :: proc(path: string, now_unix: i64, allocator := context.temp_allocator) -> (out: [dynamic]Review_Budget_Entry, err: string) {
+	out = make([dynamic]Review_Budget_Entry, allocator)
+	if path == "" do return out, "budget path unavailable"
 	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
-	if rerr != "" || !exists || raw == "" || len(raw) > REVIEW_BUDGET_FILE_MAX do return out
+	if rerr != "" do return out, rerr
+	if !exists do return out, ""
+	if len(raw) > REVIEW_BUDGET_FILE_MAX do return out, "review budget file exceeds max size"
+	if strings.trim_space(raw) == "" do return out, "review budget file is empty or corrupt"
 
 	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
-	if perr != nil do return out
+	if perr != nil do return out, "review budget file is corrupt JSON"
 	root, rok := v.(json.Object)
-	if !rok do return out
+	if !rok do return out, "review budget file root must be a JSON object"
 	arr, aok := root["entries"].(json.Array)
-	if !aok do return out
+	if !aok do return out, "review budget file missing entries array"
 
 	cutoff := now_unix - 86400
 	for item in arr {
@@ -1207,7 +1355,7 @@ review_budget_load :: proc(path: string, now_unix: i64, allocator := context.tem
 			session_id = strings.clone(string(sid), allocator),
 		})
 	}
-	return out
+	return out, ""
 }
 
 @(private = "file")
@@ -1231,14 +1379,14 @@ review_budget_save :: proc(path: string, entries: []Review_Budget_Entry) -> (ok:
 	return memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
 }
 
-review_budget_used_24h :: proc() -> int {
+review_budget_used_24h :: proc() -> (used: int, err: string) {
 	sync.lock(&review_budget_mu)
 	defer sync.unlock(&review_budget_mu)
 	now := time.now()._nsec / 1_000_000_000
-	entries := review_budget_load(review_budget_path(), now, context.temp_allocator)
-	total := 0
-	for e in entries do total += e.tokens
-	return total
+	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
+	if lerr != "" do return 0, lerr
+	for e in entries do used += e.tokens
+	return used, ""
 }
 
 review_budget_record :: proc(tokens: int, session_id: string) -> (ok: bool, err: string) {
@@ -1247,7 +1395,8 @@ review_budget_record :: proc(tokens: int, session_id: string) -> (ok: bool, err:
 	defer sync.unlock(&review_budget_mu)
 	now := time.now()._nsec / 1_000_000_000
 	path := review_budget_path()
-	entries := review_budget_load(path, now, context.temp_allocator)
+	entries, lerr := review_budget_load(path, now, context.temp_allocator)
+	if lerr != "" do return false, lerr
 	append(&entries, Review_Budget_Entry{
 		ts         = now,
 		tokens     = tokens,
@@ -1256,12 +1405,13 @@ review_budget_record :: proc(tokens: int, session_id: string) -> (ok: bool, err:
 	return review_budget_save(path, entries[:])
 }
 
-review_budget_has_room :: proc(estimated_tokens: int) -> (ok: bool, used, budget: int) {
-	used = review_budget_used_24h()
+review_budget_has_room :: proc(estimated_tokens: int) -> (ok: bool, used, budget: int, err: string) {
 	budget = review_daily_budget()
-	if used >= budget do return false, used, budget
-	if estimated_tokens > 0 && used + estimated_tokens > budget do return false, used, budget
-	return true, used, budget
+	used, err = review_budget_used_24h()
+	if err != "" do return false, 0, budget, err
+	if used >= budget do return false, used, budget, ""
+	if estimated_tokens > 0 && used + estimated_tokens > budget do return false, used, budget, ""
+	return true, used, budget, ""
 }
 
 // ---- circuit breaker (>30% weekly undo rate) ----
@@ -1273,11 +1423,13 @@ Review_Circuit_Status :: struct {
 	undo_rate:           f64,
 }
 
-// Inspects the shared ledger's .Memory and .Skill changes over the last 7 days
-// (excluding user/baseline). If total >= 5 and reverted/total > 0.30, automatically
+// Inspects the shared ledger's .Memory and .Skill changes since max(now - 7d, learning_resumed_ts)
+// (excluding user/baseline/papercuts). If total >= 5 and reverted/total > 0.30, automatically
 // pauses learning (state.settings.learning_paused = true) and emits a prominent notice.
 review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit_Status) {
-	total, reverted := ledger_weekly_undo_stats(7 * 86400)
+	now := time.now()._nsec / 1_000_000_000
+	window_start := max(now - 7 * 86400, state.settings.learning_resumed_ts)
+	total, reverted := ledger_recent_agent_undo_stats(window_start)
 	st.total_agent_changes = total
 	st.reverted_changes = reverted
 	if total > 0 {
@@ -1323,13 +1475,14 @@ review_launch_hook: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok: bool, 
 
 @(private = "file")
 Review_Session_Track :: struct {
-	last_activity:   time.Time,
-	user_turns:      int,
-	tool_calls:      int,
-	reviewed:        bool,
-	harness:         string,
-	cwd:             string,
-	transcript_path: string,
+	last_activity:       time.Time,
+	user_turns:          int,
+	tool_calls:          int,
+	last_reviewed_turns: int,
+	reviewed:            bool,
+	harness:             string,
+	cwd:                 string,
+	transcript_path:     string,
 }
 
 @(private = "file")
@@ -1370,6 +1523,53 @@ review_loop_reset :: proc(budget_dir_override := "") {
 	}
 	review_last_idle_check = {}
 	review_launch_hook = nil
+	papercut_daily_agent_cap = PAPERCUT_DAILY_AGENT_CAP
+}
+
+@(private = "file")
+review_session_transcript_path :: proc(s: ^Open_Session) -> string {
+	if s == nil do return ""
+	if review_sessions_init {
+		if tr, ok := review_sessions[s.id]; ok && tr.transcript_path != "" {
+			return tr.transcript_path
+		}
+	}
+	for tab in s.tabs {
+		if ct, is_cl := tab.kind.(Claude_Tab); is_cl && ct.session_id != "" {
+			if rec, _ := claude_record(ct.session_id); rec != nil && rec.transcript != "" {
+				return rec.transcript
+			}
+		}
+	}
+	if s.pi_session_id != "" {
+		if rec, _ := claude_record(s.pi_session_id); rec != nil && rec.transcript != "" {
+			return rec.transcript
+		}
+		if p := find_project(s.project_id); p != nil {
+			if f := find_session_file(p^, s.pi_session_id); f != "" {
+				return f
+			}
+		}
+	}
+	return ""
+}
+
+// Called from emit_event() on semantic lifecycle events to track real session activity.
+review_on_event :: proc(ev: Event) {
+	#partial switch e in ev {
+	case Prompt_Submitted_Event:
+		if e.session_id == 0 do return
+		s := find_session(e.session_id)
+		cwd := s != nil ? s.cwd : ""
+		tr := review_session_transcript_path(s)
+		review_session_record_activity(e.session_id, e.harness, cwd, tr, 1, 0, now = e.ts)
+	case Turn_Finished_Event:
+		if e.session_id == 0 do return
+		s := find_session(e.session_id)
+		cwd := s != nil ? s.cwd : ""
+		tr := review_session_transcript_path(s)
+		review_session_record_activity(e.session_id, e.harness, cwd, tr, 0, 1, now = e.ts)
+	}
 }
 
 // Records real work on an open session (for 30-minute idle & session.closed triggers).
@@ -1401,8 +1601,16 @@ review_session_record_activity :: proc(session_id: u64, harness, cwd, transcript
 	tr.last_activity = ts
 	tr.user_turns += user_turns_delta
 	tr.tool_calls += tool_calls_delta
-	tr.reviewed = false
 	review_sessions[session_id] = tr
+}
+
+@(private = "file")
+review_track_is_due :: proc(tr: Review_Session_Track) -> bool {
+	if !tr.reviewed {
+		return tr.user_turns >= 2 || tr.tool_calls >= 1
+	}
+	// Re-review only when at least 2 new user turns occurred since the last review.
+	return tr.user_turns - tr.last_reviewed_turns >= 2
 }
 
 @(private = "file")
@@ -1437,8 +1645,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 		review_track_free(&tr)
 		delete_key(&review_sessions, session_id)
 	}
-	if tr.reviewed do return
-	if tr.user_turns < 2 && tr.tool_calls < 1 do return
+	if !review_track_is_due(tr) do return
 	if !review_is_enabled() do return
 
 	h := tr.harness != "" ? tr.harness : harness
@@ -1448,7 +1655,8 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 }
 
 // Called from core_loop.odin tick: checks 30-minute idle open sessions at most every 30s
-// without blocking or spinning.
+// without blocking or spinning. Processes at most 1 due idle session per tick (zero disk/SQLite
+// I/O when nothing is due).
 review_idle_tick :: proc(now := time.Time{}) {
 	if !review_sessions_init || len(review_sessions) == 0 do return
 	if now == {} {
@@ -1461,12 +1669,13 @@ review_idle_tick :: proc(now := time.Time{}) {
 	if !review_is_enabled() do return
 	cur := now != {} ? now : time.now()
 	for sid_num, &tr in review_sessions {
-		if tr.reviewed do continue
-		if tr.user_turns < 2 && tr.tool_calls < 1 do continue
+		if !review_track_is_due(tr) do continue
 		if tr.last_activity == {} || time.diff(tr.last_activity, cur) < REVIEW_IDLE_TIMEOUT do continue
 		tr.reviewed = true
+		tr.last_reviewed_turns = tr.user_turns
 		sid := fmt.tprintf("%d", sid_num)
 		_ = review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false)
+		break // at most 1 due idle session per tick
 	}
 }
 
@@ -1524,19 +1733,28 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 
 	// Skip-if-empty gate: zero wasted tokens when no learning signals were found.
 	if !d.should_review {
+		used, berr := review_budget_used_24h()
+		if berr != "" {
+			out.err = fmt.tprintf("review budget error: %s", berr)
+			return out
+		}
 		out.ok = true
 		out.skipped = true
 		out.skip_reason = "no learning signals found"
-		out.budget_used = review_budget_used_24h()
+		out.budget_used = used
 		out.budget_limit = review_daily_budget()
 		return out
 	}
 
 	out.spec = review_build_job_spec(d, prompt_file, context.temp_allocator)
 
-	has_room, used, limit := review_budget_has_room(out.spec.estimated_tokens)
+	has_room, used, limit, berr := review_budget_has_room(out.spec.estimated_tokens)
 	out.budget_used = used
 	out.budget_limit = limit
+	if berr != "" {
+		out.err = fmt.tprintf("review budget error: %s", berr)
+		return out
+	}
 	if !has_room {
 		out.err = fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, limit)
 		return out
@@ -1549,13 +1767,25 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 	}
 
 	if review_launch_hook != nil {
+		// Fail closed: record estimated tokens on dispatch before invoking the runner.
+		if rok, rerr := review_budget_record(out.spec.estimated_tokens, d.session_id); !rok {
+			out.err = fmt.tprintf("failed to persist review budget: %s", rerr)
+			return out
+		}
 		toks, lok, lerr := review_launch_hook(out.spec)
 		if !lok {
 			out.err = lerr != "" ? lerr : "review job launcher failed"
 			return out
 		}
 		if toks <= 0 do toks = out.spec.estimated_tokens
-		_, _ = review_budget_record(toks, d.session_id)
+		if toks > out.spec.estimated_tokens {
+			if rok2, rerr2 := review_budget_record(toks - out.spec.estimated_tokens, d.session_id); !rok2 {
+				out.err = fmt.tprintf("failed to persist review budget delta: %s", rerr2)
+				return out
+			}
+		} else {
+			toks = out.spec.estimated_tokens
+		}
 		out.tokens_used = toks
 		out.budget_used = used + toks
 		out.launched = true
@@ -1563,13 +1793,62 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 		return out
 	}
 
-	// Production fallback when no launcher hook is registered: never spawn a real LLM from tests.
-	out.ok = true
+	// Production fail-closed when no restricted review runner is configured.
+	out.ok = false
 	out.launched = false
+	out.err = "no review runner configured; pass dry_run=true to preview digest"
 	return out
 }
 
 // ---- command handlers: review_digest & review_run ----
+
+@(private = "file")
+review_resolve_session_target :: proc(
+	session_id, harness, project, transcript_path: string,
+	caller: Caller,
+) -> (res_sid, res_harness, res_project, res_transcript, err: string) {
+	res_sid = session_id
+	res_harness = harness
+	res_project = project
+	res_transcript = transcript_path
+
+	if transcript_path != "" {
+		if caller_from_web(caller) || caller_from_hub(caller) {
+			return "", "", "", "", "remote web/hub callers cannot pass raw transcript_path; pass session_id instead"
+		}
+		return res_sid, res_harness, res_project, res_transcript, ""
+	}
+
+	if session_id == "" do return res_sid, res_harness, res_project, res_transcript, ""
+
+	// Resolve by session_id via Deckhand's open_sessions and claude_history.
+	parsed_id, is_num := strconv.parse_u64(session_id)
+	for &s in state.open_sessions {
+		matched := (is_num && s.id == parsed_id) || (s.pi_session_id != "" && s.pi_session_id == session_id)
+		if !matched {
+			for tab in s.tabs {
+				if ct, ok := tab.kind.(Claude_Tab); ok && ct.session_id == session_id {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched do continue
+		if res_project == "" do res_project = s.cwd
+		if res_harness == "" do res_harness = event_session_harness(&s)
+		if res_transcript == "" do res_transcript = review_session_transcript_path(&s)
+		break
+	}
+
+	if res_transcript == "" {
+		if rec, _ := claude_record(session_id); rec != nil {
+			if rec.transcript != "" do res_transcript = rec.transcript
+			if res_harness == "" do res_harness = harness_word(rec.harness)
+			if res_project == "" do res_project = rec.cwd != "" ? rec.cwd : rec.project
+		}
+	}
+	return res_sid, res_harness, res_project, res_transcript, ""
+}
 
 @(private = "file")
 write_str_array :: proc(b: ^strings.Builder, key: string, items: []string) {
@@ -1584,10 +1863,14 @@ write_str_array :: proc(b: ^strings.Builder, key: string, items: []string) {
 }
 
 review_digest_apply :: proc(c: Review_Digest, caller: Caller) -> (Result, bool) {
-	d, derr := review_build_digest(c.session_id, c.harness, c.project, c.transcript_path, context.temp_allocator)
+	sid, h, proj, tr_path, rerr := review_resolve_session_target(c.session_id, c.harness, c.project, c.transcript_path, caller)
+	if rerr != "" do return fail(rerr), false
+
+	d, derr := review_build_digest(sid, h, proj, tr_path, context.temp_allocator)
 	if derr != "" do return fail(derr), false
 
-	used := review_budget_used_24h()
+	used, berr := review_budget_used_24h()
+	if berr != "" do return fail(fmt.tprintf("review budget error: %s", berr)), false
 	limit := review_daily_budget()
 	circuit := review_check_circuit_breaker(apply_pause = false)
 
@@ -1612,8 +1895,11 @@ review_digest_apply :: proc(c: Review_Digest, caller: Caller) -> (Result, bool) 
 }
 
 review_run_apply :: proc(c: Review_Run, caller: Caller) -> (Result, bool) {
+	sid, h, proj, tr_path, rerr := review_resolve_session_target(c.session_id, c.harness, c.project, c.transcript_path, caller)
+	if rerr != "" do return fail(rerr), false
+
 	was_paused := state.settings.learning_paused
-	out := review_dispatch_internal(c.session_id, c.harness, c.project, c.transcript_path, c.dry_run)
+	out := review_dispatch_internal(sid, h, proj, tr_path, c.dry_run)
 	state_changed := state.settings.learning_paused != was_paused
 	if !out.ok {
 		return fail(out.err), state_changed

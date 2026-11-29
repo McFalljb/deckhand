@@ -1,5 +1,7 @@
 package core
 
+import "core:time"
+
 // Shared Safety Dial, master switches, and emergency pause controls (#191 item 6 / #192 Step 4).
 //
 // Stored in State.settings so they replicate automatically to the window and paired web clients
@@ -109,6 +111,11 @@ apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Re
 	}
 	if state.settings.learning_paused == c.paused do return {ok = true}, false
 	state.settings.learning_paused = c.paused
+	if !c.paused {
+		now_unix := time.now()._nsec / 1_000_000_000
+		latest := ledger_latest_change_ts()
+		state.settings.learning_resumed_ts = max(now_unix, latest + 1)
+	}
 	return {ok = true}, true
 }
 

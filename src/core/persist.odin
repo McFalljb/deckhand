@@ -716,6 +716,7 @@ workspace_json :: proc() -> string {
 	if st.atlas_learns do kb(&w, "atlas_learns", true)
 	if st.mods_enabled do kb(&w, "mods_enabled", true)
 	if st.learning_paused do kb(&w, "learning_paused", true)
+	if st.learning_resumed_ts > 0 do ki(&w, "learning_resumed_ts", int(st.learning_resumed_ts))
 	if st.mods_paused do kb(&w, "mods_paused", true)
 	if st.review_disabled do kb(&w, "review_disabled", true)
 	if st.review_daily_token_budget > 0 do ki(&w, "review_daily_token_budget", st.review_daily_token_budget)
@@ -902,6 +903,11 @@ workspace_restore :: proc(text: string) -> string {
 		if al, aok := st["atlas_learns"].(json.Boolean); aok do run(Set_Atlas_Learns{on = bool(al)})
 		if me, mok := st["mods_enabled"].(json.Boolean); mok do run(Set_Mods_Enabled{on = bool(me)})
 		if lp, lok := st["learning_paused"].(json.Boolean); lok do run(Set_Learning_Paused{paused = bool(lp)})
+		if lrt, lrok := st["learning_resumed_ts"].(json.Integer); lrok && lrt > 0 {
+			state.settings.learning_resumed_ts = i64(lrt)
+		} else if lrtf, lrfok := st["learning_resumed_ts"].(json.Float); lrfok && lrtf > 0 {
+			state.settings.learning_resumed_ts = i64(lrtf)
+		}
 		if mp, mok := st["mods_paused"].(json.Boolean); mok do run(Set_Mods_Paused{paused = bool(mp)})
 		if rd, rok := st["review_disabled"].(json.Boolean); rok do run(Set_Review_Enabled{on = !bool(rd)})
 		if rb, rok := st["review_daily_token_budget"].(json.Integer); rok && rb >= 0 do run(Set_Review_Budget{tokens = int(rb)})

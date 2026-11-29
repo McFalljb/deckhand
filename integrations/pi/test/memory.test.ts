@@ -654,6 +654,8 @@ test("memory extension: core memory_write, remember, and frozen memory_loaded sn
 
 test("memory extension: papercut_report sends Recall-only report to core and respects readonly", async () => {
 	assert.equal(browserRefusal({ type: "papercut_report", target_kind: "tool", target_name: "rg", what_tried: "a", expected: "b", actual: "c" }), undefined);
+	assert.ok(browserRefusal({ type: "papercut_list" }), "papercut_list must not be in BROWSER_COMMANDS");
+	assert.ok(browserRefusal({ type: "review_digest" }), "review_digest must not be in BROWSER_COMMANDS");
 
 	const root = mkVault();
 	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;

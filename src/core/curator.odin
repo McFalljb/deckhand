@@ -146,13 +146,53 @@ Curator_Usage_Agg :: struct {
 }
 
 @(private = "file")
+curator_read_tail_nofollow :: proc(abs_path: string, max_bytes: int, allocator := context.temp_allocator) -> (raw: string, ok: bool) {
+	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
+	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return "", false
+	defer posix.close(fd)
+
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
+		return "", false
+	}
+	fsize := i64(st.st_size)
+	if fsize <= 0 do return "", true
+
+	offset := fsize > i64(max_bytes) ? fsize - i64(max_bytes) : 0
+	if offset > 0 {
+		if posix.lseek(fd, posix.off_t(offset), .SET) < 0 {
+			return "", false
+		}
+	}
+	want := int(min(fsize - offset, i64(max_bytes)))
+	buf := make([]u8, want, allocator)
+	total := 0
+	for total < want {
+		n := posix.read(fd, raw_data(buf[total:]), uint(want - total))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", false
+		}
+		if n == 0 do break
+		total += int(n)
+	}
+	out := string(buf[:total])
+	if offset > 0 {
+		nl := strings.index_byte(out, '\n')
+		if nl < 0 do return "", true
+		out = out[nl + 1:]
+	}
+	return out, true
+}
+
+@(private = "file")
 curator_read_skill_usage :: proc(allocator := context.temp_allocator) -> map[string]Curator_Usage_Agg {
 	agg := make(map[string]Curator_Usage_Agg, 16, allocator)
 	p := skills_usage_log_path()
 	if p == "" do return agg
-	raw, exists, rerr := memory_read_text_nofollow(p, context.temp_allocator)
-	if rerr != "" || !exists || raw == "" do return agg
-	if len(raw) > CURATOR_USAGE_LOG_MAX_BYTES do raw = raw[len(raw) - CURATOR_USAGE_LOG_MAX_BYTES:]
+	raw, rok := curator_read_tail_nofollow(p, CURATOR_USAGE_LOG_MAX_BYTES, context.temp_allocator)
+	if !rok || raw == "" do return agg
 
 	for ln in strings.split_lines(raw, context.temp_allocator) {
 		t := strings.trim_space(ln)
@@ -277,7 +317,9 @@ curator_build_report :: proc(
 		ua := usage_agg[rec.meta.name]
 		ref_ts := rec.meta.last_used_ts
 		if ua.last_ts > ref_ts do ref_ts = ua.last_ts
-		if ref_ts == 0 do ref_ts = curator_file_mtime(rec.abs_path)
+		if ref_ts == 0 {
+			ref_ts = rec.first_seen_ts > 0 ? rec.first_seen_ts : curator_file_mtime(rec.abs_path)
+		}
 		idle_days := ref_ts > 0 ? int(max(now - ref_ts, 0) / 86400) : 0
 
 		eff_status := rec.effective_status
@@ -303,6 +345,10 @@ curator_build_report :: proc(
 			} else if idle_days >= CURATOR_STALE_DAYS {
 				rep.stale_candidates += 1
 				if do_apply && eff_status != "stale" {
+					// Persist original idle clock before rewriting SKILL.md bumps mtime.
+					if rec.meta.last_used_ts == 0 && ua.last_ts == 0 && rec.first_seen_ts == 0 && ref_ts > 0 {
+						skills_record_first_seen(rec.meta.name, ref_ts)
+					}
 					_, changed, terr := skill_curator_transition(rec.meta.name, "stale", fmt.tprintf("unused for %d days (>= %d)", idle_days, CURATOR_STALE_DAYS))
 					if terr == "" && changed {
 						eff_status = "stale"

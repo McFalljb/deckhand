@@ -104,6 +104,7 @@ Skill_Meta :: struct {
 Skill_Stat :: struct {
 	usage_count:       int,
 	last_used_ts:      i64,
+	first_seen_ts:     i64,
 	graduated_version: int,
 	version_uses:      int,
 	last_version:      int,
@@ -113,6 +114,7 @@ Skill_Record :: struct {
 	meta:             Skill_Meta,
 	effective_status: string, // "active" when draft & graduated_version == meta.version
 	always_listed:    bool,
+	first_seen_ts:    i64,
 	rel_path:         string, // skills/<slug>/SKILL.md
 	abs_path:         string,
 	body:             string,
@@ -599,6 +601,8 @@ skills_stats_load_locked :: proc(allocator := context.temp_allocator) -> map[str
 		else if ucf, ufok := o["usage_count"].(json.Float); ufok && ucf >= 0 do st.usage_count = int(ucf)
 		if ts, tok := o["last_used_ts"].(json.Integer); tok && ts >= 0 do st.last_used_ts = i64(ts)
 		else if tsf, tfok := o["last_used_ts"].(json.Float); tfok && tsf >= 0 do st.last_used_ts = i64(tsf)
+		if fs, fok := o["first_seen_ts"].(json.Integer); fok && fs >= 0 do st.first_seen_ts = i64(fs)
+		else if fsf, ffok := o["first_seen_ts"].(json.Float); ffok && fsf >= 0 do st.first_seen_ts = i64(fsf)
 		if gv, gok := o["graduated_version"].(json.Integer); gok && gv >= 0 do st.graduated_version = int(gv)
 		else if gvf, gfok := o["graduated_version"].(json.Float); gfok && gvf >= 0 do st.graduated_version = int(gvf)
 		if vu, vok := o["version_uses"].(json.Integer); vok && vu >= 0 do st.version_uses = int(vu)
@@ -625,8 +629,8 @@ skills_stats_save_locked :: proc(stats: map[string]Skill_Stat) -> (ok: bool, err
 		if i > 0 do strings.write_byte(&b, ',')
 		st := stats[k]
 		json_quote(&b, k)
-		fmt.sbprintf(&b, `:{{"usage_count":%d,"last_used_ts":%d,"graduated_version":%d,"version_uses":%d,"last_version":%d}}`,
-			st.usage_count, st.last_used_ts, st.graduated_version, st.version_uses, st.last_version)
+		fmt.sbprintf(&b, `:{{"usage_count":%d,"last_used_ts":%d,"first_seen_ts":%d,"graduated_version":%d,"version_uses":%d,"last_version":%d}}`,
+			st.usage_count, st.last_used_ts, st.first_seen_ts, st.graduated_version, st.version_uses, st.last_version)
 	}
 	strings.write_string(&b, "}\n")
 	return memory_write_atomic(mdir, p, strings.to_string(b))
@@ -688,6 +692,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 			meta             = meta,
 			effective_status = eff,
 			always_listed    = eff == "active",
+			first_seen_ts    = st.first_seen_ts,
 			rel_path         = fmt.aprintf("skills/%s/SKILL.md", nm, allocator = allocator),
 			abs_path         = strings.clone(f, allocator),
 			body             = body,
@@ -705,6 +710,21 @@ skills_scan_all :: proc(allocator := context.temp_allocator) -> (records: [dynam
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
 	return skills_scan_all_locked(allocator)
+}
+
+// Persists `first_seen_ts` for a never-used skill in skill-stats.json so rewriting SKILL.md
+// during an active -> stale transition does not reset the idle clock.
+@(private = "package")
+skills_record_first_seen :: proc(name: string, ts: i64) {
+	if !skill_name_ok(name) || ts <= 0 do return
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	stats := skills_stats_load_locked(context.temp_allocator)
+	cur := stats[name]
+	if cur.first_seen_ts > 0 do return
+	cur.first_seen_ts = ts
+	stats[name] = cur
+	_, _ = skills_stats_save_locked(stats)
 }
 
 // Transitions an agent-written, non-pinned, non-locked skill's status ("stale" or "archived")
@@ -1264,6 +1284,7 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 	next_stat := Skill_Stat{
 		usage_count       = next_count,
 		last_used_ts      = now_unix,
+		first_seen_ts     = cur.first_seen_ts,
 		graduated_version = grad_ver,
 		version_uses      = ver_uses,
 		last_version      = meta.version,

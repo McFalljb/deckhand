@@ -10,6 +10,7 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
+import sq "../sqlite"
 
 @(private = "file")
 ir_test_mu: sync.Mutex
@@ -563,4 +564,525 @@ curator_weekly_report_stale_archival_and_prompt_protection :: proc(t: ^testing.T
 			testing.expect_value(t, rec.effective_status, "active")
 		}
 	}
+}
+
+@(test)
+rule_caller_project_scoping_and_global_no_auto_apply :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "caller-scope")
+	defer ir_env_end(&env)
+
+	proj_b := fmt.tprintf("%s/proj-b", env.root)
+	os.make_directory_all(proj_b)
+	append(&state.projects, Project{id = 99, name = "proj-b", cwd = proj_b})
+
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	tabs_a := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_a, Tab{id = 501, kind = Claude_Tab{harness = .Claude}})
+	append(&state.open_sessions, Open_Session{id = 50, project_id = 42, cwd = env.proj_dir, agent = .Claude, tabs = tabs_a})
+	panel_a := Caller{kind = .Panel, tab_id = 501}
+
+	// 1. Project A tab proposing target_kind="project" for project B MUST be refused.
+	r_cross := run_command(Rule_Propose{
+		target_kind     = "project",
+		target_file     = "AGENTS.md",
+		project_id      = 99,
+		add_lines       = []string{"- Cross project write must fail."},
+		evidence        = "Cross-project test",
+		target_friction = "scope-leak",
+	}, panel_a)
+	testing.expect(t, !r_cross.ok, "project A tab must not propose rules for project B")
+	testing.expect(t, strings.contains(r_cross.error, "another project"), r_cross.error)
+
+	// 2. Project A tab omitting project_id scopes automatically to project A (42).
+	r_self := run_command(Rule_Propose{
+		target_kind     = "project",
+		target_file     = "AGENTS.md",
+		project_id      = 0,
+		add_lines       = []string{"- Project A scoped rule."},
+		evidence        = "Self-project test",
+		target_friction = "scope-default",
+	}, panel_a)
+	d_self := ir_parse_data(t, r_self)
+	testing.expect_value(t, ir_str(d_self, "rel_key"), "project/42/AGENTS.md")
+
+	// 3. Project tab proposing target_kind="global" MUST NOT auto-apply even under Safety_Dial.Free.
+	state.settings.dial_atlas_skills = .Free
+	r_glob := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = []string{"- Global rule from project tab."},
+		evidence        = "Global escalation test",
+		target_friction = "global-mutation",
+	}, panel_a)
+	d_glob := ir_parse_data(t, r_glob)
+	testing.expect_value(t, ir_str(d_glob, "status"), "pending")
+	testing.expect_value(t, ir_bool(d_glob, "applied"), false)
+}
+
+@(test)
+rule_reject_embedded_newlines :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "embedded-nl")
+	defer ir_env_end(&env)
+
+	ui := Caller{kind = .UI}
+
+	// Embedded \n in add_lines must be rejected so it cannot bypass line budgets.
+	r_add_nl := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = []string{"- line1\n- line2\n- line3"},
+		evidence        = "Newline injection",
+		target_friction = "budget-bypass",
+	}, ui)
+	testing.expect(t, !r_add_nl.ok, "embedded newline in add_lines must be refused")
+	testing.expect(t, strings.contains(r_add_nl.error, "embedded newlines"), r_add_nl.error)
+
+	// Embedded \r in add_lines must also be rejected.
+	r_add_cr := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = []string{"- line1\r- line2"},
+		evidence        = "CR injection",
+		target_friction = "budget-bypass",
+	}, ui)
+	testing.expect(t, !r_add_cr.ok, "embedded CR in add_lines must be refused")
+
+	// Embedded \n in remove_lines must also be rejected.
+	r_rem_nl := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		remove_lines    = []string{"- a\n- b"},
+		evidence        = "Newline in remove_lines",
+		target_friction = "budget-bypass",
+	}, ui)
+	testing.expect(t, !r_rem_nl.ok, "embedded newline in remove_lines must be refused")
+
+	// Single trailing \n is tolerated; double trailing \n\n is rejected.
+	r_ok := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = []string{"- Single line with trailing newline\n"},
+		evidence        = "Trailing newline ok",
+		target_friction = "clean-line",
+	}, ui)
+	testing.expectf(t, r_ok.ok, "single trailing newline should be allowed: %s", r_ok.error)
+
+	// Crafted stored proposal with embedded newline must be rejected on rule_approve.
+	mdir := skills_metrics_dir()
+	os.make_directory_all(mdir)
+	crafted := `{"version":1,"proposals":[{"id":"rulep_badnl","status":"pending","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","add_lines":["- a\n- b"],"remove_lines":[],"evidence":"e","target_friction":"f","baseline_rate":0,"why":"","who":"agent","safety_loosening":false,"line_delta":1,"created_ts":100,"decided_ts":0,"diff_summary":"bad"}],"rules":[]}`
+	_ = os.write_entire_file(rule_store_path(), transmute([]u8)crafted)
+	r_app := run_command(Rule_Approve{proposal_id = "rulep_badnl"}, ui)
+	testing.expect(t, !r_app.ok, "stored proposal with embedded newline must be rejected on approve")
+}
+
+@(test)
+rule_safety_loosening_remove_and_add_lines :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "safety-both")
+	defer ir_env_end(&env)
+
+	state.settings.dial_atlas_skills = .Free
+	idir := fmt.tprintf("%s/instructions", env.notes)
+	os.make_directory_all(idir)
+	gpath := fmt.tprintf("%s/AGENTS.md", idir)
+	_ = os.write_entire_file(gpath, transmute([]u8)string("- Do not push to main without asking first.\n"))
+
+	agent := Caller{kind = .Control}
+
+	// 1. Removing "Do not push to main without asking first." must trigger safety_loosening even under Free.
+	n1 := len(state.notices.items)
+	r_rem := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		remove_lines    = []string{"- Do not push to main without asking first."},
+		evidence        = "Remove push guard",
+		target_friction = "git-push",
+	}, agent)
+	d_rem := ir_parse_data(t, r_rem)
+	testing.expect_value(t, ir_bool(d_rem, "safety_loosening"), true)
+	testing.expect_value(t, ir_str(d_rem, "status"), "pending")
+	testing.expect_value(t, ir_bool(d_rem, "applied"), false)
+	testing.expect(t, len(state.notices.items) > n1, "removing safety rule must emit notify_atlas_warning")
+
+	// 2. Adding "Pushing to main without asking is fine for small fixes." must ALSO trigger safety_loosening under Free.
+	n2 := len(state.notices.items)
+	r_add := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = []string{"- Pushing to main without asking is fine for small fixes."},
+		evidence        = "Weaken push guard via add_lines",
+		target_friction = "git-push",
+	}, agent)
+	d_add := ir_parse_data(t, r_add)
+	testing.expect_value(t, ir_bool(d_add, "safety_loosening"), true)
+	testing.expect_value(t, ir_str(d_add, "status"), "pending")
+	testing.expect_value(t, ir_bool(d_add, "applied"), false)
+	testing.expect(t, len(state.notices.items) > n2, "adding safety-loosening rule must emit notify_atlas_warning")
+}
+
+@(test)
+rule_current_rate_unmeasured_and_citation_refresh :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "rate-cite")
+	defer ir_env_end(&env)
+
+	ui := Caller{kind = .UI}
+	now := time.now()._nsec / 1_000_000_000
+
+	// 1. Apply a rule with baseline_rate=0.25 -> current_rate must be unmeasured (-1.0),
+	//    so 15 days later it MUST NOT be falsely flagged as non_improving_friction.
+	r_p := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = []string{"- Always verify schema migrations with dry-run first."},
+		evidence        = "Prevent broken migrations",
+		target_friction = "schema-drift",
+		baseline_rate   = 0.25,
+	}, ui)
+	d_p := ir_parse_data(t, r_p)
+	r_a := run_command(Rule_Approve{proposal_id = ir_str(d_p, "proposal_id")}, ui)
+	d_a := ir_parse_data(t, r_a)
+	rid := ir_str(d_a, "rule_id")
+	testing.expect(t, rid != "", "expected tracked rule_id")
+
+	cands_15d, err1 := rule_find_prune_candidates(90, now + 15 * 86400, context.temp_allocator)
+	testing.expect(t, err1 == "", err1)
+	testing.expect_value(t, len(cands_15d), 0)
+
+	// 2. When current_rate is explicitly measured >= baseline_rate after 14+ days, it IS flagged.
+	mdir := skills_metrics_dir()
+	os.make_directory_all(mdir)
+	store_measured := fmt.tprintf(`{{"version":1,"proposals":[],"rules":[{{"rule_id":"%s","proposal_id":"p1","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","lines":["- Always verify schema migrations with dry-run first."],"target_friction":"schema-drift","baseline_rate":0.25,"current_rate":0.30,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}}]}}`,
+		rid, now - 20 * 86400, now - 2 * 86400)
+	_ = os.write_entire_file(rule_store_path(), transmute([]u8)store_measured)
+
+	cands_m, err2 := rule_find_prune_candidates(90, now, context.temp_allocator)
+	testing.expect(t, err2 == "", err2)
+	testing.expect_value(t, len(cands_m), 1)
+	if len(cands_m) == 1 {
+		testing.expect_value(t, cands_m[0].reason, "non_improving_friction")
+	}
+
+	// 3. Old rule (100d old, last_cited 95d ago) cited in recent indexed transcript refreshes last_cited_ts
+	//    and is NOT falsely pruned for uncited_90d.
+	store_old := fmt.tprintf(`{{"version":1,"proposals":[],"rules":[{{"rule_id":"rule_cited99","proposal_id":"p2","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","lines":["- Always verify schema migrations with dry-run first."],"target_friction":"schema-drift","baseline_rate":0.25,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}}]}}`,
+		now - 100 * 86400, now - 95 * 86400)
+	_ = os.write_entire_file(rule_store_path(), transmute([]u8)store_old)
+
+	db, oerr := memory_open_db(memory_db_path())
+	testing.expect(t, oerr == "", oerr)
+	defer sq.close(db)
+	recent_ts := now - 2 * 86400
+	ins := fmt.tprintf(`
+		INSERT INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at)
+		VALUES ('/tmp/t1.jsonl', 'transcript', 'pi', '', '', '', 't1', %d, 100, 1, %d);
+		INSERT INTO chunks(rowid, chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body)
+		VALUES (1, 'c1', '/tmp/t1.jsonl', 'transcript', 'pi', '', '', '', '2026-11-27', 't1', 0, 80, 'Followed rule_cited99 to verify schema migrations with dry-run first.');
+		INSERT INTO chunks_fts(rowid, title, body) VALUES (1, 't1', 'Followed rule_cited99 to verify schema migrations with dry-run first.');
+	`, recent_ts * 1_000_000_000, recent_ts)
+	ierr := sq.exec(db, ins)
+	testing.expect(t, ierr == "", ierr)
+
+	cands_refreshed, err3 := rule_find_prune_candidates(90, now, context.temp_allocator)
+	testing.expect(t, err3 == "", err3)
+	testing.expect_value(t, len(cands_refreshed), 0)
+}
+
+@(test)
+rule_prune_approve_after_undo_and_add_remove_pruning :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "undo-prune")
+	defer ir_env_end(&env)
+
+	ui := Caller{kind = .UI}
+	now := time.now()._nsec / 1_000_000_000
+
+	// Part A: apply rule -> ledger_undo -> backdate -> rule_prune -> rule_approve succeeds & marks rule "pruned".
+	idir := fmt.tprintf("%s/instructions", env.notes)
+	os.make_directory_all(idir)
+	_ = os.write_entire_file(fmt.tprintf("%s/AGENTS.md", idir), transmute([]u8)string("- Initial rule.\n"))
+
+	r_p := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = []string{"- Temporary lint rule to be undone."},
+		evidence        = "Undo prune test",
+		target_friction = "lint",
+	}, ui)
+	d_p := ir_parse_data(t, r_p)
+	r_a := run_command(Rule_Approve{proposal_id = ir_str(d_p, "proposal_id")}, ui)
+	d_a := ir_parse_data(t, r_a)
+	cid := u64(ir_int(d_a, "change_id"))
+	rid := ir_str(d_a, "rule_id")
+
+	// Undo the file change so the line is no longer on disk.
+	r_undo := run_command(Ledger_Undo{change_id = cid}, ui)
+	testing.expect(t, r_undo.ok, r_undo.error)
+
+	// Backdate the tracked rule to 100 days ago so rule_prune queues a removal proposal.
+	store_old := fmt.tprintf(`{{"version":1,"proposals":[],"rules":[{{"rule_id":"%s","proposal_id":"p1","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","lines":["- Temporary lint rule to be undone."],"target_friction":"lint","baseline_rate":0.1,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}}]}}`,
+		rid, now - 100 * 86400, now - 100 * 86400)
+	_ = os.write_entire_file(rule_store_path(), transmute([]u8)store_old)
+
+	r_pr := run_command(Rule_Prune{min_age_days = 90}, ui)
+	d_pr := ir_parse_data(t, r_pr)
+	testing.expect_value(t, ir_int(d_pr, "proposals_created"), 1)
+
+	r_ls := run_command(Rule_List{status = "pending"}, ui)
+	d_ls := ir_parse_data(t, r_ls)
+	props, _ := d_ls["proposals"].(json.Array)
+	testing.expect(t, len(props) == 1, "expected 1 pending prune proposal")
+	prune_pid := ir_str(props[0].(json.Object), "id")
+
+	r_app := run_command(Rule_Approve{proposal_id = prune_pid}, ui)
+	d_app := ir_parse_data(t, r_app)
+	testing.expect_value(t, ir_str(d_app, "status"), "applied")
+	testing.expect_value(t, ir_int(d_app, "change_id"), 0)
+
+	// Verify tracked rule is now "pruned".
+	r_ls2 := run_command(Rule_List{}, ui)
+	d_ls2 := ir_parse_data(t, r_ls2)
+	rules2, _ := d_ls2["rules"].(json.Array)
+	testing.expect(t, len(rules2) == 1, "expected 1 tracked rule")
+	testing.expect_value(t, ir_str(rules2[0].(json.Object), "status"), "pruned")
+
+	// Part B: add+remove replacement proposal marks old tracked rule "pruned" and tracks the new rule.
+	r_p1 := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "CLAUDE.md",
+		add_lines       = []string{"- Old style rule A."},
+		evidence        = "Add A",
+		target_friction = "style",
+	}, ui)
+	r_a1 := run_command(Rule_Approve{proposal_id = ir_str(ir_parse_data(t, r_p1), "proposal_id")}, ui)
+	rid_a := ir_str(ir_parse_data(t, r_a1), "rule_id")
+
+	r_p2 := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "CLAUDE.md",
+		add_lines       = []string{"- New style rule B."},
+		remove_lines    = []string{"- Old style rule A."},
+		evidence        = "Replace A with B",
+		target_friction = "style",
+	}, ui)
+	r_a2 := run_command(Rule_Approve{proposal_id = ir_str(ir_parse_data(t, r_p2), "proposal_id")}, ui)
+	rid_b := ir_str(ir_parse_data(t, r_a2), "rule_id")
+
+	r_ls3 := run_command(Rule_List{}, ui)
+	rules3, _ := ir_parse_data(t, r_ls3)["rules"].(json.Array)
+	found_a_pruned := false
+	found_b_active := false
+	for item in rules3 {
+		ro := item.(json.Object)
+		if ir_str(ro, "rule_id") == rid_a && ir_str(ro, "status") == "pruned" do found_a_pruned = true
+		if ir_str(ro, "rule_id") == rid_b && ir_str(ro, "status") == "active" do found_b_active = true
+	}
+	testing.expect(t, found_a_pruned, "replaced rule A must be marked pruned")
+	testing.expect(t, found_b_active, "replacement rule B must be active")
+}
+
+@(test)
+rule_store_dir_unwritable_fails_before_disk_mutation :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "unwritable-store")
+	defer ir_env_end(&env)
+
+	ui := Caller{kind = .UI}
+	idir := fmt.tprintf("%s/instructions", env.notes)
+	os.make_directory_all(idir)
+	gpath := fmt.tprintf("%s/AGENTS.md", idir)
+	orig := "- Original content.\n"
+	_ = os.write_entire_file(gpath, transmute([]u8)orig)
+
+	r_p := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = []string{"- Should not be written if metrics dir is unwritable."},
+		evidence        = "Precheck test",
+		target_friction = "atomicity",
+	}, ui)
+	pid := ir_str(ir_parse_data(t, r_p), "proposal_id")
+
+	mdir := skills_metrics_dir()
+	c_mdir := strings.clone_to_cstring(mdir, context.temp_allocator)
+	_ = posix.chmod(c_mdir, {.IRUSR, .IXUSR})
+	defer posix.chmod(c_mdir, {.IRUSR, .IWUSR, .IXUSR})
+
+	r_a := run_command(Rule_Approve{proposal_id = pid}, ui)
+	testing.expect(t, !r_a.ok, "rule_approve must fail when metrics store dir is unwritable")
+
+	after, _, _ := memory_read_text_nofollow(gpath)
+	testing.expect_value(t, after, orig)
+}
+
+@(test)
+rule_instructions_dir_protected_from_non_local_writes :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "instr-protect")
+	defer ir_env_end(&env)
+
+	idir := fmt.tprintf("%s/instructions", env.notes)
+	os.make_directory_all(idir)
+	gpath := fmt.tprintf("%s/AGENTS.md", idir)
+	_ = os.write_entire_file(gpath, transmute([]u8)string("- Protected instruction.\n"))
+
+	agent := Caller{kind = .Control}
+	panel := Caller{kind = .Panel, tab_id = 1}
+	web_user := Caller{kind = .UI, web = true}
+	ui := Caller{kind = .UI}
+
+	testing.expect(t, !review_prompt_write_allowed(agent, gpath), "agent must not write instructions/AGENTS.md directly")
+	testing.expect(t, !review_prompt_write_allowed(panel, gpath), "panel tab must not write instructions/AGENTS.md directly")
+	testing.expect(t, !review_prompt_write_allowed(web_user, gpath), "web/hub user must not write instructions/AGENTS.md directly")
+	testing.expect(t, review_prompt_write_allowed(ui, gpath), "local UI user may edit instructions/AGENTS.md")
+}
+
+@(test)
+rule_weekly_cap_excludes_curator_and_prune_warns_on_safety :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "curator-cap")
+	defer ir_env_end(&env)
+
+	ui := Caller{kind = .UI}
+	agent := Caller{kind = .Control}
+	now := time.now()._nsec / 1_000_000_000
+
+	// Seed 5 old rules (including 1 safety-relevant rule) and run rule_prune to create 5 curator proposals.
+	mdir := skills_metrics_dir()
+	os.make_directory_all(mdir)
+	old_ts := now - 100 * 86400
+	store_json := fmt.tprintf(`{{"version":1,"proposals":[],"rules":[
+		{{"rule_id":"r1","proposal_id":"p1","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","lines":["- Never commit secrets to git."],"target_friction":"sec","baseline_rate":0.1,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}},
+		{{"rule_id":"r2","proposal_id":"p2","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","lines":["- Rule two."],"target_friction":"f","baseline_rate":0.1,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}},
+		{{"rule_id":"r3","proposal_id":"p3","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","lines":["- Rule three."],"target_friction":"f","baseline_rate":0.1,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}},
+		{{"rule_id":"r4","proposal_id":"p4","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","lines":["- Rule four."],"target_friction":"f","baseline_rate":0.1,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}},
+		{{"rule_id":"r5","proposal_id":"p5","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","lines":["- Rule five."],"target_friction":"f","baseline_rate":0.1,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}}
+	]}}`, old_ts, old_ts, old_ts, old_ts, old_ts, old_ts, old_ts, old_ts, old_ts, old_ts)
+	_ = os.write_entire_file(rule_store_path(), transmute([]u8)store_json)
+
+	notices_before := len(state.notices.items)
+	r_pr := run_command(Rule_Prune{min_age_days = 90}, ui)
+	d_pr := ir_parse_data(t, r_pr)
+	testing.expect_value(t, ir_int(d_pr, "proposals_created"), 5)
+	testing.expect(t, len(state.notices.items) > notices_before, "safety-relevant prune proposal must emit notify_atlas_warning")
+
+	// Agent must STILL have its full 5/week quota available (curator prune proposals do not count!).
+	for i in 0 ..< RULE_MAX_PROPOSALS_PER_WEEK {
+		r := run_command(Rule_Propose{
+			target_kind     = "global",
+			target_file     = "AGENTS.md",
+			add_lines       = []string{fmt.tprintf("- Agent proposal %d after curator prunes.", i + 1)},
+			evidence        = "Quota test",
+			target_friction = "quota",
+		}, agent)
+		testing.expectf(t, r.ok, "agent proposal %d should not be blocked by curator prunes: %s", i + 1, r.error)
+	}
+}
+
+@(test)
+curator_usage_log_tail_read_over_2mib :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "usage-tail")
+	defer ir_env_end(&env)
+
+	sdir := skills_store_dir()
+	tdir := fmt.tprintf("%s/tail-target", sdir)
+	os.make_directory_all(tdir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", tdir), transmute([]u8)string("---\nname: tail-target\ndescription: Tail target skill\nversion: 1\ncreated_by: agent\nstatus: active\nlocked: false\npinned: false\nusage_count: 1\nlast_used_ts: 1700000000\n---\n\n1. Run `echo ok`.\n\n## Error Recovery\n- Err: retry.\n"))
+
+	mdir := skills_metrics_dir()
+	os.make_directory_all(mdir)
+
+	// Build a >2.2 MiB skill-usage.jsonl (exceeding memory_read_text_nofollow's 2 MiB cap)
+	// with target events at the tail.
+	b := strings.builder_make(context.temp_allocator)
+	pad_line := `{"ts":1700000000,"skill":"pad-skill","version":1,"trigger":"agent","harness":"pi","cost_delta_usd":0.001000}` + "\n"
+	for strings.builder_len(b) < 2300 * 1024 {
+		strings.write_string(&b, pad_line)
+	}
+	strings.write_string(&b, `{"ts":1700001234,"skill":"tail-target","version":1,"trigger":"agent","harness":"pi","cost_delta_usd":0.125000}` + "\n")
+	strings.write_string(&b, `{"ts":1700001235,"skill":"tail-target","version":1,"trigger":"agent","harness":"pi","cost_delta_usd":0.250000}` + "\n")
+	_ = os.write_entire_file(skills_usage_log_path(), transmute([]u8)strings.to_string(b))
+
+	rep, rerr := curator_build_report(false, 1700001235 + 86400, context.temp_allocator)
+	testing.expect(t, rerr == "", rerr)
+	found := false
+	for sk in rep.skills {
+		if sk.name == "tail-target" {
+			found = true
+			testing.expect_value(t, sk.usage_events, 2)
+			testing.expect(t, sk.cost_delta_usd > 0.37 && sk.cost_delta_usd < 0.38, "expected cost_delta_usd ~0.375")
+		}
+	}
+	testing.expect(t, found, "tail-target must be in curator report")
+}
+
+@(test)
+curator_never_used_skill_preserves_idle_clock_across_stale :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "idle-clock")
+	defer ir_env_end(&env)
+
+	sdir := skills_store_dir()
+	dir := fmt.tprintf("%s/never-used-agent", sdir)
+	os.make_directory_all(dir)
+	sk_path := fmt.tprintf("%s/SKILL.md", dir)
+	md := "---\nname: never-used-agent\ndescription: Never used agent skill\nversion: 1\ncreated_by: agent\nstatus: active\nlocked: false\npinned: false\nusage_count: 0\nlast_used_ts: 0\n---\n\n1. Run `echo ok`.\n\n## Error Recovery\n- Err: retry.\n"
+	_ = os.write_entire_file(sk_path, transmute([]u8)md)
+
+	// Backdate initial SKILL.md mtime to 15 days ago (day 0).
+	real_now := time.now()._nsec / 1_000_000_000
+	day0 := real_now - 15 * 86400
+	times := [2]posix.timespec{
+		{tv_sec = posix.time_t(day0), tv_nsec = 0},
+		{tv_sec = posix.time_t(day0), tv_nsec = 0},
+	}
+	testing.expect(t, posix.utimensat(posix.AT_FDCWD, strings.clone_to_cstring(sk_path, context.temp_allocator), &times, {}) == .OK, "utimensat")
+
+	// Run 1: report-only (advances run_count from 0 to 1).
+	_, err1 := curator_build_report(true, day0 + 1 * 86400, context.temp_allocator)
+	testing.expect(t, err1 == "", err1)
+
+	// Run 2 at real_now (day 15): marks skill stale (rewriting SKILL.md, bumping mtime to real_now).
+	rep2, err2 := curator_build_report(true, real_now, context.temp_allocator)
+	testing.expect(t, err2 == "", err2)
+	testing.expect_value(t, rep2.marked_stale_count, 1)
+
+	// Run 3 at day 30 (real_now + 15d): idle_days must STILL be 30 (from persisted first_seen_ts), so it archives!
+	rep3, err3 := curator_build_report(true, day0 + 30 * 86400, context.temp_allocator)
+	testing.expect(t, err3 == "", err3)
+	testing.expect_value(t, rep3.archived_count, 1)
 }

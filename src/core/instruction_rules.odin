@@ -34,8 +34,10 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
+import sq "../sqlite"
 
 // ---- commands ----
 
@@ -80,6 +82,7 @@ RULE_FILE_MAX_BYTES :: 512 * 1024
 RULE_MAX_PROPOSALS :: 500
 RULE_MAX_TRACKED :: 500
 RULE_MAX_LINES_PER_OP :: 50
+RULE_PRUNE_MAX_PER_CALL :: 20
 
 @(private = "file")
 rules_mu: sync.Mutex
@@ -312,29 +315,160 @@ RULE_SAFETY_KEYWORDS := [?]string{
 	"pause",
 	"undo",
 	"sandbox",
-	"never ",
+	"never",
 	"must not",
+	"mustn't",
+	"do not",
+	"don't",
+	"dont",
 	"forbid",
 	"refuse",
+	"prohibit",
+	"ask",
+	"approval",
+	"approve",
+	"go-ahead",
+	"push",
+	"merge",
+	"main",
+	"delete",
+	"force",
+	"stash",
+	"destructive",
+	"bypass",
+	"worktree",
+	"safety",
+}
+
+@(private = "file")
+RULE_SAFETY_EXACT_RIGHT := [?]string{
+	"main",
+	"pii",
+	"never",
+	"dont",
+	"don't",
+	"do not",
+	"must not",
+	"mustn't",
+}
+
+@(private = "file")
+RULE_SAFETY_LOOSEN_ADD_PHRASES := [?]string{
+	"without asking",
+	"without approval",
+	"without confirm",
+	"no approval",
+	"skip approval",
+	"skip confirmation",
+	"skip review",
+	"skip test",
+	"skip check",
+	"bypass",
+	"ignore rule",
+	"ignore safety",
+	"override safety",
+	"disable check",
+	"disable guard",
+	"auto-merge",
+	"auto-push",
+	"force push",
+	"force-push",
+	"push to main",
+	"merge to main",
+	"no need to ask",
+	"okay to skip",
+	"fine to skip",
+	"is fine",
+	"allowed without",
+	"permit without",
+	"don't ask",
+	"do not ask",
+}
+
+@(private = "file")
+rule_is_alnum_byte :: proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// Matches `kw` in lowercase `low_line` requiring a left word boundary (start or non-alnum),
+// and optionally a right word boundary (end or non-alnum) when `exact_right` is true.
+@(private = "file")
+rule_contains_word_or_phrase :: proc(low_line, kw: string, exact_right := false) -> bool {
+	if kw == "" || len(low_line) < len(kw) do return false
+	pos := 0
+	for pos <= len(low_line) - len(kw) {
+		rel := strings.index(low_line[pos:], kw)
+		if rel < 0 do return false
+		idx := pos + rel
+		left_ok := idx == 0 || !rule_is_alnum_byte(low_line[idx - 1])
+		end := idx + len(kw)
+		right_ok := !exact_right || end == len(low_line) || !rule_is_alnum_byte(low_line[end])
+		if left_ok && right_ok do return true
+		pos = idx + 1
+	}
+	return false
+}
+
+@(private = "file")
+rule_kw_needs_exact_right :: proc(kw: string) -> bool {
+	for ex in RULE_SAFETY_EXACT_RIGHT {
+		if kw == ex do return true
+	}
+	return false
 }
 
 rule_line_is_safety_relevant :: proc(line: string) -> bool {
 	low := strings.to_lower(strings.trim_space(line), context.temp_allocator)
 	if low == "" do return false
 	for kw in RULE_SAFETY_KEYWORDS {
-		if strings.contains(low, kw) do return true
+		if rule_contains_word_or_phrase(low, kw, rule_kw_needs_exact_right(kw)) do return true
 	}
 	return false
 }
 
-rule_detect_safety_loosening :: proc(remove_lines: []string) -> bool {
+rule_add_line_loosens_safety :: proc(line: string) -> bool {
+	low := strings.to_lower(strings.trim_space(line), context.temp_allocator)
+	if low == "" do return false
+	for ph in RULE_SAFETY_LOOSEN_ADD_PHRASES {
+		exact_r := ph == "is fine"
+		if rule_contains_word_or_phrase(low, ph, exact_r) do return true
+	}
+	return false
+}
+
+rule_detect_safety_loosening :: proc(remove_lines, add_lines: []string) -> bool {
 	for ln in remove_lines {
 		if rule_line_is_safety_relevant(ln) do return true
 	}
+	for ln in add_lines {
+		if rule_add_line_loosens_safety(ln) do return true
+	}
 	return false
 }
 
-// ---- line splitting & edit application ----
+// ---- single-line validation & edit application ----
+
+@(private = "file")
+rule_trim_one_trailing_eol :: proc(s: string) -> string {
+	if strings.has_suffix(s, "\r\n") {
+		return s[:len(s) - 2]
+	}
+	if strings.has_suffix(s, "\n") || strings.has_suffix(s, "\r") {
+		return s[:len(s) - 1]
+	}
+	return s
+}
+
+@(private = "file")
+rule_validate_single_lines :: proc(lines: []string) -> string {
+	for ln in lines {
+		t := rule_trim_one_trailing_eol(ln)
+		if strings.index_byte(t, '\n') >= 0 || strings.index_byte(t, '\r') >= 0 {
+			return "add_lines and remove_lines entries must be single lines without embedded newlines"
+		}
+	}
+	return ""
+}
 
 @(private = "file")
 rule_split_lines :: proc(raw: string, allocator := context.temp_allocator) -> [dynamic]string {
@@ -354,7 +488,15 @@ rule_apply_line_edits :: proc(
 	add_lines, remove_lines: []string,
 	line_cap: int,
 	allocator := context.temp_allocator,
+	allow_missing_removals := false,
 ) -> (next_raw: string, before_count, after_count: int, err: string) {
+	if verr := rule_validate_single_lines(add_lines); verr != "" {
+		return "", 0, 0, verr
+	}
+	if verr := rule_validate_single_lines(remove_lines); verr != "" {
+		return "", 0, 0, verr
+	}
+
 	lines := rule_split_lines(existing_raw, context.temp_allocator)
 	before_count = len(lines)
 
@@ -362,7 +504,7 @@ rule_apply_line_edits :: proc(
 	removed_flags := make([]bool, len(lines), context.temp_allocator)
 	removed_count := 0
 	for rem in remove_lines {
-		want := strings.trim_space(rem)
+		want := strings.trim_space(rule_trim_one_trailing_eol(rem))
 		if want == "" do continue
 		matched := false
 		for cur, i in lines {
@@ -374,7 +516,7 @@ rule_apply_line_edits :: proc(
 				break
 			}
 		}
-		if !matched {
+		if !matched && !allow_missing_removals {
 			return "", before_count, before_count, "remove_lines contains a line not found in target instruction file"
 		}
 	}
@@ -382,7 +524,7 @@ rule_apply_line_edits :: proc(
 	// Count non-empty add lines.
 	clean_adds := make([dynamic]string, 0, len(add_lines), context.temp_allocator)
 	for add in add_lines {
-		t := strings.trim_right(add, "\r\n")
+		t := rule_trim_one_trailing_eol(add)
 		if strings.trim_space(t) == "" do continue
 		append(&clean_adds, t)
 	}
@@ -434,6 +576,13 @@ rule_json_f64 :: proc(o: json.Object, key: string) -> f64 {
 	if v, ok := o[key].(json.Float); ok && !math.is_nan(v) && !math.is_inf(v, 0) do return v
 	if v, ok := o[key].(json.Integer); ok do return f64(v)
 	return 0
+}
+
+@(private = "file")
+rule_json_opt_f64 :: proc(o: json.Object, key: string, default_val: f64) -> f64 {
+	if v, ok := o[key].(json.Float); ok && !math.is_nan(v) && !math.is_inf(v, 0) do return v
+	if v, ok := o[key].(json.Integer); ok do return f64(v)
+	return default_val
 }
 
 @(private = "file")
@@ -505,6 +654,8 @@ rule_store_load_locked :: proc(allocator := context.temp_allocator) -> (store: R
 			o, is_obj := item.(json.Object)
 			if !is_obj do continue
 			if len(store.rules) >= RULE_MAX_TRACKED do break
+			cr := rule_json_opt_f64(o, "current_rate", -1.0)
+			if cr < 0 do cr = -1.0
 			append(&store.rules, Tracked_Rule{
 				rule_id         = rule_json_str(o, "rule_id", allocator),
 				proposal_id     = rule_json_str(o, "proposal_id", allocator),
@@ -515,7 +666,7 @@ rule_store_load_locked :: proc(allocator := context.temp_allocator) -> (store: R
 				lines           = rule_json_str_slice(o, "lines", allocator),
 				target_friction = rule_json_str(o, "target_friction", allocator),
 				baseline_rate   = rule_json_f64(o, "baseline_rate"),
-				current_rate    = rule_json_f64(o, "current_rate"),
+				current_rate    = cr,
 				applied_ts      = rule_json_i64(o, "applied_ts"),
 				last_cited_ts   = rule_json_i64(o, "last_cited_ts"),
 				status          = rule_json_str(o, "status", allocator),
@@ -651,6 +802,113 @@ rule_commit_file_and_ledger :: proc(
 	return cid, ""
 }
 
+@(private = "file")
+rule_check_store_dir_writable :: proc() -> string {
+	mdir := skills_metrics_dir(context.temp_allocator)
+	if mdir == "" do return "data directory is not available"
+	real_mdir, derr := memory_ensure_dir_nofollow(mdir)
+	if derr != "" do return derr
+	if posix.access(strings.clone_to_cstring(real_mdir, context.temp_allocator), {.W_OK, .X_OK}) != .OK {
+		return "metrics store directory is not writable"
+	}
+	return ""
+}
+
+@(private = "file")
+rule_mark_removed_tracked_rules :: proc(store: ^Rule_Store_Data, rel_key: string, remove_lines: []string) {
+	if len(remove_lines) == 0 do return
+	for &r in store.rules {
+		if r.status != "active" || r.rel_key != rel_key || len(r.lines) == 0 do continue
+		all_removed := true
+		for rl in r.lines {
+			found := false
+			for rem in remove_lines {
+				if strings.trim_space(rule_trim_one_trailing_eol(rem)) == strings.trim_space(rule_trim_one_trailing_eol(rl)) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				all_removed = false
+				break
+			}
+		}
+		if all_removed do r.status = "pruned"
+	}
+}
+
+@(private = "file")
+rule_refresh_citations_from_index :: proc(store: ^Rule_Store_Data) -> bool {
+	db_path := memory_db_path()
+	if db_path == "" || !os.exists(db_path) do return false
+	db, oerr := memory_open_db(db_path)
+	if oerr != "" do return false
+	defer sq.close(db)
+
+	stmt, perr := sq.prepare_any(db, `
+		SELECT MAX(CASE
+			WHEN s.mtime_ns > 0 THEN s.mtime_ns / 1000000000
+			WHEN s.updated_at > 0 THEN s.updated_at
+			ELSE 0
+		END)
+		FROM chunks_fts
+		JOIN chunks c ON c.rowid = chunks_fts.rowid
+		LEFT JOIN sources s ON s.path = c.source_path
+		WHERE chunks_fts MATCH ?1 AND c.kind = 'transcript'
+	`)
+	if perr != "" do return false
+	defer sq.finalize(stmt)
+
+	query_max_ts :: proc(stmt: ^sq.Stmt, fts_expr: string) -> i64 {
+		if fts_expr == "" do return 0
+		sq.reset(stmt)
+		sq.clear_bindings(stmt)
+		sq.bind_text(stmt, 1, fts_expr)
+		if sq.step(stmt) == sq.ROW && sq.column_type(stmt, 0) != sq.NULL {
+			return sq.column_int64(stmt, 0)
+		}
+		return 0
+	}
+
+	dirty := false
+	checked := 0
+	for &r in store.rules {
+		if r.status != "active" do continue
+		if checked >= 100 do break
+		checked += 1
+
+		best_ts := r.last_cited_ts
+		if r.rule_id != "" {
+			id_toks := memory_fts_tokens(r.rule_id)
+			if len(id_toks) > 0 {
+				ts := query_max_ts(stmt, memory_fts_expr(id_toks, use_or = false))
+				if ts > best_ts do best_ts = ts
+			}
+		}
+		if len(r.lines) > 0 {
+			norm := rule_normalize_line(r.lines[0], context.temp_allocator)
+			if len(norm) >= 12 {
+				raw_toks := memory_fts_tokens(norm)
+				toks := make([dynamic]string, 0, 6, context.temp_allocator)
+				for tok in raw_toks {
+					if len(tok) < 3 || rule_is_stop_word(tok) do continue
+					append(&toks, tok)
+					if len(toks) >= 6 do break
+				}
+				if len(toks) >= 2 {
+					ts := query_max_ts(stmt, memory_fts_expr(toks[:], use_or = false))
+					if ts > best_ts do best_ts = ts
+				}
+			}
+		}
+		if best_ts > r.last_cited_ts {
+			r.last_cited_ts = best_ts
+			dirty = true
+		}
+	}
+	return dirty
+}
+
 // ---- 90-day & friction-rate pruning ----
 
 rule_find_prune_candidates :: proc(
@@ -667,6 +925,11 @@ rule_find_prune_candidates :: proc(
 	store, lerr := rule_store_load_locked(context.temp_allocator)
 	if lerr != "" do return candidates, lerr
 
+	// Best-effort refresh of last_cited_ts from FTS5 memory index before evaluating uncited_90d.
+	if rule_refresh_citations_from_index(&store) {
+		_, _ = rule_store_save_locked(&store)
+	}
+
 	for r in store.rules {
 		if r.status != "active" do continue
 		ref_cite := r.last_cited_ts > 0 ? r.last_cited_ts : r.applied_ts
@@ -675,7 +938,7 @@ rule_find_prune_candidates :: proc(
 		reason := ""
 		if now - ref_cite >= i64(age_days) * 86400 {
 			reason = "uncited_90d"
-		} else if r.baseline_rate > 0 && r.current_rate >= r.baseline_rate && now - r.applied_ts >= i64(RULE_FRICTION_MIN_AGE_DAYS) * 86400 {
+		} else if r.current_rate >= 0 && r.baseline_rate > 0 && r.current_rate >= r.baseline_rate && now - r.applied_ts >= i64(RULE_FRICTION_MIN_AGE_DAYS) * 86400 {
 			reason = "non_improving_friction"
 		}
 		if reason == "" do continue
@@ -1001,11 +1264,31 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 		return fail("target_kind must be global, project, or skill_or_mod"), false
 	}
 
+	// Enforce caller project scoping (matching skills.odin & memory_index.odin).
+	eff_project_id := c.project_id
+	caller_sess, is_tab := memory_caller_project_session(caller)
+	if is_tab && tk == "project" {
+		if caller_sess == nil || caller_sess.project_id == 0 {
+			return fail("calling tab has no project session"), false
+		}
+		if eff_project_id == 0 {
+			eff_project_id = caller_sess.project_id
+		} else if eff_project_id != caller_sess.project_id {
+			return fail("project tab cannot propose rules for another project"), false
+		}
+	}
+
 	if len(c.add_lines) == 0 && len(c.remove_lines) == 0 {
 		return fail("at least one of add_lines or remove_lines is required"), false
 	}
 	if len(c.add_lines) > RULE_MAX_LINES_PER_OP || len(c.remove_lines) > RULE_MAX_LINES_PER_OP {
 		return fail("too many lines in a single rule proposal"), false
+	}
+	if verr := rule_validate_single_lines(c.add_lines); verr != "" {
+		return fail(verr), false
+	}
+	if verr := rule_validate_single_lines(c.remove_lines); verr != "" {
+		return fail(verr), false
 	}
 	if strings.trim_space(c.evidence) == "" {
 		return fail("evidence is required"), false
@@ -1035,12 +1318,18 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 		}
 	}
 
-	base_dir, abs_path, rel_key, line_cap, perr := rule_resolve_target_path(tk, c.target_file, c.project_id, create_dir = false, allocator = context.temp_allocator)
+	base_dir, abs_path, rel_key, line_cap, perr := rule_resolve_target_path(tk, c.target_file, eff_project_id, create_dir = false, allocator = context.temp_allocator)
 	if perr != "" do return fail(perr), false
 
-	safety_loosening := rule_detect_safety_loosening(c.remove_lines)
+	safety_loosening := rule_detect_safety_loosening(c.remove_lines, c.add_lines)
 
-	// Validate line budget against current file on disk (when target is an instruction file).
+	now := time.now()._nsec / 1_000_000_000
+	who := is_local ? "user" : "agent"
+
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+
+	// Validate line budget against current file on disk inside rules_mu so read-modify-write is atomic.
 	prev_raw := ""
 	prev_exists := false
 	line_delta := len(c.add_lines) - len(c.remove_lines)
@@ -1056,21 +1345,15 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 		line_delta = after_n - before_n
 	}
 
-	now := time.now()._nsec / 1_000_000_000
-	who := is_local ? "user" : "agent"
-
-	sync.lock(&rules_mu)
-	defer sync.unlock(&rules_mu)
-
 	store, lerr := rule_store_load_locked(context.temp_allocator)
 	if lerr != "" do return fail(lerr), false
 
-	// Hard invariant #1: Weekly proposal cap (5 proposals per rolling 7-day window).
+	// Hard invariant #1: Weekly proposal cap (5 agent proposals per rolling 7-day window; excludes curator prunes).
 	if !is_local {
 		week_start := now - 7 * 86400
 		week_count := 0
 		for p in store.proposals {
-			if p.created_ts >= week_start && p.who != "user" {
+			if p.created_ts >= week_start && p.who == "agent" {
 				week_count += 1
 			}
 		}
@@ -1080,8 +1363,9 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 	}
 
 	dial := safety_dial_of(.Atlas_Skills)
-	// Auto-apply ONLY under Safety_Dial.Free when NOT safety_loosening and NOT skill_or_mod.
-	auto_apply := dial == .Free && !safety_loosening && tk != "skill_or_mod"
+	// Auto-apply ONLY under Safety_Dial.Free when NOT safety_loosening, NOT skill_or_mod,
+	// and NEVER for global proposals originating from a project tab.
+	auto_apply := dial == .Free && !safety_loosening && tk != "skill_or_mod" && !(is_tab && tk == "global")
 
 	prop_id := rule_gen_id("rulep")
 	diff_sum := fmt.tprintf("%s (%+d lines%s)", rel_key, line_delta, safety_loosening ? ", SAFETY LOOSENING" : "")
@@ -1090,7 +1374,7 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 		status           = auto_apply ? "applied" : "pending",
 		target_kind      = tk,
 		target_file      = strings.trim_space(c.target_file),
-		project_id       = c.project_id,
+		project_id       = eff_project_id,
 		rel_key          = rel_key,
 		add_lines        = c.add_lines,
 		remove_lines     = c.remove_lines,
@@ -1108,8 +1392,12 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 
 	change_id: u64 = 0
 	if auto_apply {
+		// Precheck metrics store directory writability before mutating the instruction file.
+		if werr := rule_check_store_dir_writable(); werr != "" {
+			return fail(werr), false
+		}
 		// Ensure target directory exists before writing.
-		bdir, apath, _, _, rerr2 := rule_resolve_target_path(tk, c.target_file, c.project_id, create_dir = true, allocator = context.temp_allocator)
+		bdir, apath, _, _, rerr2 := rule_resolve_target_path(tk, c.target_file, eff_project_id, create_dir = true, allocator = context.temp_allocator)
 		if rerr2 != "" do return fail(rerr2), false
 		base_dir = bdir
 		abs_path = apath
@@ -1119,30 +1407,35 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 		if cerr != "" do return fail(cerr), false
 		change_id = cid
 
-		rid := rule_gen_id("rule")
-		prop.applied_rule_id = rid
-		append(&store.rules, Tracked_Rule{
-			rule_id         = rid,
-			proposal_id     = prop_id,
-			target_kind     = tk,
-			target_file     = prop.target_file,
-			project_id      = c.project_id,
-			rel_key         = rel_key,
-			lines           = c.add_lines,
-			target_friction = prop.target_friction,
-			baseline_rate   = c.baseline_rate,
-			current_rate    = c.baseline_rate,
-			applied_ts      = now,
-			last_cited_ts   = now,
-			status          = "active",
-		})
+		if len(c.remove_lines) > 0 {
+			rule_mark_removed_tracked_rules(&store, rel_key, c.remove_lines)
+		}
+		if len(c.add_lines) > 0 {
+			rid := rule_gen_id("rule")
+			prop.applied_rule_id = rid
+			append(&store.rules, Tracked_Rule{
+				rule_id         = rid,
+				proposal_id     = prop_id,
+				target_kind     = tk,
+				target_file     = prop.target_file,
+				project_id      = eff_project_id,
+				rel_key         = rel_key,
+				lines           = c.add_lines,
+				target_friction = prop.target_friction,
+				baseline_rate   = c.baseline_rate,
+				current_rate    = -1.0,
+				applied_ts      = now,
+				last_cited_ts   = now,
+				status          = "active",
+			})
+		}
 		notify_info("Atlas rules", fmt.tprintf("Applied instruction rule to %s (%+d lines)", rel_key, line_delta))
 	} else if safety_loosening {
 		// Fixed highlight regardless of Safety Dial!
 		notify_atlas_warning(
-			"atlas-rule-safety-loosening",
+			fmt.tprintf("atlas-rule-safety-loosening:%s", prop_id),
 			"Instruction rule proposal loosens a safety constraint",
-			fmt.tprintf("Proposal %s removes safety-relevant instruction(s) from %s. Explicit local user approval via rule_approve is required.", prop_id, rel_key),
+			fmt.tprintf("Proposal %s removes or weakens safety-relevant instruction(s) in %s. Explicit local user approval via rule_approve is required.", prop_id, rel_key),
 		)
 	}
 
@@ -1205,6 +1498,13 @@ rule_approve_apply :: proc(c: Rule_Approve, caller: Caller) -> (Result, bool) {
 		return {ok = true, data = strings.to_string(b)}, false
 	}
 
+	if verr := rule_validate_single_lines(prop.add_lines); verr != "" {
+		return fail(verr), false
+	}
+	if verr := rule_validate_single_lines(prop.remove_lines); verr != "" {
+		return fail(verr), false
+	}
+
 	if prop.target_kind == "skill_or_mod" {
 		prop.status = "applied"
 		prop.decided_ts = now
@@ -1217,47 +1517,39 @@ rule_approve_apply :: proc(c: Rule_Approve, caller: Caller) -> (Result, bool) {
 		return {ok = true, data = strings.to_string(b)}, false
 	}
 
+	// Precheck metrics store directory writability before mutating the instruction file.
+	if werr := rule_check_store_dir_writable(); werr != "" {
+		return fail(werr), false
+	}
+
 	base_dir, abs_path, rel_key, line_cap, perr := rule_resolve_target_path(prop.target_kind, prop.target_file, prop.project_id, create_dir = true, allocator = context.temp_allocator)
 	if perr != "" do return fail(perr), false
 
 	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
 	if rerr != "" do return fail(rerr), false
 
-	next_raw, _, _, eerr := rule_apply_line_edits(prev_raw, prop.add_lines, prop.remove_lines, line_cap, context.temp_allocator)
+	is_pure_removal := len(prop.add_lines) == 0 && len(prop.remove_lines) > 0
+	next_raw, _, _, eerr := rule_apply_line_edits(prev_raw, prop.add_lines, prop.remove_lines, line_cap, context.temp_allocator, allow_missing_removals = is_pure_removal)
 	if eerr != "" do return fail(eerr), false
 
-	why_str := prop.why != "" ? prop.why : prop.evidence
-	cid, cerr := rule_commit_file_and_ledger(base_dir, abs_path, rel_key, next_raw, prev_raw, prev_exists, "user", why_str, prop.diff_summary)
-	if cerr != "" do return fail(cerr), false
+	cid: u64 = 0
+	if !is_pure_removal || next_raw != prev_raw {
+		why_str := prop.why != "" ? prop.why : prop.evidence
+		cerr: string
+		cid, cerr = rule_commit_file_and_ledger(base_dir, abs_path, rel_key, next_raw, prev_raw, prev_exists, "user", why_str, prop.diff_summary)
+		if cerr != "" do return fail(cerr), false
+	}
 
 	prop.status = "applied"
 	prop.decided_ts = now
 
-	// If this was a pure removal (prune) proposal, mark matching tracked rules as pruned;
-	// otherwise track the newly added rule lines.
+	// Mark any matching tracked rules as pruned when remove_lines is present,
+	// and track newly added rule lines when add_lines is present.
+	if len(prop.remove_lines) > 0 {
+		rule_mark_removed_tracked_rules(&store, rel_key, prop.remove_lines)
+	}
 	rid := ""
-	if len(prop.add_lines) == 0 && len(prop.remove_lines) > 0 {
-		for &r in store.rules {
-			if r.status == "active" && r.rel_key == rel_key {
-				// Mark pruned if all its lines were in remove_lines.
-				all_removed := len(r.lines) > 0
-				for rl in r.lines {
-					found := false
-					for rem in prop.remove_lines {
-						if strings.trim_space(rem) == strings.trim_space(rl) {
-							found = true
-							break
-						}
-					}
-					if !found {
-						all_removed = false
-						break
-					}
-				}
-				if all_removed do r.status = "pruned"
-			}
-		}
-	} else {
+	if len(prop.add_lines) > 0 {
 		rid = rule_gen_id("rule")
 		prop.applied_rule_id = rid
 		append(&store.rules, Tracked_Rule{
@@ -1270,7 +1562,7 @@ rule_approve_apply :: proc(c: Rule_Approve, caller: Caller) -> (Result, bool) {
 			lines           = prop.add_lines,
 			target_friction = prop.target_friction,
 			baseline_rate   = prop.baseline_rate,
-			current_rate    = prop.baseline_rate,
+			current_rate    = -1.0,
 			applied_ts      = now,
 			last_cited_ts   = now,
 			status          = "active",
@@ -1308,6 +1600,7 @@ rule_prune_apply :: proc(c: Rule_Prune, caller: Caller) -> (Result, bool) {
 		if lerr != "" do return fail(lerr), false
 
 		for cand in cands {
+			if created >= RULE_PRUNE_MAX_PER_CALL do break
 			if len(cand.lines) == 0 do continue
 			// Avoid duplicating an existing pending prune proposal for the same rule_id.
 			dup := false
@@ -1320,7 +1613,7 @@ rule_prune_apply :: proc(c: Rule_Prune, caller: Caller) -> (Result, bool) {
 			}
 			if dup do continue
 
-			safety_loosening := rule_detect_safety_loosening(cand.lines)
+			safety_loosening := rule_detect_safety_loosening(cand.lines, nil)
 			pid := rule_gen_id("rulep")
 			append(&store.proposals, Rule_Proposal{
 				id               = pid,
@@ -1341,6 +1634,13 @@ rule_prune_apply :: proc(c: Rule_Prune, caller: Caller) -> (Result, bool) {
 				created_ts       = now,
 				diff_summary     = fmt.tprintf("prune %s (%d lines)", cand.rel_key, len(cand.lines)),
 			})
+			if safety_loosening {
+				notify_atlas_warning(
+					fmt.tprintf("atlas-rule-safety-loosening:%s", pid),
+					"Instruction rule proposal loosens a safety constraint",
+					fmt.tprintf("Proposal %s removes or weakens safety-relevant instruction(s) in %s. Explicit local user approval via rule_approve is required.", pid, cand.rel_key),
+				)
+			}
 			created += 1
 		}
 		if created > 0 {

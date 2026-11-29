@@ -568,14 +568,19 @@ review_prompt_path :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/review.md", pdir, allocator = allocator)
 }
 
-// Returns true if `path` is inside <notes_root>/prompts/ (protected from agent writes).
+@(private = "file")
+review_path_under_dir :: proc(cand, dir: string) -> bool {
+	if dir == "" do return false
+	real_dir := fs_real(dir)
+	if real_dir == "" do real_dir = strings.trim_right(dir, "/")
+	real_dir = strings.trim_right(real_dir, "/")
+	return cand == real_dir || strings.has_prefix(cand, fmt.tprintf("%s/", real_dir))
+}
+
+// Returns true if `path` is inside <notes_root>/prompts/ or <notes_root>/instructions/
+// (protected from non-local/agent/web/hub direct writes).
 review_is_protected_prompt_path :: proc(path: string) -> bool {
 	if path == "" do return false
-	pdir := review_prompts_dir(context.temp_allocator)
-	if pdir == "" do return false
-	real_pdir := fs_real(pdir)
-	if real_pdir == "" do real_pdir = strings.trim_right(pdir, "/")
-	real_pdir = strings.trim_right(real_pdir, "/")
 
 	cleaned, _ := filepath.clean(path, context.temp_allocator)
 	cand := fs_real(cleaned)
@@ -589,7 +594,8 @@ review_is_protected_prompt_path :: proc(path: string) -> bool {
 		}
 	}
 	cand = strings.trim_right(cand, "/")
-	return cand == real_pdir || strings.has_prefix(cand, fmt.tprintf("%s/", real_pdir))
+	return review_path_under_dir(cand, review_prompts_dir(context.temp_allocator)) ||
+		review_path_under_dir(cand, rule_instructions_dir(context.temp_allocator))
 }
 
 // Enforces that only the local user can edit files under <notes_root>/prompts/.

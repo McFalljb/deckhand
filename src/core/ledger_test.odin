@@ -357,6 +357,129 @@ ledger_parse_rejects_bad_backup_names_and_temp_allocator :: proc(t: ^testing.T) 
 }
 
 @(test)
+ledger_oob_restore_preserves_pending_and_bumps_change_id :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("oob-pending")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+
+	f := fmt.tprintf("%s/pending.md", dir)
+	orig := "# pending proposal\n"
+	testing.expect(t, lt_write_file(f, orig))
+
+	e1, ok1, err1 := ledger_record_internal("skill:pending", .Skill, f, "atlas", "proposed skill", "", status = .Pending, allocator = context.temp_allocator)
+	testing.expectf(t, ok1, "record pending: %s", err1)
+	testing.expect_value(t, e1.status, Ledger_Status.Pending)
+
+	// Modify out of band -> status becomes out_of_band
+	testing.expect(t, lt_write_file(f, "# external edit\n"))
+	chk_oob := run_command(Ledger_Check{id = "skill:pending"}, {kind = .Control})
+	testing.expectf(t, chk_oob.ok && strings.contains(chk_oob.data, `"ok":false`), chk_oob.data)
+
+	// Reload from disk while OOB to verify pre_oob_status persists across restarts
+	ledger_reset(dir)
+	lst_oob := run_command(Ledger_List{kind = "skill"}, {kind = .UI})
+	testing.expect(t, lst_oob.ok, "ledger_list while OOB")
+	vo, perr := jg.parse_string(lst_oob.data, .JSON, true, context.temp_allocator)
+	testing.expect(t, perr == nil, "parse OOB list")
+	entries_oob := vo.(json.Object)["entries"].(json.Array)
+	testing.expect_value(t, len(entries_oob), 1)
+	entry_oob := entries_oob[0].(json.Object)
+	testing.expect_value(t, string(entry_oob["status"].(json.String)), "out_of_band")
+	cid_oob := u64(entry_oob["change_id"].(json.Integer))
+
+	// Restore exact original content -> status restores to "pending" (not "active") AND change_id bumps!
+	testing.expect(t, lt_write_file(f, orig))
+	chk_restored := run_command(Ledger_Check{id = "skill:pending"}, {kind = .Control})
+	testing.expectf(t, chk_restored.ok && strings.contains(chk_restored.data, `"ok":true`), chk_restored.data)
+
+	lst_restored := run_command(Ledger_List{kind = "skill"}, {kind = .UI})
+	testing.expect(t, lst_restored.ok, "ledger_list after restore")
+	vr, perr2 := jg.parse_string(lst_restored.data, .JSON, true, context.temp_allocator)
+	testing.expect(t, perr2 == nil, "parse restored list")
+	entries_res := vr.(json.Object)["entries"].(json.Array)
+	testing.expect_value(t, len(entries_res), 1)
+	entry_res := entries_res[0].(json.Object)
+	testing.expect_value(t, string(entry_res["status"].(json.String)), "pending")
+	cid_res := u64(entry_res["change_id"].(json.Integer))
+	testing.expectf(t, cid_res > cid_oob, "expected change_id to bump on restore: before=%d after=%d", cid_oob, cid_res)
+}
+
+@(test)
+ledger_record_unlinks_dropped_backups_and_file_to_dir_not_undoable :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("gc-backups")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+
+	f := fmt.tprintf("%s/item.md", dir)
+	testing.expect(t, lt_write_file(f, "v1\n"))
+	e1, ok1, err1 := ledger_record_internal("mod:item", .Mod, f, "user", "v1", "", allocator = context.temp_allocator)
+	testing.expectf(t, ok1, "v1: %s", err1)
+	bak1 := fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e1.snapshot_path)
+	testing.expect(t, os.exists(bak1), "bak1 exists after v1")
+
+	testing.expect(t, lt_write_file(f, "v2\n"))
+	e2, ok2, err2 := ledger_record_internal("mod:item", .Mod, f, "user", "v2", "", allocator = context.temp_allocator)
+	testing.expectf(t, ok2, "v2: %s", err2)
+	bak2 := fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e2.snapshot_path)
+	testing.expect(t, os.exists(bak1), "bak1 still referenced as prev_snapshot after v2")
+	testing.expect(t, os.exists(bak2), "bak2 exists after v2")
+
+	testing.expect(t, lt_write_file(f, "v3\n"))
+	e3, ok3, err3 := ledger_record_internal("mod:item", .Mod, f, "user", "v3", "", allocator = context.temp_allocator)
+	testing.expectf(t, ok3, "v3: %s", err3)
+	bak3 := fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e3.snapshot_path)
+	testing.expect(t, !os.exists(bak1), "dropped bak1 must be unlinked after v3")
+	testing.expect(t, os.exists(bak2), "bak2 still referenced as prev_snapshot after v3")
+	testing.expect(t, os.exists(bak3), "bak3 exists after v3")
+
+	// Switching the same ID from a file to a directory must emit undoable: false and clear prev_snapshot_path
+	d := fmt.tprintf("%s/item_dir", dir)
+	_ = os.make_directory_all(d, {.Read_User, .Write_User, .Execute_User})
+	testing.expect(t, lt_write_file(fmt.tprintf("%s/init.lua", d), "return {}\n"))
+	ed, okd, errd := ledger_record_internal("mod:item", .Mod, d, "user", "switch to dir", "", allocator = context.temp_allocator)
+	testing.expectf(t, okd, "dir switch: %s", errd)
+	testing.expect_value(t, ed.snapshot_path, "")
+	testing.expect_value(t, ed.prev_snapshot_path, "")
+	testing.expect(t, !os.exists(bak2), "old prev backup unlinked after dir switch")
+	testing.expect(t, !os.exists(bak3), "old current backup unlinked after dir switch")
+
+	lst := run_command(Ledger_List{kind = "mod", limit = 1}, {kind = .UI})
+	testing.expect(t, lst.ok, "ledger_list after dir switch")
+	v, perr := jg.parse_string(lst.data, .JSON, true, context.temp_allocator)
+	testing.expect(t, perr == nil, "parse list")
+	changes := v.(json.Object)["changes"].(json.Array)
+	testing.expect_value(t, len(changes), 1)
+	testing.expect_value(t, bool(changes[0].(json.Object)["undoable"].(json.Boolean)), false)
+}
+
+@(test)
+ledger_dir_hash_temp_allocator_bounded :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("dir-mem")
+	defer os.remove_all(dir)
+
+	target := fmt.tprintf("%s/many", dir)
+	_ = os.make_directory_all(target, {.Read_User, .Write_User, .Execute_User})
+	for i in 0 ..< 100 {
+		testing.expect(t, lt_write_file(fmt.tprintf("%s/file_%03d.txt", target, i), "small file content\n"))
+	}
+
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	saved_temp := context.temp_allocator
+	context.temp_allocator = mem.tracking_allocator(&track)
+	_, is_dir, ok_h, why_h := ledger_hash_path(target, context.temp_allocator, expect_canon = target)
+	context.temp_allocator = saved_temp
+	testing.expectf(t, ok_h && is_dir, "hash 100-file dir: %s", why_h)
+	testing.expectf(t, track.peak_memory_allocated < 64 * 1024, "directory hash allocated too much temp memory: %d bytes", track.peak_memory_allocated)
+}
+
+@(test)
 safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	lt_reset_state()

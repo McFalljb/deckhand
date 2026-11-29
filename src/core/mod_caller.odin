@@ -116,7 +116,6 @@ MOD_DENIED_COMMANDS := [?]string {
 	"copy_path",
 	"reveal_in_finder",
 	"cancel_confirmation",
-	"mod.action",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.
@@ -192,13 +191,24 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 	return {}, false
 }
 
+// Resolves effective capabilities for a .Mod caller.
+// For socket-minted tokens (mod_token_id != 0), consults live token state so revocation
+// and capability downgrades take effect immediately even for queued commands or parked confirmations.
+mod_caller_effective_caps :: proc(caller: Caller) -> (caps: Mod_Caps, alive: bool) {
+	if caller.kind != .Mod || !mod_id_ok(caller.mod_id) do return {}, false
+	if caller.mod_token_id != 0 {
+		return socket_mod_token_live(caller.mod_token_id)
+	}
+	return caller.mod_caps, true
+}
+
 // Whether a .Mod caller is permitted to run a command with the given spec.
 mod_caller_allows_spec :: proc(caller: Caller, spec: Command_Spec) -> bool {
-	if caller.kind != .Mod do return false
-	if !mod_id_ok(caller.mod_id) do return false
+	caps, alive := mod_caller_effective_caps(caller)
+	if !alive do return false
 	cap, ok := mod_cap_for_command(spec.type, spec.who)
 	if !ok do return false
-	return cap in caller.mod_caps
+	return cap in caps
 }
 
 // Formats a Mod_Caps bitset as a JSON array of capability names (temp allocator).
@@ -220,6 +230,7 @@ mod_caps_json :: proc(caps: Mod_Caps, allocator := context.temp_allocator) -> st
 mod_command_apply :: proc(c: Mod_Command, caller: Caller) -> (Result, bool) {
 	mod_id, action, ok := mod_command_parse_type(c.cmd_type)
 	if !ok do return fail("invalid mod command type"), false
+	if caller.kind == .Mod && mod_id != caller.mod_id do return fail("not allowed for this caller"), false
 	if len(c.args) > MOD_ARGS_MAX do return fail("mod command args exceed 64 KiB limit"), false
 	return {
 		ok   = true,

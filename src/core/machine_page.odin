@@ -231,6 +231,7 @@ page_forward_remove :: proc(i: int) {
 	delete(f.path, heap)
 	delete(f.name, heap)
 	delete(f.target, heap)
+	if f.caller.mod_id != "" do delete(f.caller.mod_id, heap)
 	ordered_remove(&page.forwards, i)
 }
 
@@ -569,7 +570,9 @@ machine_open_page_apply :: proc(c: Machine_Open_Page, caller: Caller, request_id
 page_forward_open :: proc(no: u64, m: Machine, remote: int, path: string, caller: Caller, request_id: u64) -> (Result, bool) {
 	now := time.tick_now()
 	heap := runtime.heap_allocator()
-	f := Page_Forward{machine = no, remote = remote, phase = .Opening, started = now, request_id = request_id, caller = caller, fd = -1}
+	cl := caller
+	if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, heap)
+	f := Page_Forward{machine = no, remote = remote, phase = .Opening, started = now, request_id = request_id, caller = cl, fd = -1}
 	if m.via != "" {
 		when !TEST_HOOKS do return fail("via is only for development and test builds"), false
 		f.local = remote // a test build's "machine" is this Mac: its port is here already

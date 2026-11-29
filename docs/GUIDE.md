@@ -3605,11 +3605,16 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
 - **Hard ceiling:** user-only and internal commands (such as safety settings, permission modes,
   web access, pairing, control tokens, remote machines, and model selection) are never grantable
   to a `mod` caller, even with every capability enabled.
-- **Scoped discovery:** `list_commands` and `describe` for a `mod` caller show only the commands
-  permitted by that mod's granted capabilities.
-- **A mod acts as itself:** UI actions exposed by a mod dispatch `mod.action` (never an arbitrary
-  core command under `ui` authority), and mod-namespaced commands use `mod.<mod_id>.<action>`
-  (`mod.command`) with default redaction of `args` to `args_bytes` in logs and events.
+- **Scoped discovery & high-trust capabilities:** `list_commands` and `describe` for a `mod`
+  caller show only the commands permitted by that mod's granted capabilities, and event
+  subscriptions (`subscribe`) require `read_state`. Grant high-trust capabilities with care:
+  `send_text` can type into shell tabs, `file_write` includes `job_create`, and `read_state`
+  includes cross-project `memory_search` / `memory_open` (strictly single-account; `all_accounts`
+  is always refused).
+- **A mod acts as itself:** UI actions exposed by a mod dispatch `mod.action` (user-only, never
+  an arbitrary core command under `ui` authority), and mod-namespaced commands use
+  `mod.<mod_id>.<action>` (`mod.command`, isolated to the calling mod's own `mod_id`) with
+  default redaction of `args` to `args_bytes` in logs and events.
 
 ## Coming soon
 

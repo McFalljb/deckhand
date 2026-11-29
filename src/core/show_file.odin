@@ -80,7 +80,7 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 	}
 	if strings.trim_space(c.path) == "" do return refuse("bad_path", "path is empty", "give the file's path: absolute, or relative to the session's folder"), false
 	if c.line < 0 do return fail("line starts at 1"), false
-	agent := caller.kind == .Panel || caller.kind == .Control
+	agent := caller.kind == .Panel || caller.kind == .Control || caller.kind == .Mod
 	p := c.path
 	if strings.has_prefix(p, "~/") do p = strings.concatenate({os.get_env("HOME", context.temp_allocator), p[1:]}, context.temp_allocator)
 	base := s != nil ? s.cwd : fs_base_dir()

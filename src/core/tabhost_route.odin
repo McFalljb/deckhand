@@ -172,8 +172,10 @@ tab_host_call :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64
 @(private = "file")
 host_wait :: proc(cmd: Command, caller: Caller, request_id, tab_id: u64, id: string, wait: time.Duration, ended := false) {
 	heap := runtime.heap_allocator()
+	cl := caller
+	if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, heap)
 	w := new(Host_Wait, heap)
-	w^ = {id = strings.clone(id, heap), request_id = request_id, deadline = time.tick_add(time.tick_now(), wait), cmd = command_clone(cmd, heap), caller = caller, tab_id = tab_id, ended = ended}
+	w^ = {id = strings.clone(id, heap), request_id = request_id, deadline = time.tick_add(time.tick_now(), wait), cmd = command_clone(cmd, heap), caller = cl, tab_id = tab_id, ended = ended}
 	append(&host.waits, w)
 }
 
@@ -188,6 +190,7 @@ host_answer_drop :: proc(id: string) {
 host_wait_free :: proc(w: ^Host_Wait) {
 	heap := runtime.heap_allocator()
 	delete(w.id, heap)
+	if w.caller.mod_id != "" do delete(w.caller.mod_id, heap)
 	command_free(w.cmd, heap)
 	free(w, heap)
 }
@@ -773,7 +776,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 		if c.url != "" do url, _ = browser_url_normalize(c.url)
 		// an agent (a pi tab, a control caller) never changes what the user sees: its tab opens
 		// behind, in the pane of its own tab (open_pane)
-		agent := caller.kind == .Panel || caller.kind == .Control
+		agent := caller.kind == .Panel || caller.kind == .Control || caller.kind == .Mod
 		browser_record_add(s, tab_id, url, background = agent, pane = open_pane(s, caller))
 		r.created_id = tab_id
 		return true

@@ -14,6 +14,7 @@ package core
 // No window or OS-UI calls here: clipboard and quit go through `platform`
 // (platform.odin), which the window layer implements.
 
+import "base:runtime"
 import "core:crypto"
 import "core:encoding/uuid"
 import "core:fmt"
@@ -888,8 +889,9 @@ Caller :: struct {
 	hub:        bool, // it came over a hub link (another machine's core, on_behalf): kept with a queued command, so a hub that is gone by the time it runs still counts (caller_from_hub)
 	web:        bool, // kind ui: a paired browser's (web access, web.odin): the user, with a hub's caps and no User_Here (web_may_run)
 	web_device: u64, // with web: which paired browser (web_device_key of its device id), kept with a queued command: its own filter (web_filters)
-	mod_id:     string, // kind .Mod: validated mod id bound at token mint/lookup time (never supplied by caller JSON)
-	mod_caps:   Mod_Caps, // kind .Mod: capability bitset bound at token mint/lookup time (never supplied by caller JSON)
+	mod_id:       string, // kind .Mod: validated mod id bound at token mint/lookup time (never supplied by caller JSON)
+	mod_caps:     Mod_Caps, // kind .Mod: capability bitset bound at token mint/lookup time (never supplied by caller JSON)
+	mod_token_id: u64, // kind .Mod: live token id from socket_mint_mod_token (0 for synthetic unit-test callers)
 }
 
 // The command came from another machine's core: its own link said so (kept with it in the inbox),
@@ -1016,6 +1018,10 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if spec == nil || !who_allows(caller.kind, spec.who) do return false
 	if caller.kind == .Mod {
 		if !mod_caller_allows_spec(caller, spec^) do return false
+		if mc, is_mc := cmd.(Mod_Command); is_mc {
+			mid, _, ok := mod_command_parse_type(mc.cmd_type)
+			if !ok || mid != caller.mod_id do return false
+		}
 	}
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false // a browser: no User_Here but view state (web.odin)
@@ -1439,7 +1445,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Cancel_Confirmation:
 		for p, i in state.pending_confirmations {
 			if p.token == c.token {
-				ordered_remove(&state.pending_confirmations, i)
+				pending_confirmation_remove(i)
 				return {ok = true}, true
 			}
 		}
@@ -1816,7 +1822,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		window_toast(c.on ? "Sessions run in a background core from the next launch: quit Deckhand and open it again" : "Sessions run in Deckhand itself from the next launch: Quit Deckhand and Stop All Sessions, then open it again")
 		return {ok = true}, true
 	case Set_Confirm_Policy:
-		if c.caller == .None || c.caller == .UI || c.caller == .Internal || c.caller == .Tab_Host do return fail("ui, internal and tab_host callers have fixed policies"), false
+		if c.caller == .None || c.caller == .UI || c.caller == .Internal || c.caller == .Tab_Host || c.caller == .Mod do return fail("ui, internal, tab_host and mod callers have fixed policies"), false
 		state.settings.confirm[c.caller][c.class] = c.mode
 		return {ok = true}, true
 	case Set_Close_Confirm:
@@ -2297,7 +2303,7 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 		}
 		if caller.kind != .UI && mine >= PENDING_PER_CALLER do return fail(fmt.tprintf("too many confirmations waiting for this caller (max %d)", PENDING_PER_CALLER)), false, false
 		pc_caller := caller
-		if pc_caller.mod_id != "" do pc_caller.mod_id = strings.clone(pc_caller.mod_id)
+		if pc_caller.mod_id != "" do pc_caller.mod_id = strings.clone(pc_caller.mod_id, runtime.heap_allocator())
 		p := Pending_Confirmation {
 			token   = new_uuid(),
 			summary = strings.clone(summary),
@@ -2315,15 +2321,30 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 	}
 	for p, i in state.pending_confirmations {
 		if p.token != token || !same_target(p.command, cmd) do continue
+		// If the requester was a .Mod token, verify it is still alive and still has the required cap.
+		if p.caller.kind == .Mod {
+			spec := command_spec(command_type(p.command))
+			if spec == nil || !mod_caller_allows_spec(p.caller, spec^) {
+				pending_confirmation_remove(i)
+				window_state_changed()
+				return fail("mod token was revoked or no longer has permission"), false, true
+			}
+		}
 		by_user := caller.kind == .UI
 		by_trusted := !force_ask && caller == p.caller && confirm_mode(p.caller, p.class) == .Trusted
 		if !by_user && !by_trusted do return fail("only the user can confirm this, in Deckhand"), false, false
 		confirmation_consumed = p.id // the run's command event says which (run_command)
-		ordered_remove(&state.pending_confirmations, i)
+		pending_confirmation_remove(i)
 		window_state_changed() // consumed: callers that go on (Quit) may answer "not changed"
 		return {}, true, true
 	}
 	return fail("unknown or expired confirmation token"), false, false
+}
+
+pending_confirmation_remove :: proc(i: int) {
+	p := state.pending_confirmations[i]
+	if p.caller.mod_id != "" do delete(p.caller.mod_id, runtime.heap_allocator())
+	ordered_remove(&state.pending_confirmations, i)
 }
 
 @(private = "file")
@@ -2612,7 +2633,7 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 		prog_summary_free(&tab.prog)
 	}
 	for i := len(state.pending_confirmations) - 1; i >= 0; i -= 1 {
-		if c, is := state.pending_confirmations[i].command.(Close_Session); is && c.session == id do ordered_remove(&state.pending_confirmations, i)
+		if c, is := state.pending_confirmations[i].command.(Close_Session); is && c.session == id do pending_confirmation_remove(i)
 	}
 	delete(s.tabs)
 	session_panes_free(s)
@@ -2643,7 +2664,7 @@ forget_confirmations_for :: proc(tab_id: u64) {
 		case Markdown_Follow: target = c.tab_id
 		}
 		// its target, or its requester (a pi tab, Home) is gone
-		if target == tab_id || p.caller.tab_id == tab_id do ordered_remove(&state.pending_confirmations, i)
+		if target == tab_id || p.caller.tab_id == tab_id do pending_confirmation_remove(i)
 	}
 }
 

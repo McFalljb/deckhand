@@ -609,7 +609,7 @@ workspace_json :: proc() -> string {
 	k(&w, "confirm")
 	open_obj(&w)
 	for ck in Caller_Kind {
-		if ck == .None || ck == .UI || ck == .Internal do continue
+		if ck == .None || ck == .UI || ck == .Internal || ck == .Tab_Host || ck == .Mod do continue
 		set := false
 		for cl in Command_Class do if st.confirm[ck][cl] != .Ask do set = true
 		if !set do continue

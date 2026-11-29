@@ -617,7 +617,7 @@ proxy_drop :: proc(i: int) {
 	p := route.proxies[i]
 	ordered_remove(&route.proxies, i)
 	for pc, k in state.pending_confirmations do if pc.token == p.token {
-		ordered_remove(&state.pending_confirmations, k)
+		pending_confirmation_remove(k)
 		window_state_changed()
 		break
 	}

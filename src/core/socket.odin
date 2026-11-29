@@ -290,14 +290,41 @@ socket_mint_mod_token :: proc(mod_id: string, caps: Mod_Caps, allocator := conte
 	tok := random_token(allocator)
 	sync.lock(&srv.mu)
 	srv.next_ref += 1
+	ref := srv.next_ref
 	cl := Caller{
-		kind     = .Mod,
-		mod_id   = strings.clone(mod_id, runtime.heap_allocator()),
-		mod_caps = caps,
+		kind         = .Mod,
+		mod_id       = strings.clone(mod_id, runtime.heap_allocator()),
+		mod_caps     = caps,
+		mod_token_id = ref,
 	}
-	srv.tokens[strings.clone(tok)] = {caller = cl, ref = srv.next_ref}
+	srv.tokens[strings.clone(tok)] = {caller = cl, ref = ref}
 	sync.unlock(&srv.mu)
 	return tok, true
+}
+
+// Returns the current capability bitset and liveness for a mod token minted by socket_mint_mod_token.
+// Any thread.
+socket_mod_token_live :: proc(token_id: u64) -> (caps: Mod_Caps, alive: bool) {
+	if token_id == 0 do return {}, false
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	for _, e in srv.tokens {
+		if e.caller.kind == .Mod && e.caller.mod_token_id == token_id {
+			return e.caller.mod_caps, true
+		}
+	}
+	return {}, false
+}
+
+// Returns the live mod_token_id for `mod_id` (unit tests).
+@(private)
+socket_mod_token_id_for_test :: proc(mod_id: string) -> (u64, bool) {
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	for _, e in srv.tokens {
+		if e.caller.kind == .Mod && e.caller.mod_id == mod_id do return e.caller.mod_token_id, true
+	}
+	return 0, false
 }
 
 // Revokes every token for `mod_id` and immediately closes any active connection for that mod. Any thread.
@@ -341,6 +368,7 @@ socket_update_mod_caps :: proc(mod_id: string, caps: Mod_Caps) -> bool {
 	for c in srv.conns {
 		if c.caller.kind == .Mod && c.caller.mod_id == mod_id {
 			c.caller.mod_caps = caps
+			if .Read_State not_in caps do c.subscribed = false
 			updated = true
 		}
 	}
@@ -1168,7 +1196,9 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 					k, _ := delete_key(&srv.tokens, m.token)
 					delete(k)
 					reconnect = random_token(context.temp_allocator)
-					ne := Token_Entry{caller = e.caller, ref = e.ref}
+					ne_caller := e.caller
+					if ne_caller.mod_id != "" do ne_caller.mod_id = strings.clone(ne_caller.mod_id, runtime.heap_allocator())
+					ne := Token_Entry{caller = ne_caller, ref = e.ref}
 					if m.challenge {
 						// the client proves it from now on (hello_proof.odin); an older bridge,
 						// which does not say challenge, keeps the plain hello
@@ -1202,6 +1232,11 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 		conn_push(c, reply_json(m.id, fail("already said hello")), force = true)
 	case "subscribe":
 		sync.lock(&srv.mu)
+		if c.caller.kind == .Mod && .Read_State not_in c.caller.mod_caps {
+			sync.unlock(&srv.mu)
+			conn_push(c, reply_json(m.id, fail("mod lacks read_state capability")), force = true)
+			break
+		}
 		c.subscribed, c.sub_session, c.sub_tab = true, m.session, m.tab_id
 		cur_seq := srv.ring_last_seq
 		conn_push(c, reply_json(m.id, {ok = true, data = fmt.tprintf(`{{"seq":%d}}`, cur_seq)}), force = true)
@@ -1361,7 +1396,11 @@ conn_proof :: proc(c: ^Conn, m: Request_Msg) -> bool {
 	copy(id[:], idb)
 	sync.lock(&srv.mu)
 	e, key, known := token_find_challenge(id)
-	if known && key == c.ch_key do c.caller = e.caller // socket_forget_tab finds it from here on
+	if known && key == c.ch_key {
+		cl := e.caller
+		if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
+		c.caller = cl // socket_forget_tab finds it from here on
+	}
 	sync.unlock(&srv.mu)
 	if !known || key != c.ch_key {
 		conn_push(c, reply_json(m.id, fail("unknown token")), force = true)

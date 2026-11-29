@@ -347,7 +347,7 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "memory_rebuild", args = "full?", does = "refresh (or with full: true, drop and rebuild) the local FTS5 memory search index (<data_dir>/memory-index.db); returns {docs, chunks, build_ms, db_bytes}", who = .Anyone},
 	// Mod caller & mod.<id>.* namespace (mod_caller.odin, #191 item 3)
 	{type = "mod.command", args = "args?", does = "generic command in the mod.<mod_id>.<action> namespace (validated mod_id and action, never shadows a core command; args capped at 64 KiB and redacted to args_bytes in logs and events by default)", who = .Anyone},
-	{type = "mod.action", args = "mod_id, action_id, payload_len?", does = "UI-clickable mod action dispatch: validates mod_id and action_id and emits a mod.action event so the mod runs under its own .Mod token and capabilities, never under .UI authority", who = .Anyone},
+	{type = "mod.action", args = "mod_id, action_id, payload_len?", does = "UI-clickable mod action dispatch (user only): validates mod_id and action_id and emits a mod.action event so the mod runs under its own .Mod token and capabilities, never under .UI authority", who = .User},
 }
 
 command_spec :: proc(type: string) -> ^Command_Spec {

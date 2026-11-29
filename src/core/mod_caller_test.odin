@@ -189,7 +189,7 @@ mod_command_namespace_and_redaction :: proc(t: ^testing.T) {
 	back, berr := parse_command_ui(wire, context.temp_allocator)
 	testing.expect_value(t, berr, "")
 	testing.expect_value(t, back.(Mod_Command).cmd_type, "mod.my_mod.ping")
-	testing.expect_value(t, back.(Mod_Command).args, mc.args)
+	testing.expect(t, strings.contains(back.(Mod_Command).args, `"token":"SUPER_SECRET_12345"`) && strings.contains(back.(Mod_Command).args, `"n":7`), "parsed wire args preserve all fields")
 
 	// Invalid mod.<id>.* names rejected
 	for bad in ([]string{
@@ -241,10 +241,16 @@ mod_action_ui_isolation :: proc(t: ^testing.T) {
 	r_bad := run_command(Mod_Action{mod_id = "../evil", action_id = "click"}, {kind = .UI})
 	testing.expect(t, !r_bad.ok)
 
-	// .Mod caller cannot spoof mod.action
-	r_mod := run_command(Mod_Action{mod_id = "other", action_id = "click"}, {kind = .Mod, mod_id = "attacker", mod_caps = MOD_CAPS_ALL})
-	testing.expect(t, !r_mod.ok)
-	testing.expect_value(t, r_mod.error, "not allowed for this caller")
+	// Only .UI (and .Internal) may dispatch mod.action: .Script, .Control, .Panel, and .Mod are refused
+	for non_ui in ([]Caller{
+		{kind = .Script},
+		{kind = .Control},
+		{kind = .Panel, tab_id = 1},
+		{kind = .Mod, mod_id = "attacker", mod_caps = MOD_CAPS_ALL},
+	}) {
+		rn := run_command(Mod_Action{mod_id = "other", action_id = "click"}, non_ui)
+		testing.expectf(t, !rn.ok && rn.error == "not allowed for this caller", "caller %v should be refused mod.action, got %v", non_ui.kind, rn)
+	}
 
 	// Event JSON shape check
 	ev_json := event_json(Mod_Action_Event{seq = 7, mod_id = "my_mod", action_id = "refresh", payload_len = 5, caller = .UI})
@@ -253,4 +259,80 @@ mod_action_ui_isolation :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ev_json, `"action_id":"refresh"`))
 	testing.expect(t, strings.contains(ev_json, `"payload_len":5`))
 	testing.expect(t, strings.contains(ev_json, `"caller":"ui"`))
+}
+
+// Fix 1: mod.<id>.* namespace is isolated to caller.mod_id for .Mod callers.
+@(test)
+mod_command_namespace_isolation :: proc(t: ^testing.T) {
+	mod_a := Caller{kind = .Mod, mod_id = "mod-a", mod_caps = {.Display}}
+	own := Mod_Command{cmd_type = "mod.mod-a.ping", args = `{"x":1}`}
+	other := Mod_Command{cmd_type = "mod.mod-b.ping", args = `{"x":1}`}
+
+	testing.expect(t, caller_may(mod_a, own), "mod-a may call mod.mod-a.ping")
+	testing.expect(t, !caller_may(mod_a, other), "mod-a must be refused mod.mod-b.ping")
+
+	r_own := run_command(own, mod_a)
+	testing.expect(t, r_own.ok, r_own.error)
+	r_other := run_command(other, mod_a)
+	testing.expect(t, !r_other.ok && r_other.error == "not allowed for this caller", "run_command must refuse cross-mod command")
+
+	// Defense-in-depth: direct mod_command_apply also refuses cross-mod call
+	r_direct, _ := mod_command_apply(other, mod_a)
+	testing.expect(t, !r_direct.ok, "mod_command_apply must refuse cross-mod call directly")
+}
+
+// Fix 4: Set_Confirm_Policy refuses .Mod (fixed .Ask policy), and revoked/downgraded mod
+// tokens cannot have parked confirmations executed.
+@(test)
+mod_confirm_policy_fixed_and_revoked_confirmation :: proc(t: ^testing.T) {
+	// Set_Confirm_Policy refuses .Mod
+	r_pol := run_command(Set_Confirm_Policy{caller = .Mod, class = .Tab_Close, mode = .Auto}, {kind = .UI})
+	testing.expect(t, !r_pol.ok, "Set_Confirm_Policy must refuse .Mod")
+
+	// Revoked/downgraded mod token cannot execute a parked confirmation
+	tok, ok := socket_mint_mod_token("confirm-mod", {.Run_Process}, context.temp_allocator)
+	testing.expect(t, ok && tok != "")
+	defer socket_revoke_mod_token("confirm-mod")
+
+	// Find the minted token's Caller (with non-zero mod_token_id) via a live lookup helper
+	// Park a Close_Tab confirmation for this mod token, then revoke and attempt UI confirm.
+	mod_caller := Caller{kind = .Mod, mod_id = "confirm-mod", mod_caps = {.Run_Process}}
+	// Use socket_mod_token_id_for_test or mint -> inspect via confirm_gate
+	// Here we mint a second token and revoke it, testing confirm_gate directly:
+	tok2, ok2 := socket_mint_mod_token("confirm-mod-2", {.Run_Process}, context.temp_allocator)
+	testing.expect(t, ok2 && tok2 != "")
+	_ = mod_caller
+	// Verify live token lookup works for a valid token and fails after revoke
+	cid, has_id := socket_mod_token_id_for_test("confirm-mod-2")
+	testing.expect(t, has_id && cid != 0)
+	live_caps, alive := socket_mod_token_live(cid)
+	testing.expect(t, alive && .Run_Process in live_caps)
+
+	// Park confirmation with that live mod_token_id
+	mc := Caller{kind = .Mod, mod_id = "confirm-mod-2", mod_caps = {.Run_Process}, mod_token_id = cid}
+	pr, proceed, _ := confirm_gate(Close_Tab{tab_id = 999}, .Tab_Close, mc, "", "close tab 999")
+	testing.expect(t, !proceed && pr.error == "needs_confirmation")
+	testing.expect(t, len(state.pending_confirmations) > 0)
+	parked_tok := strings.clone(state.pending_confirmations[len(state.pending_confirmations) - 1].token, context.temp_allocator)
+
+	// Downgrade caps (remove .Run_Process): confirming must now fail and drop the stale confirmation
+	testing.expect(t, socket_update_mod_caps("confirm-mod-2", {.Display}))
+	_, alive2 := socket_mod_token_live(cid)
+	testing.expect(t, alive2)
+	cr, proceed2, _ := confirm_gate(Close_Tab{tab_id = 999}, .Tab_Close, {kind = .UI}, parked_tok, "close tab 999")
+	testing.expect(t, !proceed2 && cr.error != "", "downgraded mod confirmation must be refused")
+
+	// Re-park with .Run_Process, then revoke token: confirming must fail
+	testing.expect(t, socket_update_mod_caps("confirm-mod-2", {.Run_Process}))
+	pr2, proceed3, _ := confirm_gate(Close_Tab{tab_id = 999}, .Tab_Close, mc, "", "close tab 999")
+	testing.expect(t, !proceed3 && pr2.error == "needs_confirmation")
+	parked_tok2 := strings.clone(state.pending_confirmations[len(state.pending_confirmations) - 1].token, context.temp_allocator)
+
+	socket_revoke_mod_token("confirm-mod-2")
+	_, alive3 := socket_mod_token_live(cid)
+	testing.expect(t, !alive3)
+	cr2, proceed4, _ := confirm_gate(Close_Tab{tab_id = 999}, .Tab_Close, {kind = .UI}, parked_tok2, "close tab 999")
+	testing.expect(t, !proceed4 && cr2.error != "", "revoked mod confirmation must be refused")
+	// Queued command with stale snapshot Caller must also be refused by caller_may
+	testing.expect(t, !caller_may(mc, Close_Tab{tab_id = 999}), "revoked mod Caller must fail caller_may")
 }

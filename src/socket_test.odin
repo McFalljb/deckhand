@@ -1929,3 +1929,41 @@ socket_mod_token_scope :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(rc2, "result.ok"), "false")
 	testing.expect_value(t, core.json_path(rc2, "result.error"), "unknown token")
 }
+
+// Fix 2: subscribe (including since replay) is gated on .Read_State for .Mod callers,
+// and downgrading caps via socket_update_mod_caps immediately unsubscribes live connections.
+@(test)
+socket_mod_subscribe_gated :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_ = sk_start(t)
+	defer sk_stop()
+	core.events_reset()
+	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working", reason = "pre"})
+
+	// 1. Display-only mod is refused subscribe (plain and with since: 0)
+	disp_tok, ok1 := core.socket_mint_mod_token("disp-mod", {.Display}, context.temp_allocator)
+	testing.expect(t, ok1)
+	cd, _ := tc_hello(disp_tok)
+	defer tc_close(cd)
+	r1 := tc_req(cd, "s1", `{"id":"s1","v":1,"type":"subscribe"}`)
+	testing.expect_value(t, core.json_path(r1, "result.ok"), "false")
+	testing.expect_value(t, core.json_path(r1, "result.error"), "mod lacks read_state capability")
+	r2 := tc_req(cd, "s2", `{"id":"s2","v":1,"type":"subscribe","since":0}`)
+	testing.expect_value(t, core.json_path(r2, "result.ok"), "false")
+	testing.expect_value(t, tc_recv(cd, 60), "") // no replayed events
+
+	// 2. Read_State mod succeeds on subscribe with since: 0 and receives replay + live events
+	rd_tok, ok2 := core.socket_mint_mod_token("sub-mod", {.Read_State, .Display}, context.temp_allocator)
+	testing.expect(t, ok2)
+	cr, _ := tc_hello(rd_tok)
+	defer tc_close(cr)
+	r3 := tc_req(cr, "s3", `{"id":"s3","v":1,"type":"subscribe","since":0}`)
+	testing.expect_value(t, core.json_path(r3, "result.ok"), "true")
+	ev_rep := tc_recv(cr)
+	testing.expect_value(t, core.json_path(ev_rep, "event"), "tab.status_changed")
+
+	// 3. Downgrading caps to {.Display} immediately unsubscribes the live connection
+	testing.expect(t, core.socket_update_mod_caps("sub-mod", {.Display}))
+	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "working", to = "idle", reason = "after_downgrade"})
+	testing.expect_value(t, tc_recv(cr, 80), "") // must NOT receive event after losing .Read_State
+}

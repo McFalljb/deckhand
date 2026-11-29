@@ -1184,7 +1184,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		key(&st, "confirm")
 		cf := obj_begin(b)
 		for k in Caller_Kind {
-			if k == .None || k == .UI || k == .Internal || k == .Tab_Host do continue // fixed policies
+			if k == .None || k == .UI || k == .Internal || k == .Tab_Host || k == .Mod do continue // fixed policies
 			key(&cf, CALLER_NAMES[k])
 			ko := obj_begin(b)
 			for cl in Command_Class do kv_str(&ko, CLASS_NAMES[cl], MODE_NAMES[s.settings.confirm[k][cl]])

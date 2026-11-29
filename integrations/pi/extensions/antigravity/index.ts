@@ -15,7 +15,8 @@
  * - `/antigravity`: the status (agy and its version, each account, its method, whether it is signed
  *   in, its models) and a menu; `/antigravity add|login|logout|remove|models [name]` directly;
  *   `/antigravity path [/abs/agy]` sets (or clears) agy's path; `/antigravity login` (no name)
- *   signs in the default account. It is the only command: pi 1.5.2 builds its autocomplete list
+ *   signs in the default account. `/antigravity compact` compacts the current agy session only.
+ *   It is the only command: pi 1.5.2 builds its autocomplete list
  *   at start, reload and session switch only, so a command registered later (by /antigravity path)
  *   would not be offered until then.
  * - Honest: Deckhand's own client name (deckhand-pi), no spoofed headers; agy keeps its sign-in,
@@ -31,6 +32,7 @@
  *   account is signed in and no other extension has the name. No flags.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
@@ -74,7 +76,7 @@ import {
 	keychainHolder,
 } from "../../lib/agy-accounts.ts";
 import { agyLogin } from "../../lib/agy-login.ts";
-import { createAntigravity, modelList, type Registry, SUMMARY_TEXT } from "../../lib/antigravity.ts";
+import { compactionNotice, createAntigravity, modelList, type Registry, SUMMARY_TEXT } from "../../lib/antigravity.ts";
 
 /** What ends the agy processes when pi exits: one exit listener for the process, however often the extension loads. */
 const KILLERS: Set<() => void> = ((globalThis as any)[Symbol.for("deckhand.antigravity.killers")] ??= (() => {
@@ -94,7 +96,18 @@ const PROBE: { off?: boolean; delayMs: number; jitterMs?: number; last?: Promise
 /** A list this young (or a listing tried this recently, by any pi) is not asked for again at start. */
 export const MODELS_FRESH_MS = 10 * 60_000;
 
-const SUBCOMMANDS = ["status", "add", "login", "logout", "remove", "models", "approvals", "path"] as const;
+const SUBCOMMANDS = ["status", "add", "login", "logout", "remove", "models", "approvals", "compact", "path"] as const;
+
+type CompactionSettings = { enabled?: boolean; reserveTokens?: number; modelOverrides?: Record<string, { reserveTokens?: number }> };
+
+/** Compatibility with pi versions that don't expose their effective settings to extensions. */
+function readCompactionSettings(file: string): CompactionSettings | undefined {
+	try {
+		return JSON.parse(fs.readFileSync(file, "utf8"))?.compaction;
+	} catch {
+		return undefined;
+	}
+}
 
 export default function antigravity(pi: ExtensionAPI) {
 	const root = dataRoot();
@@ -133,12 +146,28 @@ export default function antigravity(pi: ExtensionAPI) {
 		return a;
 	};
 
+	const compactionThreshold = (modelKey: string, window: number) => {
+		let global: CompactionSettings | undefined, project: CompactionSettings | undefined;
+		if (typeof pi.getSettings === "function") global = pi.getSettings().compaction;
+		else {
+			const raw = process.env.PI_CODING_AGENT_DIR;
+			const dir = !raw ? path.join(os.homedir(), ".pi", "agent") : raw === "~" ? os.homedir() : raw.startsWith("~/") ? path.join(os.homedir(), raw.slice(2)) : raw;
+			global = readCompactionSettings(path.join(dir, "settings.json"));
+			if (uiCtx?.isProjectTrusted?.()) project = readCompactionSettings(path.join(cwd, ".pi", "settings.json"));
+		}
+		if ((project?.enabled ?? global?.enabled) === false) return undefined;
+		const reserve = project?.modelOverrides?.[modelKey]?.reserveTokens ?? global?.modelOverrides?.[modelKey]?.reserveTokens ?? project?.reserveTokens ?? global?.reserveTokens ?? 16_384;
+		return Number.isSafeInteger(reserve) && reserve >= 0 ? window - reserve : undefined;
+	};
+
 	const register = (a: Account) => {
+		const providerId = providerIdOf(a.name);
 		const ag = createAntigravity({
 			agyPath: agyPath!,
 			cwd: () => cwd,
 			status: (t) => setStatus?.(t),
-			providerId: providerIdOf(a.name),
+			providerId,
+			compactionThreshold: (modelId, window) => compactionThreshold(`${providerId}/${modelId}`, window),
 			account: a.name,
 			keyAuth: usesKey(a),
 			explain: (m) => explainError(m, a),
@@ -153,6 +182,14 @@ export default function antigravity(pi: ExtensionAPI) {
 		live.set(a.name, { account: a, ag });
 		if (old) void old.ag.closeAll();
 		pi.registerProvider(ag.provider as any);
+	};
+	const activeProvider = (ctx: ExtensionContext) => [...live.values()].find(({ ag }) => ag.provider.id === ctx.model?.provider)?.ag;
+	const compactActive = async (ag: ReturnType<typeof createAntigravity>, ctx: ExtensionContext, signal?: AbortSignal) => {
+		const sm = ctx.sessionManager;
+		const entry = sm.getBranch().findLast((e) => e.type === "message" && e.message.role === "assistant");
+		const answer = entry?.type === "message" && entry.message.role === "assistant" ? entry.message : undefined;
+		const r = await ag.compact(sm.getSessionId?.() ?? "default", ctx.model!.id, answer, signal);
+		return { r, anchorId: entry?.id };
 	};
 	/**
 	 * Registers the accounts' providers and the hooks, once agy is found: at load,
@@ -188,14 +225,24 @@ export default function antigravity(pi: ExtensionAPI) {
 			await Promise.all([...live.values()].map(({ ag }) => ag.closeAll()));
 		});
 
-		// agy manages its own context window and compacts internally: cancel pi's automatic
-		// threshold/overflow compaction so it never loops against agy's unchanged contextUsed.
-		// Manual /compact keeps a short note in pi's transcript without asking agy for a summary.
-		pi.on("session_before_compact", (event: any, ctx: ExtensionContext) => {
-			const p = ctx.model?.provider;
-			if (!p || ![...live.values()].some(({ ag }) => ag.provider.id === p) || !event?.preparation) return undefined;
-			if (event.reason === "threshold" || event.reason === "overflow") return { cancel: true };
-			return { compaction: { summary: SUMMARY_TEXT, firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } };
+		// agy owns automatic compaction; only an explicit /compact can cut pi's transcript.
+		pi.on("session_before_compact", async (event, ctx) => {
+			const ag = activeProvider(ctx);
+			if (!ag) return undefined;
+			if (event.reason === "threshold" || event.reason === "overflow" || event.signal?.aborted) return { cancel: true };
+			const { r, anchorId } = await compactActive(ag, ctx, event.signal);
+			if (r.status !== "compacted" && r.status !== "unverified" && r.status !== "no-session") {
+				if (ctx.hasUI) ctx.ui.notify(compactionNotice(r), "warning");
+				return { cancel: true };
+			}
+			const summary = r.status === "no-session" ? SUMMARY_TEXT : r.status === "compacted" && r.summary ? r.summary : compactionNotice(r);
+			let { firstKeptEntryId, tokensBefore } = event.preparation;
+			if (r.status !== "no-session" && anchorId && event.branchEntries) {
+				// Keep the assistant whose responseId connects pi's transcript to the live agy session.
+				const anchor = event.branchEntries.findIndex((e) => e.id === anchorId);
+				if (anchor >= 0 && event.branchEntries.findIndex((e) => e.id === firstKeptEntryId) > anchor) firstKeptEntryId = anchorId;
+			}
+			return { compaction: { summary, firstKeptEntryId, tokensBefore } };
 		});
 
 		if (ctx) {
@@ -638,7 +685,7 @@ export default function antigravity(pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("antigravity", {
-		description: "Google Antigravity: status and accounts (add, login, logout, remove, models, approvals), agy's path",
+		description: "Google Antigravity: status and accounts (add, login, logout, remove, models, approvals), compact context, agy's path",
 		getArgumentCompletions: (prefix: string) => SUBCOMMANDS.filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
 		handler: async (args: string, ctx: ExtensionContext) => {
 			const [sub, name, method] = (args ?? "").trim().split(/\s+/).filter(Boolean);
@@ -670,6 +717,12 @@ export default function antigravity(pi: ExtensionAPI) {
 					return models(ctx, name);
 				case "approvals":
 					return approvals(ctx, name, method);
+				case "compact": {
+					const ag = activeProvider(ctx);
+					if (!ag) return ctx.ui.notify("Select an Antigravity model before compacting", "warning");
+					const { r } = await compactActive(ag, ctx, ctx.signal);
+					return ctx.ui.notify(compactionNotice(r), r.status === "compacted" || r.status === "cancelled" ? "info" : "warning");
+				}
 				default:
 					return fail(ctx, `Unknown: /antigravity ${sub}. Try /antigravity ${SUBCOMMANDS.join("|")} [name]`);
 			}

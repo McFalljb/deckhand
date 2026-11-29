@@ -87,7 +87,7 @@ image_ensure :: proc(e: ^Editor) {
 		editor_load(e, path)
 		return
 	}
-	v, why := image_decode(data, f)
+	v, why, _ := image_decode(data, f)
 	delete(e.refused)
 	if why != "" {
 		e.refused = strings.clone(why)
@@ -100,18 +100,18 @@ image_ensure :: proc(e: ^Editor) {
 
 // Decodes an image's bytes into RGBA pixels of their own (not yet a texture; stb_image's buffer
 // freed before it returns), or why it cannot be shown. Pure: no GPU (tests).
-image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.IMAGE_PIXELS_MAX) -> (v: Image_View, why: string) {
+image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.IMAGE_PIXELS_MAX) -> (v: Image_View, why: string, over_budget: bool) {
 	v.format = f
-	if f == .WebP do return v, "Can't display this image here: WebP images show in a browser, not in the window"
+	if f == .WebP do return v, "Can't display this image here: WebP images show in a browser, not in the window", false
 	w, h, n: c.int
 	if len(data) > int(max(c.int)) || stbi.info_from_memory(raw_data(data), c.int(len(data)), &w, &h, &n) == 0 || w <= 0 || h <= 0 {
-		return v, "Can't display this image: it could not be read"
+		return v, "Can't display this image: it could not be read", false
 	}
 	if i64(w) * i64(h) > min(pixel_limit, core.IMAGE_PIXELS_MAX) {
-		return v, fmt.tprintf("Can't display this image: %d × %d px is more than %d megapixels", w, h, min(pixel_limit, core.IMAGE_PIXELS_MAX) / 1_000_000)
+		return v, fmt.tprintf("Can't display this image: %d × %d px is more than %d megapixels", w, h, min(pixel_limit, core.IMAGE_PIXELS_MAX) / 1_000_000), true
 	}
 	px := stbi.load_from_memory(raw_data(data), c.int(len(data)), &w, &h, &n, 4)
-	if px == nil do return v, "Can't display this image: it could not be decoded"
+	if px == nil do return v, "Can't display this image: it could not be decoded", false
 	defer stbi.image_free(px)
 	v.w, v.h = int(w), int(h)
 	// one in every `step` pixels each way, so the texture fits IMAGE_TEX_MAX (it is shown smaller
@@ -125,7 +125,7 @@ image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.I
 		s := ((y * step) * v.w + x * step) * 4
 		copy(v.pixels[(y * v.tw + x) * 4:][:4], src[s:s + 4])
 	}
-	return v, ""
+	return v, "", false
 }
 
 // The tab's image goes (its tab closed, or the file changed): its pixels now, its texture after

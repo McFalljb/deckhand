@@ -625,7 +625,8 @@ frame :: proc "c" () {
 	sg.commit()
 	app_frames_committed() // slots this frame stopped showing go back once its GPU work is done
 	browser_frames_committed() // the same for browser tabs
-	app.redraw = font_frame_done() // the atlas grew or started over: draw again
+	app.redraw = font_frame_done() || md_texture_redraw // atlas changed or a Markdown texture needs alt text
+	md_texture_redraw = false
 	images_frame_done() // closed or reloaded image tabs' textures (image_view.odin)
 	if t != nil do t.changed = false
 	for x in views_on_screen() do x.changed = false // every pane's terminal was drawn

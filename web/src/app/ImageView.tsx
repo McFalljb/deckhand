@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { useApp, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
-import { fromBase64, imageCaption, notAnImage, oneAtATime, svgDataUrl } from "./image.ts";
+import { fromBase64, imageCaption, imageDimensions, notAnImage, oneAtATime, svgDataUrl } from "./image.ts";
 
 const imageReads = oneAtATime(); // this page's image reads, one at a time
 
@@ -68,15 +68,18 @@ export function SvgPreview({ text, name }: { text: string; name: string }) {
   return <Picture pic={{ url, mime: "image/svg+xml", size: new TextEncoder().encode(text).length }} name={name} />;
 }
 
+const MD_WEB_PIXELS_MAX = 32_000_000; // combined original image canvases, not CSS pixels
+
 // Markdown reads use the same one-at-a-time queue and bounded file_read as image tabs.
 // A document shares one blob per absolute path and releases them all when it goes away.
 export function readMarkdownImages(app: App, paths: Iterable<string>, onImage: (path: string, url: string) => void): () => void {
   const urls: string[] = [];
   let live = true;
   let budget = 24 << 20;
+  let pixelsLeft = MD_WEB_PIXELS_MAX;
   const read = async () => {
     for (const path of paths) {
-      if (!live || budget <= 0) break;
+      if (!live || budget <= 0 || pixelsLeft <= 0) break;
       try {
         const r = await imageReads(async () => live ? app.link.run({ type: "file_read", path, image: true }) : null);
         if (!live || !r?.ok) continue;
@@ -85,6 +88,9 @@ export function readMarkdownImages(app: App, paths: Iterable<string>, onImage: (
         const bytes = fromBase64(d.base64);
         if (bytes.length > budget) continue;
         budget -= bytes.length;
+        const dims = imageDimensions(bytes, d.image, pixelsLeft);
+        if (!dims) continue;
+        pixelsLeft -= dims[0] * dims[1];
         const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: d.image }));
         urls.push(url);
         onImage(path, url);

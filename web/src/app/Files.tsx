@@ -27,7 +27,7 @@ import { insertPath } from "./phone.ts";
 import { Icon } from "./icons.tsx";
 import { markdownImagePath, parseMarkdown, safeHref, type Block, type Inline } from "./markdown.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
-import { FileReads, knowFile, knownFile } from "./filecache.ts";
+import { FileReads, fileForPath, knowFile, knownFile, type KnownFile } from "./filecache.ts";
 import { CodeBlock, CodeEdit } from "./Code.tsx";
 import { longPressProps } from "./Peek.tsx";
 import { fileTabPath } from "./Panes.tsx";
@@ -1160,23 +1160,13 @@ function FileRow({ app, root, path, r, active, stop }: { app: App; root: string;
 
 // ---- a file in a tab ----
 
-interface FileData {
-  path: string;
-  size: number;
-  mtime: number;
-  hash: string;
-  markdown: boolean;
-  text?: string;
-  same?: boolean;
-}
-
 // The tab's file: read, followed on disk while it is not edited, saved.
 function useFile(app: App, path: string) {
-  const [file, setFile] = useState<FileData | null>(null);
+  const [file, setFile] = useState<KnownFile | null>(null);
   const [err, setErr] = useState("");
   const [draft, setDraft] = useState<string | null>(null); // the edit (null: none)
   const [changed, setChanged] = useState(false); // on disk since it was read, while edited
-  const cur = useRef<FileData | null>(null);
+  const cur = useRef<KnownFile | null>(null);
   const editing = useRef(false);
   editing.current = draft !== null;
   // reads on their way, by the file shown: a poll waits for this file's (a big file on a slow link:
@@ -1193,7 +1183,7 @@ function useFile(app: App, path: string) {
       return;
     }
     setErr("");
-    const d: FileData = json(r.data);
+    const d: KnownFile = json(r.data);
     if (d.same) return;
     if (editing.current && cur.current && !force) return setChanged(true);
     cur.current = d;
@@ -1212,7 +1202,7 @@ function useFile(app: App, path: string) {
     return () => window.clearInterval(t);
   }, [path]);
   const save = async (force = false) => {
-    if (draft === null || !cur.current) return;
+    if (draft === null || !cur.current || !fileForPath(cur.current, path)) return;
     const ticket = reads.ticket;
     const r = await app.link.run({ type: "file_save", path, text: draft, base: cur.current.hash, force });
     if (!reads.current(ticket)) return; // another file shows now
@@ -1221,7 +1211,7 @@ function useFile(app: App, path: string) {
       else app.toast(r.error || "Could not save it", true);
       return;
     }
-    const d: FileData = json(r.data);
+    const d: KnownFile = json(r.data);
     cur.current = { ...d, text: draft };
     knowFile(path, cur.current);
     setFile(cur.current);
@@ -1233,7 +1223,8 @@ function useFile(app: App, path: string) {
     setChanged(false);
     read(true);
   };
-  return { file, err, draft, setDraft, changed, save, reload };
+  const current = fileForPath(file, path);
+  return { file: current, err, draft: current ? draft : null, setDraft, changed: current && changed, save, reload };
 }
 
 // A PNG, JPEG… shows its picture (ImageView.tsx); any other file its text, and so does one named
@@ -1288,7 +1279,7 @@ function TextFileTab({ tab, path, markdown }: { s: OpenSession; tab: Tab; path: 
       ) : !f.file ? (
         <div class="ch-msg muted-text">Reading…</div>
       ) : markdown && !source ? (
-        <MarkdownView app={app} text={text} path={path} />
+        <MarkdownView key={tab.id + ":" + path} app={app} text={text} path={path} />
       ) : svg && !source ? (
         <SvgPreview text={text} name={name} />
       ) : (

@@ -147,9 +147,11 @@ Md_Layout :: struct {
 	blocks:  [dynamic][2]f32, // (source line, y) of every block, in document order
 	height:  f32,
 	view:    ^Md_View, // the image cache outlives a layout (e.g. a resize)
+	image_pieces: int,
 }
 
 MD_EMBEDS_MAX :: 64
+MD_EMBED_PIECES_MAX :: 256 // repeated embeds still use draw commands
 MD_EMBED_PIXELS_MAX :: 16_000_000 // total original pixels, checked before decoding
 MD_EMBED_BYTES_MAX :: core.IMAGE_FILE_MAX // total compressed bytes attempted per document
 
@@ -157,6 +159,7 @@ Md_Embed :: struct {
 	path:   string, // owned, cleaned absolute path
 	stamp:  core.Disk_Stamp,
 	tried:  bool,
+	budget_skipped: bool,
 	bytes:  i64,
 	pic:    Image_View,
 }
@@ -186,6 +189,7 @@ Md_View :: struct {
 }
 
 md_views: map[u64]^Md_View
+md_texture_redraw: bool // an upload failed while drawing; consumed at the end of the frame
 
 md_view_of :: proc(tab_id: u64) -> ^Md_View {return md_views[tab_id] or_else nil}
 
@@ -307,16 +311,25 @@ md_embeds_check_disk :: proc(v: ^Md_View, e: ^Editor) {
 		md_embeds_reset(v)
 		return
 	}
+	changed := false
 	for &m in v.embeds {
 		st, _ := disk_stamp(m.path)
 		if st == m.stamp do continue
 		v.embed_pixels -= i64(m.pic.w) * i64(m.pic.h)
 		v.embed_bytes -= m.bytes
 		image_release(&m.pic)
-		m.stamp, m.tried, m.bytes = st, false, 0
-		v.embeds_changed = true
-		app.redraw = true
+		m.stamp, m.tried, m.bytes, m.budget_skipped = st, false, 0, false
+		changed = true
 	}
+	if !changed do return
+	// Reconsider skipped embeds when a changed file might leave room. Release their old read
+	// charges first so a retry is neither blocked by its own charge nor counted twice.
+	for &m in v.embeds do if m.budget_skipped {
+		v.embed_bytes -= m.bytes
+		m.tried, m.bytes, m.budget_skipped = false, 0, false
+	}
+	v.embeds_changed = true
+	app.redraw = true
 }
 
 @(private = "file")
@@ -338,18 +351,25 @@ md_embed :: proc(v: ^Md_View, src: string) -> i32 {
 		m.tried = true
 		m.stamp, _ = disk_stamp(p)
 		remain := MD_EMBED_BYTES_MAX - v.embed_bytes
-		if remain <= 0 || v.embed_pixels >= MD_EMBED_PIXELS_MAX do return -1
-		// disk_read checks credentials (including aliases and the opened inode), regular files and
-		// the byte limit before reading. Its returned stamp is for the actual bytes we decoded.
-		data, st, refused := disk_read(p, limit = min(core.IMAGE_FILE_MAX, remain), binary_ok = true)
+		if m.stamp.size > MD_EMBED_BYTES_MAX do return -1
+		if remain <= 0 || m.stamp.size > remain || v.embed_pixels >= MD_EMBED_PIXELS_MAX {
+			m.budget_skipped = true
+			return -1
+		}
+		// Guard both the path and opened file before reading any data. The returned stamp is
+		// for the actual bytes we decoded.
+		data, st, refused := disk_read(p, limit = remain, binary_ok = true, block_secrets = true)
 		if refused != "" do return -1
 		defer delete(data)
 		m.stamp, m.bytes = st, i64(len(data))
 		v.embed_bytes += m.bytes
 		f = core.image_sniff(data[:min(len(data), 16)])
 		if f == .None || f == .WebP do return -1
-		pic, why := image_decode(data, f, MD_EMBED_PIXELS_MAX - v.embed_pixels)
-		if why != "" do return -1
+		pic, why, over_budget := image_decode(data, f, MD_EMBED_PIXELS_MAX - v.embed_pixels)
+		if why != "" {
+			m.budget_skipped = over_budget
+			return -1
+		}
 		m.pic = pic
 		v.embed_pixels += i64(pic.w) * i64(pic.h)
 	}
@@ -691,6 +711,7 @@ place_image :: proc(lb: ^Lines, n: ^Md_Inline, st: Md_Style, slot: i32, width: f
 			strings.write_string(&L.plain, alt)
 			lb.sep = false
 		}
+		L.image_pieces += 1
 		append(&L.pieces, Md_Piece{kind = .Image, x = lb.x0 + lb.cx + sp, w = w, h = h, image = slot, text = alt, find = find, link = st.link})
 	}
 	lb.cx += sp + w
@@ -736,7 +757,7 @@ lay_inlines :: proc(L: ^Md_Layout, root: ^Md_Inline, x, w, y: f32, st0: Md_Style
 			// <br> breaks the line; other tags are not shown
 			if has_prefix_lower(n.text, "<br") do end_line(&lb)
 		case .Emph, .Strong, .Strike, .Link, .Image:
-			if n.kind == .Image && image_alt == 0 && L.view != nil && w > 0 {
+			if n.kind == .Image && image_alt == 0 && L.view != nil && w > 0 && L.image_pieces < MD_EMBED_PIECES_MAX {
 				if slot := md_embed(L.view, n.url); slot >= 0 {
 					place_image(&lb, n, st, slot, w)
 					md_walk_skip(&walk)
@@ -1327,7 +1348,7 @@ md_draw :: proc(v: ^Md_View, e: ^Editor, x, y, w, h: f32) {
 			if !image_paint(&v.embeds[p.image].pic, ox + p.x, oy + p.y, p.w, p.h) {
 				// On a texture allocation failure the next layout shows the usual muted alt.
 				v.embeds_changed = true
-				app.redraw = true
+				md_texture_redraw = true
 			}
 			continue
 		}
@@ -1410,9 +1431,9 @@ md_find_step :: proc(v: ^Md_View, e: ^Editor, dir: int) {
 md_reveal_offset :: proc(v: ^Md_View, off: int) {
 	pi := md_piece_of(v, off)
 	if pi < 0 do return
-	p := v.lay.pieces[pi]
+	y, ph := md_piece_box(v.lay.pieces[pi])
 	h := v.area[3]
-	if p.y < v.scroll || p.y + p.h > v.scroll + h do v.scroll = max(p.y - h / 3, 0)
+	if y < v.scroll || y + ph > v.scroll + h do v.scroll = max(y - h / 3, 0)
 }
 
 // The text piece holding plain offset off (-1 = none).
@@ -1460,9 +1481,19 @@ md_draw_matches :: proc(v: ^Md_View, e: ^Editor, i0: int, ox, oy, bottom: f32) {
 				break
 			}
 			x0, x1 := md_piece_x(p, a), md_piece_x(p, b)
-			draw_rect(ox + p.x + x0, oy + p.y, max(x1 - x0, 1), p.h, k == f.current ? th.selection : ec.find_match)
+			y, h := md_piece_box(p)
+			draw_rect(ox + p.x + x0, oy + y, max(x1 - x0, 1), h, k == f.current ? th.selection : ec.find_match)
 		}
 	}
+}
+
+// Text is drawn at the line's shared baseline, but its hit/highlight box does not include
+// empty space above it (e.g. beside a tall image). Preserve the layout's line coordinates.
+@(private = "file")
+md_piece_box :: proc(p: Md_Piece) -> (y, h: f32) {
+	if p.kind != .Text || p.ink == .Syntax do return p.y, p.h
+	asc, lh := style_line({font = p.font, scale = p.scale})
+	return p.y + p.base - asc, lh
 }
 
 // Where byte n of a text piece is drawn, from its left edge.
@@ -1498,7 +1529,10 @@ md_link_at :: proc(v: ^Md_View, mx, my: f32) -> i32 {
 	for i := first_piece_from(L, dy); i < len(L.pieces); i += 1 {
 		p := L.pieces[i]
 		if p.y > dy do break
-		if p.link >= 0 && dx >= p.x && dx < p.x + p.w && dy >= p.y && dy < p.y + p.h do return p.link
+		if p.link >= 0 && dx >= p.x && dx < p.x + p.w {
+			y, h := md_piece_box(p)
+			if dy >= y && dy < y + h do return p.link
+		}
 	}
 	return -1
 }
@@ -1810,8 +1844,9 @@ md_piece_point :: proc(text: string) -> (x, y: f32, ok: bool) {
 	if v == nil || !v.laid do return
 	for p in v.lay.pieces do if p.kind == .Text && strings.contains(p.text, text) {
 		h := v.area[3]
-		if p.y < v.scroll || p.y + p.h > v.scroll + h do v.scroll = clamp(p.y - h / 3, 0, md_scroll_max(v, h))
-		return v.area[0] + p.x + p.w / 2, v.area[1] + p.y - v.scroll + p.h / 2, true
+		y, ph := md_piece_box(p)
+		if y < v.scroll || y + ph > v.scroll + h do v.scroll = clamp(y - h / 3, 0, md_scroll_max(v, h))
+		return v.area[0] + p.x + p.w / 2, v.area[1] + y - v.scroll + ph / 2, true
 	}
 	return
 }

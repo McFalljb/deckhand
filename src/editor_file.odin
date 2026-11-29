@@ -101,10 +101,12 @@ fd_stamp :: proc(f: ^os.File) -> (st: core.Disk_Stamp, ok: bool) {
 // most EDITOR_MAX_BYTES, not binary. Otherwise refused says why (data nil).
 // Opened non-blocking and checked again on the open file, so a FIFO or a
 // device (even one swapped in after the stat) never blocks or streams.
-// limit, binary_ok: an image's (image_view.odin).
-disk_read :: proc(path: string, allocator := context.allocator, limit := i64(core.EDITOR_MAX_BYTES), binary_ok := false) -> (data: []u8, st: core.Disk_Stamp, refused: string) {
+// limit, binary_ok: an image's (image_view.odin). block_secrets: implicit Markdown reads, not
+// explicit file opens.
+disk_read :: proc(path: string, allocator := context.allocator, limit := i64(core.EDITOR_MAX_BYTES), binary_ok := false, block_secrets := false) -> (data: []u8, st: core.Disk_Stamp, refused: string) {
 	// agents' sign-ins and state are never read, by any name (settings_files.odin)
 	if core.settings_credential(path) do return nil, {}, core.CREDENTIALS_NOT_OPENED
+	if block_secrets && (disk_secret_name(path) || disk_secret_name(core.fs_real(path))) do return nil, {}, core.CREDENTIALS_NOT_OPENED
 	kind, pre := core.path_stat(path)
 	switch kind {
 	case .Missing: return nil, {}, "Cannot open: no such file"
@@ -118,7 +120,12 @@ disk_read :: proc(path: string, allocator := context.allocator, limit := i64(cor
 	defer os.close(f)
 	ff, fok := fd_stamp(f)
 	if !fok do return nil, {}, "Not a regular file (a pipe, device or socket): not opened"
-	if core.credential_fd(posix.FD(os.fd(f)), ff.dev, ff.inode) do return nil, {}, core.CREDENTIALS_NOT_OPENED // swapped in after the check (by inode, or the open file's real path)
+	fd := posix.FD(os.fd(f))
+	if core.credential_fd(fd, ff.dev, ff.inode) do return nil, {}, core.CREDENTIALS_NOT_OPENED // swapped in after the check (by inode, or the open file's real path)
+	if block_secrets {
+		real := core.fd_real_path(fd)
+		if real == "" || disk_secret_name(real) do return nil, {}, core.CREDENTIALS_NOT_OPENED
+	}
 	if ff.size > limit do return nil, {}, too_large(ff.size, limit)
 	buf := make([dynamic]u8, 0, int(ff.size), allocator)
 	chunk: [64 * 1024]u8
@@ -141,6 +148,12 @@ disk_read :: proc(path: string, allocator := context.allocator, limit := i64(cor
 		return nil, {}, "Binary file: not shown"
 	}
 	return buf[:], ff, ""
+}
+
+@(private = "file")
+disk_secret_name :: proc(path: string) -> bool {
+	base := strings.to_lower(filepath.base(path), context.temp_allocator)
+	return base == ".env" || strings.has_prefix(base, ".env.") || core.show_secret(path)
 }
 
 @(private = "file")

@@ -167,7 +167,16 @@ test("filter at once: the tree the page holds, narrowed the core's way, parents 
   assert.ok(performance.now() - t0 < 250, "5,000 rows in well under a keystroke (about 5 ms here; loose for a busy machine)");
 });
 
-import { knowFile, knownFile } from "../src/app/filecache.ts";
+import { fileForPath, knowFile, knownFile } from "../src/app/filecache.ts";
+
+test("file tabs: stale Markdown cannot show or resolve embeds against the next path", () => {
+  const a = "/p/a/README.md", b = "/p/b/README.md";
+  const previous = { path: a, markdown: true, text: "![shot](shot.png)", size: 17, mtime: 0, hash: "first" };
+  assert.equal(fileForPath(previous, a), previous);
+  assert.equal(fileForPath(previous, b), null, "useFile hides stale text before the new read starts");
+  const current = { ...previous, path: b, text: "![new](new.png)", hash: "second" };
+  assert.equal(fileForPath(current, b), current);
+});
 
 test("file tabs: the files read last are kept by path, at most 8 and 16 MB of text", () => {
   const f = (path: string, n: number) => ({ path, size: n, mtime: 0, hash: path, markdown: false, text: "x".repeat(n) });

@@ -386,7 +386,7 @@ markdown_relative_images :: proc(t: ^testing.T) {
 markdown_image_refusals :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	text := `![missing](missing.png) ![unsupported](a.svg) ![webp](a.webp) ![invalid](bad.png)
-![credential](alias.png) ![fifo](fifo.png) ![oversized](big.png) ![dir](folder.png)
+![credential](alias.png) ![secret](key.png) ![fifo](fifo.png) ![oversized](big.png) ![dir](folder.png)
 ![remote](https://example.com/x.png) ![data](data:image/png;base64,x.png) ![file](file:///a.png)
 ![absolute](/a.png) ![protocol](//host/a.png) ![encoded](%2F%2Fhost/a.png) ![scheme](a%3ax.png)
 ![nul](x%00.png) ![empty](?v#x) ![[not a link](https://example.com/)](missing.png)`
@@ -401,6 +401,8 @@ markdown_image_refusals :: proc(t: ^testing.T) {
 	// Synthetic credential fixture with actual PNG bytes: success would prove it had been read.
 	auth := md_image_fixture(t, config, "auth.json", TINY_PNG)
 	testing.expect_value(t, os.symlink(auth, fmt.tprintf("%s/alias.png", dir)), nil)
+	key := md_image_fixture(t, dir, "synthetic/id_ed25519", TINY_PNG)
+	testing.expect_value(t, os.symlink(key, fmt.tprintf("%s/key.png", dir)), nil)
 	md_image_fixture(t, dir, "a.svg", TINY_PNG)
 	md_image_fixture(t, dir, "a.webp", TINY_PNG)
 	md_image_fixture(t, dir, "bad.png", "\x89PNG\r\n\x1a\nnot an image")
@@ -416,7 +418,7 @@ markdown_image_refusals :: proc(t: ^testing.T) {
 	for m in v.embeds do if filepath.base(m.path) != "bad.png" {
 		testing.expectf(t, m.bytes == 0 && m.pic.pixels == nil, "unexpected read: %s", m.path)
 	}
-	testing.expect_value(t, len(v.embeds), 6) // only the supported relative names reach the disk cache
+	testing.expect_value(t, len(v.embeds), 7) // only the supported relative names reach the disk cache
 	testing.expect_value(t, len(v.lay.links), 0)
 	for alt in ([]string{"missing", "unsupported", "credential", "remote", "data", "file", "absolute", "not a link"}) {
 		found := false
@@ -443,6 +445,82 @@ markdown_image_budget :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(v.embeds), MD_EMBEDS_MAX)
 	testing.expect_value(t, images, MD_EMBEDS_MAX)
 	testing.expect(t, strings.contains(md_shown_text(), "🖼"), "the excess image shows alt text")
+}
+
+@(test)
+markdown_repeated_images_are_bounded :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	text := strings.repeat("![thumb](shot.png) ", 300, context.temp_allocator)
+	dir, tab := md_setup(t, "a.md", text)
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	md_image_fixture(t, dir, "shot.png", TINY_PNG)
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	images := 0
+	for p in v.lay.pieces do if p.kind == .Image do images += 1
+	testing.expect_value(t, len(v.embeds), 1)
+	testing.expect_value(t, images, 256)
+	testing.expect(t, strings.contains(md_shown_text(), "🖼"), "excess references fall back to alt")
+}
+
+@(test)
+markdown_link_beside_tall_image :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir, tab := md_setup(t, "a.md", "![tall](tall.png) [site](https://example.com/)\n")
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	md_image_fixture(t, dir, "tall.png", TALL_PNG)
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	v.area = {0, 0, 900, 2500}
+	pic, link: Md_Piece
+	for p in v.lay.pieces {
+		if p.kind == .Image do pic = p
+		if p.kind == .Text && p.link >= 0 do link = p
+	}
+	if !testing.expect(t, pic.h > 100 && link.w > 0, "laid out a tall image next to a link") do return
+	click :: proc(x, y: f32) {
+		ev := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y}
+		markdown_event(core.focused_pane(), &ev)
+		ev.type = .MOUSE_UP
+		markdown_event(core.focused_pane(), &ev)
+		core.inbox_drain()
+	}
+	x := link.x + link.w / 2
+	click(x, pic.y + pic.h / 2)
+	testing.expect_value(t, len(opened), 0)
+	click(x, link.y + link.base - 1)
+	testing.expect_value(t, len(opened), 1)
+}
+
+@(test)
+markdown_embed_budget_recovers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir, tab := md_setup(t, "a.md", "![first](a.png) ![second](b.png)\n")
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	// Sparse BMP bytes with a .png name: as in image tabs the sniffed content determines format.
+	// 3,000 x 3,000, 24 bpp; two fit the byte budget but not the shared pixel budget.
+	bmp := [54]u8{0 = 'B', 1 = 'M', 10 = 54, 14 = 40, 18 = 0xb8, 19 = 0x0b, 22 = 0xb8, 23 = 0x0b, 26 = 1, 28 = 24}
+	for name in ([]string{"a.png", "b.png"}) {
+		p := md_image_fixture(t, dir, name, string(bmp[:]))
+		testing.expect(t, posix.truncate(strings.clone_to_cstring(p, context.temp_allocator), 54 + 3000 * 3000 * 3) == .OK)
+	}
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	if !testing.expect(t, len(v.embeds) == 2 && v.embeds[0].pic.w == 3000 && v.embeds[1].pic.w == 0, "second didn't fit the pixel budget") do return
+	md_image_fixture(t, dir, "a.png", TINY_PNG)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	testing.expect_value(t, v.embeds[0].pic.w, 2)
+	testing.expect_value(t, v.embeds[1].pic.w, 3000)
 }
 
 // The preview's safety rules, over tests/markdown/corpus/safety.md: raw HTML is never shown as

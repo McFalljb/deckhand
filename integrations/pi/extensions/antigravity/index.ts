@@ -183,12 +183,15 @@ export default function antigravity(pi: ExtensionAPI) {
 		if (old) void old.ag.closeAll();
 		pi.registerProvider(ag.provider as any);
 	};
-	const activeProvider = (ctx: ExtensionContext) => [...live.values()].find(({ ag }) => ag.provider.id === ctx.model?.provider)?.ag;
+	const activeEntry = (ctx: ExtensionContext) => [...live.values()].find(({ ag }) => ag.provider.id === ctx.model?.provider);
+	const activeProvider = (ctx: ExtensionContext) => activeEntry(ctx)?.ag;
 	const compactActive = async (ag: ReturnType<typeof createAntigravity>, ctx: ExtensionContext, signal?: AbortSignal) => {
 		const sm = ctx.sessionManager;
 		const entry = sm.getBranch().findLast((e) => e.type === "message" && e.message.role === "assistant");
 		const answer = entry?.type === "message" && entry.message.role === "assistant" ? entry.message : undefined;
-		const r = await ag.compact(sm.getSessionId?.() ?? "default", ctx.model!.id, answer, signal);
+		const acct = activeEntry(ctx)?.account;
+		const apiKey = acct ? await keyOf(ctx, acct) : undefined;
+		const r = await ag.compact(sm.getSessionId?.() ?? "default", ctx.model!.id, answer, signal, { contextWindow: ctx.model?.contextWindow, apiKey });
 		return { r, anchorId: entry?.id };
 	};
 	/**

@@ -2802,3 +2802,51 @@ test("a saved sign-in is a regular file, as the core's agy_signed_in_file: a fol
 		assert.equal(hasSavedLogin(p), true);
 	});
 });
+
+test("auto-compaction honors pi's 1M model window when agy reports 1 MiB (1,048,576), avoiding a 400k–448k gap", async () => {
+	const r = rig({}, { compactionThreshold: (_id, win) => win - 600_000 });
+	try {
+		// pi's active model has contextWindow=1_000_000 while real agy reports size=1_048_576; 429k must compact at 400k, not wait until 448,576.
+		const { msg } = await r.turn("occupancy:429070/1048576", {}, { ...MODEL, contextWindow: 1_000_000 });
+		assert.equal(msg.stopReason, "stop");
+		assert.equal(msg.usage.totalTokens, 35_000, "compacted immediately at 429k (< 448,576)");
+		assert.match(thinkingOf(msg), /compacted context \(429,070 → 35,000 tokens\)/);
+		const prompts = r.f.read().filter((x) => x.method === "session/prompt");
+		assert.equal(prompts.length, 2, "turn + bare /compact");
+		assert.deepEqual(prompts[1].params.prompt, [{ type: "text", text: "/compact" }]);
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("manual compaction right after a restart resumes the ledger-recorded agy session even when resume emits used: 0", async () => {
+	const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "compact-resume-"));
+	const r1 = rig({}, { ledgerDir });
+	let savedAnswer: any;
+	try {
+		const { msg } = await r1.turn("occupancy:424080/1048576");
+		assert.equal(msg.stopReason, "stop");
+		assert.equal(msg.usage.totalTokens, 424_080);
+		savedAnswer = msg;
+	} finally {
+		await r1.ag.closeAll();
+	}
+	// Simulated restart: fresh provider instance sharing ledgerDir, no live agy session yet, fake-agy emits used: 0 on session/resume.
+	const r2 = rig({ FAKE_AGY_RESUME_ZERO_USAGE: "1" }, { ledgerDir });
+	try {
+		const res = await r2.ag.compact("pi-1", MODEL.id, savedAnswer, undefined, { contextWindow: MODEL.contextWindow });
+		assert.equal(res.status, "compacted", JSON.stringify(res));
+		assert.equal(res.beforeUsed, 424_080, "uses lastAnswer.usage.totalTokens when resume starts at 0");
+		assert.equal(res.afterUsed, 35_000);
+		const calls = r2.f.read().map((x) => x.method);
+		assert.ok(calls.includes("session/resume"), `expected session/resume in ${calls}`);
+		// Next user turn continues the resumed, compacted session without starting a new one.
+		r2.messages.push(user("occupancy:424080/1048576"), savedAnswer);
+		const next = await r2.turn("after restart compact");
+		assert.equal(next.msg.stopReason, "stop");
+		assert.equal(next.msg.responseId, savedAnswer.responseId, "continued same resumed agy session");
+		assert.equal(r2.f.read().filter((x) => x.method === "session/new").length, 0, "never started a new agy session");
+	} finally {
+		await r2.ag.closeAll();
+	}
+});

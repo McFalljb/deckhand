@@ -158,13 +158,26 @@ export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToo
 	}
 
 	if (bridgedTools.length > 0) {
+		const toolSet = new Set(bridgedTools.map((t) => t.name));
 		const names = bridgedTools.map((t) => t.name).join(", ");
-		const hasSubagents = bridgedTools.some((t) => t.name === "subagents_enable" || t.name === "subagent");
-		const subagentsHint = hasSubagents
-			? ` For pi-subagents delegation (including cross-provider adversarial reviews via deckhand.reviewer, external research via deckhand.researcher, implementation via deckhand.worker, and simplification via deckhand.simplifier), call subagents_enable({}) if only the loader is active, then subagent.`
-			: "";
+		const hints: string[] = [];
+		if (toolSet.has("bash_bg") || toolSet.has("monitor") || toolSet.has("wake_later")) {
+			hints.push(
+				"For long-running commands, watchers, builds, test suites, or timers, always prefer bash_bg / monitor / wake_later over built-in background run_command or schedule: built-in background tasks keep the pi turn blocked in Working..., whereas bash_bg releases the turn immediately and appears in Deckhand's Shells panel.",
+			);
+		}
+		if (toolSet.has("subagents_enable") || toolSet.has("subagent")) {
+			hints.push(
+				"For delegation, external web research, cross-provider adversarial reviews, and simplification, prefer pi's subagent tool (deckhand.worker, deckhand.reviewer, deckhand.researcher, deckhand.simplifier; call subagents_enable({}) first only if subagent is not yet listed) over built-in invoke_subagent.",
+			);
+		}
+		if (toolSet.has("todo") || toolSet.has("browser_tabs") || toolSet.has("desk_show") || toolSet.has("web_search")) {
+			hints.push(
+				"Prefer Deckhand/pi MCP tools (browser_*, desk_show, app_*, todo, ask_user, web_search/fetch_content) over overlapping built-in equivalents so panels, browser tabs, and policies stay integrated with Deckhand.",
+			);
+		}
 		out.push(
-			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Call those MCP tools directly whenever you need to interact with Deckhand, show files to the user, drive browser or app tabs, manage background shells, or use installed pi extensions.${subagentsHint}`,
+			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
 		);
 	}
 

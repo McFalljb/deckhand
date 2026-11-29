@@ -41,6 +41,7 @@ HARNESS_OVERLAY_CMD_MAX :: 512
 HARNESS_OVERLAY_RULES_MAX :: 16
 HARNESS_OVERLAY_MATCH_MAX :: 128
 HARNESS_OVERLAY_MAX_COUNT :: 64
+HARNESS_OVERLAY_MAX_PER_MOD :: 16
 
 Harness_Status_Rule :: struct {
 	match_text:    string,
@@ -84,7 +85,8 @@ Harness_Overlay_Remove :: struct {
 
 Harness_Overlay_Entry :: struct {
 	overlay_id:           string,
-	mod_id:               string, // owning mod_id or "user"
+	owner_kind:           string, // "user" or "mod"
+	mod_id:               string, // owning mod_id (or "user" for local user)
 	harness:              Harness,
 	row_id:               string,
 	status:               Harness_Overlay_Status,
@@ -119,15 +121,11 @@ Harness_Semver :: struct {
 	patch: int,
 }
 
-// Strict semver parser: major.minor.patch with optional single leading 'v'/'V'.
-// Rejects malformed strings, negative numbers, extra components, or non-digits.
+// Strict semver parser aligned with version_triple(): major.minor.patch with NO leading 'v',
+// each component 0..999999 (<= 6 digits), verified against version_triple(canonical).
 harness_semver_parse :: proc(raw: string) -> (v: Harness_Semver, ok: bool) {
 	s := strings.trim_space(raw)
 	if len(s) == 0 || len(s) > 64 do return {}, false
-	if s[0] == 'v' || s[0] == 'V' {
-		s = s[1:]
-	}
-	if len(s) == 0 do return {}, false
 
 	parts: [3]string
 	pidx := 0
@@ -136,7 +134,7 @@ harness_semver_parse :: proc(raw: string) -> (v: Harness_Semver, ok: bool) {
 		if i == len(s) || s[i] == '.' {
 			if pidx >= 3 do return {}, false
 			seg := s[start:i]
-			if len(seg) == 0 || len(seg) > 9 do return {}, false
+			if len(seg) == 0 || len(seg) > 6 do return {}, false
 			for j in 0 ..< len(seg) {
 				if seg[j] < '0' || seg[j] > '9' do return {}, false
 			}
@@ -150,8 +148,16 @@ harness_semver_parse :: proc(raw: string) -> (v: Harness_Semver, ok: bool) {
 	maj, ok1 := strconv.parse_int(parts[0], 10)
 	min_v, ok2 := strconv.parse_int(parts[1], 10)
 	pat, ok3 := strconv.parse_int(parts[2], 10)
-	if !ok1 || !ok2 || !ok3 || maj < 0 || min_v < 0 || pat < 0 do return {}, false
+	if !ok1 || !ok2 || !ok3 || maj < 0 || min_v < 0 || pat < 0 || maj > 999999 || min_v > 999999 || pat > 999999 {
+		return {}, false
+	}
+	canonical := fmt.tprintf("%d.%d.%d", maj, min_v, pat)
+	if _, vok := version_triple(canonical); !vok do return {}, false
 	return Harness_Semver{major = maj, minor = min_v, patch = pat}, true
+}
+
+harness_semver_canonical :: proc(v: Harness_Semver, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%d.%d.%d", v.major, v.minor, v.patch, allocator = allocator)
 }
 
 // Returns -1 if a < b, 0 if a == b, +1 if a > b.
@@ -168,6 +174,7 @@ harness_semver_cmp :: proc(a, b: Harness_Semver) -> int {
 overlay_entry_free :: proc(e: ^Harness_Overlay_Entry) {
 	a := runtime.heap_allocator()
 	delete(e.overlay_id, a)
+	delete(e.owner_kind, a)
 	delete(e.mod_id, a)
 	delete(e.row_id, a)
 	delete(e.min_version, a)
@@ -274,7 +281,7 @@ overlay_store_load_locked :: proc() {
 
 	a := runtime.heap_allocator()
 	for item in arr {
-		if len(overlay_store.entries) >= HARNESS_OVERLAY_MAX_COUNT do break
+		if len(overlay_store.entries) >= 2 * HARNESS_OVERLAY_MAX_COUNT do break
 		o, ook := item.(json.Object)
 		if !ook do continue
 		oid, ok1 := o["overlay_id"].(json.String)
@@ -292,19 +299,39 @@ overlay_store_load_locked :: proc() {
 		else if string(sts) == "pending" do ov_status = .Pending
 		else do continue
 
+		owner_kind := "user"
+		if ok_s, ok_has := o["owner_kind"].(json.String); ok_has && (string(ok_s) == "user" || string(ok_s) == "mod") {
+			owner_kind = string(ok_s)
+		} else if string(mid) != "" {
+			owner_kind = "mod"
+		}
+
 		e := Harness_Overlay_Entry{
 			overlay_id   = strings.clone(string(oid), a),
+			owner_kind   = strings.clone(owner_kind, a),
 			mod_id       = strings.clone(string(mid), a),
 			harness      = h,
 			row_id       = strings.clone(string(rid), a),
 			status       = ov_status,
 			status_rules = make([dynamic]Harness_Status_Rule, 0, 2, a),
 		}
-		if s, sok := o["min_version"].(json.String); sok do e.min_version = strings.clone(string(s), a)
+		if s, sok := o["min_version"].(json.String); sok && string(s) != "" {
+			if sv, svok := harness_semver_parse(string(s)); svok {
+				e.min_version = harness_semver_canonical(sv, a)
+			}
+		}
 		if s, sok := o["install_cmd"].(json.String); sok do e.install_cmd = strings.clone(string(s), a)
 		if s, sok := o["update_cmd"].(json.String); sok do e.update_cmd = strings.clone(string(s), a)
 		if s, sok := o["expanded_install_cmd"].(json.String); sok do e.expanded_install_cmd = strings.clone(string(s), a)
 		if s, sok := o["expanded_update_cmd"].(json.String); sok do e.expanded_update_cmd = strings.clone(string(s), a)
+		if e.expanded_install_cmd != "" && e.install_cmd != e.expanded_install_cmd {
+			delete(e.install_cmd, a)
+			e.install_cmd = strings.clone(e.expanded_install_cmd, a)
+		}
+		if e.expanded_update_cmd != "" && e.update_cmd != e.expanded_update_cmd {
+			delete(e.update_cmd, a)
+			e.update_cmd = strings.clone(e.expanded_update_cmd, a)
+		}
 		if s, sok := o["why"].(json.String); sok do e.why = strings.clone(string(s), a)
 		if ts, tok := o["created_ts"].(json.Integer); tok && ts >= 0 do e.created_ts = i64(ts)
 		else if tsf, tfok := o["created_ts"].(json.Float); tfok && tsf >= 0 do e.created_ts = i64(tsf)
@@ -333,6 +360,7 @@ overlay_store_load_locked :: proc() {
 @(private = "file")
 overlay_write_entry_json :: proc(b: ^strings.Builder, e: Harness_Overlay_Entry) {
 	strings.write_string(b, `{"overlay_id":`); json_quote(b, e.overlay_id)
+	strings.write_string(b, `,"owner_kind":`); json_quote(b, e.owner_kind != "" ? e.owner_kind : "user")
 	strings.write_string(b, `,"mod_id":`); json_quote(b, e.mod_id)
 	strings.write_string(b, `,"harness":`); json_quote(b, HARNESS_KEYS[e.harness])
 	strings.write_string(b, `,"row_id":`); json_quote(b, e.row_id)
@@ -421,7 +449,8 @@ overlay_check_version_pin_locked :: proc(row: Harness_Row, proposed_str: string)
 @(private = "file")
 overlay_diff_summary :: proc(e: Harness_Overlay_Entry, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
-	fmt.sbprintf(&b, "harness_overlay %s (%s/%s by %s)", e.overlay_id, HARNESS_KEYS[e.harness], e.row_id, e.mod_id)
+	who_str := e.owner_kind == "mod" ? fmt.tprintf("mod:%s", e.mod_id) : "user"
+	fmt.sbprintf(&b, "harness_overlay %s (%s/%s by %s)", e.overlay_id, HARNESS_KEYS[e.harness], e.row_id, who_str)
 	if e.min_version != "" {
 		fmt.sbprintf(&b, " min_version=%s", e.min_version)
 	}
@@ -442,29 +471,44 @@ overlay_diff_summary :: proc(e: Harness_Overlay_Entry, allocator := context.temp
 @(private = "file")
 status_mark_is_active_work_or_wait :: proc(m: Status_Mark) -> bool {
 	#partial switch m {
-	case .Working, .Progress, .Waiting, .Permission, .Question, .Auth:
+	case .Working, .Progress, .Waiting, .Permission, .Question, .Auth, .Error:
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+status_mark_is_quiet_target :: proc(m: Status_Mark) -> bool {
+	#partial switch m {
+	case .Idle, .None, .Done, .Exited:
 		return true
 	}
 	return false
 }
 
 // Evaluates active harness-rule overlay status mappings for `harness` against `sample_text`.
-// Guard 3 (unconditional): if core_status is Working/Progress/Waiting/Permission/Question/Auth,
-// an overlay rule is NEVER allowed to downgrade it to .Idle or .None.
+// Guard 3 (unconditional): if core_status is Working/Progress/Waiting/Permission/Question/Auth/Error,
+// an overlay rule is NEVER allowed to downgrade it to Idle/None/Done/Exited.
+// Mod-owned overlays are skipped whenever !mods_active().
 harness_overlay_eval_status :: proc(harness: Harness, core_status: Status_Mark, sample_text: string) -> (status: Status_Mark, matched: bool) {
 	if sample_text == "" do return core_status, false
 
 	sync.lock(&overlay_store.mu)
 	defer sync.unlock(&overlay_store.mu)
+	if !overlay_store.init && overlay_store.dir_override == "" && mod_base_dir(context.temp_allocator) == "" {
+		return core_status, false
+	}
 	overlay_store_load_locked()
 
+	allow_mods := mods_active()
 	for e in overlay_store.entries {
 		if e.status != .Active || e.harness != harness do continue
+		if e.owner_kind == "mod" && !allow_mods do continue
 		for rule in e.status_rules {
 			if rule.match_text == "" do continue
 			if !strings.contains(sample_text, rule.match_text) do continue
-			// Guard 3: never downgrade Working/Waiting/Question to Idle/None.
-			if status_mark_is_active_work_or_wait(core_status) && (rule.target_status == .Idle || rule.target_status == .None) {
+			// Guard 3: never downgrade active/waiting/error core status to idle/none/done/exited.
+			if status_mark_is_active_work_or_wait(core_status) && status_mark_is_quiet_target(rule.target_status) {
 				return core_status, false
 			}
 			return rule.target_status, true
@@ -476,8 +520,9 @@ harness_overlay_eval_status :: proc(harness: Harness, core_status: Status_Mark, 
 // ---- effective manifest row & mod lifecycle hooks ----
 
 // Applies active overlays for (r.harness, r.id) onto a copy of `r`:
-// - tightest min_version (Guard 2)
-// - approved install_cmd / update_cmd
+// - tightest canonical min_version (Guard 2)
+// - approved literal expanded install_cmd / update_cmd (Guard 1)
+// Mod-owned overlays are skipped whenever !mods_active().
 harness_effective_row :: proc(r: Harness_Row, allocator := context.temp_allocator) -> Harness_Row {
 	eff := r
 	sync.lock(&overlay_store.mu)
@@ -487,23 +532,27 @@ harness_effective_row :: proc(r: Harness_Row, allocator := context.temp_allocato
 	}
 	overlay_store_load_locked()
 
+	allow_mods := mods_active()
 	best_ver, has_best := harness_semver_parse(eff.min_version)
 	for e in overlay_store.entries {
 		if e.status != .Active || e.harness != r.harness || e.row_id != r.id do continue
+		if e.owner_kind == "mod" && !allow_mods do continue
 		if e.min_version != "" {
 			if cand, cok := harness_semver_parse(e.min_version); cok {
 				if !has_best || harness_semver_cmp(cand, best_ver) > 0 {
 					best_ver = cand
 					has_best = true
-					eff.min_version = strings.clone(e.min_version, allocator)
+					eff.min_version = harness_semver_canonical(cand, allocator)
 				}
 			}
 		}
 		if e.install_cmd != "" {
 			eff.install = strings.clone(e.install_cmd, allocator)
+			eff.install_literal = true
 		}
 		if e.update_cmd != "" {
 			uc := strings.clone(e.update_cmd, allocator)
+			eff.update_literal = true
 			if eff.kind == .Third_Party {
 				eff.update_any = uc
 			} else {
@@ -516,19 +565,19 @@ harness_effective_row :: proc(r: Harness_Row, allocator := context.temp_allocato
 	return eff
 }
 
-// Automatically removes/deactivates all overlays owned by `mod_id` (called when a mod is
-// disabled, blamed, reverted, archived, or deleted from disk).
+// Automatically removes/deactivates all mod-owned overlays owned by `mod_id` (called when a mod is
+// disabled, blamed, reverted, archived, or deleted from disk). Always loads the store first so
+// deactivation works even before Settings / harness_effective_row has been called.
 harness_overlays_deactivate_for_mod :: proc(mod_id: string) {
-	if mod_id == "" || mod_id == "user" do return
+	if mod_id == "" do return
 	sync.lock(&overlay_store.mu)
 	defer sync.unlock(&overlay_store.mu)
-	if !overlay_store.init && !overlay_store.loaded do return
 	overlay_store_load_locked()
 
 	removed := false
 	i := 0
 	for i < len(overlay_store.entries) {
-		if overlay_store.entries[i].mod_id == mod_id {
+		if overlay_store.entries[i].owner_kind == "mod" && overlay_store.entries[i].mod_id == mod_id {
 			overlay_entry_free(&overlay_store.entries[i])
 			ordered_remove(&overlay_store.entries, i)
 			removed = true
@@ -540,16 +589,16 @@ harness_overlays_deactivate_for_mod :: proc(mod_id: string) {
 }
 
 // Deactivates all mod-owned overlays (preserving user-owned overlays); called on restart_without_mods.
+// Always loads the store first so deactivation works even on a fresh core start.
 harness_overlays_deactivate_all_mod_owned :: proc() {
 	sync.lock(&overlay_store.mu)
 	defer sync.unlock(&overlay_store.mu)
-	if !overlay_store.init && !overlay_store.loaded do return
 	overlay_store_load_locked()
 
 	removed := false
 	i := 0
 	for i < len(overlay_store.entries) {
-		if overlay_store.entries[i].mod_id != "user" {
+		if overlay_store.entries[i].owner_kind == "mod" {
 			overlay_entry_free(&overlay_store.entries[i])
 			ordered_remove(&overlay_store.entries, i)
 			removed = true
@@ -601,19 +650,23 @@ apply_harness_overlay_set :: proc(c: Harness_Overlay_Set, caller: Caller) -> (Re
 		return fail("harness_overlay_set requires at least one of min_version, install_cmd, update_cmd, or status_rules"), false
 	}
 
-	// Guard 1: sanitize install_cmd & update_cmd and expand deterministically BEFORE storing/recording.
+	// Guard 1: sanitize install_cmd & update_cmd and expand deterministically using the real
+	// detected binary/layout for this row BEFORE storing/recording.
 	icmd, iok, ierr := overlay_validate_cmd(c.install_cmd)
 	if !iok do return fail(fmt.tprintf("invalid install_cmd: %s", ierr)), false
 	ucmd, uok, uerr := overlay_validate_cmd(c.update_cmd)
 	if !uok do return fail(fmt.tprintf("invalid update_cmd: %s", uerr)), false
 
 	exp_install := ""
-	if icmd != "" {
-		exp_install, _, _ = harness_expand_template(row, icmd, .Managed, "", "", "", context.temp_allocator)
-	}
 	exp_update := ""
-	if ucmd != "" {
-		exp_update, _, _ = harness_expand_template(row, ucmd, .Managed, "", "", "", context.temp_allocator)
+	if icmd != "" || ucmd != "" {
+		det_layout, det_bin, det_real, det_pi := harness_detect_row_context(row)
+		if icmd != "" {
+			exp_install, _, _ = harness_expand_template(row, icmd, det_layout, det_bin, det_real, det_pi, context.temp_allocator)
+		}
+		if ucmd != "" {
+			exp_update, _, _ = harness_expand_template(row, ucmd, det_layout, det_bin, det_real, det_pi, context.temp_allocator)
+		}
 	}
 
 	// Guard 3 input validation: reject empty match_text, control chars, or invalid target_status.
@@ -635,21 +688,53 @@ apply_harness_overlay_set :: proc(c: Harness_Overlay_Set, caller: Caller) -> (Re
 		}
 	}
 
+	owner_kind := is_mod ? "mod" : "user"
 	owner := is_mod ? caller.mod_id : "user"
+	ledger_who := is_mod ? fmt.tprintf("mod:%s", caller.mod_id) : "user"
 	why := mod_sanitize_label(c.why != "" ? c.why : "harness overlay", 240, context.temp_allocator)
 
 	sync.lock(&overlay_store.mu)
 	overlay_store_load_locked()
 
-	if len(overlay_store.entries) >= HARNESS_OVERLAY_MAX_COUNT {
-		sync.unlock(&overlay_store.mu)
-		return fail("harness overlay limit reached"), false
+	// Separate mod-owned and user-owned caps + per-mod cap (16) so mods cannot exhaust user capacity.
+	if is_mod {
+		mod_total := 0
+		this_mod := 0
+		for e in overlay_store.entries {
+			if e.owner_kind == "mod" {
+				mod_total += 1
+				if e.mod_id == caller.mod_id do this_mod += 1
+			}
+		}
+		if this_mod >= HARNESS_OVERLAY_MAX_PER_MOD {
+			sync.unlock(&overlay_store.mu)
+			return fail(fmt.tprintf("per-mod harness overlay limit reached (%d)", HARNESS_OVERLAY_MAX_PER_MOD)), false
+		}
+		if mod_total >= HARNESS_OVERLAY_MAX_COUNT {
+			sync.unlock(&overlay_store.mu)
+			return fail("mod harness overlay limit reached"), false
+		}
+	} else {
+		user_total := 0
+		for e in overlay_store.entries {
+			if e.owner_kind != "mod" do user_total += 1
+		}
+		if user_total >= HARNESS_OVERLAY_MAX_COUNT {
+			sync.unlock(&overlay_store.mu)
+			return fail("harness overlay limit reached"), false
+		}
 	}
 
-	// Guard 2 (unconditional): version pins may ONLY tighten.
+	// Guard 2 (unconditional): version pins may ONLY tighten, stored in canonical major.minor.patch.
 	if verr := overlay_check_version_pin_locked(row, c.min_version); verr != "" {
 		sync.unlock(&overlay_store.mu)
 		return fail(verr), false
+	}
+	canon_min_ver := ""
+	if c.min_version != "" {
+		if sv, svok := harness_semver_parse(c.min_version); svok {
+			canon_min_ver = harness_semver_canonical(sv, context.temp_allocator)
+		}
 	}
 
 	// Safety Dial gating: local user applies immediately; mod caller parks as pending under
@@ -674,13 +759,14 @@ apply_harness_overlay_set :: proc(c: Harness_Overlay_Set, caller: Caller) -> (Re
 
 	entry := Harness_Overlay_Entry{
 		overlay_id           = oid,
+		owner_kind           = strings.clone(owner_kind, a),
 		mod_id               = strings.clone(owner, a),
 		harness              = c.harness,
 		row_id               = strings.clone(c.row_id, a),
 		status               = ov_status,
-		min_version          = strings.clone(strings.trim_space(c.min_version), a),
-		install_cmd          = strings.clone(icmd, a),
-		update_cmd           = strings.clone(ucmd, a),
+		min_version          = strings.clone(canon_min_ver, a),
+		install_cmd          = strings.clone(exp_install, a),
+		update_cmd           = strings.clone(exp_update, a),
 		expanded_install_cmd = strings.clone(exp_install, a),
 		expanded_update_cmd  = strings.clone(exp_update, a),
 		status_rules         = rules,
@@ -705,7 +791,7 @@ apply_harness_overlay_set :: proc(c: Harness_Overlay_Set, caller: Caller) -> (Re
 			fmt.tprintf("mod:overlay:%s", oid_tmp),
 			.Mod,
 			overlay_path,
-			owner,
+			ledger_who,
 			why,
 			diff_summary,
 			l_status,
@@ -838,7 +924,7 @@ apply_harness_overlay_remove :: proc(c: Harness_Overlay_Remove, caller: Caller) 
 	}
 
 	e := &overlay_store.entries[idx]
-	if is_mod && e.mod_id != caller.mod_id {
+	if is_mod && (e.owner_kind != "mod" || e.mod_id != caller.mod_id) {
 		sync.unlock(&overlay_store.mu)
 		return fail("mods can only remove their own harness overlays"), false
 	}
@@ -846,7 +932,7 @@ apply_harness_overlay_remove :: proc(c: Harness_Overlay_Remove, caller: Caller) 
 	oid_tmp := strings.clone(e.overlay_id, context.temp_allocator)
 	diff_summary := overlay_diff_summary(e^, context.temp_allocator)
 	overlay_path := overlay_file_path(context.temp_allocator)
-	actor := is_mod ? caller.mod_id : "user"
+	actor := is_mod ? fmt.tprintf("mod:%s", caller.mod_id) : "user"
 
 	overlay_entry_free(e)
 	ordered_remove(&overlay_store.entries, idx)

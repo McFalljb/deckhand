@@ -402,6 +402,13 @@ curator_build_report :: proc(
 
 	// 2b. Mod usage, claim/metric before-and-after, and 30-day unused agent mod archival.
 	if mod_host.init {
+		mod_host_flush_metrics()
+		cmd_counts: map[string]int
+		cmd_counts_ptr: ^map[string]int = nil
+		if mod_any_uses_command_metric() {
+			cmd_counts, _ = mod_build_command_counts(context.temp_allocator)
+			cmd_counts_ptr = &cmd_counts
+		}
 		mod_ids := make([dynamic]string, 0, len(mod_host.mods), context.temp_allocator)
 		for id, _ in mod_host.mods do append(&mod_ids, id)
 		slice.sort(mod_ids[:])
@@ -416,7 +423,7 @@ curator_build_report :: proc(
 				ref_ts = r.first_seen_ts > 0 ? r.first_seen_ts : (r.dir != "" ? curator_file_mtime(r.dir) : 0)
 			}
 			idle_days := ref_ts > 0 ? int(max(now - ref_ts, 0) / 86400) : 0
-			cur_m := mod_effective_current_metric(r)
+			cur_m := mod_effective_current_metric(r, cmd_counts_ptr)
 
 			eligible := cby != "user" && !r.archived && idle_days >= CURATOR_ARCHIVE_DAYS
 			arch_cand := eligible

@@ -89,11 +89,13 @@ capabilities = ["display", "read_state"]
 	}, {kind = .Control})
 	testing.expectf(t, rp.ok, "propose must succeed: %s", rp.error)
 
-	// Trigger mod.action + a .Mod command + mod_report_error(ok)
+	// Trigger mod.action + a .Mod command; housekeeping commands (Mod_Register_Action, Mod_Report_Error) must NOT bump use_count or last_used_ts.
 	ra := run_command(Mod_Action{mod_id = "focus_helper", action_id = "run"}, {kind = .UI})
 	testing.expect(t, ra.ok)
 	rc := run_command(Get_State{}, {kind = .Mod, mod_id = "focus_helper", mod_caps = {.Display, .Read_State}})
 	testing.expect(t, rc.ok)
+	rreg := run_command(Mod_Register_Action{action_id = "act1", title = "Act"}, {kind = .Mod, mod_id = "focus_helper", mod_caps = {.Display}})
+	testing.expect(t, rreg.ok)
 	rok := run_command(Mod_Report_Error{kind = "ok", error = ""}, {kind = .Mod, mod_id = "focus_helper", mod_caps = {.Display}})
 	testing.expect(t, rok.ok)
 
@@ -101,17 +103,18 @@ capabilities = ["display", "read_state"]
 	testing.expect(t, rl.ok)
 	testing.expect(t, strings.contains(rl.data, `"claim":"Cuts wait time in half"`), rl.data)
 	testing.expect(t, strings.contains(rl.data, `"metric":"commands.open_session"`), rl.data)
-	testing.expect(t, strings.contains(rl.data, `"use_count":3`), rl.data)
+	testing.expect(t, strings.contains(rl.data, `"use_count":2`), rl.data)
 	testing.expect(t, strings.contains(rl.data, `"baseline_metric":12.5000`), rl.data)
 	testing.expect(t, strings.contains(rl.data, `"current_metric":3.0000`), rl.data)
 
-	// Reload from disk into fresh mod_host state: metrics must persist in mod-state.json!
+	// Flush debounced metrics and reload from disk into fresh mod_host state: metrics must persist in mod-state.json!
+	mod_host_flush_metrics()
 	mod_host_reset(dir, no_spawn = true)
 	mod_host_on_startup()
 	rec, has := mod_host.mods["focus_helper"]
 	testing.expect(t, has)
 	if has {
-		testing.expect_value(t, rec.use_count, 3)
+		testing.expect_value(t, rec.use_count, 2)
 		testing.expect_value(t, rec.baseline_metric, 12.5)
 	}
 }
@@ -253,4 +256,128 @@ mod_metrics_undo_circuit_breaker_and_resume_watermark :: proc(t: ^testing.T) {
 	testing.expect(t, !cb_after.tripped, "circuit breaker must not re-trip on history before mods_resumed_ts")
 	testing.expect(t, !state.settings.mods_paused)
 	_ = dir
+}
+
+@(test)
+mod_metrics_debounced_state_save :: proc(t: ^testing.T) {
+	dir := mm_setup("debounce")
+	defer mm_teardown()
+
+	toml := "id = \"deb_mod\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
+	testing.expect(t, run_command(Mod_Propose{id = "deb_mod", manifest_toml = toml, init_lua = "return 1"}, {kind = .Control}).ok)
+
+	// Remove mod-state.json written by propose so we can prove mod_host_record_use does NOT write synchronously.
+	sp := mod_state_path(context.temp_allocator)
+	_ = os.remove(sp)
+	testing.expect(t, !os.is_file(sp), "mod-state.json should be removed before test")
+
+	mod_host_record_use("deb_mod", 15, false)
+	testing.expect(t, !os.is_file(sp), "mod_host_record_use must debounce instead of writing mod-state.json synchronously")
+
+	// Stopping hosts (shutdown/pause) flushes dirty metrics to mod-state.json.
+	mod_host_stop_all()
+	testing.expect(t, os.is_file(sp), "mod_host_stop_all must flush dirty metrics to mod-state.json")
+
+	// Reload and confirm persisted use_count == 1.
+	mod_host_reset(dir, no_spawn = true)
+	mod_host_on_startup()
+	rec, has := mod_host.mods["deb_mod"]
+	testing.expect(t, has)
+	if has {
+		testing.expect_value(t, rec.use_count, 1)
+	}
+}
+
+@(test)
+mod_metrics_revert_backup_does_not_dilute_circuit_breaker :: proc(t: ^testing.T) {
+	_ = mm_setup("revert_dilute")
+	defer mm_teardown()
+
+	// Agent creates 3 mods + updates each once (6 agent changes total, each with a backup).
+	for i in 0 ..< 3 {
+		id := fmt.tprintf("dil_mod_%d", i)
+		toml1 := fmt.tprintf("id = %q\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", id)
+		toml2 := fmt.tprintf("id = %q\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", id)
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = toml1, init_lua = "return 1"}, {kind = .Control}).ok)
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = toml2, init_lua = "return 2"}, {kind = .Control}).ok)
+	}
+
+	// User reverts 2 backed-up updates: undo rate MUST be 2/6 = 33.3% > 30% (NOT diluted to 2/8 = 25%)!
+	testing.expect(t, run_command(Mod_Revert{id = "dil_mod_0"}, {kind = .UI}).ok)
+	testing.expect(t, run_command(Mod_Revert{id = "dil_mod_1"}, {kind = .UI}).ok)
+
+	cb := mod_check_circuit_breaker(apply_pause = false)
+	testing.expect_value(t, cb.total_agent_changes, 6)
+	testing.expect_value(t, cb.reverted_changes, 2)
+	testing.expect(t, cb.tripped, "2/6 = 33.3% undo rate must trip circuit breaker")
+	testing.expect(t, state.settings.mods_paused, "reverting 2 of 6 backed-up updates must auto-pause mods")
+}
+
+@(test)
+mod_metrics_startup_over_cap_preserves_approval_and_unarchive_refreshes_clock :: proc(t: ^testing.T) {
+	dir := mm_setup("overcap_unarch")
+	defer mm_teardown()
+
+	prev_home := home_root
+	home_root = dir
+	defer home_root = prev_home
+
+	// 1. Un-archiving a stale archived mod via Mod_Approve must refresh last_used_ts so curator does NOT immediately re-archive it.
+	now := time.now()._nsec / 1_000_000_000
+	old_ts := now - 40 * 86400
+	t_arch := "id = \"arch_mod\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
+	testing.expect(t, run_command(Mod_Propose{id = "arch_mod", manifest_toml = t_arch, init_lua = "return 1"}, {kind = .Control}).ok)
+	mod_host.mods["arch_mod"].first_seen_ts = old_ts
+	mod_host.mods["arch_mod"].last_used_ts = 0
+	// Two curator runs to pass first-run guard and archive arch_mod.
+	_, _ = curator_build_report(apply_archival = true, now_ts = now, allocator = context.temp_allocator)
+	_, _ = curator_build_report(apply_archival = true, now_ts = now, allocator = context.temp_allocator)
+	testing.expect(t, mod_host.mods["arch_mod"].archived, "arch_mod should be archived")
+
+	// Re-enable via Mod_Approve -> archived cleared and last_used_ts refreshed!
+	testing.expect(t, run_command(Mod_Approve{id = "arch_mod"}, {kind = .UI}).ok)
+	testing.expect(t, !mod_host.mods["arch_mod"].archived)
+	testing.expect(t, mod_host.mods["arch_mod"].last_used_ts >= now - 5, "re-enabling archived mod must refresh last_used_ts")
+
+	// Next curator run must NOT re-archive it.
+	rep3, _ := curator_build_report(apply_archival = true, now_ts = now, allocator = context.temp_allocator)
+	testing.expect_value(t, rep3.mods_archived_count, 0)
+	testing.expect(t, !mod_host.mods["arch_mod"].archived)
+
+	// 2. Startup over-cap preserves has_approved and holds disabled instead of wiping approved_hash.
+	// Create 20 active agent mods (plus arch_mod is already active -> let's start fresh in a subdir).
+	dir2 := mm_setup("overcap_startup")
+	for i in 0 ..< MOD_MAX_ACTIVE_AGENT_MODS {
+		id := fmt.tprintf("cap_m_%02d", i)
+		toml := fmt.tprintf("id = %q\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", id)
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "return 1"}, {kind = .Control}).ok)
+	}
+	// Manually write a 21st approved mod on disk and add its approved_hash to mod-state.json.
+	extra_id := "cap_m_20"
+	extra_toml := "id = \"cap_m_20\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
+	extra_lua := "return 1"
+	extra_dir := fmt.tprintf("%s/mods/%s", dir2, extra_id)
+	_ = os.make_directory_all(extra_dir, {.Read_User, .Write_User, .Execute_User})
+	_ = os.write_entire_file(fmt.tprintf("%s/mod.toml", extra_dir), transmute([]u8)extra_toml)
+	_ = os.write_entire_file(fmt.tprintf("%s/init.lua", extra_dir), transmute([]u8)extra_lua)
+	extra_hash := mod_snapshot_hash(extra_toml, extra_lua, context.temp_allocator)
+
+	sp := mod_state_path(context.temp_allocator)
+	raw_st, rerr := os.read_entire_file(sp, context.temp_allocator)
+	testing.expect(t, rerr == nil)
+	st_str := string(raw_st)
+	patched, replaced := strings.replace(st_str, "}}}\n", fmt.tprintf(`}},%q:{{"approved_hash":%q,"hold":"none","last_error":""}}}}}}`+"\n", extra_id, extra_hash), 1, context.temp_allocator)
+	testing.expect(t, replaced, "failed to patch mod-state.json")
+	_ = os.write_entire_file(sp, transmute([]u8)patched)
+
+	// Fresh startup loads all 21: 20 active + 1 held disabled WITH has_approved preserved!
+	mod_host_reset(dir2, no_spawn = true)
+	mod_host_on_startup()
+	testing.expect_value(t, mod_active_agent_count(), 20)
+	held_count := 0
+	for _, r in mod_host.mods {
+		testing.expect(t, r.has_approved, "every persisted approved mod must keep has_approved on startup over-cap")
+		if r.hold == .Disabled do held_count += 1
+	}
+	testing.expect_value(t, held_count, 1)
 }

@@ -66,6 +66,7 @@ MOD_MAX_ACTIVE_AGENT_MODS :: 20
 MOD_CIRCUIT_BREAKER_MIN_CHANGES :: 5
 MOD_CIRCUIT_BREAKER_UNDO_RATIO :: 0.30
 MOD_COMMANDS_LOG_TAIL_MAX :: 2 * 1024 * 1024
+MOD_METRICS_SAVE_INTERVAL :: 5 * time.Second
 
 MOD_DISPLAY_ONLY_CAPS :: Mod_Caps{.Display, .Read_State, .Focus}
 
@@ -288,6 +289,8 @@ Mod_Host_State :: struct {
 	reaping:             [dynamic]Mod_Reap_Entry,
 	last_action_ts:      map[string]time.Tick, // last user-triggered mod.action per mod_id
 	prompt_wait:         Mod_Prompt_Wait,
+	metrics_dirty:       bool,
+	last_metrics_save:   time.Time,
 }
 
 @(private)
@@ -464,6 +467,9 @@ mod_host_reap_pending :: proc() {
 
 mod_host_stop_all :: proc() {
 	if !mod_host.init do return
+	if mod_host.metrics_dirty {
+		mod_state_save()
+	}
 	a := runtime.heap_allocator()
 	for &h in mod_host.hosts {
 		if h.keepalive_fd >= 0 {
@@ -540,6 +546,8 @@ mod_host_reset :: proc(dir_override := "", no_spawn := false) {
 	mod_host.test_window_set = false
 	delete(mod_host.prompt_wait.mod_id, a)
 	mod_host.prompt_wait = {}
+	mod_host.metrics_dirty = false
+	mod_host.last_metrics_save = {}
 	mod_actions_clear_all()
 	mod_prompt_clear_state()
 }
@@ -1543,6 +1551,14 @@ mod_state_save :: proc() {
 	}
 	strings.write_string(&b, "}}\n")
 	_, _ = mod_write_file_atomic(base, MOD_STATE_FILE, strings.to_string(b))
+	mod_host.metrics_dirty = false
+	mod_host.last_metrics_save = time.now()
+}
+
+mod_host_flush_metrics :: proc() {
+	if mod_host.init && mod_host.metrics_dirty {
+		mod_state_save()
+	}
 }
 
 // ---- mod metrics, 20-mod active agent cap, archival & undo circuit breaker (#191 item 11) ----
@@ -1584,35 +1600,65 @@ mod_host_record_use :: proc(mod_id: string, duration_ms: i64 = 0, is_error := fa
 	if duration_ms > 0 do r.total_ms += duration_ms
 	if now > r.last_used_ts do r.last_used_ts = now
 	if r.first_seen_ts == 0 && now > 0 do r.first_seen_ts = now
-	mod_state_save()
+	mod_host.metrics_dirty = true
+}
+
+// Returns true if any registered mod declares a "commands.*" metric.
+mod_any_uses_command_metric :: proc() -> bool {
+	if !mod_host.init do return false
+	for _, r in mod_host.mods {
+		dm := mod_display_manifest(r)
+		if dm != nil && strings.has_prefix(dm.metric, "commands.") do return true
+	}
+	return false
+}
+
+// Scans commands.log tail ONCE and builds a map[command_type]count.
+mod_build_command_counts :: proc(allocator := context.temp_allocator) -> (counts: map[string]int, ok: bool) {
+	counts = make(map[string]int, 16, allocator)
+	p := event_log_path()
+	if p == "" {
+		base := mod_base_dir(context.temp_allocator)
+		if base != "" do p = fmt.tprintf("%s/commands.log", base)
+	}
+	if p == "" do return counts, true
+	raw, rok := curator_read_tail_nofollow(p, MOD_COMMANDS_LOG_TAIL_MAX, context.temp_allocator)
+	if !rok || raw == "" do return counts, true
+	prefix := `"type":"`
+	rest := raw
+	for {
+		idx := strings.index(rest, prefix)
+		if idx < 0 do break
+		after := rest[idx + len(prefix):]
+		end := strings.index_byte(after, '"')
+		if end < 0 do break
+		cmd_name := after[:end]
+		if cmd_name != "" {
+			if cmd_name in counts {
+				counts[cmd_name] += 1
+			} else {
+				counts[strings.clone(cmd_name, allocator)] = 1
+			}
+		}
+		rest = after[end + 1:]
+	}
+	return counts, true
 }
 
 // Computes live metric value for built-in core metrics:
 //   - "commands.<name>": count of command events with type=<name> in commands.log tail
 //   - "status_since.<status>" or "status_since.<status>_ms": total elapsed ms across open tabs in that status
-mod_compute_live_metric :: proc(metric_name: string, now := time.Time{}) -> (val: f64, ok: bool) {
+mod_compute_live_metric :: proc(metric_name: string, now := time.Time{}, cmd_counts: ^map[string]int = nil) -> (val: f64, ok: bool) {
 	if metric_name == "" do return -1, false
 	if strings.has_prefix(metric_name, "commands.") {
 		cmd_name := metric_name[len("commands."):]
 		if cmd_name == "" || strings.contains_any(cmd_name, "\"\\\n\r") do return -1, false
-		p := event_log_path()
-		if p == "" {
-			base := mod_base_dir(context.temp_allocator)
-			if base != "" do p = fmt.tprintf("%s/commands.log", base)
+		if cmd_counts != nil {
+			return f64(cmd_counts^[cmd_name]), true
 		}
-		if p == "" do return 0, true
-		raw, rok := curator_read_tail_nofollow(p, MOD_COMMANDS_LOG_TAIL_MAX, context.temp_allocator)
-		if !rok || raw == "" do return 0, true
-		needle := fmt.tprintf(`"type":"%s"`, cmd_name)
-		count := 0
-		rest := raw
-		for {
-			idx := strings.index(rest, needle)
-			if idx < 0 do break
-			count += 1
-			rest = rest[idx + len(needle):]
-		}
-		return f64(count), true
+		counts, cok := mod_build_command_counts(context.temp_allocator)
+		if !cok do return 0, true
+		return f64(counts[cmd_name]), true
 	}
 	if strings.has_prefix(metric_name, "status_since.") {
 		target := metric_name[len("status_since."):]
@@ -1646,7 +1692,7 @@ mod_compute_live_metric :: proc(metric_name: string, now := time.Time{}) -> (val
 	return -1, false
 }
 
-mod_effective_current_metric :: proc(r: ^Mod_Record) -> f64 {
+mod_effective_current_metric :: proc(r: ^Mod_Record, cmd_counts: ^map[string]int = nil) -> f64 {
 	if r == nil do return -1
 	dm := mod_display_manifest(r)
 	metric := dm != nil ? dm.metric : ""
@@ -1654,7 +1700,7 @@ mod_effective_current_metric :: proc(r: ^Mod_Record) -> f64 {
 		return f64(r.error_count_total)
 	}
 	if metric != "" {
-		if v, ok := mod_compute_live_metric(metric); ok {
+		if v, ok := mod_compute_live_metric(metric, {}, cmd_counts); ok {
 			return v
 		}
 	}
@@ -1758,9 +1804,11 @@ mod_policy_accepts :: proc(cand: ^Mod_Snapshot, approved: ^Mod_Snapshot, origin:
 }
 
 // Single gate for offering a validated snapshot to a Mod_Record.
-// Takes ownership of `snap` (heap-allocated). NEVER touches `r.hold`.
+// Takes ownership of `snap` (heap-allocated). NEVER touches `r.hold` except when an
+// already-approved agent mod exceeds the 20-mod active cap on startup (preserves approval
+// and holds disabled instead of wiping approved_hash).
 @(private = "file")
-mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, persisted_approved_hash := "") -> (ok: bool, err: string) {
+mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, persisted_approved_hash := "", record_ledger := true) -> (ok: bool, err: string) {
 	s := snap
 	if r.first_seen_ts == 0 {
 		mt := r.dir != "" ? curator_file_mtime(r.dir) : 0
@@ -1779,10 +1827,7 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 		return true, ""
 	}
 	if persisted_approved_hash != "" && s.hash == persisted_approved_hash {
-		if mod_would_exceed_agent_cap(r, s.manifest, r.hold) {
-			mod_snapshot_free(&s)
-			return false, MOD_AGENT_CAP_ERROR
-		}
+		over_cap := mod_would_exceed_agent_cap(r, s.manifest, r.hold)
 		if r.has_approved do mod_snapshot_free(&r.approved)
 		r.approved = s
 		r.has_approved = true
@@ -1791,6 +1836,12 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 			r.has_candidate = false
 		}
 		r.drift = false
+		if over_cap {
+			// Preserve approval on startup over-cap: hold disabled instead of wiping approved_hash.
+			r.hold = .Disabled
+			mod_history_push(r, "held disabled at startup: active agent-made mod limit reached (20)")
+			mod_state_save()
+		}
 		return true, ""
 	}
 	if mod_policy_accepts(&s, r.has_approved ? &r.approved : nil, origin) {
@@ -1809,7 +1860,7 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 		r.error_count = 0
 		mod_state_save()
 		diff_summary := fmt.tprintf("mod %s v%s caps=%s", r.approved.manifest.id, r.approved.manifest.version, mod_caps_json(r.approved.manifest.capabilities, context.temp_allocator))
-		if r.dir != "" {
+		if record_ledger && r.dir != "" {
 			_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, who, why, diff_summary, .Active, .Recorded)
 		}
 		if origin == .Agent && safety_dial_of(.Mods) == .Free && r.hold == .None {
@@ -1826,7 +1877,7 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 	r.candidate = s
 	r.has_candidate = true
 	diff_summary := fmt.tprintf("mod %s v%s caps=%s", r.candidate.manifest.id, r.candidate.manifest.version, mod_caps_json(r.candidate.manifest.capabilities, context.temp_allocator))
-	if r.dir != "" {
+	if record_ledger && r.dir != "" {
 		_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, who, why, diff_summary, .Pending, .Recorded)
 	}
 	notify_failed(fmt.tprintf("Mod %s needs approval", r.id), fmt.tprintf("%s — approve in Atlas → Skills & Mods", diff_summary))
@@ -1836,7 +1887,7 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 // Reads a mod directory from disk, validates syntax, and offers the snapshot through mod_offer.
 // On read/parse/syntax failure, records disk_error while keeping r.approved untouched!
 @(private = "file")
-mod_refresh :: proc(id: string, persisted_approved_hash := "") -> (ok: bool, err: string) {
+mod_refresh :: proc(id: string, persisted_approved_hash := "", record_ledger := true) -> (ok: bool, err: string) {
 	if !mod_id_ok(id) do return false, "invalid mod_id"
 	root := mod_mods_dir(context.temp_allocator)
 	if root == "" do return false, "no mods directory"
@@ -1861,7 +1912,7 @@ mod_refresh :: proc(id: string, persisted_approved_hash := "") -> (ok: bool, err
 	delete(r.disk_error, a)
 	r.disk_error = ""
 	who := snap.manifest.created_by != "" ? snap.manifest.created_by : "user"
-	ook, oerr := mod_offer(r, snap, .Disk, who, "loaded from disk", persisted_approved_hash)
+	ook, oerr := mod_offer(r, snap, .Disk, who, "loaded from disk", persisted_approved_hash, record_ledger = record_ledger)
 	if !ook {
 		r.disk_error = mod_sanitize_label(oerr, 240, a)
 		mod_history_push(r, fmt.tprintf("load refused: %s", r.disk_error))
@@ -1961,6 +2012,10 @@ mod_host_tick :: proc() {
 	// 2. Expire timed-out mod_ui_prompt requests.
 	if mod_host.prompt_wait.active && time.tick_diff(time.tick_now(), mod_host.prompt_wait.deadline) <= 0 {
 		mod_prompt_finish(false, "", "timeout")
+	}
+	// 3. Flush debounced mod metrics writes every 5 seconds.
+	if mod_host.metrics_dirty && (mod_host.last_metrics_save == {} || time.diff(mod_host.last_metrics_save, time.now()) >= MOD_METRICS_SAVE_INTERVAL) {
+		mod_state_save()
 	}
 }
 
@@ -2127,6 +2182,13 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 	for id, _ in mod_host.mods do append(&ids, id)
 	slice.sort(ids[:])
 
+	cmd_counts: map[string]int
+	cmd_counts_ptr: ^map[string]int = nil
+	if mod_any_uses_command_metric() {
+		cmd_counts, _ = mod_build_command_counts(context.temp_allocator)
+		cmd_counts_ptr = &cmd_counts
+	}
+
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"enabled":`)
 	strings.write_string(&b, state.settings.mods_enabled ? "true" : "false")
@@ -2149,7 +2211,7 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		approved_caps := r.has_approved ? r.approved.manifest.capabilities : Mod_Caps{}
 		pending_caps := r.has_candidate ? r.candidate.manifest.capabilities : Mod_Caps{}
 		err_txt := r.last_error != "" ? r.last_error : r.disk_error
-		cur_metric := mod_effective_current_metric(r)
+		cur_metric := mod_effective_current_metric(r, cmd_counts_ptr)
 
 		if idx > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"id":`)
@@ -2448,8 +2510,12 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 		r.has_candidate = false
 		r.drift = false
 	}
+	was_archived := r.archived
 	r.hold = .None
 	r.archived = false
+	if was_archived {
+		r.last_used_ts = time.now()._nsec / 1_000_000_000
+	}
 	r.error_count = 0
 	if r.approved.manifest.baseline_metric >= 0 && r.baseline_metric < 0 {
 		r.baseline_metric = r.approved.manifest.baseline_metric
@@ -2534,8 +2600,9 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 		r.prev_manifest_toml = ""
 		r.prev_init_lua = ""
 		r.has_prev_backup = false
-		// Refresh snapshot from disk while keeping r.hold = .Disabled.
-		_, _ = mod_refresh(c.id)
+		// Refresh snapshot from disk while keeping r.hold = .Disabled (do NOT record a new
+		// agent ledger entry that would dilute the mod undo circuit breaker).
+		_, _ = mod_refresh(c.id, record_ledger = false)
 		reverted = true
 	}
 	mod_state_save()
@@ -2601,7 +2668,6 @@ apply_mod_report_error :: proc(c: Mod_Report_Error, caller: Caller) -> (Result, 
 		if r, ok := mod_host.mods[caller.mod_id]; ok && mod_status(r) == .Loaded {
 			r.error_count = 0
 		}
-		mod_host_record_use(caller.mod_id, 0, false)
 		return {
 			ok   = true,
 			data = fmt.tprintf(`{{"mod_id":"%s","disabled":false}}`, caller.mod_id),

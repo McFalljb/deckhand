@@ -999,7 +999,12 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 		mod_start := caller.kind == .Mod ? time.tick_now() : time.Tick{}
 		r, changed = apply(cmd, caller, request_id)
 		if caller.kind == .Mod && mod_id_ok(caller.mod_id) {
-			if _, is_err_report := cmd.(Mod_Report_Error); !is_err_report {
+			is_housekeeping := false
+			#partial switch _ in cmd {
+			case Mod_Report_Error, Mod_Register_Action:
+				is_housekeeping = true
+			}
+			if !is_housekeeping {
 				elapsed_ms := i64(time.duration_milliseconds(time.tick_since(mod_start)))
 				mod_host_record_use(caller.mod_id, elapsed_ms, !r.ok)
 			}

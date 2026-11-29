@@ -403,14 +403,76 @@ Set_Unread :: struct {
 	unread:        bool,
 }
 
+@(private = "file")
+tab_overlay_harness :: proc(tab: Tab) -> (Harness, bool) {
+	#partial switch k in tab.kind {
+	case Pi_Tab:
+		return .Pi, true
+	case Claude_Tab:
+		return k.harness, true
+	}
+	return .Pi, false
+}
+
+@(private = "file")
+prog_summary_status_mark :: proc(s: Prog_Summary) -> Status_Mark {
+	switch s.state {
+	case .None:    return .None
+	case .Idle:    return .Idle
+	case .Done:    return .Done
+	case .Error:   return .Error
+	case .Working: return s.progress >= 0 ? .Progress : .Working
+	case .Blocked:
+		switch s.kind {
+		case .Permission: return .Permission
+		case .Question:   return .Question
+		case .Auth:       return .Auth
+		case .None:       return .Waiting
+		}
+	}
+	return .None
+}
+
+@(private = "file")
+prog_summary_apply_status_mark :: proc(s: ^Prog_Summary, m: Status_Mark) {
+	switch m {
+	case .None:       s.state = .None;    s.kind = .None
+	case .Idle:       s.state = .Idle;    s.kind = .None
+	case .Exited:     s.state = .Idle;    s.kind = .None
+	case .Done:       s.state = .Done;    s.kind = .None
+	case .Error:      s.state = .Error;   s.kind = .None
+	case .Working:    s.state = .Working; s.kind = .None
+	case .Progress:   s.state = .Working; s.kind = .None
+	case .Waiting:    s.state = .Blocked; s.kind = .None
+	case .Permission: s.state = .Blocked; s.kind = .Permission
+	case .Question:   s.state = .Blocked; s.kind = .Question
+	case .Auth:       s.state = .Blocked; s.kind = .Auth
+	}
+}
+
 status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 	#partial switch c in cmd {
 	case Program_Status:
 		s, tab, _ := find_tab(c.tab_id)
 		if tab == nil do return fail("no such tab"), false
+		sum := c.summary
+		if h, has_h := tab_overlay_harness(tab^); has_h {
+			sample := sum.msg
+			if sample == "" {
+				sample = sum.title
+			} else if sum.title != "" {
+				sample = fmt.tprintf("%s %s", sum.title, sum.msg)
+			}
+			if sample != "" {
+				core_mark := prog_summary_status_mark(sum)
+				if mapped, matched := harness_overlay_eval_status(h, core_mark, sample); matched {
+					prog_summary_apply_status_mark(&sum, mapped)
+				}
+			}
+		}
 		was := tab.prog.state
-		now := c.summary.state
-		changed := prog_summary_differs(tab.prog, c.summary) || tab.prog.progress != c.summary.progress
+		now := sum.state
+		changed := prog_summary_differs(tab.prog, sum) || tab.prog.progress != sum.progress
 		if !s.home && !status_bridge_owns(tab^) && was != now {
 			busy :: proc(x: Prog_State) -> bool {return x == .Working || x == .Blocked}
 			switch {
@@ -433,14 +495,14 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 				notify_session(s, tab, .Finished, tab_shown = true)
 			}
 		}
-		prog_summary_set(&tab.prog, c.summary)
+		prog_summary_set(&tab.prog, sum)
 		// OSC 7501 turn.finished fallback for agent tabs without active hooks (e.g. Agy, plain Codex).
 		if ct, is_claude := tab.kind.(Claude_Tab); is_claude && ct.turn == .Unknown && was == .Working && now != .Working {
 			switch now {
 			case .Idle, .Done:
-				emit_event(Turn_Finished_Event{session_id = s.id, tab_id = tab.id, harness = harness_word(ct.harness), status = "idle", question = c.summary.kind == .Question, ts = time.now()})
+				emit_event(Turn_Finished_Event{session_id = s.id, tab_id = tab.id, harness = harness_word(ct.harness), status = "idle", question = sum.kind == .Question, ts = time.now()})
 			case .Blocked:
-				emit_event(Turn_Finished_Event{session_id = s.id, tab_id = tab.id, harness = harness_word(ct.harness), status = "waiting", question = c.summary.kind == .Question, ts = time.now()})
+				emit_event(Turn_Finished_Event{session_id = s.id, tab_id = tab.id, harness = harness_word(ct.harness), status = "waiting", question = sum.kind == .Question, ts = time.now()})
 			case .Error:
 				emit_event(Turn_Finished_Event{session_id = s.id, tab_id = tab.id, harness = harness_word(ct.harness), status = "error", ts = time.now()})
 			case .Working, .None:

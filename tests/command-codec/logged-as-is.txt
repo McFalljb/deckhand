@@ -116,6 +116,7 @@ Ledger_Check.kind
 Ledger_List.kind
 Ledger_Record.id
 Ledger_Record.who_actor
+Ledger_Undo.id
 List_Dir.path
 List_Dir.since
 List_Worktrees.path

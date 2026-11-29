@@ -855,6 +855,7 @@ Command :: union {
 	Ledger_List,
 	Ledger_Check,
 	Ledger_Record,
+	Ledger_Undo,
 	Set_Safety_Dial,
 	Set_Atlas_Learns,
 	Set_Mods_Enabled,
@@ -864,7 +865,7 @@ Command :: union {
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
 // replace and go-to-line fields).
-FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "settings", "settings_page", "shortcuts", "editor_find", "editor_replace", "editor_goto", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt"}
+FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_memory_search", "settings", "settings_page", "shortcuts", "editor_find", "editor_replace", "editor_goto", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt"}
 
 Result :: struct {
 	ok:              bool,
@@ -1541,7 +1542,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if !c.open {
 			if !state.home_open do return {ok = true}, false
 			state.home_open = false
-			if state.focus_widget == "agent_input" do state.focus_widget = ""
+			if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {
+				state.focus_widget = ""
+			}
 			return {ok = true}, true
 		}
 		ht, sr := home_start(caller)
@@ -1661,6 +1664,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_ledger_check(c)
 	case Ledger_Record:
 		return apply_ledger_record(c)
+	case Ledger_Undo:
+		return apply_ledger_undo(c, caller)
 	case Set_Safety_Dial:
 		return apply_set_safety_dial(c)
 	case Set_Atlas_Learns:

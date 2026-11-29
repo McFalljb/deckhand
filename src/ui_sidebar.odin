@@ -84,24 +84,13 @@ column_widths :: proc() -> (left, right: f32) {
 	return
 }
 
-// The divider under (x, y) framebuffer px: 0 left, 1 right, 2 the agent
-// drawer's left edge, -1 none. Each grabs DIVIDER_HIT across its line; the
-// drawer's reaches no further into its terminal than the terminal's padding.
+// The divider under (x, y) framebuffer px: 0 left, 1 right, -1 none.
 divider_at :: proc(x, y: f32) -> int {
 	if y < px(TAB_STRIP_H) || palette_is_open() || menu.open do return -1
 	l, r := column_widths()
 	half := px(DIVIDER_HIT) / 2
-	right_end := ui_win_w // the right column's outer side: the window's, or a pinned drawer's edge
-	if state.home_open && drawer_laid_out {
-		if d := clay.GetElementData(clay.ID("drawer")); d.found {
-			b := d.boundingBox
-			if y >= b.y && y < b.y + b.height && abs(x - b.x) <= half do return 2
-			if state.layout.drawer_pinned do right_end = b.x
-		}
-	}
 	if l > 0 && abs(x - l * app.dpi) <= half do return 0
-	covered := state.home_open && !state.layout.drawer_pinned // under the sliding drawer
-	if r > 0 && !covered && abs(x - (right_end - r * app.dpi)) <= half do return 1
+	if r > 0 && abs(x - (ui_win_w - r * app.dpi)) <= half do return 1
 	return -1
 }
 
@@ -111,20 +100,12 @@ divider_press :: proc(which: int, x: f32, clicks: int) {
 		switch which {
 		case 0: ui_do(core.Set_Layout{left_width = core.LEFT_WIDTH_DEFAULT})
 		case 1: ui_do(core.Set_Layout{right_width = core.RIGHT_WIDTH_DEFAULT})
-		case 2: ui_do(core.Set_Layout{drawer_width = core.DRAWER_WIDTH_DEFAULT})
 		}
 		return
 	}
 	l, r := column_widths()
 	w := which == 0 ? l : r
 	most: f32 = which == 0 ? core.LEFT_MAX : core.RIGHT_MAX
-	if which == 2 do w, most = drawer_w() / app.dpi, core.DRAWER_WIDTH_MAX
-	// beside a pinned drawer the panels take only the room the centre leaves:
-	// the drawer keeps its width, so the line stays under the pointer
-	if which == 1 && state.layout.drawer_pinned && state.home_open && drawer_laid_out {
-		room := ui_win_w / app.dpi - l - drawer_w() / app.dpi - CENTRE_MIN
-		most = clamp(math.floor(room), w, core.RIGHT_MAX)
-	}
 	divider = {active = true, which = which, x0 = x, w0 = w, value = w, most = most}
 	app.redraw = true
 }
@@ -134,7 +115,6 @@ divider_move :: proc(x: f32) {
 	switch divider.which {
 	case 0: divider.value = clamp(math.round(divider.w0 + dx), core.LEFT_MIN, divider.most)
 	case 1: divider.value = clamp(math.round(divider.w0 - dx), core.RIGHT_MIN, divider.most)
-	case 2: divider.value = clamp(math.round(divider.w0 - dx), core.DRAWER_WIDTH_MIN, divider.most)
 	}
 	app.redraw = true
 }
@@ -144,18 +124,15 @@ divider_move :: proc(x: f32) {
 // change) saves nothing: not the width a small window or the room drew.
 divider_release :: proc() {
 	l, r := column_widths()
-	dw := math.round(drawer_w() / app.dpi)
 	which := divider.which
 	moved := divider.value != divider.w0
 	divider.active = false
 	app.redraw = true
 	if !moved do return
 	if which == 0 && !state.layout.left_open do return // hidden mid-drag (⌘B): keep the saved width
-	if which == 2 && !state.home_open do return // shut mid-drag (⌘J): the same
 	switch which {
 	case 0: ui_do(core.Set_Layout{left_width = l})
 	case 1: ui_do(core.Set_Layout{right_width = r})
-	case 2: ui_do(core.Set_Layout{drawer_width = dw})
 	}
 }
 
@@ -639,8 +616,10 @@ sidebar :: proc(cs: ^core.Open_Session, h: f32) {
 		if clay.UI(clay.ID("sidebar_top"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(TAB_STRIP_H))}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}}}) {
 			lights_buttons(px(LIGHTS_X + LIGHTS_W + SP_2 - SP_2)) // the column's padding is SP_2
 		}
-		left_tabs_switch() // Sessions | Files | Settings
+		left_tabs_switch() // Sessions | Files | Jobs
 		gap(SP_2)
+		atlas_sidebar_button(row_w)
+		if core.atlas_offered() do gap(SP_2)
 		if state.layout.left_tab == .Jobs {
 			jobs_panel(row_w) // ui_jobs.odin
 			return
@@ -666,6 +645,81 @@ sidebar :: proc(cs: ^core.Open_Session, h: f32) {
 			else do tree_list(cs, text_w_max, row_w)
 		}
 		if attention do attention_footer(text_w_max) // the way back, always in view
+	}
+}
+
+// Prominent accent-blue Atlas button directly under Sessions | Files | Jobs (always visible).
+// Clicking toggles the dedicated Atlas Page (Set_Home{open = !state.home_open}).
+@(private = "file")
+atlas_sidebar_button :: proc(row_w: f32) {
+	if !core.atlas_offered() do return
+	th := theme()
+	id := clay.ID("homebutton")
+	ch := &state.agent
+	active := state.home_open
+	hov := ui_hover == Hit(Hit_Home{})
+	needs := !active && core.agent_needs_user()
+
+	bg_col := th.accent
+	if active do bg_col = mix(th.accent, th.bg_app, 0.14)
+	else if hov do bg_col = mix(th.accent, th.text_on_accent, 0.12)
+
+	ring_col := core.Rgba{}
+	ring_w: u16 = 0
+	if active {
+		ring_col = with_alpha(th.text_on_accent, 0.75)
+		ring_w = pu(2)
+	} else if needs {
+		ring_col = with_alpha(th.waiting, 0.9)
+		ring_w = pu(2)
+	}
+
+	// Reserve room for icon, status dot, and optional unread pill so label clips cleanly at any width.
+	extra_w := px(2 * SP_3 + ICON_SIZE_SM + SP_2 + DOT + SP_2)
+	unread_str := ""
+	if !active && ch.unread > 0 {
+		unread_str = ch.unread > 99 ? "99+" : fmt.tprint(ch.unread)
+		extra_w += max(px(BADGE_H), text_w(unread_str, FONT_UI_SMALL | FONT_BOLD) + px(2 * SP_1 + 2)) + px(SP_2)
+	}
+	label_room := max(f32(0), row_w - extra_w)
+
+	if clay.UI(id)({
+		layout = {
+			sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H + 4))},
+			padding = {pu(SP_3), pu(SP_3), 0, 0},
+			childGap = pu(SP_2),
+			childAlignment = {y = .Center},
+		},
+		backgroundColor = cc(bg_col),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(ring_col), width = ring_w > 0 ? {ring_w, ring_w, ring_w, ring_w, 0} : {}},
+	}) {
+		icon(.File_Agent, th.text_on_accent, ICON_SIZE_SM)
+		if label_room > px(12) {
+			clay.TextDynamic(clip(core.agent_name(), label_room, WEIGHT_BOLD), txt(th.text_on_accent, WEIGHT_BOLD))
+		}
+		spacer()
+		if ht := core.home_tab(); ht != nil {
+			switch {
+			case ht.waiting:
+				dot(th.waiting)
+			case ht.agent == .Working:
+				status_mark_el({dot = .Running, progress = -1})
+			case ht.agent == .Error:
+				dot(th.error)
+			case ht.status == .Running:
+				dot(with_alpha(th.text_on_accent, 0.65))
+			}
+		}
+		if unread_str != "" {
+			if clay.UI(clay.ID("agent_unread"))({
+				layout = {sizing = {clay.SizingFit({min = px(BADGE_H)}), clay.SizingFixed(px(BADGE_H))}, padding = {pu(SP_1 + 1), pu(SP_1 + 1), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+				backgroundColor = cc(with_alpha(th.text_on_accent, 0.24)),
+				cornerRadius = clay.CornerRadiusAll(px(BADGE_H / 2)),
+			}) {
+				clay.TextDynamic(unread_str, {textColor = cc(th.text_on_accent), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
+			}
+		}
 	}
 }
 
@@ -1541,6 +1595,7 @@ sidebar_hit :: proc() -> Hit {
 sidebar_click :: proc(hit: Hit, at: [2]f32) {
 	#partial switch h in hit {
 	case Hit_Chat:
+		if state.home_open do ui_do(core.Set_Home{open = false})
 		if c := core.chats_project(); c != nil do ui_do(core.Open_Session_Cmd{c.id, string(h)})
 	case Hit_Group:
 		path := string(h)
@@ -1573,6 +1628,7 @@ sidebar_click :: proc(hit: Hit, at: [2]f32) {
 		case:                 ui_do(core.Set_Sidebar_View{view = core.Sidebar_View(h)})
 		}
 	case Hit_Open_Row:
+		if state.home_open do ui_do(core.Set_Home{open = false})
 		// the Attention view's: where ⌥⌘A would go in it (its tab of its tier)
 		if state.sidebar.view == .Attention {
 			attention_go(u64(h))
@@ -1749,7 +1805,7 @@ sidebar_drop :: proc(paths: []string, x, y: f32) {
 		return
 	}
 	tab: ^core.Tab
-	if !(state.home_open && inside(clay.ID("drawer"), x, y)) {
+	if !atlas_page_shown() {
 		if t := active_view(); t != nil && in_pane(t, x, y) do tab = core.active_tab()
 	}
 	if tab == nil || len(paths) == 0 do return

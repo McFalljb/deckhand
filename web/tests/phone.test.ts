@@ -248,3 +248,10 @@ test("panels on a phone: a fold is that session's own, never another session's",
   f.toggle(1, "todos");
   assert.equal(f.has(1, "todos"), false);
 });
+
+test("Atlas desktop navigation: leaving Atlas sends set_home{open:false} on desktop only when homeOpen is true", async () => {
+  const { desktopLeaveAtlasCmd } = await import("../src/app/phone.ts");
+  assert.deepEqual(desktopLeaveAtlasCmd(false, true), { type: "set_home", open: false });
+  assert.equal(desktopLeaveAtlasCmd(false, false), null, "already closed: no command");
+  assert.equal(desktopLeaveAtlasCmd(true, true), null, "phone never alters core home_open");
+});

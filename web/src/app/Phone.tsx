@@ -17,10 +17,11 @@ import { FilesPanel, FileTab } from "./Files.tsx";
 import { covering, setTermFont, termFontSize, TermPane, type TermHandle } from "./Term.tsx";
 import { applyMods } from "../phoneinput.ts";
 import { agentName, toggleAtlas } from "./Bars.tsx";
+import { AtlasPage, AtlasSidebarButton } from "./AtlasPage.tsx";
 import { unreadCount } from "./Bell.tsx";
 import { TabBars } from "./TabBars.tsx";
 import { modeBadge } from "./harness.ts";
-import { ATLAS_START, atlasNeedsStart, atlasShown, composeSend, drawerShown, PanelFolds, panelView, phoneSessionItems, sessionPanels } from "./phone.ts";
+import { atlasShown, composeSend, drawerShown, PanelFolds, panelView, phoneSessionItems, sessionPanels } from "./phone.ts";
 
 const enc = new TextEncoder();
 const SELECT_ROWS = 5000; // Select text: the last rows of the scrollback and the screen
@@ -56,8 +57,9 @@ export function PhoneHome() {
           Jobs
         </button>
       </div>
+      {atlasShown(app.store.homeSession, app.store.web) ? <div class="phone-atlas-bar"><AtlasSidebarButton compact /></div> : null}
       <div class="phone-body">{deck ? <Deck /> : jobs ? <div class="sidebar"><JobsPanel /></div> : <Sidebar width={0} onResize={() => {}} forceSessions />}</div>
-      {drawerShown(app.phone, app.overlay, !!app.store.homeOpen) ? <PhoneAtlas /> : null}
+      {drawerShown(app.phone, app.overlay, !!app.store.homeOpen) ? <AtlasPage phone /> : null}
     </div>
   );
 }
@@ -162,7 +164,7 @@ export function PhoneSession({ id }: { id: number }) {
           )}
         </div>
       )}
-      {drawerShown(app.phone, app.overlay, !!store.homeOpen) ? <PhoneAtlas /> : null}
+      {drawerShown(app.phone, app.overlay, !!store.homeOpen) ? <AtlasPage phone /> : null}
     </div>
   );
 }
@@ -301,39 +303,6 @@ function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | null }; 
         )}
       </div>
     </>
-  );
-}
-
-// Atlas on a phone: the whole screen under its own bar (Close is where Back is), typed into and
-// scrolled like a session's terminal. Its own: the Mac's drawer (the core's home_open) never covers
-// the phone (phone.ts drawerShown).
-function PhoneAtlas() {
-  const app = useApp();
-  const term = useRef<TermHandle | null>(null);
-  const home = app.store.session(app.store.homeSession);
-  const tab = home ? app.store.tabs(home.id)[0] : undefined;
-  const name = agentName(app);
-  return (
-    <aside class="drawer phone" aria-label={name}>
-      <header class="phone-bar">
-        <IconButton icon="back" label={`Close ${name}`} run={() => toggleAtlas(app)} />
-        <div class="bar-text">
-          <div class="bar-title">{name}</div>
-        </div>
-      </header>
-      {tab && !atlasNeedsStart(tab.status) ? (
-        <PhoneTerminal tab={tab} term={term} inDrawer />
-      ) : (
-        // start_home: the Mac's drawer and keyboard stay as they are (opening and closing here never
-        // touch them either)
-        <div class="empty atlas-start">
-          <p>{name} isn't running.</p>
-          <button type="button" class="btn primary" onClick={() => app.run(ATLAS_START)}>
-            Start {name}
-          </button>
-        </div>
-      )}
-    </aside>
   );
 }
 

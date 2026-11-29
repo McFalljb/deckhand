@@ -54,6 +54,7 @@ usage_page_open :: proc() {
 		ui_hover = nil
 		deck.on = false
 		settings_page_off()
+		if state.home_open do ui_do(core.Set_Home{open = false})
 		upage.top = true
 		if core.cur_view() != nil do ui_run(core.Show_No_Session{})
 		upage.on = true

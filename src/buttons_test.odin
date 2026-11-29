@@ -317,17 +317,16 @@ hide_left_during_drag_keeps_width :: proc(t: ^testing.T) {
 
 // The agent drawer's left edge is a column divider (2) in both modes: a
 // press there resizes the drawer even over Atlas's running terminal (which
-// takes the presses a few px further in), the width is saved as laid out,
-// and a double-click resets it.
+// Dedicated Atlas Page replaces the old slide-out drawer: opening Set_Home lays out
+// atlas_page, atlas_head, atlas_term, and atlas_inspector in the centre, and closing hides it.
 @(test)
 drawer_edge_resizes_not_terminal :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
 	if !testing.expect(t, bt_ui(), "fonts") do return
-	core.home_root = fmt.aprintf("%s/pd-drawer-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	core.home_root = fmt.aprintf("%s/pd-atlas-page-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	os.make_directory_all(core.home_root)
 	defer {
-		// shut, slid out at once: later layouts start without the drawer
-		state.home_open, state.layout.drawer_pinned = false, false
+		state.home_open = false
 		state.settings.reduce_motion = true
 		_ = ui_layout(1600, 900)
 		for _, x in core.terms do core.reader_stop_and_close(x)
@@ -337,72 +336,30 @@ drawer_edge_resizes_not_terminal :: proc(t: ^testing.T) {
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	testing.expect(t, core.agent_term() != nil, "Atlas's terminal")
-	state.settings.reduce_motion = true // in place, not sliding
-	for pinned in ([]bool{false, true}) {
-		state.layout.drawer_pinned = pinned
-		state.layout.drawer_width = core.DRAWER_WIDTH_DEFAULT
-		_ = ui_layout(1600, 900)
-		d := clay.GetElementData(clay.ID("drawer"))
-		term := clay.GetElementData(clay.ID("drawer_term"))
-		if !testing.expectf(t, d.found && term.found, "pinned=%v: drawer laid out", pinned) do continue
-		x, y := d.boundingBox.x, term.boundingBox.y + term.boundingBox.height / 2 // over the terminal
-		testing.expectf(t, divider_at(x + 2, y) == 2, "pinned=%v: the edge is a divider", pinned)
-		testing.expectf(t, divider_at(x - 2, y) == 2, "pinned=%v: just outside the edge too", pinned)
-		testing.expectf(t, divider_at(x + px(TERM_PAD), y) == -1, "pinned=%v: the terminal's first column is not", pinned)
-		// a press on the edge starts the drag; the terminal does not get it
-		e := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x + 2, mouse_y = y}
-		app.clicks = 1
-		testing.expectf(t, drawer_event(&e), "pinned=%v: the drawer takes the press", pinned)
-		testing.expectf(t, divider.active && divider.which == 2, "pinned=%v: a drag of the drawer's edge (%v)", pinned, divider)
-		divider_move(x + 2 - 100)
-		_ = ui_layout(1600, 900)
-		testing.expectf(t, clay.GetElementData(clay.ID("drawer")).boundingBox.width == 520, "pinned=%v: live width", pinned)
-		divider_release()
-		core.inbox_drain()
-		testing.expectf(t, state.layout.drawer_width == 520, "pinned=%v: saved %v", pinned, state.layout.drawer_width)
-		// a double-click resets it
-		app.clicks = 2
-		_ = ui_layout(1600, 900)
-		e.mouse_x = clay.GetElementData(clay.ID("drawer")).boundingBox.x
-		drawer_event(&e)
-		core.inbox_drain()
-		testing.expectf(t, !divider.active && state.layout.drawer_width == core.DRAWER_WIDTH_DEFAULT, "pinned=%v: reset, %v", pinned, state.layout.drawer_width)
-		// the clamps (moved from the drawer-resize scene): its minimum, 320; the room there is:
-		// sliding over, 70% of the space right of the left column (0.7 * 1300); pinned, what
-		// the panels (320) and the centre's minimum (360) leave of 1300
-		Clamp :: struct {
-			dx:   f32,
-			want: f32,
-		}
-		for c in ([]Clamp{{400, 320}, {-2000, pinned ? 620 : 910}}) {
-			app.clicks = 1
-			_ = ui_layout(1600, 900)
-			e.mouse_x = clay.GetElementData(clay.ID("drawer")).boundingBox.x + 2
-			drawer_event(&e)
-			divider_move(e.mouse_x + c.dx)
-			divider_release()
-			core.inbox_drain()
-			testing.expectf(t, state.layout.drawer_width == c.want, "pinned=%v: dragged %v, width %v, want %v", pinned, c.dx, state.layout.drawer_width, c.want)
-		}
-	}
+	_ = ui_layout(1600, 900)
+	p := clay.GetElementData(clay.ID("atlas_page"))
+	term := clay.GetElementData(clay.ID("atlas_term"))
+	head := clay.GetElementData(clay.ID("atlas_head"))
+	insp := clay.GetElementData(clay.ID("atlas_inspector"))
+	testing.expect(t, p.found && term.found && head.found && insp.found, "Atlas Page laid out with header, terminal, and inspector")
+	_, _, tw, th, tok := atlas_term_rect()
+	testing.expect(t, tok && tw > 100 && th > 100, "Atlas terminal has a valid bounding rect")
+	// Closing Atlas Page removes it from layout
+	r = core.run_command(core.Set_Home{open = false}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	_ = ui_layout(1600, 900)
+	_, _, _, _, still := atlas_term_rect()
+	testing.expect(t, !still, "Atlas terminal rect is gone once Atlas Page closes")
 }
 
-// Review fixes: a bare click on a divider saves nothing (not even the width a
-// small window clamped it to), and beside a pinned drawer at its room limit
-// the panels' divider cannot grow into the drawer (the drawer keeps its
-// width; the line stays under the pointer up to the limit).
+// Review fix: a bare click on a left/right column divider saves nothing (not even the width a
+// small window clamped it to), and dragging the right column divider updates right_width cleanly.
 @(test)
 divider_bare_click_and_pinned_panels :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
 	if !testing.expect(t, bt_ui(), "fonts") do return
-	core.home_root = fmt.aprintf("%s/pd-divider-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(core.home_root)
 	defer {
-		state.home_open, state.layout.drawer_pinned = false, false
-		state.settings.reduce_motion = true
-		_ = ui_layout(1600, 900)
-		for _, x in core.terms do core.reader_stop_and_close(x)
-		core.home_root = ""
+		state.home_open = false
 		divider = {}
 	}
 	// a small window draws the columns narrower than saved; a bare click keeps the saved widths
@@ -416,50 +373,13 @@ divider_bare_click_and_pinned_panels :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.layout.left_width, 480)
 	testing.expect_value(t, state.layout.right_width, 560)
 	state.layout.left_width, state.layout.right_width = core.LEFT_WIDTH_DEFAULT, core.RIGHT_WIDTH_DEFAULT
-	// pinned at its room limit (1300 - 320 - 360 = 620), saved wider
-	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	state.settings.reduce_motion = true
-	state.layout.drawer_pinned = true
-	state.layout.drawer_width = 1000
 	_ = ui_layout(1600, 900)
-	testing.expect_value(t, drawer_w(), 620)
-	divider_press(2, 0, 1) // a bare click on the drawer's edge
-	divider_release()
-	core.inbox_drain()
-	testing.expect_value(t, state.layout.drawer_width, 1000)
-	// saved as a drag of its edge leaves it: at the limit
-	state.layout.drawer_width = 620
-	_ = ui_layout(1600, 900)
-	// the panels' divider dragged 100 px wider: no room, the drawer keeps 620
 	x := clay.GetElementData(clay.ID("right")).boundingBox.x
-	divider_press(1, x, 1)
-	divider_move(x - 100)
-	_ = ui_layout(1600, 900)
-	testing.expect_value(t, drawer_w(), 620)
-	testing.expect_value(t, clay.GetElementData(clay.ID("right")).boundingBox.x, x)
-	divider_release()
-	core.inbox_drain()
-	testing.expect_value(t, state.layout.right_width, 320)
-	// narrower by 40, then wider by 100: back to the limit (320), the line under the pointer until then
-	_ = ui_layout(1600, 900)
 	divider_press(1, x, 1)
 	divider_move(x + 40)
 	divider_release()
 	core.inbox_drain()
 	testing.expect_value(t, state.layout.right_width, 280)
-	_ = ui_layout(1600, 900)
-	x = clay.GetElementData(clay.ID("right")).boundingBox.x
-	divider_press(1, x, 1)
-	divider_move(x - 30)
-	_ = ui_layout(1600, 900)
-	testing.expect_value(t, clay.GetElementData(clay.ID("right")).boundingBox.x, x - 30)
-	divider_move(x - 100)
-	divider_release()
-	core.inbox_drain()
-	testing.expect_value(t, state.layout.right_width, 320)
-	_ = ui_layout(1600, 900)
-	testing.expect_value(t, drawer_w(), 620)
 }
 
 // The input method's candidate window follows the job sheet's caret (the

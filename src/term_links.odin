@@ -360,10 +360,10 @@ term_links_frame :: proc() {
 	t, at := pane_view(hit_pane()), agent_view() // the terminal of the pane under the pointer (panes.odin)
 	p := app.pointer
 	none := [2]f32{-1e9, -1e9}
-	in_drawer := state.home_open && inside(clay.ID("drawer"), p.x, p.y)
+	in_atlas := atlas_page_shown()
 	on := false
-	if t != nil && term_link_tick(t, in_drawer || over_overlay() ? none : p) do on = true
-	if at != nil && term_link_tick(at, state.home_open && inside(clay.ID("drawer_term"), p.x, p.y) && !over_overlay() ? p : none) do on = true
+	if t != nil && term_link_tick(t, in_atlas || over_overlay() ? none : p) do on = true
+	if at != nil && term_link_tick(at, in_atlas && inside(clay.ID("atlas_term"), p.x, p.y) && !over_overlay() ? p : none) do on = true
 	for _, x in term_views do if x != t && x != at && x.link_on do term_link_clear(x)
 	if on {
 		link_cursor = true
@@ -371,7 +371,7 @@ term_links_frame :: proc() {
 	} else if link_cursor {
 		link_cursor = false
 		// back to the text cursor only over a terminal's text (elsewhere the chrome sets it)
-		over := (t != nil && !in_drawer && in_pane(t, p.x, p.y)) || (at != nil && state.home_open && inside(clay.ID("drawer_term"), p.x, p.y))
+		over := (t != nil && !in_atlas && in_pane(t, p.x, p.y)) || (at != nil && in_atlas && inside(clay.ID("atlas_term"), p.x, p.y))
 		if over && !over_overlay() && sapp.get_mouse_cursor() == .POINTING_HAND do sapp.set_mouse_cursor(.IBEAM)
 	}
 }

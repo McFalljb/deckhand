@@ -1419,7 +1419,7 @@ app_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	if e.type == .MOUSE_DOWN && app_bar_click(a, e.mouse_x, e.mouse_y) do return true
 	if a.pid == 0 do return false
 	overlay := palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || bell_open()
-	covered := overlay || (state.home_open && inside(clay.ID("drawer"), e.mouse_x, e.mouse_y))
+	covered := overlay || atlas_page_shown()
 	o := app_snap(r) // the frame's origin (app_draw)
 	x, y := (e.mouse_x - o.x) / app.dpi, (e.mouse_y - o.y) / app.dpi
 	// inspecting: the mouse over the tab is Deckhand's (hover shows a box's

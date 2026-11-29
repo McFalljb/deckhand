@@ -52,7 +52,7 @@ From left to right:
   [The Settings page](#the-settings-page).
 - **The right column** (⌥⌘B): panels that the session's pi publishes, such as its todo list,
   background shells and subagents. Click a panel's heading to fold it.
-- **Atlas's drawer** (⌘J): slides in from the right, or stays as its own column when pinned.
+- **Atlas Page** (⌘J): opens a dedicated full-centre Atlas workspace from the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs`, with Atlas's terminal alongside a companion inspector for **Memory** search, **Changes & Safety** (Safety Dial, master switches, emergency pauses, Change Log with one-click **Undo**, and **Check Integrity**), **Jobs**, and **Skills & Mods**.
 
 The top bar holds, from left to right: show/hide the left column (⌘B), New chat (⌘N), the
 search pill (⌘K), the session's tabs with **+** (new shell tab, ⌘T) and its **⌄** menu (new
@@ -2455,15 +2455,14 @@ button is hidden and ⌘J says so), running in the drawer, that can see and driv
 Deckhand for you ("open the api project's last session", "which sessions are waiting?", "tell me
 when the build session finishes").
 
-- **To open or hide the drawer**, press ⌘J, or click Atlas at the far right of the top bar. If
-  the drawer is open but the keyboard is elsewhere, ⌘J gives it the keyboard first. ⌘W hides it
-  too. Clicking in the centre hides a sliding drawer.
-- **To pin it** as its own column, click 📌 in its header (the palette: "Dock the agent's
-  drawer"). Click again to slide it over the right side again.
-- **To resize it**, drag its left edge; double-click the edge to reset.
-- **The header** shows its status (starting…, working…, needs you, error, stopped) and its model.
-- The top bar's Atlas button counts the runs that finished while the drawer was shut, and is
-  tinted while Atlas waits for you. While Deckhand is in the background, Atlas finishing or
+- **To open or close the Atlas Page**, click the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs`, or press ⌘J. Selecting any project or session in the sidebar, clicking **×**, or pressing Escape (when not typing in Atlas's terminal) returns to your session. ⌘W also closes it when Atlas's terminal has keyboard focus. (Older scripts and saved workspaces that reference "Dock the agent's drawer" remain supported.)
+- **The header** shows Atlas's status (starting…, working…, needs you, error, stopped), a quick **Safety Dial** segmented pill (**Strict** | **Balanced** | **Free**), **Pause Learning** / **Pause Mods** emergency pause pills, **Model**, **Restart** / **Start**, and a **Hide Panel** / **Panel** toggle for the right companion inspector.
+- **Companion inspector tabs**:
+  - **Memory**: live FTS5 search across Claude Code, pi, and Codex transcripts, memory notes, and skills, inline context expansion, and **Rebuild Index**.
+  - **Changes & Safety**: master switches (**Atlas learns**, **Mods enabled**), per-area **Safety Dial**, emergency pauses (**Pause Learning** / **Pause Mods** — paired web/phone clients can trigger emergency pauses and one-click Undo, while resuming pauses and changing the dial remain local-Mac-only), a live **Change Log** with one-click **Undo** (`ledger_undo`) on undoable file changes, and **Check Integrity** (`ledger_check`).
+  - **Jobs**: Atlas's scheduled jobs with **Run now** and **New job…**.
+  - **Skills & Mods**: tracked skills and Lua mods from the shared provenance ledger.
+- The sidebar's blue **Atlas** button shows Atlas's live working/waiting status dot and counts runs that finished while Atlas was closed. While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
 - **Where it works**: Atlas starts in your [main folder](#your-folders), or in the data dir's
   `home/` while no main folder is set or it cannot be reached; never in your home folder (`~`),

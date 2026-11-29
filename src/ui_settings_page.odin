@@ -178,6 +178,7 @@ sp_open :: proc(section: Maybe(core.Setting_Section)) {
 		ui_hover = nil // the pane's hover is not the page's
 		deck.on = false // the Deck view gives way; the session under it stays under the page
 		usage_page_off() // and the Usage page
+		if state.home_open do ui_do(core.Set_Home{open = false}) // and the Atlas Page
 		spage.sel, spage.top = -1, true
 		// as the Deck view: no session on screen, so no pane is laid out or gets a key (waits for
 		// the core's answer: the page shows at once, on a separate core too)
@@ -465,7 +466,7 @@ settings_page_event :: proc(e: ^sapp.Event) -> bool {
 			return true
 		}
 	case .MOUSE_SCROLL:
-		if !inside(clay.ID("spage"), e.mouse_x, e.mouse_y) || (state.home_open && inside(clay.ID("drawer"), e.mouse_x, e.mouse_y)) do return false
+		if !inside(clay.ID("spage"), e.mouse_x, e.mouse_y) || atlas_page_shown() do return false
 		chrome_scroll_event(e) // applied at the next layout (chrome_scroll.odin)
 		app.redraw = true
 		return true

@@ -10069,6 +10069,38 @@ Ledger_Record.c	dump	Ledger_Record{id="https://user:pass@host939.example.com/a/l
 Ledger_Record.c	p.wire	=dump
 Ledger_Record.c	ui.wire	=p.wire
 Ledger_Record.c	clone	same
+Ledger_Undo.zero	log	{"type":"ledger_undo"}
+Ledger_Undo.zero	red	=log
+Ledger_Undo.zero	wire	=log
+Ledger_Undo.zero	var	{"ledger_undo":{"change_id":0,"id":"","since_ts":0}}
+Ledger_Undo.zero	dump	Ledger_Undo{change_id=0, id="", since_ts=0}
+Ledger_Undo.zero	p.wire	=dump
+Ledger_Undo.zero	ui.wire	=p.wire
+Ledger_Undo.zero	clone	same
+Ledger_Undo.a	log	{"type":"ledger_undo","change_id":43,"id":"s943 \"q\\\" \n\t ✓","since_ts":45}
+Ledger_Undo.a	red	=log
+Ledger_Undo.a	wire	=log
+Ledger_Undo.a	var	{"ledger_undo":{"change_id":43,"id":"s943 \"q\\\" \n\t ✓","since_ts":45}}
+Ledger_Undo.a	dump	Ledger_Undo{change_id=43, id="s943 \"q\\\" \n\t ✓", since_ts=45}
+Ledger_Undo.a	p.wire	=dump
+Ledger_Undo.a	ui.wire	=p.wire
+Ledger_Undo.a	clone	same
+Ledger_Undo.b	log	{"type":"ledger_undo","change_id":5000000942,"id":"timer wk943: wait"}
+Ledger_Undo.b	red	=log
+Ledger_Undo.b	wire	=log
+Ledger_Undo.b	var	{"ledger_undo":{"change_id":5000000942,"id":"timer wk943: wait","since_ts":-3}}
+Ledger_Undo.b	dump	Ledger_Undo{change_id=5000000942, id="timer wk943: wait", since_ts=-3}
+Ledger_Undo.b	p.wire	ok Ledger_Undo{change_id=5000000942, id="timer wk943: wait", since_ts=0}
+Ledger_Undo.b	ui.wire	=p.wire
+Ledger_Undo.b	clone	same
+Ledger_Undo.c	log	{"type":"ledger_undo","change_id":5000000942,"id":"https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag"}
+Ledger_Undo.c	red	=log
+Ledger_Undo.c	wire	=log
+Ledger_Undo.c	var	{"ledger_undo":{"change_id":5000000942,"id":"https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag","since_ts":-3}}
+Ledger_Undo.c	dump	Ledger_Undo{change_id=5000000942, id="https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag", since_ts=-3}
+Ledger_Undo.c	p.wire	ok Ledger_Undo{change_id=5000000942, id="https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag", since_ts=0}
+Ledger_Undo.c	ui.wire	=p.wire
+Ledger_Undo.c	clone	same
 Set_Safety_Dial.zero	log	{"type":"set_safety_dial","area":"mods","level":"balanced"}
 Set_Safety_Dial.zero	red	=log
 Set_Safety_Dial.zero	wire	=log
@@ -10542,6 +10574,7 @@ mod.action	parse.digest	593ae407de5ba700 41
 ledger_list	parse.digest	c0dbc52b96ac306a 31
 ledger_check	parse.digest	c0ece383f5acbb5f 31
 ledger_record	parse.digest	75bcca4150fd719f 71
+ledger_undo	parse.digest	570d6c6f9cf4f6fd 41
 set_safety_dial	parse.digest	0c5d4ae577805718 31
 set_atlas_learns	parse.digest	66781d633ba7fcf0 21
 set_mods_enabled	parse.digest	3d24f00993064a54 21

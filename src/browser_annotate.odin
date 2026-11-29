@@ -717,7 +717,7 @@ annot_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 		return true
 	}
 	overlay := palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open()
-	covered := overlay || (state.home_open && inside(clay.ID("drawer"), e.mouse_x, e.mouse_y))
+	covered := overlay || atlas_page_shown()
 	if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && !covered {
 		if cinside("annot_toggle", e.mouse_x, e.mouse_y) {
 			annot_set(b, !a.on)

@@ -42,7 +42,7 @@ assert_screen title: Fix the demo build
 assert_screen project: demo
 shot agent/send-to-atlas
 # the Model button: pi's selector in Atlas's terminal
-clickid drawer_model
+clickid atlas_model
 waitfor [model selector] 5000
 assert_state focus.id agent_input
 shot agent/model-selector
@@ -52,7 +52,7 @@ type atlas model
 assert_palette 0 action:agent_model
 key escape
 wait 200
-clickid drawer_term
+clickid atlas_term
 eventually
 assert_state focus.id agent_input
 # a run that ends while the drawer is shut: unread, read on opening
@@ -81,13 +81,12 @@ key enter
 eventually
 assert_state agent.needs_user false
 assert_screen answered: main
-# pinned as a column; the terminal follows
-clickid drawer_pin
-eventually
-assert_state layout.drawer_pinned true
-shot agent/pinned
-clickid drawer_pin
-wait 400
+# toggle the Atlas companion inspector panel
+clickid atlas_insp_toggle
+wait 200
+shot agent/inspector-hidden
+clickid atlas_insp_toggle
+wait 200
 # the Settings page's Atlas & jobs: the prompt file, the model
 key comma cmd
 wait 300

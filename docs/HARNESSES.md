@@ -428,8 +428,10 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   `totalTokens` (which pi's `calculateContextTokens()` reads for the context meter) tracks ACP
   `usage_update.used` (and updates the model's `contextWindow` from `usage_update.size`), falling
   back to a per-round average when `usage_update` is absent on multi-round turns so summed tool-step
-  totals cannot blow past 100%. pi's summaries (compaction, branch summaries) are answered
-  without agy; replays (`disableContinuation`) are refused.
+  totals cannot blow past 100%. Automatic threshold/overflow compaction in pi (`session_before_compact`)
+  is cancelled because agy compacts its own context internally (preventing repeated no-op compactions);
+  manual `/compact` and branch summaries are answered with a note without calling agy; replays
+  (`disableContinuation`) are refused.
 - **Locks and pruning** (`lib/agy-lock.ts`): a session's lock and `accounts.json.lock` are
   written to a temp file and hard-linked into place, so they appear whole and only when no lock is
   there; a lock with no content counts as held for 2 s. A stale lock (its pid gone) is renamed

@@ -188,10 +188,13 @@ export default function antigravity(pi: ExtensionAPI) {
 			await Promise.all([...live.values()].map(({ ag }) => ag.closeAll()));
 		});
 
-		// pi's compaction would ask agy for a summary of what agy already holds: pi keeps a note instead
+		// agy manages its own context window and compacts internally: cancel pi's automatic
+		// threshold/overflow compaction so it never loops against agy's unchanged contextUsed.
+		// Manual /compact keeps a short note in pi's transcript without asking agy for a summary.
 		pi.on("session_before_compact", (event: any, ctx: ExtensionContext) => {
 			const p = ctx.model?.provider;
 			if (!p || ![...live.values()].some(({ ag }) => ag.provider.id === p) || !event?.preparation) return undefined;
+			if (event.reason === "threshold" || event.reason === "overflow") return { cancel: true };
 			return { compaction: { summary: SUMMARY_TEXT, firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } };
 		});
 

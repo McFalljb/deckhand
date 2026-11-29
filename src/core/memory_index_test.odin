@@ -374,3 +374,91 @@ memory_index_incremental_and_date_filters :: proc(t: ^testing.T) {
 		testing.expect_value(t, int(o["total"].(json.Float)), 1)
 	}
 }
+
+@(test)
+memory_index_bm25_benchmark :: proc(t: ^testing.T) {
+	root := mem_test_dir("bench")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	acct_a := fmt.tprintf("%s/claude", root)
+	for d in ([]string{ddir, notes, acct_a}) do os.make_directory_all(d)
+
+	old_state := state
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	defer {
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	state.settings.home_dir = notes
+	claude_accounts_gen += 1
+
+	Bench_Doc :: struct {
+		rel:  string,
+		body: string,
+	}
+	docs := [?]Bench_Doc{
+		{"memory/doc01.md", "# Odin SQLite FTS5\nPrefers Odin for native macOS apps and SQLite FTS5 for local zero-LLM search.\n"},
+		{"memory/doc02.md", "# Cache Permissions\nDeckhand stores its local search cache in memory-index.db with 0600 permissions and WAL mode.\n"},
+		{"memory/doc03.md", "# App Nap\nInvestigated macOS App Nap timer throttling when window is minimized or occluded.\n"},
+		{"memory/doc04.md", "# Bracketed Paste\nFixed ghostty terminal bracketed paste handling for multi-line prompts in Claude tabs.\n"},
+		{"memory/doc05.md", "# Session Holder\nAdded session holder handover verification so running PTYs survive core upgrades.\n"},
+		{"skills/worktree/SKILL.md", "# Worktree Discipline\nIsolate every feature branch in its own git worktree; never touch main checkout or pop stashes.\n"},
+		{"skills/canary/SKILL.md", "# Deploy Canary\nRun canary rollout with automatic rollback on elevated p99 latency or 5xx error spike.\n"},
+		{"skills/fencing/SKILL.md", "# Prompt Fencing\nWrap untrusted transcript excerpts in explicit data fences and redact secrets before returning.\n"},
+	}
+	for d in docs {
+		testing.expect(t, mem_write(fmt.tprintf("%s/%s", notes, d.rel), d.body))
+	}
+
+	ui := Caller{kind = .UI}
+	rb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expect(t, rb.ok)
+
+	Bench_Query :: struct {
+		q:      string,
+		expect: string, // substring of expected title
+	}
+	queries := [?]Bench_Query{
+		{"SQLite FTS5 local zero-LLM search", "doc01.md"},
+		{"memory-index.db 0600 WAL mode", "doc02.md"},
+		{"App Nap timer throttling minimized", "doc03.md"},
+		{"ghostty bracketed paste multi-line", "doc04.md"},
+		{"session holder handover PTYs survive", "doc05.md"},
+		{"git worktree isolate feature branch", "worktree/SKILL.md"},
+		{"canary rollout rollback p99 latency", "canary/SKILL.md"},
+		{"untrusted transcript data fences redact", "fencing/SKILL.md"},
+	}
+
+	hits_at_5 := 0
+	rr_sum := 0.0
+	for bq in queries {
+		res := run_command(Memory_Search{query = bq.q, limit = 5}, ui)
+		testing.expect(t, res.ok)
+		if o, ok := mem_parse_data(t, res.data); ok {
+			hits := o["hits"].(json.Array)
+			for h, idx in hits {
+				title, _ := h.(json.Object)["title"].(json.String)
+				if strings.contains(string(title), bq.expect) {
+					hits_at_5 += 1
+					rr_sum += 1.0 / f64(idx + 1)
+					break
+				}
+			}
+		}
+	}
+	recall5 := f64(hits_at_5) / f64(len(queries))
+	mrr := rr_sum / f64(len(queries))
+	testing.expectf(t, recall5 >= 0.90, "expected recall@5 >= 0.90, got %.3f", recall5)
+	testing.expectf(t, mrr >= 0.80, "expected MRR >= 0.80, got %.3f", mrr)
+}

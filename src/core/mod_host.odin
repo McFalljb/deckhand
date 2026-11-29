@@ -1616,10 +1616,15 @@ mod_any_uses_command_metric :: proc() -> bool {
 // Scans commands.log tail ONCE and builds a map[command_type]count.
 mod_build_command_counts :: proc(allocator := context.temp_allocator) -> (counts: map[string]int, ok: bool) {
 	counts = make(map[string]int, 16, allocator)
-	p := event_log_path()
-	if p == "" {
-		base := mod_base_dir(context.temp_allocator)
-		if base != "" do p = fmt.tprintf("%s/commands.log", base)
+	p := ""
+	if mod_host.dir_override != "" {
+		p = fmt.tprintf("%s/commands.log", strings.trim_right(mod_host.dir_override, "/"))
+	} else {
+		p = event_log_path()
+		if p == "" {
+			base := mod_base_dir(context.temp_allocator)
+			if base != "" do p = fmt.tprintf("%s/commands.log", base)
+		}
 	}
 	if p == "" do return counts, true
 	raw, rok := curator_read_tail_nofollow(p, MOD_COMMANDS_LOG_TAIL_MAX, context.temp_allocator)

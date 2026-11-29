@@ -651,3 +651,58 @@ test("memory extension: core memory_write, remember, and frozen memory_loaded sn
 		assert.equal(seen.filter((c) => c.type === "memory_loaded").length, 1);
 	});
 });
+
+test("memory extension: papercut_report sends Recall-only report to core and respects readonly", async () => {
+	assert.equal(browserRefusal({ type: "papercut_report", target_kind: "tool", target_name: "rg", what_tried: "a", expected: "b", actual: "c" }), undefined);
+
+	const root = mkVault();
+	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+		const pi = piRules();
+		const seen: any[] = [];
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			seen.push(req.command);
+			if (req.command.type === "papercut_report") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							id: "pc_a1b2c3d4",
+							target_kind: req.command.target_kind,
+							target_name: req.command.target_name,
+							file: `papercuts/${req.command.target_kind}.md`,
+							tier: "recall",
+							change_id: 9,
+						},
+					},
+				});
+			}
+		});
+
+		const pcTool = pi.tools().find((t) => t.name === "papercut_report")!.tool;
+		await assert.rejects(
+			() => pcTool.execute("p0", { target_kind: "tool", target_name: "rg", what_tried: "a", expected: "b", actual: "c" }),
+			/requires a live Deckhand connection/,
+		);
+
+		pi.events.emit(CONTROL_READY, true);
+		const res = await pcTool.execute("p1", {
+			target_kind: "deckhand",
+			target_name: "memory_write",
+			what_tried: "add entry",
+			expected: "ok",
+			actual: "missing flag hint",
+			suggested_fix: "clarify usage",
+		});
+		assert.match(res.content[0].text, /pc_a1b2c3d4/);
+		assert.match(res.content[0].text, /\[recall\]/);
+		assert.equal(seen[0].type, "papercut_report");
+		assert.equal(seen[0].harness, "pi");
+		assert.equal(seen[0].suggested_fix, "clarify usage");
+	});
+});

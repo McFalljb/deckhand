@@ -1767,3 +1767,53 @@ memory_cli_write_remember_loaded_and_hooks :: proc(t: ^testing.T) {
 	testing.expect_value(t, get_text(hso_cx, "hookEventName"), "SessionStart")
 	testing.expect(t, strings.contains(get_text(hso_cx, "additionalContext"), "Uses git worktrees"))
 }
+
+@(test)
+cli_papercut_and_review :: proc(t: ^testing.T) {
+	// 1. papercut report
+	f1: Fake
+	f1.replies["papercut_report"] = `{"ok":true,"data":{"id":"pc_12345678","target_kind":"tool","target_name":"rg","file":"papercuts/tool.md","tier":"recall","change_id":1}}`
+	c1 := test_ctx(&f1)
+	testing.expect_value(t, run(&c1, {
+		"papercut", "--target", "tool", "--name", "rg",
+		"--tried", "rg --foo", "--expected", "matches", "--actual", "unknown flag", "--fix", "use -e",
+	}), 0)
+	testing.expect_value(t, len(f1.sent), 1)
+	testing.expect(t, strings.contains(f1.sent[0], `"type":"papercut_report"`))
+	testing.expect(t, strings.contains(f1.sent[0], `"target_kind":"tool"`))
+	testing.expect(t, strings.contains(f1.sent[0], `"suggested_fix":"use -e"`))
+
+	// 2. papercut list
+	f2: Fake
+	f2.replies["papercut_list"] = `{"ok":true,"data":{"total":1,"groups":[],"entries":[]}}`
+	c2 := test_ctx(&f2)
+	testing.expect_value(t, run(&c2, {"papercut", "list", "--target", "tool", "--limit", "10"}), 0)
+	testing.expect_value(t, len(f2.sent), 1)
+	testing.expect(t, strings.contains(f2.sent[0], `"type":"papercut_list"`))
+	testing.expect(t, strings.contains(f2.sent[0], `"limit":10`))
+
+	// 3. review digest, run --dry-run, status
+	f3: Fake
+	f3.replies["review_digest"] = `{"ok":true,"data":{"signal_count":0,"should_review":false}}`
+	f3.replies["review_run"] = `{"ok":true,"data":{"launched":false,"dry_run":true,"skipped":false,"signal_count":1}}`
+	c3 := test_ctx(&f3)
+	testing.expect_value(t, run(&c3, {"review", "digest", "--harness", "pi", "--session-id", "s1"}), 0)
+	testing.expect(t, strings.contains(f3.sent[0], `"type":"review_digest"`))
+
+	c4 := test_ctx(&f3)
+	testing.expect_value(t, run(&c4, {"review", "run", "--dry-run", "--harness", "claude"}), 0)
+	testing.expect(t, strings.contains(f3.sent[1], `"type":"review_run"`))
+	testing.expect(t, strings.contains(f3.sent[1], `"dry_run":true`))
+
+	c5 := test_ctx(&f3)
+	testing.expect_value(t, run(&c5, {"review", "status"}), 0)
+	testing.expect_value(t, f3.sent[2], `{"type":"review_digest"}`)
+
+	// 4. Usage errors return exit 2 and send nothing
+	fe: Fake
+	ce1 := test_ctx(&fe)
+	testing.expect_value(t, run(&ce1, {"papercut", "--target", "bogus", "--name", "x", "--tried", "a", "--expected", "b", "--actual", "c"}), 2)
+	ce2 := test_ctx(&fe)
+	testing.expect_value(t, run(&ce2, {"review", "bogus"}), 2)
+	testing.expect_value(t, len(fe.sent), 0)
+}

@@ -122,7 +122,7 @@ memory_source_is_untrusted :: proc(src: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_sanitize_tag :: proc(s: string) -> string {
 	t := strings.trim_space(s)
 	if t == "" do return ""
@@ -224,23 +224,29 @@ memory_parse_entry_line :: proc(line: string) -> (e: Memory_Entry, ok: bool) {
 // ---- paths & safe atomic file I/O ----
 
 @(private = "package")
-memory_store_dir :: proc(allocator := context.temp_allocator) -> string {
+memory_notes_root_dir :: proc(allocator := context.temp_allocator) -> string {
 	main_root := state.settings.home_dir
 	if main_root == "" do main_root = notes_root()
 	if main_root == "" do main_root = notes_env_user()
 	if main_root == "" do return ""
-	trimmed := strings.trim_right(main_root, "/")
+	return strings.clone(strings.trim_right(main_root, "/"), allocator)
+}
+
+@(private = "package")
+memory_store_dir :: proc(allocator := context.temp_allocator) -> string {
+	trimmed := memory_notes_root_dir(context.temp_allocator)
+	if trimmed == "" do return ""
 	return fmt.aprintf("%s/memory", trimmed, allocator = allocator)
 }
 
-@(private = "file")
+@(private = "package")
 memory_is_symlink_path :: proc(path: string) -> bool {
 	sb: posix.stat_t
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	return posix.lstat(cpath, &sb) == .OK && posix.S_ISLNK(sb.st_mode)
 }
 
-@(private = "file")
+@(private = "package")
 memory_ensure_dir_nofollow :: proc(dir: string) -> (real_dir: string, err: string) {
 	if dir == "" do return "", "notes root is not configured"
 	if memory_is_symlink_path(dir) do return "", "memory directory is a symlink"
@@ -255,7 +261,7 @@ memory_ensure_dir_nofollow :: proc(dir: string) -> (real_dir: string, err: strin
 	return strings.trim_right(r, "/"), ""
 }
 
-@(private = "file")
+@(private = "package")
 memory_read_text_nofollow :: proc(path: string, allocator := context.temp_allocator) -> (text: string, exists: bool, err: string) {
 	if path == "" do return "", false, "invalid path"
 	if memory_is_symlink_path(path) do return "", false, "refused symlink in memory store"
@@ -312,7 +318,7 @@ memory_path_has_dotdot :: proc(path: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_write_atomic :: proc(mem_dir, path, body: string) -> (ok: bool, err: string) {
 	if memory_write_fail_hook != nil && memory_write_fail_hook(path) {
 		return false, "injected memory write failure"
@@ -420,7 +426,7 @@ memory_is_space_rune :: proc(r: rune) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_clean_single_line :: proc(s: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	prev_space := false
@@ -551,7 +557,7 @@ memory_check_forgotten :: proc(mem_dir, text: string) -> (matched: string, hit: 
 	return "", false, ""
 }
 
-@(private = "file")
+@(private = "package")
 memory_today_utc :: proc() -> string {
 	y, m, d := time.date(time.now())
 	return fmt.tprintf("%04d-%02d-%02d", y, int(m), d)
@@ -662,7 +668,7 @@ memory_locate_entry :: proc(mem_dir, id: string) -> (loc: Memory_Located, err: s
 	return {}, ""
 }
 
-@(private = "file")
+@(private = "package")
 memory_who_label :: proc(caller: Caller) -> string {
 	if memory_is_local_user(caller) do return "user"
 	switch caller.kind {

@@ -2182,7 +2182,15 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `<data_dir>/ledger-backups/`) and governed by your local-only Safety Dial
   (`strict`, `balanced`, `free`), master switches (`atlas_learns`, `mods_enabled`), and
   emergency pauses (`learning_paused`, `mods_paused`, which can be paused from a paired
-  browser and resumed locally).
+  browser and resumed locally). End-of-session reviews (`review_digest`, `review_run`,
+  `set_review_enabled`, `set_review_budget`) run a deterministic, model-free digest builder across
+  Claude Code, pi, and Codex transcripts (extracting corrections, post-interrupt/denied turns,
+  fail-then-succeed commands, repeated prompts, and Recall-only `papercut_report` /
+  `papercut_list` friction reports under `<notes root>/memory/papercuts/`), skip empty sessions,
+  use a user-editable `<notes root>/prompts/review.md` (tracked in the ledger as `.Prompt` and
+  protected from agent edits), enforce a rolling 24h token budget
+  (`<data_dir>/metrics/review-budget.json`), and auto-pause learning with a notification if the
+  7-day agent undo rate exceeds 30%.
 - **Session-note reminder** (`notes`, off by default): reminds the session to update its session
   note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see
   [Your folders](#your-folders)). Useful only if you keep session notes.

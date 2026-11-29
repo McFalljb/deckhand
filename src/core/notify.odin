@@ -224,6 +224,18 @@ notify_job_finished :: proc(ev: Job_Finished) {
 	inbox_submit(Notify_Post{job = ev}, {kind = .Internal})
 }
 
+// Main thread: posts a prominent Atlas warning (e.g. review circuit breaker auto-pause)
+// directly to the bell regardless of group mute.
+@(private = "package")
+notify_atlas_warning :: proc(job_id, title, summary: string) -> bool {
+	return notice_post({
+		kind    = .Job_Needs_You,
+		job_id  = strings.clone(job_id),
+		title   = strings.clone(title),
+		summary = strings.clone(summary),
+	}, any_group = true)
+}
+
 // ---- commands ----
 
 Notifications_List :: struct { 	// query: the entries, newest first (titles and ids)

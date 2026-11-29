@@ -128,6 +128,9 @@ MOD_DENIED_COMMANDS := [?]string {
 	"memory_write",
 	"remember",
 	"memory_loaded",
+	"papercut_report",
+	"papercut_list",
+	"review_digest",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.

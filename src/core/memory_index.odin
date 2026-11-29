@@ -2597,3 +2597,36 @@ memory_rebuild_apply :: proc(c: Memory_Rebuild, caller: Caller) -> (r: Result, c
 	)
 	return {ok = true, data = data}, false
 }
+
+// Fast non-blocking FTS5 lookup used by the deterministic review digest builder to detect
+// whether a user prompt repeats a topic from an earlier indexed transcript (excluding the
+// current transcript path). Never blocks for sync and never returns raw paths.
+@(private = "package")
+memory_has_prior_transcript_match :: proc(query, exclude_path: string) -> bool {
+	tokens := memory_fts_tokens(query)
+	if len(tokens) < 2 do return false
+	// Use up to 6 distinctive tokens with AND to avoid false positives on common words.
+	lim := min(len(tokens), 6)
+	fts_expr := memory_fts_expr(tokens[:lim], use_or = false)
+	if fts_expr == "" do return false
+
+	db_path := memory_db_path()
+	if db_path == "" || !os.exists(db_path) do return false
+	db, oerr := memory_open_db(db_path)
+	if oerr != "" do return false
+	defer sq.close(db)
+
+	stmt, perr := sq.prepare_any(db, `
+		SELECT 1
+		FROM chunks_fts
+		JOIN chunks c ON c.rowid = chunks_fts.rowid
+		WHERE chunks_fts MATCH ?1 AND c.kind = 'transcript' AND c.source_path != ?2
+		LIMIT 1
+	`)
+	if perr != "" do return false
+	defer sq.finalize(stmt)
+
+	sq.bind_text(stmt, 1, fts_expr)
+	sq.bind_text(stmt, 2, exclude_path)
+	return sq.step(stmt) == sq.ROW
+}

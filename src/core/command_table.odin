@@ -362,6 +362,13 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "set_mods_enabled", args = "on", does = "turn the Lua mods master switch on or off; local user only", who = .User_Here},
 	{type = "set_learning_paused", args = "paused", does = "emergency pause (local user or paired browser/hub) or resume (local user only) all Atlas learning writers without losing state; user only", who = .User},
 	{type = "set_mods_paused", args = "paused", does = "emergency pause (local user or paired browser/hub) or resume (local user only) all Lua mods without losing state; user only", who = .User},
+	// Atlas A3 end-of-session review loop, deterministic digest builder, papercuts & circuit breakers (review_loop.odin; #192 A3)
+	{type = "papercut_report", args = "target_kind, target_name, what_tried, expected, actual, suggested_fix?, project?, harness?, session_id?", does = "report a tool, skill, or Deckhand papercut into Recall-only <notes_root>/memory/papercuts/<target_kind>.md (never auto-loaded into USER.md/MEMORY.md) after secret/injection write scans, ledger recording, and FTS5 refresh", who = .Own_Session},
+	{type = "papercut_list", args = "target_kind?, project?, limit?", does = "list recent papercuts grouped by (target_kind, target_name) with counts for end-of-session reviews and weekly reports. Never broadcast in an event", who = .Query},
+	{type = "review_digest", args = "session_id?, harness?, project?, transcript_path?", does = "build and return the deterministic, redacted, data-fenced end-of-session review digest (no model) along with signal_count, should_review, daily token budget, and weekly undo circuit-breaker status. Never broadcast in an event", who = .Query},
+	{type = "review_run", args = "session_id?, harness?, project?, transcript_path?, dry_run?", does = "trigger an end-of-session review (restricted to memory_write,skill_write with no_shell and no_network), enforcing atlas_learns, learning_paused, review_enabled, daily token budget, and >30% weekly undo circuit breaker; dry_run returns the digest and restricted job spec without launching an LLM; user only", who = .User},
+	{type = "set_review_enabled", args = "on", does = "turn the Atlas end-of-session review loop on or off; local user only", who = .User_Here},
+	{type = "set_review_budget", args = "tokens", does = "set the daily rolling 24h token budget for Atlas end-of-session reviews (0 resets to default 50000); local user only", who = .User_Here},
 }
 
 command_spec :: proc(type: string) -> ^Command_Spec {

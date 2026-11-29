@@ -1332,6 +1332,31 @@ ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude
 	return n
 }
 
+// Counts agent-authored .Memory and .Skill changes and reverts within `window_secs` (default 7 days)
+// for the Atlas review circuit breaker (>30% weekly undo rate auto-pauses learning).
+@(private = "package")
+ledger_weekly_undo_stats :: proc(window_secs: i64 = 7 * 86400) -> (total_agent_changes, reverted_changes: int) {
+	now := time.now()._nsec / 1_000_000_000
+	cutoff := now - window_secs
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+	for ch in ledger_store.data.changes {
+		if ch.kind != .Memory && ch.kind != .Skill do continue
+		if ch.ts < cutoff do continue
+		if ch.kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" || ch.entry_id == "memory:FORGOTTEN.md" || strings.has_prefix(ch.diff_summary, "aux:")) do continue
+		switch ch.action {
+		case .Recorded:
+			if ch.who == "user" || ch.who == "baseline" do continue
+			total_agent_changes += 1
+		case .Reverted:
+			reverted_changes += 1
+		case .Approved, .Out_Of_Band, .Paused:
+		}
+	}
+	return
+}
+
 // ---- command handlers ----
 
 apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {

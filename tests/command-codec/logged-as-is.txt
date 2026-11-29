@@ -1,10 +1,3 @@
-# Command fields that hold a string and are logged as they are: their tag has none of log=, red=,
-# - or ui, and no codec= that redacts (CMD_CODECS' redacts; command_codec_test.odin's
-# command_codec_decisions). A field not listed here fails that test until its tag says how it is
-# logged, or it is added here on purpose.
-# Browser_Update.title and Restore_Session.tabs' titles: as State's tab titles, not redacted
-# (PROTOCOL.md §6); Restore_Session.tabs' browser tabs' cwd (their URL) loses user:pass@
-# (json_write.odin's write_command_hook).
 Add_Antigravity_Account.dir
 Add_Antigravity_Account.gcp_location
 Add_Antigravity_Account.gcp_project
@@ -68,6 +61,7 @@ Create_Dir.path
 Create_File.path
 Delete_Path.path
 Delete_Path.paths
+Describe.command
 File_List_Done.root
 File_Read.path
 File_Read.since

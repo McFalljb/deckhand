@@ -9774,8 +9774,41 @@ Agy_Install_Done.c	dump	Agy_Install_Done{version="https://user:pass@host912.exam
 Agy_Install_Done.c	p.wire	err unknown command agy_install_done
 Agy_Install_Done.c	ui.wire	=p.wire
 Agy_Install_Done.c	clone	same
+Describe.zero	log	{"type":"describe","command":""}
+Describe.zero	red	=log
+Describe.zero	wire	=log
+Describe.zero	var	{"describe":{"command":""}}
+Describe.zero	dump	Describe{command=""}
+Describe.zero	p.wire	=dump
+Describe.zero	ui.wire	=p.wire
+Describe.zero	clone	same
+Describe.a	log	{"type":"describe","command":"s915 \"q\\\" \n\t ✓"}
+Describe.a	red	=log
+Describe.a	wire	=log
+Describe.a	var	{"describe":{"command":"s915 \"q\\\" \n\t ✓"}}
+Describe.a	dump	Describe{command="s915 \"q\\\" \n\t ✓"}
+Describe.a	p.wire	=dump
+Describe.a	ui.wire	=p.wire
+Describe.a	clone	same
+Describe.b	log	{"type":"describe","command":"shell sh915: run it"}
+Describe.b	red	=log
+Describe.b	wire	=log
+Describe.b	var	{"describe":{"command":"shell sh915: run it"}}
+Describe.b	dump	Describe{command="shell sh915: run it"}
+Describe.b	p.wire	=dump
+Describe.b	ui.wire	=p.wire
+Describe.b	clone	same
+Describe.c	log	{"type":"describe","command":"https://user:pass@host915.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret915#frag"}
+Describe.c	red	=log
+Describe.c	wire	=log
+Describe.c	var	{"describe":{"command":"https://user:pass@host915.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret915#frag"}}
+Describe.c	dump	Describe{command="https://user:pass@host915.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret915#frag"}
+Describe.c	p.wire	=dump
+Describe.c	ui.wire	=p.wire
+Describe.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
+describe	parse.digest	8b539a6ebf566125 21
 add_project	parse.digest	88264658f871846c 31
 select_project	parse.digest	15558432aecb5ca8 21
 rename_project	parse.digest	729a5416558f0c8a 31

@@ -359,6 +359,7 @@ Memory_Open.id
 Memory_Rebuild.full
 Memory_Search.account
 Memory_Search.all_accounts
+Memory_Search.harness
 Memory_Search.kind
 Memory_Search.limit
 Memory_Search.project_id

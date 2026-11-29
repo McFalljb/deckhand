@@ -2163,12 +2163,14 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
 - **GPT model rules** (`model-rules`, on by default): adds short GPT-specific rules when a pi tab
   runs an OpenAI GPT model (your `~/.pi/agent/rules/gpt.md` overrides the bundled copy; steps back
   if another extension already set `gpt_rules`).
-- **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_read`,
-  `memory_note` and `memory_update` over `<notes root>/memory/` (`USER.md`, `MEMORY.md`,
-  `FORGOTTEN.md`, `daily/YYYY-MM-DD.md`, `.history/`, `changes.log`) with char caps, exclusive
-  locking, secret/Unicode/prompt-injection write scans, and a 25% drop guard. Injects a frozen
-  startup snapshot of `USER.md` and `MEMORY.md` into Atlas and scheduled jobs only (project and
-  chat sessions get the tools without prompt injection; job updates queue to
+- **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
+  `memory_read`, `memory_note` and `memory_update` over `<notes root>/memory/` (`USER.md`,
+  `MEMORY.md`, `FORGOTTEN.md`, `daily/YYYY-MM-DD.md`, `.history/`, `changes.log`) and Deckhand's
+  local SQLite FTS5 search index across Claude Code, pi, and Codex transcripts (filterable by
+  `kind` and `harness`, with caller scoping, secret/email redaction, and data fencing). Includes
+  char caps, exclusive locking, secret/Unicode/prompt-injection write scans, and a 25% drop guard.
+  Injects a frozen startup snapshot of `USER.md` and `MEMORY.md` into Atlas and scheduled jobs only
+  (project and chat sessions get the tools without prompt injection; job updates queue to
   `memory-pending.json`).
 - **Session-note reminder** (`notes`, off by default): reminds the session to update its session
   note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see

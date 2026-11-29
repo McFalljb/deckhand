@@ -3,8 +3,8 @@
 Deterministic, zero-PII BM25 retrieval benchmark harness for Atlas A1 FTS5 search (#192).
 
 Default mode: builds an in-memory SQLite FTS5 index (porter unicode61, bm25(2.0, 1.0))
-over a synthetic 20-document corpus (transcripts, memory notes, skills) and evaluates
-12 ground-truth queries for recall@5 and MRR.
+over a synthetic 24-document corpus (Claude, pi, and Codex transcripts, memory notes, skills)
+and evaluates 16 ground-truth queries for recall@5 and MRR.
 
 Optional local mode (never commit outputs or private data to git):
   python3 tests/memory_bench.py --notes-dir ~/Deckhand --claude-dir ~/.claude --query "sqlite wal"
@@ -40,6 +40,10 @@ SYNTHETIC_DOCS = [
     ("doc-18", "transcript", "Delta: Metrics rotation", "User: How is memory-metrics.jsonl bounded? Assistant: Rotate at 1 MiB into memory-metrics.jsonl.1 with 0600 permissions."),
     ("doc-19", "transcript", "Epsilon: Sidechain filtering", "User: Should sidechain transcripts be indexed? Assistant: Skip transcripts with isSidechain true and agent-*.jsonl subagents."),
     ("doc-20", "transcript", "Epsilon: Opaque chunk IDs", "User: Why use SHA-256 chunk IDs? Assistant: Opaque mem_ hash IDs prevent raw transcript paths from leaking on the wire."),
+    ("doc-21", "transcript", "Pi: Session rename handoff", "User: How does pi record renamed session titles? Assistant: Via session_info entries in pi agent sessions JSONL transcripts where the latest name wins."),
+    ("doc-22", "transcript", "Pi: Thinking block exclusion", "User: Should pi assistant thinking blocks be indexed? Assistant: Index only text content blocks from pi message entries and skip thinking or binary blobs."),
+    ("doc-23", "transcript", "Codex: Rollout response_item parsing", "User: How are Codex rollout turns stored? Assistant: Under sessions/YYYY/MM/DD/rollout-*.jsonl with session_meta cwd and response_item input_text/output_text messages."),
+    ("doc-24", "transcript", "Codex: Multi-account scoping", "User: How are multiple Codex accounts scoped in Atlas search? Assistant: Non-local callers see the active default Codex account only; Work accounts require local all_accounts."),
 ]
 
 SYNTHETIC_QUERIES = [
@@ -55,6 +59,10 @@ SYNTHETIC_QUERIES = [
     ("memory-metrics.jsonl rotate 1 MiB", "doc-18"),
     ("isSidechain agent-*.jsonl subagents skip", "doc-19"),
     ("opaque SHA-256 chunk IDs raw transcript paths", "doc-20"),
+    ("pi session_info renamed session titles latest name", "doc-21"),
+    ("pi assistant thinking blocks skip text content", "doc-22"),
+    ("Codex rollout session_meta response_item input_text", "doc-23"),
+    ("Codex multi-account active default all_accounts", "doc-24"),
 ]
 
 STOPWORDS = {

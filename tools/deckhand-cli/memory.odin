@@ -16,7 +16,7 @@ import "core:strconv"
 import "core:strings"
 
 MEMORY_USAGE :: `Usage:
-  deckhand memory search <query> [--limit N] [--kind transcript|memory|skill] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+  deckhand memory search <query> [--limit N] [--kind transcript|memory|skill] [--harness claude|pi|codex] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
   deckhand memory open <id> [--before N] [--after N]
   deckhand memory rebuild [--full]`
 
@@ -30,7 +30,7 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 	switch sub {
 	case "search":
 		name = "memory search"
-		f, ferr := parse_flags(rest, {"limit", "kind", "project-id", "account", "since", "until"}, {"all-accounts"})
+		f, ferr := parse_flags(rest, {"limit", "kind", "harness", "project-id", "account", "since", "until"}, {"all-accounts"})
 		if ferr != "" do return name, "", ferr
 		query := strings.trim_space(strings.join(f.pos[:], " "))
 		if query == "" do return name, "", "QUERY is required: `deckhand memory search <query>`"
@@ -46,6 +46,12 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 				return name, "", "--kind must be transcript, memory, or skill"
 			}
 			jw_str(&w, "kind", s)
+		}
+		if s, ok := f.vals["harness"]; ok {
+			if s != "claude" && s != "pi" && s != "codex" {
+				return name, "", "--harness must be claude, pi, or codex"
+			}
+			jw_str(&w, "harness", s)
 		}
 		if s, ok := f.vals["project-id"]; ok {
 			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)

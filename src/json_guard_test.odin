@@ -614,7 +614,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/browser_annotate.odin", "on_cef_devtools", "jg.parse_string", "", ""}, // a page's binding payload
 		{"src/core/claude_disk.odin", "found_read", "jg.parse", "", ""}, // Claude transcripts (seen 16 deep)
 		{"src/core/claude_disk.odin", "transcript_cwd", "jg.parse", "", ""},
-		{"src/core/memory_index.odin", "memory_chunk_transcript", "jg.parse", "", ""}, // Claude transcripts (CLAUDE_DISK_CHUNK cap + json_depth_ok first)
+		{"src/core/memory_parsers.odin", "memory_parse_jsonl_object", "jg.parse", "", ""}, // Claude/pi/Codex transcripts (CLAUDE_DISK_CHUNK cap + json_depth_ok first)
 		{"src/core/codex_disk.odin", "codex_first_line", "jg.parse", "", ""}, // a Codex rollout's first line (64 KB cap, json_depth_ok first)
 		{"src/core/codex_disk.odin", "codex_index_refresh", "jg.parse", "", ""}, // a Codex home's session_index.jsonl (16 KB a line, json_depth_ok first)
 		{"src/core/usage_codex.odin", "usage_reply_id", "jg.parse_string", "", ""}, // a Codex app-server line (256 KB cap for the whole run)

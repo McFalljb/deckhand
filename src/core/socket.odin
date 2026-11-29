@@ -724,6 +724,9 @@ socket_publish :: proc(ev: Event, pre_line := "") {
 	full_line := private ? event_json(ev, full = true) : line // its requester's only (below)
 	sync.lock(&srv.mu)
 	defer sync.unlock(&srv.mu)
+	if srv.tab_session.allocator.procedure == nil {
+		srv.tab_session = make(map[u64]u64, 16, runtime.heap_allocator())
+	}
 	for s in state.open_sessions do for t in s.tabs do srv.tab_session[t.id] = s.id
 	origin, has_origin := srv.origins[request_id]
 	re := event_to_ring(ev, line, has_origin ? origin.ref : 0)

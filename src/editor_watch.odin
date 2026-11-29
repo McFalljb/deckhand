@@ -216,7 +216,10 @@ editor_tick :: proc() {
 	}
 	if len(editors) > 0 && time.tick_since(watch.last_poll) > core.EDITOR_POLL {
 		watch.last_poll = time.tick_now()
-		for _, e in editors do editor_check_disk(e)
+		for id, e in editors {
+			editor_check_disk(e)
+			md_embeds_check_disk(md_view_of(id), e)
+		}
 	}
 	// every editor on screen (any pane's: an outside change shows in its gutter there too)
 	for id, e in editors {

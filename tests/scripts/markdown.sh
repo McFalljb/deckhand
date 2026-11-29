@@ -22,7 +22,7 @@ cat > "$PROJ/README.md" <<'MD'
 # Recipe box
 
 Version one of the *recipe* box, with **strong** words, `code`, ~~old~~ text
-and a needle in a haystack. Another needle here.
+and a needle in a haystack. Another needle here. ![thumbnail](./soup.png)
 
 See the [example site](https://example.com/) or the [other page](docs/other.md#far-section).
 
@@ -57,6 +57,7 @@ graph TD
 
 The end.
 MD
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQg0AD3oDfnfpf5cAAAAASUVORK5CYII=' | base64 -D > "$PROJ/soup.png"
 i=0; while [ $i -lt 40 ]; do printf '\nMore text %d, so the page scrolls.\n' $i >> "$PROJ/README.md"; i=$((i+1)); done
 {
   printf '# Other page\n\n[jump down](#far-section)\n\n'

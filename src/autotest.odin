@@ -108,6 +108,7 @@ package main
 //   clipboard_clear            forget it (the system clipboard is left as it is)
 //   assert_md TEXT             the shown Markdown preview's text (labels and markers too)
 //                              contains TEXT; assert_not_md: does not
+//   assert_image_textures N    the live file-tab and Markdown image textures
 //   clickmd TEXT               left click the middle of the preview's first text piece
 //                              containing TEXT (scrolled into view first)
 //   assert_opened URL          the last link opened in the default browser or mail app (test
@@ -1718,7 +1719,7 @@ menu_rows_text :: proc() -> string {
 script_is_check :: proc(cmd: string) -> bool {
 	switch cmd {
 	case "assert_file", "assert_not_file", "assert_tip", "assert_drawn", "assert_not_drawn", "assert_md", "assert_not_md",
-	     "assert_opened", "assert_menurows", "assert_revealed", "assert_toast", "assert_clipboard", "assert_notice",
+	     "assert_image_textures", "assert_opened", "assert_menurows", "assert_revealed", "assert_toast", "assert_clipboard", "assert_notice",
 	     "assert_files", "assert_not_files", "assert_rows", "assert_link", "assert_drawn_selection", "assert_screen",
 	     "assert_not_screen", "assert_palette", "assert_selection", "assert_pane_selection", "assert_pane_cols", "hittest", "assert_in_window", "assert_under", "assert_window",
 	     "assert_menu", "assert_state", "assert_result", "assert_finished":
@@ -1763,6 +1764,9 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		got := md_shown_text()
 		ok = strings.contains(got, rest) == (cmd == "assert_md")
 		msg = ok ? fmt.tprint("assert ok:", cmd, fmt.tprintf("%q", rest)) : fmt.tprintf("ASSERT FAILED %s %q (preview: %q)", cmd, rest, got[:min(len(got), 400)])
+	case "assert_image_textures":
+		ok = image_textures == int(num(rest))
+		msg = ok ? fmt.tprint("assert ok: image textures", image_textures) : fmt.tprintf("ASSERT FAILED image textures: got %d, want %s", image_textures, rest)
 	case "assert_opened":
 		ok = autotest.opened_url == rest
 		msg = ok ? fmt.tprint("assert ok: opened", rest) : fmt.tprintf("ASSERT FAILED opened %q, want %q", autotest.opened_url, rest)

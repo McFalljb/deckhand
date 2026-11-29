@@ -60,7 +60,7 @@ test("changes: the review prompt is the window's (src/ui_changes.odin changes_re
   assert.equal(reviewPrompt({ ...l, ahead: 0 }), "Review the uncommitted changes in this checkout (/r): git status and git diff HEAD. Point out bugs, risks and unfinished work.");
 });
 
-import { parseMarkdown, inlines, safeHref, TABLE_CELLS_MAX } from "../src/app/markdown.ts";
+import { parseMarkdown, inlines, markdownImagePath, safeHref, TABLE_CELLS_MAX } from "../src/app/markdown.ts";
 
 test("markdown: blocks", () => {
   const b = parseMarkdown("# Title\n\nSome *em* and **strong** and `code`.\n\n```ts\nlet a = 1;\n```\n\n- [x] done\n- todo\n  - nested\n\n1. one\n2. two\n\n> quoted\n\n| a | b |\n|:--|--:|\n| 1 | 2 |\n\n---\nSetext\n===\n");
@@ -86,6 +86,27 @@ test("markdown: strict: no raw HTML, no script links", () => {
   assert.equal(safeHref("JaVaScRiPt:alert(1)"), null);
   assert.equal(safeHref("//evil.example"), null);
   assert.equal(safeHref("#section"), "#section");
+});
+
+test("markdown: local images are file paths, never URL sources", () => {
+  const doc = "/project/docs/README.md";
+  for (const [src, expected] of [
+    ["./sub/a.png", "/project/docs/sub/a.png"],
+    ["a%20b.png?size=small#preview", "/project/docs/a b.png"],
+    ["../a%23b.webp#fragment", "/project/a#b.webp"],
+  ]) {
+    const [img] = inlines(`![alt](${src})`);
+    assert.ok(img.t === "img" && img.src);
+    assert.equal(markdownImagePath(doc, img.src), expected);
+  }
+  for (const src of ["https://example.com/a.png", "http://example.com/a.png", "data:image/png;base64,AAA", "file:///a.png",
+    "javascript:x.png", "vbscript:x.png", "c:/a.png", "//example.com/a.png", "/a.png", "%2Fa.png", "https%3a/a.png",
+    "%5c%5chost/a.png", "x%00.png", "a%zz.png", "?x", "#x", ""]) {
+    assert.deepEqual(inlines(`![alt](${src})`), [{ t: "img", alt: "alt" }], src);
+  }
+  assert.deepEqual(inlines("[![alt](shot.png)](https://example.com/)"), [
+    { t: "link", href: "https://example.com/", c: [{ t: "img", alt: "alt", src: "shot.png" }] },
+  ]);
 });
 
 test("markdown: hostile input stays bounded", () => {
@@ -121,7 +142,7 @@ test("markdown: review: fences, tables and images stay linear and bounded", () =
   // images nested deep: no deeper than links (no stack overflow)
   const n = 20000;
   assert.doesNotThrow(() => inlines("![".repeat(n) + "x" + "]()".repeat(n)));
-  assert.deepEqual(inlines("![a *b*](u.png)"), [{ t: "img", alt: "a b" }]);
+  assert.deepEqual(inlines("![a *b*](u.png)"), [{ t: "img", alt: "a b", src: "u.png" }]);
 });
 
 import { narrowTree } from "../src/app/treefilter.ts";
@@ -146,7 +167,16 @@ test("filter at once: the tree the page holds, narrowed the core's way, parents 
   assert.ok(performance.now() - t0 < 250, "5,000 rows in well under a keystroke (about 5 ms here; loose for a busy machine)");
 });
 
-import { knowFile, knownFile } from "../src/app/filecache.ts";
+import { fileForPath, knowFile, knownFile } from "../src/app/filecache.ts";
+
+test("file tabs: stale Markdown cannot show or resolve embeds against the next path", () => {
+  const a = "/p/a/README.md", b = "/p/b/README.md";
+  const previous = { path: a, markdown: true, text: "![shot](shot.png)", size: 17, mtime: 0, hash: "first" };
+  assert.equal(fileForPath(previous, a), previous);
+  assert.equal(fileForPath(previous, b), null, "useFile hides stale text before the new read starts");
+  const current = { ...previous, path: b, text: "![new](new.png)", hash: "second" };
+  assert.equal(fileForPath(current, b), current);
+});
 
 test("file tabs: the files read last are kept by path, at most 8 and 16 MB of text", () => {
   const f = (path: string, n: number) => ({ path, size: n, mtime: 0, hash: path, markdown: false, text: "x".repeat(n) });

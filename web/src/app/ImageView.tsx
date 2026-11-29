@@ -8,9 +8,9 @@
 // never run in an <img>). A file that turns out to be text (notAnImage) shows as text (onText).
 
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { useApp } from "./ctx.ts";
+import { useApp, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
-import { fromBase64, imageCaption, notAnImage, oneAtATime, svgDataUrl } from "./image.ts";
+import { fromBase64, imageCaption, imageDimensions, notAnImage, oneAtATime, svgDataUrl } from "./image.ts";
 
 const imageReads = oneAtATime(); // this page's image reads, one at a time
 
@@ -66,6 +66,49 @@ function Picture({ pic, name }: { pic: Pic; name: string }) {
 export function SvgPreview({ text, name }: { text: string; name: string }) {
   const url = useMemo(() => svgDataUrl(text), [text]);
   return <Picture pic={{ url, mime: "image/svg+xml", size: new TextEncoder().encode(text).length }} name={name} />;
+}
+
+const MD_WEB_PIXELS_MAX = 32_000_000; // combined original image canvases, not CSS pixels
+
+// Markdown reads use the same one-at-a-time queue and bounded file_read as image tabs.
+// A document shares one blob per absolute path and releases them all when it goes away.
+export function readMarkdownImages(app: App, paths: Iterable<string>, onImage: (path: string, url: string) => void): () => void {
+  const urls: string[] = [];
+  let live = true;
+  let budget = 24 << 20;
+  let pixelsLeft = MD_WEB_PIXELS_MAX;
+  const read = async () => {
+    for (const path of paths) {
+      if (!live || budget <= 0 || pixelsLeft <= 0) break;
+      try {
+        const r = await imageReads(async () => live ? app.link.run({ type: "file_read", path, image: true }) : null);
+        if (!live || !r?.ok) continue;
+        const d = json(r.data);
+        if (!/^image\/(png|jpeg|gif|bmp|webp)$/.test(d.image) || typeof d.base64 !== "string" || d.base64.length > Math.ceil(budget / 3) * 4) continue;
+        const bytes = fromBase64(d.base64);
+        if (bytes.length > budget) continue;
+        budget -= bytes.length;
+        const dims = imageDimensions(bytes, d.image, pixelsLeft);
+        if (!dims) continue;
+        pixelsLeft -= dims[0] * dims[1];
+        const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: d.image }));
+        urls.push(url);
+        onImage(path, url);
+      } catch { /* refused or unavailable: keep the alt text */ }
+    }
+  };
+  void read();
+  return () => {
+    live = false;
+    for (const url of urls) URL.revokeObjectURL(url);
+  };
+}
+
+export function MarkdownImage({ url, alt }: { url?: string; alt: string }) {
+  const [broken, setBroken] = useState("");
+  return url && url !== broken
+    ? <img class="md-embed" src={url} alt={alt} loading="lazy" draggable={false} onError={() => setBroken(url)} />
+    : <span class="md-img">[{alt || "image"}]</span>;
 }
 
 // A PNG, JPEG, GIF, BMP or WebP file's tab.

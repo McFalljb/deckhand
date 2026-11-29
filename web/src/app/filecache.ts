@@ -8,6 +8,12 @@ export interface KnownFile {
   same?: boolean;
 }
 
+// The old value can remain until the path's read effect runs. Never render or edit it as the
+// current file, in particular when resolving a Markdown image against the current directory.
+export function fileForPath(file: KnownFile | null, path: string): KnownFile | null {
+  return file?.path === path ? file : null;
+}
+
 // File tabs' memory (Files.tsx): the files the page read last, by path (their text and hash): a tab shown again starts from it and
 // asks with its hash, so an unchanged file is not sent again (a 4 MB file was, each time). The
 // last KNOWN_MAX files, KNOWN_BYTES of text at most.

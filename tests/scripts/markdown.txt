@@ -23,6 +23,8 @@ assert_md Minutes
 assert_md import recipes
 assert_md fmt.Println
 assert_md a photo of soup
+assert_not_md 🖼
+assert_image_textures 1
 assert_state open_sessions.0.tabs.1.links 3
 assert_state open_sessions.0.tabs.1.headings 2
 # a second open focuses the same tab
@@ -61,6 +63,7 @@ replace_in_file $homedir/proj/README.md Version one|Version two
 wait 2600
 assert_md Version two
 assert_not_md Version one
+assert_image_textures 1
 # ---- an external link: logged in test mode, never opened
 clickmd example site
 eventually
@@ -133,4 +136,17 @@ shot markdown/w1600-light
 resize 2000 1000
 wait 300
 shot markdown/w2000-light
+# ---- the image changes on disk; the two references share a single texture to retire
+command {"type":"markdown_scroll","tab_id":$tab,"line":1}
+replace_in_file $homedir/proj/soup.png IDAT|JUNK
+wait 2600
+assert_md 🖼
+assert_image_textures 0
+replace_in_file $homedir/proj/soup.png JUNK|IDAT
+wait 2600
+assert_not_md 🖼
+assert_image_textures 1
+command {"type":"close_tab","tab_id":$tab}
+eventually
+assert_image_textures 0
 quit

@@ -6,6 +6,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import * as claims from "../lib/claims.ts";
 import { CAPS_CLAIM, CAPS_QUERY, PANEL_CAPS, parseClaim } from "../lib/claims.ts";
 import { COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, deckhandEnv, deskSocket, deskToken, envToken, inDesk, mergePanels, MODE_EVENT, PANELS_EVENT, RELOAD_COMMAND, TAB_EVENT } from "../lib/protocol.ts";
@@ -105,15 +108,32 @@ test("namespace: with only PI_DESK_* set, the bundled extensions register no too
 	}
 });
 
-test("namespace: with DECKHAND_* set, a pi tab gets the browser and app tools, Home the desk tools", async () => {
-	const tab = fakePi();
-	await tab.ready;
+test("namespace: with DECKHAND_* set, a pi tab gets browser tools (and app tools when .deckhand/apps.json exists), Home the desk tools", async () => {
+	const noAppsTab = fakePi();
+	await noAppsTab.ready;
 	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
 		const { default: browser } = await import("../extensions/browser/index.ts");
-		browser(tab.pi);
-		await tab.fire("session_start");
+		browser(noAppsTab.pi);
+		await noAppsTab.fire("session_start");
 	});
-	for (const name of ["browser_tabs", "browser_click", "app_tabs", "app_open", "app_call"]) assert.ok(tab.tools.has(name), name);
+	for (const name of ["browser_tabs", "browser_click", "desk_show"]) assert.ok(noAppsTab.tools.has(name), name);
+	for (const name of ["app_tabs", "app_open", "app_call"]) assert.equal(noAppsTab.tools.has(name), false, `omits ${name} without apps.json`);
+
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-apps-"));
+	try {
+		mkdirSync(path.join(tmp, ".deckhand"), { recursive: true });
+		writeFileSync(path.join(tmp, ".deckhand", "apps.json"), '{"apps":[{"name":"fake","argv":["true"]}]}');
+		const tab = fakePi();
+		await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+			const { default: browser } = await import("../extensions/browser/index.ts");
+			browser(tab.pi);
+			await tab.fire("session_start", {}, tab.ctx({ cwd: tmp }));
+		});
+		for (const name of ["browser_tabs", "browser_click", "app_tabs", "app_open", "app_call"]) assert.ok(tab.tools.has(name), name);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+
 	const home = fakePi();
 	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", DECKHAND_CONTROL_TOKEN: "c" }, async () => {
 		const { default: desk } = await import("../extensions/desk/index.ts");
@@ -149,13 +169,20 @@ test("tool names (required extensions): browser registers every tool of its own 
 	assert.equal((claims as Record<string, unknown>).toolRegistrar, undefined, "no per-name fallback");
 	const f = fakePi([{ name: "browser_read", path: "/other/ext.ts" }]);
 	await f.ready;
-	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
-		const { default: browser } = await import("../extensions/browser/index.ts");
-		browser(f.pi);
-		await f.fire("session_start");
-	});
-	assert.ok(f.tools.has("browser_read"), "registered: ours wins by load order (test/conflicts.test.ts)");
-	assert.ok(f.tools.has("browser_tabs") && f.tools.has("app_call"));
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-apps-"));
+	try {
+		mkdirSync(path.join(tmp, ".deckhand"), { recursive: true });
+		writeFileSync(path.join(tmp, ".deckhand", "apps.json"), '{"apps":[{"name":"fake","argv":["true"]}]}');
+		await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+			const { default: browser } = await import("../extensions/browser/index.ts");
+			browser(f.pi);
+			await f.fire("session_start", {}, f.ctx({ cwd: tmp }));
+		});
+		assert.ok(f.tools.has("browser_read"), "registered: ours wins by load order (test/conflicts.test.ts)");
+		assert.ok(f.tools.has("browser_tabs") && f.tools.has("app_call"));
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
 });
 
 test("environment: loading the integration takes every DECKHAND_* variable out of process.env, so a child process (pi's bash tool, ! commands) inherits none; a reload still finds them", async () => {

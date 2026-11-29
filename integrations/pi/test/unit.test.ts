@@ -1216,18 +1216,23 @@ test("desk-browser round 1: hints for the new codes; text keys only in plain tex
 	assert.match(hint("not_a_field", "browser_type"), /top document/);
 });
 
-test("desk-browser round 1: the act descriptions say how typing, keys, uploads and timeouts work", async () => {
+test("desk-browser round 1: shared act rules live once in ACT_GUIDELINES; per-tool descriptions stay concise", async () => {
 	const b: Record<string, any> = await import("../lib/browser.ts");
 	const d: Record<string, string> = b.ACT_DESCRIPTIONS ?? {};
+	const g: string = (b.ACT_GUIDELINES ?? []).join(" ");
+	assert.match(g, /no JavaScript/i);
+	assert.match(g, /30 s from when Deckhand accepts/);
+	assert.match(g, /Take over/);
+	assert.match(g, /user_has_control.*stopped/);
 	for (const t of ["browser_click", "browser_type", "browser_press", "browser_scroll", "browser_select", "browser_hover", "browser_upload"]) {
 		assert.equal(typeof d[t], "string", t);
-		assert.match(d[t], /no JavaScript/i, t);
-		assert.match(d[t], /counts from when Deckhand accepts it/, t);
+		assert.doesNotMatch(d[t], /no JavaScript/i, `${t} does not repeat shared boilerplate`);
 	}
-	assert.match(d.browser_type, /whole text at once/);
+	assert.ok(Object.values(d).join(" ").length < 2000, "all 7 action descriptions stay compact");
+	assert.match(d.browser_type, /at once/);
 	assert.match(d.browser_type, /browser_press for key events/);
 	assert.match(d.browser_type, /one Enter after a fresh check/);
-	assert.match(d.browser_press, /one chord at a time/);
+	assert.match(d.browser_press, /before each chord/);
 	assert.match(d.browser_press, /page_changed/);
 	assert.match(d.browser_press, /Tab, arrows, Enter, Escape, PageUp\/PageDown, Home\/End/);
 	assert.match(d.browser_press, /plain text field/);
@@ -1235,7 +1240,7 @@ test("desk-browser round 1: the act descriptions say how typing, keys, uploads a
 	for (const p of ["~/.ssh", "~/.gnupg", "~/Library/Keychains", "~/.aws", "~/.config/gh", "~/.netrc", "~/.pi"]) assert.ok(d.browser_upload.includes(p), p);
 	assert.match(d.browser_upload, /symlink/);
 	assert.match(d.browser_upload, /path_not_allowed/);
-	assert.match(d.browser_click, /file chooser.*browser_upload/);
+	assert.match(d.browser_click, /File choosers.*browser_upload/);
 });
 
 // ---- step 8, security review round 2 ----
@@ -1275,20 +1280,19 @@ test("desk-browser round 2: a clipboard the page changed is a note on a successf
 	assert.equal(err.split("\n")[1], WEB_NOTE, "no clipboard_blocked hint any more");
 });
 
-test("desk-browser round 2: descriptions say what changes a page, which keys need a field, file choosers and the upload deny list", async () => {
+test("desk-browser round 2: guidelines and descriptions say what changes a page, which keys need a field, file choosers and the upload deny list", async () => {
 	const b: Record<string, any> = await import("../lib/browser.ts");
 	const d: Record<string, string> = b.ACT_DESCRIPTIONS;
-	for (const t of ["browser_click", "browser_type", "browser_press"]) {
-		assert.match(d[t], /replaceState or pushState.*no longer.*page_changed|page_changed.*only.*new document/s, t);
-		assert.match(d[t], /clipboard_changed|changed the user's clipboard/, t);
-	}
-	assert.match(d.browser_press, /new document, a main-frame navigation or an origin change/);
-	assert.match(d.browser_press, /Backspace, Delete or Meta\+A.*not_a_field/);
-	assert.match(d.browser_click, /file chooser.*within 5 s.*unless the user clicked or typed/);
+	const g: string = (b.ACT_GUIDELINES ?? []).join(" ");
+	assert.match(g, /replaceState\/pushState.*page_changed|page_changed.*only.*new document/s);
+	assert.match(g, /new document, main-frame navigation or origin change/);
+	assert.match(g, /clipboard_changed/);
+	assert.match(d.browser_press, /Backspace, Delete and Meta\+A.*not_a_field/);
+	assert.match(d.browser_click, /File choosers.*within 5 s.*unless the user clicked or typed/);
 	for (const p of ["~/.git-credentials", "~/.docker", "~/.kube", "~/.npmrc", "Chrome", "Firefox", "Safari", "~/.ssh"]) assert.ok(d.browser_upload.includes(p), p);
 	assert.match(d.browser_upload, /hard-linked/);
 	assert.match(d.browser_upload, /real path/);
-	assert.doesNotMatch(Object.values(d).join(" "), /clipboard_blocked/);
+	assert.doesNotMatch(`${g} ${Object.values(d).join(" ")}`, /clipboard_blocked/);
 });
 
 // ---- Atlas drives Claude tabs (Deckhand claude_prompt / claude_wait_idle) ----
@@ -1540,13 +1544,19 @@ test("desk: desk_show in Home reaches Deckhand as show_file over the control rou
 
 // ---- a pi tab opens its project's declared apps (Deckhand new_app_tab by name, its own session) ----
 
-/** Loads extensions/desk-browser/index.ts as in a pi tab (bridge token, no control token); its commands answered by `answer`. */
-async function deskBrowserHarness(answer: (cmd: any) => any, env: Record<string, string> = {}) {
+/** Loads extensions/browser/index.ts as in a pi tab (bridge token, no control token); its commands answered by `answer`. */
+async function deskBrowserHarness(answer: (cmd: any) => any, env: Record<string, string> = {}, opts: { apps?: boolean | "legacy" } = { apps: true }) {
 	const mod: any = await import("node:module");
 	if (!(globalThis as any).__kitTypeboxStub) {
 		(globalThis as any).__kitTypeboxStub = true;
 		const stub = "data:text/javascript," + encodeURIComponent("export const Type = new Proxy({}, { get: () => (...a) => ({}) });");
 		mod.registerHooks({ resolve: (spec: string, ctx: any, next: any) => (spec === "typebox" ? { url: stub, shortCircuit: true } : next(spec, ctx)) });
+	}
+	const cwd = mkdtempSync(path.join(TMP_ROOT, "proj-"));
+	if (opts.apps) {
+		const dir = path.join(cwd, opts.apps === "legacy" ? ".pi-desk" : ".deckhand");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(path.join(dir, "apps.json"), '{"apps":[{"name":"fake","argv":["build/fake-app"]}]}');
 	}
 	const sent: any[] = [];
 	const tools = new Map<string, any>();
@@ -1575,7 +1585,7 @@ async function deskBrowserHarness(answer: (cmd: any) => any, env: Record<string,
 	Object.assign(process.env, env);
 	const { default: deskBrowser } = await import("../extensions/browser/index.ts");
 	deskBrowser(pi);
-	for (const f of handlers.get("session_start") ?? []) f({}, { mode: "tui" });
+	for (const f of handlers.get("session_start") ?? []) f({}, { mode: "tui", cwd });
 	const restore = () => {
 		for (const [k, v] of [["DECKHAND_SOCKET", saved.s], ["DECKHAND_TOKEN", saved.t], ["DECKHAND_CONTROL_TOKEN", saved.c], ["PI_KIT_READONLY", saved.r]] as const)
 			if (v === undefined) delete process.env[k];
@@ -1583,6 +1593,25 @@ async function deskBrowserHarness(answer: (cmd: any) => any, env: Record<string,
 	};
 	return { tools, sent, restore };
 }
+
+test("desk-browser: skips registering app_* tools when the project declares no apps.json, and registers them for .deckhand or legacy .pi-desk", async () => {
+	const noApps = await deskBrowserHarness(() => ({ ok: false }), {}, { apps: false });
+	try {
+		assert.ok(noApps.tools.has("browser_click"));
+		assert.ok(noApps.tools.has("desk_show"));
+		assert.ok(Array.isArray(noApps.tools.get("browser_click").promptGuidelines) && noApps.tools.get("browser_click").promptGuidelines.length > 0);
+		for (const name of ["app_tabs", "app_open", "app_restart", "app_close", "app_call", "app_screenshot", "app_input", "app_events"])
+			assert.equal(noApps.tools.has(name), false, `omits ${name} without apps.json`);
+	} finally {
+		noApps.restore();
+	}
+	const legacy = await deskBrowserHarness(() => ({ ok: false }), {}, { apps: "legacy" });
+	try {
+		for (const name of ["app_tabs", "app_open", "app_call"]) assert.ok(legacy.tools.has(name), `registers ${name} for legacy .pi-desk/apps.json`);
+	} finally {
+		legacy.restore();
+	}
+});
 
 test("desk-browser: a pi tab opens its project's declared app by name, in its own session, behind the user's view", async () => {
 	const state = { open_sessions: [{ id: 3, tabs: [{ id: 2, kind: "pi", title: "pi" }, { id: 13, kind: "app", title: "fake", status: "running", app_status: "running" }] }] };

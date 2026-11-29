@@ -99,6 +99,11 @@ discover and call commands from their schemas. Page and app-data commands (`brow
 `app_call`, etc.) are refused by `api call`: use the curated subcommands above, which fence
 untrusted data.
 
+## Lua (`deckhand do`)
+
+`deckhand do FILE.lua [--cap CAP...] [--timeout S] [--max-mem-mb N] [--max-instructions N] [-- ARGS...]`
+runs sandboxed Lua 5.4 as `mod` (`deck.call`, `deck.args`, `deck.log` to stderr; JSON on stdout).
+
 ## Output and errors
 
 `ok: false` with `code` and `hint`: follow the hint. `error` without `code`: Deckhand could not be

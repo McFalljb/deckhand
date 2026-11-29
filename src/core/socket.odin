@@ -89,9 +89,12 @@ Conn :: struct {
 	handoff:     bool, // a framed hello was answered: the reader hands the fd to socket_framed_handler
 	peer:        trust.Peer, // the peer read at accept, before any byte was read (the window's checks)
 	peer_tok:    trust.Audit_Token,
-	version:     string, // a framed hello's window version (temp: until the handoff)
-	hub:         bool, // a framed hello from another machine's core (window_sock.odin)
-	from:        string, // ...that machine's name (temp: until the handoff)
+	version:         string, // a framed hello's window version (temp: until the handoff)
+	hub:             bool, // a framed hello from another machine's core (window_sock.odin)
+	from:            string, // ...that machine's name (temp: until the handoff)
+	mod_cap_ceiling: Mod_Caps, // negotiated cap ceiling from hello as_mod (srv.mu)
+	has_cap_ceiling: bool, // true when hello as_mod negotiated a cap ceiling
+	as_mod_derived:  bool, // true when downgraded from .Script/.Control via hello as_mod
 }
 
 // Who takes a connection after its framed hello (docs/PROTOCOL.md §5a): the fd, the caller (the
@@ -134,9 +137,10 @@ Server :: struct {
 	path:         string,
 	listen_fd:    Sock_Fd,
 	accept:       ^thread.Thread,
-	conns:        [dynamic]^Conn,
-	tokens:       map[string]Token_Entry,
-	origins:      map[u64]Origin, // request id -> the connection that sent it
+	conns:         [dynamic]^Conn,
+	tokens:        map[string]Token_Entry,
+	conn_mod_live: map[u64]Mod_Caps, // as_mod-derived connection mod_token_id -> live caps (heap)
+	origins:       map[u64]Origin, // request id -> the connection that sent it
 	bridge_calls: map[string]Bridge_Call, // our request id on a bridge -> the command waiting for it
 	tab_session:  map[u64]u64, // tab -> open session, kept from State (ids are never reused)
 	ring:         [dynamic]Ring_Event, // bounded circular replay ring (event_ring_cap, event_ring_max_bytes)
@@ -178,6 +182,9 @@ socket_running :: proc() -> bool {return srv.running}
 srv_tokens_ensure_locked :: proc() {
 	if srv.tokens.allocator.procedure == nil {
 		srv.tokens = make(map[string]Token_Entry, 16, runtime.heap_allocator())
+	}
+	if srv.conn_mod_live.allocator.procedure == nil {
+		srv.conn_mod_live = make(map[u64]Mod_Caps, 16, runtime.heap_allocator())
 	}
 }
 
@@ -242,6 +249,7 @@ socket_stop :: proc(pump: proc() = nil) {
 		delete(k, runtime.heap_allocator())
 	}
 	clear(&srv.tokens)
+	clear(&srv.conn_mod_live)
 	for k in srv.bridge_calls do delete(k)
 	clear(&srv.bridge_calls)
 	clear(&srv.origins)
@@ -328,6 +336,9 @@ socket_mod_token_live :: proc(token_id: u64) -> (caps: Mod_Caps, alive: bool) {
 			return e.caller.mod_caps, true
 		}
 	}
+	if mc, ok := srv.conn_mod_live[token_id]; ok {
+		return mc, true
+	}
 	return {}, false
 }
 
@@ -360,6 +371,9 @@ socket_revoke_mod_token :: proc(mod_id: string) {
 	}
 	for c in srv.conns {
 		if c.caller.kind != .Mod || c.caller.mod_id != mod_id do continue
+		if c.as_mod_derived && c.caller.mod_token_id != 0 {
+			delete_key(&srv.conn_mod_live, c.caller.mod_token_id)
+		}
 		sock_shutdown(c.fd)
 		sync.lock(&c.mu)
 		c.closing = true
@@ -382,8 +396,10 @@ socket_update_mod_caps :: proc(mod_id: string, caps: Mod_Caps) -> bool {
 	}
 	for c in srv.conns {
 		if c.caller.kind == .Mod && c.caller.mod_id == mod_id {
-			c.caller.mod_caps = caps
-			if .Read_State not_in caps do c.subscribed = false
+			if c.as_mod_derived do continue // never widen/mutate control-derived as_mod connections
+			eff := c.has_cap_ceiling ? (caps & c.mod_cap_ceiling) : caps
+			c.caller.mod_caps = eff
+			if .Read_State not_in eff do c.subscribed = false
 			updated = true
 		}
 	}
@@ -1110,6 +1126,9 @@ conn_finish :: proc(c: ^Conn) {
 	for id in gone do inbox_submit(Request_Cancel{request_id = id, closed = true}, {kind = .Internal})
 	// no bridge left: nobody reports this tab's status any more
 	if bridge && !others do inbox_submit(Pi_Status_Update{tab_id = c.caller.tab_id, agent = .Unknown}, {kind = .Internal})
+	if c.as_mod_derived && c.caller.mod_token_id != 0 {
+		delete_key(&srv.conn_mod_live, c.caller.mod_token_id)
+	}
 	sync.unlock(&srv.mu)
 	sync.lock(&c.mu)
 	c.closing = true
@@ -1171,6 +1190,7 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 			if cerr == "" do result_free(r.result)
 			return false
 		}
+		if err == "" && m.framed && m.as_mod do err = "framed window connections cannot use as_mod"
 		if err == "" && m.framed && socket_framed_handler == nil do err = "framed mode is not available in this build"
 		// the framed wire is the window's only: its own token and checks, never a line token's caller
 		if err == "" && m.framed && (m.type != "hello" || m.token_id != "") do err = "framed mode is only for Deckhand's window"
@@ -1185,6 +1205,8 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 			c.caller, c.version, c.hub, c.from = {kind = .UI}, version, hub, hub_from_name(m.from)
 			return conn_welcome(c, m.id, 0, "", false, true)
 		}
+		if err == "" && m.has_caps && !m.as_mod do err = "caps requires as_mod: true"
+		if err == "" && m.as_mod && (m.framed || m.token_id != "") do err = "as_mod is only supported on plain hello"
 		if err == "" && m.type == "hello" && m.token_id != "" do return conn_challenge(c, m)
 		if err == "" && m.type == "hello.proof" do return conn_proof(c, m)
 		reconnect: string
@@ -1206,7 +1228,39 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 			}
 			if known {
 				cl := e.caller
-				if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
+				if m.as_mod {
+					#partial switch cl.kind {
+					case .Mod:
+						if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
+						if m.has_caps {
+							cl.mod_caps &= m.mod_caps // monotonic downgrade only
+							c.has_cap_ceiling = true
+							c.mod_cap_ceiling = cl.mod_caps
+						}
+					case .Script, .Control:
+						caps := m.has_caps ? m.mod_caps : Mod_Caps{.Display, .Read_State, .Focus}
+						srv_tokens_ensure_locked()
+						srv.next_ref += 1
+						tok_id := srv.next_ref
+						srv.conn_mod_live[tok_id] = caps
+						c.as_mod_derived = true
+						c.has_cap_ceiling = true
+						c.mod_cap_ceiling = caps
+						cl = Caller{
+							kind         = .Mod,
+							tab_id       = cl.tab_id, // preserve source tab_id for socket_forget_tab / owns_tab
+							mod_id       = strings.clone("do", runtime.heap_allocator()),
+							mod_caps     = caps,
+							mod_token_id = tok_id,
+						}
+					case:
+						sync.unlock(&srv.mu)
+						conn_push(c, reply_json(m.id, fail("this token cannot downgrade to a mod caller")), force = true)
+						return false
+					}
+				} else {
+					if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
+				}
 				c.caller = cl // socket_forget_tab finds it from here on
 				ref = e.ref
 				if e.single_use {
@@ -1548,9 +1602,12 @@ welcome_json :: proc(caller: Caller, reconnect: string, reconnect_challenge := f
 	}
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"app":"deckhand","caller":"%s","tab_id":%d,"capabilities":%s`, PROTOCOL_VERSION, caller.claude ? "claude" : CALLER_NAMES[caller.kind], caller.tab_id, caps)
-	if caller.kind == .Mod && caller.mod_id != "" {
-		strings.write_string(&b, `,"mod_id":`)
-		json_quote(&b, caller.mod_id)
+	if caller.kind == .Mod {
+		if caller.mod_id != "" {
+			strings.write_string(&b, `,"mod_id":`)
+			json_quote(&b, caller.mod_id)
+		}
+		fmt.sbprintf(&b, `,"mod_caps":%s`, caps)
 	}
 	if reconnect != "" do fmt.sbprintf(&b, `,"reconnect_token":"%s"`, reconnect)
 	if reconnect != "" && reconnect_challenge do strings.write_string(&b, `,"reconnect_hello":"challenge"`)

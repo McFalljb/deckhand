@@ -827,6 +827,9 @@ Request_Msg :: struct {
 	from:    string, // a hub hello: that machine's name (Viewed from <machine>)
 	core:    string, // a hub hello: its core's id (a core is not its own hub)
 	op, arg: string, // a web-admin hello (`deckhand-core-serve web`): what to do, and its argument
+	as_mod:   bool,     // hello: downgrade caller to Caller_Kind.Mod (monotonic)
+	has_caps: bool,     // hello: explicit caps array was provided
+	mod_caps: Mod_Caps, // hello: requested Mod_Caps when as_mod is true
 	command: Command, // command, pi.session, pi.status
 	session:   u64, // subscribe filter: an open session id (0 = all)
 	tab_id:    u64, // subscribe filter: a tab id (0 = all)
@@ -861,6 +864,19 @@ parse_request :: proc(line: string, allocator := context.allocator) -> (m: Reque
 		m.core = get_str(&r, "core", optional = true)
 		m.op = get_str(&r, "op", optional = true)
 		m.arg = get_str(&r, "arg", optional = true)
+		m.as_mod = opt_bool(&r, "as_mod").? or_else false
+		if cv, has := obj["caps"]; has {
+			arr_val, is_arr := cv.(json.Array)
+			if !is_arr do return m, "caps must be an array of capability names"
+			m.has_caps = true
+			for item in arr_val {
+				s, is_str := item.(json.String)
+				if !is_str do return m, "caps entries must be strings"
+				cap, ok := mod_cap_from_name(string(s))
+				if !ok do return m, fmt.tprintf("unknown mod capability %q", string(s))
+				m.mod_caps += {cap}
+			}
+		}
 	case "hello.proof":
 		m.proof = get_str(&r, "proof")
 		m.framed = opt_bool(&r, "framed").? or_else false

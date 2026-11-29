@@ -2324,18 +2324,30 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 	if mode == .Auto do return {}, true, false
 	summary := asked_by(caller, what)
 	if token == "" {
-		// asked again: the same pending entry, never a second one
+		// Prune dead .Mod confirmations so disconnected `deckhand do` runs never poison
+		// future dedupe or PENDING_PER_CALLER quota; then check dedupe / count.
+		pruned := false
 		mine := 0
-		for p in state.pending_confirmations {
+		for i := len(state.pending_confirmations) - 1; i >= 0; i -= 1 {
+			p := state.pending_confirmations[i]
+			if p.caller.kind == .Mod && p.caller.mod_token_id != 0 {
+				if _, alive := socket_mod_token_live(p.caller.mod_token_id); !alive {
+					pending_confirmation_remove(i)
+					pruned = true
+					continue
+				}
+			}
 			if !same_confirm_caller(p.caller, caller) do continue
 			mine += 1
 			if !same_target(p.command, cmd) do continue
+			if pruned do window_state_changed()
 			r = {error = "needs_confirmation", confirm_summary = p.summary, confirm_id = p.id}
 			if caller.kind == .UI || mode == .Trusted do r.confirm_token = p.token
 			else do r.confirm_by_user = true
-			return r, false, false
+			return r, false, pruned
 		}
-		if caller.kind != .UI && mine >= PENDING_PER_CALLER do return fail(fmt.tprintf("too many confirmations waiting for this caller (max %d)", PENDING_PER_CALLER)), false, false
+		if pruned do window_state_changed()
+		if caller.kind != .UI && mine >= PENDING_PER_CALLER do return fail(fmt.tprintf("too many confirmations waiting for this caller (max %d)", PENDING_PER_CALLER)), false, pruned
 		pc_caller := caller
 		if pc_caller.mod_id != "" do pc_caller.mod_id = strings.clone(pc_caller.mod_id, runtime.heap_allocator())
 		p := Pending_Confirmation {

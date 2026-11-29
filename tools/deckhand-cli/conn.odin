@@ -6,6 +6,7 @@ package deckhand_cli
 // by a `finished` event with its request_id. Closing the connection (exit, a timeout) makes
 // Deckhand cancel what this connection still runs.
 
+import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
@@ -28,10 +29,68 @@ Transport :: struct {
 	token:       string,
 	hello_ms:    int,
 	claude_auth: bool,
+	as_mod:      bool,
+	mod_caps:    []string,
 }
 
 real_transport :: proc(path, token: string, hello_ms := 5000, claude_auth := true) -> Transport {
-	return Transport{call = sock_call, path = path, token = token, hello_ms = hello_ms, claude_auth = claude_auth, fd = -1}
+	return Transport{
+		call        = sock_call,
+		path        = path,
+		token       = token,
+		hello_ms    = hello_ms,
+		claude_auth = claude_auth,
+		fd          = -1,
+		buf         = make([dynamic]u8, 0, 0, runtime.heap_allocator()),
+	}
+}
+
+real_mod_transport :: proc(path, token: string, caps: []string, hello_ms := 5000, claude_auth := false) -> Transport {
+	return Transport{
+		call        = sock_call,
+		path        = path,
+		token       = token,
+		hello_ms    = hello_ms,
+		claude_auth = claude_auth,
+		as_mod      = true,
+		mod_caps    = caps,
+		fd          = -1,
+		buf         = make([dynamic]u8, 0, 0, runtime.heap_allocator()),
+	}
+}
+
+// Verifies the hello reply envelope (type == "result" && id == "h") and that the core
+// downgraded this connection to Caller_Kind.Mod with a subset of requested_caps.
+verify_as_mod_hello_reply :: proc(o: json.Object, requested_caps: []string) -> bool {
+	if o == nil do return false
+	if get_text(o, "type") != "result" || get_text(o, "id") != "h" do return false
+	r := get_obj(o, "result")
+	if r == nil || !is_true(r, "ok") do return false
+	return verify_as_mod_welcome(get_obj(r, "data"), requested_caps)
+}
+
+// Verifies that the core's hello welcome actually downgraded this connection to Caller_Kind.Mod
+// and (when caps were requested) granted only a subset of the requested capabilities.
+verify_as_mod_welcome :: proc(data: json.Object, requested_caps: []string) -> bool {
+	if data == nil do return false
+	if get_text(data, "caller") != "mod" do return false
+	mc, has_mc := data["mod_caps"].(json.Array)
+	if !has_mc do return false
+	for item in mc {
+		s, is_str := item.(json.String)
+		if !is_str do return false
+		if len(requested_caps) > 0 {
+			found := false
+			for req in requested_caps {
+				if string(s) == req {
+					found = true
+					break
+				}
+			}
+			if !found do return false
+		}
+	}
+	return true
 }
 
 hello_refused_msg :: proc(why: string, claude_auth: bool) -> string {
@@ -66,20 +125,38 @@ sock_connect :: proc(path: string) -> (posix.FD, bool) {
 		posix.close(fd)
 		return -1, false
 	}
+	fl := posix.fcntl(fd, .GETFL)
+	if fl >= 0 {
+		posix.fcntl(fd, .SETFL, fl | i32(posix.O_NONBLOCK))
+	}
 	return fd, true
 }
 
 @(private = "file")
-sock_send :: proc(fd: posix.FD, line: string) -> bool {
+sock_send :: proc(fd: posix.FD, line: string, deadline: time.Tick, limit_ms: int) -> (ok: bool, timed_out: bool) {
 	data := transmute([]u8)strings.concatenate({line, "\n"})
 	rest := data
+	flags: posix.Msg_Flags
+	when ODIN_OS == .Linux {
+		flags += {.NOSIGNAL}
+	}
 	for len(rest) > 0 {
-		n := posix.send(fd, raw_data(rest), len(rest), {})
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do return false
+		left := limit_ms - int(time.duration_milliseconds(time.tick_since(deadline)))
+		if left <= 0 do return false, true
+		pfd := posix.pollfd{fd = fd, events = {.OUT}}
+		pr := posix.poll(&pfd, 1, c.int(min(left, 1000)))
+		if pr < 0 && posix.errno() != .EINTR do return false, false
+		if pr <= 0 do continue
+		n := posix.send(fd, raw_data(rest), len(rest), flags)
+		if n < 0 {
+			e := posix.errno()
+			if e == .EINTR || e == .EAGAIN || e == .EWOULDBLOCK do continue
+			return false, false
+		}
+		if n == 0 do return false, false
 		rest = rest[n:]
 	}
-	return true
+	return true, false
 }
 
 // The next line, waiting until the deadline. ok false: closed or timed out (timed_out says which).
@@ -99,26 +176,49 @@ next_line :: proc(t: ^Transport, deadline: time.Tick, limit_ms: int) -> (line: s
 		if r <= 0 do continue
 		chunk: [16 * 1024]u8
 		n := posix.read(t.fd, raw_data(chunk[:]), len(chunk))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do return "", false, false
+		if n < 0 {
+			e := posix.errno()
+			if e == .EINTR || e == .EAGAIN || e == .EWOULDBLOCK do continue
+			return "", false, false
+		}
+		if n == 0 do return "", false, false
 		append(&t.buf, ..chunk[:n])
 		if len(t.buf) > 64 << 20 do return "", false, false
 	}
 }
 
-@(private = "file")
 sock_call :: proc(t: ^Transport, cmd: string, timeout_ms: int) -> (result: json.Object, err: string) {
+	call_start := time.tick_now()
 	if !t.open {
 		fd, ok := sock_connect(t.path)
 		if !ok do return nil, "cannot connect to Deckhand (is it still running?)"
 		t.fd, t.open = fd, true
-		hello := fmt.aprintf(`{{"id":"h","v":%d,"type":"hello","token":%s}}`, PROTOCOL_VERSION, quoted(t.token))
-		if !sock_send(t.fd, hello) {
+		hw := jw_begin()
+		jw_str(&hw, "id", "h")
+		jw_int(&hw, "v", PROTOCOL_VERSION)
+		jw_str(&hw, "type", "hello")
+		jw_str(&hw, "token", t.token)
+		if t.as_mod {
+			jw_bool(&hw, "as_mod", true)
+			if len(t.mod_caps) > 0 {
+				cb := strings.builder_make()
+				strings.write_byte(&cb, '[')
+				for cap, i in t.mod_caps {
+					if i > 0 do strings.write_byte(&cb, ',')
+					strings.write_string(&cb, quoted(cap))
+				}
+				strings.write_byte(&cb, ']')
+				jw_raw(&hw, "caps", strings.to_string(cb))
+			}
+		}
+		hello := jw_end(&hw)
+		hello_limit := min(t.hello_ms, timeout_ms)
+		if sent, to := sock_send(t.fd, hello, call_start, hello_limit); !sent {
 			transport_close(t)
+			if to do return nil, "Deckhand did not accept the hello in time"
 			return nil, "Deckhand closed the connection"
 		}
-		start := time.tick_now()
-		line, got, _ := next_line(t, start, t.hello_ms)
+		line, got, _ := next_line(t, call_start, hello_limit)
 		if !got {
 			transport_close(t)
 			return nil, "Deckhand did not answer the hello"
@@ -129,17 +229,21 @@ sock_call :: proc(t: ^Transport, cmd: string, timeout_ms: int) -> (result: json.
 			transport_close(t)
 			return nil, hello_refused_msg(get_text(r, "error"), t.claude_auth)
 		}
+		if t.as_mod && !verify_as_mod_hello_reply(o, t.mod_caps) {
+			transport_close(t)
+			return nil, "Deckhand core refused or does not support as_mod downgrade"
+		}
 	}
 	t.n += 1
 	id := fmt.aprintf("c%d", t.n)
-	if !sock_send(t.fd, fmt.aprintf(`{{"id":%s,"v":%d,"type":"command","command":%s}}`, quoted(id), PROTOCOL_VERSION, cmd)) {
+	if sent, to := sock_send(t.fd, fmt.aprintf(`{{"id":%s,"v":%d,"type":"command","command":%s}}`, quoted(id), PROTOCOL_VERSION, cmd), call_start, timeout_ms); !sent {
 		transport_close(t)
+		if to do return nil, fmt.aprintf("no answer from Deckhand within %d s", timeout_ms / 1000)
 		return nil, "Deckhand closed the connection"
 	}
-	start := time.tick_now()
 	request_id: i64 = -1
 	for {
-		line, got, timed_out := next_line(t, start, timeout_ms)
+		line, got, timed_out := next_line(t, call_start, timeout_ms)
 		if !got {
 			transport_close(t) // Deckhand cancels what it still runs for us
 			if timed_out do return nil, fmt.aprintf("no answer from Deckhand within %d s", timeout_ms / 1000)

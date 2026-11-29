@@ -138,7 +138,7 @@ def main():
         # one package at a time (odin uses several cores already)
         built = []
         if not a.build_only:  # build.sh has already built these in --build-only mode
-            for lib in ("zstd", "sqlite"):
+            for lib in ("zstd", "sqlite", "lua"):
                 script = f"scripts/build-{lib}.sh"
                 if subprocess.run([os.path.join(ROOT, script)]).returncode != 0:
                     sys.exit(f"unit.py: {script} failed")

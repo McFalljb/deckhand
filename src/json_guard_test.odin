@@ -697,6 +697,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},
 		{"src/holderwire/wire.odin", "decode", "json.parse", "json_shape_ok", ""},
 		{"src/holderwire/wire.odin", "decode", "json.unmarshal", "json_shape_ok", ""},
+		{"src/lua_sandbox/sandbox.odin", "deck_call_cb", "jg.parse_string", "", ""},
 		{"tools/deckhand-cli/json_util.odin", "parse_obj", "jg.parse_string", "", ""}, // Claude Code's hook input (the read-only guard), Deckhand's replies
 		{"tools/deckhand-cli/args.odin", "parse_cli", "jg.parse_string", "", ""}, // app input's EVENTS_JSON
 		{"tools/deckhand-cli/api.odin", "parse_kv_value", "jg.parse_string", "", ""}, // deckhand api call key=value JSON values

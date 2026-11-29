@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:thread"
 
 // ---- a fake Deckhand ----
 
@@ -1534,4 +1535,158 @@ memory_cli_search_open_rebuild :: proc(t: ^testing.T) {
 	c7 := test_ctx(&f4)
 	testing.expect_value(t, run(&c7, {"memory", "nope"}), 2)
 	testing.expect_value(t, len(f4.sent), 0)
+}
+
+@(test)
+do_cli_arg_parsing_and_execution :: proc(t: ^testing.T) {
+	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if tmp == "" do tmp = "/tmp"
+	dir := fmt.tprintf("%s/dh-do-cli-%d", tmp, posix.getpid())
+	os.make_directory_all(dir)
+	defer os.remove_all(dir)
+
+	// 1. Valid script using deck.call, deck.args, deck.log -> exit 0, pure JSON stdout, logs on stderr
+	script1 := fmt.tprintf("%s/ok.lua", dir)
+	_ = os.write_entire_file(script1, transmute([]u8)string(`
+		deck.log("starting", deck.args[1], #deck.args)
+		local r = deck.call("get_state")
+		return {arg1 = deck.args[1], arg2 = deck.args[2], ver = r.data.version}
+	`))
+	f: Fake
+	f.replies["get_state"] = `{"ok":true,"data":{"version":7}}`
+	c := test_ctx(&f)
+	code := run(&c, {"do", script1, "--cap", "read_state", "--timeout", "10", "--max-mem-mb", "8", "--max-instructions", "500000", "--", "alpha", "--beta"})
+	testing.expect_value(t, code, 0)
+	testing.expect_value(t, len(f.sent), 1)
+	testing.expect(t, strings.contains(f.sent[0], `"type":"get_state"`))
+	out := strings.trim_space(strings.to_string(c.out))
+	testing.expect_value(t, out, `{"ok":true,"result":{"arg1":"alpha","arg2":"--beta","ver":7}}`)
+	err_out := strings.to_string(c.err)
+	testing.expect(t, strings.contains(err_out, "starting\talpha\t2\n"), err_out)
+
+	// 2. Script runtime / budget / command error -> exit 1, JSON error on stdout
+	script_err := fmt.tprintf("%s/err.lua", dir)
+	_ = os.write_entire_file(script_err, transmute([]u8)string(`error("boom from lua")`))
+	c2 := test_ctx(&f)
+	testing.expect_value(t, run(&c2, {"do", script_err}), 1)
+	o2 := out_obj(&c2)
+	testing.expect(t, is_false(o2, "ok"))
+	testing.expect(t, strings.contains(get_text(o2, "error"), "boom from lua"))
+
+	// 3. Binary bytecode file -> refused with exit 1
+	script_bin := fmt.tprintf("%s/bin.lua", dir)
+	_ = os.write_entire_file(script_bin, transmute([]u8)string("\x1bLua\x54\x00\x19\x93\r\n\x1a\n"))
+	c3 := test_ctx(&f)
+	testing.expect_value(t, run(&c3, {"do", script_bin}), 1)
+	o3 := out_obj(&c3)
+	testing.expect(t, is_false(o3, "ok"))
+	testing.expect(t, strings.contains(get_text(o3, "error"), "bytecode"))
+
+	// 4. Symlink file -> refused with exit 2 (O_NOFOLLOW)
+	link_path := fmt.tprintf("%s/link.lua", dir)
+	_ = posix.symlink(strings.clone_to_cstring(script1, context.temp_allocator), strings.clone_to_cstring(link_path, context.temp_allocator))
+	c4 := test_ctx(&f)
+	testing.expect_value(t, run(&c4, {"do", link_path}), 2)
+	testing.expect(t, is_false(out_obj(&c4), "ok"))
+
+	// 5. Usage / bad flags / missing file -> exit 2
+	c5 := test_ctx(&f)
+	testing.expect_value(t, run(&c5, {"do"}), 2)
+	c6 := test_ctx(&f)
+	testing.expect_value(t, run(&c6, {"do", script1, "--cap", "not_a_cap"}), 2)
+	c7 := test_ctx(&f)
+	testing.expect_value(t, run(&c7, {"do", script1, "--bogus"}), 2)
+	c8 := test_ctx(&f)
+	testing.expect_value(t, run(&c8, {"do", fmt.tprintf("%s/missing.lua", dir)}), 2)
+
+	// 6. DECKHAND_MOD_TOKEN takes precedence in do_connect_env
+	env_mod := make(map[string]string)
+	env_mod["DECKHAND_SOCKET"] = "/tmp/test.sock"
+	env_mod["DECKHAND_MOD_TOKEN"] = "tok-mod"
+	env_mod["DECKHAND_CONTROL_TOKEN"] = "tok-ctrl"
+	env_mod["DECKHAND_CLAUDE_TOKEN"] = "tok-claude"
+	c9 := test_ctx(&f, env = env_mod)
+	p_mod, t_mod, ca_mod := do_connect_env(&c9)
+	testing.expect_value(t, p_mod, "/tmp/test.sock")
+	testing.expect_value(t, t_mod, "tok-mod")
+	testing.expect_value(t, ca_mod, false)
+
+	// 7. Invalid UTF-8 return value -> exit 1 with valid JSON error (Fix 4)
+	script_utf8 := fmt.tprintf("%s/utf8.lua", dir)
+	_ = os.write_entire_file(script_utf8, transmute([]u8)string(`return "\255"`))
+	c10 := test_ctx(&f)
+	testing.expect_value(t, run(&c10, {"do", script_utf8}), 1)
+	o10 := out_obj(&c10)
+	testing.expect(t, is_false(o10, "ok"))
+	testing.expect(t, strings.contains(get_text(o10, "error"), "UTF-8"))
+
+	// 8. verify_as_mod_welcome checks (Fix 6)
+	ok_data, _ := parse_obj(`{"caller":"mod","mod_caps":["display"]}`)
+	bad_caller, _ := parse_obj(`{"caller":"script","mod_caps":["display"]}`)
+	no_caps, _ := parse_obj(`{"caller":"mod"}`)
+	wider_caps, _ := parse_obj(`{"caller":"mod","mod_caps":["display","run_process"]}`)
+	testing.expect(t, verify_as_mod_welcome(ok_data, {"display", "read_state"}))
+	testing.expect(t, verify_as_mod_welcome(ok_data, nil))
+	testing.expect(t, !verify_as_mod_welcome(bad_caller, {"display"}))
+	testing.expect(t, !verify_as_mod_welcome(no_caps, {"display"}))
+	testing.expect(t, !verify_as_mod_welcome(wider_caps, {"display"}))
+
+	// R2 Fix 3: hello envelope must have type=="result" AND id=="h"
+	good_env, _ := parse_obj(`{"type":"result","id":"h","result":{"ok":true,"data":{"caller":"mod","mod_caps":["display"]}}}`)
+	wrong_id, _ := parse_obj(`{"type":"result","id":"other","result":{"ok":true,"data":{"caller":"mod","mod_caps":["display"]}}}`)
+	wrong_type, _ := parse_obj(`{"type":"event","id":"h","result":{"ok":true,"data":{"caller":"mod","mod_caps":["display"]}}}`)
+	testing.expect(t, verify_as_mod_hello_reply(good_env, {"display"}))
+	testing.expect(t, !verify_as_mod_hello_reply(wrong_id, {"display"}))
+	testing.expect(t, !verify_as_mod_hello_reply(wrong_type, {"display"}))
+
+	// 9. End-to-end mock server returning welcome WITHOUT caller:"mod" -> deckhand do fails before sending any command (Fix 6)
+	sock_path := fmt.tprintf("/tmp/dh-do-nomod-%d.sock", posix.getpid())
+	posix.unlink(strings.clone_to_cstring(sock_path, context.temp_allocator))
+	defer posix.unlink(strings.clone_to_cstring(sock_path, context.temp_allocator))
+
+	lfd := posix.socket(.UNIX, .STREAM)
+	testing.expect(t, lfd >= 0)
+	defer posix.close(lfd)
+	laddr: posix.sockaddr_un
+	laddr.sun_family = .UNIX
+	for i in 0 ..< len(sock_path) do laddr.sun_path[i] = auto_cast sock_path[i]
+	when ODIN_OS == .Darwin do laddr.sun_len = u8(size_of(laddr))
+	testing.expect(t, posix.bind(lfd, (^posix.sockaddr)(&laddr), size_of(laddr)) == .OK)
+	testing.expect(t, posix.listen(lfd, 2) == .OK)
+
+	Mock_Srv :: struct {
+		lfd:      posix.FD,
+		got_cmd:  bool,
+	}
+	ms := Mock_Srv{lfd = lfd}
+	srv_th := thread.create_and_start_with_data(&ms, proc(data: rawptr) {
+		m := (^Mock_Srv)(data)
+		cfd := posix.accept(m.lfd, nil, nil)
+		if cfd < 0 do return
+		defer posix.close(cfd)
+		buf: [4096]u8
+		_ = posix.read(cfd, raw_data(buf[:]), len(buf)) // read hello
+		reply := "{\"type\":\"result\",\"id\":\"h\",\"result\":{\"ok\":true,\"data\":{\"caller\":\"script\",\"capabilities\":[\"commands\"]}}}\n"
+		_ = posix.write(cfd, raw_data(reply), len(reply))
+		// Check if client sends any command after non-mod welcome (it must NOT)
+		pfd := posix.pollfd{fd = cfd, events = {.IN}}
+		if posix.poll(&pfd, 1, 100) > 0 {
+			n := posix.read(cfd, raw_data(buf[:]), len(buf))
+			if n > 0 do m.got_cmd = true
+		}
+	})
+
+	env_nomod := make(map[string]string)
+	env_nomod["DECKHAND_SOCKET"] = sock_path
+	env_nomod["DECKHAND_CONTROL_TOKEN"] = "tok-ctrl"
+	c11 := test_ctx(&f, env = env_nomod)
+	c11.tr = nil
+	testing.expect_value(t, run(&c11, {"do", script1, "--cap", "read_state"}), 1)
+	if c11.tr != nil do transport_close(c11.tr)
+	thread.join(srv_th)
+	thread.destroy(srv_th)
+	o11 := out_obj(&c11)
+	testing.expect(t, is_false(o11, "ok"))
+	testing.expect(t, strings.contains(get_text(o11, "error"), "as_mod"), get_text(o11, "error"))
+	testing.expect(t, !ms.got_cmd, "deckhand do must NOT send any command when hello welcome lacks caller:mod")
 }

@@ -38,6 +38,8 @@ DECKHAND_WEB_REQUIRED=1 scripts/build-web.sh
 scripts/build-zstd.sh
 # SQLite the core links, read only (src/sqlite, vendor/sqlite): build/sqlite/libsqlite3.a
 scripts/build-sqlite.sh
+# Lua 5.4.7 for `deckhand do` (src/lua_sandbox, vendor/lua): build/lua/liblua.a
+scripts/build-lua.sh
 odin build src/coremain -out:"$S/deckhand-core-serve" -o:speed -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true -define:DECKHAND_VERSION="$VERSION"
 odin build src/holder -out:"$S/deckhand-core" -o:speed
 odin build tools/deckhand-cli -out:"$S/deckhand" -o:speed

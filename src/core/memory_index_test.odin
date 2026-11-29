@@ -3,12 +3,15 @@ package core
 // Unit tests for Atlas A1 read-only SQLite FTS5 search (src/core/memory_index.odin).
 // Uses temp dirs only; never starts real pi/claude/codex.
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 import jg "../jsonguard"
 
 @(private = "file")
@@ -354,6 +357,15 @@ memory_index_incremental_and_date_filters :: proc(t: ^testing.T) {
 	testing.expect(t, mem_write(n2, "# Nov 25\nDiscussed quartz_chronometer rollout.\n"))
 
 	ui := Caller{kind = .UI}
+	// First search on cold index kicks background worker and returns indexing: true without blocking
+	r0 := run_command(Memory_Search{query = "quartz_chronometer", since = "2026-11-20"}, ui)
+	testing.expect(t, r0.ok)
+	if o, ok := mem_parse_data(t, r0.data); ok {
+		idx_flag, has_idx := o["indexing"].(json.Boolean)
+		testing.expect(t, has_idx && bool(idx_flag), "cold search should report indexing: true while worker runs")
+	}
+	memory_sync_wait()
+
 	// Date range filter: since 2026-11-20 should return only n2
 	r1 := run_command(Memory_Search{query = "quartz_chronometer", since = "2026-11-20"}, ui)
 	testing.expect(t, r1.ok)
@@ -364,6 +376,10 @@ memory_index_incremental_and_date_filters :: proc(t: ^testing.T) {
 	// Modify n2 (size changes) and delete n1 -> incremental sync reflects both
 	testing.expect(t, mem_write(n2, "# Nov 25\nUpdated to obsidian_astrolabe architecture.\n"))
 	os.remove(n1)
+
+	// Kick incremental sync via search, wait for worker, then verify
+	_ = run_command(Memory_Search{query = "quartz_chronometer"}, ui)
+	memory_sync_wait()
 
 	r2 := run_command(Memory_Search{query = "quartz_chronometer"}, ui)
 	testing.expect(t, r2.ok)
@@ -613,6 +629,8 @@ memory_index_security_and_freshness_regressions :: proc(t: ^testing.T) {
 		testing.expect_value(t, int(o["total"].(json.Float)), 0)
 	}
 	posix.chmod(strings.clone_to_cstring(unreadable_path, context.temp_allocator), {.IRUSR, .IWUSR})
+	_ = run_command(Memory_Search{query = "transient_recovery_canary_3333"}, ui)
+	memory_sync_wait()
 	r_after := run_command(Memory_Search{query = "transient_recovery_canary_3333"}, ui)
 	testing.expect(t, r_after.ok)
 	if o, ok := mem_parse_data(t, r_after.data); ok {
@@ -679,4 +697,227 @@ memory_index_security_and_freshness_regressions :: proc(t: ^testing.T) {
 	r_del_open := run_command(Memory_Open{id = del_id}, ui)
 	testing.expect(t, !r_del_open.ok, "memory_open must refuse deleted transcript")
 	testing.expect_value(t, r_del_open.error, "not found or out of scope")
+}
+
+@(test)
+memory_index_option_a_regressions :: proc(t: ^testing.T) {
+	root := mem_test_dir("opta")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	acct_a := fmt.tprintf("%s/claude-a", root)
+	evil_proj := fmt.tprintf("%s/evil_proj_%s_tail", root, MEMORY_FENCE_END)
+	for d in ([]string{ddir, notes, acct_a, evil_proj}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	state.settings.home_dir = notes
+	claude_accounts_gen += 1
+
+	ui := Caller{kind = .UI}
+
+	// 1. Edit a Markdown note above a heading -> old ID fails closed, new search finds new section
+	edit_note := fmt.tprintf("%s/memory/edit_note.md", notes)
+	testing.expect(t, mem_write(edit_note,
+		"# Intro\nLine two.\n\n## Target Section\nUnique token edit_heading_canary_101 here.\n",
+	))
+
+	// 2. 42-line PEM block in a Markdown note -> heading after it has exact real-file line number
+	pem_b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&pem_b, "# Key Rotation\n-----BEGIN RSA PRIVATE KEY-----\n")
+	for i in 0 ..< 42 {
+		fmt.sbprintf(&pem_b, "MIIEowIBAAKCAQEAline%02dABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef\n", i)
+	}
+	strings.write_string(&pem_b, "-----END RSA PRIVATE KEY-----\n## After PEM Heading\nUnique token pem_exact_line_canary_202 here.\n")
+	pem_note := fmt.tprintf("%s/memory/pem_lines.md", notes)
+	testing.expect(t, mem_write(pem_note, strings.to_string(pem_b)))
+
+	// 3. Same-length in-place rewrite of a transcript on the same inode
+	tr_inplace := fmt.tprintf("%s/projects/p1/sess-inplace.jsonl", acct_a)
+	tr_old_body := fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T10:00:00Z","message":{{"role":"user","content":"Turn one secret_inplace_old_canary_303 text"}}}}` + "\n",
+		evil_proj,
+	)
+	tr_new_body := fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T10:00:00Z","message":{{"role":"user","content":"Turn one public_inplace_new_canary_303 text"}}}}` + "\n",
+		evil_proj,
+	)
+	testing.expect_value(t, len(tr_old_body), len(tr_new_body))
+	testing.expect(t, mem_write(tr_inplace, tr_old_body))
+
+	// 4. Read failure after modifying an already-indexed note
+	flaky_note := fmt.tprintf("%s/memory/flaky.md", notes)
+	testing.expect(t, mem_write(flaky_note, "# Flaky\nOriginal flaky_old_canary_404 content.\n"))
+
+	// Initial rebuild
+	rb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expectf(t, rb.ok, "initial rebuild failed: %s", rb.error)
+
+	// Verify (1): capture old ID for Target Section at line 4, then insert 3 lines above it
+	r_ed1 := run_command(Memory_Search{query = "edit_heading_canary_101"}, ui)
+	testing.expect(t, r_ed1.ok)
+	old_ed_id := ""
+	if o, ok := mem_parse_data(t, r_ed1.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) == 1 {
+			h := hits[0].(json.Object)
+			old_ed_id = string(h["id"].(json.String))
+			testing.expect_value(t, int(h["line_or_turn_start"].(json.Float)), 4)
+		}
+	}
+	testing.expect(t, mem_write(edit_note,
+		"# Intro\nLine two.\nInserted line three.\nInserted line four.\nInserted line five.\n\n## Target Section\nUnique token edit_heading_canary_101 here.\n",
+	))
+	r_ed_open_old := run_command(Memory_Open{id = old_ed_id}, ui)
+	testing.expect(t, !r_ed_open_old.ok, "old Markdown chunk ID must fail closed after edit shifts heading")
+	testing.expect_value(t, r_ed_open_old.error, "not found or out of scope")
+
+	rb_ed := run_command(Memory_Rebuild{full = false}, ui)
+	testing.expect(t, rb_ed.ok)
+	r_ed2 := run_command(Memory_Search{query = "edit_heading_canary_101"}, ui)
+	testing.expect(t, r_ed2.ok)
+	if o, ok := mem_parse_data(t, r_ed2.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) == 1 {
+			h := hits[0].(json.Object)
+			testing.expect_value(t, int(h["line_or_turn_start"].(json.Float)), 7)
+			new_id := string(h["id"].(json.String))
+			r_open_new := run_command(Memory_Open{id = new_id}, ui)
+			testing.expectf(t, r_open_new.ok, "new chunk ID should open cleanly: %s", r_open_new.error)
+		}
+	}
+
+	// Verify (2): 42-line PEM block preserves exact line number (line 46) for heading after it
+	r_pem := run_command(Memory_Search{query = "pem_exact_line_canary_202"}, ui)
+	testing.expect(t, r_pem.ok)
+	if o, ok := mem_parse_data(t, r_pem.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) == 1 {
+			h := hits[0].(json.Object)
+			testing.expect_value(t, int(h["line_or_turn_start"].(json.Float)), 46)
+			pem_id := string(h["id"].(json.String))
+			r_po := run_command(Memory_Open{id = pem_id, before = 50, after = 5}, ui)
+			testing.expect(t, r_po.ok)
+			testing.expect(t, !strings.contains(r_po.data, "MIIEowIBAAKCAQEA"), "PEM body must stay redacted")
+			testing.expect(t, strings.contains(r_po.data, "[REDACTED PRIVATE KEY]"))
+		}
+	}
+
+	// Verify (7): project label with embedded fence marker is sanitized
+	r_tr := run_command(Memory_Search{query = "secret_inplace_old_canary_303"}, ui)
+	testing.expect(t, r_tr.ok)
+	tr_id := ""
+	if o, ok := mem_parse_data(t, r_tr.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) == 1 {
+			h := hits[0].(json.Object)
+			tr_id = string(h["id"].(json.String))
+			proj_label := string(h["project"].(json.String))
+			testing.expect(t, !strings.contains(proj_label, MEMORY_FENCE_END), "project label must neutralize fence markers")
+			testing.expect(t, strings.contains(proj_label, "[fence]"), "project label should replace fence marker with [fence]")
+		}
+	}
+
+	// Verify (3): Same-length in-place rewrite on same inode (bump mtime +2s) -> deleted text NOT served
+	cpath := strings.clone_to_cstring(tr_inplace, context.temp_allocator)
+	fd := posix.open(cpath, {.WRONLY, .TRUNC})
+	testing.expect(t, fd >= 0)
+	if fd >= 0 {
+		_ = posix.write(fd, raw_data(tr_new_body), len(tr_new_body))
+		posix.close(fd)
+	}
+	future := time.time_add(time.now(), 5 * time.Second)
+	_ = os.chtimes(tr_inplace, future, future)
+
+	r_tr_open := run_command(Memory_Open{id = tr_id}, ui)
+	testing.expect(t, !strings.contains(r_tr_open.data, "secret_inplace_old_canary_303"), "deleted text from same-length in-place rewrite must NOT be served")
+
+	// Verify (4): Read failure after modifying already-indexed note removes superseded old text
+	testing.expect(t, mem_write(flaky_note, "# Flaky\nModified flaky_new_canary_404 content that is longer.\n"))
+	posix.chmod(strings.clone_to_cstring(flaky_note, context.temp_allocator), {})
+	defer posix.chmod(strings.clone_to_cstring(flaky_note, context.temp_allocator), {.IRUSR, .IWUSR})
+	rb_flaky1 := run_command(Memory_Rebuild{full = false}, ui)
+	testing.expect(t, rb_flaky1.ok)
+	r_flaky_old := run_command(Memory_Search{query = "flaky_old_canary_404"}, ui)
+	testing.expect(t, r_flaky_old.ok)
+	if o, ok := mem_parse_data(t, r_flaky_old.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+	posix.chmod(strings.clone_to_cstring(flaky_note, context.temp_allocator), {.IRUSR, .IWUSR})
+	rb_flaky2 := run_command(Memory_Rebuild{full = false}, ui)
+	testing.expect(t, rb_flaky2.ok)
+	r_flaky_new := run_command(Memory_Search{query = "flaky_new_canary_404"}, ui)
+	testing.expect(t, r_flaky_new.ok)
+	if o, ok := mem_parse_data(t, r_flaky_new.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+	}
+
+	// Verify (5): Rebuild over many large sources keeps context.temp_allocator flat (per-source scratch reclaims
+	// all file reads, redaction, and chunking allocations rather than accumulating in context.temp_allocator).
+	for i in 0 ..< 25 {
+		body := strings.repeat(fmt.tprintf("Note %d contact user%d@example.com token sk-ant-secret1234567890abcdef12345\n", i, i), 300, context.temp_allocator)
+		testing.expect(t, mem_write(fmt.tprintf("%s/memory/bulk_%02d.md", notes, i), body))
+	}
+	{
+		// 25 files * ~24 KB = ~600 KB raw (~2+ MB with redaction passes). With per-source scratch
+		// rebinding context.temp_allocator, memory_sync_run_job fits comfortably inside a 256 KB
+		// fixed temp_allocator (only discovery metadata lives in temp_allocator, ~100 KB).
+		job := memory_sync_job_make(full = true)
+		defer memory_sync_job_free(job)
+		var_arena: mem.Arena
+		arena_buf := make([]u8, 256 * 1024)
+		defer delete(arena_buf)
+		mem.arena_init(&var_arena, arena_buf)
+		prev_temp := context.temp_allocator
+		context.temp_allocator = mem.arena_allocator(&var_arena)
+		stats, jerr := memory_sync_run_job(job)
+		used_bytes := var_arena.offset
+		context.temp_allocator = prev_temp
+		testing.expectf(t, jerr == "", "memory_sync_run_job failed: %s", jerr)
+		testing.expect(t, stats.docs >= 25, "expected all 25+ bulk notes indexed")
+		testing.expectf(t, used_bytes < 160 * 1024, "temp_allocator should stay flat across 25x24KB sources, used %d bytes", used_bytes)
+	}
+
+	// Verify (6): Background worker returns indexing: true on cold search without blocking,
+	// and memory_sync_wait() completes cleanly so subsequent search returns full results.
+	memory_sync_reset()
+	os.remove(memory_db_path())
+	memory_sync_cooldown = 10 * time.Second
+	r_bg1 := run_command(Memory_Search{query = "bulk_"}, ui)
+	testing.expect(t, r_bg1.ok)
+	if o, ok := mem_parse_data(t, r_bg1.data); ok {
+		idx_flag, has_idx := o["indexing"].(json.Boolean)
+		testing.expect(t, has_idx && bool(idx_flag), "search during active background indexing must report indexing: true")
+	}
+	memory_sync_wait()
+	r_bg2 := run_command(Memory_Search{query = "edit_heading_canary_101"}, ui)
+	testing.expect(t, r_bg2.ok)
+	if o, ok := mem_parse_data(t, r_bg2.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+		_, has_idx := o["indexing"]
+		testing.expect(t, !has_idx, "search after background worker finishes should not report indexing: true")
+	}
 }

@@ -47,7 +47,12 @@ function embedTitleInsideFence(title: unknown, fenced: unknown): string {
 
 function formatCoreSearch(data: R): string {
 	const hits = Array.isArray(data?.hits) ? data.hits : [];
-	if (!hits.length) return "No matching memory or transcript hits found.";
+	const indexing = data?.indexing === true || data?.partial === true;
+	if (!hits.length) {
+		return indexing
+			? "Memory index is still building in the background; try searching again shortly."
+			: "No matching memory or transcript hits found.";
+	}
 	const lines: string[] = [];
 	if (typeof data?.note === "string" && data.note) lines.push(data.note);
 	for (const h of hits) {
@@ -58,6 +63,7 @@ function formatCoreSearch(data: R): string {
 		const meta = [h.kind, h.date, h.project, h.account, `#${range}`].filter(Boolean).join(" | ");
 		lines.push(`[${h.id}] (${meta})\n${embedTitleInsideFence(h.title, h.excerpt)}`);
 	}
+	if (indexing) lines.push("(index still updating)");
 	return lines.join("\n\n");
 }
 

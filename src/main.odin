@@ -1505,6 +1505,7 @@ cleanup :: proc "c" () {
 	core.titles_save()
 	core.socket_stop()
 	core.jobs_shutdown()
+	core.memory_sync_shutdown()
 	core.close_all()
 	core.holder_client_stop() // the session holder's connection (holder_client.odin)
 	browser_shutdown() // CEF before sokol (browser.odin)

@@ -174,6 +174,11 @@ open_readwrite :: proc(path: string, busy_ms := 5000) -> (db: ^DB, err: string) 
 	}
 	if busy_ms > 0 do busy_timeout(db, c.int(busy_ms))
 	limit(db, LIMIT_ATTACHED, 0)
+	if rc = db_config(db, DBCONFIG_DEFENSIVE, c.int(1), (^c.int)(nil)); rc != OK {
+		err = strings.clone(string(errmsg(db)), context.temp_allocator)
+		close_v2(db)
+		return nil, err
+	}
 	for pragma in ([4]string{
 		"PRAGMA trusted_schema=OFF",
 		"PRAGMA journal_mode=WAL",

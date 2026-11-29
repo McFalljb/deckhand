@@ -1298,8 +1298,10 @@ config). The plugin gives Claude:
   uploads, **Take over** and **Stop**), `deckhand show` to show you a file in a tab
   ([Files an agent shows you](#files-an-agent-shows-you)), and `deckhand memory`
   (`search`, `open`, `rebuild`) to search indexed transcripts, shared memory notes, and skills
-  with local SQLite FTS5 BM25 ranking (scoped to the tab's own project and global notes, with
-  secrets/emails redacted and excerpts data-fenced). `deckhand --skill` prints its manual;
+  with local SQLite FTS5 BM25 ranking (indexed in the background — search reports when the
+  index is still building — and scoped to the tab's own project and global notes, with
+  secrets/emails redacted, excerpts data-fenced, and `open` returning surrounding turns or
+  overlapping Markdown chunks). `deckhand --skill` prints its manual;
 - your session's **comments** ([Comments for the agent](#comments-for-the-agent)) with your next message to
   Claude, the same way they go to pi;
 - hooks that tell Deckhand Claude's session id and whether it is working or waiting for you,

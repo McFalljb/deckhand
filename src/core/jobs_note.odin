@@ -17,6 +17,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:text/regex"
 
 Job_Access :: enum u8 {
@@ -640,16 +641,39 @@ REDACTIONS := [?]Redaction {
 	{`((?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|auth)["']?\s*[:=]\s*["']?)([A-Za-z0-9_\-+/=.]{12,})`, {.Case_Insensitive}, 1, "[REDACTED]"},
 }
 
+@(private = "file")
+redactions_once: sync.Once
+@(private = "file")
+redactions_compiled: [len(REDACTIONS)]regex.Regular_Expression
+@(private = "file")
+redactions_valid: [len(REDACTIONS)]bool
+
+// Compiled once per process into heap memory. Odin's regex.Regular_Expression is immutable
+// after creation; match_with_preallocated_capture allocates all mutable VM state in temp_allocator,
+// so concurrent matching from multiple threads is data-race-free.
+@(private = "file")
+redactions_init :: proc() {
+	heap := runtime.heap_allocator()
+	for red, i in REDACTIONS {
+		re, err := regex.create(red.pattern, red.flags, heap, context.temp_allocator)
+		if err == nil {
+			redactions_compiled[i] = re
+			redactions_valid[i] = true
+		}
+	}
+}
+
 // s with secret-shaped strings replaced, as pi-kit's guardrails do for
 // tool output (the key=value rule included: a summary is prose, not code).
 // Temp allocator.
 redact_secrets :: proc(s: string) -> string {
+	sync.once_do(&redactions_once, redactions_init)
 	out := s
-	for red in REDACTIONS {
-		re, err := regex.create(red.pattern, red.flags, context.temp_allocator, context.temp_allocator)
-		if err != nil do continue
+	cap := regex.preallocate_capture(context.temp_allocator)
+	for red, i in REDACTIONS {
+		if !redactions_valid[i] do continue
+		re := redactions_compiled[i]
 		b := strings.builder_make(context.temp_allocator)
-		cap := regex.preallocate_capture(context.temp_allocator)
 		at := 0
 		changed := false
 		for at <= len(out) {

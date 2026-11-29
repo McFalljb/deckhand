@@ -244,6 +244,52 @@ function serve() {
 				] })]);
 				return end("cancelled");
 			}
+			if (
+				behavior === "summarizer" ||
+				behavior === "summarizer-below" ||
+				behavior === "summarizer-thoughts-in-total" ||
+				behavior === "summarizer-small-noop" ||
+				behavior === "summarizer-no-usage" ||
+				behavior === "summarizer-chat" ||
+				behavior === "summarizer-tool"
+			) {
+				const prior = s.used ?? 10_000;
+				const outputTokens = 4_532;
+				const thoughtTokens = 149;
+				const cachedReadTokens = behavior === "summarizer-below" ? Math.max(0, prior - 20_000) : Math.max(0, prior - 1_000);
+				const inputTokens = behavior === "summarizer-below" ? 1_000 : prior - cachedReadTokens + 968;
+				const baseTotal = inputTokens + cachedReadTokens + outputTokens;
+				const totalTokens = behavior === "summarizer-thoughts-in-total" ? baseTotal + thoughtTokens : baseTotal;
+				if (behavior === "summarizer-tool") update(s.id, { sessionUpdate: "tool_call", toolCallId: "compact-tool", title: "Read file" });
+				if (behavior === "summarizer-chat") update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I don't know how to compact." } });
+				if (behavior === "summarizer-small-noop") {
+					update(s.id, { sessionUpdate: "usage_update", used: prior, size: s.size ?? 1_000_000 });
+					active = undefined;
+					return send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
+				}
+				if (behavior === "summarizer-no-usage") {
+					active = undefined;
+					return send({ id, result: { stopReason: "end_turn", usage: { outputTokens: 5, totalTokens: prior } } });
+				}
+				update(s.id, { sessionUpdate: "usage_update", used: baseTotal, size: s.size ?? 1_000_000 });
+				active = undefined;
+				return send({ id, result: { stopReason: "end_turn", usage: { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens: 0, thoughtTokens, totalTokens } } });
+			}
+			// Sequence mode: FAKE_AGY_COMPACT=summarizer,summarizer-chat lets a test exercise two distinct /compact replies in one session.
+			if (behavior?.includes(",")) {
+				const seq = (s.compactSeq ??= behavior.split(","));
+				const step = seq.length > 1 ? seq.shift() : seq[0];
+				const prior = s.used ?? 10_000;
+				const outputTokens = 4_532;
+				const cachedReadTokens = Math.max(0, prior - 1_000);
+				const inputTokens = prior - cachedReadTokens + 968;
+				const totalTokens = inputTokens + cachedReadTokens + outputTokens;
+				if (step === "summarizer-tool") update(s.id, { sessionUpdate: "tool_call", toolCallId: "compact-tool", title: "Read file" });
+				if (step === "summarizer-chat") update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Nothing to compact." } });
+				update(s.id, { sessionUpdate: "usage_update", used: totalTokens, size: s.size ?? 1_000_000 });
+				active = undefined;
+				return send({ id, result: { stopReason: "end_turn", usage: { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens: 0, thoughtTokens: 149, totalTokens } } });
+			}
 			if (behavior !== "no-usage") {
 				const used = behavior === "noop" ? s.used : behavior === "capacity" ? undefined : (s.used = 35_000);
 				update(s.id, { sessionUpdate: "usage_update", used, size: s.size ?? 1_000_000 });

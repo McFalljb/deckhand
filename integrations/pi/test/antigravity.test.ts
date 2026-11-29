@@ -14,7 +14,7 @@ import { AgySession, agyVersion, modelsOf, probeModels, SIGN_IN_HINT } from "../
 import { agyEnvFor, claimListing, dataRoot, linkUserConfig, loadAccounts, PLANS_URL, profileOf, riderReason, storedAccounts, sweepRunDirs, updateAccounts } from "../lib/agy-accounts.ts";
 import { fileLedger } from "../lib/agy-ledger.ts";
 import { agyLogin, CODE_REDIRECT_URI, linkInLine, loginAnswer, parseSignInLink } from "../lib/agy-login.ts";
-import { createAntigravity, planTurn, RETRY_NOTE, SUMMARY_TEXT } from "../lib/antigravity.ts";
+import { compactionNotice, createAntigravity, planTurn, RETRY_NOTE, SUMMARY_TEXT } from "../lib/antigravity.ts";
 import { piRules } from "./pi-rules.ts";
 
 
@@ -2846,6 +2846,141 @@ test("manual compaction right after a restart resumes the ledger-recorded agy se
 		assert.equal(next.msg.stopReason, "stop");
 		assert.equal(next.msg.responseId, savedAnswer.responseId, "continued same resumed agy session");
 		assert.equal(r2.f.read().filter((x) => x.method === "session/new").length, 0, "never started a new agy session");
+	} finally {
+		await r2.ag.closeAll();
+	}
+});
+
+test("auto and manual compaction recognize agy 1.5.18's silent checkpoint summarizer usage_update (>= beforeUsed)", async () => {
+	// Real agy 1.5.18 emits no assistant text during /compact and reports the summarizer call's own
+	// totalTokens in usage_update (always > beforeUsed); shrunk occupancy arrives on the next turn.
+	const r = rig({ FAKE_AGY_COMPACT: "summarizer" }, { compactionThreshold: () => 400_000 });
+	try {
+		const { msg } = await r.turn("occupancy:495441/1048576", {}, { ...MODEL, contextWindow: 1_000_000 });
+		assert.equal(msg.stopReason, "stop");
+		assert.equal(msg.usage.totalTokens, 495_441, "does not inflate pi's context meter to the summarizer call's totalTokens");
+		assert.match(thinkingOf(msg), /Antigravity compacted context \(was 495,441 tokens; new occupancy appears on the next turn\)/);
+		assert.equal(compactPrompts(r.f).length, 1);
+
+		// Immediate manual /compact (before the next real turn reports shrunk usage) still succeeds cleanly
+		// without reporting the summarizer total as post-compaction occupancy.
+		const manual = await r.ag.compact("pi-1", MODEL.id, msg, undefined, { contextWindow: 1_000_000 });
+		assert.equal(manual.status, "compacted", JSON.stringify(manual));
+		assert.equal(manual.afterUsed, undefined);
+		assert.match(compactionNotice(manual), /new occupancy appears on the next turn/);
+
+		// Next real turn brings occupancy down to 37,708 and re-arms auto-compaction cleanly.
+		const next = await r.turn("occupancy:37708/1048576", {}, { ...MODEL, contextWindow: 1_000_000 });
+		assert.equal(next.msg.usage.totalTokens, 37_708);
+		assert.equal(compactPrompts(r.f).length, 2, "re-armed cleanly; no extra compact at 37k");
+
+		// Crossing 400k again triggers auto-compaction again.
+		const again = await r.turn("occupancy:420000/1048576", {}, { ...MODEL, contextWindow: 1_000_000 });
+		assert.match(thinkingOf(again.msg), /Antigravity compacted context \(was 420,000 tokens; new occupancy appears on the next turn\)/);
+		assert.equal(compactPrompts(r.f).length, 3);
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("manual session_before_compact succeeds instead of cancelling when agy 1.5.18 reports summarizer usage", async () => {
+	const f = fake();
+	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_COMPACT: "summarizer" }).env, async () => {
+		const pi = await loadExtension();
+		await pi.start();
+		try {
+			const [h] = pi.extensions[0].handlers.get("session_before_compact");
+			const { ctx, branch, turn } = extensionConversation(pi);
+			const initial = await turn("occupancy:495441/1048576");
+			const answer = branch.at(-1)!;
+			const warnings: string[] = [];
+			ctx.ui.notify = (message: string, level: string) => { if (level === "warning") warnings.push(message); };
+			const result = await h({ reason: "manual", branchEntries: [...branch], preparation: { firstKeptEntryId: answer.id, tokensBefore: 495_441 }, signal: new AbortController().signal }, ctx);
+			assert.deepEqual(warnings, []);
+			assert.ok(result?.compaction, `expected compaction to proceed, got ${JSON.stringify(result)}`);
+			assert.equal(result.compaction.firstKeptEntryId, answer.id);
+			assert.match(result.compaction.summary, /Antigravity compacted context \(was 495,441 tokens; new occupancy appears on the next turn\)/);
+			assert.equal(compactPrompts(f).length, 1);
+			// Next turn stays on the same compacted agy session.
+			const after = await turn("occupancy:37708/1048576");
+			assert.equal(after.responseId, initial.responseId);
+			assert.equal(after.usage.totalTokens, 37_708);
+		} finally {
+			await pi.fire("session_shutdown");
+		}
+	});
+});
+
+test("compaction still reports noop if agy replies with assistant text, runs a tool, or returns mismatched small usage", async () => {
+	for (const behavior of ["summarizer-chat", "summarizer-tool", "summarizer-small-noop"] as const) {
+		const r = rig({ FAKE_AGY_COMPACT: behavior });
+		try {
+			const { msg } = await r.turn("occupancy:495441/1048576");
+			const res = await r.ag.compact("pi-1", MODEL.id, msg, undefined, { contextWindow: 1_000_000 });
+			assert.equal(res.status, "noop", `${behavior}: ${JSON.stringify(res)}`);
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+});
+
+test("compaction recognizes summarizer usage even when slightly below beforeUsed or when totalTokens includes thoughtTokens", async () => {
+	for (const behavior of ["summarizer-below", "summarizer-thoughts-in-total"] as const) {
+		const r = rig({ FAKE_AGY_COMPACT: behavior }, { compactionThreshold: () => 400_000 });
+		try {
+			const { msg } = await r.turn("occupancy:495000/1048576", {}, { ...MODEL, contextWindow: 1_000_000 });
+			assert.equal(msg.usage.totalTokens, 495_000, `${behavior}: does not report summarizer total as post-compaction occupancy`);
+			assert.match(thinkingOf(msg), /Antigravity compacted context \(was 495,000 tokens; new occupancy appears on the next turn\)/);
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+});
+
+test("immediate second manual /compact after summarizer compaction still reports noop on chat reply or tool call", async () => {
+	for (const second of ["summarizer-chat", "summarizer-tool"] as const) {
+		const r = rig({ FAKE_AGY_COMPACT: `summarizer,${second}` }, { compactionThreshold: () => 400_000 });
+		try {
+			const { msg } = await r.turn("occupancy:495441/1048576", {}, { ...MODEL, contextWindow: 1_000_000 });
+			assert.match(thinkingOf(msg), /new occupancy appears on the next turn/);
+			// agy.contextUsed was cleared to undefined; a non-summarizer chat/tool reply must still be noop.
+			const manual = await r.ag.compact("pi-1", MODEL.id, msg, undefined, { contextWindow: 1_000_000 });
+			assert.equal(manual.status, "noop", `${second}: ${JSON.stringify(manual)}`);
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+});
+
+test("silent /compact without usage_update remains unverified, and resumed restart compact handles summarizer usage", async () => {
+	const r0 = rig({ FAKE_AGY_COMPACT: "summarizer-no-usage" });
+	try {
+		const { msg } = await r0.turn("occupancy:495441/1048576");
+		const res = await r0.ag.compact("pi-1", MODEL.id, msg, undefined, { contextWindow: 1_000_000 });
+		assert.equal(res.status, "unverified", JSON.stringify(res));
+	} finally {
+		await r0.ag.closeAll();
+	}
+
+	const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "compact-resume-summarizer-"));
+	const r1 = rig({}, { ledgerDir });
+	let savedAnswer: any;
+	try {
+		const { msg } = await r1.turn("occupancy:424080/1048576");
+		savedAnswer = msg;
+	} finally {
+		await r1.ag.closeAll();
+	}
+	const r2 = rig({ FAKE_AGY_RESUME_ZERO_USAGE: "1", FAKE_AGY_COMPACT: "summarizer" }, { ledgerDir });
+	try {
+		const res = await r2.ag.compact("pi-1", MODEL.id, savedAnswer, undefined, { contextWindow: 1_000_000 });
+		assert.equal(res.status, "compacted", JSON.stringify(res));
+		assert.equal(res.beforeUsed, 424_080);
+		assert.equal(res.afterUsed, undefined);
+		r2.messages.push(user("occupancy:424080/1048576"), savedAnswer);
+		const next = await r2.turn("occupancy:37708/1048576");
+		assert.equal(next.msg.responseId, savedAnswer.responseId);
+		assert.equal(next.msg.usage.totalTokens, 37_708);
 	} finally {
 		await r2.ag.closeAll();
 	}

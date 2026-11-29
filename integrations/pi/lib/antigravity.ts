@@ -560,7 +560,11 @@ export function compactionNotice(r: CompactResult | { status: "no-session" | "bu
 	switch (r.status) {
 		case "compacted": {
 			const tokens = (n: number) => n.toLocaleString("en-US");
-			return `Antigravity compacted context (${r.beforeUsed === undefined ? "" : `${tokens(r.beforeUsed)} → `}${tokens(r.afterUsed!)} tokens)`;
+			if (r.afterUsed !== undefined)
+				return `Antigravity compacted context (${r.beforeUsed === undefined ? "" : `${tokens(r.beforeUsed)} → `}${tokens(r.afterUsed)} tokens)`;
+			return r.beforeUsed === undefined
+				? "Antigravity compacted context (new occupancy appears on the next turn)"
+				: `Antigravity compacted context (was ${tokens(r.beforeUsed)} tokens; new occupancy appears on the next turn)`;
 		}
 		case "unverified": return "Antigravity returned from /compact without reporting the new context usage";
 		case "noop": return "Antigravity compaction did not reduce context usage";
@@ -629,7 +633,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		{ signal, timeoutMs, modelId, contextWindow = CONTEXT_WINDOW, beforeUsedHint }: { signal?: AbortSignal; timeoutMs: number; modelId: string; contextWindow?: number; beforeUsedHint?: number },
 	): Promise<CompactResult> {
 		const beforeUsed = agy.contextUsed && agy.contextUsed > 0 ? agy.contextUsed : beforeUsedHint ?? agy.contextUsed;
-		let summary = "", prompted = false, sawUsageUpdate = false, unexpected = false;
+		let summary = "", prompted = false, sawUsageUpdate = false, sawToolCall = false, unexpected = false;
 		if (signal?.aborted) return { status: "cancelled", beforeUsed, summary };
 		let interrupted: "cancelled" | "timeout" | "error" | undefined;
 		let wake!: () => void;
@@ -650,7 +654,10 @@ export function createAntigravity(o: AntigravityOptions) {
 					noteContextWindow(modelId, agy.contextSize);
 				} else if (prompted && u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") {
 					summary += String(u.content.text ?? "");
-				} else if (u?.sessionUpdate === "tool_call" && isAskQuestion(u)) onUnexpected();
+				} else if (u?.sessionUpdate === "tool_call") {
+					if (prompted) sawToolCall = true;
+					if (isAskQuestion(u)) onUnexpected();
+				}
 			},
 			answer: async (method, params) => {
 				onUnexpected();
@@ -685,15 +692,66 @@ export function createAntigravity(o: AntigravityOptions) {
 			signal?.removeEventListener("abort", onAbort);
 			st.sink = undefined;
 		}
-		const afterUsed = agy.contextUsed;
-		const status = interrupted ?? (unexpected || response?.stopReason !== "end_turn" ? "error"
-			: !sawUsageUpdate || afterUsed === undefined ? "unverified"
-			: beforeUsed === undefined || afterUsed < beforeUsed ? "compacted" : "noop");
+		const rawAfter = agy.contextUsed;
+		const trimmed = summary.trim();
+		const respUsage = response?.usage;
+		// agy 1.5.18 runs /compact as a silent internal checkpoint summarization turn (no assistant
+		// text, no tool calls) and reports the summarizer call's own totalTokens in usage_update
+		// (often >= beforeUsed, or slightly below if the prior turn had large thoughtTokens);
+		// shrunk occupancy is only reported on the next real turn.
+		const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+		const respOut = num(respUsage?.outputTokens);
+		const respThoughts = num(respUsage?.thoughtTokens);
+		const respTotal = typeof respUsage?.totalTokens === "number" && Number.isFinite(respUsage.totalTokens) && respUsage.totalTokens > 0
+			? Math.round(respUsage.totalTokens)
+			: undefined;
+		const compSum = Math.round(num(respUsage?.inputTokens) + num(respUsage?.cachedReadTokens) + num(respUsage?.cachedWriteTokens) + respOut);
+		const summarizerTotals = new Set<number>();
+		if (respTotal !== undefined) {
+			summarizerTotals.add(respTotal);
+			if (respThoughts > 0) {
+				summarizerTotals.add(Math.round(respTotal + respThoughts));
+				if (respTotal > respThoughts) summarizerTotals.add(Math.round(respTotal - respThoughts));
+			}
+		}
+		if (compSum > 0) {
+			summarizerTotals.add(compSum);
+			if (respThoughts > 0) summarizerTotals.add(Math.round(compSum + respThoughts));
+		}
+		const summarizerReported =
+			sawUsageUpdate &&
+			rawAfter !== undefined &&
+			!trimmed &&
+			!sawToolCall &&
+			respOut > 0 &&
+			summarizerTotals.has(rawAfter);
+
+		let status: CompactResult["status"];
+		let afterUsed: number | undefined = rawAfter;
+		if (interrupted) {
+			status = interrupted;
+		} else if (unexpected || response?.stopReason !== "end_turn") {
+			status = "error";
+		} else if (sawToolCall) {
+			status = "noop";
+		} else if (summarizerReported) {
+			status = "compacted";
+			afterUsed = undefined;
+			// Do not leave agy.contextUsed polluted with the summarizer call's totalTokens.
+			agy.contextUsed = undefined;
+		} else if (!sawUsageUpdate || rawAfter === undefined) {
+			status = "unverified";
+		} else if (beforeUsed !== undefined && rawAfter < beforeUsed) {
+			status = "compacted";
+		} else {
+			status = "noop";
+		}
+
 		if (status === "compacted" && afterUsed !== undefined) {
 			const threshold = o.compactionThreshold?.(modelId, effectiveContextWindow(modelId, agy.contextSize, contextWindow));
 			st.compactHighWater = threshold !== undefined && afterUsed > threshold ? afterUsed : undefined;
 		} else if (beforeUsed !== undefined) st.compactHighWater = Math.max(beforeUsed, afterUsed ?? beforeUsed);
-		return { status, beforeUsed, afterUsed, summary: summary.trim() };
+		return { status, beforeUsed, afterUsed, summary: trimmed };
 	}
 
 	/** Manual compaction touches the live session at this transcript's tip, resuming it after a restart when possible. */
@@ -1264,7 +1322,7 @@ export function createAntigravity(o: AntigravityOptions) {
 							activeTurn.compacting = true;
 							const r = await runAgyCompact(st, agy, { signal: turnSignal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId: model.id, contextWindow: model.contextWindow });
 							if (r.status === "compacted") {
-								u = turnUsage();
+								if (r.afterUsed !== undefined) u = turnUsage();
 								activeTurn.answer.note(`↻ ${compactionNotice(r)}`);
 							}
 						}

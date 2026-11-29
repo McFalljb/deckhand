@@ -369,6 +369,9 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "claude.session", data_schema = `{"type":"object","properties":{"title":{"type":"string"}}}`},
 	{type = "claude.comments", data_schema = `{"type":"object","properties":{"count":{"type":"integer","minimum":0},"attachment_id":{"type":"integer","minimum":0},"text":{"type":"string"},"images":{"type":"array","items":{"type":"object"}},"more":{"type":"integer","minimum":0}}}`},
 	{type = "browser_popup", created_id = true},
+	{type = "memory_search", data_schema = `{"type":"object","properties":{"total":{"type":"integer","minimum":0},"fenced":{"type":"boolean"},"indexing":{"type":"boolean"},"partial":{"type":"boolean"},"note":{"type":"string"},"hits":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"kind":{"type":"string"},"score":{"type":"number"},"date":{"type":"string"},"project":{"type":"string"},"account":{"type":"string"},"title":{"type":"string"},"excerpt":{"type":"string"},"line_or_turn_start":{"type":"integer","minimum":0},"line_or_turn_end":{"type":"integer","minimum":0}},"required":["id","kind","score","date","excerpt","line_or_turn_start","line_or_turn_end"]}}},"required":["total","fenced","note","hits"]}`},
+	{type = "memory_open", data_schema = `{"type":"object","properties":{"id":{"type":"string"},"kind":{"type":"string"},"date":{"type":"string"},"project":{"type":"string"},"account":{"type":"string"},"title":{"type":"string"},"line_or_turn_start":{"type":"integer","minimum":0},"line_or_turn_end":{"type":"integer","minimum":0},"fenced":{"type":"boolean"},"note":{"type":"string"},"content":{"type":"string"}},"required":["id","kind","date","line_or_turn_start","line_or_turn_end","fenced","note","content"]}`},
+	{type = "memory_rebuild", data_schema = `{"type":"object","properties":{"docs":{"type":"integer","minimum":0},"chunks":{"type":"integer","minimum":0},"build_ms":{"type":"integer","minimum":0},"db_bytes":{"type":"integer","minimum":0}},"required":["docs","chunks","build_ms","db_bytes"]}`},
 }
 
 @(private = "file")
@@ -437,6 +440,8 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "set_job_limits", example = `{"type":"set_job_limits","max_cost":2.0,"timeout":600}`},
 	{type = "claude.background", example = `{"type":"claude.background","event":"snapshot","tasks":[{"id":"t1","kind":"shell","status":"running"}]}`},
 	{type = "set_split", example = `{"type":"set_split","split":1,"ratio":0.5}`},
+	{type = "memory_search", example = `{"type":"memory_search","query":"sqlite wal","limit":5}`},
+	{type = "memory_open", example = `{"type":"memory_open","id":"mem_0123456789abcdef","before":2,"after":2}`},
 }
 
 // Concrete valid JSON command object string for any non-Internal command (temp allocator).

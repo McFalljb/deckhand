@@ -372,6 +372,7 @@ memory_index_incremental_and_date_filters :: proc(t: ^testing.T) {
 	if o, ok := mem_parse_data(t, r1.data); ok {
 		testing.expect_value(t, int(o["total"].(json.Float)), 1)
 	}
+	memory_sync_wait() // r1 kicked a sync since cooldown == 0; wait before mutating disk
 
 	// Modify n2 (size changes) and delete n1 -> incremental sync reflects both
 	testing.expect(t, mem_write(n2, "# Nov 25\nUpdated to obsidian_astrolabe architecture.\n"))
@@ -628,6 +629,7 @@ memory_index_security_and_freshness_regressions :: proc(t: ^testing.T) {
 	if o, ok := mem_parse_data(t, r_before.data); ok {
 		testing.expect_value(t, int(o["total"].(json.Float)), 0)
 	}
+	memory_sync_wait() // r_before kicked a sync since cooldown == 0; wait before chmod
 	posix.chmod(strings.clone_to_cstring(unreadable_path, context.temp_allocator), {.IRUSR, .IWUSR})
 	_ = run_command(Memory_Search{query = "transient_recovery_canary_3333"}, ui)
 	memory_sync_wait()

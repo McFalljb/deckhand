@@ -20,23 +20,6 @@ MEMORY_USAGE :: `Usage:
   deckhand memory open <id> [--before N] [--after N]
   deckhand memory rebuild [--full]`
 
-@(private = "file")
-memory_transport :: proc(c: ^Ctx) -> (^Transport, string) {
-	if c.tr != nil do return c.tr, ""
-	path, token := tab_env(c)
-	if token == "" {
-		if path == "" do path = c.getenv("DECKHAND_SOCKET")
-		token = c.getenv("DECKHAND_TOKEN")
-	}
-	if path == "" || token == "" {
-		return nil, "not connected to Deckhand (DECKHAND_SOCKET and DECKHAND_CLAUDE_TOKEN or DECKHAND_TOKEN must be set)"
-	}
-	t := new(Transport)
-	t^ = real_transport(path, token, 5000)
-	c.tr = t
-	return t, ""
-}
-
 parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		return "memory", "", MEMORY_USAGE
@@ -135,7 +118,7 @@ run_memory :: proc(c: ^Ctx, args: []string) -> int {
 		println_out(c, jw_end(&w))
 		return 2
 	}
-	t, terr := memory_transport(c)
+	t, terr := transport(c)
 	if terr != "" {
 		println_out(c, local_error(name, terr))
 		return 1

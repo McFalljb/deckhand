@@ -646,9 +646,15 @@ review_production_triggers_prompt_protection_and_fail_closed_dispatch :: proc(t:
 	}
 
 	t0 := time.now()
+	// A single prompt + plain Turn_Finished_Event must NOT trip the 2-turn activity gate.
 	emit_event(Prompt_Submitted_Event{session_id = 77, tab_id = 770, harness = "claude", title = "fix", ts = t0})
 	emit_event(Turn_Finished_Event{session_id = 77, tab_id = 770, harness = "claude", status = "idle", ts = t0})
 	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
+	testing.expect_value(t, trig_calls, 0)
+	// A second user prompt satisfies the >=2 turns real-work gate and triggers on idle.
+	t1 := time.time_add(t0, 32 * time.Minute)
+	emit_event(Prompt_Submitted_Event{session_id = 77, tab_id = 770, harness = "claude", title = "fix 2", ts = t1})
+	review_idle_tick(now = time.time_add(t1, 31 * time.Minute))
 	testing.expect_value(t, trig_calls, 1)
 }
 

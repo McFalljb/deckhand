@@ -1441,6 +1441,8 @@ review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit
 			was_paused := state.settings.learning_paused
 			state.settings.learning_paused = true
 			if !was_paused {
+				persist.gen += 1
+				window_state_changed()
 				pct := int(st.undo_rate * 100.0 + 0.5)
 				notify_atlas_warning(
 					"atlas-review-circuit-breaker",
@@ -1568,7 +1570,7 @@ review_on_event :: proc(ev: Event) {
 		s := find_session(e.session_id)
 		cwd := s != nil ? s.cwd : ""
 		tr := review_session_transcript_path(s)
-		review_session_record_activity(e.session_id, e.harness, cwd, tr, 0, 1, now = e.ts)
+		review_session_record_activity(e.session_id, e.harness, cwd, tr, 0, 0, now = e.ts)
 	}
 }
 
@@ -1594,8 +1596,15 @@ review_session_record_activity :: proc(session_id: u64, harness, cwd, transcript
 			tr.cwd = strings.clone(cwd, runtime.heap_allocator())
 		}
 		if transcript_path != "" && tr.transcript_path != transcript_path {
+			had_prev := tr.transcript_path != ""
 			delete(tr.transcript_path, runtime.heap_allocator())
 			tr.transcript_path = strings.clone(transcript_path, runtime.heap_allocator())
+			if had_prev {
+				tr.user_turns = 0
+				tr.tool_calls = 0
+				tr.reviewed = false
+				tr.last_reviewed_turns = 0
+			}
 		}
 	}
 	tr.last_activity = ts

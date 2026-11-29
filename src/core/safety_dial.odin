@@ -136,8 +136,13 @@ apply_set_mods_paused :: proc(c: Set_Mods_Paused, caller: Caller) -> (Result, bo
 	state.settings.mods_paused = c.paused
 	if c.paused {
 		mod_host_pause_all()
-	} else if state.settings.mods_enabled {
-		mod_host_resume()
+	} else {
+		now_unix := time.now()._nsec / 1_000_000_000
+		latest := ledger_latest_change_ts()
+		state.settings.mods_resumed_ts = max(now_unix, latest + 1)
+		if state.settings.mods_enabled {
+			mod_host_resume()
+		}
 	}
 	return {ok = true}, true
 }

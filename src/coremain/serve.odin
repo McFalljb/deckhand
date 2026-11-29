@@ -318,6 +318,7 @@ serve_stop :: proc(run: string) {
 	core.web_stop() // no more browsers: the listener goes (its link with the window door, below)
 	core.socket_stop()
 	core.jobs_shutdown()
+	core.mod_host_flush_metrics()
 	core.memory_sync_shutdown()
 	core.close_all()
 	core.holder_stop_clean() // nothing handed over: still a GOODBYE, so the holder sees a clean stop (#135)

@@ -90,6 +90,14 @@ Fs_Copy_Done.err
 Fs_Copy_Done.path
 Git_Status_Done.root
 Harness_Install.item
+Harness_Overlay_Approve.overlay_id
+Harness_Overlay_Remove.overlay_id
+Harness_Overlay_Set.install_cmd
+Harness_Overlay_Set.min_version
+Harness_Overlay_Set.row_id
+Harness_Overlay_Set.status_rules
+Harness_Overlay_Set.update_cmd
+Harness_Overlay_Set.why
 Job_Create.folder
 Job_Create.for_project
 Job_Create.name

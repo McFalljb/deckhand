@@ -184,6 +184,7 @@ CMD_CODECS := [?]Cmd_Codec {
 	{name = "files", write = true, redacts = true, type = []string, siblings = {{"more", int}}},
 	{name = "harness_ct", write = true, read = true, type = Harness},
 	{name = "harness_key", read = true, type = Harness},
+	{name = "harness_status_rules", write = true, read = true, type = []Harness_Status_Rule},
 	{name = "has", write = true, read = true, type = string, siblings = {{"has_*", bool}}},
 	{name = "images", write = true, read = true, type = []Prompt_Image},
 	{name = "inverse", write = true, read = true, type = bool},

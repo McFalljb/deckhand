@@ -397,6 +397,11 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "mod_ui_prompt", args = "kind, prompt, placeholder?, items?, timeout_ms?", does = "open a bounded input or pick prompt in the active UI window for the calling mod, returning accepted value or cancelled/timeout/no_window (only .Mod callers)", who = .Own_Session},
 	{type = "mod_ui_prompt_reply", args = "request_id, accepted, value?", does = "submit the user's answer or cancellation for an active mod_ui_prompt; user only", who = .User},
 	{type = "restart_without_mods", args = "", does = "immediately pause all Lua mods, stop all mod host processes, revoke all mod tokens, and emit a bell notice; user only", who = .User},
+	// Harness-rule overlays with 3 mandatory guards (harness_overlay.odin; #191 item 13)
+	{type = "harness_overlay_list", args = "", does = "list active and pending harness-rule overlays with owning mod_id, harness, row_id, expanded install/update commands, min_version, and status_rules. Never broadcast in an event", who = .Query},
+	{type = "harness_overlay_set", args = "harness, row_id, min_version?, install_cmd?, update_cmd?, status_rules?, why?", does = "propose or apply a harness-rule overlay (local user or .Mod with harness_overlay capability), unconditionally enforcing expanded command logging, tighten-only semver pins, and no-idle-downgrade status guards", who = .Own_Session},
+	{type = "harness_overlay_approve", args = "overlay_id, reject?", does = "approve or reject a pending harness-rule overlay by overlay_id (re-checking tighten-only version pin guard); local user only", who = .User_Here},
+	{type = "harness_overlay_remove", args = "overlay_id", does = "remove a harness-rule overlay (mods with harness_overlay capability may remove only their own; local user may remove any)", who = .Own_Session},
 }
 
 command_spec :: proc(type: string) -> ^Command_Spec {

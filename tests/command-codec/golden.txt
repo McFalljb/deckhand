@@ -11349,6 +11349,134 @@ Restart_Without_Mods.c	dump	Restart_Without_Mods{}
 Restart_Without_Mods.c	p.wire	=dump
 Restart_Without_Mods.c	ui.wire	=p.wire
 Restart_Without_Mods.c	clone	same
+Harness_Overlay_List.zero	log	{"type":"harness_overlay_list"}
+Harness_Overlay_List.zero	red	=log
+Harness_Overlay_List.zero	wire	=log
+Harness_Overlay_List.zero	var	{"harness_overlay_list":{}}
+Harness_Overlay_List.zero	dump	Harness_Overlay_List{}
+Harness_Overlay_List.zero	p.wire	=dump
+Harness_Overlay_List.zero	ui.wire	=p.wire
+Harness_Overlay_List.zero	clone	same
+Harness_Overlay_List.a	log	{"type":"harness_overlay_list"}
+Harness_Overlay_List.a	red	=log
+Harness_Overlay_List.a	wire	=log
+Harness_Overlay_List.a	var	{"harness_overlay_list":{}}
+Harness_Overlay_List.a	dump	Harness_Overlay_List{}
+Harness_Overlay_List.a	p.wire	=dump
+Harness_Overlay_List.a	ui.wire	=p.wire
+Harness_Overlay_List.a	clone	same
+Harness_Overlay_List.b	log	{"type":"harness_overlay_list"}
+Harness_Overlay_List.b	red	=log
+Harness_Overlay_List.b	wire	=log
+Harness_Overlay_List.b	var	{"harness_overlay_list":{}}
+Harness_Overlay_List.b	dump	Harness_Overlay_List{}
+Harness_Overlay_List.b	p.wire	=dump
+Harness_Overlay_List.b	ui.wire	=p.wire
+Harness_Overlay_List.b	clone	same
+Harness_Overlay_List.c	log	{"type":"harness_overlay_list"}
+Harness_Overlay_List.c	red	=log
+Harness_Overlay_List.c	wire	=log
+Harness_Overlay_List.c	var	{"harness_overlay_list":{}}
+Harness_Overlay_List.c	dump	Harness_Overlay_List{}
+Harness_Overlay_List.c	p.wire	=dump
+Harness_Overlay_List.c	ui.wire	=p.wire
+Harness_Overlay_List.c	clone	same
+Harness_Overlay_Set.zero	log	{"type":"harness_overlay_set","harness":"pi","row_id":""}
+Harness_Overlay_Set.zero	red	=log
+Harness_Overlay_Set.zero	wire	=log
+Harness_Overlay_Set.zero	var	{"harness_overlay_set":{"harness":"pi","row_id":"","min_version":"","install_cmd":"","update_cmd":"","status_rules":[],"why":""}}
+Harness_Overlay_Set.zero	dump	Harness_Overlay_Set{harness=.Pi, row_id="", min_version="", install_cmd="", update_cmd="", status_rules=nil, why=""}
+Harness_Overlay_Set.zero	p.wire	=dump
+Harness_Overlay_Set.zero	ui.wire	=p.wire
+Harness_Overlay_Set.zero	clone	same
+Harness_Overlay_Set.a	log	{"type":"harness_overlay_set","harness":"claude","row_id":"s1067 \"q\\\" \n\t ✓","min_version":"s1068 \"q\\\" \n\t ✓","install_cmd":"s1069 \"q\\\" \n\t ✓","update_cmd":"s1070 \"q\\\" \n\t ✓","status_rules":[{"match_text":"s1074 \"q\\\" \n\t ✓","target_status":"idle"},{"match_text":"s1079 \"q\\\" \n\t ✓","target_status":"idle"}],"why":"s1082 \"q\\\" \n\t ✓"}
+Harness_Overlay_Set.a	red	=log
+Harness_Overlay_Set.a	wire	=log
+Harness_Overlay_Set.a	var	{"harness_overlay_set":{"harness":"claude","row_id":"s1067 \"q\\\" \n\t ✓","min_version":"s1068 \"q\\\" \n\t ✓","install_cmd":"s1069 \"q\\\" \n\t ✓","update_cmd":"s1070 \"q\\\" \n\t ✓","status_rules":[{"match_text":"s1074 \"q\\\" \n\t ✓","target_status":"idle"},{"match_text":"s1079 \"q\\\" \n\t ✓","target_status":"idle"}],"why":"s1082 \"q\\\" \n\t ✓"}}
+Harness_Overlay_Set.a	dump	Harness_Overlay_Set{harness=.Claude, row_id="s1067 \"q\\\" \n\t ✓", min_version="s1068 \"q\\\" \n\t ✓", install_cmd="s1069 \"q\\\" \n\t ✓", update_cmd="s1070 \"q\\\" \n\t ✓", status_rules=[Harness_Status_Rule{match_text="s1074 \"q\\\" \n\t ✓", target_status=.Idle}, Harness_Status_Rule{match_text="s1079 \"q\\\" \n\t ✓", target_status=.Idle}], why="s1082 \"q\\\" \n\t ✓"}
+Harness_Overlay_Set.a	p.wire	=dump
+Harness_Overlay_Set.a	ui.wire	=p.wire
+Harness_Overlay_Set.a	clone	same
+Harness_Overlay_Set.b	log	{"type":"harness_overlay_set","harness":"agy","row_id":"subagent","min_version":"timer wk1068: wait","install_cmd":"user:pw@bare1069.example/x","update_cmd":"shell sh1070: run it","status_rules":[{"match_text":"user:pw@bare1074.example/x","target_status":"error"}],"why":"subagent"}
+Harness_Overlay_Set.b	red	=log
+Harness_Overlay_Set.b	wire	=log
+Harness_Overlay_Set.b	var	{"harness_overlay_set":{"harness":"agy","row_id":"subagent","min_version":"timer wk1068: wait","install_cmd":"user:pw@bare1069.example/x","update_cmd":"shell sh1070: run it","status_rules":[{"match_text":"user:pw@bare1074.example/x","target_status":"error"}],"why":"subagent"}}
+Harness_Overlay_Set.b	dump	Harness_Overlay_Set{harness=.Agy, row_id="subagent", min_version="timer wk1068: wait", install_cmd="user:pw@bare1069.example/x", update_cmd="shell sh1070: run it", status_rules=[Harness_Status_Rule{match_text="user:pw@bare1074.example/x", target_status=.Error}], why="subagent"}
+Harness_Overlay_Set.b	p.wire	=dump
+Harness_Overlay_Set.b	ui.wire	=p.wire
+Harness_Overlay_Set.b	clone	same
+Harness_Overlay_Set.c	log	{"type":"harness_overlay_set","harness":"agy","row_id":"https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag","min_version":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","install_cmd":"https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag","update_cmd":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag","status_rules":[{"match_text":"https://user:pass@host1074.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1074#frag","target_status":"error"}],"why":"https://user:pass@host1077.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1077#frag"}
+Harness_Overlay_Set.c	red	=log
+Harness_Overlay_Set.c	wire	=log
+Harness_Overlay_Set.c	var	{"harness_overlay_set":{"harness":"agy","row_id":"https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag","min_version":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","install_cmd":"https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag","update_cmd":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag","status_rules":[{"match_text":"https://user:pass@host1074.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1074#frag","target_status":"error"}],"why":"https://user:pass@host1077.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1077#frag"}}
+Harness_Overlay_Set.c	dump	Harness_Overlay_Set{harness=.Agy, row_id="https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag", min_version="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", install_cmd="https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag", update_cmd="https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag", status_rules=[Harness_Status_Rule{match_text="https://user:pass@host1074.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1074#frag", target_status=.Error}], why="https://user:pass@host1077.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1077#frag"}
+Harness_Overlay_Set.c	p.wire	=dump
+Harness_Overlay_Set.c	ui.wire	=p.wire
+Harness_Overlay_Set.c	clone	same
+Harness_Overlay_Approve.zero	log	{"type":"harness_overlay_approve","overlay_id":""}
+Harness_Overlay_Approve.zero	red	=log
+Harness_Overlay_Approve.zero	wire	=log
+Harness_Overlay_Approve.zero	var	{"harness_overlay_approve":{"overlay_id":"","reject":false}}
+Harness_Overlay_Approve.zero	dump	Harness_Overlay_Approve{overlay_id="", reject=false}
+Harness_Overlay_Approve.zero	p.wire	=dump
+Harness_Overlay_Approve.zero	ui.wire	=p.wire
+Harness_Overlay_Approve.zero	clone	same
+Harness_Overlay_Approve.a	log	{"type":"harness_overlay_approve","overlay_id":"s1068 \"q\\\" \n\t ✓","reject":true}
+Harness_Overlay_Approve.a	red	=log
+Harness_Overlay_Approve.a	wire	=log
+Harness_Overlay_Approve.a	var	{"harness_overlay_approve":{"overlay_id":"s1068 \"q\\\" \n\t ✓","reject":true}}
+Harness_Overlay_Approve.a	dump	Harness_Overlay_Approve{overlay_id="s1068 \"q\\\" \n\t ✓", reject=true}
+Harness_Overlay_Approve.a	p.wire	=dump
+Harness_Overlay_Approve.a	ui.wire	=p.wire
+Harness_Overlay_Approve.a	clone	same
+Harness_Overlay_Approve.b	log	{"type":"harness_overlay_approve","overlay_id":"timer wk1068: wait"}
+Harness_Overlay_Approve.b	red	=log
+Harness_Overlay_Approve.b	wire	=log
+Harness_Overlay_Approve.b	var	{"harness_overlay_approve":{"overlay_id":"timer wk1068: wait","reject":false}}
+Harness_Overlay_Approve.b	dump	Harness_Overlay_Approve{overlay_id="timer wk1068: wait", reject=false}
+Harness_Overlay_Approve.b	p.wire	=dump
+Harness_Overlay_Approve.b	ui.wire	=p.wire
+Harness_Overlay_Approve.b	clone	same
+Harness_Overlay_Approve.c	log	{"type":"harness_overlay_approve","overlay_id":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag"}
+Harness_Overlay_Approve.c	red	=log
+Harness_Overlay_Approve.c	wire	=log
+Harness_Overlay_Approve.c	var	{"harness_overlay_approve":{"overlay_id":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","reject":false}}
+Harness_Overlay_Approve.c	dump	Harness_Overlay_Approve{overlay_id="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", reject=false}
+Harness_Overlay_Approve.c	p.wire	=dump
+Harness_Overlay_Approve.c	ui.wire	=p.wire
+Harness_Overlay_Approve.c	clone	same
+Harness_Overlay_Remove.zero	log	{"type":"harness_overlay_remove","overlay_id":""}
+Harness_Overlay_Remove.zero	red	=log
+Harness_Overlay_Remove.zero	wire	=log
+Harness_Overlay_Remove.zero	var	{"harness_overlay_remove":{"overlay_id":""}}
+Harness_Overlay_Remove.zero	dump	Harness_Overlay_Remove{overlay_id=""}
+Harness_Overlay_Remove.zero	p.wire	=dump
+Harness_Overlay_Remove.zero	ui.wire	=p.wire
+Harness_Overlay_Remove.zero	clone	same
+Harness_Overlay_Remove.a	log	{"type":"harness_overlay_remove","overlay_id":"s1071 \"q\\\" \n\t ✓"}
+Harness_Overlay_Remove.a	red	=log
+Harness_Overlay_Remove.a	wire	=log
+Harness_Overlay_Remove.a	var	{"harness_overlay_remove":{"overlay_id":"s1071 \"q\\\" \n\t ✓"}}
+Harness_Overlay_Remove.a	dump	Harness_Overlay_Remove{overlay_id="s1071 \"q\\\" \n\t ✓"}
+Harness_Overlay_Remove.a	p.wire	=dump
+Harness_Overlay_Remove.a	ui.wire	=p.wire
+Harness_Overlay_Remove.a	clone	same
+Harness_Overlay_Remove.b	log	{"type":"harness_overlay_remove","overlay_id":"https://user:pw@host1071.example/p?q=1#f"}
+Harness_Overlay_Remove.b	red	=log
+Harness_Overlay_Remove.b	wire	=log
+Harness_Overlay_Remove.b	var	{"harness_overlay_remove":{"overlay_id":"https://user:pw@host1071.example/p?q=1#f"}}
+Harness_Overlay_Remove.b	dump	Harness_Overlay_Remove{overlay_id="https://user:pw@host1071.example/p?q=1#f"}
+Harness_Overlay_Remove.b	p.wire	=dump
+Harness_Overlay_Remove.b	ui.wire	=p.wire
+Harness_Overlay_Remove.b	clone	same
+Harness_Overlay_Remove.c	log	{"type":"harness_overlay_remove","overlay_id":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag"}
+Harness_Overlay_Remove.c	red	=log
+Harness_Overlay_Remove.c	wire	=log
+Harness_Overlay_Remove.c	var	{"harness_overlay_remove":{"overlay_id":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag"}}
+Harness_Overlay_Remove.c	dump	Harness_Overlay_Remove{overlay_id="https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag"}
+Harness_Overlay_Remove.c	p.wire	=dump
+Harness_Overlay_Remove.c	ui.wire	=p.wire
+Harness_Overlay_Remove.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -11702,6 +11830,10 @@ mod_report_error	parse.digest	e6b2c7871a383a5c 31
 mod_ui_prompt	parse.digest	f399a3f75c6c86d4 61
 mod_ui_prompt_reply	parse.digest	c91189b9e7412015 41
 restart_without_mods	parse.digest	7d725701602cea37 11
+harness_overlay_list	parse.digest	f7dc92d1281405eb 11
+harness_overlay_set	parse.digest	513a16da262a8322 81
+harness_overlay_approve	parse.digest	fc67c7182b48dd87 31
+harness_overlay_remove	parse.digest	570036f4ff3a149f 21
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

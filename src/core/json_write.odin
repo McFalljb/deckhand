@@ -321,6 +321,20 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 	case "rows":
 		key(w, f.key)
 		write_rows(w.b, (^[]Panel_Row)(data)^)
+	case "harness_status_rules":
+		rules := (^[]Harness_Status_Rule)(data)^
+		if len(rules) == 0 do return true
+		key(w, f.key)
+		strings.write_byte(w.b, '[')
+		for rule, i in rules {
+			if i > 0 do strings.write_byte(w.b, ',')
+			strings.write_string(w.b, `{"match_text":`)
+			json_quote(w.b, rule.match_text)
+			strings.write_string(w.b, `,"target_status":`)
+			json_quote(w.b, STATUS_MARK_NAMES[rule.target_status])
+			strings.write_byte(w.b, '}')
+		}
+		strings.write_byte(w.b, ']')
 	case "raw_list": // each a JSON object (get_raw_list)
 		key(w, f.key)
 		strings.write_byte(w.b, '[')

@@ -139,6 +139,7 @@ MOD_DENIED_COMMANDS := [?]string {
 	"mod_list",
 	"mod_check",
 	"mod_propose",
+	"harness_overlay_list",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.
@@ -210,6 +211,10 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 	     "browser_scroll", "browser_select", "browser_hover", "browser_upload",
 	     "markdown_link":
 		return .Network, true
+
+	// .Harness_Overlay: harness-rule overlay mutations
+	case "harness_overlay_set", "harness_overlay_remove":
+		return .Harness_Overlay, true
 	}
 	return {}, false
 }
@@ -270,6 +275,7 @@ mod_action_apply :: proc(c: Mod_Action, caller: Caller) -> (Result, bool) {
 	if !mod_id_ok(c.action_id) do return fail("invalid action_id"), false
 	if c.payload_len < 0 || c.payload_len > MOD_ARGS_MAX do return fail("invalid payload_len"), false
 	mod_host_note_user_action(c.mod_id)
+	mod_host_record_use(c.mod_id, 0, false)
 	emit_event(Mod_Action_Event{
 		mod_id      = c.mod_id,
 		action_id   = c.action_id,

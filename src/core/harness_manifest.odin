@@ -84,9 +84,11 @@ Harness_Row :: struct {
 	min_version: string, // "" = any
 	detect:      Harness_Detect,
 	detect_arg:  string, // Pi_Package: the npm package name
-	install:     string, // the command when missing ("" = nothing to install: built in)
-	update:      [Install_Layout]string, // per layout ("" = the package manager's own way, unnamed)
-	update_any:  string, // a third-party item: its update, whatever the harness's layout
+	install:         string, // the command when missing ("" = nothing to install: built in)
+	update:          [Install_Layout]string, // per layout ("" = the package manager's own way, unnamed)
+	update_any:      string, // a third-party item: its update, whatever the harness's layout
+	install_literal: bool, // true when install came from an approved overlay (already expanded; return as-is)
+	update_literal:  bool, // true when update/update_any came from an approved overlay (already expanded; return as-is)
 	// Commands are templates (harness_plan): {bin} is the binary Deckhand detected, {pi} the pi it
 	// detected, {pm} the package manager next to the detected install's prefix and {prefix} that
 	// prefix, each by absolute path: a login shell's PATH (path_helper, a .zprofile) may find
@@ -259,26 +261,18 @@ harness_package_manager :: proc(layout: Install_Layout, bin, real: string) -> (p
 	return "", ""
 }
 
-// The command for row r's action on this install: its template with the detected binary (bin; real:
-// where it links to), the package manager next to its prefix and that prefix, by absolute path. Not
-// runnable: a layout Deckhand shows only (nix, mise, yarn, unknown), no binary detected, no package
-// manager found next to the prefix, or a prefix it could not write without sudo.
-// pi_bin: the pi detected (a third-party pi package's commands run it).
-harness_plan :: proc(r: Harness_Row, action: Harness_Action, layout: Install_Layout, bin, real: string, pi_bin := "") -> Harness_Plan {
-	p: Harness_Plan
-	tmpl := ""
-	switch {
-	case action == .Install:
-		tmpl = r.install
-	case r.kind == .Third_Party:
-		tmpl = r.update_any != "" ? r.update_any : r.install
-	case:
-		tmpl = r.update[layout]
-		if r.harness == .Pi && layout == .Brew do tmpl = "" // no pi formula is known: Homebrew's own way
-		if r.harness == .Claude && layout == .Brew && strings.contains(real, "/Caskroom/claude-code@latest/") do tmpl, _ = strings.replace_all(tmpl, "claude-code", "claude-code@latest", context.temp_allocator)
-	}
-	if tmpl == "" do return p
-	pm, prefix := harness_package_manager(layout, bin, real)
+// Deterministically expands a command template (`{bin}`, `{pi}`, `{pm}`, `{prefix}`) in one pass
+// so values are never re-expanded. Used by harness_plan and harness-rule overlay Guard 1.
+harness_expand_template :: proc(
+	r: Harness_Row,
+	tmpl: string,
+	layout: Install_Layout,
+	bin, real: string,
+	pi_bin := "",
+	allocator := context.temp_allocator,
+) -> (expanded, pm, prefix: string) {
+	if tmpl == "" do return "", "", ""
+	pm, prefix = harness_package_manager(layout, bin, real)
 	names := [Install_Layout]string{.Unknown = "", .Managed = "", .Brew = "brew", .Npm = "npm", .Bun = "bun", .Pnpm = "pnpm", .Yarn = "yarn", .Nix = "", .Mise = ""}
 	// one pass over the template: a value is never read again (a path holding "{pm}" stays itself)
 	vals := [?][2]string {
@@ -287,7 +281,7 @@ harness_plan :: proc(r: Harness_Row, action: Harness_Action, layout: Install_Lay
 		{"{pm}", pm != "" ? sh_word(pm) : names[layout]},
 		{"{prefix}", prefix != "" ? sh_word(prefix) : "PREFIX"}, // never "<prefix>": a redirect when pasted
 	}
-	b := strings.builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator)
 	outer: for i := 0; i < len(tmpl); {
 		for v in vals do if strings.has_prefix(tmpl[i:], v[0]) {
 			strings.write_string(&b, v[1])
@@ -297,7 +291,75 @@ harness_plan :: proc(r: Harness_Row, action: Harness_Action, layout: Install_Lay
 		strings.write_byte(&b, tmpl[i])
 		i += 1
 	}
-	p.command = strings.to_string(b)
+	return strings.to_string(b), pm, prefix
+}
+
+// Detects the real binary, resolved path, layout, and pi binary for a single manifest row
+// (used by harness-rule overlay Guard 1 so install_cmd/update_cmd expand against the actual host).
+harness_detect_row_context :: proc(r: Harness_Row) -> (layout: Install_Layout, bin, real, pi_bin: string) {
+	if harness_facts_probe != nil {
+		f := harness_facts_probe()
+		pi_bin = f.bin[.Pi]
+		h := r.kind == .Third_Party ? Harness.Pi : r.harness
+		bin = f.bin[h]
+		real = f.real[h]
+		layout = bin != "" ? install_layout(h, real, f.agent_dir) : .Unknown
+		return
+	}
+	agent_dir := pi_agent_dir()
+	if ar := fs_real(agent_dir); ar != "" do agent_dir = ar
+	pi_bin = harness_binary(.Pi)
+	h := r.kind == .Third_Party ? Harness.Pi : r.harness
+	bin = harness_binary(h)
+	if bin != "" {
+		rr := fs_real(bin)
+		real = rr != "" ? rr : bin
+		layout = install_layout(h, real, agent_dir)
+	} else {
+		layout = .Unknown
+	}
+	return
+}
+
+// The command for row r's action on this install: its template with the detected binary (bin; real:
+// where it links to), the package manager next to its prefix and that prefix, by absolute path. Not
+// runnable: a layout Deckhand shows only (nix, mise, yarn, unknown), no binary detected, no package
+// manager found next to the prefix, or a prefix it could not write without sudo.
+// pi_bin: the pi detected (a third-party pi package's commands run it).
+harness_plan :: proc(r: Harness_Row, action: Harness_Action, layout: Install_Layout, bin, real: string, pi_bin := "") -> Harness_Plan {
+	p: Harness_Plan
+	tmpl := ""
+	is_literal := false
+	switch {
+	case action == .Install:
+		tmpl = r.install
+		is_literal = r.install_literal
+	case r.kind == .Third_Party:
+		if r.update_any != "" {
+			tmpl = r.update_any
+			is_literal = r.update_literal
+		} else {
+			tmpl = r.install
+			is_literal = r.install_literal
+		}
+	case:
+		tmpl = r.update[layout]
+		is_literal = r.update_literal
+		if !is_literal {
+			if r.harness == .Pi && layout == .Brew do tmpl = "" // no pi formula is known: Homebrew's own way
+			if r.harness == .Claude && layout == .Brew && strings.contains(real, "/Caskroom/claude-code@latest/") do tmpl, _ = strings.replace_all(tmpl, "claude-code", "claude-code@latest", context.temp_allocator)
+		}
+	}
+	if tmpl == "" do return p
+	names := [Install_Layout]string{.Unknown = "", .Managed = "", .Brew = "brew", .Npm = "npm", .Bun = "bun", .Pnpm = "pnpm", .Yarn = "yarn", .Nix = "", .Mise = ""}
+	expanded, pm, prefix: string
+	if is_literal {
+		expanded = tmpl
+		pm, prefix = harness_package_manager(layout, bin, real)
+	} else {
+		expanded, pm, prefix = harness_expand_template(r, tmpl, layout, bin, real, pi_bin, context.temp_allocator)
+	}
+	p.command = expanded
 	cmd := p.command
 	if pm != "" do p.pm, p.path_dir = pm, filepath.dir(pm)
 	if action == .Install && r.kind == .Harness {
@@ -555,7 +617,8 @@ harness_facts_now :: proc() -> Harness_Facts {
 // The checklist for these facts, in the manifest's order (temp-allocated).
 harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 	out := make([dynamic]Harness_Item, context.temp_allocator)
-	for r, i in HARNESS_MANIFEST {
+	for raw_r, i in HARNESS_MANIFEST {
+		r := harness_effective_row(raw_r)
 		it := Harness_Item{row = i}
 		h := r.harness
 		switch r.kind {
@@ -596,10 +659,10 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 				it.state, it.action = .Too_Old, .Update
 				p := harness_plan(r, .Update, it.layout, f.bin[h], f.real[h])
 				it.command, it.runnable, it.note, it.path_dir = p.command, p.runnable, p.note, p.path_dir
-				if strings.contains(r.update[it.layout], "{pm}") do it.pm = p.pm
+				if !r.update_literal && strings.contains(r.update[it.layout], "{pm}") do it.pm = p.pm
 				// Codex's own installer: run again, shown to copy (it writes under ~/.codex, which
 				// Deckhand itself never does), never an npm command
-				if h == .Codex && it.layout == .Managed do it.command, it.runnable, it.note = CODEX_STANDALONE_INSTALL_COMMAND, false, "Installed with Codex's own installer: run it again to update"
+				if !r.update_literal && h == .Codex && it.layout == .Managed do it.command, it.runnable, it.note = CODEX_STANDALONE_INSTALL_COMMAND, false, "Installed with Codex's own installer: run it again to update"
 				if it.note == "" && !it.runnable do it.note = fmt.tprintf("Installed with %s: update it with that package manager", INSTALL_LAYOUT_NAMES[it.layout])
 				it.target, it.target_real = f.bin[h], f.real[h]
 			}
@@ -669,7 +732,7 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 
 @(private = "file")
 harness_old :: proc(f: Harness_Facts, h: Harness) -> bool {
-	r := HARNESS_MANIFEST[harness_first_row(h)]
+	r := harness_effective_row(HARNESS_MANIFEST[harness_first_row(h)])
 	return r.min_version != "" && claude_version_below(f.version[h], r.min_version)
 }
 
@@ -767,7 +830,7 @@ HARNESS_STATE_NAMES := [Harness_Item_State]string {
 
 // What an item says about itself on the sheet and in Settings.
 harness_item_text :: proc(it: Harness_Item) -> string {
-	r := HARNESS_MANIFEST[it.row]
+	r := harness_effective_row(HARNESS_MANIFEST[it.row])
 	switch it.state {
 	case .Missing:       return r.detect == .Agy ? AGY_MISSING_TEXT : "Not installed"
 	case .Needs_Harness: return fmt.tprintf("Needs %s first", HARNESS_MANIFEST[harness_first_row(r.harness)].name)

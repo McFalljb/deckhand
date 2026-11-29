@@ -705,7 +705,7 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		// unsaved changes are the user's: another caller confirms first
 		ch := false
 		// not known (no window to ask): ask, as if there were
-		if dirty, known := window_tab_dirty(c.tab_id); caller.kind != .UI && (dirty || !known) {
+		if dirty, known := window_tab_dirty(c.tab_id); c.confirm != "" || (caller.kind != .UI && (dirty || !known)) {
 			gr, go_on, gch := confirm_gate(cmd, .Tab_Close, caller, c.confirm, fmt.tprintf("discard the unsaved changes to %q in %s?", tab.title, session_where(s)))
 			if !go_on do return gr, gch
 			ch = gch

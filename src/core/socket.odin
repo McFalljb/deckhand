@@ -270,6 +270,7 @@ socket_mint_token :: proc(caller: Caller, allocator := context.allocator, single
 	srv.next_ref += 1
 	cl := caller
 	if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
+	if cl.kind == .Mod && cl.mod_token_id == 0 do cl.mod_token_id = srv.next_ref
 	srv.tokens[strings.clone(tok)] = {caller = cl, ref = srv.next_ref, single_use = single_use}
 	if cl.kind != .Mod do tokens_save()
 	sync.unlock(&srv.mu)
@@ -1196,9 +1197,8 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 					k, _ := delete_key(&srv.tokens, m.token)
 					delete(k)
 					reconnect = random_token(context.temp_allocator)
-					ne_caller := e.caller
-					if ne_caller.mod_id != "" do ne_caller.mod_id = strings.clone(ne_caller.mod_id, runtime.heap_allocator())
-					ne := Token_Entry{caller = ne_caller, ref = e.ref}
+					// Transfer ownership of e.caller (including any heap mod_id) from the removed entry.
+					ne := Token_Entry{caller = e.caller, ref = e.ref}
 					if m.challenge {
 						// the client proves it from now on (hello_proof.odin); an older bridge,
 						// which does not say challenge, keeps the plain hello

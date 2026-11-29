@@ -1266,7 +1266,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// comments not sent to its pi yet: the user picks (close prompt), others say what to do
 		if cr, go_on, cch := comments_close_check(s, 0, c.comments, caller); !go_on do return cr, cch
 		busy := tabs_need_confirm(s.tabs[:])
-		if busy || c.ask {
+		if busy || c.ask || c.confirm != "" {
 			what := busy ? "close session %q in %s? Its processes are still running." : "close session %q in %s?"
 			gr, go_on, ch := confirm_gate(cmd, .Tab_Close, caller, c.confirm, fmt.tprintf(what, summary_title(s), session_project_name(s)))
 			if !go_on do return gr, ch
@@ -1300,7 +1300,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if owns_tab(caller, c.tab_id) && !(is_app && c.tab_id != caller.tab_id) do return fail("a caller cannot close its own tab"), false
 		// comments made on it, not sent yet: the user picks send or drop in the close prompt, others say
 		if cr, go_on, cch := comments_close_check(s, tab.id, c.comments, caller); !go_on do return cr, cch
-		if close_needs_confirm(tab^) {
+		if close_needs_confirm(tab^) || c.confirm != "" {
 			why := "Its process is still running."
 			if _, is_ed := tab.kind.(Editor_Tab); is_ed do why = "Its unsaved changes will be lost."
 			gr, go_on, ch := confirm_gate(cmd, .Tab_Close, caller, c.confirm, fmt.tprintf("close %q in %s? %s", tab.title, session_where(s), why))
@@ -2279,6 +2279,14 @@ restore_tab :: proc(s: ^Open_Session, rt: Restore_Tab) -> u64 {
 // The pending confirmation the command now running consumed (confirm_gate), for its event.
 confirmation_consumed: u64
 
+// Compares two callers for confirmation dedupe & per-caller limits.
+// For .Mod, compares (kind, mod_id) so cap updates or token rotations don't create duplicates or bypass limits.
+@(private = "file")
+same_confirm_caller :: proc(a, b: Caller) -> bool {
+	if a.kind == .Mod || b.kind == .Mod do return a.kind == b.kind && a.mod_id == b.mod_id
+	return a == b
+}
+
 // Policy check for a destructive command of `class`. Auto: go ahead.
 // Without a token: park it and ask; the token goes only to a caller that may
 // use it (the user, or a caller trusted for this class). With a token: it must
@@ -2293,7 +2301,7 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 		// asked again: the same pending entry, never a second one
 		mine := 0
 		for p in state.pending_confirmations {
-			if p.caller != caller do continue
+			if !same_confirm_caller(p.caller, caller) do continue
 			mine += 1
 			if !same_target(p.command, cmd) do continue
 			r = {error = "needs_confirmation", confirm_summary = p.summary, confirm_id = p.id}

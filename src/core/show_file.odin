@@ -142,7 +142,8 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 		}
 		if open_path == "" || fs_real(open_path) != rp do continue
 		// an agent moves only a tab it opened itself, and never the one the user looks at
-		moves := !agent || (show_agent_tabs[tab.id] == caller.tab_id && tab.id in show_agent_tabs && !(s.id == state.current_session && tab_on_screen(tab.id)))
+		// (.Mod has tab_id == 0, so guard against colliding with other tab_id == 0 callers)
+		moves := !agent || (caller.kind != .Mod && show_agent_tabs[tab.id] == caller.tab_id && tab.id in show_agent_tabs && !(s.id == state.current_session && tab_on_screen(tab.id)))
 		if !moves {
 			return {ok = true, created_id = tab.id, data = data(kind, open_path, s.id, true)}, false
 		}

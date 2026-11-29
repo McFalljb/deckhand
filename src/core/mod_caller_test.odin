@@ -336,3 +336,110 @@ mod_confirm_policy_fixed_and_revoked_confirmation :: proc(t: ^testing.T) {
 	// Queued command with stale snapshot Caller must also be refused by caller_may
 	testing.expect(t, !caller_may(mc, Close_Tab{tab_id = 999}), "revoked mod Caller must fail caller_may")
 }
+
+// Round 2 Fix 1: UI confirming a parked Close_Tab for a revoked mod MUST still run confirm_gate
+// and refuse, even if the tab no longer needs confirmation in the meantime.
+@(test)
+mod_close_tab_confirm_validates_when_tab_becomes_clean :: proc(t: ^testing.T) {
+	old_close_rule := state.settings.confirm_close[.Shell]
+	defer state.settings.confirm_close[.Shell] = old_close_rule
+	state.settings.confirm_close[.Shell] = .Always
+
+	// Create a project, session, and shell tab
+	p := Project{id = new_id(), cwd = "/tmp", label = "tmp"}
+	append(&state.projects, p)
+	defer {
+		for i := len(state.projects) - 1; i >= 0; i -= 1 {
+			if state.projects[i].id == p.id do ordered_remove(&state.projects, i)
+		}
+	}
+	s := Open_Session{id = new_id(), project_id = p.id, cwd = "/tmp"}
+	pi_tab := Tab{id = new_id(), kind = Pi_Tab{}, title = "pi", status = .Running}
+	sh_tab := Tab{id = new_id(), kind = Shell_Tab{}, title = "shell", status = .Running}
+	append(&s.tabs, pi_tab, sh_tab)
+	session_panes_init(&s)
+	append(&state.open_sessions, s)
+	defer {
+		for i := len(state.open_sessions) - 1; i >= 0; i -= 1 {
+			if state.open_sessions[i].id == s.id {
+				delete(state.open_sessions[i].tabs)
+				session_panes_free(&state.open_sessions[i])
+				ordered_remove(&state.open_sessions, i)
+			}
+		}
+	}
+
+	tok, ok := socket_mint_mod_token("close-mod", {.Run_Process}, context.temp_allocator)
+	testing.expect(t, ok && tok != "")
+	defer socket_revoke_mod_token("close-mod")
+	cid, has_id := socket_mod_token_id_for_test("close-mod")
+	testing.expect(t, has_id && cid != 0)
+	mc := Caller{kind = .Mod, mod_id = "close-mod", mod_caps = {.Run_Process}, mod_token_id = cid}
+
+	// 1. Tab requires confirmation: mod's Close_Tab parks a confirmation
+	r1 := run_command(Close_Tab{tab_id = sh_tab.id}, mc)
+	testing.expect(t, !r1.ok && r1.error == "needs_confirmation", r1.error)
+	parked_tok := ""
+	for pc in state.pending_confirmations {
+		if pc.id == r1.confirm_id do parked_tok = strings.clone(pc.token, context.temp_allocator)
+	}
+	testing.expect(t, parked_tok != "")
+
+	// 2. Tab no longer needs confirmation AND mod token is revoked
+	state.settings.confirm_close[.Shell] = .Never
+	socket_revoke_mod_token("close-mod")
+
+	// 3. UI resends Close_Tab with confirm = parked_tok -> MUST fail and NOT close sh_tab!
+	r2 := run_command(Close_Tab{tab_id = sh_tab.id, confirm = parked_tok}, {kind = .UI})
+	testing.expect(t, !r2.ok, "revoked mod confirmation must fail even after tab becomes clean")
+	_, still_there, _ := find_tab(sh_tab.id)
+	testing.expect(t, still_there != nil, "tab must NOT be closed when revoked mod confirmation is refused")
+}
+
+// Round 2 Fix 2: socket_mint_token also assigns a non-zero mod_token_id for .Mod callers.
+@(test)
+mod_mint_token_assigns_token_id :: proc(t: ^testing.T) {
+	tok := socket_mint_token({kind = .Mod, mod_id = "mint-direct", mod_caps = {.Run_Process}}, context.temp_allocator)
+	testing.expect(t, len(tok) == 64)
+	defer socket_revoke_mod_token("mint-direct")
+
+	cid, has_id := socket_mod_token_id_for_test("mint-direct")
+	testing.expect(t, has_id && cid != 0, "socket_mint_token must assign non-zero mod_token_id for .Mod")
+	mc := Caller{kind = .Mod, mod_id = "mint-direct", mod_caps = {.Run_Process}, mod_token_id = cid}
+	pr, proceed, _ := confirm_gate(Close_Tab{tab_id = 888}, .Tab_Close, mc, "", "close tab 888")
+	testing.expect(t, !proceed && pr.error == "needs_confirmation")
+	parked_tok := strings.clone(state.pending_confirmations[len(state.pending_confirmations) - 1].token, context.temp_allocator)
+
+	socket_revoke_mod_token("mint-direct")
+	cr, proceed2, _ := confirm_gate(Close_Tab{tab_id = 888}, .Tab_Close, {kind = .UI}, parked_tok, "close tab 888")
+	testing.expect(t, !proceed2 && cr.error != "", "revoked socket_mint_token(.Mod) confirmation must fail")
+}
+
+// Round 2 Fix 3: confirm_gate dedupes .Mod callers by (kind, mod_id) even when mod_caps or
+// mod_token_id change, and enforces PENDING_PER_CALLER across cap updates.
+@(test)
+mod_confirm_gate_dedupe_and_limit_across_cap_changes :: proc(t: ^testing.T) {
+	mc1 := Caller{kind = .Mod, mod_id = "dedupe-mod", mod_caps = {.Run_Process}, mod_token_id = 0}
+	mc2 := Caller{kind = .Mod, mod_id = "dedupe-mod", mod_caps = {.Run_Process, .Display}, mod_token_id = 0}
+
+	r1, p1, _ := confirm_gate(Close_Tab{tab_id = 777}, .Tab_Close, mc1, "", "close 777")
+	testing.expect(t, !p1 && r1.error == "needs_confirmation")
+	defer {
+		for i := len(state.pending_confirmations) - 1; i >= 0; i -= 1 {
+			if state.pending_confirmations[i].caller.mod_id == "dedupe-mod" do pending_confirmation_remove(i)
+		}
+	}
+
+	// Same mod_id with different mod_caps repeats the same request -> returns existing confirm_id, no duplicate
+	r2, p2, _ := confirm_gate(Close_Tab{tab_id = 777}, .Tab_Close, mc2, "", "close 777")
+	testing.expect(t, !p2 && r2.error == "needs_confirmation")
+	testing.expect_value(t, r2.confirm_id, r1.confirm_id)
+
+	// Fill up to PENDING_PER_CALLER across cap changes -> next distinct target is refused
+	for k in 1 ..< PENDING_PER_CALLER {
+		rk, pk, _ := confirm_gate(Close_Tab{tab_id = u64(777 + k)}, .Tab_Close, mc2, "", "close tab")
+		testing.expect(t, !pk && rk.error == "needs_confirmation")
+	}
+	rover, pover, _ := confirm_gate(Close_Tab{tab_id = 9999}, .Tab_Close, mc1, "", "close 9999")
+	testing.expect(t, !pover && strings.contains(rover.error, "too many confirmations"), rover.error)
+}

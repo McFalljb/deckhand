@@ -8,27 +8,99 @@ package core
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
+import "core:time"
 
 Command_Event :: struct {
-	request_id: u64,
-	caller:     Caller,
-	version:    u64, // state.version after the command
-	changed:    bool,
-	command:    Command,
-	result:     Result,
+	seq:          u64,
+	request_id:   u64,
+	caller:       Caller,
+	version:      u64, // state.version after the command
+	changed:      bool,
+	command:      Command,
+	result:       Result,
 	confirmation: u64, // the pending confirmation this run consumed (Pending_Confirmation.id; 0 = none)
 }
 
 Finished_Event :: struct {
+	seq:        u64,
 	request_id: u64,
 	result:     Result,
 	private:    bool, // its data is a web page's content (browser_read): only the requester gets it; the log and other subscribers see its size
+}
+
+// Semantic events: high-level lifecycle transitions across tabs and sessions.
+Tab_Status_Event :: struct {
+	seq:        u64,
+	session_id: u64,
+	tab_id:     u64,
+	harness:    string, // "pi", "claude", "codex", "agy", or "" for non-agent tabs
+	from:       string, // "idle", "working", "waiting", "error", "exited"
+	to:         string,
+	reason:     string, // optional: "bridge", "osc7501", "hooks", "permission", "question", "auth", "exited"
+	ts:         time.Time,
+}
+
+Turn_Finished_Event :: struct {
+	seq:        u64,
+	session_id: u64,
+	tab_id:     u64,
+	harness:    string, // "pi", "claude", "codex", "agy"
+	status:     string, // "idle", "waiting", "error"
+	question:   bool,
+	ts:         time.Time,
+}
+
+Tab_Exited_Event :: struct {
+	seq:           u64,
+	session_id:    u64,
+	tab_id:        u64,
+	kind:          string, // "pi", "shell", "claude", "app", ...
+	harness:       string, // optional: "pi", "claude", "codex", "agy"
+	has_exit_code: bool,
+	exit_code:     int,
+	signal:        int,
+	ts:            time.Time,
+}
+
+Session_Opened_Event :: struct {
+	seq:        u64,
+	session_id: u64,
+	project_id: u64,
+	harness:    string, // optional: "pi", "claude", "codex", "agy"
+	is_chat:    bool,
+	ts:         time.Time,
+}
+
+Session_Closed_Event :: struct {
+	seq:        u64,
+	session_id: u64,
+	project_id: u64,
+	harness:    string, // optional: "pi", "claude", "codex", "agy"
+	is_chat:    bool,
+	reason:     string, // optional: "user", "closed", "empty"
+	ts:         time.Time,
+}
+
+Prompt_Submitted_Event :: struct {
+	seq:        u64,
+	session_id: u64,
+	tab_id:     u64,
+	harness:    string, // "pi", "claude", "codex", "agy"
+	title:      string, // redacted, tightly capped single-line preview (never raw prompt or secrets)
+	ts:         time.Time,
 }
 
 Event :: union {
 	Command_Event,
 	Finished_Event,
 	Job_Event, // job.finished (jobs.odin)
+	Tab_Status_Event,
+	Turn_Finished_Event,
+	Tab_Exited_Event,
+	Session_Opened_Event,
+	Session_Closed_Event,
+	Prompt_Submitted_Event,
 }
 
 // Command log: <dir>/commands.log, rotated at LOG_CAP bytes into .1 and .2
@@ -91,14 +163,276 @@ log_write :: proc(line: string) {
 	log_size += i64(len(line)) + 1
 }
 
+@(private = "file")
+event_next_seq: u64
+
+// Last emitted semantic status per local tab (static literals only; never heap-allocated).
+@(private = "file")
+tab_last_status: map[u64]string
+
+// Tightly capped single-line preview for prompt.submitted (bytes).
+PROMPT_PREVIEW_MAX :: 64
+
+event_seq_of :: proc(ev: Event) -> u64 {
+	switch e in ev {
+	case Command_Event:          return e.seq
+	case Finished_Event:         return e.seq
+	case Job_Event:              return e.seq
+	case Tab_Status_Event:       return e.seq
+	case Turn_Finished_Event:    return e.seq
+	case Tab_Exited_Event:       return e.seq
+	case Session_Opened_Event:   return e.seq
+	case Session_Closed_Event:   return e.seq
+	case Prompt_Submitted_Event: return e.seq
+	}
+	return 0
+}
+
+@(private = "file")
+event_set_seq :: proc(ev: ^Event, seq: u64) {
+	switch &e in ev {
+	case Command_Event:          e.seq = seq
+	case Finished_Event:         e.seq = seq
+	case Job_Event:              e.seq = seq
+	case Tab_Status_Event:       e.seq = seq
+	case Turn_Finished_Event:    e.seq = seq
+	case Tab_Exited_Event:       e.seq = seq
+	case Session_Opened_Event:   e.seq = seq
+	case Session_Closed_Event:   e.seq = seq
+	case Prompt_Submitted_Event: e.seq = seq
+	}
+}
+
+// Current highest assigned event sequence number (main thread / tests).
+event_current_seq :: proc() -> u64 {return event_next_seq}
+
+// Resets sequence counter, status deduplication map, and socket replay ring (tests / shutdown).
+events_reset :: proc() {
+	event_next_seq = 0
+	clear(&tab_last_status)
+	socket_ring_reset()
+}
+
+// Removes a closed tab from the status deduplication map.
+events_forget_tab :: proc(tab_id: u64) {
+	delete_key(&tab_last_status, tab_id)
+}
+
+// Wire harness name for a tab ("pi", "claude", "codex", "agy"), or "" for non-agent tabs.
+event_tab_harness :: proc(tab: Tab) -> string {
+	#partial switch k in tab.kind {
+	case Pi_Tab:     return "pi"
+	case Claude_Tab: return harness_word(k.harness)
+	}
+	return ""
+}
+
+// Wire harness name for an open session ("pi", "claude", "codex", "agy"), or "" for Files sessions.
+event_session_harness :: proc(s: ^Open_Session) -> string {
+	if s == nil do return ""
+	switch s.agent {
+	case .Pi:    return "pi"
+	case .Files: return ""
+	case .Claude:
+		if len(s.tabs) > 0 {
+			if ct, ok := s.tabs[0].kind.(Claude_Tab); ok do return harness_word(ct.harness)
+		}
+		return "claude"
+	}
+	return ""
+}
+
+// Canonical semantic status string + optional reason for tab.status_changed.
+semantic_tab_status :: proc(tab: Tab) -> (status: string, reason: string) {
+	if tab.status == .Exited do return "exited", "exited"
+	v := tab_status_view(tab)
+	src_reason :: proc(src: Status_Source, tab: Tab) -> string {
+		switch src {
+		case .Bridge:  return "bridge"
+		case .Osc7501: return "osc7501"
+		case .None:
+			if _, is_claude := tab.kind.(Claude_Tab); is_claude do return "hooks"
+			return ""
+		}
+		return ""
+	}
+	switch v.dot {
+	case .Running:  return "working", src_reason(v.source, tab)
+	case .Waiting:
+		r := v.kind != .None ? PROG_KIND_NAMES[v.kind] : src_reason(v.source, tab)
+		return "waiting", r
+	case .Question: return "waiting", "question"
+	case .Error:    return "error", src_reason(v.source, tab)
+	case .Exited:   return "exited", "exited"
+	case .None, .Unseen:
+		return "idle", src_reason(v.source, tab)
+	}
+	return "idle", ""
+}
+
+// Emits tab.status_changed if a local tab's semantic status transitioned (deduplicated).
+event_check_tab_status :: proc(s: ^Open_Session, tab: ^Tab, now: time.Time) {
+	if s == nil || tab == nil || replica_process || s.machine != 0 do return
+	status, reason := semantic_tab_status(tab^)
+	prev, known := tab_last_status[tab.id]
+	if !known {
+		tab_last_status[tab.id] = status
+		if status == "idle" do return // initial idle baseline is not a transition
+		prev = "idle"
+	} else if prev == status {
+		return // deduplicated: no-op refresh
+	} else {
+		tab_last_status[tab.id] = status
+	}
+	emit_event(Tab_Status_Event{
+		session_id = s.id,
+		tab_id     = tab.id,
+		harness    = event_tab_harness(tab^),
+		from       = prev,
+		to         = status,
+		reason     = reason,
+		ts         = now != {} ? now : time.now(),
+	})
+}
+
+emit_session_opened :: proc(s: ^Open_Session) {
+	if s == nil || replica_process || s.machine != 0 do return
+	emit_event(Session_Opened_Event{
+		session_id = s.id,
+		project_id = s.project_id,
+		harness    = event_session_harness(s),
+		is_chat    = open_session_is_chat(s),
+		ts         = time.now(),
+	})
+}
+
+emit_session_closed :: proc(session_id, project_id: u64, harness: string, is_chat: bool, reason: string) {
+	if replica_process do return
+	emit_event(Session_Closed_Event{
+		session_id = session_id,
+		project_id = project_id,
+		harness    = harness,
+		is_chat    = is_chat,
+		reason     = reason,
+		ts         = time.now(),
+	})
+}
+
+// Redacted, single-line, tightly capped preview of a submitted prompt.
+// Never emits raw multi-line prompts, API keys, tokens, credentials, or secret assignments.
+prompt_preview :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	s := raw
+	if i := strings.index_any(s, "\r\n"); i >= 0 do s = s[:i]
+	clean := strings.trim_space(one_line(s, context.temp_allocator))
+	if clean == "" do return ""
+	// Redact token-by-token on whitespace boundaries.
+	fields := strings.fields(clean, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	redact_next := false
+	for tok, i in fields {
+		if i > 0 do strings.write_byte(&b, ' ')
+		if redact_next {
+			strings.write_string(&b, "<redacted>")
+			redact_next = false
+			continue
+		}
+		if prompt_is_auth_scheme(tok) {
+			strings.write_string(&b, tok)
+			redact_next = true
+			continue
+		}
+		if prompt_is_secret_label(tok) {
+			strings.write_string(&b, tok)
+			redact_next = true
+			continue
+		}
+		strings.write_string(&b, prompt_redact_token(tok))
+	}
+	out := strings.to_string(b)
+	if len(out) > PROMPT_PREVIEW_MAX {
+		// Reserve 3 bytes for UTF-8 ellipsis "…" so total stays <= PROMPT_PREVIEW_MAX.
+		out = strings.concatenate({strings.trim_right_space(cut_utf8(out, PROMPT_PREVIEW_MAX - 3)), "…"}, context.temp_allocator)
+	}
+	return strings.clone(out, allocator)
+}
+
+@(private = "file")
+prompt_is_auth_scheme :: proc(tok: string) -> bool {
+	low := strings.to_lower(tok, context.temp_allocator)
+	return low == "bearer" || low == "basic" || low == "token" || low == "authorization:"
+}
+
+@(private = "file")
+prompt_is_secret_label :: proc(tok: string) -> bool {
+	if !strings.has_suffix(tok, ":") do return false
+	return prompt_key_sensitive(tok[:len(tok) - 1])
+}
+
+@(private = "file")
+prompt_key_sensitive :: proc(k: string) -> bool {
+	low := strings.to_lower(k, context.temp_allocator)
+	for needle in ([]string{"key", "token", "secret", "password", "passwd", "pwd", "auth", "credential", "cookie", "session"}) {
+		if strings.contains(low, needle) do return true
+	}
+	return false
+}
+
+@(private = "file")
+prompt_redact_token :: proc(tok: string) -> string {
+	// URLs: strip credentials and secret query parameters.
+	if strings.has_prefix(tok, "http://") || strings.has_prefix(tok, "https://") {
+		return browser_url_redacted(tok)
+	}
+	// KEY=VALUE or KEY:VALUE assignments where KEY looks sensitive.
+	if eq := strings.index_byte(tok, '='); eq > 0 && eq < len(tok) - 1 {
+		if prompt_key_sensitive(tok[:eq]) do return strings.concatenate({tok[:eq + 1], "<redacted>"}, context.temp_allocator)
+		if prompt_looks_like_secret(tok[eq + 1:]) do return strings.concatenate({tok[:eq + 1], "<redacted>"}, context.temp_allocator)
+	}
+	if prompt_looks_like_secret(tok) do return "<redacted>"
+	return tok
+}
+
+@(private = "file")
+prompt_looks_like_secret :: proc(raw: string) -> bool {
+	t := strings.trim(raw, "\"'`,;()[]{}<>")
+	if len(t) < 8 do return false
+	for prefix in ([]string{
+		"sk-", "pk_", "rk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
+		"xoxb-", "xoxp-", "xoxa-", "xoxr-", "AKIA", "ASIA", "AIza", "glpat-", "npm_", "pypi-",
+	}) {
+		if strings.has_prefix(t, prefix) do return true
+	}
+	// JWT: eyJ... with at least one dot.
+	if strings.has_prefix(t, "eyJ") && strings.index_byte(t, '.') >= 0 do return true
+	// Long opaque hex/base64-like token (>= 24 chars, has digits and letters, no slashes/spaces).
+	if len(t) >= 24 && strings.index_byte(t, '/') < 0 {
+		has_digit, has_alpha, all_tok := false, false, true
+		for c in transmute([]u8)t {
+			switch c {
+			case '0' ..= '9': has_digit = true
+			case 'a' ..= 'z', 'A' ..= 'Z': has_alpha = true
+			case '-', '_', '+', '=':
+			case: all_tok = false
+			}
+		}
+		if all_tok && has_digit && has_alpha do return true
+	}
+	return false
+}
+
 emit_event :: proc(ev: Event) {
-	line := event_json(ev)
+	e := ev
+	if event_seq_of(e) == 0 {
+		event_next_seq += 1
+		event_set_seq(&e, event_next_seq)
+	}
+	line := event_json(e)
 	log_write(line)
 	if hook_env(.Log_Commands) != "" do fmt.println("[event]", line)
-	window_test_event(ev) // test mode's script (autotest.odin)
-	persist_on_event(ev)
-	socket_publish(ev)
-	window_link_finished(ev) // a separate window's own pending command (window_link.odin)
+	window_test_event(e) // test mode's script (autotest.odin)
+	persist_on_event(e)
+	socket_publish(e, line)
+	window_link_finished(e) // a separate window's own pending command (window_link.odin)
 }
 
 // A subscriber never receives events it caused itself (an agent reacting to
@@ -106,10 +440,37 @@ emit_event :: proc(ev: Event) {
 // bridge, Home's control connection) never receives events about its own tab
 // or session: its own status, panels, exit. Main thread.
 event_visible_to :: proc(ev: Event, subscriber: Caller) -> bool {
-	e, ok := ev.(Command_Event)
-	if !ok || subscriber.tab_id == 0 do return true
-	if e.caller.tab_id == subscriber.tab_id do return false
-	if t := command_tab(e.command); t != 0 && owns_tab(subscriber, t) do return false
-	if s := command_session(e.command); s != 0 && owns_session(subscriber, s) do return false
+	if subscriber.tab_id == 0 do return true
+	switch e in ev {
+	case Command_Event:
+		if e.caller.tab_id == subscriber.tab_id do return false
+		if t := command_tab(e.command); t != 0 && owns_tab(subscriber, t) do return false
+		if s := command_session(e.command); s != 0 && owns_session(subscriber, s) do return false
+		return true
+	case Tab_Status_Event:
+		if e.tab_id != 0 && owns_tab(subscriber, e.tab_id) do return false
+		if e.session_id != 0 && owns_session(subscriber, e.session_id) do return false
+		return true
+	case Turn_Finished_Event:
+		if e.tab_id != 0 && owns_tab(subscriber, e.tab_id) do return false
+		if e.session_id != 0 && owns_session(subscriber, e.session_id) do return false
+		return true
+	case Tab_Exited_Event:
+		if e.tab_id != 0 && owns_tab(subscriber, e.tab_id) do return false
+		if e.session_id != 0 && owns_session(subscriber, e.session_id) do return false
+		return true
+	case Prompt_Submitted_Event:
+		if e.tab_id != 0 && owns_tab(subscriber, e.tab_id) do return false
+		if e.session_id != 0 && owns_session(subscriber, e.session_id) do return false
+		return true
+	case Session_Opened_Event:
+		if e.session_id != 0 && owns_session(subscriber, e.session_id) do return false
+		return true
+	case Session_Closed_Event:
+		if e.session_id != 0 && owns_session(subscriber, e.session_id) do return false
+		return true
+	case Finished_Event, Job_Event:
+		return true
+	}
 	return true
 }

@@ -843,6 +843,10 @@ Command :: union {
 	Agy_Install_Done,
 	// Self-describing API (command_schema.odin)
 	Describe,
+	// Atlas A1 read-only SQLite FTS5 search (memory_index.odin)
+	Memory_Search,
+	Memory_Open,
+	Memory_Rebuild,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -962,6 +966,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
+	case Memory_Search, Memory_Open: q3 = true // retrieved transcript/note excerpts: caller's only, never broadcast in an event (memory_index.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
 	case Claude_Usage_Report:  q3 = true // the tab's own status line command: its caller's only (usage_claude.odin); and it comes at every footer redraw
@@ -1018,6 +1023,9 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 		case Panel_Remove:      return caller.tab_id == c.tab_id
 		case Pi_Attached:       return caller.tab_id == c.tab_id
 		}
+	}
+	if ms, is_ms := cmd.(Memory_Search); is_ms {
+		return memory_caller_may_search(caller, ms)
 	}
 	return true
 }
@@ -1616,6 +1624,12 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return {ok = true}, false // side effect only
 	case Session_Info:
 		return session_info_apply(c, caller)
+	case Memory_Search:
+		return memory_search_apply(c, caller)
+	case Memory_Open:
+		return memory_open_apply(c, caller)
+	case Memory_Rebuild:
+		return memory_rebuild_apply(c, caller)
 	case Job_Sheet:
 		return window_job_sheet(c, caller) // the sheet is the window's (ui_job_sheet.odin)
 	case Copy_Path:

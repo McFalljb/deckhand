@@ -1050,7 +1050,15 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 			room -= pw
 		}
 		icon(core.open_session_row_icon(s, !live), th.text_muted, HARNESS_ICON_SIZE) // a Files session's: none
-		clay.TextDynamic(clip(title, room), txt(live ? mix(th.text_secondary, th.text, em) : th.text_muted))
+		title_col := live ? mix(th.text_secondary, th.text, em) : th.text_muted
+		if ms, has_ms := core.mod_style_for_target("session", fmt.tprintf("%d", s.id), s.pi_session_id, s); has_ms {
+			if ms.color != "" && live do title_col = mod_surface_color(ms.color, title_col)
+			if ms.icon != "" {
+				clay.TextDynamic(ms.icon, txt(title_col, FONT_UI_SMALL))
+				room = max(room - text_w(ms.icon, FONT_UI_SMALL) - px(GAP_INLINE), px(20))
+			}
+		}
+		clay.TextDynamic(clip(title, room), txt(title_col))
 		if tag != "" do clay.TextDynamic(tag, txt(th.text_muted, FONT_UI_SMALL))
 		spacer()
 		if !buttons && when_ != "" do clay.TextDynamic(when_, txt(st == .Waiting ? th.waiting : acting ? th.accent : th.text_muted))

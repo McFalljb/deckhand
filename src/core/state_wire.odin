@@ -100,7 +100,7 @@ STATE_SECTIONS := [?]State_Section {
 	{"live", {"live"}}, // a separate core's runtime the window shows (core_live.odin)
 	{"machines", {"machines"}}, // other machines over SSH and their links (machines.odin)
 	{"usage", {"usage"}}, // quota and usage per account (usage.odin)
-	{"mods", {"mod_actions", "mod_prompt"}}, // registered mod actions and active UI prompt (mod_host.odin)
+	{"mods", {"mod_actions", "mod_prompt", "mod_panels", "mod_bars", "mod_styles"}}, // registered mod actions, active UI prompt, and UI-only mod surfaces (mod_host.odin, mod_surfaces.odin)
 }
 
 // Sections named in §5.8 that are not State (nothing sends them yet).

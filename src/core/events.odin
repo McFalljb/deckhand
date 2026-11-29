@@ -5,6 +5,7 @@ package core
 // subscribers (socket.odin, docs/PROTOCOL.md). Events never carry
 // confirmation tokens or pasted text (see event_json).
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -91,6 +92,19 @@ Prompt_Submitted_Event :: struct {
 	ts:         time.Time,
 }
 
+Session_Focused_Event :: struct {
+	seq:        u64,
+	session_id: u64,
+	title:      string,
+	ts:         time.Time,
+}
+
+Core_Tick_Event :: struct {
+	seq:     u64,
+	ts_unix: i64,
+	ts:      time.Time,
+}
+
 Event :: union {
 	Command_Event,
 	Finished_Event,
@@ -100,8 +114,10 @@ Event :: union {
 	Tab_Exited_Event,
 	Session_Opened_Event,
 	Session_Closed_Event,
+	Session_Focused_Event,
 	Prompt_Submitted_Event,
 	Mod_Action_Event,
+	Core_Tick_Event,
 }
 
 // Command log: <dir>/commands.log, rotated at LOG_CAP bytes into .1 and .2
@@ -188,8 +204,10 @@ event_seq_of :: proc(ev: Event) -> u64 {
 	case Tab_Exited_Event:       return e.seq
 	case Session_Opened_Event:   return e.seq
 	case Session_Closed_Event:   return e.seq
+	case Session_Focused_Event:  return e.seq
 	case Prompt_Submitted_Event: return e.seq
 	case Mod_Action_Event:       return e.seq
+	case Core_Tick_Event:        return e.seq
 	}
 	return 0
 }
@@ -205,17 +223,36 @@ event_set_seq :: proc(ev: ^Event, seq: u64) {
 	case Tab_Exited_Event:       e.seq = seq
 	case Session_Opened_Event:   e.seq = seq
 	case Session_Closed_Event:   e.seq = seq
+	case Session_Focused_Event:  e.seq = seq
 	case Prompt_Submitted_Event: e.seq = seq
 	case Mod_Action_Event:       e.seq = seq
+	case Core_Tick_Event:        e.seq = seq
 	}
 }
 
 // Current highest assigned event sequence number (main thread / tests).
 event_current_seq :: proc() -> u64 {return event_next_seq}
 
+CORE_TICK_EVENT_INTERVAL :: 30 * time.Second
+
+@(private = "file")
+last_core_tick_event: time.Tick
+
+// Main thread (core_loop.odin): emits core.tick every 30s when at least one
+// subscriber (including mod hosts with .Read_State) is listening.
+core_tick_event_tick :: proc(now: time.Tick) {
+	if replica_process do return
+	if !socket_has_subscribers() do return
+	if last_core_tick_event != {} && time.tick_diff(last_core_tick_event, now) < CORE_TICK_EVENT_INTERVAL do return
+	last_core_tick_event = now
+	t := time.now()
+	emit_event(Core_Tick_Event{ts_unix = time.to_unix_seconds(t), ts = t})
+}
+
 // Resets sequence counter, status deduplication map, and socket replay ring (tests / shutdown).
 events_reset :: proc() {
 	event_next_seq = 0
+	last_core_tick_event = {}
 	clear(&tab_last_status)
 	socket_ring_reset()
 }
@@ -280,6 +317,7 @@ semantic_tab_status :: proc(tab: Tab) -> (status: string, reason: string) {
 // Emits tab.status_changed if a local tab's semantic status transitioned (deduplicated).
 event_check_tab_status :: proc(s: ^Open_Session, tab: ^Tab, now: time.Time) {
 	if s == nil || tab == nil || replica_process || s.machine != 0 do return
+	if tab_last_status == nil do tab_last_status = make(map[u64]string, 16, runtime.heap_allocator())
 	status, reason := semantic_tab_status(tab^)
 	prev, known := tab_last_status[tab.id]
 	if !known {
@@ -562,7 +600,10 @@ event_visible_to :: proc(ev: Event, subscriber: Caller) -> bool {
 	case Session_Closed_Event:
 		if e.session_id != 0 && owns_session(subscriber, e.session_id) do return false
 		return true
-	case Finished_Event, Job_Event, Mod_Action_Event:
+	case Session_Focused_Event:
+		if e.session_id != 0 && owns_session(subscriber, e.session_id) do return false
+		return true
+	case Finished_Event, Job_Event, Mod_Action_Event, Core_Tick_Event:
 		return true
 	}
 	return true

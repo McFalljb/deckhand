@@ -401,6 +401,22 @@ files_refresh :: proc() {
 	wt_refresh() // worktrees and branches are read again too
 }
 
+@(private = "package")
+files_test_cleanup :: proc() {
+	files_sel_set(&files_ui, nil)
+	files_sel_cursor(&files_ui, "")
+	files_sel_anchor(&files_ui, "")
+	delete(files_ui.selected)
+	files_ui.selected = nil
+	files_refresh()
+	delete(files_cache)
+	files_cache = nil
+	delete(walked)
+	walked = nil
+	virtual.arena_destroy(&files_ui.arena)
+	files_ui.built = false
+}
+
 // ---- rows ----
 
 Files_Row :: struct {
@@ -668,7 +684,7 @@ files_rows :: proc(root: string) -> []Files_Row {
 		files_walk(&files_ui, root, "", 0, false, open, a)
 		walk_roots = nil
 		// rows the user cannot see are never selected (nothing hidden is trashed or moved)
-		if walk_hide do files_sel_drop_hidden(&files_ui, root, walk_hidden)
+		if walk_hide || len(walk_hidden) > 0 do files_sel_drop_hidden(&files_ui, root, walk_hidden)
 		walk_hide, walk_hidden = false, nil
 		// listings of folders no longer shown are dropped: memory follows what is open
 		drop := make([dynamic]string, context.temp_allocator)
@@ -687,6 +703,31 @@ files_rows :: proc(root: string) -> []Files_Row {
 	return files_ui.rows[:]
 }
 
+@(private = "file")
+file_mod_hidden :: proc(root, full, rel_local: string) -> bool {
+	if len(state.mod_styles) == 0 || !state.settings.mod_allow_hide_rows do return false
+	if mod_style_effective_hidden("file", full) do return true
+	if rel_local != "" && mod_style_effective_hidden("file", rel_local) do return true
+	tree_rel := rel_local
+	if root != "" && len(full) > len(root) + 1 && strings.has_prefix(full, root) && full[len(root)] == '/' {
+		tree_rel = full[len(root) + 1:]
+		if tree_rel != rel_local && mod_style_effective_hidden("file", tree_rel) do return true
+	}
+	// Check ancestor folders so hiding folder "secrets" also hides "secrets/key.pem" in filter results.
+	cur := tree_rel
+	for {
+		slash := strings.last_index_byte(cur, '/')
+		if slash <= 0 do break
+		cur = cur[:slash]
+		if mod_style_effective_hidden("file", cur) do return true
+		if root != "" {
+			anc_full := strings.concatenate({root, "/", cur}, context.temp_allocator)
+			if mod_style_effective_hidden("file", anc_full) do return true
+		}
+	}
+	return false
+}
+
 // Appends dir's entries (and open folders' below them) to v's rows.
 files_walk :: proc(v: ^Files_View, dir, rel: string, depth: int, ignored: bool, open: map[string]bool, a: runtime.Allocator) {
 	d := files_dir(dir, ignored)
@@ -698,23 +739,26 @@ files_walk :: proc(v: ^Files_View, dir, rel: string, depth: int, ignored: bool, 
 	}
 	shown := 0
 	for e, i in d.entries {
-		if e.ignored && walk_hide {
-			walk_hidden[strings.concatenate({dir, "/", e.name}, context.temp_allocator)] = true
+		r := rel == "" ? e.name : strings.concatenate({rel, "/", e.name}, context.temp_allocator)
+		full_tmp := strings.concatenate({dir, "/", e.name}, context.temp_allocator)
+		if (e.ignored && walk_hide) || file_mod_hidden(v.root, full_tmp, r) {
+			walk_hidden[full_tmp] = true
 			continue
 		}
 		if len(v.rows) >= FILES_ROWS_MAX || shown >= FILES_DIR_MAX {
-			// "N more…": the entries left that would show (hidden ignored ones are not counted)
+			// "N more…": the entries left that would show (hidden ignored / mod-hidden ones are not counted)
 			more := 0
 			for x in d.entries[i:] {
-				if x.ignored && walk_hide do walk_hidden[strings.concatenate({dir, "/", x.name}, context.temp_allocator)] = true
+				xr := rel == "" ? x.name : strings.concatenate({rel, "/", x.name}, context.temp_allocator)
+				xfull := strings.concatenate({dir, "/", x.name}, context.temp_allocator)
+				if (x.ignored && walk_hide) || file_mod_hidden(v.root, xfull, xr) do walk_hidden[xfull] = true
 				else do more += 1
 			}
-			append(&v.rows, Files_Row{path = strings.clone(dir, a), depth = depth, more = more})
+			if more > 0 do append(&v.rows, Files_Row{path = strings.clone(dir, a), depth = depth, more = more})
 			return
 		}
-		full := strings.concatenate({dir, "/", e.name}, a)
+		full := strings.clone(full_tmp, a)
 		shown += 1
-		r := rel == "" ? e.name : strings.concatenate({rel, "/", e.name}, context.temp_allocator)
 		is_open := e.kind == .Dir && r in open
 		append(&v.rows, Files_Row{path = full, name = full[len(dir) + 1:], depth = depth, kind = e.kind, ignored = e.ignored, expanded = is_open})
 		if !is_open do continue
@@ -748,15 +792,31 @@ files_cached_dirs :: proc(dir: string) -> []string {
 files_filter_rows :: proc(root: string, a: runtime.Allocator) {
 	files := fs_project_files(root)
 	hits := files_filter_match(files, state.files.filter)
-	for i, n in hits {
-		if n >= FILES_FILTER_MAX {
-			append(&files_ui.rows, Files_Row{path = strings.clone(root, a), more = len(hits) - n})
+	shown := 0
+	hidden := make(map[string]bool, context.temp_allocator)
+	for i, idx in hits {
+		rel := files[i]
+		full_tmp := strings.concatenate({root, "/", rel}, context.temp_allocator)
+		if file_mod_hidden(root, full_tmp, rel) {
+			hidden[full_tmp] = true
+			continue
+		}
+		if shown >= FILES_FILTER_MAX {
+			more := 0
+			for rem in hits[idx:] {
+				rrel := files[rem]
+				rfull := strings.concatenate({root, "/", rrel}, context.temp_allocator)
+				if file_mod_hidden(root, rfull, rrel) do hidden[rfull] = true
+				else do more += 1
+			}
+			if more > 0 do append(&files_ui.rows, Files_Row{path = strings.clone(root, a), more = more})
 			break
 		}
-		rel := files[i]
-		full := strings.concatenate({root, "/", rel}, a)
+		shown += 1
+		full := strings.clone(full_tmp, a)
 		append(&files_ui.rows, Files_Row{path = full, name = full[len(full) - len(filepath.base(rel)):], rel = full[len(root) + 1:], kind = .File})
 	}
+	if len(hidden) > 0 do files_sel_drop_hidden(&files_ui, root, hidden)
 }
 
 // The indexes of the files (relative paths) that match every word of query, best first (a word

@@ -905,6 +905,15 @@ Command :: union {
 	Harness_Overlay_Set,
 	Harness_Overlay_Approve,
 	Harness_Overlay_Remove,
+	// Mod UI surfaces & safety levers (mod_surfaces.odin; #191 item 10)
+	Mod_Panel_Set,
+	Mod_Panel_Remove,
+	Mod_Panel_Action,
+	Bar_Set,
+	Bar_Remove,
+	Mod_Style_Set,
+	Mod_Style_Clear,
+	Set_Mod_Allow_Hide_Rows,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1108,6 +1117,9 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	}
 	if ms, is_ms := cmd.(Memory_Search); is_ms {
 		return memory_caller_may_search(caller, ms)
+	}
+	if _, is_np := cmd.(Notify_Post); is_np {
+		return caller.kind == .Internal || caller.kind == .Mod
 	}
 	return true
 }
@@ -2331,6 +2343,22 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return mod_command_apply(c, caller)
 	case Mod_Action:
 		return mod_action_apply(c, caller)
+	case Mod_Panel_Set:
+		return mod_panel_set_apply(c, caller)
+	case Mod_Panel_Remove:
+		return mod_panel_remove_apply(c, caller)
+	case Mod_Panel_Action:
+		return mod_panel_action_apply(c, caller)
+	case Bar_Set:
+		return bar_set_apply(c, caller)
+	case Bar_Remove:
+		return bar_remove_apply(c, caller)
+	case Mod_Style_Set:
+		return mod_style_set_apply(c, caller)
+	case Mod_Style_Clear:
+		return mod_style_clear_apply(c, caller)
+	case Set_Mod_Allow_Hide_Rows:
+		return set_mod_allow_hide_rows_apply(c)
 	case Job_List, Job_Runs, Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read, Job_Set_Enabled, Job_Delete, Job_Open, Set_Pi_Path, Set_Job_Limits, Jobs_Sync, Jobs_Tick, Job_Run_Done, Jobs_Env:
 		return jobs_apply(cmd, caller)
 	case Pi_Reload_All, Pi_Restart_Updated, Pi_Reload_Later, Reload_Watch, Reload_Kick:
@@ -2899,6 +2927,7 @@ refresh_listing :: proc(s: ^Open_Session) {
 // run with the user's saved flags (docs/CLAUDE-TABS.md §3, §4); they stay not started until the user
 // (or Deckhand itself, or a test script) shows the session.
 focus_session :: proc(id: u64, caller: Caller) {
+	prev := state.current_session
 	// a session made current is laid out again; until then its panes' rects come from its tree
 	// inside the window's last centre (tab_rect, panes.odin)
 	if id != state.current_session do if s := find_session(id); s != nil do for &p in s.panes do p.rect, p.frame = {}, {}
@@ -2910,6 +2939,13 @@ focus_session :: proc(id: u64, caller: Caller) {
 	if s := find_session(id); s != nil do start_restored_tabs(s, claude = caller.kind != .Control && caller.kind != .Panel && caller.kind != .App)
 	if s := find_session(id); s != nil do for tab in s.tabs do if session_tab_shown(s, tab.id) {
 		if t := term_of(tab.id); t != nil do t.changed = true // drawn again (every pane's)
+	}
+	if id != prev do if s := find_session(id); s != nil && !replica_process && s.machine == 0 {
+		emit_event(Session_Focused_Event{
+			session_id = s.id,
+			title      = open_session_title(s),
+			ts         = time.now(),
+		})
 	}
 }
 

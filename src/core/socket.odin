@@ -580,7 +580,10 @@ event_to_ring :: proc(ev: Event, line: string, origin_ref: u64) -> Ring_Event {
 	case Session_Closed_Event:
 		re.filterable = true
 		re.sessions[0] = e.session_id
-	case Mod_Action_Event:
+	case Session_Focused_Event:
+		re.filterable = true
+		re.sessions[0] = e.session_id
+	case Mod_Action_Event, Core_Tick_Event:
 	}
 	// Never store private Finished_Event payloads in the public replay ring.
 	if re.seq != 0 && !re.private && line != "" {
@@ -728,6 +731,18 @@ ring_replay_locked :: proc(c: ^Conn, since: u64) {
 	}
 }
 
+// True when at least one active control socket client (including mod hosts with .Read_State)
+// is currently subscribed to the event stream.
+socket_has_subscribers :: proc() -> bool {
+	if !srv.running do return false
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	for c in srv.conns {
+		if c.ref != 0 && c.subscribed do return true
+	}
+	return false
+}
+
 socket_publish :: proc(ev: Event, pre_line := "") {
 	line := pre_line != "" ? pre_line : event_json(ev)
 	request_id: u64
@@ -735,7 +750,7 @@ socket_publish :: proc(ev: Event, pre_line := "") {
 	switch e in ev {
 	case Command_Event:  request_id = e.request_id
 	case Finished_Event: request_id, fin, private = e.request_id, true, e.private
-	case Job_Event, Tab_Status_Event, Turn_Finished_Event, Tab_Exited_Event, Session_Opened_Event, Session_Closed_Event, Prompt_Submitted_Event, Mod_Action_Event:
+	case Job_Event, Tab_Status_Event, Turn_Finished_Event, Tab_Exited_Event, Session_Opened_Event, Session_Closed_Event, Session_Focused_Event, Prompt_Submitted_Event, Mod_Action_Event, Core_Tick_Event:
 	}
 	full_line := private ? event_json(ev, full = true) : line // its requester's only (below)
 	sync.lock(&srv.mu)

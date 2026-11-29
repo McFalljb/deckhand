@@ -22,6 +22,51 @@ import jg "../jsonguard"
 MOD_REG_EVENTS  :: "__dh_mod_events"
 MOD_REG_ACTIONS :: "__dh_mod_actions"
 
+MOD_SURFACE_PRELUDE :: `
+local backing, call = ...
+local function ro(t)
+	return setmetatable({}, {
+		__index = t,
+		__newindex = function() error("deck table is read-only", 2) end,
+		__metatable = false,
+	})
+end
+backing.panel = ro({
+	set = function(spec)
+		if type(spec) ~= "table" then error("deck.panel.set: expected table", 2) end
+		return call("mod_panel_set", spec)
+	end,
+	remove = function(panel_id, session_id)
+		local t = { panel_id = panel_id }
+		if session_id ~= nil then t.session_id = session_id end
+		return call("mod_panel_remove", t)
+	end,
+})
+backing.bar = ro({
+	set = function(spec)
+		if type(spec) ~= "table" then error("deck.bar.set: expected table", 2) end
+		return call("bar.set", spec)
+	end,
+	remove = function(bar_id, session_id)
+		local t = { bar_id = bar_id }
+		if session_id ~= nil then t.session_id = session_id end
+		return call("bar.remove", t)
+	end,
+})
+backing.style = ro({
+	set = function(spec)
+		if type(spec) ~= "table" then error("deck.style.set: expected table", 2) end
+		return call("mod_style_set", spec)
+	end,
+	clear = function(target_kind, target_id)
+		local t = {}
+		if target_kind ~= nil then t.target_kind = target_kind end
+		if target_id ~= nil then t.target_id = target_id end
+		return call("mod_style_clear", t)
+	end,
+})
+`
+
 Mod_VM :: struct {
 	L:        ^State,
 	sb:       ^Sandbox,
@@ -350,7 +395,7 @@ mod_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_setmetatable(L, -2)
 
 	// deck backing + read-only proxy
-	lua_createtable(L, 0, 5)
+	lua_createtable(L, 0, 8)
 	lua_pushcfunction(L, deck_call_cb)
 	lua_setfield(L, -2, "call")
 	lua_pushcfunction(L, deck_log_cb)
@@ -361,6 +406,17 @@ mod_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_setfield(L, -2, "action")
 	lua_pushvalue(L, -2) // ui_proxy
 	lua_setfield(L, -2, "ui")
+
+	// Install read-only deck.panel, deck.bar, and deck.style wrappers delegating to deck.call
+	prelude := MOD_SURFACE_PRELUDE
+	if luaL_loadbufferx(L, raw_data(prelude), c.size_t(len(prelude)), "@deck_surfaces", "t") != LUA_OK {
+		return lua_error(L)
+	}
+	lua_pushvalue(L, -2) // deck_backing
+	lua_pushcfunction(L, deck_call_cb)
+	if lua_pcall(L, 2, 0, 0) != LUA_OK {
+		return lua_error(L)
+	}
 
 	lua_createtable(L, 0, 0) // deck_proxy
 	lua_createtable(L, 0, 3) // deck_mt

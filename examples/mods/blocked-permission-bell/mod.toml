@@ -1,0 +1,10 @@
+id = "blocked-permission-bell"
+version = "0.1.0"
+api = 1
+name = "Blocked Permission Bell"
+description = "Alerts with a bell notice and hint bar when a tab sits blocked on a permission or question for 5 minutes."
+created_by = "user"
+claim = "Catches long-blocked permission prompts that stall agent sessions."
+metric = "blocked_wait_seconds"
+enabled = true
+capabilities = ["display", "read_state"]

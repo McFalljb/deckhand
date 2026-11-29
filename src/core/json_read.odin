@@ -412,6 +412,129 @@ get_harness_status_rules :: proc(r: ^Rd, k: string) -> []Harness_Status_Rule {
 	return out
 }
 
+@(private = "file")
+get_job_finished :: proc(r: ^Rd, k: string) -> Job_Finished {
+	v, ok := r.obj[k]
+	if !ok do return {}
+	o, oo := v.(json.Object)
+	if !oo {
+		if r.err == "" do r.err = "job must be an object"
+		return {}
+	}
+	jr := Rd{obj = o, a = r.a}
+	out := Job_Finished{
+		job_id  = get_str(&jr, "job_id", optional = true),
+		title   = get_str(&jr, "title", optional = true),
+		summary = get_str(&jr, "summary", optional = true),
+		run_dir = get_str(&jr, "run_dir", optional = true),
+	}
+	if st, has := o["status"].(json.String); has {
+		for name, s in JOB_STATUS_NAMES do if name == st do out.status = s
+	}
+	if jr.err != "" && r.err == "" do r.err = jr.err
+	return out
+}
+
+@(private = "file")
+get_mod_panel_columns :: proc(r: ^Rd, k: string) -> []string {
+	v, ok := r.obj[k]
+	if !ok do return nil
+	if o, is_obj := v.(json.Object); is_obj && len(o) == 0 do return nil
+	a, is := v.(json.Array)
+	if !is {
+		if r.err == "" do r.err = "columns must be a list of strings"
+		return nil
+	}
+	out := make([]string, len(a), r.a)
+	for x, i in a {
+		s, sok := x.(json.String)
+		if !sok {
+			if r.err == "" do r.err = "columns must be a list of strings"
+			return out
+		}
+		out[i] = strings.clone(s, r.a)
+	}
+	return out
+}
+
+@(private = "file")
+get_mod_panel_rows :: proc(r: ^Rd, k: string) -> [][]string {
+	v, ok := r.obj[k]
+	if !ok do return nil
+	if o, is_obj := v.(json.Object); is_obj && len(o) == 0 do return nil
+	a, is := v.(json.Array)
+	if !is {
+		if r.err == "" do r.err = "rows must be a list of string lists"
+		return nil
+	}
+	out := make([][]string, len(a), r.a)
+	for x, i in a {
+		if ro, is_ro := x.(json.Object); is_ro && len(ro) == 0 {
+			out[i] = nil
+			continue
+		}
+		ra, is_ra := x.(json.Array)
+		if !is_ra {
+			if r.err == "" do r.err = "each row must be a list of strings"
+			return out
+		}
+		cells := make([]string, len(ra), r.a)
+		for cx, ci in ra {
+			s, sok := cx.(json.String)
+			if !sok {
+				if r.err == "" do r.err = "each row cell must be a string"
+				out[i] = cells
+				return out
+			}
+			cells[ci] = strings.clone(s, r.a)
+		}
+		out[i] = cells
+	}
+	return out
+}
+
+@(private = "file")
+get_mod_panel_buttons :: proc(r: ^Rd, k: string) -> []Mod_Panel_Button {
+	v, ok := r.obj[k]
+	if !ok do return nil
+	if o, is_obj := v.(json.Object); is_obj && len(o) == 0 do return nil
+	a, is := v.(json.Array)
+	if !is {
+		if r.err == "" do r.err = "buttons must be a list"
+		return nil
+	}
+	out := make([]Mod_Panel_Button, len(a), r.a)
+	for x, i in a {
+		o, oo := x.(json.Object)
+		aid, aok := o["action_id"].(json.String)
+		lbl, lok := o["label"].(json.String)
+		if !oo || !aok || !lok {
+			if r.err == "" do r.err = "each button needs action_id and label strings"
+			return out
+		}
+		tone := ""
+		if tv, has := o["tone"].(json.String); has do tone = strings.clone(tv, r.a)
+		out[i] = Mod_Panel_Button{
+			action_id = strings.clone(aid, r.a),
+			label     = strings.clone(lbl, r.a),
+			tone      = tone,
+		}
+	}
+	return out
+}
+
+@(private = "file")
+get_signed_int :: proc(r: ^Rd, k: string) -> int {
+	v, ok := r.obj[k]
+	if !ok do return 0
+	#partial switch n in v {
+	case json.Integer: return int(n)
+	case json.Float:   return int(n)
+	}
+	if r.err == "" do r.err = strings.concatenate({k, " must be an integer"}, context.temp_allocator)
+	return 0
+}
+
 // close_tab's and close_session's `comments`: "send", "drop" (absent or "ask": ask).
 @(private = "file")
 opt_comments :: proc(r: ^Rd) -> Comments_Choice {
@@ -814,6 +937,11 @@ cmd_read_codec :: proc(r: ^Rd, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cmd
 	case "bg_crons":    put(data, get_bg_crons(r, k))
 	case "images":      put(data, get_images(r, k))
 	case "rows":        put(data, get_rows(r, k))
+	case "job_finished":      if has do put(data, get_job_finished(r, k))
+	case "mod_panel_columns": if has do put(data, get_mod_panel_columns(r, k))
+	case "mod_panel_rows":    if has do put(data, get_mod_panel_rows(r, k))
+	case "mod_panel_buttons": if has do put(data, get_mod_panel_buttons(r, k))
+	case "signed_int":        if has do put(data, get_signed_int(r, k))
 	case "raw_list":    put(data, get_raw_list(r, k))
 	case "raw":         if has do put(data, get_raw(r, k))
 	case "act_target":  put(data, act_target_of(r))

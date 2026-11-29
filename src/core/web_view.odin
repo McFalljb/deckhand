@@ -322,7 +322,18 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 		json_quote(&b, open_session_title(&s, refresh = false))
 		strings.write_string(&b, `,"place":`)
 		json_quote(&b, place)
-		fmt.sbprintf(&b, `,"chat":%v,"at":%d}}`, ic == .Chat, web_view_stamp(&s))
+		fmt.sbprintf(&b, `,"chat":%v,"at":%d`, ic == .Chat, web_view_stamp(&s))
+		if ms, has_ms := mod_style_for_target("session", fmt.tprintf("%d", s.id), s.pi_session_id, &s); has_ms {
+			if ms.color != "" {
+				strings.write_string(&b, `,"mod_color":`)
+				json_quote(&b, ms.color)
+			}
+			if ms.icon != "" {
+				strings.write_string(&b, `,"mod_icon":`)
+				json_quote(&b, ms.icon)
+			}
+		}
+		strings.write_byte(&b, '}')
 		put(out, fmt.tprintf("webo:%d", s.id), &b)
 	}
 

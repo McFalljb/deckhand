@@ -10,7 +10,7 @@ import { AppCtx, useApp, wishes, type App, type Overlay, type ToastAction, shown
 import { Sidebar } from "./Sidebar.tsx";
 import { SessionPanes } from "./Panes.tsx";
 import { Deck } from "./Deck.tsx";
-import { RightPanels, TopBar } from "./Bars.tsx";
+import { ModHintBars, RightPanels, TopBar } from "./Bars.tsx";
 import { AtlasPage } from "./AtlasPage.tsx";
 import { ModPromptModal, Palette, useShortcuts } from "./Palette.tsx";
 import { Bell } from "./Bell.tsx";
@@ -331,6 +331,7 @@ function Main() {
       ) : null}
       <div class="centre">
         <TopBar />
+        <ModHintBars />
         <div class="centre-body">
           <div class="panes">{store.homeOpen ? <AtlasPage /> : settings ? <SettingsPage onClose={() => app.go({ screen: "home" })} /> : cs && !cs.home ? <SessionPanes s={cs} key={cs.id} /> : <Deck />}</div>
           {layout.right_open && cs && !cs.home && !settings && !store.homeOpen ? <RightPanels /> : null}

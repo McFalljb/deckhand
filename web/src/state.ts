@@ -107,6 +107,44 @@ export interface ModUIPrompt {
   items?: string[];
 }
 
+export interface ModPanelButton {
+  action_id: string;
+  label: string;
+  tone?: string;
+}
+
+export interface ModPanel {
+  mod_id: string;
+  session_id: number;
+  panel_id: string;
+  kind: "table" | "markdown" | "buttons" | string;
+  title?: string;
+  columns?: string[];
+  rows?: string[][];
+  markdown?: string;
+  buttons?: ModPanelButton[];
+}
+
+export interface ModBar {
+  mod_id: string;
+  session_id: number;
+  bar_id: string;
+  text: string;
+  tone?: string;
+  action_id?: string;
+}
+
+export interface ModStyle {
+  mod_id: string;
+  target_kind: "session" | "file" | string;
+  target_id: string;
+  color?: string;
+  icon?: string;
+  order?: number;
+  has_order?: boolean;
+  hidden?: boolean;
+}
+
 // The browser's sections (src/core/web_view.odin): the views the core computes for a browser,
 // keyed so a delta carries only the rows that changed.
 //   web: the small part; webo:<id> an open session's row; webm other machines; webtree the
@@ -146,6 +184,8 @@ export interface WebTitle {
   place: string;
   chat: boolean;
   at: number; // Unix ns, 0 "new"
+  mod_color?: string;
+  mod_icon?: string;
 }
 export interface WebMachine {
   no: number;
@@ -314,6 +354,15 @@ export class Store {
     const p = this.sec("mods").mod_prompt as ModUIPrompt | undefined;
     if (!p || !p.request_id || !p.kind || p.kind === "none") return null;
     return p;
+  }
+  get modPanels(): ModPanel[] {
+    return this.sec("mods").mod_panels ?? [];
+  }
+  get modBars(): ModBar[] {
+    return this.sec("mods").mod_bars ?? [];
+  }
+  get modStyles(): ModStyle[] {
+    return this.sec("mods").mod_styles ?? [];
   }
 
   get web(): WebView | null {

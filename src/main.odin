@@ -981,6 +981,24 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Confirm:   if bar_click_ok(string(hit)) do confirm_pending(string(hit))
 		case Hit_Cancel:    if bar_click_ok(string(hit)) do cancel_pending(string(hit))
 		case Hit_Panel_Head: ui_do(core.Set_Panel_Collapsed{panel = string(hit), collapsed = !core.panel_collapsed(string(hit))})
+		case Hit_Mod_Panel_Btn:
+			for p in state.mod_panels {
+				if p.mod_id != hit.mod_id || p.panel_id != hit.panel_id || p.session_id != hit.session_id do continue
+				for btn in p.buttons {
+					if btn.action_id == hit.action_id {
+						ui_do(core.Mod_Panel_Action{mod_id = p.mod_id, panel_id = p.panel_id, action_id = btn.action_id, session_id = p.session_id})
+						break
+					}
+				}
+				break
+			}
+		case Hit_Mod_Bar:
+			for b in state.mod_bars {
+				if b.mod_id == hit.mod_id && b.bar_id == hit.bar_id && b.session_id == hit.session_id && b.action_id == hit.action_id && b.action_id != "" {
+					ui_do(core.Mod_Action{mod_id = b.mod_id, action_id = b.action_id})
+					break
+				}
+			}
 		case Hit_Palette_Row: // only while the palette has focus (widget_event)
 		case Hit_Home:
 			if state.home_open do atlas_page_close()
@@ -1152,6 +1170,14 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	case Hit_Panel_Head: delete(string(x))
 	case Hit_More_Session: delete(string(x))
 	case Hit_Info_Session: delete(string(x))
+	case Hit_Mod_Panel_Btn:
+		delete(x.mod_id)
+		delete(x.panel_id)
+		delete(x.action_id)
+	case Hit_Mod_Bar:
+		delete(x.mod_id)
+		delete(x.bar_id)
+		delete(x.action_id)
 	}
 	ui_hover = h
 	tip_hover_changed()
@@ -1164,6 +1190,20 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	case Hit_Panel_Head: ui_hover = Hit_Panel_Head(strings.clone(string(x)))
 	case Hit_More_Session: ui_hover = Hit_More_Session(strings.clone(string(x)))
 	case Hit_Info_Session: ui_hover = Hit_Info_Session(strings.clone(string(x)))
+	case Hit_Mod_Panel_Btn:
+		ui_hover = Hit_Mod_Panel_Btn{
+			mod_id     = strings.clone(x.mod_id),
+			panel_id   = strings.clone(x.panel_id),
+			action_id  = strings.clone(x.action_id),
+			session_id = x.session_id,
+		}
+	case Hit_Mod_Bar:
+		ui_hover = Hit_Mod_Bar{
+			mod_id     = strings.clone(x.mod_id),
+			bar_id     = strings.clone(x.bar_id),
+			action_id  = strings.clone(x.action_id),
+			session_id = x.session_id,
+		}
 	}
 	app.redraw = true
 }

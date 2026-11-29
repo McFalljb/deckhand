@@ -9,7 +9,7 @@ import path from "node:path";
 import { canonical, credentialPath, secretFolder, secretLookingName } from "./credential-paths.ts";
 import { redact } from "./guardrails.ts";
 
-export const MEMORY_TOOLS = ["memory_search", "memory_open", "memory_read", "memory_note", "memory_update"] as const;
+export const MEMORY_TOOLS = ["memory_search", "memory_open", "memory_read", "memory_note", "memory_update", "memory_write", "remember"] as const;
 
 export const CAPS: Readonly<Record<MemoryFile, number>> = {
 	user: 1500,

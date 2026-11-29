@@ -94,8 +94,18 @@ export default function memory(pi: ExtensionAPI) {
 	let yielded = "";
 	let registered = false;
 	let frozenSnapshot: string | undefined;
+	let snapshotResolved = false;
+	let snapshotFromCore = false;
+	let snapshotPromise: Promise<string | undefined> | undefined;
 	let control = false;
-	pi.events.on(CONTROL_READY, (up) => void (control = up === true));
+	pi.events.on(CONTROL_READY, (up) => {
+		const next = up === true;
+		if (next && !control && !snapshotFromCore) {
+			snapshotResolved = false;
+			snapshotPromise = undefined;
+		}
+		control = next;
+	});
 
 	const hasCoreConnection = () => control || inDesk();
 
@@ -294,6 +304,9 @@ export default function memory(pi: ExtensionAPI) {
 				if (process.env.PI_KIT_READONLY === "1") {
 					throw new Error("This is a read-only session; memory_update is not allowed.");
 				}
+				if (hasCoreConnection()) {
+					throw new Error("Deckhand core is connected; use memory_write (typed ^id/CAS) instead of memory_update so write scans, Safety Dial, locked entries, FORGOTTEN.md, and the ledger are enforced.");
+				}
 				const root = notesRootFromEnv();
 				if (!root) throw new Error("Shared memory is not configured (PI_KIT_NOTES_DIR not set).");
 				const jobId = deckhandEnv("DECKHAND_JOB")?.trim() || undefined;
@@ -312,6 +325,149 @@ export default function memory(pi: ExtensionAPI) {
 				return text(`Updated ${fileNameOf(r.file)} (${r.applied} op(s), ${r.chars}/${r.cap} chars).`);
 			},
 		});
+
+		pi.registerTool({
+			name: "memory_write",
+			label: "Write typed shared memory",
+			description: "Add, update, supersede, or archive a typed Markdown memory entry (^id, CAS v:N) in Loaded (USER.md / MEMORY.md) or Recall (recall/<kind>.md) via Deckhand core (enforcing write scans, Safety Dial, caps, FORGOTTEN.md, and ledger backups).",
+			promptSnippet: "Add, update, supersede, or archive a typed shared memory entry (^id, v:N)",
+			parameters: Type.Object({
+				op: Type.Union([Type.Literal("add"), Type.Literal("update"), Type.Literal("supersede"), Type.Literal("archive")], { description: "Operation: add, update, supersede, or archive" }),
+				text: Type.Optional(Type.String({ description: "Factual entry text (required for add, update, supersede)" })),
+				tier: Type.Optional(Type.Union([Type.Literal("loaded"), Type.Literal("recall")], { description: "Optional tier: loaded or recall" })),
+				target: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("memory"), Type.Literal("recall")], { description: "Target store: user (USER.md), memory (MEMORY.md), or recall" })),
+				id: Type.Optional(Type.String({ description: "Entry id (mem_..., required for update/supersede/archive)" })),
+				version: Type.Optional(Type.Number({ description: "Expected version N for compare-and-swap (required for update/supersede/archive)" })),
+				kind: Type.Optional(Type.Union([Type.Literal("fact"), Type.Literal("preference"), Type.Literal("lesson"), Type.Literal("project")], { description: "Entry kind: fact, preference, lesson, or project" })),
+				source: Type.Optional(Type.String({ description: "Provenance source: user, agent, tool_output, web, job, or pasted" })),
+				project: Type.Optional(Type.String({ description: "Optional project tag" })),
+				why: Type.Optional(Type.String({ description: "Reason for the change (recorded in ledger)" })),
+				locked: Type.Optional(Type.Boolean({ description: "Local user only: lock entry against agent edits" })),
+				unlock: Type.Optional(Type.Boolean({ description: "Local user only: unlock a locked entry" })),
+			}),
+			async execute(_id, p, signal, _onUpdate, ctx) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; memory_write is not allowed.");
+				}
+				if (hasCoreConnection()) {
+					const cmd: R = {
+						type: "memory_write",
+						op: p.op,
+						...(typeof p.text === "string" && p.text ? { text: p.text } : {}),
+						...(typeof p.tier === "string" && p.tier ? { tier: p.tier } : {}),
+						...(typeof p.target === "string" && p.target ? { target: p.target } : {}),
+						...(typeof p.id === "string" && p.id ? { id: p.id } : {}),
+						...(typeof p.version === "number" && p.version > 0 ? { version: p.version } : {}),
+						...(typeof p.kind === "string" && p.kind ? { kind: p.kind } : {}),
+						...(typeof p.source === "string" && p.source ? { source: p.source } : {}),
+						...(typeof p.project === "string" && p.project ? { project: p.project } : {}),
+						...(typeof p.why === "string" && p.why ? { why: p.why } : {}),
+						...(p.locked === true ? { locked: true } : {}),
+						...(p.unlock === true ? { unlock: true } : {}),
+					};
+					const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+					if (!r?.ok) throw new Error(r?.error || "memory_write failed");
+					const d = r.data ?? {};
+					const note = d.note ? ` (${d.note})` : "";
+					return text(`memory_write ${p.op}: ^${d.id} v${d.version} in ${d.file} [${d.tier}]${d.routed_to_recall ? " [routed_to_recall]" : ""}${note}`);
+				}
+				// Standalone fallback for simple add to USER.md / MEMORY.md
+				const root = notesRootFromEnv();
+				if (!root) throw new Error("memory_write requires a live Deckhand connection or PI_KIT_NOTES_DIR.");
+				if (p.op !== "add" || (p.target && p.target !== "user" && p.target !== "memory") || p.tier === "recall") {
+					throw new Error("Typed memory_write ops (update/supersede/archive/recall) require a live Deckhand connection.");
+				}
+				const file = p.target === "user" ? "user" : "memory";
+				const jobId = deckhandEnv("DECKHAND_JOB")?.trim() || undefined;
+				const runDir = deckhandEnv("DECKHAND_RUN_DIR")?.trim() || undefined;
+				const r = updateMemory({
+					notesRoot: root,
+					file,
+					ops: [{ op: "add", text: p.text ?? "", source: p.source === "user" ? "user-said" : "agent-observed" }],
+					writer: writerName(ctx?.cwd ?? ""),
+					jobId,
+					runDir,
+				});
+				return text(`Updated ${fileNameOf(r.file)} (${r.applied} op(s), ${r.chars}/${r.cap} chars).`);
+			},
+		});
+
+		pi.registerTool({
+			name: "remember",
+			label: "Remember a user-stated fact",
+			description: "Store a user-stated fact or preference into shared memory (USER.md, MEMORY.md, or Recall) via Deckhand core with write scans and ledger backups.",
+			promptSnippet: "Remember a user-stated fact or preference in shared memory",
+			parameters: Type.Object({
+				text: Type.String({ description: "Factual statement or preference to remember (no secrets)" }),
+				target: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("memory"), Type.Literal("recall")], { description: "Target: user (USER.md), memory (MEMORY.md), or recall" })),
+				why: Type.Optional(Type.String({ description: "Optional reason recorded in the ledger" })),
+			}),
+			async execute(_id, p, signal, _onUpdate, ctx) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; remember is not allowed.");
+				}
+				if (hasCoreConnection()) {
+					const cmd: R = {
+						type: "remember",
+						text: p.text,
+						...(typeof p.target === "string" && p.target ? { target: p.target } : {}),
+						...(typeof p.why === "string" && p.why ? { why: p.why } : {}),
+					};
+					const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+					if (!r?.ok) throw new Error(r?.error || "remember failed");
+					const d = r.data ?? {};
+					const note = d.note ? ` (${d.note})` : "";
+					return text(`Remembered ^${d.id} in ${d.file} [${d.tier}]${d.routed_to_recall ? " [routed_to_recall]" : ""}${note}`);
+				}
+				const root = notesRootFromEnv();
+				if (!root) throw new Error("remember requires a live Deckhand connection or PI_KIT_NOTES_DIR.");
+				const file = p.target === "user" ? "user" : "memory";
+				const jobId = deckhandEnv("DECKHAND_JOB")?.trim() || undefined;
+				const runDir = deckhandEnv("DECKHAND_RUN_DIR")?.trim() || undefined;
+				const r = updateMemory({
+					notesRoot: root,
+					file,
+					ops: [{ op: "add", text: p.text, source: "user-said" }],
+					writer: writerName(ctx?.cwd ?? ""),
+					jobId,
+					runDir,
+				});
+				return text(`Remembered in ${fileNameOf(r.file)} (${r.chars}/${r.cap} chars).`);
+			},
+		});
+	};
+
+	const loadFrozenSnapshot = (): Promise<string | undefined> => {
+		if (snapshotResolved) return Promise.resolve(frozenSnapshot);
+		if (snapshotPromise) return snapshotPromise;
+		const root = notesRootFromEnv();
+		const isAtlas = Boolean(envToken("DECKHAND_CONTROL_TOKEN"));
+		const isJob = Boolean(deckhandEnv("DECKHAND_JOB")?.trim());
+		snapshotPromise = (async () => {
+			if (hasCoreConnection()) {
+				try {
+					const r = await callCore({ type: "memory_loaded" }, CORE_MEMORY_TIMEOUT_MS);
+					if (r?.ok && r.data) {
+						frozenSnapshot = r.data.enabled === true && typeof r.data.context === "string" && r.data.context.trim()
+							? r.data.context
+							: undefined;
+						snapshotFromCore = true;
+						snapshotResolved = true;
+						return frozenSnapshot;
+					}
+				} catch {
+					// Fall back to local snapshot on transport error when standalone root is present
+				}
+			}
+			if (root && (isAtlas || isJob)) {
+				frozenSnapshot = buildMemorySnapshot(root)?.text;
+			} else {
+				frozenSnapshot = undefined;
+			}
+			snapshotResolved = true;
+			return frozenSnapshot;
+		})();
+		return snapshotPromise;
 	};
 
 	pi.on("session_start", () => {
@@ -327,19 +483,24 @@ export default function memory(pi: ExtensionAPI) {
 		if (!root && !hasCoreConnection()) return;
 		registerTools();
 
-		// Freeze startup snapshot ONLY for Atlas (Home) and scheduled jobs (docs/ATLAS.md §6).
-		const isAtlas = Boolean(envToken("DECKHAND_CONTROL_TOKEN"));
-		const isJob = Boolean(deckhandEnv("DECKHAND_JOB")?.trim());
-		if (root && (isAtlas || isJob)) {
-			frozenSnapshot = buildMemorySnapshot(root)?.text;
-		} else {
-			frozenSnapshot = undefined;
+		frozenSnapshot = undefined;
+		snapshotResolved = false;
+		snapshotFromCore = false;
+		snapshotPromise = undefined;
+		if (!hasCoreConnection()) {
+			// Freeze startup snapshot synchronously when standalone (Atlas / scheduled jobs).
+			const isAtlas = Boolean(envToken("DECKHAND_CONTROL_TOKEN"));
+			const isJob = Boolean(deckhandEnv("DECKHAND_JOB")?.trim());
+			frozenSnapshot = root && (isAtlas || isJob) ? buildMemorySnapshot(root)?.text : undefined;
+			snapshotResolved = true;
 		}
 	});
 
-	pi.on("before_agent_start", (event) => {
-		if (yielded || !frozenSnapshot) return undefined;
+	pi.on("before_agent_start", async (event) => {
+		if (yielded) return undefined;
+		const snap = await loadFrozenSnapshot();
+		if (!snap) return undefined;
 		const base = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
-		return { systemPrompt: base ? `${base}\n\n${frozenSnapshot}` : frozenSnapshot };
+		return { systemPrompt: base ? `${base}\n\n${snap}` : snap };
 	});
 }

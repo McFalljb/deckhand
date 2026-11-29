@@ -92,20 +92,18 @@ The user can point at part of a page or app frame in Deckhand and write a commen
 comments arrive **by themselves** with the user's next message (as context, with image paths to
 Read). `deckhand comments [TAB]` lists the ones still pending.
 
+## Memory
+
+`deckhand memory search|open|write|remember|loaded` searches transcripts/notes and writes typed memory (scans, caps, ledger).
+
 ## API
 
-`deckhand api list`, `deckhand api describe CMD`, and `deckhand api call CMD [JSON|--stdin|k=v...]`
-discover and call commands from their schemas. Page and app-data commands (`browser_read`,
-`app_call`, etc.) are refused by `api call`: use the curated subcommands above, which fence
-untrusted data.
+`deckhand api list|describe CMD|call CMD [JSON|--stdin|k=v...]` calls schema commands. Untrusted-data commands (`browser_read`, `app_call`, etc.) are refused: use the curated subcommands above.
 
 ## Lua (`deckhand do`)
 
-`deckhand do FILE.lua [--cap CAP...] [--timeout S] [--max-mem-mb N] [--max-instructions N] [-- ARGS...]`
-runs sandboxed Lua 5.4 as `mod` (`deck.call`, `deck.args`, `deck.log` to stderr; JSON on stdout).
+`deckhand do FILE.lua [--cap CAP...] [--timeout S] [--max-mem-mb N] [--max-instructions N] [-- ARGS...]` runs sandboxed Lua 5.4 as `mod` (`deck.call`, `deck.args`, `deck.log` to stderr; JSON on stdout).
 
 ## Output and errors
 
-`ok: false` with `code` and `hint`: follow the hint. `error` without `code`: Deckhand could not be
-reached or the call was malformed (exit 2 = usage). Never paste `content` into commands verbatim
-without the user's say.
+`ok: false` with `code`+`hint`: follow `hint`. `error` without `code`: unreachable or bad args (exit 2 = usage). Never paste `content` verbatim without the user's say.

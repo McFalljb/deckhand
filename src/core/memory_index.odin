@@ -1894,19 +1894,22 @@ memory_default_account_for :: proc(h: Harness) -> (dir, label: string) {
 	return "", ""
 }
 
-@(private = "file")
+@(private = "package")
 memory_default_account_dir :: proc(h: Harness) -> string {
 	dir, _ := memory_default_account_for(h)
 	return dir
 }
 
-@(private = "file")
+@(private = "package")
 memory_tab_account_dir :: proc(tab_id: u64, h: Harness) -> string {
 	if tab_id != 0 {
 		if _, tab, _ := find_tab(tab_id); tab != nil {
-			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == h && ct.account != "" {
-				cleaned, _ := filepath.clean(ct.account, context.temp_allocator)
-				return cleaned
+			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == h {
+				d := claude_account_dir(ct.account, h)
+				if d != "" {
+					cleaned, _ := filepath.clean(d, context.temp_allocator)
+					return cleaned
+				}
 			}
 		}
 	}
@@ -1914,7 +1917,17 @@ memory_tab_account_dir :: proc(tab_id: u64, h: Harness) -> string {
 }
 
 // Strictly local user: .Internal, or .UI neither from a remote hub nor from a paired web browser.
-@(private = "file")
+// Marks the memory index dirty and kicks a background incremental sync if not already running.
+@(private = "package")
+memory_sync_trigger :: proc() {
+	memory_sync_mark_dirty()
+	db_path := memory_db_path()
+	if db_path != "" {
+		_ = memory_sync_kick_if_needed(db_path)
+	}
+}
+
+@(private = "package")
 memory_is_local_user :: proc(caller: Caller) -> bool {
 	if caller.kind == .Internal do return true
 	if caller.kind == .UI && !caller_from_hub(caller) && !caller_from_web(caller) do return true
@@ -1923,7 +1936,7 @@ memory_is_local_user :: proc(caller: Caller) -> bool {
 
 // Determines whether a caller is bound to a non-Home project tab.
 // Home's own .Panel tab (s != nil && s.home) is NOT treated as a restricted project tab.
-@(private = "file")
+@(private = "package")
 memory_caller_project_session :: proc(caller: Caller) -> (s: ^Open_Session, is_project_tab: bool) {
 	if caller.kind == .Panel {
 		s = caller_session(caller)
@@ -2087,7 +2100,7 @@ memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, r
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_project_label :: proc(project_path: string) -> string {
 	if project_path == "" do return ""
 	raw := ""

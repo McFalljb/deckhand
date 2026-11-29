@@ -378,12 +378,12 @@ export function mergePanels(into: Map<string, Panel>, list: unknown): void {
 }
 export type CommandOutcome = { result: Record<string, any> } | { error: string };
 /**
- * The commands extensions/browser sends: the only ones either route forwards. Never the
- * user-only ones (browser_upload_answer, browser_agent_take_over, browser_agent_stop). A pi tab's
- * app tools add app_call, app_screenshot, app_input, app_events and get_state (its own session's
- * view, to list its app tabs), and new_app_tab (by its project's apps.json name), app_restart,
- * app_close and app_declared; Deckhand keeps a pi tab to its own session and to declared names.
- * desk_show adds show_file (a pi tab's own session; Home may name one).
+ * The Deckhand core-routed commands that either route forwards: browser tools (never the user-only
+ * ones: browser_upload_answer, browser_agent_take_over, browser_agent_stop), app tools (app_call,
+ * app_screenshot, app_input, app_events, get_state, new_app_tab, app_restart, app_close,
+ * app_declared; Deckhand keeps a pi tab to its own session and declared names), desk_show
+ * (show_file), and Atlas memory tools (memory_search, memory_open, memory_rebuild, memory_write,
+ * remember, memory_loaded).
  */
 export const BROWSER_COMMANDS: ReadonlySet<string> = new Set([
 	"browser_tabs", "browser_open", "browser_navigate", "browser_read", "browser_screenshot", "browser_wait", "browser_console", "browser_network", "browser_comments",
@@ -392,6 +392,7 @@ export const BROWSER_COMMANDS: ReadonlySet<string> = new Set([
 	"new_app_tab", "app_restart", "app_close", "app_declared",
 	"show_file",
 	"memory_search", "memory_open", "memory_rebuild",
+	"memory_write", "remember", "memory_loaded",
 ]);
 /** Why a command may not go over deckhand:command / deckhand:control:command, or undefined. */
 export function browserRefusal(cmd: unknown): string | undefined {

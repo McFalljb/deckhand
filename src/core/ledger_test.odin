@@ -886,3 +886,74 @@ set_home_close_clears_atlas_focus :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.home_open, false)
 	testing.expect_value(t, state.focus_widget, "")
 }
+
+@(test)
+ledger_record_batch_atomicity_and_cleanup :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := lt_tmp_dir("batch")
+	defer os.remove_all(root)
+	ddir := fmt.tprintf("%s/data", root)
+	os.make_directory_all(ddir)
+
+	ledger_reset(ddir)
+	defer ledger_reset()
+
+	f1 := fmt.tprintf("%s/f1.md", root)
+	f2 := fmt.tprintf("%s/f2.md", root)
+	missing := fmt.tprintf("%s/missing.md", root)
+	_ = os.write_entire_file(f1, transmute([]u8)string("file 1 v1\n"))
+	_ = os.write_entire_file(f2, transmute([]u8)string("file 2 v1\n"))
+
+	count_baks :: proc(ddir: string) -> int {
+		bdir := fmt.tprintf("%s/ledger-backups", ddir)
+		entries, err := os.read_all_directory_by_path(bdir, context.temp_allocator)
+		if err != nil do return 0
+		n := 0
+		for e in entries do if strings.has_suffix(e.name, ".bak") do n += 1
+		return n
+	}
+
+	// 1. Duplicate id in batch rejected up front with zero disk side effects.
+	dup_items := [2]Ledger_Record_Item{
+		{id = "memory:dup.md", kind = .Memory, path = f1, who = "atlas", why = "test", diff_summary = "a"},
+		{id = "memory:dup.md", kind = .Memory, path = f2, who = "atlas", why = "test", diff_summary = "b"},
+	}
+	_, dup_ok, dup_err := ledger_record_batch_internal(dup_items[:])
+	testing.expect(t, !dup_ok && strings.contains(dup_err, "duplicate"), "duplicate id in batch must fail")
+	testing.expect_value(t, count_baks(ddir), 0)
+
+	// 2. Phase 1 error on 2nd item cleans up .bak created for 1st item and leaves ledger untouched.
+	p1_items := [2]Ledger_Record_Item{
+		{id = "memory:f1.md", kind = .Memory, path = f1, who = "atlas", why = "test", diff_summary = "a"},
+		{id = "memory:missing.md", kind = .Memory, path = missing, who = "atlas", why = "test", diff_summary = "b"},
+	}
+	_, p1_ok, _ := ledger_record_batch_internal(p1_items[:])
+	testing.expect(t, !p1_ok, "phase 1 missing file must fail")
+	testing.expect_value(t, count_baks(ddir), 0)
+	testing.expect(t, !ledger_has_entry("memory:f1.md"), "phase 1 failure must not record item 1")
+
+	// 3. Happy path batch commits both files atomically.
+	ok_items := [2]Ledger_Record_Item{
+		{id = "memory:f1.md", kind = .Memory, path = f1, who = "atlas", why = "batch v1", diff_summary = "v1"},
+		{id = "memory:f2.md", kind = .Memory, path = f2, who = "atlas", why = "batch v1", diff_summary = "v1"},
+	}
+	ents, ok1, err1 := ledger_record_batch_internal(ok_items[:])
+	testing.expectf(t, ok1 && len(ents) == 2, "batch commit failed: %s", err1)
+	testing.expect_value(t, count_baks(ddir), 2)
+	testing.expect(t, ents[0].change_id > 0 && ents[1].change_id == ents[0].change_id + 1, "monotonic change ids")
+
+	// 4. Phase 2 failure (ledger_write_fail_hook) restores prior state and unlinks all newly created .bak files.
+	_ = os.write_entire_file(f1, transmute([]u8)string("file 1 v2\n"))
+	_ = os.write_entire_file(f2, transmute([]u8)string("file 2 v2\n"))
+	ledger_write_fail_hook = proc() -> bool { return true }
+	_, p2_ok, _ := ledger_record_batch_internal(ok_items[:])
+	ledger_write_fail_hook = nil
+	testing.expect(t, !p2_ok, "phase 2 write failure must fail")
+	testing.expect_value(t, count_baks(ddir), 2) // only the original 2 backups remain
+
+	// Restore files to v1 and verify ledger_check is completely clean.
+	_ = os.write_entire_file(f1, transmute([]u8)string("file 1 v1\n"))
+	_ = os.write_entire_file(f2, transmute([]u8)string("file 2 v1\n"))
+	r_chk := run_command(Ledger_Check{kind = "memory"}, {kind = .UI})
+	testing.expectf(t, r_chk.ok && strings.contains(r_chk.data, `"out_of_band":[]`), "ledger_check must be clean: %s", r_chk.data)
+}

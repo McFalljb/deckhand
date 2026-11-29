@@ -84,27 +84,40 @@ claude_row_record :: proc(project_id: u64, id: string) -> ^Claude_Record {
 }
 
 // claude.session's extras (claude.odin, after the history entry moved to the front): the
-// transcript path and model it reported; data {title} when the user named it (the hook gives it
-// to Claude Code as its sessionTitle).
-claude_rows_session :: proc(ct: ^Claude_Tab, c: Claude_Session_Report) -> string {
+// transcript path and model it reported; data {title, memory_available?} when the user named it
+// (the hook gives it to Claude Code as its sessionTitle) or Atlas loaded memory is active.
+claude_rows_session :: proc(ct: ^Claude_Tab, c: Claude_Session_Report, caller: Caller) -> string {
 	if c.source != "compact" do ct.ended = .None // a new conversation (a compaction keeps its turn)
 	claude_mode_report(c.tab_id, ct, c.permission_mode) // its permission mode, when SessionStart says it (claude_mode.odin)
 	rec, _ := claude_record(c.session_id)
-	if rec == nil do return ""
-	// the first path stays: a later report never repoints an entry's transcript (claude_transcript_ok)
-	if p := claude_transcript_ok(c.transcript_path); p != "" && rec.transcript == "" {
-		delete(rec.transcript)
-		rec.transcript = strings.clone(p)
+	has_title := false
+	if rec != nil {
+		// the first path stays: a later report never repoints an entry's transcript (claude_transcript_ok)
+		if p := claude_transcript_ok(c.transcript_path); p != "" && rec.transcript == "" {
+			delete(rec.transcript)
+			rec.transcript = strings.clone(p)
+		}
+		if m := claude_model_clean(c.model); m != "" {
+			set_model(ct, rec, m)
+		} else if rec.model == "" && ct.model != "" {
+			rec.model = strings.clone(ct.model) // a new conversation (/clear) in the same process: same model
+		}
+		has_title = rec.named && rec.title != ""
 	}
-	if m := claude_model_clean(c.model); m != "" {
-		set_model(ct, rec, m)
-	} else if rec.model == "" && ct.model != "" {
-		rec.model = strings.clone(ct.model) // a new conversation (/clear) in the same process: same model
-	}
-	if !rec.named || rec.title == "" do return ""
+	mem_avail := memory_loaded_has_context(caller)
+	if !has_title && !mem_avail do return ""
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"title":`)
-	json_quote(&b, rec.title)
+	strings.write_byte(&b, '{')
+	wrote := false
+	if has_title {
+		strings.write_string(&b, `"title":`)
+		json_quote(&b, rec.title)
+		wrote = true
+	}
+	if mem_avail {
+		if wrote do strings.write_byte(&b, ',')
+		strings.write_string(&b, `"memory_available":true`)
+	}
 	strings.write_byte(&b, '}')
 	return strings.to_string(b)
 }

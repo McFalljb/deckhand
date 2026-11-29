@@ -9905,6 +9905,102 @@ Memory_Rebuild.c	dump	Memory_Rebuild{full=false}
 Memory_Rebuild.c	p.wire	=dump
 Memory_Rebuild.c	ui.wire	=p.wire
 Memory_Rebuild.c	clone	same
+Memory_Write.zero	log	{"type":"memory_write","op":""}
+Memory_Write.zero	red	=log
+Memory_Write.zero	wire	=log
+Memory_Write.zero	var	{"memory_write":{"op":"","text":"","tier":"","target":"","id":"","version":0,"kind":"","source":"","project":"","why":"","locked":false,"unlock":false}}
+Memory_Write.zero	dump	Memory_Write{op="", text="", tier="", target="", id="", version=0, kind="", source="", project="", why="", locked=false, unlock=false}
+Memory_Write.zero	p.wire	=dump
+Memory_Write.zero	ui.wire	=p.wire
+Memory_Write.zero	clone	same
+Memory_Write.a	log	{"type":"memory_write","op":"s927 \"q\\\" \n\t ✓","text":"s928 \"q\\\" \n\t ✓","tier":"s929 \"q\\\" \n\t ✓","target":"s930 \"q\\\" \n\t ✓","id":"s931 \"q\\\" \n\t ✓","version":33,"kind":"s933 \"q\\\" \n\t ✓","source":"s934 \"q\\\" \n\t ✓","project":"s935 \"q\\\" \n\t ✓","why":"s936 \"q\\\" \n\t ✓","locked":true,"unlock":true}
+Memory_Write.a	red	{"type":"memory_write","op":"s927 \"q\\\" \n\t ✓","text":"<redacted 16 bytes>","tier":"s929 \"q\\\" \n\t ✓","target":"s930 \"q\\\" \n\t ✓","id":"s931 \"q\\\" \n\t ✓","version":33,"kind":"s933 \"q\\\" \n\t ✓","source":"s934 \"q\\\" \n\t ✓","project":"s935 \"q\\\" \n\t ✓","why":"<redacted 16 bytes>","locked":true,"unlock":true}
+Memory_Write.a	wire	=log
+Memory_Write.a	var	{"memory_write":{"op":"s927 \"q\\\" \n\t ✓","text":"s928 \"q\\\" \n\t ✓","tier":"s929 \"q\\\" \n\t ✓","target":"s930 \"q\\\" \n\t ✓","id":"s931 \"q\\\" \n\t ✓","version":33,"kind":"s933 \"q\\\" \n\t ✓","source":"s934 \"q\\\" \n\t ✓","project":"s935 \"q\\\" \n\t ✓","why":"s936 \"q\\\" \n\t ✓","locked":true,"unlock":true}}
+Memory_Write.a	dump	Memory_Write{op="s927 \"q\\\" \n\t ✓", text="s928 \"q\\\" \n\t ✓", tier="s929 \"q\\\" \n\t ✓", target="s930 \"q\\\" \n\t ✓", id="s931 \"q\\\" \n\t ✓", version=33, kind="s933 \"q\\\" \n\t ✓", source="s934 \"q\\\" \n\t ✓", project="s935 \"q\\\" \n\t ✓", why="s936 \"q\\\" \n\t ✓", locked=true, unlock=true}
+Memory_Write.a	p.wire	=dump
+Memory_Write.a	ui.wire	=p.wire
+Memory_Write.a	clone	same
+Memory_Write.b	log	{"type":"memory_write","op":"subagent","text":"timer wk928: wait","tier":"user:pw@bare929.example/x","target":"shell sh930: run it","id":"https://user:pw@host931.example/p?q=1#f","kind":"timer wk933: wait","source":"user:pw@bare934.example/x","project":"shell sh935: run it","why":"https://user:pw@host936.example/p?q=1#f"}
+Memory_Write.b	red	{"type":"memory_write","op":"subagent","text":"<redacted 17 bytes>","tier":"user:pw@bare929.example/x","target":"shell sh930: run it","id":"https://user:pw@host931.example/p?q=1#f","kind":"timer wk933: wait","source":"user:pw@bare934.example/x","project":"shell sh935: run it","why":"<redacted 39 bytes>"}
+Memory_Write.b	wire	=log
+Memory_Write.b	var	{"memory_write":{"op":"subagent","text":"timer wk928: wait","tier":"user:pw@bare929.example/x","target":"shell sh930: run it","id":"https://user:pw@host931.example/p?q=1#f","version":-3,"kind":"timer wk933: wait","source":"user:pw@bare934.example/x","project":"shell sh935: run it","why":"https://user:pw@host936.example/p?q=1#f","locked":false,"unlock":false}}
+Memory_Write.b	dump	Memory_Write{op="subagent", text="timer wk928: wait", tier="user:pw@bare929.example/x", target="shell sh930: run it", id="https://user:pw@host931.example/p?q=1#f", version=-3, kind="timer wk933: wait", source="user:pw@bare934.example/x", project="shell sh935: run it", why="https://user:pw@host936.example/p?q=1#f", locked=false, unlock=false}
+Memory_Write.b	p.wire	ok Memory_Write{op="subagent", text="timer wk928: wait", tier="user:pw@bare929.example/x", target="shell sh930: run it", id="https://user:pw@host931.example/p?q=1#f", version=0, kind="timer wk933: wait", source="user:pw@bare934.example/x", project="shell sh935: run it", why="https://user:pw@host936.example/p?q=1#f", locked=false, unlock=false}
+Memory_Write.b	ui.wire	=p.wire
+Memory_Write.b	clone	same
+Memory_Write.c	log	{"type":"memory_write","op":"https://user:pass@host927.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret927#frag","text":"https://user:pass@host928.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret928#frag","tier":"https://user:pass@host929.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret929#frag","target":"https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag","id":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag","kind":"https://user:pass@host933.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret933#frag","source":"https://user:pass@host934.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret934#frag","project":"https://user:pass@host935.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret935#frag","why":"https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag"}
+Memory_Write.c	red	{"type":"memory_write","op":"https://user:pass@host927.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret927#frag","text":"<redacted 117 bytes>","tier":"https://user:pass@host929.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret929#frag","target":"https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag","id":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag","kind":"https://user:pass@host933.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret933#frag","source":"https://user:pass@host934.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret934#frag","project":"https://user:pass@host935.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret935#frag","why":"<redacted 117 bytes>"}
+Memory_Write.c	wire	=log
+Memory_Write.c	var	{"memory_write":{"op":"https://user:pass@host927.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret927#frag","text":"https://user:pass@host928.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret928#frag","tier":"https://user:pass@host929.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret929#frag","target":"https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag","id":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag","version":-3,"kind":"https://user:pass@host933.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret933#frag","source":"https://user:pass@host934.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret934#frag","project":"https://user:pass@host935.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret935#frag","why":"https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag","locked":false,"unlock":false}}
+Memory_Write.c	dump	Memory_Write{op="https://user:pass@host927.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret927#frag", text="https://user:pass@host928.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret928#frag", tier="https://user:pass@host929.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret929#frag", target="https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag", id="https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag", version=-3, kind="https://user:pass@host933.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret933#frag", source="https://user:pass@host934.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret934#frag", project="https://user:pass@host935.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret935#frag", why="https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag", locked=false, unlock=false}
+Memory_Write.c	p.wire	ok Memory_Write{op="https://user:pass@host927.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret927#frag", text="https://user:pass@host928.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret928#frag", tier="https://user:pass@host929.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret929#frag", target="https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag", id="https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag", version=0, kind="https://user:pass@host933.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret933#frag", source="https://user:pass@host934.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret934#frag", project="https://user:pass@host935.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret935#frag", why="https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag", locked=false, unlock=false}
+Memory_Write.c	ui.wire	=p.wire
+Memory_Write.c	clone	same
+Remember.zero	log	{"type":"remember","text":""}
+Remember.zero	red	{"type":"remember","text":"<redacted 0 bytes>"}
+Remember.zero	wire	=log
+Remember.zero	var	{"remember":{"text":"","target":"","why":""}}
+Remember.zero	dump	Remember{text="", target="", why=""}
+Remember.zero	p.wire	=dump
+Remember.zero	ui.wire	=p.wire
+Remember.zero	clone	same
+Remember.a	log	{"type":"remember","text":"s930 \"q\\\" \n\t ✓","target":"s931 \"q\\\" \n\t ✓","why":"s932 \"q\\\" \n\t ✓"}
+Remember.a	red	{"type":"remember","text":"<redacted 16 bytes>","target":"s931 \"q\\\" \n\t ✓","why":"<redacted 16 bytes>"}
+Remember.a	wire	=log
+Remember.a	var	{"remember":{"text":"s930 \"q\\\" \n\t ✓","target":"s931 \"q\\\" \n\t ✓","why":"s932 \"q\\\" \n\t ✓"}}
+Remember.a	dump	Remember{text="s930 \"q\\\" \n\t ✓", target="s931 \"q\\\" \n\t ✓", why="s932 \"q\\\" \n\t ✓"}
+Remember.a	p.wire	=dump
+Remember.a	ui.wire	=p.wire
+Remember.a	clone	same
+Remember.b	log	{"type":"remember","text":"shell sh930: run it","target":"https://user:pw@host931.example/p?q=1#f","why":"subagent"}
+Remember.b	red	{"type":"remember","text":"<redacted 19 bytes>","target":"https://user:pw@host931.example/p?q=1#f","why":"<redacted 8 bytes>"}
+Remember.b	wire	=log
+Remember.b	var	{"remember":{"text":"shell sh930: run it","target":"https://user:pw@host931.example/p?q=1#f","why":"subagent"}}
+Remember.b	dump	Remember{text="shell sh930: run it", target="https://user:pw@host931.example/p?q=1#f", why="subagent"}
+Remember.b	p.wire	=dump
+Remember.b	ui.wire	=p.wire
+Remember.b	clone	same
+Remember.c	log	{"type":"remember","text":"https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag","target":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag","why":"https://user:pass@host932.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret932#frag"}
+Remember.c	red	{"type":"remember","text":"<redacted 117 bytes>","target":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag","why":"<redacted 117 bytes>"}
+Remember.c	wire	=log
+Remember.c	var	{"remember":{"text":"https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag","target":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag","why":"https://user:pass@host932.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret932#frag"}}
+Remember.c	dump	Remember{text="https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag", target="https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag", why="https://user:pass@host932.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret932#frag"}
+Remember.c	p.wire	=dump
+Remember.c	ui.wire	=p.wire
+Remember.c	clone	same
+Memory_Loaded.zero	log	{"type":"memory_loaded"}
+Memory_Loaded.zero	red	=log
+Memory_Loaded.zero	wire	=log
+Memory_Loaded.zero	var	{"memory_loaded":{"project_id":0}}
+Memory_Loaded.zero	dump	Memory_Loaded{project_id=0}
+Memory_Loaded.zero	p.wire	=dump
+Memory_Loaded.zero	ui.wire	=p.wire
+Memory_Loaded.zero	clone	same
+Memory_Loaded.a	log	{"type":"memory_loaded","project_id":34}
+Memory_Loaded.a	red	=log
+Memory_Loaded.a	wire	=log
+Memory_Loaded.a	var	{"memory_loaded":{"project_id":34}}
+Memory_Loaded.a	dump	Memory_Loaded{project_id=34}
+Memory_Loaded.a	p.wire	=dump
+Memory_Loaded.a	ui.wire	=p.wire
+Memory_Loaded.a	clone	same
+Memory_Loaded.b	log	{"type":"memory_loaded","project_id":5000000933}
+Memory_Loaded.b	red	=log
+Memory_Loaded.b	wire	=log
+Memory_Loaded.b	var	{"memory_loaded":{"project_id":5000000933}}
+Memory_Loaded.b	dump	Memory_Loaded{project_id=5000000933}
+Memory_Loaded.b	p.wire	=dump
+Memory_Loaded.b	ui.wire	=p.wire
+Memory_Loaded.b	clone	same
+Memory_Loaded.c	log	{"type":"memory_loaded","project_id":5000000933}
+Memory_Loaded.c	red	=log
+Memory_Loaded.c	wire	=log
+Memory_Loaded.c	var	{"memory_loaded":{"project_id":5000000933}}
+Memory_Loaded.c	dump	Memory_Loaded{project_id=5000000933}
+Memory_Loaded.c	p.wire	=dump
+Memory_Loaded.c	ui.wire	=p.wire
+Memory_Loaded.c	clone	same
 Mod_Command.zero	log	{"type":"mod.command","args_bytes":0}
 Mod_Command.zero	red	=log
 Mod_Command.zero	wire	{"type":"mod.command"}
@@ -9949,28 +10045,28 @@ Mod_Action.zero	dump	Mod_Action{mod_id="", action_id="", payload_len=0}
 Mod_Action.zero	p.wire	=dump
 Mod_Action.zero	ui.wire	=p.wire
 Mod_Action.zero	clone	same
-Mod_Action.a	log	{"type":"mod.action","mod_id":"s930 \"q\\\" \n\t ✓","action_id":"s931 \"q\\\" \n\t ✓","payload_len":33}
+Mod_Action.a	log	{"type":"mod.action","mod_id":"s939 \"q\\\" \n\t ✓","action_id":"s940 \"q\\\" \n\t ✓","payload_len":42}
 Mod_Action.a	red	=log
 Mod_Action.a	wire	=log
-Mod_Action.a	var	{"mod_action":{"mod_id":"s930 \"q\\\" \n\t ✓","action_id":"s931 \"q\\\" \n\t ✓","payload_len":33}}
-Mod_Action.a	dump	Mod_Action{mod_id="s930 \"q\\\" \n\t ✓", action_id="s931 \"q\\\" \n\t ✓", payload_len=33}
+Mod_Action.a	var	{"mod_action":{"mod_id":"s939 \"q\\\" \n\t ✓","action_id":"s940 \"q\\\" \n\t ✓","payload_len":42}}
+Mod_Action.a	dump	Mod_Action{mod_id="s939 \"q\\\" \n\t ✓", action_id="s940 \"q\\\" \n\t ✓", payload_len=42}
 Mod_Action.a	p.wire	=dump
 Mod_Action.a	ui.wire	=p.wire
 Mod_Action.a	clone	same
-Mod_Action.b	log	{"type":"mod.action","mod_id":"shell sh930: run it","action_id":"https://user:pw@host931.example/p?q=1#f"}
+Mod_Action.b	log	{"type":"mod.action","mod_id":"user:pw@bare939.example/x","action_id":"shell sh940: run it"}
 Mod_Action.b	red	=log
 Mod_Action.b	wire	=log
-Mod_Action.b	var	{"mod_action":{"mod_id":"shell sh930: run it","action_id":"https://user:pw@host931.example/p?q=1#f","payload_len":-3}}
-Mod_Action.b	dump	Mod_Action{mod_id="shell sh930: run it", action_id="https://user:pw@host931.example/p?q=1#f", payload_len=-3}
-Mod_Action.b	p.wire	ok Mod_Action{mod_id="shell sh930: run it", action_id="https://user:pw@host931.example/p?q=1#f", payload_len=0}
+Mod_Action.b	var	{"mod_action":{"mod_id":"user:pw@bare939.example/x","action_id":"shell sh940: run it","payload_len":-3}}
+Mod_Action.b	dump	Mod_Action{mod_id="user:pw@bare939.example/x", action_id="shell sh940: run it", payload_len=-3}
+Mod_Action.b	p.wire	ok Mod_Action{mod_id="user:pw@bare939.example/x", action_id="shell sh940: run it", payload_len=0}
 Mod_Action.b	ui.wire	=p.wire
 Mod_Action.b	clone	same
-Mod_Action.c	log	{"type":"mod.action","mod_id":"https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag","action_id":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag"}
+Mod_Action.c	log	{"type":"mod.action","mod_id":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","action_id":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag"}
 Mod_Action.c	red	=log
 Mod_Action.c	wire	=log
-Mod_Action.c	var	{"mod_action":{"mod_id":"https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag","action_id":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag","payload_len":-3}}
-Mod_Action.c	dump	Mod_Action{mod_id="https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag", action_id="https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag", payload_len=-3}
-Mod_Action.c	p.wire	ok Mod_Action{mod_id="https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag", action_id="https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag", payload_len=0}
+Mod_Action.c	var	{"mod_action":{"mod_id":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","action_id":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","payload_len":-3}}
+Mod_Action.c	dump	Mod_Action{mod_id="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", action_id="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", payload_len=-3}
+Mod_Action.c	p.wire	ok Mod_Action{mod_id="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", action_id="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", payload_len=0}
 Mod_Action.c	ui.wire	=p.wire
 Mod_Action.c	clone	same
 Ledger_List.zero	log	{"type":"ledger_list"}
@@ -9981,28 +10077,28 @@ Ledger_List.zero	dump	Ledger_List{kind="", limit=0}
 Ledger_List.zero	p.wire	=dump
 Ledger_List.zero	ui.wire	=p.wire
 Ledger_List.zero	clone	same
-Ledger_List.a	log	{"type":"ledger_list","kind":"s933 \"q\\\" \n\t ✓","limit":35}
+Ledger_List.a	log	{"type":"ledger_list","kind":"s942 \"q\\\" \n\t ✓","limit":44}
 Ledger_List.a	red	=log
 Ledger_List.a	wire	=log
-Ledger_List.a	var	{"ledger_list":{"kind":"s933 \"q\\\" \n\t ✓","limit":35}}
-Ledger_List.a	dump	Ledger_List{kind="s933 \"q\\\" \n\t ✓", limit=35}
+Ledger_List.a	var	{"ledger_list":{"kind":"s942 \"q\\\" \n\t ✓","limit":44}}
+Ledger_List.a	dump	Ledger_List{kind="s942 \"q\\\" \n\t ✓", limit=44}
 Ledger_List.a	p.wire	=dump
 Ledger_List.a	ui.wire	=p.wire
 Ledger_List.a	clone	same
-Ledger_List.b	log	{"type":"ledger_list","kind":"timer wk933: wait"}
+Ledger_List.b	log	{"type":"ledger_list","kind":"subagent"}
 Ledger_List.b	red	=log
 Ledger_List.b	wire	=log
-Ledger_List.b	var	{"ledger_list":{"kind":"timer wk933: wait","limit":-3}}
-Ledger_List.b	dump	Ledger_List{kind="timer wk933: wait", limit=-3}
-Ledger_List.b	p.wire	ok Ledger_List{kind="timer wk933: wait", limit=0}
+Ledger_List.b	var	{"ledger_list":{"kind":"subagent","limit":-3}}
+Ledger_List.b	dump	Ledger_List{kind="subagent", limit=-3}
+Ledger_List.b	p.wire	ok Ledger_List{kind="subagent", limit=0}
 Ledger_List.b	ui.wire	=p.wire
 Ledger_List.b	clone	same
-Ledger_List.c	log	{"type":"ledger_list","kind":"https://user:pass@host933.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret933#frag"}
+Ledger_List.c	log	{"type":"ledger_list","kind":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag"}
 Ledger_List.c	red	=log
 Ledger_List.c	wire	=log
-Ledger_List.c	var	{"ledger_list":{"kind":"https://user:pass@host933.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret933#frag","limit":-3}}
-Ledger_List.c	dump	Ledger_List{kind="https://user:pass@host933.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret933#frag", limit=-3}
-Ledger_List.c	p.wire	ok Ledger_List{kind="https://user:pass@host933.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret933#frag", limit=0}
+Ledger_List.c	var	{"ledger_list":{"kind":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","limit":-3}}
+Ledger_List.c	dump	Ledger_List{kind="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", limit=-3}
+Ledger_List.c	p.wire	ok Ledger_List{kind="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", limit=0}
 Ledger_List.c	ui.wire	=p.wire
 Ledger_List.c	clone	same
 Ledger_Check.zero	log	{"type":"ledger_check"}
@@ -10013,27 +10109,27 @@ Ledger_Check.zero	dump	Ledger_Check{id="", kind=""}
 Ledger_Check.zero	p.wire	=dump
 Ledger_Check.zero	ui.wire	=p.wire
 Ledger_Check.zero	clone	same
-Ledger_Check.a	log	{"type":"ledger_check","id":"s936 \"q\\\" \n\t ✓","kind":"s937 \"q\\\" \n\t ✓"}
+Ledger_Check.a	log	{"type":"ledger_check","id":"s945 \"q\\\" \n\t ✓","kind":"s946 \"q\\\" \n\t ✓"}
 Ledger_Check.a	red	=log
 Ledger_Check.a	wire	=log
-Ledger_Check.a	var	{"ledger_check":{"id":"s936 \"q\\\" \n\t ✓","kind":"s937 \"q\\\" \n\t ✓"}}
-Ledger_Check.a	dump	Ledger_Check{id="s936 \"q\\\" \n\t ✓", kind="s937 \"q\\\" \n\t ✓"}
+Ledger_Check.a	var	{"ledger_check":{"id":"s945 \"q\\\" \n\t ✓","kind":"s946 \"q\\\" \n\t ✓"}}
+Ledger_Check.a	dump	Ledger_Check{id="s945 \"q\\\" \n\t ✓", kind="s946 \"q\\\" \n\t ✓"}
 Ledger_Check.a	p.wire	=dump
 Ledger_Check.a	ui.wire	=p.wire
 Ledger_Check.a	clone	same
-Ledger_Check.b	log	{"type":"ledger_check","id":"https://user:pw@host936.example/p?q=1#f","kind":"subagent"}
+Ledger_Check.b	log	{"type":"ledger_check","id":"shell sh945: run it","kind":"https://user:pw@host946.example/p?q=1#f"}
 Ledger_Check.b	red	=log
 Ledger_Check.b	wire	=log
-Ledger_Check.b	var	{"ledger_check":{"id":"https://user:pw@host936.example/p?q=1#f","kind":"subagent"}}
-Ledger_Check.b	dump	Ledger_Check{id="https://user:pw@host936.example/p?q=1#f", kind="subagent"}
+Ledger_Check.b	var	{"ledger_check":{"id":"shell sh945: run it","kind":"https://user:pw@host946.example/p?q=1#f"}}
+Ledger_Check.b	dump	Ledger_Check{id="shell sh945: run it", kind="https://user:pw@host946.example/p?q=1#f"}
 Ledger_Check.b	p.wire	=dump
 Ledger_Check.b	ui.wire	=p.wire
 Ledger_Check.b	clone	same
-Ledger_Check.c	log	{"type":"ledger_check","id":"https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag","kind":"https://user:pass@host937.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret937#frag"}
+Ledger_Check.c	log	{"type":"ledger_check","id":"https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag","kind":"https://user:pass@host946.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret946#frag"}
 Ledger_Check.c	red	=log
 Ledger_Check.c	wire	=log
-Ledger_Check.c	var	{"ledger_check":{"id":"https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag","kind":"https://user:pass@host937.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret937#frag"}}
-Ledger_Check.c	dump	Ledger_Check{id="https://user:pass@host936.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret936#frag", kind="https://user:pass@host937.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret937#frag"}
+Ledger_Check.c	var	{"ledger_check":{"id":"https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag","kind":"https://user:pass@host946.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret946#frag"}}
+Ledger_Check.c	dump	Ledger_Check{id="https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag", kind="https://user:pass@host946.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret946#frag"}
 Ledger_Check.c	p.wire	=dump
 Ledger_Check.c	ui.wire	=p.wire
 Ledger_Check.c	clone	same
@@ -10045,27 +10141,27 @@ Ledger_Record.zero	dump	Ledger_Record{id="", kind=.Mod, path="", who_actor="", w
 Ledger_Record.zero	p.wire	=dump
 Ledger_Record.zero	ui.wire	=p.wire
 Ledger_Record.zero	clone	same
-Ledger_Record.a	log	{"type":"ledger_record","id":"s939 \"q\\\" \n\t ✓","kind":"skill","path":"s942 \"q\\\" \n\t ✓","who_actor":"s943 \"q\\\" \n\t ✓","why":"s944 \"q\\\" \n\t ✓","diff_summary":"s945 \"q\\\" \n\t ✓"}
-Ledger_Record.a	red	{"type":"ledger_record","id":"s939 \"q\\\" \n\t ✓","kind":"skill","path":"<path>","who_actor":"s943 \"q\\\" \n\t ✓","why":"<redacted 16 bytes>","diff_summary":"<redacted 16 bytes>"}
+Ledger_Record.a	log	{"type":"ledger_record","id":"s948 \"q\\\" \n\t ✓","kind":"skill","path":"s951 \"q\\\" \n\t ✓","who_actor":"s952 \"q\\\" \n\t ✓","why":"s953 \"q\\\" \n\t ✓","diff_summary":"s954 \"q\\\" \n\t ✓"}
+Ledger_Record.a	red	{"type":"ledger_record","id":"s948 \"q\\\" \n\t ✓","kind":"skill","path":"<path>","who_actor":"s952 \"q\\\" \n\t ✓","why":"<redacted 16 bytes>","diff_summary":"<redacted 16 bytes>"}
 Ledger_Record.a	wire	=log
-Ledger_Record.a	var	{"ledger_record":{"id":"s939 \"q\\\" \n\t ✓","kind":"skill","path":"s942 \"q\\\" \n\t ✓","who_actor":"s943 \"q\\\" \n\t ✓","why":"s944 \"q\\\" \n\t ✓","diff_summary":"s945 \"q\\\" \n\t ✓"}}
-Ledger_Record.a	dump	Ledger_Record{id="s939 \"q\\\" \n\t ✓", kind=.Skill, path="s942 \"q\\\" \n\t ✓", who_actor="s943 \"q\\\" \n\t ✓", why="s944 \"q\\\" \n\t ✓", diff_summary="s945 \"q\\\" \n\t ✓"}
+Ledger_Record.a	var	{"ledger_record":{"id":"s948 \"q\\\" \n\t ✓","kind":"skill","path":"s951 \"q\\\" \n\t ✓","who_actor":"s952 \"q\\\" \n\t ✓","why":"s953 \"q\\\" \n\t ✓","diff_summary":"s954 \"q\\\" \n\t ✓"}}
+Ledger_Record.a	dump	Ledger_Record{id="s948 \"q\\\" \n\t ✓", kind=.Skill, path="s951 \"q\\\" \n\t ✓", who_actor="s952 \"q\\\" \n\t ✓", why="s953 \"q\\\" \n\t ✓", diff_summary="s954 \"q\\\" \n\t ✓"}
 Ledger_Record.a	p.wire	=dump
 Ledger_Record.a	ui.wire	=p.wire
 Ledger_Record.a	clone	same
-Ledger_Record.b	log	{"type":"ledger_record","id":"user:pw@bare939.example/x","kind":"prompt","path":"subagent","who_actor":"timer wk943: wait","why":"user:pw@bare944.example/x","diff_summary":"shell sh945: run it"}
-Ledger_Record.b	red	{"type":"ledger_record","id":"user:pw@bare939.example/x","kind":"prompt","path":"<path>","who_actor":"timer wk943: wait","why":"<redacted 25 bytes>","diff_summary":"<redacted 19 bytes>"}
+Ledger_Record.b	log	{"type":"ledger_record","id":"timer wk948: wait","kind":"prompt","path":"https://user:pw@host951.example/p?q=1#f","who_actor":"subagent","why":"timer wk953: wait","diff_summary":"user:pw@bare954.example/x"}
+Ledger_Record.b	red	{"type":"ledger_record","id":"timer wk948: wait","kind":"prompt","path":"<path>","who_actor":"subagent","why":"<redacted 17 bytes>","diff_summary":"<redacted 25 bytes>"}
 Ledger_Record.b	wire	=log
-Ledger_Record.b	var	{"ledger_record":{"id":"user:pw@bare939.example/x","kind":"prompt","path":"subagent","who_actor":"timer wk943: wait","why":"user:pw@bare944.example/x","diff_summary":"shell sh945: run it"}}
-Ledger_Record.b	dump	Ledger_Record{id="user:pw@bare939.example/x", kind=.Prompt, path="subagent", who_actor="timer wk943: wait", why="user:pw@bare944.example/x", diff_summary="shell sh945: run it"}
+Ledger_Record.b	var	{"ledger_record":{"id":"timer wk948: wait","kind":"prompt","path":"https://user:pw@host951.example/p?q=1#f","who_actor":"subagent","why":"timer wk953: wait","diff_summary":"user:pw@bare954.example/x"}}
+Ledger_Record.b	dump	Ledger_Record{id="timer wk948: wait", kind=.Prompt, path="https://user:pw@host951.example/p?q=1#f", who_actor="subagent", why="timer wk953: wait", diff_summary="user:pw@bare954.example/x"}
 Ledger_Record.b	p.wire	=dump
 Ledger_Record.b	ui.wire	=p.wire
 Ledger_Record.b	clone	same
-Ledger_Record.c	log	{"type":"ledger_record","id":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","kind":"prompt","path":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","who_actor":"https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag","why":"https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag","diff_summary":"https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag"}
-Ledger_Record.c	red	{"type":"ledger_record","id":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","kind":"prompt","path":"<path>","who_actor":"https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag","why":"<redacted 117 bytes>","diff_summary":"<redacted 117 bytes>"}
+Ledger_Record.c	log	{"type":"ledger_record","id":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","kind":"prompt","path":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","who_actor":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag","why":"https://user:pass@host953.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret953#frag","diff_summary":"https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag"}
+Ledger_Record.c	red	{"type":"ledger_record","id":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","kind":"prompt","path":"<path>","who_actor":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag","why":"<redacted 117 bytes>","diff_summary":"<redacted 117 bytes>"}
 Ledger_Record.c	wire	=log
-Ledger_Record.c	var	{"ledger_record":{"id":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","kind":"prompt","path":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","who_actor":"https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag","why":"https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag","diff_summary":"https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag"}}
-Ledger_Record.c	dump	Ledger_Record{id="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", kind=.Prompt, path="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", who_actor="https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag", why="https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag", diff_summary="https://user:pass@host945.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret945#frag"}
+Ledger_Record.c	var	{"ledger_record":{"id":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","kind":"prompt","path":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","who_actor":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag","why":"https://user:pass@host953.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret953#frag","diff_summary":"https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag"}}
+Ledger_Record.c	dump	Ledger_Record{id="https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag", kind=.Prompt, path="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", who_actor="https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag", why="https://user:pass@host953.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret953#frag", diff_summary="https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag"}
 Ledger_Record.c	p.wire	=dump
 Ledger_Record.c	ui.wire	=p.wire
 Ledger_Record.c	clone	same
@@ -10077,28 +10173,28 @@ Ledger_Undo.zero	dump	Ledger_Undo{change_id=0, id="", since_ts=0}
 Ledger_Undo.zero	p.wire	=dump
 Ledger_Undo.zero	ui.wire	=p.wire
 Ledger_Undo.zero	clone	same
-Ledger_Undo.a	log	{"type":"ledger_undo","change_id":43,"id":"s943 \"q\\\" \n\t ✓","since_ts":45}
+Ledger_Undo.a	log	{"type":"ledger_undo","change_id":2,"id":"s952 \"q\\\" \n\t ✓","since_ts":4}
 Ledger_Undo.a	red	=log
 Ledger_Undo.a	wire	=log
-Ledger_Undo.a	var	{"ledger_undo":{"change_id":43,"id":"s943 \"q\\\" \n\t ✓","since_ts":45}}
-Ledger_Undo.a	dump	Ledger_Undo{change_id=43, id="s943 \"q\\\" \n\t ✓", since_ts=45}
+Ledger_Undo.a	var	{"ledger_undo":{"change_id":2,"id":"s952 \"q\\\" \n\t ✓","since_ts":4}}
+Ledger_Undo.a	dump	Ledger_Undo{change_id=2, id="s952 \"q\\\" \n\t ✓", since_ts=4}
 Ledger_Undo.a	p.wire	=dump
 Ledger_Undo.a	ui.wire	=p.wire
 Ledger_Undo.a	clone	same
-Ledger_Undo.b	log	{"type":"ledger_undo","change_id":5000000942,"id":"timer wk943: wait"}
+Ledger_Undo.b	log	{"type":"ledger_undo","change_id":5000000951,"id":"subagent"}
 Ledger_Undo.b	red	=log
 Ledger_Undo.b	wire	=log
-Ledger_Undo.b	var	{"ledger_undo":{"change_id":5000000942,"id":"timer wk943: wait","since_ts":-3}}
-Ledger_Undo.b	dump	Ledger_Undo{change_id=5000000942, id="timer wk943: wait", since_ts=-3}
-Ledger_Undo.b	p.wire	ok Ledger_Undo{change_id=5000000942, id="timer wk943: wait", since_ts=0}
+Ledger_Undo.b	var	{"ledger_undo":{"change_id":5000000951,"id":"subagent","since_ts":-3}}
+Ledger_Undo.b	dump	Ledger_Undo{change_id=5000000951, id="subagent", since_ts=-3}
+Ledger_Undo.b	p.wire	ok Ledger_Undo{change_id=5000000951, id="subagent", since_ts=0}
 Ledger_Undo.b	ui.wire	=p.wire
 Ledger_Undo.b	clone	same
-Ledger_Undo.c	log	{"type":"ledger_undo","change_id":5000000942,"id":"https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag"}
+Ledger_Undo.c	log	{"type":"ledger_undo","change_id":5000000951,"id":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag"}
 Ledger_Undo.c	red	=log
 Ledger_Undo.c	wire	=log
-Ledger_Undo.c	var	{"ledger_undo":{"change_id":5000000942,"id":"https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag","since_ts":-3}}
-Ledger_Undo.c	dump	Ledger_Undo{change_id=5000000942, id="https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag", since_ts=-3}
-Ledger_Undo.c	p.wire	ok Ledger_Undo{change_id=5000000942, id="https://user:pass@host943.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret943#frag", since_ts=0}
+Ledger_Undo.c	var	{"ledger_undo":{"change_id":5000000951,"id":"https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag","since_ts":-3}}
+Ledger_Undo.c	dump	Ledger_Undo{change_id=5000000951, id="https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag", since_ts=-3}
+Ledger_Undo.c	p.wire	ok Ledger_Undo{change_id=5000000951, id="https://user:pass@host952.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret952#frag", since_ts=0}
 Ledger_Undo.c	ui.wire	=p.wire
 Ledger_Undo.c	clone	same
 Set_Safety_Dial.zero	log	{"type":"set_safety_dial","area":"mods","level":"balanced"}
@@ -10569,12 +10665,15 @@ browser_download	parse.digest	33d3e5136b2b260c 31
 memory_search	parse.digest	8fe4cba4020b09a9 101
 memory_open	parse.digest	797557913da156f7 41
 memory_rebuild	parse.digest	e056d5b466b47415 21
+memory_write	parse.digest	2304a6467d55d31f 131
+remember	parse.digest	dd94f8f038e48d5a 41
+memory_loaded	parse.digest	a2fe0ed6ccafd94e 21
 mod.command	parse.digest	ed7882de470e30ec 21
-mod.action	parse.digest	593ae407de5ba700 41
-ledger_list	parse.digest	c0dbc52b96ac306a 31
-ledger_check	parse.digest	c0ece383f5acbb5f 31
-ledger_record	parse.digest	75bcca4150fd719f 71
-ledger_undo	parse.digest	570d6c6f9cf4f6fd 41
+mod.action	parse.digest	83bf00082325632b 41
+ledger_list	parse.digest	6afe32f24fbba132 31
+ledger_check	parse.digest	d3e054f551d45ae1 31
+ledger_record	parse.digest	f9cf92b5c0cb70e7 71
+ledger_undo	parse.digest	2be9617531f82217 41
 set_safety_dial	parse.digest	0c5d4ae577805718 31
 set_atlas_learns	parse.digest	66781d633ba7fcf0 21
 set_mods_enabled	parse.digest	3d24f00993064a54 21

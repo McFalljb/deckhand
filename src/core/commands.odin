@@ -848,6 +848,10 @@ Command :: union {
 	Memory_Search,
 	Memory_Open,
 	Memory_Rebuild,
+	// Atlas A2 typed memory store, write scans & Loaded snapshot (memory_write.odin)
+	Memory_Write,
+	Remember,
+	Memory_Loaded,
 	// Mod caller & mod.<id>.* namespace (mod_caller.odin, #191 item 3)
 	Mod_Command,
 	Mod_Action,
@@ -984,7 +988,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open: q3 = true // retrieved transcript/note excerpts: caller's only, never broadcast in an event (memory_index.odin)
+	case Memory_Search, Memory_Open, Memory_Loaded: q3 = true // retrieved transcript/note excerpts & Loaded snapshot: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1658,6 +1662,12 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return memory_open_apply(c, caller)
 	case Memory_Rebuild:
 		return memory_rebuild_apply(c, caller)
+	case Memory_Write:
+		return memory_write_apply(c, caller)
+	case Remember:
+		return remember_apply(c, caller)
+	case Memory_Loaded:
+		return memory_loaded_apply(c, caller)
 	case Ledger_List:
 		return apply_ledger_list(c, caller)
 	case Ledger_Check:

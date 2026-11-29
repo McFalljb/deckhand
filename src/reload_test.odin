@@ -397,24 +397,28 @@ reload_burst :: proc(t: ^testing.T) {
 	// CPU time (this thread's), the best of 5 (each from a fresh watcher): a busy machine does not
 	// fail it. The test build is unoptimized and about 1 µs a path: 19.5-25 ms a run on an M-series
 	// Mac at load 12, 28-50 ms on CI's shared runners (#116), so 20 ms of a single run was over on
-	// nearly every run; release builds take about half
+	// nearly every run; release builds take about half. Same for reload_flush: a single flush on a
+	// loaded CI runner (load 19) can spike past 50 ms even though it normally takes <1 ms.
 	took_events := time.Duration(1 << 62)
+	took_flush := time.Duration(1 << 62)
 	for round in 0 ..< 5 {
 		if round > 0 {
-			core.reload_watch_reset()
+			r_reset("alpha", "beta")
 			core.reload_build({"/tmp/alpha"})
 		}
 		t0 := core.thread_cpu_now()
 		for p in paths do core.reload_fs_event(p)
 		took_events = min(took_events, core.thread_cpu_since(t0))
+		t1 := core.thread_cpu_now()
+		testing.expect(t, core.reload_flush(time.tick_add(time.tick_now(), 2 * time.Second)))
+		took_flush = min(took_flush, core.thread_cpu_since(t1))
 	}
-	t1 := core.thread_cpu_now()
-	testing.expect(t, core.reload_flush(time.tick_add(time.tick_now(), 2 * time.Second)))
-	took_flush := core.thread_cpu_since(t1)
 	// hosted CI runners are shared and slower: a looser limit there (CI is set by GitHub Actions)
-	limit := os.get_env("CI", context.temp_allocator) != "" ? 40 * time.Millisecond : 25 * time.Millisecond
+	on_ci := os.get_env("CI", context.temp_allocator) != ""
+	limit := on_ci ? 40 * time.Millisecond : 25 * time.Millisecond
+	flush_limit := on_ci ? 10 * time.Millisecond : 5 * time.Millisecond
 	core.perf_expect(t, "reload_burst: 20k FSEvents paths, best of 5 (release builds: about half)", took_events, limit)
-	core.perf_expect(t, "reload_burst: the report", took_flush, 5 * time.Millisecond)
+	core.perf_expect(t, "reload_burst: the report, best of 5", took_flush, flush_limit)
 	log.infof("20k FSEvents paths: %v; the report: %v", took_events, took_flush)
 	testing.expect_value(t, len(state.reload.changed), core.RELOAD_CHANGED_MAX)
 	testing.expect_value(t, state.reload.changed_more, 20_000 - core.RELOAD_CHANGED_MAX)

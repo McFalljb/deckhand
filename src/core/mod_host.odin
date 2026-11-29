@@ -1,0 +1,2328 @@
+package core
+
+// Supervised Lua mod host, mod.toml manifest parser, proposals, registry, mod actions,
+// and UI prompt bridge (#191 items 5, 7, 8).
+//
+// Security boundaries:
+// - Mods live in <data_dir>/mods/<mod_id>/ (mod.toml + init.lua). Directory opens use
+//   O_NOFOLLOW | O_CLOEXEC and verify fd_real_path stays strictly inside <data_dir>/mods/.
+// - Host binary (`deckhand-mod-host`) is resolved ONLY beside the running Deckhand executable
+//   (or app bundle / build dir) — NEVER from <data_dir>.
+// - Isolation policy:
+//     * Display-only mods (caps <= {.Display, .Read_State, .Focus}) share ONE display host.
+//     * Any mod with elevated capabilities (Send_Text, Run_Process, File_Write, Network,
+//       Harness_Overlay) gets its OWN dedicated host process.
+// - Inherited fd token delivery: freshly minted .Mod tokens are written once to a private
+//   config pipe (--config-fd) and closed; NEVER passed via environment variables or argv.
+//   A keepalive pipe (--keepalive-fd) stays open in core so hosts exit immediately on core
+//   death or upgrade.
+// - Agents NEVER overwrite user-owned mods (created_by == "user").
+// - Safety Dial governs proposals: Strict -> pending approval; Balanced -> display-only
+//   without cap increase auto-loads, elevated or cap increase -> pending approval; Free ->
+//   loads and announces.
+// - Post-crash safety: when hc.previous == "crash", mods start paused with a bell notice.
+// - 3 consecutive errors/overruns/crashes auto-disable the mod (Disabled_Blame), revoke its
+//   .Mod token, stop its host (if isolated), and emit a blame notification.
+// - Failed reload keeps the last good load running.
+
+import "base:runtime"
+import "core:c"
+import "core:crypto/hash"
+import "core:encoding/hex"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+import "core:sys/posix"
+import "core:time"
+import "core:unicode/utf8"
+import jg "../jsonguard"
+
+MOD_MANIFEST_FILE :: "mod.toml"
+MOD_ENTRY_FILE :: "init.lua"
+MOD_STATE_FILE :: "mod-state.json"
+MOD_STATE_MAX :: 1024 * 1024
+MOD_MANIFEST_MAX :: 64 * 1024
+MOD_SCRIPT_MAX :: 256 * 1024
+MOD_HISTORY_CAP :: 20
+MOD_BLAME_LIMIT :: 3
+MOD_ACTIONS_MAX :: 64
+MOD_ACTION_TITLE_MAX :: 80
+MOD_ACTION_SUBTITLE_MAX :: 120
+MOD_PROMPT_TEXT_MAX :: 240
+MOD_PROMPT_ITEMS_MAX :: 64
+MOD_PROMPT_DEFAULT_MS :: 30_000
+MOD_PROMPT_MAX_MS :: 60_000
+MOD_PROMPT_ACTION_WINDOW :: 30 * time.Second
+MOD_REAP_KILL_AFTER :: 5 * time.Second
+MOD_HOST_CONFIG_MAX :: 8 * 1024 * 1024
+
+MOD_DISPLAY_ONLY_CAPS :: Mod_Caps{.Display, .Read_State, .Focus}
+
+Mod_Status :: enum u8 {
+	Loaded,
+	Disabled,
+	Pending_Approval,
+	Disabled_Blame,
+	Out_Of_Band,
+	Error,
+}
+
+MOD_STATUS_NAMES := [Mod_Status]string {
+	.Loaded           = "loaded",
+	.Disabled         = "disabled",
+	.Pending_Approval = "pending_approval",
+	.Disabled_Blame   = "disabled_blame",
+	.Out_Of_Band      = "out_of_band",
+	.Error            = "error",
+}
+
+Mod_Host_Mode :: enum u8 {
+	None,
+	Shared_Display,
+	Isolated,
+}
+
+MOD_HOST_MODE_NAMES := [Mod_Host_Mode]string {
+	.None           = "none",
+	.Shared_Display = "shared_display",
+	.Isolated       = "isolated",
+}
+
+Mod_Manifest :: struct {
+	id:           string,
+	version:      string,
+	api:          int,
+	name:         string,
+	description:  string,
+	created_by:   string, // "user" | "agent"
+	claim:        string,
+	metric:       string,
+	enabled:      bool,
+	capabilities: Mod_Caps,
+}
+
+Mod_Registered_Action :: struct {
+	mod_id:    string,
+	action_id: string,
+	title:     string,
+	subtitle:  string,
+}
+
+Mod_UI_Prompt_Kind :: enum u8 {
+	None,
+	Input,
+	Pick,
+}
+
+MOD_UI_PROMPT_KIND_NAMES := [Mod_UI_Prompt_Kind]string {
+	.None  = "none",
+	.Input = "input",
+	.Pick  = "pick",
+}
+
+Mod_UI_Prompt_State :: struct {
+	request_id:  u64,
+	mod_id:      string,
+	kind:        Mod_UI_Prompt_Kind,
+	prompt:      string,
+	placeholder: string,
+	items:       [dynamic]string,
+}
+
+// ---- commands ----
+
+Mod_List :: struct {}
+
+Mod_Check :: struct {}
+
+Mod_Reload :: struct {
+	id: string `cmd:"omit"`,
+}
+
+Mod_Propose :: struct {
+	id:            string,
+	manifest_toml: string `cmd:"red=bytes"`,
+	init_lua:      string `cmd:"red=bytes"`,
+	why:           string `cmd:"omit,red=bytes"`,
+}
+
+Mod_Approve :: struct {
+	id:   string,
+	hash: string `cmd:"omit"`,
+}
+
+Mod_Disable :: struct {
+	id:  string `cmd:"omit"`,
+	all: bool   `cmd:"omit"`,
+}
+
+Mod_Revert :: struct {
+	id: string,
+}
+
+Mod_Register_Action :: struct {
+	action_id: string,
+	title:     string,
+	subtitle:  string `cmd:"omit"`,
+}
+
+Mod_Report_Error :: struct {
+	error: string,
+	kind:  string `cmd:"omit"`,
+}
+
+Mod_UI_Prompt :: struct {
+	kind:        Mod_UI_Prompt_Kind `cmd:"names=mod_prompt_kind"`,
+	prompt:      string,
+	placeholder: string   `cmd:"omit"`,
+	items:       []string `cmd:"omit"`,
+	timeout_ms:  int      `cmd:"omit,max=60000,nonneg"`,
+}
+
+Mod_UI_Prompt_Reply :: struct {
+	request_id: u64,
+	accepted:   bool,
+	value:      string `cmd:"omit,red=bytes"`,
+}
+
+Restart_Without_Mods :: struct {}
+
+// ---- runtime supervisor state ----
+
+Mod_Snapshot :: struct {
+	manifest: Mod_Manifest,
+	toml_src: string,
+	lua_src:  string,
+	hash:     string, // 64-hex SHA-256 of "deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua
+}
+
+Mod_Hold :: enum u8 {
+	None,
+	Disabled,
+	Blamed,
+}
+
+MOD_HOLD_NAMES := [Mod_Hold]string {
+	.None     = "none",
+	.Disabled = "disabled",
+	.Blamed   = "blamed",
+}
+
+Mod_Origin :: enum u8 {
+	Local_User,
+	Agent,
+	Disk,
+}
+
+Mod_Record :: struct {
+	id:                 string,
+	dir:                string,
+	has_approved:       bool,
+	approved:           Mod_Snapshot,
+	has_candidate:      bool,
+	candidate:          Mod_Snapshot,
+	hold:               Mod_Hold,
+	disk_error:         string,
+	drift:              bool,
+	error_count:        int,
+	last_error:         string,
+	history:            [dynamic]string, // bounded ring up to MOD_HISTORY_CAP
+	has_prev_backup:    bool,
+	prev_manifest_toml: string,
+	prev_init_lua:      string,
+	host_pid:           i32,
+	host_mode:          Mod_Host_Mode,
+}
+
+Mod_Host_Proc :: struct {
+	pid:          i32,
+	keepalive_fd: posix.FD, // write end held by core; closed on stop/exit
+	shared:       bool,
+	mod_ids:      [dynamic]string,
+}
+
+Mod_Reap_Entry :: struct {
+	pid:       i32,
+	killed_at: time.Tick,
+}
+
+Mod_Prompt_Wait :: struct {
+	active:     bool,
+	request_id: u64,
+	mod_id:     string,
+	deadline:   time.Tick,
+}
+
+Mod_Host_State :: struct {
+	init:                bool,
+	state_corrupt:       bool,   // true during startup if mod-state.json was corrupt (fail closed)
+	tmp_seq:             u64,    // monotonic counter for unique temp file names
+	dir_override:        string, // heap-owned (tests)
+	bin_override:        string, // heap-owned (tests)
+	no_spawn:            bool,   // unit tests that test policy without spawning real processes
+	test_window_present: bool,   // unit tests simulating attached UI window
+	test_window_set:     bool,
+	mods:                map[string]^Mod_Record,
+	hosts:               [dynamic]Mod_Host_Proc,
+	reaping:             [dynamic]Mod_Reap_Entry,
+	last_action_ts:      map[string]time.Tick, // last user-triggered mod.action per mod_id
+	prompt_wait:         Mod_Prompt_Wait,
+}
+
+@(private)
+mod_host: Mod_Host_State
+
+// ---- helpers & lifecycle ----
+
+@(private = "file")
+mod_host_ensure_init :: proc() {
+	if mod_host.init do return
+	a := runtime.heap_allocator()
+	mod_host.mods = make(map[string]^Mod_Record, 8, a)
+	mod_host.hosts = make([dynamic]Mod_Host_Proc, 0, 4, a)
+	mod_host.reaping = make([dynamic]Mod_Reap_Entry, 0, 4, a)
+	mod_host.last_action_ts = make(map[string]time.Tick, 8, a)
+	mod_host.init = true
+}
+
+mod_host_note_user_action :: proc(mod_id: string) {
+	if !mod_id_ok(mod_id) do return
+	mod_host_ensure_init()
+	if mod_id in mod_host.last_action_ts {
+		mod_host.last_action_ts[mod_id] = time.tick_now()
+	} else {
+		mod_host.last_action_ts[strings.clone(mod_id, runtime.heap_allocator())] = time.tick_now()
+	}
+}
+
+mod_is_display_only :: proc(caps: Mod_Caps) -> bool {
+	return (caps - MOD_DISPLAY_ONLY_CAPS) == {}
+}
+
+mod_host_mode_for_caps :: proc(caps: Mod_Caps) -> Mod_Host_Mode {
+	return mod_is_display_only(caps) ? .Shared_Display : .Isolated
+}
+
+// Computes effective mod status from the single source of truth (hold + approved + candidate + drift).
+mod_status :: proc(r: ^Mod_Record) -> Mod_Status {
+	if r.hold == .Blamed do return .Disabled_Blame
+	if r.hold == .Disabled do return .Disabled
+	if !r.has_approved && r.has_candidate do return .Pending_Approval
+	if !r.has_approved do return .Error
+	if !r.approved.manifest.enabled || !mods_active() do return .Disabled
+	if r.has_candidate do return .Pending_Approval
+	if r.drift do return .Out_Of_Band
+	return .Loaded
+}
+
+// Whether this mod's approved snapshot should currently run in a supervised host.
+mod_should_run :: proc(r: ^Mod_Record) -> bool {
+	return r.hold == .None && r.has_approved && r.approved.manifest.enabled && mods_active()
+}
+
+// Returns the manifest to display in UI/listings: candidate if pending, else approved, else nil.
+mod_display_manifest :: proc(r: ^Mod_Record) -> ^Mod_Manifest {
+	if r.has_candidate do return &r.candidate.manifest
+	if r.has_approved do return &r.approved.manifest
+	return nil
+}
+
+// Returns whether any mod host processes are currently tracked (for diagnostics/tests).
+// NOTE: core_idle_facts() intentionally does NOT consult this — live mod hosts never
+// prevent the 10-minute idle exit of a separate core.
+mod_host_running_count :: proc() -> int {
+	if !mod_host.init do return 0
+	return len(mod_host.hosts)
+}
+
+@(private = "file")
+mod_manifest_free :: proc(m: ^Mod_Manifest) {
+	a := runtime.heap_allocator()
+	delete(m.id, a)
+	delete(m.version, a)
+	delete(m.name, a)
+	delete(m.description, a)
+	delete(m.created_by, a)
+	delete(m.claim, a)
+	delete(m.metric, a)
+	m^ = {}
+}
+
+@(private = "file")
+mod_manifest_clone :: proc(m: Mod_Manifest, allocator := context.allocator) -> Mod_Manifest {
+	return Mod_Manifest{
+		id           = strings.clone(m.id, allocator),
+		version      = strings.clone(m.version, allocator),
+		api          = m.api,
+		name         = strings.clone(m.name, allocator),
+		description  = strings.clone(m.description, allocator),
+		created_by   = strings.clone(m.created_by, allocator),
+		claim        = strings.clone(m.claim, allocator),
+		metric       = strings.clone(m.metric, allocator),
+		enabled      = m.enabled,
+		capabilities = m.capabilities,
+	}
+}
+
+@(private = "file")
+mod_snapshot_free :: proc(s: ^Mod_Snapshot) {
+	a := runtime.heap_allocator()
+	mod_manifest_free(&s.manifest)
+	delete(s.toml_src, a)
+	delete(s.lua_src, a)
+	delete(s.hash, a)
+	s^ = {}
+}
+
+@(private = "file")
+mod_record_get_or_create :: proc(id: string) -> ^Mod_Record {
+	if r, ok := mod_host.mods[id]; ok do return r
+	a := runtime.heap_allocator()
+	r := new(Mod_Record, a)
+	r.id = strings.clone(id, a)
+	r.history = make([dynamic]string, 0, 4, a)
+	mod_host.mods[strings.clone(id, a)] = r
+	return r
+}
+
+@(private = "file")
+mod_record_free :: proc(r: ^Mod_Record) {
+	if r == nil do return
+	a := runtime.heap_allocator()
+	delete(r.id, a)
+	delete(r.dir, a)
+	if r.has_approved do mod_snapshot_free(&r.approved)
+	if r.has_candidate do mod_snapshot_free(&r.candidate)
+	delete(r.disk_error, a)
+	delete(r.last_error, a)
+	for h in r.history do delete(h, a)
+	delete(r.history)
+	delete(r.prev_manifest_toml, a)
+	delete(r.prev_init_lua, a)
+	free(r, a)
+}
+
+@(private = "file")
+mod_host_terminate_pid :: proc(pid: i32) {
+	if pid <= 0 do return
+	posix.kill(posix.pid_t(pid), .SIGTERM)
+	st: i32
+	r := posix.waitpid(posix.pid_t(pid), &st, {.NOHANG})
+	if r == 0 {
+		append(&mod_host.reaping, Mod_Reap_Entry{pid = pid, killed_at = time.tick_now()})
+	}
+}
+
+@(private = "file")
+mod_host_reap_pending :: proc() {
+	if !mod_host.init || len(mod_host.reaping) == 0 do return
+	now := time.tick_now()
+	i := 0
+	for i < len(mod_host.reaping) {
+		e := &mod_host.reaping[i]
+		st: i32
+		r := posix.waitpid(posix.pid_t(e.pid), &st, {.NOHANG})
+		if r == posix.pid_t(e.pid) || (r < 0 && posix.errno() == .ECHILD) {
+			ordered_remove(&mod_host.reaping, i)
+			continue
+		}
+		if time.tick_diff(e.killed_at, now) >= MOD_REAP_KILL_AFTER {
+			posix.kill(posix.pid_t(e.pid), .SIGKILL)
+			r2 := posix.waitpid(posix.pid_t(e.pid), &st, {.NOHANG})
+			if r2 == posix.pid_t(e.pid) || (r2 < 0 && posix.errno() == .ECHILD) {
+				ordered_remove(&mod_host.reaping, i)
+				continue
+			}
+		}
+		i += 1
+	}
+}
+
+mod_host_stop_all :: proc() {
+	if !mod_host.init do return
+	a := runtime.heap_allocator()
+	for &h in mod_host.hosts {
+		if h.keepalive_fd >= 0 {
+			posix.close(h.keepalive_fd)
+			h.keepalive_fd = -1
+		}
+		if h.pid > 0 {
+			mod_host_terminate_pid(h.pid)
+		}
+		for id in h.mod_ids do delete(id, a)
+		delete(h.mod_ids)
+	}
+	clear(&mod_host.hosts)
+	for _, r in mod_host.mods {
+		r.host_pid = 0
+	}
+	mod_prompt_cancel_for_mod("")
+}
+
+// Pauses all running mod hosts without losing approved/hold state so unpausing restores them.
+mod_host_pause_all :: proc() {
+	mod_host_ensure_init()
+	mod_host_stop_all()
+	for id, r in mod_host.mods {
+		socket_revoke_mod_token(id)
+		r.host_mode = .None
+	}
+	mod_actions_clear_all()
+}
+
+// Resumes mods when mods_active() becomes true (after pause, crash-pause, or enabling master switch).
+mod_host_resume :: proc() {
+	mod_host_ensure_init()
+	if !mods_active() do return
+	if len(mod_host.mods) == 0 {
+		mod_host_on_startup()
+		return
+	}
+	mod_host_reconcile()
+}
+
+// Resets all in-memory mod host state (used by unit tests and shutdown).
+mod_host_reset :: proc(dir_override := "", no_spawn := false) {
+	mod_host_stop_all()
+	a := runtime.heap_allocator()
+	if mod_host.init {
+		for k, r in mod_host.mods {
+			socket_revoke_mod_token(k)
+			mod_record_free(r)
+			delete(k, a)
+		}
+		for e in mod_host.reaping {
+			if e.pid > 0 {
+				posix.kill(posix.pid_t(e.pid), .SIGKILL)
+				st: i32
+				_ = posix.waitpid(posix.pid_t(e.pid), &st, {.NOHANG})
+			}
+		}
+		for k, _ in mod_host.last_action_ts do delete(k, a)
+		clear(&mod_host.mods)
+		delete(mod_host.mods)
+		delete(mod_host.hosts)
+		delete(mod_host.reaping)
+		delete(mod_host.last_action_ts)
+		mod_host.init = false
+	}
+	mod_host.state_corrupt = false
+	delete(mod_host.dir_override, a)
+	mod_host.dir_override = dir_override != "" ? strings.clone(dir_override, a) : ""
+	delete(mod_host.bin_override, a)
+	mod_host.bin_override = ""
+	mod_host.no_spawn = no_spawn
+	mod_host.test_window_present = false
+	mod_host.test_window_set = false
+	delete(mod_host.prompt_wait.mod_id, a)
+	mod_host.prompt_wait = {}
+	mod_actions_clear_all()
+	mod_prompt_clear_state()
+}
+
+mod_host_set_bin_override :: proc(path: string) {
+	a := runtime.heap_allocator()
+	delete(mod_host.bin_override, a)
+	mod_host.bin_override = path != "" ? strings.clone(path, a) : ""
+}
+
+mod_host_set_test_window :: proc(present: bool) {
+	mod_host.test_window_set = true
+	mod_host.test_window_present = present
+}
+
+mod_base_dir :: proc(allocator := context.temp_allocator) -> string {
+	if mod_host.dir_override != "" {
+		return strings.clone(strings.trim_right(mod_host.dir_override, "/"), allocator)
+	}
+	if home_root != "" {
+		return strings.clone(strings.trim_right(home_root, "/"), allocator)
+	}
+	d := strings.trim_right(data_dir(context.temp_allocator), "/")
+	if d == "" do return ""
+	return strings.clone(d, allocator)
+}
+
+mod_mods_dir :: proc(allocator := context.temp_allocator) -> string {
+	base := mod_base_dir(context.temp_allocator)
+	if base == "" do return ""
+	return fmt.aprintf("%s/mods", base, allocator = allocator)
+}
+
+mod_state_path :: proc(allocator := context.temp_allocator) -> string {
+	base := mod_base_dir(context.temp_allocator)
+	if base == "" do return ""
+	return fmt.aprintf("%s/%s", base, MOD_STATE_FILE, allocator = allocator)
+}
+
+// Strips ASCII control chars, newlines, and Unicode bidi overrides (U+202A..U+202E, U+2066..U+2069).
+mod_sanitize_label :: proc(s: string, max_bytes: int, allocator := context.temp_allocator) -> string {
+	if s == "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	for r in s {
+		if r < 0x20 || r == 0x7f || r == 0x2028 || r == 0x2029 {
+			strings.write_byte(&b, ' ')
+			continue
+		}
+		if (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) || r == 0x200E || r == 0x200F {
+			continue
+		}
+		strings.write_rune(&b, r)
+	}
+	trimmed := strings.trim_space(strings.to_string(b))
+	cut := cut_utf8(trimmed, max_bytes)
+	return allocator == context.temp_allocator ? cut : strings.clone(cut, allocator)
+}
+
+// ---- strict zero-dependency mod.toml parser ----
+
+@(private = "file")
+toml_strip_comment :: proc(line: string) -> string {
+	in_str := false
+	esc := false
+	for i in 0 ..< len(line) {
+		ch := line[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if in_str {
+			if ch == '\\' do esc = true
+			else if ch == '"' do in_str = false
+			continue
+		}
+		if ch == '"' {
+			in_str = true
+		} else if ch == '#' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+@(private = "file")
+toml_parse_string :: proc(raw: string, allocator := context.temp_allocator) -> (val: string, ok: bool) {
+	s := strings.trim_space(raw)
+	if len(s) < 2 || s[0] != '"' || s[len(s) - 1] != '"' do return "", false
+	b := strings.builder_make(allocator)
+	i := 1
+	end := len(s) - 1
+	for i < end {
+		ch := s[i]
+		if ch == '\\' {
+			if i + 1 >= end do return "", false
+			nxt := s[i + 1]
+			switch nxt {
+			case '"':  strings.write_byte(&b, '"')
+			case '\\': strings.write_byte(&b, '\\')
+			case 'n':  strings.write_byte(&b, '\n')
+			case 'r':  strings.write_byte(&b, '\r')
+			case 't':  strings.write_byte(&b, '\t')
+			case:      return "", false
+			}
+			i += 2
+			continue
+		}
+		if ch == '"' || ch < 0x20 do return "", false
+		strings.write_byte(&b, ch)
+		i += 1
+	}
+	return strings.to_string(b), true
+}
+
+@(private = "file")
+toml_parse_string_array :: proc(raw: string, allocator := context.temp_allocator) -> (items: []string, ok: bool) {
+	s := strings.trim_space(raw)
+	if len(s) < 2 || s[0] != '[' || s[len(s) - 1] != ']' do return nil, false
+	inner := strings.trim_space(s[1:len(s) - 1])
+	out := make([dynamic]string, 0, 4, allocator)
+	if inner == "" do return out[:], true
+
+	i := 0
+	for i < len(inner) {
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == '\n' || inner[i] == '\r') do i += 1
+		if i >= len(inner) do break
+		if inner[i] != '"' do return nil, false
+		start := i
+		i += 1
+		esc := false
+		closed := false
+		for i < len(inner) {
+			ch := inner[i]
+			if esc {
+				esc = false
+				i += 1
+				continue
+			}
+			if ch == '\\' {
+				esc = true
+				i += 1
+				continue
+			}
+			if ch == '"' {
+				i += 1
+				closed = true
+				break
+			}
+			i += 1
+		}
+		if !closed do return nil, false
+		str_val, sok := toml_parse_string(inner[start:i], allocator)
+		if !sok do return nil, false
+		append(&out, str_val)
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == '\n' || inner[i] == '\r') do i += 1
+		if i < len(inner) {
+			if inner[i] != ',' do return nil, false
+			i += 1
+		}
+	}
+	return out[:], true
+}
+
+// Parses and strictly validates a mod.toml manifest.
+// Rejects unknown keys, unknown capabilities, invalid mod_id, bad api version,
+// invalid created_by, or mismatched expected_id (dir name).
+mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := context.temp_allocator) -> (out: Mod_Manifest, ok: bool, err: string) {
+	if len(toml_src) == 0 || len(toml_src) > MOD_MANIFEST_MAX {
+		return {}, false, "mod.toml is empty or exceeds size limit"
+	}
+	if strings.index_byte(toml_src, 0) >= 0 {
+		return {}, false, "mod.toml contains NUL byte"
+	}
+
+	out.enabled = true
+	out.created_by = "user"
+	seen := make(map[string]bool, 16, context.temp_allocator)
+	has_id, has_ver, has_api := false, false, false
+
+	lines := strings.split_lines(toml_src, context.temp_allocator)
+	i := 0
+	for i < len(lines) {
+		line := strings.trim_space(toml_strip_comment(lines[i]))
+		i += 1
+		if line == "" do continue
+
+		if strings.has_prefix(line, "[") {
+			if line == "[mod]" do continue
+			return {}, false, fmt.tprintf("unsupported TOML section %q", line)
+		}
+
+		eq := strings.index_byte(line, '=')
+		if eq <= 0 do return {}, false, fmt.tprintf("malformed line in mod.toml: %q", cut_utf8(line, 40))
+		key := strings.trim_space(line[:eq])
+		val_raw := strings.trim_space(line[eq + 1:])
+
+		// Allow multi-line array values `[ ... ]`
+		if strings.has_prefix(val_raw, "[") && !strings.has_suffix(val_raw, "]") {
+			ab := strings.builder_make(context.temp_allocator)
+			strings.write_string(&ab, val_raw)
+			for i < len(lines) {
+				nxt := strings.trim_space(toml_strip_comment(lines[i]))
+				i += 1
+				if nxt == "" do continue
+				strings.write_byte(&ab, ' ')
+				strings.write_string(&ab, nxt)
+				if strings.has_suffix(nxt, "]") do break
+			}
+			val_raw = strings.to_string(ab)
+		}
+
+		if key in seen do return {}, false, fmt.tprintf("duplicate key %q in mod.toml", key)
+		seen[key] = true
+
+		switch key {
+		case "id":
+			v, vok := toml_parse_string(val_raw, context.temp_allocator)
+			if !vok || !mod_id_ok(v) do return {}, false, "invalid mod id in mod.toml"
+			out.id = v
+			has_id = true
+		case "version":
+			v, vok := toml_parse_string(val_raw, context.temp_allocator)
+			if !vok || v == "" || len(v) > 64 do return {}, false, "invalid version in mod.toml"
+			out.version = v
+			has_ver = true
+		case "api":
+			if strings.has_prefix(val_raw, "\"") {
+				v, vok := toml_parse_string(val_raw, context.temp_allocator)
+				if !vok || v != "1" do return {}, false, "unsupported api version (expected 1)"
+				out.api = 1
+			} else {
+				n, nok := strconv.parse_int(val_raw, 10)
+				if !nok || n != 1 do return {}, false, "unsupported api version (expected 1)"
+				out.api = n
+			}
+			has_api = true
+		case "name":
+			v, vok := toml_parse_string(val_raw, context.temp_allocator)
+			if !vok || len(v) > 128 do return {}, false, "invalid name in mod.toml"
+			out.name = mod_sanitize_label(v, 128, context.temp_allocator)
+		case "description":
+			v, vok := toml_parse_string(val_raw, context.temp_allocator)
+			if !vok || len(v) > 512 do return {}, false, "invalid description in mod.toml"
+			out.description = mod_sanitize_label(v, 512, context.temp_allocator)
+		case "created_by":
+			v, vok := toml_parse_string(val_raw, context.temp_allocator)
+			if !vok || (v != "user" && v != "agent") do return {}, false, "created_by must be \"user\" or \"agent\""
+			out.created_by = v
+		case "claim":
+			v, vok := toml_parse_string(val_raw, context.temp_allocator)
+			if !vok || len(v) > 256 do return {}, false, "invalid claim in mod.toml"
+			out.claim = mod_sanitize_label(v, 256, context.temp_allocator)
+		case "metric":
+			v, vok := toml_parse_string(val_raw, context.temp_allocator)
+			if !vok || len(v) > 128 do return {}, false, "invalid metric in mod.toml"
+			out.metric = mod_sanitize_label(v, 128, context.temp_allocator)
+		case "enabled":
+			if val_raw == "true" do out.enabled = true
+			else if val_raw == "false" do out.enabled = false
+			else do return {}, false, "enabled must be true or false"
+		case "capabilities":
+			arr, aok := toml_parse_string_array(val_raw, context.temp_allocator)
+			if !aok do return {}, false, "invalid capabilities array in mod.toml"
+			caps: Mod_Caps
+			for cn in arr {
+				cap, cok := mod_cap_from_name(cn)
+				if !cok do return {}, false, fmt.tprintf("unknown capability %q in mod.toml", cn)
+				caps += {cap}
+			}
+			out.capabilities = caps
+		case:
+			return {}, false, fmt.tprintf("unknown key %q in mod.toml", key)
+		}
+	}
+
+	if !has_id do return {}, false, "mod.toml missing required key \"id\""
+	if !has_ver do return {}, false, "mod.toml missing required key \"version\""
+	if !has_api do return {}, false, "mod.toml missing required key \"api\""
+	if expected_id != "" && out.id != expected_id {
+		return {}, false, fmt.tprintf("mod.toml id %q does not match directory name %q", out.id, expected_id)
+	}
+	if out.name == "" do out.name = out.id
+
+	if allocator != context.temp_allocator {
+		out = mod_manifest_clone(out, allocator)
+	}
+	return out, true, ""
+}
+
+// ---- safe symlink-proof mod directory I/O ----
+
+@(private = "file")
+mod_open_dir_checked :: proc(mods_root, mod_id: string) -> (dir_fd: posix.FD, canon_dir: string, ok: bool, err: string) {
+	if !mod_id_ok(mod_id) do return -1, "", false, "invalid mod_id"
+	root_canon := real_path(mods_root)
+	if root_canon == "" do return -1, "", false, "mods directory missing"
+	dir_path := fmt.tprintf("%s/%s", strings.trim_right(root_canon, "/"), mod_id)
+	cdir := strings.clone_to_cstring(dir_path, context.temp_allocator)
+	fd := posix.open(cdir, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 {
+		e := posix.errno()
+		if e == .ELOOP do return -1, "", false, "mod directory symlink refused"
+		if e == .ENOENT do return -1, "", false, "mod directory not found"
+		return -1, "", false, "cannot open mod directory"
+	}
+	real := fd_real_path(fd)
+	prefix := fmt.tprintf("%s/", strings.trim_right(root_canon, "/"))
+	if real == "" || !strings.has_prefix(real, prefix) || real != dir_path {
+		posix.close(fd)
+		return -1, "", false, "mod directory escapes mods root"
+	}
+	return fd, real, true, ""
+}
+
+@(private = "file")
+mod_read_file_in_dir :: proc(dir_fd: posix.FD, name: string, max_bytes: int, allocator := context.temp_allocator) -> (body: string, ok: bool, err: string) {
+	if name == "" || strings.contains_any(name, "/\\") || strings.index_byte(name, 0) >= 0 {
+		return "", false, "invalid filename"
+	}
+	cname := strings.clone_to_cstring(name, context.temp_allocator)
+	fd := posix.openat(dir_fd, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 {
+		e := posix.errno()
+		if e == .ELOOP do return "", false, fmt.tprintf("symlink refused: %s", name)
+		if e == .ENOENT do return "", false, fmt.tprintf("missing %s", name)
+		return "", false, fmt.tprintf("cannot open %s", name)
+	}
+	defer posix.close(fd)
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
+		return "", false, fmt.tprintf("%s is not a regular file", name)
+	}
+	if st.st_size < 0 || int(st.st_size) > max_bytes {
+		return "", false, fmt.tprintf("%s exceeds size limit", name)
+	}
+	buf := make([]u8, int(st.st_size) + 1, allocator)
+	got := 0
+	for got < len(buf) {
+		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", false, fmt.tprintf("cannot read %s", name)
+		}
+		if n == 0 do break
+		got += int(n)
+	}
+	if got > int(st.st_size) do return "", false, fmt.tprintf("%s changed while reading", name)
+	return string(buf[:got]), true, ""
+}
+
+@(private = "file")
+mod_write_file_atomic :: proc(dir_path, name, body: string) -> (ok: bool, err: string) {
+	if name == "" || strings.contains_any(name, "/\\") do return false, "invalid filename"
+	full := fmt.tprintf("%s/%s", strings.trim_right(dir_path, "/"), name)
+	cfull := strings.clone_to_cstring(full, context.temp_allocator)
+	st: posix.stat_t
+	if posix.lstat(cfull, &st) == .OK && !posix.S_ISREG(st.st_mode) {
+		return false, fmt.tprintf("refusing non-regular file %s", name)
+	}
+	mod_host.tmp_seq += 1
+	tmp := fmt.tprintf("%s/.%s.tmp-%d-%d-%d", strings.trim_right(dir_path, "/"), name, posix.getpid(), time.now()._nsec % 1_000_000_000, mod_host.tmp_seq)
+	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
+	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+	if fd < 0 do return false, fmt.tprintf("cannot create temp file for %s", name)
+	rest := transmute([]u8)body
+	good := true
+	for len(rest) > 0 {
+		n := posix.write(fd, raw_data(rest), uint(len(rest)))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			good = false
+			break
+		}
+		rest = rest[n:]
+	}
+	if good do good = posix.fsync(fd) == .OK
+	posix.close(fd)
+	if good do good = posix.rename(ctmp, cfull) == 0
+	if !good {
+		posix.unlink(ctmp)
+		return false, fmt.tprintf("cannot write %s", name)
+	}
+	return true, ""
+}
+
+// Creates a private 0600 temp file, unlinks it immediately, writes `data`, seeks to 0,
+// and returns the open FD (with FD_CLOEXEC set; caller clears FD_CLOEXEC before fork).
+// Avoids OS pipe buffer limits and SIGPIPE deadlocks while leaving nothing on disk.
+@(private)
+mod_create_mem_file_fd :: proc(data: string) -> (fd: posix.FD, ok: bool) {
+	dir := mod_base_dir(context.temp_allocator)
+	if dir == "" || !os.is_dir(dir) {
+		dir = "/tmp"
+	}
+	mod_host.tmp_seq += 1
+	path := fmt.tprintf("%s/.mod-mem-%d-%d-%d", strings.trim_right(dir, "/"), posix.getpid(), time.now()._nsec % 1_000_000_000, mod_host.tmp_seq)
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	fd = posix.open(cpath, {.RDWR, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+	if fd < 0 {
+		// Fallback to /tmp if base_dir wasn't writable
+		if dir != "/tmp" {
+			mod_host.tmp_seq += 1
+			path = fmt.tprintf("/tmp/.mod-mem-%d-%d-%d", posix.getpid(), time.now()._nsec % 1_000_000_000, mod_host.tmp_seq)
+			cpath = strings.clone_to_cstring(path, context.temp_allocator)
+			fd = posix.open(cpath, {.RDWR, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+		}
+		if fd < 0 do return -1, false
+	}
+	posix.unlink(cpath)
+
+	rest := transmute([]u8)data
+	for len(rest) > 0 {
+		n := posix.write(fd, raw_data(rest), uint(len(rest)))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			posix.close(fd)
+			return -1, false
+		}
+		rest = rest[n:]
+	}
+	if posix.lseek(fd, 0, .SET) < 0 {
+		posix.close(fd)
+		return -1, false
+	}
+	return fd, true
+}
+
+mod_validate_lua_source :: proc(src: string) -> string {
+	if len(src) == 0 do return "init.lua is empty"
+	if len(src) > MOD_SCRIPT_MAX do return "init.lua exceeds 256 KiB limit"
+	if strings.index_byte(src, 0) >= 0 do return "init.lua contains NUL byte"
+	if !utf8.valid_string(src) do return "init.lua must be valid UTF-8"
+	if len(src) >= 4 && src[0] == 0x1b && src[1] == 'L' && src[2] == 'u' && src[3] == 'a' {
+		return "binary Lua bytecode is refused"
+	}
+	return ""
+}
+
+// Computes the 64-hex SHA-256 content hash of a mod snapshot:
+// SHA-256("deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua)
+mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_allocator) -> string {
+	ctx: hash.Context
+	hash.init(&ctx, .SHA256)
+	hdr := "deckhand-mod-v1\x00"
+	hash.update(&ctx, transmute([]u8)hdr)
+	tlen := fmt.tprintf("%d:", len(toml_src))
+	hash.update(&ctx, transmute([]u8)tlen)
+	hash.update(&ctx, transmute([]u8)toml_src)
+	nul := [1]u8{0}
+	hash.update(&ctx, nul[:])
+	llen := fmt.tprintf("%d:", len(lua_src))
+	hash.update(&ctx, transmute([]u8)llen)
+	hash.update(&ctx, transmute([]u8)lua_src)
+	sum: [32]u8
+	hash.final(&ctx, sum[:])
+	return strings.clone(string(hex.encode(sum[:], context.temp_allocator)), allocator)
+}
+
+// Validates and constructs an immutable Mod_Snapshot from raw bytes.
+mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: bool, a: runtime.Allocator) -> (snap: Mod_Snapshot, ok: bool, err: string) {
+	if !mod_id_ok(id) do return {}, false, "invalid mod_id"
+	if lerr := mod_validate_lua_source(lua_src); lerr != "" do return {}, false, lerr
+	m, mok, merr := mod_manifest_parse(toml_src, expected_id = id, allocator = context.temp_allocator)
+	if !mok do return {}, false, merr
+	if check_syntax {
+		if sok, serr := mod_check_lua_syntax_bytes(lua_src); !sok {
+			return {}, false, serr
+		}
+	}
+	snap = Mod_Snapshot{
+		manifest = mod_manifest_clone(m, a),
+		toml_src = strings.clone(toml_src, a),
+		lua_src  = strings.clone(lua_src, a),
+		hash     = mod_snapshot_hash(toml_src, lua_src, a),
+	}
+	return snap, true, ""
+}
+
+// Reads and validates a mod directory on disk (mod.toml + init.lua), refusing any symlink escape.
+mod_snapshot_read :: proc(root, id: string, check_syntax: bool, a: runtime.Allocator) -> (snap: Mod_Snapshot, canon_dir: string, ok: bool, err: string) {
+	dir_fd, cdir, dok, derr := mod_open_dir_checked(root, id)
+	if !dok do return {}, "", false, derr
+	defer posix.close(dir_fd)
+
+	toml_body, tok, terr := mod_read_file_in_dir(dir_fd, MOD_MANIFEST_FILE, MOD_MANIFEST_MAX, context.temp_allocator)
+	if !tok do return {}, "", false, terr
+
+	lua_body, lok, lerr := mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX, context.temp_allocator)
+	if !lok do return {}, "", false, lerr
+
+	s, sok, serr := mod_snapshot_from_bytes(id, toml_body, lua_body, check_syntax, a)
+	if !sok do return {}, "", false, serr
+
+	return s, strings.clone(cdir, a), true, ""
+}
+
+// ---- host binary resolution (NEVER from <data_dir>) ----
+
+mod_host_bin_find :: proc(allocator := context.temp_allocator) -> string {
+	if mod_host.bin_override != "" {
+		if os.is_file(mod_host.bin_override) do return strings.clone(mod_host.bin_override, allocator)
+		return ""
+	}
+	if env_bin := hook_env(.Mod_Host_Bin, context.temp_allocator); env_bin != "" {
+		if os.is_file(env_bin) do return strings.clone(env_bin, allocator)
+		return ""
+	}
+	exe := holder_own_exe()
+	if exe != "" {
+		dir := filepath.dir(exe)
+		candidates := [?]string{
+			fmt.tprintf("%s/deckhand-mod-host", dir),
+			fmt.tprintf("%s/../Helpers/Deckhand Core.app/Contents/MacOS/deckhand-mod-host", dir),
+		}
+		for cand in candidates {
+			if os.is_file(cand) do return strings.clone(cand, allocator)
+		}
+	}
+	return ""
+}
+
+// Validates Lua source syntax using `deckhand-mod-host --check -` reading from an unlinked 0600 fd
+// on stdin without executing handlers. Returns (true, "") when valid or when host binary is
+// unavailable in policy-only unit tests.
+@(private = "file")
+mod_check_lua_syntax_bytes :: proc(lua_src: string) -> (ok: bool, err: string) {
+	if mod_host.no_spawn && mod_host.bin_override == "" do return true, ""
+	bin := mod_host_bin_find(context.temp_allocator)
+	if bin == "" do return true, ""
+
+	src_fd, sok := mod_create_mem_file_fd(lua_src)
+	if !sok do return false, "cannot create syntax check temp fd"
+
+	err_pipe: [2]posix.FD
+	if posix.pipe(&err_pipe) != .OK {
+		posix.close(src_fd)
+		return false, "cannot create syntax check pipe"
+	}
+	posix.fcntl(err_pipe[0], .SETFD, posix.FD_CLOEXEC)
+	posix.fcntl(err_pipe[1], .SETFD, 0)
+	posix.fcntl(src_fd, .SETFD, 0)
+
+	// Pre-allocate ALL argv strings BEFORE fork() for async-signal safety.
+	cbin := strings.clone_to_cstring(bin, context.temp_allocator)
+	argv := [4]cstring{cbin, "--check", "-", nil}
+
+	pid := posix.fork()
+	if pid < 0 {
+		posix.close(src_fd)
+		posix.close(err_pipe[0])
+		posix.close(err_pipe[1])
+		return false, "fork failed during syntax check"
+	}
+	if pid == 0 {
+		// Child: async-signal-safe only (no allocations or Odin runtime calls).
+		posix.close(err_pipe[0])
+		_ = posix.dup2(src_fd, posix.FD(0))
+		_ = posix.dup2(err_pipe[1], posix.FD(2))
+		if src_fd > posix.FD(2) do posix.close(src_fd)
+		if err_pipe[1] > posix.FD(2) do posix.close(err_pipe[1])
+		for fd := posix.FD(3); fd < posix.FD(1024); fd += 1 {
+			posix.close(fd)
+		}
+		posix.execv(cbin, raw_data(argv[:]))
+		posix._exit(127)
+	}
+
+	posix.close(src_fd)
+	posix.close(err_pipe[1])
+	buf: [512]u8
+	got := 0
+	for got < len(buf) {
+		n := posix.read(err_pipe[0], &buf[got], uint(len(buf) - got))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			break
+		}
+		if n == 0 do break
+		got += int(n)
+	}
+	posix.close(err_pipe[0])
+
+	st: i32
+	for {
+		r := posix.waitpid(pid, &st, {})
+		if r < 0 && posix.errno() == .EINTR do continue
+		break
+	}
+	if posix.WIFEXITED(st) && posix.WEXITSTATUS(st) == 0 {
+		return true, ""
+	}
+	msg := strings.trim_space(string(buf[:got]))
+	if msg == "" do msg = "Lua syntax error in init.lua"
+	return false, mod_sanitize_label(msg, 240, context.temp_allocator)
+}
+
+// ---- host process spawning with inherited config_fd & keepalive_fd ----
+
+// Builds bootstrap config JSON delivering the exact approved Lua source bytes over --config-fd.
+mod_host_build_config_json :: proc(sock_path: string, keepalive_fd: posix.FD, mods: []^Mod_Record, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, `{"socket_path":`)
+	json_quote(&b, sock_path)
+	fmt.sbprintf(&b, `,"keepalive_fd":%d,"mods":[`, int(keepalive_fd))
+	for r, i in mods {
+		if i > 0 do strings.write_byte(&b, ',')
+		caps := r.approved.manifest.capabilities
+		// Mint a fresh ephemeral .Mod token bound strictly to this mod_id and approved capabilities.
+		tok := socket_mint_token({kind = .Mod, mod_id = r.id, mod_caps = caps}, context.temp_allocator)
+		strings.write_string(&b, `{"id":`)
+		json_quote(&b, r.id)
+		strings.write_string(&b, `,"source":`)
+		json_quote(&b, r.approved.lua_src)
+		strings.write_string(&b, `,"token":`)
+		json_quote(&b, tok)
+		strings.write_string(&b, `,"caps":`)
+		strings.write_string(&b, mod_caps_json(caps, context.temp_allocator))
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, "]}")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+mod_host_spawn_group :: proc(mods: []^Mod_Record, shared: bool) -> (ok: bool, err: string) {
+	if len(mods) == 0 do return true, ""
+	if mod_host.no_spawn {
+		// Policy-only test mode: still mint tokens so token revocation tests work!
+		for r in mods {
+			_ = socket_mint_token({kind = .Mod, mod_id = r.id, mod_caps = r.approved.manifest.capabilities}, context.temp_allocator)
+		}
+		return true, ""
+	}
+	bin := mod_host_bin_find(context.temp_allocator)
+	if bin == "" do return false, "deckhand-mod-host binary not found"
+	sock := socket_path()
+	if sock == "" do return false, "core socket is not running"
+
+	ka_pipe: [2]posix.FD
+	if posix.pipe(&ka_pipe) != .OK {
+		return false, "cannot create keepalive pipe"
+	}
+	// Mark write end CLOEXEC so child never inherits write end; read end MUST be inherited.
+	posix.fcntl(ka_pipe[1], .SETFD, posix.FD_CLOEXEC)
+	posix.fcntl(ka_pipe[0], .SETFD, 0)
+
+	cfg_json := mod_host_build_config_json(sock, ka_pipe[0], mods, context.temp_allocator)
+	if len(cfg_json) > MOD_HOST_CONFIG_MAX {
+		posix.close(ka_pipe[0]); posix.close(ka_pipe[1])
+		return false, "mod host config exceeds limit"
+	}
+
+	cfg_fd, cok := mod_create_mem_file_fd(cfg_json)
+	if !cok {
+		posix.close(ka_pipe[0]); posix.close(ka_pipe[1])
+		return false, "cannot create config temp fd"
+	}
+	posix.fcntl(cfg_fd, .SETFD, 0)
+
+	// Pre-allocate ALL argv strings BEFORE fork() so child does ZERO allocations or runtime calls.
+	cbin := strings.clone_to_cstring(bin, context.temp_allocator)
+	cfg_arg := strings.clone_to_cstring(fmt.tprintf("%d", int(cfg_fd)), context.temp_allocator)
+	ka_arg := strings.clone_to_cstring(fmt.tprintf("%d", int(ka_pipe[0])), context.temp_allocator)
+	argv := [6]cstring{cbin, "--config-fd", cfg_arg, "--keepalive-fd", ka_arg, nil}
+
+	pid := posix.fork()
+	if pid < 0 {
+		posix.close(cfg_fd)
+		posix.close(ka_pipe[0]); posix.close(ka_pipe[1])
+		return false, "fork failed"
+	}
+	if pid == 0 {
+		// Child: async-signal-safe ONLY (no allocations, no Odin runtime calls).
+		posix.close(ka_pipe[1])
+		for fd := posix.FD(3); fd < posix.FD(1024); fd += 1 {
+			if fd == cfg_fd || fd == ka_pipe[0] do continue
+			posix.close(fd)
+		}
+		posix.execv(cbin, raw_data(argv[:]))
+		posix._exit(127)
+	}
+
+	// Parent: close child's read ends; keep keepalive write end open.
+	posix.close(cfg_fd)
+	posix.close(ka_pipe[0])
+
+	a := runtime.heap_allocator()
+	ids := make([dynamic]string, 0, len(mods), a)
+	for r in mods {
+		append(&ids, strings.clone(r.id, a))
+		r.host_pid = i32(pid)
+	}
+	append(&mod_host.hosts, Mod_Host_Proc{
+		pid          = i32(pid),
+		keepalive_fd = ka_pipe[1],
+		shared       = shared,
+		mod_ids      = ids,
+	})
+	return true, ""
+}
+
+// Reconciles running host processes with the mods that should currently run:
+// - Display-only mods share ONE host process.
+// - Elevated-cap mods each get their OWN dedicated host process.
+mod_host_reconcile :: proc() {
+	mod_host_ensure_init()
+	mod_host_stop_all()
+	for id, r in mod_host.mods {
+		socket_revoke_mod_token(id)
+		r.host_mode = .None
+	}
+	if !mods_active() do return
+
+	shared_mods := make([dynamic]^Mod_Record, 0, 4, context.temp_allocator)
+	isolated_mods := make([dynamic]^Mod_Record, 0, 4, context.temp_allocator)
+	for _, r in mod_host.mods {
+		if !mod_should_run(r) do continue
+		r.host_mode = mod_host_mode_for_caps(r.approved.manifest.capabilities)
+		if r.host_mode == .Shared_Display {
+			append(&shared_mods, r)
+		} else {
+			append(&isolated_mods, r)
+		}
+	}
+	if len(shared_mods) > 0 {
+		if ok, err := mod_host_spawn_group(shared_mods[:], shared = true); !ok {
+			log_ln("Deckhand: mod host (shared) failed:", err)
+		}
+	}
+	for r in isolated_mods {
+		one := [1]^Mod_Record{r}
+		if ok, err := mod_host_spawn_group(one[:], shared = false); !ok {
+			log_ln("Deckhand: mod host (isolated) failed for", r.id, ":", err)
+		}
+	}
+}
+
+// ---- core-owned persisted mod state (<data_dir>/mod-state.json) ----
+
+@(private = "file")
+mod_hex64_ok :: proc(s: string) -> bool {
+	if len(s) != 64 do return false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) do return false
+	}
+	return true
+}
+
+@(private = "file")
+mod_hold_from_name :: proc(s: string) -> (Mod_Hold, bool) {
+	switch s {
+	case "none":     return .None, true
+	case "disabled": return .Disabled, true
+	case "blamed":   return .Blamed, true
+	}
+	return .None, false
+}
+
+@(private = "file")
+mod_state_quarantine_corrupt :: proc(path: string) {
+	ts := time.now()._nsec / 1_000_000_000
+	bad := fmt.tprintf("%s.bad-%d", path, ts)
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	cbad := strings.clone_to_cstring(bad, context.temp_allocator)
+	_ = posix.rename(cpath, cbad)
+	mod_host.state_corrupt = true
+	notify_failed("Mod state reset", "mod-state.json was corrupt; all mods held disabled until re-enabled in Atlas")
+}
+
+// Loads <data_dir>/mod-state.json.
+// Populates persisted holds (and blame errors) in mod_host.mods and returns a map of
+// mod_id -> persisted approved_hash (temp-allocated). On corrupt JSON, moves the file aside
+// and sets mod_host.state_corrupt = true so all discovered mods fail closed (hold = .Disabled).
+@(private = "file")
+mod_state_load :: proc() -> (persisted_hashes: map[string]string) {
+	persisted_hashes = make(map[string]string, 8, context.temp_allocator)
+	path := mod_state_path(context.temp_allocator)
+	if path == "" do return
+
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 {
+		e := posix.errno()
+		if e == .ENOENT do return
+		mod_state_quarantine_corrupt(path)
+		return
+	}
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_size < 0 || int(st.st_size) > MOD_STATE_MAX {
+		posix.close(fd)
+		mod_state_quarantine_corrupt(path)
+		return
+	}
+	buf := make([]u8, int(st.st_size) + 1, context.temp_allocator)
+	got := 0
+	for got < len(buf) {
+		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			posix.close(fd)
+			mod_state_quarantine_corrupt(path)
+			return
+		}
+		if n == 0 do break
+		got += int(n)
+	}
+	posix.close(fd)
+
+	v, perr := jg.parse_string(string(buf[:got]), .JSON, true, context.temp_allocator)
+	if perr != nil {
+		mod_state_quarantine_corrupt(path)
+		return
+	}
+	root_obj, rok := v.(json.Object)
+	if !rok {
+		mod_state_quarantine_corrupt(path)
+		return
+	}
+	ver, vok := root_obj["v"].(json.Integer)
+	if !vok || ver != 1 {
+		mod_state_quarantine_corrupt(path)
+		return
+	}
+	mods_obj, mok := root_obj["mods"].(json.Object)
+	if !mok {
+		mod_state_quarantine_corrupt(path)
+		return
+	}
+
+	// Validate all entries before mutating state so partial corruption still fails closed.
+	Parsed_Entry :: struct {
+		id:            string,
+		approved_hash: string,
+		hold:          Mod_Hold,
+		last_error:    string,
+	}
+	parsed := make([dynamic]Parsed_Entry, 0, len(mods_obj), context.temp_allocator)
+	for id, mv in mods_obj {
+		if !mod_id_ok(id) {
+			mod_state_quarantine_corrupt(path)
+			return
+		}
+		mo, is_o := mv.(json.Object)
+		if !is_o {
+			mod_state_quarantine_corrupt(path)
+			return
+		}
+		hold_s, has_hold := mo["hold"].(json.String)
+		hold, hok := mod_hold_from_name(string(hold_s))
+		if !has_hold || !hok {
+			mod_state_quarantine_corrupt(path)
+			return
+		}
+		ah := ""
+		if ah_v, has_ah := mo["approved_hash"]; has_ah {
+			ah_s, is_s := ah_v.(json.String)
+			if !is_s || (string(ah_s) != "" && !mod_hex64_ok(string(ah_s))) {
+				mod_state_quarantine_corrupt(path)
+				return
+			}
+			ah = string(ah_s)
+		}
+		le := ""
+		if le_v, has_le := mo["last_error"]; has_le {
+			le_s, is_s := le_v.(json.String)
+			if !is_s {
+				mod_state_quarantine_corrupt(path)
+				return
+			}
+			le = string(le_s)
+		}
+		append(&parsed, Parsed_Entry{id = id, approved_hash = ah, hold = hold, last_error = le})
+	}
+
+	a := runtime.heap_allocator()
+	for e in parsed {
+		if e.approved_hash != "" {
+			persisted_hashes[strings.clone(e.id, context.temp_allocator)] = strings.clone(e.approved_hash, context.temp_allocator)
+		}
+		if e.hold != .None {
+			r := mod_record_get_or_create(e.id)
+			r.hold = e.hold
+			if e.last_error != "" {
+				delete(r.last_error, a)
+				r.last_error = mod_sanitize_label(e.last_error, 240, a)
+			}
+		}
+	}
+	return persisted_hashes
+}
+
+// Atomically persists <data_dir>/mod-state.json with mode 0600.
+@(private = "file")
+mod_state_save :: proc() {
+	base := mod_base_dir(context.temp_allocator)
+	if base == "" do return
+	if !private_dir(base) do return
+
+	ids := make([dynamic]string, 0, len(mod_host.mods), context.temp_allocator)
+	for id, r in mod_host.mods {
+		if r.has_approved || r.hold != .None {
+			append(&ids, id)
+		}
+	}
+	slice.sort(ids[:])
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"v":1,"mods":{`)
+	for id, idx in ids {
+		r := mod_host.mods[id]
+		if idx > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, id)
+		strings.write_string(&b, `:{"approved_hash":`)
+		json_quote(&b, r.has_approved ? r.approved.hash : "")
+		strings.write_string(&b, `,"hold":`)
+		json_quote(&b, MOD_HOLD_NAMES[r.hold])
+		strings.write_string(&b, `,"last_error":`)
+		json_quote(&b, r.hold == .Blamed ? r.last_error : "")
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, "}}\n")
+	_, _ = mod_write_file_atomic(base, MOD_STATE_FILE, strings.to_string(b))
+}
+
+// ---- unified policy & snapshot ingestion pipeline ----
+
+mod_policy_accepts :: proc(cand: ^Mod_Snapshot, approved: ^Mod_Snapshot, origin: Mod_Origin) -> bool {
+	if origin == .Local_User && cand.manifest.created_by == "user" {
+		return true
+	}
+	switch safety_dial_of(.Mods) {
+	case .Strict:
+		return false
+	case .Balanced:
+		return mod_is_display_only(cand.manifest.capabilities) &&
+			(approved == nil || (cand.manifest.capabilities - approved.manifest.capabilities) == {})
+	case .Free:
+		return true
+	}
+	return false
+}
+
+// Single gate for offering a validated snapshot to a Mod_Record.
+// Takes ownership of `snap` (heap-allocated). NEVER touches `r.hold`.
+@(private = "file")
+mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, persisted_approved_hash := "") {
+	s := snap
+	if r.has_approved && r.approved.hash == s.hash {
+		if r.has_candidate {
+			mod_snapshot_free(&r.candidate)
+			r.has_candidate = false
+		}
+		r.drift = false
+		mod_snapshot_free(&s)
+		return
+	}
+	if persisted_approved_hash != "" && s.hash == persisted_approved_hash {
+		if r.has_approved do mod_snapshot_free(&r.approved)
+		r.approved = s
+		r.has_approved = true
+		if r.has_candidate {
+			mod_snapshot_free(&r.candidate)
+			r.has_candidate = false
+		}
+		r.drift = false
+		return
+	}
+	if mod_policy_accepts(&s, r.has_approved ? &r.approved : nil, origin) {
+		if r.has_approved do mod_snapshot_free(&r.approved)
+		r.approved = s
+		r.has_approved = true
+		if r.has_candidate {
+			mod_snapshot_free(&r.candidate)
+			r.has_candidate = false
+		}
+		r.drift = false
+		r.error_count = 0
+		mod_state_save()
+		diff_summary := fmt.tprintf("mod %s v%s caps=%s", r.approved.manifest.id, r.approved.manifest.version, mod_caps_json(r.approved.manifest.capabilities, context.temp_allocator))
+		if r.dir != "" {
+			_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, who, why, diff_summary, .Active, .Recorded)
+		}
+		if origin == .Agent && safety_dial_of(.Mods) == .Free && r.hold == .None {
+			notify_failed(fmt.tprintf("Mod %s loaded", r.id), diff_summary)
+		}
+		return
+	}
+	// Needs approval: keep previously approved snapshot untouched; park new bytes as candidate.
+	if r.has_candidate && r.candidate.hash == s.hash {
+		mod_snapshot_free(&s)
+		return
+	}
+	if r.has_candidate do mod_snapshot_free(&r.candidate)
+	r.candidate = s
+	r.has_candidate = true
+	diff_summary := fmt.tprintf("mod %s v%s caps=%s", r.candidate.manifest.id, r.candidate.manifest.version, mod_caps_json(r.candidate.manifest.capabilities, context.temp_allocator))
+	if r.dir != "" {
+		_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, who, why, diff_summary, .Pending, .Recorded)
+	}
+	notify_failed(fmt.tprintf("Mod %s needs approval", r.id), fmt.tprintf("%s — approve in Atlas → Skills & Mods", diff_summary))
+}
+
+// Reads a mod directory from disk, validates syntax, and offers the snapshot through mod_offer.
+// On read/parse/syntax failure, records disk_error while keeping r.approved untouched!
+@(private = "file")
+mod_refresh :: proc(id: string, persisted_approved_hash := "") -> (ok: bool, err: string) {
+	if !mod_id_ok(id) do return false, "invalid mod_id"
+	root := mod_mods_dir(context.temp_allocator)
+	if root == "" do return false, "no mods directory"
+
+	a := runtime.heap_allocator()
+	snap, cdir, sok, serr := mod_snapshot_read(root, id, check_syntax = true, a = a)
+	if !sok {
+		r := mod_record_get_or_create(id)
+		delete(r.disk_error, a)
+		r.disk_error = mod_sanitize_label(serr, 240, a)
+		if r.has_approved {
+			mod_history_push(r, fmt.tprintf("reload failed (kept last good): %s", r.disk_error))
+		} else {
+			mod_history_push(r, fmt.tprintf("load failed: %s", r.disk_error))
+		}
+		return false, serr
+	}
+
+	r := mod_record_get_or_create(id)
+	delete(r.dir, a)
+	r.dir = cdir
+	delete(r.disk_error, a)
+	r.disk_error = ""
+	who := snap.manifest.created_by != "" ? snap.manifest.created_by : "user"
+	mod_offer(r, snap, .Disk, who, "loaded from disk", persisted_approved_hash)
+	return true, ""
+}
+
+// ---- post-crash safety & periodic tick ----
+
+mod_host_apply_crash_pause :: proc() {
+	mod_host_ensure_init()
+	state.settings.mods_paused = true
+	mod_host_pause_all()
+	notify_failed("Mods", "Deckhand recovered from a crash — mods are paused. Re-enable in Atlas → Safety when ready.")
+}
+
+mod_host_on_startup :: proc(after_crash := false) {
+	mod_host_ensure_init()
+	persisted_hashes := mod_state_load()
+
+	root := mod_mods_dir(context.temp_allocator)
+	if root != "" && os.is_dir(root) {
+		if entries, err := os.read_all_directory_by_path(root, context.temp_allocator); err == nil {
+			for e in entries {
+				if !mod_id_ok(e.name) do continue
+				_, _ = mod_refresh(e.name, persisted_hashes[e.name])
+				if mod_host.state_corrupt {
+					if r, ok := mod_host.mods[e.name]; ok {
+						r.hold = .Disabled
+					}
+				}
+			}
+		}
+	}
+	if mod_host.state_corrupt {
+		mod_state_save()
+		mod_host.state_corrupt = false
+	}
+
+	if after_crash || hc.previous == "crash" {
+		mod_host_apply_crash_pause()
+		return
+	}
+	if mods_active() {
+		mod_host_reconcile()
+	}
+}
+
+mod_host_tick :: proc() {
+	if !mod_host.init do return
+	// 0. Reap previously terminated host processes (escalate to SIGKILL after 5s).
+	mod_host_reap_pending()
+	// 1. Reap exited host processes and collect crashed mod_ids FIRST before mutating state
+	//    or calling mod_record_error / mod_host_reconcile (prevents UAF/double-free/pid-reuse SIGTERM).
+	if len(mod_host.hosts) > 0 {
+		a := runtime.heap_allocator()
+		crashed_mods := make([dynamic]string, 0, 4, context.temp_allocator)
+		need_reconcile := false
+		i := 0
+		for i < len(mod_host.hosts) {
+			h := &mod_host.hosts[i]
+			st: i32
+			r := posix.waitpid(posix.pid_t(h.pid), &st, {.NOHANG})
+			if r == posix.pid_t(h.pid) || (r < 0 && posix.errno() == .ECHILD) {
+				if h.keepalive_fd >= 0 {
+					posix.close(h.keepalive_fd)
+					h.keepalive_fd = -1
+				}
+				crashed := (r == posix.pid_t(h.pid)) && (!posix.WIFEXITED(st) || posix.WEXITSTATUS(st) != 0)
+				for id in h.mod_ids {
+					if crashed {
+						append(&crashed_mods, strings.clone(id, context.temp_allocator))
+					}
+					if rec, ok := mod_host.mods[id]; ok && rec.host_pid == h.pid {
+						rec.host_pid = 0
+					}
+					delete(id, a)
+				}
+				if crashed do need_reconcile = true
+				delete(h.mod_ids)
+				ordered_remove(&mod_host.hosts, i)
+				continue
+			}
+			i += 1
+		}
+		for id in crashed_mods {
+			mod_record_error(id, "mod host process crashed")
+		}
+		if need_reconcile && mods_active() {
+			mod_host_reconcile()
+		}
+	}
+	// 2. Expire timed-out mod_ui_prompt requests.
+	if mod_host.prompt_wait.active && time.tick_diff(time.tick_now(), mod_host.prompt_wait.deadline) <= 0 {
+		mod_prompt_finish(false, "", "timeout")
+	}
+}
+
+// ---- error tracking & 3-error auto-disable ----
+
+@(private = "file")
+mod_history_push :: proc(r: ^Mod_Record, entry: string) {
+	a := runtime.heap_allocator()
+	clean := mod_sanitize_label(entry, 240, a)
+	if len(r.history) >= MOD_HISTORY_CAP {
+		delete(r.history[0], a)
+		ordered_remove(&r.history, 0)
+	}
+	append(&r.history, clean)
+}
+
+mod_record_error :: proc(mod_id, err_msg: string) -> (disabled: bool) {
+	mod_host_ensure_init()
+	r, ok := mod_host.mods[mod_id]
+	if !ok do return false
+	a := runtime.heap_allocator()
+	r.error_count += 1
+	delete(r.last_error, a)
+	r.last_error = mod_sanitize_label(err_msg, 240, a)
+	mod_history_push(r, fmt.tprintf("error: %s", r.last_error))
+	if r.error_count >= MOD_BLAME_LIMIT {
+		r.hold = .Blamed
+		r.host_mode = .None
+		mod_state_save()
+		mod_prompt_cancel_for_mod(mod_id)
+		socket_revoke_mod_token(mod_id)
+		mod_actions_remove_for_mod(mod_id)
+		mod_host_stop_mod_host(mod_id)
+		notify_failed(fmt.tprintf("Mod %s disabled", mod_id), fmt.tprintf("Disabled after %d errors: %s", r.error_count, r.last_error))
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+mod_host_stop_mod_host :: proc(mod_id: string) {
+	a := runtime.heap_allocator()
+	for i := 0; i < len(mod_host.hosts); i += 1 {
+		h := &mod_host.hosts[i]
+		found := false
+		for id in h.mod_ids do if id == mod_id { found = true; break }
+		if !found do continue
+		if !h.shared || len(h.mod_ids) <= 1 {
+			if h.keepalive_fd >= 0 {
+				posix.close(h.keepalive_fd)
+				h.keepalive_fd = -1
+			}
+			if h.pid > 0 {
+				mod_host_terminate_pid(h.pid)
+			}
+			for id in h.mod_ids do delete(id, a)
+			delete(h.mod_ids)
+			ordered_remove(&mod_host.hosts, i)
+		} else {
+			// Shared display host has other mods: reconcile so the remaining ones keep running without mod_id.
+			mod_host_reconcile()
+		}
+		return
+	}
+}
+
+// ---- mod actions registry (State.mod_actions) ----
+
+mod_actions_clear_all :: proc() {
+	a := runtime.heap_allocator()
+	for act in state.mod_actions {
+		delete(act.mod_id, a)
+		delete(act.action_id, a)
+		delete(act.title, a)
+		delete(act.subtitle, a)
+	}
+	clear(&state.mod_actions)
+}
+
+mod_actions_remove_for_mod :: proc(mod_id: string) {
+	a := runtime.heap_allocator()
+	i := 0
+	for i < len(state.mod_actions) {
+		if state.mod_actions[i].mod_id == mod_id {
+			delete(state.mod_actions[i].mod_id, a)
+			delete(state.mod_actions[i].action_id, a)
+			delete(state.mod_actions[i].title, a)
+			delete(state.mod_actions[i].subtitle, a)
+			ordered_remove(&state.mod_actions, i)
+			continue
+		}
+		i += 1
+	}
+}
+
+// ---- UI prompt bridge (State.mod_prompt) ----
+
+mod_prompt_clear_state :: proc() {
+	a := runtime.heap_allocator()
+	delete(state.mod_prompt.mod_id, a)
+	delete(state.mod_prompt.prompt, a)
+	delete(state.mod_prompt.placeholder, a)
+	for it in state.mod_prompt.items do delete(it, a)
+	clear(&state.mod_prompt.items)
+	state.mod_prompt.request_id = 0
+	state.mod_prompt.mod_id = ""
+	state.mod_prompt.kind = .None
+	state.mod_prompt.prompt = ""
+	state.mod_prompt.placeholder = ""
+}
+
+@(private = "file")
+mod_has_ui_window :: proc() -> bool {
+	if mod_host.test_window_set do return mod_host.test_window_present
+	return window_attached()
+}
+
+@(private = "file")
+mod_prompt_finish :: proc(accepted: bool, value: string, reason: string) {
+	if !mod_host.prompt_wait.active do return
+	req_id := mod_host.prompt_wait.request_id
+	a := runtime.heap_allocator()
+	delete(mod_host.prompt_wait.mod_id, a)
+	mod_host.prompt_wait = {}
+	mod_prompt_clear_state()
+
+	b := strings.builder_make(context.temp_allocator)
+	if accepted {
+		strings.write_string(&b, `{"ok":true,"value":`)
+		json_quote(&b, value)
+		strings.write_byte(&b, '}')
+	} else {
+		strings.write_string(&b, `{"ok":false,"reason":`)
+		json_quote(&b, reason)
+		strings.write_byte(&b, '}')
+	}
+	data := strings.clone(strings.to_string(b), context.temp_allocator)
+	emit_event(Finished_Event{
+		request_id = req_id,
+		result     = {ok = true, data = data},
+		private    = true,
+	})
+	window_state_changed()
+}
+
+@(private = "file")
+mod_prompt_cancel_for_mod :: proc(mod_id: string) {
+	if mod_host.prompt_wait.active && (mod_id == "" || mod_host.prompt_wait.mod_id == mod_id) {
+		mod_prompt_finish(false, "", "cancelled")
+	}
+}
+
+// ---- command handlers ----
+
+apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
+	mod_host_ensure_init()
+	ids := make([dynamic]string, 0, len(mod_host.mods), context.temp_allocator)
+	for id, _ in mod_host.mods do append(&ids, id)
+	slice.sort(ids[:])
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"enabled":`)
+	strings.write_string(&b, state.settings.mods_enabled ? "true" : "false")
+	strings.write_string(&b, `,"paused":`)
+	strings.write_string(&b, state.settings.mods_paused ? "true" : "false")
+	strings.write_string(&b, `,"dial":`)
+	json_quote(&b, SAFETY_DIAL_NAMES[safety_dial_of(.Mods)])
+	strings.write_string(&b, `,"mods":[`)
+	for id, idx in ids {
+		r := mod_host.mods[id]
+		dm := mod_display_manifest(r)
+		name := dm != nil && dm.name != "" ? dm.name : r.id
+		ver := dm != nil ? dm.version : ""
+		desc := dm != nil ? dm.description : ""
+		cby := dm != nil ? dm.created_by : ""
+		st := mod_status(r)
+		cur_hash := r.has_candidate ? r.candidate.hash : (r.has_approved ? r.approved.hash : "")
+		approved_caps := r.has_approved ? r.approved.manifest.capabilities : Mod_Caps{}
+		pending_caps := r.has_candidate ? r.candidate.manifest.capabilities : Mod_Caps{}
+		err_txt := r.last_error != "" ? r.last_error : r.disk_error
+
+		if idx > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"id":`)
+		json_quote(&b, r.id)
+		strings.write_string(&b, `,"name":`)
+		json_quote(&b, name)
+		strings.write_string(&b, `,"version":`)
+		json_quote(&b, ver)
+		strings.write_string(&b, `,"description":`)
+		json_quote(&b, desc)
+		strings.write_string(&b, `,"created_by":`)
+		json_quote(&b, cby)
+		strings.write_string(&b, `,"status":`)
+		json_quote(&b, MOD_STATUS_NAMES[st])
+		strings.write_string(&b, `,"hold":`)
+		json_quote(&b, MOD_HOLD_NAMES[r.hold])
+		strings.write_string(&b, `,"hash":`)
+		json_quote(&b, cur_hash)
+		strings.write_string(&b, `,"caps":`)
+		strings.write_string(&b, mod_caps_json(approved_caps, context.temp_allocator))
+		strings.write_string(&b, `,"pending_caps":`)
+		strings.write_string(&b, mod_caps_json(pending_caps, context.temp_allocator))
+		strings.write_string(&b, `,"errors":`)
+		strings.write_int(&b, r.error_count)
+		strings.write_string(&b, `,"last_error":`)
+		json_quote(&b, err_txt)
+		strings.write_string(&b, `,"host_mode":`)
+		json_quote(&b, MOD_HOST_MODE_NAMES[r.host_mode])
+		strings.write_string(&b, `,"actions":[`)
+		ac := 0
+		for act in state.mod_actions {
+			if act.mod_id != id do continue
+			if ac > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"action_id":`)
+			json_quote(&b, act.action_id)
+			strings.write_string(&b, `,"title":`)
+			json_quote(&b, act.title)
+			strings.write_string(&b, `,"subtitle":`)
+			json_quote(&b, act.subtitle)
+			strings.write_byte(&b, '}')
+			ac += 1
+		}
+		strings.write_string(&b, "]}")
+	}
+	strings.write_string(&b, "]}")
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// Read-only drift check: hashes each approved mod on disk and sets r.drift without changing
+// gating, holds, or running bytes.
+apply_mod_check :: proc(c: Mod_Check) -> (Result, bool) {
+	mod_host_ensure_init()
+	res, ch := apply_ledger_check(Ledger_Check{kind = "mod"})
+	root := mod_mods_dir(context.temp_allocator)
+	for id, r in mod_host.mods {
+		if !r.has_approved {
+			r.drift = false
+			continue
+		}
+		if root == "" {
+			r.drift = true
+			continue
+		}
+		dir_fd, _, dok, _ := mod_open_dir_checked(root, id)
+		if !dok {
+			r.drift = true
+			continue
+		}
+		toml_body, tok, _ := mod_read_file_in_dir(dir_fd, MOD_MANIFEST_FILE, MOD_MANIFEST_MAX, context.temp_allocator)
+		lua_body, lok, _ := mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX, context.temp_allocator)
+		posix.close(dir_fd)
+		if !tok || !lok {
+			r.drift = true
+			continue
+		}
+		disk_hash := mod_snapshot_hash(toml_body, lua_body, context.temp_allocator)
+		r.drift = disk_hash != r.approved.hash
+	}
+	return res, ch
+}
+
+apply_mod_reload :: proc(c: Mod_Reload) -> (Result, bool) {
+	mod_host_ensure_init()
+	root := mod_mods_dir(context.temp_allocator)
+	if root == "" do return fail("no mods directory"), false
+
+	if c.id != "" {
+		if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
+		ok, err := mod_refresh(c.id)
+		if !ok {
+			if r, has := mod_host.mods[c.id]; has && r.has_approved {
+				return fail(fmt.tprintf("reload failed (last good version kept running): %s", err)), false
+			}
+			return fail(err), false
+		}
+		r := mod_host.mods[c.id]
+		if r.hold == .None {
+			a := runtime.heap_allocator()
+			r.error_count = 0
+			delete(r.last_error, a)
+			r.last_error = ""
+		}
+		if mods_active() do mod_host_reconcile()
+		return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s"}}`, r.id, MOD_STATUS_NAMES[mod_status(r)])}, true
+	}
+
+	// Reload All: refresh every directory under <data_dir>/mods/ and detect deleted directories
+	// while preserving all records and holds.
+	on_disk := make(map[string]bool, 8, context.temp_allocator)
+	if os.is_dir(root) {
+		if entries, err := os.read_all_directory_by_path(root, context.temp_allocator); err == nil {
+			for e in entries {
+				if !mod_id_ok(e.name) do continue
+				on_disk[e.name] = true
+				_, _ = mod_refresh(e.name)
+			}
+		}
+	}
+	a := runtime.heap_allocator()
+	removed_any := false
+	for id, r in mod_host.mods {
+		if id in on_disk do continue
+		// Directory removed from disk: stop host and clear snapshots, but KEEP record and hold!
+		mod_prompt_cancel_for_mod(id)
+		socket_revoke_mod_token(id)
+		mod_actions_remove_for_mod(id)
+		mod_host_stop_mod_host(id)
+		if r.has_approved {
+			mod_snapshot_free(&r.approved)
+			r.has_approved = false
+			removed_any = true
+		}
+		if r.has_candidate {
+			mod_snapshot_free(&r.candidate)
+			r.has_candidate = false
+		}
+		delete(r.dir, a)
+		r.dir = ""
+		r.host_mode = .None
+		r.drift = false
+	}
+	if removed_any do mod_state_save()
+	if mods_active() do mod_host_reconcile()
+	return {ok = true, data = fmt.tprintf(`{{"count":%d}}`, len(mod_host.mods))}, true
+}
+
+apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
+	mod_host_ensure_init()
+	if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
+
+	is_local_user := (caller.kind == .UI || caller.kind == .Internal) && !caller_from_hub(caller) && !caller_from_web(caller)
+
+	// Agents / non-local callers must NEVER overwrite a user-owned mod!
+	existing, has_existing := mod_host.mods[c.id]
+	if has_existing && !is_local_user {
+		dm := mod_display_manifest(existing)
+		if (dm != nil && dm.created_by == "user") || (existing.has_approved && existing.approved.manifest.created_by == "user") {
+			return fail("cannot overwrite user-owned mod; propose a separate mod id instead"), false
+		}
+	}
+
+	// Build & validate snapshot (including Lua syntax check) BEFORE writing any files to disk.
+	a := runtime.heap_allocator()
+	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.init_lua, check_syntax = true, a = a)
+	if !sok do return fail(serr), false
+	snap_owned := true
+	defer if snap_owned do mod_snapshot_free(&snap)
+
+	if !is_local_user && snap.manifest.created_by == "user" {
+		return fail("non-local callers cannot create a mod with created_by = \"user\""), false
+	}
+
+	root := mod_mods_dir(context.temp_allocator)
+	if root == "" do return fail("no mods directory"), false
+	if !private_dir(root) do return fail("cannot create mods directory"), false
+
+	mod_dir := fmt.tprintf("%s/%s", strings.trim_right(root, "/"), c.id)
+	if !os.is_dir(mod_dir) {
+		if os.make_directory_all(mod_dir, {.Read_User, .Write_User, .Execute_User}) != nil {
+			return fail("cannot create mod directory"), false
+		}
+	}
+
+	// Verify mod_dir is not a symlink escaping mods_root
+	dir_fd, canon_dir, dok, derr := mod_open_dir_checked(root, c.id)
+	if !dok do return fail(derr), false
+
+	// Save previous files in memory for mod_revert before overwriting, AND check on-disk created_by!
+	prev_toml, prev_lua := "", ""
+	had_prev := false
+	if pt, pok, _ := mod_read_file_in_dir(dir_fd, MOD_MANIFEST_FILE, MOD_MANIFEST_MAX, context.temp_allocator); pok {
+		if !is_local_user {
+			if prev_m, pmok, _ := mod_manifest_parse(pt, expected_id = c.id, allocator = context.temp_allocator); pmok && prev_m.created_by == "user" {
+				posix.close(dir_fd)
+				return fail("cannot overwrite user-owned mod; propose a separate mod id instead"), false
+			}
+		}
+		if pl, lok, _ := mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX, context.temp_allocator); lok {
+			prev_toml, prev_lua, had_prev = pt, pl, true
+		}
+	}
+	posix.close(dir_fd)
+
+	if wok, werr := mod_write_file_atomic(canon_dir, MOD_MANIFEST_FILE, c.manifest_toml); !wok {
+		return fail(werr), false
+	}
+	if wok, werr := mod_write_file_atomic(canon_dir, MOD_ENTRY_FILE, c.init_lua); !wok {
+		return fail(werr), false
+	}
+
+	r := mod_record_get_or_create(c.id)
+	delete(r.dir, a)
+	r.dir = strings.clone(canon_dir, a)
+	delete(r.disk_error, a)
+	r.disk_error = ""
+	if had_prev {
+		delete(r.prev_manifest_toml, a)
+		delete(r.prev_init_lua, a)
+		r.prev_manifest_toml = strings.clone(prev_toml, a)
+		r.prev_init_lua = strings.clone(prev_lua, a)
+		r.has_prev_backup = true
+	}
+
+	who := is_local_user ? "user" : (snap.manifest.created_by != "" ? snap.manifest.created_by : "agent")
+	why := c.why != "" ? c.why : "proposed mod"
+	origin: Mod_Origin = is_local_user ? .Local_User : .Agent
+
+	snap_owned = false
+	mod_offer(r, snap, origin, who, why)
+
+	if mod_should_run(r) {
+		mod_host_reconcile()
+	}
+
+	return {
+		ok   = true,
+		data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s"}}`, r.id, MOD_STATUS_NAMES[mod_status(r)], MOD_HOST_MODE_NAMES[r.host_mode]),
+	}, true
+}
+
+apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
+	mod_host_ensure_init()
+	if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
+	r, has := mod_host.mods[c.id]
+	if !has do return fail("unknown mod"), false
+
+	// Distinguish re-enabling an already-approved version from promoting a pending candidate:
+	// if caller passes an explicit hash matching r.approved (and differing from r.candidate),
+	// only clear the hold without promoting the unreviewed candidate.
+	promote_candidate := false
+	if r.has_candidate {
+		if c.hash != "" && r.has_approved && c.hash == r.approved.hash && c.hash != r.candidate.hash {
+			promote_candidate = false
+		} else if c.hash != "" && c.hash != r.candidate.hash {
+			return fail("mod changed since you viewed it; refresh and review before approving"), false
+		} else {
+			promote_candidate = true
+		}
+	} else if r.has_approved {
+		if c.hash != "" && c.hash != r.approved.hash {
+			return fail("mod changed since you viewed it; refresh and review before approving"), false
+		}
+	} else {
+		return fail("mod has no valid version to approve"), false
+	}
+
+	a := runtime.heap_allocator()
+	if promote_candidate {
+		if r.has_approved do mod_snapshot_free(&r.approved)
+		r.approved = r.candidate
+		r.has_approved = true
+		r.candidate = {}
+		r.has_candidate = false
+		r.drift = false
+	}
+	r.hold = .None
+	r.error_count = 0
+	delete(r.last_error, a)
+	r.last_error = ""
+	delete(r.disk_error, a)
+	r.disk_error = ""
+	mod_history_push(r, promote_candidate ? "approved by user" : "enabled by user")
+	mod_state_save()
+
+	if r.dir != "" {
+		diff_summary := fmt.tprintf("approved mod %s caps=%s", r.id, mod_caps_json(r.approved.manifest.capabilities, context.temp_allocator))
+		_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, "user", "approved mod", diff_summary, .Active, .Approved)
+	}
+	if mods_active() do mod_host_reconcile()
+	return {
+		ok   = true,
+		data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s"}}`, r.id, MOD_STATUS_NAMES[mod_status(r)], MOD_HOST_MODE_NAMES[r.host_mode]),
+	}, true
+}
+
+apply_mod_disable :: proc(c: Mod_Disable) -> (Result, bool) {
+	mod_host_ensure_init()
+	if c.all {
+		for _, r in mod_host.mods {
+			r.hold = .Disabled
+			r.host_mode = .None
+		}
+		mod_state_save()
+		mod_host_stop_all()
+		for id, r in mod_host.mods {
+			socket_revoke_mod_token(id)
+			if r.dir != "" {
+				_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", id), .Mod, r.dir, "user", "disabled all mods", "held disabled by user", .Active, .Paused)
+			}
+		}
+		mod_actions_clear_all()
+		return {ok = true, data = `{"disabled":"all"}`}, true
+	}
+	if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
+	r, has := mod_host.mods[c.id]
+	if !has do return fail("unknown mod"), false
+	r.hold = .Disabled
+	r.host_mode = .None
+	mod_state_save()
+	mod_prompt_cancel_for_mod(c.id)
+	socket_revoke_mod_token(c.id)
+	mod_actions_remove_for_mod(c.id)
+	mod_host_stop_mod_host(c.id)
+	if r.dir != "" {
+		_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", c.id), .Mod, r.dir, "user", "disabled mod", "held disabled by user", .Active, .Paused)
+	}
+	mod_history_push(r, "disabled by user")
+	return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"disabled"}}`, c.id)}, true
+}
+
+apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
+	mod_host_ensure_init()
+	if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
+	r, has := mod_host.mods[c.id]
+	if !has do return fail("unknown mod"), false
+
+	// Set hold = .Disabled BEFORE stopping host so shared-host reconcile does NOT restart this mod!
+	r.hold = .Disabled
+	r.host_mode = .None
+	mod_prompt_cancel_for_mod(c.id)
+	socket_revoke_mod_token(c.id)
+	mod_actions_remove_for_mod(c.id)
+	mod_host_stop_mod_host(c.id)
+
+	a := runtime.heap_allocator()
+	reverted := false
+	if r.has_prev_backup && r.dir != "" {
+		_, _ = mod_write_file_atomic(r.dir, MOD_MANIFEST_FILE, r.prev_manifest_toml)
+		_, _ = mod_write_file_atomic(r.dir, MOD_ENTRY_FILE, r.prev_init_lua)
+		delete(r.prev_manifest_toml, a)
+		delete(r.prev_init_lua, a)
+		r.prev_manifest_toml = ""
+		r.prev_init_lua = ""
+		r.has_prev_backup = false
+		// Refresh snapshot from disk while keeping r.hold = .Disabled.
+		_, _ = mod_refresh(c.id)
+		reverted = true
+	}
+	mod_state_save()
+	if r.dir != "" {
+		_, _, _ = ledger_record_internal(
+			fmt.tprintf("mod:%s", c.id),
+			.Mod,
+			r.dir,
+			"user",
+			"reverted mod",
+			reverted ? "restored previous version" : "disabled mod (no previous backup)",
+			.Reverted,
+			.Reverted,
+		)
+	}
+	mod_history_push(r, reverted ? "reverted to previous version" : "reverted (disabled; no backup)")
+	return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"disabled","reverted":%s}}`, c.id, reverted ? "true" : "false")}, true
+}
+
+apply_mod_register_action :: proc(c: Mod_Register_Action, caller: Caller) -> (Result, bool) {
+	if caller.kind != .Mod || !mod_id_ok(caller.mod_id) {
+		return fail("mod_register_action is only allowed for mod callers"), false
+	}
+	if !mod_id_ok(c.action_id) do return fail("invalid action_id"), false
+	title := mod_sanitize_label(c.title, MOD_ACTION_TITLE_MAX, context.temp_allocator)
+	if title == "" do return fail("action title is required"), false
+	subtitle := mod_sanitize_label(c.subtitle, MOD_ACTION_SUBTITLE_MAX, context.temp_allocator)
+
+	a := runtime.heap_allocator()
+	if state.mod_actions.allocator.procedure == nil {
+		state.mod_actions = make([dynamic]Mod_Registered_Action, 0, 4, a)
+	}
+	// Update existing entry if same (mod_id, action_id)
+	for &act in state.mod_actions {
+		if act.mod_id == caller.mod_id && act.action_id == c.action_id {
+			delete(act.title, a)
+			delete(act.subtitle, a)
+			act.title = strings.clone(title, a)
+			act.subtitle = strings.clone(subtitle, a)
+			return {ok = true, data = fmt.tprintf(`{{"mod_id":"%s","action_id":"%s"}}`, caller.mod_id, c.action_id)}, true
+		}
+	}
+	if len(state.mod_actions) >= MOD_ACTIONS_MAX {
+		return fail("registered mod actions limit reached"), false
+	}
+	append(&state.mod_actions, Mod_Registered_Action{
+		mod_id    = strings.clone(caller.mod_id, a),
+		action_id = strings.clone(c.action_id, a),
+		title     = strings.clone(title, a),
+		subtitle  = strings.clone(subtitle, a),
+	})
+	return {ok = true, data = fmt.tprintf(`{{"mod_id":"%s","action_id":"%s"}}`, caller.mod_id, c.action_id)}, true
+}
+
+apply_mod_report_error :: proc(c: Mod_Report_Error, caller: Caller) -> (Result, bool) {
+	if caller.kind != .Mod || !mod_id_ok(caller.mod_id) {
+		return fail("mod_report_error is only allowed for mod callers"), false
+	}
+	// Successful handler recovery resets the consecutive error counter.
+	if c.kind == "ok" && c.error == "" {
+		mod_host_ensure_init()
+		if r, ok := mod_host.mods[caller.mod_id]; ok && mod_status(r) == .Loaded {
+			r.error_count = 0
+		}
+		return {
+			ok   = true,
+			data = fmt.tprintf(`{{"mod_id":"%s","disabled":false}}`, caller.mod_id),
+		}, false
+	}
+	msg := c.kind != "" ? fmt.tprintf("[%s] %s", c.kind, c.error) : c.error
+	disabled := mod_record_error(caller.mod_id, msg)
+	return {
+		ok   = true,
+		data = fmt.tprintf(`{{"mod_id":"%s","disabled":%s}}`, caller.mod_id, disabled ? "true" : "false"),
+	}, disabled
+}
+
+apply_mod_ui_prompt :: proc(c: Mod_UI_Prompt, caller: Caller, request_id: u64) -> (Result, bool) {
+	mod_host_ensure_init()
+	if caller.kind != .Mod || !mod_id_ok(caller.mod_id) {
+		return fail("mod_ui_prompt is only allowed for mod callers"), false
+	}
+	if c.kind != .Input && c.kind != .Pick {
+		return fail("kind must be input or pick"), false
+	}
+	prompt_text := mod_sanitize_label(c.prompt, MOD_PROMPT_TEXT_MAX, context.temp_allocator)
+	if prompt_text == "" do return fail("prompt is required"), false
+	if c.kind == .Pick && (len(c.items) == 0 || len(c.items) > MOD_PROMPT_ITEMS_MAX) {
+		return fail("pick prompt requires 1..64 items"), false
+	}
+
+	// Gate UI prompts on a recent user-triggered mod.action (prevents unprompted focus/input hijacking).
+	ts, has_ts := mod_host.last_action_ts[caller.mod_id]
+	if !has_ts || time.tick_since(ts) > MOD_PROMPT_ACTION_WINDOW {
+		return fail("mod_ui_prompt requires a recent user-triggered mod.action"), false
+	}
+
+	if !mod_has_ui_window() {
+		return {ok = true, data = `{"ok":false,"reason":"no_window"}`}, false
+	}
+	if mod_host.prompt_wait.active {
+		return {ok = true, data = `{"ok":false,"reason":"busy"}`}, false
+	}
+
+	timeout_ms := c.timeout_ms > 0 ? min(c.timeout_ms, MOD_PROMPT_MAX_MS) : MOD_PROMPT_DEFAULT_MS
+	a := runtime.heap_allocator()
+	if state.mod_prompt.items.allocator.procedure == nil {
+		state.mod_prompt.items = make([dynamic]string, 0, 4, a)
+	}
+	mod_prompt_clear_state()
+	state.mod_prompt.request_id = request_id
+	state.mod_prompt.mod_id = strings.clone(caller.mod_id, a)
+	state.mod_prompt.kind = c.kind
+	state.mod_prompt.prompt = strings.clone(prompt_text, a)
+	state.mod_prompt.placeholder = strings.clone(mod_sanitize_label(c.placeholder, MOD_PROMPT_TEXT_MAX, context.temp_allocator), a)
+	for item in c.items {
+		append(&state.mod_prompt.items, strings.clone(mod_sanitize_label(item, MOD_PROMPT_TEXT_MAX, context.temp_allocator), a))
+	}
+
+	mod_host.prompt_wait = {
+		active     = true,
+		request_id = request_id,
+		mod_id     = strings.clone(caller.mod_id, a),
+		deadline   = time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond),
+	}
+	return {ok = true, pending = true}, true
+}
+
+apply_mod_ui_prompt_reply :: proc(c: Mod_UI_Prompt_Reply) -> (Result, bool) {
+	if !mod_host.prompt_wait.active || state.mod_prompt.request_id != c.request_id {
+		return fail("no matching active mod prompt"), false
+	}
+	if c.accepted {
+		mod_prompt_finish(true, c.value, "")
+	} else {
+		mod_prompt_finish(false, "", "cancelled")
+	}
+	return {ok = true}, true
+}
+
+apply_restart_without_mods :: proc() -> (Result, bool) {
+	mod_host_ensure_init()
+	state.settings.mods_paused = true
+	mod_host_pause_all()
+	notify_failed("Mods paused", "Restarted without mods — all Lua mods are paused. Re-enable in Atlas → Safety when ready.")
+	return {ok = true, data = `{"mods_paused":true}`}, true
+}

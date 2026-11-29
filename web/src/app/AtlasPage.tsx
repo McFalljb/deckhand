@@ -14,7 +14,23 @@ import { TermPane } from "./Term.tsx";
 import { agentName, toggleAtlas } from "./Bars.tsx";
 import { ATLAS_START, atlasNeedsStart } from "./phone.ts";
 
-type AtlasTab = "chat" | "changes" | "safety" | "memory";
+type AtlasTab = "chat" | "changes" | "safety" | "mods" | "memory";
+
+interface ModItem {
+  id: string;
+  name?: string;
+  version?: string;
+  status: string;
+  caps?: string[];
+  pending_caps?: string[];
+  errors: number;
+  last_error?: string;
+  host_mode?: string;
+}
+
+interface ModListData {
+  mods?: ModItem[];
+}
 
 interface LedgerChange {
   change_id: number;
@@ -95,6 +111,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   const [ledgerMsg, setLedgerMsg] = useState("");
   const [undoBusy, setUndoBusy] = useState<number | null>(null);
 
+  // Mods state
+  const [mods, setMods] = useState<ModItem[]>([]);
+  const [modsLoading, setModsLoading] = useState(false);
+  const [modsMsg, setModsMsg] = useState("");
+
   // Memory search state
   const [query, setQuery] = useState("");
   const [memHits, setMemHits] = useState<MemoryHit[]>([]);
@@ -123,9 +144,41 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     setLedgerMsg("");
   };
 
+  const loadMods = async () => {
+    setModsLoading(true);
+    const r = await app.run({ type: "mod_list" });
+    setModsLoading(false);
+    if (!r.ok) {
+      setModsMsg(r.error || "Could not load mods");
+      return;
+    }
+    const data = (r.data || {}) as ModListData;
+    setMods(Array.isArray(data.mods) ? data.mods : []);
+    setModsMsg("");
+  };
+
   useEffect(() => {
     if (tab === "changes") void loadLedger();
+    if (tab === "mods") void loadMods();
   }, [tab]);
+
+  const disableMod = async (id: string) => {
+    const r = await app.run({ type: "mod_disable", id });
+    if (!r.ok) app.toast(r.error || "Could not disable mod", true);
+    else {
+      app.toast(`Disabled mod ${id}`);
+      await loadMods();
+    }
+  };
+
+  const revertMod = async (id: string) => {
+    const r = await app.run({ type: "mod_revert", id });
+    if (!r.ok) app.toast(r.error || "Could not revert mod", true);
+    else {
+      app.toast(`Reverted mod ${id}`);
+      await loadMods();
+    }
+  };
 
   const checkIntegrity = async () => {
     const r = await app.run({ type: "ledger_check" });
@@ -241,6 +294,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               ["chat", "Chat"],
               ["changes", "Changes & Undo"],
               ["safety", "Safety"],
+              ["mods", "Mods"],
               ["memory", "Memory"],
             ] as const
           ).map(([id, label]) => (
@@ -361,6 +415,41 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                 </div>
               </div>
             </div>
+          </div>
+        ) : null}
+
+        {tab === "mods" ? (
+          <div class="atlas-panel-scroll">
+            <div class="atlas-panel-bar">
+              <button type="button" class="btn small" disabled={modsLoading} onClick={() => void loadMods()}>
+                {modsLoading ? "Loading…" : "Refresh"}
+              </button>
+              <span class="muted small">Approving & reloading mods is local-Mac only.</span>
+            </div>
+            {modsMsg ? <p class="muted small">{modsMsg}</p> : null}
+            {mods.length === 0 && !modsLoading ? (
+              <p class="muted small">No Lua mods installed yet.</p>
+            ) : (
+              <div class="atlas-list">
+                {mods.map((m) => (
+                  <div key={m.id} class={"atlas-card" + (m.status === "disabled_blame" || m.status === "pending_approval" ? " warn" : "")}>
+                    <div class="atlas-card-row">
+                      <strong class="atlas-card-title">{m.name || m.id}</strong>
+                      <span class="atlas-tag">{m.status}</span>
+                      <span class="spacer" />
+                      {m.status !== "disabled" && m.status !== "disabled_blame" ? (
+                        <button type="button" class="btn small" onClick={() => void disableMod(m.id)}>Disable</button>
+                      ) : null}
+                      <button type="button" class="btn small" onClick={() => void revertMod(m.id)}>Revert</button>
+                    </div>
+                    <div class="muted small">
+                      v{m.version || "0"} · {(m.pending_caps?.length ? m.pending_caps : m.caps || []).join(", ") || "none"} · {m.errors} errors
+                    </div>
+                    {m.last_error ? <div class="small">{m.last_error}</div> : null}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ) : null}
 

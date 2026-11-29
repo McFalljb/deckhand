@@ -136,6 +136,9 @@ MOD_DENIED_COMMANDS := [?]string {
 	"skill_record_use",
 	"memory_recall",
 	"rule_propose",
+	"mod_list",
+	"mod_check",
+	"mod_propose",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.
@@ -170,7 +173,7 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 		return .Focus, true
 
 	// .Display: visual appearance, layout, sidebar presentation, mod.<id>.* commands
-	case "mod.command",
+	case "mod.command", "mod_register_action", "mod_report_error", "mod_ui_prompt",
 	     "set_layout", "set_theme", "set_appearance", "set_reduce_motion", "set_dim_panes",
 	     "set_text_size", "set_terminal_text_size", "set_pinned", "set_hidden", "set_sort",
 	     "set_unread", "set_sidebar_folded", "set_row_expanded", "set_filter", "set_left_tab",
@@ -266,6 +269,7 @@ mod_action_apply :: proc(c: Mod_Action, caller: Caller) -> (Result, bool) {
 	if !mod_id_ok(c.mod_id) do return fail("invalid mod_id"), false
 	if !mod_id_ok(c.action_id) do return fail("invalid action_id"), false
 	if c.payload_len < 0 || c.payload_len > MOD_ARGS_MAX do return fail("invalid payload_len"), false
+	mod_host_note_user_action(c.mod_id)
 	emit_event(Mod_Action_Event{
 		mod_id      = c.mod_id,
 		action_id   = c.action_id,

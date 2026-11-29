@@ -261,6 +261,41 @@ ledger_reset :: proc(dir_override := "") {
 	ledger_write_fail_hook = nil
 }
 
+// Returns the stored status of a ledger entry by id (thread-safe).
+ledger_entry_status :: proc(id: string) -> (Ledger_Status, bool) {
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+	for e in ledger_store.data.entries {
+		if e.id == id do return e.status, true
+	}
+	return .Active, false
+}
+
+// Returns whether `id` is tracked in the ledger, whether its on-disk hash matches the
+// recorded hash, and its stored Ledger_Status.
+ledger_entry_verify :: proc(id, expected_path: string) -> (tracked: bool, clean: bool, status: Ledger_Status) {
+	stored_hash := ""
+	stored_path := ""
+	sync.lock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+	for e in ledger_store.data.entries {
+		if e.id == id {
+			tracked = true
+			status = e.status
+			stored_hash = strings.clone(e.hash, context.temp_allocator)
+			stored_path = strings.clone(e.path, context.temp_allocator)
+			break
+		}
+	}
+	sync.unlock(&ledger_store.mu)
+	if !tracked do return false, false, .Active
+	path := expected_path != "" ? expected_path : stored_path
+	actual, _, hok, _ := ledger_hash_path(path, context.temp_allocator, expect_canon = path)
+	clean = hok && actual == stored_hash
+	return true, clean, status
+}
+
 // ---- enum & validation helpers ----
 
 ledger_kind_parse :: proc(s: string) -> (Ledger_Kind, bool) {

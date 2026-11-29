@@ -692,10 +692,12 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/ui_atlas_page.odin", "atlas_memory_open_hit", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_ledger_refresh", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_ledger_check", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_mods_refresh", "jg.parse_string", "custom", ""},
 		{"src/core/update_core.odin", "release_parse", "jg.parse_string", "", ""}, // the network
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.unmarshal_string", "custom", ""},
 		{"src/core/ledger.odin", "ledger_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
+		{"src/core/mod_host.odin", "mod_state_load", "jg.parse_string", "", ""}, // <data_dir>/mod-state.json (0600, MOD_STATE_MAX)
 		{"src/core/review_loop.odin", "review_budget_load", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-budget.json (0600, REVIEW_BUDGET_FILE_MAX)
 		{"src/core/skills.odin", "skills_stats_load_locked", "jg.parse_string", "", ""}, // local metrics/skill-stats.json (0600, size-capped)
 		{"src/core/instruction_rules.odin", "rule_store_load_locked", "jg.parse_string", "", ""}, // local metrics/instruction-rules.json (0600, RULE_STORE_MAX_BYTES)
@@ -707,6 +709,9 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/holderwire/wire.odin", "decode", "json.parse", "json_shape_ok", ""},
 		{"src/holderwire/wire.odin", "decode", "json.unmarshal", "json_shape_ok", ""},
 		{"src/lua_sandbox/sandbox.odin", "deck_call_cb", "jg.parse_string", "", ""},
+		{"src/lua_sandbox/mod_vm.odin", "deck_ui_prompt_call", "jg.parse_string", "", ""},
+		{"src/lua_sandbox/mod_vm.odin", "mod_vm_dispatch", "jg.parse_string", "", ""},
+		{"tools/deckhand-mod-host/main.odin", "parse_json_obj", "jg.parse_string", "", ""},
 		{"tools/deckhand-cli/json_util.odin", "parse_obj", "jg.parse_string", "", ""}, // Claude Code's hook input (the read-only guard), Deckhand's replies
 		{"tools/deckhand-cli/args.odin", "parse_cli", "jg.parse_string", "", ""}, // app input's EVENTS_JSON
 		{"tools/deckhand-cli/api.odin", "parse_kv_value", "jg.parse_string", "", ""}, // deckhand api call key=value JSON values

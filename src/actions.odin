@@ -844,6 +844,9 @@ ACTIONS := [?]Action {
 		if e == nil || e.view != .File do return nil, false
 		return core.Reveal_In_Finder{path = e.path}, true
 	}},
+	{id = "restart_without_mods", label = "Restart without mods", make = proc() -> (core.Command, bool) {
+		return core.Restart_Without_Mods{}, true
+	}, done = proc() -> string {return "Mods paused"}},
 }
 
 // The tab `d` steps from the current one, round the session's tabs.

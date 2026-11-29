@@ -106,6 +106,11 @@ apply_set_atlas_learns :: proc(c: Set_Atlas_Learns) -> (Result, bool) {
 apply_set_mods_enabled :: proc(c: Set_Mods_Enabled) -> (Result, bool) {
 	if state.settings.mods_enabled == c.on do return {ok = true}, false
 	state.settings.mods_enabled = c.on
+	if !c.on {
+		mod_host_pause_all()
+	} else if !state.settings.mods_paused {
+		mod_host_resume()
+	}
 	return {ok = true}, true
 }
 
@@ -129,6 +134,11 @@ apply_set_mods_paused :: proc(c: Set_Mods_Paused, caller: Caller) -> (Result, bo
 	}
 	if state.settings.mods_paused == c.paused do return {ok = true}, false
 	state.settings.mods_paused = c.paused
+	if c.paused {
+		mod_host_pause_all()
+	} else if state.settings.mods_enabled {
+		mod_host_resume()
+	}
 	return {ok = true}, true
 }
 

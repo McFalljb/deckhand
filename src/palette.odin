@@ -28,37 +28,41 @@ Palette_Kind :: enum {
 	Machine, // "Remove a machine…", "Connect to a machine": one of the machines (machines.odin)
 	Folder, // "Add folder on <machine>…": a path on that machine (machine_route.odin)
 	Flags, // "… with flags…": the flags of one start (ui_flags.odin)
+	Mod_Action, // registered Lua mod action (mod_host.odin; dispatches mod.action only)
 }
 
 PALETTE_KIND_NAMES := [Palette_Kind]string {
-	.Action  = "Action",
-	.Tab     = "Tab",
-	.Session = "Session",
-	.Project = "Project",
-	.File    = "File",
-	.App     = "App",
-	.Page    = "Page",
-	.Machine = "Machine",
-	.Folder  = "Folder",
-	.Flags   = "Flags",
+	.Action     = "Action",
+	.Tab        = "Tab",
+	.Session    = "Session",
+	.Project    = "Project",
+	.File       = "File",
+	.App        = "App",
+	.Page       = "Page",
+	.Machine    = "Machine",
+	.Folder     = "Folder",
+	.Flags      = "Flags",
+	.Mod_Action = "Mod",
 }
 
 Palette_Item :: struct {
-	kind:    Palette_Kind,
-	key:     string, // stable identity (recents): "action:new_chat", "tab:12", ...
-	title:   string,
-	detail:  string, // project, session, current value (muted)
-	hint:    string, // shortcut
-	action:  int, // ACTIONS index
-	id:      u64, // tab, open session or project id
-	project: u64, // sessions: the project
-	session: string, // listed sessions: pi session id
-	score:   int,
-	order:   int, // position before ranking (stable ties)
-	matched: u64, // title runes that matched (bit i = rune i, first 64)
-	path:    string, // files: absolute path
-	chat:    bool, // a session in Chats (a bubble), not in a project (a folder)
-	why:     string, // flags: why it cannot start ("" = it can)
+	kind:      Palette_Kind,
+	key:       string, // stable identity (recents): "action:new_chat", "tab:12", ...
+	title:     string,
+	detail:    string, // project, session, current value (muted)
+	hint:      string, // shortcut
+	action:    int, // ACTIONS index
+	id:        u64, // tab, open session or project id
+	project:   u64, // sessions: the project
+	session:   string, // listed sessions: pi session id
+	score:     int,
+	order:     int, // position before ranking (stable ties)
+	matched:   u64, // title runes that matched (bit i = rune i, first 64)
+	path:      string, // files: absolute path
+	chat:      bool, // a session in Chats (a bubble), not in a project (a folder)
+	why:       string, // flags: why it cannot start ("" = it can)
+	mod_id:    string, // Mod_Action: owning mod id
+	action_id: string, // Mod_Action: action id
 }
 
 Palette :: struct {
@@ -118,6 +122,17 @@ palette_items :: proc() -> [dynamic]Palette_Item {
 		it := Palette_Item{kind = .Action, key = fmt.tprintf("action:%s", a.id), title = a.title != nil ? a.title() : a.label, hint = a.keys, action = i}
 		if a.detail != nil do it.detail = a.detail()
 		append(&items, it)
+	}
+	for act in state.mod_actions {
+		detail := act.subtitle != "" ? fmt.tprintf("[mod:%s] %s", act.mod_id, act.subtitle) : fmt.tprintf("[mod:%s]", act.mod_id)
+		append(&items, Palette_Item{
+			kind      = .Mod_Action,
+			key       = fmt.tprintf("mod:%s:%s", act.mod_id, act.action_id),
+			title     = act.title,
+			detail    = detail,
+			mod_id    = act.mod_id,
+			action_id = act.action_id,
+		})
 	}
 	cs := core.cur()
 	for &s in state.open_sessions {
@@ -301,6 +316,10 @@ palette_run :: proc(it: Palette_Item) {
 		// the same commands as the sidebar's: Remove asks first, Connect is the row's button
 		if palette.machine_pick == .Remove do ui_do_menu(core.Machine_Remove{no = it.id}, "Remove")
 		else do machine_run_action(it.id)
+	case .Mod_Action:
+		// Security invariant: NEVER execute an arbitrary core command under .UI authority;
+		// ALWAYS dispatch mod.action{mod_id, action_id} so the mod acts under its own .Mod token.
+		ui_do(core.Mod_Action{mod_id = it.mod_id, action_id = it.action_id})
 	}
 }
 

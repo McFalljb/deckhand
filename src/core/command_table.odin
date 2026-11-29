@@ -384,6 +384,19 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "rule_approve", args = "proposal_id, reject?", does = "approve (applying atomically with shared ledger backup for one-click undo) or reject a pending instruction rule proposal; local user only", who = .User_Here},
 	{type = "rule_prune", args = "min_age_days?", does = "inspect tracked instruction rules and queue pending removal proposals (never silently deleting) for rules uncited for >= min_age_days (default 90) or with non-improving friction rate after 14+ days; user only", who = .User},
 	{type = "rule_drift_lint", args = "project_id?", does = "run deterministic no-model cross-harness drift lint across global (<notes_root>/instructions/{CLAUDE.md,AGENTS.md,pi.md}) and optional registered project instruction files, reporting duplicate bullets, contradicting directives, and over-budget files (>150 global / >200 project). Never broadcast in an event", who = .User},
+	// Supervised Lua mod host, manifest, proposals, actions, and UI prompt bridge (mod_host.odin; #191 items 5, 7, 8)
+	{type = "mod_list", args = "", does = "list all known Lua mods with status, hold, hash, approved/pending capabilities, error count, host mode, and registered actions", who = .Query},
+	{type = "mod_check", args = "", does = "verify all tracked mod trees on disk for out-of-band drift without changing running bytes or holds", who = .Query},
+	{type = "mod_reload", args = "id?", does = "reload one or all Lua mods from <data_dir>/mods/, keeping the approved version running on error and preserving Disabled/Blamed holds; local user only", who = .User_Here},
+	{type = "mod_propose", args = "id, manifest_toml, init_lua, why?", does = "propose a new or updated Lua mod (validates mod.toml and init.lua, refuses overwriting user-owned mods from non-local callers, preserves holds, applies Safety Dial approval rules, and records in ledger)", who = .Anyone},
+	{type = "mod_approve", args = "id, hash?", does = "approve a pending Lua mod or re-enable a Disabled/Blamed mod (optional hash guards against stale views), persist state, record approval in ledger, and start or reload its supervised host; local user only", who = .User_Here},
+	{type = "mod_disable", args = "id?, all?", does = "disable one Lua mod (or all with all: true), immediately revoking its .Mod token and stopping its host; user only", who = .User},
+	{type = "mod_revert", args = "id", does = "disable and revert a Lua mod to its previous backup version and record the revert in ledger; user only", who = .User},
+	{type = "mod_register_action", args = "action_id, title, subtitle?", does = "register a data-only palette action under the calling mod's id (only .Mod callers with display capability)", who = .Own_Session},
+	{type = "mod_report_error", args = "error, kind?", does = "report a Lua mod handler error or budget overrun (3 consecutive errors auto-disable the mod and revoke its token; only .Mod callers)", who = .Own_Session},
+	{type = "mod_ui_prompt", args = "kind, prompt, placeholder?, items?, timeout_ms?", does = "open a bounded input or pick prompt in the active UI window for the calling mod, returning accepted value or cancelled/timeout/no_window (only .Mod callers)", who = .Own_Session},
+	{type = "mod_ui_prompt_reply", args = "request_id, accepted, value?", does = "submit the user's answer or cancellation for an active mod_ui_prompt; user only", who = .User},
+	{type = "restart_without_mods", args = "", does = "immediately pause all Lua mods, stop all mod host processes, revoke all mod tokens, and emit a bell notice; user only", who = .User},
 }
 
 command_spec :: proc(type: string) -> ^Command_Spec {

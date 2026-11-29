@@ -250,6 +250,7 @@ cmd_enum_names :: proc(name: string) -> (names: []string, min: i64, ok: bool) {
 	case "ledger_kind": return t(&LEDGER_KIND_NAMES)
 	case "safety_area": return t(&SAFETY_AREA_NAMES)
 	case "safety_dial": return t(&SAFETY_DIAL_NAMES)
+	case "mod_prompt_kind": return t(&MOD_UI_PROMPT_KIND_NAMES)
 	}
 	return nil, 0, false
 }

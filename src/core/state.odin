@@ -465,6 +465,8 @@ State :: struct {
 	live:                  Core_Live, // the core's runtime a window in another process shows (core_live.odin; not saved)
 	machines:              []Machine_View, // Settings › Machines: each machine and its link's status (machines.odin; not saved)
 	usage:                 []Usage_Account, // quota and usage per coding-agent account (usage.odin; saved there)
+	mod_actions:           [dynamic]Mod_Registered_Action, // registered mod palette actions (mod_host.odin; data-only, not saved)
+	mod_prompt:            Mod_UI_Prompt_State, // active mod_ui_prompt input/pick dialog (mod_host.odin; not saved)
 }
 
 // A session holder whose code is not ours answered (holder_client.odin Refused_Code): the window

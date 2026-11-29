@@ -269,6 +269,7 @@ fi
 # (build/claude-code; bundle-app.sh copies both into the app)
 build_claude() {
   odin build tools/deckhand-cli -out:build/deckhand-cli $OPT -minimum-os-version:$MACOS_MIN
+  odin build tools/deckhand-mod-host -out:build/deckhand-mod-host $OPT -minimum-os-version:$MACOS_MIN
   rm -rf build/claude-code
   cp -R integrations/claude-code build/claude-code
   build_pi
@@ -378,6 +379,7 @@ test_targets() {
   odin check src/coremain -target:linux_amd64
   for p in core trust corewire holderwire lua_sandbox; do odin check src/$p -no-entry-point -target:linux_amd64; done
   odin check src/holder -target:linux_amd64
+  odin check tools/deckhand-mod-host -target:linux_amd64
   # the release builds compile (no test hooks: a test that uses a hook-only helper must be behind
   # `when TEST_HOOKS`, as odin build compiles _test files too): the Mac's and the Linux tarball's
   odin check src/coremain -define:DECKHAND_TEST_HOOKS=false

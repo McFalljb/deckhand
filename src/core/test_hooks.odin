@@ -83,6 +83,7 @@ Hook :: enum u8 {
 	Claude_Managed_Dir, // Claude Code's managed settings folder instead of /Library/Application Support/ClaudeCode ("" = none; usage_claude.odin)
 	Agy_Cmd, // what an Antigravity tab runs instead of agy (agy.odin)
 	Agy_Bin, // the agy binary the lookup finds (agy.odin); test mode and unit tests find agy only so
+	Mod_Host_Bin, // the deckhand-mod-host binary override for tests (mod_host.odin)
 }
 
 when TEST_HOOKS {
@@ -136,6 +137,7 @@ when TEST_HOOKS {
 		.Claude_Managed_Dir = "DECKHAND_CLAUDE_MANAGED_DIR",
 		.Agy_Cmd          = "DECKHAND_AGY_CMD",
 		.Agy_Bin          = "DECKHAND_AGY_BIN",
+		.Mod_Host_Bin     = "DECKHAND_MOD_HOST_BIN",
 	}
 }
 

@@ -887,6 +887,19 @@ Command :: union {
 	Rule_Approve,
 	Rule_Prune,
 	Rule_Drift_Lint,
+	// Supervised Lua mod host, manifest, proposals, actions, and UI prompt bridge (mod_host.odin; #191 items 5, 7, 8)
+	Mod_List,
+	Mod_Check,
+	Mod_Reload,
+	Mod_Propose,
+	Mod_Approve,
+	Mod_Disable,
+	Mod_Revert,
+	Mod_Register_Action,
+	Mod_Report_Error,
+	Mod_UI_Prompt,
+	Mod_UI_Prompt_Reply,
+	Restart_Without_Mods,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1746,6 +1759,30 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return rule_prune_apply(c, caller)
 	case Rule_Drift_Lint:
 		return rule_drift_lint_apply(c, caller)
+	case Mod_List:
+		return apply_mod_list(c)
+	case Mod_Check:
+		return apply_mod_check(c)
+	case Mod_Reload:
+		return apply_mod_reload(c)
+	case Mod_Propose:
+		return apply_mod_propose(c, caller)
+	case Mod_Approve:
+		return apply_mod_approve(c)
+	case Mod_Disable:
+		return apply_mod_disable(c)
+	case Mod_Revert:
+		return apply_mod_revert(c)
+	case Mod_Register_Action:
+		return apply_mod_register_action(c, caller)
+	case Mod_Report_Error:
+		return apply_mod_report_error(c, caller)
+	case Mod_UI_Prompt:
+		return apply_mod_ui_prompt(c, caller, request_id)
+	case Mod_UI_Prompt_Reply:
+		return apply_mod_ui_prompt_reply(c)
+	case Restart_Without_Mods:
+		return apply_restart_without_mods()
 	case Job_Sheet:
 		return window_job_sheet(c, caller) // the sheet is the window's (ui_job_sheet.odin)
 	case Copy_Path:

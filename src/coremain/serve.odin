@@ -154,6 +154,9 @@ serve_main :: proc(args: []string) -> int {
 	core.machines_reachable_grant_take() // Linux: an install over ssh let other machines connect (machine_install.odin)
 	core.machines_load() // other machines over SSH (machines.odin): links start at the loop's first turn
 	core.holder_adopt_all()
+	if files {
+		core.mod_host_on_startup(core.hc.previous == "crash")
+	}
 	// the restored current tab is focused (its session starts), as the in-process window does after
 	// its first layout: a window that attaches, or reconnects after a crash, finds it current
 	core.persist_after_layout(skip = false)

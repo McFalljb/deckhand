@@ -3035,8 +3035,9 @@ is a new app to macOS after every rebuild. Who may control your sessions:
 **Release builds have no test or development switches**: no test mode, no `DECKHAND_*`
 overrides of where data and sockets live, and no token printed at start. To drive Deckhand from a
 terminal, take a token with **Copy a control token** (Settings › Deckhand, or the palette): it puts `export
-DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard for `deckhand --ctl`, which starts
-Deckhand Core if it isn't running.
+DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard for `deckhand --ctl` or `deckhand api`
+(`deckhand api list`, `deckhand api describe <command>`, `deckhand api call <command> ...`, backed
+by the `list_commands` and `describe` queries), which starts Deckhand Core if it isn't running.
 
 **When Deckhand cannot replace itself**, the bar says why and offers only **Release notes**:
 when it runs from a folder you cannot write to, from a disk image, or from macOS's temporary

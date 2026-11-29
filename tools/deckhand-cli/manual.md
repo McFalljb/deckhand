@@ -86,11 +86,12 @@ guess them, use what `tab.describe` lists. Input events:
 `key` (down/up, sokol key names: a, space, enter, left), `char` (text), `mouse`
 (down/up, button, x, y in the tab's logical px), `move`, `scroll` (dx, dy, x, y), `focus`.
 
-## The user's comments
+## The user's comments & API
 
-The user can point at part of a page or app frame in Deckhand and write a comment for you. Pending
-comments arrive **by themselves** with the user's next message (as context, with image paths to
-Read). `deckhand comments [TAB]` lists the ones still pending.
+Pending comments arrive **by themselves** with the user's next message (as context, with image
+paths to Read). `deckhand comments [TAB]` lists pending comments.
+`deckhand api list`, `deckhand api describe CMD`, and `deckhand api call CMD [JSON|--stdin|k=v...]`
+discover and call any command your token may send.
 
 ## Output and errors
 

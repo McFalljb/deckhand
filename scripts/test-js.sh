@@ -16,7 +16,7 @@ mkdir -p build
 log=build/pi-integration-tests.log
 if ! (cd integrations/pi && node --test test/unit.test.ts test/deckhand.test.ts test/kit.test.ts \
   test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts \
-  test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts) > "$log" 2>&1; then
+  test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts test/memory.test.ts) > "$log" 2>&1; then
   grep -n -A 12 -E '^not ok |^  ✖' "$log" | head -80 || true
   tail -40 "$log"
   echo "integrations/pi tests failed ($log)"

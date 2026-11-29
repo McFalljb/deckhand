@@ -29,6 +29,8 @@ export const PANEL_CAPS: Readonly<Record<string, string>> = { "panels:todos": "t
 export const GUARDRAILS_CAP = "guardrails";
 /** The optional notes extension's capability: the compaction reminder. */
 export const NOTES_CAP = "notes";
+/** The optional memory extension's capability: shared Atlas memory tools and prompt snapshot. */
+export const MEMORY_CAP = "memory";
 
 export interface Claim {
 	capability: string;

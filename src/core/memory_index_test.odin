@@ -43,11 +43,12 @@ mem_parse_data :: proc(t: ^testing.T, data: string) -> (json.Object, bool) {
 }
 
 @(private = "file")
-mem_file_mode :: proc(path: string) -> (u32, bool) {
+mem_file_is_0600 :: proc(path: string) -> bool {
 	sb: posix.stat_t
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	if posix.stat(cpath, &sb) != .OK do return 0, false
-	return u32(transmute(u16)sb.st_mode) & 0o777, true
+	if posix.stat(cpath, &sb) != .OK do return false
+	perm := sb.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
+	return perm == {.IRUSR, .IWUSR}
 }
 
 @(test)
@@ -168,16 +169,8 @@ memory_index_search_open_scoping_and_redaction :: proc(t: ^testing.T) {
 	}
 
 	// Verify 0600 permissions on DB and metrics log
-	if mode, ok := mem_file_mode(memory_db_path()); ok {
-		testing.expect_value(t, mode, u32(0o600))
-	} else {
-		testing.expect(t, false, "memory-index.db should exist")
-	}
-	if mode, ok := mem_file_mode(memory_metrics_path()); ok {
-		testing.expect_value(t, mode, u32(0o600))
-	} else {
-		testing.expect(t, false, "memory-metrics.jsonl should exist")
-	}
+	testing.expect(t, mem_file_is_0600(memory_db_path()), "memory-index.db should exist with 0600 permissions")
+	testing.expect(t, mem_file_is_0600(memory_metrics_path()), "memory-metrics.jsonl should exist with 0600 permissions")
 
 	// ---- Credential, sidechain, and subagent exclusions ----
 	for canary in ([]string{

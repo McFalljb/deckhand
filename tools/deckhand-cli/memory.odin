@@ -26,10 +26,10 @@ memory_transport :: proc(c: ^Ctx) -> (^Transport, string) {
 	path, token := tab_env(c)
 	if token == "" {
 		if path == "" do path = c.getenv("DECKHAND_SOCKET")
-		token = c.getenv("DECKHAND_CONTROL_TOKEN")
+		token = c.getenv("DECKHAND_TOKEN")
 	}
 	if path == "" || token == "" {
-		return nil, "not connected to Deckhand (DECKHAND_SOCKET and DECKHAND_CLAUDE_TOKEN or DECKHAND_CONTROL_TOKEN must be set)"
+		return nil, "not connected to Deckhand (DECKHAND_SOCKET and DECKHAND_CLAUDE_TOKEN or DECKHAND_TOKEN must be set)"
 	}
 	t := new(Transport)
 	t^ = real_transport(path, token, 5000)

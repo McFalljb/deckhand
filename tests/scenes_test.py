@@ -4,6 +4,7 @@ runs it; no git, no app). Run with python3 -B (no __pycache__ in tests/)."""
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scenes  # noqa: E402
@@ -47,6 +48,16 @@ class CoreSelection(unittest.TestCase):
         picked = [s.name for s in self.all if s.tier == "full" and scenes.core_pick(s, text)]
         self.assertIn("worktrees", picked)
         self.assertNotIn("browser-a", picked)
+
+    def test_pr_smoke_keeps_the_native_and_runner_checks_only(self):
+        args = SimpleNamespace(names=[], changed=None, area=None, required=False, pr_smoke=True,
+                               ci=True, separate_core=False, shard=None)
+        picked = scenes.select(args, self.all, self.special)
+        self.assertEqual({s.name for s in picked}, {"menu", "restore", "term-links", "panes",
+                                                   "no-window", "fail-fast-test", "fetch-cef-test"})
+        self.assertTrue(all(s.tier == "required" and "cef" not in s.tags for s in picked))
+        args.required, args.pr_smoke = True, False
+        self.assertTrue({"jobs", "menus", "setup"} <= {s.name for s in scenes.select(args, self.all, self.special)})
 
     def test_terminal_socket_and_persistence_select_core(self):
         for f in ("src/core/term.odin", "src/core/pty_posix.odin", "src/core/socket.odin", "src/core/persist.odin"):

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Browser scripts on a fake DOM and the bundled pi integration on Node 22.18+ (never runs pi).
+# `pi` is the light CI lane for changes only in integrations/pi/.
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+if ! command -v node >/dev/null; then
+  echo 'JavaScript tests: skipped (no node)'
+  exit 0
+fi
+if [ "${1:-}" != pi ]; then
+  node tests/browser_act_js_test.mjs
+  node tests/browser_read_js_test.mjs
+fi
+mkdir -p build
+log=build/pi-integration-tests.log
+if ! (cd integrations/pi && node --test test/unit.test.ts test/deckhand.test.ts test/kit.test.ts \
+  test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts \
+  test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts) > "$log" 2>&1; then
+  tail -40 "$log"
+  echo "integrations/pi tests failed ($log)"
+  exit 1
+fi
+grep -E '^# (pass|fail)|^ℹ (pass|fail)' "$log"

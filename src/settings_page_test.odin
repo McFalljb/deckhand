@@ -296,15 +296,8 @@ settings_page_rows_cached :: proc(t: ^testing.T) {
 		core.app_frames_called += 1
 		_ = ui_layout(1600, 900)
 	}
-	FRAMES :: 50
 	b0 := sp_rows.builds
-	t0 := time.tick_now()
-	for _ in 0 ..< FRAMES do frame()
-	took := time.tick_since(t0)
-	t1 := time.tick_now()
-	for _ in 0 ..< FRAMES do _ = core.settings_file_rows()
-	one := time.tick_since(t1) / FRAMES
-	fmt.printfln("PERF settings page: %d frames %v, %d row builds (one build %v)", FRAMES, took, sp_rows.builds - b0, one)
+	for _ in 0 ..< 5 do frame()
 	testing.expect_value(t, sp_rows.builds - b0, 1)
 	// what it shows is a build's
 	want := core.settings_file_rows()

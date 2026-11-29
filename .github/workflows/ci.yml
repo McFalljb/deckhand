@@ -1,21 +1,15 @@
-# Every push to main and every pull request: unit tests and the required test-mode scenes (the
-# default, separate core), in parallel jobs so the run takes a few minutes. The slow and not-yet-required scenes run in
-# scenes-full.yml (nightly and on demand). What runs where and why: docs/TESTING.md.
-#
+# PRs run the relevant lanes, with a quick native scene group. Pushes to main and manual runs
+# retain the full unit/platform checks and the original required scenes in the signed CEF app.
 # Test-mode scenes: fake HOME, fake pi, temp data dir, no network, never real pi.
 # NEVER in CI: bridge-e2e.sh, home-e2e.sh, text-pi.sh and LOOKS_PI=real looks.sh run a real pi
 # against paid models (tests/scenes.py refuses them: tier "paid" in tests/scenes.txt).
 name: CI
 
-# Not for Markdown and docs alone, except the two docs the build reads: docs/GUIDE.md is built
-# into the binary (Atlas's guide, the Help menu) and src/docs_test.odin checks it and
-# docs/PROTOCOL.md list every action and command.
 on:
   push:
     branches: [main]
     paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md"]
   pull_request:
-    paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md"]
   workflow_dispatch:
 
 permissions:
@@ -34,9 +28,54 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: "1"
 
 jobs:
+  paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.changed.outputs.native }}
+      web: ${{ steps.changed.outputs.web }}
+      pi: ${{ steps.changed.outputs.pi }}
+      cef: ${{ steps.changed.outputs.cef }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with: { fetch-depth: 2, persist-credentials: false }
+      - id: changed
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          native=true web=true pi=false cef=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            native=false web=false pi=false cef=false
+            # Use the merge commit actually under test; no rename detection so both paths
+            # of a move are considered. If its base is unavailable, run everything.
+            if git diff --name-only -z --no-renames "$BASE" HEAD > "$RUNNER_TEMP/paths" && [[ -s "$RUNNER_TEMP/paths" ]]; then
+              while IFS= read -r -d '' path; do
+                case "$path" in
+                  src/browser*|src/core/browser*|src/native/cef*|src/native/browser_*|vendor/cef*|tests/web/*|tests/scripts/browser*|scripts/bundle-app.sh|scripts/fetch-cef.sh|scripts/sign.sh|scripts/entitlements/*|build.sh|.github/*) cef=true ;;
+                esac
+                case "$path" in
+                  docs/GUIDE.md|docs/PROTOCOL.md) native=true ;;
+                  docs/*|README.md|CONTRIBUTING.md|SECURITY.md|AGENTS.md|CLAUDE.md|LICENSE) ;;
+                  web/*) web=true ;;
+                  integrations/pi/*) pi=true ;;
+                  *) native=true ;;
+                esac
+              done < "$RUNNER_TEMP/paths"
+              # Native tests also cover pi; native changes can alter the web protocol.
+              if [[ "$native" == true ]]; then web=true; pi=false; fi
+            else
+              native=true web=true cef=true
+            fi
+          fi
+          printf 'native=%s\nweb=%s\npi=%s\ncef=%s\n' "$native" "$web" "$pi" "$cef" >> "$GITHUB_OUTPUT"
+
   # The session holder's code changed only with a holder_rev bump (docs/plans/background-core.md
   # §7.3): running holders upgrade only to a newer holder_rev. Git only, no build.
   holder-rev:
+    needs: paths
+    if: needs.paths.outputs.native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -50,6 +89,8 @@ jobs:
   # The core and the holder link no window code (docs/plans/background-core.md §10.2): fails in
   # seconds, before the macOS jobs finish. ./build.sh test runs it too.
   core-boundary:
+    needs: paths
+    if: needs.paths.outputs.native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -62,6 +103,8 @@ jobs:
 
   # The browser client (web/): its types, unit tests and bundle (docs/PROTOCOL.md §5b)
   web:
+    needs: paths
+    if: needs.paths.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -72,21 +115,46 @@ jobs:
       - name: Typecheck, test and build
         run: cd web && npm ci --no-audit --no-fund && npm run check
 
+  pi:
+    needs: paths
+    if: needs.paths.outputs.pi == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: "22.18" }
+      - name: Bundled pi integration tests
+        run: scripts/test-js.sh pi
+
   unit:
+    needs: paths
+    if: needs.paths.outputs.native == 'true'
     runs-on: macos-15 # arm64
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    name: unit (${{ matrix.shard }}/2)
+    env:
+      TEST_JOBS: "3"
+      UNIT_JOBS: "3"
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive, persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { cef: "false" }
-      - name: Unit and binding tests
-        run: ./build.sh test
+        with: { cef: "false", web: "true" }
+      - name: Unit tests (shard 1 also runs the other test and compiler checks)
+        run: ./build.sh test ${{ matrix.shard }}/2
 
   # The core on Linux, without the session holder (docs/plans/background-core.md §10.4 M6-L1):
   # it builds, its wires', trust rules' and portable unit tests pass, and it serves
   # (tests/linux-core-smoke.py). ./build.sh test type-checks the same packages on a Mac.
   linux:
+    needs: paths
+    if: needs.paths.outputs.native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -99,8 +167,10 @@ jobs:
           mkdir -p build
           scripts/build-zstd.sh # the zstd decoder the core links (src/zstd)
           scripts/build-sqlite.sh # SQLite the core links, read only (src/sqlite)
-          odin build src/coremain -out:build/deckhand-core-serve -o:speed
-          odin build src/holder -out:build/deckhand-core -o:speed
+          opt=-o:speed
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then opt=-o:none; fi
+          odin build src/coremain -out:build/deckhand-core-serve "$opt"
+          odin build src/holder -out:build/deckhand-core "$opt"
           odin build src/holder -out:build/deckhand-core-hooks -define:DECKHAND_TEST_HOOKS=true
       - name: Wire and trust tests
         run: |
@@ -122,14 +192,53 @@ jobs:
       - name: Sessions outlive systemctl --user stop (the holder in its own scope)
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" python3 tests/linux-holder-smoke.py --systemd build/deckhand-core-serve
 
-  # The required scenes (tier "required" in tests/scenes.txt) with the app's default, a separate
-  # core: four shards balanced by their typical times, two scenes at a time on each runner
-  # (tests/scenes.py; SCENE_JOBS: 1 runs them one at a time). A failed scene is retried once; one
-  # that then passes is reported as flaky (a warning) and does not fail the run. Promote a scene
-  # from scenes-full.yml by setting its tier to required once it has passed there a few times.
-  # The same scenes with the core in the window's process (--in-process) run after the merge, on
-  # main and nightly: scenes-full.yml.
+  # Pull requests run one fast separate-core smoke job (no CEF unless a browser/bundle file changed).
   scenes:
+    needs: paths
+    if: github.event_name == 'pull_request' && needs.paths.outputs.native == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      SCENE_JOBS: "2"
+      SCENE_TIMEOUT_X: "5"
+      SCENE_MAX_MINUTES: "10"
+      WITH_CEF: ${{ needs.paths.outputs.cef }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive, persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { cef: "${{ needs.paths.outputs.cef }}", web: "true" }
+      - name: Build the app and scene stand-in
+        run: |
+          if [ "$WITH_CEF" = true ]; then
+            ./build.sh debug
+          else
+            DECKHAND_NO_CEF=1 ./build.sh debug
+          fi
+          ./build.sh fake-app
+      - name: Scenes (PR smoke)
+        run: |
+          python3 tests/scenes.py --pr-smoke --ci --list
+          python3 tests/scenes.py --pr-smoke --ci --no-build
+      - name: Chromium smoke test
+        if: needs.paths.outputs.cef == 'true'
+        timeout-minutes: 3
+        run: sh tests/scripts/browser.sh browser
+      - name: Upload screenshots and logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scene-output
+          path: |
+            build/scenes
+            build/shots
+            build/**/*.log
+          if-no-files-found: ignore
+
+  # Pushes to main and manual runs keep the full required set in 4 balanced shards with the signed CEF app.
+  scenes-main:
+    needs: paths
+    if: github.event_name != 'pull_request' && needs.paths.outputs.native == 'true'
     runs-on: macos-15
     timeout-minutes: 20
     strategy:
@@ -139,16 +248,14 @@ jobs:
     name: scenes (${{ matrix.shard }}/4)
     env:
       SCENE_JOBS: "2"
-      # a scene is killed after this many times its typical (dev Mac) time, at least 120 s
       SCENE_TIMEOUT_X: "5"
-      # the scenes' own budget, inside the job's 20 min (setup and the build come first): past it no
-      # scene starts and running ones are killed, so the summary and the logs always come out
       SCENE_MAX_MINUTES: "10"
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive, persist-credentials: false }
       - uses: ./.github/actions/setup
-      - name: Build (with CEF)
+        with: { cef: "true", web: "true" }
+      - name: Build (with CEF) and scene stand-in
         run: ./build.sh && ./build.sh fake-app
       - name: Which scenes
         run: python3 tests/scenes.py --required --ci --shard ${{ matrix.shard }}/4 --list

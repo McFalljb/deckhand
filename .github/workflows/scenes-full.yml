@@ -2,7 +2,7 @@
 # and app-tab scenes on the runner's virtual GPU, large-folder and many-file timings). A scene that
 # fails twice (the runner retries once; a pass on retry is reported FLAKY) fails the run, full tier
 # included: nine full-tier scenes once broke unnoticed for two weeks while they were only warnings. Also the required scenes with the core in the window's process (--in-process), nightly and
-# on every push to main (pull requests run only the default, a separate core: ci.yml). What runs
+# on every push to main (pull requests run only the separate-core smoke subset: ci.yml). What runs
 # where and why: docs/TESTING.md.
 #
 # NEVER here: bridge-e2e.sh, home-e2e.sh, text-pi.sh and LOOKS_PI=real looks.sh (real pi, paid
@@ -67,6 +67,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { submodules: recursive, persist-credentials: false }
       - uses: ./.github/actions/setup
+        with: { web: "true" }
       - name: Build (with CEF) and the fake app
         run: ./build.sh && ./build.sh fake-app
       - name: Which scenes
@@ -103,6 +104,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { submodules: recursive, persist-credentials: false }
       - uses: ./.github/actions/setup
+        with: { web: "true" }
       - name: Build (with CEF) and the fake app
         run: ./build.sh && ./build.sh fake-app
       - name: Which scenes

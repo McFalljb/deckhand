@@ -109,6 +109,7 @@ memory_chunk_claude_transcript :: proc(
 		check_cred = true,
 		has_cred_snapshot = has_cred_snapshot,
 		cred_ids = cred_ids,
+		expect_root_real = src.root_real,
 		allocator = alloc,
 	)
 	if !ok do return nil, "", "", {}, false
@@ -251,6 +252,7 @@ memory_chunk_pi_transcript :: proc(
 		check_cred = true,
 		has_cred_snapshot = has_cred_snapshot,
 		cred_ids = cred_ids,
+		expect_root_real = src.root_real,
 		allocator = alloc,
 	)
 	if !ok do return nil, "", "", {}, false
@@ -399,6 +401,7 @@ codex_user_boilerplate :: proc(txt: string) -> bool {
 	return false
 }
 
+// Indexes plain `.jsonl` Codex rollouts (compressed `.jsonl.zst` rollouts are not indexed).
 @(private = "package")
 memory_chunk_codex_transcript :: proc(
 	src: Memory_Source,
@@ -412,6 +415,7 @@ memory_chunk_codex_transcript :: proc(
 		check_cred = true,
 		has_cred_snapshot = has_cred_snapshot,
 		cred_ids = cred_ids,
+		expect_root_real = src.root_real,
 		allocator = alloc,
 	)
 	if !ok do return nil, "", "", {}, false
@@ -420,12 +424,31 @@ memory_chunk_codex_transcript :: proc(
 	file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
 	header_date := ""
 	cwd := ""
+	saw_session_meta := false
 	is_subagent := false
 
-	resp_turns := make([dynamic]Memory_Turn, alloc)
-	event_turns := make([dynamic]Memory_Turn, alloc)
-	resp_idx := 0
-	event_idx := 0
+	// Single chronological turn list with per-role response_item <-> event_msg deduplication.
+	// If a response_item line is skipped (e.g. >64 KiB base64 image), its short event_msg mirror
+	// survives without losing the turn, while normal response_item + event_msg pairs are deduped.
+	Last_Role_Turn :: struct {
+		text:       string,
+		from_event: bool,
+		paired:     bool,
+	}
+	turns := make([dynamic]Memory_Turn, alloc)
+	turn_idx := 0
+	last_user: Last_Role_Turn
+	last_asst: Last_Role_Turn
+
+	add_turn :: proc(turns: ^[dynamic]Memory_Turn, turn_idx: ^int, last: ^Last_Role_Turn, role, txt, ts_date: string, from_event: bool) {
+		if last.text == txt && !last.paired && last.from_event != from_event {
+			last.paired = true
+			return
+		}
+		turn_idx^ += 1
+		append(turns, Memory_Turn{idx = turn_idx^, date = ts_date, role = role, text = txt})
+		last^ = Last_Role_Turn{text = txt, from_event = from_event, paired = false}
+	}
 
 	rest := string(data)
 	for len(rest) > 0 {
@@ -439,8 +462,15 @@ memory_chunk_codex_transcript :: proc(
 			rest = rest[nl + 1:]
 		}
 		line = strings.trim_right(line, "\r")
+		if len(strings.trim_space(line)) == 0 do continue
 		o, o_ok := memory_parse_jsonl_object(line, alloc)
-		if !o_ok do continue
+		if !o_ok {
+			// Fail closed if session_meta is unreadable/oversized so subagent rollouts cannot bypass exclusion.
+			if !saw_session_meta || strings.contains(line, `"session_meta"`) {
+				return nil, "", "", read_stamp, true
+			}
+			continue
+		}
 
 		typ, _ := o["type"].(json.String)
 		pl, pl_ok := o["payload"].(json.Object)
@@ -453,6 +483,7 @@ memory_chunk_codex_transcript :: proc(
 
 		switch typ {
 		case "session_meta":
+			saw_session_meta = true
 			if c, cok := pl["cwd"].(json.String); cok && cwd == "" {
 				cwd = string(c)
 			}
@@ -498,8 +529,7 @@ memory_chunk_codex_transcript :: proc(
 			if role == "user" && codex_user_boilerplate(txt) do continue
 
 			ts_date := entry_date != "" ? entry_date : (header_date != "" ? header_date : file_date)
-			resp_idx += 1
-			append(&resp_turns, Memory_Turn{idx = resp_idx, date = ts_date, role = role, text = txt})
+			add_turn(&turns, &turn_idx, role == "user" ? &last_user : &last_asst, role, txt, ts_date, from_event = false)
 
 		case "event_msg":
 			pt, _ := pl["type"].(json.String)
@@ -515,16 +545,14 @@ memory_chunk_codex_transcript :: proc(
 			if role == "user" && codex_user_boilerplate(txt) do continue
 
 			ts_date := entry_date != "" ? entry_date : (header_date != "" ? header_date : file_date)
-			event_idx += 1
-			append(&event_turns, Memory_Turn{idx = event_idx, date = ts_date, role = role, text = txt})
+			add_turn(&turns, &turn_idx, role == "user" ? &last_user : &last_asst, role, txt, ts_date, from_event = true)
 		}
 	}
 
 	if is_subagent do return nil, "", "", read_stamp, true
 
-	chosen := len(resp_turns) > 0 ? resp_turns[:] : event_turns[:]
 	first_prompt := ""
-	for tr in chosen {
+	for tr in turns {
 		if tr.role == "user" {
 			first_prompt = memory_first_line(tr.text)
 			break
@@ -535,6 +563,6 @@ memory_chunk_codex_transcript :: proc(
 	if title == "" do title = "Codex session"
 
 	project_path = memory_canonical_cwd(cwd, alloc)
-	chunks = memory_emit_turn_chunks(src, title, chosen, alloc)
+	chunks = memory_emit_turn_chunks(src, title, turns[:], alloc)
 	return chunks, title, project_path, read_stamp, true
 }

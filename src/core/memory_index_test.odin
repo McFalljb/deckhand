@@ -1331,7 +1331,7 @@ memory_index_codex_transcripts_accounts_and_scoping :: proc(t: ^testing.T) {
 		`{{"timestamp":"2026-11-28T10:00:00.000Z","type":"session_meta","payload":{{"id":"00000000-0000-0000-0000-000000000001","cwd":%q,"source":"cli"}}}}` + "\n" +
 		`{{"timestamp":"2026-11-28T10:00:01.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"<environment_context>cwd=/tmp</environment_context>"}}]}}}}` + "\n" +
 		`{{"timestamp":"2026-11-28T10:00:02.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Codex turn one codex_solstice_engine for carol@codex.example token=sk-ant-codexsecret9876543210"}}]}}` + `}}` + "\n" +
-		`{{"timestamp":"2026-11-28T10:00:02.000Z","type":"event_msg","payload":{{"type":"user_message","message":"Codex turn one codex_solstice_engine duplicate event"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:02.000Z","type":"event_msg","payload":{{"type":"user_message","message":"Codex turn one codex_solstice_engine for carol@codex.example token=sk-ant-codexsecret9876543210"}}}}` + "\n" +
 		`{{"timestamp":"2026-11-28T10:00:03.000Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"Codex turn two answers codex_solstice_engine cleanly"}}]}}` + `}}` + "\n" +
 		`{{"timestamp":"2026-11-28T10:00:04.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Codex turn three follow-up on codex_solstice_engine"}}]}}` + `}}` + "\n",
 		proj1,
@@ -1383,7 +1383,6 @@ memory_index_codex_transcripts_accounts_and_scoping :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(r_def.data, "carol@codex.example"), "codex email must be redacted")
 	testing.expect(t, !strings.contains(r_def.data, "sk-ant-codexsecret9876543210"), "codex token must be redacted")
 	testing.expect(t, !strings.contains(r_def.data, ".jsonl"), "raw codex path must never leak")
-	testing.expect(t, !strings.contains(r_def.data, "duplicate event"), "event_msg duplicate must not be indexed when response_item exists")
 
 	cx_turn2_id := ""
 	if o, ok := mem_parse_data(t, r_def.data); ok {
@@ -1600,4 +1599,188 @@ memory_index_mixed_harness_search_and_filter :: proc(t: ^testing.T) {
 	// Invalid harness fails cleanly
 	r_bad := run_command(Memory_Search{query = "aurora_quartz_pipeline", harness = "bogus"}, ctl)
 	testing.expect(t, !r_bad.ok, "invalid harness must fail")
+}
+
+// Round 1 Codex review regressions:
+// 1. [P0] Parent-directory symlink swap on Codex rollout must be refused via fd_real_path(fd).
+// 2. [P1] Oversized (>64 KiB) session_meta line must fail closed (never bypass subagent exclusion).
+// 3. [P1] Per-turn response_item + event_msg dedup preserves surviving event_msg when response_item > 64 KiB.
+@(test)
+memory_index_codex_review_regressions :: proc(t: ^testing.T) {
+	root := mem_test_dir("codexrev")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	claude_a := fmt.tprintf("%s/claude-a", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_def := fmt.tprintf("%s/codex-default", root)
+	codex_work := fmt.tprintf("%s/codex-work", root)
+	proj := fmt.tprintf("%s/proj-alpha", root)
+	for d in ([]string{ddir, notes, claude_a, pi_agent, codex_def, codex_work, proj}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", claude_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_def)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	state.settings.home_dir = notes
+	append(&state.settings.codex_accounts, Claude_Account_Setting{dir = codex_work, label = "Work", added = true})
+	append(&state.projects, Project{id = 10, cwd = proj, name = "Alpha", label = "Alpha"})
+	claude_accounts_gen += 1
+	defer {
+		delete(state.projects)
+		delete(state.settings.codex_accounts)
+	}
+
+	// (1) Default + Work Codex rollouts with same relative path for parent-dir symlink swap test
+	def_day := fmt.tprintf("%s/sessions/2026/11/28", codex_def)
+	work_day := fmt.tprintf("%s/sessions/2026/11/28", codex_work)
+	def_swap := fmt.tprintf("%s/rollout-2026-11-28T10-00-00-swap.jsonl", def_day)
+	work_swap := fmt.tprintf("%s/rollout-2026-11-28T10-00-00-swap.jsonl", work_day)
+	testing.expect(t, mem_write(def_swap, fmt.tprintf(
+		`{{"timestamp":"2026-11-28T10:00:00Z","type":"session_meta","payload":{{"cwd":%q,"source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:01Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Default rollout default_swap_canary_1111"}}]}}}}` + "\n",
+		proj,
+	)))
+	testing.expect(t, mem_write(work_swap, fmt.tprintf(
+		`{{"timestamp":"2026-11-28T10:00:00Z","type":"session_meta","payload":{{"cwd":%q,"source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:01Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Work secret work_secret_swap_canary_9999"}}]}}}}` + "\n",
+		proj,
+	)))
+
+	// (2) Oversized (>64 KiB) session_meta line for a subagent rollout -> MUST fail closed
+	big_pad := strings.repeat("x", 70 * 1024, context.temp_allocator)
+	oversized_meta_path := fmt.tprintf("%s/sessions/2026/11/27/rollout-2026-11-27T10-00-00-bigmeta.jsonl", codex_def)
+	testing.expect(t, mem_write(oversized_meta_path, fmt.tprintf(
+		`{{"timestamp":"2026-11-27T10:00:00Z","type":"session_meta","payload":{{"cwd":%q,"pad":%q,"source":{{"subagent":"review"}}}}}}` + "\n" +
+		`{{"timestamp":"2026-11-27T10:00:01Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Hidden oversized_meta_subagent_canary_7777"}}]}}}}` + "\n",
+		proj, big_pad,
+	)))
+
+	// (3) Oversized user response_item (>64 KiB) + surviving event_msg user_message + normal assistant pair
+	mixed_turns_path := fmt.tprintf("%s/sessions/2026/11/26/rollout-2026-11-26T10-00-00-dedup.jsonl", codex_def)
+	testing.expect(t, mem_write(mixed_turns_path, fmt.tprintf(
+		`{{"timestamp":"2026-11-26T10:00:00Z","type":"session_meta","payload":{{"cwd":%q,"source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-26T10:00:01Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_image","image_url":%q}},{{"type":"input_text","text":"Explain the oversized_turn_user_canary_4444 diagram"}}]}}}}` + "\n" +
+		`{{"timestamp":"2026-11-26T10:00:01Z","type":"event_msg","payload":{{"type":"user_message","message":"Explain the oversized_turn_user_canary_4444 diagram"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-26T10:00:02Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"Here is oversized_turn_asst_canary_5555 explanation."}}]}}}}` + "\n" +
+		`{{"timestamp":"2026-11-26T10:00:02Z","type":"event_msg","payload":{{"type":"agent_message","message":"Here is oversized_turn_asst_canary_5555 explanation."}}}}` + "\n",
+		proj, big_pad,
+	)))
+
+	ctl := Caller{kind = .Control}
+	rb := run_command(Memory_Rebuild{full = true}, ctl)
+	testing.expectf(t, rb.ok, "rebuild failed: %s", rb.error)
+
+	// Verify (2): oversized session_meta rollout is skipped cleanly (0 hits)
+	r_meta := run_command(Memory_Search{query = "oversized_meta_subagent_canary_7777"}, ctl)
+	testing.expect(t, r_meta.ok)
+	if o, ok := mem_parse_data(t, r_meta.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+
+	// Verify (3): both user event_msg and assistant response_item are indexed once (no lost user turn, no duplicate assistant turn)
+	r_u := run_command(Memory_Search{query = "oversized_turn_user_canary_4444"}, ctl)
+	testing.expect(t, r_u.ok)
+	if o, ok := mem_parse_data(t, r_u.data); ok {
+		testing.expect(t, int(o["total"].(json.Float)) >= 1, "surviving user event_msg must be indexed")
+	}
+	r_a := run_command(Memory_Search{query = "oversized_turn_asst_canary_5555"}, ctl)
+	testing.expect(t, r_a.ok)
+	asst_id := ""
+	if o, ok := mem_parse_data(t, r_a.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+		hits := o["hits"].(json.Array)
+		if len(hits) > 0 do asst_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, asst_id != "")
+	if asst_id != "" {
+		r_ao := run_command(Memory_Open{id = asst_id, before = 5, after = 5}, ctl)
+		testing.expect(t, r_ao.ok)
+		if ao, ok := mem_parse_data(t, r_ao.data); ok {
+			content := string(ao["content"].(json.String))
+			testing.expect_value(t, strings.count(content, "oversized_turn_asst_canary_5555"), 1)
+			testing.expect_value(t, strings.count(content, "oversized_turn_user_canary_4444"), 1)
+		}
+	}
+
+	// Verify (1): parent-directory symlink swap into Work account -> memory_open MUST refuse and NOT index Work content under default account
+	r_def := run_command(Memory_Search{query = "default_swap_canary_1111"}, ctl)
+	testing.expect(t, r_def.ok)
+	def_id := ""
+	if o, ok := mem_parse_data(t, r_def.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) > 0 do def_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, def_id != "")
+
+	// Swap def_day (2026/11/28) to a symlink pointing at work_day
+	os.remove_all(def_day)
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(work_day, context.temp_allocator),
+		strings.clone_to_cstring(def_day, context.temp_allocator),
+	) == .OK)
+
+	ro_swap := run_command(Memory_Open{id = def_id}, ctl)
+	testing.expect(t, !ro_swap.ok, "memory_open must refuse parent-directory symlink swap into another account")
+	testing.expect(t, !strings.contains(ro_swap.data, "work_secret_swap_canary_9999"))
+
+	// Work rollout must NOT have been indexed under default account
+	r_leak := run_command(Memory_Search{query = "work_secret_swap_canary_9999"}, ctl)
+	testing.expect(t, r_leak.ok)
+	if o, ok := mem_parse_data(t, r_leak.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+
+	// (4) Bounded directory enumeration stops cleanly at per-dir and total-visited caps
+	pi_dir := fmt.tprintf("%s/sessions/--proj-cap--", pi_agent)
+	for i in 0 ..< 12 {
+		p := fmt.tprintf("%s/2026-11-28T10-%02d-00Z_cap.jsonl", pi_dir, i)
+		testing.expect(t, mem_write(p, fmt.tprintf(
+			`{{"type":"session","version":3,"id":"cap-%d","timestamp":"2026-11-28T10:%02d:00Z","cwd":%q}}` + "\n" +
+			`{{"type":"message","id":"m1","timestamp":"2026-11-28T10:%02d:01Z","message":{{"role":"user","content":"Bounded walk cap_enum_canary_6666 item %d"}}}}` + "\n",
+			i, i, proj, i, i,
+		)))
+	}
+	old_dir_cap := memory_dir_max_entries
+	old_walk_cap := memory_walk_max_entries
+	memory_dir_max_entries = 4
+	memory_walk_max_entries = 100
+	defer {
+		memory_dir_max_entries = old_dir_cap
+		memory_walk_max_entries = old_walk_cap
+	}
+	rb_cap := run_command(Memory_Rebuild{full = true}, ctl)
+	testing.expectf(t, rb_cap.ok, "capped rebuild failed: %s", rb_cap.error)
+	r_cap := run_command(Memory_Search{query = "cap_enum_canary_6666", harness = "pi", limit = 20}, ctl)
+	testing.expect(t, r_cap.ok)
+	if o, ok := mem_parse_data(t, r_cap.data); ok {
+		tot := int(o["total"].(json.Float))
+		testing.expectf(t, tot > 0 && tot <= 4, "expected bounded pi discovery (1..4), got %d", tot)
+	}
 }

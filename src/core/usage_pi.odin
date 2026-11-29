@@ -178,7 +178,8 @@ pi_cache_clear :: proc() {
 		pi_file_entry_free(&v)
 		delete(k, heap)
 	}
-	clear(&pi_usage_cache.files)
+	delete(pi_usage_cache.files)
+	pi_usage_cache.files = {}
 }
 
 usage_account_owned_free :: proc(a: ^Usage_Account) {

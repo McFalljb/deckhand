@@ -9847,6 +9847,7 @@ refresh_usage	parse.digest	b0b9808ebc3f655e 11
 set_claude_usage	parse.digest	0d9efe514367c1a8 31
 claude.usage	parse.digest	f1fe17faf2489ade 101
 usage_done	parse.digest	8fb95d58702711db 21
+usage_pi_done	parse.digest	a12261e76e9a3f5b 11
 mark_all_read	parse.digest	fbe641b2d13a92f7 11
 set_sidebar_view	parse.digest	b4fe94f3471e8d55 21
 set_sidebar_folded	parse.digest	5ab6ed4dbb15ebb8 31

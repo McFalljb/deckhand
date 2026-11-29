@@ -1126,6 +1126,16 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
 	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, who, why, summary)
 	if cerr != "" do return fail(cerr), false
 
+	// Reset curator first_seen_ts when a skill is freshly written or revised outside the curator.
+	if op == "add" || op == "update" {
+		stats := skills_stats_load_locked(context.temp_allocator)
+		if st, has := stats[name]; has && st.first_seen_ts > 0 {
+			st.first_seen_ts = 0
+			stats[name] = st
+			_, _ = skills_stats_save_locked(stats)
+		}
+	}
+
 	// Balanced mode announces agent skill writes via notification (+ Change Log via ledger above).
 	if !is_local && dial == .Balanced {
 		notify_info("Atlas Skills", fmt.tprintf("%s (%s)", summary, who))
@@ -1192,6 +1202,13 @@ skill_graduate_apply :: proc(c: Skill_Graduate, caller: Caller) -> (Result, bool
 	summary := fmt.tprintf("graduate skill:%s v%d (active%s)", name, meta.version, meta.pinned ? ", pinned" : "")
 	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, who, why, summary)
 	if cerr != "" do return fail(cerr), false
+
+	// Reset curator first_seen_ts when a skill is graduated so its idle clock starts fresh.
+	if st, has := stats[name]; has && st.first_seen_ts > 0 {
+		st.first_seen_ts = 0
+		stats[name] = st
+		_, _ = skills_stats_save_locked(stats)
+	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')

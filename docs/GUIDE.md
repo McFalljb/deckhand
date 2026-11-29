@@ -2201,7 +2201,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   7-day agent undo rate exceeds 30%. Learned instruction rules (`rule_list`, `rule_propose`,
   `rule_approve`, `rule_prune`, `rule_drift_lint`) manage global (`<notes root>/instructions/`)
   and registered project `CLAUDE.md`/`AGENTS.md` files under strict 5/week proposal caps,
-  150/200-line net-zero budgets, 90-day / non-improving friction pruning, cross-harness drift
+  150/200-line net-zero budgets, 90-day uncited / measured non-improving friction pruning, cross-harness drift
   linting, and mandatory local approval + warning highlights whenever a proposal loosens a safety
   constraint (even under Safety Dial `free`). Weekly curation (`curator_report`, seeded at
   `<notes root>/prompts/curator.md`) summarizes 7-day undo rates, papercut clusters, drift

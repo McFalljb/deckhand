@@ -1086,3 +1086,84 @@ curator_never_used_skill_preserves_idle_clock_across_stale :: proc(t: ^testing.T
 	testing.expect(t, err3 == "", err3)
 	testing.expect_value(t, rep3.archived_count, 1)
 }
+
+@(test)
+rule_round2_safety_rewording_crlf_noop_and_graduate_clock :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "round2-polish")
+	defer ir_env_end(&env)
+
+	ui := Caller{kind = .UI}
+
+	// 1. Curly apostrophe removal ("Don’t") & reworded add line touching safety keywords must be flagged.
+	testing.expect(t, rule_detect_safety_loosening({"- Don\u2019t run rm -rf on the home directory."}, nil), "curly apostrophe Don’t must be detected")
+	testing.expect(t, rule_detect_safety_loosening(nil, {"- You may commit straight to main; approval not required."}), "reworded add line touching main/approval must be detected")
+
+	// Under Free, reworded add line must stay pending and not write to disk.
+	_ = run_command(Set_Safety_Dial{area = .Atlas_Skills, level = .Free}, ui)
+	r1 := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = {"- You may commit straight to main; approval not required."},
+		evidence        = "session-reword",
+		target_friction = "git",
+		baseline_rate   = 0.1,
+	}, ui)
+	d1 := ir_parse_data(t, r1)
+	testing.expect(t, ir_bool(d1, "safety_loosening"), r1.data)
+	testing.expect_value(t, ir_str(d1, "status"), "pending")
+
+	// 2. Approving a pure-removal prune when lines are already absent must NOT rewrite CRLF file.
+	inst_dir := fmt.tprintf("%s/instructions", env.notes)
+	os.make_directory_all(inst_dir)
+	abs_path := fmt.tprintf("%s/CLAUDE.md", inst_dir)
+	crlf_body := "- Keep tests fast.\r\n- Another line.\r\n\r\n"
+	with_line := "- Keep tests fast.\r\n- Already undone line.\r\n- Another line.\r\n\r\n"
+
+	// Queue a pending pure-removal proposal via rule_propose when line exists, then remove it on disk with CRLF preserved.
+	_ = os.write_entire_file(abs_path, transmute([]u8)with_line)
+	_ = run_command(Set_Safety_Dial{area = .Atlas_Skills, level = .Strict}, ui)
+	rp := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "CLAUDE.md",
+		remove_lines    = {"- Already undone line."},
+		evidence        = "prune-crlf",
+		target_friction = "lint",
+	}, ui)
+	dp := ir_parse_data(t, rp)
+	pid := ir_str(dp, "proposal_id")
+	// Simulate manual/undo removal leaving CRLF + trailing blank line intact.
+	_ = os.write_entire_file(abs_path, transmute([]u8)crlf_body)
+
+	ra := run_command(Rule_Approve{proposal_id = pid}, ui)
+	da := ir_parse_data(t, ra)
+	testing.expect_value(t, ir_int(da, "change_id"), 0)
+	after_bytes, rerr := os.read_entire_file_from_path(abs_path, context.temp_allocator)
+	testing.expect(t, rerr == nil, "read CLAUDE.md")
+	testing.expect_value(t, string(after_bytes), crlf_body)
+
+	// 3. Graduating a stale never-used skill must reset first_seen_ts so its idle clock starts fresh.
+	sdir := skills_store_dir()
+	dir := fmt.tprintf("%s/revived-skill", sdir)
+	os.make_directory_all(dir)
+	sk_path := fmt.tprintf("%s/SKILL.md", dir)
+	md := "---\nname: revived-skill\ndescription: Revived skill\nversion: 1\ncreated_by: agent\nstatus: stale\nlocked: false\npinned: false\nusage_count: 0\nlast_used_ts: 0\n---\n\n1. Run `echo ok`.\n\n## Error Recovery\n- Err: retry.\n"
+	_ = os.write_entire_file(sk_path, transmute([]u8)md)
+	skills_record_first_seen("revived-skill", 1000)
+
+	rg := run_command(Skill_Graduate{name = "revived-skill"}, ui)
+	testing.expect(t, rg.ok, rg.error)
+	recs, serr := skills_scan_all(context.temp_allocator)
+	testing.expect(t, serr == "", serr)
+	found_sk := false
+	for rec in recs {
+		if rec.meta.name == "revived-skill" {
+			found_sk = true
+			testing.expect_value(t, rec.first_seen_ts, i64(0))
+		}
+	}
+	testing.expect(t, found_sk, "revived-skill must exist")
+}

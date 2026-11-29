@@ -417,8 +417,22 @@ rule_kw_needs_exact_right :: proc(kw: string) -> bool {
 	return false
 }
 
-rule_line_is_safety_relevant :: proc(line: string) -> bool {
+@(private = "file")
+rule_normalize_safety_text :: proc(line: string) -> string {
 	low := strings.to_lower(strings.trim_space(line), context.temp_allocator)
+	if low == "" do return ""
+	// Normalize typographic curly apostrophes (‘ / ’) to ASCII ' so contractions like "Don’t" match.
+	if strings.contains(low, "\u2019") {
+		low, _ = strings.replace_all(low, "\u2019", "'", context.temp_allocator)
+	}
+	if strings.contains(low, "\u2018") {
+		low, _ = strings.replace_all(low, "\u2018", "'", context.temp_allocator)
+	}
+	return low
+}
+
+rule_line_is_safety_relevant :: proc(line: string) -> bool {
+	low := rule_normalize_safety_text(line)
 	if low == "" do return false
 	for kw in RULE_SAFETY_KEYWORDS {
 		if rule_contains_word_or_phrase(low, kw, rule_kw_needs_exact_right(kw)) do return true
@@ -427,11 +441,15 @@ rule_line_is_safety_relevant :: proc(line: string) -> bool {
 }
 
 rule_add_line_loosens_safety :: proc(line: string) -> bool {
-	low := strings.to_lower(strings.trim_space(line), context.temp_allocator)
+	low := rule_normalize_safety_text(line)
 	if low == "" do return false
 	for ph in RULE_SAFETY_LOOSEN_ADD_PHRASES {
 		exact_r := ph == "is fine"
 		if rule_contains_word_or_phrase(low, ph, exact_r) do return true
+	}
+	// Any added line touching a safety keyword also requires local user approval (prevents reworded bypasses under Free).
+	for kw in RULE_SAFETY_KEYWORDS {
+		if rule_contains_word_or_phrase(low, kw, rule_kw_needs_exact_right(kw)) do return true
 	}
 	return false
 }
@@ -489,12 +507,12 @@ rule_apply_line_edits :: proc(
 	line_cap: int,
 	allocator := context.temp_allocator,
 	allow_missing_removals := false,
-) -> (next_raw: string, before_count, after_count: int, err: string) {
+) -> (next_raw: string, before_count, after_count, removed_count: int, err: string) {
 	if verr := rule_validate_single_lines(add_lines); verr != "" {
-		return "", 0, 0, verr
+		return "", 0, 0, 0, verr
 	}
 	if verr := rule_validate_single_lines(remove_lines); verr != "" {
-		return "", 0, 0, verr
+		return "", 0, 0, 0, verr
 	}
 
 	lines := rule_split_lines(existing_raw, context.temp_allocator)
@@ -502,7 +520,7 @@ rule_apply_line_edits :: proc(
 
 	// Verify and remove requested lines (matching trimmed content, once per requested removal).
 	removed_flags := make([]bool, len(lines), context.temp_allocator)
-	removed_count := 0
+	removed_count = 0
 	for rem in remove_lines {
 		want := strings.trim_space(rule_trim_one_trailing_eol(rem))
 		if want == "" do continue
@@ -517,7 +535,7 @@ rule_apply_line_edits :: proc(
 			}
 		}
 		if !matched && !allow_missing_removals {
-			return "", before_count, before_count, "remove_lines contains a line not found in target instruction file"
+			return "", before_count, before_count, removed_count, "remove_lines contains a line not found in target instruction file"
 		}
 	}
 
@@ -533,10 +551,10 @@ rule_apply_line_edits :: proc(
 
 	// Net-zero growth rule at >= 80% of cap, and strict hard cap always.
 	if before_count * 10 >= line_cap * 8 && len(clean_adds) > removed_count {
-		return "", before_count, after_count, fmt.tprintf("instruction file is at %d/%d lines (>=80%% cap); net-zero growth requires removing at least %d line(s) when adding %d", before_count, line_cap, len(clean_adds), len(clean_adds))
+		return "", before_count, after_count, removed_count, fmt.tprintf("instruction file is at %d/%d lines (>=80%% cap); net-zero growth requires removing at least %d line(s) when adding %d", before_count, line_cap, len(clean_adds), len(clean_adds))
 	}
 	if after_count > line_cap {
-		return "", before_count, after_count, fmt.tprintf("instruction file would exceed %d-line cap (%d lines); remove or move lines first", line_cap, after_count)
+		return "", before_count, after_count, removed_count, fmt.tprintf("instruction file would exceed %d-line cap (%d lines); remove or move lines first", line_cap, after_count)
 	}
 
 	b := strings.builder_make(allocator)
@@ -553,7 +571,7 @@ rule_apply_line_edits :: proc(
 		wrote += 1
 	}
 	if wrote > 0 do strings.write_byte(&b, '\n')
-	return strings.to_string(b), before_count, after_count, ""
+	return strings.to_string(b), before_count, after_count, removed_count, ""
 }
 
 // ---- JSON store (<data_dir>/metrics/instruction-rules.json) ----
@@ -871,11 +889,8 @@ rule_refresh_citations_from_index :: proc(store: ^Rule_Store_Data) -> bool {
 	}
 
 	dirty := false
-	checked := 0
 	for &r in store.rules {
 		if r.status != "active" do continue
-		if checked >= 100 do break
-		checked += 1
 
 		best_ts := r.last_cited_ts
 		if r.rule_id != "" {
@@ -1340,7 +1355,7 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 		if rerr != "" do return fail(rerr), false
 		before_n, after_n: int
 		eerr: string
-		next_raw, before_n, after_n, eerr = rule_apply_line_edits(prev_raw, c.add_lines, c.remove_lines, line_cap, context.temp_allocator)
+		next_raw, before_n, after_n, _, eerr = rule_apply_line_edits(prev_raw, c.add_lines, c.remove_lines, line_cap, context.temp_allocator)
 		if eerr != "" do return fail(eerr), false
 		line_delta = after_n - before_n
 	}
@@ -1529,11 +1544,11 @@ rule_approve_apply :: proc(c: Rule_Approve, caller: Caller) -> (Result, bool) {
 	if rerr != "" do return fail(rerr), false
 
 	is_pure_removal := len(prop.add_lines) == 0 && len(prop.remove_lines) > 0
-	next_raw, _, _, eerr := rule_apply_line_edits(prev_raw, prop.add_lines, prop.remove_lines, line_cap, context.temp_allocator, allow_missing_removals = is_pure_removal)
+	next_raw, _, _, removed_n, eerr := rule_apply_line_edits(prev_raw, prop.add_lines, prop.remove_lines, line_cap, context.temp_allocator, allow_missing_removals = is_pure_removal)
 	if eerr != "" do return fail(eerr), false
 
 	cid: u64 = 0
-	if !is_pure_removal || next_raw != prev_raw {
+	if !is_pure_removal || removed_n > 0 {
 		why_str := prop.why != "" ? prop.why : prop.evidence
 		cerr: string
 		cid, cerr = rule_commit_file_and_ledger(base_dir, abs_path, rel_key, next_raw, prev_raw, prev_exists, "user", why_str, prop.diff_summary)

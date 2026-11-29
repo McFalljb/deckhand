@@ -18,7 +18,9 @@ mw_test_mu: sync.Mutex
 
 @(private = "file")
 mw_test_dir :: proc(name: string) -> string {
-	d := fmt.tprintf("%s/deckhand-mw-%s-%d", os.get_env("TMPDIR", context.temp_allocator), name, os.get_pid())
+	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if tmp == "" do tmp = "/tmp"
+	d := fmt.tprintf("%s/deckhand-mw-%s-%d", tmp, name, os.get_pid())
 	os.remove_all(d)
 	os.make_directory_all(d)
 	return strings.trim_right(d, "/")
@@ -572,4 +574,185 @@ memory_write_review_regressions :: proc(t: ^testing.T) {
 	testing.expect_value(t, ledger_count_recent_changes(.Memory, 86400, exclude_user = true), 2)
 	r_u3 := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Should hit cap 2/2"}, ctl)
 	testing.expect(t, !r_u3.ok && strings.contains(r_u3.error, "daily memory write limit"), r_u3.error)
+}
+
+@(test)
+memory_write_round2_simplifier_regressions :: proc(t: ^testing.T) {
+	sync.lock(&mw_test_mu)
+	defer sync.unlock(&mw_test_mu)
+	root := mw_test_dir("r2fixes")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	proj := fmt.tprintf("%s/proj", root)
+	work_acct := fmt.tprintf("%s/claude-work", root)
+	for d in ([]string{ddir, notes, proj, work_acct}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	old_cap := memory_daily_agent_cap
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	ledger_reset(ddir)
+	defer {
+		memory_write_fail_hook = nil
+		ledger_write_fail_hook = nil
+		memory_sync_reset()
+		ledger_reset()
+		memory_sync_cooldown = old_cooldown
+		memory_daily_agent_cap = old_cap
+		state = old_state
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+	}
+
+	state = {}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	state.settings.dial_atlas_memory = .Balanced
+
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	mem_dir := fmt.tprintf("%s/memory", notes)
+	os.make_directory_all(mem_dir)
+
+	// 1. Cross-file supersede: recall/fact.md -> full MEMORY.md overflowing back to recall/fact.md.
+	//    New entry MUST be present in recall/fact.md, old entry removed & archived in ARCHIVE.md, MEMORY.md untouched.
+	big := strings.repeat("x", 900, context.temp_allocator)
+	for i in 0 ..< 4 {
+		r_fill := run_command(Memory_Write{op = "add", target = "memory", kind = "fact", text = fmt.tprintf("Filler %d %s", i, big)}, ui)
+		testing.expectf(t, r_fill.ok, "fill MEMORY.md %d failed: %s", i, r_fill.error)
+	}
+	mem_before, _ := os.read_entire_file(fmt.tprintf("%s/MEMORY.md", mem_dir), context.temp_allocator)
+
+	r_rec := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Old recall fact before supersede"}, ui)
+	testing.expectf(t, r_rec.ok, "recall add failed: %s", r_rec.error)
+	d_rec, _ := mw_parse_data(t, r_rec.data)
+	old_id := mw_str(d_rec, "id")
+
+	r_ov := run_command(Memory_Write{
+		op      = "supersede",
+		id      = old_id,
+		version = 1,
+		target  = "memory",
+		kind    = "fact",
+		text    = fmt.tprintf("New replacement fact that overflows MEMORY %s", strings.repeat("y", 400, context.temp_allocator)),
+	}, ui)
+	testing.expectf(t, r_ov.ok, "overflowing supersede failed: %s", r_ov.error)
+	d_ov, _ := mw_parse_data(t, r_ov.data)
+	new_id := mw_str(d_ov, "id")
+	testing.expect(t, mw_bool(d_ov, "routed_to_recall"), "must report routed_to_recall")
+	testing.expect_value(t, mw_str(d_ov, "file"), "recall/fact.md")
+
+	recall_after, _ := os.read_entire_file(fmt.tprintf("%s/recall/fact.md", mem_dir), context.temp_allocator)
+	testing.expect(t, strings.contains(string(recall_after), new_id), "new entry MUST be present in recall/fact.md")
+	testing.expect(t, strings.contains(string(recall_after), "New replacement fact that overflows MEMORY"), "new text MUST be present in recall/fact.md")
+	testing.expect(t, !strings.contains(string(recall_after), old_id), "old entry MUST be removed from recall/fact.md")
+
+	arch_after, _ := os.read_entire_file(fmt.tprintf("%s/ARCHIVE.md", mem_dir), context.temp_allocator)
+	testing.expect(t, strings.contains(string(arch_after), old_id) && strings.contains(string(arch_after), new_id), "ARCHIVE.md must link old and new ids")
+
+	mem_after, _ := os.read_entire_file(fmt.tprintf("%s/MEMORY.md", mem_dir), context.temp_allocator)
+	testing.expect_value(t, string(mem_after), string(mem_before))
+
+	// 2. Multi-file rollback on disk write failure (symlinked ARCHIVE.md AND injected mid-Phase-1 write failure)
+	//    AND on ledger failure: all files restored to exact pre-op bytes, ledger_check 0 OOB, daily cap unchanged.
+	r_rb_add := run_command(Memory_Write{op = "add", target = "recall", kind = "lesson", text = "Rollback target entry"}, ctl)
+	testing.expectf(t, r_rb_add.ok, "rollback seed add failed: %s", r_rb_add.error)
+	d_rb, _ := mw_parse_data(t, r_rb_add.data)
+	rb_id := mw_str(d_rb, "id")
+
+	lesson_path := fmt.tprintf("%s/recall/lesson.md", mem_dir)
+	arch_path := fmt.tprintf("%s/ARCHIVE.md", mem_dir)
+	forgot_path := fmt.tprintf("%s/FORGOTTEN.md", mem_dir)
+	lesson_orig, _ := os.read_entire_file(lesson_path, context.temp_allocator)
+	arch_orig, _ := os.read_entire_file(arch_path, context.temp_allocator)
+	cap_before := ledger_count_recent_changes(.Memory, 86400, exclude_user = true)
+
+	// 2a. Symlinked FORGOTTEN.md fails closed with zero mutations and zero cap burned.
+	forgot_real := fmt.tprintf("%s/FORGOTTEN.real.md", mem_dir)
+	_ = os.write_entire_file(forgot_real, transmute([]u8)string("- decoy\n"))
+	_ = posix.symlink(strings.clone_to_cstring(forgot_real, context.temp_allocator), strings.clone_to_cstring(forgot_path, context.temp_allocator))
+	r_sym_arch := run_command(Memory_Write{op = "archive", id = rb_id, version = 1}, ui)
+	testing.expect(t, !r_sym_arch.ok, "archive with symlinked FORGOTTEN.md must fail")
+	_ = os.remove(forgot_path)
+	_ = os.remove(forgot_real)
+	lesson_now, _ := os.read_entire_file(lesson_path, context.temp_allocator)
+	arch_now, _ := os.read_entire_file(arch_path, context.temp_allocator)
+	testing.expect_value(t, string(lesson_now), string(lesson_orig))
+	testing.expect_value(t, string(arch_now), string(arch_orig))
+	testing.expect_value(t, ledger_count_recent_changes(.Memory, 86400, exclude_user = true), cap_before)
+
+	// 2b. Mid-Phase-1 write failure (ARCHIVE.md succeeds, lesson.md write fails): ARCHIVE.md restored to exact pre-op bytes.
+	memory_write_fail_hook = proc(path: string) -> bool {
+		return strings.has_suffix(path, "/recall/lesson.md")
+	}
+	r_disk_fail := run_command(Memory_Write{op = "archive", id = rb_id, version = 1}, ctl)
+	memory_write_fail_hook = nil
+	testing.expect(t, !r_disk_fail.ok, "archive with disk write failure on 2nd file must fail")
+	lesson_now, _ = os.read_entire_file(lesson_path, context.temp_allocator)
+	arch_now, _ = os.read_entire_file(arch_path, context.temp_allocator)
+	testing.expect_value(t, string(lesson_now), string(lesson_orig))
+	testing.expect_value(t, string(arch_now), string(arch_orig))
+	testing.expect_value(t, ledger_count_recent_changes(.Memory, 86400, exclude_user = true), cap_before)
+	r_chk1 := run_command(Ledger_Check{kind = "memory"}, ui)
+	testing.expectf(t, r_chk1.ok && strings.contains(r_chk1.data, `"out_of_band":[]`), "ledger_check after disk rollback must be clean: %s", r_chk1.data)
+
+	// 2c. Phase-2 ledger failure: all dirty files restored to exact pre-op bytes, ledger_check 0 OOB, cap unchanged.
+	ledger_write_fail_hook = proc() -> bool { return true }
+	r_led_fail := run_command(Memory_Write{op = "archive", id = rb_id, version = 1}, ctl)
+	ledger_write_fail_hook = nil
+	testing.expect(t, !r_led_fail.ok, "archive with ledger write failure must fail")
+	lesson_now, _ = os.read_entire_file(lesson_path, context.temp_allocator)
+	arch_now, _ = os.read_entire_file(arch_path, context.temp_allocator)
+	testing.expect_value(t, string(lesson_now), string(lesson_orig))
+	testing.expect_value(t, string(arch_now), string(arch_orig))
+	testing.expect_value(t, ledger_count_recent_changes(.Memory, 86400, exclude_user = true), cap_before)
+	r_chk2 := run_command(Ledger_Check{kind = "memory"}, ui)
+	testing.expectf(t, r_chk2.ok && strings.contains(r_chk2.data, `"out_of_band":[]`), "ledger_check after ledger rollback must be clean: %s", r_chk2.data)
+
+	// 3. memory_loaded with legacy Claude_Record (account = "", harness = .Pi) when Settings.claude_account_default
+	//    points to a different Work account: no cross-account leak into Work tab or Control, and harness normalized to "claude".
+	state.settings.claude_accounts = make([dynamic]Claude_Account_Setting, context.temp_allocator)
+	append(&state.settings.claude_accounts, Claude_Account_Setting{label = "Work", dir = work_acct, added = true})
+	state.settings.claude_account_default = work_acct
+
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	state.claude_history = make([dynamic]Claude_Record, context.temp_allocator)
+	append(&state.projects, Project{id = 1, name = "proj", cwd = proj})
+
+	tabs_work := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_work, Tab{id = 301, kind = Claude_Tab{harness = .Claude, account = work_acct}})
+	append(&tabs_work, Tab{id = 302, kind = Claude_Tab{harness = .Claude, account = ""}}) // legacy env-default tab
+	append(&state.open_sessions, Open_Session{id = 30, project_id = 1, cwd = proj, agent = .Claude, tabs = tabs_work})
+
+	append(&state.claude_history, Claude_Record{id = "sess-legacy", cwd = proj, project = proj, account = "", title = "Legacy Env Default Secret", used = 1700000400, harness = .Pi})
+	append(&state.claude_history, Claude_Record{id = "sess-work", cwd = proj, project = proj, account = work_acct, title = "Work Account Session", used = 1700000300, harness = .Claude})
+
+	// Work tab must NOT see legacy env-default session.
+	r_work_tab := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 301})
+	testing.expectf(t, r_work_tab.ok, "work tab memory_loaded failed: %s", r_work_tab.error)
+	testing.expect(t, strings.contains(r_work_tab.data, "Work Account Session"), "work tab sees work session")
+	testing.expect(t, !strings.contains(r_work_tab.data, "Legacy Env Default Secret"), "work tab must NOT see legacy env-default session")
+
+	// Control (scoped to Settings.claude_account_default = Work) must NOT see legacy env-default session.
+	r_ctl_work := run_command(Memory_Loaded{}, ctl)
+	testing.expectf(t, r_ctl_work.ok, "ctl memory_loaded failed: %s", r_ctl_work.error)
+	testing.expect(t, strings.contains(r_ctl_work.data, "Work Account Session"), "ctl sees default Work session")
+	testing.expect(t, !strings.contains(r_ctl_work.data, "Legacy Env Default Secret"), "ctl must NOT see legacy env-default session")
+
+	// Legacy tab (account = "") stays scoped to env_default(.Claude): sees legacy session (with harness normalized to "claude"), NOT Work session.
+	r_leg_tab := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 302})
+	testing.expectf(t, r_leg_tab.ok, "legacy tab memory_loaded failed: %s", r_leg_tab.error)
+	testing.expect(t, strings.contains(r_leg_tab.data, "Legacy Env Default Secret"), "legacy tab sees legacy env-default session")
+	testing.expect(t, strings.contains(r_leg_tab.data, `"harness":"claude"`), "legacy .Pi Claude_Record harness normalized to claude")
+	testing.expect(t, !strings.contains(r_leg_tab.data, "Work Account Session"), "legacy tab must NOT see Work session")
+
+	// 4. U+2028 (Line Separator) and U+2029 (Paragraph Separator) rejected by memory_scan_write_text.
+	testing.expect(t, memory_scan_write_text("Line\u2028separator") != "", "U+2028 must be rejected")
+	testing.expect(t, memory_scan_write_text("Para\u2029separator") != "", "U+2029 must be rejected")
 }

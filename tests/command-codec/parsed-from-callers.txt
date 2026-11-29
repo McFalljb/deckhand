@@ -380,7 +380,6 @@ Memory_Search.project_id
 Memory_Search.query
 Memory_Search.since
 Memory_Search.until
-Memory_Write.forget
 Memory_Write.id
 Memory_Write.kind
 Memory_Write.locked

@@ -41,7 +41,6 @@ Memory_Write :: struct {
 	why:     string `cmd:"omit,red=bytes"`,
 	locked:  bool   `cmd:"omit"`,
 	unlock:  bool   `cmd:"omit"`,
-	forget:  bool   `cmd:"omit"`,
 }
 
 Remember :: struct {
@@ -69,6 +68,10 @@ memory_daily_agent_cap := MEMORY_DAILY_AGENT_WRITE_CAP
 
 @(private = "file")
 memory_write_mu: sync.Mutex
+
+// Test hook: if non-nil, called right before memory_write_atomic writes a file.
+@(private)
+memory_write_fail_hook: proc(path: string) -> bool
 
 // ---- entry model & formatting ----
 
@@ -311,6 +314,9 @@ memory_path_has_dotdot :: proc(path: string) -> bool {
 
 @(private = "file")
 memory_write_atomic :: proc(mem_dir, path, body: string) -> (ok: bool, err: string) {
+	if memory_write_fail_hook != nil && memory_write_fail_hook(path) {
+		return false, "injected memory write failure"
+	}
 	if mem_dir == "" || path == "" do return false, "invalid path"
 	if memory_path_has_dotdot(path) do return false, "refused path traversal outside memory directory"
 	base := filepath.base(path)
@@ -410,7 +416,7 @@ MEMORY_INJECTION_MARKERS := [?]string{
 @(private = "file")
 memory_is_space_rune :: proc(r: rune) -> bool {
 	if r == ' ' || r == '\t' || r == '\n' || r == '\r' do return true
-	if r == 0x00a0 || (r >= 0x2000 && r <= 0x200a) || r == 0x202f || r == 0x205f || r == 0x3000 do return true
+	if r == 0x00a0 || (r >= 0x2000 && r <= 0x200a) || r == 0x2028 || r == 0x2029 || r == 0x202f || r == 0x205f || r == 0x3000 do return true
 	return false
 }
 
@@ -485,7 +491,7 @@ memory_scan_write_text :: proc(text: string) -> string {
 			return "refused: contains invisible or control characters"
 		}
 		if (r >= 0x200b && r <= 0x200f) ||
-		   (r >= 0x202a && r <= 0x202e) ||
+		   (r >= 0x2028 && r <= 0x202e) ||
 		   (r >= 0x2060 && r <= 0x206f) ||
 		   r == 0x061c ||
 		   r == 0xfeff ||
@@ -671,39 +677,180 @@ memory_who_label :: proc(caller: Caller) -> string {
 	return "agent"
 }
 
-// Records a pre-existing file baseline (if not yet tracked in ledger) before mutating it so
-// the subsequent post-write ledger_record_internal populates prev_snapshot_path for Undo.
+// ---- path-keyed staged file batch & 2-phase commit ----
+
 @(private = "file")
-memory_ledger_baseline_if_needed :: proc(rel, abs_path: string) {
-	lid := fmt.tprintf("memory:%s", rel)
-	if ledger_has_entry(lid) do return
-	if !os.exists(abs_path) do return
-	_, _, _ = ledger_record_internal(lid, .Memory, abs_path, "baseline", "initial pre-write snapshot", "baseline")
+Memory_Staged_File :: struct {
+	rel:         string,
+	abs:         string,
+	prev_exists: bool,
+	prev_raw:    string,
+	lines:       [dynamic]string,
+	next_raw:    string,
+	summary:     string,
+	primary:     bool,
+	dirty:       bool,
 }
 
 @(private = "file")
-memory_ledger_record_file :: proc(rel, abs_path, who, why, diff_summary: string) -> (change_id: u64, err: string) {
-	lid := fmt.tprintf("memory:%s", rel)
-	entry, ok, lerr := ledger_record_internal(lid, .Memory, abs_path, who, why, diff_summary)
-	if !ok do return 0, lerr
-	return entry.change_id, ""
+Memory_File_Batch :: struct {
+	mem_dir:     string,
+	files:       [8]Memory_Staged_File,
+	count:       int,
+	dirty_order: [8]int,
+	dirty_count: int,
 }
 
 @(private = "file")
-memory_append_line_to_file :: proc(mem_dir, abs_path, rel, line, who, why, diff_summary: string) -> (change_id: u64, prev_raw: string, prev_exists: bool, err: string) {
-	raw, exists, rerr := memory_read_text_nofollow(abs_path)
-	if rerr != "" do return 0, "", false, rerr
-	if exists do memory_ledger_baseline_if_needed(rel, abs_path)
-	lines := memory_split_lines_keep(raw)
-	append(&lines, line)
-	next := memory_join_lines(lines[:])
-	if wok, werr := memory_write_atomic(mem_dir, abs_path, next); !wok do return 0, "", false, werr
-	cid, lerr := memory_ledger_record_file(rel, abs_path, who, why, diff_summary)
-	if lerr != "" {
-		memory_restore_file(mem_dir, abs_path, raw, exists)
-		return 0, "", false, lerr
+memory_batch_seed_loc :: proc(b: ^Memory_File_Batch, loc: Memory_Located) -> int {
+	for i in 0 ..< b.count {
+		if b.files[i].abs == loc.path do return i
 	}
-	return cid, raw, exists, ""
+	ix := b.count
+	b.files[ix] = Memory_Staged_File{
+		rel         = loc.rel,
+		abs         = loc.path,
+		prev_exists = true,
+		prev_raw    = loc.raw,
+		lines       = loc.lines,
+	}
+	b.count += 1
+	return ix
+}
+
+@(private = "file")
+memory_batch_load :: proc(b: ^Memory_File_Batch, rel, abs: string) -> (ix: int, err: string) {
+	for i in 0 ..< b.count {
+		if b.files[i].abs == abs do return i, ""
+	}
+	if b.count >= len(b.files) do return -1, "internal error: memory batch capacity exceeded"
+	raw, exists, rerr := memory_read_text_nofollow(abs)
+	if rerr != "" do return -1, rerr
+	ix = b.count
+	b.files[ix] = Memory_Staged_File{
+		rel         = rel,
+		abs         = abs,
+		prev_exists = exists,
+		prev_raw    = raw,
+		lines       = memory_split_lines_keep(raw),
+	}
+	b.count += 1
+	return ix, ""
+}
+
+// Pure preview of `lines` with either `lines[replace_ix]` replaced by `new_line` (when
+// replace_ix >= 0) or `new_line` appended (when replace_ix < 0). Does not mutate `lines`.
+@(private = "file")
+memory_join_with_edit :: proc(lines: []string, replace_ix: int, new_line: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	wrote := false
+	for l, i in lines {
+		if wrote do strings.write_byte(&b, '\n')
+		strings.write_string(&b, i == replace_ix ? new_line : l)
+		wrote = true
+	}
+	if replace_ix < 0 && new_line != "" {
+		if wrote do strings.write_byte(&b, '\n')
+		strings.write_string(&b, new_line)
+		wrote = true
+	}
+	if wrote do strings.write_byte(&b, '\n')
+	return strings.to_string(b)
+}
+
+@(private = "file")
+memory_batch_mark_dirty :: proc(b: ^Memory_File_Batch, ix: int, next_raw, summary: string, primary: bool) {
+	f := &b.files[ix]
+	f.next_raw = next_raw
+	f.summary = summary
+	f.primary = primary
+	if !f.dirty {
+		f.dirty = true
+		b.dirty_order[b.dirty_count] = ix
+		b.dirty_count += 1
+	}
+}
+
+@(private = "file")
+memory_locate_for_cas :: proc(mem_dir, id: string, version: int, is_local: bool) -> (loc: Memory_Located, err: string) {
+	loc, err = memory_locate_entry(mem_dir, id)
+	if err != "" do return {}, err
+	if !loc.found do return {}, "memory entry not found"
+	if loc.entry.version != version {
+		return {}, fmt.tprintf("version conflict: expected v%d, current is v%d", version, loc.entry.version)
+	}
+	if loc.entry.locked && !is_local {
+		return {}, "entry is locked; only the local user can edit or unlock it"
+	}
+	return loc, ""
+}
+
+@(private = "file")
+memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary_cid: u64, err: string) {
+	if b.dirty_count == 0 do return 0, ""
+
+	// Phase 0: record baselines for pre-existing untracked files in ONE atomic ledger batch BEFORE mutating any file.
+	baselines := make([dynamic]Ledger_Record_Item, 0, b.dirty_count, context.temp_allocator)
+	for i in 0 ..< b.dirty_count {
+		f := &b.files[b.dirty_order[i]]
+		if !f.prev_exists do continue
+		lid := fmt.tprintf("memory:%s", f.rel)
+		if ledger_has_entry(lid) do continue
+		append(&baselines, Ledger_Record_Item{
+			id           = lid,
+			kind         = .Memory,
+			path         = f.abs,
+			who          = "baseline",
+			why          = "initial pre-write snapshot",
+			diff_summary = "baseline",
+		})
+	}
+	if len(baselines) > 0 {
+		if _, bok, berr := ledger_record_batch_internal(baselines[:]); !bok {
+			return 0, berr
+		}
+	}
+
+	// Phase 1: write dirty files in crash-safe dirty_order; rollback 0..k-1 on failure.
+	for k in 0 ..< b.dirty_count {
+		f := &b.files[b.dirty_order[k]]
+		if wok, werr := memory_write_atomic(b.mem_dir, f.abs, f.next_raw); !wok {
+			for j := k - 1; j >= 0; j -= 1 {
+				prev := &b.files[b.dirty_order[j]]
+				memory_restore_file(b.mem_dir, prev.abs, prev.prev_raw, prev.prev_exists)
+			}
+			return 0, werr
+		}
+	}
+
+	// Phase 2: record all dirty files in ONE atomic ledger batch; rollback ALL files on failure.
+	items := make([dynamic]Ledger_Record_Item, 0, b.dirty_count, context.temp_allocator)
+	primary_pos := 0
+	for k in 0 ..< b.dirty_count {
+		f := &b.files[b.dirty_order[k]]
+		if f.primary do primary_pos = k
+		append(&items, Ledger_Record_Item{
+			id           = fmt.tprintf("memory:%s", f.rel),
+			kind         = .Memory,
+			path         = f.abs,
+			who          = who,
+			why          = why,
+			diff_summary = f.summary,
+		})
+	}
+	entries, lok, lerr := ledger_record_batch_internal(items[:])
+	if !lok {
+		for j := b.dirty_count - 1; j >= 0; j -= 1 {
+			prev := &b.files[b.dirty_order[j]]
+			memory_restore_file(b.mem_dir, prev.abs, prev.prev_raw, prev.prev_exists)
+		}
+		return 0, lerr
+	}
+
+	// Phase 3: kick background index sync and return primary change_id.
+	memory_sync_trigger()
+	if primary_pos < len(entries) do primary_cid = entries[primary_pos].change_id
+	return primary_cid, ""
 }
 
 // ---- command handlers ----
@@ -813,6 +960,8 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 		}
 	}
 
+	batch := Memory_File_Batch{mem_dir = mem_dir}
+
 	switch op {
 	case "add":
 		target := target_req != "" ? target_req : "memory"
@@ -849,11 +998,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 
 		abs_path, rel, tier := memory_target_path(mem_dir, target, kind)
 		cap_chars := memory_cap_for_target(target)
-		raw, exists, rerr := memory_read_text_nofollow(abs_path)
-		if rerr != "" do return fail(rerr), false
-		lines := memory_split_lines_keep(raw)
-		append(&lines, line)
-		next := memory_join_lines(lines[:])
+		ix, berr := memory_batch_load(&batch, rel, abs_path)
+		if berr != "" do return fail(berr), false
+		next := memory_join_with_edit(batch.files[ix].lines[:], -1, line)
 
 		// Hard cap enforcement on Loaded tier: auto-route overflow to Recall.
 		if cap_chars > 0 && utf8.rune_count_in_string(next) > cap_chars {
@@ -862,34 +1009,20 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 			abs_path, rel, tier = memory_target_path(mem_dir, "recall", kind)
 			routed_to_recall = true
 			note = fmt.tprintf("Loaded tier (%s) is at its %d-char cap; routed entry to %s", orig_rel, cap_chars, rel)
-			raw, exists, rerr = memory_read_text_nofollow(abs_path)
-			if rerr != "" do return fail(rerr), false
-			lines = memory_split_lines_keep(raw)
-			append(&lines, line)
-			next = memory_join_lines(lines[:])
+			ix, berr = memory_batch_load(&batch, rel, abs_path)
+			if berr != "" do return fail(berr), false
+			next = memory_join_with_edit(batch.files[ix].lines[:], -1, line)
 		}
 
-		if exists do memory_ledger_baseline_if_needed(rel, abs_path)
-		if wok, werr := memory_write_atomic(mem_dir, abs_path, next); !wok do return fail(werr), false
-		cid, lerr := memory_ledger_record_file(rel, abs_path, who, why, fmt.tprintf("add ^%s (%s)", new_entry.id, rel))
-		if lerr != "" {
-			memory_restore_file(mem_dir, abs_path, raw, exists)
-			return fail(lerr), false
-		}
-		memory_sync_trigger()
+		memory_batch_mark_dirty(&batch, ix, next, fmt.tprintf("add ^%s (%s)", new_entry.id, rel), primary = true)
+		cid, cerr := memory_batch_commit(&batch, who, why)
+		if cerr != "" do return fail(cerr), false
 
 		return memory_write_ok_result(new_entry.id, "", new_entry.version, tier, target, rel, routed_to_recall, false, false, utf8.rune_count_in_string(next), cid, note), false
 
 	case "update":
-		loc, lerr := memory_locate_entry(mem_dir, id_req)
+		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
-		if !loc.found do return fail("memory entry not found"), false
-		if loc.entry.version != c.version {
-			return fail(fmt.tprintf("version conflict: expected v%d, current is v%d", c.version, loc.entry.version)), false
-		}
-		if loc.entry.locked && !is_local {
-			return fail("entry is locked; only the local user can edit or unlock it"), false
-		}
 		if !is_local && loc.tier == "loaded" && dial == .Strict {
 			return fail("strict mode requires user approval for loaded memory"), false
 		}
@@ -909,63 +1042,38 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 		}
 
 		new_line := memory_format_entry(updated)
-		loc.lines[loc.line_ix] = new_line
-		next := memory_join_lines(loc.lines[:])
+		loc_ix := memory_batch_seed_loc(&batch, loc)
+		next := memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, new_line)
 
 		cap_chars := memory_cap_for_target(loc.target)
-		routed_to_recall := false
-		note := ""
-		out_tier := loc.tier
-		out_target := loc.target
-		out_rel := loc.rel
-
 		if cap_chars > 0 && utf8.rune_count_in_string(next) > cap_chars {
-			// Overflow on Loaded update: write to Recall FIRST so a write error never loses the entry.
-			orig_rel := loc.rel
+			// Overflow on Loaded update: crash-safe order is recall_ix first, then loc_ix.
 			recall_abs, recall_rel, recall_tier := memory_target_path(mem_dir, "recall", updated.kind)
-			cid, recall_prev, recall_existed, aerr := memory_append_line_to_file(mem_dir, recall_abs, recall_rel, new_line, who, why, fmt.tprintf("update ^%s (routed to %s)", updated.id, recall_rel))
-			if aerr != "" do return fail(aerr), false
+			recall_ix, rerr := memory_batch_load(&batch, recall_rel, recall_abs)
+			if rerr != "" do return fail(rerr), false
+			recall_next := memory_join_with_edit(batch.files[recall_ix].lines[:], -1, new_line)
 
-			ordered_remove(&loc.lines, loc.line_ix)
-			shrunk := memory_join_lines(loc.lines[:])
-			memory_ledger_baseline_if_needed(loc.rel, loc.path)
-			if wok, werr := memory_write_atomic(mem_dir, loc.path, shrunk); !wok {
-				memory_restore_file(mem_dir, recall_abs, recall_prev, recall_existed)
-				return fail(werr), false
-			}
-			if _, serr := memory_ledger_record_file(loc.rel, loc.path, who, why, fmt.tprintf("aux: move ^%s to recall", updated.id)); serr != "" {
-				memory_restore_file(mem_dir, loc.path, loc.raw, true)
-				memory_restore_file(mem_dir, recall_abs, recall_prev, recall_existed)
-				return fail(serr), false
-			}
-			memory_sync_trigger()
-			routed_to_recall = true
-			note = fmt.tprintf("Loaded tier (%s) exceeded %d-char cap on update; moved entry to %s", orig_rel, cap_chars, recall_rel)
-			rraw, _, _ := memory_read_text_nofollow(recall_abs)
-			return memory_write_ok_result(updated.id, "", updated.version, recall_tier, "recall", recall_rel, routed_to_recall, false, false, utf8.rune_count_in_string(rraw), cid, note), false
+			ordered_remove(&batch.files[loc_ix].lines, loc.line_ix)
+			shrunk := memory_join_lines(batch.files[loc_ix].lines[:])
+
+			memory_batch_mark_dirty(&batch, recall_ix, recall_next, fmt.tprintf("update ^%s (routed to %s)", updated.id, recall_rel), primary = true)
+			memory_batch_mark_dirty(&batch, loc_ix, shrunk, fmt.tprintf("aux: move ^%s to recall", updated.id), primary = false)
+
+			cid, cerr := memory_batch_commit(&batch, who, why)
+			if cerr != "" do return fail(cerr), false
+			note := fmt.tprintf("Loaded tier (%s) exceeded %d-char cap on update; moved entry to %s", loc.rel, cap_chars, recall_rel)
+			return memory_write_ok_result(updated.id, "", updated.version, recall_tier, "recall", recall_rel, true, false, false, utf8.rune_count_in_string(recall_next), cid, note), false
 		}
 
-		memory_ledger_baseline_if_needed(loc.rel, loc.path)
-		if wok, werr := memory_write_atomic(mem_dir, loc.path, next); !wok do return fail(werr), false
-		cid, rec_err := memory_ledger_record_file(loc.rel, loc.path, who, why, fmt.tprintf("update ^%s v%d (%s)", updated.id, updated.version, loc.rel))
-		if rec_err != "" {
-			memory_restore_file(mem_dir, loc.path, loc.raw, true)
-			return fail(rec_err), false
-		}
-		memory_sync_trigger()
+		memory_batch_mark_dirty(&batch, loc_ix, next, fmt.tprintf("update ^%s v%d (%s)", updated.id, updated.version, loc.rel), primary = true)
+		cid, cerr := memory_batch_commit(&batch, who, why)
+		if cerr != "" do return fail(cerr), false
 
-		return memory_write_ok_result(updated.id, "", updated.version, out_tier, out_target, out_rel, routed_to_recall, false, false, utf8.rune_count_in_string(next), cid, note), false
+		return memory_write_ok_result(updated.id, "", updated.version, loc.tier, loc.target, loc.rel, false, false, false, utf8.rune_count_in_string(next), cid, ""), false
 
 	case "supersede":
-		loc, lerr := memory_locate_entry(mem_dir, id_req)
+		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
-		if !loc.found do return fail("memory entry not found"), false
-		if loc.entry.version != c.version {
-			return fail(fmt.tprintf("version conflict: expected v%d, current is v%d", c.version, loc.entry.version)), false
-		}
-		if loc.entry.locked && !is_local {
-			return fail("entry is locked; only the local user can edit or unlock it"), false
-		}
 
 		target := target_req != "" ? target_req : loc.target
 		kind := kind_req != "" ? kind_req : loc.entry.kind
@@ -1000,102 +1108,66 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 		}
 		new_line := memory_format_entry(new_entry)
 
-		arch_path := fmt.tprintf("%s/ARCHIVE.md", mem_dir)
-		arch_line := fmt.tprintf("%s (superseded by ^%s on %s)", memory_format_entry(loc.entry), new_entry.id, memory_today_utc())
+		loc_ix := memory_batch_seed_loc(&batch, loc)
 
+		// Resolve final destination BEFORE staging writes so overflow back to loc.path
+		// (e.g. recall/fact.md -> full MEMORY.md -> recall/fact.md) collapses cleanly to dest_ix == loc_ix.
 		dest_abs, dest_rel, dest_tier := memory_target_path(mem_dir, target, kind)
 		cap_chars := memory_cap_for_target(target)
-
-		if dest_abs == loc.path {
-			loc.lines[loc.line_ix] = new_line
-			next := memory_join_lines(loc.lines[:])
-			if !(cap_chars > 0 && utf8.rune_count_in_string(next) > cap_chars) {
-				// Same-file atomic replace: append to ARCHIVE.md, then replace line in loc.path.
-				_, arch_prev, arch_existed, aerr := memory_append_line_to_file(mem_dir, arch_path, "ARCHIVE.md", arch_line, who, why, fmt.tprintf("supersede ^%s -> ^%s", loc.entry.id, new_entry.id))
-				if aerr != "" do return fail(aerr), false
-
-				memory_ledger_baseline_if_needed(loc.rel, loc.path)
-				if wok, werr := memory_write_atomic(mem_dir, loc.path, next); !wok {
-					memory_restore_file(mem_dir, arch_path, arch_prev, arch_existed)
-					return fail(werr), false
-				}
-				cid, rec_err := memory_ledger_record_file(loc.rel, loc.path, who, why, fmt.tprintf("supersede ^%s -> ^%s", loc.entry.id, new_entry.id))
-				if rec_err != "" {
-					memory_restore_file(mem_dir, loc.path, loc.raw, true)
-					memory_restore_file(mem_dir, arch_path, arch_prev, arch_existed)
-					return fail(rec_err), false
-				}
-				memory_sync_trigger()
-				return memory_write_ok_result(new_entry.id, loc.entry.id, new_entry.version, dest_tier, target, dest_rel, routed_to_recall, true, false, utf8.rune_count_in_string(next), cid, note), false
+		if cap_chars > 0 {
+			cand_next := ""
+			if dest_abs == loc.path {
+				cand_next = memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, new_line)
+			} else {
+				cand_ix, cerr := memory_batch_load(&batch, dest_rel, dest_abs)
+				if cerr != "" do return fail(cerr), false
+				cand_next = memory_join_with_edit(batch.files[cand_ix].lines[:], -1, new_line)
 			}
-			// Overflow on same-file supersede: route replacement to Recall (cross-file path below).
-			orig_rel := loc.rel
-			target = "recall"
-			dest_abs, dest_rel, dest_tier = memory_target_path(mem_dir, "recall", kind)
-			cap_chars = 0
-			routed_to_recall = true
-			note = fmt.tprintf("Loaded tier (%s) exceeded %d-char cap on supersede; routed ^%s to %s", orig_rel, memory_cap_for_target(loc.target), new_entry.id, dest_rel)
+			if utf8.rune_count_in_string(cand_next) > cap_chars {
+				orig_rel := dest_rel
+				target = "recall"
+				dest_abs, dest_rel, dest_tier = memory_target_path(mem_dir, "recall", kind)
+				routed_to_recall = true
+				note = fmt.tprintf("Loaded tier (%s) exceeded %d-char cap on supersede; routed ^%s to %s", orig_rel, cap_chars, new_entry.id, dest_rel)
+			}
 		}
 
-		// Cross-file supersede: write NEW entry to dest_abs FIRST, then remove old from loc.path, then append ARCHIVE.md.
-		dest_raw, dest_exists, derr2 := memory_read_text_nofollow(dest_abs)
+		dest_ix, derr2 := memory_batch_load(&batch, dest_rel, dest_abs)
 		if derr2 != "" do return fail(derr2), false
-		dest_lines := memory_split_lines_keep(dest_raw)
-		append(&dest_lines, new_line)
-		dest_next := memory_join_lines(dest_lines[:])
-		if cap_chars > 0 && utf8.rune_count_in_string(dest_next) > cap_chars {
-			orig_rel := dest_rel
-			target = "recall"
-			dest_abs, dest_rel, dest_tier = memory_target_path(mem_dir, "recall", kind)
-			routed_to_recall = true
-			note = fmt.tprintf("Loaded tier (%s) is at its %d-char cap; routed ^%s to %s", orig_rel, cap_chars, new_entry.id, dest_rel)
-			dest_raw, dest_exists, derr2 = memory_read_text_nofollow(dest_abs)
-			if derr2 != "" do return fail(derr2), false
-			dest_lines = memory_split_lines_keep(dest_raw)
-			append(&dest_lines, new_line)
-			dest_next = memory_join_lines(dest_lines[:])
+
+		arch_path := fmt.tprintf("%s/ARCHIVE.md", mem_dir)
+		arch_ix, aerr := memory_batch_load(&batch, "ARCHIVE.md", arch_path)
+		if aerr != "" do return fail(aerr), false
+		arch_line := fmt.tprintf("%s (superseded by ^%s on %s)", memory_format_entry(loc.entry), new_entry.id, memory_today_utc())
+		arch_next := memory_join_with_edit(batch.files[arch_ix].lines[:], -1, arch_line)
+		sup_summary := fmt.tprintf("supersede ^%s -> ^%s", loc.entry.id, new_entry.id)
+
+		out_chars := 0
+		if dest_ix == loc_ix {
+			// Same-file supersede (including recall -> full Loaded -> same recall): ARCHIVE.md, then loc_ix.
+			dest_next := memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, new_line)
+			memory_batch_mark_dirty(&batch, arch_ix, arch_next, sup_summary, primary = false)
+			memory_batch_mark_dirty(&batch, loc_ix, dest_next, sup_summary, primary = true)
+			out_chars = utf8.rune_count_in_string(dest_next)
+		} else {
+			// Cross-file supersede: dest_ix, then ARCHIVE.md, then loc_ix.
+			dest_next := memory_join_with_edit(batch.files[dest_ix].lines[:], -1, new_line)
+			ordered_remove(&batch.files[loc_ix].lines, loc.line_ix)
+			shrunk := memory_join_lines(batch.files[loc_ix].lines[:])
+			memory_batch_mark_dirty(&batch, dest_ix, dest_next, sup_summary, primary = true)
+			memory_batch_mark_dirty(&batch, arch_ix, arch_next, sup_summary, primary = false)
+			memory_batch_mark_dirty(&batch, loc_ix, shrunk, fmt.tprintf("aux: remove superseded ^%s", loc.entry.id), primary = false)
+			out_chars = utf8.rune_count_in_string(dest_next)
 		}
 
-		if dest_exists do memory_ledger_baseline_if_needed(dest_rel, dest_abs)
-		if wok, werr := memory_write_atomic(mem_dir, dest_abs, dest_next); !wok do return fail(werr), false
-		cid, rec_err := memory_ledger_record_file(dest_rel, dest_abs, who, why, fmt.tprintf("supersede ^%s -> ^%s", loc.entry.id, new_entry.id))
-		if rec_err != "" {
-			memory_restore_file(mem_dir, dest_abs, dest_raw, dest_exists)
-			return fail(rec_err), false
-		}
+		cid, cerr := memory_batch_commit(&batch, who, why)
+		if cerr != "" do return fail(cerr), false
 
-		ordered_remove(&loc.lines, loc.line_ix)
-		shrunk := memory_join_lines(loc.lines[:])
-		memory_ledger_baseline_if_needed(loc.rel, loc.path)
-		if wok, werr := memory_write_atomic(mem_dir, loc.path, shrunk); !wok {
-			memory_restore_file(mem_dir, dest_abs, dest_raw, dest_exists)
-			return fail(werr), false
-		}
-		if _, serr := memory_ledger_record_file(loc.rel, loc.path, who, why, fmt.tprintf("aux: remove superseded ^%s", loc.entry.id)); serr != "" {
-			memory_restore_file(mem_dir, loc.path, loc.raw, true)
-			memory_restore_file(mem_dir, dest_abs, dest_raw, dest_exists)
-			return fail(serr), false
-		}
-
-		if _, _, _, aerr := memory_append_line_to_file(mem_dir, arch_path, "ARCHIVE.md", arch_line, who, why, fmt.tprintf("supersede ^%s -> ^%s", loc.entry.id, new_entry.id)); aerr != "" {
-			memory_restore_file(mem_dir, loc.path, loc.raw, true)
-			memory_restore_file(mem_dir, dest_abs, dest_raw, dest_exists)
-			return fail(aerr), false
-		}
-
-		memory_sync_trigger()
-		return memory_write_ok_result(new_entry.id, loc.entry.id, new_entry.version, dest_tier, target, dest_rel, routed_to_recall, true, false, utf8.rune_count_in_string(dest_next), cid, note), false
+		return memory_write_ok_result(new_entry.id, loc.entry.id, new_entry.version, dest_tier, target, dest_rel, routed_to_recall, true, false, out_chars, cid, note), false
 
 	case "archive":
-		loc, lerr := memory_locate_entry(mem_dir, id_req)
+		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
-		if !loc.found do return fail("memory entry not found"), false
-		if loc.entry.version != c.version {
-			return fail(fmt.tprintf("version conflict: expected v%d, current is v%d", c.version, loc.entry.version)), false
-		}
-		if loc.entry.locked && !is_local {
-			return fail("entry is locked; only the local user can edit or unlock it"), false
-		}
 		if !is_local && loc.tier == "loaded" && dial == .Strict {
 			return fail("strict mode requires user approval for loaded memory"), false
 		}
@@ -1104,40 +1176,34 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 		}
 
 		today := memory_today_utc()
-		// 1. Append to ARCHIVE.md (archive-never-delete).
+		loc_ix := memory_batch_seed_loc(&batch, loc)
+
 		arch_path := fmt.tprintf("%s/ARCHIVE.md", mem_dir)
-		arch_line := fmt.tprintf("%s (archived %s)", memory_format_entry(loc.entry), today)
-		_, arch_prev, arch_existed, aerr := memory_append_line_to_file(mem_dir, arch_path, "ARCHIVE.md", arch_line, who, why, fmt.tprintf("archive ^%s", loc.entry.id))
+		arch_ix, aerr := memory_batch_load(&batch, "ARCHIVE.md", arch_path)
 		if aerr != "" do return fail(aerr), false
+		arch_line := fmt.tprintf("%s (archived %s)", memory_format_entry(loc.entry), today)
+		arch_next := memory_join_with_edit(batch.files[arch_ix].lines[:], -1, arch_line)
 
-		// 2. Remove from active file ONLY after ARCHIVE.md append succeeded.
-		ordered_remove(&loc.lines, loc.line_ix)
-		shrunk := memory_join_lines(loc.lines[:])
-		memory_ledger_baseline_if_needed(loc.rel, loc.path)
-		if wok, werr := memory_write_atomic(mem_dir, loc.path, shrunk); !wok {
-			memory_restore_file(mem_dir, arch_path, arch_prev, arch_existed)
-			return fail(werr), false
-		}
-		cid, rec_err := memory_ledger_record_file(loc.rel, loc.path, who, why, fmt.tprintf("archive ^%s (%s)", loc.entry.id, loc.rel))
-		if rec_err != "" {
-			memory_restore_file(mem_dir, loc.path, loc.raw, true)
-			memory_restore_file(mem_dir, arch_path, arch_prev, arch_existed)
-			return fail(rec_err), false
-		}
+		ordered_remove(&batch.files[loc_ix].lines, loc.line_ix)
+		shrunk := memory_join_lines(batch.files[loc_ix].lines[:])
 
-		// 3. Only local user writes to FORGOTTEN.md (prevents non-local agents from DoS-ing memory).
+		// Crash-safe order: ARCHIVE.md, then loc_ix, then FORGOTTEN.md (if local user).
+		memory_batch_mark_dirty(&batch, arch_ix, arch_next, fmt.tprintf("archive ^%s", loc.entry.id), primary = false)
+		memory_batch_mark_dirty(&batch, loc_ix, shrunk, fmt.tprintf("archive ^%s (%s)", loc.entry.id, loc.rel), primary = true)
+
 		did_forget := false
 		if is_local {
 			forgot_path := fmt.tprintf("%s/FORGOTTEN.md", mem_dir)
+			forgot_ix, ferr := memory_batch_load(&batch, "FORGOTTEN.md", forgot_path)
+			if ferr != "" do return fail(ferr), false
 			forgot_line := fmt.tprintf("- %s (%s, ^%s)", strings.to_lower(memory_clean_single_line(loc.entry.text), context.temp_allocator), today, loc.entry.id)
-			if _, _, _, ferr := memory_append_line_to_file(mem_dir, forgot_path, "FORGOTTEN.md", forgot_line, who, why, fmt.tprintf("forget ^%s", loc.entry.id)); ferr != "" {
-				memory_restore_file(mem_dir, loc.path, loc.raw, true)
-				memory_restore_file(mem_dir, arch_path, arch_prev, arch_existed)
-				return fail(ferr), false
-			}
+			forgot_next := memory_join_with_edit(batch.files[forgot_ix].lines[:], -1, forgot_line)
+			memory_batch_mark_dirty(&batch, forgot_ix, forgot_next, fmt.tprintf("forget ^%s", loc.entry.id), primary = false)
 			did_forget = true
 		}
-		memory_sync_trigger()
+
+		cid, cerr := memory_batch_commit(&batch, who, why)
+		if cerr != "" do return fail(cerr), false
 
 		return memory_write_ok_result(loc.entry.id, "", loc.entry.version, loc.tier, loc.target, loc.rel, false, true, did_forget, utf8.rune_count_in_string(shrunk), cid, ""), false
 	}
@@ -1215,25 +1281,23 @@ Memory_Recent_Session :: struct {
 }
 
 @(private = "file")
+memory_norm_account_dir :: proc(d: string) -> string {
+	if d == "" do return ""
+	cleaned, _ := filepath.clean(d, context.temp_allocator)
+	if real := fs_real(cleaned); real != "" do return real
+	return cleaned
+}
+
+@(private = "file")
 memory_recent_account_allowed :: proc(caller: Caller, is_proj: bool, rec_harness: Harness, rec_account: string) -> bool {
 	if memory_is_local_user(caller) do return true
 
-	rec_acct := rec_account
-	if rec_acct != "" {
-		cleaned, _ := filepath.clean(rec_acct, context.temp_allocator)
-		rec_acct = cleaned
-	}
-	def_dir := memory_default_account_dir(rec_harness)
-	rec_dir := rec_acct != "" ? rec_acct : def_dir
-
-	if is_proj {
-		tab_dir := memory_tab_account_dir(caller.tab_id, rec_harness)
-		if tab_dir != "" do return rec_dir == tab_dir
-		return rec_acct == ""
-	}
-	// Non-project, non-local callers (Control, Script, hub/web UI, Home Panel): default account only.
-	if def_dir != "" do return rec_dir == def_dir
-	return rec_acct == ""
+	h := claude_kind_harness(rec_harness)
+	rec_dir := memory_norm_account_dir(claude_account_dir(rec_account, h))
+	allowed_raw := is_proj ? memory_tab_account_dir(caller.tab_id, h) : memory_default_account_dir(h)
+	allowed_dir := memory_norm_account_dir(allowed_raw)
+	if allowed_dir != "" do return rec_dir == allowed_dir
+	return rec_account == ""
 }
 
 @(private = "file")
@@ -1262,7 +1326,8 @@ memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -
 	for rec in state.claude_history {
 		if len(out) >= MEMORY_RECENT_SESSIONS_MAX do break
 		if rec.id == "" || seen[rec.id] do continue
-		if !memory_recent_account_allowed(caller, is_proj, rec.harness, rec.account) do continue
+		h := claude_kind_harness(rec.harness)
+		if !memory_recent_account_allowed(caller, is_proj, h, rec.account) do continue
 		proj_path := rec.project != "" ? rec.project : rec.cwd
 		proj_real := fs_real(proj_path)
 		if proj_real == "" do proj_real = proj_path
@@ -1277,7 +1342,7 @@ memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -
 		title := rec.title != "" ? memory_sanitize_title(rec.title) : "(untitled)"
 		append(&out, Memory_Recent_Session{
 			id      = rec.id,
-			harness = harness_word(rec.harness),
+			harness = harness_word(h),
 			title   = cut_utf8(title, 80),
 			project = memory_project_label(proj_real),
 			date    = date_s,

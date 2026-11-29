@@ -344,7 +344,6 @@ export default function memory(pi: ExtensionAPI) {
 				why: Type.Optional(Type.String({ description: "Reason for the change (recorded in ledger)" })),
 				locked: Type.Optional(Type.Boolean({ description: "Local user only: lock entry against agent edits" })),
 				unlock: Type.Optional(Type.Boolean({ description: "Local user only: unlock a locked entry" })),
-				forget: Type.Optional(Type.Boolean({ description: "Also record normalized text in FORGOTTEN.md" })),
 			}),
 			async execute(_id, p, signal, _onUpdate, ctx) {
 				if (process.env.PI_KIT_READONLY === "1") {
@@ -365,7 +364,6 @@ export default function memory(pi: ExtensionAPI) {
 						...(typeof p.why === "string" && p.why ? { why: p.why } : {}),
 						...(p.locked === true ? { locked: true } : {}),
 						...(p.unlock === true ? { unlock: true } : {}),
-						...(p.forget === true ? { forget: true } : {}),
 					};
 					const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
 					if (!r?.ok) throw new Error(r?.error || "memory_write failed");

@@ -1904,9 +1904,12 @@ memory_default_account_dir :: proc(h: Harness) -> string {
 memory_tab_account_dir :: proc(tab_id: u64, h: Harness) -> string {
 	if tab_id != 0 {
 		if _, tab, _ := find_tab(tab_id); tab != nil {
-			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == h && ct.account != "" {
-				cleaned, _ := filepath.clean(ct.account, context.temp_allocator)
-				return cleaned
+			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == h {
+				d := claude_account_dir(ct.account, h)
+				if d != "" {
+					cleaned, _ := filepath.clean(d, context.temp_allocator)
+					return cleaned
+				}
 			}
 		}
 	}

@@ -59,7 +59,13 @@ const PANEL_EVERY_MS = 1000; // panel updates are coalesced to one per this
 const COMMAND_TIMEOUT_MS = 60_000; // a deckhand:command without timeoutMs
 const MODE_WAIT_MS = 1000; // session_start waits this long at most for the first handshake (the mode)
 const NAME_MAX = 200; // pi.name: Deckhand sends at most 80 characters
+const PROMPT_TITLE_MAX = 80; // first-line preview carried once on pi.status (Deckhand redacts and caps it further)
 const arr = (v: unknown) => (Array.isArray(v) ? v : []);
+const promptTitleOf = (text: unknown): string => {
+	if (typeof text !== "string") return "";
+	const first = text.trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
+	return !first || first.startsWith("/") ? "" : first.slice(0, PROMPT_TITLE_MAX);
+};
 
 export default function (pi: ExtensionAPI) {
 	adoptEnv(); // DECKHAND_* out of process.env: no child process inherits them (lib/protocol.ts)
@@ -85,6 +91,7 @@ export default function (pi: ExtensionAPI) {
 	let reloadId: unknown; // a pi.reload waiting for its result
 	let selected: unknown; // the model pi's last model_select named (ctx.model may be a snapshot)
 	let thinking: unknown; // and its last thinking_level_select's level
+	let pendingPromptTitle = ""; // first-line preview of the user's submitted prompt, sent once on the next working pi.status
 	const panels = new Map<string, Panel>(); // the latest of each panel, from any producer (PANELS_EVENT)
 	const panelSent = new Map<string, string>(); // panel -> the last panel.set/remove sent on this connection
 	let panelTimer: NodeJS.Timeout | undefined;
@@ -135,10 +142,13 @@ export default function (pi: ExtensionAPI) {
 	function update() {
 		if (!ctx || closed) return;
 		try {
-			const s = JSON.stringify({ ...current(), ...modelInfo() });
-			if (ready && s !== sent) {
+			const cur = current();
+			const s = JSON.stringify({ ...cur, ...modelInfo() });
+			const promptTitle = cur.agent === "working" ? pendingPromptTitle : "";
+			if (ready && (s !== sent || promptTitle)) {
 				sent = s;
-				send({ type: "pi.status", ...JSON.parse(s) });
+				pendingPromptTitle = "";
+				send({ type: "pi.status", ...JSON.parse(s), ...(promptTitle ? { prompt_title: promptTitle } : {}) });
 			}
 			if (waiters.size && !notIdle().length) idleTimer ??= setTimeout(answerIdle, IDLE_SETTLE_MS);
 		} catch {}
@@ -184,6 +194,8 @@ export default function (pi: ExtensionAPI) {
 			if (typeof images === "string") return answer(m.id, { ok: false, error: images });
 			const refused = promptRefusal({ dialogs, compacting });
 			if (refused) return answer(m.id, { ok: false, error: refused });
+			const pt = promptTitleOf(m.text);
+			if (pt) pendingPromptTitle = pt;
 			pi.sendUserMessage(promptContent(m.text, images ?? []), ctx!.isIdle() ? undefined : { deliverAs: "followUp" });
 			return answer(m.id, { ok: true });
 		}
@@ -394,6 +406,8 @@ export default function (pi: ExtensionAPI) {
 	// The user's next typed message takes Deckhand's pending comments; pi.attached tells Deckhand to
 	// clear them (Attacher: at once if queued, else when the message starts).
 	pi.on("input", (e) => {
+		const pt = promptTitleOf((e as { text?: unknown }).text);
+		if (pt) pendingPromptTitle = pt;
 		const out = attach.input(e);
 		if (!out) return { action: "continue" };
 		const { ack, ...transform } = out;

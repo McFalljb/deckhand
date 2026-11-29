@@ -111,7 +111,9 @@ files_session_ensure :: proc(p: ^Project) -> ^Open_Session {
 	s := Open_Session{id = new_id(), agent = .Files, project_id = p.id, cwd = strings.clone(p.cwd)}
 	append(&state.open_sessions, s)
 	files_made[s.id] = time.tick_now()
-	return &state.open_sessions[len(state.open_sessions) - 1]
+	res := &state.open_sessions[len(state.open_sessions) - 1]
+	emit_session_opened(res)
+	return res
 }
 
 // When each Files session was made or last given an open, until it has a tab (files_sessions_sweep),
@@ -219,5 +221,7 @@ files_session_restore :: proc(p: ^Project, tabs: []Restore_Tab) -> ^Open_Session
 	}
 	if s.active_tab == 0 do session_show_tab(&s, s.tabs[0].id)
 	append(&state.open_sessions, s)
-	return &state.open_sessions[len(state.open_sessions) - 1]
+	res := &state.open_sessions[len(state.open_sessions) - 1]
+	emit_session_opened(res)
+	return res
 }

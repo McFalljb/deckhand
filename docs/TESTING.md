@@ -49,17 +49,19 @@ when an input is newer than its output or the input list changed: `build/<output
 setting's opt-out). `--separate-core` forces a separate core and leaves out scenes tagged `inproc`
 (those that test the window process's own core loop, such as `hidden-window`).
 
-**CI.** `ci.yml` (every pull request and push to main; docs-only changes skip it, except
-`docs/GUIDE.md` and `docs/PROTOCOL.md`, which the build reads):
+**CI.** `ci.yml` runs path-aware lanes on pull requests (pure `web/`, `integrations/pi/`, and non-embedded docs changes skip unrelated macOS/Linux builds) and the full set on pushes to `main` and manual runs:
+- `paths`: classifies changed files (`native`, `web`, `pi`, `cef`) on pull requests;
 - `holder-rev`: the holder's code changed only with a `HOLDER_REV` bump;
-- `core-boundary`: the core and holder link no window code;
+- `core-boundary`: the core and holder link no window code, plus the scoped-kills guard;
 - `web`: the browser client's `npm run check` in `web/` (typecheck, unit tests, build; Node 22.18);
-- `unit`: `./build.sh test`;
-- `linux`: the core and the session holder built on Ubuntu, their wire, trust, holder and core unit
+- `pi`: `scripts/test-js.sh pi` for `integrations/pi/`-only pull requests;
+- `unit (1/2, 2/2)`: `./build.sh test 1/2` and `./build.sh test 2/2` (parallel compiler/test jobs + sharded `tests/unit.py`, with cached vendor archives and `web/dist`);
+- `linux`: the core and the session holder built on Ubuntu (`-o:none` on PRs, `-o:speed` on `main`), their wire, trust, holder and core unit
   tests, then `tests/linux-core-smoke.py` (also `--default-dirs`), `tests/linux-holder-smoke.py`
   (also `--systemd`) and `tests/linux-systemd-check.sh --real`
   ([the Linux core](DEVELOPING.md#building-the-linux-core));
-- `scenes`: the required scenes, separate core, in four shards, two at a time per runner.
+- `scenes` (PRs): one fast separate-core `--pr-smoke` job (`menu`, `restore`, `term-links`, `panes`, `no-window`) built without CEF unless browser/packaging files changed (when `cef` is true, builds with CEF and also runs `tests/scripts/browser.sh browser`);
+- `scenes-main` (`main` and manual runs): the full `--required` scenes, separate core, in four balanced shards with the signed CEF app.
 
 `release-linux.yml` builds the Linux release tarball and installs it once
 (`tests/linux-release-check.sh`).

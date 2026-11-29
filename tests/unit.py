@@ -17,7 +17,7 @@ it is 10x over (an accidentally quadratic change); over the budget it is a warni
 Fails if a test fails, or if the number of tests that ran is not the number of @(test) procs
 found in src/*.odin and src/core/*.odin (a test that silently stopped running is a failure too).
 
-Usage: tests/unit.py [-j N] [--no-build] [--only NAME,...] [--timing-only] [--perf-strict]
+Usage: tests/unit.py [-j N] [--no-build | --build-only] [--shard I/N] [--only NAME,...] [--timing-only] [--perf-strict]
 Logs: build/unit/<chunk>.log. Never runs a real pi or claude (the tests use stand-ins).
 """
 import argparse
@@ -112,16 +112,43 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-j", type=int, default=int(os.environ.get("UNIT_JOBS", "0")) or None,
                     help="parallel processes (default: half the CPUs, at most 6; UNIT_JOBS)")
-    ap.add_argument("--no-build", action="store_true", help="use the existing test binaries")
+    build = ap.add_mutually_exclusive_group()
+    build.add_argument("--no-build", action="store_true", help="use the existing test binaries")
+    build.add_argument("--build-only", action="store_true", help="compile only (vendor archives already prepared by build.sh)")
+    ap.add_argument("--shard", default="1/1", help="run shard I of N of the test chunks (timing tests on shard 1)")
     ap.add_argument("--only", help="comma-separated test names (still one process per file)")
     ap.add_argument("--timing-only", action="store_true", help="only the timing group (TIMING): the perf layer")
     ap.add_argument("--perf-strict", action="store_true",
                     help="a time budget over its limit fails the run (DECKHAND_PERF_STRICT=1; a quiet machine only)")
     a = ap.parse_args()
+    try:
+        shard, shards = map(int, a.shard.split("/"))
+        if not 1 <= shard <= shards:
+            raise ValueError
+    except ValueError:
+        ap.error("--shard requires I/N with 1 <= I <= N")
     if a.perf_strict:
         os.environ["DECKHAND_PERF_STRICT"] = "1"
     os.chdir(ROOT)
     jobs = a.j or max(2, min(6, (os.cpu_count() or 4) // 2))
+
+    t_start = time.monotonic()
+    if not a.no_build:
+        b0 = time.monotonic()
+        # one package at a time (odin uses several cores already)
+        built = []
+        if not a.build_only:  # build.sh has already built these in --build-only mode
+            for lib in ("zstd", "sqlite"):
+                script = f"scripts/build-{lib}.sh"
+                if subprocess.run([os.path.join(ROOT, script)]).returncode != 0:
+                    sys.exit(f"unit.py: {script} failed")
+        for pkg, binary, _ in packages():
+            if subprocess.run(build_cmd(pkg, binary)).returncode != 0:
+                sys.exit(f"unit.py: the test build failed: {binary}")
+            built.append(binary)
+        print(f"unit: built {', '.join(built)} in {time.monotonic() - b0:.1f} s")
+    if a.build_only:
+        return
 
     tests = find_tests()
     names = {n for _, n, _ in tests}
@@ -138,22 +165,6 @@ def main():
             sys.exit(f"unit.py: no such test: {', '.join(sorted(unknown))}")
         tests = [t for t in tests if t[1] in want]
 
-    t_start = time.monotonic()
-    if not a.no_build:
-        b0 = time.monotonic()
-        # one package at a time (odin uses several cores already)
-        built = []
-        # the zstd decoder the core links (src/zstd): build.sh builds it too
-        if subprocess.run([os.path.join(ROOT, "scripts", "build-zstd.sh")]).returncode != 0:
-            sys.exit("unit.py: scripts/build-zstd.sh failed")
-        # SQLite the core links (src/sqlite, read only): build.sh builds it too
-        if subprocess.run([os.path.join(ROOT, "scripts", "build-sqlite.sh")]).returncode != 0:
-            sys.exit("unit.py: scripts/build-sqlite.sh failed")
-        for pkg, binary, _ in packages():
-            if subprocess.run(build_cmd(pkg, binary)).returncode != 0:
-                sys.exit(f"unit.py: the test build failed: {binary}")
-            built.append(binary)
-        print(f"unit: built {', '.join(built)} in {time.monotonic() - b0:.1f} s")
 
     chunks = {}
     for stem, n, _ in tests:
@@ -162,6 +173,20 @@ def main():
         elif n not in TIMING:
             chunks.setdefault(stem, []).append(n)
     timing = [n for _, n, _ in tests if n in TIMING]
+    if sum(map(len, chunks.values())) + len(timing) != len(tests):
+        sys.exit("unit: FAILED: not every discovered test was scheduled")
+    if shard != 1:
+        timing = []
+    if shards > 1:
+        # All workers must agree on shard membership: don't use their local timing history.
+        bins = [[] for _ in range(shards)]
+        weights = [0] * shards
+        for name in sorted(chunks, key=lambda c: (-len(chunks[c]), c)):
+            i = min(range(shards), key=weights.__getitem__)
+            bins[i].append(name)
+            weights[i] += len(chunks[name])
+        chunks = {name: chunks[name] for name in bins[shard - 1]}
+    expected = sum(map(len, chunks.values())) + len(timing)
     try:
         last = json.load(open(TIMES))
     except (OSError, ValueError):
@@ -217,12 +242,12 @@ def main():
                 print("::warning::" + ln)
     slow = sorted(results, key=lambda r: -r[3])[:5]
     print("unit: slowest chunks: " + ", ".join(f"{r[0]} {r[3]:.1f}s" for r in slow))
-    print(f"unit: {ran}/{len(tests)} tests ran in {len(results)} processes, {jobs} at a time: "
+    print(f"unit: {ran}/{expected} tests ran in {len(results)} processes, {jobs} at a time: "
           f"{par_secs:.1f} s, then the timing tests {timing_secs:.1f} s; {time.monotonic() - t_start:.1f} s in all")
     if failed:
         sys.exit(f"unit: FAILED: {', '.join(r[0] for r in failed)}")
-    if ran != len(tests):
-        sys.exit(f"unit: FAILED: {ran} tests ran, {len(tests)} expected")
+    if ran != expected:
+        sys.exit(f"unit: FAILED: {ran} tests ran, {expected} expected")
     print("unit: all passed")
 
 

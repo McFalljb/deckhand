@@ -4,7 +4,8 @@
 Which scenes (tests/scenes.txt lists them, with their areas, tags and typical times):
   NAME...           those scenes
   --all             every required and full scene (not the manual tools, never a paid one)
-  --required        the required ones (what CI runs on every pull request)
+  --required        the required ones (what CI runs on main)
+  --pr-smoke        the quick non-CEF subset of required scenes (what CI runs on native PRs)
   --changed [BASE]  the scenes whose areas hold a file changed since BASE (default: main's merge
                     base), committed or not, plus the smoke scenes. An @core file (main.odin,
                     commands.odin...) adds the required scenes and the scenes whose area names
@@ -52,7 +53,7 @@ DATA = os.path.join(ROOT, "tests", "scenes.txt")
 LOGS = os.path.join(ROOT, "build", "scenes")
 TIMES = os.path.join(ROOT, "build", "scene-times.json")
 LOCKS = ("test-data", "test-trash")
-TAGS = {"smoke", "cef", "alone", "noci", "idle", "inproc"} | set(LOCKS)
+TAGS = {"smoke", "pr-smoke", "cef", "alone", "noci", "idle", "inproc"} | set(LOCKS)
 TIERS = ("required", "full", "manual", "paid")
 GHA = os.environ.get("GITHUB_ACTIONS") == "true"
 IDLE_JOBS = 2  # idle scenes at a time, beside the -j others
@@ -254,10 +255,10 @@ def select(a, scenes, special):
         if unmapped:
             print("scenes: no scene covers: " + " ".join(unmapped) + " (add it to tests/scenes.txt)", file=sys.stderr)
     else:
-        tiers = ("required",) if a.required else ("required", "full")
-        out = [s for s in scenes if s.tier in tiers]
+        tiers = ("required",) if a.required or a.pr_smoke else ("required", "full")
+        out = [s for s in scenes if s.tier in tiers and (not a.pr_smoke or "pr-smoke" in s.tags)]
         for s in out:
-            s.why = s.tier
+            s.why = "pr-smoke" if a.pr_smoke else s.tier
     if a.ci:
         out = [s for s in out if "noci" not in s.tags]
     if a.separate_core:  # what they test is the core in the window's process
@@ -383,9 +384,11 @@ APP_INPUTS = ["src", "tools/deckhand-cli", "integrations/claude-code", "integrat
               "integrations/pi/lib", "integrations/pi/skills", "integrations/pi/prompts", "integrations/pi/rules",
               "integrations/pi/extensions.json",
               "integrations/pi/package.json", "integrations/pi/README.md", "build.sh", "scripts/bundle-app.sh", "scripts/sign.sh",
-              "scripts/fetch-cef.sh", "scripts/check-minos.sh", "scripts/entitlements", "assets", "vendor",
-              "docs/GUIDE.md", "docs/PROTOCOL.md", "tests/markdown"]
-FAKE_APP_INPUTS = ["tests/fake-app", "build.sh"]
+              "scripts/fetch-cef.sh", "scripts/check-minos.sh", "scripts/cache-archive.sh",
+              "scripts/build-sqlite.sh", "scripts/build-zstd.sh", "scripts/build-web.sh", "scripts/entitlements",
+              "assets", "vendor", "web/src", "web/tools", "web/build.mjs", "web/index.html", "web/package.json",
+              "web/package-lock.json", "docs/GUIDE.md", "docs/PROTOCOL.md", "tests/markdown"]
+FAKE_APP_INPUTS = ["tests/fake-app", "src/native/frames_macos.m", "scripts/check-minos.sh", "build.sh"]
 # built into vendor/sokol-odin by build.sh itself: not inputs
 GENERATED = ("_metal_release.a",)
 
@@ -622,6 +625,7 @@ def main():
     ap.add_argument("names", nargs="*")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--required", action="store_true")
+    ap.add_argument("--pr-smoke", action="store_true")
     ap.add_argument("--changed", nargs="?", const="", metavar="BASE")
     ap.add_argument("--area", metavar="PATH", action="append", help="repeatable")
     ap.add_argument("--shard", metavar="I/N")
@@ -659,8 +663,8 @@ def main():
     scenes, special = load()
     if a.check_map:
         sys.exit(0 if check_map(scenes, special) else 1)
-    if not (a.names or a.all or a.required or a.changed is not None or a.area):
-        ap.error("name scenes, or use --all, --required, --changed or --area (--list shows them)")
+    if not (a.names or a.all or a.required or a.pr_smoke or a.changed is not None or a.area):
+        ap.error("name scenes, or use --all, --required, --pr-smoke, --changed or --area (--list shows them)")
     chosen = select(a, scenes, special)
     try:
         last = json.load(open(TIMES))

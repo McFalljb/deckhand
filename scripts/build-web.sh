@@ -23,8 +23,27 @@ command -v node >/dev/null 2>&1 || skip "no node"
 node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=18)?0:1)' ||
   skip "node $(node --version) is older than 22.18"
 command -v npm >/dev/null 2>&1 || skip "no npm"
+# The generated theme files are outputs; hash the two Odin token files that produce them.
+# Hash the bundle too: a manual npm build, partial restore, or edit must not use a stale stamp.
+web_key() {
+  {
+    node --version
+    shasum -a 256 package.json package-lock.json index.html build.mjs ../scripts/build-web.sh \
+      ../src/theme.odin ../src/core/term_palette.odin ../assets/icon/deckhand.svg
+    find src tools -type f ! -name 'theme.gen.*' -exec shasum -a 256 {} + | LC_ALL=C sort
+    shasum -a 256 dist/*
+  } | shasum -a 256
+}
+key=../build/web-dist.key
+if [ "$need" != 1 ] && [ -f dist/index.html ] && [ -f "$key" ] && [ "$(web_key)" = "$(cat "$key")" ]; then
+  echo "build-web: bundle up to date"
+  exit 0
+fi
 if [ ! -f node_modules/.package-lock.json ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
   npm ci --no-audit --no-fund --loglevel=error
 fi
 npm run --silent build
 [ -f dist/index.html ] || { echo "build-web: no web/dist/index.html after the build" >&2; exit 1; }
+mkdir -p ../build
+web_key > "$key.$$"
+mv -f "$key.$$" "$key"

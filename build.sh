@@ -7,7 +7,7 @@
 #                       window's (src/*_test.odin), the core boundary (scripts/check-core-boundary.sh),
 #                       the holder's, wires' and trust rules' tests (src/holder, src/holderwire, src/corewire,
 #                       src/trust),
-#                       and the fake app for app tabs (build/fake-app, tests/fake-app/)
+#                       and the fake app for app tabs (build/fake-app, tests/fake-app/); TEST_JOBS bounds build/check jobs
 #   ./build.sh scenes [ARGS]   build, then the test-mode scenes (tests/scenes.py ARGS; e.g.
 #                       --changed, --all, NAME...): docs/TESTING.md
 # With CEF (default on macOS arm64): build/Deckhand.app (the framework and the five
@@ -28,6 +28,7 @@ cd "$ROOT"
 # code signing (DECKHAND_SIGN_IDENTITY, default the self-signed "Deckhand Self-Signed"; ad hoc with a
 # warning when it is not in the keychain): scripts/sign.sh, docs/DEVELOPING.md "Code signing"
 . scripts/sign.sh
+. scripts/cache-archive.sh
 MODE=${1:-release}
 # the scenes: tests/scenes.py builds (./build.sh, ./build.sh fake-app) and runs them
 if [ "$MODE" = scenes ]; then shift; exec python3 tests/scenes.py "$@"; fi
@@ -42,6 +43,55 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "Deckhand: only macOS is wired up so far"; exit 1 ;;
 esac
 
+mkdir -p build
+
+# app tabs' frame channel (Mach + IOSurface + Metal; docs/ENGINE-BRIDGE.md §2)
+build_frames() {
+  if [ ! -f build/dh_frames.a ] || [ src/native/frames_macos.m -nt build/dh_frames.a ]; then
+    clang -c -O2 -Wall -fobjc-arc src/native/frames_macos.m -o build/dh_frames.o
+    ar rcs build/dh_frames.a build/dh_frames.o
+  fi
+}
+
+# fake-app only links the frame channel and its renderer: don't prepare the app or its web client.
+# the fake app for app-tab scenes (tests/fake-app/): test builds only
+build_fake_render() {
+  if [ ! -f build/fake_render.a ] || [ tests/fake-app/render_macos.m -nt build/fake_render.a ]; then
+    clang -c -O2 -Wall -fobjc-arc tests/fake-app/render_macos.m -o build/fake_render.o
+    ar rcs build/fake_render.a build/fake_render.o
+  fi
+}
+build_fake_app() {
+  build_fake_render
+  check_link_minos tests/fake-app
+  odin build tests/fake-app -out:build/fake-app -minimum-os-version:$MACOS_MIN
+}
+
+# every native object linked into a build (the foreign imports, as Odin passes them to
+# the linker) must target MACOS_MIN or older: scripts/check-minos.sh lists the ones that
+# don't. Checked before linking, so a failure leaves the last good binary. Odin's own
+# objects are built for MACOS_MIN (-minimum-os-version).
+check_link_minos() { # odin build args (package and defines)
+  # a package that doesn't compile is left to the build itself to report
+  pkg=${1##*/}
+  flags=$(odin build "$@" -out:build/.minos-probe-"$pkg" -minimum-os-version:$MACOS_MIN -print-linker-flags 2>/dev/null) || return 0
+  set --
+  for f in $(printf '%s\n' "$flags" | grep -oE '"[^"]+\.(a|o|dylib)"' | tr -d '"'); do
+    if [ -e "$f" ]; then set -- "$@" "$f"; fi # Odin's own objects are not written yet
+  done
+  if [ $# = 0 ]; then echo "check-minos: found no link inputs"; exit 1; fi
+  scripts/check-minos.sh $MACOS_MIN "$@"
+}
+if [ "$MODE" = fake-app ]; then
+  if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
+    echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"
+    exit 1
+  fi
+  build_frames
+  build_fake_app
+  exit 0
+fi
+
 GHOSTTY_LIB="vendor/libghostty-vt/$GHOSTTY_TARGET/lib/libghostty-vt.a"
 if [ ! -f "$GHOSTTY_LIB" ]; then
   echo "missing $GHOSTTY_LIB: run scripts/build-ghostty.sh $GHOSTTY_TARGET (needs toolchain/ Zig)"
@@ -52,26 +102,23 @@ if [ ! -f vendor/sokol-odin/sokol/app/app.odin ]; then
   git submodule update --init vendor/sokol-odin vendor/clay
 fi
 
-mkdir -p build
-
 # the zstd decoder (vendor/zstd/zstddeclib.c) the core links, for MACOS_MIN: build/zstd/libzstddec.a
 scripts/build-zstd.sh
 # SQLite (vendor/sqlite/sqlite3.c) the core links, read only, for MACOS_MIN: build/sqlite/libsqlite3.a
 scripts/build-sqlite.sh
 
-# sokol C libraries (only the modules we use), built once into the sokol-odin tree
-# where its Odin bindings expect them.
+# The Sokol bindings look for the archives in the submodule. Cache each one separately.
 SDIR=vendor/sokol-odin/sokol
+arch=$SOKOL_ARCH; [ "$arch" = x64 ] && arch=x86_64
+build_sokol() {
+  clang -c -O2 -x objective-c -arch "$arch" -DNDEBUG -DIMPL -DSOKOL_METAL \
+    "$SDIR/c/$src.c" -o "$2/$src.o"
+  ar rcs "$1" "$2/$src.o"
+}
 for m in log:sokol_log gfx:sokol_gfx app:sokol_app glue:sokol_glue gl:sokol_gl time:sokol_time; do
   dir=${m%%:*}; src=${m##*:}
-  out="$SDIR/$dir/${src}_macos_${SOKOL_ARCH}_metal_release.a"
-  if [ ! -f "$out" ]; then
-    echo "building $out"
-    arch=$SOKOL_ARCH; [ "$arch" = x64 ] && arch=x86_64
-    clang -c -O2 -x objective-c -arch "$arch" -DNDEBUG -DIMPL -DSOKOL_METAL \
-      "$SDIR/c/$src.c" -o "build/$src.o"
-    ar rcs "$out" "build/$src.o"
-  fi
+  cached_archive "$SDIR/$dir/${src}_macos_${SOKOL_ARCH}_metal_release.a" clang build_sokol \
+    scripts/cache-archive.sh build.sh "$SDIR/c/$src.c" "$SDIR"/c/*.h
 done
 
 # clay (the layout library): built from the pinned vendor/clay/clay.h for MACOS_MIN into
@@ -80,14 +127,11 @@ done
 # build/clay-odin; the other OSes' paths point back into the submodule's prebuilt libraries.
 CLAY=vendor/clay
 CLAY_BIND=$CLAY/bindings/odin/clay-odin
-if [ ! -f build/clay-odin/clay.a ] || [ $CLAY/clay.h -nt build/clay-odin/clay.a ] || [ build.sh -nt build/clay-odin/clay.a ]; then
-  echo "building build/clay-odin/clay.a"
-  mkdir -p build/clay-odin
-  arch=$SOKOL_ARCH; [ "$arch" = x64 ] && arch=x86_64
-  clang -c -x c -O3 -fPIC -arch "$arch" -mmacosx-version-min=$MACOS_MIN -DCLAY_IMPLEMENTATION $CLAY/clay.h -o build/clay-odin/clay.o
-  rm -f build/clay-odin/clay.a
-  ar rcs build/clay-odin/clay.a build/clay-odin/clay.o
-fi
+build_clay() {
+  clang -c -x c -O3 -fPIC -arch "$arch" -mmacosx-version-min=$MACOS_MIN -DCLAY_IMPLEMENTATION "$CLAY/clay.h" -o "$2/clay.o"
+  ar rcs "$1" "$2/clay.o"
+}
+cached_archive build/clay-odin/clay.a clang build_clay scripts/cache-archive.sh build.sh "$CLAY/clay.h"
 if [ ! -f build/clay-odin/clay.odin ] || [ $CLAY_BIND/clay.odin -nt build/clay-odin/clay.odin ] || [ build.sh -nt build/clay-odin/clay.odin ]; then
   sed -e 's|foreign import Clay "macos-arm64/clay.a"|foreign import Clay "clay.a"|' \
       -e 's|foreign import Clay "macos/clay.a"|foreign import Clay "clay.a"|' \
@@ -131,51 +175,66 @@ if [ ! -f build/dh_editor.a ] || [ src/native/editor_macos.m -nt build/dh_editor
   ar rcs build/dh_editor.a build/dh_editor.o
 fi
 
-# app tabs' frame channel (Mach + IOSurface + Metal; docs/ENGINE-BRIDGE.md §2)
-if [ ! -f build/dh_frames.a ] || [ src/native/frames_macos.m -nt build/dh_frames.a ]; then
-  clang -c -O2 -Wall -fobjc-arc src/native/frames_macos.m -o build/dh_frames.o
-  ar rcs build/dh_frames.a build/dh_frames.o
-fi
+build_frames
 
-# tree-sitter and the editor's grammars (vendor/tree-sitter, src/editor_syntax.odin):
-# compiled in parallel into build/ts.a, again only when a vendored source changes
+# Tree-sitter and the editor's grammars (vendor/tree-sitter, src/editor_syntax.odin).
 TS=vendor/tree-sitter
-if [ ! -f build/ts.a ] || [ -n "$(find "$TS" -newer build/ts.a \( -name '*.c' -o -name '*.h' \) | head -1)" ]; then
-  echo "building build/ts.a (tree-sitter + grammars)"
-  rm -rf build/ts && mkdir -p build/ts
-  ts_cc() { clang -c -O2 -w "$@" || touch build/ts/FAILED; }
-  ts_cc -I"$TS/lib/include" -I"$TS/lib/src" "$TS/lib/src/lib.c" -o build/ts/lib.o &
+build_ts() {
+  archive=$1 objs=$2
+  ts_cc() { clang -c -O2 -w "$@"; }
+  ts_wait() {
+    status=0
+    for pid in $pids; do wait "$pid" || status=1; done
+    pids= n_jobs=0
+    return "$status"
+  }
+  ts_start() {
+    ts_cc "$@" &
+    pids="$pids $!"; n_jobs=$((n_jobs + 1))
+    if [ "$n_jobs" -ge "$ts_jobs" ]; then ts_wait; fi
+  }
+  ts_jobs=6
+  if [ "$(sysctl -n hw.logicalcpu)" -lt 6 ]; then ts_jobs=3; fi
+  pids= n_jobs=0
+  ts_start -I"$TS/lib/include" -I"$TS/lib/src" "$TS/lib/src/lib.c" -o "$objs/lib.o"
   for g in "$TS"/grammars/*/; do
     n=$(basename "$g"); [ "$n" = common ] && continue
-    ts_cc -I"$g/src" "$g/src/parser.c" -o "build/ts/$n-parser.o" &
-    if [ -f "$g/src/scanner.c" ]; then ts_cc -I"$g/src" "$g/src/scanner.c" -o "build/ts/$n-scanner.o" & fi
+    ts_start -I"$g/src" "$g/src/parser.c" -o "$objs/$n-parser.o"
+    if [ -f "$g/src/scanner.c" ]; then ts_start -I"$g/src" "$g/src/scanner.c" -o "$objs/$n-scanner.o"; fi
   done
-  wait
-  if [ -f build/ts/FAILED ]; then echo "tree-sitter build failed"; exit 1; fi
-  ar rcs build/ts.a build/ts/*.o
-fi
+  ts_wait
+  ar rcs "$archive" "$objs"/*.o
+}
+# Vendored paths are fixed and have no whitespace. The sorted file list makes deletions invalidate too.
+# shellcheck disable=SC2046
+cached_archive build/ts.a clang build_ts scripts/cache-archive.sh build.sh \
+  $(find "$TS" -type f \( -name '*.c' -o -name '*.h' \) | LC_ALL=C sort)
 
-# stb_truetype (the text backend on other OSes; src/text_stb.odin), into build/
-if [ ! -f build/stb_truetype.a ]; then
-  clang -c -O2 "$(odin root)/vendor/stb/src/stb_truetype.c" -o build/stb_truetype.o
-  ar rcs build/stb_truetype.a build/stb_truetype.o
-fi
+# stb_truetype (the text backend on other OSes; src/text_stb.odin).
+STB=$(odin root)/vendor/stb/src
+build_stb() {
+  clang -c -O2 "$STB/stb_truetype.c" -o "$2/stb_truetype.o"
+  ar rcs "$1" "$2/stb_truetype.o"
+}
+cached_archive build/stb_truetype.a clang build_stb scripts/cache-archive.sh build.sh "$STB/stb_truetype.c" "$STB/stb_truetype.h"
 
 # CEF (docs/BROWSER.md §1.5, §1.6): the pinned distribution (scripts/fetch-cef.sh),
 # the shim (src/native/cef_macos.m) and the helper (src/native/cef_helper.c),
 # against CEF's C API headers only: no C++ wrapper, no CMake.
 CEF_API_VERSION=15600 # the C API version the shim and helper are written against
 WITH_CEF=0
-if [ "${DECKHAND_NO_CEF:-0}" != 1 ] && [ "$MODE" != test ] && [ "$MODE" != fake-app ]; then
+if [ "${DECKHAND_NO_CEF:-0}" != 1 ] && [ "$MODE" != test ]; then
   case "$(uname -m)" in
     arm64) WITH_CEF=1 ;;
     *) echo "Deckhand: CEF is wired up for arm64 only so far; building without it" ;;
   esac
 fi
 OUT=build/deckhand
+OPT=-o:speed
+if [ "$MODE" = debug ]; then OPT=-o:none; fi
 DEFINES=""
 if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
-  [ "$MODE" = test ] || [ "$MODE" = fake-app ] && { echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"; exit 1; }
+  [ "$MODE" = test ] && { echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"; exit 1; }
   DEFINES="-define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true"
   export DECKHAND_WEB_REQUIRED=1 # scripts/build-web.sh: no Node is an error, not a placeholder
 fi
@@ -203,34 +262,11 @@ if [ $WITH_CEF = 1 ]; then
   # build/deckhand (the wrapper, or a bare binary from a DECKHAND_NO_CEF build) stays until
   # bundle-app.sh rewrites it: a failed compile leaves the last working command in place
 fi
-# the fake app for app-tab scenes (tests/fake-app/): test builds only
-build_fake_app() {
-  if [ ! -f build/fake_render.a ] || [ tests/fake-app/render_macos.m -nt build/fake_render.a ]; then
-    clang -c -O2 -Wall -fobjc-arc tests/fake-app/render_macos.m -o build/fake_render.o
-    ar rcs build/fake_render.a build/fake_render.o
-  fi
-  odin build tests/fake-app -out:build/fake-app -minimum-os-version:$MACOS_MIN
-}
-
-# every native object linked into a build (the foreign imports, as Odin passes them to
-# the linker) must target MACOS_MIN or older: scripts/check-minos.sh lists the ones that
-# don't. Checked before linking, so a failure leaves the last good binary. Odin's own
-# objects are built for MACOS_MIN (-minimum-os-version).
-check_link_minos() { # odin build args (package and defines)
-  # a package that doesn't compile is left to the build itself to report
-  flags=$(odin build "$@" -out:build/.minos-probe -minimum-os-version:$MACOS_MIN -print-linker-flags 2>/dev/null) || return 0
-  set --
-  for f in $(printf '%s\n' "$flags" | grep -oE '"[^"]+\.(a|o|dylib)"' | tr -d '"'); do
-    if [ -e "$f" ]; then set -- "$@" "$f"; fi # Odin's own objects are not written yet
-  done
-  if [ $# = 0 ]; then echo "check-minos: found no link inputs"; exit 1; fi
-  scripts/check-minos.sh $MACOS_MIN "$@"
-}
 # Claude Code tabs (src/core/claude.odin, docs/CLAUDE-TABS.md): the deckhand CLI the plugin's bin/deckhand
 # (and its alias bin/pi-desk) runs (tools/deckhand-cli; from src/ only src/jsonguard, which imports only core), and the plugin itself next to the binary
 # (build/claude-code; bundle-app.sh copies both into the app)
 build_claude() {
-  odin build tools/deckhand-cli -out:build/deckhand-cli -o:speed -minimum-os-version:$MACOS_MIN
+  odin build tools/deckhand-cli -out:build/deckhand-cli $OPT -minimum-os-version:$MACOS_MIN
   rm -rf build/claude-code
   cp -R integrations/claude-code build/claude-code
   build_pi
@@ -253,7 +289,7 @@ build_pi() {
 # keeps its file (a signed binary changed in place is killed at its next page-in).
 build_core() {
   rm -f build/.deckhand-core.new build/.deckhand-core-serve.new
-  odin build src/holder -out:build/.deckhand-core.new -o:speed -minimum-os-version:$MACOS_MIN
+  odin build src/holder -out:build/.deckhand-core.new $OPT -minimum-os-version:$MACOS_MIN
   # the separate core (src/coremain: `deckhand-core-serve serve`, the core package headless; its
   # own executable: see src/coremain/main.odin), with its Obj-C shim (App Nap, the Trash), which
   # is linked only here, never into src/core
@@ -262,7 +298,7 @@ build_core() {
     rm -f build/dh_coremain.a
     ar rcs build/dh_coremain.a build/dh_coremain.o
   fi
-  odin build src/coremain -out:build/.deckhand-core-serve.new -o:speed -minimum-os-version:$MACOS_MIN $DEFINES
+  odin build src/coremain -out:build/.deckhand-core-serve.new $OPT -minimum-os-version:$MACOS_MIN $DEFINES
   sign_resolve
   sign_code -i dev.deckhand.core build/.deckhand-core.new
   sign_code -i dev.deckhand.core build/.deckhand-core-serve.new
@@ -282,79 +318,124 @@ build_core_hooks() {
   mv -f build/.deckhand-core-swapped.new build/deckhand-core-swapped
 }
 
+# The test jobs have separate logs and outputs. Within a job, dependencies stay serial (ABI
+# fixture before binding tests, signed hooks before holder tests, guard tests after their guards).
+# On failure print the job's log immediately, drain the already running siblings, start no more.
+test_start() {
+  name=$1; shift
+  log="build/test/$name.log"
+  (
+    trap 'status=$?; if [ "$status" -ne 0 ]; then printf "\n=== %s FAILED (%s) ===\n" "$name" "$log" >&3; cat "$log" >&3; fi' EXIT
+    "$@"
+  ) 3>&2 >"$log" 2>&1 &
+  test_pids="$test_pids $!:$name"
+  test_count=$((test_count + 1))
+  if [ "$test_count" -ge "$TEST_JOBS" ]; then test_wait; fi
+}
+test_wait() {
+  result=0
+  for job in $test_pids; do
+    name=${job#*:}
+    if wait "${job%%:*}"; then
+      printf '\n=== %s (build/test/%s.log) ===\n' "$name" "$name"
+      cat "build/test/$name.log"
+    else
+      result=1
+    fi
+  done
+  test_count=0 test_pids=
+  return "$result"
+}
+
+test_bindings() {
+  clang -Ivendor/libghostty-vt/include tests/abi_sizes.c -o build/abi_sizes
+  build/abi_sizes > build/abi_sizes.txt
+  # the CEF shim's popup slot matcher (pure C, no CEF needed)
+  clang -Wall tests/cef_popup_slots_test.c -o build/cef_popup_slots_test
+  build/cef_popup_slots_test
+  clang -Wall tests/cef_polish_pure_test.c -o build/cef_polish_pure_test
+  build/cef_polish_pure_test
+  odin test tests -out:build/deckhand-tests
+}
+test_wires() {
+  # the holder wire codec (src/holderwire): golden vectors, the released schema, a fuzz pass
+  odin test src/holderwire -out:build/holderwire-tests
+  # the window/core framed wire (src/corewire): golden vectors, a fuzz pass, the in-memory transport
+  odin test src/corewire -out:build/corewire-tests
+  # who may talk to the holder, its launcher and the app (src/trust): pure table tests
+  odin test src/trust -out:build/trust-tests
+  # the session holder (src/holder): an in-process holder and a fake core over a socketpair,
+  # /bin/sh children; its half of the launcher's ready handshake; and UPGRADE with real
+  # processes (build/deckhand-core-hooks: 5 re-execs under load, refusals, the keeper adopting)
+  build_core_hooks
+  odin test src/holder -out:build/holder-tests
+}
+test_targets() {
+  # the core and the holder on Linux (docs/plans/background-core.md §10.4 M6-L1, L3): type-checked here, built and
+  # unit-tested by CI's linux job (docs/DEVELOPING.md "Building the Linux core"); about a second
+  odin check src/coremain -target:linux_amd64
+  for p in core trust corewire holderwire; do odin check src/$p -no-entry-point -target:linux_amd64; done
+  odin check src/holder -target:linux_amd64
+  # the release builds compile (no test hooks: a test that uses a hook-only helper must be behind
+  # `when TEST_HOOKS`, as odin build compiles _test files too): the Mac's and the Linux tarball's
+  odin check src/coremain -define:DECKHAND_TEST_HOOKS=false
+  odin check src/coremain -target:linux_amd64 -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
+  # and the app itself (release.sh's DECKHAND_RELEASE=1 build): a window test using a hook-only helper
+  # stopped the 0.3.0 release build after every other check had passed
+  odin check src -define:DECKHAND_TEST_HOOKS=false
+}
+test_guards() {
+  # the core and the holder link no window code (docs/plans/background-core.md §10.2): the check,
+  # then its test (each forbidden import planted in a temporary tree)
+  scripts/check-core-boundary.sh
+  sh tests/check-core-boundary-test.sh
+  # the M2-B move's verifier refuses a dropped `state^`, a kept `&state` and a declaration
+  # moved out of its `when` block (a temporary repository; no odin)
+  sh tests/core-move-verify-test.sh
+  # scripts/install.sh's checks before any download (fake uname, sysctl, pgrep; no network)
+  sh tests/scripts/install-test.sh
+  # the scenes runner's --changed selection (no app, no git)
+  python3 -B tests/scenes_test.py -q
+  # every environment read names a known variable (test knobs go through hook_env)
+  python3 -I scripts/check-env-reads.py
+  sh tests/check-env-reads-test.sh
+  # a test stops only what it started: no unscoped pkill or killall in tests/ (and the check's test)
+  python3 -I scripts/check-scoped-kills.py
+  sh tests/check-scoped-kills-test.sh
+}
 case "$MODE" in
-  test)     check_link_minos src; check_link_minos tests/fake-app ;;
-  fake-app) check_link_minos tests/fake-app ;;
-  *)        check_link_minos src $DEFINES ;;
+  test) ;;
+  *) check_link_minos src $DEFINES ;;
 esac
 
 case "$MODE" in
-  debug)   odin build src -out:$OUT -debug -define:SOKOL_DEBUG=false -minimum-os-version:$MACOS_MIN $DEFINES; build_claude; build_core ;;
+  debug) odin build src -out:$OUT -debug -define:SOKOL_DEBUG=false -minimum-os-version:$MACOS_MIN $DEFINES; build_claude; build_core ;;
   test)
-    build_core
-    clang -Ivendor/libghostty-vt/include tests/abi_sizes.c -o build/abi_sizes
-    build/abi_sizes > build/abi_sizes.txt
-    # the CEF shim's popup slot matcher (pure C, no CEF needed)
-    clang -Wall tests/cef_popup_slots_test.c -o build/cef_popup_slots_test
-    build/cef_popup_slots_test
-    clang -Wall tests/cef_polish_pure_test.c -o build/cef_polish_pure_test
-    build/cef_polish_pure_test
-    # the agents' isolated-world script: the focus check and the sensitive-field rule (fake DOM)
-    if command -v node >/dev/null; then node tests/browser_act_js_test.mjs; else echo "browser_act_js_test: skipped (no node)"; fi
-    # the pi integration's unit tests (integrations/pi; Node 22.18+ strips the types; never runs pi)
-    if command -v node >/dev/null; then (cd integrations/pi && node --test test/unit.test.ts test/deckhand.test.ts test/kit.test.ts test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts) >build/pi-integration-tests.log 2>&1 || { tail -40 build/pi-integration-tests.log; echo "integrations/pi tests failed (build/pi-integration-tests.log)"; exit 1; }; grep -E '^# (pass|fail)|^ℹ (pass|fail)' build/pi-integration-tests.log; else echo "integrations/pi tests: skipped (no node)"; fi
-    # the page reader's walk (text, outline): frames, boxless containers, shadow slots (fake DOM)
-    if command -v node >/dev/null; then node tests/browser_read_js_test.mjs; else echo "browser_read_js_test: skipped (no node)"; fi
-    odin test tests -out:build/deckhand-tests
-    # the holder wire codec (src/holderwire): golden vectors, the released schema, a fuzz pass
-    odin test src/holderwire -out:build/holderwire-tests
-    # the window/core framed wire (src/corewire): golden vectors, a fuzz pass, the in-memory transport
-    odin test src/corewire -out:build/corewire-tests
-    # who may talk to the holder, its launcher and the app (src/trust): pure table tests
-    odin test src/trust -out:build/trust-tests
-    # the session holder (src/holder): an in-process holder and a fake core over a socketpair,
-    # /bin/sh children; its half of the launcher's ready handshake; and UPGRADE with real
-    # processes (build/deckhand-core-hooks: 5 re-execs under load, refusals, the keeper adopting)
-    build_core_hooks
-    odin test src/holder -out:build/holder-tests
-    # the core and the holder on Linux (docs/plans/background-core.md §10.4 M6-L1, L3): type-checked here, built and
-    # unit-tested by CI's linux job (docs/DEVELOPING.md "Building the Linux core"); about a second
-    odin check src/coremain -target:linux_amd64
-    for p in core trust corewire holderwire; do odin check src/$p -no-entry-point -target:linux_amd64; done
-    odin check src/holder -target:linux_amd64
-    # the release builds compile (no test hooks: a test that uses a hook-only helper must be behind
-    # `when TEST_HOOKS`, as odin build compiles _test files too): the Mac's and the Linux tarball's
-    odin check src/coremain -define:DECKHAND_TEST_HOOKS=false
-    odin check src/coremain -target:linux_amd64 -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
-    # and the app itself (release.sh's DECKHAND_RELEASE=1 build): a window test using a hook-only helper
-    # stopped the 0.3.0 release build after every other check had passed
-    odin check src -define:DECKHAND_TEST_HOOKS=false
-    # the core and the holder link no window code (docs/plans/background-core.md §10.2): the check,
-    # then its test (each forbidden import planted in a temporary tree)
-    scripts/check-core-boundary.sh
-    sh tests/check-core-boundary-test.sh
-    # the M2-B move's verifier refuses a dropped `state^`, a kept `&state` and a declaration
-    # moved out of its `when` block (a temporary repository; no odin)
-    sh tests/core-move-verify-test.sh
-    # scripts/install.sh's checks before any download (fake uname, sysctl, pgrep; no network)
-    sh tests/scripts/install-test.sh
-    # the core (src/core/*_test.odin, package core: no sokol, Clay or CEF) and the window
-    # (src/*_test.odin); tests share the global State: one thread per process,
-    # several processes at once (tests/unit.py; UNIT_JOBS=1 for one at a time)
-    python3 tests/unit.py
-    # the scenes runner's --changed selection (no app, no git)
-    python3 -B tests/scenes_test.py -q
-    # every environment read names a known variable (test knobs go through hook_env)
-    python3 -I scripts/check-env-reads.py
-    sh tests/check-env-reads-test.sh
-    # a test stops only what it started: no unscoped pkill or killall in tests/ (and the check's test)
-    python3 -I scripts/check-scoped-kills.py
-    sh tests/check-scoped-kills-test.sh
-    # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
-    odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false
-    build_claude
-    build_fake_app ;;
-  fake-app) build_fake_app ;;
+    # Keep a small number of compilers active; Odin already uses multiple threads internally.
+    cpus=$(sysctl -n hw.logicalcpu)
+    default_jobs=3; if [ "$cpus" -ge 8 ]; then default_jobs=6; fi
+    TEST_JOBS=${TEST_JOBS:-$default_jobs}
+    case "$TEST_JOBS" in ''|0*|*[!0-9]*) echo "TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
+    mkdir -p build/test
+    test_count=0 test_pids=
+    # The test-mode unit binaries do not need the optimized shipping core/CLI or plugin copies.
+    # Keep the timing group and ordinary test processes away from the concurrent build jobs.
+    shard=${2:-1/1}
+    case "$shard" in 1/1|1/2|2/2) ;; *) echo "build.sh test: expected shard 1/2 or 2/2" >&2; exit 2 ;; esac
+    test_start unit-build python3 tests/unit.py --build-only
+    if [ "$shard" != 2/2 ]; then
+      test_start javascript scripts/test-js.sh
+      test_start guards test_guards
+      test_start link-check check_link_minos src
+      test_start wires test_wires
+      test_start targets test_targets
+      test_start bindings test_bindings
+      test_start fake-app build_fake_app
+      # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
+      test_start cli odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false
+    fi
+    test_wait
+    python3 tests/unit.py --no-build --shard "$shard" ;;
   release|run) odin build src -out:$OUT -o:speed -minimum-os-version:$MACOS_MIN $DEFINES; build_claude; build_core ;;
   *) echo "usage: ./build.sh [release|debug|run|test|fake-app|scenes ARGS]"; exit 1 ;;
 esac
@@ -365,7 +446,7 @@ if [ $WITH_CEF = 1 ]; then
   codesign --verify --deep --strict build/Deckhand.app || { echo "build.sh: build/Deckhand.app does not verify (codesign --verify --deep --strict)"; exit 1; }
   # what the app ships: the CEF framework (prebuilt) and the helpers
   scripts/check-minos.sh $MACOS_MIN build/Deckhand.app
-elif [ "$MODE" != test ] && [ "$MODE" != fake-app ]; then
+elif [ "$MODE" != test ]; then
   # a bare binary (DECKHAND_NO_CEF): build/pi-desk runs it too, for older scripts
   rm -f build/pi-desk && ln -s deckhand build/pi-desk
 fi

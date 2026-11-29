@@ -688,6 +688,10 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/web_http.odin", "web_pair_body", "jg.parse_string", "", ""}, // a browser's /api/pair body (at most WEB_BODY_MAX)
 		{"src/core/web_http.odin", "web_hello_key", "jg.parse_string", "", ""}, // a browser's first WebSocket message (at most WEB_HELLO_MAX)
 		{"src/core/update.odin", "update_load", "jg.parse", "", ""},
+		{"src/ui_atlas_page.odin", "atlas_memory_do_search", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_memory_open_hit", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_ledger_refresh", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_ledger_check", "jg.parse_string", "custom", ""},
 		{"src/core/update_core.odin", "release_parse", "jg.parse_string", "", ""}, // the network
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.unmarshal_string", "custom", ""},

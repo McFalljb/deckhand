@@ -61,7 +61,7 @@ hit_pane :: proc() -> ^core.Pane {
 pane_press :: proc(e: ^sapp.Event) {
 	s := core.cur()
 	if s == nil || len(s.panes) <= 1 do return
-	if over_overlay() || (state.home_open && inside(clay.ID("drawer"), e.mouse_x, e.mouse_y)) do return
+	if over_overlay() || atlas_page_shown() do return
 	p := pane_at(e.mouse_x, e.mouse_y)
 	if p == nil {
 		pointer_capture = {window = true}

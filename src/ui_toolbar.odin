@@ -854,6 +854,8 @@ hit_tip :: proc(h: Hit) -> (label, keys: string) {
 		return act(BUTTONS[Button(x)].action)
 	case Hit_Agent:
 		return drawer_tip(x)
+	case Hit_Atlas:
+		return atlas_page_tip(x)
 	case Hit_Home: // the agent's button (far right)
 		return act("toggle_agent")
 	case Hit_Close_Tab:

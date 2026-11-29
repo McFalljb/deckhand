@@ -465,7 +465,7 @@ editors_frame_begin :: proc() {
 // The point is over editor e's text, in its pane (panes.odin), not under the drawer or the palette.
 editor_text_hit :: proc(e: ^Editor, mx, my: f32) -> bool {
 	if e == nil || !e.area_drawn do return false
-	if state.home_open && inside(clay.ID("drawer"), mx, my) do return false
+	if atlas_page_shown() do return false
 	if palette_is_open() do return false
 	s := core.cur()
 	p := core.pane_of_tab(s, e.tab_id)
@@ -483,7 +483,7 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		if state.focus_widget != "" do return false
 		return editor_key(e, ev)
 	case .MOUSE_DOWN:
-		if palette_is_open() || (state.home_open && inside(clay.ID("drawer"), ev.mouse_x, ev.mouse_y)) do return false
+		if palette_is_open() || atlas_page_shown() do return false
 		if ev.mouse_button == .LEFT && bar_click(e, ev.mouse_x, ev.mouse_y) do return true
 		if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
 		right := ev.mouse_button == .RIGHT || (ev.mouse_button == .LEFT && ev.modifiers & sapp.MODIFIER_CTRL != 0)

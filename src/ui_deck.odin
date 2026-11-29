@@ -624,4 +624,4 @@ deck_event :: proc(e: ^sapp.Event) -> bool {
 
 // The pointer is over Atlas's drawer (open, sliding over the centre): its, not the cards'.
 @(private = "file")
-deck_under_drawer :: proc(e: ^sapp.Event) -> bool {return state.home_open && inside(clay.ID("drawer"), e.mouse_x, e.mouse_y)}
+deck_under_drawer :: proc(e: ^sapp.Event) -> bool {return atlas_page_shown()}

@@ -506,25 +506,21 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 						ui_hover = nil
 						state.current_session = prev
 					}
-					// Atlas's drawer: its header (name, status, model, Model, 📌, ×), idle and working
+					// Dedicated Atlas Page: its header and companion inspector, idle and working
 					state.home_open = true
-					state.settings.reduce_motion = true // in place, not sliding
+					state.settings.reduce_motion = true
 					for working in ([]bool{false, true}) {
 						if ht := core.home_tab(); ht != nil do ht.agent = working ? .Working : .Idle
 						cmds := ui_layout(w, AUDIT_H)
-						report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d drawer working=%v", w, look, light ? "light" : "dark", cols, working), w, "drawer_head", 5, {"drawer_model", "drawer_model_name", "drawer_pin", "drawer_close"})[:], &problems)
+						report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d atlas working=%v", w, look, light ? "light" : "dark", cols, working), w, "atlas_head", 3, {"atlas_model", "atlas_restart", "atlas_close"})[:], &problems)
 					}
+					_, _, _, _, shown := atlas_term_rect()
+					testing.expectf(t, shown, "w=%.0f: Atlas terminal has a rect while Atlas Page is open", w)
 					if ht := core.home_tab(); ht != nil do ht.agent = .Idle
-					// sliding out, its terminal still shows (it has a rect); gone once out
-					state.settings.reduce_motion = false
 					state.home_open = false
 					_ = ui_layout(w, AUDIT_H)
-					_, _, _, _, sliding := drawer_term_rect()
-					testing.expectf(t, sliding, "w=%.0f: the terminal shows while the drawer slides out", w)
-					state.settings.reduce_motion = true
-					_ = ui_layout(w, AUDIT_H) // slid out at once
-					_, _, _, _, out := drawer_term_rect()
-					testing.expectf(t, !out, "w=%.0f: no terminal once the drawer is out", w)
+					_, _, _, _, out := atlas_term_rect()
+					testing.expectf(t, !out, "w=%.0f: no Atlas terminal once Atlas Page is closed", w)
 					state.settings.reduce_motion = false
 					// the Files tab's checkout switcher open (rows hovered), and a worktree's actions
 					if state.layout.left_open {

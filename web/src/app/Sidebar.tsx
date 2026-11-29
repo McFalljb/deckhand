@@ -16,6 +16,8 @@ import { FilesPanel } from "./Files.tsx";
 import { Windowed, type WItem } from "./Windowed.tsx";
 import { infoItems, infoMenu, peekItem, renameItem } from "./SessionExtras.tsx";
 import { peekProps } from "./Peek.tsx";
+import { AtlasSidebarButton } from "./AtlasPage.tsx";
+import { atlasShown } from "./phone.ts";
 
 const SORTS = [
   ["recent", "Recent activity", "Sessions by recent activity"],
@@ -47,6 +49,7 @@ export function Sidebar({ width, onResize, forceSessions }: { width: number; onR
           </button>
         ))}
       </div>
+      {!app.phone && atlasShown(store.homeSession, store.web) ? <AtlasSidebarButton /> : null}
       {tab === "jobs" ? <JobsPanel /> : tab === "files" ? <FilesPanel /> : <SessionsTab />}
       <Divider width={width} onResize={onResize} />
     </aside>

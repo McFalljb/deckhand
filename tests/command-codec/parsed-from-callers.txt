@@ -333,6 +333,9 @@ Ledger_Record.kind
 Ledger_Record.path
 Ledger_Record.who_actor
 Ledger_Record.why
+Ledger_Undo.change_id
+Ledger_Undo.id
+Ledger_Undo.since_ts
 List_Dir.ignored
 List_Dir.path
 List_Dir.since

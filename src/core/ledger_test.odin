@@ -576,6 +576,7 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 		Ledger_List{},
 		Ledger_Check{},
 		Ledger_Record{id = "mod:x", kind = .Mod, path = "/tmp/nonexistent"},
+		Ledger_Undo{change_id = 1},
 		Set_Safety_Dial{area = .Mods, level = .Free},
 		Set_Atlas_Learns{on = true},
 		Set_Mods_Enabled{on = true},
@@ -626,4 +627,124 @@ safety_dial_persist_roundtrip_and_backcompat :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.settings.mods_enabled, true)
 	testing.expect_value(t, state.settings.learning_paused, true)
 	testing.expect_value(t, state.settings.mods_paused, true)
+}
+
+@(test)
+ledger_undo_single_and_since_ts_and_safety :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	lt_reset_state()
+	defer lt_reset_state()
+	dir := lt_tmp_dir("undo")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+
+	// 1. Single-file undo by change_id restores exact v1 bytes, sets status=reverted, appends reverted change
+	f1 := fmt.tprintf("%s/note1.md", dir)
+	testing.expect(t, lt_write_file(f1, "version one\n"), "write f1 v1")
+	e1_v1, ok1, err1 := ledger_record_internal("memory:note1", .Memory, f1, "atlas", "create", "v1", allocator = context.temp_allocator)
+	testing.expectf(t, ok1, "record f1 v1: %s", err1)
+	testing.expect(t, lt_write_file(f1, "version two\n"), "write f1 v2")
+	e1_v2, ok2, err2 := ledger_record_internal("memory:note1", .Memory, f1, "atlas", "edit", "v1 -> v2", allocator = context.temp_allocator)
+	testing.expectf(t, ok2, "record f1 v2: %s", err2)
+
+	// Access control: .Script, .Control, .Panel, .Mod are refused; .UI (local and web) allowed
+	not := "not allowed for this caller"
+	testing.expect_value(t, run_command(Ledger_Undo{change_id = e1_v2.change_id}, {kind = .Script}).error, not)
+	testing.expect_value(t, run_command(Ledger_Undo{change_id = e1_v2.change_id}, {kind = .Control}).error, not)
+	testing.expect_value(t, run_command(Ledger_Undo{change_id = e1_v2.change_id}, {kind = .Panel, tab_id = 1}).error, not)
+	testing.expect_value(t, run_command(Ledger_Undo{change_id = e1_v2.change_id}, {kind = .Mod, mod_id = "m", mod_caps = MOD_CAPS_ALL}).error, not)
+
+	// Missing arguments refused
+	r_empty := run_command(Ledger_Undo{}, {kind = .UI})
+	testing.expect(t, !r_empty.ok, "empty ledger_undo must fail")
+
+	// Paired web UI (.UI with web = true) is allowed to trigger one-click undo
+	web_caller := Caller{kind = .UI, web = true}
+	r_undo := run_command(Ledger_Undo{change_id = e1_v2.change_id}, web_caller)
+	testing.expectf(t, r_undo.ok, "web UI ledger_undo: %s", r_undo.error)
+	testing.expect(t, strings.contains(r_undo.data, `"undone":1`), r_undo.data)
+	testing.expect(t, strings.contains(r_undo.data, `"memory:note1"`), r_undo.data)
+
+	restored_bytes, rerr := os.read_entire_file(f1, context.temp_allocator)
+	testing.expect(t, rerr == nil, "read restored f1")
+	testing.expect_value(t, string(restored_bytes), "version one\n")
+
+	// Ledger check is clean after undo, and ledger_list shows status=reverted & reverted change
+	r_chk := run_command(Ledger_Check{id = "memory:note1"}, {kind = .UI})
+	testing.expect(t, r_chk.ok && strings.contains(r_chk.data, `"ok":true`), r_chk.data)
+	r_list := run_command(Ledger_List{}, {kind = .UI})
+	testing.expect(t, r_list.ok && strings.contains(r_list.data, `"status":"reverted"`), r_list.data)
+	testing.expect(t, strings.contains(r_list.data, `"action":"reverted"`), r_list.data)
+	testing.expect_value(t, e1_v1.hash != "", true)
+
+	// 2. Non-undoable directory refusal
+	sdir := fmt.tprintf("%s/skill-dir", dir)
+	_ = os.make_directory_all(sdir, {.Read_User, .Write_User, .Execute_User})
+	testing.expect(t, lt_write_file(fmt.tprintf("%s/SKILL.md", sdir), "# Skill\n"), "write skill file")
+	ed, dok, derr := ledger_record_internal("skill:demo", .Skill, sdir, "atlas", "add skill", "dir", allocator = context.temp_allocator)
+	testing.expectf(t, dok, "record dir: %s", derr)
+	r_dir_undo := run_command(Ledger_Undo{change_id = ed.change_id}, {kind = .UI})
+	testing.expect(t, !r_dir_undo.ok, "directory undo must be refused")
+
+	// 3. Symlink refusal on restore target
+	f2 := fmt.tprintf("%s/note2.md", dir)
+	testing.expect(t, lt_write_file(f2, "f2 v1\n"), "write f2 v1")
+	_, ok3, _ := ledger_record_internal("memory:note2", .Memory, f2, "atlas", "v1", "v1", allocator = context.temp_allocator)
+	testing.expect(t, ok3, "record f2 v1")
+	testing.expect(t, lt_write_file(f2, "f2 v2\n"), "write f2 v2")
+	e2_v2, ok4, _ := ledger_record_internal("memory:note2", .Memory, f2, "atlas", "v2", "v2", allocator = context.temp_allocator)
+	testing.expect(t, ok4, "record f2 v2")
+
+	// Replace f2 with a symlink -> restore must refuse without clobbering symlink target
+	decoy := fmt.tprintf("%s/decoy.txt", dir)
+	testing.expect(t, lt_write_file(decoy, "do not touch\n"), "write decoy")
+	os.remove(f2)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(decoy, context.temp_allocator), strings.clone_to_cstring(f2, context.temp_allocator)) == .OK, "create symlink")
+	r_sym := run_command(Ledger_Undo{change_id = e2_v2.change_id}, {kind = .UI})
+	testing.expect(t, !r_sym.ok, "symlink target must be refused on undo")
+	decoy_after, _ := os.read_entire_file(decoy, context.temp_allocator)
+	testing.expect_value(t, string(decoy_after), "do not touch\n")
+
+	// 3b. Credential target refusal even if a ledger.json entry points to a secret file
+	env_dir := lt_tmp_dir("undo-cred")
+	defer os.remove_all(env_dir)
+	env_path := fmt.tprintf("%s/.envrc", env_dir)
+	testing.expect(t, lt_write_file(env_path, "SECRET=keep\n"), "write .envrc")
+	_ = os.make_directory_all(fmt.tprintf("%s/%s", env_dir, LEDGER_BACKUPS_DIR), {.Read_User, .Write_User, .Execute_User})
+	testing.expect(t, lt_write_file(fmt.tprintf("%s/%s/1-aabbcc.bak", env_dir, LEDGER_BACKUPS_DIR), "overwritten\n"), "write bak")
+	tampered := fmt.tprintf(`{{"v":1,"next_change_id":1,"entries":[{{"id":"memory:secret-env","kind":"memory","path":"%s","hash":"%s","status":"active","who":"atlas","why":"","diff_summary":"","prev_hash":"","prev_snapshot_path":"1-aabbcc.bak","snapshot_path":"1-aabbcc.bak","ts":1,"change_id":1}}],"changes":[]}}`, env_path, e1_v1.hash)
+	testing.expect(t, lt_write_file(fmt.tprintf("%s/%s", env_dir, LEDGER_FILE), tampered), "write tampered ledger")
+	ledger_reset(env_dir)
+	r_cred := run_command(Ledger_Undo{id = "memory:secret-env"}, {kind = .UI})
+	testing.expect(t, !r_cred.ok, "credential target must be refused on undo")
+	env_after, _ := os.read_entire_file(env_path, context.temp_allocator)
+	testing.expect_value(t, string(env_after), "SECRET=keep\n")
+	ledger_reset(dir)
+
+	// 4. Undo since_ts restores multiple undoable files in reverse chronological order and skips symlinked f2
+	f3 := fmt.tprintf("%s/note3.md", dir)
+	f4 := fmt.tprintf("%s/note4.md", dir)
+	testing.expect(t, lt_write_file(f3, "f3 v1\n"), "write f3 v1")
+	testing.expect(t, lt_write_file(f4, "f4 v1\n"), "write f4 v1")
+	_, _, _ = ledger_record_internal("memory:note3", .Memory, f3, "atlas", "v1", "v1", allocator = context.temp_allocator)
+	_, _, _ = ledger_record_internal("memory:note4", .Memory, f4, "atlas", "v1", "v1", allocator = context.temp_allocator)
+	since := time.now()._nsec / 1_000_000_000 - 1
+	testing.expect(t, lt_write_file(f3, "f3 v2\n"), "write f3 v2")
+	testing.expect(t, lt_write_file(f4, "f4 v2\n"), "write f4 v2")
+	_, _, _ = ledger_record_internal("memory:note3", .Memory, f3, "atlas", "v2", "v2", allocator = context.temp_allocator)
+	_, _, _ = ledger_record_internal("memory:note4", .Memory, f4, "atlas", "v2", "v2", allocator = context.temp_allocator)
+
+	r_since := run_command(Ledger_Undo{since_ts = since}, {kind = .UI})
+	testing.expectf(t, r_since.ok, "undo since_ts: %s", r_since.error)
+	testing.expect(t, strings.contains(r_since.data, `"undone":2`), r_since.data)
+	// Reverse chronological order: note4 was recorded after note3
+	idx4 := strings.index(r_since.data, `"memory:note4"`)
+	idx3 := strings.index(r_since.data, `"memory:note3"`)
+	testing.expect(t, idx4 > 0 && idx3 > idx4, r_since.data)
+	testing.expect(t, strings.contains(r_since.data, `"skipped":["memory:note2"]`), r_since.data)
+	b3, _ := os.read_entire_file(f3, context.temp_allocator)
+	b4, _ := os.read_entire_file(f4, context.temp_allocator)
+	testing.expect_value(t, string(b3), "f3 v1\n")
+	testing.expect_value(t, string(b4), "f4 v1\n")
 }

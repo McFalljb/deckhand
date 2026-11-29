@@ -418,34 +418,20 @@ deck_modal_drawer_over_the_deck :: proc(t: ^testing.T) {
 	state.current_session = 100
 	_ = ui_layout(1600, 900)
 	dc_open()
-	// Atlas: a Home session with its pi tab (never started here), its drawer open in place
+	// Atlas: a Home session with its pi tab (never started here), dedicated Atlas Page open in place
 	home := dc_session(900, core.Tab{id = 901, kind = core.Pi_Tab{}, title = strings.clone("Atlas", runtime.heap_allocator()), status = .Not_Started})
 	home.home = true
 	state.home, state.home_open = 900, true
 	_ = ui_layout(1600, 900)
-	d := clay.GetElementData(clay.ID("drawer"))
-	if !testing.expect(t, d.found, "the fixture: the drawer is laid out") do return
+	d := clay.GetElementData(clay.ID("atlas_page"))
+	if !testing.expect(t, d.found, "the fixture: the Atlas Page is laid out") do return
 	p := [2]f32{d.boundingBox.x + d.boundingBox.width / 2, d.boundingBox.y + d.boundingBox.height / 2}
-	if !testing.expect(t, inside(clay.ID("deck"), p.x, p.y), "the fixture: the drawer over the deck") do return
 	wheel := sapp.Event{type = .MOUSE_SCROLL, mouse_x = p.x, mouse_y = p.y, scroll_y = -3}
-	testing.expect(t, !deck_event(&wheel), "the wheel over the drawer is not the deck's")
-	// a card under the drawer: its part there
-	db := d.boundingBox
-	on := false
-	for _, i in deck.cards {
-		cb := clay.GetElementData(clay.ID("deckcard", u32(i))).boundingBox
-		x0, x1 := max(cb.x, db.x), min(cb.x + cb.width, db.x + db.width)
-		y0, y1 := max(cb.y, db.y), min(cb.y + cb.height, db.y + db.height)
-		if x1 - x0 > 4 && y1 - y0 > 4 {
-			p, on = {(x0 + x1) / 2, (y0 + y1) / 2}, true
-			break
-		}
-	}
-	if !testing.expect(t, on, "the fixture: a card under the drawer") do return
+	testing.expect(t, !deck_event(&wheel), "the wheel over the Atlas Page is not the deck's")
 	right := sapp.Event{type = .MOUSE_DOWN, mouse_x = p.x, mouse_y = p.y, mouse_button = .RIGHT}
-	testing.expect(t, !deck_event(&right), "a right-click over the drawer is not the deck's")
+	testing.expect(t, !deck_event(&right), "a right-click over the Atlas Page is not the deck's")
 	state.home_open = false
-	_ = ui_layout(1600, 900) // shut, slid out at once (reduce motion): later layouts start without it
+	_ = ui_layout(1600, 900)
 }
 
 // Round 3, 4: saved while the deck shows, the session it was opened from is the current one (a

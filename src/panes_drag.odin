@@ -365,7 +365,7 @@ tab_drop_input :: proc(s: ^core.Open_Session, tab_id: u64) -> Tab_Drop_Input {
 		panes[k] = dp
 	}
 	input.panes = panes
-	if state.home_open && !state.layout.drawer_pinned do input.covered = box(clay.ID("drawer")) // it slides over the panes
+	// Atlas Page replaces the centre instead of floating over panes.
 	return input
 }
 

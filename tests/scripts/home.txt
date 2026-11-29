@@ -26,10 +26,10 @@ assert_screen hello home
 shot home/open
 # the Model button: pi's model selector key (Ctrl+L) into Atlas's terminal
 # once pi reports its status (the fake echoes it as ^L)
-hover drawer_model
+hover atlas_model
 wait 1000
 assert_tip Change the model: pi's model selector ⌃L
-clickid drawer_model
+clickid atlas_model
 wait 200
 command {"type":"pi.status","tab_id":$hometab,"agent":"idle","waiting":false}
 wait 300

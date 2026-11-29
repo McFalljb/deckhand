@@ -168,6 +168,12 @@ Ledger_Record :: struct {
 	diff_summary: string      `cmd:"omit,red=bytes"`,
 }
 
+Ledger_Undo :: struct {
+	change_id: u64    `cmd:"omit"`,
+	id:        string `cmd:"omit"`,
+	since_ts:  i64    `cmd:"omit,nonneg"`,
+}
+
 // ---- runtime state (single virtual.Arena) ----
 
 @(private = "file")
@@ -1405,5 +1411,330 @@ apply_ledger_record :: proc(c: Ledger_Record) -> (Result, bool) {
 	strings.write_string(&b, `{"entry":`)
 	write_ledger_entry(&b, entry, include_internal = false, include_prev_snapshot = true)
 	fmt.sbprintf(&b, `,"change_id":%d}}`, entry.change_id)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// Restores one validated relative backup snapshot from <data_dir>/ledger-backups/ atomically
+// over `target_path` (refusing symlinks, devices, directories, and credential/secret paths).
+// Returns the domain-separated SHA-256 hash of the restored bytes.
+@(private = "file")
+ledger_restore_backup_file :: proc(
+	bdfd: posix.FD,
+	backup_name: string,
+	target_path: string,
+	cred: ^Ledger_Cred_Snap,
+	allocator := context.temp_allocator,
+) -> (restored_hash: string, ok: bool, why: string) {
+	if backup_name == "" || !ledger_backup_name_ok(backup_name) {
+		return "", false, "invalid or missing backup snapshot"
+	}
+	if target_path == "" || !strings.has_prefix(target_path, "/") || strings.index_byte(target_path, 0) >= 0 || len(target_path) > LEDGER_PATH_MAX {
+		return "", false, "invalid target path"
+	}
+	sa := virtual.arena_allocator(&cred.arena)
+	if ledger_path_is_secret(target_path, cred, sa) {
+		return "", false, "credential or secret path refused"
+	}
+
+	// Open validated relative backup filename inside <data_dir>/ledger-backups/.
+	cbak := strings.clone_to_cstring(backup_name, context.temp_allocator)
+	bak_fd := posix.openat(bdfd, cbak, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if bak_fd < 0 {
+		e := posix.errno()
+		if e == .ENOENT do return "", false, "backup snapshot missing"
+		if e == .ELOOP do return "", false, "backup symlink refused"
+		return "", false, fmt.tprintf("cannot open backup snapshot: %s", posix.strerror(e))
+	}
+	defer posix.close(bak_fd)
+	bst: posix.stat_t
+	if posix.fstat(bak_fd, &bst) != .OK || !posix.S_ISREG(bst.st_mode) {
+		return "", false, "backup snapshot is not a regular file"
+	}
+	if bst.st_size < 0 || i64(bst.st_size) > LEDGER_BACKUP_MAX {
+		return "", false, "backup snapshot exceeds size cap"
+	}
+
+	// Verify target path: never overwrite a symlink, device, directory, or credential file.
+	target_mode: posix.mode_t = {.IRUSR, .IWUSR}
+	tfd, tst, _, tok, twhy := ledger_open_checked(target_path, cred, expect_canon = target_path)
+	if tok {
+		defer posix.close(tfd)
+		if !posix.S_ISREG(tst.st_mode) {
+			return "", false, "target is not a regular file"
+		}
+		safe := tst.st_mode & ({.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IROTH})
+		if safe != {} do target_mode = safe | {.IRUSR, .IWUSR}
+	} else if twhy == "missing" {
+		parent := filepath.dir(target_path)
+		pfd, pst, _, pok, pwhy := ledger_open_checked(parent, cred, expect_canon = parent)
+		if !pok do return "", false, fmt.tprintf("cannot verify target parent: %s", pwhy)
+		defer posix.close(pfd)
+		if !posix.S_ISDIR(pst.st_mode) do return "", false, "target parent is not a directory"
+	} else {
+		return "", false, twhy
+	}
+
+	// Atomic write: O_CREAT|O_EXCL|O_NOFOLLOW temp file in target parent dir + stream copy + fsync + rename.
+	rnd: [8]u8
+	crypto.rand_bytes(rnd[:])
+	tmp := fmt.tprintf("%s.undo-%s", target_path, string(hex.encode(rnd[:], context.temp_allocator)))
+	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
+	tmp_fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+	if tmp_fd < 0 {
+		return "", false, fmt.tprintf("cannot create restore temp file: %s", posix.strerror(posix.errno()))
+	}
+
+	ctx: hash.Context
+	hash.init(&ctx, .SHA256)
+	hash.update(&ctx, transmute([]u8)string(LEDGER_FILE_DOMAIN))
+	ledger_hash_u64_le(&ctx, u64(bst.st_size))
+	streamed, hok, hwhy := ledger_hash_fd(bak_fd, &ctx, LEDGER_BACKUP_MAX, backup_fd = tmp_fd, backup_max = LEDGER_BACKUP_MAX)
+	good := hok && streamed == i64(bst.st_size)
+	if good && target_mode != {.IRUSR, .IWUSR} {
+		_ = posix.fchmod(tmp_fd, target_mode)
+	}
+	if good do good = posix.fsync(tmp_fd) == .OK
+	posix.close(tmp_fd)
+
+	if !good {
+		posix.unlink(ctmp)
+		return "", false, !hok ? hwhy : (streamed != i64(bst.st_size) ? "backup changed while reading" : "cannot sync restored file")
+	}
+
+	// Re-check target with lstat right before rename so a raced symlink is never overwritten.
+	ctarget := strings.clone_to_cstring(target_path, context.temp_allocator)
+	lst: posix.stat_t
+	if posix.lstat(ctarget, &lst) == .OK && !posix.S_ISREG(lst.st_mode) {
+		posix.unlink(ctmp)
+		return "", false, "target is not a regular file"
+	}
+	if posix.rename(ctmp, ctarget) != 0 {
+		err_s := fmt.tprintf("cannot replace target file: %s", posix.strerror(posix.errno()))
+		posix.unlink(ctmp)
+		return "", false, err_s
+	}
+
+	sum: [32]u8
+	hash.final(&ctx, sum[:])
+	return strings.clone(string(hex.encode(sum[:], context.temp_allocator)), allocator), true, ""
+}
+
+apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
+	if c.change_id == 0 && c.id == "" && c.since_ts <= 0 {
+		return fail("ledger_undo requires change_id, id, or since_ts"), false
+	}
+	if c.id != "" && len(c.id) > LEDGER_ID_MAX {
+		return fail("invalid ledger id"), false
+	}
+
+	Undo_Target :: struct {
+		id:           string,
+		kind:         Ledger_Kind,
+		path:         string,
+		restore_snap: string,
+		change_id:    u64,
+		is_oob:       bool,
+	}
+
+	single_mode := c.change_id > 0 || c.id != ""
+	actor := caller_from_web(caller) ? "user (web)" : "user"
+
+	sync.lock(&ledger_store.write_mu)
+	defer sync.unlock(&ledger_store.write_mu)
+
+	// Phase 1: select candidate entry/entries under ledger_store.mu.
+	targets := make([dynamic]Undo_Target, context.temp_allocator)
+	{
+		sync.lock(&ledger_store.mu)
+		defer sync.unlock(&ledger_store.mu)
+		ledger_ensure_loaded_locked()
+
+		find_entry :: proc(id: string) -> ^Ledger_Entry {
+			for &e in ledger_store.data.entries {
+				if e.id == id do return &e
+			}
+			return nil
+		}
+
+		if c.change_id > 0 {
+			entry_id := ""
+			is_oob := false
+			for ch in ledger_store.data.changes {
+				if ch.change_id == c.change_id {
+					entry_id = ch.entry_id
+					is_oob = ch.action == .Out_Of_Band
+					break
+				}
+			}
+			if entry_id == "" {
+				for e in ledger_store.data.entries {
+					if e.change_id == c.change_id {
+						entry_id = e.id
+						is_oob = e.status == .Out_Of_Band
+						break
+					}
+				}
+			}
+			if entry_id == "" do return fail("change not found"), false
+			e := find_entry(entry_id)
+			if e == nil do return fail("entry not found"), false
+			snap_name := is_oob ? e.snapshot_path : e.prev_snapshot_path
+			append(&targets, Undo_Target {
+				id           = strings.clone(e.id, context.temp_allocator),
+				kind         = e.kind,
+				path         = strings.clone(e.path, context.temp_allocator),
+				restore_snap = strings.clone(snap_name, context.temp_allocator),
+				change_id    = c.change_id,
+				is_oob       = is_oob,
+			})
+		} else if c.id != "" {
+			e := find_entry(c.id)
+			if e == nil do return fail("entry not found"), false
+			is_oob := e.status == .Out_Of_Band && e.prev_snapshot_path == ""
+			snap_name := is_oob ? e.snapshot_path : e.prev_snapshot_path
+			append(&targets, Undo_Target {
+				id           = strings.clone(e.id, context.temp_allocator),
+				kind         = e.kind,
+				path         = strings.clone(e.path, context.temp_allocator),
+				restore_snap = strings.clone(snap_name, context.temp_allocator),
+				change_id    = e.change_id,
+				is_oob       = is_oob,
+			})
+		} else {
+			seen := make(map[string]bool, 16, context.temp_allocator)
+			#reverse for ch in ledger_store.data.changes {
+				if ch.ts < c.since_ts || !ch.undoable do continue
+				if seen[ch.entry_id] do continue
+				seen[ch.entry_id] = true
+				e := find_entry(ch.entry_id)
+				if e == nil do continue
+				is_oob := ch.action == .Out_Of_Band
+				snap_name := is_oob ? e.snapshot_path : e.prev_snapshot_path
+				append(&targets, Undo_Target {
+					id           = strings.clone(e.id, context.temp_allocator),
+					kind         = e.kind,
+					path         = strings.clone(e.path, context.temp_allocator),
+					restore_snap = strings.clone(snap_name, context.temp_allocator),
+					change_id    = ch.change_id,
+					is_oob       = is_oob,
+				})
+			}
+		}
+	}
+
+	undone_ids := make([dynamic]string, context.temp_allocator)
+	skipped_ids := make([dynamic]string, context.temp_allocator)
+
+	if len(targets) > 0 {
+		cred: Ledger_Cred_Snap
+		ledger_cred_snap_init(&cred)
+		defer ledger_cred_snap_destroy(&cred)
+
+		bdfd, bd_ok, bd_why := ledger_open_backups_dir()
+		if !bd_ok {
+			return fail(fmt.tprintf("cannot open ledger-backups: %s", bd_why)), false
+		}
+		defer posix.close(bdfd)
+
+		for tgt in targets {
+			if tgt.restore_snap == "" {
+				if single_mode do return fail("entry is not undoable (no previous backup snapshot)"), false
+				append(&skipped_ids, tgt.id)
+				continue
+			}
+
+			restored_hash, rok, rwhy := ledger_restore_backup_file(bdfd, tgt.restore_snap, tgt.path, &cred, context.temp_allocator)
+			if !rok {
+				if single_mode do return fail(rwhy), false
+				append(&skipped_ids, tgt.id)
+				continue
+			}
+
+			now := time.now()._nsec / 1_000_000_000
+			dropped_snap := ""
+			unref_dropped := false
+			save_ok := true
+			save_why := ""
+			{
+				sync.lock(&ledger_store.mu)
+				defer sync.unlock(&ledger_store.mu)
+				a := ledger_arena_alloc_locked()
+				idx := -1
+				for e, i in ledger_store.data.entries {
+					if e.id == tgt.id {
+						idx = i
+						break
+					}
+				}
+				if idx >= 0 {
+					e := &ledger_store.data.entries[idx]
+					old_hash := strings.clone(e.hash, context.temp_allocator)
+					if !tgt.is_oob && e.snapshot_path != "" && e.snapshot_path != tgt.restore_snap {
+						dropped_snap = strings.clone(e.snapshot_path, context.temp_allocator)
+					}
+					ledger_store.data.next_change_id += 1
+					cid := ledger_store.data.next_change_id
+					e.prev_hash = strings.clone(old_hash, a)
+					e.hash = strings.clone(restored_hash, a)
+					e.snapshot_path = strings.clone(tgt.restore_snap, a)
+					e.prev_snapshot_path = ""
+					e.status = .Reverted
+					e.last_oob = ""
+					e.pre_oob_status = .Active
+					e.ts = now
+					e.change_id = cid
+
+					// Mark older changes for this entry non-undoable now that prev_snapshot_path is consumed.
+					for &ch in ledger_store.data.changes {
+						if ch.entry_id == tgt.id do ch.undoable = false
+					}
+
+					ledger_append_change_locked(Ledger_Change {
+						change_id    = cid,
+						entry_id     = tgt.id,
+						kind         = tgt.kind,
+						action       = .Reverted,
+						who          = actor,
+						why          = fmt.tprintf("reverted change #%d", tgt.change_id),
+						diff_summary = ledger_sanitize_text(fmt.tprintf("restored %s", filepath.base(tgt.path)), LEDGER_CHANGE_DIFF_MAX, context.temp_allocator),
+						ts           = now,
+						undoable     = false,
+					}, a)
+
+					save_ok, save_why = ledger_commit_locked()
+					if save_ok && dropped_snap != "" && ledger_backup_name_ok(dropped_snap) {
+						unref_dropped = true
+						for ent in ledger_store.data.entries {
+							if ent.snapshot_path == dropped_snap || ent.prev_snapshot_path == dropped_snap {
+								unref_dropped = false
+								break
+							}
+						}
+					}
+				}
+			}
+
+			if !save_ok {
+				return fail(fmt.tprintf("cannot save ledger: %s", save_why)), false
+			}
+			if unref_dropped {
+				posix.unlinkat(bdfd, strings.clone_to_cstring(dropped_snap, context.temp_allocator), {})
+			}
+			append(&undone_ids, tgt.id)
+		}
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"undone":%d,"ids":[`, len(undone_ids))
+	for id, i in undone_ids {
+		if i > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, id)
+	}
+	strings.write_string(&b, `],"skipped":[`)
+	for id, i in skipped_ids {
+		if i > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, id)
+	}
+	strings.write_string(&b, "]}")
 	return {ok = true, data = strings.to_string(b)}, false
 }

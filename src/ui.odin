@@ -585,13 +585,10 @@ group_separator :: proc() {
 	}
 }
 
-// The centre's width (framebuffer px): the window less the columns and a
-// pinned agent drawer.
+// The centre's width (framebuffer px): the window less the columns.
 centre_width :: proc() -> f32 {
 	left, right := column_widths()
-	w := ui_win_w - (left + right) * app.dpi
-	if state.layout.drawer_pinned && state.home_open && core.home_tab() != nil do w -= drawer_w()
-	return w
+	return ui_win_w - (left + right) * app.dpi
 }
 
 // Two lines in a list that has nothing to show.
@@ -616,6 +613,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	animating, pulsing, ages_shown = false, false, false
 	flash_lit_n, shine_drawn = 0, false
 	drawer_laid_out = false
+	atlas_page.laid_out = false
 	usage_section_shown = false // usage_section sets it again (ui_usage.odin)
 	pulse_drawn = pulse_step()
 	age_minute_drawn = age_minute()
@@ -642,10 +640,8 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 			if clay.UI(clay.ID("body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight}}) {
 				centre(cs)
 				if state.layout.right_open do right_column(cs, h)
-				if state.layout.drawer_pinned do drawer_pinned_column()
 			}
 		}
-		if !state.layout.drawer_pinned do drawer_floating(w, h)
 		files_drag_layout()
 		tab_drag_layout() // a tab being dragged: its drop indicator and ghost (panes_drag.odin)
 		wt_menu_layout(w, h)
@@ -688,6 +684,7 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "rename_project", "rename_session": return &rename_field, clay.ID("rename_text"), clay.ID("rename_field")
 	case "palette":        return &palette.field, clay.ID("palette_text"), clay.ID("palette_input")
 	case "sidebar_filter": return &filter_field, clay.ID("filter_text"), clay.ID("filter_box")
+	case "atlas_memory_search": return &atlas_page.mem_field, clay.ID("atlas_mem_text"), clay.ID("atlas_mem_box")
 	case "files_filter":   return &files_filter_field, clay.ID("files_filter_text"), clay.ID("files_filter_box")
 	case "settings_page":  return settings_page_field() // its search, or its add/rename field (ui_settings_page.odin)
 	case "files_name":     return &files_name_field, clay.ID("files_name_text"), clay.ID("files_name_box")
@@ -806,7 +803,8 @@ centre :: proc(cs: ^core.Open_Session) {
 		// the session's panes (panes.odin): its layout tree, or its one (implicit) pane; with no
 		// session current, the Deck view in the empty centre's place (ui_deck.odin)
 		if clay.UI(clay.ID("panes"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}}}) {
-			if settings_page_shown() do settings_page_layout() // Settings (ui_settings_page.odin): no pane under it
+			if atlas_page_shown() do atlas_page_layout() // dedicated Atlas Page (ui_atlas_page.odin)
+			else if settings_page_shown() do settings_page_layout() // Settings (ui_settings_page.odin): no pane under it
 			else if usage_page_shown() do usage_page_layout() // full Usage page (ui_usage_page.odin)
 			else if deck_shown() do deck_layout()
 			// zoomed (zoom_pane): that pane alone fills the area; the others are not laid out (not drawn, not hit)
@@ -1077,7 +1075,6 @@ tab_strip :: proc(cs: ^core.Open_Session, w: f32) {
 		bell_button() // the notification centre (ui_bell.odin)
 		tool_button(.Settings, settings_open())
 		tool_button(.Toggle_Right)
-		agent_button() // far right
 	}
 }
 
@@ -1216,8 +1213,6 @@ top_bar_fixed_w :: proc() -> f32 {
 	w := px(2 * TERM_PAD) + 5 * px(TOOL_BUTTON + SP_1) + px(NEW_MENU_W + SP_1) + bell_extra_w()
 	if deck_btn_shown do w += px(TOOL_BUTTON + SP_1) // the Deck view's button, while it shows
 	if pw := fleet_pill_w(); pw > 0 do w += pw + px(SP_1) // the fleet pill, while it shows
-	w += px(SP_2 + SP_3 + AVATAR - 6 + SP_2 + MARK + SP_2) // the agent's button with a status mark
-	if !bar_compact do w += text_w(core.agent_name()) + px(SP_2) // and its name
 	if changes_btn_shown do w += changes_button_w(core.cur()) // the "±" button (ui_changes.odin), when it fits
 	if !state.layout.left_open do w += px(LIGHTS_X + LIGHTS_W + SP_2 - TERM_PAD) + 2 * px(TOOL_BUTTON + SP_1) + px(SP_2)
 	return w
@@ -1467,6 +1462,7 @@ Hit :: union {
 	Hit_Divider,
 	Hit_Waiting_Filtered,
 	Hit_Agent,
+	Hit_Atlas,
 	Hit_More_Project,
 	Hit_More_Session,
 	Hit_More_Open,
@@ -1577,7 +1573,7 @@ ui_hit :: proc() -> Hit {
 	defer ids_pane_end(old_ids)
 	if h := pane_hit(); h != nil do return h // a pane strip's "+" (ui_panes.odin)
 	if clay.PointerOver(clay.ID("homebutton")) do return Hit_Home{}
-	if state.home_open && clay.PointerOver(clay.ID("drawer")) do return drawer_hit() // nothing under the drawer is hit
+	if h := atlas_page_hit(); h != nil do return h // the dedicated Atlas Page (ui_atlas_page.odin)
 	if h := deck_hit(); h != nil do return h // the Deck view's cards (ui_deck.odin)
 	if h := settings_page_hit(); h != nil do return h // the Settings page (ui_settings_page.odin)
 	if h := usage_page_hit(); h != nil do return h // the Usage page (ui_usage_page.odin)

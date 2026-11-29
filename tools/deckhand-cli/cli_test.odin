@@ -148,7 +148,7 @@ usage_exit :: proc(t: ^testing.T) {
 	c = test_ctx(&f)
 	testing.expect_value(t, run(&c, {"--skill"}), 0)
 	testing.expect(t, strings.contains(strings.to_string(c.out), "untrusted data"))
-	testing.expect(t, len(MANUAL) < 6500)
+	testing.expect(t, len(MANUAL) < 7000)
 }
 
 // ---- fencing and output ----
@@ -1306,7 +1306,7 @@ api_cli_list_describe_call :: proc(t: ^testing.T) {
 	testing.expect_value(t, get_text(get_obj(sent, "rect"), "x"), "1")
 	testing.expect_value(t, get_text(out_obj(&c), "created_id"), "42")
 
-	// api call: command error -> exit 1 with Deckhand's error JSON
+	// api call: command error -> exit 1 with Deckhand's error JSON, bounded/capped
 	f7: Fake
 	f7.replies["close_tab"] = `{"ok":false,"error":"no such tab"}`
 	c = test_ctx(&f7)
@@ -1314,6 +1314,32 @@ api_cli_list_describe_call :: proc(t: ^testing.T) {
 	o = out_obj(&c)
 	testing.expect(t, is_false(o, "ok"))
 	testing.expect_value(t, get_text(o, "error"), "no such tab")
+
+	// Huge raw error string and huge error data are capped
+	f7.replies["close_tab"] = fmt.aprintf(`{{"ok":false,"error":%s,"data":{{"code":"too_big","blob":%s}}}}`, quoted(strings.repeat("E", 5000)), quoted(strings.repeat("B", 5000)))
+	c = test_ctx(&f7)
+	testing.expect_value(t, run(&c, {"api", "call", "close_tab", "tab_id=999"}), 1)
+	o = out_obj(&c)
+	testing.expect(t, len(get_text(o, "error")) < 1200, "error string must be capped")
+	testing.expect(t, len(strings.to_string(c.out)) < 2000, "huge error data must not dump unbounded")
+}
+
+@(test)
+api_call_refuses_curated_fenced_commands :: proc(t: ^testing.T) {
+	blocked := []string {
+		"browser_read", "browser_console", "browser_network", "browser_tabs",
+		"browser_comments", "browser_screenshot", "app_call", "app_events",
+		"app_screenshot", "app_tabs", "app_input", "app_open", "app_close", "app_restart",
+	}
+	for cmd in blocked {
+		f: Fake
+		c := test_ctx(&f)
+		testing.expectf(t, run(&c, {"api", "call", cmd}) == 2, "%s must be refused by api call (exit 2)", cmd)
+		testing.expectf(t, len(f.sent) == 0, "%s must not be sent over socket", cmd)
+		o := out_obj(&c)
+		testing.expect(t, is_false(o, "ok"))
+		testing.expectf(t, strings.contains(get_text(o, "error"), "deckhand "), "%s refusal should point to curated deckhand subcommand: %s", cmd, get_text(o, "error"))
+	}
 }
 
 @(test)
@@ -1353,9 +1379,10 @@ connect_env_auth_discovery :: proc(t: ^testing.T) {
 	env["DECKHAND_TOKEN"] = "tok-pi"
 	f: Fake
 	c := test_ctx(&f, env = env)
-	p, tok := connect_env(&c)
+	p, tok, claude_auth := connect_env(&c)
 	testing.expect_value(t, p, "/tmp/claude.sock")
 	testing.expect_value(t, tok, "tok-claude")
+	testing.expect(t, claude_auth, "Claude tab auth should set claude_auth")
 
 	// 2. Atlas / control caller: DECKHAND_CONTROL_TOKEN + DECKHAND_SOCKET.
 	env2 := make(map[string]string)
@@ -1363,37 +1390,73 @@ connect_env_auth_discovery :: proc(t: ^testing.T) {
 	env2["DECKHAND_CONTROL_TOKEN"] = "tok-ctl"
 	env2["DECKHAND_TOKEN"] = "tok-pi"
 	c = test_ctx(&f, env = env2)
-	p, tok = connect_env(&c)
+	p, tok, claude_auth = connect_env(&c)
 	testing.expect_value(t, p, "/tmp/atlas.sock")
 	testing.expect_value(t, tok, "tok-ctl")
+	testing.expect(t, !claude_auth)
 
 	// 3. pi tab / copied control token: DECKHAND_TOKEN + DECKHAND_SOCKET.
 	env3 := make(map[string]string)
 	env3["DECKHAND_SOCKET"] = "/tmp/pi.sock"
 	env3["DECKHAND_TOKEN"] = "tok-pi"
 	c = test_ctx(&f, env = env3)
-	p, tok = connect_env(&c)
+	p, tok, claude_auth = connect_env(&c)
 	testing.expect_value(t, p, "/tmp/pi.sock")
 	testing.expect_value(t, tok, "tok-pi")
+	testing.expect(t, !claude_auth)
 
-	// 4. Plain shell with DECKHAND_CONTROL_TOKEN and no DECKHAND_SOCKET: discovers default core.sock.
-	fake_home := fmt.aprintf("%s/build/deckhand-cli-test-home", os.get_working_directory(context.allocator) or_else ".")
+	// 4. Plain shell with DECKHAND_CONTROL_TOKEN and no DECKHAND_SOCKET: discovers default core.sock
+	// only when it is a real Unix socket owned by us in a non-group/world-writable directory.
+	fake_home := fmt.aprintf("/tmp/dh-cli-test-%d", posix.getpid())
 	when ODIN_OS == .Darwin {
 		run_dir := fmt.aprintf("%s/Library/Application Support/Deckhand/run", fake_home)
 	} else {
 		run_dir := fmt.aprintf("%s/.local/state/deckhand/run", fake_home)
 	}
 	os.make_directory_all(run_dir)
+	posix.chmod(strings.clone_to_cstring(run_dir), {.IRUSR, .IWUSR, .IXUSR})
 	sock_file := fmt.aprintf("%s/core.sock", run_dir)
-	_ = os.write_entire_file(sock_file, []u8{})
-	defer os.remove(sock_file)
+	posix.unlink(strings.clone_to_cstring(sock_file))
+	// Create a real bound Unix socket at sock_file
+	sfd := posix.socket(.UNIX, .STREAM)
+	addr: posix.sockaddr_un
+	addr.sun_family = .UNIX
+	for i in 0 ..< len(sock_file) do addr.sun_path[i] = u8(sock_file[i])
+	when ODIN_OS == .Darwin do addr.sun_len = u8(size_of(addr))
+	bound := sfd >= 0 && posix.bind(sfd, (^posix.sockaddr)(&addr), size_of(addr)) == .OK
+	testing.expect(t, bound, "bound test unix socket")
+	defer {
+		if sfd >= 0 do posix.close(sfd)
+		posix.unlink(strings.clone_to_cstring(sock_file))
+	}
 	env4 := make(map[string]string)
 	env4["HOME"] = fake_home
 	env4["DECKHAND_CONTROL_TOKEN"] = "tok-shell"
 	c = test_ctx(&f, env = env4)
-	p, tok = connect_env(&c)
+	p, tok, claude_auth = connect_env(&c)
 	testing.expect_value(t, p, sock_file)
 	testing.expect_value(t, tok, "tok-shell")
+	testing.expect(t, !claude_auth, "control token should not be flagged as claude_auth")
+
+	// 4b. Symlink at core.sock MUST be rejected (lstat check).
+	sym_home := fmt.aprintf("/tmp/dh-cli-sym-%d", posix.getpid())
+	when ODIN_OS == .Darwin {
+		sym_run := fmt.aprintf("%s/Library/Application Support/Deckhand/run", sym_home)
+	} else {
+		sym_run := fmt.aprintf("%s/.local/state/deckhand/run", sym_home)
+	}
+	os.make_directory_all(sym_run)
+	posix.chmod(strings.clone_to_cstring(sym_run), {.IRUSR, .IWUSR, .IXUSR})
+	sym_sock := fmt.aprintf("%s/core.sock", sym_run)
+	posix.unlink(strings.clone_to_cstring(sym_sock))
+	_ = posix.symlink(strings.clone_to_cstring(sock_file), strings.clone_to_cstring(sym_sock))
+	defer posix.unlink(strings.clone_to_cstring(sym_sock))
+	env4b := make(map[string]string)
+	env4b["HOME"] = sym_home
+	env4b["DECKHAND_CONTROL_TOKEN"] = "tok-shell"
+	c = test_ctx(&f, env = env4b)
+	p_sym, _, _ := connect_env(&c)
+	testing.expect_value(t, p_sym, "")
 
 	// 5. Missing token/socket fails cleanly with exit 1.
 	env5 := make(map[string]string)
@@ -1403,4 +1466,10 @@ connect_env_auth_discovery :: proc(t: ^testing.T) {
 	testing.expect_value(t, run(&c, {"api", "list"}), 1)
 	testing.expect(t, is_false(out_obj(&c), "ok"))
 	testing.expect(t, strings.contains(get_text(out_obj(&c), "error"), "DECKHAND_CONTROL_TOKEN"))
+
+	// 6. Token refusal diagnostic distinguishes Claude tab auth vs control/shell auth.
+	msg_claude := hello_refused_msg("unknown token", true)
+	msg_ctrl := hello_refused_msg("unknown token", false)
+	testing.expect(t, strings.contains(msg_claude, "Claude tab"), msg_claude)
+	testing.expect(t, !strings.contains(msg_ctrl, "Claude tab"), msg_ctrl)
 }

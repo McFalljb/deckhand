@@ -12,9 +12,9 @@ package deckhand_cli
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
-import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sys/posix"
 import jg "../../src/jsonguard"
 
 // Auth & socket discovery for `deckhand` CLI commands:
@@ -23,44 +23,66 @@ import jg "../../src/jsonguard"
 // 2. Atlas / control caller / pi tab / plain shell: DECKHAND_CONTROL_TOKEN, then DECKHAND_TOKEN
 //    (or legacy PI_DESK_TOKEN), with DECKHAND_SOCKET (or default core.sock discovery if unset).
 // Never reads credentials/token files or bypasses token auth.
-connect_env :: proc(c: ^Ctx) -> (path, token: string) {
+connect_env :: proc(c: ^Ctx) -> (path, token: string, claude_auth: bool) {
 	// 1. Existing Claude/Codex tab auth (highest priority)
-	if p, t := tab_env(c); p != "" && t != "" do return p, t
+	if p, t := tab_env(c); p != "" && t != "" do return p, t, true
 
 	// 2. Control / pi tab / shell token
 	sock := c.getenv("DECKHAND_SOCKET")
 	tok := c.getenv("DECKHAND_CLAUDE_TOKEN")
-	if tok == "" do tok = c.getenv("DECKHAND_CONTROL_TOKEN")
-	if tok == "" do tok = c.getenv("DECKHAND_TOKEN")
+	if tok != "" {
+		claude_auth = true
+	} else {
+		tok = c.getenv("DECKHAND_CONTROL_TOKEN")
+		if tok == "" do tok = c.getenv("DECKHAND_TOKEN")
+	}
 	if sock == "" && tok == "" {
 		sock = c.getenv("PI_DESK_SOCKET")
 		tok = c.getenv("PI_DESK_CLAUDE_TOKEN")
-		if tok == "" do tok = c.getenv("PI_DESK_TOKEN")
+		if tok != "" do claude_auth = true
+		else do tok = c.getenv("PI_DESK_TOKEN")
 	}
 	if sock == "" && tok != "" {
 		sock = default_core_socket(c)
 	}
-	return sock, tok
+	return sock, tok, claude_auth
 }
 
-// Default core.sock path under the user's Deckhand runtime dir (only if the socket exists).
+// Verifies with lstat that dir is a real directory owned by us and not group/world-writable,
+// and sock_path is a real Unix socket (never a symlink) owned by us.
+@(private = "file")
+socket_path_safe :: proc(dir, sock_path: string) -> bool {
+	uid := posix.getuid()
+	dst: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(dir, context.temp_allocator), &dst) != .OK do return false
+	if !posix.S_ISDIR(dst.st_mode) || dst.st_uid != uid do return false
+	if (dst.st_mode & {.IWGRP, .IWOTH}) != {} do return false
+
+	sst: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(sock_path, context.temp_allocator), &sst) != .OK do return false
+	if !posix.S_ISSOCK(sst.st_mode) || sst.st_uid != uid do return false
+	return true
+}
+
+// Default core.sock path under the user's Deckhand runtime dir (only if safe and present).
 default_core_socket :: proc(c: ^Ctx) -> string {
 	home := c.getenv("HOME")
 	if !strings.has_prefix(home, "/") do return ""
 	home = strings.trim_right(home, "/")
 	when ODIN_OS == .Darwin {
-		candidates := [2]string {
-			fmt.aprintf("%s/Library/Application Support/Deckhand/run/core.sock", home),
-			fmt.aprintf("%s/Library/Application Support/pi-desk/run/core.sock", home),
+		dirs := [2]string {
+			fmt.aprintf("%s/Library/Application Support/Deckhand/run", home),
+			fmt.aprintf("%s/Library/Application Support/pi-desk/run", home),
 		}
 	} else {
-		candidates := [2]string {
-			fmt.aprintf("%s/.local/state/deckhand/run/core.sock", home),
-			fmt.aprintf("%s/.local/share/deckhand/run/core.sock", home),
+		dirs := [2]string {
+			fmt.aprintf("%s/.local/state/deckhand/run", home),
+			fmt.aprintf("%s/.local/share/deckhand/run", home),
 		}
 	}
-	for p in candidates {
-		if os.exists(p) do return p
+	for dir in dirs {
+		p := fmt.aprintf("%s/core.sock", dir)
+		if socket_path_safe(dir, p) do return p
 	}
 	return ""
 }
@@ -104,6 +126,30 @@ parse_api_cli :: proc(rest: []string, read_stdin: proc() -> string = nil) -> (re
 	}
 }
 
+// Curated page/app-data commands that must go through their fenced CLI subcommands
+// (format.odin's WEB_NOTE / DATA_NOTE fencing and TEXT_MAX / REPLY_MAX caps) instead of raw `api call`.
+@(private = "file")
+api_curated_subcommand :: proc(cmd_type: string) -> string {
+	switch cmd_type {
+	case "browser_read":       return "deckhand read"
+	case "browser_console":    return "deckhand console"
+	case "browser_network":    return "deckhand network"
+	case "browser_tabs":       return "deckhand tabs"
+	case "browser_comments":   return "deckhand comments"
+	case "browser_screenshot": return "deckhand screenshot"
+	case "app_call":           return "deckhand app call"
+	case "app_events":         return "deckhand app events"
+	case "app_screenshot":     return "deckhand app screenshot"
+	case "app_tabs":           return "deckhand state"
+	case "app_input":          return "deckhand app input"
+	case "app_open", "new_app_tab": return "deckhand app open"
+	case "app_close":          return "deckhand app close"
+	case "app_restart":        return "deckhand app restart"
+	case "app_declared":       return "deckhand app list-declared"
+	}
+	return ""
+}
+
 @(private = "file")
 parse_api_call :: proc(args: []string, read_stdin: proc() -> string) -> (req: Req, err: string) {
 	req.name = "api call"
@@ -120,6 +166,9 @@ parse_api_call :: proc(args: []string, read_stdin: proc() -> string) -> (req: Re
 		return req, "COMMAND is required (e.g. deckhand api call get_state)"
 	}
 	cmd_type := f.pos[0]
+	if sub := api_curated_subcommand(cmd_type); sub != "" {
+		return req, fmt.aprintf("%s carries untrusted page or app data; use `%s` instead (which fences and caps untrusted output)", cmd_type, sub)
+	}
 	req.type = cmd_type
 	extra := f.pos[1:]
 	use_stdin := f.bools["stdin"]
@@ -235,5 +284,24 @@ api_format_ok :: proc(req: ^Req, result: json.Object) -> (string, int) {
 }
 
 api_format_err :: proc(req: ^Req, result: json.Object) -> string {
-	return json_text(result)
+	w := jw_begin()
+	jw_bool(&w, "ok", false)
+	if err := get_text(result, "error"); err != "" {
+		jw_str(&w, "error", cap_text(err, 1000))
+	}
+	if nc := get_obj(result, "needs_confirmation"); nc != nil {
+		jw_raw(&w, "needs_confirmation", json_text(nc))
+	}
+	if d := get_obj(result, "data"); d != nil {
+		raw := json_text(d)
+		if len(raw) <= 2000 {
+			jw_raw(&w, "data", raw)
+		} else {
+			dw := jw_begin()
+			if code := get_text(d, "code"); code != "" do jw_str(&dw, "code", cap_text(code, 100))
+			jw_bool(&dw, "truncated", true)
+			jw_raw(&w, "data", jw_end(&dw))
+		}
+	}
+	return jw_end(&w)
 }

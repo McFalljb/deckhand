@@ -92,10 +92,10 @@ shots_env :: proc(c: ^Ctx) -> string {
 // The transport from connect_env, or why there is none.
 transport :: proc(c: ^Ctx, hello_ms := 5000) -> (^Transport, string) {
 	if c.tr != nil do return c.tr, ""
-	path, token := connect_env(c)
+	path, token, claude_auth := connect_env(c)
 	if path == "" || token == "" do return nil, "no Deckhand socket or token found (DECKHAND_SOCKET or DECKHAND_CLAUDE_TOKEN is not set; outside a Claude tab, set DECKHAND_CONTROL_TOKEN or DECKHAND_TOKEN)"
 	t := new(Transport)
-	t^ = real_transport(path, token, hello_ms)
+	t^ = real_transport(path, token, hello_ms, claude_auth)
 	c.tr = t
 	return t, ""
 }

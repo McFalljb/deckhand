@@ -83,6 +83,7 @@ synth_command_from_schema :: proc(cmd_type: string, schema: json.Object, full: b
 			for r in req do if s, is := r.(json.String); is do req_set[s] = true
 		}
 		for k, pv in props {
+			if k == "type" do continue
 			if !full && !(k in req_set) do continue
 			po, is_o := pv.(json.Object)
 			if !is_o do continue
@@ -157,11 +158,53 @@ command_schema_coverage_and_codecs :: proc(t: ^testing.T) {
 		so := v.(json.Object)
 		testing.expect_value(t, so["$schema"].(json.String), JSON_SCHEMA_DRAFT)
 		testing.expect_value(t, so["type"].(json.String), "object")
-		_, has_props := so["properties"].(json.Object)
-		_, has_req := so["required"].(json.Array)
+		props, has_props := so["properties"].(json.Object)
+		req, has_req := so["required"].(json.Array)
 		addl, has_addl := so["additionalProperties"].(json.Boolean)
 		testing.expectf(t, has_props && has_req && has_addl && !bool(addl), "%q schema missing required JSON Schema keys", s.type)
+		// Item 2: "type":{"const":"<name>"} in properties and "type" first in required
+		tp, has_tp := props["type"].(json.Object)
+		testing.expectf(t, has_tp, "%q schema.properties missing \"type\"", s.type)
+		if has_tp {
+			tc, has_tc := tp["const"].(json.String)
+			testing.expectf(t, has_tc && string(tc) == s.type, "%q schema.properties.type.const: got %q", s.type, tc)
+		}
+		testing.expectf(t, len(req) > 0 && req[0].(json.String) == "type", "%q schema.required must start with \"type\"", s.type)
+
+		// Item 3: Validate every key in example against schema.properties and schema.required
+		ev, eerr := jg.parse_string(ex_str, .JSON, true, context.temp_allocator)
+		if testing.expectf(t, eerr == nil, "%q example parse: %v", s.type, eerr) {
+			eo := ev.(json.Object)
+			et, has_et := eo["type"].(json.String)
+			testing.expectf(t, has_et && string(et) == s.type, "%q example.type mismatch: %q", s.type, et)
+			for ek in eo {
+				testing.expectf(t, ek in props, "%q example key %q not declared in schema.properties", s.type, ek)
+			}
+			for r in req {
+				rk := string(r.(json.String))
+				testing.expectf(t, rk in eo, "%q example missing required schema key %q", s.type, rk)
+			}
+		}
 	}
+	// Item 4: act_target commands declare dependentRequired: {"x":["y"],"y":["x"]}
+	for name in ([]string{"browser_click", "browser_scroll", "browser_hover"}) {
+		sc_str, ok := command_schema_json(name)
+		testing.expectf(t, ok, "missing schema for %s", name)
+		sv, err := jg.parse_string(sc_str, .JSON, true, context.temp_allocator)
+		if testing.expectf(t, err == nil, "%s parse: %v", name, err) {
+			dr, has_dr := sv.(json.Object)["dependentRequired"].(json.Object)
+			testing.expectf(t, has_dr, "%s schema missing dependentRequired for act_target x/y", name)
+			if has_dr {
+				xa, xok := dr["x"].(json.Array)
+				ya, yok := dr["y"].(json.Array)
+				testing.expectf(t, xok && len(xa) == 1 && xa[0].(json.String) == "y", "%s dependentRequired.x must be [\"y\"]", name)
+				testing.expectf(t, yok && len(ya) == 1 && ya[0].(json.String) == "x", "%s dependentRequired.y must be [\"x\"]", name)
+			}
+		}
+	}
+	ct_str, _ := command_schema_json("close_tab")
+	ct_v, _ := jg.parse_string(ct_str, .JSON, true, context.temp_allocator)
+	testing.expect(t, !("dependentRequired" in ct_v.(json.Object)), "close_tab should not have dependentRequired")
 	free_all(context.temp_allocator)
 }
 
@@ -243,14 +286,23 @@ describe_and_list_commands_visibility :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_path(r.data, "result_schema.type"), "object")
 	testing.expect_value(t, json_path(r.data, "example.type"), "close_tab")
 
-	// Caller visibility matches list_commands across caller kinds.
+	// Caller visibility matches list_commands across caller kinds (including hub and web).
 	callers := [?]Caller {
 		{kind = .UI},
+		{kind = .UI, hub = true},
+		{kind = .UI, web = true},
 		{kind = .Control},
 		{kind = .Script},
 		{kind = .Panel, tab_id = 1, claude = false},
 		{kind = .Panel, tab_id = 1, claude = true},
 	}
+	// Explicit hub and web gate checks (Item 5)
+	for cmd_name in ([]string{"machine_add", "set_machines_reachable", "web_pair"}) {
+		testing.expectf(t, !run_command(Describe{command = cmd_name}, {kind = .UI, hub = true}).ok, "hub caller must not describe User_Here command %s", cmd_name)
+		testing.expectf(t, !run_command(Describe{command = cmd_name}, {kind = .UI, web = true}).ok, "web caller must not describe %s", cmd_name)
+	}
+	testing.expect(t, run_command(Describe{command = "get_state"}, {kind = .UI, hub = true}).ok, "hub caller may describe get_state")
+	testing.expect(t, run_command(Describe{command = "get_state"}, {kind = .UI, web = true}).ok, "web caller may describe get_state")
 	for caller in callers {
 		lr := run_command(List_Commands{}, caller)
 		testing.expect(t, lr.ok, "list_commands ok")

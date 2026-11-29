@@ -31,6 +31,8 @@ COMMAND_WHO_NAMES := [Command_Who]string {
 // Whether `caller` may see (and send, subject to per-command checks) `s` in list_commands and describe.
 caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
+	if s.who == .User_Here && caller_from_hub(caller) do return false
+	if caller_from_web(caller) && !web_may_run(s.type, s.who) do return false
 	// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)
 	if caller.kind == .Panel && (s.who == .Claude) != caller.claude && (s.who == .Claude || s.who == .Report || s.who == .Bridge) do return false
 	return true
@@ -48,12 +50,17 @@ command_schema_json :: proc(name: string, allocator := context.temp_allocator) -
 }
 
 write_command_schema :: proc(b: ^strings.Builder, info: ^Cmd_Info) {
-	strings.write_string(b, `{"$schema":"` + JSON_SCHEMA_DRAFT + `","type":"object","properties":{`)
+	strings.write_string(b, `{"$schema":"` + JSON_SCHEMA_DRAFT + `","type":"object","properties":{"type":{"const":`)
+	json_quote(b, info.name)
+	strings.write_byte(b, '}')
 	required := make([dynamic]string, context.temp_allocator)
-	n_props := 0
+	append(&required, "type")
+	n_props := 1
+	has_act_target := false
 	for &f in info.fields {
 		// Security invariant: never expose ui-only, skipped (`-`), or noparse fields in public wire schemas.
 		if f.skip || f.no_parse || f.ui do continue
+		if f.codec == "act_target" do has_act_target = true
 		if f.codec != "" && schema_write_codec(b, &f, &n_props, &required) do continue
 		schema_write_field(b, &f, &n_props, &required)
 	}
@@ -62,7 +69,11 @@ write_command_schema :: proc(b: ^strings.Builder, info: ^Cmd_Info) {
 		if i > 0 do strings.write_byte(b, ',')
 		json_quote(b, k)
 	}
-	strings.write_string(b, `],"additionalProperties":false}`)
+	strings.write_string(b, `],"additionalProperties":false`)
+	if has_act_target {
+		strings.write_string(b, `,"dependentRequired":{"x":["y"],"y":["x"]}`)
+	}
+	strings.write_byte(b, '}')
 }
 
 @(private = "file")

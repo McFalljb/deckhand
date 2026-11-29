@@ -1,3 +1,7 @@
+# Fields of the commands the parser reads (COMMAND_SPECS who is not Internal) that callers set:
+# their tag has none of noparse, - or ui (command_codec_test.odin's command_codec_decisions). A
+# field not listed here fails that test until its tag says it is the core's, or it is added
+# here on purpose.
 Add_Antigravity_Account.dir
 Add_Antigravity_Account.gcp_location
 Add_Antigravity_Account.gcp_project

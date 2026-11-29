@@ -24,13 +24,22 @@ Transport :: struct {
 	open:  bool,
 	buf:   [dynamic]u8,
 	n:     int,
-	path:  string,
-	token: string,
-	hello_ms: int,
+	path:        string,
+	token:       string,
+	hello_ms:    int,
+	claude_auth: bool,
 }
 
-real_transport :: proc(path, token: string, hello_ms := 5000) -> Transport {
-	return Transport{call = sock_call, path = path, token = token, hello_ms = hello_ms, fd = -1}
+real_transport :: proc(path, token: string, hello_ms := 5000, claude_auth := true) -> Transport {
+	return Transport{call = sock_call, path = path, token = token, hello_ms = hello_ms, claude_auth = claude_auth, fd = -1}
+}
+
+hello_refused_msg :: proc(why: string, claude_auth: bool) -> string {
+	if why == "unknown token" {
+		if claude_auth do return "Deckhand refused this Claude tab's token (the tab was closed or restarted)"
+		return "Deckhand refused the token (expired, revoked, or Deckhand was restarted)"
+	}
+	return fmt.aprintf("Deckhand refused the connection: %s", why != "" ? why : "no reason given")
 }
 
 transport_close :: proc(t: ^Transport) {
@@ -118,9 +127,7 @@ sock_call :: proc(t: ^Transport, cmd: string, timeout_ms: int) -> (result: json.
 		r := get_obj(o, "result")
 		if !is_true(r, "ok") {
 			transport_close(t)
-			why := get_text(r, "error")
-			if why == "unknown token" do return nil, "Deckhand refused this Claude tab's token (the tab was closed or restarted)"
-			return nil, fmt.aprintf("Deckhand refused the connection: %s", why != "" ? why : "no reason given")
+			return nil, hello_refused_msg(get_text(r, "error"), t.claude_auth)
 		}
 	}
 	t.n += 1

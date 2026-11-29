@@ -238,6 +238,7 @@ Delete_Path.confirm
 Delete_Path.path
 Delete_Path.paths
 Delete_Path.undoable
+Describe.command
 Diff_File.against
 Diff_File.tab_id
 Editor_State.tab_id

@@ -92,6 +92,13 @@ The user can point at part of a page or app frame in Deckhand and write a commen
 comments arrive **by themselves** with the user's next message (as context, with image paths to
 Read). `deckhand comments [TAB]` lists the ones still pending.
 
+## API
+
+`deckhand api list`, `deckhand api describe CMD`, and `deckhand api call CMD [JSON|--stdin|k=v...]`
+discover and call commands from their schemas. Page and app-data commands (`browser_read`,
+`app_call`, etc.) are refused by `api call`: use the curated subcommands above, which fence
+untrusted data.
+
 ## Output and errors
 
 `ok: false` with `code` and `hint`: follow the hint. `error` without `code`: Deckhand could not be

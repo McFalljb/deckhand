@@ -1184,15 +1184,13 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 }
 
 // `list_commands`' data: {"commands": [{type, args?, does, confirm_class?,
-// long_running?}]}, the commands `caller` may send (temp allocator).
+// long_running?, schema}]}, the commands `caller` may send (temp allocator).
 list_commands_json :: proc(caller: Caller) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"commands":[`)
 	n := 0
 	for s in COMMAND_SPECS {
-		if s.who == .Internal || !who_allows(caller.kind, s.who) do continue
-		// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)
-		if caller.kind == .Panel && (s.who == .Claude) != caller.claude && (s.who == .Claude || s.who == .Report || s.who == .Bridge) do continue
+		if !caller_may_list(caller, s) do continue
 		if n > 0 do strings.write_byte(&b, ',')
 		n += 1
 		w := obj_begin(&b)
@@ -1201,6 +1199,10 @@ list_commands_json :: proc(caller: Caller) -> string {
 		kv_str(&w, "does", s.does)
 		if c, ok := s.confirm.?; ok do kv_str(&w, "confirm_class", CLASS_NAMES[c])
 		if s.long_running do kv_bool(&w, "long_running", true)
+		if schema, ok := command_schema_json(s.type); ok {
+			key(&w, "schema")
+			strings.write_string(&b, schema)
+		}
 		obj_end(&w)
 	}
 	strings.write_string(&b, "]}")

@@ -68,6 +68,7 @@ Create_Dir.path
 Create_File.path
 Delete_Path.path
 Delete_Path.paths
+Describe.command
 File_List_Done.root
 File_Read.path
 File_Read.since

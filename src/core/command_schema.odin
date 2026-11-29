@@ -1,0 +1,613 @@
+package core
+
+// Machine-readable JSON Schema (draft 2020-12), result shape and concrete example for every
+// wire command (issue #191 item 1). Built directly from command_codec.odin's Cmd_Info reflection
+// tables and COMMAND_SPECS so schemas never drift from the parser.
+//
+// Security invariant: fields tagged `ui`, `-`, or `noparse` are never emitted in the public wire
+// schema (matching parse_command vs parse_command_ui).
+
+import "base:runtime"
+import "core:fmt"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+
+JSON_SCHEMA_DRAFT :: "https://json-schema.org/draft/2020-12/schema"
+
+COMMAND_WHO_NAMES := [Command_Who]string {
+	.Anyone       = "anyone",
+	.Query        = "query",
+	.User         = "user",
+	.Report       = "report",
+	.Bridge       = "bridge",
+	.Internal     = "internal",
+	.Own_Session  = "own_session",
+	.User_Control = "user_control",
+	.Claude       = "claude",
+	.User_Here    = "user_here",
+}
+
+// Whether `caller` may see (and send, subject to per-command checks) `s` in list_commands and describe.
+caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
+	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
+	if s.who == .User_Here && caller_from_hub(caller) do return false
+	if caller_from_web(caller) && !web_may_run(s.type, s.who) do return false
+	// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)
+	if caller.kind == .Panel && (s.who == .Claude) != caller.claude && (s.who == .Claude || s.who == .Report || s.who == .Bridge) do return false
+	return true
+}
+
+// ---- JSON Schema from Cmd_Info reflection ----
+
+// The JSON Schema (draft 2020-12) for one wire command's arguments (temp allocator).
+command_schema_json :: proc(name: string, allocator := context.temp_allocator) -> (string, bool) {
+	i, ok := command_by_name[name]
+	if !ok do return "", false
+	b := strings.builder_make(allocator)
+	write_command_schema(&b, &command_infos[i])
+	return strings.to_string(b), true
+}
+
+write_command_schema :: proc(b: ^strings.Builder, info: ^Cmd_Info) {
+	strings.write_string(b, `{"$schema":"` + JSON_SCHEMA_DRAFT + `","type":"object","properties":{"type":{"const":`)
+	json_quote(b, info.name)
+	strings.write_byte(b, '}')
+	required := make([dynamic]string, context.temp_allocator)
+	append(&required, "type")
+	n_props := 1
+	has_act_target := false
+	for &f in info.fields {
+		// Security invariant: never expose ui-only, skipped (`-`), or noparse fields in public wire schemas.
+		if f.skip || f.no_parse || f.ui do continue
+		if f.codec == "act_target" do has_act_target = true
+		if f.codec != "" && schema_write_codec(b, &f, &n_props, &required) do continue
+		schema_write_field(b, &f, &n_props, &required)
+	}
+	strings.write_string(b, `},"required":[`)
+	for k, i in required {
+		if i > 0 do strings.write_byte(b, ',')
+		json_quote(b, k)
+	}
+	strings.write_string(b, `],"additionalProperties":false`)
+	if has_act_target {
+		strings.write_string(b, `,"dependentRequired":{"x":["y"],"y":["x"]}`)
+	}
+	strings.write_byte(b, '}')
+}
+
+@(private = "file")
+schema_prop_begin :: proc(b: ^strings.Builder, n_props: ^int, key: string) {
+	if n_props^ > 0 do strings.write_byte(b, ',')
+	n_props^ += 1
+	json_quote(b, key)
+	strings.write_byte(b, ':')
+}
+
+@(private = "file")
+schema_write_enum_vals :: proc(b: ^strings.Builder, vals: []string, extra := "") {
+	strings.write_string(b, `{"type":"string","enum":[`)
+	n := 0
+	if extra != "" {
+		json_quote(b, extra)
+		n += 1
+	}
+	for v in vals {
+		if v == "" do continue
+		if n > 0 do strings.write_byte(b, ',')
+		json_quote(b, v)
+		n += 1
+	}
+	strings.write_string(b, `]}`)
+}
+
+@(private = "file")
+schema_write_f64 :: proc(b: ^strings.Builder, x: f64) {
+	buf: [32]u8
+	strings.write_string(b, strings.trim_prefix(strconv.write_float(buf[:], x, 'g', -1, 64), "+"))
+}
+
+// Generic field schema matching json_read.odin's cmd_read_field.
+@(private = "file")
+schema_write_field :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, required: ^[dynamic]string) {
+	ti := f.ti
+	is_maybe := false
+	if u, is := runtime.type_info_base(ti).variant.(runtime.Type_Info_Union); is && len(u.variants) == 1 && !u.no_nil {
+		is_maybe = true
+		ti = u.variants[0]
+	}
+	bt := runtime.type_info_base(ti)
+	// Matches json_read.odin: Maybe(T), opt/omit, floats (opt_f32/opt_f64), and []string (get_strings) are optional.
+	is_req := !is_maybe && !f.opt
+	#partial switch _ in bt.variant {
+	case runtime.Type_Info_Float, runtime.Type_Info_Slice:
+		is_req = false
+	}
+	if is_req do append(required, f.key)
+
+	schema_prop_begin(b, n_props, f.key)
+	#partial switch t in bt.variant {
+	case runtime.Type_Info_Integer:
+		// cmd_read_field uses get_u64 for every integer field: wire values are always non-negative integers.
+		strings.write_string(b, `{"type":"integer","minimum":0`)
+		if m, set := f.max.?; set {
+			strings.write_string(b, `,"maximum":`)
+			strings.write_u64(b, m)
+		}
+		if d, set := f.def.?; set && d >= 0 {
+			strings.write_string(b, `,"default":`)
+			strings.write_i64(b, i64(d))
+		}
+		strings.write_byte(b, '}')
+	case runtime.Type_Info_Float:
+		strings.write_string(b, `{"type":"number"`)
+		if d, set := f.def.?; set {
+			strings.write_string(b, `,"default":`)
+			schema_write_f64(b, d)
+		}
+		strings.write_byte(b, '}')
+	case runtime.Type_Info_Boolean:
+		strings.write_string(b, `{"type":"boolean"}`)
+	case runtime.Type_Info_String:
+		strings.write_string(b, `{"type":"string"}`)
+	case runtime.Type_Info_Enum:
+		strings.write_string(b, `{"type":"string","enum":[`)
+		n := 0
+		for val, i in t.values {
+			name := f.names == nil ? strings.to_lower(t.names[i], context.temp_allocator) : f.names[i64(val) - f.names_min]
+			if name == "" do continue
+			if n > 0 do strings.write_byte(b, ',')
+			json_quote(b, name)
+			n += 1
+		}
+		strings.write_string(b, `]}`)
+	case runtime.Type_Info_Slice:
+		if t.elem.id == typeid_of(string) {
+			strings.write_string(b, `{"type":"array","items":{"type":"string"}}`)
+		} else {
+			strings.write_string(b, `{"type":"array"}`)
+		}
+	case:
+		strings.write_string(b, `{}`)
+	}
+}
+
+// Custom read codecs from CMD_CODECS (matching json_read.odin's cmd_read_codec).
+// Returns false for write-only codecs so they fall through to schema_write_field.
+@(private = "file")
+schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, required: ^[dynamic]string) -> bool {
+	switch f.codec {
+	case "act_target":
+		// Flattened at the command object's top level: optional selector, x, y.
+		schema_prop_begin(b, n_props, "selector")
+		strings.write_string(b, `{"type":"string"}`)
+		schema_prop_begin(b, n_props, "x")
+		strings.write_string(b, `{"type":"number"}`)
+		schema_prop_begin(b, n_props, "y")
+		strings.write_string(b, `{"type":"number"}`)
+	case "bell_macos":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"object","properties":{`)
+		for g_name, i in BELL_GROUP_NAMES {
+			if int(i) > 0 do strings.write_byte(b, ',')
+			json_quote(b, g_name)
+			strings.write_byte(b, ':')
+			schema_write_enum_vals(b, slice.enumerated_array(&OS_WHEN_NAMES), extra = "default")
+		}
+		strings.write_string(b, `},"additionalProperties":false}`)
+	case "bell_sound":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"object","properties":{`)
+		for g_name, i in BELL_GROUP_NAMES {
+			if int(i) > 0 do strings.write_byte(b, ',')
+			json_quote(b, g_name)
+			strings.write_byte(b, ':')
+			schema_write_enum_vals(b, slice.enumerated_array(&BELL_SOUND_NAMES), extra = "default")
+		}
+		strings.write_string(b, `},"additionalProperties":false}`)
+	case "bg_crons":
+		schema_prop_begin(b, n_props, f.key)
+		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"id":{{"type":"string"}},"schedule":{{"type":"string"}},"recurring":{{"type":"boolean"}},"prompt":{{"type":"string"}}}},"required":["id"],"additionalProperties":false}}}}`, CLAUDE_CRONS_IN_MAX)
+	case "bg_tasks":
+		schema_prop_begin(b, n_props, f.key)
+		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"id":{{"type":"string"}},"kind":{{"type":"string"}},"status":{{"type":"string"}},"description":{{"type":"string"}},"command":{{"type":"string"}}}},"required":["id"],"additionalProperties":false}}}}`, CLAUDE_BG_IN_MAX)
+	case "comments":
+		schema_prop_begin(b, n_props, f.key)
+		schema_write_enum_vals(b, slice.enumerated_array(&COMMENTS_CHOICE_NAMES), extra = "ask")
+	case "enum_of":
+		if !f.opt do append(required, f.key)
+		schema_prop_begin(b, n_props, f.key)
+		schema_write_enum_vals(b, f.names)
+	case "harness_ct":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"string","enum":["claude","codex","agy"],"default":"claude"}`)
+	case "harness_key":
+		append(required, f.key)
+		schema_prop_begin(b, n_props, f.key)
+		schema_write_enum_vals(b, slice.enumerated_array(&HARNESS_KEYS))
+	case "has":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"string"}`)
+	case "images":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"array","items":{"type":"object","properties":{"mime":{"type":"string"},"data":{"type":"string"}},"required":["mime","data"],"additionalProperties":false}}`)
+	case "inverse":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"boolean","default":true}`)
+	case "model_word":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"string"}`)
+	case "mods":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"array","items":`)
+		vals := ACT_MOD_NAMES
+		schema_write_enum_vals(b, vals[:])
+		strings.write_byte(b, '}')
+	case "pane_dir":
+		append(required, f.key)
+		schema_prop_begin(b, n_props, f.key)
+		schema_write_enum_vals(b, slice.enumerated_array(&PANE_DIR_NAMES))
+	case "raw":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"object"}`)
+	case "raw_list":
+		append(required, f.key)
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"array","items":{"type":"object"}}`)
+	case "rect":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}},"required":["x","y","w","h"],"additionalProperties":false}`)
+	case "rows":
+		append(required, f.key)
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"tone":`)
+		schema_write_enum_vals(b, slice.enumerated_array(&TONE_NAMES))
+		strings.write_string(b, `,"head":{"type":"boolean"}},"required":["text"],"additionalProperties":false}}`)
+	case "todos":
+		append(required, f.key)
+		schema_prop_begin(b, n_props, f.key)
+		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"content":{{"type":"string"}},"status":{{"type":"string"}},"active_form":{{"type":"string"}}}},"required":["content"],"additionalProperties":false}}}}`, CLAUDE_TODOS_IN_MAX)
+	case "web_ids":
+		append(required, f.key)
+		schema_prop_begin(b, n_props, f.key)
+		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"integer","minimum":0}}}}`, WEB_WATCH_IN_MAX)
+	case:
+		return false
+	}
+	return true
+}
+
+// Whether a read codec name is known to schema_write_codec (verified by command_schema_test.odin).
+schema_has_read_codec :: proc(name: string) -> bool {
+	switch name {
+	case "act_target", "bell_macos", "bell_sound", "bg_crons", "bg_tasks",
+	     "comments", "enum_of", "harness_ct", "harness_key", "has",
+	     "images", "inverse", "model_word", "mods", "pane_dir",
+	     "raw", "raw_list", "rect", "rows", "todos", "web_ids":
+		return true
+	}
+	return false
+}
+
+// ---- Result schemas ----
+
+Command_Result_Meta :: struct {
+	type:        string,
+	created_id:  bool,
+	data_schema: string, // JSON Schema for Result.data ("" = no structured data)
+}
+
+COMMAND_RESULT_META := [?]Command_Result_Meta {
+	{type = "get_state", data_schema = `{"type":"object","properties":{"version":{"type":"integer","minimum":0},"next_id":{"type":"integer","minimum":0},"projects":{"type":"array","items":{"type":"object"}},"open_sessions":{"type":"array","items":{"type":"object"}},"current_session":{"type":"integer","minimum":0},"layout":{"type":"object"},"settings":{"type":"object"}}}`},
+	{type = "list_commands", data_schema = `{"type":"object","properties":{"commands":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"},"args":{"type":"string"},"does":{"type":"string"},"confirm_class":{"type":"string"},"long_running":{"type":"boolean"},"schema":{"type":"object"}},"required":["type","does","schema"]}}},"required":["commands"]}`},
+	{type = "describe", data_schema = `{"type":"object","properties":{"type":{"type":"string"},"args":{"type":"string"},"does":{"type":"string"},"who":{"type":"string"},"confirm_class":{"type":"string"},"long_running":{"type":"boolean"},"schema":{"type":"object"},"result_schema":{"type":"object"},"example":{"type":"object"}},"required":["type","does","who","long_running","schema","result_schema","example"]}`},
+	{type = "add_project", created_id = true},
+	{type = "open_session", created_id = true},
+	{type = "new_chat", created_id = true},
+	{type = "next_needing_you", data_schema = `{"type":"object","properties":{"session":{"type":"integer","minimum":0},"tab_id":{"type":"integer","minimum":0}}}`},
+	{type = "new_shell_tab", created_id = true},
+	{type = "split_pane", created_id = true},
+	{type = "start_home", created_id = true},
+	{type = "web_pair", data_schema = `{"type":"object","properties":{"code":{"type":"string"},"expires_in":{"type":"integer","minimum":0},"until":{"type":"integer","minimum":0},"address":{"type":"string"}},"required":["code","expires_in","until","address"]}`},
+	{type = "file_read", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"size":{"type":"integer","minimum":0},"mtime":{"type":"integer","minimum":0},"hash":{"type":"string"},"markdown":{"type":"boolean"},"text":{"type":"string"},"same":{"type":"boolean"},"image":{"type":"string"},"base64":{"type":"string"}}}`},
+	{type = "web_devices", data_schema = `{"type":"object","properties":{"devices":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"paired":{"type":"integer","minimum":0},"last_seen":{"type":"integer","minimum":0},"linked":{"type":"boolean"}},"required":["id","name","paired","last_seen","linked"]}}},"required":["devices"]}`},
+	{type = "machine_add", created_id = true},
+	{type = "machine_open_page", created_id = true},
+	{type = "pi_handoff", created_id = true},
+	{type = "pi_handoff_part", created_id = true},
+	{type = "claude.usage", data_schema = `{"type":"object","properties":{"command":{"type":"string"}}}`},
+	{type = "mark_all_read", data_schema = `{"type":"object","properties":{"count":{"type":"integer","minimum":0}},"required":["count"]}`},
+	{type = "session_info", data_schema = `{"type":"object","properties":{"id":{"type":"string"},"file":{"type":"string"},"project":{"type":"string"},"folder":{"type":"string"},"title":{"type":"string"},"created":{"type":"string"},"modified":{"type":"string"},"model":{"type":"string"},"text":{"type":"string"}}}`},
+	{type = "pi_reload_all", data_schema = `{"type":"object","properties":{"reloading":{"type":"array","items":{"type":"integer","minimum":0}},"queued":{"type":"array","items":{"type":"integer","minimum":0}},"no_bridge":{"type":"array","items":{"type":"integer","minimum":0}}}}`},
+	{type = "pi_restart_updated", data_schema = `{"type":"object","properties":{"restarting":{"type":"array","items":{"type":"integer","minimum":0}},"queued":{"type":"array","items":{"type":"integer","minimum":0}},"no_bridge":{"type":"array","items":{"type":"integer","minimum":0}}}}`},
+	{type = "claude_restart_changed", data_schema = `{"type":"object","properties":{"restarting":{"type":"array","items":{"type":"integer","minimum":0}},"queued":{"type":"array","items":{"type":"integer","minimum":0}},"no_session":{"type":"array","items":{"type":"integer","minimum":0}}}}`},
+	{type = "open_file", created_id = true, data_schema = `{"type":"object","properties":{"refused":{"type":"string"}}}`},
+	{type = "editor_state", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"dirty":{"type":"boolean"},"line":{"type":"integer","minimum":1},"col":{"type":"integer","minimum":1},"language":{"type":"string"},"line_ending":{"type":"string"},"disk":{"type":"string"}}}`},
+	{type = "diff_file", created_id = true},
+	{type = "list_dir", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"hash":{"type":"string"},"same":{"type":"boolean"},"entries":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"kind":{"type":"string"},"git":{"type":"string"},"ignored":{"type":"boolean"}},"required":["name","kind"]}}}}`},
+	{type = "create_file", data_schema = `{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`},
+	{type = "create_dir", data_schema = `{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`},
+	{type = "delete_path", data_schema = `{"type":"object","properties":{"restore_ids":{"type":"array","items":{"type":"integer","minimum":0}}}}`},
+	{type = "fs_copy", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"copied":{"type":"integer","minimum":0},"skipped":{"type":"integer","minimum":0}},"required":["path","copied"]}`},
+	{type = "find_files", data_schema = `{"type":"object","properties":{"root":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"more":{"type":"integer","minimum":0}},"required":["root","paths"]}`},
+	{type = "list_worktrees", data_schema = `{"type":"object","properties":{"root":{"type":"string"},"loading":{"type":"boolean"},"worktrees":{"type":"array","items":{"type":"object"}},"branches":{"type":"array","items":{"type":"object"}}}}`},
+	{type = "worktree_session", created_id = true},
+	{type = "job_list", data_schema = `{"type":"object","properties":{"notes_dir":{"type":"string"},"paused":{"type":"boolean"},"unread":{"type":"integer","minimum":0},"jobs":{"type":"array","items":{"type":"object"}}}}`},
+	{type = "job_runs", data_schema = `{"type":"object","properties":{"runs":{"type":"array","items":{"type":"object"}}}}`},
+	{type = "job_draft", data_schema = `{"type":"object"}`},
+	{type = "job_create", data_schema = `{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`},
+	{type = "notifications_list", data_schema = `{"type":"object","properties":{"unread":{"type":"integer","minimum":0},"entries":{"type":"array","items":{"type":"object"}}}}`},
+	{type = "changes_open", created_id = true},
+	{type = "changes_list", data_schema = `{"type":"object","properties":{"root":{"type":"string"},"branch":{"type":"string"},"default_branch":{"type":"string"},"ahead":{"type":"integer","minimum":0},"loading":{"type":"boolean"},"files":{"type":"array","items":{"type":"object"}}}}`},
+	{type = "markdown_open", created_id = true},
+	{type = "show_file", created_id = true, data_schema = `{"type":"object","properties":{"kind":{"type":"string","enum":["markdown","editor"]},"path":{"type":"string"},"session":{"type":"integer","minimum":0},"already_open":{"type":"boolean"}},"required":["kind","path","session","already_open"]}`},
+	{type = "new_app_tab", created_id = true, data_schema = `{"type":"object","properties":{"started":{"type":"boolean"}}}`},
+	{type = "app_declared", data_schema = `{"type":"object","properties":{"session":{"type":"integer","minimum":0},"apps":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"argv":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"}},"required":["name","argv"]}}},"required":["session","apps"]}`},
+	{type = "app_input", data_schema = `{"type":"object","properties":{"sent":{"type":"integer","minimum":0}},"required":["sent"]}`},
+	{type = "app_events", data_schema = `{"type":"object","properties":{"events":{"type":"array","items":{"type":"object","properties":{"seq":{"type":"integer","minimum":0},"event":{"type":"object"}},"required":["seq","event"]}},"next":{"type":"integer","minimum":0}},"required":["events","next"]}`},
+	{type = "app_call", data_schema = `{"type":"object"}`},
+	{type = "app_screenshot", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"w":{"type":"integer","minimum":0},"h":{"type":"integer","minimum":0},"bytes":{"type":"integer","minimum":0},"seq":{"type":"integer","minimum":0},"tick":{"type":"integer","minimum":0},"scale":{"type":"number"},"rect":{"type":"object"},"visible":{"type":"boolean"}}}`},
+	{type = "browser_open", created_id = true},
+	{type = "browser_tabs", data_schema = `{"type":"object","properties":{"tabs":{"type":"array","items":{"type":"object","properties":{"tab_id":{"type":"integer","minimum":0},"session":{"type":"integer","minimum":0},"title":{"type":"string"},"url":{"type":"string"},"loading":{"type":"boolean"},"page":{"type":"string"},"on_screen":{"type":"boolean"},"comments":{"type":"integer","minimum":0},"recording":{"type":"boolean"}},"required":["tab_id","session","title","url","loading","page","on_screen","comments"]}}},"required":["tabs"]}`},
+	{type = "browser_read", data_schema = `{"type":"object","properties":{"mode":{"type":"string"},"url":{"type":"string"},"title":{"type":"string"},"text":{"type":"string"},"chars":{"type":"integer","minimum":0},"truncated":{"type":"boolean"},"frames":{"type":"integer","minimum":0}}}`},
+	{type = "browser_screenshot", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"w":{"type":"integer","minimum":0},"h":{"type":"integer","minimum":0},"bytes":{"type":"integer","minimum":0},"scale":{"type":"number"},"rect":{"type":"object"},"on_screen":{"type":"boolean"}}}`},
+	{type = "browser_console", data_schema = `{"type":"object","properties":{"entries":{"type":"array","items":{"type":"object","properties":{"seq":{"type":"integer","minimum":0},"level":{"type":"string"},"text":{"type":"string"},"source":{"type":"string"}}}},"next":{"type":"integer","minimum":0}},"required":["entries","next"]}`},
+	{type = "browser_network", data_schema = `{"type":"object","properties":{"entries":{"type":"array","items":{"type":"object","properties":{"seq":{"type":"integer","minimum":0},"method":{"type":"string"},"url":{"type":"string"},"type":{"type":"string"},"status":{"type":"integer"},"mime":{"type":"string"},"failed":{"type":"boolean"},"done":{"type":"boolean"}}}},"next":{"type":"integer","minimum":0}},"required":["entries","next"]}`},
+	{type = "browser_comments", data_schema = `{"type":"object","properties":{"comments":{"type":"array","items":{"type":"object","properties":{"comment_id":{"type":"integer","minimum":0},"n":{"type":"integer","minimum":0},"source":{"type":"string"},"tab_id":{"type":"integer","minimum":0},"what":{"type":"string"},"text":{"type":"string"},"has_crop":{"type":"boolean"}}}}},"required":["comments"]}`},
+	{type = "browser_click", data_schema = `{"type":"object","properties":{"action":{"type":"string"},"hit":{"type":"object"},"x":{"type":"number"},"y":{"type":"number"},"url":{"type":"string"},"navigated":{"type":"boolean"},"loading":{"type":"boolean"},"download":{"type":"string"},"popup":{"type":"integer","minimum":0},"dialog":{"type":"object"}}}`},
+	{type = "browser_type", data_schema = `{"type":"object","properties":{"action":{"type":"string"},"hit":{"type":"object"},"chars":{"type":"integer","minimum":0},"submitted":{"type":"boolean"},"url":{"type":"string"},"navigated":{"type":"boolean"},"loading":{"type":"boolean"}}}`},
+	{type = "browser_press", data_schema = `{"type":"object","properties":{"action":{"type":"string"},"hit":{"type":"object"},"keys":{"type":"string"},"url":{"type":"string"},"navigated":{"type":"boolean"},"loading":{"type":"boolean"},"download":{"type":"string"}}}`},
+	{type = "browser_scroll", data_schema = `{"type":"object","properties":{"action":{"type":"string"},"hit":{"type":"object"},"scroll_x":{"type":"number"},"scroll_y":{"type":"number"},"moved":{"type":"boolean"},"url":{"type":"string"}}}`},
+	{type = "browser_select", data_schema = `{"type":"object","properties":{"action":{"type":"string"},"hit":{"type":"object"},"chosen":{"type":"object","properties":{"label":{"type":"string"}}},"url":{"type":"string"}}}`},
+	{type = "browser_hover", data_schema = `{"type":"object","properties":{"action":{"type":"string"},"hit":{"type":"object"},"x":{"type":"number"},"y":{"type":"number"},"url":{"type":"string"}}}`},
+	{type = "browser_upload", data_schema = `{"type":"object","properties":{"action":{"type":"string"},"hit":{"type":"object"},"files":{"type":"array","items":{"type":"string"}},"url":{"type":"string"}}}`},
+	{type = "new_claude_tab", created_id = true},
+	{type = "new_claude_session", created_id = true},
+	{type = "claude_resume", created_id = true},
+	{type = "claude_prompt", data_schema = `{"type":"object","properties":{"held":{"type":"integer","minimum":0},"waits":{"type":"integer","minimum":0}}}`},
+	{type = "claude_wait_idle", data_schema = `{"type":"object","properties":{"background":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"label":{"type":"string"}}}},"background_count":{"type":"integer","minimum":0}}}`},
+	{type = "claude.session", data_schema = `{"type":"object","properties":{"title":{"type":"string"}}}`},
+	{type = "claude.comments", data_schema = `{"type":"object","properties":{"count":{"type":"integer","minimum":0},"attachment_id":{"type":"integer","minimum":0},"text":{"type":"string"},"images":{"type":"array","items":{"type":"object"}},"more":{"type":"integer","minimum":0}}}`},
+	{type = "browser_popup", created_id = true},
+}
+
+@(private = "file")
+command_result_meta :: proc(type: string) -> (Command_Result_Meta, bool) {
+	for m in COMMAND_RESULT_META do if m.type == type do return m, true
+	return {}, false
+}
+
+// The JSON Schema (draft 2020-12) for one command's Result envelope.
+command_result_schema_json :: proc(s: Command_Spec, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	write_command_result_schema(&b, s)
+	return strings.to_string(b)
+}
+
+write_command_result_schema :: proc(b: ^strings.Builder, s: Command_Spec) {
+	meta, _ := command_result_meta(s.type)
+	strings.write_string(b, `{"$schema":"` + JSON_SCHEMA_DRAFT + `","type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"string"}`)
+	if meta.created_id {
+		strings.write_string(b, `,"created_id":{"type":"integer","minimum":0}`)
+	}
+	if s.long_running {
+		strings.write_string(b, `,"pending":{"type":"boolean"}`)
+	}
+	if s.confirm != nil {
+		strings.write_string(b, `,"needs_confirmation":{"type":"object","properties":{"token":{"type":"string"},"summary":{"type":"string"},"by":{"type":"string","enum":["user","caller"]},"id":{"type":"integer","minimum":0}},"required":["summary","by"]}`)
+	}
+	if meta.data_schema != "" {
+		strings.write_string(b, `,"data":`)
+		strings.write_string(b, meta.data_schema)
+	}
+	strings.write_string(b, `},"required":["ok"]}`)
+}
+
+// ---- Concrete examples ----
+
+Command_Example_Override :: struct {
+	type:    string,
+	example: string,
+}
+
+// Idiomatic examples for commands whose wire args are optional alternatives or rich objects.
+COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
+	{type = "describe", example = `{"type":"describe","command":"close_tab"}`},
+	{type = "focus_pane", example = `{"type":"focus_pane","direction":"right"}`},
+	{type = "set_layout", example = `{"type":"set_layout","left_open":true}`},
+	{type = "set_pinned", example = `{"type":"set_pinned","project_id":1,"pinned":true}`},
+	{type = "set_hidden", example = `{"type":"set_hidden","project_id":1,"hidden":false}`},
+	{type = "set_unread", example = `{"type":"set_unread","tab_id":1,"unread":false}`},
+	{type = "set_filter", example = `{"type":"set_filter","text":"deckhand"}`},
+	{type = "delete_path", example = `{"type":"delete_path","path":"/path/to/project/tmp.txt"}`},
+	{type = "new_app_tab", example = `{"type":"new_app_tab","name":"sandbox"}`},
+	{type = "app_input", example = `{"type":"app_input","tab_id":1,"events":[{"event":"key","action":"down","key":"w"}]}`},
+	{type = "app_call", example = `{"type":"app_call","tab_id":1,"method":"tab.describe","params":{}}`},
+	{type = "browser_click", example = `{"type":"browser_click","tab_id":1,"selector":"ref=e1"}`},
+	{type = "browser_scroll", example = `{"type":"browser_scroll","tab_id":1,"dy":400}`},
+	{type = "browser_select", example = `{"type":"browser_select","tab_id":1,"selector":"select#size","label":"Large"}`},
+	{type = "browser_hover", example = `{"type":"browser_hover","tab_id":1,"selector":"nav > a"}`},
+	{type = "browser_upload", example = `{"type":"browser_upload","tab_id":1,"selector":"input[type=file]","paths":["/path/to/file.txt"]}`},
+	{type = "browser_wait", example = `{"type":"browser_wait","tab_id":1,"for":"load"}`},
+	{type = "set_notifications", example = `{"type":"set_notifications","macos":{"waiting":"always"},"sound":{"waiting":"tink"}}`},
+	{type = "new_claude_tab", example = `{"type":"new_claude_tab","project_id":1}`},
+	{type = "add_antigravity_account", example = `{"type":"add_antigravity_account","name":"work","method":"oauth-personal"}`},
+	{type = "job_create", example = `{"type":"job_create","name":"daily-check","schedule":"0 9 * * *","prompt":"Check status"}`},
+	{type = "notifications_mark_read", example = `{"type":"notifications_mark_read","all":true}`},
+	{type = "set_job_limits", example = `{"type":"set_job_limits","max_cost":2.0,"timeout":600}`},
+	{type = "claude.background", example = `{"type":"claude.background","event":"snapshot","tasks":[{"id":"t1","kind":"shell","status":"running"}]}`},
+	{type = "set_split", example = `{"type":"set_split","split":1,"ratio":0.5}`},
+}
+
+// Concrete valid JSON command object string for any non-Internal command (temp allocator).
+command_example_json :: proc(name: string, allocator := context.temp_allocator) -> (string, bool) {
+	for ex in COMMAND_EXAMPLE_OVERRIDES do if ex.type == name do return strings.clone(ex.example, allocator), true
+	i, ok := command_by_name[name]
+	if !ok do return "", false
+	info := &command_infos[i]
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, `{"type":`)
+	json_quote(&b, info.name)
+	for &f in info.fields {
+		if f.skip || f.no_parse || f.ui do continue
+		if f.codec != "" && example_write_codec(&b, &f) do continue
+		example_write_field(&b, &f)
+	}
+	strings.write_byte(&b, '}')
+	return strings.to_string(b), true
+}
+
+@(private = "file")
+example_string_for_key :: proc(key: string) -> string {
+	switch key {
+	case "cwd", "dir", "root", "folder": return "/path/to/project"
+	case "path", "from", "to":           return "/path/to/project/README.md"
+	case "url":                          return "https://example.com"
+	case "command":                      return "get_state"
+	case "name", "label", "title":       return "example"
+	case "text", "message", "prompt":    return "hello"
+	case "selector":                     return "ref=e1"
+	case "keys":                         return "Enter"
+	case "model":                        return "claude-sonnet"
+	case "provider":                     return "anthropic"
+	case "address":                      return "127.0.0.1:7433"
+	case "target":                       return "devbox"
+	case "query":                        return "main"
+	case "panel":                        return "status"
+	case "topic":                        return "log"
+	case "method":                       return "tab.describe"
+	case "widget":                       return ""
+	case "against":                      return "head"
+	case "what":                         return "note"
+	case "op":                           return "open"
+	case "state":                        return "idle"
+	case "event":                        return "created"
+	case "for":                          return "load"
+	case "flags":                        return ""
+	case "data":                         return "aGVsbG8="
+	case "token", "nonce":               return "tok-example"
+	case "pi_session_id", "session_id", "claude_session_id": return "session-1"
+	case "job", "id", "task_id", "attachment_id", "account", "run": return "1"
+	}
+	return "example"
+}
+
+@(private = "file")
+example_write_field :: proc(b: ^strings.Builder, f: ^Cmd_Field) {
+	ti := f.ti
+	if u, is := runtime.type_info_base(ti).variant.(runtime.Type_Info_Union); is && len(u.variants) == 1 && !u.no_nil {
+		return // Maybe(T) is optional
+	}
+	bt := runtime.type_info_base(ti)
+	if f.opt do return
+	#partial switch _ in bt.variant {
+	case runtime.Type_Info_Float, runtime.Type_Info_Slice:
+		return // optional on wire
+	}
+	strings.write_byte(b, ',')
+	json_quote(b, f.key)
+	strings.write_byte(b, ':')
+	#partial switch t in bt.variant {
+	case runtime.Type_Info_Integer:
+		v: u64 = 1
+		if m, set := f.max.?; set && v > m do v = m
+		strings.write_u64(b, v)
+	case runtime.Type_Info_Boolean:
+		strings.write_string(b, "true")
+	case runtime.Type_Info_String:
+		json_quote(b, example_string_for_key(f.key))
+	case runtime.Type_Info_Enum:
+		chosen := ""
+		for val, i in t.values {
+			name := f.names == nil ? strings.to_lower(t.names[i], context.temp_allocator) : f.names[i64(val) - f.names_min]
+			if name != "" {
+				chosen = name
+				break
+			}
+		}
+		json_quote(b, chosen)
+	}
+}
+
+@(private = "file")
+example_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field) -> bool {
+	switch f.codec {
+	case "enum_of":
+		if f.opt do return true
+		strings.write_byte(b, ',')
+		json_quote(b, f.key)
+		strings.write_byte(b, ':')
+		chosen := ""
+		for name in f.names do if name != "" {
+			chosen = name
+			break
+		}
+		json_quote(b, chosen)
+	case "harness_key":
+		strings.write_byte(b, ',')
+		json_quote(b, f.key)
+		strings.write_string(b, `:"pi"`)
+	case "pane_dir":
+		strings.write_byte(b, ',')
+		json_quote(b, f.key)
+		strings.write_string(b, `:"right"`)
+	case "raw_list":
+		strings.write_byte(b, ',')
+		json_quote(b, f.key)
+		strings.write_string(b, `:[{"event":"key","action":"down","key":"w"}]`)
+	case "rows":
+		strings.write_byte(b, ',')
+		json_quote(b, f.key)
+		strings.write_string(b, `:[{"text":"Ready","tone":"success"}]`)
+	case "todos":
+		strings.write_byte(b, ',')
+		json_quote(b, f.key)
+		strings.write_string(b, `:[{"content":"Write tests","status":"in_progress"}]`)
+	case "web_ids":
+		strings.write_byte(b, ',')
+		json_quote(b, f.key)
+		strings.write_string(b, `:[1]`)
+	case "act_target", "bell_macos", "bell_sound", "bg_crons", "bg_tasks",
+	     "comments", "harness_ct", "has", "images", "inverse", "model_word",
+	     "mods", "raw", "rect":
+		// Optional codecs: omitted unless an override specifies them.
+		return true
+	case:
+		return false
+	}
+	return true
+}
+
+// ---- `describe` response ----
+
+// `describe`'s data: {type, args?, does, who, confirm_class?, long_running, schema, result_schema, example} (temp allocator).
+describe_command_json :: proc(s: Command_Spec) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	w := Jw{b = &b, first = true}
+	strings.write_byte(&b, '{')
+	write_kv_str :: proc(w: ^Jw, k, v: string) {
+		if !w.first do strings.write_byte(w.b, ',')
+		w.first = false
+		json_quote(w.b, k)
+		strings.write_byte(w.b, ':')
+		json_quote(w.b, v)
+	}
+	write_kv_raw :: proc(w: ^Jw, k, raw: string) {
+		if !w.first do strings.write_byte(w.b, ',')
+		w.first = false
+		json_quote(w.b, k)
+		strings.write_byte(w.b, ':')
+		strings.write_string(w.b, raw)
+	}
+	write_kv_str(&w, "type", s.type)
+	if s.args != "" do write_kv_str(&w, "args", s.args)
+	write_kv_str(&w, "does", s.does)
+	write_kv_str(&w, "who", COMMAND_WHO_NAMES[s.who])
+	if c, ok := s.confirm.?; ok do write_kv_str(&w, "confirm_class", CLASS_NAMES[c])
+	write_kv_raw(&w, "long_running", s.long_running ? "true" : "false")
+	if schema, ok := command_schema_json(s.type); ok do write_kv_raw(&w, "schema", schema)
+	write_kv_raw(&w, "result_schema", command_result_schema_json(s))
+	if ex, ok := command_example_json(s.type); ok do write_kv_raw(&w, "example", ex)
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
+}

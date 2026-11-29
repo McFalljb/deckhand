@@ -156,6 +156,9 @@ Quit :: struct {
 }
 Get_State :: struct {} // query: Result.data is the state JSON
 List_Commands :: struct {} // query: the commands this caller may send (command_table.odin)
+Describe :: struct {
+	command: string, // wire command name (command_schema.odin)
+}
 // Shows or hides the agent's chat drawer; the first open makes and starts
 // the agent's pi (Home), an open after it exited starts it again.
 Set_Home :: struct {
@@ -837,6 +840,8 @@ Command :: union {
 	Install_Agy,
 	Agy_Install_Step,
 	Agy_Install_Done,
+	// Self-describing API (command_schema.odin)
+	Describe,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -947,6 +952,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	// the scheduler's own bookkeeping and the job queries: no event unless State moved
 	q3 := false
 	#partial switch _ in cmd {
+	case Describe:             q3 = true
 	case Notifications_List:   q3 = true
 	case Jobs_Sync, Jobs_Tick: q3 = !changed
 	case Claude_Wait_Tick:     q3 = true // the timer's: what it does says itself
@@ -1489,6 +1495,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return {ok = true, data = state_json()}, false
 	case List_Commands:
 		return {ok = true, data = list_commands_json(caller)}, false
+	case Describe:
+		spec := command_spec(c.command)
+		if spec == nil || !caller_may_list(caller, spec^) do return fail(fmt.tprintf("unknown command %q", c.command)), false
+		return {ok = true, data = describe_command_json(spec^)}, false
 	case Set_Home:
 		// the drawer and the keyboard are the user's: the agent cannot hide
 		// itself, other agents cannot hide it either

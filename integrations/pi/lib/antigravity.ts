@@ -616,9 +616,19 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (a) void a.close().catch(() => {});
 	};
 
+	const effectiveContextWindow = (modelId: string, agySize: number | undefined, modelWindow: number | undefined) => {
+		const reported = agySize ?? contextWindows.get(modelId);
+		if (typeof modelWindow === "number" && modelWindow > 0 && typeof reported === "number" && reported > 0) return Math.min(modelWindow, reported);
+		return modelWindow ?? reported ?? CONTEXT_WINDOW;
+	};
+
 	/** Only the exact CLI command: any added text would turn it into an agent prompt. */
-	async function runAgyCompact(st: SessionState, agy: AgySession, { signal, timeoutMs, modelId, contextWindow = CONTEXT_WINDOW }: { signal?: AbortSignal; timeoutMs: number; modelId: string; contextWindow?: number }): Promise<CompactResult> {
-		const beforeUsed = agy.contextUsed;
+	async function runAgyCompact(
+		st: SessionState,
+		agy: AgySession,
+		{ signal, timeoutMs, modelId, contextWindow = CONTEXT_WINDOW, beforeUsedHint }: { signal?: AbortSignal; timeoutMs: number; modelId: string; contextWindow?: number; beforeUsedHint?: number },
+	): Promise<CompactResult> {
+		const beforeUsed = agy.contextUsed && agy.contextUsed > 0 ? agy.contextUsed : beforeUsedHint ?? agy.contextUsed;
 		let summary = "", prompted = false, sawUsageUpdate = false, unexpected = false;
 		if (signal?.aborted) return { status: "cancelled", beforeUsed, summary };
 		let interrupted: "cancelled" | "timeout" | "error" | undefined;
@@ -680,27 +690,67 @@ export function createAntigravity(o: AntigravityOptions) {
 			: !sawUsageUpdate || afterUsed === undefined ? "unverified"
 			: beforeUsed === undefined || afterUsed < beforeUsed ? "compacted" : "noop");
 		if (status === "compacted" && afterUsed !== undefined) {
-			const threshold = o.compactionThreshold?.(modelId, agy.contextSize ?? contextWindows.get(modelId) ?? contextWindow);
+			const threshold = o.compactionThreshold?.(modelId, effectiveContextWindow(modelId, agy.contextSize, contextWindow));
 			st.compactHighWater = threshold !== undefined && afterUsed > threshold ? afterUsed : undefined;
 		} else if (beforeUsed !== undefined) st.compactHighWater = Math.max(beforeUsed, afterUsed ?? beforeUsed);
 		return { status, beforeUsed, afterUsed, summary: summary.trim() };
 	}
 
-	/** Manual compaction can only touch the live session at this transcript's tip. */
-	async function compact(sessionId: string, modelId: string, lastAnswer: { provider?: string; responseId?: string; timestamp: number } | undefined, signal?: AbortSignal) {
-		const st = sessions.get(sessionId);
-		if (!st) return { status: "no-session" } as const;
-		if (st.busy) return { status: "busy" } as const;
-		const agy = st.agy;
-		const tip = st.produced.at(-1);
-		if (!agy?.conn.alive || !lastAnswer || lastAnswer.provider !== pid || lastAnswer.responseId !== agy.sessionId || !tip?.ok || tip.ts !== lastAnswer.timestamp || st.failedSent)
+	/** Manual compaction touches the live session at this transcript's tip, resuming it after a restart when possible. */
+	async function compact(
+		sessionId: string,
+		modelId: string,
+		lastAnswer: { provider?: string; responseId?: string; timestamp: number; usage?: { totalTokens?: number } } | undefined,
+		signal?: AbortSignal,
+		opts?: { contextWindow?: number; apiKey?: string },
+	) {
+		if (!lastAnswer || lastAnswer.provider !== pid || typeof lastAnswer.responseId !== "string" || !lastAnswer.responseId)
 			return { status: "no-session" } as const;
-		if (st.waitingForQuestion) return { status: "waiting" } as const;
-		st.busy = true;
+		let st = sessions.get(sessionId);
+		if (st?.busy) return { status: "busy" } as const;
+		if (st?.waitingForQuestion) return { status: "waiting" } as const;
+		let agy = st?.agy;
+		let resumed = false;
+		if (agy?.conn.alive) {
+			const tip = st!.produced.at(-1);
+			if (lastAnswer.responseId !== agy.sessionId || !tip?.ok || tip.ts !== lastAnswer.timestamp || st!.failedSent)
+				return { status: "no-session" } as const;
+		} else {
+			if (signal?.aborted) return { status: "cancelled", summary: "" } as const;
+			const recorded = ledger?.read(lastAnswer.responseId);
+			const tip = recorded?.at(-1);
+			const owner = st ?? { produced: [], busy: false, toolCallSeq: 0 };
+			if (!ledger || !ledger.free(lastAnswer.responseId, owner) || !tip?.ok || tip.ts !== lastAnswer.timestamp)
+				return { status: "no-session" } as const;
+			if (!st) {
+				st = owner;
+				st.produced = [...recorded!];
+				sessions.set(sessionId, st);
+			} else if (st.produced.length === 0) {
+				st.produced = [...recorded!];
+			}
+			resumed = true;
+		}
+		st!.busy = true;
 		try {
-			return await runAgyCompact(st, agy, { signal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId });
+			if (resumed) {
+				try {
+					o.status?.("Antigravity: resuming to compact…");
+					const got = await ensureSession(st!, { mode: "resume", resumeId: lastAnswer.responseId, blocks: [] }, opts?.apiKey);
+					if (got.lost) {
+						drop(st!);
+						return { status: "no-session" } as const;
+					}
+					agy = got.agy;
+				} catch {
+					drop(st!);
+					return { status: "error", summary: "" } as const;
+				}
+			}
+			const beforeUsedHint = resumed && typeof lastAnswer.usage?.totalTokens === "number" && lastAnswer.usage.totalTokens > 0 ? lastAnswer.usage.totalTokens : undefined;
+			return await runAgyCompact(st!, agy!, { signal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId, contextWindow: opts?.contextWindow, beforeUsedHint });
 		} finally {
-			st.busy = false;
+			st!.busy = false;
 			o.status?.(undefined);
 		}
 	}
@@ -1208,7 +1258,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				try {
 					const used = agy.contextUsed;
 					if (endedTurn && !waiting && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && sawTurnUsage && used !== undefined) {
-						const threshold = o.compactionThreshold?.(model.id, agy.contextSize ?? contextWindows.get(model.id) ?? model.contextWindow ?? CONTEXT_WINDOW);
+						const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
 						if (threshold !== undefined && used <= threshold) st.compactHighWater = undefined;
 						if (threshold !== undefined && used > threshold && (st.compactHighWater === undefined || used >= st.compactHighWater + COMPACT_RETRY_GROWTH)) {
 							activeTurn.compacting = true;

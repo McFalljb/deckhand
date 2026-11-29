@@ -246,15 +246,16 @@ function serve() {
 			}
 			if (behavior !== "no-usage") {
 				const used = behavior === "noop" ? s.used : behavior === "capacity" ? undefined : (s.used = 35_000);
-				update(s.id, { sessionUpdate: "usage_update", used, size: 1_000_000 });
+				update(s.id, { sessionUpdate: "usage_update", used, size: s.size ?? 1_000_000 });
 			}
 			update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Compacted the provider context." } });
 			return turn.end("end_turn");
 		}
-		const occupancy = /^occupancy:(\d+)$/m.exec(said);
+		const occupancy = /^occupancy:(\d+)(?:\/(\d+))?$/m.exec(said);
 		if (occupancy) {
 			s.used = Number(occupancy[1]);
-			update(s.id, { sessionUpdate: "usage_update", used: s.used, size: 1_000_000 });
+			s.size = occupancy[2] ? Number(occupancy[2]) : (s.size ?? 1_000_000);
+			update(s.id, { sessionUpdate: "usage_update", used: s.used, size: s.size });
 		}
 		s.turns++;
 		const turn = { sessionId: s.id, id, cancelled: false, stubborn: /stubborn/.test(said) };
@@ -550,7 +551,13 @@ function serve() {
 				s.resumed = true;
 				const { sessionId: _, ...rest } = setup(s);
 				return void connectMcp(s, params?.mcpServers).then(
-					() => send({ id, result: rest }),
+					() => {
+						send({ id, result: rest });
+						if (env.FAKE_AGY_RESUME_ZERO_USAGE === "1") {
+							s.size = 1_048_576;
+							update(s.id, { sessionUpdate: "usage_update", used: 0, size: s.size });
+						}
+					},
 					(e) => send({ id, error: { code: -32603, message: String(e?.message ?? e) } }),
 				);
 			}

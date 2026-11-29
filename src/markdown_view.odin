@@ -13,7 +13,7 @@ package main
 // Code blocks are coloured by the editor's tree-sitter highlighting; a
 // fenced block whose language has a renderer (MD_FENCE_RENDERERS) is drawn
 // by it, or labelled while it has none (mermaid: "diagram (coming soon)").
-// Images are never fetched: their alt text shows. Links: http(s) and mailto
+// Relative local images can show inline; remote images show only alt text. Links: http(s) and mailto
 // open in the browser, relative .md files in a Markdown tab (other files in
 // the editor), #anchors scroll to the heading.
 
@@ -111,6 +111,7 @@ Md_Piece_Kind :: enum u8 {
 	Text,
 	Fill,
 	Check, // a task item's box (checked: done)
+	Image,
 }
 
 Md_Piece :: struct {
@@ -129,7 +130,8 @@ Md_Piece :: struct {
 	base:    f32, // text: the baseline, from y
 	text:    string,
 	link:    i32, // into links (-1 = none)
-	find:    i32, // text: where it starts in plain (-1 = not searchable: markers, labels)
+	find:    i32, // where text or alt text starts in plain (-1 = not searchable)
+	image:   i32, // .Image: slot in the view's embeds
 }
 
 
@@ -144,6 +146,19 @@ Md_Layout :: struct {
 	anchors: map[string]f32, // heading ids
 	blocks:  [dynamic][2]f32, // (source line, y) of every block, in document order
 	height:  f32,
+	view:    ^Md_View, // the image cache outlives a layout (e.g. a resize)
+}
+
+MD_EMBEDS_MAX :: 64
+MD_EMBED_PIXELS_MAX :: 16_000_000 // total original pixels, checked before decoding
+MD_EMBED_BYTES_MAX :: core.IMAGE_FILE_MAX // total compressed bytes attempted per document
+
+Md_Embed :: struct {
+	path:   string, // owned, cleaned absolute path
+	stamp:  core.Disk_Stamp,
+	tried:  bool,
+	bytes:  i64,
+	pic:    Image_View,
 }
 
 Md_View :: struct {
@@ -163,6 +178,11 @@ Md_View :: struct {
 	want:     string, // a heading id to scroll to once laid out (owned)
 	want_line: int, // or a source line
 	notice:   string, // a link that could not be followed (owned)
+	embed_doc_path: string, // owned; a move can change relative paths without changing text
+	embeds:         [dynamic]Md_Embed,
+	embed_pixels:   i64,
+	embed_bytes:    i64,
+	embeds_changed: bool,
 }
 
 md_views: map[u64]^Md_View
@@ -215,6 +235,7 @@ md_drop :: proc(tab_id: u64) {
 	if v == nil do return
 	md_free(v.doc)
 	lay_free(&v.lay)
+	md_embeds_reset(v)
 	delete(v.want)
 	delete(v.notice)
 	free(v)
@@ -231,6 +252,10 @@ set_notice :: proc(v: ^Md_View, s: string) {
 // Parses the editor's text again when it changed (a reload from disk).
 @(private = "file")
 md_sync :: proc(v: ^Md_View, e: ^Editor) {
+	if v.embed_doc_path != e.path || v.doc_gen != e.gen {
+		md_embeds_reset(v)
+		v.embed_doc_path = strings.clone(e.path)
+	}
 	if v.parsed && v.doc_gen == e.gen do return
 	// the source view's highlighting follows too (editor_tick redraws while it is stale)
 	if e.sx.stale do syntax_reparse(&e.sx, &e.buf)
@@ -238,6 +263,97 @@ md_sync :: proc(v: ^Md_View, e: ^Editor) {
 	v.doc = md_parse(tb_text(&e.buf, context.temp_allocator))
 	v.doc_gen = e.gen
 	v.parsed = true
+}
+
+// ---- embedded images ----
+
+// No URL is passed to a reader. Strip URL adornments before decoding so %23 and %3f can
+// still name a local file. Reject a scheme or absolute path even when percent-encoded.
+@(private = "file")
+md_embed_path :: proc(doc_path, src: string) -> string {
+	if doc_path == "" do return ""
+	p := strings.trim_space(src)
+	if i := strings.index_any(p, "?#"); i >= 0 do p = p[:i]
+	p = percent_decode(p)
+	if p == "" || filepath.is_abs(p) do return ""
+	first := true
+	for c in transmute([]u8)p {
+		if c < 32 || c == 127 || c == '\\' || (first && c == ':') do return ""
+		if c == '/' do first = false
+	}
+	p, _ = filepath.join({filepath.dir(doc_path), p}, context.temp_allocator)
+	p, _ = filepath.clean(p, context.temp_allocator)
+	return p
+}
+
+@(private = "file")
+md_embeds_reset :: proc(v: ^Md_View) {
+	for &m in v.embeds {
+		image_release(&m.pic)
+		delete(m.path)
+	}
+	delete(v.embeds)
+	delete(v.embed_doc_path)
+	v.embeds, v.embed_doc_path = nil, ""
+	v.embed_pixels, v.embed_bytes = 0, 0
+	v.embeds_changed = true
+}
+
+// Called at the editor's poll cadence, never for every frame/layout. Changed files release their
+// resources now; they are read again at the next preview layout (including missing files appearing).
+md_embeds_check_disk :: proc(v: ^Md_View, e: ^Editor) {
+	if v == nil do return
+	if v.embed_doc_path != e.path || v.doc_gen != e.gen {
+		md_embeds_reset(v)
+		return
+	}
+	for &m in v.embeds {
+		st, _ := disk_stamp(m.path)
+		if st == m.stamp do continue
+		v.embed_pixels -= i64(m.pic.w) * i64(m.pic.h)
+		v.embed_bytes -= m.bytes
+		image_release(&m.pic)
+		m.stamp, m.tried, m.bytes = st, false, 0
+		v.embeds_changed = true
+		app.redraw = true
+	}
+}
+
+@(private = "file")
+md_embed :: proc(v: ^Md_View, src: string) -> i32 {
+	p := md_embed_path(v.embed_doc_path, src)
+	f := core.image_ext(p)
+	if f == .None || f == .WebP do return -1
+	slot := len(v.embeds)
+	for m, i in v.embeds do if m.path == p {
+		slot = i
+		break
+	}
+	if slot == len(v.embeds) {
+		if slot >= MD_EMBEDS_MAX || core.settings_credential_name(p) do return -1
+		append(&v.embeds, Md_Embed{path = strings.clone(p)})
+	}
+	m := &v.embeds[slot]
+	if !m.tried {
+		m.tried = true
+		m.stamp, _ = disk_stamp(p)
+		remain := MD_EMBED_BYTES_MAX - v.embed_bytes
+		if remain <= 0 || v.embed_pixels >= MD_EMBED_PIXELS_MAX do return -1
+		// disk_read checks credentials (including aliases and the opened inode), regular files and
+		// the byte limit before reading. Its returned stamp is for the actual bytes we decoded.
+		data, st, refused := disk_read(p, limit = min(core.IMAGE_FILE_MAX, remain), binary_ok = true)
+		if refused != "" do return -1
+		defer delete(data)
+		m.stamp, m.bytes = st, i64(len(data))
+		v.embed_bytes += m.bytes
+		f = core.image_sniff(data[:min(len(data), 16)])
+		if f == .None || f == .WebP do return -1
+		pic, why := image_decode(data, f, MD_EMBED_PIXELS_MAX - v.embed_pixels)
+		if why != "" do return -1
+		m.pic = pic
+		v.embed_pixels += i64(pic.w) * i64(pic.h)
+	}
+	return m.pic.w > 0 && (m.pic.pixels != nil || m.pic.image.id != 0) ? i32(slot) : -1
 }
 
 // ---- layout ----
@@ -339,10 +455,14 @@ end_line :: proc(lb: ^Lines) {
 		n := len(lb.L.pieces)
 		for i in lb.first ..< n {
 			p := &lb.L.pieces[i]
+			p.x += shift
+			if p.kind == .Image {
+				p.y = lb.y + asc - p.h
+				continue
+			}
 			p.y = lb.y
 			p.h = lh
 			p.base = asc
-			p.x += shift
 			if p.code {
 				// the span's box: its font's line around the shared baseline
 				ca, ch := style_line({font = .Mono, scale = 1})
@@ -404,7 +524,7 @@ carry_run :: proc(lb: ^Lines) -> bool {
 		if last >= u - 1 do last += 1
 	}
 	end := lb.x0
-	for p in L.pieces[lb.first:] do if p.kind == .Text do end = max(end, p.x + p.w)
+	for p in L.pieces[lb.first:] do if p.kind == .Text || p.kind == .Image do end = max(end, p.x + p.w)
 	lb.cx = end - lb.x0
 	lb.last = -1
 	end_line(lb)
@@ -544,6 +664,42 @@ add_text :: proc(lb: ^Lines, node: ^Md_Inline, st: Md_Style) {
 	}
 }
 
+// An image is an indivisible inline with its bottom on the baseline and a break opportunity
+// on either side. Its own box (not the line box) is used for drawing and hit testing.
+@(private = "file")
+place_image :: proc(lb: ^Lines, n: ^Md_Inline, st: Md_Style, slot: i32, width: f32) {
+	L := lb.L
+	m := &L.view.embeds[slot].pic
+	scale := min(app.dpi, width / f32(m.w), px(900) / f32(m.h))
+	w, h := f32(m.w) * scale, f32(m.h) * scale
+	settle(lb)
+	sp := lb.space && lb.cx > 0 ? md_measure(" ", st) : 0
+	if lb.cx > 0 && lb.cx + sp + w > lb.w {
+		end_line(lb)
+		lb.sep = true
+		sp = 0
+	}
+	if !lb.dry {
+		alt := md_plain_text(n, L.alloc)
+		find: i32 = -1
+		if alt != "" {
+			if (lb.sep || sp > 0) && strings.builder_len(L.plain) > 0 {
+				last := L.plain.buf[strings.builder_len(L.plain) - 1]
+				if last != ' ' && last != '\n' do strings.write_byte(&L.plain, ' ')
+			}
+			find = i32(strings.builder_len(L.plain))
+			strings.write_string(&L.plain, alt)
+			lb.sep = false
+		}
+		append(&L.pieces, Md_Piece{kind = .Image, x = lb.x0 + lb.cx + sp, w = w, h = h, image = slot, text = alt, find = find, link = st.link})
+	}
+	lb.cx += sp + w
+	lb.asc = max(lb.asc, h)
+	lb.word_max = max(lb.word_max, w)
+	lb.last, lb.unit = -1, -1
+	lb.space, lb.brk = false, true
+}
+
 // Lays out inlines from y in [x, x + w): returns the bottom.
 @(private = "file")
 lay_inlines :: proc(L: ^Md_Layout, root: ^Md_Inline, x, w, y: f32, st0: Md_Style, align: Md_Align = .None, dry := false) -> (bottom: f32, lb: Lines) {
@@ -551,9 +707,11 @@ lay_inlines :: proc(L: ^Md_Layout, root: ^Md_Inline, x, w, y: f32, st0: Md_Style
 	if root == nil do return y, lb
 	stack := make([dynamic]Md_Style, context.temp_allocator)
 	st := st0
-	w := md_walk(root)
-	for n, entering in md_walk_next(&w) {
+	image_alt := 0
+	walk := md_walk(root)
+	for n, entering in md_walk_next(&walk) {
 		if !entering {
+			if n.kind == .Image do image_alt -= 1
 			if len(stack) > 0 do st = pop(&stack)
 			continue
 		}
@@ -578,19 +736,27 @@ lay_inlines :: proc(L: ^Md_Layout, root: ^Md_Inline, x, w, y: f32, st0: Md_Style
 			// <br> breaks the line; other tags are not shown
 			if has_prefix_lower(n.text, "<br") do end_line(&lb)
 		case .Emph, .Strong, .Strike, .Link, .Image:
+			if n.kind == .Image && image_alt == 0 && L.view != nil && w > 0 {
+				if slot := md_embed(L.view, n.url); slot >= 0 {
+					place_image(&lb, n, st, slot, w)
+					md_walk_skip(&walk)
+					continue
+				}
+			}
 			append(&stack, st)
 			#partial switch n.kind {
 			case .Emph:   st.italic = true
 			case .Strong: st.bold = true
 			case .Strike: st.strike = true
 			case .Link:
+				if image_alt > 0 do continue // alt text is not itself a link
 				st.ink = .Link
 				if !dry {
 					append(&L.links, n.url)
 					st.link = i32(len(L.links) - 1)
 				}
 			case .Image:
-				// never fetched: its alt text, marked as an image
+				image_alt += 1
 				st.ink, st.italic = .Muted, true
 				icon := Md_Inline{kind = .Text, text = "🖼"}
 				if lb.space && lb.cx > 0 do lb.cx += md_measure(" ", st)
@@ -994,6 +1160,7 @@ lay_table :: proc(L: ^Md_Layout, b: ^Md_Block, x, w, y: f32, ctx: Ctx) -> f32 {
 md_layout :: proc(v: ^Md_View, width: f32) {
 	L := &v.lay
 	lay_reset(L)
+	L.view = v
 	lay_doc = v.doc
 	defer lay_doc = nil
 	pad := width < px(600) ? px(SP_4) : px(MD_PAD_X)
@@ -1008,7 +1175,7 @@ md_layout :: proc(v: ^Md_View, width: f32) {
 	for p, i in L.pieces {
 		bot = max(bot, p.y + p.h)
 		L.bottom[i] = bot
-		if p.kind == .Text && p.find >= 0 do append(&L.texts, i32(i))
+		if p.find >= 0 do append(&L.texts, i32(i))
 	}
 	slice.sort_by(L.texts[:], proc(a, b: i32) -> bool {return a < b}) // indices first (stable base)
 	pieces := L.pieces[:]
@@ -1019,6 +1186,7 @@ md_layout :: proc(v: ^Md_View, width: f32) {
 	})
 	v.serial += 1
 	v.laid = true
+	v.embeds_changed = false
 }
 
 // ---- drawing ----
@@ -1073,7 +1241,7 @@ first_piece_from :: proc(L: ^Md_Layout, y: f32) -> int {
 md_ensure_layout :: proc(v: ^Md_View, e: ^Editor, w: f32) {
 	md_sync(v, e)
 	key := [4]f32{w, font.sets[.UI].px, font.sets[.Mono].px, app.dpi}
-	if !v.laid || key != v.lay_key || v.lay_doc != v.doc_gen {
+	if !v.laid || key != v.lay_key || v.lay_doc != v.doc_gen || v.embeds_changed {
 		// keep the same text at the top across a relayout
 		line := v.laid && v.scroll > 0 ? md_line_at(v, v.scroll + px(SP_2)) : -1
 		md_layout(v, w)
@@ -1154,7 +1322,16 @@ md_draw :: proc(v: ^Md_View, e: ^Editor, x, y, w, h: f32) {
 	for i := i0; i < len(L.pieces); i += 1 {
 		p := L.pieces[i]
 		if p.y > bottom do break
-		if p.kind != .Text || p.y + p.h < top do continue
+		if p.y + p.h < top do continue
+		if p.kind == .Image {
+			if !image_paint(&v.embeds[p.image].pic, ox + p.x, oy + p.y, p.w, p.h) {
+				// On a texture allocation failure the next layout shows the usual muted alt.
+				v.embeds_changed = true
+				app.redraw = true
+			}
+			continue
+		}
+		if p.kind != .Text do continue
 		hovered := p.link >= 0 && p.link == v.hover
 		col := ink_color(p, hovered)
 		ri := text_run_scaled(p.text, p.font, p.bold, p.italic, p.scale)
@@ -1265,7 +1442,7 @@ md_draw_matches :: proc(v: ^Md_View, e: ^Editor, i0: int, ox, oy, bottom: f32) {
 	for i := i0; i < len(L.pieces); i += 1 {
 		p := L.pieces[i]
 		if p.y > bottom do break
-		if p.kind != .Text || p.find < 0 do continue
+		if p.find < 0 do continue
 		ps, pe := int(p.find), int(p.find) + len(p.text)
 		// the first match ending after the piece's start
 		lo, hi := 0, len(f.matches)
@@ -1277,6 +1454,11 @@ md_draw_matches :: proc(v: ^Md_View, e: ^Editor, i0: int, ox, oy, bottom: f32) {
 		for k := lo; k < len(f.matches) && f.matches[k][0] < pe; k += 1 {
 			a, b := max(f.matches[k][0], ps) - ps, min(f.matches[k][1], pe) - ps
 			if b <= a do continue
+			if p.kind == .Image {
+				// Mark the whole image at its edge (its alt isn't drawn).
+				draw_rect(ox + p.x - px(2), oy + p.y, px(2), p.h, k == f.current ? th.selection : ec.find_match)
+				break
+			}
 			x0, x1 := md_piece_x(p, a), md_piece_x(p, b)
 			draw_rect(ox + p.x + x0, oy + p.y, max(x1 - x0, 1), p.h, k == f.current ? th.selection : ec.find_match)
 		}

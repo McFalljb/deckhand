@@ -20,12 +20,12 @@
 // nothing is edited and asked about when it is. Markdown renders with markdown.ts (no raw HTML).
 
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { OpenSession, Tab } from "../state.ts";
 import { IS_MAC, shownSession, useApp, wished, type App, type MenuItem } from "./ctx.ts";
 import { insertPath } from "./phone.ts";
 import { Icon } from "./icons.tsx";
-import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown.ts";
+import { markdownImagePath, parseMarkdown, safeHref, type Block, type Inline } from "./markdown.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
 import { FileReads, knowFile, knownFile } from "./filecache.ts";
 import { CodeBlock, CodeEdit } from "./Code.tsx";
@@ -37,7 +37,7 @@ import { ClipBar } from "./FileClipBar.tsx";
 import { storageGet, storageSet } from "../ui/dom.ts";
 import { clickPick, dragText, dropDir, entryPaths, fileIcon, inIgnored, extendPick, folderRows, gitLetter, gitTone, isEditRow, movedPath, moveResult, moveSel, newTarget, outermost, parentOf, parentsOf, pickOne, planMove, prunePick, relPath, rowKey, stemEnd, trashTargets, treeRows, typeMatch, typed, type Edit, type Listing, type Pick, type Row } from "./filetree.ts";
 import { CheckoutButton, FilterBox, FilterList, useCheckout, useFind } from "./FilesFind.tsx";
-import { ImageTab, SvgPreview } from "./ImageView.tsx";
+import { ImageTab, MarkdownImage, readMarkdownImages, SvgPreview } from "./ImageView.tsx";
 import { isImagePath, isSvgPath } from "./image.ts";
 
 // A result's data: the link gives it parsed (an object) or as text.
@@ -1301,8 +1301,7 @@ function TextFileTab({ tab, path, markdown }: { s: OpenSession; tab: Tab; path: 
 // ---- Markdown ----
 
 function MarkdownView({ app, text, path }: { app: App; text: string; path: string }) {
-  const doc = useRef<{ text: string; blocks: Block[] }>({ text: "", blocks: [] });
-  if (doc.current.text !== text || !doc.current.blocks.length) doc.current = { text, blocks: parseMarkdown(text) };
+  const blocks = useMemo(() => parseMarkdown(text), [text]);
   const box = useRef<HTMLDivElement>(null);
   const dir = path.slice(0, path.lastIndexOf("/"));
   const follow = (href: string) => {
@@ -1319,15 +1318,37 @@ function MarkdownView({ app, text, path }: { app: App; text: string; path: strin
       app.run({ type: "show_file", path: "/" + out.join("/"), ...(anchor ? { anchor } : {}) });
     }
   };
+  const [pics, setPics] = useState<{ doc: Block[]; path: string; urls: Map<string, string> }>();
+  const paths = new Set<string>();
+  const image = (x: Extract<Inline, { t: "img" }>) => {
+    const p = x.src ? markdownImagePath(path, x.src) : "";
+    if (p && isImagePath(p) && paths.size < 64) paths.add(p);
+    const url = pics?.doc === blocks && pics.path === path ? pics.urls.get(p) : undefined;
+    return <MarkdownImage alt={x.alt} url={url} />;
+  };
+  const body = blocks.map((b) => block(b, { follow, image }));
+  useEffect(() => {
+    setPics(undefined);
+    const urls = new Map<string, string>();
+    return readMarkdownImages(app, paths, (p, url) => {
+      urls.set(p, url);
+      setPics({ doc: blocks, path, urls });
+    });
+  }, [blocks, path, app.link]);
   return (
     <div class="md-doc" ref={box}>
-      <div class="md-body">{doc.current.blocks.map((b) => block(b, follow))}</div>
+      <div class="md-body">{body}</div>
     </div>
   );
 }
 
-function block(b: Block, follow: (h: string) => void): ComponentChildren {
-  const il = (c: Inline[]) => c.map((x) => inline(x, follow));
+type MarkdownRender = {
+  follow: (h: string) => void;
+  image: (x: Extract<Inline, { t: "img" }>) => ComponentChildren;
+};
+
+function block(b: Block, render: MarkdownRender): ComponentChildren {
+  const il = (c: Inline[]) => c.map((x) => inline(x, render));
   switch (b.t) {
     case "h": {
       const H = `h${b.level}` as "h1";
@@ -1340,14 +1361,14 @@ function block(b: Block, follow: (h: string) => void): ComponentChildren {
     case "html":
       return <pre class="md-code md-html">{b.s}</pre>;
     case "quote":
-      return <blockquote>{b.c.map((x) => block(x, follow))}</blockquote>;
+      return <blockquote>{b.c.map((x) => block(x, render))}</blockquote>;
     case "hr":
       return <hr />;
     case "list": {
       const items = b.items.map((it) => (
         <li class={it.task !== null ? "task" : ""}>
           {it.task !== null ? <input type="checkbox" checked={it.task} disabled /> : null}
-          {it.c.length === 1 && it.c[0].t === "p" ? il(it.c[0].c) : it.c.map((x) => block(x, follow))}
+          {it.c.length === 1 && it.c[0].t === "p" ? il(it.c[0].c) : it.c.map((x) => block(x, render))}
         </li>
       ));
       return b.ordered ? <ol start={b.start}>{items}</ol> : <ul>{items}</ul>;
@@ -1364,21 +1385,21 @@ function block(b: Block, follow: (h: string) => void): ComponentChildren {
   }
 }
 
-function inline(x: Inline, follow: (h: string) => void): ComponentChildren {
+function inline(x: Inline, render: MarkdownRender): ComponentChildren {
   switch (x.t) {
     case "text": return x.s;
     case "code": return <code>{x.s}</code>;
-    case "em": return <em>{x.c.map((y) => inline(y, follow))}</em>;
-    case "strong": return <strong>{x.c.map((y) => inline(y, follow))}</strong>;
-    case "del": return <del>{x.c.map((y) => inline(y, follow))}</del>;
+    case "em": return <em>{x.c.map((y) => inline(y, render))}</em>;
+    case "strong": return <strong>{x.c.map((y) => inline(y, render))}</strong>;
+    case "del": return <del>{x.c.map((y) => inline(y, render))}</del>;
     case "br": return <br />;
-    case "img": return <span class="md-img">[{x.alt || "image"}]</span>;
+    case "img": return render.image(x);
     case "link": {
       const href = safeHref(x.href);
-      if (href === null) return x.c.map((y) => inline(y, follow));
+      if (href === null) return x.c.map((y) => inline(y, render));
       return (
-        <a href={href.startsWith("#") || /^(https?:|mailto:)/i.test(href) ? href : "#"} rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); follow(href); }}>
-          {x.c.map((y) => inline(y, follow))}
+        <a href={href.startsWith("#") || /^(https?:|mailto:)/i.test(href) ? href : "#"} rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); render.follow(href); }}>
+          {x.c.map((y) => inline(y, render))}
         </a>
       );
     }

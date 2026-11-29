@@ -7,7 +7,9 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "core"
@@ -44,6 +46,7 @@ md_setup :: proc(t: ^testing.T, name, text: string) -> (dir: string, tab_id: u64
 	append(&state.open_sessions, s)
 	state.current_session = s.id
 	path := fmt.tprintf("%s/%s", dir, name)
+	os.make_directory_all(filepath.dir(path))
 	_ = os.write_entire_file(path, transmute([]u8)text)
 	r := core.run_command(core.Markdown_Open{path = path}, {kind = .Script})
 	testing.expect(t, r.ok, r.error)
@@ -303,6 +306,143 @@ markdown_source_stays_read_only :: proc(t: ^testing.T) {
 	e := editor_of(tab)
 	editor_reopen(e)
 	testing.expect(t, e.readonly, "read-only after editor_reopen")
+}
+
+@(private = "file")
+md_image_fixture :: proc(t: ^testing.T, dir, name, data: string) -> string {
+	path := fmt.tprintf("%s/%s", dir, name)
+	os.make_directory_all(filepath.dir(path))
+	testing.expect_value(t, os.write_entire_file(path, transmute([]u8)data), nil)
+	return path
+}
+
+@(test)
+markdown_relative_images :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	text := `![diagram](shot.png) ![sub](./sub/a.png) ![space](a%20b.png?x#y) ![sibling](../sibling.png)
+
+[![linked](./sub/../shot.png#again)](https://example.com/) ![wide](wide.png)`
+	dir, tab := md_setup(t, "docs/a.md", text)
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	shot := md_image_fixture(t, dir, "docs/shot.png", TINY_PNG)
+	for name in ([]string{"docs/sub/a.png", "docs/a b.png", "sibling.png"}) do md_image_fixture(t, dir, name, TINY_PNG)
+	md_image_fixture(t, dir, "docs/wide.png", WIDE_PNG)
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e) // all five files have appeared, without changing the Markdown
+	md_layout_now(t, tab)
+	testing.expect_value(t, len(v.embeds), 5)
+	testing.expect_value(t, len(v.lay.links), 1)
+	if len(v.lay.links) > 0 do testing.expect_value(t, v.lay.links[0], "https://example.com/")
+	v.area = {0, 0, 900, 600}
+	images := 0
+	shot_slot: i32 = -1
+	col := min(900 - 2 * px(MD_PAD_X), px(MD_MAX_W))
+	for p in v.lay.pieces do if p.kind == .Image {
+		images += 1
+		decorated := p.text == "wide"
+		testing.expect_value(t, p.w, decorated ? col : 2 * app.dpi)
+		if decorated do testing.expect_value(t, p.w, p.h * 8193)
+		else do testing.expect_value(t, p.h, app.dpi)
+		testing.expect(t, strings.contains(strings.to_string(v.lay.plain), p.text), p.text)
+		if p.text == "diagram" do shot_slot = p.image
+		if p.text == "linked" {
+			testing.expect_value(t, p.image, shot_slot)
+			x, y := p.x + p.w / 2, p.y + p.h / 2
+			ev := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y}
+			markdown_event(core.focused_pane(), &ev)
+			ev.type = .MOUSE_UP
+			markdown_event(core.focused_pane(), &ev)
+			core.inbox_drain()
+			testing.expect(t, len(opened) == 1 && opened[0] == "https://example.com/", "the linked image follows its enclosing link")
+		}
+	}
+	testing.expect_value(t, images, 6)
+	testing.expect_value(t, image_textures, 0) // layout and offscreen images need no GPU
+	if !testing.expect(t, shot_slot >= 0 && int(shot_slot) < len(v.embeds), "shot cached") do return
+	before := raw_data(v.embeds[shot_slot].pic.pixels)
+	md_ensure_layout(v, e, 400)
+	testing.expect_value(t, raw_data(v.embeds[shot_slot].pic.pixels), before) // reused on resize
+	os.remove(shot)
+	md_embeds_check_disk(v, e)
+	testing.expect(t, v.embeds[shot_slot].pic.pixels == nil, "deleted file's decoded pixels freed")
+	md_layout_now(t, tab)
+	testing.expect(t, strings.contains(md_shown_text(), "🖼"), "deleted image falls back to alt without reloading the Markdown")
+	md_image_fixture(t, dir, "docs/shot.png", TINY_PNG)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	testing.expect(t, !strings.contains(md_shown_text(), "🖼"), "restored image displays again")
+	md_image_fixture(t, dir, "docs/a.md", "No more images\n")
+	editor_check_disk(e)
+	md_layout_now(t, tab)
+	testing.expect_value(t, len(v.embeds), 0) // document reload releases the whole cache
+	md_drop(tab)
+	images_frame_done()
+	testing.expect(t, md_view_of(tab) == nil && image_textures == 0, "the view has no remaining textures")
+}
+
+@(test)
+markdown_image_refusals :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	text := `![missing](missing.png) ![unsupported](a.svg) ![webp](a.webp) ![invalid](bad.png)
+![credential](alias.png) ![fifo](fifo.png) ![oversized](big.png) ![dir](folder.png)
+![remote](https://example.com/x.png) ![data](data:image/png;base64,x.png) ![file](file:///a.png)
+![absolute](/a.png) ![protocol](//host/a.png) ![encoded](%2F%2Fhost/a.png) ![scheme](a%3ax.png)
+![nul](x%00.png) ![empty](?v#x) ![[not a link](https://example.com/)](missing.png)`
+	dir, tab := md_setup(t, "a.md", text)
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	config := fmt.tprintf("%s/pi", dir)
+	old, had := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	defer {if had do os.set_env("PI_CODING_AGENT_DIR", old); else do os.unset_env("PI_CODING_AGENT_DIR")}
+	os.set_env("PI_CODING_AGENT_DIR", config)
+	// Synthetic credential fixture with actual PNG bytes: success would prove it had been read.
+	auth := md_image_fixture(t, config, "auth.json", TINY_PNG)
+	testing.expect_value(t, os.symlink(auth, fmt.tprintf("%s/alias.png", dir)), nil)
+	md_image_fixture(t, dir, "a.svg", TINY_PNG)
+	md_image_fixture(t, dir, "a.webp", TINY_PNG)
+	md_image_fixture(t, dir, "bad.png", "\x89PNG\r\n\x1a\nnot an image")
+	os.make_directory_all(fmt.tprintf("%s/folder.png", dir))
+	fifo := strings.clone_to_cstring(fmt.tprintf("%s/fifo.png", dir), context.temp_allocator)
+	testing.expect(t, posix.mkfifo(fifo, {.IRUSR, .IWUSR}) == .OK, "created FIFO fixture")
+	big := md_image_fixture(t, dir, "big.png", TINY_PNG)
+	testing.expect(t, posix.truncate(strings.clone_to_cstring(big, context.temp_allocator), core.IMAGE_FILE_MAX + 1) == .OK, "created oversized fixture")
+	v, e := md_view_of(tab), editor_of(tab)
+	editor_reopen(e)
+	md_layout_now(t, tab)
+	for p in v.lay.pieces do testing.expect(t, p.kind != .Image, "no refused image is rendered")
+	for m in v.embeds do if filepath.base(m.path) != "bad.png" {
+		testing.expectf(t, m.bytes == 0 && m.pic.pixels == nil, "unexpected read: %s", m.path)
+	}
+	testing.expect_value(t, len(v.embeds), 6) // only the supported relative names reach the disk cache
+	testing.expect_value(t, len(v.lay.links), 0)
+	for alt in ([]string{"missing", "unsupported", "credential", "remote", "data", "file", "absolute", "not a link"}) {
+		found := false
+		for p in v.lay.pieces do if p.kind == .Text && p.ink == .Muted && p.text == alt do found = true
+		testing.expect(t, found, alt)
+	}
+}
+
+@(test)
+markdown_image_budget :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	text := strings.builder_make(context.temp_allocator)
+	for i in 0 ..= MD_EMBEDS_MAX do fmt.sbprintf(&text, "![image %d](%d.png)\n\n", i, i)
+	dir, tab := md_setup(t, "a.md", strings.to_string(text))
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	for i in 0 ..= MD_EMBEDS_MAX do md_image_fixture(t, dir, fmt.tprintf("%d.png", i), TINY_PNG)
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	images := 0
+	for p in v.lay.pieces do if p.kind == .Image do images += 1
+	testing.expect_value(t, len(v.embeds), MD_EMBEDS_MAX)
+	testing.expect_value(t, images, MD_EMBEDS_MAX)
+	testing.expect(t, strings.contains(md_shown_text(), "🖼"), "the excess image shows alt text")
 }
 
 // The preview's safety rules, over tests/markdown/corpus/safety.md: raw HTML is never shown as

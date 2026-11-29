@@ -2,8 +2,8 @@
 // Markdown.tsx turns into elements (never innerHTML). Written for Deckhand (no dependency): the
 // CommonMark blocks people write (ATX and setext headings, paragraphs, fenced and indented code,
 // block quotes, nested bullet and ordered lists with task boxes, thematic breaks, GFM tables) and
-// inlines (code spans, emphasis, strong, strikethrough, links, autolinks, bare URLs, images as
-// their alt text, hard breaks, backslash escapes). Raw HTML is never HTML: an HTML block shows as
+// inlines (code spans, emphasis, strong, strikethrough, links, autolinks, bare URLs, relative
+// images, hard breaks, backslash escapes). Raw HTML is never HTML: an HTML block shows as
 // its source text, inline tags as text. A link's target is kept only when it is http(s), mailto,
 // an anchor (#…) or a relative path; anything else (javascript:, data:, file:, …) is plain text.
 
@@ -12,7 +12,7 @@ export type Inline =
   | { t: "code"; s: string }
   | { t: "em" | "strong" | "del"; c: Inline[] }
   | { t: "link"; href: string; c: Inline[] }
-  | { t: "img"; alt: string }
+  | { t: "img"; alt: string; src?: string } // a decoded relative filename, never a URL
   | { t: "br" };
 
 export type Block =
@@ -263,6 +263,24 @@ export function safeHref(url: string): string | null {
   return u; // a relative path or an anchor
 }
 
+// Strip URL adornments before decoding: %23 and %3f can still be part of a filename. Reject
+// schemes, absolute paths and ambiguous separators, including percent-encoded spellings.
+function imageSrc(url: string): string | undefined {
+  let p: string;
+  try { p = decodeURIComponent(url.trim().split(/[?#]/, 1)[0]); }
+  catch { return undefined; }
+  return !p || /^[^/]*:|^\/|[\\\x00-\x1f\x7f]/.test(p) ? undefined : p;
+}
+
+// The absolute file_read path, not a browser URL. The core checks the real path is readable in
+// a project or checkout before granting access.
+export function markdownImagePath(doc: string, src: string): string {
+  const parts = (doc.slice(0, doc.lastIndexOf("/") + 1) + src).split("/");
+  const out: string[] = [];
+  for (const p of parts) p === ".." ? out.pop() : p && p !== "." ? out.push(p) : null;
+  return "/" + out.join("/");
+}
+
 export function inlines(s: string, depth = 0): Inline[] {
   const out: Inline[] = [];
   const close = brackets(s);
@@ -337,7 +355,8 @@ export function inlines(s: string, depth = 0): Inline[] {
       const r = linkAt(s, i + 1, close);
       if (r) {
         flush();
-        out.push({ t: "img", alt: depth < MAX_DEPTH ? plain(inlines(r.label, depth + 1)) : r.label });
+        const src = imageSrc(r.url);
+        out.push({ t: "img", alt: depth < MAX_DEPTH ? plain(inlines(r.label, depth + 1)) : r.label, ...(src === undefined ? {} : { src }) });
         i = r.end;
         continue;
       }

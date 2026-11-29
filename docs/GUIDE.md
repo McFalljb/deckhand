@@ -1816,7 +1816,10 @@ guide).
 - **Live reload**: when the file changes on disk (you save it in the editor, or pi edits it),
   the tab shows the new version. If the file is deleted, or becomes something Deckhand cannot
   show, the tab keeps the last version and says so at the bottom.
-- **Images** show as their alt text; Deckhand never fetches anything from the network.
+- **Images** with paths relative to the Markdown file, such as `![Diagram](images/diagram.png)`,
+  show inline (PNG, JPEG, GIF and BMP; WebP too in the browser). The browser reads only files
+  it can open inside a project or checkout. Remote images are never fetched; remote, missing or
+  unsupported images show as alt text.
   **Diagrams** (```` ```mermaid ```` blocks) show as code, labelled "diagram (coming soon)".
 
 ## The Files tab

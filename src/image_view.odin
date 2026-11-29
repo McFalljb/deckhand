@@ -100,15 +100,15 @@ image_ensure :: proc(e: ^Editor) {
 
 // Decodes an image's bytes into RGBA pixels of their own (not yet a texture; stb_image's buffer
 // freed before it returns), or why it cannot be shown. Pure: no GPU (tests).
-image_decode :: proc(data: []u8, f: core.Image_Format) -> (v: Image_View, why: string) {
+image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.IMAGE_PIXELS_MAX) -> (v: Image_View, why: string) {
 	v.format = f
 	if f == .WebP do return v, "Can't display this image here: WebP images show in a browser, not in the window"
 	w, h, n: c.int
 	if len(data) > int(max(c.int)) || stbi.info_from_memory(raw_data(data), c.int(len(data)), &w, &h, &n) == 0 || w <= 0 || h <= 0 {
 		return v, "Can't display this image: it could not be read"
 	}
-	if i64(w) * i64(h) > core.IMAGE_PIXELS_MAX {
-		return v, fmt.tprintf("Can't display this image: %d × %d px is more than %d megapixels", w, h, core.IMAGE_PIXELS_MAX / 1_000_000)
+	if i64(w) * i64(h) > min(pixel_limit, core.IMAGE_PIXELS_MAX) {
+		return v, fmt.tprintf("Can't display this image: %d × %d px is more than %d megapixels", w, h, min(pixel_limit, core.IMAGE_PIXELS_MAX) / 1_000_000)
 	}
 	px := stbi.load_from_memory(raw_data(data), c.int(len(data)), &w, &h, &n, 4)
 	if px == nil do return v, "Can't display this image: it could not be decoded"
@@ -132,10 +132,15 @@ image_decode :: proc(data: []u8, f: core.Image_Format) -> (v: Image_View, why: s
 // this frame's commit.
 image_free :: proc(e: ^Editor) {
 	if e.img == nil do return
-	delete(e.img.pixels)
-	if e.img.image.id != 0 do append(&image_retired, e.img^)
+	image_release(e.img)
 	free(e.img)
 	e.img = nil
+}
+
+image_release :: proc(v: ^Image_View) {
+	delete(v.pixels)
+	if v.image.id != 0 do append(&image_retired, v^)
+	v^ = {}
 }
 
 // After sg.commit (main.odin): the textures of images that went this frame.
@@ -159,34 +164,26 @@ image_check_disk :: proc(e: ^Editor) {
 	app.redraw = true
 }
 
-// The image centred in the pane, fitted and never past 100% (one image pixel a point), over a
-// checkerboard; its type, size and file size under it.
-image_draw :: proc(e: ^Editor, x, y, w, h: f32) {
-	v := e.img
-	th := theme()
-	cap_h := px(28)
-	draw_rect(x, y, w, h, th.bg_app)
-	if v.image.id == 0 && v.pixels != nil {
+// Paints an image tab's or Markdown embed's picture, uploading only when it is drawn.
+// Restores the font texture/batch for the rest of the UI.
+image_paint :: proc(v: ^Image_View, ix, iy, iw, ih: f32) -> bool {
+	if v.image.id == 0 {
+		if v.pixels == nil do return false
 		v.image = sg.make_image({width = c.int(v.tw), height = c.int(v.th), pixel_format = .RGBA8, data = {ptr = raw_data(v.pixels), size = c.size_t(len(v.pixels))}})
 		delete(v.pixels)
 		v.pixels = nil
-		if sg.query_image_state(v.image) != .VALID {
-			// the GPU did not take it: the tab says so (no texture to keep or count)
-			sg.destroy_image(v.image)
-			v.image = {}
-			image_free(e)
-			delete(e.refused)
-			e.refused = strings.clone("Can't display this image: it could not be made a texture")
-			return
+		if sg.query_image_state(v.image) == .VALID {
+			v.view = sg.make_view({texture = {image = v.image}})
 		}
-		v.view = sg.make_view({texture = {image = v.image}})
+		if sg.query_view_state(v.view) != .VALID {
+			sg.destroy_view(v.view)
+			sg.destroy_image(v.image)
+			v.image, v.view = {}, {}
+			return false
+		}
 		image_textures += 1
 	}
-	pad := px(16)
-	aw, ah := max(w - 2 * pad, 1), max(h - 2 * pad - cap_h, 1)
-	scale := min(aw / f32(v.w), ah / f32(v.h), app.dpi)
-	iw, ih := math.round(f32(v.w) * scale), math.round(f32(v.h) * scale)
-	ix, iy := math.round(x + (w - iw) / 2), math.round(y + pad + (ah - ih) / 2)
+	th := theme()
 	if image_sampler.id == 0 do image_sampler = sg.make_sampler({min_filter = .LINEAR, mag_filter = .LINEAR, wrap_u = .CLAMP_TO_EDGE, wrap_v = .CLAMP_TO_EDGE})
 	if checker.image.id == 0 {
 		// 2 x 2 squares, repeated: the transparent parts show it
@@ -209,9 +206,7 @@ image_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 	sgl.end()
 	sgl.texture(font.view, font.sampler)
 	sgl.begin_quads()
-	caption := fmt.tprintf("%s · %d × %d px · %s%s", core.IMAGE_NAME[v.format], v.w, v.h, image_size_text(v.size), scale < app.dpi ? fmt.tprintf(" · %d%%", int(math.round(scale / app.dpi * 100))) : "")
-	cw := text_width(caption, .UI_Small)
-	draw_text(x + (w - cw) / 2, iy + ih + px(8), caption, th.text_muted, .UI_Small)
+	return true
 
 	quad :: proc(x, y, w, h, u, v: f32, k: u8) {
 		sgl.v2f_t2f_c4b(x, y, 0, 0, k, k, k, 255)
@@ -219,6 +214,28 @@ image_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 		sgl.v2f_t2f_c4b(x + w, y + h, u, v, k, k, k, 255)
 		sgl.v2f_t2f_c4b(x, y + h, 0, v, k, k, k, 255)
 	}
+}
+
+// The image centred in the pane, fitted and never past 100% (one image pixel a point), over a
+// checkerboard; its type, size and file size under it.
+image_draw :: proc(e: ^Editor, x, y, w, h: f32) {
+	v := e.img
+	th := theme()
+	draw_rect(x, y, w, h, th.bg_app)
+	pad := px(16)
+	aw, ah := max(w - 2 * pad, 1), max(h - 2 * pad - px(28), 1)
+	scale := min(aw / f32(v.w), ah / f32(v.h), app.dpi)
+	iw, ih := math.round(f32(v.w) * scale), math.round(f32(v.h) * scale)
+	ix, iy := math.round(x + (w - iw) / 2), math.round(y + pad + (ah - ih) / 2)
+	if !image_paint(v, ix, iy, iw, ih) {
+		image_free(e)
+		delete(e.refused)
+		e.refused = strings.clone("Can't display this image: it could not be made a texture")
+		return
+	}
+	caption := fmt.tprintf("%s · %d × %d px · %s%s", core.IMAGE_NAME[v.format], v.w, v.h, image_size_text(v.size), scale < app.dpi ? fmt.tprintf(" · %d%%", int(math.round(scale / app.dpi * 100))) : "")
+	cw := text_width(caption, .UI_Small)
+	draw_text(x + (w - cw) / 2, iy + ih + px(8), caption, th.text_muted, .UI_Small)
 }
 
 // A file's size for people: 512 B, 3.4 KB, 12.0 MB.

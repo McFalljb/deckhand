@@ -73,7 +73,7 @@ blocks edits, writes and mutating bash.
 
 ## Tests
 
-`node --test test/unit.test.ts test/deckhand.test.ts test/kit.test.ts test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts test/agy-approvals.test.ts`
+`node --test test/unit.test.ts test/deckhand.test.ts test/kit.test.ts test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts`
 (Node 22.18 or newer strips the types; no `node_modules`, no pi). `./build.sh test` runs them.
 They never start pi, or a real agy: `antigravity.test.ts` drives the ACP client, sign-in and provider
 against `test/fake-agy.mjs`, a stand-in agy, and `agy-approvals.test.ts` the approvals. `kit.test.ts` is pi-kit's tests of the guardrails and shell code;

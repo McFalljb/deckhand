@@ -1,6 +1,7 @@
 // Deckhand's bundled subagent definitions (registered at runtime with pi-subagents via
-// `pi-subagents:runtime-agent-register:v1` by extensions/agents/index.ts). Pure helpers so they
-// are unit-tested without pi.
+// `pi-subagents:runtime-agent-register:v1` by extensions/agents/index.ts) and bundled workflow
+// skills/prompts discovered via `resources_discover`. Pure helpers so they are unit-tested without pi.
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 export const RUNTIME_AGENT_REGISTER_EVENT = "pi-subagents:runtime-agent-register:v1";
@@ -8,6 +9,16 @@ export const RUNTIME_AGENT_REGISTER_VERSION = 1;
 
 /** Max positive 32-bit signed int (~24.8 days), so long worker/reviewer runs are not cut off early. */
 export const DEFAULT_AGENT_TIMEOUT_MS = 2147483647;
+
+/** Optional web tools (e.g. pi-web-access) added to `deckhand.researcher` only when loaded in pi. */
+export const RESEARCHER_WEB_TOOLS = ["web_search", "source_check", "fetch_content", "get_search_content"] as const;
+
+/** Atlas's desk skill is passed only to Atlas by core (`pi_integration_atlas_args`), not regular tabs. */
+const ATLAS_SKILL = "deckhand-desk";
+
+/** Skill and prompt names that overlap pi-kit; skipped in `resources_discover` when pi-kit is loaded. */
+const PI_KIT_OVERLAP_SKILLS = new Set(["delegate", "adversarial-review", "worktree-discipline"]);
+const PI_KIT_OVERLAP_PROMPTS = new Set(["delegate.md", "review.md"]);
 
 export interface DeckhandRuntimeAgentDef {
 	description: string;
@@ -19,6 +30,7 @@ export interface DeckhandRuntimeAgentDef {
 	inheritGlobalContext?: boolean;
 	inheritSkills?: boolean;
 	defaultContext?: "fresh" | "fork";
+	defaultAsync?: boolean;
 	defaultTimeoutMs?: number;
 	acceptanceRole?: "writer" | "read-only";
 	skills?: readonly string[];
@@ -152,14 +164,25 @@ Concrete file-level steps a worker can execute if the parent approves (omit if \
 ## Verdict
 VERDICT: simplify | pivot | keep-current`;
 
-/** Builds Deckhand's four bundled subagent specs with absolute extension/skill paths under `integrationDir`. */
-export function deckhandAgentSpecs(integrationDir: string): DeckhandAgentSpec[] {
+/**
+ * Builds Deckhand's four bundled subagent specs with absolute extension/skill paths under
+ * `integrationDir`. All four use `subagentOnlyExtensions` (preserving ambient provider extensions
+ * like `antigravity` or `claude-bridge` in detached async runs while still enforcing tool
+ * allowlists and read-only guardrails). When `availableTools` is given, `deckhand.researcher`
+ * only requires optional web tools that are actually registered in the parent pi session so
+ * pi-subagents never fails at `agent_start` when `pi-web-access` is absent.
+ */
+export function deckhandAgentSpecs(integrationDir: string, availableTools?: ReadonlySet<string>): DeckhandAgentSpec[] {
 	const ext = (rel: string) => path.resolve(integrationDir, "extensions", rel);
 	const guardrailsIndex = ext("guardrails/index.ts");
 	const guardrailsReadonly = ext("guardrails/readonly.ts");
 	const shellIndex = ext("shell/index.ts");
 	const modelRulesIndex = ext("model-rules/index.ts");
 	const worktreeSkill = path.resolve(integrationDir, "skills/worktree-discipline");
+
+	const webTools = availableTools
+		? RESEARCHER_WEB_TOOLS.filter((name) => availableTools.has(name))
+		: [...RESEARCHER_WEB_TOOLS];
 
 	return [
 		{
@@ -192,7 +215,7 @@ export function deckhandAgentSpecs(integrationDir: string): DeckhandAgentSpec[] 
 					"shell_list",
 					"contact_supervisor",
 				],
-				extensions: [guardrailsIndex, shellIndex, modelRulesIndex],
+				subagentOnlyExtensions: [guardrailsIndex, shellIndex, modelRulesIndex],
 			},
 		},
 		{
@@ -210,7 +233,7 @@ export function deckhandAgentSpecs(integrationDir: string): DeckhandAgentSpec[] 
 				defaultContext: "fresh",
 				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
 				tools: ["read", "grep", "find", "ls", "bash", "contact_supervisor"],
-				extensions: [guardrailsReadonly, modelRulesIndex],
+				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex],
 			},
 		},
 		{
@@ -226,21 +249,10 @@ export function deckhandAgentSpecs(integrationDir: string): DeckhandAgentSpec[] 
 				inheritGlobalContext: true,
 				inheritSkills: false,
 				defaultContext: "fresh",
+				// Ambient extensions (such as pi-web-access) only load in detached async runners.
+				defaultAsync: true,
 				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
-				tools: [
-					"read",
-					"grep",
-					"find",
-					"ls",
-					"bash",
-					"web_search",
-					"source_check",
-					"fetch_content",
-					"get_search_content",
-					"contact_supervisor",
-				],
-				// Keep ambient extension discovery (so pi-web-access etc. load in background runs)
-				// while always enforcing read-only guardrails and GPT model rules.
+				tools: ["read", "grep", "find", "ls", "bash", ...webTools, "contact_supervisor"],
 				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex],
 			},
 		},
@@ -259,17 +271,62 @@ export function deckhandAgentSpecs(integrationDir: string): DeckhandAgentSpec[] 
 				defaultContext: "fresh",
 				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
 				tools: ["read", "grep", "find", "ls", "bash", "contact_supervisor"],
-				extensions: [guardrailsReadonly, modelRulesIndex],
+				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex],
 			},
 		},
 	];
 }
 
 /**
+ * Returns bundled workflow skill and prompt template paths under `integrationDir` for pi's
+ * `resources_discover` hook. Excludes Atlas's `deckhand-desk` skill, and skips pi-kit's
+ * overlapping names when `piKitLoaded` is true so coexistence produces zero collision warnings.
+ */
+export function discoverDeckhandResources(integrationDir: string, piKitLoaded: boolean): { skillPaths: string[]; promptPaths: string[] } {
+	const skillPaths: string[] = [];
+	const promptPaths: string[] = [];
+
+	const skillsDir = path.resolve(integrationDir, "skills");
+	if (existsSync(skillsDir)) {
+		try {
+			const entries = readdirSync(skillsDir, { withFileTypes: true })
+				.filter((e) => e.isDirectory() && e.name !== ATLAS_SKILL && (!piKitLoaded || !PI_KIT_OVERLAP_SKILLS.has(e.name)))
+				.map((e) => e.name)
+				.sort();
+			for (const name of entries) {
+				const dir = path.join(skillsDir, name);
+				if (existsSync(path.join(dir, "SKILL.md"))) skillPaths.push(dir);
+			}
+		} catch {
+			// unreadable directory: leave empty
+		}
+	}
+
+	const promptsDir = path.resolve(integrationDir, "prompts");
+	if (existsSync(promptsDir)) {
+		try {
+			const files = readdirSync(promptsDir, { withFileTypes: true })
+				.filter((e) => e.isFile() && e.name.endsWith(".md") && (!piKitLoaded || !PI_KIT_OVERLAP_PROMPTS.has(e.name)))
+				.map((e) => e.name)
+				.sort();
+			for (const name of files) promptPaths.push(path.join(promptsDir, name));
+		} catch {
+			// unreadable directory: leave empty
+		}
+	}
+
+	return { skillPaths, promptPaths };
+}
+
+/**
  * Registers Deckhand's bundled subagents through pi-subagents' process-local event contract.
  * No-ops cleanly when pi-subagents is not installed or does not support runtime registration.
  */
-export function registerDeckhandAgents(pi: { events?: { emit(e: string, payload: any): void } }, integrationDir: string): RegisterSummary {
+export function registerDeckhandAgents(
+	pi: { events?: { emit(e: string, payload: any): void }; getAllTools?: () => { name: string }[] },
+	integrationDir: string,
+	availableTools?: ReadonlySet<string>,
+): RegisterSummary {
 	const registered: string[] = [];
 	const skipped: string[] = [];
 	const errors: { name: string; error: string }[] = [];
@@ -279,7 +336,17 @@ export function registerDeckhandAgents(pi: { events?: { emit(e: string, payload:
 		return { registered, skipped, errors, disposeAll: () => {} };
 	}
 
-	for (const spec of deckhandAgentSpecs(integrationDir)) {
+	let tools = availableTools;
+	if (!tools && typeof pi.getAllTools === "function") {
+		try {
+			const listed = pi.getAllTools();
+			if (Array.isArray(listed)) tools = new Set(listed.map((t) => t?.name).filter((n): n is string => typeof n === "string"));
+		} catch {
+			// getAllTools may throw if called before initialization; fall back to undefined
+		}
+	}
+
+	for (const spec of deckhandAgentSpecs(integrationDir, tools)) {
 		const request: {
 			version: number;
 			name: string;

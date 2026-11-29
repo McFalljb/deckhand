@@ -6,7 +6,14 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { deckhandAgentSpecs, registerDeckhandAgents, RUNTIME_AGENT_REGISTER_EVENT } from "../lib/agents.ts";
+import { CAPS_CLAIM, GUARDRAILS_CAP } from "../lib/claims.ts";
+import {
+	deckhandAgentSpecs,
+	discoverDeckhandResources,
+	registerDeckhandAgents,
+	RESEARCHER_WEB_TOOLS,
+	RUNTIME_AGENT_REGISTER_EVENT,
+} from "../lib/agents.ts";
 import { extractPiSystemPrompt } from "../lib/agy-mcp.ts";
 import { addGptRules, isGpt } from "../lib/model-rules.ts";
 import deckhandAgentsExtension from "../extensions/agents/index.ts";
@@ -16,7 +23,7 @@ import modelRulesExtension from "../extensions/model-rules/index.ts";
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const ROOT = path.resolve(HERE, "..");
 
-test("deckhandAgentSpecs defines worker, reviewer, researcher and simplifier with real paths on disk", () => {
+test("deckhandAgentSpecs defines worker, reviewer, researcher and simplifier using subagentOnlyExtensions and real paths", () => {
 	const specs = deckhandAgentSpecs(ROOT);
 	assert.deepEqual(
 		specs.map((s) => s.name),
@@ -37,32 +44,66 @@ test("deckhandAgentSpecs defines worker, reviewer, researcher and simplifier wit
 		assert.ok(!byName[ro].tools?.includes("write"), `${ro} must not have write`);
 		assert.equal(byName[ro].thinking, "high");
 		assert.equal(byName[ro].defaultContext, "fresh");
+		assert.ok(byName[ro].subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
+		assert.ok(byName[ro].subagentOnlyExtensions?.some((p) => p.endsWith("model-rules/index.ts")));
 	}
 
-	// Researcher keeps ambient extensions via subagentOnlyExtensions so pi-web-access loads
-	assert.equal(byName["deckhand.researcher"].extensions, undefined);
-	assert.ok(byName["deckhand.researcher"].subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
-	assert.ok(byName["deckhand.researcher"].tools?.includes("web_search"));
-	assert.ok(byName["deckhand.researcher"].tools?.includes("fetch_content"));
-
-	// Reviewer and simplifier lock down extensions to readonly guardrails + model-rules
-	for (const locked of ["deckhand.reviewer", "deckhand.simplifier"]) {
-		assert.ok(byName[locked].extensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
-		assert.ok(byName[locked].extensions?.some((p) => p.endsWith("model-rules/index.ts")));
-	}
-
-	// Every extension and skill path referenced by any agent exists in integrations/pi/
+	// All four use subagentOnlyExtensions (never `extensions`) so ambient provider extensions
+	// (such as antigravity or claude-bridge) still load in detached async runs.
 	for (const s of specs) {
-		for (const p of [...(s.definition.extensions ?? []), ...(s.definition.subagentOnlyExtensions ?? []), ...(s.definition.skillPath ?? [])]) {
+		assert.equal(s.definition.extensions, undefined, `${s.name} should use subagentOnlyExtensions`);
+		assert.ok((s.definition.subagentOnlyExtensions?.length ?? 0) > 0, `${s.name} should load subagentOnlyExtensions`);
+		for (const p of [...(s.definition.subagentOnlyExtensions ?? []), ...(s.definition.skillPath ?? [])]) {
 			assert.ok(existsSync(p), `${s.name}: missing bundled path ${p}`);
 		}
 	}
+
+	// Researcher defaults to async (ambient pi-web-access loads only in detached runner)
+	assert.equal(byName["deckhand.researcher"].defaultAsync, true);
+	for (const t of RESEARCHER_WEB_TOOLS) assert.ok(byName["deckhand.researcher"].tools?.includes(t));
+});
+
+test("deckhand.researcher filters optional web tools to those actually available in pi (never crashes without pi-web-access)", () => {
+	const withoutWeb = deckhandAgentSpecs(ROOT, new Set(["read", "grep", "find", "ls", "bash"]));
+	const researcherNoWeb = withoutWeb.find((s) => s.name === "deckhand.researcher")!.definition;
+	for (const t of RESEARCHER_WEB_TOOLS) {
+		assert.ok(!researcherNoWeb.tools?.includes(t), `${t} must be omitted when not registered`);
+	}
+	assert.ok(researcherNoWeb.tools?.includes("bash"));
+	assert.ok(researcherNoWeb.tools?.includes("contact_supervisor"));
+
+	const partialWeb = deckhandAgentSpecs(ROOT, new Set(["read", "web_search", "fetch_content"]));
+	const researcherPartial = partialWeb.find((s) => s.name === "deckhand.researcher")!.definition;
+	assert.ok(researcherPartial.tools?.includes("web_search"));
+	assert.ok(researcherPartial.tools?.includes("fetch_content"));
+	assert.ok(!researcherPartial.tools?.includes("source_check"));
+	assert.ok(!researcherPartial.tools?.includes("get_search_content"));
+});
+
+test("discoverDeckhandResources excludes deckhand-desk and skips pi-kit overlaps when pi-kit is loaded", () => {
+	const alone = discoverDeckhandResources(ROOT, false);
+	const skillNames = alone.skillPaths.map((p) => path.basename(p));
+	const promptNames = alone.promptPaths.map((p) => path.basename(p));
+	assert.deepEqual(skillNames, ["adversarial-review", "delegate", "research", "simplify", "worktree-discipline"]);
+	assert.ok(!skillNames.includes("deckhand-desk"));
+	assert.deepEqual(promptNames, ["delegate.md", "research.md", "review.md", "simplify.md"]);
+
+	const withKit = discoverDeckhandResources(ROOT, true);
+	assert.deepEqual(
+		withKit.skillPaths.map((p) => path.basename(p)),
+		["research", "simplify"],
+	);
+	assert.deepEqual(
+		withKit.promptPaths.map((p) => path.basename(p)),
+		["research.md", "simplify.md"],
+	);
 });
 
 test("registerDeckhandAgents registers all 4 via pi-subagents event contract and disposes cleanly", () => {
 	const seen: any[] = [];
 	let disposed = 0;
 	const pi = {
+		getAllTools: () => [{ name: "read" }, { name: "web_search" }],
 		events: {
 			emit(event: string, req: any) {
 				if (event !== RUNTIME_AGENT_REGISTER_EVENT) return;
@@ -84,6 +125,9 @@ test("registerDeckhandAgents registers all 4 via pi-subagents event contract and
 	assert.deepEqual(summary.errors, []);
 	assert.equal(seen.length, 4);
 	assert.equal(seen[0].version, 1);
+	const researcher = seen.find((r) => r.name === "deckhand.researcher");
+	assert.ok(researcher.definition.tools.includes("web_search"));
+	assert.ok(!researcher.definition.tools.includes("source_check"));
 
 	summary.disposeAll();
 	assert.equal(disposed, 4);
@@ -113,11 +157,13 @@ test("registerDeckhandAgents no-ops cleanly when pi-subagents is absent and reco
 	colliding.disposeAll();
 });
 
-test("extensions/agents registers on session_start, re-registers cleanly, and disposes on session_shutdown", () => {
-	const handlers = new Map<string, (() => void)[]>();
+test("extensions/agents registers on session_start, exposes resources_discover, and disposes on session_shutdown", () => {
+	const handlers = new Map<string, ((...a: any[]) => any)[]>();
 	let active = 0;
 	const pi = {
-		on(ev: string, fn: () => void) {
+		getAllTools: () => [],
+		getCommands: () => [],
+		on(ev: string, fn: (...a: any[]) => any) {
 			handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
 		},
 		events: {
@@ -137,6 +183,9 @@ test("extensions/agents registers on session_start, re-registers cleanly, and di
 	};
 	deckhandAgentsExtension(pi);
 	assert.equal(active, 0);
+	const res = handlers.get("resources_discover")?.[0]?.();
+	assert.equal(res?.skillPaths?.length, 5);
+	assert.equal(res?.promptPaths?.length, 4);
 	for (const fn of handlers.get("session_start") ?? []) fn();
 	assert.equal(active, 4);
 	// Second session_start disposes previous registrations before re-registering
@@ -146,18 +195,28 @@ test("extensions/agents registers on session_start, re-registers cleanly, and di
 	assert.equal(active, 0);
 });
 
-test("extensions/guardrails/readonly.ts always blocks mutating bash commands and writes", async () => {
+test("extensions/guardrails/readonly.ts always blocks writes, shell tools and mutating bash even when another guardrails claims GUARDRAILS_CAP", async () => {
 	const handlers = new Map<string, any[]>();
+	const listeners = new Map<string, ((x: any) => void)[]>();
 	const pi = {
 		on(ev: string, fn: any) {
 			handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
 		},
 		registerCommand() {},
 		getCommands: () => [],
-		events: { on() {}, emit() {} },
+		events: {
+			on(ev: string, fn: any) {
+				listeners.set(ev, [...(listeners.get(ev) ?? []), fn]);
+			},
+			emit(ev: string, payload: any) {
+				for (const fn of listeners.get(ev) ?? []) fn(payload);
+			},
+		},
 	};
 	readonlyGuardrails(pi as any);
 	const ctx = { cwd: ROOT, hasUI: false, ui: { notify() {}, confirm: async () => false } };
+	// Simulate an ambient non-readonly guardrails extension claiming GUARDRAILS_CAP (e.g. pi-kit)
+	pi.events.emit(CAPS_CLAIM, { capability: GUARDRAILS_CAP, owner: "pi-kit", version: 1 });
 	for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
 
 	const runToolCall = async (ev: any) => {
@@ -168,17 +227,15 @@ test("extensions/guardrails/readonly.ts always blocks mutating bash commands and
 		return undefined;
 	};
 
-	const editRes = await runToolCall({ toolName: "edit", input: { path: "foo.txt" } });
-	assert.equal(editRes?.block, true);
-
-	const rmRes = await runToolCall({ toolName: "bash", input: { command: "rm -rf /tmp/foo" } });
-	assert.equal(rmRes?.block, true);
-
-	const roRes = await runToolCall({ toolName: "bash", input: { command: "git status" } });
-	assert.equal(roRes, undefined);
+	assert.equal((await runToolCall({ toolName: "edit", input: { path: "foo.txt" } }))?.block, true);
+	assert.equal((await runToolCall({ toolName: "write", input: { path: "foo.txt" } }))?.block, true);
+	assert.equal((await runToolCall({ toolName: "bash_bg", input: { command: "echo hi" } }))?.block, true);
+	assert.equal((await runToolCall({ toolName: "bash", input: { command: "rm -rf /tmp/foo" } }))?.block, true);
+	assert.equal((await runToolCall({ toolName: "bash", input: { command: "git commit -m x" } }))?.block, true);
+	assert.equal(await runToolCall({ toolName: "bash", input: { command: "git status" } }), undefined);
 });
 
-test("model-rules adds gpt_rules only for GPT models, respects user override, and steps back if already set", () => {
+test("model-rules adds gpt_rules only for GPT models, expands ~ in PI_CODING_AGENT_DIR, and steps back if already set", () => {
 	assert.equal(isGpt("gpt-5.4"), true);
 	assert.equal(isGpt("openai/gpt-5.4-mini"), true);
 	assert.equal(isGpt("claude-sonnet-4"), false);
@@ -193,7 +250,7 @@ test("model-rules adds gpt_rules only for GPT models, respects user override, an
 	assert.equal(addGptRules(opts, "gpt-5.4", "second copy"), false);
 	assert.equal(opts.sections.gpt_rules, "bundled rules");
 
-	// Extension respects user's <PI_CODING_AGENT_DIR>/rules/gpt.md over bundled rules
+	// Extension respects user's <PI_CODING_AGENT_DIR>/rules/gpt.md (including leading ~ expansion)
 	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-model-rules-"));
 	const prev = process.env.PI_CODING_AGENT_DIR;
 	try {
@@ -206,6 +263,19 @@ test("model-rules adds gpt_rules only for GPT models, respects user override, an
 		const ev = { systemPromptOptions: { sections: {} as Record<string, string> } };
 		handler(ev, { model: { id: "openai-codex/gpt-5.4" } });
 		assert.equal(ev.systemPromptOptions.sections.gpt_rules, "custom gpt rules");
+
+		// Leading ~ expands against os.homedir() instead of cwd
+		const homeTmp = mkdtempSync(path.join(os.homedir(), ".dh-model-rules-test-"));
+		try {
+			mkdirSync(path.join(homeTmp, "rules"), { recursive: true });
+			writeFileSync(path.join(homeTmp, "rules/gpt.md"), "tilde gpt rules\n");
+			process.env.PI_CODING_AGENT_DIR = `~/${path.basename(homeTmp)}`;
+			const ev2 = { systemPromptOptions: { sections: {} as Record<string, string> } };
+			handler(ev2, { model: { id: "gpt-5.4" } });
+			assert.equal(ev2.systemPromptOptions.sections.gpt_rules, "tilde gpt rules");
+		} finally {
+			rmSync(homeTmp, { recursive: true, force: true });
+		}
 	} finally {
 		if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = prev;

@@ -22,6 +22,7 @@ process.on("exit", () => rmSync(TMP_ROOT, { recursive: true, force: true }));
 const stubs: Record<string, string> = {
 	typebox: "export const Type = new Proxy({}, { get: () => (...a) => ({}) });",
 	"@earendil-works/pi-tui": "export const truncateToWidth = (s) => s;",
+	"@earendil-works/pi-coding-agent": 'export const getAgentDir = () => "/tmp";',
 };
 registerHooks({ resolve: (spec, ctx, next) => (spec in stubs ? { url: `data:text/javascript,${encodeURIComponent(stubs[spec])}`, shortCircuit: true } : next(spec, ctx)) });
 
@@ -80,7 +81,7 @@ test("no bundled extension registers a tool or flag while loading (pi would refu
 		// the stand-in agy first on PATH in every case: a test never finds (or starts) the real one
 		const PATH = `${bin}:/usr/bin:/bin`;
 		for (const env of [{ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PATH }, { DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", DECKHAND_CONTROL_TOKEN: "c", PATH }, { PATH }, { PATH: bin }])
-			for (const name of ["bridge", "desk", "browser", "panels", "antigravity", "guardrails", "shell", "notes"])
+			for (const name of ["bridge", "desk", "browser", "panels", "antigravity", "guardrails", "shell", "notes", "agents", "model-rules"])
 				await withEnv(env, async () => {
 					const pi = piRules();
 					await pi.load(ourPath(name), await ours(name));
@@ -185,9 +186,9 @@ test("overlap: ours next to pi-kit's own extensions (shell, guardrails, notes, d
 	symlinkSync(path.join(ROOT, "test/fake-agy.mjs"), path.join(bin, "agy"));
 	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PATH: `${bin}:/usr/bin:/bin` }, async () => {
 		const pi = piRules();
-		for (const name of ["bridge", "desk", "browser", "panels", "antigravity", "guardrails", "shell", "notes"]) await pi.load(ourPath(name), await ours(name));
+		for (const name of ["bridge", "desk", "browser", "panels", "antigravity", "guardrails", "shell", "notes", "agents", "model-rules"]) await pi.load(ourPath(name), await ours(name));
 		// (pi-kit's sidebar registers only /sidebar, a name Deckhand does not use; it needs more of pi-tui than the stub)
-		for (const name of ["shell", "guardrails", "notes", "desk", "desk-browser", "desk-bridge"]) {
+		for (const name of ["shell", "guardrails", "notes", "model-rules", "desk", "desk-browser", "desk-bridge"]) {
 			const file = path.join(KIT, name, "index.ts");
 			if (existsSync(file)) await pi.load(file, (await import(file)).default);
 		}

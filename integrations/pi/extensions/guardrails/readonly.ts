@@ -5,4 +5,4 @@
  */
 import { guardrails } from "../../lib/guardrails.ts";
 
-export default guardrails(true);
+export default guardrails(true, { forceReadOnly: true });

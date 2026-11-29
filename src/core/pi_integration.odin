@@ -13,7 +13,7 @@ package core
 //     manifest's `default`). Jobs run `pi --mode json` and get none: the required parts are inert
 //     there (each starts only in the interactive TUI) and the optional ones are the user's choice
 //     for tabs.
-//   - Optional extensions: guardrails, shell, notes (pi-kit's, bundled). A choice applies at a
+//   - Optional extensions: guardrails, shell, notes, agents, model-rules (bundled). A choice applies at a
 //     tab's next start: each pi tab records which it started with (Tab.reload.extras,
 //     pi_integration_extras), and one that differs from the choices now is outdated for the
 //     restart bar (reload_outdated, ui_reload.odin: "pi extensions changed — Restart N idle tabs").
@@ -37,7 +37,6 @@ import jg "../jsonguard"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
-import "core:slice"
 import "core:strings"
 import "core:time"
 
@@ -222,7 +221,6 @@ integration_load_list :: proc() -> (args: []string, extras: u64) {
 	if dir == "" do return nil, 0
 	manifest_load(dir)
 	out := make([dynamic]string, context.temp_allocator)
-	agents_on := false
 	for e, i in manifest {
 		if !plain_name(e.name) do continue
 		if !e.required && !pi_extension_on(e.name) do continue
@@ -230,25 +228,6 @@ integration_load_list :: proc() -> (args: []string, extras: u64) {
 		if path_kind(p) != .Dir do continue
 		append(&out, "-e", p)
 		if !e.required && i < 64 do extras |= 1 << u64(i)
-		if e.name == "agents" do agents_on = true
-	}
-	// When the bundled `agents` extension is enabled, also load its bundled skills (everything
-	// under skills/ except Atlas's `deckhand-desk`) and prompt templates (`prompts/`). Placed after
-	// all `-e` entries so required extensions stay at the front of argv.
-	if agents_on {
-		skills_dir := fmt.tprintf("%s/skills", dir)
-		if entries, err := os.read_all_directory_by_path(skills_dir, context.temp_allocator); err == nil {
-			names := make([dynamic]string, context.temp_allocator)
-			for ent in entries {
-				if !plain_name(ent.name) || ent.name == PI_ATLAS_SKILL do continue
-				p := fmt.tprintf("%s/%s", skills_dir, ent.name)
-				if path_kind(fmt.tprintf("%s/SKILL.md", p)) == .File do append(&names, ent.name)
-			}
-			slice.sort(names[:])
-			for name in names do append(&out, "--skill", fmt.tprintf("%s/%s", skills_dir, name))
-		}
-		prompts_dir := fmt.tprintf("%s/prompts", dir)
-		if path_kind(prompts_dir) == .Dir do append(&out, "--prompt-template", prompts_dir)
 	}
 	return out[:], extras
 }

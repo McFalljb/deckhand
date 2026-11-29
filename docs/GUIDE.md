@@ -1299,7 +1299,10 @@ config). The plugin gives Claude:
   one on screen (the same look as pi's Todos and Subagents; on pi's tab you see pi's). Deckhand
   can't stop Claude's background shells: ask Claude to, or restart it. Background work doesn't
   change Claude's status mark: when its turn ends, it is done (a restart names what would stop).
-  These hooks run in the background and add nothing to Claude's conversation.
+  These hooks run in the background and add nothing to Claude's conversation;
+- four bundled subagents (`worker`, `reviewer`, `researcher`, `simplifier`) matching Deckhand's pi
+  integration: isolated worktree implementation, read-only adversarial review, read-only external
+  web/docs/papers/talks research, and read-only design simplification/pivot critique.
 
 **When something is missing.** On a Claude Code older than 2.1.295 the status marks come from these
 hooks (Claude Code's own status reports came later), and a bar says so with **Copy update

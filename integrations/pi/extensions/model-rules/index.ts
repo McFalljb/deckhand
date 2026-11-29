@@ -13,7 +13,11 @@ import { addGptRules, isGpt } from "../../lib/model-rules.ts";
 const BUNDLED_RULES = fileURLToPath(new URL("../../rules/gpt.md", import.meta.url));
 
 function agentDir(): string {
-	return process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi/agent");
+	const raw = process.env.PI_CODING_AGENT_DIR;
+	if (!raw) return path.join(os.homedir(), ".pi/agent");
+	if (raw === "~") return os.homedir();
+	if (raw.startsWith("~/")) return path.join(os.homedir(), raw.slice(2));
+	return raw;
 }
 
 export default function modelRules(pi: any) {

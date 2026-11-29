@@ -900,6 +900,11 @@ Command :: union {
 	Mod_UI_Prompt,
 	Mod_UI_Prompt_Reply,
 	Restart_Without_Mods,
+	// Harness-rule overlays with 3 mandatory guards (harness_overlay.odin; #191 item 13)
+	Harness_Overlay_List,
+	Harness_Overlay_Set,
+	Harness_Overlay_Approve,
+	Harness_Overlay_Remove,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -991,7 +996,14 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	} else if mr, routed := machine_route(cmd, caller, request_id); routed {
 		r = mr // another machine's session, tab or project: run there, or refused (machine_route.odin)
 	} else {
+		mod_start := caller.kind == .Mod ? time.tick_now() : time.Tick{}
 		r, changed = apply(cmd, caller, request_id)
+		if caller.kind == .Mod && mod_id_ok(caller.mod_id) {
+			if _, is_err_report := cmd.(Mod_Report_Error); !is_err_report {
+				elapsed_ms := i64(time.duration_milliseconds(time.tick_since(mod_start)))
+				mod_host_record_use(caller.mod_id, elapsed_ms, !r.ok)
+			}
+		}
 	}
 	if after_command_check != nil do after_command_check(cmd) // the unit tests' (panes_test.odin)
 	// what the tidy project list depends on (project_tidy.odin)
@@ -1023,7 +1035,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall, Curator_Report, Rule_List, Rule_Drift_Lint: q3 = true // retrieved excerpts, Loaded snapshot, papercut list, review digest, skills, recall, curator & rules: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin, skills.odin, instruction_rules.odin, curator.odin)
+	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall, Curator_Report, Rule_List, Rule_Drift_Lint, Harness_Overlay_List: q3 = true // retrieved excerpts, Loaded snapshot, papercut list, review digest, skills, recall, curator, rules & harness overlays: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin, skills.odin, instruction_rules.odin, curator.odin, harness_overlay.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1783,6 +1795,14 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_mod_ui_prompt_reply(c)
 	case Restart_Without_Mods:
 		return apply_restart_without_mods()
+	case Harness_Overlay_List:
+		return apply_harness_overlay_list(c)
+	case Harness_Overlay_Set:
+		return apply_harness_overlay_set(c, caller)
+	case Harness_Overlay_Approve:
+		return apply_harness_overlay_approve(c)
+	case Harness_Overlay_Remove:
+		return apply_harness_overlay_remove(c, caller)
 	case Job_Sheet:
 		return window_job_sheet(c, caller) // the sheet is the window's (ui_job_sheet.odin)
 	case Copy_Path:

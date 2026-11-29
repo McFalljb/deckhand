@@ -271,6 +271,16 @@ Fs_Copy.unique
 Goto_Line.col
 Goto_Line.line
 Goto_Line.tab_id
+Harness_Overlay_Approve.overlay_id
+Harness_Overlay_Approve.reject
+Harness_Overlay_Remove.overlay_id
+Harness_Overlay_Set.harness
+Harness_Overlay_Set.install_cmd
+Harness_Overlay_Set.min_version
+Harness_Overlay_Set.row_id
+Harness_Overlay_Set.status_rules
+Harness_Overlay_Set.update_cmd
+Harness_Overlay_Set.why
 Holder_Recover.stop
 Holder_Replace.stop
 Install_Agy.confirm

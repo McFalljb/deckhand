@@ -145,7 +145,7 @@ Curator_Usage_Agg :: struct {
 	last_ts:        i64,
 }
 
-@(private = "file")
+@(private = "package")
 curator_read_tail_nofollow :: proc(abs_path: string, max_bytes: int, allocator := context.temp_allocator) -> (raw: string, ok: bool) {
 	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
 	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
@@ -221,7 +221,7 @@ curator_read_skill_usage :: proc(allocator := context.temp_allocator) -> map[str
 	return agg
 }
 
-@(private = "file")
+@(private = "package")
 curator_file_mtime :: proc(abs_path: string) -> i64 {
 	st: posix.stat_t
 	if posix.lstat(strings.clone_to_cstring(abs_path, context.temp_allocator), &st) != .OK {
@@ -245,24 +245,43 @@ Curator_Skill_Summary :: struct {
 	lifecycle_flag: string, // "", "stale_candidate", "archive_candidate", "marked_stale", "archived"
 }
 
+Curator_Mod_Row :: struct {
+	id:                string,
+	created_by:        string,
+	status:            string,
+	claim:             string,
+	metric:            string,
+	use_count:         int,
+	error_count:       int,
+	total_ms:          i64,
+	idle_days:         int,
+	baseline_metric:   f64,
+	current_metric:    f64,
+	archive_candidate: bool,
+	archived:          bool,
+}
+
 Curator_Report_Data :: struct {
-	generated_ts:          i64,
-	prompt_seeded:         bool,
-	first_run_report_only: bool,
-	applied_archival:      bool,
-	ledger_stats:          [Ledger_Kind]Ledger_Kind_Weekly_Stat,
-	skills:                [dynamic]Curator_Skill_Summary,
-	stale_candidates:      int,
-	archive_candidates:    int,
-	marked_stale_count:    int,
-	archived_count:        int,
-	papercut_total:        int,
-	papercut_groups:       [dynamic]Papercut_Group,
-	high_undo_areas:       [dynamic]string,
-	papercut_hotspots:     [dynamic]string,
-	drift_report:          Rule_Drift_Report,
-	prune_candidates:      [dynamic]Rule_Prune_Candidate,
-	report_md:             string,
+	generated_ts:           i64,
+	prompt_seeded:          bool,
+	first_run_report_only:  bool,
+	applied_archival:       bool,
+	ledger_stats:           [Ledger_Kind]Ledger_Kind_Weekly_Stat,
+	skills:                 [dynamic]Curator_Skill_Summary,
+	stale_candidates:       int,
+	archive_candidates:     int,
+	marked_stale_count:     int,
+	archived_count:         int,
+	mods:                   [dynamic]Curator_Mod_Row,
+	mod_archive_candidates: int,
+	mods_archived_count:    int,
+	papercut_total:         int,
+	papercut_groups:        [dynamic]Papercut_Group,
+	high_undo_areas:        [dynamic]string,
+	papercut_hotspots:      [dynamic]string,
+	drift_report:           Rule_Drift_Report,
+	prune_candidates:       [dynamic]Rule_Prune_Candidate,
+	report_md:              string,
 }
 
 curator_build_report :: proc(
@@ -273,6 +292,7 @@ curator_build_report :: proc(
 	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
 	rep.generated_ts = now
 	rep.skills = make([dynamic]Curator_Skill_Summary, allocator)
+	rep.mods = make([dynamic]Curator_Mod_Row, allocator)
 	rep.high_undo_areas = make([dynamic]string, allocator)
 	rep.papercut_hotspots = make([dynamic]string, allocator)
 
@@ -380,6 +400,55 @@ curator_build_report :: proc(
 		return a.name < b.name
 	})
 
+	// 2b. Mod usage, claim/metric before-and-after, and 30-day unused agent mod archival.
+	if mod_host.init {
+		mod_ids := make([dynamic]string, 0, len(mod_host.mods), context.temp_allocator)
+		for id, _ in mod_host.mods do append(&mod_ids, id)
+		slice.sort(mod_ids[:])
+		for id in mod_ids {
+			r := mod_host.mods[id]
+			dm := mod_display_manifest(r)
+			cby := dm != nil && dm.created_by != "" ? dm.created_by : "user"
+			claim := dm != nil ? dm.claim : ""
+			metric := dm != nil ? dm.metric : ""
+			ref_ts := r.last_used_ts
+			if ref_ts == 0 {
+				ref_ts = r.first_seen_ts > 0 ? r.first_seen_ts : (r.dir != "" ? curator_file_mtime(r.dir) : 0)
+			}
+			idle_days := ref_ts > 0 ? int(max(now - ref_ts, 0) / 86400) : 0
+			cur_m := mod_effective_current_metric(r)
+
+			eligible := cby != "user" && !r.archived && idle_days >= CURATOR_ARCHIVE_DAYS
+			arch_cand := eligible
+			archived_now := r.archived
+			if eligible {
+				rep.mod_archive_candidates += 1
+				if do_apply {
+					did_arch, aerr := mod_host_archive_unused(id, fmt.tprintf("unused for %d days (>= %d)", idle_days, CURATOR_ARCHIVE_DAYS))
+					if aerr == "" && did_arch {
+						archived_now = true
+						rep.mods_archived_count += 1
+					}
+				}
+			}
+			append(&rep.mods, Curator_Mod_Row{
+				id                = strings.clone(id, allocator),
+				created_by        = strings.clone(cby, allocator),
+				status            = strings.clone(MOD_STATUS_NAMES[mod_status(r)], allocator),
+				claim             = strings.clone(claim, allocator),
+				metric            = strings.clone(metric, allocator),
+				use_count         = r.use_count,
+				error_count       = r.error_count_total,
+				total_ms          = r.total_ms,
+				idle_days         = idle_days,
+				baseline_metric   = r.baseline_metric,
+				current_metric    = cur_m,
+				archive_candidate = arch_cand,
+				archived          = archived_now,
+			})
+		}
+	}
+
 	// 3. Papercut clusters.
 	rep.papercut_total, rep.papercut_groups = papercut_collect_groups(allocator)
 	for g in rep.papercut_groups {
@@ -398,9 +467,10 @@ curator_build_report :: proc(
 	mb := strings.builder_make(allocator)
 	strings.write_string(&mb, "# Atlas Weekly Curator Report\n\n")
 	if rep.first_run_report_only {
-		strings.write_string(&mb, "_First run: report-only mode (no skills archived)._\n\n")
+		strings.write_string(&mb, "_First run: report-only mode (no skills or mods archived)._\n\n")
 	} else if rep.applied_archival {
-		fmt.sbprintf(&mb, "_Applied lifecycle updates: %d marked stale, %d archived._\n\n", rep.marked_stale_count, rep.archived_count)
+		fmt.sbprintf(&mb, "_Applied lifecycle updates: %d skills marked stale, %d skills archived, %d mods archived._\n\n",
+			rep.marked_stale_count, rep.archived_count, rep.mods_archived_count)
 	}
 
 	strings.write_string(&mb, "## Ledger & Undo Rates (7d)\n")
@@ -417,6 +487,27 @@ curator_build_report :: proc(
 			flag_str := sk.lifecycle_flag != "" ? fmt.tprintf(" [%s]", sk.lifecycle_flag) : ""
 			fmt.sbprintf(&mb, "- %s (%s, by %s): uses=%d, events=%d, cost=$%.4f, idle=%dd%s\n",
 				sk.name, sk.status, sk.created_by, sk.usage_count, sk.usage_events, sk.cost_delta_usd, sk.idle_days, flag_str)
+		}
+	}
+
+	strings.write_string(&mb, "\n## Mods & Usage\n")
+	if len(rep.mods) == 0 {
+		strings.write_string(&mb, "- No mods tracked.\n")
+	} else {
+		for m in rep.mods {
+			flag_str := ""
+			if m.archived {
+				flag_str = " [archived]"
+			} else if m.archive_candidate {
+				flag_str = " [archive_candidate]"
+			}
+			claim_str := m.claim != "" ? fmt.tprintf(", claim=%q", m.claim) : ""
+			metric_str := ""
+			if m.metric != "" {
+				metric_str = fmt.tprintf(", metric=%s(%.2f->%.2f)", m.metric, m.baseline_metric, m.current_metric)
+			}
+			fmt.sbprintf(&mb, "- %s (%s, by %s): uses=%d, errors=%d, time=%dms, idle=%dd%s%s%s\n",
+				m.id, m.status, m.created_by, m.use_count, m.error_count, m.total_ms, m.idle_days, claim_str, metric_str, flag_str)
 		}
 	}
 
@@ -483,6 +574,18 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 			strings.write_string(&b, `,"lifecycle_flag":`); json_quote(&b, sk.lifecycle_flag)
 		}
 		strings.write_byte(&b, '}')
+	}
+	fmt.sbprintf(&b, `]}},"mods_summary":{{"total":%d,"archive_candidates":%d,"archived":%d,"mods":[`,
+		len(rep.mods), rep.mod_archive_candidates, rep.mods_archived_count)
+	for m, i in rep.mods {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"id":`); json_quote(&b, m.id)
+		strings.write_string(&b, `,"created_by":`); json_quote(&b, m.created_by)
+		strings.write_string(&b, `,"status":`); json_quote(&b, m.status)
+		strings.write_string(&b, `,"claim":`); json_quote(&b, m.claim)
+		strings.write_string(&b, `,"metric":`); json_quote(&b, m.metric)
+		fmt.sbprintf(&b, `,"use_count":%d,"error_count":%d,"total_ms":%d,"idle_days":%d,"baseline_metric":%.4f,"current_metric":%.4f,"archive_candidate":%v,"archived":%v}}`,
+			m.use_count, m.error_count, m.total_ms, m.idle_days, m.baseline_metric, m.current_metric, m.archive_candidate, m.archived)
 	}
 	fmt.sbprintf(&b, `]}},"papercuts":{{"total":%d,"clusters":[`, rep.papercut_total)
 	for g, i in rep.papercut_groups {

@@ -367,6 +367,7 @@ Settings :: struct {
 	learning_paused:       bool, // emergency pause for learning writers (default false)
 	learning_resumed_ts:   i64,  // Unix ts when user last resumed learning (watermark for circuit breaker)
 	mods_paused:           bool, // emergency pause for Lua mods (default false)
+	mods_resumed_ts:       i64,  // Unix ts when user last resumed mods (watermark for mod undo circuit breaker)
 	// Atlas A3 end-of-session review loop settings (review_loop.odin; #192 A3)
 	review_disabled:           bool, // default false (enabled when atlas_learns is on)
 	review_daily_token_budget: int,  // 0 = REVIEW_DAILY_TOKEN_BUDGET_DEFAULT (50_000)

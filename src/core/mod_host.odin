@@ -31,6 +31,7 @@ import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -59,6 +60,12 @@ MOD_PROMPT_MAX_MS :: 60_000
 MOD_PROMPT_ACTION_WINDOW :: 30 * time.Second
 MOD_REAP_KILL_AFTER :: 5 * time.Second
 MOD_HOST_CONFIG_MAX :: 8 * 1024 * 1024
+MOD_CLAIM_MAX :: 240
+MOD_METRIC_MAX :: 96
+MOD_MAX_ACTIVE_AGENT_MODS :: 20
+MOD_CIRCUIT_BREAKER_MIN_CHANGES :: 5
+MOD_CIRCUIT_BREAKER_UNDO_RATIO :: 0.30
+MOD_COMMANDS_LOG_TAIL_MAX :: 2 * 1024 * 1024
 
 MOD_DISPLAY_ONLY_CAPS :: Mod_Caps{.Display, .Read_State, .Focus}
 
@@ -93,16 +100,17 @@ MOD_HOST_MODE_NAMES := [Mod_Host_Mode]string {
 }
 
 Mod_Manifest :: struct {
-	id:           string,
-	version:      string,
-	api:          int,
-	name:         string,
-	description:  string,
-	created_by:   string, // "user" | "agent"
-	claim:        string,
-	metric:       string,
-	enabled:      bool,
-	capabilities: Mod_Caps,
+	id:              string,
+	version:         string,
+	api:             int,
+	name:            string,
+	description:     string,
+	created_by:      string, // "user" | "agent"
+	claim:           string,
+	metric:          string,
+	baseline_metric: f64, // -1 if unset
+	enabled:         bool,
+	capabilities:    Mod_Caps,
 }
 
 Mod_Registered_Action :: struct {
@@ -236,6 +244,15 @@ Mod_Record :: struct {
 	prev_init_lua:      string,
 	host_pid:           i32,
 	host_mode:          Mod_Host_Mode,
+	// Telemetry & lifecycle metrics (#191 item 11), persisted in mod-state.json
+	use_count:          int,
+	error_count_total:  int,
+	total_ms:           i64,
+	last_used_ts:       i64,
+	first_seen_ts:      i64,
+	baseline_metric:    f64, // -1 if unset
+	current_metric:     f64, // -1 if unset
+	archived:           bool,
 }
 
 Mod_Host_Proc :: struct {
@@ -355,16 +372,17 @@ mod_manifest_free :: proc(m: ^Mod_Manifest) {
 @(private = "file")
 mod_manifest_clone :: proc(m: Mod_Manifest, allocator := context.allocator) -> Mod_Manifest {
 	return Mod_Manifest{
-		id           = strings.clone(m.id, allocator),
-		version      = strings.clone(m.version, allocator),
-		api          = m.api,
-		name         = strings.clone(m.name, allocator),
-		description  = strings.clone(m.description, allocator),
-		created_by   = strings.clone(m.created_by, allocator),
-		claim        = strings.clone(m.claim, allocator),
-		metric       = strings.clone(m.metric, allocator),
-		enabled      = m.enabled,
-		capabilities = m.capabilities,
+		id              = strings.clone(m.id, allocator),
+		version         = strings.clone(m.version, allocator),
+		api             = m.api,
+		name            = strings.clone(m.name, allocator),
+		description     = strings.clone(m.description, allocator),
+		created_by      = strings.clone(m.created_by, allocator),
+		claim           = strings.clone(m.claim, allocator),
+		metric          = strings.clone(m.metric, allocator),
+		baseline_metric = m.baseline_metric,
+		enabled         = m.enabled,
+		capabilities    = m.capabilities,
 	}
 }
 
@@ -385,6 +403,8 @@ mod_record_get_or_create :: proc(id: string) -> ^Mod_Record {
 	r := new(Mod_Record, a)
 	r.id = strings.clone(id, a)
 	r.history = make([dynamic]string, 0, 4, a)
+	r.baseline_metric = -1
+	r.current_metric = -1
 	mod_host.mods[strings.clone(id, a)] = r
 	return r
 }
@@ -696,6 +716,7 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 
 	out.enabled = true
 	out.created_by = "user"
+	out.baseline_metric = -1
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	has_id, has_ver, has_api := false, false, false
 
@@ -770,12 +791,18 @@ mod_manifest_parse :: proc(toml_src: string, expected_id := "", allocator := con
 			out.created_by = v
 		case "claim":
 			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || len(v) > 256 do return {}, false, "invalid claim in mod.toml"
-			out.claim = mod_sanitize_label(v, 256, context.temp_allocator)
+			if !vok || len(v) > MOD_CLAIM_MAX do return {}, false, "invalid claim in mod.toml"
+			out.claim = mod_sanitize_label(v, MOD_CLAIM_MAX, context.temp_allocator)
 		case "metric":
 			v, vok := toml_parse_string(val_raw, context.temp_allocator)
-			if !vok || len(v) > 128 do return {}, false, "invalid metric in mod.toml"
-			out.metric = mod_sanitize_label(v, 128, context.temp_allocator)
+			if !vok || len(v) > MOD_METRIC_MAX do return {}, false, "invalid metric in mod.toml"
+			out.metric = mod_sanitize_label(v, MOD_METRIC_MAX, context.temp_allocator)
+		case "baseline_metric":
+			fv, fok := strconv.parse_f64(val_raw)
+			if !fok || math.is_nan(fv) || math.is_inf(fv, 0) || fv < 0 {
+				return {}, false, "baseline_metric must be a finite non-negative number"
+			}
+			out.baseline_metric = fv
 		case "enabled":
 			if val_raw == "true" do out.enabled = true
 			else if val_raw == "false" do out.enabled = false
@@ -1352,10 +1379,33 @@ mod_state_load :: proc() -> (persisted_hashes: map[string]string) {
 
 	// Validate all entries before mutating state so partial corruption still fails closed.
 	Parsed_Entry :: struct {
-		id:            string,
-		approved_hash: string,
-		hold:          Mod_Hold,
-		last_error:    string,
+		id:                string,
+		approved_hash:     string,
+		hold:              Mod_Hold,
+		last_error:        string,
+		use_count:         int,
+		error_count_total: int,
+		total_ms:          i64,
+		last_used_ts:      i64,
+		first_seen_ts:     i64,
+		baseline_metric:   f64,
+		current_metric:    f64,
+		archived:          bool,
+		has_metrics:       bool,
+	}
+	parse_opt_i64 :: proc(mo: json.Object, key: string) -> (val: i64, present: bool, ok: bool) {
+		v, has := mo[key]
+		if !has do return 0, false, true
+		if iv, is_i := v.(json.Integer); is_i && iv >= 0 do return i64(iv), true, true
+		if fv, is_f := v.(json.Float); is_f && !math.is_nan(fv) && !math.is_inf(fv, 0) && fv >= 0 do return i64(fv), true, true
+		return 0, true, false
+	}
+	parse_opt_metric_f64 :: proc(mo: json.Object, key: string) -> (val: f64, present: bool, ok: bool) {
+		v, has := mo[key]
+		if !has do return -1, false, true
+		if fv, is_f := v.(json.Float); is_f && !math.is_nan(fv) && !math.is_inf(fv, 0) do return fv, true, true
+		if iv, is_i := v.(json.Integer); is_i do return f64(iv), true, true
+		return -1, true, false
 	}
 	parsed := make([dynamic]Parsed_Entry, 0, len(mods_obj), context.temp_allocator)
 	for id, mv in mods_obj {
@@ -1392,7 +1442,44 @@ mod_state_load :: proc() -> (persisted_hashes: map[string]string) {
 			}
 			le = string(le_s)
 		}
-		append(&parsed, Parsed_Entry{id = id, approved_hash = ah, hold = hold, last_error = le})
+		uc, has_uc, uc_ok := parse_opt_i64(mo, "use_count")
+		ect, has_ect, ect_ok := parse_opt_i64(mo, "error_count_total")
+		tms, has_tms, tms_ok := parse_opt_i64(mo, "total_ms")
+		lut, has_lut, lut_ok := parse_opt_i64(mo, "last_used_ts")
+		fst, has_fst, fst_ok := parse_opt_i64(mo, "first_seen_ts")
+		bm, has_bm, bm_ok := parse_opt_metric_f64(mo, "baseline_metric")
+		cm, has_cm, cm_ok := parse_opt_metric_f64(mo, "current_metric")
+		if !uc_ok || !ect_ok || !tms_ok || !lut_ok || !fst_ok || !bm_ok || !cm_ok {
+			mod_state_quarantine_corrupt(path)
+			return
+		}
+		archived := false
+		has_arch := false
+		if av, has_a := mo["archived"]; has_a {
+			ab, is_b := av.(json.Boolean)
+			if !is_b {
+				mod_state_quarantine_corrupt(path)
+				return
+			}
+			archived = bool(ab)
+			has_arch = true
+		}
+		has_m := has_uc || has_ect || has_tms || has_lut || has_fst || has_bm || has_cm || has_arch
+		append(&parsed, Parsed_Entry{
+			id                = id,
+			approved_hash     = ah,
+			hold              = hold,
+			last_error        = le,
+			use_count         = int(uc),
+			error_count_total = int(ect),
+			total_ms          = tms,
+			last_used_ts      = lut,
+			first_seen_ts     = fst,
+			baseline_metric   = bm,
+			current_metric    = cm,
+			archived          = archived,
+			has_metrics       = has_m,
+		})
 	}
 
 	a := runtime.heap_allocator()
@@ -1400,12 +1487,24 @@ mod_state_load :: proc() -> (persisted_hashes: map[string]string) {
 		if e.approved_hash != "" {
 			persisted_hashes[strings.clone(e.id, context.temp_allocator)] = strings.clone(e.approved_hash, context.temp_allocator)
 		}
-		if e.hold != .None {
+		if e.hold != .None || e.has_metrics {
 			r := mod_record_get_or_create(e.id)
-			r.hold = e.hold
-			if e.last_error != "" {
-				delete(r.last_error, a)
-				r.last_error = mod_sanitize_label(e.last_error, 240, a)
+			if e.hold != .None {
+				r.hold = e.hold
+				if e.last_error != "" {
+					delete(r.last_error, a)
+					r.last_error = mod_sanitize_label(e.last_error, 240, a)
+				}
+			}
+			if e.has_metrics {
+				r.use_count = e.use_count
+				r.error_count_total = e.error_count_total
+				r.total_ms = e.total_ms
+				r.last_used_ts = e.last_used_ts
+				r.first_seen_ts = e.first_seen_ts
+				r.baseline_metric = e.baseline_metric
+				r.current_metric = e.current_metric
+				r.archived = e.archived
 			}
 		}
 	}
@@ -1421,7 +1520,7 @@ mod_state_save :: proc() {
 
 	ids := make([dynamic]string, 0, len(mod_host.mods), context.temp_allocator)
 	for id, r in mod_host.mods {
-		if r.has_approved || r.hold != .None {
+		if r.has_approved || r.hold != .None || r.use_count > 0 || r.error_count_total > 0 || r.first_seen_ts > 0 || r.archived {
 			append(&ids, id)
 		}
 	}
@@ -1439,10 +1538,205 @@ mod_state_save :: proc() {
 		json_quote(&b, MOD_HOLD_NAMES[r.hold])
 		strings.write_string(&b, `,"last_error":`)
 		json_quote(&b, r.hold == .Blamed ? r.last_error : "")
-		strings.write_byte(&b, '}')
+		fmt.sbprintf(&b, `,"use_count":%d,"error_count_total":%d,"total_ms":%d,"last_used_ts":%d,"first_seen_ts":%d,"baseline_metric":%.4f,"current_metric":%.4f,"archived":%v}`,
+			r.use_count, r.error_count_total, r.total_ms, r.last_used_ts, r.first_seen_ts, r.baseline_metric, r.current_metric, r.archived)
 	}
 	strings.write_string(&b, "}}\n")
 	_, _ = mod_write_file_atomic(base, MOD_STATE_FILE, strings.to_string(b))
+}
+
+// ---- mod metrics, 20-mod active agent cap, archival & undo circuit breaker (#191 item 11) ----
+
+MOD_AGENT_CAP_ERROR :: "active agent-made mod limit reached (20); disable or archive an unused mod first"
+
+mod_is_active_agent_mod :: proc(r: ^Mod_Record) -> bool {
+	if r == nil do return false
+	return r.hold == .None && r.has_approved && r.approved.manifest.enabled && r.approved.manifest.created_by != "user"
+}
+
+mod_active_agent_count :: proc(exclude_id := "") -> int {
+	if !mod_host.init do return 0
+	n := 0
+	for id, r in mod_host.mods {
+		if exclude_id != "" && id == exclude_id do continue
+		if mod_is_active_agent_mod(r) do n += 1
+	}
+	return n
+}
+
+mod_would_exceed_agent_cap :: proc(r: ^Mod_Record, next_manifest: Mod_Manifest, next_hold: Mod_Hold) -> bool {
+	if next_hold != .None || !next_manifest.enabled || next_manifest.created_by == "user" do return false
+	if r != nil && mod_is_active_agent_mod(r) do return false
+	return mod_active_agent_count(r != nil ? r.id : "") >= MOD_MAX_ACTIVE_AGENT_MODS
+}
+
+mod_host_record_use :: proc(mod_id: string, duration_ms: i64 = 0, is_error := false, now_ts: i64 = 0) {
+	if !mod_id_ok(mod_id) do return
+	mod_host_ensure_init()
+	r, ok := mod_host.mods[mod_id]
+	if !ok do return
+	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
+	if is_error {
+		r.error_count_total += 1
+	} else {
+		r.use_count += 1
+	}
+	if duration_ms > 0 do r.total_ms += duration_ms
+	if now > r.last_used_ts do r.last_used_ts = now
+	if r.first_seen_ts == 0 && now > 0 do r.first_seen_ts = now
+	mod_state_save()
+}
+
+// Computes live metric value for built-in core metrics:
+//   - "commands.<name>": count of command events with type=<name> in commands.log tail
+//   - "status_since.<status>" or "status_since.<status>_ms": total elapsed ms across open tabs in that status
+mod_compute_live_metric :: proc(metric_name: string, now := time.Time{}) -> (val: f64, ok: bool) {
+	if metric_name == "" do return -1, false
+	if strings.has_prefix(metric_name, "commands.") {
+		cmd_name := metric_name[len("commands."):]
+		if cmd_name == "" || strings.contains_any(cmd_name, "\"\\\n\r") do return -1, false
+		p := event_log_path()
+		if p == "" {
+			base := mod_base_dir(context.temp_allocator)
+			if base != "" do p = fmt.tprintf("%s/commands.log", base)
+		}
+		if p == "" do return 0, true
+		raw, rok := curator_read_tail_nofollow(p, MOD_COMMANDS_LOG_TAIL_MAX, context.temp_allocator)
+		if !rok || raw == "" do return 0, true
+		needle := fmt.tprintf(`"type":"%s"`, cmd_name)
+		count := 0
+		rest := raw
+		for {
+			idx := strings.index(rest, needle)
+			if idx < 0 do break
+			count += 1
+			rest = rest[idx + len(needle):]
+		}
+		return f64(count), true
+	}
+	if strings.has_prefix(metric_name, "status_since.") {
+		target := metric_name[len("status_since."):]
+		if strings.has_suffix(target, "_ms") {
+			target = target[:len(target) - 3]
+		}
+		if target == "" do return -1, false
+		now_t := now != {} ? now : time.now()
+		total_ms: f64 = 0
+		for &s in state.open_sessions {
+			for &t in s.tabs {
+				if t.status_since == {} do continue
+				mark := status_mark(tab_status_view(t))
+				matched := STATUS_MARK_NAMES[mark] == target
+				if !matched && target == "waiting" {
+					matched = mark == .Waiting || mark == .Permission || mark == .Question || mark == .Auth
+				}
+				if !matched && target == "working" {
+					matched = mark == .Working || mark == .Progress
+				}
+				if matched {
+					diff_ns := now_t._nsec - t.status_since._nsec
+					if diff_ns > 0 {
+						total_ms += f64(diff_ns) / 1_000_000.0
+					}
+				}
+			}
+		}
+		return total_ms, true
+	}
+	return -1, false
+}
+
+mod_effective_current_metric :: proc(r: ^Mod_Record) -> f64 {
+	if r == nil do return -1
+	dm := mod_display_manifest(r)
+	metric := dm != nil ? dm.metric : ""
+	if metric == "errors" {
+		return f64(r.error_count_total)
+	}
+	if metric != "" {
+		if v, ok := mod_compute_live_metric(metric); ok {
+			return v
+		}
+	}
+	return r.current_metric
+}
+
+// Archives an unused agent-authored mod (NEVER deletes files on disk, NEVER archives user mods).
+mod_host_archive_unused :: proc(id, why: string) -> (archived: bool, err: string) {
+	mod_host_ensure_init()
+	if !mod_id_ok(id) do return false, "invalid mod_id"
+	r, has := mod_host.mods[id]
+	if !has do return false, "unknown mod"
+	dm := mod_display_manifest(r)
+	if (dm != nil && dm.created_by == "user") || (r.has_approved && r.approved.manifest.created_by == "user") {
+		return false, "cannot auto-archive user-authored mod"
+	}
+	if r.archived && r.hold == .Disabled do return false, ""
+
+	r.hold = .Disabled
+	r.archived = true
+	r.host_mode = .None
+	mod_state_save()
+	mod_prompt_cancel_for_mod(id)
+	socket_revoke_mod_token(id)
+	mod_actions_remove_for_mod(id)
+	mod_host_stop_mod_host(id)
+	harness_overlays_deactivate_for_mod(id)
+	if r.dir != "" {
+		_, _, _ = ledger_record_internal(
+			fmt.tprintf("mod:%s", id),
+			.Mod,
+			r.dir,
+			"curator",
+			why != "" ? why : "unused for 30+ days",
+			"archived unused agent mod (files preserved on disk)",
+			.Active,
+			.Paused,
+		)
+	}
+	mod_history_push(r, "archived by curator (unused)")
+	return true, ""
+}
+
+Mod_Circuit_Status :: struct {
+	tripped:             bool,
+	total_agent_changes: int,
+	reverted_changes:    int,
+	undo_rate:           f64,
+}
+
+// Mirrors review_check_circuit_breaker for mods: inspects agent-authored .Mod ledger changes
+// since max(now - 7d, mods_resumed_ts). If total >= 5 and undo_rate > 0.30, auto-pauses mods,
+// stops running mod hosts, revokes mod tokens, and emits a bell warning notice.
+mod_check_circuit_breaker :: proc(apply_pause := true, now_ts: i64 = 0) -> (st: Mod_Circuit_Status) {
+	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
+	window_start := max(now - 7 * 86400, state.settings.mods_resumed_ts)
+	total, reverted := ledger_recent_agent_mod_undo_stats(window_start)
+	st.total_agent_changes = total
+	st.reverted_changes = reverted
+	if total > 0 {
+		st.undo_rate = f64(reverted) / f64(total)
+	}
+	if total >= MOD_CIRCUIT_BREAKER_MIN_CHANGES && st.undo_rate > MOD_CIRCUIT_BREAKER_UNDO_RATIO {
+		st.tripped = true
+		if apply_pause {
+			was_paused := state.settings.mods_paused
+			state.settings.mods_paused = true
+			mod_host_pause_all()
+			if !was_paused {
+				persist.gen += 1
+				window_state_changed()
+				pct := int(st.undo_rate * 100.0 + 0.5)
+				notify_atlas_warning(
+					"mod-undo-circuit-breaker",
+					"Mods paused (high undo rate)",
+					fmt.tprintf("%d of %d agent mod changes (%d%%) undone in the last 7 days (>30%%). Resume in Atlas Safety or via set_mods_paused(false).",
+						reverted, total, pct),
+				)
+			}
+		}
+	}
+	return st
 }
 
 // ---- unified policy & snapshot ingestion pipeline ----
@@ -1466,8 +1760,15 @@ mod_policy_accepts :: proc(cand: ^Mod_Snapshot, approved: ^Mod_Snapshot, origin:
 // Single gate for offering a validated snapshot to a Mod_Record.
 // Takes ownership of `snap` (heap-allocated). NEVER touches `r.hold`.
 @(private = "file")
-mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, persisted_approved_hash := "") {
+mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, persisted_approved_hash := "") -> (ok: bool, err: string) {
 	s := snap
+	if r.first_seen_ts == 0 {
+		mt := r.dir != "" ? curator_file_mtime(r.dir) : 0
+		r.first_seen_ts = mt > 0 ? mt : time.now()._nsec / 1_000_000_000
+	}
+	if s.manifest.baseline_metric >= 0 && r.baseline_metric < 0 {
+		r.baseline_metric = s.manifest.baseline_metric
+	}
 	if r.has_approved && r.approved.hash == s.hash {
 		if r.has_candidate {
 			mod_snapshot_free(&r.candidate)
@@ -1475,9 +1776,13 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 		}
 		r.drift = false
 		mod_snapshot_free(&s)
-		return
+		return true, ""
 	}
 	if persisted_approved_hash != "" && s.hash == persisted_approved_hash {
+		if mod_would_exceed_agent_cap(r, s.manifest, r.hold) {
+			mod_snapshot_free(&s)
+			return false, MOD_AGENT_CAP_ERROR
+		}
 		if r.has_approved do mod_snapshot_free(&r.approved)
 		r.approved = s
 		r.has_approved = true
@@ -1486,9 +1791,13 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 			r.has_candidate = false
 		}
 		r.drift = false
-		return
+		return true, ""
 	}
 	if mod_policy_accepts(&s, r.has_approved ? &r.approved : nil, origin) {
+		if mod_would_exceed_agent_cap(r, s.manifest, r.hold) {
+			mod_snapshot_free(&s)
+			return false, MOD_AGENT_CAP_ERROR
+		}
 		if r.has_approved do mod_snapshot_free(&r.approved)
 		r.approved = s
 		r.has_approved = true
@@ -1506,12 +1815,12 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 		if origin == .Agent && safety_dial_of(.Mods) == .Free && r.hold == .None {
 			notify_failed(fmt.tprintf("Mod %s loaded", r.id), diff_summary)
 		}
-		return
+		return true, ""
 	}
 	// Needs approval: keep previously approved snapshot untouched; park new bytes as candidate.
 	if r.has_candidate && r.candidate.hash == s.hash {
 		mod_snapshot_free(&s)
-		return
+		return true, ""
 	}
 	if r.has_candidate do mod_snapshot_free(&r.candidate)
 	r.candidate = s
@@ -1521,6 +1830,7 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 		_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, who, why, diff_summary, .Pending, .Recorded)
 	}
 	notify_failed(fmt.tprintf("Mod %s needs approval", r.id), fmt.tprintf("%s — approve in Atlas → Skills & Mods", diff_summary))
+	return true, ""
 }
 
 // Reads a mod directory from disk, validates syntax, and offers the snapshot through mod_offer.
@@ -1551,7 +1861,12 @@ mod_refresh :: proc(id: string, persisted_approved_hash := "") -> (ok: bool, err
 	delete(r.disk_error, a)
 	r.disk_error = ""
 	who := snap.manifest.created_by != "" ? snap.manifest.created_by : "user"
-	mod_offer(r, snap, .Disk, who, "loaded from disk", persisted_approved_hash)
+	ook, oerr := mod_offer(r, snap, .Disk, who, "loaded from disk", persisted_approved_hash)
+	if !ook {
+		r.disk_error = mod_sanitize_label(oerr, 240, a)
+		mod_history_push(r, fmt.tprintf("load refused: %s", r.disk_error))
+		return false, oerr
+	}
 	return true, ""
 }
 
@@ -1592,7 +1907,10 @@ mod_host_on_startup :: proc(after_crash := false) {
 		return
 	}
 	if mods_active() {
-		mod_host_reconcile()
+		cb := mod_check_circuit_breaker(apply_pause = true)
+		if !cb.tripped {
+			mod_host_reconcile()
+		}
 	}
 }
 
@@ -1664,7 +1982,11 @@ mod_record_error :: proc(mod_id, err_msg: string) -> (disabled: bool) {
 	r, ok := mod_host.mods[mod_id]
 	if !ok do return false
 	a := runtime.heap_allocator()
+	now := time.now()._nsec / 1_000_000_000
 	r.error_count += 1
+	r.error_count_total += 1
+	if now > r.last_used_ts do r.last_used_ts = now
+	if r.first_seen_ts == 0 && now > 0 do r.first_seen_ts = now
 	delete(r.last_error, a)
 	r.last_error = mod_sanitize_label(err_msg, 240, a)
 	mod_history_push(r, fmt.tprintf("error: %s", r.last_error))
@@ -1676,9 +1998,11 @@ mod_record_error :: proc(mod_id, err_msg: string) -> (disabled: bool) {
 		socket_revoke_mod_token(mod_id)
 		mod_actions_remove_for_mod(mod_id)
 		mod_host_stop_mod_host(mod_id)
+		harness_overlays_deactivate_for_mod(mod_id)
 		notify_failed(fmt.tprintf("Mod %s disabled", mod_id), fmt.tprintf("Disabled after %d errors: %s", r.error_count, r.last_error))
 		return true
 	}
+	mod_state_save()
 	return false
 }
 
@@ -1818,11 +2142,14 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		ver := dm != nil ? dm.version : ""
 		desc := dm != nil ? dm.description : ""
 		cby := dm != nil ? dm.created_by : ""
+		claim := dm != nil ? dm.claim : ""
+		metric := dm != nil ? dm.metric : ""
 		st := mod_status(r)
 		cur_hash := r.has_candidate ? r.candidate.hash : (r.has_approved ? r.approved.hash : "")
 		approved_caps := r.has_approved ? r.approved.manifest.capabilities : Mod_Caps{}
 		pending_caps := r.has_candidate ? r.candidate.manifest.capabilities : Mod_Caps{}
 		err_txt := r.last_error != "" ? r.last_error : r.disk_error
+		cur_metric := mod_effective_current_metric(r)
 
 		if idx > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"id":`)
@@ -1835,6 +2162,10 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		json_quote(&b, desc)
 		strings.write_string(&b, `,"created_by":`)
 		json_quote(&b, cby)
+		strings.write_string(&b, `,"claim":`)
+		json_quote(&b, claim)
+		strings.write_string(&b, `,"metric":`)
+		json_quote(&b, metric)
 		strings.write_string(&b, `,"status":`)
 		json_quote(&b, MOD_STATUS_NAMES[st])
 		strings.write_string(&b, `,"hold":`)
@@ -1847,6 +2178,8 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		strings.write_string(&b, mod_caps_json(pending_caps, context.temp_allocator))
 		strings.write_string(&b, `,"errors":`)
 		strings.write_int(&b, r.error_count)
+		fmt.sbprintf(&b, `,"use_count":%d,"error_count_total":%d,"total_ms":%d,"last_used_ts":%d,"first_seen_ts":%d,"baseline_metric":%.4f,"current_metric":%.4f,"archived":%v`,
+			r.use_count, r.error_count_total, r.total_ms, r.last_used_ts, r.first_seen_ts, r.baseline_metric, cur_metric, r.archived)
 		strings.write_string(&b, `,"last_error":`)
 		json_quote(&b, err_txt)
 		strings.write_string(&b, `,"host_mode":`)
@@ -1950,6 +2283,7 @@ apply_mod_reload :: proc(c: Mod_Reload) -> (Result, bool) {
 		socket_revoke_mod_token(id)
 		mod_actions_remove_for_mod(id)
 		mod_host_stop_mod_host(id)
+		harness_overlays_deactivate_for_mod(id)
 		if r.has_approved {
 			mod_snapshot_free(&r.approved)
 			r.has_approved = false
@@ -1993,6 +2327,15 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 
 	if !is_local_user && snap.manifest.created_by == "user" {
 		return fail("non-local callers cannot create a mod with created_by = \"user\""), false
+	}
+
+	origin: Mod_Origin = is_local_user ? .Local_User : .Agent
+	// Enforce max 20 active agent-made mods cap BEFORE writing files if this proposal would become active immediately.
+	if mod_policy_accepts(&snap, has_existing && existing.has_approved ? &existing.approved : nil, origin) {
+		next_hold := has_existing ? existing.hold : Mod_Hold.None
+		if mod_would_exceed_agent_cap(has_existing ? existing : nil, snap.manifest, next_hold) {
+			return fail(MOD_AGENT_CAP_ERROR), false
+		}
 	}
 
 	root := mod_mods_dir(context.temp_allocator)
@@ -2048,10 +2391,11 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 
 	who := is_local_user ? "user" : (snap.manifest.created_by != "" ? snap.manifest.created_by : "agent")
 	why := c.why != "" ? c.why : "proposed mod"
-	origin: Mod_Origin = is_local_user ? .Local_User : .Agent
 
 	snap_owned = false
-	mod_offer(r, snap, origin, who, why)
+	if ook, oerr := mod_offer(r, snap, origin, who, why); !ook {
+		return fail(oerr), false
+	}
 
 	if mod_should_run(r) {
 		mod_host_reconcile()
@@ -2089,6 +2433,12 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 		return fail("mod has no valid version to approve"), false
 	}
 
+	// Enforce max 20 active agent-made mods cap before promoting / re-enabling.
+	next_manifest := promote_candidate ? r.candidate.manifest : r.approved.manifest
+	if mod_would_exceed_agent_cap(r, next_manifest, .None) {
+		return fail(MOD_AGENT_CAP_ERROR), false
+	}
+
 	a := runtime.heap_allocator()
 	if promote_candidate {
 		if r.has_approved do mod_snapshot_free(&r.approved)
@@ -2099,7 +2449,11 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 		r.drift = false
 	}
 	r.hold = .None
+	r.archived = false
 	r.error_count = 0
+	if r.approved.manifest.baseline_metric >= 0 && r.baseline_metric < 0 {
+		r.baseline_metric = r.approved.manifest.baseline_metric
+	}
 	delete(r.last_error, a)
 	r.last_error = ""
 	delete(r.disk_error, a)
@@ -2129,6 +2483,7 @@ apply_mod_disable :: proc(c: Mod_Disable) -> (Result, bool) {
 		mod_host_stop_all()
 		for id, r in mod_host.mods {
 			socket_revoke_mod_token(id)
+			harness_overlays_deactivate_for_mod(id)
 			if r.dir != "" {
 				_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", id), .Mod, r.dir, "user", "disabled all mods", "held disabled by user", .Active, .Paused)
 			}
@@ -2146,6 +2501,7 @@ apply_mod_disable :: proc(c: Mod_Disable) -> (Result, bool) {
 	socket_revoke_mod_token(c.id)
 	mod_actions_remove_for_mod(c.id)
 	mod_host_stop_mod_host(c.id)
+	harness_overlays_deactivate_for_mod(c.id)
 	if r.dir != "" {
 		_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", c.id), .Mod, r.dir, "user", "disabled mod", "held disabled by user", .Active, .Paused)
 	}
@@ -2166,6 +2522,7 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 	socket_revoke_mod_token(c.id)
 	mod_actions_remove_for_mod(c.id)
 	mod_host_stop_mod_host(c.id)
+	harness_overlays_deactivate_for_mod(c.id)
 
 	a := runtime.heap_allocator()
 	reverted := false
@@ -2193,6 +2550,7 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 			.Reverted,
 			.Reverted,
 		)
+		_ = mod_check_circuit_breaker(apply_pause = true)
 	}
 	mod_history_push(r, reverted ? "reverted to previous version" : "reverted (disabled; no backup)")
 	return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"disabled","reverted":%s}}`, c.id, reverted ? "true" : "false")}, true
@@ -2243,6 +2601,7 @@ apply_mod_report_error :: proc(c: Mod_Report_Error, caller: Caller) -> (Result, 
 		if r, ok := mod_host.mods[caller.mod_id]; ok && mod_status(r) == .Loaded {
 			r.error_count = 0
 		}
+		mod_host_record_use(caller.mod_id, 0, false)
 		return {
 			ok   = true,
 			data = fmt.tprintf(`{{"mod_id":"%s","disabled":false}}`, caller.mod_id),
@@ -2323,6 +2682,7 @@ apply_restart_without_mods :: proc() -> (Result, bool) {
 	mod_host_ensure_init()
 	state.settings.mods_paused = true
 	mod_host_pause_all()
+	harness_overlays_deactivate_all_mod_owned()
 	notify_failed("Mods paused", "Restarted without mods — all Lua mods are paused. Re-enable in Atlas → Safety when ready.")
 	return {ok = true, data = `{"mods_paused":true}`}, true
 }

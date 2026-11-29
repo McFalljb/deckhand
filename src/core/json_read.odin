@@ -369,6 +369,49 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 	return out
 }
 
+@(private = "file")
+get_harness_status_rules :: proc(r: ^Rd, k: string) -> []Harness_Status_Rule {
+	v, ok := r.obj[k]
+	if !ok do return nil
+	a, is := v.(json.Array)
+	if !is {
+		if r.err == "" do r.err = "status_rules must be a list"
+		return nil
+	}
+	if len(a) > HARNESS_OVERLAY_RULES_MAX {
+		if r.err == "" do r.err = "too many status_rules"
+		return nil
+	}
+	out := make([]Harness_Status_Rule, len(a), r.a)
+	for x, i in a {
+		o, oo := x.(json.Object)
+		mt, mok := o["match_text"].(json.String)
+		ts, tsok := o["target_status"].(json.String)
+		if !oo || !mok || !tsok {
+			if r.err == "" do r.err = "each status_rule needs match_text and target_status strings"
+			return out
+		}
+		mark := Status_Mark.None
+		found := false
+		for m in Status_Mark {
+			if STATUS_MARK_NAMES[m] == string(ts) {
+				mark = m
+				found = true
+				break
+			}
+		}
+		if !found {
+			if r.err == "" do r.err = strings.concatenate({"unknown target_status ", string(ts)}, context.temp_allocator)
+			return out
+		}
+		out[i] = Harness_Status_Rule{
+			match_text    = strings.clone(string(mt), r.a),
+			target_status = mark,
+		}
+	}
+	return out
+}
+
 // close_tab's and close_session's `comments`: "send", "drop" (absent or "ask": ask).
 @(private = "file")
 opt_comments :: proc(r: ^Rd) -> Comments_Choice {
@@ -761,8 +804,9 @@ cmd_read_codec :: proc(r: ^Rd, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cmd
 	switch f.codec {
 	case "comments":    put(data, opt_comments(r))
 	case "inverse":     put(data, !(opt_bool(r, k).? or_else true))
-	case "harness_ct":  put(data, harness_claude_tab(r))
-	case "harness_key": put(data, harness_key(r))
+	case "harness_ct":           put(data, harness_claude_tab(r))
+	case "harness_key":          put(data, harness_key(r))
+	case "harness_status_rules": put(data, get_harness_status_rules(r, k))
 	case "model_word":  put(data, get_model_word(r, k))
 	case "web_ids":     put(data, get_ids(r, k, WEB_WATCH_IN_MAX))
 	case "todos":       put(data, get_todos(r, k))

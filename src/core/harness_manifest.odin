@@ -259,6 +259,39 @@ harness_package_manager :: proc(layout: Install_Layout, bin, real: string) -> (p
 	return "", ""
 }
 
+// Deterministically expands a command template (`{bin}`, `{pi}`, `{pm}`, `{prefix}`) in one pass
+// so values are never re-expanded. Used by harness_plan and harness-rule overlay Guard 1.
+harness_expand_template :: proc(
+	r: Harness_Row,
+	tmpl: string,
+	layout: Install_Layout,
+	bin, real: string,
+	pi_bin := "",
+	allocator := context.temp_allocator,
+) -> (expanded, pm, prefix: string) {
+	if tmpl == "" do return "", "", ""
+	pm, prefix = harness_package_manager(layout, bin, real)
+	names := [Install_Layout]string{.Unknown = "", .Managed = "", .Brew = "brew", .Npm = "npm", .Bun = "bun", .Pnpm = "pnpm", .Yarn = "yarn", .Nix = "", .Mise = ""}
+	// one pass over the template: a value is never read again (a path holding "{pm}" stays itself)
+	vals := [?][2]string {
+		{"{bin}", bin != "" ? sh_word(bin) : HARNESS_BIN_NAMES[r.harness]},
+		{"{pi}", pi_bin != "" ? sh_word(pi_bin) : "pi"},
+		{"{pm}", pm != "" ? sh_word(pm) : names[layout]},
+		{"{prefix}", prefix != "" ? sh_word(prefix) : "PREFIX"}, // never "<prefix>": a redirect when pasted
+	}
+	b := strings.builder_make(allocator)
+	outer: for i := 0; i < len(tmpl); {
+		for v in vals do if strings.has_prefix(tmpl[i:], v[0]) {
+			strings.write_string(&b, v[1])
+			i += len(v[0])
+			continue outer
+		}
+		strings.write_byte(&b, tmpl[i])
+		i += 1
+	}
+	return strings.to_string(b), pm, prefix
+}
+
 // The command for row r's action on this install: its template with the detected binary (bin; real:
 // where it links to), the package manager next to its prefix and that prefix, by absolute path. Not
 // runnable: a layout Deckhand shows only (nix, mise, yarn, unknown), no binary detected, no package
@@ -278,26 +311,9 @@ harness_plan :: proc(r: Harness_Row, action: Harness_Action, layout: Install_Lay
 		if r.harness == .Claude && layout == .Brew && strings.contains(real, "/Caskroom/claude-code@latest/") do tmpl, _ = strings.replace_all(tmpl, "claude-code", "claude-code@latest", context.temp_allocator)
 	}
 	if tmpl == "" do return p
-	pm, prefix := harness_package_manager(layout, bin, real)
 	names := [Install_Layout]string{.Unknown = "", .Managed = "", .Brew = "brew", .Npm = "npm", .Bun = "bun", .Pnpm = "pnpm", .Yarn = "yarn", .Nix = "", .Mise = ""}
-	// one pass over the template: a value is never read again (a path holding "{pm}" stays itself)
-	vals := [?][2]string {
-		{"{bin}", bin != "" ? sh_word(bin) : HARNESS_BIN_NAMES[r.harness]},
-		{"{pi}", pi_bin != "" ? sh_word(pi_bin) : "pi"},
-		{"{pm}", pm != "" ? sh_word(pm) : names[layout]},
-		{"{prefix}", prefix != "" ? sh_word(prefix) : "PREFIX"}, // never "<prefix>": a redirect when pasted
-	}
-	b := strings.builder_make(context.temp_allocator)
-	outer: for i := 0; i < len(tmpl); {
-		for v in vals do if strings.has_prefix(tmpl[i:], v[0]) {
-			strings.write_string(&b, v[1])
-			i += len(v[0])
-			continue outer
-		}
-		strings.write_byte(&b, tmpl[i])
-		i += 1
-	}
-	p.command = strings.to_string(b)
+	expanded, pm, prefix := harness_expand_template(r, tmpl, layout, bin, real, pi_bin, context.temp_allocator)
+	p.command = expanded
 	cmd := p.command
 	if pm != "" do p.pm, p.path_dir = pm, filepath.dir(pm)
 	if action == .Install && r.kind == .Harness {
@@ -555,7 +571,8 @@ harness_facts_now :: proc() -> Harness_Facts {
 // The checklist for these facts, in the manifest's order (temp-allocated).
 harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 	out := make([dynamic]Harness_Item, context.temp_allocator)
-	for r, i in HARNESS_MANIFEST {
+	for raw_r, i in HARNESS_MANIFEST {
+		r := harness_effective_row(raw_r)
 		it := Harness_Item{row = i}
 		h := r.harness
 		switch r.kind {
@@ -669,7 +686,7 @@ harness_checklist :: proc(f: Harness_Facts) -> []Harness_Item {
 
 @(private = "file")
 harness_old :: proc(f: Harness_Facts, h: Harness) -> bool {
-	r := HARNESS_MANIFEST[harness_first_row(h)]
+	r := harness_effective_row(HARNESS_MANIFEST[harness_first_row(h)])
 	return r.min_version != "" && claude_version_below(f.version[h], r.min_version)
 }
 
@@ -767,7 +784,7 @@ HARNESS_STATE_NAMES := [Harness_Item_State]string {
 
 // What an item says about itself on the sheet and in Settings.
 harness_item_text :: proc(it: Harness_Item) -> string {
-	r := HARNESS_MANIFEST[it.row]
+	r := harness_effective_row(HARNESS_MANIFEST[it.row])
 	switch it.state {
 	case .Missing:       return r.detect == .Agy ? AGY_MISSING_TEXT : "Not installed"
 	case .Needs_Harness: return fmt.tprintf("Needs %s first", HARNESS_MANIFEST[harness_first_row(r.harness)].name)

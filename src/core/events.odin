@@ -138,6 +138,10 @@ event_log_close :: proc() {
 	log_file = nil
 }
 
+event_log_path :: proc() -> string {
+	return log_path
+}
+
 @(private = "file")
 log_reopen :: proc() {
 	f, err := os.open(log_path, {.Write, .Create, .Append}, {.Read_User, .Write_User})

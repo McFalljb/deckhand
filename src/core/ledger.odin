@@ -1459,6 +1459,50 @@ ledger_recent_agent_undo_stats :: proc(since_ts: i64) -> (total_agent_changes, r
 	return
 }
 
+// Counts agent-authored .Mod changes and matched reverts since `since_ts`
+// for the mod undo circuit breaker (>30% weekly undo rate with >=5 changes auto-pauses mods).
+@(private = "package")
+ledger_recent_agent_mod_undo_stats :: proc(since_ts: i64) -> (total_agent_changes, reverted_changes: int) {
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+
+	agent_change_ids := make(map[u64]bool, 32, context.temp_allocator)
+	agent_entry_remaining := make(map[string]int, 16, context.temp_allocator)
+	counted_reverted_ids := make(map[u64]bool, 16, context.temp_allocator)
+
+	for ch in ledger_store.data.changes {
+		if ch.kind != .Mod || ch.ts < since_ts do continue
+		if ch.action != .Recorded do continue
+		if ch.who == "user" || ch.who == "baseline" do continue
+		total_agent_changes += 1
+		agent_change_ids[ch.change_id] = true
+		agent_entry_remaining[ch.entry_id] += 1
+	}
+
+	for ch in ledger_store.data.changes {
+		if ch.kind != .Mod || ch.ts < since_ts do continue
+		if ch.action != .Reverted do continue
+		if strings.has_prefix(ch.why, "reverted change #") {
+			if target_cid, ok := strconv.parse_u64(ch.why[len("reverted change #"):]); ok {
+				if agent_change_ids[target_cid] && !counted_reverted_ids[target_cid] {
+					counted_reverted_ids[target_cid] = true
+					reverted_changes += 1
+					if agent_entry_remaining[ch.entry_id] > 0 {
+						agent_entry_remaining[ch.entry_id] -= 1
+					}
+				}
+				continue
+			}
+		}
+		if agent_entry_remaining[ch.entry_id] > 0 {
+			agent_entry_remaining[ch.entry_id] -= 1
+			reverted_changes += 1
+		}
+	}
+	return
+}
+
 Ledger_Kind_Weekly_Stat :: struct {
 	total:     int,
 	reverted:  int,

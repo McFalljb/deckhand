@@ -276,6 +276,11 @@ Deckhand also finds the agy profiles you already have and lists them in Settings
 - **`/antigravity approvals ask [name]`** makes Deckhand ask you before every action of that
   account's agy; **`/antigravity approvals allow [name]`** goes back to the default.
   **`/antigravity approvals`** alone shows each account's setting.
+- **`/antigravity compact`** compacts the live Antigravity context on the current branch without
+  cutting pi's transcript, even if the visible conversation is short. Antigravity also compacts
+  automatically after a completed turn when its context crosses pi's `compaction` threshold:
+  the model's context window minus `reserveTokens` (or its `<provider>/<modelId>` override in
+  `modelOverrides`). Set `compaction.enabled` to `false` to turn automatic compaction off.
 - **`/antigravity path /full/path/to/agy`** runs that agy instead of the one on your `PATH` (it must
   be an executable file); **`/antigravity path`** alone goes back to your `PATH`. It works before
   Deckhand has found any agy, and the accounts and models appear without restarting the tab.

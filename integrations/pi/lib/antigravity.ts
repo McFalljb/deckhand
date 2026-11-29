@@ -31,9 +31,8 @@
 // - Abort sends session/cancel and waits for agy to end the turn (10 s, then the process stops).
 // - Usage is agy's per-turn PromptResponse.usage (input without the cached part, as Antigravity
 //   1.5 reports it: t3code geminiPromptUsage); cost 0 (a subscription).
-// - pi's summaries (compaction, /tree branch summaries) are answered here, without agy: agy has
-//   the whole conversation, so the summary says so instead of spending a turn of agy's
-//   (isSummaryRequest; the extension's session_before_compact does the same for /compact).
+// - agy owns compaction. After a real turn over pi's configured threshold, send agy a bare
+//   /compact without cutting pi's transcript. pi's branch summaries still use a local note.
 // - Replays (options.disableContinuation: pi's cache warming, which needs a model promptCache this
 //   provider never sets) are refused.
 import type { AgyModel } from "./agy.ts";
@@ -52,6 +51,8 @@ const CONTEXT_WINDOW = 1_000_000;
 const MAX_TOKENS = 65_536;
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const CANCEL_WAIT_MS = 10_000;
+const COMPACT_TIMEOUT_MS = 90_000;
+const COMPACT_RETRY_GROWTH = 20_000;
 /** Coalescing window so parallel bridged MCP tool calls land in one pi toolUse batch. */
 const FLUSH_COALESCE_MS = 15;
 
@@ -412,6 +413,12 @@ class Answer {
 	}
 }
 
+/** Whether an ACP usage update actually reports occupancy, not just capacity. */
+function hasContextUsage(u: any): boolean {
+	const used = typeof u.used === "number" ? u.used : u.contextTokens;
+	return typeof used === "number" && Number.isFinite(used) && used >= 0;
+}
+
 const clip1 = (s: unknown, n = 120) => {
 	const t = String(s ?? "").replace(/\s+/g, " ").trim();
 	return t.length > n ? `${t.slice(0, n - 1)}…` : t;
@@ -432,7 +439,7 @@ export function usageOf(u: any, contextUsed?: number, inferenceRounds = 1, conte
 	const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.round(x) : 0);
 	const input = n(u?.inputTokens), cacheRead = n(u?.cachedReadTokens), output = n(u?.outputTokens), cacheWrite = n(u?.cachedWriteTokens);
 	const sum = input + cacheRead + cacheWrite + output;
-	const used = typeof contextUsed === "number" && Number.isFinite(contextUsed) && contextUsed > 0 ? Math.round(contextUsed) : undefined;
+	const used = typeof contextUsed === "number" && Number.isFinite(contextUsed) && contextUsed >= 0 ? Math.round(contextUsed) : undefined;
 	const rounds = Math.max(1, Math.round(inferenceRounds));
 	const cap = contextWindow > 0 ? contextWindow : CONTEXT_WINDOW;
 	const totalTokens =
@@ -472,6 +479,8 @@ export interface AntigravityOptions {
 	status?: (text: string | undefined) => void;
 	spawnImpl?: Parameters<typeof AgySession.open>[0]["spawnImpl"];
 	cancelWaitMs?: number;
+	compactTimeoutMs?: number;
+	compactionThreshold?: (modelId: string, contextWindow: number) => number | undefined;
 	/** Where the record of agy's sessions lives (lib/agy-ledger.ts; the account profile's). Without it, no session is ever resumed from a transcript. */
 	ledgerDir?: string;
 	/**
@@ -507,6 +516,7 @@ interface ActiveTurn {
 	queued: ParkedCall[];
 	flushTimer?: NodeJS.Timeout;
 	aborted: boolean;
+	compacting?: boolean;
 	/** Enqueues a bridged MCP tool call on this active turn and schedules flushing it to pi. */
 	enqueue: (call: ParkedCall) => void;
 	/** Aborts the turn: cancels agy, settles any parked MCP promises with error, wakes the turn loop. */
@@ -524,6 +534,9 @@ interface SessionState {
 	/** The running turn's handler for agy's session updates and its requests of the client. */
 	sink?: { update: (u: any) => void; answer: (method: string, params: any) => Promise<any> };
 	busy: boolean;
+	waitingForQuestion?: boolean;
+	/** Occupancy high-water mark after a compaction that didn't verify a reduction. */
+	compactHighWater?: number;
 	/** The blocks of the last turn that reached agy (session/prompt went out) and failed. */
 	failedSent?: string;
 	/** Local MCP bridge exposing pi's active extension tools to agy. */
@@ -534,6 +547,30 @@ interface SessionState {
 	activeTurn?: ActiveTurn;
 	/** Monotonic counter for synthetic pi toolCallIds emitted for bridged MCP calls. */
 	toolCallSeq: number;
+}
+
+type CompactResult = {
+	status: "compacted" | "unverified" | "noop" | "cancelled" | "timeout" | "error";
+	beforeUsed?: number;
+	afterUsed?: number;
+	summary: string;
+};
+
+export function compactionNotice(r: CompactResult | { status: "no-session" | "busy" | "waiting" }): string {
+	switch (r.status) {
+		case "compacted": {
+			const tokens = (n: number) => n.toLocaleString("en-US");
+			return `Antigravity compacted context (${r.beforeUsed === undefined ? "" : `${tokens(r.beforeUsed)} → `}${tokens(r.afterUsed!)} tokens)`;
+		}
+		case "unverified": return "Antigravity returned from /compact without reporting the new context usage";
+		case "noop": return "Antigravity compaction did not reduce context usage";
+		case "cancelled": return "Antigravity compaction cancelled";
+		case "timeout": return "Antigravity compaction timed out";
+		case "error": return "Antigravity could not compact context";
+		case "no-session": return "No live Antigravity session on this branch";
+		case "busy": return "Antigravity is busy; try compacting after the turn finishes";
+		case "waiting": return "Antigravity is waiting for your answer; answer before compacting";
+	}
 }
 
 /** The provider, its live model list and the agy sessions it holds. */
@@ -579,6 +616,92 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (a) void a.close().catch(() => {});
 	};
 
+	/** Only the exact CLI command: any added text would turn it into an agent prompt. */
+	async function runAgyCompact(st: SessionState, agy: AgySession, { signal, timeoutMs, modelId }: { signal?: AbortSignal; timeoutMs: number; modelId: string }): Promise<CompactResult> {
+		const beforeUsed = agy.contextUsed;
+		let summary = "", prompted = false, sawUsageUpdate = false, unexpected = false;
+		if (signal?.aborted) return { status: "cancelled", beforeUsed, summary };
+		let interrupted: "cancelled" | "timeout" | "error" | undefined;
+		let wake!: () => void;
+		const interruption = new Promise<void>((resolve) => (wake = resolve));
+		const interrupt = (why: NonNullable<typeof interrupted>) => {
+			interrupted ??= why;
+			wake();
+		};
+		const onAbort = () => interrupt("cancelled");
+		const onUnexpected = () => {
+			unexpected = true;
+			interrupt("error");
+		};
+		st.sink = {
+			update: (u) => {
+				if (u?.sessionUpdate === "usage_update") {
+					sawUsageUpdate ||= prompted && hasContextUsage(u);
+					noteContextWindow(modelId, agy.contextSize);
+				} else if (prompted && u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") {
+					summary += String(u.content.text ?? "");
+				} else if (u?.sessionUpdate === "tool_call" && isAskQuestion(u)) onUnexpected();
+			},
+			answer: async (method, params) => {
+				onUnexpected();
+				return answerAgentRequest(method, params);
+			},
+		};
+		const deadline = setTimeout(() => interrupt("timeout"), timeoutMs);
+		signal?.addEventListener("abort", onAbort, { once: true });
+		let response: any;
+		try {
+			o.status?.("Antigravity: compacting…");
+			const turn = (async () => {
+				if (interrupted) return;
+				await agy.setMode("default");
+				if (interrupted) return;
+				prompted = true;
+				response = await agy.prompt([{ type: "text", text: "/compact" }]);
+			})().catch(() => {});
+			await Promise.race([turn, interruption]);
+			if (interrupted) {
+				agy.cancel();
+				let timer: NodeJS.Timeout | undefined;
+				const settled = await Promise.race([
+					turn.then(() => true),
+					new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), o.cancelWaitMs ?? CANCEL_WAIT_MS))),
+				]);
+				clearTimeout(timer);
+				if (!settled) drop(st);
+			}
+		} finally {
+			clearTimeout(deadline);
+			signal?.removeEventListener("abort", onAbort);
+			st.sink = undefined;
+		}
+		const afterUsed = agy.contextUsed;
+		const status = interrupted ?? (unexpected || response?.stopReason !== "end_turn" ? "error"
+			: !sawUsageUpdate || afterUsed === undefined ? "unverified"
+			: beforeUsed === undefined || afterUsed < beforeUsed ? "compacted" : "noop");
+		if (status === "compacted") st.compactHighWater = undefined;
+		else if (beforeUsed !== undefined) st.compactHighWater = Math.max(beforeUsed, afterUsed ?? beforeUsed);
+		return { status, beforeUsed, afterUsed, summary: summary.trim() };
+	}
+
+	/** Manual compaction can only touch the live session at this transcript's tip. */
+	async function compact(sessionId: string, modelId: string, lastAnswer: { provider?: string; responseId?: string; timestamp: number } | undefined, signal?: AbortSignal) {
+		const st = sessions.get(sessionId);
+		if (!st) return { status: "no-session" } as const;
+		if (st.busy) return { status: "busy" } as const;
+		const agy = st.agy;
+		if (!agy?.conn.alive || !lastAnswer || lastAnswer.provider !== pid || lastAnswer.responseId !== agy.sessionId || !endsAt(st.produced, lastAnswer.timestamp))
+			return { status: "no-session" } as const;
+		if (st.waitingForQuestion) return { status: "waiting" } as const;
+		st.busy = true;
+		try {
+			return await runAgyCompact(st, agy, { signal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId });
+		} finally {
+			st.busy = false;
+			o.status?.(undefined);
+		}
+	}
+
 	/** The turn's agy session; `lost`: it was to resume a session and agy started a new one instead (no session/resume). */
 	async function ensureSession(
 		st: SessionState,
@@ -613,10 +736,10 @@ export function createAntigravity(o: AntigravityOptions) {
 			// only while a turn runs (st.sink), and only this session's: an update after the turn
 			// ended (agy's background work) has nowhere to go in pi and is dropped
 			onUpdate: (p) => {
-				if (agy && p?.sessionId === agy.sessionId) st.sink?.update(p?.update);
+				if (agy && st.agy === agy && p?.sessionId === agy.sessionId) st.sink?.update(p?.update);
 			},
 			// a request outside a turn (nobody to ask, nothing to show it in) is declined
-			answer: (m, p) => (st.sink ? st.sink.answer(m, p) : answerAgentRequest(m, p)),
+			answer: (m, p) => (agy && st.agy === agy && st.sink ? st.sink.answer(m, p) : answerAgentRequest(m, p)),
 			onExit: () => {
 				if (agy && st.agy === agy) {
 					st.agy = undefined;
@@ -634,6 +757,10 @@ export function createAntigravity(o: AntigravityOptions) {
 			agy = await open(undefined);
 		}
 		if (agy.sessionId !== resumeId) unclaim(); // agy started a new session instead
+		if (agy.sessionId !== st.acpSessionId || plan.mode === "new") {
+			st.compactHighWater = undefined;
+			st.waitingForQuestion = false;
+		}
 		if (agy.sessionId !== st.acpSessionId) {
 			if (st.acpSessionId) ledger?.release(st.acpSessionId, st);
 			ledger?.claim(agy.sessionId, st);
@@ -761,7 +888,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				for (const c of activeTurn.parked.values()) c.resolve({ content: [{ type: "text", text: reason }], isError: true });
 				activeTurn.parked.clear();
 				activeTurn.queued.length = 0;
-				st!.agy?.cancel();
+				if (!activeTurn.compacting) st!.agy?.cancel(); // during maintenance the compact helper handles cancellation
 				resolveAbort(ABORT);
 			},
 			resume(nextAnswer, nextSignal, results, steerText) {
@@ -846,7 +973,7 @@ export function createAntigravity(o: AntigravityOptions) {
 						bridgedTools,
 						(name, args) => {
 							const turn = st!.activeTurn;
-							if (!turn || turn.aborted) return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
+							if (!turn || turn.aborted || turn.compacting) return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
 							const id = `agy_mcp_${++st!.toolCallSeq}`;
 							return new Promise<McpCallResult>((resolve) => turn.enqueue({ id, name, args, resolve }));
 						},
@@ -893,6 +1020,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			let refused: Decision | undefined;
 			let question: { id: string; text: string; input: any } | undefined;
 			let inferenceRounds = 1;
+			let sawTurnUsage = false;
 			let toolFinishedSinceStep = false;
 			const markModelStep = () => {
 				if (toolFinishedSinceStep) {
@@ -911,6 +1039,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					void options.onProviderStreamEvent?.(u, model);
 					switch (u?.sessionUpdate) {
 						case "usage_update":
+							sawTurnUsage ||= hasContextUsage(u);
 							if (agy.contextSize) noteContextWindow(model.id, agy.contextSize);
 							break;
 						case "current_mode_update":
@@ -985,7 +1114,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					return d.answer;
 				},
 			};
-			let response: any;
+			let response: any, endedTurn = false;
 			let blocks: unknown[] = payload.prompt ?? firstBlocks;
 			let continued = 0, answered = 0;
 			const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 };
@@ -1008,6 +1137,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				}
 				try {
 					dispatched = true;
+					st.waitingForQuestion = false;
 					const turn = agy.prompt(blocks);
 					response = await Promise.race([turn, abortSeen]);
 					if (response === ABORT) {
@@ -1025,7 +1155,8 @@ export function createAntigravity(o: AntigravityOptions) {
 					return finishCurrent("aborted", "Request was aborted", false);
 				}
 				for (const k of Object.keys(usage) as (keyof typeof usage)[]) if (typeof response?.usage?.[k] === "number") usage[k] += response.usage[k];
-				const stopped = response?.stopReason === "end_turn" || response?.stopReason === "cancelled";
+				endedTurn = response?.stopReason === "end_turn";
+				const stopped = endedTurn || response?.stopReason === "cancelled";
 				// agy 1.5.18 ends its turn on a refused action (end_turn at once, or cancelled) and waits
 				// for the next prompt: it is asked to carry on without it, up to AUTO_CONTINUES times;
 				// never after the user's own no
@@ -1046,10 +1177,11 @@ export function createAntigravity(o: AntigravityOptions) {
 					}
 				}
 				// an ask_question agy waits on: its choices in a picker, the pick sent as the next prompt
-				if (question && response?.stopReason === "end_turn" && answered < QUESTIONS_PER_TURN) {
+				if (question && endedTurn) {
+					st.waitingForQuestion = true;
 					const c = o.approvals?.();
 					const q = parseAskQuestion(question.text, question.input);
-					if (c?.hasUI && c.ui && q.options.length) {
+					if (answered < QUESTIONS_PER_TURN && c?.hasUI && c.ui && q.options.length) {
 						const pick = await pickAnswer(c.ui, q, turnSignal);
 						if (activeTurn.aborted || activeTurn.legSignal?.aborted) {
 							return finishCurrent("aborted", "Request was aborted", true, turnUsage());
@@ -1068,8 +1200,28 @@ export function createAntigravity(o: AntigravityOptions) {
 			}
 			const reason = response?.stopReason;
 			const ok = reason === "end_turn" || reason === "max_tokens" || reason === "max_turn_requests";
-			const u = turnUsage();
-			if (reason === "end_turn" || reason === "max_turn_requests") return finishCurrent("stop", undefined, ok, u);
+			let u = turnUsage();
+			if (reason === "end_turn") {
+				try {
+					const used = agy.contextUsed;
+					if (endedTurn && !waiting && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && sawTurnUsage && used !== undefined) {
+						const threshold = o.compactionThreshold?.(model.id, agy.contextSize ?? contextWindows.get(model.id) ?? model.contextWindow ?? CONTEXT_WINDOW);
+						if (threshold !== undefined && used > threshold && (st.compactHighWater === undefined || used >= st.compactHighWater + COMPACT_RETRY_GROWTH)) {
+							activeTurn.compacting = true;
+							const r = await runAgyCompact(st, agy, { signal: turnSignal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId: model.id });
+							if (r.status === "compacted") {
+								u = turnUsage();
+								activeTurn.answer.note(`↻ ${compactionNotice(r)}`);
+							}
+						}
+					}
+				} finally {
+					// agy's real turn already completed; Esc or a maintenance failure cannot undo it.
+					finishCurrent("stop", undefined, true, u);
+				}
+				return;
+			}
+			if (reason === "max_turn_requests") return finishCurrent("stop", undefined, ok, u);
 			if (reason === "max_tokens") return finishCurrent("length", undefined, ok, u);
 			if (reason === "refusal") return finishCurrent("error", "Antigravity refused to answer this", false, u);
 			if (reason === "cancelled") return finishCurrent("error", "Antigravity cancelled the turn", false, u);
@@ -1122,6 +1274,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			return models;
 		},
 		sessions,
+		compact,
 		/** Where model changes are announced (the session's ctx.modelRegistry). */
 		bind(r: Registry | undefined) {
 			registry = r;

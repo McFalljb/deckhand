@@ -13,7 +13,9 @@
 // request each, in t3code's fixtures' shapes), "elicitpick" (a form with a choice, a yes/no and a
 // number), "crash", "permission", "question", "elicit", "fsread",
 // "slow" (streams until cancelled), "stubborn" (ignores cancel), "late" (an update after the
-// prompt ended), "refuse"; anything else streams a thought, a tool call, a plan and an echo.
+// prompt ended), "refuse"; a line "occupancy:<tokens>" sends usage_update (window 1M).
+// Bare /compact shrinks to 35k; FAKE_AGY_COMPACT can instead be noop, no-usage, capacity,
+// error, slow, stubborn, permission, question-request or question.
 // Environment: FAKE_AGY_LOG (every message received, one JSON per line), FAKE_AGY_VERSION (default
 // 1.5.18; some builds report agy_acp_server_1.5.12), FAKE_AGY_NO_IMAGE=1 (promptCapabilities.image false),
 // FAKE_AGY_SIGNED_OUT=1 (no sign-in: authenticate prints the link; with --gemini-dir, signed in
@@ -215,6 +217,45 @@ function serve() {
 		// what the prompt does depends on its last text block (the user's message; catch-up text comes first)
 		const said = (p.prompt ?? []).filter((b) => b.type === "text").at(-1)?.text ?? "";
 		const images = (p.prompt ?? []).filter((b) => b.type === "image").length;
+		if (!s.pendingQuestion && p.prompt?.length === 1 && text === "/compact") {
+			const behavior = env.FAKE_AGY_COMPACT;
+			const turn = { sessionId: s.id, id, stubborn: behavior === "stubborn" };
+			active = turn;
+			const end = (stopReason) => {
+				if (active !== turn) return;
+				active = undefined;
+				send({ id, result: { stopReason } });
+			};
+			turn.end = end;
+			if (s.mode !== "default" || behavior === "error") {
+				active = undefined;
+				return send({ id, error: { code: -32603, message: "compact failed" } });
+			}
+			if (behavior === "slow" || behavior === "stubborn") return;
+			if (behavior === "question") {
+				update(s.id, { sessionUpdate: "tool_call", toolCallId: "compact-question", title: "Run ask_question" });
+				return; // waits for cancel just like the slow case
+			}
+			if (behavior === "permission" || behavior === "question-request") {
+				const toolCallId = behavior === "permission" ? "compact-permission" : "interaction_compact";
+				const cancel = new Promise((resolve) => (turn.end = resolve));
+				await Promise.all([cancel, ask("session/request_permission", { sessionId: s.id, toolCall: { toolCallId, title: "Unexpected compact permission" }, options: [
+					{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" },
+				] })]);
+				return end("cancelled");
+			}
+			if (behavior !== "no-usage") {
+				const used = behavior === "noop" ? s.used : behavior === "capacity" ? undefined : (s.used = 35_000);
+				update(s.id, { sessionUpdate: "usage_update", used, size: 1_000_000 });
+			}
+			update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Compacted the provider context." } });
+			return turn.end("end_turn");
+		}
+		const occupancy = /^occupancy:(\d+)$/m.exec(said);
+		if (occupancy) {
+			s.used = Number(occupancy[1]);
+			update(s.id, { sessionUpdate: "usage_update", used: s.used, size: 1_000_000 });
+		}
 		s.turns++;
 		const turn = { sessionId: s.id, id, cancelled: false, stubborn: /stubborn/.test(said) };
 		active = turn;

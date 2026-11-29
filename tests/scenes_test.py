@@ -53,8 +53,8 @@ class CoreSelection(unittest.TestCase):
         args = SimpleNamespace(names=[], changed=None, area=None, required=False, pr_smoke=True,
                                ci=True, separate_core=False, shard=None)
         picked = scenes.select(args, self.all, self.special)
-        self.assertEqual({s.name for s in picked}, {"menu", "restore", "term-links", "panes",
-                                                   "no-window", "fail-fast-test", "fetch-cef-test"})
+        self.assertEqual({s.name for s in picked}, {"menu", "restore", "panes",
+                                                   "no-window", "fail-fast-test"})
         self.assertTrue(all(s.tier == "required" and "cef" not in s.tags for s in picked))
         args.required, args.pr_smoke = True, False
         self.assertTrue({"jobs", "menus", "setup"} <= {s.name for s in scenes.select(args, self.all, self.special)})

@@ -447,7 +447,10 @@ if [ $WITH_CEF = 1 ]; then
   # what the app ships: the CEF framework (prebuilt) and the helpers
   scripts/check-minos.sh $MACOS_MIN build/Deckhand.app
 elif [ "$MODE" != test ]; then
-  # a bare binary (DECKHAND_NO_CEF): build/pi-desk runs it too, for older scripts
+  # a bare binary (DECKHAND_NO_CEF): sign with the window identifier so the separate core accepts it,
+  # and link build/pi-desk for older scripts
+  sign_resolve
+  sign_code -i dev.pi-desk.app "$OUT"
   rm -f build/pi-desk && ln -s deckhand build/pi-desk
 fi
 

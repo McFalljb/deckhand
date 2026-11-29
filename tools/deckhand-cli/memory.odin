@@ -19,7 +19,7 @@ MEMORY_USAGE :: `Usage:
   deckhand memory search <query> [--limit N] [--kind transcript|memory|skill] [--harness claude|pi|codex] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
   deckhand memory open <id> [--before N] [--after N]
   deckhand memory rebuild [--full]
-  deckhand memory write --op add|update|supersede|archive [--tier loaded|recall] [--target user|memory|recall] [--id ID] [--version N] [--kind fact|preference|lesson|project] [--source SRC] [--project PROJ] [--why WHY] [--locked] [--forget] [text...]
+  deckhand memory write --op add|update|supersede|archive [--tier loaded|recall] [--target user|memory|recall] [--id ID] [--version N] [--kind fact|preference|lesson|project] [--source SRC] [--project PROJ] [--why WHY] [--locked] [--unlock] [--forget] [text...]
   deckhand memory remember [--target user|memory|recall] [--why WHY] <text...>
   deckhand memory loaded [--project-id ID]`
 
@@ -109,7 +109,7 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 
 	case "write":
 		name = "memory write"
-		f, ferr := parse_flags(rest, {"op", "tier", "target", "id", "version", "kind", "source", "project", "why"}, {"locked", "forget"})
+		f, ferr := parse_flags(rest, {"op", "tier", "target", "id", "version", "kind", "source", "project", "why"}, {"locked", "unlock", "forget"})
 		if ferr != "" do return name, "", ferr
 		op := strings.trim_space(f.vals["op"])
 		if op == "" do op = "add"
@@ -166,6 +166,7 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 			if strings.trim_space(s) != "" do jw_str(&w, "why", strings.trim_space(s))
 		}
 		if f.bools["locked"] do jw_bool(&w, "locked", true)
+		if f.bools["unlock"] do jw_bool(&w, "unlock", true)
 		if f.bools["forget"] do jw_bool(&w, "forget", true)
 		return name, jw_end(&w), ""
 

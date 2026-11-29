@@ -1894,13 +1894,13 @@ memory_default_account_for :: proc(h: Harness) -> (dir, label: string) {
 	return "", ""
 }
 
-@(private = "file")
+@(private = "package")
 memory_default_account_dir :: proc(h: Harness) -> string {
 	dir, _ := memory_default_account_for(h)
 	return dir
 }
 
-@(private = "file")
+@(private = "package")
 memory_tab_account_dir :: proc(tab_id: u64, h: Harness) -> string {
 	if tab_id != 0 {
 		if _, tab, _ := find_tab(tab_id); tab != nil {

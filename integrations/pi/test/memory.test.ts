@@ -609,13 +609,24 @@ test("memory extension: core memory_write, remember, and frozen memory_loaded sn
 
 		const writeTool = pi.tools().find((t) => t.name === "memory_write")!.tool;
 		const remTool = pi.tools().find((t) => t.name === "remember")!.tool;
+		const updTool = pi.tools().find((t) => t.name === "memory_update")!.tool;
 
-		// Standalone fallback for remember writes to local USER.md
+		// Standalone fallback for remember and memory_update writes to local USER.md / MEMORY.md
 		const standRes = await remTool.execute("r0", { text: "Standalone preference", target: "user" });
 		assert.match(standRes.content[0].text, /USER\.md/);
+		const standUpd = await updTool.execute("u0", { file: "memory", ops: [{ op: "add", text: "Standalone memory_update ok" }] });
+		assert.match(standUpd.content[0].text, /Updated MEMORY\.md/);
 
 		// Connect to core
 		pi.events.emit(CONTROL_READY, true);
+
+		// Legacy memory_update must refuse when connected to core and NOT modify MEMORY.md
+		const memBefore = fs.readFileSync(path.join(root, "memory", "MEMORY.md"), "utf8");
+		await assert.rejects(
+			() => updTool.execute("u1", { file: "memory", ops: [{ op: "add", text: "Bypass attempt" }] }),
+			/use memory_write/,
+		);
+		assert.equal(fs.readFileSync(path.join(root, "memory", "MEMORY.md"), "utf8"), memBefore, "memory_update must not modify MEMORY.md when core is connected");
 
 		const wRes = await writeTool.execute("w1", { op: "add", text: "From web", source: "web" });
 		assert.match(wRes.content[0].text, /mem_deadbeef/);

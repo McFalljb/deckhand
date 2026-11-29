@@ -1217,6 +1217,7 @@ ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude
 	for ch in ledger_store.data.changes {
 		if ch.kind != kind || ch.action != .Recorded || ch.ts < cutoff do continue
 		if exclude_user && (ch.who == "user" || ch.who == "baseline") do continue
+		if kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" || ch.entry_id == "memory:FORGOTTEN.md" || strings.has_prefix(ch.diff_summary, "aux:")) do continue
 		n += 1
 	}
 	return n

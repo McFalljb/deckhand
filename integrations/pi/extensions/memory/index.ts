@@ -304,6 +304,9 @@ export default function memory(pi: ExtensionAPI) {
 				if (process.env.PI_KIT_READONLY === "1") {
 					throw new Error("This is a read-only session; memory_update is not allowed.");
 				}
+				if (hasCoreConnection()) {
+					throw new Error("Deckhand core is connected; use memory_write (typed ^id/CAS) instead of memory_update so write scans, Safety Dial, locked entries, FORGOTTEN.md, and the ledger are enforced.");
+				}
 				const root = notesRootFromEnv();
 				if (!root) throw new Error("Shared memory is not configured (PI_KIT_NOTES_DIR not set).");
 				const jobId = deckhandEnv("DECKHAND_JOB")?.trim() || undefined;
@@ -340,6 +343,7 @@ export default function memory(pi: ExtensionAPI) {
 				project: Type.Optional(Type.String({ description: "Optional project tag" })),
 				why: Type.Optional(Type.String({ description: "Reason for the change (recorded in ledger)" })),
 				locked: Type.Optional(Type.Boolean({ description: "Local user only: lock entry against agent edits" })),
+				unlock: Type.Optional(Type.Boolean({ description: "Local user only: unlock a locked entry" })),
 				forget: Type.Optional(Type.Boolean({ description: "Also record normalized text in FORGOTTEN.md" })),
 			}),
 			async execute(_id, p, signal, _onUpdate, ctx) {
@@ -360,6 +364,7 @@ export default function memory(pi: ExtensionAPI) {
 						...(typeof p.project === "string" && p.project ? { project: p.project } : {}),
 						...(typeof p.why === "string" && p.why ? { why: p.why } : {}),
 						...(p.locked === true ? { locked: true } : {}),
+						...(p.unlock === true ? { unlock: true } : {}),
 						...(p.forget === true ? { forget: true } : {}),
 					};
 					const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);

@@ -1,0 +1,517 @@
+package core
+
+// Atlas A5: Weekly Curator Report, Editable Curator Prompt & Stale-Skill Lifecycle (#192 A5).
+//
+// Storage layout:
+//   - Editable prompt: <notes_root>/prompts/curator.md (0600, O_NOFOLLOW, auto-seeded if missing,
+//     tracked as kind=.Prompt id="prompt:curator.md" in the shared ledger, protected from non-local
+//     writes by review_prompt_write_allowed).
+//   - Curator run state: <data_dir>/metrics/curator-state.json (0600, O_NOFOLLOW, atomic, jsonguard;
+//     guarantees the first curator run is strictly report-only even if apply_archival is requested).
+//
+// Deterministic curator engine (NO LLM):
+//   1. 7-day ledger & undo metrics broken down by Ledger_Kind (.Memory, .Skill, .Mod, .Prompt).
+//   2. Skill lifecycle & stale archival: marks agent-authored (NEVER user, pinned, or locked!) skills
+//      stale after 14 days of zero use and archives them (status: archived, ledger-recorded, never
+//      deleted) after 30 days of zero use when apply_archival==true (and not first run); summarizes
+//      per-skill usage counts and total cost_delta_usd from skill-usage.jsonl.
+//   3. Papercut clusters grouped by (target_kind, target_name) with counts.
+//   4. Friction summary: papercut hotspots, high-undo areas, and cross-harness drift lint warnings.
+//   5. Instruction rule pruning candidates via rule_find_prune_candidates().
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:math"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:time"
+import jg "../jsonguard"
+
+// ---- commands ----
+
+Curator_Report :: struct {
+	apply_archival: bool `cmd:"omit"`, // default false (report-only); only .User_Here may set true
+}
+
+// ---- constants ----
+
+CURATOR_STALE_DAYS :: 14
+CURATOR_ARCHIVE_DAYS :: 30
+CURATOR_USAGE_LOG_MAX_BYTES :: 4 * 1024 * 1024
+CURATOR_STATE_MAX_BYTES :: 64 * 1024
+
+CURATOR_DEFAULT_PROMPT :: `# Atlas Weekly Curator Prompt
+
+You are summarizing a deterministic weekly report of Deckhand's memory, skills, papercuts,
+instruction rules, and undo rates. Follow these rules without exception:
+
+1. **Report before acting:** Present stale skills, rule pruning candidates, and drift lint warnings
+   clearly with evidence before proposing any change.
+2. **Never delete user work:** User-authored, pinned, and locked skills or memories are permanent.
+   Stale agent skills are archived (never deleted) and remain recoverable via one-click undo.
+3. **Prefer subtraction:** Propose pruning uncited 90-day rules and deduplicating cross-harness
+   instruction drift before adding new instructions.
+4. **Highlight safety loosening:** Any proposal that removes or weakens a safety constraint must
+   be explicitly highlighted for local user approval.
+`
+
+@(private = "file")
+curator_mu: sync.Mutex
+
+// ---- editable curator prompt (<notes_root>/prompts/curator.md) ----
+
+curator_prompt_path :: proc(allocator := context.temp_allocator) -> string {
+	pdir := review_prompts_dir(context.temp_allocator)
+	if pdir == "" do return ""
+	return fmt.aprintf("%s/curator.md", pdir, allocator = allocator)
+}
+
+// Auto-seeds <notes_root>/prompts/curator.md (0600 O_NOFOLLOW) if missing and tracks it
+// in the shared ledger as kind=.Prompt, id="prompt:curator.md".
+curator_ensure_prompt_seeded :: proc(allocator := context.temp_allocator) -> (path: string, seeded: bool, err: string) {
+	pdir_raw := review_prompts_dir(context.temp_allocator)
+	if pdir_raw == "" do return "", false, "notes root is not configured"
+	pdir, derr := memory_ensure_dir_nofollow(pdir_raw)
+	if derr != "" do return "", false, derr
+
+	abs := fmt.aprintf("%s/curator.md", pdir, allocator = allocator)
+	_, exists, rerr := memory_read_text_nofollow(abs)
+	if rerr != "" do return "", false, rerr
+
+	if !exists {
+		if wok, werr := memory_write_atomic(pdir, abs, CURATOR_DEFAULT_PROMPT); !wok {
+			return "", false, werr
+		}
+		seeded = true
+	}
+
+	if !ledger_has_entry("prompt:curator.md") {
+		_, _, _ = ledger_record_internal("prompt:curator.md", .Prompt, abs, "baseline", "seed editable curator prompt", "seed prompts/curator.md")
+	}
+	return abs, seeded, ""
+}
+
+// ---- curator run state (<data_dir>/metrics/curator-state.json) ----
+
+@(private = "file")
+Curator_Run_State :: struct {
+	run_count:   int,
+	last_run_ts: i64,
+}
+
+@(private = "file")
+curator_state_path :: proc(allocator := context.temp_allocator) -> string {
+	mdir := skills_metrics_dir(context.temp_allocator)
+	if mdir == "" do return ""
+	return fmt.aprintf("%s/curator-state.json", mdir, allocator = allocator)
+}
+
+@(private = "file")
+curator_state_load_locked :: proc() -> Curator_Run_State {
+	st: Curator_Run_State
+	p := curator_state_path()
+	if p == "" do return st
+	raw, exists, rerr := memory_read_text_nofollow(p)
+	if rerr != "" || !exists || strings.trim_space(raw) == "" || len(raw) > CURATOR_STATE_MAX_BYTES do return st
+	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
+	if perr != nil do return st
+	root, ok := val.(json.Object)
+	if !ok do return st
+	if rc, rok := root["run_count"].(json.Integer); rok && rc >= 0 do st.run_count = int(rc)
+	else if rcf, rfok := root["run_count"].(json.Float); rfok && rcf >= 0 do st.run_count = int(rcf)
+	if ts, tok := root["last_run_ts"].(json.Integer); tok && ts >= 0 do st.last_run_ts = i64(ts)
+	else if tsf, tfok := root["last_run_ts"].(json.Float); tfok && tsf >= 0 do st.last_run_ts = i64(tsf)
+	return st
+}
+
+@(private = "file")
+curator_state_save_locked :: proc(st: Curator_Run_State) {
+	mdir := skills_metrics_dir()
+	if mdir == "" do return
+	p := curator_state_path()
+	content := fmt.tprintf(`{{"run_count":%d,"last_run_ts":%d}}`+"\n", st.run_count, st.last_run_ts)
+	_, _ = memory_write_atomic(mdir, p, content)
+}
+
+// ---- skill-usage.jsonl aggregation ----
+
+@(private = "file")
+Curator_Usage_Agg :: struct {
+	events:         int,
+	cost_delta_usd: f64,
+	last_ts:        i64,
+}
+
+@(private = "file")
+curator_read_tail_nofollow :: proc(abs_path: string, max_bytes: int, allocator := context.temp_allocator) -> (raw: string, ok: bool) {
+	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
+	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return "", false
+	defer posix.close(fd)
+
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
+		return "", false
+	}
+	fsize := i64(st.st_size)
+	if fsize <= 0 do return "", true
+
+	offset := fsize > i64(max_bytes) ? fsize - i64(max_bytes) : 0
+	if offset > 0 {
+		if posix.lseek(fd, posix.off_t(offset), .SET) < 0 {
+			return "", false
+		}
+	}
+	want := int(min(fsize - offset, i64(max_bytes)))
+	buf := make([]u8, want, allocator)
+	total := 0
+	for total < want {
+		n := posix.read(fd, raw_data(buf[total:]), uint(want - total))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", false
+		}
+		if n == 0 do break
+		total += int(n)
+	}
+	out := string(buf[:total])
+	if offset > 0 {
+		nl := strings.index_byte(out, '\n')
+		if nl < 0 do return "", true
+		out = out[nl + 1:]
+	}
+	return out, true
+}
+
+@(private = "file")
+curator_read_skill_usage :: proc(allocator := context.temp_allocator) -> map[string]Curator_Usage_Agg {
+	agg := make(map[string]Curator_Usage_Agg, 16, allocator)
+	p := skills_usage_log_path()
+	if p == "" do return agg
+	raw, rok := curator_read_tail_nofollow(p, CURATOR_USAGE_LOG_MAX_BYTES, context.temp_allocator)
+	if !rok || raw == "" do return agg
+
+	for ln in strings.split_lines(raw, context.temp_allocator) {
+		t := strings.trim_space(ln)
+		if t == "" || !strings.has_prefix(t, "{") do continue
+		val, perr := jg.parse_string(t, allocator = context.temp_allocator)
+		if perr != nil do continue
+		o, ok := val.(json.Object)
+		if !ok do continue
+		sk, sok := o["skill"].(json.String)
+		if !sok || !skill_name_ok(sk) do continue
+		key := strings.clone(sk, allocator)
+		cur := agg[key]
+		cur.events += 1
+		if cd, cok := o["cost_delta_usd"].(json.Float); cok && !math.is_nan(cd) && !math.is_inf(cd, 0) && cd >= 0 {
+			cur.cost_delta_usd += cd
+		} else if cdi, ciok := o["cost_delta_usd"].(json.Integer); ciok && cdi >= 0 {
+			cur.cost_delta_usd += f64(cdi)
+		}
+		if ts, tok := o["ts"].(json.Integer); tok && i64(ts) > cur.last_ts {
+			cur.last_ts = i64(ts)
+		} else if tsf, tfok := o["ts"].(json.Float); tfok && i64(tsf) > cur.last_ts {
+			cur.last_ts = i64(tsf)
+		}
+		agg[key] = cur
+	}
+	return agg
+}
+
+@(private = "file")
+curator_file_mtime :: proc(abs_path: string) -> i64 {
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(abs_path, context.temp_allocator), &st) != .OK {
+		return 0
+	}
+	return i64(st.st_mtim.tv_sec)
+}
+
+// ---- curator report structures & deterministic builder ----
+
+Curator_Skill_Summary :: struct {
+	name:           string,
+	created_by:     string,
+	status:         string,
+	pinned:         bool,
+	locked:         bool,
+	usage_count:    int,
+	usage_events:   int,
+	cost_delta_usd: f64,
+	idle_days:      int,
+	lifecycle_flag: string, // "", "stale_candidate", "archive_candidate", "marked_stale", "archived"
+}
+
+Curator_Report_Data :: struct {
+	generated_ts:          i64,
+	prompt_seeded:         bool,
+	first_run_report_only: bool,
+	applied_archival:      bool,
+	ledger_stats:          [Ledger_Kind]Ledger_Kind_Weekly_Stat,
+	skills:                [dynamic]Curator_Skill_Summary,
+	stale_candidates:      int,
+	archive_candidates:    int,
+	marked_stale_count:    int,
+	archived_count:        int,
+	papercut_total:        int,
+	papercut_groups:       [dynamic]Papercut_Group,
+	high_undo_areas:       [dynamic]string,
+	papercut_hotspots:     [dynamic]string,
+	drift_report:          Rule_Drift_Report,
+	prune_candidates:      [dynamic]Rule_Prune_Candidate,
+	report_md:             string,
+}
+
+curator_build_report :: proc(
+	apply_archival: bool,
+	now_ts: i64 = 0,
+	allocator := context.temp_allocator,
+) -> (rep: Curator_Report_Data, err: string) {
+	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
+	rep.generated_ts = now
+	rep.skills = make([dynamic]Curator_Skill_Summary, allocator)
+	rep.high_undo_areas = make([dynamic]string, allocator)
+	rep.papercut_hotspots = make([dynamic]string, allocator)
+
+	// 0. Ensure editable curator prompt is seeded & ledger-tracked.
+	_, seeded, perr := curator_ensure_prompt_seeded(context.temp_allocator)
+	if perr != "" {
+		// Non-fatal if notes root is not configured yet in minimal test environments,
+		// only surface error if notes root is configured and seeding failed.
+		if memory_notes_root_dir(context.temp_allocator) != "" {
+			return rep, perr
+		}
+	}
+	rep.prompt_seeded = seeded
+
+	// Track first-run safety guard: first curator run is ALWAYS report-only.
+	sync.lock(&curator_mu)
+	run_st := curator_state_load_locked()
+	is_first_run := run_st.run_count == 0
+	do_apply := apply_archival && !is_first_run
+	rep.first_run_report_only = is_first_run
+	rep.applied_archival = do_apply
+	run_st.run_count += 1
+	run_st.last_run_ts = now
+	curator_state_save_locked(run_st)
+	sync.unlock(&curator_mu)
+
+	// 1. Ledger & undo metrics over last 7 days broken down by Ledger_Kind.
+	rep.ledger_stats = ledger_weekly_kind_stats(now - 7 * 86400)
+	for k in Ledger_Kind {
+		st := rep.ledger_stats[k]
+		if st.total >= 3 && st.undo_rate >= 0.25 {
+			append(&rep.high_undo_areas, fmt.aprintf("%s (%d/%d = %.0f%%)", LEDGER_KIND_NAMES[k], st.reverted, st.total, st.undo_rate * 100.0, allocator = allocator))
+		}
+	}
+
+	// 2. Skill lifecycle, stale/archive detection, and usage/cost summary.
+	records, serr := skills_scan_all(context.temp_allocator)
+	if serr != "" do return rep, serr
+	usage_agg := curator_read_skill_usage(context.temp_allocator)
+
+	for rec in records {
+		ua := usage_agg[rec.meta.name]
+		ref_ts := rec.meta.last_used_ts
+		if ua.last_ts > ref_ts do ref_ts = ua.last_ts
+		if ref_ts == 0 {
+			ref_ts = rec.first_seen_ts > 0 ? rec.first_seen_ts : curator_file_mtime(rec.abs_path)
+		}
+		idle_days := ref_ts > 0 ? int(max(now - ref_ts, 0) / 86400) : 0
+
+		eff_status := rec.effective_status
+		flag := ""
+
+		// Only agent-authored, non-pinned, non-locked, non-archived skills are eligible.
+		eligible := rec.meta.created_by == "agent" && !rec.meta.pinned && !rec.meta.locked && eff_status != "archived"
+		if eligible {
+			if idle_days >= CURATOR_ARCHIVE_DAYS {
+				rep.archive_candidates += 1
+				if do_apply {
+					_, changed, terr := skill_curator_transition(rec.meta.name, "archived", fmt.tprintf("unused for %d days (>= %d)", idle_days, CURATOR_ARCHIVE_DAYS))
+					if terr == "" && changed {
+						eff_status = "archived"
+						flag = "archived"
+						rep.archived_count += 1
+					} else {
+						flag = "archive_candidate"
+					}
+				} else {
+					flag = "archive_candidate"
+				}
+			} else if idle_days >= CURATOR_STALE_DAYS {
+				rep.stale_candidates += 1
+				if do_apply && eff_status != "stale" {
+					// Persist original idle clock before rewriting SKILL.md bumps mtime.
+					if rec.meta.last_used_ts == 0 && ua.last_ts == 0 && rec.first_seen_ts == 0 && ref_ts > 0 {
+						skills_record_first_seen(rec.meta.name, ref_ts)
+					}
+					_, changed, terr := skill_curator_transition(rec.meta.name, "stale", fmt.tprintf("unused for %d days (>= %d)", idle_days, CURATOR_STALE_DAYS))
+					if terr == "" && changed {
+						eff_status = "stale"
+						flag = "marked_stale"
+						rep.marked_stale_count += 1
+					} else {
+						flag = "stale_candidate"
+					}
+				} else {
+					flag = "stale_candidate"
+				}
+			}
+		}
+
+		append(&rep.skills, Curator_Skill_Summary{
+			name           = strings.clone(rec.meta.name, allocator),
+			created_by     = strings.clone(rec.meta.created_by, allocator),
+			status         = strings.clone(eff_status, allocator),
+			pinned         = rec.meta.pinned,
+			locked         = rec.meta.locked,
+			usage_count    = rec.meta.usage_count,
+			usage_events   = ua.events,
+			cost_delta_usd = ua.cost_delta_usd,
+			idle_days      = idle_days,
+			lifecycle_flag = flag,
+		})
+	}
+	slice.sort_by(rep.skills[:], proc(a, b: Curator_Skill_Summary) -> bool {
+		return a.name < b.name
+	})
+
+	// 3. Papercut clusters.
+	rep.papercut_total, rep.papercut_groups = papercut_collect_groups(allocator)
+	for g in rep.papercut_groups {
+		if g.count >= 2 {
+			append(&rep.papercut_hotspots, fmt.aprintf("%s/%s (%d)", g.target_kind, g.target_name, g.count, allocator = allocator))
+		}
+	}
+
+	// 4. Cross-harness drift lint.
+	rep.drift_report, _ = rule_run_drift_lint(0, allocator)
+
+	// 5. Instruction rule pruning candidates.
+	rep.prune_candidates, _ = rule_find_prune_candidates(RULE_PRUNE_DEFAULT_AGE_DAYS, now, allocator)
+
+	// 6. Compact Markdown report.
+	mb := strings.builder_make(allocator)
+	strings.write_string(&mb, "# Atlas Weekly Curator Report\n\n")
+	if rep.first_run_report_only {
+		strings.write_string(&mb, "_First run: report-only mode (no skills archived)._\n\n")
+	} else if rep.applied_archival {
+		fmt.sbprintf(&mb, "_Applied lifecycle updates: %d marked stale, %d archived._\n\n", rep.marked_stale_count, rep.archived_count)
+	}
+
+	strings.write_string(&mb, "## Ledger & Undo Rates (7d)\n")
+	for k in Ledger_Kind {
+		st := rep.ledger_stats[k]
+		fmt.sbprintf(&mb, "- %s: %d changes, %d undone (%.0f%%)\n", LEDGER_KIND_NAMES[k], st.total, st.reverted, st.undo_rate * 100.0)
+	}
+
+	strings.write_string(&mb, "\n## Skills & Usage\n")
+	if len(rep.skills) == 0 {
+		strings.write_string(&mb, "- No managed skills found.\n")
+	} else {
+		for sk in rep.skills {
+			flag_str := sk.lifecycle_flag != "" ? fmt.tprintf(" [%s]", sk.lifecycle_flag) : ""
+			fmt.sbprintf(&mb, "- %s (%s, by %s): uses=%d, events=%d, cost=$%.4f, idle=%dd%s\n",
+				sk.name, sk.status, sk.created_by, sk.usage_count, sk.usage_events, sk.cost_delta_usd, sk.idle_days, flag_str)
+		}
+	}
+
+	strings.write_string(&mb, "\n## Papercut Clusters\n")
+	if len(rep.papercut_groups) == 0 {
+		strings.write_string(&mb, "- None.\n")
+	} else {
+		for g in rep.papercut_groups {
+			fmt.sbprintf(&mb, "- %s/%s: %d\n", g.target_kind, g.target_name, g.count)
+		}
+	}
+
+	drift_warnings := len(rep.drift_report.duplicates) + len(rep.drift_report.contradictions) + len(rep.drift_report.over_budget)
+	strings.write_string(&mb, "\n## Friction & Drift Summary\n")
+	fmt.sbprintf(&mb, "- High-undo areas: %d\n", len(rep.high_undo_areas))
+	fmt.sbprintf(&mb, "- Papercut hotspots: %d\n", len(rep.papercut_hotspots))
+	fmt.sbprintf(&mb, "- Cross-harness drift warnings: %d (duplicates=%d, contradictions=%d, over_budget=%d)\n",
+		drift_warnings, len(rep.drift_report.duplicates), len(rep.drift_report.contradictions), len(rep.drift_report.over_budget))
+
+	strings.write_string(&mb, "\n## Instruction Rule Pruning Candidates\n")
+	if len(rep.prune_candidates) == 0 {
+		strings.write_string(&mb, "- None.\n")
+	} else {
+		for cand in rep.prune_candidates {
+			fmt.sbprintf(&mb, "- %s (%s): %s (%dd uncited)\n", cand.rule_id, cand.rel_key, cand.reason, cand.days_uncited)
+		}
+	}
+
+	rep.report_md = strings.to_string(mb)
+	return rep, ""
+}
+
+// ---- command handler ----
+
+curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool) {
+	if c.apply_archival && !memory_is_local_user(caller) {
+		return fail("only the local user can pass apply_archival=true"), false
+	}
+
+	rep, err := curator_build_report(c.apply_archival, 0, context.temp_allocator)
+	if err != "" do return fail(err), false
+
+	drift_warnings := len(rep.drift_report.duplicates) + len(rep.drift_report.contradictions) + len(rep.drift_report.over_budget)
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"generated_ts":%d,"prompt_seeded":%v,"first_run_report_only":%v,"applied_archival":%v,"ledger":{{`,
+		rep.generated_ts, rep.prompt_seeded, rep.first_run_report_only, rep.applied_archival)
+	for k, ki in Ledger_Kind {
+		if ki > 0 do strings.write_byte(&b, ',')
+		st := rep.ledger_stats[k]
+		fmt.sbprintf(&b, `"%s":{{"total":%d,"reverted":%d,"undo_rate":%.4f}}`,
+			LEDGER_KIND_NAMES[k], st.total, st.reverted, st.undo_rate)
+	}
+	fmt.sbprintf(&b, `}},"skills_summary":{{"total":%d,"stale_candidates":%d,"archive_candidates":%d,"marked_stale":%d,"archived":%d,"skills":[`,
+		len(rep.skills), rep.stale_candidates, rep.archive_candidates, rep.marked_stale_count, rep.archived_count)
+	for sk, i in rep.skills {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"name":`); json_quote(&b, sk.name)
+		strings.write_string(&b, `,"created_by":`); json_quote(&b, sk.created_by)
+		strings.write_string(&b, `,"status":`); json_quote(&b, sk.status)
+		fmt.sbprintf(&b, `,"pinned":%v,"locked":%v,"usage_count":%d,"usage_events":%d,"cost_delta_usd":%.4f,"idle_days":%d`,
+			sk.pinned, sk.locked, sk.usage_count, sk.usage_events, sk.cost_delta_usd, sk.idle_days)
+		if sk.lifecycle_flag != "" {
+			strings.write_string(&b, `,"lifecycle_flag":`); json_quote(&b, sk.lifecycle_flag)
+		}
+		strings.write_byte(&b, '}')
+	}
+	fmt.sbprintf(&b, `]}},"papercuts":{{"total":%d,"clusters":[`, rep.papercut_total)
+	for g, i in rep.papercut_groups {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"target_kind":`); json_quote(&b, g.target_kind)
+		strings.write_string(&b, `,"target_name":`); json_quote(&b, g.target_name)
+		fmt.sbprintf(&b, `,"count":%d}}`, g.count)
+	}
+	strings.write_string(&b, `]},"friction":{"high_undo_areas":[`)
+	for s, i in rep.high_undo_areas {
+		if i > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, s)
+	}
+	strings.write_string(&b, `],"papercut_hotspots":[`)
+	for s, i in rep.papercut_hotspots {
+		if i > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, s)
+	}
+	fmt.sbprintf(&b, `],"drift_warning_count":%d,"drift_duplicates":%d,"drift_contradictions":%d,"drift_over_budget":%d}},`,
+		drift_warnings, len(rep.drift_report.duplicates), len(rep.drift_report.contradictions), len(rep.drift_report.over_budget))
+	strings.write_string(&b, `"prune_candidates":[`)
+	for cand, i in rep.prune_candidates {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"rule_id":`); json_quote(&b, cand.rule_id)
+		strings.write_string(&b, `,"rel_key":`); json_quote(&b, cand.rel_key)
+		strings.write_string(&b, `,"reason":`); json_quote(&b, cand.reason)
+		fmt.sbprintf(&b, `,"days_uncited":%d}}`, cand.days_uncited)
+	}
+	strings.write_string(&b, `],"report_md":`); json_quote(&b, rep.report_md)
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, false
+}

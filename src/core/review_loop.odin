@@ -437,25 +437,9 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-papercut_list_apply :: proc(c: Papercut_List, caller: Caller) -> (Result, bool) {
-	kind_filter := ""
-	if strings.trim_space(c.target_kind) != "" {
-		k, ok := papercut_valid_target_kind(c.target_kind)
-		if !ok do return fail("target_kind must be skill, tool, or deckhand"), false
-		kind_filter = k
-	}
-	proj_filter := memory_sanitize_tag(c.project)
-	if s, is_proj := memory_caller_project_session(caller); is_proj {
-		if s == nil do return fail("project session unavailable"), false
-		proj_filter = memory_sanitize_tag(memory_project_label(s.cwd))
-	}
-	limit := c.limit > 0 ? min(c.limit, 500) : 50
-
-	mem_dir := memory_store_dir()
-	entries := papercut_read_entries(mem_dir, kind_filter, proj_filter, context.temp_allocator)
-
-	// Group by (target_kind, target_name) with counts.
-	groups := make([dynamic]Papercut_Group, context.temp_allocator)
+@(private = "package")
+papercut_group_entries :: proc(entries: []Papercut_Entry, allocator := context.temp_allocator) -> [dynamic]Papercut_Group {
+	groups := make([dynamic]Papercut_Group, allocator)
 	idx_by_key := make(map[string]int, 16, context.temp_allocator)
 	for e in entries {
 		key := fmt.tprintf("%s/%s", e.target_kind, e.target_name)
@@ -481,6 +465,35 @@ papercut_list_apply :: proc(c: Papercut_List, caller: Caller) -> (Result, bool) 
 		if a.target_kind != b.target_kind do return a.target_kind < b.target_kind
 		return a.target_name < b.target_name
 	})
+	return groups
+}
+
+@(private = "package")
+papercut_collect_groups :: proc(allocator := context.temp_allocator) -> (total: int, groups: [dynamic]Papercut_Group) {
+	mem_dir := memory_store_dir()
+	entries := papercut_read_entries(mem_dir, "", "", allocator)
+	return len(entries), papercut_group_entries(entries[:], allocator)
+}
+
+papercut_list_apply :: proc(c: Papercut_List, caller: Caller) -> (Result, bool) {
+	kind_filter := ""
+	if strings.trim_space(c.target_kind) != "" {
+		k, ok := papercut_valid_target_kind(c.target_kind)
+		if !ok do return fail("target_kind must be skill, tool, or deckhand"), false
+		kind_filter = k
+	}
+	proj_filter := memory_sanitize_tag(c.project)
+	if s, is_proj := memory_caller_project_session(caller); is_proj {
+		if s == nil do return fail("project session unavailable"), false
+		proj_filter = memory_sanitize_tag(memory_project_label(s.cwd))
+	}
+	limit := c.limit > 0 ? min(c.limit, 500) : 50
+
+	mem_dir := memory_store_dir()
+	entries := papercut_read_entries(mem_dir, kind_filter, proj_filter, context.temp_allocator)
+
+	// Group by (target_kind, target_name) with counts.
+	groups := papercut_group_entries(entries[:], context.temp_allocator)
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"total":%d,"groups":[`, len(entries))
@@ -555,14 +568,19 @@ review_prompt_path :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/review.md", pdir, allocator = allocator)
 }
 
-// Returns true if `path` is inside <notes_root>/prompts/ (protected from agent writes).
+@(private = "file")
+review_path_under_dir :: proc(cand, dir: string) -> bool {
+	if dir == "" do return false
+	real_dir := fs_real(dir)
+	if real_dir == "" do real_dir = strings.trim_right(dir, "/")
+	real_dir = strings.trim_right(real_dir, "/")
+	return cand == real_dir || strings.has_prefix(cand, fmt.tprintf("%s/", real_dir))
+}
+
+// Returns true if `path` is inside <notes_root>/prompts/ or <notes_root>/instructions/
+// (protected from non-local/agent/web/hub direct writes).
 review_is_protected_prompt_path :: proc(path: string) -> bool {
 	if path == "" do return false
-	pdir := review_prompts_dir(context.temp_allocator)
-	if pdir == "" do return false
-	real_pdir := fs_real(pdir)
-	if real_pdir == "" do real_pdir = strings.trim_right(pdir, "/")
-	real_pdir = strings.trim_right(real_pdir, "/")
 
 	cleaned, _ := filepath.clean(path, context.temp_allocator)
 	cand := fs_real(cleaned)
@@ -576,7 +594,8 @@ review_is_protected_prompt_path :: proc(path: string) -> bool {
 		}
 	}
 	cand = strings.trim_right(cand, "/")
-	return cand == real_pdir || strings.has_prefix(cand, fmt.tprintf("%s/", real_pdir))
+	return review_path_under_dir(cand, review_prompts_dir(context.temp_allocator)) ||
+		review_path_under_dir(cand, rule_instructions_dir(context.temp_allocator))
 }
 
 // Enforces that only the local user can edit files under <notes_root>/prompts/.

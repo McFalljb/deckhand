@@ -104,6 +104,7 @@ Skill_Meta :: struct {
 Skill_Stat :: struct {
 	usage_count:       int,
 	last_used_ts:      i64,
+	first_seen_ts:     i64,
 	graduated_version: int,
 	version_uses:      int,
 	last_version:      int,
@@ -113,6 +114,7 @@ Skill_Record :: struct {
 	meta:             Skill_Meta,
 	effective_status: string, // "active" when draft & graduated_version == meta.version
 	always_listed:    bool,
+	first_seen_ts:    i64,
 	rel_path:         string, // skills/<slug>/SKILL.md
 	abs_path:         string,
 	body:             string,
@@ -599,6 +601,8 @@ skills_stats_load_locked :: proc(allocator := context.temp_allocator) -> map[str
 		else if ucf, ufok := o["usage_count"].(json.Float); ufok && ucf >= 0 do st.usage_count = int(ucf)
 		if ts, tok := o["last_used_ts"].(json.Integer); tok && ts >= 0 do st.last_used_ts = i64(ts)
 		else if tsf, tfok := o["last_used_ts"].(json.Float); tfok && tsf >= 0 do st.last_used_ts = i64(tsf)
+		if fs, fok := o["first_seen_ts"].(json.Integer); fok && fs >= 0 do st.first_seen_ts = i64(fs)
+		else if fsf, ffok := o["first_seen_ts"].(json.Float); ffok && fsf >= 0 do st.first_seen_ts = i64(fsf)
 		if gv, gok := o["graduated_version"].(json.Integer); gok && gv >= 0 do st.graduated_version = int(gv)
 		else if gvf, gfok := o["graduated_version"].(json.Float); gfok && gvf >= 0 do st.graduated_version = int(gvf)
 		if vu, vok := o["version_uses"].(json.Integer); vok && vu >= 0 do st.version_uses = int(vu)
@@ -625,8 +629,8 @@ skills_stats_save_locked :: proc(stats: map[string]Skill_Stat) -> (ok: bool, err
 		if i > 0 do strings.write_byte(&b, ',')
 		st := stats[k]
 		json_quote(&b, k)
-		fmt.sbprintf(&b, `:{{"usage_count":%d,"last_used_ts":%d,"graduated_version":%d,"version_uses":%d,"last_version":%d}}`,
-			st.usage_count, st.last_used_ts, st.graduated_version, st.version_uses, st.last_version)
+		fmt.sbprintf(&b, `:{{"usage_count":%d,"last_used_ts":%d,"first_seen_ts":%d,"graduated_version":%d,"version_uses":%d,"last_version":%d}}`,
+			st.usage_count, st.last_used_ts, st.first_seen_ts, st.graduated_version, st.version_uses, st.last_version)
 	}
 	strings.write_string(&b, "}\n")
 	return memory_write_atomic(mdir, p, strings.to_string(b))
@@ -688,6 +692,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 			meta             = meta,
 			effective_status = eff,
 			always_listed    = eff == "active",
+			first_seen_ts    = st.first_seen_ts,
 			rel_path         = fmt.aprintf("skills/%s/SKILL.md", nm, allocator = allocator),
 			abs_path         = strings.clone(f, allocator),
 			body             = body,
@@ -700,6 +705,70 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 // (<data_dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md), keeping `draft` skills reachable
 // via search/recall without always-listing them, and NEVER overwriting user-owned skills outside
 // Deckhand's managed root.
+@(private = "package")
+skills_scan_all :: proc(allocator := context.temp_allocator) -> (records: [dynamic]Skill_Record, err: string) {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	return skills_scan_all_locked(allocator)
+}
+
+// Persists `first_seen_ts` for a never-used skill in skill-stats.json so rewriting SKILL.md
+// during an active -> stale transition does not reset the idle clock.
+@(private = "package")
+skills_record_first_seen :: proc(name: string, ts: i64) {
+	if !skill_name_ok(name) || ts <= 0 do return
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	stats := skills_stats_load_locked(context.temp_allocator)
+	cur := stats[name]
+	if cur.first_seen_ts > 0 do return
+	cur.first_seen_ts = ts
+	stats[name] = cur
+	_, _ = skills_stats_save_locked(stats)
+}
+
+// Transitions an agent-written, non-pinned, non-locked skill's status ("stale" or "archived")
+// atomically, recording in the shared ledger and syncing active harness exports (never deletes).
+@(private = "package")
+skill_curator_transition :: proc(name, new_status, why: string) -> (cid: u64, changed: bool, err: string) {
+	if !skill_name_ok(name) do return 0, false, "invalid skill name"
+	if new_status != "stale" && new_status != "archived" do return 0, false, "invalid curator status"
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	sdir_raw := skills_store_dir()
+	if sdir_raw == "" do return 0, false, "skills directory is not configured"
+	sdir, derr := memory_ensure_dir_nofollow(sdir_raw)
+	if derr != "" do return 0, false, derr
+
+	abs_path := fmt.tprintf("%s/%s/SKILL.md", sdir, name)
+	prev_raw, exists, rerr := memory_read_text_nofollow(abs_path)
+	if rerr != "" do return 0, false, rerr
+	if !exists do return 0, false, "skill does not exist"
+
+	meta, body, fm_ok, fm_err := skill_parse_frontmatter(prev_raw, context.temp_allocator)
+	if !fm_ok do return 0, false, fm_err
+	meta.name = name
+
+	// Hard safety invariant: NEVER touch user-written, pinned, or locked skills.
+	if meta.created_by != "agent" || meta.pinned || meta.locked {
+		return 0, false, ""
+	}
+	if meta.status == new_status || meta.status == "archived" {
+		return 0, false, ""
+	}
+
+	next_meta := meta
+	next_meta.status = new_status
+	next_meta.version += 1
+	next_raw := skill_format_markdown(next_meta, body)
+	summary := fmt.tprintf("curator %s skill %s (v%d)", new_status, name, next_meta.version)
+	c_id, cerr := skill_commit_ledger_and_sync(sdir, abs_path, name, next_raw, prev_raw, true, "curator", why, summary)
+	if cerr != "" do return 0, false, cerr
+	return c_id, true, ""
+}
+
 skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: string) {
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
@@ -1057,6 +1126,16 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
 	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, who, why, summary)
 	if cerr != "" do return fail(cerr), false
 
+	// Reset curator first_seen_ts when a skill is freshly written or revised outside the curator.
+	if op == "add" || op == "update" {
+		stats := skills_stats_load_locked(context.temp_allocator)
+		if st, has := stats[name]; has && st.first_seen_ts > 0 {
+			st.first_seen_ts = 0
+			stats[name] = st
+			_, _ = skills_stats_save_locked(stats)
+		}
+	}
+
 	// Balanced mode announces agent skill writes via notification (+ Change Log via ledger above).
 	if !is_local && dial == .Balanced {
 		notify_info("Atlas Skills", fmt.tprintf("%s (%s)", summary, who))
@@ -1123,6 +1202,13 @@ skill_graduate_apply :: proc(c: Skill_Graduate, caller: Caller) -> (Result, bool
 	summary := fmt.tprintf("graduate skill:%s v%d (active%s)", name, meta.version, meta.pinned ? ", pinned" : "")
 	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, who, why, summary)
 	if cerr != "" do return fail(cerr), false
+
+	// Reset curator first_seen_ts when a skill is graduated so its idle clock starts fresh.
+	if st, has := stats[name]; has && st.first_seen_ts > 0 {
+		st.first_seen_ts = 0
+		stats[name] = st
+		_, _ = skills_stats_save_locked(stats)
+	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')
@@ -1215,6 +1301,7 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 	next_stat := Skill_Stat{
 		usage_count       = next_count,
 		last_used_ts      = now_unix,
+		first_seen_ts     = cur.first_seen_ts,
 		graduated_version = grad_ver,
 		version_uses      = ver_uses,
 		last_version      = meta.version,

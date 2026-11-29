@@ -204,6 +204,9 @@ Review_Digest.session_id
 Review_Run.harness
 Review_Run.project
 Review_Run.session_id
+Rule_Approve.proposal_id
+Rule_List.status
+Rule_Propose.target_kind
 Session_Info.pi_session_id
 Session_Info.to
 Set_Agent_Model.model

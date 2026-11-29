@@ -698,6 +698,9 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/ledger.odin", "ledger_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/review_loop.odin", "review_budget_load", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-budget.json (0600, REVIEW_BUDGET_FILE_MAX)
 		{"src/core/skills.odin", "skills_stats_load_locked", "jg.parse_string", "", ""}, // local metrics/skill-stats.json (0600, size-capped)
+		{"src/core/instruction_rules.odin", "rule_store_load_locked", "jg.parse_string", "", ""}, // local metrics/instruction-rules.json (0600, RULE_STORE_MAX_BYTES)
+		{"src/core/curator.odin", "curator_state_load_locked", "jg.parse_string", "", ""}, // local metrics/curator-state.json (0600, CURATOR_STATE_MAX_BYTES)
+		{"src/core/curator.odin", "curator_read_skill_usage", "jg.parse_string", "", ""}, // local metrics/skill-usage.jsonl (0600, CURATOR_USAGE_LOG_MAX_BYTES)
 		{"src/core/socket.odin", "tokens_load", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},

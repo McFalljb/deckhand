@@ -1424,6 +1424,73 @@ ledger_recent_agent_undo_stats :: proc(since_ts: i64) -> (total_agent_changes, r
 	return
 }
 
+Ledger_Kind_Weekly_Stat :: struct {
+	total:     int,
+	reverted:  int,
+	undo_rate: f64,
+}
+
+// Aggregates recorded changes and matched reverts over [since_ts, +inf) broken down by Ledger_Kind,
+// excluding baselines, aux:, ARCHIVE.md, FORGOTTEN.md, and papercuts.
+@(private = "package")
+ledger_weekly_kind_stats :: proc(since_ts: i64) -> (stats: [Ledger_Kind]Ledger_Kind_Weekly_Stat) {
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+
+	is_excluded :: proc(ch: Ledger_Change, since_ts: i64) -> bool {
+		if ch.ts < since_ts do return true
+		if ch.who == "baseline" do return true
+		if strings.has_prefix(ch.diff_summary, "aux:") do return true
+		if ch.kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" ||
+			ch.entry_id == "memory:FORGOTTEN.md" ||
+			strings.has_prefix(ch.entry_id, "memory:papercuts/")) {
+			return true
+		}
+		return false
+	}
+
+	recorded_ids := make(map[u64]Ledger_Kind, 32, context.temp_allocator)
+	entry_remaining := make(map[string]int, 16, context.temp_allocator)
+	counted_reverted := make(map[u64]bool, 16, context.temp_allocator)
+
+	for ch in ledger_store.data.changes {
+		if is_excluded(ch, since_ts) do continue
+		if ch.action != .Recorded do continue
+		stats[ch.kind].total += 1
+		recorded_ids[ch.change_id] = ch.kind
+		entry_remaining[ch.entry_id] += 1
+	}
+
+	for ch in ledger_store.data.changes {
+		if is_excluded(ch, since_ts) do continue
+		if ch.action != .Reverted do continue
+		if strings.has_prefix(ch.why, "reverted change #") {
+			if target_cid, ok := strconv.parse_u64(ch.why[len("reverted change #"):]); ok {
+				if kind, found := recorded_ids[target_cid]; found && !counted_reverted[target_cid] {
+					counted_reverted[target_cid] = true
+					stats[kind].reverted += 1
+					if entry_remaining[ch.entry_id] > 0 {
+						entry_remaining[ch.entry_id] -= 1
+					}
+				}
+				continue
+			}
+		}
+		if entry_remaining[ch.entry_id] > 0 {
+			entry_remaining[ch.entry_id] -= 1
+			stats[ch.kind].reverted += 1
+		}
+	}
+
+	for k in Ledger_Kind {
+		if stats[k].total > 0 {
+			stats[k].undo_rate = f64(stats[k].reverted) / f64(stats[k].total)
+		}
+	}
+	return stats
+}
+
 // ---- command handlers ----
 
 apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {

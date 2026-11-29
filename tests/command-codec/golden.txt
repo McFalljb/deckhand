@@ -10773,6 +10773,198 @@ Set_Review_Budget.c	dump	Set_Review_Budget{tokens=-3}
 Set_Review_Budget.c	p.wire	err missing field tokens
 Set_Review_Budget.c	ui.wire	=p.wire
 Set_Review_Budget.c	clone	same
+Curator_Report.zero	log	{"type":"curator_report"}
+Curator_Report.zero	red	=log
+Curator_Report.zero	wire	=log
+Curator_Report.zero	var	{"curator_report":{"apply_archival":false}}
+Curator_Report.zero	dump	Curator_Report{apply_archival=false}
+Curator_Report.zero	p.wire	=dump
+Curator_Report.zero	ui.wire	=p.wire
+Curator_Report.zero	clone	same
+Curator_Report.a	log	{"type":"curator_report","apply_archival":true}
+Curator_Report.a	red	=log
+Curator_Report.a	wire	=log
+Curator_Report.a	var	{"curator_report":{"apply_archival":true}}
+Curator_Report.a	dump	Curator_Report{apply_archival=true}
+Curator_Report.a	p.wire	=dump
+Curator_Report.a	ui.wire	=p.wire
+Curator_Report.a	clone	same
+Curator_Report.b	log	{"type":"curator_report"}
+Curator_Report.b	red	=log
+Curator_Report.b	wire	=log
+Curator_Report.b	var	{"curator_report":{"apply_archival":false}}
+Curator_Report.b	dump	Curator_Report{apply_archival=false}
+Curator_Report.b	p.wire	=dump
+Curator_Report.b	ui.wire	=p.wire
+Curator_Report.b	clone	same
+Curator_Report.c	log	{"type":"curator_report"}
+Curator_Report.c	red	=log
+Curator_Report.c	wire	=log
+Curator_Report.c	var	{"curator_report":{"apply_archival":false}}
+Curator_Report.c	dump	Curator_Report{apply_archival=false}
+Curator_Report.c	p.wire	=dump
+Curator_Report.c	ui.wire	=p.wire
+Curator_Report.c	clone	same
+Rule_List.zero	log	{"type":"rule_list"}
+Rule_List.zero	red	=log
+Rule_List.zero	wire	=log
+Rule_List.zero	var	{"rule_list":{"status":""}}
+Rule_List.zero	dump	Rule_List{status=""}
+Rule_List.zero	p.wire	=dump
+Rule_List.zero	ui.wire	=p.wire
+Rule_List.zero	clone	same
+Rule_List.a	log	{"type":"rule_list","status":"s1011 \"q\\\" \n\t ✓"}
+Rule_List.a	red	=log
+Rule_List.a	wire	=log
+Rule_List.a	var	{"rule_list":{"status":"s1011 \"q\\\" \n\t ✓"}}
+Rule_List.a	dump	Rule_List{status="s1011 \"q\\\" \n\t ✓"}
+Rule_List.a	p.wire	=dump
+Rule_List.a	ui.wire	=p.wire
+Rule_List.a	clone	same
+Rule_List.b	log	{"type":"rule_list","status":"https://user:pw@host1011.example/p?q=1#f"}
+Rule_List.b	red	=log
+Rule_List.b	wire	=log
+Rule_List.b	var	{"rule_list":{"status":"https://user:pw@host1011.example/p?q=1#f"}}
+Rule_List.b	dump	Rule_List{status="https://user:pw@host1011.example/p?q=1#f"}
+Rule_List.b	p.wire	=dump
+Rule_List.b	ui.wire	=p.wire
+Rule_List.b	clone	same
+Rule_List.c	log	{"type":"rule_list","status":"https://user:pass@host1011.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1011#frag"}
+Rule_List.c	red	=log
+Rule_List.c	wire	=log
+Rule_List.c	var	{"rule_list":{"status":"https://user:pass@host1011.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1011#frag"}}
+Rule_List.c	dump	Rule_List{status="https://user:pass@host1011.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1011#frag"}
+Rule_List.c	p.wire	=dump
+Rule_List.c	ui.wire	=p.wire
+Rule_List.c	clone	same
+Rule_Propose.zero	log	{"type":"rule_propose","target_kind":"","target_file":"","add_lines":[],"evidence":"","target_friction":""}
+Rule_Propose.zero	red	{"type":"rule_propose","target_kind":"","target_file":"<path>","add_lines":0,"evidence":"<redacted 0 bytes>","target_friction":"<redacted 0 bytes>"}
+Rule_Propose.zero	wire	=log
+Rule_Propose.zero	var	{"rule_propose":{"target_kind":"","target_file":"","project_id":0,"add_lines":[],"remove_lines":[],"evidence":"","target_friction":"","baseline_rate":0,"why":""}}
+Rule_Propose.zero	dump	Rule_Propose{target_kind="", target_file="", project_id=0, add_lines=nil, remove_lines=nil, evidence="", target_friction="", baseline_rate=0, why=""}
+Rule_Propose.zero	p.wire	=dump
+Rule_Propose.zero	ui.wire	=p.wire
+Rule_Propose.zero	clone	same
+Rule_Propose.a	log	{"type":"rule_propose","target_kind":"s1014 \"q\\\" \n\t ✓","target_file":"s1015 \"q\\\" \n\t ✓","project_id":17,"add_lines":["s1018 \"q\\\" \n\t ✓","s1019 \"q\\\" \n\t ✓"],"remove_lines":["s1021 \"q\\\" \n\t ✓","s1022 \"q\\\" \n\t ✓"],"evidence":"s1023 \"q\\\" \n\t ✓","target_friction":"s1024 \"q\\\" \n\t ✓","baseline_rate":1025.25,"why":"s1026 \"q\\\" \n\t ✓"}
+Rule_Propose.a	red	{"type":"rule_propose","target_kind":"s1014 \"q\\\" \n\t ✓","target_file":"<path>","project_id":17,"add_lines":2,"remove_lines":2,"evidence":"<redacted 17 bytes>","target_friction":"<redacted 17 bytes>","baseline_rate":1025.25,"why":"<redacted 17 bytes>"}
+Rule_Propose.a	wire	=log
+Rule_Propose.a	var	{"rule_propose":{"target_kind":"s1014 \"q\\\" \n\t ✓","target_file":"s1015 \"q\\\" \n\t ✓","project_id":17,"add_lines":["s1018 \"q\\\" \n\t ✓","s1019 \"q\\\" \n\t ✓"],"remove_lines":["s1021 \"q\\\" \n\t ✓","s1022 \"q\\\" \n\t ✓"],"evidence":"s1023 \"q\\\" \n\t ✓","target_friction":"s1024 \"q\\\" \n\t ✓","baseline_rate":1025.25,"why":"s1026 \"q\\\" \n\t ✓"}}
+Rule_Propose.a	dump	Rule_Propose{target_kind="s1014 \"q\\\" \n\t ✓", target_file="s1015 \"q\\\" \n\t ✓", project_id=17, add_lines=["s1018 \"q\\\" \n\t ✓", "s1019 \"q\\\" \n\t ✓"], remove_lines=["s1021 \"q\\\" \n\t ✓", "s1022 \"q\\\" \n\t ✓"], evidence="s1023 \"q\\\" \n\t ✓", target_friction="s1024 \"q\\\" \n\t ✓", baseline_rate=1025.25, why="s1026 \"q\\\" \n\t ✓"}
+Rule_Propose.a	p.wire	=dump
+Rule_Propose.a	ui.wire	=p.wire
+Rule_Propose.a	clone	same
+Rule_Propose.b	log	{"type":"rule_propose","target_kind":"user:pw@bare1014.example/x","target_file":"shell sh1015: run it","project_id":5000001016,"add_lines":["timer wk1018: wait"],"remove_lines":["shell sh1020: run it"],"evidence":"https://user:pw@host1021.example/p?q=1#f","target_friction":"subagent","baseline_rate":1023.41234567,"why":"user:pw@bare1024.example/x"}
+Rule_Propose.b	red	{"type":"rule_propose","target_kind":"user:pw@bare1014.example/x","target_file":"<path>","project_id":5000001016,"add_lines":1,"remove_lines":1,"evidence":"<redacted 40 bytes>","target_friction":"<redacted 8 bytes>","baseline_rate":1023.41234567,"why":"<redacted 26 bytes>"}
+Rule_Propose.b	wire	=log
+Rule_Propose.b	var	{"rule_propose":{"target_kind":"user:pw@bare1014.example/x","target_file":"shell sh1015: run it","project_id":5000001016,"add_lines":["timer wk1018: wait"],"remove_lines":["shell sh1020: run it"],"evidence":"https://user:pw@host1021.example/p?q=1#f","target_friction":"subagent","baseline_rate":1023.41234567,"why":"user:pw@bare1024.example/x"}}
+Rule_Propose.b	dump	Rule_Propose{target_kind="user:pw@bare1014.example/x", target_file="shell sh1015: run it", project_id=5000001016, add_lines=["timer wk1018: wait"], remove_lines=["shell sh1020: run it"], evidence="https://user:pw@host1021.example/p?q=1#f", target_friction="subagent", baseline_rate=1023.41234567, why="user:pw@bare1024.example/x"}
+Rule_Propose.b	p.wire	=dump
+Rule_Propose.b	ui.wire	=p.wire
+Rule_Propose.b	clone	same
+Rule_Propose.c	log	{"type":"rule_propose","target_kind":"https://user:pass@host1014.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1014#frag","target_file":"https://user:pass@host1015.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1015#frag","project_id":5000001016,"add_lines":["https://user:pass@host1018.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1018#frag"],"remove_lines":["https://user:pass@host1020.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1020#frag"],"evidence":"https://user:pass@host1021.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1021#frag","target_friction":"https://user:pass@host1022.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1022#frag","baseline_rate":1023.41234567,"why":"https://user:pass@host1024.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1024#frag"}
+Rule_Propose.c	red	{"type":"rule_propose","target_kind":"https://user:pass@host1014.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1014#frag","target_file":"<path>","project_id":5000001016,"add_lines":1,"remove_lines":1,"evidence":"<redacted 119 bytes>","target_friction":"<redacted 119 bytes>","baseline_rate":1023.41234567,"why":"<redacted 119 bytes>"}
+Rule_Propose.c	wire	=log
+Rule_Propose.c	var	{"rule_propose":{"target_kind":"https://user:pass@host1014.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1014#frag","target_file":"https://user:pass@host1015.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1015#frag","project_id":5000001016,"add_lines":["https://user:pass@host1018.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1018#frag"],"remove_lines":["https://user:pass@host1020.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1020#frag"],"evidence":"https://user:pass@host1021.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1021#frag","target_friction":"https://user:pass@host1022.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1022#frag","baseline_rate":1023.41234567,"why":"https://user:pass@host1024.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1024#frag"}}
+Rule_Propose.c	dump	Rule_Propose{target_kind="https://user:pass@host1014.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1014#frag", target_file="https://user:pass@host1015.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1015#frag", project_id=5000001016, add_lines=["https://user:pass@host1018.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1018#frag"], remove_lines=["https://user:pass@host1020.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1020#frag"], evidence="https://user:pass@host1021.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1021#frag", target_friction="https://user:pass@host1022.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1022#frag", baseline_rate=1023.41234567, why="https://user:pass@host1024.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1024#frag"}
+Rule_Propose.c	p.wire	=dump
+Rule_Propose.c	ui.wire	=p.wire
+Rule_Propose.c	clone	same
+Rule_Approve.zero	log	{"type":"rule_approve","proposal_id":""}
+Rule_Approve.zero	red	=log
+Rule_Approve.zero	wire	=log
+Rule_Approve.zero	var	{"rule_approve":{"proposal_id":"","reject":false}}
+Rule_Approve.zero	dump	Rule_Approve{proposal_id="", reject=false}
+Rule_Approve.zero	p.wire	=dump
+Rule_Approve.zero	ui.wire	=p.wire
+Rule_Approve.zero	clone	same
+Rule_Approve.a	log	{"type":"rule_approve","proposal_id":"s1017 \"q\\\" \n\t ✓","reject":true}
+Rule_Approve.a	red	=log
+Rule_Approve.a	wire	=log
+Rule_Approve.a	var	{"rule_approve":{"proposal_id":"s1017 \"q\\\" \n\t ✓","reject":true}}
+Rule_Approve.a	dump	Rule_Approve{proposal_id="s1017 \"q\\\" \n\t ✓", reject=true}
+Rule_Approve.a	p.wire	=dump
+Rule_Approve.a	ui.wire	=p.wire
+Rule_Approve.a	clone	same
+Rule_Approve.b	log	{"type":"rule_approve","proposal_id":"subagent"}
+Rule_Approve.b	red	=log
+Rule_Approve.b	wire	=log
+Rule_Approve.b	var	{"rule_approve":{"proposal_id":"subagent","reject":false}}
+Rule_Approve.b	dump	Rule_Approve{proposal_id="subagent", reject=false}
+Rule_Approve.b	p.wire	=dump
+Rule_Approve.b	ui.wire	=p.wire
+Rule_Approve.b	clone	same
+Rule_Approve.c	log	{"type":"rule_approve","proposal_id":"https://user:pass@host1017.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1017#frag"}
+Rule_Approve.c	red	=log
+Rule_Approve.c	wire	=log
+Rule_Approve.c	var	{"rule_approve":{"proposal_id":"https://user:pass@host1017.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1017#frag","reject":false}}
+Rule_Approve.c	dump	Rule_Approve{proposal_id="https://user:pass@host1017.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1017#frag", reject=false}
+Rule_Approve.c	p.wire	=dump
+Rule_Approve.c	ui.wire	=p.wire
+Rule_Approve.c	clone	same
+Rule_Prune.zero	log	{"type":"rule_prune"}
+Rule_Prune.zero	red	=log
+Rule_Prune.zero	wire	=log
+Rule_Prune.zero	var	{"rule_prune":{"min_age_days":0}}
+Rule_Prune.zero	dump	Rule_Prune{min_age_days=0}
+Rule_Prune.zero	p.wire	=dump
+Rule_Prune.zero	ui.wire	=p.wire
+Rule_Prune.zero	clone	same
+Rule_Prune.a	log	{"type":"rule_prune","min_age_days":21}
+Rule_Prune.a	red	=log
+Rule_Prune.a	wire	=log
+Rule_Prune.a	var	{"rule_prune":{"min_age_days":21}}
+Rule_Prune.a	dump	Rule_Prune{min_age_days=21}
+Rule_Prune.a	p.wire	=dump
+Rule_Prune.a	ui.wire	=p.wire
+Rule_Prune.a	clone	same
+Rule_Prune.b	log	{"type":"rule_prune"}
+Rule_Prune.b	red	=log
+Rule_Prune.b	wire	=log
+Rule_Prune.b	var	{"rule_prune":{"min_age_days":-3}}
+Rule_Prune.b	dump	Rule_Prune{min_age_days=-3}
+Rule_Prune.b	p.wire	ok Rule_Prune{min_age_days=0}
+Rule_Prune.b	ui.wire	=p.wire
+Rule_Prune.b	clone	same
+Rule_Prune.c	log	{"type":"rule_prune"}
+Rule_Prune.c	red	=log
+Rule_Prune.c	wire	=log
+Rule_Prune.c	var	{"rule_prune":{"min_age_days":-3}}
+Rule_Prune.c	dump	Rule_Prune{min_age_days=-3}
+Rule_Prune.c	p.wire	ok Rule_Prune{min_age_days=0}
+Rule_Prune.c	ui.wire	=p.wire
+Rule_Prune.c	clone	same
+Rule_Drift_Lint.zero	log	{"type":"rule_drift_lint"}
+Rule_Drift_Lint.zero	red	=log
+Rule_Drift_Lint.zero	wire	=log
+Rule_Drift_Lint.zero	var	{"rule_drift_lint":{"project_id":0}}
+Rule_Drift_Lint.zero	dump	Rule_Drift_Lint{project_id=0}
+Rule_Drift_Lint.zero	p.wire	=dump
+Rule_Drift_Lint.zero	ui.wire	=p.wire
+Rule_Drift_Lint.zero	clone	same
+Rule_Drift_Lint.a	log	{"type":"rule_drift_lint","project_id":24}
+Rule_Drift_Lint.a	red	=log
+Rule_Drift_Lint.a	wire	=log
+Rule_Drift_Lint.a	var	{"rule_drift_lint":{"project_id":24}}
+Rule_Drift_Lint.a	dump	Rule_Drift_Lint{project_id=24}
+Rule_Drift_Lint.a	p.wire	=dump
+Rule_Drift_Lint.a	ui.wire	=p.wire
+Rule_Drift_Lint.a	clone	same
+Rule_Drift_Lint.b	log	{"type":"rule_drift_lint","project_id":5000001023}
+Rule_Drift_Lint.b	red	=log
+Rule_Drift_Lint.b	wire	=log
+Rule_Drift_Lint.b	var	{"rule_drift_lint":{"project_id":5000001023}}
+Rule_Drift_Lint.b	dump	Rule_Drift_Lint{project_id=5000001023}
+Rule_Drift_Lint.b	p.wire	=dump
+Rule_Drift_Lint.b	ui.wire	=p.wire
+Rule_Drift_Lint.b	clone	same
+Rule_Drift_Lint.c	log	{"type":"rule_drift_lint","project_id":5000001023}
+Rule_Drift_Lint.c	red	=log
+Rule_Drift_Lint.c	wire	=log
+Rule_Drift_Lint.c	var	{"rule_drift_lint":{"project_id":5000001023}}
+Rule_Drift_Lint.c	dump	Rule_Drift_Lint{project_id=5000001023}
+Rule_Drift_Lint.c	p.wire	=dump
+Rule_Drift_Lint.c	ui.wire	=p.wire
+Rule_Drift_Lint.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -11108,6 +11300,12 @@ review_digest	parse.digest	0d69471dbabd7153 51
 review_run	parse.digest	b14557cfdaa7aa78 61
 set_review_enabled	parse.digest	cbefab9fd59128c9 21
 set_review_budget	parse.digest	d37c5488e2758966 21
+curator_report	parse.digest	40d4a0c1e6b4d699 21
+rule_list	parse.digest	b61ced7e59fe69e2 21
+rule_propose	parse.digest	142cddc403c52208 101
+rule_approve	parse.digest	2f0ee4a79ec2538c 31
+rule_prune	parse.digest	1dfbff1430c37be7 21
+rule_drift_lint	parse.digest	1f741d62711f8d1a 21
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

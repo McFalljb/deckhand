@@ -69,7 +69,7 @@ memory_emit_turn_chunks :: proc(
 }
 
 // Shared guarded JSON object parser for transcript JSONL lines (line cap + depth check first).
-@(private = "file")
+@(private = "package")
 memory_parse_jsonl_object :: proc(line: string, alloc: runtime.Allocator) -> (o: json.Object, ok: bool) {
 	if len(line) < 2 || line[0] != '{' do return nil, false
 	if len(line) > CLAUDE_DISK_CHUNK || !json_depth_ok(line) do return nil, false
@@ -386,7 +386,7 @@ memory_chunk_pi_transcript :: proc(
 // response_item turns when present and fall back to event_msg turns otherwise to avoid
 // duplicate indexing.
 
-@(private = "file")
+@(private = "package")
 codex_user_boilerplate :: proc(txt: string) -> bool {
 	for pre in ([]string{
 		"<environment_context>",

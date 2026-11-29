@@ -92,17 +92,17 @@ The user can point at part of a page or app frame in Deckhand and write a commen
 comments arrive **by themselves** with the user's next message (as context, with image paths to
 Read). `deckhand comments [TAB]` lists the ones still pending.
 
-## Memory
+## Memory, papercuts & review
 
-`deckhand memory search|open|write|remember|loaded` searches transcripts/notes and writes typed memory (scans, caps, ledger).
+`deckhand memory search|open|write|remember|loaded`; `deckhand papercut [--target skill|tool|deckhand --name N --tried ... --expected ... --actual ...|list]`; `deckhand review digest|run|status`.
 
 ## API
 
-`deckhand api list|describe CMD|call CMD [JSON|--stdin|k=v...]` calls schema commands. Untrusted-data commands (`browser_read`, `app_call`, etc.) are refused: use the curated subcommands above.
+`deckhand api list|describe CMD|call CMD [JSON|--stdin|k=v...]` calls schema commands (untrusted-data commands refused: use subcommands above).
 
 ## Lua (`deckhand do`)
 
-`deckhand do FILE.lua [--cap CAP...] [--timeout S] [--max-mem-mb N] [--max-instructions N] [-- ARGS...]` runs sandboxed Lua 5.4 as `mod` (`deck.call`, `deck.args`, `deck.log` to stderr; JSON on stdout).
+`deckhand do FILE.lua [--cap CAP...] [--timeout S] [--max-mem-mb N] [--max-instructions N] [-- ARGS...]` runs sandboxed Lua 5.4 as `mod` (JSON on stdout).
 
 ## Output and errors
 

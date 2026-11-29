@@ -435,6 +435,47 @@ export default function memory(pi: ExtensionAPI) {
 				return text(`Remembered in ${fileNameOf(r.file)} (${r.chars}/${r.cap} chars).`);
 			},
 		});
+
+		pi.registerTool({
+			name: "papercut_report",
+			label: "Report a tool/skill/Deckhand papercut",
+			description: "Record a friction report (papercut) for a skill, tool, or Deckhand into Recall-only memory/papercuts/<target_kind>.md (never auto-loaded) for end-of-session review and weekly rollups. Rejects secrets and prompt injection.",
+			promptSnippet: "Report a skill, tool, or Deckhand papercut (Recall-only)",
+			parameters: Type.Object({
+				target_kind: Type.Union([Type.Literal("skill"), Type.Literal("tool"), Type.Literal("deckhand")], { description: "Target category: skill, tool, or deckhand" }),
+				target_name: Type.String({ description: "Identifier or slug of the skill, tool, or Deckhand feature" }),
+				what_tried: Type.String({ description: "What was attempted (no secrets)" }),
+				expected: Type.String({ description: "What was expected to happen" }),
+				actual: Type.String({ description: "What actually happened" }),
+				suggested_fix: Type.Optional(Type.String({ description: "Optional suggested improvement or fix" })),
+				project: Type.Optional(Type.String({ description: "Optional project tag" })),
+				session_id: Type.Optional(Type.String({ description: "Optional session identifier" })),
+			}),
+			async execute(_id, p, signal) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; papercut_report is not allowed.");
+				}
+				if (!hasCoreConnection()) {
+					throw new Error("papercut_report requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "papercut_report",
+					target_kind: p.target_kind,
+					target_name: p.target_name,
+					what_tried: p.what_tried,
+					expected: p.expected,
+					actual: p.actual,
+					harness: "pi",
+					...(typeof p.suggested_fix === "string" && p.suggested_fix ? { suggested_fix: p.suggested_fix } : {}),
+					...(typeof p.project === "string" && p.project ? { project: p.project } : {}),
+					...(typeof p.session_id === "string" && p.session_id ? { session_id: p.session_id } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "papercut_report failed");
+				const d = r.data ?? {};
+				return text(`Recorded papercut ^${d.id} for ${d.target_kind}/${d.target_name} in ${d.file} [recall]`);
+			},
+		});
 	};
 
 	const loadFrozenSnapshot = (): Promise<string | undefined> => {

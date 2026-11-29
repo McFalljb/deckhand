@@ -158,6 +158,13 @@ Open_Session_Cmd.pi_session_id
 Panel_Remove.panel
 Panel_Set.panel
 Panel_Set.title
+Papercut_List.project
+Papercut_List.target_kind
+Papercut_Report.harness
+Papercut_Report.project
+Papercut_Report.session_id
+Papercut_Report.target_kind
+Papercut_Report.target_name
 Pi_Handoff.folder
 Pi_Handoff.pi_session_id
 Pi_Handoff.run
@@ -191,6 +198,12 @@ Restore_Sidebar.pinned_projects
 Restore_Sidebar.pinned_sessions
 Reveal_In_Finder.path
 Reveal_Path.pi_session_id
+Review_Digest.harness
+Review_Digest.project
+Review_Digest.session_id
+Review_Run.harness
+Review_Run.project
+Review_Run.session_id
 Session_Info.pi_session_id
 Session_Info.to
 Set_Agent_Model.model

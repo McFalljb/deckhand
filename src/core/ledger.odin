@@ -29,6 +29,7 @@ import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -1330,6 +1331,97 @@ ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude
 		n += 1
 	}
 	return n
+}
+
+// Counts agent-authored papercut reports recorded within `window_secs` (default 24h)
+// to enforce the daily agent papercut cap.
+@(private = "package")
+papercut_count_recent_agent :: proc(window_secs: i64 = 86400) -> int {
+	now := time.now()._nsec / 1_000_000_000
+	cutoff := now - window_secs
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+	n := 0
+	for ch in ledger_store.data.changes {
+		if ch.kind != .Memory || ch.action != .Recorded || ch.ts < cutoff do continue
+		if ch.who == "user" || ch.who == "baseline" do continue
+		if !strings.has_prefix(ch.entry_id, "memory:papercuts/") do continue
+		n += 1
+	}
+	return n
+}
+
+// Returns the latest recorded change timestamp in the ledger (0 if empty).
+@(private = "package")
+ledger_latest_change_ts :: proc() -> i64 {
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+	latest: i64 = 0
+	for ch in ledger_store.data.changes {
+		if ch.ts > latest do latest = ch.ts
+	}
+	return latest
+}
+
+// Counts agent-authored .Memory and .Skill changes and reverts since `since_ts`
+// for the Atlas review circuit breaker (>30% weekly undo rate auto-pauses learning).
+// Excludes memory:papercuts/, aux:, ARCHIVE.md, FORGOTTEN.md, user edits, and baselines.
+// Counts a .Reverted change ONLY when it reverts an in-window agent-authored .Recorded change
+// (at most once per agent change; never counting undos of user edits, baselines, OOB, or older changes).
+@(private = "package")
+ledger_recent_agent_undo_stats :: proc(since_ts: i64) -> (total_agent_changes, reverted_changes: int) {
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+
+	is_excluded :: proc(ch: Ledger_Change, since_ts: i64) -> bool {
+		if ch.kind != .Memory && ch.kind != .Skill do return true
+		if ch.ts < since_ts do return true
+		if ch.kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" ||
+			ch.entry_id == "memory:FORGOTTEN.md" ||
+			strings.has_prefix(ch.entry_id, "memory:papercuts/") ||
+			strings.has_prefix(ch.diff_summary, "aux:")) {
+			return true
+		}
+		return false
+	}
+
+	agent_change_ids := make(map[u64]bool, 32, context.temp_allocator)
+	agent_entry_remaining := make(map[string]int, 16, context.temp_allocator)
+	counted_reverted_ids := make(map[u64]bool, 16, context.temp_allocator)
+
+	for ch in ledger_store.data.changes {
+		if is_excluded(ch, since_ts) do continue
+		if ch.action != .Recorded do continue
+		if ch.who == "user" || ch.who == "baseline" do continue
+		total_agent_changes += 1
+		agent_change_ids[ch.change_id] = true
+		agent_entry_remaining[ch.entry_id] += 1
+	}
+
+	for ch in ledger_store.data.changes {
+		if is_excluded(ch, since_ts) do continue
+		if ch.action != .Reverted do continue
+		if strings.has_prefix(ch.why, "reverted change #") {
+			if target_cid, ok := strconv.parse_u64(ch.why[len("reverted change #"):]); ok {
+				if agent_change_ids[target_cid] && !counted_reverted_ids[target_cid] {
+					counted_reverted_ids[target_cid] = true
+					reverted_changes += 1
+					if agent_entry_remaining[ch.entry_id] > 0 {
+						agent_entry_remaining[ch.entry_id] -= 1
+					}
+				}
+				continue
+			}
+		}
+		if agent_entry_remaining[ch.entry_id] > 0 {
+			agent_entry_remaining[ch.entry_id] -= 1
+			reverted_changes += 1
+		}
+	}
+	return
 }
 
 // ---- command handlers ----

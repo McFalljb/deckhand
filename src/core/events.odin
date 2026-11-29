@@ -521,6 +521,7 @@ emit_event :: proc(ev: Event) {
 	persist_on_event(e)
 	socket_publish(e, line)
 	window_link_finished(e) // a separate window's own pending command (window_link.odin)
+	review_on_event(e) // Atlas A3: track real session activity for idle/close review triggers (review_loop.odin)
 }
 
 // A subscriber never receives events it caused itself (an agent reacting to

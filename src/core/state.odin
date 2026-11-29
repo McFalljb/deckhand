@@ -364,8 +364,12 @@ Settings :: struct {
 	dial_atlas_skills: Safety_Dial, // default .Balanced
 	atlas_learns:      bool,        // master switch for Atlas learning loop (default false)
 	mods_enabled:      bool,        // master switch for Lua mods (default false)
-	learning_paused:   bool,        // emergency pause for learning writers (default false)
-	mods_paused:       bool,        // emergency pause for Lua mods (default false)
+	learning_paused:     bool,      // emergency pause for learning writers (default false)
+	learning_resumed_ts: i64,       // Unix ts when user last resumed learning (watermark for circuit breaker)
+	mods_paused:         bool,      // emergency pause for Lua mods (default false)
+	// Atlas A3 end-of-session review loop settings (review_loop.odin; #192 A3)
+	review_disabled:           bool, // default false (enabled when atlas_learns is on)
+	review_daily_token_budget: int,  // 0 = REVIEW_DAILY_TOKEN_BUDGET_DEFAULT (50_000)
 }
 
 // Left column sections, each sorted on its own.

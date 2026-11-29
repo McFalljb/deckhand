@@ -311,7 +311,12 @@ fs_inside_other_root :: proc(path: string, roots: []string) -> bool {
 fs_check_write :: proc(path: string, caller: Caller) -> (abs, root: string, err: string) {
 	abs, root, err = fs_check(path, caller)
 	if err != "" && caller.kind == .UI {
-		if p, ok := settings_editable(fs_abs(path, caller)); ok do return p, "", ""
+		if p, ok := settings_editable(fs_abs(path, caller)); ok {
+			abs, root, err = p, "", ""
+		}
+	}
+	if err == "" && !review_prompt_write_allowed(caller, abs) {
+		return "", "", "only the local user can modify Atlas review prompts under prompts/"
 	}
 	return
 }

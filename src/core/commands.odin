@@ -865,6 +865,13 @@ Command :: union {
 	Set_Mods_Enabled,
 	Set_Learning_Paused,
 	Set_Mods_Paused,
+	// Atlas A3 end-of-session review loop & papercuts (review_loop.odin; #192 A3)
+	Papercut_Report,
+	Papercut_List,
+	Review_Digest,
+	Review_Run,
+	Set_Review_Enabled,
+	Set_Review_Budget,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -988,7 +995,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Loaded: q3 = true // retrieved transcript/note excerpts & Loaded snapshot: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin)
+	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest: q3 = true // retrieved transcript/note excerpts, Loaded snapshot, papercut list & review digest: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1686,6 +1693,18 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_set_learning_paused(c, caller)
 	case Set_Mods_Paused:
 		return apply_set_mods_paused(c, caller)
+	case Papercut_Report:
+		return papercut_report_apply(c, caller)
+	case Papercut_List:
+		return papercut_list_apply(c, caller)
+	case Review_Digest:
+		return review_digest_apply(c, caller)
+	case Review_Run:
+		return review_run_apply(c, caller)
+	case Set_Review_Enabled:
+		return apply_set_review_enabled(c)
+	case Set_Review_Budget:
+		return apply_set_review_budget(c)
 	case Job_Sheet:
 		return window_job_sheet(c, caller) // the sheet is the window's (ui_job_sheet.odin)
 	case Copy_Path:
@@ -2682,6 +2701,7 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 	closed_project := s.project_id
 	closed_harness := event_session_harness(s)
 	closed_is_chat := open_session_is_chat(s)
+	closed_cwd := strings.clone(s.cwd, context.temp_allocator)
 	for &tab in s.tabs {
 		claude_tab_gone(&tab)
 		tab_free_kind(&tab)
@@ -2712,6 +2732,7 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 		}
 	}
 	emit_session_closed(id, closed_project, closed_harness, closed_is_chat, reason)
+	review_on_session_closed(id, closed_harness, closed_cwd)
 }
 
 forget_confirmations_for :: proc(tab_id: u64) {

@@ -220,6 +220,9 @@ file_save_apply :: proc(c: File_Save, caller: Caller) -> Result {
 	if err != "" do return fail(err)
 	// Codex's hooks: shown, never written (codex_view_only), as in the window's editor
 	if codex_view_only(p) || codex_view_only(strings.concatenate({strings.trim_right(dir, "/"), "/", name}, context.temp_allocator)) do return fail("Codex's hooks are read-only here")
+	if !review_prompt_write_allowed(caller, p) || !review_prompt_write_allowed(caller, strings.concatenate({strings.trim_right(dir, "/"), "/", name}, context.temp_allocator)) {
+		return fail("only the local user can modify Atlas review prompts under prompts/")
+	}
 	when TEST_HOOKS {
 		if web_file_save_race != nil do web_file_save_race() // tests: a folder swapped after the check
 	}
@@ -231,6 +234,7 @@ file_save_apply :: proc(c: File_Save, caller: Caller) -> Result {
 	if at := fd_real_path(dirfd); at != "" {
 		full := strings.concatenate({strings.trim_right(at, "/"), "/", name}, context.temp_allocator)
 		if codex_view_only(full) do return fail("Codex's hooks are read-only here")
+		if !review_prompt_write_allowed(caller, full) do return fail("only the local user can modify Atlas review prompts under prompts/")
 		if settings_credential(full) do return fail(CREDENTIAL_REFUSED)
 	} else do return fail("cannot tell where its folder is")
 	// an existing regular file only (a new one: create_file), as it is now

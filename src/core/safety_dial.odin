@@ -103,13 +103,19 @@ apply_set_mods_enabled :: proc(c: Set_Mods_Enabled) -> (Result, bool) {
 	return {ok = true}, true
 }
 
-apply_set_learning_paused :: proc(c: Set_Learning_Paused) -> (Result, bool) {
+apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Result, bool) {
+	if !c.paused && caller.kind != .Internal && (caller_from_hub(caller) || caller_from_web(caller)) {
+		return fail("only the local user can resume learning"), false
+	}
 	if state.settings.learning_paused == c.paused do return {ok = true}, false
 	state.settings.learning_paused = c.paused
 	return {ok = true}, true
 }
 
-apply_set_mods_paused :: proc(c: Set_Mods_Paused) -> (Result, bool) {
+apply_set_mods_paused :: proc(c: Set_Mods_Paused, caller: Caller) -> (Result, bool) {
+	if !c.paused && caller.kind != .Internal && (caller_from_hub(caller) || caller_from_web(caller)) {
+		return fail("only the local user can resume mods"), false
+	}
 	if state.settings.mods_paused == c.paused do return {ok = true}, false
 	state.settings.mods_paused = c.paused
 	return {ok = true}, true

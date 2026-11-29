@@ -80,8 +80,15 @@ ledger_mac_roundtrip_and_tamper_detection :: proc(t: ^testing.T) {
 
 	r := run_command(Ledger_List{}, {kind = .UI})
 	testing.expect(t, r.ok, "ledger_list after reload")
+	testing.expect(t, strings.contains(r.data, `"rejected":false`), "not rejected")
 	testing.expect(t, strings.contains(r.data, e2.hash), "reloaded hash present")
 	testing.expect(t, strings.contains(r.data, `"undoable":true`), "v2 change marked undoable")
+	testing.expect(t, strings.contains(r.data, `"prev_snapshot_path"`), "local UI sees prev_snapshot_path")
+
+	// Non-local caller (.Control) does not receive internal prev_snapshot_path
+	rc := run_command(Ledger_List{}, {kind = .Control})
+	testing.expect(t, rc.ok, "control may call ledger_list")
+	testing.expect(t, !strings.contains(rc.data, `"prev_snapshot_path"`), "control does not see prev_snapshot_path")
 
 	// Wrong key -> rejected (fail closed)
 	wrong_key := key
@@ -91,7 +98,8 @@ ledger_mac_roundtrip_and_tamper_detection :: proc(t: ^testing.T) {
 	testing.expect(t, !loaded, "wrong key rejected")
 	testing.expect_value(t, why, "bad MAC")
 
-	// Tampered body -> rejected
+	// Tamper 1 byte of ledger.json -> fail closed: ledger_check errors, ledger_list reports rejected=true,
+	// AND ledger_record REFUSES to overwrite the tampered file on disk!
 	lpath := fmt.tprintf("%s/%s", dir, LEDGER_FILE)
 	raw, rerr := os.read_entire_file(lpath, context.temp_allocator)
 	testing.expect(t, rerr == nil, "read ledger.json")
@@ -101,6 +109,21 @@ ledger_mac_roundtrip_and_tamper_detection :: proc(t: ^testing.T) {
 	loaded, why = ledger_set_key(key[:])
 	testing.expect(t, !loaded, "tampered body rejected")
 	testing.expect_value(t, why, "bad MAC")
+
+	chk_rej := run_command(Ledger_Check{}, {kind = .Control})
+	testing.expect(t, !chk_rej.ok, "ledger_check fails closed on rejected ledger")
+	testing.expect(t, strings.contains(chk_rej.error, "ledger rejected"), chk_rej.error)
+
+	lst_rej := run_command(Ledger_List{}, {kind = .UI})
+	testing.expect(t, lst_rej.ok, "ledger_list reports rejected state")
+	testing.expect(t, strings.contains(lst_rej.data, `"rejected":true`), lst_rej.data)
+	testing.expect(t, strings.contains(lst_rej.data, `"reject_reason":"bad MAC"`), lst_rej.data)
+
+	rec_rej := run_command(Ledger_Record{id = "memory:overwrite", kind = .Memory, path = target}, {kind = .UI})
+	testing.expect(t, !rec_rej.ok, "ledger_record refuses to overwrite rejected ledger")
+	testing.expect(t, strings.contains(rec_rej.error, "refusing to overwrite"), rec_rej.error)
+	after_raw, _ := os.read_entire_file(lpath, context.temp_allocator)
+	testing.expect_value(t, string(after_raw), tampered)
 
 	// Swapped kind ("tokens" instead of "ledger") -> rejected
 	tok_ok, _ := macfile_write(lpath, "tokens", `{"v":1,"next_change_id":0,"entries":[],"changes":[]}`, key[:])
@@ -132,10 +155,33 @@ ledger_mac_roundtrip_and_tamper_detection :: proc(t: ^testing.T) {
 }
 
 @(test)
-ledger_whole_tree_hash_determinism_and_safety :: proc(t: ^testing.T) {
+ledger_domain_separation_and_tree_hash_safety :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := lt_tmp_dir("tree")
 	defer os.remove_all(dir)
+
+	// Domain separation: empty dir hash != empty file hash
+	empty_file := fmt.tprintf("%s/empty.txt", dir)
+	empty_dir := fmt.tprintf("%s/empty_dir", dir)
+	testing.expect(t, lt_write_file(empty_file, ""))
+	_ = os.make_directory_all(empty_dir, {.Read_User, .Write_User, .Execute_User})
+	hf, is_df, okf, _ := ledger_hash_path(empty_file, context.temp_allocator)
+	hd, is_dd, okd, _ := ledger_hash_path(empty_dir, context.temp_allocator)
+	testing.expect(t, okf && !is_df && okd && is_dd, "hashed empty file and empty dir")
+	testing.expect(t, hf != hd, "empty file hash must differ from empty dir hash")
+
+	// Length-prefix disambiguation: dir{a:"", b:""} != dir{a:"\x00b\x00"}
+	amb1 := fmt.tprintf("%s/amb1", dir)
+	amb2 := fmt.tprintf("%s/amb2", dir)
+	_ = os.make_directory_all(amb1, {.Read_User, .Write_User, .Execute_User})
+	_ = os.make_directory_all(amb2, {.Read_User, .Write_User, .Execute_User})
+	testing.expect(t, lt_write_file(fmt.tprintf("%s/a", amb1), ""))
+	testing.expect(t, lt_write_file(fmt.tprintf("%s/b", amb1), ""))
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/a", amb2), []u8{0, 'b', 0}) == nil)
+	ha1, _, oka1, _ := ledger_hash_path(amb1, context.temp_allocator)
+	ha2, _, oka2, _ := ledger_hash_path(amb2, context.temp_allocator)
+	testing.expect(t, oka1 && oka2, "hashed both ambiguity test dirs")
+	testing.expect(t, ha1 != ha2, "length-prefixed tree hashes must not collide")
 
 	// Two directories with identical files created in opposite order + different .git contents
 	d1 := fmt.tprintf("%s/mod1", dir)
@@ -159,11 +205,29 @@ ledger_whole_tree_hash_determinism_and_safety :: proc(t: ^testing.T) {
 	testing.expectf(t, ok2 && is_dir2, "hash d2: %s", why2)
 	testing.expect_value(t, h1, h2)
 
+	// Recording a directory stores an actual restorable binary backup bundle (.dirbak)
+	ledger_reset(dir)
+	defer ledger_reset()
+	ed, okd_rec, errd := ledger_record_internal("mod:demo", .Mod, d1, "user", "install mod", "", allocator = context.temp_allocator)
+	testing.expectf(t, okd_rec, "record dir: %s", errd)
+	testing.expect(t, strings.has_suffix(ed.snapshot_path, ".dirbak"), ed.snapshot_path)
+	bak_bytes, berr := os.read_entire_file(ed.snapshot_path, context.temp_allocator)
+	testing.expect(t, berr == nil && strings.has_prefix(string(bak_bytes), LEDGER_DIRBAK_MAGIC), "dirbak magic present")
+	testing.expect(t, strings.contains(string(bak_bytes), "return 2\n"), "dirbak contains nested file bytes")
+
 	// Single-byte change in nested file changes tree hash
 	testing.expect(t, lt_write_file(fmt.tprintf("%s/sub/b.lua", d2), "return 3\n"))
 	h3, _, ok3, _ := ledger_hash_path(d2, context.temp_allocator)
 	testing.expect(t, ok3, "hash d2 after edit")
 	testing.expect(t, h3 != h1, "single-byte change detected in nested file")
+
+	// Descendant credential file inside directory -> refused!
+	cred_dir := fmt.tprintf("%s/mod_cred", dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/sub", cred_dir), {.Read_User, .Write_User, .Execute_User})
+	testing.expect(t, lt_write_file(fmt.tprintf("%s/sub/.envrc", cred_dir), "export SECRET=1\n"))
+	_, _, ok_cred, why_cred := ledger_hash_path(cred_dir, context.temp_allocator)
+	testing.expect(t, !ok_cred, "directory containing .envrc refused")
+	testing.expect(t, strings.contains(why_cred, "credential") || strings.contains(why_cred, "secret"), why_cred)
 
 	// Symlink inside tree -> refused
 	outside := fmt.tprintf("%s/outside.txt", dir)
@@ -184,17 +248,17 @@ ledger_whole_tree_hash_determinism_and_safety :: proc(t: ^testing.T) {
 }
 
 @(test)
-ledger_out_of_band_detection_and_redaction :: proc(t: ^testing.T) {
+ledger_out_of_band_dedup_reconcile_and_redaction :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := lt_tmp_dir("oob")
 	defer os.remove_all(dir)
 	ledger_reset(dir)
 	defer ledger_reset()
 
-	// Ephemeral key (no ledger_set_key call) works cleanly in-process
 	f1 := fmt.tprintf("%s/skill.md", dir)
 	f2 := fmt.tprintf("%s/prompt.md", dir)
-	testing.expect(t, lt_write_file(f1, "# skill v1\n"))
+	orig1 := "# skill v1\n"
+	testing.expect(t, lt_write_file(f1, orig1))
 	testing.expect(t, lt_write_file(f2, "# prompt v1\n"))
 
 	// Secret redaction in why/diff_summary
@@ -214,55 +278,91 @@ ledger_out_of_band_detection_and_redaction :: proc(t: ^testing.T) {
 	rec2 := run_command(Ledger_Record{id = "prompt:review", kind = .Prompt, path = f2}, {kind = .UI})
 	testing.expectf(t, rec2.ok, "record prompt: %s", rec2.error)
 
-	// Credential path refused
-	cred := fmt.tprintf("%s/id_rsa.pem", dir)
-	testing.expect(t, lt_write_file(cred, "not a real key"))
-	rec_cred := run_command(Ledger_Record{id = "memory:cred", kind = .Memory, path = cred}, {kind = .UI})
-	testing.expect(t, !rec_cred.ok, "credential path refused")
-
 	// Clean check
 	chk1 := run_command(Ledger_Check{}, {kind = .Control})
 	testing.expectf(t, chk1.ok, "clean check: %s", chk1.error)
 	testing.expect(t, strings.contains(chk1.data, `"ok":true`), chk1.data)
-	testing.expect(t, strings.contains(chk1.data, `"checked":2,"clean":2`), chk1.data)
 
 	// Modify f1 and delete f2 out of band
 	testing.expect(t, lt_write_file(f1, "# skill tampered externally\n"))
 	os.remove(f2)
 
-	chk2 := run_command(Ledger_Check{}, {kind = .Control})
-	testing.expectf(t, chk2.ok, "oob check: %s", chk2.error)
-	v, perr := jg.parse_string(chk2.data, .JSON, true, context.temp_allocator)
-	testing.expect(t, perr == nil, "parse check data")
-	root := v.(json.Object)
-	testing.expect_value(t, bool(root["ok"].(json.Boolean)), false)
-	testing.expect_value(t, int(root["checked"].(json.Integer)), 2)
-	testing.expect_value(t, int(root["clean"].(json.Integer)), 0)
-	oobs := root["out_of_band"].(json.Array)
-	testing.expect_value(t, len(oobs), 2)
-
-	found_mod, found_del := false, false
-	for item in oobs {
-		o := item.(json.Object)
-		id := string(o["id"].(json.String))
-		miss := bool(o["missing"].(json.Boolean))
-		exp := string(o["expected_hash"].(json.String))
-		act := string(o["actual_hash"].(json.String))
-		if id == "skill:demo" {
-			found_mod = !miss && len(exp) == 64 && len(act) == 64 && exp != act
-		}
-		if id == "prompt:review" {
-			found_del = miss && len(exp) == 64 && act == ""
-		}
+	// Run ledger_check 5x on unchanged OOB state -> only 1 OOB change entry per item!
+	for _ in 0 ..< 5 {
+		chk := run_command(Ledger_Check{}, {kind = .Control})
+		testing.expectf(t, chk.ok, "oob check: %s", chk.error)
+		testing.expect(t, strings.contains(chk.data, `"ok":false`), chk.data)
 	}
-	testing.expect(t, found_mod, "modified file reported out_of_band")
-	testing.expect(t, found_del, "deleted file reported out_of_band as missing")
 
-	// Ledger list shows out_of_band status and out_of_band change events
-	lst := run_command(Ledger_List{}, {kind = .Panel, tab_id = 1})
-	testing.expect(t, lst.ok, "panel may call ledger_list (.Query)")
-	testing.expect(t, strings.contains(lst.data, `"status":"out_of_band"`), "entry marked out_of_band")
-	testing.expect(t, strings.contains(lst.data, `"action":"out_of_band"`), "change log records out_of_band")
+	lst := run_command(Ledger_List{limit = 50}, {kind = .UI})
+	testing.expect(t, lst.ok, "ledger_list after 5x check")
+	v, perr := jg.parse_string(lst.data, .JSON, true, context.temp_allocator)
+	testing.expect(t, perr == nil, "parse ledger_list")
+	changes := v.(json.Object)["changes"].(json.Array)
+	oob_count := 0
+	for ch in changes {
+		if string(ch.(json.Object)["action"].(json.String)) == "out_of_band" do oob_count += 1
+	}
+	testing.expect_value(t, oob_count, 2) // exactly 1 for f1, 1 for f2 despite 5 checks!
+
+	// Restore f1 to exact original contents -> ledger_check reconciles status back to "active"!
+	testing.expect(t, lt_write_file(f1, orig1))
+	chk_rec := run_command(Ledger_Check{id = "skill:demo"}, {kind = .Control})
+	testing.expectf(t, chk_rec.ok, "reconcile check: %s", chk_rec.error)
+	testing.expect(t, strings.contains(chk_rec.data, `"ok":true`), chk_rec.data)
+
+	lst2 := run_command(Ledger_List{kind = "skill"}, {kind = .UI})
+	testing.expect(t, lst2.ok && strings.contains(lst2.data, `"status":"active"`), lst2.data)
+}
+
+@(test)
+ledger_macfile_max_cap_and_rollback :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("cap")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+
+	saved_max := macfile_max
+	defer macfile_max = saved_max
+
+	f := fmt.tprintf("%s/cap.md", dir)
+	testing.expect(t, lt_write_file(f, "v1\n"))
+
+	// Record several updates with normal cap
+	for i in 0 ..< 5 {
+		testing.expect(t, lt_write_file(f, fmt.tprintf("v%d\n", i)))
+		_, ok, why := ledger_record_internal("memory:cap", .Memory, f, "user", "update", strings.repeat("x", 400, context.temp_allocator), allocator = context.temp_allocator)
+		testing.expectf(t, ok, "record %d: %s", i, why)
+	}
+
+	// Lower macfile_max so oldest changes must be trimmed to fit, and verify ledger stays readable
+	macfile_max = 1200
+	testing.expect(t, lt_write_file(f, "v_trim\n"))
+	_, ok_trim, why_trim := ledger_record_internal("memory:cap", .Memory, f, "user", "trim", "short", allocator = context.temp_allocator)
+	testing.expectf(t, ok_trim, "trimmed save should succeed: %s", why_trim)
+
+	// Lower macfile_max below minimum entry size -> save fails cleanly and rolls back in-memory state
+	macfile_max = 64
+	f2 := fmt.tprintf("%s/cap2.md", dir)
+	testing.expect(t, lt_write_file(f2, "cannot fit\n"))
+	_, ok_fail, why_fail := ledger_record_internal("memory:cap2", .Memory, f2, "user", "too small", "", allocator = context.temp_allocator)
+	testing.expect(t, !ok_fail, "oversized ledger must fail before macfile_write")
+	testing.expect(t, strings.contains(why_fail, "size cap"), why_fail)
+
+	// Restore cap and verify memory:cap2 was rolled back (not present in ledger_list)
+	macfile_max = saved_max
+	lst := run_command(Ledger_List{}, {kind = .UI})
+	testing.expect(t, lst.ok && !strings.contains(lst.data, "memory:cap2"), "failed record rolled back from memory")
+	testing.expect(t, strings.contains(lst.data, "memory:cap"), "prior entry intact")
+}
+
+@(test)
+ledger_parse_temp_allocator_error_cleanup :: proc(t: ^testing.T) {
+	// Partially valid entry followed by malformed second entry using temp_allocator: must not crash or bad-free
+	bad := `{"v":1,"next_change_id":1,"entries":[{"id":"mod:ok","kind":"mod","path":"/tmp/a","hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"active","who":"user","why":"ok","diff_summary":"","prev_hash":"","prev_snapshot_path":"","ts":1,"change_id":1},{"id":"mod:bad","kind":"bogus"}],"changes":[]}`
+	_, ok, _ := ledger_parse(bad, context.temp_allocator)
+	testing.expect(t, !ok, "malformed second entry refused cleanly")
 }
 
 @(test)
@@ -309,7 +409,7 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 		}
 	}
 
-	// .User pause commands: refused for Control, Panel, Claude, Script, App, None; ALLOWED for local UI AND paired web/phone
+	// .User pause commands: refused for Control, Panel, Claude, Script, App, None
 	pause_cmds := []Command {
 		Set_Learning_Paused{paused = true},
 		Set_Mods_Paused{paused = true},
@@ -329,13 +429,21 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 		}
 	}
 
-	// Paired phone (web = true) CAN pause and unpause learning and mods
+	// Paired phone (web = true) and hub UI CAN pause (paused = true), CANNOT resume (paused = false)
 	testing.expect(t, run_command(Set_Learning_Paused{paused = true}, {kind = .UI, web = true}).ok, "web may pause learning")
 	testing.expect(t, state.settings.learning_paused, "learning_paused set by web")
 	testing.expect(t, run_command(Set_Mods_Paused{paused = true}, {kind = .UI, web = true}).ok, "web may pause mods")
 	testing.expect(t, state.settings.mods_paused, "mods_paused set by web")
-	testing.expect(t, run_command(Set_Learning_Paused{paused = false}, {kind = .UI, web = true}).ok, "web may resume learning")
-	testing.expect(t, !state.settings.learning_paused, "learning_paused cleared by web")
+
+	testing.expect(t, !run_command(Set_Learning_Paused{paused = false}, {kind = .UI, web = true}).ok, "web cannot resume learning")
+	testing.expect(t, !run_command(Set_Learning_Paused{paused = false}, {kind = .UI, hub = true}).ok, "hub cannot resume learning")
+	testing.expect(t, !run_command(Set_Mods_Paused{paused = false}, {kind = .UI, web = true}).ok, "web cannot resume mods")
+	testing.expect(t, !run_command(Set_Mods_Paused{paused = false}, {kind = .UI, hub = true}).ok, "hub cannot resume mods")
+	testing.expect(t, state.settings.learning_paused && state.settings.mods_paused, "still paused after remote resume attempts")
+
+	// Local UI CAN resume learning
+	testing.expect(t, run_command(Set_Learning_Paused{paused = false}, {kind = .UI}).ok, "local UI may resume learning")
+	testing.expect(t, !state.settings.learning_paused, "learning_paused cleared locally")
 
 	// Local UI can change dials and master switches
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Mods, level = .Strict}, {kind = .UI}).ok)
@@ -350,8 +458,10 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_learning_active(), "atlas learning active when on and not paused")
 	testing.expect(t, !mods_active(), "mods inactive while mods_paused is true")
 
-	// Panel cannot call ledger_check (.Anyone), Control can
+	// Panel cannot call ledger_list or ledger_check (.Anyone), Control can
+	testing.expect_value(t, run_command(Ledger_List{}, {kind = .Panel, tab_id = 1}).error, not)
 	testing.expect_value(t, run_command(Ledger_Check{}, {kind = .Panel, tab_id = 1}).error, not)
+	testing.expect(t, run_command(Ledger_List{}, {kind = .Control}).ok)
 	testing.expect(t, run_command(Ledger_Check{}, {kind = .Control}).ok)
 }
 

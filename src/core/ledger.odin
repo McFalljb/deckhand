@@ -10,14 +10,19 @@ package core
 //
 // Security properties:
 // - Fail closed on missing/bad MAC, wrong kind, symlinks, FIFOs, oversized or deep JSON.
-// - Whole-tree and single-file hashing uses O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC + fstat S_ISREG
-//   (or S_ISDIR for directories) with depth, entry, and file-size caps; any symlink or special
-//   file inside a hashed tree is refused.
-// - Refuses credential/secret paths and inodes; redacts secrets/emails in why and diff_summary.
-// - Archive-never-delete backup snapshots in <data_dir>/ledger-backups/ (0700 dir, 0600 files,
-//   O_EXCL | O_NOFOLLOW | O_CLOEXEC) so one-click Undo can restore prior versions cleanly.
-// - Out-of-band edit detection (ledger_check) re-hashes tracked paths on disk and flags
-//   mismatches or missing files without silently trusting external edits.
+//   A rejected/tampered ledger.json is NEVER silently treated as empty or overwritten:
+//   ledger_record refuses, ledger_check fails closed, and ledger_list reports rejected=true.
+// - Domain-separated, length-prefixed SHA-256 for single files vs directories.
+// - Single-FD O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC + openat/fdopendir directory traversal with
+//   depth, entry, and total-byte caps; every descendant regular file is checked against
+//   settings_credential, show_secret, and credential_fd; symlinks and special files are refused.
+// - Single-FD atomic hash + immutable 0600 backup snapshots in <data_dir>/ledger-backups/
+//   (archive-never-delete). Directory backups store actual restorable file bytes up to 4 MiB;
+//   larger trees record undoable=false honestly.
+// - Enforces macfile_max before committing ledger.json and rolls back in-memory state on save
+//   failure.
+// - Out-of-band edit detection (ledger_check) deduplicates repeated OOB events via last_oob_hash
+//   and reconciles status back to active if the exact original content is restored.
 
 import "base:runtime"
 import "core:crypto"
@@ -40,16 +45,22 @@ LEDGER_BACKUPS_DIR :: "ledger-backups"
 LEDGER_VERSION :: 1
 LEDGER_MAX_DEPTH :: 8
 
+LEDGER_FILE_DOMAIN :: "deckhand-ledger-file-v1\x00"
+LEDGER_DIR_DOMAIN :: "deckhand-ledger-dir-v1\x00"
+LEDGER_DIRBAK_MAGIC :: "deckhand-dirbak-v1\x00"
+
 LEDGER_MAX_ENTRIES :: 2048
 LEDGER_MAX_CHANGES :: 500
 LEDGER_ID_MAX :: 256
 LEDGER_WHO_MAX :: 128
 LEDGER_WHY_MAX :: 512
-LEDGER_DIFF_MAX :: 4096
+LEDGER_ENTRY_DIFF_MAX :: 256   // brief summary stored on Ledger_Entry
+LEDGER_CHANGE_DIFF_MAX :: 1024 // 1 KiB full redacted summary stored on Ledger_Change
 LEDGER_FILE_MAX :: 16 * 1024 * 1024 // 16 MiB per hashed file
 LEDGER_TREE_MAX_DEPTH :: 16
-LEDGER_TREE_MAX_FILES :: 2048
-LEDGER_BACKUP_MAX :: 4 * 1024 * 1024 // 4 MiB per backup snapshot
+LEDGER_TREE_MAX_ENTRIES :: 2048     // total visited entries (files + directories)
+LEDGER_TREE_MAX_BYTES :: 32 * 1024 * 1024 // 32 MiB total hashed bytes per tree
+LEDGER_BACKUP_MAX :: 4 * 1024 * 1024      // 4 MiB max backup snapshot size
 
 Ledger_Kind :: enum u8 {
 	Mod,
@@ -103,10 +114,11 @@ Ledger_Entry :: struct {
 	status:             Ledger_Status,
 	who:                string,
 	why:                string,
-	diff_summary:       string,
+	diff_summary:       string, // brief redacted summary (capped at LEDGER_ENTRY_DIFF_MAX)
 	prev_hash:          string,
 	prev_snapshot_path: string,
-	snapshot_path:      string, // current version's backup under <data_dir>/ledger-backups/
+	snapshot_path:      string, // current version's restorable backup under <data_dir>/ledger-backups/
+	last_oob_hash:      string, // deduplicates repeated ledger_check OOB events
 	ts:                 i64,
 	change_id:          u64,
 }
@@ -118,7 +130,7 @@ Ledger_Change :: struct {
 	action:       Ledger_Action,
 	who:          string,
 	why:          string,
-	diff_summary: string,
+	diff_summary: string, // full redacted summary (capped at LEDGER_CHANGE_DIFF_MAX)
 	ts:           i64,
 	undoable:     bool,
 }
@@ -168,6 +180,8 @@ Ledger_Store :: struct {
 	key:           [MACFILE_KEY_LEN]u8,
 	dir_override:  string, // tests may override <data_dir>
 	loaded:        bool,
+	rejected:      bool,   // true when an existing ledger.json failed MAC/shape/parse verification
+	reject_reason: string, // heap-owned reason when rejected == true
 	data:          Ledger_Data,
 }
 
@@ -197,31 +211,32 @@ ledger_backups_dir :: proc(allocator := context.temp_allocator) -> string {
 }
 
 @(private = "file")
-ledger_entry_free :: proc(e: ^Ledger_Entry) {
-	delete(e.id)
-	delete(e.path)
-	delete(e.hash)
-	delete(e.who)
-	delete(e.why)
-	delete(e.diff_summary)
-	delete(e.prev_hash)
-	delete(e.prev_snapshot_path)
-	delete(e.snapshot_path)
+ledger_entry_free :: proc(e: ^Ledger_Entry, allocator := context.allocator) {
+	delete(e.id, allocator)
+	delete(e.path, allocator)
+	delete(e.hash, allocator)
+	delete(e.who, allocator)
+	delete(e.why, allocator)
+	delete(e.diff_summary, allocator)
+	delete(e.prev_hash, allocator)
+	delete(e.prev_snapshot_path, allocator)
+	delete(e.snapshot_path, allocator)
+	delete(e.last_oob_hash, allocator)
 }
 
 @(private = "file")
-ledger_change_free :: proc(c: ^Ledger_Change) {
-	delete(c.entry_id)
-	delete(c.who)
-	delete(c.why)
-	delete(c.diff_summary)
+ledger_change_free :: proc(c: ^Ledger_Change, allocator := context.allocator) {
+	delete(c.entry_id, allocator)
+	delete(c.who, allocator)
+	delete(c.why, allocator)
+	delete(c.diff_summary, allocator)
 }
 
 @(private = "file")
-ledger_data_free :: proc(d: ^Ledger_Data) {
-	for &e in d.entries do ledger_entry_free(&e)
+ledger_data_free :: proc(d: ^Ledger_Data, allocator := context.allocator) {
+	for &e in d.entries do ledger_entry_free(&e, allocator)
 	delete(d.entries)
-	for &c in d.changes do ledger_change_free(&c)
+	for &c in d.changes do ledger_change_free(&c, allocator)
 	delete(d.changes)
 	d^ = {}
 }
@@ -240,6 +255,7 @@ ledger_entry_clone :: proc(e: Ledger_Entry, allocator := context.allocator) -> L
 		prev_hash          = strings.clone(e.prev_hash, allocator),
 		prev_snapshot_path = strings.clone(e.prev_snapshot_path, allocator),
 		snapshot_path      = strings.clone(e.snapshot_path, allocator),
+		last_oob_hash      = strings.clone(e.last_oob_hash, allocator),
 		ts                 = e.ts,
 		change_id          = e.change_id,
 	}
@@ -260,16 +276,31 @@ ledger_change_clone :: proc(c: Ledger_Change, allocator := context.allocator) ->
 	}
 }
 
+@(private = "file")
+ledger_data_clone :: proc(d: ^Ledger_Data, allocator := context.allocator) -> Ledger_Data {
+	out := Ledger_Data {
+		next_change_id = d.next_change_id,
+		entries        = make([dynamic]Ledger_Entry, 0, len(d.entries), allocator),
+		changes        = make([dynamic]Ledger_Change, 0, len(d.changes), allocator),
+	}
+	for e in d.entries do append(&out.entries, ledger_entry_clone(e, allocator))
+	for c in d.changes do append(&out.changes, ledger_change_clone(c, allocator))
+	return out
+}
+
 // Resets in-memory ledger state and key (primarily for unit tests).
 ledger_reset :: proc(dir_override := "") {
 	sync.lock(&ledger_store.mu)
 	defer sync.unlock(&ledger_store.mu)
-	ledger_data_free(&ledger_store.data)
+	ledger_data_free(&ledger_store.data, runtime.heap_allocator())
 	for &b in ledger_store.key do b = 0
 	ledger_store.has_key = false
 	ledger_store.ephemeral_key = false
 	ledger_store.loaded = false
-	delete(ledger_store.dir_override)
+	ledger_store.rejected = false
+	delete(ledger_store.reject_reason, runtime.heap_allocator())
+	ledger_store.reject_reason = ""
+	delete(ledger_store.dir_override, runtime.heap_allocator())
 	ledger_store.dir_override = dir_override != "" ? strings.clone(dir_override, runtime.heap_allocator()) : ""
 }
 
@@ -322,87 +353,169 @@ ledger_hex64_ok :: proc(s: string) -> bool {
 	return true
 }
 
-// ---- safe hashing (single file & deterministic whole-tree) ----
+// ---- domain-separated, length-prefixed hashing & openat single-FD snapshot reading ----
 
 @(private = "file")
-ledger_hash_reg_fd :: proc(fd: posix.FD, st: posix.stat_t, ctx: ^hash.Context) -> (ok: bool, why: string) {
-	if !posix.S_ISREG(st.st_mode) do return false, "not a regular file"
-	if st.st_size < 0 || i64(st.st_size) > LEDGER_FILE_MAX do return false, "file too large"
-	buf: [32 * 1024]u8
-	total: i64 = 0
-	for {
-		n := posix.read(fd, raw_data(buf[:]), len(buf))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return false, "cannot read file"
-		}
-		if n == 0 do break
-		total += i64(n)
-		if total > LEDGER_FILE_MAX do return false, "file grew past limit"
-		hash.update(ctx, buf[:n])
-	}
-	return true, ""
+ledger_put_u64_le :: proc(dst: ^[8]u8, v: u64) {
+	dst[0] = u8(v)
+	dst[1] = u8(v >> 8)
+	dst[2] = u8(v >> 16)
+	dst[3] = u8(v >> 24)
+	dst[4] = u8(v >> 32)
+	dst[5] = u8(v >> 40)
+	dst[6] = u8(v >> 48)
+	dst[7] = u8(v >> 56)
+}
+
+@(private = "file")
+ledger_hash_u64_le :: proc(ctx: ^hash.Context, v: u64) {
+	b: [8]u8
+	ledger_put_u64_le(&b, v)
+	hash.update(ctx, b[:])
 }
 
 @(private = "file")
 Ledger_Tree_File :: struct {
-	rel:  string,
-	full: string,
+	rel:   string,
+	bytes: []u8,
 }
 
 @(private = "file")
-ledger_collect_tree :: proc(dir, rel_prefix: string, depth: int, out: ^[dynamic]Ledger_Tree_File) -> (ok: bool, why: string) {
-	if depth > LEDGER_TREE_MAX_DEPTH do return false, "directory nested too deeply"
-	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
-	if err != nil do return false, "cannot read directory"
-	for e in entries {
-		if e.name == "." || e.name == ".." || e.name == ".git" do continue
-		child_full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), e.name)
-		child_rel := rel_prefix == "" ? strings.clone(e.name, context.temp_allocator) : fmt.tprintf("%s/%s", rel_prefix, e.name)
-		cchild := strings.clone_to_cstring(child_full, context.temp_allocator)
-		st: posix.stat_t
-		if posix.lstat(cchild, &st) != .OK do return false, "cannot stat entry"
-		if posix.S_ISLNK(st.st_mode) do return false, "symlink refused"
-		if posix.S_ISDIR(st.st_mode) {
-			// Verify opening directory without following symlinks
-			dfd := posix.open(cchild, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-			if dfd < 0 {
-				if posix.errno() == .ELOOP do return false, "symlink refused"
-				return false, "cannot open directory"
+Ledger_Path_Snapshot :: struct {
+	digest:      string,
+	is_dir:      bool,
+	total_bytes: i64,
+	file_bytes:  []u8,              // populated for regular files
+	tree_files:  []Ledger_Tree_File, // sorted, populated for directories
+}
+
+@(private = "file")
+ledger_read_reg_fd :: proc(fd: posix.FD, st: posix.stat_t, max_bytes: i64, allocator := context.temp_allocator) -> (data: []u8, ok: bool, why: string) {
+	if !posix.S_ISREG(st.st_mode) do return nil, false, "not a regular file"
+	if st.st_size < 0 || i64(st.st_size) > max_bytes do return nil, false, "file too large"
+	if st.st_size == 0 do return nil, true, ""
+	buf := make([dynamic]u8, 0, int(st.st_size), allocator)
+	chunk: [32 * 1024]u8
+	for {
+		n := posix.read(fd, raw_data(chunk[:]), len(chunk))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return nil, false, "cannot read file"
+		}
+		if n == 0 do break
+		if i64(len(buf)) + i64(n) > max_bytes do return nil, false, "file grew past limit"
+		append(&buf, ..chunk[:n])
+	}
+	return buf[:], true, ""
+}
+
+// Walks a verified directory fd via fdopendir + readdir + openat(O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC).
+// Takes ownership of dir_fd (closes it via closedir on all paths).
+@(private = "file")
+ledger_walk_dir_fd :: proc(
+	dir_fd: posix.FD,
+	dir_path: string,
+	rel_prefix: string,
+	depth: int,
+	visited_entries: ^int,
+	total_bytes: ^i64,
+	out: ^[dynamic]Ledger_Tree_File,
+	allocator := context.temp_allocator,
+) -> (ok: bool, why: string) {
+	if depth > LEDGER_TREE_MAX_DEPTH {
+		posix.close(dir_fd)
+		return false, "directory nested too deeply"
+	}
+	d := posix.fdopendir(dir_fd)
+	if d == nil {
+		posix.close(dir_fd)
+		return false, "cannot open directory stream"
+	}
+	defer posix.closedir(d)
+
+	names := make([dynamic]string, context.temp_allocator)
+	for {
+		e := posix.readdir(d)
+		if e == nil do break
+		name := string(cstring(raw_data(e.d_name[:])))
+		if name == "." || name == ".." || name == ".git" do continue
+		append(&names, strings.clone(name, context.temp_allocator))
+	}
+
+	for name in names {
+		visited_entries^ += 1
+		if visited_entries^ > LEDGER_TREE_MAX_ENTRIES {
+			return false, "too many entries in directory"
+		}
+		child_full := fmt.tprintf("%s/%s", strings.trim_right(dir_path, "/"), name)
+		child_rel := rel_prefix == "" ? strings.clone(name, allocator) : fmt.aprintf("%s/%s", rel_prefix, name, allocator = allocator)
+		cname := strings.clone_to_cstring(name, context.temp_allocator)
+
+		cfd := posix.openat(dir_fd, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+		if cfd < 0 {
+			err := posix.errno()
+			if err == .ELOOP do return false, "symlink refused"
+			return false, fmt.tprintf("cannot open entry: %s", posix.strerror(err))
+		}
+		cst: posix.stat_t
+		if posix.fstat(cfd, &cst) != .OK {
+			posix.close(cfd)
+			return false, "cannot stat entry"
+		}
+		if posix.S_ISDIR(cst.st_mode) {
+			if settings_credential(child_full) || show_secret(child_full) {
+				posix.close(cfd)
+				return false, "credential or secret path refused"
 			}
-			dst: posix.stat_t
-			dok := posix.fstat(dfd, &dst) == .OK && posix.S_ISDIR(dst.st_mode)
-			posix.close(dfd)
-			if !dok do return false, "not a directory"
-			if cok, cwhy := ledger_collect_tree(child_full, child_rel, depth + 1, out); !cok do return false, cwhy
-		} else if posix.S_ISREG(st.st_mode) {
-			if len(out) >= LEDGER_TREE_MAX_FILES do return false, "too many files in directory"
-			if st.st_size < 0 || i64(st.st_size) > LEDGER_FILE_MAX do return false, "file too large"
-			append(out, Ledger_Tree_File{rel = child_rel, full = child_full})
+			// ledger_walk_dir_fd takes ownership of cfd and closes it
+			if wok, wwhy := ledger_walk_dir_fd(cfd, child_full, child_rel, depth + 1, visited_entries, total_bytes, out, allocator); !wok {
+				return false, wwhy
+			}
+		} else if posix.S_ISREG(cst.st_mode) {
+			if settings_credential(child_full) || show_secret(child_full) || credential_fd(cfd, u64(cst.st_dev), u64(cst.st_ino)) {
+				posix.close(cfd)
+				return false, "credential or secret file refused"
+			}
+			rem := LEDGER_TREE_MAX_BYTES - total_bytes^
+			if rem < 0 do rem = 0
+			cap_n := min(i64(LEDGER_FILE_MAX), rem)
+			if i64(cst.st_size) > cap_n {
+				posix.close(cfd)
+				return false, i64(cst.st_size) > LEDGER_FILE_MAX ? "file too large" : "directory exceeds total size cap"
+			}
+			bytes, rok, rwhy := ledger_read_reg_fd(cfd, cst, cap_n, allocator)
+			posix.close(cfd)
+			if !rok do return false, rwhy
+			total_bytes^ += i64(len(bytes))
+			append(out, Ledger_Tree_File{rel = child_rel, bytes = bytes})
 		} else {
+			posix.close(cfd)
 			return false, "non-regular file refused"
 		}
 	}
 	return true, ""
 }
 
-// Computes the 64-hex SHA-256 of a regular file or deterministic sorted whole-tree SHA-256 of
-// a directory. Refuses symlinks, FIFOs, devices, sockets, and oversized/deep trees via
-// O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC + fstat S_ISREG / S_ISDIR.
-ledger_hash_path :: proc(path: string, allocator := context.temp_allocator) -> (digest: string, is_dir: bool, ok: bool, why: string) {
-	if path == "" || strings.index_byte(path, 0) >= 0 do return "", false, false, "invalid path"
+// Single-FD atomic read + domain-separated, length-prefixed SHA-256 of a regular file or directory.
+// Refuses symlinks, FIFOs, devices, sockets, credential/secret paths/inodes, and oversized/deep trees.
+@(private = "file")
+ledger_read_path_snapshot :: proc(path: string, check_credentials: bool, allocator := context.temp_allocator) -> (snap: Ledger_Path_Snapshot, ok: bool, why: string) {
+	if path == "" || strings.index_byte(path, 0) >= 0 do return {}, false, "invalid path"
+	if check_credentials && (settings_credential(path) || show_secret(path)) {
+		return {}, false, "credential or secret path refused"
+	}
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 	if fd < 0 {
 		e := posix.errno()
-		if e == .ENOENT do return "", false, false, "missing"
-		if e == .ELOOP do return "", false, false, "symlink refused"
-		return "", false, false, fmt.tprintf("cannot open: %s", posix.strerror(e))
+		if e == .ENOENT do return {}, false, "missing"
+		if e == .ELOOP do return {}, false, "symlink refused"
+		return {}, false, fmt.tprintf("cannot open: %s", posix.strerror(e))
 	}
 	st: posix.stat_t
 	if posix.fstat(fd, &st) != .OK {
 		posix.close(fd)
-		return "", false, false, "cannot stat"
+		return {}, false, "cannot stat"
 	}
 
 	ctx: hash.Context
@@ -410,51 +523,68 @@ ledger_hash_path :: proc(path: string, allocator := context.temp_allocator) -> (
 
 	if posix.S_ISREG(st.st_mode) {
 		defer posix.close(fd)
-		if rok, rwhy := ledger_hash_reg_fd(fd, st, &ctx); !rok do return "", false, false, rwhy
+		if check_credentials && credential_fd(fd, u64(st.st_dev), u64(st.st_ino)) {
+			return {}, false, "credential file refused"
+		}
+		bytes, rok, rwhy := ledger_read_reg_fd(fd, st, LEDGER_FILE_MAX, allocator)
+		if !rok do return {}, false, rwhy
+		hash.update(&ctx, transmute([]u8)string(LEDGER_FILE_DOMAIN))
+		ledger_hash_u64_le(&ctx, u64(len(bytes)))
+		if len(bytes) > 0 do hash.update(&ctx, bytes)
 		sum: [32]u8
 		hash.final(&ctx, sum[:])
-		return strings.clone(string(hex.encode(sum[:], context.temp_allocator)), allocator), false, true, ""
+		return Ledger_Path_Snapshot {
+			digest      = strings.clone(string(hex.encode(sum[:], context.temp_allocator)), allocator),
+			is_dir      = false,
+			total_bytes = i64(len(bytes)),
+			file_bytes  = bytes,
+		}, true, ""
 	}
 
 	if posix.S_ISDIR(st.st_mode) {
-		posix.close(fd)
-		files := make([dynamic]Ledger_Tree_File, context.temp_allocator)
-		if cok, cwhy := ledger_collect_tree(path, "", 0, &files); !cok do return "", true, false, cwhy
+		files := make([dynamic]Ledger_Tree_File, allocator)
+		visited := 0
+		total: i64 = 0
+		// ledger_walk_dir_fd takes ownership of fd and closes it
+		if wok, wwhy := ledger_walk_dir_fd(fd, path, "", 0, &visited, &total, &files, allocator); !wok {
+			return {}, false, wwhy
+		}
 		slice.sort_by(files[:], proc(a, b: Ledger_Tree_File) -> bool {
 			return a.rel < b.rel
 		})
+		hash.update(&ctx, transmute([]u8)string(LEDGER_DIR_DOMAIN))
+		ledger_hash_u64_le(&ctx, u64(len(files)))
 		for item in files {
-			cf := strings.clone_to_cstring(item.full, context.temp_allocator)
-			ffd := posix.open(cf, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-			if ffd < 0 {
-				if posix.errno() == .ELOOP do return "", true, false, "symlink refused"
-				return "", true, false, "cannot open file"
-			}
-			fst: posix.stat_t
-			if posix.fstat(ffd, &fst) != .OK || !posix.S_ISREG(fst.st_mode) {
-				posix.close(ffd)
-				return "", true, false, "non-regular file refused"
-			}
+			ledger_hash_u64_le(&ctx, u64(len(item.rel)))
 			hash.update(&ctx, transmute([]u8)item.rel)
-			hash.update(&ctx, []u8{0})
-			rok, rwhy := ledger_hash_reg_fd(ffd, fst, &ctx)
-			posix.close(ffd)
-			if !rok do return "", true, false, rwhy
-			hash.update(&ctx, []u8{0})
+			ledger_hash_u64_le(&ctx, u64(len(item.bytes)))
+			if len(item.bytes) > 0 do hash.update(&ctx, item.bytes)
 		}
 		sum: [32]u8
 		hash.final(&ctx, sum[:])
-		return strings.clone(string(hex.encode(sum[:], context.temp_allocator)), allocator), true, true, ""
+		return Ledger_Path_Snapshot {
+			digest      = strings.clone(string(hex.encode(sum[:], context.temp_allocator)), allocator),
+			is_dir      = true,
+			total_bytes = total,
+			tree_files  = files[:],
+		}, true, ""
 	}
 
 	posix.close(fd)
-	return "", false, false, "not a regular file or directory"
+	return {}, false, "not a regular file or directory"
 }
 
-// ---- path validation & secret protection ----
+// Computes the domain-separated, length-prefixed 64-hex SHA-256 of a regular file or directory.
+ledger_hash_path :: proc(path: string, allocator := context.temp_allocator) -> (digest: string, is_dir: bool, ok: bool, why: string) {
+	snap, sok, swhy := ledger_read_path_snapshot(path, check_credentials = true, allocator = context.temp_allocator)
+	if !sok do return "", false, false, swhy
+	return strings.clone(snap.digest, allocator), snap.is_dir, true, ""
+}
+
+// ---- path validation ----
 
 @(private = "file")
-ledger_path_safe :: proc(path: string) -> (canonical: string, ok: bool, why: string) {
+ledger_path_canonical :: proc(path: string) -> (canonical: string, ok: bool, why: string) {
 	if path == "" || !strings.has_prefix(path, "/") || strings.index_byte(path, 0) >= 0 {
 		return "", false, "path must be an absolute path"
 	}
@@ -462,7 +592,6 @@ ledger_path_safe :: proc(path: string) -> (canonical: string, ok: bool, why: str
 	if settings_credential(cleaned) || show_secret(cleaned) {
 		return "", false, "credential or secret path refused"
 	}
-	// Refuse symlink target itself before resolving
 	cpath := strings.clone_to_cstring(cleaned, context.temp_allocator)
 	st: posix.stat_t
 	if posix.lstat(cpath, &st) != .OK {
@@ -472,27 +601,15 @@ ledger_path_safe :: proc(path: string) -> (canonical: string, ok: bool, why: str
 	if posix.S_ISLNK(st.st_mode) do return "", false, "symlink refused"
 	if !posix.S_ISREG(st.st_mode) && !posix.S_ISDIR(st.st_mode) do return "", false, "not a regular file or directory"
 
-	// Canonicalize and re-check against secret paths and credential inodes
 	canon := real_path(cleaned)
 	if canon == "" do canon = cleaned
 	if settings_credential(canon) || show_secret(canon) {
 		return "", false, "credential or secret path refused"
 	}
-	if posix.S_ISREG(st.st_mode) {
-		fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-		if fd < 0 do return "", false, "cannot open path"
-		fst: posix.stat_t
-		is_cred := false
-		if posix.fstat(fd, &fst) == .OK {
-			is_cred = credential_fd(fd, u64(fst.st_dev), u64(fst.st_ino))
-		}
-		posix.close(fd)
-		if is_cred do return "", false, "credential file refused"
-	}
 	return canon, true, ""
 }
 
-// ---- backup snapshots (archive-never-delete) ----
+// ---- backup snapshots (archive-never-delete, single-FD bytes) ----
 
 @(private = "file")
 ledger_backups_dir_ready :: proc() -> (dir: string, ok: bool, why: string) {
@@ -535,66 +652,64 @@ ledger_write_backup_bytes :: proc(dst_path: string, data: []u8) -> bool {
 	return ok
 }
 
-// Saves an immutable 0600 backup snapshot under <data_dir>/ledger-backups/. Never deletes older
-// snapshots. Returns "" if the file exceeds LEDGER_BACKUP_MAX or cannot be snapshotted.
+// Writes an immutable 0600 restorable backup snapshot directly from the already-read bytes of
+// `snap` (no reopen TOCTOU).
+// - For single files: fails if over LEDGER_BACKUP_MAX or on write error.
+// - For directories: writes a restorable binary bundle if total_bytes <= LEDGER_BACKUP_MAX;
+//   if over LEDGER_BACKUP_MAX, returns ("", true, "") so the entry is recorded with undoable=false.
 @(private = "file")
-ledger_save_backup :: proc(path: string, is_dir: bool, digest: string, change_id: u64, allocator := context.temp_allocator) -> string {
-	bdir, bok, _ := ledger_backups_dir_ready()
-	if !bok do return ""
-	prefix := len(digest) >= 12 ? digest[:12] : digest
+ledger_save_backup_from_snapshot :: proc(snap: ^Ledger_Path_Snapshot, change_id: u64, allocator := context.temp_allocator) -> (dst: string, ok: bool, why: string) {
+	bdir, bok, bwhy := ledger_backups_dir_ready()
+	if !bok do return "", false, bwhy
+	prefix := len(snap.digest) >= 12 ? snap.digest[:12] : snap.digest
 	rnd: [4]u8
 	crypto.rand_bytes(rnd[:])
 	nonce := string(hex.encode(rnd[:], context.temp_allocator))
 
-	if !is_dir {
-		cpath := strings.clone_to_cstring(path, context.temp_allocator)
-		fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-		if fd < 0 do return ""
-		defer posix.close(fd)
-		st: posix.stat_t
-		if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_size < 0 || i64(st.st_size) > LEDGER_BACKUP_MAX {
-			return ""
+	if !snap.is_dir {
+		if snap.total_bytes > LEDGER_BACKUP_MAX {
+			return "", false, "file exceeds backup snapshot size cap"
 		}
-		buf := make([]u8, int(st.st_size), context.temp_allocator)
-		got := 0
-		for got < len(buf) {
-			n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
-			if n < 0 {
-				if posix.errno() == .EINTR do continue
-				return ""
-			}
-			if n == 0 do break
-			got += int(n)
+		out_path := fmt.tprintf("%s/%d-%s-%s.bak", bdir, change_id, prefix, nonce)
+		if !ledger_write_backup_bytes(out_path, snap.file_bytes) {
+			return "", false, "cannot write backup snapshot"
 		}
-		dst := fmt.tprintf("%s/%d-%s-%s.bak", bdir, change_id, prefix, nonce)
-		if !ledger_write_backup_bytes(dst, buf[:got]) do return ""
-		return strings.clone(dst, allocator)
+		return strings.clone(out_path, allocator), true, ""
 	}
 
-	// Directory entry: save a bounded JSON manifest of relative paths and tree hash.
-	files := make([dynamic]Ledger_Tree_File, context.temp_allocator)
-	if cok, _ := ledger_collect_tree(path, "", 0, &files); !cok do return ""
-	slice.sort_by(files[:], proc(a, b: Ledger_Tree_File) -> bool {return a.rel < b.rel})
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"tree_hash":`)
-	json_quote(&b, digest)
-	strings.write_string(&b, `,"files":[`)
-	for item, i in files {
-		if i > 0 do strings.write_byte(&b, ',')
-		json_quote(&b, item.rel)
+	// Directory: capture actual file contents into a restorable binary bundle if within LEDGER_BACKUP_MAX.
+	if snap.total_bytes > LEDGER_BACKUP_MAX {
+		return "", true, "" // honestly un-undoable (no fake snapshot path)
 	}
-	strings.write_string(&b, "]}\n")
-	raw := transmute([]u8)strings.to_string(b)
-	if len(raw) > LEDGER_BACKUP_MAX do return ""
-	dst := fmt.tprintf("%s/%d-%s-%s.manifest.json", bdir, change_id, prefix, nonce)
-	if !ledger_write_backup_bytes(dst, raw) do return ""
-	return strings.clone(dst, allocator)
+	buf := make([dynamic]u8, 0, int(snap.total_bytes) + 256, context.temp_allocator)
+	append(&buf, ..transmute([]u8)string(LEDGER_DIRBAK_MAGIC))
+	n_le: [8]u8
+	ledger_put_u64_le(&n_le, u64(len(snap.tree_files)))
+	append(&buf, ..n_le[:])
+	for item in snap.tree_files {
+		rlen_le: [8]u8
+		ledger_put_u64_le(&rlen_le, u64(len(item.rel)))
+		append(&buf, ..rlen_le[:])
+		append(&buf, ..transmute([]u8)item.rel)
+		blen_le: [8]u8
+		ledger_put_u64_le(&blen_le, u64(len(item.bytes)))
+		append(&buf, ..blen_le[:])
+		if len(item.bytes) > 0 do append(&buf, ..item.bytes)
+		if i64(len(buf)) > LEDGER_BACKUP_MAX + 64 * 1024 {
+			return "", true, "" // overhead pushed bundle over cap: honestly un-undoable
+		}
+	}
+	out_path := fmt.tprintf("%s/%d-%s-%s.dirbak", bdir, change_id, prefix, nonce)
+	if !ledger_write_backup_bytes(out_path, buf[:]) {
+		return "", false, "cannot write directory backup bundle"
+	}
+	return strings.clone(out_path, allocator), true, ""
 }
 
 // ---- serialization & parsing ----
 
 @(private = "file")
-write_ledger_entry :: proc(b: ^strings.Builder, e: Ledger_Entry, include_internal_snapshot: bool) {
+write_ledger_entry :: proc(b: ^strings.Builder, e: Ledger_Entry, include_internal: bool, include_prev_snapshot: bool) {
 	strings.write_byte(b, '{')
 	strings.write_string(b, `"id":`); json_quote(b, e.id)
 	strings.write_string(b, `,"kind":`); json_quote(b, LEDGER_KIND_NAMES[e.kind])
@@ -605,9 +720,14 @@ write_ledger_entry :: proc(b: ^strings.Builder, e: Ledger_Entry, include_interna
 	strings.write_string(b, `,"why":`); json_quote(b, e.why)
 	strings.write_string(b, `,"diff_summary":`); json_quote(b, e.diff_summary)
 	strings.write_string(b, `,"prev_hash":`); json_quote(b, e.prev_hash)
-	strings.write_string(b, `,"prev_snapshot_path":`); json_quote(b, e.prev_snapshot_path)
-	if include_internal_snapshot && e.snapshot_path != "" {
+	if include_prev_snapshot {
+		strings.write_string(b, `,"prev_snapshot_path":`); json_quote(b, e.prev_snapshot_path)
+	}
+	if include_internal && e.snapshot_path != "" {
 		strings.write_string(b, `,"snapshot_path":`); json_quote(b, e.snapshot_path)
+	}
+	if include_internal && e.last_oob_hash != "" {
+		strings.write_string(b, `,"last_oob_hash":`); json_quote(b, e.last_oob_hash)
 	}
 	strings.write_string(b, `,"ts":`); strings.write_i64(b, e.ts)
 	strings.write_string(b, `,"change_id":`); strings.write_u64(b, e.change_id)
@@ -635,7 +755,7 @@ ledger_serialize :: proc(d: ^Ledger_Data, allocator := context.temp_allocator) -
 	fmt.sbprintf(&b, `{{"v":%d,"next_change_id":%d,"entries":[`, LEDGER_VERSION, d.next_change_id)
 	for e, i in d.entries {
 		if i > 0 do strings.write_byte(&b, ',')
-		write_ledger_entry(&b, e, include_internal_snapshot = true)
+		write_ledger_entry(&b, e, include_internal = true, include_prev_snapshot = true)
 	}
 	strings.write_string(&b, `],"changes":[`)
 	for c, i in d.changes {
@@ -672,7 +792,7 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 	cleanup := true
 	defer if cleanup {
 		tmp := Ledger_Data{entries = entries, changes = changes}
-		ledger_data_free(&tmp)
+		ledger_data_free(&tmp, allocator)
 	}
 
 	seen := make(map[string]bool, len(entries_val), context.temp_allocator)
@@ -708,6 +828,12 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 			if !ss_ok do return {}, false, "bad snapshot_path"
 			snap_s = string(ss)
 		}
+		oob_s := ""
+		if ov, has_o := o["last_oob_hash"]; has_o {
+			os_, os_ok := ov.(json.String)
+			if !os_ok do return {}, false, "bad last_oob_hash"
+			oob_s = string(os_)
+		}
 		append(&entries, Ledger_Entry {
 			id                 = strings.clone(string(id), allocator),
 			kind               = kind,
@@ -720,6 +846,7 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 			prev_hash          = strings.clone(string(phstr), allocator),
 			prev_snapshot_path = strings.clone(string(psp), allocator),
 			snapshot_path      = strings.clone(snap_s, allocator),
+			last_oob_hash      = strings.clone(oob_s, allocator),
 			ts                 = i64(ts),
 			change_id          = u64(cid),
 		})
@@ -764,30 +891,52 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 // ---- persistence (locked) ----
 
 @(private = "file")
+ledger_set_rejected_locked :: proc(why: string) {
+	ledger_store.rejected = true
+	delete(ledger_store.reject_reason, runtime.heap_allocator())
+	ledger_store.reject_reason = strings.clone(why, runtime.heap_allocator())
+}
+
+@(private = "file")
+ledger_clear_rejected_locked :: proc() {
+	ledger_store.rejected = false
+	delete(ledger_store.reject_reason, runtime.heap_allocator())
+	ledger_store.reject_reason = ""
+}
+
+@(private = "file")
 ledger_load_locked :: proc() -> (ok: bool, why: string) {
 	ledger_ensure_key_locked()
 	path := ledger_file_path(context.temp_allocator)
 	if path == "" {
 		ledger_store.loaded = true
+		ledger_clear_rejected_locked()
 		return false, "no data dir"
 	}
 	body, rok, rwhy := macfile_read(path, LEDGER_KIND, ledger_store.key[:], context.temp_allocator)
 	if !rok {
-		ledger_data_free(&ledger_store.data)
+		ledger_data_free(&ledger_store.data, runtime.heap_allocator())
 		ledger_store.loaded = true
-		if rwhy != "missing" do log_ln("Deckhand: ledger.json rejected:", rwhy)
+		if rwhy == "missing" {
+			ledger_clear_rejected_locked()
+			return false, rwhy
+		}
+		ledger_set_rejected_locked(rwhy)
+		log_ln("Deckhand: ledger.json rejected:", rwhy)
 		return false, rwhy
 	}
 	parsed, pok, pwhy := ledger_parse(body, runtime.heap_allocator())
 	if !pok {
-		ledger_data_free(&ledger_store.data)
+		ledger_data_free(&ledger_store.data, runtime.heap_allocator())
 		ledger_store.loaded = true
+		ledger_set_rejected_locked(pwhy)
 		log_ln("Deckhand: ledger.json rejected:", pwhy)
 		return false, pwhy
 	}
-	ledger_data_free(&ledger_store.data)
+	ledger_data_free(&ledger_store.data, runtime.heap_allocator())
 	ledger_store.data = parsed
 	ledger_store.loaded = true
+	ledger_clear_rejected_locked()
 	return true, ""
 }
 
@@ -796,8 +945,10 @@ ledger_ensure_loaded_locked :: proc() {
 	if !ledger_store.loaded do _, _ = ledger_load_locked()
 }
 
+// Enforces macfile_max (trimming oldest change-log entries if needed) before writing ledger.json.
+// Never commits a file that macfile_read would later reject.
 @(private = "file")
-ledger_save_locked :: proc() -> (ok: bool, why: string) {
+ledger_save_data_locked :: proc(d: ^Ledger_Data) -> (ok: bool, why: string) {
 	ledger_ensure_key_locked()
 	path := ledger_file_path(context.temp_allocator)
 	if path == "" do return false, "no data dir"
@@ -807,17 +958,25 @@ ledger_save_locked :: proc() -> (ok: bool, why: string) {
 			return false, "cannot create data dir"
 		}
 	}
-	body := ledger_serialize(&ledger_store.data, context.temp_allocator)
+	body := ledger_serialize(d, context.temp_allocator)
+	for len(body) > macfile_max && len(d.changes) > 0 {
+		ledger_change_free(&d.changes[0], runtime.heap_allocator())
+		ordered_remove(&d.changes, 0)
+		body = ledger_serialize(d, context.temp_allocator)
+	}
+	if len(body) > macfile_max {
+		return false, "ledger exceeds macfile size cap"
+	}
 	return macfile_write(path, LEDGER_KIND, body, ledger_store.key[:])
 }
 
 @(private = "file")
-ledger_append_change_locked :: proc(c: Ledger_Change) {
-	append(&ledger_store.data.changes, ledger_change_clone(c, runtime.heap_allocator()))
-	if len(ledger_store.data.changes) > LEDGER_MAX_CHANGES {
-		excess := len(ledger_store.data.changes) - LEDGER_MAX_CHANGES
-		for i in 0 ..< excess do ledger_change_free(&ledger_store.data.changes[i])
-		remove_range(&ledger_store.data.changes, 0, excess)
+ledger_append_change :: proc(d: ^Ledger_Data, c: Ledger_Change) {
+	append(&d.changes, ledger_change_clone(c, runtime.heap_allocator()))
+	if len(d.changes) > LEDGER_MAX_CHANGES {
+		excess := len(d.changes) - LEDGER_MAX_CHANGES
+		for i in 0 ..< excess do ledger_change_free(&d.changes[i], runtime.heap_allocator())
+		remove_range(&d.changes, 0, excess)
 	}
 }
 
@@ -843,20 +1002,26 @@ ledger_record_internal :: proc(
 	allocator := context.temp_allocator,
 ) -> (entry: Ledger_Entry, ok: bool, err: string) {
 	if id == "" || len(id) > LEDGER_ID_MAX do return {}, false, "invalid ledger id"
-	canon, pok, pwhy := ledger_path_safe(path)
+	canon, pok, pwhy := ledger_path_canonical(path)
 	if !pok do return {}, false, pwhy
 
-	digest, is_dir, hok, hwhy := ledger_hash_path(canon, context.temp_allocator)
-	if !hok do return {}, false, hwhy
+	// Single-FD atomic read + hash (no reopen TOCTOU)
+	snap, sok, swhy := ledger_read_path_snapshot(canon, check_credentials = true, allocator = context.temp_allocator)
+	if !sok do return {}, false, swhy
 
 	actor := who != "" ? cut_utf8(one_line(memory_redact(who, context.temp_allocator), context.temp_allocator), LEDGER_WHO_MAX) : "user"
 	why_clean := ledger_sanitize_text(why, LEDGER_WHY_MAX, context.temp_allocator)
-	diff_clean := ledger_sanitize_text(diff_summary, LEDGER_DIFF_MAX, context.temp_allocator)
+	entry_diff := ledger_sanitize_text(diff_summary, LEDGER_ENTRY_DIFF_MAX, context.temp_allocator)
+	change_diff := ledger_sanitize_text(diff_summary, LEDGER_CHANGE_DIFF_MAX, context.temp_allocator)
 	now := time.now()._nsec / 1_000_000_000
 
 	sync.lock(&ledger_store.mu)
 	defer sync.unlock(&ledger_store.mu)
 	ledger_ensure_loaded_locked()
+
+	if ledger_store.rejected {
+		return {}, false, fmt.tprintf("ledger rejected (%s); refusing to overwrite unverified ledger", ledger_store.reject_reason)
+	}
 
 	existing_idx := -1
 	for e, i in ledger_store.data.entries {
@@ -869,62 +1034,73 @@ ledger_record_internal :: proc(
 		return {}, false, "ledger entry limit reached"
 	}
 
-	ledger_store.data.next_change_id += 1
-	cid := ledger_store.data.next_change_id
+	cid := ledger_store.data.next_change_id + 1
+	snap_path, bok, bwhy := ledger_save_backup_from_snapshot(&snap, cid, context.temp_allocator)
+	if !bok {
+		return {}, false, fmt.tprintf("cannot save backup snapshot: %s", bwhy)
+	}
+
+	// Build candidate state and commit to ledger_store.data ONLY if ledger_save_data_locked succeeds.
+	candidate := ledger_data_clone(&ledger_store.data, runtime.heap_allocator())
+	candidate.next_change_id = cid
 
 	prev_hash := ""
 	prev_snap := ""
 	if existing_idx >= 0 {
-		prev_hash = strings.clone(ledger_store.data.entries[existing_idx].hash, context.temp_allocator)
-		prev_snap = strings.clone(ledger_store.data.entries[existing_idx].snapshot_path, context.temp_allocator)
+		prev_hash = strings.clone(candidate.entries[existing_idx].hash, context.temp_allocator)
+		prev_snap = strings.clone(candidate.entries[existing_idx].snapshot_path, context.temp_allocator)
 	}
-	snap_path := ledger_save_backup(canon, is_dir, digest, cid, context.temp_allocator)
 
 	new_entry := Ledger_Entry {
 		id                 = strings.clone(id, runtime.heap_allocator()),
 		kind               = kind,
 		path               = strings.clone(canon, runtime.heap_allocator()),
-		hash               = strings.clone(digest, runtime.heap_allocator()),
+		hash               = strings.clone(snap.digest, runtime.heap_allocator()),
 		status             = status,
 		who                = strings.clone(actor, runtime.heap_allocator()),
 		why                = strings.clone(why_clean, runtime.heap_allocator()),
-		diff_summary       = strings.clone(diff_clean, runtime.heap_allocator()),
+		diff_summary       = strings.clone(entry_diff, runtime.heap_allocator()),
 		prev_hash          = strings.clone(prev_hash, runtime.heap_allocator()),
 		prev_snapshot_path = strings.clone(prev_snap, runtime.heap_allocator()),
 		snapshot_path      = strings.clone(snap_path, runtime.heap_allocator()),
+		last_oob_hash      = strings.clone("", runtime.heap_allocator()),
 		ts                 = now,
 		change_id          = cid,
 	}
 
 	if existing_idx >= 0 {
-		ledger_entry_free(&ledger_store.data.entries[existing_idx])
-		ledger_store.data.entries[existing_idx] = new_entry
+		ledger_entry_free(&candidate.entries[existing_idx], runtime.heap_allocator())
+		candidate.entries[existing_idx] = new_entry
 	} else {
-		append(&ledger_store.data.entries, new_entry)
+		append(&candidate.entries, new_entry)
 	}
 
-	ledger_append_change_locked(Ledger_Change {
+	ledger_append_change(&candidate, Ledger_Change {
 		change_id    = cid,
 		entry_id     = id,
 		kind         = kind,
 		action       = action,
 		who          = actor,
 		why          = why_clean,
-		diff_summary = diff_clean,
+		diff_summary = change_diff,
 		ts           = now,
 		undoable     = prev_snap != "",
 	})
 
-	if sok, swhy := ledger_save_locked(); !sok {
-		return {}, false, fmt.tprintf("cannot save ledger: %s", swhy)
+	if save_ok, save_why := ledger_save_data_locked(&candidate); !save_ok {
+		ledger_data_free(&candidate, runtime.heap_allocator())
+		return {}, false, fmt.tprintf("cannot save ledger: %s", save_why)
 	}
 
-	return ledger_entry_clone(new_entry, allocator), true, ""
+	result_entry := ledger_entry_clone(new_entry, allocator)
+	ledger_data_free(&ledger_store.data, runtime.heap_allocator())
+	ledger_store.data = candidate
+	return result_entry, true, ""
 }
 
 // ---- command handlers ----
 
-apply_ledger_list :: proc(c: Ledger_List) -> (Result, bool) {
+apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {
 	filter_kind: Maybe(Ledger_Kind)
 	if c.kind != "" {
 		k, ok := ledger_kind_parse(c.kind)
@@ -932,22 +1108,28 @@ apply_ledger_list :: proc(c: Ledger_List) -> (Result, bool) {
 		filter_kind = k
 	}
 	limit := c.limit > 0 ? min(c.limit, LEDGER_MAX_CHANGES) : 50
+	is_local := caller.kind == .Internal || (caller.kind == .UI && !caller_from_hub(caller) && !caller_from_web(caller))
 
 	sync.lock(&ledger_store.mu)
 	defer sync.unlock(&ledger_store.mu)
 	ledger_ensure_loaded_locked()
 
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"entries":[`)
+	strings.write_string(&b, `{"rejected":`)
+	strings.write_string(&b, ledger_store.rejected ? "true" : "false")
+	if ledger_store.rejected {
+		strings.write_string(&b, `,"reject_reason":`)
+		json_quote(&b, ledger_store.reject_reason)
+	}
+	strings.write_string(&b, `,"entries":[`)
 	n_entries := 0
 	for e in ledger_store.data.entries {
 		if fk, has := filter_kind.?; has && e.kind != fk do continue
 		if n_entries > 0 do strings.write_byte(&b, ',')
 		n_entries += 1
-		write_ledger_entry(&b, e, include_internal_snapshot = false)
+		write_ledger_entry(&b, e, include_internal = false, include_prev_snapshot = is_local)
 	}
 	strings.write_string(&b, `],"changes":[`)
-	// Newest changes first, up to limit
 	n_changes := 0
 	#reverse for ch in ledger_store.data.changes {
 		if fk, has := filter_kind.?; has && ch.kind != fk do continue
@@ -972,13 +1154,19 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 	defer sync.unlock(&ledger_store.mu)
 	ledger_ensure_loaded_locked()
 
+	if ledger_store.rejected {
+		return fail(fmt.tprintf("ledger rejected (%s)", ledger_store.reject_reason)), false
+	}
+
 	checked := 0
 	clean := 0
 	oob := make([dynamic]Ledger_Oob_Item, context.temp_allocator)
 	dirty := false
 	now := time.now()._nsec / 1_000_000_000
 
-	for &e in ledger_store.data.entries {
+	candidate := ledger_data_clone(&ledger_store.data, runtime.heap_allocator())
+
+	for &e in candidate.entries {
 		if c.id != "" && e.id != c.id do continue
 		if fk, has := filter_kind.?; has && e.kind != fk do continue
 		checked += 1
@@ -986,6 +1174,13 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 		actual, _, hok, hwhy := ledger_hash_path(e.path, context.temp_allocator)
 		if hok && actual == e.hash {
 			clean += 1
+			// Reconcile previously out-of-band entry if exact original content was restored
+			if e.status == .Out_Of_Band {
+				e.status = .Active
+				delete(e.last_oob_hash, runtime.heap_allocator())
+				e.last_oob_hash = strings.clone("", runtime.heap_allocator())
+				dirty = true
+			}
 			continue
 		}
 
@@ -998,14 +1193,22 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 			missing       = missing,
 		})
 
+		obs := missing ? "missing" : (hok ? actual : fmt.tprintf("error:%s", hwhy))
+		// Deduplicate repeated ledger_check calls observing the exact same OOB state
+		if e.status == .Out_Of_Band && e.last_oob_hash == obs {
+			continue
+		}
+
 		// Flag as out_of_band without overwriting e.hash (never silently trust external edits)
 		e.status = .Out_Of_Band
-		ledger_store.data.next_change_id += 1
-		cid := ledger_store.data.next_change_id
+		delete(e.last_oob_hash, runtime.heap_allocator())
+		e.last_oob_hash = strings.clone(obs, runtime.heap_allocator())
+		candidate.next_change_id += 1
+		cid := candidate.next_change_id
 		e.change_id = cid
 		e.ts = now
 		why_msg := missing ? "tracked file missing on disk" : (!hok ? fmt.tprintf("unreadable or unsafe on disk: %s", hwhy) : "file modified out of band")
-		ledger_append_change_locked(Ledger_Change {
+		ledger_append_change(&candidate, Ledger_Change {
 			change_id    = cid,
 			entry_id     = e.id,
 			kind         = e.kind,
@@ -1020,9 +1223,14 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 	}
 
 	if dirty {
-		if sok, swhy := ledger_save_locked(); !sok {
-			log_ln("Deckhand: ledger_check could not save ledger.json:", swhy)
+		if sok, swhy := ledger_save_data_locked(&candidate); !sok {
+			ledger_data_free(&candidate, runtime.heap_allocator())
+			return fail(fmt.tprintf("cannot save ledger: %s", swhy)), false
 		}
+		ledger_data_free(&ledger_store.data, runtime.heap_allocator())
+		ledger_store.data = candidate
+	} else {
+		ledger_data_free(&candidate, runtime.heap_allocator())
 	}
 
 	b := strings.builder_make(context.temp_allocator)
@@ -1055,7 +1263,7 @@ apply_ledger_record :: proc(c: Ledger_Record) -> (Result, bool) {
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"entry":`)
-	write_ledger_entry(&b, entry, include_internal_snapshot = false)
+	write_ledger_entry(&b, entry, include_internal = false, include_prev_snapshot = true)
 	fmt.sbprintf(&b, `,"change_id":%d}}`, entry.change_id)
 	return {ok = true, data = strings.to_string(b)}, false
 }

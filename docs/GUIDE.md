@@ -2175,8 +2175,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   Deckhand's shared MAC'd provenance ledger (`<data_dir>/ledger.json`, with `0600` backup
   snapshots under `<data_dir>/ledger-backups/`) and governed by your local-only Safety Dial
   (`strict`, `balanced`, `free`), master switches (`atlas_learns`, `mods_enabled`), and
-  emergency pauses (`learning_paused`, `mods_paused`, which can also be toggled from a paired
-  browser).
+  emergency pauses (`learning_paused`, `mods_paused`, which can be paused from a paired
+  browser and resumed locally).
 - **Session-note reminder** (`notes`, off by default): reminds the session to update its session
   note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see
   [Your folders](#your-folders)). Useful only if you keep session notes.

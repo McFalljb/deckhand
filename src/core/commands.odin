@@ -1656,7 +1656,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Memory_Rebuild:
 		return memory_rebuild_apply(c, caller)
 	case Ledger_List:
-		return apply_ledger_list(c)
+		return apply_ledger_list(c, caller)
 	case Ledger_Check:
 		return apply_ledger_check(c)
 	case Ledger_Record:
@@ -1668,9 +1668,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Mods_Enabled:
 		return apply_set_mods_enabled(c)
 	case Set_Learning_Paused:
-		return apply_set_learning_paused(c)
+		return apply_set_learning_paused(c, caller)
 	case Set_Mods_Paused:
-		return apply_set_mods_paused(c)
+		return apply_set_mods_paused(c, caller)
 	case Job_Sheet:
 		return window_job_sheet(c, caller) // the sheet is the window's (ui_job_sheet.odin)
 	case Copy_Path:

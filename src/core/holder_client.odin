@@ -1528,6 +1528,7 @@ holder_reattach_on :: proc(fd: Sock_Fd, deadline: time.Tick) -> (why: string, do
 		tf.payload = slice_clone_tmp(tf.payload) // the stream's buffer moves on
 		append(&tails, tf)
 	}
+	_, _ = ledger_set_key(hc.key[:]) // re-sync shared MAC'd ledger on rejoin/upgrade WELCOME
 	sync.lock(&hc.mu)
 	defer sync.unlock(&hc.mu)
 	hc.epoch += 1 // a check waiting on the old connection is unknown (holder_foreground_check)

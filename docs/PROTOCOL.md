@@ -1098,21 +1098,63 @@ the last `pi.session` (`pi_session_id`, `session_file`).
 ### Events and subscription
 
 `{"id", "v", "type": "subscribe"}` starts the event stream on a connection; `unsubscribe` stops
-it. Optional filters: `"session": <open session id>` or `"tab_id": <tab id>`. A filtered
-subscription gets only `command` events tied to that session or tab (the command's target tab or
-session, the tab or session it created, or the caller's own tab); unfiltered ones get everything.
-A `panel` caller's subscription is always limited to its own session. Events:
+it. The reply carries `data: {"seq": N}` with the core's current event sequence number (`0` before
+any event has been emitted). Optional fields:
+- `"session": <open session id>` or `"tab_id": <tab id>` — filter to events tied to that session or
+  tab. Filtered subscriptions receive matching `command` events (target tab/session, created
+  tab/session, or caller's tab) and matching semantic events (`tab.status_changed`, `turn.finished`,
+  `tab.exited`, `session.opened`, `session.closed`, `prompt.submitted`); unfiltered ones get
+  everything. A `panel` caller's subscription is always limited to its own session.
+- `"since": <seq>` (`u64`; omitted or `0` = live-only) — atomically replays buffered events with
+  `seq > since` in ascending `seq` order from the core's bounded replay ring (1024 recent events)
+  before live events begin, with no gap or duplicate between replay and live delivery. If the ring
+  has already overwritten `since + 1`, the core first sends a gap notice
+  `{"v":1,"type":"event","event":"missed","from":<since+1>,"to":<oldest_seq-1>}` and then replays
+  the remaining buffered events that are visible and matching. Visibility (`event_visible_to`),
+  own-token suppression, subscription filters, and privacy (`private: true` `finished` events never
+  enter the public replay ring) apply identically during replay and live delivery.
+
+Every emitted event carries a strictly increasing `"seq": N` (starting at 1 per core run):
 
 ```json
-{"v":1,"type":"event","event":"command","request_id":41,"caller":"ui","version":24,"changed":true,
+{"v":1,"type":"event","event":"command","seq":41,"request_id":41,"caller":"ui","version":24,"changed":true,
  "command":{"type":"close_tab","tab_id":12,"confirm":"<redacted>"},"result":{"ok":true}}
-{"v":1,"type":"event","event":"finished","request_id":42,"result":{"ok":true}}
+{"v":1,"type":"event","event":"finished","seq":42,"request_id":42,"result":{"ok":true}}
 ```
 
+Semantic lifecycle events (each with `seq` and RFC 3339 UTC `ts`):
+
+- `tab.status_changed` — emitted when a local tab's semantic status transitions (deduplicated so
+  no-op refreshes do not spam):
+  `{"v":1,"type":"event","event":"tab.status_changed","seq":N,"session_id":S,"tab_id":T,"harness":"pi","from":"idle","to":"working","reason":"bridge","ts":"…"}`.
+  `from`/`to`: `idle`, `working`, `waiting`, `error`, `exited`. `harness` is omitted for non-agent
+  tabs; `reason` (`bridge`, `osc7501`, `hooks`, `permission`, `question`, `auth`, `exited`) is
+  omitted when absent.
+- `turn.finished` — emitted when an agent turn finishes (`working` → `idle`, `waiting`, or `error`
+  across pi, Claude Code, Codex, and OSC 7501-only harnesses):
+  `{"v":1,"type":"event","event":"turn.finished","seq":N,"session_id":S,"tab_id":T,"harness":"claude","status":"idle","question":true,"ts":"…"}`.
+  `question` is omitted when false.
+- `tab.exited` — emitted when a tab's process exits:
+  `{"v":1,"type":"event","event":"tab.exited","seq":N,"session_id":S,"tab_id":T,"kind":"claude","harness":"claude","exit_code":0,"ts":"…"}`.
+  `harness` is omitted for non-agent tabs; `exit_code` is present when the process exited normally
+  and `signal` when killed by a signal.
+- `session.opened` — emitted when a local open session is created or restored:
+  `{"v":1,"type":"event","event":"session.opened","seq":N,"session_id":S,"project_id":P,"harness":"pi","is_chat":false,"ts":"…"}`.
+  `harness` is omitted for Files sessions.
+- `session.closed` — emitted when a local open session closes:
+  `{"v":1,"type":"event","event":"session.closed","seq":N,"session_id":S,"project_id":P,"harness":"pi","is_chat":false,"reason":"user","ts":"…"}`.
+  `reason` (`user`, `closed`, `empty`) is omitted when absent.
+- `prompt.submitted` — emitted when a prompt is submitted in an agent tab (Claude Code and Codex
+  via `UserPromptSubmit` / `claude.turn`, pi via `pi.status`):
+  `{"v":1,"type":"event","event":"prompt.submitted","seq":N,"session_id":S,"tab_id":T,"harness":"pi","title":"…","ts":"…"}`.
+  `title` is a single-line, secret-redacted preview capped at 64 bytes (omitted when empty); raw
+  prompt text and secrets are never emitted to subscribers or `commands.log`.
 - `job.finished` when a job's run ends (docs/ATLAS.md §7; the notification centre's):
-  `{"v":1,"type":"event","event":"job.finished","job":"triage","title":"Morning triage","status":"needs_you","headline":"…","run":"20261101T120000Z-1","run_dir":"…","summary_path":"…/summary.md","scheduled_at":"2026-11-01T07:00:00-05:00","unread":true,"needs_you":["…"]}`.
+  `{"v":1,"type":"event","event":"job.finished","seq":N,"job":"triage","title":"Morning triage","status":"needs_you","headline":"…","run":"20261101T120000Z-1","run_dir":"…","summary_path":"…/summary.md","scheduled_at":"2026-11-01T07:00:00-05:00","unread":true,"needs_you":["…"]}`.
   `status`: `ok`, `needs_you`, `failed`, `over_limit`, `timeout`, `looping`, `stalled`,
   `folder_missing`. Text fields are redacted.
+- `missed` — gap notice emitted during `subscribe` `since` replay when the ring has already
+  overwritten `since + 1`: `{"v":1,"type":"event","event":"missed","from":M,"to":N}`.
 - One `command` event per command run (queries `get_state`, `list_commands` and `describe` excepted), failures included; `changed` says
   whether `version` moved. `confirmation`: the id of the pending confirmation the run used (the
   user's confirmed resend; absent otherwise). Clients re-query `get_state` when they need more than the event.
@@ -1124,11 +1166,12 @@ A `panel` caller's subscription is always limited to its own session. Events:
   finished: `no running request with that id from this connection`. A connection that closes
   ends what it still runs the same way (Deckhand's own `request_cancel`).
 - The Home agent consumes events as a subscription, not as prompts; it never sees its own: no
-  connection receives `command` events caused by its own token, or by its own tab.
+  connection receives `command` or semantic events caused by its own token, or about its own tab or
+  session (`event_visible_to`).
 - **Backpressure.** Each connection has a bounded outbound queue (4 MiB); Deckhand never waits for
   a client. A subscriber that falls that far behind is unsubscribed and gets
   `{"v":1,"type":"event","event":"dropped","error":"…"}`; the connection stays usable and may
-  `subscribe` again (then re-query `get_state`).
+  `subscribe` again (with `since` or re-query `get_state`).
 - Redacted in events and the log: confirm tokens, pasted and prompt text, panel rows (their count),
   and a `pi.status`'s `blockers` (kind and id only: `shell sh1`, `timer wk2`, `subagent`, else
   `<redacted>`; the state snapshot keeps their text).

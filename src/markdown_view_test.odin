@@ -128,6 +128,7 @@ md_events: [dynamic]string
 @(test)
 markdown_link_confirmations_for_pi :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
+	core.events_reset()
 	URLS :: [?]string{"https://user:pass@host.example/p?code=abc123&state=xyz#frag", "https://docs.example/a?q=1#sec", "mailto:alice@example.com?subject=hi"}
 	doc := strings.builder_make(context.temp_allocator)
 	for u in URLS do fmt.sbprintf(&doc, "[x](%s)\n\n", u)

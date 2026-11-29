@@ -64,18 +64,25 @@ api_schema_json :: proc(frame: string) -> string {
 	strings.write_string(&b, ",\n  \"events\": [\n")
 	events := [?]struct {
 		name: string,
-		ev:   Event,
+		json: string,
 	} {
-		{"command", Command_Event{request_id = 1, caller = {kind = .Panel, tab_id = 2}, version = 3, changed = true, command = Close_Tab{tab_id = 4}, result = full}},
-		{"finished", Finished_Event{request_id = 1, result = full, private = true}},
-		{"job.finished", Job_Event{job = "j", title = "t", status = "ok", headline = "h", run = "r", run_dir = "d", summary_path = "p", scheduled_at = 1_790_000_000, needs_you = {"n"}, unread = true}},
+		{"command", event_json(Command_Event{seq = 1, request_id = 1, caller = {kind = .Panel, tab_id = 2}, version = 3, changed = true, command = Close_Tab{tab_id = 4}, result = full}, full = true)},
+		{"finished", event_json(Finished_Event{seq = 1, request_id = 1, result = full, private = true}, full = true)},
+		{"job.finished", event_json(Job_Event{seq = 1, job = "j", title = "t", status = "ok", headline = "h", run = "r", run_dir = "d", summary_path = "p", scheduled_at = 1_790_000_000, needs_you = {"n"}, unread = true}, full = true)},
+		{"tab.status_changed", event_json(Tab_Status_Event{seq = 1, session_id = 1, tab_id = 2, harness = "pi", from = "idle", to = "working", reason = "bridge"}, full = true)},
+		{"turn.finished", event_json(Turn_Finished_Event{seq = 1, session_id = 1, tab_id = 2, harness = "claude", status = "idle", question = true}, full = true)},
+		{"tab.exited", event_json(Tab_Exited_Event{seq = 1, session_id = 1, tab_id = 2, kind = "claude", harness = "claude", has_exit_code = true, exit_code = 1, signal = 15}, full = true)},
+		{"session.opened", event_json(Session_Opened_Event{seq = 1, session_id = 1, project_id = 2, harness = "pi", is_chat = false}, full = true)},
+		{"session.closed", event_json(Session_Closed_Event{seq = 1, session_id = 1, project_id = 2, harness = "pi", is_chat = false, reason = "user"}, full = true)},
+		{"prompt.submitted", event_json(Prompt_Submitted_Event{seq = 1, session_id = 1, tab_id = 2, harness = "codex", title = "fix bug"}, full = true)},
+		{"missed", missed_event_json(2, 5)},
 	}
 	for e, i in events {
 		if i > 0 do strings.write_string(&b, ",\n")
 		strings.write_string(&b, "    {\"event\": ")
 		json_quote(&b, e.name)
 		strings.write_string(&b, ", \"fields\": ")
-		write_fields_of(&b, event_json(e.ev, full = true))
+		write_fields_of(&b, e.json)
 		strings.write_string(&b, "}")
 	}
 	strings.write_string(&b, "\n  ],\n")

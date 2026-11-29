@@ -427,27 +427,26 @@ memory_chunk_codex_transcript :: proc(
 	saw_session_meta := false
 	is_subagent := false
 
-	// Single chronological turn list with per-role response_item <-> event_msg deduplication.
+	// Single chronological turn list with adjacent-only response_item <-> event_msg deduplication.
 	// If a response_item line is skipped (e.g. >64 KiB base64 image), its short event_msg mirror
-	// survives without losing the turn, while normal response_item + event_msg pairs are deduped.
-	Last_Role_Turn :: struct {
-		text:       string,
-		from_event: bool,
-		paired:     bool,
-	}
+	// survives without losing the turn, while adjacent response_item + event_msg pairs are deduped.
 	turns := make([dynamic]Memory_Turn, alloc)
 	turn_idx := 0
-	last_user: Last_Role_Turn
-	last_asst: Last_Role_Turn
+	last_from_event := false
+	last_paired := false
 
-	add_turn :: proc(turns: ^[dynamic]Memory_Turn, turn_idx: ^int, last: ^Last_Role_Turn, role, txt, ts_date: string, from_event: bool) {
-		if last.text == txt && !last.paired && last.from_event != from_event {
-			last.paired = true
-			return
+	add_turn :: proc(turns: ^[dynamic]Memory_Turn, turn_idx: ^int, last_from_event, last_paired: ^bool, role, txt, ts_date: string, from_event: bool) {
+		if len(turns^) > 0 {
+			prev := turns^[len(turns^) - 1]
+			if prev.role == role && prev.text == txt && !last_paired^ && last_from_event^ != from_event {
+				last_paired^ = true
+				return
+			}
 		}
 		turn_idx^ += 1
 		append(turns, Memory_Turn{idx = turn_idx^, date = ts_date, role = role, text = txt})
-		last^ = Last_Role_Turn{text = txt, from_event = from_event, paired = false}
+		last_from_event^ = from_event
+		last_paired^ = false
 	}
 
 	rest := string(data)
@@ -465,8 +464,10 @@ memory_chunk_codex_transcript :: proc(
 		if len(strings.trim_space(line)) == 0 do continue
 		o, o_ok := memory_parse_jsonl_object(line, alloc)
 		if !o_ok {
-			// Fail closed if session_meta is unreadable/oversized so subagent rollouts cannot bypass exclusion.
-			if !saw_session_meta || strings.contains(line, `"session_meta"`) {
+			// Fail closed if session_meta has not been parsed yet so an unreadable/oversized header
+			// can never bypass subagent exclusion. Once session_meta is parsed, oversized message
+			// lines (e.g. base64 images) are safely skipped even if their text mentions "session_meta".
+			if !saw_session_meta {
 				return nil, "", "", read_stamp, true
 			}
 			continue
@@ -474,7 +475,10 @@ memory_chunk_codex_transcript :: proc(
 
 		typ, _ := o["type"].(json.String)
 		pl, pl_ok := o["payload"].(json.Object)
-		if !pl_ok do continue
+		if !pl_ok {
+			if typ == "session_meta" do return nil, "", "", read_stamp, true
+			continue
+		}
 
 		entry_date := ""
 		if ts, tok := o["timestamp"].(json.String); tok {
@@ -529,7 +533,7 @@ memory_chunk_codex_transcript :: proc(
 			if role == "user" && codex_user_boilerplate(txt) do continue
 
 			ts_date := entry_date != "" ? entry_date : (header_date != "" ? header_date : file_date)
-			add_turn(&turns, &turn_idx, role == "user" ? &last_user : &last_asst, role, txt, ts_date, from_event = false)
+			add_turn(&turns, &turn_idx, &last_from_event, &last_paired, role, txt, ts_date, from_event = false)
 
 		case "event_msg":
 			pt, _ := pl["type"].(json.String)
@@ -545,11 +549,11 @@ memory_chunk_codex_transcript :: proc(
 			if role == "user" && codex_user_boilerplate(txt) do continue
 
 			ts_date := entry_date != "" ? entry_date : (header_date != "" ? header_date : file_date)
-			add_turn(&turns, &turn_idx, role == "user" ? &last_user : &last_asst, role, txt, ts_date, from_event = true)
+			add_turn(&turns, &turn_idx, &last_from_event, &last_paired, role, txt, ts_date, from_event = true)
 		}
 	}
 
-	if is_subagent do return nil, "", "", read_stamp, true
+	if is_subagent || !saw_session_meta do return nil, "", "", read_stamp, true
 
 	first_prompt := ""
 	for tr in turns {

@@ -279,7 +279,7 @@ memory_read_regular_file :: proc(path: string, max_bytes: i64, check_cred: bool,
 	if sb.st_size < 0 || i64(sb.st_size) > max_bytes do return nil, {}, false
 	if expect_root_real != "" {
 		real := fd_real_path(fd)
-		if real == "" || !within(real, expect_root_real) do return nil, {}, false
+		if real == "" || real != path || !within(real, expect_root_real) do return nil, {}, false
 	}
 	if check_cred {
 		if has_cred_snapshot {
@@ -640,23 +640,36 @@ memory_path_under_notes_root :: proc(path: string) -> bool {
 	return ok
 }
 
+// Verifies dir itself is a real non-symlink directory and returns its canonical path.
+@(private = "file")
+memory_real_dir_nofollow :: proc(dir: string) -> string {
+	if dir == "" do return ""
+	sb, ok := memory_lstat(dir)
+	if !ok || posix.S_ISLNK(sb.st_mode) || !posix.S_ISDIR(sb.st_mode) do return ""
+	return fs_real(dir)
+}
+
 // Returns the expected canonical root directory for a transcript row (main thread).
-// Used by memory_open_apply to verify fd_real_path(fd) cannot escape via parent-dir symlink swaps.
+// Used by memory_open_apply to verify fd_real_path(fd) cannot escape via parent-dir or root symlink swaps.
 @(private = "file")
 memory_transcript_root_real :: proc(harness, account_id: string) -> string {
 	switch harness {
 	case "claude":
 		if account_id == "" do return ""
-		return fs_real(fmt.tprintf("%s/projects", strings.trim_right(account_id, "/")))
+		acct_real := fs_real(account_id)
+		if acct_real == "" do return ""
+		proj_real := memory_real_dir_nofollow(fmt.tprintf("%s/projects", strings.trim_right(account_id, "/")))
+		if proj_real == "" || !within(proj_real, acct_real) do return ""
+		return proj_real
 	case "codex":
 		if account_id == "" do return ""
-		sdir := codex_sessions_dir(account_id)
-		if sdir == "" do return ""
-		return fs_real(sdir)
+		acct_real := fs_real(account_id)
+		if acct_real == "" do return ""
+		sdir_real := memory_real_dir_nofollow(codex_sessions_dir(account_id))
+		if sdir_real == "" || !within(sdir_real, acct_real) do return ""
+		return sdir_real
 	case "pi":
-		pdir := memory_pi_sessions_dir()
-		if pdir == "" do return ""
-		return fs_real(pdir)
+		return memory_real_dir_nofollow(memory_pi_sessions_dir())
 	}
 	return ""
 }
@@ -770,21 +783,44 @@ memory_is_credential_path_pure :: proc(p: string, job: ^Memory_Sync_Job) -> bool
 
 // Reads up to max_entries directory entry names (skipping "." and "..") while enforcing a
 // global total_visited ceiling and checking memory_sync_stopping() inside the readdir loop.
+// Sets truncated^ = true on any cap hit, shutdown, or readdir/opendir error (excluding ENOENT/ENOTDIR).
 // Sorts only the bounded slice.
 @(private = "file")
-memory_read_dir_names_bounded :: proc(dir: string, max_entries: int, total_visited: ^int, max_total: int, alloc := context.temp_allocator) -> []string {
-	if max_entries <= 0 || max_total <= 0 || total_visited^ >= max_total || memory_sync_stopping() do return nil
+memory_read_dir_names_bounded :: proc(dir: string, max_entries: int, total_visited: ^int, max_total: int, truncated: ^bool, alloc := context.temp_allocator) -> []string {
+	if max_entries <= 0 || max_total <= 0 || total_visited^ >= max_total || memory_sync_stopping() {
+		truncated^ = true
+		return nil
+	}
+	posix.set_errno(nil)
 	d := posix.opendir(strings.clone_to_cstring(dir, context.temp_allocator))
-	if d == nil do return nil
+	if d == nil {
+		if e := posix.errno(); e != nil && e != .ENOENT && e != .ENOTDIR {
+			truncated^ = true
+		}
+		return nil
+	}
 	defer posix.closedir(d)
 	out := make([dynamic]string, alloc)
 	dir_count := 0
 	for {
-		if memory_sync_stopping() || dir_count >= max_entries || total_visited^ >= max_total do break
+		if memory_sync_stopping() {
+			truncated^ = true
+			break
+		}
+		posix.set_errno(nil)
 		e := posix.readdir(d)
-		if e == nil do break
+		if e == nil {
+			if posix.errno() != nil {
+				truncated^ = true
+			}
+			break
+		}
 		name := string(cstring(raw_data(e.d_name[:])))
 		if name == "." || name == ".." || name == "" do continue
+		if dir_count >= max_entries || total_visited^ >= max_total {
+			truncated^ = true
+			break
+		}
 		dir_count += 1
 		total_visited^ += 1
 		append(&out, strings.clone(name, alloc))
@@ -794,9 +830,13 @@ memory_read_dir_names_bounded :: proc(dir: string, max_entries: int, total_visit
 }
 
 @(private = "file")
-memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_Sync_Job, total_visited: ^int, max_entries, max_total: int, out: ^[dynamic]Memory_Source, depth := 0) {
-	if depth > 8 || memory_sync_stopping() || total_visited^ >= max_total do return
-	names := memory_read_dir_names_bounded(dir, max_entries, total_visited, max_total, context.temp_allocator)
+memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_Sync_Job, total_visited: ^int, max_entries, max_total: int, truncated: ^bool, out: ^[dynamic]Memory_Source, depth := 0) {
+	if depth > 8 || memory_sync_stopping() do return
+	if total_visited^ >= max_total {
+		truncated^ = true
+		return
+	}
+	names := memory_read_dir_names_bounded(dir, max_entries, total_visited, max_total, truncated, context.temp_allocator)
 	for name in names {
 		if memory_sync_stopping() do return
 		full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), name)
@@ -806,7 +846,7 @@ memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_
 			if memory_skip_dir_name(name) do continue
 			real := fs_real(full)
 			if real != root_real && !within(real, root_real) do continue
-			memory_walk_notes(real, root_real, base_real, kind, job, total_visited, max_entries, max_total, out, depth + 1)
+			memory_walk_notes(real, root_real, base_real, kind, job, total_visited, max_entries, max_total, truncated, out, depth + 1)
 			continue
 		}
 		if !posix.S_ISREG(sb.st_mode) do continue
@@ -831,8 +871,8 @@ memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_
 }
 
 @(private = "file")
-memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> [dynamic]Memory_Source {
-	out := make([dynamic]Memory_Source, context.temp_allocator)
+memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Memory_Source, scan_truncated: bool) {
+	out = make([dynamic]Memory_Source, context.temp_allocator)
 	seen := make(map[string]bool, 64, context.temp_allocator)
 	total_visited := 0
 	max_entries := memory_dir_max_entries
@@ -840,29 +880,32 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> [dynamic]Memory_S
 
 	// 1. Markdown memory notes & skills
 	for r in job.notes_roots {
-		if memory_sync_stopping() || total_visited >= max_total do return out
-		memory_walk_notes(r.dir, r.dir, r.base, r.kind, job, &total_visited, max_entries, max_total, &out)
+		if memory_sync_stopping() { scan_truncated = true; return out, scan_truncated }
+		if total_visited >= max_total { scan_truncated = true; return out, scan_truncated }
+		memory_walk_notes(r.dir, r.dir, r.base, r.kind, job, &total_visited, max_entries, max_total, &scan_truncated, &out)
 	}
 	for s in out do seen[s.path] = true
 
 	// 2. Claude transcripts across all snapshotted Claude accounts
 	for a in job.accounts {
-		if memory_sync_stopping() || total_visited >= max_total do break
+		if memory_sync_stopping() || total_visited >= max_total { scan_truncated = true; break }
+		acct_real := fs_real(a.dir)
+		if acct_real == "" do continue
 		proj_root := fmt.tprintf("%s/projects", strings.trim_right(a.dir, "/"))
-		if !os.is_dir(proj_root) do continue
-		proj_root_real := fs_real(proj_root)
-		slugs := memory_read_dir_names_bounded(proj_root_real, max_entries, &total_visited, max_total, context.temp_allocator)
+		proj_root_real := memory_real_dir_nofollow(proj_root)
+		if proj_root_real == "" || !within(proj_root_real, acct_real) do continue
+		slugs := memory_read_dir_names_bounded(proj_root_real, max_entries, &total_visited, max_total, &scan_truncated, context.temp_allocator)
 		for sl_name in slugs {
-			if memory_sync_stopping() || total_visited >= max_total do break
+			if memory_sync_stopping() || total_visited >= max_total { scan_truncated = true; break }
 			if len(sl_name) == 0 || sl_name[0] == '.' do continue
 			sdir := fmt.tprintf("%s/%s", proj_root_real, sl_name)
 			dsb, dlok := memory_lstat(sdir)
 			if !dlok || !posix.S_ISDIR(dsb.st_mode) do continue
 			sdir_real := fs_real(sdir)
 			if sdir_real != proj_root_real && !within(sdir_real, proj_root_real) do continue
-			files := memory_read_dir_names_bounded(sdir_real, max_entries, &total_visited, max_total, context.temp_allocator)
+			files := memory_read_dir_names_bounded(sdir_real, max_entries, &total_visited, max_total, &scan_truncated, context.temp_allocator)
 			for f_name in files {
-				if memory_sync_stopping() do break
+				if memory_sync_stopping() { scan_truncated = true; break }
 				if !strings.has_suffix(f_name, ".jsonl") do continue
 				if strings.has_prefix(f_name, "agent-") do continue // subagent transcript
 				full := fmt.tprintf("%s/%s", sdir_real, f_name)
@@ -890,21 +933,22 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> [dynamic]Memory_S
 	}
 
 	// 3. pi transcripts under snapshotted <pi_agent_dir>/sessions/<encoded-cwd>/*.jsonl
-	if job.pi_sessions_dir != "" && !memory_sync_stopping() && total_visited < max_total && os.is_dir(job.pi_sessions_dir) {
-		pi_root_real := fs_real(job.pi_sessions_dir)
-		if pi_root_real != "" {
-			slugs := memory_read_dir_names_bounded(pi_root_real, max_entries, &total_visited, max_total, context.temp_allocator)
+	if job.pi_sessions_dir != "" && !memory_sync_stopping() {
+		if total_visited >= max_total {
+			scan_truncated = true
+		} else if pi_root_real := memory_real_dir_nofollow(job.pi_sessions_dir); pi_root_real != "" {
+			slugs := memory_read_dir_names_bounded(pi_root_real, max_entries, &total_visited, max_total, &scan_truncated, context.temp_allocator)
 			for sl_name in slugs {
-				if memory_sync_stopping() || total_visited >= max_total do break
+				if memory_sync_stopping() || total_visited >= max_total { scan_truncated = true; break }
 				if len(sl_name) == 0 || sl_name[0] == '.' do continue
 				sdir := fmt.tprintf("%s/%s", pi_root_real, sl_name)
 				dsb, dlok := memory_lstat(sdir)
 				if !dlok || !posix.S_ISDIR(dsb.st_mode) do continue
 				sdir_real := fs_real(sdir)
 				if sdir_real != pi_root_real && !within(sdir_real, pi_root_real) do continue
-				files := memory_read_dir_names_bounded(sdir_real, max_entries, &total_visited, max_total, context.temp_allocator)
+				files := memory_read_dir_names_bounded(sdir_real, max_entries, &total_visited, max_total, &scan_truncated, context.temp_allocator)
 				for f_name in files {
-					if memory_sync_stopping() do break
+					if memory_sync_stopping() { scan_truncated = true; break }
 					if !strings.has_suffix(f_name, ".jsonl") do continue
 					if memory_skip_file_name(f_name) do continue
 					full := fmt.tprintf("%s/%s", sdir_real, f_name)
@@ -932,11 +976,15 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> [dynamic]Memory_S
 	}
 
 	// 4. Codex rollouts across all snapshotted Codex accounts (<home>/sessions/YYYY/MM/DD/rollout-*.jsonl)
-	memory_walk_codex :: proc(dir, root_real: string, acct: Memory_Codex_Account_Snap, job: ^Memory_Sync_Job, total_visited: ^int, max_entries, max_total: int, seen: ^map[string]bool, out: ^[dynamic]Memory_Source, depth := 0) {
-		if depth > 4 || memory_sync_stopping() || total_visited^ >= max_total do return
-		names := memory_read_dir_names_bounded(dir, max_entries, total_visited, max_total, context.temp_allocator)
+	memory_walk_codex :: proc(dir, root_real: string, acct: Memory_Codex_Account_Snap, job: ^Memory_Sync_Job, total_visited: ^int, max_entries, max_total: int, truncated: ^bool, seen: ^map[string]bool, out: ^[dynamic]Memory_Source, depth := 0) {
+		if depth > 4 || memory_sync_stopping() do return
+		if total_visited^ >= max_total {
+			truncated^ = true
+			return
+		}
+		names := memory_read_dir_names_bounded(dir, max_entries, total_visited, max_total, truncated, context.temp_allocator)
 		for name in names {
-			if memory_sync_stopping() do return
+			if memory_sync_stopping() { truncated^ = true; return }
 			if len(name) == 0 || name[0] == '.' do continue
 			full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), name)
 			sb, lok := memory_lstat(full)
@@ -945,7 +993,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> [dynamic]Memory_S
 				if memory_skip_dir_name(name) do continue
 				real := fs_real(full)
 				if real != root_real && !within(real, root_real) do continue
-				memory_walk_codex(real, root_real, acct, job, total_visited, max_entries, max_total, seen, out, depth + 1)
+				memory_walk_codex(real, root_real, acct, job, total_visited, max_entries, max_total, truncated, seen, out, depth + 1)
 				continue
 			}
 			if !posix.S_ISREG(sb.st_mode) do continue
@@ -972,14 +1020,15 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> [dynamic]Memory_S
 	}
 
 	for a in job.codex_accounts {
-		if memory_sync_stopping() || total_visited >= max_total do break
-		if a.sessions_dir == "" || !os.is_dir(a.sessions_dir) do continue
-		sroot_real := fs_real(a.sessions_dir)
-		if sroot_real == "" do continue
-		memory_walk_codex(sroot_real, sroot_real, a, job, &total_visited, max_entries, max_total, &seen, &out)
+		if memory_sync_stopping() || total_visited >= max_total { scan_truncated = true; break }
+		acct_real := fs_real(a.dir)
+		if acct_real == "" || a.sessions_dir == "" do continue
+		sroot_real := memory_real_dir_nofollow(a.sessions_dir)
+		if sroot_real == "" || !within(sroot_real, acct_real) do continue
+		memory_walk_codex(sroot_real, sroot_real, a, job, &total_visited, max_entries, max_total, &scan_truncated, &seen, &out)
 	}
 
-	return out
+	return out, scan_truncated
 }
 
 // ---- date helpers ----
@@ -1507,7 +1556,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		}
 	}
 
-	sources := memory_discover_sources_from(job)
+	sources, scan_truncated := memory_discover_sources_from(job)
 	live := make(map[string]bool, len(sources), context.temp_allocator)
 	to_index := make([dynamic]Memory_Source, context.temp_allocator)
 	for s in sources {
@@ -1523,11 +1572,13 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		append(&to_index, s)
 	}
 	to_remove := make([dynamic]string, context.temp_allocator)
-	for p in existing {
-		if !(p in live) do append(&to_remove, p)
+	if !scan_truncated {
+		for p in existing {
+			if !(p in live) do append(&to_remove, p)
+		}
 	}
 
-	if len(to_remove) > 0 && !memory_sync_stopping() {
+	if !scan_truncated && len(to_remove) > 0 && !memory_sync_stopping() {
 		if berr := sq.begin_immediate(db); berr != "" do return stats, berr
 		ok_tx := false
 		defer if !ok_tx do sq.rollback(db)
@@ -2353,7 +2404,7 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	fstat_ok := posix.fstat(fd, &sb) == .OK && posix.S_ISREG(sb.st_mode)
 	fd_real := fstat_ok ? fd_real_path(fd) : ""
 	posix.close(fd)
-	if !fstat_ok || fd_real == "" do return open_fail(caller, t0)
+	if !fstat_ok || fd_real == "" || fd_real != row.source_path do return open_fail(caller, t0)
 
 	rel_title := ""
 	expect_root_real := ""

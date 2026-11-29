@@ -1784,3 +1784,194 @@ memory_index_codex_review_regressions :: proc(t: ^testing.T) {
 		testing.expectf(t, tot > 0 && tot <= 4, "expected bounded pi discovery (1..4), got %d", tot)
 	}
 }
+
+// Round 2 Codex review edge-case regressions:
+// 1. [P0] Replacing Default Codex's sessions root itself with a symlink to Work's sessions -> memory_open refuses.
+// 2. [P1] Malformed session_meta (payload: null) or missing session_meta -> 0 chunks indexed.
+// 3. [P1] Truncated/capped directory scan preserves previously indexed sources (never deletes them).
+// 4. [P1] Adjacent-only response_item/event_msg dedup preserves repeated user prompts across turns.
+// 5. [P2] Oversized message line containing "session_meta" after valid header does not abort rollout.
+@(test)
+memory_index_codex_round2_edge_regressions :: proc(t: ^testing.T) {
+	root := mem_test_dir("codexr2")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	claude_a := fmt.tprintf("%s/claude-a", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_def := fmt.tprintf("%s/codex-default", root)
+	codex_work := fmt.tprintf("%s/codex-work", root)
+	proj := fmt.tprintf("%s/proj-alpha", root)
+	for d in ([]string{ddir, notes, claude_a, pi_agent, codex_def, codex_work, proj}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", claude_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_def)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	state.settings.home_dir = notes
+	append(&state.settings.codex_accounts, Claude_Account_Setting{dir = codex_work, label = "Work", added = true})
+	append(&state.projects, Project{id = 10, cwd = proj, name = "Alpha", label = "Alpha"})
+	claude_accounts_gen += 1
+	defer {
+		delete(state.projects)
+		delete(state.settings.codex_accounts)
+	}
+
+	big_pad := strings.repeat("z", 70 * 1024, context.temp_allocator)
+
+	// (1) Default + Work rollouts with matching relative path under sessions/ for root-symlink swap test
+	def_sessions := fmt.tprintf("%s/sessions", codex_def)
+	work_sessions := fmt.tprintf("%s/sessions", codex_work)
+	def_rollout := fmt.tprintf("%s/2026/11/28/rollout-2026-11-28T10-00-00-rootswap.jsonl", def_sessions)
+	work_rollout := fmt.tprintf("%s/2026/11/28/rollout-2026-11-28T10-00-00-rootswap.jsonl", work_sessions)
+	testing.expect(t, mem_write(def_rollout, fmt.tprintf(
+		`{{"timestamp":"2026-11-28T10:00:00Z","type":"session_meta","payload":{{"cwd":%q,"source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:01Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Default root_swap_def_canary_1111"}}]}}}}` + "\n",
+		proj,
+	)))
+	testing.expect(t, mem_write(work_rollout, fmt.tprintf(
+		`{{"timestamp":"2026-11-28T10:00:00Z","type":"session_meta","payload":{{"cwd":%q,"source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:01Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Work secret root_swap_work_canary_9999"}}]}}}}` + "\n",
+		proj,
+	)))
+
+	// (2) Malformed session_meta (payload: null) -> MUST fail closed (0 chunks)
+	null_meta := fmt.tprintf("%s/2026/11/27/rollout-2026-11-27T10-00-00-nullmeta.jsonl", def_sessions)
+	testing.expect(t, mem_write(null_meta,
+		`{"timestamp":"2026-11-27T10:00:00Z","type":"session_meta","payload":null}` + "\n" +
+		`{"timestamp":"2026-11-27T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hidden null_meta_canary_8888"}]}}` + "\n",
+	))
+
+	// (4) Adjacent-only dedup: user "continue" (response_item) -> assistant -> user "continue" (event_msg only, response_item oversized)
+	adj_path := fmt.tprintf("%s/2026/11/26/rollout-2026-11-26T10-00-00-adj.jsonl", def_sessions)
+	testing.expect(t, mem_write(adj_path, fmt.tprintf(
+		`{{"timestamp":"2026-11-26T10:00:00Z","type":"session_meta","payload":{{"cwd":%q,"source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-26T10:00:01Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"continue adj_dedup_canary_2222"}}]}}}}` + "\n" +
+		`{{"timestamp":"2026-11-26T10:00:02Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"Step one adj_reply_canary_3333"}}]}}}}` + "\n" +
+		`{{"timestamp":"2026-11-26T10:00:03Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_image","image_url":%q}},{{"type":"input_text","text":"continue adj_dedup_canary_2222"}}]}}}}` + "\n" +
+		`{{"timestamp":"2026-11-26T10:00:03Z","type":"event_msg","payload":{{"type":"user_message","message":"continue adj_dedup_canary_2222"}}}}` + "\n",
+		proj, big_pad,
+	)))
+
+	// (5) Oversized message line containing literal "session_meta" after valid CLI session_meta header -> NOT aborted
+	mention_path := fmt.tprintf("%s/2026/11/25/rollout-2026-11-25T10-00-00-mention.jsonl", def_sessions)
+	testing.expect(t, mem_write(mention_path, fmt.tprintf(
+		`{{"timestamp":"2026-11-25T10:00:00Z","type":"session_meta","payload":{{"cwd":%q,"source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-25T10:00:01Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_image","image_url":%q}},{{"type":"input_text","text":"Discussing \"session_meta\" parsing"}}]}}}}` + "\n" +
+		`{{"timestamp":"2026-11-25T10:00:02Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"Verified post_header_meta_mention_canary_4444 works."}}]}}}}` + "\n",
+		proj, big_pad,
+	)))
+
+	// (3) 6 pi transcripts for truncated-scan preservation test
+	pi_dir := fmt.tprintf("%s/sessions/--proj-trunc--", pi_agent)
+	for i in 0 ..< 6 {
+		p := fmt.tprintf("%s/2026-11-28T11-%02d-00Z_trunc.jsonl", pi_dir, i)
+		testing.expect(t, mem_write(p, fmt.tprintf(
+			`{{"type":"session","version":3,"id":"tr-%d","timestamp":"2026-11-28T11:%02d:00Z","cwd":%q}}` + "\n" +
+			`{{"type":"message","id":"m1","timestamp":"2026-11-28T11:%02d:01Z","message":{{"role":"user","content":"Preserved trunc_keep_canary_5555 item %d"}}}}` + "\n",
+			i, i, proj, i, i,
+		)))
+	}
+
+	ctl := Caller{kind = .Control}
+	rb := run_command(Memory_Rebuild{full = true}, ctl)
+	testing.expectf(t, rb.ok, "rebuild failed: %s", rb.error)
+
+	// Verify (2): malformed session_meta (payload: null) -> 0 hits
+	r_null := run_command(Memory_Search{query = "null_meta_canary_8888"}, ctl)
+	testing.expect(t, r_null.ok)
+	if o, ok := mem_parse_data(t, r_null.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+
+	// Verify (4): all 3 turns preserved (both "continue" turns + assistant reply)
+	r_adj := run_command(Memory_Search{query = "adj_reply_canary_3333"}, ctl)
+	testing.expect(t, r_adj.ok)
+	adj_id := ""
+	if o, ok := mem_parse_data(t, r_adj.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+		hits := o["hits"].(json.Array)
+		if len(hits) > 0 do adj_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, adj_id != "")
+	if adj_id != "" {
+		r_ao := run_command(Memory_Open{id = adj_id, before = 5, after = 5}, ctl)
+		testing.expect(t, r_ao.ok)
+		if ao, ok := mem_parse_data(t, r_ao.data); ok {
+			content := string(ao["content"].(json.String))
+			testing.expect_value(t, strings.count(content, "adj_dedup_canary_2222"), 2)
+			testing.expect_value(t, strings.count(content, "adj_reply_canary_3333"), 1)
+		}
+	}
+
+	// Verify (5): oversized message mentioning "session_meta" after valid header does NOT abort rollout
+	r_ment := run_command(Memory_Search{query = "post_header_meta_mention_canary_4444"}, ctl)
+	testing.expect(t, r_ment.ok)
+	if o, ok := mem_parse_data(t, r_ment.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+	}
+
+	// Verify (3): truncated/capped incremental scan preserves all 6 previously indexed pi sources
+	r_pre := run_command(Memory_Search{query = "trunc_keep_canary_5555", harness = "pi", limit = 20}, ctl)
+	testing.expect(t, r_pre.ok)
+	if o, ok := mem_parse_data(t, r_pre.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 6)
+	}
+	old_dir_cap := memory_dir_max_entries
+	memory_dir_max_entries = 2
+	defer { memory_dir_max_entries = old_dir_cap }
+	rb_inc := run_command(Memory_Rebuild{full = false}, ctl)
+	testing.expectf(t, rb_inc.ok, "incremental capped rebuild failed: %s", rb_inc.error)
+	r_post := run_command(Memory_Search{query = "trunc_keep_canary_5555", harness = "pi", limit = 20}, ctl)
+	testing.expect(t, r_post.ok)
+	if o, ok := mem_parse_data(t, r_post.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 6)
+	}
+	memory_dir_max_entries = old_dir_cap
+
+	// Verify (1): replace Default Codex's sessions root itself with a symlink to Work's sessions -> memory_open MUST refuse
+	r_def := run_command(Memory_Search{query = "root_swap_def_canary_1111"}, ctl)
+	testing.expect(t, r_def.ok)
+	def_id := ""
+	if o, ok := mem_parse_data(t, r_def.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) > 0 do def_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, def_id != "")
+
+	os.remove_all(def_sessions)
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(work_sessions, context.temp_allocator),
+		strings.clone_to_cstring(def_sessions, context.temp_allocator),
+	) == .OK)
+
+	ro_root := run_command(Memory_Open{id = def_id}, ctl)
+	testing.expect(t, !ro_root.ok, "memory_open must refuse when sessions root itself is replaced by a symlink")
+	testing.expect(t, !strings.contains(ro_root.data, "root_swap_work_canary_9999"))
+}

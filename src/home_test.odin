@@ -322,7 +322,7 @@ list_commands_per_caller :: proc(t: ^testing.T) {
 	testing.expect(t, "show_file" in pan, "panel lists show_file (shows the user a file in its own session)")
 	testing.expect(t, "memory_search" in pan && "memory_open" in pan, "panel lists memory_search and memory_open")
 	for want in ([]string{"app_call", "app_screenshot", "app_input", "app_events", "new_app_tab", "app_restart", "app_close", "app_declared"}) do testing.expectf(t, want in pan, "panel lists %s (its own session's app tabs)", want)
-	for not in ([]string{"claude.session", "claude.turn", "claude.comments", "claude.attached", "claude.todos", "claude.task", "claude.subagent", "claude.background", "claude_restart", "new_claude_tab", "claude_prompt", "memory_rebuild"}) do testing.expectf(t, !(not in pan), "a pi tab does not list %s", not)
+	for not in ([]string{"claude.session", "claude.turn", "claude.comments", "claude.attached", "claude.todos", "claude.task", "claude.subagent", "claude.background", "claude_restart", "new_claude_tab", "claude_prompt", "memory_rebuild", "ledger_list", "ledger_check", "ledger_record", "set_safety_dial", "set_atlas_learns", "set_mods_enabled", "set_learning_paused", "set_mods_paused"}) do testing.expectf(t, !(not in pan), "a pi tab does not list %s", not)
 	// a Claude tab: what a pi tab may, minus the bridge's reports, plus its own claude.* reports
 	cl := types({kind = .Panel, tab_id = 7, claude = true})
 	testing.expect_value(t, len(cl), 42 - 5 + 11) // + claude.model, claude.readonly_ack, claude.background, claude.usage

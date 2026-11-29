@@ -227,6 +227,7 @@ SITES := [?]Site {
 		return !core.pi_package_find(strings.trim_suffix(p, "/settings.json"), "x").listed
 	}},
 	{"handover_parse (holder handover.json, after its MAC)", proc(s: string) -> bool {_, ok, _ := core.handover_parse(s); return !ok}},
+	{"ledger_parse (shared ledger.json, after its MAC)", proc(s: string) -> bool {_, ok, _ := core.ledger_parse(s, context.temp_allocator); return !ok}},
 	{"core.app_entries (.deckhand/apps.json)", proc(s: string) -> bool {
 		p := jg_tmp_file(".deckhand/apps.json", s)
 		return len(core.app_entries(strings.trim_suffix(p, "/.deckhand/apps.json"))) == 0
@@ -690,6 +691,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/update_core.odin", "release_parse", "jg.parse_string", "", ""}, // the network
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.unmarshal_string", "custom", ""},
+		{"src/core/ledger.odin", "ledger_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/socket.odin", "tokens_load", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},

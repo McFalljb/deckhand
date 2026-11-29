@@ -111,6 +111,11 @@ Job_Sheet.job
 Job_Stop.job
 Jobs_Pause.job
 Jobs_Resume.job
+Ledger_Check.id
+Ledger_Check.kind
+Ledger_List.kind
+Ledger_Record.id
+Ledger_Record.who_actor
 List_Dir.path
 List_Dir.since
 List_Worktrees.path

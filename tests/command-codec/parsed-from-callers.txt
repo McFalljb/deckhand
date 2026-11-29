@@ -323,6 +323,16 @@ Jobs_Pause.job
 Jobs_Resume.job
 Keep_Buffer.tab_id
 Keep_Tab.tab_id
+Ledger_Check.id
+Ledger_Check.kind
+Ledger_List.kind
+Ledger_List.limit
+Ledger_Record.diff_summary
+Ledger_Record.id
+Ledger_Record.kind
+Ledger_Record.path
+Ledger_Record.who_actor
+Ledger_Record.why
 List_Dir.ignored
 List_Dir.path
 List_Dir.since
@@ -486,6 +496,7 @@ Set_Agent_Model.model
 Set_Agent_Name.name
 Set_Antigravity_Account_Default.account
 Set_Appearance.mode
+Set_Atlas_Learns.on
 Set_Bell.dock
 Set_Bell.errors
 Set_Bell.finished
@@ -544,9 +555,12 @@ Set_Layout.left_open
 Set_Layout.left_width
 Set_Layout.right_open
 Set_Layout.right_width
+Set_Learning_Paused.paused
 Set_Left_Tab.tab
 Set_Machines_Reachable.confirm
 Set_Machines_Reachable.on
+Set_Mods_Enabled.on
+Set_Mods_Paused.paused
 Set_Notify.on
 Set_Panel.open
 Set_Panel.panel
@@ -564,6 +578,8 @@ Set_Reduce_Motion.on
 Set_Remote_Machines.on
 Set_Row_Expanded.expanded
 Set_Row_Expanded.path
+Set_Safety_Dial.area
+Set_Safety_Dial.level
 Set_Separate_Core.on
 Set_Sidebar_Folded.folded
 Set_Sidebar_Folded.section

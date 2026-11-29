@@ -247,6 +247,9 @@ cmd_enum_names :: proc(name: string) -> (names: []string, min: i64, ok: bool) {
 	case "edit_op":    return t(&BROWSER_EDIT_OP_NAMES)
 	case "download_op": return t(&BROWSER_DOWNLOAD_OP_NAMES)
 	case "act_button": return t(&ACT_BUTTON_NAMES)
+	case "ledger_kind": return t(&LEDGER_KIND_NAMES)
+	case "safety_area": return t(&SAFETY_AREA_NAMES)
+	case "safety_dial": return t(&SAFETY_DIAL_NAMES)
 	}
 	return nil, 0, false
 }

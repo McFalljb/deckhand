@@ -710,6 +710,13 @@ workspace_json :: proc() -> string {
 		k(&w, "job_limits")
 		fmt.sbprintf(&w.b, `{{"max_cost":%v,"timeout":%d,"max_turns":%d,"day":%v,"week":%v,"month":%v,"concurrency":%d,"loop_calls":%d,"stall":%d,"fail_pause":%d}}`, l.max_cost, l.timeout, l.max_turns, l.day, l.week, l.month, l.concurrency, l.loop_calls, l.stall, l.fail_pause)
 	}
+	if st.dial_mods != .Balanced do ks(&w, "dial_mods", SAFETY_DIAL_NAMES[st.dial_mods])
+	if st.dial_atlas_memory != .Balanced do ks(&w, "dial_atlas_memory", SAFETY_DIAL_NAMES[st.dial_atlas_memory])
+	if st.dial_atlas_skills != .Balanced do ks(&w, "dial_atlas_skills", SAFETY_DIAL_NAMES[st.dial_atlas_skills])
+	if st.atlas_learns do kb(&w, "atlas_learns", true)
+	if st.mods_enabled do kb(&w, "mods_enabled", true)
+	if st.learning_paused do kb(&w, "learning_paused", true)
+	if st.mods_paused do kb(&w, "mods_paused", true)
 	close_obj(&w)
 	close_obj(&w)
 	strings.write_byte(&w.b, '\n')
@@ -887,6 +894,13 @@ workspace_restore :: proc(text: string) -> string {
 			n :: proc(o: json.Object, k: string) -> Maybe(int) {if v, ok := f(o, k).?; ok && v > 0 do return int(v); return nil}
 			run(Set_Job_Limits{max_cost = f(lo, "max_cost"), day = f(lo, "day"), week = f(lo, "week"), month = f(lo, "month"), timeout = i(lo, "timeout"), stall = i(lo, "stall"), max_turns = n(lo, "max_turns"), concurrency = n(lo, "concurrency"), loop_calls = n(lo, "loop_calls"), fail_pause = n(lo, "fail_pause")})
 		}
+		if dm, dok := enum_of(st, "dial_mods", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Mods, level = dm})
+		if dam, dok := enum_of(st, "dial_atlas_memory", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Atlas_Memory, level = dam})
+		if das, dok := enum_of(st, "dial_atlas_skills", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Atlas_Skills, level = das})
+		if al, aok := st["atlas_learns"].(json.Boolean); aok do run(Set_Atlas_Learns{on = bool(al)})
+		if me, mok := st["mods_enabled"].(json.Boolean); mok do run(Set_Mods_Enabled{on = bool(me)})
+		if lp, lok := st["learning_paused"].(json.Boolean); lok do run(Set_Learning_Paused{paused = bool(lp)})
+		if mp, mok := st["mods_paused"].(json.Boolean); mok do run(Set_Mods_Paused{paused = bool(mp)})
 	}
 
 	// projects: hand-added ones go back on top in their saved order; names

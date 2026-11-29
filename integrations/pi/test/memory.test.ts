@@ -528,3 +528,115 @@ test("memory extension: core FTS5 memory_search + memory_open over control RPC a
 		assert.match(idxHits.content[0].text, /index still updating/i);
 	});
 });
+
+test("memory extension: core memory_write, remember, and frozen memory_loaded snapshot", async () => {
+	assert.equal(browserRefusal({ type: "memory_write", op: "add", text: "hi" }), undefined);
+	assert.equal(browserRefusal({ type: "remember", text: "hi" }), undefined);
+	assert.equal(browserRefusal({ type: "memory_loaded" }), undefined);
+
+	const root = mkVault();
+	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+		const pi = piRules();
+		const seen: any[] = [];
+		let loadedEnabled = true;
+
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			seen.push(req.command);
+			if (req.command.type === "memory_write") {
+				if (req.command.text?.includes("SECRET")) {
+					pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+						result: { ok: false, error: "refused: contains secret or credential-shaped text" },
+					});
+					return;
+				}
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							id: "mem_deadbeef",
+							version: 1,
+							tier: req.command.source === "web" ? "recall" : "loaded",
+							target: req.command.source === "web" ? "recall" : "memory",
+							file: req.command.source === "web" ? "recall/fact.md" : "MEMORY.md",
+							routed_to_recall: req.command.source === "web",
+							archived: false,
+							forgotten: false,
+							chars: 42,
+							change_id: 7,
+						},
+					},
+				});
+			} else if (req.command.type === "remember") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							id: "mem_cafe1234",
+							version: 1,
+							tier: "loaded",
+							target: "user",
+							file: "USER.md",
+							routed_to_recall: false,
+							archived: false,
+							forgotten: false,
+							chars: 30,
+							change_id: 8,
+						},
+					},
+				});
+			} else if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							user_md: "- Prefers concise diffs",
+							memory_md: "- Uses git worktrees",
+							recent_sessions: [{ id: "s1", harness: "claude", title: "Atlas A2", project: "deckhand", date: "2026-11-29" }],
+							total_chars: 44,
+							enabled: loadedEnabled,
+							context: loadedEnabled ? "# Deckhand Loaded Memory\n\n## USER.md\n- Prefers concise diffs\n\n## Recent Sessions\n- [claude] Atlas A2 (deckhand, 2026-11-29)\n" : "",
+						},
+					},
+				});
+			}
+		});
+
+		const writeTool = pi.tools().find((t) => t.name === "memory_write")!.tool;
+		const remTool = pi.tools().find((t) => t.name === "remember")!.tool;
+
+		// Standalone fallback for remember writes to local USER.md
+		const standRes = await remTool.execute("r0", { text: "Standalone preference", target: "user" });
+		assert.match(standRes.content[0].text, /USER\.md/);
+
+		// Connect to core
+		pi.events.emit(CONTROL_READY, true);
+
+		const wRes = await writeTool.execute("w1", { op: "add", text: "From web", source: "web" });
+		assert.match(wRes.content[0].text, /mem_deadbeef/);
+		assert.match(wRes.content[0].text, /\[routed_to_recall\]/);
+
+		await assert.rejects(() => writeTool.execute("w2", { op: "add", text: "SECRET key" }), /contains secret/);
+
+		const rRes = await remTool.execute("r1", { text: "Prefers concise diffs", target: "user", why: "user asked" });
+		assert.match(rRes.content[0].text, /mem_cafe1234/);
+		assert.equal(seen.some((c) => c.type === "remember" && c.target === "user"), true);
+
+		// before_agent_start loads and freezes core memory_loaded snapshot (only called once)
+		const [before1] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
+		assert.match(before1.systemPrompt, /Deckhand Loaded Memory/);
+		assert.match(before1.systemPrompt, /Atlas A2/);
+		const loadedCalls1 = seen.filter((c) => c.type === "memory_loaded").length;
+		assert.equal(loadedCalls1, 1);
+
+		// Second turn uses frozen snapshot without re-calling memory_loaded
+		const [before2] = await pi.fire("before_agent_start", { systemPrompt: "BASE2" });
+		assert.match(before2.systemPrompt, /Deckhand Loaded Memory/);
+		assert.equal(seen.filter((c) => c.type === "memory_loaded").length, 1);
+	});
+});

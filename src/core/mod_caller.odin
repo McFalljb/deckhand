@@ -125,6 +125,9 @@ MOD_DENIED_COMMANDS := [?]string {
 	"cancel_confirmation",
 	"ledger_list",
 	"ledger_check",
+	"memory_write",
+	"remember",
+	"memory_loaded",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.

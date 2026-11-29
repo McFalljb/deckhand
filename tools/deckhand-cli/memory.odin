@@ -18,7 +18,10 @@ import "core:strings"
 MEMORY_USAGE :: `Usage:
   deckhand memory search <query> [--limit N] [--kind transcript|memory|skill] [--harness claude|pi|codex] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
   deckhand memory open <id> [--before N] [--after N]
-  deckhand memory rebuild [--full]`
+  deckhand memory rebuild [--full]
+  deckhand memory write --op add|update|supersede|archive [--tier loaded|recall] [--target user|memory|recall] [--id ID] [--version N] [--kind fact|preference|lesson|project] [--source SRC] [--project PROJ] [--why WHY] [--locked] [--forget] [text...]
+  deckhand memory remember [--target user|memory|recall] [--why WHY] <text...>
+  deckhand memory loaded [--project-id ID]`
 
 parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
@@ -102,6 +105,99 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 		if len(f.pos) > 0 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
 		jw_str(&w, "type", "memory_rebuild")
 		if f.bools["full"] do jw_bool(&w, "full", true)
+		return name, jw_end(&w), ""
+
+	case "write":
+		name = "memory write"
+		f, ferr := parse_flags(rest, {"op", "tier", "target", "id", "version", "kind", "source", "project", "why"}, {"locked", "forget"})
+		if ferr != "" do return name, "", ferr
+		op := strings.trim_space(f.vals["op"])
+		if op == "" do op = "add"
+		if op != "add" && op != "update" && op != "supersede" && op != "archive" {
+			return name, "", "--op must be add, update, supersede, or archive"
+		}
+		text := strings.trim_space(strings.join(f.pos[:], " "))
+		if (op == "add" || op == "update" || op == "supersede") && text == "" {
+			return name, "", fmt.aprintf("TEXT is required for --op %s", op)
+		}
+		jw_str(&w, "type", "memory_write")
+		jw_str(&w, "op", op)
+		if text != "" do jw_str(&w, "text", text)
+		if s, ok := f.vals["tier"]; ok {
+			t := strings.trim_space(s)
+			if t != "loaded" && t != "recall" do return name, "", "--tier must be loaded or recall"
+			jw_str(&w, "tier", t)
+		}
+		if s, ok := f.vals["target"]; ok {
+			t := strings.trim_space(s)
+			if t != "user" && t != "memory" && t != "recall" do return name, "", "--target must be user, memory, or recall"
+			jw_str(&w, "target", t)
+		}
+		if s, ok := f.vals["id"]; ok {
+			id := strings.trim_space(s)
+			if id == "" do return name, "", "--id cannot be empty"
+			jw_str(&w, "id", id)
+		}
+		if s, ok := f.vals["version"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n <= 0 do return name, "", "--version must be a positive integer"
+			jw_int(&w, "version", n)
+		}
+		if op == "update" || op == "supersede" || op == "archive" {
+			if strings.trim_space(f.vals["id"]) == "" do return name, "", fmt.aprintf("--id is required for --op %s", op)
+			if _, has_v := f.vals["version"]; !has_v do return name, "", fmt.aprintf("--version is required for --op %s", op)
+		}
+		if s, ok := f.vals["kind"]; ok {
+			k := strings.trim_space(s)
+			if k != "fact" && k != "preference" && k != "lesson" && k != "project" {
+				return name, "", "--kind must be fact, preference, lesson, or project"
+			}
+			jw_str(&w, "kind", k)
+		}
+		if s, ok := f.vals["source"]; ok {
+			src := strings.trim_space(s)
+			if src == "" do return name, "", "--source cannot be empty"
+			jw_str(&w, "source", src)
+		}
+		if s, ok := f.vals["project"]; ok {
+			if strings.trim_space(s) != "" do jw_str(&w, "project", strings.trim_space(s))
+		}
+		if s, ok := f.vals["why"]; ok {
+			if strings.trim_space(s) != "" do jw_str(&w, "why", strings.trim_space(s))
+		}
+		if f.bools["locked"] do jw_bool(&w, "locked", true)
+		if f.bools["forget"] do jw_bool(&w, "forget", true)
+		return name, jw_end(&w), ""
+
+	case "remember":
+		name = "memory remember"
+		f, ferr := parse_flags(rest, {"target", "why"}, nil)
+		if ferr != "" do return name, "", ferr
+		text := strings.trim_space(strings.join(f.pos[:], " "))
+		if text == "" do return name, "", "TEXT is required: `deckhand memory remember [--target user|memory|recall] [--why WHY] <text>`"
+		jw_str(&w, "type", "remember")
+		jw_str(&w, "text", text)
+		if s, ok := f.vals["target"]; ok {
+			t := strings.trim_space(s)
+			if t != "user" && t != "memory" && t != "recall" do return name, "", "--target must be user, memory, or recall"
+			jw_str(&w, "target", t)
+		}
+		if s, ok := f.vals["why"]; ok {
+			if strings.trim_space(s) != "" do jw_str(&w, "why", strings.trim_space(s))
+		}
+		return name, jw_end(&w), ""
+
+	case "loaded":
+		name = "memory loaded"
+		f, ferr := parse_flags(rest, {"project-id"}, nil)
+		if ferr != "" do return name, "", ferr
+		if len(f.pos) > 0 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
+		jw_str(&w, "type", "memory_loaded")
+		if s, ok := f.vals["project-id"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n <= 0 do return name, "", "--project-id must be a positive project id"
+			jw_int(&w, "project_id", n)
+		}
 		return name, jw_end(&w), ""
 
 	case:

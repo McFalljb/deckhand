@@ -134,6 +134,13 @@ Memory_Search.harness
 Memory_Search.kind
 Memory_Search.since
 Memory_Search.until
+Memory_Write.id
+Memory_Write.kind
+Memory_Write.op
+Memory_Write.project
+Memory_Write.source
+Memory_Write.target
+Memory_Write.tier
 Mod_Action.action_id
 Mod_Action.mod_id
 New_App_Tab.cwd
@@ -163,6 +170,7 @@ Pi_Status_Update.provider
 Pi_Status_Update.thinking
 Program_Status.summary
 Reload_Watch.version
+Remember.target
 Remove_Antigravity_Account.account
 Remove_Claude_Account.account
 Rename_Antigravity_Account.account

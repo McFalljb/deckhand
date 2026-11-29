@@ -1690,3 +1690,80 @@ do_cli_arg_parsing_and_execution :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(get_text(o11, "error"), "as_mod"), get_text(o11, "error"))
 	testing.expect(t, !ms.got_cmd, "deckhand do must NOT send any command when hello welcome lacks caller:mod")
 }
+
+@(test)
+memory_cli_write_remember_loaded_and_hooks :: proc(t: ^testing.T) {
+	// 1. memory write (add, update, archive)
+	f: Fake
+	f.replies["memory_write"] = `{"ok":true,"data":{"id":"mem_a1b2c3d4","version":1,"tier":"loaded","target":"memory","file":"MEMORY.md","routed_to_recall":false,"archived":false,"forgotten":false,"chars":50,"change_id":3}}`
+	c := test_ctx(&f)
+	testing.expect_value(t, run(&c, {"memory", "write", "--op", "add", "--target", "memory", "--kind", "fact", "--source", "agent", "--why", "test", "Uses", "git", "worktrees"}), 0)
+	testing.expect_value(t, len(f.sent), 1)
+	testing.expect(t, strings.contains(f.sent[0], `"type":"memory_write"`))
+	testing.expect(t, strings.contains(f.sent[0], `"op":"add"`))
+	testing.expect(t, strings.contains(f.sent[0], `"text":"Uses git worktrees"`))
+	testing.expect(t, strings.contains(f.sent[0], `"kind":"fact"`))
+	testing.expect(t, strings.contains(f.sent[0], `"source":"agent"`))
+	testing.expect(t, strings.contains(strings.to_string(c.out), `"id":"mem_a1b2c3d4"`))
+
+	// update requires --id and --version
+	f_upd: Fake
+	f_upd.replies["memory_write"] = `{"ok":true,"data":{"id":"mem_a1b2c3d4","version":2,"tier":"loaded","target":"memory","file":"MEMORY.md","routed_to_recall":false,"archived":false,"forgotten":false,"chars":55,"change_id":4}}`
+	c_upd := test_ctx(&f_upd)
+	testing.expect_value(t, run(&c_upd, {"memory", "write", "--op", "update", "--id", "mem_a1b2c3d4", "--version", "1", "Updated text"}), 0)
+	testing.expect(t, strings.contains(f_upd.sent[0], `"id":"mem_a1b2c3d4"`))
+	testing.expect(t, strings.contains(f_upd.sent[0], `"version":1`))
+
+	// 2. memory remember
+	f_rem: Fake
+	f_rem.replies["remember"] = `{"ok":true,"data":{"id":"mem_deadbeef","version":1,"tier":"loaded","target":"user","file":"USER.md","routed_to_recall":false,"archived":false,"forgotten":false,"chars":32,"change_id":5}}`
+	c_rem := test_ctx(&f_rem)
+	testing.expect_value(t, run(&c_rem, {"memory", "remember", "--target", "user", "--why", "pref", "Prefers", "concise", "diffs"}), 0)
+	testing.expect_value(t, len(f_rem.sent), 1)
+	testing.expect(t, strings.contains(f_rem.sent[0], `"type":"remember"`))
+	testing.expect(t, strings.contains(f_rem.sent[0], `"target":"user"`))
+	testing.expect(t, strings.contains(f_rem.sent[0], `"text":"Prefers concise diffs"`))
+
+	// 3. memory loaded
+	f_ld: Fake
+	f_ld.replies["memory_loaded"] = `{"ok":true,"data":{"user_md":"- Prefers concise diffs","memory_md":"","recent_sessions":[],"total_chars":23,"enabled":true,"context":"# Deckhand Loaded Memory\n"}}`
+	c_ld := test_ctx(&f_ld)
+	testing.expect_value(t, run(&c_ld, {"memory", "loaded"}), 0)
+	testing.expect_value(t, len(f_ld.sent), 1)
+	testing.expect_value(t, f_ld.sent[0], `{"type":"memory_loaded"}`)
+	testing.expect(t, strings.contains(strings.to_string(c_ld.out), `"enabled":true`))
+
+	// 4. usage errors
+	f_err: Fake
+	c_e1 := test_ctx(&f_err)
+	testing.expect_value(t, run(&c_e1, {"memory", "write", "--op", "update", "missing id"}), 2)
+	c_e2 := test_ctx(&f_err)
+	testing.expect_value(t, run(&c_e2, {"memory", "remember"}), 2)
+	c_e3 := test_ctx(&f_err)
+	testing.expect_value(t, run(&c_e3, {"memory", "write", "--op", "bogus", "x"}), 2)
+	testing.expect_value(t, len(f_err.sent), 0)
+
+	// 5. Claude SessionStart hook attaches memory_loaded snapshot as additionalContext when memory_available
+	f_ch: Fake
+	f_ch.replies["claude.session"] = `{"ok":true,"data":{"title":"Atlas","memory_available":true}}`
+	f_ch.replies["memory_loaded"] = `{"ok":true,"data":{"enabled":true,"context":"# Deckhand Loaded Memory\n- Prefers concise diffs"}}`
+	c_ch := test_ctx(&f_ch, stdin = `{"session_id":"abc-1","source":"startup"}`)
+	testing.expect_value(t, run(&c_ch, {"hook", "session-start"}), 0)
+	o_ch := out_obj(&c_ch)
+	hso_ch := get_obj(o_ch, "hookSpecificOutput")
+	testing.expect_value(t, get_text(hso_ch, "hookEventName"), "SessionStart")
+	testing.expect_value(t, get_text(hso_ch, "sessionTitle"), "Atlas")
+	testing.expect(t, strings.contains(get_text(hso_ch, "additionalContext"), "Prefers concise diffs"))
+
+	// 6. Codex SessionStart hook attaches memory_loaded snapshot as additionalContext when memory_available
+	sid := "01a1d0d6-5353-7ff3-9308-ff91070ad530"
+	f_cx: Fake
+	f_cx.replies["claude.session"] = `{"ok":true,"data":{"memory_available":true}}`
+	f_cx.replies["memory_loaded"] = `{"ok":true,"data":{"enabled":true,"context":"# Deckhand Loaded Memory\n- Uses git worktrees"}}`
+	c_cx := test_ctx(&f_cx, stdin = fmt.aprintf(`{{"session_id":"%s","cwd":"/w/p","source":"startup"}}`, sid))
+	testing.expect_value(t, run(&c_cx, {"hook", "codex-session-start"}), 0)
+	o_cx := out_obj(&c_cx)
+	hso_cx := get_obj(o_cx, "hookSpecificOutput")
+	testing.expect_value(t, get_text(hso_cx, "hookEventName"), "SessionStart")
+	testing.expect(t, strings.contains(get_text(hso_cx, "additionalContext"), "Uses git worktrees"))
+}

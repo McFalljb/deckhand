@@ -1191,6 +1191,37 @@ ledger_record_internal :: proc(
 	}, true, ""
 }
 
+// Returns true if the ledger already tracks an entry with this id.
+@(private = "package")
+ledger_has_entry :: proc(id: string) -> bool {
+	if id == "" do return false
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+	for e in ledger_store.data.entries {
+		if e.id == id do return true
+	}
+	return false
+}
+
+// Counts recorded ledger changes of `kind` within the last `window_secs` seconds.
+// When `exclude_user` is true, excludes changes whose `who` is "user" or "baseline".
+@(private = "package")
+ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude_user := true) -> int {
+	now := time.now()._nsec / 1_000_000_000
+	cutoff := now - window_secs
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+	n := 0
+	for ch in ledger_store.data.changes {
+		if ch.kind != kind || ch.action != .Recorded || ch.ts < cutoff do continue
+		if exclude_user && (ch.who == "user" || ch.who == "baseline") do continue
+		n += 1
+	}
+	return n
+}
+
 // ---- command handlers ----
 
 apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {

@@ -366,6 +366,7 @@ Markdown_Scroll.line
 Markdown_Scroll.tab_id
 Markdown_Set_View.source
 Markdown_Set_View.tab_id
+Memory_Loaded.project_id
 Memory_Open.after
 Memory_Open.before
 Memory_Open.id
@@ -379,6 +380,18 @@ Memory_Search.project_id
 Memory_Search.query
 Memory_Search.since
 Memory_Search.until
+Memory_Write.forget
+Memory_Write.id
+Memory_Write.kind
+Memory_Write.locked
+Memory_Write.op
+Memory_Write.project
+Memory_Write.source
+Memory_Write.target
+Memory_Write.text
+Memory_Write.tier
+Memory_Write.version
+Memory_Write.why
 Mod_Action.action_id
 Mod_Action.mod_id
 Mod_Action.payload_len
@@ -470,6 +483,9 @@ Quit.confirm
 Quit.stop_sessions
 Reload_File.confirm
 Reload_File.tab_id
+Remember.target
+Remember.text
+Remember.why
 Remove_Antigravity_Account.account
 Remove_Claude_Account.account
 Remove_Claude_Account.harness

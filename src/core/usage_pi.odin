@@ -19,6 +19,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import jg "../jsonguard"
 
 USAGE_MODELS_MAX :: 8
 USAGE_PI_POLL_EVERY :: 30 // s between incremental transcript scans while visible
@@ -230,7 +231,7 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, out: ^[dynamic]Pi_Usage_Tu
 		// fast substring pre-filter avoids JSON parsing on user messages, tool results, etc.
 		if !strings.contains(line, `"usage"`) || !strings.contains(line, `"assistant"`) do continue
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		val, jerr := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+		val, jerr := jg.parse(transmute([]u8)line, .JSON, allocator = context.temp_allocator, max_depth = jg.MAX_DEPTH_TRANSCRIPT, fix_utf8 = true)
 		if jerr != nil do continue
 		obj, ok := val.(json.Object)
 		if !ok do continue

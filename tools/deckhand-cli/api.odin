@@ -128,15 +128,24 @@ parse_api_cli :: proc(rest: []string, read_stdin: proc() -> string = nil) -> (re
 
 // Curated page/app-data commands that must go through their fenced CLI subcommands
 // (format.odin's WEB_NOTE / DATA_NOTE fencing and TEXT_MAX / REPLY_MAX caps) instead of raw `api call`.
+// Fails closed on any browser_* or app_* command so future commands never bypass fencing.
 @(private = "file")
 api_curated_subcommand :: proc(cmd_type: string) -> string {
 	switch cmd_type {
+	case "get_state":          return "deckhand state"
 	case "browser_read":       return "deckhand read"
 	case "browser_console":    return "deckhand console"
 	case "browser_network":    return "deckhand network"
 	case "browser_tabs":       return "deckhand tabs"
 	case "browser_comments":   return "deckhand comments"
 	case "browser_screenshot": return "deckhand screenshot"
+	case "browser_click":      return "deckhand click"
+	case "browser_type":       return "deckhand type"
+	case "browser_press":      return "deckhand press"
+	case "browser_scroll":     return "deckhand scroll"
+	case "browser_select":     return "deckhand select"
+	case "browser_hover":      return "deckhand hover"
+	case "browser_upload":     return "deckhand upload"
 	case "app_call":           return "deckhand app call"
 	case "app_events":         return "deckhand app events"
 	case "app_screenshot":     return "deckhand app screenshot"
@@ -147,6 +156,8 @@ api_curated_subcommand :: proc(cmd_type: string) -> string {
 	case "app_restart":        return "deckhand app restart"
 	case "app_declared":       return "deckhand app list-declared"
 	}
+	if strings.has_prefix(cmd_type, "browser_") do return "the curated deckhand browser subcommand"
+	if strings.has_prefix(cmd_type, "app_") do return "the curated deckhand app subcommand"
 	return ""
 }
 
@@ -163,7 +174,7 @@ parse_api_call :: proc(args: []string, read_stdin: proc() -> string) -> (req: Re
 		req.timeout_ms = int(math.round(clamp(n, 1, 600) * 1000))
 	}
 	if len(f.pos) < 1 || strings.trim_space(f.pos[0]) == "" {
-		return req, "COMMAND is required (e.g. deckhand api call get_state)"
+		return req, "COMMAND is required (e.g. deckhand api call focus_session session=1)"
 	}
 	cmd_type := f.pos[0]
 	if sub := api_curated_subcommand(cmd_type); sub != "" {
@@ -290,7 +301,12 @@ api_format_err :: proc(req: ^Req, result: json.Object) -> string {
 		jw_str(&w, "error", cap_text(err, 1000))
 	}
 	if nc := get_obj(result, "needs_confirmation"); nc != nil {
-		jw_raw(&w, "needs_confirmation", json_text(nc))
+		nw := jw_begin()
+		if tok := get_text(nc, "token"); tok != "" do jw_str(&nw, "token", cap_text(tok, 256))
+		if sum := get_text(nc, "summary"); sum != "" do jw_str(&nw, "summary", cap_text(sum, 500))
+		if by := get_text(nc, "by"); by != "" do jw_str(&nw, "by", cap_text(by, 64))
+		if id, has := get_int(nc, "id"); has do jw_int(&nw, "id", id)
+		jw_raw(&w, "needs_confirmation", jw_end(&nw))
 	}
 	if d := get_obj(result, "data"); d != nil {
 		raw := json_text(d)

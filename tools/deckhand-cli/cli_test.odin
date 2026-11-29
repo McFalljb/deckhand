@@ -1255,11 +1255,11 @@ api_cli_list_describe_call :: proc(t: ^testing.T) {
 
 	// api call: no args
 	f3: Fake
-	f3.replies["get_state"] = `{"ok":true,"data":{"version":5}}`
+	f3.replies["rescan"] = `{"ok":true,"data":{"count":5}}`
 	c = test_ctx(&f3)
-	testing.expect_value(t, run(&c, {"api", "call", "get_state"}), 0)
-	testing.expect_value(t, f3.sent[0], `{"type":"get_state"}`)
-	testing.expect_value(t, get_text(get_obj(out_obj(&c), "data"), "version"), "5")
+	testing.expect_value(t, run(&c, {"api", "call", "rescan"}), 0)
+	testing.expect_value(t, f3.sent[0], `{"type":"rescan"}`)
+	testing.expect_value(t, get_text(get_obj(out_obj(&c), "data"), "count"), "5")
 
 	// api call: JSON object arg
 	f4: Fake
@@ -1315,21 +1315,28 @@ api_cli_list_describe_call :: proc(t: ^testing.T) {
 	testing.expect(t, is_false(o, "ok"))
 	testing.expect_value(t, get_text(o, "error"), "no such tab")
 
-	// Huge raw error string and huge error data are capped
-	f7.replies["close_tab"] = fmt.aprintf(`{{"ok":false,"error":%s,"data":{{"code":"too_big","blob":%s}}}}`, quoted(strings.repeat("E", 5000)), quoted(strings.repeat("B", 5000)))
+	// Huge raw error string, huge needs_confirmation.summary, and huge error data are capped
+	f7.replies["close_tab"] = fmt.aprintf(`{{"ok":false,"error":%s,"needs_confirmation":{{"token":"t1","summary":%s,"by":"caller","id":3}},"data":{{"code":"too_big","blob":%s}}}}`, quoted(strings.repeat("E", 5000)), quoted(strings.repeat("S", 3000)), quoted(strings.repeat("B", 5000)))
 	c = test_ctx(&f7)
 	testing.expect_value(t, run(&c, {"api", "call", "close_tab", "tab_id=999"}), 1)
 	o = out_obj(&c)
 	testing.expect(t, len(get_text(o, "error")) < 1200, "error string must be capped")
-	testing.expect(t, len(strings.to_string(c.out)) < 2000, "huge error data must not dump unbounded")
+	testing.expect(t, len(get_text(get_obj(o, "needs_confirmation"), "summary")) < 600, "needs_confirmation.summary must be capped")
+	testing.expect(t, len(strings.to_string(c.out)) < 2200, "huge error payload must not dump unbounded")
 }
 
 @(test)
 api_call_refuses_curated_fenced_commands :: proc(t: ^testing.T) {
 	blocked := []string {
+		"get_state",
 		"browser_read", "browser_console", "browser_network", "browser_tabs",
-		"browser_comments", "browser_screenshot", "app_call", "app_events",
-		"app_screenshot", "app_tabs", "app_input", "app_open", "app_close", "app_restart",
+		"browser_comments", "browser_screenshot",
+		"browser_click", "browser_type", "browser_press", "browser_scroll",
+		"browser_select", "browser_hover", "browser_upload",
+		"app_call", "app_events", "app_screenshot", "app_tabs", "app_input",
+		"app_open", "new_app_tab", "app_close", "app_restart", "app_declared",
+		// fail-closed catch-all for future browser_* and app_* commands
+		"browser_future_read", "app_future_cmd",
 	}
 	for cmd in blocked {
 		f: Fake

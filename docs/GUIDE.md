@@ -951,8 +951,13 @@ Other machines' accounts come later.
   since the read, it says *reset at 15:40, no new data* instead of an old percent. A read that
   fails keeps the last numbers (the hover says why). After a restart the last numbers show again,
   with their age.
+- **Full Usage page**: click **Details** in the USAGE header, click any row in the USAGE section,
+  or run **Usage** from the command palette to open the full Usage view in the centre — showing all
+  plan-limit accounts (including per-model windows like Claude Code's Opus and Sonnet limits) and a
+  Today / 7d / 30d breakdown of tokens, USD cost, and top models across every pi and Antigravity
+  provider. Press Esc or click **Close** to return to your session.
 - **When it reads**: only while you can see the section: the right sidebar open, the section
-  unfolded and in view, and the window shown (not hidden, minimised, on another Space or behind a
+  unfolded and in view (or the full Usage page open), and the window shown (not hidden, minimised, on another Space or behind a
   locked screen). Then every 5
   minutes, and 30 seconds after a turn in a Codex tab of that account ends (at most once a minute
   per account), one account at a time. A Claude Code account's background check waits while one
@@ -3501,6 +3506,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Dim inactive panes |  | on or off |
 | Rescan sessions |  | look for projects and sessions again (pi's session store, Claude Code's transcripts, Codex's rollouts) |
 | Refresh usage |  | read every coding-agent account's plan limits now, for the USAGE section (Codex's own app-server, Claude Code's background check, one account at a time), folded or not; yours only ([Usage](#usage)) |
+| Usage |  | open the full Usage page in the centre (plan limits, per-model windows, and Today / 7d / 30d token and cost totals across all pi and Antigravity providers) ([Usage](#usage)) |
 | Show Claude usage (wraps your status line) |  | on or off: new Claude tabs report their plan numbers to the USAGE section through Deckhand's status line, which runs yours ([Usage](#usage)) |
 | Check Claude usage in the background (starts claude briefly) |  | on or off: the USAGE section's Claude Code rows are also read by a headless `claude` every 5 minutes while shown ([Usage](#usage)) |
 | Refresh shell environment |  | ask your login shell for its environment again (started from the Dock or Finder); new tabs use it, open tabs keep theirs |

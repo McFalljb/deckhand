@@ -459,6 +459,7 @@ ACTIONS := [?]Action {
 		if len(state.usage) == 0 do return nil, false
 		return core.Refresh_Usage{}, true
 	}, detail = proc() -> string {return "plan limits, from each agent"}},
+	{id = "usage_page", label = "Usage", make = proc() -> (core.Command, bool) {return nil, true}, ui = proc() {usage_page_open()}, detail = proc() -> string {return "plan limits and per-provider token & cost totals"}},
 	// login_env.odin: Dock and Finder launches only (a terminal's environment is that terminal's)
 	{id = "refresh_shell_env", make = proc() -> (core.Command, bool) {return core.Refresh_Shell_Env{}, true}, detail = proc() -> string {
 		return core.login_env.gui ? "new tabs only" : "uses the terminal's"

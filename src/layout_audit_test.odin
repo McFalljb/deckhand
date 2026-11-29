@@ -1050,4 +1050,56 @@ usage_visible_only_when_drawn :: proc(t: ^testing.T) {
 	testing.expect(t, !shown(), "right column closed")
 	state.layout.right_open = true
 	testing.expect(t, shown(), "back")
+	// Opening the full Usage page keeps usage_visible true even when the right sidebar is closed.
+	state.layout.right_open = false
+	upage.on = true
+	defer { upage.on = false }
+	testing.expect(t, shown(), "full Usage page visible with right sidebar closed")
+}
+
+@(test)
+usage_page_layout_audit :: proc(t: ^testing.T) {
+	context.allocator = au_reset("")
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	now := core.usage_now()
+	claude_ws := []core.Usage_Window {
+		{used_percent = 42, window_mins = 300, resets_at = now + 3 * 3600},
+		{used_percent = 18, window_mins = 10080, resets_at = now + 4 * 86400},
+		{name = "Opus", used_percent = 72, window_mins = 10080, resets_at = now + 4 * 86400},
+		{name = "Sonnet", used_percent = 12, window_mins = 10080, resets_at = now + 4 * 86400},
+	}
+	oa_models := []core.Usage_Model_Totals {
+		{model = "gpt-6-astra", today = {turns = 2, input = 100_000, output = 20_000, cache_read = 180_000, cost = 1.00}, week = {turns = 8, input = 400_000, output = 80_000, cache_read = 800_000, cost = 5.10}, month = {turns = 20, input = 1_000_000, output = 200_000, cache_read = 2_000_000, cost = 12.93}},
+		{model = "gpt-6.1-sol", today = {turns = 1, input = 50_000, output = 10_000, cache_read = 60_000, cost = 0.24}, week = {turns = 4, input = 200_000, output = 40_000, cache_read = 400_000, cost = 1.61}, month = {turns = 10, input = 500_000, output = 100_000, cache_read = 1_000_000, cost = 5.47}},
+	}
+	entries := []core.Usage_Account {
+		{key = "claude:/c", source = .Claude, home = "/c", label = "Claude Code", status = .Ok, plan = "max", via = .Background, credits = "$12 / $50", windows = claude_ws, read_at = now - 120},
+		{key = "antigravity:antigravity", source = .Antigravity, home = "/sessions", label = "Antigravity", provider = "antigravity", status = .Ok, read_at = now - 30, today = {turns = 4, input = 200_000, output = 40_000, cache_read = 1_200_000}, week = {turns = 18, input = 900_000, output = 180_000, cache_read = 8_000_000}, month = {turns = 50, input = 2_000_000, output = 400_000, cache_read = 20_000_000}},
+		{key = "pi:openai", source = .Pi, home = "/sessions", label = "OpenAI (pi)", provider = "openai", status = .Ok, read_at = now - 30, today = {turns = 3, input = 150_000, output = 30_000, cache_read = 240_000, cost = 1.24}, week = {turns = 12, input = 600_000, output = 120_000, cache_read = 1_200_000, cost = 6.71}, month = {turns = 30, input = 1_500_000, output = 300_000, cache_read = 3_000_000, cost = 18.40}, models = oa_models},
+	}
+	saved := state.usage
+	saved_period := upage.period
+	defer {
+		state.usage = saved
+		upage.on = false
+		upage.period = saved_period
+		state.settings.theme = .Graphite
+	}
+	upage.on = true
+	// Test both populated (across periods & widths) and empty state
+	for empty in ([]bool{false, true}) {
+		state.usage = empty ? nil : entries
+		for p in Usage_Page_Period {
+			upage.period = p
+			for w in ([]f32{900, 1280}) {
+				for look in core.Theme_Id {
+					state.settings.theme = look
+					where_ := fmt.tprintf("upage empty=%v period=%v w=%.0f %v", empty, p, w, look)
+					cmds := ui_layout(w, AUDIT_H)
+					for b in audit(cmds, where_, w) do testing.expectf(t, false, "%s", b)
+					testing.expectf(t, clay.GetElementData(clay.ID("upage")).found, "%s: upage not drawn", where_)
+				}
+			}
+		}
+	}
 }

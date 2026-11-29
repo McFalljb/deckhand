@@ -1141,8 +1141,6 @@ row_state :: proc(path: string) -> (open, forced: bool) {
 // A row toggle that does nothing now (kept open): no pointing hand, no hover.
 hit_inert :: proc(h: Hit) -> bool {
 	#partial switch x in h {
-	case Hit_Usage_Row:
-		return true // a hover only (ui_usage.odin)
 	case Hit_Group:
 		_, forced := row_state(string(x))
 		return forced

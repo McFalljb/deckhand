@@ -322,6 +322,14 @@ folders_chats_instructions :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(data), core.CHATS_AGENTS_STARTER)
 	bak, _ := os.read_entire_file(fmt.tprintf("%s.bak-2026-11-01", p), context.temp_allocator)
 	testing.expect_value(t, string(bak), old)
+	// every shipped older starter upgrades to the current one
+	for x, i in core.CHATS_AGENTS_OLD_STARTERS {
+		testing.expectf(t, x != core.CHATS_AGENTS_STARTER, "old starter %d is the current one", i)
+		_ = os.write_entire_file(p, transmute([]u8)x)
+		core.chats_instructions_ensure(fmt.tprintf("2026-11-%02d", 2 + i))
+		data, _ = os.read_entire_file(p, context.temp_allocator)
+		testing.expect_value(t, string(data), core.CHATS_AGENTS_STARTER)
+	}
 	// a new chats folder gets one when it is set
 	other := fmt.tprintf("%s/other", dir)
 	os.make_directory_all(other)

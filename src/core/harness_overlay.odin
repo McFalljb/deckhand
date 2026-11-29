@@ -302,7 +302,7 @@ overlay_store_load_locked :: proc() {
 		owner_kind := "user"
 		if ok_s, ok_has := o["owner_kind"].(json.String); ok_has && (string(ok_s) == "user" || string(ok_s) == "mod") {
 			owner_kind = string(ok_s)
-		} else if string(mid) != "" {
+		} else if string(mid) != "" && string(mid) != "user" {
 			owner_kind = "mod"
 		}
 

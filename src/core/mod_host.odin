@@ -1838,9 +1838,10 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 		r.drift = false
 		if over_cap {
 			// Preserve approval on startup over-cap: hold disabled instead of wiping approved_hash.
+			// Defer save until the end of startup so later mods in the scan don't lose saved hashes.
 			r.hold = .Disabled
 			mod_history_push(r, "held disabled at startup: active agent-made mod limit reached (20)")
-			mod_state_save()
+			mod_host.metrics_dirty = true
 		}
 		return true, ""
 	}
@@ -1948,7 +1949,7 @@ mod_host_on_startup :: proc(after_crash := false) {
 			}
 		}
 	}
-	if mod_host.state_corrupt {
+	if mod_host.state_corrupt || mod_host.metrics_dirty {
 		mod_state_save()
 		mod_host.state_corrupt = false
 	}

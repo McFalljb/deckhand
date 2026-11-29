@@ -67,11 +67,16 @@ memory_index_search_open_scoping_and_redaction :: proc(t: ^testing.T) {
 
 	// Save & restore global state and env overrides
 	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
 	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
 	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
 		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
 		else do os.unset_env("DECKHAND_DATA_DIR")
 		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
@@ -321,11 +326,16 @@ memory_index_incremental_and_date_filters :: proc(t: ^testing.T) {
 	for d in ([]string{ddir, notes, acct_a}) do os.make_directory_all(d)
 
 	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
 	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
 	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
 		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
 		else do os.unset_env("DECKHAND_DATA_DIR")
 		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
@@ -379,11 +389,16 @@ memory_index_bm25_benchmark :: proc(t: ^testing.T) {
 	for d in ([]string{ddir, notes, acct_a}) do os.make_directory_all(d)
 
 	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
 	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
 	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
 		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
 		else do os.unset_env("DECKHAND_DATA_DIR")
 		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
@@ -454,4 +469,214 @@ memory_index_bm25_benchmark :: proc(t: ^testing.T) {
 	mrr := rr_sum / f64(len(queries))
 	testing.expectf(t, recall5 >= 0.90, "expected recall@5 >= 0.90, got %.3f", recall5)
 	testing.expectf(t, mrr >= 0.80, "expected MRR >= 0.80, got %.3f", mrr)
+}
+
+@(test)
+memory_index_security_and_freshness_regressions :: proc(t: ^testing.T) {
+	root := mem_test_dir("sec")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	outside := fmt.tprintf("%s/outside", root)
+	proj1 := fmt.tprintf("%s/proj1", root)
+	acct_a := fmt.tprintf("%s/claude-personal", root)
+	acct_b := fmt.tprintf("%s/claude-work", root)
+	for d in ([]string{ddir, notes, outside, proj1, acct_a, acct_b}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	state.settings.home_dir = notes
+	append(&state.settings.claude_accounts, Claude_Account_Setting{dir = acct_b, label = "Work", added = true})
+	append(&state.projects, Project{id = 10, cwd = proj1, name = "Proj1", label = "Proj1"})
+	// Home session with a .Panel tab (should NOT be treated as a restricted project tab)
+	home_sess := Open_Session{id = 50, home = true, cwd = notes}
+	append(&home_sess.tabs, Tab{id = 51, title = "Atlas"})
+	append(&state.open_sessions, home_sess)
+	claude_accounts_gen += 1
+	defer {
+		for &osess in state.open_sessions do delete(osess.tabs)
+		delete(state.open_sessions)
+		delete(state.projects)
+		delete(state.settings.claude_accounts)
+	}
+
+	// (4a) Two equal-length markdown sections must keep distinct bodies (no builder aliasing)
+	sections_path := fmt.tprintf("%s/memory/sections.md", notes)
+	testing.expect(t, mem_write(sections_path,
+		"# Section Alpha\nUnique marker zephyr_first_section_body here.\n\n" +
+		"# Section Bravo\nUnique marker cobalt_second_section_val here.\n",
+	))
+
+	// (4b) Multi-line PEM private key spanning >40 lines (>MEMORY_MD_CHUNK_LINES)
+	pem_b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&pem_b, "# Key Rotation Notes\nDiscussed pem_rotation_marker_99.\n-----BEGIN RSA PRIVATE KEY-----\n")
+	for i in 0 ..< 42 {
+		fmt.sbprintf(&pem_b, "MIIEowIBAAKCAQEAline%02dABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef\n", i)
+	}
+	strings.write_string(&pem_b, "-----END RSA PRIVATE KEY-----\nAfter key marker pem_after_marker_99.\n")
+	pem_path := fmt.tprintf("%s/memory/pem_note.md", notes)
+	testing.expect(t, mem_write(pem_path, strings.to_string(pem_b)))
+
+	// (4c) Email inside a markdown heading must be redacted at rest and not searchable in FTS5
+	heading_email_path := fmt.tprintf("%s/memory/heading_email.md", notes)
+	testing.expect(t, mem_write(heading_email_path, "# Contact secret.boss@privatecorp.example\nNotes about heading_email_marker_42.\n"))
+
+	// (1a) Target file outside notes root for symlink swap attack
+	outside_secret := fmt.tprintf("%s/topsecret.txt", outside)
+	testing.expect(t, mem_write(outside_secret, "OUTSIDE_SECRET_PAYLOAD_8888\n"))
+	swap_note := fmt.tprintf("%s/memory/swap.md", notes)
+	testing.expect(t, mem_write(swap_note, "# Swap Note\nInitial swap_note_canary_5555 content.\n"))
+
+	// (1b) Transcript in Account A + Transcript in Account B ("Work")
+	tr_a := fmt.tprintf("%s/projects/p1/sess-a.jsonl", acct_a)
+	testing.expect(t, mem_write(tr_a, fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T10:00:00Z","message":{{"role":"user","content":"Personal transcript delete_me_canary_1111"}}}}` + "\n",
+		proj1,
+	)))
+	tr_b := fmt.tprintf("%s/projects/p1/sess-b.jsonl", acct_b)
+	testing.expect(t, mem_write(tr_b, fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T10:00:00Z","message":{{"role":"user","content":"Work transcript cross_acct_canary_2222"}}}}` + "\n",
+		proj1,
+	)))
+
+	// (5) Unreadable file that later becomes readable
+	unreadable_path := fmt.tprintf("%s/memory/transient.md", notes)
+	testing.expect(t, mem_write(unreadable_path, "# Transient\nRecovered transient_recovery_canary_3333 text.\n"))
+	posix.chmod(strings.clone_to_cstring(unreadable_path, context.temp_allocator), {})
+	defer posix.chmod(strings.clone_to_cstring(unreadable_path, context.temp_allocator), {.IRUSR, .IWUSR})
+
+	ui := Caller{kind = .UI}
+	web_ui := Caller{kind = .UI, web = true}
+	hub_ui := Caller{kind = .UI, hub = true}
+	scr := Caller{kind = .Script}
+	home_panel := Caller{kind = .Panel, tab_id = 51}
+
+	rb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expectf(t, rb.ok, "rebuild failed: %s", rb.error)
+
+	// (4a) Both equal-length sections searchable with distinct bodies
+	rs1 := run_command(Memory_Search{query = "zephyr_first_section_body"}, ui)
+	testing.expect(t, rs1.ok && strings.contains(rs1.data, "zephyr_first_section_body"))
+	testing.expect(t, !strings.contains(rs1.data, "cobalt_second_section_val"))
+	rs2 := run_command(Memory_Search{query = "cobalt_second_section_val"}, ui)
+	testing.expect(t, rs2.ok && strings.contains(rs2.data, "cobalt_second_section_val"))
+	testing.expect(t, !strings.contains(rs2.data, "zephyr_first_section_body"))
+
+	// (4b) Multi-line PEM private key redacted in search AND open
+	rpem := run_command(Memory_Search{query = "pem_rotation_marker_99"}, ui)
+	testing.expect(t, rpem.ok)
+	testing.expect(t, !strings.contains(rpem.data, "MIIEowIBAAKCAQEA"), "PEM body must not leak in search")
+	testing.expect(t, strings.contains(rpem.data, "[REDACTED PRIVATE KEY]"))
+	pem_id := ""
+	if o, ok := mem_parse_data(t, rpem.data); ok {
+		hits := o["hits"].(json.Array)
+		if len(hits) > 0 do pem_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	rpem_open := run_command(Memory_Open{id = pem_id, before = 5, after = 50}, ui)
+	testing.expect(t, rpem_open.ok)
+	testing.expect(t, !strings.contains(rpem_open.data, "MIIEowIBAAKCAQEA"), "PEM body must not leak in memory_open")
+	testing.expect(t, strings.contains(rpem_open.data, "[REDACTED PRIVATE KEY]"))
+
+	// (4c) Email in heading redacted at rest and NOT searchable in FTS5
+	remail := run_command(Memory_Search{query = "privatecorp"}, ui)
+	testing.expect(t, remail.ok)
+	if o, ok := mem_parse_data(t, remail.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+	rhead := run_command(Memory_Search{query = "heading_email_marker_42"}, ui)
+	testing.expect(t, rhead.ok)
+	testing.expect(t, !strings.contains(rhead.data, "secret.boss@privatecorp.example"))
+
+	// (5) Restore permissions on unreadable file -> incremental sync picks it up
+	r_before := run_command(Memory_Search{query = "transient_recovery_canary_3333"}, ui)
+	testing.expect(t, r_before.ok)
+	if o, ok := mem_parse_data(t, r_before.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+	posix.chmod(strings.clone_to_cstring(unreadable_path, context.temp_allocator), {.IRUSR, .IWUSR})
+	r_after := run_command(Memory_Search{query = "transient_recovery_canary_3333"}, ui)
+	testing.expect(t, r_after.ok)
+	if o, ok := mem_parse_data(t, r_after.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+	}
+
+	// (2) & (3) web UI, hub UI, and Script refused all_accounts, cross-account open, and non-default account (no enumeration)
+	testing.expect(t, !caller_may(web_ui, Memory_Search{query = "x", all_accounts = true}), "web UI must not use all_accounts")
+	testing.expect(t, !caller_may(hub_ui, Memory_Search{query = "x", all_accounts = true}), "hub UI must not use all_accounts")
+	testing.expect(t, !caller_may(scr, Memory_Search{query = "x", all_accounts = true}), "script must not use all_accounts")
+
+	r_work_ui := run_command(Memory_Search{query = "cross_acct_canary_2222", all_accounts = true}, ui)
+	testing.expect(t, r_work_ui.ok)
+	work_id := ""
+	if o, ok := mem_parse_data(t, r_work_ui.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) == 1 do work_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, !run_command(Memory_Open{id = work_id}, web_ui).ok, "web UI must fail closed on cross-account memory_open")
+	testing.expect(t, !run_command(Memory_Open{id = work_id}, hub_ui).ok, "hub UI must fail closed on cross-account memory_open")
+	testing.expect(t, !run_command(Memory_Open{id = work_id}, scr).ok, "script must fail closed on cross-account memory_open")
+
+	for non_local in ([]Caller{web_ui, hub_ui, scr, Caller{kind = .Control}}) {
+		for acct_arg in ([]string{"Work", "bogus_account_xyz"}) {
+			res := run_command(Memory_Search{query = "test", account = acct_arg}, non_local)
+			testing.expect(t, !res.ok, "non-local caller must be refused non-default account")
+			testing.expect(t, !strings.contains(res.error, "Work"), "error must not enumerate configured account names")
+		}
+	}
+
+	// (9c) Home .Panel tab is NOT treated as a restricted non-Home project tab (sees proj1 transcript in default account)
+	r_home_panel := run_command(Memory_Search{query = "delete_me_canary_1111"}, home_panel)
+	testing.expectf(t, r_home_panel.ok, "home panel search failed: %s", r_home_panel.error)
+	if o, ok := mem_parse_data(t, r_home_panel.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+	}
+
+	// (1a) Replace indexed note with symlink outside notes root -> memory_open MUST refuse
+	r_swap := run_command(Memory_Search{query = "swap_note_canary_5555"}, ui)
+	testing.expect(t, r_swap.ok)
+	swap_id := ""
+	if o, ok := mem_parse_data(t, r_swap.data); ok {
+		hits := o["hits"].(json.Array)
+		if len(hits) > 0 do swap_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, swap_id != "")
+	os.remove(swap_note)
+	testing.expect(t, os.symlink(outside_secret, swap_note) == nil)
+	r_swap_open := run_command(Memory_Open{id = swap_id}, ui)
+	testing.expect(t, !r_swap_open.ok, "memory_open must refuse note replaced by symlink outside notes root")
+	testing.expect(t, !strings.contains(r_swap_open.data, "OUTSIDE_SECRET_PAYLOAD_8888"))
+
+	// (1b) Delete indexed transcript -> memory_open MUST refuse instead of serving cached chunks
+	r_del := run_command(Memory_Search{query = "delete_me_canary_1111"}, ui)
+	testing.expect(t, r_del.ok)
+	del_id := ""
+	if o, ok := mem_parse_data(t, r_del.data); ok {
+		hits := o["hits"].(json.Array)
+		if len(hits) > 0 do del_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, del_id != "")
+	os.remove(tr_a)
+	r_del_open := run_command(Memory_Open{id = del_id}, ui)
+	testing.expect(t, !r_del_open.ok, "memory_open must refuse deleted transcript")
+	testing.expect_value(t, r_del_open.error, "not found or out of scope")
 }

@@ -23,6 +23,28 @@ const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], de
 type R = Record<string, any>;
 const CORE_MEMORY_TIMEOUT_MS = 10_000;
 
+const FENCE_START = "<<<MEMORY_DATA_START>>>";
+const FENCE_END = "<<<MEMORY_DATA_END>>>";
+
+function sanitizeTitleForFence(title: unknown): string {
+	if (typeof title !== "string") return "";
+	return title
+		.replace(/[\r\n\u0000-\u001f\u007f]+/g, " ")
+		.replaceAll(FENCE_START, "[fence]")
+		.replaceAll(FENCE_END, "[fence]")
+		.trim();
+}
+
+function embedTitleInsideFence(title: unknown, fenced: unknown): string {
+	const t = sanitizeTitleForFence(title);
+	const body = typeof fenced === "string" ? fenced : "";
+	if (!t) return body;
+	if (body.startsWith(`${FENCE_START}\n`)) {
+		return `${FENCE_START}\nTitle: ${t}\n${body.slice(FENCE_START.length + 1)}`;
+	}
+	return `${FENCE_START}\nTitle: ${t}\n${body}\n${FENCE_END}`;
+}
+
 function formatCoreSearch(data: R): string {
 	const hits = Array.isArray(data?.hits) ? data.hits : [];
 	if (!hits.length) return "No matching memory or transcript hits found.";
@@ -32,8 +54,9 @@ function formatCoreSearch(data: R): string {
 		const range = h.line_or_turn_start === h.line_or_turn_end
 			? `${h.line_or_turn_start}`
 			: `${h.line_or_turn_start}-${h.line_or_turn_end}`;
-		const meta = [h.kind, h.date, h.project, h.account, h.title, `#${range}`].filter(Boolean).join(" | ");
-		lines.push(`[${h.id}] (${meta})\n${h.excerpt ?? ""}`);
+		// Keep source-controlled title strictly inside the data fence, never in the top-level header.
+		const meta = [h.kind, h.date, h.project, h.account, `#${range}`].filter(Boolean).join(" | ");
+		lines.push(`[${h.id}] (${meta})\n${embedTitleInsideFence(h.title, h.excerpt)}`);
 	}
 	return lines.join("\n\n");
 }
@@ -42,10 +65,10 @@ function formatCoreOpen(data: R): string {
 	const range = data.line_or_turn_start === data.line_or_turn_end
 		? `${data.line_or_turn_start}`
 		: `${data.line_or_turn_start}-${data.line_or_turn_end}`;
-	const meta = [data.kind, data.date, data.project, data.account, data.title, `#${range}`].filter(Boolean).join(" | ");
+	const meta = [data.kind, data.date, data.project, data.account, `#${range}`].filter(Boolean).join(" | ");
 	const head = `[${data.id}] (${meta})`;
 	const note = typeof data?.note === "string" && data.note ? `${data.note}\n` : "";
-	return `${note}${head}\n${data.content ?? ""}`;
+	return `${note}${head}\n${embedTitleInsideFence(data.title, data.content)}`;
 }
 
 function notesRootFromEnv(): string | undefined {
@@ -151,14 +174,18 @@ export default function memory(pi: ExtensionAPI) {
 						if (!r?.ok) throw new Error(r?.error || "memory_search failed");
 						return text(formatCoreSearch(r.data ?? {}));
 					} catch (err) {
-						// Only fall back to local note search on transport/disconnect errors, never on explicit core refusals
+						// Never swallow cancellation or explicit core refusals; only fall back to local note search on transport/disconnect errors.
 						const msg = err instanceof Error ? err.message : String(err);
+						if (msg === "Deckhand: cancelled") throw err;
 						const isTransport = msg.startsWith("Deckhand: ");
 						const root = notesRootFromEnv();
 						if (!isTransport || !root || p.kind === "transcript") throw err;
 					}
 				}
 
+				if (p.kind === "transcript") {
+					throw new Error("Transcript search requires a live Deckhand connection.");
+				}
 				const root = notesRootFromEnv();
 				if (!root) throw new Error("Shared memory is not configured (PI_KIT_NOTES_DIR not set and not connected to Deckhand).");
 				const terms = Array.isArray(p.terms) && p.terms.length ? p.terms : queryStr.split(/\s+/).filter(Boolean);

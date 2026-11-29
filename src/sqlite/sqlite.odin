@@ -32,7 +32,10 @@ OPEN_READWRITE :: 0x00000002
 OPEN_CREATE :: 0x00000004
 OPEN_URI :: 0x00000040
 OPEN_NOMUTEX :: 0x00008000 // one connection per thread: the caller's own
+OPEN_NOFOLLOW :: 0x01000000
 OPEN_EXRESCODE :: 0x02000000
+
+DBCONFIG_DEFENSIVE :: 1010
 
 // column types (sqlite3_column_type)
 INTEGER :: 1
@@ -91,6 +94,8 @@ foreign lib {
 	column_bytes :: proc(stmt: ^Stmt, i: c.int) -> c.int ---
 	@(link_name = "sqlite3_limit")
 	limit :: proc(db: ^DB, id: c.int, new_val: c.int) -> c.int ---
+	@(link_name = "sqlite3_db_config")
+	db_config :: proc(db: ^DB, op: c.int, #c_vararg args: ..any) -> c.int ---
 	@(link_name = "sqlite3_exec")
 	exec_c :: proc(db: ^DB, sql: cstring, callback: rawptr, arg: rawptr, errmsg: ^cstring) -> c.int ---
 	@(link_name = "sqlite3_free")
@@ -138,9 +143,15 @@ open_readonly :: proc(path: string) -> (db: ^DB, err: string) {
 		if db != nil do close_v2(db)
 		return nil, err
 	}
-	// no ATTACH (another file through this connection), and the file's schema is not trusted: its
-	// views and triggers call no function with side effects (agy writes the file, not Deckhand)
+	// no ATTACH (another file through this connection), defensive mode on (blocks FTS5 shadow
+	// table corruption tricks), and the file's schema is not trusted: its views and triggers call
+	// no function with side effects (agy writes the file, not Deckhand)
 	limit(db, LIMIT_ATTACHED, 0)
+	if rc = db_config(db, DBCONFIG_DEFENSIVE, c.int(1), (^c.int)(nil)); rc != OK {
+		err = strings.clone(string(errmsg(db)), context.temp_allocator)
+		close_v2(db)
+		return nil, err
+	}
 	if rc = exec_c(db, "PRAGMA trusted_schema=OFF", nil, nil, nil); rc != OK {
 		err = strings.clone(string(errmsg(db)), context.temp_allocator)
 		close_v2(db)
@@ -155,7 +166,7 @@ open_readwrite :: proc(path: string, busy_ms := 5000) -> (db: ^DB, err: string) 
 	if len(path) == 0 || path[0] != '/' do return nil, "not an absolute path"
 	if strings.index_byte(path, 0) >= 0 do return nil, "a NUL in the path"
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	rc := open_v2(cpath, &db, OPEN_READWRITE | OPEN_CREATE | OPEN_NOMUTEX | OPEN_EXRESCODE, nil)
+	rc := open_v2(cpath, &db, OPEN_READWRITE | OPEN_CREATE | OPEN_NOMUTEX | OPEN_EXRESCODE | OPEN_NOFOLLOW, nil)
 	if rc != OK {
 		err = db != nil ? strings.clone(string(errmsg(db)), context.temp_allocator) : strings.clone(string(errstr(rc)), context.temp_allocator)
 		if db != nil do close_v2(db)

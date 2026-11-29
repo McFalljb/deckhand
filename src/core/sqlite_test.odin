@@ -135,7 +135,7 @@ sqlite_open_refusals :: proc(t: ^testing.T) {
 
 @(test)
 sqlite_readwrite_fts5_bm25 :: proc(t: ^testing.T) {
-	dir := sq_dir("rw-fts5")
+	dir := fs_real(sq_dir("rw-fts5"))
 	defer os.remove_all(dir)
 	path := fmt.tprintf("%s/cache.db", dir)
 	db, err := sq.open_readwrite(path)
@@ -191,7 +191,15 @@ sqlite_readwrite_fts5_bm25 :: proc(t: ^testing.T) {
 	testing.expect(t, bad == nil && berr == "one statement only")
 	if bad != nil do sq.finalize(bad)
 
-	// open_readwrite rejects relative path
+	// open_readwrite rejects relative path and symlinks (SQLITE_OPEN_NOFOLLOW)
 	rdb, rerr := sq.open_readwrite("relative.db")
 	testing.expect(t, rdb == nil && rerr == "not an absolute path")
+
+	target := fmt.tprintf("%s/target.db", dir)
+	link := fmt.tprintf("%s/link.db", dir)
+	testing.expect(t, os.write_entire_file(target, nil) == nil)
+	testing.expect(t, os.symlink(target, link) == nil)
+	sdb, serr := sq.open_readwrite(link)
+	testing.expect(t, sdb == nil && serr != "", "open_readwrite must refuse symlinks")
+	if sdb != nil do sq.close(sdb)
 }

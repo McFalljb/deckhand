@@ -472,31 +472,40 @@ test("memory extension: core FTS5 memory_search + memory_open over control RPC a
 		const searchTool = pi.tools().find((t) => t.name === "memory_search")!.tool;
 		const openTool = pi.tools().find((t) => t.name === "memory_open")!.tool;
 
-		// 1. Standalone / disconnected: falls back to local note search; memory_open refuses cleanly
+		// 1. Standalone / disconnected: falls back to local note search; transcript search and memory_open refuse cleanly
 		const localRes = await searchTool.execute("s1", { terms: ["local", "fallback"] });
 		assert.match(localRes.content[0].text, /memory\/USER\.md:1/);
+		await assert.rejects(() => searchTool.execute("s1t", { query: "local fallback", kind: "transcript" }), /Transcript search requires a live Deckhand connection/);
 		await assert.rejects(() => openTool.execute("o1", { id: "mem_0123456789abcdef" }), /requires a live Deckhand connection/);
 
-		// 2. Connected over control socket: uses core memory_search and memory_open
+		// 2. Connected over control socket: uses core memory_search and memory_open, keeping title INSIDE the data fence
 		pi.events.emit(CONTROL_READY, true);
 		const coreRes = await searchTool.execute("s2", { query: "deterministic BM25", limit: 5 });
-		assert.match(coreRes.content[0].text, /\[mem_0123456789abcdef\]/);
-		assert.match(coreRes.content[0].text, /<<<MEMORY_DATA_START>>>/);
+		const coreText = coreRes.content[0].text;
+		assert.match(coreText, /\[mem_0123456789abcdef\]/);
+		assert.match(coreText, /<<<MEMORY_DATA_START>>>\nTitle: FTS5 search design\n/);
+		assert.ok(coreText.indexOf("<<<MEMORY_DATA_START>>>") < coreText.indexOf("FTS5 search design"), "title must be inside fence");
 		assert.equal(seen[0].type, "memory_search");
 		assert.equal(seen[0].query, "deterministic BM25");
 
 		const openRes = await openTool.execute("o2", { id: "mem_0123456789abcdef", before: 1, after: 1 });
-		assert.match(openRes.content[0].text, /#1-3/);
-		assert.match(openRes.content[0].text, /Turn 1/);
+		const openText = openRes.content[0].text;
+		assert.match(openText, /#1-3/);
+		assert.match(openText, /<<<MEMORY_DATA_START>>>\nTitle: FTS5 search design\nTurn 1/);
 		assert.equal(seen[1].type, "memory_open");
 		assert.equal(seen[1].before, 1);
 
-		// 3. Transport error falls back to local file search
+		// 3. Cancellation propagates without falling back to local search
+		const ac = new AbortController();
+		ac.abort();
+		await assert.rejects(() => searchTool.execute("s2c", { query: "local fallback" }, ac.signal), /Deckhand: cancelled/);
+
+		// 4. Transport error falls back to local file search
 		mode = "transport_err";
 		const fbRes = await searchTool.execute("s3", { query: "local fallback" });
 		assert.match(fbRes.content[0].text, /memory\/USER\.md:1/);
 
-		// 4. Core refusal does NOT silently fall back
+		// 5. Core refusal does NOT silently fall back
 		mode = "refuse";
 		await assert.rejects(() => searchTool.execute("s4", { query: "local fallback" }), /all_accounts is only allowed/);
 	});

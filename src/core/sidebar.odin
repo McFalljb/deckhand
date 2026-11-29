@@ -612,12 +612,19 @@ sidebar_open :: proc() -> []^Open_Session {
 open_row_shown :: proc(s: ^Open_Session, words: []string) -> bool {
 	st := session_quick_status(s)
 	if st == .Waiting do return true
+	if !state.sidebar.show_hidden && len(state.mod_styles) > 0 {
+		sid_str := fmt.tprintf("%d", s.id)
+		if mod_style_effective_hidden("session", sid_str, s) ||
+			(s.pi_session_id != "" && mod_style_effective_hidden("session", s.pi_session_id, s)) {
+			return false
+		}
+	}
 	if _, ok := filter_score(words, open_session_title(s), session_project_name(s)); !ok do return false
 	return quick_ok(st, session_pinned(s.pi_session_id) >= 0)
 }
 
 // The Open group's order (sidebar_open, machine_open_rows): the current session, the waiting ones,
-// then the most recently shown.
+// then optional mod style order (when set), then the most recently shown.
 @(private = "file")
 open_order :: proc(rows: []^Open_Session) {
 	slice.stable_sort_by(rows, proc(a, b: ^Open_Session) -> bool {
@@ -625,6 +632,13 @@ open_order :: proc(rows: []^Open_Session) {
 		if ac != bc do return ac
 		aw, bw := session_quick_status(a) == .Waiting, session_quick_status(b) == .Waiting
 		if aw != bw do return aw
+		if len(state.mod_styles) > 0 {
+			sa, ha := mod_style_for_target("session", fmt.tprintf("%d", a.id), a.pi_session_id, a)
+			sb, hb := mod_style_for_target("session", fmt.tprintf("%d", b.id), b.pi_session_id, b)
+			ao := ha && sa.has_order ? sa.order : 0
+			bo := hb && sb.has_order ? sb.order : 0
+			if ao != bo do return ao < bo
+		}
 		return a.shown_at > b.shown_at
 	})
 }

@@ -74,8 +74,10 @@ api_schema_json :: proc(frame: string) -> string {
 		{"tab.exited", event_json(Tab_Exited_Event{seq = 1, session_id = 1, tab_id = 2, kind = "claude", harness = "claude", has_exit_code = true, exit_code = 1, signal = 15}, full = true)},
 		{"session.opened", event_json(Session_Opened_Event{seq = 1, session_id = 1, project_id = 2, harness = "pi", is_chat = false}, full = true)},
 		{"session.closed", event_json(Session_Closed_Event{seq = 1, session_id = 1, project_id = 2, harness = "pi", is_chat = false, reason = "user"}, full = true)},
+		{"session.focused", event_json(Session_Focused_Event{seq = 1, session_id = 1, title = "demo"}, full = true)},
 		{"prompt.submitted", event_json(Prompt_Submitted_Event{seq = 1, session_id = 1, tab_id = 2, harness = "codex", title = "fix bug"}, full = true)},
 		{"mod.action", event_json(Mod_Action_Event{seq = 1, mod_id = "m", action_id = "a", payload_len = 4, caller = .UI}, full = true)},
+		{"core.tick", event_json(Core_Tick_Event{seq = 1, ts_unix = 1_790_000_000}, full = true)},
 		{"missed", missed_event_json(2, 5)},
 	}
 	for e, i in events {

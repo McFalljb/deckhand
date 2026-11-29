@@ -58,6 +58,7 @@ key :: proc(w: ^Jw, k: string) {
 kv_str :: proc(w: ^Jw, k, v: string) {key(w, k); json_quote(w.b, v)}
 @(private = "file")
 kv_u64 :: proc(w: ^Jw, k: string, v: u64) {key(w, k); strings.write_u64(w.b, v)}
+kv_i64 :: proc(w: ^Jw, k: string, v: i64) {key(w, k); strings.write_i64(w.b, v)}
 @(private = "file")
 kv_bool :: proc(w: ^Jw, k: string, v: bool) {key(w, k); strings.write_string(w.b, v ? "true" : "false")}
 @(private = "file")
@@ -335,6 +336,28 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 			strings.write_byte(w.b, '}')
 		}
 		strings.write_byte(w.b, ']')
+	case "mod_panel_rows":
+		rows := (^[][]string)(data)^
+		key(w, f.key)
+		strings.write_byte(w.b, '[')
+		for row, i in rows {
+			if i > 0 do strings.write_byte(w.b, ',')
+			write_strings(w.b, row)
+		}
+		strings.write_byte(w.b, ']')
+	case "mod_panel_buttons":
+		btns := (^[]Mod_Panel_Button)(data)^
+		key(w, f.key)
+		strings.write_byte(w.b, '[')
+		for btn, i in btns {
+			if i > 0 do strings.write_byte(w.b, ',')
+			bo := obj_begin(w.b)
+			kv_str(&bo, "action_id", btn.action_id)
+			kv_str(&bo, "label", btn.label)
+			if btn.tone != "" do kv_str(&bo, "tone", btn.tone)
+			obj_end(&bo)
+		}
+		strings.write_byte(w.b, ']')
 	case "raw_list": // each a JSON object (get_raw_list)
 		key(w, f.key)
 		strings.write_byte(w.b, '[')
@@ -387,8 +410,19 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 		if how := exit_text((^Exit_Info)(data)^); how != "" do kv_str(w, f.key, how)
 	case "job_finished":
 		j := (^Job_Finished)(data)^
-		kv_str(w, "job_id", j.job_id)
-		kv_str(w, "status", JOB_STATUS_NAMES[j.status])
+		if mode == .Wire {
+			key(w, f.key)
+			jo := obj_begin(w.b)
+			kv_str(&jo, "job_id", j.job_id)
+			kv_str(&jo, "title", j.title)
+			kv_str(&jo, "status", JOB_STATUS_NAMES[j.status])
+			kv_str(&jo, "summary", j.summary)
+			kv_str(&jo, "run_dir", j.run_dir)
+			obj_end(&jo)
+		} else {
+			kv_str(w, "job_id", j.job_id)
+			kv_str(w, "status", JOB_STATUS_NAMES[j.status])
+		}
 	case "exit_code": if sib(info, cmd, "status", App_Status) == .Exited do kv_u64(w, f.key, u64(max((^int)(data)^, 0)))
 	case "ok_if_empty": kv_bool(w, f.key, (^string)(data)^ == "")
 	case "wait_value": // a waited-for text may be what the user typed into the page: its length only
@@ -610,7 +644,9 @@ event_json :: proc(ev: Event, full := false) -> string {
 		kv_str(&w, "from", e.from)
 		kv_str(&w, "to", e.to)
 		if e.reason != "" do kv_str(&w, "reason", e.reason)
-		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+		ts := e.ts != {} ? e.ts : time.now()
+		kv_str(&w, "ts", iso_utc(ts))
+		kv_i64(&w, "ts_unix", time.to_unix_seconds(ts))
 	case Turn_Finished_Event:
 		kv_str(&w, "event", "turn.finished")
 		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
@@ -650,6 +686,12 @@ event_json :: proc(ev: Event, full := false) -> string {
 		kv_bool(&w, "is_chat", e.is_chat)
 		if e.reason != "" do kv_str(&w, "reason", e.reason)
 		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Session_Focused_Event:
+		kv_str(&w, "event", "session.focused")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_u64(&w, "session_id", e.session_id)
+		if e.title != "" do kv_str(&w, "title", e.title)
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
 	case Prompt_Submitted_Event:
 		kv_str(&w, "event", "prompt.submitted")
 		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
@@ -663,9 +705,18 @@ event_json :: proc(ev: Event, full := false) -> string {
 		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
 		kv_str(&w, "mod_id", e.mod_id)
 		kv_str(&w, "action_id", e.action_id)
+		if e.panel_id != "" do kv_str(&w, "panel_id", e.panel_id)
+		if e.session_id != 0 do kv_u64(&w, "session_id", e.session_id)
 		if e.payload_len > 0 do kv_u64(&w, "payload_len", u64(e.payload_len))
 		kv_str(&w, "caller", caller_kind_name(e.caller))
 		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Core_Tick_Event:
+		kv_str(&w, "event", "core.tick")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		ts := e.ts != {} ? e.ts : time.now()
+		ts_u := e.ts_unix != 0 ? e.ts_unix : time.to_unix_seconds(ts)
+		kv_i64(&w, "ts_unix", ts_u)
+		kv_str(&w, "ts", iso_utc(ts))
 	}
 	obj_end(&w)
 	return strings.to_string(b)
@@ -1288,6 +1339,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		kv_bool(&st, "review_enabled", !s.settings.review_disabled)
 		kv_u64(&st, "review_daily_token_budget", u64(review_daily_budget()))
 		kv_bool(&st, "prompt_recall_enabled", s.settings.prompt_recall_enabled)
+		kv_bool(&st, "mod_allow_hide_rows", s.settings.mod_allow_hide_rows)
 		obj_end(&st)
 	}
 	obj_end(&w)

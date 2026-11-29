@@ -2105,6 +2105,7 @@ mod_actions_clear_all :: proc() {
 		delete(act.subtitle, a)
 	}
 	clear(&state.mod_actions)
+	mod_surfaces_clear_all()
 }
 
 mod_actions_remove_for_mod :: proc(mod_id: string) {
@@ -2121,6 +2122,7 @@ mod_actions_remove_for_mod :: proc(mod_id: string) {
 		}
 		i += 1
 	}
+	mod_surfaces_clear_for_mod(mod_id)
 }
 
 // ---- UI prompt bridge (State.mod_prompt) ----
@@ -2515,6 +2517,9 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 		r.candidate = {}
 		r.has_candidate = false
 		r.drift = false
+		if .Display not_in r.approved.manifest.capabilities {
+			mod_surfaces_clear_for_mod(r.id)
+		}
 	}
 	was_archived := r.archived
 	r.hold = .None

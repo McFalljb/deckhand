@@ -32,6 +32,7 @@ COMMAND_WHO_NAMES := [Command_Who]string {
 caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
 	if caller.kind == .Mod do return mod_caller_allows_spec(caller, s)
+	if s.type == "notify_post" do return false
 	if s.who == .User_Here && caller_from_hub(caller) do return false
 	if caller_from_web(caller) && !web_may_run(s.type, s.who) do return false
 	// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)
@@ -212,6 +213,21 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 	case "bg_tasks":
 		schema_prop_begin(b, n_props, f.key)
 		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"id":{{"type":"string"}},"kind":{{"type":"string"}},"status":{{"type":"string"}},"description":{{"type":"string"}},"command":{{"type":"string"}}}},"required":["id"],"additionalProperties":false}}}}`, CLAUDE_BG_IN_MAX)
+	case "job_finished":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"object","properties":{"job_id":{"type":"string"},"title":{"type":"string"},"status":{"type":"string"},"summary":{"type":"string"},"run_dir":{"type":"string"}},"additionalProperties":false}`)
+	case "mod_panel_columns":
+		schema_prop_begin(b, n_props, f.key)
+		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"string"}}}}`, MOD_PANEL_COLS_MAX)
+	case "mod_panel_rows":
+		schema_prop_begin(b, n_props, f.key)
+		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"array","maxItems":%d,"items":{{"type":"string"}}}}}}`, MOD_PANEL_ROWS_MAX, MOD_PANEL_COLS_MAX)
+	case "mod_panel_buttons":
+		schema_prop_begin(b, n_props, f.key)
+		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"action_id":{{"type":"string"}},"label":{{"type":"string"}},"tone":{{"type":"string"}}}},"required":["action_id","label"],"additionalProperties":false}}}}`, MOD_PANEL_BUTTONS_MAX)
+	case "signed_int":
+		schema_prop_begin(b, n_props, f.key)
+		strings.write_string(b, `{"type":"integer"}`)
 	case "comments":
 		schema_prop_begin(b, n_props, f.key)
 		schema_write_enum_vals(b, slice.enumerated_array(&COMMENTS_CHOICE_NAMES), extra = "ask")
@@ -288,8 +304,9 @@ schema_has_read_codec :: proc(name: string) -> bool {
 	switch name {
 	case "act_target", "bell_macos", "bell_sound", "bg_crons", "bg_tasks",
 	     "comments", "enum_of", "harness_ct", "harness_key", "harness_status_rules", "has",
-	     "images", "inverse", "model_word", "mods", "pane_dir",
-	     "raw", "raw_list", "rect", "rows", "todos", "web_ids":
+	     "images", "inverse", "job_finished", "model_word", "mod_panel_buttons",
+	     "mod_panel_columns", "mod_panel_rows", "mods", "pane_dir", "raw", "raw_list", "rect",
+	     "rows", "signed_int", "todos", "web_ids":
 		return true
 	}
 	return false

@@ -1,0 +1,10 @@
+id = "worktree-session"
+version = "0.1.0"
+api = 1
+name = "New Session in Worktree"
+description = "Adds a palette command to pick a git worktree and open a new session in it."
+created_by = "user"
+claim = "Cuts worktree session creation down to one palette action."
+metric = "worktree_sessions_opened"
+enabled = true
+capabilities = ["display", "read_state", "focus", "run_process"]

@@ -10,6 +10,7 @@ import { TermPane } from "./Term.tsx";
 import { unreadCount } from "./Bell.tsx";
 import type { Panel } from "../state.ts";
 import { atlasToggle, panelView, sessionPanels } from "./phone.ts";
+import { buildModBarAction, buildModPanelAction, modBarsForSession, modPanelsForSession } from "./mods.ts";
 
 export function agentName(app: ReturnType<typeof useApp>): string {
   return String(app.store.settings.agent_name || "Atlas");
@@ -71,12 +72,39 @@ export function TopBar() {
   );
 }
 
+export function ModHintBars() {
+  const app = useApp();
+  const { store } = app;
+  const sid = shownSession(app);
+  const bars = modBarsForSession(store.modBars, sid);
+  if (bars.length === 0) return null;
+  return (
+    <div class="mod-bars">
+      {bars.map((b) => {
+        const act = buildModBarAction(b);
+        return (
+          <div key={`${b.mod_id}:${b.session_id}:${b.bar_id}`} class={"mod-bar tone-" + (b.tone || "normal")}>
+            <span class="mod-badge">mod: {b.mod_id}</span>
+            <span class="mod-bar-text">{b.text}</span>
+            {act ? (
+              <button type="button" class="pill-btn" onClick={() => app.run(act)}>
+                Run
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function RightPanels() {
   const app = useApp();
   const { store } = app;
   const cs = store.session(shownSession(app));
   // what the session's tabs publish, once each (phone.ts; a phone shows the same in a sheet)
   const panels: Panel[] = cs ? sessionPanels(store.tabs(cs.id), (id) => store.panels(id)) : [];
+  const modPanels = modPanelsForSession(store.modPanels, cs?.id ?? 0);
   const collapsed: string[] = store.layout.collapsed ?? [];
   return (
     <aside class="right">
@@ -85,7 +113,7 @@ export function RightPanels() {
         <span class="spacer" />
         <IconButton small icon="close" label="Hide the right panels" run={() => app.run({ type: "set_layout", right_open: false })} />
       </div>
-      {panels.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
+      {panels.length === 0 && modPanels.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
       {panels.map((p) => {
         const folded = collapsed.includes(p.id);
         const { head, rows } = panelView(p);
@@ -105,6 +133,52 @@ export function RightPanels() {
           </section>
         );
       })}
+      {modPanels.map((p) => (
+        <section key={`${p.mod_id}:${p.session_id}:${p.panel_id}`} class="panel mod-panel">
+          <div class="panel-head mod-panel-head">
+            <span>{p.title || p.panel_id}</span>
+            <span class="spacer" />
+            <span class="mod-badge">mod: {p.mod_id}</span>
+          </div>
+          {p.kind === "table" ? (
+            <table class="mod-panel-table">
+              {p.columns && p.columns.length > 0 ? (
+                <thead>
+                  <tr>
+                    {p.columns.map((c, ci) => (
+                      <th key={ci}>{c}</th>
+                    ))}
+                  </tr>
+                </thead>
+              ) : null}
+              <tbody>
+                {(p.rows ?? []).map((row, ri) => (
+                  <tr key={ri}>
+                    {row.map((cell, ci) => (
+                      <td key={ci}>{cell}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
+          {p.kind === "markdown" ? <pre class="mod-panel-md">{p.markdown ?? ""}</pre> : null}
+          {p.kind === "buttons" ? (
+            <div class="mod-panel-btns">
+              {(p.buttons ?? []).map((btn) => (
+                <button
+                  key={btn.action_id}
+                  type="button"
+                  class={"mod-panel-btn tone-" + (btn.tone || "normal")}
+                  onClick={() => app.run(buildModPanelAction(p, btn.action_id))}
+                >
+                  {btn.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      ))}
     </aside>
   );
 }

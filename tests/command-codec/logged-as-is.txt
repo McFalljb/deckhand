@@ -19,6 +19,9 @@ Agy_Install_Done.version
 Agy_Install_Step.step
 App_Call.method
 App_Events.topic
+Bar_Remove.bar_id
+Bar_Set.action_id
+Bar_Set.bar_id
 Bridge_Done.error
 Browser_Click.target
 Browser_Find.text
@@ -154,6 +157,11 @@ Mod_Action.mod_id
 Mod_Approve.hash
 Mod_Approve.id
 Mod_Disable.id
+Mod_Panel_Action.action_id
+Mod_Panel_Action.mod_id
+Mod_Panel_Action.panel_id
+Mod_Panel_Remove.panel_id
+Mod_Panel_Set.panel_id
 Mod_Propose.id
 Mod_Register_Action.action_id
 Mod_Register_Action.subtitle
@@ -162,6 +170,10 @@ Mod_Reload.id
 Mod_Report_Error.error
 Mod_Report_Error.kind
 Mod_Revert.id
+Mod_Style_Clear.target_id
+Mod_Style_Clear.target_kind
+Mod_Style_Set.color
+Mod_Style_Set.target_kind
 Mod_UI_Prompt.items
 Mod_UI_Prompt.placeholder
 Mod_UI_Prompt.prompt
@@ -175,6 +187,7 @@ New_Claude_Tab.cwd
 New_Claude_Tab.resume
 New_Shell_Tab.cwd
 Notify_Post.job
+Notify_Post.kind
 Open_File.path
 Open_Session_Cmd.pi_session_id
 Panel_Remove.panel

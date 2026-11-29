@@ -73,11 +73,13 @@ Mod_Action :: struct {
 	payload_len: int `cmd:"omit,max=65536,nonneg"`,
 }
 
-// Event emitted when mod.action runs: routed to subscribers / Wave 3 mod host.
+// Event emitted when mod.action or mod_panel_action runs: routed to subscribers / mod host.
 Mod_Action_Event :: struct {
 	seq:         u64,
 	mod_id:      string,
 	action_id:   string,
+	panel_id:    string,
+	session_id:  u64,
 	payload_len: int,
 	caller:      Caller_Kind,
 	ts:          time.Time,
@@ -173,8 +175,10 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 	     "goto", "keep_tab", "job_open":
 		return .Focus, true
 
-	// .Display: visual appearance, layout, sidebar presentation, mod.<id>.* commands
+	// .Display: visual appearance, layout, sidebar presentation, mod.<id>.* commands, mod surfaces
 	case "mod.command", "mod_register_action", "mod_report_error", "mod_ui_prompt",
+	     "mod_panel_set", "mod_panel_remove", "bar.set", "bar.remove",
+	     "mod_style_set", "mod_style_clear", "notify_post",
 	     "set_layout", "set_theme", "set_appearance", "set_reduce_motion", "set_dim_panes",
 	     "set_text_size", "set_terminal_text_size", "set_pinned", "set_hidden", "set_sort",
 	     "set_unread", "set_sidebar_folded", "set_row_expanded", "set_filter", "set_left_tab",

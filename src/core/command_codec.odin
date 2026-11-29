@@ -98,6 +98,8 @@ COMMAND_NAMES := [?]struct {
 	{Claude_Usage_Report, "claude.usage"},
 	{Mod_Command, "mod.command"},
 	{Mod_Action, "mod.action"},
+	{Bar_Set, "bar.set"},
+	{Bar_Remove, "bar.remove"},
 }
 
 Cmd_Tx :: enum u8 {
@@ -188,8 +190,11 @@ CMD_CODECS := [?]Cmd_Codec {
 	{name = "has", write = true, read = true, type = string, siblings = {{"has_*", bool}}},
 	{name = "images", write = true, read = true, type = []Prompt_Image},
 	{name = "inverse", write = true, read = true, type = bool},
-	{name = "job_finished", write = true, type = Job_Finished},
+	{name = "job_finished", write = true, read = true, type = Job_Finished},
 	{name = "model_word", read = true, type = string},
+	{name = "mod_panel_buttons", write = true, read = true, type = []Mod_Panel_Button},
+	{name = "mod_panel_columns", read = true, type = []string},
+	{name = "mod_panel_rows", write = true, read = true, type = [][]string},
 	{name = "mods", write = true, read = true, type = int},
 	{name = "ok_if_empty", write = true, redacts = true, type = string},
 	{name = "pane_dir", read = true, type = Pane_Dir},
@@ -198,6 +203,7 @@ CMD_CODECS := [?]Cmd_Codec {
 	{name = "raw_list", write = true, read = true, type = []string},
 	{name = "rect", write = true, read = true, type = App_Rect, siblings = {{"has_rect", bool}}},
 	{name = "rows", write = true, read = true, type = []Panel_Row},
+	{name = "signed_int", read = true, type = int},
 	{name = "todos", read = true, type = []Claude_Todo_In},
 	{name = "wait_value", write = true, type = string, siblings = {{"what", string}}},
 	{name = "web_ids", read = true, type = []u64},

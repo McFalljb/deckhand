@@ -259,6 +259,9 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 			}
 		}
 		for f in sec.fields do field_swap(r, &fixed, ti, f)
+		if sec.name == "mods" || sec.name == "settings" {
+			files_state_gen += 1
+		}
 	}
 	for &p in tabs do if !p.gone do for &nt in p.tabs {
 		if old, has := old_tabs[nt.id]; has do nt.panels, old.panels = old.panels, {}

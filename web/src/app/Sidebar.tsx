@@ -13,6 +13,7 @@ import { HarnessIcon, Icon, StatusMark, dotMark } from "./icons.tsx";
 import { JobsPanel } from "./Jobs.tsx";
 import { fold } from "./fold.ts";
 import { FilesPanel } from "./Files.tsx";
+import { modStyleCssColor, resolveModStyle } from "./mods.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
 import { infoItems, infoMenu, peekItem, renameItem } from "./SessionExtras.tsx";
 import { peekProps } from "./Peek.tsx";
@@ -389,6 +390,9 @@ export function OpenRow({ s, from, mach, peek }: { s: OpenSession; from?: number
   let when = age || (w ? (w.at ? ago(w.at) : "new") : "");
   if (v.dot === "waiting") when = v.msg || "Waiting for you";
   const elsewhere = current && !w?.chat && s.project_id !== store.selectedProject;
+  const ms = resolveModStyle(store.modStyles, "session", String(s.id), s.pi_session_id);
+  const modColor = modStyleCssColor(w?.mod_color ?? ms?.color);
+  const modIcon = w?.mod_icon ?? ms?.icon;
   return (
     <div
       class={"row open-row" + (current ? " current" : "")}
@@ -404,7 +408,8 @@ export function OpenRow({ s, from, mach, peek }: { s: OpenSession; from?: number
       <Icon name={w?.chat ? "chat" : "folder"} size={14} class={elsewhere ? "accent" : "muted"} />
       {!w?.chat ? <span class={"place" + (elsewhere ? " accent" : "")}>{(w?.place ?? "") + " ·"}</span> : null}
       {s.agent === "files" ? null : <HarnessIcon harness={openHarness(store, s)} />}
-      <span class="title">{w?.title ?? s.title}</span>
+      {modIcon ? <span class="mod-icon" style={modColor ? { color: modColor } : undefined}>{modIcon}</span> : null}
+      <span class="title" style={modColor ? { color: modColor } : undefined}>{w?.title ?? s.title}</span>
       <span class="spacer" />
       {mach ? <span class="mach">{mach}</span> : null}
       <span class={"when" + (v.dot === "waiting" ? " waiting" : "")}>{when}</span>

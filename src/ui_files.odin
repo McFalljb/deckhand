@@ -419,10 +419,20 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 		if active do ink = th.text
 		col := files_git_color(letter)
 		if col == {} || r.ignored || dot_file || active do col = ink
+		rel_path := r.rel
+		if rel_path == "" && v.root != "" && len(r.path) > len(v.root) + 1 && strings.has_prefix(r.path, v.root) && r.path[len(v.root)] == '/' {
+			rel_path = r.path[len(v.root) + 1:]
+		}
+		fms, has_fms := core.mod_style_for_target("file", r.path, rel_path)
+		if has_fms && fms.color != "" do col = mod_surface_color(fms.color, col)
 		if files_clip_is_cut(r.path) do col, ink = with_alpha(col, 0.45), with_alpha(ink, 0.45) // cut: dimmed until the paste or Esc
 		icon(core.file_kind_icon(core.file_kind(r.name, r.kind == .Dir), r.expanded), ink, FILES_KIND_ICON)
 		weight: u16 = active ? WEIGHT_BOLD : WEIGHT_REGULAR
 		room := row_w - px(2 * SP_2 + FILES_INDENT * f32(r.depth) + FILES_NAME_X) - px(ROW_BUTTON + SP_1)
+		if has_fms && fms.icon != "" {
+			clay.TextDynamic(fms.icon, txt(col, FONT_UI_SMALL))
+			room = max(room - text_w(fms.icon, FONT_UI_SMALL) - px(SP_1), px(20))
+		}
 		if fu.edit == .Rename && fu.target == r.path && state.focus_widget == "files_name" {
 			files_name_box(room)
 		} else if r.rel != "" {

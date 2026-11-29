@@ -637,6 +637,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		if clay.UI(clay.ID("main"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}}) {
 			tab_strip(cs, w)
 			if len(state.pending_confirmations) > 0 do confirm_bar(state.pending_confirmations[0])
+			mod_bars_layout(cs)
 			if clay.UI(clay.ID("body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight}}) {
 				centre(cs)
 				if right_column_shown() do right_column(cs, h)
@@ -1342,14 +1343,19 @@ right_column :: proc(cs: ^core.Open_Session, h: f32) {
 			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
-			if pt == nil || len(pt.panels) == 0 {
+			mod_panel_n := mod_panels_for_session_count(cs)
+			if (pt == nil || len(pt.panels) == 0) && mod_panel_n == 0 {
 				if from_claude do empty_state("Nothing running", "Todos and subagents from Claude", inner_w)
 				else do empty_state("Nothing running", RIGHT_EMPTY_HINT, inner_w)
 			} else {
-				for &p, i in pt.panels {
-					if i > 0 do gap(SP_2)
-					panel_section(&p, i, inner_w)
+				if pt != nil {
+					for &p, i in pt.panels {
+						if i > 0 do gap(SP_2)
+						panel_section(&p, i, inner_w)
+					}
+					if len(pt.panels) > 0 && mod_panel_n > 0 do gap(SP_2)
 				}
+				mod_panels_layout(cs, inner_w)
 			}
 		}
 		usage_section(inner_w - px(2 * PAD_ROW), h) // pinned at the foot of the right sidebar (ui_usage.odin)
@@ -1444,6 +1450,8 @@ Hit :: union {
 	Hit_Confirm,
 	Hit_Cancel,
 	Hit_Panel_Head,
+	Hit_Mod_Panel_Btn,
+	Hit_Mod_Bar,
 	Hit_Palette_Row,
 	Hit_Home,
 	Hit_Close_Session,
@@ -1588,6 +1596,7 @@ ui_hit :: proc() -> Hit {
 	if h := comments_hit(); h != nil do return h
 	if h := claude_hit(); h != nil do return h
 	if h := update_hit(); h != nil do return h
+	if h := mod_bars_hit(); h != nil do return h
 	if h := holder_bar_hit(); h != nil do return h
 	if h := reload_hit(); h != nil do return h
 	if h := claude_reload_hit(); h != nil do return h
@@ -1600,6 +1609,7 @@ ui_hit :: proc() -> Hit {
 	if h := sidebar_hit(); h != nil do return h
 	if state.layout.right_open {
 		if h := usage_hit(); h != nil do return h
+		if h := mod_panels_hit(); h != nil do return h
 		if pt := core.right_panels_tab(core.cur()); pt != nil {
 			for p, i in pt.panels do if panel_has_body(p) && clay.PointerOver(clay.ID("panelhead", u32(i))) do return Hit_Panel_Head(p.id)
 		}

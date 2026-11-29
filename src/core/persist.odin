@@ -64,7 +64,7 @@ persist_on_event :: proc(ev: Event) {
 		// the page's address and title are saved; loading and history are not
 		// (an empty `what`: a popup's new tab, saved)
 		if c := e.command.(Browser_Update); c.what != {} && c.what & {.Url, .Title} == {} do return
-	case Pi_Status_Update, Program_Status, Set_Unread, Mark_All_Read, Show_No_Session, Panel_Set, Panel_Remove, Set_Focus, Focus_Take, Focus_Release, Set_Files_Filter, Tab_Exited, Cancel_Confirmation, Bridge_Done, Agent_Model_Picker, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Update_Check, Update_Skip, Update_Later, Update_Download, Update_Install, Set_Update_Check, Update_Env, Update_Tick, Update_Checked, Update_Prepared, Install_Agy, Agy_Install_Step, Agy_Install_Done, Jobs_Sync, Jobs_Tick, Job_Run_Done, Job_Mark_Read, Job_Run_Now, Job_Stop, Job_Open, App_Update, App_Restart, App_Input, App_Call, App_Call_Done, App_Screenshot, App_Inspect, Browser_Tabs, Browser_Read, Browser_Screenshot, Browser_Page_Wait, Browser_Console, Browser_Network, Browser_Comments, Browser_Agent_Stop, Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over, Request_Cancel, Claude_Comments, Claude_Prompt, Claude_Wait_Idle, Claude_Wait_Tick, Claude_Held_Op, Claude_Deliver, Claude_Todos, Claude_Task, Claude_Subagent, Claude_Background, Claude_Readonly_Ack:
+	case Pi_Status_Update, Program_Status, Set_Unread, Mark_All_Read, Show_No_Session, Panel_Set, Panel_Remove, Set_Focus, Focus_Take, Focus_Release, Set_Files_Filter, Tab_Exited, Cancel_Confirmation, Bridge_Done, Agent_Model_Picker, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Update_Check, Update_Skip, Update_Later, Update_Download, Update_Install, Set_Update_Check, Update_Env, Update_Tick, Update_Checked, Update_Prepared, Install_Agy, Agy_Install_Step, Agy_Install_Done, Jobs_Sync, Jobs_Tick, Job_Run_Done, Job_Mark_Read, Job_Run_Now, Job_Stop, Job_Open, App_Update, App_Restart, App_Input, App_Call, App_Call_Done, App_Screenshot, App_Inspect, Browser_Tabs, Browser_Read, Browser_Screenshot, Browser_Page_Wait, Browser_Console, Browser_Network, Browser_Comments, Browser_Agent_Stop, Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over, Request_Cancel, Claude_Comments, Claude_Prompt, Claude_Wait_Idle, Claude_Wait_Tick, Claude_Held_Op, Claude_Deliver, Claude_Todos, Claude_Task, Claude_Subagent, Claude_Background, Claude_Readonly_Ack, Mod_Panel_Set, Mod_Panel_Remove, Mod_Panel_Action, Bar_Set, Bar_Remove, Mod_Style_Set, Mod_Style_Clear:
 		return
 	}
 	persist.gen += 1
@@ -722,6 +722,7 @@ workspace_json :: proc() -> string {
 	if st.review_disabled do kb(&w, "review_disabled", true)
 	if st.review_daily_token_budget > 0 do ki(&w, "review_daily_token_budget", st.review_daily_token_budget)
 	if st.prompt_recall_enabled do kb(&w, "prompt_recall_enabled", true)
+	if st.mod_allow_hide_rows do kb(&w, "mod_allow_hide_rows", true)
 	close_obj(&w)
 	close_obj(&w)
 	strings.write_byte(&w.b, '\n')
@@ -920,6 +921,7 @@ workspace_restore :: proc(text: string) -> string {
 		if rb, rok := st["review_daily_token_budget"].(json.Integer); rok && rb >= 0 do run(Set_Review_Budget{tokens = int(rb)})
 		else if rbf, rfok := st["review_daily_token_budget"].(json.Float); rfok && rbf >= 0 do run(Set_Review_Budget{tokens = int(rbf)})
 		if pr, pok := st["prompt_recall_enabled"].(json.Boolean); pok do run(Set_Prompt_Recall{on = bool(pr)})
+		if mh, mhok := st["mod_allow_hide_rows"].(json.Boolean); mhok do run(Set_Mod_Allow_Hide_Rows{on = bool(mh)})
 	}
 
 	// projects: hand-added ones go back on top in their saved order; names

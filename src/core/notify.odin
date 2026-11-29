@@ -174,6 +174,7 @@ Notice :: struct {
 	claude:        bool, // .Exited: a Claude tab's, not pi's
 	codex:         bool, // .Exited: with claude, a Codex tab's (codex.odin)
 	machine:       u64, // another machine's (machine_mirror.odin's mirror_alerts: its strings cleaned there; 0 = this Mac's)
+	from_mod:      bool, // posted by a .Mod caller (never coalesces core notices; hidden from non-UI notifications_list)
 }
 
 Notices :: struct {
@@ -189,9 +190,10 @@ Notices :: struct {
 	sound_at:    time.Time, // the last one (SOUND_FLOOR)
 }
 Os_Recent :: struct {
-	session: u64,
-	job_id:  string,
-	at:      time.Time,
+	session:  u64,
+	job_id:   string,
+	from_mod: bool,
+	at:       time.Time,
 }
 
 NOTICES_MAX :: 200
@@ -248,8 +250,12 @@ Notifications_Mark_Read :: struct {
 	all:     bool `cmd:"omit"`,
 }
 Notifications_Clear :: struct {} // removes every entry
-Notify_Post :: struct { 	// internal: a job's result (notify_job_finished)
-	job: Job_Finished `cmd:"codec=job_finished"`,
+Notify_Post :: struct { 	// internal: a job's result (notify_job_finished), or .Mod (.Display): rate-limited bell notice
+	job:        Job_Finished `cmd:"omit,codec=job_finished"`,
+	title:      string       `cmd:"red=bytes"`,
+	summary:    string       `cmd:"omit,red=bytes"`,
+	kind:       string       `cmd:"omit"`,
+	session_id: u64          `cmd:"omit"`,
 }
 // The bell's settings (this Mac's user only: never an agent, never another machine); unset
 // fields keep their value.
@@ -298,6 +304,31 @@ notify_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		clear(items)
 		return {ok = true}, true
 	case Notify_Post:
+		if caller.kind == .Mod {
+			if !mod_id_ok(caller.mod_id) do return fail("invalid mod_id"), false
+			title := mod_sanitize_single_line(c.title, NOTICE_TEXT_MAX)
+			if title == "" do return fail("notify_post requires a non-empty title"), false
+			if !mod_notify_rate_allow(caller.mod_id) {
+				return fail("notify_post rate limit exceeded"), false
+			}
+			kind := Notice_Kind.Finished
+			switch c.kind {
+			case "", "finished": kind = .Finished
+			case "waiting":      kind = .Waiting
+			case "error":        kind = .Error
+			case:                return fail("kind must be finished, waiting, or error"), false
+			}
+			summary := mod_sanitize_single_line(c.summary, NOTICE_TEXT_MAX)
+			n := Notice {
+				kind     = kind,
+				session  = c.session_id,
+				title    = notice_text(fmt.tprintf("[mod:%s] %s", caller.mod_id, title)),
+				summary  = notice_text(summary),
+				from_mod = true,
+			}
+			return {ok = true}, notice_post(n)
+		}
+		if caller.kind != .Internal do return fail("not allowed for this caller"), false
 		j := c.job
 		if j.job_id == "" && j.title == "" do return fail("a job needs job_id or title"), false
 		kind := Notice_Kind.Job_Finished
@@ -517,6 +548,7 @@ notice_post :: proc(n: Notice, any_group := false) -> bool {
 	n.at = notice_now()
 	repeat := false
 	#reverse for x, i in items^ {
+		if x.from_mod != n.from_mod do continue
 		same := (n.session != 0 && x.session == n.session) || (n.job_id != "" && x.job_id == n.job_id)
 		if !same do continue
 		if time.diff(x.at, n.at) < NOTICE_COALESCE {
@@ -551,14 +583,24 @@ notify_os :: proc(n: Notice, ch: Notice_Channels) {
 		delete(r.job_id)
 		ordered_remove(&ns.os_recent, i)
 	}
-	for r in ns.os_recent do if (n.session != 0 && r.session == n.session) || (n.job_id != "" && r.job_id == n.job_id) do return
-	append(&ns.os_recent, Os_Recent{session = n.session, job_id = strings.clone(n.job_id), at = n.at})
+	for r in ns.os_recent do if r.from_mod == n.from_mod && ((n.session != 0 && r.session == n.session) || (n.job_id != "" && r.job_id == n.job_id)) do return
+	append(&ns.os_recent, Os_Recent{session = n.session, job_id = strings.clone(n.job_id), from_mod = n.from_mod, at = n.at})
+	notify := ch.front && platform.notify_front != nil ? platform.notify_front : platform.notify
+	// Mod-posted notices must never consume core burst/sound slots and suppress core "needs you" alerts.
+	if n.from_mod {
+		if os {
+			title := n.place != "" ? fmt.tprintf("%s · %s", n.place, n.title) : n.title
+			notify(title, notice_label(n))
+			ns.os_sent += 1
+		}
+		window_state_changed()
+		return
+	}
 	if ns.burst_n == 0 || time.diff(ns.burst_start, n.at) >= NOTICE_BURST {
 		ns.burst_start, ns.burst_n, ns.burst_need = n.at, 0, 0
 	}
 	ns.burst_n += 1
 	if n.kind in NOTICE_OS_KINDS do ns.burst_need += 1
-	notify := ch.front && platform.notify_front != nil ? platform.notify_front : platform.notify
 	switch {
 	case ns.burst_n <= NOTICE_BURST_SINGLE:
 		title := n.place != "" ? fmt.tprintf("%s · %s", n.place, n.title) : n.title
@@ -637,10 +679,14 @@ NOTICES_LIST_DEFAULT :: 20
 
 notices_json :: proc(limit: int, caller: Caller) -> string {
 	limit := limit > 0 ? min(limit, NOTICES_MAX) : NOTICES_LIST_DEFAULT
+	hide_mod := caller.kind == .Panel || caller.kind == .Control || caller.kind == .Script || caller.kind == .Mod
+	unread := 0
+	for x in state.notices.items do if !x.read && (!hide_mod || !x.from_mod) do unread += 1
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"unread":%d,"notifications":[`, notices_unread())
+	fmt.sbprintf(&b, `{{"unread":%d,"notifications":[`, unread)
 	n := 0
 	#reverse for x in state.notices.items {
+		if hide_mod && x.from_mod do continue
 		if n >= limit do break
 		if n > 0 do strings.write_byte(&b, ',')
 		n += 1

@@ -1,0 +1,10 @@
+id = "finished-sessions-panel"
+version = "0.1.0"
+api = 1
+name = "Finished Sessions Panel"
+description = "Tracks sessions that finished a turn and publishes a quick-jump buttons panel."
+created_by = "user"
+claim = "Makes jumping to recently finished sessions a single click."
+metric = "finished_jumps"
+enabled = true
+capabilities = ["display", "read_state", "focus"]

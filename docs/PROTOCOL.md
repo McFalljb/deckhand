@@ -287,6 +287,14 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `harness_overlay_set` | `harness`, `row_id`, `min_version`?, `install_cmd`?, `update_cmd`?, `status_rules`?, `why`? | **own session** (`Own_Session`, local user or `.Mod` with `harness_overlay` cap): propose or apply a harness-rule overlay, unconditionally enforcing verbatim expanded command logging, tighten-only semver version pins, and no-idle-downgrade status mapping guards; parks as `pending` for `.Mod` under `strict`/`balanced` |
 | `harness_overlay_approve` | `overlay_id`, `reject`? | **this Mac's user only** (`User_Here`, denied to `.Mod`): approve or reject a pending harness-rule overlay (re-verifying the tighten-only version pin guard) |
 | `harness_overlay_remove` | `overlay_id` | **own session** (`Own_Session`, local user or `.Mod` with `harness_overlay` cap): remove a harness-rule overlay (mods may only remove overlays they own; local user may remove any) |
+| `mod_panel_set` | `session_id`?, `panel_id`, `kind` (`table`\|`markdown`\|`buttons`), `title`?, `columns`?, `rows`?, `markdown`?, `buttons`? | **mod only** (`Own_Session`, requires `.Display`): publish or update a bounded, sanitized UI-only mod panel (max 8 per mod; never included in `get_state`) |
+| `mod_panel_remove` | `session_id`?, `panel_id` | **mod only** (`Own_Session`, requires `.Display`): remove a mod panel owned by the calling mod |
+| `mod_panel_action` | `mod_id`, `panel_id`, `action_id`, `session_id`? | **user only** (`User`): dispatch a click on a mod panel button, emitting a `mod.action` event with `panel_id` and `session_id` |
+| `bar.set` | `session_id`?, `bar_id`, `text`, `tone`?, `action_id`? | **mod only** (`Own_Session`, requires `.Display`): publish or update a sanitized single-line UI-only hint bar (max 4 per mod; never included in `get_state`) |
+| `bar.remove` | `session_id`?, `bar_id` | **mod only** (`Own_Session`, requires `.Display`): remove a mod hint bar owned by the calling mod |
+| `mod_style_set` | `target_kind` (`session`\|`file`), `target_id`, `color`?, `icon`?, `order`?, `has_order`?, `hidden`? | **mod only** (`Own_Session`, requires `.Display`): apply validated sidebar session or file-tree styling (max 128 per mod; hiding requires `mod_allow_hide_rows` and never hides waiting/question/error/Needing-you sessions; never included in `get_state`) |
+| `mod_style_clear` | `target_kind`?, `target_id`? | **mod only** (`Own_Session`, requires `.Display`): clear sidebar/file-tree styles owned by the calling mod |
+| `set_mod_allow_hide_rows` | `on` | **local user only** (`User_Here`): allow or disallow Lua mods from hiding non-urgent sidebar/file-tree rows (default `false`; waiting/question/error/Needing-you sessions can never be hidden) |
 | `focus_session` | `session` | |
 | `show_no_session` | | **the user at this Mac only** (`User_Here`): no session is current (`current_session` 0), as when none is open: every open session stays open and runs on, and none is on screen. The window's Deck view (`⇧⌘\`) shows its cards in that empty centre. The session that was current is kept in the state's `shown_before` (0: none), and is saved as the current one, so a relaunch shows it; `focus_session` (of any session) shows one again and clears it, as closing that session does |
 | `next_needing_you` | `back`? | goes to the next open session that needs the user and focuses its tab that does, as `focus_tab` (another machine's: `focus_session`, then `focus_tab` there, as clicks on its row and tab). The order (`src/core/needing_you.odin`): waiting for the user (the `waiting` and `question` statuses) first, then `error`, then `unseen`; within each, the longest in that status first (its tabs' earliest status start; unknown ones after), ties in machine order (this Mac's sessions, then each online machine's in `machines` order), each in the order opened; the Attention view (`set_sidebar_view`) lists the same order. Home and offline machines never count; a hub (another machine viewing this one) gets this machine's sessions only. The one after the current session, wrapping round (`back`: the one before); the current session only when it is the only one (then its next needing tab after the focused one). `data`: `{session, tab_id}`; nothing needing the user: ok, no `data` (the user's: a toast, "Nothing needs you") |
@@ -1156,7 +1164,7 @@ any event has been emitted). Optional fields:
 - `"session": <open session id>` or `"tab_id": <tab id>` — filter to events tied to that session or
   tab. Filtered subscriptions receive matching `command` events (target tab/session, created
   tab/session, or caller's tab) and matching semantic events (`tab.status_changed`, `turn.finished`,
-  `tab.exited`, `session.opened`, `session.closed`, `prompt.submitted`); unfiltered ones get
+  `tab.exited`, `session.opened`, `session.closed`, `session.focused`, `prompt.submitted`); unfiltered ones get
   everything. A `panel` caller's subscription is always limited to its own session.
 - `"since": <seq>` (`u64`; omitted = live-only; explicit `"since": 0` replays from `seq` 1) —
   atomically replays buffered events with `seq > since` in ascending `seq` order from the core's
@@ -1188,10 +1196,10 @@ Semantic lifecycle events (each with `seq` and RFC 3339 UTC `ts`):
 
 - `tab.status_changed` — emitted when a local tab's semantic status transitions (deduplicated so
   no-op refreshes do not spam):
-  `{"v":1,"type":"event","event":"tab.status_changed","seq":N,"session_id":S,"tab_id":T,"harness":"pi","from":"idle","to":"working","reason":"bridge","ts":"…"}`.
+  `{"v":1,"type":"event","event":"tab.status_changed","seq":N,"session_id":S,"tab_id":T,"harness":"pi","from":"idle","to":"working","reason":"bridge","ts":"…","ts_unix":1790000000}`.
   `from`/`to`: `idle`, `working`, `waiting`, `error`, `exited`. `harness` is omitted for non-agent
   tabs; `reason` (`bridge`, `osc7501`, `hooks`, `permission`, `question`, `auth`, `exited`) is
-  omitted when absent.
+  omitted when absent. `ts_unix` is the Unix timestamp in whole seconds (`i64`).
 - `turn.finished` — emitted when an agent turn pauses for user input or finishes (`working` →
   `idle`, `waiting`, or `error` across pi, Claude Code, Codex, and OSC 7501-only harnesses):
   `{"v":1,"type":"event","event":"turn.finished","seq":N,"session_id":S,"tab_id":T,"harness":"claude","status":"idle","question":true,"ts":"…"}`.
@@ -1208,6 +1216,12 @@ Semantic lifecycle events (each with `seq` and RFC 3339 UTC `ts`):
 - `session.closed` — emitted when a local open session closes:
   `{"v":1,"type":"event","event":"session.closed","seq":N,"session_id":S,"project_id":P,"harness":"pi","is_chat":false,"reason":"user","ts":"…"}`.
   `reason` (`user`, `closed`, `empty`) is omitted when absent.
+- `session.focused` — emitted when a local open session is focused (`focus_session`):
+  `{"v":1,"type":"event","event":"session.focused","seq":N,"session_id":S,"title":"…","ts":"…"}`.
+  `title` is omitted when empty. Visible to subscribed clients (including `.Mod` callers with `read_state`).
+- `core.tick` — emitted periodically every 30 seconds while at least one subscriber (including mod hosts with `read_state`) is listening:
+  `{"v":1,"type":"event","event":"core.tick","seq":N,"ts_unix":1790000000,"ts":"…"}`.
+  `ts_unix` is the Unix timestamp in whole seconds (`i64`).
 - `prompt.submitted` — emitted when a prompt is submitted in an agent tab (Claude Code and Codex
   via `UserPromptSubmit` / `claude.turn`, pi via `pi.status`):
   `{"v":1,"type":"event","event":"prompt.submitted","seq":N,"session_id":S,"tab_id":T,"harness":"pi","title":"…","ts":"…"}`.

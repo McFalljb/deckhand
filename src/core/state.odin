@@ -373,6 +373,8 @@ Settings :: struct {
 	review_daily_token_budget: int,  // 0 = REVIEW_DAILY_TOKEN_BUDGET_DEFAULT (50_000)
 	// Atlas A4 prompt-time no-model recall switch (skills.odin; #192 A4)
 	prompt_recall_enabled:     bool, // prompt-time no-model recall switch (default false)
+	// Mod surfaces safety lever (mod_surfaces.odin; #191 item 10)
+	mod_allow_hide_rows:       bool, // allow mods to hide non-urgent sidebar/file rows (default false)
 }
 
 // Left column sections, each sorted on its own.
@@ -468,6 +470,9 @@ State :: struct {
 	usage:                 []Usage_Account, // quota and usage per coding-agent account (usage.odin; saved there)
 	mod_actions:           [dynamic]Mod_Registered_Action, // registered mod palette actions (mod_host.odin; data-only, not saved)
 	mod_prompt:            Mod_UI_Prompt_State, // active mod_ui_prompt input/pick dialog (mod_host.odin; not saved)
+	mod_panels:            [dynamic]Mod_Panel, // mod UI panels (mod_surfaces.odin; UI stream only, never in get_state)
+	mod_bars:              [dynamic]Mod_Bar, // mod hint bars (mod_surfaces.odin; UI stream only, never in get_state)
+	mod_styles:            [dynamic]Mod_Style, // mod sidebar/file styles (mod_surfaces.odin; UI stream only, never in get_state)
 }
 
 // A session holder whose code is not ours answered (holder_client.odin Refused_Code): the window

@@ -73,6 +73,7 @@ core_tick_body :: proc() {
 	app_boxes_tick() // an inspected app tab's boxes (app_tab_core.odin)
 	tab_host_tick() // the window's calls and requests past their deadline (tabhost_route.odin)
 	mod_host_tick() // supervised Lua mod hosts: reap crashes, expire mod_ui_prompt timeouts (mod_host.odin)
+	core_tick_event_tick(time.tick_now()) // periodic 30s core.tick event for subscribers & mod hosts (events.odin)
 	term_streams_flush() // what the terminals parsed this tick, to the window's copies (term_stream.odin)
 }
 

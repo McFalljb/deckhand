@@ -172,9 +172,21 @@ socket_running :: proc() -> bool {return srv.running}
 
 // Starts listening on <dir>/core.sock (dir default: sock_runtime_dir). The name is stable, so
 // tabs that outlive this process keep their DECKHAND_SOCKET (docs/plans/background-core.md
+// Ensures srv.tokens is backed by the heap allocator (never a test's stack-local Tracking_Allocator).
+// srv.mu held.
+@(private = "file")
+srv_tokens_ensure_locked :: proc() {
+	if srv.tokens.allocator.procedure == nil {
+		srv.tokens = make(map[string]Token_Entry, 16, runtime.heap_allocator())
+	}
+}
+
 // §5.1); a stale one is replaced (main.odin holds core.lock first). Main thread.
 socket_start :: proc(dir := "") -> bool {
 	if srv.running do return true
+	sync.lock(&srv.mu)
+	srv_tokens_ensure_locked()
+	sync.unlock(&srv.mu)
 	d := dir
 	if d == "" {
 		why: string
@@ -227,7 +239,7 @@ socket_stop :: proc(pump: proc() = nil) {
 	for c in srv.conns do sock_shutdown(c.fd)
 	for k, e in srv.tokens {
 		if e.caller.mod_id != "" do delete(e.caller.mod_id, runtime.heap_allocator())
-		delete(k)
+		delete(k, runtime.heap_allocator())
 	}
 	clear(&srv.tokens)
 	for k in srv.bridge_calls do delete(k)
@@ -267,11 +279,12 @@ socket_mint_token :: proc(caller: Caller, allocator := context.allocator, single
 		return tok
 	}
 	sync.lock(&srv.mu)
+	srv_tokens_ensure_locked()
 	srv.next_ref += 1
 	cl := caller
 	if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
 	if cl.kind == .Mod && cl.mod_token_id == 0 do cl.mod_token_id = srv.next_ref
-	srv.tokens[strings.clone(tok)] = {caller = cl, ref = srv.next_ref, single_use = single_use}
+	srv.tokens[strings.clone(tok, runtime.heap_allocator())] = {caller = cl, ref = srv.next_ref, single_use = single_use}
 	if cl.kind != .Mod do tokens_save()
 	sync.unlock(&srv.mu)
 	if cl.kind != .Mod do tokens_flush()
@@ -290,6 +303,7 @@ socket_mint_mod_token :: proc(mod_id: string, caps: Mod_Caps, allocator := conte
 	if !mod_id_ok(mod_id) do return "", false
 	tok := random_token(allocator)
 	sync.lock(&srv.mu)
+	srv_tokens_ensure_locked()
 	srv.next_ref += 1
 	ref := srv.next_ref
 	cl := Caller{
@@ -298,7 +312,7 @@ socket_mint_mod_token :: proc(mod_id: string, caps: Mod_Caps, allocator := conte
 		mod_caps     = caps,
 		mod_token_id = ref,
 	}
-	srv.tokens[strings.clone(tok)] = {caller = cl, ref = ref}
+	srv.tokens[strings.clone(tok, runtime.heap_allocator())] = {caller = cl, ref = ref}
 	sync.unlock(&srv.mu)
 	return tok, true
 }
@@ -342,7 +356,7 @@ socket_revoke_mod_token :: proc(mod_id: string) {
 			delete(e.caller.mod_id, runtime.heap_allocator())
 		}
 		delete_key(&srv.tokens, k)
-		delete(k)
+		delete(k, runtime.heap_allocator())
 	}
 	for c in srv.conns {
 		if c.caller.kind != .Mod || c.caller.mod_id != mod_id do continue
@@ -465,7 +479,7 @@ socket_forget_tab :: proc(tab_id: u64) {
 	for k, e in srv.tokens do if e.caller.tab_id == tab_id do append(&gone, k)
 	for k in gone {
 		delete_key(&srv.tokens, k)
-		delete(k)
+		delete(k, runtime.heap_allocator())
 	}
 	for c in srv.conns {
 		if c.caller.tab_id != tab_id do continue
@@ -1195,7 +1209,7 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 				if e.single_use {
 					// swap the env token for one only this bridge knows (same caller)
 					k, _ := delete_key(&srv.tokens, m.token)
-					delete(k)
+					delete(k, runtime.heap_allocator())
 					reconnect = random_token(context.temp_allocator)
 					// Transfer ownership of e.caller (including any heap mod_id) from the removed entry.
 					ne := Token_Entry{caller = e.caller, ref = e.ref}
@@ -1205,7 +1219,8 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 						ne.hello = .Challenge
 						ne.hid = hello_token_id(token_hash(reconnect))
 					}
-					srv.tokens[strings.clone(reconnect)] = ne
+					srv_tokens_ensure_locked()
+					srv.tokens[strings.clone(reconnect, runtime.heap_allocator())] = ne
 					tokens_save()
 				}
 			}
@@ -1795,7 +1810,8 @@ token_find :: proc(tok: string) -> (Token_Entry, bool) {
 	he, ok := srv.hashed[h]
 	if !ok || he.caller.tab_id == 0 do return {}, false
 	delete_key(&srv.hashed, h)
-	srv.tokens[strings.clone(tok)] = he.entry
+	srv_tokens_ensure_locked()
+	srv.tokens[strings.clone(tok, runtime.heap_allocator())] = he.entry
 	return he.entry, true
 }
 

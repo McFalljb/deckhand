@@ -285,6 +285,7 @@ mod_command_namespace_isolation :: proc(t: ^testing.T) {
 // tokens cannot have parked confirmations executed.
 @(test)
 mod_confirm_policy_fixed_and_revoked_confirmation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	// Set_Confirm_Policy refuses .Mod
 	r_pol := run_command(Set_Confirm_Policy{caller = .Mod, class = .Tab_Close, mode = .Auto}, {kind = .UI})
 	testing.expect(t, !r_pol.ok, "Set_Confirm_Policy must refuse .Mod")
@@ -341,6 +342,7 @@ mod_confirm_policy_fixed_and_revoked_confirmation :: proc(t: ^testing.T) {
 // and refuse, even if the tab no longer needs confirmation in the meantime.
 @(test)
 mod_close_tab_confirm_validates_when_tab_becomes_clean :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	old_close_rule := state.settings.confirm_close[.Shell]
 	defer state.settings.confirm_close[.Shell] = old_close_rule
 	state.settings.confirm_close[.Shell] = .Always
@@ -399,6 +401,7 @@ mod_close_tab_confirm_validates_when_tab_becomes_clean :: proc(t: ^testing.T) {
 // Round 2 Fix 2: socket_mint_token also assigns a non-zero mod_token_id for .Mod callers.
 @(test)
 mod_mint_token_assigns_token_id :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	tok := socket_mint_token({kind = .Mod, mod_id = "mint-direct", mod_caps = {.Run_Process}}, context.temp_allocator)
 	testing.expect(t, len(tok) == 64)
 	defer socket_revoke_mod_token("mint-direct")
@@ -419,6 +422,7 @@ mod_mint_token_assigns_token_id :: proc(t: ^testing.T) {
 // mod_token_id change, and enforces PENDING_PER_CALLER across cap updates.
 @(test)
 mod_confirm_gate_dedupe_and_limit_across_cap_changes :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	mc1 := Caller{kind = .Mod, mod_id = "dedupe-mod", mod_caps = {.Run_Process}, mod_token_id = 0}
 	mc2 := Caller{kind = .Mod, mod_id = "dedupe-mod", mod_caps = {.Run_Process, .Display}, mod_token_id = 0}
 

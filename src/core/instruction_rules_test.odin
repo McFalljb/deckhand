@@ -1167,3 +1167,165 @@ rule_round2_safety_rewording_crlf_noop_and_graduate_clock :: proc(t: ^testing.T)
 	}
 	testing.expect(t, found_sk, "revived-skill must exist")
 }
+
+@(test)
+curator_weekly_job_seeding_idempotent_and_never_resurrects :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "curator-job-seed")
+	defer ir_env_end(&env)
+
+	// (a) First call seeds <jobs_folder>/atlas-weekly-curator.md (0600) and marker (0600),
+	// and job_parse parses it cleanly with err == "", zero warnings, and enabled == false.
+	path, seeded, err := curator_ensure_job_seeded(context.temp_allocator)
+	testing.expect_value(t, err, "")
+	testing.expect(t, seeded, "first call must seed atlas-weekly-curator.md")
+	testing.expect(t, strings.has_suffix(path, "/atlas-weekly-curator.md"), path)
+
+	raw, rerr := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, rerr == nil, "seeded curator job note must be readable")
+	def := job_parse(string(raw), path, context.temp_allocator)
+	testing.expect_value(t, def.err, "")
+	testing.expect_value(t, len(def.warnings), 0)
+	testing.expect(t, !def.enabled, "seeded weekly curator job must be opt-in (enabled: false)")
+	testing.expect_value(t, def.id, CURATOR_JOB_ID)
+	testing.expect_value(t, def.schedule.kind, Schedule_Kind.Cron)
+	testing.expect_value(t, def.for_project, "atlas")
+	testing.expect_value(t, def.access, Job_Access.Read)
+
+	// Verify 0600 permissions on note and one-time marker.
+	st: posix.stat_t
+	perm_mask := posix.mode_t{.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
+	testing.expect(t, posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) == .OK, "lstat job note")
+	testing.expect_value(t, st.st_mode & perm_mask, posix.mode_t{.IRUSR, .IWUSR})
+	marker := fmt.tprintf("%s/metrics/curator-job-seeded", env.data_root)
+	testing.expect(t, posix.lstat(strings.clone_to_cstring(marker, context.temp_allocator), &st) == .OK, "lstat marker")
+	testing.expect_value(t, st.st_mode & perm_mask, posix.mode_t{.IRUSR, .IWUSR})
+
+	// (b) Deleting the file does NOT resurrect it on a second call.
+	testing.expect(t, os.remove(path) == nil, "remove seeded curator job note")
+	_, seeded2, err2 := curator_ensure_job_seeded(context.temp_allocator)
+	testing.expect_value(t, err2, "")
+	testing.expect(t, !seeded2, "deleted curator job must not be re-seeded")
+	testing.expect(t, !os.exists(path), "deleted curator job must never be resurrected")
+
+	// (c) Never overwrites an existing user-edited atlas-weekly-curator.md.
+	_ = os.remove(marker)
+	custom_note := "---\nid: atlas-weekly-curator\nenabled: true\nschedule: \"0 10 * * 1\"\nfolder: ~\n---\n# Custom Curator\n\n## Prompt\nMy custom curator prompt.\n"
+	_ = os.write_entire_file(path, transmute([]u8)custom_note)
+	_, seeded3, err3 := curator_ensure_job_seeded(context.temp_allocator)
+	testing.expect_value(t, err3, "")
+	testing.expect(t, !seeded3, "existing user note must not be overwritten")
+	after_raw, aerr := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, aerr == nil, "read existing note")
+	testing.expect_value(t, string(after_raw), custom_note)
+	testing.expect(t, os.exists(marker), "marker must be written after observing existing note")
+}
+
+@(test)
+rule_automatic_post_rule_friction_remeasurement :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "friction-remeasure")
+	defer ir_env_end(&env)
+
+	// Reference "now": 2026-11-29 12:00:00 UTC.
+	now_ts := i64(days_from_civil(2026, 11, 29)) * 86400 + 12 * 3600
+	applied_ts := now_ts - 21 * 86400 // 3 weeks ago (2026-11-08, >= 14 days)
+
+	// Seed instruction-rules.json directly with 3 active rules (all current_rate = -1.0 unmeasured):
+	// 1) r_match_global: global rule targeting "rg-timeout" with baseline_rate 1.0/week
+	// 2) r_other_global: global rule targeting "git-rebase" with baseline_rate 1.0/week
+	// 3) r_proj_scoped:  project rule (project_id=42, proj="demo") targeting "rg-timeout" with baseline_rate 1.0/week
+	mdir := fmt.tprintf("%s/metrics", env.data_root)
+	os.make_directory_all(mdir)
+	store_json := fmt.tprintf(`{{"version":1,"proposals":[],"rules":[` +
+		`{{"rule_id":"rule_g1","proposal_id":"p1","target_kind":"global","target_file":"CLAUDE.md","project_id":0,"rel_key":"global/CLAUDE.md","lines":["- Avoid rg timeout."],"target_friction":"rg-timeout","baseline_rate":1.0,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}},` +
+		`{{"rule_id":"rule_g2","proposal_id":"p2","target_kind":"global","target_file":"CLAUDE.md","project_id":0,"rel_key":"global/CLAUDE.md","lines":["- Rebase cleanly."],"target_friction":"git-rebase","baseline_rate":1.0,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}},` +
+		`{{"rule_id":"rule_p1","proposal_id":"p3","target_kind":"project","target_file":"AGENTS.md","project_id":42,"rel_key":"project/42/AGENTS.md","lines":["- Scope rg in demo."],"target_friction":"rg-timeout","baseline_rate":1.0,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}}` +
+		`]}}` + "\n", applied_ts, now_ts, applied_ts, now_ts, applied_ts, now_ts)
+	_ = os.write_entire_file(rule_store_path(), transmute([]u8)store_json)
+
+	// Case 1: No post-rule papercuts recorded -> current_rate stays -1.0, NOT falsely flagged!
+	cands1, err1 := rule_find_prune_candidates(RULE_PRUNE_DEFAULT_AGE_DAYS, now_ts, context.temp_allocator)
+	testing.expect_value(t, err1, "")
+	testing.expect_value(t, len(cands1), 0)
+
+	// Verify current_rate remained -1.0 in store via rule_list.
+	ui := Caller{kind = .UI}
+	list1 := ir_parse_data(t, run_command(Rule_List{}, ui))
+	if rarr, ok := list1["rules"].(json.Array); ok {
+		testing.expect_value(t, len(rarr), 3)
+		for item in rarr {
+			o := item.(json.Object)
+			cr, _ := o["current_rate"].(json.Float)
+			testing.expect_value(t, cr, -1.0)
+		}
+	}
+
+	// Case 2 & Case 3: Record 4 post-rule papercuts for "rg-timeout" under project "other-proj"
+	// (rate = 4 / 3 weeks = 1.333 >= baseline 1.0 for global rule_g1,
+	//  0 matches for global rule_g2 targeting "git-rebase" -> 0.0 < 1.0,
+	//  0 matches for project rule_p1 scoped to project "demo"/"proj" -> 0.0 < 1.0!).
+	pc_dir := fmt.tprintf("%s/memory/papercuts", env.notes)
+	os.make_directory_all(pc_dir)
+	pc_body := fmt.tprintf("%s\n", strings.join({
+		"# Papercuts (tool)",
+		"",
+		"- [date:2026-11-12 target:tool/rg-timeout proj:other-proj] tried: rg | expected: fast | actual: timed out <!-- ^pc_00000001 -->",
+		"- [date:2026-11-15 target:tool/rg-timeout proj:other-proj] tried: rg | expected: fast | actual: timed out <!-- ^pc_00000002 -->",
+		"- [date:2026-11-20 target:tool/rg-timeout proj:other-proj] tried: rg | expected: fast | actual: timed out <!-- ^pc_00000003 -->",
+		"- [date:2026-11-25 target:tool/rg-timeout proj:other-proj] tried: rg | expected: fast | actual: timed out <!-- ^pc_00000004 -->",
+	}, "\n", context.temp_allocator))
+	_ = os.write_entire_file(fmt.tprintf("%s/tool.md", pc_dir), transmute([]u8)pc_body)
+
+	cands2, err2 := rule_find_prune_candidates(RULE_PRUNE_DEFAULT_AGE_DAYS, now_ts, context.temp_allocator)
+	testing.expect_value(t, err2, "")
+	testing.expect_value(t, len(cands2), 1)
+	if len(cands2) == 1 {
+		testing.expect_value(t, cands2[0].rule_id, "rule_g1")
+		testing.expect_value(t, cands2[0].reason, "non_improving_friction")
+		testing.expect(t, cands2[0].current_rate > 1.3 && cands2[0].current_rate < 1.4, "expected ~1.33/week")
+	}
+
+	// Verify persisted current_rates: rule_g1 ~1.33, rule_g2 == 0.0 (NOT pruned!), rule_p1 == 0.0 (different project!).
+	list2 := ir_parse_data(t, run_command(Rule_List{}, ui))
+	if rarr, ok := list2["rules"].(json.Array); ok {
+		for item in rarr {
+			o := item.(json.Object)
+			rid := ir_str(o, "rule_id")
+			cr, _ := o["current_rate"].(json.Float)
+			switch rid {
+			case "rule_g1":
+				testing.expect(t, cr >= 1.0, "rule_g1 must be >= baseline")
+			case "rule_g2":
+				testing.expect_value(t, cr, 0.0)
+			case "rule_p1":
+				testing.expect_value(t, cr, 0.0)
+			}
+		}
+	}
+
+	// Now add 3 post-rule papercuts for project "demo" -> rule_p1 now hits 3/3 = 1.0/week >= 1.0 and IS flagged!
+	pc_body2 := fmt.tprintf("%s%s\n", pc_body, strings.join({
+		"- [date:2026-11-16 target:tool/rg-timeout proj:demo] tried: rg | expected: fast | actual: timed out <!-- ^pc_00000005 -->",
+		"- [date:2026-11-21 target:tool/rg-timeout proj:demo] tried: rg | expected: fast | actual: timed out <!-- ^pc_00000006 -->",
+		"- [date:2026-11-26 target:tool/rg-timeout proj:demo] tried: rg | expected: fast | actual: timed out <!-- ^pc_00000007 -->",
+	}, "\n", context.temp_allocator))
+	_ = os.write_entire_file(fmt.tprintf("%s/tool.md", pc_dir), transmute([]u8)pc_body2)
+
+	cands3, err3 := rule_find_prune_candidates(RULE_PRUNE_DEFAULT_AGE_DAYS, now_ts, context.temp_allocator)
+	testing.expect_value(t, err3, "")
+	testing.expect_value(t, len(cands3), 2)
+	saw_g1, saw_p1 := false, false
+	for c in cands3 {
+		testing.expect_value(t, c.reason, "non_improving_friction")
+		if c.rule_id == "rule_g1" do saw_g1 = true
+		if c.rule_id == "rule_p1" do saw_p1 = true
+	}
+	testing.expect(t, saw_g1 && saw_p1, "both global rule_g1 and project-scoped rule_p1 must be flagged")
+}

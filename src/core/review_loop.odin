@@ -15,6 +15,7 @@ package core
 //   (<data_dir>/metrics/review-budget.json), and >30% weekly undo circuit breaker.
 
 import "base:runtime"
+import "core:c"
 import "core:crypto"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -26,6 +27,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
+import "core:thread"
 import "core:time"
 import jg "../jsonguard"
 
@@ -275,7 +277,7 @@ papercut_parse_line :: proc(line: string, default_kind: string) -> (e: Papercut_
 	return e, true
 }
 
-@(private = "file")
+@(private = "package")
 papercut_read_entries :: proc(mem_dir, kind_filter, project_filter: string, allocator := context.temp_allocator) -> [dynamic]Papercut_Entry {
 	out := make([dynamic]Papercut_Entry, allocator)
 	if mem_dir == "" do return out
@@ -1494,6 +1496,471 @@ Review_Job_Spec :: struct {
 @(private)
 review_launch_hook: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok: bool, err: string)
 
+REVIEW_RUN_TIMEOUT_DEFAULT :: 120 * time.Second
+REVIEW_RUN_STDOUT_CAP :: 256 * 1024
+REVIEW_RUN_STDERR_CAP :: 64 * 1024
+
+// Overridable in tests for fast timeout verification.
+review_run_timeout := REVIEW_RUN_TIMEOUT_DEFAULT
+
+@(private = "file")
+Review_Async_Run :: struct {
+	run_dir:          string,
+	prompt_path:      string,
+	summary_path:     string,
+	stderr_path:      string,
+	meta_path:        string,
+	session_id:       string,
+	harness:          string,
+	project:          string,
+	model:            string,
+	allowed_tools:    string,
+	started:          i64,
+	estimated_tokens: int,
+	pid:              posix.pid_t,
+	out_fd:           posix.FD,
+	err_fd:           posix.FD,
+	th:               ^thread.Thread,
+	stop_requested:   bool, // atomic
+}
+
+@(private = "file")
+review_runner_mu: sync.Mutex
+@(private = "file")
+review_run_active: bool // atomic
+@(private = "file")
+review_run_seq: int // atomic
+@(private = "file")
+review_current_run: ^Review_Async_Run
+
+// Installs the production async Jobs-style launcher for end-of-session review runs.
+// Called at production startup in serve.odin and main.odin (NOT in unit tests by default).
+review_install_jobs_launcher :: proc() {
+	review_launch_hook = review_jobs_launch_spec
+}
+
+@(private = "file")
+review_runs_base_dir :: proc(allocator := context.temp_allocator) -> string {
+	sync.lock(&review_budget_mu)
+	base := review_budget_dir_override
+	sync.unlock(&review_budget_mu)
+	if base == "" {
+		if home_root != "" {
+			base = strings.trim_right(home_root, "/")
+		} else {
+			base = strings.trim_right(data_dir(context.temp_allocator), "/")
+		}
+	}
+	if base == "" do return ""
+	return fmt.aprintf("%s/jobs/atlas-review/runs", strings.trim_right(base, "/"), allocator = allocator)
+}
+
+@(private = "file")
+review_async_run_free :: proc(r: ^Review_Async_Run) {
+	if r == nil do return
+	if r.th != nil {
+		thread.join(r.th)
+		thread.destroy(r.th)
+		r.th = nil
+	}
+	alloc := runtime.heap_allocator()
+	delete(r.run_dir, alloc)
+	delete(r.prompt_path, alloc)
+	delete(r.summary_path, alloc)
+	delete(r.stderr_path, alloc)
+	delete(r.meta_path, alloc)
+	delete(r.session_id, alloc)
+	delete(r.harness, alloc)
+	delete(r.project, alloc)
+	delete(r.model, alloc)
+	delete(r.allowed_tools, alloc)
+	free(r, alloc)
+}
+
+@(private = "file")
+review_meta_json :: proc(
+	r: ^Review_Async_Run,
+	status: string,
+	ended: i64,
+	exit_code: int,
+	timed_out: bool,
+	allocator := context.temp_allocator,
+) -> string {
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, `{"v":1,"job":"atlas-review","status":`)
+	json_quote(&b, status)
+	strings.write_string(&b, `,"session_id":`); json_quote(&b, r.session_id)
+	strings.write_string(&b, `,"harness":`); json_quote(&b, r.harness)
+	strings.write_string(&b, `,"project":`); json_quote(&b, r.project)
+	strings.write_string(&b, `,"model":`); json_quote(&b, r.model)
+	strings.write_string(&b, `,"allowed_tools":`); json_quote(&b, r.allowed_tools)
+	fmt.sbprintf(&b, `,"no_shell":true,"no_network":true,"started":%d,"ended":%d,"exit_code":%d,"timed_out":%v,"estimated_tokens":%d}`,
+		r.started, ended, exit_code, timed_out, r.estimated_tokens)
+	strings.write_byte(&b, '\n')
+	return strings.to_string(b)
+}
+
+@(private = "file")
+review_kill_tree :: proc(pid: posix.pid_t, sig: posix.Signal) {
+	if pid <= 0 do return
+	tree := make([dynamic]posix.pid_t, 0, 16, context.temp_allocator)
+	proc_tree(pid, &tree)
+	posix.kill(-pid, sig)
+	for k in tree {
+		posix.kill(k, sig)
+		posix.kill(-k, sig)
+	}
+}
+
+@(private = "file")
+review_drain_fd :: proc(fd: posix.FD, dst: ^[dynamic]u8, cap_bytes: int) -> (closed: bool) {
+	buf: [8192]u8
+	for {
+		n := posix.read(fd, raw_data(buf[:]), len(buf))
+		if n > 0 {
+			if len(dst^) < cap_bytes {
+				take := min(int(n), cap_bytes - len(dst^))
+				append(dst, ..buf[:take])
+			}
+			continue
+		}
+		if n == 0 do return true
+		err := posix.errno()
+		if err == .EINTR do continue
+		if err == .EAGAIN || err == .EWOULDBLOCK do return false
+		return true
+	}
+}
+
+@(private = "file")
+review_run_worker :: proc(r: ^Review_Async_Run) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	defer sync.atomic_store(&review_run_active, false)
+
+	stdout_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
+	defer delete(stdout_buf)
+	stderr_buf := make([dynamic]u8, 0, 1024, runtime.heap_allocator())
+	defer delete(stderr_buf)
+
+	out_open := r.out_fd >= 0
+	err_open := r.err_fd >= 0
+	started_tick := time.tick_now()
+	timed_out := false
+	stopped := false
+	killed := false
+
+	for out_open || err_open {
+		if !killed {
+			want_stop := sync.atomic_load(&r.stop_requested)
+			over_time := review_run_timeout > 0 && time.tick_since(started_tick) >= review_run_timeout
+			if want_stop || over_time {
+				stopped = want_stop
+				timed_out = over_time && !want_stop
+				killed = true
+				review_kill_tree(r.pid, .SIGTERM)
+				// Short grace period for clean exit before SIGKILL.
+				status_tmp: c.int
+				reaped_early := false
+				for _ in 0 ..< 20 {
+					w := posix.waitpid(r.pid, &status_tmp, {.NOHANG})
+					if w == r.pid {
+						reaped_early = true
+						break
+					}
+					time.sleep(25 * time.Millisecond)
+				}
+				if !reaped_early {
+					review_kill_tree(r.pid, .SIGKILL)
+				}
+				break
+			}
+		}
+
+		pfds: [2]posix.pollfd
+		nfds: posix.nfds_t = 0
+		out_idx := -1
+		err_idx := -1
+		if out_open {
+			out_idx = int(nfds)
+			pfds[nfds] = {fd = r.out_fd, events = {.IN}}
+			nfds += 1
+		}
+		if err_open {
+			err_idx = int(nfds)
+			pfds[nfds] = {fd = r.err_fd, events = {.IN}}
+			nfds += 1
+		}
+		pr := posix.poll(&pfds[0], nfds, 50)
+		if pr < 0 {
+			if posix.errno() == .EINTR do continue
+			break
+		}
+		if pr == 0 do continue
+		if out_idx >= 0 && (.IN in pfds[out_idx].revents || .HUP in pfds[out_idx].revents || .ERR in pfds[out_idx].revents) {
+			if review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP) {
+				out_open = false
+			}
+		}
+		if err_idx >= 0 && (.IN in pfds[err_idx].revents || .HUP in pfds[err_idx].revents || .ERR in pfds[err_idx].revents) {
+			if review_drain_fd(r.err_fd, &stderr_buf, REVIEW_RUN_STDERR_CAP) {
+				err_open = false
+			}
+		}
+	}
+
+	if r.out_fd >= 0 {
+		if out_open do _ = review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
+		posix.close(r.out_fd)
+		r.out_fd = -1
+	}
+	if r.err_fd >= 0 {
+		if err_open do _ = review_drain_fd(r.err_fd, &stderr_buf, REVIEW_RUN_STDERR_CAP)
+		posix.close(r.err_fd)
+		r.err_fd = -1
+	}
+
+	status: c.int
+	exit_code := 1
+	if r.pid > 0 {
+		for {
+			w := posix.waitpid(r.pid, &status, {})
+			if w < 0 && posix.errno() == .EINTR do continue
+			if w == r.pid {
+				if posix.WIFEXITED(status) do exit_code = int(posix.WEXITSTATUS(status))
+				else if posix.WIFSIGNALED(status) do exit_code = 128 + int(posix.WTERMSIG(status))
+			}
+			break
+		}
+		r.pid = 0
+	}
+
+	summary_text := redact_secrets(string(stdout_buf[:]))
+	stderr_text := redact_secrets(string(stderr_buf[:]))
+	_, _ = memory_write_atomic(r.run_dir, r.summary_path, summary_text)
+	_, _ = memory_write_atomic(r.run_dir, r.stderr_path, stderr_text)
+
+	final_status := "ok"
+	switch {
+	case stopped:        final_status = "stopped"
+	case timed_out:      final_status = "timeout"
+	case exit_code != 0: final_status = "failed"
+	}
+	ended := time.now()._nsec / 1_000_000_000
+	_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, final_status, ended, exit_code, timed_out, context.temp_allocator))
+}
+
+// Reaps and frees a finished background review run handle if one is sitting idle.
+@(private = "file")
+review_reap_finished_locked :: proc() {
+	if review_current_run != nil && !sync.atomic_load(&review_run_active) {
+		old := review_current_run
+		review_current_run = nil
+		review_async_run_free(old)
+	}
+}
+
+// Terminates any in-flight review run cleanly and joins its worker thread (serve_stop / main quit).
+review_shutdown :: proc() {
+	sync.lock(&review_runner_mu)
+	r := review_current_run
+	review_current_run = nil
+	sync.unlock(&review_runner_mu)
+	if r != nil {
+		sync.atomic_store(&r.stop_requested, true)
+		review_async_run_free(r)
+	}
+	sync.atomic_store(&review_run_active, false)
+}
+
+// Waits for any active review run to complete and reaps its thread (for unit tests).
+@(private = "package")
+review_wait_for_idle :: proc(timeout := 5 * time.Second) -> bool {
+	start := time.tick_now()
+	for sync.atomic_load(&review_run_active) {
+		if time.tick_since(start) >= timeout do return false
+		time.sleep(10 * time.Millisecond)
+	}
+	sync.lock(&review_runner_mu)
+	review_reap_finished_locked()
+	sync.unlock(&review_runner_mu)
+	return true
+}
+
+// Builds restricted pi CLI arguments for an end-of-session review run (temp allocator).
+@(private = "package")
+review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec) -> []string {
+	argv := make([dynamic]string, context.temp_allocator)
+	append(&argv, pi, "--no-session", "--print")
+	append(&argv, ..pi_job_memory_args())
+	if spec.model != "" {
+		append(&argv, "--model", spec.model)
+	}
+	allowed := spec.allowed_tools != "" ? spec.allowed_tools : REVIEW_ALLOWED_TOOLS
+	append(&argv, "--tools", allowed, "--exclude-tools", "mcp__*", "--no-mcp")
+	return argv[:]
+}
+
+// Production async review launcher wired to Deckhand's Jobs runner conventions.
+// Resolves pi via job_pi_path() (automatically refusing real pi in test_mode() without pi_path),
+// enforces single concurrency, writes 0600 O_NOFOLLOW artifacts under
+// <data_dir>/jobs/atlas-review/runs/<stamp>/, and runs pi in a tracked background thread.
+review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok: bool, err: string) {
+	sync.lock(&review_runner_mu)
+	review_reap_finished_locked()
+	sync.unlock(&review_runner_mu)
+
+	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
+		return 0, false, "a review run is already in progress"
+	}
+	started_async := false
+	defer if !started_async {
+		sync.atomic_store(&review_run_active, false)
+	}
+
+	if ODIN_TEST && state.settings.pi_path == "" {
+		return 0, false, JOBS_NEED_PI
+	}
+	pi := job_pi_path()
+	if pi == "" {
+		return 0, false, JOBS_NEED_PI
+	}
+
+	runs_base := review_runs_base_dir(context.temp_allocator)
+	if runs_base == "" {
+		return 0, false, "review runs directory unavailable"
+	}
+	now := time.now()._nsec / 1_000_000_000
+	utc := time.unix(now, 0)
+	y, mo, d := time.date(utc)
+	h, mi, s := time.clock(utc)
+	seq := sync.atomic_add(&review_run_seq, 1) + 1
+	stamp := fmt.tprintf("%04d%02d%02dT%02d%02d%02dZ-%d", y, int(mo), d, h, mi, s, seq)
+	run_dir_raw := fmt.tprintf("%s/%s", runs_base, stamp)
+	run_dir, derr := memory_ensure_dir_nofollow(run_dir_raw)
+	if derr != "" {
+		return 0, false, fmt.tprintf("cannot create review run directory: %s", derr)
+	}
+
+	prompt_body := REVIEW_DEFAULT_PROMPT
+	if spec.prompt_file != "" {
+		if raw, exists, rerr := memory_read_text_nofollow(spec.prompt_file, context.temp_allocator); rerr == "" && exists && strings.trim_space(raw) != "" {
+			prompt_body = raw
+		}
+	}
+	combined_prompt := fmt.tprintf("%s\n\n%s\n", strings.trim_right(prompt_body, "\r\n"), spec.digest)
+	prompt_path := fmt.tprintf("%s/prompt.md", run_dir)
+	if wok, werr := memory_write_atomic(run_dir, prompt_path, combined_prompt); !wok {
+		return 0, false, fmt.tprintf("cannot write review prompt.md: %s", werr)
+	}
+
+	alloc := runtime.heap_allocator()
+	r := new(Review_Async_Run, alloc)
+	r.run_dir = strings.clone(run_dir, alloc)
+	r.prompt_path = strings.clone(prompt_path, alloc)
+	r.summary_path = fmt.aprintf("%s/summary.md", run_dir, allocator = alloc)
+	r.stderr_path = fmt.aprintf("%s/stderr.log", run_dir, allocator = alloc)
+	r.meta_path = fmt.aprintf("%s/meta.json", run_dir, allocator = alloc)
+	r.session_id = strings.clone(spec.session_id, alloc)
+	r.harness = strings.clone(spec.harness, alloc)
+	r.project = strings.clone(spec.project, alloc)
+	r.model = strings.clone(spec.model, alloc)
+	r.allowed_tools = strings.clone(spec.allowed_tools != "" ? spec.allowed_tools : REVIEW_ALLOWED_TOOLS, alloc)
+	r.started = now
+	r.estimated_tokens = spec.estimated_tokens
+	r.out_fd = -1
+	r.err_fd = -1
+
+	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
+		review_async_run_free(r)
+		return 0, false, fmt.tprintf("cannot write review meta.json: %s", werr)
+	}
+
+	argv := review_build_pi_argv(pi, spec)
+	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
+	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
+
+	env := make([dynamic]string, context.temp_allocator)
+	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
+		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
+	}
+	append(&env, fmt.tprintf("PATH=%s", jobs_env_path()))
+	if n := notes_env_job(); n != "" do append(&env, n)
+	run_env := []string{
+		"DECKHAND_JOB=atlas-review",
+		fmt.tprintf("DECKHAND_RUN=%s", stamp),
+		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
+	}
+	append(&env, ..env_with_legacy(run_env))
+	c_env := make([]cstring, len(env) + 1, context.temp_allocator)
+	for e, i in env do c_env[i] = strings.clone_to_cstring(e, context.temp_allocator)
+
+	in_fd := posix.open(strings.clone_to_cstring(prompt_path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC})
+	out_fds: [2]posix.FD
+	err_fds: [2]posix.FD
+	if in_fd < 0 || posix.pipe(&out_fds) != .OK {
+		if in_fd >= 0 do posix.close(in_fd)
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", now, -1, false, context.temp_allocator))
+		review_async_run_free(r)
+		return 0, false, "could not open pipes for review run"
+	}
+	if posix.pipe(&err_fds) != .OK {
+		posix.close(in_fd)
+		posix.close(out_fds[0])
+		posix.close(out_fds[1])
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", now, -1, false, context.temp_allocator))
+		review_async_run_free(r)
+		return 0, false, "could not open stderr pipe for review run"
+	}
+
+	posix.fcntl(out_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
+	posix.fcntl(out_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
+	posix.fcntl(err_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
+	posix.fcntl(err_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
+	posix.fcntl(out_fds[0], .SETFL, posix.fcntl(out_fds[0], .GETFL) | posix.O_NONBLOCK)
+	posix.fcntl(err_fds[0], .SETFL, posix.fcntl(err_fds[0], .GETFL) | posix.O_NONBLOCK)
+
+	attr, fa: [512]u8
+	posix_spawnattr_init(&attr)
+	defer posix_spawnattr_destroy(&attr)
+	posix_spawnattr_setflags(&attr, i16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+	posix_spawnattr_setpgroup(&attr, 0)
+	posix_spawn_file_actions_init(&fa)
+	defer posix_spawn_file_actions_destroy(&fa)
+	posix_spawn_file_actions_adddup2(&fa, i32(in_fd), 0)
+	posix_spawn_file_actions_adddup2(&fa, i32(out_fds[1]), 1)
+	posix_spawn_file_actions_adddup2(&fa, i32(err_fds[1]), 2)
+	posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(run_dir, context.temp_allocator))
+
+	pid: posix.pid_t
+	sync.rw_mutex_shared_lock(&fork_lock)
+	spawn_err := posix.posix_spawn(&pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))
+	sync.rw_mutex_shared_unlock(&fork_lock)
+
+	posix.close(in_fd)
+	posix.close(out_fds[1])
+	posix.close(err_fds[1])
+	if spawn_err != .NONE {
+		posix.close(out_fds[0])
+		posix.close(err_fds[0])
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", now, -1, false, context.temp_allocator))
+		review_async_run_free(r)
+		return 0, false, "could not start review pi process"
+	}
+
+	r.pid = pid
+	r.out_fd = out_fds[0]
+	r.err_fd = err_fds[0]
+
+	sync.lock(&review_runner_mu)
+	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
+	review_current_run = r
+	sync.unlock(&review_runner_mu)
+
+	started_async = true
+	return spec.estimated_tokens, true, ""
+}
+
 @(private = "file")
 Review_Session_Track :: struct {
 	last_activity:       time.Time,
@@ -1531,6 +1998,8 @@ review_track_free :: proc(tr: ^Review_Session_Track) {
 
 // Resets in-memory review loop state (primarily for unit tests).
 review_loop_reset :: proc(budget_dir_override := "") {
+	review_shutdown()
+	review_run_timeout = REVIEW_RUN_TIMEOUT_DEFAULT
 	sync.lock(&review_budget_mu)
 	delete(review_budget_dir_override, runtime.heap_allocator())
 	review_budget_dir_override = budget_dir_override != "" ? strings.clone(budget_dir_override, runtime.heap_allocator()) : ""
@@ -1795,6 +2264,11 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 	}
 
 	if review_launch_hook != nil {
+		// Enforce single concurrency before charging budget so rapid session closes never double-charge.
+		if sync.atomic_load(&review_run_active) {
+			out.err = "a review run is already in progress"
+			return out
+		}
 		// Fail closed: record estimated tokens on dispatch before invoking the runner.
 		if rok, rerr := review_budget_record(out.spec.estimated_tokens, d.session_id); !rok {
 			out.err = fmt.tprintf("failed to persist review budget: %s", rerr)

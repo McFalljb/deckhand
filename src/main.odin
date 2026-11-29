@@ -186,7 +186,11 @@ init :: proc "c" () {
 	// the chats folder's instructions (folders.odin), then the first-run sheet
 	// once while no main folder is set (test mode: only when a scene asks)
 	// (not while setup is due: Done writes it where the user puts chats)
-	if (!core.autotest_active || core.hook_env(.Data_Dir) != "") && !core.setup_due() do core.chats_instructions_ensure(core.date_stamp())
+	if (!core.autotest_active || core.hook_env(.Data_Dir) != "") && !core.setup_due() {
+		core.chats_instructions_ensure(core.date_stamp())
+		if !core.autotest_active do _, _, _ = core.curator_ensure_job_seeded()
+	}
+	core.review_install_jobs_launcher()
 	if core.setup_due() && (!core.autotest_active || core.hook_env(.First_Run) == "1") do core.run_command(core.Setup_Sheet{open = true})
 	// `deckhand DIR` adds/selects DIR and starts a new chat there.
 	if dir != "" {
@@ -1552,6 +1556,7 @@ cleanup :: proc "c" () {
 	core.titles_save()
 	core.socket_stop()
 	core.jobs_shutdown()
+	core.review_shutdown()
 	core.memory_sync_shutdown()
 	core.close_all()
 	core.holder_client_stop() // the session holder's connection (holder_client.odin)

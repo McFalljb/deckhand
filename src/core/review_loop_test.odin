@@ -800,3 +800,129 @@ review_budget_fail_closed_idle_throttle_and_signal_precision :: proc(t: ^testing
 	r_sym, _ := review_run_apply(Review_Run{session_id = "s-b2", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expect(t, !r_sym.ok, "symlink budget file must fail closed")
 }
+
+@(test)
+review_jobs_launcher_async_artifacts_concurrency_and_shutdown :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// Transcript with a clear user preference signal.
+	tr_path := fmt.tprintf("%s/launcher-session.jsonl", env.claude_dir)
+	tr_body := strings.join({
+		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Please always use rg instead of grep in this repo."}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Will do."}]}}`,
+	}, "\n", context.temp_allocator)
+	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
+
+	// Install the production jobs launcher.
+	review_install_jobs_launcher()
+
+	// 1. In test_mode() with pi_path == "", job_pi_path() must refuse real pi and fail closed.
+	old_script, had_script := os.lookup_env("DECKHAND_SCRIPT", context.temp_allocator)
+	os.set_env("DECKHAND_SCRIPT", "review-launcher-test")
+	state.settings.pi_path = ""
+	r_no_pi, _ := review_run_apply(Review_Run{session_id = "s-nopi", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	if had_script do os.set_env("DECKHAND_SCRIPT", old_script)
+	else do os.unset_env("DECKHAND_SCRIPT")
+	testing.expect(t, !r_no_pi.ok, "test_mode without pi_path must fail closed")
+	testing.expect(t, strings.contains(r_no_pi.error, "pi"), r_no_pi.error)
+
+	// Reset budget after failed launch check.
+	_ = os.remove(review_budget_path())
+
+	// 2. Fake pi script: records argv and stdin, writes summary to stdout and notice to stderr.
+	fake_pi := fmt.tprintf("%s/fake-pi.sh", env.root)
+	fake_script := `#!/bin/sh
+printf '%s\n' "$@" > "$DECKHAND_RUN_DIR/argv.txt"
+cat > "$DECKHAND_RUN_DIR/stdin.txt"
+printf 'Reviewed digest: captured rg preference.\n'
+printf 'diag: ok\n' >&2
+`
+	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
+	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = fake_pi
+
+	r_ok, _ := review_run_apply(Review_Run{session_id = "s-fake-1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r_ok.ok, "review_run with fake pi failed: %s", r_ok.error)
+	testing.expect(t, strings.contains(r_ok.data, `"launched":true`), r_ok.data)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "fake pi review run must finish and reap cleanly")
+
+	// Locate the created run directory under <data_dir>/jobs/atlas-review/runs/<stamp>/.
+	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
+	entries, derr := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expectf(t, derr == nil && len(entries) == 1, "expected 1 run dir under %s, got %d (err=%v)", runs_dir, len(entries), derr)
+	run_dir := entries[0].fullpath
+
+	// Verify prompt.md, summary.md, stderr.log, meta.json contents and 0600 mode.
+	prompt_bytes, perr := os.read_entire_file(fmt.tprintf("%s/prompt.md", run_dir), context.temp_allocator)
+	testing.expect(t, perr == nil, "prompt.md must exist")
+	testing.expect(t, strings.contains(string(prompt_bytes), "Atlas End-of-Session Review Prompt"), "prompt.md must include review instructions")
+	testing.expect(t, strings.contains(string(prompt_bytes), REVIEW_DIGEST_FENCE_START), "prompt.md must include data-fenced digest")
+
+	stdin_bytes, sierr := os.read_entire_file(fmt.tprintf("%s/stdin.txt", run_dir), context.temp_allocator)
+	testing.expect(t, sierr == nil, "fake pi must receive prompt.md on stdin")
+	testing.expect_value(t, string(stdin_bytes), string(prompt_bytes))
+
+	argv_bytes, aerr := os.read_entire_file(fmt.tprintf("%s/argv.txt", run_dir), context.temp_allocator)
+	testing.expect(t, aerr == nil, "argv.txt must exist")
+	argv_s := string(argv_bytes)
+	for want in ([]string{"--no-session", "--print", "--model", REVIEW_DEFAULT_MODEL, "--tools", REVIEW_ALLOWED_TOOLS, "--exclude-tools", "mcp__*", "--no-mcp"}) {
+		testing.expectf(t, strings.contains(argv_s, want), "expected arg %q in %q", want, argv_s)
+	}
+
+	sum_bytes, serr := os.read_entire_file(fmt.tprintf("%s/summary.md", run_dir), context.temp_allocator)
+	testing.expect(t, serr == nil && strings.contains(string(sum_bytes), "Reviewed digest: captured rg preference."), string(sum_bytes))
+
+	err_bytes, eerr := os.read_entire_file(fmt.tprintf("%s/stderr.log", run_dir), context.temp_allocator)
+	testing.expect(t, eerr == nil && strings.contains(string(err_bytes), "diag: ok"), string(err_bytes))
+
+	meta_bytes, merr := os.read_entire_file(fmt.tprintf("%s/meta.json", run_dir), context.temp_allocator)
+	testing.expect(t, merr == nil, "meta.json must exist")
+	testing.expect(t, strings.contains(string(meta_bytes), `"status":"ok"`), string(meta_bytes))
+	testing.expect(t, strings.contains(string(meta_bytes), `"exit_code":0`), string(meta_bytes))
+
+	for fname in ([]string{"prompt.md", "summary.md", "meta.json"}) {
+		st: posix.stat_t
+		p := fmt.tprintf("%s/%s", run_dir, fname)
+		testing.expect(t, posix.lstat(strings.clone_to_cstring(p, context.temp_allocator), &st) == .OK, p)
+		perms := st.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
+		testing.expectf(t, perms == {.IRUSR, .IWUSR}, "%s mode want 0600, got %v", fname, perms)
+	}
+
+	// 3. Single concurrency guard (no double budget charge) & clean review_shutdown().
+	slow_pi := fmt.tprintf("%s/slow-pi.sh", env.root)
+	slow_script := "#!/bin/sh\nsleep 30\n"
+	_ = os.write_entire_file(slow_pi, transmute([]u8)slow_script)
+	_ = posix.chmod(strings.clone_to_cstring(slow_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = slow_pi
+
+	r_slow1, _ := review_run_apply(Review_Run{session_id = "s-slow-1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r_slow1.ok, "slow review 1 must launch: %s", r_slow1.error)
+
+	used_after_first, berr1 := review_budget_used_24h()
+	testing.expect_value(t, berr1, "")
+
+	r_slow2, _ := review_run_apply(Review_Run{session_id = "s-slow-2", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expect(t, !r_slow2.ok, "concurrent review run must be refused")
+	testing.expect(t, strings.contains(r_slow2.error, "already in progress"), r_slow2.error)
+
+	used_after_second, berr2 := review_budget_used_24h()
+	testing.expect_value(t, berr2, "")
+	testing.expect_value(t, used_after_second, used_after_first)
+
+	// review_shutdown must terminate the slow child cleanly and clear active flag.
+	review_shutdown()
+	testing.expect(t, review_wait_for_idle(2 * time.Second), "review_shutdown must leave runner idle")
+
+	// Verify the slow run's meta.json recorded stopped status.
+	entries2, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expect_value(t, len(entries2), 2)
+	found_stopped := false
+	for e in entries2 {
+		mb, ok_m := os.read_entire_file(fmt.tprintf("%s/meta.json", e.fullpath), context.temp_allocator)
+		if ok_m == nil && strings.contains(string(mb), `"status":"stopped"`) {
+			found_stopped = true
+		}
+	}
+	testing.expect(t, found_stopped, "shutdown run must record status=stopped in meta.json")
+}

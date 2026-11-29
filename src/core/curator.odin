@@ -94,6 +94,97 @@ curator_ensure_prompt_seeded :: proc(allocator := context.temp_allocator) -> (pa
 	return abs, seeded, ""
 }
 
+// ---- opt-in weekly curator job (<jobs_folder>/atlas-weekly-curator.md) ----
+
+CURATOR_JOB_FILENAME :: "atlas-weekly-curator.md"
+CURATOR_JOB_ID :: "atlas-weekly-curator"
+CURATOR_JOB_SCHEDULE :: "0 9 * * 0" // Sunday 09:00 local time
+
+@(private = "file")
+curator_job_seeded_marker_path :: proc(allocator := context.temp_allocator) -> string {
+	mdir := skills_metrics_dir(context.temp_allocator)
+	if mdir == "" do return ""
+	return fmt.aprintf("%s/curator-job-seeded", mdir, allocator = allocator)
+}
+
+@(private = "file")
+curator_weekly_job_note :: proc(notes_root, date_str: string, allocator := context.temp_allocator) -> string {
+	prompt_ref := fmt.tprintf("%s/prompts/curator.md", strings.trim_right(notes_root, "/"))
+	return fmt.aprintf(`---
+type: job
+project: atlas
+date: %s
+status: active
+summary: "Atlas Weekly Curator"
+tags: [job, atlas, curator]
+updated_by: deckhand
+id: %s
+enabled: false
+schedule: %s
+folder: %s
+for_project: atlas
+access: read
+notify: always
+---
+# Atlas Weekly Curator
+
+## Prompt
+Run ` + "`deckhand curator`" + ` (` + "`curator_report`" + `) and review the weekly report following ` + "`%s`" + `:
+- Review 7-day undo rates across memory, skills, mods, and prompts, highlighting high-undo areas.
+- Summarize recurring papercut clusters and friction hotspots.
+- Inspect cross-harness drift warnings (duplicates, contradictions, and over-budget instruction files).
+- Review instruction rule pruning candidates (90-day uncited or non-improving friction rates).
+- Review 14-day stale and 30-day archive candidates for unused agent skills and mods (never touch user-authored, pinned, or locked items).
+- End with ` + "`## Summary`" + ` and, if any local approval or cleanup action is recommended, ` + "`## Needs you`" + `.
+
+## Recent runs
+%s
+`, date_str, CURATOR_JOB_ID, yaml_quote(CURATOR_JOB_SCHEDULE), yaml_quote(notes_root), prompt_ref, RECENT_MARKER, allocator = allocator)
+}
+
+// Seeds the opt-in (enabled: false) weekly curator job note once per data directory.
+// Records a one-time 0600 marker at <data_dir>/metrics/curator-job-seeded so deleting
+// the job note intentionally never resurrects it, and never overwrites an existing note.
+curator_ensure_job_seeded :: proc(allocator := context.temp_allocator) -> (path: string, seeded: bool, err: string) {
+	notes_root := memory_notes_root_dir(context.temp_allocator)
+	jobs_dir_raw := folder_of(.Jobs)
+	mdir_raw := skills_metrics_dir(context.temp_allocator)
+	if notes_root == "" || jobs_dir_raw == "" || mdir_raw == "" {
+		return "", false, ""
+	}
+
+	sync.lock(&curator_mu)
+	defer sync.unlock(&curator_mu)
+
+	marker_path := curator_job_seeded_marker_path(context.temp_allocator)
+	_, marker_exists, merr := memory_read_text_nofollow(marker_path)
+	if merr != "" do return "", false, merr
+	if marker_exists do return "", false, ""
+
+	jobs_dir, jderr := memory_ensure_dir_nofollow(jobs_dir_raw)
+	if jderr != "" do return "", false, jderr
+	mdir, mderr := memory_ensure_dir_nofollow(mdir_raw)
+	if mderr != "" do return "", false, mderr
+
+	abs := fmt.aprintf("%s/%s", jobs_dir, CURATOR_JOB_FILENAME, allocator = allocator)
+	_, note_exists, rerr := memory_read_text_nofollow(abs)
+	if rerr != "" do return "", false, rerr
+
+	if !note_exists {
+		note_text := curator_weekly_job_note(notes_root, memory_today_utc(), context.temp_allocator)
+		if wok, werr := memory_write_atomic(jobs_dir, abs, note_text); !wok {
+			return "", false, werr
+		}
+		seeded = true
+	}
+
+	real_marker := fmt.tprintf("%s/curator-job-seeded", mdir)
+	if mok, mwerr := memory_write_atomic(mdir, real_marker, "1\n"); !mok {
+		return abs, seeded, mwerr
+	}
+	return abs, seeded, ""
+}
+
 // ---- curator run state (<data_dir>/metrics/curator-state.json) ----
 
 @(private = "file")

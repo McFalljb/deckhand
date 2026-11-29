@@ -568,9 +568,22 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_learning_active(), "atlas learning active when on and not paused")
 	testing.expect(t, !mods_active(), "mods inactive while mods_paused is true")
 
-	// Panel cannot call ledger_list or ledger_check (.Anyone), Control can
+	// Panel cannot call ledger_list or ledger_check (.Anyone), Control can; .Mod (even with ALL caps) is denied all ledger & safety dial commands
 	testing.expect_value(t, run_command(Ledger_List{}, {kind = .Panel, tab_id = 1}).error, not)
 	testing.expect_value(t, run_command(Ledger_Check{}, {kind = .Panel, tab_id = 1}).error, not)
+	all_mod := Caller{kind = .Mod, mod_id = "super-mod", mod_caps = MOD_CAPS_ALL}
+	for cmd in ([]Command{
+		Ledger_List{},
+		Ledger_Check{},
+		Ledger_Record{id = "mod:x", kind = .Mod, path = "/tmp/nonexistent"},
+		Set_Safety_Dial{area = .Mods, level = .Free},
+		Set_Atlas_Learns{on = true},
+		Set_Mods_Enabled{on = true},
+		Set_Learning_Paused{paused = true},
+		Set_Mods_Paused{paused = true},
+	}) {
+		testing.expectf(t, run_command(cmd, all_mod).error == not, ".Mod with ALL caps must be refused %s", command_type(cmd))
+	}
 	testing.expect(t, run_command(Ledger_List{}, {kind = .Control}).ok)
 	testing.expect(t, run_command(Ledger_Check{}, {kind = .Control}).ok)
 }

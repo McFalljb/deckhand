@@ -116,6 +116,8 @@ MOD_DENIED_COMMANDS := [?]string {
 	"copy_path",
 	"reveal_in_finder",
 	"cancel_confirmation",
+	"ledger_list",
+	"ledger_check",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.

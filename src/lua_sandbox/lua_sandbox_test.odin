@@ -260,4 +260,67 @@ lua_sandbox_json_codec_edge_cases :: proc(t: ^testing.T) {
 	r8 := run(`return {arr = {10, 20, 30}, empty = {}, flt = 1.5, b = false}`)
 	testing.expectf(t, r8.ok, "expected ok, got: %s", r8.error)
 	testing.expect_value(t, r8.result_json, `{"arr":[10,20,30],"b":false,"empty":{},"flt":1.5}`)
+
+	// Invalid UTF-8 string value and key rejected (Fix 4)
+	r9 := run(`return "\255"`)
+	testing.expect(t, !r9.ok && strings.contains(r9.error, "invalid UTF-8"), r9.error)
+	r10 := run(`return {["\255"] = 1}`)
+	testing.expect(t, !r10.ok && strings.contains(r10.error, "invalid UTF-8"), r10.error)
+}
+
+@(test)
+lua_sandbox_gc_finalizer_disabled :: proc(t: ^testing.T) {
+	// Fix 1: __gc metamethod cannot hang lua_close
+	t0 := time.tick_now()
+	r := run(`setmetatable({}, {__gc = function() while true do end end}); return 1`)
+	elapsed := time.tick_since(t0)
+	testing.expect(t, !r.ok, "__gc metatable must be refused")
+	testing.expect(t, strings.contains(r.error, "__gc"), r.error)
+	testing.expect(t, elapsed < 2 * time.Second, "must fail promptly without hanging")
+
+	// Normal metatables without __gc still work
+	r2 := run(`
+		local mt = {__index = {x = 99}}
+		local o = setmetatable({}, mt)
+		return o.x
+	`)
+	testing.expectf(t, r2.ok, "normal setmetatable should work, got: %s", r2.error)
+	testing.expect_value(t, r2.result_json, "99")
+}
+
+@(test)
+lua_sandbox_pattern_backtracking_bounded :: proc(t: ^testing.T) {
+	// Fix 2: exponential backtracking in lstrlib.c fails cleanly in milliseconds
+	t0 := time.tick_now()
+	r := run(`return string.find(string.rep("a", 64), string.rep("a*", 40) .. "b")`)
+	elapsed := time.tick_since(t0)
+	testing.expect(t, !r.ok, "catastrophic pattern must fail")
+	testing.expect(t, strings.contains(r.error, "step limit"), r.error)
+	testing.expect(t, elapsed < 2 * time.Second, "must abort promptly")
+}
+
+@(test)
+lua_sandbox_near_memory_cap_setup_and_encode :: proc(t: ^testing.T) {
+	// Fix 3a: tiny memory cap during setup returns clean error (no abort)
+	r_tiny := run(`return 1`, "@tiny.lua", Config{max_mem_bytes = 4096})
+	testing.expect(t, !r_tiny.ok, "tiny memory cap must fail cleanly")
+	testing.expect(t, strings.contains(r_tiny.error, "memory"), r_tiny.error)
+
+	// Fix 3b: script fills memory inside pcall near cap and returns a table with long keys
+	cfg := Config{max_mem_bytes = 512 * 1024, max_instructions = 5_000_000, deadline = 5 * time.Second}
+	r_near := run(`
+		local out = {}
+		local long_key = string.rep("k", 2048)
+		out[long_key] = "ok"
+		local junk = {}
+		pcall(function()
+			local s = string.rep("z", 4096)
+			for i = 1, 200 do
+				junk[i] = s .. tostring(i)
+			end
+		end)
+		return out
+	`, "@near_cap.lua", cfg)
+	// Must exit cleanly (either ok with encoded table or clean memory error — never SIGABRT)
+	testing.expect(t, r_near.ok || strings.contains(r_near.error, "memory"), r_near.error)
 }

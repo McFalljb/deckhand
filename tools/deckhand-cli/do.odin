@@ -14,6 +14,7 @@ package deckhand_cli
 
 import "core:fmt"
 import "core:math"
+import "core:mem/virtual"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
@@ -165,20 +166,32 @@ do_connect_env :: proc(c: ^Ctx) -> (path, token: string, claude_auth: bool) {
 
 @(private = "file")
 Do_Bridge :: struct {
-	c:          ^Ctx,
-	caps:       []string,
-	timeout_ms: int,
+	c:           ^Ctx,
+	caps:        []string,
+	started:     time.Tick,
+	deadline_ms: int,
+	call_arena:  virtual.Arena,
+	arena_ready: bool,
 }
 
 @(private = "file")
-do_transport :: proc(b: ^Do_Bridge) -> (^Transport, string) {
-	if b.c.tr != nil do return b.c.tr, ""
+do_remaining_ms :: proc(b: ^Do_Bridge) -> int {
+	elapsed := int(time.duration_milliseconds(time.tick_since(b.started)))
+	return b.deadline_ms - elapsed
+}
+
+@(private = "file")
+do_transport :: proc(b: ^Do_Bridge, hello_ms: int) -> (^Transport, string) {
+	if b.c.tr != nil {
+		if !b.c.tr.open && b.c.tr.hello_ms > hello_ms do b.c.tr.hello_ms = hello_ms
+		return b.c.tr, ""
+	}
 	path, token, claude_auth := do_connect_env(b.c)
 	if path == "" || token == "" {
 		return nil, "no Deckhand socket or token found (set DECKHAND_MOD_TOKEN, DECKHAND_CONTROL_TOKEN, or DECKHAND_TOKEN)"
 	}
 	t := new(Transport)
-	t^ = real_mod_transport(path, token, b.caps, 5000, claude_auth)
+	t^ = real_mod_transport(path, token, b.caps, min(5000, max(1, hello_ms)), claude_auth)
 	b.c.tr = t
 	return t, ""
 }
@@ -186,9 +199,23 @@ do_transport :: proc(b: ^Do_Bridge) -> (^Transport, string) {
 @(private = "file")
 do_call_bridge :: proc(ud: rawptr, cmd_json: string) -> (reply_json: string, err: string) {
 	b := (^Do_Bridge)(ud)
-	t, terr := do_transport(b)
+	rem := do_remaining_ms(b)
+	if rem <= 0 do return "", "execution deadline exceeded"
+
+	t, terr := do_transport(b, rem)
 	if terr != "" do return "", terr
-	res, call_err := t.call(t, strings.clone(cmd_json), b.timeout_ms)
+
+	rem = do_remaining_ms(b)
+	if rem <= 0 do return "", "execution deadline exceeded"
+
+	if b.arena_ready && t.call == sock_call {
+		virtual.arena_free_all(&b.call_arena)
+		context.allocator = virtual.arena_allocator(&b.call_arena)
+		res, call_err := t.call(t, cmd_json, max(1, rem))
+		if call_err != "" do return "", call_err
+		return json_text(res), ""
+	}
+	res, call_err := t.call(t, strings.clone(cmd_json), max(1, rem))
 	if call_err != "" do return "", call_err
 	return json_text(res), ""
 }
@@ -225,10 +252,15 @@ run_do :: proc(c: ^Ctx, args: []string) -> int {
 
 	timeout_ms := int(math.round(clamp(opts.timeout_sec, 0.1, 600.0) * 1000.0))
 	bridge := Do_Bridge{
-		c          = c,
-		caps       = opts.caps[:],
-		timeout_ms = timeout_ms,
+		c           = c,
+		caps        = opts.caps[:],
+		started     = time.tick_now(),
+		deadline_ms = timeout_ms,
 	}
+	if virtual.arena_init_growing(&bridge.call_arena) == nil {
+		bridge.arena_ready = true
+	}
+	defer if bridge.arena_ready do virtual.arena_destroy(&bridge.call_arena)
 	cfg := lua.Config{
 		max_mem_bytes    = opts.max_mem_mb * 1024 * 1024,
 		max_instructions = opts.max_instructions,

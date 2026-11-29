@@ -4,10 +4,15 @@ package lua_sandbox
 //
 // Security guarantees:
 // - Custom lua_Alloc enforcing a hard memory cap (default 16 MiB).
+// - Setup and result encoding run under lua_pcall so memory exhaustion never
+//   triggers Lua panic / abort().
 // - Instruction-count hook (LUA_MASKCOUNT) enforcing BOTH an instruction budget
 //   (default 10_000_000) and a wall-clock deadline (default 5 s). Once tripped,
 //   the hook re-arms at count=1 so pcall() cannot swallow the budget error, and
 //   run() always returns ok=false if the budget was exceeded.
+// - `__gc` finalizers are disabled in wrapped `setmetatable` (Lua 5.4 disables
+//   hooks inside GCTM, so a __gc loop could otherwise hang lua_close).
+// - Pattern matching backtracking in vendored lstrlib.c is step-bounded.
 // - Text chunks ONLY via luaL_loadbufferx(..., "t"); binary bytecode (\x1bLua)
 //   is rejected at top-level and inside the sandboxed load() wrapper.
 // - Only safe standard libraries opened: base, table, string, math, utf8, coroutine.
@@ -15,8 +20,8 @@ package lua_sandbox
 //   loadlib, collectgarbage, string.dump. `print` is redirected to deck.log so
 //   stdout remains pure JSON.
 // - Read-only `deck` global with `deck.call`, `deck.args`, `deck.log`.
-// - Cycle-safe, depth-bounded (<= 32), size-bounded (<= 256 KiB) Lua <-> JSON codec
-//   using src/jsonguard for all JSON parsing.
+// - Cycle-safe, depth-bounded (<= 32), size-bounded (<= 256 KiB), UTF-8-validated
+//   Lua <-> JSON codec using src/jsonguard for all JSON parsing.
 
 import "base:runtime"
 import "core:c"
@@ -24,10 +29,13 @@ import "core:c/libc"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:mem"
+import "core:mem/virtual"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "core:unicode/utf8"
 import jg "../jsonguard"
 
 DEFAULT_MAX_MEM_BYTES    :: 16 * 1024 * 1024 // 16 MiB
@@ -145,10 +153,37 @@ hook_cb :: proc "c" (L: ^State, ar: ^Debug) {
 	}
 }
 
+// Sandboxed setmetatable(t, mt): refuses any metatable defining __gc, because Lua 5.4
+// disables hooks during GCTM finalizers and a __gc loop could hang lua_close.
+// Upvalue 1 is the original base `setmetatable`.
 @(private = "file")
-lua_raise :: proc "c" (L: ^State, msg: string) -> c.int {
-	lua_push_odin_string(L, msg)
-	return lua_error(L)
+sandbox_setmetatable_cb :: proc "c" (L: ^State) -> c.int {
+	sb := sandbox_from_state(L)
+	if sb != nil {
+		if reason := check_budget(L, sb, 0); reason != nil {
+			lua_pushstring(L, reason)
+			return lua_error(L)
+		}
+	}
+	nargs := lua_gettop(L)
+	if nargs >= 2 && lua_type(L, 2) == LUA_TTABLE {
+		lua_pushstring(L, "__gc")
+		lua_rawget(L, 2)
+		has_gc := lua_type(L, -1) != LUA_TNIL
+		lua_pop(L, 1)
+		if has_gc {
+			lua_pushstring(L, "__gc metamethod is disabled in sandbox")
+			return lua_error(L)
+		}
+	}
+	lua_pushvalue(L, lua_upvalueindex(1))
+	for i in 1 ..= nargs {
+		lua_pushvalue(L, i)
+	}
+	if lua_pcall(L, nargs, 1, 0) != LUA_OK {
+		return lua_error(L)
+	}
+	return 1
 }
 
 // Sandboxed load(chunk [, chunkname [, mode [, env]]]): enforces text-only mode "t".
@@ -250,9 +285,12 @@ deck_log_cb :: proc "c" (L: ^State) -> c.int {
 	if sb.cfg.log_fn == nil || sb.log_capped do return 0
 
 	context = runtime.default_context()
-	mark := runtime.default_temp_allocator_temp_begin()
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil do return 0
+	alloc := virtual.arena_allocator(&arena)
+
 	nargs := lua_gettop(L)
-	b := strings.builder_make(context.temp_allocator)
+	b := strings.builder_make(alloc)
 	for i in 1 ..= nargs {
 		if i > 1 do strings.write_byte(&b, '\t')
 		t := lua_type(L, i)
@@ -277,19 +315,37 @@ deck_log_cb :: proc "c" (L: ^State) -> c.int {
 		}
 		if strings.builder_len(b) >= MAX_LOG_LINE do break
 	}
-	line := sanitize_log_line(strings.to_string(b), context.temp_allocator)
+	line := sanitize_log_line(strings.to_string(b), alloc)
 	if sb.log_bytes + len(line) + 1 > MAX_LOG_TOTAL {
 		sb.log_capped = true
-		runtime.default_temp_allocator_temp_end(mark)
+		virtual.arena_destroy(&arena)
 		return 0
 	}
 	sb.log_bytes += len(line) + 1
 	sb.cfg.log_fn(sb.cfg.log_ud, line)
-	runtime.default_temp_allocator_temp_end(mark)
+	virtual.arena_destroy(&arena)
 	return 0
 }
 
+// Helper called under lua_pcall so LUA_ERRMEM during json_to_lua is caught before
+// destroying the caller's Odin virtual.Arena.
+@(private = "file")
+push_json_cb :: proc "c" (L: ^State) -> c.int {
+	context = runtime.default_context()
+	vp := (^json.Value)(lua_topointer(L, 1))
+	if vp == nil {
+		lua_pushnil(L)
+		return 1
+	}
+	if err := json_to_lua(L, vp^, 0); err != "" {
+		lua_push_odin_string(L, err)
+		return lua_error(L)
+	}
+	return 1
+}
+
 // deck.call(cmd_type, args_table?) -> result table on ok==true, raises Lua error on failure.
+// All host allocations live in a per-call virtual.Arena destroyed BEFORE any lua_error longjmp.
 @(private = "file")
 deck_call_cb :: proc "c" (L: ^State) -> c.int {
 	sb := sandbox_from_state(L)
@@ -315,61 +371,89 @@ deck_call_cb :: proc "c" (L: ^State) -> c.int {
 		lua_pushstring(L, "deck.call: command type must not be empty")
 		return lua_error(L)
 	}
+	if !utf8.valid_string(cmd_type) {
+		lua_pushstring(L, "deck.call: command type is not valid UTF-8")
+		return lua_error(L)
+	}
 	if nargs >= 2 && lua_type(L, 2) != LUA_TNIL && lua_type(L, 2) != LUA_TTABLE {
 		lua_pushstring(L, "deck.call: second argument must be a table or nil")
 		return lua_error(L)
 	}
 
 	context = runtime.default_context()
-	mark := runtime.default_temp_allocator_temp_begin()
-	// Build command JSON: {"type": cmd_type, ...args}
-	b := strings.builder_make(context.temp_allocator)
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil {
+		lua_pushstring(L, "deck.call: out of host memory")
+		return lua_error(L)
+	}
+	alloc := virtual.arena_allocator(&arena)
+
+	// Helper: destroy arena cleanly BEFORE lua_error longjmps.
+	fail_with :: proc(L: ^State, arena: ^virtual.Arena, msg: string) -> c.int {
+		// Copy message onto Lua stack before freeing arena!
+		// If lua_push_odin_string hits LUA_ERRMEM, we still want arena destroyed:
+		// use a fixed stack buffer for the message so we can destroy arena first.
+		buf: [512]u8
+		n := copy(buf[:], msg)
+		virtual.arena_destroy(arena)
+		lua_push_odin_string(L, string(buf[:n]))
+		return lua_error(L)
+	}
+
+	// Build command JSON: {"type": cmd_type, ...args} without allocating Lua strings
+	b := strings.builder_make(alloc)
 	strings.write_string(&b, `{"type":`)
 	write_json_string(&b, cmd_type)
 
 	if nargs >= 2 && lua_type(L, 2) == LUA_TTABLE {
-		seen := make(map[rawptr]bool, 16, context.temp_allocator)
+		seen := make(map[rawptr]bool, 16, alloc)
 		ptr := lua_topointer(L, 2)
 		seen[ptr] = true
 
-		// Collect string keys from args table
-		keys := make([dynamic]string, context.temp_allocator)
+		Entry :: struct {
+			key: string,
+			val: string,
+		}
+		entries := make([dynamic]Entry, alloc)
 		lua_pushnil(L)
 		for lua_next(L, 2) != 0 {
-			lua_pop(L, 1) // pop value, keep key
-			if lua_type(L, -1) != LUA_TSTRING {
-				lua_pop(L, 1) // pop key
-				runtime.default_temp_allocator_temp_end(mark)
-				lua_pushstring(L, "deck.call: args table keys must be strings")
-				return lua_error(L)
+			if lua_type(L, -2) != LUA_TSTRING {
+				lua_pop(L, 2)
+				return fail_with(L, &arena, "deck.call: args table keys must be strings")
 			}
-			ks, _ := lua_to_odin_string(L, -1)
+			ks, _ := lua_to_odin_string(L, -2)
+			if !utf8.valid_string(ks) {
+				lua_pop(L, 2)
+				return fail_with(L, &arena, "invalid UTF-8 string in JSON value")
+			}
 			if ks == "type" {
-				lua_pop(L, 1)
-				runtime.default_temp_allocator_temp_end(mark)
-				lua_pushstring(L, "deck.call: args table must not contain 'type'")
-				return lua_error(L)
+				lua_pop(L, 2)
+				return fail_with(L, &arena, "deck.call: args table must not contain 'type'")
 			}
-			append(&keys, strings.clone(ks, context.temp_allocator))
-		}
-		slice.sort(keys[:])
-		for k in keys {
-			strings.write_byte(&b, ',')
-			write_json_string(&b, k)
-			strings.write_byte(&b, ':')
-			lua_push_odin_string(L, k)
-			lua_rawget(L, 2)
-			enc_err := lua_to_json(L, -1, &b, 1, &seen, MAX_JSON_BYTES)
-			lua_pop(L, 1)
+			vb := strings.builder_make(alloc)
+			enc_err := lua_to_json(L, -1, &vb, 1, &seen, MAX_JSON_BYTES, alloc)
+			lua_pop(L, 1) // pop value, keep key
 			if enc_err != "" {
-				lua_push_odin_string(L, enc_err)
-				runtime.default_temp_allocator_temp_end(mark)
-				return lua_error(L)
+				lua_pop(L, 1) // pop key
+				return fail_with(L, &arena, enc_err)
 			}
+			append(&entries, Entry{
+				key = strings.clone(ks, alloc),
+				val = strings.to_string(vb),
+			})
+			if strings.builder_len(b) + len(ks) + strings.builder_len(vb) > MAX_JSON_BYTES {
+				lua_pop(L, 1)
+				return fail_with(L, &arena, "deck.call: JSON command exceeds 256 KiB limit")
+			}
+		}
+		slice.sort_by(entries[:], proc(a, b: Entry) -> bool {return a.key < b.key})
+		for e in entries {
+			strings.write_byte(&b, ',')
+			write_json_string(&b, e.key)
+			strings.write_byte(&b, ':')
+			strings.write_string(&b, e.val)
 			if strings.builder_len(b) > MAX_JSON_BYTES {
-				runtime.default_temp_allocator_temp_end(mark)
-				lua_pushstring(L, "deck.call: JSON command exceeds 256 KiB limit")
-				return lua_error(L)
+				return fail_with(L, &arena, "deck.call: JSON command exceeds 256 KiB limit")
 			}
 		}
 	}
@@ -378,7 +462,7 @@ deck_call_cb :: proc "c" (L: ^State) -> c.int {
 
 	// Re-check deadline before blocking on host call
 	if reason := check_budget(L, sb, 0); reason != nil {
-		runtime.default_temp_allocator_temp_end(mark)
+		virtual.arena_destroy(&arena)
 		lua_pushstring(L, reason)
 		return lua_error(L)
 	}
@@ -387,28 +471,22 @@ deck_call_cb :: proc "c" (L: ^State) -> c.int {
 
 	// Re-check deadline after host call
 	if reason := check_budget(L, sb, 0); reason != nil {
-		runtime.default_temp_allocator_temp_end(mark)
+		virtual.arena_destroy(&arena)
 		lua_pushstring(L, reason)
 		return lua_error(L)
 	}
 
 	if call_err != "" {
-		lua_push_odin_string(L, call_err)
-		runtime.default_temp_allocator_temp_end(mark)
-		return lua_error(L)
+		return fail_with(L, &arena, call_err)
 	}
 
-	v, jerr := jg.parse_string(reply_json, .JSON, true, context.temp_allocator)
+	v, jerr := jg.parse_string(reply_json, .JSON, true, alloc)
 	if jerr != nil {
-		runtime.default_temp_allocator_temp_end(mark)
-		lua_pushstring(L, "deck.call: invalid JSON reply from Deckhand")
-		return lua_error(L)
+		return fail_with(L, &arena, "deck.call: invalid JSON reply from Deckhand")
 	}
 	obj, is_obj := v.(json.Object)
 	if !is_obj {
-		runtime.default_temp_allocator_temp_end(mark)
-		lua_pushstring(L, "deck.call: reply is not a JSON object")
-		return lua_error(L)
+		return fail_with(L, &arena, "deck.call: reply is not a JSON object")
 	}
 	ok_val, has_ok := obj["ok"].(json.Boolean)
 	if !has_ok || !bool(ok_val) {
@@ -416,18 +494,17 @@ deck_call_cb :: proc "c" (L: ^State) -> c.int {
 		if ev, has_e := obj["error"].(json.String); has_e && len(ev) > 0 {
 			msg = string(ev)
 		}
-		lua_push_odin_string(L, msg)
-		runtime.default_temp_allocator_temp_end(mark)
-		return lua_error(L)
+		return fail_with(L, &arena, msg)
 	}
 
-	push_err := json_to_lua(L, v, 0)
-	if push_err != "" {
-		lua_push_odin_string(L, push_err)
-		runtime.default_temp_allocator_temp_end(mark)
+	// Push reply into Lua under lua_pcall so LUA_ERRMEM cannot skip arena_destroy
+	lua_pushcfunction(L, push_json_cb)
+	lua_pushlightuserdata(L, &v)
+	pstatus := lua_pcall(L, 1, 1, 0)
+	virtual.arena_destroy(&arena)
+	if pstatus != LUA_OK {
 		return lua_error(L)
 	}
-	runtime.default_temp_allocator_temp_end(mark)
 	return 1
 }
 
@@ -457,8 +534,10 @@ write_json_string :: proc(b: ^strings.Builder, s: string) {
 	strings.write_byte(b, '"')
 }
 
+// Encodes Lua value at `idx` to JSON without allocating any Lua objects (all temporary
+// structures live in `alloc`, an Odin arena). Validates UTF-8 on all strings and keys.
 @(private = "file")
-lua_to_json :: proc(L: ^State, idx: c.int, b: ^strings.Builder, depth: int, seen: ^map[rawptr]bool, max_bytes: int) -> string {
+lua_to_json :: proc(L: ^State, idx: c.int, b: ^strings.Builder, depth: int, seen: ^map[rawptr]bool, max_bytes: int, alloc: mem.Allocator) -> string {
 	if depth > MAX_JSON_DEPTH do return "JSON nesting depth exceeded (max 32)"
 	if strings.builder_len(b^) > max_bytes do return "JSON size limit exceeded (max 256 KiB)"
 
@@ -490,6 +569,9 @@ lua_to_json :: proc(L: ^State, idx: c.int, b: ^strings.Builder, depth: int, seen
 		return ""
 	case LUA_TSTRING:
 		s, _ := lua_to_odin_string(L, abs)
+		if !utf8.valid_string(s) {
+			return "invalid UTF-8 string in JSON value"
+		}
 		write_json_string(b, s)
 		if strings.builder_len(b^) > max_bytes do return "JSON size limit exceeded (max 256 KiB)"
 		return ""
@@ -501,31 +583,60 @@ lua_to_json :: proc(L: ^State, idx: c.int, b: ^strings.Builder, depth: int, seen
 
 		if lua_checkstack(L, 4) == 0 do return "Lua stack overflow during JSON encoding"
 
+		Entry :: struct {
+			key: string,
+			val: string,
+		}
 		int_count: i64 = 0
 		min_int: i64 = max(i64)
 		max_int: i64 = min(i64)
-		str_keys := make([dynamic]string, context.temp_allocator)
+		entries := make([dynamic]Entry, alloc)
+		total_est := strings.builder_len(b^)
 
+		// Single pass: classify keys and encode object values directly without pushing new Lua strings
 		lua_pushnil(L)
 		for lua_next(L, abs) != 0 {
-			lua_pop(L, 1) // pop value
-			kt := lua_type(L, -1)
+			kt := lua_type(L, -2)
 			if kt == LUA_TSTRING {
-				ks, _ := lua_to_odin_string(L, -1)
-				append(&str_keys, strings.clone(ks, context.temp_allocator))
-			} else if kt == LUA_TNUMBER && lua_isinteger(L, -1) != 0 {
-				ki := lua_tointegerx(L, -1, nil)
+				if int_count > 0 {
+					lua_pop(L, 2)
+					return "cannot encode table with mixed string and integer keys"
+				}
+				ks, _ := lua_to_odin_string(L, -2)
+				if !utf8.valid_string(ks) {
+					lua_pop(L, 2)
+					return "invalid UTF-8 string in JSON value"
+				}
+				vb := strings.builder_make(alloc)
+				err := lua_to_json(L, -1, &vb, depth + 1, seen, max_bytes, alloc)
+				lua_pop(L, 1) // pop value, keep key
+				if err != "" {
+					lua_pop(L, 1)
+					return err
+				}
+				total_est += len(ks) + strings.builder_len(vb) + 4
+				if total_est > max_bytes {
+					lua_pop(L, 1)
+					return "JSON size limit exceeded (max 256 KiB)"
+				}
+				append(&entries, Entry{
+					key = strings.clone(ks, alloc),
+					val = strings.to_string(vb),
+				})
+			} else if kt == LUA_TNUMBER && lua_isinteger(L, -2) != 0 {
+				if len(entries) > 0 {
+					lua_pop(L, 2)
+					return "cannot encode table with mixed string and integer keys"
+				}
+				ki := lua_tointegerx(L, -2, nil)
 				int_count += 1
 				if ki < min_int do min_int = ki
 				if ki > max_int do max_int = ki
+				lua_pop(L, 1) // pop value, keep key
 			} else {
-				lua_pop(L, 1)
+				lua_pop(L, 2)
 				return "table keys must be strings or positive integers"
 			}
-		}
-
-		if int_count > 0 && len(str_keys) > 0 {
-			return "cannot encode table with mixed string and integer keys"
 		}
 
 		if int_count > 0 {
@@ -536,7 +647,7 @@ lua_to_json :: proc(L: ^State, idx: c.int, b: ^strings.Builder, depth: int, seen
 			for i in i64(1) ..= int_count {
 				if i > 1 do strings.write_byte(b, ',')
 				lua_rawgeti(L, abs, i)
-				err := lua_to_json(L, -1, b, depth + 1, seen, max_bytes)
+				err := lua_to_json(L, -1, b, depth + 1, seen, max_bytes, alloc)
 				lua_pop(L, 1)
 				if err != "" do return err
 			}
@@ -545,17 +656,14 @@ lua_to_json :: proc(L: ^State, idx: c.int, b: ^strings.Builder, depth: int, seen
 		}
 
 		// Object (or empty table -> {})
-		slice.sort(str_keys[:])
+		slice.sort_by(entries[:], proc(a, b: Entry) -> bool {return a.key < b.key})
 		strings.write_byte(b, '{')
-		for k, i in str_keys {
+		for e, i in entries {
 			if i > 0 do strings.write_byte(b, ',')
-			write_json_string(b, k)
+			write_json_string(b, e.key)
 			strings.write_byte(b, ':')
-			lua_push_odin_string(L, k)
-			lua_rawget(L, abs)
-			err := lua_to_json(L, -1, b, depth + 1, seen, max_bytes)
-			lua_pop(L, 1)
-			if err != "" do return err
+			strings.write_string(b, e.val)
+			if strings.builder_len(b^) > max_bytes do return "JSON size limit exceeded (max 256 KiB)"
 		}
 		strings.write_byte(b, '}')
 		return ""
@@ -625,6 +733,11 @@ open_safe_libs :: proc(L: ^State) {
 	lua_pushcclosure(L, sandbox_load_cb, 1)
 	lua_setglobal(L, "load")
 
+	// Wrap `setmetatable` so __gc finalizers cannot be registered
+	lua_getglobal(L, "setmetatable")
+	lua_pushcclosure(L, sandbox_setmetatable_cb, 1)
+	lua_setglobal(L, "setmetatable")
+
 	// Redirect `print` to deck.log so scripts never corrupt JSON stdout
 	lua_pushcfunction(L, deck_log_cb)
 	lua_setglobal(L, "print")
@@ -668,7 +781,7 @@ install_deck_global :: proc(L: ^State, args: []string) {
 	lua_pushvalue(L, -3) // args_backing upvalue
 	lua_pushcclosure(L, args_len_cb, 1)
 	lua_setfield(L, -2, "__len")
-	lua_pushvalue(L, -3) // args_backing upvalue 1
+	lua_pushvalue(L, -3)     // args_backing upvalue 1
 	lua_getglobal(L, "next") // next upvalue 2
 	lua_pushcclosure(L, args_pairs_cb, 2)
 	lua_setfield(L, -2, "__pairs")
@@ -703,6 +816,46 @@ install_deck_global :: proc(L: ^State, args: []string) {
 	lua_pop(L, 3) // pop deck_backing, args_proxy, args_backing
 }
 
+// Protected setup callback so LUA_ERRMEM during library init cannot panic/abort.
+@(private = "file")
+setup_cb :: proc "c" (L: ^State) -> c.int {
+	context = runtime.default_context()
+	sb := sandbox_from_state(L)
+	open_safe_libs(L)
+	install_deck_global(L, sb.cfg.args)
+	return 0
+}
+
+@(private = "file")
+Encode_Ctx :: struct {
+	out_json: string,
+	err:      string,
+	alloc:    mem.Allocator,
+}
+
+// Protected result-encoding callback so any Lua C-API OOM cannot panic/abort.
+@(private = "file")
+encode_result_cb :: proc "c" (L: ^State) -> c.int {
+	context = runtime.default_context()
+	ec := (^Encode_Ctx)(lua_topointer(L, 1))
+	// Stack: [1 = ec lightuserdata, 2 = return value]
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil {
+		ec.err = strings.clone("out of host memory encoding result", ec.alloc)
+		return 0
+	}
+	defer virtual.arena_destroy(&arena)
+	a := virtual.arena_allocator(&arena)
+	b := strings.builder_make(a)
+	seen := make(map[rawptr]bool, 16, a)
+	if enc_err := lua_to_json(L, 2, &b, 0, &seen, MAX_JSON_BYTES, a); enc_err != "" {
+		ec.err = strings.clone(enc_err, ec.alloc)
+		return 0
+	}
+	ec.out_json = strings.clone(strings.to_string(b), ec.alloc)
+	return 0
+}
+
 // Runs a Lua 5.4 text chunk inside a fresh sandboxed VM.
 run :: proc(source: string, chunk_name := "@script.lua", cfg := Config{}, allocator := context.allocator) -> (res: Run_Result) {
 	sb := Sandbox{cfg = cfg}
@@ -728,11 +881,14 @@ run :: proc(source: string, chunk_name := "@script.lua", cfg := Config{}, alloca
 		res.peak_mem_bytes = sb.peak_mem
 	}
 
-	open_safe_libs(L)
-	install_deck_global(L, sb.cfg.args)
-
-	if sb.mem_exceeded {
-		res.error = strings.clone("memory limit exceeded during sandbox init", allocator)
+	// Protected setup (open_safe_libs + install_deck_global) so OOM never calls abort()
+	lua_pushcfunction(L, setup_cb)
+	if setup_status := lua_pcall(L, 0, 0, 0); setup_status != LUA_OK || sb.mem_exceeded {
+		msg := "memory limit exceeded during sandbox init"
+		if setup_status != LUA_ERRMEM && !sb.mem_exceeded {
+			if s, ok := lua_to_odin_string(L, -1); ok && len(s) > 0 do msg = s
+		}
+		res.error = strings.clone(msg, allocator)
 		return
 	}
 
@@ -772,14 +928,25 @@ run :: proc(source: string, chunk_name := "@script.lua", cfg := Config{}, alloca
 		return
 	}
 
-	// Serialize return value to JSON
-	b := strings.builder_make(context.temp_allocator)
-	seen := make(map[rawptr]bool, 16, context.temp_allocator)
-	if enc_err := lua_to_json(L, -1, &b, 0, &seen, MAX_JSON_BYTES); enc_err != "" {
-		res.error = strings.clone(enc_err, allocator)
+	// Protected result serialization to JSON (zero Lua allocations inside lua_to_json)
+	ec := Encode_Ctx{alloc = allocator}
+	lua_pushcfunction(L, encode_result_cb)
+	lua_pushlightuserdata(L, &ec)
+	lua_pushvalue(L, -3) // the script's return value
+	enc_status := lua_pcall(L, 2, 0, 0)
+	if enc_status != LUA_OK {
+		msg := "memory limit exceeded"
+		if enc_status != LUA_ERRMEM {
+			if s, ok := lua_to_odin_string(L, -1); ok && len(s) > 0 do msg = s
+		}
+		res.error = strings.clone(msg, allocator)
+		return
+	}
+	if ec.err != "" {
+		res.error = ec.err
 		return
 	}
 	res.ok = true
-	res.result_json = strings.clone(strings.to_string(b), allocator)
+	res.result_json = ec.out_json
 	return
 }

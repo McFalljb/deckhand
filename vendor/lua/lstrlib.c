@@ -361,6 +361,7 @@ typedef struct MatchState {
   const char *p_end;  /* end ('\0') of pattern */
   lua_State *L;
   int matchdepth;  /* control for recursive depth (to avoid C stack overflow) */
+  int matchsteps;  /* Deckhand sandbox: bound backtracking steps */
   unsigned char level;  /* total number of captures (finished or unfinished) */
   struct {
     const char *init;
@@ -376,6 +377,11 @@ static const char *match (MatchState *ms, const char *s, const char *p);
 /* maximum recursion depth for 'match' */
 #if !defined(MAXCCALLS)
 #define MAXCCALLS	200
+#endif
+
+/* Deckhand sandbox: maximum backtracking steps in pattern matching */
+#if !defined(MAXMATCHSTEPS)
+#define MAXMATCHSTEPS	1000000
 #endif
 
 
@@ -506,10 +512,15 @@ static const char *matchbalance (MatchState *ms, const char *s,
 static const char *max_expand (MatchState *ms, const char *s,
                                  const char *p, const char *ep) {
   ptrdiff_t i = 0;  /* counts maximum expand for item */
-  while (singlematch(ms, s + i, p, ep))
+  while (singlematch(ms, s + i, p, ep)) {
+    if (l_unlikely(++ms->matchsteps > MAXMATCHSTEPS))
+      luaL_error(ms->L, "pattern too complex (step limit exceeded)");
     i++;
+  }
   /* keeps trying to match with the maximum repetitions */
   while (i>=0) {
+    if (l_unlikely(++ms->matchsteps > MAXMATCHSTEPS))
+      luaL_error(ms->L, "pattern too complex (step limit exceeded)");
     const char *res = match(ms, (s+i), ep+1);
     if (res) return res;
     i--;  /* else didn't match; reduce 1 repetition to try again */
@@ -521,6 +532,8 @@ static const char *max_expand (MatchState *ms, const char *s,
 static const char *min_expand (MatchState *ms, const char *s,
                                  const char *p, const char *ep) {
   for (;;) {
+    if (l_unlikely(++ms->matchsteps > MAXMATCHSTEPS))
+      luaL_error(ms->L, "pattern too complex (step limit exceeded)");
     const char *res = match(ms, s, ep+1);
     if (res != NULL)
       return res;
@@ -571,6 +584,8 @@ static const char *match (MatchState *ms, const char *s, const char *p) {
   if (l_unlikely(ms->matchdepth-- == 0))
     luaL_error(ms->L, "pattern too complex");
   init: /* using goto to optimize tail recursion */
+  if (l_unlikely(++ms->matchsteps > MAXMATCHSTEPS))
+    luaL_error(ms->L, "pattern too complex (step limit exceeded)");
   if (p != ms->p_end) {  /* end of pattern? */
     switch (*p) {
       case '(': {  /* start capture */
@@ -758,6 +773,7 @@ static void prepstate (MatchState *ms, lua_State *L,
                        const char *s, size_t ls, const char *p, size_t lp) {
   ms->L = L;
   ms->matchdepth = MAXCCALLS;
+  ms->matchsteps = 0;
   ms->src_init = s;
   ms->src_end = s + ls;
   ms->p_end = p + lp;
@@ -839,6 +855,7 @@ static int gmatch_aux (lua_State *L) {
   GMatchState *gm = (GMatchState *)lua_touserdata(L, lua_upvalueindex(3));
   const char *src;
   gm->ms.L = L;
+  gm->ms.matchsteps = 0;
   for (src = gm->src; src <= gm->ms.src_end; src++) {
     const char *e;
     reprepstate(&gm->ms);

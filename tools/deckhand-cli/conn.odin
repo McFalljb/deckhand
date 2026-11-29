@@ -6,6 +6,7 @@ package deckhand_cli
 // by a `finished` event with its request_id. Closing the connection (exit, a timeout) makes
 // Deckhand cancel what this connection still runs.
 
+import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
@@ -33,11 +34,53 @@ Transport :: struct {
 }
 
 real_transport :: proc(path, token: string, hello_ms := 5000, claude_auth := true) -> Transport {
-	return Transport{call = sock_call, path = path, token = token, hello_ms = hello_ms, claude_auth = claude_auth, fd = -1}
+	return Transport{
+		call        = sock_call,
+		path        = path,
+		token       = token,
+		hello_ms    = hello_ms,
+		claude_auth = claude_auth,
+		fd          = -1,
+		buf         = make([dynamic]u8, 0, 0, runtime.heap_allocator()),
+	}
 }
 
 real_mod_transport :: proc(path, token: string, caps: []string, hello_ms := 5000, claude_auth := false) -> Transport {
-	return Transport{call = sock_call, path = path, token = token, hello_ms = hello_ms, claude_auth = claude_auth, as_mod = true, mod_caps = caps, fd = -1}
+	return Transport{
+		call        = sock_call,
+		path        = path,
+		token       = token,
+		hello_ms    = hello_ms,
+		claude_auth = claude_auth,
+		as_mod      = true,
+		mod_caps    = caps,
+		fd          = -1,
+		buf         = make([dynamic]u8, 0, 0, runtime.heap_allocator()),
+	}
+}
+
+// Verifies that the core's hello welcome actually downgraded this connection to Caller_Kind.Mod
+// and (when caps were requested) granted only a subset of the requested capabilities.
+verify_as_mod_welcome :: proc(data: json.Object, requested_caps: []string) -> bool {
+	if data == nil do return false
+	if get_text(data, "caller") != "mod" do return false
+	mc, has_mc := data["mod_caps"].(json.Array)
+	if !has_mc do return false
+	for item in mc {
+		s, is_str := item.(json.String)
+		if !is_str do return false
+		if len(requested_caps) > 0 {
+			found := false
+			for req in requested_caps {
+				if string(s) == req {
+					found = true
+					break
+				}
+			}
+			if !found do return false
+		}
+	}
+	return true
 }
 
 hello_refused_msg :: proc(why: string, claude_auth: bool) -> string {
@@ -112,7 +155,6 @@ next_line :: proc(t: ^Transport, deadline: time.Tick, limit_ms: int) -> (line: s
 	}
 }
 
-@(private = "file")
 sock_call :: proc(t: ^Transport, cmd: string, timeout_ms: int) -> (result: json.Object, err: string) {
 	if !t.open {
 		fd, ok := sock_connect(t.path)
@@ -152,6 +194,10 @@ sock_call :: proc(t: ^Transport, cmd: string, timeout_ms: int) -> (result: json.
 		if !is_true(r, "ok") {
 			transport_close(t)
 			return nil, hello_refused_msg(get_text(r, "error"), t.claude_auth)
+		}
+		if t.as_mod && !verify_as_mod_welcome(get_obj(r, "data"), t.mod_caps) {
+			transport_close(t)
+			return nil, "Deckhand core refused or does not support as_mod downgrade"
 		}
 	}
 	t.n += 1

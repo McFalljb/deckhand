@@ -1973,7 +1973,7 @@ socket_mod_subscribe_gated :: proc(t: ^testing.T) {
 @(test)
 socket_hello_as_mod_downgrade :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_ = sk_start(t)
+	dir := sk_start(t)
 	defer sk_stop()
 
 	// 1. .Script token with as_mod: true (default caps: display, read_state, focus)
@@ -2037,4 +2037,51 @@ socket_hello_as_mod_downgrade :: proc(t: ^testing.T) {
 	// mod.narrow-mod.ping (Display) IS still allowed
 	g7 := tc_cmd(c5, `{"type":"mod.narrow-mod.ping"}`)
 	testing.expect_value(t, core.json_path(g7, "result.ok"), "true")
+
+	// 6. Welcome carries mod_caps, and socket_update_mod_caps cannot widen past negotiated ceiling (Fixes 6 & 8a)
+	testing.expect(t, strings.contains(r5, `"mod_caps":["display"]`), r5)
+	testing.expect(t, core.socket_update_mod_caps("narrow-mod", core.MOD_CAPS_ALL))
+	// Even after widening narrow-mod token to ALL, c5's negotiated ceiling was {display} -> get_state STILL fails!
+	g8 := tc_cmd(c5, `{"type":"get_state"}`)
+	testing.expect_value(t, core.json_path(g8, "result.ok"), "false")
+	// And socket_update_mod_caps("do", MOD_CAPS_ALL) must NOT widen c2 (as_mod-derived control connection)
+	_ = core.socket_update_mod_caps("do", core.MOD_CAPS_ALL)
+	g9 := tc_cmd(c2, `{"type":"get_state"}`)
+	testing.expect_value(t, core.json_path(g9, "result.ok"), "false")
+
+	// 7. Control token with tab_id != 0 preserves tab_id and is disconnected by socket_forget_tab (Fix 7)
+	tab_ctrl_tok := core.socket_mint_token({kind = .Control, tab_id = 777}, context.temp_allocator)
+	c6 := tc_connect()
+	defer tc_close(c6)
+	r6 := tc_req(c6, "h6", fmt.tprintf(`{{"id":"h6","v":1,"type":"hello","token":"%s","as_mod":true}}`, tab_ctrl_tok))
+	testing.expect_value(t, core.json_path(r6, "result.ok"), "true")
+	testing.expect_value(t, core.json_path(r6, "result.data.caller"), "mod")
+	testing.expect_value(t, core.json_path(r6, "result.data.tab_id"), "777")
+	core.socket_forget_tab(777)
+	testing.expect_value(t, tc_cmd(c6, `{"type":"get_state"}`), "")
+
+	// 8. Parked confirmation from an as_mod-derived connection is rejected after connection closes (Fix 8b)
+	_, target_tab, _ := sk_pi_tab(t, dir)
+	c7 := tc_connect()
+	r7 := tc_req(c7, "h7", fmt.tprintf(`{{"id":"h7","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["run_process"]}}`, ctrl_tok))
+	testing.expect_value(t, core.json_path(r7, "result.ok"), "true")
+	// Trigger close_tab via c7 -> parked confirmation
+	g_park := tc_cmd(c7, fmt.tprintf(`{{"type":"close_tab","tab_id":%d}}`, target_tab))
+	testing.expect_value(t, core.json_path(g_park, "result.ok"), "false")
+	parked_tok := core.json_path(g_park, "result.needs_confirmation.token")
+	testing.expect(t, parked_tok != "", g_park)
+	// Close c7 and wait for conn_finish to remove its conn_mod_live entry
+	tc_close(c7)
+	time.sleep(50 * time.Millisecond)
+	core.inbox_drain()
+	// UI confirming the stale parked token must now be refused
+	cr := core.run_command(core.Close_Tab{tab_id = target_tab, confirm = parked_tok}, sk_ui)
+	testing.expect(t, !cr.ok, "parked confirmation from closed as_mod connection must be refused")
+
+	// 9. framed: true + as_mod: true is refused BEFORE framed window attach (Fix 9)
+	c8 := tc_connect()
+	defer tc_close(c8)
+	r8 := tc_req(c8, "h8", fmt.tprintf(`{{"id":"h8","v":1,"type":"hello","token":"%s","framed":true,"as_mod":true}}`, script_tok))
+	testing.expect_value(t, core.json_path(r8, "result.ok"), "false")
+	testing.expect_value(t, core.json_path(r8, "result.error"), "framed window connections cannot use as_mod")
 }

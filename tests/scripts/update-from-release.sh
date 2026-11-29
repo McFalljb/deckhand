@@ -61,11 +61,12 @@ echo "update-from-release: $PREV's updater installs $VERSION ($ZIP)"
 git worktree add --detach "$PREVDIR" "$PREV" >/dev/null 2>&1
 [ -d "$PREVDIR/src/coremain" ] || { echo "update-from-release: $PREV has no separate core (0.1.6 and older): not supported" >&2; exit 1; }
 mkdir -p "$B"
-# its native libraries (./build.sh fake-app builds them and little else), its window, holder and
-# core (as its tests/scripts/update.sh builds them), its signer
+# its native libraries and submodules (DECKHAND_NO_CEF=1 ./build.sh debug builds them, using the
+# vendor cache on 0.9.4+; fake-app skips them since 0.9.4), then its window, holder and core with
+# DECKHAND_UPDATE_TEST=true (as its tests/scripts/update.sh builds them) and its signer
 (
   cd "$PREVDIR"
-  ./build.sh fake-app > "$W/prev-build.log" 2>&1 &&
+  DECKHAND_NO_CEF=1 DECKHAND_SIGN_IDENTITY=- ./build.sh debug > "$W/prev-build.log" 2>&1 &&
     odin build src -out:"$B/deckhand" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version:14.0 >> "$W/prev-build.log" 2>&1 &&
     odin build src/holder -out:"$B/deckhand-core" -minimum-os-version:14.0 >> "$W/prev-build.log" 2>&1 &&
     # the core's Obj-C shim (its build.sh's build_core makes it; fake-app does not)

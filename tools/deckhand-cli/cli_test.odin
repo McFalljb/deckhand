@@ -1219,3 +1219,188 @@ statusline_fallback_when_deckhand_is_away :: proc(t: ^testing.T) {
 	run(&c4, {"statusline"})
 	testing.expect_value(t, strings.to_string(c4.out), "fallback")
 }
+
+// ---- `deckhand api` and auth discovery ----
+
+@(test)
+api_cli_list_describe_call :: proc(t: ^testing.T) {
+	// api list
+	f: Fake
+	f.replies["list_commands"] = `{"ok":true,"data":{"commands":[{"type":"get_state","does":"state","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}}]}}`
+	c := test_ctx(&f)
+	testing.expect_value(t, run(&c, {"api", "list"}), 0)
+	testing.expect_value(t, f.sent[0], `{"type":"list_commands"}`)
+	o := out_obj(&c)
+	testing.expect(t, is_true(o, "ok"))
+	cmds := get_arr(o, "commands")
+	testing.expect_value(t, len(cmds), 1)
+	testing.expect_value(t, get_text(cmds[0].(json.Object), "type"), "get_state")
+
+	// api describe
+	f2: Fake
+	f2.replies["describe"] = `{"ok":true,"data":{"type":"close_tab","does":"close","who":"anyone","long_running":false,"schema":{"type":"object"},"result_schema":{"type":"object"},"example":{"type":"close_tab","tab_id":1}}}`
+	c = test_ctx(&f2)
+	testing.expect_value(t, run(&c, {"api", "describe", "close_tab"}), 0)
+	testing.expect_value(t, f2.sent[0], `{"type":"describe","command":"close_tab"}`)
+	o = out_obj(&c)
+	testing.expect(t, is_true(o, "ok"))
+	testing.expect_value(t, get_text(o, "type"), "close_tab")
+	testing.expect_value(t, get_text(o, "who"), "anyone")
+
+	// api describe unknown -> exit 1
+	f2.replies["describe"] = `{"ok":false,"error":"unknown command \"nope\""}`
+	c = test_ctx(&f2)
+	testing.expect_value(t, run(&c, {"api", "describe", "nope"}), 1)
+	testing.expect(t, is_false(out_obj(&c), "ok"))
+
+	// api call: no args
+	f3: Fake
+	f3.replies["get_state"] = `{"ok":true,"data":{"version":5}}`
+	c = test_ctx(&f3)
+	testing.expect_value(t, run(&c, {"api", "call", "get_state"}), 0)
+	testing.expect_value(t, f3.sent[0], `{"type":"get_state"}`)
+	testing.expect_value(t, get_text(get_obj(out_obj(&c), "data"), "version"), "5")
+
+	// api call: JSON object arg
+	f4: Fake
+	f4.replies["close_tab"] = `{"ok":true}`
+	c = test_ctx(&f4)
+	testing.expect_value(t, run(&c, {"api", "call", "close_tab", `{"tab_id":7,"comments":"drop"}`}), 0)
+	sent, ok := parse_obj(f4.sent[0])
+	testing.expect(t, ok)
+	testing.expect_value(t, get_text(sent, "type"), "close_tab")
+	testing.expect_value(t, get_text(sent, "tab_id"), "7")
+	testing.expect_value(t, get_text(sent, "comments"), "drop")
+
+	// api call: --stdin
+	f5: Fake
+	f5.replies["set_theme"] = `{"ok":true}`
+	c = test_ctx(&f5, stdin = `{"name":"warm"}`)
+	testing.expect_value(t, run(&c, {"api", "call", "set_theme", "--stdin"}), 0)
+	sent, ok = parse_obj(f5.sent[0])
+	testing.expect(t, ok)
+	testing.expect_value(t, get_text(sent, "type"), "set_theme")
+	testing.expect_value(t, get_text(sent, "name"), "warm")
+
+	// api call: key=value pairs (int, float, bool, null, array, object, quoted string, leading-zero string, plain string, --timeout)
+	f6: Fake
+	f6.replies["custom_cmd"] = `{"ok":true,"created_id":42}`
+	c = test_ctx(&f6)
+	testing.expect_value(t, run(&c, {"api", "call", "custom_cmd", "tab_id=9", "ratio=0.5", "on=true", "off=false", "code=0123", `tags=["a","b"]`, `rect={"x":1}`, `quoted="true"`, "label=hello", "--timeout", "12"}), 0)
+	testing.expect_value(t, f6.timeouts[0], 12_000)
+	sent, ok = parse_obj(f6.sent[0])
+	testing.expect(t, ok)
+	testing.expect_value(t, get_text(sent, "type"), "custom_cmd")
+	v_tab, _ := sent["tab_id"].(json.Integer)
+	testing.expect_value(t, v_tab, i64(9))
+	v_ratio, _ := sent["ratio"].(json.Float)
+	testing.expect_value(t, v_ratio, 0.5)
+	testing.expect(t, is_true(sent, "on"))
+	testing.expect(t, is_false(sent, "off"))
+	v_code, is_code_str := sent["code"].(json.String)
+	testing.expect(t, is_code_str && string(v_code) == "0123")
+	v_quoted, is_q_str := sent["quoted"].(json.String)
+	testing.expect(t, is_q_str && string(v_quoted) == "true")
+	testing.expect_value(t, get_text(sent, "label"), "hello")
+	testing.expect_value(t, len(get_arr(sent, "tags")), 2)
+	testing.expect_value(t, get_text(get_obj(sent, "rect"), "x"), "1")
+	testing.expect_value(t, get_text(out_obj(&c), "created_id"), "42")
+
+	// api call: command error -> exit 1 with Deckhand's error JSON
+	f7: Fake
+	f7.replies["close_tab"] = `{"ok":false,"error":"no such tab"}`
+	c = test_ctx(&f7)
+	testing.expect_value(t, run(&c, {"api", "call", "close_tab", "tab_id=999"}), 1)
+	o = out_obj(&c)
+	testing.expect(t, is_false(o, "ok"))
+	testing.expect_value(t, get_text(o, "error"), "no such tab")
+}
+
+@(test)
+api_cli_usage_refusals :: proc(t: ^testing.T) {
+	bad := []string {
+		"api",
+		"api\x00bogus",
+		"api\x00list\x00extra",
+		"api\x00describe",
+		"api\x00describe\x00a\x00b",
+		"api\x00call",
+		"api\x00call\x00close_tab\x00not_kv",
+		"api\x00call\x00close_tab\x00{bad json",
+		"api\x00call\x00close_tab\x00{\"type\":\"other\"}",
+		"api\x00call\x00close_tab\x00type=other",
+		"api\x00call\x00close_tab\x00=val",
+		"api\x00call\x00close_tab\x00--stdin\x00tab_id=1",
+		"api\x00call\x00close_tab\x00--timeout\x000",
+		"api\x00call\x00close_tab\x00x=[bad",
+	}
+	for a in bad {
+		f: Fake
+		c := test_ctx(&f)
+		testing.expect_value(t, run(&c, strings.split(a, "\x00")), 2)
+		testing.expect_value(t, len(f.sent), 0)
+		testing.expect(t, is_false(out_obj(&c), "ok"))
+	}
+}
+
+@(test)
+connect_env_auth_discovery :: proc(t: ^testing.T) {
+	// 1. Claude tab auth takes highest priority even if control/pi tokens are set.
+	env := make(map[string]string)
+	env["DECKHAND_SOCKET"] = "/tmp/claude.sock"
+	env["DECKHAND_CLAUDE_TOKEN"] = "tok-claude"
+	env["DECKHAND_CONTROL_TOKEN"] = "tok-ctl"
+	env["DECKHAND_TOKEN"] = "tok-pi"
+	f: Fake
+	c := test_ctx(&f, env = env)
+	p, tok := connect_env(&c)
+	testing.expect_value(t, p, "/tmp/claude.sock")
+	testing.expect_value(t, tok, "tok-claude")
+
+	// 2. Atlas / control caller: DECKHAND_CONTROL_TOKEN + DECKHAND_SOCKET.
+	env2 := make(map[string]string)
+	env2["DECKHAND_SOCKET"] = "/tmp/atlas.sock"
+	env2["DECKHAND_CONTROL_TOKEN"] = "tok-ctl"
+	env2["DECKHAND_TOKEN"] = "tok-pi"
+	c = test_ctx(&f, env = env2)
+	p, tok = connect_env(&c)
+	testing.expect_value(t, p, "/tmp/atlas.sock")
+	testing.expect_value(t, tok, "tok-ctl")
+
+	// 3. pi tab / copied control token: DECKHAND_TOKEN + DECKHAND_SOCKET.
+	env3 := make(map[string]string)
+	env3["DECKHAND_SOCKET"] = "/tmp/pi.sock"
+	env3["DECKHAND_TOKEN"] = "tok-pi"
+	c = test_ctx(&f, env = env3)
+	p, tok = connect_env(&c)
+	testing.expect_value(t, p, "/tmp/pi.sock")
+	testing.expect_value(t, tok, "tok-pi")
+
+	// 4. Plain shell with DECKHAND_CONTROL_TOKEN and no DECKHAND_SOCKET: discovers default core.sock.
+	fake_home := fmt.aprintf("%s/build/deckhand-cli-test-home", os.get_working_directory(context.allocator) or_else ".")
+	when ODIN_OS == .Darwin {
+		run_dir := fmt.aprintf("%s/Library/Application Support/Deckhand/run", fake_home)
+	} else {
+		run_dir := fmt.aprintf("%s/.local/state/deckhand/run", fake_home)
+	}
+	os.make_directory_all(run_dir)
+	sock_file := fmt.aprintf("%s/core.sock", run_dir)
+	_ = os.write_entire_file(sock_file, []u8{})
+	defer os.remove(sock_file)
+	env4 := make(map[string]string)
+	env4["HOME"] = fake_home
+	env4["DECKHAND_CONTROL_TOKEN"] = "tok-shell"
+	c = test_ctx(&f, env = env4)
+	p, tok = connect_env(&c)
+	testing.expect_value(t, p, sock_file)
+	testing.expect_value(t, tok, "tok-shell")
+
+	// 5. Missing token/socket fails cleanly with exit 1.
+	env5 := make(map[string]string)
+	env5["HOME"] = "/nonexistent-home-for-test"
+	c = test_ctx(&f, env = env5)
+	c.tr = nil
+	testing.expect_value(t, run(&c, {"api", "list"}), 1)
+	testing.expect(t, is_false(out_obj(&c), "ok"))
+	testing.expect(t, strings.contains(get_text(out_obj(&c), "error"), "DECKHAND_CONTROL_TOKEN"))
+}

@@ -89,11 +89,11 @@ shots_env :: proc(c: ^Ctx) -> string {
 	return c.getenv("PI_DESK_SHOTS_DIR")
 }
 
-// The transport from tab_env, or why there is none.
+// The transport from connect_env, or why there is none.
 transport :: proc(c: ^Ctx, hello_ms := 5000) -> (^Transport, string) {
 	if c.tr != nil do return c.tr, ""
-	path, token := tab_env(c)
-	if path == "" || token == "" do return nil, "not inside a Deckhand Claude tab (DECKHAND_SOCKET or DECKHAND_CLAUDE_TOKEN is not set)"
+	path, token := connect_env(c)
+	if path == "" || token == "" do return nil, "no Deckhand socket or token found (DECKHAND_SOCKET or DECKHAND_CLAUDE_TOKEN is not set; outside a Claude tab, set DECKHAND_CONTROL_TOKEN or DECKHAND_TOKEN)"
 	t := new(Transport)
 	t^ = real_transport(path, token, hello_ms)
 	c.tr = t
@@ -144,7 +144,10 @@ command :: proc(c: ^Ctx, args: []string) -> (string, int) {
 	if terr != "" do return local_error(req.name, terr), 1
 	result, err := t.call(t, req.cmd, req.timeout_ms)
 	if err != "" do return local_error(req.name, err), 1
-	if !is_true(result, "ok") do return req.kind == .Show ? show_error_out(&req, result) : error_out(&req, result), 1
+	if !is_true(result, "ok") {
+		if req.kind == .Api_List || req.kind == .Api_Describe || req.kind == .Api_Call do return api_format_err(&req, result), 1
+		return req.kind == .Show ? show_error_out(&req, result) : error_out(&req, result), 1
+	}
 	return format_ok(c, &req, result)
 }
 
@@ -167,6 +170,8 @@ format_ok :: proc(c: ^Ctx, req: ^Req, result: json.Object) -> (string, int) {
 	case .App_Declared: return app_declared_out(req, d), 0
 	case .State:      return state_out(req, result), 0
 	case .Show:       return show_out(req, result), 0
+	case .Api_List, .Api_Describe, .Api_Call:
+		return api_format_ok(req, result)
 	case .Shot, .App_Shot:
 		return shot_out(req, d, shots_env(c), c.mcp ? MCP_VIEW_IT : READ_IT)
 	}

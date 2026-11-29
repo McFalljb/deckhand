@@ -31,6 +31,9 @@ Kind :: enum {
 	App_Declared,
 	State,
 	Show,
+	Api_List,
+	Api_Describe,
+	Api_Call,
 }
 
 Req :: struct {
@@ -168,7 +171,8 @@ USAGE :: `usage: deckhand COMMAND [ARGS]   (run inside a Deckhand Claude tab; de
   app events TAB TOPIC [--since N] [--limit N]
   app open NAME [--title T] | app close TAB [--comments send|drop] | app restart TAB | app list-declared
   show PATH [--line N | --anchor HEADING]
-  state`
+  state
+  api list | api describe CMD | api call CMD [JSON | --stdin | key=value...]`
 
 // A selector, or x and y (CSS px from the viewport's top-left); need: one is required.
 target :: proc(w: ^JW, selector: string, has_sel: bool, f: ^Flags, need: bool) -> string {
@@ -213,6 +217,9 @@ parse_cli :: proc(args: []string, read_stdin: proc() -> string = nil) -> (req: R
 	if len(args) == 0 do return req, USAGE
 	name := args[0]
 	rest := args[1:]
+	if name == "api" {
+		return parse_api_cli(rest, read_stdin)
+	}
 	if name == "app" {
 		if len(rest) == 0 do return req, "app needs a subcommand: call, screenshot, input, events, open, close, restart or list-declared"
 		name = fmt.aprintf("app %s", rest[0])

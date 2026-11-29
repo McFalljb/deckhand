@@ -49,10 +49,15 @@ test("deckhandAgentSpecs defines worker, reviewer, researcher and simplifier usi
 	}
 
 	// All four use subagentOnlyExtensions (never `extensions`) so ambient provider extensions
-	// (such as antigravity or claude-bridge) still load in detached async runs.
+	// still load in detached async runs, and explicitly include Deckhand's bundled antigravity
+	// extension so `antigravity/*` models resolve in detached runners without settings.json hacks.
 	for (const s of specs) {
 		assert.equal(s.definition.extensions, undefined, `${s.name} should use subagentOnlyExtensions`);
 		assert.ok((s.definition.subagentOnlyExtensions?.length ?? 0) > 0, `${s.name} should load subagentOnlyExtensions`);
+		assert.ok(
+			s.definition.subagentOnlyExtensions?.some((p) => p.endsWith("antigravity/index.ts")),
+			`${s.name} must include bundled antigravity extension for detached async runs`,
+		);
 		for (const p of [...(s.definition.subagentOnlyExtensions ?? []), ...(s.definition.skillPath ?? [])]) {
 			assert.ok(existsSync(p), `${s.name}: missing bundled path ${p}`);
 		}

@@ -184,11 +184,12 @@ export default function antigravity(pi: ExtensionAPI) {
 		pi.registerProvider(ag.provider as any);
 	};
 	const activeProvider = (ctx: ExtensionContext) => [...live.values()].find(({ ag }) => ag.provider.id === ctx.model?.provider)?.ag;
-	const compactActive = (ag: ReturnType<typeof createAntigravity>, ctx: ExtensionContext, signal?: AbortSignal) => {
+	const compactActive = async (ag: ReturnType<typeof createAntigravity>, ctx: ExtensionContext, signal?: AbortSignal) => {
 		const sm = ctx.sessionManager;
 		const entry = sm.getBranch().findLast((e) => e.type === "message" && e.message.role === "assistant");
 		const answer = entry?.type === "message" && entry.message.role === "assistant" ? entry.message : undefined;
-		return ag.compact(sm.getSessionId?.() ?? "default", ctx.model!.id, answer, signal);
+		const r = await ag.compact(sm.getSessionId?.() ?? "default", ctx.model!.id, answer, signal);
+		return { r, anchorId: entry?.id };
 	};
 	/**
 	 * Registers the accounts' providers and the hooks, once agy is found: at load,
@@ -229,10 +230,18 @@ export default function antigravity(pi: ExtensionAPI) {
 			const ag = activeProvider(ctx);
 			if (!ag) return undefined;
 			if (event.reason === "threshold" || event.reason === "overflow" || event.signal?.aborted) return { cancel: true };
-			const r = await compactActive(ag, ctx, event.signal);
-			if (r.status === "cancelled" || r.status === "busy" || r.status === "waiting") return { cancel: true };
+			const { r, anchorId } = await compactActive(ag, ctx, event.signal);
+			if (r.status !== "compacted" && r.status !== "unverified" && r.status !== "no-session") {
+				if (ctx.hasUI) ctx.ui.notify(compactionNotice(r), "warning");
+				return { cancel: true };
+			}
 			const summary = r.status === "no-session" ? SUMMARY_TEXT : r.status === "compacted" && r.summary ? r.summary : compactionNotice(r);
-			const { firstKeptEntryId, tokensBefore } = event.preparation;
+			let { firstKeptEntryId, tokensBefore } = event.preparation;
+			if (r.status !== "no-session" && anchorId && event.branchEntries) {
+				// Keep the assistant whose responseId connects pi's transcript to the live agy session.
+				const anchor = event.branchEntries.findIndex((e) => e.id === anchorId);
+				if (anchor >= 0 && event.branchEntries.findIndex((e) => e.id === firstKeptEntryId) > anchor) firstKeptEntryId = anchorId;
+			}
 			return { compaction: { summary, firstKeptEntryId, tokensBefore } };
 		});
 
@@ -711,7 +720,7 @@ export default function antigravity(pi: ExtensionAPI) {
 				case "compact": {
 					const ag = activeProvider(ctx);
 					if (!ag) return ctx.ui.notify("Select an Antigravity model before compacting", "warning");
-					const r = await compactActive(ag, ctx, ctx.signal);
+					const { r } = await compactActive(ag, ctx, ctx.signal);
 					return ctx.ui.notify(compactionNotice(r), r.status === "compacted" || r.status === "cancelled" ? "info" : "warning");
 				}
 				default:

@@ -281,6 +281,8 @@ Deckhand also finds the agy profiles you already have and lists them in Settings
   automatically after a completed turn when its context crosses pi's `compaction` threshold:
   the model's context window minus `reserveTokens` (or its `<provider>/<modelId>` override in
   `modelOverrides`). Set `compaction.enabled` to `false` to turn automatic compaction off.
+  Pi's plain `/compact` can still trim the transcript, but keeps the live Antigravity reply that
+  links it to agy and leaves the transcript alone if agy fails or reports no reduction.
 - **`/antigravity path /full/path/to/agy`** runs that agy instead of the one on your `PATH` (it must
   be an executable file); **`/antigravity path`** alone goes back to your `PATH`. It works before
   Deckhand has found any agy, and the accounts and models appear without restarting the tab.

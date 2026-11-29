@@ -617,7 +617,7 @@ export function createAntigravity(o: AntigravityOptions) {
 	};
 
 	/** Only the exact CLI command: any added text would turn it into an agent prompt. */
-	async function runAgyCompact(st: SessionState, agy: AgySession, { signal, timeoutMs, modelId }: { signal?: AbortSignal; timeoutMs: number; modelId: string }): Promise<CompactResult> {
+	async function runAgyCompact(st: SessionState, agy: AgySession, { signal, timeoutMs, modelId, contextWindow = CONTEXT_WINDOW }: { signal?: AbortSignal; timeoutMs: number; modelId: string; contextWindow?: number }): Promise<CompactResult> {
 		const beforeUsed = agy.contextUsed;
 		let summary = "", prompted = false, sawUsageUpdate = false, unexpected = false;
 		if (signal?.aborted) return { status: "cancelled", beforeUsed, summary };
@@ -679,8 +679,10 @@ export function createAntigravity(o: AntigravityOptions) {
 		const status = interrupted ?? (unexpected || response?.stopReason !== "end_turn" ? "error"
 			: !sawUsageUpdate || afterUsed === undefined ? "unverified"
 			: beforeUsed === undefined || afterUsed < beforeUsed ? "compacted" : "noop");
-		if (status === "compacted") st.compactHighWater = undefined;
-		else if (beforeUsed !== undefined) st.compactHighWater = Math.max(beforeUsed, afterUsed ?? beforeUsed);
+		if (status === "compacted" && afterUsed !== undefined) {
+			const threshold = o.compactionThreshold?.(modelId, agy.contextSize ?? contextWindows.get(modelId) ?? contextWindow);
+			st.compactHighWater = threshold !== undefined && afterUsed > threshold ? afterUsed : undefined;
+		} else if (beforeUsed !== undefined) st.compactHighWater = Math.max(beforeUsed, afterUsed ?? beforeUsed);
 		return { status, beforeUsed, afterUsed, summary: summary.trim() };
 	}
 
@@ -690,7 +692,8 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (!st) return { status: "no-session" } as const;
 		if (st.busy) return { status: "busy" } as const;
 		const agy = st.agy;
-		if (!agy?.conn.alive || !lastAnswer || lastAnswer.provider !== pid || lastAnswer.responseId !== agy.sessionId || !endsAt(st.produced, lastAnswer.timestamp))
+		const tip = st.produced.at(-1);
+		if (!agy?.conn.alive || !lastAnswer || lastAnswer.provider !== pid || lastAnswer.responseId !== agy.sessionId || !tip?.ok || tip.ts !== lastAnswer.timestamp || st.failedSent)
 			return { status: "no-session" } as const;
 		if (st.waitingForQuestion) return { status: "waiting" } as const;
 		st.busy = true;
@@ -1206,9 +1209,10 @@ export function createAntigravity(o: AntigravityOptions) {
 					const used = agy.contextUsed;
 					if (endedTurn && !waiting && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && sawTurnUsage && used !== undefined) {
 						const threshold = o.compactionThreshold?.(model.id, agy.contextSize ?? contextWindows.get(model.id) ?? model.contextWindow ?? CONTEXT_WINDOW);
+						if (threshold !== undefined && used <= threshold) st.compactHighWater = undefined;
 						if (threshold !== undefined && used > threshold && (st.compactHighWater === undefined || used >= st.compactHighWater + COMPACT_RETRY_GROWTH)) {
 							activeTurn.compacting = true;
-							const r = await runAgyCompact(st, agy, { signal: turnSignal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId: model.id });
+							const r = await runAgyCompact(st, agy, { signal: turnSignal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId: model.id, contextWindow: model.contextWindow });
 							if (r.status === "compacted") {
 								u = turnUsage();
 								activeTurn.answer.note(`↻ ${compactionNotice(r)}`);

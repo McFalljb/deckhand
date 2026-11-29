@@ -433,10 +433,12 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   totals cannot blow past 100%. Pi's automatic threshold/overflow compaction is cancelled. After a
   completed turn, the provider uses pi's `compaction.enabled`, `reserveTokens` and per-model
   `modelOverrides` to decide whether to send agy a bare `/compact`, without cutting pi's transcript.
-  Only a reported drop in usage updates the completed answer's context meter; an unsuccessful
-  attempt is not retried until context grows by 20,000 tokens. `/antigravity compact` runs the same
-  bounded command on the live idle branch without editing the transcript. Pi's explicit `/compact`
-  can also forward to a live agy session; branch summaries still use a local note. Replays
+  Only a reported drop in usage updates the completed answer's context meter. If usage stays above
+  the threshold, another attempt waits for 20,000 tokens of growth unless usage first drops back
+  to the threshold or below. `/antigravity compact` runs the same bounded command on the live idle
+  branch without editing the transcript. Pi's explicit `/compact` preserves the live session's
+  assistant entry and leaves the transcript unchanged if agy fails or does not reduce reported
+  usage. Branch summaries still use a local note. Replays
   (`disableContinuation`) are refused.
 - **Locks and pruning** (`lib/agy-lock.ts`): a session's lock and `accounts.json.lock` are
   written to a temp file and hard-linked into place, so they appear whole and only when no lock is

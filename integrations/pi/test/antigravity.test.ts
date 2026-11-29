@@ -1342,6 +1342,53 @@ for (const behavior of ["noop", "no-usage", "capacity", "error"]) {
 	});
 }
 
+test("auto-compaction re-arms after a real turn drops to the threshold", async () => {
+	const r = rig({ FAKE_AGY_COMPACT: "noop" }, { compactionThreshold: () => 400_000 });
+	try {
+		await r.turn("occupancy:410000");
+		await r.turn("occupancy:400000");
+		assert.equal(compactPrompts(r.f).length, 1);
+		await r.turn("occupancy:401000");
+		assert.equal(compactPrompts(r.f).length, 2, "crossing the threshold again should not wait for 430k");
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+for (const manual of [false, true]) {
+	test(`successful ${manual ? "manual" : "automatic"} compaction that stays above threshold waits for growth`, async () => {
+		let enabled = !manual;
+		const r = rig({}, { compactionThreshold: () => enabled ? 30_000 : undefined });
+		try {
+			const { msg } = await r.turn("occupancy:36000");
+			if (manual) {
+				enabled = true;
+				assert.equal((await r.ag.compact("pi-1", MODEL.id, msg)).status, "compacted");
+			} else assert.equal(msg.usage.totalTokens, 35_000);
+			await r.turn("occupancy:54999");
+			assert.equal(compactPrompts(r.f).length, 1, "still cooling down from 35k");
+			await r.turn("occupancy:55000");
+			assert.equal(compactPrompts(r.f).length, 2);
+		} finally {
+			await r.ag.closeAll();
+		}
+	});
+}
+
+test("manual compaction refuses an older branch after agy received a failed turn", async () => {
+	const r = rig();
+	try {
+		const { msg: tip } = await r.turn("occupancy:410000");
+		const { msg: failed } = await r.turn("refuse", { keep: false });
+		assert.equal(failed.stopReason, "error");
+		assert.equal(failed.responseId, tip.responseId);
+		assert.equal((await r.ag.compact("pi-1", MODEL.id, tip)).status, "no-session");
+		assert.equal(compactPrompts(r.f).length, 0);
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
 for (const { behavior, esc } of [{ behavior: "slow", esc: true }, { behavior: "slow", esc: false }, { behavior: "stubborn", esc: false }]) {
 	test(`auto-compaction ${esc ? "Esc" : "timeout"} (${behavior}) cancels only maintenance and preserves the answer`, async () => {
 		const ac = new AbortController();
@@ -1898,10 +1945,10 @@ function extensionConversation(pi: any) {
 	const sessionId = "active-pi-session";
 	Object.assign(ctx, { model: MODEL, sessionManager: { getSessionId: () => sessionId, getBranch: () => branch } });
 	const turn = async (text: string, signal?: AbortSignal) => {
-		branch.push({ type: "message", message: user(text) });
+		branch.push({ type: "message", id: `e${branch.length}`, message: user(text) });
 		const { msg } = await drive(p.streamSimple(ctx.model, { messages: branch.map((e) => e.message) }, { sessionId, signal }));
 		if (!signal) assert.equal(msg.stopReason, "stop", msg.errorMessage);
-		branch.push({ type: "message", message: msg });
+		branch.push({ type: "message", id: `e${branch.length}`, message: msg });
 		return msg;
 	};
 	return { ctx, notes, branch, turn };
@@ -2004,6 +2051,46 @@ test("/antigravity compact and session_before_compact target only the live idle 
 		}
 	});
 });
+
+for (const behavior of ["shrink", "no-usage", "error", "noop", "slow"]) {
+	test(`manual session_before_compact ${behavior}: preserves the live anchor or cancels without cutting pi's transcript`, async (t) => {
+		const f = fake();
+		await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_COMPACT: behavior }).env, async () => {
+			const pi = await loadExtension();
+			await pi.start();
+			try {
+				const [h] = pi.extensions[0].handlers.get("session_before_compact");
+				const { ctx, branch, turn } = extensionConversation(pi);
+				const initial = await turn("occupancy:410000");
+				const answer = branch.at(-1)!;
+				const shell = { type: "message", id: "shell", message: { role: "bashExecution", command: "echo hi", output: "hi" } };
+				branch.push(shell);
+				const preparation = { firstKeptEntryId: shell.id, tokensBefore: 410_000 };
+				const warnings: string[] = [];
+				ctx.ui.notify = (message: string, level: string) => { if (level === "warning") warnings.push(message); };
+				if (behavior === "slow") {
+					const timeout = globalThis.setTimeout;
+					t.mock.method(globalThis, "setTimeout", (fn: () => void, ms: number) => timeout(fn, ms === 90_000 ? 50 : ms));
+				}
+				const result = await h({ reason: "manual", branchEntries: [...branch], preparation, signal: new AbortController().signal }, ctx);
+				assert.equal(compactPrompts(f).length, 1);
+				if (behavior === "shrink" || behavior === "no-usage") {
+					assert.equal(result.compaction.firstKeptEntryId, answer.id);
+					assert.equal(result.compaction.tokensBefore, preparation.tokensBefore);
+					assert.match(result.compaction.summary, behavior === "shrink" ? /Compacted the provider context/ : /without reporting the new context usage/);
+					branch.splice(0, branch.findIndex((e) => e.id === result.compaction.firstKeptEntryId));
+					assert.equal((await turn("next")).responseId, initial.responseId);
+				} else {
+					assert.deepEqual(result, { cancel: true });
+					assert.equal(warnings.length, 1);
+					assert.match(warnings[0], behavior === "error" ? /could not compact/ : behavior === "noop" ? /did not reduce/ : /timed out/);
+				}
+			} finally {
+				await pi.fire("session_shutdown");
+			}
+		});
+	});
+}
 
 test("manual session_before_compact honors an in-flight abort", async () => {
 	const f = fake();

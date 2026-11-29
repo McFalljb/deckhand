@@ -1113,9 +1113,13 @@ any event has been emitted). Optional fields:
   byte cap), the core first sends a gap notice
   `{"v":1,"type":"event","event":"missed","from":<since+1>,"to":<oldest_seq-1>}` and then replays
   the remaining buffered events that are visible and matching. If `since > current_seq` (the core
-  restarted and reset its sequence epoch), the core sends `missed` (`from: 1, to: max(current_seq,
-  1)`) and then replays all visible matching events currently in the new run's ring so the client
-  detects the restart and catches up cleanly. Visibility (`event_visible_to`), own-token
+  restarted and its new sequence has not yet passed the client's old cursor), the core sends
+  `missed` (`from: 1, to: max(current_seq, 1)` — when `current_seq == 0`, `from: 1, to: 1` signals
+  the cursor reset before `seq` 1 arrives) and then replays all visible matching events currently in
+  the new run's ring so the client detects the restart and catches up cleanly. Clients requiring
+  full restart detection across arbitrarily long restarts (where the new run's sequence may already
+  exceed the client's old cursor) should also track the connection's `hello` / reconnect state.
+  Visibility (`event_visible_to`), own-token
   suppression, subscription filters, and privacy (`private: true` `finished` events never enter the
   public replay ring) apply identically during replay and live delivery.
 

@@ -124,6 +124,23 @@ events_prompt_preview_redaction_and_truncation :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(p10, "hunter2"), "natural-language password redacted")
 	testing.expect_value(t, p10, "my password is <redacted>")
 
+	// Round 2 regression cases: wrapped and bare URI query/fragment secrets.
+	p11 := prompt_preview("[reset](https://app.example/reset?token=Ab3xYz)")
+	testing.expect(t, !strings.contains(p11, "Ab3xYz"), "markdown link query token redacted")
+	testing.expect_value(t, p11, "[reset](https://app.example/reset?<redacted>)")
+
+	p12 := prompt_preview("(postgres://db/app?password=hunter2)")
+	testing.expect(t, !strings.contains(p12, "hunter2"), "wrapped postgres query password redacted")
+	testing.expect_value(t, p12, "(postgres://db/app?<redacted>)")
+
+	p13 := prompt_preview("redis://h/0?password=short")
+	testing.expect(t, !strings.contains(p13, "short"), "redis query password redacted")
+	testing.expect_value(t, p13, "redis://h/0?<redacted>")
+
+	p14 := prompt_preview("https://app.example/cb#access_token=xyz123")
+	testing.expect(t, !strings.contains(p14, "xyz123"), "URI fragment key=val secret redacted")
+	testing.expect_value(t, p14, "https://app.example/cb#<redacted>")
+
 	// Normal file paths must NOT be falsely redacted.
 	testing.expect_value(t, prompt_preview("Edit src/core/events.odin please"), "Edit src/core/events.odin please")
 

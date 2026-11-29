@@ -411,23 +411,45 @@ prompt_key_sensitive :: proc(k: string) -> bool {
 	return false
 }
 
-// Redacts user:pass@ credentials from any scheme://user:pass@host URI (postgres://, redis://, etc.).
+// Redacts user:pass@ credentials, query parameters, and key=val fragments from any
+// scheme://... URI (including wrapped forms like [text](https://...) or (postgres://...)).
 @(private = "file")
 prompt_redact_uri :: proc(tok: string) -> string {
-	if strings.has_prefix(tok, "http://") || strings.has_prefix(tok, "https://") {
-		return browser_url_redacted(tok)
-	}
 	sep := strings.index(tok, "://")
 	if sep <= 0 do return tok
+	prefix := tok[:sep + 3]
 	rest := tok[sep + 3:]
-	// Authority ends at first '/', '?', or '#'.
-	auth_end := len(rest)
-	if i := strings.index_any(rest, "/?#"); i >= 0 do auth_end = i
-	auth := rest[:auth_end]
-	if at := strings.last_index_byte(auth, '@'); at >= 0 {
-		return strings.concatenate({tok[:sep + 3], "<redacted>@", rest[at + 1:]}, context.temp_allocator)
+	// Preserve trailing wrapper punctuation (e.g. ')', ']', '>', '"', '\'', ',', ';').
+	end := len(rest)
+	trim_loop: for end > 0 {
+		switch rest[end - 1] {
+		case ')', ']', '>', '"', '\'', ',', ';': end -= 1
+		case: break trim_loop
+		}
 	}
-	return tok
+	suffix := rest[end:]
+	body := rest[:end]
+	// Authority ends at first '/', '?', or '#'.
+	auth_end := len(body)
+	if i := strings.index_any(body, "/?#"); i >= 0 do auth_end = i
+	auth := body[:auth_end]
+	tail := body[auth_end:]
+	if at := strings.last_index_byte(auth, '@'); at >= 0 {
+		auth = strings.concatenate({"<redacted>@", auth[at + 1:]}, context.temp_allocator)
+	}
+	// Separate path, query (?...), and fragment (#...).
+	frag := ""
+	if hi := strings.index_byte(tail, '#'); hi >= 0 {
+		f := tail[hi + 1:]
+		frag = strings.index_byte(f, '=') >= 0 ? "#<redacted>" : tail[hi:]
+		tail = tail[:hi]
+	}
+	query := ""
+	if qi := strings.index_byte(tail, '?'); qi >= 0 {
+		query = "?<redacted>"
+		tail = tail[:qi]
+	}
+	return strings.concatenate({prefix, auth, tail, query, frag, suffix}, context.temp_allocator)
 }
 
 @(private = "file")

@@ -54,7 +54,7 @@ const CANCEL_WAIT_MS = 10_000;
 const COMPACT_TIMEOUT_MS = 90_000;
 const COMPACT_RETRY_GROWTH = 20_000;
 /** Coalescing window so parallel bridged MCP tool calls land in one pi toolUse batch. */
-const FLUSH_COALESCE_MS = 15;
+const FLUSH_COALESCE_MS = 50;
 
 /** How often one user turn asks agy to carry on after a refused action. */
 export const AUTO_CONTINUES = 3;

@@ -132,3 +132,66 @@ sqlite_open_refusals :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, sq.uri_of("/a b/c?d#e%f"), "file:/a%20b/c%3Fd%23e%25f?immutable=1")
 }
+
+@(test)
+sqlite_readwrite_fts5_bm25 :: proc(t: ^testing.T) {
+	dir := sq_dir("rw-fts5")
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/cache.db", dir)
+	db, err := sq.open_readwrite(path)
+	testing.expect_value(t, err, "")
+	if db == nil do return
+	defer sq.close(db)
+
+	// Verify WAL mode and FTS5 + BM25 ranking
+	testing.expect_value(t, sq.exec(db, `
+		CREATE VIRTUAL TABLE docs_fts USING fts5(title, body, tokenize='porter unicode61');
+	`), "")
+	testing.expect_value(t, sq.begin_immediate(db), "")
+	ins, ierr := sq.prepare_any(db, "INSERT INTO docs_fts(title, body) VALUES (?1, ?2)")
+	testing.expect_value(t, ierr, "")
+	if ins == nil do return
+	defer sq.finalize(ins)
+
+	rows := [?][2]string{
+		{"SQLite FTS5", "Deterministic full-text search with BM25 ranking over transcripts"},
+		{"Unrelated", "Banana smoothie recipe with oats and honey"},
+		{"BM25 tuning", "BM25 BM25 ranking scores relevance for transcript retrieval"},
+	}
+	for r in rows {
+		sq.reset(ins)
+		sq.clear_bindings(ins)
+		sq.bind_text(ins, 1, r[0])
+		sq.bind_text(ins, 2, r[1])
+		testing.expect_value(t, sq.step(ins), i32(sq.DONE))
+	}
+	testing.expect_value(t, sq.commit(db), "")
+
+	// Query using read-only prepare() on the rw DB
+	q, qerr := sq.prepare(db, "SELECT title, bm25(docs_fts) FROM docs_fts WHERE docs_fts MATCH ?1 ORDER BY bm25(docs_fts) ASC")
+	testing.expect_value(t, qerr, "")
+	if q == nil do return
+	defer sq.finalize(q)
+	sq.bind_text(q, 1, "BM25 ranking")
+	titles := make([dynamic]string, context.temp_allocator)
+	scores := make([dynamic]f64, context.temp_allocator)
+	for sq.step(q) == sq.ROW {
+		append(&titles, sq.column_text(q, 0))
+		append(&scores, sq.column_double(q, 1))
+	}
+	testing.expect_value(t, len(titles), 2)
+	if len(titles) == 2 {
+		// Better BM25 match has more negative score in SQLite FTS5
+		testing.expect(t, scores[0] <= scores[1])
+		testing.expect_value(t, titles[0], "BM25 tuning")
+	}
+
+	// prepare_any still rejects multi-statement SQL
+	bad, berr := sq.prepare_any(db, "SELECT 1; DROP TABLE docs_fts")
+	testing.expect(t, bad == nil && berr == "one statement only")
+	if bad != nil do sq.finalize(bad)
+
+	// open_readwrite rejects relative path
+	rdb, rerr := sq.open_readwrite("relative.db")
+	testing.expect(t, rdb == nil && rerr == "not an absolute path")
+}

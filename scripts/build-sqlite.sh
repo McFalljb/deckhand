@@ -6,9 +6,9 @@
 # and CI's linux job before anything that links the core; `odin check` does not need it.
 #   macOS: clang for MACOSX_DEPLOYMENT_TARGET (build.sh's 14.0 when unset)
 #   Linux: cc (CC), position independent
-# What is left out (Deckhand only reads): extensions (no load_extension), the deprecated API, shared
-# cache, double-quoted strings as literals, FTS5 (agy's search table: only conversation_summaries is
-# read, and a table whose module is missing fails only when it is used); threads safe, URIs on.
+# What is left out: extensions (no load_extension), the deprecated API, shared cache,
+# double-quoted strings as literals; FTS5 is enabled for Deckhand's own memory-index.db cache,
+# threads safe, URIs on.
 # Usage: scripts/build-sqlite.sh   (from anywhere)
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,7 +16,7 @@ cd "$ROOT"
 SRC=vendor/sqlite/sqlite3.c
 OUT=build/sqlite/libsqlite3.a
 . scripts/cache-archive.sh
-DEFS="-DSQLITE_THREADSAFE=1 -DSQLITE_USE_URI=1 -DSQLITE_OMIT_LOAD_EXTENSION=1 -DSQLITE_OMIT_DEPRECATED=1 -DSQLITE_OMIT_SHARED_CACHE=1 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_LIKE_DOESNT_MATCH_BLOBS=1"
+DEFS="-DSQLITE_THREADSAFE=1 -DSQLITE_USE_URI=1 -DSQLITE_OMIT_LOAD_EXTENSION=1 -DSQLITE_OMIT_DEPRECATED=1 -DSQLITE_OMIT_SHARED_CACHE=1 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_LIKE_DOESNT_MATCH_BLOBS=1 -DSQLITE_ENABLE_FTS5=1"
 case "$(uname -s)" in
   Darwin) cc=clang; flags="-mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET:-14.0}" ;;
   *) cc=${CC:-cc}; flags=-fPIC ;;

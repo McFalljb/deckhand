@@ -471,6 +471,7 @@ caller_kind_label :: proc(k: Caller_Kind) -> string {
 	case .Internal: return "internal"
 	case .App:      return "app"
 	case .Tab_Host: return "tab_host"
+	case .Mod:      return "mod"
 	case .None:     return "none"
 	}
 	return "unknown"

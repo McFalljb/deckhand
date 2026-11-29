@@ -381,6 +381,7 @@ agent_who :: proc(k: core.Caller_Kind, claude := false) -> string {
 	#partial switch k {
 	case .Panel:   return claude ? "Claude" : "pi"
 	case .Control: return core.agent_name()
+	case .Mod:     return "mod"
 	}
 	return "An agent"
 }
@@ -484,13 +485,13 @@ browser_agent_nav_ran :: proc(cmd: core.Command, caller: core.Caller, r: core.Re
 	case core.Browser_Open:
 		// an agent's: the new tab's first document (blank) is "complete" before its page's. Only an
 		// agent's: the agent state (and its strip) is made for an agent's tab, not the user's
-		if caller.kind == .Panel || caller.kind == .Control do agent_tab(tab_id).nav_at = time.tick_now()
+		if caller.kind == .Panel || caller.kind == .Control || caller.kind == .Mod do agent_tab(tab_id).nav_at = time.tick_now()
 	}
 	agent_touch(tab_id, caller, .Driving)
 }
 
 agent_touch :: proc(tab_id: u64, caller: core.Caller, doing: Agent_Doing) {
-	if caller.kind != .Panel && caller.kind != .Control do return // the user's own and scripts': no strip
+	if caller.kind != .Panel && caller.kind != .Control && caller.kind != .Mod do return // the user's own and scripts': no strip
 	t := agent_tab(tab_id)
 	t.who, t.who_claude, t.doing, t.last = caller.kind, caller.claude, doing, time.tick_now()
 	app.redraw = true
@@ -600,7 +601,7 @@ browser_agent_toggle_ok :: proc(tab_id: u64) -> bool {
 
 // An agent's call on a tab the user has taken over: refused at once (user_has_control).
 browser_agent_refused :: proc(caller: core.Caller, tab_id: u64) -> (core.Result, bool) {
-	if caller.kind != .Panel && caller.kind != .Control do return {}, false
+	if caller.kind != .Panel && caller.kind != .Control && caller.kind != .Mod do return {}, false
 	t := agent_tab_of(tab_id)
 	if t == nil || !t.user_control do return {}, false
 	return {error = ACT_USER_HAS_CONTROL, data = `{"code":"user_has_control"}`}, true
@@ -675,7 +676,7 @@ agent_comments :: proc(caller: core.Caller, tab_id, session: u64) -> core.Result
 		s = core.caller_session(caller)
 		if session != 0 && (s == nil || s.id != session) do return core.fail("a pi tab sees only its own session's comments")
 	} else {
-		s = session != 0 ? core.find_session(session) : caller.kind == .Control ? nil : core.cur()
+		s = session != 0 ? core.find_session(session) : (caller.kind == .Control || caller.kind == .Mod) ? nil : core.cur()
 		if s == nil do return core.fail(session != 0 ? "no such session" : "session or tab_id is needed")
 	}
 	if s == nil do return core.fail("no such session")

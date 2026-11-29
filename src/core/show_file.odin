@@ -49,7 +49,7 @@ show_session :: proc(caller: Caller, session: u64, path := "") -> (^Open_Session
 		s = session != 0 ? find_session(session) : cur()
 		if s == nil && session == 0 && caller.kind == .UI do return nil, no_session_for_file(path) // the user's over a hub link (else a Files session: show_file_apply)
 		if s == nil do return nil, session != 0 ? "no such session" : "no session on screen"
-	case .Control, .Internal:
+	case .Control, .Internal, .Mod:
 		if session != 0 do s = find_session(session)
 		else if caller.tab_id != 0 do s = caller_session(caller)
 		if s == nil do return nil, session != 0 ? "no such session" : "session is needed (which session's tab shows the file)"
@@ -80,7 +80,7 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 	}
 	if strings.trim_space(c.path) == "" do return refuse("bad_path", "path is empty", "give the file's path: absolute, or relative to the session's folder"), false
 	if c.line < 0 do return fail("line starts at 1"), false
-	agent := caller.kind == .Panel || caller.kind == .Control
+	agent := caller.kind == .Panel || caller.kind == .Control || caller.kind == .Mod
 	p := c.path
 	if strings.has_prefix(p, "~/") do p = strings.concatenate({os.get_env("HOME", context.temp_allocator), p[1:]}, context.temp_allocator)
 	base := s != nil ? s.cwd : fs_base_dir()
@@ -142,7 +142,8 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 		}
 		if open_path == "" || fs_real(open_path) != rp do continue
 		// an agent moves only a tab it opened itself, and never the one the user looks at
-		moves := !agent || (show_agent_tabs[tab.id] == caller.tab_id && tab.id in show_agent_tabs && !(s.id == state.current_session && tab_on_screen(tab.id)))
+		// (.Mod has tab_id == 0, so guard against colliding with other tab_id == 0 callers)
+		moves := !agent || (caller.kind != .Mod && show_agent_tabs[tab.id] == caller.tab_id && tab.id in show_agent_tabs && !(s.id == state.current_session && tab_on_screen(tab.id)))
 		if !moves {
 			return {ok = true, created_id = tab.id, data = data(kind, open_path, s.id, true)}, false
 		}

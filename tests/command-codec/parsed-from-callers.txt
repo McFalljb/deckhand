@@ -365,6 +365,10 @@ Memory_Search.project_id
 Memory_Search.query
 Memory_Search.since
 Memory_Search.until
+Mod_Action.action_id
+Mod_Action.mod_id
+Mod_Action.payload_len
+Mod_Command.args
 Move_Tab.index
 Move_Tab.pane
 Move_Tab.tab_id

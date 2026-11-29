@@ -127,6 +127,8 @@ Memory_Search.account
 Memory_Search.kind
 Memory_Search.since
 Memory_Search.until
+Mod_Action.action_id
+Mod_Action.mod_id
 New_App_Tab.cwd
 New_App_Tab.name
 New_App_Tab.title

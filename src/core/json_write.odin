@@ -78,6 +78,7 @@ CALLER_NAMES := [Caller_Kind]string {
 	.Panel    = "panel",
 	.App      = "app",
 	.Tab_Host = "tab_host",
+	.Mod      = "mod",
 }
 CLASS_NAMES := [Command_Class]string {
 	.Tab_Close       = "tab_close",
@@ -185,7 +186,9 @@ write_command :: proc(b: ^strings.Builder, cmd: Command, redact := false) {
 cmd_write :: proc(b: ^strings.Builder, cmd: Command, mode: Cmd_Mode) {
 	w := obj_begin(b)
 	info := command_info(cmd)
-	kv_str(&w, "type", info == nil ? "" : info.name)
+	cmd_t := info == nil ? "" : info.name
+	if mc, is_mc := cmd.(Mod_Command); is_mc && mc.cmd_type != "" do cmd_t = mc.cmd_type
+	kv_str(&w, "type", cmd_t)
 	if info != nil && !write_command_hook(&w, cmd, mode) {
 		c := cmd
 		// `last` fields after the rest; on the wire, what the log leaves out after those
@@ -419,6 +422,16 @@ bell_write :: proc(w: ^Jw, k: string, vals: [Bell_Group]Maybe($E), names: [E]str
 @(private = "file")
 write_command_hook :: proc(w: ^Jw, cmd: Command, mode: Cmd_Mode) -> bool {
 	#partial switch c in cmd {
+	case Mod_Command:
+		// Default redaction (#191 item 3): logs and events NEVER include raw args; only wire does.
+		if mode == .Wire {
+			if c.args != "" {
+				key(w, "args")
+				strings.write_string(w.b, c.args)
+			}
+		} else {
+			kv_u64(w, "args_bytes", u64(len(c.args)))
+		}
 	case New_Claude_Session: // the log's order is not the wire's
 		if mode == .Wire do return false
 		kv_u64(w, "project_id", c.project_id)
@@ -556,6 +569,7 @@ event_json :: proc(ev: Event, full := false) -> string {
 		kv_u64(&w, "request_id", e.request_id)
 		kv_str(&w, "caller", caller_kind_name(e.caller.kind))
 		if e.caller.tab_id != 0 do kv_u64(&w, "caller_tab_id", e.caller.tab_id)
+		if e.caller.kind == .Mod && e.caller.mod_id != "" do kv_str(&w, "caller_mod_id", e.caller.mod_id)
 		kv_u64(&w, "version", e.version)
 		kv_bool(&w, "changed", e.changed)
 		key(&w, "command")
@@ -629,6 +643,14 @@ event_json :: proc(ev: Event, full := false) -> string {
 		kv_u64(&w, "tab_id", e.tab_id)
 		if e.harness != "" do kv_str(&w, "harness", e.harness)
 		if e.title != "" do kv_str(&w, "title", e.title)
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Mod_Action_Event:
+		kv_str(&w, "event", "mod.action")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_str(&w, "mod_id", e.mod_id)
+		kv_str(&w, "action_id", e.action_id)
+		if e.payload_len > 0 do kv_u64(&w, "payload_len", u64(e.payload_len))
+		kv_str(&w, "caller", caller_kind_name(e.caller))
 		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
 	}
 	obj_end(&w)
@@ -1162,7 +1184,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		key(&st, "confirm")
 		cf := obj_begin(b)
 		for k in Caller_Kind {
-			if k == .None || k == .UI || k == .Internal || k == .Tab_Host do continue // fixed policies
+			if k == .None || k == .UI || k == .Internal || k == .Tab_Host || k == .Mod do continue // fixed policies
 			key(&cf, CALLER_NAMES[k])
 			ko := obj_begin(b)
 			for cl in Command_Class do kv_str(&ko, CLASS_NAMES[cl], MODE_NAMES[s.settings.confirm[k][cl]])

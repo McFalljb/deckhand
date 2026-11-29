@@ -41,12 +41,14 @@ inbox_next: u64
 inbox_submit :: proc(cmd: Command, caller: Caller, reply: ^Reply = nil, menu := "") -> u64 {
 	heap := runtime.heap_allocator()
 	c := command_clone(cmd, heap)
+	cl := caller
+	if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, heap)
 	label := strings.clone(menu, heap)
 	sync.lock(&inbox_mu)
 	inbox_next += 1
 	id := inbox_next
 	if inbox_queue.allocator.procedure == nil do inbox_queue.allocator = heap
-	append(&inbox_queue, Request{id = id, caller = caller, cmd = c, reply = reply, menu = label})
+	append(&inbox_queue, Request{id = id, caller = cl, cmd = c, reply = reply, menu = label})
 	sync.unlock(&inbox_mu)
 	if platform.wake != nil do platform.wake()
 	return id
@@ -82,6 +84,7 @@ inbox_drain :: proc() {
 			}
 			if r.menu != "" do menu_result(r.menu, r.cmd, res)
 			delete(r.menu, heap)
+			if r.caller.mod_id != "" do delete(r.caller.mod_id, heap)
 			command_free(r.cmd, heap)
 		}
 		delete(batch)

@@ -1848,3 +1848,122 @@ socket_subscribe_since_zero_restart_and_byte_cap :: proc(t: ^testing.T) {
 	core.emit_event(core.Tab_Status_Event{session_id = 30, tab_id = 31, harness = "pi", from = "working", to = "idle"})
 	testing.expect_value(t, core.event_current_seq(), seq_before_stop + 1)
 }
+
+// Per-mod token scope, dynamic cap updates, hard ceiling, and immediate revocation (#191 item 3).
+@(test)
+socket_mod_token_scope :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := sk_start(t)
+	defer sk_stop()
+	sess, pitab, _ := sk_pi_tab(t, dir)
+	_ = sess
+
+	// Invalid mod_id is refused at mint time
+	bad_tok, bad_ok := core.socket_mint_mod_token("Bad.Mod/Id", {.Read_State}, context.temp_allocator)
+	testing.expect(t, !bad_ok && bad_tok == "")
+
+	// Mint .Mod token with ONLY .Read_State
+	tok, ok := core.socket_mint_mod_token("reader-mod", {.Read_State}, context.temp_allocator)
+	testing.expect(t, ok && len(tok) == 64)
+
+	c, rc := tc_hello(tok)
+	defer tc_close(c)
+	testing.expect_value(t, core.json_path(rc, "result.ok"), "true")
+	testing.expect_value(t, core.json_path(rc, "result.data.caller"), "mod")
+	testing.expect_value(t, core.json_path(rc, "result.data.mod_id"), "reader-mod")
+	testing.expect(t, strings.contains(rc, `"read_state"`), "welcome capabilities include read_state")
+
+	// Allowed with .Read_State: get_state, list_commands, describe("get_state")
+	d := tc_cmd(c, `{"type":"get_state"}`)
+	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
+	d = tc_cmd(c, `{"type":"list_commands"}`)
+	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
+	testing.expect(t, strings.contains(d, `"get_state"`) && !strings.contains(d, `"focus_tab"`) && !strings.contains(d, `"set_web_access"`), "list_commands scoped to Read_State")
+	d = tc_cmd(c, `{"type":"describe","command":"get_state"}`)
+	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
+	d = tc_cmd(c, `{"type":"describe","command":"focus_tab"}`)
+	testing.expect_value(t, core.json_path(d, "result.ok"), "false")
+
+	// Refused without caps or by hard ceiling
+	for cmd in ([]string{
+		fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, pitab),
+		fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"hi"}}`, pitab),
+		fmt.tprintf(`{{"type":"close_tab","tab_id":%d}}`, pitab),
+		`{"type":"set_web_access","on":true}`,
+		`{"type":"machine_add","target":"box"}`,
+		`{"type":"copy_control_token"}`,
+		`{"type":"mod.reader-mod.ping","args":{"secret":"nope"}}`,
+	}) {
+		d = tc_cmd(c, cmd)
+		testing.expectf(t, core.json_path(d, "result.ok") == "false" && core.json_path(d, "result.error") == "not allowed for this caller", "expected refused for %s -> %s", cmd, d)
+	}
+
+	// Update caps live to ALL Mod_Caps: focus_tab and mod.reader-mod.ping work,
+	// but hard-ceiling commands STILL fail!
+	testing.expect(t, core.socket_update_mod_caps("reader-mod", core.MOD_CAPS_ALL))
+	d = tc_cmd(c, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, pitab))
+	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
+	d = tc_cmd(c, `{"type":"mod.reader-mod.ping","args":{"secret":"TOP_SECRET_VALUE"}}`)
+	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
+	testing.expect(t, !strings.contains(d, "TOP_SECRET_VALUE"), "mod command reply never echoes secret args")
+	for hard in ([]string{
+		`{"type":"set_web_access","on":true}`,
+		`{"type":"web_pair"}`,
+		`{"type":"copy_control_token"}`,
+		`{"type":"machine_add","target":"box"}`,
+		`{"type":"panel.set","panel":"p","rows":[]}`,
+		`{"type":"claude.session","session_id":"s"}`,
+	}) {
+		d = tc_cmd(c, hard)
+		testing.expectf(t, core.json_path(d, "result.ok") == "false" && core.json_path(d, "result.error") == "not allowed for this caller", "hard ceiling failed for %s -> %s", hard, d)
+	}
+
+	// Revocation immediately closes active connection and rejects reuse
+	core.socket_revoke_mod_token("reader-mod")
+	// Active connection must see EOF / no reply
+	got_after_revoke := tc_cmd(c, `{"type":"get_state"}`)
+	testing.expect_value(t, got_after_revoke, "")
+	// New hello with revoked token is refused
+	c2, rc2 := tc_hello(tok)
+	defer tc_close(c2)
+	testing.expect_value(t, core.json_path(rc2, "result.ok"), "false")
+	testing.expect_value(t, core.json_path(rc2, "result.error"), "unknown token")
+}
+
+// Fix 2: subscribe (including since replay) is gated on .Read_State for .Mod callers,
+// and downgrading caps via socket_update_mod_caps immediately unsubscribes live connections.
+@(test)
+socket_mod_subscribe_gated :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_ = sk_start(t)
+	defer sk_stop()
+	core.events_reset()
+	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working", reason = "pre"})
+
+	// 1. Display-only mod is refused subscribe (plain and with since: 0)
+	disp_tok, ok1 := core.socket_mint_mod_token("disp-mod", {.Display}, context.temp_allocator)
+	testing.expect(t, ok1)
+	cd, _ := tc_hello(disp_tok)
+	defer tc_close(cd)
+	r1 := tc_req(cd, "s1", `{"id":"s1","v":1,"type":"subscribe"}`)
+	testing.expect_value(t, core.json_path(r1, "result.ok"), "false")
+	testing.expect_value(t, core.json_path(r1, "result.error"), "mod lacks read_state capability")
+	r2 := tc_req(cd, "s2", `{"id":"s2","v":1,"type":"subscribe","since":0}`)
+	testing.expect_value(t, core.json_path(r2, "result.ok"), "false")
+	testing.expect_value(t, tc_recv(cd, 60), "") // no replayed events
+
+	// 2. Read_State mod succeeds on subscribe with since: 0 and receives replay + live events
+	rd_tok, ok2 := core.socket_mint_mod_token("sub-mod", {.Read_State, .Display}, context.temp_allocator)
+	testing.expect(t, ok2)
+	cr, _ := tc_hello(rd_tok)
+	defer tc_close(cr)
+	r3 := tc_req(cr, "s3", `{"id":"s3","v":1,"type":"subscribe","since":0}`)
+	testing.expect_value(t, core.json_path(r3, "result.ok"), "true")
+	ev_rep := tc_recv(cr)
+	testing.expect_value(t, core.json_path(ev_rep, "event"), "tab.status_changed")
+
+	// 3. Downgrading caps to {.Display} immediately unsubscribes the live connection
+	testing.expect(t, core.socket_update_mod_caps("sub-mod", {.Display}))
+	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "working", to = "idle", reason = "after_downgrade"})
+	testing.expect_value(t, tc_recv(cr, 80), "") // must NOT receive event after losing .Read_State
+}

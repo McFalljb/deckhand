@@ -146,6 +146,9 @@ cg_sample :: proc(i, seed: int) -> Command {
 		#partial switch &c in cmd {
 		case App_Call:
 			c.params = seed == 1 ? `{"k":[1,"two"]}` : `[5000000000,-1.5e3]`
+		case Mod_Command:
+			c.cmd_type = seed == 1 ? "mod.sample.ping" : "mod.other.act"
+			c.args = seed == 1 ? `{"k":[1,"two"]}` : `{"secret":"pw"}`
 		case App_Input:
 			// one key each: the parser re-marshals each event, and an object's keys have no order
 			ev := make([]string, 2, context.temp_allocator)

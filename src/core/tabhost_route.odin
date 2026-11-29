@@ -172,8 +172,10 @@ tab_host_call :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64
 @(private = "file")
 host_wait :: proc(cmd: Command, caller: Caller, request_id, tab_id: u64, id: string, wait: time.Duration, ended := false) {
 	heap := runtime.heap_allocator()
+	cl := caller
+	if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, heap)
 	w := new(Host_Wait, heap)
-	w^ = {id = strings.clone(id, heap), request_id = request_id, deadline = time.tick_add(time.tick_now(), wait), cmd = command_clone(cmd, heap), caller = caller, tab_id = tab_id, ended = ended}
+	w^ = {id = strings.clone(id, heap), request_id = request_id, deadline = time.tick_add(time.tick_now(), wait), cmd = command_clone(cmd, heap), caller = cl, tab_id = tab_id, ended = ended}
 	append(&host.waits, w)
 }
 
@@ -188,6 +190,7 @@ host_answer_drop :: proc(id: string) {
 host_wait_free :: proc(w: ^Host_Wait) {
 	heap := runtime.heap_allocator()
 	delete(w.id, heap)
+	if w.caller.mod_id != "" do delete(w.caller.mod_id, heap)
 	command_free(w.cmd, heap)
 	free(w, heap)
 }
@@ -702,7 +705,7 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		// unsaved changes are the user's: another caller confirms first
 		ch := false
 		// not known (no window to ask): ask, as if there were
-		if dirty, known := window_tab_dirty(c.tab_id); caller.kind != .UI && (dirty || !known) {
+		if dirty, known := window_tab_dirty(c.tab_id); c.confirm != "" || (caller.kind != .UI && (dirty || !known)) {
 			gr, go_on, gch := confirm_gate(cmd, .Tab_Close, caller, c.confirm, fmt.tprintf("discard the unsaved changes to %q in %s?", tab.title, session_where(s)))
 			if !go_on do return gr, gch
 			ch = gch
@@ -773,7 +776,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 		if c.url != "" do url, _ = browser_url_normalize(c.url)
 		// an agent (a pi tab, a control caller) never changes what the user sees: its tab opens
 		// behind, in the pane of its own tab (open_pane)
-		agent := caller.kind == .Panel || caller.kind == .Control
+		agent := caller.kind == .Panel || caller.kind == .Control || caller.kind == .Mod
 		browser_record_add(s, tab_id, url, background = agent, pane = open_pane(s, caller))
 		r.created_id = tab_id
 		return true
@@ -914,7 +917,7 @@ browser_open_session :: proc(caller: Caller, session: u64) -> (^Open_Session, st
 		s := session != 0 ? find_session(session) : cur()
 		if s == nil do return nil, session != 0 ? "no such session" : "no session on screen"
 		return s, ""
-	case .Control:
+	case .Control, .Mod:
 		if session != 0 {
 			s := find_session(session)
 			if s == nil do return nil, "no such session"

@@ -75,6 +75,7 @@ api_schema_json :: proc(frame: string) -> string {
 		{"session.opened", event_json(Session_Opened_Event{seq = 1, session_id = 1, project_id = 2, harness = "pi", is_chat = false}, full = true)},
 		{"session.closed", event_json(Session_Closed_Event{seq = 1, session_id = 1, project_id = 2, harness = "pi", is_chat = false, reason = "user"}, full = true)},
 		{"prompt.submitted", event_json(Prompt_Submitted_Event{seq = 1, session_id = 1, tab_id = 2, harness = "codex", title = "fix bug"}, full = true)},
+		{"mod.action", event_json(Mod_Action_Event{seq = 1, mod_id = "m", action_id = "a", payload_len = 4, caller = .UI}, full = true)},
 		{"missed", missed_event_json(2, 5)},
 	}
 	for e, i in events {

@@ -33,6 +33,9 @@ ui_command_fill :: proc(i, round: int) -> Command {
 	#partial switch &c in cmd {
 	case App_Call:
 		c.params = `{"k":[1,"two"]}`
+	case Mod_Command:
+		c.cmd_type = "mod.sample.ping"
+		c.args = `{"k":[1,"two"]}`
 	case App_Input:
 		// one key each: the parser re-marshals each event, and a JSON object's keys have no order
 		ev := make([]string, 2, context.temp_allocator) // not a literal: it outlives this frame

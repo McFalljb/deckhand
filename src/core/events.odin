@@ -101,6 +101,7 @@ Event :: union {
 	Session_Opened_Event,
 	Session_Closed_Event,
 	Prompt_Submitted_Event,
+	Mod_Action_Event,
 }
 
 // Command log: <dir>/commands.log, rotated at LOG_CAP bytes into .1 and .2
@@ -184,6 +185,7 @@ event_seq_of :: proc(ev: Event) -> u64 {
 	case Session_Opened_Event:   return e.seq
 	case Session_Closed_Event:   return e.seq
 	case Prompt_Submitted_Event: return e.seq
+	case Mod_Action_Event:       return e.seq
 	}
 	return 0
 }
@@ -200,6 +202,7 @@ event_set_seq :: proc(ev: ^Event, seq: u64) {
 	case Session_Opened_Event:   e.seq = seq
 	case Session_Closed_Event:   e.seq = seq
 	case Prompt_Submitted_Event: e.seq = seq
+	case Mod_Action_Event:       e.seq = seq
 	}
 }
 
@@ -554,7 +557,7 @@ event_visible_to :: proc(ev: Event, subscriber: Caller) -> bool {
 	case Session_Closed_Event:
 		if e.session_id != 0 && owns_session(subscriber, e.session_id) do return false
 		return true
-	case Finished_Event, Job_Event:
+	case Finished_Event, Job_Event, Mod_Action_Event:
 		return true
 	}
 	return true

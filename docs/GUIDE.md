@@ -3595,6 +3595,22 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Pause all jobs, Resume all jobs |  | the kill switch for jobs |
 | Stop all running jobs |  | |
 
+## Mods and capabilities
+
+Deckhand isolates mods and scripted runs (`deckhand do`) behind a dedicated `mod` caller identity
+with ephemeral, in-memory per-mod tokens (never written to `tokens.json`) and an explicit
+capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`,
+`network`, `harness_overlay`).
+
+- **Hard ceiling:** user-only and internal commands (such as safety settings, permission modes,
+  web access, pairing, control tokens, remote machines, and model selection) are never grantable
+  to a `mod` caller, even with every capability enabled.
+- **Scoped discovery:** `list_commands` and `describe` for a `mod` caller show only the commands
+  permitted by that mod's granted capabilities.
+- **A mod acts as itself:** UI actions exposed by a mod dispatch `mod.action` (never an arbitrary
+  core command under `ui` authority), and mod-namespaced commands use `mod.<mod_id>.<action>`
+  (`mod.command`) with default redaction of `args` to `args_bytes` in logs and events.
+
 ## Coming soon
 
 Planned; this guide covers each once it ships:

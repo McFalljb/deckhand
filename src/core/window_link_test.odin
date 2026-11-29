@@ -305,7 +305,7 @@ window_link_socket_never_ui :: proc(t: ^testing.T) {
 		return fd, line(fd, fmt.tprintf(`{{"id":"h","v":1,"type":"hello","token":"%s"}}`, tok))
 	}
 	for kind in Caller_Kind {
-		tok := socket_mint_token({kind = kind, tab_id = kind == .Panel || kind == .App ? 5 : 0}, context.temp_allocator)
+		tok := socket_mint_token({kind = kind, tab_id = kind == .Panel || kind == .App ? 5 : 0, mod_id = kind == .Mod ? "test" : ""}, context.temp_allocator)
 		fd, r := hello(tok)
 		defer sock_close(fd)
 		caller := json_path(r, "result.data.caller")

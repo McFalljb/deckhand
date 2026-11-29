@@ -3292,19 +3292,19 @@ Set_Confirm_Policy.a	dump	Set_Confirm_Policy{caller=.Internal, class=.Session_Re
 Set_Confirm_Policy.a	p.wire	=dump
 Set_Confirm_Policy.a	ui.wire	=p.wire
 Set_Confirm_Policy.a	clone	same
-Set_Confirm_Policy.b	log	{"type":"set_confirm_policy","caller":"tab_host","class":"open_link","mode":"auto"}
+Set_Confirm_Policy.b	log	{"type":"set_confirm_policy","caller":"mod","class":"open_link","mode":"auto"}
 Set_Confirm_Policy.b	red	=log
 Set_Confirm_Policy.b	wire	=log
-Set_Confirm_Policy.b	var	{"set_confirm_policy":{"caller":"tab_host","class":"open_link","mode":"auto"}}
-Set_Confirm_Policy.b	dump	Set_Confirm_Policy{caller=.Tab_Host, class=.Open_Link, mode=.Auto}
+Set_Confirm_Policy.b	var	{"set_confirm_policy":{"caller":"mod","class":"open_link","mode":"auto"}}
+Set_Confirm_Policy.b	dump	Set_Confirm_Policy{caller=.Mod, class=.Open_Link, mode=.Auto}
 Set_Confirm_Policy.b	p.wire	=dump
 Set_Confirm_Policy.b	ui.wire	=p.wire
 Set_Confirm_Policy.b	clone	same
-Set_Confirm_Policy.c	log	{"type":"set_confirm_policy","caller":"tab_host","class":"open_link","mode":"auto"}
+Set_Confirm_Policy.c	log	{"type":"set_confirm_policy","caller":"mod","class":"open_link","mode":"auto"}
 Set_Confirm_Policy.c	red	=log
 Set_Confirm_Policy.c	wire	=log
-Set_Confirm_Policy.c	var	{"set_confirm_policy":{"caller":"tab_host","class":"open_link","mode":"auto"}}
-Set_Confirm_Policy.c	dump	Set_Confirm_Policy{caller=.Tab_Host, class=.Open_Link, mode=.Auto}
+Set_Confirm_Policy.c	var	{"set_confirm_policy":{"caller":"mod","class":"open_link","mode":"auto"}}
+Set_Confirm_Policy.c	dump	Set_Confirm_Policy{caller=.Mod, class=.Open_Link, mode=.Auto}
 Set_Confirm_Policy.c	p.wire	=dump
 Set_Confirm_Policy.c	ui.wire	=p.wire
 Set_Confirm_Policy.c	clone	same
@@ -9905,6 +9905,74 @@ Memory_Rebuild.c	dump	Memory_Rebuild{full=false}
 Memory_Rebuild.c	p.wire	=dump
 Memory_Rebuild.c	ui.wire	=p.wire
 Memory_Rebuild.c	clone	same
+Mod_Command.zero	log	{"type":"mod.command","args_bytes":0}
+Mod_Command.zero	red	=log
+Mod_Command.zero	wire	{"type":"mod.command"}
+Mod_Command.zero	var	{"mod_command":{"cmd_type":"","args":""}}
+Mod_Command.zero	dump	Mod_Command{cmd_type="", args=""}
+Mod_Command.zero	p.wire	=dump
+Mod_Command.zero	p.log	ok Mod_Command{cmd_type="", args=""}
+Mod_Command.zero	ui.wire	=p.wire
+Mod_Command.zero	clone	same
+Mod_Command.a	log	{"type":"mod.sample.ping","args_bytes":15}
+Mod_Command.a	red	=log
+Mod_Command.a	wire	{"type":"mod.sample.ping","args":{"k":[1,"two"]}}
+Mod_Command.a	var	{"mod_command":{"cmd_type":"mod.sample.ping","args":"{\"k\":[1,\"two\"]}"}}
+Mod_Command.a	dump	Mod_Command{cmd_type="mod.sample.ping", args="{\"k\":[1,\"two\"]}"}
+Mod_Command.a	p.wire	=dump
+Mod_Command.a	p.log	ok Mod_Command{cmd_type="mod.sample.ping", args=""}
+Mod_Command.a	ui.wire	=p.wire
+Mod_Command.a	clone	same
+Mod_Command.b	log	{"type":"mod.other.act","args_bytes":15}
+Mod_Command.b	red	=log
+Mod_Command.b	wire	{"type":"mod.other.act","args":{"secret":"pw"}}
+Mod_Command.b	var	{"mod_command":{"cmd_type":"mod.other.act","args":"{\"secret\":\"pw\"}"}}
+Mod_Command.b	dump	Mod_Command{cmd_type="mod.other.act", args="{\"secret\":\"pw\"}"}
+Mod_Command.b	p.wire	=dump
+Mod_Command.b	p.log	ok Mod_Command{cmd_type="mod.other.act", args=""}
+Mod_Command.b	ui.wire	=p.wire
+Mod_Command.b	clone	same
+Mod_Command.c	log	{"type":"mod.other.act","args_bytes":15}
+Mod_Command.c	red	=log
+Mod_Command.c	wire	{"type":"mod.other.act","args":{"secret":"pw"}}
+Mod_Command.c	var	{"mod_command":{"cmd_type":"mod.other.act","args":"{\"secret\":\"pw\"}"}}
+Mod_Command.c	dump	Mod_Command{cmd_type="mod.other.act", args="{\"secret\":\"pw\"}"}
+Mod_Command.c	p.wire	=dump
+Mod_Command.c	p.log	ok Mod_Command{cmd_type="mod.other.act", args=""}
+Mod_Command.c	ui.wire	=p.wire
+Mod_Command.c	clone	same
+Mod_Action.zero	log	{"type":"mod.action","mod_id":"","action_id":""}
+Mod_Action.zero	red	=log
+Mod_Action.zero	wire	=log
+Mod_Action.zero	var	{"mod_action":{"mod_id":"","action_id":"","payload_len":0}}
+Mod_Action.zero	dump	Mod_Action{mod_id="", action_id="", payload_len=0}
+Mod_Action.zero	p.wire	=dump
+Mod_Action.zero	ui.wire	=p.wire
+Mod_Action.zero	clone	same
+Mod_Action.a	log	{"type":"mod.action","mod_id":"s930 \"q\\\" \n\t ✓","action_id":"s931 \"q\\\" \n\t ✓","payload_len":33}
+Mod_Action.a	red	=log
+Mod_Action.a	wire	=log
+Mod_Action.a	var	{"mod_action":{"mod_id":"s930 \"q\\\" \n\t ✓","action_id":"s931 \"q\\\" \n\t ✓","payload_len":33}}
+Mod_Action.a	dump	Mod_Action{mod_id="s930 \"q\\\" \n\t ✓", action_id="s931 \"q\\\" \n\t ✓", payload_len=33}
+Mod_Action.a	p.wire	=dump
+Mod_Action.a	ui.wire	=p.wire
+Mod_Action.a	clone	same
+Mod_Action.b	log	{"type":"mod.action","mod_id":"shell sh930: run it","action_id":"https://user:pw@host931.example/p?q=1#f"}
+Mod_Action.b	red	=log
+Mod_Action.b	wire	=log
+Mod_Action.b	var	{"mod_action":{"mod_id":"shell sh930: run it","action_id":"https://user:pw@host931.example/p?q=1#f","payload_len":-3}}
+Mod_Action.b	dump	Mod_Action{mod_id="shell sh930: run it", action_id="https://user:pw@host931.example/p?q=1#f", payload_len=-3}
+Mod_Action.b	p.wire	ok Mod_Action{mod_id="shell sh930: run it", action_id="https://user:pw@host931.example/p?q=1#f", payload_len=0}
+Mod_Action.b	ui.wire	=p.wire
+Mod_Action.b	clone	same
+Mod_Action.c	log	{"type":"mod.action","mod_id":"https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag","action_id":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag"}
+Mod_Action.c	red	=log
+Mod_Action.c	wire	=log
+Mod_Action.c	var	{"mod_action":{"mod_id":"https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag","action_id":"https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag","payload_len":-3}}
+Mod_Action.c	dump	Mod_Action{mod_id="https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag", action_id="https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag", payload_len=-3}
+Mod_Action.c	p.wire	ok Mod_Action{mod_id="https://user:pass@host930.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret930#frag", action_id="https://user:pass@host931.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret931#frag", payload_len=0}
+Mod_Action.c	ui.wire	=p.wire
+Mod_Action.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -10213,6 +10281,8 @@ browser_download	parse.digest	33d3e5136b2b260c 31
 memory_search	parse.digest	bc87df045b907130 91
 memory_open	parse.digest	797557913da156f7 41
 memory_rebuild	parse.digest	e056d5b466b47415 21
+mod.command	parse.digest	ed7882de470e30ec 21
+mod.action	parse.digest	593ae407de5ba700 41
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

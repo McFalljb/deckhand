@@ -345,6 +345,9 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "memory_search", args = "query, limit?, kind?, project_id?, account?, all_accounts?, since?, until?", does = "search indexed Claude transcripts, memory notes, and skills with SQLite FTS5 BM25 ranking; returns opaque chunk IDs (never raw transcript paths) with redacted, data-fenced excerpts. Scoped in core: project tabs see only their own project + global memory/skills; Control/Atlas sees all projects in its active account; all_accounts is local-user only. Never broadcast in an event", who = .Query},
 	{type = "memory_open", args = "id, before?, after?", does = "read surrounding ±N turns/lines for an opaque chunk id returned by memory_search, with the same caller scoping (fails closed out of scope), secret/email redaction, and data fencing. Never broadcast in an event", who = .Query},
 	{type = "memory_rebuild", args = "full?", does = "refresh (or with full: true, drop and rebuild) the local FTS5 memory search index (<data_dir>/memory-index.db); returns {docs, chunks, build_ms, db_bytes}", who = .Anyone},
+	// Mod caller & mod.<id>.* namespace (mod_caller.odin, #191 item 3)
+	{type = "mod.command", args = "args?", does = "generic command in the mod.<mod_id>.<action> namespace (validated mod_id and action, never shadows a core command; args capped at 64 KiB and redacted to args_bytes in logs and events by default)", who = .Anyone},
+	{type = "mod.action", args = "mod_id, action_id, payload_len?", does = "UI-clickable mod action dispatch: validates mod_id and action_id and emits a mod.action event so the mod runs under its own .Mod token and capabilities, never under .UI authority", who = .Anyone},
 }
 
 command_spec :: proc(type: string) -> ^Command_Spec {
@@ -356,6 +359,7 @@ command_spec :: proc(type: string) -> ^Command_Spec {
 // (bridge reports also need the caller's own tab: caller_may).
 who_allows :: proc(kind: Caller_Kind, who: Command_Who) -> bool {
 	if kind == .Tab_Host || kind == .None do return false // TAB_HOST_COMMANDS only (caller_may); None: nobody's
+	if kind == .Mod do return mod_who_allowed(who) // hard ceiling: only Query/Anyone/Own_Session, gated by Mod_Caps in caller_may
 	switch who {
 	case .Anyone:   return kind != .Panel && kind != .App
 	case .Query:    return kind != .App // an app tab's program sends no commands

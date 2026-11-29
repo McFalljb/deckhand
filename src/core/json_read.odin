@@ -656,11 +656,28 @@ command_from_value_as :: proc(v: json.Value, ui: bool, allocator: runtime.Alloca
 	case "set_notes_dir": cmd = Set_Home_Dir{path = get_str(&r, "path", optional = true)} // the old name
 	case "job_approve":   return nil, JOB_APPROVE_REMOVED
 	case:
-		i, known := command_by_name[t]
-		if !known do return nil, strings.concatenate({"unknown command ", t}, context.temp_allocator)
-		info := &command_infos[i]
-		reflect.set_union_variant_typeid(any{&cmd, typeid_of(Command)}, info.id)
-		for first in ([2]bool{true, false}) do for &f in info.fields do if f.first == first do cmd_read_field(&r, info, &f, &cmd)
+		if i, known := command_by_name[t]; known {
+			info := &command_infos[i]
+			reflect.set_union_variant_typeid(any{&cmd, typeid_of(Command)}, info.id)
+			for first in ([2]bool{true, false}) do for &f in info.fields do if f.first == first do cmd_read_field(&r, info, &f, &cmd)
+			if mc, is_mc := cmd.(Mod_Command); is_mc && len(mc.args) > MOD_ARGS_MAX {
+				r.err = "mod command args exceed 64 KiB limit"
+			}
+		} else if strings.has_prefix(t, "mod.") {
+			if _, _, ok := mod_command_parse_type(t); !ok {
+				return nil, strings.concatenate({"invalid mod command ", t}, context.temp_allocator)
+			}
+			args := ""
+			if _, has_args := obj["args"]; has_args {
+				args = get_raw(&r, "args")
+				if r.err == "" && len(args) > MOD_ARGS_MAX {
+					r.err = "mod command args exceed 64 KiB limit"
+				}
+			}
+			cmd = Mod_Command{cmd_type = strings.clone(t, allocator), args = args}
+		} else {
+			return nil, strings.concatenate({"unknown command ", t}, context.temp_allocator)
+		}
 	}
 	if r.err != "" {
 		command_free(cmd, allocator)

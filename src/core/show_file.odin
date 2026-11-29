@@ -49,7 +49,7 @@ show_session :: proc(caller: Caller, session: u64, path := "") -> (^Open_Session
 		s = session != 0 ? find_session(session) : cur()
 		if s == nil && session == 0 && caller.kind == .UI do return nil, no_session_for_file(path) // the user's over a hub link (else a Files session: show_file_apply)
 		if s == nil do return nil, session != 0 ? "no such session" : "no session on screen"
-	case .Control, .Internal:
+	case .Control, .Internal, .Mod:
 		if session != 0 do s = find_session(session)
 		else if caller.tab_id != 0 do s = caller_session(caller)
 		if s == nil do return nil, session != 0 ? "no such session" : "session is needed (which session's tab shows the file)"

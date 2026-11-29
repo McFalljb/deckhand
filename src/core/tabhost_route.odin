@@ -914,7 +914,7 @@ browser_open_session :: proc(caller: Caller, session: u64) -> (^Open_Session, st
 		s := session != 0 ? find_session(session) : cur()
 		if s == nil do return nil, session != 0 ? "no such session" : "no session on screen"
 		return s, ""
-	case .Control:
+	case .Control, .Mod:
 		if session != 0 {
 			s := find_session(session)
 			if s == nil do return nil, "no such session"

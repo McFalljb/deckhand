@@ -96,6 +96,8 @@ COMMAND_NAMES := [?]struct {
 	{Claude_Background, "claude.background"},
 	{Claude_Model_Report, "claude.model"},
 	{Claude_Usage_Report, "claude.usage"},
+	{Mod_Command, "mod.command"},
+	{Mod_Action, "mod.action"},
 }
 
 Cmd_Tx :: enum u8 {

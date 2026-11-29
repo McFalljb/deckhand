@@ -348,6 +348,15 @@ COMMAND_SPECS := [?]Command_Spec {
 	// Mod caller & mod.<id>.* namespace (mod_caller.odin, #191 item 3)
 	{type = "mod.command", args = "args?", does = "generic command in the mod.<mod_id>.<action> namespace (validated mod_id and action, never shadows a core command; args capped at 64 KiB and redacted to args_bytes in logs and events by default)", who = .Anyone},
 	{type = "mod.action", args = "mod_id, action_id, payload_len?", does = "UI-clickable mod action dispatch (user only): validates mod_id and action_id and emits a mod.action event so the mod runs under its own .Mod token and capabilities, never under .UI authority", who = .User},
+	// Shared MAC'd ledger and Safety Dial / master switches (ledger.odin, safety_dial.odin; #191 item 6 / #192 Step 4)
+	{type = "ledger_list", args = "kind?, limit?", does = "list tracked provenance/content-hash ledger entries and recent change history (never leaking raw credentials); kind: mod|skill|memory|prompt, limit: max changes (default 50, max 500)", who = .Query},
+	{type = "ledger_check", args = "id?, kind?", does = "re-hash tracked ledger entries on disk and verify against MAC'd hashes; flags mismatches or missing files as out_of_band without trusting external edits; returns {ok, checked, clean, out_of_band}", who = .Anyone},
+	{type = "ledger_record", args = "id, kind, path, who_actor?, why?, diff_summary?", does = "hash a file or directory safely on disk (refusing symlinks, FIFOs, and credential paths), save a 0600 backup snapshot, and record the entry + change in the MAC'd ledger; local user only", who = .User_Here},
+	{type = "set_safety_dial", args = "area, level", does = "set the strictness dial (strict, balanced, free) for an area (mods, atlas_memory, atlas_skills); local user only", who = .User_Here},
+	{type = "set_atlas_learns", args = "on", does = "turn the Atlas learning loop master switch on or off; local user only", who = .User_Here},
+	{type = "set_mods_enabled", args = "on", does = "turn the Lua mods master switch on or off; local user only", who = .User_Here},
+	{type = "set_learning_paused", args = "paused", does = "emergency pause or resume all Atlas learning writers without losing state; user only (local or paired browser)", who = .User},
+	{type = "set_mods_paused", args = "paused", does = "emergency pause or resume all Lua mods without losing state; user only (local or paired browser)", who = .User},
 }
 
 command_spec :: proc(type: string) -> ^Command_Spec {

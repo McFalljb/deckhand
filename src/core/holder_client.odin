@@ -539,6 +539,7 @@ holder_connect :: proc(path: string, secret: string) -> Connect_Result {
 	loaded, twhy := socket_tokens_enable(tpath, hc.key[:])
 	delete(hc.tokens_why)
 	hc.tokens_loaded, hc.tokens_why = loaded, strings.clone(twhy)
+	_, _ = ledger_set_key(hc.key[:]) // shared MAC'd ledger (ledger.odin) uses the holder's in-memory HMAC key
 	if hc.adopt_done && len(w.terminals) > 0 {
 		// attached after the launch's adopt (a holder that appeared since): nothing claims these.
 		// Before the reader starts: from then on hc.mu guards every Held field

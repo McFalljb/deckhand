@@ -851,6 +851,15 @@ Command :: union {
 	// Mod caller & mod.<id>.* namespace (mod_caller.odin, #191 item 3)
 	Mod_Command,
 	Mod_Action,
+	// Shared MAC'd ledger & Safety Dial / master switches (ledger.odin, safety_dial.odin)
+	Ledger_List,
+	Ledger_Check,
+	Ledger_Record,
+	Set_Safety_Dial,
+	Set_Atlas_Learns,
+	Set_Mods_Enabled,
+	Set_Learning_Paused,
+	Set_Mods_Paused,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -975,6 +984,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
 	case Memory_Search, Memory_Open: q3 = true // retrieved transcript/note excerpts: caller's only, never broadcast in an event (memory_index.odin)
+	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
 	case Claude_Usage_Report:  q3 = true // the tab's own status line command: its caller's only (usage_claude.odin); and it comes at every footer redraw
@@ -1645,6 +1655,22 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return memory_open_apply(c, caller)
 	case Memory_Rebuild:
 		return memory_rebuild_apply(c, caller)
+	case Ledger_List:
+		return apply_ledger_list(c)
+	case Ledger_Check:
+		return apply_ledger_check(c)
+	case Ledger_Record:
+		return apply_ledger_record(c)
+	case Set_Safety_Dial:
+		return apply_set_safety_dial(c)
+	case Set_Atlas_Learns:
+		return apply_set_atlas_learns(c)
+	case Set_Mods_Enabled:
+		return apply_set_mods_enabled(c)
+	case Set_Learning_Paused:
+		return apply_set_learning_paused(c)
+	case Set_Mods_Paused:
+		return apply_set_mods_paused(c)
 	case Job_Sheet:
 		return window_job_sheet(c, caller) // the sheet is the window's (ui_job_sheet.odin)
 	case Copy_Path:

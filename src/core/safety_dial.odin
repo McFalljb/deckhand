@@ -1,0 +1,116 @@
+package core
+
+// Shared Safety Dial, master switches, and emergency pause controls (#191 item 6 / #192 Step 4).
+//
+// Stored in State.settings so they replicate automatically to the window and paired web clients
+// (state_wire.odin) and persist in workspace.json (persist.odin) with backward-compatible
+// defaults (.Balanced for all dials, false for master switches and pauses).
+//
+// Security invariant:
+// - set_safety_dial, set_atlas_learns, and set_mods_enabled are strictly .User_Here (only the
+//   local user at this Mac; never agents, control, scripts, mods, hubs, or paired web browsers).
+// - set_learning_paused and set_mods_paused are .User (local user and paired web/phone; never
+//   agents, control, scripts, mods, or tabs).
+
+Safety_Dial :: enum u8 {
+	Balanced, // default (zero value): safe, backward-compatible default
+	Strict,
+	Free,
+}
+
+SAFETY_DIAL_NAMES := [Safety_Dial]string {
+	.Balanced = "balanced",
+	.Strict   = "strict",
+	.Free     = "free",
+}
+
+Safety_Area :: enum u8 {
+	Mods,
+	Atlas_Memory,
+	Atlas_Skills,
+}
+
+SAFETY_AREA_NAMES := [Safety_Area]string {
+	.Mods         = "mods",
+	.Atlas_Memory = "atlas_memory",
+	.Atlas_Skills = "atlas_skills",
+}
+
+Set_Safety_Dial :: struct {
+	area:  Safety_Area `cmd:"names=safety_area"`,
+	level: Safety_Dial `cmd:"names=safety_dial"`,
+}
+
+Set_Atlas_Learns :: struct {
+	on: bool,
+}
+
+Set_Mods_Enabled :: struct {
+	on: bool,
+}
+
+Set_Learning_Paused :: struct {
+	paused: bool,
+}
+
+Set_Mods_Paused :: struct {
+	paused: bool,
+}
+
+safety_dial_of :: proc(area: Safety_Area) -> Safety_Dial {
+	switch area {
+	case .Mods:         return state.settings.dial_mods
+	case .Atlas_Memory: return state.settings.dial_atlas_memory
+	case .Atlas_Skills: return state.settings.dial_atlas_skills
+	}
+	return .Balanced
+}
+
+atlas_learning_active :: proc() -> bool {
+	return state.settings.atlas_learns && !state.settings.learning_paused
+}
+
+mods_active :: proc() -> bool {
+	return state.settings.mods_enabled && !state.settings.mods_paused
+}
+
+apply_set_safety_dial :: proc(c: Set_Safety_Dial) -> (Result, bool) {
+	switch c.area {
+	case .Mods:
+		if state.settings.dial_mods == c.level do return {ok = true}, false
+		state.settings.dial_mods = c.level
+	case .Atlas_Memory:
+		if state.settings.dial_atlas_memory == c.level do return {ok = true}, false
+		state.settings.dial_atlas_memory = c.level
+	case .Atlas_Skills:
+		if state.settings.dial_atlas_skills == c.level do return {ok = true}, false
+		state.settings.dial_atlas_skills = c.level
+	case:
+		return fail("unknown safety dial area"), false
+	}
+	return {ok = true}, true
+}
+
+apply_set_atlas_learns :: proc(c: Set_Atlas_Learns) -> (Result, bool) {
+	if state.settings.atlas_learns == c.on do return {ok = true}, false
+	state.settings.atlas_learns = c.on
+	return {ok = true}, true
+}
+
+apply_set_mods_enabled :: proc(c: Set_Mods_Enabled) -> (Result, bool) {
+	if state.settings.mods_enabled == c.on do return {ok = true}, false
+	state.settings.mods_enabled = c.on
+	return {ok = true}, true
+}
+
+apply_set_learning_paused :: proc(c: Set_Learning_Paused) -> (Result, bool) {
+	if state.settings.learning_paused == c.paused do return {ok = true}, false
+	state.settings.learning_paused = c.paused
+	return {ok = true}, true
+}
+
+apply_set_mods_paused :: proc(c: Set_Mods_Paused) -> (Result, bool) {
+	if state.settings.mods_paused == c.paused do return {ok = true}, false
+	state.settings.mods_paused = c.paused
+	return {ok = true}, true
+}

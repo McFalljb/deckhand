@@ -2134,6 +2134,17 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a
   **Shells** panel. A reload or restart waits until they end.
+- **Bundled subagents** (`agents`, on by default): registers Deckhand's four subagents with
+  `pi-subagents` — `deckhand.worker` (isolated worktree implementation), `deckhand.reviewer`
+  (read-only adversarial review), `deckhand.researcher` (read-only external web, docs, papers and
+  talks research), and `deckhand.simplifier` (read-only design & simplification critic, ad-hoc or
+  automatically after round 2 review with recurring/structural issues) — along with the
+  `delegate`, `adversarial-review`, `research`, `simplify`, and `worktree-discipline` skills and
+  `/delegate`, `/review`, `/research`, `/simplify` prompt templates. No-ops cleanly if
+  `pi-subagents` is not installed.
+- **GPT model rules** (`model-rules`, on by default): adds short GPT-specific rules when a pi tab
+  runs an OpenAI GPT model (your `~/.pi/agent/rules/gpt.md` overrides the bundled copy; steps back
+  if another extension already set `gpt_rules`).
 - **Session-note reminder** (`notes`, off by default): reminds the session to update its session
   note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see
   [Your folders](#your-folders)). Useful only if you keep session notes.

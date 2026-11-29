@@ -159,8 +159,12 @@ export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToo
 
 	if (bridgedTools.length > 0) {
 		const names = bridgedTools.map((t) => t.name).join(", ");
+		const hasSubagents = bridgedTools.some((t) => t.name === "subagents_enable" || t.name === "subagent");
+		const subagentsHint = hasSubagents
+			? ` For pi-subagents delegation (including cross-provider adversarial reviews via deckhand.reviewer, external research via deckhand.researcher, implementation via deckhand.worker, and simplification via deckhand.simplifier), call subagents_enable({}) if only the loader is active, then subagent.`
+			: "";
 		out.push(
-			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Call those MCP tools directly whenever you need to interact with Deckhand, show files to the user, drive browser or app tabs, manage background shells, or use installed pi extensions.`,
+			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Call those MCP tools directly whenever you need to interact with Deckhand, show files to the user, drive browser or app tabs, manage background shells, or use installed pi extensions.${subagentsHint}`,
 		);
 	}
 

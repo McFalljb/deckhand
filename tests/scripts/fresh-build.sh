@@ -5,7 +5,7 @@
 # deckhand CLI (tools/deckhand-cli) and the integrations it bundles (build.sh).
 [ -x build/deckhand ] || { echo "build/deckhand missing: ./build.sh first"; exit 1; }
 _stale=$(find src tools/deckhand-cli integrations/claude-code integrations/pi/extensions integrations/pi/lib \
-  integrations/pi/skills integrations/pi/extensions.json vendor \
+  integrations/pi/skills integrations/pi/prompts integrations/pi/rules integrations/pi/extensions.json vendor \
   -type f ! -name '*_test.odin' ! -name '*_metal_release.a' -newer build/deckhand 2>/dev/null | head -1)
 [ -z "$_stale" ] || { echo "build/deckhand is older than $_stale: ./build.sh first"; exit 1; }
 # a scene stops at its first failed check or wait (src/autotest.odin; DECKHAND_SCRIPT_FAIL_FAST=0

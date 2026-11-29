@@ -25,6 +25,10 @@ definitions in Claude's context):
   nothing is typed), and UserPromptSubmit hands Claude the user's pending comments with the
   message. Async hooks (todos, tasks, subagents, background shells, model switches) feed the
   right column's panels and print nothing. The full list: [docs/CLAUDE-TABS.md](../../docs/CLAUDE-TABS.md) §2.
+- **Agents** (`agents/`): four bundled subagents matching Deckhand's pi integration — `worker`
+  (isolated worktree implementation), `reviewer` (read-only adversarial review), `researcher`
+  (read-only external web/docs/papers/talks research), and `simplifier` (read-only design &
+  simplification critic, ad-hoc or when review rounds keep surfacing issues).
 
 All rules (own session only, no JavaScript, refused password/card/one-time-code fields, the
 user's Allow for uploads and downloads, Take over, Stop) are enforced by Deckhand, not here. See

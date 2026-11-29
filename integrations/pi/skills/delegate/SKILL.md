@@ -1,0 +1,80 @@
+---
+name: delegate
+description: Split work into self-contained tasks and run them as parallel background pi-subagents children (deckhand.worker, deckhand.researcher, deckhand.simplifier), each with a complete brief and its own git worktree for edits, then collect, verify and relay their reports. Use without being asked for multi-step implementation, external research, multi-source investigations, and long runs. Not for single-fact lookups or quick checks. Main session only.
+---
+
+# Delegate to background subagents (pi-subagents)
+
+You are the parent session. Children start fresh: they never see this conversation, only the
+task text you give them.
+
+## 0. Make the tool available
+If only `subagents_enable` is listed (not `subagent`), call `subagents_enable({})` once; the
+`subagent` tool is available on the next request. Delegation within the user's approved scope
+is authorized by AGENTS.md.
+
+## 1. Pick the right agent
+- `deckhand.worker` — self-contained implementation, multi-file repo investigations, read-only system/log diagnosis, long runs (builds, tests, backfills).
+- `deckhand.researcher` — deep external research across web, official docs, RFCs, papers, conference talks, benchmarks, and postmortems (see skill `research`).
+- `deckhand.reviewer` — fresh-context, read-only adversarial code/design review (see skill `adversarial-review`).
+- `deckhand.simplifier` — fresh-context, read-only design & simplification critic, ad-hoc or when review rounds keep surfacing issues (see skill `simplify`).
+- Keep in the parent: decisions, synthesis, talking to the user, single-fact lookups, and small low-risk edits.
+- One writer per checkout. Two tasks that edit the same files are one task, or run one after the other.
+
+## 2. Isolate each code-changing task
+Create the worktree yourself (skill `worktree-discipline`), so the branch lives on for the PR and CI gate:
+```bash
+git -C <repo> fetch origin
+git -C <repo> worktree add -b <type>/<slug> <worktrees-dir>/<slug> origin/main
+```
+Pass it as `cwd`. Read-only investigations, research, reviews, and simplifications may run in the repo or target worktree directly.
+
+## 3. Write a complete brief
+Fill every section; "none" is a valid answer, a missing section is not.
+```markdown
+# <one-line goal>
+
+## Goal and success criteria
+What "done" means, checkably (tests that pass, behavior observed, a question answered).
+
+## Context
+Known facts, file paths, relevant commits, prior findings, data locations, related docs.
+
+## Binding constraints
+- Work only in <worktree path> on branch <branch>. Commit locally; no push, merge, PR or deploy
+  (or: "push to origin <branch> allowed", never main).
+- No ssh or production changes unless stated here: <exact allowed action or "none">.
+- Never read or print secrets. Follow the repo's AGENTS.md.
+- Checks: <narrowest test while iterating>; before reporting done, run <the repo's lint, type
+  and test commands for what changed> and report each exact command with its result. Never
+  report done on red or unrun checks; say what could not run and why.
+- Background work: long builds and test runs in plain `bash` (a child is closed when its turn
+  ends, and its `bash_bg` tasks die with it); stop any background task before reporting.
+
+## Deliverable
+The report format from your agent prompt, with commit SHAs and commands run with pass/fail.
+
+Ask with contact_supervisor if a decision is needed; otherwise stop and report blockers rather
+than guess.
+```
+
+## 4. Launch
+One call per task, all in the same turn for parallel work:
+```ts
+subagent({ agent: "deckhand.worker", task: "<brief>", cwd: "<worktree>", async: true })
+```
+- `model: "provider/id:thinking"` overrides the agent's model and thinking for one run.
+- Tell the user in one line per worker what is running (worktree, branch, run id). Then keep working or end your turn. Each completion arrives as a background notification; do not poll or sleep.
+
+## 5. While they run
+- Check: `subagent({ action: "status", id })`, or `options: { view: "transcript", lines: 80 }`.
+- Redirect a running worker: `subagent({ action: "steer", id, message })`.
+- Answer supervisor questions with `subagent_supervisor({ action: "reply", replyTo, message })` (ask the user about material choices).
+- Stop: `subagent({ action: "stop", id })`.
+
+## 6. Collect and verify
+- Check every worker's claims yourself: `git -C <wt> log --oneline origin/main..`, `git -C <wt> diff --stat origin/main..`. A report without exact check commands and results is not done: send it back with `resume`.
+- Relay briefly to the user: what changed, commits, test evidence, and open risks.
+- Follow-ups, accepted review fixes, and CI fixes go to the **same** worker:
+  `subagent({ action: "resume", id: "<worker run id>", message: "<follow-up brief>" })`.
+- If a launch or child setup fails, report the exact error and worktree state. Do not quietly fall back.

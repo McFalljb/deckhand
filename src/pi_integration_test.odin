@@ -456,3 +456,44 @@ pi_too_old_before_the_probe :: proc(t: ^testing.T) {
 	state.reload.pi_version = "1.3.9"
 	testing.expect(t, core.pi_too_old())
 }
+
+// When the bundled `agents` optional extension is enabled, pi_integration_args also passes
+// --skill for every bundled skill except Atlas's `deckhand-desk` (in sorted order) and
+// --prompt-template for `prompts/` — placed after all `-e` entries. Off: none of them.
+@(test)
+pi_integration_agents_loads_skills_and_prompts :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fmt.aprintf("%s/pd-pi-agents-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	defer os.remove_all(dir)
+	os.make_directory_all(dir)
+	manifest := `{"about": "x", "extensions": [
+		{"name": "bridge", "required": true},
+		{"name": "agents", "required": false, "default": true, "does": "subagents"}
+	]}`
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/extensions.json", dir), transmute([]u8)manifest) == nil)
+	for n in ([]string{"bridge", "agents"}) {
+		os.make_directory_all(fmt.tprintf("%s/extensions/%s", dir, n))
+		_ = os.write_entire_file(fmt.tprintf("%s/extensions/%s/index.ts", dir, n), transmute([]u8)string("export default function () {}\n"))
+	}
+	for s in ([]string{"deckhand-desk", "simplify", "delegate"}) {
+		os.make_directory_all(fmt.tprintf("%s/skills/%s", dir, s))
+		_ = os.write_entire_file(fmt.tprintf("%s/skills/%s/SKILL.md", dir, s), transmute([]u8)string("---\nname: x\n---\n"))
+	}
+	os.make_directory_all(fmt.tprintf("%s/prompts", dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/prompts/delegate.md", dir), transmute([]u8)string("hi\n"))
+
+	core.pi_integration_override = dir
+	defer core.pi_integration_override = ""
+	old_v := state.reload.pi_version
+	defer state.reload.pi_version = old_v
+	state.reload.pi_version = ""
+	core.pi_integration_forget()
+	defer core.pi_integration_forget()
+
+	want_on := fmt.tprintf("-e %s/extensions/bridge -e %s/extensions/agents --skill %s/skills/delegate --skill %s/skills/simplify --prompt-template %s/prompts", dir, dir, dir, dir, dir)
+	testing.expect_value(t, strings.join(core.pi_integration_args(), " ", context.temp_allocator), want_on)
+
+	core.pi_integration_optional_on = proc(name: string) -> bool {return false}
+	defer core.pi_integration_optional_on = nil
+	testing.expect_value(t, strings.join(core.pi_integration_args(), " ", context.temp_allocator), fmt.tprintf("-e %s/extensions/bridge", dir))
+}

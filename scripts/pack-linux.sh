@@ -43,7 +43,7 @@ odin build src/holder -out:"$S/deckhand-core" -o:speed
 odin build tools/deckhand-cli -out:"$S/deckhand" -o:speed
 # what pi loads (build.sh's build_pi: its tests stay behind), and the Claude Code plugin
 mkdir "$S/pi"
-cp -R integrations/pi/extensions integrations/pi/lib integrations/pi/skills "$S/pi/"
+cp -R integrations/pi/extensions integrations/pi/lib integrations/pi/skills integrations/pi/prompts integrations/pi/rules "$S/pi/"
 cp integrations/pi/extensions.json integrations/pi/package.json integrations/pi/README.md "$S/pi/"
 cp -R integrations/claude-code "$S/claude-code"
 cp LICENSE THIRD_PARTY_NOTICES.md "$S/"

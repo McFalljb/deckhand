@@ -93,6 +93,8 @@ does, in load order.
 | `antigravity` | Deckhand's own (ACP client after t3code's; `acp.ts`, `agy.ts`, `agy-accounts.ts`, `agy-approvals.ts`, `agy-login.ts`, `antigravity.ts` in `lib/`) | an agy binary found (§3a); every mode |
 | `guardrails` (optional, on) | `extensions/guardrails` (`core.ts` → `lib/guardrails.ts`) | always (every mode); read-only with `PI_KIT_READONLY=1` |
 | `shell` (optional, on) | `extensions/shell` (`lines.ts` → `lib/shell.ts`) | always but read-only sessions |
+| `agents` (optional, on) | `agents/`, `skills/`, `prompts/` (+ `researcher`, `simplifier`) | registers `deckhand.worker`, `deckhand.reviewer`, `deckhand.researcher`, `deckhand.simplifier` via `pi-subagents:runtime-agent-register:v1`; loads bundled skills (`--skill`, excluding `deckhand-desk`) and prompts (`--prompt-template`) |
+| `model-rules` (optional, on) | `extensions/model-rules` + `rules/gpt.md` | GPT models only (`~/.pi/agent/rules/gpt.md` wins; steps back if `gpt_rules` is already set) |
 | `notes` (optional, off) | `extensions/notes` | interactive and print runs, not pi-subagents children |
 | `skills/deckhand-desk` (Atlas) | `skills/desk` | `--skill`, Atlas only |
 

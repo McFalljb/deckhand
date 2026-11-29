@@ -748,3 +748,141 @@ ledger_undo_single_and_since_ts_and_safety :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(b3), "f3 v1\n")
 	testing.expect_value(t, string(b4), "f4 v1\n")
 }
+
+@(test)
+ledger_undo_review_regressions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	lt_reset_state()
+	defer lt_reset_state()
+	dir := lt_tmp_dir("undo-reg")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+
+	// 1. v1 -> v2 -> v3 leaves only #3 undoable; older change_ids #1 and #2 are refused.
+	f1 := fmt.tprintf("%s/multi.md", dir)
+	testing.expect(t, lt_write_file(f1, "v1\n"), "write v1")
+	e1, ok1, _ := ledger_record_internal("memory:multi", .Memory, f1, "atlas", "v1", "v1", allocator = context.temp_allocator)
+	testing.expect(t, ok1, "record v1")
+	testing.expect(t, lt_write_file(f1, "v2\n"), "write v2")
+	e2, ok2, _ := ledger_record_internal("memory:multi", .Memory, f1, "atlas", "v2", "v2", allocator = context.temp_allocator)
+	testing.expect(t, ok2, "record v2")
+	testing.expect(t, lt_write_file(f1, "v3\n"), "write v3")
+	e3, ok3, _ := ledger_record_internal("memory:multi", .Memory, f1, "atlas", "v3", "v3", allocator = context.temp_allocator)
+	testing.expect(t, ok3, "record v3")
+
+	r_list := run_command(Ledger_List{}, {kind = .UI})
+	testing.expect(t, r_list.ok, "ledger_list ok")
+	// Verify only change #3 is undoable
+	{
+		v, jerr := json.parse_string(r_list.data, .JSON, true, context.temp_allocator)
+		testing.expect(t, jerr == nil, "parse ledger_list json")
+		changes := v.(json.Object)["changes"].(json.Array)
+		for item in changes {
+			o := item.(json.Object)
+			if string(o["entry_id"].(json.String)) != "memory:multi" do continue
+			cid := u64(o["change_id"].(json.Integer))
+			undoable := bool(o["undoable"].(json.Boolean))
+			if cid == e3.change_id {
+				testing.expect(t, undoable, "latest change #3 should be undoable")
+			} else {
+				testing.expectf(t, !undoable, "older change #%d must not be undoable", cid)
+			}
+		}
+	}
+	r_old1 := run_command(Ledger_Undo{change_id = e1.change_id}, {kind = .UI})
+	testing.expect(t, !r_old1.ok && strings.contains(r_old1.error, "not the latest undoable"), r_old1.error)
+	r_old2 := run_command(Ledger_Undo{change_id = e2.change_id}, {kind = .UI})
+	testing.expect(t, !r_old2.ok && strings.contains(r_old2.error, "not the latest undoable"), r_old2.error)
+	b_still_v3, _ := os.read_entire_file(f1, context.temp_allocator)
+	testing.expect_value(t, string(b_still_v3), "v3\n")
+
+	// 2. OOB edit -> ledger_check -> manual revert on disk -> ledger_check reconciles back to .Active;
+	// old OOB change is marked undoable=false and refused by ledger_undo.
+	testing.expect(t, lt_write_file(f1, "oob-edit\n"), "write oob")
+	r_chk_oob := run_command(Ledger_Check{id = "memory:multi"}, {kind = .UI})
+	testing.expect(t, r_chk_oob.ok && strings.contains(r_chk_oob.data, `"ok":false`), r_chk_oob.data)
+	oob_cid: u64
+	{
+		r_l2 := run_command(Ledger_List{}, {kind = .UI})
+		v, _ := json.parse_string(r_l2.data, .JSON, true, context.temp_allocator)
+		for item in v.(json.Object)["entries"].(json.Array) {
+			o := item.(json.Object)
+			if string(o["id"].(json.String)) == "memory:multi" {
+				oob_cid = u64(o["change_id"].(json.Integer))
+			}
+		}
+	}
+	testing.expect(t, oob_cid > e3.change_id, "oob bumped change_id")
+
+	// Restore v3 manually on disk, then ledger_check reconciles back to .Active
+	testing.expect(t, lt_write_file(f1, "v3\n"), "restore v3 on disk")
+	r_chk_clean := run_command(Ledger_Check{id = "memory:multi"}, {kind = .UI})
+	testing.expect(t, r_chk_clean.ok && strings.contains(r_chk_clean.data, `"ok":true`), r_chk_clean.data)
+	{
+		r_l3 := run_command(Ledger_List{}, {kind = .UI})
+		v, _ := json.parse_string(r_l3.data, .JSON, true, context.temp_allocator)
+		for item in v.(json.Object)["changes"].(json.Array) {
+			o := item.(json.Object)
+			if u64(o["change_id"].(json.Integer)) == oob_cid {
+				testing.expect(t, !bool(o["undoable"].(json.Boolean)), "reconciled OOB change must be undoable=false")
+			}
+		}
+	}
+	r_oob_stale := run_command(Ledger_Undo{change_id = oob_cid}, {kind = .UI})
+	testing.expect(t, !r_oob_stale.ok && strings.contains(r_oob_stale.error, "not the latest undoable"), r_oob_stale.error)
+
+	// 3. v1 -> v2 -> OOB edit -> ledger_check; ledger_undo{id} restores v2 (not v1) and unlinks bak1.
+	f2 := fmt.tprintf("%s/oob_id.md", dir)
+	testing.expect(t, lt_write_file(f2, "oob-v1\n"), "write f2 v1")
+	e2_v1, ok_21, _ := ledger_record_internal("memory:oob_id", .Memory, f2, "atlas", "v1", "v1", allocator = context.temp_allocator)
+	testing.expect(t, ok_21, "record f2 v1")
+	testing.expect(t, lt_write_file(f2, "oob-v2\n"), "write f2 v2")
+	e2_v2, ok_22, _ := ledger_record_internal("memory:oob_id", .Memory, f2, "atlas", "v2", "v2", allocator = context.temp_allocator)
+	testing.expect(t, ok_22, "record f2 v2")
+	bak1_path := fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e2_v1.snapshot_path)
+	bak2_path := fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e2_v2.snapshot_path)
+	testing.expect(t, os.exists(bak1_path), "bak1 exists before oob undo")
+	testing.expect(t, os.exists(bak2_path), "bak2 exists before oob undo")
+
+	testing.expect(t, lt_write_file(f2, "oob-dirty\n"), "write f2 oob")
+	r_chk2 := run_command(Ledger_Check{id = "memory:oob_id"}, {kind = .UI})
+	testing.expect(t, r_chk2.ok && strings.contains(r_chk2.data, `"ok":false`), r_chk2.data)
+
+	r_undo_id := run_command(Ledger_Undo{id = "memory:oob_id"}, {kind = .UI})
+	testing.expectf(t, r_undo_id.ok, "undo OOB by id: %s", r_undo_id.error)
+	b_f2, _ := os.read_entire_file(f2, context.temp_allocator)
+	testing.expect_value(t, string(b_f2), "oob-v2\n")
+	testing.expect(t, !os.exists(bak1_path), "bak1 must be unlinked after OOB undo (no leak)")
+	testing.expect(t, os.exists(bak2_path), "bak2 remains as active snapshot")
+
+	// 4. Corrupted/truncated backup file fails hash check BEFORE renameat and leaves live file untouched.
+	f3 := fmt.tprintf("%s/corrupt_bak.md", dir)
+	testing.expect(t, lt_write_file(f3, "good-v1\n"), "write f3 v1")
+	e3_v1, ok_31, _ := ledger_record_internal("memory:corrupt_bak", .Memory, f3, "atlas", "v1", "v1", allocator = context.temp_allocator)
+	testing.expect(t, ok_31, "record f3 v1")
+	testing.expect(t, lt_write_file(f3, "live-v2\n"), "write f3 v2")
+	e3_v2, ok_32, _ := ledger_record_internal("memory:corrupt_bak", .Memory, f3, "atlas", "v2", "v2", allocator = context.temp_allocator)
+	testing.expect(t, ok_32, "record f3 v2")
+
+	corrupt_bak := fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e3_v1.snapshot_path)
+	testing.expect(t, lt_write_file(corrupt_bak, "corrupted"), "corrupt backup on disk")
+	r_corrupt := run_command(Ledger_Undo{change_id = e3_v2.change_id}, {kind = .UI})
+	testing.expect(t, !r_corrupt.ok && strings.contains(r_corrupt.error, "hash mismatch"), r_corrupt.error)
+	b_f3, _ := os.read_entire_file(f3, context.temp_allocator)
+	testing.expect_value(t, string(b_f3), "live-v2\n")
+}
+
+@(test)
+set_home_close_clears_atlas_focus :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	lt_reset_state()
+	defer lt_reset_state()
+
+	state.home_open = true
+	state.focus_widget = "atlas_memory_search"
+	r := run_command(Set_Home{open = false}, {kind = .UI})
+	testing.expect(t, r.ok, "Set_Home{open=false} succeeds")
+	testing.expect_value(t, state.home_open, false)
+	testing.expect_value(t, state.focus_widget, "")
+}

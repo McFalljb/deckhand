@@ -6,7 +6,7 @@
 //     Pause learning / Pause mods controls)
 //   - Memory (memory_search, memory_open inline expansion, memory_rebuild)
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
@@ -103,6 +103,8 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   const [memBusy, setMemBusy] = useState(false);
   const [openHitId, setOpenHitId] = useState<string | null>(null);
   const [openHitBody, setOpenHitBody] = useState("");
+  const searchSeqRef = useRef(0);
+  const openSeqRef = useRef(0);
 
   const name = agentName(app);
   const home = store.session(store.homeSession);
@@ -155,11 +157,14 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     e?.preventDefault();
     const q = query.trim();
     if (!q) return;
+    const seq = ++searchSeqRef.current;
+    openSeqRef.current += 1;
     setMemBusy(true);
     setMemSearched(true);
     setOpenHitId(null);
     setOpenHitBody("");
     const r = await app.run({ type: "memory_search", query: q, limit: 20 });
+    if (seq !== searchSeqRef.current) return;
     setMemBusy(false);
     if (!r.ok) {
       setMemNote(r.error || "Memory search failed");
@@ -173,13 +178,16 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
 
   const toggleHit = async (id: string) => {
     if (openHitId === id) {
+      openSeqRef.current += 1;
       setOpenHitId(null);
       setOpenHitBody("");
       return;
     }
+    const seq = ++openSeqRef.current;
     setOpenHitId(id);
     setOpenHitBody("Loading…");
     const r = await app.run({ type: "memory_open", id, before: 3, after: 3 });
+    if (seq !== openSeqRef.current) return;
     if (!r.ok) {
       setOpenHitBody(r.error || "Could not open hit");
       return;

@@ -144,6 +144,12 @@ export function atlasToggle(phone: boolean, localOpen: boolean, homeOpen: boolea
   return { atlas: false, cmd: { type: "set_home", open: !homeOpen } };
 }
 
+// Navigating away from Atlas on desktop web closes the core's home_open so the clicked view renders
+// immediately instead of staying hidden behind AtlasPage. On a phone, core's home_open is untouched.
+export function desktopLeaveAtlasCmd(phone: boolean, homeOpen: boolean): { type: "set_home"; open: false } | null {
+  return !phone && homeOpen ? { type: "set_home", open: false } : null;
+}
+
 // Atlas's pi is not running yet (never started, or restored and not started): a phone shows Start
 // Atlas, which sends ATLAS_START.
 export const atlasNeedsStart = (status: string | undefined): boolean => !status || status === "not_started";

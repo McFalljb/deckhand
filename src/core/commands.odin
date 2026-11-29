@@ -1542,7 +1542,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if !c.open {
 			if !state.home_open do return {ok = true}, false
 			state.home_open = false
-			if state.focus_widget == "agent_input" do state.focus_widget = ""
+			if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {
+				state.focus_widget = ""
+			}
 			return {ok = true}, true
 		}
 		ht, sr := home_start(caller)

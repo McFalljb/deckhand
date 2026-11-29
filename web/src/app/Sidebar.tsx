@@ -17,7 +17,7 @@ import { Windowed, type WItem } from "./Windowed.tsx";
 import { infoItems, infoMenu, peekItem, renameItem } from "./SessionExtras.tsx";
 import { peekProps } from "./Peek.tsx";
 import { AtlasSidebarButton } from "./AtlasPage.tsx";
-import { atlasShown } from "./phone.ts";
+import { atlasShown, desktopLeaveAtlasCmd } from "./phone.ts";
 
 const SORTS = [
   ["recent", "Recent activity", "Sessions by recent activity"],
@@ -44,7 +44,23 @@ export function Sidebar({ width, onResize, forceSessions }: { width: number; onR
       </div>
       <div class="segmented left-tabs">
         {(["sessions", "files", "settings", "jobs"] as const).map((t) => (
-          <button type="button" class={(t === "settings" ? app.route.screen === "settings" : t === tab && app.route.screen !== "settings") ? "on" : ""} onClick={() => (t === "settings" ? app.go({ screen: "settings" }) : (app.route.screen === "settings" && app.go({ screen: "home" }), app.run({ type: "set_left_tab", tab: t })))}>
+          <button
+            type="button"
+            class={(t === "settings" ? app.route.screen === "settings" : t === tab && app.route.screen !== "settings") ? "on" : ""}
+            onClick={() => {
+              if (t === "settings") {
+                app.go({ screen: "settings" });
+              } else {
+                if (app.route.screen === "settings") {
+                  app.go({ screen: "home" });
+                } else {
+                  const closeAtlas = desktopLeaveAtlasCmd(app.phone, store.homeOpen);
+                  if (closeAtlas) void app.run(closeAtlas);
+                }
+                app.run({ type: "set_left_tab", tab: t });
+              }
+            }}
+          >
             {t[0].toUpperCase() + t.slice(1)}
           </button>
         ))}

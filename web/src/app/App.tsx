@@ -21,7 +21,7 @@ import { pairScreen } from "../ui/pair.ts";
 import { SettingsPage } from "./Settings.tsx";
 import { JobSheet } from "./JobSheet.tsx";
 import { Peek } from "./Peek.tsx";
-import { forgetTypingMode } from "./phone.ts";
+import { desktopLeaveAtlasCmd, forgetTypingMode } from "./phone.ts";
 import { storageGet, storageRemove } from "../ui/dom.ts";
 
 const PHONE = "(max-width: 760px)";
@@ -193,6 +193,8 @@ function Root() {
     setOverlay: (o) => setOverlayState((x) => ({ ...x, ...o })),
     route,
     go: (r) => {
+      const closeAtlas = desktopLeaveAtlasCmd(phone, link.store.homeOpen);
+      if (closeAtlas) void link.run(closeAtlas);
       const next = { ...route, ...r };
       const hash = next.screen === "session" && next.session ? `s/${next.session}` : next.screen === "deck" || next.screen === "jobs" || next.screen === "settings" ? next.screen : "";
       if (location.hash.slice(1) !== hash) location.hash = hash;

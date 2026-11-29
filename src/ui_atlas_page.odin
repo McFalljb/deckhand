@@ -110,27 +110,31 @@ Atlas_Page_State :: struct {
 	mouse:           bool, // mouse drag active in Atlas terminal
 	laid_out:        bool,
 	// Memory search
-	mem_field:       Text_Field,
-	mem_arena:       virtual.Arena,
-	mem_arena_init:  bool,
-	mem_hits:        [dynamic]Atlas_Mem_Hit,
-	mem_note:        string,
-	mem_error:       string,
-	mem_open_id:     string,
-	mem_open_body:   string,
-	mem_searched:    bool,
+	mem_field:           Text_Field,
+	mem_arena:           virtual.Arena,
+	mem_arena_init:      bool,
+	mem_open_arena:      virtual.Arena,
+	mem_open_arena_init: bool,
+	mem_hits:            [dynamic]Atlas_Mem_Hit,
+	mem_note:            string,
+	mem_error:           string,
+	mem_open_id:         string,
+	mem_open_body:       string,
+	mem_searched:        bool,
 	// Ledger cache
-	led_arena:       virtual.Arena,
-	led_arena_init:  bool,
-	led_loaded:      bool,
-	led_entries:     [dynamic]Atlas_Ledger_Entry,
-	led_changes:     [dynamic]Atlas_Ledger_Change,
-	led_status_msg:  string,
-	led_error:       string,
-	led_oob_count:   int,
-	led_checked:     bool,
+	led_arena:           virtual.Arena,
+	led_arena_init:      bool,
+	led_loaded:          bool,
+	led_entries:         [dynamic]Atlas_Ledger_Entry,
+	led_changes:         [dynamic]Atlas_Ledger_Change,
+	led_status_msg:      string,
+	led_error:           string,
+	led_oob_count:       int,
+	led_checked:         bool,
 	// Jobs drawn ids
-	job_ids:         [dynamic]string,
+	jobs_arena:          virtual.Arena,
+	jobs_arena_init:     bool,
+	job_ids:             [dynamic]string,
 }
 
 atlas_page: Atlas_Page_State = {
@@ -171,6 +175,16 @@ atlas_term_rect :: proc() -> (x, y, w, h: f32, ok: bool) {
 // ---- data loading (Memory & Ledger via client_run + jsonguard) ----
 
 @(private = "file")
+atlas_mem_open_reset_arena :: proc() -> runtime.Allocator {
+	if atlas_page.mem_open_arena_init do virtual.arena_destroy(&atlas_page.mem_open_arena)
+	_ = virtual.arena_init_growing(&atlas_page.mem_open_arena)
+	atlas_page.mem_open_arena_init = true
+	atlas_page.mem_open_id = ""
+	atlas_page.mem_open_body = ""
+	return virtual.arena_allocator(&atlas_page.mem_open_arena)
+}
+
+@(private = "file")
 atlas_mem_reset_arena :: proc() -> runtime.Allocator {
 	if atlas_page.mem_arena_init do virtual.arena_destroy(&atlas_page.mem_arena)
 	_ = virtual.arena_init_growing(&atlas_page.mem_arena)
@@ -179,9 +193,25 @@ atlas_mem_reset_arena :: proc() -> runtime.Allocator {
 	atlas_page.mem_hits = make([dynamic]Atlas_Mem_Hit, a)
 	atlas_page.mem_note = ""
 	atlas_page.mem_error = ""
-	atlas_page.mem_open_id = ""
-	atlas_page.mem_open_body = ""
+	_ = atlas_mem_open_reset_arena()
 	return a
+}
+
+@(private = "file")
+atlas_jobs_reset_arena :: proc() -> runtime.Allocator {
+	if atlas_page.jobs_arena_init do virtual.arena_destroy(&atlas_page.jobs_arena)
+	_ = virtual.arena_init_growing(&atlas_page.jobs_arena)
+	atlas_page.jobs_arena_init = true
+	a := virtual.arena_allocator(&atlas_page.jobs_arena)
+	atlas_page.job_ids = make([dynamic]string, a)
+	return a
+}
+
+@(private = "file")
+atlas_clear_atlas_focus :: proc() {
+	if strings.has_prefix(state.focus_widget, "atlas_") {
+		ui_do(core.Set_Focus{""})
+	}
 }
 
 @(private = "file")
@@ -217,7 +247,11 @@ atlas_memory_do_search :: proc() {
 		return
 	}
 	root, rok := v.(json.Object)
-	if !rok do return
+	if !rok {
+		atlas_page.mem_error = strings.clone("unexpected search response format", a)
+		app.redraw = true
+		return
+	}
 	if note, nok := root["note"].(json.String); nok {
 		atlas_page.mem_note = strings.clone(string(note), a)
 	}
@@ -246,32 +280,35 @@ atlas_memory_open_hit :: proc(idx: int) {
 	if idx < 0 || idx >= len(atlas_page.mem_hits) do return
 	hit := atlas_page.mem_hits[idx]
 	if atlas_page.mem_open_id == hit.id {
-		atlas_page.mem_open_id = ""
-		atlas_page.mem_open_body = ""
+		_ = atlas_mem_open_reset_arena()
 		app.redraw = true
 		return
 	}
 	r := client_run(core.Memory_Open{id = hit.id, before = 3, after = 3})
-	a := virtual.arena_allocator(&atlas_page.mem_arena)
+	oa := atlas_mem_open_reset_arena()
 	if !r.ok {
-		atlas_page.mem_open_id = hit.id
-		atlas_page.mem_open_body = strings.clone(r.error != "" ? r.error : "could not open hit", a)
+		atlas_page.mem_open_id = strings.clone(hit.id, oa)
+		atlas_page.mem_open_body = strings.clone(r.error != "" ? r.error : "could not open hit", oa)
 		app.redraw = true
 		return
 	}
 	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 12)
 	if jerr != nil {
-		atlas_page.mem_open_id = hit.id
-		atlas_page.mem_open_body = strings.clone("could not parse result", a)
+		atlas_page.mem_open_id = strings.clone(hit.id, oa)
+		atlas_page.mem_open_body = strings.clone("could not parse result", oa)
 		app.redraw = true
 		return
 	}
 	if root, rok := v.(json.Object); rok {
 		if body, bok := root["content"].(json.String); bok {
-			atlas_page.mem_open_id = hit.id
-			atlas_page.mem_open_body = strings.clone(string(body), a)
+			atlas_page.mem_open_id = strings.clone(hit.id, oa)
+			atlas_page.mem_open_body = strings.clone(string(body), oa)
+			app.redraw = true
+			return
 		}
 	}
+	atlas_page.mem_open_id = strings.clone(hit.id, oa)
+	atlas_page.mem_open_body = strings.clone("unexpected memory response format", oa)
 	app.redraw = true
 }
 
@@ -302,7 +339,11 @@ atlas_ledger_refresh :: proc() {
 		return
 	}
 	root, rok := v.(json.Object)
-	if !rok do return
+	if !rok {
+		atlas_page.led_error = strings.clone("unexpected ledger response format", a)
+		app.redraw = true
+		return
+	}
 	get_s :: proc(o: json.Object, k: string, a: runtime.Allocator) -> string {
 		if sv, ok := o[k].(json.String); ok do return strings.clone(string(sv), a)
 		return ""
@@ -459,6 +500,9 @@ atlas_page_layout :: proc() {
 	th := theme()
 	centre_w := centre_width()
 	show_inspector := atlas_page.inspector_open && centre_w >= px(640)
+	if !show_inspector {
+		atlas_clear_atlas_focus()
+	}
 
 	if clay.UI(clay.ID("atlas_page"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
@@ -870,7 +914,7 @@ atlas_tab_changes :: proc(w: f32) {
 @(private = "file")
 atlas_tab_jobs :: proc(w: f32) {
 	th := theme()
-	clear(&atlas_page.job_ids)
+	ja := atlas_jobs_reset_arena()
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		clay.Text("Scheduled Jobs", txt(th.text, WEIGHT_BOLD))
 		spacer()
@@ -881,7 +925,7 @@ atlas_tab_jobs :: proc(w: f32) {
 		return
 	}
 	for j, i in state.jobs {
-		append(&atlas_page.job_ids, j.id)
+		append(&atlas_page.job_ids, strings.clone(j.id, ja))
 		if clay.UI(clay.ID("atlas_job", u32(i)))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
 			backgroundColor = cc(th.bg_elevated),
@@ -994,12 +1038,18 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		else do ui_do(core.Start_Home{})
 	case .Toggle_Inspector:
 		atlas_page.inspector_open = !atlas_page.inspector_open
+		if !atlas_page.inspector_open {
+			atlas_clear_atlas_focus()
+		}
 	case .Notes:
 		action_run("setup")
 	case .Term:
 		if state.focus_widget != "agent_input" do ui_do(core.Set_Focus{"agent_input"})
 	case .Tab:
 		atlas_page.tab = Atlas_Tab(h.idx)
+		if atlas_page.tab != .Memory {
+			atlas_clear_atlas_focus()
+		}
 		if atlas_page.tab == .Changes || atlas_page.tab == .Skills_Mods {
 			atlas_ledger_refresh()
 		}

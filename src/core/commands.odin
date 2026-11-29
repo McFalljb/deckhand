@@ -395,9 +395,10 @@ Pi_Status_Update :: struct {
 	question: bool `cmd:"opt"`,
 	blockers: []string `cmd:"red=blockers,last"`,
 	// pi's model (a newer bridge; absent = not said: shown as none): its id, provider, thinking level
-	model:    string `cmd:"omit,codec=model_word"`,
-	provider: string `cmd:"omit,codec=model_word"`,
-	thinking: string `cmd:"omit,codec=model_word"`,
+	model:        string `cmd:"omit,codec=model_word"`,
+	provider:     string `cmd:"omit,codec=model_word"`,
+	thinking:     string `cmd:"omit,codec=model_word"`,
+	prompt_title: string `cmd:"omit,log=bytes,full"`, // optional first-line preview when a turn starts; redacted in prompt.submitted, never logged raw
 }
 
 // A pi tab's panels (docs/PROTOCOL.md §5). Only the tab's own bridge may
@@ -1247,7 +1248,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			gr, go_on, ch := confirm_gate(cmd, .Tab_Close, caller, c.confirm, fmt.tprintf(what, summary_title(s), session_project_name(s)))
 			if !go_on do return gr, ch
 		}
-		close_session(s.id, caller)
+		close_session(s.id, caller, caller.kind == .UI ? "user" : "closed")
 		return {ok = true}, true
 	case New_Shell_Tab:
 		s := find_session(c.session)
@@ -1288,6 +1289,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		drop_term(tab.id)
 		forget_confirmations_for(tab.id)
 		socket_forget_tab(tab.id)
+		events_forget_tab(tab.id)
 		tab_clear_panels(tab)
 		delete(tab.panels)
 		prog_summary_free(&tab.prog)
@@ -1856,6 +1858,16 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			else do claude_recheck()
 		}
 		if _, is_pi := tab.kind.(Pi_Tab); is_pi && c.exit.known && c.exit.code == 127 do pi_recheck()
+		emit_event(Tab_Exited_Event{
+			session_id    = ts.id,
+			tab_id        = tab.id,
+			kind          = tab_kind_name(tab.kind),
+			harness       = event_tab_harness(tab^),
+			has_exit_code = c.exit.known && c.exit.signal == 0,
+			exit_code     = c.exit.code,
+			signal        = c.exit.known ? c.exit.signal : 0,
+			ts            = time.now(),
+		})
 		return {ok = true}, true
 	case Pi_Restart:
 		s, tab := pi_tab(c.tab_id)
@@ -1917,6 +1929,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		notify_pi_status(ps, tab, c.agent, c.waiting, c.question) // the bell (notify.odin)
 		status_bridge_report(ps, tab, c.agent) // unseen, and when (agent_status.odin)
 		was := tab.agent
+		was_waiting := tab.waiting
 		tab.agent = c.agent
 		tab.waiting = c.waiting
 		tab.question = c.question
@@ -1929,6 +1942,45 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// (the bridge publishes them again after it reconnects)
 		if c.agent == .Unknown do tab_clear_panels(tab)
 		comments_bridge_status(ps, was, c.agent) // pending comments: the bridge went away, or is back
+		// Semantic events: prompt.submitted when a turn starts from idle (or carries an explicit
+		// prompt_title), never on bridge reconnect (.Unknown -> .Working) or error retry alone;
+		// turn.finished when a working turn ends or pauses for input.
+		if (was == .Idle && c.agent == .Working) || (c.agent == .Working && c.prompt_title != "") {
+			emit_event(Prompt_Submitted_Event{
+				session_id = ps.id,
+				tab_id     = tab.id,
+				harness    = "pi",
+				title      = prompt_preview(c.prompt_title),
+				ts         = time.now(),
+			})
+		} else if was == .Working && c.agent == .Idle {
+			emit_event(Turn_Finished_Event{
+				session_id = ps.id,
+				tab_id     = tab.id,
+				harness    = "pi",
+				status     = "idle",
+				question   = c.question,
+				ts         = time.now(),
+			})
+		} else if was == .Working && c.agent == .Error {
+			emit_event(Turn_Finished_Event{
+				session_id = ps.id,
+				tab_id     = tab.id,
+				harness    = "pi",
+				status     = "error",
+				question   = c.question,
+				ts         = time.now(),
+			})
+		} else if was == .Working && !was_waiting && c.waiting {
+			emit_event(Turn_Finished_Event{
+				session_id = ps.id,
+				tab_id     = tab.id,
+				harness    = "pi",
+				status     = "waiting",
+				question   = c.question,
+				ts         = time.now(),
+			})
+		}
 		return {ok = true}, true
 	case Panel_Set:
 		_, tab := pi_tab(c.tab_id)
@@ -2102,6 +2154,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			session_panes_init(&s)
 			append(&state.open_sessions, s)
 			state.home = s.id
+			emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
 			return {ok = true, created_id = s.id}, true
 		}
 		p := find_project(c.project_id)
@@ -2132,6 +2185,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		restore_tabs(&s, c.tabs, c.layout, c.pi_pane, c.pi_active)
 		if s.active_tab == 0 do session_show_tab(&s, s.tabs[0].id)
 		append(&state.open_sessions, s)
+		emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
 		return {ok = true, created_id = s.id}, true
 	}
 	return fail("unknown command"), false
@@ -2470,6 +2524,7 @@ home_start :: proc(caller: Caller) -> (^Tab, Result) {
 		session_panes_init(&s)
 		append(&state.open_sessions, s)
 		state.home = s.id
+		emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
 	}
 	hs := home_session()
 	ht := session_pi_tab(hs)
@@ -2502,22 +2557,26 @@ files_session_close_if_empty :: proc(id: u64, caller: Caller) -> bool {
 		s.active_tab = 0
 		return false
 	}
-	close_session(id, caller)
+	close_session(id, caller, "empty")
 	return true
 }
 
 // Stops an open session's tabs and removes it (and its pending
 // confirmations); the current session moves to the last other open one.
 @(private = "file")
-close_session :: proc(id: u64, caller: Caller) {
+close_session :: proc(id: u64, caller: Caller, reason := "") {
 	s := find_session(id)
 	if s == nil do return
+	closed_project := s.project_id
+	closed_harness := event_session_harness(s)
+	closed_is_chat := open_session_is_chat(s)
 	for &tab in s.tabs {
 		claude_tab_gone(&tab)
 		tab_free_kind(&tab)
 		drop_term(tab.id)
 		forget_confirmations_for(tab.id)
 		socket_forget_tab(tab.id)
+		events_forget_tab(tab.id)
 		tab_clear_panels(&tab)
 		delete(tab.panels)
 		prog_summary_free(&tab.prog)
@@ -2540,6 +2599,7 @@ close_session :: proc(id: u64, caller: Caller) {
 			break
 		}
 	}
+	emit_session_closed(id, closed_project, closed_harness, closed_is_chat, reason)
 }
 
 forget_confirmations_for :: proc(tab_id: u64) {
@@ -2770,6 +2830,7 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 	append(&s.tabs, tab)
 	session_panes_init(&s)
 	append(&state.open_sessions, s)
+	emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
 	focus_session(s.id, {kind = .Internal}) // a new session: nothing restored in it to start
 	return {ok = true, created_id = s.id}, true
 }

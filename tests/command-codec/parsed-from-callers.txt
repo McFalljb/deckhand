@@ -428,6 +428,7 @@ Pi_Session_Update.tab_id
 Pi_Status_Update.agent
 Pi_Status_Update.blockers
 Pi_Status_Update.model
+Pi_Status_Update.prompt_title
 Pi_Status_Update.provider
 Pi_Status_Update.question
 Pi_Status_Update.tab_id

@@ -811,9 +811,11 @@ Request_Msg :: struct {
 	core:    string, // a hub hello: its core's id (a core is not its own hub)
 	op, arg: string, // a web-admin hello (`deckhand-core-serve web`): what to do, and its argument
 	command: Command, // command, pi.session, pi.status
-	session: u64, // subscribe filter: an open session id (0 = all)
-	tab_id:  u64, // subscribe filter: a tab id (0 = all)
-	result:  Result, // result (a bridge answering Deckhand): ok and error only
+	session:   u64, // subscribe filter: an open session id (0 = all)
+	tab_id:    u64, // subscribe filter: a tab id (0 = all)
+	since:     u64, // subscribe replay cursor: replay buffered events with seq > since
+	has_since: bool, // true when subscribe explicitly carried "since" (since: 0 replays from seq 1; omitted = live only)
+	result:    Result, // result (a bridge answering Deckhand): ok and error only
 	request_id: u64, // cancel: the request (one of this connection's) to end
 }
 
@@ -862,6 +864,10 @@ parse_request :: proc(line: string, allocator := context.allocator) -> (m: Reque
 	case "subscribe":
 		m.session = opt_u64(&r, "session")
 		m.tab_id = opt_u64(&r, "tab_id")
+		if _, has := obj["since"]; has {
+			m.has_since = true
+			m.since = get_u64(&r, "since")
+		}
 	case "unsubscribe":
 	case "cancel":
 		m.request_id = get_u64(&r, "request_id")

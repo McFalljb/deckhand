@@ -876,6 +876,7 @@ claude_open_session :: proc(p: ^Project, cwd, resume: string, args: []string, ca
 		return r, false
 	}
 	session_show_tab(s, r.created_id)
+	emit_session_opened(s)
 	return {ok = true, created_id = id}, true
 }
 
@@ -931,6 +932,7 @@ claude_restore_session :: proc(p: ^Project, c: Restore_Session) -> (Result, bool
 	s.id = new_id()
 	if s.active_tab == 0 do session_show_tab(&s, s.tabs[0].id)
 	append(&state.open_sessions, s)
+	emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
 	return {ok = true, created_id = s.id}, true
 }
 
@@ -1199,6 +1201,13 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			rt.enter_due = {} // a submission since a paste: its Enter is not due any more
 			claude_rt[tab.id] = rt
 			claude_work_submitted(tab) // finished subagents leave its panel
+			emit_event(Prompt_Submitted_Event{
+				session_id = ts.id,
+				tab_id     = tab.id,
+				harness    = harness_word(ct.harness),
+				title      = prompt_preview(c.title),
+				ts         = time.now(),
+			})
 			if r, _ := claude_record(ct.session_id); r != nil {
 				r.used = time.now()._nsec / 1e9 // its row's "last active"
 				if r.title == "" && c.title != "" do r.title = strings.clone(cut_utf8(strings.trim_space(one_line(c.title, context.temp_allocator)), CLAUDE_TITLE_MAX))
@@ -1207,7 +1216,28 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		case "idle", "error":
 			ct.turn = .Idle // StopFailure ends the turn too
 			if harness_is_codex(ct.harness) do usage_codex_turn_ended(ct.account) // its usage read soon after (usage.odin)
-		case "waiting":       ct.turn = .Waiting
+			if !c.idle_prompt && (was == .Working || was == .Waiting) {
+				emit_event(Turn_Finished_Event{
+					session_id = ts.id,
+					tab_id     = tab.id,
+					harness    = harness_word(ct.harness),
+					status     = c.state,
+					question   = c.question,
+					ts         = time.now(),
+				})
+			}
+		case "waiting":
+			ct.turn = .Waiting
+			if was == .Working {
+				emit_event(Turn_Finished_Event{
+					session_id = ts.id,
+					tab_id     = tab.id,
+					harness    = harness_word(ct.harness),
+					status     = "waiting",
+					question   = c.question,
+					ts         = time.now(),
+				})
+			}
 		case:                 return fail("state must be submitted, idle, error or waiting"), false
 		}
 		return {ok = true}, ct.turn != was || ended

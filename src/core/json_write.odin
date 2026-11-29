@@ -552,6 +552,7 @@ event_json :: proc(ev: Event, full := false) -> string {
 	switch e in ev {
 	case Command_Event:
 		kv_str(&w, "event", "command")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
 		kv_u64(&w, "request_id", e.request_id)
 		kv_str(&w, "caller", caller_kind_name(e.caller.kind))
 		if e.caller.tab_id != 0 do kv_u64(&w, "caller_tab_id", e.caller.tab_id)
@@ -564,6 +565,7 @@ event_json :: proc(ev: Event, full := false) -> string {
 		write_result(&b, e.result, redact = true)
 	case Finished_Event:
 		kv_str(&w, "event", "finished")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
 		kv_u64(&w, "request_id", e.request_id)
 		key(&w, "result")
 		r := e.result
@@ -571,9 +573,71 @@ event_json :: proc(ev: Event, full := false) -> string {
 		write_result(&b, r, redact = true)
 	case Job_Event:
 		return job_event_json(e)
+	case Tab_Status_Event:
+		kv_str(&w, "event", "tab.status_changed")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_u64(&w, "session_id", e.session_id)
+		kv_u64(&w, "tab_id", e.tab_id)
+		if e.harness != "" do kv_str(&w, "harness", e.harness)
+		kv_str(&w, "from", e.from)
+		kv_str(&w, "to", e.to)
+		if e.reason != "" do kv_str(&w, "reason", e.reason)
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Turn_Finished_Event:
+		kv_str(&w, "event", "turn.finished")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_u64(&w, "session_id", e.session_id)
+		kv_u64(&w, "tab_id", e.tab_id)
+		if e.harness != "" do kv_str(&w, "harness", e.harness)
+		kv_str(&w, "status", e.status)
+		if e.question do kv_bool(&w, "question", true)
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Tab_Exited_Event:
+		kv_str(&w, "event", "tab.exited")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_u64(&w, "session_id", e.session_id)
+		kv_u64(&w, "tab_id", e.tab_id)
+		if e.kind != "" do kv_str(&w, "kind", e.kind)
+		if e.harness != "" do kv_str(&w, "harness", e.harness)
+		if e.has_exit_code {
+			key(&w, "exit_code")
+			strings.write_int(&b, e.exit_code)
+		}
+		if e.signal > 0 do kv_u64(&w, "signal", u64(e.signal))
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Session_Opened_Event:
+		kv_str(&w, "event", "session.opened")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_u64(&w, "session_id", e.session_id)
+		kv_u64(&w, "project_id", e.project_id)
+		if e.harness != "" do kv_str(&w, "harness", e.harness)
+		kv_bool(&w, "is_chat", e.is_chat)
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Session_Closed_Event:
+		kv_str(&w, "event", "session.closed")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_u64(&w, "session_id", e.session_id)
+		kv_u64(&w, "project_id", e.project_id)
+		if e.harness != "" do kv_str(&w, "harness", e.harness)
+		kv_bool(&w, "is_chat", e.is_chat)
+		if e.reason != "" do kv_str(&w, "reason", e.reason)
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Prompt_Submitted_Event:
+		kv_str(&w, "event", "prompt.submitted")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_u64(&w, "session_id", e.session_id)
+		kv_u64(&w, "tab_id", e.tab_id)
+		if e.harness != "" do kv_str(&w, "harness", e.harness)
+		if e.title != "" do kv_str(&w, "title", e.title)
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
 	}
 	obj_end(&w)
 	return strings.to_string(b)
+}
+
+// Gap notice when subscribe's `since` falls behind the replay ring.
+missed_event_json :: proc(from, to: u64) -> string {
+	return fmt.tprintf(`{{"v":%d,"type":"event","event":"missed","from":%d,"to":%d}}`, PROTOCOL_VERSION, from, to)
 }
 
 // Panel rows as pi-kit's Line: {text, tone?, head?}.

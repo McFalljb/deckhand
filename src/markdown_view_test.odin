@@ -132,6 +132,7 @@ markdown_link_confirmations_for_pi :: proc(t: ^testing.T) {
 	doc := strings.builder_make(context.temp_allocator)
 	for u in URLS do fmt.sbprintf(&doc, "[x](%s)\n\n", u)
 	_, tab := md_setup(t, "a.md", strings.to_string(doc))
+	core.events_reset()
 	saved := core.window.test_event
 	defer core.window.test_event = saved
 	core.window.test_event = proc(ev: core.Event) {

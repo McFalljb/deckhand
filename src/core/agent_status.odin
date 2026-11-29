@@ -434,6 +434,18 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 			}
 		}
 		prog_summary_set(&tab.prog, c.summary)
+		// OSC 7501 turn.finished fallback for agent tabs without active hooks (e.g. Agy, plain Codex).
+		if ct, is_claude := tab.kind.(Claude_Tab); is_claude && ct.turn == .Unknown && was == .Working && now != .Working {
+			switch now {
+			case .Idle, .Done:
+				emit_event(Turn_Finished_Event{session_id = s.id, tab_id = tab.id, harness = harness_word(ct.harness), status = "idle", question = c.summary.kind == .Question, ts = time.now()})
+			case .Blocked:
+				emit_event(Turn_Finished_Event{session_id = s.id, tab_id = tab.id, harness = harness_word(ct.harness), status = "waiting", question = c.summary.kind == .Question, ts = time.now()})
+			case .Error:
+				emit_event(Turn_Finished_Event{session_id = s.id, tab_id = tab.id, harness = harness_word(ct.harness), status = "error", ts = time.now()})
+			case .Working, .None:
+			}
+		}
 		return {ok = true}, changed
 	case Set_Unread:
 		if c.tab_id != 0 {
@@ -662,6 +674,7 @@ status_since_sweep :: proc(now := time.Time{}) {
 	for &s in state.open_sessions {
 		if s.machine != 0 do continue
 		for &t in s.tabs {
+			event_check_tab_status(&s, &t, now)
 			k := status_key(tab_status_view(t))
 			if k == t.status_key do continue
 			t.status_key, t.status_since = k, now

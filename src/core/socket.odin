@@ -39,6 +39,11 @@ SOCKET_HELLO_MAX :: 4096 // the same, before hello
 socket_hello_ms := 5000 // a connection must say hello within this (tests lower it)
 socket_max_conns := 64 // connections beyond this are refused (tests lower it)
 socket_out_cap := 4 << 20 // bytes queued for one connection before its subscription drops (tests lower it)
+EVENT_RING_CAP :: 1024 // recent events kept for subscribe since=<seq> replay
+EVENT_RING_MAX_BYTES :: 4 * 1024 * 1024 // total byte cap across buffered ring entries
+EVENT_RING_ENTRY_MAX :: 256 * 1024 // single event line larger than this is not stored verbatim in the ring
+event_ring_cap := EVENT_RING_CAP // tests lower it
+event_ring_max_bytes := EVENT_RING_MAX_BYTES // tests lower it
 
 @(private = "file")
 Token_Entry :: struct {
@@ -107,6 +112,20 @@ Bridge_Call :: struct {
 	conn:       u64,
 }
 
+// One buffered event in the bounded replay ring (srv.mu). Self-contained so
+// subscribe replay on a reader thread never touches main-thread State.
+@(private = "file")
+Ring_Event :: struct {
+	seq:         u64,
+	line:        string, // heap-allocated redacted JSON line; "" for private Finished_Event
+	origin_ref:  u64,    // token ref that caused this event (0 = none)
+	caller_tab:  u64,    // Command_Event caller tab_id (0 = none)
+	tabs:        [3]u64, // associated tab ids for visibility and filtering
+	sessions:    [2]u64, // associated session ids for visibility and filtering
+	filterable:  bool,   // true for Command_Event and semantic events; false for Finished_Event/Job_Event
+	private:     bool,   // private Finished_Event: never replayed to subscribers
+}
+
 @(private = "file")
 Server :: struct {
 	mu:           sync.Mutex,
@@ -120,6 +139,11 @@ Server :: struct {
 	origins:      map[u64]Origin, // request id -> the connection that sent it
 	bridge_calls: map[string]Bridge_Call, // our request id on a bridge -> the command waiting for it
 	tab_session:  map[u64]u64, // tab -> open session, kept from State (ids are never reused)
+	ring:         [dynamic]Ring_Event, // bounded circular replay ring (event_ring_cap, event_ring_max_bytes)
+	ring_head:    int, // index of the oldest entry in ring
+	ring_count:   int, // number of live entries in ring
+	ring_bytes:   int, // total bytes of Ring_Event.line currently stored in ring
+	ring_last_seq: u64, // highest seq pushed into the ring
 	claude_pids:  map[u64]i32, // a Claude tab -> its process (the login shell that execs claude): its token's hellos must come from below it
 	// tokens.json (keep_sessions; socket_tokens_enable): tabs whose process lives in the holder
 	tok_on:       bool,
@@ -223,6 +247,9 @@ socket_stop :: proc(pump: proc() = nil) {
 	delete(srv.path)
 	srv.path = ""
 	srv.running = false
+	event_ring_cap = EVENT_RING_CAP
+	event_ring_max_bytes = EVENT_RING_MAX_BYTES
+	socket_ring_reset()
 }
 
 // A fresh random token for `caller` (64 hex chars). Never logged or put in
@@ -355,30 +382,248 @@ socket_forget_tab :: proc(tab_id: u64) {
 
 // ---- events (main thread) ----
 
-socket_publish :: proc(ev: Event) {
-	if !srv.running do return
-	line := event_json(ev)
+// Clears and frees the replay ring (srv.mu held).
+@(private = "file")
+ring_clear_locked :: proc() {
+	if len(srv.ring) > 0 {
+		for i in 0 ..< srv.ring_count {
+			idx := (srv.ring_head + i) % len(srv.ring)
+			delete(srv.ring[idx].line, runtime.heap_allocator())
+			srv.ring[idx] = {}
+		}
+	}
+	clear(&srv.ring)
+	srv.ring_head = 0
+	srv.ring_count = 0
+	srv.ring_bytes = 0
+	srv.ring_last_seq = 0
+}
+
+// Clears the replay ring and cached tab->session map (called by events_reset / socket_stop).
+socket_ring_reset :: proc() {
+	sync.lock(&srv.mu)
+	ring_clear_locked()
+	clear(&srv.tab_session)
+	sync.unlock(&srv.mu)
+}
+
+// Builds a self-contained Ring_Event for filtering, visibility, and bounded replay.
+@(private = "file")
+event_to_ring :: proc(ev: Event, line: string, origin_ref: u64) -> Ring_Event {
+	re := Ring_Event{
+		seq        = event_seq_of(ev),
+		origin_ref = origin_ref,
+	}
+	switch e in ev {
+	case Command_Event:
+		re.filterable = true
+		re.caller_tab = e.caller.tab_id
+		re.tabs = {command_tab(e.command), e.caller.tab_id, 0}
+		re.sessions = {command_session(e.command), 0}
+		#partial switch _ in e.command {
+		case New_Shell_Tab, Browser_Open, Show_File: re.tabs[2] = e.result.created_id
+		case New_Chat, Open_Session_Cmd:             re.sessions[1] = e.result.created_id
+		}
+	case Finished_Event:
+		re.private = e.private
+	case Job_Event:
+	case Tab_Status_Event:
+		re.filterable = true
+		re.tabs[0] = e.tab_id
+		re.sessions[0] = e.session_id
+	case Turn_Finished_Event:
+		re.filterable = true
+		re.tabs[0] = e.tab_id
+		re.sessions[0] = e.session_id
+	case Tab_Exited_Event:
+		re.filterable = true
+		re.tabs[0] = e.tab_id
+		re.sessions[0] = e.session_id
+	case Prompt_Submitted_Event:
+		re.filterable = true
+		re.tabs[0] = e.tab_id
+		re.sessions[0] = e.session_id
+	case Session_Opened_Event:
+		re.filterable = true
+		re.sessions[0] = e.session_id
+	case Session_Closed_Event:
+		re.filterable = true
+		re.sessions[0] = e.session_id
+	}
+	// Never store private Finished_Event payloads in the public replay ring.
+	if re.seq != 0 && !re.private && line != "" {
+		re.line = strings.clone(line, runtime.heap_allocator())
+	}
+	return re
+}
+
+// Evicts the oldest entry from the circular replay ring (srv.mu held, ring_count > 0).
+@(private = "file")
+ring_pop_oldest_locked :: proc() {
+	oldest := &srv.ring[srv.ring_head]
+	srv.ring_bytes -= len(oldest.line)
+	delete(oldest.line, runtime.heap_allocator())
+	oldest^ = {}
+	srv.ring_head = (srv.ring_head + 1) % len(srv.ring)
+	srv.ring_count -= 1
+}
+
+// Pushes one Ring_Event into the bounded circular ring (srv.mu held).
+// Enforces both entry count (event_ring_cap) and total byte (event_ring_max_bytes) bounds.
+@(private = "file")
+ring_push_locked :: proc(re_in: Ring_Event) {
+	re := re_in
+	cap := max(event_ring_cap, 1)
+	if srv.ring.allocator.procedure == nil {
+		srv.ring = make([dynamic]Ring_Event, cap, cap, runtime.heap_allocator())
+	} else if len(srv.ring) != cap {
+		// Cap changed (tests): clear and resize to the new capacity.
+		for i in 0 ..< srv.ring_count {
+			idx := (srv.ring_head + i) % len(srv.ring)
+			delete(srv.ring[idx].line, runtime.heap_allocator())
+			srv.ring[idx] = {}
+		}
+		srv.ring_head = 0
+		srv.ring_count = 0
+		srv.ring_bytes = 0
+		resize(&srv.ring, cap)
+	}
+	// Unusually huge single events (e.g. > 256 KiB) are not stored verbatim in the replay ring;
+	// live delivery still sends them directly, while replay skips the oversized payload.
+	if len(re.line) > EVENT_RING_ENTRY_MAX {
+		delete(re.line, runtime.heap_allocator())
+		re.line = ""
+	}
+	max_b := max(event_ring_max_bytes, 1)
+	for srv.ring_count > 0 && (srv.ring_count >= cap || srv.ring_bytes + len(re.line) > max_b) {
+		ring_pop_oldest_locked()
+	}
+	if len(re.line) <= max_b {
+		idx := (srv.ring_head + srv.ring_count) % len(srv.ring)
+		srv.ring[idx] = re
+		srv.ring_count += 1
+		srv.ring_bytes += len(re.line)
+	} else {
+		// Single event exceeds the configured byte cap: drop its payload so ring_bytes stays bounded.
+		delete(re.line, runtime.heap_allocator())
+	}
+	if re.seq > srv.ring_last_seq do srv.ring_last_seq = re.seq
+}
+
+// Visibility check for a Ring_Event under srv.mu (reader thread safe, never touches State).
+@(private = "file")
+ring_visible_to :: proc(re: Ring_Event, subscriber: Caller) -> bool {
+	if subscriber.tab_id == 0 do return true
+	if !re.filterable do return true
+	if re.caller_tab != 0 && re.caller_tab == subscriber.tab_id do return false
+	sub_sess := srv.tab_session[subscriber.tab_id]
+	for t in re.tabs do if t != 0 {
+		if t == subscriber.tab_id do return false
+		if sub_sess != 0 && srv.tab_session[t] == sub_sess do return false
+	}
+	if sub_sess != 0 {
+		for s in re.sessions do if s != 0 && s == sub_sess do return false
+	}
+	return true
+}
+
+// Subscription filter check for a Ring_Event under srv.mu.
+@(private = "file")
+ring_matches :: proc(c: ^Conn, re: Ring_Event) -> bool {
+	session, tab := c.sub_session, c.sub_tab
+	if c.caller.kind == .Panel {
+		// its own session only; a tab Deckhand does not know (yet) sees nothing
+		own, known := srv.tab_session[c.caller.tab_id]
+		if !known || own == 0 do return false
+		session, tab = own, 0
+	}
+	if session == 0 && tab == 0 do return true
+	if !re.filterable do return false // finished and job events only go to unfiltered subscribers
+	for t in re.tabs do if t != 0 {
+		if tab != 0 && t == tab do return true
+		if session != 0 && srv.tab_session[t] == session do return true
+	}
+	if session != 0 do for s in re.sessions do if s == session do return true
+	return false
+}
+
+// Replays buffered events with seq > since to `c` (srv.mu held, atomically with c.subscribed = true).
+// Explicit since == 0 replays from seq 1. If since > ring_last_seq (core restarted and reset its
+// sequence epoch), sends a `missed` notice and replays all visible matching events in the new run.
+@(private = "file")
+ring_replay_locked :: proc(c: ^Conn, since: u64) {
+	cur := srv.ring_last_seq
+	if since == cur do return // up to date (including since == 0 when cur == 0)
+	n := srv.ring_count
+	replay_after := since
+	if since > cur {
+		// Core restarted (sequence epoch reset): notify client and replay current ring.
+		if !conn_push(c, missed_event_json(1, max(cur, 1))) {
+			c.subscribed = false
+			conn_push(c, `{"v":1,"type":"event","event":"dropped","error":"subscriber too slow: events dropped and subscription ended; subscribe again"}`, force = true)
+			return
+		}
+		if cur == 0 || n == 0 do return
+		replay_after = 0
+	} else {
+		if n == 0 {
+			if !conn_push(c, missed_event_json(since + 1, cur)) {
+				c.subscribed = false
+				conn_push(c, `{"v":1,"type":"event","event":"dropped","error":"subscriber too slow: events dropped and subscription ended; subscribe again"}`, force = true)
+			}
+			return
+		}
+		oldest_seq := srv.ring[srv.ring_head].seq
+		if oldest_seq > since + 1 {
+			if !conn_push(c, missed_event_json(since + 1, oldest_seq - 1)) {
+				c.subscribed = false
+				conn_push(c, `{"v":1,"type":"event","event":"dropped","error":"subscriber too slow: events dropped and subscription ended; subscribe again"}`, force = true)
+				return
+			}
+		}
+	}
+	for i in 0 ..< n {
+		re := srv.ring[(srv.ring_head + i) % len(srv.ring)]
+		if re.seq <= replay_after do continue
+		if re.private || re.line == "" do continue // private or oversized event never goes to subscribers
+		if re.origin_ref != 0 && c.ref == re.origin_ref do continue // its own event
+		if !ring_visible_to(re, c.caller) || !ring_matches(c, re) do continue
+		if !conn_push(c, re.line) {
+			c.subscribed = false
+			conn_push(c, `{"v":1,"type":"event","event":"dropped","error":"subscriber too slow: events dropped and subscription ended; subscribe again"}`, force = true)
+			return
+		}
+	}
+}
+
+socket_publish :: proc(ev: Event, pre_line := "") {
+	line := pre_line != "" ? pre_line : event_json(ev)
 	request_id: u64
 	fin, private := false, false
 	switch e in ev {
 	case Command_Event:  request_id = e.request_id
 	case Finished_Event: request_id, fin, private = e.request_id, true, e.private
-	case Job_Event:
+	case Job_Event, Tab_Status_Event, Turn_Finished_Event, Tab_Exited_Event, Session_Opened_Event, Session_Closed_Event, Prompt_Submitted_Event:
 	}
-	if private do line = event_json(ev, full = true) // its requester's only (below)
+	full_line := private ? event_json(ev, full = true) : line // its requester's only (below)
 	sync.lock(&srv.mu)
 	defer sync.unlock(&srv.mu)
 	for s in state.open_sessions do for t in s.tabs do srv.tab_session[t.id] = s.id
 	origin, has_origin := srv.origins[request_id]
+	re := event_to_ring(ev, line, has_origin ? origin.ref : 0)
+	// Record tab->session from semantic events too, in case the tab already closed.
+	if re.tabs[0] != 0 && re.sessions[0] != 0 do srv.tab_session[re.tabs[0]] = re.sessions[0]
+	if re.seq != 0 do ring_push_locked(re)
+	if !srv.running do return
 	for c in srv.conns {
 		if c.ref == 0 do continue
 		if fin && has_origin && c.id == origin.conn {
-			conn_push(c, line, force = true) // completes this connection's own pending request
+			conn_push(c, full_line, force = true) // completes this connection's own pending request
 			continue
 		}
 		if !c.subscribed || private do continue // a web page's content goes to its requester only
 		if has_origin && c.ref == origin.ref do continue // its own event
-		if !event_visible_to(ev, c.caller) || !event_matches(c, ev) do continue
+		if !event_visible_to(ev, c.caller) || !ring_visible_to(re, c.caller) || !ring_matches(c, re) do continue
 		if !conn_push(c, line) {
 			c.subscribed = false
 			conn_push(c, `{"v":1,"type":"event","event":"dropped","error":"subscriber too slow: events dropped and subscription ended; subscribe again"}`, force = true)
@@ -391,28 +636,7 @@ socket_publish :: proc(ev: Event) {
 // only ever see their own session.
 @(private = "file")
 event_matches :: proc(c: ^Conn, ev: Event) -> bool {
-	session, tab := c.sub_session, c.sub_tab
-	if c.caller.kind == .Panel {
-		// its own session only; a tab Deckhand does not know (yet) sees nothing
-		own, known := srv.tab_session[c.caller.tab_id]
-		if !known || own == 0 do return false
-		session, tab = own, 0
-	}
-	if session == 0 && tab == 0 do return true
-	e, ok := ev.(Command_Event)
-	if !ok do return false // finished events only go to unfiltered subscribers
-	tabs := [3]u64{command_tab(e.command), e.caller.tab_id, 0}
-	sessions := [2]u64{command_session(e.command), 0}
-	#partial switch _ in e.command {
-	case New_Shell_Tab, Browser_Open, Show_File: tabs[2] = e.result.created_id
-	case New_Chat, Open_Session_Cmd:    sessions[1] = e.result.created_id
-	}
-	for t in tabs do if t != 0 {
-		if tab != 0 && t == tab do return true
-		if session != 0 && srv.tab_session[t] == session do return true
-	}
-	if session != 0 do for s in sessions do if s == session do return true
-	return false
+	return ring_matches(c, event_to_ring(ev, "", 0))
 }
 
 // The tab or open session a command targets (0 = none).
@@ -903,8 +1127,10 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 	case "subscribe":
 		sync.lock(&srv.mu)
 		c.subscribed, c.sub_session, c.sub_tab = true, m.session, m.tab_id
+		cur_seq := srv.ring_last_seq
+		conn_push(c, reply_json(m.id, {ok = true, data = fmt.tprintf(`{{"seq":%d}}`, cur_seq)}), force = true)
+		if m.has_since do ring_replay_locked(c, m.since)
 		sync.unlock(&srv.mu)
-		conn_push(c, reply_json(m.id, {ok = true}), force = true)
 	case "unsubscribe":
 		sync.lock(&srv.mu)
 		c.subscribed = false

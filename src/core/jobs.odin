@@ -255,6 +255,7 @@ JOBS_ENV_WAIT :: 10 // seconds
 
 // The event the notification centre consumes (and any subscriber).
 Job_Event :: struct {
+	seq:                                                      u64,
 	job, title, status, headline, run, run_dir, summary_path: string,
 	scheduled_at:                                             i64,
 	needs_you:                                                []string,
@@ -1743,7 +1744,9 @@ job_runs_json :: proc(j: ^Job, limit: int) -> string {
 // The job.finished event's JSON.
 job_event_json :: proc(e: Job_Event) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"v":%d,"type":"event","event":"job.finished","job":`, PROTOCOL_VERSION)
+	fmt.sbprintf(&b, `{{"v":%d,"type":"event","event":"job.finished"`, PROTOCOL_VERSION)
+	if e.seq != 0 do fmt.sbprintf(&b, `,"seq":%d`, e.seq)
+	strings.write_string(&b, `,"job":`)
 	json_quote(&b, e.job)
 	pairs := [?][2]string{{"title", e.title}, {"status", e.status}, {"headline", e.headline}, {"run", e.run}, {"run_dir", e.run_dir}, {"summary_path", e.summary_path}}
 	for p in pairs {

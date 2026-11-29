@@ -167,16 +167,19 @@ jobs:
           mkdir -p build
           scripts/build-zstd.sh # the zstd decoder the core links (src/zstd)
           scripts/build-sqlite.sh # SQLite the core links, read only (src/sqlite)
+          scripts/build-lua.sh # Lua 5.4.7 for `deckhand do` (src/lua_sandbox)
           opt=-o:speed
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then opt=-o:none; fi
           odin build src/coremain -out:build/deckhand-core-serve "$opt"
           odin build src/holder -out:build/deckhand-core "$opt"
           odin build src/holder -out:build/deckhand-core-hooks -define:DECKHAND_TEST_HOOKS=true
-      - name: Wire and trust tests
+          odin build tools/deckhand-cli -out:build/deckhand-cli "$opt"
+      - name: Wire, trust and lua_sandbox tests
         run: |
           odin test src/holderwire -out:build/holderwire-tests
           odin test src/corewire -out:build/corewire-tests
           odin test src/trust -out:build/trust-tests
+          odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
       - name: The session holder's tests (spawn, offsets, tails, re-exec under load, the keeper)
         run: TMPDIR="$RUNNER_TEMP" odin test src/holder -out:build/holder-tests
       - name: The core's unit tests

@@ -48,6 +48,13 @@ MOD_CAP_NAMES := [Mod_Cap]string {
 	.Harness_Overlay = "harness_overlay",
 }
 
+mod_cap_from_name :: proc(name: string) -> (Mod_Cap, bool) {
+	for cap in Mod_Cap {
+		if MOD_CAP_NAMES[cap] == name do return cap, true
+	}
+	return .Display, false
+}
+
 // Generic command in the mod.<mod_id>.<action> namespace.
 // cmd_type is written as the top-level JSON "type" (never a duplicate field).
 // args is raw JSON (object), capped at MOD_ARGS_MAX, and ALWAYS redacted to args_bytes
@@ -199,7 +206,9 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 mod_caller_effective_caps :: proc(caller: Caller) -> (caps: Mod_Caps, alive: bool) {
 	if caller.kind != .Mod || !mod_id_ok(caller.mod_id) do return {}, false
 	if caller.mod_token_id != 0 {
-		return socket_mod_token_live(caller.mod_token_id)
+		live, ok := socket_mod_token_live(caller.mod_token_id)
+		if !ok do return {}, false
+		return live & caller.mod_caps, true
 	}
 	return caller.mod_caps, true
 }

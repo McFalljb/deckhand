@@ -1535,3 +1535,78 @@ memory_cli_search_open_rebuild :: proc(t: ^testing.T) {
 	testing.expect_value(t, run(&c7, {"memory", "nope"}), 2)
 	testing.expect_value(t, len(f4.sent), 0)
 }
+
+@(test)
+do_cli_arg_parsing_and_execution :: proc(t: ^testing.T) {
+	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if tmp == "" do tmp = "/tmp"
+	dir := fmt.tprintf("%s/dh-do-cli-%d", tmp, posix.getpid())
+	os.make_directory_all(dir)
+	defer os.remove_all(dir)
+
+	// 1. Valid script using deck.call, deck.args, deck.log -> exit 0, pure JSON stdout, logs on stderr
+	script1 := fmt.tprintf("%s/ok.lua", dir)
+	_ = os.write_entire_file(script1, transmute([]u8)string(`
+		deck.log("starting", deck.args[1], #deck.args)
+		local r = deck.call("get_state")
+		return {arg1 = deck.args[1], arg2 = deck.args[2], ver = r.data.version}
+	`))
+	f: Fake
+	f.replies["get_state"] = `{"ok":true,"data":{"version":7}}`
+	c := test_ctx(&f)
+	code := run(&c, {"do", script1, "--cap", "read_state", "--timeout", "10", "--max-mem-mb", "8", "--max-instructions", "500000", "--", "alpha", "--beta"})
+	testing.expect_value(t, code, 0)
+	testing.expect_value(t, len(f.sent), 1)
+	testing.expect(t, strings.contains(f.sent[0], `"type":"get_state"`))
+	out := strings.trim_space(strings.to_string(c.out))
+	testing.expect_value(t, out, `{"ok":true,"result":{"arg1":"alpha","arg2":"--beta","ver":7}}`)
+	err_out := strings.to_string(c.err)
+	testing.expect(t, strings.contains(err_out, "starting\talpha\t2\n"), err_out)
+
+	// 2. Script runtime / budget / command error -> exit 1, JSON error on stdout
+	script_err := fmt.tprintf("%s/err.lua", dir)
+	_ = os.write_entire_file(script_err, transmute([]u8)string(`error("boom from lua")`))
+	c2 := test_ctx(&f)
+	testing.expect_value(t, run(&c2, {"do", script_err}), 1)
+	o2 := out_obj(&c2)
+	testing.expect(t, is_false(o2, "ok"))
+	testing.expect(t, strings.contains(get_text(o2, "error"), "boom from lua"))
+
+	// 3. Binary bytecode file -> refused with exit 1
+	script_bin := fmt.tprintf("%s/bin.lua", dir)
+	_ = os.write_entire_file(script_bin, transmute([]u8)string("\x1bLua\x54\x00\x19\x93\r\n\x1a\n"))
+	c3 := test_ctx(&f)
+	testing.expect_value(t, run(&c3, {"do", script_bin}), 1)
+	o3 := out_obj(&c3)
+	testing.expect(t, is_false(o3, "ok"))
+	testing.expect(t, strings.contains(get_text(o3, "error"), "bytecode"))
+
+	// 4. Symlink file -> refused with exit 2 (O_NOFOLLOW)
+	link_path := fmt.tprintf("%s/link.lua", dir)
+	_ = posix.symlink(strings.clone_to_cstring(script1, context.temp_allocator), strings.clone_to_cstring(link_path, context.temp_allocator))
+	c4 := test_ctx(&f)
+	testing.expect_value(t, run(&c4, {"do", link_path}), 2)
+	testing.expect(t, is_false(out_obj(&c4), "ok"))
+
+	// 5. Usage / bad flags / missing file -> exit 2
+	c5 := test_ctx(&f)
+	testing.expect_value(t, run(&c5, {"do"}), 2)
+	c6 := test_ctx(&f)
+	testing.expect_value(t, run(&c6, {"do", script1, "--cap", "not_a_cap"}), 2)
+	c7 := test_ctx(&f)
+	testing.expect_value(t, run(&c7, {"do", script1, "--bogus"}), 2)
+	c8 := test_ctx(&f)
+	testing.expect_value(t, run(&c8, {"do", fmt.tprintf("%s/missing.lua", dir)}), 2)
+
+	// 6. DECKHAND_MOD_TOKEN takes precedence in do_connect_env
+	env_mod := make(map[string]string)
+	env_mod["DECKHAND_SOCKET"] = "/tmp/test.sock"
+	env_mod["DECKHAND_MOD_TOKEN"] = "tok-mod"
+	env_mod["DECKHAND_CONTROL_TOKEN"] = "tok-ctrl"
+	env_mod["DECKHAND_CLAUDE_TOKEN"] = "tok-claude"
+	c9 := test_ctx(&f, env = env_mod)
+	p_mod, t_mod, ca_mod := do_connect_env(&c9)
+	testing.expect_value(t, p_mod, "/tmp/test.sock")
+	testing.expect_value(t, t_mod, "tok-mod")
+	testing.expect_value(t, ca_mod, false)
+}

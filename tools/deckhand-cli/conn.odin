@@ -28,10 +28,16 @@ Transport :: struct {
 	token:       string,
 	hello_ms:    int,
 	claude_auth: bool,
+	as_mod:      bool,
+	mod_caps:    []string,
 }
 
 real_transport :: proc(path, token: string, hello_ms := 5000, claude_auth := true) -> Transport {
 	return Transport{call = sock_call, path = path, token = token, hello_ms = hello_ms, claude_auth = claude_auth, fd = -1}
+}
+
+real_mod_transport :: proc(path, token: string, caps: []string, hello_ms := 5000, claude_auth := false) -> Transport {
+	return Transport{call = sock_call, path = path, token = token, hello_ms = hello_ms, claude_auth = claude_auth, as_mod = true, mod_caps = caps, fd = -1}
 }
 
 hello_refused_msg :: proc(why: string, claude_auth: bool) -> string {
@@ -112,7 +118,25 @@ sock_call :: proc(t: ^Transport, cmd: string, timeout_ms: int) -> (result: json.
 		fd, ok := sock_connect(t.path)
 		if !ok do return nil, "cannot connect to Deckhand (is it still running?)"
 		t.fd, t.open = fd, true
-		hello := fmt.aprintf(`{{"id":"h","v":%d,"type":"hello","token":%s}}`, PROTOCOL_VERSION, quoted(t.token))
+		hw := jw_begin()
+		jw_str(&hw, "id", "h")
+		jw_int(&hw, "v", PROTOCOL_VERSION)
+		jw_str(&hw, "type", "hello")
+		jw_str(&hw, "token", t.token)
+		if t.as_mod {
+			jw_bool(&hw, "as_mod", true)
+			if len(t.mod_caps) > 0 {
+				cb := strings.builder_make()
+				strings.write_byte(&cb, '[')
+				for cap, i in t.mod_caps {
+					if i > 0 do strings.write_byte(&cb, ',')
+					strings.write_string(&cb, quoted(cap))
+				}
+				strings.write_byte(&cb, ']')
+				jw_raw(&hw, "caps", strings.to_string(cb))
+			}
+		}
+		hello := jw_end(&hw)
 		if !sock_send(t.fd, hello) {
 			transport_close(t)
 			return nil, "Deckhand closed the connection"

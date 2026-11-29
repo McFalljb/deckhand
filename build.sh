@@ -106,6 +106,8 @@ fi
 scripts/build-zstd.sh
 # SQLite (vendor/sqlite/sqlite3.c) the core links, read only, for MACOS_MIN: build/sqlite/libsqlite3.a
 scripts/build-sqlite.sh
+# Lua 5.4.7 (vendor/lua/*.c) for `deckhand do` (src/lua_sandbox), for MACOS_MIN: build/lua/liblua.a
+scripts/build-lua.sh
 
 # The Sokol bindings look for the archives in the submodule. Cache each one separately.
 SDIR=vendor/sokol-odin/sokol
@@ -374,7 +376,7 @@ test_targets() {
   # the core and the holder on Linux (docs/plans/background-core.md §10.4 M6-L1, L3): type-checked here, built and
   # unit-tested by CI's linux job (docs/DEVELOPING.md "Building the Linux core"); about a second
   odin check src/coremain -target:linux_amd64
-  for p in core trust corewire holderwire; do odin check src/$p -no-entry-point -target:linux_amd64; done
+  for p in core trust corewire holderwire lua_sandbox; do odin check src/$p -no-entry-point -target:linux_amd64; done
   odin check src/holder -target:linux_amd64
   # the release builds compile (no test hooks: a test that uses a hook-only helper must be behind
   # `when TEST_HOOKS`, as odin build compiles _test files too): the Mac's and the Linux tarball's
@@ -433,6 +435,8 @@ case "$MODE" in
       test_start fake-app build_fake_app
       # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
       test_start cli odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false
+      # sandboxed Lua 5.4 runtime (`deckhand do`)
+      test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
     fi
     test_wait
     python3 tests/unit.py --no-build --shard "$shard" ;;

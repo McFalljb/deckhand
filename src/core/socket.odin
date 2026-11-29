@@ -1185,6 +1185,8 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 			c.caller, c.version, c.hub, c.from = {kind = .UI}, version, hub, hub_from_name(m.from)
 			return conn_welcome(c, m.id, 0, "", false, true)
 		}
+		if err == "" && m.has_caps && !m.as_mod do err = "caps requires as_mod: true"
+		if err == "" && m.as_mod && (m.framed || m.token_id != "") do err = "as_mod is only supported on plain hello"
 		if err == "" && m.type == "hello" && m.token_id != "" do return conn_challenge(c, m)
 		if err == "" && m.type == "hello.proof" do return conn_proof(c, m)
 		reconnect: string
@@ -1206,7 +1208,26 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 			}
 			if known {
 				cl := e.caller
-				if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
+				if m.as_mod {
+					#partial switch cl.kind {
+					case .Mod:
+						if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
+						if m.has_caps do cl.mod_caps &= m.mod_caps // monotonic downgrade only
+					case .Script, .Control:
+						caps := m.has_caps ? m.mod_caps : Mod_Caps{.Display, .Read_State, .Focus}
+						cl = Caller{
+							kind     = .Mod,
+							mod_id   = strings.clone("do", runtime.heap_allocator()),
+							mod_caps = caps,
+						}
+					case:
+						sync.unlock(&srv.mu)
+						conn_push(c, reply_json(m.id, fail("this token cannot downgrade to a mod caller")), force = true)
+						return false
+					}
+				} else {
+					if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
+				}
 				c.caller = cl // socket_forget_tab finds it from here on
 				ref = e.ref
 				if e.single_use {

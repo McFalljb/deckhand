@@ -172,7 +172,8 @@ USAGE :: `usage: deckhand COMMAND [ARGS]   (run inside a Deckhand Claude tab; de
   app open NAME [--title T] | app close TAB [--comments send|drop] | app restart TAB | app list-declared
   show PATH [--line N | --anchor HEADING]
   state
-  api list | api describe CMD | api call CMD [JSON | --stdin | key=value...]`
+  api list | api describe CMD | api call CMD [JSON | --stdin | key=value...]
+  do FILE.lua [--cap CAP ...] [--timeout SECONDS] [--max-mem-mb N] [--max-instructions N] [--] [ARGS...]`
 
 // A selector, or x and y (CSS px from the viewport's top-left); need: one is required.
 target :: proc(w: ^JW, selector: string, has_sel: bool, f: ^Flags, need: bool) -> string {

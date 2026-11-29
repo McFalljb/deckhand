@@ -1967,3 +1967,74 @@ socket_mod_subscribe_gated :: proc(t: ^testing.T) {
 	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "working", to = "idle", reason = "after_downgrade"})
 	testing.expect_value(t, tc_recv(cr, 80), "") // must NOT receive event after losing .Read_State
 }
+
+// Wave 3 (#191 item 4): hello `as_mod: true` monotonic downgrade for .Script/.Control/.Mod,
+// and strict refusal for .Panel (so a tab token can never escape its own session into a tab_id==0 .Mod).
+@(test)
+socket_hello_as_mod_downgrade :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_ = sk_start(t)
+	defer sk_stop()
+
+	// 1. .Script token with as_mod: true (default caps: display, read_state, focus)
+	script_tok := core.socket_mint_token({kind = .Script}, context.temp_allocator)
+	c1 := tc_connect()
+	defer tc_close(c1)
+	r1 := tc_req(c1, "h1", fmt.tprintf(`{{"id":"h1","v":1,"type":"hello","token":"%s","as_mod":true}}`, script_tok))
+	testing.expect_value(t, core.json_path(r1, "result.ok"), "true")
+	testing.expect_value(t, core.json_path(r1, "result.data.caller"), "mod")
+	// Allowed under Read_State
+	g1 := tc_cmd(c1, `{"type":"get_state"}`)
+	testing.expect_value(t, core.json_path(g1, "result.ok"), "true")
+	// Refused: .Run_Process not in default caps
+	g2 := tc_cmd(c1, `{"type":"close_tab","tab_id":1}`)
+	testing.expect_value(t, core.json_path(g2, "result.ok"), "false")
+	testing.expect_value(t, core.json_path(g2, "result.error"), "not allowed for this caller")
+	// Refused: hard ceiling (.User) even for .Script downgraded to .Mod
+	g3 := tc_cmd(c1, `{"type":"set_web_access","on":true}`)
+	testing.expect_value(t, core.json_path(g3, "result.ok"), "false")
+	testing.expect_value(t, core.json_path(g3, "result.error"), "not allowed for this caller")
+
+	// 2. .Control token with as_mod: true + explicit caps: ["display"]
+	ctrl_tok := core.socket_mint_token({kind = .Control}, context.temp_allocator)
+	c2 := tc_connect()
+	defer tc_close(c2)
+	r2 := tc_req(c2, "h2", fmt.tprintf(`{{"id":"h2","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["display"]}}`, ctrl_tok))
+	testing.expect_value(t, core.json_path(r2, "result.ok"), "true")
+	testing.expect_value(t, core.json_path(r2, "result.data.caller"), "mod")
+	// Refused: lacks read_state
+	g4 := tc_cmd(c2, `{"type":"get_state"}`)
+	testing.expect_value(t, core.json_path(g4, "result.ok"), "false")
+
+	// 3. Unknown capability name is refused
+	c3 := tc_connect()
+	defer tc_close(c3)
+	r3 := tc_req(c3, "h3", fmt.tprintf(`{{"id":"h3","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["bogus_cap"]}}`, script_tok))
+	testing.expect_value(t, core.json_path(r3, "result.ok"), "false")
+	testing.expect(t, strings.contains(core.json_path(r3, "result.error"), "unknown mod capability"), r3)
+
+	// 4. .Panel token with as_mod: true is REFUSED
+	panel_tok := core.socket_mint_token({kind = .Panel, tab_id = 42}, context.temp_allocator)
+	c4 := tc_connect()
+	defer tc_close(c4)
+	r4 := tc_req(c4, "h4", fmt.tprintf(`{{"id":"h4","v":1,"type":"hello","token":"%s","as_mod":true}}`, panel_tok))
+	testing.expect_value(t, core.json_path(r4, "result.ok"), "false")
+	testing.expect_value(t, core.json_path(r4, "result.error"), "this token cannot downgrade to a mod caller")
+
+	// 5. .Mod token with as_mod: true + caps can ONLY narrow (never widen) its caps
+	mod_tok, mok := core.socket_mint_mod_token("narrow-mod", {.Read_State, .Display}, context.temp_allocator)
+	testing.expect(t, mok)
+	c5 := tc_connect()
+	defer tc_close(c5)
+	// Request display + run_process: intersection with {read_state, display} must yield ONLY {display}
+	r5 := tc_req(c5, "h5", fmt.tprintf(`{{"id":"h5","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["display","run_process"]}}`, mod_tok))
+	testing.expect_value(t, core.json_path(r5, "result.ok"), "true")
+	// Neither get_state (read_state narrowed away) nor close_tab (run_process never held) is allowed!
+	g5 := tc_cmd(c5, `{"type":"get_state"}`)
+	testing.expect_value(t, core.json_path(g5, "result.ok"), "false")
+	g6 := tc_cmd(c5, `{"type":"close_tab","tab_id":1}`)
+	testing.expect_value(t, core.json_path(g6, "result.ok"), "false")
+	// mod.narrow-mod.ping (Display) IS still allowed
+	g7 := tc_cmd(c5, `{"type":"mod.narrow-mod.ping"}`)
+	testing.expect_value(t, core.json_path(g7, "result.ok"), "true")
+}

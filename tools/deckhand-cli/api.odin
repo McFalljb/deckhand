@@ -27,13 +27,14 @@ connect_env :: proc(c: ^Ctx) -> (path, token: string, claude_auth: bool) {
 	// 1. Existing Claude/Codex tab auth (highest priority)
 	if p, t := tab_env(c); p != "" && t != "" do return p, t, true
 
-	// 2. Control / pi tab / shell token
+	// 2. Mod / Control / pi tab / shell token
 	sock := c.getenv("DECKHAND_SOCKET")
 	tok := c.getenv("DECKHAND_CLAUDE_TOKEN")
 	if tok != "" {
 		claude_auth = true
 	} else {
-		tok = c.getenv("DECKHAND_CONTROL_TOKEN")
+		tok = c.getenv("DECKHAND_MOD_TOKEN")
+		if tok == "" do tok = c.getenv("DECKHAND_CONTROL_TOKEN")
 		if tok == "" do tok = c.getenv("DECKHAND_TOKEN")
 	}
 	if sock == "" && tok == "" {

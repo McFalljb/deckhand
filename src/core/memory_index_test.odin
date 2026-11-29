@@ -66,7 +66,9 @@ memory_index_search_open_scoping_and_redaction :: proc(t: ^testing.T) {
 	proj2 := fmt.tprintf("%s/proj-beta", root)
 	acct_a := fmt.tprintf("%s/claude-personal", root)
 	acct_b := fmt.tprintf("%s/claude-work", root)
-	for d in ([]string{ddir, notes, proj1, proj2, acct_a, acct_b}) do os.make_directory_all(d)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	for d in ([]string{ddir, notes, proj1, proj2, acct_a, acct_b, pi_agent, codex_home}) do os.make_directory_all(d)
 
 	// Save & restore global state and env overrides
 	old_state := state
@@ -75,8 +77,12 @@ memory_index_search_open_scoping_and_redaction :: proc(t: ^testing.T) {
 	memory_sync_reset()
 	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
 	defer {
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
@@ -84,6 +90,10 @@ memory_index_search_open_scoping_and_redaction :: proc(t: ^testing.T) {
 		else do os.unset_env("DECKHAND_DATA_DIR")
 		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
 		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
 		state = old_state
 		claude_accounts_gen += 1
 	}
@@ -326,7 +336,9 @@ memory_index_incremental_and_date_filters :: proc(t: ^testing.T) {
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
 	acct_a := fmt.tprintf("%s/claude", root)
-	for d in ([]string{ddir, notes, acct_a}) do os.make_directory_all(d)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	for d in ([]string{ddir, notes, acct_a, pi_agent, codex_home}) do os.make_directory_all(d)
 
 	old_state := state
 	old_cooldown := memory_sync_cooldown
@@ -334,8 +346,12 @@ memory_index_incremental_and_date_filters :: proc(t: ^testing.T) {
 	memory_sync_reset()
 	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
 	defer {
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
@@ -343,6 +359,10 @@ memory_index_incremental_and_date_filters :: proc(t: ^testing.T) {
 		else do os.unset_env("DECKHAND_DATA_DIR")
 		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
 		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
 		state = old_state
 		claude_accounts_gen += 1
 	}
@@ -403,7 +423,9 @@ memory_index_bm25_benchmark :: proc(t: ^testing.T) {
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
 	acct_a := fmt.tprintf("%s/claude", root)
-	for d in ([]string{ddir, notes, acct_a}) do os.make_directory_all(d)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	for d in ([]string{ddir, notes, acct_a, pi_agent, codex_home}) do os.make_directory_all(d)
 
 	old_state := state
 	old_cooldown := memory_sync_cooldown
@@ -411,8 +433,12 @@ memory_index_bm25_benchmark :: proc(t: ^testing.T) {
 	memory_sync_reset()
 	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
 	defer {
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
@@ -420,6 +446,10 @@ memory_index_bm25_benchmark :: proc(t: ^testing.T) {
 		else do os.unset_env("DECKHAND_DATA_DIR")
 		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
 		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
 		state = old_state
 		claude_accounts_gen += 1
 	}
@@ -499,7 +529,9 @@ memory_index_security_and_freshness_regressions :: proc(t: ^testing.T) {
 	proj1 := fmt.tprintf("%s/proj1", root)
 	acct_a := fmt.tprintf("%s/claude-personal", root)
 	acct_b := fmt.tprintf("%s/claude-work", root)
-	for d in ([]string{ddir, notes, outside, proj1, acct_a, acct_b}) do os.make_directory_all(d)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	for d in ([]string{ddir, notes, outside, proj1, acct_a, acct_b, pi_agent, codex_home}) do os.make_directory_all(d)
 
 	old_state := state
 	old_cooldown := memory_sync_cooldown
@@ -507,8 +539,12 @@ memory_index_security_and_freshness_regressions :: proc(t: ^testing.T) {
 	memory_sync_reset()
 	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
 	defer {
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
@@ -516,6 +552,10 @@ memory_index_security_and_freshness_regressions :: proc(t: ^testing.T) {
 		else do os.unset_env("DECKHAND_DATA_DIR")
 		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
 		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
 		state = old_state
 		claude_accounts_gen += 1
 	}
@@ -709,8 +749,10 @@ memory_index_option_a_regressions :: proc(t: ^testing.T) {
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
 	acct_a := fmt.tprintf("%s/claude-a", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
 	evil_proj := fmt.tprintf("%s/evil_proj_%s_tail", root, MEMORY_FENCE_END)
-	for d in ([]string{ddir, notes, acct_a, evil_proj}) do os.make_directory_all(d)
+	for d in ([]string{ddir, notes, acct_a, pi_agent, codex_home, evil_proj}) do os.make_directory_all(d)
 
 	old_state := state
 	old_cooldown := memory_sync_cooldown
@@ -718,8 +760,12 @@ memory_index_option_a_regressions :: proc(t: ^testing.T) {
 	memory_sync_reset()
 	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
 	defer {
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
@@ -727,6 +773,10 @@ memory_index_option_a_regressions :: proc(t: ^testing.T) {
 		else do os.unset_env("DECKHAND_DATA_DIR")
 		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
 		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
 		state = old_state
 		claude_accounts_gen += 1
 	}
@@ -932,7 +982,8 @@ memory_index_round2_review_regressions :: proc(t: ^testing.T) {
 	ddir := fmt.tprintf("%s/data", root)
 	pi_agent := fmt.tprintf("%s/pi-agent", root)
 	acct_a := fmt.tprintf("%s/claude-a", root)
-	for d in ([]string{ddir, pi_agent, acct_a}) do os.make_directory_all(d)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	for d in ([]string{ddir, pi_agent, acct_a, codex_home}) do os.make_directory_all(d)
 
 	old_state := state
 	old_cooldown := memory_sync_cooldown
@@ -941,9 +992,11 @@ memory_index_round2_review_regressions :: proc(t: ^testing.T) {
 	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
 	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
 	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
 	defer {
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
@@ -953,6 +1006,8 @@ memory_index_round2_review_regressions :: proc(t: ^testing.T) {
 		else do os.unset_env("CLAUDE_CONFIG_DIR")
 		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
 		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
 		state = old_state
 		claude_accounts_gen += 1
 	}
@@ -1021,6 +1076,528 @@ memory_index_round2_review_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(r_upem_open.data, "MIIEowIBAAKCAQEAunclosedsecretbody906"), "unclosed PEM body must not leak in open")
 	testing.expect(t, strings.contains(r_upem_open.data, "[REDACTED PRIVATE KEY]"))
 
-	// Verify (7): schema version bumped to 3
-	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "3")
+	// Verify (7): schema version bumped to 4 (harness metadata for Claude, pi, Codex)
+	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "4")
+}
+
+@(test)
+memory_index_pi_transcripts_scoping_redaction_and_freshness :: proc(t: ^testing.T) {
+	root := mem_test_dir("pi")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	claude_a := fmt.tprintf("%s/claude-a", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	proj1 := fmt.tprintf("%s/proj-alpha", root)
+	proj2 := fmt.tprintf("%s/proj-beta", root)
+	outside := fmt.tprintf("%s/outside", root)
+	for d in ([]string{ddir, notes, pi_agent, claude_a, codex_home, proj1, proj2, outside}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", claude_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	state.settings.home_dir = notes
+	append(&state.projects, Project{id = 10, cwd = proj1, name = "Alpha", label = "Alpha"})
+	append(&state.projects, Project{id = 20, cwd = proj2, name = "Beta", label = "Beta"})
+	sess1 := Open_Session{id = 100, project_id = 10, cwd = proj1}
+	append(&sess1.tabs, Tab{id = 101, title = "pi", kind = Pi_Tab{}})
+	append(&state.open_sessions, sess1)
+	claude_accounts_gen += 1
+	defer {
+		for &osess in state.open_sessions do delete(osess.tabs)
+		delete(state.open_sessions)
+		delete(state.projects)
+	}
+
+	// Pi transcript for Project Alpha: header, rename (session_info), 3 turns with thinking block skipped,
+	// secrets/PEM/email redacted, plus corrupt & oversized lines skipped safely.
+	oversized := strings.repeat("z", CLAUDE_DISK_CHUNK + 128, context.temp_allocator)
+	pi_a := fmt.tprintf("%s/sessions/--proj-alpha--/2026-11-28T10-00-00_sess1.jsonl", pi_agent)
+	pi_a_content := fmt.tprintf(
+		`{{"type":"session","version":3,"id":"sess1","timestamp":"2026-11-28T10:00:00.000Z","cwd":%q}}` + "\n" +
+		`{{"type":"message","id":"m1","timestamp":"2026-11-28T10:00:01.000Z","message":{{"role":"user","content":"Pi turn one pi_nebula_router with email bob@secret.example and password=pi_secret_pw_9988"}}}}` + "\n" +
+		`not json {{{{` + "\n" +
+		`{{"type":"message","id":"mbig","message":{{"role":"user","content":%q}}}}` + "\n" +
+		`{{"type":"message","id":"m2","timestamp":"2026-11-28T10:00:02.000Z","message":{{"role":"assistant","content":[{{"type":"thinking","thinking":"PRIVATE_THINKING_CANARY_4411"}},{{"type":"text","text":"Pi turn two explains pi_nebula_router with key -----BEGIN RSA PRIVATE KEY-----\nMIIEowPISECRETBODY\n-----END RSA PRIVATE KEY-----"}}]}}` + `}}` + "\n" +
+		`{{"type":"message","id":"m3","timestamp":"2026-11-28T10:00:03.000Z","message":{{"role":"user","content":"Pi turn three follow-up on pi_nebula_router"}}}}` + "\n" +
+		`{{"type":"session_info","id":"si1","timestamp":"2026-11-28T10:00:04.000Z","name":"Pi Nebula Architecture"}}` + "\n",
+		proj1, oversized,
+	)
+	testing.expect(t, mem_write(pi_a, pi_a_content))
+
+	// Pi transcript for Project Beta
+	pi_b := fmt.tprintf("%s/sessions/--proj-beta--/2026-11-28T11-00-00_sess2.jsonl", pi_agent)
+	testing.expect(t, mem_write(pi_b, fmt.tprintf(
+		`{{"type":"session","version":3,"id":"sess2","timestamp":"2026-11-28T11:00:00.000Z","cwd":%q}}` + "\n" +
+		`{{"type":"message","id":"mb1","timestamp":"2026-11-28T11:00:01.000Z","message":{{"role":"user","content":"Beta pi_quasar_gateway discussion"}}}}` + "\n",
+		proj2,
+	)))
+
+	// Symlink .jsonl inside pi sessions dir MUST NOT be indexed
+	sym_target := fmt.tprintf("%s/secret-pi.jsonl", outside)
+	testing.expect(t, mem_write(sym_target, fmt.tprintf(
+		`{{"type":"session","version":3,"id":"sym","timestamp":"2026-11-28T12:00:00.000Z","cwd":%q}}` + "\n" +
+		`{{"type":"message","id":"ms1","message":{{"role":"user","content":"PI_SYMLINK_CANARY_5511"}}}}` + "\n",
+		proj1,
+	)))
+	sym_link := fmt.tprintf("%s/sessions/--proj-alpha--/2026-11-28T12-00-00_sym.jsonl", pi_agent)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(sym_target, context.temp_allocator), strings.clone_to_cstring(sym_link, context.temp_allocator)) == .OK)
+
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	panel1 := Caller{kind = .Panel, tab_id = 101}
+
+	rb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expectf(t, rb.ok, "pi rebuild failed: %s", rb.error)
+
+	// Symlink & thinking block must NOT be indexed
+	for canary in ([]string{"PI_SYMLINK_CANARY_5511", "PRIVATE_THINKING_CANARY_4411"}) {
+		rc := run_command(Memory_Search{query = canary, all_accounts = true}, ui)
+		testing.expect(t, rc.ok)
+		if o, ok := mem_parse_data(t, rc.data); ok {
+			testing.expectf(t, int(o["total"].(json.Float)) == 0, "pi canary %s must not be indexed", canary)
+		}
+	}
+
+	// Project Alpha panel sees Alpha's pi transcript with harness="pi", title from session_info, redacted secrets/PEM/email
+	r_alpha := run_command(Memory_Search{query = "pi_nebula_router"}, panel1)
+	testing.expectf(t, r_alpha.ok, "panel1 pi search failed: %s", r_alpha.error)
+	testing.expect(t, !strings.contains(r_alpha.data, "bob@secret.example"), "pi email must be redacted")
+	testing.expect(t, !strings.contains(r_alpha.data, "pi_secret_pw_9988"), "pi password must be redacted")
+	testing.expect(t, !strings.contains(r_alpha.data, "MIIEowPISECRETBODY"), "pi PEM body must be redacted")
+	testing.expect(t, !strings.contains(r_alpha.data, ".jsonl"), "raw pi transcript path must never appear on wire")
+	testing.expect(t, strings.contains(r_alpha.data, "Pi Nebula Architecture"), "session_info rename should be title")
+
+	turn2_id := ""
+	if o, ok := mem_parse_data(t, r_alpha.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect(t, len(hits) >= 2, "expected multiple pi hits")
+		for h in hits {
+			ho := h.(json.Object)
+			testing.expect_value(t, string(ho["harness"].(json.String)), "pi")
+			if int(ho["line_or_turn_start"].(json.Float)) == 2 {
+				turn2_id = string(ho["id"].(json.String))
+			}
+		}
+	}
+	testing.expect(t, strings.has_prefix(turn2_id, "mem_"))
+
+	// Project Alpha panel opens turn 2 with before=1, after=1 -> turns 1..3
+	r_open := run_command(Memory_Open{id = turn2_id, before = 1, after = 1}, panel1)
+	testing.expectf(t, r_open.ok, "panel1 pi open failed: %s", r_open.error)
+	if o, ok := mem_parse_data(t, r_open.data); ok {
+		testing.expect_value(t, string(o["harness"].(json.String)), "pi")
+		testing.expect_value(t, int(o["line_or_turn_start"].(json.Float)), 1)
+		testing.expect_value(t, int(o["line_or_turn_end"].(json.Float)), 3)
+		content := string(o["content"].(json.String))
+		testing.expect(t, strings.contains(content, "Pi turn one"))
+		testing.expect(t, strings.contains(content, "Pi turn two"))
+		testing.expect(t, strings.contains(content, "Pi turn three"))
+		testing.expect(t, !strings.contains(content, "MIIEowPISECRETBODY"))
+	}
+
+	// Project Alpha panel MUST NOT see Project Beta's pi transcript (search OR open)
+	r_p1_beta := run_command(Memory_Search{query = "pi_quasar_gateway"}, panel1)
+	testing.expect(t, r_p1_beta.ok)
+	if o, ok := mem_parse_data(t, r_p1_beta.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+	// Control/Atlas DOES see Project Beta's pi transcript
+	r_ctl_beta := run_command(Memory_Search{query = "pi_quasar_gateway"}, ctl)
+	testing.expect(t, r_ctl_beta.ok)
+	beta_id := ""
+	if o, ok := mem_parse_data(t, r_ctl_beta.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) == 1 do beta_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	r_p1_open_beta := run_command(Memory_Open{id = beta_id}, panel1)
+	testing.expect(t, !r_p1_open_beta.ok, "panel1 must fail closed opening Beta pi transcript")
+	testing.expect_value(t, r_p1_open_beta.error, "not found or out of scope")
+
+	// Incremental update & stale-open refresh: append turn 4 to pi_a -> memory_open refreshes & sees turn 4
+	memory_sync_wait()
+	pi_a_updated := strings.concatenate({
+		pi_a_content,
+		`{"type":"message","id":"m4","timestamp":"2026-11-28T10:00:05.000Z","message":{"role":"assistant","content":"Pi turn four pi_fresh_update_7788"}}` + "\n",
+	}, context.temp_allocator)
+	testing.expect(t, mem_write(pi_a, pi_a_updated))
+
+	r_open_fresh := run_command(Memory_Open{id = turn2_id, before = 1, after = 2}, panel1)
+	testing.expectf(t, r_open_fresh.ok, "stale-open refresh on pi transcript failed: %s", r_open_fresh.error)
+	if o, ok := mem_parse_data(t, r_open_fresh.data); ok {
+		testing.expect_value(t, int(o["line_or_turn_end"].(json.Float)), 4)
+		testing.expect(t, strings.contains(string(o["content"].(json.String)), "pi_fresh_update_7788"))
+	}
+
+	// Symlink swap after indexing -> memory_open MUST fail closed
+	os.remove(pi_a)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(sym_target, context.temp_allocator), strings.clone_to_cstring(pi_a, context.temp_allocator)) == .OK)
+	r_open_swapped := run_command(Memory_Open{id = turn2_id}, panel1)
+	testing.expect(t, !r_open_swapped.ok, "memory_open must refuse symlink-swapped pi transcript")
+	testing.expect_value(t, r_open_swapped.error, "not found or out of scope")
+}
+
+@(test)
+memory_index_codex_transcripts_accounts_and_scoping :: proc(t: ^testing.T) {
+	root := mem_test_dir("codex")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	claude_a := fmt.tprintf("%s/claude-a", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_def := fmt.tprintf("%s/codex-default", root)
+	codex_work := fmt.tprintf("%s/codex-work", root)
+	proj1 := fmt.tprintf("%s/proj-alpha", root)
+	proj2 := fmt.tprintf("%s/proj-beta", root)
+	for d in ([]string{ddir, notes, claude_a, pi_agent, codex_def, codex_work, proj1, proj2}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", claude_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_def)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	state.settings.home_dir = notes
+	append(&state.settings.codex_accounts, Claude_Account_Setting{dir = codex_work, label = "Work", added = true})
+	append(&state.projects, Project{id = 10, cwd = proj1, name = "Alpha", label = "Alpha"})
+	append(&state.projects, Project{id = 20, cwd = proj2, name = "Beta", label = "Beta"})
+	sess1 := Open_Session{id = 100, project_id = 10, cwd = proj1}
+	append(&sess1.tabs, Tab{id = 101, title = "Codex Default", kind = Claude_Tab{harness = .Codex, account = codex_def}})
+	append(&sess1.tabs, Tab{id = 102, title = "Codex Work", kind = Claude_Tab{harness = .Codex, account = codex_work}})
+	append(&state.open_sessions, sess1)
+	claude_accounts_gen += 1
+	defer {
+		for &osess in state.open_sessions do delete(osess.tabs)
+		delete(state.open_sessions)
+		delete(state.projects)
+		delete(state.settings.codex_accounts)
+	}
+
+	// 1. Default Codex account, Project Alpha: response_item + duplicate event_msg (must NOT double-index),
+	// boilerplate <environment_context> skipped, secret/email redacted.
+	cx_a1 := fmt.tprintf("%s/sessions/2026/11/28/rollout-2026-11-28T10-00-00-00000000-0000-0000-0000-000000000001.jsonl", codex_def)
+	testing.expect(t, mem_write(cx_a1, fmt.tprintf(
+		`{{"timestamp":"2026-11-28T10:00:00.000Z","type":"session_meta","payload":{{"id":"00000000-0000-0000-0000-000000000001","cwd":%q,"source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:01.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"<environment_context>cwd=/tmp</environment_context>"}}]}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:02.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Codex turn one codex_solstice_engine for carol@codex.example token=sk-ant-codexsecret9876543210"}}]}}` + `}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:02.000Z","type":"event_msg","payload":{{"type":"user_message","message":"Codex turn one codex_solstice_engine duplicate event"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:03.000Z","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"Codex turn two answers codex_solstice_engine cleanly"}}]}}` + `}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:00:04.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Codex turn three follow-up on codex_solstice_engine"}}]}}` + `}}` + "\n",
+		proj1,
+	)))
+
+	// 2. Default Codex account, Project Alpha subagent rollout (MUST be skipped)
+	cx_sub := fmt.tprintf("%s/sessions/2026/11/28/rollout-2026-11-28T10-05-00-00000000-0000-0000-0000-000000000002.jsonl", codex_def)
+	testing.expect(t, mem_write(cx_sub, fmt.tprintf(
+		`{{"timestamp":"2026-11-28T10:05:00.000Z","type":"session_meta","payload":{{"id":"00000000-0000-0000-0000-000000000002","cwd":%q,"source":{{"subagent":"review"}}}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T10:05:01.000Z","type":"event_msg","payload":{{"type":"user_message","message":"CODEX_SUBAGENT_CANARY_6611"}}}}` + "\n",
+		proj1,
+	)))
+
+	// 3. Default Codex account, Project Beta (event_msg-only rollout)
+	cx_b1 := fmt.tprintf("%s/sessions/2026/11/28/rollout-2026-11-28T11-00-00-00000000-0000-0000-0000-000000000003.jsonl", codex_def)
+	testing.expect(t, mem_write(cx_b1, fmt.tprintf(
+		`{{"timestamp":"2026-11-28T11:00:00.000Z","type":"session_meta","payload":{{"id":"00000000-0000-0000-0000-000000000003","cwd":%q,"source":"vscode"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T11:00:01.000Z","type":"event_msg","payload":{{"type":"user_message","message":"Beta codex_equinox_bridge event_msg rollout"}}}}` + "\n",
+		proj2,
+	)))
+
+	// 4. Work Codex account, Project Alpha
+	cx_work := fmt.tprintf("%s/sessions/2026/11/28/rollout-2026-11-28T12-00-00-00000000-0000-0000-0000-000000000004.jsonl", codex_work)
+	testing.expect(t, mem_write(cx_work, fmt.tprintf(
+		`{{"timestamp":"2026-11-28T12:00:00.000Z","type":"session_meta","payload":{{"id":"00000000-0000-0000-0000-000000000004","cwd":%q,"source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-11-28T12:00:01.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Work Codex codex_work_vault_canary_8899 secret project"}}]}}` + `}}` + "\n",
+		proj1,
+	)))
+
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	web_ui := Caller{kind = .UI, web = true}
+	panel_def := Caller{kind = .Panel, tab_id = 101}
+	panel_work := Caller{kind = .Panel, tab_id = 102}
+
+	rb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expectf(t, rb.ok, "codex rebuild failed: %s", rb.error)
+
+	// Subagent rollout MUST NOT be indexed
+	r_sub := run_command(Memory_Search{query = "CODEX_SUBAGENT_CANARY_6611", all_accounts = true}, ui)
+	testing.expect(t, r_sub.ok)
+	if o, ok := mem_parse_data(t, r_sub.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+
+	// Default Codex panel sees Alpha Default Codex rollout (3 deduplicated turns, redacted, harness="codex")
+	r_def := run_command(Memory_Search{query = "codex_solstice_engine"}, panel_def)
+	testing.expectf(t, r_def.ok, "panel_def codex search failed: %s", r_def.error)
+	testing.expect(t, !strings.contains(r_def.data, "carol@codex.example"), "codex email must be redacted")
+	testing.expect(t, !strings.contains(r_def.data, "sk-ant-codexsecret9876543210"), "codex token must be redacted")
+	testing.expect(t, !strings.contains(r_def.data, ".jsonl"), "raw codex path must never leak")
+	testing.expect(t, !strings.contains(r_def.data, "duplicate event"), "event_msg duplicate must not be indexed when response_item exists")
+
+	cx_turn2_id := ""
+	if o, ok := mem_parse_data(t, r_def.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 3)
+		for h in hits {
+			ho := h.(json.Object)
+			testing.expect_value(t, string(ho["harness"].(json.String)), "codex")
+			if int(ho["line_or_turn_start"].(json.Float)) == 2 {
+				cx_turn2_id = string(ho["id"].(json.String))
+			}
+		}
+	}
+	testing.expect(t, strings.has_prefix(cx_turn2_id, "mem_"))
+
+	// memory_open on Codex turn 2 with before=1, after=1 -> turns 1..3
+	r_cx_open := run_command(Memory_Open{id = cx_turn2_id, before = 1, after = 1}, panel_def)
+	testing.expectf(t, r_cx_open.ok, "codex open failed: %s", r_cx_open.error)
+	if o, ok := mem_parse_data(t, r_cx_open.data); ok {
+		testing.expect_value(t, string(o["harness"].(json.String)), "codex")
+		testing.expect_value(t, int(o["line_or_turn_start"].(json.Float)), 1)
+		testing.expect_value(t, int(o["line_or_turn_end"].(json.Float)), 3)
+	}
+
+	// Project Beta event_msg rollout: panel_def MUST NOT see it; Control/Atlas DOES see it
+	r_pdef_beta := run_command(Memory_Search{query = "codex_equinox_bridge"}, panel_def)
+	testing.expect(t, r_pdef_beta.ok)
+	if o, ok := mem_parse_data(t, r_pdef_beta.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+	r_ctl_beta := run_command(Memory_Search{query = "codex_equinox_bridge"}, ctl)
+	testing.expect(t, r_ctl_beta.ok)
+	if o, ok := mem_parse_data(t, r_ctl_beta.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+	}
+
+	// Work Codex account scoping:
+	// - Control, web UI, and panel_def MUST NOT see Work Codex account
+	for non_work_caller in ([]Caller{ctl, web_ui, panel_def}) {
+		rw := run_command(Memory_Search{query = "codex_work_vault_canary_8899"}, non_work_caller)
+		testing.expect(t, rw.ok)
+		if o, ok := mem_parse_data(t, rw.data); ok {
+			testing.expect_value(t, int(o["total"].(json.Float)), 0)
+		}
+	}
+	// - Control cannot pass account="Work"
+	r_ctl_work_acct := run_command(Memory_Search{query = "codex_work_vault_canary_8899", account = "Work", harness = "codex"}, ctl)
+	testing.expect(t, !r_ctl_work_acct.ok, "control must not switch to Work Codex account")
+
+	// - Local UI with all_accounts=true DOES see Work Codex account
+	r_ui_work := run_command(Memory_Search{query = "codex_work_vault_canary_8899", all_accounts = true}, ui)
+	testing.expectf(t, r_ui_work.ok, "ui all_accounts codex search failed: %s", r_ui_work.error)
+	work_cx_id := ""
+	if o, ok := mem_parse_data(t, r_ui_work.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) == 1 {
+			ho := hits[0].(json.Object)
+			work_cx_id = string(ho["id"].(json.String))
+			testing.expect_value(t, string(ho["harness"].(json.String)), "codex")
+			testing.expect_value(t, string(ho["account"].(json.String)), "Work")
+		}
+	}
+	// - Local UI with account="Work" and harness="codex" also sees Work Codex account
+	r_ui_work_named := run_command(Memory_Search{query = "codex_work_vault_canary_8899", account = "Work", harness = "codex"}, ui)
+	testing.expectf(t, r_ui_work_named.ok, "ui account=Work codex search failed: %s", r_ui_work_named.error)
+	if o, ok := mem_parse_data(t, r_ui_work_named.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+	}
+	// - Control & panel_def MUST fail closed opening Work Codex chunk ID
+	r_open_work_ctl := run_command(Memory_Open{id = work_cx_id}, ctl)
+	testing.expect(t, !r_open_work_ctl.ok)
+	testing.expect_value(t, r_open_work_ctl.error, "not found or out of scope")
+	r_open_work_pdef := run_command(Memory_Open{id = work_cx_id}, panel_def)
+	testing.expect(t, !r_open_work_pdef.ok)
+	testing.expect_value(t, r_open_work_pdef.error, "not found or out of scope")
+
+	// - Codex Work tab (panel_work) sees Work Codex rollout and NOT Default Codex rollout
+	r_pwork_own := run_command(Memory_Search{query = "codex_work_vault_canary_8899"}, panel_work)
+	testing.expect(t, r_pwork_own.ok)
+	if o, ok := mem_parse_data(t, r_pwork_own.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+	}
+	r_pwork_def := run_command(Memory_Search{query = "codex_solstice_engine"}, panel_work)
+	testing.expect(t, r_pwork_def.ok)
+	if o, ok := mem_parse_data(t, r_pwork_def.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+}
+
+@(test)
+memory_index_mixed_harness_search_and_filter :: proc(t: ^testing.T) {
+	root := mem_test_dir("mixed")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	claude_a := fmt.tprintf("%s/claude-a", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_a := fmt.tprintf("%s/codex-a", root)
+	proj := fmt.tprintf("%s/proj-shared", root)
+	for d in ([]string{ddir, notes, claude_a, pi_agent, codex_a, proj}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", claude_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_a)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	state.settings.home_dir = notes
+	append(&state.projects, Project{id = 10, cwd = proj, name = "Shared", label = "Shared"})
+	claude_accounts_gen += 1
+	defer {
+		delete(state.projects)
+	}
+
+	// Write 1 memory note + 1 skill + 1 Claude transcript + 1 pi transcript + 1 Codex rollout
+	// all mentioning the shared topic "aurora_quartz_pipeline".
+	testing.expect(t, mem_write(
+		fmt.tprintf("%s/memory/pipeline.md", notes),
+		"# Aurora Quartz Pipeline\nMemory note describing aurora_quartz_pipeline architecture.\n",
+	))
+	testing.expect(t, mem_write(
+		fmt.tprintf("%s/skills/pipeline/SKILL.md", notes),
+		"# Pipeline Skill\nRun aurora_quartz_pipeline verification steps.\n",
+	))
+	testing.expect(t, mem_write(
+		fmt.tprintf("%s/projects/shared/sess-cl.jsonl", claude_a),
+		fmt.tprintf(`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T10:00:00Z","message":{{"role":"user","content":"Claude discussion of aurora_quartz_pipeline"}}}}` + "\n", proj),
+	))
+	testing.expect(t, mem_write(
+		fmt.tprintf("%s/sessions/--proj-shared--/2026-11-28T11-00-00_sess-pi.jsonl", pi_agent),
+		fmt.tprintf(
+			`{{"type":"session","version":3,"id":"sess-pi","timestamp":"2026-11-28T11:00:00.000Z","cwd":%q}}` + "\n" +
+			`{{"type":"message","id":"m1","timestamp":"2026-11-28T11:00:01.000Z","message":{{"role":"user","content":"Pi discussion of aurora_quartz_pipeline"}}}}` + "\n",
+			proj,
+		),
+	))
+	testing.expect(t, mem_write(
+		fmt.tprintf("%s/sessions/2026/11/28/rollout-2026-11-28T12-00-00-00000000-0000-0000-0000-000000000099.jsonl", codex_a),
+		fmt.tprintf(
+			`{{"timestamp":"2026-11-28T12:00:00.000Z","type":"session_meta","payload":{{"id":"00000000-0000-0000-0000-000000000099","cwd":%q,"source":"cli"}}}}` + "\n" +
+			`{{"timestamp":"2026-11-28T12:00:01.000Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Codex discussion of aurora_quartz_pipeline"}}]}}` + `}}` + "\n",
+			proj,
+		),
+	))
+
+	ctl := Caller{kind = .Control}
+	rb := run_command(Memory_Rebuild{full = true}, Caller{kind = .UI})
+	testing.expectf(t, rb.ok, "mixed rebuild failed: %s", rb.error)
+
+	// Unfiltered search returns all 5 hits across Claude, pi, Codex, memory, and skill
+	r_all := run_command(Memory_Search{query = "aurora_quartz_pipeline", limit = 10}, ctl)
+	testing.expectf(t, r_all.ok, "mixed search failed: %s", r_all.error)
+	if o, ok := mem_parse_data(t, r_all.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 5)
+		saw_claude, saw_pi, saw_codex, saw_mem, saw_skill: bool
+		for h in hits {
+			ho := h.(json.Object)
+			kind := string(ho["kind"].(json.String))
+			if kind == "transcript" {
+				hname := string(ho["harness"].(json.String))
+				switch hname {
+				case "claude": saw_claude = true
+				case "pi":     saw_pi = true
+				case "codex":  saw_codex = true
+				}
+			} else {
+				_, has_h := ho["harness"]
+				testing.expect(t, !has_h, "memory/skill hits must not have harness field")
+				if kind == "memory" do saw_mem = true
+				if kind == "skill" do saw_skill = true
+			}
+		}
+		testing.expect(t, saw_claude && saw_pi && saw_codex && saw_mem && saw_skill, "expected hits from all 3 harnesses + memory + skill")
+	}
+
+	// Harness filter returns ONLY the requested harness
+	for want in ([]string{"claude", "pi", "codex"}) {
+		rf := run_command(Memory_Search{query = "aurora_quartz_pipeline", harness = want}, ctl)
+		testing.expectf(t, rf.ok, "harness=%s search failed: %s", want, rf.error)
+		if o, ok := mem_parse_data(t, rf.data); ok {
+			hits := o["hits"].(json.Array)
+			testing.expect_value(t, len(hits), 1)
+			if len(hits) == 1 {
+				testing.expect_value(t, string(hits[0].(json.Object)["harness"].(json.String)), want)
+			}
+		}
+	}
+
+	// Invalid harness fails cleanly
+	r_bad := run_command(Memory_Search{query = "aurora_quartz_pipeline", harness = "bogus"}, ctl)
+	testing.expect(t, !r_bad.ok, "invalid harness must fail")
 }

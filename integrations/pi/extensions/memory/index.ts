@@ -60,7 +60,7 @@ function formatCoreSearch(data: R): string {
 			? `${h.line_or_turn_start}`
 			: `${h.line_or_turn_start}-${h.line_or_turn_end}`;
 		// Keep source-controlled title strictly inside the data fence, never in the top-level header.
-		const meta = [h.kind, h.date, h.project, h.account, `#${range}`].filter(Boolean).join(" | ");
+		const meta = [h.kind, h.harness, h.date, h.project, h.account, `#${range}`].filter(Boolean).join(" | ");
 		lines.push(`[${h.id}] (${meta})\n${embedTitleInsideFence(h.title, h.excerpt)}`);
 	}
 	if (indexing) lines.push("(index still updating)");
@@ -71,7 +71,7 @@ function formatCoreOpen(data: R): string {
 	const range = data.line_or_turn_start === data.line_or_turn_end
 		? `${data.line_or_turn_start}`
 		: `${data.line_or_turn_start}-${data.line_or_turn_end}`;
-	const meta = [data.kind, data.date, data.project, data.account, `#${range}`].filter(Boolean).join(" | ");
+	const meta = [data.kind, data.harness, data.date, data.project, data.account, `#${range}`].filter(Boolean).join(" | ");
 	const head = `[${data.id}] (${meta})`;
 	const note = typeof data?.note === "string" && data.note ? `${data.note}\n` : "";
 	return `${note}${head}\n${embedTitleInsideFence(data.title, data.content)}`;
@@ -145,12 +145,13 @@ export default function memory(pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "memory_search",
 			label: "Search shared memory",
-			description: `Search indexed Claude transcripts, shared memory notes, and skills with BM25 ranking (via Deckhand core when connected, falling back to local note search when standalone; max ${MAX_SEARCH_HITS} hits). Returns opaque IDs and redacted, data-fenced excerpts. Never reads credential files.`,
-			promptSnippet: "Search indexed transcripts, shared memory notes, and skills (BM25, date/kind filters)",
+			description: `Search indexed Claude, pi, and Codex transcripts, shared memory notes, and skills with BM25 ranking (via Deckhand core when connected, falling back to local note search when standalone; max ${MAX_SEARCH_HITS} hits). Returns opaque IDs and redacted, data-fenced excerpts. Never reads credential files.`,
+			promptSnippet: "Search indexed transcripts, shared memory notes, and skills (BM25, date/kind/harness filters)",
 			parameters: Type.Object({
 				query: Type.Optional(Type.String({ description: "Search query string (preferred for BM25 ranking)" })),
 				terms: Type.Optional(Type.Array(Type.String(), { description: "Search terms (joined into query when query is omitted)" })),
 				kind: Type.Optional(Type.Union([Type.Literal("transcript"), Type.Literal("memory"), Type.Literal("skill")], { description: "Filter by source kind: transcript, memory, or skill" })),
+				harness: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi"), Type.Literal("codex")], { description: "Filter transcript hits by harness: claude, pi, or codex" })),
 				since: Type.Optional(Type.String({ description: "Start date YYYY-MM-DD" })),
 				until: Type.Optional(Type.String({ description: "End date YYYY-MM-DD" })),
 				folder: Type.Optional(Type.String({ description: "Local fallback only: subfolder under notes root (e.g. memory, sessions)" })),
@@ -171,6 +172,7 @@ export default function memory(pi: ExtensionAPI) {
 						query: queryStr,
 						...(typeof p.limit === "number" && p.limit > 0 ? { limit: p.limit } : {}),
 						...(typeof p.kind === "string" && p.kind ? { kind: p.kind } : {}),
+						...(typeof p.harness === "string" && p.harness ? { harness: p.harness } : {}),
 						...(typeof p.since === "string" && p.since ? { since: p.since } : {}),
 						...(typeof p.until === "string" && p.until ? { until: p.until } : {}),
 						...(typeof p.project_id === "number" && p.project_id > 0 ? { project_id: p.project_id } : {}),
@@ -185,11 +187,11 @@ export default function memory(pi: ExtensionAPI) {
 						if (msg === "Deckhand: cancelled") throw err;
 						const isTransport = msg.startsWith("Deckhand: ");
 						const root = notesRootFromEnv();
-						if (!isTransport || !root || p.kind === "transcript") throw err;
+						if (!isTransport || !root || p.kind === "transcript" || p.harness) throw err;
 					}
 				}
 
-				if (p.kind === "transcript") {
+				if (p.kind === "transcript" || p.harness) {
 					throw new Error("Transcript search requires a live Deckhand connection.");
 				}
 				const root = notesRootFromEnv();

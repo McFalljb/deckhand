@@ -124,6 +124,7 @@ Markdown_Open.path
 Markdown_Scroll.anchor
 Memory_Open.id
 Memory_Search.account
+Memory_Search.harness
 Memory_Search.kind
 Memory_Search.since
 Memory_Search.until

@@ -136,7 +136,7 @@ SECRET_DOTFILES :: [?]string{".npmrc", ".netrc", ".pypirc", ".git-credentials", 
 @(private = "file")
 DATA_EXTENSIONS :: [?]string{"", ".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"}
 
-@(private = "file")
+@(private = "package")
 secret_folder :: proc(name: string) -> bool {
 	for f in SECRET_FOLDERS do if name == f do return true
 	return false
@@ -145,7 +145,7 @@ secret_folder :: proc(name: string) -> bool {
 // A file name (lower case) that looks like it holds a secret: .env or .env.*, a known credential
 // dotfile (SECRET_DOTFILES), a data file whose name says token, secret or credential, a key or
 // certificate (.key, .pem, .p12), an SSH key (id_rsa, id_ed25519...).
-@(private = "file")
+@(private = "package")
 secret_looking_name :: proc(name: string) -> bool {
 	if name == ".env" || strings.has_prefix(name, ".env.") do return true
 	for f in SECRET_DOTFILES do if name == f do return true

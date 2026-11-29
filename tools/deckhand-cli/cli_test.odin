@@ -1480,3 +1480,55 @@ connect_env_auth_discovery :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(msg_claude, "Claude tab"), msg_claude)
 	testing.expect(t, !strings.contains(msg_ctrl, "Claude tab"), msg_ctrl)
 }
+
+@(test)
+memory_cli_search_open_rebuild :: proc(t: ^testing.T) {
+	// 1. memory search
+	f: Fake
+	f.replies["memory_search"] = `{"ok":true,"data":{"total":1,"fenced":true,"hits":[{"id":"mem_abcd1234","kind":"memory","score":-1.5,"date":"2026-11-28","excerpt":"<<<MEMORY_DATA_START>>>\nhello\n<<<MEMORY_DATA_END>>>","line_or_turn_start":1,"line_or_turn_end":2}]}}`
+	c := test_ctx(&f)
+	testing.expect_value(t, run(&c, {"memory", "search", "fts5", "bm25", "--limit", "5", "--kind", "memory", "--since", "2026-11-01"}), 0)
+	testing.expect_value(t, len(f.sent), 1)
+	testing.expect(t, strings.contains(f.sent[0], `"type":"memory_search"`))
+	testing.expect(t, strings.contains(f.sent[0], `"query":"fts5 bm25"`))
+	testing.expect(t, strings.contains(f.sent[0], `"limit":5`))
+	testing.expect(t, strings.contains(f.sent[0], `"kind":"memory"`))
+	testing.expect(t, strings.contains(f.sent[0], `"since":"2026-11-01"`))
+	out := strings.to_string(c.out)
+	testing.expect(t, strings.contains(out, `"ok":true`))
+	testing.expect(t, strings.contains(out, `"mem_abcd1234"`))
+
+	// 2. memory open
+	f2: Fake
+	f2.replies["memory_open"] = `{"ok":true,"data":{"id":"mem_abcd1234","kind":"memory","date":"2026-11-28","line_or_turn_start":1,"line_or_turn_end":5,"fenced":true,"content":"<<<MEMORY_DATA_START>>>\nlines\n<<<MEMORY_DATA_END>>>"}}`
+	c2 := test_ctx(&f2)
+	testing.expect_value(t, run(&c2, {"memory", "open", "mem_abcd1234", "--before", "2", "--after", "3"}), 0)
+	testing.expect_value(t, len(f2.sent), 1)
+	testing.expect(t, strings.contains(f2.sent[0], `"type":"memory_open"`))
+	testing.expect(t, strings.contains(f2.sent[0], `"id":"mem_abcd1234"`))
+	testing.expect(t, strings.contains(f2.sent[0], `"before":2`))
+	testing.expect(t, strings.contains(f2.sent[0], `"after":3`))
+	testing.expect(t, strings.contains(strings.to_string(c2.out), `"ok":true`))
+
+	// 3. memory rebuild
+	f3: Fake
+	f3.replies["memory_rebuild"] = `{"ok":true,"data":{"docs":4,"chunks":12,"build_ms":5,"db_bytes":8192}}`
+	c3 := test_ctx(&f3)
+	testing.expect_value(t, run(&c3, {"memory", "rebuild", "--full"}), 0)
+	testing.expect_value(t, len(f3.sent), 1)
+	testing.expect(t, strings.contains(f3.sent[0], `"type":"memory_rebuild"`))
+	testing.expect(t, strings.contains(f3.sent[0], `"full":true`))
+	testing.expect(t, strings.contains(strings.to_string(c3.out), `"chunks":12`))
+
+	// 4. usage errors return exit code 2
+	f4: Fake
+	c4 := test_ctx(&f4)
+	testing.expect_value(t, run(&c4, {"memory", "search"}), 2)
+	c5 := test_ctx(&f4)
+	testing.expect_value(t, run(&c5, {"memory", "search", "foo", "--kind", "bogus"}), 2)
+	c6 := test_ctx(&f4)
+	testing.expect_value(t, run(&c6, {"memory", "open"}), 2)
+	c7 := test_ctx(&f4)
+	testing.expect_value(t, run(&c7, {"memory", "nope"}), 2)
+	testing.expect_value(t, len(f4.sent), 0)
+}

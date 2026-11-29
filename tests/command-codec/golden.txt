@@ -9809,6 +9809,102 @@ Describe.c	dump	Describe{command="https://user:pass@host915.example.com/a/long/p
 Describe.c	p.wire	=dump
 Describe.c	ui.wire	=p.wire
 Describe.c	clone	same
+Memory_Search.zero	log	{"type":"memory_search","query":""}
+Memory_Search.zero	red	{"type":"memory_search","query":0}
+Memory_Search.zero	wire	=log
+Memory_Search.zero	var	{"memory_search":{"query":"","limit":0,"kind":"","project_id":0,"account":"","all_accounts":false,"since":"","until":""}}
+Memory_Search.zero	dump	Memory_Search{query="", limit=0, kind="", project_id=0, account="", all_accounts=false, since="", until=""}
+Memory_Search.zero	p.wire	=dump
+Memory_Search.zero	ui.wire	=p.wire
+Memory_Search.zero	clone	same
+Memory_Search.a	log	{"type":"memory_search","query":"s918 \"q\\\" \n\t ✓","limit":20,"kind":"s920 \"q\\\" \n\t ✓","project_id":22,"account":"s922 \"q\\\" \n\t ✓","all_accounts":true,"since":"s924 \"q\\\" \n\t ✓","until":"s925 \"q\\\" \n\t ✓"}
+Memory_Search.a	red	{"type":"memory_search","query":16,"limit":20,"kind":"s920 \"q\\\" \n\t ✓","project_id":22,"account":"s922 \"q\\\" \n\t ✓","all_accounts":true,"since":"s924 \"q\\\" \n\t ✓","until":"s925 \"q\\\" \n\t ✓"}
+Memory_Search.a	wire	=log
+Memory_Search.a	var	{"memory_search":{"query":"s918 \"q\\\" \n\t ✓","limit":20,"kind":"s920 \"q\\\" \n\t ✓","project_id":22,"account":"s922 \"q\\\" \n\t ✓","all_accounts":true,"since":"s924 \"q\\\" \n\t ✓","until":"s925 \"q\\\" \n\t ✓"}}
+Memory_Search.a	dump	Memory_Search{query="s918 \"q\\\" \n\t ✓", limit=20, kind="s920 \"q\\\" \n\t ✓", project_id=22, account="s922 \"q\\\" \n\t ✓", all_accounts=true, since="s924 \"q\\\" \n\t ✓", until="s925 \"q\\\" \n\t ✓"}
+Memory_Search.a	p.wire	=dump
+Memory_Search.a	ui.wire	=p.wire
+Memory_Search.a	clone	same
+Memory_Search.b	log	{"type":"memory_search","query":"timer wk918: wait","kind":"shell sh920: run it","project_id":5000000921,"account":"subagent","since":"user:pw@bare924.example/x","until":"shell sh925: run it"}
+Memory_Search.b	red	{"type":"memory_search","query":17,"kind":"shell sh920: run it","project_id":5000000921,"account":"subagent","since":"user:pw@bare924.example/x","until":"shell sh925: run it"}
+Memory_Search.b	wire	=log
+Memory_Search.b	var	{"memory_search":{"query":"timer wk918: wait","limit":-3,"kind":"shell sh920: run it","project_id":5000000921,"account":"subagent","all_accounts":false,"since":"user:pw@bare924.example/x","until":"shell sh925: run it"}}
+Memory_Search.b	dump	Memory_Search{query="timer wk918: wait", limit=-3, kind="shell sh920: run it", project_id=5000000921, account="subagent", all_accounts=false, since="user:pw@bare924.example/x", until="shell sh925: run it"}
+Memory_Search.b	p.wire	ok Memory_Search{query="timer wk918: wait", limit=0, kind="shell sh920: run it", project_id=5000000921, account="subagent", all_accounts=false, since="user:pw@bare924.example/x", until="shell sh925: run it"}
+Memory_Search.b	ui.wire	=p.wire
+Memory_Search.b	clone	same
+Memory_Search.c	log	{"type":"memory_search","query":"https://user:pass@host918.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret918#frag","kind":"https://user:pass@host920.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret920#frag","project_id":5000000921,"account":"https://user:pass@host922.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret922#frag","since":"https://user:pass@host924.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret924#frag","until":"https://user:pass@host925.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret925#frag"}
+Memory_Search.c	red	{"type":"memory_search","query":117,"kind":"https://user:pass@host920.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret920#frag","project_id":5000000921,"account":"https://user:pass@host922.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret922#frag","since":"https://user:pass@host924.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret924#frag","until":"https://user:pass@host925.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret925#frag"}
+Memory_Search.c	wire	=log
+Memory_Search.c	var	{"memory_search":{"query":"https://user:pass@host918.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret918#frag","limit":-3,"kind":"https://user:pass@host920.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret920#frag","project_id":5000000921,"account":"https://user:pass@host922.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret922#frag","all_accounts":false,"since":"https://user:pass@host924.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret924#frag","until":"https://user:pass@host925.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret925#frag"}}
+Memory_Search.c	dump	Memory_Search{query="https://user:pass@host918.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret918#frag", limit=-3, kind="https://user:pass@host920.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret920#frag", project_id=5000000921, account="https://user:pass@host922.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret922#frag", all_accounts=false, since="https://user:pass@host924.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret924#frag", until="https://user:pass@host925.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret925#frag"}
+Memory_Search.c	p.wire	ok Memory_Search{query="https://user:pass@host918.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret918#frag", limit=0, kind="https://user:pass@host920.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret920#frag", project_id=5000000921, account="https://user:pass@host922.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret922#frag", all_accounts=false, since="https://user:pass@host924.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret924#frag", until="https://user:pass@host925.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret925#frag"}
+Memory_Search.c	ui.wire	=p.wire
+Memory_Search.c	clone	same
+Memory_Open.zero	log	{"type":"memory_open","id":""}
+Memory_Open.zero	red	=log
+Memory_Open.zero	wire	=log
+Memory_Open.zero	var	{"memory_open":{"id":"","before":0,"after":0}}
+Memory_Open.zero	dump	Memory_Open{id="", before=0, after=0}
+Memory_Open.zero	p.wire	=dump
+Memory_Open.zero	ui.wire	=p.wire
+Memory_Open.zero	clone	same
+Memory_Open.a	log	{"type":"memory_open","id":"s921 \"q\\\" \n\t ✓","before":23,"after":24}
+Memory_Open.a	red	=log
+Memory_Open.a	wire	=log
+Memory_Open.a	var	{"memory_open":{"id":"s921 \"q\\\" \n\t ✓","before":23,"after":24}}
+Memory_Open.a	dump	Memory_Open{id="s921 \"q\\\" \n\t ✓", before=23, after=24}
+Memory_Open.a	p.wire	=dump
+Memory_Open.a	ui.wire	=p.wire
+Memory_Open.a	clone	same
+Memory_Open.b	log	{"type":"memory_open","id":"https://user:pw@host921.example/p?q=1#f"}
+Memory_Open.b	red	=log
+Memory_Open.b	wire	=log
+Memory_Open.b	var	{"memory_open":{"id":"https://user:pw@host921.example/p?q=1#f","before":-3,"after":-3}}
+Memory_Open.b	dump	Memory_Open{id="https://user:pw@host921.example/p?q=1#f", before=-3, after=-3}
+Memory_Open.b	p.wire	ok Memory_Open{id="https://user:pw@host921.example/p?q=1#f", before=0, after=0}
+Memory_Open.b	ui.wire	=p.wire
+Memory_Open.b	clone	same
+Memory_Open.c	log	{"type":"memory_open","id":"https://user:pass@host921.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret921#frag"}
+Memory_Open.c	red	=log
+Memory_Open.c	wire	=log
+Memory_Open.c	var	{"memory_open":{"id":"https://user:pass@host921.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret921#frag","before":-3,"after":-3}}
+Memory_Open.c	dump	Memory_Open{id="https://user:pass@host921.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret921#frag", before=-3, after=-3}
+Memory_Open.c	p.wire	ok Memory_Open{id="https://user:pass@host921.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret921#frag", before=0, after=0}
+Memory_Open.c	ui.wire	=p.wire
+Memory_Open.c	clone	same
+Memory_Rebuild.zero	log	{"type":"memory_rebuild"}
+Memory_Rebuild.zero	red	=log
+Memory_Rebuild.zero	wire	=log
+Memory_Rebuild.zero	var	{"memory_rebuild":{"full":false}}
+Memory_Rebuild.zero	dump	Memory_Rebuild{full=false}
+Memory_Rebuild.zero	p.wire	=dump
+Memory_Rebuild.zero	ui.wire	=p.wire
+Memory_Rebuild.zero	clone	same
+Memory_Rebuild.a	log	{"type":"memory_rebuild","full":true}
+Memory_Rebuild.a	red	=log
+Memory_Rebuild.a	wire	=log
+Memory_Rebuild.a	var	{"memory_rebuild":{"full":true}}
+Memory_Rebuild.a	dump	Memory_Rebuild{full=true}
+Memory_Rebuild.a	p.wire	=dump
+Memory_Rebuild.a	ui.wire	=p.wire
+Memory_Rebuild.a	clone	same
+Memory_Rebuild.b	log	{"type":"memory_rebuild"}
+Memory_Rebuild.b	red	=log
+Memory_Rebuild.b	wire	=log
+Memory_Rebuild.b	var	{"memory_rebuild":{"full":false}}
+Memory_Rebuild.b	dump	Memory_Rebuild{full=false}
+Memory_Rebuild.b	p.wire	=dump
+Memory_Rebuild.b	ui.wire	=p.wire
+Memory_Rebuild.b	clone	same
+Memory_Rebuild.c	log	{"type":"memory_rebuild"}
+Memory_Rebuild.c	red	=log
+Memory_Rebuild.c	wire	=log
+Memory_Rebuild.c	var	{"memory_rebuild":{"full":false}}
+Memory_Rebuild.c	dump	Memory_Rebuild{full=false}
+Memory_Rebuild.c	p.wire	=dump
+Memory_Rebuild.c	ui.wire	=p.wire
+Memory_Rebuild.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -10114,6 +10210,9 @@ browser_edit	parse.digest	0f5e705850b16716 31
 browser_devtools	parse.digest	2aa98342da7b59bb 51
 browser_external	parse.digest	e821cab307a8673f 21
 browser_download	parse.digest	33d3e5136b2b260c 31
+memory_search	parse.digest	bc87df045b907130 91
+memory_open	parse.digest	797557913da156f7 41
+memory_rebuild	parse.digest	e056d5b466b47415 21
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

@@ -1,19 +1,18 @@
 package sqlite
 
-// SQLite, read only (the vendored amalgamation, vendor/sqlite/sqlite3.c, SQLite 3.54.1:
+// SQLite (the vendored amalgamation, vendor/sqlite/sqlite3.c, SQLite 3.54.1:
 // vendor/sqlite/VERSION), compiled into build/sqlite/libsqlite3.a by scripts/build-sqlite.sh; never
-// the system's libsqlite3. The core reads Antigravity's conversation list with it (agy's
-// conversation_summaries.db, its conversation_summaries table only; never a conversation's own
-// database or brain/).
+// the system's libsqlite3.
 //
-// Read only by construction: the one way to open a database is open_readonly (SQLITE_OPEN_READONLY,
-// a file: URI with immutable=1: no lock, no journal, no -wal or -shm file made or read, nothing
-// written next to it), and prepare refuses any statement SQLite does not call read only
-// (sqlite3_stmt_readonly: no INSERT, UPDATE, DELETE, CREATE, PRAGMA that sets, VACUUM …), and ATTACH
-// is limited to no databases (SQLite calls ATTACH read only). The file's schema is not trusted.
-// immutable=1 means SQLite trusts the file not to change while it is open: rows agy still holds in
-// its -wal file are not seen until agy checkpoints them, and a database changed under an open
-// connection may read as corrupt (an error, never a crash): open, read, close at once.
+// Two strictly separated modes:
+// - Read only by construction (open_readonly + prepare): used for foreign databases like agy's
+//   conversation_summaries.db. Opens with SQLITE_OPEN_READONLY and a file: URI with immutable=1
+//   (no lock, no journal, no -wal or -shm file made or read, nothing written next to it), and
+//   prepare refuses any statement SQLite does not call read only (sqlite3_stmt_readonly), and
+//   ATTACH is limited to 0 databases. The file's schema is not trusted.
+// - Read-write (open_readwrite + prepare_any / exec): used ONLY for Deckhand's own rebuildable
+//   cache DBs (e.g. <data_dir>/memory-index.db with FTS5). Still sets LIMIT_ATTACHED=0 and
+//   PRAGMA trusted_schema=OFF, enables WAL mode and busy_timeout.
 // A pure package: no state; SQLite allocates its own (freed by close and finalize).
 
 import "core:c"
@@ -29,9 +28,14 @@ ROW :: 100
 DONE :: 101
 
 OPEN_READONLY :: 0x00000001
+OPEN_READWRITE :: 0x00000002
+OPEN_CREATE :: 0x00000004
 OPEN_URI :: 0x00000040
 OPEN_NOMUTEX :: 0x00008000 // one connection per thread: the caller's own
+OPEN_NOFOLLOW :: 0x01000000
 OPEN_EXRESCODE :: 0x02000000
+
+DBCONFIG_DEFENSIVE :: 1010
 
 // column types (sqlite3_column_type)
 INTEGER :: 1
@@ -60,24 +64,42 @@ foreign lib {
 	bind_text_c :: proc(stmt: ^Stmt, i: c.int, text: cstring, n: c.int, destructor: rawptr) -> c.int ---
 	@(link_name = "sqlite3_bind_int64")
 	bind_int64 :: proc(stmt: ^Stmt, i: c.int, v: i64) -> c.int ---
+	@(link_name = "sqlite3_bind_double")
+	bind_double :: proc(stmt: ^Stmt, i: c.int, v: f64) -> c.int ---
+	@(link_name = "sqlite3_bind_null")
+	bind_null :: proc(stmt: ^Stmt, i: c.int) -> c.int ---
 	@(link_name = "sqlite3_step")
 	step :: proc(stmt: ^Stmt) -> c.int ---
+	@(link_name = "sqlite3_reset")
+	reset :: proc(stmt: ^Stmt) -> c.int ---
+	@(link_name = "sqlite3_clear_bindings")
+	clear_bindings :: proc(stmt: ^Stmt) -> c.int ---
 	@(link_name = "sqlite3_finalize")
 	finalize :: proc(stmt: ^Stmt) -> c.int ---
+	@(link_name = "sqlite3_changes")
+	changes :: proc(db: ^DB) -> c.int ---
+	@(link_name = "sqlite3_last_insert_rowid")
+	last_insert_rowid :: proc(db: ^DB) -> i64 ---
 	@(link_name = "sqlite3_column_count")
 	column_count :: proc(stmt: ^Stmt) -> c.int ---
 	@(link_name = "sqlite3_column_type")
 	column_type :: proc(stmt: ^Stmt, i: c.int) -> c.int ---
 	@(link_name = "sqlite3_column_int64")
 	column_int64 :: proc(stmt: ^Stmt, i: c.int) -> i64 ---
+	@(link_name = "sqlite3_column_double")
+	column_double :: proc(stmt: ^Stmt, i: c.int) -> f64 ---
 	@(link_name = "sqlite3_column_text")
 	column_text_c :: proc(stmt: ^Stmt, i: c.int) -> [^]u8 ---
 	@(link_name = "sqlite3_column_bytes")
 	column_bytes :: proc(stmt: ^Stmt, i: c.int) -> c.int ---
 	@(link_name = "sqlite3_limit")
 	limit :: proc(db: ^DB, id: c.int, new_val: c.int) -> c.int ---
+	@(link_name = "sqlite3_db_config")
+	db_config :: proc(db: ^DB, op: c.int, #c_vararg args: ..any) -> c.int ---
 	@(link_name = "sqlite3_exec")
 	exec_c :: proc(db: ^DB, sql: cstring, callback: rawptr, arg: rawptr, errmsg: ^cstring) -> c.int ---
+	@(link_name = "sqlite3_free")
+	free_c :: proc(p: rawptr) ---
 	@(link_name = "sqlite3_libversion")
 	libversion :: proc() -> cstring ---
 }
@@ -121,13 +143,52 @@ open_readonly :: proc(path: string) -> (db: ^DB, err: string) {
 		if db != nil do close_v2(db)
 		return nil, err
 	}
-	// no ATTACH (another file through this connection), and the file's schema is not trusted: its
-	// views and triggers call no function with side effects (agy writes the file, not Deckhand)
+	// no ATTACH (another file through this connection), defensive mode on (blocks FTS5 shadow
+	// table corruption tricks), and the file's schema is not trusted: its views and triggers call
+	// no function with side effects (agy writes the file, not Deckhand)
 	limit(db, LIMIT_ATTACHED, 0)
+	if rc = db_config(db, DBCONFIG_DEFENSIVE, c.int(1), (^c.int)(nil)); rc != OK {
+		err = strings.clone(string(errmsg(db)), context.temp_allocator)
+		close_v2(db)
+		return nil, err
+	}
 	if rc = exec_c(db, "PRAGMA trusted_schema=OFF", nil, nil, nil); rc != OK {
 		err = strings.clone(string(errmsg(db)), context.temp_allocator)
 		close_v2(db)
 		return nil, err
+	}
+	return db, ""
+}
+
+// Opens (or creates) a Deckhand-owned database at path (absolute) read-write, with WAL mode,
+// busy_timeout, no ATTACH, and untrusted schema protection. Close with close.
+open_readwrite :: proc(path: string, busy_ms := 5000) -> (db: ^DB, err: string) {
+	if len(path) == 0 || path[0] != '/' do return nil, "not an absolute path"
+	if strings.index_byte(path, 0) >= 0 do return nil, "a NUL in the path"
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	rc := open_v2(cpath, &db, OPEN_READWRITE | OPEN_CREATE | OPEN_NOMUTEX | OPEN_EXRESCODE | OPEN_NOFOLLOW, nil)
+	if rc != OK {
+		err = db != nil ? strings.clone(string(errmsg(db)), context.temp_allocator) : strings.clone(string(errstr(rc)), context.temp_allocator)
+		if db != nil do close_v2(db)
+		return nil, err
+	}
+	if busy_ms > 0 do busy_timeout(db, c.int(busy_ms))
+	limit(db, LIMIT_ATTACHED, 0)
+	if rc = db_config(db, DBCONFIG_DEFENSIVE, c.int(1), (^c.int)(nil)); rc != OK {
+		err = strings.clone(string(errmsg(db)), context.temp_allocator)
+		close_v2(db)
+		return nil, err
+	}
+	for pragma in ([4]string{
+		"PRAGMA trusted_schema=OFF",
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA foreign_keys=ON",
+	}) {
+		if perr := exec(db, pragma); perr != "" {
+			close_v2(db)
+			return nil, perr
+		}
 	}
 	return db, ""
 }
@@ -155,7 +216,43 @@ prepare :: proc(db: ^DB, sql: string) -> (stmt: ^Stmt, err: string) {
 	return stmt, ""
 }
 
+// Prepares any single SQL statement (for read-write Deckhand cache DBs). Rejects NUL and
+// multi-statement strings. Finalize it with finalize.
+prepare_any :: proc(db: ^DB, sql: string) -> (stmt: ^Stmt, err: string) {
+	if strings.index_byte(sql, 0) >= 0 do return nil, "a NUL in the statement"
+	csql := strings.clone_to_cstring(sql, context.temp_allocator)
+	tail: cstring
+	if rc := prepare_v2(db, csql, -1, &stmt, &tail); rc != OK || stmt == nil {
+		return nil, strings.clone(string(errmsg(db)), context.temp_allocator)
+	}
+	if tail != nil && len(strings.trim_space(string(tail))) > 0 {
+		finalize(stmt)
+		return nil, "one statement only"
+	}
+	return stmt, ""
+}
+
+// Executes one or more SQL statements (DDL, transactions, pragmas) on a read-write DB.
+exec :: proc(db: ^DB, sql: string) -> string {
+	if strings.index_byte(sql, 0) >= 0 do return "a NUL in the statement"
+	csql := strings.clone_to_cstring(sql, context.temp_allocator)
+	msg: cstring
+	rc := exec_c(db, csql, nil, nil, &msg)
+	if rc != OK {
+		err := msg != nil ? strings.clone(string(msg), context.temp_allocator) : strings.clone(string(errmsg(db)), context.temp_allocator)
+		if msg != nil do free_c(rawptr(msg))
+		return err
+	}
+	if msg != nil do free_c(rawptr(msg))
+	return ""
+}
+
+begin_immediate :: proc(db: ^DB) -> string {return exec(db, "BEGIN IMMEDIATE")}
+commit :: proc(db: ^DB) -> string {return exec(db, "COMMIT")}
+rollback :: proc(db: ^DB) -> string {return exec(db, "ROLLBACK")}
+
 bind_text :: proc(stmt: ^Stmt, i: int, s: string) -> c.int {
+	if len(s) == 0 do return bind_text_c(stmt, c.int(i), "", 0, TRANSIENT)
 	return bind_text_c(stmt, c.int(i), cstring(raw_data(s)), c.int(len(s)), TRANSIENT)
 }
 

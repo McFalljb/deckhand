@@ -65,7 +65,7 @@ Memory_Rebuild :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "2"
+MEMORY_SCHEMA_VERSION :: "3"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
 MEMORY_DEFAULT_LIMIT :: 10
@@ -86,7 +86,9 @@ memory_sync_cooldown := 2 * time.Second
 // ---- redaction, sanitization & fencing ----
 
 @(private = "file")
-MEMORY_PEM_PATTERN :: `-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`
+MEMORY_PEM_PATTERN :: `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`
+@(private = "file")
+MEMORY_PEM_OPEN_PATTERN :: `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`
 @(private = "file")
 MEMORY_EMAIL_PATTERN :: `\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`
 
@@ -96,6 +98,10 @@ memory_regex_once: sync.Once
 memory_pem_re: regex.Regular_Expression
 @(private = "file")
 memory_pem_re_ok: bool
+@(private = "file")
+memory_pem_open_re: regex.Regular_Expression
+@(private = "file")
+memory_pem_open_re_ok: bool
 @(private = "file")
 memory_email_re: regex.Regular_Expression
 @(private = "file")
@@ -111,6 +117,10 @@ memory_regex_init :: proc() {
 		memory_pem_re = re
 		memory_pem_re_ok = true
 	}
+	if re, err := regex.create(MEMORY_PEM_OPEN_PATTERN, {}, heap, context.temp_allocator); err == nil {
+		memory_pem_open_re = re
+		memory_pem_open_re_ok = true
+	}
 	if re, err := regex.create(MEMORY_EMAIL_PATTERN, {}, heap, context.temp_allocator); err == nil {
 		memory_email_re = re
 		memory_email_re_ok = true
@@ -119,34 +129,53 @@ memory_regex_init :: proc() {
 
 // Replaces each PEM private-key block with "[REDACTED PRIVATE KEY]" followed by the exact
 // same number of '\n' newlines that the block contained so downstream line numbers stay aligned.
+// Also redacts any unclosed "-----BEGIN ... PRIVATE KEY-----" header to EOF (preserving newlines).
 @(private = "file")
 memory_redact_pem_preserve_lines :: proc(s: string, cap: ^regex.Capture) -> string {
-	if !memory_pem_re_ok || !strings.contains(s, "PRIVATE KEY-----") do return s
-	b := strings.builder_make(context.temp_allocator)
-	at := 0
-	changed := false
-	for at <= len(s) {
-		c, ok := regex.match_with_preallocated_capture(memory_pem_re, s[at:], cap)
-		if !ok || c == 0 do break
-		m := cap.pos[0]
-		if m[1] <= m[0] {
-			if at >= len(s) do break
-			strings.write_byte(&b, s[at])
-			at += 1
-			continue
+	if !strings.contains(s, "PRIVATE KEY-----") do return s
+	out := s
+	if memory_pem_re_ok {
+		b := strings.builder_make(context.temp_allocator)
+		at := 0
+		changed := false
+		for at <= len(out) {
+			c, ok := regex.match_with_preallocated_capture(memory_pem_re, out[at:], cap)
+			if !ok || c == 0 do break
+			m := cap.pos[0]
+			if m[1] <= m[0] {
+				if at >= len(out) do break
+				strings.write_byte(&b, out[at])
+				at += 1
+				continue
+			}
+			strings.write_string(&b, out[at:at + m[0]])
+			strings.write_string(&b, "[REDACTED PRIVATE KEY]")
+			matched := out[at + m[0]:at + m[1]]
+			for i in 0 ..< len(matched) {
+				if matched[i] == '\n' do strings.write_byte(&b, '\n')
+			}
+			at += m[1]
+			changed = true
 		}
-		strings.write_string(&b, s[at:at + m[0]])
-		strings.write_string(&b, "[REDACTED PRIVATE KEY]")
-		matched := s[at + m[0]:at + m[1]]
-		for i in 0 ..< len(matched) {
-			if matched[i] == '\n' do strings.write_byte(&b, '\n')
+		if changed {
+			if at < len(out) do strings.write_string(&b, out[at:])
+			out = strings.to_string(b)
 		}
-		at += m[1]
-		changed = true
 	}
-	if !changed do return s
-	if at < len(s) do strings.write_string(&b, s[at:])
-	return strings.to_string(b)
+	if memory_pem_open_re_ok && strings.contains(out, "PRIVATE KEY-----") {
+		if c, ok := regex.match_with_preallocated_capture(memory_pem_open_re, out, cap); ok && c > 0 {
+			start := cap.pos[0][0]
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, out[:start])
+			strings.write_string(&b, "[REDACTED PRIVATE KEY]")
+			tail := out[start:]
+			for i in 0 ..< len(tail) {
+				if tail[i] == '\n' do strings.write_byte(&b, '\n')
+			}
+			out = strings.to_string(b)
+		}
+	}
+	return out
 }
 
 // Redacts PEM blocks (preserving line numbers), secrets/tokens/credentials (redact_secrets),
@@ -230,10 +259,10 @@ memory_cred_inode_in :: proc(dev, inode: u64, cred_ids: []Cred_Id) -> bool {
 
 // Reads a regular non-symlink file safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, fstat S_ISREG,
 // max_bytes cap, optional credential check). Never follows symlinks or blocks on FIFOs.
-// When cred_ids != nil (background worker), checks against the snapshotted inode set without
-// reading any core globals; when cred_ids == nil && check_cred (main thread), calls credential_fd.
+// When has_cred_snapshot is true (background worker), checks ONLY against the snapshotted cred_ids
+// slice (even if empty) so the worker never falls back to credential_fd / core globals.
 @(private = "file")
-memory_read_regular_file :: proc(path: string, max_bytes: i64, check_cred: bool, cred_ids: []Cred_Id = nil, allocator := context.temp_allocator) -> (data: []u8, stamp: Disk_Stamp, ok: bool) {
+memory_read_regular_file :: proc(path: string, max_bytes: i64, check_cred: bool, has_cred_snapshot := false, cred_ids: []Cred_Id = nil, allocator := context.temp_allocator) -> (data: []u8, stamp: Disk_Stamp, ok: bool) {
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
 	if fd < 0 do return nil, {}, false
@@ -243,7 +272,7 @@ memory_read_regular_file :: proc(path: string, max_bytes: i64, check_cred: bool,
 	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, {}, false
 	if sb.st_size < 0 || i64(sb.st_size) > max_bytes do return nil, {}, false
 	if check_cred {
-		if cred_ids != nil {
+		if has_cred_snapshot {
 			if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), cred_ids) do return nil, {}, false
 		} else {
 			if credential_fd(fd, u64(sb.st_dev), u64(sb.st_ino)) do return nil, {}, false
@@ -611,13 +640,99 @@ memory_is_secret_path_pure :: proc(p, home, real_home: string) -> bool {
 	return false
 }
 
+// Pure credential-path check for the background worker (mirrors settings_credential + show_secret
+// using only snapshotted dirs in job, never reading core globals or env vars).
 @(private = "file")
-memory_walk_notes :: proc(dir, root_real, base_real, kind, home, real_home: string, cred_ids: []Cred_Id, out: ^[dynamic]Memory_Source, depth := 0) {
-	if depth > 8 do return
+memory_is_credential_path_pure :: proc(p: string, job: ^Memory_Sync_Job) -> bool {
+	if memory_is_secret_path_pure(p, job.home, job.real_home) do return true
+
+	base := filepath.base(p)
+	lbase := strings.to_lower(base, context.temp_allocator)
+
+	// Claude / Agy / Codex sign-in files by name anywhere
+	if lbase == ".credentials.json" || lbase == ".claude.json" || strings.has_prefix(lbase, ".claude.json.") do return true
+	for f in ([3]string{"acp_token.json", "oauth_creds.json", "google_accounts.json"}) {
+		if strings.equal_fold(base, f) do return true
+	}
+	if strings.equal_fold(base, "auth.json") && strings.equal_fold(filepath.base(filepath.dir(p)), ".codex") do return true
+	for af in job.codex_auth_files {
+		if af != "" && p == af do return true
+	}
+
+	// Pi agent dir rules (mirrors credential_path in settings_files.odin)
+	lp := strings.to_lower(p, context.temp_allocator)
+	for ad in job.pi_agent_dirs {
+		if ad == "" || !strings.has_prefix(lp, strings.concatenate({ad, "/"}, context.temp_allocator)) do continue
+		rel := lp[len(ad) + 1:]
+		if rel == "intercom" || strings.has_prefix(rel, "intercom/") do return true
+		if !strings.contains(rel, "/") {
+			for f in ([4]string{"auth.json", "oauth.json", "mcp-auth.json", "models-store.json"}) {
+				if rel == f do return true
+			}
+			if strings.has_prefix(rel, "cursor-sdk") && strings.has_suffix(rel, ".json") do return true
+		}
+		parts := strings.split(rel, "/", context.temp_allocator)
+		for part, i in parts {
+			if i == len(parts) - 1 ? secret_looking_name(part) : secret_folder(part) do return true
+		}
+	}
+
+	home_or_above :: proc(d, home, real_home: string) -> bool {
+		if d == "" || d == "/" || d == "." do return true
+		for h in ([2]string{home, real_home}) {
+			ht := strings.trim_right(h, "/")
+			if ht != "" && (d == ht || path_under(ht, d)) do return true
+		}
+		return false
+	}
+
+	// Claude config dirs (only user config files/folders allowed, never state/credentials)
+	for c in job.claude_dirs {
+		if home_or_above(c, job.home, job.real_home) || !path_under(p, c) do continue
+		first, _, rest := strings.partition(p[len(c) + 1:], "/")
+		allowed := false
+		for f in CLAUDE_CONFIG_FOLDERS do if first == f do allowed = true
+		if !allowed && rest == "" {
+			for f in ([3]string{"settings.json", "CLAUDE.md", "keybindings.json"}) do if first == f do allowed = true
+		}
+		if !allowed do return true
+	}
+
+	// Codex dirs (only config/view files/folders allowed)
+	for c in job.codex_dirs {
+		if c == "" || !path_under(p, c) do continue
+		first, _, rest := strings.partition(p[len(c) + 1:], "/")
+		allowed := false
+		for f in CODEX_CONFIG_FOLDERS do if first == f do allowed = true
+		if !allowed && rest == "" {
+			for f in CODEX_CONFIG_FILES do if first == f do allowed = true
+		}
+		for f in CODEX_VIEW_FOLDERS do if first == f do allowed = true
+		if !allowed && rest == "" {
+			for f in CODEX_VIEW_FILES do if first == f do allowed = true
+		}
+		if !allowed do return true
+	}
+
+	// Agy profile dirs (refuse profile state/sign-ins)
+	for c in job.agy_dirs {
+		if home_or_above(c, job.home, job.real_home) || !path_under(p, c) do continue
+		if c == job.agy_profiles_root || c == job.agy_profiles_root_real do return true
+		first, _, _ := strings.partition(p[len(c) + 1:], "/")
+		if first != "skills" && first != "rules" && first != "workflows" do return true
+	}
+
+	return false
+}
+
+@(private = "file")
+memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_Sync_Job, out: ^[dynamic]Memory_Source, depth := 0) {
+	if depth > 8 || memory_sync_stopping() do return
 	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return
 	slice.sort_by(entries, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
 	for e in entries {
+		if memory_sync_stopping() do return
 		full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), e.name)
 		sb, lok := memory_lstat(full)
 		if !lok || posix.S_ISLNK(sb.st_mode) do continue
@@ -625,15 +740,15 @@ memory_walk_notes :: proc(dir, root_real, base_real, kind, home, real_home: stri
 			if memory_skip_dir_name(e.name) do continue
 			real := fs_real(full)
 			if real != root_real && !within(real, root_real) do continue
-			memory_walk_notes(real, root_real, base_real, kind, home, real_home, cred_ids, out, depth + 1)
+			memory_walk_notes(real, root_real, base_real, kind, job, out, depth + 1)
 			continue
 		}
 		if !posix.S_ISREG(sb.st_mode) do continue
 		if memory_skip_file_name(e.name) || !memory_is_doc_ext(e.name) do continue
 		real := fs_real(full)
 		if real != root_real && !within(real, root_real) do continue
-		if memory_is_secret_path_pure(real, home, real_home) do continue
-		if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), cred_ids) do continue
+		if memory_is_credential_path_pure(real, job) do continue
+		if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.cred_ids[:]) do continue
 		st := stamp_of_stat(&sb)
 		if st.size <= 0 || st.size > MEMORY_MAX_NOTE_BYTES do continue
 		rel := memory_rel_title(real, base_real)
@@ -655,12 +770,14 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> [dynamic]Memory_S
 
 	// 1. Markdown memory notes & skills
 	for r in job.notes_roots {
-		memory_walk_notes(r.dir, r.dir, r.base, r.kind, job.home, job.real_home, job.cred_ids[:], &out)
+		if memory_sync_stopping() do return out
+		memory_walk_notes(r.dir, r.dir, r.base, r.kind, job, &out)
 	}
 	for s in out do seen[s.path] = true
 
 	// 2. Claude transcripts across all snapshotted Claude accounts
 	for a in job.accounts {
+		if memory_sync_stopping() do break
 		proj_root := fmt.tprintf("%s/projects", strings.trim_right(a.dir, "/"))
 		if !os.is_dir(proj_root) do continue
 		proj_root_real := fs_real(proj_root)
@@ -668,6 +785,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> [dynamic]Memory_S
 		if serr != nil do continue
 		slice.sort_by(slugs, proc(x, y: os.File_Info) -> bool {return x.name < y.name})
 		for sl in slugs {
+			if memory_sync_stopping() do break
 			if len(sl.name) == 0 || sl.name[0] == '.' do continue
 			sdir := fmt.tprintf("%s/%s", proj_root_real, sl.name)
 			dsb, dlok := memory_lstat(sdir)
@@ -678,6 +796,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> [dynamic]Memory_S
 			if ferr != nil do continue
 			slice.sort_by(files, proc(x, y: os.File_Info) -> bool {return x.name < y.name})
 			for f in files {
+				if memory_sync_stopping() do break
 				if !strings.has_suffix(f.name, ".jsonl") do continue
 				if strings.has_prefix(f.name, "agent-") do continue // subagent transcript
 				full := fmt.tprintf("%s/%s", sdir_real, f.name)
@@ -745,8 +864,8 @@ Memory_Chunk :: struct {
 }
 
 @(private = "file")
-memory_chunk_markdown :: proc(src: Memory_Source, alloc: runtime.Allocator, cred_ids: []Cred_Id = nil) -> (chunks: [dynamic]Memory_Chunk, title: string, read_stamp: Disk_Stamp, read_ok: bool) {
-	data, st, ok := memory_read_regular_file(src.path, MEMORY_MAX_NOTE_BYTES, check_cred = true, cred_ids = cred_ids, allocator = alloc)
+memory_chunk_markdown :: proc(src: Memory_Source, alloc: runtime.Allocator, has_cred_snapshot := false, cred_ids: []Cred_Id = nil) -> (chunks: [dynamic]Memory_Chunk, title: string, read_stamp: Disk_Stamp, read_ok: bool) {
+	data, st, ok := memory_read_regular_file(src.path, MEMORY_MAX_NOTE_BYTES, check_cred = true, has_cred_snapshot = has_cred_snapshot, cred_ids = cred_ids, allocator = alloc)
 	if !ok do return nil, "", {}, false
 	read_stamp = st
 	if len(data) == 0 do return nil, memory_sanitize_title(src.rel_title, alloc), read_stamp, true
@@ -1045,7 +1164,7 @@ memory_remove_source :: proc(s: ^Memory_Write_Stmts, p: string) {
 // (and leaves no sources row so the next sync retries it). Rebinds context.temp_allocator to
 // scratch for the duration and reclaims all temporary allocations on return.
 @(private = "file")
-memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Source, now_s: i64, scratch: ^virtual.Arena, cred_ids: []Cred_Id = nil) -> bool {
+memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Source, now_s: i64, scratch: ^virtual.Arena, has_cred_snapshot := false, cred_ids: []Cred_Id = nil) -> bool {
 	memory_remove_source(stmts, src.path)
 
 	scratch_alloc := virtual.arena_allocator(scratch)
@@ -1063,7 +1182,7 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 	if src.kind == "transcript" {
 		chunks, title, proj_path, read_stamp, read_ok = memory_chunk_transcript(src, scratch_alloc)
 	} else {
-		chunks, title, read_stamp, read_ok = memory_chunk_markdown(src, scratch_alloc, cred_ids)
+		chunks, title, read_stamp, read_ok = memory_chunk_markdown(src, scratch_alloc, has_cred_snapshot, cred_ids)
 	}
 	if !read_ok do return false
 
@@ -1108,14 +1227,21 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 // by the background sync worker (which never reads any core globals).
 @(private = "package")
 Memory_Sync_Job :: struct {
-	db_path:      string,
-	metrics_path: string,
-	home:         string,
-	real_home:    string,
-	notes_roots:  [dynamic]Memory_Notes_Root,
-	accounts:     [dynamic]Memory_Account_Snap,
-	cred_ids:     [dynamic]Cred_Id,
-	full:         bool,
+	db_path:                string,
+	metrics_path:           string,
+	home:                   string,
+	real_home:              string,
+	notes_roots:            [dynamic]Memory_Notes_Root,
+	accounts:               [dynamic]Memory_Account_Snap,
+	cred_ids:               [dynamic]Cred_Id,
+	pi_agent_dirs:          [dynamic]string,
+	claude_dirs:            [dynamic]string,
+	codex_dirs:             [dynamic]string,
+	codex_auth_files:       [dynamic]string,
+	agy_dirs:               [dynamic]string,
+	agy_profiles_root:      string,
+	agy_profiles_root_real: string,
+	full:                   bool,
 }
 
 @(private = "package")
@@ -1146,6 +1272,46 @@ memory_sync_job_make :: proc(full: bool) -> ^Memory_Sync_Job {
 	for cid in credential_ids() {
 		append(&job.cred_ids, cid)
 	}
+
+	add_unique_str :: proc(dst: ^[dynamic]string, s: string, heap: runtime.Allocator) {
+		if s == "" do return
+		for existing in dst^ do if existing == s do return
+		append(dst, strings.clone(s, heap))
+	}
+
+	job.pi_agent_dirs = make([dynamic]string, heap)
+	pad := pi_agent_dir()
+	for ad in ([2]string{pad, fs_real(pad)}) {
+		trimmed := strings.to_lower(strings.trim_right(ad, "/"), context.temp_allocator)
+		add_unique_str(&job.pi_agent_dirs, trimmed, heap)
+	}
+
+	job.claude_dirs = make([dynamic]string, heap)
+	for cfg in claude_config_dirs() {
+		add_unique_str(&job.claude_dirs, cfg, heap)
+		add_unique_str(&job.claude_dirs, fs_real(cfg), heap)
+	}
+
+	job.codex_dirs = make([dynamic]string, heap)
+	for ch in claude_account_dirs(harness = .Codex) {
+		add_unique_str(&job.codex_dirs, ch, heap)
+		add_unique_str(&job.codex_dirs, fs_real(ch), heap)
+	}
+	job.codex_auth_files = make([dynamic]string, heap)
+	if af := codex_auth_file(); af != "" {
+		add_unique_str(&job.codex_auth_files, af, heap)
+		add_unique_str(&job.codex_auth_files, fs_real(af), heap)
+	}
+
+	job.agy_dirs = make([dynamic]string, heap)
+	for ap in agy_profile_dirs() {
+		add_unique_str(&job.agy_dirs, ap, heap)
+		add_unique_str(&job.agy_dirs, fs_real(ap), heap)
+	}
+	apr := agy_profiles_root()
+	job.agy_profiles_root = strings.clone(apr, heap)
+	job.agy_profiles_root_real = strings.clone(fs_real(apr), heap)
+
 	job.full = full
 	return job
 }
@@ -1170,6 +1336,18 @@ memory_sync_job_free :: proc(job: ^Memory_Sync_Job) {
 	}
 	delete(job.accounts)
 	delete(job.cred_ids)
+	for s in job.pi_agent_dirs do delete(s, heap)
+	delete(job.pi_agent_dirs)
+	for s in job.claude_dirs do delete(s, heap)
+	delete(job.claude_dirs)
+	for s in job.codex_dirs do delete(s, heap)
+	delete(job.codex_dirs)
+	for s in job.codex_auth_files do delete(s, heap)
+	delete(job.codex_auth_files)
+	for s in job.agy_dirs do delete(s, heap)
+	delete(job.agy_dirs)
+	delete(job.agy_profiles_root, heap)
+	delete(job.agy_profiles_root_real, heap)
 	free(job, heap)
 }
 
@@ -1350,7 +1528,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 
 			for s in to_index[start:end] {
 				if memory_sync_stopping() do break
-				memory_index_one(db, &stmts, s, now_s, &scratch, job.cred_ids[:])
+				memory_index_one(db, &stmts, s, now_s, &scratch, has_cred_snapshot = true, cred_ids = job.cred_ids[:])
 			}
 
 			if cerr := sq.commit(db); cerr != "" do return stats, cerr
@@ -1489,7 +1667,22 @@ memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 	sync.unlock(&memory_sync.mu)
 
 	context.allocator = runtime.heap_allocator()
-	thread.create_and_start(memory_sync_worker, runtime.default_context(), self_cleanup = true)
+	// Pass nil init_context so Odin's _maybe_destroy_default_temp_allocator frees the worker's
+	// 4 MiB default temp arena on thread exit.
+	if t := thread.create_and_start(memory_sync_worker, nil, self_cleanup = true); t == nil {
+		heap := runtime.heap_allocator()
+		sync.lock(&memory_sync.mu)
+		if memory_sync.active_job != nil {
+			memory_sync_job_free(memory_sync.active_job)
+			memory_sync.active_job = nil
+		}
+		delete(memory_sync.last_err, heap)
+		memory_sync.last_err = strings.clone("failed to start memory sync worker", heap)
+		memory_sync.running = false
+		sync.cond_broadcast(&memory_sync.cond)
+		sync.unlock(&memory_sync.mu)
+		return false
+	}
 	return true
 }
 
@@ -1514,7 +1707,19 @@ memory_sync_run_blocking :: proc(full: bool) -> (stats: Memory_Sync_Stats, err: 
 		memory_sync.full_pending = false
 		memory_sync.active_job = job
 		context.allocator = runtime.heap_allocator()
-		thread.create_and_start(memory_sync_worker, runtime.default_context(), self_cleanup = true)
+		if t := thread.create_and_start(memory_sync_worker, nil, self_cleanup = true); t == nil {
+			heap := runtime.heap_allocator()
+			if memory_sync.active_job != nil {
+				memory_sync_job_free(memory_sync.active_job)
+				memory_sync.active_job = nil
+			}
+			delete(memory_sync.last_err, heap)
+			memory_sync.last_err = strings.clone("failed to start memory sync worker", heap)
+			memory_sync.running = false
+			sync.cond_broadcast(&memory_sync.cond)
+			sync.unlock(&memory_sync.mu)
+			return {}, "failed to start memory sync worker"
+		}
 	}
 	for memory_sync.running {
 		sync.cond_wait(&memory_sync.cond, &memory_sync.mu)
@@ -2000,6 +2205,12 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		return row, true, ""
 	}
 
+	// Hold a read snapshot across chunk lookup + neighbor query so a concurrent worker commit
+	// cannot swap rows between the scope check and the neighbor query.
+	if berr := sq.exec(db, "BEGIN DEFERRED"); berr != "" do return fail(berr), false
+	in_read_tx := true
+	defer if in_read_tx do sq.rollback(db)
+
 	row, found, qerr := query_chunk(db, id)
 	if qerr != "" do return fail(qerr), false
 	if !found do return open_fail(caller, t0)
@@ -2009,11 +2220,15 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		return open_fail(caller, t0)
 	}
 
-	// Verify source file still exists on disk as a regular non-symlink file
-	sb, lok := memory_lstat(row.source_path)
-	if !lok || posix.S_ISLNK(sb.st_mode) || !posix.S_ISREG(sb.st_mode) {
-		return open_fail(caller, t0)
-	}
+	// Verify source file still exists as a readable regular non-symlink file (O_RDONLY is 0;
+	// catches chmod 0000 even when mtime/size/inode are unchanged, refuses symlinks and FIFOs).
+	cpath := strings.clone_to_cstring(row.source_path, context.temp_allocator)
+	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 do return open_fail(caller, t0)
+	sb: posix.stat_t
+	fstat_ok := posix.fstat(fd, &sb) == .OK && posix.S_ISREG(sb.st_mode)
+	posix.close(fd)
+	if !fstat_ok do return open_fail(caller, t0)
 
 	rel_title := ""
 	if row.kind != "transcript" {
@@ -2027,32 +2242,49 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	cur_stamp := stamp_of_stat(&sb)
 	stamp_matches := cur_stamp.mtime == row.mtime_ns && cur_stamp.size == row.size && cur_stamp.inode == row.inode
 	if !stamp_matches {
-		// Single source of truth: re-index this ONE source inside a short transaction, mark sync
-		// dirty, and re-query by chunk_id. If the ID is gone (edited Markdown shifting headings or
-		// rewritten/deleted transcript turn), fail closed.
+		// End the read snapshot before taking a short write transaction to refresh this ONE source.
+		sq.commit(db)
+		in_read_tx = false
+
+		// Single source of truth: re-index this ONE source inside a short transaction with a short
+		// busy timeout (150ms) so the main thread never stalls behind a worker batch. Fail closed
+		// on ANY refresh error — never fall through to returning the known-stale row.
 		memory_sync_mark_dirty()
-		if berr := sq.begin_immediate(db); berr == "" {
-			ok_tx := false
-			defer if !ok_tx do sq.rollback(db)
-			if stmts, perr := memory_prepare_write_stmts(db); perr == "" {
-				defer memory_finalize_write_stmts(&stmts)
-				scratch: virtual.Arena
-				_ = virtual.arena_init_growing(&scratch)
-				defer virtual.arena_destroy(&scratch)
-				src := Memory_Source{
-					path          = row.source_path,
-					kind          = row.kind,
-					account_id    = row.account_id,
-					account_label = row.account_label,
-					rel_title     = rel_title,
-					mtime_ns      = cur_stamp.mtime,
-					size          = cur_stamp.size,
-					inode         = cur_stamp.inode,
-				}
-				memory_index_one(db, &stmts, src, time.time_to_unix(time.now()), &scratch)
-				if sq.commit(db) == "" do ok_tx = true
-			}
+		sq.busy_timeout(db, 150)
+		if berr := sq.begin_immediate(db); berr != "" {
+			return open_fail(caller, t0)
 		}
+		ok_tx := false
+		defer if !ok_tx do sq.rollback(db)
+		stmts, perr := memory_prepare_write_stmts(db)
+		if perr != "" do return open_fail(caller, t0)
+		defer memory_finalize_write_stmts(&stmts)
+
+		scratch: virtual.Arena
+		_ = virtual.arena_init_growing(&scratch)
+		defer virtual.arena_destroy(&scratch)
+		src := Memory_Source{
+			path          = row.source_path,
+			kind          = row.kind,
+			account_id    = row.account_id,
+			account_label = row.account_label,
+			rel_title     = rel_title,
+			mtime_ns      = cur_stamp.mtime,
+			size          = cur_stamp.size,
+			inode         = cur_stamp.inode,
+		}
+		indexed_ok := memory_index_one(db, &stmts, src, time.time_to_unix(time.now()), &scratch, has_cred_snapshot = false)
+		if cerr := sq.commit(db); cerr != "" {
+			return open_fail(caller, t0)
+		}
+		ok_tx = true
+		if !indexed_ok {
+			return open_fail(caller, t0)
+		}
+
+		// Open a fresh read snapshot for the re-query + neighbor query.
+		if berr := sq.exec(db, "BEGIN DEFERRED"); berr != "" do return fail(berr), false
+		in_read_tx = true
 
 		fresh, found2, qerr2 := query_chunk(db, id)
 		if qerr2 != "" do return fail(qerr2), false
@@ -2072,11 +2304,13 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	out_end := row.end_pos
 	content := row.body
 
-	// Unified overlap neighbor query for both transcripts (start == end) and Markdown chunks.
+	// Unified overlap neighbor query inside the same read snapshot, constrained by project_path
+	// and account_id so concurrent worker rewrites can never leak out-of-scope rows.
 	if before > 0 || after > 0 {
 		q2, err2 := sq.prepare(db, `
 			SELECT start_pos, end_pos, body FROM chunks
 			WHERE source_path = ?1 AND end_pos >= ?2 AND start_pos <= ?3
+			  AND project_path = ?4 AND account_id = ?5
 			ORDER BY start_pos ASC, rowid ASC
 		`)
 		if err2 == "" && q2 != nil {
@@ -2084,6 +2318,8 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 			sq.bind_text(q2, 1, row.source_path)
 			sq.bind_int64(q2, 2, i64(lo))
 			sq.bind_int64(q2, 3, i64(hi))
+			sq.bind_text(q2, 4, row.project_path)
+			sq.bind_text(q2, 5, row.account_id)
 			cb := strings.builder_make(context.temp_allocator)
 			first := true
 			for sq.step(q2) == sq.ROW {
@@ -2101,6 +2337,10 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 			}
 			if !first do content = strings.to_string(cb)
 		}
+	}
+	if in_read_tx {
+		sq.commit(db)
+		in_read_tx = false
 	}
 
 	b := strings.builder_make(context.temp_allocator)

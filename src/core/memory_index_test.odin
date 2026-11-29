@@ -921,3 +921,104 @@ memory_index_option_a_regressions :: proc(t: ^testing.T) {
 		testing.expect(t, !has_idx, "search after background worker finishes should not report indexing: true")
 	}
 }
+
+@(test)
+memory_index_round2_review_regressions :: proc(t: ^testing.T) {
+	root := mem_test_dir("r2fix")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	acct_a := fmt.tprintf("%s/claude-a", root)
+	for d in ([]string{ddir, pi_agent, acct_a}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	// Place notes root inside pi's agent dir so credential-path rules under pi_agent_dir apply
+	state.settings.home_dir = pi_agent
+	claude_accounts_gen += 1
+
+	ui := Caller{kind = .UI}
+
+	// (1) [P0] memory/access-token.txt inside pi_agent_dir MUST NOT be indexed by background discovery
+	cred_txt := fmt.tprintf("%s/memory/access-token.txt", pi_agent)
+	testing.expect(t, mem_write(cred_txt, "PI_AGENT_ACCESS_TOKEN_CANARY_901\n"))
+
+	// (5) [P1] Normal note whose read permissions will be revoked via chmod 0000 after indexing
+	perm_note := fmt.tprintf("%s/memory/perm_check.md", pi_agent)
+	testing.expect(t, mem_write(perm_note, "# Perm Check\nUnique perm_revoke_canary_905 text.\n"))
+	defer posix.chmod(strings.clone_to_cstring(perm_note, context.temp_allocator), {.IRUSR, .IWUSR})
+
+	// (6) [P1] Unclosed PEM private-key block (no END line) must be redacted to EOF
+	unclosed_pem := fmt.tprintf("%s/memory/unclosed_pem.md", pi_agent)
+	testing.expect(t, mem_write(
+		unclosed_pem,
+		"# Unclosed Key\nDiscussed unclosed_pem_canary_906.\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAunclosedsecretbody906\nMoreUnclosedKeyMaterial906\n",
+	))
+
+	rb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expectf(t, rb.ok, "rebuild failed: %s", rb.error)
+
+	// Verify (1): access-token.txt under pi_agent_dir must have 0 hits
+	r_cred := run_command(Memory_Search{query = "PI_AGENT_ACCESS_TOKEN_CANARY_901"}, ui)
+	testing.expect(t, r_cred.ok)
+	if o, ok := mem_parse_data(t, r_cred.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+	}
+
+	// Verify (5): chmod 0000 on indexed note (unchanged stamp) -> memory_open MUST fail closed
+	r_perm := run_command(Memory_Search{query = "perm_revoke_canary_905"}, ui)
+	testing.expect(t, r_perm.ok)
+	perm_id := ""
+	if o, ok := mem_parse_data(t, r_perm.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect_value(t, len(hits), 1)
+		if len(hits) == 1 do perm_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, perm_id != "")
+	posix.chmod(strings.clone_to_cstring(perm_note, context.temp_allocator), {})
+	r_perm_open := run_command(Memory_Open{id = perm_id}, ui)
+	testing.expect(t, !r_perm_open.ok, "memory_open must refuse chmod 0000 note even when stamp is unchanged")
+	testing.expect_value(t, r_perm_open.error, "not found or out of scope")
+
+	// Verify (6): unclosed PEM block redacted to EOF in search and open
+	r_upem := run_command(Memory_Search{query = "unclosed_pem_canary_906"}, ui)
+	testing.expect(t, r_upem.ok)
+	testing.expect(t, !strings.contains(r_upem.data, "MIIEowIBAAKCAQEAunclosedsecretbody906"), "unclosed PEM body must not leak in search")
+	testing.expect(t, !strings.contains(r_upem.data, "MoreUnclosedKeyMaterial906"), "unclosed PEM tail must not leak in search")
+	testing.expect(t, strings.contains(r_upem.data, "[REDACTED PRIVATE KEY]"))
+	upem_id := ""
+	if o, ok := mem_parse_data(t, r_upem.data); ok {
+		hits := o["hits"].(json.Array)
+		if len(hits) > 0 do upem_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	r_upem_open := run_command(Memory_Open{id = upem_id}, ui)
+	testing.expect(t, r_upem_open.ok)
+	testing.expect(t, !strings.contains(r_upem_open.data, "MIIEowIBAAKCAQEAunclosedsecretbody906"), "unclosed PEM body must not leak in open")
+	testing.expect(t, strings.contains(r_upem_open.data, "[REDACTED PRIVATE KEY]"))
+
+	// Verify (7): schema version bumped to 3
+	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "3")
+}

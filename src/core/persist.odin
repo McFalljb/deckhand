@@ -720,6 +720,7 @@ workspace_json :: proc() -> string {
 	if st.mods_paused do kb(&w, "mods_paused", true)
 	if st.review_disabled do kb(&w, "review_disabled", true)
 	if st.review_daily_token_budget > 0 do ki(&w, "review_daily_token_budget", st.review_daily_token_budget)
+	if st.prompt_recall_enabled do kb(&w, "prompt_recall_enabled", true)
 	close_obj(&w)
 	close_obj(&w)
 	strings.write_byte(&w.b, '\n')
@@ -912,6 +913,7 @@ workspace_restore :: proc(text: string) -> string {
 		if rd, rok := st["review_disabled"].(json.Boolean); rok do run(Set_Review_Enabled{on = !bool(rd)})
 		if rb, rok := st["review_daily_token_budget"].(json.Integer); rok && rb >= 0 do run(Set_Review_Budget{tokens = int(rb)})
 		else if rbf, rfok := st["review_daily_token_budget"].(json.Float); rfok && rbf >= 0 do run(Set_Review_Budget{tokens = int(rbf)})
+		if pr, pok := st["prompt_recall_enabled"].(json.Boolean); pok do run(Set_Prompt_Recall{on = bool(pr)})
 	}
 
 	// projects: hand-added ones go back on top in their saved order; names

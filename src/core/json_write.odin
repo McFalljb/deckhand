@@ -1273,6 +1273,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		kv_bool(&st, "mods_paused", s.settings.mods_paused)
 		kv_bool(&st, "review_enabled", !s.settings.review_disabled)
 		kv_u64(&st, "review_daily_token_budget", u64(review_daily_budget()))
+		kv_bool(&st, "prompt_recall_enabled", s.settings.prompt_recall_enabled)
 		obj_end(&st)
 	}
 	obj_end(&w)

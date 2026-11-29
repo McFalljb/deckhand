@@ -228,6 +228,13 @@ Set_Unread.pi_session_id
 Set_Web_Listen.address
 Show_File.anchor
 Show_File.path
+Skill_Graduate.name
+Skill_List.status
+Skill_Record_Use.harness
+Skill_Record_Use.name
+Skill_Record_Use.trigger
+Skill_Write.name
+Skill_Write.op
 Update_Checked.err
 Update_Env.version
 Update_Env.why_not

@@ -92,9 +92,9 @@ The user can point at part of a page or app frame in Deckhand and write a commen
 comments arrive **by themselves** with the user's next message (as context, with image paths to
 Read). `deckhand comments [TAB]` lists the ones still pending.
 
-## Memory, papercuts & review
+## Memory, skills, papercuts & review
 
-`deckhand memory search|open|write|remember|loaded`; `deckhand papercut [--target skill|tool|deckhand --name N --tried ... --expected ... --actual ...|list]`; `deckhand review digest|run|status`.
+`deckhand memory search|open|write|remember|loaded`; `deckhand skill list|write|lint|graduate|use|recall`; `deckhand papercut [--target skill|tool|deckhand --name N --tried ... --expected ... --actual ...|list]`; `deckhand review digest|run|status`.
 
 ## API
 

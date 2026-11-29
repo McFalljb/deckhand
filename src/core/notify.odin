@@ -415,6 +415,11 @@ notify_failed :: proc(what, why: string) {
 	notice_post(Notice{kind = .Error, place = notice_text(what), title = notice_text(why)}, any_group = true)
 }
 
+// Informational notice in the bell (e.g. Atlas Balanced-mode skill write announcement).
+notify_info :: proc(place, title: string) {
+	notice_post(Notice{kind = .Finished, place = notice_text(place), title = notice_text(title)}, any_group = true)
+}
+
 // The session is on screen: current, its pi tab shown, the window in front.
 notify_on_screen :: proc(session: u64) -> bool {
 	return session != 0 && state.current_session == session && notify_pi_shown(session) && notify_window_active()

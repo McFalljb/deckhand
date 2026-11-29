@@ -132,6 +132,9 @@ run :: proc(c: ^Ctx, args: []string) -> int {
 	if args[0] == "review" {
 		return run_review(c, args[1:])
 	}
+	if args[0] == "skill" {
+		return run_skill(c, args[1:])
+	}
 	if args[0] == "do" {
 		return run_do(c, args[1:])
 	}

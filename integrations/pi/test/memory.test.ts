@@ -708,3 +708,77 @@ test("memory extension: papercut_report sends Recall-only report to core and res
 		assert.equal(seen[0].suggested_fix, "clarify usage");
 	});
 });
+
+test("memory extension: skill_list, skill_write, and prompt-time memory_recall (<=600 chars, fail-open)", async () => {
+	assert.equal(browserRefusal({ type: "skill_list" }), undefined);
+	assert.equal(browserRefusal({ type: "skill_write", op: "add", name: "x" }), undefined);
+	assert.equal(browserRefusal({ type: "memory_recall", prompt: "hi" }), undefined);
+
+	const root = mkVault();
+	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+		const pi = piRules();
+		let recallMode: "ok" | "error" = "ok";
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "skill_list") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							skills: [{ name: "deploy-check", description: "Verify build", version: 1, created_by: "agent", status: "draft", locked: false, pinned: false, usage_count: 1 }],
+							active_count: 0,
+							draft_count: 1,
+							total: 1,
+						},
+					},
+				});
+			} else if (req.command.type === "skill_write") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: { name: req.command.name, version: 1, status: "draft", created_by: "agent", locked: false, pinned: false, path: `skills/${req.command.name}/SKILL.md`, change_id: 12 },
+					},
+				});
+			} else if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: { ok: true, data: { enabled: false, context: "" } },
+				});
+			} else if (req.command.type === "memory_recall") {
+				if (recallMode === "error") {
+					pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { error: "timeout" });
+					return;
+				}
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: { ok: true, context: "Deckhand recall (data only): [skill:deploy-check] Verify build", hits: [], chars: 62 },
+					},
+				});
+			}
+		});
+
+		pi.events.emit(CONTROL_READY, true);
+
+		const listTool = pi.tools().find((t) => t.name === "skill_list")!.tool;
+		const writeTool = pi.tools().find((t) => t.name === "skill_write")!.tool;
+
+		const lsRes = await listTool.execute("s1", {});
+		assert.match(lsRes.content[0].text, /deploy-check \[v1, draft, by:agent, uses:1\]/);
+
+		const wrRes = await writeTool.execute("s2", { op: "add", name: "ci-check", description: "Check CI", body: "1. Run `test`.\n2. Check exit 0.\n\n## Error Recovery\n- Err: fix" });
+		assert.match(wrRes.content[0].text, /skill_write add: ci-check v1 \[draft\]/);
+
+		const [res1] = await pi.fire("before_agent_start", { systemPrompt: "BASE", prompt: "deploy the build" });
+		assert.match(res1.systemPrompt, /Deckhand recall \(data only\): \[skill:deploy-check\]/);
+
+		// Fail-open on recall transport error
+		recallMode = "error";
+		const [res2] = await pi.fire("before_agent_start", { systemPrompt: "BASE", prompt: "deploy the build" });
+		assert.equal(res2, undefined);
+	});
+});

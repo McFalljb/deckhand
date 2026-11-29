@@ -1817,3 +1817,83 @@ cli_papercut_and_review :: proc(t: ^testing.T) {
 	testing.expect_value(t, run(&ce2, {"review", "bogus"}), 2)
 	testing.expect_value(t, len(fe.sent), 0)
 }
+
+@(test)
+cli_skill_subcommands_and_prompt_recall_hooks :: proc(t: ^testing.T) {
+	// 1. skill list
+	f_ls: Fake
+	f_ls.replies["skill_list"] = `{"ok":true,"data":{"skills":[{"name":"deploy-check","status":"draft"}],"active_count":0,"draft_count":1,"total":1}}`
+	c_ls := test_ctx(&f_ls)
+	testing.expect_value(t, run(&c_ls, {"skill", "list", "--status", "draft"}), 0)
+	testing.expect_value(t, f_ls.sent[0], `{"type":"skill_list","status":"draft"}`)
+
+	// 2. skill write
+	f_wr: Fake
+	f_wr.replies["skill_write"] = `{"ok":true,"data":{"name":"deploy-check","version":1,"status":"draft","created_by":"agent","locked":false,"pinned":false,"path":"skills/deploy-check/SKILL.md","change_id":9}}`
+	c_wr := test_ctx(&f_wr)
+	testing.expect_value(t, run(&c_wr, {"skill", "write", "--op", "add", "--name", "deploy-check", "--description", "Check deploy", "--body", "1. Run `test`.\n2. Verify exit 0.\n\n## Error Recovery\n- Err: fix"}), 0)
+	testing.expect(t, strings.contains(f_wr.sent[0], `"type":"skill_write"`))
+	testing.expect(t, strings.contains(f_wr.sent[0], `"name":"deploy-check"`))
+
+	// 3. skill lint
+	f_ln: Fake
+	f_ln.replies["skill_lint"] = `{"ok":true,"data":{"ok":true,"issues":[]}}`
+	c_ln := test_ctx(&f_ln)
+	testing.expect_value(t, run(&c_ln, {"skill", "lint", "--content", "---\nname: a\n---"}), 0)
+	testing.expect(t, strings.contains(f_ln.sent[0], `"type":"skill_lint"`))
+
+	// 4. skill graduate
+	f_gr: Fake
+	f_gr.replies["skill_graduate"] = `{"ok":true,"data":{"name":"deploy-check","version":2,"status":"active","pinned":true,"usage_count":3,"path":"skills/deploy-check/SKILL.md","change_id":10}}`
+	c_gr := test_ctx(&f_gr)
+	testing.expect_value(t, run(&c_gr, {"skill", "graduate", "deploy-check", "--expected-version", "1", "--pinned"}), 0)
+	testing.expect(t, strings.contains(f_gr.sent[0], `"type":"skill_graduate"`))
+	testing.expect(t, strings.contains(f_gr.sent[0], `"pinned":true`))
+
+	// 5. skill use
+	f_us: Fake
+	f_us.replies["skill_record_use"] = `{"ok":true,"data":{"skill":"deploy-check","version":1,"usage_count":1,"last_used_ts":1700000000,"status":"draft","graduated":false}}`
+	c_us := test_ctx(&f_us)
+	testing.expect_value(t, run(&c_us, {"skill", "use", "deploy-check", "--trigger", "agent", "--harness", "claude", "--cost-delta", "0.02"}), 0)
+	testing.expect(t, strings.contains(f_us.sent[0], `"type":"skill_record_use"`))
+	testing.expect(t, strings.contains(f_us.sent[0], `"harness":"claude"`))
+
+	// 6. skill recall
+	f_rc: Fake
+	f_rc.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"Deckhand recall (data only): [skill:deploy-check] Check deploy","hits":[],"chars":62}}`
+	c_rc := test_ctx(&f_rc)
+	testing.expect_value(t, run(&c_rc, {"skill", "recall", "--limit", "3", "check", "deploy"}), 0)
+	testing.expect(t, strings.contains(f_rc.sent[0], `"type":"memory_recall"`))
+	testing.expect(t, strings.contains(f_rc.sent[0], `"prompt":"check deploy"`))
+
+	// 7. usage errors
+	f_bad: Fake
+	c_b1 := test_ctx(&f_bad)
+	testing.expect_value(t, run(&c_b1, {"skill", "use", "deploy-check", "--trigger", "bogus", "--harness", "pi"}), 2)
+	c_b2 := test_ctx(&f_bad)
+	testing.expect_value(t, run(&c_b2, {"skill", "recall"}), 2)
+	testing.expect_value(t, len(f_bad.sent), 0)
+
+	// 8. Claude UserPromptSubmit hook attaches <= 600-char memory_recall when recall_available=true
+	f_hp: Fake
+	f_hp.replies["claude.turn"] = `{"ok":true,"data":{"recall_available":true}}`
+	f_hp.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"Deckhand recall (data only): [skill:deploy-check] Verify build","hits":[],"chars":62}}`
+	f_hp.replies["claude.comments"] = `{"ok":true,"data":{"count":0}}`
+	c_hp := test_ctx(&f_hp, stdin = `{"hook_event_name":"UserPromptSubmit","prompt":"deploy the service"}`)
+	testing.expect_value(t, run(&c_hp, {"hook", "prompt-submit"}), 0)
+	hso_hp := get_obj(out_obj(&c_hp), "hookSpecificOutput")
+	testing.expect_value(t, get_text(hso_hp, "hookEventName"), "UserPromptSubmit")
+	ctx_hp := get_text(hso_hp, "additionalContext")
+	testing.expect(t, strings.contains(ctx_hp, "[skill:deploy-check]"), ctx_hp)
+	testing.expect(t, len(ctx_hp) <= 600)
+
+	// 9. Codex UserPromptSubmit combines comments + recall and fails open when memory_recall errors
+	f_cx: Fake
+	f_cx.replies["claude.turn"] = `{"ok":true,"data":{"recall_available":true}}`
+	f_cx.replies["memory_recall"] = `{"ok":false,"error":"busy"}`
+	f_cx.replies["claude.comments"] = `{"ok":true,"data":{"count":1,"attachment_id":9,"text":"Deckhand comments (1)."}}`
+	c_cx := test_ctx(&f_cx, stdin = `{"hook_event_name":"UserPromptSubmit","prompt":"fix bug"}`)
+	testing.expect_value(t, run(&c_cx, {"hook", "codex-prompt-submit"}), 0)
+	hso_cx := get_obj(out_obj(&c_cx), "hookSpecificOutput")
+	testing.expect_value(t, get_text(hso_cx, "additionalContext"), "Deckhand comments (1).")
+}

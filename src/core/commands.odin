@@ -852,6 +852,14 @@ Command :: union {
 	Memory_Write,
 	Remember,
 	Memory_Loaded,
+	// Atlas A4 shared skills, linter, graduation, usage events & prompt-time recall (skills.odin)
+	Skill_List,
+	Skill_Write,
+	Skill_Lint,
+	Skill_Graduate,
+	Skill_Record_Use,
+	Memory_Recall,
+	Set_Prompt_Recall,
 	// Mod caller & mod.<id>.* namespace (mod_caller.odin, #191 item 3)
 	Mod_Command,
 	Mod_Action,
@@ -995,7 +1003,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest: q3 = true // retrieved transcript/note excerpts, Loaded snapshot, papercut list & review digest: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin)
+	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall: q3 = true // retrieved excerpts, Loaded snapshot, papercut list, review digest, skills & recall: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin, skills.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1675,6 +1683,20 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return remember_apply(c, caller)
 	case Memory_Loaded:
 		return memory_loaded_apply(c, caller)
+	case Skill_List:
+		return skill_list_apply(c, caller)
+	case Skill_Write:
+		return skill_write_apply(c, caller)
+	case Skill_Lint:
+		return skill_lint_apply(c, caller)
+	case Skill_Graduate:
+		return skill_graduate_apply(c, caller)
+	case Skill_Record_Use:
+		return skill_record_use_apply(c, caller)
+	case Memory_Recall:
+		return memory_recall_apply(c, caller)
+	case Set_Prompt_Recall:
+		return apply_set_prompt_recall(c)
 	case Ledger_List:
 		return apply_ledger_list(c, caller)
 	case Ledger_Check:

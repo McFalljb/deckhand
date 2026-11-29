@@ -59,6 +59,10 @@ Set_Mods_Paused :: struct {
 	paused: bool,
 }
 
+Set_Prompt_Recall :: struct {
+	on: bool,
+}
+
 safety_dial_of :: proc(area: Safety_Area) -> Safety_Dial {
 	switch area {
 	case .Mods:         return state.settings.dial_mods
@@ -125,5 +129,11 @@ apply_set_mods_paused :: proc(c: Set_Mods_Paused, caller: Caller) -> (Result, bo
 	}
 	if state.settings.mods_paused == c.paused do return {ok = true}, false
 	state.settings.mods_paused = c.paused
+	return {ok = true}, true
+}
+
+apply_set_prompt_recall :: proc(c: Set_Prompt_Recall) -> (Result, bool) {
+	if state.settings.prompt_recall_enabled == c.on do return {ok = true}, false
+	state.settings.prompt_recall_enabled = c.on
 	return {ok = true}, true
 }

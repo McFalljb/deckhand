@@ -774,7 +774,10 @@ test("memory extension: skill_list, skill_write, and prompt-time memory_recall (
 		assert.match(wrRes.content[0].text, /skill_write add: ci-check v1 \[draft\]/);
 
 		const [res1] = await pi.fire("before_agent_start", { systemPrompt: "BASE", prompt: "deploy the build" });
-		assert.match(res1.systemPrompt, /Deckhand recall \(data only\): \[skill:deploy-check\]/);
+		assert.equal(res1.systemPrompt, undefined, "dynamic recall must not mutate systemPrompt");
+		assert.equal(res1.message?.customType, "deckhand-recall");
+		assert.equal(res1.message?.display, false);
+		assert.match(res1.message?.content, /Deckhand recall \(data only\): \[skill:deploy-check\]/);
 
 		// Fail-open on recall transport error
 		recallMode = "error";

@@ -158,6 +158,15 @@ skill_write_and_linter_rules :: proc(t: ^testing.T) {
 	d_retry2 := sk_parse_data(t, r_retry2)
 	testing.expect_value(t, sk_bool(d_retry2, "ok"), false)
 
+	// Table cell weak recovery phrases match bullet list ("Retry the command", "rerun it")
+	r_retry3 := run_command(Skill_Lint{content = "---\nname: bad-rec3\ndescription: Lazy table retry\n---\n1. Run `make test` and verify exit 0.\n2. Run `git status` and check clean.\n\n## Error Recovery\n| Error | Recovery |\n| --- | --- |\n| Build fails | Retry the command |\n"}, agent_caller)
+	d_retry3 := sk_parse_data(t, r_retry3)
+	testing.expect_value(t, sk_bool(d_retry3, "ok"), false)
+
+	r_retry4 := run_command(Skill_Lint{content = "---\nname: bad-rec4\ndescription: Lazy rerun\n---\n1. Run `make test` and verify exit 0.\n2. Run `git status` and check clean.\n\n## Error Recovery\n| Error | Recovery |\n| --- | --- |\n| Flaky | rerun it |\n"}, agent_caller)
+	d_retry4 := sk_parse_data(t, r_retry4)
+	testing.expect_value(t, sk_bool(d_retry4, "ok"), false)
+
 	// Secret / PEM / bidi / prompt injection rejected by skill_write
 	bad_bodies := []string{
 		"1. Run `curl -H 'Authorization: Bearer ghp_0123456789abcdef0123456789abcdef0123'` and verify exit 0.\n2. Check `git status`.\n\n## Error Recovery\n- Error: inspect `stderr`.\n",
@@ -327,10 +336,19 @@ skill_usage_events_graduation_and_harness_sync :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(fmt.tprintf("%s/claude/db-migrate-check/SKILL.md", exp_root)), "draft skill not exported to claude")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/codex/db-migrate-check/SKILL.md", exp_root)), "draft skill not exported to codex")
 
-	// Reject invalid usage parameters
+	// Reject invalid usage parameters & spoofed trigger=user from non-local caller
 	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "invalid", harness = "pi"}, agent_caller).ok)
 	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "agent", harness = "emacs"}, agent_caller).ok)
 	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "agent", harness = "pi", cost_delta_usd = -0.5}, agent_caller).ok)
+	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "user", harness = "pi"}, agent_caller).ok, "non-local caller cannot spoof trigger=user")
+
+	// Refused for non-local caller when learning_paused == true or atlas_learns == false
+	state.settings.learning_paused = true
+	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "agent", harness = "pi"}, agent_caller).ok, "refused while learning_paused")
+	state.settings.learning_paused = false
+	state.settings.atlas_learns = false
+	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "agent", harness = "pi"}, agent_caller).ok, "refused while atlas_learns=false")
+	state.settings.atlas_learns = true
 
 	// Record 2 uses -> still draft
 	for i in 1 ..= 2 {
@@ -351,7 +369,7 @@ skill_usage_events_graduation_and_harness_sync :: proc(t: ^testing.T) {
 	ru3 := run_command(Skill_Record_Use{
 		name           = "db-migrate-check",
 		version        = 1,
-		trigger        = "user",
+		trigger        = "agent",
 		harness        = "codex",
 		cost_delta_usd = 0.02,
 	}, agent_caller)
@@ -364,6 +382,45 @@ skill_usage_events_graduation_and_harness_sync :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/claude/db-migrate-check/SKILL.md", exp_root)), "graduated skill exported to claude")
 	testing.expect(t, os.exists(fmt.tprintf("%s/codex/db-migrate-check/SKILL.md", exp_root)), "graduated skill exported to codex")
 
+	// Agent update on an active/graduated skill resets effective status back to draft until re-verified!
+	r_upd := run_command(Skill_Write{
+		op               = "update",
+		name             = "db-migrate-check",
+		expected_version = 1,
+		description      = "Verify SQLite schema migrations safely (v2)",
+		body             = SK_GOOD_BODY,
+	}, agent_caller)
+	d_upd := sk_parse_data(t, r_upd)
+	testing.expect_value(t, sk_int(d_upd, "version"), 2)
+	testing.expect_value(t, sk_str(d_upd, "status"), "draft")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/db-migrate-check/SKILL.md", exp_root)), "updated v2 skill removed from active export until re-graduated")
+
+	// 1 use on v2 is NOT enough to re-graduate; needs 3 uses on v2
+	ru_v2_1 := sk_parse_data(t, run_command(Skill_Record_Use{name = "db-migrate-check", version = 2, trigger = "agent", harness = "pi"}, agent_caller))
+	testing.expect_value(t, sk_str(ru_v2_1, "status"), "draft")
+	testing.expect_value(t, sk_bool(ru_v2_1, "graduated"), false)
+	ru_v2_2 := sk_parse_data(t, run_command(Skill_Record_Use{name = "db-migrate-check", version = 2, trigger = "agent", harness = "claude"}, agent_caller))
+	testing.expect_value(t, sk_str(ru_v2_2, "status"), "draft")
+	ru_v2_3 := sk_parse_data(t, run_command(Skill_Record_Use{name = "db-migrate-check", version = 2, trigger = "agent", harness = "codex"}, agent_caller))
+	testing.expect_value(t, sk_str(ru_v2_3, "status"), "active")
+	testing.expect_value(t, sk_bool(ru_v2_3, "graduated"), true)
+
+	// Under Safety_Dial.Strict, skill_record_use NEVER auto-graduates a draft skill!
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "strict-draft",
+		description = "Draft under strict dial",
+		body        = SK_GOOD_BODY,
+	}, agent_caller))
+	state.settings.dial_atlas_skills = .Strict
+	for _ in 1 ..= 4 {
+		rs := sk_parse_data(t, run_command(Skill_Record_Use{name = "strict-draft", trigger = "agent", harness = "pi"}, agent_caller))
+		testing.expect_value(t, sk_str(rs, "status"), "draft")
+		testing.expect_value(t, sk_bool(rs, "graduated"), false)
+	}
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/strict-draft/SKILL.md", exp_root)), "strict dial blocks auto-graduation export")
+	state.settings.dial_atlas_skills = .Balanced
+
 	// CRUCIAL: ledger_check must stay 100% clean after usage bumps (no OOB tamper!)
 	r_chk := run_command(Ledger_Check{kind = "skill"}, ui_caller)
 	d_chk := sk_parse_data(t, r_chk)
@@ -373,9 +430,9 @@ skill_usage_events_graduation_and_harness_sync :: proc(t: ^testing.T) {
 	log_raw, log_err := os.read_entire_file(skills_usage_log_path(), context.temp_allocator)
 	testing.expect(t, log_err == nil && len(log_raw) > 0, "skill-usage.jsonl written")
 	log_lines := strings.split_lines(strings.trim_space(string(log_raw)), context.temp_allocator)
-	testing.expect_value(t, len(log_lines), 3)
+	testing.expect_value(t, len(log_lines), 10)
 	for ln in log_lines {
-		testing.expect(t, strings.contains(ln, `"skill":"db-migrate-check"`), ln)
+		testing.expect(t, strings.contains(ln, `"skill":`), ln)
 		testing.expect(t, !strings.contains(ln, `"prompt"`), "never logs prompt")
 		testing.expect(t, !strings.contains(ln, `"body"`), "never logs body")
 		testing.expect(t, !strings.contains(ln, `"args"`), "never logs args")
@@ -472,13 +529,15 @@ memory_recall_scoping_redaction_and_switches :: proc(t: ^testing.T) {
 	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
 	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
 
-	// 1. Recall returns hits <= 600 chars, includes draft skill, excludes archived skill, redacts email
+	// 1. Recall returns hits <= 600 chars, wrapped in explicit data-fence markers, includes draft skill, excludes archived skill, redacts email
 	r_rec := run_command(Memory_Recall{prompt = "check kubernetes rollout status", limit = 5}, agent_caller)
 	d_rec := sk_parse_data(t, r_rec)
 	ctx := sk_str(d_rec, "context")
 	testing.expect(t, len(ctx) > 0 && len(ctx) <= MEMORY_RECALL_MAX_CHARS, fmt.tprintf("len=%d", len(ctx)))
 	testing.expect(t, utf8.rune_count_in_string(ctx) <= MEMORY_RECALL_MAX_CHARS)
 	testing.expect(t, strings.contains(ctx, "Deckhand recall (data only):"), ctx)
+	testing.expect(t, strings.contains(ctx, MEMORY_FENCE_START), ctx)
+	testing.expect(t, strings.contains(ctx, MEMORY_FENCE_END), ctx)
 	testing.expect(t, strings.contains(ctx, "[skill:k8s-rollout-check]"), ctx)
 	testing.expect(t, !strings.contains(ctx, "old-rollout-skill"), "archived skill excluded")
 	testing.expect(t, !strings.contains(ctx, "alice@example.com"), "email redacted")
@@ -674,4 +733,114 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 		recall_hits, len(cases), baseline_hits, len(cases), max_chars_seen)
 	testing.expectf(t, recall_hits >= 22,
 		"expected high recall hit rate (>=22/24), got %d/%d", recall_hits, len(cases))
+
+	// Space-named project isolation ("My App" vs "Other App")
+	proj_my_app := fmt.tprintf("%s/My App", env.root)
+	proj_other_app := fmt.tprintf("%s/Other App", env.root)
+	os.make_directory_all(proj_my_app)
+	os.make_directory_all(proj_other_app)
+	_ = sk_parse_data(t, run_command(Memory_Write{
+		op      = "add",
+		target  = "recall",
+		kind    = "lesson",
+		project = "My App",
+		text    = "My App payments checkout uses idempotency-key header v4",
+	}, ui_caller))
+	_ = sk_parse_data(t, run_command(Memory_Write{
+		op      = "add",
+		target  = "recall",
+		kind    = "lesson",
+		project = "Other App",
+		text    = "Other App payments checkout uses secret-other-app-key-999",
+	}, ui_caller))
+	r_reb2 := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb2.ok, "memory_rebuild 2: %s", r_reb2.error)
+
+	append(&state.projects, Project{id = 3, name = "My App", cwd = proj_my_app})
+	tabs_my := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_my, Tab{id = 202, kind = Claude_Tab{harness = .Claude}})
+	append(&state.open_sessions, Open_Session{id = 21, project_id = 3, cwd = proj_my_app, agent = .Claude, tabs = tabs_my})
+	panel_my_app := Caller{kind = .Panel, tab_id = 202}
+
+	r_my := run_command(Memory_Recall{prompt = "payments checkout idempotency key", limit = 3}, panel_my_app)
+	d_my := sk_parse_data(t, r_my)
+	ctx_my := sk_str(d_my, "context")
+	testing.expect(t, strings.contains(ctx_my, "idempotency-key header v4"), fmt.tprintf("expected My App memory, got: %s", ctx_my))
+	testing.expect(t, !strings.contains(ctx_my, "secret-other-app-key-999"), fmt.tprintf("Other App memory leaked: %s", ctx_my))
+
+	// Off-topic queries must return 0 false-positive recall noise
+	off_topic := []string{
+		"what is the weather forecast in tokyo tomorrow",
+		"sourdough bread fermentation starter hydration ratio",
+		"medieval gothic cathedral flying buttresses architecture",
+		"quantum entanglement bell inequality experiment",
+	}
+	for q in off_topic {
+		ro := run_command(Memory_Recall{prompt = q, limit = 3}, panel_main)
+		do_ := sk_parse_data(t, ro)
+		testing.expectf(t, sk_str(do_, "context") == "" && sk_int(do_, "chars") == 0,
+			"off-topic query %q produced false-positive recall: %s", q, sk_str(do_, "context"))
+	}
+}
+
+@(test)
+skill_handwritten_defaults_folder_identity_and_symlink_safety :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "hardening")
+	defer sk_env_end(&env)
+
+	agent_caller := Caller{kind = .Control}
+	ui_caller := Caller{kind = .UI}
+
+	// 1. Hand-written SKILL.md with only name & description defaults to created_by="user", status="active"
+	hw_dir := fmt.tprintf("%s/skills/user-handwritten", env.notes)
+	os.make_directory_all(hw_dir)
+	hw_file := fmt.tprintf("%s/SKILL.md", hw_dir)
+	_ = os.write_entire_file(hw_file, transmute([]u8)string("---\nname: user-handwritten\ndescription: Hand-written user skill\n---\n\n1. Run `make` and verify exit 0.\n"))
+
+	r_ls := run_command(Skill_List{}, agent_caller)
+	d_ls := sk_parse_data(t, r_ls)
+	arr, arr_ok := d_ls["skills"].(json.Array)
+	testing.expect(t, arr_ok && len(arr) == 1, "handwritten skill listed")
+	if arr_ok && len(arr) == 1 {
+		so, _ := arr[0].(json.Object)
+		testing.expect_value(t, sk_str(so, "name"), "user-handwritten")
+		testing.expect_value(t, sk_str(so, "created_by"), "user")
+		testing.expect_value(t, sk_str(so, "status"), "active")
+		testing.expect_value(t, sk_bool(so, "always_listed"), true)
+	}
+
+	// Agent update and archive on hand-written user skill are refused in Balanced mode
+	r_hw_upd := run_command(Skill_Write{op = "update", name = "user-handwritten", expected_version = 1, body = SK_GOOD_BODY}, agent_caller)
+	testing.expect(t, !r_hw_upd.ok, "agent cannot update hand-written user skill")
+	r_hw_arch := run_command(Skill_Write{op = "archive", name = "user-handwritten", expected_version = 1}, agent_caller)
+	testing.expect(t, !r_hw_arch.ok, "agent cannot archive hand-written user skill")
+
+	// 2. Mismatched frontmatter `name:` is ignored in favor of validated folder slug
+	mis_dir := fmt.tprintf("%s/skills/real-folder-slug", env.notes)
+	os.make_directory_all(mis_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", mis_dir), transmute([]u8)string("---\nname: spoofed/nested\ndescription: Mismatched frontmatter name\nstatus: active\n---\n\n1. Run `true` and verify exit 0.\n"))
+
+	_, sync_err := skills_sync_harnesses()
+	testing.expect_value(t, sync_err, "")
+	exp_root := skills_harness_export_root()
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/real-folder-slug/SKILL.md", exp_root)), "exported under folder slug")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/spoofed/nested/SKILL.md", exp_root)), "must not export under spoofed nested path")
+
+	// 3. Symlink-safe stale export cleanup: planted symlink in harness-skills/pi/ must NEVER unlink target SKILL.md
+	victim_dir := fmt.tprintf("%s/victim-user-skill", env.root)
+	os.make_directory_all(victim_dir)
+	victim_file := fmt.tprintf("%s/SKILL.md", victim_dir)
+	_ = os.write_entire_file(victim_file, transmute([]u8)string("precious user skill"))
+
+	planted_link := fmt.tprintf("%s/pi/planted-stale-link", exp_root)
+	_ = posix.symlink(strings.clone_to_cstring(victim_dir, context.temp_allocator), strings.clone_to_cstring(planted_link, context.temp_allocator))
+
+	_, sync_err2 := skills_sync_harnesses()
+	testing.expect_value(t, sync_err2, "")
+	testing.expect(t, os.exists(victim_file), "symlink-safe stale cleanup must NEVER unlink victim SKILL.md")
+	_ = ui_caller
 }

@@ -102,13 +102,16 @@ Skill_Meta :: struct {
 }
 
 Skill_Stat :: struct {
-	usage_count:  int,
-	last_used_ts: i64,
+	usage_count:       int,
+	last_used_ts:      i64,
+	graduated_version: int,
+	version_uses:      int,
+	last_version:      int,
 }
 
 Skill_Record :: struct {
 	meta:             Skill_Meta,
-	effective_status: string, // "active" when draft & usage_count >= SKILL_GRADUATE_MIN_USES
+	effective_status: string, // "active" when draft & graduated_version == meta.version
 	always_listed:    bool,
 	rel_path:         string, // skills/<slug>/SKILL.md
 	abs_path:         string,
@@ -269,8 +272,8 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 
 	meta = Skill_Meta{
 		version    = 1,
-		created_by = "agent",
-		status     = "draft",
+		created_by = "user",
+		status     = "active",
 	}
 
 	for l in lines[:end_idx] {
@@ -413,38 +416,32 @@ skill_recovery_is_placeholder :: proc(line: string) -> (bad_phrase: string, hit:
 	low := strings.to_lower(strings.trim_space(line), context.temp_allocator)
 	if low == "" || strings.has_prefix(low, "#") || skill_is_table_sep(low) do return "", false
 
+	check_weak :: proc(s: string) -> (string, bool) {
+		c := strings.trim_right(strings.trim_space(s), ".!")
+		if c == "" do return "", false
+		for ph in ([]string{"try again", "try it again", "just retry"}) {
+			if strings.contains(c, ph) do return ph, true
+		}
+		for exact in ([]string{"retry", "retry it", "retry the command", "retry the step", "rerun", "rerun it", "re-run", "tbd", "todo", "n/a", "none", "see above"}) {
+			if c == exact do return exact, true
+		}
+		return "", false
+	}
+
 	// Check table cells individually when line is a Markdown table row.
 	if strings.has_prefix(low, "|") {
 		cells := strings.split(low, "|", context.temp_allocator)
 		for cell in cells {
-			c := strings.trim_space(cell)
-			c = strings.trim_right(c, ".!")
-			if c == "" do continue
-			for ph in ([]string{"try again", "try it again", "just retry", "retry", "rerun", "re-run", "tbd", "todo", "n/a", "none", "see above"}) {
-				if c == ph || strings.contains(c, "try again") || strings.contains(c, "just retry") {
-					return ph, true
-				}
-			}
+			if ph, ok := check_weak(cell); ok do return ph, true
 		}
 		return "", false
 	}
 
 	// Non-table bullet/paragraph line under Error Recovery.
 	clean := strings.trim_left(low, "-*+0123456789. \t")
-	clean = strings.trim_right(clean, ".!")
-	for ph in ([]string{"try again", "try it again", "just retry"}) {
-		if strings.contains(clean, ph) do return ph, true
-	}
-	check_exact :: proc(s: string) -> (string, bool) {
-		for exact in ([]string{"retry", "retry it", "retry the command", "retry the step", "rerun", "re-run", "tbd", "todo", "n/a", "none", "see above"}) {
-			if s == exact do return exact, true
-		}
-		return "", false
-	}
-	if ph, ok := check_exact(clean); ok do return ph, true
+	if ph, ok := check_weak(clean); ok do return ph, true
 	if colon := strings.index_byte(clean, ':'); colon > 0 && colon + 1 < len(clean) {
-		after := strings.trim_right(strings.trim_space(clean[colon + 1:]), ".!")
-		if ph, ok := check_exact(after); ok do return ph, true
+		if ph, ok := check_weak(clean[colon + 1:]); ok do return ph, true
 	}
 	return "", false
 }
@@ -602,6 +599,12 @@ skills_stats_load_locked :: proc(allocator := context.temp_allocator) -> map[str
 		else if ucf, ufok := o["usage_count"].(json.Float); ufok && ucf >= 0 do st.usage_count = int(ucf)
 		if ts, tok := o["last_used_ts"].(json.Integer); tok && ts >= 0 do st.last_used_ts = i64(ts)
 		else if tsf, tfok := o["last_used_ts"].(json.Float); tfok && tsf >= 0 do st.last_used_ts = i64(tsf)
+		if gv, gok := o["graduated_version"].(json.Integer); gok && gv >= 0 do st.graduated_version = int(gv)
+		else if gvf, gfok := o["graduated_version"].(json.Float); gfok && gvf >= 0 do st.graduated_version = int(gvf)
+		if vu, vok := o["version_uses"].(json.Integer); vok && vu >= 0 do st.version_uses = int(vu)
+		else if vuf, vfok := o["version_uses"].(json.Float); vfok && vuf >= 0 do st.version_uses = int(vuf)
+		if lv, lok := o["last_version"].(json.Integer); lok && lv >= 0 do st.last_version = int(lv)
+		else if lvf, lfok := o["last_version"].(json.Float); lfok && lvf >= 0 do st.last_version = int(lvf)
 		stats[strings.clone(k, allocator)] = st
 	}
 	return stats
@@ -622,7 +625,8 @@ skills_stats_save_locked :: proc(stats: map[string]Skill_Stat) -> (ok: bool, err
 		if i > 0 do strings.write_byte(&b, ',')
 		st := stats[k]
 		json_quote(&b, k)
-		fmt.sbprintf(&b, `:{{"usage_count":%d,"last_used_ts":%d}}`, st.usage_count, st.last_used_ts)
+		fmt.sbprintf(&b, `:{{"usage_count":%d,"last_used_ts":%d,"graduated_version":%d,"version_uses":%d,"last_version":%d}}`,
+			st.usage_count, st.last_used_ts, st.graduated_version, st.version_uses, st.last_version)
 	}
 	strings.write_string(&b, "}\n")
 	return memory_write_atomic(mdir, p, strings.to_string(b))
@@ -631,8 +635,8 @@ skills_stats_save_locked :: proc(stats: map[string]Skill_Stat) -> (ok: bool, err
 // ---- scanning skills & cross-harness serving ----
 
 @(private = "file")
-skill_effective_status :: proc(meta: Skill_Meta, usage_count: int) -> string {
-	if meta.status == "draft" && usage_count >= SKILL_GRADUATE_MIN_USES {
+skill_effective_status :: proc(meta: Skill_Meta, st: Skill_Stat) -> string {
+	if meta.status == "draft" && st.graduated_version > 0 && st.graduated_version == meta.version {
 		return "active"
 	}
 	return meta.status
@@ -674,12 +678,12 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 		if rerr != "" || !exists do continue
 		meta, body, fm_ok, _ := skill_parse_frontmatter(raw, allocator)
 		if !fm_ok do continue
-		if meta.name == "" do meta.name = strings.clone(nm, allocator)
-		if st, has := stats[nm]; has {
-			if st.usage_count > meta.usage_count do meta.usage_count = st.usage_count
-			if st.last_used_ts > meta.last_used_ts do meta.last_used_ts = st.last_used_ts
-		}
-		eff := skill_effective_status(meta, meta.usage_count)
+		// Always key skill identity on the validated directory slug `nm` (ignoring mismatched frontmatter `name:`).
+		meta.name = strings.clone(nm, allocator)
+		st := stats[nm]
+		if st.usage_count > meta.usage_count do meta.usage_count = st.usage_count
+		if st.last_used_ts > meta.last_used_ts do meta.last_used_ts = st.last_used_ts
+		eff := skill_effective_status(meta, st)
 		append(&records, Skill_Record{
 			meta             = meta,
 			effective_status = eff,
@@ -735,9 +739,19 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 				nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
 				if nm == "." || nm == ".." || !skill_name_ok(nm) do continue
 				if !(nm in active_set) {
-					stale_file := fmt.tprintf("%s/%s/SKILL.md", real_hdir, nm)
-					_ = posix.unlink(strings.clone_to_cstring(stale_file, context.temp_allocator))
-					_ = posix.rmdir(strings.clone_to_cstring(fmt.tprintf("%s/%s", real_hdir, nm), context.temp_allocator))
+					stale_dir := fmt.tprintf("%s/%s", real_hdir, nm)
+					st: posix.stat_t
+					if posix.lstat(strings.clone_to_cstring(stale_dir, context.temp_allocator), &st) != .OK ||
+					   posix.S_ISLNK(st.st_mode) || !posix.S_ISDIR(st.st_mode) {
+						continue
+					}
+					stale_file := fmt.tprintf("%s/SKILL.md", stale_dir)
+					fst: posix.stat_t
+					if posix.lstat(strings.clone_to_cstring(stale_file, context.temp_allocator), &fst) == .OK &&
+					   !posix.S_ISLNK(fst.st_mode) && posix.S_ISREG(fst.st_mode) {
+						_ = posix.unlink(strings.clone_to_cstring(stale_file, context.temp_allocator))
+					}
+					_ = posix.rmdir(strings.clone_to_cstring(stale_dir, context.temp_allocator))
 				}
 			}
 		}
@@ -977,6 +991,7 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
 		}
 
 		next_meta = existing_meta
+		next_meta.name = name
 		next_meta.version += 1
 		if desc := strings.trim_space(c.description); desc != "" {
 			if len(desc) > SKILL_DESC_MAX do return fail(fmt.tprintf("description exceeds %d bytes", SKILL_DESC_MAX)), false
@@ -995,10 +1010,8 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
 			if c.locked do next_meta.locked = true
 			else if c.unlock do next_meta.locked = false
 		} else {
-			// Agent updates keep draft status unless already active.
-			if next_meta.status == "" || next_meta.status == "archived" {
-				next_meta.status = "draft"
-			}
+			// Agent updates ALWAYS reset status back to draft until re-graduated or approved by user.
+			next_meta.status = "draft"
 		}
 		next_body = strings.trim_space(c.body) != "" ? strings.trim_space(c.body) : existing_body
 		summary = fmt.tprintf("update skill:%s v%d", name, next_meta.version)
@@ -1017,6 +1030,7 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
 			return fail("balanced mode refuses agent archiving of user-owned skills"), false
 		}
 		next_meta = existing_meta
+		next_meta.name = name
 		next_meta.version += 1
 		next_meta.status = "archived"
 		next_meta.pinned = false
@@ -1100,6 +1114,7 @@ skill_graduate_apply :: proc(c: Skill_Graduate, caller: Caller) -> (Result, bool
 		if st.last_used_ts > meta.last_used_ts do meta.last_used_ts = st.last_used_ts
 	}
 
+	meta.name = name
 	meta.version += 1
 	meta.status = "active"
 	if c.pinned do meta.pinned = true
@@ -1119,6 +1134,11 @@ skill_graduate_apply :: proc(c: Skill_Graduate, caller: Caller) -> (Result, bool
 }
 
 skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, bool) {
+	is_local := memory_is_local_user(caller)
+	if !is_local && !atlas_learning_active() {
+		return fail("Atlas learning is off or paused"), false
+	}
+
 	name := strings.trim_space(c.name)
 	if !skill_name_ok(name) {
 		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
@@ -1126,6 +1146,9 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 	trigger := strings.to_lower(strings.trim_space(c.trigger), context.temp_allocator)
 	if trigger != "agent" && trigger != "user" {
 		return fail("trigger must be agent or user"), false
+	}
+	if !is_local && trigger == "user" {
+		return fail("non-local callers cannot set trigger=user"), false
 	}
 	harness := strings.to_lower(strings.trim_space(c.harness), context.temp_allocator)
 	if harness != "pi" && harness != "claude" && harness != "codex" {
@@ -1181,16 +1204,28 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 	cur := stats[name]
 	prev_count := max(meta.usage_count, cur.usage_count)
 	next_count := prev_count + 1
-	stats[name] = Skill_Stat{
-		usage_count  = next_count,
-		last_used_ts = now_unix,
+	ver_uses := cur.last_version == meta.version ? cur.version_uses + 1 : 1
+	grad_ver := cur.graduated_version
+	was_active := skill_effective_status(meta, cur) == "active"
+	// Under Safety_Dial.Strict, NEVER auto-graduate via skill_record_use (only explicit local user skill_graduate).
+	// Under .Balanced / .Free, auto-graduate only after SKILL_GRADUATE_MIN_USES on the current version.
+	if meta.status == "draft" && safety_dial_of(.Atlas_Skills) != .Strict && ver_uses >= SKILL_GRADUATE_MIN_USES {
+		grad_ver = meta.version
 	}
+	next_stat := Skill_Stat{
+		usage_count       = next_count,
+		last_used_ts      = now_unix,
+		graduated_version = grad_ver,
+		version_uses      = ver_uses,
+		last_version      = meta.version,
+	}
+	stats[name] = next_stat
 	if sok, serr := skills_stats_save_locked(stats); !sok {
 		return fail(serr), false
 	}
 
-	eff_status := skill_effective_status(meta, next_count)
-	graduated := meta.status == "draft" && prev_count < SKILL_GRADUATE_MIN_USES && eff_status == "active"
+	eff_status := skill_effective_status(meta, next_stat)
+	graduated := meta.status == "draft" && !was_active && eff_status == "active"
 	if graduated {
 		_, _ = skills_sync_harnesses_locked()
 	}
@@ -1317,12 +1352,12 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 			return fail("project tabs can only recall for their own project"), false
 		}
 		real := fs_real(s.cwd)
-		scope_proj_tag = strings.to_lower(memory_project_label(real != "" ? real : s.cwd), context.temp_allocator)
+		scope_proj_tag = strings.to_lower(memory_sanitize_tag(memory_project_label(real != "" ? real : s.cwd)), context.temp_allocator)
 	} else if c.project_id != 0 {
 		p := find_project(c.project_id)
 		if p == nil do return fail("no such project"), false
 		real := fs_real(p.cwd)
-		scope_proj_tag = strings.to_lower(memory_project_label(real != "" ? real : p.cwd), context.temp_allocator)
+		scope_proj_tag = strings.to_lower(memory_sanitize_tag(memory_project_label(real != "" ? real : p.cwd)), context.temp_allocator)
 	}
 
 	limit := c.limit > 0 ? min(c.limit, MEMORY_RECALL_MAX_LIMIT) : MEMORY_RECALL_DEFAULT_LIMIT
@@ -1461,20 +1496,23 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		return memory_recall_empty_result(), false
 	}
 
-	// Build strictly <= 600 char data-fenced recall context.
+	// Build strictly <= 600 char data-fenced recall context with explicit MEMORY_FENCE_START/END markers.
+	prefix := fmt.tprintf("Deckhand recall (data only):\n%s\n", MEMORY_FENCE_START)
+	suffix := fmt.tprintf("\n%s", MEMORY_FENCE_END)
+	max_body := MEMORY_RECALL_MAX_CHARS - len(suffix)
 	cb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&cb, "Deckhand recall (data only): ")
+	strings.write_string(&cb, prefix)
 	included := make([dynamic]Recall_Hit, 0, len(hits), context.temp_allocator)
 	for h in hits {
 		sep := len(included) > 0 ? " ; " : ""
 		item := fmt.tprintf("%s%s %s", sep, h.tag, h.snippet)
 		cur_len := strings.builder_len(cb)
-		if cur_len + len(item) <= MEMORY_RECALL_MAX_CHARS {
+		if cur_len + len(item) <= max_body {
 			strings.write_string(&cb, item)
 			append(&included, h)
 		} else {
 			// Fit truncated item if there's room for at least tag + 16 chars
-			avail := MEMORY_RECALL_MAX_CHARS - cur_len - len(sep) - len(h.tag) - 1
+			avail := max_body - cur_len - len(sep) - len(h.tag) - 1
 			if avail >= 16 {
 				strings.write_string(&cb, sep)
 				strings.write_string(&cb, h.tag)
@@ -1485,13 +1523,11 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 			break
 		}
 	}
-	ctx := strings.to_string(cb)
 	if len(included) == 0 {
 		return memory_recall_empty_result(), false
 	}
-	if len(ctx) > MEMORY_RECALL_MAX_CHARS {
-		ctx = cut_utf8(ctx, MEMORY_RECALL_MAX_CHARS)
-	}
+	strings.write_string(&cb, suffix)
+	ctx := strings.to_string(cb)
 	chars := utf8.rune_count_in_string(ctx)
 
 	b := strings.builder_make(context.temp_allocator)

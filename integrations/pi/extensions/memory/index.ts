@@ -615,11 +615,23 @@ export default function memory(pi: ExtensionAPI) {
 			}
 		}
 		if (!snap && !recall) return undefined;
-		const parts: string[] = [];
-		const base = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
-		if (base) parts.push(base);
-		if (snap) parts.push(snap);
-		if (recall) parts.push(recall);
-		return { systemPrompt: parts.join("\n\n") };
+		const out: {
+			systemPrompt?: string;
+			message?: { customType: string; content: string; display: boolean; details: undefined };
+		} = {};
+		if (snap) {
+			const base = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
+			out.systemPrompt = base ? `${base}\n\n${snap}` : snap;
+		}
+		if (recall) {
+			// Return dynamic per-turn recall as a user-role custom message so systemPrompt stays strictly frozen at session start.
+			out.message = {
+				customType: "deckhand-recall",
+				content: recall,
+				display: false,
+				details: undefined,
+			};
+		}
+		return out;
 	});
 }

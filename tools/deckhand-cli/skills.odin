@@ -13,6 +13,7 @@ package deckhand_cli
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -160,7 +161,9 @@ parse_skill_cli :: proc(c: ^Ctx, args: []string) -> (name, cmd, err: string) {
 		}
 		if s, ok := f.vals["cost-delta"]; ok {
 			x, pok := strconv.parse_f64(strings.trim_space(s))
-			if !pok || x < 0 do return name, "", "--cost-delta must be a non-negative number"
+			if !pok || math.is_nan(x) || math.is_inf(x, 0) || x < 0 {
+				return name, "", "--cost-delta must be a non-negative finite number"
+			}
 			jw_raw(&w, "cost_delta_usd", fmt.aprintf("%.6f", x))
 		}
 		return name, jw_end(&w), ""

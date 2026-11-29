@@ -1866,12 +1866,16 @@ cli_skill_subcommands_and_prompt_recall_hooks :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(f_rc.sent[0], `"type":"memory_recall"`))
 	testing.expect(t, strings.contains(f_rc.sent[0], `"prompt":"check deploy"`))
 
-	// 7. usage errors
+	// 7. usage errors (including NaN/Inf on --cost-delta)
 	f_bad: Fake
 	c_b1 := test_ctx(&f_bad)
 	testing.expect_value(t, run(&c_b1, {"skill", "use", "deploy-check", "--trigger", "bogus", "--harness", "pi"}), 2)
 	c_b2 := test_ctx(&f_bad)
 	testing.expect_value(t, run(&c_b2, {"skill", "recall"}), 2)
+	for bad_num in ([]string{"NaN", "Inf", "+Inf", "-Inf", "-0.1"}) {
+		c_bn := test_ctx(&f_bad)
+		testing.expect_value(t, run(&c_bn, {"skill", "use", "deploy-check", "--trigger", "agent", "--harness", "pi", "--cost-delta", bad_num}), 2)
+	}
 	testing.expect_value(t, len(f_bad.sent), 0)
 
 	// 8. Claude UserPromptSubmit hook attaches <= 600-char memory_recall when recall_available=true

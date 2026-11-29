@@ -171,7 +171,7 @@ audit :: proc(cmds: clay.ClayArray(clay.RenderCommand), where_: string, w: f32, 
 		if !d.found do continue
 		pop := box_of(d.boundingBox)
 		right: Box
-		if r := clay.GetElementData(clay.ID("right")); r.found && state.layout.right_open do right = box_of(r.boundingBox)
+		if r := clay.GetElementData(clay.ID("right")); r.found && right_column_shown() do right = box_of(r.boundingBox)
 		for i in 0 ..< cmds.length {
 			cmd := &cmds.internalArray[i]
 			if cmd.id == clay.ID(pop_name).id && cmd.commandType == .Rectangle && cmd.renderData.rectangle.backgroundColor.a < 255 {
@@ -1098,4 +1098,35 @@ usage_page_layout_audit :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+@(test)
+atlas_page_hides_normal_right_sidebar :: proc(t: ^testing.T) {
+	context.allocator = au_reset("")
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	defer {
+		state.home_open = false
+		atlas_page.inspector_open = true
+	}
+
+	state.layout.left_open = true
+	state.layout.right_open = true
+	state.home_open = true
+	atlas_page.inspector_open = true
+
+	_, right_w := column_widths()
+	testing.expect_value(t, right_w, f32(0))
+
+	cmds := ui_layout(1280, AUDIT_H)
+	for b in audit(cmds, "atlas single right sidebar", 1280) do testing.expectf(t, false, "%s", b)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_page")).found, "atlas_page should be drawn")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_inspector")).found, "atlas_inspector should be drawn")
+	testing.expect(t, !clay.GetElementData(clay.ID("right")).found, "normal right sidebar must be hidden while Atlas Page is open")
+
+	// Closing Atlas Page restores the normal right sidebar.
+	state.home_open = false
+	_, right_w2 := column_widths()
+	testing.expect(t, right_w2 > 0, "right sidebar width restored when Atlas Page closes")
+	_ = ui_layout(1280, AUDIT_H)
+	testing.expect(t, clay.GetElementData(clay.ID("right")).found, "normal right sidebar restored when Atlas Page closes")
 }

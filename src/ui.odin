@@ -639,7 +639,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 			if len(state.pending_confirmations) > 0 do confirm_bar(state.pending_confirmations[0])
 			if clay.UI(clay.ID("body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight}}) {
 				centre(cs)
-				if state.layout.right_open do right_column(cs, h)
+				if right_column_shown() do right_column(cs, h)
 			}
 		}
 		files_drag_layout()

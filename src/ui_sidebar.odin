@@ -63,15 +63,21 @@ Divider_Drag :: struct {
 }
 divider: Divider_Drag
 
+// Whether the session right sidebar is shown on screen. Hidden while the
+// dedicated Atlas Page is open (Atlas renders its own single right inspector).
+right_column_shown :: proc() -> bool {
+	return state.layout.right_open && !atlas_page_shown()
+}
+
 // The columns' widths as laid out (logical px): the saved ones (or a drag in
 // progress), shrunk on a small window so the centre keeps CENTRE_MIN (the
 // right column first). The saved widths do not change.
 column_widths :: proc() -> (left, right: f32) {
 	left = state.layout.left_open ? state.layout.left_width : 0
-	right = state.layout.right_open ? state.layout.right_width : 0
+	right = right_column_shown() ? state.layout.right_width : 0
 	if divider.active {
 		if divider.which == 0 && left > 0 do left = divider.value
-		else if divider.which == 1 do right = divider.value
+		else if divider.which == 1 && right > 0 do right = divider.value
 	}
 	if ui_win_w <= 0 do return
 	over := left + right + CENTRE_MIN - ui_win_w / app.dpi

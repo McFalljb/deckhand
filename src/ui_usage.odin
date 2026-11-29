@@ -33,7 +33,7 @@ usage_visible_now :: proc() -> bool {
 	if !usage_section_shown do return false
 	// and still so now: a layout made before a change (closing the right column) while
 	// frames were stopped must not say so for a frame
-	if !state.layout.right_open || state.sidebar.folded[.Usage] do return false
+	if !right_column_shown() || state.sidebar.folded[.Usage] do return false
 	head := clay.GetElementData(clay.ID("navhead", u32(core.Sidebar_Fold.Usage)))
 	col := clay.GetElementData(clay.ID("right"))
 	if !head.found || !col.found do return false

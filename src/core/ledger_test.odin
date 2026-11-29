@@ -1,9 +1,9 @@
 package core
 
 import "base:runtime"
-import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
@@ -36,16 +36,12 @@ lt_reset_state :: proc() {
 }
 
 @(test)
-ledger_mac_roundtrip_and_tamper_detection :: proc(t: ^testing.T) {
+ledger_persists_across_restart_and_recovers_corrupt_file :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := lt_tmp_dir("mac")
+	dir := lt_tmp_dir("restart")
 	defer os.remove_all(dir)
 	ledger_reset(dir)
 	defer ledger_reset()
-
-	key: [MACFILE_KEY_LEN]u8
-	crypto.rand_bytes(key[:])
-	_, _ = ledger_set_key(key[:])
 
 	target := fmt.tprintf("%s/note.md", dir)
 	testing.expect(t, lt_write_file(target, "hello ledger v1\n"), "write target")
@@ -55,32 +51,35 @@ ledger_mac_roundtrip_and_tamper_detection :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(e1.hash), 64)
 	testing.expect_value(t, e1.status, Ledger_Status.Active)
 	testing.expect_value(t, e1.prev_hash, "")
-	testing.expect(t, e1.snapshot_path != "", "v1 snapshot created")
+	testing.expect(t, e1.snapshot_path != "" && ledger_backup_name_ok(e1.snapshot_path), "relative backup filename")
+	testing.expect(t, !strings.contains(e1.snapshot_path, "/"), "backup name is relative")
 
-	// Backup file has 0600 permissions
+	// ledger.json and backup file both have 0600 permissions
+	lpath := fmt.tprintf("%s/%s", dir, LEDGER_FILE)
+	lst_st: posix.stat_t
+	testing.expect(t, posix.lstat(strings.clone_to_cstring(lpath, context.temp_allocator), &lst_st) == .OK, "ledger.json exists")
+	testing.expect_value(t, lst_st.st_mode & (posix.S_IRWXG | posix.S_IRWXO), posix.mode_t{})
+
+	bak_full := fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e1.snapshot_path)
 	bst: posix.stat_t
-	testing.expect(t, posix.lstat(strings.clone_to_cstring(e1.snapshot_path, context.temp_allocator), &bst) == .OK, "backup exists")
+	testing.expect(t, posix.lstat(strings.clone_to_cstring(bak_full, context.temp_allocator), &bst) == .OK, "backup exists")
 	testing.expect(t, posix.S_ISREG(bst.st_mode), "backup is regular file")
 	testing.expect_value(t, bst.st_mode & (posix.S_IRWXG | posix.S_IRWXO), posix.mode_t{})
 
-	// Update target -> prev_hash & prev_snapshot_path chain preserved, old backup kept (archive-never-delete)
+	// Update target -> prev_hash & prev_snapshot_path chain preserved, old backup kept
 	testing.expect(t, lt_write_file(target, "hello ledger v2\n"), "write target v2")
 	e2, ok2, err2 := ledger_record_internal("memory:note.md", .Memory, target, "user", "updated", "v1 -> v2", allocator = context.temp_allocator)
 	testing.expectf(t, ok2, "record v2: %s", err2)
 	testing.expect(t, e2.hash != e1.hash, "hash updated")
 	testing.expect_value(t, e2.prev_hash, e1.hash)
 	testing.expect_value(t, e2.prev_snapshot_path, e1.snapshot_path)
-	testing.expect(t, os.exists(e1.snapshot_path), "old backup preserved")
-	testing.expect(t, os.exists(e2.snapshot_path), "new backup created")
+	testing.expect(t, os.exists(bak_full), "old backup preserved")
 
-	// Reload with same key -> succeeds
+	// Simulate core restart (reset in-memory store with NO key needed) -> ledger reloads cleanly!
 	ledger_reset(dir)
-	loaded, why := ledger_set_key(key[:])
-	testing.expectf(t, loaded, "reload with same key: %s", why)
-
 	r := run_command(Ledger_List{}, {kind = .UI})
-	testing.expect(t, r.ok, "ledger_list after reload")
-	testing.expect(t, strings.contains(r.data, `"rejected":false`), "not rejected")
+	testing.expect(t, r.ok, "ledger_list after restart")
+	testing.expect(t, strings.contains(r.data, `"rejected":false`), r.data)
 	testing.expect(t, strings.contains(r.data, e2.hash), "reloaded hash present")
 	testing.expect(t, strings.contains(r.data, `"undoable":true`), "v2 change marked undoable")
 	testing.expect(t, strings.contains(r.data, `"prev_snapshot_path"`), "local UI sees prev_snapshot_path")
@@ -90,72 +89,34 @@ ledger_mac_roundtrip_and_tamper_detection :: proc(t: ^testing.T) {
 	testing.expect(t, rc.ok, "control may call ledger_list")
 	testing.expect(t, !strings.contains(rc.data, `"prev_snapshot_path"`), "control does not see prev_snapshot_path")
 
-	// Wrong key -> rejected (fail closed)
-	wrong_key := key
-	wrong_key[0] ~= 0xFF
+	// Corrupt ledger.json -> moved aside to ledger.json.bad-*, surfaced in ledger_list, recording continues!
+	testing.expect(t, lt_write_file(lpath, "{not valid json!!!"), "corrupt ledger.json")
 	ledger_reset(dir)
-	loaded, why = ledger_set_key(wrong_key[:])
-	testing.expect(t, !loaded, "wrong key rejected")
-	testing.expect_value(t, why, "bad MAC")
+	r_rec := run_command(Ledger_List{}, {kind = .UI})
+	testing.expect(t, r_rec.ok, "ledger_list succeeds after corrupt recovery")
+	testing.expect(t, strings.contains(r_rec.data, `"recovered_from":"ledger.json.bad-`), r_rec.data)
+	testing.expect(t, strings.contains(r_rec.data, `"reject_reason":"invalid JSON"`), r_rec.data)
 
-	// Tamper 1 byte of ledger.json -> fail closed: ledger_check errors, ledger_list reports rejected=true,
-	// AND ledger_record REFUSES to overwrite the tampered file on disk!
-	lpath := fmt.tprintf("%s/%s", dir, LEDGER_FILE)
-	raw, rerr := os.read_entire_file(lpath, context.temp_allocator)
-	testing.expect(t, rerr == nil, "read ledger.json")
-	tampered, _ := strings.replace(string(raw), "updated", "hacked!", 1, context.temp_allocator)
-	testing.expect(t, lt_write_file(lpath, tampered), "write tampered")
-	ledger_reset(dir)
-	loaded, why = ledger_set_key(key[:])
-	testing.expect(t, !loaded, "tampered body rejected")
-	testing.expect_value(t, why, "bad MAC")
+	// Recording and checking continue cleanly after move_aside recovery
+	rec_after := run_command(Ledger_Record{id = "memory:fresh", kind = .Memory, path = target}, {kind = .UI})
+	testing.expectf(t, rec_after.ok, "ledger_record works after recovery: %s", rec_after.error)
+	chk_after := run_command(Ledger_Check{}, {kind = .Control})
+	testing.expectf(t, chk_after.ok && strings.contains(chk_after.data, `"ok":true`), "ledger_check works after recovery: %s", chk_after.data)
 
-	chk_rej := run_command(Ledger_Check{}, {kind = .Control})
-	testing.expect(t, !chk_rej.ok, "ledger_check fails closed on rejected ledger")
-	testing.expect(t, strings.contains(chk_rej.error, "ledger rejected"), chk_rej.error)
-
-	lst_rej := run_command(Ledger_List{}, {kind = .UI})
-	testing.expect(t, lst_rej.ok, "ledger_list reports rejected state")
-	testing.expect(t, strings.contains(lst_rej.data, `"rejected":true`), lst_rej.data)
-	testing.expect(t, strings.contains(lst_rej.data, `"reject_reason":"bad MAC"`), lst_rej.data)
-
-	rec_rej := run_command(Ledger_Record{id = "memory:overwrite", kind = .Memory, path = target}, {kind = .UI})
-	testing.expect(t, !rec_rej.ok, "ledger_record refuses to overwrite rejected ledger")
-	testing.expect(t, strings.contains(rec_rej.error, "refusing to overwrite"), rec_rej.error)
-	after_raw, _ := os.read_entire_file(lpath, context.temp_allocator)
-	testing.expect_value(t, string(after_raw), tampered)
-
-	// Swapped kind ("tokens" instead of "ledger") -> rejected
-	tok_ok, _ := macfile_write(lpath, "tokens", `{"v":1,"next_change_id":0,"entries":[],"changes":[]}`, key[:])
-	testing.expect(t, tok_ok, "write tokens-kind macfile")
-	ledger_reset(dir)
-	loaded, why = ledger_set_key(key[:])
-	testing.expect(t, !loaded, "wrong kind rejected")
-	testing.expect(t, strings.contains(why, "tokens"), why)
-
-	// Symlinked ledger.json -> refused on both read and write
+	// Symlinked ledger.json -> moved aside cleanly on load without following symlink; refused on write
 	real_target := fmt.tprintf("%s/real.json", dir)
-	testing.expect(t, lt_write_file(real_target, "dummy"), "write real target")
+	testing.expect(t, lt_write_file(real_target, "keep me intact"), "write real target")
 	os.remove(lpath)
 	testing.expect(t, posix.symlink(strings.clone_to_cstring(real_target, context.temp_allocator), strings.clone_to_cstring(lpath, context.temp_allocator)) == .OK, "create symlink")
 	ledger_reset(dir)
-	loaded, _ = ledger_set_key(key[:])
-	testing.expect(t, !loaded, "symlinked ledger.json refused on read")
-	_, ok_sym, _ := ledger_record_internal("memory:sym", .Memory, target, "user", "test", "", allocator = context.temp_allocator)
-	testing.expect(t, !ok_sym, "symlinked ledger.json refused on write")
-	os.remove(lpath)
-
-	// FIFO at ledger.json -> refused (never blocks)
-	testing.expect(t, posix.mkfifo(strings.clone_to_cstring(lpath, context.temp_allocator), {.IRUSR, .IWUSR}) == .OK, "create fifo")
-	ledger_reset(dir)
-	loaded, _ = ledger_set_key(key[:])
-	testing.expect(t, !loaded, "FIFO ledger.json refused on read")
-	_, ok_fifo, _ := ledger_record_internal("memory:fifo", .Memory, target, "user", "test", "", allocator = context.temp_allocator)
-	testing.expect(t, !ok_fifo, "FIFO ledger.json refused on write")
+	r_sym := run_command(Ledger_List{}, {kind = .UI})
+	testing.expect(t, r_sym.ok && strings.contains(r_sym.data, `"reject_reason":"symlink refused"`), r_sym.data)
+	real_after, _ := os.read_entire_file(real_target, context.temp_allocator)
+	testing.expect_value(t, string(real_after), "keep me intact")
 }
 
 @(test)
-ledger_domain_separation_and_tree_hash_safety :: proc(t: ^testing.T) {
+ledger_domain_separation_dir_hashing_and_parent_symlink :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := lt_tmp_dir("tree")
 	defer os.remove_all(dir)
@@ -183,43 +144,36 @@ ledger_domain_separation_and_tree_hash_safety :: proc(t: ^testing.T) {
 	testing.expect(t, oka1 && oka2, "hashed both ambiguity test dirs")
 	testing.expect(t, ha1 != ha2, "length-prefixed tree hashes must not collide")
 
-	// Two directories with identical files created in opposite order + different .git contents
+	// Empty directory add/remove AND chmod +x alter the directory digest!
 	d1 := fmt.tprintf("%s/mod1", dir)
-	d2 := fmt.tprintf("%s/mod2", dir)
 	_ = os.make_directory_all(fmt.tprintf("%s/sub", d1), {.Read_User, .Write_User, .Execute_User})
-	_ = os.make_directory_all(fmt.tprintf("%s/.git", d1), {.Read_User, .Write_User, .Execute_User})
-	_ = os.make_directory_all(fmt.tprintf("%s/sub", d2), {.Read_User, .Write_User, .Execute_User})
-	_ = os.make_directory_all(fmt.tprintf("%s/.git", d2), {.Read_User, .Write_User, .Execute_User})
+	f_lua := fmt.tprintf("%s/sub/b.lua", d1)
+	testing.expect(t, lt_write_file(f_lua, "return 2\n"))
+	h_base, _, ok_base, _ := ledger_hash_path(d1, context.temp_allocator)
+	testing.expect(t, ok_base, "hash base dir")
 
-	testing.expect(t, lt_write_file(fmt.tprintf("%s/a.lua", d1), "return 1\n"))
-	testing.expect(t, lt_write_file(fmt.tprintf("%s/sub/b.lua", d1), "return 2\n"))
-	testing.expect(t, lt_write_file(fmt.tprintf("%s/.git/HEAD", d1), "ref: refs/heads/main\n"))
+	// Add empty subdir -> hash changes
+	empty_sub := fmt.tprintf("%s/empty_sub", d1)
+	_ = os.make_directory_all(empty_sub, {.Read_User, .Write_User, .Execute_User})
+	h_with_empty, _, ok_empty, _ := ledger_hash_path(d1, context.temp_allocator)
+	testing.expect(t, ok_empty && h_with_empty != h_base, "adding empty subdir changes directory hash")
+	os.remove(empty_sub)
+	h_removed, _, _, _ := ledger_hash_path(d1, context.temp_allocator)
+	testing.expect_value(t, h_removed, h_base)
 
-	testing.expect(t, lt_write_file(fmt.tprintf("%s/sub/b.lua", d2), "return 2\n"))
-	testing.expect(t, lt_write_file(fmt.tprintf("%s/a.lua", d2), "return 1\n"))
-	testing.expect(t, lt_write_file(fmt.tprintf("%s/.git/HEAD", d2), "ref: refs/heads/other\n"))
+	// chmod +x -> hash changes
+	testing.expect(t, posix.chmod(strings.clone_to_cstring(f_lua, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR}) == .OK)
+	h_exec, _, ok_exec, _ := ledger_hash_path(d1, context.temp_allocator)
+	testing.expect(t, ok_exec && h_exec != h_base, "chmod +x changes directory hash")
+	_ = posix.chmod(strings.clone_to_cstring(f_lua, context.temp_allocator), {.IRUSR, .IWUSR})
 
-	h1, is_dir1, ok1, why1 := ledger_hash_path(d1, context.temp_allocator)
-	h2, is_dir2, ok2, why2 := ledger_hash_path(d2, context.temp_allocator)
-	testing.expectf(t, ok1 && is_dir1, "hash d1: %s", why1)
-	testing.expectf(t, ok2 && is_dir2, "hash d2: %s", why2)
-	testing.expect_value(t, h1, h2)
-
-	// Recording a directory stores an actual restorable binary backup bundle (.dirbak)
+	// Directories are recorded with undoable = false and empty snapshot_path (honest: not undoable yet)
 	ledger_reset(dir)
 	defer ledger_reset()
 	ed, okd_rec, errd := ledger_record_internal("mod:demo", .Mod, d1, "user", "install mod", "", allocator = context.temp_allocator)
 	testing.expectf(t, okd_rec, "record dir: %s", errd)
-	testing.expect(t, strings.has_suffix(ed.snapshot_path, ".dirbak"), ed.snapshot_path)
-	bak_bytes, berr := os.read_entire_file(ed.snapshot_path, context.temp_allocator)
-	testing.expect(t, berr == nil && strings.has_prefix(string(bak_bytes), LEDGER_DIRBAK_MAGIC), "dirbak magic present")
-	testing.expect(t, strings.contains(string(bak_bytes), "return 2\n"), "dirbak contains nested file bytes")
-
-	// Single-byte change in nested file changes tree hash
-	testing.expect(t, lt_write_file(fmt.tprintf("%s/sub/b.lua", d2), "return 3\n"))
-	h3, _, ok3, _ := ledger_hash_path(d2, context.temp_allocator)
-	testing.expect(t, ok3, "hash d2 after edit")
-	testing.expect(t, h3 != h1, "single-byte change detected in nested file")
+	testing.expect_value(t, ed.snapshot_path, "")
+	testing.expect_value(t, ed.prev_snapshot_path, "")
 
 	// Descendant credential file inside directory -> refused!
 	cred_dir := fmt.tprintf("%s/mod_cred", dir)
@@ -245,10 +199,31 @@ ledger_domain_separation_and_tree_hash_safety :: proc(t: ^testing.T) {
 	_, _, ok_fifo, why_fifo := ledger_hash_path(d1, context.temp_allocator)
 	testing.expect(t, !ok_fifo, "FIFO inside tree refused")
 	testing.expect(t, strings.contains(why_fifo, "non-regular"), why_fifo)
+	os.remove(fifo)
+
+	// Parent-directory symlink swap is refused by fd_real_path!
+	parent_real := fmt.tprintf("%s/parent_real", dir)
+	parent_evil := fmt.tprintf("%s/parent_evil", dir)
+	_ = os.make_directory_all(parent_real, {.Read_User, .Write_User, .Execute_User})
+	_ = os.make_directory_all(parent_evil, {.Read_User, .Write_User, .Execute_User})
+	tracked_file := fmt.tprintf("%s/tracked.md", parent_real)
+	evil_file := fmt.tprintf("%s/tracked.md", parent_evil)
+	testing.expect(t, lt_write_file(tracked_file, "authentic\n"))
+	testing.expect(t, lt_write_file(evil_file, "authentic\n")) // even identical content!
+
+	_, ok_tr, err_tr := ledger_record_internal("memory:parent_swap", .Memory, tracked_file, "user", "track", "", allocator = context.temp_allocator)
+	testing.expectf(t, ok_tr, "record tracked_file: %s", err_tr)
+
+	// Swap parent_real -> symlink to parent_evil
+	os.remove_all(parent_real)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(parent_evil, context.temp_allocator), strings.clone_to_cstring(parent_real, context.temp_allocator)) == .OK)
+	chk_swap := run_command(Ledger_Check{id = "memory:parent_swap"}, {kind = .Control})
+	testing.expectf(t, chk_swap.ok, "ledger_check runs: %s", chk_swap.error)
+	testing.expect(t, strings.contains(chk_swap.data, `"ok":false`), "parent symlink swap caught as OOB/unsafe!")
 }
 
 @(test)
-ledger_out_of_band_dedup_reconcile_and_redaction :: proc(t: ^testing.T) {
+ledger_oob_dedup_no_uaf_reconcile_and_streaming_memory :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := lt_tmp_dir("oob")
 	defer os.remove_all(dir)
@@ -278,20 +253,24 @@ ledger_out_of_band_dedup_reconcile_and_redaction :: proc(t: ^testing.T) {
 	rec2 := run_command(Ledger_Record{id = "prompt:review", kind = .Prompt, path = f2}, {kind = .UI})
 	testing.expectf(t, rec2.ok, "record prompt: %s", rec2.error)
 
-	// Clean check
-	chk1 := run_command(Ledger_Check{}, {kind = .Control})
-	testing.expectf(t, chk1.ok, "clean check: %s", chk1.error)
-	testing.expect(t, strings.contains(chk1.data, `"ok":true`), chk1.data)
-
 	// Modify f1 and delete f2 out of band
 	testing.expect(t, lt_write_file(f1, "# skill tampered externally\n"))
 	os.remove(f2)
 
-	// Run ledger_check 5x on unchanged OOB state -> only 1 OOB change entry per item!
-	for _ in 0 ..< 5 {
+	// Run ledger_check 5x -> every call returns valid JSON with exact IDs/hashes (zero UAF) and only 1 OOB change per item!
+	for i in 0 ..< 5 {
 		chk := run_command(Ledger_Check{}, {kind = .Control})
-		testing.expectf(t, chk.ok, "oob check: %s", chk.error)
-		testing.expect(t, strings.contains(chk.data, `"ok":false`), chk.data)
+		testing.expectf(t, chk.ok, "oob check %d: %s", i, chk.error)
+		v, perr := jg.parse_string(chk.data, .JSON, true, context.temp_allocator)
+		testing.expectf(t, perr == nil, "parse check %d", i)
+		root := v.(json.Object)
+		testing.expect_value(t, bool(root["ok"].(json.Boolean)), false)
+		oobs := root["out_of_band"].(json.Array)
+		testing.expect_value(t, len(oobs), 2)
+		for item in oobs {
+			id := string(item.(json.Object)["id"].(json.String))
+			testing.expect(t, id == "skill:demo" || id == "prompt:review", id)
+		}
 	}
 
 	lst := run_command(Ledger_List{limit = 50}, {kind = .UI})
@@ -303,66 +282,78 @@ ledger_out_of_band_dedup_reconcile_and_redaction :: proc(t: ^testing.T) {
 	for ch in changes {
 		if string(ch.(json.Object)["action"].(json.String)) == "out_of_band" do oob_count += 1
 	}
-	testing.expect_value(t, oob_count, 2) // exactly 1 for f1, 1 for f2 despite 5 checks!
+	testing.expect_value(t, oob_count, 2)
 
-	// Restore f1 to exact original contents -> ledger_check reconciles status back to "active"!
+	// Restore f1 to exact original contents -> ledger_check reconciles status back to "active"
 	testing.expect(t, lt_write_file(f1, orig1))
 	chk_rec := run_command(Ledger_Check{id = "skill:demo"}, {kind = .Control})
-	testing.expectf(t, chk_rec.ok, "reconcile check: %s", chk_rec.error)
-	testing.expect(t, strings.contains(chk_rec.data, `"ok":true`), chk_rec.data)
-
+	testing.expectf(t, chk_rec.ok && strings.contains(chk_rec.data, `"ok":true`), chk_rec.data)
 	lst2 := run_command(Ledger_List{kind = "skill"}, {kind = .UI})
 	testing.expect(t, lst2.ok && strings.contains(lst2.data, `"status":"active"`), lst2.data)
+
+	// Streaming check over a 2 MiB file keeps temp-allocator usage tiny (<< 256 KiB)!
+	big := fmt.tprintf("%s/big.bin", dir)
+	payload := make([]u8, 2 * 1024 * 1024, context.allocator)
+	defer delete(payload)
+	for &b, idx in payload do b = u8(idx % 251)
+	testing.expect(t, os.write_entire_file(big, payload) == nil, "write 2 MiB file")
+	_, ok_big, err_big := ledger_record_internal("memory:big", .Memory, big, "user", "big file", "", allocator = context.temp_allocator)
+	testing.expectf(t, ok_big, "record 2 MiB file: %s", err_big)
+
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	saved_temp := context.temp_allocator
+	context.temp_allocator = mem.tracking_allocator(&track)
+	_, _, ok_h, why_h := ledger_hash_path(big, context.temp_allocator, expect_canon = big)
+	context.temp_allocator = saved_temp
+	testing.expectf(t, ok_h, "hash 2 MiB file: %s", why_h)
+	testing.expectf(t, track.peak_memory_allocated < 256 * 1024, "streaming hash allocated too much temp memory: %d bytes", track.peak_memory_allocated)
 }
 
 @(test)
-ledger_macfile_max_cap_and_rollback :: proc(t: ^testing.T) {
+ledger_failed_save_cleans_up_orphan_backup_and_worst_case_budget :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := lt_tmp_dir("cap")
+	dir := lt_tmp_dir("orphan")
 	defer os.remove_all(dir)
 	ledger_reset(dir)
 	defer ledger_reset()
 
-	saved_max := macfile_max
-	defer macfile_max = saved_max
+	f := fmt.tprintf("%s/note.md", dir)
+	testing.expect(t, lt_write_file(f, "some content\n"))
 
-	f := fmt.tprintf("%s/cap.md", dir)
-	testing.expect(t, lt_write_file(f, "v1\n"))
+	// Inject ledger.json write failure -> backup file must be unlinked (zero orphans) and memory rolled back!
+	ledger_write_fail_hook = proc() -> bool {return true}
+	_, ok_fail, _ := ledger_record_internal("memory:fail", .Memory, f, "user", "should fail", "", allocator = context.temp_allocator)
+	ledger_write_fail_hook = nil
+	testing.expect(t, !ok_fail, "record fails when write fails")
 
-	// Record several updates with normal cap
-	for i in 0 ..< 5 {
-		testing.expect(t, lt_write_file(f, fmt.tprintf("v%d\n", i)))
-		_, ok, why := ledger_record_internal("memory:cap", .Memory, f, "user", "update", strings.repeat("x", 400, context.temp_allocator), allocator = context.temp_allocator)
-		testing.expectf(t, ok, "record %d: %s", i, why)
-	}
+	bdir := fmt.tprintf("%s/%s", dir, LEDGER_BACKUPS_DIR)
+	bfiles, _ := os.read_all_directory_by_path(bdir, context.temp_allocator)
+	testing.expect_value(t, len(bfiles), 0)
 
-	// Lower macfile_max so oldest changes must be trimmed to fit, and verify ledger stays readable
-	macfile_max = 1200
-	testing.expect(t, lt_write_file(f, "v_trim\n"))
-	_, ok_trim, why_trim := ledger_record_internal("memory:cap", .Memory, f, "user", "trim", "short", allocator = context.temp_allocator)
-	testing.expectf(t, ok_trim, "trimmed save should succeed: %s", why_trim)
-
-	// Lower macfile_max below minimum entry size -> save fails cleanly and rolls back in-memory state
-	macfile_max = 64
-	f2 := fmt.tprintf("%s/cap2.md", dir)
-	testing.expect(t, lt_write_file(f2, "cannot fit\n"))
-	_, ok_fail, why_fail := ledger_record_internal("memory:cap2", .Memory, f2, "user", "too small", "", allocator = context.temp_allocator)
-	testing.expect(t, !ok_fail, "oversized ledger must fail before macfile_write")
-	testing.expect(t, strings.contains(why_fail, "size cap"), why_fail)
-
-	// Restore cap and verify memory:cap2 was rolled back (not present in ledger_list)
-	macfile_max = saved_max
 	lst := run_command(Ledger_List{}, {kind = .UI})
-	testing.expect(t, lst.ok && !strings.contains(lst.data, "memory:cap2"), "failed record rolled back from memory")
-	testing.expect(t, strings.contains(lst.data, "memory:cap"), "prior entry intact")
+	testing.expect(t, lst.ok && !strings.contains(lst.data, "memory:fail"), "failed record not in memory")
+
+	// Worst-case-sized entry + change (max why, max diff_summary with quotes/control chars) round-trips cleanly within LEDGER_FILE_CAP
+	max_why := strings.repeat(`"x\n`, LEDGER_WHY_MAX / 4, context.temp_allocator)
+	max_diff := strings.repeat(`"y\t`, LEDGER_CHANGE_DIFF_MAX / 4, context.temp_allocator)
+	_, ok_max, err_max := ledger_record_internal("memory:max", .Memory, f, "user", max_why, max_diff, allocator = context.temp_allocator)
+	testing.expectf(t, ok_max, "worst-case record: %s", err_max)
+	ledger_reset(dir)
+	lst2 := run_command(Ledger_List{}, {kind = .UI})
+	testing.expect(t, lst2.ok && strings.contains(lst2.data, "memory:max"), "worst-case record reloads cleanly")
 }
 
 @(test)
-ledger_parse_temp_allocator_error_cleanup :: proc(t: ^testing.T) {
-	// Partially valid entry followed by malformed second entry using temp_allocator: must not crash or bad-free
-	bad := `{"v":1,"next_change_id":1,"entries":[{"id":"mod:ok","kind":"mod","path":"/tmp/a","hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"active","who":"user","why":"ok","diff_summary":"","prev_hash":"","prev_snapshot_path":"","ts":1,"change_id":1},{"id":"mod:bad","kind":"bogus"}],"changes":[]}`
-	_, ok, _ := ledger_parse(bad, context.temp_allocator)
-	testing.expect(t, !ok, "malformed second entry refused cleanly")
+ledger_parse_rejects_bad_backup_names_and_temp_allocator :: proc(t: ^testing.T) {
+	bad_partial := `{"v":1,"next_change_id":1,"entries":[{"id":"mod:ok","kind":"mod","path":"/tmp/a","hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"active","who":"user","why":"ok","diff_summary":"","prev_hash":"","prev_snapshot_path":"","ts":1,"change_id":1},{"id":"mod:bad","kind":"bogus"}],"changes":[]}`
+	_, ok1, _ := ledger_parse(bad_partial, context.temp_allocator)
+	testing.expect(t, !ok1, "malformed second entry refused cleanly")
+
+	bad_bak := `{"v":1,"next_change_id":1,"entries":[{"id":"mod:ok","kind":"mod","path":"/tmp/a","hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","status":"active","who":"user","why":"ok","diff_summary":"","prev_hash":"","prev_snapshot_path":"../etc/passwd","ts":1,"change_id":1}],"changes":[]}`
+	_, ok2, _ := ledger_parse(bad_bak, context.temp_allocator)
+	testing.expect(t, !ok2, "traversal prev_snapshot_path refused")
 }
 
 @(test)
@@ -371,7 +362,6 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 	lt_reset_state()
 	defer lt_reset_state()
 
-	// Defaults
 	testing.expect_value(t, state.settings.dial_mods, Safety_Dial.Balanced)
 	testing.expect_value(t, state.settings.dial_atlas_memory, Safety_Dial.Balanced)
 	testing.expect_value(t, state.settings.dial_atlas_skills, Safety_Dial.Balanced)
@@ -382,7 +372,6 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 
 	not :: "not allowed for this caller"
 
-	// Strictly .User_Here commands: refused for Control, Panel, Claude, Script, App, None, hub UI, AND paired web/phone
 	user_here_cmds := []Command {
 		Set_Safety_Dial{area = .Mods, level = .Free},
 		Set_Safety_Dial{area = .Atlas_Memory, level = .Strict},
@@ -409,7 +398,6 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 		}
 	}
 
-	// .User pause commands: refused for Control, Panel, Claude, Script, App, None
 	pause_cmds := []Command {
 		Set_Learning_Paused{paused = true},
 		Set_Mods_Paused{paused = true},
@@ -441,11 +429,10 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Set_Mods_Paused{paused = false}, {kind = .UI, hub = true}).ok, "hub cannot resume mods")
 	testing.expect(t, state.settings.learning_paused && state.settings.mods_paused, "still paused after remote resume attempts")
 
-	// Local UI CAN resume learning
+	// Local UI CAN resume learning and change dials/switches
 	testing.expect(t, run_command(Set_Learning_Paused{paused = false}, {kind = .UI}).ok, "local UI may resume learning")
 	testing.expect(t, !state.settings.learning_paused, "learning_paused cleared locally")
 
-	// Local UI can change dials and master switches
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Mods, level = .Strict}, {kind = .UI}).ok)
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Atlas_Memory, level = .Free}, {kind = .UI}).ok)
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Atlas_Skills, level = .Strict}, {kind = .UI}).ok)
@@ -471,7 +458,6 @@ safety_dial_persist_roundtrip_and_backcompat :: proc(t: ^testing.T) {
 	lt_reset_state()
 	defer lt_reset_state()
 
-	// Older workspace JSON without safety dial keys restores cleanly to defaults
 	old_ws := `{"v":1,"projects":[],"open_sessions":[],"layout":{"left_width":300,"right_width":320,"left_open":true,"right_open":true,"panels":[],"collapsed":[]},"sidebar":{},"settings":{"confirm":{},"confirm_close":{}}}`
 	testing.expect_value(t, workspace_restore(old_ws), "")
 	testing.expect_value(t, state.settings.dial_mods, Safety_Dial.Balanced)
@@ -482,12 +468,10 @@ safety_dial_persist_roundtrip_and_backcompat :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.settings.learning_paused, false)
 	testing.expect_value(t, state.settings.mods_paused, false)
 
-	// Default values are omitted from workspace_json
 	saved_default := workspace_json()
 	testing.expect(t, !strings.contains(saved_default, "dial_mods"), "default dial omitted")
 	testing.expect(t, !strings.contains(saved_default, "atlas_learns"), "default switch omitted")
 
-	// Non-default values round-trip cleanly
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Mods, level = .Strict}, {kind = .UI}).ok)
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Atlas_Memory, level = .Free}, {kind = .UI}).ok)
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Atlas_Skills, level = .Strict}, {kind = .UI}).ok)

@@ -539,7 +539,6 @@ holder_connect :: proc(path: string, secret: string) -> Connect_Result {
 	loaded, twhy := socket_tokens_enable(tpath, hc.key[:])
 	delete(hc.tokens_why)
 	hc.tokens_loaded, hc.tokens_why = loaded, strings.clone(twhy)
-	_, _ = ledger_set_key(hc.key[:]) // shared MAC'd ledger (ledger.odin) uses the holder's in-memory HMAC key
 	if hc.adopt_done && len(w.terminals) > 0 {
 		// attached after the launch's adopt (a holder that appeared since): nothing claims these.
 		// Before the reader starts: from then on hc.mu guards every Held field
@@ -1528,7 +1527,6 @@ holder_reattach_on :: proc(fd: Sock_Fd, deadline: time.Tick) -> (why: string, do
 		tf.payload = slice_clone_tmp(tf.payload) // the stream's buffer moves on
 		append(&tails, tf)
 	}
-	_, _ = ledger_set_key(hc.key[:]) // re-sync shared MAC'd ledger on rejoin/upgrade WELCOME
 	sync.lock(&hc.mu)
 	defer sync.unlock(&hc.mu)
 	hc.epoch += 1 // a check waiting on the old connection is unknown (holder_foreground_check)

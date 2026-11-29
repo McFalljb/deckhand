@@ -2172,8 +2172,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   Injects a frozen startup snapshot of `USER.md` and `MEMORY.md` into Atlas and scheduled jobs only
   (project and chat sessions get the tools without prompt injection; job updates queue to
   `memory-pending.json`). Tracked memory notes, skills, prompts, and Lua mods are recorded in
-  Deckhand's shared MAC'd provenance ledger (`<data_dir>/ledger.json`, with `0600` backup
-  snapshots under `<data_dir>/ledger-backups/`) and governed by your local-only Safety Dial
+  Deckhand's shared provenance ledger (`<data_dir>/ledger.json`, plain `0600` atomic JSON like
+  `workspace.json` for provenance and out-of-band edit detection across restarts — not a defense
+  against a malicious same-user process — with `0600` single-file undo backups under
+  `<data_dir>/ledger-backups/`) and governed by your local-only Safety Dial
   (`strict`, `balanced`, `free`), master switches (`atlas_learns`, `mods_enabled`), and
   emergency pauses (`learning_paused`, `mods_paused`, which can be paused from a paired
   browser and resumed locally).

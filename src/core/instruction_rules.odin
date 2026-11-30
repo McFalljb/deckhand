@@ -120,12 +120,13 @@ Tracked_Rule :: struct {
 	project_id:      u64,
 	rel_key:         string,
 	lines:           []string,
-	target_friction: string,
-	baseline_rate:   f64,
-	current_rate:    f64,
-	applied_ts:      i64,
-	last_cited_ts:   i64,
-	status:          string, // "active" | "pruned"
+	target_friction:    string,
+	baseline_rate:      f64,
+	current_rate:       f64,
+	rate_auto_measured: bool,
+	applied_ts:         i64,
+	last_cited_ts:      i64,
+	status:             string, // "active" | "pruned"
 }
 
 Rule_Store_Data :: struct {
@@ -683,12 +684,13 @@ rule_store_load_locked :: proc(allocator := context.temp_allocator) -> (store: R
 				project_id      = u64(max(rule_json_i64(o, "project_id"), 0)),
 				rel_key         = rule_json_str(o, "rel_key", allocator),
 				lines           = rule_json_str_slice(o, "lines", allocator),
-				target_friction = rule_json_str(o, "target_friction", allocator),
-				baseline_rate   = rule_json_f64(o, "baseline_rate"),
-				current_rate    = cr,
-				applied_ts      = rule_json_i64(o, "applied_ts"),
-				last_cited_ts   = rule_json_i64(o, "last_cited_ts"),
-				status          = rule_json_str(o, "status", allocator),
+				target_friction    = rule_json_str(o, "target_friction", allocator),
+				baseline_rate      = rule_json_f64(o, "baseline_rate"),
+				current_rate       = cr,
+				rate_auto_measured = rule_json_bool(o, "rate_auto_measured"),
+				applied_ts         = rule_json_i64(o, "applied_ts"),
+				last_cited_ts      = rule_json_i64(o, "last_cited_ts"),
+				status             = rule_json_str(o, "status", allocator),
 			})
 		}
 	}
@@ -739,8 +741,8 @@ rule_write_tracked_json :: proc(b: ^strings.Builder, r: Tracked_Rule) {
 	strings.write_string(b, `,"rel_key":`); json_quote(b, r.rel_key)
 	strings.write_string(b, `,"lines":`); rule_write_str_array(b, r.lines)
 	strings.write_string(b, `,"target_friction":`); json_quote(b, r.target_friction)
-	fmt.sbprintf(b, `,"baseline_rate":%.4f,"current_rate":%.4f,"applied_ts":%d,"last_cited_ts":%d`,
-		r.baseline_rate, r.current_rate, r.applied_ts, r.last_cited_ts)
+	fmt.sbprintf(b, `,"baseline_rate":%.4f,"current_rate":%.4f,"rate_auto_measured":%v,"applied_ts":%d,"last_cited_ts":%d`,
+		r.baseline_rate, r.current_rate, r.rate_auto_measured, r.applied_ts, r.last_cited_ts)
 	strings.write_string(b, `,"status":`); json_quote(b, r.status)
 	strings.write_byte(b, '}')
 }
@@ -945,19 +947,19 @@ rule_papercut_matches_friction :: proc(pc: Papercut_Entry, target_friction: stri
 	combined := strings.to_lower(fmt.tprintf("%s %s %s/%s %s %s %s %s",
 		pc.target_kind, pc.target_name, pc.target_kind, pc.target_name,
 		pc.what_tried, pc.expected, pc.actual, pc.suggested_fix), context.temp_allocator)
-	if strings.contains(combined, tf) do return true
-	// Fallback: all significant tokens in target_friction appear in the papercut text.
+	if rule_contains_word_or_phrase(combined, tf, exact_right = true) do return true
+	// Fallback: all significant tokens in target_friction appear on word boundaries in the papercut text.
 	toks := rule_tokenize(tf, drop_stop = true, allocator = context.temp_allocator)
 	if len(toks) == 0 do return false
 	for tok in toks {
-		if !rule_contains_word_or_phrase(combined, tok, exact_right = false) do return false
+		if !rule_contains_word_or_phrase(combined, tok, exact_right = true) do return false
 	}
 	return true
 }
 
 // Re-measures post-rule friction rates from recorded papercuts under <notes_root>/memory/papercuts/.
-// Leaves unmeasured (-1.0) and externally set (>= 0) rates untouched when no papercuts exist
-// after r.applied_ts (preventing false positives).
+// Leaves unmeasured (-1.0) and hand-set (>= 0, !rate_auto_measured) rates untouched when no matching
+// scoped papercuts exist after r.applied_ts (preventing false positives).
 @(private = "file")
 rule_refresh_friction_rates :: proc(store: ^Rule_Store_Data, now: i64) -> bool {
 	mem_dir := memory_store_dir()
@@ -987,31 +989,41 @@ rule_refresh_friction_rates :: proc(store: ^Rule_Store_Data, now: i64) -> bool {
 		proj_label := ""
 		proj_name := ""
 		if r.target_kind == "project" {
-			if proj, found := rule_find_project(r.project_id); found {
-				proj_label = memory_sanitize_tag(memory_project_label(proj.cwd))
-				proj_name = memory_sanitize_tag(proj.name)
-			}
+			proj, found := rule_find_project(r.project_id)
+			if !found do continue // unregistered project: never match other projects' papercuts
+			proj_label = memory_sanitize_tag(memory_project_label(proj.cwd))
+			proj_name = memory_sanitize_tag(proj.name)
+			if proj_label == "" && proj_name == "" do continue
 		}
 
 		matches := 0
+		has_scoped_post_papercut := false
 		for e, i in entries {
 			if entry_ts[i] < r.applied_ts do continue
-			if r.target_kind == "project" && (proj_label != "" || proj_name != "") {
+			if r.target_kind == "project" {
 				if e.project == "" do continue
 				same_proj := (proj_label != "" && strings.equal_fold(e.project, proj_label)) ||
 					(proj_name != "" && strings.equal_fold(e.project, proj_name))
 				if !same_proj do continue
 			}
+			has_scoped_post_papercut = true
 			if rule_papercut_matches_friction(e, r.target_friction) {
 				matches += 1
 			}
+		}
+		if !has_scoped_post_papercut do continue
+
+		// Never overwrite a hand-set current_rate >= 0 with 0.0 just because an unrelated papercut existed.
+		if matches == 0 && r.current_rate >= 0 && !r.rate_auto_measured {
+			continue
 		}
 
 		weeks := f64(now - r.applied_ts) / (7.0 * 86400.0)
 		if weeks <= 0 do continue
 		observed_rate := f64(matches) / weeks
-		if r.current_rate < 0 || math.abs(r.current_rate - observed_rate) > 1e-6 {
+		if r.current_rate < 0 || !r.rate_auto_measured || math.abs(r.current_rate - observed_rate) > 1e-6 {
 			r.current_rate = observed_rate
+			r.rate_auto_measured = true
 			dirty = true
 		}
 	}

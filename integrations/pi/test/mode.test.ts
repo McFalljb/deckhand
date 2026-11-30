@@ -36,10 +36,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Runs `f` with only these DECKHAND_* variables set and Deckhand's in-memory copies cleared, then puts everything back. */
 async function withEnv<T>(env: Record<string, string>, f: () => T | Promise<T>): Promise<T> {
-	const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "PI_DESK_SOCKET", "PI_DESK_TOKEN"];
+	const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "DECKHAND_JOB", "PI_DESK_SOCKET", "PI_DESK_TOKEN"];
 	const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
 	const g = globalThis as any;
-	const syms = [Symbol.for("deckhand.bridge.token"), Symbol.for("deckhand.env.DECKHAND_SOCKET"), Symbol.for("deckhand.env.DECKHAND_SHOTS_DIR"), Symbol.for("deckhand.token.DECKHAND_CONTROL_TOKEN")];
+	const syms = [Symbol.for("deckhand.bridge.token"), Symbol.for("deckhand.env.DECKHAND_SOCKET"), Symbol.for("deckhand.env.DECKHAND_SHOTS_DIR"), Symbol.for("deckhand.env.DECKHAND_JOB"), Symbol.for("deckhand.token.DECKHAND_CONTROL_TOKEN")];
 	const savedSyms = syms.map((s) => g[s]);
 	for (const k of ENV) delete process.env[k];
 	for (const s of syms) g[s] = undefined;
@@ -451,6 +451,44 @@ test("bridge: desk_show in a pi tab reaches Deckhand as show_file over the tab's
 			// a session from a pi tab never goes out (Deckhand keeps a pi tab to its own)
 			await show.tool.execute("s2", { path: "notes.txt", line: 3, session: 9 }, undefined, undefined, pi.ctx);
 			assert.deepEqual(shows().at(-1), { type: "show_file", path: "notes.txt", line: 3 });
+		});
+	} finally {
+		dh.close();
+	}
+});
+
+test("bridge: headless --print mode connects when DECKHAND_JOB is set, serves memory_write/skill_write COMMAND_EVENT, skips TUI status/session, and stays inert without DECKHAND_JOB", async () => {
+	const dh = await fakeDeckhand();
+	try {
+		// 1. Without DECKHAND_JOB in mode="print", bridge stays inert (no hello sent).
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t-inert" }, async () => {
+			const pi = piRules();
+			live.push(pi);
+			pi.ctx.mode = "print";
+			await pi.load("/deckhand/pi/extensions/bridge", (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default);
+			await pi.start();
+			assert.equal(dh.hellos.length, 0, "non-job headless pi must not connect");
+		});
+
+		// 2. With DECKHAND_JOB=atlas-review in mode="print", bridge connects and routes COMMAND_EVENT.
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t-review", DECKHAND_JOB: "atlas-review" }, async () => {
+			const pi = piRules();
+			live.push(pi);
+			pi.ctx.mode = "print";
+			await pi.load("/deckhand/pi/extensions/bridge", (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default);
+			await pi.start();
+			assert.equal(dh.hellos.length, 1, "headless review job must complete hello handshake");
+
+			const reply = await new Promise<any>((resolve) => {
+				pi.events.on("deckhand:command:reply:r1", resolve);
+				pi.events.emit("deckhand:command", {
+					requestId: "r1",
+					command: { type: "memory_write", op: "add", text: "headless fact" },
+				});
+			});
+			assert.equal(reply?.result?.ok, true, "memory_write over headless bridge must succeed");
+			assert.equal(dh.got.some((m) => m.type === "pi.session" || m.type === "pi.status"), false, "headless bridge must not send TUI pi.session or pi.status");
+			assert.equal(dh.got.some((m) => m.type === "command" && m.command?.type === "memory_write"), true, "core must receive memory_write command");
 		});
 	} finally {
 		dh.close();

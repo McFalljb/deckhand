@@ -299,6 +299,58 @@ socket_mint_token :: proc(caller: Caller, allocator := context.allocator, single
 	return tok
 }
 
+// Mints an ephemeral in-memory token for `caller` (never persisted to tokens.json) and returns
+// both the token string and its stable `ref` id (preserved across single_use -> reconnect swaps)
+// so the caller can revoke both the initial token and any reconnect token via socket_revoke_token_ref.
+// Any thread.
+socket_mint_ephemeral_token :: proc(caller: Caller, allocator := context.allocator, single_use := true) -> (token: string, ref: u64) {
+	tok := random_token(allocator)
+	if !token_caller_ok(caller) {
+		log_ln("Deckhand: no token is made for the", CALLER_NAMES[caller.kind], "caller")
+		return tok, 0
+	}
+	sync.lock(&srv.mu)
+	srv_tokens_ensure_locked()
+	srv.next_ref += 1
+	ref = srv.next_ref
+	cl := caller
+	if cl.mod_id != "" do cl.mod_id = strings.clone(cl.mod_id, runtime.heap_allocator())
+	if cl.kind == .Mod && cl.mod_token_id == 0 do cl.mod_token_id = ref
+	srv.tokens[strings.clone(tok, runtime.heap_allocator())] = {caller = cl, ref = ref, single_use = single_use}
+	sync.unlock(&srv.mu)
+	return tok, ref
+}
+
+// Revokes every token (initial single-use or swapped reconnect) with identity `ref` and
+// immediately closes any active connection authenticated with that `ref`. Any thread.
+socket_revoke_token_ref :: proc(ref: u64) {
+	if ref == 0 do return
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	gone := make([dynamic]string, context.temp_allocator)
+	for k, e in srv.tokens {
+		if e.ref == ref do append(&gone, k)
+	}
+	for k in gone {
+		if e, has := srv.tokens[k]; has && e.caller.mod_id != "" {
+			delete(e.caller.mod_id, runtime.heap_allocator())
+		}
+		delete_key(&srv.tokens, k)
+		delete(k, runtime.heap_allocator())
+	}
+	for c in srv.conns {
+		if c.ref != ref do continue
+		if c.as_mod_derived && c.caller.mod_token_id != 0 {
+			delete_key(&srv.conn_mod_live, c.caller.mod_token_id)
+		}
+		sock_shutdown(c.fd)
+		sync.lock(&c.mu)
+		c.closing = true
+		sync.cond_broadcast(&c.cond)
+		sync.unlock(&c.mu)
+	}
+}
+
 // Callers a token may stand for: never ui (only the window's attach is the user), internal or tab_host.
 // A .Mod caller must carry a valid mod_id.
 token_caller_ok :: proc(c: Caller) -> bool {

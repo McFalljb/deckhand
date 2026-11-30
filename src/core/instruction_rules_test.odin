@@ -1177,16 +1177,25 @@ curator_weekly_job_seeding_idempotent_and_never_resurrects :: proc(t: ^testing.T
 	env := ir_env_begin(t, "curator-job-seed")
 	defer ir_env_end(&env)
 
-	// (a) First call seeds <jobs_folder>/atlas-weekly-curator.md (0600) and marker (0600),
-	// and job_parse parses it cleanly with err == "", zero warnings, and enabled == false.
+	// (a) First call seeds <jobs_folder>/atlas-weekly-curator.md (0600), <notes_root>/prompts/curator.md,
+	// and marker (0600), and job_parse parses it cleanly with err == "", zero warnings, and enabled == false.
 	path, seeded, err := curator_ensure_job_seeded(context.temp_allocator)
 	testing.expect_value(t, err, "")
 	testing.expect(t, seeded, "first call must seed atlas-weekly-curator.md")
 	testing.expect(t, strings.has_suffix(path, "/atlas-weekly-curator.md"), path)
 
+	// prompts/curator.md must also be seeded alongside the job note.
+	prompt_path := curator_prompt_path(context.temp_allocator)
+	testing.expect(t, os.is_file(prompt_path), "curator_ensure_job_seeded must also seed prompts/curator.md")
+
 	raw, rerr := os.read_entire_file(path, context.temp_allocator)
 	testing.expect(t, rerr == nil, "seeded curator job note must be readable")
-	def := job_parse(string(raw), path, context.temp_allocator)
+	raw_s := string(raw)
+	testing.expect(t, strings.contains(raw_s, "prompts/curator.md"), raw_s)
+	testing.expect(t, strings.contains(raw_s, "memory/curator-latest.md"), raw_s)
+	testing.expect(t, strings.contains(raw_s, "deckhand curator report --apply-archival"), raw_s)
+
+	def := job_parse(raw_s, path, context.temp_allocator)
 	testing.expect_value(t, def.err, "")
 	testing.expect_value(t, len(def.warnings), 0)
 	testing.expect(t, !def.enabled, "seeded weekly curator job must be opt-in (enabled: false)")
@@ -1194,6 +1203,29 @@ curator_weekly_job_seeding_idempotent_and_never_resurrects :: proc(t: ^testing.T
 	testing.expect_value(t, def.schedule.kind, Schedule_Kind.Cron)
 	testing.expect_value(t, def.for_project, "atlas")
 	testing.expect_value(t, def.access, Job_Access.Read)
+
+	// (a2) curator_write_latest_report() creates <notes_root>/memory/curator-latest.md (0600) with real sections.
+	rep_path, rep_ok, rep_err := curator_write_latest_report(context.temp_allocator)
+	testing.expect_value(t, rep_err, "")
+	testing.expect(t, rep_ok, "curator_write_latest_report must succeed")
+	testing.expect(t, strings.has_suffix(rep_path, "/memory/curator-latest.md"), rep_path)
+	rep_bytes, rep_rerr := os.read_entire_file(rep_path, context.temp_allocator)
+	testing.expect(t, rep_rerr == nil, "curator-latest.md must be readable")
+	rep_md := string(rep_bytes)
+	for sec in ([]string{
+		"# Atlas Weekly Curator Report",
+		"## Ledger & Undo Rates (7d)",
+		"## Skills & Usage",
+		"## Papercut Clusters",
+		"## Friction & Drift Summary",
+		"## Instruction Rule Pruning Candidates",
+	}) {
+		testing.expectf(t, strings.contains(rep_md, sec), "curator-latest.md missing section %q", sec)
+	}
+	st_rep: posix.stat_t
+	perm_mask_rep := posix.mode_t{.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
+	testing.expect(t, posix.lstat(strings.clone_to_cstring(rep_path, context.temp_allocator), &st_rep) == .OK, "lstat curator-latest.md")
+	testing.expect_value(t, st_rep.st_mode & perm_mask_rep, posix.mode_t{.IRUSR, .IWUSR})
 
 	// Verify 0600 permissions on note and one-time marker.
 	st: posix.stat_t
@@ -1305,7 +1337,7 @@ rule_automatic_post_rule_friction_remeasurement :: proc(t: ^testing.T) {
 			case "rule_g2":
 				testing.expect_value(t, cr, 0.0)
 			case "rule_p1":
-				testing.expect_value(t, cr, 0.0)
+				testing.expect_value(t, cr, -1.0) // no scoped post-rule papercuts for proj:demo yet
 			}
 		}
 	}
@@ -1328,4 +1360,70 @@ rule_automatic_post_rule_friction_remeasurement :: proc(t: ^testing.T) {
 		if c.rule_id == "rule_p1" do saw_p1 = true
 	}
 	testing.expect(t, saw_g1 && saw_p1, "both global rule_g1 and project-scoped rule_p1 must be flagged")
+}
+
+@(test)
+rule_friction_word_boundary_unregistered_project_and_hand_set_rate :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "friction-tight")
+	defer ir_env_end(&env)
+
+	now_ts := i64(days_from_civil(2026, 11, 29)) * 86400 + 12 * 3600
+	applied_ts := now_ts - 21 * 86400 // 3 weeks ago
+
+	mdir := fmt.tprintf("%s/metrics", env.data_root)
+	os.make_directory_all(mdir)
+	// 1) rule_git: target_friction="git" -> must NOT match papercuts mentioning "digit"!
+	// 2) rule_unreg: project rule for unregistered project_id=9999 -> must be skipped!
+	// 3) rule_hand: global rule with hand-set current_rate=2.5 (rate_auto_measured=false) ->
+	//    must NOT be overwritten to 0.0 by unrelated papercuts!
+	store_json := fmt.tprintf(`{{"version":1,"proposals":[],"rules":[` +
+		`{{"rule_id":"rule_git","proposal_id":"p1","target_kind":"global","target_file":"CLAUDE.md","project_id":0,"rel_key":"global/CLAUDE.md","lines":["- Use git carefully."],"target_friction":"git","baseline_rate":1.0,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}},` +
+		`{{"rule_id":"rule_unreg","proposal_id":"p2","target_kind":"project","target_file":"AGENTS.md","project_id":9999,"rel_key":"project/9999/AGENTS.md","lines":["- Old project rule."],"target_friction":"digit","baseline_rate":1.0,"current_rate":-1.0,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}},` +
+		`{{"rule_id":"rule_hand","proposal_id":"p3","target_kind":"global","target_file":"CLAUDE.md","project_id":0,"rel_key":"global/CLAUDE.md","lines":["- Hand-measured rule."],"target_friction":"lint-error","baseline_rate":2.0,"current_rate":2.5,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}}` +
+		`]}}` + "\n", applied_ts, now_ts, applied_ts, now_ts, applied_ts, now_ts)
+	_ = os.write_entire_file(rule_store_path(), transmute([]u8)store_json)
+
+	pc_dir := fmt.tprintf("%s/memory/papercuts", env.notes)
+	os.make_directory_all(pc_dir)
+	pc_body := fmt.tprintf("%s\n", strings.join({
+		"# Papercuts (tool)",
+		"",
+		"- [date:2026-11-12 target:tool/digit-parser proj:demo] tried: parse digit | expected: ok | actual: failed on digit <!-- ^pc_10000001 -->",
+		"- [date:2026-11-15 target:tool/digit-parser proj:demo] tried: parse digit | expected: ok | actual: failed on digit <!-- ^pc_10000002 -->",
+		"- [date:2026-11-20 target:tool/digit-parser proj:demo] tried: parse digit | expected: ok | actual: failed on digit <!-- ^pc_10000003 -->",
+		"- [date:2026-11-25 target:tool/digit-parser proj:demo] tried: parse digit | expected: ok | actual: failed on digit <!-- ^pc_10000004 -->",
+	}, "\n", context.temp_allocator))
+	_ = os.write_entire_file(fmt.tprintf("%s/tool.md", pc_dir), transmute([]u8)pc_body)
+
+	cands, err := rule_find_prune_candidates(RULE_PRUNE_DEFAULT_AGE_DAYS, now_ts, context.temp_allocator)
+	testing.expect_value(t, err, "")
+	// Only rule_hand (hand-set 2.5 >= baseline 2.0) should be flagged!
+	// rule_git must NOT match "digit" (rate 0.0 < 1.0), and rule_unreg must stay unmeasured (-1.0)!
+	testing.expect_value(t, len(cands), 1)
+	if len(cands) == 1 {
+		testing.expect_value(t, cands[0].rule_id, "rule_hand")
+		testing.expect_value(t, cands[0].current_rate, 2.5)
+	}
+
+	ui := Caller{kind = .UI}
+	list := ir_parse_data(t, run_command(Rule_List{}, ui))
+	if rarr, ok := list["rules"].(json.Array); ok {
+		for item in rarr {
+			o := item.(json.Object)
+			rid := ir_str(o, "rule_id")
+			cr, _ := o["current_rate"].(json.Float)
+			switch rid {
+			case "rule_git":
+				testing.expect_value(t, cr, 0.0) // "git" did not match "digit"
+			case "rule_unreg":
+				testing.expect_value(t, cr, -1.0) // unregistered project skipped
+			case "rule_hand":
+				testing.expect_value(t, cr, 2.5) // hand-set rate preserved
+			}
+		}
+	}
 }

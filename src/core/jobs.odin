@@ -1149,6 +1149,9 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	if j.def.access == .Read do append(&env, "PI_KIT_READONLY=1")
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", j.def.id), fmt.tprintf("DECKHAND_RUN=%s", name), fmt.tprintf("DECKHAND_RUN_DIR=%s", dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(scheduled))}
 	append(&env, ..env_with_legacy(run_env)) // and their PI_DESK_ twins (env_names.odin)
+	if j.def.id == CURATOR_JOB_ID {
+		_, _, _ = curator_write_latest_report()
+	}
 	if pi == "" || !run_spawn(r, argv[:], env[:], j.def.folder, fmt.tprintf("%s/stderr.log", dir)) {
 		r.spawn_error = strings.clone(pi == "" ? JOBS_NEED_PI : "could not start pi")
 		r.exit_code = -1

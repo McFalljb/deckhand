@@ -109,7 +109,9 @@ curator_job_seeded_marker_path :: proc(allocator := context.temp_allocator) -> s
 
 @(private = "file")
 curator_weekly_job_note :: proc(notes_root, date_str: string, allocator := context.temp_allocator) -> string {
-	prompt_ref := fmt.tprintf("%s/prompts/curator.md", strings.trim_right(notes_root, "/"))
+	root := strings.trim_right(notes_root, "/")
+	prompt_ref := fmt.tprintf("%s/prompts/curator.md", root)
+	report_ref := fmt.tprintf("%s/memory/curator-latest.md", root)
 	return fmt.aprintf(`---
 type: job
 project: atlas
@@ -129,20 +131,22 @@ notify: always
 # Atlas Weekly Curator
 
 ## Prompt
-Run ` + "`deckhand curator`" + ` (` + "`curator_report`" + `) and review the weekly report following ` + "`%s`" + `:
+Use your ` + "`read`" + ` tool to read ` + "`%s`" + ` (your curation guidelines) and the freshly generated deterministic report at ` + "`%s`" + `, then summarize the weekly findings and recommended next actions:
 - Review 7-day undo rates across memory, skills, mods, and prompts, highlighting high-undo areas.
 - Summarize recurring papercut clusters and friction hotspots.
 - Inspect cross-harness drift warnings (duplicates, contradictions, and over-budget instruction files).
 - Review instruction rule pruning candidates (90-day uncited or non-improving friction rates).
 - Review 14-day stale and 30-day archive candidates for unused agent skills and mods (never touch user-authored, pinned, or locked items).
+- Remind the user that archival lifecycle updates can be applied locally via ` + "`deckhand curator report --apply-archival`" + `.
 - End with ` + "`## Summary`" + ` and, if any local approval or cleanup action is recommended, ` + "`## Needs you`" + `.
 
 ## Recent runs
 %s
-`, date_str, CURATOR_JOB_ID, yaml_quote(CURATOR_JOB_SCHEDULE), yaml_quote(notes_root), prompt_ref, RECENT_MARKER, allocator = allocator)
+`, date_str, CURATOR_JOB_ID, yaml_quote(CURATOR_JOB_SCHEDULE), yaml_quote(notes_root), prompt_ref, report_ref, RECENT_MARKER, allocator = allocator)
 }
 
 // Seeds the opt-in (enabled: false) weekly curator job note once per data directory.
+// Also ensures <notes_root>/prompts/curator.md is seeded so the job prompt always resolves.
 // Records a one-time 0600 marker at <data_dir>/metrics/curator-job-seeded so deleting
 // the job note intentionally never resurrects it, and never overwrites an existing note.
 curator_ensure_job_seeded :: proc(allocator := context.temp_allocator) -> (path: string, seeded: bool, err: string) {
@@ -152,6 +156,9 @@ curator_ensure_job_seeded :: proc(allocator := context.temp_allocator) -> (path:
 	if notes_root == "" || jobs_dir_raw == "" || mdir_raw == "" {
 		return "", false, ""
 	}
+
+	_, _, perr := curator_ensure_prompt_seeded(context.temp_allocator)
+	if perr != "" do return "", false, perr
 
 	sync.lock(&curator_mu)
 	defer sync.unlock(&curator_mu)
@@ -183,6 +190,27 @@ curator_ensure_job_seeded :: proc(allocator := context.temp_allocator) -> (path:
 		return abs, seeded, mwerr
 	}
 	return abs, seeded, ""
+}
+
+// Atomically writes `report_md` to <notes_root>/memory/curator-latest.md (0600, O_NOFOLLOW).
+@(private = "file")
+curator_write_report_md :: proc(report_md: string, allocator := context.temp_allocator) -> (path: string, ok: bool, err: string) {
+	mem_dir_raw := memory_store_dir(context.temp_allocator)
+	if mem_dir_raw == "" do return "", false, "notes root is not configured"
+	mem_dir, derr := memory_ensure_dir_nofollow(mem_dir_raw)
+	if derr != "" do return "", false, derr
+	abs := fmt.aprintf("%s/curator-latest.md", mem_dir, allocator = allocator)
+	wok, werr := memory_write_atomic(mem_dir, abs, report_md)
+	if !wok do return "", false, werr
+	return abs, true, ""
+}
+
+// Runs the deterministic curator report (apply_archival = false) and atomically writes
+// <notes_root>/memory/curator-latest.md (0600, O_NOFOLLOW) for read-only curator job runs.
+curator_write_latest_report :: proc(allocator := context.temp_allocator) -> (path: string, ok: bool, err: string) {
+	rep, rerr := curator_build_report(apply_archival = false, now_ts = 0, allocator = context.temp_allocator)
+	if rerr != "" do return "", false, rerr
+	return curator_write_report_md(rep.report_md, allocator)
 }
 
 // ---- curator run state (<data_dir>/metrics/curator-state.json) ----
@@ -647,6 +675,7 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 
 	rep, err := curator_build_report(c.apply_archival, 0, context.temp_allocator)
 	if err != "" do return fail(err), false
+	_, _, _ = curator_write_report_md(rep.report_md)
 
 	drift_warnings := len(rep.drift_report.duplicates) + len(rep.drift_report.contradictions) + len(rep.drift_report.over_budget)
 

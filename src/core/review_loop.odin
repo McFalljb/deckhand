@@ -1520,6 +1520,7 @@ Review_Async_Run :: struct {
 	pid:              posix.pid_t,
 	out_fd:           posix.FD,
 	err_fd:           posix.FD,
+	token_ref:        u64, // ephemeral .Panel token ref revoked on exit/shutdown
 	th:               ^thread.Thread,
 	stop_requested:   bool, // atomic
 }
@@ -1562,6 +1563,10 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 		thread.join(r.th)
 		thread.destroy(r.th)
 		r.th = nil
+	}
+	if r.token_ref != 0 {
+		socket_revoke_token_ref(r.token_ref)
+		r.token_ref = 0
 	}
 	alloc := runtime.heap_allocator()
 	delete(r.run_dir, alloc)
@@ -1637,6 +1642,10 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	context.allocator = runtime.heap_allocator()
 	defer free_all(context.temp_allocator)
 	defer sync.atomic_store(&review_run_active, false)
+	defer if r.token_ref != 0 {
+		socket_revoke_token_ref(r.token_ref)
+		r.token_ref = 0
+	}
 
 	stdout_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
 	defer delete(stdout_buf)
@@ -1649,6 +1658,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	timed_out := false
 	stopped := false
 	killed := false
+	exit_code := 1
 
 	for out_open || err_open {
 		if !killed {
@@ -1665,6 +1675,9 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 				for _ in 0 ..< 20 {
 					w := posix.waitpid(r.pid, &status_tmp, {.NOHANG})
 					if w == r.pid {
+						if posix.WIFEXITED(status_tmp) do exit_code = int(posix.WEXITSTATUS(status_tmp))
+						else if posix.WIFSIGNALED(status_tmp) do exit_code = 128 + int(posix.WTERMSIG(status_tmp))
+						r.pid = 0
 						reaped_early = true
 						break
 					}
@@ -1721,7 +1734,6 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	}
 
 	status: c.int
-	exit_code := 1
 	if r.pid > 0 {
 		for {
 			w := posix.waitpid(r.pid, &status, {})
@@ -1760,7 +1772,7 @@ review_reap_finished_locked :: proc() {
 	}
 }
 
-// Terminates any in-flight review run cleanly and joins its worker thread (serve_stop / main quit).
+// Terminates any in-flight review run cleanly, joins its worker thread, and clears pending queue.
 review_shutdown :: proc() {
 	sync.lock(&review_runner_mu)
 	r := review_current_run
@@ -1771,6 +1783,13 @@ review_shutdown :: proc() {
 		review_async_run_free(r)
 	}
 	sync.atomic_store(&review_run_active, false)
+	review_pending_clear()
+}
+
+// Returns whether a background review run is currently active (for unit tests).
+@(private = "package")
+review_is_running :: proc() -> bool {
+	return sync.atomic_load(&review_run_active)
 }
 
 // Waits for any active review run to complete and reaps its thread (for unit tests).
@@ -1792,7 +1811,7 @@ review_wait_for_idle :: proc(timeout := 5 * time.Second) -> bool {
 review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec) -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
 	append(&argv, pi, "--no-session", "--print")
-	append(&argv, ..pi_job_memory_args())
+	append(&argv, ..pi_review_extension_args())
 	if spec.model != "" {
 		append(&argv, "--model", spec.model)
 	}
@@ -1803,8 +1822,10 @@ review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec) -> []string {
 
 // Production async review launcher wired to Deckhand's Jobs runner conventions.
 // Resolves pi via job_pi_path() (automatically refusing real pi in test_mode() without pi_path),
-// enforces single concurrency, writes 0600 O_NOFOLLOW artifacts under
-// <data_dir>/jobs/atlas-review/runs/<stamp>/, and runs pi in a tracked background thread.
+// gates pi version via pi_readonly_too_old(), requires an active Deckhand socket, mints an
+// ephemeral single-use .Panel token (tab_id=0) revoked on exit/shutdown, enforces single
+// concurrency, writes 0600 O_NOFOLLOW artifacts under <data_dir>/jobs/atlas-review/runs/<stamp>/,
+// and runs pi in a tracked background thread.
 review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok: bool, err: string) {
 	sync.lock(&review_runner_mu)
 	review_reap_finished_locked()
@@ -1824,6 +1845,13 @@ review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok:
 	pi := job_pi_path()
 	if pi == "" {
 		return 0, false, JOBS_NEED_PI
+	}
+	if pi_readonly_too_old() {
+		return 0, false, PI_READONLY_JOB_TOO_OLD
+	}
+	sock_p := socket_path()
+	if !socket_running() || sock_p == "" {
+		return 0, false, "review runner requires an active Deckhand socket"
 	}
 
 	runs_base := review_runs_base_dir(context.temp_allocator)
@@ -1854,6 +1882,11 @@ review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok:
 		return 0, false, fmt.tprintf("cannot write review prompt.md: %s", werr)
 	}
 
+	review_tok, review_tok_ref := socket_mint_ephemeral_token(Caller{kind = .Panel, tab_id = 0}, context.temp_allocator, single_use = true)
+	if review_tok_ref == 0 {
+		return 0, false, "failed to mint review socket token"
+	}
+
 	alloc := runtime.heap_allocator()
 	r := new(Review_Async_Run, alloc)
 	r.run_dir = strings.clone(run_dir, alloc)
@@ -1870,6 +1903,7 @@ review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok:
 	r.estimated_tokens = spec.estimated_tokens
 	r.out_fd = -1
 	r.err_fd = -1
+	r.token_ref = review_tok_ref
 
 	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
 		review_async_run_free(r)
@@ -1886,6 +1920,8 @@ review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok:
 	}
 	append(&env, fmt.tprintf("PATH=%s", jobs_env_path()))
 	if n := notes_env_job(); n != "" do append(&env, n)
+	append(&env, fmt.tprintf("DECKHAND_SOCKET=%s", sock_p))
+	append(&env, fmt.tprintf("DECKHAND_TOKEN=%s", review_tok))
 	run_env := []string{
 		"DECKHAND_JOB=atlas-review",
 		fmt.tprintf("DECKHAND_RUN=%s", stamp),
@@ -2133,6 +2169,69 @@ review_build_job_spec :: proc(d: Review_Digest_Data, prompt_file: string, alloc 
 	}
 }
 
+REVIEW_PENDING_QUEUE_CAP :: 8
+
+@(private = "file")
+Review_Pending_Entry :: struct {
+	session_id:      string,
+	harness:         string,
+	cwd:             string,
+	transcript_path: string,
+}
+
+@(private = "file")
+review_pending_init: bool
+@(private = "file")
+review_pending_queue: [dynamic]Review_Pending_Entry
+
+@(private = "file")
+review_pending_ensure :: proc() {
+	if !review_pending_init {
+		review_pending_queue = make([dynamic]Review_Pending_Entry, 0, REVIEW_PENDING_QUEUE_CAP, runtime.heap_allocator())
+		review_pending_init = true
+	}
+}
+
+@(private = "file")
+review_pending_entry_free :: proc(e: ^Review_Pending_Entry) {
+	alloc := runtime.heap_allocator()
+	delete(e.session_id, alloc)
+	delete(e.harness, alloc)
+	delete(e.cwd, alloc)
+	delete(e.transcript_path, alloc)
+	e^ = {}
+}
+
+@(private = "file")
+review_pending_clear :: proc() {
+	if !review_pending_init do return
+	for &e in review_pending_queue {
+		review_pending_entry_free(&e)
+	}
+	clear(&review_pending_queue)
+}
+
+@(private = "file")
+review_pending_enqueue :: proc(session_id, harness, cwd, transcript_path: string) {
+	review_pending_ensure()
+	// Deduplicate by session_id if already queued.
+	for e in review_pending_queue {
+		if e.session_id == session_id do return
+	}
+	if len(review_pending_queue) >= REVIEW_PENDING_QUEUE_CAP {
+		oldest := review_pending_queue[0]
+		review_pending_entry_free(&oldest)
+		ordered_remove(&review_pending_queue, 0)
+	}
+	alloc := runtime.heap_allocator()
+	append(&review_pending_queue, Review_Pending_Entry{
+		session_id      = strings.clone(session_id, alloc),
+		harness         = strings.clone(harness, alloc),
+		cwd             = strings.clone(cwd, alloc),
+		transcript_path = strings.clone(transcript_path, alloc),
+	})
+}
+
 // Called from close_session() on session.closed semantic event.
 review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 	if session_id == 0 || !review_sessions_init do return
@@ -2148,14 +2247,23 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 	h := tr.harness != "" ? tr.harness : harness
 	c := tr.cwd != "" ? tr.cwd : cwd
 	sid := fmt.tprintf("%d", session_id)
-	_ = review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false)
+	if sync.atomic_load(&review_run_active) {
+		review_pending_enqueue(sid, h, c, tr.transcript_path)
+		return
+	}
+	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false)
+	if !out.ok && strings.contains(out.err, "already in progress") {
+		review_pending_enqueue(sid, h, c, tr.transcript_path)
+	}
 }
 
-// Called from core_loop.odin tick: checks 30-minute idle open sessions at most every 30s
-// without blocking or spinning. Processes at most 1 due idle session per tick (zero disk/SQLite
-// I/O when nothing is due).
+// Called from core_loop.odin tick: checks 30-minute idle open sessions and drains pending
+// closed-session reviews at most every 30s without blocking or spinning. Processes at most
+// 1 due review per tick (zero disk/SQLite I/O when nothing is due).
 review_idle_tick :: proc(now := time.Time{}) {
-	if !review_sessions_init || len(review_sessions) == 0 do return
+	has_sessions := review_sessions_init && len(review_sessions) > 0
+	has_pending := review_pending_init && len(review_pending_queue) > 0
+	if !has_sessions && !has_pending do return
 	if now == {} {
 		tk := time.tick_now()
 		if review_last_idle_check != {} && time.tick_since(review_last_idle_check) < REVIEW_IDLE_CHECK_EVERY {
@@ -2164,14 +2272,32 @@ review_idle_tick :: proc(now := time.Time{}) {
 		review_last_idle_check = tk
 	}
 	if !review_is_enabled() do return
+	if sync.atomic_load(&review_run_active) do return
+
+	// 1. Drain one queued closed-session review first.
+	if has_pending {
+		entry := review_pending_queue[0]
+		out := review_dispatch_internal(entry.session_id, entry.harness, entry.cwd, entry.transcript_path, dry_run = false)
+		if !out.ok && strings.contains(out.err, "already in progress") {
+			return
+		}
+		review_pending_entry_free(&entry)
+		ordered_remove(&review_pending_queue, 0)
+		return
+	}
+
+	// 2. Check open sessions that have been idle >= REVIEW_IDLE_TIMEOUT.
 	cur := now != {} ? now : time.now()
 	for sid_num, &tr in review_sessions {
 		if !review_track_is_due(tr) do continue
 		if tr.last_activity == {} || time.diff(tr.last_activity, cur) < REVIEW_IDLE_TIMEOUT do continue
+		sid := fmt.tprintf("%d", sid_num)
+		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false)
+		if !out.ok && strings.contains(out.err, "already in progress") {
+			break
+		}
 		tr.reviewed = true
 		tr.last_reviewed_turns = tr.user_turns
-		sid := fmt.tprintf("%d", sid_num)
-		_ = review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false)
 		break // at most 1 due idle session per tick
 	}
 }

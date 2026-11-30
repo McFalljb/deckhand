@@ -221,6 +221,25 @@ pi_job_memory_args :: proc() -> []string {
 	return out
 }
 
+// End-of-session review runs load BOTH `bridge` (serving COMMAND_EVENT over DECKHAND_SOCKET)
+// and `memory` (providing memory_write and skill_write routed through core's ledger, write
+// scans, Safety Dial, and FORGOTTEN.md), in that order. Temp-allocated.
+pi_review_extension_args :: proc() -> []string {
+	if pi_too_old() do return nil
+	dir := pi_integration_dir()
+	if dir == "" do return nil
+	out := make([dynamic]string, 0, 4, context.temp_allocator)
+	bridge_p := fmt.tprintf("%s/extensions/bridge", dir)
+	if path_kind(bridge_p) == .Dir {
+		append(&out, "-e", bridge_p)
+	}
+	mem_p := fmt.tprintf("%s/extensions/memory", dir)
+	if path_kind(mem_p) == .Dir {
+		append(&out, "-e", mem_p)
+	}
+	return out[:]
+}
+
 // Which optional extensions a pi start loads now: bit i = the manifest's entry i (the same choices
 // as pi_integration_args). A pi tab keeps the value it started with (Tab.reload.extras).
 pi_integration_extras :: proc() -> u64 {

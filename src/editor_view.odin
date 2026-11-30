@@ -541,14 +541,20 @@ editor_event_embedded :: proc(e: ^Editor, box_id: clay.ElementId, ev: ^sapp.Even
 	#partial switch ev.type {
 	case .KEY_DOWN, .CHAR, .KEY_UP, .CLIPBOARD_PASTED:
 		if state.focus_widget != "" do return false
-		if ev.type == .KEY_DOWN && ev.modifiers & sapp.MODIFIER_SUPER != 0 && ev.key_code == .S {
-			if err := editor_save(e); err != "" {
-				toast_show(err, err = true)
-			} else {
-				toast_show(fmt.tprintf("Saved %s", filepath.base(e.path)))
+		if ev.type == .KEY_DOWN {
+			cmd := ev.modifiers & sapp.MODIFIER_SUPER != 0
+			ctrl := ev.modifiers & sapp.MODIFIER_CTRL != 0
+			// Embedded Atlas file tabs do not host the pane-only find/replace/go-to bars.
+			if (cmd && ev.key_code == .F) || (ctrl && ev.key_code == .G) do return true
+			if cmd && ev.key_code == .S {
+				if err := editor_save(e); err != "" {
+					toast_show(err, err = true)
+				} else {
+					toast_show(fmt.tprintf("Saved %s", filepath.base(e.path)))
+				}
+				app.redraw = true
+				return true
 			}
-			app.redraw = true
-			return true
 		}
 		return editor_key(e, ev)
 	case .MOUSE_DOWN:

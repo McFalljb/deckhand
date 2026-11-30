@@ -862,6 +862,7 @@ nudge_notice_bar_layout :: proc(p: ^core.Pane) {
 	th := theme()
 	msg := fmt.tprintf("Deckhand nudged pi · %s", tab.nudge_notice)
 	hov := ui_hover == Hit(Hit_Atlas{what = .Open_Skills_Rules})
+	bar_w := p != nil && p.frame.z > 0 ? p.frame.z : centre_width()
 	if clay.UI(pid(p, "nudge_notice_bar"))({
 		layout = {
 			sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H))},
@@ -872,7 +873,7 @@ nudge_notice_bar_layout :: proc(p: ^core.Pane) {
 		backgroundColor = cc(with_alpha(th.waiting, 0.12)),
 		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
 	}) {
-		clay.TextDynamic(clip(msg, max(f32(80), centre_width() - px(120)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+		clay.TextDynamic(clip(msg, max(f32(80), bar_w - px(120)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
 		spacer()
 		if clay.UI(pid(p, "nudge_notice_why"))({
 			layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(TAB_H - 6))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {x = .Center, y = .Center}},
@@ -1636,7 +1637,7 @@ ui_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("confirm_no")) do return Hit_Cancel(token)
 	}
 	if h := comments_hit(); h != nil do return h
-	if !atlas_page_shown() && clay.PointerOver(cid("nudge_notice_why")) do return Hit_Atlas{what = .Open_Skills_Rules}
+	if !atlas_page_shown() && pane_inside(hit_pane(), cid("nudge_notice_why"), app.pointer.x, app.pointer.y) do return Hit_Atlas{what = .Open_Skills_Rules}
 	if h := claude_hit(); h != nil do return h
 	if h := update_hit(); h != nil do return h
 	if h := mod_bars_hit(); h != nil do return h

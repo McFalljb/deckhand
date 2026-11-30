@@ -442,15 +442,44 @@ atlas_file_tab_opens_inside_atlas_without_closing :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_page_shown(), "closing file tab keeps Atlas open")
 	testing.expect(t, atlas_active_file() == nil, "no active file tab after close")
 	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Memory)
+
+	// Dirty-close & unsaved-on-quit protection (P1-2):
+	// Re-open MEMORY.md, edit buffer so it's dirty, and verify:
+	//   1) tab_views_unsaved_paths() and editors_unsaved() include it
+	//   2) File_Tab_Close refuses to silently discard it (sets confirm_close = true)
+	//   3) File_Open_Project refuses while dirty
+	//   4) File_Tab_Discard explicitly closes it
+	atlas_page_click({what = .Quick_File, idx = 1})
+	ft := atlas_active_file()
+	testing.expect(t, ft != nil && ft.ed != nil, "reopened MEMORY.md")
+	ed_insert(ft.ed, "\n- unsaved edit", .Typing)
+	testing.expect(t, editor_dirty(ft.ed), "Atlas file tab buffer is dirty")
+	testing.expect(t, editors_unsaved() >= 1, "editors_unsaved includes dirty Atlas file tab")
+	unsaved := tab_views_unsaved_paths()
+	found_unsaved := false
+	for up in unsaved do if up == mem_path do found_unsaved = true
+	testing.expect(t, found_unsaved, "tab_views_unsaved_paths includes dirty Atlas file tab")
+
+	atlas_page_click({what = .File_Tab_Close, idx = 0})
+	testing.expect(t, atlas_active_file() != nil, "dirty Atlas file tab must NOT silently close")
+	testing.expect(t, atlas_active_file().confirm_close, "dirty close sets confirm_close for explicit Discard")
+
+	atlas_page_click({what = .File_Open_Project})
+	testing.expect(t, atlas_page_shown() && atlas_active_file() != nil, "File_Open_Project refused while dirty")
+
+	atlas_page_click({what = .File_Tab_Discard, idx = 0})
+	testing.expect(t, atlas_active_file() == nil, "explicit Discard closes dirty Atlas file tab")
 }
 
-// Self-Improving Harness v2: Inbox keyboard triage (N / ↑ / ↓ / Enter) and atlas_applied_to_tab.
+// Self-Improving Harness v2: Inbox keyboard triage (N / ↑ / ↓ / Enter), CHAR/KEY_DOWN leak
+// prevention (P1-1), key_repeat guard, and real scope filtering for atlas_applied_to_tab (P1-6).
 @(test)
 atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
 	if !testing.expect(t, bt_ui(), "fonts") do return
 	defer {
 		atlas_file_close_all()
+		atlas_clear_tab_scope_filter()
 		state.home_open = false
 		atlas_page.tab = .Chat
 		atlas_page.inbox_selected = 0
@@ -490,15 +519,39 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_page_event(&ev_enter), "Enter key handled in Inbox")
 	testing.expect_value(t, atlas_page.inbox_expanded, 1)
 
+	// key_repeat on N must be consumed without advancing selection.
+	ev_n_rep := sapp.Event{type = .KEY_DOWN, key_code = .N, key_repeat = true}
+	testing.expect(t, atlas_page_event(&ev_n_rep), "repeated N key consumed")
+	testing.expect_value(t, atlas_page.inbox_selected, 1)
+
 	ev_n := sapp.Event{type = .KEY_DOWN, key_code = .N}
 	testing.expect(t, atlas_page_event(&ev_n), "N key handled in Inbox")
 	testing.expect_value(t, atlas_page.inbox_selected, 0)
 	testing.expect_value(t, len(atlas_page.proposals), 2)
 
-	// Command palette action: atlas_applied_to_tab opens Skills & Rules.
+	// P1-1 regression: BOTH KEY_DOWN and CHAR 'a' (plus KEY_UP) must be consumed on Inbox
+	// so nothing ever leaks to a hidden project tab's terminal or editor.
+	ev_a_down := sapp.Event{type = .KEY_DOWN, key_code = .A}
+	ev_a_char := sapp.Event{type = .CHAR, char_code = 'a'}
+	ev_a_up := sapp.Event{type = .KEY_UP, key_code = .A}
+	testing.expect(t, atlas_page_event(&ev_a_down), "KEY_DOWN 'a' consumed on Inbox")
+	testing.expect(t, atlas_page_event(&ev_a_char), "CHAR 'a' consumed on Inbox (no leak to hidden tab)")
+	testing.expect(t, atlas_page_event(&ev_a_up), "KEY_UP 'a' consumed on Inbox")
+
+	// P1-6 regression: real scope filtering via core.scope_matches for a worktree/repo + pi + qwen tab.
+	// An All-projects skill AND a repo+qwen policy BOTH match, while an unrelated model's policy is hidden.
 	atlas_open_applied_to_tab()
 	testing.expect(t, atlas_page_shown(), "atlas_applied_to_tab opens Atlas")
 	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Skills_Rules)
+	testing.expect(t, atlas_page.tab_scope_filter.active, "tab_scope_filter is active")
+
+	atlas_set_tab_scope_filter("/Users/me/deckhand", "pi", "openrouter/qwen-2.5-coder")
+	testing.expect(t, atlas_tab_scope_matches("", "", ""), "All-projects skill matches")
+	testing.expect(t, atlas_tab_scope_matches("/Users/me/deckhand", "pi", "qwen"), "repo + pi + qwen policy matches")
+	testing.expect(t, !atlas_tab_scope_matches("/Users/me/deckhand", "pi", "haiku"), "unrelated model policy is hidden")
+	testing.expect(t, !atlas_tab_scope_matches("/Users/me/other-repo", "pi", "qwen"), "unrelated project policy is hidden")
+	atlas_page_click({what = .Sr_Scope_Clear})
+	testing.expect(t, !atlas_page.tab_scope_filter.active, "Clear button clears tab_scope_filter")
 }
 
 // Review fix: a bare click on a left/right column divider saves nothing (not even the width a

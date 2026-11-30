@@ -532,9 +532,9 @@ controlled by the local user from the Atlas Page and CLI.
 
   | Area | `Strict` | `Balanced` (default) | `Free` |
   |---|---|---|---|
-  | **Mods** (`dial_mods`) | Local approval per hash & capability | Local approval per hash & capability | Local approval per hash & capability (always `User_Here`) |
-  | **Atlas Memory** (`dial_atlas_memory`) | Stages all review proposals in Inbox | Stages review proposals in Inbox | Auto-applies Recall notes; Loaded notes still guarded |
-  | **Atlas Skills** (`dial_atlas_skills`) | Stages all review proposals in Inbox | Stages review proposals in Inbox | Auto-writes Draft skills; graduation still requires approval |
+  | **Mods** (`dial_mods`) | Every mod and update requires `User_Here` approval | Display-only agent mods without new capabilities can load; all other mods require `User_Here` approval | Agent mods allowed within 20-mod cap (still hash-pinned, 3-error auto-blame, and 30% undo breaker) |
+  | **Atlas Memory** (`dial_atlas_memory`) | Refuses direct non-user Loaded (`USER.md`/`MEMORY.md`) writes; stages all review proposals in Inbox | Stages review proposals in Inbox; direct untrusted writes to Loaded tier route to Recall | Auto-applies review Recall notes and allows direct Loaded writes (still guarded by char caps, secret scans, and `FORGOTTEN.md`) |
+  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; stages all review proposals in Inbox | Stages review proposals in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Auto-writes review Draft skills and allows direct agent skill writes (safety-loosening rules still require `User_Here`) |
   | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
 
 - **Weekly Curator** (`src/core/curator.odin`, `deckhand curator`): uses editable

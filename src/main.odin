@@ -1483,6 +1483,15 @@ ime_commit :: proc(text: string) {
 		tf_insert(f, text)
 		if state.focus_widget == "palette" do palette_edited()
 		if state.focus_widget == "sidebar_filter" do attention_keyed = false // typed in: Space is a space again (ui_peek.odin)
+	} else if atlas_page_shown() {
+		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
+			editor_ime_commit(ft.ed, text)
+		} else if atlas_page.tab == .Chat {
+			if t := key_view(); t != nil {
+				core.claude_note_typed(core.key_tab())
+				term_text_input(t, text)
+			}
+		}
 	} else if t := key_view(); t != nil {
 		core.claude_note_typed(core.key_tab())
 		term_text_input(t, text)
@@ -1519,11 +1528,22 @@ ime_os_cancel :: proc() {
 }
 
 // Option starts dead keys (é, ü) in text fields; in a terminal it is Alt.
-ime_option_composes :: proc() -> bool {return state.focus_widget != "" || active_editor() != nil}
+ime_option_composes :: proc() -> bool {
+	if state.focus_widget != "" do return true
+	if atlas_page_shown() do return atlas_active_file() != nil
+	return active_editor() != nil
+}
 
 // The candidate window's anchor: the field caret, else the terminal cursor.
 ime_anchor :: proc() -> [4]f32 {
 	if state.focus_widget == "" {
+		if atlas_page_shown() {
+			if atlas_active_file() != nil do return ime.caret_rect
+			if atlas_page.tab == .Chat {
+				if t := key_view(); t != nil do return {t.cursor_px.x, t.cursor_px.y, font.cell_w, font.cell_h}
+			}
+			return ime.caret_rect
+		}
 		if t := key_view(); t != nil do return {t.cursor_px.x, t.cursor_px.y, font.cell_w, font.cell_h}
 	}
 	return ime.caret_rect // a field's caret, or the editor's (editor_draw)

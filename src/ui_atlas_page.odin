@@ -58,6 +58,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Tab,
 	File_Tab,
 	File_Tab_Close,
+	File_Tab_Discard,
 	File_Save,
 	File_Open_Project,
 	Open_Inbox,
@@ -78,6 +79,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Quick_File,
 	Sr_Search_Box,
 	Sr_Search_Clear,
+	Sr_Scope_Clear,
 	Ledger_Refresh,
 	Ledger_Check,
 	Ledger_Undo,
@@ -120,9 +122,18 @@ Hit_Atlas :: struct {
 }
 
 Atlas_File_Tab :: struct {
-	path:  string, // owned
-	label: string, // owned
-	ed:    ^Editor, // owned (freed via editor_free)
+	path:          string, // owned
+	label:         string, // owned
+	ed:            ^Editor, // owned (freed via editor_free)
+	confirm_close: bool, // true after user tried closing while dirty
+}
+
+Atlas_Tab_Scope_Filter :: struct {
+	active:       bool,
+	project_root: string, // owned (canonical via core.scope_canonical_project)
+	harness:      string, // owned ("pi" | "claude" | "codex" | "agy")
+	model:        string, // owned
+	label:        string, // owned
 }
 
 Atlas_Mem_Hit :: struct {
@@ -303,8 +314,9 @@ Atlas_Page_State :: struct {
 	// Inbox keyboard triage state
 	inbox_selected:       int,
 	inbox_expanded:       int, // -1 = none extra-expanded
-	// Skills & Rules single search box
+	// Skills & Rules single search box + real scope filter ("Atlas: what's applied to this tab")
 	sr_field:             Text_Field,
+	tab_scope_filter:     Atlas_Tab_Scope_Filter,
 	// Overview cache
 	ov_arena:             virtual.Arena,
 	ov_arena_init:        bool,
@@ -425,13 +437,22 @@ atlas_file_open :: proc(path: string, label := "") -> bool {
 	if atlas_page.active_file < 0 do atlas_page.prev_tab = atlas_page.tab
 	atlas_page.active_file = len(atlas_page.file_tabs) - 1
 	if state.focus_widget != "" do ui_do(core.Set_Focus{""})
+	watch_sync()
 	app.redraw = true
 	return true
 }
 
-atlas_file_close :: proc(idx: int) {
-	if idx < 0 || idx >= len(atlas_page.file_tabs) do return
-	ft := atlas_page.file_tabs[idx]
+atlas_file_close :: proc(idx: int, force := false) -> bool {
+	if idx < 0 || idx >= len(atlas_page.file_tabs) do return false
+	ft := &atlas_page.file_tabs[idx]
+	if !force && ft.ed != nil && editor_dirty(ft.ed) {
+		ft.confirm_close = true
+		if atlas_page.active_file < 0 do atlas_page.prev_tab = atlas_page.tab
+		atlas_page.active_file = idx
+		toast_show("Unsaved changes — press Save (⌘S) or click Discard unsaved? to close", err = true)
+		app.redraw = true
+		return false
+	}
 	delete(ft.path)
 	delete(ft.label)
 	if ft.ed != nil do editor_free(ft.ed)
@@ -445,7 +466,9 @@ atlas_file_close :: proc(idx: int) {
 	} else if atlas_page.active_file > idx {
 		atlas_page.active_file -= 1
 	}
+	watch_sync()
 	app.redraw = true
+	return true
 }
 
 atlas_file_close_all :: proc() {
@@ -478,14 +501,54 @@ atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 	app.redraw = true
 }
 
-// Opens Atlas -> Skills & Rules pre-filtered for the focused coding tab's project/harness/model.
+atlas_clear_tab_scope_filter :: proc() {
+	f := &atlas_page.tab_scope_filter
+	delete(f.project_root)
+	delete(f.harness)
+	delete(f.model)
+	delete(f.label)
+	f^ = {}
+	app.redraw = true
+}
+
+atlas_set_tab_scope_filter :: proc(cwd, harness, model: string) {
+	atlas_clear_tab_scope_filter()
+	canon := core.scope_canonical_project(cwd, context.temp_allocator)
+	proj_name := canon != "" ? filepath.base(canon) : (cwd != "" ? filepath.base(cwd) : "this tab")
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, proj_name)
+	if harness != "" {
+		strings.write_string(&b, " · ")
+		strings.write_string(&b, harness)
+	}
+	if model != "" {
+		strings.write_string(&b, " · ")
+		strings.write_string(&b, model)
+	}
+	atlas_page.tab_scope_filter = {
+		active       = true,
+		project_root = strings.clone(canon),
+		harness      = strings.clone(harness),
+		model        = strings.clone(model),
+		label        = strings.clone(strings.to_string(b)),
+	}
+	app.redraw = true
+}
+
+atlas_tab_scope_matches :: proc(projects_csv, harnesses_csv, models_csv: string) -> bool {
+	f := &atlas_page.tab_scope_filter
+	if !f.active do return true
+	sc, err := core.scope_parse_csv_fields(projects_csv, harnesses_csv, models_csv, context.temp_allocator)
+	if err != "" || sc.invalid do return false
+	return core.scope_matches(sc, f.project_root, f.harness, f.model)
+}
+
+// Opens Atlas -> Skills & Rules filtered via core.scope_matches for the focused coding tab's
+// canonical project root, harness, and model.
 atlas_open_applied_to_tab :: proc() {
 	tab := core.active_tab_view()
 	cs := core.cur_view()
-	proj := ""
-	if cs != nil && cs.cwd != "" {
-		proj = filepath.base(cs.cwd)
-	}
+	cwd := cs != nil ? cs.cwd : ""
 	harness := "pi"
 	model := ""
 	if tab != nil {
@@ -503,14 +566,9 @@ atlas_open_applied_to_tab :: proc() {
 		}
 	}
 	atlas_page_open(.Skills_Rules)
-	q := proj != "" ? proj : (model != "" ? model : harness)
-	tf_set(&atlas_page.sr_field, q)
-	summary := fmt.tprintf("Showing what applies to %s (%s%s%s)",
-		proj != "" ? proj : "this tab",
-		harness,
-		model != "" ? " · " : "",
-		model)
-	toast_show(summary)
+	tf_set(&atlas_page.sr_field, "")
+	atlas_set_tab_scope_filter(cwd, harness, model)
+	toast_show(fmt.tprintf("Showing what applies to %s", atlas_page.tab_scope_filter.label))
 	app.redraw = true
 }
 
@@ -807,6 +865,20 @@ atlas_overview_refresh :: proc() {
 }
 
 atlas_proposals_refresh :: proc() {
+	// Preserve per-card scope toggles and live check summaries across background refreshes.
+	Saved_Prop_UI :: struct {
+		broad_projects:     bool,
+		live_check_summary: string,
+	}
+	saved := make(map[string]Saved_Prop_UI, len(atlas_page.proposals), context.temp_allocator)
+	for old_p in atlas_page.proposals {
+		if old_p.id != "" && (old_p.broad_projects || old_p.live_check_summary != "") {
+			saved[strings.clone(old_p.id, context.temp_allocator)] = {
+				broad_projects     = old_p.broad_projects,
+				live_check_summary = strings.clone(old_p.live_check_summary, context.temp_allocator),
+			}
+		}
+	}
 	a := atlas_prop_reset_arena()
 	atlas_page.prop_loaded = true
 	r := client_run(core.Proposal_List{})
@@ -820,8 +892,9 @@ atlas_proposals_refresh :: proc() {
 	for item in arr {
 		o, ook := item.(json.Object)
 		if !ook do continue
-		append(&atlas_page.proposals, Atlas_Proposal_Row {
-			id                   = atlas_json_str(o, "id", a),
+		pid := atlas_json_str(o, "id", a)
+		row := Atlas_Proposal_Row {
+			id                   = pid,
 			kind                 = atlas_json_str(o, "kind", a),
 			signature            = atlas_json_str(o, "signature", a),
 			scope_key            = atlas_json_str(o, "scope_key", a),
@@ -844,7 +917,14 @@ atlas_proposals_refresh :: proc() {
 			check_enough_data    = atlas_json_bool(o, "check_enough_data"),
 			check_summary        = atlas_json_str(o, "check_summary", a),
 			created_ts           = atlas_json_i64(o, "created_ts"),
-		})
+		}
+		if prev, has := saved[pid]; has {
+			row.broad_projects = prev.broad_projects
+			if prev.live_check_summary != "" {
+				row.live_check_summary = strings.clone(prev.live_check_summary, a)
+			}
+		}
+		append(&atlas_page.proposals, row)
 	}
 	if atlas_page.inbox_selected >= len(atlas_page.proposals) {
 		atlas_page.inbox_selected = max(0, len(atlas_page.proposals) - 1)
@@ -1688,6 +1768,9 @@ atlas_file_tab_layout :: proc(ft: ^Atlas_File_Tab, avail_w: f32) {
 		if !ro {
 			atlas_pill_btn(clay.ID("atlas_file_save"), dirty ? "Save (⌘S)" : "Saved", {what = .File_Save}, active = dirty)
 		}
+		if ft.confirm_close && dirty {
+			atlas_pill_btn(clay.ID("atlas_file_discard"), "Discard unsaved?", {what = .File_Tab_Discard, idx = atlas_page.active_file}, active = true, warn = true)
+		}
 		atlas_pill_btn(clay.ID("atlas_file_ext"), "Open in project tab", {what = .File_Open_Project})
 		atlas_pill_btn(clay.ID("atlas_file_close_btn"), "Close", {what = .File_Tab_Close, idx = atlas_page.active_file})
 	}
@@ -1933,7 +2016,8 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 			atlas_pill_btn(clay.ID("atlas_prop_later", u32(i)), "Not now (N)", {what = .Proposal_Defer, idx = i})
 			atlas_pill_btn(clay.ID("atlas_prop_no", u32(i)), "Don't suggest this again (D)", {what = .Proposal_Dismiss, idx = i})
 		}
-		clay.TextDynamic(clip("Turn on applies now (undo anytime) · Not now keeps it here · Don't suggest remembers in Dismissed", inner_w, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+		hint_txt, _ := wrap_clip("Turn on applies now (undo anytime) · Not now keeps it here · Don't suggest remembers in Dismissed", inner_w, 2, FONT_UI_SMALL)
+		clay.TextDynamic(hint_txt, {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 	}
 }
 
@@ -1956,7 +2040,9 @@ atlas_tab_inbox :: proc(w: f32) {
 		clay.Text("Inbox", txt(th.text, WEIGHT_BOLD))
 		if total_queue > 0 {
 			atlas_badge(fmt.tprintf("%d waiting", total_queue), th.waiting)
-			clay.Text("↑/↓ select · Enter expand · A Turn on · N Not now · D Dismiss", txt(th.text_muted, FONT_UI_SMALL))
+		}
+		if pending_props > 0 {
+			clay.Text("↑/↓ select · Enter expand · A Turn on · N Not now · D Don't suggest again", txt(th.text_muted, FONT_UI_SMALL))
 		}
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
@@ -2000,7 +2086,7 @@ atlas_tab_inbox :: proc(w: f32) {
 		}) {
 			if !state.settings.atlas_learns {
 				clay.Text("Atlas learns is off", txt(th.text, WEIGHT_BOLD))
-				expl, _ := wrap_clip("When turned on, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes how your agents behave without your say-so here in the Inbox, and every change has one-click Undo.", max(f32(160), w - px(2 * SP_4)), 5, FONT_UI_SMALL)
+				expl, _ := wrap_clip("When turned on, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes how your agents behave without your say-so here in the Inbox (unless you set a Safety Dial to Free), and every change has one-click Undo.", max(f32(160), w - px(2 * SP_4)), 5, FONT_UI_SMALL)
 				clay.TextDynamic(expl, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 				atlas_pill_btn(clay.ID("atlas_inb_enable"), "Turn on Atlas learns", {what = .Atlas_Learns}, active = true)
 			} else {
@@ -2252,7 +2338,7 @@ atlas_rule_proposal_card :: proc(p: Atlas_Rule_Proposal_Row, i: int, w: f32, ns:
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_ok", ns), u32(i)), "Turn on", {what = .Rule_Approve, idx = i}, active = true)
-			atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_no", ns), u32(i)), "Don't suggest this again", {what = .Rule_Reject, idx = i})
+			atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_no", ns), u32(i)), "Reject", {what = .Rule_Reject, idx = i})
 		}
 	}
 }
@@ -2261,6 +2347,7 @@ atlas_rule_proposal_card :: proc(p: Atlas_Rule_Proposal_Row, i: int, w: f32, ns:
 atlas_tab_skills_rules :: proc(w: f32) {
 	th := theme()
 	q := strings.trim_space(tf_text(&atlas_page.sr_field))
+	sf := &atlas_page.tab_scope_filter
 
 	// Single clean Search bar (no 9-control filter bar!)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -2285,6 +2372,20 @@ atlas_tab_skills_rules :: proc(w: f32) {
 		atlas_pill_btn(clay.ID("atlas_sr_refresh"), "Refresh", {what = .Ledger_Refresh})
 	}
 
+	// Active tab-scope filter chip ("Atlas: what's applied to this tab")
+	if sf.active {
+		if clay.UI(clay.ID("atlas_sr_scope_chip"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_2), childAlignment = {y = .Center}},
+			backgroundColor = cc(with_alpha(th.accent, 0.10)),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			border = {color = cc(with_alpha(th.accent, 0.45)), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+		}) {
+			clay.TextDynamic(clip(fmt.tprintf("Applied to: %s", sf.label), max(f32(80), w - px(100)), FONT_UI_SMALL), txt(th.text, FONT_UI_SMALL))
+			spacer()
+			atlas_pill_btn(clay.ID("atlas_sr_scope_clear"), "Clear", {what = .Sr_Scope_Clear})
+		}
+	}
+
 	// Section 1: Runtime Policies (pi only)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		clay.Text("Runtime Policies (pi only)", txt(th.text, WEIGHT_BOLD))
@@ -2293,12 +2394,13 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	}
 	shown_pol := 0
 	for p, i in atlas_page.policies {
+		if !atlas_tab_scope_matches(p.scope_projects, "pi", p.scope_models) do continue
 		if !atlas_search_matches(q, p.id, p.kind, atlas_policy_title(p.kind), p.scope_projects, "pi", p.scope_models, p.why) do continue
 		atlas_policy_card(p, i, w)
 		shown_pol += 1
 	}
 	if shown_pol == 0 {
-		msg := len(atlas_page.policies) == 0 ? "No pi runtime policies active yet. Check past sessions to detect recurring error or retry loops." : "No runtime policies match your search."
+		msg := len(atlas_page.policies) == 0 ? "No pi runtime policies active yet. Check past sessions to detect recurring error or retry loops." : "No runtime policies match this filter."
 		clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
 	}
 
@@ -2306,12 +2408,13 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	clay.Text("Skills", txt(th.text, WEIGHT_BOLD))
 	shown_sk := 0
 	for sk, i in atlas_page.skills {
+		if !atlas_tab_scope_matches(sk.scope_projects, sk.scope_harnesses, sk.scope_models) do continue
 		if !atlas_search_matches(q, sk.name, sk.description, sk.status, sk.scope_projects, sk.scope_harnesses, sk.scope_models) do continue
 		atlas_skill_card(sk, i, w, "sr")
 		shown_sk += 1
 	}
 	if shown_sk == 0 {
-		msg := len(atlas_page.skills) == 0 ? "No shared skills in <notes_root>/skills/ yet." : "No skills match your search."
+		msg := len(atlas_page.skills) == 0 ? "No shared skills yet." : "No skills match this filter."
 		clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
 	}
 
@@ -2328,6 +2431,10 @@ atlas_tab_skills_rules :: proc(w: f32) {
 
 	shown_rules := 0
 	for tr, i in atlas_page.tracked_rules {
+		if sf.active && tr.target_kind == "project" {
+			proj_dir := tr.target_file != "" ? filepath.dir(tr.target_file) : ""
+			if !atlas_tab_scope_matches(proj_dir, "", "") do continue
+		}
 		if !atlas_search_matches(q, tr.rule_id, tr.target_kind, tr.rel_key, tr.target_file, tr.summary, tr.status) do continue
 		shown_rules += 1
 		cap_n := tr.target_kind == "project" ? 200 : 150
@@ -2353,7 +2460,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 			// Plain-word status instead of small-N percentages
 			impact_s := "Tracking"
 			if tr.baseline_rate > 0 && tr.current_rate < tr.baseline_rate {
-				impact_s = "Looks better"
+				impact_s = "Fewer retries so far"
 			} else if tr.baseline_rate > 0 && tr.current_rate >= tr.baseline_rate {
 				impact_s = "No clear change yet"
 			}
@@ -2361,7 +2468,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 		}
 	}
 	if shown_rules == 0 {
-		msg := len(atlas_page.tracked_rules) == 0 ? "No tracked instruction rules yet." : "No instruction rules match your search."
+		msg := len(atlas_page.tracked_rules) == 0 ? "No tracked instruction rules yet." : "No instruction rules match this filter."
 		clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
 	}
 }
@@ -2685,6 +2792,7 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 		sp := p.broad_projects ? "*" : ""
 		r := client_run(core.Proposal_Approve{id = p.id, scope_projects = sp})
 		if r.ok {
+			atlas_page.inbox_expanded = -1
 			toast_show(fmt.tprintf("Turned on: %s (undo anytime in History & Safety)", p.summary != "" ? p.summary : p.id))
 		} else {
 			toast_show(r.error != "" ? r.error : "Could not turn on suggestion", err = true)
@@ -2701,6 +2809,7 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 	case "dismiss":
 		r := client_run(core.Proposal_Dismiss{id = p.id, remember = true})
 		if r.ok {
+			atlas_page.inbox_expanded = -1
 			toast_show("Hidden — you can restore it in History & Safety → Dismissed")
 		} else {
 			toast_show(r.error != "" ? r.error : "Could not dismiss suggestion", err = true)
@@ -2734,6 +2843,7 @@ atlas_page_hit :: proc() -> Hit {
 
 	if atlas_active_file() != nil {
 		if clay.PointerOver(clay.ID("atlas_file_save")) do return Hit_Atlas{what = .File_Save}
+		if clay.PointerOver(clay.ID("atlas_file_discard")) do return Hit_Atlas{what = .File_Tab_Discard, idx = atlas_page.active_file}
 		if clay.PointerOver(clay.ID("atlas_file_ext")) do return Hit_Atlas{what = .File_Open_Project}
 		if clay.PointerOver(clay.ID("atlas_file_close_btn")) do return Hit_Atlas{what = .File_Tab_Close, idx = atlas_page.active_file}
 		return nil
@@ -2772,6 +2882,7 @@ atlas_page_hit :: proc() -> Hit {
 	case .Skills_Rules:
 		if clay.PointerOver(clay.ID("atlas_sr_box")) do return Hit_Atlas{what = .Sr_Search_Box}
 		if clay.PointerOver(clay.ID("atlas_sr_clear")) do return Hit_Atlas{what = .Sr_Search_Clear}
+		if clay.PointerOver(clay.ID("atlas_sr_scope_clear")) do return Hit_Atlas{what = .Sr_Scope_Clear}
 		if clay.PointerOver(clay.ID("atlas_sr_refresh")) do return Hit_Atlas{what = .Ledger_Refresh}
 		if clay.PointerOver(clay.ID("atlas_sr_suggest")) do return Hit_Atlas{what = .Policy_Suggest}
 		if clay.PointerOver(clay.ID("atlas_rule_lint")) do return Hit_Atlas{what = .Rule_Drift_Lint}
@@ -2896,17 +3007,24 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			if state.focus_widget != "" do ui_do(core.Set_Focus{""})
 		}
 	case .File_Tab_Close:
-		atlas_file_close(h.idx)
+		_ = atlas_file_close(h.idx)
+	case .File_Tab_Discard:
+		_ = atlas_file_close(h.idx, force = true)
 	case .File_Save:
 		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
 			if err := editor_save(ft.ed); err != "" {
 				toast_show(err, err = true)
 			} else {
+				ft.confirm_close = false
 				toast_show(fmt.tprintf("Saved %s", ft.label))
 			}
 		}
 	case .File_Open_Project:
 		if ft := atlas_active_file(); ft != nil {
+			if ft.ed != nil && editor_dirty(ft.ed) {
+				toast_show("Save (⌘S) before opening in a project tab", err = true)
+				break
+			}
 			r := client_call(core.Open_File{path = ft.path})
 			if r.ok {
 				atlas_page_close()
@@ -2956,6 +3074,8 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Sr_Search_Clear:
 		tf_set(&atlas_page.sr_field, "")
 		if state.focus_widget == "atlas_sr_search" do ui_do(core.Set_Focus{""})
+	case .Sr_Scope_Clear:
+		atlas_clear_tab_scope_filter()
 	case .Ledger_Refresh:
 		atlas_refresh_all()
 	case .Ledger_Check:
@@ -3163,8 +3283,8 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 	// Active in-Atlas file tab editor input (keys, ⌘S, mouse, scroll)
 	if ft := atlas_active_file(); ft != nil && ft.ed != nil && !over_overlay() {
 		if editor_event_embedded(ft.ed, clay.ID("atlas_file_ed"), e) do return true
-		if e.type == .KEY_DOWN && e.key_code == .ESCAPE && state.focus_widget == "" {
-			atlas_file_close(atlas_page.active_file)
+		// Never leak unhandled non-Super keyboard input to a hidden project tab.
+		if (e.type == .KEY_DOWN || e.type == .KEY_UP || e.type == .CHAR) && (e.modifiers & sapp.MODIFIER_SUPER) == 0 {
 			return true
 		}
 		return false
@@ -3184,14 +3304,18 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 				app.redraw = true
 				return true
 			case .ENTER, .KP_ENTER:
+				if e.key_repeat do return true
 				atlas_page.inbox_expanded = atlas_page.inbox_expanded == atlas_page.inbox_selected ? -1 : atlas_page.inbox_selected
 				app.redraw = true
 				return true
 			case .A:
+				if e.key_repeat do return true
 				return atlas_inbox_triage("approve")
 			case .N:
+				if e.key_repeat do return true
 				return atlas_inbox_triage("defer")
 			case .D:
+				if e.key_repeat do return true
 				return atlas_inbox_triage("dismiss")
 			}
 		}
@@ -3201,6 +3325,14 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 	if e.type == .KEY_DOWN && e.key_code == .ESCAPE && state.focus_widget == "" && !over_overlay() {
 		atlas_page_close()
 		return true
+	}
+
+	// On any non-Chat tab (or Chat without "agent_input" focus), consume all non-Super keyboard
+	// events (KEY_DOWN, KEY_UP, CHAR) so nothing can ever leak into a hidden project tab.
+	if (e.type == .KEY_DOWN || e.type == .KEY_UP || e.type == .CHAR) && !over_overlay() {
+		if (e.modifiers & sapp.MODIFIER_SUPER) == 0 && (atlas_page.tab != .Chat || state.focus_widget != "agent_input") {
+			return true
+		}
 	}
 
 	t := atlas_page.tab == .Chat ? agent_view() : nil

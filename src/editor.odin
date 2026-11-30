@@ -737,5 +737,6 @@ is_space_rune :: proc(r: rune) -> bool {return unicode.is_space(r)}
 editors_unsaved :: proc() -> int {
 	n := 0
 	for _, e in editors do if editor_dirty(e) do n += 1
+	for ft in atlas_page.file_tabs do if ft.ed != nil && editor_dirty(ft.ed) do n += 1
 	return n
 }

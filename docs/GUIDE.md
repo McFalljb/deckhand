@@ -2537,56 +2537,6 @@ when the build session finishes").
 - **The header** stays focused on Atlas's status (starting…, working…, needs you, error, stopped), **Model**, **Restart** / **Start**, and **×**.
 - **In-Atlas file tabs**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `prompts/review.md`, `curator-latest.md`, a skill's `SKILL.md`, or a mod's `init.lua` opens the file as a closable tab right beside Atlas's own tabs—you can read, edit, and save (⌘S) without closing Atlas or losing your place, or click **Open in project tab** if you want a regular editor tab.
 - **Dedicated Atlas Right Sidebar** (toggled with ⌥⌘B and resized with the same right divider): shows a calm one-line status (`Learning on · N waiting` or `Learning off`, clickable to open **Inbox**) that expands only for real exceptions (undo breaker tripped, daily budget >90%, or learning/mods paused), followed by Atlas's own live **Subagents**, **Background Shells**, **Todos**, and mod panels, with **Usage** pinned at the bottom.
-
-### How Atlas learns
-
-Atlas learning is **optional and off by default** (`Atlas learns: OFF`). Turn it on in **Atlas → Inbox** or **Atlas → History & Safety** when you want Deckhand to spot recurring habits and retry loops across your coding sessions.
-
-One four-step loop governs everything:
-
-1. **Watch (local only):** While you work in pi, Claude Code, and Codex, Deckhand indexes transcripts locally into SQLite (`memory-index.db`) and counts directly observable streak signals (`session_stats`) with zero extra model calls.
-2. **Suggest:** After a session ends, Deckhand sends a secret-redacted summary to the `review_model` you chose on your own account (capped by your 24-hour token budget) to propose memory notes, skills, or rules. Deckhand also runs a zero-LLM SQL check over `session_stats` to propose pi runtime loop-breakers when the same streak repeats.
-3. **You decide:** Suggestions wait in **Atlas → Inbox** with plain-English **Applies to**, **Why**, **What changes**, and (for policies) **Check against past sessions**. Choose **Turn on** (`A`), **Not now** (`N`), or **Don't suggest this again** (`D`). Nothing changes how your agents behave without your approval in `Balanced` and `Strict` modes, and runtime policies always require local approval at this Mac.
-4. **Keep checking:** Every approved change has one-click **Undo** in **History & Safety**, every pi runtime policy auto-pauses for the current tab after its per-session cap (default 3×), and a >30% 7-day undo rate automatically pauses learning or mods.
-
-**What stays local vs. what leaves your machine:**
-- **Stays local:** FTS5 transcript indexing, `session_stats` streak counts, past-session SQL checks (`policy_check`), `rejected-proposals.json`, `runtime-policies.json`, and live pi runtime nudges (zero model calls).
-- **Sent to your own model account (only when `Atlas learns` is ON):** after a session ends, a secret-redacted digest goes to the `review_model` you configured on your own account, bounded by your 24-hour token budget.
-
-**How `Applies to` scoping works:**
-- Every scoped memory note, skill, and pi runtime policy uses an AND filter across **project** (canonical git repo root, so worktrees under `repo-worktrees/<slug>` match `repo`), **harness** (`pi`, `claude`, `codex`), and **model** (provider-stripped, so `qwen` matches `openrouter/qwen-2.5-coder`).
-- New suggestions default to the narrowest scope where the pattern happened; you can broaden a suggestion to **All projects** right on its Inbox card.
-- Use ⌘K → **Atlas: what's applied to this tab** anytime to jump to **Skills & Rules** filtered for the focused tab's project, harness, and model.
-
-**Cross-harness vs. pi only:**
-- **Cross-harness (pi, Claude Code, Codex):** transcript indexing, Loaded memory at `SessionStart`, shared skills, end-of-session review suggestions, and weekly Curator.
-- **pi only:** live runtime loop-breaker policies (`error_streak_redirect` after N consecutive failing tool calls; `exact_retry_blocker` after N identical tool calls in a row). When a policy nudges a pi tab, a brief transient notice (`Deckhand nudged pi · … · Why?`) appears above the terminal and clears on your next prompt—no permanent pill is shown when nothing fired.
-
-**Day-in-the-life walkthroughs:**
-1. *Project build habit:* You repeatedly remind Claude Code to run `PATH=/usr/bin:$PATH ./build.sh test` in `deckhand`. After the session ends, a **Memory note** card appears in **Atlas → Inbox** scoped to `Only: deckhand`. Press `A` (**Turn on**) — future sessions in `deckhand` (including its worktrees) get the note, while other repos never see it.
-2. *Model-specific retry loop (pi only):* A fast local model repeats the same failing command 5 times in a row across several pi sessions. Click **Check past sessions for loops** (or let it stage in **Inbox**): a **Runtime policy (pi only)** card shows the past-session check, lets you keep it scoped to that model or broaden to all projects, and activates on `A`. Next time that model loops in pi, Deckhand sends a vetted reminder and shows the transient `Deckhand nudged pi · Why?` notice.
-3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Don't suggest this again**) — Odin code enforces the rejection so it won't come back, and you can always click **Restore** in **History & Safety → Dismissed Suggestions**. Changed your mind after turning something on? Click **Undo** in **History & Safety → Change Log** (or on the policy card itself).
-
-#### Chat
-Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
-
-#### Inbox
-The single place Deckhand asks for your approval: staged memory notes, skills, and pi runtime policies (`proposal_list`), pending instruction rule proposals, pending Lua mods, and draft skills. Navigate with `↑`/`↓`, press `Enter` to expand/collapse, `A` to **Turn on**, `N` for **Not now**, and `D` for **Don't suggest this again** (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off, or **Review last session now** and **Check past sessions for loops** when learning is on.
-
-#### Memory
-Full-width local search across Claude Code, pi, and Codex transcripts, memory notes, and skills, quick-open chips for `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, and `prompts/review.md` (opened as in-Atlas file tabs), index stats, inline context expansion, and non-blocking **Rebuild Index**.
-
-#### Skills & Rules
-Single **Search** box over everything applied: **Runtime Policies (pi only)** (with On/Off toggle and 1-click Undo), **Skills** (with `Applies to`, plain usage counts, **Turn on**, **Open SKILL.md**, and **Archive**), and **Instruction Rules** (with **Run Drift Lint**, **Check Pruning**, line budgets, and plain-word tracking status).
-
-#### Mods
-Strictly **Lua mods** only: **Reload all**, **Refresh**, **Restart without mods**, per-mod status, capabilities, error counts, **View init.lua** (in-Atlas file tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Also covers **Harness-Rule Overlays** and **Mod UI Surfaces** (`Mod hide rows: OFF` by default; see [ATLAS.md](ATLAS.md#6a-self-improvement-loop-shipped) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
-
-#### Jobs
-Atlas's scheduled jobs with **Run Now**, **Open**, and **New job…**, highlighting `atlas-weekly-curator` with **Open latest report** (opened as an in-Atlas file tab).
-
-#### History & Safety
-The single home for master switches (**Atlas learns**, **Mods**, **Prompt-time recall**, **Mod hide rows**), per-area **Safety Dials** (**Mods**, **Atlas Memory**, **Atlas Skills**: Strict | Balanced | Free), **Review model…** (`set_review_model`), 24-hour Review Token Budget meter, 7-day Undo Rate vs. 30% auto-pause breaker, emergency pauses (**Pause Learning** / **Pause Mods** — paired web/phone clients can pause and undo, while resuming and changing dials remain local-Mac-only), **Dismissed Suggestions** (with **Restore**), and the unified **Change Log** with one-click **Undo** (`ledger_undo`) and **Check Integrity** (`ledger_check`).
 - The sidebar's blue **Atlas** button shows Atlas's live working/waiting status dot and counts runs that finished while Atlas was closed. While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
 - **Where it works**: Atlas starts in your [main folder](#your-folders), or in the data dir's
@@ -2606,6 +2556,58 @@ The single home for master switches (**Atlas learns**, **Mods**, **Prompt-time r
   whose first line cannot be read, or while the main folder is set but cannot be reached
   (an unplugged drive: no copy each time it comes and goes). If pi fails to make the copy,
   Atlas's terminal says so and its next start resumes the old conversation where it was.
+
+### How Atlas learns
+
+Atlas learning is **optional and off by default** (`Atlas learns: OFF`). Turn it on in **Atlas → Inbox** or **Atlas → History & Safety** when you want Deckhand to spot recurring habits and retry loops across your coding sessions. Turning it off stops end-of-session review model calls and new suggestions (local search indexing and any runtime policies you already turned on keep working).
+
+One four-step loop governs everything:
+
+1. **Watch (local only):** While you work in pi, Claude Code, and Codex, Deckhand indexes transcripts locally for search and counts directly observable error and retry streaks with zero extra model calls.
+2. **Suggest:** After a session ends, Deckhand sends a secret-redacted summary to the `review_model` you chose on your own account (capped by your 24-hour token budget) to propose memory notes, skills, or rules. Deckhand also checks your local history for repeated error or retry streaks and proposes pi runtime loop-breakers when the same pattern recurs.
+3. **You decide:** Suggestions wait in **Atlas → Inbox** with plain-English **Applies to**, **Why**, **What changes**, and (for policies) **Check against past sessions**. Choose **Turn on** (`A`), **Not now** (`N`), or **Don't suggest this again** (`D`). Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac.
+4. **Keep checking:** Every approved change has one-click **Undo** in **History & Safety**, every pi runtime policy auto-pauses for the current tab after its per-session cap (default 3×), and a >30% 7-day undo rate automatically pauses learning or mods.
+
+**What stays local vs. what leaves your machine:**
+- **Stays local:** local transcript search indexing, per-session streak counts, past-session policy checks, your dismissed-suggestions list, active runtime policies, and live pi runtime nudges (zero model calls).
+- **Sent to your own model account (only when `Atlas learns` is ON):** after a session ends, a secret-redacted summary goes to the `review_model` you configured on your own account, bounded by your 24-hour token budget.
+
+**How `Applies to` scoping works:**
+- Every scoped memory note, skill, and pi runtime policy uses an AND filter across **project** (canonical git repo root, so worktrees under `repo-worktrees/<slug>` match `repo`), **harness** (`pi`, `claude`, `codex`), and **model** (provider-stripped, so `qwen` matches `openrouter/qwen-2.5-coder`).
+- New suggestions default to the narrowest scope where the pattern happened; you can broaden a suggestion to **All projects** right on its Inbox card.
+- Use ⌘K → **Atlas: what's applied to this tab** anytime to jump to **Skills & Rules** filtered for the focused tab's project, harness, and model.
+
+**Cross-harness vs. pi only:**
+- **Cross-harness (pi, Claude Code, Codex):** local transcript search, Loaded memory at session start, shared skills, end-of-session review suggestions, and weekly Curator.
+- **pi only:** live runtime loop-breaker policies (`error_streak_redirect` after N consecutive failing tool calls; `exact_retry_blocker` after N identical tool calls in a row). When a policy nudges a pi tab, a brief transient notice (`Deckhand nudged pi · … · Why?`) appears above the terminal and clears on your next prompt—no permanent pill is shown when nothing fired.
+
+**Day-in-the-life walkthroughs:**
+1. *Project build habit:* You repeatedly remind Claude Code to run `PATH=/usr/bin:$PATH ./build.sh test` in `deckhand`. After the session ends, a **Memory note** card appears in **Atlas → Inbox** scoped to `Only: deckhand`. Press `A` (**Turn on**) — future sessions in `deckhand` (including its worktrees) get the note, while other repos never see it.
+2. *Model-specific retry loop (pi only):* A fast local model repeats the same failing command 5 times in a row across several pi sessions. Click **Check past sessions for loops** (or let it stage in **Inbox**): a **Runtime policy (pi only)** card shows how the rule would have behaved on your past sessions once you have 20+ recent matching pi sessions (below 20, it says `"Not enough recent matching pi sessions to check yet"`), lets you keep it scoped to that model or broaden to all projects, and activates on `A`. Next time that model loops in pi, Deckhand sends a vetted reminder and shows the transient `Deckhand nudged pi · Why?` notice.
+3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Don't suggest this again**) — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **History & Safety → Dismissed Suggestions**. Changed your mind after turning something on? Click **Undo** in **History & Safety → Change Log** (or on the policy card itself).
+
+### The Atlas tabs
+
+#### Chat tab
+Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
+
+#### Inbox tab
+The single place Deckhand asks for your approval: staged memory notes, skills, and pi runtime policies, pending instruction rule proposals, pending Lua mods, and draft skills. Navigate with `↑`/`↓`, press `Enter` to expand/collapse, `A` to **Turn on**, `N` for **Not now**, and `D` for **Don't suggest this again** (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off, or **Review last session now** and **Check past sessions for loops** when learning is on.
+
+#### Memory tab
+Full-width local search across Claude Code, pi, and Codex transcripts, memory notes, and skills, quick-open chips for `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, and `prompts/review.md` (opened as in-Atlas file tabs), index stats, inline context expansion, and non-blocking **Rebuild Index**.
+
+#### Skills & Rules tab
+Single **Search** box over everything applied (plus a live **Applied to** filter chip when opened via **Atlas: what's applied to this tab**): **Runtime Policies (pi only)** (with On/Off toggle and 1-click Undo), **Skills** (with `Applies to`, plain usage counts, **Turn on**, **Open SKILL.md**, and **Archive**), and **Instruction Rules** (with **Run Drift Lint**, **Check Pruning**, line budgets, and plain-word tracking status).
+
+#### Mods tab
+Strictly **Lua mods** only: **Reload all**, **Refresh**, **Restart without mods**, per-mod status, capabilities, error counts, **View init.lua** (in-Atlas file tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Also covers **Harness-Rule Overlays** and **Mod UI Surfaces** (`Mod hide rows: OFF` by default; see [ATLAS.md](ATLAS.md#6a-self-improvement-loop-shipped) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
+
+#### Jobs tab
+Atlas's scheduled jobs with **Run Now**, **Open**, and **New job…**, highlighting `atlas-weekly-curator` with **Open latest report** (opened as an in-Atlas file tab).
+
+#### History & Safety tab
+The single home for master switches (**Atlas learns**, **Mods**, **Prompt-time recall**, **Mod hide rows**), per-area **Safety Dials** (**Mods**, **Atlas Memory**, **Atlas Skills**: Strict | Balanced | Free), **Review model…** (`set_review_model`), 24-hour Review Token Budget meter, 7-day Undo Rate vs. 30% auto-pause breaker, emergency pauses (**Pause Learning** / **Pause Mods** — paired web/phone clients can pause and undo, while resuming and changing dials remain local-Mac-only), **Dismissed Suggestions** (with **Restore**), and the unified **Change Log** with one-click **Undo** (`ledger_undo`) and **Check Integrity** (`ledger_check`).
 
 ### Its model
 

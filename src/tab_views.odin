@@ -109,5 +109,6 @@ tab_view_changes_rewind :: proc(tab_id: u64) {
 tab_views_unsaved_paths :: proc() -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	for _, ed in editors do if editor_dirty(ed) do append(&out, ed.path)
+	for ft in atlas_page.file_tabs do if ft.ed != nil && editor_dirty(ft.ed) do append(&out, ft.ed.path)
 	return out[:]
 }

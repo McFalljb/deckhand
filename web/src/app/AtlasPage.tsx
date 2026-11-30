@@ -492,7 +492,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                   <>
                     <strong>Atlas learns is off</strong>
                     <p class="muted small">
-                      When turned on at your Mac, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes without your approval here, and every change has one-click Undo.
+                      When turned on at your Mac, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes without your approval at your Mac (unless you set a Safety Dial to Free), and every change has one-click Undo.
                     </p>
                   </>
                 ) : (

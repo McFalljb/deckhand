@@ -57,15 +57,17 @@ curl -fsSL https://raw.githubusercontent.com/McFalljb/deckhand/main/scripts/inst
   inside Atlas without leaving your workspace.
 - **Atlas learns (optional, off by default).** When turned on, Deckhand watches your pi, Claude Code,
   and Codex sessions locally and, after a session finishes, sends a redacted summary to the review
-  model you choose on your own account (capped by a daily token budget). Nothing changes how your
-  agents behave without your say-so in the Atlas Inbox, and every change has one-click Undo. See
+  model you choose on your own account (capped by a daily token budget). Turning it off stops review
+  model calls and suggestions (local search indexing and any runtime policies you already turned on
+  keep working). Nothing changes how your agents behave without your say-so in the Atlas Inbox
+  (unless you set a Safety Dial to Free), and every change has one-click Undo. See
   [How Atlas learns](docs/GUIDE.md#how-atlas-learns).
 
   | When | What happens | Do you approve it? |
   |---|---|---|
   | **While you work** | Local indexing and streak counting across pi, Claude Code, and Codex; any runtime policies you turned on can nudge pi if it gets stuck in an error or retry loop (no model calls). | Only policies you already turned on |
   | **After a session ends** | Sends a secret-redacted summary to your chosen `review_model` (within your daily cap) to suggest memory notes, skills, or rules; Deckhand also checks past sessions for recurring retry loops. | Yes — suggestions wait in **Atlas → Inbox** (configurable per area via Safety Dials) |
-  | **Sunday 09:00 (opt-in)** | Weekly Curator flags unused skills (>30d), pruning candidates (>14d/90d), and recurring papercuts. | Yes — archival and edits require your approval |
+  | **Sunday 09:00 (opt-in)** | Flags skills unused for a month and rules that are not helping. | Yes — archival and edits require your approval |
 
 - Jobs: pi prompts on a schedule, each written as a Markdown note in your main folder.
 

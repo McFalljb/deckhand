@@ -2,10 +2,12 @@
 
 Status: built are step 1 (§9: `src/core/jobs*.odin`, `src/ui_jobs.odin`, `src/ui_job_sheet.odin`;
 "Step 1 as built" lists where it differs from this design), jobs with the window closed (§5, the
-core) and other machines' jobs (§7.1). The rest is design: memory (§6), `workspace` access,
-protected paths, worktrees and action approval (§4.1–4.2), no-agent checks (§3.3), delivery polish
-and the sandbox (§4.7). The user's view is in [GUIDE.md](GUIDE.md#jobs); how Atlas runs is in
-[PROTOCOL.md §8](PROTOCOL.md#8-the-built-in-agent) and `src/core/agent.odin`.
+core), other machines' jobs (§7.1), and the cross-harness self-improvement loop (§6a: Atlas Page,
+provenance ledger, Safety Dial, FTS5 memory index, typed Loaded/Recall memory, toolless review
+runner, shared skills, learned instruction rules, and weekly Curator). Still design: job
+`workspace` access, protected paths, worktrees and action approval (§4.1–4.2), no-agent checks
+(§3.3), delivery polish and the sandbox (§4.7). The user's view is in [GUIDE.md](GUIDE.md#jobs);
+how Atlas runs is in [PROTOCOL.md §8](PROTOCOL.md#8-the-built-in-agent) and `src/core/agent.odin`.
 
 **Where it runs.** Atlas's pi tab, the scheduler and job runs all live in the core. Atlas is a pi
 tab whose process the session holder keeps; job runs are the core's own children. So jobs run and
@@ -77,14 +79,26 @@ and job run unless the user's own environment sets it (theirs wins).
     ATLAS.md                     Atlas's prompt (moved from Deckhand's data dir, §8)
     HEARTBEAT.md                 the heartbeat checklist (§3.4)
   memory/
-    USER.md                      who the user is, preferences      cap 1,500 chars
-    MEMORY.md                    durable facts, lessons, pointers  cap 4,000 chars
-    FORGOTTEN.md                 things the user asked to forget; never re-promoted
-    changes.log                  append-only: one line per USER/MEMORY change
+    USER.md                      Loaded tier: who the user is, preferences (cap 1,500 chars)
+    MEMORY.md                    Loaded tier: durable facts, lessons, pointers (cap 4,000 chars)
+    recall/<kind>.md             Recall tier: unbounded typed notes (searchable, never auto-loaded)
+    papercuts/<target_kind>.md   Recall-only friction reports (skill | tool | deckhand)
+    ARCHIVE.md                   archive-never-delete log of archived and superseded entries
+    FORGOTTEN.md                 things the user asked to forget; fail-closed on future writes
+    curator-latest.md            latest weekly Curator report
     daily/YYYY-MM-DD.md          append-only daily log
-    .history/YYYY-MM-DD.md       copy of USER/MEMORY before any rewrite
+    changes.log                  (pi-kit memory design, §6)
+    .history/YYYY-MM-DD.md       (pi-kit memory design, §6)
+  skills/
+    <slug>/SKILL.md              shared skills (frontmatter + body, synced when active)
+  prompts/
+    review.md                    editable end-of-session review prompt (auto-seeded, user-only)
+    curator.md                   editable weekly Curator prompt (auto-seeded, user-only)
+  instructions/
+    CLAUDE.md, AGENTS.md, pi.md  managed global learned instruction rules (150-line cap)
   jobs/
     <slug>.md                    one note per job: definition + recent runs
+    atlas-weekly-curator.md      opt-in weekly Curator job note
 ```
 
 **Frontmatter** follows the notes folder's conventions (pi-kit's, when it is a pi-kit notes
@@ -445,6 +459,62 @@ channel.
 
 **Misses.** Zero-hit searches are logged locally (outside the vault). Embeddings are considered
 only if that log shows misses growing.
+
+## 6a. Self-improvement loop (shipped)
+
+Deckhand's core implements a cross-harness self-improvement loop across pi, Claude Code and Codex,
+controlled by the local user from the Atlas Page and CLI.
+
+- **Atlas Page, ledger and Safety Dial** (`src/ui_atlas_page.odin`, `web/src/app/AtlasPage.tsx`,
+  `src/core/ledger.odin`, `src/core/safety_dial.odin`): the Atlas Page exposes the Change Log with
+  one-click undo (`ledger_undo`, backed by `<data dir>/ledger.json` and
+  `<data dir>/ledger-backups/`), the unified Safety Dial (`strict`, `balanced`, `free`) per area
+  (`mods`, `atlas_memory`, `atlas_skills`), and Skills & Mods management. Master switches
+  (`atlas_learns`, `mods_enabled`) are strictly local-user only (`User_Here`); emergency pauses
+  (`learning_paused`, `mods_paused`) can also be toggled from paired web/phone clients (`User`).
+- **Cross-harness FTS5 memory index and typed tiers** (`src/core/memory_index.odin`,
+  `src/core/memory_parsers.odin`, `src/core/memory_write.odin`): a rebuildable SQLite FTS5 cache at
+  `<data dir>/memory-index.db` indexes pi, Claude Code and Codex JSONL transcripts (with strict
+  project/account scoping and opaque chunk IDs—never raw filesystem paths on the wire) alongside
+  `<notes root>/memory/` and `<notes root>/skills/`. Typed memory uses human-editable Markdown
+  bullets (`<!-- ^id -->` + CAS `v:N`) split into Loaded (`memory/USER.md` 1,500 chars,
+  `memory/MEMORY.md` 4,000 chars) and Recall (`memory/recall/<kind>.md`, unbounded, searchable via
+  `memory_search`, never auto-loaded). Every write runs secret/invisible-Unicode/instruction scans
+  and a fail-closed check against `memory/FORGOTTEN.md`; removed or superseded entries are logged to
+  `memory/ARCHIVE.md`. At session start, `memory_loaded` attaches a frozen Loaded snapshot across
+  pi, Claude Code and Codex (`SessionStart` hooks).
+- **Toolless end-of-session review runner** (`src/core/review_loop.odin`): builds a deterministic,
+  secret-redacted, data-fenced digest in Odin from session transcripts (no LLM), then runs
+  `pi --no-session --print --no-tools --no-mcp --exclude-tools mcp__*` with no extensions or socket
+  environment against `<notes root>/prompts/review.md` and `REVIEW_OUTPUT_CONTRACT`. The JSON
+  output is validated and applied on the core thread via `memory_write_apply` and
+  `skill_write_apply` under `REVIEW_CALLER`. Run artifacts are written `0600` `O_NOFOLLOW` under
+  `<data dir>/jobs/atlas-review/runs/`. Runs are gated by a rolling 24-hour token budget
+  (`<data dir>/metrics/review-budget.json`) and a >30% 7-day undo circuit breaker. Friction reports
+  (`papercut_report`, `deckhand papercut`) write Recall-only notes under
+  `<notes root>/memory/papercuts/<target_kind>.md`.
+- **Shared skills** (`src/core/skills.odin`): stored at `<notes root>/skills/<slug>/SKILL.md` and
+  written via `skill_write` through a static linter with `draft` → `active` graduation. Runtime
+  usage is tracked separately in `<data dir>/metrics/skill-usage.jsonl` (no prompt text) and
+  `<data dir>/metrics/skill-stats.json` so `SKILL.md` stays hash-clean in the ledger. Active skills
+  sync symlink-safely to `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`, and
+  prompt-time recall (`skill_recall`) injects data-fenced matches with zero LLM calls.
+- **Learned instruction rules** (`src/core/instruction_rules.odin`, `deckhand rules`): manages
+  proposals and tracked rules in `<data dir>/metrics/instruction-rules.json` for global files
+  (`<notes root>/instructions/{CLAUDE.md,AGENTS.md,pi.md}`, 150-line cap) and registered project
+  files (`<Project.cwd>/{CLAUDE.md,AGENTS.md}`, 200-line cap). Enforces a 5 proposals/week cap,
+  net-zero line growth at ≥80% of cap, an unconditional safety-loosening lock (removing or
+  replacing a safety-relevant line always queues for `User_Here` approval even under `free`),
+  zero-LLM cross-harness drift lint (`rule_drift_lint`), and automatic post-rule friction
+  re-measurement with 14-day friction-rate / 90-day uncited pruning (`rule_prune`, proposing
+  removals rather than silently deleting).
+- **Weekly Curator** (`src/core/curator.odin`, `deckhand curator`): uses editable
+  `<notes root>/prompts/curator.md`, persists run state in `<data dir>/metrics/curator-state.json`,
+  and offers an opt-in weekly job (`jobs/atlas-weekly-curator.md`) that refreshes
+  `<notes root>/memory/curator-latest.md` read-only without consuming the first-run report-only
+  guard. Marks unused agent skills stale after 14 days and archives unused agent skills and mods
+  after 30 days (ledger-recorded, never deleted; user-authored, pinned and locked items are never
+  touched).
 
 ## 7. Delivery
 

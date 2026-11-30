@@ -52,9 +52,24 @@ curl -fsSL https://raw.githubusercontent.com/McFalljb/deckhand/main/scripts/inst
 
 **Atlas and jobs**
 
-- Atlas: a pi agent in a drawer that drives Deckhand for you: it opens sessions, sends prompts and
-  waits for them to finish.
+- Atlas: a pi agent in a drawer (⌘J) that drives Deckhand for you—opening sessions, sending prompts
+  and waiting for them to finish—paired with the Atlas Page (Change Log with one-click undo,
+  Safety Dial `strict`/`balanced`/`free`, Skills & Mods).
+- Cross-harness self-improvement loop across pi, Claude Code and Codex: SQLite FTS5 memory search,
+  typed Loaded/Recall memory with write scans and `FORGOTTEN.md`, shared skills with a static
+  linter and zero-LLM prompt-time recall, a toolless end-of-session review runner with a 24-hour
+  token budget and >30% undo circuit breaker, learned instruction rules with line budgets and
+  automatic friction re-measurement, and an opt-in weekly Curator job.
 - Jobs: pi prompts on a schedule, each written as a Markdown note in your main folder.
+
+**Safe Lua mods and harness overlays**
+
+- Sandboxed Lua 5.4.7 (`deckhand do`) and a supervised mod host (`deckhand-mod-host`) with
+  hash-pinned local approval and 3-error auto-blame.
+- Mod UI surfaces: session panels, top-bar pills and hint bars, rate-limited notifications, and
+  sidebar/file-tree styling (dogfood examples in `examples/mods/`).
+- 20-mod agent cap with usage metrics and archival, plus cross-harness rule overlays with
+  unconditional safety guards.
 
 **Other machines**
 
@@ -146,18 +161,18 @@ and protocol between releases.
 
 | Doc | What it covers |
 |---|---|
-| [GUIDE.md](docs/GUIDE.md) | The user guide: every feature, shortcut, setting, your data, troubleshooting. Also in the app (**Help › Deckhand user guide**). |
-| [HARNESSES.md](docs/HARNESSES.md) | How Deckhand runs pi, Claude Code and Codex, and what setup installs. |
+| [GUIDE.md](docs/GUIDE.md) | The user guide: every feature, shortcut, setting, Atlas, mods, your data, troubleshooting. Also in the app (**Help › Deckhand user guide**). |
+| [HARNESSES.md](docs/HARNESSES.md) | How Deckhand runs pi, Claude Code and Codex, harness-rule overlays, cross-harness Atlas integration, and what setup installs. |
 | [CLAUDE-TABS.md](docs/CLAUDE-TABS.md) | Claude Code tabs, the bundled plugin, accounts. |
 | [CODEX.md](docs/CODEX.md) | Codex tabs, the per-run tools, accounts, limits. |
 | [BROWSER.md](docs/BROWSER.md) | Browser tabs, comment mode and agent access. |
-| [ATLAS.md](docs/ATLAS.md) | Atlas, jobs and memory. |
-| [PROTOCOL.md](docs/PROTOCOL.md) | The control socket: commands, state, events, known limits. |
-| [PERSISTENCE.md](docs/PERSISTENCE.md) | What Deckhand saves and restores. |
+| [ATLAS.md](docs/ATLAS.md) | Atlas, jobs, memory, skills, rules, review loop and weekly Curator. |
+| [PROTOCOL.md](docs/PROTOCOL.md) | The control socket: commands, schemas, state, events, mods, known limits. |
+| [PERSISTENCE.md](docs/PERSISTENCE.md) | What Deckhand saves and restores (workspace, ledger, memory index, metrics, mods, overlays). |
 | [TAB-PROTOCOL.md](docs/TAB-PROTOCOL.md) | How a program becomes an app tab (draft). |
 | [ENGINE-BRIDGE.md](docs/ENGINE-BRIDGE.md) | A game engine in an app tab (design draft). |
 | [ROADMAP.md](docs/ROADMAP.md) | What is done and what comes next. |
-| [DEVELOPING.md](docs/DEVELOPING.md) | Building, architecture, signing and releases. |
+| [DEVELOPING.md](docs/DEVELOPING.md) | Building, architecture (core, holder, mod host, Lua sandbox), signing and releases. |
 | [TESTING.md](docs/TESTING.md) | Unit tests, test-mode scenes and CI. |
 | [plans/](docs/plans/) | Design records: the background core, split panes. |
 

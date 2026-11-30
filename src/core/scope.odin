@@ -16,6 +16,7 @@ package core
 // wildcard glob (`*`), or token-boundary family (`haiku`, `claude-haiku`, `qwen`, `gpt-5`).
 
 import "core:fmt"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
@@ -24,10 +25,11 @@ SCOPE_GIT_FILE_MAX :: 4096
 SCOPE_GIT_WALK_MAX :: 64
 
 Artifact_Scope :: struct {
-	projects:  []string,
-	harnesses: []string,
-	models:    []string,
-	invalid:   bool,
+	projects:          []string,
+	harnesses:         []string,
+	models:            []string,
+	invalid:           bool,
+	raw_invalid_lines: []string,
 }
 
 Caller_Runtime_Scope :: struct {
@@ -90,16 +92,22 @@ scope_trim_path :: proc(p: string) -> string {
 	return t == "" ? "/" : t
 }
 
-// Resolves `path` to its canonical project/repository root purely in Odin (no git subprocess).
-// Resolves symlinks via `fs_real` and walks upward looking for `.git`:
-//   - `.git` directory -> main checkout root (`<dir>`).
-//   - `.git` file with `gitdir: ...` and `<gitdir>/commondir` -> main repo root (`dirname(commondir)`
-//     when commondir ends in `/.git`, else `commondir`).
-//   - `.git` file without `commondir` -> checkout root (`<dir>`).
-//   - Not inside a git repo (or path does not exist on disk) -> cleaned/real path.
+// Resolves `path` to its canonical project path purely in Odin (no git subprocess).
+// Expands leading `~/`, resolves symlinks via `fs_real`, and walks upward looking for `.git`:
+//   - Linked git worktree (`.git` regular file with `gitdir:` + `<gitdir>/commondir`):
+//     maps the worktree root to the main repo root while preserving any relative subpath
+//     inside the worktree (so `/w/mono-wt/svc-a` -> `/w/mono/svc-a`, NOT `/w/mono`).
+//   - Normal git repo (`.git` directory) or non-git folder (including folders under a `~/.git`
+//     dotfiles repo): returns `fs_real(path)` unchanged so monorepo subprojects and non-git
+//     folders under `~` stay strictly separate.
 scope_canonical_project :: proc(path: string, allocator := context.temp_allocator) -> string {
 	raw := strings.trim_space(path)
 	if raw == "" do return ""
+	if strings.has_prefix(raw, "~/") {
+		if home := os.get_env("HOME", context.temp_allocator); home != "" {
+			raw = fmt.tprintf("%s/%s", strings.trim_right(home, "/"), raw[2:])
+		}
+	}
 
 	base := fs_real(raw)
 	if base == "" {
@@ -114,14 +122,9 @@ scope_canonical_project :: proc(path: string, allocator := context.temp_allocato
 		st: posix.stat_t
 		if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) == .OK {
 			if posix.S_ISDIR(st.st_mode) {
-				if real_g := fs_real(g); real_g != "" {
-					real_g = scope_trim_path(real_g)
-					if filepath.base(real_g) == ".git" {
-						return strings.clone(scope_trim_path(filepath.dir(real_g)), allocator)
-					}
-					return strings.clone(real_g, allocator)
-				}
-				return strings.clone(cur, allocator)
+				// Normal repo (.git directory): keep `base` unchanged so monorepo subprojects
+				// and folders under a `~/.git` dotfiles repo never collapse together.
+				return strings.clone(base, allocator)
 			}
 			if posix.S_ISREG(st.st_mode) {
 				if data, rok := scope_read_small_file(g, context.temp_allocator); rok {
@@ -150,13 +153,21 @@ scope_canonical_project :: proc(path: string, allocator := context.temp_allocato
 										cd_real, _ = filepath.clean(cd, context.temp_allocator)
 									}
 									cd_real = scope_trim_path(cd_real)
-									if filepath.base(cd_real) == ".git" {
-										return strings.clone(scope_trim_path(filepath.dir(cd_real)), allocator)
+									main_root := filepath.base(cd_real) == ".git" ? scope_trim_path(filepath.dir(cd_real)) : cd_real
+									if base == cur {
+										return strings.clone(main_root, allocator)
 									}
-									return strings.clone(cd_real, allocator)
+									if cur != "/" && strings.has_prefix(base, fmt.tprintf("%s/", cur)) {
+										rel := base[len(cur) + 1:]
+										if rel != "" {
+											return fmt.aprintf("%s/%s", main_root, rel, allocator = allocator)
+										}
+									}
+									return strings.clone(main_root, allocator)
 								}
 							}
-							return strings.clone(cur, allocator)
+							// Non-worktree .git file (e.g. submodule): preserve `base`.
+							return strings.clone(base, allocator)
 						}
 					}
 				}
@@ -317,7 +328,7 @@ scope_matches :: proc(scope: Artifact_Scope, project_root, harness, model: strin
 		matched := false
 		for p in scope.projects {
 			canon_p := scope_canonical_project(p, context.temp_allocator)
-			if canon_p != "" && canon_p == actual_proj {
+			if canon_p != "" && (actual_proj == canon_p || (canon_p != "/" && strings.has_prefix(actual_proj, fmt.tprintf("%s/", canon_p)))) {
 				matched = true
 				break
 			}
@@ -376,6 +387,21 @@ scope_token_has_bad_chars :: proc(tok: string) -> bool {
 	return false
 }
 
+scope_append_invalid_line :: proc(scope: ^Artifact_Scope, raw_line: string, allocator := context.temp_allocator) {
+	scope.invalid = true
+	clean := one_line(raw_line, allocator)
+	if clean == "" do return
+	next := make([]string, len(scope.raw_invalid_lines) + 1, allocator)
+	copy(next, scope.raw_invalid_lines)
+	next[len(scope.raw_invalid_lines)] = clean
+	scope.raw_invalid_lines = next
+}
+
+scope_is_clear_token :: proc(raw: string) -> bool {
+	s := strings.to_lower(scope_unquote(raw), context.temp_allocator)
+	return s == "*" || s == "all"
+}
+
 @(private = "file")
 scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_allocator) -> (items: []string, ok: bool, err: string) {
 	val := scope_unquote(raw_val)
@@ -395,6 +421,9 @@ scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_al
 		}
 		switch axis {
 		case "scope_projects":
+			if !strings.has_prefix(tok, "/") && !strings.has_prefix(tok, "~/") {
+				return nil, false, fmt.tprintf("scope_projects path %q must be absolute (starting with / or ~/)", tok)
+			}
 			append(&out, strings.clone(tok, allocator))
 		case "scope_harnesses":
 			h := scope_normalize_harness(tok)
@@ -419,65 +448,79 @@ scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_al
 
 // Parses a single-line `scope_*` frontmatter key/value into `scope`.
 // Returns true if `key` is a `scope_*` key (handled or rejected as invalid).
-// Fail-closed: any empty value, empty CSV token, YAML flow list, unknown harness,
-// or unknown `scope_*` key sets `scope.invalid = true`.
+// Fail-closed: any empty value, empty CSV token, YAML flow list, relative project path,
+// unknown harness, duplicate key, or unknown `scope_*` key sets `scope.invalid = true`
+// and preserves the raw invalid line so re-formatting never silently turns it global.
 scope_parse_line :: proc(scope: ^Artifact_Scope, key, raw_val: string, allocator := context.temp_allocator) -> bool {
 	if !strings.has_prefix(key, "scope_") do return false
+	raw_line := raw_val != "" ? fmt.tprintf("%s: %s", key, raw_val) : fmt.tprintf("%s:", key)
 	switch key {
 	case "scope_projects":
 		if len(scope.projects) > 0 {
-			scope.invalid = true
+			scope_append_invalid_line(scope, raw_line, allocator)
 			return true
 		}
 		items, ok, _ := scope_parse_axis_csv("scope_projects", raw_val, allocator)
 		if !ok {
-			scope.invalid = true
+			scope_append_invalid_line(scope, raw_line, allocator)
 		} else {
 			scope.projects = items
 		}
 	case "scope_harnesses":
 		if len(scope.harnesses) > 0 {
-			scope.invalid = true
+			scope_append_invalid_line(scope, raw_line, allocator)
 			return true
 		}
 		items, ok, _ := scope_parse_axis_csv("scope_harnesses", raw_val, allocator)
 		if !ok {
-			scope.invalid = true
+			scope_append_invalid_line(scope, raw_line, allocator)
 		} else {
 			scope.harnesses = items
 		}
 	case "scope_models":
 		if len(scope.models) > 0 {
-			scope.invalid = true
+			scope_append_invalid_line(scope, raw_line, allocator)
 			return true
 		}
 		items, ok, _ := scope_parse_axis_csv("scope_models", raw_val, allocator)
 		if !ok {
-			scope.invalid = true
+			scope_append_invalid_line(scope, raw_line, allocator)
 		} else {
 			scope.models = items
 		}
 	case:
-		// Unknown scope_* axis: fail closed.
-		scope.invalid = true
+		// Unknown scope_* axis: fail closed and preserve raw line.
+		scope_append_invalid_line(scope, raw_line, allocator)
 	}
 	return true
 }
 
+// Parses a single axis string for `Skill_Write{op="update"}`.
+// `"*"` or `"all"` explicitly clears the axis (`cleared = true, items = nil`).
+scope_parse_update_axis :: proc(axis, raw_val: string, allocator := context.temp_allocator) -> (items: []string, cleared: bool, err: string) {
+	if scope_is_clear_token(raw_val) {
+		return nil, true, ""
+	}
+	parsed, ok, perr := scope_parse_axis_csv(axis, raw_val, allocator)
+	if !ok do return nil, false, perr
+	return parsed, false, ""
+}
+
 // Parses optional CSV fields (as passed by Skill_Write) into an Artifact_Scope.
-// Empty strings leave that axis unconstrained; non-empty invalid strings return an error.
+// Empty strings leave that axis unconstrained; `"*"` / `"all"` explicitly leaves it global;
+// non-empty invalid strings return an error.
 scope_parse_csv_fields :: proc(projects_csv, harnesses_csv, models_csv: string, allocator := context.temp_allocator) -> (scope: Artifact_Scope, err: string) {
-	if strings.trim_space(projects_csv) != "" {
+	if strings.trim_space(projects_csv) != "" && !scope_is_clear_token(projects_csv) {
 		items, ok, e := scope_parse_axis_csv("scope_projects", projects_csv, allocator)
 		if !ok do return {invalid = true}, e
 		scope.projects = items
 	}
-	if strings.trim_space(harnesses_csv) != "" {
+	if strings.trim_space(harnesses_csv) != "" && !scope_is_clear_token(harnesses_csv) {
 		items, ok, e := scope_parse_axis_csv("scope_harnesses", harnesses_csv, allocator)
 		if !ok do return {invalid = true}, e
 		scope.harnesses = items
 	}
-	if strings.trim_space(models_csv) != "" {
+	if strings.trim_space(models_csv) != "" && !scope_is_clear_token(models_csv) {
 		items, ok, e := scope_parse_axis_csv("scope_models", models_csv, allocator)
 		if !ok do return {invalid = true}, e
 		scope.models = items
@@ -486,6 +529,8 @@ scope_parse_csv_fields :: proc(projects_csv, harnesses_csv, models_csv: string, 
 }
 
 // Formats non-empty scope axes as single-line YAML frontmatter entries.
+// If `scope.invalid` is true, re-emits preserved raw invalid lines (or a fail-closed marker)
+// so formatting an invalid scope can NEVER silently drop the invalid axis and become global.
 scope_format_lines :: proc(b: ^strings.Builder, scope: Artifact_Scope) {
 	if len(scope.projects) > 0 {
 		strings.write_string(b, "scope_projects: ")
@@ -511,14 +556,45 @@ scope_format_lines :: proc(b: ^strings.Builder, scope: Artifact_Scope) {
 		}
 		strings.write_byte(b, '\n')
 	}
+	if scope.invalid {
+		if len(scope.raw_invalid_lines) > 0 {
+			for raw in scope.raw_invalid_lines {
+				strings.write_string(b, raw)
+				strings.write_byte(b, '\n')
+			}
+		} else {
+			strings.write_string(b, "scope_invalid: true\n")
+		}
+	}
+}
+
+// ASCII-only case-insensitive byte search so multi-byte Unicode characters (e.g. `İ`)
+// never shift byte offsets when slicing the original string.
+@(private = "file")
+scope_index_ascii_ci :: proc(haystack, needle: string) -> int {
+	n := len(needle)
+	if n == 0 || n > len(haystack) do return -1
+	ascii_low :: proc(c: u8) -> u8 {
+		return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c
+	}
+	for i in 0 ..= len(haystack) - n {
+		match := true
+		for j in 0 ..< n {
+			if ascii_low(haystack[i + j]) != ascii_low(needle[j]) {
+				match = false
+				break
+			}
+		}
+		if match do return i
+	}
+	return -1
 }
 
 // Parses an optional inline `[scope: ...]` tag on a Loaded/Recall memory bullet line, e.g.:
 //   `- Use --fast flag [scope: models=haiku; projects=/abs/repo; harnesses=pi]`
 // Untagged lines return `({}, false)`. Malformed `[scope:...]` tags fail closed (`{invalid = true}, true`).
 scope_parse_inline_tag :: proc(line: string, allocator := context.temp_allocator) -> (scope: Artifact_Scope, has_scope: bool) {
-	low := strings.to_lower(line, context.temp_allocator)
-	idx := strings.index(low, "[scope:")
+	idx := scope_index_ascii_ci(line, "[scope:")
 	if idx < 0 do return {}, false
 
 	rest := line[idx + len("[scope:"):]

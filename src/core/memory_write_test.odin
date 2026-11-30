@@ -834,4 +834,41 @@ memory_loaded_worktree_sessions_and_scoped_bullets :: proc(t: ^testing.T) {
 	testing.expectf(t, r2.ok, "memory_loaded gpt failed: %s", r2.error)
 	testing.expect(t, strings.contains(r2.data, "Global untagged note"), "global bullet kept for gpt")
 	testing.expect(t, !strings.contains(r2.data, "Haiku repo A hint"), "haiku bullet filtered out for gpt")
+
+	// 3. Monorepo sibling separation: svc-a and svc-b under the same .git dir stay strictly separate
+	//    in recent_sessions, while a linked worktree's svc-a shares svc-a's recent sessions.
+	mono := fmt.tprintf("%s/mono", real_root)
+	mono_svc_a := fmt.tprintf("%s/svc-a", mono)
+	mono_svc_b := fmt.tprintf("%s/svc-b", mono)
+	mono_wt := fmt.tprintf("%s/mono-wt", real_root)
+	mono_wt_svc_a := fmt.tprintf("%s/svc-a", mono_wt)
+	mono_wt_gitdir := fmt.tprintf("%s/.git/worktrees/mono-wt", mono)
+	os.make_directory_all(mono_wt_gitdir)
+	os.make_directory_all(mono_svc_a)
+	os.make_directory_all(mono_svc_b)
+	os.make_directory_all(mono_wt_svc_a)
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", mono_wt), transmute([]u8)fmt.tprintf("gitdir: %s\n", mono_wt_gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", mono_wt_gitdir), transmute([]u8)string("../..\n"))
+
+	append(&state.projects, Project{id = 2, name = "svc-a-wt", cwd = mono_wt_svc_a})
+	append(&state.projects, Project{id = 3, name = "svc-b", cwd = mono_svc_b})
+	tabs_svca := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_svca, Tab{id = 402, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 41, project_id = 2, cwd = mono_wt_svc_a, agent = .Pi, tabs = tabs_svca})
+	tabs_svcb := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_svcb, Tab{id = 403, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 42, project_id = 3, cwd = mono_svc_b, agent = .Pi, tabs = tabs_svcb})
+
+	append(&state.claude_history, Claude_Record{id = "sess-svca", cwd = mono_svc_a, project = mono_svc_a, title = "Mono Svc A Session", used = 1700000600, harness = .Claude})
+	append(&state.claude_history, Claude_Record{id = "sess-svcb", cwd = mono_svc_b, project = mono_svc_b, title = "Mono Svc B Session", used = 1700000550, harness = .Claude})
+
+	r_svca := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 402})
+	testing.expectf(t, r_svca.ok, "mono wt svc-a memory_loaded failed: %s", r_svca.error)
+	testing.expect(t, strings.contains(r_svca.data, "Mono Svc A Session"), "mono worktree svc-a sees svc-a session")
+	testing.expect(t, !strings.contains(r_svca.data, "Mono Svc B Session"), "mono worktree svc-a must NOT see sibling svc-b session")
+
+	r_svcb := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 403})
+	testing.expectf(t, r_svcb.ok, "mono svc-b memory_loaded failed: %s", r_svcb.error)
+	testing.expect(t, strings.contains(r_svcb.data, "Mono Svc B Session"), "mono svc-b sees svc-b session")
+	testing.expect(t, !strings.contains(r_svcb.data, "Mono Svc A Session"), "mono svc-b must NOT see sibling svc-a session")
 }

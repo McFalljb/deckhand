@@ -49,6 +49,26 @@ scope_canonical_project_worktrees_and_same_basename_repos :: proc(t: ^testing.T)
 	repo_b := fmt.tprintf("%s/org-b/app", real_root)
 	sc_mkdir(t, fmt.tprintf("%s/.git", repo_b))
 
+	// Monorepo: <root>/mono with sibling subprojects svc-a and svc-b + linked worktree mono-wt
+	mono := fmt.tprintf("%s/mono", real_root)
+	mono_svc_a := fmt.tprintf("%s/svc-a", mono)
+	mono_svc_b := fmt.tprintf("%s/svc-b", mono)
+	mono_wt := fmt.tprintf("%s/mono-wt", real_root)
+	mono_wt_svc_a := fmt.tprintf("%s/svc-a", mono_wt)
+	mono_wt_gitdir := fmt.tprintf("%s/.git/worktrees/mono-wt", mono)
+	sc_mkdir(t, mono_wt_gitdir)
+	sc_mkdir(t, mono_svc_a)
+	sc_mkdir(t, mono_svc_b)
+	sc_mkdir(t, mono_wt_svc_a)
+	sc_write(t, fmt.tprintf("%s/.git", mono_wt), fmt.tprintf("gitdir: %s\n", mono_wt_gitdir))
+	sc_write(t, fmt.tprintf("%s/commondir", mono_wt_gitdir), "../..\n")
+
+	// Dotfiles home repo: <root>/fake-home/.git (normal dir) with non-git child folder <root>/fake-home/notes
+	fake_home := fmt.tprintf("%s/fake-home", real_root)
+	fake_notes := fmt.tprintf("%s/notes", fake_home)
+	sc_mkdir(t, fmt.tprintf("%s/.git", fake_home))
+	sc_mkdir(t, fake_notes)
+
 	canon_a := scope_canonical_project(repo_a)
 	canon_wt_a := scope_canonical_project(wt_a)
 	canon_wt_a_sub := scope_canonical_project(wt_a_sub)
@@ -57,12 +77,18 @@ scope_canonical_project_worktrees_and_same_basename_repos :: proc(t: ^testing.T)
 
 	testing.expectf(t, canon_a == repo_a, "main repo A: got %q want %q", canon_a, repo_a)
 	testing.expectf(t, canon_wt_a == repo_a, "worktree resolves to main repo A: got %q want %q", canon_wt_a, repo_a)
-	testing.expectf(t, canon_wt_a_sub == repo_a, "subdir inside worktree resolves to main repo A: got %q want %q", canon_wt_a_sub, repo_a)
+	testing.expectf(t, canon_wt_a_sub == fmt.tprintf("%s/src/core", repo_a), "subdir inside worktree preserves relative subpath: got %q", canon_wt_a_sub)
 	testing.expectf(t, canon_sym_a == repo_a, "symlinked worktree resolves to main repo A: got %q want %q", canon_sym_a, repo_a)
 	testing.expectf(t, canon_b == repo_b, "main repo B: got %q want %q", canon_b, repo_b)
 	testing.expect(t, canon_a != canon_b, "two repos with same basename 'app' must never collide")
 
-	// Scope pinned to repo_a matches worktree + subdir + symlink, never repo_b.
+	// Monorepo subprojects & dotfiles home repo must NEVER collapse
+	testing.expect_value(t, scope_canonical_project(mono_svc_a), mono_svc_a)
+	testing.expect_value(t, scope_canonical_project(mono_svc_b), mono_svc_b)
+	testing.expect_value(t, scope_canonical_project(mono_wt_svc_a), mono_svc_a)
+	testing.expect_value(t, scope_canonical_project(fake_notes), fake_notes)
+
+	// Scope pinned to repo_a matches repo_a, worktree, subdir in worktree, and symlink, never repo_b.
 	sc := Artifact_Scope{projects = []string{repo_a}}
 	testing.expect(t, scope_matches(sc, repo_a, "pi", "claude-haiku-4-5"), "matches repo_a")
 	testing.expect(t, scope_matches(sc, wt_a, "pi", "claude-haiku-4-5"), "matches linked worktree")
@@ -70,6 +96,13 @@ scope_canonical_project_worktrees_and_same_basename_repos :: proc(t: ^testing.T)
 	testing.expect(t, scope_matches(sc, sym_wt_a, "pi", "claude-haiku-4-5"), "matches symlinked worktree")
 	testing.expect(t, !scope_matches(sc, repo_b, "pi", "claude-haiku-4-5"), "must NOT match different repo with same basename")
 	testing.expect(t, !scope_matches(sc, "", "pi", "claude-haiku-4-5"), "must NOT match empty project_root")
+
+	// Scope pinned to monorepo subproject svc-a matches svc-a and worktree svc-a, never svc-b or mono root.
+	sc_svc := Artifact_Scope{projects = []string{mono_svc_a}}
+	testing.expect(t, scope_matches(sc_svc, mono_svc_a, "pi", "haiku"), "matches mono svc-a")
+	testing.expect(t, scope_matches(sc_svc, mono_wt_svc_a, "pi", "haiku"), "matches mono worktree svc-a")
+	testing.expect(t, !scope_matches(sc_svc, mono_svc_b, "pi", "haiku"), "must NOT match sibling svc-b")
+	testing.expect(t, !scope_matches(sc_svc, mono, "pi", "haiku"), "must NOT match parent mono root")
 }
 
 @(test)
@@ -157,6 +190,8 @@ scope_and_filter_and_fail_closed_parsing :: proc(t: ^testing.T) {
 		{"scope_models", ",haiku", "leading comma / empty token"},
 		{"scope_models", "haiku, , qwen", "middle empty token"},
 		{"scope_models", "[haiku, qwen]", "YAML flow list rejected"},
+		{"scope_projects", "deckhand", "relative project path rejected"},
+		{"scope_projects", "foo/bar", "relative nested project path rejected"},
 		{"scope_harnesses", "cursor", "unrecognized harness"},
 		{"scope_harnesses", "pi, windsurf", "one unrecognized harness"},
 		{"scope_models", "anthropic/", "provider-only model token"},
@@ -166,7 +201,20 @@ scope_and_filter_and_fail_closed_parsing :: proc(t: ^testing.T) {
 		testing.expectf(t, scope_parse_line(&s, tc.k, tc.v), "handled %s (%s)", tc.k, tc.why)
 		testing.expectf(t, s.invalid, "expected invalid=true for %s=%q (%s)", tc.k, tc.v, tc.why)
 		testing.expectf(t, !scope_matches(s, "/repo/a", "pi", "claude-haiku-4-5"), "must match nothing (%s)", tc.why)
+
+		// Formatting an invalid scope MUST preserve the invalid marker/line so re-parsing stays invalid.
+		fb := strings.builder_make(context.temp_allocator)
+		scope_format_lines(&fb, s)
+		formatted := strings.to_string(fb)
+		testing.expectf(t, strings.trim_space(formatted) != "", "formatted invalid scope must not be empty (%s)", tc.why)
 	}
+
+	// ~/... is accepted in scope_projects
+	tilde_sc, tilde_err := scope_parse_csv_fields("~/workspace/deckhand", "", "")
+	testing.expect_value(t, tilde_err, "")
+	testing.expect(t, !tilde_sc.invalid && len(tilde_sc.projects) == 1, "~/... path accepted")
+	_, rel_err := scope_parse_csv_fields("deckhand", "", "")
+	testing.expect(t, rel_err != "", "relative project path rejected by scope_parse_csv_fields")
 }
 
 @(test)
@@ -182,6 +230,13 @@ scope_inline_bullet_tag_parsing :: proc(t: ^testing.T) {
 	testing.expect(t, scope_matches(sc1, "/repo/a", "pi", "anthropic/claude-haiku-4-5:medium"), "matches matching caller")
 	testing.expect(t, !scope_matches(sc1, "/repo/a", "claude", "anthropic/claude-haiku-4-5:medium"), "rejects wrong harness")
 	testing.expect(t, !scope_matches(sc1, "/repo/a", "pi", "us.openai.gpt-5.4"), "rejects wrong model")
+
+	// Multi-byte Unicode char whose lowercase expands UTF-8 bytes (Turkish capital I with dot: İ = U+0130)
+	// before [SCOPE: ...] must not shift byte offsets.
+	sc_uni, has_uni := scope_parse_inline_tag("- İstanbul deploy note [SCOPE: models=haiku]")
+	testing.expect(t, has_uni && !sc_uni.invalid, "Turkish İ before [SCOPE:] must parse cleanly")
+	testing.expect(t, scope_matches(sc_uni, "/repo/a", "pi", "claude-haiku-4-5"), "unicode line matches haiku")
+	testing.expect(t, !scope_matches(sc_uni, "/repo/a", "pi", "gpt-5.4"), "unicode line excludes gpt")
 
 	// Malformed inline tags fail closed
 	for bad_line in ([]string{

@@ -952,7 +952,8 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 	proj_tag := memory_sanitize_tag(c.project)
 	if proj_tag == "" {
 		if s, is_proj := memory_caller_project_session(caller); is_proj && s != nil {
-			proj_tag = memory_sanitize_tag(memory_project_label(s.cwd))
+			canon := scope_canonical_project(s.cwd)
+			proj_tag = memory_sanitize_tag(memory_project_label(canon != "" ? canon : s.cwd))
 		}
 	}
 

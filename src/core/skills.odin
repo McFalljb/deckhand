@@ -288,17 +288,17 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 	for l in lines[:end_idx] {
 		lt := strings.trim_space(l)
 		if lt == "" || strings.has_prefix(lt, "#") do continue
-		// Detect multi-line YAML list items under a scope_* key and fail closed.
+		// Detect multi-line YAML list items under a scope_* key and fail closed (preserving raw line).
 		if strings.has_prefix(lt, "- ") || lt == "-" {
 			if strings.has_prefix(last_key, "scope_") {
-				meta.scope.invalid = true
+				scope_append_invalid_line(&meta.scope, l, allocator)
 			}
 			continue
 		}
 		colon := strings.index_byte(lt, ':')
 		if colon <= 0 {
 			if strings.has_prefix(last_key, "scope_") {
-				meta.scope.invalid = true
+				scope_append_invalid_line(&meta.scope, l, allocator)
 			}
 			continue
 		}
@@ -778,8 +778,8 @@ skill_curator_transition :: proc(name, new_status, why: string) -> (cid: u64, ch
 	if !fm_ok do return 0, false, fm_err
 	meta.name = name
 
-	// Hard safety invariant: NEVER touch user-written, pinned, or locked skills.
-	if meta.created_by != "agent" || meta.pinned || meta.locked {
+	// Hard safety invariant: NEVER touch user-written, pinned, locked, or invalid-scope skills.
+	if meta.created_by != "agent" || meta.pinned || meta.locked || meta.scope.invalid {
 		return 0, false, ""
 	}
 	if meta.status == new_status || meta.status == "archived" {
@@ -810,13 +810,16 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	records, serr := skills_scan_all_locked(context.temp_allocator)
 	if serr != "" do return 0, serr
 
-	active_set := make(map[string]Skill_Record, len(records), context.temp_allocator)
+	// Static harness-skills export can only enforce harness scope; skip invalid-scope skills
+	// and project/model-scoped skills (which are delivered at runtime via memory_recall).
+	exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
 	for rec in records {
-		if rec.effective_status == "active" {
-			active_set[rec.meta.name] = rec
-		}
+		if rec.effective_status != "active" do continue
+		if rec.meta.scope.invalid do continue
+		if len(rec.meta.scope.projects) > 0 || len(rec.meta.scope.models) > 0 do continue
+		append(&exportable, rec)
 	}
-	active_count = len(active_set)
+	active_count = len(exportable)
 
 	real_export, rerr := memory_ensure_dir_nofollow(root)
 	if rerr != "" do return active_count, rerr
@@ -826,7 +829,14 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		real_hdir, herr := memory_ensure_dir_nofollow(hdir)
 		if herr != "" do return active_count, herr
 
-		// Remove stale managed skill copies that are no longer active.
+		harness_set := make(map[string]Skill_Record, len(exportable), context.temp_allocator)
+		for rec in exportable {
+			if scope_matches(rec.meta.scope, "", harness, "") {
+				harness_set[rec.meta.name] = rec
+			}
+		}
+
+		// Remove stale managed skill copies that are no longer active or no longer match this harness.
 		if dp := posix.opendir(strings.clone_to_cstring(real_hdir, context.temp_allocator)); dp != nil {
 			defer posix.closedir(dp)
 			for {
@@ -834,7 +844,7 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 				if ent == nil do break
 				nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
 				if nm == "." || nm == ".." || !skill_name_ok(nm) do continue
-				if !(nm in active_set) {
+				if !(nm in harness_set) {
 					stale_dir := fmt.tprintf("%s/%s", real_hdir, nm)
 					st: posix.stat_t
 					if posix.lstat(strings.clone_to_cstring(stale_dir, context.temp_allocator), &st) != .OK ||
@@ -852,8 +862,8 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 			}
 		}
 
-		// Write active skills atomically inside Deckhand's managed export directory.
-		for name, rec in active_set {
+		// Write matching active skills atomically inside Deckhand's managed export directory.
+		for name, rec in harness_set {
 			dest_dir := fmt.tprintf("%s/%s", real_hdir, name)
 			dest_file := fmt.tprintf("%s/SKILL.md", dest_dir)
 			out_meta := rec.meta
@@ -1134,13 +1144,41 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
 			}
 			next_meta.evidence = ev
 		}
-		if strings.trim_space(c.scope_projects) != "" || strings.trim_space(c.scope_harnesses) != "" || strings.trim_space(c.scope_models) != "" {
-			upd_scope, scope_err := scope_parse_csv_fields(c.scope_projects, c.scope_harnesses, c.scope_models)
-			if scope_err != "" do return fail(scope_err), false
-			if len(upd_scope.projects) > 0 do next_meta.scope.projects = upd_scope.projects
-			if len(upd_scope.harnesses) > 0 do next_meta.scope.harnesses = upd_scope.harnesses
-			if len(upd_scope.models) > 0 do next_meta.scope.models = upd_scope.models
-			next_meta.scope.invalid = false
+		has_sp := strings.trim_space(c.scope_projects) != ""
+		has_sh := strings.trim_space(c.scope_harnesses) != ""
+		has_sm := strings.trim_space(c.scope_models) != ""
+		if existing_meta.scope.invalid {
+			// Fail closed: never clear an invalid scope via partial update.
+			if !has_sp || !has_sh || !has_sm {
+				return fail(`existing skill has invalid scope_* frontmatter; update must explicitly provide scope_projects, scope_harnesses, and scope_models (use "*" to clear an axis)`), false
+			}
+			sp, _, e1 := scope_parse_update_axis("scope_projects", c.scope_projects)
+			if e1 != "" do return fail(e1), false
+			sh, _, e2 := scope_parse_update_axis("scope_harnesses", c.scope_harnesses)
+			if e2 != "" do return fail(e2), false
+			sm, _, e3 := scope_parse_update_axis("scope_models", c.scope_models)
+			if e3 != "" do return fail(e3), false
+			next_meta.scope = Artifact_Scope{
+				projects  = sp,
+				harnesses = sh,
+				models    = sm,
+			}
+		} else if has_sp || has_sh || has_sm {
+			if has_sp {
+				sp, _, e1 := scope_parse_update_axis("scope_projects", c.scope_projects)
+				if e1 != "" do return fail(e1), false
+				next_meta.scope.projects = sp
+			}
+			if has_sh {
+				sh, _, e2 := scope_parse_update_axis("scope_harnesses", c.scope_harnesses)
+				if e2 != "" do return fail(e2), false
+				next_meta.scope.harnesses = sh
+			}
+			if has_sm {
+				sm, _, e3 := scope_parse_update_axis("scope_models", c.scope_models)
+				if e3 != "" do return fail(e3), false
+				next_meta.scope.models = sm
+			}
 		}
 		if is_local {
 			if c.locked do next_meta.locked = true
@@ -1252,6 +1290,9 @@ skill_graduate_apply :: proc(c: Skill_Graduate, caller: Caller) -> (Result, bool
 	}
 	if meta.status == "archived" {
 		return fail("cannot graduate an archived skill"), false
+	}
+	if meta.scope.invalid {
+		return fail("cannot graduate a skill with invalid scope_* frontmatter; fix or replace scope first"), false
 	}
 
 	stats := skills_stats_load_locked(context.temp_allocator)
@@ -1415,7 +1456,7 @@ memory_recall_extract_project_tag :: proc(text: string) -> string {
 }
 
 @(private = "file")
-memory_recall_filter_project_lines :: proc(body, scope_proj_tag: string, caller_scope: Caller_Runtime_Scope) -> (filtered: string, any_kept: bool) {
+memory_recall_filter_project_lines :: proc(body, scope_proj_tag, raw_proj_tag: string, caller_scope: Caller_Runtime_Scope) -> (filtered: string, any_kept: bool) {
 	lines := strings.split_lines(body, context.temp_allocator)
 	b := strings.builder_make(context.temp_allocator)
 	kept := 0
@@ -1424,7 +1465,7 @@ memory_recall_filter_project_lines :: proc(body, scope_proj_tag: string, caller_
 		if lt == "" do continue
 		if scope_proj_tag != "" {
 			ptag := memory_recall_extract_project_tag(lt)
-			if ptag != "" && ptag != scope_proj_tag do continue
+			if ptag != "" && ptag != scope_proj_tag && (raw_proj_tag == "" || ptag != raw_proj_tag) do continue
 		}
 		if inline_sc, has_inline := scope_parse_inline_tag(lt); has_inline {
 			if !scope_matches(inline_sc, caller_scope.project_root, caller_scope.harness, caller_scope.model) {
@@ -1504,8 +1545,10 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	if prompt == "" do return memory_recall_empty_result(), false
 
 	// Enforce caller project scoping (matching memory_search): project tabs cannot request another project_id.
-	// Canonicalize project root via git common dir so worktrees share their repo's project-scoped recall.
+	// Canonicalize project path for linked git worktrees so worktrees share their repo's project-scoped recall,
+	// while also keeping the raw cwd tag so legacy pre-Slice-1 worktree memories stay visible.
 	scope_proj_tag := ""
+	raw_proj_tag := ""
 	s, is_proj := memory_caller_project_session(caller)
 	if is_proj {
 		if s == nil do return fail("calling tab has no session"), false
@@ -1514,11 +1557,17 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		}
 		canon := scope_canonical_project(s.cwd)
 		scope_proj_tag = strings.to_lower(memory_sanitize_tag(memory_project_label(canon != "" ? canon : s.cwd)), context.temp_allocator)
+		raw_real := fs_real(s.cwd)
+		raw_proj_tag = strings.to_lower(memory_sanitize_tag(memory_project_label(raw_real != "" ? raw_real : s.cwd)), context.temp_allocator)
+		if raw_proj_tag == scope_proj_tag do raw_proj_tag = ""
 	} else if c.project_id != 0 {
 		p := find_project(c.project_id)
 		if p == nil do return fail("no such project"), false
 		canon := scope_canonical_project(p.cwd)
 		scope_proj_tag = strings.to_lower(memory_sanitize_tag(memory_project_label(canon != "" ? canon : p.cwd)), context.temp_allocator)
+		raw_real := fs_real(p.cwd)
+		raw_proj_tag = strings.to_lower(memory_sanitize_tag(memory_project_label(raw_real != "" ? raw_real : p.cwd)), context.temp_allocator)
+		if raw_proj_tag == scope_proj_tag do raw_proj_tag = ""
 	}
 	caller_scope := scope_resolve_caller(caller, c.project_id, c.harness, c.model)
 
@@ -1531,19 +1580,17 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	if oerr != "" do return memory_recall_empty_result(), false
 	defer sq.close(db)
 
-	// Build map of skill statuses and filter candidate skills by Artifact_Scope BEFORE scoring/budgeting.
+	// Build strict allow-list of candidate skills (scanned, non-archived, passing scope_matches)
+	// BEFORE scoring/budgeting. Any skill missing from disk, malformed, archived, or out of scope
+	// is excluded fail-closed even if a stale FTS row exists.
 	skill_descs := make(map[string]string, 16, context.temp_allocator)
-	excluded_skills := make(map[string]bool, 8, context.temp_allocator)
 	sync.lock(&skills_mu)
 	all_skills, _ := skills_scan_all_locked(context.temp_allocator)
 	sync.unlock(&skills_mu)
 	for rec in all_skills {
-		if rec.effective_status == "archived" ||
-		   !scope_matches(rec.meta.scope, caller_scope.project_root, caller_scope.harness, caller_scope.model) {
-			excluded_skills[rec.meta.name] = true
-		} else {
-			skill_descs[rec.meta.name] = rec.meta.description
-		}
+		if rec.effective_status == "archived" do continue
+		if !scope_matches(rec.meta.scope, caller_scope.project_root, caller_scope.harness, caller_scope.model) do continue
+		skill_descs[rec.meta.name] = rec.meta.description
 	}
 
 	Recall_Hit :: struct {
@@ -1561,8 +1608,8 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		tokens: []string,
 		caller: Caller,
 		scope_proj_tag: string,
+		raw_proj_tag: string,
 		caller_scope: Caller_Runtime_Scope,
-		excluded_skills: map[string]bool,
 		skill_descs: map[string]string,
 		limit: int,
 	) -> []Recall_Hit {
@@ -1604,7 +1651,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 
 			// Project tag & inline [scope: ...] isolation for memory entries (line-level so multi-project/multi-model files never leak).
 			if kind == "memory" {
-				kept_body, ok_proj := memory_recall_filter_project_lines(body, scope_proj_tag, caller_scope)
+				kept_body, ok_proj := memory_recall_filter_project_lines(body, scope_proj_tag, raw_proj_tag, caller_scope)
 				if !ok_proj do continue
 				body = kept_body
 			}
@@ -1615,16 +1662,14 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 			snip := ""
 			if kind == "skill" {
 				slug := memory_recall_skill_slug_from_title(title)
-				if slug != "" {
-					if excluded_skills[slug] do continue
-					dedup_key = fmt.tprintf("skill:%s", slug)
-					tag = fmt.tprintf("[skill:%s]", slug)
-					disp_title = slug
-					if desc, has := skill_descs[slug]; has && desc != "" {
-						snip = memory_recall_clean_snippet(desc, 120)
-					}
-				} else {
-					tag = fmt.tprintf("[skill:%s]", cid)
+				if slug == "" do continue
+				desc, allowed := skill_descs[slug]
+				if !allowed do continue
+				dedup_key = fmt.tprintf("skill:%s", slug)
+				tag = fmt.tprintf("[skill:%s]", slug)
+				disp_title = slug
+				if desc != "" {
+					snip = memory_recall_clean_snippet(desc, 120)
 				}
 			} else {
 				tag = fmt.tprintf("[mem:%s]", cid)
@@ -1651,10 +1696,10 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	}
 
 	expr_and := memory_fts_expr(tokens, use_or = false)
-	hits := run_recall_query(db, expr_and, tokens, caller, scope_proj_tag, caller_scope, excluded_skills, skill_descs, limit)
+	hits := run_recall_query(db, expr_and, tokens, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_descs, limit)
 	if len(hits) == 0 && len(tokens) > 1 {
 		expr_or := memory_fts_expr(tokens, use_or = true)
-		hits = run_recall_query(db, expr_or, tokens, caller, scope_proj_tag, caller_scope, excluded_skills, skill_descs, limit)
+		hits = run_recall_query(db, expr_or, tokens, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_descs, limit)
 	}
 	if len(hits) == 0 {
 		return memory_recall_empty_result(), false

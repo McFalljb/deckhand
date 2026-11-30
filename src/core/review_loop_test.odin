@@ -78,6 +78,7 @@ review_test_setup :: proc(t: ^testing.T) -> Review_Test_Env {
 	memory_sync_reset()
 	ledger_reset(data_dir_path)
 	review_loop_reset(data_dir_path)
+	_ = pending_proposals_refresh()
 	return env
 }
 
@@ -91,6 +92,7 @@ review_test_teardown :: proc(env: Review_Test_Env) {
 	delete(state.notices.items)
 	state = env.old_state
 	home_root = env.old_home
+	_ = pending_proposals_refresh()
 	if env.had_claude do os.set_env("CLAUDE_CONFIG_DIR", env.old_claude)
 	else do os.unset_env("CLAUDE_CONFIG_DIR")
 	if env.had_pi do os.set_env("PI_CODING_AGENT_DIR", env.old_pi)

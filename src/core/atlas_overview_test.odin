@@ -79,10 +79,12 @@ rule_pending_startup_refresh_and_missing_file_zeroes_cache :: proc(t: ^testing.T
 		state.atlas_pending = old_pending
 		mod_host_reset()
 		_ = rule_pending_count_refresh()
+		_ = pending_proposals_refresh()
 	}
 
 	home_root = data
 	mod_host_reset()
+	_ = pending_proposals_refresh()
 
 	// Seed a pending rule proposal on disk before startup refresh.
 	rules_file := fmt.tprintf("%s/instruction-rules.json", metrics)

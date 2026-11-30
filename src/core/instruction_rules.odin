@@ -646,6 +646,7 @@ rule_json_str_slice :: proc(o: json.Object, key: string, allocator := context.te
 rule_store_load_locked :: proc(allocator := context.temp_allocator) -> (store: Rule_Store_Data, err: string) {
 	store.proposals = make([dynamic]Rule_Proposal, allocator)
 	store.rules = make([dynamic]Tracked_Rule, allocator)
+	rule_pending_count_cached = 0
 	p := rule_store_path()
 	if p == "" do return store, ""
 	raw, exists, rerr := memory_read_text_nofollow(p)

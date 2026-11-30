@@ -449,6 +449,7 @@ State :: struct {
 	home_open:             bool, // the agent's chat drawer shows
 	atlas_pending:         int, // live count of pending mod approvals/drift + pending instruction rule proposals (zero disk I/O in core_tick)
 	memory_indexing:       bool, // true while background FTS5 memory_sync worker is running
+	memory_sync_gen:       u64, // monotonic counter incremented each time background memory_sync completes
 	agent:                 Agent_Info, // the agent's unread count (agent.odin), from its bridge status
 	home_model:            string, // agent_model when Atlas last started (agent.odin: --model again only when it changed)
 	home_fork_from:        string, // Atlas's old session file while its fork into home_cwd() is not on disk yet (home.odin; "" = none)

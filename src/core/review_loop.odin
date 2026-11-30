@@ -35,7 +35,6 @@ import jg "../jsonguard"
 
 REVIEW_DAILY_TOKEN_BUDGET_DEFAULT :: 50_000
 REVIEW_DAILY_TOKEN_BUDGET_MAX :: 10_000_000
-REVIEW_DEFAULT_MODEL :: "claude-haiku-4-5"
 REVIEW_ALLOWED_TOOLS :: "memory_write,skill_write"
 REVIEW_IDLE_TIMEOUT :: 30 * time.Minute
 REVIEW_IDLE_CHECK_EVERY :: 30 * time.Second

@@ -405,17 +405,15 @@ menu_items :: proc() -> []core.Menu_Item {
 		if s := core.find_session(u64(t)); s != nil do pi_handoff_items(&items, s.project_id, s.pi_session_id)
 	case Menu_Review_Model:
 		cur := state.settings.review_model
-		append(&items, core.Menu_Item{label = cur == "" ? "✓ Same as Atlas (default)" : "Same as Atlas (default)", cmd = core.Set_Review_Model{model = ""}})
-		if am := core.agent_model(); am != "" {
-			lbl := cur == am ? fmt.tprintf("✓ Atlas's model (%s)", am) : fmt.tprintf("Atlas's model (%s)", am)
-			append(&items, core.Menu_Item{label = lbl, cmd = core.Set_Review_Model{model = am}})
+		append(&items, core.Menu_Item{label = "Same as Atlas (default)", check = cur == "", cmd = core.Set_Review_Model{model = ""}})
+		am := core.agent_model()
+		if am != "" {
+			append(&items, core.Menu_Item{label = fmt.tprintf("Atlas's model (%s)", am), check = cur == am, cmd = core.Set_Review_Model{model = am}})
 		}
-		presets := [3]string{"anthropic/claude-haiku-4-5", "openai/gpt-4.1-mini", "google/gemini-2.5-flash"}
-		for p in presets {
-			if p == core.agent_model() do continue
-			lbl := cur == p ? fmt.tprintf("✓ %s", p) : p
-			append(&items, core.Menu_Item{label = lbl, cmd = core.Set_Review_Model{model = p}})
+		if cur != "" && cur != am {
+			append(&items, core.Menu_Item{label = cur, check = true, cmd = core.Set_Review_Model{model = cur}})
 		}
+		append(&items, core.Menu_Item{sep = true})
 		append(&items, core.Menu_Item{label = "Custom model in Settings…", action = "review_model"})
 	case Menu_Sort:
 		sec := core.Sort_Section(t)

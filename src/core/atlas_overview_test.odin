@@ -64,3 +64,40 @@ atlas_overview_user_only_and_paths :: proc(t: ^testing.T) {
 	atlas_live_state_sync()
 	testing.expect_value(t, state.memory_indexing, false)
 }
+
+@(test)
+rule_pending_startup_refresh_and_missing_file_zeroes_cache :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-rule-startup-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data := fmt.tprintf("%s/data", root)
+	metrics := fmt.tprintf("%s/metrics", data)
+	os.make_directory_all(metrics)
+
+	old_home_root := home_root
+	old_pending := state.atlas_pending
+	defer {
+		home_root = old_home_root
+		state.atlas_pending = old_pending
+		mod_host_reset()
+		_ = rule_pending_count_refresh()
+	}
+
+	home_root = data
+	mod_host_reset()
+
+	// Seed a pending rule proposal on disk before startup refresh.
+	rules_file := fmt.tprintf("%s/instruction-rules.json", metrics)
+	raw := `{"version":1,"proposals":[{"id":"rulep_1","status":"pending","target_kind":"global","target_file":"AGENTS.md","rel_key":"global/AGENTS.md","add_lines":["- check tests"],"remove_lines":[],"evidence":"e","target_friction":"f","baseline_rate":0.1,"why":"w","who":"atlas","safety_loosening":false,"line_delta":1,"created_ts":1,"decided_ts":0,"applied_rule_id":"","diff_summary":""}],"rules":[]}` + "\n"
+	_ = os.write_entire_file(rules_file, transmute([]u8)raw)
+
+	// Startup refresh loads pending rules into cached count and state.atlas_pending.
+	testing.expect_value(t, rule_pending_count_refresh(), 1)
+	atlas_live_state_sync()
+	testing.expect_value(t, state.atlas_pending, 1)
+
+	// Removing the file must zero the cached count even on early return.
+	_ = os.remove(rules_file)
+	testing.expect_value(t, rule_pending_count_refresh(), 0)
+	testing.expect_value(t, rule_pending_count_fast(), 0)
+	atlas_live_state_sync()
+	testing.expect_value(t, state.atlas_pending, 0)
+}

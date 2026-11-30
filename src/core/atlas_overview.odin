@@ -14,13 +14,15 @@ import "core:strings"
 
 Atlas_Overview :: struct {}
 
-// Syncs state.atlas_pending and state.memory_indexing from in-memory state only (zero disk I/O).
+// Syncs state.atlas_pending, state.memory_indexing, and state.memory_sync_gen from in-memory state only (zero disk I/O).
 atlas_live_state_sync :: proc() {
 	pending := mod_pending_count_fast() + rule_pending_count_fast()
 	indexing := memory_sync_is_running()
-	if state.atlas_pending != pending || state.memory_indexing != indexing {
+	sync_gen := memory_sync_completed_gen()
+	if state.atlas_pending != pending || state.memory_indexing != indexing || state.memory_sync_gen != sync_gen {
 		state.atlas_pending = pending
 		state.memory_indexing = indexing
+		state.memory_sync_gen = sync_gen
 		window_state_changed()
 	}
 }

@@ -1464,10 +1464,11 @@ Memory_Sync_State :: struct {
 	last_err:     string, // heap
 	active_job:   ^Memory_Sync_Job,
 	pending_job:  ^Memory_Sync_Job,
-	next_gen:     u64,
-	active_gen:   u64,
-	pending_gen:  u64,
-	waiters:      [dynamic]Memory_Rebuild_Waiter, // heap
+	next_gen:      u64,
+	active_gen:    u64,
+	pending_gen:   u64,
+	completed_gen: u64,
+	waiters:       [dynamic]Memory_Rebuild_Waiter, // heap
 	completed:    [dynamic]Memory_Rebuild_Done,   // heap
 }
 
@@ -1554,6 +1555,7 @@ memory_sync_reset :: proc() {
 	memory_sync.next_gen = 0
 	memory_sync.active_gen = 0
 	memory_sync.pending_gen = 0
+	memory_sync.completed_gen = 0
 	delete(memory_sync.last_db_path, heap)
 	memory_sync.last_db_path = ""
 	delete(memory_sync.last_err, heap)
@@ -1736,6 +1738,7 @@ memory_sync_worker :: proc() {
 		delete(memory_sync.last_err, heap)
 		memory_sync.last_err = err_copy
 		memory_sync.last_stats = stats
+		memory_sync.completed_gen += 1
 		if err_copy == "" {
 			memory_sync.last_done = time.tick_now()
 			memory_sync.last_done_ok = true
@@ -1960,6 +1963,13 @@ memory_sync_is_running :: proc() -> bool {
 	sync.lock(&memory_sync.mu)
 	defer sync.unlock(&memory_sync.mu)
 	return memory_sync.running
+}
+
+// Monotonic counter incremented each time a background memory sync completes (zero disk I/O).
+memory_sync_completed_gen :: proc() -> u64 {
+	sync.lock(&memory_sync.mu)
+	defer sync.unlock(&memory_sync.mu)
+	return memory_sync.completed_gen
 }
 
 // Returns a snapshot of the background memory sync running flag and last known stats (zero disk I/O).

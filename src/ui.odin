@@ -622,6 +622,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	deck_sync() // a session shown again: the Deck view goes (ui_deck.odin)
 	settings_page_sync() // and the Settings page (ui_settings_page.odin)
 	usage_page_sync() // and the Usage page (ui_usage_page.odin)
+	atlas_page_sync() // and the Atlas Control Center (ui_atlas_page.odin)
 	clay.SetLayoutDimensions({w, h})
 	chrome_scroll_flush() // the wheel since the last layout, once (chrome_scroll.odin)
 	clay.BeginLayout()

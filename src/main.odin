@@ -178,6 +178,8 @@ init :: proc "c" () {
 	core.holder_adopt_all()
 	if !core.autotest_active || core.hook_env(.Data_Dir) != "" {
 		core.mod_host_on_startup(core.hc.previous == "crash")
+		_ = core.rule_pending_count_refresh()
+		core.atlas_live_state_sync()
 	}
 	core.harness_no_sudo_sweep(at_quit = false) // no-sudo folders of runs whose Deckhand is gone (harness_install.odin)
 	// Claude's projects (claude_disk.odin), on the Rescan worker, with the saved accounts (added
@@ -738,8 +740,10 @@ event :: proc(e: ^sapp.Event) {
 		ime_cancel()
 		was_palette := palette_is_open()
 		if was_palette do ui_do(core.Set_Focus{""})
-		if state.home_open && state.focus_widget != "agent_input" && !was_palette && core.home_tab() != nil && core.home_tab().status == .Running do ui_do(core.Set_Focus{"agent_input"})
-		else do ui_do(core.Set_Home{open = !state.home_open})
+		if state.home_open && state.focus_widget != "agent_input" && !was_palette && core.home_tab() != nil && core.home_tab().status == .Running {
+			atlas_page.tab = .Chat
+			ui_do(core.Set_Focus{"agent_input"})
+		} else do ui_do(core.Set_Home{open = !state.home_open})
 		return
 	}
 	// ⌘, the Settings page with the keyboard (again: back to the session it

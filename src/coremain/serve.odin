@@ -156,6 +156,8 @@ serve_main :: proc(args: []string) -> int {
 	core.holder_adopt_all()
 	if files {
 		core.mod_host_on_startup(core.hc.previous == "crash")
+		_ = core.rule_pending_count_refresh()
+		core.atlas_live_state_sync()
 	}
 	// the restored current tab is focused (its session starts), as the in-process window does after
 	// its first layout: a window that attaches, or reconnects after a crash, finds it current

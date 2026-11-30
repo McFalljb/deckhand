@@ -61,6 +61,8 @@ Atlas_Hit_Kind :: enum u8 {
 	Mod_Allow_Hide_Rows,
 	Pause_Learning,
 	Pause_Mods,
+	Resume_Learning,
+	Resume_Mods,
 	Mem_Search_Box,
 	Mem_Search_Go,
 	Mem_Rebuild,
@@ -209,7 +211,8 @@ Atlas_Page_State :: struct {
 	tab:                 Atlas_Tab,
 	mouse:               bool, // mouse drag active in Atlas terminal
 	laid_out:            bool,
-	was_indexing:        bool,
+	last_memory_sync_gen: u64,
+	last_atlas_pending:  int,
 	// Overview cache
 	ov_arena:            virtual.Arena,
 	ov_arena_init:       bool,
@@ -270,12 +273,51 @@ atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 	usage_page_off()
 	deck.on = false
 	atlas_page.tab = tab
-	if tab != .Memory do atlas_clear_atlas_focus()
 	if !state.home_open {
 		ui_do(core.Set_Home{open = true})
 	}
+	if tab != .Chat {
+		// Set_Home{open=true} focuses "agent_input"; clear it immediately on non-Chat tabs so
+		// the hidden Atlas terminal cannot capture keyboard input.
+		ui_do(core.Set_Focus{""})
+	}
+	atlas_page.last_memory_sync_gen = state.memory_sync_gen
+	atlas_page.last_atlas_pending = state.atlas_pending
 	atlas_refresh_all()
 	app.redraw = true
+}
+
+// Called from ui_layout BEFORE clay.BeginLayout() so all state sync & refreshes happen outside layout.
+atlas_page_sync :: proc() {
+	if !atlas_page_shown() do return
+	// If anything (Agent_Model_Picker, ⌘J, external caller) focused Atlas's terminal while on a
+	// non-Chat tab, switch to Chat so hidden-terminal focus can never occur.
+	if atlas_page.tab != .Chat && state.focus_widget == "agent_input" {
+		atlas_page.tab = .Chat
+		app.redraw = true
+	}
+	if !atlas_page.overview.loaded {
+		atlas_page.last_memory_sync_gen = state.memory_sync_gen
+		atlas_page.last_atlas_pending = state.atlas_pending
+		atlas_refresh_all()
+		return
+	}
+	if state.atlas_pending != atlas_page.last_atlas_pending {
+		atlas_page.last_atlas_pending = state.atlas_pending
+		atlas_overview_refresh()
+		if atlas_page.tab == .Inbox || atlas_page.tab == .Mods || atlas_page.tab == .Skills_Rules {
+			atlas_mods_refresh()
+			atlas_rules_refresh()
+			atlas_skills_refresh()
+		}
+	}
+	if state.memory_sync_gen != atlas_page.last_memory_sync_gen {
+		atlas_page.last_memory_sync_gen = state.memory_sync_gen
+		atlas_overview_refresh()
+		if atlas_page.mem_searched && strings.trim_space(tf_text(&atlas_page.mem_field)) != "" {
+			atlas_memory_do_search()
+		}
+	}
 }
 
 atlas_page_close :: proc() {
@@ -915,8 +957,7 @@ atlas_status_text :: proc() -> (string, core.Rgba) {
 
 @(private = "file")
 atlas_pending_count :: proc() -> int {
-	if atlas_page.overview.loaded do return max(state.atlas_pending, atlas_page.overview.total_pending)
-	return state.atlas_pending
+	return state.atlas_pending + atlas_page.overview.draft_skills
 }
 
 @(private = "file")
@@ -1063,20 +1104,6 @@ atlas_sidebar_health_card :: proc(w: f32) {
 
 atlas_page_layout :: proc() {
 	atlas_page.laid_out = true
-	if !atlas_page.overview.loaded {
-		atlas_refresh_all()
-	}
-
-	// Auto-refresh overview & active search when background memory indexing finishes.
-	now_idx := state.memory_indexing
-	if atlas_page.was_indexing && !now_idx {
-		atlas_overview_refresh()
-		if atlas_page.mem_searched && strings.trim_space(tf_text(&atlas_page.mem_field)) != "" {
-			atlas_memory_do_search()
-		}
-	}
-	atlas_page.was_indexing = now_idx
-
 	th := theme()
 	centre_w := centre_width()
 	content_w := max(f32(200), centre_w - px(2 * SP_4))
@@ -1317,7 +1344,7 @@ atlas_tab_inbox :: proc(w: f32) {
 				msg := ov.rev_tripped ? fmt.tprintf("Learning breaker tripped (%d/%d undone in 7d)", ov.rev_reverted, ov.rev_total) : "Atlas learning is paused"
 				clay.TextDynamic(clip(msg, max(f32(80), w - px(160)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 				spacer()
-				atlas_pill_btn(clay.ID("atlas_inb_res_learn"), "Resume Learning", {what = .Pause_Learning}, active = true, warn = true)
+				atlas_pill_btn(clay.ID("atlas_inb_res_learn"), "Resume Learning", {what = .Resume_Learning}, active = true, warn = true)
 			}
 		}
 		if ov.mod_tripped || state.settings.mods_paused {
@@ -1325,7 +1352,7 @@ atlas_tab_inbox :: proc(w: f32) {
 				msg := ov.mod_tripped ? fmt.tprintf("Mod breaker tripped (%d/%d undone in 7d)", ov.mod_reverted, ov.mod_total) : "Lua mods are paused"
 				clay.TextDynamic(clip(msg, max(f32(80), w - px(160)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 				spacer()
-				atlas_pill_btn(clay.ID("atlas_inb_res_mods"), "Resume Mods", {what = .Pause_Mods}, active = true, warn = true)
+				atlas_pill_btn(clay.ID("atlas_inb_res_mods"), "Resume Mods", {what = .Resume_Mods}, active = true, warn = true)
 			}
 		}
 
@@ -1855,8 +1882,8 @@ atlas_page_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("atlas_term")) do return Hit_Atlas{what = .Term}
 	case .Inbox:
 		if clay.PointerOver(clay.ID("atlas_inbox_refresh")) do return Hit_Atlas{what = .Ledger_Refresh}
-		if clay.PointerOver(clay.ID("atlas_inb_res_learn")) do return Hit_Atlas{what = .Pause_Learning}
-		if clay.PointerOver(clay.ID("atlas_inb_res_mods")) do return Hit_Atlas{what = .Pause_Mods}
+		if clay.PointerOver(clay.ID("atlas_inb_res_learn")) do return Hit_Atlas{what = .Resume_Learning}
+		if clay.PointerOver(clay.ID("atlas_inb_res_mods")) do return Hit_Atlas{what = .Resume_Mods}
 		if clay.PointerOver(clay.ID("atlas_inb_review")) do return Hit_Atlas{what = .Review_Run}
 		if clay.PointerOver(clay.ID("atlas_inb_curator_run")) do return Hit_Atlas{what = .Curator_Run}
 		if clay.PointerOver(clay.ID("atlas_inb_curator_open")) do return Hit_Atlas{what = .Curator_Report_Open}
@@ -1952,6 +1979,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Open_Inbox:
 		atlas_page_open(.Inbox)
 	case .Model:
+		atlas_page.tab = .Chat
 		action_run("agent_model")
 	case .Start:
 		ui_do(core.Start_Home{})
@@ -1990,6 +2018,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_overview_refresh()
 	case .Pause_Mods:
 		ui_do(core.Set_Mods_Paused{paused = !state.settings.mods_paused})
+		atlas_overview_refresh()
+	case .Resume_Learning:
+		ui_do(core.Set_Learning_Paused{paused = false})
+		atlas_overview_refresh()
+	case .Resume_Mods:
+		ui_do(core.Set_Mods_Paused{paused = false})
 		atlas_overview_refresh()
 	case .Mem_Search_Box:
 		ui_do(core.Set_Focus{"atlas_memory_search"})

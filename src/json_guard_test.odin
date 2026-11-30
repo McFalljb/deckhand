@@ -700,6 +700,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/mod_host.odin", "mod_state_load", "jg.parse_string", "", ""}, // <data_dir>/mod-state.json (0600, MOD_STATE_MAX)
 		{"src/core/harness_overlay.odin", "overlay_store_load_locked", "jg.parse_string", "", ""}, // <data_dir>/harness-overlays.json (0600, HARNESS_OVERLAYS_MAX_BYTES)
 		{"src/core/review_loop.odin", "review_budget_load", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-budget.json (0600, REVIEW_BUDGET_FILE_MAX)
+		{"src/core/review_loop.odin", "review_parse_proposals", "jg.unmarshal_string", "", ""}, // review runner stdout proposals (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/skills.odin", "skills_stats_load_locked", "jg.parse_string", "", ""}, // local metrics/skill-stats.json (0600, size-capped)
 		{"src/core/instruction_rules.odin", "rule_store_load_locked", "jg.parse_string", "", ""}, // local metrics/instruction-rules.json (0600, RULE_STORE_MAX_BYTES)
 		{"src/core/curator.odin", "curator_state_load_locked", "jg.parse_string", "", ""}, // local metrics/curator-state.json (0600, CURATOR_STATE_MAX_BYTES)

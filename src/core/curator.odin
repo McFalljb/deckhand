@@ -94,6 +94,126 @@ curator_ensure_prompt_seeded :: proc(allocator := context.temp_allocator) -> (pa
 	return abs, seeded, ""
 }
 
+// ---- opt-in weekly curator job (<jobs_folder>/atlas-weekly-curator.md) ----
+
+CURATOR_JOB_FILENAME :: "atlas-weekly-curator.md"
+CURATOR_JOB_ID :: "atlas-weekly-curator"
+CURATOR_JOB_SCHEDULE :: "0 9 * * 0" // Sunday 09:00 local time
+
+@(private = "file")
+curator_job_seeded_marker_path :: proc(allocator := context.temp_allocator) -> string {
+	mdir := skills_metrics_dir(context.temp_allocator)
+	if mdir == "" do return ""
+	return fmt.aprintf("%s/curator-job-seeded", mdir, allocator = allocator)
+}
+
+@(private = "file")
+curator_weekly_job_note :: proc(notes_root, date_str: string, allocator := context.temp_allocator) -> string {
+	root := strings.trim_right(notes_root, "/")
+	prompt_ref := fmt.tprintf("%s/prompts/curator.md", root)
+	report_ref := fmt.tprintf("%s/memory/curator-latest.md", root)
+	return fmt.aprintf(`---
+type: job
+project: atlas
+date: %s
+status: active
+summary: "Atlas Weekly Curator"
+tags: [job, atlas, curator]
+updated_by: deckhand
+id: %s
+enabled: false
+schedule: %s
+folder: %s
+for_project: atlas
+access: read
+notify: always
+---
+# Atlas Weekly Curator
+
+## Prompt
+Use your ` + "`read`" + ` tool to read ` + "`%s`" + ` (your curation guidelines) and the freshly generated deterministic report at ` + "`%s`" + `, then summarize the weekly findings and recommended next actions:
+- Review 7-day undo rates across memory, skills, mods, and prompts, highlighting high-undo areas.
+- Summarize recurring papercut clusters and friction hotspots.
+- Inspect cross-harness drift warnings (duplicates, contradictions, and over-budget instruction files).
+- Review instruction rule pruning candidates (90-day uncited or non-improving friction rates).
+- Review 14-day stale and 30-day archive candidates for unused agent skills and mods (never touch user-authored, pinned, or locked items).
+- Remind the user that archival lifecycle updates can be applied locally via ` + "`deckhand curator report --apply-archival`" + `.
+- End with ` + "`## Summary`" + ` and, if any local approval or cleanup action is recommended, ` + "`## Needs you`" + `.
+
+## Recent runs
+%s
+`, date_str, CURATOR_JOB_ID, yaml_quote(CURATOR_JOB_SCHEDULE), yaml_quote(notes_root), prompt_ref, report_ref, RECENT_MARKER, allocator = allocator)
+}
+
+// Seeds the opt-in (enabled: false) weekly curator job note once per data directory.
+// Also ensures <notes_root>/prompts/curator.md is seeded so the job prompt always resolves.
+// Records a one-time 0600 marker at <data_dir>/metrics/curator-job-seeded so deleting
+// the job note intentionally never resurrects it, and never overwrites an existing note.
+curator_ensure_job_seeded :: proc(allocator := context.temp_allocator) -> (path: string, seeded: bool, err: string) {
+	notes_root := memory_notes_root_dir(context.temp_allocator)
+	jobs_dir_raw := folder_of(.Jobs)
+	mdir_raw := skills_metrics_dir(context.temp_allocator)
+	if notes_root == "" || jobs_dir_raw == "" || mdir_raw == "" {
+		return "", false, ""
+	}
+
+	_, _, perr := curator_ensure_prompt_seeded(context.temp_allocator)
+	if perr != "" do return "", false, perr
+
+	sync.lock(&curator_mu)
+	defer sync.unlock(&curator_mu)
+
+	marker_path := curator_job_seeded_marker_path(context.temp_allocator)
+	_, marker_exists, merr := memory_read_text_nofollow(marker_path)
+	if merr != "" do return "", false, merr
+	if marker_exists do return "", false, ""
+
+	jobs_dir, jderr := memory_ensure_dir_nofollow(jobs_dir_raw)
+	if jderr != "" do return "", false, jderr
+	mdir, mderr := memory_ensure_dir_nofollow(mdir_raw)
+	if mderr != "" do return "", false, mderr
+
+	abs := fmt.aprintf("%s/%s", jobs_dir, CURATOR_JOB_FILENAME, allocator = allocator)
+	_, note_exists, rerr := memory_read_text_nofollow(abs)
+	if rerr != "" do return "", false, rerr
+
+	if !note_exists {
+		note_text := curator_weekly_job_note(notes_root, memory_today_utc(), context.temp_allocator)
+		if wok, werr := memory_write_atomic(jobs_dir, abs, note_text); !wok {
+			return "", false, werr
+		}
+		seeded = true
+	}
+
+	real_marker := fmt.tprintf("%s/curator-job-seeded", mdir)
+	if mok, mwerr := memory_write_atomic(mdir, real_marker, "1\n"); !mok {
+		return abs, seeded, mwerr
+	}
+	return abs, seeded, ""
+}
+
+// Atomically writes `report_md` to <notes_root>/memory/curator-latest.md (0600, O_NOFOLLOW).
+@(private = "file")
+curator_write_report_md :: proc(report_md: string, allocator := context.temp_allocator) -> (path: string, ok: bool, err: string) {
+	mem_dir_raw := memory_store_dir(context.temp_allocator)
+	if mem_dir_raw == "" do return "", false, "notes root is not configured"
+	mem_dir, derr := memory_ensure_dir_nofollow(mem_dir_raw)
+	if derr != "" do return "", false, derr
+	abs := fmt.aprintf("%s/curator-latest.md", mem_dir, allocator = allocator)
+	wok, werr := memory_write_atomic(mem_dir, abs, report_md)
+	if !wok do return "", false, werr
+	return abs, true, ""
+}
+
+// Runs the deterministic curator report (apply_archival = false, record_run = false) and atomically writes
+// <notes_root>/memory/curator-latest.md (0600, O_NOFOLLOW) for read-only curator job runs without
+// consuming the first-run report-only guard.
+curator_write_latest_report :: proc(allocator := context.temp_allocator) -> (path: string, ok: bool, err: string) {
+	rep, rerr := curator_build_report(apply_archival = false, now_ts = 0, allocator = context.temp_allocator, record_run = false)
+	if rerr != "" do return "", false, rerr
+	return curator_write_report_md(rep.report_md, allocator)
+}
+
 // ---- curator run state (<data_dir>/metrics/curator-state.json) ----
 
 @(private = "file")
@@ -288,6 +408,7 @@ curator_build_report :: proc(
 	apply_archival: bool,
 	now_ts: i64 = 0,
 	allocator := context.temp_allocator,
+	record_run := true,
 ) -> (rep: Curator_Report_Data, err: string) {
 	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
 	rep.generated_ts = now
@@ -311,12 +432,14 @@ curator_build_report :: proc(
 	sync.lock(&curator_mu)
 	run_st := curator_state_load_locked()
 	is_first_run := run_st.run_count == 0
-	do_apply := apply_archival && !is_first_run
+	do_apply := record_run && apply_archival && !is_first_run
 	rep.first_run_report_only = is_first_run
 	rep.applied_archival = do_apply
-	run_st.run_count += 1
-	run_st.last_run_ts = now
-	curator_state_save_locked(run_st)
+	if record_run {
+		run_st.run_count += 1
+		run_st.last_run_ts = now
+		curator_state_save_locked(run_st)
+	}
 	sync.unlock(&curator_mu)
 
 	// 1. Ledger & undo metrics over last 7 days broken down by Ledger_Kind.
@@ -556,6 +679,7 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 
 	rep, err := curator_build_report(c.apply_archival, 0, context.temp_allocator)
 	if err != "" do return fail(err), false
+	_, _, _ = curator_write_report_md(rep.report_md)
 
 	drift_warnings := len(rep.drift_report.duplicates) + len(rep.drift_report.contradictions) + len(rep.drift_report.over_budget)
 

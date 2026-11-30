@@ -2198,15 +2198,27 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   use a user-editable `<notes root>/prompts/review.md` (tracked in the ledger as `.Prompt` and
   protected from agent edits), enforce a rolling 24h token budget
   (`<data_dir>/metrics/review-budget.json`), and auto-pause learning with a notification if the
-  7-day agent undo rate exceeds 30%. Learned instruction rules (`rule_list`, `rule_propose`,
+  7-day agent undo rate exceeds 30%. In production, `review_run` and automatic idle/close triggers
+  dispatch an asynchronous, single-concurrency `pi --no-session --print --no-tools --no-mcp --exclude-tools mcp__*`
+  runner (no tools, no extensions, no socket credentials); Deckhand core harvests its fenced JSON
+  proposals (`lessons` and `skills`) on the core thread and applies them through `memory_write` and
+  `skill_write` under the Safety Dial and write scans, writing `0600` artifacts (`prompt.md`,
+  `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
+  `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.
+  Learned instruction rules (`rule_list`, `rule_propose`,
   `rule_approve`, `rule_prune`, `rule_drift_lint`) manage global (`<notes root>/instructions/`)
   and registered project `CLAUDE.md`/`AGENTS.md` files under strict 5/week proposal caps,
-  150/200-line net-zero budgets, 90-day uncited / measured non-improving friction pruning, cross-harness drift
+  150/200-line net-zero budgets, 90-day uncited / automatic post-rule friction re-measurement
+  (computing observed weekly rates from `<notes root>/memory/papercuts/` after 14+ days when
+  post-rule papercuts are active, scoped to the rule's project for project rules), cross-harness drift
   linting, and mandatory local approval + warning highlights whenever a proposal loosens a safety
   constraint (even under Safety Dial `free`). Weekly curation (`curator_report`, seeded at
   `<notes root>/prompts/curator.md`) summarizes 7-day undo rates, papercut clusters, drift
-  warnings, rule pruning candidates, and 14d stale / 30d archival of unused agent skills
-  (report-only by default and on first run; never touches user, pinned, or locked skills).
+  warnings, rule pruning candidates, and 14d stale / 30d archival of unused agent skills & mods
+  (report-only by default and on first run; never touches user, pinned, or locked items), and
+  seeds an opt-in weekly job note (`<jobs folder>/atlas-weekly-curator.md`, `enabled: false`,
+  Sunday 09:00) once per data directory (tracked via `<data_dir>/metrics/curator-job-seeded` so
+  deleting the note never resurrects it).
 - **Session-note reminder** (`notes`, off by default): reminds the session to update its session
   note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see
   [Your folders](#your-folders)). Useful only if you keep session notes.

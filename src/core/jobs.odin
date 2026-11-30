@@ -424,6 +424,11 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if v, ok := c.fail_pause.?; ok do l.fail_pause = max(v, 1)
 		return {ok = true}, l^ != old
 	case Jobs_Sync:
+		if !ODIN_TEST && !autotest_active && memory_notes_root_dir(context.temp_allocator) != "" {
+			if _, seeded, _ := curator_ensure_job_seeded(context.temp_allocator); seeded {
+				jobs_scan(true)
+			}
+		}
 		return {ok = true}, jobs_rows_build()
 	case Jobs_Tick:
 		jobs_tick()
@@ -1041,7 +1046,7 @@ job_pi_path :: proc() -> string {
 	return pi_managed_path()
 }
 
-@(private = "file")
+@(private = "package")
 jobs_env_path :: proc() -> string {
 	if p := state.settings.jobs_path; p != "" do return p
 	if p, _ := env_lookup(child_base_env(), "PATH"); p != "" do return p // refreshed (login_env.odin), else ours
@@ -1144,6 +1149,9 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	if j.def.access == .Read do append(&env, "PI_KIT_READONLY=1")
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", j.def.id), fmt.tprintf("DECKHAND_RUN=%s", name), fmt.tprintf("DECKHAND_RUN_DIR=%s", dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(scheduled))}
 	append(&env, ..env_with_legacy(run_env)) // and their PI_DESK_ twins (env_names.odin)
+	if j.def.id == CURATOR_JOB_ID {
+		_, _, _ = curator_write_latest_report()
+	}
 	if pi == "" || !run_spawn(r, argv[:], env[:], j.def.folder, fmt.tprintf("%s/stderr.log", dir)) {
 		r.spawn_error = strings.clone(pi == "" ? JOBS_NEED_PI : "could not start pi")
 		r.exit_code = -1

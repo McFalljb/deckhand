@@ -144,6 +144,19 @@ nightly canary and CI on macOS.
 - ✅ Atlas: pi's TUI in a drawer (⌘J), the desk tools, its own model and prompt.
 - ✅ Jobs and memory ([ATLAS.md](ATLAS.md)): job notes in the main folder, run by the core on
   their schedule, also with the window closed.
+- ✅ Atlas self-improvement loop ([#192](https://github.com/McFalljb/deckhand/issues/192)): shared
+  provenance ledger with one-click undo, Safety Dial (`strict`/`balanced`/`free`), cross-harness
+  memory & FTS5 search, shared skills with static linter and usage tracking, wired async
+  end-of-session review runner (deterministic digest, toolless `--no-tools` JSON proposals applied
+  by Deckhand core through `memory_write`/`skill_write` under the Safety Dial,
+  24h token budget, >30% undo circuit breaker), learned instruction rules with line budgets,
+  safety-loosening gate, cross-harness drift lint, automatic post-rule friction re-measurement, and
+  opt-in weekly curator job (`atlas-weekly-curator.md`).
+- ✅ Safe Lua mods & harness overlays ([#191](https://github.com/McFalljb/deckhand/issues/191)):
+  supervised Lua mod host, hash-pinned local approval, 3-error auto-blame, UI surfaces (session
+  panels, top bar pills, rate-limited notifications, sidebar/file-tree styling, dogfood mods),
+  20-mod agent cap, usage & before/after metric tracking, 30-day unused mod archival, >30% weekly
+  mod undo circuit breaker, and cross-harness rule overlays.
 - ✅ Settings: the Settings page (⌘,) with search, and Quick settings in the gear (0.4.0; it
   replaced the Settings tab), agents' files by an allowlist; hot reload (G11), the Markdown tab (G4).
 - 🔨 Changes tab: stage, discard, commit, review. Not yet: merge, push, per-hunk staging.

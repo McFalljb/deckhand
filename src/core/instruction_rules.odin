@@ -32,6 +32,7 @@ import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -119,12 +120,13 @@ Tracked_Rule :: struct {
 	project_id:      u64,
 	rel_key:         string,
 	lines:           []string,
-	target_friction: string,
-	baseline_rate:   f64,
-	current_rate:    f64,
-	applied_ts:      i64,
-	last_cited_ts:   i64,
-	status:          string, // "active" | "pruned"
+	target_friction:    string,
+	baseline_rate:      f64,
+	current_rate:       f64,
+	rate_auto_measured: bool,
+	applied_ts:         i64,
+	last_cited_ts:      i64,
+	status:             string, // "active" | "pruned"
 }
 
 Rule_Store_Data :: struct {
@@ -682,12 +684,13 @@ rule_store_load_locked :: proc(allocator := context.temp_allocator) -> (store: R
 				project_id      = u64(max(rule_json_i64(o, "project_id"), 0)),
 				rel_key         = rule_json_str(o, "rel_key", allocator),
 				lines           = rule_json_str_slice(o, "lines", allocator),
-				target_friction = rule_json_str(o, "target_friction", allocator),
-				baseline_rate   = rule_json_f64(o, "baseline_rate"),
-				current_rate    = cr,
-				applied_ts      = rule_json_i64(o, "applied_ts"),
-				last_cited_ts   = rule_json_i64(o, "last_cited_ts"),
-				status          = rule_json_str(o, "status", allocator),
+				target_friction    = rule_json_str(o, "target_friction", allocator),
+				baseline_rate      = rule_json_f64(o, "baseline_rate"),
+				current_rate       = cr,
+				rate_auto_measured = rule_json_bool(o, "rate_auto_measured"),
+				applied_ts         = rule_json_i64(o, "applied_ts"),
+				last_cited_ts      = rule_json_i64(o, "last_cited_ts"),
+				status             = rule_json_str(o, "status", allocator),
 			})
 		}
 	}
@@ -738,8 +741,8 @@ rule_write_tracked_json :: proc(b: ^strings.Builder, r: Tracked_Rule) {
 	strings.write_string(b, `,"rel_key":`); json_quote(b, r.rel_key)
 	strings.write_string(b, `,"lines":`); rule_write_str_array(b, r.lines)
 	strings.write_string(b, `,"target_friction":`); json_quote(b, r.target_friction)
-	fmt.sbprintf(b, `,"baseline_rate":%.4f,"current_rate":%.4f,"applied_ts":%d,"last_cited_ts":%d`,
-		r.baseline_rate, r.current_rate, r.applied_ts, r.last_cited_ts)
+	fmt.sbprintf(b, `,"baseline_rate":%.4f,"current_rate":%.4f,"rate_auto_measured":%v,"applied_ts":%d,"last_cited_ts":%d`,
+		r.baseline_rate, r.current_rate, r.rate_auto_measured, r.applied_ts, r.last_cited_ts)
 	strings.write_string(b, `,"status":`); json_quote(b, r.status)
 	strings.write_byte(b, '}')
 }
@@ -924,6 +927,109 @@ rule_refresh_citations_from_index :: proc(store: ^Rule_Store_Data) -> bool {
 	return dirty
 }
 
+// ---- automatic post-rule friction re-measurement from papercuts ----
+
+@(private = "file")
+rule_parse_ymd_end_of_day_utc :: proc(date: string) -> (ts: i64, ok: bool) {
+	if len(date) != 10 || date[4] != '-' || date[7] != '-' do return 0, false
+	y, ok1 := strconv.parse_int(date[0:4], 10)
+	m, ok2 := strconv.parse_int(date[5:7], 10)
+	d, ok3 := strconv.parse_int(date[8:10], 10)
+	if !ok1 || !ok2 || !ok3 do return 0, false
+	if m < 1 || m > 12 || d < 1 || d > days_in_month(y, m) do return 0, false
+	return i64(days_from_civil(y, m, d)) * 86400 + 86399, true
+}
+
+@(private = "file")
+rule_papercut_matches_friction :: proc(pc: Papercut_Entry, target_friction: string) -> bool {
+	tf := strings.to_lower(strings.trim_space(target_friction), context.temp_allocator)
+	if tf == "" do return false
+	combined := strings.to_lower(fmt.tprintf("%s %s %s/%s %s %s %s %s",
+		pc.target_kind, pc.target_name, pc.target_kind, pc.target_name,
+		pc.what_tried, pc.expected, pc.actual, pc.suggested_fix), context.temp_allocator)
+	if rule_contains_word_or_phrase(combined, tf, exact_right = true) do return true
+	// Fallback: all significant tokens in target_friction appear on word boundaries in the papercut text.
+	toks := rule_tokenize(tf, drop_stop = true, allocator = context.temp_allocator)
+	if len(toks) == 0 do return false
+	for tok in toks {
+		if !rule_contains_word_or_phrase(combined, tok, exact_right = true) do return false
+	}
+	return true
+}
+
+// Re-measures post-rule friction rates from recorded papercuts under <notes_root>/memory/papercuts/.
+// Leaves unmeasured (-1.0) and hand-set (>= 0, !rate_auto_measured) rates untouched when no matching
+// scoped papercuts exist after r.applied_ts (preventing false positives).
+@(private = "file")
+rule_refresh_friction_rates :: proc(store: ^Rule_Store_Data, now: i64) -> bool {
+	mem_dir := memory_store_dir()
+	if mem_dir == "" do return false
+
+	entries := papercut_read_entries(mem_dir, "", "", context.temp_allocator)
+	if len(entries) == 0 do return false
+
+	entry_ts := make([]i64, len(entries), context.temp_allocator)
+	latest_papercut_ts: i64 = 0
+	for e, i in entries {
+		if ts, ok := rule_parse_ymd_end_of_day_utc(e.date); ok {
+			entry_ts[i] = ts
+			if ts > latest_papercut_ts do latest_papercut_ts = ts
+		}
+	}
+	if latest_papercut_ts == 0 do return false
+
+	min_age_secs := i64(RULE_FRICTION_MIN_AGE_DAYS) * 86400
+	dirty := false
+	for &r in store.rules {
+		if r.status != "active" || r.baseline_rate <= 0 do continue
+		if r.applied_ts <= 0 || now - r.applied_ts < min_age_secs do continue
+		// No papercut reporting has occurred after this rule was applied: leave current_rate untouched.
+		if latest_papercut_ts < r.applied_ts do continue
+
+		proj_label := ""
+		proj_name := ""
+		if r.target_kind == "project" {
+			proj, found := rule_find_project(r.project_id)
+			if !found do continue // unregistered project: never match other projects' papercuts
+			proj_label = memory_sanitize_tag(memory_project_label(proj.cwd))
+			proj_name = memory_sanitize_tag(proj.name)
+			if proj_label == "" && proj_name == "" do continue
+		}
+
+		matches := 0
+		has_scoped_post_papercut := false
+		for e, i in entries {
+			if entry_ts[i] < r.applied_ts do continue
+			if r.target_kind == "project" {
+				if e.project == "" do continue
+				same_proj := (proj_label != "" && strings.equal_fold(e.project, proj_label)) ||
+					(proj_name != "" && strings.equal_fold(e.project, proj_name))
+				if !same_proj do continue
+			}
+			has_scoped_post_papercut = true
+			if rule_papercut_matches_friction(e, r.target_friction) {
+				matches += 1
+			}
+		}
+		if !has_scoped_post_papercut do continue
+
+		// Never overwrite a hand-set current_rate >= 0 with 0.0 just because an unrelated papercut existed.
+		if matches == 0 && r.current_rate >= 0 && !r.rate_auto_measured {
+			continue
+		}
+
+		weeks := f64(now - r.applied_ts) / (7.0 * 86400.0)
+		if weeks <= 0 do continue
+		observed_rate := f64(matches) / weeks
+		if r.current_rate < 0 || !r.rate_auto_measured || math.abs(r.current_rate - observed_rate) > 1e-6 {
+			r.current_rate = observed_rate
+			r.rate_auto_measured = true
+			dirty = true
+		}
+	}
+	return dirty
+}
+
 // ---- 90-day & friction-rate pruning ----
 
 rule_find_prune_candidates :: proc(
@@ -940,8 +1046,11 @@ rule_find_prune_candidates :: proc(
 	store, lerr := rule_store_load_locked(context.temp_allocator)
 	if lerr != "" do return candidates, lerr
 
-	// Best-effort refresh of last_cited_ts from FTS5 memory index before evaluating uncited_90d.
-	if rule_refresh_citations_from_index(&store) {
+	// Best-effort refresh of last_cited_ts from FTS5 memory index and post-rule friction rates
+	// from recorded papercuts before evaluating pruning candidates.
+	dirty := rule_refresh_citations_from_index(&store)
+	if rule_refresh_friction_rates(&store, now) do dirty = true
+	if dirty {
 		_, _ = rule_store_save_locked(&store)
 	}
 

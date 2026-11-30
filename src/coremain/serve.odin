@@ -162,7 +162,11 @@ serve_main :: proc(args: []string) -> int {
 	core.persist_after_layout(skip = false)
 	core.harness_no_sudo_sweep(at_quit = false)
 	if core.claude_startup_rescan_due() do core.run_command(core.Rescan{}, {kind = .Internal})
-	if files && !core.setup_due() do core.chats_instructions_ensure(core.date_stamp())
+	if files && !core.setup_due() {
+		core.chats_instructions_ensure(core.date_stamp())
+		if !core.autotest_active do _, _, _ = core.curator_ensure_job_seeded()
+	}
+	core.review_install_jobs_launcher()
 	core.update_from_window = true // the bundle it replaces is its window's (update.odin)
 	core.update_init()
 	core.core_loop_start()
@@ -318,6 +322,7 @@ serve_stop :: proc(run: string) {
 	core.web_stop() // no more browsers: the listener goes (its link with the window door, below)
 	core.socket_stop()
 	core.jobs_shutdown()
+	core.review_shutdown()
 	core.mod_host_flush_metrics()
 	core.memory_sync_shutdown()
 	core.close_all()

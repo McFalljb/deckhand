@@ -121,7 +121,7 @@ days_in_month :: proc(y, m: int) -> int {
 }
 
 // Days since 1970-01-01 of a civil date (Howard Hinnant's days_from_civil).
-@(private = "file")
+@(private = "package")
 days_from_civil :: proc(y_, m, d: int) -> int {
 	y := m <= 2 ? y_ - 1 : y_
 	era := (y >= 0 ? y : y - 399) / 400

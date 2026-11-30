@@ -800,3 +800,421 @@ review_budget_fail_closed_idle_throttle_and_signal_precision :: proc(t: ^testing
 	r_sym, _ := review_run_apply(Review_Run{session_id = "s-b2", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expect(t, !r_sym.ok, "symlink budget file must fail closed")
 }
+
+@(test)
+review_jobs_launcher_async_artifacts_concurrency_and_shutdown :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// Transcript with a clear user preference signal.
+	tr_path := fmt.tprintf("%s/launcher-session.jsonl", env.claude_dir)
+	tr_body := strings.join({
+		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Please always use rg instead of grep in this repo."}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Will do."}]}}`,
+	}, "\n", context.temp_allocator)
+	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
+
+	// Install the production jobs launcher.
+	review_install_jobs_launcher()
+
+	// 1. In test_mode() with pi_path == "", preflight must fail closed BEFORE charging budget.
+	old_script, had_script := os.lookup_env("DECKHAND_SCRIPT", context.temp_allocator)
+	os.set_env("DECKHAND_SCRIPT", "review-launcher-test")
+	state.settings.pi_path = ""
+	r_no_pi, _ := review_run_apply(Review_Run{session_id = "s-nopi", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	if had_script do os.set_env("DECKHAND_SCRIPT", old_script)
+	else do os.unset_env("DECKHAND_SCRIPT")
+	testing.expect(t, !r_no_pi.ok, "test_mode without pi_path must fail closed")
+	testing.expect(t, strings.contains(r_no_pi.error, "pi"), r_no_pi.error)
+	used_after_nopi, berr_nopi := review_budget_used_24h()
+	testing.expect_value(t, berr_nopi, "")
+	testing.expect_value(t, used_after_nopi, 0)
+
+	// 2. Fake pi script: records argv, stdin, and verifies DECKHAND_SOCKET/DECKHAND_TOKEN are NOT set.
+	fake_pi := fmt.tprintf("%s/fake-pi.sh", env.root)
+	fake_script := `#!/bin/sh
+printf '%s\n' "$@" > "$DECKHAND_RUN_DIR/argv.txt"
+printf 'SOCKET=%s\nTOKEN=%s\n' "$DECKHAND_SOCKET" "$DECKHAND_TOKEN" > "$DECKHAND_RUN_DIR/env.txt"
+cat > "$DECKHAND_RUN_DIR/stdin.txt"
+printf '\140\140\140json\n{"lessons":[],"skills":[]}\n\140\140\140\n'
+printf 'diag: ok\n' >&2
+`
+	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
+	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = fake_pi
+
+	// 2a. Fail closed when pi version is older than PI_READONLY_MIN_PI (1.0.4) — budget stays 0!
+	old_pi_ver := state.reload.pi_version
+	state.reload.pi_version = "0.9.0"
+	r_old_pi, _ := review_run_apply(Review_Run{session_id = "s-oldpi", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	state.reload.pi_version = old_pi_ver
+	testing.expect(t, !r_old_pi.ok, "pi < 1.0.4 must fail closed")
+	testing.expect(t, strings.contains(r_old_pi.error, PI_READONLY_MIN_PI), r_old_pi.error)
+	used_after_oldpi, berr_oldpi := review_budget_used_24h()
+	testing.expect_value(t, berr_oldpi, "")
+	testing.expect_value(t, used_after_oldpi, 0)
+
+	// 2b. Works WITHOUT an active Deckhand socket (pure text-in, JSON-out).
+	testing.expect(t, !socket_running(), "socket does not need to be running")
+
+	r_ok, _ := review_run_apply(Review_Run{session_id = "s-fake-1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r_ok.ok, "review_run with fake pi failed: %s", r_ok.error)
+	testing.expect(t, strings.contains(r_ok.data, `"launched":true`), r_ok.data)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "fake pi review run must finish, harvest, and reap cleanly")
+
+	// Locate the created run directory under <data_dir>/jobs/atlas-review/runs/<stamp>/.
+	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
+	entries, derr := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expectf(t, derr == nil && len(entries) == 1, "expected 1 run dir under %s, got %d (err=%v)", runs_dir, len(entries), derr)
+	run_dir := entries[0].fullpath
+
+	// Verify prompt.md, summary.md, stderr.log, meta.json, applied.json contents and 0600 mode.
+	prompt_bytes, perr := os.read_entire_file(fmt.tprintf("%s/prompt.md", run_dir), context.temp_allocator)
+	testing.expect(t, perr == nil, "prompt.md must exist")
+	testing.expect(t, strings.contains(string(prompt_bytes), "Atlas End-of-Session Review Prompt"), "prompt.md must include review instructions")
+	testing.expect(t, strings.contains(string(prompt_bytes), "## Required Output Format"), "prompt.md must include REVIEW_OUTPUT_CONTRACT")
+	testing.expect(t, strings.contains(string(prompt_bytes), REVIEW_DIGEST_FENCE_START), "prompt.md must include data-fenced digest")
+
+	stdin_bytes, sierr := os.read_entire_file(fmt.tprintf("%s/stdin.txt", run_dir), context.temp_allocator)
+	testing.expect(t, sierr == nil, "fake pi must receive prompt.md on stdin")
+	testing.expect_value(t, string(stdin_bytes), string(prompt_bytes))
+
+	argv_bytes, aerr := os.read_entire_file(fmt.tprintf("%s/argv.txt", run_dir), context.temp_allocator)
+	testing.expect(t, aerr == nil, "argv.txt must exist")
+	argv_s := string(argv_bytes)
+	for want in ([]string{
+		"--no-session", "--print", "--no-tools", "--no-mcp",
+		"--exclude-tools", "mcp__*",
+		"--model", REVIEW_DEFAULT_MODEL,
+	}) {
+		testing.expectf(t, strings.contains(argv_s, want), "expected arg %q in %q", want, argv_s)
+	}
+	testing.expect(t, !strings.contains(argv_s, "\n-e\n") && !strings.has_prefix(argv_s, "-e\n"), "no -e extension flags allowed")
+	testing.expect(t, !strings.contains(argv_s, "--tools"), "no --tools flag allowed (must use --no-tools)")
+
+	env_bytes, enverr := os.read_entire_file(fmt.tprintf("%s/env.txt", run_dir), context.temp_allocator)
+	testing.expect(t, enverr == nil, "env.txt must exist")
+	env_s := string(env_bytes)
+	testing.expect(t, strings.contains(env_s, "SOCKET=\n"), env_s)
+	testing.expect(t, strings.contains(env_s, "TOKEN=\n"), env_s)
+
+	sum_bytes, serr := os.read_entire_file(fmt.tprintf("%s/summary.md", run_dir), context.temp_allocator)
+	testing.expect(t, serr == nil && strings.contains(string(sum_bytes), `"lessons":[]`), string(sum_bytes))
+
+	err_bytes, eerr := os.read_entire_file(fmt.tprintf("%s/stderr.log", run_dir), context.temp_allocator)
+	testing.expect(t, eerr == nil && strings.contains(string(err_bytes), "diag: ok"), string(err_bytes))
+
+	meta_bytes, merr := os.read_entire_file(fmt.tprintf("%s/meta.json", run_dir), context.temp_allocator)
+	testing.expect(t, merr == nil, "meta.json must exist")
+	testing.expect(t, strings.contains(string(meta_bytes), `"status":"ok"`), string(meta_bytes))
+	testing.expect(t, strings.contains(string(meta_bytes), `"exit_code":0`), string(meta_bytes))
+
+	applied_bytes, aperr := os.read_entire_file(fmt.tprintf("%s/applied.json", run_dir), context.temp_allocator)
+	testing.expect(t, aperr == nil, "applied.json must exist")
+	testing.expect(t, strings.contains(string(applied_bytes), `"ok":true`), string(applied_bytes))
+
+	for fname in ([]string{"prompt.md", "summary.md", "meta.json", "applied.json"}) {
+		st: posix.stat_t
+		p := fmt.tprintf("%s/%s", run_dir, fname)
+		testing.expect(t, posix.lstat(strings.clone_to_cstring(p, context.temp_allocator), &st) == .OK, p)
+		perms := st.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
+		testing.expectf(t, perms == {.IRUSR, .IWUSR}, "%s mode want 0600, got %v", fname, perms)
+	}
+
+	// 3. Single concurrency guard (no double budget charge) & clean review_shutdown().
+	slow_pi := fmt.tprintf("%s/slow-pi.sh", env.root)
+	slow_script := "#!/bin/sh\nsleep 30\n"
+	_ = os.write_entire_file(slow_pi, transmute([]u8)slow_script)
+	_ = posix.chmod(strings.clone_to_cstring(slow_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = slow_pi
+
+	r_slow1, _ := review_run_apply(Review_Run{session_id = "s-slow-1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r_slow1.ok, "slow review 1 must launch: %s", r_slow1.error)
+
+	used_after_first, berr1 := review_budget_used_24h()
+	testing.expect_value(t, berr1, "")
+
+	r_slow2, _ := review_run_apply(Review_Run{session_id = "s-slow-2", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expect(t, !r_slow2.ok, "concurrent review run must be refused")
+	testing.expect(t, strings.contains(r_slow2.error, "already in progress"), r_slow2.error)
+
+	used_after_second, berr2 := review_budget_used_24h()
+	testing.expect_value(t, berr2, "")
+	testing.expect_value(t, used_after_second, used_after_first)
+
+	// review_shutdown must terminate the slow child cleanly and clear active flag.
+	review_shutdown()
+	testing.expect(t, review_wait_for_idle(2 * time.Second), "review_shutdown must leave runner idle")
+
+	// Verify the slow run's meta.json recorded stopped status.
+	entries2, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expect_value(t, len(entries2), 2)
+	found_stopped := false
+	for e in entries2 {
+		mb, ok_m := os.read_entire_file(fmt.tprintf("%s/meta.json", e.fullpath), context.temp_allocator)
+		if ok_m == nil && strings.contains(string(mb), `"status":"stopped"`) {
+			found_stopped = true
+		}
+	}
+	testing.expect(t, found_stopped, "shutdown run must record status=stopped in meta.json")
+}
+
+@(test)
+review_jobs_launcher_json_proposals_e2e_dials_and_errors :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	tr_path := fmt.tprintf("%s/json-e2e-session.jsonl", env.claude_dir)
+	tr_body := strings.join({
+		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run scripts/check-core-boundary.sh before committing."}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Noted."}]}}`,
+	}, "\n", context.temp_allocator)
+	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
+
+	// Put an unrelated active session in state.open_sessions so we prove project attribution
+	// comes from the reviewed session ("deckhand"), NEVER from cur() ("other-unrelated").
+	old_sessions := state.open_sessions
+	old_cur := state.current_session
+	fake_sessions := make([dynamic]Open_Session, 0, 1, context.temp_allocator)
+	append(&fake_sessions, Open_Session{id = 9999, cwd = "/work/other-unrelated"})
+	state.open_sessions = fake_sessions
+	state.current_session = 9999
+	defer {
+		state.open_sessions = old_sessions
+		state.current_session = old_cur
+	}
+
+	review_install_jobs_launcher()
+
+	// Helper to write a fake pi script that asserts --no-tools & no socket/token env, then prints stdout_payload.
+	write_fake_pi := proc(script_path, payload_file: string) {
+		body := fmt.tprintf(`#!/bin/sh
+if [ -n "$DECKHAND_SOCKET" ] || [ -n "$DECKHAND_TOKEN" ]; then
+  echo "unexpected socket/token env" >&2
+  exit 2
+fi
+has_no_tools=0
+for a in "$@"; do
+  if [ "$a" = "--no-tools" ]; then has_no_tools=1; fi
+  if [ "$a" = "-e" ] || [ "$a" = "--tools" ]; then
+    echo "forbidden arg: $a" >&2
+    exit 3
+  fi
+done
+if [ "$has_no_tools" -ne 1 ]; then
+  echo "missing --no-tools" >&2
+  exit 4
+fi
+cat > "$DECKHAND_RUN_DIR/stdin.txt"
+cat "%s"
+`, payload_file)
+		_ = os.write_entire_file(script_path, transmute([]u8)body)
+		_ = posix.chmod(strings.clone_to_cstring(script_path, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	}
+
+	// 1. Balanced memory + Strict skills: lesson routes to Recall (source=job, proj=deckhand, who=atlas);
+	//    skill is rejected under Strict. Harvested via review_idle_tick() (NOT review_wait_for_idle).
+	state.settings.dial_atlas_memory = .Balanced
+	state.settings.dial_atlas_skills = .Strict
+
+	payload1 := fmt.tprintf("%s/payload1.txt", env.root)
+	bt := "`"
+	fence := "```"
+	p1_text := fmt.tprintf("Here are the durable findings:\n\n%sjson\n{{\"lessons\":[{{\"text\":\"Run scripts/check-core-boundary.sh before committing.\",\"kind\":\"lesson\",\"why\":\"caught in review\"}}],\"skills\":[{{\"name\":\"review-strict-skill\",\"description\":\"Verify core boundary checks before commit\",\"body\":\"1. Run %sscripts/check-core-boundary.sh%s and verify exit status 0.\\n2. Run %sodin check src/core -target:linux_amd64 -no-entry-point%s and verify zero errors.\\n\\n## Error Recovery\\n- On failure: remove window imports from src/core/.\",\"evidence\":\"session review\",\"why\":\"repeated workflow\"}}]}}\n%s\n", fence, bt, bt, bt, bt, fence)
+	_ = os.write_entire_file(payload1, transmute([]u8)p1_text)
+	fake_pi1 := fmt.tprintf("%s/fake-pi-1.sh", env.root)
+	write_fake_pi(fake_pi1, payload1)
+	state.settings.pi_path = fake_pi1
+
+	r1, _ := review_run_apply(Review_Run{session_id = "s-json-1", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r1.ok, "review_run 1 failed: %s", r1.error)
+	testing.expect(t, review_wait_worker_done_for_test(5 * time.Second), "worker 1 must finish")
+	// Even with no tracked sessions and inside the 30s throttle, review_idle_tick() MUST harvest immediately!
+	review_idle_tick()
+	testing.expect(t, !review_is_running(), "review_idle_tick must harvest finished run")
+
+	// Verify lesson routed to Recall (NOT Loaded MEMORY.md), with proj:deckhand, src:job, and ledger who=atlas.
+	loaded_path := fmt.tprintf("%s/memory/MEMORY.md", env.notes_dir)
+	testing.expect(t, !os.exists(loaded_path), "Balanced + source=job must NOT write to Loaded MEMORY.md")
+	recall_path := fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir)
+	recall_b, rerr := os.read_entire_file(recall_path, context.temp_allocator)
+	testing.expect(t, rerr == nil, "lesson must be routed to memory/recall/lesson.md")
+	recall_s := string(recall_b)
+	testing.expect(t, strings.contains(recall_s, "Run scripts/check-core-boundary.sh before committing."), recall_s)
+	testing.expect(t, strings.contains(recall_s, "src:job"), recall_s)
+	testing.expect(t, strings.contains(recall_s, "project:deckhand"), recall_s)
+	testing.expect(t, !strings.contains(recall_s, "other-unrelated"), recall_s)
+
+	// Skill must NOT exist under Strict.
+	strict_skill_path := fmt.tprintf("%s/skills/review-strict-skill/SKILL.md", env.notes_dir)
+	testing.expect(t, !os.exists(strict_skill_path), "Strict dial must reject agent skill writes")
+
+	// Ledger must record who="atlas" for the memory write.
+	ledger_b, lerr := os.read_entire_file(fmt.tprintf("%s/ledger.json", env.data_dir), context.temp_allocator)
+	testing.expect(t, lerr == nil, "ledger.json must exist")
+	testing.expect(t, strings.contains(string(ledger_b), `"who":"atlas"`), string(ledger_b))
+
+	// applied.json must exist (0600) showing lesson applied + skill rejected.
+	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
+	run_entries1, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expect_value(t, len(run_entries1), 1)
+	app1_path := fmt.tprintf("%s/applied.json", run_entries1[0].fullpath)
+	app1_b, a1err := os.read_entire_file(app1_path, context.temp_allocator)
+	testing.expect(t, a1err == nil, "applied.json must exist")
+	app1_s := string(app1_b)
+	testing.expect(t, strings.contains(app1_s, `"ok":true`), app1_s)
+	testing.expect(t, strings.contains(app1_s, `"status":"applied"`), app1_s)
+	testing.expect(t, strings.contains(app1_s, `"status":"rejected"`), app1_s)
+	st_app: posix.stat_t
+	testing.expect(t, posix.lstat(strings.clone_to_cstring(app1_path, context.temp_allocator), &st_app) == .OK, "lstat applied.json")
+	testing.expect_value(t, st_app.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}, posix.mode_t{.IRUSR, .IWUSR})
+
+	// 2. Under Balanced for skills, skill IS created as a draft.
+	state.settings.dial_atlas_skills = .Balanced
+	r2, _ := review_run_apply(Review_Run{session_id = "s-json-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r2.ok, "review_run 2 failed: %s", r2.error)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "worker 2 must finish and harvest")
+	skill_b, skerr := os.read_entire_file(strict_skill_path, context.temp_allocator)
+	testing.expect(t, skerr == nil, "Balanced dial must create draft skill")
+	testing.expect(t, strings.contains(string(skill_b), "status: draft"), string(skill_b))
+
+	// 3. Bad / non-JSON stdout: meta.json rewritten to "failed", applied.json has parse_error, nothing applied.
+	payload_bad := fmt.tprintf("%s/payload_bad.txt", env.root)
+	_ = os.write_entire_file(payload_bad, transmute([]u8)string("Sorry, I could not format JSON today.\n"))
+	fake_pi_bad := fmt.tprintf("%s/fake-pi-bad.sh", env.root)
+	write_fake_pi(fake_pi_bad, payload_bad)
+	state.settings.pi_path = fake_pi_bad
+
+	r3, _ := review_run_apply(Review_Run{session_id = "s-json-bad", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r3.ok, "review_run bad-json launch failed: %s", r3.error)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "bad-json worker must finish and harvest")
+
+	run_entries3, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expect_value(t, len(run_entries3), 3)
+	found_parse_err := false
+	for e in run_entries3 {
+		ab, aok := os.read_entire_file(fmt.tprintf("%s/applied.json", e.fullpath), context.temp_allocator)
+		mb, mok := os.read_entire_file(fmt.tprintf("%s/meta.json", e.fullpath), context.temp_allocator)
+		if aok == nil && mok == nil && strings.contains(string(ab), `"parse_error"`) {
+			testing.expect(t, strings.contains(string(ab), `"ok":false`), string(ab))
+			testing.expect(t, strings.contains(string(mb), `"status":"failed"`), string(mb))
+			found_parse_err = true
+		}
+	}
+	testing.expect(t, found_parse_err, "bad JSON run must mark meta.json failed and write parse_error in applied.json")
+
+	// 4. Failed preflight in review_idle_tick does NOT charge budget and does NOT spin forever across ticks.
+	_ = os.remove(review_budget_path())
+	payload_empty := fmt.tprintf("%s/payload_empty.txt", env.root)
+	_ = os.write_entire_file(payload_empty, transmute([]u8)string("```bash\necho hi\n```\n```json\n[1,2]\n```\n```\n{\"lessons\":[],\"skills\":[{\"name\":\"sk-proj-secret1234567890abcdef\",\"description\":\"d\",\"body\":\"b\",\"evidence\":\"e\",\"why\":\"w\"}]}\n```\n"))
+	fake_pi_empty := fmt.tprintf("%s/fake-pi-empty.sh", env.root)
+	write_fake_pi(fake_pi_empty, payload_empty)
+	state.settings.pi_path = fake_pi_empty
+
+	t0 := time.now()
+	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
+	review_session_record_activity(801, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+
+	old_pi_ver := state.reload.pi_version
+	state.reload.pi_version = "0.9.0"
+	review_idle_tick(t0)
+	state.reload.pi_version = old_pi_ver
+
+	used_after_preflight_fail, berr_pf := review_budget_used_24h()
+	testing.expect_value(t, berr_pf, "")
+	testing.expect_value(t, used_after_preflight_fail, 0)
+
+	// Without new activity, the already-failed idle session is NOT retried on the next tick.
+	review_idle_tick(t0)
+	used_after_second_tick, berr_pf2 := review_budget_used_24h()
+	testing.expect_value(t, berr_pf2, "")
+	testing.expect_value(t, used_after_second_tick, 0)
+
+	// Once pi_version is healthy and a new explicit review_run fires, JSON extraction after ```bash + non-object ```json succeeds and redacts rejected skill names.
+	r4, _ := review_run_apply(Review_Run{
+		session_id      = "801",
+		harness         = "claude",
+		project         = "deckhand",
+		transcript_path = tr_path,
+	}, Caller{kind = .UI})
+	testing.expect(t, r4.ok, r4.error)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "recovered review_run must finish and harvest")
+	used_after_recovery, berr_rec := review_budget_used_24h()
+	testing.expect_value(t, berr_rec, "")
+	testing.expect(t, used_after_recovery > 0, "recovered run must record budget")
+
+	run_entries4, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expect_value(t, len(run_entries4), 4)
+	found_redacted_skill := false
+	for e in run_entries4 {
+		ab, aok := os.read_entire_file(fmt.tprintf("%s/applied.json", e.fullpath), context.temp_allocator)
+		if aok == nil && strings.contains(string(ab), `"skills":[{"status":"rejected"`) {
+			testing.expect(t, !strings.contains(string(ab), "sk-proj-secret1234567890abcdef"), string(ab))
+			found_redacted_skill = true
+		}
+	}
+	testing.expect(t, found_redacted_skill, "rejected skill name in applied.json must redact secrets and parse past earlier fences")
+
+	// 5. A failing review_launch_hook runs ONCE across two idle ticks (never retries non-busy failure).
+	@(static) fail_hook_calls: int
+	fail_hook_calls = 0
+	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
+		fail_hook_calls += 1
+		return 0, false, "spawn failed"
+	}
+	review_session_record_activity(802, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+	review_idle_tick(t0)
+	review_idle_tick(t0)
+	testing.expect_value(t, fail_hook_calls, 1)
+}
+
+@(test)
+review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+	defer review_set_active_for_test(false)
+
+	tr_path := fmt.tprintf("%s/queue-session.jsonl", env.claude_dir)
+	tr_body := strings.join({
+		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run tests before merging."}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Sure."}]}}`,
+	}, "\n", context.temp_allocator)
+	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
+
+	// Track dispatched session IDs; simulate busy via real review_run_active atomic flag.
+	@(static) queue_dispatched: [dynamic]string
+	queue_dispatched = make([dynamic]string, 0, 8, context.temp_allocator)
+	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
+		append(&queue_dispatched, strings.clone(spec.session_id, context.temp_allocator))
+		return 100, true, ""
+	}
+	review_set_active_for_test(true)
+
+	t0 := time.now()
+	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
+
+	// 1. Session 701 is closed while a review is active -> queued (NOT dropped!).
+	review_session_record_activity(701, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+	review_on_session_closed(701, "claude", "/work/deckhand")
+	testing.expect_value(t, len(queue_dispatched), 0)
+
+	// 2. Session 702 is open & idle while a review is active -> NOT prematurely marked reviewed!
+	review_session_record_activity(702, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+	review_idle_tick(t0)
+	testing.expect_value(t, len(queue_dispatched), 0)
+
+	// 3. Active review finishes -> first idle tick drains queued closed session 701.
+	review_set_active_for_test(false)
+	review_idle_tick(t0)
+	testing.expect_value(t, len(queue_dispatched), 1)
+	if len(queue_dispatched) == 1 {
+		testing.expect_value(t, queue_dispatched[0], "701")
+	}
+
+	// 4. Next idle tick dispatches open idle session 702 (was not dropped during busy tick!).
+	review_idle_tick(t0)
+	testing.expect_value(t, len(queue_dispatched), 2)
+	if len(queue_dispatched) == 2 {
+		testing.expect_value(t, queue_dispatched[1], "702")
+	}
+}

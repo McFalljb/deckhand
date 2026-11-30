@@ -149,8 +149,11 @@ session_title_output :: proc(title: string) -> string {
 
 // Fetches the frozen Loaded memory snapshot from core when claude.session signaled memory_available.
 @(private = "file")
-fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, hello_ms := HOOK_HELLO_MS, call_ms := HOOK_CALL_MS) -> string {
-	r, ok := hook_call(c, event, `{"type":"memory_loaded"}`, hello_ms, call_ms)
+fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, model := "", hello_ms := HOOK_HELLO_MS, call_ms := HOOK_CALL_MS) -> string {
+	w := jw_begin()
+	jw_str(&w, "type", "memory_loaded")
+	if model != "" && len(model) <= HOOK_MODEL_MAX do jw_str(&w, "model", model)
+	r, ok := hook_call(c, event, jw_end(&w), hello_ms, call_ms)
 	if !ok do return ""
 	d := get_obj(r, "data")
 	if !is_true(d, "enabled") do return ""
@@ -339,7 +342,9 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		if cwd, ok := get_str(input, "cwd"); ok && cwd != "" do jw_str(&w, "cwd", cwd)
 		if src, ok := get_str(input, "source"); ok && src != "" do jw_str(&w, "source", src)
 		if p := get_text(input, "transcript_path"); p != "" && len(p) <= HOOK_PATH_MAX do jw_str(&w, "transcript_path", p)
-		if m := get_text(input, "model"); m != "" && len(m) <= HOOK_MODEL_MAX do jw_str(&w, "model", m)
+		model := get_text(input, "model")
+		if len(model) > HOOK_MODEL_MAX do model = ""
+		if model != "" do jw_str(&w, "model", model)
 		if pm := permission_mode(input); pm != "" do jw_str(&w, "permission_mode", pm)
 		r, ok := hook_call(c, event, jw_end(&w))
 		// the user renamed it in Deckhand: Claude Code shows that title too; and when Atlas
@@ -349,7 +354,7 @@ run_hook :: proc(c: ^Ctx, event: string) {
 			title := title_of(get_text(d, "title"), HOOK_TITLE_MAX)
 			mem_ctx := ""
 			if is_true(d, "memory_available") {
-				mem_ctx = fetch_memory_loaded_context(c, event)
+				mem_ctx = fetch_memory_loaded_context(c, event, model)
 			}
 			if title != "" || mem_ctx != "" {
 				c.write_out(c, session_start_output(title, mem_ctx))
@@ -492,10 +497,12 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		jw_str(&w, "session_id", sid)
 		if cwd := get_text(input, "cwd"); cwd != "" && len(cwd) <= HOOK_PATH_MAX do jw_str(&w, "cwd", cwd)
 		if src := cut_field(input, "source", 32); src != "" do jw_str(&w, "source", src)
-		if m := get_text(input, "model"); m != "" && len(m) <= HOOK_MODEL_MAX do jw_str(&w, "model", m)
+		model := get_text(input, "model")
+		if len(model) > HOOK_MODEL_MAX do model = ""
+		if model != "" do jw_str(&w, "model", model)
 		r, ok := hook_call(c, event, jw_end(&w), CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
 		if ok && is_true(get_obj(r, "data"), "memory_available") {
-			if mem_ctx := fetch_memory_loaded_context(c, event, CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS); mem_ctx != "" {
+			if mem_ctx := fetch_memory_loaded_context(c, event, model, CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS); mem_ctx != "" {
 				c.write_out(c, session_start_output("", mem_ctx))
 			}
 		}

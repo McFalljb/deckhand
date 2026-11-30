@@ -540,7 +540,14 @@ export default function memory(pi: ExtensionAPI) {
 		});
 	};
 
-	const loadFrozenSnapshot = (): Promise<string | undefined> => {
+	const modelNameOf = (ctx: any): string => {
+		const id = typeof ctx?.model?.id === "string" ? ctx.model.id.trim() : "";
+		if (!id) return "";
+		const prov = typeof ctx?.model?.provider === "string" ? ctx.model.provider.trim() : "";
+		return prov && !id.includes("/") ? `${prov}/${id}` : id;
+	};
+
+	const loadFrozenSnapshot = (model?: string): Promise<string | undefined> => {
 		if (snapshotResolved) return Promise.resolve(frozenSnapshot);
 		if (snapshotPromise) return snapshotPromise;
 		const root = notesRootFromEnv();
@@ -549,7 +556,12 @@ export default function memory(pi: ExtensionAPI) {
 		snapshotPromise = (async () => {
 			if (hasCoreConnection()) {
 				try {
-					const r = await callCore({ type: "memory_loaded" }, CORE_MEMORY_TIMEOUT_MS);
+					const cmd: R = {
+						type: "memory_loaded",
+						harness: "pi",
+						...(model ? { model } : {}),
+					};
+					const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS);
 					if (r?.ok && r.data) {
 						frozenSnapshot = r.data.enabled === true && typeof r.data.context === "string" && r.data.context.trim()
 							? r.data.context
@@ -599,14 +611,21 @@ export default function memory(pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("before_agent_start", async (event) => {
+	pi.on("before_agent_start", async (event, ctx) => {
 		if (yielded) return undefined;
-		const snap = await loadFrozenSnapshot();
+		const model = modelNameOf(ctx);
+		const snap = await loadFrozenSnapshot(model);
 		let recall = "";
 		const prompt = typeof event?.prompt === "string" ? event.prompt.trim() : "";
 		if (prompt && hasCoreConnection()) {
 			try {
-				const r = await callCore({ type: "memory_recall", prompt: prompt.slice(0, 1024) }, 2000);
+				const cmd: R = {
+					type: "memory_recall",
+					prompt: prompt.slice(0, 1024),
+					harness: "pi",
+					...(model ? { model } : {}),
+				};
+				const r = await callCore(cmd, 2000);
 				if (r?.ok && typeof r.data?.context === "string" && r.data.context.trim()) {
 					recall = r.data.context.trim().slice(0, 600);
 				}

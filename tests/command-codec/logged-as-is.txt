@@ -139,7 +139,11 @@ Machine_Rename.name
 Markdown_Open.anchor
 Markdown_Open.path
 Markdown_Scroll.anchor
+Memory_Loaded.harness
+Memory_Loaded.model
 Memory_Open.id
+Memory_Recall.harness
+Memory_Recall.model
 Memory_Search.account
 Memory_Search.harness
 Memory_Search.kind
@@ -274,6 +278,8 @@ Skill_Record_Use.name
 Skill_Record_Use.trigger
 Skill_Write.name
 Skill_Write.op
+Skill_Write.scope_harnesses
+Skill_Write.scope_models
 Update_Checked.err
 Update_Env.version
 Update_Env.why_not

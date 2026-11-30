@@ -844,3 +844,317 @@ skill_handwritten_defaults_folder_identity_and_symlink_safety :: proc(t: ^testin
 	testing.expect(t, os.exists(victim_file), "symlink-safe stale cleanup must NEVER unlink victim SKILL.md")
 	_ = ui_caller
 }
+
+@(test)
+skill_scoped_write_list_recall_and_fail_closed :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "scoped")
+	defer sk_env_end(&env)
+	state.settings.prompt_recall_enabled = true
+
+	ui_caller := Caller{kind = .UI}
+
+	// Real git repo A + linked worktree wt_a + distinct repo B (same basename "app").
+	real_root := fs_real(env.root)
+	if real_root == "" do real_root = env.root
+	repo_a := fmt.tprintf("%s/org-a/app", real_root)
+	wt_a := fmt.tprintf("%s/org-a/app-worktrees/feat-1", real_root)
+	wt_a_gitdir := fmt.tprintf("%s/.git/worktrees/feat-1", repo_a)
+	repo_b := fmt.tprintf("%s/org-b/app", real_root)
+
+	os.make_directory_all(wt_a_gitdir)
+	os.make_directory_all(wt_a)
+	os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+
+	// 1. Skill_Write rejects invalid harness scope.
+	r_bad := run_command(Skill_Write{
+		op              = "add",
+		name            = "bad-scope-skill",
+		description     = "Invalid harness",
+		body            = SK_GOOD_BODY,
+		scope_harnesses = "cursor",
+	}, ui_caller)
+	testing.expect(t, !r_bad.ok, "invalid scope_harnesses must be rejected by skill_write")
+
+	// 2. Skill_Write adds a scoped skill (repo_a x pi,claude x haiku,qwen) and a global skill.
+	r_scoped := run_command(Skill_Write{
+		op              = "add",
+		name            = "haiku-deploy-guard",
+		description     = "Deploy guardrails for haiku and qwen in repo A",
+		body            = "1. Run `deploy-check --canary` and verify exit 0.\n2. Run `git status` and check clean tree.\n\n## Error Recovery\n| Error | Recovery |\n| --- | --- |\n| Canary fails | Roll back with `deploy-check --rollback` |\n",
+		scope_projects  = repo_a,
+		scope_harnesses = "pi, claude",
+		scope_models    = "haiku, qwen",
+	}, ui_caller)
+	testing.expectf(t, r_scoped.ok, "scoped skill_write failed: %s", r_scoped.error)
+
+	// 3. Hand-written skill with multi-line YAML list under scope_models must fail closed (scope_invalid = true).
+	ml_dir := fmt.tprintf("%s/skills/multiline-bad-scope", env.notes)
+	os.make_directory_all(ml_dir)
+	ml_raw := "---\nname: multiline-bad-scope\ndescription: Deploy guardrails with bad multiline scope\nstatus: active\nscope_models:\n  - haiku\n---\n\n1. Run `deploy-check --canary` and verify exit 0.\n2. Run `git status` and check clean tree.\n\n## Error Recovery\n- Err: fix with `deploy-check --rollback`\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ml_dir), transmute([]u8)ml_raw)
+
+	ml_meta, _, ml_ok, _ := skill_parse_frontmatter(ml_raw)
+	testing.expect(t, ml_ok, "frontmatter parses")
+	testing.expect(t, ml_meta.scope.invalid, "multiline YAML list under scope_models must set scope.invalid=true")
+	_, lint_ok := skill_lint_markdown(ml_raw)
+	testing.expect(t, !lint_ok, "skill linter rejects invalid scope frontmatter")
+
+	// 4. Skill_List exposes scope_projects, scope_harnesses, scope_models, and scope_invalid.
+	r_ls := run_command(Skill_List{}, ui_caller)
+	d_ls := sk_parse_data(t, r_ls)
+	arr, arr_ok := d_ls["skills"].(json.Array)
+	testing.expect(t, arr_ok && len(arr) == 2, "both skills listed")
+	found_good := false
+	found_bad := false
+	for item in arr {
+		o, _ := item.(json.Object)
+		nm := sk_str(o, "name")
+		if nm == "haiku-deploy-guard" {
+			found_good = true
+			testing.expect_value(t, sk_bool(o, "scope_invalid"), false)
+			sp, _ := o["scope_projects"].(json.Array)
+			sh, _ := o["scope_harnesses"].(json.Array)
+			sm, _ := o["scope_models"].(json.Array)
+			testing.expect(t, len(sp) == 1 && len(sh) == 2 && len(sm) == 2, "scope arrays exposed in skill_list")
+		} else if nm == "multiline-bad-scope" {
+			found_bad = true
+			testing.expect_value(t, sk_bool(o, "scope_invalid"), true)
+		}
+	}
+	testing.expect(t, found_good && found_bad, "verified both scoped and invalid-scope skills in skill_list")
+
+	// Index skills into memory-index.db.
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "memory_rebuild failed: %s", r_reb.error)
+
+	// Set up projects & sessions: wt_a (worktree of repo_a) and repo_b.
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.projects, Project{id = 10, name = "app", cwd = repo_a})
+	append(&state.projects, Project{id = 11, name = "app-wt", cwd = wt_a})
+	append(&state.projects, Project{id = 12, name = "app-b", cwd = repo_b})
+
+	tabs_wt := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_wt, Tab{id = 501, kind = Pi_Tab{model = "anthropic/claude-haiku-4-5:medium"}})
+	append(&tabs_wt, Tab{id = 502, kind = Pi_Tab{model = "us.openai.gpt-5.4"}})
+	append(&tabs_wt, Tab{id = 503, kind = Claude_Tab{harness = .Codex, model = "claude-haiku-4-5"}})
+	append(&state.open_sessions, Open_Session{id = 50, project_id = 11, cwd = wt_a, agent = .Pi, tabs = tabs_wt})
+
+	tabs_b := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_b, Tab{id = 504, kind = Pi_Tab{model = "anthropic/claude-haiku-4-5:medium"}})
+	append(&state.open_sessions, Open_Session{id = 51, project_id = 12, cwd = repo_b, agent = .Pi, tabs = tabs_b})
+
+	// 5. Recall from worktree wt_a with haiku on pi -> matches haiku-deploy-guard, NEVER multiline-bad-scope!
+	r_match := run_command(Memory_Recall{prompt = "deploy guardrails canary", limit = 3}, Caller{kind = .Panel, tab_id = 501})
+	d_match := sk_parse_data(t, r_match)
+	ctx_match := sk_str(d_match, "context")
+	testing.expect(t, strings.contains(ctx_match, "haiku-deploy-guard"), fmt.tprintf("expected scoped skill match from worktree, got: %s", ctx_match))
+	testing.expect(t, !strings.contains(ctx_match, "multiline-bad-scope"), fmt.tprintf("invalid-scope skill must NEVER match: %s", ctx_match))
+
+	// 6. Recall from wt_a with gpt-5.4 -> excluded (model mismatch)
+	r_wrong_model := run_command(Memory_Recall{prompt = "deploy guardrails canary", limit = 3}, Caller{kind = .Panel, tab_id = 502})
+	d_wrong_model := sk_parse_data(t, r_wrong_model)
+	testing.expect_value(t, sk_str(d_wrong_model, "context"), "")
+
+	// 7. Recall from wt_a with codex + haiku -> excluded (harness mismatch)
+	r_wrong_harness := run_command(Memory_Recall{prompt = "deploy guardrails canary", limit = 3}, Caller{kind = .Panel, tab_id = 503})
+	d_wrong_harness := sk_parse_data(t, r_wrong_harness)
+	testing.expect_value(t, sk_str(d_wrong_harness, "context"), "")
+
+	// 8. Recall from repo_b (same basename "app"!) with haiku on pi -> excluded (project mismatch)
+	r_wrong_proj := run_command(Memory_Recall{prompt = "deploy guardrails canary", limit = 3}, Caller{kind = .Panel, tab_id = 504})
+	d_wrong_proj := sk_parse_data(t, r_wrong_proj)
+	testing.expect_value(t, sk_str(d_wrong_proj, "context"), "")
+
+	// 9. Recall with optional fallback model/harness fields on Memory_Recall (Control caller with project_id=10)
+	r_fb := run_command(Memory_Recall{prompt = "deploy guardrails canary", project_id = 10, harness = "pi", model = "qwen3.5-35b-a3b", limit = 3}, ui_caller)
+	d_fb := sk_parse_data(t, r_fb)
+	testing.expect(t, strings.contains(sk_str(d_fb, "context"), "haiku-deploy-guard"), "fallback harness/model matches qwen skill")
+
+	// 10. Worktree write-side vs recall-side project tag alignment:
+	//     Writing a memory from linked worktree wt_a tags it with canonical repo "app",
+	//     so BOTH wt_a and main repo_a tabs find it in memory_recall (while repo_b does not).
+	tabs_a := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_a, Tab{id = 505, kind = Pi_Tab{model = "claude-haiku-4-5"}})
+	append(&state.open_sessions, Open_Session{id = 52, project_id = 10, cwd = repo_a, agent = .Pi, tabs = tabs_a})
+
+	r_wt_mem := run_command(Memory_Write{
+		op     = "add",
+		text   = "Worktree shared build flag --canary-alpha-99",
+		target = "recall",
+		kind   = "lesson",
+	}, Caller{kind = .Panel, tab_id = 501})
+	testing.expectf(t, r_wt_mem.ok, "worktree memory_write failed: %s", r_wt_mem.error)
+
+	r_reb2 := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb2.ok, "memory_rebuild 2 failed: %s", r_reb2.error)
+
+	r_rec_wt := run_command(Memory_Recall{prompt = "canary-alpha-99 build flag", limit = 3}, Caller{kind = .Panel, tab_id = 501})
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_rec_wt), "context"), "canary-alpha-99"), "worktree tab recalls its own written memory")
+
+	r_rec_main := run_command(Memory_Recall{prompt = "canary-alpha-99 build flag", limit = 3}, Caller{kind = .Panel, tab_id = 505})
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_rec_main), "context"), "canary-alpha-99"), "main repo tab recalls memory written from linked worktree")
+}
+
+@(test)
+skill_invalid_scope_never_fails_open_on_rewrite :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "invalid-rewrite")
+	defer sk_env_end(&env)
+
+	ui_caller := Caller{kind = .UI}
+
+	// Plant an agent draft skill on disk with an invalid harness token ("cursor").
+	bad_dir := fmt.tprintf("%s/skills/invalid-harness-skill", env.notes)
+	os.make_directory_all(bad_dir)
+	bad_path := fmt.tprintf("%s/SKILL.md", bad_dir)
+	bad_raw := "---\nname: invalid-harness-skill\ndescription: Skill with bad harness\nversion: 1\ncreated_by: agent\nstatus: draft\nscope_harnesses: claude, cursor\n---\n\n" + SK_GOOD_BODY
+	_ = os.write_entire_file(bad_path, transmute([]u8)bad_raw)
+
+	// 1. Formatting parsed invalid metadata must preserve the invalid line so re-parsing stays invalid.
+	m0, b0, ok0, _ := skill_parse_frontmatter(bad_raw)
+	testing.expect(t, ok0 && m0.scope.invalid, "parsed invalid scope")
+	reformatted := skill_format_markdown(m0, b0)
+	m1, _, ok1, _ := skill_parse_frontmatter(reformatted)
+	testing.expect(t, ok1 && m1.scope.invalid, "reformatted invalid scope must remain invalid (never fail open)")
+	testing.expect(t, !scope_matches(m1.scope, "/repo/a", "claude", "haiku"), "reformatted invalid scope matches nothing")
+
+	// 2. Graduate must refuse invalid-scope skill.
+	r_grad := run_command(Skill_Graduate{name = "invalid-harness-skill", expected_version = 1}, ui_caller)
+	testing.expect(t, !r_grad.ok, "skill_graduate must refuse invalid-scope skill")
+
+	// 3. Curator transition must skip invalid-scope skill without rewriting it.
+	_, changed, cerr := skill_curator_transition("invalid-harness-skill", "stale", "idle test")
+	testing.expect_value(t, cerr, "")
+	testing.expect(t, !changed, "curator must NOT rewrite invalid-scope skill")
+
+	// 4. Partial Skill_Write{op="update"} omitting axes must be refused (never silently clears invalid).
+	r_part := run_command(Skill_Write{
+		op               = "update",
+		name             = "invalid-harness-skill",
+		expected_version = 1,
+		scope_models     = "haiku",
+	}, ui_caller)
+	testing.expect(t, !r_part.ok, "partial update on invalid-scope skill must be refused")
+
+	// Verify file on disk is still invalid.
+	disk_raw, _ := os.read_entire_file(bad_path, context.temp_allocator)
+	m_disk, _, _, _ := skill_parse_frontmatter(string(disk_raw))
+	testing.expect(t, m_disk.scope.invalid, "skill on disk must remain invalid after refused operations")
+
+	// 5. Full explicit replacement (using "*" to clear projects/models) succeeds and fixes the scope.
+	r_fix := run_command(Skill_Write{
+		op               = "update",
+		name             = "invalid-harness-skill",
+		expected_version = 1,
+		scope_projects   = "*",
+		scope_harnesses  = "claude",
+		scope_models     = "*",
+	}, ui_caller)
+	testing.expectf(t, r_fix.ok, "full scope replacement update failed: %s", r_fix.error)
+
+	disk_fixed, _ := os.read_entire_file(bad_path, context.temp_allocator)
+	m_fixed, _, _, _ := skill_parse_frontmatter(string(disk_fixed))
+	testing.expect(t, !m_fixed.scope.invalid, "replaced scope is now valid")
+	testing.expect_value(t, len(m_fixed.scope.projects), 0)
+	testing.expect_value(t, len(m_fixed.scope.models), 0)
+	testing.expect(t, len(m_fixed.scope.harnesses) == 1 && m_fixed.scope.harnesses[0] == "claude", "harness set to claude")
+
+	// 6. Widening/clearing a single axis on a valid scoped skill via "*" works.
+	r_clear := run_command(Skill_Write{
+		op               = "update",
+		name             = "invalid-harness-skill",
+		expected_version = 2,
+		scope_harnesses  = "*",
+	}, ui_caller)
+	testing.expectf(t, r_clear.ok, "clearing harness axis with * failed: %s", r_clear.error)
+	disk_wide, _ := os.read_entire_file(bad_path, context.temp_allocator)
+	m_wide, _, _, _ := skill_parse_frontmatter(string(disk_wide))
+	testing.expect(t, !m_wide.scope.invalid && len(m_wide.scope.harnesses) == 0, "harness axis cleared to global")
+}
+
+@(test)
+skill_recall_allowlist_and_harness_sync_scoping :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "allowlist-sync")
+	defer sk_env_end(&env)
+	state.settings.prompt_recall_enabled = true
+
+	ui_caller := Caller{kind = .UI}
+
+	// 1. Recall allow-list: a skill with a blank line before --- (skipped by skills_scan_all_locked)
+	//    or deleted after indexing must NEVER appear in memory_recall.
+	bom_dir := fmt.tprintf("%s/skills/malformed-bom-skill", env.notes)
+	os.make_directory_all(bom_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", bom_dir), transmute([]u8)string("\n---\nname: malformed-bom-skill\ndescription: Secret zebra-quartz-777 procedure\nscope_models: haiku\n---\n\n1. Run `zebra-quartz-777`.\n"))
+
+	r_del_add := run_command(Skill_Write{
+		op           = "add",
+		name         = "ephemeral-stale-skill",
+		description  = "Stale cobalt-omega-888 procedure",
+		body         = "1. Run `cobalt-omega-888` and verify exit 0.\n2. Run `git status` and check clean.\n\n## Error Recovery\n- Err: run `cobalt-omega-888 --reset`\n",
+		scope_models = "haiku",
+	}, ui_caller)
+	testing.expectf(t, r_del_add.ok, "add ephemeral skill: %s", r_del_add.error)
+
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "rebuild: %s", r_reb.error)
+
+	// Delete ephemeral-stale-skill on disk so its FTS row is now stale.
+	_ = os.remove_all(fmt.tprintf("%s/skills/ephemeral-stale-skill", env.notes))
+
+	r_bom := run_command(Memory_Recall{prompt = "zebra-quartz-777 procedure", harness = "pi", model = "gpt-5.4", limit = 3}, ui_caller)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_bom), "context"), "")
+
+	r_stale := run_command(Memory_Recall{prompt = "cobalt-omega-888 procedure", harness = "pi", model = "claude-haiku-4-5", limit = 3}, ui_caller)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_stale), "context"), "")
+
+	// 2. Harness sync scoping:
+	//    - pi-only skill exports ONLY to pi/
+	//    - model-scoped skill exports to NONE
+	//    - project-scoped skill exports to NONE
+	//    - invalid-scope skill exports to NONE
+	//    - global skill updated to pi-only cleans up stale claude/ & codex/ exports
+	testing.expect(t, run_command(Skill_Write{op = "add", name = "pi-only-skill", description = "Pi only", body = SK_GOOD_BODY, scope_harnesses = "pi"}, ui_caller).ok)
+	testing.expect(t, run_command(Skill_Write{op = "add", name = "haiku-only-skill", description = "Haiku only", body = SK_GOOD_BODY, scope_models = "haiku"}, ui_caller).ok)
+	testing.expect(t, run_command(Skill_Write{op = "add", name = "proj-only-skill", description = "Proj only", body = SK_GOOD_BODY, scope_projects = "/abs/repo"}, ui_caller).ok)
+	testing.expect(t, run_command(Skill_Write{op = "add", name = "narrowing-skill", description = "Starts global", body = SK_GOOD_BODY}, ui_caller).ok)
+
+	inv_dir := fmt.tprintf("%s/skills/inv-export-skill", env.notes)
+	os.make_directory_all(inv_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", inv_dir), transmute([]u8)string("---\nname: inv-export-skill\ndescription: Invalid scope\nstatus: active\nscope_harnesses: cursor\n---\n\n" + SK_GOOD_BODY))
+
+	_, serr := skills_sync_harnesses()
+	testing.expect_value(t, serr, "")
+	exp := skills_harness_export_root()
+
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/pi-only-skill/SKILL.md", exp)), "pi-only exported to pi/")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/claude/pi-only-skill/SKILL.md", exp)), "pi-only NOT exported to claude/")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/codex/pi-only-skill/SKILL.md", exp)), "pi-only NOT exported to codex/")
+
+	for h in ([3]string{"pi", "claude", "codex"}) {
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/haiku-only-skill/SKILL.md", exp, h)), "model-scoped skill must NOT export to %s", h)
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/proj-only-skill/SKILL.md", exp, h)), "project-scoped skill must NOT export to %s", h)
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/inv-export-skill/SKILL.md", exp, h)), "invalid-scope skill must NOT export to %s", h)
+		testing.expectf(t, os.exists(fmt.tprintf("%s/%s/narrowing-skill/SKILL.md", exp, h)), "global skill exported to %s", h)
+	}
+
+	// Narrowing global skill to pi-only must remove stale exports from claude/ and codex/.
+	r_narrow := run_command(Skill_Write{op = "update", name = "narrowing-skill", expected_version = 1, scope_harnesses = "pi"}, ui_caller)
+	testing.expectf(t, r_narrow.ok, "narrowing skill update failed: %s", r_narrow.error)
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/narrowing-skill/SKILL.md", exp)), "narrowed skill stays in pi/")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/claude/narrowing-skill/SKILL.md", exp)), "stale claude/ export removed")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/codex/narrowing-skill/SKILL.md", exp)), "stale codex/ export removed")
+}

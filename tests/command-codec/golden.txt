@@ -9975,32 +9975,32 @@ Remember.c	clone	same
 Memory_Loaded.zero	log	{"type":"memory_loaded"}
 Memory_Loaded.zero	red	=log
 Memory_Loaded.zero	wire	=log
-Memory_Loaded.zero	var	{"memory_loaded":{"project_id":0}}
-Memory_Loaded.zero	dump	Memory_Loaded{project_id=0}
+Memory_Loaded.zero	var	{"memory_loaded":{"project_id":0,"model":"","harness":""}}
+Memory_Loaded.zero	dump	Memory_Loaded{project_id=0, model="", harness=""}
 Memory_Loaded.zero	p.wire	=dump
 Memory_Loaded.zero	ui.wire	=p.wire
 Memory_Loaded.zero	clone	same
-Memory_Loaded.a	log	{"type":"memory_loaded","project_id":34}
+Memory_Loaded.a	log	{"type":"memory_loaded","project_id":34,"model":"s934 \"q\\\" \n\t ✓","harness":"s935 \"q\\\" \n\t ✓"}
 Memory_Loaded.a	red	=log
 Memory_Loaded.a	wire	=log
-Memory_Loaded.a	var	{"memory_loaded":{"project_id":34}}
-Memory_Loaded.a	dump	Memory_Loaded{project_id=34}
+Memory_Loaded.a	var	{"memory_loaded":{"project_id":34,"model":"s934 \"q\\\" \n\t ✓","harness":"s935 \"q\\\" \n\t ✓"}}
+Memory_Loaded.a	dump	Memory_Loaded{project_id=34, model="s934 \"q\\\" \n\t ✓", harness="s935 \"q\\\" \n\t ✓"}
 Memory_Loaded.a	p.wire	=dump
 Memory_Loaded.a	ui.wire	=p.wire
 Memory_Loaded.a	clone	same
-Memory_Loaded.b	log	{"type":"memory_loaded","project_id":5000000933}
+Memory_Loaded.b	log	{"type":"memory_loaded","project_id":5000000933,"model":"user:pw@bare934.example/x","harness":"shell sh935: run it"}
 Memory_Loaded.b	red	=log
 Memory_Loaded.b	wire	=log
-Memory_Loaded.b	var	{"memory_loaded":{"project_id":5000000933}}
-Memory_Loaded.b	dump	Memory_Loaded{project_id=5000000933}
+Memory_Loaded.b	var	{"memory_loaded":{"project_id":5000000933,"model":"user:pw@bare934.example/x","harness":"shell sh935: run it"}}
+Memory_Loaded.b	dump	Memory_Loaded{project_id=5000000933, model="user:pw@bare934.example/x", harness="shell sh935: run it"}
 Memory_Loaded.b	p.wire	=dump
 Memory_Loaded.b	ui.wire	=p.wire
 Memory_Loaded.b	clone	same
-Memory_Loaded.c	log	{"type":"memory_loaded","project_id":5000000933}
+Memory_Loaded.c	log	{"type":"memory_loaded","project_id":5000000933,"model":"https://user:pass@host934.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret934#frag","harness":"https://user:pass@host935.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret935#frag"}
 Memory_Loaded.c	red	=log
 Memory_Loaded.c	wire	=log
-Memory_Loaded.c	var	{"memory_loaded":{"project_id":5000000933}}
-Memory_Loaded.c	dump	Memory_Loaded{project_id=5000000933}
+Memory_Loaded.c	var	{"memory_loaded":{"project_id":5000000933,"model":"https://user:pass@host934.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret934#frag","harness":"https://user:pass@host935.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret935#frag"}}
+Memory_Loaded.c	dump	Memory_Loaded{project_id=5000000933, model="https://user:pass@host934.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret934#frag", harness="https://user:pass@host935.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret935#frag"}
 Memory_Loaded.c	p.wire	=dump
 Memory_Loaded.c	ui.wire	=p.wire
 Memory_Loaded.c	clone	same
@@ -10039,33 +10039,33 @@ Skill_List.c	clone	same
 Skill_Write.zero	log	{"type":"skill_write","op":"","name":""}
 Skill_Write.zero	red	=log
 Skill_Write.zero	wire	=log
-Skill_Write.zero	var	{"skill_write":{"op":"","name":"","description":"","body":"","expected_version":0,"evidence":"","locked":false,"unlock":false,"why":""}}
-Skill_Write.zero	dump	Skill_Write{op="", name="", description="", body="", expected_version=0, evidence="", locked=false, unlock=false, why=""}
+Skill_Write.zero	var	{"skill_write":{"op":"","name":"","description":"","body":"","expected_version":0,"evidence":"","locked":false,"unlock":false,"why":"","scope_projects":"","scope_harnesses":"","scope_models":""}}
+Skill_Write.zero	dump	Skill_Write{op="", name="", description="", body="", expected_version=0, evidence="", locked=false, unlock=false, why="", scope_projects="", scope_harnesses="", scope_models=""}
 Skill_Write.zero	p.wire	=dump
 Skill_Write.zero	ui.wire	=p.wire
 Skill_Write.zero	clone	same
-Skill_Write.a	log	{"type":"skill_write","op":"s939 \"q\\\" \n\t ✓","name":"s940 \"q\\\" \n\t ✓","description":"s941 \"q\\\" \n\t ✓","body":"s942 \"q\\\" \n\t ✓","expected_version":44,"evidence":"s944 \"q\\\" \n\t ✓","locked":true,"unlock":true,"why":"s947 \"q\\\" \n\t ✓"}
-Skill_Write.a	red	{"type":"skill_write","op":"s939 \"q\\\" \n\t ✓","name":"s940 \"q\\\" \n\t ✓","description":"<redacted 16 bytes>","body":"<redacted 16 bytes>","expected_version":44,"evidence":"<redacted 16 bytes>","locked":true,"unlock":true,"why":"<redacted 16 bytes>"}
+Skill_Write.a	log	{"type":"skill_write","op":"s939 \"q\\\" \n\t ✓","name":"s940 \"q\\\" \n\t ✓","description":"s941 \"q\\\" \n\t ✓","body":"s942 \"q\\\" \n\t ✓","expected_version":44,"evidence":"s944 \"q\\\" \n\t ✓","locked":true,"unlock":true,"why":"s947 \"q\\\" \n\t ✓","scope_projects":"s948 \"q\\\" \n\t ✓","scope_harnesses":"s949 \"q\\\" \n\t ✓","scope_models":"s950 \"q\\\" \n\t ✓"}
+Skill_Write.a	red	{"type":"skill_write","op":"s939 \"q\\\" \n\t ✓","name":"s940 \"q\\\" \n\t ✓","description":"<redacted 16 bytes>","body":"<redacted 16 bytes>","expected_version":44,"evidence":"<redacted 16 bytes>","locked":true,"unlock":true,"why":"<redacted 16 bytes>","scope_projects":"<redacted 16 bytes>","scope_harnesses":"s949 \"q\\\" \n\t ✓","scope_models":"s950 \"q\\\" \n\t ✓"}
 Skill_Write.a	wire	=log
-Skill_Write.a	var	{"skill_write":{"op":"s939 \"q\\\" \n\t ✓","name":"s940 \"q\\\" \n\t ✓","description":"s941 \"q\\\" \n\t ✓","body":"s942 \"q\\\" \n\t ✓","expected_version":44,"evidence":"s944 \"q\\\" \n\t ✓","locked":true,"unlock":true,"why":"s947 \"q\\\" \n\t ✓"}}
-Skill_Write.a	dump	Skill_Write{op="s939 \"q\\\" \n\t ✓", name="s940 \"q\\\" \n\t ✓", description="s941 \"q\\\" \n\t ✓", body="s942 \"q\\\" \n\t ✓", expected_version=44, evidence="s944 \"q\\\" \n\t ✓", locked=true, unlock=true, why="s947 \"q\\\" \n\t ✓"}
+Skill_Write.a	var	{"skill_write":{"op":"s939 \"q\\\" \n\t ✓","name":"s940 \"q\\\" \n\t ✓","description":"s941 \"q\\\" \n\t ✓","body":"s942 \"q\\\" \n\t ✓","expected_version":44,"evidence":"s944 \"q\\\" \n\t ✓","locked":true,"unlock":true,"why":"s947 \"q\\\" \n\t ✓","scope_projects":"s948 \"q\\\" \n\t ✓","scope_harnesses":"s949 \"q\\\" \n\t ✓","scope_models":"s950 \"q\\\" \n\t ✓"}}
+Skill_Write.a	dump	Skill_Write{op="s939 \"q\\\" \n\t ✓", name="s940 \"q\\\" \n\t ✓", description="s941 \"q\\\" \n\t ✓", body="s942 \"q\\\" \n\t ✓", expected_version=44, evidence="s944 \"q\\\" \n\t ✓", locked=true, unlock=true, why="s947 \"q\\\" \n\t ✓", scope_projects="s948 \"q\\\" \n\t ✓", scope_harnesses="s949 \"q\\\" \n\t ✓", scope_models="s950 \"q\\\" \n\t ✓"}
 Skill_Write.a	p.wire	=dump
 Skill_Write.a	ui.wire	=p.wire
 Skill_Write.a	clone	same
-Skill_Write.b	log	{"type":"skill_write","op":"user:pw@bare939.example/x","name":"shell sh940: run it","description":"https://user:pw@host941.example/p?q=1#f","body":"subagent","evidence":"user:pw@bare944.example/x","why":"subagent"}
-Skill_Write.b	red	{"type":"skill_write","op":"user:pw@bare939.example/x","name":"shell sh940: run it","description":"<redacted 39 bytes>","body":"<redacted 8 bytes>","evidence":"<redacted 25 bytes>","why":"<redacted 8 bytes>"}
+Skill_Write.b	log	{"type":"skill_write","op":"user:pw@bare939.example/x","name":"shell sh940: run it","description":"https://user:pw@host941.example/p?q=1#f","body":"subagent","evidence":"user:pw@bare944.example/x","why":"subagent","scope_projects":"timer wk948: wait","scope_harnesses":"user:pw@bare949.example/x","scope_models":"shell sh950: run it"}
+Skill_Write.b	red	{"type":"skill_write","op":"user:pw@bare939.example/x","name":"shell sh940: run it","description":"<redacted 39 bytes>","body":"<redacted 8 bytes>","evidence":"<redacted 25 bytes>","why":"<redacted 8 bytes>","scope_projects":"<redacted 17 bytes>","scope_harnesses":"user:pw@bare949.example/x","scope_models":"shell sh950: run it"}
 Skill_Write.b	wire	=log
-Skill_Write.b	var	{"skill_write":{"op":"user:pw@bare939.example/x","name":"shell sh940: run it","description":"https://user:pw@host941.example/p?q=1#f","body":"subagent","expected_version":-3,"evidence":"user:pw@bare944.example/x","locked":false,"unlock":false,"why":"subagent"}}
-Skill_Write.b	dump	Skill_Write{op="user:pw@bare939.example/x", name="shell sh940: run it", description="https://user:pw@host941.example/p?q=1#f", body="subagent", expected_version=-3, evidence="user:pw@bare944.example/x", locked=false, unlock=false, why="subagent"}
-Skill_Write.b	p.wire	ok Skill_Write{op="user:pw@bare939.example/x", name="shell sh940: run it", description="https://user:pw@host941.example/p?q=1#f", body="subagent", expected_version=0, evidence="user:pw@bare944.example/x", locked=false, unlock=false, why="subagent"}
+Skill_Write.b	var	{"skill_write":{"op":"user:pw@bare939.example/x","name":"shell sh940: run it","description":"https://user:pw@host941.example/p?q=1#f","body":"subagent","expected_version":-3,"evidence":"user:pw@bare944.example/x","locked":false,"unlock":false,"why":"subagent","scope_projects":"timer wk948: wait","scope_harnesses":"user:pw@bare949.example/x","scope_models":"shell sh950: run it"}}
+Skill_Write.b	dump	Skill_Write{op="user:pw@bare939.example/x", name="shell sh940: run it", description="https://user:pw@host941.example/p?q=1#f", body="subagent", expected_version=-3, evidence="user:pw@bare944.example/x", locked=false, unlock=false, why="subagent", scope_projects="timer wk948: wait", scope_harnesses="user:pw@bare949.example/x", scope_models="shell sh950: run it"}
+Skill_Write.b	p.wire	ok Skill_Write{op="user:pw@bare939.example/x", name="shell sh940: run it", description="https://user:pw@host941.example/p?q=1#f", body="subagent", expected_version=0, evidence="user:pw@bare944.example/x", locked=false, unlock=false, why="subagent", scope_projects="timer wk948: wait", scope_harnesses="user:pw@bare949.example/x", scope_models="shell sh950: run it"}
 Skill_Write.b	ui.wire	=p.wire
 Skill_Write.b	clone	same
-Skill_Write.c	log	{"type":"skill_write","op":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","name":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","description":"https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag","body":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","evidence":"https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag","why":"https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag"}
-Skill_Write.c	red	{"type":"skill_write","op":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","name":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","description":"<redacted 117 bytes>","body":"<redacted 117 bytes>","evidence":"<redacted 117 bytes>","why":"<redacted 117 bytes>"}
+Skill_Write.c	log	{"type":"skill_write","op":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","name":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","description":"https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag","body":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","evidence":"https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag","why":"https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag","scope_projects":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","scope_harnesses":"https://user:pass@host949.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret949#frag","scope_models":"https://user:pass@host950.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret950#frag"}
+Skill_Write.c	red	{"type":"skill_write","op":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","name":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","description":"<redacted 117 bytes>","body":"<redacted 117 bytes>","evidence":"<redacted 117 bytes>","why":"<redacted 117 bytes>","scope_projects":"<redacted 117 bytes>","scope_harnesses":"https://user:pass@host949.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret949#frag","scope_models":"https://user:pass@host950.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret950#frag"}
 Skill_Write.c	wire	=log
-Skill_Write.c	var	{"skill_write":{"op":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","name":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","description":"https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag","body":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","expected_version":-3,"evidence":"https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag","locked":false,"unlock":false,"why":"https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag"}}
-Skill_Write.c	dump	Skill_Write{op="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", name="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", description="https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag", body="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", expected_version=-3, evidence="https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag", locked=false, unlock=false, why="https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag"}
-Skill_Write.c	p.wire	ok Skill_Write{op="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", name="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", description="https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag", body="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", expected_version=0, evidence="https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag", locked=false, unlock=false, why="https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag"}
+Skill_Write.c	var	{"skill_write":{"op":"https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag","name":"https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag","description":"https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag","body":"https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag","expected_version":-3,"evidence":"https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag","locked":false,"unlock":false,"why":"https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag","scope_projects":"https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag","scope_harnesses":"https://user:pass@host949.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret949#frag","scope_models":"https://user:pass@host950.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret950#frag"}}
+Skill_Write.c	dump	Skill_Write{op="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", name="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", description="https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag", body="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", expected_version=-3, evidence="https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag", locked=false, unlock=false, why="https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag", scope_projects="https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag", scope_harnesses="https://user:pass@host949.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret949#frag", scope_models="https://user:pass@host950.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret950#frag"}
+Skill_Write.c	p.wire	ok Skill_Write{op="https://user:pass@host939.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret939#frag", name="https://user:pass@host940.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret940#frag", description="https://user:pass@host941.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret941#frag", body="https://user:pass@host942.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret942#frag", expected_version=0, evidence="https://user:pass@host944.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret944#frag", locked=false, unlock=false, why="https://user:pass@host947.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret947#frag", scope_projects="https://user:pass@host948.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret948#frag", scope_harnesses="https://user:pass@host949.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret949#frag", scope_models="https://user:pass@host950.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret950#frag"}
 Skill_Write.c	ui.wire	=p.wire
 Skill_Write.c	clone	same
 Skill_Lint.zero	log	{"type":"skill_lint","content":""}
@@ -10167,33 +10167,33 @@ Skill_Record_Use.c	clone	same
 Memory_Recall.zero	log	{"type":"memory_recall","prompt":""}
 Memory_Recall.zero	red	{"type":"memory_recall","prompt":0}
 Memory_Recall.zero	wire	=log
-Memory_Recall.zero	var	{"memory_recall":{"prompt":"","project_id":0,"limit":0}}
-Memory_Recall.zero	dump	Memory_Recall{prompt="", project_id=0, limit=0}
+Memory_Recall.zero	var	{"memory_recall":{"prompt":"","project_id":0,"limit":0,"model":"","harness":""}}
+Memory_Recall.zero	dump	Memory_Recall{prompt="", project_id=0, limit=0, model="", harness=""}
 Memory_Recall.zero	p.wire	=dump
 Memory_Recall.zero	ui.wire	=p.wire
 Memory_Recall.zero	clone	same
-Memory_Recall.a	log	{"type":"memory_recall","prompt":"s951 \"q\\\" \n\t ✓","project_id":3,"limit":4}
-Memory_Recall.a	red	{"type":"memory_recall","prompt":16,"project_id":3,"limit":4}
+Memory_Recall.a	log	{"type":"memory_recall","prompt":"s951 \"q\\\" \n\t ✓","project_id":3,"limit":4,"model":"s954 \"q\\\" \n\t ✓","harness":"s955 \"q\\\" \n\t ✓"}
+Memory_Recall.a	red	{"type":"memory_recall","prompt":16,"project_id":3,"limit":4,"model":"s954 \"q\\\" \n\t ✓","harness":"s955 \"q\\\" \n\t ✓"}
 Memory_Recall.a	wire	=log
-Memory_Recall.a	var	{"memory_recall":{"prompt":"s951 \"q\\\" \n\t ✓","project_id":3,"limit":4}}
-Memory_Recall.a	dump	Memory_Recall{prompt="s951 \"q\\\" \n\t ✓", project_id=3, limit=4}
+Memory_Recall.a	var	{"memory_recall":{"prompt":"s951 \"q\\\" \n\t ✓","project_id":3,"limit":4,"model":"s954 \"q\\\" \n\t ✓","harness":"s955 \"q\\\" \n\t ✓"}}
+Memory_Recall.a	dump	Memory_Recall{prompt="s951 \"q\\\" \n\t ✓", project_id=3, limit=4, model="s954 \"q\\\" \n\t ✓", harness="s955 \"q\\\" \n\t ✓"}
 Memory_Recall.a	p.wire	=dump
 Memory_Recall.a	ui.wire	=p.wire
 Memory_Recall.a	clone	same
-Memory_Recall.b	log	{"type":"memory_recall","prompt":"https://user:pw@host951.example/p?q=1#f","project_id":5000000952}
-Memory_Recall.b	red	{"type":"memory_recall","prompt":39,"project_id":5000000952}
+Memory_Recall.b	log	{"type":"memory_recall","prompt":"https://user:pw@host951.example/p?q=1#f","project_id":5000000952,"model":"user:pw@bare954.example/x","harness":"shell sh955: run it"}
+Memory_Recall.b	red	{"type":"memory_recall","prompt":39,"project_id":5000000952,"model":"user:pw@bare954.example/x","harness":"shell sh955: run it"}
 Memory_Recall.b	wire	=log
-Memory_Recall.b	var	{"memory_recall":{"prompt":"https://user:pw@host951.example/p?q=1#f","project_id":5000000952,"limit":-3}}
-Memory_Recall.b	dump	Memory_Recall{prompt="https://user:pw@host951.example/p?q=1#f", project_id=5000000952, limit=-3}
-Memory_Recall.b	p.wire	ok Memory_Recall{prompt="https://user:pw@host951.example/p?q=1#f", project_id=5000000952, limit=0}
+Memory_Recall.b	var	{"memory_recall":{"prompt":"https://user:pw@host951.example/p?q=1#f","project_id":5000000952,"limit":-3,"model":"user:pw@bare954.example/x","harness":"shell sh955: run it"}}
+Memory_Recall.b	dump	Memory_Recall{prompt="https://user:pw@host951.example/p?q=1#f", project_id=5000000952, limit=-3, model="user:pw@bare954.example/x", harness="shell sh955: run it"}
+Memory_Recall.b	p.wire	ok Memory_Recall{prompt="https://user:pw@host951.example/p?q=1#f", project_id=5000000952, limit=0, model="user:pw@bare954.example/x", harness="shell sh955: run it"}
 Memory_Recall.b	ui.wire	=p.wire
 Memory_Recall.b	clone	same
-Memory_Recall.c	log	{"type":"memory_recall","prompt":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","project_id":5000000952}
-Memory_Recall.c	red	{"type":"memory_recall","prompt":117,"project_id":5000000952}
+Memory_Recall.c	log	{"type":"memory_recall","prompt":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","project_id":5000000952,"model":"https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag","harness":"https://user:pass@host955.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret955#frag"}
+Memory_Recall.c	red	{"type":"memory_recall","prompt":117,"project_id":5000000952,"model":"https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag","harness":"https://user:pass@host955.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret955#frag"}
 Memory_Recall.c	wire	=log
-Memory_Recall.c	var	{"memory_recall":{"prompt":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","project_id":5000000952,"limit":-3}}
-Memory_Recall.c	dump	Memory_Recall{prompt="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", project_id=5000000952, limit=-3}
-Memory_Recall.c	p.wire	ok Memory_Recall{prompt="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", project_id=5000000952, limit=0}
+Memory_Recall.c	var	{"memory_recall":{"prompt":"https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag","project_id":5000000952,"limit":-3,"model":"https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag","harness":"https://user:pass@host955.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret955#frag"}}
+Memory_Recall.c	dump	Memory_Recall{prompt="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", project_id=5000000952, limit=-3, model="https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag", harness="https://user:pass@host955.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret955#frag"}
+Memory_Recall.c	p.wire	ok Memory_Recall{prompt="https://user:pass@host951.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret951#frag", project_id=5000000952, limit=0, model="https://user:pass@host954.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret954#frag", harness="https://user:pass@host955.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret955#frag"}
 Memory_Recall.c	ui.wire	=p.wire
 Memory_Recall.c	clone	same
 Set_Prompt_Recall.zero	log	{"type":"set_prompt_recall","on":false}
@@ -12143,13 +12143,13 @@ memory_open	parse.digest	797557913da156f7 41
 memory_rebuild	parse.digest	093d6b403a14a353 31
 memory_write	parse.digest	2304a6467d55d31f 131
 remember	parse.digest	dd94f8f038e48d5a 41
-memory_loaded	parse.digest	a2fe0ed6ccafd94e 21
+memory_loaded	parse.digest	a40da1ecede6312c 41
 skill_list	parse.digest	f19432fbbd31c6c6 21
-skill_write	parse.digest	48cac2e1eac4745e 101
+skill_write	parse.digest	831f086fc406d01f 131
 skill_lint	parse.digest	7d443e822c971f6b 21
 skill_graduate	parse.digest	ef7ebade86c24bc6 51
 skill_record_use	parse.digest	5ac6fb8f1b0567d1 61
-memory_recall	parse.digest	2a8cc707e7523bd1 41
+memory_recall	parse.digest	4b735dcb52917e2b 61
 set_prompt_recall	parse.digest	05f6d0d10dfc4abf 21
 mod.command	parse.digest	ed7882de470e30ec 21
 mod.action	parse.digest	ec7d7c5bceebbd82 41

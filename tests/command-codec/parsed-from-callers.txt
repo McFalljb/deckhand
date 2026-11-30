@@ -384,13 +384,17 @@ Markdown_Scroll.line
 Markdown_Scroll.tab_id
 Markdown_Set_View.source
 Markdown_Set_View.tab_id
+Memory_Loaded.harness
+Memory_Loaded.model
 Memory_Loaded.project_id
 Memory_Open.after
 Memory_Open.before
 Memory_Open.id
 Memory_Rebuild.async
 Memory_Rebuild.full
+Memory_Recall.harness
 Memory_Recall.limit
+Memory_Recall.model
 Memory_Recall.project_id
 Memory_Recall.prompt
 Memory_Search.account
@@ -759,6 +763,9 @@ Skill_Write.expected_version
 Skill_Write.locked
 Skill_Write.name
 Skill_Write.op
+Skill_Write.scope_harnesses
+Skill_Write.scope_models
+Skill_Write.scope_projects
 Skill_Write.unlock
 Skill_Write.why
 Split_Pane.direction

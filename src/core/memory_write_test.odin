@@ -756,3 +756,119 @@ memory_write_round2_simplifier_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, memory_scan_write_text("Line\u2028separator") != "", "U+2028 must be rejected")
 	testing.expect(t, memory_scan_write_text("Para\u2029separator") != "", "U+2029 must be rejected")
 }
+
+@(test)
+memory_loaded_worktree_sessions_and_scoped_bullets :: proc(t: ^testing.T) {
+	sync.lock(&mw_test_mu)
+	defer sync.unlock(&mw_test_mu)
+	root := mw_test_dir("loaded-scope")
+	defer os.remove_all(root)
+
+	real_root := fs_real(root)
+	if real_root == "" do real_root = root
+
+	ddir := fmt.tprintf("%s/data", real_root)
+	notes := fmt.tprintf("%s/notes", real_root)
+	mem_dir := fmt.tprintf("%s/memory", notes)
+	os.make_directory_all(ddir)
+	os.make_directory_all(mem_dir)
+
+	// Repo A + linked worktree wt_a + Repo B (same basename "app").
+	repo_a := fmt.tprintf("%s/org-a/app", real_root)
+	wt_a := fmt.tprintf("%s/org-a/app-worktrees/fix-y", real_root)
+	wt_a_gitdir := fmt.tprintf("%s/.git/worktrees/fix-y", repo_a)
+	repo_b := fmt.tprintf("%s/org-b/app", real_root)
+	os.make_directory_all(wt_a_gitdir)
+	os.make_directory_all(wt_a)
+	os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+
+	// Write Loaded MEMORY.md with untagged global bullet + scoped bullets + malformed scope bullet.
+	mem_md := fmt.tprintf(
+		"- Global untagged note\n"+
+		"- Haiku repo A hint [scope: models=haiku; projects=%s]\n"+
+		"- Codex only hint [scope: harnesses=codex]\n"+
+		"- Malformed scope hint [scope: harnesses=cursor]\n",
+		repo_a,
+	)
+	_ = os.write_entire_file(fmt.tprintf("%s/MEMORY.md", mem_dir), transmute([]u8)mem_md)
+
+	old_state := state
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	defer {
+		state = old_state
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+	}
+
+	state = {}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	state.claude_history = make([dynamic]Claude_Record, context.temp_allocator)
+
+	append(&state.projects, Project{id = 1, name = "app-wt", cwd = wt_a})
+	tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs, Tab{id = 401, kind = Pi_Tab{}}) // model not yet reported via pi.status; supplied via Memory_Loaded.model
+	append(&state.open_sessions, Open_Session{id = 40, project_id = 1, cwd = wt_a, agent = .Pi, tabs = tabs})
+
+	append(&state.claude_history, Claude_Record{id = "sess-a", cwd = repo_a, project = repo_a, title = "Parent Repo A Session", used = 1700000500, harness = .Claude})
+	append(&state.claude_history, Claude_Record{id = "sess-b", cwd = repo_b, project = repo_b, title = "Other Repo B Session", used = 1700000400, harness = .Claude})
+
+	// 1. Worktree tab with haiku model sees parent repo A session, global bullet, and haiku+repo_a bullet;
+	//    never sees repo B session, codex bullet, or malformed-scope bullet.
+	r1 := run_command(Memory_Loaded{model = "anthropic/claude-haiku-4-5:medium"}, Caller{kind = .Panel, tab_id = 401})
+	testing.expectf(t, r1.ok, "memory_loaded failed: %s", r1.error)
+	testing.expect(t, strings.contains(r1.data, "Parent Repo A Session"), "worktree tab must see parent repo's recent session")
+	testing.expect(t, !strings.contains(r1.data, "Other Repo B Session"), "worktree tab must NOT see other repo's session")
+	testing.expect(t, strings.contains(r1.data, "Global untagged note"), "global untagged bullet kept")
+	testing.expect(t, strings.contains(r1.data, "Haiku repo A hint"), "matching scoped bullet kept")
+	testing.expect(t, !strings.contains(r1.data, "Codex only hint"), "wrong-harness bullet filtered out")
+	testing.expect(t, !strings.contains(r1.data, "Malformed scope hint"), "invalid-scope bullet fails closed")
+
+	// 2. Same worktree tab with gpt-5.4 model does NOT see haiku-scoped bullet.
+	r2 := run_command(Memory_Loaded{model = "us.openai.gpt-5.4"}, Caller{kind = .Panel, tab_id = 401})
+	testing.expectf(t, r2.ok, "memory_loaded gpt failed: %s", r2.error)
+	testing.expect(t, strings.contains(r2.data, "Global untagged note"), "global bullet kept for gpt")
+	testing.expect(t, !strings.contains(r2.data, "Haiku repo A hint"), "haiku bullet filtered out for gpt")
+
+	// 3. Monorepo sibling separation: svc-a and svc-b under the same .git dir stay strictly separate
+	//    in recent_sessions, while a linked worktree's svc-a shares svc-a's recent sessions.
+	mono := fmt.tprintf("%s/mono", real_root)
+	mono_svc_a := fmt.tprintf("%s/svc-a", mono)
+	mono_svc_b := fmt.tprintf("%s/svc-b", mono)
+	mono_wt := fmt.tprintf("%s/mono-wt", real_root)
+	mono_wt_svc_a := fmt.tprintf("%s/svc-a", mono_wt)
+	mono_wt_gitdir := fmt.tprintf("%s/.git/worktrees/mono-wt", mono)
+	os.make_directory_all(mono_wt_gitdir)
+	os.make_directory_all(mono_svc_a)
+	os.make_directory_all(mono_svc_b)
+	os.make_directory_all(mono_wt_svc_a)
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", mono_wt), transmute([]u8)fmt.tprintf("gitdir: %s\n", mono_wt_gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", mono_wt_gitdir), transmute([]u8)string("../..\n"))
+
+	append(&state.projects, Project{id = 2, name = "svc-a-wt", cwd = mono_wt_svc_a})
+	append(&state.projects, Project{id = 3, name = "svc-b", cwd = mono_svc_b})
+	tabs_svca := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_svca, Tab{id = 402, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 41, project_id = 2, cwd = mono_wt_svc_a, agent = .Pi, tabs = tabs_svca})
+	tabs_svcb := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_svcb, Tab{id = 403, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 42, project_id = 3, cwd = mono_svc_b, agent = .Pi, tabs = tabs_svcb})
+
+	append(&state.claude_history, Claude_Record{id = "sess-svca", cwd = mono_svc_a, project = mono_svc_a, title = "Mono Svc A Session", used = 1700000600, harness = .Claude})
+	append(&state.claude_history, Claude_Record{id = "sess-svcb", cwd = mono_svc_b, project = mono_svc_b, title = "Mono Svc B Session", used = 1700000550, harness = .Claude})
+
+	r_svca := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 402})
+	testing.expectf(t, r_svca.ok, "mono wt svc-a memory_loaded failed: %s", r_svca.error)
+	testing.expect(t, strings.contains(r_svca.data, "Mono Svc A Session"), "mono worktree svc-a sees svc-a session")
+	testing.expect(t, !strings.contains(r_svca.data, "Mono Svc B Session"), "mono worktree svc-a must NOT see sibling svc-b session")
+
+	r_svcb := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 403})
+	testing.expectf(t, r_svcb.ok, "mono svc-b memory_loaded failed: %s", r_svcb.error)
+	testing.expect(t, strings.contains(r_svcb.data, "Mono Svc B Session"), "mono svc-b sees svc-b session")
+	testing.expect(t, !strings.contains(r_svcb.data, "Mono Svc A Session"), "mono svc-b must NOT see sibling svc-a session")
+}

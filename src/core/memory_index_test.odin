@@ -1975,3 +1975,136 @@ memory_index_codex_round2_edge_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !ro_root.ok, "memory_open must refuse when sessions root itself is replaced by a symlink")
 	testing.expect(t, !strings.contains(ro_root.data, "root_swap_work_canary_9999"))
 }
+
+@(private = "file")
+mem_test_fin_events: [dynamic]Finished_Event
+
+@(test)
+memory_rebuild_async_and_pending :: proc(t: ^testing.T) {
+	root := mem_test_dir("async-rebuild")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	acct_a := fmt.tprintf("%s/claude", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	for d in ([]string{ddir, notes, acct_a, pi_agent, codex_home}) do os.make_directory_all(d)
+	testing.expect(t, mem_write(fmt.tprintf("%s/memory/alpha.md", notes), "# Alpha\nasync_rebuild_canary_7777\n"))
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
+
+	heap := runtime.heap_allocator()
+	mem_test_fin_events = make([dynamic]Finished_Event, heap)
+	prev_sink := window.test_event
+	window.test_event = proc(ev: Event) {
+		if f, ok := ev.(Finished_Event); ok {
+			append(&mem_test_fin_events, Finished_Event{
+				request_id = f.request_id,
+				result     = result_clone(f.result, runtime.heap_allocator()),
+			})
+		}
+	}
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		window.test_event = prev_sink
+		for f in mem_test_fin_events do result_free(f.result)
+		delete(mem_test_fin_events)
+		mem_test_fin_events = {}
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		state = old_state
+	}
+	state = {}
+	state.settings.home_dir = notes
+
+	ui := Caller{kind = .UI}
+
+	// 1. Fire-and-forget async UI rebuild: returns immediately with {"started":true,"running":true},
+	//    then memory_sync_tick() completes cleanly after the background worker finishes.
+	r_async := run_command(Memory_Rebuild{full = false, async = true}, ui, request_id = 70)
+	testing.expectf(t, r_async.ok && !r_async.pending, "async rebuild should return ok immediately, got ok=%v pending=%v err=%s", r_async.ok, r_async.pending, r_async.error)
+	testing.expect(t, strings.contains(r_async.data, `"started":true`), "expected started:true")
+	testing.expect(t, strings.contains(r_async.data, `"running":true`), "expected running:true")
+	memory_sync_wait()
+	memory_sync_tick()
+	testing.expect_value(t, len(mem_test_fin_events), 0)
+
+	// 2. Pending request_id rebuild + generation ordering when a second rebuild arrives mid-sync:
+	//    Write a batch of files so the first rebuild does real work, enqueue request 77, then write
+	//    beta.md and enqueue request 78; verify both resolve via Finished_Event with full stats and
+	//    request 78 sees beta.md (docs >= 2).
+	for i in 0 ..< 8 {
+		testing.expect(t, mem_write(
+			fmt.tprintf("%s/memory/note-%d.md", notes, i),
+			fmt.tprintf("# Note %d\nasync_batch_canary_%d\n", i, i),
+		))
+	}
+	r_p1 := run_command(Memory_Rebuild{full = true}, ui, request_id = 77)
+	testing.expectf(t, r_p1.ok && r_p1.pending, "expected pending=true for request 77, got ok=%v pending=%v err=%s", r_p1.ok, r_p1.pending, r_p1.error)
+
+	// 3. Concurrent memory_search_apply must NOT block while a sync is running.
+	t_search := time.tick_now()
+	r_search := run_command(Memory_Search{query = "async_rebuild_canary_7777"}, ui)
+	search_ms := time.duration_milliseconds(time.tick_since(t_search))
+	testing.expectf(t, r_search.ok, "memory_search failed during active sync: %s", r_search.error)
+	testing.expectf(t, search_ms < 2000, "memory_search blocked during sync (%v ms)", search_ms)
+
+	// Queue a second rebuild after adding beta.md while the first may still be running.
+	testing.expect(t, mem_write(fmt.tprintf("%s/memory/beta.md", notes), "# Beta\nasync_second_gen_canary_8888\n"))
+	r_p2 := run_command(Memory_Rebuild{full = false}, ui, request_id = 78)
+	testing.expectf(t, r_p2.ok && r_p2.pending, "expected pending=true for request 78, got ok=%v pending=%v err=%s", r_p2.ok, r_p2.pending, r_p2.error)
+
+	memory_sync_wait()
+	memory_sync_tick()
+
+	got_77, got_78 := false, false
+	docs_78 := 0
+	for f in mem_test_fin_events {
+		if f.request_id == 77 {
+			got_77 = true
+			testing.expectf(t, f.result.ok, "req 77 failed: %s", f.result.error)
+			if o, ok := mem_parse_data(t, f.result.data); ok {
+				_, has_docs := o["docs"].(json.Float)
+				_, has_chunks := o["chunks"].(json.Float)
+				_, has_ms := o["build_ms"].(json.Float)
+				_, has_bytes := o["db_bytes"].(json.Float)
+				testing.expect(t, has_docs && has_chunks && has_ms && has_bytes, "req 77 missing stats fields")
+			}
+		} else if f.request_id == 78 {
+			got_78 = true
+			testing.expectf(t, f.result.ok, "req 78 failed: %s", f.result.error)
+			if o, ok := mem_parse_data(t, f.result.data); ok {
+				if dv, dok := o["docs"].(json.Float); dok do docs_78 = int(dv)
+			}
+		}
+	}
+	testing.expect(t, got_77, "missing Finished_Event for request 77")
+	testing.expect(t, got_78, "missing Finished_Event for request 78")
+	testing.expectf(t, docs_78 >= 10, "request 78 should reflect all 10 docs including beta.md, got %d", docs_78)
+
+	// Confirm beta.md is searchable after request 78 finished.
+	r_beta := run_command(Memory_Search{query = "async_second_gen_canary_8888"}, ui)
+	testing.expect(t, r_beta.ok)
+	if o, ok := mem_parse_data(t, r_beta.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+	}
+}

@@ -338,13 +338,8 @@ atlas_memory_open_hit :: proc(idx: int) {
 }
 
 atlas_memory_rebuild :: proc() {
-	r := client_run(core.Memory_Rebuild{full = false})
-	if r.ok {
-		toast_show("Memory index rebuilt")
-		if tf_text(&atlas_page.mem_field) != "" do atlas_memory_do_search()
-	} else {
-		toast_show(r.error != "" ? r.error : "Memory rebuild failed")
-	}
+	ui_do(core.Memory_Rebuild{full = false, async = true})
+	toast_show("Rebuilding memory index in background…")
 	app.redraw = true
 }
 

@@ -59,7 +59,8 @@ Memory_Open :: struct {
 }
 
 Memory_Rebuild :: struct {
-	full: bool `cmd:"omit"`,
+	full:  bool `cmd:"omit"`,
+	async: bool `cmd:"omit"`,
 }
 
 // ---- constants & sync tuning ----
@@ -1430,6 +1431,25 @@ memory_sync_job_free :: proc(job: ^Memory_Sync_Job) {
 }
 
 @(private = "file")
+Memory_Rebuild_Waiter :: struct {
+	request_id:   u64, // 0 = fire-and-forget async UI rebuild (notify_toast)
+	caller_kind:  Caller_Kind,
+	full:         bool,
+	notify_toast: bool,
+	target_gen:   u64,
+}
+
+@(private = "file")
+Memory_Rebuild_Done :: struct {
+	request_id:   u64,
+	caller_kind:  Caller_Kind,
+	full:         bool,
+	notify_toast: bool,
+	stats:        Memory_Sync_Stats,
+	err:          string, // heap
+}
+
+@(private = "file")
 Memory_Sync_State :: struct {
 	mu:           sync.Mutex,
 	cond:         sync.Cond,
@@ -1444,6 +1464,11 @@ Memory_Sync_State :: struct {
 	last_err:     string, // heap
 	active_job:   ^Memory_Sync_Job,
 	pending_job:  ^Memory_Sync_Job,
+	next_gen:     u64,
+	active_gen:   u64,
+	pending_gen:  u64,
+	waiters:      [dynamic]Memory_Rebuild_Waiter, // heap
+	completed:    [dynamic]Memory_Rebuild_Done,   // heap
 }
 
 @(private = "file")
@@ -1473,11 +1498,14 @@ memory_sync_wait :: proc() {
 }
 
 // Requests the background sync worker to stop cleanly and waits for it to exit.
+// Fails any remaining pending waiters and frees waiter/completed queues.
 memory_sync_shutdown :: proc() {
+	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync.shutdown = true
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
+	memory_sync.pending_gen = 0
 	if memory_sync.pending_job != nil {
 		memory_sync_job_free(memory_sync.pending_job)
 		memory_sync.pending_job = nil
@@ -1485,7 +1513,33 @@ memory_sync_shutdown :: proc() {
 	for memory_sync.running {
 		sync.cond_wait(&memory_sync.cond, &memory_sync.mu)
 	}
+	waiters := memory_sync.waiters
+	memory_sync.waiters = {}
+	completed := memory_sync.completed
+	memory_sync.completed = {}
 	sync.unlock(&memory_sync.mu)
+
+	for d in completed {
+		if d.request_id != 0 {
+			if d.err != "" {
+				emit_event(Finished_Event{request_id = d.request_id, result = fail(d.err)})
+			} else {
+				data := fmt.tprintf(
+					`{{"docs":%d,"chunks":%d,"build_ms":%d,"db_bytes":%d}}`,
+					d.stats.docs, d.stats.chunks, d.stats.build_ms, d.stats.db_bytes,
+				)
+				emit_event(Finished_Event{request_id = d.request_id, result = {ok = true, data = data}})
+			}
+		}
+		delete(d.err, heap)
+	}
+	delete(completed)
+	for w in waiters {
+		if w.request_id != 0 {
+			emit_event(Finished_Event{request_id = w.request_id, result = fail("memory index is shutting down")})
+		}
+	}
+	delete(waiters)
 }
 
 // Resets sync state between tests (shuts down and waits for any active worker first).
@@ -1497,6 +1551,9 @@ memory_sync_reset :: proc() {
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
 	memory_sync.last_done_ok = false
+	memory_sync.next_gen = 0
+	memory_sync.active_gen = 0
+	memory_sync.pending_gen = 0
 	delete(memory_sync.last_db_path, heap)
 	memory_sync.last_db_path = ""
 	delete(memory_sync.last_err, heap)
@@ -1648,12 +1705,14 @@ memory_sync_worker :: proc() {
 				memory_sync_job_free(memory_sync.pending_job)
 				memory_sync.pending_job = nil
 			}
+			memory_sync.pending_gen = 0
 			memory_sync.running = false
 			sync.cond_broadcast(&memory_sync.cond)
 			sync.unlock(&memory_sync.mu)
 			return
 		}
 		job := memory_sync.active_job
+		job_gen := memory_sync.active_gen
 		memory_sync.active_job = nil
 		sync.unlock(&memory_sync.mu)
 
@@ -1670,6 +1729,7 @@ memory_sync_worker :: proc() {
 		err_copy := err != "" ? strings.clone(err, heap) : ""
 		free_all(context.temp_allocator)
 
+		had_completed := false
 		sync.lock(&memory_sync.mu)
 		delete(memory_sync.last_db_path, heap)
 		memory_sync.last_db_path = db_path_copy
@@ -1681,10 +1741,40 @@ memory_sync_worker :: proc() {
 			memory_sync.last_done_ok = true
 		}
 
+		if !memory_sync.shutdown && len(memory_sync.waiters) > 0 {
+			for i := 0; i < len(memory_sync.waiters); {
+				w := memory_sync.waiters[i]
+				if w.target_gen <= job_gen {
+					if memory_sync.completed.allocator.procedure == nil {
+						memory_sync.completed = make([dynamic]Memory_Rebuild_Done, heap)
+					}
+					append(&memory_sync.completed, Memory_Rebuild_Done{
+						request_id   = w.request_id,
+						caller_kind  = w.caller_kind,
+						full         = w.full,
+						notify_toast = w.notify_toast,
+						stats        = stats,
+						err          = err_copy != "" ? strings.clone(err_copy, heap) : "",
+					})
+					ordered_remove(&memory_sync.waiters, i)
+					had_completed = true
+				} else {
+					i += 1
+				}
+			}
+		}
+
 		if memory_sync.dirty && !memory_sync.shutdown {
 			next_full := memory_sync.full_pending
 			memory_sync.dirty = false
 			memory_sync.full_pending = false
+			if memory_sync.pending_gen != 0 {
+				memory_sync.active_gen = memory_sync.pending_gen
+				memory_sync.pending_gen = 0
+			} else {
+				memory_sync.next_gen += 1
+				memory_sync.active_gen = memory_sync.next_gen
+			}
 			if memory_sync.pending_job != nil {
 				memory_sync_job_free(job)
 				memory_sync.active_job = memory_sync.pending_job
@@ -1695,6 +1785,7 @@ memory_sync_worker :: proc() {
 				memory_sync.active_job = job
 			}
 			sync.unlock(&memory_sync.mu)
+			if had_completed && platform.wake != nil do platform.wake()
 			continue
 		}
 
@@ -1703,9 +1794,11 @@ memory_sync_worker :: proc() {
 			memory_sync_job_free(memory_sync.pending_job)
 			memory_sync.pending_job = nil
 		}
+		memory_sync.pending_gen = 0
 		memory_sync.running = false
 		sync.cond_broadcast(&memory_sync.cond)
 		sync.unlock(&memory_sync.mu)
+		if had_completed && platform.wake != nil do platform.wake()
 		return
 	}
 }
@@ -1743,6 +1836,8 @@ memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 		memory_sync_job_free(job)
 		return true
 	}
+	memory_sync.next_gen += 1
+	memory_sync.active_gen = memory_sync.next_gen
 	memory_sync.running = true
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
@@ -1769,7 +1864,157 @@ memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 	return true
 }
 
-// Kicks the background worker with full and waits for it to finish (used by memory_rebuild_apply).
+// Starts or queues a background memory sync without blocking the caller.
+// Registers a waiter (request_id != 0 for pending reply, or notify_toast = true for UI fire-and-forget)
+// that will be drained on the main thread by memory_sync_tick() once the target generation finishes.
+@(private = "file")
+memory_sync_enqueue_async :: proc(full: bool, caller_kind: Caller_Kind, request_id: u64, notify_toast: bool) -> string {
+	job := memory_sync_job_make(full = full)
+	heap := runtime.heap_allocator()
+	sync.lock(&memory_sync.mu)
+	if memory_sync.shutdown {
+		sync.unlock(&memory_sync.mu)
+		memory_sync_job_free(job)
+		return "memory index is shutting down"
+	}
+	if memory_sync.waiters.allocator.procedure == nil {
+		memory_sync.waiters = make([dynamic]Memory_Rebuild_Waiter, heap)
+	}
+	if memory_sync.running {
+		if memory_sync.pending_job != nil do memory_sync_job_free(memory_sync.pending_job)
+		memory_sync.pending_job = job
+		memory_sync.dirty = true
+		if full do memory_sync.full_pending = true
+		if memory_sync.pending_gen == 0 {
+			memory_sync.next_gen += 1
+			memory_sync.pending_gen = memory_sync.next_gen
+		}
+		dup_toast := false
+		if request_id == 0 && notify_toast {
+			for &w in memory_sync.waiters {
+				if w.request_id == 0 && w.notify_toast && w.target_gen == memory_sync.pending_gen {
+					if full do w.full = true
+					dup_toast = true
+					break
+				}
+			}
+		}
+		if !dup_toast {
+			append(&memory_sync.waiters, Memory_Rebuild_Waiter{
+				request_id   = request_id,
+				caller_kind  = caller_kind,
+				full         = full,
+				notify_toast = notify_toast,
+				target_gen   = memory_sync.pending_gen,
+			})
+		}
+		sync.unlock(&memory_sync.mu)
+		return ""
+	}
+
+	memory_sync.next_gen += 1
+	target_gen := memory_sync.next_gen
+	memory_sync.running = true
+	memory_sync.dirty = false
+	memory_sync.full_pending = false
+	memory_sync.active_job = job
+	memory_sync.active_gen = target_gen
+	append(&memory_sync.waiters, Memory_Rebuild_Waiter{
+		request_id   = request_id,
+		caller_kind  = caller_kind,
+		full         = full,
+		notify_toast = notify_toast,
+		target_gen   = target_gen,
+	})
+	sync.unlock(&memory_sync.mu)
+
+	context.allocator = heap
+	// Pass nil init_context so Odin's _maybe_destroy_default_temp_allocator frees the worker's
+	// 4 MiB default temp arena on thread exit.
+	if t := thread.create_and_start(memory_sync_worker, nil, self_cleanup = true); t == nil {
+		sync.lock(&memory_sync.mu)
+		if memory_sync.active_job != nil {
+			memory_sync_job_free(memory_sync.active_job)
+			memory_sync.active_job = nil
+		}
+		for i := len(memory_sync.waiters) - 1; i >= 0; i -= 1 {
+			if memory_sync.waiters[i].target_gen == target_gen &&
+			   memory_sync.waiters[i].request_id == request_id &&
+			   memory_sync.waiters[i].notify_toast == notify_toast {
+				ordered_remove(&memory_sync.waiters, i)
+				break
+			}
+		}
+		delete(memory_sync.last_err, heap)
+		memory_sync.last_err = strings.clone("failed to start memory sync worker", heap)
+		memory_sync.running = false
+		sync.cond_broadcast(&memory_sync.cond)
+		sync.unlock(&memory_sync.mu)
+		return "failed to start memory sync worker"
+	}
+	return ""
+}
+
+// Drains completed async/pending memory_rebuild requests on the main thread (called from core_tick_body).
+memory_sync_tick :: proc() {
+	heap := runtime.heap_allocator()
+	sync.lock(&memory_sync.mu)
+	if len(memory_sync.completed) == 0 {
+		sync.unlock(&memory_sync.mu)
+		return
+	}
+	done_list := memory_sync.completed
+	memory_sync.completed = {}
+	sync.unlock(&memory_sync.mu)
+
+	defer delete(done_list)
+	for d in done_list {
+		defer delete(d.err, heap)
+		if d.err != "" {
+			if d.notify_toast {
+				window_toast(fmt.tprintf("Memory rebuild failed: %s", d.err), err = true)
+			}
+			if d.request_id != 0 {
+				emit_event(Finished_Event{request_id = d.request_id, result = fail(d.err)})
+			}
+			continue
+		}
+		memory_metrics_append(fmt.tprintf(
+			`{{"ts":%q,"op":"rebuild","caller":%q,"full":%v,"docs":%d,"chunks":%d,"build_ms":%d,"db_bytes":%d}}`,
+			log_stamp(time.now()), caller_kind_label(d.caller_kind), d.full, d.stats.docs, d.stats.chunks, d.stats.build_ms, d.stats.db_bytes,
+		))
+		if d.notify_toast {
+			window_toast(fmt.tprintf("Memory index rebuilt (%d docs, %d chunks)", d.stats.docs, d.stats.chunks))
+		}
+		if d.request_id != 0 {
+			data := fmt.tprintf(
+				`{{"docs":%d,"chunks":%d,"build_ms":%d,"db_bytes":%d}}`,
+				d.stats.docs, d.stats.chunks, d.stats.build_ms, d.stats.db_bytes,
+			)
+			emit_event(Finished_Event{request_id = d.request_id, result = {ok = true, data = data}})
+		}
+	}
+}
+
+// Cancels a pending memory_rebuild waiter when the requester cancels or disconnects.
+memory_rebuild_cancel :: proc(request_id: u64, why: string) -> bool {
+	if request_id == 0 do return false
+	found := false
+	sync.lock(&memory_sync.mu)
+	for w, i in memory_sync.waiters {
+		if w.request_id == request_id {
+			ordered_remove(&memory_sync.waiters, i)
+			found = true
+			break
+		}
+	}
+	sync.unlock(&memory_sync.mu)
+	if !found do return false
+	emit_event(Finished_Event{request_id = request_id, result = {error = why, data = `{"code":"cancelled"}`}})
+	return true
+}
+
+// Kicks the background worker with full and waits for it to finish (used by direct unit tests with request_id == 0).
 @(private = "file")
 memory_sync_run_blocking :: proc(full: bool) -> (stats: Memory_Sync_Stats, err: string) {
 	job := memory_sync_job_make(full = full)
@@ -1784,7 +2029,13 @@ memory_sync_run_blocking :: proc(full: bool) -> (stats: Memory_Sync_Stats, err: 
 		memory_sync.pending_job = job
 		memory_sync.dirty = true
 		if full do memory_sync.full_pending = true
+		if memory_sync.pending_gen == 0 {
+			memory_sync.next_gen += 1
+			memory_sync.pending_gen = memory_sync.next_gen
+		}
 	} else {
+		memory_sync.next_gen += 1
+		memory_sync.active_gen = memory_sync.next_gen
 		memory_sync.running = true
 		memory_sync.dirty = false
 		memory_sync.full_pending = false
@@ -2582,7 +2833,20 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-memory_rebuild_apply :: proc(c: Memory_Rebuild, caller: Caller) -> (r: Result, changed: bool) {
+memory_rebuild_apply :: proc(c: Memory_Rebuild, caller: Caller, request_id: u64 = 0) -> (r: Result, changed: bool) {
+	if c.async {
+		if err := memory_sync_enqueue_async(full = c.full, caller_kind = caller.kind, request_id = 0, notify_toast = true); err != "" {
+			return fail(err), false
+		}
+		return {ok = true, data = `{"started":true,"running":true}`}, false
+	}
+	if request_id != 0 {
+		if err := memory_sync_enqueue_async(full = c.full, caller_kind = caller.kind, request_id = request_id, notify_toast = false); err != "" {
+			return fail(err), false
+		}
+		return {ok = true, pending = true}, false
+	}
+
 	stats, syerr := memory_sync_run_blocking(full = c.full)
 	if syerr != "" do return fail(syerr), false
 

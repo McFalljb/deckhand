@@ -451,6 +451,7 @@ memory_ensure_schema :: proc(db: ^sq.DB) -> string {
 		CREATE TABLE IF NOT EXISTS session_stats (
 			source_path TEXT PRIMARY KEY,
 			harness TEXT NOT NULL DEFAULT '',
+			account_id TEXT NOT NULL DEFAULT '',
 			project_root TEXT NOT NULL DEFAULT '',
 			model TEXT NOT NULL DEFAULT '',
 			title TEXT NOT NULL DEFAULT '',
@@ -463,7 +464,7 @@ memory_ensure_schema :: proc(db: ^sq.DB) -> string {
 			repeated_prompts INTEGER NOT NULL DEFAULT 0,
 			papercut_count INTEGER NOT NULL DEFAULT 0
 		);
-		CREATE INDEX IF NOT EXISTS idx_session_stats_scope ON session_stats(harness, project_root, model, date_ts);
+		CREATE INDEX IF NOT EXISTS idx_session_stats_scope ON session_stats(harness, account_id, project_root, model, date_ts);
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '` + MEMORY_SCHEMA_VERSION + `');
 	`); err != "" do return err
 	return ""
@@ -956,7 +957,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 				fsb, flok := memory_lstat(full)
 				if !flok || !posix.S_ISREG(fsb.st_mode) do continue
 				st := stamp_of_stat(&fsb)
-				if st.size <= 0 || st.size > MEMORY_MAX_TRANSCRIPT_BYTES do continue
+				if st.size <= 0 || st.size > max(memory_max_stats_stream_bytes, memory_max_transcript_bytes) do continue
 				real := fs_real(full)
 				if !within(real, proj_root_real) do continue
 				if real in seen do continue
@@ -1000,7 +1001,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 					if !flok || !posix.S_ISREG(fsb.st_mode) do continue
 					if memory_cred_inode_in(u64(fsb.st_dev), u64(fsb.st_ino), job.cred_ids[:]) do continue
 					st := stamp_of_stat(&fsb)
-					if st.size <= 0 || st.size > MEMORY_MAX_TRANSCRIPT_BYTES do continue
+					if st.size <= 0 || st.size > max(memory_max_stats_stream_bytes, memory_max_transcript_bytes) do continue
 					real := fs_real(full)
 					if !within(real, pi_root_real) do continue
 					if real in seen do continue
@@ -1044,7 +1045,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 			if !strings.has_prefix(name, "rollout-") || !strings.has_suffix(name, ".jsonl") do continue
 			if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.cred_ids[:]) do continue
 			st := stamp_of_stat(&sb)
-			if st.size <= 0 || st.size > MEMORY_MAX_TRANSCRIPT_BYTES do continue
+			if st.size <= 0 || st.size > max(memory_max_stats_stream_bytes, memory_max_transcript_bytes) do continue
 			real := fs_real(full)
 			if !within(real, root_real) do continue
 			if real in seen^ do continue
@@ -1217,7 +1218,7 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.ins_src, e5 = sq.prepare_any(db, "INSERT OR REPLACE INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")
 	s.ins_chk, e6 = sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
 	s.ins_fts, e7 = sq.prepare_any(db, "INSERT INTO chunks_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
-	s.ins_stats, e8 = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, harness, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)")
+	s.ins_stats, e8 = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, harness, account_id, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)")
 	for e in ([8]string{e1, e2, e3, e4, e5, e6, e7, e8}) {
 		if e != "" {
 			memory_finalize_write_stmts(&s)
@@ -1300,17 +1301,18 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 		sq.reset(stmts.ins_stats); sq.clear_bindings(stmts.ins_stats)
 		sq.bind_text(stmts.ins_stats, 1, src.path)
 		sq.bind_text(stmts.ins_stats, 2, stats_row.harness)
-		sq.bind_text(stmts.ins_stats, 3, stats_row.project_root)
-		sq.bind_text(stmts.ins_stats, 4, stats_row.model)
-		sq.bind_text(stmts.ins_stats, 5, stats_row.title)
-		sq.bind_int64(stmts.ins_stats, 6, stats_row.date_ts)
-		sq.bind_int64(stmts.ins_stats, 7, i64(stats_row.tool_calls))
-		sq.bind_int64(stmts.ins_stats, 8, i64(stats_row.max_err_streak))
-		sq.bind_int64(stmts.ins_stats, 9, i64(stats_row.max_identical_call_streak))
-		sq.bind_int64(stmts.ins_stats, 10, i64(stats_row.interrupts))
-		sq.bind_int64(stmts.ins_stats, 11, i64(stats_row.failed_then_succeeded))
-		sq.bind_int64(stmts.ins_stats, 12, i64(stats_row.repeated_prompts))
-		sq.bind_int64(stmts.ins_stats, 13, i64(stats_row.papercut_count))
+		sq.bind_text(stmts.ins_stats, 3, src.account_id)
+		sq.bind_text(stmts.ins_stats, 4, stats_row.project_root)
+		sq.bind_text(stmts.ins_stats, 5, stats_row.model)
+		sq.bind_text(stmts.ins_stats, 6, stats_row.title)
+		sq.bind_int64(stmts.ins_stats, 7, stats_row.date_ts)
+		sq.bind_int64(stmts.ins_stats, 8, i64(stats_row.tool_calls))
+		sq.bind_int64(stmts.ins_stats, 9, i64(stats_row.max_err_streak))
+		sq.bind_int64(stmts.ins_stats, 10, i64(stats_row.max_identical_call_streak))
+		sq.bind_int64(stmts.ins_stats, 11, i64(stats_row.interrupts))
+		sq.bind_int64(stmts.ins_stats, 12, i64(stats_row.failed_then_succeeded))
+		sq.bind_int64(stmts.ins_stats, 13, i64(stats_row.repeated_prompts))
+		sq.bind_int64(stmts.ins_stats, 14, i64(stats_row.papercut_count))
 		sq.step(stmts.ins_stats)
 	}
 
@@ -2335,7 +2337,7 @@ memory_caller_may_search :: proc(caller: Caller, c: Memory_Search) -> bool {
 }
 
 // Resolves effective scope for a Memory_Search caller, returning an error if out of scope.
-@(private = "file")
+@(private = "package")
 memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Memory_Scope, err: string) {
 	if c.all_accounts && !memory_is_local_user(caller) {
 		return sc, "all_accounts is only allowed for the local user"
@@ -2843,6 +2845,10 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 			mtime_ns      = cur_stamp.mtime,
 			size          = cur_stamp.size,
 			inode         = cur_stamp.inode,
+		}
+		// Never stream-scan oversized transcripts (> memory_max_transcript_bytes) on the main thread.
+		if row.kind == "transcript" && cur_stamp.size > memory_max_transcript_bytes {
+			return open_fail(caller, t0)
 		}
 		// For transcripts, snapshot sign-in credential inodes on the main thread so hardlinks
 		// to auth.json are refused without credential_path rejecting ~/.codex/sessions/.

@@ -18,8 +18,10 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:mem/virtual"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:time"
@@ -61,20 +63,21 @@ STATS_SIG_MAX_BYTES :: 256
 
 @(private = "file")
 Session_Stats_Acc :: struct {
-	model:                     string,
-	date_ts:                   i64,
-	tool_calls:                int,
-	cur_err_streak:            int,
-	max_err_streak:            int,
-	cur_ident_streak:          int,
-	max_identical_call_streak: int,
-	interrupts:                int,
-	failed_then_succeeded:     int,
-	repeated_prompts:          int,
-	last_call_sig:             string,
-	last_user_prompt:          string,
-	call_sig_by_id:            map[string]string,
-	failed_sigs:               map[string]bool,
+	model:                       string,
+	date_ts:                     i64,
+	tool_calls:                  int,
+	cur_err_streak:              int,
+	max_err_streak:              int,
+	cur_ident_streak:            int,
+	max_identical_call_streak:   int,
+	interrupts:                  int,
+	interrupt_counted_this_turn: bool,
+	failed_then_succeeded:       int,
+	repeated_prompts:            int,
+	last_call_sig:               string,
+	last_user_prompt:            string,
+	call_sig_by_id:              map[string]string,
+	failed_sigs:                 map[string]bool,
 }
 
 @(private = "file")
@@ -111,26 +114,70 @@ stats_record_ts_ms :: proc(acc: ^Session_Stats_Acc, ms: i64) {
 	}
 }
 
+// Structural harness interrupt markers ONLY — never generic substrings like "permission denied",
+// so normal user prompts mentioning errors stay searchable in FTS and titles.
 @(private = "file")
 stats_is_interrupt_text :: proc(txt: string) -> bool {
-	if strings.has_prefix(txt, "[Request interrupted") || strings.has_prefix(txt, "<turn_aborted>") do return true
-	low := strings.to_lower(txt, context.temp_allocator)
-	return strings.contains(low, "permission denied") ||
-		strings.contains(low, "user denied") ||
-		strings.contains(low, "tool use was rejected") ||
-		strings.contains(low, "interrupted by user")
+	return strings.has_prefix(txt, "[Request interrupted") || strings.has_prefix(txt, "<turn_aborted>")
 }
 
+// User denial / interrupt markers in tool results ONLY — excludes generic shell "permission denied"
+// errors (e.g. `ls: /root: Permission denied`) which are ordinary command failures, not user interrupts.
 @(private = "file")
 stats_err_has_interrupt_or_denial :: proc(out_text: string) -> bool {
 	if out_text == "" do return false
 	low := strings.to_lower(out_text, context.temp_allocator)
-	return strings.contains(low, "permission denied") ||
-		strings.contains(low, "user denied") ||
+	return strings.contains(low, "user denied") ||
 		strings.contains(low, "tool use was rejected") ||
 		strings.contains(low, "interrupted by user") ||
 		strings.contains(low, "rejected by user") ||
 		strings.contains(low, "aborted by user")
+}
+
+// Deduplicates interrupts to at most 1 per turn (reset on the next real non-interrupt user prompt)
+// so paired markers (e.g. tool_result denial + [Request interrupted...] or Codex turn_aborted event
+// + <turn_aborted> message) never double-count.
+@(private = "file")
+stats_record_interrupt :: proc(acc: ^Session_Stats_Acc) {
+	if !acc.interrupt_counted_this_turn {
+		acc.interrupts += 1
+		acc.interrupt_counted_this_turn = true
+	}
+}
+
+// Detects JSON-style `"exit_code": N` (nonzero) in Codex tool outputs alongside review_output_looks_error.
+@(private = "file")
+stats_codex_output_looks_error :: proc(out_text: string) -> bool {
+	if out_text == "" do return false
+	if review_output_looks_error(out_text) do return true
+	low := strings.to_lower(out_text, context.temp_allocator)
+	rest := low
+	needle := `"exit_code"`
+	for {
+		idx := strings.index(rest, needle)
+		if idx < 0 do break
+		after := rest[idx + len(needle):]
+		rest = after
+		i := 0
+		for i < len(after) && (after[i] == ' ' || after[i] == ':' || after[i] == '\t') {
+			i += 1
+		}
+		if i >= len(after) do continue
+		sign := 1
+		if after[i] == '-' {
+			sign = -1
+			i += 1
+		}
+		start := i
+		for i < len(after) && after[i] >= '0' && after[i] <= '9' {
+			i += 1
+		}
+		if i == start do continue
+		if code, ok := strconv.parse_int(after[start:i]); ok && code * sign != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 @(private = "file")
@@ -157,6 +204,8 @@ stats_normalize_prompt :: proc(raw: string, alloc: runtime.Allocator) -> string 
 
 @(private = "file")
 stats_record_user_prompt :: proc(acc: ^Session_Stats_Acc, raw_txt: string, alloc: runtime.Allocator) {
+	// A new real user prompt starts a fresh turn for interrupt deduplication.
+	acc.interrupt_counted_this_turn = false
 	norm := stats_normalize_prompt(raw_txt, alloc)
 	if norm == "" do return
 	if acc.last_user_prompt != "" && norm == acc.last_user_prompt {
@@ -243,8 +292,8 @@ stats_record_tool_call :: proc(acc: ^Session_Stats_Acc, call_id, tool_name: stri
 }
 
 @(private = "file")
-stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator) {
-	err_now := is_err || review_output_looks_error(out_text)
+stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator, codex_mode := false) {
+	err_now := is_err || (codex_mode ? stats_codex_output_looks_error(out_text) : review_output_looks_error(out_text))
 	key := ""
 	if call_id != "" {
 		key = acc.call_sig_by_id[call_id]
@@ -261,7 +310,7 @@ stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool
 			acc.failed_sigs[key] = true
 		}
 		if stats_err_has_interrupt_or_denial(out_text) {
-			acc.interrupts += 1
+			stats_record_interrupt(acc)
 		}
 	} else {
 		acc.cur_err_streak = 0
@@ -298,17 +347,21 @@ stats_finalize :: proc(acc: ^Session_Stats_Acc, harness, proj_path, title: strin
 
 // Streams a transcript file line-by-line with bounded memory:
 // - Opens with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG, root containment, and cred check.
-// - If file size <= memory_max_transcript_bytes, collect_turns is true and reads up to that cap.
-// - If file size >  memory_max_transcript_bytes, collect_turns is false (FTS chunks skipped) and
+// - Derives collect_turns directly from fstat's st.size at open (not discovery-time src.size).
+// - If st.size <= memory_max_transcript_bytes, collect_turns is true and reads up to that cap.
+// - If st.size >  memory_max_transcript_bytes, collect_turns is false (FTS chunks skipped) and
 //   streams up to memory_max_stats_stream_bytes (64 MB) in fixed 32 KiB chunks, discarding any
-//   single line > CLAUDE_DISK_CHUNK and reclaiming per-line JSON parse scratch after each line.
+//   single line > CLAUDE_DISK_CHUNK (calling on_overflow to reset active error streaks so skipped
+//   giant successful outputs never merge separate errors) and rebinding context.temp_allocator to
+//   a per-line arena reclaimed after every line.
 @(private = "file")
 memory_stream_transcript_lines :: proc(
 	src: Memory_Source,
 	has_cred_snapshot: bool,
 	cred_ids: []Cred_Id,
 	user_data: rawptr,
-	on_line: proc(user_data: rawptr, line: string, line_alloc: runtime.Allocator) -> bool,
+	on_line: proc(user_data: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool,
+	on_overflow: proc(user_data: rawptr) = nil,
 ) -> (read_stamp: Disk_Stamp, collect_turns: bool, ok: bool) {
 	fd, st, open_ok := memory_open_regular_fd(
 		src.path,
@@ -341,16 +394,32 @@ memory_stream_transcript_lines :: proc(
 	total_read: i64 = 0
 	keep_going := true
 
-	dispatch_line :: proc(line_buf: ^[dynamic]u8, line_overflow: ^bool, line_arena: ^virtual.Arena, line_alloc: runtime.Allocator, user_data: rawptr, on_line: proc(user_data: rawptr, line: string, line_alloc: runtime.Allocator) -> bool) -> bool {
+	dispatch_line :: proc(
+		line_buf: ^[dynamic]u8,
+		line_overflow: ^bool,
+		line_arena: ^virtual.Arena,
+		line_alloc: runtime.Allocator,
+		collect_turns: bool,
+		user_data: rawptr,
+		on_line: proc(user_data: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool,
+		on_overflow: proc(user_data: rawptr),
+	) -> bool {
 		defer {
 			clear(line_buf)
 			line_overflow^ = false
 			virtual.arena_free_all(line_arena)
 		}
-		if line_overflow^ || len(line_buf^) == 0 do return true
+		if line_overflow^ {
+			if on_overflow != nil do on_overflow(user_data)
+			return true
+		}
+		if len(line_buf^) == 0 do return true
 		s := strings.trim_right(string(line_buf^[:]), "\r")
 		if len(s) == 0 do return true
-		return on_line(user_data, s, line_alloc)
+		prev_temp := context.temp_allocator
+		context.temp_allocator = line_alloc
+		defer context.temp_allocator = prev_temp
+		return on_line(user_data, s, collect_turns, line_alloc)
 	}
 
 	for keep_going && total_read < read_cap {
@@ -393,13 +462,13 @@ memory_stream_transcript_lines :: proc(
 					append(&line_buf, ..seg)
 				}
 			}
-			keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, user_data, on_line)
+			keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
 			off = nl + 1
 		}
 	}
 
-	if keep_going && len(line_buf) > 0 && !line_overflow {
-		_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, user_data, on_line)
+	if keep_going && (len(line_buf) > 0 || line_overflow) {
+		_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
 	}
 	return read_stamp, collect_turns, true
 }
@@ -507,19 +576,24 @@ memory_chunk_claude_transcript :: proc(
 		cwd:           string,
 		decided_sc:    bool,
 		is_sidechain:  bool,
-		collect_turns: bool,
 		turns:         [dynamic]Memory_Turn,
 		turn_idx:      int,
 		acc:           Session_Stats_Acc,
 	}
 
 	ctx := Ctx{
-		alloc = alloc,
-		turns = make([dynamic]Memory_Turn, alloc),
+		alloc     = alloc,
+		file_date = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns     = make([dynamic]Memory_Turn, alloc),
 	}
 	stats_acc_init(&ctx.acc, alloc)
 
-	on_line :: proc(ud: rawptr, line: string, line_alloc: runtime.Allocator) -> bool {
+	on_overflow :: proc(ud: rawptr) {
+		c := (^Ctx)(ud)
+		c.acc.cur_err_streak = 0
+	}
+
+	on_line :: proc(ud: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool {
 		c := (^Ctx)(ud)
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
 		if !o_ok do return true
@@ -614,7 +688,7 @@ memory_chunk_claude_transcript :: proc(
 
 		if role == "user" {
 			if stats_is_interrupt_text(txt) {
-				c.acc.interrupts += 1
+				stats_record_interrupt(&c.acc)
 				return true
 			}
 			if claude_user_boilerplate(txt) do return true
@@ -622,7 +696,7 @@ memory_chunk_claude_transcript :: proc(
 			if c.first_prompt == "" do c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 		}
 
-		if c.collect_turns {
+		if collect_turns {
 			ts_date := c.file_date
 			if ts, tok := o["timestamp"].(json.String); tok {
 				if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
@@ -638,13 +712,7 @@ memory_chunk_claude_transcript :: proc(
 		return true
 	}
 
-	// Pre-populate file_date from stat via a fast lstat fallback; exact stamp comes from stream.
-	// Since file_date is only needed if transcript lacks timestamps, we resolve it after opening
-	// inside memory_stream_transcript_lines; initialize with source mtime_ns.
-	ctx.file_date = strings.clone(date_from_ns(src.mtime_ns), alloc)
-	ctx.collect_turns = src.size <= memory_max_transcript_bytes
-
-	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line)
+	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
 	if !ok do return nil, "", "", {}, {}, false
 	read_stamp = st
 
@@ -659,7 +727,6 @@ memory_chunk_claude_transcript :: proc(
 
 	project_path = memory_canonical_cwd(ctx.cwd, alloc)
 	if collect_turns {
-		// Re-stamp file_date fallback if read_stamp differed from discovery stamp.
 		actual_file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
 		for &tr in ctx.turns {
 			if tr.date == "" do tr.date = actual_file_date
@@ -680,28 +747,31 @@ memory_chunk_pi_transcript :: proc(
 	cred_ids: []Cred_Id = nil,
 ) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
 	Ctx :: struct {
-		alloc:         runtime.Allocator,
-		file_date:     string,
-		header_date:   string,
-		session_name:  string,
-		first_prompt:  string,
-		goal_title:    string,
-		cwd:           string,
-		collect_turns: bool,
-		turns:         [dynamic]Memory_Turn,
-		turn_idx:      int,
-		acc:           Session_Stats_Acc,
+		alloc:        runtime.Allocator,
+		file_date:    string,
+		header_date:  string,
+		session_name: string,
+		first_prompt: string,
+		goal_title:   string,
+		cwd:          string,
+		turns:        [dynamic]Memory_Turn,
+		turn_idx:     int,
+		acc:          Session_Stats_Acc,
 	}
 
 	ctx := Ctx{
-		alloc         = alloc,
-		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		collect_turns = src.size <= memory_max_transcript_bytes,
-		turns         = make([dynamic]Memory_Turn, alloc),
+		alloc     = alloc,
+		file_date = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns     = make([dynamic]Memory_Turn, alloc),
 	}
 	stats_acc_init(&ctx.acc, alloc)
 
-	on_line :: proc(ud: rawptr, line: string, line_alloc: runtime.Allocator) -> bool {
+	on_overflow :: proc(ud: rawptr) {
+		c := (^Ctx)(ud)
+		c.acc.cur_err_streak = 0
+	}
+
+	on_line :: proc(ud: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool {
 		c := (^Ctx)(ud)
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
 		if !o_ok do return true
@@ -754,7 +824,7 @@ memory_chunk_pi_transcript :: proc(
 				stats_record_model(&c.acc, string(m), c.alloc)
 			}
 			if sr, srok := msg["stopReason"].(json.String); srok && sr == "aborted" {
-				c.acc.interrupts += 1
+				stats_record_interrupt(&c.acc)
 			}
 
 			ms: i64 = 0
@@ -800,7 +870,7 @@ memory_chunk_pi_transcript :: proc(
 
 				if role == "user" {
 					if stats_is_interrupt_text(txt) {
-						c.acc.interrupts += 1
+						stats_record_interrupt(&c.acc)
 						return true
 					}
 					stats_record_user_prompt(&c.acc, txt, c.alloc)
@@ -809,7 +879,7 @@ memory_chunk_pi_transcript :: proc(
 					}
 				}
 
-				if c.collect_turns {
+				if collect_turns {
 					ts_date := ""
 					if ts, tok := o["timestamp"].(json.String); tok {
 						if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
@@ -855,7 +925,7 @@ memory_chunk_pi_transcript :: proc(
 		return true
 	}
 
-	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line)
+	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
 	if !ok do return nil, "", "", {}, {}, false
 	read_stamp = st
 
@@ -907,26 +977,31 @@ memory_chunk_codex_transcript :: proc(
 		saw_session_meta: bool,
 		is_subagent:      bool,
 		abort_parse:      bool,
-		collect_turns:    bool,
 		turns:            [dynamic]Memory_Turn,
 		turn_idx:         int,
 		last_role:        string,
-		last_text:        string,
+		last_text_hash:   u64,
+		last_text_len:    int,
 		last_from_event:  bool,
 		last_paired:      bool,
 		acc:              Session_Stats_Acc,
 	}
 
 	ctx := Ctx{
-		alloc         = alloc,
-		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		collect_turns = src.size <= memory_max_transcript_bytes,
-		turns         = make([dynamic]Memory_Turn, alloc),
+		alloc     = alloc,
+		file_date = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns     = make([dynamic]Memory_Turn, alloc),
 	}
 	stats_acc_init(&ctx.acc, alloc)
 
-	add_turn :: proc(c: ^Ctx, role, txt, ts_date: string, from_event: bool) {
-		if c.last_role != "" && c.last_role == role && c.last_text == txt && !c.last_paired && c.last_from_event != from_event {
+	on_overflow :: proc(ud: rawptr) {
+		c := (^Ctx)(ud)
+		c.acc.cur_err_streak = 0
+	}
+
+	add_turn :: proc(c: ^Ctx, role, txt, ts_date: string, from_event: bool, collect_turns: bool) {
+		h := hash.fnv64a(transmute([]u8)txt)
+		if c.last_role != "" && c.last_role == role && c.last_text_len == len(txt) && c.last_text_hash == h && !c.last_paired && c.last_from_event != from_event {
 			c.last_paired = true
 			return
 		}
@@ -936,18 +1011,23 @@ memory_chunk_codex_transcript :: proc(
 				c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 			}
 		}
-		cloned_txt := strings.clone(txt, c.alloc)
 		c.last_role = role == "user" ? "user" : "assistant"
-		c.last_text = cloned_txt
+		c.last_text_hash = h
+		c.last_text_len = len(txt)
 		c.last_from_event = from_event
 		c.last_paired = false
-		if c.collect_turns {
+		if collect_turns {
 			c.turn_idx += 1
-			append(&c.turns, Memory_Turn{idx = c.turn_idx, date = ts_date, role = c.last_role, text = cloned_txt})
+			append(&c.turns, Memory_Turn{
+				idx  = c.turn_idx,
+				date = ts_date,
+				role = c.last_role,
+				text = strings.clone(txt, c.alloc),
+			})
 		}
 	}
 
-	on_line :: proc(ud: rawptr, line: string, line_alloc: runtime.Allocator) -> bool {
+	on_line :: proc(ud: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool {
 		c := (^Ctx)(ud)
 		if len(strings.trim_space(line)) == 0 do return true
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
@@ -1037,31 +1117,33 @@ memory_chunk_codex_transcript :: proc(
 				txt := strings.trim_space(strings.to_string(tb))
 				if txt == "" do return true
 				if role == "user" {
-					if strings.has_prefix(txt, "<turn_aborted>") || stats_is_interrupt_text(txt) {
-						c.acc.interrupts += 1
+					if stats_is_interrupt_text(txt) {
+						stats_record_interrupt(&c.acc)
 						return true
 					}
 					if codex_user_boilerplate(txt) do return true
 				}
 
 				ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
-				add_turn(c, role, txt, ts_date, from_event = false)
+				add_turn(c, role, txt, ts_date, from_event = false, collect_turns = collect_turns)
 
-			case "function_call":
+			case "function_call", "custom_tool_call":
 				cid, _ := pl["call_id"].(json.String)
 				fname, _ := pl["name"].(json.String)
-				stats_record_tool_call(&c.acc, string(cid), string(fname), pl["arguments"], c.alloc)
+				inp := pl["arguments"]
+				if inp == nil do inp = pl["input"]
+				stats_record_tool_call(&c.acc, string(cid), string(fname), inp, c.alloc)
 
-			case "function_call_output":
+			case "function_call_output", "custom_tool_call_output":
 				cid, _ := pl["call_id"].(json.String)
 				out_s, _ := pl["output"].(json.String)
-				stats_record_tool_result(&c.acc, string(cid), "", false, string(out_s), c.alloc)
+				stats_record_tool_result(&c.acc, string(cid), "", false, string(out_s), c.alloc, codex_mode = true)
 			}
 
 		case "event_msg":
 			pt, _ := pl["type"].(json.String)
 			if pt == "turn_aborted" {
-				c.acc.interrupts += 1
+				stats_record_interrupt(&c.acc)
 				return true
 			}
 			role := ""
@@ -1075,19 +1157,19 @@ memory_chunk_codex_transcript :: proc(
 			if txt == "" do return true
 			if role == "user" {
 				if stats_is_interrupt_text(txt) {
-					c.acc.interrupts += 1
+					stats_record_interrupt(&c.acc)
 					return true
 				}
 				if codex_user_boilerplate(txt) do return true
 			}
 
 			ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
-			add_turn(c, role, txt, ts_date, from_event = true)
+			add_turn(c, role, txt, ts_date, from_event = true, collect_turns = collect_turns)
 		}
 		return true
 	}
 
-	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line)
+	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
 	if !ok do return nil, "", "", {}, {}, false
 	read_stamp = st
 

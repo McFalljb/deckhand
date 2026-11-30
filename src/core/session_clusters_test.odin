@@ -97,17 +97,21 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 	now_iso := "2026-11-28T12:00:00Z"
 	real_repo := fs_real(repo_d)
 
-	// 1. Claude transcript: 3 consecutive identical failing calls, 1 recovery (failed_then_succeeded=1), 1 interrupt, 2 repeated prompts.
+	// 1. Claude transcript: 3 consecutive identical failing calls, 1 recovery (failed_then_succeeded=1),
+	//    1 interrupt (paired tool_result denial + [Request interrupted...] deduplicated to 1!), 2 repeated prompts.
+	//    Also includes a normal prompt mentioning "Permission denied" which must remain in FTS and NOT count as interrupt!
 	claude_path := fmt.tprintf("%s/c1.jsonl", claude_proj)
 	claude_lines := fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"I get Permission denied when running deploy.sh"}}}}`+"\n"+
 		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"fix the build"}}}}`+"\n"+
 		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"Fix   The Build"}}}}`+"\n"+
 		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"fix the build"}}}}`+"\n"+
 		`{{"type":"assistant","timestamp":%q,"message":{{"role":"assistant","model":"anthropic/claude-haiku-4-5:medium","content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"make test"}}}},{{"type":"tool_use","id":"t2","name":"Bash","input":{{"command":"make test"}}}},{{"type":"tool_use","id":"t3","name":"Bash","input":{{"command":"make test"}}}}]}}}}`+"\n"+
-		`{{"type":"user","timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"exit code 1"}},{{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"exit code 1"}},{{"type":"tool_result","tool_use_id":"t3","is_error":true,"content":"exit code 1"}}]}}}}`+"\n"+
+		`{{"type":"user","timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"ls: /root: Permission denied"}},{{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"exit code 1"}},{{"type":"tool_result","tool_use_id":"t3","is_error":true,"content":"tool use was rejected"}}]}}}}`+"\n"+
+		`{{"type":"user","timestamp":%q,"message":{{"role":"user","content":"[Request interrupted by user]"}}}}`+"\n"+
 		`{{"type":"assistant","timestamp":%q,"message":{{"role":"assistant","model":"anthropic/claude-haiku-4-5:medium","content":[{{"type":"tool_use","id":"t4","name":"Bash","input":{{"command":"make test"}}}}]}}}}`+"\n"+
-		`{{"type":"user","timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t4","is_error":false,"content":"ok"}}]}}}}`+"\n"+
-		`{{"type":"user","timestamp":%q,"message":{{"role":"user","content":"[Request interrupted by user]"}}}}`+"\n",
+		`{{"type":"user","timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t4","is_error":false,"content":"ok"}}]}}}}`+"\n",
+		repo_d, now_iso,
 		repo_d, now_iso,
 		repo_d, now_iso,
 		repo_d, now_iso,
@@ -119,7 +123,7 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 	)
 	sc_test_write(claude_path, claude_lines)
 
-	// 2. pi transcript: model_change + 3 identical tool calls + 2 interrupts (stopReason=aborted).
+	// 2. pi transcript: model_change + 3 identical tool calls + 2 interrupts in separate turns.
 	pi_path := fmt.tprintf("%s/2026-11-28T12-00-00Z_p1.jsonl", pi_sess)
 	pi_lines := fmt.tprintf(
 		`{{"type":"session","id":"p1","timestamp":%q,"cwd":%q}}`+"\n"+
@@ -129,27 +133,29 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"p1","toolName":"bash","isError":true,"content":"exit status 2"}}}}`+"\n"+
 		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"p2","toolName":"bash","isError":true,"content":"exit status 2"}}}}`+"\n"+
 		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"p3","toolName":"bash","isError":true,"content":"exit status 2"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"try again"}}}}`+"\n"+
 		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","stopReason":"aborted","content":[{{"type":"text","text":"stopping"}}]}}}}`+"\n",
 		now_iso, repo_d,
-		now_iso, now_iso, now_iso, now_iso, now_iso, now_iso,
+		now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso,
 	)
 	sc_test_write(pi_path, pi_lines)
 
-	// 3. Codex transcript: turn_context model + 3 failing function_calls + turn_aborted.
+	// 3. Codex transcript: turn_context model + function_call + custom_tool_call + JSON exit_code + paired turn_aborted dedup.
 	codex_path := fmt.tprintf("%s/rollout-12-00-00-u1.jsonl", codex_sess)
 	codex_lines := fmt.tprintf(
 		`{{"timestamp":%q,"type":"session_meta","payload":{{"id":"u1","cwd":%q,"source":"cli"}}}}`+"\n"+
 		`{{"timestamp":%q,"type":"turn_context","payload":{{"model":"us.openai.gpt-5.3-codex"}}}}`+"\n"+
 		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"check codex"}}]}}}}`+"\n"+
 		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"function_call","call_id":"fc1","name":"shell","arguments":"cargo test"}}}}`+"\n"+
-		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"function_call_output","call_id":"fc1","output":"exit code 101"}}}}`+"\n"+
-		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"function_call","call_id":"fc2","name":"shell","arguments":"cargo test"}}}}`+"\n"+
-		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"function_call_output","call_id":"fc2","output":"exit code 101"}}}}`+"\n"+
+		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"function_call_output","call_id":"fc1","output":"{{\"exit_code\": 101}}"}}}}`+"\n"+
+		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"custom_tool_call","call_id":"fc2","name":"shell","input":"cargo test"}}}}`+"\n"+
+		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"custom_tool_call_output","call_id":"fc2","output":"{{\"exit_code\": 101}}"}}}}`+"\n"+
 		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"function_call","call_id":"fc3","name":"shell","arguments":"cargo test"}}}}`+"\n"+
 		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"function_call_output","call_id":"fc3","output":"exit code 101"}}}}`+"\n"+
-		`{{"timestamp":%q,"type":"event_msg","payload":{{"type":"turn_aborted"}}}}`+"\n",
+		`{{"timestamp":%q,"type":"event_msg","payload":{{"type":"turn_aborted"}}}}`+"\n"+
+		`{{"timestamp":%q,"type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"<turn_aborted>"}}]}}}}`+"\n",
 		now_iso, repo_d,
-		now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso,
+		now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso,
 	)
 	sc_test_write(codex_path, codex_lines)
 
@@ -163,7 +169,7 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 	real_pi := fs_real(pi_path)
 	real_codex := fs_real(codex_path)
 
-	// Verify Claude row
+	// Verify Claude row + P1-B2 ("Permission denied" prompt stays in FTS!) + P2-B2 (1 interrupt, not 2!).
 	crow, cok := sc_read_stats_row(t, db_path, real_claude)
 	if testing.expect(t, cok, "claude session_stats row must exist") {
 		testing.expect_value(t, crow.harness, "claude")
@@ -175,6 +181,20 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 		testing.expect_value(t, crow.interrupts, 1)
 		testing.expect_value(t, crow.failed_then_succeeded, 1)
 		testing.expect_value(t, crow.repeated_prompts, 2)
+		testing.expect(t, strings.contains(crow.title, "Permission denied"), crow.title)
+	}
+	{
+		db, oerr := memory_open_db(db_path)
+		if testing.expectf(t, oerr == "", "open db: %s", oerr) {
+			defer sq.close(db)
+			if st, perr := sq.prepare(db, "SELECT count(*) FROM chunks WHERE source_path = ?1 AND body LIKE '%deploy.sh%'"); perr == "" && st != nil {
+				sq.bind_text(st, 1, real_claude)
+				if sq.step(st) == sq.ROW {
+					testing.expect_value(t, int(sq.column_int64(st, 0)), 1)
+				}
+				sq.finalize(st)
+			}
+		}
 	}
 
 	// Verify pi row
@@ -189,7 +209,7 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 		testing.expect_value(t, prow.interrupts, 2)
 	}
 
-	// Verify Codex row
+	// Verify Codex row (including custom_tool_call + JSON exit_code + paired turn_aborted dedup = 1).
 	xrow, xok := sc_read_stats_row(t, db_path, real_codex)
 	if testing.expect(t, xok, "codex session_stats row must exist") {
 		testing.expect_value(t, xrow.harness, "codex")
@@ -201,34 +221,45 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 		testing.expect_value(t, xrow.interrupts, 1)
 	}
 
-	// Verify >16 MB streaming counters path: lower memory_max_transcript_bytes below file size,
-	// keep memory_max_stats_stream_bytes larger, rebuild -> 0 FTS chunks for pi_path, but session_stats still populated!
-	memory_max_transcript_bytes = 256
-	memory_max_stats_stream_bytes = 64 * 1024
+	// P1-B1: Lower BOTH caps so pi_path sits strictly between memory_max_transcript_bytes (512) and
+	// memory_max_stats_stream_bytes (4096), while a huge_pi_path (> 4096) is skipped by discovery!
+	huge_pi_path := fmt.tprintf("%s/2026-11-28T13-00-00Z_huge.jsonl", pi_sess)
+	huge_pad := strings.repeat("x", 5000, context.temp_allocator)
+	sc_test_write(huge_pi_path, fmt.tprintf(`{{"type":"session","id":"h","cwd":%q}}`+"\n"+`{{"type":"message","message":{{"role":"user","content":%q}}}}`+"\n", repo_d, huge_pad))
+	real_huge := fs_real(huge_pi_path)
+
+	memory_max_transcript_bytes = 512
+	memory_max_stats_stream_bytes = 4096
 	job_stream := memory_sync_job_make(full = true)
 	defer memory_sync_job_free(job_stream)
 	_, serr2 := memory_sync_run_job(job_stream)
 	if !testing.expectf(t, serr2 == "", "stream sync failed: %s", serr2) do return
 
-	db, oerr := memory_open_db(db_path)
-	if testing.expectf(t, oerr == "", "open db: %s", oerr) {
-		defer sq.close(db)
-		if st, perr := sq.prepare(db, "SELECT count(*) FROM chunks WHERE source_path = ?1"); perr == "" && st != nil {
-			sq.bind_text(st, 1, real_pi)
-			if sq.step(st) == sq.ROW {
-				testing.expect_value(t, int(sq.column_int64(st, 0)), 0)
+	{
+		db, oerr := memory_open_db(db_path)
+		if testing.expectf(t, oerr == "", "open db: %s", oerr) {
+			defer sq.close(db)
+			if st, perr := sq.prepare(db, "SELECT count(*) FROM chunks WHERE source_path = ?1"); perr == "" && st != nil {
+				sq.bind_text(st, 1, real_pi)
+				if sq.step(st) == sq.ROW {
+					testing.expect_value(t, int(sq.column_int64(st, 0)), 0)
+				}
+				sq.finalize(st)
 			}
-			sq.finalize(st)
 		}
 	}
 	prow_stream, pok_stream := sc_read_stats_row(t, db_path, real_pi)
-	if testing.expect(t, pok_stream, "oversized transcript must still record session_stats via streaming") {
+	if testing.expect(t, pok_stream, "transcript between fts cap and stream cap must still record session_stats") {
 		testing.expect_value(t, prow_stream.max_err_streak, 3)
 		testing.expect_value(t, prow_stream.max_identical_call_streak, 3)
 	}
+	_, huge_found := sc_read_stats_row(t, db_path, real_huge)
+	testing.expect(t, !huge_found, "transcript above memory_max_stats_stream_bytes must be skipped by discovery")
 
 	// Verify stale row pruning: delete codex_path and run incremental sync -> session_stats row removed.
+	_ = os.remove(huge_pi_path)
 	memory_max_transcript_bytes = MEMORY_MAX_TRANSCRIPT_BYTES
+	memory_max_stats_stream_bytes = MEMORY_MAX_STATS_STREAM_BYTES
 	_ = os.remove(codex_path)
 	job_prune := memory_sync_job_make(full = false)
 	defer memory_sync_job_free(job_prune)
@@ -240,16 +271,97 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 }
 
 @(test)
-session_clusters_sql_grouping_and_ranking :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-session-clusters-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+session_stats_streaming_chunk_boundary_overflow_and_eof_no_newline :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-stream-edge-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
 	data_d := fmt.tprintf("%s/data", root)
+	pi_d := fmt.tprintf("%s/pi", root)
+	pi_sess := fmt.tprintf("%s/sessions/enc", pi_d)
 	os.make_directory_all(data_d)
+	os.make_directory_all(pi_sess)
 
 	old_home_root := home_root
+	old_pi := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_max_tr := memory_max_transcript_bytes
+	old_max_st := memory_max_stats_stream_bytes
+	defer {
+		memory_sync_reset()
+		home_root = old_home_root
+		memory_max_transcript_bytes = old_max_tr
+		memory_max_stats_stream_bytes = old_max_st
+		if old_pi != "" {
+			os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		} else {
+			os.unset_env("PI_CODING_AGENT_DIR")
+		}
+	}
+
+	memory_sync_reset()
+	home_root = data_d
+	os.set_env("PI_CODING_AGENT_DIR", pi_d)
+	memory_max_transcript_bytes = 1024 // force streaming mode
+	memory_max_stats_stream_bytes = 256 * 1024
+
+	// Construct a pi transcript with:
+	// 1. Padding line so next valid JSONL line crosses the 32 KiB chunk boundary.
+	// 2. Failing toolResult #1.
+	// 3. A >64 KiB overflow line (CLAUDE_DISK_CHUNK + 1024) which MUST reset cur_err_streak to 0!
+	// 4. Failing toolResult #2 at EOF with NO trailing newline -> max_err_streak must be 1 (NOT 2) and tool_calls parsed!
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"type":"session","id":"edge","cwd":"/tmp/edge"}` + "\n")
+	// Pad ~32700 bytes with valid short lines so the next line straddles 32 KiB.
+	pad_txt := strings.repeat("a", 500, context.temp_allocator)
+	for _ in 0 ..< 62 {
+		fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":[{{"type":"text","text":%q}}]}}}}` + "\n", pad_txt)
+	}
+	// Straddling 32 KiB boundary: toolCall + failing toolResult #1.
+	strings.write_string(&b, `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"cmd1"}}]}}` + "\n")
+	strings.write_string(&b, `{"type":"message","message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","isError":true,"content":"exit code 1"}}` + "\n")
+	// >64 KiB overflow line (must reset cur_err_streak).
+	overflow_blob := strings.repeat("Z", CLAUDE_DISK_CHUNK + 1024, context.temp_allocator)
+	fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"toolResult","toolCallId":"c_big","isError":false,"content":%q}}}}` + "\n", overflow_blob)
+	// Final valid lines: toolCall #2 + failing toolResult #2 with NO trailing newline at EOF.
+	strings.write_string(&b, `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"c2","name":"bash","arguments":{"command":"cmd2"}}]}}` + "\n")
+	strings.write_string(&b, `{"type":"message","message":{"role":"toolResult","toolCallId":"c2","toolName":"bash","isError":true,"content":"exit code 1"}}`) // no \n!
+
+	edge_path := fmt.tprintf("%s/edge.jsonl", pi_sess)
+	sc_test_write(edge_path, strings.to_string(b))
+
+	job := memory_sync_job_make(full = true)
+	defer memory_sync_job_free(job)
+	_, serr := memory_sync_run_job(job)
+	if !testing.expectf(t, serr == "", "edge sync failed: %s", serr) do return
+
+	row, ok := sc_read_stats_row(t, memory_db_path(context.temp_allocator), fs_real(edge_path))
+	if testing.expect(t, ok, "edge session_stats row must exist") {
+		testing.expect_value(t, row.tool_calls, 2)
+		testing.expect_value(t, row.max_err_streak, 1) // overflow line reset streak between #1 and #2!
+	}
+}
+
+@(test)
+session_clusters_sql_grouping_account_isolation_and_no_raw_paths :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-session-clusters-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	acct_a := fmt.tprintf("%s/claude-a", root)
+	acct_b := fmt.tprintf("%s/claude-b", root)
+	os.make_directory_all(data_d)
+	os.make_directory_all(acct_a)
+	os.make_directory_all(acct_b)
+
+	old_home_root := home_root
+	old_claude := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
 	defer {
 		home_root = old_home_root
+		if old_claude != "" {
+			os.set_env("CLAUDE_CONFIG_DIR", old_claude)
+		} else {
+			os.unset_env("CLAUDE_CONFIG_DIR")
+		}
 	}
 	home_root = data_d
+	real_a := fs_real(acct_a)
+	real_b := fs_real(acct_b)
+	os.set_env("CLAUDE_CONFIG_DIR", real_a)
 
 	db_path := memory_db_path(context.temp_allocator)
 	db, oerr := memory_open_db(db_path)
@@ -258,35 +370,45 @@ session_clusters_sql_grouping_and_ranking :: proc(t: ^testing.T) {
 	now := time.time_to_unix(time.now())
 	old_ts := now - 60 * 86400 // outside default 30d window
 
-	ins :: proc(db: ^sq.DB, path, harness, proj, model, title: string, ts: i64, err_s, ident_s, intr, rep: int) {
-		st, _ := sq.prepare_any(db, "INSERT INTO session_stats(source_path, harness, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1,?2,?3,?4,?5,?6,10,?7,?8,?9,0,?10,0)")
+	ins :: proc(db: ^sq.DB, path, harness, acct_id, proj, model, title: string, ts: i64, err_s, ident_s, intr, rep: int) {
+		st, _ := sq.prepare_any(db, "INSERT INTO session_stats(source_path, harness, account_id, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1,?2,?3,?4,?5,?6,?7,10,?8,?9,?10,0,?11,0)")
 		defer sq.finalize(st)
 		sq.bind_text(st, 1, path)
 		sq.bind_text(st, 2, harness)
-		sq.bind_text(st, 3, proj)
-		sq.bind_text(st, 4, model)
-		sq.bind_text(st, 5, title)
-		sq.bind_int64(st, 6, ts)
-		sq.bind_int64(st, 7, i64(err_s))
-		sq.bind_int64(st, 8, i64(ident_s))
-		sq.bind_int64(st, 9, i64(intr))
-		sq.bind_int64(st, 10, i64(rep))
+		sq.bind_text(st, 3, acct_id)
+		sq.bind_text(st, 4, proj)
+		sq.bind_text(st, 5, model)
+		sq.bind_text(st, 6, title)
+		sq.bind_int64(st, 7, ts)
+		sq.bind_int64(st, 8, i64(err_s))
+		sq.bind_int64(st, 9, i64(ident_s))
+		sq.bind_int64(st, 10, i64(intr))
+		sq.bind_int64(st, 11, i64(rep))
 		sq.step(st)
 	}
 
 	// 3 recent pi sessions on /proj/a with qwen hitting err_streak >= 3 and identical_retry >= 3.
-	ins(db, "/s/1.jsonl", "pi", "/proj/a", "qwen3.5", "Fix parser", now - 3600, 5, 4, 0, 0)
-	ins(db, "/s/2.jsonl", "pi", "/proj/a", "qwen3.5", "Refactor CLI", now - 7200, 4, 6, 0, 0)
-	ins(db, "/s/3.jsonl", "pi", "/proj/a", "qwen3.5", "Debug tests", now - 10800, 3, 3, 0, 0)
-	// 2 recent claude sessions hitting interrupts >= 2.
-	ins(db, "/s/4.jsonl", "claude", "/proj/b", "claude-haiku-4-5", "Build fix", now - 1800, 1, 1, 3, 0)
-	ins(db, "/s/5.jsonl", "claude", "/proj/b", "claude-haiku-4-5", "Deploy fix", now - 5400, 0, 1, 2, 0)
+	ins(db, "/secret/path/pi1.jsonl", "pi", "", "/proj/a", "qwen3.5", "Fix parser", now - 3600, 5, 4, 0, 0)
+	ins(db, "/secret/path/pi2.jsonl", "pi", "", "/proj/a", "qwen3.5", "Refactor CLI", now - 7200, 4, 6, 0, 0)
+	ins(db, "/secret/path/pi3.jsonl", "pi", "", "/proj/a", "qwen3.5", "Debug tests", now - 10800, 3, 3, 0, 0)
+	// 2 recent claude sessions in active default account acct_a hitting interrupts >= 2.
+	ins(db, "/secret/path/ca1.jsonl", "claude", real_a, "/proj/b", "claude-haiku-4-5", "Build fix", now - 1800, 1, 1, 3, 0)
+	ins(db, "/secret/path/ca2.jsonl", "claude", real_a, "/proj/b", "claude-haiku-4-5", "Deploy fix", now - 5400, 0, 1, 2, 0)
+	// 2 recent claude sessions in OTHER account acct_b (must NEVER leak into acct_a caller!).
+	ins(db, "/secret/path/cb1.jsonl", "claude", real_b, "/proj/other-acct", "claude-opus-4", "Secret B1", now - 1000, 9, 9, 9, 9)
+	ins(db, "/secret/path/cb2.jsonl", "claude", real_b, "/proj/other-acct", "claude-opus-4", "Secret B2", now - 2000, 9, 9, 9, 9)
 	// 1 old session outside 30d window (must be excluded).
-	ins(db, "/s/old.jsonl", "codex", "/proj/c", "gpt-5", "Old", old_ts, 9, 9, 9, 9)
+	ins(db, "/secret/path/old.jsonl", "codex", "", "/proj/c", "gpt-5", "Old", old_ts, 9, 9, 9, 9)
 	sq.close(db)
 
 	res := run_command(Session_Clusters{days = 30, min_support = 2}, Caller{kind = .UI})
 	if !testing.expectf(t, res.ok, "session_clusters failed: %s", res.error) do return
+
+	// P1-B3: Zero raw transcript filesystem paths and zero cross-account leakage!
+	testing.expect(t, !strings.contains(res.data, "/secret/path/"), "must never emit raw transcript source_path")
+	testing.expect(t, !strings.contains(res.data, "source_path"), "must not include source_path key")
+	testing.expect(t, !strings.contains(res.data, "other-acct"), "must not leak other Claude account rows")
+	testing.expect(t, !strings.contains(res.data, "Secret B"), "must not leak other Claude account titles")
 
 	v, jerr := jg.parse_string(res.data, .JSON, true, context.temp_allocator, max_depth = 8)
 	if !testing.expect(t, jerr == nil, "parse session_clusters JSON") do return
@@ -302,6 +424,8 @@ session_clusters_sql_grouping_and_ranking :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(string(c0["signature"].(json.String)), "cl_identical_retry_"), "deterministic signature")
 	samples0 := c0["sample_sessions"].(json.Array)
 	testing.expect_value(t, len(samples0), 3)
+	s0 := samples0[0].(json.Object)
+	testing.expect(t, strings.has_prefix(string(s0["session_id"].(json.String)), "sess_"), "opaque session_id")
 
 	c1 := arr[1].(json.Object)
 	testing.expect_value(t, string(c1["cause"].(json.String)), "err_streak")

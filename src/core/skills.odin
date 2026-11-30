@@ -1004,7 +1004,7 @@ skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_
 	return cid, ""
 }
 
-skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
+skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := false) -> (Result, bool) {
 	is_local := memory_is_local_user(caller)
 	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
 	switch op {
@@ -1105,7 +1105,7 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
 			name        = name,
 			description = desc,
 			version     = 1,
-			created_by  = is_local ? "user" : "agent",
+			created_by  = (is_local && !agent_proposed) ? "user" : "agent",
 			status      = is_local ? "active" : "draft",
 			locked      = is_local && c.locked,
 			pinned      = false,
@@ -1219,8 +1219,8 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
 		if serr := memory_scan_write_text_opts(next_raw, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
 			return fail(serr), false
 		}
-		// Deterministic no-model skill linter for agent-written skills.
-		if !is_local {
+		// Deterministic no-model skill linter for agent-written or agent-proposed skills.
+		if !is_local || agent_proposed {
 			issues, lint_ok := skill_lint_markdown(next_raw)
 			if !lint_ok {
 				return fail(fmt.tprintf("skill lint failed: %s", strings.join(issues, "; ", context.temp_allocator))), false
@@ -1228,7 +1228,8 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller) -> (Result, bool) {
 		}
 	}
 
-	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, who, why, summary)
+	ledger_who := agent_proposed ? "atlas" : who
+	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, ledger_who, why, summary)
 	if cerr != "" do return fail(cerr), false
 
 	// Reset curator first_seen_ts when a skill is freshly written or revised outside the curator.

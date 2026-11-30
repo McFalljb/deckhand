@@ -1939,17 +1939,20 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 	n_lessons := min(len(payload.lessons), REVIEW_MAX_LESSONS)
 	for i in 0 ..< n_lessons {
 		item := payload.lessons[i]
-		sig := proposal_memory_signature(item.kind, item.text, context.temp_allocator)
+		// Strip any agent-embedded [scope: ...] tags up front so signatures and staged text cannot inject scope.
+		stripped_text := scope_strip_inline_tags(item.text, context.temp_allocator)
+		sig := proposal_memory_signature(item.kind, stripped_text, context.temp_allocator)
 		status := ""
 		msg := ""
 
-		if rejection_is_blocked(sig, "memory", scope_key) {
+		blocked, rej_err := rejection_is_blocked(sig, "memory", scope_key)
+		if blocked || rej_err != "" {
 			status = "suppressed_rejected"
-			msg = "suppressed by user rejection store"
+			msg = rej_err != "" ? fmt.tprintf("suppressed (rejection store error: %s)", rej_err) : "suppressed by user rejection store"
 		} else if state.settings.dial_atlas_memory == .Free {
 			res, _ := memory_write_apply(Memory_Write{
 				op      = "add",
-				text    = item.text,
+				text    = stripped_text,
 				tier    = "recall",
 				kind    = item.kind,
 				why     = item.why,
@@ -1958,13 +1961,16 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 			}, REVIEW_CALLER)
 			status = res.ok ? "applied" : "rejected"
 			msg = res.ok ? res.data : res.error
+		} else if !atlas_learning_active() {
+			status = "rejected"
+			msg = "Atlas learning is off or paused"
 		} else {
 			// Balanced or Strict: scan before staging into pending-proposals.json (deduped).
-			if scan_err := memory_scan_write_text(item.text); scan_err != "" {
+			if scan_err := memory_scan_write_text(stripped_text); scan_err != "" {
 				status = "rejected"
 				msg = scan_err
 			} else {
-				clean_text := memory_clean_single_line(item.text)
+				clean_text := memory_clean_single_line(stripped_text)
 				if clean_text == "" {
 					status = "rejected"
 					msg = "text must be non-empty"
@@ -2004,7 +2010,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 		strings.write_string(&b, `{"status":`); json_quote(&b, status)
 		strings.write_string(&b, `,"signature":`); json_quote(&b, sig)
 		strings.write_string(&b, `,"kind":`); json_quote(&b, redact_secrets(item.kind))
-		strings.write_string(&b, `,"text":`); json_quote(&b, redact_secrets(item.text))
+		strings.write_string(&b, `,"text":`); json_quote(&b, redact_secrets(stripped_text))
 		strings.write_string(&b, `,"message":`); json_quote(&b, redact_secrets(msg))
 		strings.write_byte(&b, '}')
 	}
@@ -2017,9 +2023,10 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 		status := ""
 		msg := ""
 
-		if rejection_is_blocked(sig, "skill", scope_key) {
+		blocked, rej_err := rejection_is_blocked(sig, "skill", scope_key)
+		if blocked || rej_err != "" {
 			status = "suppressed_rejected"
-			msg = "suppressed by user rejection store"
+			msg = rej_err != "" ? fmt.tprintf("suppressed (rejection store error: %s)", rej_err) : "suppressed by user rejection store"
 		} else if state.settings.dial_atlas_skills == .Free {
 			res, _ := skill_write_apply(Skill_Write{
 				op              = "add",
@@ -2034,12 +2041,19 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 			}, REVIEW_CALLER)
 			status = res.ok ? "applied" : "rejected"
 			msg = res.ok ? res.data : res.error
+		} else if !atlas_learning_active() {
+			status = "rejected"
+			msg = "Atlas learning is off or paused"
 		} else {
-			// Balanced or Strict: validate & scan before staging into pending-proposals.json (deduped).
+			// Balanced or Strict: validate name, scan description/body/evidence, and lint BEFORE staging.
 			sname := strings.trim_space(item.name)
 			sdesc := strings.trim_space(item.description)
 			sbody := strings.trim_space(item.body)
-			if sname == "" || sdesc == "" || sbody == "" {
+			sev := strings.trim_space(item.evidence)
+			if !skill_name_ok(sname) {
+				status = "rejected"
+				msg = "invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"
+			} else if sdesc == "" || sbody == "" {
 				status = "rejected"
 				msg = "skill name, description, and body are required"
 			} else if err1 := memory_scan_write_text_opts(sdesc, SKILL_DESC_MAX, allow_tabs = false); err1 != "" {
@@ -2048,30 +2062,48 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 			} else if err2 := memory_scan_write_text_opts(sbody, SKILL_BODY_MAX, allow_tabs = true); err2 != "" {
 				status = "rejected"
 				msg = err2
+			} else if sev != "" && memory_scan_write_text_opts(sev, SKILL_EVIDENCE_MAX, allow_tabs = false) != "" {
+				status = "rejected"
+				msg = memory_scan_write_text_opts(sev, SKILL_EVIDENCE_MAX, allow_tabs = false)
 			} else {
-				summary := fmt.tprintf("%s: %s", sname, memory_clean_single_line(sdesc))
-				pid, already, serr := pending_proposals_stage(Pending_Proposal{
-					kind              = "skill",
-					signature         = sig,
-					scope_key         = scope_key,
-					scope_projects    = def_projects,
-					scope_harnesses   = def_harnesses,
-					scope_models      = def_models,
-					session_id        = r.session_id,
-					project_tag       = proj_tag,
-					summary           = cut_utf8(redact_secrets(summary), 200),
-					why               = cut_utf8(redact_secrets(memory_clean_single_line(item.why)), 240),
-					skill_name        = sname,
-					skill_description = sdesc,
-					skill_body        = sbody,
-					skill_evidence    = strings.trim_space(item.evidence),
-				}, context.temp_allocator)
-				if serr != "" {
+				cand_scope, _ := scope_parse_csv_fields(def_projects, def_harnesses, def_models, context.temp_allocator)
+				cand_md := skill_format_markdown(Skill_Meta{
+					name        = sname,
+					description = sdesc,
+					version     = 1,
+					created_by  = "agent",
+					status      = "draft",
+					evidence    = sev,
+					scope       = cand_scope,
+				}, sbody, context.temp_allocator)
+				if issues, lint_ok := skill_lint_markdown(cand_md, context.temp_allocator); !lint_ok {
 					status = "rejected"
-					msg = serr
+					msg = fmt.tprintf("skill lint failed: %s", strings.join(issues, "; ", context.temp_allocator))
 				} else {
-					status = "pending"
-					msg = already ? fmt.tprintf("already pending (%s)", pid) : fmt.tprintf("staged as %s", pid)
+					summary := fmt.tprintf("%s: %s", sname, memory_clean_single_line(sdesc))
+					pid, already, serr := pending_proposals_stage(Pending_Proposal{
+						kind              = "skill",
+						signature         = sig,
+						scope_key         = scope_key,
+						scope_projects    = def_projects,
+						scope_harnesses   = def_harnesses,
+						scope_models      = def_models,
+						session_id        = r.session_id,
+						project_tag       = proj_tag,
+						summary           = cut_utf8(redact_secrets(summary), 200),
+						why               = cut_utf8(redact_secrets(memory_clean_single_line(item.why)), 240),
+						skill_name        = sname,
+						skill_description = sdesc,
+						skill_body        = sbody,
+						skill_evidence    = sev,
+					}, context.temp_allocator)
+					if serr != "" {
+						status = "rejected"
+						msg = serr
+					} else {
+						status = "pending"
+						msg = already ? fmt.tprintf("already pending (%s)", pid) : fmt.tprintf("staged as %s", pid)
+					}
 				}
 			}
 		}

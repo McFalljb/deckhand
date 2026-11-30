@@ -148,23 +148,24 @@ rejection_store_save_locked :: proc(entries: []Rejection_Entry) -> (ok: bool, er
 
 // ---- core enforcement API ----
 
-// Returns true if (signature, target_surface, scope_key) is blocked by an active rejection entry.
-// Also matches a global rejection (scope_key == "") for the same (signature, target_surface).
-rejection_is_blocked :: proc(signature, target_surface, scope_key: string) -> bool {
-	if signature == "" || target_surface == "" do return false
+// Returns (true, "") if (signature, target_surface, scope_key) is blocked by an active rejection entry
+// (also matching a global rejection with scope_key == "" for the same signature + target_surface).
+// Returns (false, err) on storage/parse error so callers can fail closed.
+rejection_is_blocked :: proc(signature, target_surface, scope_key: string) -> (blocked: bool, err: string) {
+	if signature == "" || target_surface == "" do return false, ""
 	sync.lock(&rejection_mu)
 	defer sync.unlock(&rejection_mu)
 
-	entries, err := rejection_store_load_locked(context.temp_allocator)
-	if err != "" do return false
+	entries, lerr := rejection_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
 	for e in entries {
 		if e.signature == signature && e.target_surface == target_surface {
 			if e.scope_key == scope_key || e.scope_key == "" {
-				return true
+				return true, ""
 			}
 		}
 	}
-	return false
+	return false, ""
 }
 
 // Records a rejected proposal pattern (deduplicating by signature + target_surface + scope_key,

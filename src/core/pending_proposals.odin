@@ -451,11 +451,12 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 
 	apply_res: Result
 	if p.kind == "memory" {
-		final_text := p.mem_text
+		// Always strip any embedded [scope: ...] tag so an agent proposal can never override
+		// the user's chosen scope.
+		final_text := scope_strip_inline_tags(p.mem_text, context.temp_allocator)
+		if final_text == "" do return fail("proposal memory text is empty"), false
 		if inline_tag := proposal_format_inline_scope(eff_projects, eff_harnesses, eff_models); inline_tag != "" {
-			if !strings.contains(strings.to_lower(final_text, context.temp_allocator), "[scope:") {
-				final_text = fmt.tprintf("%s %s", strings.trim_space(final_text), inline_tag)
-			}
+			final_text = fmt.tprintf("%s %s", final_text, inline_tag)
 		}
 		proj_tag := ""
 		if eff_projects != "" {
@@ -487,7 +488,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			scope_projects  = eff_projects,
 			scope_harnesses = eff_harnesses,
 			scope_models    = eff_models,
-		}, caller)
+		}, caller, agent_proposed = true)
 	} else {
 		return fail("unsupported proposal kind"), false
 	}
@@ -496,17 +497,22 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		return fail(apply_res.error), false
 	}
 
-	// Remove from pending queue now that apply succeeded.
+	// Remove from pending queue now that apply succeeded; surface any persistence failure as a warning.
+	remove_warning := ""
 	sync.lock(&pending_proposals_mu)
 	cur_entries, lerr2 := pending_proposals_load_locked(context.temp_allocator)
-	if lerr2 == "" {
+	if lerr2 != "" {
+		remove_warning = fmt.tprintf("applied, but failed to reload pending-proposals.json: %s", lerr2)
+	} else {
 		for item, i in cur_entries {
 			if item.id == id {
 				ordered_remove(&cur_entries, i)
 				break
 			}
 		}
-		_, _ = pending_proposals_save_locked(cur_entries[:])
+		if wok, werr := pending_proposals_save_locked(cur_entries[:]); !wok {
+			remove_warning = fmt.tprintf("applied, but failed to remove from pending-proposals.json: %s", werr)
+		}
 	}
 	sync.unlock(&pending_proposals_mu)
 
@@ -519,6 +525,9 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, eff_harnesses)
 	strings.write_string(&b, `,"scope_models":`); json_quote(&b, eff_models)
 	strings.write_string(&b, `,"detail":`); json_quote(&b, apply_res.data)
+	if remove_warning != "" {
+		strings.write_string(&b, `,"warning":`); json_quote(&b, remove_warning)
+	}
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }

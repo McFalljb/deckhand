@@ -9,7 +9,10 @@ package core
 //   - interrupts:       interrupts >= 2
 //   - repeated_prompts: repeated_prompts >= 2
 //
-// Command: Session_Clusters (type = "session_clusters", who = .Query, q3 = true — never broadcast).
+// Security & privacy invariants:
+// - Enforces memory_resolve_search_scope account + project isolation (matching memory_search).
+// - Never emits raw transcript filesystem paths on the wire (opaque hash-based session_id only).
+// - Command: Session_Clusters (type = "session_clusters", who = .Query, q3 = true — never broadcast).
 
 import "core:crypto/sha2"
 import "core:fmt"
@@ -38,9 +41,9 @@ SESSION_CLUSTER_INTERRUPTS_MIN :: 2
 SESSION_CLUSTER_REPEATED_PROMPTS_MIN :: 2
 
 Session_Cluster_Sample :: struct {
-	title:       string,
-	date_ts:     i64,
-	source_path: string,
+	title:      string,
+	date_ts:    i64,
+	session_id: string, // opaque hash of source_path; never raw filesystem path
 }
 
 Session_Cluster :: struct {
@@ -69,6 +72,23 @@ SESSION_CLUSTER_CAUSES := [4]Session_Cluster_Cause_Spec{
 	{cause = "repeated_prompts", column = "repeated_prompts",          threshold = SESSION_CLUSTER_REPEATED_PROMPTS_MIN},
 }
 
+// Opaque hash-based session identifier for sample_sessions (never exposes raw transcript paths).
+@(private = "package")
+session_cluster_opaque_id :: proc(source_path: string, allocator := context.temp_allocator) -> string {
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	sha2.update(&ctx, transmute([]u8)source_path)
+	digest: [32]u8
+	sha2.final(&ctx, digest[:])
+	hex := "0123456789abcdef"
+	buf: [16]u8
+	for i in 0 ..< 8 {
+		buf[i * 2] = hex[digest[i] >> 4]
+		buf[i * 2 + 1] = hex[digest[i] & 0x0f]
+	}
+	return fmt.aprintf("sess_%s", string(buf[:]), allocator = allocator)
+}
+
 // Deterministic cluster signature for (cause, harness, project_root, model).
 session_cluster_signature :: proc(cause, harness, project_root, model: string, allocator := context.temp_allocator) -> string {
 	ctx: sha2.Context_256
@@ -92,13 +112,47 @@ session_cluster_signature :: proc(cause, harness, project_root, model: string, a
 	return fmt.aprintf("cl_%s_%s", cause, string(buf[:]), allocator = allocator)
 }
 
+// Builds the WHERE clause fragment enforcing Memory_Scope (account_id + optional project_root).
+// Parameter indices start at base_param:
+//   base_param+0: allow_pi (0 or 1)
+//   base_param+1: claude_account
+//   base_param+2: codex_account
+//   base_param+3: project_filter (only bound when project_filter != "")
+@(private = "file")
+session_clusters_scope_where :: proc(sc: Memory_Scope, project_filter: string, base_param: int) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	if !sc.all_accounts {
+		fmt.sbprintf(
+			&b,
+			" AND ((harness = 'pi' AND account_id = '' AND ?%d = 1) OR (harness = 'claude' AND account_id = ?%d) OR (harness = 'codex' AND account_id = ?%d))",
+			base_param, base_param + 1, base_param + 2,
+		)
+	}
+	if project_filter != "" {
+		fmt.sbprintf(&b, " AND project_root = ?%d", base_param + 3)
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+session_clusters_bind_scope :: proc(st: ^sq.Stmt, sc: Memory_Scope, project_filter: string, base_param: int) {
+	if !sc.all_accounts {
+		sq.bind_int64(st, i32(base_param), sc.allow_pi ? 1 : 0)
+		sq.bind_text(st, base_param + 1, sc.claude_account)
+		sq.bind_text(st, base_param + 2, sc.codex_account)
+	}
+	if project_filter != "" {
+		sq.bind_text(st, base_param + 3, project_filter)
+	}
+}
+
 // Runs deterministic GROUP BY clustering over session_stats on an open memory-index.db.
 @(private = "package")
 session_clusters_query :: proc(
 	db: ^sq.DB,
 	days: int,
 	min_support: int,
-	project_filter := "",
+	sc: Memory_Scope,
 	now_unix: i64 = 0,
 	allocator := context.temp_allocator,
 ) -> (clusters: [dynamic]Session_Cluster, err: string) {
@@ -110,40 +164,30 @@ session_clusters_query :: proc(
 	now := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 	cutoff := now - i64(d) * 86400
 
+	project_filter := ""
+	if sc.project_path != "" {
+		project_filter = scope_canonical_project(sc.project_path, context.temp_allocator)
+	}
+	scope_clause := session_clusters_scope_where(sc, project_filter, 4)
+
 	for spec in SESSION_CLUSTER_CAUSES {
-		sql_str: string
-		if project_filter != "" {
-			sql_str = fmt.tprintf(
-				"SELECT harness, project_root, model, COUNT(*) AS cnt, MAX(%s) AS max_v " +
-				"FROM session_stats " +
-				"WHERE date_ts >= ?1 AND %s >= ?2 AND project_root = ?4 " +
-				"GROUP BY harness, project_root, model " +
-				"HAVING cnt >= ?3 " +
-				"ORDER BY cnt DESC, max_v DESC " +
-				"LIMIT %d",
-				spec.column, spec.column, SESSION_CLUSTERS_MAX_RESULTS,
-			)
-		} else {
-			sql_str = fmt.tprintf(
-				"SELECT harness, project_root, model, COUNT(*) AS cnt, MAX(%s) AS max_v " +
-				"FROM session_stats " +
-				"WHERE date_ts >= ?1 AND %s >= ?2 " +
-				"GROUP BY harness, project_root, model " +
-				"HAVING cnt >= ?3 " +
-				"ORDER BY cnt DESC, max_v DESC " +
-				"LIMIT %d",
-				spec.column, spec.column, SESSION_CLUSTERS_MAX_RESULTS,
-			)
-		}
+		sql_str := fmt.tprintf(
+			"SELECT harness, project_root, model, COUNT(*) AS cnt, MAX(%s) AS max_v " +
+			"FROM session_stats " +
+			"WHERE date_ts >= ?1 AND %s >= ?2%s " +
+			"GROUP BY harness, project_root, model " +
+			"HAVING cnt >= ?3 " +
+			"ORDER BY cnt DESC, max_v DESC " +
+			"LIMIT %d",
+			spec.column, spec.column, scope_clause, SESSION_CLUSTERS_MAX_RESULTS,
+		)
 
 		st, perr := sq.prepare(db, sql_str)
 		if perr != "" || st == nil do return clusters, perr
 		sq.bind_int64(st, 1, cutoff)
 		sq.bind_int64(st, 2, i64(spec.threshold))
 		sq.bind_int64(st, 3, i64(ms))
-		if project_filter != "" {
-			sq.bind_text(st, 4, project_filter)
-		}
+		session_clusters_bind_scope(st, sc, project_filter, 4)
 
 		for sq.step(st) == sq.ROW {
 			harness := strings.clone(sq.column_text(st, 0), allocator)
@@ -180,7 +224,9 @@ session_clusters_query :: proc(
 		resize(&clusters, SESSION_CLUSTERS_MAX_RESULTS)
 	}
 
-	// Attach up to SESSION_CLUSTERS_SAMPLE_LIMIT most recent sample sessions per cluster.
+	// Attach up to SESSION_CLUSTERS_SAMPLE_LIMIT most recent sample sessions per cluster
+	// (with opaque session_id hashes — never raw transcript paths).
+	sample_scope_clause := session_clusters_scope_where(sc, project_filter, 6)
 	for &cl in clusters {
 		col := ""
 		thresh := 0
@@ -196,10 +242,10 @@ session_clusters_query :: proc(
 		sample_sql := fmt.tprintf(
 			"SELECT title, date_ts, source_path " +
 			"FROM session_stats " +
-			"WHERE date_ts >= ?1 AND %s >= ?2 AND harness = ?3 AND project_root = ?4 AND model = ?5 " +
+			"WHERE date_ts >= ?1 AND %s >= ?2 AND harness = ?3 AND project_root = ?4 AND model = ?5%s " +
 			"ORDER BY date_ts DESC " +
 			"LIMIT %d",
-			col, SESSION_CLUSTERS_SAMPLE_LIMIT,
+			col, sample_scope_clause, SESSION_CLUSTERS_SAMPLE_LIMIT,
 		)
 		sst, sperr := sq.prepare(db, sample_sql)
 		if sperr != "" || sst == nil do continue
@@ -208,11 +254,12 @@ session_clusters_query :: proc(
 		sq.bind_text(sst, 3, cl.harness)
 		sq.bind_text(sst, 4, cl.project_root)
 		sq.bind_text(sst, 5, cl.model)
+		session_clusters_bind_scope(sst, sc, project_filter, 6)
 		for sq.step(sst) == sq.ROW {
 			append(&cl.sample_sessions, Session_Cluster_Sample{
-				title       = strings.clone(sq.column_text(sst, 0), allocator),
-				date_ts     = sq.column_int64(sst, 1),
-				source_path = strings.clone(sq.column_text(sst, 2), allocator),
+				title      = strings.clone(sq.column_text(sst, 0), allocator),
+				date_ts    = sq.column_int64(sst, 1),
+				session_id = session_cluster_opaque_id(sq.column_text(sst, 2), allocator),
 			})
 		}
 		sq.finalize(sst)
@@ -227,18 +274,15 @@ session_clusters_apply :: proc(c: Session_Clusters, caller: Caller) -> (Result, 
 	days := c.days > 0 ? min(c.days, 365) : SESSION_CLUSTERS_DEFAULT_DAYS
 	min_support := c.min_support > 0 ? min(c.min_support, 100) : SESSION_CLUSTERS_DEFAULT_MIN_SUPPORT
 
-	project_filter := ""
-	if s, is_proj := memory_caller_project_session(caller); is_proj {
-		if s == nil do return fail("project session unavailable"), false
-		project_filter = scope_canonical_project(s.cwd, context.temp_allocator)
-	}
+	sc, serr := memory_resolve_search_scope(caller, Memory_Search{})
+	if serr != "" do return fail(serr), false
 
 	db_path := memory_db_path(context.temp_allocator)
 	db, oerr := memory_open_db(db_path)
 	if oerr != "" do return fail(oerr), false
 	defer sq.close(db)
 
-	clusters, qerr := session_clusters_query(db, days, min_support, project_filter, 0, context.temp_allocator)
+	clusters, qerr := session_clusters_query(db, days, min_support, sc, 0, context.temp_allocator)
 	if qerr != "" do return fail(qerr), false
 
 	b := strings.builder_make(context.temp_allocator)
@@ -254,8 +298,8 @@ session_clusters_apply :: proc(c: Session_Clusters, caller: Caller) -> (Result, 
 		for ss, j in cl.sample_sessions {
 			if j > 0 do strings.write_byte(&b, ',')
 			strings.write_string(&b, `{"title":`); json_quote(&b, ss.title)
-			fmt.sbprintf(&b, `,"date_ts":%d,"source_path":`, ss.date_ts)
-			json_quote(&b, ss.source_path)
+			fmt.sbprintf(&b, `,"date_ts":%d,"session_id":`, ss.date_ts)
+			json_quote(&b, ss.session_id)
 			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, `]}`)

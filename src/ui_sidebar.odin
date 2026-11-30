@@ -162,6 +162,7 @@ unread_item :: proc(items: ^[dynamic]core.Menu_Item, id: u64, pi_session_id: str
 remote_session_items :: proc(items: ^[dynamic]core.Menu_Item, id: u64, pi_session_id: string) {
 	if peek_tab_of(find_session(id)) != nil do append(items, core.Menu_Item{label = "Peek", peek = id})
 	if !remote_id_bare(pi_session_id) do unread_item(items, id, pi_session_id)
+	if core.restart_session_offered(find_session(id)) do append(items, core.Menu_Item{label = "Restart session", cmd = core.Restart_Session{session = id}})
 }
 
 // Another machine's pi_session_id without its own id: "m<no>:" and nothing after (or none at all).
@@ -348,6 +349,7 @@ menu_items :: proc() -> []core.Menu_Item {
 			append(&items, core.Menu_Item{label = hidden ? "Show again" : "Hide", cmd = core.Set_Hidden{pi_session_id = t.pi_session_id, hidden = !hidden}})
 		}
 		if id := core.open_session_any(t.pi_session_id); id != 0 {
+			if core.restart_session_offered(find_session(id)) do append(&items, core.Menu_Item{label = "Restart session", cmd = core.Restart_Session{session = id}})
 			append(&items, core.Menu_Item{label = "Close session", cmd = core.Close_Session{session = id}})
 		}
 	case Menu_New:

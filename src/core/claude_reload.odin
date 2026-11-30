@@ -395,6 +395,11 @@ claude_restart_class :: proc(t: ^Tab) -> Reload_Class {
 	return .Idle
 }
 
+// Why a busy Claude tab waits, for Details, notes and Restart session confirmations.
+claude_busy_why :: proc(t: ^Tab) -> string {
+	return busy_why(t)
+}
+
 // Why a busy Claude tab waits, for Details and notes.
 @(private = "file")
 busy_why :: proc(t: ^Tab) -> string {
@@ -508,18 +513,7 @@ running_harness :: proc(harness: Harness) -> []Claude_Running {
 // user's saved flags). The caller checked it is idle.
 @(private = "file")
 restart_now :: proc(t: ^Tab, flags: bool) {
-	pid: i32
-	if tm := term_of(t.id); tm != nil do pid = tm.pty.pid
-	drop_term(t.id)
-	forget_confirmations_for(t.id)
-	socket_forget_tab(t.id)
-	tab_clear_panels(t)
-	claude_tab_gone(t)
-	prog_summary_free(&t.prog)
-	t.status, t.exit = .Exited, {}
-	t.reload.queued, t.reload.flags, t.reload.stale, t.reload.all = .None, false, false, false
-	t.reload.started = false // the new process records the version it starts with
-	set_note(t, "restarting")
+	pid := stop_claude_tab(t)
 	append(&restart_waits, Restart_Wait{tab = t.id, pid = pid, since = time.tick_now(), claude = true, flags = flags})
 }
 

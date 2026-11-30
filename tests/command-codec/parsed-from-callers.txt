@@ -583,6 +583,9 @@ Rename_Path.from
 Rename_Path.to
 Rename_Project.name
 Rename_Project.project_id
+Restart_Session.confirm
+Restart_Session.session
+Restart_Session.tab_id
 Restore_Path.id
 Reveal_In_Finder.path
 Reveal_Path.pi_session_id

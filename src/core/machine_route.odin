@@ -386,6 +386,8 @@ route_toast :: proc(cmd: Command, r: Result) {
 		window_toast(fmt.tprintf("%s: %s", c.unread ? "Mark as unread" : "Mark as read", r.error != "" ? r.error : "it did not work"), err = true)
 	case Add_Project:
 		window_toast(fmt.tprintf("Add folder: %s", r.error != "" ? r.error : "it did not work"), err = true)
+	case Restart_Session:
+		window_toast(fmt.tprintf("Restart session: %s", r.error != "" ? r.error : "it did not work"), err = true)
 	}
 }
 

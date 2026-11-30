@@ -65,7 +65,7 @@ assert_state open_sessions.0.agent_status none
 # ---- Mark as unread / Mark as read from the row's menu (the Open group's current row)
 rclickid open 0
 eventually
-assert_menurows Pin|New Claude tab here|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Close session
+assert_menurows Pin|New Claude tab here|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Restart session|Close session
 clickmenu Mark as unread
 eventually
 assert_state open_sessions.0.tabs.1.agent_status.unseen true

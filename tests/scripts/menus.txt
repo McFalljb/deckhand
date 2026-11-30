@@ -24,7 +24,7 @@ wait 300
 assert_rows open Subagents ran here
 rclickid open 0
 eventually
-assert_menurows Pin|New Claude tab here|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Close session
+assert_menurows Pin|New Claude tab here|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Restart session|Close session
 shot menus/session-open-row
 clipboard_clear
 clickmenu Copy session info
@@ -63,7 +63,7 @@ eventually
 assert_state sidebar.pinned_sessions.# 1
 rclickid open 0
 eventually
-assert_menurows Unpin|New Claude tab here|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Close session
+assert_menurows Unpin|New Claude tab here|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Restart session|Close session
 clickmenu Unpin
 eventually
 assert_state sidebar.pinned_sessions.# 0
@@ -640,7 +640,7 @@ assert_rows sessions Untitled session,Subagents ran here,Plain session,No header
 rclickid sess 0
 eventually
 # an open session that is not the one on screen can be peeked (ui_peek.odin)
-assert_menurows Pin|New Claude tab here|-|Peek|Mark as unread|Hide|Close session
+assert_menurows Pin|New Claude tab here|-|Peek|Mark as unread|Hide|Restart session|Close session
 clickmenu Close session
 eventually
 assert_state pending_confirmations.# 1
@@ -649,7 +649,7 @@ eventually
 assert_state open_sessions.# 5
 rclickid sess 0
 eventually
-assert_menurows Pin|New Claude tab here|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Peek|Mark as unread|Hide|Close session
+assert_menurows Pin|New Claude tab here|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Peek|Mark as unread|Hide|Restart session|Close session
 clickmenu Close session
 eventually
 assert_state pending_confirmations.# 1

@@ -85,16 +85,20 @@ machine_rows_remote :: proc(t: ^testing.T) {
 	if rs := core.find_session(sid); testing.expect(t, rs != nil, "its session merged") {
 		testing.expect(t, sidebar_context(Hit_Open_Row(sid), {}), "its row has a menu")
 		labels := menu_labels()
-		testing.expectf(t, labels == "Peek|Mark as unread" || labels == "Mark as unread", "its session's menu: %q", labels)
+		testing.expectf(t, labels == "Peek|Mark as unread|Restart session" || labels == "Mark as unread|Restart session", "its session's menu: %q", labels)
 		for it in menu_items() do if it.label == "Mark as unread" {
 			c, is := it.cmd.(core.Set_Unread)
 			testing.expect(t, is && c.unread && c.tab_id == 0 && c.pi_session_id == rs.pi_session_id, "Set_Unread by its m3: id")
+		}
+		for it in menu_items() do if it.label == "Restart session" {
+			c, is := it.cmd.(core.Restart_Session)
+			testing.expect(t, is && c.session == sid, "Restart_Session by its packed session id")
 		}
 		// marked unread (its state came back): Mark as read
 		_, rt, _ := core.find_tab(tab_id)
 		rt.unseen = true
 		testing.expect(t, sidebar_context(Hit_Open_Row(sid), {}))
-		testing.expectf(t, strings.has_suffix(menu_labels(), "Mark as read"), "%q", menu_labels())
+		testing.expectf(t, strings.has_suffix(menu_labels(), "Mark as read|Restart session"), "%q", menu_labels())
 		rt.unseen = false
 		// its project's and sessions' rows: none yet
 		testing.expect(t, !sidebar_context(Hit_Project(pid), {}), "its project row: no menu")

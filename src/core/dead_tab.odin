@@ -148,6 +148,11 @@ pi_tab_restart :: proc(s: ^Open_Session, tab: ^Tab, pick_model: bool) -> Result 
 		term_free(old)
 		free(old)
 	}
+	tab.reload.started = true
+	tab.reload.stale = false
+	tab.reload.extras = pi_integration_extras()
+	if state.reload.pi_version != "" do reload_set_version(tab, state.reload.pi_version)
+	if tab.reload.note == "restarting" do reload_set_note(tab, "")
 	if pick_model do append(&restart_pickers, Restart_Pick{tab = tab.id, deadline = time.tick_add(time.tick_now(), PICKER_WAIT)})
 	return {ok = true, created_id = tab.id}
 }
@@ -303,7 +308,150 @@ claude_tab_restart :: proc(s: ^Open_Session, tab: ^Tab, flags: bool, pick_model 
 	}
 	tab.status = .Running
 	tab.reload.started = false // a new process: its Claude Code version is recorded anew (claude_reload.odin)
+	if tab.reload.note == "restarting" do reload_set_note(tab, "")
 	picker_drop(tab.id)
 	if pick_model do append(&restart_pickers, Restart_Pick{tab = tab.id, deadline = time.tick_add(time.tick_now(), CLAUDE_PICKER_WAIT), claude = true})
 	return {ok = true, created_id = tab.id}
+}
+
+// Stops a running Claude/Codex/Antigravity tab, dropping its terminal, tokens, confirmations and
+// panels and resetting its reload state. Returns its old process pid (0 if none).
+stop_claude_tab :: proc(t: ^Tab) -> (pid: i32) {
+	if tm := term_of(t.id); tm != nil do pid = tm.pty.pid
+	drop_term(t.id)
+	forget_confirmations_for(t.id)
+	socket_forget_tab(t.id)
+	tab_clear_panels(t)
+	claude_tab_gone(t)
+	prog_summary_free(&t.prog)
+	t.status, t.exit = .Exited, {}
+	t.reload.queued, t.reload.flags, t.reload.stale, t.reload.all = .None, false, false, false
+	t.reload.started = false // the new process records the version it starts with
+	reload_set_note(t, "restarting")
+	return
+}
+
+// ---- Restart session (restart_session) ----
+
+// The agent tab of a session that restart_session acts on: the active tab when it is a pi or
+// Claude/Codex/Antigravity tab, else the session's pi tab, else its first Claude/Codex/Antigravity
+// tab (nil for a Files-only session or a gone session).
+restart_session_tab :: proc(s: ^Open_Session) -> ^Tab {
+	if s == nil || s.missing do return nil
+	for &t in s.tabs do if t.id == s.active_tab {
+		#partial switch _ in t.kind {
+		case Pi_Tab, Claude_Tab: return &t
+		}
+		break
+	}
+	if t := session_pi_tab(s); t != nil do return t
+	for &t in s.tabs do if _, is := t.kind.(Claude_Tab); is do return &t
+	return nil
+}
+
+// Whether Restart session is offered for s (tab strip button, sidebar menu, File menu, palette).
+restart_session_offered :: proc(s: ^Open_Session) -> bool {
+	tab := restart_session_tab(s)
+	if tab == nil do return false
+	if s.machine != 0 do return true // another machine's core validates live state when forwarded
+	if tab_held_away(tab) != 0 do return false
+	if restart_waiting(tab.id) || reload_step_is(tab, true) do return false
+	return true
+}
+
+// Stops an open session's agent process, waits for its PID to exit (so two processes never write
+// the same session file), and spawns a fresh process on the same conversation while keeping the
+// session's other tabs and split panes intact.
+restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) -> (r: Result, changed: bool) {
+	s := c.session != 0 ? find_session(c.session) : cur()
+	if s == nil do return fail("no such session"), false
+	if s.missing do return fail("this session is gone"), false
+	tab: ^Tab
+	if c.tab_id != 0 {
+		for &t in s.tabs do if t.id == c.tab_id {
+			#partial switch _ in t.kind {
+			case Pi_Tab, Claude_Tab: tab = &t
+			}
+			break
+		}
+		if tab == nil do return fail("no such agent tab in this session"), false
+	} else {
+		tab = restart_session_tab(s)
+		if tab == nil do return fail("this session has no agent tab to restart"), false
+	}
+	if tab_held_away(tab) != 0 do return fail("this session still runs in the session holder, which isn't answering: quit and reopen Deckhand to get it back"), false
+	if reload_step_is(tab, true) || restart_waiting(tab.id) do return fail("this tab is already restarting"), false
+
+	// Normalize session and resolved tab_id so pending confirmations stay bound to the exact
+	// agent tab across focus switches, and close_session / forget_confirmations_for cancel them.
+	norm := Command(Restart_Session{session = s.id, tab_id = tab.id, confirm = c.confirm})
+
+	#partial switch &k in tab.kind {
+	case Pi_Tab:
+		if !s.home && s.session_file == "" {
+			if p := find_project(s.project_id); p != nil {
+				if f := find_session_file(p^, s.pi_session_id, s.session_dir); f != "" do s.session_file = strings.clone(f)
+			}
+		}
+		no_file := !s.home && s.session_file == ""
+		busy := tab.agent == .Working || tab.waiting
+		unknown := tab.agent == .Unknown
+		blocked := len(tab.blockers) > 0
+		need_confirm := tab.status == .Running && (busy || blocked || no_file || unknown)
+		if need_confirm || c.confirm != "" {
+			b := strings.builder_make(context.temp_allocator)
+			fmt.sbprintf(&b, "restart %s?", s.home ? agent_name() : session_where(s))
+			if busy do strings.write_string(&b, tab.waiting ? " It is waiting for your answer." : " It is currently working.")
+			if unknown do strings.write_string(&b, " Deckhand can't tell whether it is working.")
+			if blocked do strings.write_string(&b, reload_blockers_note(tab))
+			if no_file do strings.write_string(&b, " No session file has been saved yet, so restarting starts a fresh conversation.")
+			else do strings.write_string(&b, " It will resume its conversation.")
+			gr, go_on, ch := confirm_gate(norm, .Session_Restart, caller, c.confirm, strings.to_string(b), force_ask = true)
+			if !go_on do return gr, ch
+		}
+		pi_version_probe_again()
+		if tab.status == .Running {
+			pid := stop_pi_tab(tab)
+			tab.reload.queued = .None
+			tab.reload.step = .None
+			tab.reload.inflight = 0
+			tab.reload.stale = false
+			tab.reload.started = false
+			tab.reload.extras = pi_integration_extras()
+			reload_set_note(tab, "restarting")
+			if pid > 0 && pty_dying(pid) {
+				append(&restart_waits, Restart_Wait{tab = tab.id, pid = pid, since = time.tick_now()})
+				return {ok = true, created_id = tab.id}, true
+			}
+		}
+		return pi_tab_restart(s, tab, false), true
+	case Claude_Tab:
+		no_id := k.session_id == ""
+		bg := claude_background_names(tab.id)
+		class := claude_restart_class(tab)
+		if k.harness == .Agy && !no_id {
+			if v := tab_status_view(tab^); v.source == .Osc7501 && v.state != .Working && v.state != .Blocked do class = .Idle
+		}
+		need_confirm := tab.status == .Running && (class != .Idle || no_id || bg != "")
+		if need_confirm || c.confirm != "" {
+			b := strings.builder_make(context.temp_allocator)
+			fmt.sbprintf(&b, "restart %s in %s?", harness_title(k.harness), session_where(s))
+			if no_id do strings.write_string(&b, " No conversation ID has been reported yet, so restarting starts a fresh conversation.")
+			else do strings.write_string(&b, " It will resume its conversation.")
+			if class == .Busy || class == .Blocked do fmt.sbprintf(&b, " Currently %s.", claude_busy_why(tab))
+			if bg != "" do fmt.sbprintf(&b, " Background work stops: %s.", bg)
+			gr, go_on, ch := confirm_gate(norm, .Session_Restart, caller, c.confirm, strings.to_string(b), force_ask = true)
+			if !go_on do return gr, ch
+		}
+		flags := caller.kind == .UI || caller.kind == .Script
+		if tab.status == .Running {
+			pid := stop_claude_tab(tab)
+			if pid > 0 && pty_dying(pid) {
+				append(&restart_waits, Restart_Wait{tab = tab.id, pid = pid, since = time.tick_now(), claude = true, flags = flags})
+				return {ok = true, created_id = tab.id}, true
+			}
+		}
+		return claude_tab_restart(s, tab, flags, false), true
+	}
+	return fail("this session has no agent tab to restart"), false
 }

@@ -2191,7 +2191,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   cross-harness frozen `memory_loaded` snapshots (with up to 5 scoped recent sessions, mapping
   linked git worktrees to their parent repository while preserving monorepo subpaths, and filtering
   optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and optional no-model
-  prompt-time recall (`memory_recall`, strictly `<= 600` chars, controlled by `set_prompt_recall`)
+  prompt-time recall (`memory_recall`, strictly `<= 600` chars across `recall/<kind>.md` and skills
+  with a multi-token precision gate, controlled by `set_prompt_recall`)
   for pi, Claude Code, and Codex when `atlas_learns` is on and not paused. Skills and memory bullets
   can be scoped at runtime by `scope_projects` (absolute `/` or `~/...` paths; linked worktrees
   resolve to their parent repo while monorepo subprojects and same-named repos stay separate),

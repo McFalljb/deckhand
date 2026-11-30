@@ -719,6 +719,10 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 		if chars > max_chars_seen do max_chars_seen = chars
 		testing.expectf(t, len(ctx) <= MEMORY_RECALL_MAX_CHARS && chars <= MEMORY_RECALL_MAX_CHARS,
 			"prompt %q exceeded 600 chars: bytes=%d chars=%d", bc.prompt, len(ctx), chars)
+		if ctx != "" {
+			testing.expectf(t, strings.contains(ctx, MEMORY_FENCE_END),
+				"prompt %q missing MEMORY_FENCE_END: %s", bc.prompt, ctx)
+		}
 		if strings.contains(ctx, "secret-decoy-token-xyz") {
 			leaks += 1
 		}
@@ -1157,4 +1161,142 @@ skill_recall_allowlist_and_harness_sync_scoping :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/pi/narrowing-skill/SKILL.md", exp)), "narrowed skill stays in pi/")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/claude/narrowing-skill/SKILL.md", exp)), "stale claude/ export removed")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/codex/narrowing-skill/SKILL.md", exp)), "stale codex/ export removed")
+}
+
+@(test)
+memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "recall-pr1")
+	defer sk_env_end(&env)
+	state.settings.prompt_recall_enabled = true
+
+	ui_caller := Caller{kind = .UI}
+	agent_caller := Caller{kind = .Control}
+
+	// 1. SQL allowlist before LIMIT 24:
+	//    Plant 35+ high-scoring non-recall chunks (ATLAS.md, ATLAS-01..32.md, GUIDE.md, MEMORY.md,
+	//    ARCHIVE.md, FORGOTTEN.md, and sibling memory/recall_decoy/decoy.md) that heavily match
+	//    the query terms, plus 1 real Recall bullet in memory/recall/lesson.md.
+	atlas_dir := fmt.tprintf("%s/atlas", env.notes)
+	mem_dir := fmt.tprintf("%s/memory", env.notes)
+	decoy_dir := fmt.tprintf("%s/memory/recall_decoy", env.notes)
+	os.make_directory_all(atlas_dir)
+	os.make_directory_all(mem_dir)
+	os.make_directory_all(decoy_dir)
+
+	decoy_body := "zephyr_pipeline_token canary_deploy_step zephyr_pipeline_token canary_deploy_step DECOY_NON_RECALL\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/ATLAS.md", atlas_dir), transmute([]u8)decoy_body)
+	for i in 1 ..= 32 {
+		_ = os.write_entire_file(fmt.tprintf("%s/ATLAS-%02d.md", atlas_dir, i), transmute([]u8)decoy_body)
+	}
+	_ = os.write_entire_file(fmt.tprintf("%s/GUIDE.md", mem_dir), transmute([]u8)decoy_body)
+	_ = os.write_entire_file(fmt.tprintf("%s/MEMORY.md", mem_dir), transmute([]u8)decoy_body)
+	_ = os.write_entire_file(fmt.tprintf("%s/ARCHIVE.md", mem_dir), transmute([]u8)decoy_body)
+	_ = os.write_entire_file(fmt.tprintf("%s/FORGOTTEN.md", mem_dir), transmute([]u8)decoy_body)
+	_ = os.write_entire_file(fmt.tprintf("%s/decoy.md", decoy_dir), transmute([]u8)decoy_body)
+
+	r_add_real := run_command(Memory_Write{
+		op     = "add",
+		target = "recall",
+		kind   = "lesson",
+		text   = "Real recall bullet: zephyr_pipeline_token uses canary_deploy_step with blue-green verify",
+	}, ui_caller)
+	testing.expectf(t, r_add_real.ok, "add real recall bullet: %s", r_add_real.error)
+
+	// 2. Precision gate fixtures: 1 recall bullet + 1 draft skill.
+	r_add_mig := run_command(Memory_Write{
+		op     = "add",
+		target = "recall",
+		kind   = "fact",
+		text   = "Postgres migration script runs alembic upgrade head on staging",
+	}, ui_caller)
+	testing.expectf(t, r_add_mig.ok, "add migration bullet: %s", r_add_mig.error)
+
+	r_add_sk := run_command(Skill_Write{
+		op          = "add",
+		name        = "alembic-rollback-check",
+		description = "Verify alembic downgrade rollback steps safely",
+		body        = SK_GOOD_BODY,
+	}, agent_caller)
+	testing.expectf(t, r_add_sk.ok, "add draft skill: %s", r_add_sk.error)
+
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
+
+	// Verify SQL allowlist: real recall bullet is NOT crowded out by 35+ non-recall chunks, and NO decoy appears.
+	r_rec := run_command(Memory_Recall{prompt = "zephyr_pipeline_token canary_deploy_step", limit = 5}, agent_caller)
+	d_rec := sk_parse_data(t, r_rec)
+	ctx := sk_str(d_rec, "context")
+	testing.expect(t, strings.contains(ctx, "blue-green verify"), fmt.tprintf("expected real recall bullet, got: %s", ctx))
+	testing.expect(t, !strings.contains(ctx, "DECOY_NON_RECALL"), fmt.tprintf("non-recall decoy leaked into recall: %s", ctx))
+	testing.expect(t, strings.contains(ctx, MEMORY_FENCE_END), "fence end intact")
+
+	// Verify explicit memory_search is NOT restricted (still finds ATLAS.md / non-recall docs).
+	r_srch := run_command(Memory_Search{query = "zephyr_pipeline_token", limit = 10}, ui_caller)
+	testing.expectf(t, r_srch.ok, "memory_search failed: %s", r_srch.error)
+	testing.expect(t, strings.contains(r_srch.data, "ATLAS"), "explicit memory_search must still return ATLAS docs")
+
+	// Verify precision gate:
+	// - Conversational prompt matching only 1 common token ("migration") against bullet must return empty.
+	d_one := sk_parse_data(t, run_command(Memory_Recall{prompt = "please check the migration status for our frontend", limit = 5}, agent_caller))
+	testing.expect_value(t, sk_str(d_one, "context"), "")
+	testing.expect_value(t, sk_int(d_one, "chars"), 0)
+
+	// - Single meaningful token with len < 4 ("api") must return empty.
+	d_short := sk_parse_data(t, run_command(Memory_Recall{prompt = "help me with the api", limit = 5}, agent_caller))
+	testing.expect_value(t, sk_str(d_short, "context"), "")
+
+	// - Single meaningful token with len >= 4 ("alembic") is allowed.
+	d_single_ok := sk_parse_data(t, run_command(Memory_Recall{prompt = "alembic", limit = 5}, agent_caller))
+	testing.expect(t, strings.contains(sk_str(d_single_ok, "context"), "alembic"), fmt.tprintf("expected single >=4-char token recall, got: %s", sk_str(d_single_ok, "context")))
+
+	// - Two matching meaningful tokens ("alembic migration") pass precision gate.
+	d_two_ok := sk_parse_data(t, run_command(Memory_Recall{prompt = "alembic migration", limit = 5}, agent_caller))
+	testing.expect(t, strings.contains(sk_str(d_two_ok, "context"), "alembic upgrade head"), fmt.tprintf("expected 2-token recall match, got: %s", sk_str(d_two_ok, "context")))
+
+	// 3. Clean 600-char packing (no 16-char tail fragments):
+	//    Write 4 ~160-char recall bullets across separate recall files so 4 distinct chunks match.
+	kinds := [4]string{"fact", "lesson", "preference", "project"}
+	for k, i in kinds {
+		bullet := fmt.tprintf(
+			"quasar_pack_alpha quasar_pack_beta packing verification item %d with enough descriptive padding text to approach one hundred sixty characters cleanly TAIL_END_%d",
+			i + 1, i + 1,
+		)
+		r_p := run_command(Memory_Write{op = "add", target = "recall", kind = k, text = bullet}, ui_caller)
+		testing.expectf(t, r_p.ok, "add pack bullet %d: %s", i + 1, r_p.error)
+	}
+	r_reb2 := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb2.ok, "memory_rebuild 2: %s", r_reb2.error)
+
+	d_pack := sk_parse_data(t, run_command(Memory_Recall{prompt = "quasar_pack_alpha quasar_pack_beta", limit = 5}, agent_caller))
+	ctx_pack := sk_str(d_pack, "context")
+	testing.expect(t, len(ctx_pack) > 0 && len(ctx_pack) <= MEMORY_RECALL_MAX_CHARS, fmt.tprintf("pack len=%d", len(ctx_pack)))
+	testing.expect(t, strings.contains(ctx_pack, MEMORY_FENCE_END), "pack missing MEMORY_FENCE_END")
+
+	// Extract fenced body and verify every included item is complete (ends with its TAIL_END_N marker, no truncated tail fragment).
+	start_ix := strings.index(ctx_pack, MEMORY_FENCE_START)
+	end_ix := strings.index(ctx_pack, MEMORY_FENCE_END)
+	testing.expect(t, start_ix >= 0 && end_ix > start_ix, "valid fence bounds")
+	if start_ix >= 0 && end_ix > start_ix {
+		inner := strings.trim_space(ctx_pack[start_ix + len(MEMORY_FENCE_START):end_ix])
+		parts := strings.split(inner, " ; ", context.temp_allocator)
+		testing.expect(t, len(parts) >= 2 && len(parts) <= 3, fmt.tprintf("expected 2-3 complete items, got %d: %s", len(parts), inner))
+		for part in parts {
+			testing.expectf(t, strings.contains(part, "TAIL_END_"), "included recall item was truncated mid-item: %q", part)
+		}
+	}
+
+	// 4. Precision gate handles bullets >32 words long and splits snake_case identifiers like FTS5.
+	long_bullet := "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine thirty thirtyone thirtytwo thirtythree thirtyfour run zephyr_pipeline_token validator before pushing schema"
+	r_long := run_command(Memory_Write{op = "add", target = "recall", kind = "lesson", text = long_bullet}, ui_caller)
+	testing.expectf(t, r_long.ok, "add long bullet: %s", r_long.error)
+	r_reb3 := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb3.ok, "memory_rebuild 3: %s", r_reb3.error)
+
+	d_long := sk_parse_data(t, run_command(Memory_Recall{prompt = "pipeline token validator", limit = 5}, agent_caller))
+	ctx_long := sk_str(d_long, "context")
+	testing.expectf(t, strings.contains(ctx_long, "One two three"), "expected >32-word snake_case bullet to pass precision gate, got: %q", ctx_long)
 }

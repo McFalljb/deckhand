@@ -386,3 +386,156 @@ pending_proposals_startup_hydrate_and_zero_tick_io :: proc(t: ^testing.T) {
 	atlas_live_state_sync()
 	testing.expect_value(t, state.atlas_pending, 0)
 }
+
+@(test)
+pending_proposals_all_projects_scope_and_undo_attribution :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-pending-pr1-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	notes_d := fmt.tprintf("%s/notes", root)
+	data_d := fmt.tprintf("%s/data", root)
+	proj_a := fmt.tprintf("%s/proj-alpha", root)
+	proj_b := fmt.tprintf("%s/proj-beta", root)
+	os.make_directory_all(fmt.tprintf("%s/memory/recall", notes_d))
+	os.make_directory_all(data_d)
+	os.make_directory_all(fmt.tprintf("%s/.git", proj_a))
+	os.make_directory_all(fmt.tprintf("%s/.git", proj_b))
+
+	old_home_root := home_root
+	old_home_dir := state.settings.home_dir
+	old_learns := state.settings.atlas_learns
+	old_paused := state.settings.learning_paused
+	old_recall := state.settings.prompt_recall_enabled
+	old_pending := state.atlas_pending
+	old_projects := state.projects
+	old_sessions := state.open_sessions
+	defer {
+		review_loop_reset()
+		ledger_reset()
+		home_root = old_home_root
+		state.settings.home_dir = old_home_dir
+		state.settings.atlas_learns = old_learns
+		state.settings.learning_paused = old_paused
+		state.settings.prompt_recall_enabled = old_recall
+		state.atlas_pending = old_pending
+		state.projects = old_projects
+		state.open_sessions = old_sessions
+		mod_host_reset()
+		_ = rule_pending_count_refresh()
+		_ = pending_proposals_refresh()
+	}
+
+	home_root = data_d
+	state.settings.home_dir = notes_d
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = false
+	state.settings.prompt_recall_enabled = true
+	ledger_reset(data_d)
+	mod_host_reset()
+	_ = rule_pending_count_refresh()
+	_ = pending_proposals_refresh()
+
+	// Seed baseline recall files so ledger_undo has a baseline snapshot to restore cleanly.
+	_ = os.write_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", notes_d), transmute([]u8)string("# Lessons\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/memory/recall/fact.md", notes_d), transmute([]u8)string("# Facts\n"))
+
+	ui_caller := Caller{kind = .UI}
+	real_proj_a := scope_canonical_project(proj_a, context.temp_allocator)
+
+	// 1. "All projects" recall scope bug fix:
+	//    Stage a memory proposal initially scoped to proj_a (with project_tag="proj-alpha"),
+	//    then approve with scope_projects="*" (All projects).
+	pid, _, serr := pending_proposals_stage(Pending_Proposal{
+		kind            = "memory",
+		signature       = proposal_memory_signature("lesson", "Run flint-validator before pushing migrations"),
+		scope_key       = proposal_scope_key(real_proj_a, "", ""),
+		scope_projects  = real_proj_a,
+		scope_harnesses = "",
+		scope_models    = "",
+		project_tag     = "proj-alpha",
+		summary         = "Run flint-validator before pushing migrations",
+		why             = "caught in review",
+		mem_text        = "Run flint-validator before pushing migrations",
+		mem_kind        = "lesson",
+	})
+	if !testing.expectf(t, serr == "", "stage memory proposal: %s", serr) do return
+
+	ap := run_command(Proposal_Approve{id = pid, scope_projects = "*"}, ui_caller)
+	if !testing.expectf(t, ap.ok, "proposal_approve with all-projects scope failed: %s", ap.error) do return
+
+	lesson_b, rerr := os.read_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", notes_d), context.temp_allocator)
+	testing.expect(t, rerr == nil, "recall/lesson.md must exist")
+	lesson_s := string(lesson_b)
+	testing.expect(t, strings.contains(lesson_s, "flint-validator"), lesson_s)
+	testing.expect(t, !strings.contains(lesson_s, "project:"), fmt.tprintf("all-projects approved memory must not have project: tag: %s", lesson_s))
+	testing.expect(t, !strings.contains(lesson_s, "projects="), fmt.tprintf("all-projects approved memory must not have inline projects= scope: %s", lesson_s))
+
+	// Rebuild index and verify a tab in a DIFFERENT project (proj_b) recalls it.
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
+
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.projects, Project{id = 1, name = "proj-alpha", cwd = proj_a})
+	append(&state.projects, Project{id = 2, name = "proj-beta", cwd = proj_b})
+	tabs_b := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_b, Tab{id = 901, kind = Claude_Tab{harness = .Claude}})
+	append(&state.open_sessions, Open_Session{id = 90, project_id = 2, cwd = proj_b, agent = .Claude, tabs = tabs_b})
+
+	r_rec_b := run_command(Memory_Recall{prompt = "flint-validator pushing migrations", limit = 3}, Caller{kind = .Panel, tab_id = 901})
+	testing.expectf(t, r_rec_b.ok, "memory_recall from proj-beta failed: %s", r_rec_b.error)
+	testing.expect(t, strings.contains(r_rec_b.data, "flint-validator"), fmt.tprintf("expected all-projects memory in proj-beta recall, got: %s", r_rec_b.data))
+
+	// 2. Undo circuit breaker attribution:
+	//    Inbox-approved memory proposal must record who="atlas" in the ledger, and reverting it
+	//    must increment reverted_changes in ledger_recent_agent_undo_stats.
+	tot_before, rev_before := ledger_recent_agent_undo_stats(0)
+	testing.expect_value(t, tot_before, 1)
+	testing.expect_value(t, rev_before, 0)
+
+	// Extract change_id of the approved memory write from ledger.json.
+	ledger_b, lerr := os.read_entire_file(fmt.tprintf("%s/ledger.json", data_d), context.temp_allocator)
+	testing.expect(t, lerr == nil, "ledger.json must exist")
+	lv, ljerr := jg.parse_string(string(ledger_b), .JSON, true, context.temp_allocator, max_depth = 8)
+	testing.expect(t, ljerr == nil, "parse ledger.json")
+	approved_cid: u64 = 0
+	if ljerr == nil {
+		if ch_arr, ok := lv.(json.Object)["changes"].(json.Array); ok {
+			for item in ch_arr {
+				co, _ := item.(json.Object)
+				if string(co["kind"].(json.String)) == "memory" &&
+				   string(co["action"].(json.String)) == "recorded" &&
+				   string(co["who"].(json.String)) == "atlas" {
+					approved_cid = u64(co["change_id"].(json.Integer))
+				}
+			}
+		}
+	}
+	testing.expect(t, approved_cid > 0, "approved memory proposal must record who=atlas in ledger")
+
+	r_undo_atlas := run_command(Ledger_Undo{change_id = approved_cid}, ui_caller)
+	testing.expectf(t, r_undo_atlas.ok, "ledger_undo approved memory failed: %s", r_undo_atlas.error)
+
+	tot_after_atlas, rev_after_atlas := ledger_recent_agent_undo_stats(0)
+	testing.expect_value(t, tot_after_atlas, 1)
+	testing.expect_value(t, rev_after_atlas, 1)
+
+	// Direct user memory_write edit must still record who="user" and reverting it must NOT
+	// increment total_agent_changes or reverted_changes.
+	r_user_mem := run_command(Memory_Write{
+		op     = "add",
+		target = "recall",
+		kind   = "fact",
+		text   = "Direct user recall entry for undo attribution check",
+	}, ui_caller)
+	testing.expectf(t, r_user_mem.ok, "direct user memory_write failed: %s", r_user_mem.error)
+	uv, ujerr := jg.parse_string(r_user_mem.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	testing.expect(t, ujerr == nil, "parse user memory_write JSON")
+	user_cid := u64(uv.(json.Object)["change_id"].(json.Integer))
+	testing.expect(t, user_cid > 0, "user memory_write returned change_id")
+
+	r_undo_user := run_command(Ledger_Undo{change_id = user_cid}, ui_caller)
+	testing.expectf(t, r_undo_user.ok, "ledger_undo user memory failed: %s", r_undo_user.error)
+
+	tot_after_user, rev_after_user := ledger_recent_agent_undo_stats(0)
+	testing.expect_value(t, tot_after_user, 1)
+	testing.expect_value(t, rev_after_user, 1)
+}

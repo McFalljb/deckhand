@@ -1103,10 +1103,10 @@ cat "%s"
 	}
 	testing.expect(t, found_parse_err, "bad JSON run must mark meta.json failed and write parse_error in applied.json")
 
-	// 4. Failed preflight in review_idle_tick does NOT charge budget and does NOT mark tr.reviewed = true!
+	// 4. Failed preflight in review_idle_tick does NOT charge budget and does NOT spin forever across ticks.
 	_ = os.remove(review_budget_path())
 	payload_empty := fmt.tprintf("%s/payload_empty.txt", env.root)
-	_ = os.write_entire_file(payload_empty, transmute([]u8)string(`{"lessons":[],"skills":[]}` + "\n"))
+	_ = os.write_entire_file(payload_empty, transmute([]u8)string("```bash\necho hi\n```\n```json\n[1,2]\n```\n```\n{\"lessons\":[],\"skills\":[{\"name\":\"sk-proj-secret1234567890abcdef\",\"description\":\"d\",\"body\":\"b\",\"evidence\":\"e\",\"why\":\"w\"}]}\n```\n"))
 	fake_pi_empty := fmt.tprintf("%s/fake-pi-empty.sh", env.root)
 	write_fake_pi(fake_pi_empty, payload_empty)
 	state.settings.pi_path = fake_pi_empty
@@ -1124,12 +1124,48 @@ cat "%s"
 	testing.expect_value(t, berr_pf, "")
 	testing.expect_value(t, used_after_preflight_fail, 0)
 
-	// Once pi_version is healthy, the SAME idle session must still be eligible and dispatch on the next tick!
+	// Without new activity, the already-failed idle session is NOT retried on the next tick.
 	review_idle_tick(t0)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "recovered idle session must dispatch and harvest")
+	used_after_second_tick, berr_pf2 := review_budget_used_24h()
+	testing.expect_value(t, berr_pf2, "")
+	testing.expect_value(t, used_after_second_tick, 0)
+
+	// Once pi_version is healthy and a new explicit review_run fires, JSON extraction after ```bash + non-object ```json succeeds and redacts rejected skill names.
+	r4, _ := review_run_apply(Review_Run{
+		session_id      = "801",
+		harness         = "claude",
+		project         = "deckhand",
+		transcript_path = tr_path,
+	}, Caller{kind = .UI})
+	testing.expect(t, r4.ok, r4.error)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "recovered review_run must finish and harvest")
 	used_after_recovery, berr_rec := review_budget_used_24h()
 	testing.expect_value(t, berr_rec, "")
-	testing.expect(t, used_after_recovery > 0, "recovered idle session must have launched and recorded budget")
+	testing.expect(t, used_after_recovery > 0, "recovered run must record budget")
+
+	run_entries4, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expect_value(t, len(run_entries4), 4)
+	found_redacted_skill := false
+	for e in run_entries4 {
+		ab, aok := os.read_entire_file(fmt.tprintf("%s/applied.json", e.fullpath), context.temp_allocator)
+		if aok == nil && strings.contains(string(ab), `"skills":[{"status":"rejected"`) {
+			testing.expect(t, !strings.contains(string(ab), "sk-proj-secret1234567890abcdef"), string(ab))
+			found_redacted_skill = true
+		}
+	}
+	testing.expect(t, found_redacted_skill, "rejected skill name in applied.json must redact secrets and parse past earlier fences")
+
+	// 5. A failing review_launch_hook runs ONCE across two idle ticks (never retries non-busy failure).
+	@(static) fail_hook_calls: int
+	fail_hook_calls = 0
+	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
+		fail_hook_calls += 1
+		return 0, false, "spawn failed"
+	}
+	review_session_record_activity(802, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+	review_idle_tick(t0)
+	review_idle_tick(t0)
+	testing.expect_value(t, fail_hook_calls, 1)
 }
 
 @(test)

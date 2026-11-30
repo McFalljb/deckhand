@@ -1813,33 +1813,40 @@ Review_Proposal_Payload :: struct {
 review_extract_json_block :: proc(raw: string, allocator := context.temp_allocator) -> (json_text: string, ok: bool) {
 	lines := strings.split_lines(raw, context.temp_allocator)
 
-	// Pass 1: fenced ```json block; Pass 2: plain ``` block.
-	for pass in 0 ..< 2 {
-		in_block := false
-		b := strings.builder_make(allocator)
-		for ln in lines {
-			t := strings.trim_space(ln)
-			if !in_block {
-				if pass == 0 {
-					low := strings.to_lower(t, context.temp_allocator)
-					if low == "```json" {
-						in_block = true
-					}
-				} else if t == "```" {
-					in_block = true
-				}
-				continue
+	// Single pass over properly paired fenced code blocks so closing ``` never looks like an opener.
+	// Prefer the first ```json block whose body is a JSON object, else the first plain ``` block.
+	in_fence := false
+	fence_lang := ""
+	b := strings.builder_make(context.temp_allocator)
+	plain_cand := ""
+	for ln in lines {
+		t := strings.trim_space(ln)
+		if !in_fence {
+			if strings.has_prefix(t, "```") {
+				in_fence = true
+				fence_lang = strings.to_lower(strings.trim_space(t[3:]), context.temp_allocator)
+				strings.builder_reset(&b)
 			}
-			if t == "```" {
-				cand := strings.trim_space(strings.to_string(b))
-				if len(cand) >= 2 && cand[0] == '{' && cand[len(cand) - 1] == '}' {
-					return cand, true
-				}
-				return "", false
-			}
-			if strings.builder_len(b) > 0 do strings.write_byte(&b, '\n')
-			strings.write_string(&b, ln)
+			continue
 		}
+		if t == "```" {
+			in_fence = false
+			cand := strings.trim_space(strings.to_string(b))
+			if len(cand) >= 2 && cand[0] == '{' && cand[len(cand) - 1] == '}' {
+				if fence_lang == "json" {
+					return strings.clone(cand, allocator), true
+				}
+				if fence_lang == "" && plain_cand == "" {
+					plain_cand = strings.clone(cand, context.temp_allocator)
+				}
+			}
+			continue
+		}
+		if strings.builder_len(b) > 0 do strings.write_byte(&b, '\n')
+		strings.write_string(&b, ln)
+	}
+	if plain_cand != "" {
+		return strings.clone(plain_cand, allocator), true
 	}
 
 	trimmed := strings.trim_space(raw)
@@ -1895,7 +1902,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 		status := res.ok ? "applied" : "rejected"
 		msg := res.ok ? res.data : res.error
 		strings.write_string(&b, `{"status":`); json_quote(&b, status)
-		strings.write_string(&b, `,"kind":`); json_quote(&b, item.kind)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, redact_secrets(item.kind))
 		strings.write_string(&b, `,"text":`); json_quote(&b, redact_secrets(item.text))
 		strings.write_string(&b, `,"message":`); json_quote(&b, redact_secrets(msg))
 		strings.write_byte(&b, '}')
@@ -1917,7 +1924,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 		status := res.ok ? "applied" : "rejected"
 		msg := res.ok ? res.data : res.error
 		strings.write_string(&b, `{"status":`); json_quote(&b, status)
-		strings.write_string(&b, `,"name":`); json_quote(&b, item.name)
+		strings.write_string(&b, `,"name":`); json_quote(&b, redact_secrets(item.name))
 		strings.write_string(&b, `,"message":`); json_quote(&b, redact_secrets(msg))
 		strings.write_byte(&b, '}')
 	}
@@ -2496,7 +2503,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 		if tr.last_activity == {} || time.diff(tr.last_activity, cur) < REVIEW_IDLE_TIMEOUT do continue
 		sid := fmt.tprintf("%d", sid_num)
 		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false)
-		if !out.ok {
+		if out.busy {
 			break
 		}
 		tr.reviewed = true

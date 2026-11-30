@@ -153,9 +153,10 @@ nightly canary and CI on macOS.
   safety-loosening gate, cross-harness drift lint, automatic post-rule friction re-measurement, and
   opt-in weekly curator job (`atlas-weekly-curator.md`).
 - ✅ Safe Lua mods & harness overlays ([#191](https://github.com/McFalljb/deckhand/issues/191)):
-  supervised Lua mod host, hash-pinned local approval, 3-error auto-blame, 20-mod agent cap,
-  usage & before/after metric tracking, 30-day unused mod archival, >30% weekly mod undo circuit
-  breaker, and cross-harness rule overlays.
+  supervised Lua mod host, hash-pinned local approval, 3-error auto-blame, UI surfaces (session
+  panels, top bar pills, rate-limited notifications, sidebar/file-tree styling, dogfood mods),
+  20-mod agent cap, usage & before/after metric tracking, 30-day unused mod archival, >30% weekly
+  mod undo circuit breaker, and cross-harness rule overlays.
 - ✅ Settings: the Settings page (⌘,) with search, and Quick settings in the gear (0.4.0; it
   replaced the Settings tab), agents' files by an allowlist; hot reload (G11), the Markdown tab (G4).
 - 🔨 Changes tab: stage, discard, commit, review. Not yet: merge, push, per-hunk staging.

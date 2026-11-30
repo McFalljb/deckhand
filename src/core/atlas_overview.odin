@@ -16,7 +16,7 @@ Atlas_Overview :: struct {}
 
 // Syncs state.atlas_pending, state.memory_indexing, and state.memory_sync_gen from in-memory state only (zero disk I/O).
 atlas_live_state_sync :: proc() {
-	pending := mod_pending_count_fast() + rule_pending_count_fast()
+	pending := mod_pending_count_fast() + rule_pending_count_fast() + pending_proposals_count_fast()
 	indexing := memory_sync_is_running()
 	sync_gen := memory_sync_completed_gen()
 	if state.atlas_pending != pending || state.memory_indexing != indexing || state.memory_sync_gen != sync_gen {
@@ -36,8 +36,9 @@ existing_path :: proc(p: string) -> string {
 atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool) {
 	pending_mods := mod_pending_count_refresh()
 	pending_rules := rule_pending_count_refresh()
+	pending_proposals := pending_proposals_refresh()
 	draft_skills := skill_draft_count()
-	total_pending := pending_mods + pending_rules
+	total_pending := pending_mods + pending_rules + pending_proposals
 
 	// Keep live state fields in sync whenever overview is queried.
 	indexing, docs, chunks, db_bytes := memory_index_stats_read()
@@ -70,8 +71,8 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	mods_dir := existing_path(mod_mods_dir(context.temp_allocator))
 
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"pending_mods":%d,"pending_rules":%d,"draft_skills":%d,"total_pending":%d`,
-		pending_mods, pending_rules, draft_skills, total_pending)
+	fmt.sbprintf(&b, `{{"pending_mods":%d,"pending_rules":%d,"pending_proposals":%d,"draft_skills":%d,"total_pending":%d`,
+		pending_mods, pending_rules, pending_proposals, draft_skills, total_pending)
 	fmt.sbprintf(&b, `,"review_budget":{{"used_24h":%d,"daily_limit":%d,"remaining":%d}}`,
 		budget_used, budget_limit, budget_rem)
 	fmt.sbprintf(&b, `,"review_circuit":{{"tripped":%v,"undo_rate":%.4f,"total_agent_changes":%d,"reverted_changes":%d}}`,

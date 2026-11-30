@@ -1,0 +1,598 @@
+package core
+
+// Pending Review Proposal Inbox Queue (Self-Improving Harness v2, Slice 2).
+//
+// Persistent bounded store at <data_dir>/metrics/pending-proposals.json
+// (0600, O_NOFOLLOW, atomic rename, jsonguard, max 200 entries), with an in-memory
+// mutex-guarded cached count `pending_proposals_count_fast()` (ZERO disk I/O on
+// core_tick) and startup hydrate `pending_proposals_refresh()`.
+//
+// In Balanced and Strict modes, end-of-session review proposals (memory notes & skills)
+// are staged here (deduped by signature + kind + scope_key) instead of auto-applying.
+// Local users approve (`proposal_approve`, optionally editing scope) or dismiss
+// (`proposal_dismiss`, optionally remembering the rejection in rejected-proposals.json).
+
+import "base:runtime"
+import "core:crypto"
+import "core:crypto/sha2"
+import "core:encoding/hex"
+import "core:encoding/json"
+import "core:fmt"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:time"
+import jg "../jsonguard"
+
+// ---- commands ----
+
+Proposal_List :: struct {}
+
+Proposal_Approve :: struct {
+	id:              string,
+	scope_projects:  string `cmd:"omit,red=bytes"`,
+	scope_harnesses: string `cmd:"omit"`,
+	scope_models:    string `cmd:"omit"`,
+}
+
+Proposal_Dismiss :: struct {
+	id:       string,
+	remember: bool   `cmd:"omit"`,
+	reason:   string `cmd:"omit,red=bytes"`,
+}
+
+// ---- constants & types ----
+
+PENDING_PROPOSALS_MAX_ENTRIES :: 200
+PENDING_PROPOSALS_MAX_BYTES :: 2 * 1024 * 1024
+
+Pending_Proposal :: struct {
+	id:                string,
+	kind:              string, // "memory" | "skill"
+	signature:         string,
+	scope_key:         string,
+	scope_projects:    string, // CSV (narrowest default: canonical project_root)
+	scope_harnesses:   string, // CSV (e.g. "pi")
+	scope_models:      string, // CSV (e.g. normalized model)
+	session_id:        string,
+	project_tag:       string,
+	summary:           string,
+	why:               string,
+	// kind == "memory"
+	mem_text:          string,
+	mem_kind:          string,
+	// kind == "skill"
+	skill_name:        string,
+	skill_description: string,
+	skill_body:        string,
+	skill_evidence:    string,
+	created_ts:        i64,
+}
+
+@(private = "file")
+pending_proposals_mu: sync.Mutex
+@(private = "file")
+pending_proposals_count_cached: int
+
+// Fast in-memory count of pending review proposals (ZERO disk I/O — safe for core_tick).
+pending_proposals_count_fast :: proc() -> int {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	return pending_proposals_count_cached
+}
+
+// Reloads pending-proposals.json (updating the cached count) and returns the count.
+// Called at startup (main.odin, serve.odin) and by atlas_overview.
+pending_proposals_refresh :: proc() -> int {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	entries, err := pending_proposals_load_locked(context.temp_allocator)
+	if err != "" do return pending_proposals_count_cached
+	pending_proposals_count_cached = len(entries)
+	return pending_proposals_count_cached
+}
+
+// ---- deterministic signatures & scope keys ----
+
+@(private = "file")
+proposal_norm_text :: proc(s: string) -> string {
+	low := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	if low == "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	in_ws := false
+	for i in 0 ..< len(low) {
+		ch := low[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			if !in_ws && strings.builder_len(b) > 0 {
+				strings.write_byte(&b, ' ')
+				in_ws = true
+			}
+		} else {
+			strings.write_byte(&b, ch)
+			in_ws = false
+		}
+	}
+	return strings.trim_space(strings.to_string(b))
+}
+
+@(private = "file")
+proposal_hash_hex16 :: proc(parts: []string, allocator := context.temp_allocator) -> string {
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	sep := [1]u8{0}
+	for p, i in parts {
+		if i > 0 do sha2.update(&ctx, sep[:])
+		sha2.update(&ctx, transmute([]u8)p)
+	}
+	digest: [32]u8
+	sha2.final(&ctx, digest[:])
+	hex_chars := "0123456789abcdef"
+	buf: [16]u8
+	for i in 0 ..< 8 {
+		buf[i * 2] = hex_chars[digest[i] >> 4]
+		buf[i * 2 + 1] = hex_chars[digest[i] & 0x0f]
+	}
+	return strings.clone(string(buf[:]), allocator)
+}
+
+// Deterministic core-computed signature for a memory proposal.
+proposal_memory_signature :: proc(mem_kind, mem_text: string, allocator := context.temp_allocator) -> string {
+	k := strings.to_lower(strings.trim_space(mem_kind), context.temp_allocator)
+	if k == "" do k = "lesson"
+	t := proposal_norm_text(mem_text)
+	h := proposal_hash_hex16({"memory", k, t}, context.temp_allocator)
+	return fmt.aprintf("mem_%s", h, allocator = allocator)
+}
+
+// Deterministic core-computed signature for a skill proposal (keyed on canonical skill slug).
+proposal_skill_signature :: proc(skill_name, skill_description: string, allocator := context.temp_allocator) -> string {
+	n := strings.to_lower(strings.trim_space(skill_name), context.temp_allocator)
+	key_part := n != "" ? n : proposal_norm_text(skill_description)
+	h := proposal_hash_hex16({"skill", key_part}, context.temp_allocator)
+	return fmt.aprintf("skl_%s", h, allocator = allocator)
+}
+
+// Deterministic canonical scope key from (scope_projects, scope_harnesses, scope_models) CSVs.
+// Returns "" when all three axes are empty/global.
+proposal_scope_key :: proc(scope_projects, scope_harnesses, scope_models: string, allocator := context.temp_allocator) -> string {
+	sc, err := scope_parse_csv_fields(scope_projects, scope_harnesses, scope_models, context.temp_allocator)
+	if err != "" || sc.invalid {
+		return fmt.aprintf("raw:%s|%s|%s", strings.trim_space(scope_projects), strings.trim_space(scope_harnesses), strings.trim_space(scope_models), allocator = allocator)
+	}
+	if len(sc.projects) == 0 && len(sc.harnesses) == 0 && len(sc.models) == 0 {
+		return ""
+	}
+	ps := make([dynamic]string, 0, len(sc.projects), context.temp_allocator)
+	for p in sc.projects do append(&ps, scope_canonical_project(p, context.temp_allocator))
+	slice.sort(ps[:])
+
+	hs := make([dynamic]string, 0, len(sc.harnesses), context.temp_allocator)
+	for h in sc.harnesses do append(&hs, scope_normalize_harness(h))
+	slice.sort(hs[:])
+
+	ms := make([dynamic]string, 0, len(sc.models), context.temp_allocator)
+	for m in sc.models do append(&ms, scope_normalize_model(m, context.temp_allocator))
+	slice.sort(ms[:])
+
+	return fmt.aprintf(
+		"p=%s|h=%s|m=%s",
+		strings.join(ps[:], ",", context.temp_allocator),
+		strings.join(hs[:], ",", context.temp_allocator),
+		strings.join(ms[:], ",", context.temp_allocator),
+		allocator = allocator,
+	)
+}
+
+// Formats an inline `[scope: ...]` tag from validated scope CSVs, or "" if global.
+@(private = "file")
+proposal_format_inline_scope :: proc(scope_projects, scope_harnesses, scope_models: string) -> string {
+	sc, err := scope_parse_csv_fields(scope_projects, scope_harnesses, scope_models, context.temp_allocator)
+	if err != "" || sc.invalid do return ""
+	if len(sc.projects) == 0 && len(sc.harnesses) == 0 && len(sc.models) == 0 do return ""
+	parts := make([dynamic]string, 0, 3, context.temp_allocator)
+	if len(sc.projects) > 0 {
+		append(&parts, fmt.tprintf("projects=%s", strings.join(sc.projects, ", ", context.temp_allocator)))
+	}
+	if len(sc.harnesses) > 0 {
+		append(&parts, fmt.tprintf("harnesses=%s", strings.join(sc.harnesses, ", ", context.temp_allocator)))
+	}
+	if len(sc.models) > 0 {
+		append(&parts, fmt.tprintf("models=%s", strings.join(sc.models, ", ", context.temp_allocator)))
+	}
+	return fmt.tprintf("[scope: %s]", strings.join(parts[:], "; ", context.temp_allocator))
+}
+
+// ---- path, ID & persistence ----
+
+pending_proposals_path :: proc(allocator := context.temp_allocator) -> string {
+	mdir := skills_metrics_dir(context.temp_allocator)
+	if mdir == "" do return ""
+	return fmt.aprintf("%s/pending-proposals.json", mdir, allocator = allocator)
+}
+
+@(private = "file")
+pending_proposal_gen_id :: proc(allocator := context.temp_allocator) -> string {
+	rnd: [4]u8
+	crypto.rand_bytes(rnd[:])
+	return fmt.aprintf("prop_%s", string(hex.encode(rnd[:], context.temp_allocator)), allocator = allocator)
+}
+
+@(private = "file")
+pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (entries: [dynamic]Pending_Proposal, err: string) {
+	entries = make([dynamic]Pending_Proposal, allocator)
+	path := pending_proposals_path(context.temp_allocator)
+	if path == "" do return entries, "metrics directory unavailable"
+
+	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
+	if rerr != "" do return entries, rerr
+	if !exists || strings.trim_space(raw) == "" {
+		pending_proposals_count_cached = 0
+		return entries, ""
+	}
+	if len(raw) > PENDING_PROPOSALS_MAX_BYTES do return entries, "pending-proposals.json exceeds max size"
+
+	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
+	if perr != nil do return entries, "pending-proposals.json is corrupt JSON"
+	root, rok := v.(json.Object)
+	if !rok do return entries, "pending-proposals.json root must be a JSON object"
+	arr, aok := root["proposals"].(json.Array)
+	if !aok do return entries, "pending-proposals.json missing proposals array"
+
+	for item in arr {
+		if len(entries) >= PENDING_PROPOSALS_MAX_ENTRIES do break
+		o, ok := item.(json.Object)
+		if !ok do continue
+		id, _ := o["id"].(json.String)
+		kind, _ := o["kind"].(json.String)
+		sig, _ := o["signature"].(json.String)
+		if id == "" || kind == "" || sig == "" do continue
+		str_of :: proc(o: json.Object, k: string, alloc: runtime.Allocator) -> string {
+			if s, ok := o[k].(json.String); ok do return strings.clone(string(s), alloc)
+			return ""
+		}
+		cts: i64 = 0
+		#partial switch tv in o["created_ts"] {
+		case json.Integer: cts = i64(tv)
+		case json.Float:   cts = i64(tv)
+		}
+		append(&entries, Pending_Proposal{
+			id                = strings.clone(string(id), allocator),
+			kind              = strings.clone(string(kind), allocator),
+			signature         = strings.clone(string(sig), allocator),
+			scope_key         = str_of(o, "scope_key", allocator),
+			scope_projects    = str_of(o, "scope_projects", allocator),
+			scope_harnesses   = str_of(o, "scope_harnesses", allocator),
+			scope_models      = str_of(o, "scope_models", allocator),
+			session_id        = str_of(o, "session_id", allocator),
+			project_tag       = str_of(o, "project_tag", allocator),
+			summary           = str_of(o, "summary", allocator),
+			why               = str_of(o, "why", allocator),
+			mem_text          = str_of(o, "mem_text", allocator),
+			mem_kind          = str_of(o, "mem_kind", allocator),
+			skill_name        = str_of(o, "skill_name", allocator),
+			skill_description = str_of(o, "skill_description", allocator),
+			skill_body        = str_of(o, "skill_body", allocator),
+			skill_evidence    = str_of(o, "skill_evidence", allocator),
+			created_ts        = cts,
+		})
+	}
+	pending_proposals_count_cached = len(entries)
+	return entries, ""
+}
+
+@(private = "file")
+pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool, err: string) {
+	path := pending_proposals_path(context.temp_allocator)
+	if path == "" do return false, "metrics directory unavailable"
+	dir := filepath.dir(path)
+	real_dir, derr := memory_ensure_dir_nofollow(dir)
+	if derr != "" do return false, derr
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"version":1,"proposals":[`)
+	start := len(entries) > PENDING_PROPOSALS_MAX_ENTRIES ? len(entries) - PENDING_PROPOSALS_MAX_ENTRIES : 0
+	kept := 0
+	for i in start ..< len(entries) {
+		if i > start do strings.write_byte(&b, ',')
+		p := entries[i]
+		kept += 1
+		strings.write_string(&b, `{"id":`); json_quote(&b, p.id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
+		strings.write_string(&b, `,"signature":`); json_quote(&b, p.signature)
+		strings.write_string(&b, `,"scope_key":`); json_quote(&b, p.scope_key)
+		strings.write_string(&b, `,"scope_projects":`); json_quote(&b, p.scope_projects)
+		strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, p.scope_harnesses)
+		strings.write_string(&b, `,"scope_models":`); json_quote(&b, p.scope_models)
+		strings.write_string(&b, `,"session_id":`); json_quote(&b, p.session_id)
+		strings.write_string(&b, `,"project_tag":`); json_quote(&b, p.project_tag)
+		strings.write_string(&b, `,"summary":`); json_quote(&b, p.summary)
+		strings.write_string(&b, `,"why":`); json_quote(&b, p.why)
+		strings.write_string(&b, `,"mem_text":`); json_quote(&b, p.mem_text)
+		strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)
+		strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
+		strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
+		strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
+		strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
+		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
+	}
+	strings.write_string(&b, "]}\n")
+	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
+	if wok {
+		pending_proposals_count_cached = kept
+	}
+	return wok, werr
+}
+
+// Stages a review proposal into pending-proposals.json (deduping by signature + kind + scope_key).
+// Updates the in-memory cached count and syncs state.atlas_pending.
+pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_allocator) -> (staged_id: string, already_pending: bool, err: string) {
+	if p.kind != "memory" && p.kind != "skill" {
+		return "", false, "invalid proposal kind"
+	}
+	if p.signature == "" {
+		return "", false, "proposal signature is required"
+	}
+
+	sync.lock(&pending_proposals_mu)
+	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
+	if lerr != "" {
+		sync.unlock(&pending_proposals_mu)
+		return "", false, lerr
+	}
+
+	for existing in entries {
+		if existing.signature == p.signature && existing.kind == p.kind && existing.scope_key == p.scope_key {
+			id_copy := strings.clone(existing.id, allocator)
+			sync.unlock(&pending_proposals_mu)
+			return id_copy, true, ""
+		}
+	}
+
+	np := p
+	if np.id == "" do np.id = pending_proposal_gen_id(context.temp_allocator)
+	if np.created_ts <= 0 do np.created_ts = time.time_to_unix(time.now())
+	append(&entries, np)
+
+	wok, werr := pending_proposals_save_locked(entries[:])
+	sync.unlock(&pending_proposals_mu)
+	if !wok do return "", false, werr
+
+	atlas_live_state_sync()
+	return strings.clone(np.id, allocator), false, ""
+}
+
+// ---- command handlers ----
+
+proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) {
+	sync.lock(&pending_proposals_mu)
+	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
+	sync.unlock(&pending_proposals_mu)
+	if lerr != "" do return fail(lerr), false
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"count":%d,"proposals":[`, len(entries))
+	written := 0
+	#reverse for p in entries {
+		if written > 0 do strings.write_byte(&b, ',')
+		written += 1
+		strings.write_string(&b, `{"id":`); json_quote(&b, p.id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
+		strings.write_string(&b, `,"signature":`); json_quote(&b, p.signature)
+		strings.write_string(&b, `,"scope_key":`); json_quote(&b, p.scope_key)
+		strings.write_string(&b, `,"scope_projects":`); json_quote(&b, p.scope_projects)
+		strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, p.scope_harnesses)
+		strings.write_string(&b, `,"scope_models":`); json_quote(&b, p.scope_models)
+		strings.write_string(&b, `,"session_id":`); json_quote(&b, p.session_id)
+		strings.write_string(&b, `,"summary":`); json_quote(&b, p.summary)
+		strings.write_string(&b, `,"why":`); json_quote(&b, p.why)
+		if p.kind == "memory" {
+			strings.write_string(&b, `,"mem_text":`); json_quote(&b, p.mem_text)
+			strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)
+		} else if p.kind == "skill" {
+			strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
+			strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
+			strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
+			strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
+		}
+		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
+	}
+	strings.write_string(&b, `]}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+@(private = "file")
+proposal_resolve_override_axis :: proc(axis, override_raw, default_raw: string) -> (val: string, err: string) {
+	ov := strings.trim_space(override_raw)
+	if ov == "" {
+		return strings.trim_space(default_raw), ""
+	}
+	if scope_is_clear_token(ov) {
+		return "", ""
+	}
+	items, _, perr := scope_parse_update_axis(axis, ov, context.temp_allocator)
+	if perr != "" do return "", perr
+	return strings.join(items, ", ", context.temp_allocator), ""
+}
+
+proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("proposal_approve requires the local user"), false
+	}
+	id := strings.trim_space(c.id)
+	if id == "" do return fail("id is required"), false
+
+	sync.lock(&pending_proposals_mu)
+	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
+	sync.unlock(&pending_proposals_mu)
+	if lerr != "" do return fail(lerr), false
+
+	found_idx := -1
+	for p, i in entries {
+		if p.id == id {
+			found_idx = i
+			break
+		}
+	}
+	if found_idx < 0 do return fail("proposal id not found"), false
+	p := entries[found_idx]
+
+	eff_projects, e1 := proposal_resolve_override_axis("scope_projects", c.scope_projects, p.scope_projects)
+	if e1 != "" do return fail(e1), false
+	eff_harnesses, e2 := proposal_resolve_override_axis("scope_harnesses", c.scope_harnesses, p.scope_harnesses)
+	if e2 != "" do return fail(e2), false
+	eff_models, e3 := proposal_resolve_override_axis("scope_models", c.scope_models, p.scope_models)
+	if e3 != "" do return fail(e3), false
+
+	// Validate final combined scope (fail closed).
+	if _, serr := scope_parse_csv_fields(eff_projects, eff_harnesses, eff_models, context.temp_allocator); serr != "" {
+		return fail(serr), false
+	}
+
+	apply_res: Result
+	if p.kind == "memory" {
+		// Always strip any embedded [scope: ...] tag so an agent proposal can never override
+		// the user's chosen scope.
+		final_text := scope_strip_inline_tags(p.mem_text, context.temp_allocator)
+		if final_text == "" do return fail("proposal memory text is empty"), false
+		if inline_tag := proposal_format_inline_scope(eff_projects, eff_harnesses, eff_models); inline_tag != "" {
+			final_text = fmt.tprintf("%s %s", final_text, inline_tag)
+		}
+		proj_tag := ""
+		if eff_projects != "" {
+			first_proj := eff_projects
+			if comma := strings.index_byte(first_proj, ','); comma >= 0 {
+				first_proj = strings.trim_space(first_proj[:comma])
+			}
+			proj_tag = memory_sanitize_tag(memory_project_label(first_proj))
+		} else {
+			proj_tag = p.project_tag
+		}
+		apply_res, _ = memory_write_apply(Memory_Write{
+			op      = "add",
+			text    = final_text,
+			tier    = "recall",
+			kind    = p.mem_kind,
+			why     = p.why,
+			source  = "job",
+			project = proj_tag,
+		}, caller)
+	} else if p.kind == "skill" {
+		apply_res, _ = skill_write_apply(Skill_Write{
+			op              = "add",
+			name            = p.skill_name,
+			description     = p.skill_description,
+			body            = p.skill_body,
+			evidence        = p.skill_evidence,
+			why             = p.why,
+			scope_projects  = eff_projects,
+			scope_harnesses = eff_harnesses,
+			scope_models    = eff_models,
+		}, caller, agent_proposed = true)
+	} else {
+		return fail("unsupported proposal kind"), false
+	}
+
+	if !apply_res.ok {
+		return fail(apply_res.error), false
+	}
+
+	// Remove from pending queue now that apply succeeded; surface any persistence failure as a warning.
+	remove_warning := ""
+	sync.lock(&pending_proposals_mu)
+	cur_entries, lerr2 := pending_proposals_load_locked(context.temp_allocator)
+	if lerr2 != "" {
+		remove_warning = fmt.tprintf("applied, but failed to reload pending-proposals.json: %s", lerr2)
+	} else {
+		for item, i in cur_entries {
+			if item.id == id {
+				ordered_remove(&cur_entries, i)
+				break
+			}
+		}
+		if wok, werr := pending_proposals_save_locked(cur_entries[:]); !wok {
+			remove_warning = fmt.tprintf("applied, but failed to remove from pending-proposals.json: %s", werr)
+		}
+	}
+	sync.unlock(&pending_proposals_mu)
+
+	atlas_live_state_sync()
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"approved":true,"id":`); json_quote(&b, p.id)
+	strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
+	strings.write_string(&b, `,"scope_projects":`); json_quote(&b, eff_projects)
+	strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, eff_harnesses)
+	strings.write_string(&b, `,"scope_models":`); json_quote(&b, eff_models)
+	strings.write_string(&b, `,"detail":`); json_quote(&b, apply_res.data)
+	if remove_warning != "" {
+		strings.write_string(&b, `,"warning":`); json_quote(&b, remove_warning)
+	}
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("proposal_dismiss requires the local user"), false
+	}
+	id := strings.trim_space(c.id)
+	if id == "" do return fail("id is required"), false
+
+	sync.lock(&pending_proposals_mu)
+	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
+	if lerr != "" {
+		sync.unlock(&pending_proposals_mu)
+		return fail(lerr), false
+	}
+
+	found_idx := -1
+	for p, i in entries {
+		if p.id == id {
+			found_idx = i
+			break
+		}
+	}
+	if found_idx < 0 {
+		sync.unlock(&pending_proposals_mu)
+		return fail("proposal id not found"), false
+	}
+	removed := entries[found_idx]
+	sync.unlock(&pending_proposals_mu)
+
+	rej_id := ""
+	if c.remember {
+		re, rok, rerr := rejection_record(removed.signature, removed.kind, removed.scope_key, removed.summary, c.reason, context.temp_allocator)
+		if !rok {
+			return fail(fmt.tprintf("failed to record rejection: %s", rerr)), false
+		}
+		rej_id = re.id
+	}
+
+	sync.lock(&pending_proposals_mu)
+	cur_entries, lerr2 := pending_proposals_load_locked(context.temp_allocator)
+	if lerr2 != "" {
+		sync.unlock(&pending_proposals_mu)
+		return fail(lerr2), false
+	}
+	for item, i in cur_entries {
+		if item.id == id {
+			ordered_remove(&cur_entries, i)
+			break
+		}
+	}
+	wok, werr := pending_proposals_save_locked(cur_entries[:])
+	sync.unlock(&pending_proposals_mu)
+	if !wok do return fail(werr), false
+
+	atlas_live_state_sync()
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"dismissed":true,"id":`); json_quote(&b, removed.id)
+	fmt.sbprintf(&b, `,"remembered":%v`, c.remember)
+	if rej_id != "" {
+		strings.write_string(&b, `,"rejection_id":`); json_quote(&b, rej_id)
+	}
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, false
+}

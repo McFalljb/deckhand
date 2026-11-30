@@ -79,10 +79,12 @@ rule_pending_startup_refresh_and_missing_file_zeroes_cache :: proc(t: ^testing.T
 		state.atlas_pending = old_pending
 		mod_host_reset()
 		_ = rule_pending_count_refresh()
+		_ = pending_proposals_refresh()
 	}
 
 	home_root = data
 	mod_host_reset()
+	_ = pending_proposals_refresh()
 
 	// Seed a pending rule proposal on disk before startup refresh.
 	rules_file := fmt.tprintf("%s/instruction-rules.json", metrics)
@@ -100,4 +102,24 @@ rule_pending_startup_refresh_and_missing_file_zeroes_cache :: proc(t: ^testing.T
 	testing.expect_value(t, rule_pending_count_fast(), 0)
 	atlas_live_state_sync()
 	testing.expect_value(t, state.atlas_pending, 0)
+
+	// Pending proposals are also included in atlas_overview's pending_proposals and total_pending.
+	_, _, serr := pending_proposals_stage(Pending_Proposal{
+		kind      = "memory",
+		signature = proposal_memory_signature("lesson", "overview check"),
+		summary   = "overview check",
+		mem_text  = "overview check",
+		mem_kind  = "lesson",
+	})
+	if !testing.expectf(t, serr == "", "stage proposal: %s", serr) do return
+	r_ov := run_command(Atlas_Overview{}, Caller{kind = .UI})
+	if !testing.expectf(t, r_ov.ok, "atlas_overview: %s", r_ov.error) do return
+	ov_v, ov_err := jg.parse_string(r_ov.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, ov_err == nil, "parse atlas_overview") do return
+	ov_obj := ov_v.(json.Object)
+	testing.expect_value(t, int(ov_obj["pending_proposals"].(json.Integer)), 1)
+	testing.expect_value(t, int(ov_obj["total_pending"].(json.Integer)), 1)
+	testing.expect_value(t, state.atlas_pending, 1)
+	_ = os.remove(pending_proposals_path(context.temp_allocator))
+	_ = pending_proposals_refresh()
 }

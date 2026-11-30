@@ -902,6 +902,13 @@ Command :: union {
 	Rule_Approve,
 	Rule_Prune,
 	Rule_Drift_Lint,
+	// Self-Improving Harness v2 Slice 2: SQL clustering, code-enforced rejections, pending inbox (session_clusters.odin, rejections.odin, pending_proposals.odin)
+	Session_Clusters,
+	Rejection_List,
+	Rejection_Restore,
+	Proposal_List,
+	Proposal_Approve,
+	Proposal_Dismiss,
 	// Supervised Lua mod host, manifest, proposals, actions, and UI prompt bridge (mod_host.odin; #191 items 5, 7, 8)
 	Mod_List,
 	Mod_Check,
@@ -1065,7 +1072,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Harness_Overlay_List: q3 = true // retrieved excerpts, Loaded snapshot, papercut list, review digest, skills, recall, atlas overview, curator, rules & harness overlays: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin, skills.odin, atlas_overview.odin, instruction_rules.odin, curator.odin, harness_overlay.odin)
+	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List: q3 = true // retrieved excerpts, Loaded snapshot, papercut list, review digest, skills, recall, atlas overview, curator, rules, harness overlays, session clusters, rejections & pending proposals: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin, skills.odin, atlas_overview.odin, instruction_rules.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1815,6 +1822,18 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return rule_prune_apply(c, caller)
 	case Rule_Drift_Lint:
 		return rule_drift_lint_apply(c, caller)
+	case Session_Clusters:
+		return session_clusters_apply(c, caller)
+	case Rejection_List:
+		return rejection_list_apply(c, caller)
+	case Rejection_Restore:
+		return rejection_restore_apply(c, caller)
+	case Proposal_List:
+		return proposal_list_apply(c, caller)
+	case Proposal_Approve:
+		return proposal_approve_apply(c, caller)
+	case Proposal_Dismiss:
+		return proposal_dismiss_apply(c, caller)
 	case Mod_List:
 		return apply_mod_list(c)
 	case Mod_Check:

@@ -590,6 +590,33 @@ scope_index_ascii_ci :: proc(haystack, needle: string) -> int {
 	return -1
 }
 
+// Strips all inline `[scope: ...]` tags (case-insensitive ASCII) from `line`.
+// If an unclosed `[scope:` appears, strips from `[scope:` to the end of the line (fail closed).
+scope_strip_inline_tags :: proc(line: string, allocator := context.temp_allocator) -> string {
+	cur := line
+	for {
+		idx := scope_index_ascii_ci(cur, "[scope:")
+		if idx < 0 do break
+		before := strings.trim_right(cur[:idx], " \t")
+		rest := cur[idx + len("[scope:"):]
+		close := strings.index_byte(rest, ']')
+		if close < 0 {
+			cur = before
+			break
+		}
+		after := strings.trim_left(rest[close + 1:], " \t")
+		if before == "" {
+			cur = after
+		} else if after == "" {
+			cur = before
+		} else {
+			cur = fmt.tprintf("%s %s", before, after)
+		}
+	}
+	trimmed := strings.trim_space(cur)
+	return allocator == context.temp_allocator ? trimmed : strings.clone(trimmed, allocator)
+}
+
 // Parses an optional inline `[scope: ...]` tag on a Loaded/Recall memory bullet line, e.g.:
 //   `- Use --fast flag [scope: models=haiku; projects=/abs/repo; harnesses=pi]`
 // Untagged lines return `({}, false)`. Malformed `[scope:...]` tags fail closed (`{invalid = true}, true`).

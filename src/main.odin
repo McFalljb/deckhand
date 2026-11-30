@@ -179,6 +179,7 @@ init :: proc "c" () {
 	if !core.autotest_active || core.hook_env(.Data_Dir) != "" {
 		core.mod_host_on_startup(core.hc.previous == "crash")
 		_ = core.rule_pending_count_refresh()
+		_ = core.pending_proposals_refresh()
 		core.atlas_live_state_sync()
 	}
 	core.harness_no_sudo_sweep(at_quit = false) // no-sudo folders of runs whose Deckhand is gone (harness_install.odin)

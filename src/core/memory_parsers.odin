@@ -1,19 +1,48 @@
 package core
 
-// Transcript JSONL parsers for Atlas FTS5 search (src/core/memory_index.odin):
+// Transcript JSONL parsers for Atlas FTS5 search & session_stats (src/core/memory_index.odin):
 //   - Claude Code:  <claude_dir>/projects/<slug>/*.jsonl
 //   - pi:           <pi_agent_dir>/sessions/<encoded-cwd>/<timestamp>_<id>.jsonl
 //   - Codex:        <codex_home>/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl
 //
 // All parsers run inside the per-source scratch arena (context.temp_allocator bound to scratch),
-// read regular non-symlink files via memory_read_regular_file (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
-// S_ISREG, size cap, credential inode check), skip corrupt/oversized lines safely, and redact
-// every turn with memory_redact BEFORE splitting into bounded chunks.
+// open regular non-symlink files via memory_open_regular_fd (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+// S_ISREG, canonical root check, credential inode check), skip corrupt/oversized lines safely,
+// and redact every turn with memory_redact BEFORE splitting into bounded chunks.
+//
+// Transcripts <= memory_max_transcript_bytes (16 MB) produce both FTS chunks and session_stats.
+// Transcripts >  memory_max_transcript_bytes stream-scan up to memory_max_stats_stream_bytes
+// (64 MB) in fixed line/chunk buffers to record session_stats while skipping FTS text chunks,
+// so long loop-heavy sessions are never blind-spotted.
 
 import "base:runtime"
 import "core:encoding/json"
+import "core:fmt"
+import "core:mem/virtual"
+import "core:slice"
 import "core:strings"
+import "core:sys/posix"
+import "core:time"
 import jg "../jsonguard"
+
+// Per-session directly observable counters stored in memory-index.db's session_stats table.
+// Zero prompt or tool output text is ever stored here.
+@(private = "package")
+Session_Stats_Row :: struct {
+	valid:                     bool,
+	harness:                   string,
+	project_root:              string,
+	model:                     string,
+	title:                     string,
+	date_ts:                   i64,
+	tool_calls:                int,
+	max_err_streak:            int,
+	max_identical_call_streak: int,
+	interrupts:                int,
+	failed_then_succeeded:     int,
+	repeated_prompts:          int,
+	papercut_count:            int,
+}
 
 @(private = "file")
 Memory_Turn :: struct {
@@ -21,6 +50,358 @@ Memory_Turn :: struct {
 	date: string,
 	role: string, // "user" or "assistant"
 	text: string,
+}
+
+@(private = "file")
+STATS_CALL_MAP_CAP :: 1024
+@(private = "file")
+STATS_FAILED_MAP_CAP :: 512
+@(private = "file")
+STATS_SIG_MAX_BYTES :: 256
+
+@(private = "file")
+Session_Stats_Acc :: struct {
+	model:                     string,
+	date_ts:                   i64,
+	tool_calls:                int,
+	cur_err_streak:            int,
+	max_err_streak:            int,
+	cur_ident_streak:          int,
+	max_identical_call_streak: int,
+	interrupts:                int,
+	failed_then_succeeded:     int,
+	repeated_prompts:          int,
+	last_call_sig:             string,
+	last_user_prompt:          string,
+	call_sig_by_id:            map[string]string,
+	failed_sigs:               map[string]bool,
+}
+
+@(private = "file")
+stats_acc_init :: proc(acc: ^Session_Stats_Acc, alloc: runtime.Allocator) {
+	acc.call_sig_by_id = make(map[string]string, 32, alloc)
+	acc.failed_sigs = make(map[string]bool, 16, alloc)
+}
+
+@(private = "file")
+stats_record_model :: proc(acc: ^Session_Stats_Acc, raw_model: string, alloc: runtime.Allocator) {
+	norm := scope_normalize_model(raw_model, alloc)
+	if norm != "" {
+		acc.model = norm
+	}
+}
+
+@(private = "file")
+stats_record_ts_iso :: proc(acc: ^Session_Stats_Acc, iso: string) {
+	if iso == "" do return
+	t, consumed := time.rfc3339_to_time_utc(iso)
+	if consumed <= 0 do return
+	sec := time.time_to_unix(t)
+	if sec > acc.date_ts {
+		acc.date_ts = sec
+	}
+}
+
+@(private = "file")
+stats_record_ts_ms :: proc(acc: ^Session_Stats_Acc, ms: i64) {
+	if ms <= 0 do return
+	sec := ms > 1_000_000_000_000 ? ms / 1000 : ms
+	if sec > acc.date_ts {
+		acc.date_ts = sec
+	}
+}
+
+@(private = "file")
+stats_is_interrupt_text :: proc(txt: string) -> bool {
+	if strings.has_prefix(txt, "[Request interrupted") || strings.has_prefix(txt, "<turn_aborted>") do return true
+	low := strings.to_lower(txt, context.temp_allocator)
+	return strings.contains(low, "permission denied") ||
+		strings.contains(low, "user denied") ||
+		strings.contains(low, "tool use was rejected") ||
+		strings.contains(low, "interrupted by user")
+}
+
+@(private = "file")
+stats_err_has_interrupt_or_denial :: proc(out_text: string) -> bool {
+	if out_text == "" do return false
+	low := strings.to_lower(out_text, context.temp_allocator)
+	return strings.contains(low, "permission denied") ||
+		strings.contains(low, "user denied") ||
+		strings.contains(low, "tool use was rejected") ||
+		strings.contains(low, "interrupted by user") ||
+		strings.contains(low, "rejected by user") ||
+		strings.contains(low, "aborted by user")
+}
+
+@(private = "file")
+stats_normalize_prompt :: proc(raw: string, alloc: runtime.Allocator) -> string {
+	low := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	if low == "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	in_ws := false
+	for i in 0 ..< len(low) {
+		ch := low[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			if !in_ws && strings.builder_len(b) > 0 {
+				strings.write_byte(&b, ' ')
+				in_ws = true
+			}
+		} else {
+			strings.write_byte(&b, ch)
+			in_ws = false
+		}
+		if strings.builder_len(b) >= STATS_SIG_MAX_BYTES do break
+	}
+	return strings.clone(strings.trim_space(strings.to_string(b)), alloc)
+}
+
+@(private = "file")
+stats_record_user_prompt :: proc(acc: ^Session_Stats_Acc, raw_txt: string, alloc: runtime.Allocator) {
+	norm := stats_normalize_prompt(raw_txt, alloc)
+	if norm == "" do return
+	if acc.last_user_prompt != "" && norm == acc.last_user_prompt {
+		acc.repeated_prompts += 1
+	} else {
+		acc.last_user_prompt = norm
+	}
+}
+
+@(private = "file")
+stats_write_norm_val :: proc(b: ^strings.Builder, v: json.Value) {
+	if strings.builder_len(b^) >= STATS_SIG_MAX_BYTES do return
+	switch x in v {
+	case json.Null:
+		strings.write_string(b, "null")
+	case json.Boolean:
+		strings.write_string(b, x ? "true" : "false")
+	case json.Integer:
+		fmt.sbprintf(b, "%d", x)
+	case json.Float:
+		fmt.sbprintf(b, "%g", x)
+	case json.String:
+		one := strings.trim_space(one_line(string(x), context.temp_allocator))
+		rem := STATS_SIG_MAX_BYTES - strings.builder_len(b^)
+		if rem > 0 {
+			strings.write_string(b, cut_utf8(one, rem))
+		}
+	case json.Array:
+		strings.write_byte(b, '[')
+		for el, i in x {
+			if strings.builder_len(b^) >= STATS_SIG_MAX_BYTES do break
+			if i > 0 do strings.write_byte(b, ',')
+			stats_write_norm_val(b, el)
+		}
+		strings.write_byte(b, ']')
+	case json.Object:
+		keys := make([dynamic]string, 0, len(x), context.temp_allocator)
+		for k in x do append(&keys, k)
+		slice.sort(keys[:])
+		strings.write_byte(b, '{')
+		for k, i in keys {
+			if strings.builder_len(b^) >= STATS_SIG_MAX_BYTES do break
+			if i > 0 do strings.write_byte(b, ',')
+			strings.write_string(b, k)
+			strings.write_byte(b, '=')
+			stats_write_norm_val(b, x[k])
+		}
+		strings.write_byte(b, '}')
+	}
+}
+
+@(private = "file")
+stats_canonical_tool_sig :: proc(tool_name: string, input_val: json.Value, alloc: runtime.Allocator) -> string {
+	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
+	if tn == "" do tn = "tool"
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, tn)
+	strings.write_byte(&b, '|')
+	if input_val != nil {
+		stats_write_norm_val(&b, input_val)
+	}
+	return strings.clone(strings.to_string(b), alloc)
+}
+
+@(private = "file")
+stats_record_tool_call :: proc(acc: ^Session_Stats_Acc, call_id, tool_name: string, input_val: json.Value, alloc: runtime.Allocator) {
+	acc.tool_calls += 1
+	sig := stats_canonical_tool_sig(tool_name, input_val, alloc)
+	if sig == acc.last_call_sig {
+		acc.cur_ident_streak += 1
+	} else {
+		acc.last_call_sig = sig
+		acc.cur_ident_streak = 1
+	}
+	if acc.cur_ident_streak > acc.max_identical_call_streak {
+		acc.max_identical_call_streak = acc.cur_ident_streak
+	}
+	if call_id != "" {
+		if len(acc.call_sig_by_id) >= STATS_CALL_MAP_CAP {
+			clear(&acc.call_sig_by_id)
+		}
+		acc.call_sig_by_id[strings.clone(call_id, alloc)] = sig
+	}
+}
+
+@(private = "file")
+stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator) {
+	err_now := is_err || review_output_looks_error(out_text)
+	key := ""
+	if call_id != "" {
+		key = acc.call_sig_by_id[call_id]
+	}
+	if key == "" && fallback_tool_name != "" {
+		key = stats_canonical_tool_sig(fallback_tool_name, nil, alloc)
+	}
+	if err_now {
+		acc.cur_err_streak += 1
+		if acc.cur_err_streak > acc.max_err_streak {
+			acc.max_err_streak = acc.cur_err_streak
+		}
+		if key != "" && len(acc.failed_sigs) < STATS_FAILED_MAP_CAP {
+			acc.failed_sigs[key] = true
+		}
+		if stats_err_has_interrupt_or_denial(out_text) {
+			acc.interrupts += 1
+		}
+	} else {
+		acc.cur_err_streak = 0
+		if key != "" && acc.failed_sigs[key] {
+			delete_key(&acc.failed_sigs, key)
+			acc.failed_then_succeeded += 1
+		}
+	}
+}
+
+@(private = "file")
+stats_finalize :: proc(acc: ^Session_Stats_Acc, harness, proj_path, title: string, file_mtime_ns: i64, alloc: runtime.Allocator) -> Session_Stats_Row {
+	ts := acc.date_ts
+	if ts <= 0 && file_mtime_ns > 0 {
+		ts = file_mtime_ns / 1_000_000_000
+	}
+	proj_root := proj_path != "" ? scope_canonical_project(proj_path, alloc) : ""
+	return Session_Stats_Row{
+		valid                     = true,
+		harness                   = harness,
+		project_root              = proj_root,
+		model                     = acc.model,
+		title                     = title,
+		date_ts                   = ts,
+		tool_calls                = acc.tool_calls,
+		max_err_streak            = acc.max_err_streak,
+		max_identical_call_streak = acc.max_identical_call_streak,
+		interrupts                = acc.interrupts,
+		failed_then_succeeded     = acc.failed_then_succeeded,
+		repeated_prompts          = acc.repeated_prompts,
+		papercut_count            = 0,
+	}
+}
+
+// Streams a transcript file line-by-line with bounded memory:
+// - Opens with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG, root containment, and cred check.
+// - If file size <= memory_max_transcript_bytes, collect_turns is true and reads up to that cap.
+// - If file size >  memory_max_transcript_bytes, collect_turns is false (FTS chunks skipped) and
+//   streams up to memory_max_stats_stream_bytes (64 MB) in fixed 32 KiB chunks, discarding any
+//   single line > CLAUDE_DISK_CHUNK and reclaiming per-line JSON parse scratch after each line.
+@(private = "file")
+memory_stream_transcript_lines :: proc(
+	src: Memory_Source,
+	has_cred_snapshot: bool,
+	cred_ids: []Cred_Id,
+	user_data: rawptr,
+	on_line: proc(user_data: rawptr, line: string, line_alloc: runtime.Allocator) -> bool,
+) -> (read_stamp: Disk_Stamp, collect_turns: bool, ok: bool) {
+	fd, st, open_ok := memory_open_regular_fd(
+		src.path,
+		check_cred = true,
+		has_cred_snapshot = has_cred_snapshot,
+		cred_ids = cred_ids,
+		expect_root_real = src.root_real,
+	)
+	if !open_ok do return {}, false, false
+	defer posix.close(fd)
+
+	read_stamp = st
+	max_fts := memory_max_transcript_bytes
+	max_stream := max(memory_max_stats_stream_bytes, max_fts)
+	collect_turns = st.size <= max_fts
+	read_cap := collect_turns ? max_fts : max_stream
+
+	if st.size == 0 do return read_stamp, collect_turns, true
+
+	line_arena: virtual.Arena
+	_ = virtual.arena_init_growing(&line_arena)
+	defer virtual.arena_destroy(&line_arena)
+	line_alloc := virtual.arena_allocator(&line_arena)
+
+	line_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
+	defer delete(line_buf)
+	line_overflow := false
+
+	chunk: [32 * 1024]u8
+	total_read: i64 = 0
+	keep_going := true
+
+	dispatch_line :: proc(line_buf: ^[dynamic]u8, line_overflow: ^bool, line_arena: ^virtual.Arena, line_alloc: runtime.Allocator, user_data: rawptr, on_line: proc(user_data: rawptr, line: string, line_alloc: runtime.Allocator) -> bool) -> bool {
+		defer {
+			clear(line_buf)
+			line_overflow^ = false
+			virtual.arena_free_all(line_arena)
+		}
+		if line_overflow^ || len(line_buf^) == 0 do return true
+		s := strings.trim_right(string(line_buf^[:]), "\r")
+		if len(s) == 0 do return true
+		return on_line(user_data, s, line_alloc)
+	}
+
+	for keep_going && total_read < read_cap {
+		want := int(min(i64(len(chunk)), read_cap - total_read))
+		n := posix.read(fd, raw_data(chunk[:]), uint(want))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return {}, false, false
+		}
+		if n == 0 do break
+		total_read += i64(n)
+
+		data := chunk[:n]
+		off := 0
+		for off < len(data) && keep_going {
+			nl := -1
+			for i in off ..< len(data) {
+				if data[i] == '\n' {
+					nl = i
+					break
+				}
+			}
+			if nl < 0 {
+				if !line_overflow {
+					if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
+						line_overflow = true
+						clear(&line_buf)
+					} else {
+						append(&line_buf, ..data[off:])
+					}
+				}
+				break
+			}
+			if !line_overflow {
+				seg := data[off:nl]
+				if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
+					line_overflow = true
+					clear(&line_buf)
+				} else {
+					append(&line_buf, ..seg)
+				}
+			}
+			keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, user_data, on_line)
+			off = nl + 1
+		}
+	}
+
+	if keep_going && len(line_buf) > 0 && !line_overflow {
+		_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, user_data, on_line)
+	}
+	return read_stamp, collect_turns, true
 }
 
 // Emits redacted, bounded chunks for a parsed sequence of conversation turns.
@@ -94,6 +475,19 @@ memory_first_line :: proc(s: string) -> string {
 	return s
 }
 
+@(private = "file")
+claude_user_boilerplate :: proc(txt: string) -> bool {
+	for pre in ([]string{
+		"<command-name>", "<command-message>", "<command-args>",
+		"<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>",
+		"<bash-input>", "<bash-stdout>", "<bash-stderr>",
+		"<system-reminder>", "<user-memory-input>", "Caveat:",
+	}) {
+		if strings.has_prefix(txt, pre) do return true
+	}
+	return false
+}
+
 // ---- Claude Code JSONL parser ----
 
 @(private = "package")
@@ -102,142 +496,181 @@ memory_chunk_claude_transcript :: proc(
 	alloc: runtime.Allocator,
 	has_cred_snapshot := false,
 	cred_ids: []Cred_Id = nil,
-) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, read_ok: bool) {
-	data, st, ok := memory_read_regular_file(
-		src.path,
-		MEMORY_MAX_TRANSCRIPT_BYTES,
-		check_cred = true,
-		has_cred_snapshot = has_cred_snapshot,
-		cred_ids = cred_ids,
-		expect_root_real = src.root_real,
-		allocator = alloc,
-	)
-	if !ok do return nil, "", "", {}, false
-	read_stamp = st
+) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
+	Ctx :: struct {
+		alloc:         runtime.Allocator,
+		file_date:     string,
+		first_prompt:  string,
+		custom_title:  string,
+		ai_title:      string,
+		summary_title: string,
+		cwd:           string,
+		decided_sc:    bool,
+		is_sidechain:  bool,
+		collect_turns: bool,
+		turns:         [dynamic]Memory_Turn,
+		turn_idx:      int,
+		acc:           Session_Stats_Acc,
+	}
 
-	file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
-	first_prompt, custom_title, ai_title, summary_title: string
-	cwd := ""
-	decided_sc := false
-	is_sidechain := false
+	ctx := Ctx{
+		alloc = alloc,
+		turns = make([dynamic]Memory_Turn, alloc),
+	}
+	stats_acc_init(&ctx.acc, alloc)
 
-	turns := make([dynamic]Memory_Turn, alloc)
-	turn_idx := 0
+	on_line :: proc(ud: rawptr, line: string, line_alloc: runtime.Allocator) -> bool {
+		c := (^Ctx)(ud)
+		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
+		if !o_ok do return true
 
-	rest := string(data)
-	for len(rest) > 0 {
-		nl := strings.index_byte(rest, '\n')
-		line: string
-		if nl < 0 {
-			line = rest
-			rest = ""
-		} else {
-			line = rest[:nl]
-			rest = rest[nl + 1:]
-		}
-		line = strings.trim_right(line, "\r")
-		o, o_ok := memory_parse_jsonl_object(line, alloc)
-		if !o_ok do continue
-
-		if c, cok := o["cwd"].(json.String); cok && cwd == "" {
-			cwd = string(c)
+		if cwd_v, cok := o["cwd"].(json.String); cok && c.cwd == "" {
+			c.cwd = strings.clone(string(cwd_v), c.alloc)
 		}
 		if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
-			if !decided_sc {
-				decided_sc = true
-				is_sidechain = bool(sc)
-				if is_sidechain do return nil, "", "", read_stamp, true // valid sidechain skipped (read_ok = true)
+			if !c.decided_sc {
+				c.decided_sc = true
+				c.is_sidechain = bool(sc)
+				if c.is_sidechain do return false // stop early on sidechain
 			}
-			if bool(sc) do continue
+			if bool(sc) do return true
+		}
+
+		if ts, tok := o["timestamp"].(json.String); tok {
+			stats_record_ts_iso(&c.acc, string(ts))
+		}
+		if m, mok := o["model"].(json.String); mok && m != "" {
+			stats_record_model(&c.acc, string(m), c.alloc)
 		}
 
 		typ, _ := o["type"].(json.String)
 		switch typ {
 		case "custom-title":
-			if t, tok := o["customTitle"].(json.String); tok do custom_title = string(t)
-			continue
+			if t, tok := o["customTitle"].(json.String); tok do c.custom_title = strings.clone(string(t), c.alloc)
+			return true
 		case "ai-title":
-			if t, tok := o["aiTitle"].(json.String); tok do ai_title = string(t)
-			continue
+			if t, tok := o["aiTitle"].(json.String); tok do c.ai_title = strings.clone(string(t), c.alloc)
+			return true
 		case "summary":
-			if t, tok := o["summary"].(json.String); tok do summary_title = string(t)
-			continue
+			if t, tok := o["summary"].(json.String); tok do c.summary_title = strings.clone(string(t), c.alloc)
+			return true
 		}
-		if typ != "user" && typ != "assistant" do continue
-		if m, _ := o["isMeta"].(json.Boolean); m do continue
-		if m, _ := o["isCompactSummary"].(json.Boolean); m do continue
+		if typ != "user" && typ != "assistant" do return true
+		if m, _ := o["isMeta"].(json.Boolean); m do return true
+		if m, _ := o["isCompactSummary"].(json.Boolean); m do return true
 
 		msg, msg_ok := o["message"].(json.Object)
-		if !msg_ok do continue
+		if !msg_ok do return true
+		if m, mok := msg["model"].(json.String); mok && m != "" {
+			stats_record_model(&c.acc, string(m), c.alloc)
+		}
 		role, _ := msg["role"].(json.String)
-		if role != "user" && role != "assistant" do continue
+		if role != "user" && role != "assistant" do return true
 
-		tb := strings.builder_make(alloc)
-		#partial switch c in msg["content"] {
+		tb := strings.builder_make(line_alloc)
+		#partial switch content in msg["content"] {
 		case json.String:
-			strings.write_string(&tb, string(c))
+			strings.write_string(&tb, string(content))
 		case json.Array:
-			for part in c {
+			for part in content {
 				po, pok := part.(json.Object)
 				if !pok do continue
-				if pt, _ := po["type"].(json.String); pt != "text" do continue
-				if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
-					if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
-					strings.write_string(&tb, string(txt))
+				pt, _ := po["type"].(json.String)
+				switch pt {
+				case "text":
+					if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
+						if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
+						strings.write_string(&tb, string(txt))
+					}
+				case "tool_use":
+					tid, _ := po["id"].(json.String)
+					tname, _ := po["name"].(json.String)
+					stats_record_tool_call(&c.acc, string(tid), string(tname), po["input"], c.alloc)
+				case "tool_result":
+					tid, _ := po["tool_use_id"].(json.String)
+					is_err, _ := po["is_error"].(json.Boolean)
+					out_txt := ""
+					#partial switch rc in po["content"] {
+					case json.String:
+						out_txt = string(rc)
+					case json.Array:
+						rb := strings.builder_make(line_alloc)
+						for rp in rc {
+							if rpo, rpok := rp.(json.Object); rpok {
+								if rpt, rptok := rpo["text"].(json.String); rptok {
+									if strings.builder_len(rb) > 0 do strings.write_byte(&rb, ' ')
+									strings.write_string(&rb, string(rpt))
+								}
+							}
+						}
+						out_txt = strings.to_string(rb)
+					}
+					stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc)
 				}
 			}
 		}
 		txt := strings.trim_space(strings.to_string(tb))
-		if txt == "" do continue
+		if txt == "" do return true
+
 		if role == "user" {
-			skip := false
-			for pre in ([]string{
-				"<command-name>", "<command-message>", "<command-args>",
-				"<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>",
-				"<bash-input>", "<bash-stdout>", "<bash-stderr>",
-				"<system-reminder>", "<user-memory-input>", "[Request interrupted", "Caveat:",
-			}) {
-				if strings.has_prefix(txt, pre) {
-					skip = true
-					break
-				}
+			if stats_is_interrupt_text(txt) {
+				c.acc.interrupts += 1
+				return true
 			}
-			if skip do continue
-			if first_prompt == "" do first_prompt = memory_first_line(txt)
+			if claude_user_boilerplate(txt) do return true
+			stats_record_user_prompt(&c.acc, txt, c.alloc)
+			if c.first_prompt == "" do c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 		}
 
-		ts_date := file_date
-		if ts, tok := o["timestamp"].(json.String); tok {
-			if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, alloc)
+		if c.collect_turns {
+			ts_date := c.file_date
+			if ts, tok := o["timestamp"].(json.String); tok {
+				if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
+			}
+			c.turn_idx += 1
+			append(&c.turns, Memory_Turn{
+				idx  = c.turn_idx,
+				date = ts_date,
+				role = role == "user" ? "user" : "assistant",
+				text = strings.clone(txt, c.alloc),
+			})
 		}
-
-		turn_idx += 1
-		append(&turns, Memory_Turn{idx = turn_idx, date = ts_date, role = role, text = txt})
+		return true
 	}
 
-	if is_sidechain do return nil, "", "", read_stamp, true
+	// Pre-populate file_date from stat via a fast lstat fallback; exact stamp comes from stream.
+	// Since file_date is only needed if transcript lacks timestamps, we resolve it after opening
+	// inside memory_stream_transcript_lines; initialize with source mtime_ns.
+	ctx.file_date = strings.clone(date_from_ns(src.mtime_ns), alloc)
+	ctx.collect_turns = src.size <= memory_max_transcript_bytes
 
-	raw_title := custom_title
-	if raw_title == "" do raw_title = first_prompt
-	if raw_title == "" do raw_title = ai_title
-	if raw_title == "" do raw_title = summary_title
+	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line)
+	if !ok do return nil, "", "", {}, {}, false
+	read_stamp = st
+
+	if ctx.is_sidechain do return nil, "", "", read_stamp, {}, true
+
+	raw_title := ctx.custom_title
+	if raw_title == "" do raw_title = ctx.first_prompt
+	if raw_title == "" do raw_title = ctx.ai_title
+	if raw_title == "" do raw_title = ctx.summary_title
 	title = cut_utf8(memory_sanitize_title(raw_title, alloc), CLAUDE_TITLE_MAX)
 	if title == "" do title = "Claude session"
 
-	project_path = memory_canonical_cwd(cwd, alloc)
-	chunks = memory_emit_turn_chunks(src, title, turns[:], alloc)
-	return chunks, title, project_path, read_stamp, true
+	project_path = memory_canonical_cwd(ctx.cwd, alloc)
+	if collect_turns {
+		// Re-stamp file_date fallback if read_stamp differed from discovery stamp.
+		actual_file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
+		for &tr in ctx.turns {
+			if tr.date == "" do tr.date = actual_file_date
+		}
+		chunks = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+	}
+	stats_row = stats_finalize(&ctx.acc, "claude", project_path, title, read_stamp.mtime, alloc)
+	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
 // ---- pi JSONL parser ----
-//
-// Format (<pi_agent_dir>/sessions/<encoded-cwd>/<timestamp>_<id>.jsonl):
-//   - {"type":"session","id":"...","timestamp":"2026-11-28T10:00:00.000Z","cwd":"/path/to/proj"}
-//   - {"type":"session_info","name":"Renamed session"}  (latest wins; empty clears)
-//   - {"type":"custom","customType":"pi-goal","data":{"goal":{"objective":"..."}}}
-//   - {"type":"message","timestamp":"...","message":{"role":"user"|"assistant","content":...}}
-//     where content is a string or an array of {type:"text", text:"..."} blocks
-//     (thinking / toolCall / image blocks are skipped).
 
 @(private = "package")
 memory_chunk_pi_transcript :: proc(
@@ -245,146 +678,202 @@ memory_chunk_pi_transcript :: proc(
 	alloc: runtime.Allocator,
 	has_cred_snapshot := false,
 	cred_ids: []Cred_Id = nil,
-) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, read_ok: bool) {
-	data, st, ok := memory_read_regular_file(
-		src.path,
-		MEMORY_MAX_TRANSCRIPT_BYTES,
-		check_cred = true,
-		has_cred_snapshot = has_cred_snapshot,
-		cred_ids = cred_ids,
-		expect_root_real = src.root_real,
-		allocator = alloc,
-	)
-	if !ok do return nil, "", "", {}, false
-	read_stamp = st
+) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
+	Ctx :: struct {
+		alloc:         runtime.Allocator,
+		file_date:     string,
+		header_date:   string,
+		session_name:  string,
+		first_prompt:  string,
+		goal_title:    string,
+		cwd:           string,
+		collect_turns: bool,
+		turns:         [dynamic]Memory_Turn,
+		turn_idx:      int,
+		acc:           Session_Stats_Acc,
+	}
 
-	file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
-	header_date := ""
-	session_name := ""
-	first_prompt := ""
-	goal_title := ""
-	cwd := ""
+	ctx := Ctx{
+		alloc         = alloc,
+		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		collect_turns = src.size <= memory_max_transcript_bytes,
+		turns         = make([dynamic]Memory_Turn, alloc),
+	}
+	stats_acc_init(&ctx.acc, alloc)
 
-	turns := make([dynamic]Memory_Turn, alloc)
-	turn_idx := 0
+	on_line :: proc(ud: rawptr, line: string, line_alloc: runtime.Allocator) -> bool {
+		c := (^Ctx)(ud)
+		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
+		if !o_ok do return true
 
-	rest := string(data)
-	for len(rest) > 0 {
-		nl := strings.index_byte(rest, '\n')
-		line: string
-		if nl < 0 {
-			line = rest
-			rest = ""
-		} else {
-			line = rest[:nl]
-			rest = rest[nl + 1:]
+		if ts, tok := o["timestamp"].(json.String); tok {
+			stats_record_ts_iso(&c.acc, string(ts))
 		}
-		line = strings.trim_right(line, "\r")
-		o, o_ok := memory_parse_jsonl_object(line, alloc)
-		if !o_ok do continue
 
 		typ, _ := o["type"].(json.String)
 		switch typ {
 		case "session":
-			if c, cok := o["cwd"].(json.String); cok && cwd == "" {
-				cwd = string(c)
+			if cwd_v, cok := o["cwd"].(json.String); cok && c.cwd == "" {
+				c.cwd = strings.clone(string(cwd_v), c.alloc)
 			}
-			if ts, tok := o["timestamp"].(json.String); tok && header_date == "" {
-				if d := date_from_str(string(ts)); d != "" do header_date = strings.clone(d, alloc)
+			if ts, tok := o["timestamp"].(json.String); tok && c.header_date == "" {
+				if d := date_from_str(string(ts)); d != "" do c.header_date = strings.clone(d, c.alloc)
 			}
-			continue
+			return true
+		case "model_change":
+			mid, _ := o["modelId"].(json.String)
+			prov, _ := o["provider"].(json.String)
+			if mid != "" {
+				raw := prov != "" ? fmt.tprintf("%s/%s", string(prov), string(mid)) : string(mid)
+				stats_record_model(&c.acc, raw, c.alloc)
+			}
+			return true
 		case "session_info":
 			// Latest session_info entry wins; an empty name clears an earlier name (matches titles.odin).
 			if n, nok := o["name"].(json.String); nok {
-				session_name = strings.trim_space(string(n))
+				c.session_name = strings.clone(strings.trim_space(string(n)), c.alloc)
 			}
-			continue
+			return true
 		case "custom":
-			if goal_title == "" {
+			if c.goal_title == "" {
 				if ct, _ := o["customType"].(json.String); ct == "pi-goal" {
 					if d, dok := o["data"].(json.Object); dok {
 						if g, gok := d["goal"].(json.Object); gok {
 							if obj, ook := g["objective"].(json.String); ook {
-								goal_title = strings.trim_space(string(obj))
+								c.goal_title = strings.clone(strings.trim_space(string(obj)), c.alloc)
 							}
 						}
 					}
 				}
 			}
-			continue
+			return true
 		case "message":
 			msg, msg_ok := o["message"].(json.Object)
-			if !msg_ok do continue
-			role, _ := msg["role"].(json.String)
-			if role != "user" && role != "assistant" do continue
+			if !msg_ok do return true
+			if m, mok := msg["model"].(json.String); mok && m != "" {
+				stats_record_model(&c.acc, string(m), c.alloc)
+			}
+			if sr, srok := msg["stopReason"].(json.String); srok && sr == "aborted" {
+				c.acc.interrupts += 1
+			}
 
-			tb := strings.builder_make(alloc)
-			#partial switch c in msg["content"] {
-			case json.String:
-				strings.write_string(&tb, string(c))
-			case json.Array:
-				for part in c {
-					po, pok := part.(json.Object)
-					if !pok do continue
-					if pt, _ := po["type"].(json.String); pt != "text" do continue
-					if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
-						if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
-						strings.write_string(&tb, string(txt))
+			ms: i64 = 0
+			#partial switch x in msg["timestamp"] {
+			case json.Integer: ms = i64(x)
+			case json.Float:   ms = i64(x)
+			}
+			if ms > 0 {
+				stats_record_ts_ms(&c.acc, ms)
+			}
+
+			role, _ := msg["role"].(json.String)
+			switch role {
+			case "user", "assistant":
+				tb := strings.builder_make(line_alloc)
+				#partial switch content in msg["content"] {
+				case json.String:
+					strings.write_string(&tb, string(content))
+				case json.Array:
+					for part in content {
+						po, pok := part.(json.Object)
+						if !pok do continue
+						pt, _ := po["type"].(json.String)
+						switch pt {
+						case "text":
+							if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
+								if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
+								strings.write_string(&tb, string(txt))
+							}
+						case "toolCall", "tool_use":
+							if role == "assistant" {
+								tid, _ := po["id"].(json.String)
+								tname, _ := po["name"].(json.String)
+								inp := po["arguments"]
+								if inp == nil do inp = po["input"]
+								stats_record_tool_call(&c.acc, string(tid), string(tname), inp, c.alloc)
+							}
+						}
 					}
 				}
-			}
-			txt := strings.trim_space(strings.to_string(tb))
-			if txt == "" do continue
+				txt := strings.trim_space(strings.to_string(tb))
+				if txt == "" do return true
 
-			if role == "user" && first_prompt == "" {
-				first_prompt = memory_first_line(txt)
-			}
-
-			ts_date := ""
-			if ts, tok := o["timestamp"].(json.String); tok {
-				if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, alloc)
-			}
-			if ts_date == "" {
-				ms: i64 = 0
-				#partial switch x in msg["timestamp"] {
-				case json.Integer: ms = i64(x)
-				case json.Float:   ms = i64(x)
+				if role == "user" {
+					if stats_is_interrupt_text(txt) {
+						c.acc.interrupts += 1
+						return true
+					}
+					stats_record_user_prompt(&c.acc, txt, c.alloc)
+					if c.first_prompt == "" {
+						c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
+					}
 				}
-				if ms > 0 {
-					ns := ms > 1_000_000_000_000 ? ms * 1_000_000 : ms * 1_000_000_000
-					if d := date_from_ns(ns); d != "" do ts_date = strings.clone(d, alloc)
-				}
-			}
-			if ts_date == "" do ts_date = header_date != "" ? header_date : file_date
 
-			turn_idx += 1
-			append(&turns, Memory_Turn{idx = turn_idx, date = ts_date, role = role, text = txt})
+				if c.collect_turns {
+					ts_date := ""
+					if ts, tok := o["timestamp"].(json.String); tok {
+						if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
+					}
+					if ts_date == "" && ms > 0 {
+						ns := ms > 1_000_000_000_000 ? ms * 1_000_000 : ms * 1_000_000_000
+						if d := date_from_ns(ns); d != "" do ts_date = strings.clone(d, c.alloc)
+					}
+					if ts_date == "" do ts_date = c.header_date != "" ? c.header_date : c.file_date
+
+					c.turn_idx += 1
+					append(&c.turns, Memory_Turn{
+						idx  = c.turn_idx,
+						date = ts_date,
+						role = role == "user" ? "user" : "assistant",
+						text = strings.clone(txt, c.alloc),
+					})
+				}
+
+			case "toolResult":
+				tid, _ := msg["toolCallId"].(json.String)
+				tname, _ := msg["toolName"].(json.String)
+				is_err, _ := msg["isError"].(json.Boolean)
+				out_txt := ""
+				#partial switch rc in msg["content"] {
+				case json.String:
+					out_txt = string(rc)
+				case json.Array:
+					rb := strings.builder_make(line_alloc)
+					for rp in rc {
+						if rpo, rpok := rp.(json.Object); rpok {
+							if rpt, rptok := rpo["text"].(json.String); rptok {
+								if strings.builder_len(rb) > 0 do strings.write_byte(&rb, ' ')
+								strings.write_string(&rb, string(rpt))
+							}
+						}
+					}
+					out_txt = strings.to_string(rb)
+				}
+				stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc)
+			}
 		}
+		return true
 	}
 
-	raw_title := session_name
-	if raw_title == "" do raw_title = first_prompt
-	if raw_title == "" do raw_title = goal_title
+	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line)
+	if !ok do return nil, "", "", {}, {}, false
+	read_stamp = st
+
+	raw_title := ctx.session_name
+	if raw_title == "" do raw_title = ctx.first_prompt
+	if raw_title == "" do raw_title = ctx.goal_title
 	title = cut_utf8(memory_sanitize_title(raw_title, alloc), CLAUDE_TITLE_MAX)
 	if title == "" do title = "Pi session"
 
-	project_path = memory_canonical_cwd(cwd, alloc)
-	chunks = memory_emit_turn_chunks(src, title, turns[:], alloc)
-	return chunks, title, project_path, read_stamp, true
+	project_path = memory_canonical_cwd(ctx.cwd, alloc)
+	if collect_turns {
+		chunks = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+	}
+	stats_row = stats_finalize(&ctx.acc, "pi", project_path, title, read_stamp.mtime, alloc)
+	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
 // ---- Codex rollout JSONL parser ----
-//
-// Format (<codex_home>/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl):
-//   - {"timestamp":"...","type":"session_meta","payload":{"id":"...","cwd":"/path","source":"cli"|"vscode"|{...}}}
-//     (object source such as {"subagent":...} is a subagent rollout and is skipped)
-//   - {"timestamp":"...","type":"response_item","payload":{"type":"message","role":"user"|"assistant",
-//      "content":[{"type":"input_text"|"output_text"|"text","text":"..."}]}}
-//   - {"timestamp":"...","type":"event_msg","payload":{"type":"user_message"|"agent_message","message":"..."}}
-//
-// Codex rollouts often emit both response_item and event_msg for the same turn; we prefer
-// response_item turns when present and fall back to event_msg turns otherwise to avoid
-// duplicate indexing.
 
 @(private = "package")
 codex_user_boilerplate :: proc(txt: string) -> bool {
@@ -408,165 +897,211 @@ memory_chunk_codex_transcript :: proc(
 	alloc: runtime.Allocator,
 	has_cred_snapshot := false,
 	cred_ids: []Cred_Id = nil,
-) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, read_ok: bool) {
-	data, st, ok := memory_read_regular_file(
-		src.path,
-		MEMORY_MAX_TRANSCRIPT_BYTES,
-		check_cred = true,
-		has_cred_snapshot = has_cred_snapshot,
-		cred_ids = cred_ids,
-		expect_root_real = src.root_real,
-		allocator = alloc,
-	)
-	if !ok do return nil, "", "", {}, false
-	read_stamp = st
-
-	file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
-	header_date := ""
-	cwd := ""
-	saw_session_meta := false
-	is_subagent := false
-
-	// Single chronological turn list with adjacent-only response_item <-> event_msg deduplication.
-	// If a response_item line is skipped (e.g. >64 KiB base64 image), its short event_msg mirror
-	// survives without losing the turn, while adjacent response_item + event_msg pairs are deduped.
-	turns := make([dynamic]Memory_Turn, alloc)
-	turn_idx := 0
-	last_from_event := false
-	last_paired := false
-
-	add_turn :: proc(turns: ^[dynamic]Memory_Turn, turn_idx: ^int, last_from_event, last_paired: ^bool, role, txt, ts_date: string, from_event: bool) {
-		if len(turns^) > 0 {
-			prev := turns^[len(turns^) - 1]
-			if prev.role == role && prev.text == txt && !last_paired^ && last_from_event^ != from_event {
-				last_paired^ = true
-				return
-			}
-		}
-		turn_idx^ += 1
-		append(turns, Memory_Turn{idx = turn_idx^, date = ts_date, role = role, text = txt})
-		last_from_event^ = from_event
-		last_paired^ = false
+) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
+	Ctx :: struct {
+		alloc:            runtime.Allocator,
+		file_date:        string,
+		header_date:      string,
+		cwd:              string,
+		first_prompt:     string,
+		saw_session_meta: bool,
+		is_subagent:      bool,
+		abort_parse:      bool,
+		collect_turns:    bool,
+		turns:            [dynamic]Memory_Turn,
+		turn_idx:         int,
+		last_role:        string,
+		last_text:        string,
+		last_from_event:  bool,
+		last_paired:      bool,
+		acc:              Session_Stats_Acc,
 	}
 
-	rest := string(data)
-	for len(rest) > 0 {
-		nl := strings.index_byte(rest, '\n')
-		line: string
-		if nl < 0 {
-			line = rest
-			rest = ""
-		} else {
-			line = rest[:nl]
-			rest = rest[nl + 1:]
+	ctx := Ctx{
+		alloc         = alloc,
+		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		collect_turns = src.size <= memory_max_transcript_bytes,
+		turns         = make([dynamic]Memory_Turn, alloc),
+	}
+	stats_acc_init(&ctx.acc, alloc)
+
+	add_turn :: proc(c: ^Ctx, role, txt, ts_date: string, from_event: bool) {
+		if c.last_role != "" && c.last_role == role && c.last_text == txt && !c.last_paired && c.last_from_event != from_event {
+			c.last_paired = true
+			return
 		}
-		line = strings.trim_right(line, "\r")
-		if len(strings.trim_space(line)) == 0 do continue
-		o, o_ok := memory_parse_jsonl_object(line, alloc)
-		if !o_ok {
-			// Fail closed if session_meta has not been parsed yet so an unreadable/oversized header
-			// can never bypass subagent exclusion. Once session_meta is parsed, oversized message
-			// lines (e.g. base64 images) are safely skipped even if their text mentions "session_meta".
-			if !saw_session_meta {
-				return nil, "", "", read_stamp, true
+		if role == "user" {
+			stats_record_user_prompt(&c.acc, txt, c.alloc)
+			if c.first_prompt == "" {
+				c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 			}
-			continue
+		}
+		cloned_txt := strings.clone(txt, c.alloc)
+		c.last_role = role == "user" ? "user" : "assistant"
+		c.last_text = cloned_txt
+		c.last_from_event = from_event
+		c.last_paired = false
+		if c.collect_turns {
+			c.turn_idx += 1
+			append(&c.turns, Memory_Turn{idx = c.turn_idx, date = ts_date, role = c.last_role, text = cloned_txt})
+		}
+	}
+
+	on_line :: proc(ud: rawptr, line: string, line_alloc: runtime.Allocator) -> bool {
+		c := (^Ctx)(ud)
+		if len(strings.trim_space(line)) == 0 do return true
+		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
+		if !o_ok {
+			if !c.saw_session_meta {
+				c.abort_parse = true
+				return false
+			}
+			return true
+		}
+
+		if ts, tok := o["timestamp"].(json.String); tok {
+			stats_record_ts_iso(&c.acc, string(ts))
 		}
 
 		typ, _ := o["type"].(json.String)
 		pl, pl_ok := o["payload"].(json.Object)
 		if !pl_ok {
-			if typ == "session_meta" do return nil, "", "", read_stamp, true
-			continue
+			if typ == "session_meta" {
+				c.abort_parse = true
+				return false
+			}
+			return true
 		}
 
 		entry_date := ""
 		if ts, tok := o["timestamp"].(json.String); tok {
-			if d := date_from_str(string(ts)); d != "" do entry_date = strings.clone(d, alloc)
+			if d := date_from_str(string(ts)); d != "" do entry_date = strings.clone(d, c.alloc)
 		}
 
 		switch typ {
 		case "session_meta":
-			saw_session_meta = true
-			if c, cok := pl["cwd"].(json.String); cok && cwd == "" {
-				cwd = string(c)
+			c.saw_session_meta = true
+			if cwd_v, cok := pl["cwd"].(json.String); cok && c.cwd == "" {
+				c.cwd = strings.clone(string(cwd_v), c.alloc)
 			}
-			if header_date == "" {
+			if m, mok := pl["model"].(json.String); mok && m != "" {
+				stats_record_model(&c.acc, string(m), c.alloc)
+			}
+			if c.header_date == "" {
 				if entry_date != "" {
-					header_date = entry_date
+					c.header_date = entry_date
 				} else if ts, tok := pl["timestamp"].(json.String); tok {
-					if d := date_from_str(string(ts)); d != "" do header_date = strings.clone(d, alloc)
+					stats_record_ts_iso(&c.acc, string(ts))
+					if d := date_from_str(string(ts)); d != "" do c.header_date = strings.clone(d, c.alloc)
 				}
 			}
 			// A non-string source (e.g. {"subagent": ...}) is a subagent rollout: skip cleanly.
 			if src_val, has_src := pl["source"]; has_src {
 				if _, is_str := src_val.(json.String); !is_str {
-					is_subagent = true
-					return nil, "", "", read_stamp, true
+					c.is_subagent = true
+					return false
 				}
+			}
+
+		case "turn_context":
+			if m, mok := pl["model"].(json.String); mok && m != "" {
+				stats_record_model(&c.acc, string(m), c.alloc)
 			}
 
 		case "response_item":
+			if m, mok := pl["model"].(json.String); mok && m != "" {
+				stats_record_model(&c.acc, string(m), c.alloc)
+			}
 			pt, _ := pl["type"].(json.String)
-			if pt != "message" do continue
-			role, _ := pl["role"].(json.String)
-			if role != "user" && role != "assistant" do continue
+			switch pt {
+			case "message":
+				role, _ := pl["role"].(json.String)
+				if role != "user" && role != "assistant" do return true
 
-			tb := strings.builder_make(alloc)
-			#partial switch c in pl["content"] {
-			case json.String:
-				strings.write_string(&tb, string(c))
-			case json.Array:
-				for part in c {
-					po, pok := part.(json.Object)
-					if !pok do continue
-					part_type, _ := po["type"].(json.String)
-					if part_type != "input_text" && part_type != "output_text" && part_type != "text" do continue
-					if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
-						if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
-						strings.write_string(&tb, string(txt))
+				tb := strings.builder_make(line_alloc)
+				#partial switch content in pl["content"] {
+				case json.String:
+					strings.write_string(&tb, string(content))
+				case json.Array:
+					for part in content {
+						po, pok := part.(json.Object)
+						if !pok do continue
+						part_type, _ := po["type"].(json.String)
+						if part_type != "input_text" && part_type != "output_text" && part_type != "text" do continue
+						if txt, tok := po["text"].(json.String); tok && len(txt) > 0 {
+							if strings.builder_len(tb) > 0 do strings.write_byte(&tb, '\n')
+							strings.write_string(&tb, string(txt))
+						}
 					}
 				}
-			}
-			txt := strings.trim_space(strings.to_string(tb))
-			if txt == "" do continue
-			if role == "user" && codex_user_boilerplate(txt) do continue
+				txt := strings.trim_space(strings.to_string(tb))
+				if txt == "" do return true
+				if role == "user" {
+					if strings.has_prefix(txt, "<turn_aborted>") || stats_is_interrupt_text(txt) {
+						c.acc.interrupts += 1
+						return true
+					}
+					if codex_user_boilerplate(txt) do return true
+				}
 
-			ts_date := entry_date != "" ? entry_date : (header_date != "" ? header_date : file_date)
-			add_turn(&turns, &turn_idx, &last_from_event, &last_paired, role, txt, ts_date, from_event = false)
+				ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
+				add_turn(c, role, txt, ts_date, from_event = false)
+
+			case "function_call":
+				cid, _ := pl["call_id"].(json.String)
+				fname, _ := pl["name"].(json.String)
+				stats_record_tool_call(&c.acc, string(cid), string(fname), pl["arguments"], c.alloc)
+
+			case "function_call_output":
+				cid, _ := pl["call_id"].(json.String)
+				out_s, _ := pl["output"].(json.String)
+				stats_record_tool_result(&c.acc, string(cid), "", false, string(out_s), c.alloc)
+			}
 
 		case "event_msg":
 			pt, _ := pl["type"].(json.String)
+			if pt == "turn_aborted" {
+				c.acc.interrupts += 1
+				return true
+			}
 			role := ""
 			if pt == "user_message" do role = "user"
 			else if pt == "agent_message" do role = "assistant"
-			else do continue
+			else do return true
 
 			msg_str, mok := pl["message"].(json.String)
-			if !mok do continue
+			if !mok do return true
 			txt := strings.trim_space(string(msg_str))
-			if txt == "" do continue
-			if role == "user" && codex_user_boilerplate(txt) do continue
+			if txt == "" do return true
+			if role == "user" {
+				if stats_is_interrupt_text(txt) {
+					c.acc.interrupts += 1
+					return true
+				}
+				if codex_user_boilerplate(txt) do return true
+			}
 
-			ts_date := entry_date != "" ? entry_date : (header_date != "" ? header_date : file_date)
-			add_turn(&turns, &turn_idx, &last_from_event, &last_paired, role, txt, ts_date, from_event = true)
+			ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
+			add_turn(c, role, txt, ts_date, from_event = true)
 		}
+		return true
 	}
 
-	if is_subagent || !saw_session_meta do return nil, "", "", read_stamp, true
+	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line)
+	if !ok do return nil, "", "", {}, {}, false
+	read_stamp = st
 
-	first_prompt := ""
-	for tr in turns {
-		if tr.role == "user" {
-			first_prompt = memory_first_line(tr.text)
-			break
-		}
+	if ctx.is_subagent || !ctx.saw_session_meta || ctx.abort_parse {
+		return nil, "", "", read_stamp, {}, true
 	}
 
-	title = cut_utf8(memory_sanitize_title(first_prompt, alloc), CLAUDE_TITLE_MAX)
+	title = cut_utf8(memory_sanitize_title(ctx.first_prompt, alloc), CLAUDE_TITLE_MAX)
 	if title == "" do title = "Codex session"
 
-	project_path = memory_canonical_cwd(cwd, alloc)
-	chunks = memory_emit_turn_chunks(src, title, turns[:], alloc)
-	return chunks, title, project_path, read_stamp, true
+	project_path = memory_canonical_cwd(ctx.cwd, alloc)
+	if collect_turns {
+		chunks = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+	}
+	stats_row = stats_finalize(&ctx.acc, "codex", project_path, title, read_stamp.mtime, alloc)
+	return chunks, title, project_path, read_stamp, stats_row, true
 }

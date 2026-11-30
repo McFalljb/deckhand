@@ -2220,8 +2220,16 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   7-day agent undo rate exceeds 30%. In production, `review_run` and automatic idle/close triggers
   dispatch an asynchronous, single-concurrency `pi --no-session --print --no-tools --no-mcp --exclude-tools mcp__*`
   runner (no tools, no extensions, no socket credentials); Deckhand core harvests its fenced JSON
-  proposals (`lessons` and `skills`) on the core thread and applies them through `memory_write` and
-  `skill_write` under the Safety Dial and write scans, writing `0600` artifacts (`prompt.md`,
+  proposals (`lessons` and `skills`) on the core thread: in `free` mode they apply directly
+  through `memory_write` and `skill_write`, while in `balanced` and `strict` modes they stage into
+  the pending inbox (`<data_dir>/metrics/pending-proposals.json`, inspected via `proposal_list`,
+  approved with optional scope edits via `proposal_approve`, or dismissed via `proposal_dismiss`).
+  Dismissing with `remember: true` records the pattern in `<data_dir>/metrics/rejected-proposals.json`
+  (`rejection_list`, `rejection_restore`) so Deckhand enforces suppression in code before staging
+  or applying future proposals. Meanwhile the background transcript indexer records lightweight
+  per-session counters (zero prompt/output text) into `memory-index.db`'s `session_stats` table
+  (including streaming >16 MB transcripts up to 64 MB), queried on demand by `session_clusters`.
+  Review runs write `0600` artifacts (`prompt.md`,
   `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
   `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.
   Learned instruction rules (`rule_list`, `rule_propose`,

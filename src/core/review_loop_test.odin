@@ -1012,9 +1012,10 @@ cat "%s"
 		_ = posix.chmod(strings.clone_to_cstring(script_path, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	}
 
-	// 1. Balanced memory + Strict skills: lesson routes to Recall (source=job, proj=deckhand, who=atlas);
-	//    skill is rejected under Strict. Harvested via review_idle_tick() (NOT review_wait_for_idle).
-	state.settings.dial_atlas_memory = .Balanced
+	// 1. Free memory + Strict skills: lesson auto-applies directly (source=job, proj=deckhand, who=atlas);
+	//    skill is staged into pending-proposals.json under Strict (never auto-applied).
+	//    Harvested via review_idle_tick() (NOT review_wait_for_idle).
+	state.settings.dial_atlas_memory = .Free
 	state.settings.dial_atlas_skills = .Strict
 
 	payload1 := fmt.tprintf("%s/payload1.txt", env.root)
@@ -1035,7 +1036,7 @@ cat "%s"
 
 	// Verify lesson routed to Recall (NOT Loaded MEMORY.md), with proj:deckhand, src:job, and ledger who=atlas.
 	loaded_path := fmt.tprintf("%s/memory/MEMORY.md", env.notes_dir)
-	testing.expect(t, !os.exists(loaded_path), "Balanced + source=job must NOT write to Loaded MEMORY.md")
+	testing.expect(t, !os.exists(loaded_path), "source=job must NOT write to Loaded MEMORY.md")
 	recall_path := fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir)
 	recall_b, rerr := os.read_entire_file(recall_path, context.temp_allocator)
 	testing.expect(t, rerr == nil, "lesson must be routed to memory/recall/lesson.md")
@@ -1045,16 +1046,17 @@ cat "%s"
 	testing.expect(t, strings.contains(recall_s, "project:deckhand"), recall_s)
 	testing.expect(t, !strings.contains(recall_s, "other-unrelated"), recall_s)
 
-	// Skill must NOT exist under Strict.
+	// Skill must NOT exist on disk under Strict — it is staged into pending-proposals.json.
 	strict_skill_path := fmt.tprintf("%s/skills/review-strict-skill/SKILL.md", env.notes_dir)
-	testing.expect(t, !os.exists(strict_skill_path), "Strict dial must reject agent skill writes")
+	testing.expect(t, !os.exists(strict_skill_path), "Strict dial must stage skill proposal instead of auto-applying")
+	testing.expect_value(t, pending_proposals_count_fast(), 1)
 
 	// Ledger must record who="atlas" for the memory write.
 	ledger_b, lerr := os.read_entire_file(fmt.tprintf("%s/ledger.json", env.data_dir), context.temp_allocator)
 	testing.expect(t, lerr == nil, "ledger.json must exist")
 	testing.expect(t, strings.contains(string(ledger_b), `"who":"atlas"`), string(ledger_b))
 
-	// applied.json must exist (0600) showing lesson applied + skill rejected.
+	// applied.json must exist (0600) showing lesson applied + skill pending.
 	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
 	run_entries1, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
 	testing.expect_value(t, len(run_entries1), 1)
@@ -1064,18 +1066,18 @@ cat "%s"
 	app1_s := string(app1_b)
 	testing.expect(t, strings.contains(app1_s, `"ok":true`), app1_s)
 	testing.expect(t, strings.contains(app1_s, `"status":"applied"`), app1_s)
-	testing.expect(t, strings.contains(app1_s, `"status":"rejected"`), app1_s)
+	testing.expect(t, strings.contains(app1_s, `"status":"pending"`), app1_s)
 	st_app: posix.stat_t
 	testing.expect(t, posix.lstat(strings.clone_to_cstring(app1_path, context.temp_allocator), &st_app) == .OK, "lstat applied.json")
 	testing.expect_value(t, st_app.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}, posix.mode_t{.IRUSR, .IWUSR})
 
-	// 2. Under Balanced for skills, skill IS created as a draft.
-	state.settings.dial_atlas_skills = .Balanced
+	// 2. Under Free for skills, skill IS auto-applied directly as a draft.
+	state.settings.dial_atlas_skills = .Free
 	r2, _ := review_run_apply(Review_Run{session_id = "s-json-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r2.ok, "review_run 2 failed: %s", r2.error)
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "worker 2 must finish and harvest")
 	skill_b, skerr := os.read_entire_file(strict_skill_path, context.temp_allocator)
-	testing.expect(t, skerr == nil, "Balanced dial must create draft skill")
+	testing.expect(t, skerr == nil, "Free dial must auto-apply draft skill")
 	testing.expect(t, strings.contains(string(skill_b), "status: draft"), string(skill_b))
 
 	// 3. Bad / non-JSON stdout: meta.json rewritten to "failed", applied.json has parse_error, nothing applied.

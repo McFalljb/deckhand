@@ -65,13 +65,14 @@ Memory_Rebuild :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "4"
+MEMORY_SCHEMA_VERSION :: "5"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
 MEMORY_DEFAULT_LIMIT :: 10
 MEMORY_MAX_LIMIT :: 50
 MEMORY_MAX_NOTE_BYTES :: 2 * 1024 * 1024
 MEMORY_MAX_TRANSCRIPT_BYTES :: 16 * 1024 * 1024
+MEMORY_MAX_STATS_STREAM_BYTES :: 64 * 1024 * 1024
 MEMORY_CHUNK_MAX_BYTES :: 2000
 MEMORY_MD_CHUNK_LINES :: 36
 MEMORY_EXCERPT_MAX_BYTES :: 600
@@ -82,9 +83,11 @@ MEMORY_SYNC_BATCH_SIZE :: 16
 MEMORY_DIR_MAX_ENTRIES :: 4096
 MEMORY_WALK_MAX_ENTRIES :: 20000
 
-// Overridable in unit tests so bounded directory enumeration can be exercised deterministically.
+// Overridable in unit tests so bounded directory enumeration and >16 MB streaming can be exercised deterministically.
 memory_dir_max_entries := MEMORY_DIR_MAX_ENTRIES
 memory_walk_max_entries := MEMORY_WALK_MAX_ENTRIES
+memory_max_transcript_bytes: i64 = MEMORY_MAX_TRANSCRIPT_BYTES
+memory_max_stats_stream_bytes: i64 = MEMORY_MAX_STATS_STREAM_BYTES
 
 // Background sync cooldown (tests may adjust).
 memory_sync_cooldown := 2 * time.Second
@@ -263,6 +266,44 @@ memory_cred_inode_in :: proc(dev, inode: u64, cred_ids: []Cred_Id) -> bool {
 	return false
 }
 
+// Opens a regular non-symlink file safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, fstat S_ISREG,
+// optional canonical-root check via fd_real_path, optional credential check).
+// Caller owns closing the returned fd when ok == true.
+@(private = "package")
+memory_open_regular_fd :: proc(path: string, check_cred: bool, has_cred_snapshot := false, cred_ids: []Cred_Id = nil, expect_root_real := "") -> (fd: posix.FD, stamp: Disk_Stamp, ok: bool) {
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	fd = posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return -1, {}, false
+
+	sb: posix.stat_t
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || sb.st_size < 0 {
+		posix.close(fd)
+		return -1, {}, false
+	}
+	if expect_root_real != "" {
+		real := fd_real_path(fd)
+		if real == "" || real != path || !within(real, expect_root_real) {
+			posix.close(fd)
+			return -1, {}, false
+		}
+	}
+	if check_cred {
+		if has_cred_snapshot {
+			if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), cred_ids) {
+				posix.close(fd)
+				return -1, {}, false
+			}
+		} else {
+			if credential_fd(fd, u64(sb.st_dev), u64(sb.st_ino)) {
+				posix.close(fd)
+				return -1, {}, false
+			}
+		}
+	}
+
+	return fd, stamp_of_stat(&sb), true
+}
+
 // Reads a regular non-symlink file safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, fstat S_ISREG,
 // max_bytes cap, optional canonical-root check via fd_real_path, optional credential check).
 // Never follows symlinks or blocks on FIFOs.
@@ -270,30 +311,15 @@ memory_cred_inode_in :: proc(dev, inode: u64, cred_ids: []Cred_Id) -> bool {
 // slice (even if empty) so the worker never falls back to credential_fd / core globals.
 @(private = "package")
 memory_read_regular_file :: proc(path: string, max_bytes: i64, check_cred: bool, has_cred_snapshot := false, cred_ids: []Cred_Id = nil, expect_root_real := "", allocator := context.temp_allocator) -> (data: []u8, stamp: Disk_Stamp, ok: bool) {
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
-	if fd < 0 do return nil, {}, false
+	fd, st, open_ok := memory_open_regular_fd(path, check_cred, has_cred_snapshot, cred_ids, expect_root_real)
+	if !open_ok do return nil, {}, false
 	defer posix.close(fd)
 
-	sb: posix.stat_t
-	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, {}, false
-	if sb.st_size < 0 || i64(sb.st_size) > max_bytes do return nil, {}, false
-	if expect_root_real != "" {
-		real := fd_real_path(fd)
-		if real == "" || real != path || !within(real, expect_root_real) do return nil, {}, false
-	}
-	if check_cred {
-		if has_cred_snapshot {
-			if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), cred_ids) do return nil, {}, false
-		} else {
-			if credential_fd(fd, u64(sb.st_dev), u64(sb.st_ino)) do return nil, {}, false
-		}
-	}
+	if st.size > max_bytes do return nil, {}, false
+	stamp = st
+	if st.size == 0 do return nil, stamp, true
 
-	stamp = stamp_of_stat(&sb)
-	if sb.st_size == 0 do return nil, stamp, true
-
-	buf := make([dynamic]u8, 0, int(sb.st_size), allocator)
+	buf := make([dynamic]u8, 0, int(st.size), allocator)
 	chunk: [16 * 1024]u8
 	for {
 		n := posix.read(fd, raw_data(chunk[:]), len(chunk))
@@ -422,6 +448,22 @@ memory_ensure_schema :: proc(db: ^sq.DB) -> string {
 			body,
 			tokenize='porter unicode61'
 		);
+		CREATE TABLE IF NOT EXISTS session_stats (
+			source_path TEXT PRIMARY KEY,
+			harness TEXT NOT NULL DEFAULT '',
+			project_root TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			date_ts INTEGER NOT NULL DEFAULT 0,
+			tool_calls INTEGER NOT NULL DEFAULT 0,
+			max_err_streak INTEGER NOT NULL DEFAULT 0,
+			max_identical_call_streak INTEGER NOT NULL DEFAULT 0,
+			interrupts INTEGER NOT NULL DEFAULT 0,
+			failed_then_succeeded INTEGER NOT NULL DEFAULT 0,
+			repeated_prompts INTEGER NOT NULL DEFAULT 0,
+			papercut_count INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE INDEX IF NOT EXISTS idx_session_stats_scope ON session_stats(harness, project_root, model, date_ts);
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '` + MEMORY_SCHEMA_VERSION + `');
 	`); err != "" do return err
 	return ""
@@ -433,6 +475,7 @@ memory_drop_tables :: proc(db: ^sq.DB) -> string {
 		DROP TABLE IF EXISTS chunks_fts;
 		DROP TABLE IF EXISTS chunks;
 		DROP TABLE IF EXISTS sources;
+		DROP TABLE IF EXISTS session_stats;
 		DELETE FROM meta WHERE key = 'schema_version';
 	`)
 }
@@ -1154,24 +1197,28 @@ Memory_Sync_Stats :: struct {
 
 @(private = "file")
 Memory_Write_Stmts :: struct {
-	del_fts: ^sq.Stmt,
-	del_chk: ^sq.Stmt,
-	del_src: ^sq.Stmt,
-	ins_src: ^sq.Stmt,
-	ins_chk: ^sq.Stmt,
-	ins_fts: ^sq.Stmt,
+	del_fts:   ^sq.Stmt,
+	del_chk:   ^sq.Stmt,
+	del_src:   ^sq.Stmt,
+	del_stats: ^sq.Stmt,
+	ins_src:   ^sq.Stmt,
+	ins_chk:   ^sq.Stmt,
+	ins_fts:   ^sq.Stmt,
+	ins_stats: ^sq.Stmt,
 }
 
 @(private = "file")
 memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: string) {
-	e1, e2, e3, e4, e5, e6: string
+	e1, e2, e3, e4, e5, e6, e7, e8: string
 	s.del_fts, e1 = sq.prepare_any(db, "DELETE FROM chunks_fts WHERE rowid IN (SELECT rowid FROM chunks WHERE source_path = ?1)")
 	s.del_chk, e2 = sq.prepare_any(db, "DELETE FROM chunks WHERE source_path = ?1")
 	s.del_src, e3 = sq.prepare_any(db, "DELETE FROM sources WHERE path = ?1")
-	s.ins_src, e4 = sq.prepare_any(db, "INSERT OR REPLACE INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")
-	s.ins_chk, e5 = sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
-	s.ins_fts, e6 = sq.prepare_any(db, "INSERT INTO chunks_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
-	for e in ([6]string{e1, e2, e3, e4, e5, e6}) {
+	s.del_stats, e4 = sq.prepare_any(db, "DELETE FROM session_stats WHERE source_path = ?1")
+	s.ins_src, e5 = sq.prepare_any(db, "INSERT OR REPLACE INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")
+	s.ins_chk, e6 = sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
+	s.ins_fts, e7 = sq.prepare_any(db, "INSERT INTO chunks_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
+	s.ins_stats, e8 = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, harness, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)")
+	for e in ([8]string{e1, e2, e3, e4, e5, e6, e7, e8}) {
 		if e != "" {
 			memory_finalize_write_stmts(&s)
 			return {}, e
@@ -1185,9 +1232,11 @@ memory_finalize_write_stmts :: proc(s: ^Memory_Write_Stmts) {
 	if s.del_fts != nil { sq.finalize(s.del_fts); s.del_fts = nil }
 	if s.del_chk != nil { sq.finalize(s.del_chk); s.del_chk = nil }
 	if s.del_src != nil { sq.finalize(s.del_src); s.del_src = nil }
+	if s.del_stats != nil { sq.finalize(s.del_stats); s.del_stats = nil }
 	if s.ins_src != nil { sq.finalize(s.ins_src); s.ins_src = nil }
 	if s.ins_chk != nil { sq.finalize(s.ins_chk); s.ins_chk = nil }
 	if s.ins_fts != nil { sq.finalize(s.ins_fts); s.ins_fts = nil }
+	if s.ins_stats != nil { sq.finalize(s.ins_stats); s.ins_stats = nil }
 }
 
 @(private = "file")
@@ -1195,6 +1244,7 @@ memory_remove_source :: proc(s: ^Memory_Write_Stmts, p: string) {
 	sq.reset(s.del_fts); sq.clear_bindings(s.del_fts); sq.bind_text(s.del_fts, 1, p); sq.step(s.del_fts)
 	sq.reset(s.del_chk); sq.clear_bindings(s.del_chk); sq.bind_text(s.del_chk, 1, p); sq.step(s.del_chk)
 	sq.reset(s.del_src); sq.clear_bindings(s.del_src); sq.bind_text(s.del_src, 1, p); sq.step(s.del_src)
+	sq.reset(s.del_stats); sq.clear_bindings(s.del_stats); sq.bind_text(s.del_stats, 1, p); sq.step(s.del_stats)
 }
 
 // Re-indexes one source inside an active transaction. Removes any prior rows for src.path FIRST
@@ -1217,14 +1267,15 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 	title, proj_path: string
 	read_stamp: Disk_Stamp
 	read_ok: bool
+	stats_row: Session_Stats_Row
 	if src.kind == "transcript" {
 		switch src.harness {
 		case "pi":
-			chunks, title, proj_path, read_stamp, read_ok = memory_chunk_pi_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids)
+			chunks, title, proj_path, read_stamp, stats_row, read_ok = memory_chunk_pi_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids)
 		case "codex":
-			chunks, title, proj_path, read_stamp, read_ok = memory_chunk_codex_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids)
+			chunks, title, proj_path, read_stamp, stats_row, read_ok = memory_chunk_codex_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids)
 		case:
-			chunks, title, proj_path, read_stamp, read_ok = memory_chunk_claude_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids)
+			chunks, title, proj_path, read_stamp, stats_row, read_ok = memory_chunk_claude_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids)
 		}
 	} else {
 		chunks, title, read_stamp, read_ok = memory_chunk_markdown(src, scratch_alloc, has_cred_snapshot, cred_ids)
@@ -1244,6 +1295,24 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 	sq.bind_int64(stmts.ins_src, 10, i64(read_stamp.inode))
 	sq.bind_int64(stmts.ins_src, 11, now_s)
 	sq.step(stmts.ins_src)
+
+	if stats_row.valid {
+		sq.reset(stmts.ins_stats); sq.clear_bindings(stmts.ins_stats)
+		sq.bind_text(stmts.ins_stats, 1, src.path)
+		sq.bind_text(stmts.ins_stats, 2, stats_row.harness)
+		sq.bind_text(stmts.ins_stats, 3, stats_row.project_root)
+		sq.bind_text(stmts.ins_stats, 4, stats_row.model)
+		sq.bind_text(stmts.ins_stats, 5, stats_row.title)
+		sq.bind_int64(stmts.ins_stats, 6, stats_row.date_ts)
+		sq.bind_int64(stmts.ins_stats, 7, i64(stats_row.tool_calls))
+		sq.bind_int64(stmts.ins_stats, 8, i64(stats_row.max_err_streak))
+		sq.bind_int64(stmts.ins_stats, 9, i64(stats_row.max_identical_call_streak))
+		sq.bind_int64(stmts.ins_stats, 10, i64(stats_row.interrupts))
+		sq.bind_int64(stmts.ins_stats, 11, i64(stats_row.failed_then_succeeded))
+		sq.bind_int64(stmts.ins_stats, 12, i64(stats_row.repeated_prompts))
+		sq.bind_int64(stmts.ins_stats, 13, i64(stats_row.papercut_count))
+		sq.step(stmts.ins_stats)
+	}
 
 	for ch in chunks {
 		sq.reset(stmts.ins_chk); sq.clear_bindings(stmts.ins_chk)

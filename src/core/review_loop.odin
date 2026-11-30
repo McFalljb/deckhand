@@ -647,6 +647,8 @@ Review_Digest_Data :: struct {
 	session_id:       string,
 	harness:          string,
 	project:          string,
+	project_root:     string,
+	session_model:    string,
 	user_messages:    [dynamic]string,
 	post_interrupts:  [dynamic]string,
 	fail_to_succeed:  [dynamic]string,
@@ -934,6 +936,9 @@ review_build_digest :: proc(
 ) -> (d: Review_Digest_Data, err: string) {
 	d.session_id = strings.clone(papercut_sanitize_name(session_id), alloc)
 	d.project = strings.clone(memory_sanitize_tag(project_cwd != "" ? memory_project_label(project_cwd) : ""), alloc)
+	if project_cwd != "" && (strings.has_prefix(project_cwd, "/") || strings.has_prefix(project_cwd, "~/")) {
+		d.project_root = scope_canonical_project(project_cwd, alloc)
+	}
 	d.user_messages = make([dynamic]string, alloc)
 	d.post_interrupts = make([dynamic]string, alloc)
 	d.fail_to_succeed = make([dynamic]string, alloc)
@@ -1033,14 +1038,23 @@ review_build_digest :: proc(
 
 			switch h {
 			case "claude":
-				if c, cok := o["cwd"].(json.String); cok && d.project == "" {
-					d.project = strings.clone(memory_sanitize_tag(memory_project_label(string(c))), alloc)
+				if c, cok := o["cwd"].(json.String); cok {
+					if d.project == "" do d.project = strings.clone(memory_sanitize_tag(memory_project_label(string(c))), alloc)
+					if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
+						d.project_root = scope_canonical_project(string(c), alloc)
+					}
+				}
+				if m, mok := o["model"].(json.String); mok && m != "" {
+					if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
 				}
 				if typ != "user" && typ != "assistant" do continue
 				if m, _ := o["isMeta"].(json.Boolean); m do continue
 				if m, _ := o["isCompactSummary"].(json.Boolean); m do continue
 				msg, mok := o["message"].(json.Object)
 				if !mok do continue
+				if m, mmok := msg["model"].(json.String); mmok && m != "" {
+					if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
+				}
 				role, _ := msg["role"].(json.String)
 
 				#partial switch c in msg["content"] {
@@ -1108,12 +1122,25 @@ review_build_digest :: proc(
 			case "pi":
 				switch typ {
 				case "session":
-					if c, cok := o["cwd"].(json.String); cok && d.project == "" {
-						d.project = strings.clone(memory_sanitize_tag(memory_project_label(string(c))), alloc)
+					if c, cok := o["cwd"].(json.String); cok {
+						if d.project == "" do d.project = strings.clone(memory_sanitize_tag(memory_project_label(string(c))), alloc)
+						if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
+							d.project_root = scope_canonical_project(string(c), alloc)
+						}
+					}
+				case "model_change":
+					mid, _ := o["modelId"].(json.String)
+					prov, _ := o["provider"].(json.String)
+					if mid != "" {
+						raw := prov != "" ? fmt.tprintf("%s/%s", string(prov), string(mid)) : string(mid)
+						if nm := scope_normalize_model(raw, alloc); nm != "" do d.session_model = nm
 					}
 				case "message":
 					msg, mok := o["message"].(json.Object)
 					if !mok do continue
+					if m, mmok := msg["model"].(json.String); mmok && m != "" {
+						if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
+					}
 					role, _ := msg["role"].(json.String)
 					if sr, srok := msg["stopReason"].(json.String); srok && sr == "aborted" {
 						pending_interrupt = true
@@ -1191,8 +1218,18 @@ review_build_digest :: proc(
 				if !pl_ok do continue
 				switch typ {
 				case "session_meta":
-					if c, cok := pl["cwd"].(json.String); cok && d.project == "" {
-						d.project = strings.clone(memory_sanitize_tag(memory_project_label(string(c))), alloc)
+					if c, cok := pl["cwd"].(json.String); cok {
+						if d.project == "" do d.project = strings.clone(memory_sanitize_tag(memory_project_label(string(c))), alloc)
+						if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
+							d.project_root = scope_canonical_project(string(c), alloc)
+						}
+					}
+					if m, mok := pl["model"].(json.String); mok && m != "" {
+						if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
+					}
+				case "turn_context":
+					if m, mok := pl["model"].(json.String); mok && m != "" {
+						if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
 					}
 				case "response_item":
 					pt, _ := pl["type"].(json.String)
@@ -1493,6 +1530,8 @@ Review_Job_Spec :: struct {
 	session_id:       string,
 	harness:          string,
 	project:          string,
+	project_root:     string,
+	session_model:    string,
 	model:            string,
 	allowed_tools:    string, // "memory_write,skill_write"
 	no_shell:         bool,   // always true
@@ -1524,6 +1563,8 @@ Review_Async_Run :: struct {
 	session_id:       string,
 	harness:          string,
 	project:          string,
+	project_root:     string,
+	session_model:    string,
 	model:            string,
 	allowed_tools:    string,
 	started:          i64,
@@ -1591,6 +1632,8 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	delete(r.session_id, alloc)
 	delete(r.harness, alloc)
 	delete(r.project, alloc)
+	delete(r.project_root, alloc)
+	delete(r.session_model, alloc)
 	delete(r.model, alloc)
 	delete(r.allowed_tools, alloc)
 	delete(r.stdout_raw, alloc)
@@ -1867,7 +1910,8 @@ review_parse_proposals :: proc(stdout_raw: string, allocator := context.temp_all
 	return payload, ""
 }
 
-// Parses and applies a finished review run's JSON proposals on the core thread,
+// Parses and applies (in Free mode) or stages (in Balanced/Strict mode) a finished review run's
+// JSON proposals on the core thread, enforcing code-level rejection suppression FIRST and
 // writing <run_dir>/applied.json (0600, O_NOFOLLOW).
 @(private = "file")
 review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
@@ -1883,24 +1927,82 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 	}
 
 	proj_tag := memory_sanitize_tag(r.project)
+	// Narrowest default scope: the reviewed session's canonical (project_root, harness, session_model).
+	def_projects := r.project_root
+	def_harnesses := scope_normalize_harness(r.harness)
+	def_models := scope_normalize_model(r.session_model, context.temp_allocator)
+	scope_key := proposal_scope_key(def_projects, def_harnesses, def_models, context.temp_allocator)
+
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"ok":true,"lessons":[`)
 
 	n_lessons := min(len(payload.lessons), REVIEW_MAX_LESSONS)
 	for i in 0 ..< n_lessons {
 		item := payload.lessons[i]
-		res, _ := memory_write_apply(Memory_Write{
-			op      = "add",
-			text    = item.text,
-			kind    = item.kind,
-			why     = item.why,
-			source  = "job",
-			project = proj_tag,
-		}, REVIEW_CALLER)
+		sig := proposal_memory_signature(item.kind, item.text, context.temp_allocator)
+		status := ""
+		msg := ""
+
+		if rejection_is_blocked(sig, "memory", scope_key) {
+			status = "suppressed_rejected"
+			msg = "suppressed by user rejection store"
+		} else if state.settings.dial_atlas_memory == .Free {
+			res, _ := memory_write_apply(Memory_Write{
+				op      = "add",
+				text    = item.text,
+				tier    = "recall",
+				kind    = item.kind,
+				why     = item.why,
+				source  = "job",
+				project = proj_tag,
+			}, REVIEW_CALLER)
+			status = res.ok ? "applied" : "rejected"
+			msg = res.ok ? res.data : res.error
+		} else {
+			// Balanced or Strict: scan before staging into pending-proposals.json (deduped).
+			if scan_err := memory_scan_write_text(item.text); scan_err != "" {
+				status = "rejected"
+				msg = scan_err
+			} else {
+				clean_text := memory_clean_single_line(item.text)
+				if clean_text == "" {
+					status = "rejected"
+					msg = "text must be non-empty"
+				} else {
+					mkind := strings.to_lower(strings.trim_space(item.kind), context.temp_allocator)
+					switch mkind {
+					case "fact", "preference", "lesson", "project":
+					case:
+						mkind = "lesson"
+					}
+					pid, already, serr := pending_proposals_stage(Pending_Proposal{
+						kind            = "memory",
+						signature       = sig,
+						scope_key       = scope_key,
+						scope_projects  = def_projects,
+						scope_harnesses = def_harnesses,
+						scope_models    = def_models,
+						session_id      = r.session_id,
+						project_tag     = proj_tag,
+						summary         = cut_utf8(redact_secrets(clean_text), 200),
+						why             = cut_utf8(redact_secrets(memory_clean_single_line(item.why)), 240),
+						mem_text        = clean_text,
+						mem_kind        = mkind,
+					}, context.temp_allocator)
+					if serr != "" {
+						status = "rejected"
+						msg = serr
+					} else {
+						status = "pending"
+						msg = already ? fmt.tprintf("already pending (%s)", pid) : fmt.tprintf("staged as %s", pid)
+					}
+				}
+			}
+		}
+
 		if i > 0 do strings.write_byte(&b, ',')
-		status := res.ok ? "applied" : "rejected"
-		msg := res.ok ? res.data : res.error
 		strings.write_string(&b, `{"status":`); json_quote(&b, status)
+		strings.write_string(&b, `,"signature":`); json_quote(&b, sig)
 		strings.write_string(&b, `,"kind":`); json_quote(&b, redact_secrets(item.kind))
 		strings.write_string(&b, `,"text":`); json_quote(&b, redact_secrets(item.text))
 		strings.write_string(&b, `,"message":`); json_quote(&b, redact_secrets(msg))
@@ -1911,18 +2013,72 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 	n_skills := min(len(payload.skills), REVIEW_MAX_SKILLS)
 	for i in 0 ..< n_skills {
 		item := payload.skills[i]
-		res, _ := skill_write_apply(Skill_Write{
-			op          = "add",
-			name        = item.name,
-			description = item.description,
-			body        = item.body,
-			evidence    = item.evidence,
-			why         = item.why,
-		}, REVIEW_CALLER)
+		sig := proposal_skill_signature(item.name, item.description, context.temp_allocator)
+		status := ""
+		msg := ""
+
+		if rejection_is_blocked(sig, "skill", scope_key) {
+			status = "suppressed_rejected"
+			msg = "suppressed by user rejection store"
+		} else if state.settings.dial_atlas_skills == .Free {
+			res, _ := skill_write_apply(Skill_Write{
+				op              = "add",
+				name            = item.name,
+				description     = item.description,
+				body            = item.body,
+				evidence        = item.evidence,
+				why             = item.why,
+				scope_projects  = def_projects,
+				scope_harnesses = def_harnesses,
+				scope_models    = def_models,
+			}, REVIEW_CALLER)
+			status = res.ok ? "applied" : "rejected"
+			msg = res.ok ? res.data : res.error
+		} else {
+			// Balanced or Strict: validate & scan before staging into pending-proposals.json (deduped).
+			sname := strings.trim_space(item.name)
+			sdesc := strings.trim_space(item.description)
+			sbody := strings.trim_space(item.body)
+			if sname == "" || sdesc == "" || sbody == "" {
+				status = "rejected"
+				msg = "skill name, description, and body are required"
+			} else if err1 := memory_scan_write_text_opts(sdesc, SKILL_DESC_MAX, allow_tabs = false); err1 != "" {
+				status = "rejected"
+				msg = err1
+			} else if err2 := memory_scan_write_text_opts(sbody, SKILL_BODY_MAX, allow_tabs = true); err2 != "" {
+				status = "rejected"
+				msg = err2
+			} else {
+				summary := fmt.tprintf("%s: %s", sname, memory_clean_single_line(sdesc))
+				pid, already, serr := pending_proposals_stage(Pending_Proposal{
+					kind              = "skill",
+					signature         = sig,
+					scope_key         = scope_key,
+					scope_projects    = def_projects,
+					scope_harnesses   = def_harnesses,
+					scope_models      = def_models,
+					session_id        = r.session_id,
+					project_tag       = proj_tag,
+					summary           = cut_utf8(redact_secrets(summary), 200),
+					why               = cut_utf8(redact_secrets(memory_clean_single_line(item.why)), 240),
+					skill_name        = sname,
+					skill_description = sdesc,
+					skill_body        = sbody,
+					skill_evidence    = strings.trim_space(item.evidence),
+				}, context.temp_allocator)
+				if serr != "" {
+					status = "rejected"
+					msg = serr
+				} else {
+					status = "pending"
+					msg = already ? fmt.tprintf("already pending (%s)", pid) : fmt.tprintf("staged as %s", pid)
+				}
+			}
+		}
+
 		if i > 0 do strings.write_byte(&b, ',')
-		status := res.ok ? "applied" : "rejected"
-		msg := res.ok ? res.data : res.error
 		strings.write_string(&b, `{"status":`); json_quote(&b, status)
+		strings.write_string(&b, `,"signature":`); json_quote(&b, sig)
 		strings.write_string(&b, `,"name":`); json_quote(&b, redact_secrets(item.name))
 		strings.write_string(&b, `,"message":`); json_quote(&b, redact_secrets(msg))
 		strings.write_byte(&b, '}')
@@ -2105,6 +2261,8 @@ review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok:
 	r.session_id = strings.clone(spec.session_id, alloc)
 	r.harness = strings.clone(spec.harness, alloc)
 	r.project = strings.clone(spec.project, alloc)
+	r.project_root = strings.clone(spec.project_root, alloc)
+	r.session_model = strings.clone(spec.session_model, alloc)
 	r.model = strings.clone(spec.model, alloc)
 	r.allowed_tools = strings.clone(spec.allowed_tools != "" ? spec.allowed_tools : REVIEW_ALLOWED_TOOLS, alloc)
 	r.started = now
@@ -2371,6 +2529,8 @@ review_build_job_spec :: proc(d: Review_Digest_Data, prompt_file: string, alloc 
 		session_id       = strings.clone(d.session_id, alloc),
 		harness          = strings.clone(d.harness, alloc),
 		project          = strings.clone(d.project, alloc),
+		project_root     = strings.clone(d.project_root, alloc),
+		session_model    = strings.clone(d.session_model, alloc),
 		model            = strings.clone(review_effective_model(), alloc),
 		allowed_tools    = REVIEW_ALLOWED_TOOLS,
 		no_shell         = true,

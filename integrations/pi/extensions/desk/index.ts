@@ -47,6 +47,7 @@ import { agentTabOf, agentTarget, type AgentKind, alreadyTrue, errorText, events
 
 const ENV = "DECKHAND_CONTROL_TOKEN";
 const HELLO_TIMEOUT_MS = 5000;
+const REQUEST_TIMEOUT_MS = 15_000; // socket round-trip timeout for synchronous replies (get_state, command ack, etc.)
 const WAIT_S = 600; // default wait for long-running commands, confirmations and idle tabs
 const MAX_WAIT_S = 3600;
 const MAX_WATCHES = 5;
@@ -64,6 +65,7 @@ export default function (pi: ExtensionAPI) {
 	let retry: NodeJS.Timeout | undefined;
 	let seq = 0;
 	const replies = new Map<string, { resolve: (m: R) => void; reject: (e: Error) => void }>();
+	const cancelLate = new Set<string>(); // request ids whose caller aborted before the ack (cancel on late pending reply)
 	const ours = new Set<number>(); // request_ids of our pending commands
 	const finished = new Map<number, (r: R) => void>(); // request_id -> waiter
 	const early = new Map<number, R>(); // finished before anyone waited for it
@@ -83,18 +85,43 @@ export default function (pi: ExtensionAPI) {
 	const rechecks = new Set<() => void>(); // confirmation waits: look at the state again
 	let described = ""; // desk_run's current description
 
-	function request(msg: R): Promise<R> {
+	function request(msg: R, signal?: AbortSignal, ms = REQUEST_TIMEOUT_MS, cancelOnAbort = false): Promise<R> {
+		if (signal?.aborted) return Promise.reject(new Error("cancelled"));
 		if (!sock || !ready || sock.destroyed) return Promise.reject(new Error("Not connected to Deckhand (it reconnects on its own; try again shortly)."));
 		const id = `h${++seq}`;
 		const s = sock;
 		return new Promise((resolve, reject) => {
-			replies.set(id, { resolve, reject });
+			let done = false;
+			const finish = (fn: () => void) => {
+				if (done) return;
+				done = true;
+				replies.delete(id);
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", onAbort);
+				fn();
+			};
+			const onAbort = () =>
+				finish(() => {
+					if (cancelOnAbort) cancelLate.add(id);
+					reject(new Error("cancelled"));
+				});
+			const timer = setTimeout(() => {
+				finish(() => {
+					if (sock === s) s.destroy(); // stalled socket: reset so the next call gets a fresh connection
+					reject(new Error(`Deckhand did not reply in ${Math.round(ms / 1000)}s (the connection was reset and will reconnect; the command may still have run — check desk_state before resending).`));
+				});
+			}, ms);
+			replies.set(id, {
+				resolve: (m) => finish(() => resolve(m)),
+				reject: (e) => finish(() => reject(e)),
+			});
+			signal?.addEventListener("abort", onAbort, { once: true });
 			s.write(line({ id, ...msg }));
 		});
 	}
-	const command = (cmd: R) => request({ type: "command", command: cmd });
-	async function getState(): Promise<any> {
-		const r = (await command({ type: "get_state" })).result;
+	const command = (cmd: R, signal?: AbortSignal, ms = REQUEST_TIMEOUT_MS, cancelOnAbort = false) => request({ type: "command", command: cmd }, signal, ms, cancelOnAbort);
+	async function getState(signal?: AbortSignal): Promise<any> {
+		const r = (await command({ type: "get_state" }, signal)).result;
 		if (!r?.ok) throw new Error(`Deckhand: ${r?.error ?? "no state"}`);
 		return r.data;
 	}
@@ -122,7 +149,7 @@ export default function (pi: ExtensionAPI) {
 
 	/** A command's result; for a long-running one, the result of its `finished` event. */
 	async function run(cmd: R, ms: number, signal?: AbortSignal, cancel = false): Promise<{ result: R; waited: boolean }> {
-		const r = await command(cmd);
+		const r = await command(cmd, signal, REQUEST_TIMEOUT_MS, cancel);
 		const res: R = r.result ?? { ok: false, error: "no result" };
 		const rid = r.request_id;
 		if (!res.pending || typeof rid !== "number") return { result: res, waited: false };
@@ -245,6 +272,7 @@ export default function (pi: ExtensionAPI) {
 			const list: Cmd[] = (listed?.ok && parseCommands(listed.data)) || COMMANDS;
 			hasNotifications = list.some((c) => c.type === "notifications_list");
 			setCommands(list);
+			attempt = 0; // backoff resets only once the connection completes setup cleanly
 		} catch {}
 	}
 
@@ -262,9 +290,15 @@ export default function (pi: ExtensionAPI) {
 			buf += chunk;
 			let nl: number;
 			while ((nl = buf.indexOf("\n")) >= 0) {
-				const m = parse(buf.slice(0, nl));
+				const raw = buf.slice(0, nl);
 				buf = buf.slice(nl + 1);
-				if (!m) continue;
+				if (!raw.trim()) continue;
+				const m = parse(raw);
+				if (!m) {
+					// Malformed or unexpected protocol frame: drop the socket so pending replies fail fast and reconnect.
+					if (sock === s) s.destroy();
+					return;
+				}
 				// Deckhand revoked the env token on this hello: the flow keeps the reconnect token even if this runtime closed meanwhile.
 				const step = ready ? undefined : hello.onLine(m);
 				if (sock !== s || closed) continue;
@@ -279,10 +313,13 @@ export default function (pi: ExtensionAPI) {
 						if ("fail" in step) return void s.destroy(); // wrong token or version, or not our Deckhand: retried with backoff
 						controlTab = Number(step.ok.data?.tab_id) || 0;
 						ready = true;
-						attempt = 0;
 						pi.events.emit(CONTROL_READY, true);
 						void setup();
 					} else if (m.type === "result") {
+						if (typeof m.id === "string" && cancelLate.delete(m.id)) {
+							if (m.result?.pending && typeof m.request_id === "number") void request({ type: "cancel", request_id: m.request_id }).catch(() => {});
+							continue;
+						}
 						if (m.result?.pending && typeof m.request_id === "number") ours.add(m.request_id);
 						replies.get(m.id)?.resolve(m);
 						replies.delete(m.id);
@@ -297,8 +334,9 @@ export default function (pi: ExtensionAPI) {
 			sock = undefined;
 			ready = false;
 			pi.events.emit(CONTROL_READY, false);
-			for (const r of replies.values()) r.reject(new Error("The Deckhand connection closed before the reply; check desk_state."));
+			for (const r of [...replies.values()]) r.reject(new Error("The Deckhand connection closed before the reply; check desk_state."));
 			replies.clear();
+			cancelLate.clear();
 			for (const done of [...waits]) done({ ok: false, error: "the Deckhand connection closed before the result; check desk_state" });
 			finished.clear();
 			early.clear();
@@ -308,19 +346,19 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	/** The pi or Claude tab to prompt or wait for (agentTarget), refusing Home's own tab. */
-	async function agentTab(p: { tab_id?: number; session?: number }): Promise<{ tab: number; kind: AgentKind }> {
+	async function agentTab(p: { tab_id?: number; session?: number }, signal?: AbortSignal): Promise<{ tab: number; kind: AgentKind }> {
 		// Home's own tab first: it may not be in the state at all, and must never read as "not open"
 		const mine = typeof p.tab_id === "number" ? refusal({ tab_id: p.tab_id }, undefined, own()) : undefined;
 		if (mine) throw new Error(mine);
-		const t = agentTarget(await getState(), p);
+		const t = agentTarget(await getState(signal), p);
 		if ("error" in t) throw new Error(t.error);
 		const why = refusal({ tab_id: t.tab }, undefined, own());
 		if (why) throw new Error(why);
 		return t;
 	}
-	async function tabStatus(tab: number): Promise<string> {
+	async function tabStatus(tab: number, signal?: AbortSignal): Promise<string> {
 		try {
-			const w = findTab(await getState(), tab);
+			const w = findTab(await getState(signal), tab);
 			return w ? `${tabLine(w.tab)} (session ${w.session.id})` : `tab ${tab} is no longer open`;
 		} catch (e) {
 			return (e as Error).message;
@@ -333,7 +371,7 @@ export default function (pi: ExtensionAPI) {
 			// cancel: an aborted or timed-out wait stops in Deckhand too (its waits are capped per connection)
 			const { result } = await run(idleCommand(kind, tab, sec * 1000, promptId), sec * 1000 + 5000, signal, true);
 			const ended = endedInWait.delete(tab) || (result.ok && watches.get(tab)?.on.includes("finished") && watches.delete(tab));
-			return `${idleText(tab, result)}${ended ? " Its watch ended." : ""}\n${await tabStatus(tab)}`;
+			return `${idleText(tab, result)}${ended ? " Its watch ended." : ""}\n${await tabStatus(tab, signal)}`;
 		} finally {
 			const n = (waitedOn.get(tab) ?? 1) - 1;
 			if (n > 0) waitedOn.set(tab, n);
@@ -365,7 +403,7 @@ export default function (pi: ExtensionAPI) {
 			async execute(_id, p, signal, onUpdate) {
 				const cmd = p.command as R;
 				if (typeof cmd?.type !== "string" || !cmd.type) throw new Error("command.type is required.");
-				const why = refusal(cmd, cmd.type === "send_text" ? await getState() : undefined, own());
+				const why = refusal(cmd, cmd.type === "send_text" ? await getState(signal) : undefined, own());
 				if (why) throw new Error(why);
 				const ms = seconds(p.timeout_s) * 1000;
 				const { result, waited } = await run(cmd, ms, signal);
@@ -397,8 +435,8 @@ export default function (pi: ExtensionAPI) {
 				project: Type.Optional(Type.Union([Type.Number(), Type.String()], { description: "Project id, or a piece of its name or path" })),
 				session: Type.Optional(Type.Number({ description: "Open session id" })),
 			}),
-			async execute(_id, p) {
-				const st = filterState(await getState(), { project: p.project, session: p.session });
+			async execute(_id, p, signal) {
+				const st = filterState(await getState(signal), { project: p.project, session: p.session });
 				return text(stateText(st, !!p.full));
 			},
 		});
@@ -412,7 +450,7 @@ export default function (pi: ExtensionAPI) {
 			promptSnippet: "Send a prompt to another pi or Claude session in Deckhand, optionally waiting until it is idle",
 			parameters: Type.Object({ ...target, text: Type.String({ description: "The prompt" }), wait: Type.Optional(Type.Boolean({ description: "Wait until it is idle" })), timeout_s }),
 			async execute(_id, p, signal) {
-				const { tab, kind } = await agentTab(p);
+				const { tab, kind } = await agentTab(p, signal);
 				const go = async () => {
 					const { result } = await run(promptCommand(kind, tab, p.text), 60_000, signal);
 					if (!result.ok) throw new Error(`Deckhand did not deliver the prompt to tab ${tab}: ${errorText(result)}`);
@@ -420,7 +458,7 @@ export default function (pi: ExtensionAPI) {
 					const promptId = kind === "claude" ? Number(result.data?.id) || undefined : undefined;
 					// a pi prompt has run once delivered: "Prompt delivered." then the wait (as before Claude tabs)
 					const head = kind === "pi" ? "Prompt delivered." : sent;
-					return p.wait ? `${head} ${await waitIdle(tab, kind, seconds(p.timeout_s), signal, promptId)}` : `${sent} ${await tabStatus(tab)}`;
+					return p.wait ? `${head} ${await waitIdle(tab, kind, seconds(p.timeout_s), signal, promptId)}` : `${sent} ${await tabStatus(tab, signal)}`;
 				};
 				return text(await go());
 			},
@@ -433,7 +471,7 @@ export default function (pi: ExtensionAPI) {
 			promptSnippet: "Wait until another pi or Claude session in Deckhand is idle",
 			parameters: Type.Object({ ...target, timeout_s }),
 			async execute(_id, p, signal) {
-				const { tab, kind } = await agentTab(p);
+				const { tab, kind } = await agentTab(p, signal);
 				return text(await waitIdle(tab, kind, seconds(p.timeout_s), signal));
 			},
 		});
@@ -451,7 +489,7 @@ export default function (pi: ExtensionAPI) {
 				on: Type.Optional(Type.Array(Type.Union(WATCH_ON.map((o) => Type.Literal(o))), { description: "What to wait for (default: all)" })),
 				cancel: Type.Optional(Type.Boolean({ description: "End the watch on this tab (all watches without a target)" })),
 			}),
-			async execute(_id, p) {
+			async execute(_id, p, signal) {
 				const targeted = typeof p.tab_id === "number" || typeof p.session === "number";
 				if (!targeted) {
 					if (p.cancel) {
@@ -465,14 +503,14 @@ export default function (pi: ExtensionAPI) {
 				if (!own().size) throw new Error("Deckhand has not said which tab is yours yet; try again shortly.");
 				let tab = p.tab_id;
 				if (typeof tab !== "number") {
-					tab = agentTabOf(await getState(), p.session!);
+					tab = agentTabOf(await getState(signal), p.session!);
 					if (tab === undefined) throw new Error(`Open session ${p.session} has no pi or Claude tab (desk_state lists them).`);
 				}
 				const mine = refusal({ tab_id: tab }, undefined, own());
 				if (mine) throw new Error(mine);
 				if (p.cancel) return text(watches.delete(tab) ? `Stopped watching tab ${tab}.` : `Tab ${tab} was not watched.`);
 				if (!watches.has(tab) && watches.size >= MAX_WATCHES) throw new Error(`At most ${MAX_WATCHES} watches at once; cancel one first (desk_watch with no target lists them).`);
-				const st = await getState();
+				const st = await getState(signal);
 				if (exited(st, tab)) throw new Error(`Tab ${tab} is not open or not running (desk_state lists the tabs).`);
 				const where = findTab(st, tab)!;
 				const t = where.tab;
@@ -581,9 +619,9 @@ export default function (pi: ExtensionAPI) {
 			description: "Read Deckhand's recent notifications (the ones its bell shows: sessions finishing, waiting for the user, errors, exits), oldest first, as data. Use when the user asks what happened while they were away; desk_state shows the current status.",
 			promptSnippet: "Read Deckhand's recent notifications (what happened in other sessions)",
 			parameters: Type.Object({ limit: Type.Optional(Type.Number({ description: "How many of the latest to show (default 20)" })) }),
-			async execute(_id, p) {
+			async execute(_id, p, signal) {
 				if (!hasNotifications) return text("This Deckhand does not offer notifications_list, so recent events are unavailable; desk_state shows the current status of every session.");
-				const r = (await command({ type: "notifications_list" })).result;
+				const r = (await command({ type: "notifications_list" }, signal)).result;
 				if (!r?.ok) throw new Error(`Deckhand: ${r?.error ?? "no notifications"}`);
 				return text(eventsText(r.data, p.limit));
 			},

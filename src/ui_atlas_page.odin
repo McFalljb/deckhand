@@ -1439,11 +1439,17 @@ atlas_fmt_tokens :: proc(n: int) -> string {
 	return fmt.tprintf("%d", n)
 }
 
+atlas_restarting :: proc() -> bool {
+	ht := core.home_tab()
+	return ht != nil && (core.restart_waiting(ht.id) || core.reload_step_is(ht, true))
+}
+
 @(private = "file")
 atlas_status_text :: proc() -> (string, core.Rgba) {
 	th := theme()
 	ht := core.home_tab()
 	switch {
+	case atlas_restarting():                return "restarting…", th.text_muted
 	case ht == nil || ht.status == .Exited: return "stopped", th.text_muted
 	case ht.waiting:                        return "needs you", th.waiting
 	case ht.agent == .Unknown:              return "starting…", th.text_muted
@@ -1703,7 +1709,10 @@ atlas_page_layout :: proc() {
 				}) {
 					if !agent_running() {
 						ht := core.home_tab()
-						if ht != nil && ht.status == .Running {
+						if atlas_restarting() {
+							clay.TextDynamic(fmt.tprintf("Restarting %s…", core.agent_name()), txt(th.text_secondary))
+							clay.Text("Stopping the old process and starting a fresh one", txt(th.text_muted, FONT_UI_SMALL))
+						} else if ht != nil && ht.status == .Running {
 							clay.TextDynamic(fmt.tprintf("Starting %s…", core.agent_name()), txt(th.text_secondary))
 							clay.Text("Atlas is starting in the background", txt(th.text_muted, FONT_UI_SMALL))
 						} else {
@@ -1804,8 +1813,10 @@ atlas_header_layout :: proc(avail_w: f32) {
 
 		spacer()
 
+		restarting := atlas_restarting()
+		can_restart := agent_running() || (ht != nil && ht.status == .Running)
 		atlas_pill_btn(clay.ID("atlas_model"), "Model", {what = .Model})
-		atlas_pill_btn(clay.ID("atlas_restart"), agent_running() ? "Restart" : "Start", {what = agent_running() ? .Restart : .Start})
+		atlas_pill_btn(clay.ID("atlas_restart"), restarting ? "Restarting…" : can_restart ? "Restart" : "Start", {what = (restarting || can_restart) ? .Restart : .Start})
 
 		cid := clay.ID("atlas_close")
 		cbg, cem := overlay(cid, false, atlas_hovered({what = .Close}))
@@ -2830,7 +2841,11 @@ atlas_page_hit :: proc() -> Hit {
 	// Top header & tabs
 	if clay.PointerOver(clay.ID("atlas_close")) do return Hit_Atlas{what = .Close}
 	if clay.PointerOver(clay.ID("atlas_model")) do return Hit_Atlas{what = .Model}
-	if clay.PointerOver(clay.ID("atlas_restart")) do return Hit_Atlas{what = agent_running() ? .Restart : .Start}
+	if clay.PointerOver(clay.ID("atlas_restart")) {
+		ht := core.home_tab()
+		can_restart := atlas_restarting() || agent_running() || (ht != nil && ht.status == .Running)
+		return Hit_Atlas{what = can_restart ? .Restart : .Start}
+	}
 	if clay.PointerOver(clay.ID("atlas_start_btn")) do return Hit_Atlas{what = .Start}
 	if clay.PointerOver(clay.ID("atlas_notes")) do return Hit_Atlas{what = .Notes}
 	for tab in Atlas_Tab {
@@ -2980,10 +2995,14 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_page.tab = .Chat
 		action_run("agent_model")
 	case .Start:
-		ui_do(core.Start_Home{})
+		if !atlas_restarting() do ui_do(core.Start_Home{})
 	case .Restart:
-		if ht := core.home_tab(); ht != nil do ui_do(core.Send_Text{tab_id = ht.id, text = "/reload\r"})
-		else do ui_do(core.Start_Home{})
+		if atlas_restarting() do return
+		if hs := core.home_session(); hs != nil && core.restart_session_offered(hs) {
+			ui_do(core.Restart_Session{session = hs.id})
+		} else if core.home_tab() == nil {
+			ui_do(core.Start_Home{})
+		}
 	case .Notes:
 		action_run("setup")
 	case .Term:
@@ -3252,6 +3271,8 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 atlas_page_tip :: proc(h: Hit_Atlas) -> (label, keys: string) {
 	#partial switch h.what {
 	case .Model:             return "Change the model: pi's model selector", "⌃L"
+	case .Restart:           return "Stop and restart Atlas fresh on the same conversation", ""
+	case .Start:             return "Start Atlas", ""
 	case .Close:             return "Close Atlas Control Center", "⌘J"
 	case .Open_Inbox:        return "Open Atlas Inbox (pending approvals)", ""
 	case .File_Save:         return "Save file", "⌘S"

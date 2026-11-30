@@ -2859,6 +2859,7 @@ home_start :: proc(caller: Caller) -> (^Tab, Result) {
 	}
 	hs := home_session()
 	ht := session_pi_tab(hs)
+	if reload_step_is(ht, true) || restart_waiting(ht.id) do return nil, fail("Atlas is restarting")
 	if ht.status == .Exited {
 		drop_term(ht.id) // starts again, resuming its session
 		forget_confirmations_for(ht.id) // the old agent's requests die with it

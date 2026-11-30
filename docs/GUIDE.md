@@ -2539,7 +2539,7 @@ Deckhand for you ("open the api project's last session", "which sessions are wai
 when the build session finishes").
 
 - **To open or close the Atlas Control Center**, click the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs` (clicking its amber pending badge jumps straight to **Inbox**), or press ⌘J. Selecting any project or session in the sidebar, clicking **×**, or pressing Escape (when not typing in Atlas's terminal or a file tab) returns to your session. ⌘W also closes it when Atlas's terminal has keyboard focus. (Older scripts and saved workspaces that reference "Dock the agent's drawer" remain supported.)
-- **The header** stays focused on Atlas's status (starting…, working…, needs you, error, stopped), **Model**, **Restart** / **Start**, and **×**.
+- **The header** stays focused on Atlas's status (starting…, restarting…, working…, needs you, error, stopped), **Model**, **Restart** / **Start**, and **×**.
 - **In-Atlas file tabs**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `prompts/review.md`, `curator-latest.md`, a skill's `SKILL.md`, or a mod's `init.lua` opens the file as a closable tab right beside Atlas's own tabs—you can read, edit, and save (⌘S) without closing Atlas or losing your place, or click **Open in project tab** if you want a regular editor tab.
 - **Dedicated Atlas Right Sidebar** (toggled with ⌥⌘B and resized with the same right divider): shows a calm one-line status (`Learning on · N waiting` or `Learning off`, clickable to open **Inbox**) that expands only for real exceptions (undo breaker tripped, daily budget >90%, or learning/mods paused), followed by Atlas's own live **Subagents**, **Background Shells**, **Todos**, and mod panels, with **Usage** pinned at the bottom.
 - The sidebar's blue **Atlas** button shows Atlas's live working/waiting status dot and counts runs that finished while Atlas was closed. While Deckhand is in the background, Atlas finishing or
@@ -2676,10 +2676,16 @@ What it cannot do:
 
 ### Restarting Atlas
 
-- If Atlas is stuck mid-answer, press Esc in its terminal (as in any pi).
-- To reload its prompt, settings and extensions, type `/reload` in its terminal, or save
-  ATLAS.md and click **Reload** in the [hot-reload bar](#hot-reload).
-- If it stopped ("Atlas stopped"), press ⌘J twice: the drawer closes and opens again, and Atlas
+- To stop Atlas's process and start a fresh one on the same conversation (for example if Atlas is
+  stuck), click **Restart** in Atlas's header. Deckhand asks to confirm if Atlas is currently
+  working, waiting for your answer, its status is unknown, or it has background work, then stops
+  the old process (waiting for it to exit, or force-killing it after 5 seconds) and spawns a fresh
+  one.
+- If Atlas is stuck mid-answer and you only want to interrupt the current turn, press Esc in its
+  terminal (as in any pi).
+- To reload its prompt, settings and extensions without restarting the process, type `/reload` in
+  its terminal, or save `ATLAS.md` and click **Reload** in the [hot-reload bar](#hot-reload).
+- If it stopped ("Atlas stopped"), click **Start** in Atlas's header or press ⌘J twice: Atlas
   starts again, resuming its session.
 
 ## Jobs

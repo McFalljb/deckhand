@@ -402,6 +402,105 @@ atlas_inbox_clears_agent_focus_and_sync_recovers_chat :: proc(t: ^testing.T) {
 	testing.expect(t, !state.settings.mods_paused, "Resume_Mods must not pause when already unpaused")
 }
 
+// Self-Improving Harness v2: opening MEMORY.md from Atlas opens an in-Atlas closable file tab
+// without closing Atlas, and closing it returns cleanly to the previous Atlas tab.
+@(test)
+atlas_file_tab_opens_inside_atlas_without_closing :: proc(t: ^testing.T) {
+	context.allocator = bt_reset()
+	if !testing.expect(t, bt_ui(), "fonts") do return
+	dir := fmt.aprintf("%s/pd-atlas-ftab-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(dir)
+	mem_path := fmt.aprintf("%s/MEMORY.md", dir)
+	_ = os.write_entire_file(mem_path, transmute([]u8)string("# Memory\n- test note\n"))
+	defer {
+		atlas_file_close_all()
+		state.home_open = false
+		atlas_page.tab = .Chat
+		atlas_page.overview.memory_md = ""
+		os.remove(mem_path)
+		os.remove(dir)
+	}
+
+	state.home_open = true
+	atlas_page.tab = .Memory
+	atlas_page.overview.loaded = true
+	atlas_page.overview.memory_md = mem_path
+
+	atlas_page_click({what = .Quick_File, idx = 1})
+	testing.expect(t, atlas_page_shown(), "opening MEMORY.md must NOT close Atlas")
+	testing.expect(t, atlas_active_file() != nil, "in-Atlas file tab opened")
+	testing.expect_value(t, atlas_page.active_file, 0)
+
+	_ = ui_layout(1600, 900)
+	_, _, _, _, term_ok := atlas_term_rect()
+	testing.expect(t, !term_ok, "Atlas terminal must not draw over active file tab")
+	ed, _, _, ew, eh, ed_ok := atlas_file_editor_rect()
+	testing.expect(t, ed_ok && ed != nil && ew > 100 && eh > 100, "embedded file editor has a valid rect")
+
+	// Closing the file tab returns cleanly to the previous Atlas tab (.Memory).
+	atlas_page_click({what = .File_Tab_Close, idx = 0})
+	testing.expect(t, atlas_page_shown(), "closing file tab keeps Atlas open")
+	testing.expect(t, atlas_active_file() == nil, "no active file tab after close")
+	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Memory)
+}
+
+// Self-Improving Harness v2: Inbox keyboard triage (N / ↑ / ↓ / Enter) and atlas_applied_to_tab.
+@(test)
+atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
+	context.allocator = bt_reset()
+	if !testing.expect(t, bt_ui(), "fonts") do return
+	defer {
+		atlas_file_close_all()
+		state.home_open = false
+		atlas_page.tab = .Chat
+		atlas_page.inbox_selected = 0
+		atlas_page.inbox_expanded = -1
+		tf_set(&atlas_page.sr_field, "")
+		_ = atlas_prop_reset_arena()
+	}
+
+	state.home_open = true
+	state.focus_widget = ""
+	atlas_page.tab = .Inbox
+	atlas_page.overview.loaded = true
+	a := atlas_prop_reset_arena()
+	append(&atlas_page.proposals, Atlas_Proposal_Row{
+		id               = strings.clone("prop-1", a),
+		kind             = strings.clone("policy", a),
+		policy_kind      = strings.clone(core.POLICY_KIND_EXACT_RETRY, a),
+		policy_threshold = 3,
+		summary          = strings.clone("Break identical retry loops", a),
+		why              = strings.clone("Repeated the same failing tool call in 4 recent sessions.", a),
+		check_summary    = strings.clone("Would have stepped in during 4 sessions.", a),
+	})
+	append(&atlas_page.proposals, Atlas_Proposal_Row{
+		id      = strings.clone("prop-2", a),
+		kind    = strings.clone("memory", a),
+		summary = strings.clone("Run build.sh test with /usr/bin first", a),
+		why     = strings.clone("Avoids nix clang mismatch on macOS.", a),
+	})
+	atlas_page.inbox_selected = 0
+
+	// Down arrow selects second card; Enter toggles expand; N defers & advances.
+	ev_down := sapp.Event{type = .KEY_DOWN, key_code = .DOWN}
+	testing.expect(t, atlas_page_event(&ev_down), "Down key handled in Inbox")
+	testing.expect_value(t, atlas_page.inbox_selected, 1)
+
+	ev_enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	testing.expect(t, atlas_page_event(&ev_enter), "Enter key handled in Inbox")
+	testing.expect_value(t, atlas_page.inbox_expanded, 1)
+
+	ev_n := sapp.Event{type = .KEY_DOWN, key_code = .N}
+	testing.expect(t, atlas_page_event(&ev_n), "N key handled in Inbox")
+	testing.expect_value(t, atlas_page.inbox_selected, 0)
+	testing.expect_value(t, len(atlas_page.proposals), 2)
+
+	// Command palette action: atlas_applied_to_tab opens Skills & Rules.
+	atlas_open_applied_to_tab()
+	testing.expect(t, atlas_page_shown(), "atlas_applied_to_tab opens Atlas")
+	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Skills_Rules)
+}
+
 // Review fix: a bare click on a left/right column divider saves nothing (not even the width a
 // small window clamped it to), and dragging the right column divider updates right_width cleanly.
 @(test)

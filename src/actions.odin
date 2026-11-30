@@ -319,6 +319,23 @@ ACTIONS := [?]Action {
 		if p == "" do return nil, false
 		return core.Open_File{path = p}, true
 	}},
+	// Self-Improving Harness v2: inspect what applies to the focused tab + Inbox triage palette entries
+	{id = "atlas_applied_to_tab", label = "Atlas: what's applied to this tab", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = atlas_open_applied_to_tab},
+	{id = "atlas_inbox_approve", label = "Atlas Inbox: turn on selected", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {_ = atlas_inbox_triage("approve")}},
+	{id = "atlas_inbox_defer", label = "Atlas Inbox: not now", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {_ = atlas_inbox_triage("defer")}},
+	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: don't suggest again", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {_ = atlas_inbox_triage("dismiss")}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true

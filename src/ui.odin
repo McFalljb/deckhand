@@ -688,6 +688,7 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "palette":        return &palette.field, clay.ID("palette_text"), clay.ID("palette_input")
 	case "sidebar_filter": return &filter_field, clay.ID("filter_text"), clay.ID("filter_box")
 	case "atlas_memory_search": return &atlas_page.mem_field, clay.ID("atlas_mem_text"), clay.ID("atlas_mem_box")
+	case "atlas_sr_search": return &atlas_page.sr_field, clay.ID("atlas_sr_text"), clay.ID("atlas_sr_box")
 	case "files_filter":   return &files_filter_field, clay.ID("files_filter_text"), clay.ID("files_filter_box")
 	case "settings_page":  return settings_page_field() // its search, or its add/rename field (ui_settings_page.odin)
 	case "files_name":     return &files_name_field, clay.ID("files_name_text"), clay.ID("files_name_box")
@@ -852,6 +853,37 @@ pane_tree_layout :: proc(cs: ^core.Open_Session, n: int) {
 	}
 }
 
+// Transient notice shown only when a pi runtime policy actually nudged this tab.
+@(private = "file")
+nudge_notice_bar_layout :: proc(p: ^core.Pane) {
+	tab := core.pane_shown(p)
+	if tab == nil || tab.nudge_notice == "" do return
+	if _, is_pi := tab.kind.(core.Pi_Tab); !is_pi do return
+	th := theme()
+	msg := fmt.tprintf("Deckhand nudged pi · %s", tab.nudge_notice)
+	hov := ui_hover == Hit(Hit_Atlas{what = .Open_Skills_Rules})
+	if clay.UI(pid(p, "nudge_notice_bar"))({
+		layout = {
+			sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H))},
+			padding = {pu(SP_3), pu(SP_2), 0, 0},
+			childGap = pu(SP_2),
+			childAlignment = {y = .Center},
+		},
+		backgroundColor = cc(with_alpha(th.waiting, 0.12)),
+		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
+	}) {
+		clay.TextDynamic(clip(msg, max(f32(80), centre_width() - px(120)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+		spacer()
+		if clay.UI(pid(p, "nudge_notice_why"))({
+			layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(TAB_H - 6))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+			backgroundColor = cc(hov ? with_alpha(th.waiting, 0.28) : with_alpha(th.waiting, 0.18)),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+		}) {
+			clay.Text("Why?", txt(th.waiting, FONT_UI_SMALL | FONT_BOLD))
+		}
+	}
+}
+
 // One pane: its strip when the session is split (the tabs leave the title bar), its tab's bars,
 // then its content (pid(p, "pane_body"): the rect its tabs are sized to) holding the
 // "terminal" element its tab draws in. Every id inside is the pane's (cid, pid).
@@ -868,6 +900,7 @@ pane_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 		// the tab's bars, clipped across: a bar wider than a narrow pane (its buttons, an agent's
 		// strip) hides its end rather than widening the pane (a clip container has no minimum width)
 		if clay.UI(pid(p, "pane_bars"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom}, clip = {horizontal = true}}) {
+			nudge_notice_bar_layout(p) // transient pi runtime policy nudge notice (cleared on next prompt)
 			claude_bars(p) // a Claude tab's held messages (ui_claude.odin)
 			app_bar_layout(p) // an app tab that exited or stopped drawing (app_tab.odin)
 			dead_tab_bar_layout(p) // a pi tab whose process exited: how, Restart (dead_tab.odin)
@@ -1603,6 +1636,7 @@ ui_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("confirm_no")) do return Hit_Cancel(token)
 	}
 	if h := comments_hit(); h != nil do return h
+	if !atlas_page_shown() && clay.PointerOver(cid("nudge_notice_why")) do return Hit_Atlas{what = .Open_Skills_Rules}
 	if h := claude_hit(); h != nil do return h
 	if h := update_hit(); h != nil do return h
 	if h := mod_bars_hit(); h != nil do return h

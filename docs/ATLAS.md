@@ -1,13 +1,12 @@
-# Atlas: jobs and memory (design)
+# Atlas: jobs, memory, and learning
 
-Status: built are step 1 (§9: `src/core/jobs*.odin`, `src/ui_jobs.odin`, `src/ui_job_sheet.odin`;
-"Step 1 as built" lists where it differs from this design), jobs with the window closed (§5, the
-core), other machines' jobs (§7.1), and the cross-harness self-improvement loop (§6a: Atlas Page,
-provenance ledger, Safety Dial, FTS5 memory index, typed Loaded/Recall memory, toolless review
-runner, shared skills, learned instruction rules, and weekly Curator). Still design: job
-`workspace` access, protected paths, worktrees and action approval (§4.1–4.2), no-agent checks
-(§3.3), delivery polish and the sandbox (§4.7). The user's view is in [GUIDE.md](GUIDE.md#jobs);
-how Atlas runs is in [PROTOCOL.md §8](PROTOCOL.md#8-the-built-in-agent) and `src/core/agent.odin`.
+Single technical reference for Atlas storage layout (`memory-index.db` `session_stats`,
+`pending-proposals.json`, `rejected-proposals.json`, `runtime-policies.json`), Safety Dial matrix,
+and guards. Status: built are jobs (§9, §5, §7.1) and the Self-Improving Harness v2 learning loop
+(§6a). Still design: job `workspace` access, protected paths, worktrees and action approval
+(§4.1–4.2), no-agent checks (§3.3), delivery polish and the sandbox (§4.7). The user-facing guide is
+in [GUIDE.md](GUIDE.md#how-atlas-learns) and [GUIDE.md — Jobs](GUIDE.md#jobs); how Atlas runs is in
+[PROTOCOL.md §8](PROTOCOL.md#8-the-built-in-agent) and `src/core/agent.odin`.
 
 **Where it runs.** Atlas's pi tab, the scheduler and job runs all live in the core. Atlas is a pi
 tab whose process the session holder keeps; job runs are the core's own children. So jobs run and
@@ -508,6 +507,36 @@ controlled by the local user from the Atlas Page and CLI.
   zero-LLM cross-harness drift lint (`rule_drift_lint`), and automatic post-rule friction
   re-measurement with 14-day friction-rate / 90-day uncited pruning (`rule_prune`, proposing
   removals rather than silently deleting).
+- **Scoped runtime injection (`src/core/scope.odin`)**: plain AND-filter scope across `projects`
+  (matched by canonical repo root / git common dir so worktrees resolve to their repo), `harnesses`
+  (`pi`, `claude`, `codex`), and `models` (provider-stripped matching). Unparseable scope
+  frontmatter fails closed (matches nowhere). Enforced at `memory_loaded` (`SessionStart`),
+  `memory_recall`, and pi runtime policies.
+- **`session_stats` index table, clustering, pending queue, and code-enforced rejections**
+  (`src/core/memory_index.odin`, `src/core/session_clusters.odin`, `src/core/pending_proposals.odin`,
+  `src/core/rejections.odin`): the background indexer records per-session streak and tool-call
+  counters (zero prompt/output text) into `session_stats` in rebuildable `<data dir>/memory-index.db`.
+  Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
+  proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
+  Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,
+  which Odin code enforces at stage/apply time (restorable from History & Safety → Dismissed).
+- **Pi-only typed runtime policies & SQL past-session check** (`src/core/runtime_policies.odin`,
+  `src/core/policy_check.odin`, `integrations/pi`): two deterministic loop-breakers for **pi only**—
+  `error_streak_redirect` (`threshold` 2..10) and `exact_retry_blocker` (`threshold` 2..5)—stored in
+  `<data dir>/metrics/runtime-policies.json`. Nudge text is fixed and Deckhand-vetted (never
+  LLM-written), activation always requires `User_Here`, each policy gets its own ledger ID
+  (`policy:<id>`, `Ledger_Kind.Policy`) counted in the >30% undo circuit breaker, and a per-session
+  cap (`max_triggers_per_session`, default 3) auto-pauses the policy for that tab. `policy_check`
+  runs instant SQL over `session_stats` (requiring ≥20 recent in-scope sessions before comparing).
+- **Safety Dial matrix (single source of truth)**:
+
+  | Area | `Strict` | `Balanced` (default) | `Free` |
+  |---|---|---|---|
+  | **Mods** (`dial_mods`) | Local approval per hash & capability | Local approval per hash & capability | Local approval per hash & capability (always `User_Here`) |
+  | **Atlas Memory** (`dial_atlas_memory`) | Stages all review proposals in Inbox | Stages review proposals in Inbox | Auto-applies Recall notes; Loaded notes still guarded |
+  | **Atlas Skills** (`dial_atlas_skills`) | Stages all review proposals in Inbox | Stages review proposals in Inbox | Auto-writes Draft skills; graduation still requires approval |
+  | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
+
 - **Weekly Curator** (`src/core/curator.odin`, `deckhand curator`): uses editable
   `<notes root>/prompts/curator.md`, persists run state in `<data dir>/metrics/curator-state.json`,
   and offers an opt-in weekly job (`jobs/atlas-weekly-curator.md`) that refreshes

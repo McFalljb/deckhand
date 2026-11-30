@@ -733,21 +733,16 @@ Three unconditional guards apply regardless of the Safety Dial:
 
 ## 6b. Cross-harness Atlas integration
 
-Atlas's self-improvement loop ([ATLAS.md §6a](ATLAS.md#6a-self-improvement-loop-shipped)) spans pi,
-Claude Code and Codex without modifying any harness's own config files:
+For the user-facing overview see [GUIDE.md — How Atlas learns](GUIDE.md#how-atlas-learns); for
+storage layout, Safety Dial matrix, and guards see [ATLAS.md §6a](ATLAS.md#6a-self-improvement-loop-shipped).
 
-- **`SessionStart` memory loading and active skill sync.** When Atlas learning is active, pi
-  (`integrations/pi/extensions/memory/index.ts`) and Claude Code / Codex `SessionStart` hooks
-  (`tools/deckhand-cli/hooks.odin`) call `memory_loaded` once per session to attach a bounded,
-  frozen snapshot of Loaded memory (`USER.md`, `MEMORY.md`, scoped recent sessions). Active shared
-  skills (`<notes root>/skills/<slug>/SKILL.md`) are mirrored symlink-safely to
-  `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md` (`src/core/skills.odin`) without
-  overwriting user-authored skills.
-- **Cross-harness transcript indexing.** `src/core/memory_index.odin` and
-  `src/core/memory_parsers.odin` index pi, Claude Code and Codex JSONL session transcripts (across
-  configured Claude and Codex accounts) into `<data dir>/memory-index.db` (SQLite FTS5) alongside
-  notes and skills, with secret redaction, data-fenced excerpts, opaque chunk IDs and strict
-  project/account scoping.
+- **Cross-harness (`pi`, Claude Code, Codex):** `SessionStart` scoped Loaded memory snapshots
+  (`memory_loaded`), symlink-safe active skill mirroring to
+  `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`, and background FTS5 transcript
+  indexing + `session_stats` streak counting in `<data dir>/memory-index.db`.
+- **pi only:** live runtime loop-breaker policies (`error_streak_redirect`, `exact_retry_blocker`),
+  enforced in-process by `integrations/pi` with zero extra model calls and a transient tab notice
+  when a nudge fires.
 
 ## 7. Install and update
 

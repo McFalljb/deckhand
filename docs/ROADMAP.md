@@ -152,6 +152,13 @@ nightly canary and CI on macOS.
   24h token budget, >30% undo circuit breaker), learned instruction rules with line budgets,
   safety-loosening gate, cross-harness drift lint, automatic post-rule friction re-measurement, and
   opt-in weekly curator job (`atlas-weekly-curator.md`).
+- ✅ Self-Improving Harness v2: scoped runtime injection (`projects` × `harnesses` × `models`,
+  git-common-dir project identity, provider-stripped model matching, fail-closed parsing),
+  `session_stats` SQLite table + deterministic clustering + code-enforced rejection store +
+  Balanced Inbox staging, pi-only typed runtime policies (`error_streak_redirect`,
+  `exact_retry_blocker`) with fixed vetted nudges and per-policy undo, instant SQL past-session
+  check (`>= 20` session floor), in-Atlas closable file tabs, calm Inbox keyboard triage, transient
+  pi nudge notice, and web `AtlasPage.tsx` parity.
 - ✅ Safe Lua mods & harness overlays ([#191](https://github.com/McFalljb/deckhand/issues/191)):
   supervised Lua mod host, hash-pinned local approval, 3-error auto-blame, UI surfaces (session
   panels, top bar pills, rate-limited notifications, sidebar/file-tree styling, dogfood mods),

@@ -150,6 +150,7 @@ SETTINGS := [?]Setting {
 	{id = "restart_all_claude", section = .Sessions, card = "Fix-ups", label = "Restart all Claude tabs", hint = "Each resumes its conversation", keywords = "restart claude stale", kind = .Button, action = "restart_all_claude", command = "claude_restart_changed"},
 	// ---- Atlas & jobs ----
 	{id = "atlas_model", section = .Atlas, label = "Atlas's model…", hint = "pi's model selector in Atlas's terminal", keywords = "agent model provider", kind = .Button, action = "agent_model", also = {"agent_model_pop"}, command = "agent_model_picker", row = ATLAS_MODEL_ROW, atlas = true},
+	{id = "review_model", section = .Atlas, label = "Review model…", hint = "Model for Atlas end-of-session reviews (empty = same as Atlas)", keywords = "review model atlas provider", kind = .Button, action = "review_model", command = "set_review_model", atlas = true},
 	{id = "jobs", section = .Atlas, label = "Show jobs", hint = "Atlas's scheduled jobs, their runs and limits", keywords = "jobs schedule limits pause cost", kind = .Button, action = "show_jobs", command = "set_left_tab"},
 	// ---- Folders ----
 	{id = "main_folder", section = .Folders, label = "Main folder…", hint = "sessions/, jobs/, memory/, atlas/ and chats/ live here", keywords = "home folder notes vault", kind = .Button, action = "home_dir", command = "set_home_dir", row = FOLDER_MAIN_ROW},

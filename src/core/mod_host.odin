@@ -359,6 +359,23 @@ mod_host_running_count :: proc() -> int {
 	return len(mod_host.hosts)
 }
 
+// Fast in-memory count of mods waiting for user approval or flagged out-of-band (zero disk I/O).
+mod_pending_count_fast :: proc() -> int {
+	if !mod_host.init do return 0
+	n := 0
+	for _, r in mod_host.mods {
+		st := mod_status(r)
+		if st == .Pending_Approval || st == .Out_Of_Band || r.has_candidate do n += 1
+	}
+	return n
+}
+
+// Initializes mod_host if needed and returns the count of pending/out-of-band mods.
+mod_pending_count_refresh :: proc() -> int {
+	mod_host_ensure_init()
+	return mod_pending_count_fast()
+}
+
 @(private = "file")
 mod_manifest_free :: proc(m: ^Mod_Manifest) {
 	a := runtime.heap_allocator()

@@ -622,6 +622,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	deck_sync() // a session shown again: the Deck view goes (ui_deck.odin)
 	settings_page_sync() // and the Settings page (ui_settings_page.odin)
 	usage_page_sync() // and the Usage page (ui_usage_page.odin)
+	atlas_page_sync() // and the Atlas Control Center (ui_atlas_page.odin)
 	clay.SetLayoutDimensions({w, h})
 	chrome_scroll_flush() // the wheel since the last layout, once (chrome_scroll.odin)
 	clay.BeginLayout()
@@ -640,7 +641,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 			mod_bars_layout(cs)
 			if clay.UI(clay.ID("body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight}}) {
 				centre(cs)
-				if right_column_shown() do right_column(cs, h)
+				if right_column_shown() do right_column(atlas_page_shown() ? core.home_session() : cs, h)
 			}
 		}
 		files_drag_layout()
@@ -1345,9 +1346,14 @@ right_column :: proc(cs: ^core.Open_Session, h: f32) {
 			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
+			if atlas_page_shown() {
+				atlas_sidebar_health_card(inner_w)
+				gap(SP_2)
+			}
 			mod_panel_n := mod_panels_for_session_count(cs)
 			if (pt == nil || len(pt.panels) == 0) && mod_panel_n == 0 {
-				if from_claude do empty_state("Nothing running", "Todos and subagents from Claude", inner_w)
+				if atlas_page_shown() do empty_state("Nothing running", "Atlas subagents, shells and todos show here", inner_w)
+				else if from_claude do empty_state("Nothing running", "Todos and subagents from Claude", inner_w)
 				else do empty_state("Nothing running", RIGHT_EMPTY_HINT, inner_w)
 			} else {
 				if pt != nil {
@@ -1583,6 +1589,7 @@ ui_hit :: proc() -> Hit {
 	old_ids := ids_pane_begin(hit_pane())
 	defer ids_pane_end(old_ids)
 	if h := pane_hit(); h != nil do return h // a pane strip's "+" (ui_panes.odin)
+	if (state.atlas_pending > 0 || state.settings.learning_paused || state.settings.mods_paused) && clay.PointerOver(clay.ID("atlas_pending_badge")) do return Hit_Atlas{what = .Open_Inbox}
 	if clay.PointerOver(clay.ID("homebutton")) do return Hit_Home{}
 	if h := atlas_page_hit(); h != nil do return h // the dedicated Atlas Page (ui_atlas_page.odin)
 	if h := deck_hit(); h != nil do return h // the Deck view's cards (ui_deck.odin)
@@ -1612,7 +1619,8 @@ ui_hit :: proc() -> Hit {
 	if state.layout.right_open {
 		if h := usage_hit(); h != nil do return h
 		if h := mod_panels_hit(); h != nil do return h
-		if pt := core.right_panels_tab(core.cur()); pt != nil {
+		right_cs := atlas_page_shown() ? core.home_session() : core.cur()
+		if pt := core.right_panels_tab(right_cs); pt != nil {
 			for p, i in pt.panels do if panel_has_body(p) && clay.PointerOver(clay.ID("panelhead", u32(i))) do return Hit_Panel_Head(p.id)
 		}
 	}

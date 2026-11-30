@@ -318,6 +318,7 @@ Settings :: struct {
 	claude_usage_background_off: bool, // no background get_usage reads of Claude Code accounts (usage_claude.odin; default: on); user-only
 	agent_name:    string, // the built-in agent's name ("" = AGENT_NAME_DEFAULT)
 	agent_model:   string, // the agent's model, "provider/id[:thinking]" ("" = pi's default); user-only
+	review_model:  string, // model for Atlas end-of-session review runner, "provider/id[:thinking]" ("" = same as Atlas / pi default); user-only
 	notify_off:    bool, // no OS notifications from the agent while the window is in the background
 	bell_off:      bit_set[Bell_Group], // kinds the bell does not collect (notify.odin); default: all on
 	// the one switch older builds know: true while every group's macOS is never (Set_Bell keeps
@@ -446,6 +447,9 @@ State :: struct {
 	settings:              Settings,
 	home:                  u64, // the Home session (open session id; 0 = not made yet): Deckhand's own agent
 	home_open:             bool, // the agent's chat drawer shows
+	atlas_pending:         int, // live count of pending mod approvals/drift + pending instruction rule proposals (zero disk I/O in core_tick)
+	memory_indexing:       bool, // true while background FTS5 memory_sync worker is running
+	memory_sync_gen:       u64, // monotonic counter incremented each time background memory_sync completes
 	agent:                 Agent_Info, // the agent's unread count (agent.odin), from its bridge status
 	home_model:            string, // agent_model when Atlas last started (agent.odin: --model again only when it changed)
 	home_fork_from:        string, // Atlas's old session file while its fork into home_cwd() is not on disk yet (home.odin; "" = none)

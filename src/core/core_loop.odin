@@ -54,6 +54,7 @@ core_tick_body :: proc() {
 	web_view_tick() // a browser's open sessions: their titles and ages, at most once a second each (web_view.odin)
 	jobs_tick() // Atlas's jobs: notes, the clock, running runs (jobs.odin)
 	memory_sync_tick() // async/pending memory_rebuild completions and toasts (memory_index.odin)
+	atlas_live_state_sync() // zero-disk-IO sync of state.atlas_pending & state.memory_indexing (atlas_overview.odin)
 	review_idle_tick() // Atlas A3: 30-minute idle review trigger (review_loop.odin)
 	agent_pending_tick() // Send to Atlas text that waited too long for pi (session_info.odin)
 	claude_tick() // Claude tabs: held texts that can go now, their Enter (claude.odin)

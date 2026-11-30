@@ -249,6 +249,11 @@ Set_Agent_Name :: struct {
 Set_Agent_Model :: struct {
 	model: string `cmd:"opt"`,
 }
+// Model for Atlas end-of-session review runner: "provider/id", optionally ":thinking";
+// "" = same as Atlas / pi default.
+Set_Review_Model :: struct {
+	model: string `cmd:"opt"`,
+}
 // Shows the drawer and opens pi's model selector in Atlas's terminal.
 Agent_Model_Picker :: struct {}
 Set_Notify :: struct {
@@ -888,7 +893,9 @@ Command :: union {
 	Review_Run,
 	Set_Review_Enabled,
 	Set_Review_Budget,
+	Set_Review_Model,
 	// Atlas A5 learned instruction rules, drift lint, 90d pruning & weekly curator report (instruction_rules.odin, curator.odin; #192 A5)
+	Atlas_Overview,
 	Curator_Report,
 	Rule_List,
 	Rule_Propose,
@@ -1058,7 +1065,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall, Curator_Report, Rule_List, Rule_Drift_Lint, Harness_Overlay_List: q3 = true // retrieved excerpts, Loaded snapshot, papercut list, review digest, skills, recall, curator, rules & harness overlays: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin, skills.odin, instruction_rules.odin, curator.odin, harness_overlay.odin)
+	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Harness_Overlay_List: q3 = true // retrieved excerpts, Loaded snapshot, papercut list, review digest, skills, recall, atlas overview, curator, rules & harness overlays: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin, skills.odin, atlas_overview.odin, instruction_rules.odin, curator.odin, harness_overlay.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1787,6 +1794,15 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_set_review_enabled(c)
 	case Set_Review_Budget:
 		return apply_set_review_budget(c)
+	case Set_Review_Model:
+		model := strings.trim_space(c.model)
+		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
+		if model == state.settings.review_model do return {ok = true}, false
+		delete(state.settings.review_model)
+		state.settings.review_model = strings.clone(model)
+		return {ok = true}, true
+	case Atlas_Overview:
+		return atlas_overview_apply(c, caller)
 	case Curator_Report:
 		return curator_report_apply(c, caller)
 	case Rule_List:

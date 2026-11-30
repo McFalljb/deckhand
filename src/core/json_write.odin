@@ -1277,6 +1277,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		for e in pi_integration_optional() do kv_bool(&pe, e.name, e.on)
 		obj_end(&pe)
 		kv_str(&st, "agent_model", s.settings.agent_model)
+		kv_str(&st, "review_model", s.settings.review_model)
 		kv_str(&st, "agent_name", s.settings.agent_name)
 		kv_bool(&st, "notify", !s.settings.notify_off)
 		kv_bool(&st, "tidy_projects", !s.settings.tidy_off)

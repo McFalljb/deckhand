@@ -842,6 +842,19 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 
 // ---- command handlers ----
 
+// Counts draft skills under <notes_root>/skills/ (used by atlas_overview).
+skill_draft_count :: proc() -> int {
+	sync.lock(&skills_mu)
+	records, serr := skills_scan_all_locked(context.temp_allocator)
+	sync.unlock(&skills_mu)
+	if serr != "" do return 0
+	n := 0
+	for rec in records {
+		if rec.effective_status == "draft" do n += 1
+	}
+	return n
+}
+
 skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
 	status_filter := strings.to_lower(strings.trim_space(c.status), context.temp_allocator)
 	if status_filter != "" && !skill_status_ok(status_filter) {

@@ -336,20 +336,70 @@ drawer_edge_resizes_not_terminal :: proc(t: ^testing.T) {
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	testing.expect(t, core.agent_term() != nil, "Atlas's terminal")
+	atlas_page.tab = .Chat
 	_ = ui_layout(1600, 900)
 	p := clay.GetElementData(clay.ID("atlas_page"))
 	term := clay.GetElementData(clay.ID("atlas_term"))
 	head := clay.GetElementData(clay.ID("atlas_head"))
-	insp := clay.GetElementData(clay.ID("atlas_inspector"))
-	testing.expect(t, p.found && term.found && head.found && insp.found, "Atlas Page laid out with header, terminal, and inspector")
+	tabs := clay.GetElementData(clay.ID("atlas_tabs"))
+	testing.expect(t, p.found && term.found && head.found && tabs.found, "Atlas Control Center laid out with header, tabs, and terminal")
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_inspector")).found, "no duplicate internal inspector")
 	_, _, tw, th, tok := atlas_term_rect()
-	testing.expect(t, tok && tw > 100 && th > 100, "Atlas terminal has a valid bounding rect")
+	testing.expect(t, tok && tw > 100 && th > 100, "Atlas terminal has a valid bounding rect on Chat tab")
+	// Switching away from Chat tab hides the terminal rect
+	atlas_page_click({what = .Tab, idx = int(Atlas_Tab.Inbox)})
+	_ = ui_layout(1600, 900)
+	_, _, _, _, inbox_tok := atlas_term_rect()
+	testing.expect(t, !inbox_tok, "Atlas terminal rect must be false on non-Chat tabs")
+	atlas_page_click({what = .Tab, idx = int(Atlas_Tab.Chat)})
 	// Closing Atlas Page removes it from layout
 	r = core.run_command(core.Set_Home{open = false}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	_ = ui_layout(1600, 900)
 	_, _, _, _, still := atlas_term_rect()
 	testing.expect(t, !still, "Atlas terminal rect is gone once Atlas Page closes")
+}
+
+// Regression test for P1/P2 review fixes:
+// - Opening Atlas via Open_Inbox clears "agent_input" focus so the hidden Atlas terminal never captures keyboard input.
+// - Focusing "agent_input" (e.g. via Agent_Model_Picker / ⌘J) while on a non-Chat tab switches back to Chat in atlas_page_sync().
+// - Clicking Resume_Learning / Resume_Mods explicitly sets paused=false instead of toggling.
+@(test)
+atlas_inbox_clears_agent_focus_and_sync_recovers_chat :: proc(t: ^testing.T) {
+	context.allocator = bt_reset()
+	if !testing.expect(t, bt_ui(), "fonts") do return
+	core.home_root = fmt.aprintf("%s/pd-atlas-focus-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(core.home_root)
+	defer {
+		state.home_open = false
+		atlas_page.tab = .Chat
+		state.settings.learning_paused = false
+		state.settings.mods_paused = false
+		for _, x in core.terms do core.reader_stop_and_close(x)
+		core.home_root = ""
+	}
+
+	// Open directly to Inbox: must NOT leave focus_widget == "agent_input" or key_tab() == home_tab().
+	atlas_page_click({what = .Open_Inbox})
+	testing.expect(t, state.home_open, "Atlas Page opened")
+	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Inbox)
+	testing.expect(t, state.focus_widget != "agent_input", "Inbox must not leave hidden Atlas terminal focused")
+	testing.expect(t, core.home_tab() != nil, "home tab exists")
+	testing.expect(t, core.key_tab() != core.home_tab(), "hidden Atlas terminal must not receive key_tab() on Inbox")
+
+	// External focus of agent_input (e.g. Agent_Model_Picker) recovers Chat tab on atlas_page_sync().
+	_ = core.run_command(core.Set_Focus{"agent_input"}, {kind = .UI})
+	atlas_page_sync()
+	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Chat)
+	testing.expect(t, core.key_tab() == core.home_tab(), "Chat tab focuses Atlas terminal")
+
+	// Resume_Learning / Resume_Mods explicitly unpause even when already unpaused (never toggle to paused).
+	state.settings.learning_paused = false
+	state.settings.mods_paused = false
+	atlas_page_click({what = .Resume_Learning})
+	atlas_page_click({what = .Resume_Mods})
+	testing.expect(t, !state.settings.learning_paused, "Resume_Learning must not pause when already unpaused")
+	testing.expect(t, !state.settings.mods_paused, "Resume_Mods must not pause when already unpaused")
 }
 
 // Review fix: a bare click on a left/right column divider saves nothing (not even the width a

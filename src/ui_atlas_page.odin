@@ -1,20 +1,18 @@
 package main
 
-// Dedicated full-centre Atlas Page (#191 #8/#12, #192 Step 5).
+// Full-Width Atlas Control Center + Dedicated Atlas Right Sidebar Health Card.
 //
-// Replaces the narrow slide-out/pinned right drawer with a full-centre workspace when
-// state.home_open is true:
-//   - Top header bar: Atlas icon + name + live status badge + Model picker + quick Safety Dial
-//     segmented pill (Strict | Balanced | Free) + Pause Learning / Pause Mods quick pills +
-//     Start/Restart + Inspector toggle + Close (×).
-//   - Main left/centre pane (~60%, or 100% when inspector hidden): full-height Atlas terminal
-//     ("atlas_term" Clay ID for agent_view() rendering & input), or a clean Start Atlas card.
-//   - Right companion inspector (~40%, 4 tabs):
-//       1. Memory — live search via Memory_Search + inline expand via Memory_Open + Rebuild Index
-//       2. Changes & Safety — master switches, Safety Dial, emergency pauses, live Change Log from
-//          Ledger_List with one-click Undo (Ledger_Undo) and Check Integrity (Ledger_Check)
-//       3. Jobs — Atlas's scheduled jobs with Run Now (Job_Run_Now) and New job… (Job_Sheet)
-//       4. Skills & Mods — tracked skills & mods from Ledger_List (ready for Wave 4)
+// When state.home_open is true:
+//   - Centre pane (100% width, no internal 40% inspector):
+//       - Clean top header bar: Atlas icon + name + live status + Model + Start/Restart + Close (×)
+//       - Full-width navigation tabs: Chat | Inbox | Memory | Skills & Rules | Mods | Jobs | History & Safety
+//       - Chat tab renders the full-width Atlas pi terminal ("atlas_term" Clay ID); atlas_term_rect()
+//         returns ok = false on all other tabs so the PTY never paints over non-Chat tabs.
+//   - Dedicated Atlas Right Sidebar (reusing Deckhand's real right_column in ui.odin):
+//       - Top: atlas_sidebar_health_card() (clickable pending approvals badge -> Inbox, Learning/Mods
+//         summary, 24h review token budget bar, 7-day undo breaker meter, Memory index status).
+//       - Middle: Atlas's own live session panels (Subagents, Shells, Todos + mod panels).
+//       - Bottom: Deckhand's standard Usage section.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -28,17 +26,23 @@ import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
 Atlas_Tab :: enum u8 {
+	Chat,
+	Inbox,
 	Memory,
-	Changes,
+	Skills_Rules,
+	Mods,
 	Jobs,
-	Skills_Mods,
+	History_Safety,
 }
 
 ATLAS_TAB_LABELS := [Atlas_Tab]string {
-	.Memory      = "Memory",
-	.Changes     = "Changes",
-	.Jobs        = "Jobs",
-	.Skills_Mods = "Skills & Mods",
+	.Chat           = "Chat",
+	.Inbox          = "Inbox",
+	.Memory         = "Memory",
+	.Skills_Rules   = "Skills & Rules",
+	.Mods           = "Mods",
+	.Jobs           = "Jobs",
+	.History_Safety = "History & Safety",
 }
 
 Atlas_Hit_Kind :: enum u8 {
@@ -46,32 +50,48 @@ Atlas_Hit_Kind :: enum u8 {
 	Model,
 	Restart,
 	Start,
-	Toggle_Inspector,
 	Notes,
 	Term,
 	Tab,
-	Dial_All,
+	Open_Inbox,
 	Dial_Area,
 	Atlas_Learns,
 	Mods_Enabled,
+	Prompt_Recall,
 	Mod_Allow_Hide_Rows,
 	Pause_Learning,
 	Pause_Mods,
+	Resume_Learning,
+	Resume_Mods,
 	Mem_Search_Box,
 	Mem_Search_Go,
 	Mem_Rebuild,
 	Mem_Hit,
+	Quick_File,
 	Ledger_Refresh,
 	Ledger_Check,
 	Ledger_Undo,
 	Job_New,
 	Job_Run,
 	Job_Open,
+	Curator_Report_Open,
+	Curator_Run,
+	Review_Run,
+	Review_Model,
 	Mod_Reload_All,
+	Mod_Restart_Safe,
 	Mod_Approve,
 	Mod_Disable,
 	Mod_Revert,
 	Mod_Reload,
+	Mod_View_Code,
+	Skill_Graduate,
+	Skill_Open,
+	Skill_Archive,
+	Rule_Approve,
+	Rule_Reject,
+	Rule_Drift_Lint,
+	Rule_Prune,
 }
 
 Hit_Atlas :: struct {
@@ -87,15 +107,6 @@ Atlas_Mem_Hit :: struct {
 	date:    string,
 	title:   string,
 	excerpt: string,
-}
-
-Atlas_Ledger_Entry :: struct {
-	id:     string,
-	kind:   string,
-	status: string,
-	who:    string,
-	why:    string,
-	ts:     i64,
 }
 
 Atlas_Ledger_Change :: struct {
@@ -114,6 +125,9 @@ Atlas_Mod_Row :: struct {
 	id:           string,
 	name:         string,
 	version:      string,
+	description:  string,
+	claim:        string,
+	metric:       string,
 	status:       string,
 	hold:         string,
 	hash:         string,
@@ -124,11 +138,85 @@ Atlas_Mod_Row :: struct {
 	errors:       int,
 }
 
+Atlas_Skill_Row :: struct {
+	name:        string,
+	description: string,
+	status:      string,
+	created_by:  string,
+	path:        string,
+	version:     int,
+	usage_count: int,
+	locked:      bool,
+	pinned:      bool,
+}
+
+Atlas_Rule_Proposal_Row :: struct {
+	id:               string,
+	status:           string,
+	target_kind:      string,
+	target_file:      string,
+	rel_key:          string,
+	summary:          string,
+	why:              string,
+	evidence:         string,
+	target_friction:  string,
+	safety_loosening: bool,
+	line_delta:       int,
+	created_ts:       i64,
+}
+
+Atlas_Tracked_Rule_Row :: struct {
+	rule_id:         string,
+	target_kind:     string,
+	target_file:     string,
+	rel_key:         string,
+	summary:         string,
+	target_friction: string,
+	baseline_rate:   f64,
+	current_rate:    f64,
+	status:          string,
+	line_count:      int,
+}
+
+Atlas_Overview_Data :: struct {
+	loaded:               bool,
+	pending_mods:         int,
+	pending_rules:        int,
+	draft_skills:         int,
+	total_pending:        int,
+	budget_used_24h:      int,
+	budget_daily_limit:   int,
+	budget_remaining:     int,
+	rev_tripped:          bool,
+	rev_undo_rate:        f64,
+	rev_total:            int,
+	rev_reverted:         int,
+	mod_tripped:          bool,
+	mod_undo_rate:        f64,
+	mod_total:            int,
+	mod_reverted:         int,
+	mem_indexing:         bool,
+	mem_docs:             int,
+	mem_chunks:           int,
+	mem_db_bytes:         i64,
+	user_md:              string,
+	memory_md:            string,
+	forgotten_md:         string,
+	review_prompt_md:     string,
+	curator_report_md:    string,
+	mods_dir:             string,
+}
+
 Atlas_Page_State :: struct {
-	tab:             Atlas_Tab,
-	inspector_open:  bool,
-	mouse:           bool, // mouse drag active in Atlas terminal
-	laid_out:        bool,
+	tab:                 Atlas_Tab,
+	mouse:               bool, // mouse drag active in Atlas terminal
+	laid_out:            bool,
+	last_memory_sync_gen: u64,
+	last_atlas_pending:  int,
+	// Overview cache
+	ov_arena:            virtual.Arena,
+	ov_arena_init:       bool,
+	overview:            Atlas_Overview_Data,
 	// Memory search
 	mem_field:           Text_Field,
 	mem_arena:           virtual.Arena,
@@ -145,9 +233,7 @@ Atlas_Page_State :: struct {
 	led_arena:           virtual.Arena,
 	led_arena_init:      bool,
 	led_loaded:          bool,
-	led_entries:         [dynamic]Atlas_Ledger_Entry,
 	led_changes:         [dynamic]Atlas_Ledger_Change,
-	led_status_msg:      string,
 	led_error:           string,
 	led_oob_count:       int,
 	led_checked:         bool,
@@ -158,28 +244,80 @@ Atlas_Page_State :: struct {
 	// Mods cache
 	mods_arena:          virtual.Arena,
 	mods_arena_init:     bool,
+	mods_loaded:         bool,
 	mods:                [dynamic]Atlas_Mod_Row,
+	// Skills cache
+	skills_arena:        virtual.Arena,
+	skills_arena_init:   bool,
+	skills_loaded:       bool,
+	skills:              [dynamic]Atlas_Skill_Row,
+	// Rules cache
+	rules_arena:         virtual.Arena,
+	rules_arena_init:    bool,
+	rules_loaded:        bool,
+	rule_proposals:      [dynamic]Atlas_Rule_Proposal_Row,
+	tracked_rules:       [dynamic]Atlas_Tracked_Rule_Row,
+	drift_summary:       string,
 }
 
 atlas_page: Atlas_Page_State = {
-	tab            = .Changes,
-	inspector_open = true,
+	tab = .Chat,
 }
 
 atlas_page_shown :: proc() -> bool {
 	return state.home_open
 }
 
-atlas_page_open :: proc() {
+atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 	settings_page_off()
 	usage_page_off()
 	deck.on = false
+	atlas_page.tab = tab
 	if !state.home_open {
 		ui_do(core.Set_Home{open = true})
 	}
-	atlas_ledger_refresh()
-	atlas_mods_refresh()
+	if tab != .Chat {
+		// Set_Home{open=true} focuses "agent_input"; clear it immediately on non-Chat tabs so
+		// the hidden Atlas terminal cannot capture keyboard input.
+		ui_do(core.Set_Focus{""})
+	}
+	atlas_page.last_memory_sync_gen = state.memory_sync_gen
+	atlas_page.last_atlas_pending = state.atlas_pending
+	atlas_refresh_all()
 	app.redraw = true
+}
+
+// Called from ui_layout BEFORE clay.BeginLayout() so all state sync & refreshes happen outside layout.
+atlas_page_sync :: proc() {
+	if !atlas_page_shown() do return
+	// If anything (Agent_Model_Picker, ⌘J, external caller) focused Atlas's terminal while on a
+	// non-Chat tab, switch to Chat so hidden-terminal focus can never occur.
+	if atlas_page.tab != .Chat && state.focus_widget == "agent_input" {
+		atlas_page.tab = .Chat
+		app.redraw = true
+	}
+	if !atlas_page.overview.loaded {
+		atlas_page.last_memory_sync_gen = state.memory_sync_gen
+		atlas_page.last_atlas_pending = state.atlas_pending
+		atlas_refresh_all()
+		return
+	}
+	if state.atlas_pending != atlas_page.last_atlas_pending {
+		atlas_page.last_atlas_pending = state.atlas_pending
+		atlas_overview_refresh()
+		if atlas_page.tab == .Inbox || atlas_page.tab == .Mods || atlas_page.tab == .Skills_Rules {
+			atlas_mods_refresh()
+			atlas_rules_refresh()
+			atlas_skills_refresh()
+		}
+	}
+	if state.memory_sync_gen != atlas_page.last_memory_sync_gen {
+		atlas_page.last_memory_sync_gen = state.memory_sync_gen
+		atlas_overview_refresh()
+		if atlas_page.mem_searched && strings.trim_space(tf_text(&atlas_page.mem_field)) != "" {
+			atlas_memory_do_search()
+		}
+	}
 }
 
 atlas_page_close :: proc() {
@@ -190,14 +328,22 @@ atlas_page_close :: proc() {
 }
 
 atlas_term_rect :: proc() -> (x, y, w, h: f32, ok: bool) {
-	if !atlas_page.laid_out || !state.home_open do return
+	if !atlas_page.laid_out || !state.home_open || atlas_page.tab != .Chat do return
 	d := clay.GetElementData(clay.ID("atlas_term"))
 	if !d.found || d.boundingBox.width < 1 || d.boundingBox.height < 1 do return
 	b := d.boundingBox
 	return b.x, b.y, b.width, b.height, true
 }
 
-// ---- data loading (Memory & Ledger via client_run + jsonguard) ----
+// ---- data loading (via client_run + jsonguard) ----
+
+@(private = "file")
+atlas_ov_reset_arena :: proc() -> runtime.Allocator {
+	if atlas_page.ov_arena_init do virtual.arena_destroy(&atlas_page.ov_arena)
+	_ = virtual.arena_init_growing(&atlas_page.ov_arena)
+	atlas_page.ov_arena_init = true
+	return virtual.arena_allocator(&atlas_page.ov_arena)
+}
 
 @(private = "file")
 atlas_mem_open_reset_arena :: proc() -> runtime.Allocator {
@@ -245,10 +391,139 @@ atlas_led_reset_arena :: proc() -> runtime.Allocator {
 	_ = virtual.arena_init_growing(&atlas_page.led_arena)
 	atlas_page.led_arena_init = true
 	a := virtual.arena_allocator(&atlas_page.led_arena)
-	atlas_page.led_entries = make([dynamic]Atlas_Ledger_Entry, a)
 	atlas_page.led_changes = make([dynamic]Atlas_Ledger_Change, a)
 	atlas_page.led_error = ""
 	return a
+}
+
+@(private = "file")
+atlas_mods_reset_arena :: proc() -> runtime.Allocator {
+	if atlas_page.mods_arena_init do virtual.arena_destroy(&atlas_page.mods_arena)
+	_ = virtual.arena_init_growing(&atlas_page.mods_arena)
+	atlas_page.mods_arena_init = true
+	a := virtual.arena_allocator(&atlas_page.mods_arena)
+	atlas_page.mods = make([dynamic]Atlas_Mod_Row, 0, 0, a)
+	return a
+}
+
+@(private = "file")
+atlas_skills_reset_arena :: proc() -> runtime.Allocator {
+	if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
+	_ = virtual.arena_init_growing(&atlas_page.skills_arena)
+	atlas_page.skills_arena_init = true
+	a := virtual.arena_allocator(&atlas_page.skills_arena)
+	atlas_page.skills = make([dynamic]Atlas_Skill_Row, 0, 0, a)
+	return a
+}
+
+@(private = "file")
+atlas_rules_reset_arena :: proc() -> runtime.Allocator {
+	if atlas_page.rules_arena_init do virtual.arena_destroy(&atlas_page.rules_arena)
+	_ = virtual.arena_init_growing(&atlas_page.rules_arena)
+	atlas_page.rules_arena_init = true
+	a := virtual.arena_allocator(&atlas_page.rules_arena)
+	atlas_page.rule_proposals = make([dynamic]Atlas_Rule_Proposal_Row, 0, 0, a)
+	atlas_page.tracked_rules = make([dynamic]Atlas_Tracked_Rule_Row, 0, 0, a)
+	atlas_page.drift_summary = ""
+	return a
+}
+
+@(private = "file")
+atlas_json_str :: proc(o: json.Object, k: string, a: runtime.Allocator) -> string {
+	if sv, ok := o[k].(json.String); ok do return strings.clone(string(sv), a)
+	return ""
+}
+
+@(private = "file")
+atlas_json_int :: proc(o: json.Object, k: string) -> int {
+	if iv, ok := o[k].(json.Integer); ok do return int(iv)
+	if fv, ok := o[k].(json.Float); ok do return int(fv)
+	return 0
+}
+
+@(private = "file")
+atlas_json_i64 :: proc(o: json.Object, k: string) -> i64 {
+	if iv, ok := o[k].(json.Integer); ok do return i64(iv)
+	if fv, ok := o[k].(json.Float); ok do return i64(fv)
+	return 0
+}
+
+@(private = "file")
+atlas_json_f64 :: proc(o: json.Object, k: string) -> f64 {
+	if fv, ok := o[k].(json.Float); ok do return f64(fv)
+	if iv, ok := o[k].(json.Integer); ok do return f64(iv)
+	return 0
+}
+
+@(private = "file")
+atlas_json_bool :: proc(o: json.Object, k: string) -> bool {
+	if bv, ok := o[k].(json.Boolean); ok do return bool(bv)
+	return false
+}
+
+atlas_refresh_all :: proc() {
+	atlas_overview_refresh()
+	atlas_mods_refresh()
+	atlas_rules_refresh()
+	atlas_skills_refresh()
+	atlas_ledger_refresh()
+}
+
+atlas_overview_refresh :: proc() {
+	a := atlas_ov_reset_arena()
+	ov := Atlas_Overview_Data{loaded = true}
+	r := client_run(core.Atlas_Overview{})
+	if !r.ok || r.data == "" {
+		atlas_page.overview = ov
+		return
+	}
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if jerr != nil {
+		atlas_page.overview = ov
+		return
+	}
+	root, rok := v.(json.Object)
+	if !rok {
+		atlas_page.overview = ov
+		return
+	}
+	ov.pending_mods = atlas_json_int(root, "pending_mods")
+	ov.pending_rules = atlas_json_int(root, "pending_rules")
+	ov.draft_skills = atlas_json_int(root, "draft_skills")
+	ov.total_pending = atlas_json_int(root, "total_pending")
+	if b, ok := root["review_budget"].(json.Object); ok {
+		ov.budget_used_24h = atlas_json_int(b, "used_24h")
+		ov.budget_daily_limit = atlas_json_int(b, "daily_limit")
+		ov.budget_remaining = atlas_json_int(b, "remaining")
+	}
+	if rc, ok := root["review_circuit"].(json.Object); ok {
+		ov.rev_tripped = atlas_json_bool(rc, "tripped")
+		ov.rev_undo_rate = atlas_json_f64(rc, "undo_rate")
+		ov.rev_total = atlas_json_int(rc, "total_agent_changes")
+		ov.rev_reverted = atlas_json_int(rc, "reverted_changes")
+	}
+	if mc, ok := root["mod_circuit"].(json.Object); ok {
+		ov.mod_tripped = atlas_json_bool(mc, "tripped")
+		ov.mod_undo_rate = atlas_json_f64(mc, "undo_rate")
+		ov.mod_total = atlas_json_int(mc, "total_changes")
+		ov.mod_reverted = atlas_json_int(mc, "reverted_changes")
+	}
+	if m, ok := root["memory"].(json.Object); ok {
+		ov.mem_indexing = atlas_json_bool(m, "indexing")
+		ov.mem_docs = atlas_json_int(m, "docs")
+		ov.mem_chunks = atlas_json_int(m, "chunks")
+		ov.mem_db_bytes = atlas_json_i64(m, "db_bytes")
+	}
+	if p, ok := root["paths"].(json.Object); ok {
+		ov.user_md = atlas_json_str(p, "user_md", a)
+		ov.memory_md = atlas_json_str(p, "memory_md", a)
+		ov.forgotten_md = atlas_json_str(p, "forgotten_md", a)
+		ov.review_prompt_md = atlas_json_str(p, "review_prompt_md", a)
+		ov.curator_report_md = atlas_json_str(p, "curator_report_md", a)
+		ov.mods_dir = atlas_json_str(p, "mods_dir", a)
+	}
+	atlas_page.overview = ov
+	app.redraw = true
 }
 
 atlas_memory_do_search :: proc() {
@@ -259,7 +534,7 @@ atlas_memory_do_search :: proc() {
 		app.redraw = true
 		return
 	}
-	r := client_run(core.Memory_Search{query = q, limit = 20})
+	r := client_run(core.Memory_Search{query = q, limit = 25})
 	if !r.ok {
 		atlas_page.mem_error = strings.clone(r.error != "" ? r.error : "search failed", a)
 		app.redraw = true
@@ -277,24 +552,18 @@ atlas_memory_do_search :: proc() {
 		app.redraw = true
 		return
 	}
-	if note, nok := root["note"].(json.String); nok {
-		atlas_page.mem_note = strings.clone(string(note), a)
-	}
+	atlas_page.mem_note = atlas_json_str(root, "note", a)
 	if hits, hok := root["hits"].(json.Array); hok {
 		for item in hits {
 			o, ook := item.(json.Object)
 			if !ook do continue
-			get_s :: proc(o: json.Object, k: string, a: runtime.Allocator) -> string {
-				if sv, ok := o[k].(json.String); ok do return strings.clone(string(sv), a)
-				return ""
-			}
 			append(&atlas_page.mem_hits, Atlas_Mem_Hit {
-				id      = get_s(o, "id", a),
-				kind    = get_s(o, "kind", a),
-				harness = get_s(o, "harness", a),
-				date    = get_s(o, "date", a),
-				title   = get_s(o, "title", a),
-				excerpt = get_s(o, "excerpt", a),
+				id      = atlas_json_str(o, "id", a),
+				kind    = atlas_json_str(o, "kind", a),
+				harness = atlas_json_str(o, "harness", a),
+				date    = atlas_json_str(o, "date", a),
+				title   = atlas_json_str(o, "title", a),
+				excerpt = atlas_json_str(o, "excerpt", a),
 			})
 		}
 	}
@@ -364,46 +633,22 @@ atlas_ledger_refresh :: proc() {
 		app.redraw = true
 		return
 	}
-	get_s :: proc(o: json.Object, k: string, a: runtime.Allocator) -> string {
-		if sv, ok := o[k].(json.String); ok do return strings.clone(string(sv), a)
-		return ""
-	}
-	if entries, eok := root["entries"].(json.Array); eok {
-		for item in entries {
-			o, ook := item.(json.Object)
-			if !ook do continue
-			ts: i64 = 0
-			if tv, tok := o["ts"].(json.Integer); tok do ts = i64(tv)
-			append(&atlas_page.led_entries, Atlas_Ledger_Entry {
-				id     = get_s(o, "id", a),
-				kind   = get_s(o, "kind", a),
-				status = get_s(o, "status", a),
-				who    = get_s(o, "who", a),
-				why    = get_s(o, "why", a),
-				ts     = ts,
-			})
-		}
-	}
 	if changes, cok := root["changes"].(json.Array); cok {
 		for item in changes {
 			o, ook := item.(json.Object)
 			if !ook do continue
 			cid: u64 = 0
 			if cv, ok := o["change_id"].(json.Integer); ok && cv > 0 do cid = u64(cv)
-			ts: i64 = 0
-			if tv, ok := o["ts"].(json.Integer); ok do ts = i64(tv)
-			undoable := false
-			if uv, ok := o["undoable"].(json.Boolean); ok do undoable = bool(uv)
 			append(&atlas_page.led_changes, Atlas_Ledger_Change {
 				change_id    = cid,
-				entry_id     = get_s(o, "entry_id", a),
-				kind         = get_s(o, "kind", a),
-				action       = get_s(o, "action", a),
-				who          = get_s(o, "who", a),
-				why          = get_s(o, "why", a),
-				diff_summary = get_s(o, "diff_summary", a),
-				ts           = ts,
-				undoable     = undoable,
+				entry_id     = atlas_json_str(o, "entry_id", a),
+				kind         = atlas_json_str(o, "kind", a),
+				action       = atlas_json_str(o, "action", a),
+				who          = atlas_json_str(o, "who", a),
+				why          = atlas_json_str(o, "why", a),
+				diff_summary = atlas_json_str(o, "diff_summary", a),
+				ts           = atlas_json_i64(o, "ts"),
+				undoable     = atlas_json_bool(o, "undoable"),
 			})
 		}
 	}
@@ -413,51 +658,41 @@ atlas_ledger_refresh :: proc() {
 atlas_ledger_check :: proc() {
 	r := client_run(core.Ledger_Check{})
 	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Integrity check failed")
+		toast_show(r.error != "" ? r.error : "Integrity check failed", err = true)
 		return
 	}
 	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
 	if jerr == nil {
 		if root, rok := v.(json.Object); rok {
-			checked := 0
-			clean := 0
-			if cv, ok := root["checked"].(json.Integer); ok do checked = int(cv)
-			if cl, ok := root["clean"].(json.Integer); ok do clean = int(cl)
+			checked := atlas_json_int(root, "checked")
+			clean := atlas_json_int(root, "clean")
 			oob := max(0, checked - clean)
 			atlas_page.led_oob_count = oob
 			atlas_page.led_checked = true
 			if oob == 0 {
 				toast_show(fmt.tprintf("Integrity OK (%d checked)", checked))
 			} else {
-				toast_show(fmt.tprintf("%d out-of-band edit(s) found", oob))
+				toast_show(fmt.tprintf("%d out-of-band edit(s) found", oob), err = true)
 			}
 		}
 	}
 	atlas_ledger_refresh()
+	atlas_overview_refresh()
 }
 
 atlas_ledger_undo :: proc(change_id: u64) {
 	r := client_run(core.Ledger_Undo{change_id = change_id})
 	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Undo failed")
+		toast_show(r.error != "" ? r.error : "Undo failed", err = true)
 		return
 	}
 	toast_show(fmt.tprintf("Reverted change #%d", change_id))
-	atlas_ledger_refresh()
-}
-
-@(private = "file")
-atlas_mods_reset_arena :: proc() -> runtime.Allocator {
-	if atlas_page.mods_arena_init do virtual.arena_destroy(&atlas_page.mods_arena)
-	_ = virtual.arena_init_growing(&atlas_page.mods_arena)
-	atlas_page.mods_arena_init = true
-	a := virtual.arena_allocator(&atlas_page.mods_arena)
-	atlas_page.mods = make([dynamic]Atlas_Mod_Row, 0, 0, a)
-	return a
+	atlas_refresh_all()
 }
 
 atlas_mods_refresh :: proc() {
 	a := atlas_mods_reset_arena()
+	atlas_page.mods_loaded = true
 	r := client_run(core.Mod_List{})
 	if !r.ok || r.data == "" do return
 	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
@@ -481,19 +716,196 @@ atlas_mods_refresh :: proc() {
 	for item in arr {
 		o, ook := item.(json.Object)
 		if !ook do continue
-		row: Atlas_Mod_Row
-		if s, ok := o["id"].(json.String); ok do row.id = strings.clone(string(s), a)
-		if s, ok := o["name"].(json.String); ok do row.name = strings.clone(string(s), a)
-		if s, ok := o["version"].(json.String); ok do row.version = strings.clone(string(s), a)
-		if s, ok := o["status"].(json.String); ok do row.status = strings.clone(string(s), a)
-		if s, ok := o["hold"].(json.String); ok do row.hold = strings.clone(string(s), a)
-		if s, ok := o["hash"].(json.String); ok do row.hash = strings.clone(string(s), a)
-		if s, ok := o["host_mode"].(json.String); ok do row.host_mode = strings.clone(string(s), a)
-		if s, ok := o["last_error"].(json.String); ok do row.last_error = strings.clone(string(s), a)
-		if n, ok := o["errors"].(json.Integer); ok do row.errors = int(n)
-		row.caps = join_caps(o["caps"], a)
-		row.pending_caps = join_caps(o["pending_caps"], a)
+		row := Atlas_Mod_Row {
+			id           = atlas_json_str(o, "id", a),
+			name         = atlas_json_str(o, "name", a),
+			version      = atlas_json_str(o, "version", a),
+			description  = atlas_json_str(o, "description", a),
+			claim        = atlas_json_str(o, "claim", a),
+			metric       = atlas_json_str(o, "metric", a),
+			status       = atlas_json_str(o, "status", a),
+			hold         = atlas_json_str(o, "hold", a),
+			hash         = atlas_json_str(o, "hash", a),
+			host_mode    = atlas_json_str(o, "host_mode", a),
+			last_error   = atlas_json_str(o, "last_error", a),
+			errors       = atlas_json_int(o, "errors"),
+			caps         = join_caps(o["caps"], a),
+			pending_caps = join_caps(o["pending_caps"], a),
+		}
 		append(&atlas_page.mods, row)
+	}
+}
+
+atlas_skills_refresh :: proc() {
+	a := atlas_skills_reset_arena()
+	atlas_page.skills_loaded = true
+	r := client_run(core.Skill_List{})
+	if !r.ok || r.data == "" do return
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if jerr != nil do return
+	root, rok := v.(json.Object)
+	if !rok do return
+	arr, aok := root["skills"].(json.Array)
+	if !aok do return
+	for item in arr {
+		o, ook := item.(json.Object)
+		if !ook do continue
+		append(&atlas_page.skills, Atlas_Skill_Row {
+			name        = atlas_json_str(o, "name", a),
+			description = atlas_json_str(o, "description", a),
+			status      = atlas_json_str(o, "status", a),
+			created_by  = atlas_json_str(o, "created_by", a),
+			path        = atlas_json_str(o, "path", a),
+			version     = atlas_json_int(o, "version"),
+			usage_count = atlas_json_int(o, "usage_count"),
+			locked      = atlas_json_bool(o, "locked"),
+			pinned      = atlas_json_bool(o, "pinned"),
+		})
+	}
+}
+
+atlas_rules_refresh :: proc() {
+	a := atlas_rules_reset_arena()
+	atlas_page.rules_loaded = true
+	r := client_run(core.Rule_List{})
+	if !r.ok || r.data == "" do return
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+	if jerr != nil do return
+	root, rok := v.(json.Object)
+	if !rok do return
+	join_lines :: proc(val: json.Value, prefix: string, b: ^strings.Builder) {
+		arr, ok := val.(json.Array)
+		if !ok do return
+		for item in arr {
+			s, sok := item.(json.String)
+			if !sok do continue
+			if strings.builder_len(b^) > 0 do strings.write_string(b, "  ")
+			strings.write_string(b, prefix)
+			strings.write_string(b, strings.trim_space(string(s)))
+		}
+	}
+	if props, pok := root["proposals"].(json.Array); pok {
+		for item in props {
+			o, ook := item.(json.Object)
+			if !ook do continue
+			sb := strings.builder_make(context.temp_allocator)
+			join_lines(o["add_lines"], "+ ", &sb)
+			join_lines(o["remove_lines"], "- ", &sb)
+			append(&atlas_page.rule_proposals, Atlas_Rule_Proposal_Row {
+				id               = atlas_json_str(o, "id", a),
+				status           = atlas_json_str(o, "status", a),
+				target_kind      = atlas_json_str(o, "target_kind", a),
+				target_file      = atlas_json_str(o, "target_file", a),
+				rel_key          = atlas_json_str(o, "rel_key", a),
+				summary          = strings.clone(strings.to_string(sb), a),
+				why              = atlas_json_str(o, "why", a),
+				evidence         = atlas_json_str(o, "evidence", a),
+				target_friction  = atlas_json_str(o, "target_friction", a),
+				safety_loosening = atlas_json_bool(o, "safety_loosening"),
+				line_delta       = atlas_json_int(o, "line_delta"),
+				created_ts       = atlas_json_i64(o, "created_ts"),
+			})
+		}
+	}
+	if rules, rok2 := root["rules"].(json.Array); rok2 {
+		for item in rules {
+			o, ook := item.(json.Object)
+			if !ook do continue
+			sb := strings.builder_make(context.temp_allocator)
+			line_cnt := 0
+			if la, lok := o["lines"].(json.Array); lok {
+				line_cnt = len(la)
+				join_lines(o["lines"], "", &sb)
+			}
+			append(&atlas_page.tracked_rules, Atlas_Tracked_Rule_Row {
+				rule_id         = atlas_json_str(o, "rule_id", a),
+				target_kind     = atlas_json_str(o, "target_kind", a),
+				target_file     = atlas_json_str(o, "target_file", a),
+				rel_key         = atlas_json_str(o, "rel_key", a),
+				summary         = strings.clone(strings.to_string(sb), a),
+				target_friction = atlas_json_str(o, "target_friction", a),
+				baseline_rate   = atlas_json_f64(o, "baseline_rate"),
+				current_rate    = atlas_json_f64(o, "current_rate"),
+				status          = atlas_json_str(o, "status", a),
+				line_count      = line_cnt,
+			})
+		}
+	}
+}
+
+atlas_drift_lint_run :: proc() {
+	r := client_run(core.Rule_Drift_Lint{})
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Drift lint failed", err = true)
+		return
+	}
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+	if jerr == nil {
+		if root, rok := v.(json.Object); rok {
+			scanned := atlas_json_int(root, "files_scanned")
+			warns := atlas_json_int(root, "warning_count")
+			msg := warns == 0 ? fmt.tprintf("Drift lint clean (%d files scanned)", scanned) : fmt.tprintf("Drift lint: %d warning(s) across %d files", warns, scanned)
+			if atlas_page.rules_arena_init {
+				atlas_page.drift_summary = strings.clone(msg, virtual.arena_allocator(&atlas_page.rules_arena))
+			}
+			toast_show(msg, err = warns > 0)
+		}
+	}
+	app.redraw = true
+}
+
+atlas_curator_run :: proc() {
+	r := client_run(core.Curator_Report{apply_archival = false})
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Curator report failed", err = true)
+		return
+	}
+	msg := "Curator report generated"
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+	if jerr == nil {
+		if root, rok := v.(json.Object); rok {
+			if ss, sok := root["skills_summary"].(json.Object); sok {
+				stale := atlas_json_int(ss, "stale_candidates")
+				msg = fmt.tprintf("Curator report ready (%d stale skill candidate(s))", stale)
+			}
+		}
+	}
+	toast_show(msg)
+	atlas_overview_refresh()
+	app.redraw = true
+}
+
+atlas_review_run :: proc() {
+	r := client_run(core.Review_Run{})
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Session review failed", err = true)
+		return
+	}
+	msg := "Session review complete"
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+	if jerr == nil {
+		if root, rok := v.(json.Object); rok {
+			if atlas_json_bool(root, "skipped") {
+				reason := atlas_json_str(root, "skip_reason", context.temp_allocator)
+				msg = reason != "" ? fmt.tprintf("Review skipped: %s", reason) : "Review skipped"
+			} else if atlas_json_bool(root, "launched") {
+				msg = "Session review launched"
+			}
+		}
+	}
+	toast_show(msg)
+	atlas_overview_refresh()
+	app.redraw = true
+}
+
+@(private = "file")
+atlas_open_file_path :: proc(path: string) {
+	if path == "" do return
+	r := client_call(core.Open_File{path = path})
+	if r.ok {
+		atlas_page_close()
+	} else {
+		toast_show(r.error != "" ? r.error : "Could not open file", err = true)
 	}
 }
 
@@ -516,6 +928,20 @@ atlas_rel_ts :: proc(ts: i64) -> string {
 }
 
 @(private = "file")
+atlas_fmt_bytes :: proc(n: i64) -> string {
+	if n <= 0 do return "0 B"
+	if n < 1024 do return fmt.tprintf("%d B", n)
+	if n < 1024 * 1024 do return fmt.tprintf("%.1f KB", f64(n) / 1024.0)
+	return fmt.tprintf("%.1f MB", f64(n) / (1024.0 * 1024.0))
+}
+
+@(private = "file")
+atlas_fmt_tokens :: proc(n: int) -> string {
+	if n >= 1000 do return fmt.tprintf("%.1fk", f64(n) / 1000.0)
+	return fmt.tprintf("%d", n)
+}
+
+@(private = "file")
 atlas_status_text :: proc() -> (string, core.Rgba) {
 	th := theme()
 	ht := core.home_tab()
@@ -530,9 +956,18 @@ atlas_status_text :: proc() -> (string, core.Rgba) {
 }
 
 @(private = "file")
-atlas_effective_dial :: proc() -> core.Safety_Dial {
-	// Show the shared dial level when all three match, or Atlas_Memory as primary.
-	return state.settings.dial_atlas_memory
+atlas_pending_count :: proc() -> int {
+	return state.atlas_pending + atlas_page.overview.draft_skills
+}
+
+@(private = "file")
+atlas_is_indexing :: proc() -> bool {
+	return state.memory_indexing || atlas_page.overview.mem_indexing
+}
+
+@(private = "file")
+atlas_mod_is_pending :: proc(m: Atlas_Mod_Row) -> bool {
+	return m.status == "pending_approval" || m.pending_caps != "" || m.status == "out_of_band"
 }
 
 @(private = "file")
@@ -561,19 +996,117 @@ atlas_pill_btn :: proc(id: clay.ElementId, label: string, hit: Hit_Atlas, active
 	}
 }
 
-// ---- layout ----
+@(private = "file")
+atlas_badge :: proc(label: string, col: core.Rgba) {
+	if clay.UI()({
+		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(18))}, padding = {pu(SP_1 + 2), pu(SP_1 + 2), 0, 0}, childAlignment = {y = .Center}},
+		backgroundColor = cc(with_alpha(col, 0.16)),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+	}) {
+		clay.TextDynamic(label, txt(col, FONT_UI_SMALL))
+	}
+}
+
+@(private = "file")
+atlas_meter_bar :: proc(pct: f32, col: core.Rgba) {
+	th := theme()
+	frac := clamp(pct, 0, 1)
+	if clay.UI()({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(5))}, layoutDirection = .LeftToRight},
+		backgroundColor = cc(mix(th.bg_panel, th.text, 0.10)),
+		cornerRadius = clay.CornerRadiusAll(px(3)),
+	}) {
+		if frac > 0.005 {
+			if clay.UI()({
+				layout = {sizing = {clay.SizingPercent(frac), clay.SizingGrow()}},
+				backgroundColor = cc(col),
+				cornerRadius = clay.CornerRadiusAll(px(3)),
+			}) {}
+		}
+	}
+}
+
+// ---- dedicated Atlas right sidebar card (called from right_column in ui.odin) ----
+
+atlas_sidebar_health_card :: proc(w: f32) {
+	th := theme()
+	ov := &atlas_page.overview
+	inner := max(f32(80), w - px(2 * SP_2))
+	pending := atlas_pending_count()
+	indexing := atlas_is_indexing()
+
+	if clay.UI(clay.ID("atlas_health_card"))({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
+		backgroundColor = cc(th.bg_elevated),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(pending > 0 ? with_alpha(th.waiting, 0.65) : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		// Row 1: Header + clickable Pending Approvals badge -> jumps to Inbox
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			clay.TextDynamic(clip("ATLAS HEALTH", max(f32(40), inner - px(80)), WEIGHT_HEADER), txt(th.text_muted, WEIGHT_HEADER))
+			spacer()
+			bid := clay.ID("atlas_sb_pending")
+			hov := atlas_hovered({what = .Open_Inbox})
+			p_label := pending > 0 ? fmt.tprintf("%d pending", pending) : "All clear"
+			p_bg := pending > 0 ? with_alpha(th.waiting, hov ? 0.30 : 0.20) : with_alpha(th.done, hov ? 0.24 : 0.14)
+			p_fg := pending > 0 ? th.waiting : th.done
+			if clay.UI(bid)({
+				layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(20))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+				backgroundColor = cc(p_bg),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			}) {
+				clay.TextDynamic(p_label, txt(p_fg, FONT_UI_SMALL | FONT_BOLD))
+			}
+		}
+
+		// Row 2: Learning / Mods ON/OFF + Safety Dial summary
+		learn_s := state.settings.learning_paused ? "Paused" : (state.settings.atlas_learns ? "ON" : "OFF")
+		mods_s := state.settings.mods_paused ? "Paused" : (state.settings.mods_enabled ? "ON" : "OFF")
+		dial_s := core.SAFETY_DIAL_NAMES[core.safety_dial_of(.Atlas_Memory)]
+		summary := fmt.tprintf("Learn: %s · Mods: %s · %s", learn_s, mods_s, dial_s)
+		paused_any := state.settings.learning_paused || state.settings.mods_paused
+		clay.TextDynamic(clip(summary, inner, FONT_UI_SMALL), txt(paused_any ? th.waiting : th.text_secondary, FONT_UI_SMALL))
+
+		// Row 3: 24h Review Token Budget bar
+		limit := ov.budget_daily_limit > 0 ? ov.budget_daily_limit : 50_000
+		used := ov.budget_used_24h
+		bfrac := f32(used) / f32(max(limit, 1))
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+				clay.TextDynamic(clip("24h Review Budget", max(f32(40), inner - px(72)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+				spacer()
+				clay.TextDynamic(fmt.tprintf("%s / %s", atlas_fmt_tokens(used), atlas_fmt_tokens(limit)), txt(bfrac >= 0.9 ? th.waiting : th.text_secondary, FONT_UI_SMALL))
+			}
+			atlas_meter_bar(bfrac, bfrac >= 0.9 ? th.waiting : th.accent)
+		}
+
+		// Row 4: 7-day Undo Breaker meter (X% / 30%)
+		worst_rate := max(ov.rev_undo_rate, ov.mod_undo_rate)
+		tripped := ov.rev_tripped || ov.mod_tripped
+		pct_i := int(worst_rate * 100.0 + 0.5)
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+				clay.TextDynamic(clip("7d Undo Breaker", max(f32(40), inner - px(66)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+				spacer()
+				u_txt := tripped ? fmt.tprintf("%d%% TRIPPED", pct_i) : fmt.tprintf("%d%% / 30%%", pct_i)
+				clay.TextDynamic(u_txt, txt(tripped ? th.error : (pct_i >= 20 ? th.waiting : th.text_secondary), FONT_UI_SMALL))
+			}
+			atlas_meter_bar(f32(worst_rate / 0.30), tripped ? th.error : (pct_i >= 20 ? th.waiting : th.done))
+		}
+
+		// Row 5: Memory Index status
+		mem_line := indexing ? "Memory: Indexing…" : fmt.tprintf("Memory: %d docs · %d chunks · %s", ov.mem_docs, ov.mem_chunks, atlas_fmt_bytes(ov.mem_db_bytes))
+		clay.TextDynamic(clip(mem_line, inner, FONT_UI_SMALL), txt(indexing ? th.accent : th.text_muted, FONT_UI_SMALL))
+	}
+}
+
+// ---- full-width centre layout ----
 
 atlas_page_layout :: proc() {
 	atlas_page.laid_out = true
-	if !atlas_page.led_loaded {
-		atlas_ledger_refresh()
-	}
 	th := theme()
 	centre_w := centre_width()
-	show_inspector := atlas_page.inspector_open && centre_w >= px(640)
-	if !show_inspector {
-		atlas_clear_atlas_focus()
-	}
+	content_w := max(f32(200), centre_w - px(2 * SP_4))
 
 	if clay.UI(clay.ID("atlas_page"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
@@ -581,13 +1114,11 @@ atlas_page_layout :: proc() {
 	}) {
 		atlas_header_layout(centre_w)
 		atlas_notes_warning(centre_w)
-		if clay.UI(clay.ID("atlas_body"))({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight},
-		}) {
-			// Main left/centre pane: Atlas terminal (~60% when inspector open, 100% otherwise)
-			term_sizing := show_inspector ? clay.SizingPercent(0.60) : clay.SizingGrow()
+		atlas_tabs_bar_layout(centre_w)
+
+		if atlas_page.tab == .Chat {
 			if clay.UI(clay.ID("atlas_term_wrap"))({
-				layout = {sizing = {term_sizing, clay.SizingGrow()}, layoutDirection = .TopToBottom},
+				layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
 				backgroundColor = cc(th.bg_app),
 			}) {
 				if clay.UI(clay.ID("atlas_term"))({
@@ -615,11 +1146,19 @@ atlas_page_layout :: proc() {
 					}
 				}
 			}
-
-			// Right companion inspector (~40%)
-			if show_inspector {
-				insp_w := centre_w * 0.40
-				atlas_inspector_layout(insp_w)
+		} else {
+			if clay.UI(clay.ID("atlas_tab_scroll"))({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_3), layoutDirection = .TopToBottom},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				#partial switch atlas_page.tab {
+				case .Inbox:          atlas_tab_inbox(content_w)
+				case .Memory:         atlas_tab_memory(content_w)
+				case .Skills_Rules:   atlas_tab_skills_rules(content_w)
+				case .Mods:           atlas_tab_mods(content_w)
+				case .Jobs:           atlas_tab_jobs(content_w)
+				case .History_Safety: atlas_tab_history_safety(content_w)
+				}
 			}
 		}
 	}
@@ -630,8 +1169,6 @@ atlas_header_layout :: proc(avail_w: f32) {
 	th := theme()
 	ht := core.home_tab()
 	status, scol := atlas_status_text()
-	wide := avail_w >= px(820)
-	medium := avail_w >= px(600)
 
 	if clay.UI(clay.ID("atlas_head"))({
 		clip = {horizontal = true},
@@ -647,64 +1184,13 @@ atlas_header_layout :: proc(avail_w: f32) {
 		avatar(AVATAR)
 		clay.TextDynamic(core.agent_name(), txt(th.text, WEIGHT_BOLD))
 		if ht != nil && ht.agent == .Working do status_mark_el({dot = .Running, progress = -1})
-		if status != "" {
-			if clay.UI()({
-				layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(20))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-				backgroundColor = cc(with_alpha(scol, 0.14)),
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-			}) {
-				clay.TextDynamic(status, txt(scol, FONT_UI_SMALL))
-			}
-		}
+		if status != "" do atlas_badge(status, scol)
 
 		spacer()
 
-		// Quick Safety Dial segmented pill (Strict | Balanced | Free)
-		if medium {
-			cur_dial := atlas_effective_dial()
-			if clay.UI(clay.ID("atlas_dial_seg"))({
-				layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(TAB_H - 2))}, padding = clay.PaddingAll(pu(2)), childGap = pu(2), childAlignment = {y = .Center}},
-				backgroundColor = cc(th.bg_field),
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-			}) {
-				dials := [3]struct{ level: core.Safety_Dial, label: string }{
-					{.Strict, "Strict"},
-					{.Balanced, "Balanced"},
-					{.Free, "Free"},
-				}
-				for d, i in dials {
-					did := clay.ID("atlas_dial", u32(i))
-					on := cur_dial == d.level
-					hov := atlas_hovered({what = .Dial_All, idx = int(d.level)})
-					bg := on ? cc(th.accent) : (hov ? cc(mix(th.bg_field, th.text, TINT_BUTTON)) : clay.Color{})
-					fg := on ? th.text_on_accent : (hov ? th.text : th.text_muted)
-					if clay.UI(did)({
-						layout = {sizing = {clay.SizingFit(), clay.SizingGrow()}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {x = .Center, y = .Center}},
-						backgroundColor = bg,
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-					}) {
-						clay.TextDynamic(d.label, txt(fg, FONT_UI_SMALL))
-					}
-				}
-			}
-		}
-
-		// Quick Pause Learning / Pause Mods pills
-		if wide {
-			lp := state.settings.learning_paused
-			mp := state.settings.mods_paused
-			atlas_pill_btn(clay.ID("atlas_pause_learn"), lp ? "Learning Paused" : "Pause Learning", {what = .Pause_Learning}, active = lp, warn = lp)
-			atlas_pill_btn(clay.ID("atlas_pause_mods"), mp ? "Mods Paused" : "Pause Mods", {what = .Pause_Mods}, active = mp, warn = mp)
-		}
-
-		// Model picker & Start/Restart
 		atlas_pill_btn(clay.ID("atlas_model"), "Model", {what = .Model})
 		atlas_pill_btn(clay.ID("atlas_restart"), agent_running() ? "Restart" : "Start", {what = agent_running() ? .Restart : .Start})
 
-		// Inspector panel toggle
-		atlas_pill_btn(clay.ID("atlas_insp_toggle"), atlas_page.inspector_open ? "Hide Panel" : "Panel", {what = .Toggle_Inspector}, active = atlas_page.inspector_open)
-
-		// Close button
 		cid := clay.ID("atlas_close")
 		cbg, cem := overlay(cid, false, atlas_hovered({what = .Close}))
 		if clay.UI(cid)({
@@ -713,6 +1199,52 @@ atlas_header_layout :: proc(avail_w: f32) {
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		}) {
 			clay.Text("×", txt(mix(th.text_muted, th.text, cem)))
+		}
+	}
+}
+
+@(private = "file")
+atlas_tabs_bar_layout :: proc(avail_w: f32) {
+	th := theme()
+	pending := atlas_pending_count()
+	per_tab := max(f32(42), (avail_w - px(2 * SP_3 + 6 * SP_1)) / f32(len(Atlas_Tab)))
+
+	if clay.UI(clay.ID("atlas_tabs"))({
+		clip = {horizontal = true},
+		layout = {
+			sizing = {clay.SizingGrow(), clay.SizingFixed(px(TAB_STRIP_H))},
+			padding = {pu(SP_3), pu(SP_3), pu(SP_1), pu(SP_1)},
+			childGap = pu(SP_1),
+			childAlignment = {y = .Center},
+		},
+		backgroundColor = cc(th.bg_panel),
+		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
+	}) {
+		for tab in Atlas_Tab {
+			tid := clay.ID("atlas_tab", u32(tab))
+			on := atlas_page.tab == tab
+			hov := atlas_hovered({what = .Tab, idx = int(tab)})
+			bg := on ? cc(mix(th.bg_elevated, th.text, TINT_SEGMENT)) : (hov ? cc(mix(th.bg_panel, th.text, TINT_BUTTON)) : clay.Color{})
+			fg := on ? th.text : (hov ? th.text_secondary : th.text_muted)
+			show_badge := tab == .Inbox && pending > 0
+			badge_s := show_badge ? (pending > 99 ? "99+" : fmt.tprint(pending)) : ""
+			label_max := show_badge ? max(f32(28), per_tab - px(26)) : per_tab
+			if clay.UI(tid)({
+				layout = {sizing = {clay.SizingFit(), clay.SizingGrow()}, padding = {pu(SP_2 + 2), pu(SP_2 + 2), 0, 0}, childGap = pu(SP_1), childAlignment = {x = .Center, y = .Center}},
+				backgroundColor = bg,
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			}) {
+				clay.TextDynamic(clip(ATLAS_TAB_LABELS[tab], label_max, FONT_UI_SMALL), txt(fg, on ? WEIGHT_BOLD : FONT_UI_SMALL))
+				if show_badge {
+					if clay.UI()({
+						layout = {sizing = {clay.SizingFit({min = px(16)}), clay.SizingFixed(px(16))}, padding = {pu(4), pu(4), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+						backgroundColor = cc(th.waiting),
+						cornerRadius = clay.CornerRadiusAll(px(8)),
+					}) {
+						clay.TextDynamic(badge_s, {textColor = cc(th.bg_app), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
+					}
+				}
+			}
 		}
 	}
 }
@@ -735,56 +1267,129 @@ atlas_notes_warning :: proc(avail_w: f32) {
 	}
 }
 
+// ---- Tab 2: Inbox ("Needs Your Review") ----
+
 @(private = "file")
-atlas_inspector_layout :: proc(insp_w: f32) {
+atlas_tab_inbox :: proc(w: f32) {
 	th := theme()
-	content_w := max(f32(160), insp_w - px(2 * SP_3))
-	if clay.UI(clay.ID("atlas_inspector"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
-		backgroundColor = cc(th.bg_panel),
-		border = {color = cc(th.border), width = {left = pu(core.BORDER_W)}},
-	}) {
-		// 4 companion tabs
-		if clay.UI(clay.ID("atlas_insp_tabs"))({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(TAB_STRIP_H - 2))}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childGap = pu(SP_1), childAlignment = {y = .Center}},
-			border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
+	ov := &atlas_page.overview
+
+	// Count pending items in each category
+	pending_mods := 0
+	for m in atlas_page.mods do if atlas_mod_is_pending(m) do pending_mods += 1
+	pending_rules := 0
+	for p in atlas_page.rule_proposals do if p.status == "pending" do pending_rules += 1
+	draft_skills := 0
+	for sk in atlas_page.skills do if sk.status == "draft" do draft_skills += 1
+	total_queue := pending_mods + pending_rules + draft_skills
+
+	// Header row
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		clay.Text("Needs Your Review", txt(th.text, WEIGHT_BOLD))
+		if total_queue > 0 do atlas_badge(fmt.tprintf("%d waiting", total_queue), th.waiting)
+		spacer()
+		atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
+	}
+
+	if total_queue == 0 {
+		if clay.UI(clay.ID("atlas_inbox_empty"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_1), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
+			backgroundColor = cc(th.bg_elevated),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 		}) {
-			for tab in Atlas_Tab {
-				tid := clay.ID("atlas_tab", u32(tab))
-				on := atlas_page.tab == tab
-				hov := atlas_hovered({what = .Tab, idx = int(tab)})
-				bg := on ? cc(mix(th.bg_elevated, th.text, TINT_SEGMENT)) : (hov ? cc(mix(th.bg_panel, th.text, TINT_BUTTON)) : clay.Color{})
-				fg := on ? th.text : (hov ? th.text_secondary : th.text_muted)
-				if clay.UI(tid)({
-					layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childAlignment = {x = .Center, y = .Center}},
-					backgroundColor = bg,
-					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-				}) {
-					clay.TextDynamic(clip(ATLAS_TAB_LABELS[tab], max(f32(36), content_w / 4 - px(SP_1)), FONT_UI_SMALL), txt(fg, FONT_UI_SMALL))
-				}
+			clay.Text("All clear — nothing waiting for your approval", txt(th.text, WEIGHT_BOLD))
+			clay.Text("Pending Lua mods, proposed instruction rules, and draft skills will appear here.", txt(th.text_muted, FONT_UI_SMALL))
+		}
+	} else {
+		// 1. Pending Lua Mods
+		if pending_mods > 0 {
+			clay.Text("Pending Lua Mods", txt(th.text_secondary, WEIGHT_BOLD))
+			for m, i in atlas_page.mods {
+				if !atlas_mod_is_pending(m) do continue
+				atlas_mod_card(m, i, w, "inb")
 			}
 		}
 
-		// Scrollable tab content
-		if clay.UI(clay.ID("atlas_insp_scroll"))({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_3), layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
-			switch atlas_page.tab {
-			case .Memory:      atlas_tab_memory(content_w)
-			case .Changes:     atlas_tab_changes(content_w)
-			case .Jobs:        atlas_tab_jobs(content_w)
-			case .Skills_Mods: atlas_tab_skills_mods(content_w)
+		// 2. Pending Instruction Rules
+		if pending_rules > 0 {
+			clay.Text("Pending Instruction Rules", txt(th.text_secondary, WEIGHT_BOLD))
+			for p, i in atlas_page.rule_proposals {
+				if p.status != "pending" do continue
+				atlas_rule_proposal_card(p, i, w, "inb")
+			}
+		}
+
+		// 3. Draft Skills
+		if draft_skills > 0 {
+			clay.Text("Draft Skills", txt(th.text_secondary, WEIGHT_BOLD))
+			for sk, i in atlas_page.skills {
+				if sk.status != "draft" do continue
+				atlas_skill_card(sk, i, w, "inb")
+			}
+		}
+	}
+
+	// Circuit Breakers & Learning Loop card
+	if clay.UI(clay.ID("atlas_loop_card"))({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
+		backgroundColor = cc(th.bg_elevated),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc((ov.rev_tripped || ov.mod_tripped) ? th.error : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		clay.Text("Circuit Breakers & Learning Loop", txt(th.text, WEIGHT_BOLD))
+
+		if ov.rev_tripped || state.settings.learning_paused {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				msg := ov.rev_tripped ? fmt.tprintf("Learning breaker tripped (%d/%d undone in 7d)", ov.rev_reverted, ov.rev_total) : "Atlas learning is paused"
+				clay.TextDynamic(clip(msg, max(f32(80), w - px(160)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+				spacer()
+				atlas_pill_btn(clay.ID("atlas_inb_res_learn"), "Resume Learning", {what = .Resume_Learning}, active = true, warn = true)
+			}
+		}
+		if ov.mod_tripped || state.settings.mods_paused {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				msg := ov.mod_tripped ? fmt.tprintf("Mod breaker tripped (%d/%d undone in 7d)", ov.mod_reverted, ov.mod_total) : "Lua mods are paused"
+				clay.TextDynamic(clip(msg, max(f32(80), w - px(160)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+				spacer()
+				atlas_pill_btn(clay.ID("atlas_inb_res_mods"), "Resume Mods", {what = .Resume_Mods}, active = true, warn = true)
+			}
+		}
+
+		// 24h Token Budget bar
+		limit := ov.budget_daily_limit > 0 ? ov.budget_daily_limit : 50_000
+		used := ov.budget_used_24h
+		bfrac := f32(used) / f32(max(limit, 1))
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				clay.Text("24h Review Token Budget", txt(th.text_secondary, FONT_UI_SMALL))
+				spacer()
+				clay.TextDynamic(fmt.tprintf("%s / %s tokens (%s remaining)", atlas_fmt_tokens(used), atlas_fmt_tokens(limit), atlas_fmt_tokens(ov.budget_remaining)), txt(th.text_muted, FONT_UI_SMALL))
+			}
+			atlas_meter_bar(bfrac, bfrac >= 0.9 ? th.waiting : th.accent)
+		}
+
+		// Action buttons: Review last session, Open latest curator report, Run Curator report
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			atlas_pill_btn(clay.ID("atlas_inb_review"), "Review last session", {what = .Review_Run}, active = true)
+			atlas_pill_btn(clay.ID("atlas_inb_curator_run"), "Run Curator report", {what = .Curator_Run})
+			if ov.curator_report_md != "" {
+				atlas_pill_btn(clay.ID("atlas_inb_curator_open"), "Open latest report", {what = .Curator_Report_Open})
 			}
 		}
 	}
 }
 
+// ---- Tab 3: Memory ----
+
 @(private = "file")
 atlas_tab_memory :: proc(w: f32) {
 	th := theme()
-	// Search bar + Search & Rebuild buttons
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+	ov := &atlas_page.overview
+	indexing := atlas_is_indexing()
+
+	// Full-width search bar + Search + Rebuild Index
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		focused := state.focus_widget == "atlas_memory_search"
 		if clay.UI(clay.ID("atlas_mem_box"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
@@ -802,21 +1407,35 @@ atlas_tab_memory :: proc(w: f32) {
 			}
 		}
 		atlas_pill_btn(clay.ID("atlas_mem_go"), "Search", {what = .Mem_Search_Go}, active = true)
-	}
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		if atlas_page.mem_note != "" {
-			clay.TextDynamic(clip(atlas_page.mem_note, max(f32(60), w - px(100)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
-		}
-		spacer()
-		atlas_pill_btn(clay.ID("atlas_mem_rebuild"), "Rebuild Index", {what = .Mem_Rebuild})
+		atlas_pill_btn(clay.ID("atlas_mem_rebuild"), indexing ? "Indexing…" : "Rebuild Index", {what = .Mem_Rebuild}, active = indexing)
 	}
 
+	// Quick-open file chips + index stats summary
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		qfiles := [4]struct{ label, path: string }{
+			{"USER.md", ov.user_md},
+			{"MEMORY.md", ov.memory_md},
+			{"FORGOTTEN.md", ov.forgotten_md},
+			{"prompts/review.md", ov.review_prompt_md},
+		}
+		for qf, i in qfiles {
+			if qf.path == "" do continue
+			atlas_pill_btn(clay.ID("atlas_qfile", u32(i)), qf.label, {what = .Quick_File, idx = i})
+		}
+		spacer()
+		stats_s := indexing ? "Indexing…" : fmt.tprintf("%d docs · %d chunks · %s", ov.mem_docs, ov.mem_chunks, atlas_fmt_bytes(ov.mem_db_bytes))
+		clay.TextDynamic(clip(stats_s, max(f32(80), w * 0.4), FONT_UI_SMALL), txt(indexing ? th.accent : th.text_muted, FONT_UI_SMALL))
+	}
+
+	if atlas_page.mem_note != "" {
+		clay.TextDynamic(clip(atlas_page.mem_note, w, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+	}
 	if atlas_page.mem_error != "" {
 		clay.TextDynamic(clip(atlas_page.mem_error, w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 		return
 	}
 	if !atlas_page.mem_searched {
-		clay.Text("Type a query and press Enter or Search to query Atlas's FTS5 memory index.", txt(th.text_muted, FONT_UI_SMALL))
+		clay.Text("Type a query and press Enter or Search to search Atlas's FTS5 memory index.", txt(th.text_muted, FONT_UI_SMALL))
 		return
 	}
 	if len(atlas_page.mem_hits) == 0 {
@@ -829,35 +1448,27 @@ atlas_tab_memory :: proc(w: f32) {
 		open := atlas_page.mem_open_id == hit.id
 		hov := atlas_hovered({what = .Mem_Hit, idx = i})
 		if clay.UI(hid)({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
 			backgroundColor = cc(open || hov ? mix(th.bg_elevated, th.text, TINT_BUTTON_HOVER) : th.bg_elevated),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 			border = {color = cc(open ? th.accent : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 		}) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				tag := hit.harness != "" ? hit.harness : hit.kind
-				if tag != "" {
-					if clay.UI()({
-						layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(18))}, padding = {pu(SP_1 + 2), pu(SP_1 + 2), 0, 0}, childAlignment = {y = .Center}},
-						backgroundColor = cc(with_alpha(th.accent, 0.16)),
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-					}) {
-						clay.TextDynamic(tag, txt(th.accent, FONT_UI_SMALL))
-					}
-				}
+				if tag != "" do atlas_badge(tag, th.accent)
 				if hit.date != "" do clay.TextDynamic(hit.date, txt(th.text_muted, FONT_UI_SMALL))
 				spacer()
 				clay.TextDynamic(open ? "▾" : "▸", txt(th.text_muted, FONT_UI_SMALL))
 			}
 			if hit.title != "" {
-				clay.TextDynamic(clip(hit.title, max(f32(60), w - px(2 * SP_2)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+				clay.TextDynamic(clip(hit.title, max(f32(60), w - px(2 * SP_3)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
 			}
 			if hit.excerpt != "" {
-				ex, _ := wrap_clip(hit.excerpt, max(f32(60), w - px(2 * SP_2)), 3, FONT_UI_SMALL)
+				ex, _ := wrap_clip(hit.excerpt, max(f32(60), w - px(2 * SP_3)), 3, FONT_UI_SMALL)
 				clay.TextDynamic(ex, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 			}
 			if open && atlas_page.mem_open_body != "" {
-				body, _ := wrap_clip(atlas_page.mem_open_body, max(f32(60), w - px(2 * SP_2)), 14, FONT_UI_SMALL)
+				body, _ := wrap_clip(atlas_page.mem_open_body, max(f32(60), w - px(2 * SP_3 + 2 * SP_2)), 18, FONT_UI_SMALL)
 				if clay.UI()({
 					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2))},
 					backgroundColor = cc(th.bg_app),
@@ -870,9 +1481,266 @@ atlas_tab_memory :: proc(w: f32) {
 	}
 }
 
+// ---- Tab 4: Skills & Rules ----
+
 @(private = "file")
-atlas_tab_changes :: proc(w: f32) {
+atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string) {
 	th := theme()
+	is_draft := sk.status == "draft"
+	is_archived := sk.status == "archived"
+	scol := is_draft ? th.waiting : (sk.status == "active" ? th.done : th.text_muted)
+	if clay.UI(clay.ID(fmt.tprintf("atlas_%s_sk", ns), u32(i)))({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+		backgroundColor = cc(th.bg_elevated),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(is_draft ? with_alpha(th.waiting, 0.7) : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			clay.TextDynamic(clip(sk.name, max(f32(60), w - px(160)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+			atlas_badge(sk.status != "" ? sk.status : "draft", scol)
+			spacer()
+			clay.TextDynamic(fmt.tprintf("%d use(s) · v%d", sk.usage_count, sk.version), txt(th.text_muted, FONT_UI_SMALL))
+		}
+		if sk.description != "" {
+			desc, _ := wrap_clip(sk.description, max(f32(60), w - px(2 * SP_2)), 2, FONT_UI_SMALL)
+			clay.TextDynamic(desc, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+		}
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			if is_draft {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_grad", ns), u32(i)), "Graduate", {what = .Skill_Graduate, idx = i}, active = true)
+			}
+			if sk.path != "" {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_open", ns), u32(i)), "Open SKILL.md", {what = .Skill_Open, idx = i})
+			}
+			if !is_archived && !sk.locked {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_arch", ns), u32(i)), "Archive", {what = .Skill_Archive, idx = i})
+			}
+		}
+	}
+}
+
+@(private = "file")
+atlas_rule_proposal_card :: proc(p: Atlas_Rule_Proposal_Row, i: int, w: f32, ns: string) {
+	th := theme()
+	cap_n := p.target_kind == "project" ? 200 : 150
+	if clay.UI(clay.ID(fmt.tprintf("atlas_%s_rp", ns), u32(i)))({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+		backgroundColor = cc(th.bg_elevated),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(p.safety_loosening ? th.error : with_alpha(th.waiting, 0.75)), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			atlas_badge(p.target_kind != "" ? p.target_kind : "global", th.accent)
+			clay.TextDynamic(clip(p.rel_key != "" ? p.rel_key : p.target_file, max(f32(60), w - px(220)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+			if p.safety_loosening do atlas_badge("safety loosening", th.error)
+			spacer()
+			clay.TextDynamic(fmt.tprintf("%+d lines (cap %d)", p.line_delta, cap_n), txt(th.text_muted, FONT_UI_SMALL))
+		}
+		if p.summary != "" {
+			s_txt, _ := wrap_clip(p.summary, max(f32(60), w - px(2 * SP_2)), 3, FONT_UI_SMALL)
+			clay.TextDynamic(s_txt, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+		}
+		rationale := p.why != "" ? p.why : p.evidence
+		if rationale != "" {
+			clay.TextDynamic(clip(rationale, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+		}
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_ok", ns), u32(i)), "Approve", {what = .Rule_Approve, idx = i}, active = true)
+			atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_no", ns), u32(i)), "Reject", {what = .Rule_Reject, idx = i})
+		}
+	}
+}
+
+@(private = "file")
+atlas_tab_skills_rules :: proc(w: f32) {
+	th := theme()
+
+	// Section 1: Shared Skills
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		clay.Text("Shared Skills", txt(th.text, WEIGHT_BOLD))
+		spacer()
+		atlas_pill_btn(clay.ID("atlas_sr_refresh"), "Refresh", {what = .Ledger_Refresh})
+	}
+	if len(atlas_page.skills) == 0 {
+		clay.Text("No shared skills in <notes_root>/skills/ yet.", txt(th.text_muted, FONT_UI_SMALL))
+	} else {
+		for sk, i in atlas_page.skills {
+			atlas_skill_card(sk, i, w, "sr")
+		}
+	}
+
+	// Section 2: Learned Instruction Rules
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		clay.Text("Learned Instruction Rules", txt(th.text, WEIGHT_BOLD))
+		spacer()
+		atlas_pill_btn(clay.ID("atlas_rule_lint"), "Run Drift Lint", {what = .Rule_Drift_Lint})
+		atlas_pill_btn(clay.ID("atlas_rule_prune"), "Check Pruning", {what = .Rule_Prune})
+	}
+	if atlas_page.drift_summary != "" {
+		clay.TextDynamic(clip(atlas_page.drift_summary, w, FONT_UI_SMALL), txt(th.accent, FONT_UI_SMALL))
+	}
+
+	// Pending rule proposals
+	for p, i in atlas_page.rule_proposals {
+		if p.status != "pending" do continue
+		atlas_rule_proposal_card(p, i, w, "sr")
+	}
+
+	// Active/tracked rules
+	if len(atlas_page.tracked_rules) == 0 {
+		clay.Text("No tracked instruction rules yet.", txt(th.text_muted, FONT_UI_SMALL))
+	} else {
+		for tr, i in atlas_page.tracked_rules {
+			cap_n := tr.target_kind == "project" ? 200 : 150
+			scol := tr.status == "active" ? th.done : th.text_muted
+			if clay.UI(clay.ID("atlas_trule", u32(i)))({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+				backgroundColor = cc(th.bg_elevated),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+				border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+			}) {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					atlas_badge(tr.target_kind != "" ? tr.target_kind : "global", th.accent)
+					clay.TextDynamic(clip(tr.rel_key != "" ? tr.rel_key : tr.target_file, max(f32(60), w - px(220)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+					atlas_badge(tr.status != "" ? tr.status : "active", scol)
+					spacer()
+					clay.TextDynamic(fmt.tprintf("%d / %d lines", tr.line_count, cap_n), txt(th.text_muted, FONT_UI_SMALL))
+				}
+				if tr.summary != "" {
+					s_txt, _ := wrap_clip(tr.summary, max(f32(60), w - px(2 * SP_2)), 2, FONT_UI_SMALL)
+					clay.TextDynamic(s_txt, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+				}
+				rate_s := fmt.tprintf("Friction %s: %.0f%% → %.0f%%", tr.target_friction != "" ? tr.target_friction : "rate", tr.baseline_rate * 100.0, tr.current_rate * 100.0)
+				clay.TextDynamic(clip(rate_s, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+			}
+		}
+	}
+}
+
+// ---- Tab 5: Mods ----
+
+@(private = "file")
+atlas_mod_card :: proc(m: Atlas_Mod_Row, i: int, w: f32, ns: string) {
+	th := theme()
+	has_pending := atlas_mod_is_pending(m)
+	blamed := m.status == "disabled_blame" || m.status == "error" || m.status == "out_of_band"
+	bcol := blamed ? th.error : (has_pending ? th.waiting : th.border)
+	scol := blamed ? th.error : (has_pending ? th.waiting : (m.status == "loaded" ? th.done : th.text_muted))
+	if clay.UI(clay.ID(fmt.tprintf("atlas_%s_mod", ns), u32(i)))({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+		backgroundColor = cc(th.bg_elevated),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(bcol), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			title := m.name != "" ? m.name : m.id
+			clay.TextDynamic(clip(title, max(f32(60), w - px(180)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+			status_label := has_pending && m.status != "pending_approval" && m.status != "out_of_band" ? fmt.tprintf("%s (update)", m.status) : m.status
+			atlas_badge(status_label != "" ? status_label : "unknown", scol)
+			spacer()
+			ver_s := fmt.tprintf("v%s · %d err", m.version != "" ? m.version : "0", m.errors)
+			clay.TextDynamic(ver_s, txt(th.text_muted, FONT_UI_SMALL))
+		}
+		caps_s := has_pending && m.pending_caps != "" ? m.pending_caps : m.caps
+		if caps_s != "" {
+			clay.TextDynamic(clip(fmt.tprintf("Capabilities: %s", caps_s), max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+		}
+		if m.claim != "" || m.metric != "" {
+			cm := m.claim != "" && m.metric != "" ? fmt.tprintf("Claim: %s · Metric: %s", m.claim, m.metric) : (m.claim != "" ? m.claim : m.metric)
+			clay.TextDynamic(clip(cm, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+		}
+		if m.last_error != "" {
+			clay.TextDynamic(clip(m.last_error, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+		}
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			if atlas_page.overview.mods_dir != "" && m.id != "" {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mview", ns), u32(i)), "View init.lua", {what = .Mod_View_Code, idx = i})
+			}
+			if has_pending {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mok", ns), u32(i)), "Approve", {what = .Mod_Approve, idx = i}, active = true)
+			} else if (m.status == "disabled" || m.status == "disabled_blame") && m.hash != "" {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mok", ns), u32(i)), "Enable", {what = .Mod_Approve, idx = i}, active = true)
+			}
+			if m.status != "disabled" && m.status != "disabled_blame" {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mdis", ns), u32(i)), "Disable", {what = .Mod_Disable, idx = i})
+			}
+			atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mrev", ns), u32(i)), "Revert", {what = .Mod_Revert, idx = i})
+			if m.status == "loaded" {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mrel", ns), u32(i)), "Reload", {what = .Mod_Reload, idx = i})
+			}
+		}
+	}
+}
+
+@(private = "file")
+atlas_tab_mods :: proc(w: f32) {
+	th := theme()
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		clay.Text("Lua Mods", txt(th.text, WEIGHT_BOLD))
+		spacer()
+		atlas_pill_btn(clay.ID("atlas_mod_reload_all"), "Reload all", {what = .Mod_Reload_All})
+		atlas_pill_btn(clay.ID("atlas_mod_refresh"), "Refresh", {what = .Ledger_Refresh})
+		atlas_pill_btn(clay.ID("atlas_mod_safe"), "Restart without mods", {what = .Mod_Restart_Safe}, warn = true)
+	}
+	if len(atlas_page.mods) == 0 {
+		clay.Text("No Lua mods installed yet.", txt(th.text_muted, FONT_UI_SMALL))
+		return
+	}
+	for m, i in atlas_page.mods {
+		atlas_mod_card(m, i, w, "tab")
+	}
+}
+
+// ---- Tab 6: Jobs ----
+
+@(private = "file")
+atlas_tab_jobs :: proc(w: f32) {
+	th := theme()
+	ja := atlas_jobs_reset_arena()
+	ov := &atlas_page.overview
+
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		clay.Text("Scheduled Jobs", txt(th.text, WEIGHT_BOLD))
+		spacer()
+		atlas_pill_btn(clay.ID("atlas_job_new"), "New job…", {what = .Job_New}, active = true)
+	}
+	if len(state.jobs) == 0 {
+		clay.Text("No scheduled jobs yet. Create a job to run Atlas or coding agents on a schedule.", txt(th.text_muted, FONT_UI_SMALL))
+		return
+	}
+	for j, i in state.jobs {
+		append(&atlas_page.job_ids, strings.clone(j.id, ja))
+		is_curator := j.id == "atlas-weekly-curator"
+		if clay.UI(clay.ID("atlas_job", u32(i)))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+			backgroundColor = cc(th.bg_elevated),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			border = {color = cc(is_curator ? with_alpha(th.accent, 0.7) : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+		}) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				name := j.name != "" ? j.name : j.id
+				clay.TextDynamic(clip(name, max(f32(60), w - px(240)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+				if is_curator do atlas_badge("weekly curator", th.accent)
+				spacer()
+				if is_curator && ov.curator_report_md != "" {
+					atlas_pill_btn(clay.ID("atlas_job_curator_open"), "Open latest report", {what = .Curator_Report_Open})
+				}
+				atlas_pill_btn(clay.ID("atlas_job_open", u32(i)), "Open", {what = .Job_Open, idx = i})
+				atlas_pill_btn(clay.ID("atlas_job_run", u32(i)), "Run Now", {what = .Job_Run, idx = i}, active = true)
+			}
+			sub := j.paused ? "paused" : (j.schedule != "" ? j.schedule : "manual")
+			if j.last_headline != "" do sub = fmt.tprintf("%s · %s", sub, j.last_headline)
+			clay.TextDynamic(clip(sub, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+		}
+	}
+}
+
+// ---- Tab 7: History & Safety ----
+
+@(private = "file")
+atlas_tab_history_safety :: proc(w: f32) {
+	th := theme()
+
 	// Safety Controls Card
 	if clay.UI(clay.ID("atlas_safety_card"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
@@ -880,20 +1748,30 @@ atlas_tab_changes :: proc(w: f32) {
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 	}) {
-		clay.Text("Safety & Learning Controls", txt(th.text, WEIGHT_BOLD))
-
-		// Master switches row
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			atlas_pill_btn(clay.ID("atlas_sw_learns"), state.settings.atlas_learns ? "Atlas learns: ON" : "Atlas learns: OFF", {what = .Atlas_Learns}, active = state.settings.atlas_learns)
-			atlas_pill_btn(clay.ID("atlas_sw_mods"), state.settings.mods_enabled ? "Mods: ON" : "Mods: OFF", {what = .Mods_Enabled}, active = state.settings.mods_enabled)
-			atlas_pill_btn(clay.ID("atlas_sw_hide_rows"), state.settings.mod_allow_hide_rows ? "Mod hide rows: ON" : "Mod hide rows: OFF", {what = .Mod_Allow_Hide_Rows}, active = state.settings.mod_allow_hide_rows)
+		clay.Text("Master Switches & Learning Toggles", txt(th.text, WEIGHT_BOLD))
+		if w >= px(560) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				atlas_pill_btn(clay.ID("atlas_sw_learns"), state.settings.atlas_learns ? "Atlas learns: ON" : "Atlas learns: OFF", {what = .Atlas_Learns}, active = state.settings.atlas_learns)
+				atlas_pill_btn(clay.ID("atlas_sw_mods"), state.settings.mods_enabled ? "Mods: ON" : "Mods: OFF", {what = .Mods_Enabled}, active = state.settings.mods_enabled)
+				atlas_pill_btn(clay.ID("atlas_sw_recall"), state.settings.prompt_recall_enabled ? "Prompt-time recall: ON" : "Prompt-time recall: OFF", {what = .Prompt_Recall}, active = state.settings.prompt_recall_enabled)
+				atlas_pill_btn(clay.ID("atlas_sw_hide_rows"), state.settings.mod_allow_hide_rows ? "Mod hide rows: ON" : "Mod hide rows: OFF", {what = .Mod_Allow_Hide_Rows}, active = state.settings.mod_allow_hide_rows)
+			}
+		} else {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				atlas_pill_btn(clay.ID("atlas_sw_learns"), state.settings.atlas_learns ? "Atlas learns: ON" : "Atlas learns: OFF", {what = .Atlas_Learns}, active = state.settings.atlas_learns)
+				atlas_pill_btn(clay.ID("atlas_sw_mods"), state.settings.mods_enabled ? "Mods: ON" : "Mods: OFF", {what = .Mods_Enabled}, active = state.settings.mods_enabled)
+			}
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				atlas_pill_btn(clay.ID("atlas_sw_recall"), state.settings.prompt_recall_enabled ? "Prompt-time recall: ON" : "Prompt-time recall: OFF", {what = .Prompt_Recall}, active = state.settings.prompt_recall_enabled)
+				atlas_pill_btn(clay.ID("atlas_sw_hide_rows"), state.settings.mod_allow_hide_rows ? "Mod hide rows: ON" : "Mod hide rows: OFF", {what = .Mod_Allow_Hide_Rows}, active = state.settings.mod_allow_hide_rows)
+			}
 		}
 
-		// Per-area Safety Dial rows
+		clay.Text("Safety Dials", txt(th.text, WEIGHT_BOLD))
 		areas := [3]struct{ area: core.Safety_Area, label: string }{
-			{.Atlas_Memory, "Memory"},
-			{.Atlas_Skills, "Skills"},
 			{.Mods, "Mods"},
+			{.Atlas_Memory, "Atlas Memory"},
+			{.Atlas_Skills, "Atlas Skills"},
 		}
 		for ar in areas {
 			cur := core.safety_dial_of(ar.area)
@@ -912,22 +1790,30 @@ atlas_tab_changes :: proc(w: f32) {
 			}
 		}
 
-		// Emergency pause toggles
+		clay.Text("Emergency Pauses", txt(th.text, WEIGHT_BOLD))
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 			lp := state.settings.learning_paused
 			mp := state.settings.mods_paused
 			atlas_pill_btn(clay.ID("atlas_card_pl"), lp ? "Resume Learning" : "Pause Learning", {what = .Pause_Learning}, active = lp, warn = lp)
 			atlas_pill_btn(clay.ID("atlas_card_pm"), mp ? "Resume Mods" : "Pause Mods", {what = .Pause_Mods}, active = mp, warn = mp)
 		}
+
+		// Review Model picker row
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			clay.Text("Review model", txt(th.text_secondary, FONT_UI_SMALL))
+			spacer()
+			rm := state.settings.review_model != "" ? state.settings.review_model : "Same as Atlas"
+			atlas_pill_btn(clay.ID("atlas_review_model"), fmt.tprintf("%s ▾", clip(rm, max(f32(80), w * 0.45), FONT_UI_SMALL)), {what = .Review_Model})
+		}
 	}
 
-	// Change Log header + Check Integrity / Refresh
+	// Change Log header
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		clay.Text("Change Log", txt(th.text, WEIGHT_BOLD))
 		if atlas_page.led_checked {
-			badge_col := atlas_page.led_oob_count == 0 ? th.running : th.waiting
+			badge_col := atlas_page.led_oob_count == 0 ? th.done : th.waiting
 			badge_txt := atlas_page.led_oob_count == 0 ? "Clean" : fmt.tprintf("%d OOB", atlas_page.led_oob_count)
-			clay.TextDynamic(badge_txt, txt(badge_col, FONT_UI_SMALL))
+			atlas_badge(badge_txt, badge_col)
 		}
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_led_check"), "Check Integrity", {what = .Ledger_Check})
@@ -952,25 +1838,16 @@ atlas_tab_changes :: proc(w: f32) {
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 			border = {color = cc(oob ? th.waiting : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 		}) {
-			// Row 1: kind badge, entry_id, timestamp, Undo button
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 				tag_col := oob ? th.waiting : (reverted ? th.text_muted : th.accent)
-				if clay.UI()({
-					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(18))}, padding = {pu(SP_1 + 2), pu(SP_1 + 2), 0, 0}, childAlignment = {y = .Center}},
-					backgroundColor = cc(with_alpha(tag_col, 0.16)),
-					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-				}) {
-					clay.TextDynamic(oob ? "out of band" : ch.kind, txt(tag_col, FONT_UI_SMALL))
-				}
-				id_room := max(f32(40), w - px(150))
-				clay.TextDynamic(clip(ch.entry_id, id_room, WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+				atlas_badge(oob ? "out of band" : ch.kind, tag_col)
+				clay.TextDynamic(clip(ch.entry_id, max(f32(60), w - px(180)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
 				spacer()
 				clay.TextDynamic(atlas_rel_ts(ch.ts), txt(th.text_muted, FONT_UI_SMALL))
 				if ch.undoable {
 					atlas_pill_btn(clay.ID("atlas_undo", u32(i)), "Undo", {what = .Ledger_Undo, uval = ch.change_id}, active = true)
 				}
 			}
-			// Row 2: who + action + why
 			meta := fmt.tprintf("#%d · %s · %s", ch.change_id, ch.action, ch.who)
 			clay.TextDynamic(clip(meta, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
 			if ch.why != "" {
@@ -983,171 +1860,115 @@ atlas_tab_changes :: proc(w: f32) {
 	}
 }
 
-@(private = "file")
-atlas_tab_jobs :: proc(w: f32) {
-	th := theme()
-	ja := atlas_jobs_reset_arena()
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.Text("Scheduled Jobs", txt(th.text, WEIGHT_BOLD))
-		spacer()
-		atlas_pill_btn(clay.ID("atlas_job_new"), "New job…", {what = .Job_New}, active = true)
-	}
-	if len(state.jobs) == 0 {
-		clay.Text("No scheduled jobs yet. Create a job to run Atlas or coding agents on a schedule.", txt(th.text_muted, FONT_UI_SMALL))
-		return
-	}
-	for j, i in state.jobs {
-		append(&atlas_page.job_ids, strings.clone(j.id, ja))
-		if clay.UI(clay.ID("atlas_job", u32(i)))({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
-			backgroundColor = cc(th.bg_elevated),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-			border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
-		}) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				name := j.name != "" ? j.name : j.id
-				clay.TextDynamic(clip(name, max(f32(60), w - px(110)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
-				spacer()
-				atlas_pill_btn(clay.ID("atlas_job_run", u32(i)), "Run now", {what = .Job_Run, idx = i})
-			}
-			sub := j.paused ? "paused" : (j.schedule != "" ? j.schedule : "manual")
-			if j.last_headline != "" do sub = fmt.tprintf("%s · %s", sub, j.last_headline)
-			clay.TextDynamic(clip(sub, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
-		}
-	}
-}
-
-@(private = "file")
-atlas_tab_skills_mods :: proc(w: f32) {
-	th := theme()
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.Text("Lua Mods", txt(th.text, WEIGHT_BOLD))
-		spacer()
-		atlas_pill_btn(clay.ID("atlas_mod_reload_all"), "Reload", {what = .Mod_Reload_All})
-		atlas_pill_btn(clay.ID("atlas_sm_refresh"), "Refresh", {what = .Ledger_Refresh})
-	}
-	if len(atlas_page.mods) == 0 {
-		clay.Text("No Lua mods installed yet.", txt(th.text_muted, FONT_UI_SMALL))
-	} else {
-		for m, i in atlas_page.mods {
-			has_pending := m.status == "pending_approval" || m.pending_caps != ""
-			blamed := m.status == "disabled_blame" || m.status == "error" || m.status == "out_of_band"
-			bcol := blamed ? th.error : (has_pending ? th.waiting : th.border)
-			if clay.UI(clay.ID("atlas_mod_row", u32(i)))({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
-				backgroundColor = cc(th.bg_elevated),
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-				border = {color = cc(bcol), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
-			}) {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					title := m.name != "" ? m.name : m.id
-					clay.TextDynamic(clip(title, max(f32(60), w - px(120)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
-					spacer()
-					status_label := has_pending && m.status != "pending_approval" ? fmt.tprintf("%s (update pending)", m.status) : m.status
-					clay.TextDynamic(status_label, txt(blamed ? th.error : (has_pending ? th.waiting : th.text_muted), FONT_UI_SMALL))
-				}
-				caps_s := has_pending && m.pending_caps != "" ? m.pending_caps : m.caps
-				meta := fmt.tprintf("v%s · %s · %d err", m.version != "" ? m.version : "0", caps_s != "" ? caps_s : "none", m.errors)
-				clay.TextDynamic(clip(meta, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
-				if m.last_error != "" {
-					clay.TextDynamic(clip(m.last_error, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
-				}
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-					if has_pending {
-						atlas_pill_btn(clay.ID("atlas_mod_approve", u32(i)), "Approve", {what = .Mod_Approve, idx = i}, active = true)
-					} else if (m.status == "disabled" || m.status == "disabled_blame") && m.hash != "" {
-						atlas_pill_btn(clay.ID("atlas_mod_approve", u32(i)), "Enable", {what = .Mod_Approve, idx = i}, active = true)
-					}
-					if m.status != "disabled" && m.status != "disabled_blame" {
-						atlas_pill_btn(clay.ID("atlas_mod_disable", u32(i)), "Disable", {what = .Mod_Disable, idx = i})
-					}
-					atlas_pill_btn(clay.ID("atlas_mod_revert", u32(i)), "Revert", {what = .Mod_Revert, idx = i})
-					if m.status == "loaded" {
-						atlas_pill_btn(clay.ID("atlas_mod_reload", u32(i)), "Reload", {what = .Mod_Reload, idx = i})
-					}
-				}
-			}
-		}
-	}
-
-	clay.Text("Tracked Skills & Ledger", txt(th.text, WEIGHT_BOLD))
-	count := 0
-	for e, i in atlas_page.led_entries {
-		if e.kind != "skill" && e.kind != "mod" do continue
-		count += 1
-		oob := e.status == "out_of_band"
-		if clay.UI(clay.ID("atlas_sm", u32(i)))({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
-			backgroundColor = cc(th.bg_elevated),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-			border = {color = cc(oob ? th.waiting : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
-		}) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(e.kind, txt(th.accent, FONT_UI_SMALL))
-				clay.TextDynamic(clip(e.id, max(f32(60), w - px(120)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
-				spacer()
-				clay.TextDynamic(e.status, txt(oob ? th.waiting : th.text_muted, FONT_UI_SMALL))
-			}
-			meta := fmt.tprintf("by %s · %s", e.who, atlas_rel_ts(e.ts))
-			clay.TextDynamic(clip(meta, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
-		}
-	}
-	if count == 0 {
-		clay.Text("No tracked skills in the provenance ledger yet.", txt(th.text_muted, FONT_UI_SMALL))
-	}
-}
-
 // ---- hit testing, click, tips, events ----
 
 atlas_page_hit :: proc() -> Hit {
 	if !atlas_page_shown() do return nil
+	// Right sidebar Atlas Health card
+	if clay.PointerOver(clay.ID("atlas_sb_pending")) do return Hit_Atlas{what = .Open_Inbox}
+
+	// Top header & tabs
 	if clay.PointerOver(clay.ID("atlas_close")) do return Hit_Atlas{what = .Close}
 	if clay.PointerOver(clay.ID("atlas_model")) do return Hit_Atlas{what = .Model}
 	if clay.PointerOver(clay.ID("atlas_restart")) do return Hit_Atlas{what = agent_running() ? .Restart : .Start}
 	if clay.PointerOver(clay.ID("atlas_start_btn")) do return Hit_Atlas{what = .Start}
-	if clay.PointerOver(clay.ID("atlas_insp_toggle")) do return Hit_Atlas{what = .Toggle_Inspector}
 	if clay.PointerOver(clay.ID("atlas_notes")) do return Hit_Atlas{what = .Notes}
-	if clay.PointerOver(clay.ID("atlas_pause_learn")) || clay.PointerOver(clay.ID("atlas_card_pl")) do return Hit_Atlas{what = .Pause_Learning}
-	if clay.PointerOver(clay.ID("atlas_pause_mods")) || clay.PointerOver(clay.ID("atlas_card_pm")) do return Hit_Atlas{what = .Pause_Mods}
-	if clay.PointerOver(clay.ID("atlas_sw_learns")) do return Hit_Atlas{what = .Atlas_Learns}
-	if clay.PointerOver(clay.ID("atlas_sw_mods")) do return Hit_Atlas{what = .Mods_Enabled}
-	if clay.PointerOver(clay.ID("atlas_sw_hide_rows")) do return Hit_Atlas{what = .Mod_Allow_Hide_Rows}
-	for i in 0 ..< 3 {
-		levels := [3]core.Safety_Dial{.Strict, .Balanced, .Free}
-		if clay.PointerOver(clay.ID("atlas_dial", u32(i))) do return Hit_Atlas{what = .Dial_All, idx = int(levels[i])}
-	}
-	for ar in core.Safety_Area {
-		for lv in core.Safety_Dial {
-			code := int(ar) * 4 + int(lv)
-			if clay.PointerOver(clay.ID("atlas_adial", u32(code))) do return Hit_Atlas{what = .Dial_Area, idx = code}
-		}
-	}
 	for tab in Atlas_Tab {
 		if clay.PointerOver(clay.ID("atlas_tab", u32(tab))) do return Hit_Atlas{what = .Tab, idx = int(tab)}
 	}
-	if clay.PointerOver(clay.ID("atlas_mem_box")) do return Hit_Atlas{what = .Mem_Search_Box}
-	if clay.PointerOver(clay.ID("atlas_mem_go")) do return Hit_Atlas{what = .Mem_Search_Go}
-	if clay.PointerOver(clay.ID("atlas_mem_rebuild")) do return Hit_Atlas{what = .Mem_Rebuild}
-	for i in 0 ..< len(atlas_page.mem_hits) {
-		if clay.PointerOver(clay.ID("atlas_mem_hit", u32(i))) do return Hit_Atlas{what = .Mem_Hit, idx = i}
+
+	switch atlas_page.tab {
+	case .Chat:
+		if clay.PointerOver(clay.ID("atlas_term")) do return Hit_Atlas{what = .Term}
+	case .Inbox:
+		if clay.PointerOver(clay.ID("atlas_inbox_refresh")) do return Hit_Atlas{what = .Ledger_Refresh}
+		if clay.PointerOver(clay.ID("atlas_inb_res_learn")) do return Hit_Atlas{what = .Resume_Learning}
+		if clay.PointerOver(clay.ID("atlas_inb_res_mods")) do return Hit_Atlas{what = .Resume_Mods}
+		if clay.PointerOver(clay.ID("atlas_inb_review")) do return Hit_Atlas{what = .Review_Run}
+		if clay.PointerOver(clay.ID("atlas_inb_curator_run")) do return Hit_Atlas{what = .Curator_Run}
+		if clay.PointerOver(clay.ID("atlas_inb_curator_open")) do return Hit_Atlas{what = .Curator_Report_Open}
+		if h := atlas_mods_hit("inb"); h != nil do return h
+		if h := atlas_rules_hit("inb"); h != nil do return h
+		if h := atlas_skills_hit("inb"); h != nil do return h
+	case .Memory:
+		if clay.PointerOver(clay.ID("atlas_mem_box")) do return Hit_Atlas{what = .Mem_Search_Box}
+		if clay.PointerOver(clay.ID("atlas_mem_go")) do return Hit_Atlas{what = .Mem_Search_Go}
+		if clay.PointerOver(clay.ID("atlas_mem_rebuild")) do return Hit_Atlas{what = .Mem_Rebuild}
+		for i in 0 ..< 4 {
+			if clay.PointerOver(clay.ID("atlas_qfile", u32(i))) do return Hit_Atlas{what = .Quick_File, idx = i}
+		}
+		for i in 0 ..< len(atlas_page.mem_hits) {
+			if clay.PointerOver(clay.ID("atlas_mem_hit", u32(i))) do return Hit_Atlas{what = .Mem_Hit, idx = i}
+		}
+	case .Skills_Rules:
+		if clay.PointerOver(clay.ID("atlas_sr_refresh")) do return Hit_Atlas{what = .Ledger_Refresh}
+		if clay.PointerOver(clay.ID("atlas_rule_lint")) do return Hit_Atlas{what = .Rule_Drift_Lint}
+		if clay.PointerOver(clay.ID("atlas_rule_prune")) do return Hit_Atlas{what = .Rule_Prune}
+		if h := atlas_skills_hit("sr"); h != nil do return h
+		if h := atlas_rules_hit("sr"); h != nil do return h
+	case .Mods:
+		if clay.PointerOver(clay.ID("atlas_mod_reload_all")) do return Hit_Atlas{what = .Mod_Reload_All}
+		if clay.PointerOver(clay.ID("atlas_mod_refresh")) do return Hit_Atlas{what = .Ledger_Refresh}
+		if clay.PointerOver(clay.ID("atlas_mod_safe")) do return Hit_Atlas{what = .Mod_Restart_Safe}
+		if h := atlas_mods_hit("tab"); h != nil do return h
+	case .Jobs:
+		if clay.PointerOver(clay.ID("atlas_job_new")) do return Hit_Atlas{what = .Job_New}
+		if clay.PointerOver(clay.ID("atlas_job_curator_open")) do return Hit_Atlas{what = .Curator_Report_Open}
+		for i in 0 ..< len(atlas_page.job_ids) {
+			if clay.PointerOver(clay.ID("atlas_job_open", u32(i))) do return Hit_Atlas{what = .Job_Open, idx = i}
+			if clay.PointerOver(clay.ID("atlas_job_run", u32(i))) do return Hit_Atlas{what = .Job_Run, idx = i}
+		}
+	case .History_Safety:
+		if clay.PointerOver(clay.ID("atlas_sw_learns")) do return Hit_Atlas{what = .Atlas_Learns}
+		if clay.PointerOver(clay.ID("atlas_sw_mods")) do return Hit_Atlas{what = .Mods_Enabled}
+		if clay.PointerOver(clay.ID("atlas_sw_recall")) do return Hit_Atlas{what = .Prompt_Recall}
+		if clay.PointerOver(clay.ID("atlas_sw_hide_rows")) do return Hit_Atlas{what = .Mod_Allow_Hide_Rows}
+		if clay.PointerOver(clay.ID("atlas_card_pl")) do return Hit_Atlas{what = .Pause_Learning}
+		if clay.PointerOver(clay.ID("atlas_card_pm")) do return Hit_Atlas{what = .Pause_Mods}
+		if clay.PointerOver(clay.ID("atlas_review_model")) do return Hit_Atlas{what = .Review_Model}
+		for ar in core.Safety_Area {
+			for lv in core.Safety_Dial {
+				code := int(ar) * 4 + int(lv)
+				if clay.PointerOver(clay.ID("atlas_adial", u32(code))) do return Hit_Atlas{what = .Dial_Area, idx = code}
+			}
+		}
+		if clay.PointerOver(clay.ID("atlas_led_check")) do return Hit_Atlas{what = .Ledger_Check}
+		if clay.PointerOver(clay.ID("atlas_led_refresh")) do return Hit_Atlas{what = .Ledger_Refresh}
+		for ch, i in atlas_page.led_changes {
+			if ch.undoable && clay.PointerOver(clay.ID("atlas_undo", u32(i))) do return Hit_Atlas{what = .Ledger_Undo, uval = ch.change_id}
+		}
 	}
-	if clay.PointerOver(clay.ID("atlas_led_check")) do return Hit_Atlas{what = .Ledger_Check}
-	if clay.PointerOver(clay.ID("atlas_led_refresh")) || clay.PointerOver(clay.ID("atlas_sm_refresh")) do return Hit_Atlas{what = .Ledger_Refresh}
-	if clay.PointerOver(clay.ID("atlas_mod_reload_all")) do return Hit_Atlas{what = .Mod_Reload_All}
+	return nil
+}
+
+@(private = "file")
+atlas_mods_hit :: proc(ns: string) -> Hit {
 	for i in 0 ..< len(atlas_page.mods) {
-		if clay.PointerOver(clay.ID("atlas_mod_approve", u32(i))) do return Hit_Atlas{what = .Mod_Approve, idx = i}
-		if clay.PointerOver(clay.ID("atlas_mod_disable", u32(i))) do return Hit_Atlas{what = .Mod_Disable, idx = i}
-		if clay.PointerOver(clay.ID("atlas_mod_revert", u32(i))) do return Hit_Atlas{what = .Mod_Revert, idx = i}
-		if clay.PointerOver(clay.ID("atlas_mod_reload", u32(i))) do return Hit_Atlas{what = .Mod_Reload, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_mview", ns), u32(i))) do return Hit_Atlas{what = .Mod_View_Code, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_mok", ns), u32(i))) do return Hit_Atlas{what = .Mod_Approve, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_mdis", ns), u32(i))) do return Hit_Atlas{what = .Mod_Disable, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_mrev", ns), u32(i))) do return Hit_Atlas{what = .Mod_Revert, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_mrel", ns), u32(i))) do return Hit_Atlas{what = .Mod_Reload, idx = i}
 	}
-	for ch, i in atlas_page.led_changes {
-		if ch.undoable && clay.PointerOver(clay.ID("atlas_undo", u32(i))) do return Hit_Atlas{what = .Ledger_Undo, uval = ch.change_id}
+	return nil
+}
+
+@(private = "file")
+atlas_skills_hit :: proc(ns: string) -> Hit {
+	for i in 0 ..< len(atlas_page.skills) {
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_sk_grad", ns), u32(i))) do return Hit_Atlas{what = .Skill_Graduate, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_sk_open", ns), u32(i))) do return Hit_Atlas{what = .Skill_Open, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_sk_arch", ns), u32(i))) do return Hit_Atlas{what = .Skill_Archive, idx = i}
 	}
-	if clay.PointerOver(clay.ID("atlas_job_new")) do return Hit_Atlas{what = .Job_New}
-	for i in 0 ..< len(atlas_page.job_ids) {
-		if clay.PointerOver(clay.ID("atlas_job_run", u32(i))) do return Hit_Atlas{what = .Job_Run, idx = i}
+	return nil
+}
+
+@(private = "file")
+atlas_rules_hit :: proc(ns: string) -> Hit {
+	for i in 0 ..< len(atlas_page.rule_proposals) {
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_rp_ok", ns), u32(i))) do return Hit_Atlas{what = .Rule_Approve, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_rp_no", ns), u32(i))) do return Hit_Atlas{what = .Rule_Reject, idx = i}
 	}
-	if clay.PointerOver(clay.ID("atlas_term")) do return Hit_Atlas{what = .Term}
 	return nil
 }
 
@@ -1155,36 +1976,31 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	switch h.what {
 	case .Close:
 		atlas_page_close()
+	case .Open_Inbox:
+		atlas_page_open(.Inbox)
 	case .Model:
+		atlas_page.tab = .Chat
 		action_run("agent_model")
 	case .Start:
 		ui_do(core.Start_Home{})
 	case .Restart:
 		if ht := core.home_tab(); ht != nil do ui_do(core.Send_Text{tab_id = ht.id, text = "/reload\r"})
 		else do ui_do(core.Start_Home{})
-	case .Toggle_Inspector:
-		atlas_page.inspector_open = !atlas_page.inspector_open
-		if !atlas_page.inspector_open {
-			atlas_clear_atlas_focus()
-		}
 	case .Notes:
 		action_run("setup")
 	case .Term:
 		if state.focus_widget != "agent_input" do ui_do(core.Set_Focus{"agent_input"})
 	case .Tab:
 		atlas_page.tab = Atlas_Tab(h.idx)
-		if atlas_page.tab != .Memory {
-			atlas_clear_atlas_focus()
+		if atlas_page.tab != .Memory do atlas_clear_atlas_focus()
+		if atlas_page.tab != .Chat {
+			if state.focus_widget == "agent_input" do ui_do(core.Set_Focus{""})
 		}
-		if atlas_page.tab == .Changes || atlas_page.tab == .Skills_Mods {
-			atlas_ledger_refresh()
-			atlas_mods_refresh()
+		if atlas_page.tab != .Chat && atlas_page.tab != .Memory {
+			atlas_refresh_all()
+		} else {
+			atlas_overview_refresh()
 		}
-	case .Dial_All:
-		lvl := core.Safety_Dial(h.idx)
-		ui_do(core.Set_Safety_Dial{area = .Atlas_Memory, level = lvl})
-		ui_do(core.Set_Safety_Dial{area = .Atlas_Skills, level = lvl})
-		ui_do(core.Set_Safety_Dial{area = .Mods, level = lvl})
 	case .Dial_Area:
 		area := core.Safety_Area(h.idx / 4)
 		lvl := core.Safety_Dial(h.idx % 4)
@@ -1193,12 +2009,22 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		ui_do(core.Set_Atlas_Learns{on = !state.settings.atlas_learns})
 	case .Mods_Enabled:
 		ui_do(core.Set_Mods_Enabled{on = !state.settings.mods_enabled})
+	case .Prompt_Recall:
+		ui_do(core.Set_Prompt_Recall{on = !state.settings.prompt_recall_enabled})
 	case .Mod_Allow_Hide_Rows:
 		ui_do(core.Set_Mod_Allow_Hide_Rows{on = !state.settings.mod_allow_hide_rows})
 	case .Pause_Learning:
 		ui_do(core.Set_Learning_Paused{paused = !state.settings.learning_paused})
+		atlas_overview_refresh()
 	case .Pause_Mods:
 		ui_do(core.Set_Mods_Paused{paused = !state.settings.mods_paused})
+		atlas_overview_refresh()
+	case .Resume_Learning:
+		ui_do(core.Set_Learning_Paused{paused = false})
+		atlas_overview_refresh()
+	case .Resume_Mods:
+		ui_do(core.Set_Mods_Paused{paused = false})
+		atlas_overview_refresh()
 	case .Mem_Search_Box:
 		ui_do(core.Set_Focus{"atlas_memory_search"})
 	case .Mem_Search_Go:
@@ -1207,9 +2033,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_memory_rebuild()
 	case .Mem_Hit:
 		atlas_memory_open_hit(h.idx)
+	case .Quick_File:
+		ov := &atlas_page.overview
+		paths := [4]string{ov.user_md, ov.memory_md, ov.forgotten_md, ov.review_prompt_md}
+		if h.idx >= 0 && h.idx < 4 do atlas_open_file_path(paths[h.idx])
 	case .Ledger_Refresh:
-		atlas_ledger_refresh()
-		atlas_mods_refresh()
+		atlas_refresh_all()
 	case .Ledger_Check:
 		atlas_ledger_check()
 	case .Ledger_Undo:
@@ -1221,31 +2050,104 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			ui_do(core.Job_Run_Now{job = atlas_page.job_ids[h.idx]})
 		}
 	case .Job_Open:
+		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
+			r := client_call(core.Job_Open{job = atlas_page.job_ids[h.idx], what = "note"})
+			if r.ok do atlas_page_close()
+			else do toast_show(r.error != "" ? r.error : "Could not open job note", err = true)
+		}
+	case .Curator_Report_Open:
+		atlas_open_file_path(atlas_page.overview.curator_report_md)
+	case .Curator_Run:
+		atlas_curator_run()
+	case .Review_Run:
+		atlas_review_run()
+	case .Review_Model:
+		pos := app.pointer
+		if d := clay.GetElementData(clay.ID("atlas_review_model")); d.found {
+			pos = {d.boundingBox.x, d.boundingBox.y + d.boundingBox.height + px(SP_1)}
+		}
+		menu_open(Menu_Review_Model{}, pos)
 	case .Mod_Reload_All:
 		ui_do(core.Mod_Reload{})
 		atlas_mods_refresh()
+		atlas_overview_refresh()
+	case .Mod_Restart_Safe:
+		r := client_run(core.Restart_Without_Mods{})
+		if r.ok do toast_show("Mods paused & hosts stopped")
+		else do toast_show(r.error != "" ? r.error : "Restart without mods failed", err = true)
+		atlas_refresh_all()
 	case .Mod_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			ui_do(core.Mod_Approve{id = atlas_page.mods[h.idx].id, hash = atlas_page.mods[h.idx].hash})
-			atlas_mods_refresh()
-			atlas_ledger_refresh()
+			atlas_refresh_all()
 		}
 	case .Mod_Disable:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			ui_do(core.Mod_Disable{id = atlas_page.mods[h.idx].id})
-			atlas_mods_refresh()
+			atlas_refresh_all()
 		}
 	case .Mod_Revert:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			ui_do(core.Mod_Revert{id = atlas_page.mods[h.idx].id})
-			atlas_mods_refresh()
-			atlas_ledger_refresh()
+			atlas_refresh_all()
 		}
 	case .Mod_Reload:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			ui_do(core.Mod_Reload{id = atlas_page.mods[h.idx].id})
 			atlas_mods_refresh()
+			atlas_overview_refresh()
 		}
+	case .Mod_View_Code:
+		if h.idx >= 0 && h.idx < len(atlas_page.mods) && atlas_page.overview.mods_dir != "" {
+			atlas_open_file_path(fmt.tprintf("%s/%s/init.lua", atlas_page.overview.mods_dir, atlas_page.mods[h.idx].id))
+		}
+	case .Skill_Graduate:
+		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
+			sk := atlas_page.skills[h.idx]
+			r := client_run(core.Skill_Graduate{name = sk.name, expected_version = sk.version})
+			if r.ok do toast_show(fmt.tprintf("Graduated skill %s", sk.name))
+			else do toast_show(r.error != "" ? r.error : "Graduate failed", err = true)
+			atlas_refresh_all()
+		}
+	case .Skill_Open:
+		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
+			sk := atlas_page.skills[h.idx]
+			root := core.memory_notes_root_dir(context.temp_allocator)
+			if root != "" && sk.path != "" {
+				atlas_open_file_path(fmt.tprintf("%s/%s", root, sk.path))
+			}
+		}
+	case .Skill_Archive:
+		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
+			sk := atlas_page.skills[h.idx]
+			r := client_run(core.Skill_Write{op = "archive", name = sk.name, expected_version = sk.version})
+			if r.ok do toast_show(fmt.tprintf("Archived skill %s", sk.name))
+			else do toast_show(r.error != "" ? r.error : "Archive failed", err = true)
+			atlas_refresh_all()
+		}
+	case .Rule_Approve:
+		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
+			p := atlas_page.rule_proposals[h.idx]
+			r := client_run(core.Rule_Approve{proposal_id = p.id, reject = false})
+			if r.ok do toast_show(fmt.tprintf("Approved rule %s", p.id))
+			else do toast_show(r.error != "" ? r.error : "Approve failed", err = true)
+			atlas_refresh_all()
+		}
+	case .Rule_Reject:
+		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
+			p := atlas_page.rule_proposals[h.idx]
+			r := client_run(core.Rule_Approve{proposal_id = p.id, reject = true})
+			if r.ok do toast_show(fmt.tprintf("Rejected rule %s", p.id))
+			else do toast_show(r.error != "" ? r.error : "Reject failed", err = true)
+			atlas_refresh_all()
+		}
+	case .Rule_Drift_Lint:
+		atlas_drift_lint_run()
+	case .Rule_Prune:
+		r := client_run(core.Rule_Prune{min_age_days = 90})
+		if r.ok do toast_show("Checked 90-day rule pruning candidates")
+		else do toast_show(r.error != "" ? r.error : "Rule prune check failed", err = true)
+		atlas_refresh_all()
 	}
 	app.redraw = true
 }
@@ -1253,10 +2155,11 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 atlas_page_tip :: proc(h: Hit_Atlas) -> (label, keys: string) {
 	#partial switch h.what {
 	case .Model:            return "Change the model: pi's model selector", "⌃L"
-	case .Close:            return "Close Atlas Page", "⌘J"
-	case .Toggle_Inspector: return atlas_page.inspector_open ? "Hide companion panel" : "Show companion panel", ""
+	case .Close:            return "Close Atlas Control Center", "⌘J"
+	case .Open_Inbox:       return "Open Atlas Inbox (pending approvals)", ""
 	case .Pause_Learning:   return state.settings.learning_paused ? "Resume Atlas learning" : "Emergency pause all Atlas learning", ""
 	case .Pause_Mods:       return state.settings.mods_paused ? "Resume Lua mods" : "Emergency pause all Lua mods", ""
+	case .Mod_Restart_Safe: return "Pause all mods and stop running mod hosts", ""
 	case .Notes:            return "Set up Deckhand's main folder", ""
 	}
 	return "", ""
@@ -1283,7 +2186,7 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		return true
 	}
 
-	t := agent_view()
+	t := atlas_page.tab == .Chat ? agent_view() : nil
 	in_term := t != nil && inside(clay.ID("atlas_term"), e.mouse_x, e.mouse_y) && !over_overlay()
 	#partial switch e.type {
 	case .MOUSE_DOWN:
@@ -1316,7 +2219,7 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 			app.redraw = true
 			return true
 		}
-		if inside(clay.ID("atlas_insp_scroll"), e.mouse_x, e.mouse_y) && !over_overlay() {
+		if atlas_page.tab != .Chat && inside(clay.ID("atlas_tab_scroll"), e.mouse_x, e.mouse_y) && !over_overlay() {
 			chrome_scroll_event(e)
 			app.redraw = true
 			return true

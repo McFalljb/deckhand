@@ -63,10 +63,10 @@ Divider_Drag :: struct {
 }
 divider: Divider_Drag
 
-// Whether the session right sidebar is shown on screen. Hidden while the
-// dedicated Atlas Page is open (Atlas renders its own single right inspector).
+// Whether the right sidebar is shown on screen. Shared by regular sessions and the
+// dedicated Atlas Control Center (which binds it to Atlas's own home_session).
 right_column_shown :: proc() -> bool {
-	return state.layout.right_open && !atlas_page_shown()
+	return state.layout.right_open
 }
 
 // The columns' widths as laid out (logical px): the saved ones (or a drag in
@@ -199,7 +199,10 @@ Menu_Target :: union {
 	Menu_Tab, // a tab (right click: ui_panes.odin)
 	Menu_Handoff, // the palette's New session on another machine…, several matches (ui_handoff.odin)
 	Menu_Pi_Handoff, // the palette's Continue this conversation on another machine…, several matches (ui_handoff.odin)
+	Menu_Review_Model, // Atlas Page -> History & Safety review model picker
 }
+
+Menu_Review_Model :: struct {}
 
 Menu_Machine :: distinct u64 // its number
 
@@ -400,6 +403,18 @@ menu_items :: proc() -> []core.Menu_Item {
 		handoff_items(&items, u64(t))
 	case Menu_Pi_Handoff:
 		if s := core.find_session(u64(t)); s != nil do pi_handoff_items(&items, s.project_id, s.pi_session_id)
+	case Menu_Review_Model:
+		cur := state.settings.review_model
+		append(&items, core.Menu_Item{label = "Same as Atlas (default)", check = cur == "", cmd = core.Set_Review_Model{model = ""}})
+		am := core.agent_model()
+		if am != "" {
+			append(&items, core.Menu_Item{label = fmt.tprintf("Atlas's model (%s)", am), check = cur == am, cmd = core.Set_Review_Model{model = am}})
+		}
+		if cur != "" && cur != am {
+			append(&items, core.Menu_Item{label = cur, check = true, cmd = core.Set_Review_Model{model = cur}})
+		}
+		append(&items, core.Menu_Item{sep = true})
+		append(&items, core.Menu_Item{label = "Custom model in Settings…", action = "review_model"})
 	case Menu_Sort:
 		sec := core.Sort_Section(t)
 		for by in core.Sort_By do append(&items, core.Menu_Item{label = SORT_LABELS[by], check = state.sidebar.sort[sec] == by, cmd = core.Set_Sort{section = sec, by = by}})
@@ -682,8 +697,17 @@ atlas_sidebar_button :: proc(row_w: f32) {
 		ring_w = pu(2)
 	}
 
-	// Reserve room for icon, status dot, and optional unread pill so label clips cleanly at any width.
+	// Reserve room for icon, status dot, pending approvals badge, and optional unread pill so label clips cleanly at any width.
 	extra_w := px(2 * SP_3 + ICON_SIZE_SM + SP_2 + DOT + SP_2)
+	pending_str := ""
+	if state.atlas_pending > 0 {
+		pending_str = state.atlas_pending > 99 ? "99+" : fmt.tprint(state.atlas_pending)
+	} else if state.settings.learning_paused || state.settings.mods_paused {
+		pending_str = "!"
+	}
+	if pending_str != "" {
+		extra_w += max(px(BADGE_H), text_w(pending_str, FONT_UI_SMALL | FONT_BOLD) + px(2 * SP_1 + 2)) + px(SP_2)
+	}
 	unread_str := ""
 	if !active && ch.unread > 0 {
 		unread_str = ch.unread > 99 ? "99+" : fmt.tprint(ch.unread)
@@ -717,6 +741,15 @@ atlas_sidebar_button :: proc(row_w: f32) {
 				dot(th.error)
 			case ht.status == .Running:
 				dot(with_alpha(th.text_on_accent, 0.65))
+			}
+		}
+		if pending_str != "" {
+			if clay.UI(clay.ID("atlas_pending_badge"))({
+				layout = {sizing = {clay.SizingFit({min = px(BADGE_H)}), clay.SizingFixed(px(BADGE_H))}, padding = {pu(SP_1 + 1), pu(SP_1 + 1), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+				backgroundColor = cc(th.waiting),
+				cornerRadius = clay.CornerRadiusAll(px(BADGE_H / 2)),
+			}) {
+				clay.TextDynamic(pending_str, {textColor = cc(th.bg_app), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
 			}
 		}
 		if unread_str != "" {

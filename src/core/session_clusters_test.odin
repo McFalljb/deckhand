@@ -253,8 +253,11 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 		testing.expect_value(t, prow_stream.max_err_streak, 3)
 		testing.expect_value(t, prow_stream.max_identical_call_streak, 3)
 	}
-	_, huge_found := sc_read_stats_row(t, db_path, real_huge)
-	testing.expect(t, !huge_found, "transcript above memory_max_stats_stream_bytes must be skipped by discovery")
+	huge_row, huge_found := sc_read_stats_row(t, db_path, real_huge)
+	if testing.expect(t, huge_found, "transcript above memory_max_stats_stream_bytes must still be discovered and tail-streamed for session_stats") {
+		testing.expect_value(t, huge_row.harness, "pi")
+		testing.expect_value(t, huge_row.project_root, real_repo)
+	}
 
 	// Verify stale row pruning: delete codex_path and run incremental sync -> session_stats row removed.
 	_ = os.remove(huge_pi_path)
@@ -440,4 +443,169 @@ session_clusters_sql_grouping_account_isolation_and_no_raw_paths :: proc(t: ^tes
 	c2 := arr[2].(json.Object)
 	testing.expect_value(t, string(c2["cause"].(json.String)), "interrupts")
 	testing.expect_value(t, int(c2["support_count"].(json.Integer)), 2)
+}
+
+@(test)
+session_stats_tail_streams_above_stream_cap_and_resets_streaks :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-tail-stream-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	pi_d := fmt.tprintf("%s/pi", root)
+	pi_sess := fmt.tprintf("%s/sessions/giant", pi_d)
+	repo_d := fmt.tprintf("%s/repo-giant", root)
+	os.make_directory_all(data_d)
+	os.make_directory_all(pi_sess)
+	os.make_directory_all(repo_d)
+
+	old_home := home_root
+	old_max_tr := memory_max_transcript_bytes
+	old_max_st := memory_max_stats_stream_bytes
+	old_data_env, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_pi_env, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_cl_env, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_cx_env, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	defer {
+		memory_sync_reset()
+		home_root = old_home
+		memory_max_transcript_bytes = old_max_tr
+		memory_max_stats_stream_bytes = old_max_st
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if had_cx do os.set_env("CODEX_HOME", old_cx_env)
+		else do os.unset_env("CODEX_HOME")
+		_ = os.remove_all(root)
+	}
+
+	home_root = data_d
+	os.set_env("DECKHAND_DATA_DIR", data_d)
+	os.set_env("PI_CODING_AGENT_DIR", pi_d)
+	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", root))
+	os.set_env("CODEX_HOME", fmt.tprintf("%s/no-codex", root))
+
+	memory_max_transcript_bytes = 1024
+	memory_max_stats_stream_bytes = 2048
+
+	b := strings.builder_make(context.temp_allocator)
+	// Header: session cwd + model + 2 consecutive failing identical calls (err_streak=2, ident_streak=2).
+	fmt.sbprintf(&b, `{{"type":"session","id":"giant-1","cwd":%q}}` + "\n", repo_d)
+	strings.write_string(&b, `{"type":"model_change","modelId":"qwen3.5-35b"}` + "\n")
+	for i in 1 ..= 2 {
+		fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"h%d","name":"bash","arguments":{{"command":"make"}}}}]}}}}` + "\n", i)
+		fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"toolResult","toolCallId":"h%d","toolName":"bash","isError":true,"content":[{{"type":"text","text":"exit status 1"}}]}}}` + "\n", i)
+	}
+	// Skipped middle > 4 KB (well past max_stream=2048).
+	for i in 0 ..< 50 {
+		fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":[{{"type":"text","text":"middle filler %02d xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}]}}}}` + "\n", i)
+	}
+	// Tail: 2 consecutive failing identical calls (same sig!) + 1 distinct call.
+	// Because on_overflow resets active streaks across the skipped middle, max_err_streak and
+	// max_identical_call_streak MUST stay 2 (never merged into 4).
+	for i in 1 ..= 2 {
+		fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"t%d","name":"bash","arguments":{{"command":"make"}}}}]}}}}` + "\n", i)
+		fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"toolResult","toolCallId":"t%d","toolName":"bash","isError":true,"content":[{{"type":"text","text":"exit status 1"}}]}}}` + "\n", i)
+	}
+	strings.write_string(&b, `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"t3","name":"read","arguments":{"path":"README.md"}}]}}` + "\n")
+
+	giant_path := fmt.tprintf("%s/2026-11-30T12-00-00Z_giant.jsonl", pi_sess)
+	raw := strings.to_string(b)
+	testing.expect(t, len(raw) > 5000, "fixture must exceed memory_max_stats_stream_bytes")
+	sc_test_write(giant_path, raw)
+	real_giant := fs_real(giant_path)
+	real_repo := fs_real(repo_d)
+
+	job := memory_sync_job_make(full = true)
+	defer memory_sync_job_free(job)
+	_, serr := memory_sync_run_job(job)
+	if !testing.expectf(t, serr == "", "tail-stream sync failed: %s", serr) do return
+
+	db_path := memory_db_path(context.temp_allocator)
+	// Must produce 0 FTS chunks for oversized transcript.
+	{
+		db, oerr := memory_open_db(db_path, from_worker = true)
+		if testing.expectf(t, oerr == "", "open db: %s", oerr) {
+			defer sq.close(db)
+			if st, perr := sq.prepare(db, "SELECT count(*) FROM chunks WHERE source_path = ?1"); perr == "" && st != nil {
+				sq.bind_text(st, 1, real_giant)
+				if sq.step(st) == sq.ROW {
+					testing.expect_value(t, int(sq.column_int64(st, 0)), 0)
+				}
+				sq.finalize(st)
+			}
+		}
+	}
+
+	row, ok := sc_read_stats_row(t, db_path, real_giant)
+	if testing.expect(t, ok, "oversized transcript must record session_stats row") {
+		testing.expect_value(t, row.harness, "pi")
+		testing.expect_value(t, row.project_root, real_repo)
+		testing.expect_value(t, row.model, "qwen3.5-35b")
+		testing.expect_value(t, row.tool_calls, 5)
+		testing.expect_value(t, row.max_err_streak, 2)
+		testing.expect_value(t, row.max_identical_call_streak, 2)
+	}
+}
+
+@(test)
+session_stats_giant_tool_result_preserves_identical_call_streak :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-big-res-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	pi_d := fmt.tprintf("%s/pi", root)
+	pi_sess := fmt.tprintf("%s/sessions/bigres", pi_d)
+	repo_d := fmt.tprintf("%s/repo-bigres", root)
+	os.make_directory_all(data_d)
+	os.make_directory_all(pi_sess)
+	os.make_directory_all(repo_d)
+
+	old_home := home_root
+	old_data_env, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_pi_env, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_cl_env, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_cx_env, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	defer {
+		memory_sync_reset()
+		home_root = old_home
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if had_cx do os.set_env("CODEX_HOME", old_cx_env)
+		else do os.unset_env("CODEX_HOME")
+		_ = os.remove_all(root)
+	}
+
+	home_root = data_d
+	os.set_env("DECKHAND_DATA_DIR", data_d)
+	os.set_env("PI_CODING_AGENT_DIR", pi_d)
+	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", root))
+	os.set_env("CODEX_HOME", fmt.tprintf("%s/no-codex", root))
+
+	// 3 identical tool calls each followed by a >64 KiB (CLAUDE_DISK_CHUNK) toolResult line.
+	// Overflowing a single giant result line (is_gap=false) must NOT break max_identical_call_streak!
+	big_out := strings.repeat("Z", CLAUDE_DISK_CHUNK + 256, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"type":"session","id":"bigres-1","cwd":%q}}` + "\n", repo_d)
+	for i in 1 ..= 3 {
+		fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"b%d","name":"bash","arguments":{{"command":"cat huge.log"}}}}]}}}}` + "\n", i)
+		fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"toolResult","toolCallId":"b%d","toolName":"bash","isError":false,"content":[{{"type":"text","text":%q}}]}}}}` + "\n", i, big_out)
+	}
+
+	tr_path := fmt.tprintf("%s/2026-11-30T13-00-00Z_bigres.jsonl", pi_sess)
+	sc_test_write(tr_path, strings.to_string(b))
+	real_tr := fs_real(tr_path)
+
+	job := memory_sync_job_make(full = true)
+	defer memory_sync_job_free(job)
+	_, serr := memory_sync_run_job(job)
+	if !testing.expectf(t, serr == "", "sync failed: %s", serr) do return
+
+	row, ok := sc_read_stats_row(t, memory_db_path(context.temp_allocator), real_tr)
+	if testing.expect(t, ok, "session with >64 KiB tool results must record session_stats") {
+		testing.expect_value(t, row.tool_calls, 3)
+		testing.expect_value(t, row.max_identical_call_streak, 3)
+	}
 }

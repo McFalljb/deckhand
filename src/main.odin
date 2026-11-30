@@ -191,7 +191,10 @@ init :: proc "c" () {
 	// (not while setup is due: Done writes it where the user puts chats)
 	if (!core.autotest_active || core.hook_env(.Data_Dir) != "") && !core.setup_due() {
 		core.chats_instructions_ensure(core.date_stamp())
-		if !core.autotest_active do _, _, _ = core.curator_ensure_job_seeded()
+		if !core.autotest_active {
+			_, _, _ = core.curator_ensure_job_seeded()
+			core.memory_sync_enable_auto()
+		}
 	}
 	core.review_install_jobs_launcher()
 	if core.setup_due() && (!core.autotest_active || core.hook_env(.First_Run) == "1") do core.run_command(core.Setup_Sheet{open = true})

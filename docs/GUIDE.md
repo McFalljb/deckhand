@@ -2213,7 +2213,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `set_review_enabled`, `set_review_budget`) run a deterministic, model-free digest builder across
   Claude Code, pi, and Codex transcripts (extracting corrections, post-interrupt/denied turns,
   fail-then-succeed commands, repeated prompts, and Recall-only `papercut_report` /
-  `papercut_list` friction reports under `<notes root>/memory/papercuts/`), skip empty sessions,
+  `papercut_list` friction reports under `<notes root>/memory/papercuts/`, and reading the 64 KiB
+  header plus the recent 4 MiB tail for transcripts larger than 16 MB instead of skipping them),
+  skip empty sessions,
   use a user-editable `<notes root>/prompts/review.md` (tracked in the ledger as `.Prompt` and
   protected from agent edits), enforce a rolling 24h token budget
   (`<data_dir>/metrics/review-budget.json`), and auto-pause learning with a notification if the
@@ -2226,9 +2228,11 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   approved with optional scope edits via `proposal_approve`, or dismissed via `proposal_dismiss`).
   Dismissing with `remember: true` records the pattern in `<data_dir>/metrics/rejected-proposals.json`
   (`rejection_list`, `rejection_restore`) so Deckhand enforces suppression in code before staging
-  or applying future proposals. Meanwhile the background transcript indexer records lightweight
-  per-session counters (zero prompt/output text) into `memory-index.db`'s `session_stats` table
-  (including streaming >16 MB transcripts up to 64 MB), queried on demand by `session_clusters`.
+  or applying future proposals. Meanwhile the background transcript indexer runs automatically on
+  startup (or after first-run setup), on schema upgrades, and every 15 minutes, recording
+  lightweight per-session counters (zero prompt/output text) into `memory-index.db`'s
+  `session_stats` table (streaming >16 MB transcripts up to 64 MB, and scanning the 64 KiB header
+  plus the recent 16 MiB tail for >64 MB transcripts), queried on demand by `session_clusters`.
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
   via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —
@@ -2237,7 +2241,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   (`<data_dir>/metrics/policy-triggers.jsonl`), transient per-tab nudge notices, and per-policy
   ledger undo (`policy:<id>`). Instant SQL checks (`policy_check`) count how often a threshold
   would have fired in recent matching pi sessions (requiring at least 20 matching sessions), and
-  deterministic cluster suggestions (`policy_suggest`, also run after reviews complete) stage
+  deterministic cluster suggestions (`policy_suggest`, also run automatically after reviews
+  complete and when background indexing updates `session_stats`) stage
   policy proposals into the pending inbox where they always require local approval (never
   auto-applied, even in `free` mode).
   Review runs write `0600` artifacts (`prompt.md`,

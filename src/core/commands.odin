@@ -249,6 +249,11 @@ Set_Agent_Name :: struct {
 Set_Agent_Model :: struct {
 	model: string `cmd:"opt"`,
 }
+// Model for Atlas end-of-session review runner: "provider/id", optionally ":thinking";
+// "" = same as Atlas / pi default.
+Set_Review_Model :: struct {
+	model: string `cmd:"opt"`,
+}
 // Shows the drawer and opens pi's model selector in Atlas's terminal.
 Agent_Model_Picker :: struct {}
 Set_Notify :: struct {
@@ -888,6 +893,7 @@ Command :: union {
 	Review_Run,
 	Set_Review_Enabled,
 	Set_Review_Budget,
+	Set_Review_Model,
 	// Atlas A5 learned instruction rules, drift lint, 90d pruning & weekly curator report (instruction_rules.odin, curator.odin; #192 A5)
 	Atlas_Overview,
 	Curator_Report,
@@ -1788,6 +1794,13 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_set_review_enabled(c)
 	case Set_Review_Budget:
 		return apply_set_review_budget(c)
+	case Set_Review_Model:
+		model := strings.trim_space(c.model)
+		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
+		if model == state.settings.review_model do return {ok = true}, false
+		delete(state.settings.review_model)
+		state.settings.review_model = strings.clone(model)
+		return {ok = true}, true
 	case Atlas_Overview:
 		return atlas_overview_apply(c, caller)
 	case Curator_Report:

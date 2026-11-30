@@ -513,6 +513,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "papercut_list", example = `{"type":"papercut_list","limit":20}`},
 	{type = "review_digest", example = `{"type":"review_digest","harness":"pi"}`},
 	{type = "review_run", example = `{"type":"review_run","dry_run":true}`},
+	{type = "set_review_model", example = `{"type":"set_review_model","model":"anthropic/claude-haiku-4-5"}`},
 	{type = "atlas_overview", example = `{"type":"atlas_overview"}`},
 	{type = "curator_report", example = `{"type":"curator_report"}`},
 	{type = "rule_list", example = `{"type":"rule_list","status":"pending"}`},

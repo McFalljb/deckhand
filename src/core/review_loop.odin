@@ -2358,13 +2358,21 @@ review_estimate_tokens :: proc(digest_text: string) -> int {
 	return max(est, 600)
 }
 
-@(private = "file")
+// Resolves the review runner model in priority order:
+//   state.settings.review_model -> state.settings.agent_model -> "" (omit --model so pi uses its default).
+review_effective_model :: proc() -> string {
+	if m := strings.trim_space(state.settings.review_model); m != "" do return m
+	if m := strings.trim_space(state.settings.agent_model); m != "" do return m
+	return ""
+}
+
+@(private = "package")
 review_build_job_spec :: proc(d: Review_Digest_Data, prompt_file: string, alloc := context.temp_allocator) -> Review_Job_Spec {
 	return Review_Job_Spec{
 		session_id       = strings.clone(d.session_id, alloc),
 		harness          = strings.clone(d.harness, alloc),
 		project          = strings.clone(d.project, alloc),
-		model            = REVIEW_DEFAULT_MODEL,
+		model            = strings.clone(review_effective_model(), alloc),
 		allowed_tools    = REVIEW_ALLOWED_TOOLS,
 		no_shell         = true,
 		no_network       = true,

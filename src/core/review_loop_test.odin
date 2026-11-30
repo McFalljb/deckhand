@@ -885,10 +885,10 @@ printf 'diag: ok\n' >&2
 	for want in ([]string{
 		"--no-session", "--print", "--no-tools", "--no-mcp",
 		"--exclude-tools", "mcp__*",
-		"--model", REVIEW_DEFAULT_MODEL,
 	}) {
 		testing.expectf(t, strings.contains(argv_s, want), "expected arg %q in %q", want, argv_s)
 	}
+	testing.expect(t, !strings.contains(argv_s, "--model"), "omits --model when review_model and agent_model are empty")
 	testing.expect(t, !strings.contains(argv_s, "\n-e\n") && !strings.has_prefix(argv_s, "-e\n"), "no -e extension flags allowed")
 	testing.expect(t, !strings.contains(argv_s, "--tools"), "no --tools flag allowed (must use --no-tools)")
 
@@ -1217,4 +1217,56 @@ review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 	if len(queue_dispatched) == 2 {
 		testing.expect_value(t, queue_dispatched[1], "702")
 	}
+}
+
+@(test)
+review_model_setting_and_argv_resolution :: proc(t: ^testing.T) {
+	old_agent := strings.clone(state.settings.agent_model, context.temp_allocator)
+	old_review := strings.clone(state.settings.review_model, context.temp_allocator)
+	defer {
+		delete(state.settings.agent_model)
+		state.settings.agent_model = old_agent != "" ? strings.clone(old_agent) : ""
+		delete(state.settings.review_model)
+		state.settings.review_model = old_review != "" ? strings.clone(old_review) : ""
+	}
+	delete(state.settings.agent_model)
+	state.settings.agent_model = ""
+	delete(state.settings.review_model)
+	state.settings.review_model = ""
+
+	ui := Caller{kind = .UI}
+	// Non-user callers are refused; invalid format is refused.
+	testing.expect(t, !run_command(Set_Review_Model{model = "anthropic/claude-haiku-4-5"}, Caller{kind = .Panel}).ok, "panel caller must be refused set_review_model")
+	testing.expect(t, !run_command(Set_Review_Model{model = "no-provider"}, ui).ok, "invalid model format refused")
+
+	d := Review_Digest_Data{session_id = "s-rm", harness = "pi", project = "/tmp/p", digest_text = "digest"}
+
+	// 1. Both empty -> job_spec.model == "" and review_build_pi_argv omits --model.
+	spec0 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
+	testing.expect_value(t, spec0.model, "")
+	argv0 := review_build_pi_argv("/usr/bin/pi", spec0)
+	has_model0 := false
+	for a in argv0 do if a == "--model" do has_model0 = true
+	testing.expect(t, !has_model0, "argv must omit --model when both review_model and agent_model are empty")
+
+	// 2. Fallback to agent_model when review_model is empty.
+	testing.expect(t, run_command(Set_Agent_Model{model = "anthropic/claude-sonnet-4"}, ui).ok)
+	spec1 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
+	testing.expect_value(t, spec1.model, "anthropic/claude-sonnet-4")
+	argv1 := review_build_pi_argv("/usr/bin/pi", spec1)
+	testing.expect(t, len(argv1) >= 2 && argv1[len(argv1) - 2] == "--model" && argv1[len(argv1) - 1] == "anthropic/claude-sonnet-4", "argv uses agent_model fallback")
+
+	// 3. Explicit review_model overrides agent_model.
+	testing.expect(t, run_command(Set_Review_Model{model = "anthropic/claude-haiku-4-5"}, ui).ok)
+	testing.expect_value(t, state.settings.review_model, "anthropic/claude-haiku-4-5")
+	spec2 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
+	testing.expect_value(t, spec2.model, "anthropic/claude-haiku-4-5")
+	argv2 := review_build_pi_argv("/usr/bin/pi", spec2)
+	testing.expect(t, len(argv2) >= 2 && argv2[len(argv2) - 2] == "--model" && argv2[len(argv2) - 1] == "anthropic/claude-haiku-4-5", "argv uses explicit review_model")
+
+	// 4. Clearing review_model reverts to agent_model fallback.
+	testing.expect(t, run_command(Set_Review_Model{model = ""}, ui).ok)
+	testing.expect_value(t, state.settings.review_model, "")
+	spec3 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
+	testing.expect_value(t, spec3.model, "anthropic/claude-sonnet-4")
 }

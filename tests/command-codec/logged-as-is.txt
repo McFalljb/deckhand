@@ -261,6 +261,7 @@ Set_Pi_Extension.name
 Set_Pi_Path.path
 Set_Pinned.cwd
 Set_Pinned.pi_session_id
+Set_Review_Model.model
 Set_Row_Expanded.path
 Set_Unread.pi_session_id
 Set_Web_Listen.address

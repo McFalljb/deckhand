@@ -199,7 +199,10 @@ Menu_Target :: union {
 	Menu_Tab, // a tab (right click: ui_panes.odin)
 	Menu_Handoff, // the palette's New session on another machine…, several matches (ui_handoff.odin)
 	Menu_Pi_Handoff, // the palette's Continue this conversation on another machine…, several matches (ui_handoff.odin)
+	Menu_Review_Model, // Atlas Page -> History & Safety review model picker
 }
+
+Menu_Review_Model :: struct {}
 
 Menu_Machine :: distinct u64 // its number
 
@@ -400,6 +403,20 @@ menu_items :: proc() -> []core.Menu_Item {
 		handoff_items(&items, u64(t))
 	case Menu_Pi_Handoff:
 		if s := core.find_session(u64(t)); s != nil do pi_handoff_items(&items, s.project_id, s.pi_session_id)
+	case Menu_Review_Model:
+		cur := state.settings.review_model
+		append(&items, core.Menu_Item{label = cur == "" ? "✓ Same as Atlas (default)" : "Same as Atlas (default)", cmd = core.Set_Review_Model{model = ""}})
+		if am := core.agent_model(); am != "" {
+			lbl := cur == am ? fmt.tprintf("✓ Atlas's model (%s)", am) : fmt.tprintf("Atlas's model (%s)", am)
+			append(&items, core.Menu_Item{label = lbl, cmd = core.Set_Review_Model{model = am}})
+		}
+		presets := [3]string{"anthropic/claude-haiku-4-5", "openai/gpt-4.1-mini", "google/gemini-2.5-flash"}
+		for p in presets {
+			if p == core.agent_model() do continue
+			lbl := cur == p ? fmt.tprintf("✓ %s", p) : p
+			append(&items, core.Menu_Item{label = lbl, cmd = core.Set_Review_Model{model = p}})
+		}
+		append(&items, core.Menu_Item{label = "Custom model in Settings…", action = "review_model"})
 	case Menu_Sort:
 		sec := core.Sort_Section(t)
 		for by in core.Sort_By do append(&items, core.Menu_Item{label = SORT_LABELS[by], check = state.sidebar.sort[sec] == by, cmd = core.Set_Sort{section = sec, by = by}})

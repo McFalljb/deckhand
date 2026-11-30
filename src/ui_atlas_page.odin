@@ -75,6 +75,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Curator_Report_Open,
 	Curator_Run,
 	Review_Run,
+	Review_Model,
 	Mod_Reload_All,
 	Mod_Restart_Safe,
 	Mod_Approve,
@@ -1769,6 +1770,14 @@ atlas_tab_history_safety :: proc(w: f32) {
 			atlas_pill_btn(clay.ID("atlas_card_pl"), lp ? "Resume Learning" : "Pause Learning", {what = .Pause_Learning}, active = lp, warn = lp)
 			atlas_pill_btn(clay.ID("atlas_card_pm"), mp ? "Resume Mods" : "Pause Mods", {what = .Pause_Mods}, active = mp, warn = mp)
 		}
+
+		// Review Model picker row
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			clay.Text("Review model", txt(th.text_secondary, FONT_UI_SMALL))
+			spacer()
+			rm := state.settings.review_model != "" ? state.settings.review_model : "Same as Atlas"
+			atlas_pill_btn(clay.ID("atlas_review_model"), fmt.tprintf("%s ▾", clip(rm, max(f32(80), w * 0.45), FONT_UI_SMALL)), {what = .Review_Model})
+		}
 	}
 
 	// Change Log header
@@ -1889,6 +1898,7 @@ atlas_page_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("atlas_sw_hide_rows")) do return Hit_Atlas{what = .Mod_Allow_Hide_Rows}
 		if clay.PointerOver(clay.ID("atlas_card_pl")) do return Hit_Atlas{what = .Pause_Learning}
 		if clay.PointerOver(clay.ID("atlas_card_pm")) do return Hit_Atlas{what = .Pause_Mods}
+		if clay.PointerOver(clay.ID("atlas_review_model")) do return Hit_Atlas{what = .Review_Model}
 		for ar in core.Safety_Area {
 			for lv in core.Safety_Dial {
 				code := int(ar) * 4 + int(lv)
@@ -2017,6 +2027,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_curator_run()
 	case .Review_Run:
 		atlas_review_run()
+	case .Review_Model:
+		pos := app.pointer
+		if d := clay.GetElementData(clay.ID("atlas_review_model")); d.found {
+			pos = {d.boundingBox.x, d.boundingBox.y + d.boundingBox.height + px(SP_1)}
+		}
+		menu_open(Menu_Review_Model{}, pos)
 	case .Mod_Reload_All:
 		ui_do(core.Mod_Reload{})
 		atlas_mods_refresh()

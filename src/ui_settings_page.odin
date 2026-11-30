@@ -80,6 +80,7 @@ Sp_Edit_Kind :: enum u8 {
 	Rename_Machine,
 	Rename_Account,
 	Web_Listen, // web access's listen address
+	Review_Model, // Atlas end-of-session review runner model
 	Harness_Flags, // a harness's Default flags (target: its HARNESS_KEYS; ui_flags.odin)
 	// a file row's menu (right click; settings_page_context): as the old Settings tab's name field
 	New_File, // target: the folder
@@ -257,6 +258,8 @@ sp_edit_commit :: proc() {
 		if no, ok := core.machine_row_no(spage.edit.target); ok do r = ui_run(core.Machine_Rename{no = no, name = name})
 	case .Web_Listen: // "" = the default
 		r = ui_run(core.Set_Web_Listen{address = name})
+	case .Review_Model: // "" = same as Atlas / pi default
+		r = ui_run(core.Set_Review_Model{model = name})
 	case .Harness_Flags: // "" = none; the core says why it refuses
 		if h, ok := flags_edit_harness(spage.edit.target); ok do r = ui_run(core.Set_Harness_Flags{harness = h, flags = name})
 	case .Rename_Account:
@@ -720,6 +723,7 @@ sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, pr
 		}
 		if sp_card("") {
 			sp_setting(core.setting_by_id("atlas_model"), rows)
+			sp_setting(core.setting_by_id("review_model"), rows)
 			sp_files(rows, .Atlas, "")
 		}
 		if sp_card("Jobs") {
@@ -977,6 +981,7 @@ sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	switch s.id {
 	case "chats_dir":          return "Change…", action_detail("chats_dir")
 	case "atlas_model":        return "Change…", action_detail("agent_model")
+	case "review_model":       return "Change…", state.settings.review_model != "" ? state.settings.review_model : "Same as Atlas"
 	case "machine_add":        return "Add…", s.hint
 	case "web_listen":         return "Change…", fmt.tprintf("%s · %s", core.web_listen_address(), s.hint)
 	case "claude_default_flags": return "Change…", flags_default_hint(.Claude)
@@ -1069,6 +1074,7 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 		}
 		if s.id == "machine_add" && spage.edit.kind == .Add_Machine do sp_edit_row("Add a machine", "user@host or an ~/.ssh/config name")
 		if s.id == "web_listen" && spage.edit.kind == .Web_Listen do sp_edit_row("Listen address", core.WEB_LISTEN_DEFAULT)
+		if s.id == "review_model" && spage.edit.kind == .Review_Model do sp_edit_row("Review model (provider/id, empty = same as Atlas)", "anthropic/claude-haiku-4-5")
 		if strings.has_suffix(s.id, "_default_flags") && spage.edit.kind == .Harness_Flags && strings.has_prefix(s.id, strings.concatenate({spage.edit.target, "_"}, context.temp_allocator)) do sp_edit_row("Default flags", "--model opus")
 		if s.id == "web_pair" && web_pair_open() do if sp_row(fmt.tprintf("Code: %s", web_pair.code), fmt.tprintf("Open http://%s/ in the browser and type it. It works once, for 2 minutes.", web_pair_address())) {}
 	case .Status:
@@ -1438,4 +1444,9 @@ sp_scroll_to :: proc() {
 // Settings › Machines › Web access › Listen address's Change…: the page's field, with the address.
 settings_page_web_listen_edit :: proc() {
 	sp_edit_begin(.Web_Listen, core.WEB_LISTEN_ROW, state.settings.web_listen)
+}
+
+settings_page_review_model_edit :: proc() {
+	settings_page_open(.Atlas)
+	sp_edit_begin(.Review_Model, "", state.settings.review_model)
 }

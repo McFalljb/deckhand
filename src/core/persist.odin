@@ -643,6 +643,7 @@ workspace_json :: proc() -> string {
 	}
 	if st.agent_name != "" do ks(&w, "agent_name", st.agent_name)
 	if st.agent_model != "" do ks(&w, "agent_model", st.agent_model)
+	if st.review_model != "" do ks(&w, "review_model", st.review_model)
 	if st.notify_off do kb(&w, "notify", false)
 	if st.tidy_off do kb(&w, "tidy_projects", false)
 	if st.keep_sessions_chosen do kb(&w, "keep_sessions", st.keep_sessions) // only the user's choice: else the default applies (keep_sessions_default)
@@ -833,6 +834,7 @@ workspace_restore :: proc(text: string) -> string {
 		}
 		if an, aok := st["agent_name"].(json.String); aok do run(Set_Agent_Name{name = an})
 		if am, aok := st["agent_model"].(json.String); aok do run(Set_Agent_Model{model = am})
+		if rm, rok := st["review_model"].(json.String); rok do run(Set_Review_Model{model = rm})
 		if no, nok := st["notify"].(json.Boolean); nok do run(Set_Notify{on = bool(no)})
 		if tp, tok := st["tidy_projects"].(json.Boolean); tok do run(Set_Tidy_Projects{on = bool(tp)})
 		if ks, kok := st["keep_sessions"].(json.Boolean); kok do run(Set_Keep_Sessions{on = bool(ks)})

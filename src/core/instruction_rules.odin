@@ -87,6 +87,24 @@ RULE_PRUNE_MAX_PER_CALL :: 20
 
 @(private = "file")
 rules_mu: sync.Mutex
+@(private = "file")
+rule_pending_count_cached: int
+
+// Fast in-memory count of pending instruction rule proposals (zero disk I/O).
+rule_pending_count_fast :: proc() -> int {
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+	return rule_pending_count_cached
+}
+
+// Reloads the rule store (updating the cached count) and returns the pending proposal count.
+rule_pending_count_refresh :: proc() -> int {
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+	_, err := rule_store_load_locked(context.temp_allocator)
+	if err != "" do return rule_pending_count_cached
+	return rule_pending_count_cached
+}
 
 // ---- data structures ----
 
@@ -694,6 +712,9 @@ rule_store_load_locked :: proc(allocator := context.temp_allocator) -> (store: R
 			})
 		}
 	}
+	pending_n := 0
+	for p in store.proposals do if p.status == "pending" do pending_n += 1
+	rule_pending_count_cached = pending_n
 	return store, ""
 }
 
@@ -769,7 +790,15 @@ rule_store_save_locked :: proc(store: ^Rule_Store_Data) -> (ok: bool, err: strin
 		rule_write_tracked_json(&b, store.rules[i])
 	}
 	strings.write_string(&b, "]}\n")
-	return memory_write_atomic(mdir, p, strings.to_string(b))
+	ok, err = memory_write_atomic(mdir, p, strings.to_string(b))
+	if ok {
+		pending_n := 0
+		for i in p_start ..< len(store.proposals) {
+			if store.proposals[i].status == "pending" do pending_n += 1
+		}
+		rule_pending_count_cached = pending_n
+	}
+	return ok, err
 }
 
 // ---- atomic file + ledger commit ----

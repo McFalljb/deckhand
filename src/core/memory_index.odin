@@ -1798,7 +1798,7 @@ memory_sync_worker :: proc() {
 		memory_sync.running = false
 		sync.cond_broadcast(&memory_sync.cond)
 		sync.unlock(&memory_sync.mu)
-		if had_completed && platform.wake != nil do platform.wake()
+		if platform.wake != nil do platform.wake()
 		return
 	}
 }
@@ -1953,6 +1953,48 @@ memory_sync_enqueue_async :: proc(full: bool, caller_kind: Caller_Kind, request_
 		return "failed to start memory sync worker"
 	}
 	return ""
+}
+
+// Returns whether the background memory sync worker is currently running (zero disk I/O).
+memory_sync_is_running :: proc() -> bool {
+	sync.lock(&memory_sync.mu)
+	defer sync.unlock(&memory_sync.mu)
+	return memory_sync.running
+}
+
+// Returns a snapshot of the background memory sync running flag and last known stats (zero disk I/O).
+memory_sync_stats_snapshot :: proc() -> (indexing: bool, stats: Memory_Sync_Stats, has_stats: bool) {
+	sync.lock(&memory_sync.mu)
+	defer sync.unlock(&memory_sync.mu)
+	return memory_sync.running, memory_sync.last_stats, memory_sync.last_done_ok
+}
+
+// Returns memory index status & stats for atlas_overview (falls back to reading the SQLite DB if
+// no sync has completed in this process yet).
+memory_index_stats_read :: proc() -> (indexing: bool, docs, chunks: int, db_bytes: i64) {
+	snap_indexing, stats, has_stats := memory_sync_stats_snapshot()
+	if has_stats {
+		return snap_indexing, stats.docs, stats.chunks, stats.db_bytes
+	}
+	db_path := memory_db_path(context.temp_allocator)
+	if db_path == "" || !os.exists(db_path) {
+		return snap_indexing, 0, 0, 0
+	}
+	if fi, serr := os.stat(db_path, context.temp_allocator); serr == nil {
+		db_bytes = fi.size
+	}
+	db, oerr := memory_open_db(db_path)
+	if oerr != "" do return snap_indexing, 0, 0, db_bytes
+	defer sq.close(db)
+	if st, perr := sq.prepare(db, "SELECT count(*) FROM sources"); perr == "" && st != nil {
+		if sq.step(st) == sq.ROW do docs = int(sq.column_int64(st, 0))
+		sq.finalize(st)
+	}
+	if st, perr := sq.prepare(db, "SELECT count(*) FROM chunks"); perr == "" && st != nil {
+		if sq.step(st) == sq.ROW do chunks = int(sq.column_int64(st, 0))
+		sq.finalize(st)
+	}
+	return snap_indexing, docs, chunks, db_bytes
 }
 
 // Drains completed async/pending memory_rebuild requests on the main thread (called from core_tick_body).

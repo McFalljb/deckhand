@@ -223,7 +223,6 @@ memory_parse_entry_line :: proc(line: string) -> (e: Memory_Entry, ok: bool) {
 
 // ---- paths & safe atomic file I/O ----
 
-@(private = "package")
 memory_notes_root_dir :: proc(allocator := context.temp_allocator) -> string {
 	main_root := state.settings.home_dir
 	if main_root == "" do main_root = notes_root()

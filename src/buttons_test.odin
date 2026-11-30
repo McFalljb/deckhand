@@ -336,14 +336,22 @@ drawer_edge_resizes_not_terminal :: proc(t: ^testing.T) {
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	testing.expect(t, core.agent_term() != nil, "Atlas's terminal")
+	atlas_page.tab = .Chat
 	_ = ui_layout(1600, 900)
 	p := clay.GetElementData(clay.ID("atlas_page"))
 	term := clay.GetElementData(clay.ID("atlas_term"))
 	head := clay.GetElementData(clay.ID("atlas_head"))
-	insp := clay.GetElementData(clay.ID("atlas_inspector"))
-	testing.expect(t, p.found && term.found && head.found && insp.found, "Atlas Page laid out with header, terminal, and inspector")
+	tabs := clay.GetElementData(clay.ID("atlas_tabs"))
+	testing.expect(t, p.found && term.found && head.found && tabs.found, "Atlas Control Center laid out with header, tabs, and terminal")
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_inspector")).found, "no duplicate internal inspector")
 	_, _, tw, th, tok := atlas_term_rect()
-	testing.expect(t, tok && tw > 100 && th > 100, "Atlas terminal has a valid bounding rect")
+	testing.expect(t, tok && tw > 100 && th > 100, "Atlas terminal has a valid bounding rect on Chat tab")
+	// Switching away from Chat tab hides the terminal rect
+	atlas_page.tab = .Inbox
+	_ = ui_layout(1600, 900)
+	_, _, _, _, inbox_tok := atlas_term_rect()
+	testing.expect(t, !inbox_tok, "Atlas terminal rect must be false on non-Chat tabs")
+	atlas_page.tab = .Chat
 	// Closing Atlas Page removes it from layout
 	r = core.run_command(core.Set_Home{open = false}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)

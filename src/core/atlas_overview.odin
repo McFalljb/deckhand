@@ -1,0 +1,95 @@
+package core
+
+// Atlas Control Center overview & live state sync.
+//
+// - atlas_live_state_sync(): called from core_tick_body(); updates state.atlas_pending and
+//   state.memory_indexing strictly from in-memory counters (ZERO disk I/O).
+// - Atlas_Overview (command type "atlas_overview", who = .User, read-only, q3 = true):
+//   returns a single compact JSON snapshot of pending approval counts, 24h review token budget,
+//   7-day review & mod undo circuit breakers, memory index stats, and existing quick-open paths.
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+Atlas_Overview :: struct {}
+
+// Syncs state.atlas_pending and state.memory_indexing from in-memory state only (zero disk I/O).
+atlas_live_state_sync :: proc() {
+	pending := mod_pending_count_fast() + rule_pending_count_fast()
+	indexing := memory_sync_is_running()
+	if state.atlas_pending != pending || state.memory_indexing != indexing {
+		state.atlas_pending = pending
+		state.memory_indexing = indexing
+		window_state_changed()
+	}
+}
+
+@(private = "file")
+existing_path :: proc(p: string) -> string {
+	if p == "" || !os.exists(p) do return ""
+	return p
+}
+
+atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool) {
+	pending_mods := mod_pending_count_refresh()
+	pending_rules := rule_pending_count_refresh()
+	draft_skills := skill_draft_count()
+	total_pending := pending_mods + pending_rules
+
+	// Keep live state fields in sync whenever overview is queried.
+	indexing, docs, chunks, db_bytes := memory_index_stats_read()
+	if state.atlas_pending != total_pending || state.memory_indexing != indexing {
+		state.atlas_pending = total_pending
+		state.memory_indexing = indexing
+		window_state_changed()
+	}
+
+	budget_used, _ := review_budget_used_24h()
+	budget_limit := review_daily_budget()
+	budget_rem := max(0, budget_limit - budget_used)
+
+	rev_cb := review_check_circuit_breaker(apply_pause = false)
+	mod_cb := mod_check_circuit_breaker(apply_pause = false)
+
+	notes_root := memory_notes_root_dir(context.temp_allocator)
+	user_md := ""
+	memory_md := ""
+	forgotten_md := ""
+	review_prompt_md := ""
+	curator_report_md := ""
+	if notes_root != "" {
+		user_md = existing_path(fmt.tprintf("%s/memory/USER.md", notes_root))
+		memory_md = existing_path(fmt.tprintf("%s/memory/MEMORY.md", notes_root))
+		forgotten_md = existing_path(fmt.tprintf("%s/memory/FORGOTTEN.md", notes_root))
+		review_prompt_md = existing_path(review_prompt_path(context.temp_allocator))
+		curator_report_md = existing_path(fmt.tprintf("%s/memory/curator-latest.md", notes_root))
+	}
+	mods_dir := existing_path(mod_mods_dir(context.temp_allocator))
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"pending_mods":%d,"pending_rules":%d,"draft_skills":%d,"total_pending":%d`,
+		pending_mods, pending_rules, draft_skills, total_pending)
+	fmt.sbprintf(&b, `,"review_budget":{{"used_24h":%d,"daily_limit":%d,"remaining":%d}}`,
+		budget_used, budget_limit, budget_rem)
+	fmt.sbprintf(&b, `,"review_circuit":{{"tripped":%v,"undo_rate":%.4f,"total_agent_changes":%d,"reverted_changes":%d}}`,
+		rev_cb.tripped, rev_cb.undo_rate, rev_cb.total_agent_changes, rev_cb.reverted_changes)
+	fmt.sbprintf(&b, `,"mod_circuit":{{"tripped":%v,"undo_rate":%.4f,"total_changes":%d,"reverted_changes":%d}}`,
+		mod_cb.tripped, mod_cb.undo_rate, mod_cb.total_agent_changes, mod_cb.reverted_changes)
+	fmt.sbprintf(&b, `,"memory":{{"indexing":%v,"docs":%d,"chunks":%d,"db_bytes":%d}}`,
+		indexing, docs, chunks, db_bytes)
+	strings.write_string(&b, `,"paths":{"user_md":`)
+	json_quote(&b, user_md)
+	strings.write_string(&b, `,"memory_md":`)
+	json_quote(&b, memory_md)
+	strings.write_string(&b, `,"forgotten_md":`)
+	json_quote(&b, forgotten_md)
+	strings.write_string(&b, `,"review_prompt_md":`)
+	json_quote(&b, review_prompt_md)
+	strings.write_string(&b, `,"curator_report_md":`)
+	json_quote(&b, curator_report_md)
+	strings.write_string(&b, `,"mods_dir":`)
+	json_quote(&b, mods_dir)
+	strings.write_string(&b, "}}")
+	return {ok = true, data = strings.to_string(b)}, false
+}

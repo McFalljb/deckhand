@@ -1101,32 +1101,52 @@ usage_page_layout_audit :: proc(t: ^testing.T) {
 }
 
 @(test)
-atlas_page_hides_normal_right_sidebar :: proc(t: ^testing.T) {
+atlas_control_center_layout_and_right_sidebar :: proc(t: ^testing.T) {
 	context.allocator = au_reset("")
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	defer {
 		state.home_open = false
-		atlas_page.inspector_open = true
+		atlas_page.tab = .Chat
+		state.layout.right_open = true
 	}
 
 	state.layout.left_open = true
 	state.layout.right_open = true
 	state.home_open = true
-	atlas_page.inspector_open = true
+	atlas_page.tab = .Chat
 
+	// Option A invariant: right_column_shown() == state.layout.right_open on the Atlas Page,
+	// with no internal duplicate 40% inspector.
+	testing.expect(t, right_column_shown(), "right sidebar stays shown while Atlas Page is open")
 	_, right_w := column_widths()
-	testing.expect_value(t, right_w, f32(0))
+	testing.expect(t, right_w > 0, "right sidebar width is non-zero while Atlas Page is open")
 
 	cmds := ui_layout(1280, AUDIT_H)
-	for b in audit(cmds, "atlas single right sidebar", 1280) do testing.expectf(t, false, "%s", b)
+	for b in audit(cmds, "atlas control center chat", 1280) do testing.expectf(t, false, "%s", b)
 	testing.expect(t, clay.GetElementData(clay.ID("atlas_page")).found, "atlas_page should be drawn")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_inspector")).found, "atlas_inspector should be drawn")
-	testing.expect(t, !clay.GetElementData(clay.ID("right")).found, "normal right sidebar must be hidden while Atlas Page is open")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_head")).found, "atlas_head should be drawn")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_tabs")).found, "atlas_tabs should be drawn")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_term")).found, "atlas_term should be drawn on Chat tab")
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_inspector")).found, "no duplicate internal inspector")
+	testing.expect(t, clay.GetElementData(clay.ID("right")).found, "dedicated Atlas right sidebar should be drawn")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_health_card")).found, "Atlas Health card should be drawn in right sidebar")
+	_, _, _, _, chat_term_ok := atlas_term_rect()
+	testing.expect(t, chat_term_ok, "atlas_term_rect ok on Chat tab")
 
-	// Closing Atlas Page restores the normal right sidebar.
-	state.home_open = false
-	_, right_w2 := column_widths()
-	testing.expect(t, right_w2 > 0, "right sidebar width restored when Atlas Page closes")
+	// Non-Chat tabs: audit passes and atlas_term_rect() MUST return ok = false.
+	for tab in Atlas_Tab {
+		if tab == .Chat do continue
+		atlas_page.tab = tab
+		tcmds := ui_layout(1280, AUDIT_H)
+		for b in audit(tcmds, fmt.tprintf("atlas tab %v", tab), 1280) do testing.expectf(t, false, "%s", b)
+		_, _, _, _, tok := atlas_term_rect()
+		testing.expectf(t, !tok, "atlas_term_rect must be false on tab %v", tab)
+	}
+
+	// Toggling right_open hides the right sidebar on Atlas Page, identical to normal sessions.
+	atlas_page.tab = .Chat
+	state.layout.right_open = false
+	testing.expect(t, !right_column_shown(), "right_column_shown follows state.layout.right_open")
 	_ = ui_layout(1280, AUDIT_H)
-	testing.expect(t, clay.GetElementData(clay.ID("right")).found, "normal right sidebar restored when Atlas Page closes")
+	testing.expect(t, !clay.GetElementData(clay.ID("right")).found, "right sidebar hidden when right_open is false")
 }

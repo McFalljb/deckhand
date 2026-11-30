@@ -63,10 +63,10 @@ Divider_Drag :: struct {
 }
 divider: Divider_Drag
 
-// Whether the session right sidebar is shown on screen. Hidden while the
-// dedicated Atlas Page is open (Atlas renders its own single right inspector).
+// Whether the right sidebar is shown on screen. Shared by regular sessions and the
+// dedicated Atlas Control Center (which binds it to Atlas's own home_session).
 right_column_shown :: proc() -> bool {
-	return state.layout.right_open && !atlas_page_shown()
+	return state.layout.right_open
 }
 
 // The columns' widths as laid out (logical px): the saved ones (or a drag in
@@ -682,8 +682,17 @@ atlas_sidebar_button :: proc(row_w: f32) {
 		ring_w = pu(2)
 	}
 
-	// Reserve room for icon, status dot, and optional unread pill so label clips cleanly at any width.
+	// Reserve room for icon, status dot, pending approvals badge, and optional unread pill so label clips cleanly at any width.
 	extra_w := px(2 * SP_3 + ICON_SIZE_SM + SP_2 + DOT + SP_2)
+	pending_str := ""
+	if state.atlas_pending > 0 {
+		pending_str = state.atlas_pending > 99 ? "99+" : fmt.tprint(state.atlas_pending)
+	} else if state.settings.learning_paused || state.settings.mods_paused {
+		pending_str = "!"
+	}
+	if pending_str != "" {
+		extra_w += max(px(BADGE_H), text_w(pending_str, FONT_UI_SMALL | FONT_BOLD) + px(2 * SP_1 + 2)) + px(SP_2)
+	}
 	unread_str := ""
 	if !active && ch.unread > 0 {
 		unread_str = ch.unread > 99 ? "99+" : fmt.tprint(ch.unread)
@@ -717,6 +726,15 @@ atlas_sidebar_button :: proc(row_w: f32) {
 				dot(th.error)
 			case ht.status == .Running:
 				dot(with_alpha(th.text_on_accent, 0.65))
+			}
+		}
+		if pending_str != "" {
+			if clay.UI(clay.ID("atlas_pending_badge"))({
+				layout = {sizing = {clay.SizingFit({min = px(BADGE_H)}), clay.SizingFixed(px(BADGE_H))}, padding = {pu(SP_1 + 1), pu(SP_1 + 1), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+				backgroundColor = cc(th.waiting),
+				cornerRadius = clay.CornerRadiusAll(px(BADGE_H / 2)),
+			}) {
+				clay.TextDynamic(pending_str, {textColor = cc(th.bg_app), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
 			}
 		}
 		if unread_str != "" {

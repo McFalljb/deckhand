@@ -48,9 +48,13 @@ REVIEW_DIGEST_MAX_BYTES :: 8192
 REVIEW_DIGEST_FENCE_START :: "<<<REVIEW_DIGEST_START>>>"
 REVIEW_DIGEST_FENCE_END :: "<<<REVIEW_DIGEST_END>>>"
 PAPERCUT_DAILY_AGENT_CAP :: 20
+REVIEW_OVERSIZED_HEADER_BYTES :: 64 * 1024
+REVIEW_OVERSIZED_TAIL_BYTES :: 4 * 1024 * 1024
 
 // Overridable in tests if needed.
 papercut_daily_agent_cap := PAPERCUT_DAILY_AGENT_CAP
+review_oversized_header_bytes: i64 = REVIEW_OVERSIZED_HEADER_BYTES
+review_oversized_tail_bytes: i64 = REVIEW_OVERSIZED_TAIL_BYTES
 
 // ---- commands ----
 
@@ -837,7 +841,7 @@ review_known_transcript_roots :: proc(allocator := context.temp_allocator) -> []
 // Opens and reads a transcript file safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG,
 // size bound, credential refusal, and canonical fd_real_path containment inside Deckhand's
 // known transcript roots).
-@(private = "file")
+@(private = "package")
 review_read_transcript_contained :: proc(transcript_path: string, allocator := context.temp_allocator) -> (data: []u8, real_path: string, err: string) {
 	if transcript_path == "" || !filepath.is_abs(transcript_path) {
 		return nil, "", "transcript_path must be an absolute path inside a configured transcript root"
@@ -853,8 +857,8 @@ review_read_transcript_contained :: proc(transcript_path: string, allocator := c
 	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) {
 		return nil, "", "cannot safely read transcript file (not a regular file)"
 	}
-	if sb.st_size < 0 || i64(sb.st_size) > MEMORY_MAX_TRANSCRIPT_BYTES {
-		return nil, "", "cannot safely read transcript file (oversized)"
+	if sb.st_size < 0 {
+		return nil, "", "cannot safely read transcript file (invalid size)"
 	}
 
 	real := fd_real_path(fd)
@@ -885,21 +889,93 @@ review_read_transcript_contained :: proc(transcript_path: string, allocator := c
 
 	if sb.st_size == 0 do return nil, strings.clone(real, allocator), ""
 
-	buf := make([dynamic]u8, 0, int(sb.st_size), allocator)
-	chunk: [16 * 1024]u8
-	for {
-		n := posix.read(fd, raw_data(chunk[:]), len(chunk))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			delete(buf)
+	read_up_to :: proc(fd: posix.FD, cap_bytes: i64, alloc: runtime.Allocator) -> (out: [dynamic]u8, ok: bool) {
+		if cap_bytes <= 0 do return make([dynamic]u8, 0, 0, alloc), true
+		out = make([dynamic]u8, 0, int(min(cap_bytes, i64(256 * 1024))), alloc)
+		chunk: [16 * 1024]u8
+		for i64(len(out)) < cap_bytes {
+			want := int(min(i64(len(chunk)), cap_bytes - i64(len(out))))
+			n := posix.read(fd, raw_data(chunk[:]), uint(want))
+			if n < 0 {
+				if posix.errno() == .EINTR do continue
+				delete(out)
+				return nil, false
+			}
+			if n == 0 do break
+			append(&out, ..chunk[:n])
+		}
+		return out, true
+	}
+
+	file_size := i64(sb.st_size)
+	max_bytes := max(i64(0), memory_max_transcript_bytes)
+	if file_size <= max_bytes {
+		buf, rok := read_up_to(fd, max_bytes, allocator)
+		if !rok {
 			return nil, "", "cannot safely read transcript file (read error)"
 		}
-		if n == 0 do break
-		if i64(len(buf)) + i64(n) > MEMORY_MAX_TRANSCRIPT_BYTES {
-			delete(buf)
-			return nil, "", "cannot safely read transcript file (oversized)"
+		return buf[:], strings.clone(real, allocator), ""
+	}
+
+	// Oversized transcript (> memory_max_transcript_bytes): preserve complete leading header lines
+	// (session metadata / cwd / harness detection) plus the clean-line-aligned recent tail.
+	header_cap := max(i64(0), review_oversized_header_bytes)
+	tail_cap := max(i64(0), review_oversized_tail_bytes)
+	total_cap := header_cap + tail_cap
+
+	header_raw, hok := read_up_to(fd, min(file_size, header_cap), context.temp_allocator)
+	if !hok {
+		return nil, "", "cannot safely read transcript file (read error)"
+	}
+	header_len := 0
+	for i := len(header_raw) - 1; i >= 0; i -= 1 {
+		if header_raw[i] == '\n' {
+			header_len = i + 1
+			break
 		}
-		append(&buf, ..chunk[:n])
+	}
+
+	tail_offset := max(i64(0), file_size - tail_cap)
+	tail_slice: []u8
+	if tail_offset > i64(header_len) {
+		if posix.lseek(fd, posix.off_t(tail_offset), .SET) < 0 {
+			return nil, "", "cannot safely read transcript file (seek error)"
+		}
+		tail_raw, tok := read_up_to(fd, tail_cap, context.temp_allocator)
+		if !tok {
+			return nil, "", "cannot safely read transcript file (read error)"
+		}
+		first_nl := -1
+		for i in 0 ..< len(tail_raw) {
+			if tail_raw[i] == '\n' {
+				first_nl = i
+				break
+			}
+		}
+		if first_nl >= 0 && first_nl + 1 < len(tail_raw) {
+			tail_slice = tail_raw[first_nl + 1:]
+		}
+	} else {
+		if posix.lseek(fd, posix.off_t(header_len), .SET) < 0 {
+			return nil, "", "cannot safely read transcript file (seek error)"
+		}
+		rem_cap := min(tail_cap, max(i64(0), total_cap - i64(header_len)))
+		tail_raw, tok := read_up_to(fd, rem_cap, context.temp_allocator)
+		if !tok {
+			return nil, "", "cannot safely read transcript file (read error)"
+		}
+		tail_slice = tail_raw[:]
+	}
+
+	combined_len := min(i64(header_len) + i64(len(tail_slice)), total_cap)
+	buf := make([dynamic]u8, 0, int(combined_len), allocator)
+	if header_len > 0 {
+		h_take := int(min(i64(header_len), total_cap))
+		append(&buf, ..header_raw[:h_take])
+	}
+	if len(tail_slice) > 0 && i64(len(buf)) < total_cap {
+		t_take := int(min(i64(len(tail_slice)), total_cap - i64(len(buf))))
+		append(&buf, ..tail_slice[:t_take])
 	}
 	return buf[:], strings.clone(real, allocator), ""
 }
@@ -2447,6 +2523,8 @@ review_loop_reset :: proc(budget_dir_override := "") {
 	review_last_idle_check = {}
 	review_launch_hook = nil
 	papercut_daily_agent_cap = PAPERCUT_DAILY_AGENT_CAP
+	review_oversized_header_bytes = REVIEW_OVERSIZED_HEADER_BYTES
+	review_oversized_tail_bytes = REVIEW_OVERSIZED_TAIL_BYTES
 }
 
 @(private = "file")
@@ -2639,6 +2717,18 @@ review_pending_enqueue :: proc(session_id, harness, cwd, transcript_path: string
 	})
 }
 
+@(private = "file")
+review_log_dispatch :: proc(sid: string, out: Review_Dispatch_Outcome) {
+	if out.err != "" && !out.busy {
+		if !state.settings.atlas_learns || state.settings.learning_paused || state.settings.review_disabled {
+			return
+		}
+		log_fln("atlas review (session %s): %s", sid, redact_secrets(out.err))
+	} else if out.launched {
+		log_fln("atlas review (session %s): launched (%d est tokens)", sid, out.tokens_used)
+	}
+}
+
 // Called from close_session() on session.closed semantic event.
 review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 	_ = review_harvest_finished()
@@ -2660,6 +2750,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 		return
 	}
 	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false)
+	review_log_dispatch(sid, out)
 	if out.busy {
 		review_pending_enqueue(sid, h, c, tr.transcript_path)
 	}
@@ -2690,6 +2781,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 	if has_pending {
 		entry := review_pending_queue[0]
 		out := review_dispatch_internal(entry.session_id, entry.harness, entry.cwd, entry.transcript_path, dry_run = false)
+		review_log_dispatch(entry.session_id, out)
 		if out.busy {
 			return
 		}
@@ -2705,6 +2797,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 		if tr.last_activity == {} || time.diff(tr.last_activity, cur) < REVIEW_IDLE_TIMEOUT do continue
 		sid := fmt.tprintf("%d", sid_num)
 		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false)
+		review_log_dispatch(sid, out)
 		if out.busy {
 			break
 		}

@@ -271,6 +271,9 @@ folders_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool
 			state.focus_widget = ""
 		}
 		state.settings.setup_seen = true
+		if !ODIN_TEST && !autotest_active && !memory_sync_auto_enabled {
+			memory_sync_enable_auto()
+		}
 		return {ok = true}, true
 	}
 	return fail("unknown command"), false

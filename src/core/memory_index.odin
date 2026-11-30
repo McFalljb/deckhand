@@ -89,8 +89,11 @@ memory_walk_max_entries := MEMORY_WALK_MAX_ENTRIES
 memory_max_transcript_bytes: i64 = MEMORY_MAX_TRANSCRIPT_BYTES
 memory_max_stats_stream_bytes: i64 = MEMORY_MAX_STATS_STREAM_BYTES
 
-// Background sync cooldown (tests may adjust).
+// Background sync cooldown and periodic auto-sync tuning (tests may adjust).
+MEMORY_AUTO_SYNC_INTERVAL :: 15 * time.Minute
 memory_sync_cooldown := 2 * time.Second
+memory_auto_sync_interval := MEMORY_AUTO_SYNC_INTERVAL
+memory_sync_auto_enabled := false
 
 // ---- redaction, sanitization & fencing ----
 
@@ -378,20 +381,27 @@ ensure_0600_nofollow :: proc(path: string) -> bool {
 }
 
 @(private = "package")
-memory_open_db :: proc(path: string) -> (db: ^sq.DB, err: string) {
+memory_open_db :: proc(path: string, from_worker := false) -> (db: ^sq.DB, err: string) {
 	if path == "" do return nil, "data directory is not available"
 	if !ensure_0600_nofollow(path) do return nil, "refused to open memory index database (symlink or inaccessible)"
 	db, err = sq.open_readwrite(path)
 	if err != "" do return nil, err
-	if serr := memory_ensure_schema(db); serr != "" {
+	migrated, serr := memory_ensure_schema(db)
+	if serr != "" {
 		sq.close(db)
 		return nil, serr
+	}
+	if migrated && !from_worker {
+		memory_sync_mark_dirty()
+		if memory_sync_auto_enabled {
+			_ = memory_sync_kick_if_needed(path)
+		}
 	}
 	return db, ""
 }
 
 @(private = "file")
-memory_ensure_schema :: proc(db: ^sq.DB) -> string {
+memory_ensure_schema :: proc(db: ^sq.DB) -> (migrated: bool, err: string) {
 	// Fast read-only check: when schema is already at MEMORY_SCHEMA_VERSION, return without
 	// taking any write lock so concurrent search/open never wait behind background indexing.
 	ver := ""
@@ -399,20 +409,20 @@ memory_ensure_schema :: proc(db: ^sq.DB) -> string {
 		if sq.step(stmt) == sq.ROW do ver = sq.column_text(stmt, 0)
 		sq.finalize(stmt)
 	}
-	if ver == MEMORY_SCHEMA_VERSION do return ""
+	if ver == MEMORY_SCHEMA_VERSION do return false, ""
 
-	if err := sq.exec(db, `
+	if cerr := sq.exec(db, `
 		CREATE TABLE IF NOT EXISTS meta (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
 		);
-	`); err != "" do return err
+	`); cerr != "" do return false, cerr
 
 	if ver != "" && ver != MEMORY_SCHEMA_VERSION {
-		if err := memory_drop_tables(db); err != "" do return err
+		if derr := memory_drop_tables(db); derr != "" do return false, derr
 	}
 
-	if err := sq.exec(db, `
+	if cerr := sq.exec(db, `
 		CREATE TABLE IF NOT EXISTS sources (
 			path TEXT PRIMARY KEY,
 			kind TEXT NOT NULL,
@@ -466,8 +476,8 @@ memory_ensure_schema :: proc(db: ^sq.DB) -> string {
 		);
 		CREATE INDEX IF NOT EXISTS idx_session_stats_scope ON session_stats(harness, account_id, project_root, model, date_ts);
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '` + MEMORY_SCHEMA_VERSION + `');
-	`); err != "" do return err
-	return ""
+	`); cerr != "" do return false, cerr
+	return true, ""
 }
 
 @(private = "file")
@@ -957,7 +967,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 				fsb, flok := memory_lstat(full)
 				if !flok || !posix.S_ISREG(fsb.st_mode) do continue
 				st := stamp_of_stat(&fsb)
-				if st.size <= 0 || st.size > max(memory_max_stats_stream_bytes, memory_max_transcript_bytes) do continue
+				if st.size <= 0 do continue
 				real := fs_real(full)
 				if !within(real, proj_root_real) do continue
 				if real in seen do continue
@@ -1001,7 +1011,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 					if !flok || !posix.S_ISREG(fsb.st_mode) do continue
 					if memory_cred_inode_in(u64(fsb.st_dev), u64(fsb.st_ino), job.cred_ids[:]) do continue
 					st := stamp_of_stat(&fsb)
-					if st.size <= 0 || st.size > max(memory_max_stats_stream_bytes, memory_max_transcript_bytes) do continue
+					if st.size <= 0 do continue
 					real := fs_real(full)
 					if !within(real, pi_root_real) do continue
 					if real in seen do continue
@@ -1045,7 +1055,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 			if !strings.has_prefix(name, "rollout-") || !strings.has_suffix(name, ".jsonl") do continue
 			if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.cred_ids[:]) do continue
 			st := stamp_of_stat(&sb)
-			if st.size <= 0 || st.size > max(memory_max_stats_stream_bytes, memory_max_transcript_bytes) do continue
+			if st.size <= 0 do continue
 			real := fs_real(full)
 			if !within(real, root_real) do continue
 			if real in seen^ do continue
@@ -1192,6 +1202,7 @@ memory_chunk_markdown :: proc(src: Memory_Source, alloc: runtime.Allocator, has_
 Memory_Sync_Stats :: struct {
 	docs:     int,
 	chunks:   int,
+	indexed:  int,
 	build_ms: i64,
 	db_bytes: i64,
 }
@@ -1522,25 +1533,28 @@ Memory_Rebuild_Done :: struct {
 
 @(private = "file")
 Memory_Sync_State :: struct {
-	mu:           sync.Mutex,
-	cond:         sync.Cond,
-	running:      bool,
-	dirty:        bool,
-	full_pending: bool,
-	shutdown:     bool,
-	last_done:    time.Tick,
-	last_done_ok: bool,
-	last_db_path: string, // heap
-	last_stats:   Memory_Sync_Stats,
-	last_err:     string, // heap
-	active_job:   ^Memory_Sync_Job,
-	pending_job:  ^Memory_Sync_Job,
-	next_gen:      u64,
-	active_gen:    u64,
-	pending_gen:   u64,
-	completed_gen: u64,
-	waiters:       [dynamic]Memory_Rebuild_Waiter, // heap
-	completed:    [dynamic]Memory_Rebuild_Done,   // heap
+	mu:                     sync.Mutex,
+	cond:                   sync.Cond,
+	running:                bool,
+	dirty:                  bool,
+	full_pending:           bool,
+	shutdown:               bool,
+	last_done:              time.Tick,
+	last_done_ok:           bool,
+	auto_started_at:        time.Tick,
+	last_auto_kick:         time.Tick,
+	policy_suggest_pending: bool,
+	last_db_path:           string, // heap
+	last_stats:             Memory_Sync_Stats,
+	last_err:               string, // heap
+	active_job:             ^Memory_Sync_Job,
+	pending_job:            ^Memory_Sync_Job,
+	next_gen:               u64,
+	active_gen:             u64,
+	pending_gen:            u64,
+	completed_gen:          u64,
+	waiters:                [dynamic]Memory_Rebuild_Waiter, // heap
+	completed:              [dynamic]Memory_Rebuild_Done,   // heap
 }
 
 @(private = "file")
@@ -1619,10 +1633,16 @@ memory_sync_reset :: proc() {
 	memory_sync_shutdown()
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
+	memory_sync_auto_enabled = false
+	memory_auto_sync_interval = MEMORY_AUTO_SYNC_INTERVAL
 	memory_sync.shutdown = false
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
+	memory_sync.last_done = {}
 	memory_sync.last_done_ok = false
+	memory_sync.auto_started_at = {}
+	memory_sync.last_auto_kick = {}
+	memory_sync.policy_suggest_pending = false
 	memory_sync.next_gen = 0
 	memory_sync.active_gen = 0
 	memory_sync.pending_gen = 0
@@ -1643,10 +1663,24 @@ memory_sync_reset :: proc() {
 	sync.unlock(&memory_sync.mu)
 }
 
+// Enables automatic startup, migration, and periodic background incremental sync.
+// Called once at app/core startup (disabled in autotest/unit tests unless explicitly enabled).
+memory_sync_enable_auto :: proc() {
+	now := time.tick_now()
+	sync.lock(&memory_sync.mu)
+	memory_sync_auto_enabled = true
+	memory_sync.auto_started_at = now
+	memory_sync.last_auto_kick = now
+	sync.unlock(&memory_sync.mu)
+	if db_path := memory_db_path(context.temp_allocator); db_path != "" {
+		_ = memory_sync_kick_if_needed(db_path)
+	}
+}
+
 @(private = "package")
 memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats, err: string) {
 	t0 := time.tick_now()
-	db, oerr := memory_open_db(job.db_path)
+	db, oerr := memory_open_db(job.db_path, from_worker = true)
 	if oerr != "" do return stats, oerr
 	defer sq.close(db)
 
@@ -1657,7 +1691,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		ok_tx := false
 		defer if !ok_tx do sq.rollback(db)
 		if derr := memory_drop_tables(db); derr != "" do return stats, derr
-		if serr := memory_ensure_schema(db); serr != "" do return stats, serr
+		if _, serr := memory_ensure_schema(db); serr != "" do return stats, serr
 		if cerr := sq.commit(db); cerr != "" do return stats, cerr
 		ok_tx = true
 	}
@@ -1741,7 +1775,9 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 
 			for s in to_index[start:end] {
 				if memory_sync_stopping() do break
-				memory_index_one(db, &stmts, s, now_s, &scratch, has_cred_snapshot = true, cred_ids = job.cred_ids[:])
+				if memory_index_one(db, &stmts, s, now_s, &scratch, has_cred_snapshot = true, cred_ids = job.cred_ids[:]) {
+					stats.indexed += 1
+				}
 			}
 
 			if cerr := sq.commit(db); cerr != "" do return stats, cerr
@@ -1813,6 +1849,9 @@ memory_sync_worker :: proc() {
 		if err_copy == "" {
 			memory_sync.last_done = time.tick_now()
 			memory_sync.last_done_ok = true
+			if !memory_sync.shutdown && stats.indexed > 0 {
+				memory_sync.policy_suggest_pending = true
+			}
 		}
 
 		if !memory_sync.shutdown && len(memory_sync.waiters) > 0 {
@@ -1859,7 +1898,7 @@ memory_sync_worker :: proc() {
 				memory_sync.active_job = job
 			}
 			sync.unlock(&memory_sync.mu)
-			if had_completed && platform.wake != nil do platform.wake()
+			if (had_completed || (err_copy == "" && stats.indexed > 0)) && platform.wake != nil do platform.wake()
 			continue
 		}
 
@@ -2078,43 +2117,77 @@ memory_index_stats_read :: proc() -> (indexing: bool, docs, chunks: int, db_byte
 	return snap_indexing, docs, chunks, db_bytes
 }
 
-// Drains completed async/pending memory_rebuild requests on the main thread (called from core_tick_body).
+// Drains completed async/pending memory_rebuild requests on the main thread (called from core_tick_body),
+// runs zero-LLM policy suggestions after background indexing adds/updates sources, and triggers
+// periodic incremental background sync when auto-sync is enabled.
 memory_sync_tick :: proc() {
 	heap := runtime.heap_allocator()
+	done_list: [dynamic]Memory_Rebuild_Done
+	run_policy_suggest := false
+	kick_periodic := false
+
 	sync.lock(&memory_sync.mu)
-	if len(memory_sync.completed) == 0 {
-		sync.unlock(&memory_sync.mu)
-		return
+	if len(memory_sync.completed) > 0 {
+		done_list = memory_sync.completed
+		memory_sync.completed = {}
 	}
-	done_list := memory_sync.completed
-	memory_sync.completed = {}
+	if memory_sync.policy_suggest_pending {
+		memory_sync.policy_suggest_pending = false
+		run_policy_suggest = true
+	}
+	if memory_sync_auto_enabled && !autotest_active && !memory_sync.shutdown && !memory_sync.running {
+		last_ref := memory_sync.auto_started_at
+		if memory_sync.last_auto_kick._nsec > last_ref._nsec {
+			last_ref = memory_sync.last_auto_kick
+		}
+		if memory_sync.last_done_ok && memory_sync.last_done._nsec > last_ref._nsec {
+			last_ref = memory_sync.last_done
+		}
+		if last_ref == {} || time.tick_since(last_ref) >= memory_auto_sync_interval {
+			memory_sync.last_auto_kick = time.tick_now()
+			memory_sync.dirty = true
+			kick_periodic = true
+		}
+	}
 	sync.unlock(&memory_sync.mu)
 
-	defer delete(done_list)
-	for d in done_list {
-		defer delete(d.err, heap)
-		if d.err != "" {
+	if len(done_list) > 0 {
+		defer delete(done_list)
+		for d in done_list {
+			defer delete(d.err, heap)
+			if d.err != "" {
+				if d.notify_toast {
+					window_toast(fmt.tprintf("Memory rebuild failed: %s", d.err), err = true)
+				}
+				if d.request_id != 0 {
+					emit_event(Finished_Event{request_id = d.request_id, result = fail(d.err)})
+				}
+				continue
+			}
+			memory_metrics_append(fmt.tprintf(
+				`{{"ts":%q,"op":"rebuild","caller":%q,"full":%v,"docs":%d,"chunks":%d,"build_ms":%d,"db_bytes":%d}}`,
+				log_stamp(time.now()), caller_kind_label(d.caller_kind), d.full, d.stats.docs, d.stats.chunks, d.stats.build_ms, d.stats.db_bytes,
+			))
 			if d.notify_toast {
-				window_toast(fmt.tprintf("Memory rebuild failed: %s", d.err), err = true)
+				window_toast(fmt.tprintf("Memory index rebuilt (%d docs, %d chunks)", d.stats.docs, d.stats.chunks))
 			}
 			if d.request_id != 0 {
-				emit_event(Finished_Event{request_id = d.request_id, result = fail(d.err)})
+				data := fmt.tprintf(
+					`{{"docs":%d,"chunks":%d,"build_ms":%d,"db_bytes":%d}}`,
+					d.stats.docs, d.stats.chunks, d.stats.build_ms, d.stats.db_bytes,
+				)
+				emit_event(Finished_Event{request_id = d.request_id, result = {ok = true, data = data}})
 			}
-			continue
 		}
-		memory_metrics_append(fmt.tprintf(
-			`{{"ts":%q,"op":"rebuild","caller":%q,"full":%v,"docs":%d,"chunks":%d,"build_ms":%d,"db_bytes":%d}}`,
-			log_stamp(time.now()), caller_kind_label(d.caller_kind), d.full, d.stats.docs, d.stats.chunks, d.stats.build_ms, d.stats.db_bytes,
-		))
-		if d.notify_toast {
-			window_toast(fmt.tprintf("Memory index rebuilt (%d docs, %d chunks)", d.stats.docs, d.stats.chunks))
-		}
-		if d.request_id != 0 {
-			data := fmt.tprintf(
-				`{{"docs":%d,"chunks":%d,"build_ms":%d,"db_bytes":%d}}`,
-				d.stats.docs, d.stats.chunks, d.stats.build_ms, d.stats.db_bytes,
-			)
-			emit_event(Finished_Event{request_id = d.request_id, result = {ok = true, data = data}})
+	}
+
+	if run_policy_suggest && memory_sync_auto_enabled && state.settings.atlas_learns && !state.settings.learning_paused {
+		_, _ = policy_suggest_from_clusters()
+	}
+
+	if kick_periodic {
+		if db_path := memory_db_path(context.temp_allocator); db_path != "" {
+			_ = memory_sync_kick_if_needed(db_path)
 		}
 	}
 }

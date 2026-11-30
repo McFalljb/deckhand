@@ -11,9 +11,11 @@ package core
 // and redact every turn with memory_redact BEFORE splitting into bounded chunks.
 //
 // Transcripts <= memory_max_transcript_bytes (16 MB) produce both FTS chunks and session_stats.
-// Transcripts >  memory_max_transcript_bytes stream-scan up to memory_max_stats_stream_bytes
-// (64 MB) in fixed line/chunk buffers to record session_stats while skipping FTS text chunks,
-// so long loop-heavy sessions are never blind-spotted.
+// Transcripts between memory_max_transcript_bytes (16 MB) and memory_max_stats_stream_bytes
+// (64 MB) stream-scan in fixed line/chunk buffers to record session_stats while skipping FTS text
+// chunks. Transcripts > memory_max_stats_stream_bytes (64 MB) scan the bounded 64 KiB leading
+// header plus the recent 16 MiB tail (aligned on a JSONL line boundary) for session_stats so long
+// loop-heavy sessions are never blind-spotted.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -349,11 +351,15 @@ stats_finalize :: proc(acc: ^Session_Stats_Acc, harness, proj_path, title: strin
 // - Opens with O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG, root containment, and cred check.
 // - Derives collect_turns directly from fstat's st.size at open (not discovery-time src.size).
 // - If st.size <= memory_max_transcript_bytes, collect_turns is true and reads up to that cap.
-// - If st.size >  memory_max_transcript_bytes, collect_turns is false (FTS chunks skipped) and
-//   streams up to memory_max_stats_stream_bytes (64 MB) in fixed 32 KiB chunks, discarding any
-//   single line > CLAUDE_DISK_CHUNK (calling on_overflow to reset active error streaks so skipped
-//   giant successful outputs never merge separate errors) and rebinding context.temp_allocator to
-//   a per-line arena reclaimed after every line.
+// - If memory_max_transcript_bytes < st.size <= memory_max_stats_stream_bytes, collect_turns is
+//   false (FTS chunks skipped) and streams up to memory_max_stats_stream_bytes (64 MB) in fixed
+//   32 KiB chunks, discarding any single line > CLAUDE_DISK_CHUNK (calling on_overflow(ud, false)
+//   to reset active error streaks so skipped giant outputs never merge separate errors) and
+//   rebinding context.temp_allocator to a per-line arena reclaimed after every line.
+// - If st.size > memory_max_stats_stream_bytes (64 MB), collect_turns is false and streams the
+//   bounded 64 KiB leading header (complete lines only) plus the recent 16 MiB tail aligned on a
+//   JSONL line boundary, calling on_overflow(ud, true) across the skipped middle to reset both
+//   active error and identical-call streaks.
 @(private = "file")
 memory_stream_transcript_lines :: proc(
 	src: Memory_Source,
@@ -361,7 +367,7 @@ memory_stream_transcript_lines :: proc(
 	cred_ids: []Cred_Id,
 	user_data: rawptr,
 	on_line: proc(user_data: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool,
-	on_overflow: proc(user_data: rawptr) = nil,
+	on_overflow: proc(user_data: rawptr, is_gap: bool) = nil,
 ) -> (read_stamp: Disk_Stamp, collect_turns: bool, ok: bool) {
 	fd, st, open_ok := memory_open_regular_fd(
 		src.path,
@@ -402,7 +408,7 @@ memory_stream_transcript_lines :: proc(
 		collect_turns: bool,
 		user_data: rawptr,
 		on_line: proc(user_data: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool,
-		on_overflow: proc(user_data: rawptr),
+		on_overflow: proc(user_data: rawptr, is_gap: bool),
 	) -> bool {
 		defer {
 			clear(line_buf)
@@ -410,7 +416,7 @@ memory_stream_transcript_lines :: proc(
 			virtual.arena_free_all(line_arena)
 		}
 		if line_overflow^ {
-			if on_overflow != nil do on_overflow(user_data)
+			if on_overflow != nil do on_overflow(user_data, false)
 			return true
 		}
 		if len(line_buf^) == 0 do return true
@@ -422,15 +428,75 @@ memory_stream_transcript_lines :: proc(
 		return on_line(user_data, s, collect_turns, line_alloc)
 	}
 
-	for keep_going && total_read < read_cap {
-		want := int(min(i64(len(chunk)), read_cap - total_read))
+	if st.size <= max_stream {
+		for keep_going && total_read < read_cap {
+			want := int(min(i64(len(chunk)), read_cap - total_read))
+			n := posix.read(fd, raw_data(chunk[:]), uint(want))
+			if n < 0 {
+				if posix.errno() == .EINTR do continue
+				return {}, false, false
+			}
+			if n == 0 do break
+			total_read += i64(n)
+
+			data := chunk[:n]
+			off := 0
+			for off < len(data) && keep_going {
+				nl := -1
+				for i in off ..< len(data) {
+					if data[i] == '\n' {
+						nl = i
+						break
+					}
+				}
+				if nl < 0 {
+					if !line_overflow {
+						if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
+							line_overflow = true
+							clear(&line_buf)
+						} else {
+							append(&line_buf, ..data[off:])
+						}
+					}
+					break
+				}
+				if !line_overflow {
+					seg := data[off:nl]
+					if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
+						line_overflow = true
+						clear(&line_buf)
+					} else {
+						append(&line_buf, ..seg)
+					}
+				}
+				keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
+				off = nl + 1
+			}
+		}
+
+		if keep_going && (len(line_buf) > 0 || line_overflow) {
+			_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
+		}
+		return read_stamp, collect_turns, true
+	}
+
+	// Oversized transcript (> max_stream): never collect FTS chunks; stream a bounded leading header
+	// (complete lines only) for session metadata/cwd, reset streaks across the skipped middle,
+	// then seek and stream the recent tail aligned to a clean JSONL line boundary.
+	collect_turns = false
+	header_cap := min(i64(64 * 1024), max_stream)
+	header_read: i64 = 0
+	header_end: i64 = 0
+	for keep_going && header_read < header_cap {
+		want := int(min(i64(len(chunk)), header_cap - header_read))
 		n := posix.read(fd, raw_data(chunk[:]), uint(want))
 		if n < 0 {
 			if posix.errno() == .EINTR do continue
 			return {}, false, false
 		}
 		if n == 0 do break
-		total_read += i64(n)
+		chunk_start := header_read
+		header_read += i64(n)
 
 		data := chunk[:n]
 		off := 0
@@ -462,15 +528,89 @@ memory_stream_transcript_lines :: proc(
 					append(&line_buf, ..seg)
 				}
 			}
-			keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
+			keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, false, user_data, on_line, on_overflow)
+			header_end = chunk_start + i64(nl + 1)
+			off = nl + 1
+		}
+	}
+	clear(&line_buf)
+	line_overflow = false
+	if !keep_going do return read_stamp, false, true
+
+	tail_cap := min(max_stream, max_fts)
+	if tail_cap <= 0 do return read_stamp, false, true
+	tail_offset := max(header_end, st.size - tail_cap)
+	skip_first_line := false
+	if tail_offset > header_end {
+		if on_overflow != nil do on_overflow(user_data, true)
+		skip_first_line = true
+	}
+	if posix.lseek(fd, posix.off_t(tail_offset), .SET) < 0 {
+		return {}, false, false
+	}
+
+	tail_read: i64 = 0
+	for keep_going && tail_read < tail_cap {
+		want := int(min(i64(len(chunk)), tail_cap - tail_read))
+		n := posix.read(fd, raw_data(chunk[:]), uint(want))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return {}, false, false
+		}
+		if n == 0 do break
+		tail_read += i64(n)
+
+		data := chunk[:n]
+		off := 0
+		if skip_first_line {
+			nl := -1
+			for i in 0 ..< len(data) {
+				if data[i] == '\n' {
+					nl = i
+					break
+				}
+			}
+			if nl < 0 do continue
+			off = nl + 1
+			skip_first_line = false
+		}
+		for off < len(data) && keep_going {
+			nl := -1
+			for i in off ..< len(data) {
+				if data[i] == '\n' {
+					nl = i
+					break
+				}
+			}
+			if nl < 0 {
+				if !line_overflow {
+					if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
+						line_overflow = true
+						clear(&line_buf)
+					} else {
+						append(&line_buf, ..data[off:])
+					}
+				}
+				break
+			}
+			if !line_overflow {
+				seg := data[off:nl]
+				if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
+					line_overflow = true
+					clear(&line_buf)
+				} else {
+					append(&line_buf, ..seg)
+				}
+			}
+			keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, false, user_data, on_line, on_overflow)
 			off = nl + 1
 		}
 	}
 
-	if keep_going && (len(line_buf) > 0 || line_overflow) {
-		_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
+	if keep_going && !skip_first_line && (len(line_buf) > 0 || line_overflow) {
+		_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, false, user_data, on_line, on_overflow)
 	}
-	return read_stamp, collect_turns, true
+	return read_stamp, false, true
 }
 
 // Emits redacted, bounded chunks for a parsed sequence of conversation turns.
@@ -588,9 +728,13 @@ memory_chunk_claude_transcript :: proc(
 	}
 	stats_acc_init(&ctx.acc, alloc)
 
-	on_overflow :: proc(ud: rawptr) {
+	on_overflow :: proc(ud: rawptr, is_gap: bool) {
 		c := (^Ctx)(ud)
 		c.acc.cur_err_streak = 0
+		if is_gap {
+			c.acc.cur_ident_streak = 0
+			c.acc.last_call_sig = ""
+		}
 	}
 
 	on_line :: proc(ud: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool {
@@ -766,9 +910,13 @@ memory_chunk_pi_transcript :: proc(
 	}
 	stats_acc_init(&ctx.acc, alloc)
 
-	on_overflow :: proc(ud: rawptr) {
+	on_overflow :: proc(ud: rawptr, is_gap: bool) {
 		c := (^Ctx)(ud)
 		c.acc.cur_err_streak = 0
+		if is_gap {
+			c.acc.cur_ident_streak = 0
+			c.acc.last_call_sig = ""
+		}
 	}
 
 	on_line :: proc(ud: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool {
@@ -994,9 +1142,13 @@ memory_chunk_codex_transcript :: proc(
 	}
 	stats_acc_init(&ctx.acc, alloc)
 
-	on_overflow :: proc(ud: rawptr) {
+	on_overflow :: proc(ud: rawptr, is_gap: bool) {
 		c := (^Ctx)(ud)
 		c.acc.cur_err_streak = 0
+		if is_gap {
+			c.acc.cur_ident_streak = 0
+			c.acc.last_call_sig = ""
+		}
 	}
 
 	add_turn :: proc(c: ^Ctx, role, txt, ts_date: string, from_event: bool, collect_turns: bool) {

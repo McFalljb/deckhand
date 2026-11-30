@@ -167,7 +167,10 @@ serve_main :: proc(args: []string) -> int {
 	if core.claude_startup_rescan_due() do core.run_command(core.Rescan{}, {kind = .Internal})
 	if files && !core.setup_due() {
 		core.chats_instructions_ensure(core.date_stamp())
-		if !core.autotest_active do _, _, _ = core.curator_ensure_job_seeded()
+		if !core.autotest_active {
+			_, _, _ = core.curator_ensure_job_seeded()
+			core.memory_sync_enable_auto()
+		}
 	}
 	core.review_install_jobs_launcher()
 	core.update_from_window = true // the bundle it replaces is its window's (update.odin)

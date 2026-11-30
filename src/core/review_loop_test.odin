@@ -1282,3 +1282,60 @@ review_model_setting_and_argv_resolution :: proc(t: ^testing.T) {
 	spec3 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
 	testing.expect_value(t, spec3.model, "anthropic/claude-sonnet-4")
 }
+
+@(test)
+review_oversized_transcript_tail_read_preserves_header_and_extracts_tail_signals :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	old_max := memory_max_transcript_bytes
+	old_hdr := review_oversized_header_bytes
+	old_tail := review_oversized_tail_bytes
+	defer {
+		memory_max_transcript_bytes = old_max
+		review_oversized_header_bytes = old_hdr
+		review_oversized_tail_bytes = old_tail
+	}
+
+	memory_max_transcript_bytes = 2048
+	review_oversized_header_bytes = 512
+	review_oversized_tail_bytes = 1024
+
+	pi_sess := fmt.tprintf("%s/sessions/proj", env.pi_dir)
+	_ = os.make_directory_all(pi_sess)
+	tr_path := fmt.tprintf("%s/2026-11-30T11-00-00Z_oversized.jsonl", pi_sess)
+
+	b := strings.builder_make(context.temp_allocator)
+	// Leading pi session header (must be preserved for harness detection & cwd).
+	strings.write_string(&b, `{"type":"session","id":"oversized-1","cwd":"/work/deckhand"}` + "\n")
+	// Middle filler > 3 KB so file exceeds 2048 cap and tail seek lands mid-line.
+	for i in 0 ..< 45 {
+		fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":[{{"type":"text","text":"filler line %02d padding padding padding padding padding padding"}}]}}}}` + "\n", i)
+	}
+	// Recent tail with clear learning signal.
+	strings.write_string(&b, `{"type":"message","message":{"role":"user","content":"Always run odin check before committing."}}` + "\n")
+	strings.write_string(&b, `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Understood, I will run odin check first."}]}}` + "\n")
+	raw := strings.to_string(b)
+	testing.expect(t, len(raw) > 3000, "test fixture must exceed memory_max_transcript_bytes")
+	testing.expect(t, os.write_entire_file(tr_path, transmute([]u8)raw) == nil, "write oversized transcript")
+
+	// 1. review_read_transcript_contained succeeds, caps size, preserves header, and aligns tail on clean JSONL lines.
+	data, _, rerr := review_read_transcript_contained(tr_path, context.temp_allocator)
+	testing.expect_value(t, rerr, "")
+	testing.expect(t, len(data) > 0 && i64(len(data)) <= 512 + 1024, "tail-read buffer must be strictly bounded")
+	data_s := string(data)
+	testing.expect(t, strings.has_prefix(data_s, `{"type":"session","id":"oversized-1","cwd":"/work/deckhand"}`), "leading session header must be preserved")
+	testing.expect(t, strings.contains(data_s, "Always run odin check before committing."), "recent tail signal must be preserved")
+	for line in strings.split_lines(strings.trim_space(data_s), context.temp_allocator) {
+		if strings.trim_space(line) == "" do continue
+		_, ok := memory_parse_jsonl_object(line, context.temp_allocator)
+		testing.expectf(t, ok, "every returned line must be complete valid JSONL (got: %q)", line)
+	}
+
+	// 2. review_build_digest detects harness="pi" from header and extracts tail signal.
+	dig, derr := review_build_digest("s-big", "", "/work/deckhand", tr_path, context.temp_allocator)
+	testing.expect_value(t, derr, "")
+	testing.expect_value(t, dig.harness, "pi")
+	testing.expect(t, dig.should_review, "oversized transcript with tail signal must trigger review")
+	testing.expect(t, strings.contains(dig.digest_text, "Always run odin check before committing."), dig.digest_text)
+}

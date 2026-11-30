@@ -13,6 +13,7 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
+import sq "../sqlite"
 
 @(private = "file")
 mem_test_dir :: proc(name: string) -> string {
@@ -2107,4 +2108,144 @@ memory_rebuild_async_and_pending :: proc(t: ^testing.T) {
 	if o, ok := mem_parse_data(t, r_beta.data); ok {
 		testing.expect_value(t, int(o["total"].(json.Float)), 1)
 	}
+}
+
+@(test)
+memory_index_self_healing_migration_auto_sync_and_policy_suggest :: proc(t: ^testing.T) {
+	root := mem_test_dir("self-heal")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	pi_sess := fmt.tprintf("%s/sessions/demo", pi_agent)
+	repo := fmt.tprintf("%s/repo-heal", root)
+	for d in ([]string{ddir, notes, pi_agent, pi_sess, repo}) do os.make_directory_all(d)
+
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_auto_int := memory_auto_sync_interval
+	old_autotest := autotest_active
+	old_data_env, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_pi_env, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_claude_env, had_claude := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_codex_env, had_codex := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	defer {
+		memory_sync_reset()
+		memory_sync_cooldown = old_cooldown
+		memory_auto_sync_interval = old_auto_int
+		autotest_active = old_autotest
+		home_root = old_home
+		state = old_state
+		ledger_reset()
+		_ = pending_proposals_refresh()
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if had_claude do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if had_codex do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", root))
+	os.set_env("CODEX_HOME", fmt.tprintf("%s/no-codex", root))
+	home_root = ddir
+	autotest_active = false
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	ledger_reset(ddir)
+
+	state = State{}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = false
+	state.settings.dial_atlas_memory = .Balanced
+	state.settings.dial_atlas_skills = .Balanced
+
+	// Write 3 recent pi transcripts on the same project+model each hitting err_streak=4 so
+	// policy_suggest_from_clusters() will generate a deterministic runtime policy suggestion.
+	write_pi_err_sess :: proc(path, cwd: string) -> bool {
+		body := fmt.tprintf(
+			`{{"type":"session","id":"s","cwd":%q}}`+"\n"+
+			`{{"type":"model_change","modelId":"qwen3.5-35b"}}`+"\n"+
+			`{{"type":"message","message":{{"role":"user","content":"Fix build"}}}}`+"\n"+
+			`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"c1","name":"bash","arguments":{{"command":"make"}}}}]}}}}`+"\n"+
+			`{{"type":"message","message":{{"role":"toolResult","toolCallId":"c1","toolName":"bash","isError":true,"content":[{{"type":"text","text":"exit status 1"}}]}}}`+"\n"+
+			`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"c2","name":"bash","arguments":{{"command":"make"}}}}]}}}}`+"\n"+
+			`{{"type":"message","message":{{"role":"toolResult","toolCallId":"c2","toolName":"bash","isError":true,"content":[{{"type":"text","text":"exit status 1"}}]}}}`+"\n"+
+			`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"c3","name":"bash","arguments":{{"command":"make"}}}}]}}}}`+"\n"+
+			`{{"type":"message","message":{{"role":"toolResult","toolCallId":"c3","toolName":"bash","isError":true,"content":[{{"type":"text","text":"exit status 1"}}]}}}`+"\n"+
+			`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"c4","name":"bash","arguments":{{"command":"make"}}}}]}}}}`+"\n"+
+			`{{"type":"message","message":{{"role":"toolResult","toolCallId":"c4","toolName":"bash","isError":true,"content":[{{"type":"text","text":"exit status 1"}}]}}}`+"\n",
+			cwd,
+		)
+		return mem_write(path, body)
+	}
+	for i in 1 ..= 3 {
+		testing.expect(t, write_pi_err_sess(fmt.tprintf("%s/2026-11-30T10-0%d-00Z_s%d.jsonl", pi_sess, i, i), repo))
+	}
+
+	db_path := memory_db_path(context.temp_allocator)
+	// 1. Seed a stale v4 schema DB; enable auto-sync; read-side memory_open_db must migrate & auto-kick re-index!
+	{
+		raw_db, rerr := sq.open_readwrite(db_path)
+		if !testing.expectf(t, rerr == "", "open raw db: %s", rerr) do return
+		testing.expect_value(t, sq.exec(raw_db, "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta(key, value) VALUES ('schema_version', '4');"), "")
+		sq.close(raw_db)
+	}
+
+	memory_sync_auto_enabled = true
+	db, oerr := memory_open_db(db_path)
+	if !testing.expectf(t, oerr == "", "memory_open_db migration failed: %s", oerr) do return
+	sq.close(db)
+
+	memory_sync_wait()
+
+	count_table :: proc(t: ^testing.T, p, tbl: string) -> int {
+		d, e := memory_open_db(p, from_worker = true)
+		if !testing.expectf(t, e == "", "open db for count: %s", e) do return -1
+		defer sq.close(d)
+		st, pe := sq.prepare(d, fmt.tprintf("SELECT count(*) FROM %s", tbl))
+		if !testing.expectf(t, pe == "" && st != nil, "prepare count: %s", pe) do return -1
+		defer sq.finalize(st)
+		if sq.step(st) == sq.ROW do return int(sq.column_int64(st, 0))
+		return 0
+	}
+	testing.expect_value(t, count_table(t, db_path, "sources"), 3)
+	testing.expect_value(t, count_table(t, db_path, "session_stats"), 3)
+
+	// 2. memory_sync_tick() must drain policy_suggest_pending and queue a runtime policy suggestion automatically.
+	memory_sync_tick()
+	ls := run_command(Proposal_List{}, Caller{kind = .UI})
+	testing.expectf(t, ls.ok && strings.contains(ls.data, `"kind":"policy"`), "background indexing with indexed > 0 must trigger policy_suggest_from_clusters via memory_sync_tick: %s %s", ls.error, ls.data)
+
+	// 3. memory_sync_enable_auto() kicks initial sync on empty DB, and periodic memory_sync_tick() picks up new files.
+	memory_sync_reset()
+	testing.expect(t, !memory_sync_auto_enabled, "memory_sync_reset must reset memory_sync_auto_enabled to false")
+	_ = os.remove(db_path)
+
+	memory_sync_enable_auto()
+	testing.expect(t, memory_sync_auto_enabled)
+	memory_sync_wait()
+	testing.expect_value(t, count_table(t, db_path, "sources"), 3)
+
+	// Add a 4th transcript: before memory_auto_sync_interval elapses, memory_sync_tick() must NOT kick a periodic sync.
+	testing.expect(t, write_pi_err_sess(fmt.tprintf("%s/2026-11-30T10-04-00Z_s4.jsonl", pi_sess), repo))
+	gen_before := memory_sync_completed_gen()
+	memory_auto_sync_interval = MEMORY_AUTO_SYNC_INTERVAL
+	memory_sync_tick()
+	testing.expect(t, !memory_sync_is_running(), "memory_sync_tick must not start a periodic sync before memory_auto_sync_interval elapses")
+	testing.expect_value(t, memory_sync_completed_gen(), gen_before)
+	testing.expect_value(t, count_table(t, db_path, "sources"), 3)
+
+	// Once memory_auto_sync_interval elapses, memory_sync_tick() kicks incremental sync and picks up the 4th transcript.
+	memory_auto_sync_interval = 0
+	memory_sync_tick()
+	memory_sync_wait()
+	testing.expect_value(t, count_table(t, db_path, "sources"), 4)
 }

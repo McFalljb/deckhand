@@ -1229,6 +1229,7 @@ confirm_pending :: proc(token: string) {
 		#partial switch c in p.command {
 		case core.Close_Tab: cmd = core.Close_Tab{tab_id = c.tab_id, confirm = token, comments = c.comments}
 		case core.Close_Session: cmd = core.Close_Session{session = c.session, confirm = token, ask = c.ask, comments = c.comments}
+		case core.Restart_Session: cmd = core.Restart_Session{session = c.session, tab_id = c.tab_id, confirm = token}
 		case core.Quit:      cmd = core.Quit{confirm = token, stop_sessions = c.stop_sessions}
 		case core.Update_Install: cmd = core.Update_Install{confirm = token}
 		case core.Pi_Reload: cmd = core.Pi_Reload{tab_id = c.tab_id, confirm = token}

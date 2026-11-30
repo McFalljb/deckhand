@@ -373,3 +373,107 @@ restart_session_ui_surfaces :: proc(t: ^testing.T) {
 	testing.expect(t, rs_idx >= 0 && cs_idx == rs_idx + 1, "Restart session sits right above Close session in sidebar menu")
 	menu_close()
 }
+
+@(test)
+restart_session_unknown_pi_confirms :: proc(t: ^testing.T) {
+	context.allocator = rs_reset()
+	defer rs_done()
+	pid, _ := rs_home()
+	r := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "rrrr-1"}, RS_UI)
+	if !testing.expect(t, r.ok, r.error) do return
+	sid := r.created_id
+	s := core.find_session(sid)
+	pi_tab := core.session_pi_tab(s)
+	testing.expect(t, s.session_file != "", "has saved session file")
+	pi_tab.agent = .Unknown
+
+	r1 := core.run_command(core.Restart_Session{session = sid}, RS_UI)
+	testing.expect(t, !r1.ok && r1.error == "needs_confirmation", r1.error)
+	testing.expect(t, strings.contains(r1.confirm_summary, "can't tell whether it is working"), r1.confirm_summary)
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+
+	r2 := core.run_command(core.Restart_Session{session = sid, confirm = r1.confirm_token}, RS_UI)
+	testing.expect(t, r2.ok, r2.error)
+	testing.expect(t, rs_wait_running(pi_tab.id), "unknown pi restarted after confirm")
+}
+
+@(test)
+restart_session_tab_bound_confirmation :: proc(t: ^testing.T) {
+	context.allocator = rs_reset()
+	defer rs_done()
+	pid, _ := rs_home()
+	core.harness_installed_probe[.Claude] = proc() -> bool {return true}
+
+	// Open a pi session and add a busy Claude side tab (which becomes active).
+	r := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "rrrr-1"}, RS_UI)
+	if !testing.expect(t, r.ok, r.error) do return
+	sid := r.created_id
+	rc := core.run_command(core.New_Claude_Tab{session = sid, harness = .Claude}, RS_UI)
+	if !testing.expect(t, rc.ok, rc.error) do return
+	claude_id := rc.created_id
+
+	s := core.find_session(sid)
+	pi_tab := core.session_pi_tab(s)
+	pi_id := pi_tab.id
+	_, claude_tab, _ := core.find_tab(claude_id)
+	testing.expect(t, claude_tab != nil)
+	ct := &claude_tab.kind.(core.Claude_Tab)
+	ct.session_id = strings.clone("33333333-3333-4333-8333-333333333333")
+	ct.turn = .Working
+	s.active_tab = claude_id
+
+	old_pi_pid := core.term_of(pi_id).pty.pid
+	old_claude_pid := core.term_of(claude_id).pty.pid
+
+	// Trigger restart while Claude side tab is active -> parks confirmation bound to Claude tab_id.
+	r1 := core.run_command(core.Restart_Session{session = sid}, RS_UI)
+	testing.expect(t, !r1.ok && r1.error == "needs_confirmation", r1.error)
+	testing.expect(t, strings.contains(r1.confirm_summary, "Claude"), r1.confirm_summary)
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	parked := state.pending_confirmations[0].command.(core.Restart_Session)
+	testing.expect_value(t, parked.session, sid)
+	testing.expect_value(t, parked.tab_id, claude_id)
+
+	// Switch focus to the pi tab (also busy). Calling Restart_Session now must NOT collide
+	// with the Claude tab's pending confirmation.
+	ft := core.run_command(core.Focus_Tab{tab_id = pi_id}, RS_UI)
+	testing.expect(t, ft.ok, ft.error)
+	pi_tab = core.session_pi_tab(core.find_session(sid))
+	pi_tab.agent = .Working
+	r_pi := core.run_command(core.Restart_Session{session = sid}, RS_UI)
+	testing.expect(t, !r_pi.ok && r_pi.error == "needs_confirmation", r_pi.error)
+	testing.expect_value(t, len(state.pending_confirmations), 2)
+	testing.expect(t, r_pi.confirm_token != r1.confirm_token, "distinct confirmations for distinct tabs")
+	core.run_command(core.Cancel_Confirmation{token = r_pi.confirm_token}, RS_UI)
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+
+	// Confirm the parked Claude confirmation while pi is still active: ONLY Claude restarts.
+	parked = state.pending_confirmations[0].command.(core.Restart_Session)
+	parked.confirm = r1.confirm_token
+	r2 := core.run_command(parked, RS_UI)
+	testing.expect(t, r2.ok, r2.error)
+	testing.expect_value(t, r2.created_id, claude_id)
+	testing.expect(t, rs_wait_running(claude_id), "Claude tab restarted")
+	testing.expect_value(t, core.term_of(pi_id).pty.pid, old_pi_pid)
+	testing.expect(t, core.term_of(claude_id).pty.pid != old_claude_pid, "Claude got a fresh process")
+
+	// Explicit tab_id fails closed if missing from the session or not an agent tab (e.g. shell tab).
+	sh := core.run_command(core.New_Shell_Tab{session = sid}, RS_UI)
+	testing.expect(t, sh.ok, sh.error)
+	r_missing := core.run_command(core.Restart_Session{session = sid, tab_id = 999999}, RS_UI)
+	testing.expect(t, !r_missing.ok, "missing tab_id refused")
+	r_shell := core.run_command(core.Restart_Session{session = sid, tab_id = sh.created_id}, RS_UI)
+	testing.expect(t, !r_shell.ok, "shell tab_id refused")
+
+	// Closing/forgetting the Claude tab dismisses its pending confirmation.
+	ft2 := core.run_command(core.Focus_Tab{tab_id = claude_id}, RS_UI)
+	testing.expect(t, ft2.ok, ft2.error)
+	_, claude_tab, _ = core.find_tab(claude_id)
+	ct = &claude_tab.kind.(core.Claude_Tab)
+	ct.turn = .Working
+	r3 := core.run_command(core.Restart_Session{session = sid}, RS_UI)
+	testing.expect(t, !r3.ok && r3.error == "needs_confirmation", r3.error)
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	core.forget_confirmations_for(claude_id)
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+}

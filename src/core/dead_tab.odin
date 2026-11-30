@@ -366,14 +366,25 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 	s := c.session != 0 ? find_session(c.session) : cur()
 	if s == nil do return fail("no such session"), false
 	if s.missing do return fail("this session is gone"), false
-	tab := restart_session_tab(s)
-	if tab == nil do return fail("this session has no agent tab to restart"), false
+	tab: ^Tab
+	if c.tab_id != 0 {
+		for &t in s.tabs do if t.id == c.tab_id {
+			#partial switch _ in t.kind {
+			case Pi_Tab, Claude_Tab: tab = &t
+			}
+			break
+		}
+		if tab == nil do return fail("no such agent tab in this session"), false
+	} else {
+		tab = restart_session_tab(s)
+		if tab == nil do return fail("this session has no agent tab to restart"), false
+	}
 	if tab_held_away(tab) != 0 do return fail("this session still runs in the session holder, which isn't answering: quit and reopen Deckhand to get it back"), false
 	if reload_step_is(tab, true) || restart_waiting(tab.id) do return fail("this tab is already restarting"), false
 
-	// Normalize session id so pending confirmations match whether session was 0 or explicit,
-	// and close_session cancels them cleanly.
-	norm := Command(Restart_Session{session = s.id, confirm = c.confirm})
+	// Normalize session and resolved tab_id so pending confirmations stay bound to the exact
+	// agent tab across focus switches, and close_session / forget_confirmations_for cancel them.
+	norm := Command(Restart_Session{session = s.id, tab_id = tab.id, confirm = c.confirm})
 
 	#partial switch &k in tab.kind {
 	case Pi_Tab:
@@ -384,12 +395,14 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 		}
 		no_file := !s.home && s.session_file == ""
 		busy := tab.agent == .Working || tab.waiting
+		unknown := tab.agent == .Unknown
 		blocked := len(tab.blockers) > 0
-		need_confirm := tab.status == .Running && (busy || blocked || no_file)
+		need_confirm := tab.status == .Running && (busy || blocked || no_file || unknown)
 		if need_confirm || c.confirm != "" {
 			b := strings.builder_make(context.temp_allocator)
 			fmt.sbprintf(&b, "restart %s?", s.home ? agent_name() : session_where(s))
 			if busy do strings.write_string(&b, tab.waiting ? " It is waiting for your answer." : " It is currently working.")
+			if unknown do strings.write_string(&b, " Deckhand can't tell whether it is working.")
 			if blocked do strings.write_string(&b, reload_blockers_note(tab))
 			if no_file do strings.write_string(&b, " No session file has been saved yet, so restarting starts a fresh conversation.")
 			else do strings.write_string(&b, " It will resume its conversation.")

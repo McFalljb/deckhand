@@ -71,6 +71,7 @@ Close_Session :: struct {
 // conversation while keeping the session's other tabs and split panes intact.
 Restart_Session :: struct {
 	session: u64 `cmd:"omit"`, // 0 = the current session
+	tab_id:  u64 `cmd:"omit"`, // 0 = resolve active/primary agent tab; set when parked for confirmation
 	confirm: string `cmd:"omit,red=token"`, // class session_restart
 }
 New_Shell_Tab :: struct {
@@ -2702,7 +2703,7 @@ same_target :: proc(a, b: Command) -> bool {
 		return ok && x.session == y.session
 	case Restart_Session:
 		y, ok := b.(Restart_Session)
-		return ok && x.session == y.session
+		return ok && x.session == y.session && x.tab_id == y.tab_id
 	case Quit:
 		y, ok := b.(Quit)
 		ok = ok && x.stop_sessions == y.stop_sessions
@@ -2889,6 +2890,7 @@ forget_confirmations_for :: proc(tab_id: u64) {
 		#partial switch c in p.command {
 		case Close_Tab: target = c.tab_id
 		case Pi_Reload: target = c.tab_id
+		case Restart_Session: target = c.tab_id
 		case Reload_File: target = c.tab_id
 		case Markdown_Follow: target = c.tab_id
 		}

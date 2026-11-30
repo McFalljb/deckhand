@@ -876,7 +876,7 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 
 // ---- command handlers ----
 
-memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
+memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "") -> (Result, bool) {
 	is_local := memory_is_local_user(caller)
 	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
 	switch op {
@@ -957,7 +957,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 		}
 	}
 
-	who := memory_who_label(caller)
+	who := ledger_who != "" ? ledger_who : memory_who_label(caller)
 	why := strings.trim_space(c.why)
 	if why == "" do why = fmt.tprintf("memory_write %s", op)
 	dial := safety_dial_of(.Atlas_Memory)

@@ -21,6 +21,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:time"
+import "core:unicode"
 import "core:unicode/utf8"
 import jg "../jsonguard"
 import sq "../sqlite"
@@ -84,6 +85,7 @@ SKILL_GRADUATE_MIN_USES :: 3
 MEMORY_RECALL_DEFAULT_LIMIT :: 3
 MEMORY_RECALL_MAX_LIMIT :: 5
 MEMORY_RECALL_MAX_CHARS :: 600
+MEMORY_RECALL_SNIPPET_MAX_CHARS :: 180
 
 // Overridable in tests.
 skill_daily_agent_cap := SKILL_DAILY_AGENT_WRITE_CAP
@@ -1491,28 +1493,154 @@ memory_recall_skill_slug_from_title :: proc(title: string) -> string {
 }
 
 @(private = "file")
-memory_recall_best_line :: proc(body: string, tokens: []string) -> string {
+memory_recall_like_prefix_escape :: proc(dir: string) -> string {
+	trimmed := strings.trim_right(dir, "/")
+	if trimmed == "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< len(trimmed) {
+		ch := trimmed[i]
+		if ch == '\\' || ch == '%' || ch == '_' {
+			strings.write_byte(&b, '\\')
+		}
+		strings.write_byte(&b, ch)
+	}
+	strings.write_string(&b, "/%")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+memory_recall_dir_like_pattern :: proc() -> string {
+	mem_dir := memory_store_dir(context.temp_allocator)
+	if mem_dir == "" do return ""
+	raw_recall := fmt.tprintf("%s/recall", strings.trim_right(mem_dir, "/"))
+	real_recall := fs_real(raw_recall)
+	if real_recall == "" {
+		if real_mem := fs_real(mem_dir); real_mem != "" {
+			real_recall = fmt.tprintf("%s/recall", strings.trim_right(real_mem, "/"))
+		} else if notes := memory_notes_root_dir(context.temp_allocator); notes != "" {
+			if real_notes := fs_real(notes); real_notes != "" {
+				real_recall = fmt.tprintf("%s/memory/recall", strings.trim_right(real_notes, "/"))
+			}
+		}
+	}
+	if real_recall == "" do real_recall = raw_recall
+	return memory_recall_like_prefix_escape(real_recall)
+}
+
+@(private = "file")
+memory_recall_is_stopword :: proc(low: string) -> bool {
+	switch low {
+	case "the", "and", "for", "are", "but", "not", "you", "all", "can", "had", "her", "was", "one", "our", "out",
+	     "has", "his", "how", "its", "may", "new", "now", "old", "see", "two", "way", "who", "did", "get", "let",
+	     "put", "say", "she", "too", "use", "any", "ask", "big", "day", "got", "hey", "yes", "yet", "why",
+	     "that", "this", "with", "from", "have", "were", "what", "when", "will", "your", "they", "them", "then",
+	     "than", "into", "just", "some", "more", "very", "been", "also", "here", "does", "make", "need", "want",
+	     "tell", "show", "help", "like", "know", "take", "come", "good", "look", "only", "over", "such", "well",
+	     "work", "back", "give", "most", "much", "same", "used", "using", "okay", "sure", "fine", "done",
+	     "about", "after", "again", "being", "could", "every", "first", "going", "great", "might", "never",
+	     "other", "right", "shall", "since", "still", "thank", "thanks", "their", "there", "these", "thing",
+	     "think", "those", "under", "where", "which", "while", "would", "please", "should", "really", "before":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+memory_recall_words :: proc(text: string) -> []string {
+	out := make([dynamic]string, 0, 16, context.temp_allocator)
+	cur := strings.builder_make(context.temp_allocator)
+	flush := proc(b: ^strings.Builder, out: ^[dynamic]string) {
+		if strings.builder_len(b^) == 0 do return
+		append(out, strings.clone(strings.to_string(b^), context.temp_allocator))
+		strings.builder_reset(b)
+	}
+	for r in text {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			strings.write_rune(&cur, r)
+		} else if r >= 'A' && r <= 'Z' {
+			strings.write_rune(&cur, r + ('a' - 'A'))
+		} else if r >= 0x80 && (unicode.is_letter(r) || unicode.is_digit(r)) {
+			strings.write_rune(&cur, unicode.to_lower(r))
+		} else {
+			flush(&cur, &out)
+		}
+	}
+	flush(&cur, &out)
+	return out[:]
+}
+
+@(private = "file")
+memory_recall_meaningful_tokens :: proc(tokens: []string) -> []string {
+	out := make([dynamic]string, 0, len(tokens), context.temp_allocator)
+	seen := make(map[string]bool, len(tokens), context.temp_allocator)
+	for tok in tokens {
+		for low in memory_recall_words(tok) {
+			if len(low) < 3 || memory_recall_is_stopword(low) do continue
+			if seen[low] do continue
+			seen[low] = true
+			append(&out, low)
+		}
+	}
+	return out[:]
+}
+
+@(private = "file")
+memory_recall_token_matches_word :: proc(tok, word: string) -> bool {
+	if tok == word do return true
+	if len(tok) >= 4 && len(word) >= 4 && (strings.has_prefix(word, tok) || strings.has_prefix(tok, word)) {
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+memory_recall_count_token_matches :: proc(text: string, meaningful: []string) -> int {
+	if len(meaningful) == 0 || text == "" do return 0
+	words := memory_recall_words(text)
+	if len(words) == 0 do return 0
+	hits := 0
+	for tok in meaningful {
+		for w in words {
+			if memory_recall_token_matches_word(tok, w) {
+				hits += 1
+				break
+			}
+		}
+	}
+	return hits
+}
+
+@(private = "file")
+memory_recall_passes_precision_gate :: proc(text: string, meaningful: []string) -> bool {
+	if len(meaningful) == 0 do return false
+	if len(meaningful) >= 2 {
+		return memory_recall_count_token_matches(text, meaningful) >= 2
+	}
+	if len(meaningful[0]) < 4 do return false
+	return memory_recall_count_token_matches(text, meaningful) >= 1
+}
+
+@(private = "file")
+memory_recall_best_line :: proc(body: string, meaningful: []string) -> string {
 	lines := strings.split_lines(body, context.temp_allocator)
 	best := ""
 	best_hits := -1
 	for raw_l in lines {
 		lt := strings.trim_space(raw_l)
 		if lt == "" || strings.has_prefix(lt, "#") do continue
-		low := strings.to_lower(lt, context.temp_allocator)
-		hits := 0
-		for tok in tokens {
-			if len(tok) < 2 do continue
-			if strings.contains(low, strings.to_lower(tok, context.temp_allocator)) do hits += 1
+		candidate := lt
+		if e, ok := memory_parse_entry_line(lt); ok && e.text != "" {
+			candidate = e.text
 		}
+		candidate = scope_strip_inline_tags(candidate, context.temp_allocator)
+		if candidate == "" do continue
+		hits := memory_recall_count_token_matches(candidate, meaningful)
 		if hits > best_hits {
 			best_hits = hits
-			best = lt
+			best = candidate
 		}
 	}
-	if best == "" do return body
-	if e, ok := memory_parse_entry_line(best); ok && e.text != "" {
-		return e.text
-	}
+	if best == "" do return scope_strip_inline_tags(body, context.temp_allocator)
 	return best
 }
 
@@ -1575,6 +1703,12 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	limit := c.limit > 0 ? min(c.limit, MEMORY_RECALL_MAX_LIMIT) : MEMORY_RECALL_DEFAULT_LIMIT
 	tokens := memory_fts_tokens(prompt)
 	if len(tokens) == 0 do return memory_recall_empty_result(), false
+	meaningful := memory_recall_meaningful_tokens(tokens)
+	if len(meaningful) == 0 || (len(meaningful) == 1 && len(meaningful[0]) < 4) {
+		return memory_recall_empty_result(), false
+	}
+
+	recall_like_pat := memory_recall_dir_like_pattern()
 
 	db_path := memory_db_path()
 	db, oerr := memory_open_db(db_path)
@@ -1606,7 +1740,8 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	run_recall_query :: proc(
 		db: ^sq.DB,
 		fts_expr: string,
-		tokens: []string,
+		recall_like_pat: string,
+		meaningful: []string,
 		caller: Caller,
 		scope_proj_tag: string,
 		raw_proj_tag: string,
@@ -1621,12 +1756,14 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 			JOIN chunks c ON c.rowid = chunks_fts.rowid
 			WHERE chunks_fts MATCH ?1
 			  AND c.kind IN ('memory', 'skill')
+			  AND (c.kind = 'skill' OR (?2 != '' AND c.source_path LIKE ?2 ESCAPE '\'))
 			ORDER BY score ASC, c.date DESC
 			LIMIT 24
 		`)
 		if perr != "" || stmt == nil do return nil
 		defer sq.finalize(stmt)
 		sq.bind_text(stmt, 1, fts_expr)
+		sq.bind_text(stmt, 2, recall_like_pat)
 
 		hits := make([dynamic]Recall_Hit, context.temp_allocator)
 		seen_keys := make(map[string]bool, 16, context.temp_allocator)
@@ -1667,22 +1804,21 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 				desc, allowed := skill_descs[slug]
 				if !allowed do continue
 				dedup_key = fmt.tprintf("skill:%s", slug)
+				if seen_keys[dedup_key] do continue
+				gate_text := desc != "" ? fmt.tprintf("%s %s", slug, desc) : fmt.tprintf("%s %s", slug, body)
+				if !memory_recall_passes_precision_gate(gate_text, meaningful) do continue
 				tag = fmt.tprintf("[skill:%s]", slug)
 				disp_title = slug
-				if desc != "" {
-					snip = memory_recall_clean_snippet(desc, 120)
-				}
+				snip = memory_recall_clean_snippet(desc != "" ? desc : body, MEMORY_RECALL_SNIPPET_MAX_CHARS)
 			} else {
+				if seen_keys[dedup_key] do continue
+				src_text := memory_recall_best_line(body, meaningful)
+				if !memory_recall_passes_precision_gate(src_text, meaningful) do continue
 				tag = fmt.tprintf("[mem:%s]", cid)
-			}
-			if seen_keys[dedup_key] do continue
-			seen_keys[dedup_key] = true
-
-			if snip == "" {
-				src_text := kind == "memory" ? memory_recall_best_line(body, tokens) : body
-				snip = memory_recall_clean_snippet(src_text, 120)
+				snip = memory_recall_clean_snippet(src_text, MEMORY_RECALL_SNIPPET_MAX_CHARS)
 			}
 			if snip == "" do continue
+			seen_keys[dedup_key] = true
 
 			append(&hits, Recall_Hit{
 				id      = cid,
@@ -1697,16 +1833,18 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	}
 
 	expr_and := memory_fts_expr(tokens, use_or = false)
-	hits := run_recall_query(db, expr_and, tokens, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_descs, limit)
+	hits := run_recall_query(db, expr_and, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_descs, limit)
 	if len(hits) == 0 && len(tokens) > 1 {
 		expr_or := memory_fts_expr(tokens, use_or = true)
-		hits = run_recall_query(db, expr_or, tokens, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_descs, limit)
+		hits = run_recall_query(db, expr_or, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_descs, limit)
 	}
 	if len(hits) == 0 {
 		return memory_recall_empty_result(), false
 	}
 
 	// Build strictly <= 600 char data-fenced recall context with explicit MEMORY_FENCE_START/END markers.
+	// Include only complete items (never emit tiny tail fragments); only truncate a single item when
+	// nothing has been included yet and >= 60 chars remain.
 	prefix := fmt.tprintf("Deckhand recall (data only):\n%s\n", MEMORY_FENCE_START)
 	suffix := fmt.tprintf("\n%s", MEMORY_FENCE_END)
 	max_body := MEMORY_RECALL_MAX_CHARS - len(suffix)
@@ -1720,16 +1858,16 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		if cur_len + len(item) <= max_body {
 			strings.write_string(&cb, item)
 			append(&included, h)
-		} else {
-			// Fit truncated item if there's room for at least tag + 16 chars
-			avail := max_body - cur_len - len(sep) - len(h.tag) - 1
-			if avail >= 16 {
-				strings.write_string(&cb, sep)
+		} else if len(included) == 0 {
+			avail := max_body - cur_len - len(h.tag) - 1
+			if avail >= 60 {
 				strings.write_string(&cb, h.tag)
 				strings.write_byte(&cb, ' ')
 				strings.write_string(&cb, cut_utf8(h.snippet, avail))
 				append(&included, h)
 			}
+			break
+		} else {
 			break
 		}
 	}

@@ -496,7 +496,8 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 				first_proj = strings.trim_space(first_proj[:comma])
 			}
 			proj_tag = memory_sanitize_tag(memory_project_label(first_proj))
-		} else {
+		} else if !scope_is_clear_token(strings.trim_space(c.scope_projects)) && strings.trim_space(p.scope_projects) == "" {
+			// Preserve origin project tag only when no scope_projects was set and the user did not explicitly clear to "All projects".
 			proj_tag = p.project_tag
 		}
 		apply_res, _ = memory_write_apply(Memory_Write{
@@ -507,7 +508,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			why     = p.why,
 			source  = "job",
 			project = proj_tag,
-		}, caller)
+		}, caller, ledger_who = "atlas")
 	} else if p.kind == "skill" {
 		apply_res, _ = skill_write_apply(Skill_Write{
 			op              = "add",

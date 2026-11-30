@@ -938,6 +938,8 @@ claude_restore_session :: proc(p: ^Project, c: Restore_Session) -> (Result, bool
 
 // Frees a Claude or pi tab's own data (its kind's strings and held texts).
 tab_free_kind :: proc(tab: ^Tab) {
+	tab_clear_nudge_notice(tab)
+	runtime_policy_clear_tab(tab.id)
 	if pt, is_pi := &tab.kind.(Pi_Tab); is_pi {
 		delete(pt.model)
 		delete(pt.thinking)

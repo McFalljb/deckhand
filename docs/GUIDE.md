@@ -2229,6 +2229,17 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   or applying future proposals. Meanwhile the background transcript indexer records lightweight
   per-session counters (zero prompt/output text) into `memory-index.db`'s `session_stats` table
   (including streaming >16 MB transcripts up to 64 MB), queried on demand by `session_clusters`.
+  For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
+  `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
+  via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —
+  `policy_active`, and `policy_trigger_record`), using fixed
+  Deckhand-vetted nudge text, per-session auto-pause caps, privacy-safe trigger logs
+  (`<data_dir>/metrics/policy-triggers.jsonl`), transient per-tab nudge notices, and per-policy
+  ledger undo (`policy:<id>`). Instant SQL checks (`policy_check`) count how often a threshold
+  would have fired in recent matching pi sessions (requiring at least 20 matching sessions), and
+  deterministic cluster suggestions (`policy_suggest`, also run after reviews complete) stage
+  policy proposals into the pending inbox where they always require local approval (never
+  auto-applied, even in `free` mode).
   Review runs write `0600` artifacts (`prompt.md`,
   `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
   `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.

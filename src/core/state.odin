@@ -83,6 +83,7 @@ Tab :: struct {
 	panels:   [dynamic]Panel, // published by the bridge (panel.set), in arrival order
 	reload:   Tab_Reload, // pi tabs: hot reload's bookkeeping (reload.odin)
 	bridge_at: time.Time, // pi tabs: when the bridge last reported (the status tooltip)
+	nudge_notice: string, // transient runtime policy nudge notice (cleared on next prompt or tab close; not saved)
 	// any terminal tab: what its program reports over OSC 7501 (agent_status.odin)
 	prog:     Prog_Summary,
 	unseen:   bool, // its agent finished while the user was not looking, or "Mark as unread"; not saved

@@ -18,6 +18,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, loadedTools, MEMORY_CAP, parseClaim } from "../../lib/claims.ts";
 import { appendDailyNote, buildMemorySnapshot, CAPS, fileNameOf, MAX_SEARCH_HITS, MEMORY_TOOLS, readMemoryFile, searchMemory, updateMemory } from "../../lib/memory.ts";
 import { adoptEnv, COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, type CommandOutcome, deckhandEnv, envToken, inDesk } from "../../lib/protocol.ts";
+import { createRuntimePolicyTracker } from "../../lib/runtime-policies.ts";
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], details: undefined });
 type R = Record<string, any>;
@@ -97,6 +98,9 @@ export default function memory(pi: ExtensionAPI) {
 	let snapshotResolved = false;
 	let snapshotFromCore = false;
 	let snapshotPromise: Promise<string | undefined> | undefined;
+	const policyTracker = createRuntimePolicyTracker();
+	let policiesRefreshInFlight = false;
+	let policiesFailCooldownUntil = 0;
 	let control = false;
 	pi.events.on(CONTROL_READY, (up) => {
 		const next = up === true;
@@ -585,7 +589,39 @@ export default function memory(pi: ExtensionAPI) {
 		return snapshotPromise;
 	};
 
-	pi.on("session_start", () => {
+	const POLICY_REFRESH_FAIL_COOLDOWN_MS = 5_000;
+
+	const refreshActivePolicies = async (model: string): Promise<void> => {
+		if (!hasCoreConnection() || policiesRefreshInFlight) return;
+		if (Date.now() < policiesFailCooldownUntil) return;
+		policiesRefreshInFlight = true;
+		try {
+			const cmd: R = {
+				type: "policy_active",
+				...(model ? { model } : {}),
+			};
+			const r = await callCore(cmd, 2000);
+			if (r?.ok && Array.isArray(r.data?.policies)) {
+				policyTracker.setPolicies(r.data.policies);
+				policiesFailCooldownUntil = 0;
+			} else {
+				policiesFailCooldownUntil = Date.now() + POLICY_REFRESH_FAIL_COOLDOWN_MS;
+			}
+		} catch {
+			// Fail open with a short cooldown so prompts are never blocked by policy_active errors or timeouts.
+			policiesFailCooldownUntil = Date.now() + POLICY_REFRESH_FAIL_COOLDOWN_MS;
+		} finally {
+			policiesRefreshInFlight = false;
+		}
+	};
+
+	pi.on("session_start", (_event, ctx) => {
+		policyTracker.resetSession();
+		policiesFailCooldownUntil = 0;
+		if (hasCoreConnection()) {
+			void refreshActivePolicies(modelNameOf(ctx));
+		}
+
 		pi.events.emit(CAPS_QUERY, { from: "deckhand", capabilities: [MEMORY_CAP] });
 		if (yielded) return;
 		const existing = loadedTools(pi as any, MEMORY_TOOLS);
@@ -611,9 +647,54 @@ export default function memory(pi: ExtensionAPI) {
 		}
 	});
 
+	pi.on("tool_result", (event: any) => {
+		// Ignore nested sub-tool calls so they do not pollute top-level streaks.
+		if (event?.parentToolCallId) return;
+		const toolName = typeof event?.toolName === "string"
+			? event.toolName
+			: typeof event?.tool === "string"
+				? event.tool
+				: "";
+		if (!toolName) return;
+		const args = event?.input !== undefined ? event.input : event?.args;
+		const isError = Boolean(event?.isError);
+		const triggers = policyTracker.onToolResult(toolName, args, isError);
+		if (!triggers.length) return;
+		for (const t of triggers) {
+			try {
+				if (typeof (pi as any).sendMessage === "function") {
+					void Promise.resolve(
+						(pi as any).sendMessage(
+							{ customType: "deckhand-policy-nudge", content: t.nudgeText, display: true },
+							{ deliverAs: "steer" },
+						),
+					).catch(() => {});
+				} else if (typeof (pi as any).sendUserMessage === "function") {
+					void Promise.resolve(
+						(pi as any).sendUserMessage(t.nudgeText, { deliverAs: "steer" }),
+					).catch(() => {});
+				}
+			} catch {
+				// Never throw if pi is busy or closing.
+			}
+			if (hasCoreConnection()) {
+				void callCore({
+					type: "policy_trigger_record",
+					policy_id: t.policyId,
+					triggers_in_session: t.triggersInSession,
+					auto_paused: t.autoPaused,
+				}, 2000).catch(() => {});
+			}
+		}
+	});
+
 	pi.on("before_agent_start", async (event, ctx) => {
-		if (yielded) return undefined;
 		const model = modelNameOf(ctx);
+		policyTracker.onUserPrompt();
+		// Non-blocking refresh on every prompt so policy edits/undos take effect immediately on open tabs
+		// without adding latency when core is busy.
+		void refreshActivePolicies(model);
+		if (yielded) return undefined;
 		const snap = await loadFrozenSnapshot(model);
 		let recall = "";
 		const prompt = typeof event?.prompt === "string" ? event.prompt.trim() : "";

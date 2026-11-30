@@ -350,6 +350,7 @@ session_clusters_sql_grouping_account_isolation_and_no_raw_paths :: proc(t: ^tes
 
 	old_home_root := home_root
 	old_claude := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_data_dir, had_data_dir := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	defer {
 		home_root = old_home_root
 		if old_claude != "" {
@@ -357,8 +358,12 @@ session_clusters_sql_grouping_account_isolation_and_no_raw_paths :: proc(t: ^tes
 		} else {
 			os.unset_env("CLAUDE_CONFIG_DIR")
 		}
+		if had_data_dir do os.set_env("DECKHAND_DATA_DIR", old_data_dir)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		_ = os.remove_all(root)
 	}
 	home_root = data_d
+	os.set_env("DECKHAND_DATA_DIR", data_d)
 	real_a := fs_real(acct_a)
 	real_b := fs_real(acct_b)
 	os.set_env("CLAUDE_CONFIG_DIR", real_a)

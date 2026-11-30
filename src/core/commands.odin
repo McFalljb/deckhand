@@ -909,6 +909,13 @@ Command :: union {
 	Proposal_List,
 	Proposal_Approve,
 	Proposal_Dismiss,
+	// Self-Improving Harness v2 Slices 3 & 4: pi-first typed runtime policies & SQL past-session check (runtime_policies.odin, policy_check.odin)
+	Policy_List,
+	Policy_Active,
+	Policy_Set,
+	Policy_Trigger_Record,
+	Policy_Check,
+	Policy_Suggest,
 	// Supervised Lua mod host, manifest, proposals, actions, and UI prompt bridge (mod_host.odin; #191 items 5, 7, 8)
 	Mod_List,
 	Mod_Check,
@@ -1072,7 +1079,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List: q3 = true // retrieved excerpts, Loaded snapshot, papercut list, review digest, skills, recall, atlas overview, curator, rules, harness overlays, session clusters, rejections & pending proposals: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin, skills.odin, atlas_overview.odin, instruction_rules.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin)
+	case Memory_Search, Memory_Open, Memory_Loaded, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check: q3 = true // retrieved excerpts, Loaded snapshot, papercut list, review digest, skills, recall, atlas overview, curator, rules, harness overlays, session clusters, rejections, pending proposals & runtime policy queries: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, review_loop.odin, skills.odin, atlas_overview.odin, instruction_rules.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1834,6 +1841,18 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return proposal_approve_apply(c, caller)
 	case Proposal_Dismiss:
 		return proposal_dismiss_apply(c, caller)
+	case Policy_List:
+		return policy_list_apply(c, caller)
+	case Policy_Active:
+		return policy_active_apply(c, caller)
+	case Policy_Set:
+		return policy_set_apply(c, caller)
+	case Policy_Trigger_Record:
+		return policy_trigger_record_apply(c, caller)
+	case Policy_Check:
+		return policy_check_apply(c, caller)
+	case Policy_Suggest:
+		return policy_suggest_apply(c, caller)
 	case Mod_List:
 		return apply_mod_list(c)
 	case Mod_Check:
@@ -2290,7 +2309,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if tab.waiting do return fail("pi is waiting for the user"), false
 		if err := prompt_images_check(c.images); err != "" do return fail(err), false
 		if !socket_bridge_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
-		return {ok = true, pending = true}, false
+		cleared := tab_clear_nudge_notice(tab)
+		return {ok = true, pending = true}, cleared
 	case Pi_Reload:
 		rs, tab := pi_tab(c.tab_id)
 		if rs != nil && rs.home && agent_picker.tab == c.tab_id do agent_picker = {} // pi starts over

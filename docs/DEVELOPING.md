@@ -561,9 +561,12 @@ Deckhand.app            the window: drawing, input, CEF, app tabs, editor buffer
 Deckhand Core.app       the core: State, commands, the control socket, persistence, pi, Claude,
   deckhand-core-serve   jobs, Atlas, updates, a ghostty-vt per terminal
   (src/coremain + src/core)
-      │ holder.sock: holder wire (src/holderwire)
-  deckhand-core hold    the session holder: PTYs, every session process as its child, output
-  (src/holder)          tails and offsets; re-execs itself to upgrade
+      ├─ holder.sock: holder wire (src/holderwire)
+      │   deckhand-core hold    the session holder: PTYs, every session process as its child,
+      │   (src/holder)          output tails and offsets; re-execs itself to upgrade
+      └─ --config-fd + core.sock (.Mod tokens)
+          deckhand-mod-host     supervised Lua 5.4.7 mod host (tools/deckhand-mod-host): one
+                                shared host for display-only mods, dedicated hosts for elevated caps
 ```
 
 - **The window** is a client. It dials `core.sock` in the runtime dir; when nothing answers it
@@ -675,6 +678,7 @@ core/state.odin     State: the one plain, serialisable app state (ids, no pointe
 state_view.odin     the window's `state: ^core.State` (the replica, or the core's own in process)
 core/commands.odin  the Command union and run_command: the only code that changes State
 core/command_table.odin  every command: args, who may send it, confirm class, long-running
+core/command_schema.odin  command JSON schemas and examples (`list_commands`, `describe`)
 core/state_wire.odin, state_read.odin  the state stream and its decoder; the API is grow-only (schema/)
 core/window_link.odin  the window's door: commands as `ui`, state.subscribe, window.command
 core/window_hooks.odin, window_requests.odin  what the core asks of the window (window.request) and the window's facts
@@ -701,9 +705,18 @@ core/sessions.odin, titles.odin  pi's sessions and their titles
 core/claude*.odin   Claude Code tabs (CLAUDE-TABS.md); ../tools/deckhand-cli/ the CLI its plugin runs
 core/codex.odin     Codex tabs: command line, per-run hooks and MCP server, version rule (CODEX.md)
 core/usage.odin, usage_codex.odin, usage_claude.odin, usage_pi.odin, ui_usage.odin  quota and usage per account/provider: the entries and rows, Codex's app-server, Claude Code's status line & background check, pi/Antigravity local session transcripts, the USAGE section (GUIDE.md "Usage", CODEX.md §6b, CLAUDE-TABS.md §6c)
-core/harness*.odin, ui_harness.odin  which coding agents are installed; the checklist's install and update
+core/harness*.odin, ui_harness.odin  which coding agents are installed; the checklist's install and update; harness_overlay.odin: user/mod rule overlays with unconditional guards (HARNESSES.md §6a)
 core/pi_integration.odin  the bundled pi integration (HARNESSES.md)
 core/agent.odin, drawer.odin  Atlas and its drawer (ATLAS.md)
+core/ledger.odin, core/safety_dial.odin  provenance ledger with undo; Safety Dial, master switches and emergency pauses
+core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite FTS5 memory/transcript index and typed Loaded/Recall memory store
+core/review_loop.odin, core/skills.odin, core/instruction_rules.odin, core/curator.odin  toolless review loop, shared skills, learned instruction rules, weekly Curator (ATLAS.md §6a)
+ui_atlas_page.odin  the Atlas Page (Change Log, Safety Dial, Skills & Mods)
+core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin  mod caller/capabilities, supervised mod host lifecycle, mod panels/bars/styles
+ui_mod_surfaces.odin, ui_mod_prompt.odin  mod UI surfaces and interactive mod prompts
+lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `deckhand do` and mod host)
+../tools/deckhand-mod-host/  supervised Lua mod host child process
+../examples/mods/   dogfood Lua mods (blocked-permission-bell, finished-sessions-panel, worktree-session)
 core/jobs*.odin, ui_jobs.odin, ui_job_sheet.odin  jobs
 core/update*.odin, ui_update.odin  Deckhand's own updates
 core/agent_status.odin  each terminal tab's status (OSC 7501, the bridge), unread, roll-ups
@@ -719,7 +732,7 @@ core/machine_install.odin, machine_page.odin  install and update a machine's cor
 core/window_sock.odin  the window's and the hub's door on core.sock (sshd check, Allow other machines)
 core/web*.odin      web access (PROTOCOL.md §5b): the HTTP listener and WebSocket, pairing, the embedded client, the browser's views (Changes, files, Settings, jobs)
 coremain/web_cli.odin  `deckhand-core-serve web …`; ui_web.odin  Settings › Machines › Web access
-../web/             the browser client (TypeScript; The browser client, above)
+../web/             the browser client (TypeScript; The browser client, above; includes web/src/app/AtlasPage.tsx, mods.ts, Bars.tsx)
 core/handoff.odin, ui_handoff.odin  new session on another machine
 core/pi_handoff.odin  Continue this conversation on <machine>: pi only, this Mac outward (#115)
 coremain/connect.odin  `deckhand-core-serve connect`: the far end of a machine's ssh link

@@ -26,6 +26,8 @@ Contents: 1. [Origin](#1-origin-pi-kit) ·
 5. [Claude Code](#5-claude-code---plugin-dir) ·
 5a. [Codex](#5a-codex-hooks-per-run) ·
 6. [The harness manifest](#6-the-harness-manifest) ·
+6a. [Harness-rule overlays](#6a-harness-rule-overlays) ·
+6b. [Cross-harness Atlas integration](#6b-cross-harness-atlas-integration) ·
 7. [Install and update](#7-install-and-update) ·
 8. [pi-kit](#8-pi-kit) · 9. [Not verified](#9-not-verified-without-a-real-pi)
 
@@ -705,6 +707,47 @@ when that core's hello lists `codex_tabs` (CODEX.md §8), and runs with that mac
 accounts, folders and default flags, never this Mac's (`machine_harnesses` in
 `src/core/harness.odin`). **Continue this conversation on <machine>** moves pi conversations only,
 from this Mac outward (GUIDE.md, [Projects, sessions and chats](GUIDE.md#projects-sessions-and-chats)).
+
+## 6a. Harness-rule overlays
+
+`src/core/harness_overlay.odin` (`harness_overlay_list`, `harness_overlay_set`,
+`harness_overlay_approve`, `harness_overlay_remove`) lets the local user or an approved mod with the
+`harness_overlay` capability extend `HARNESS_MANIFEST` rows with tighter minimum version pins,
+install/update command overrides, and status-mapping rules. Overlays persist in
+`<data dir>/harness-overlays.json` (`0600` atomic write). Mod-owned overlays are skipped whenever
+`!mods_active()` and automatically deactivated when their owning mod is disabled, blamed, reverted
+or archived.
+
+Three unconditional guards apply regardless of the Safety Dial:
+
+1. **Literal expanded install/update commands.** `install_cmd` and `update_cmd` are sanitized and
+   expanded before storage, flagged `install_literal` / `update_literal` on the effective
+   `Harness_Row`, and recorded verbatim in the ledger `diff_summary` and notification.
+2. **Tighten-only `min_version` pins.** Strict `major.minor.patch` semver (aligned with
+   `version_triple`) is checked against both the built-in `Harness_Row.min_version` and any active
+   overlay pin for `(harness, row_id)`; loosening below either is refused.
+3. **No status downgrade.** Wired into `status_apply` (`src/core/agent_status.odin` →
+   `harness_overlay_eval_status`), an overlay status rule can never downgrade an active, working,
+   waiting or error core status (`working`, `progress`, `waiting`, `permission`, `question`, `auth`,
+   `error`) to `idle`, `none`, `done` or `exited`.
+
+## 6b. Cross-harness Atlas integration
+
+Atlas's self-improvement loop ([ATLAS.md §6a](ATLAS.md#6a-self-improvement-loop-shipped)) spans pi,
+Claude Code and Codex without modifying any harness's own config files:
+
+- **`SessionStart` memory loading and active skill sync.** When Atlas learning is active, pi
+  (`integrations/pi/extensions/memory/index.ts`) and Claude Code / Codex `SessionStart` hooks
+  (`tools/deckhand-cli/hooks.odin`) call `memory_loaded` once per session to attach a bounded,
+  frozen snapshot of Loaded memory (`USER.md`, `MEMORY.md`, scoped recent sessions). Active shared
+  skills (`<notes root>/skills/<slug>/SKILL.md`) are mirrored symlink-safely to
+  `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md` (`src/core/skills.odin`) without
+  overwriting user-authored skills.
+- **Cross-harness transcript indexing.** `src/core/memory_index.odin` and
+  `src/core/memory_parsers.odin` index pi, Claude Code and Codex JSONL session transcripts (across
+  configured Claude and Codex accounts) into `<data dir>/memory-index.db` (SQLite FTS5) alongside
+  notes and skills, with secret redaction, data-fenced excerpts, opaque chunk IDs and strict
+  project/account scoping.
 
 ## 7. Install and update
 

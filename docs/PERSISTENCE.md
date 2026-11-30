@@ -288,6 +288,31 @@ Other files of the core and the window:
   `use-previous` while the user chose **Use previous core**
   ([background-core.md](plans/background-core.md) §7.1).
 
+## Atlas and Lua mod files in the data directory
+
+Files written by Atlas's self-improvement loop ([ATLAS.md §6a](ATLAS.md#6a-self-improvement-loop-shipped))
+and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
+
+- `<data dir>/ledger.json` (`0600` atomic JSON; a corrupt file moves aside to
+  `ledger.json.bad-<unix>`) and `<data dir>/ledger-backups/` (`.bak` snapshots for one-click undo;
+  `src/core/ledger.odin`).
+- `<data dir>/memory-index.db` (`0600` WAL SQLite FTS5 search cache, fully rebuildable from source
+  files) and `<data dir>/memory-metrics.jsonl` (`0600`, rotated; `src/core/memory_index.odin`).
+- `<data dir>/metrics/review-budget.json` (rolling 24-hour review token budget;
+  `src/core/review_loop.odin`), `<data dir>/metrics/skill-usage.jsonl` (append-only skill usage log,
+  no prompt text) and `<data dir>/metrics/skill-stats.json` (skill usage counters;
+  `src/core/skills.odin`), `<data dir>/metrics/instruction-rules.json` (rule proposals and tracked
+  rules; `src/core/instruction_rules.odin`), and `<data dir>/metrics/curator-state.json` (Curator
+  run state and first-run report-only guard; `src/core/curator.odin`).
+- `<data dir>/jobs/atlas-review/runs/`: `0600` `O_NOFOLLOW` artifacts for end-of-session review
+  runs (`src/core/review_loop.odin`).
+- `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`: symlink-safe mirror of active
+  shared skills (`src/core/skills.odin`).
+- `<data dir>/mod-state.json` (mod registry, approvals, blame counts, metrics) and
+  `<data dir>/mods/<mod_id>/` (`mod.toml` and `init.lua`; `src/core/mod_host.odin`).
+- `<data dir>/harness-overlays.json` (`0600` atomic JSON store of user and mod harness-rule
+  overlays; `src/core/harness_overlay.odin`).
+
 ## Restore
 
 When the core starts, after the store scan and before `deckhand DIR`, the file is replayed as

@@ -402,6 +402,87 @@ atlas_inbox_clears_agent_focus_and_sync_recovers_chat :: proc(t: ^testing.T) {
 	testing.expect(t, !state.settings.mods_paused, "Resume_Mods must not pause when already unpaused")
 }
 
+@(test)
+atlas_restart_button_restarts_process_not_reload :: proc(t: ^testing.T) {
+	context.allocator = bt_reset()
+	if !testing.expect(t, bt_ui(), "fonts") do return
+	old_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
+	os.set_env("DECKHAND_CMD", "sleep 30")
+	core.home_root = fmt.aprintf("%s/pd-atlas-restart-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(core.home_root)
+	defer {
+		if old_cmd != "" do os.set_env("DECKHAND_CMD", old_cmd)
+		else do os.unset_env("DECKHAND_CMD")
+		state.home_open = false
+		atlas_page.tab = .Chat
+		core.dead_tab_reset()
+		for _, x in core.terms do core.reader_stop_and_close(x)
+		core.home_root = ""
+	}
+
+	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	if !testing.expect(t, r.ok, r.error) do return
+	hs := core.home_session()
+	ht := core.home_tab()
+	if !testing.expect(t, hs != nil && ht != nil && ht.status == .Running, "Atlas started") do return
+	tm1 := core.term_of(ht.id)
+	if !testing.expect(t, tm1 != nil && tm1.pty.pid > 0, "Atlas has a running pid") do return
+	pid1 := tm1.pty.pid
+
+	// When Atlas is working (e.g. stuck on a tool), Restart asks to confirm Restart_Session
+	// instead of silently writing "/reload\r" to the wedged terminal.
+	ht.agent = .Working
+	atlas_page_click({what = .Restart})
+	core.inbox_drain()
+	if !testing.expect_value(t, len(state.pending_confirmations), 1) do return
+	pc := state.pending_confirmations[0]
+	rs, is_rs := pc.command.(core.Restart_Session)
+	testing.expect(t, is_rs && rs.session == hs.id && rs.tab_id == ht.id, "pending confirmation is Restart_Session for Atlas")
+
+	// Confirming stops the old process and spawns a fresh PID.
+	cr := core.run_command(core.Restart_Session{session = hs.id, confirm = pc.token}, {kind = .UI})
+	if !testing.expect(t, cr.ok, cr.error) do return
+	deadline := time.tick_add(time.tick_now(), 4 * time.Second)
+	for time.tick_diff(time.tick_now(), deadline) > 0 {
+		core.pump_all()
+		core.pty_reap()
+		core.dead_tab_tick()
+		if ht.status == .Running && !core.restart_waiting(ht.id) do break
+		time.sleep(15 * time.Millisecond)
+	}
+	tm2 := core.term_of(ht.id)
+	if !testing.expect(t, ht.status == .Running && tm2 != nil && tm2.pty.pid > 0 && tm2.pty.pid != pid1, "Atlas respawned with a fresh PID after confirm") do return
+	pid2 := tm2.pty.pid
+
+	// When Atlas is idle, Restart immediately stops and respawns a fresh PID without confirmation.
+	ht.agent = .Idle
+	atlas_page_click({what = .Restart})
+	core.inbox_drain()
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+	deadline = time.tick_add(time.tick_now(), 4 * time.Second)
+	for time.tick_diff(time.tick_now(), deadline) > 0 {
+		core.pump_all()
+		core.pty_reap()
+		core.dead_tab_tick()
+		if ht.status == .Running && !core.restart_waiting(ht.id) do break
+		time.sleep(15 * time.Millisecond)
+	}
+	tm3 := core.term_of(ht.id)
+	testing.expect(t, ht.status == .Running && tm3 != nil && tm3.pty.pid > 0 && tm3.pty.pid != pid2, "Atlas respawned immediately when idle")
+
+	// Stale reload.note == "restarting" alone must NOT wedge atlas_restarting() or disable Restart/Start.
+	ht.reload.note = strings.clone("restarting")
+	testing.expect(t, !atlas_restarting(), "stale reload.note alone does not report restarting")
+	ht.reload.note = ""
+
+	// While a restart is waiting for the old PID to exit, Start_Home refuses instead of spawning a duplicate process.
+	append(&core.restart_waits, core.Restart_Wait{tab = ht.id, pid = tm3.pty.pid, since = time.tick_now()})
+	testing.expect(t, atlas_restarting(), "restart_waiting reports restarting")
+	sr := core.run_command(core.Start_Home{}, {kind = .UI})
+	testing.expect(t, !sr.ok && strings.contains(sr.error, "restarting"), sr.error)
+	core.dead_tab_reset()
+}
+
 // Self-Improving Harness v2: opening MEMORY.md from Atlas opens an in-Atlas closable file tab
 // without closing Atlas, and closing it returns cleanly to the previous Atlas tab.
 @(test)

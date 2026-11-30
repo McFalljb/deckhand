@@ -1392,7 +1392,11 @@ test("desk-browser: a pi tab's app tools go over the bridge route (its session's
  * Loads extensions/desk/index.ts with a fake pi and connects it to a fake Deckhand over a unix socket.
  * `withBrowser`: extensions/browser loads first, as in Home (its commands go over the desk's control route).
  */
-async function deskHarness(answer: (cmd: any, reply: (m: any) => void) => void, withBrowser = false) {
+async function deskHarness(
+	answer: (cmd: any, reply: (m: any) => void) => void,
+	withBrowser = false,
+	onRaw?: (m: any, sock: any, reply: (o: any) => void) => boolean,
+) {
 	const mod: any = await import("node:module");
 	if (!(globalThis as any).__kitTypeboxStub) {
 		(globalThis as any).__kitTypeboxStub = true;
@@ -1414,6 +1418,7 @@ async function deskHarness(answer: (cmd: any, reply: (m: any) => void) => void, 
 				buf = buf.slice(nl + 1);
 				got.push(m);
 				const reply = (o: any) => c.write(JSON.stringify({ v: 1, ...o }) + "\n");
+				if (onRaw?.(m, c, reply)) continue;
 				if (m.type === "hello") reply({ type: "result", id: m.id, result: { ok: true, data: { tab_id: 1, reconnect_token: "r" } } });
 				else if (m.type === "subscribe" || m.type === "cancel") reply({ type: "result", id: m.id, result: { ok: true } });
 				else if (m.type === "command" && m.command.type === "get_state") reply({ type: "result", id: m.id, result: { ok: true, data: claudeState } });
@@ -1770,4 +1775,93 @@ test("review round 1: fence takes text with many backtick runs (no spread of the
 	const f = fence("x", body);
 	assert.ok(f.startsWith("```````x\n"), f.slice(0, 20));
 	assert.ok(f.endsWith("\n```````"));
+});
+
+test("desk: desk_state respects AbortSignal (Esc) when Deckhand never replies", async () => {
+	let stall = false;
+	const h = await deskHarness(
+		() => {},
+		false,
+		(m) => stall && m.type === "command" && m.command.type === "get_state",
+	);
+	try {
+		stall = true;
+		const ac = new AbortController();
+		const pending = h.tools.get("desk_state").execute("s1", {}, ac.signal);
+		setTimeout(() => ac.abort(), 30);
+		await assert.rejects(pending, /cancelled/);
+	} finally {
+		h.close();
+	}
+});
+
+test("desk: desk_state times out and resets a stalled socket so reconnect recovers", async (t) => {
+	let stall = false;
+	let hellos = 0;
+	const h = await deskHarness(
+		() => {},
+		false,
+		(m) => {
+			if (m.type === "hello") hellos++;
+			return stall && m.type === "command" && m.command.type === "get_state";
+		},
+	);
+	try {
+		const realSetTimeout = globalThis.setTimeout;
+		t.mock.method(globalThis, "setTimeout", ((fn: (...a: any[]) => void, ms?: number, ...a: any[]) => realSetTimeout(fn, ms === 15_000 ? 40 : ms, ...a)) as any);
+		stall = true;
+		await assert.rejects(h.tools.get("desk_state").execute("s2", {}), /did not reply/);
+		stall = false;
+		// After reset, the socket reconnects and a subsequent desk_state succeeds.
+		for (let i = 0; i < 60 && hellos < 2; i++) await new Promise((r) => realSetTimeout(r, 25));
+		assert.ok(hellos >= 2, `expected reconnect hello, got ${hellos}`);
+		await new Promise((r) => realSetTimeout(r, 50));
+		const res = await h.tools.get("desk_state").execute("s3", {});
+		assert.match(res.content[0].text, /project 1/);
+	} finally {
+		h.close();
+	}
+});
+
+test("desk: malformed reply frame drops the socket instead of hanging desk_state forever", async () => {
+	let corrupt = false;
+	const h = await deskHarness(
+		() => {},
+		false,
+		(m, sock) => {
+			if (corrupt && m.type === "command" && m.command.type === "get_state") {
+				sock.write("{not-json\n");
+				return true;
+			}
+			return false;
+		},
+	);
+	try {
+		corrupt = true;
+		await assert.rejects(h.tools.get("desk_state").execute("s4", {}), /connection closed before the reply/);
+	} finally {
+		h.close();
+	}
+});
+
+test("desk: aborting desk_wait before the pending ack arrives still cancels the late request_id", async () => {
+	let sendLateAck: (() => void) | undefined;
+	const h = await deskHarness((cmd, reply) => {
+		if (cmd.type === "claude_wait_idle") {
+			sendLateAck = () => reply({ type: "result", request_id: 91, result: { ok: true, pending: true } });
+		}
+	});
+	try {
+		const ac = new AbortController();
+		const pending = h.tools.get("desk_wait").execute("w2", { tab_id: 5, timeout_s: 600 }, ac.signal);
+		for (let i = 0; i < 50 && !sendLateAck; i++) await new Promise((r) => setTimeout(r, 20));
+		assert.ok(sendLateAck, "server received claude_wait_idle");
+		ac.abort();
+		await assert.rejects(pending, /cancelled/);
+		sendLateAck!();
+		for (let i = 0; i < 40 && !h.got.some((m) => m.type === "cancel"); i++) await new Promise((r) => setTimeout(r, 20));
+		assert.deepEqual(h.got.filter((m) => m.type === "cancel").map((m) => m.request_id), [91], "late pending ack is cancelled");
+	} finally {
+		h.close();
+	}
 });

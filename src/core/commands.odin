@@ -1736,7 +1736,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Memory_Open:
 		return memory_open_apply(c, caller)
 	case Memory_Rebuild:
-		return memory_rebuild_apply(c, caller)
+		return memory_rebuild_apply(c, caller, request_id)
 	case Memory_Write:
 		return memory_write_apply(c, caller)
 	case Remember:

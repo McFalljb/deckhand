@@ -388,6 +388,7 @@ Memory_Loaded.project_id
 Memory_Open.after
 Memory_Open.before
 Memory_Open.id
+Memory_Rebuild.async
 Memory_Rebuild.full
 Memory_Recall.limit
 Memory_Recall.project_id

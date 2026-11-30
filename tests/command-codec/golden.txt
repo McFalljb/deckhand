@@ -9879,32 +9879,32 @@ Memory_Open.c	clone	same
 Memory_Rebuild.zero	log	{"type":"memory_rebuild"}
 Memory_Rebuild.zero	red	=log
 Memory_Rebuild.zero	wire	=log
-Memory_Rebuild.zero	var	{"memory_rebuild":{"full":false}}
-Memory_Rebuild.zero	dump	Memory_Rebuild{full=false}
+Memory_Rebuild.zero	var	{"memory_rebuild":{"full":false,"async":false}}
+Memory_Rebuild.zero	dump	Memory_Rebuild{full=false, async=false}
 Memory_Rebuild.zero	p.wire	=dump
 Memory_Rebuild.zero	ui.wire	=p.wire
 Memory_Rebuild.zero	clone	same
-Memory_Rebuild.a	log	{"type":"memory_rebuild","full":true}
+Memory_Rebuild.a	log	{"type":"memory_rebuild","full":true,"async":true}
 Memory_Rebuild.a	red	=log
 Memory_Rebuild.a	wire	=log
-Memory_Rebuild.a	var	{"memory_rebuild":{"full":true}}
-Memory_Rebuild.a	dump	Memory_Rebuild{full=true}
+Memory_Rebuild.a	var	{"memory_rebuild":{"full":true,"async":true}}
+Memory_Rebuild.a	dump	Memory_Rebuild{full=true, async=true}
 Memory_Rebuild.a	p.wire	=dump
 Memory_Rebuild.a	ui.wire	=p.wire
 Memory_Rebuild.a	clone	same
 Memory_Rebuild.b	log	{"type":"memory_rebuild"}
 Memory_Rebuild.b	red	=log
 Memory_Rebuild.b	wire	=log
-Memory_Rebuild.b	var	{"memory_rebuild":{"full":false}}
-Memory_Rebuild.b	dump	Memory_Rebuild{full=false}
+Memory_Rebuild.b	var	{"memory_rebuild":{"full":false,"async":false}}
+Memory_Rebuild.b	dump	Memory_Rebuild{full=false, async=false}
 Memory_Rebuild.b	p.wire	=dump
 Memory_Rebuild.b	ui.wire	=p.wire
 Memory_Rebuild.b	clone	same
 Memory_Rebuild.c	log	{"type":"memory_rebuild"}
 Memory_Rebuild.c	red	=log
 Memory_Rebuild.c	wire	=log
-Memory_Rebuild.c	var	{"memory_rebuild":{"full":false}}
-Memory_Rebuild.c	dump	Memory_Rebuild{full=false}
+Memory_Rebuild.c	var	{"memory_rebuild":{"full":false,"async":false}}
+Memory_Rebuild.c	dump	Memory_Rebuild{full=false, async=false}
 Memory_Rebuild.c	p.wire	=dump
 Memory_Rebuild.c	ui.wire	=p.wire
 Memory_Rebuild.c	clone	same
@@ -12076,7 +12076,7 @@ browser_external	parse.digest	e821cab307a8673f 21
 browser_download	parse.digest	33d3e5136b2b260c 31
 memory_search	parse.digest	8fe4cba4020b09a9 101
 memory_open	parse.digest	797557913da156f7 41
-memory_rebuild	parse.digest	e056d5b466b47415 21
+memory_rebuild	parse.digest	093d6b403a14a353 31
 memory_write	parse.digest	2304a6467d55d31f 131
 remember	parse.digest	dd94f8f038e48d5a 41
 memory_loaded	parse.digest	a2fe0ed6ccafd94e 21

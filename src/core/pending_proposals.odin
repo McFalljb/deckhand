@@ -48,26 +48,33 @@ PENDING_PROPOSALS_MAX_ENTRIES :: 200
 PENDING_PROPOSALS_MAX_BYTES :: 2 * 1024 * 1024
 
 Pending_Proposal :: struct {
-	id:                string,
-	kind:              string, // "memory" | "skill"
-	signature:         string,
-	scope_key:         string,
-	scope_projects:    string, // CSV (narrowest default: canonical project_root)
-	scope_harnesses:   string, // CSV (e.g. "pi")
-	scope_models:      string, // CSV (e.g. normalized model)
-	session_id:        string,
-	project_tag:       string,
-	summary:           string,
-	why:               string,
+	id:                   string,
+	kind:                 string, // "memory" | "skill" | "policy"
+	signature:            string,
+	scope_key:            string,
+	scope_projects:       string, // CSV (narrowest default: canonical project_root)
+	scope_harnesses:      string, // CSV (e.g. "pi")
+	scope_models:         string, // CSV (e.g. normalized model)
+	session_id:           string,
+	project_tag:          string,
+	summary:              string,
+	why:                  string,
 	// kind == "memory"
-	mem_text:          string,
-	mem_kind:          string,
+	mem_text:             string,
+	mem_kind:             string,
 	// kind == "skill"
-	skill_name:        string,
-	skill_description: string,
-	skill_body:        string,
-	skill_evidence:    string,
-	created_ts:        i64,
+	skill_name:           string,
+	skill_description:    string,
+	skill_body:           string,
+	skill_evidence:       string,
+	// kind == "policy"
+	policy_kind:          string,
+	policy_threshold:     int,
+	check_total_sessions: int,
+	check_would_fire:     int,
+	check_enough_data:    bool,
+	check_summary:        string,
+	created_ts:           i64,
 }
 
 @(private = "file")
@@ -116,7 +123,7 @@ proposal_norm_text :: proc(s: string) -> string {
 	return strings.trim_space(strings.to_string(b))
 }
 
-@(private = "file")
+@(private = "package")
 proposal_hash_hex16 :: proc(parts: []string, allocator := context.temp_allocator) -> string {
 	ctx: sha2.Context_256
 	sha2.init_256(&ctx)
@@ -251,30 +258,47 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			if s, ok := o[k].(json.String); ok do return strings.clone(string(s), alloc)
 			return ""
 		}
+		int_of :: proc(o: json.Object, k: string) -> int {
+			#partial switch tv in o[k] {
+			case json.Integer: return int(tv)
+			case json.Float:   return int(tv)
+			}
+			return 0
+		}
+		bool_of :: proc(o: json.Object, k: string) -> bool {
+			if b, ok := o[k].(json.Boolean); ok do return bool(b)
+			return false
+		}
 		cts: i64 = 0
 		#partial switch tv in o["created_ts"] {
 		case json.Integer: cts = i64(tv)
 		case json.Float:   cts = i64(tv)
 		}
 		append(&entries, Pending_Proposal{
-			id                = strings.clone(string(id), allocator),
-			kind              = strings.clone(string(kind), allocator),
-			signature         = strings.clone(string(sig), allocator),
-			scope_key         = str_of(o, "scope_key", allocator),
-			scope_projects    = str_of(o, "scope_projects", allocator),
-			scope_harnesses   = str_of(o, "scope_harnesses", allocator),
-			scope_models      = str_of(o, "scope_models", allocator),
-			session_id        = str_of(o, "session_id", allocator),
-			project_tag       = str_of(o, "project_tag", allocator),
-			summary           = str_of(o, "summary", allocator),
-			why               = str_of(o, "why", allocator),
-			mem_text          = str_of(o, "mem_text", allocator),
-			mem_kind          = str_of(o, "mem_kind", allocator),
-			skill_name        = str_of(o, "skill_name", allocator),
-			skill_description = str_of(o, "skill_description", allocator),
-			skill_body        = str_of(o, "skill_body", allocator),
-			skill_evidence    = str_of(o, "skill_evidence", allocator),
-			created_ts        = cts,
+			id                   = strings.clone(string(id), allocator),
+			kind                 = strings.clone(string(kind), allocator),
+			signature            = strings.clone(string(sig), allocator),
+			scope_key            = str_of(o, "scope_key", allocator),
+			scope_projects       = str_of(o, "scope_projects", allocator),
+			scope_harnesses      = str_of(o, "scope_harnesses", allocator),
+			scope_models         = str_of(o, "scope_models", allocator),
+			session_id           = str_of(o, "session_id", allocator),
+			project_tag          = str_of(o, "project_tag", allocator),
+			summary              = str_of(o, "summary", allocator),
+			why                  = str_of(o, "why", allocator),
+			mem_text             = str_of(o, "mem_text", allocator),
+			mem_kind             = str_of(o, "mem_kind", allocator),
+			skill_name           = str_of(o, "skill_name", allocator),
+			skill_description    = str_of(o, "skill_description", allocator),
+			skill_body           = str_of(o, "skill_body", allocator),
+			skill_evidence       = str_of(o, "skill_evidence", allocator),
+			policy_kind          = str_of(o, "policy_kind", allocator),
+			policy_threshold     = int_of(o, "policy_threshold"),
+			check_total_sessions = int_of(o, "check_total_sessions"),
+			check_would_fire     = int_of(o, "check_would_fire"),
+			check_enough_data    = bool_of(o, "check_enough_data"),
+			check_summary        = str_of(o, "check_summary", allocator),
+			created_ts           = cts,
 		})
 	}
 	pending_proposals_count_cached = len(entries)
@@ -314,6 +338,9 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 		strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
 		strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
 		strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
+		strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)
+		fmt.sbprintf(&b, `,"policy_threshold":%d,"check_total_sessions":%d,"check_would_fire":%d,"check_enough_data":%v`, p.policy_threshold, p.check_total_sessions, p.check_would_fire, p.check_enough_data)
+		strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
 	}
 	strings.write_string(&b, "]}\n")
@@ -327,7 +354,7 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 // Stages a review proposal into pending-proposals.json (deduping by signature + kind + scope_key).
 // Updates the in-memory cached count and syncs state.atlas_pending.
 pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_allocator) -> (staged_id: string, already_pending: bool, err: string) {
-	if p.kind != "memory" && p.kind != "skill" {
+	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" {
 		return "", false, "invalid proposal kind"
 	}
 	if p.signature == "" {
@@ -394,6 +421,10 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 			strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
 			strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
 			strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
+		} else if p.kind == "policy" {
+			strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)
+			fmt.sbprintf(&b, `,"policy_threshold":%d,"check_total_sessions":%d,"check_would_fire":%d,"check_enough_data":%v`, p.policy_threshold, p.check_total_sessions, p.check_would_fire, p.check_enough_data)
+			strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
 		}
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
 	}
@@ -489,6 +520,33 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			scope_harnesses = eff_harnesses,
 			scope_models    = eff_models,
 		}, caller, agent_proposed = true)
+	} else if p.kind == "policy" {
+		if herr := policy_validate_pi_harness(eff_harnesses); herr != "" {
+			return fail(herr), false
+		}
+		eff_harnesses = "pi"
+		pol_id := p.signature
+		if !policy_id_valid(pol_id) {
+			pol_id = proposal_policy_signature(p.policy_kind, proposal_scope_key(eff_projects, "pi", eff_models, context.temp_allocator), context.temp_allocator)
+		}
+		saved, perr := policy_set_internal(
+			id               = pol_id,
+			kind             = p.policy_kind,
+			enabled          = true,
+			raw_threshold    = p.policy_threshold,
+			raw_max_triggers = POLICY_DEFAULT_MAX_TRIGGERS,
+			scope_projects   = eff_projects,
+			scope_harnesses  = "pi",
+			scope_models     = eff_models,
+			why              = p.why,
+			who              = "atlas-policy",
+			allocator        = context.temp_allocator,
+		)
+		if perr != "" {
+			apply_res = fail(perr)
+		} else {
+			apply_res = {ok = true, data = fmt.tprintf("enabled policy %s (%s, threshold=%d)", saved.id, saved.kind, saved.threshold)}
+		}
 	} else {
 		return fail("unsupported proposal kind"), false
 	}

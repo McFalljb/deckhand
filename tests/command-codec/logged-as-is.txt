@@ -207,6 +207,14 @@ Pi_Session_Update.session_file
 Pi_Status_Update.model
 Pi_Status_Update.provider
 Pi_Status_Update.thinking
+Policy_Active.model
+Policy_Check.kind
+Policy_Check.scope_models
+Policy_Set.id
+Policy_Set.kind
+Policy_Set.scope_harnesses
+Policy_Set.scope_models
+Policy_Trigger_Record.policy_id
 Program_Status.summary
 Proposal_Approve.id
 Proposal_Approve.scope_harnesses

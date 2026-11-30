@@ -143,6 +143,7 @@ MOD_DENIED_COMMANDS := [?]string {
 	"mod_propose",
 	"harness_overlay_list",
 	"session_clusters",
+	"policy_active",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.

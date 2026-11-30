@@ -43,6 +43,7 @@ LEDGER_MAX_DEPTH :: 8
 
 LEDGER_FILE_DOMAIN :: "deckhand-ledger-file-v1\x00"
 LEDGER_DIR_DOMAIN :: "deckhand-ledger-dir-v1\x00"
+LEDGER_POLICY_DOMAIN :: "deckhand-ledger-policy-v1\x00"
 
 LEDGER_MAX_ENTRIES :: 512
 LEDGER_MAX_CHANGES :: 500
@@ -73,6 +74,7 @@ Ledger_Kind :: enum u8 {
 	Skill,
 	Memory,
 	Prompt,
+	Policy,
 }
 
 LEDGER_KIND_NAMES := [Ledger_Kind]string {
@@ -80,6 +82,7 @@ LEDGER_KIND_NAMES := [Ledger_Kind]string {
 	.Skill  = "skill",
 	.Memory = "memory",
 	.Prompt = "prompt",
+	.Policy = "policy",
 }
 
 Ledger_Status :: enum u8 {
@@ -1336,6 +1339,252 @@ ledger_record_internal :: proc(
 	return res, true, ""
 }
 
+@(private = "package")
+ledger_policy_hash :: proc(payload: string, allocator := context.temp_allocator) -> string {
+	ctx: hash.Context
+	hash.init(&ctx, .SHA256)
+	hash.update(&ctx, transmute([]u8)string(LEDGER_POLICY_DOMAIN))
+	ledger_hash_u64_le(&ctx, u64(len(payload)))
+	hash.update(&ctx, transmute([]u8)payload)
+	sum: [32]u8
+	hash.final(&ctx, sum[:])
+	return strings.clone(string(hex.encode(sum[:], context.temp_allocator)), allocator)
+}
+
+@(private = "file")
+ledger_write_backup_bytes :: proc(bdfd: posix.FD, now: i64, payload: string, allocator := context.temp_allocator) -> (name: string, ok: bool, err: string) {
+	if len(payload) > LEDGER_BACKUP_MAX do return "", false, "policy snapshot exceeds backup cap"
+	rnd: [6]u8
+	crypto.rand_bytes(rnd[:])
+	bname := fmt.tprintf("%d-%s.bak", now, string(hex.encode(rnd[:], context.temp_allocator)))
+	cname := strings.clone_to_cstring(bname, context.temp_allocator)
+	bak_fd := posix.openat(bdfd, cname, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+	if bak_fd < 0 do return "", false, "cannot create backup snapshot"
+
+	data := transmute([]u8)payload
+	written := 0
+	for written < len(data) {
+		n := posix.write(bak_fd, &data[written], uint(len(data)) - uint(written))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			posix.close(bak_fd)
+			posix.unlinkat(bdfd, cname, {})
+			return "", false, "cannot write backup snapshot"
+		}
+		written += int(n)
+	}
+	synced := posix.fsync(bak_fd) == .OK
+	posix.close(bak_fd)
+	if !synced {
+		posix.unlinkat(bdfd, cname, {})
+		return "", false, "cannot sync backup snapshot"
+	}
+	return strings.clone(bname, allocator), true, ""
+}
+
+@(private = "file")
+ledger_read_policy_backup :: proc(bdfd: posix.FD, backup_name, expected_hash: string, allocator := context.temp_allocator) -> (payload: string, digest: string, ok: bool, err: string) {
+	if !ledger_backup_name_ok(backup_name) do return "", "", false, "invalid backup snapshot name"
+	cname := strings.clone_to_cstring(backup_name, context.temp_allocator)
+	bak_fd := posix.openat(bdfd, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if bak_fd < 0 {
+		return "", "", false, fmt.tprintf("cannot open backup snapshot: %s", posix.strerror(posix.errno()))
+	}
+	defer posix.close(bak_fd)
+
+	bst: posix.stat_t
+	if posix.fstat(bak_fd, &bst) != .OK || !posix.S_ISREG(bst.st_mode) {
+		return "", "", false, "backup snapshot is not a regular file"
+	}
+	if bst.st_size < 0 || i64(bst.st_size) > LEDGER_BACKUP_MAX {
+		return "", "", false, "backup snapshot exceeds size cap"
+	}
+
+	buf := make([]u8, int(bst.st_size), context.temp_allocator)
+	got := 0
+	for got < len(buf) {
+		n := posix.read(bak_fd, &buf[got], uint(len(buf)) - uint(got))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", "", false, "cannot read backup snapshot"
+		}
+		if n == 0 do break
+		got += int(n)
+	}
+	text := string(buf[:got])
+	actual := ledger_policy_hash(text, context.temp_allocator)
+	if expected_hash != "" && actual != expected_hash {
+		return "", "", false, "policy backup snapshot hash mismatch"
+	}
+	return strings.clone(text, allocator), strings.clone(actual, allocator), true, ""
+}
+
+// Records a per-policy ledger entry (`policy:<policy_id>`) with isolated single-policy JSON
+// backup snapshots so `ledger_undo` reverts ONLY that policy without touching other policies
+// in runtime-policies.json.
+@(private = "package")
+ledger_record_policy_snapshot :: proc(
+	policy_id: string,
+	store_path: string,
+	before_json: string,
+	after_json: string,
+	who: string,
+	why: string,
+	diff_summary: string,
+	status: Ledger_Status = .Active,
+	action: Ledger_Action = .Recorded,
+	allocator := context.temp_allocator,
+) -> (entry: Ledger_Entry, ok: bool, err: string) {
+	if policy_id == "" do return {}, false, "policy id is required"
+	entry_id := fmt.tprintf("policy:%s", policy_id)
+	if len(entry_id) > LEDGER_ID_MAX do return {}, false, "invalid ledger id"
+
+	sync.lock(&ledger_store.write_mu)
+	defer sync.unlock(&ledger_store.write_mu)
+
+	bdfd, bd_ok, bd_why := ledger_open_backups_dir()
+	if !bd_ok do return {}, false, fmt.tprintf("cannot open ledger-backups: %s", bd_why)
+	defer posix.close(bdfd)
+
+	now := time.now()._nsec / 1_000_000_000
+	after_hash := ledger_policy_hash(after_json, context.temp_allocator)
+	after_snap, aok, aerr := ledger_write_backup_bytes(bdfd, now, after_json, context.temp_allocator)
+	if !aok do return {}, false, aerr
+
+	before_hash := ledger_policy_hash(before_json, context.temp_allocator)
+	before_snap, bok, berr := ledger_write_backup_bytes(bdfd, now, before_json, context.temp_allocator)
+	if !bok {
+		posix.unlinkat(bdfd, strings.clone_to_cstring(after_snap, context.temp_allocator), {})
+		return {}, false, berr
+	}
+
+	actor := ledger_sanitize_text(who == "" ? "user" : who, LEDGER_WHO_MAX, context.temp_allocator)
+	why_clean := ledger_sanitize_text(why, LEDGER_WHY_MAX, context.temp_allocator)
+	entry_diff := ledger_sanitize_text(diff_summary, LEDGER_ENTRY_DIFF_MAX, context.temp_allocator)
+	change_diff := ledger_sanitize_text(diff_summary, LEDGER_CHANGE_DIFF_MAX, context.temp_allocator)
+
+	dropped_cands := make([dynamic]string, context.temp_allocator)
+	unref_cands := make([dynamic]string, context.temp_allocator)
+	cid: u64 = 0
+
+	{
+		sync.lock(&ledger_store.mu)
+		defer sync.unlock(&ledger_store.mu)
+		ledger_ensure_loaded_locked()
+		a := ledger_arena_alloc_locked()
+
+		existing_idx := -1
+		for e, i in ledger_store.data.entries {
+			if e.id == entry_id {
+				existing_idx = i
+				break
+			}
+		}
+
+		ledger_store.data.next_change_id += 1
+		cid = ledger_store.data.next_change_id
+
+		if existing_idx >= 0 {
+			e := &ledger_store.data.entries[existing_idx]
+			if e.prev_snapshot_path != "" && e.prev_snapshot_path != before_snap && e.prev_snapshot_path != after_snap {
+				append(&dropped_cands, strings.clone(e.prev_snapshot_path, context.temp_allocator))
+			}
+			if e.snapshot_path != "" && e.snapshot_path != before_snap && e.snapshot_path != after_snap {
+				append(&dropped_cands, strings.clone(e.snapshot_path, context.temp_allocator))
+			}
+			e.kind = .Policy
+			e.path = strings.clone(store_path, a)
+			e.prev_hash = strings.clone(before_hash, a)
+			e.prev_snapshot_path = strings.clone(before_snap, a)
+			e.hash = strings.clone(after_hash, a)
+			e.snapshot_path = strings.clone(after_snap, a)
+			e.status = status
+			e.who = strings.clone(actor, a)
+			e.why = strings.clone(why_clean, a)
+			e.diff_summary = strings.clone(entry_diff, a)
+			e.last_oob = ""
+			e.pre_oob_status = .Active
+			e.ts = now
+			e.change_id = cid
+		} else {
+			if len(ledger_store.data.entries) >= LEDGER_MAX_ENTRIES {
+				posix.unlinkat(bdfd, strings.clone_to_cstring(after_snap, context.temp_allocator), {})
+				posix.unlinkat(bdfd, strings.clone_to_cstring(before_snap, context.temp_allocator), {})
+				return {}, false, "ledger entry limit reached"
+			}
+			append(&ledger_store.data.entries, Ledger_Entry{
+				id                 = strings.clone(entry_id, a),
+				kind               = .Policy,
+				path               = strings.clone(store_path, a),
+				hash               = strings.clone(after_hash, a),
+				status             = status,
+				who                = strings.clone(actor, a),
+				why                = strings.clone(why_clean, a),
+				diff_summary       = strings.clone(entry_diff, a),
+				prev_hash          = strings.clone(before_hash, a),
+				prev_snapshot_path = strings.clone(before_snap, a),
+				snapshot_path      = strings.clone(after_snap, a),
+				ts                 = now,
+				change_id          = cid,
+			})
+		}
+
+		for &ch in ledger_store.data.changes {
+			if ch.entry_id == entry_id do ch.undoable = false
+		}
+		ledger_append_change_locked(Ledger_Change{
+			change_id    = cid,
+			entry_id     = entry_id,
+			kind         = .Policy,
+			action       = action,
+			who          = actor,
+			why          = why_clean,
+			diff_summary = change_diff,
+			ts           = now,
+			undoable     = true,
+		}, a)
+
+		if cok, cwhy := ledger_commit_locked(); !cok {
+			posix.unlinkat(bdfd, strings.clone_to_cstring(after_snap, context.temp_allocator), {})
+			posix.unlinkat(bdfd, strings.clone_to_cstring(before_snap, context.temp_allocator), {})
+			return {}, false, fmt.tprintf("cannot save ledger: %s", cwhy)
+		}
+
+		for cand in dropped_cands {
+			if cand == "" || !ledger_backup_name_ok(cand) do continue
+			if slice.contains(unref_cands[:], cand) do continue
+			still_ref := false
+			for e in ledger_store.data.entries {
+				if e.snapshot_path == cand || e.prev_snapshot_path == cand {
+					still_ref = true
+					break
+				}
+			}
+			if !still_ref do append(&unref_cands, cand)
+		}
+	}
+
+	for cand in unref_cands {
+		posix.unlinkat(bdfd, strings.clone_to_cstring(cand, context.temp_allocator), {})
+	}
+
+	return Ledger_Entry{
+		id                 = strings.clone(entry_id, allocator),
+		kind               = .Policy,
+		path               = strings.clone(store_path, allocator),
+		hash               = strings.clone(after_hash, allocator),
+		status             = status,
+		who                = strings.clone(actor, allocator),
+		why                = strings.clone(why_clean, allocator),
+		diff_summary       = strings.clone(entry_diff, allocator),
+		prev_hash          = strings.clone(before_hash, allocator),
+		prev_snapshot_path = strings.clone(before_snap, allocator),
+		snapshot_path      = strings.clone(after_snap, allocator),
+		ts                 = now,
+		change_id          = cid,
+	}, true, ""
+}
+
 // Returns true if the ledger already tracks an entry with this id.
 @(private = "package")
 ledger_has_entry :: proc(id: string) -> bool {
@@ -1400,7 +1649,7 @@ ledger_latest_change_ts :: proc() -> i64 {
 	return latest
 }
 
-// Counts agent-authored .Memory and .Skill changes and reverts since `since_ts`
+// Counts agent-authored .Memory, .Skill, and .Policy changes and reverts since `since_ts`
 // for the Atlas review circuit breaker (>30% weekly undo rate auto-pauses learning).
 // Excludes memory:papercuts/, aux:, ARCHIVE.md, FORGOTTEN.md, user edits, and baselines.
 // Counts a .Reverted change ONLY when it reverts an in-window agent-authored .Recorded change
@@ -1412,7 +1661,7 @@ ledger_recent_agent_undo_stats :: proc(since_ts: i64) -> (total_agent_changes, r
 	ledger_ensure_loaded_locked()
 
 	is_excluded :: proc(ch: Ledger_Change, since_ts: i64) -> bool {
-		if ch.kind != .Memory && ch.kind != .Skill do return true
+		if ch.kind != .Memory && ch.kind != .Skill && ch.kind != .Policy do return true
 		if ch.ts < since_ts do return true
 		if ch.kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" ||
 			ch.entry_id == "memory:FORGOTTEN.md" ||
@@ -1576,7 +1825,7 @@ apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {
 	filter_kind: Maybe(Ledger_Kind)
 	if c.kind != "" {
 		k, ok := ledger_kind_parse(c.kind)
-		if !ok do return fail("unknown ledger kind (expected mod, skill, memory, or prompt)"), false
+		if !ok do return fail("unknown ledger kind (expected mod, skill, memory, prompt, or policy)"), false
 		filter_kind = k
 	}
 	limit := c.limit > 0 ? min(c.limit, LEDGER_MAX_CHANGES) : 50
@@ -1625,7 +1874,7 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 	filter_kind: Maybe(Ledger_Kind)
 	if c.kind != "" {
 		k, ok := ledger_kind_parse(c.kind)
-		if !ok do return fail("unknown ledger kind (expected mod, skill, memory, or prompt)"), false
+		if !ok do return fail("unknown ledger kind (expected mod, skill, memory, prompt, or policy)"), false
 		filter_kind = k
 	}
 
@@ -1673,7 +1922,21 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 	clean_count := 0
 	oob_count := 0
 	for s in snaps {
-		actual, _, hok, hwhy := ledger_hash_path(s.path, context.temp_allocator, expect_canon = s.path)
+		actual := ""
+		hok := false
+		hwhy := ""
+		if s.kind == .Policy && strings.has_prefix(s.id, "policy:") {
+			pid := s.id[len("policy:"):]
+			snap_json, perr := runtime_policy_current_snapshot_json(pid, context.temp_allocator)
+			if perr == "" {
+				actual = ledger_policy_hash(snap_json, context.temp_allocator)
+				hok = true
+			} else {
+				hwhy = perr
+			}
+		} else {
+			actual, _, hok, hwhy = ledger_hash_path(s.path, context.temp_allocator, expect_canon = s.path)
+		}
 		if hok && actual == s.hash {
 			clean_count += 1
 			append(&results, Check_Res{snap = s, clean = true, actual_hash = actual})
@@ -2085,7 +2348,26 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 				continue
 			}
 
-			restored_hash, rok, rwhy := ledger_restore_backup_file(bdfd, tgt.restore_snap, tgt.path, tgt.expected_hash, &cred, context.temp_allocator)
+			restored_hash := ""
+			rok := false
+			rwhy := ""
+			if tgt.kind == .Policy && strings.has_prefix(tgt.id, "policy:") {
+				pid := tgt.id[len("policy:"):]
+				snap_json, snap_hash, rd_ok, rd_why := ledger_read_policy_backup(bdfd, tgt.restore_snap, tgt.expected_hash, context.temp_allocator)
+				if !rd_ok {
+					rok, rwhy = false, rd_why
+				} else {
+					res_ok, res_err := runtime_policy_restore_snapshot(pid, snap_json)
+					if !res_ok {
+						rok, rwhy = false, res_err
+					} else {
+						restored_hash = snap_hash
+						rok = true
+					}
+				}
+			} else {
+				restored_hash, rok, rwhy = ledger_restore_backup_file(bdfd, tgt.restore_snap, tgt.path, tgt.expected_hash, &cred, context.temp_allocator)
+			}
 			if !rok {
 				if single_mode do return fail(rwhy), false
 				append(&skipped_ids, tgt.id)

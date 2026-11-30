@@ -2142,6 +2142,9 @@ review_harvest_finished :: proc() -> bool {
 
 	if r.final_status == "ok" {
 		review_apply_run_proposals(r)
+		if state.settings.atlas_learns && !state.settings.learning_paused {
+			_, _ = policy_suggest_from_clusters()
+		}
 	}
 
 	review_async_run_free(r)

@@ -844,3 +844,136 @@ skill_handwritten_defaults_folder_identity_and_symlink_safety :: proc(t: ^testin
 	testing.expect(t, os.exists(victim_file), "symlink-safe stale cleanup must NEVER unlink victim SKILL.md")
 	_ = ui_caller
 }
+
+@(test)
+skill_scoped_write_list_recall_and_fail_closed :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "scoped")
+	defer sk_env_end(&env)
+	state.settings.prompt_recall_enabled = true
+
+	ui_caller := Caller{kind = .UI}
+
+	// Real git repo A + linked worktree wt_a + distinct repo B (same basename "app").
+	real_root := fs_real(env.root)
+	if real_root == "" do real_root = env.root
+	repo_a := fmt.tprintf("%s/org-a/app", real_root)
+	wt_a := fmt.tprintf("%s/org-a/app-worktrees/feat-1", real_root)
+	wt_a_gitdir := fmt.tprintf("%s/.git/worktrees/feat-1", repo_a)
+	repo_b := fmt.tprintf("%s/org-b/app", real_root)
+
+	os.make_directory_all(wt_a_gitdir)
+	os.make_directory_all(wt_a)
+	os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+
+	// 1. Skill_Write rejects invalid harness scope.
+	r_bad := run_command(Skill_Write{
+		op              = "add",
+		name            = "bad-scope-skill",
+		description     = "Invalid harness",
+		body            = SK_GOOD_BODY,
+		scope_harnesses = "cursor",
+	}, ui_caller)
+	testing.expect(t, !r_bad.ok, "invalid scope_harnesses must be rejected by skill_write")
+
+	// 2. Skill_Write adds a scoped skill (repo_a x pi,claude x haiku,qwen) and a global skill.
+	r_scoped := run_command(Skill_Write{
+		op              = "add",
+		name            = "haiku-deploy-guard",
+		description     = "Deploy guardrails for haiku and qwen in repo A",
+		body            = "1. Run `deploy-check --canary` and verify exit 0.\n2. Run `git status` and check clean tree.\n\n## Error Recovery\n| Error | Recovery |\n| --- | --- |\n| Canary fails | Roll back with `deploy-check --rollback` |\n",
+		scope_projects  = repo_a,
+		scope_harnesses = "pi, claude",
+		scope_models    = "haiku, qwen",
+	}, ui_caller)
+	testing.expectf(t, r_scoped.ok, "scoped skill_write failed: %s", r_scoped.error)
+
+	// 3. Hand-written skill with multi-line YAML list under scope_models must fail closed (scope_invalid = true).
+	ml_dir := fmt.tprintf("%s/skills/multiline-bad-scope", env.notes)
+	os.make_directory_all(ml_dir)
+	ml_raw := "---\nname: multiline-bad-scope\ndescription: Deploy guardrails with bad multiline scope\nstatus: active\nscope_models:\n  - haiku\n---\n\n1. Run `deploy-check --canary` and verify exit 0.\n2. Run `git status` and check clean tree.\n\n## Error Recovery\n- Err: fix with `deploy-check --rollback`\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ml_dir), transmute([]u8)ml_raw)
+
+	ml_meta, _, ml_ok, _ := skill_parse_frontmatter(ml_raw)
+	testing.expect(t, ml_ok, "frontmatter parses")
+	testing.expect(t, ml_meta.scope.invalid, "multiline YAML list under scope_models must set scope.invalid=true")
+	_, lint_ok := skill_lint_markdown(ml_raw)
+	testing.expect(t, !lint_ok, "skill linter rejects invalid scope frontmatter")
+
+	// 4. Skill_List exposes scope_projects, scope_harnesses, scope_models, and scope_invalid.
+	r_ls := run_command(Skill_List{}, ui_caller)
+	d_ls := sk_parse_data(t, r_ls)
+	arr, arr_ok := d_ls["skills"].(json.Array)
+	testing.expect(t, arr_ok && len(arr) == 2, "both skills listed")
+	found_good := false
+	found_bad := false
+	for item in arr {
+		o, _ := item.(json.Object)
+		nm := sk_str(o, "name")
+		if nm == "haiku-deploy-guard" {
+			found_good = true
+			testing.expect_value(t, sk_bool(o, "scope_invalid"), false)
+			sp, _ := o["scope_projects"].(json.Array)
+			sh, _ := o["scope_harnesses"].(json.Array)
+			sm, _ := o["scope_models"].(json.Array)
+			testing.expect(t, len(sp) == 1 && len(sh) == 2 && len(sm) == 2, "scope arrays exposed in skill_list")
+		} else if nm == "multiline-bad-scope" {
+			found_bad = true
+			testing.expect_value(t, sk_bool(o, "scope_invalid"), true)
+		}
+	}
+	testing.expect(t, found_good && found_bad, "verified both scoped and invalid-scope skills in skill_list")
+
+	// Index skills into memory-index.db.
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "memory_rebuild failed: %s", r_reb.error)
+
+	// Set up projects & sessions: wt_a (worktree of repo_a) and repo_b.
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.projects, Project{id = 10, name = "app", cwd = repo_a})
+	append(&state.projects, Project{id = 11, name = "app-wt", cwd = wt_a})
+	append(&state.projects, Project{id = 12, name = "app-b", cwd = repo_b})
+
+	tabs_wt := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_wt, Tab{id = 501, kind = Pi_Tab{model = "anthropic/claude-haiku-4-5:medium"}})
+	append(&tabs_wt, Tab{id = 502, kind = Pi_Tab{model = "us.openai.gpt-5.4"}})
+	append(&tabs_wt, Tab{id = 503, kind = Claude_Tab{harness = .Codex, model = "claude-haiku-4-5"}})
+	append(&state.open_sessions, Open_Session{id = 50, project_id = 11, cwd = wt_a, agent = .Pi, tabs = tabs_wt})
+
+	tabs_b := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_b, Tab{id = 504, kind = Pi_Tab{model = "anthropic/claude-haiku-4-5:medium"}})
+	append(&state.open_sessions, Open_Session{id = 51, project_id = 12, cwd = repo_b, agent = .Pi, tabs = tabs_b})
+
+	// 5. Recall from worktree wt_a with haiku on pi -> matches haiku-deploy-guard, NEVER multiline-bad-scope!
+	r_match := run_command(Memory_Recall{prompt = "deploy guardrails canary", limit = 3}, Caller{kind = .Panel, tab_id = 501})
+	d_match := sk_parse_data(t, r_match)
+	ctx_match := sk_str(d_match, "context")
+	testing.expect(t, strings.contains(ctx_match, "haiku-deploy-guard"), fmt.tprintf("expected scoped skill match from worktree, got: %s", ctx_match))
+	testing.expect(t, !strings.contains(ctx_match, "multiline-bad-scope"), fmt.tprintf("invalid-scope skill must NEVER match: %s", ctx_match))
+
+	// 6. Recall from wt_a with gpt-5.4 -> excluded (model mismatch)
+	r_wrong_model := run_command(Memory_Recall{prompt = "deploy guardrails canary", limit = 3}, Caller{kind = .Panel, tab_id = 502})
+	d_wrong_model := sk_parse_data(t, r_wrong_model)
+	testing.expect_value(t, sk_str(d_wrong_model, "context"), "")
+
+	// 7. Recall from wt_a with codex + haiku -> excluded (harness mismatch)
+	r_wrong_harness := run_command(Memory_Recall{prompt = "deploy guardrails canary", limit = 3}, Caller{kind = .Panel, tab_id = 503})
+	d_wrong_harness := sk_parse_data(t, r_wrong_harness)
+	testing.expect_value(t, sk_str(d_wrong_harness, "context"), "")
+
+	// 8. Recall from repo_b (same basename "app"!) with haiku on pi -> excluded (project mismatch)
+	r_wrong_proj := run_command(Memory_Recall{prompt = "deploy guardrails canary", limit = 3}, Caller{kind = .Panel, tab_id = 504})
+	d_wrong_proj := sk_parse_data(t, r_wrong_proj)
+	testing.expect_value(t, sk_str(d_wrong_proj, "context"), "")
+
+	// 9. Recall with optional fallback model/harness fields on Memory_Recall (Control caller with project_id=10)
+	r_fb := run_command(Memory_Recall{prompt = "deploy guardrails canary", project_id = 10, harness = "pi", model = "qwen3.5-35b-a3b", limit = 3}, ui_caller)
+	d_fb := sk_parse_data(t, r_fb)
+	testing.expect(t, strings.contains(sk_str(d_fb, "context"), "haiku-deploy-guard"), "fallback harness/model matches qwen skill")
+}

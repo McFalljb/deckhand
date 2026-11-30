@@ -2188,10 +2188,16 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `v:N` versions; Loaded-tier overflows and (in `balanced` mode) untrusted sources (`tool_output`,
   `web`, `job`, `pasted`) auto-route to Recall. Includes secret/PEM/invisible-Unicode/prompt-injection
   write scans, `FORGOTTEN.md` and `locked`-entry guards, a 20-changes/day agent write cap,
-  cross-harness frozen `memory_loaded` snapshots (with up to 5 scoped recent sessions), and
-  optional no-model prompt-time recall (`memory_recall`, strictly `<= 600` chars, controlled by
-  `set_prompt_recall`) for pi,
-  Claude Code, and Codex when `atlas_learns` is on and not paused. Tracked memory notes, skills,
+  cross-harness frozen `memory_loaded` snapshots (with up to 5 scoped recent sessions, resolving git
+  worktrees to their main repository root and filtering optional inline
+  `[scope: models=...; projects=...; harnesses=...]` bullets), and optional no-model prompt-time
+  recall (`memory_recall`, strictly `<= 600` chars, controlled by `set_prompt_recall`) for pi,
+  Claude Code, and Codex when `atlas_learns` is on and not paused. Skills and memory bullets can be
+  scoped at runtime by `scope_projects` (canonical git repo root, so worktrees match their parent
+  repo and same-named repos never collide), `scope_harnesses` (`pi`, `claude`, `codex`), and
+  `scope_models` (provider- and thinking-stripped matching, e.g. `haiku`, `claude-haiku*`, `qwen`,
+  `gpt-5`); every non-empty axis must match, and unparseable or multi-line YAML `scope_*` fields
+  fail closed (matching nothing rather than falling back to global). Tracked memory notes, skills,
   prompts, and Lua mods are recorded in
   Deckhand's shared provenance ledger (`<data_dir>/ledger.json`, plain `0600` atomic JSON like
   `workspace.json` for provenance and out-of-band edit detection across restarts — not a defense

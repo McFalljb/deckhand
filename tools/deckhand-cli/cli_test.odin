@@ -1744,28 +1744,32 @@ memory_cli_write_remember_loaded_and_hooks :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f_err.sent), 0)
 
 	// 5. Claude SessionStart hook attaches memory_loaded snapshot as additionalContext when memory_available
+	//    and forwards the hook's model immediately to memory_loaded.
 	f_ch: Fake
 	f_ch.replies["claude.session"] = `{"ok":true,"data":{"title":"Atlas","memory_available":true}}`
 	f_ch.replies["memory_loaded"] = `{"ok":true,"data":{"enabled":true,"context":"# Deckhand Loaded Memory\n- Prefers concise diffs"}}`
-	c_ch := test_ctx(&f_ch, stdin = `{"session_id":"abc-1","source":"startup"}`)
+	c_ch := test_ctx(&f_ch, stdin = `{"session_id":"abc-1","source":"startup","model":"claude-haiku-4-5"}`)
 	testing.expect_value(t, run(&c_ch, {"hook", "session-start"}), 0)
 	o_ch := out_obj(&c_ch)
 	hso_ch := get_obj(o_ch, "hookSpecificOutput")
 	testing.expect_value(t, get_text(hso_ch, "hookEventName"), "SessionStart")
 	testing.expect_value(t, get_text(hso_ch, "sessionTitle"), "Atlas")
 	testing.expect(t, strings.contains(get_text(hso_ch, "additionalContext"), "Prefers concise diffs"))
+	testing.expect(t, len(f_ch.sent) >= 2 && strings.contains(f_ch.sent[1], `"type":"memory_loaded"`) && strings.contains(f_ch.sent[1], `"model":"claude-haiku-4-5"`), "Claude SessionStart forwards model to memory_loaded")
 
 	// 6. Codex SessionStart hook attaches memory_loaded snapshot as additionalContext when memory_available
+	//    and forwards the hook's model immediately to memory_loaded.
 	sid := "01a1d0d6-5353-7ff3-9308-ff91070ad530"
 	f_cx: Fake
 	f_cx.replies["claude.session"] = `{"ok":true,"data":{"memory_available":true}}`
 	f_cx.replies["memory_loaded"] = `{"ok":true,"data":{"enabled":true,"context":"# Deckhand Loaded Memory\n- Uses git worktrees"}}`
-	c_cx := test_ctx(&f_cx, stdin = fmt.aprintf(`{{"session_id":"%s","cwd":"/w/p","source":"startup"}}`, sid))
+	c_cx := test_ctx(&f_cx, stdin = fmt.aprintf(`{{"session_id":"%s","cwd":"/w/p","source":"startup","model":"gpt-5.4"}}`, sid))
 	testing.expect_value(t, run(&c_cx, {"hook", "codex-session-start"}), 0)
 	o_cx := out_obj(&c_cx)
 	hso_cx := get_obj(o_cx, "hookSpecificOutput")
 	testing.expect_value(t, get_text(hso_cx, "hookEventName"), "SessionStart")
 	testing.expect(t, strings.contains(get_text(hso_cx, "additionalContext"), "Uses git worktrees"))
+	testing.expect(t, len(f_cx.sent) >= 2 && strings.contains(f_cx.sent[1], `"type":"memory_loaded"`) && strings.contains(f_cx.sent[1], `"model":"gpt-5.4"`), "Codex SessionStart forwards model to memory_loaded")
 }
 
 @(test)

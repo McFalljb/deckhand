@@ -50,7 +50,9 @@ Remember :: struct {
 }
 
 Memory_Loaded :: struct {
-	project_id: u64 `cmd:"omit"`,
+	project_id: u64    `cmd:"omit"`,
+	model:      string `cmd:"omit"`,
+	harness:    string `cmd:"omit"`,
 }
 
 // ---- constants ----
@@ -1324,16 +1326,15 @@ memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -
 	out := make([dynamic]Memory_Recent_Session, context.temp_allocator)
 
 	// Scope: project tabs only see their own project & account; Atlas/UI/Control see default account (or all for local UI).
+	// Canonicalize project root via git common dir so worktree tabs see their parent repo's recent sessions.
 	scope_project := ""
 	s, is_proj := memory_caller_project_session(caller)
 	if is_proj {
 		if s == nil do return out
-		real := fs_real(s.cwd)
-		scope_project = real != "" ? real : s.cwd
+		scope_project = scope_canonical_project(s.cwd)
 	} else if project_id_filter != 0 {
 		if p := find_project(project_id_filter); p != nil {
-			real := fs_real(p.cwd)
-			scope_project = real != "" ? real : p.cwd
+			scope_project = scope_canonical_project(p.cwd)
 		} else {
 			return out
 		}
@@ -1348,9 +1349,8 @@ memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -
 		h := claude_kind_harness(rec.harness)
 		if !memory_recent_account_allowed(caller, is_proj, h, rec.account) do continue
 		proj_path := rec.project != "" ? rec.project : rec.cwd
-		proj_real := fs_real(proj_path)
-		if proj_real == "" do proj_real = proj_path
-		if scope_project != "" && proj_real != scope_project do continue
+		proj_canon := scope_canonical_project(proj_path)
+		if scope_project != "" && proj_canon != scope_project do continue
 
 		seen[rec.id] = true
 		date_s := ""
@@ -1363,7 +1363,7 @@ memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -
 			id      = rec.id,
 			harness = harness_word(h),
 			title   = cut_utf8(title, 80),
-			project = memory_project_label(proj_real),
+			project = memory_project_label(proj_canon),
 			date    = date_s,
 		})
 	}
@@ -1372,9 +1372,8 @@ memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -
 	for osess in state.open_sessions {
 		if len(out) >= MEMORY_RECENT_SESSIONS_MAX do break
 		if osess.home || osess.agent != .Pi || osess.pi_session_id == "" || seen[osess.pi_session_id] do continue
-		proj_real := fs_real(osess.cwd)
-		if proj_real == "" do proj_real = osess.cwd
-		if scope_project != "" && proj_real != scope_project do continue
+		proj_canon := scope_canonical_project(osess.cwd)
+		if scope_project != "" && proj_canon != scope_project do continue
 
 		seen[osess.pi_session_id] = true
 		title := osess.title != "" ? memory_sanitize_title(osess.title) : "(untitled)"
@@ -1382,7 +1381,7 @@ memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -
 			id      = osess.pi_session_id,
 			harness = "pi",
 			title   = cut_utf8(title, 80),
-			project = memory_project_label(proj_real),
+			project = memory_project_label(proj_canon),
 			date    = memory_today_utc(),
 		})
 	}
@@ -1438,21 +1437,44 @@ memory_loaded_has_context :: proc(caller: Caller) -> bool {
 	return len(sessions) > 0
 }
 
+// Filters Loaded Markdown lines by optional inline `[scope: ...]` tags using `scope_matches`.
+// Untagged lines remain global and backward-compatible.
+@(private = "file")
+memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope) -> string {
+	if raw == "" do return ""
+	lines := memory_split_lines_keep(raw)
+	if len(lines) == 0 do return ""
+	b := strings.builder_make(context.temp_allocator)
+	kept := 0
+	for l in lines {
+		if sc, has_scope := scope_parse_inline_tag(l); has_scope {
+			if !scope_matches(sc, cs.project_root, cs.harness, cs.model) do continue
+		}
+		if kept > 0 do strings.write_byte(&b, '\n')
+		strings.write_string(&b, l)
+		kept += 1
+	}
+	return strings.trim_right_space(strings.to_string(b))
+}
+
 memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) {
 	enabled := atlas_learning_active()
 	if !enabled {
 		return {ok = true, data = `{"user_md":"","memory_md":"","recent_sessions":[],"total_chars":0,"enabled":false,"context":""}`}, false
 	}
 
+	caller_scope := scope_resolve_caller(caller, c.project_id, c.harness, c.model)
 	user_md := ""
 	memory_md := ""
 	mem_dir := memory_store_dir()
 	if mem_dir != "" {
 		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
-			user_md = cut_runes(memory_redact(strings.trim_right_space(u)), MEMORY_USER_CAP)
+			filtered_u := memory_filter_loaded_md(u, caller_scope)
+			user_md = cut_runes(memory_redact(filtered_u), MEMORY_USER_CAP)
 		}
 		if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
-			memory_md = cut_runes(memory_redact(strings.trim_right_space(m)), MEMORY_MEMORY_CAP)
+			filtered_m := memory_filter_loaded_md(m, caller_scope)
+			memory_md = cut_runes(memory_redact(filtered_m), MEMORY_MEMORY_CAP)
 		}
 	}
 

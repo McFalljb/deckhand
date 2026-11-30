@@ -1,0 +1,616 @@
+package core
+
+// Shared runtime scoping for Self-Improving Harness v2 (projects x harnesses x models).
+//
+// Plain AND filter:
+//   - Every non-empty axis (projects, harnesses, models) must match.
+//   - An empty axis matches all values for that axis.
+//   - Fail-closed: if `scope.invalid` is true, `scope_matches` ALWAYS returns false.
+//
+// Project identity uses canonical repo root / git common dir (pure Odin, no git subprocess),
+// so linked worktrees share their parent repository's scope and identically named repos at
+// different paths never collide.
+//
+// Model matching strips provider prefixes (`anthropic/`, `claude-bridge-work/`, `us.openai.`)
+// and thinking suffixes (`:medium`, `:high`), matching case-insensitively on exact id,
+// wildcard glob (`*`), or token-boundary family (`haiku`, `claude-haiku`, `qwen`, `gpt-5`).
+
+import "core:fmt"
+import "core:path/filepath"
+import "core:strings"
+import "core:sys/posix"
+
+SCOPE_GIT_FILE_MAX :: 4096
+SCOPE_GIT_WALK_MAX :: 64
+
+Artifact_Scope :: struct {
+	projects:  []string,
+	harnesses: []string,
+	models:    []string,
+	invalid:   bool,
+}
+
+Caller_Runtime_Scope :: struct {
+	project_root: string,
+	harness:      string,
+	model:        string,
+}
+
+// ---- harness normalization ----
+
+scope_normalize_harness :: proc(raw: string) -> string {
+	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	switch s {
+	case "pi", "claude", "codex":
+		return s
+	}
+	return ""
+}
+
+// ---- pure-Odin git common-dir / repo-root canonicalization ----
+
+@(private = "file")
+scope_read_small_file :: proc(path: string, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 do return "", false
+	defer posix.close(fd)
+
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", false
+	if st.st_size <= 0 || i64(st.st_size) > SCOPE_GIT_FILE_MAX do return "", false
+
+	buf := make([]u8, int(st.st_size), allocator)
+	got := 0
+	for got < len(buf) {
+		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", false
+		}
+		if n == 0 do break
+		got += int(n)
+	}
+	return string(buf[:got]), true
+}
+
+@(private = "file")
+scope_first_line :: proc(s: string) -> string {
+	t := s
+	if nl := strings.index_any(t, "\r\n"); nl >= 0 {
+		t = t[:nl]
+	}
+	return strings.trim_space(t)
+}
+
+@(private = "file")
+scope_trim_path :: proc(p: string) -> string {
+	if p == "/" do return "/"
+	t := strings.trim_right(p, "/")
+	return t == "" ? "/" : t
+}
+
+// Resolves `path` to its canonical project/repository root purely in Odin (no git subprocess).
+// Resolves symlinks via `fs_real` and walks upward looking for `.git`:
+//   - `.git` directory -> main checkout root (`<dir>`).
+//   - `.git` file with `gitdir: ...` and `<gitdir>/commondir` -> main repo root (`dirname(commondir)`
+//     when commondir ends in `/.git`, else `commondir`).
+//   - `.git` file without `commondir` -> checkout root (`<dir>`).
+//   - Not inside a git repo (or path does not exist on disk) -> cleaned/real path.
+scope_canonical_project :: proc(path: string, allocator := context.temp_allocator) -> string {
+	raw := strings.trim_space(path)
+	if raw == "" do return ""
+
+	base := fs_real(raw)
+	if base == "" {
+		cleaned, _ := filepath.clean(raw, context.temp_allocator)
+		base = cleaned
+	}
+	base = scope_trim_path(base)
+
+	cur := base
+	for _ in 0 ..< SCOPE_GIT_WALK_MAX {
+		g := cur == "/" ? "/.git" : fmt.tprintf("%s/.git", cur)
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) == .OK {
+			if posix.S_ISDIR(st.st_mode) {
+				if real_g := fs_real(g); real_g != "" {
+					real_g = scope_trim_path(real_g)
+					if filepath.base(real_g) == ".git" {
+						return strings.clone(scope_trim_path(filepath.dir(real_g)), allocator)
+					}
+					return strings.clone(real_g, allocator)
+				}
+				return strings.clone(cur, allocator)
+			}
+			if posix.S_ISREG(st.st_mode) {
+				if data, rok := scope_read_small_file(g, context.temp_allocator); rok {
+					line := scope_first_line(data)
+					if strings.has_prefix(line, "gitdir:") {
+						gd := strings.trim_space(line[len("gitdir:"):])
+						if gd != "" {
+							if !filepath.is_abs(gd) {
+								gd, _ = filepath.join({cur, gd}, context.temp_allocator)
+							}
+							gd_real := fs_real(gd)
+							if gd_real == "" {
+								gd_real, _ = filepath.clean(gd, context.temp_allocator)
+							}
+							gd_real = scope_trim_path(gd_real)
+
+							cpath := fmt.tprintf("%s/commondir", gd_real)
+							if cdata, cok := scope_read_small_file(cpath, context.temp_allocator); cok {
+								cd := scope_first_line(cdata)
+								if cd != "" {
+									if !filepath.is_abs(cd) {
+										cd, _ = filepath.join({gd_real, cd}, context.temp_allocator)
+									}
+									cd_real := fs_real(cd)
+									if cd_real == "" {
+										cd_real, _ = filepath.clean(cd, context.temp_allocator)
+									}
+									cd_real = scope_trim_path(cd_real)
+									if filepath.base(cd_real) == ".git" {
+										return strings.clone(scope_trim_path(filepath.dir(cd_real)), allocator)
+									}
+									return strings.clone(cd_real, allocator)
+								}
+							}
+							return strings.clone(cur, allocator)
+						}
+					}
+				}
+			}
+			break
+		}
+
+		if cur == "/" do break
+		parent := scope_trim_path(filepath.dir(cur))
+		if parent == cur do break
+		cur = parent
+	}
+
+	return strings.clone(base, allocator)
+}
+
+// ---- provider-stripped & thinking-stripped model matching ----
+
+@(private = "file")
+scope_is_provider_dot_segment :: proc(seg: string) -> bool {
+	if len(seg) == 0 do return false
+	for i in 0 ..< len(seg) {
+		c := seg[i]
+		if !((c >= 'a' && c <= 'z') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+scope_is_thinking_suffix :: proc(suf: string) -> bool {
+	switch suf {
+	case "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "0":
+		return true
+	}
+	return false
+}
+
+// Normalizes a model id for matching:
+//   - lowercase & trimmed
+//   - strips slash provider prefixes (`anthropic/`, `claude-bridge-work/`, `openrouter/qwen/`)
+//   - strips alpha-only dot provider/region prefixes (`us.openai.`, `eu.anthropic.`) without
+//     stripping version dots (`gpt-5.4`, `qwen3.5-35b-a3b`)
+//   - strips thinking/Bedrock suffixes (`:low`, `:medium`, `:high`, `:max`, `:0`, etc.)
+scope_normalize_model :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	if s == "" do return ""
+
+	// 1. Strip slash provider prefix(es)
+	if slash := strings.last_index_byte(s, '/'); slash >= 0 {
+		s = s[slash + 1:]
+	}
+	if s == "" do return ""
+
+	// 2. Strip alpha-only dot provider/region prefix(es) (e.g. "us.openai.gpt-5.4" -> "gpt-5.4")
+	for {
+		dot := strings.index_byte(s, '.')
+		if dot <= 0 || dot + 1 >= len(s) do break
+		if !scope_is_provider_dot_segment(s[:dot]) do break
+		s = s[dot + 1:]
+	}
+
+	// 3. Strip thinking/version suffix after ':' when recognized
+	if colon := strings.last_index_byte(s, ':'); colon > 0 && colon + 1 < len(s) {
+		if scope_is_thinking_suffix(s[colon + 1:]) {
+			s = s[:colon]
+		}
+	}
+
+	s = strings.trim_space(s)
+	return allocator == context.temp_allocator ? s : strings.clone(s, allocator)
+}
+
+@(private = "file")
+scope_glob_match :: proc(pattern, text: string) -> bool {
+	pi, ti := 0, 0
+	star_pi, star_ti := -1, -1
+	for ti < len(text) {
+		if pi < len(pattern) && pattern[pi] == text[ti] {
+			pi += 1
+			ti += 1
+		} else if pi < len(pattern) && pattern[pi] == '*' {
+			star_pi = pi
+			star_ti = ti
+			pi += 1
+		} else if star_pi >= 0 {
+			pi = star_pi + 1
+			star_ti += 1
+			ti = star_ti
+		} else {
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi += 1
+	}
+	return pi == len(pattern)
+}
+
+@(private = "file")
+scope_is_model_delim :: proc(c: u8) -> bool {
+	return c == '-' || c == '_' || c == '.' || c == ':'
+}
+
+@(private = "file")
+scope_is_alpha :: proc(c: u8) -> bool {
+	return c >= 'a' && c <= 'z'
+}
+
+@(private = "file")
+scope_is_digit :: proc(c: u8) -> bool {
+	return c >= '0' && c <= '9'
+}
+
+// Matches a normalized model pattern against a normalized actual model id.
+// Supports exact match, wildcard glob (`*`), or token-boundary family/prefix match
+// (e.g. `claude-haiku`, `claude-haiku*`, `haiku` match `anthropic/claude-haiku-4-5:medium`;
+// `qwen` matches `qwen3.5-35b-a3b`; `gpt` and `gpt-5` match `us.openai.gpt-5.4`).
+scope_model_matches :: proc(pattern, actual: string) -> bool {
+	p := scope_normalize_model(pattern, context.temp_allocator)
+	a := scope_normalize_model(actual, context.temp_allocator)
+	if p == "" || a == "" do return false
+	if p == "*" do return true
+	if strings.index_byte(p, '*') >= 0 {
+		return scope_glob_match(p, a)
+	}
+	if a == p do return true
+	if len(p) > len(a) do return false
+
+	// Token-boundary scan: pattern must start at 0 or after a delimiter, and end at len(a),
+	// before a delimiter, or at a letter->digit transition (e.g. "qwen" -> "qwen3.5-35b-a3b").
+	pos := 0
+	for pos <= len(a) - len(p) {
+		idx := strings.index(a[pos:], p)
+		if idx < 0 do return false
+		start := pos + idx
+		end := start + len(p)
+		left_ok := start == 0 || scope_is_model_delim(a[start - 1])
+		right_ok := end == len(a) ||
+			scope_is_model_delim(a[end]) ||
+			(scope_is_alpha(p[len(p) - 1]) && scope_is_digit(a[end]))
+		if left_ok && right_ok do return true
+		pos = start + 1
+	}
+	return false
+}
+
+// ---- scope matching (fail-closed plain AND filter) ----
+
+scope_matches :: proc(scope: Artifact_Scope, project_root, harness, model: string) -> bool {
+	// Fail closed: an invalid/unparseable scope NEVER falls back to global.
+	if scope.invalid do return false
+
+	if len(scope.projects) > 0 {
+		actual_proj := scope_canonical_project(project_root, context.temp_allocator)
+		if actual_proj == "" do return false
+		matched := false
+		for p in scope.projects {
+			canon_p := scope_canonical_project(p, context.temp_allocator)
+			if canon_p != "" && canon_p == actual_proj {
+				matched = true
+				break
+			}
+		}
+		if !matched do return false
+	}
+
+	if len(scope.harnesses) > 0 {
+		actual_h := scope_normalize_harness(harness)
+		if actual_h == "" do return false
+		matched := false
+		for h in scope.harnesses {
+			if scope_normalize_harness(h) == actual_h {
+				matched = true
+				break
+			}
+		}
+		if !matched do return false
+	}
+
+	if len(scope.models) > 0 {
+		if strings.trim_space(model) == "" do return false
+		matched := false
+		for m in scope.models {
+			if scope_model_matches(m, model) {
+				matched = true
+				break
+			}
+		}
+		if !matched do return false
+	}
+
+	return true
+}
+
+// ---- single-line frontmatter & CSV parsing / formatting ----
+
+@(private = "file")
+scope_unquote :: proc(raw: string) -> string {
+	s := strings.trim_space(raw)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s) - 1] == '"') || (s[0] == '\'' && s[len(s) - 1] == '\'')) {
+		return strings.trim_space(s[1:len(s) - 1])
+	}
+	return s
+}
+
+@(private = "file")
+scope_token_has_bad_chars :: proc(tok: string) -> bool {
+	if tok == "" do return true
+	for i in 0 ..< len(tok) {
+		c := tok[i]
+		if c < 0x20 || c == 0x7f || c == '[' || c == ']' || c == '{' || c == '}' {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_allocator) -> (items: []string, ok: bool, err: string) {
+	val := scope_unquote(raw_val)
+	if val == "" {
+		return nil, false, fmt.tprintf("%s must not be empty", axis)
+	}
+	if strings.has_prefix(val, "[") || strings.has_prefix(val, "{") || strings.has_prefix(val, "-") {
+		return nil, false, fmt.tprintf("%s must be a single-line comma-separated list", axis)
+	}
+
+	parts := strings.split(val, ",", context.temp_allocator)
+	out := make([dynamic]string, 0, len(parts), allocator)
+	for part in parts {
+		tok := strings.trim_space(part)
+		if scope_token_has_bad_chars(tok) {
+			return nil, false, fmt.tprintf("%s contains an empty or invalid token", axis)
+		}
+		switch axis {
+		case "scope_projects":
+			append(&out, strings.clone(tok, allocator))
+		case "scope_harnesses":
+			h := scope_normalize_harness(tok)
+			if h == "" {
+				return nil, false, fmt.tprintf("unrecognized harness %q in scope_harnesses (must be pi, claude, or codex)", tok)
+			}
+			append(&out, strings.clone(h, allocator))
+		case "scope_models":
+			if scope_normalize_model(tok, context.temp_allocator) == "" {
+				return nil, false, fmt.tprintf("invalid model pattern %q in scope_models", tok)
+			}
+			append(&out, strings.clone(tok, allocator))
+		case:
+			return nil, false, fmt.tprintf("unknown scope axis %q", axis)
+		}
+	}
+	if len(out) == 0 {
+		return nil, false, fmt.tprintf("%s must contain at least one value", axis)
+	}
+	return out[:], true, ""
+}
+
+// Parses a single-line `scope_*` frontmatter key/value into `scope`.
+// Returns true if `key` is a `scope_*` key (handled or rejected as invalid).
+// Fail-closed: any empty value, empty CSV token, YAML flow list, unknown harness,
+// or unknown `scope_*` key sets `scope.invalid = true`.
+scope_parse_line :: proc(scope: ^Artifact_Scope, key, raw_val: string, allocator := context.temp_allocator) -> bool {
+	if !strings.has_prefix(key, "scope_") do return false
+	switch key {
+	case "scope_projects":
+		if len(scope.projects) > 0 {
+			scope.invalid = true
+			return true
+		}
+		items, ok, _ := scope_parse_axis_csv("scope_projects", raw_val, allocator)
+		if !ok {
+			scope.invalid = true
+		} else {
+			scope.projects = items
+		}
+	case "scope_harnesses":
+		if len(scope.harnesses) > 0 {
+			scope.invalid = true
+			return true
+		}
+		items, ok, _ := scope_parse_axis_csv("scope_harnesses", raw_val, allocator)
+		if !ok {
+			scope.invalid = true
+		} else {
+			scope.harnesses = items
+		}
+	case "scope_models":
+		if len(scope.models) > 0 {
+			scope.invalid = true
+			return true
+		}
+		items, ok, _ := scope_parse_axis_csv("scope_models", raw_val, allocator)
+		if !ok {
+			scope.invalid = true
+		} else {
+			scope.models = items
+		}
+	case:
+		// Unknown scope_* axis: fail closed.
+		scope.invalid = true
+	}
+	return true
+}
+
+// Parses optional CSV fields (as passed by Skill_Write) into an Artifact_Scope.
+// Empty strings leave that axis unconstrained; non-empty invalid strings return an error.
+scope_parse_csv_fields :: proc(projects_csv, harnesses_csv, models_csv: string, allocator := context.temp_allocator) -> (scope: Artifact_Scope, err: string) {
+	if strings.trim_space(projects_csv) != "" {
+		items, ok, e := scope_parse_axis_csv("scope_projects", projects_csv, allocator)
+		if !ok do return {invalid = true}, e
+		scope.projects = items
+	}
+	if strings.trim_space(harnesses_csv) != "" {
+		items, ok, e := scope_parse_axis_csv("scope_harnesses", harnesses_csv, allocator)
+		if !ok do return {invalid = true}, e
+		scope.harnesses = items
+	}
+	if strings.trim_space(models_csv) != "" {
+		items, ok, e := scope_parse_axis_csv("scope_models", models_csv, allocator)
+		if !ok do return {invalid = true}, e
+		scope.models = items
+	}
+	return scope, ""
+}
+
+// Formats non-empty scope axes as single-line YAML frontmatter entries.
+scope_format_lines :: proc(b: ^strings.Builder, scope: Artifact_Scope) {
+	if len(scope.projects) > 0 {
+		strings.write_string(b, "scope_projects: ")
+		for p, i in scope.projects {
+			if i > 0 do strings.write_string(b, ", ")
+			strings.write_string(b, one_line(p, context.temp_allocator))
+		}
+		strings.write_byte(b, '\n')
+	}
+	if len(scope.harnesses) > 0 {
+		strings.write_string(b, "scope_harnesses: ")
+		for h, i in scope.harnesses {
+			if i > 0 do strings.write_string(b, ", ")
+			strings.write_string(b, one_line(h, context.temp_allocator))
+		}
+		strings.write_byte(b, '\n')
+	}
+	if len(scope.models) > 0 {
+		strings.write_string(b, "scope_models: ")
+		for m, i in scope.models {
+			if i > 0 do strings.write_string(b, ", ")
+			strings.write_string(b, one_line(m, context.temp_allocator))
+		}
+		strings.write_byte(b, '\n')
+	}
+}
+
+// Parses an optional inline `[scope: ...]` tag on a Loaded/Recall memory bullet line, e.g.:
+//   `- Use --fast flag [scope: models=haiku; projects=/abs/repo; harnesses=pi]`
+// Untagged lines return `({}, false)`. Malformed `[scope:...]` tags fail closed (`{invalid = true}, true`).
+scope_parse_inline_tag :: proc(line: string, allocator := context.temp_allocator) -> (scope: Artifact_Scope, has_scope: bool) {
+	low := strings.to_lower(line, context.temp_allocator)
+	idx := strings.index(low, "[scope:")
+	if idx < 0 do return {}, false
+
+	rest := line[idx + len("[scope:"):]
+	close := strings.index_byte(rest, ']')
+	if close < 0 {
+		return {invalid = true}, true
+	}
+
+	inner := strings.trim_space(rest[:close])
+	if inner == "" {
+		return {invalid = true}, true
+	}
+
+	clauses := strings.split(inner, ";", context.temp_allocator)
+	for clause in clauses {
+		ct := strings.trim_space(clause)
+		if ct == "" {
+			return {invalid = true}, true
+		}
+		eq := strings.index_byte(ct, '=')
+		if eq <= 0 {
+			return {invalid = true}, true
+		}
+		k := strings.to_lower(strings.trim_space(ct[:eq]), context.temp_allocator)
+		v := strings.trim_space(ct[eq + 1:])
+		axis := ""
+		switch k {
+		case "projects", "project":
+			axis = "scope_projects"
+		case "harnesses", "harness":
+			axis = "scope_harnesses"
+		case "models", "model":
+			axis = "scope_models"
+		case:
+			return {invalid = true}, true
+		}
+		scope_parse_line(&scope, axis, v, allocator)
+		if scope.invalid do return scope, true
+	}
+	return scope, true
+}
+
+// ---- caller runtime scope resolution ----
+
+// Resolves (canonical project_root, harness, model) from caller.tab_id, falling back to
+// optional project_id / harness / model fields provided by callers, hooks, or tests.
+scope_resolve_caller :: proc(caller: Caller, project_id: u64, req_harness, req_model: string) -> Caller_Runtime_Scope {
+	out: Caller_Runtime_Scope
+
+	if caller.tab_id != 0 {
+		if s, tab, _ := find_tab(caller.tab_id); tab != nil {
+			switch tk in tab.kind {
+			case Pi_Tab:
+				out.harness = "pi"
+				if tk.model != "" do out.model = tk.model
+			case Claude_Tab:
+				out.harness = harness_word(claude_kind_harness(tk.harness))
+				if tk.model != "" do out.model = tk.model
+			case Shell_Tab, Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab:
+			}
+			if s != nil {
+				if !s.home && s.cwd != "" {
+					out.project_root = scope_canonical_project(s.cwd, context.temp_allocator)
+				}
+				if out.harness == "" {
+					switch s.agent {
+					case .Pi:
+						out.harness = "pi"
+					case .Claude:
+						if len(s.tabs) > 0 {
+							if ct, is_cl := s.tabs[0].kind.(Claude_Tab); is_cl {
+								out.harness = harness_word(claude_kind_harness(ct.harness))
+							}
+						}
+					case .Files:
+					}
+				}
+			}
+		}
+	}
+
+	if out.project_root == "" && project_id != 0 {
+		if p := find_project(project_id); p != nil && p.cwd != "" {
+			out.project_root = scope_canonical_project(p.cwd, context.temp_allocator)
+		}
+	}
+
+	if out.harness == "" && req_harness != "" {
+		out.harness = scope_normalize_harness(req_harness)
+	}
+	if out.model == "" && strings.trim_space(req_model) != "" {
+		out.model = strings.trim_space(req_model)
+	}
+	return out
+}

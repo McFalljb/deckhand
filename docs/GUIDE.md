@@ -2231,7 +2231,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   (including streaming >16 MB transcripts up to 64 MB), queried on demand by `session_clusters`.
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
-  via `policy_list`, `policy_set`, `policy_active`, and `policy_trigger_record`), using fixed
+  via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —
+  `policy_active`, and `policy_trigger_record`), using fixed
   Deckhand-vetted nudge text, per-session auto-pause caps, privacy-safe trigger logs
   (`<data_dir>/metrics/policy-triggers.jsonl`), transient per-tab nudge notices, and per-policy
   ledger undo (`policy:<id>`). Instant SQL checks (`policy_check`) count how often a threshold

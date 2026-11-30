@@ -11,6 +11,8 @@
  * Deckhand-vetted `nudge_text` returned by core's `policy_active` command.
  */
 
+import { createHash, type Hash } from "node:crypto";
+
 export type RuntimePolicyKind = "error_streak_redirect" | "exact_retry_blocker";
 
 export interface ActiveRuntimePolicy {
@@ -29,34 +31,59 @@ export interface PolicyTriggerEvent {
 	autoPaused: boolean;
 }
 
-const MAX_NORMALIZED_ARG_LEN = 4096;
-
 export function normalizeToolArgs(value: unknown, seen = new WeakSet<object>()): string {
-	const raw = serializeCanonical(value, seen);
-	return raw.length > MAX_NORMALIZED_ARG_LEN ? raw.slice(0, MAX_NORMALIZED_ARG_LEN) : raw;
+	const hash = createHash("sha256");
+	feedCanonical(hash, value, seen);
+	return hash.digest("hex");
 }
 
-function serializeCanonical(value: unknown, seen: WeakSet<object>): string {
-	if (value === null) return "null";
-	if (value === undefined) return "undefined";
+function feedCanonical(hash: Hash, value: unknown, seen: WeakSet<object>): void {
+	if (value === null) {
+		hash.update("null");
+		return;
+	}
+	if (value === undefined) {
+		hash.update("undefined");
+		return;
+	}
 	const t = typeof value;
-	if (t === "string" || t === "number" || t === "boolean") return JSON.stringify(value);
-	if (t !== "object") return JSON.stringify(String(value));
+	if (t === "string" || t === "number" || t === "boolean") {
+		hash.update(JSON.stringify(value));
+		return;
+	}
+	if (t !== "object") {
+		hash.update(JSON.stringify(String(value)));
+		return;
+	}
 	const obj = value as Record<string, unknown>;
-	if (seen.has(obj)) return '"[circular]"';
+	if (seen.has(obj)) {
+		hash.update('"[circular]"');
+		return;
+	}
 	seen.add(obj);
 	try {
 		if (Array.isArray(obj)) {
-			return `[${obj.map((item) => serializeCanonical(item, seen)).join(",")}]`;
+			hash.update("[");
+			for (let i = 0; i < obj.length; i++) {
+				if (i > 0) hash.update(",");
+				feedCanonical(hash, obj[i], seen);
+			}
+			hash.update("]");
+			return;
 		}
+		hash.update("{");
 		const keys = Object.keys(obj).sort();
-		const parts: string[] = [];
+		let first = true;
 		for (const k of keys) {
 			const v = obj[k];
 			if (v === undefined) continue;
-			parts.push(`${JSON.stringify(k)}:${serializeCanonical(v, seen)}`);
+			if (!first) hash.update(",");
+			first = false;
+			hash.update(JSON.stringify(k));
+			hash.update(":");
+			feedCanonical(hash, v, seen);
 		}
-		return `{${parts.join(",")}}`;
+		hash.update("}");
 	} finally {
 		seen.delete(obj);
 	}

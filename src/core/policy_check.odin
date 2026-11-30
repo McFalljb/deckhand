@@ -90,9 +90,21 @@ policy_check_past_sessions_db :: proc(
 	now := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 	cutoff := now - i64(d) * 86400
 
+	// Pre-canonicalize scope_projects ONCE before iterating rows so we perform ZERO
+	// realpath/lstat syscalls per SQL row (session_stats.project_root is already canonical).
+	canon_projects := make([]string, len(sc.projects), context.temp_allocator)
+	for p, i in sc.projects {
+		cp := scope_canonical_project(p, context.temp_allocator)
+		if cp != "/" do cp = strings.trim_right(cp, "/")
+		canon_projects[i] = cp
+	}
+
 	col := k == POLICY_KIND_ERROR_STREAK ? "max_err_streak" : "max_identical_call_streak"
 	sql_str := fmt.tprintf(
-		"SELECT project_root, model, %s FROM session_stats WHERE harness = 'pi' AND account_id = ?1 AND date_ts >= ?2",
+		"SELECT project_root, model, COUNT(*), SUM(CASE WHEN %s >= ?3 THEN 1 ELSE 0 END) " +
+		"FROM session_stats " +
+		"WHERE harness = 'pi' AND account_id = ?1 AND date_ts >= ?2 " +
+		"GROUP BY project_root, model",
 		col,
 	)
 
@@ -102,24 +114,50 @@ policy_check_past_sessions_db :: proc(
 
 	sq.bind_text(st, 1, strings.trim_space(account_id))
 	sq.bind_int64(st, 2, cutoff)
+	sq.bind_int64(st, 3, i64(thresh))
 
 	for sq.step(st) == sq.ROW {
-		row_proj := sq.column_text(st, 0)
+		row_proj := strings.trim_space(sq.column_text(st, 0))
+		if row_proj != "/" do row_proj = strings.trim_right(row_proj, "/")
 		row_model := sq.column_text(st, 1)
-		metric := int(sq.column_int64(st, 2))
-		if !scope_matches(sc, row_proj, "pi", row_model) do continue
-		res.total_sessions += 1
-		if metric >= thresh {
-			res.would_fire += 1
+		grp_total := int(sq.column_int64(st, 2))
+		grp_fire := int(sq.column_int64(st, 3))
+
+		if len(canon_projects) > 0 {
+			if row_proj == "" do continue
+			proj_matched := false
+			for cp in canon_projects {
+				if cp != "" && (row_proj == cp || (cp != "/" && len(row_proj) > len(cp) && strings.has_prefix(row_proj, cp) && row_proj[len(cp)] == '/')) {
+					proj_matched = true
+					break
+				}
+			}
+			if !proj_matched do continue
 		}
+
+		if len(sc.models) > 0 {
+			if strings.trim_space(row_model) == "" do continue
+			model_matched := false
+			for m in sc.models {
+				if scope_model_matches(m, row_model) {
+					model_matched = true
+					break
+				}
+			}
+			if !model_matched do continue
+		}
+
+		res.total_sessions += grp_total
+		res.would_fire += grp_fire
 	}
 	res.clean_sessions = res.total_sessions - res.would_fire
 	res.enough_data = res.total_sessions >= POLICY_CHECK_MIN_SESSIONS
 
+	streak_noun := k == POLICY_KIND_ERROR_STREAK ? "failing tool calls" : "identical tool calls"
 	if res.enough_data {
 		res.summary_text = fmt.aprintf(
-			"Would have fired in %d of %d recent matching pi sessions.",
-			res.would_fire, res.total_sessions,
+			"Found %d of %d recent matching pi sessions with %d+ consecutive %s.",
+			res.would_fire, res.total_sessions, thresh, streak_noun,
 			allocator = allocator,
 		)
 	} else {
@@ -202,7 +240,7 @@ policy_suggest_from_clusters_db :: proc(
 		sql_str := fmt.tprintf(
 			"SELECT project_root, model, COUNT(*) AS cnt, MIN(%s) AS min_v, MAX(%s) AS max_v " +
 			"FROM session_stats " +
-			"WHERE harness = 'pi' AND account_id = '' AND date_ts >= ?1 AND %s >= ?2 " +
+			"WHERE harness = 'pi' AND account_id = '' AND project_root != '' AND date_ts >= ?1 AND %s >= ?2 " +
 			"GROUP BY project_root, model " +
 			"HAVING cnt >= ?3 " +
 			"ORDER BY cnt DESC, max_v DESC " +
@@ -237,9 +275,11 @@ policy_suggest_from_clusters_db :: proc(
 		sq.finalize(st)
 
 		for row in rows {
+			if strings.trim_space(row.project_root) == "" do continue
 			rep.checked_clusters += 1
 
-			scope_projects := row.project_root != "" ? scope_canonical_project(row.project_root, context.temp_allocator) : ""
+			scope_projects := scope_canonical_project(row.project_root, context.temp_allocator)
+			if scope_projects == "" do continue
 			scope_models := row.model != "" ? scope_normalize_model(row.model, context.temp_allocator) : ""
 			scope_key := proposal_scope_key(scope_projects, "pi", scope_models, context.temp_allocator)
 			sig := proposal_policy_signature(spec.policy_kind, scope_key, context.temp_allocator)
@@ -251,8 +291,9 @@ policy_suggest_from_clusters_db :: proc(
 				continue
 			}
 
-			// Skip if an enabled policy of the same kind already covers this scope.
-			if runtime_policy_covers_scope(spec.policy_kind, scope_projects, scope_models) {
+			// Skip if ANY existing policy (enabled OR disabled) matches this id or covers (kind, scope)
+			// so disabling or tuning a policy never re-suggests and overwrites user edits.
+			if runtime_policy_covers_scope(spec.policy_kind, scope_projects, scope_models, sig) {
 				rep.skipped_covered += 1
 				continue
 			}

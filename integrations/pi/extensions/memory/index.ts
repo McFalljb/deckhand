@@ -99,8 +99,8 @@ export default function memory(pi: ExtensionAPI) {
 	let snapshotFromCore = false;
 	let snapshotPromise: Promise<string | undefined> | undefined;
 	const policyTracker = createRuntimePolicyTracker();
-	let policiesLoaded = false;
-	let policiesModelKey = "";
+	let policiesRefreshInFlight = false;
+	let policiesFailCooldownUntil = 0;
 	let control = false;
 	pi.events.on(CONTROL_READY, (up) => {
 		const next = up === true;
@@ -589,9 +589,12 @@ export default function memory(pi: ExtensionAPI) {
 		return snapshotPromise;
 	};
 
+	const POLICY_REFRESH_FAIL_COOLDOWN_MS = 5_000;
+
 	const refreshActivePolicies = async (model: string): Promise<void> => {
-		if (!hasCoreConnection()) return;
-		if (policiesLoaded && policiesModelKey === model) return;
+		if (!hasCoreConnection() || policiesRefreshInFlight) return;
+		if (Date.now() < policiesFailCooldownUntil) return;
+		policiesRefreshInFlight = true;
 		try {
 			const cmd: R = {
 				type: "policy_active",
@@ -600,18 +603,21 @@ export default function memory(pi: ExtensionAPI) {
 			const r = await callCore(cmd, 2000);
 			if (r?.ok && Array.isArray(r.data?.policies)) {
 				policyTracker.setPolicies(r.data.policies);
-				policiesLoaded = true;
-				policiesModelKey = model;
+				policiesFailCooldownUntil = 0;
+			} else {
+				policiesFailCooldownUntil = Date.now() + POLICY_REFRESH_FAIL_COOLDOWN_MS;
 			}
 		} catch {
-			// Fail open so prompts are never blocked by policy_active errors or timeouts.
+			// Fail open with a short cooldown so prompts are never blocked by policy_active errors or timeouts.
+			policiesFailCooldownUntil = Date.now() + POLICY_REFRESH_FAIL_COOLDOWN_MS;
+		} finally {
+			policiesRefreshInFlight = false;
 		}
 	};
 
 	pi.on("session_start", (_event, ctx) => {
 		policyTracker.resetSession();
-		policiesLoaded = false;
-		policiesModelKey = "";
+		policiesFailCooldownUntil = 0;
 		if (hasCoreConnection()) {
 			void refreshActivePolicies(modelNameOf(ctx));
 		}
@@ -642,6 +648,8 @@ export default function memory(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_result", (event: any) => {
+		// Ignore nested sub-tool calls so they do not pollute top-level streaks.
+		if (event?.parentToolCallId) return;
 		const toolName = typeof event?.toolName === "string"
 			? event.toolName
 			: typeof event?.tool === "string"
@@ -654,8 +662,17 @@ export default function memory(pi: ExtensionAPI) {
 		if (!triggers.length) return;
 		for (const t of triggers) {
 			try {
-				if (typeof (pi as any).sendUserMessage === "function") {
-					(pi as any).sendUserMessage(t.nudgeText, { deliverAs: "followUp" });
+				if (typeof (pi as any).sendMessage === "function") {
+					void Promise.resolve(
+						(pi as any).sendMessage(
+							{ customType: "deckhand-policy-nudge", content: t.nudgeText, display: true },
+							{ deliverAs: "steer" },
+						),
+					).catch(() => {});
+				} else if (typeof (pi as any).sendUserMessage === "function") {
+					void Promise.resolve(
+						(pi as any).sendUserMessage(t.nudgeText, { deliverAs: "steer" }),
+					).catch(() => {});
 				}
 			} catch {
 				// Never throw if pi is busy or closing.
@@ -674,7 +691,9 @@ export default function memory(pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event, ctx) => {
 		const model = modelNameOf(ctx);
 		policyTracker.onUserPrompt();
-		await refreshActivePolicies(model);
+		// Non-blocking refresh on every prompt so policy edits/undos take effect immediately on open tabs
+		// without adding latency when core is busy.
+		void refreshActivePolicies(model);
 		if (yielded) return undefined;
 		const snap = await loadFrozenSnapshot(model);
 		let recall = "";

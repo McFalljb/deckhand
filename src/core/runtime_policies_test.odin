@@ -222,4 +222,46 @@ runtime_policies_active_scoping_mod_denial_and_trigger_record :: proc(t: ^testin
 	// Clearing tab notice works cleanly.
 	testing.expect(t, tab_clear_nudge_notice(&state.open_sessions[0].tabs[0]), "tab_clear_nudge_notice should return true")
 	testing.expect(t, state.open_sessions[0].tabs[0].nudge_notice == "", "tab.nudge_notice must be empty after clear")
+
+	// P2-4: Changing pi_session_id on the same tab resets core trigger counts.
+	state.open_sessions[0].pi_session_id = "new-session-uuid"
+	tr_new := run_command(Policy_Trigger_Record{policy_id = "pol_match", triggers_in_session = 1}, Caller{kind = .Panel, tab_id = pi_tab_id})
+	testing.expectf(t, tr_new.ok && strings.contains(tr_new.data, `"triggers_in_session":1`) && strings.contains(tr_new.data, `"auto_paused":false`), "new pi_session_id must reset core trigger counts: %s", tr_new.data)
+}
+
+@(test)
+runtime_policies_fail_closed_on_unknown_entries_preserving_file :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-rtpol-unk-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	os.make_directory_all(data_d)
+
+	old_home := home_root
+	defer {
+		home_root = old_home
+		ledger_reset()
+		runtime_policies_reset_tab_counts()
+	}
+	home_root = data_d
+	ledger_reset(data_d)
+	runtime_policies_reset_tab_counts()
+
+	ui := Caller{kind = .UI}
+	ra := run_command(Policy_Set{id = "pol_a", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3, why = "A"}, ui)
+	testing.expectf(t, ra.ok, "create pol_a failed: %s", ra.error)
+
+	// Inject an unknown/future policy entry alongside pol_a on disk.
+	store_path := runtime_policies_path(context.temp_allocator)
+	raw_with_future := `{"version":1,"policies":[{"id":"pol_a","kind":"error_streak_redirect","enabled":true,"threshold":3,"max_triggers_per_session":3,"scope_projects":"","scope_harnesses":"pi","scope_models":"","why":"A","created_by":"user","created_ts":1,"updated_ts":1},{"id":"future_c","kind":"future_policy_v9","enabled":true,"threshold":3,"max_triggers_per_session":3,"scope_projects":"","scope_harnesses":"pi","scope_models":"","why":"future","created_by":"user","created_ts":1,"updated_ts":1}]}`
+	_ = os.write_entire_file(store_path, transmute([]u8)raw_with_future)
+
+	// P2-2: Both Policy_Set and Ledger_Undo must fail closed rather than silently wiping future_c!
+	r_set := run_command(Policy_Set{id = "pol_b", kind = POLICY_KIND_EXACT_RETRY, enabled = true, threshold = 3}, ui)
+	testing.expect(t, !r_set.ok && strings.contains(r_set.error, "refusing to overwrite"), "policy_set must fail closed on unknown entry")
+
+	r_undo := run_command(Ledger_Undo{id = "policy:pol_a"}, ui)
+	testing.expect(t, !r_undo.ok && strings.contains(r_undo.error, "refusing to overwrite"), "ledger_undo must fail closed on unknown entry")
+
+	// Verify future_c is still intact on disk.
+	after_raw, exists, rerr := memory_read_text_nofollow(store_path, context.temp_allocator)
+	testing.expect(t, rerr == "" && exists && strings.contains(after_raw, `"id":"future_c"`), "unknown future policy must remain intact on disk")
 }

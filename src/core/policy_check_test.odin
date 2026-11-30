@@ -71,7 +71,7 @@ policy_check_past_sessions_counts_and_min_sample_floor :: proc(t: ^testing.T) {
 	r_big := run_command(Policy_Check{kind = POLICY_KIND_ERROR_STREAK, threshold = 4, scope_projects = "/proj/alpha", scope_models = "qwen", days = 30}, ui)
 	testing.expectf(t, r_big.ok, "policy_check >=20 failed: %s", r_big.error)
 	testing.expect(t, strings.contains(r_big.data, `"total_sessions":22`) && strings.contains(r_big.data, `"would_fire":3`) && strings.contains(r_big.data, `"enough_data":true`), "22 sessions must satisfy >=20 floor")
-	testing.expect(t, strings.contains(r_big.data, "Would have fired in 3 of 22 recent matching pi sessions."), "plain-English >=20 summary")
+	testing.expect(t, strings.contains(r_big.data, "Found 3 of 22 recent matching pi sessions with 4+ consecutive failing tool calls."), "plain-English >=20 summary")
 }
 
 @(test)
@@ -106,6 +106,9 @@ policy_suggest_deterministic_free_mode_never_auto_applies_approve_and_dismiss ::
 	pc_insert_stat(db, "/s/1.jsonl", "pi", "", "/proj/beta", "qwen3.5", "S1", now - 3600, 4, 3)
 	pc_insert_stat(db, "/s/2.jsonl", "pi", "", "/proj/beta", "qwen3.5", "S2", now - 7200, 5, 4)
 	pc_insert_stat(db, "/s/3.jsonl", "pi", "", "/proj/beta", "qwen3.5", "S3", now - 10800, 6, 3)
+	// P2-3: Sessions with empty project_root must NEVER auto-suggest a global policy across all projects!
+	pc_insert_stat(db, "/s/empty1.jsonl", "pi", "", "", "qwen3.5", "E1", now - 1000, 8, 5)
+	pc_insert_stat(db, "/s/empty2.jsonl", "pi", "", "", "qwen3.5", "E2", now - 2000, 8, 5)
 	sq.close(db)
 
 	ui := Caller{kind = .UI}
@@ -152,4 +155,20 @@ policy_suggest_deterministic_free_mode_never_auto_applies_approve_and_dismiss ::
 	// 3. Re-run Policy_Suggest: error_streak_redirect is skipped_covered (1), exact_retry_blocker is skipped_rejected (1), staged == 0!
 	sug2 := run_command(Policy_Suggest{days = 30, min_support = 2}, ui)
 	testing.expectf(t, sug2.ok && strings.contains(sug2.data, `"staged":0`) && strings.contains(sug2.data, `"skipped_covered":1`) && strings.contains(sug2.data, `"skipped_rejected":1`), "re-suggestion must be blocked by coverage & rejection: %s", sug2.data)
+
+	// 4. P2-3: Disabling the existing error_streak_redirect policy still suppresses re-suggestion!
+	// Extract the policy ID from Policy_List and disable it.
+	dis_pol_id := ""
+	if idx := strings.index(pl1.data, `"id":"`); idx >= 0 {
+		rest := pl1.data[idx + len(`"id":"`):]
+		if q := strings.index_byte(rest, '"'); q > 0 {
+			dis_pol_id = rest[:q]
+		}
+	}
+	if testing.expect(t, dis_pol_id != "", "must find approved policy id") {
+		r_dis := run_command(Policy_Set{id = dis_pol_id, kind = POLICY_KIND_ERROR_STREAK, enabled = false, threshold = 4, scope_models = "qwen"}, ui)
+		testing.expectf(t, r_dis.ok, "disable policy failed: %s", r_dis.error)
+		sug3 := run_command(Policy_Suggest{days = 30, min_support = 2}, ui)
+		testing.expectf(t, sug3.ok && strings.contains(sug3.data, `"staged":0`) && strings.contains(sug3.data, `"skipped_covered":1`), "disabled policy must still suppress re-suggestion: %s", sug3.data)
+	}
 }

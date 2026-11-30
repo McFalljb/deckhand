@@ -283,7 +283,7 @@ runtime_policy_parse_obj :: proc(o: json.Object, allocator := context.temp_alloc
 // ---- store persistence (0600, O_NOFOLLOW, atomic rename, jsonguard) ----
 
 @(private = "file")
-runtime_policies_load_locked :: proc(allocator := context.temp_allocator) -> (policies: [dynamic]Runtime_Policy, err: string) {
+runtime_policies_load_locked :: proc(allocator := context.temp_allocator, strict := false) -> (policies: [dynamic]Runtime_Policy, err: string) {
 	policies = make([dynamic]Runtime_Policy, allocator)
 	path := runtime_policies_path(context.temp_allocator)
 	if path == "" do return policies, "data directory unavailable"
@@ -300,12 +300,22 @@ runtime_policies_load_locked :: proc(allocator := context.temp_allocator) -> (po
 	arr, aok := root["policies"].(json.Array)
 	if !aok do return policies, "runtime-policies.json missing policies array"
 
+	if strict && len(arr) > RUNTIME_POLICIES_MAX {
+		return policies, "runtime-policies.json exceeds max policy count; refusing to overwrite"
+	}
+
 	for item in arr {
 		if len(policies) >= RUNTIME_POLICIES_MAX do break
 		o, ok := item.(json.Object)
-		if !ok do continue
+		if !ok {
+			if strict do return policies, "runtime-policies.json contains an unknown or invalid policy entry; refusing to overwrite"
+			continue
+		}
 		p, pok := runtime_policy_parse_obj(o, allocator)
-		if !pok do continue
+		if !pok {
+			if strict do return policies, "runtime-policies.json contains an unknown or invalid policy entry; refusing to overwrite"
+			continue
+		}
 		append(&policies, p)
 	}
 	return policies, ""
@@ -377,7 +387,7 @@ runtime_policy_restore_snapshot :: proc(policy_id, snap_json: string) -> (ok: bo
 	sync.lock(&runtime_policies_mu)
 	defer sync.unlock(&runtime_policies_mu)
 
-	policies, lerr := runtime_policies_load_locked(context.temp_allocator)
+	policies, lerr := runtime_policies_load_locked(context.temp_allocator, strict = true)
 	if lerr != "" do return false, lerr
 
 	idx := -1
@@ -407,14 +417,17 @@ runtime_policy_restore_snapshot :: proc(policy_id, snap_json: string) -> (ok: bo
 // ---- scope coverage helper (used by policy_check.odin cluster suggester) ----
 
 @(private = "package")
-runtime_policy_covers_scope :: proc(kind, project_root, model: string) -> bool {
+runtime_policy_covers_scope :: proc(kind, project_root, model: string, policy_id := "") -> bool {
 	sync.lock(&runtime_policies_mu)
 	defer sync.unlock(&runtime_policies_mu)
 
 	policies, lerr := runtime_policies_load_locked(context.temp_allocator)
-	if lerr != "" do return false
+	if lerr != "" do return true // fail closed on unreadable store
 	for p in policies {
-		if !p.enabled || p.kind != kind do continue
+		// Any existing policy (enabled OR disabled) matching id or covering (kind, scope)
+		// suppresses re-suggestion so disabling or tuning a policy never gets overwritten.
+		if policy_id != "" && p.id == policy_id do return true
+		if p.kind != kind do continue
 		sc, serr := scope_parse_csv_fields(p.scope_projects, "pi", p.scope_models, context.temp_allocator)
 		if serr != "" || sc.invalid do continue
 		if scope_matches(sc, project_root, "pi", model) do return true
@@ -475,7 +488,7 @@ policy_set_internal :: proc(
 		sync.lock(&runtime_policies_mu)
 		defer sync.unlock(&runtime_policies_mu)
 
-		policies, lerr := runtime_policies_load_locked(context.temp_allocator)
+		policies, lerr := runtime_policies_load_locked(context.temp_allocator, strict = true)
 		if lerr != "" do return {}, lerr
 
 		idx := -1
@@ -739,7 +752,7 @@ policy_trigger_record_apply :: proc(c: Policy_Trigger_Record, caller: Caller) ->
 	if caller.kind != .Panel || caller.claude || caller.tab_id == 0 {
 		return fail("policy_trigger_record is only allowed from a pi tab"), false
 	}
-	_, tab, _ := find_tab(caller.tab_id)
+	s, tab, _ := find_tab(caller.tab_id)
 	if tab == nil {
 		return fail("calling tab not found"), false
 	}
@@ -772,8 +785,10 @@ policy_trigger_record_apply :: proc(c: Policy_Trigger_Record, caller: Caller) ->
 		return fail("active runtime policy not found"), false
 	}
 
-	// Enforce per-tab session trigger bound on the core side.
-	count_key := fmt.tprintf("%d:%s", caller.tab_id, pid)
+	// Enforce per-tab, per-pi-session trigger bound on the core side so `/new` or a
+	// session switch in the same tab cleanly resets trigger counting.
+	sess_id := s != nil ? s.pi_session_id : ""
+	count_key := fmt.tprintf("%d:%s:%s", caller.tab_id, sess_id, pid)
 	triggers_now := 0
 	auto_paused := false
 	capped := false

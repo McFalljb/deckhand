@@ -1227,6 +1227,15 @@ curator_weekly_job_seeding_idempotent_and_never_resurrects :: proc(t: ^testing.T
 	testing.expect(t, posix.lstat(strings.clone_to_cstring(rep_path, context.temp_allocator), &st_rep) == .OK, "lstat curator-latest.md")
 	testing.expect_value(t, st_rep.st_mode & perm_mask_rep, posix.mode_t{.IRUSR, .IWUSR})
 
+	// (a3) curator_write_latest_report() MUST preserve the first-run report-only guard:
+	// run_count must stay 0 so the first real curator_report_apply(apply_archival = true)
+	// still runs in report-only mode and does not archive anything.
+	r_first, _ := curator_report_apply(Curator_Report{apply_archival = true}, Caller{kind = .UI})
+	testing.expectf(t, r_first.ok, "first curator_report_apply failed: %s", r_first.error)
+	d_first := ir_parse_data(t, r_first)
+	testing.expect_value(t, ir_bool(d_first, "first_run_report_only"), true)
+	testing.expect_value(t, ir_bool(d_first, "applied_archival"), false)
+
 	// Verify 0600 permissions on note and one-time marker.
 	st: posix.stat_t
 	perm_mask := posix.mode_t{.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}

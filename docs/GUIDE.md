@@ -2199,9 +2199,11 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   protected from agent edits), enforce a rolling 24h token budget
   (`<data_dir>/metrics/review-budget.json`), and auto-pause learning with a notification if the
   7-day agent undo rate exceeds 30%. In production, `review_run` and automatic idle/close triggers
-  dispatch an asynchronous, single-concurrency `pi --no-session --print` runner restricted to
-  `memory_write,skill_write` (`--exclude-tools mcp__* --no-mcp`), writing `0600` artifacts
-  (`prompt.md`, `summary.md`, `stderr.log`, `meta.json`) under
+  dispatch an asynchronous, single-concurrency `pi --no-session --print --no-tools --no-mcp --exclude-tools mcp__*`
+  runner (no tools, no extensions, no socket credentials); Deckhand core harvests its fenced JSON
+  proposals (`lessons` and `skills`) on the core thread and applies them through `memory_write` and
+  `skill_write` under the Safety Dial and write scans, writing `0600` artifacts (`prompt.md`,
+  `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
   `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.
   Learned instruction rules (`rule_list`, `rule_propose`,
   `rule_approve`, `rule_prune`, `rule_drift_lint`) manage global (`<notes root>/instructions/`)

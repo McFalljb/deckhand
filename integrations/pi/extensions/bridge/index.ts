@@ -49,7 +49,7 @@ import { randomUUID } from "node:crypto";
 import net from "node:net";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Panel, type Run, type ShellRow, SUBAGENT_EVENTS } from "../../lib/rows.ts";
-import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deckhandEnv, deskSocket, deskToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
+import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deskSocket, deskToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
 
 export { inDesk } from "../../lib/protocol.ts";
 
@@ -70,7 +70,6 @@ const promptTitleOf = (text: unknown): string => {
 export default function (pi: ExtensionAPI) {
 	adoptEnv(); // DECKHAND_* out of process.env: no child process inherits them (lib/protocol.ts)
 	let ctx: ExtensionContext | undefined; // set while active
-	let headless = false; // headless job mode (--print with DECKHAND_JOB): COMMAND_EVENT only, unref'd socket
 	let sock: net.Socket | undefined;
 	let ready = false; // handshake done on the current connection
 	let panelsOn = false; // the current connection's Deckhand draws panels
@@ -141,7 +140,7 @@ export default function (pi: ExtensionAPI) {
 
 	/** Send pi.status if it changed; answer wait_idle requests once pi is idle. */
 	function update() {
-		if (!ctx || closed || headless) return;
+		if (!ctx || closed) return;
 		try {
 			const cur = current();
 			const s = JSON.stringify({ ...cur, ...modelInfo() });
@@ -246,12 +245,10 @@ export default function (pi: ExtensionAPI) {
 		retry = undefined;
 		if (closed) return;
 		const s = net.createConnection(deskSocket()!);
-		if (headless) s.unref();
 		sock = s;
 		const hello = new HelloFlow("DECKHAND_TOKEN", `b${++seq}`, deskToken()!);
 		let buf = "";
 		const helloTimer = setTimeout(() => s.destroy(), HELLO_TIMEOUT_MS);
-		if (headless) helloTimer.unref?.();
 		s.setEncoding("utf8");
 		s.on("connect", () => s.write(hello.first));
 		s.on("data", (chunk: string) => {
@@ -275,19 +272,17 @@ export default function (pi: ExtensionAPI) {
 						clearTimeout(helloTimer);
 						if ("fail" in step) return void s.destroy(); // wrong token or version, or not our Deckhand: retried with backoff
 						const data = step.ok.data;
-						panelsOn = !headless && Array.isArray(data?.capabilities) && data.capabilities.includes("panels");
+						panelsOn = Array.isArray(data?.capabilities) && data.capabilities.includes("panels");
 						sayMode(panelsOn);
 						pi.events.emit(TAB_EVENT, data?.tab_id); // Home's desk extension never targets its own tab
 						ready = connected = true;
 						attempt = 0;
 						sent = "";
 						panelSent.clear();
-						if (!headless) {
-							flushAcks(); // before pi.session: Deckhand clears those comments before it sends the rest again
-							sendSession();
-							update();
-							flushPanels();
-						}
+						flushAcks(); // before pi.session: Deckhand clears those comments before it sends the rest again
+						sendSession();
+						update();
+						flushPanels();
 					} else handle(m);
 				} catch {}
 			}
@@ -306,10 +301,7 @@ export default function (pi: ExtensionAPI) {
 			// handshake it sends them again, or pi.attach_clear
 			attach.clear();
 			if (!connected && !closed) sayMode(false); // no Deckhand: a sidebar draws as usual
-			if (!closed) {
-				retry = setTimeout(connect, backoff(attempt++));
-				if (headless) retry.unref?.();
-			}
+			if (!closed) retry = setTimeout(connect, backoff(attempt++));
 		});
 	}
 
@@ -382,18 +374,15 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_e, c) => {
-		const isHeadlessJob = c.mode !== "tui" && Boolean(deckhandEnv("DECKHAND_JOB")?.trim());
-		if ((c.mode !== "tui" && !isHeadlessJob) || !deskSocket() || !deskToken(true)) return;
-		headless = isHeadlessJob;
+		if (c.mode !== "tui" || !deskSocket() || !deskToken(true)) return;
 		ctx = c;
 		selected = thinking = undefined; // this runtime's model: ctx.model until a switch
 		// The extensions after us start once the first handshake says the mode (or it fails, or
 		// MODE_WAIT_MS): the repeat on resources_discover then reaches a sidebar among them.
 		const known = new Promise<void>((r) => (modeKnown = r));
 		const wait = setTimeout(() => modeKnown?.(), MODE_WAIT_MS);
-		if (headless) wait.unref?.();
 		connect();
-		if (!headless) subagentsChanged();
+		subagentsChanged();
 		await known;
 		clearTimeout(wait);
 		modeKnown = undefined;
@@ -476,10 +465,7 @@ export default function (pi: ExtensionAPI) {
 		clearTimeout(idleTimer);
 		for (const t of waiters.values()) clearTimeout(t);
 		waiters.clear();
-		if (reloadId === undefined) {
-			sock?.end(); // else the reload command answers, then closes it
-			if (headless) sock?.destroy();
-		}
+		if (reloadId === undefined) sock?.end(); // else the reload command answers, then closes it
 		ctx = undefined;
 	});
 }

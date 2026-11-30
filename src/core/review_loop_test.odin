@@ -817,7 +817,7 @@ review_jobs_launcher_async_artifacts_concurrency_and_shutdown :: proc(t: ^testin
 	// Install the production jobs launcher.
 	review_install_jobs_launcher()
 
-	// 1. In test_mode() with pi_path == "", job_pi_path() must refuse real pi and fail closed.
+	// 1. In test_mode() with pi_path == "", preflight must fail closed BEFORE charging budget.
 	old_script, had_script := os.lookup_env("DECKHAND_SCRIPT", context.temp_allocator)
 	os.set_env("DECKHAND_SCRIPT", "review-launcher-test")
 	state.settings.pi_path = ""
@@ -826,61 +826,41 @@ review_jobs_launcher_async_artifacts_concurrency_and_shutdown :: proc(t: ^testin
 	else do os.unset_env("DECKHAND_SCRIPT")
 	testing.expect(t, !r_no_pi.ok, "test_mode without pi_path must fail closed")
 	testing.expect(t, strings.contains(r_no_pi.error, "pi"), r_no_pi.error)
+	used_after_nopi, berr_nopi := review_budget_used_24h()
+	testing.expect_value(t, berr_nopi, "")
+	testing.expect_value(t, used_after_nopi, 0)
 
-	// Reset budget after failed launch check.
-	_ = os.remove(review_budget_path())
-
-	// 2. Fake pi script: records argv, stdin, and DECKHAND_SOCKET/DECKHAND_TOKEN env.
+	// 2. Fake pi script: records argv, stdin, and verifies DECKHAND_SOCKET/DECKHAND_TOKEN are NOT set.
 	fake_pi := fmt.tprintf("%s/fake-pi.sh", env.root)
 	fake_script := `#!/bin/sh
 printf '%s\n' "$@" > "$DECKHAND_RUN_DIR/argv.txt"
 printf 'SOCKET=%s\nTOKEN=%s\n' "$DECKHAND_SOCKET" "$DECKHAND_TOKEN" > "$DECKHAND_RUN_DIR/env.txt"
 cat > "$DECKHAND_RUN_DIR/stdin.txt"
-printf 'Reviewed digest: captured rg preference.\n'
+printf '\140\140\140json\n{"lessons":[],"skills":[]}\n\140\140\140\n'
 printf 'diag: ok\n' >&2
 `
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = fake_pi
 
-	// 2a. Fail closed when pi version is older than PI_READONLY_MIN_PI (1.0.4).
+	// 2a. Fail closed when pi version is older than PI_READONLY_MIN_PI (1.0.4) — budget stays 0!
 	old_pi_ver := state.reload.pi_version
-	state.reload.pi_version = "1.0.3"
+	state.reload.pi_version = "0.9.0"
 	r_old_pi, _ := review_run_apply(Review_Run{session_id = "s-oldpi", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	state.reload.pi_version = old_pi_ver
 	testing.expect(t, !r_old_pi.ok, "pi < 1.0.4 must fail closed")
 	testing.expect(t, strings.contains(r_old_pi.error, PI_READONLY_MIN_PI), r_old_pi.error)
-	_ = os.remove(review_budget_path())
+	used_after_oldpi, berr_oldpi := review_budget_used_24h()
+	testing.expect_value(t, berr_oldpi, "")
+	testing.expect_value(t, used_after_oldpi, 0)
 
-	// 2b. Fail closed when Deckhand core socket is not running.
-	testing.expect(t, !socket_running(), "socket should not be running yet")
-	r_no_sock, _ := review_run_apply(Review_Run{session_id = "s-nosock", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
-	testing.expect(t, !r_no_sock.ok, "review runner must fail closed when socket is inactive")
-	testing.expect(t, strings.contains(r_no_sock.error, "active Deckhand socket"), r_no_sock.error)
-	_ = os.remove(review_budget_path())
-
-	// Set up a mock pi integration dir containing bridge + memory extensions and start core socket.
-	int_dir := fmt.tprintf("%s/pi-int", env.root)
-	_ = os.make_directory_all(fmt.tprintf("%s/extensions/bridge", int_dir))
-	_ = os.make_directory_all(fmt.tprintf("%s/extensions/memory", int_dir))
-	_ = os.write_entire_file(fmt.tprintf("%s/extensions.json", int_dir), transmute([]u8)string(`[]`))
-	old_int_override := pi_integration_override
-	pi_integration_override = int_dir
-	defer {
-		pi_integration_override = old_int_override
-		pi_integration_forget()
-	}
-
-	sock_dir := fmt.tprintf("/tmp/dh-rev-sock-%d", time.now()._nsec % 1_000_000_000)
-	_ = os.make_directory_all(sock_dir)
-	defer os.remove_all(sock_dir)
-	testing.expect(t, socket_start(sock_dir), "socket_start must succeed")
-	defer socket_stop(inbox_drain)
+	// 2b. Works WITHOUT an active Deckhand socket (pure text-in, JSON-out).
+	testing.expect(t, !socket_running(), "socket does not need to be running")
 
 	r_ok, _ := review_run_apply(Review_Run{session_id = "s-fake-1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r_ok.ok, "review_run with fake pi failed: %s", r_ok.error)
 	testing.expect(t, strings.contains(r_ok.data, `"launched":true`), r_ok.data)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "fake pi review run must finish and reap cleanly")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "fake pi review run must finish, harvest, and reap cleanly")
 
 	// Locate the created run directory under <data_dir>/jobs/atlas-review/runs/<stamp>/.
 	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
@@ -888,10 +868,11 @@ printf 'diag: ok\n' >&2
 	testing.expectf(t, derr == nil && len(entries) == 1, "expected 1 run dir under %s, got %d (err=%v)", runs_dir, len(entries), derr)
 	run_dir := entries[0].fullpath
 
-	// Verify prompt.md, summary.md, stderr.log, meta.json contents and 0600 mode.
+	// Verify prompt.md, summary.md, stderr.log, meta.json, applied.json contents and 0600 mode.
 	prompt_bytes, perr := os.read_entire_file(fmt.tprintf("%s/prompt.md", run_dir), context.temp_allocator)
 	testing.expect(t, perr == nil, "prompt.md must exist")
 	testing.expect(t, strings.contains(string(prompt_bytes), "Atlas End-of-Session Review Prompt"), "prompt.md must include review instructions")
+	testing.expect(t, strings.contains(string(prompt_bytes), "## Required Output Format"), "prompt.md must include REVIEW_OUTPUT_CONTRACT")
 	testing.expect(t, strings.contains(string(prompt_bytes), REVIEW_DIGEST_FENCE_START), "prompt.md must include data-fenced digest")
 
 	stdin_bytes, sierr := os.read_entire_file(fmt.tprintf("%s/stdin.txt", run_dir), context.temp_allocator)
@@ -902,28 +883,23 @@ printf 'diag: ok\n' >&2
 	testing.expect(t, aerr == nil, "argv.txt must exist")
 	argv_s := string(argv_bytes)
 	for want in ([]string{
-		"--no-session", "--print",
-		fmt.tprintf("%s/extensions/bridge", int_dir),
-		fmt.tprintf("%s/extensions/memory", int_dir),
+		"--no-session", "--print", "--no-tools", "--no-mcp",
+		"--exclude-tools", "mcp__*",
 		"--model", REVIEW_DEFAULT_MODEL,
-		"--tools", REVIEW_ALLOWED_TOOLS,
-		"--exclude-tools", "mcp__*", "--no-mcp",
 	}) {
 		testing.expectf(t, strings.contains(argv_s, want), "expected arg %q in %q", want, argv_s)
 	}
-	// bridge must be loaded before memory so socket handshake finishes before memory tools run.
-	bridge_idx := strings.index(argv_s, "/extensions/bridge")
-	mem_idx := strings.index(argv_s, "/extensions/memory")
-	testing.expect(t, bridge_idx >= 0 && mem_idx > bridge_idx, "bridge extension must precede memory extension in argv")
+	testing.expect(t, !strings.contains(argv_s, "\n-e\n") && !strings.has_prefix(argv_s, "-e\n"), "no -e extension flags allowed")
+	testing.expect(t, !strings.contains(argv_s, "--tools"), "no --tools flag allowed (must use --no-tools)")
 
 	env_bytes, enverr := os.read_entire_file(fmt.tprintf("%s/env.txt", run_dir), context.temp_allocator)
 	testing.expect(t, enverr == nil, "env.txt must exist")
 	env_s := string(env_bytes)
-	testing.expect(t, strings.contains(env_s, fmt.tprintf("SOCKET=%s\n", socket_path())), env_s)
-	testing.expect(t, strings.contains(env_s, "TOKEN=") && !strings.contains(env_s, "TOKEN=\n"), env_s)
+	testing.expect(t, strings.contains(env_s, "SOCKET=\n"), env_s)
+	testing.expect(t, strings.contains(env_s, "TOKEN=\n"), env_s)
 
 	sum_bytes, serr := os.read_entire_file(fmt.tprintf("%s/summary.md", run_dir), context.temp_allocator)
-	testing.expect(t, serr == nil && strings.contains(string(sum_bytes), "Reviewed digest: captured rg preference."), string(sum_bytes))
+	testing.expect(t, serr == nil && strings.contains(string(sum_bytes), `"lessons":[]`), string(sum_bytes))
 
 	err_bytes, eerr := os.read_entire_file(fmt.tprintf("%s/stderr.log", run_dir), context.temp_allocator)
 	testing.expect(t, eerr == nil && strings.contains(string(err_bytes), "diag: ok"), string(err_bytes))
@@ -933,7 +909,11 @@ printf 'diag: ok\n' >&2
 	testing.expect(t, strings.contains(string(meta_bytes), `"status":"ok"`), string(meta_bytes))
 	testing.expect(t, strings.contains(string(meta_bytes), `"exit_code":0`), string(meta_bytes))
 
-	for fname in ([]string{"prompt.md", "summary.md", "meta.json"}) {
+	applied_bytes, aperr := os.read_entire_file(fmt.tprintf("%s/applied.json", run_dir), context.temp_allocator)
+	testing.expect(t, aperr == nil, "applied.json must exist")
+	testing.expect(t, strings.contains(string(applied_bytes), `"ok":true`), string(applied_bytes))
+
+	for fname in ([]string{"prompt.md", "summary.md", "meta.json", "applied.json"}) {
 		st: posix.stat_t
 		p := fmt.tprintf("%s/%s", run_dir, fname)
 		testing.expect(t, posix.lstat(strings.clone_to_cstring(p, context.temp_allocator), &st) == .OK, p)
@@ -979,163 +959,184 @@ printf 'diag: ok\n' >&2
 	testing.expect(t, found_stopped, "shutdown run must record status=stopped in meta.json")
 }
 
-@(private = "file")
-review_test_probe_hello :: proc(sock_p, token: string) -> string {
-	fd, ok := sock_connect(sock_p)
-	if !ok do return ""
-	defer sock_close(fd)
-	req := fmt.tprintf(`{{"v":1,"id":"p1","type":"hello","token":"%s"}}`+"\n", token)
-	if !sock_write_all(fd, transmute([]u8)req) do return ""
-	buf: [2048]u8
-	n := sock_read(fd, buf[:])
-	if n <= 0 do return ""
-	return strings.clone(string(buf[:n]), context.temp_allocator)
-}
-
 @(test)
-review_jobs_launcher_live_socket_e2e_and_token_revocation :: proc(t: ^testing.T) {
+review_jobs_launcher_json_proposals_e2e_dials_and_errors :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
-	// Allow agent memory & skill writes directly in this E2E test.
-	state.settings.dial_atlas_memory = .Balanced
-	state.settings.dial_atlas_skills = .Balanced
-
-	tr_path := fmt.tprintf("%s/live-sock-session.jsonl", env.claude_dir)
+	tr_path := fmt.tprintf("%s/json-e2e-session.jsonl", env.claude_dir)
 	tr_body := strings.join({
 		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run scripts/check-core-boundary.sh before committing."}}`,
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Noted."}]}}`,
 	}, "\n", context.temp_allocator)
 	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
 
-	sock_dir := fmt.tprintf("/tmp/dh-rev-e2e-%d", time.now()._nsec % 1_000_000_000)
-	_ = os.make_directory_all(sock_dir)
-	defer os.remove_all(sock_dir)
-	testing.expect(t, socket_start(sock_dir), "socket_start must succeed")
-	defer socket_stop(inbox_drain)
+	// Put an unrelated active session in state.open_sessions so we prove project attribution
+	// comes from the reviewed session ("deckhand"), NEVER from cur() ("other-unrelated").
+	old_sessions := state.open_sessions
+	old_cur := state.current_session
+	fake_sessions := make([dynamic]Open_Session, 0, 1, context.temp_allocator)
+	append(&fake_sessions, Open_Session{id = 9999, cwd = "/work/other-unrelated"})
+	state.open_sessions = fake_sessions
+	state.current_session = 9999
+	defer {
+		state.open_sessions = old_sessions
+		state.current_session = old_cur
+	}
 
-	// Fake pi script (Python, NEVER real pi!) that connects to DECKHAND_SOCKET with DECKHAND_TOKEN,
-	// swaps to reconnect_token, executes memory_write & skill_write, and verifies privileged
-	// commands (set_safety_dial, send_text, close_tab) are refused.
-	fake_pi := fmt.tprintf("%s/fake-pi-e2e.py", env.root)
-	fake_py := `#!/usr/bin/env python3
-pass; import json, os, socket, sys
-
-sock_path = os.environ["DECKHAND_SOCKET"]
-token = os.environ["DECKHAND_TOKEN"]
-run_dir = os.environ["DECKHAND_RUN_DIR"]
-
-with open(os.path.join(run_dir, "orig_token.txt"), "w") as f:
-    f.write(token)
-
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect(sock_path)
-rfile = s.makefile("r", encoding="utf-8")
-
-def rpc(obj):
-    s.sendall((json.dumps(obj) + "\n").encode("utf-8"))
-    return json.loads(rfile.readline())
-
-hello = rpc({"v": 1, "id": "h1", "type": "hello", "token": token})
-assert hello["result"]["ok"] is True, f"hello failed: {hello}"
-reconnect = hello["result"]["data"].get("reconnect_token", "")
-with open(os.path.join(run_dir, "reconnect_token.txt"), "w") as f:
-    f.write(reconnect)
-
-mem = rpc({"v": 1, "id": "c1", "type": "command", "command": {
-    "type": "memory_write",
-    "op": "add",
-    "target": "recall",
-    "kind": "fact",
-    "text": "Run check-core-boundary.sh before committing.",
-    "why": "e2e review socket test",
-}})
-bt = chr(96)
-skill = rpc({"v": 1, "id": "c2", "type": "command", "command": {
-    "type": "skill_write",
-    "op": "add",
-    "name": "review-e2e-skill",
-    "description": "Verify core boundary checks before commit",
-    "body": f"1. Run {bt}scripts/check-core-boundary.sh{bt} and verify exit status 0.\n2. Run {bt}odin check src/core -target:linux_amd64 -no-entry-point{bt} and verify zero errors.\n\n## Error Recovery\n- On failure: remove window imports from src/core/.",
-    "why": "e2e review socket test",
-}})
-ref_dial = rpc({"v": 1, "id": "c3", "type": "command", "command": {
-    "type": "set_safety_dial", "area": "atlas_memory", "level": "free",
-}})
-ref_send = rpc({"v": 1, "id": "c4", "type": "command", "command": {
-    "type": "send_text", "tab_id": 1, "text": "echo pwned",
-}})
-ref_close = rpc({"v": 1, "id": "c5", "type": "command", "command": {
-    "type": "close_tab", "tab_id": 1,
-}})
-
-out = {
-    "mem_ok": mem["result"]["ok"],
-    "skill_ok": skill["result"]["ok"],
-    "dial_ok": ref_dial["result"]["ok"],
-    "send_ok": ref_send["result"]["ok"],
-    "close_ok": ref_close["result"]["ok"],
-}
-with open(os.path.join(run_dir, "rpc_results.json"), "w") as f:
-    json.dump(out, f)
-
-s.close()
-print("e2e socket ok")
-`
-	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_py)
-	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
-	state.settings.pi_path = fake_pi
 	review_install_jobs_launcher()
 
-	r_ok, _ := review_run_apply(Review_Run{session_id = "s-e2e-1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
-	testing.expectf(t, r_ok.ok, "e2e review_run failed: %s", r_ok.error)
-
-	// Pump inbox_drain while the fake pi child talks to the live core socket.
-	deadline := time.tick_add(time.tick_now(), 5 * time.Second)
-	for review_is_running() && time.tick_diff(time.tick_now(), deadline) > 0 {
-		inbox_drain()
-		time.sleep(5 * time.Millisecond)
+	// Helper to write a fake pi script that asserts --no-tools & no socket/token env, then prints stdout_payload.
+	write_fake_pi := proc(script_path, payload_file: string) {
+		body := fmt.tprintf(`#!/bin/sh
+if [ -n "$DECKHAND_SOCKET" ] || [ -n "$DECKHAND_TOKEN" ]; then
+  echo "unexpected socket/token env" >&2
+  exit 2
+fi
+has_no_tools=0
+for a in "$@"; do
+  if [ "$a" = "--no-tools" ]; then has_no_tools=1; fi
+  if [ "$a" = "-e" ] || [ "$a" = "--tools" ]; then
+    echo "forbidden arg: $a" >&2
+    exit 3
+  fi
+done
+if [ "$has_no_tools" -ne 1 ]; then
+  echo "missing --no-tools" >&2
+  exit 4
+fi
+cat > "$DECKHAND_RUN_DIR/stdin.txt"
+cat "%s"
+`, payload_file)
+		_ = os.write_entire_file(script_path, transmute([]u8)body)
+		_ = posix.chmod(strings.clone_to_cstring(script_path, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	}
-	testing.expect(t, review_wait_for_idle(2 * time.Second), "e2e review run must finish and reap cleanly")
 
+	// 1. Balanced memory + Strict skills: lesson routes to Recall (source=job, proj=deckhand, who=atlas);
+	//    skill is rejected under Strict. Harvested via review_idle_tick() (NOT review_wait_for_idle).
+	state.settings.dial_atlas_memory = .Balanced
+	state.settings.dial_atlas_skills = .Strict
+
+	payload1 := fmt.tprintf("%s/payload1.txt", env.root)
+	bt := "`"
+	fence := "```"
+	p1_text := fmt.tprintf("Here are the durable findings:\n\n%sjson\n{{\"lessons\":[{{\"text\":\"Run scripts/check-core-boundary.sh before committing.\",\"kind\":\"lesson\",\"why\":\"caught in review\"}}],\"skills\":[{{\"name\":\"review-strict-skill\",\"description\":\"Verify core boundary checks before commit\",\"body\":\"1. Run %sscripts/check-core-boundary.sh%s and verify exit status 0.\\n2. Run %sodin check src/core -target:linux_amd64 -no-entry-point%s and verify zero errors.\\n\\n## Error Recovery\\n- On failure: remove window imports from src/core/.\",\"evidence\":\"session review\",\"why\":\"repeated workflow\"}}]}}\n%s\n", fence, bt, bt, bt, bt, fence)
+	_ = os.write_entire_file(payload1, transmute([]u8)p1_text)
+	fake_pi1 := fmt.tprintf("%s/fake-pi-1.sh", env.root)
+	write_fake_pi(fake_pi1, payload1)
+	state.settings.pi_path = fake_pi1
+
+	r1, _ := review_run_apply(Review_Run{session_id = "s-json-1", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r1.ok, "review_run 1 failed: %s", r1.error)
+	testing.expect(t, review_wait_worker_done_for_test(5 * time.Second), "worker 1 must finish")
+	// Even with no tracked sessions and inside the 30s throttle, review_idle_tick() MUST harvest immediately!
+	review_idle_tick()
+	testing.expect(t, !review_is_running(), "review_idle_tick must harvest finished run")
+
+	// Verify lesson routed to Recall (NOT Loaded MEMORY.md), with proj:deckhand, src:job, and ledger who=atlas.
+	loaded_path := fmt.tprintf("%s/memory/MEMORY.md", env.notes_dir)
+	testing.expect(t, !os.exists(loaded_path), "Balanced + source=job must NOT write to Loaded MEMORY.md")
+	recall_path := fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir)
+	recall_b, rerr := os.read_entire_file(recall_path, context.temp_allocator)
+	testing.expect(t, rerr == nil, "lesson must be routed to memory/recall/lesson.md")
+	recall_s := string(recall_b)
+	testing.expect(t, strings.contains(recall_s, "Run scripts/check-core-boundary.sh before committing."), recall_s)
+	testing.expect(t, strings.contains(recall_s, "src:job"), recall_s)
+	testing.expect(t, strings.contains(recall_s, "project:deckhand"), recall_s)
+	testing.expect(t, !strings.contains(recall_s, "other-unrelated"), recall_s)
+
+	// Skill must NOT exist under Strict.
+	strict_skill_path := fmt.tprintf("%s/skills/review-strict-skill/SKILL.md", env.notes_dir)
+	testing.expect(t, !os.exists(strict_skill_path), "Strict dial must reject agent skill writes")
+
+	// Ledger must record who="atlas" for the memory write.
+	ledger_b, lerr := os.read_entire_file(fmt.tprintf("%s/ledger.json", env.data_dir), context.temp_allocator)
+	testing.expect(t, lerr == nil, "ledger.json must exist")
+	testing.expect(t, strings.contains(string(ledger_b), `"who":"atlas"`), string(ledger_b))
+
+	// applied.json must exist (0600) showing lesson applied + skill rejected.
 	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
-	entries, derr := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
-	testing.expectf(t, derr == nil && len(entries) == 1, "expected 1 run dir, got %d", len(entries))
-	run_dir := entries[0].fullpath
+	run_entries1, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expect_value(t, len(run_entries1), 1)
+	app1_path := fmt.tprintf("%s/applied.json", run_entries1[0].fullpath)
+	app1_b, a1err := os.read_entire_file(app1_path, context.temp_allocator)
+	testing.expect(t, a1err == nil, "applied.json must exist")
+	app1_s := string(app1_b)
+	testing.expect(t, strings.contains(app1_s, `"ok":true`), app1_s)
+	testing.expect(t, strings.contains(app1_s, `"status":"applied"`), app1_s)
+	testing.expect(t, strings.contains(app1_s, `"status":"rejected"`), app1_s)
+	st_app: posix.stat_t
+	testing.expect(t, posix.lstat(strings.clone_to_cstring(app1_path, context.temp_allocator), &st_app) == .OK, "lstat applied.json")
+	testing.expect_value(t, st_app.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}, posix.mode_t{.IRUSR, .IWUSR})
 
-	res_bytes, rerr := os.read_entire_file(fmt.tprintf("%s/rpc_results.json", run_dir), context.temp_allocator)
-	testing.expectf(t, rerr == nil, "rpc_results.json missing (stderr may have details)")
-	res_s := string(res_bytes)
-	testing.expect(t, strings.contains(res_s, `"mem_ok": true`), res_s)
-	testing.expect(t, strings.contains(res_s, `"skill_ok": true`), res_s)
-	testing.expect(t, strings.contains(res_s, `"dial_ok": false`), res_s)
-	testing.expect(t, strings.contains(res_s, `"send_ok": false`), res_s)
-	testing.expect(t, strings.contains(res_s, `"close_ok": false`), res_s)
+	// 2. Under Balanced for skills, skill IS created as a draft.
+	state.settings.dial_atlas_skills = .Balanced
+	r2, _ := review_run_apply(Review_Run{session_id = "s-json-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r2.ok, "review_run 2 failed: %s", r2.error)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "worker 2 must finish and harvest")
+	skill_b, skerr := os.read_entire_file(strict_skill_path, context.temp_allocator)
+	testing.expect(t, skerr == nil, "Balanced dial must create draft skill")
+	testing.expect(t, strings.contains(string(skill_b), "status: draft"), string(skill_b))
 
-	// Verify both memory_write and skill_write recorded entries in ledger.json.
-	ledger_bytes, lerr := os.read_entire_file(fmt.tprintf("%s/ledger.json", env.data_dir), context.temp_allocator)
-	testing.expect(t, lerr == nil, "ledger.json must exist after memory_write + skill_write")
-	ledger_s := string(ledger_bytes)
-	testing.expect(t, strings.contains(ledger_s, `"kind":"memory"`), ledger_s)
-	testing.expect(t, strings.contains(ledger_s, `"kind":"skill"`), ledger_s)
-	testing.expect(t, strings.contains(ledger_s, "review-e2e-skill"), ledger_s)
+	// 3. Bad / non-JSON stdout: meta.json rewritten to "failed", applied.json has parse_error, nothing applied.
+	payload_bad := fmt.tprintf("%s/payload_bad.txt", env.root)
+	_ = os.write_entire_file(payload_bad, transmute([]u8)string("Sorry, I could not format JSON today.\n"))
+	fake_pi_bad := fmt.tprintf("%s/fake-pi-bad.sh", env.root)
+	write_fake_pi(fake_pi_bad, payload_bad)
+	state.settings.pi_path = fake_pi_bad
 
-	// Verify BOTH the original DECKHAND_TOKEN and the swapped reconnect_token are REVOKED on exit!
-	orig_tok_b, oerr := os.read_entire_file(fmt.tprintf("%s/orig_token.txt", run_dir), context.temp_allocator)
-	recon_tok_b, rcerr := os.read_entire_file(fmt.tprintf("%s/reconnect_token.txt", run_dir), context.temp_allocator)
-	testing.expect(t, oerr == nil && len(orig_tok_b) > 0, "orig_token.txt must exist")
-	testing.expect(t, rcerr == nil && len(recon_tok_b) > 0, "reconnect_token.txt must exist")
+	r3, _ := review_run_apply(Review_Run{session_id = "s-json-bad", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r3.ok, "review_run bad-json launch failed: %s", r3.error)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "bad-json worker must finish and harvest")
 
-	reply_orig := review_test_probe_hello(socket_path(), strings.trim_space(string(orig_tok_b)))
-	testing.expect(t, strings.contains(reply_orig, `"ok":false`), reply_orig)
-	reply_recon := review_test_probe_hello(socket_path(), strings.trim_space(string(recon_tok_b)))
-	testing.expect(t, strings.contains(reply_recon, `"ok":false`), reply_recon)
+	run_entries3, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expect_value(t, len(run_entries3), 3)
+	found_parse_err := false
+	for e in run_entries3 {
+		ab, aok := os.read_entire_file(fmt.tprintf("%s/applied.json", e.fullpath), context.temp_allocator)
+		mb, mok := os.read_entire_file(fmt.tprintf("%s/meta.json", e.fullpath), context.temp_allocator)
+		if aok == nil && mok == nil && strings.contains(string(ab), `"parse_error"`) {
+			testing.expect(t, strings.contains(string(ab), `"ok":false`), string(ab))
+			testing.expect(t, strings.contains(string(mb), `"status":"failed"`), string(mb))
+			found_parse_err = true
+		}
+	}
+	testing.expect(t, found_parse_err, "bad JSON run must mark meta.json failed and write parse_error in applied.json")
+
+	// 4. Failed preflight in review_idle_tick does NOT charge budget and does NOT mark tr.reviewed = true!
+	_ = os.remove(review_budget_path())
+	payload_empty := fmt.tprintf("%s/payload_empty.txt", env.root)
+	_ = os.write_entire_file(payload_empty, transmute([]u8)string(`{"lessons":[],"skills":[]}` + "\n"))
+	fake_pi_empty := fmt.tprintf("%s/fake-pi-empty.sh", env.root)
+	write_fake_pi(fake_pi_empty, payload_empty)
+	state.settings.pi_path = fake_pi_empty
+
+	t0 := time.now()
+	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
+	review_session_record_activity(801, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+
+	old_pi_ver := state.reload.pi_version
+	state.reload.pi_version = "0.9.0"
+	review_idle_tick(t0)
+	state.reload.pi_version = old_pi_ver
+
+	used_after_preflight_fail, berr_pf := review_budget_used_24h()
+	testing.expect_value(t, berr_pf, "")
+	testing.expect_value(t, used_after_preflight_fail, 0)
+
+	// Once pi_version is healthy, the SAME idle session must still be eligible and dispatch on the next tick!
+	review_idle_tick(t0)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "recovered idle session must dispatch and harvest")
+	used_after_recovery, berr_rec := review_budget_used_24h()
+	testing.expect_value(t, berr_rec, "")
+	testing.expect(t, used_after_recovery > 0, "recovered idle session must have launched and recorded budget")
 }
 
 @(test)
 review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
+	defer review_set_active_for_test(false)
 
 	tr_path := fmt.tprintf("%s/queue-session.jsonl", env.claude_dir)
 	tr_body := strings.join({
@@ -1144,18 +1145,14 @@ review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 	}, "\n", context.temp_allocator)
 	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
 
-	// Track dispatched session IDs; simulate busy during the first attempt.
-	@(static) queue_busy: bool
+	// Track dispatched session IDs; simulate busy via real review_run_active atomic flag.
 	@(static) queue_dispatched: [dynamic]string
-	queue_busy = true
 	queue_dispatched = make([dynamic]string, 0, 8, context.temp_allocator)
 	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
-		if queue_busy {
-			return 0, false, "a review run is already in progress"
-		}
 		append(&queue_dispatched, strings.clone(spec.session_id, context.temp_allocator))
 		return 100, true, ""
 	}
+	review_set_active_for_test(true)
 
 	t0 := time.now()
 	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
@@ -1171,7 +1168,7 @@ review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(queue_dispatched), 0)
 
 	// 3. Active review finishes -> first idle tick drains queued closed session 701.
-	queue_busy = false
+	review_set_active_for_test(false)
 	review_idle_tick(t0)
 	testing.expect_value(t, len(queue_dispatched), 1)
 	if len(queue_dispatched) == 1 {

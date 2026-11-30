@@ -147,7 +147,8 @@ nightly canary and CI on macOS.
 - ✅ Atlas self-improvement loop ([#192](https://github.com/McFalljb/deckhand/issues/192)): shared
   provenance ledger with one-click undo, Safety Dial (`strict`/`balanced`/`free`), cross-harness
   memory & FTS5 search, shared skills with static linter and usage tracking, wired async
-  end-of-session review runner (deterministic digest, restricted `memory_write,skill_write` tools,
+  end-of-session review runner (deterministic digest, toolless `--no-tools` JSON proposals applied
+  by Deckhand core through `memory_write`/`skill_write` under the Safety Dial,
   24h token budget, >30% undo circuit breaker), learned instruction rules with line budgets,
   safety-loosening gate, cross-harness drift lint, automatic post-rule friction re-measurement, and
   opt-in weekly curator job (`atlas-weekly-curator.md`).

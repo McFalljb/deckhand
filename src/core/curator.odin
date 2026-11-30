@@ -205,10 +205,11 @@ curator_write_report_md :: proc(report_md: string, allocator := context.temp_all
 	return abs, true, ""
 }
 
-// Runs the deterministic curator report (apply_archival = false) and atomically writes
-// <notes_root>/memory/curator-latest.md (0600, O_NOFOLLOW) for read-only curator job runs.
+// Runs the deterministic curator report (apply_archival = false, record_run = false) and atomically writes
+// <notes_root>/memory/curator-latest.md (0600, O_NOFOLLOW) for read-only curator job runs without
+// consuming the first-run report-only guard.
 curator_write_latest_report :: proc(allocator := context.temp_allocator) -> (path: string, ok: bool, err: string) {
-	rep, rerr := curator_build_report(apply_archival = false, now_ts = 0, allocator = context.temp_allocator)
+	rep, rerr := curator_build_report(apply_archival = false, now_ts = 0, allocator = context.temp_allocator, record_run = false)
 	if rerr != "" do return "", false, rerr
 	return curator_write_report_md(rep.report_md, allocator)
 }
@@ -407,6 +408,7 @@ curator_build_report :: proc(
 	apply_archival: bool,
 	now_ts: i64 = 0,
 	allocator := context.temp_allocator,
+	record_run := true,
 ) -> (rep: Curator_Report_Data, err: string) {
 	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
 	rep.generated_ts = now
@@ -430,12 +432,14 @@ curator_build_report :: proc(
 	sync.lock(&curator_mu)
 	run_st := curator_state_load_locked()
 	is_first_run := run_st.run_count == 0
-	do_apply := apply_archival && !is_first_run
+	do_apply := record_run && apply_archival && !is_first_run
 	rep.first_run_report_only = is_first_run
 	rep.applied_archival = do_apply
-	run_st.run_count += 1
-	run_st.last_run_ts = now
-	curator_state_save_locked(run_st)
+	if record_run {
+		run_st.run_count += 1
+		run_st.last_run_ts = now
+		curator_state_save_locked(run_st)
+	}
 	sync.unlock(&curator_mu)
 
 	// 1. Ledger & undo metrics over last 7 days broken down by Ledger_Kind.

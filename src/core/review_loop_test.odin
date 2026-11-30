@@ -24,6 +24,8 @@ Review_Test_Env :: struct {
 	had_pi:        bool,
 	old_codex:     string,
 	had_codex:     bool,
+	old_data_dir:  string,
+	had_data_dir:  bool,
 }
 
 @(private = "file")
@@ -44,25 +46,29 @@ review_test_setup :: proc(t: ^testing.T) -> Review_Test_Env {
 	old_claude, had_claude := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
 	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
 	old_codex, had_codex := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	old_data_dir, had_data_dir := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	os.set_env("CLAUDE_CONFIG_DIR", claude_dir)
 	os.set_env("PI_CODING_AGENT_DIR", pi_dir)
 	os.set_env("CODEX_HOME", codex_dir)
+	os.set_env("DECKHAND_DATA_DIR", data_dir_path)
 
 	env := Review_Test_Env{
-		root       = root,
-		notes_dir  = notes_dir,
-		data_dir   = data_dir_path,
-		claude_dir = claude_dir,
-		pi_dir     = pi_dir,
-		codex_dir  = codex_dir,
-		old_home   = home_root,
-		old_state  = state,
-		old_claude = old_claude,
-		had_claude = had_claude,
-		old_pi     = old_pi,
-		had_pi     = had_pi,
-		old_codex  = old_codex,
-		had_codex  = had_codex,
+		root         = root,
+		notes_dir    = notes_dir,
+		data_dir     = data_dir_path,
+		claude_dir   = claude_dir,
+		pi_dir       = pi_dir,
+		codex_dir    = codex_dir,
+		old_home     = home_root,
+		old_state    = state,
+		old_claude   = old_claude,
+		had_claude   = had_claude,
+		old_pi       = old_pi,
+		had_pi       = had_pi,
+		old_codex    = old_codex,
+		had_codex    = had_codex,
+		old_data_dir = old_data_dir,
+		had_data_dir = had_data_dir,
 	}
 
 	home_root = data_dir_path
@@ -99,6 +105,8 @@ review_test_teardown :: proc(env: Review_Test_Env) {
 	else do os.unset_env("PI_CODING_AGENT_DIR")
 	if env.had_codex do os.set_env("CODEX_HOME", env.old_codex)
 	else do os.unset_env("CODEX_HOME")
+	if env.had_data_dir do os.set_env("DECKHAND_DATA_DIR", env.old_data_dir)
+	else do os.unset_env("DECKHAND_DATA_DIR")
 	_ = os.remove_all(env.root)
 }
 

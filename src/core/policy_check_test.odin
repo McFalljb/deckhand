@@ -30,10 +30,15 @@ policy_check_past_sessions_counts_and_min_sample_floor :: proc(t: ^testing.T) {
 	os.make_directory_all(data_d)
 
 	old_home := home_root
+	old_data_env, had_data_env := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	defer {
 		home_root = old_home
+		if had_data_env do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		_ = os.remove_all(root)
 	}
 	home_root = data_d
+	os.set_env("DECKHAND_DATA_DIR", data_d)
 
 	_ = os.remove(memory_db_path(context.temp_allocator))
 	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
@@ -81,16 +86,21 @@ policy_suggest_deterministic_free_mode_never_auto_applies_approve_and_dismiss ::
 	os.make_directory_all(data_d)
 
 	old_home := home_root
+	old_data_env, had_data_env := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
 	old_dial_mem := state.settings.dial_atlas_memory
 	old_dial_sk := state.settings.dial_atlas_skills
 	defer {
 		home_root = old_home
+		if had_data_env do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
 		state.settings.dial_atlas_memory = old_dial_mem
 		state.settings.dial_atlas_skills = old_dial_sk
 		ledger_reset()
 		_ = pending_proposals_refresh()
+		_ = os.remove_all(root)
 	}
 	home_root = data_d
+	os.set_env("DECKHAND_DATA_DIR", data_d)
 	// Even in Free mode, policies MUST NEVER auto-apply!
 	state.settings.dial_atlas_memory = .Free
 	state.settings.dial_atlas_skills = .Free

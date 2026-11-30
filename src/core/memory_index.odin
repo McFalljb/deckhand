@@ -1519,19 +1519,27 @@ memory_sync_shutdown :: proc() {
 	memory_sync.completed = {}
 	sync.unlock(&memory_sync.mu)
 
+	for d in completed {
+		if d.request_id != 0 {
+			if d.err != "" {
+				emit_event(Finished_Event{request_id = d.request_id, result = fail(d.err)})
+			} else {
+				data := fmt.tprintf(
+					`{{"docs":%d,"chunks":%d,"build_ms":%d,"db_bytes":%d}}`,
+					d.stats.docs, d.stats.chunks, d.stats.build_ms, d.stats.db_bytes,
+				)
+				emit_event(Finished_Event{request_id = d.request_id, result = {ok = true, data = data}})
+			}
+		}
+		delete(d.err, heap)
+	}
+	delete(completed)
 	for w in waiters {
 		if w.request_id != 0 {
 			emit_event(Finished_Event{request_id = w.request_id, result = fail("memory index is shutting down")})
 		}
 	}
 	delete(waiters)
-	for d in completed {
-		if d.request_id != 0 {
-			emit_event(Finished_Event{request_id = d.request_id, result = fail("memory index is shutting down")})
-		}
-		delete(d.err, heap)
-	}
-	delete(completed)
 }
 
 // Resets sync state between tests (shuts down and waits for any active worker first).
@@ -1881,13 +1889,25 @@ memory_sync_enqueue_async :: proc(full: bool, caller_kind: Caller_Kind, request_
 			memory_sync.next_gen += 1
 			memory_sync.pending_gen = memory_sync.next_gen
 		}
-		append(&memory_sync.waiters, Memory_Rebuild_Waiter{
-			request_id   = request_id,
-			caller_kind  = caller_kind,
-			full         = full,
-			notify_toast = notify_toast,
-			target_gen   = memory_sync.pending_gen,
-		})
+		dup_toast := false
+		if request_id == 0 && notify_toast {
+			for &w in memory_sync.waiters {
+				if w.request_id == 0 && w.notify_toast && w.target_gen == memory_sync.pending_gen {
+					if full do w.full = true
+					dup_toast = true
+					break
+				}
+			}
+		}
+		if !dup_toast {
+			append(&memory_sync.waiters, Memory_Rebuild_Waiter{
+				request_id   = request_id,
+				caller_kind  = caller_kind,
+				full         = full,
+				notify_toast = notify_toast,
+				target_gen   = memory_sync.pending_gen,
+			})
+		}
 		sync.unlock(&memory_sync.mu)
 		return ""
 	}

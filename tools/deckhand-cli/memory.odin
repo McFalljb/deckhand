@@ -225,7 +225,8 @@ run_memory :: proc(c: ^Ctx, args: []string) -> int {
 		println_out(c, local_error(name, terr))
 		return 1
 	}
-	result, err := t.call(t, cmd, DEFAULT_TIMEOUT_MS)
+	timeout_ms := name == "memory rebuild" ? 300_000 : DEFAULT_TIMEOUT_MS
+	result, err := t.call(t, cmd, timeout_ms)
 	if err != "" {
 		println_out(c, local_error(name, err))
 		return 1

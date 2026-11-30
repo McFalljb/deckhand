@@ -1065,6 +1065,7 @@ tab_strip :: proc(cs: ^core.Open_Session, w: f32) {
 			}
 			tool_button(.New_Tab)
 			tool_button(.New_Menu, menu.open && menu.target == Menu_Target(Menu_New{}))
+			if core.restart_session_offered(cs) do tool_button(.Restart_Session)
 			if changes_btn_shown do changes_tab_button(cs) // "±": the checkout's changed files (ui_changes.odin; the palette has it too)
 		}
 		left, _ := column_widths()
@@ -1213,6 +1214,7 @@ bar_compact: bool
 // buttons (the search pill as an icon), the agent's button, the gaps.
 top_bar_fixed_w :: proc() -> f32 {
 	w := px(2 * TERM_PAD) + 5 * px(TOOL_BUTTON + SP_1) + px(NEW_MENU_W + SP_1) + bell_extra_w()
+	if core.restart_session_offered(core.cur_view()) do w += px(TOOL_BUTTON + SP_1) // the Restart session button, while offered
 	if deck_btn_shown do w += px(TOOL_BUTTON + SP_1) // the Deck view's button, while it shows
 	if pw := fleet_pill_w(); pw > 0 do w += pw + px(SP_1) // the fleet pill, while it shows
 	if changes_btn_shown do w += changes_button_w(core.cur()) // the "±" button (ui_changes.odin), when it fits

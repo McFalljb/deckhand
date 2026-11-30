@@ -218,6 +218,14 @@ reload_version_outdated :: proc(t: ^Tab) -> bool {
 	return v != "" && t.reload.version != "" && t.reload.version != v
 }
 
+reload_set_note :: proc(t: ^Tab, note: string) {
+	set_note(t, note)
+}
+
+reload_set_version :: proc(t: ^Tab, v: string) {
+	set_version(t, v)
+}
+
 @(private = "file")
 set_note :: proc(t: ^Tab, note: string) {
 	if t.reload.note != note do window_state_changed() // also from ticks, outside commands

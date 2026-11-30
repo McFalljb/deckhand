@@ -75,6 +75,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "open_file"},
 		SEP,
 		{action = "close_tab"},
+		{action = "restart_session"},
 		{action = "close_session"},
 		{action = "reopen_closed_tab"},
 		SEP,

@@ -66,6 +66,13 @@ Close_Session :: struct {
 	ask:      bool `cmd:"ui,omit"`, // always confirm, even with nothing running (the pi tab's × and ⌘W: UI only, not on the wire)
 	comments: Comments_Choice `cmd:"omit,names=comments,codec=comments"`, // its pending comments (comments.odin): ask (the user's close prompt), drop; send is refused
 }
+// Stops an open session's agent process (pi, Claude Code, Codex or Antigravity),
+// waits for it to exit, and starts a fresh process in the same tab on the same
+// conversation while keeping the session's other tabs and split panes intact.
+Restart_Session :: struct {
+	session: u64 `cmd:"omit"`, // 0 = the current session
+	confirm: string `cmd:"omit,red=token"`, // class session_restart
+}
 New_Shell_Tab :: struct {
 	session: u64,
 	cwd:     string `cmd:"omit"`, // where the shell starts: a folder inside a project ("" = the session's folder)
@@ -914,6 +921,7 @@ Command :: union {
 	Mod_Style_Set,
 	Mod_Style_Clear,
 	Set_Mod_Allow_Hide_Rows,
+	Restart_Session,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1352,6 +1360,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		close_session(s.id, caller, caller.kind == .UI ? "user" : "closed")
 		return {ok = true}, true
+	case Restart_Session:
+		return restart_session_apply(cmd, c, caller)
 	case New_Shell_Tab:
 		s := find_session(c.session)
 		if s == nil do return fail("no such session"), false
@@ -2690,6 +2700,9 @@ same_target :: proc(a, b: Command) -> bool {
 	case Close_Session:
 		y, ok := b.(Close_Session)
 		return ok && x.session == y.session
+	case Restart_Session:
+		y, ok := b.(Restart_Session)
+		return ok && x.session == y.session
 	case Quit:
 		y, ok := b.(Quit)
 		ok = ok && x.stop_sessions == y.stop_sessions
@@ -2845,7 +2858,10 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 		prog_summary_free(&tab.prog)
 	}
 	for i := len(state.pending_confirmations) - 1; i >= 0; i -= 1 {
-		if c, is := state.pending_confirmations[i].command.(Close_Session); is && c.session == id do pending_confirmation_remove(i)
+		#partial switch c in state.pending_confirmations[i].command {
+		case Close_Session:   if c.session == id do pending_confirmation_remove(i)
+		case Restart_Session: if c.session == id do pending_confirmation_remove(i)
+		}
 	}
 	delete(s.tabs)
 	session_panes_free(s)

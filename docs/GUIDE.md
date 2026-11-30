@@ -866,9 +866,9 @@ is waiting for you).
   Pin, New session, New job for this project…, Rename…, the session order, Reveal in Finder, Copy
   path and Hide. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Copy
   session info, Send to Atlas, [Peek](#peek) (open sessions that can be peeked), Mark as unread
-  (open sessions; Mark as read when it is), Hide and Close session. Another machine's open
-  session, while that machine is online, offers only Peek and Mark as unread (or read); its
-  other rows have no menu yet.
+  (open sessions; Mark as read when it is), Hide, Restart session and Close session. Another
+  machine's open session, while that machine is online, offers Peek, Mark as unread (or read) and
+  Restart session; its other rows have no menu yet.
 - **To come back to a session later**, use its **…** → **Mark as unread**, or press ⇧⌘U in it
   (Window menu or the palette: the tab you are in, if it is a terminal, else the session's): it
   keeps the finished check mark (the accent) until you look at it again. On another machine's
@@ -1149,6 +1149,15 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   limit); not when pi was not found (code 127: see Troubleshooting). Opening the session again
   (its row, the palette, the bell) restarts it too. If pi cannot start, the tab stays as it was
   and a message says so.
+- **To restart a session's agent process fresh**, click the circular arrow (**Restart session**) in
+  the tab strip, choose **Restart session** from the session's row menu or **File › Restart
+  session**, or run "Restart session" in the palette. Unlike `/reload`, this stops the old agent
+  process (pi, Claude Code, Codex, or Antigravity), waits for it to exit so two processes never
+  write the same session file, and starts a brand-new process on the same conversation so binary
+  updates, extensions, MCP servers, and a refreshed login environment take effect while your other
+  tabs and split panes stay intact. When the agent is idle or already exited (and resumable), it
+  restarts immediately with one click; when it is busy, has background work, or has no saved
+  conversation yet, Deckhand asks you to confirm first.
 - **To close a whole session**, click the pi tab's **×**, the **×** on its row in the Open
   section, its row menu's **Close session**, or the palette's "Close session". This always asks
   first, and says so when its processes are still running. pi's session file stays: you can
@@ -3361,6 +3370,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Add a machine… |  | the add field in Settings › Machines; with Machines over SSH off, its row there, to turn it on |
 | Open file… | ⌘P | the current project's files |
 | Close tab | ⌘W | the pi tab: close the session, asks first; in Atlas: hide the drawer |
+| Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
 | Close session |  | asks first |
 | Reopen closed tab | ⇧⌘T | the last tab you closed yourself: its ×, ⌘W, its menu, File › Close Tab or the palette (up to 10; [To reopen a tab you closed](#tabs)) |
 | Save | ⌘S | an editor tab with unsaved changes |
@@ -3533,6 +3543,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Machines settings… |  | the Settings page, at Machines |
 | Inspect app boxes |  | the app tab's **Inspect**: its boxes and their labels over it |
 | Close tab | ⌘W | close the current (non-pi) tab |
+| Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
 | Close session |  | close the session on screen (asks) |
 | Reopen closed tab | ⇧⌘T | the last tab you closed (its file, address or conversation; a shell: a new one in its folder) |
 | Show changes |  | the Changes tab of the session's checkout |

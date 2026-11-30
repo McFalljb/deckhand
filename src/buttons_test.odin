@@ -150,7 +150,7 @@ buttons_reachable_in_layout :: proc(t: ^testing.T) {
 	// a session open: the tab strip's buttons, every tab's close button
 	core.run_command(core.New_Chat{project_id = state.selected_project}, {kind = .UI})
 	core.run_command(core.New_Shell_Tab{session = core.cur().id}, {kind = .UI})
-	for b in ([]Button{.Toggle_Left, .New_Chat, .Search, .New_Tab, .New_Menu, .Settings, .Toggle_Right}) {
+	for b in ([]Button{.Toggle_Left, .New_Chat, .Search, .New_Tab, .New_Menu, .Restart_Session, .Settings, .Toggle_Right}) {
 		h, found := hit_at(BUTTONS[b].element)
 		testing.expectf(t, found, "%v: not laid out", b)
 		testing.expectf(t, h == Hit(Hit_Button(b)), "%v: a click at its centre hits %v", b, h)

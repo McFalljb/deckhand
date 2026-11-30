@@ -327,6 +327,7 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "add_project", created_id = true},
 	{type = "open_session", created_id = true},
 	{type = "new_chat", created_id = true},
+	{type = "restart_session", created_id = true},
 	{type = "next_needing_you", data_schema = `{"type":"object","properties":{"session":{"type":"integer","minimum":0},"tab_id":{"type":"integer","minimum":0}}}`},
 	{type = "new_shell_tab", created_id = true},
 	{type = "split_pane", created_id = true},

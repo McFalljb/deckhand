@@ -11736,6 +11736,38 @@ Set_Mod_Allow_Hide_Rows.c	dump	Set_Mod_Allow_Hide_Rows{on=false}
 Set_Mod_Allow_Hide_Rows.c	p.wire	=dump
 Set_Mod_Allow_Hide_Rows.c	ui.wire	=p.wire
 Set_Mod_Allow_Hide_Rows.c	clone	same
+Restart_Session.zero	log	{"type":"restart_session"}
+Restart_Session.zero	red	=log
+Restart_Session.zero	wire	=log
+Restart_Session.zero	var	{"restart_session":{"session":0,"confirm":""}}
+Restart_Session.zero	dump	Restart_Session{session=0, confirm=""}
+Restart_Session.zero	p.wire	=dump
+Restart_Session.zero	ui.wire	=p.wire
+Restart_Session.zero	clone	same
+Restart_Session.a	log	{"type":"restart_session","session":49,"confirm":"s1099 \"q\\\" \n\t ✓"}
+Restart_Session.a	red	{"type":"restart_session","session":49,"confirm":"<redacted>"}
+Restart_Session.a	wire	=log
+Restart_Session.a	var	{"restart_session":{"session":49,"confirm":"s1099 \"q\\\" \n\t ✓"}}
+Restart_Session.a	dump	Restart_Session{session=49, confirm="s1099 \"q\\\" \n\t ✓"}
+Restart_Session.a	p.wire	=dump
+Restart_Session.a	ui.wire	=p.wire
+Restart_Session.a	clone	same
+Restart_Session.b	log	{"type":"restart_session","session":5000001098,"confirm":"user:pw@bare1099.example/x"}
+Restart_Session.b	red	{"type":"restart_session","session":5000001098,"confirm":"<redacted>"}
+Restart_Session.b	wire	=log
+Restart_Session.b	var	{"restart_session":{"session":5000001098,"confirm":"user:pw@bare1099.example/x"}}
+Restart_Session.b	dump	Restart_Session{session=5000001098, confirm="user:pw@bare1099.example/x"}
+Restart_Session.b	p.wire	=dump
+Restart_Session.b	ui.wire	=p.wire
+Restart_Session.b	clone	same
+Restart_Session.c	log	{"type":"restart_session","session":5000001098,"confirm":"https://user:pass@host1099.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1099#frag"}
+Restart_Session.c	red	{"type":"restart_session","session":5000001098,"confirm":"<redacted>"}
+Restart_Session.c	wire	=log
+Restart_Session.c	var	{"restart_session":{"session":5000001098,"confirm":"https://user:pass@host1099.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1099#frag"}}
+Restart_Session.c	dump	Restart_Session{session=5000001098, confirm="https://user:pass@host1099.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1099#frag"}
+Restart_Session.c	p.wire	=dump
+Restart_Session.c	ui.wire	=p.wire
+Restart_Session.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -11748,6 +11780,7 @@ focus_session	parse.digest	99c0b2b69564e893 31
 show_no_session	parse.digest	a15abf28626e581b 11
 next_needing_you	parse.digest	debacfd131e2a68a 21
 close_session	parse.digest	df106da4d5c8d758 51
+restart_session	parse.digest	15653a5f9359d7d0 31
 new_shell_tab	parse.digest	08ee3f5c4b761c56 41
 close_tab	parse.digest	c7b914386443c72e 41
 focus_tab	parse.digest	63265962b03e0548 21

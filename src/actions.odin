@@ -279,6 +279,11 @@ ACTIONS := [?]Action {
 		n := core.changes_count(r)
 		return n == 1 ? "1 file" : fmt.tprintf("%d files", n)
 	}},
+	{id = "restart_session", label = "Restart session", make = proc() -> (core.Command, bool) {
+		cs := core.cur_view() // another machine's: restarted there (machine_route.odin)
+		if !core.restart_session_offered(cs) do return nil, false
+		return core.Restart_Session{session = cs.id}, true
+	}},
 	{id = "close_session", label = "Close session", make = proc() -> (core.Command, bool) {
 		cs := core.cur_view() // another machine's: closed there
 		if cs == nil do return nil, false

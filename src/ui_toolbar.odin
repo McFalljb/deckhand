@@ -28,6 +28,7 @@ Button :: enum {
 	Search,
 	New_Tab, // the tab strip's "+": a new shell tab
 	New_Menu, // the chevron beside it: New shell tab / New chat / New session in the project
+	Restart_Session, // the tab strip's circular arrow: restart the session's agent process fresh
 	Bell, // the notification centre (ui_bell.odin)
 	Settings,
 	Toggle_Right,
@@ -51,6 +52,7 @@ BUTTONS := [Button]Button_Info {
 	.Search         = {"search", "palette", .Search},
 	.New_Tab        = {"newshell", "new_shell_tab", .Plus},
 	.New_Menu       = {"newmenu", "", .Chevron_Down},
+	.Restart_Session = {"restartsession", "restart_session", .Refresh},
 	.Bell           = {"bell", "notifications", .Bell}, // drawn by bell_button (its unread count)
 	.Settings       = {"settings", "quick_settings", .Sliders}, // the popover; ⌘, lists the settings files
 	.Toggle_Right   = {"togglepanels", "toggle_right", .Sidebar_Right},
@@ -94,7 +96,7 @@ button_click :: proc(b: Button) {
 		add_project_dialog() // as the Projects header's "+" (ui_sidebar.odin)
 	case .Fleet:
 		fleet_click()
-	case .Toggle_Left, .Search, .New_Tab, .Toggle_Right, .Empty_Close, .Empty_Next, .Deck:
+	case .Toggle_Left, .Search, .New_Tab, .Restart_Session, .Toggle_Right, .Empty_Close, .Empty_Next, .Deck:
 		action_run(BUTTONS[b].action)
 	}
 }

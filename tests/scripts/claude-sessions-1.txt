@@ -88,7 +88,7 @@ wait 200
 # its info (Deckhand's record)
 rclickid sess 0
 eventually
-assert_menurows Pin|New Claude tab here|Rename…|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Close session
+assert_menurows Pin|New Claude tab here|Rename…|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Restart session|Close session
 clickmenu Copy path
 eventually
 assert_clipboard /.claude/projects/-fake/5e551011-1111-4222-8333-444455556666.jsonl

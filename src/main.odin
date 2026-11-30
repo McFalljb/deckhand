@@ -586,6 +586,7 @@ frame :: proc "c" () {
 	}
 
 	editors_frame_begin() // an editor takes hits only where this frame draws it (editor_view.odin)
+	atlas_editors_frame_begin() // embedded Atlas file tabs (ui_atlas_page.odin)
 	annot_frame_begin() // and comment badges where this frame draws them (browser_annotate.odin)
 	draw_begin(w, h)
 	// chrome, the current tab (or Atlas Page), then a tab drag's drop indicator and ghost, the palette, menus, popover, sheet, tooltip
@@ -603,10 +604,15 @@ frame :: proc "c" () {
 			pane_draw(core.session_focused_pane(vs), t, typing) // another machine's: its one pane, a relayed terminal
 		} // else the layout's empty state shows
 	}
-	if at != nil && agent_running() && atlas_page_shown() {
-		if _, _, tw, th, ok := atlas_term_rect(); ok && tw > 0 && th > 0 {
-			term_draw(at)
-			if state.focus_widget == "agent_input" do term_draw_marked(at, ime.marked, ime.caret)
+	if atlas_page_shown() {
+		if at != nil && agent_running() {
+			if _, _, tw, th, ok := atlas_term_rect(); ok && tw > 0 && th > 0 {
+				term_draw(at)
+				if state.focus_widget == "agent_input" do term_draw_marked(at, ime.marked, ime.caret)
+			}
+		}
+		if ed, ex, ey, ew, eh, ok := atlas_file_editor_rect(); ok && ew > 0 && eh > 0 {
+			editor_draw(ed, ex, ey, ew, eh)
 		}
 	}
 	if peek_is_open() {
@@ -1477,6 +1483,15 @@ ime_commit :: proc(text: string) {
 		tf_insert(f, text)
 		if state.focus_widget == "palette" do palette_edited()
 		if state.focus_widget == "sidebar_filter" do attention_keyed = false // typed in: Space is a space again (ui_peek.odin)
+	} else if atlas_page_shown() {
+		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
+			editor_ime_commit(ft.ed, text)
+		} else if atlas_page.tab == .Chat && state.focus_widget == "agent_input" {
+			if t := key_view(); t != nil {
+				core.claude_note_typed(core.key_tab())
+				term_text_input(t, text)
+			}
+		}
 	} else if t := key_view(); t != nil {
 		core.claude_note_typed(core.key_tab())
 		term_text_input(t, text)
@@ -1513,10 +1528,21 @@ ime_os_cancel :: proc() {
 }
 
 // Option starts dead keys (é, ü) in text fields; in a terminal it is Alt.
-ime_option_composes :: proc() -> bool {return state.focus_widget != "" || active_editor() != nil}
+ime_option_composes :: proc() -> bool {
+	if state.focus_widget != "" do return true
+	if atlas_page_shown() do return atlas_active_file() != nil
+	return active_editor() != nil
+}
 
 // The candidate window's anchor: the field caret, else the terminal cursor.
 ime_anchor :: proc() -> [4]f32 {
+	if atlas_page_shown() {
+		if atlas_active_file() != nil do return ime.caret_rect
+		if atlas_page.tab == .Chat && state.focus_widget == "agent_input" {
+			if t := key_view(); t != nil do return {t.cursor_px.x, t.cursor_px.y, font.cell_w, font.cell_h}
+		}
+		return ime.caret_rect
+	}
 	if state.focus_widget == "" {
 		if t := key_view(); t != nil do return {t.cursor_px.x, t.cursor_px.y, font.cell_w, font.cell_h}
 	}

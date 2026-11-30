@@ -319,6 +319,23 @@ ACTIONS := [?]Action {
 		if p == "" do return nil, false
 		return core.Open_File{path = p}, true
 	}},
+	// Self-Improving Harness v2: inspect what applies to the focused tab + Inbox triage palette entries
+	{id = "atlas_applied_to_tab", label = "Atlas: what's applied to this tab", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = atlas_open_applied_to_tab},
+	{id = "atlas_inbox_approve", label = "Atlas Inbox: turn on selected", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {_ = atlas_inbox_triage("approve")}},
+	{id = "atlas_inbox_defer", label = "Atlas Inbox: not now", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {_ = atlas_inbox_triage("defer")}},
+	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: don't suggest again", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {_ = atlas_inbox_triage("dismiss")}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true
@@ -759,18 +776,22 @@ ACTIONS := [?]Action {
 		return core.Save_File{e.tab_id}, true
 	}},
 	{id = "find_in_file", label = "Find in file", keys = "⌘F", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() do return nil, false
 		e := tab_editor()
 		if e == nil || e.refused != "" do return nil, false
 		return core.Set_Focus{"editor_find"}, true
-	}, prepare = proc() {if e := tab_editor(); e != nil do e.bar = .Find}},
+	}, prepare = proc() {if !atlas_page_shown() {if e := tab_editor(); e != nil do e.bar = .Find}}},
 	{id = "goto_line", label = "Go to line…", keys = "⌘L", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() do return nil, false
 		e := tab_editor()
 		if e == nil || e.refused != "" do return nil, false
 		return core.Set_Focus{"editor_goto"}, true
 	}, prepare = proc() {
-		if e := tab_editor(); e != nil {
-			e.bar = .Goto
-			tf_set(&e.find.goto_line, "")
+		if !atlas_page_shown() {
+			if e := tab_editor(); e != nil {
+				e.bar = .Goto
+				tf_set(&e.find.goto_line, "")
+			}
 		}
 	}},
 	{id = "toggle_wrap", label = "Toggle soft wrap", make = proc() -> (core.Command, bool) {

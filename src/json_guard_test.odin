@@ -689,6 +689,11 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/web_http.odin", "web_hello_key", "jg.parse_string", "", ""}, // a browser's first WebSocket message (at most WEB_HELLO_MAX)
 		{"src/core/update.odin", "update_load", "jg.parse", "", ""},
 		{"src/ui_atlas_page.odin", "atlas_overview_refresh", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_proposals_refresh", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_policies_refresh", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_rejections_refresh", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_proposal_toggle_scope", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_policy_suggest_run", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_memory_do_search", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_memory_open_hit", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_ledger_refresh", "jg.parse_string", "custom", ""},

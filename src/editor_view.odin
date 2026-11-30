@@ -534,6 +534,69 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 	return false
 }
 
+// Input for an embedded Editor hosted inside another page (e.g. Atlas file tabs):
+// keys while no Clay text field has focus (with ⌘S saving directly), mouse & wheel inside box_id.
+editor_event_embedded :: proc(e: ^Editor, box_id: clay.ElementId, ev: ^sapp.Event) -> bool {
+	if e == nil do return false
+	#partial switch ev.type {
+	case .KEY_DOWN, .CHAR, .KEY_UP, .CLIPBOARD_PASTED:
+		if state.focus_widget != "" do return false
+		if ev.type == .KEY_DOWN {
+			cmd := ev.modifiers & sapp.MODIFIER_SUPER != 0
+			ctrl := ev.modifiers & sapp.MODIFIER_CTRL != 0
+			// Embedded Atlas file tabs do not host the pane-only find/replace/go-to bars.
+			if (cmd && (ev.key_code == .F || ev.key_code == .L)) || (ctrl && ev.key_code == .G) do return true
+			if cmd && ev.key_code == .S {
+				if err := editor_save(e); err != "" {
+					toast_show(err, err = true)
+				} else {
+					toast_show(fmt.tprintf("Saved %s", filepath.base(e.path)))
+				}
+				app.redraw = true
+				return true
+			}
+		}
+		return editor_key(e, ev)
+	case .MOUSE_DOWN:
+		if !e.area_drawn || !inside(box_id, ev.mouse_x, ev.mouse_y) do return false
+		if ev.mouse_button != .LEFT do return false
+		if e.refused != "" do return true
+		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
+		ime_cancel()
+		ed_click(e, offset_at(e, ev.mouse_x, ev.mouse_y), app.clicks, ev.modifiers & sapp.MODIFIER_SHIFT != 0)
+		e.dragging = true
+		app.redraw = true
+		return true
+	case .MOUSE_MOVE:
+		if !e.dragging do return false
+		if ev.modifiers & sapp.MODIFIER_LMB == 0 {
+			e.dragging = false
+			return false
+		}
+		m := e.area
+		if ev.mouse_y < m.y do editor_scroll_by(e, -m.lh, m.lh, m.cols)
+		if ev.mouse_y > m.y + m.h do editor_scroll_by(e, m.lh, m.lh, m.cols)
+		ed_drag(e, offset_at(e, ev.mouse_x, ev.mouse_y))
+		e.follow = false
+		app.redraw = true
+		return true
+	case .MOUSE_UP:
+		if !e.dragging do return false
+		e.dragging = false
+		return true
+	case .MOUSE_SCROLL:
+		if !e.area_drawn || !inside(box_id, ev.mouse_x, ev.mouse_y) do return false
+		m := e.area
+		dy, dx := ev.scroll_y, ev.scroll_x
+		if ev.modifiers & sapp.MODIFIER_SHIFT != 0 && dx == 0 do dx, dy = dy, 0
+		if dy != 0 do editor_scroll_by(e, -dy * m.lh, m.lh, m.cols)
+		if dx != 0 && !e.wrap do e.scroll_x = max(e.scroll_x - dx * m.cw * 2, 0)
+		app.redraw = true
+		return true
+	}
+	return false
+}
+
 // The metrics keys move by: where e was last drawn; never drawn yet (a key before its first
 // frame), its pane's rect now.
 @(private = "file")

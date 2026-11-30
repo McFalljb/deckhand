@@ -1,10 +1,12 @@
-// Dedicated Atlas Page for desktop web and phone (#191 #8/#12, #192 Step 5).
-// Replaces the narrow desktop slide-out drawer with a full-centre workspace featuring:
+// Dedicated Atlas Page for desktop web and phone (Self-Improving Harness v2 parity).
+// Mirrors the native Atlas Control Center with calm plain-English wording:
 //   - Chat (Atlas terminal, or Start Atlas empty state)
-//   - Changes & Undo (ledger_list, one-click ledger_undo, ledger_check)
-//   - Safety (Safety Dial + master switches labeled local-Mac-only, plus working remote emergency
-//     Pause learning / Pause mods controls)
+//   - Inbox (pending proposals from proposal_list; local-Mac-only approval note)
+//   - Policies (pi-only runtime policies from policy_list; local-Mac-only toggle note)
+//   - Mods (Lua mods from mod_list; remote Disable/Revert, local-Mac-only Approve/Reload)
 //   - Memory (memory_search, memory_open inline expansion, memory_rebuild)
+//   - History & Safety (Emergency Pauses, Safety Dials, Dismissed list from rejection_list,
+//     and Change Log with one-click Undo)
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "./ctx.ts";
@@ -14,7 +16,59 @@ import { TermPane } from "./Term.tsx";
 import { agentName, toggleAtlas } from "./Bars.tsx";
 import { ATLAS_START, atlasNeedsStart } from "./phone.ts";
 
-type AtlasTab = "chat" | "changes" | "safety" | "mods" | "memory";
+type AtlasTab = "chat" | "inbox" | "policies" | "mods" | "memory" | "history";
+
+interface ProposalItem {
+  id: string;
+  kind: "memory" | "skill" | "policy" | string;
+  scope_projects?: string;
+  scope_harnesses?: string;
+  scope_models?: string;
+  summary?: string;
+  why?: string;
+  mem_text?: string;
+  skill_name?: string;
+  skill_description?: string;
+  policy_kind?: string;
+  policy_threshold?: number;
+  check_summary?: string;
+  created_ts?: number;
+}
+
+interface ProposalListData {
+  proposals?: ProposalItem[];
+}
+
+interface PolicyItem {
+  id: string;
+  kind: string;
+  enabled: boolean;
+  threshold: number;
+  max_triggers_per_session: number;
+  scope_projects?: string;
+  scope_harnesses?: string;
+  scope_models?: string;
+  why?: string;
+  nudge_text?: string;
+}
+
+interface PolicyListData {
+  policies?: PolicyItem[];
+}
+
+interface RejectionItem {
+  id: string;
+  signature: string;
+  target_surface?: string;
+  scope_key?: string;
+  summary?: string;
+  reason?: string;
+  created_ts?: number;
+}
+
+interface RejectionListData {
+  entries?: RejectionItem[];
+}
 
 interface ModItem {
   id: string;
@@ -72,6 +126,48 @@ function relTs(ts: number): string {
   return `${Math.floor(d / 86400)}d ago`;
 }
 
+function baseName(p: string): string {
+  const parts = p.split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : p;
+}
+
+function scopeLabel(projects?: string, harnesses?: string, models?: string, piOnly = false): string {
+  const parts: string[] = [];
+  const proj = (projects || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (proj.length) parts.push(`Only: ${proj.map(baseName).join(", ")}`);
+  else parts.push("All projects");
+  const mod = (models || "").trim();
+  if (mod) parts.push(mod);
+  if (piOnly) parts.push("pi only");
+  else if ((harnesses || "").trim()) parts.push((harnesses || "").trim());
+  return parts.join(" · ");
+}
+
+function policyTitle(kind?: string): string {
+  if (kind === "error_streak_redirect") return "Redirect repeated failing tool calls";
+  if (kind === "exact_retry_blocker") return "Break identical retry loops";
+  return kind || "Runtime policy";
+}
+
+function policyWhatChanges(kind?: string, threshold = 3): string {
+  if (kind === "error_streak_redirect") {
+    return `After ${threshold} failing tool calls in a row, Deckhand sends pi a short reminder to step back and try a different approach.`;
+  }
+  if (kind === "exact_retry_blocker") {
+    return `After ${threshold} identical tool calls in a row, Deckhand sends pi a short reminder to inspect the error before retrying.`;
+  }
+  return `Triggers after ${threshold} consecutive events in a pi tab.`;
+}
+
+function proposalTypeLabel(kind: string): string {
+  if (kind === "policy") return "Runtime policy (pi only)";
+  if (kind === "skill") return "Skill";
+  return "Memory note";
+}
+
 export function AtlasSidebarButton({ compact }: { compact?: boolean }) {
   const app = useApp();
   const { store } = app;
@@ -105,7 +201,18 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   const [tab, setTab] = useState<AtlasTab>("chat");
   const [starting, setStarting] = useState(false);
 
-  // Changes & Undo state
+  // Inbox (pending proposals)
+  const [proposals, setProposals] = useState<ProposalItem[]>([]);
+  const [propLoading, setPropLoading] = useState(false);
+  const [propMsg, setPropMsg] = useState("");
+
+  // Policies (pi only)
+  const [policies, setPolicies] = useState<PolicyItem[]>([]);
+  const [polLoading, setPolLoading] = useState(false);
+  const [polMsg, setPolMsg] = useState("");
+
+  // Dismissed patterns + Change Log
+  const [rejections, setRejections] = useState<RejectionItem[]>([]);
   const [changes, setChanges] = useState<LedgerChange[]>([]);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [ledgerMsg, setLedgerMsg] = useState("");
@@ -131,17 +238,50 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   const home = store.session(store.homeSession);
   const homeTab = home ? store.tabs(home.id)[0] : undefined;
 
-  const loadLedger = async () => {
-    setLedgerLoading(true);
-    const r = await app.run({ type: "ledger_list", limit: 50 });
-    setLedgerLoading(false);
+  const loadProposals = async () => {
+    setPropLoading(true);
+    const r = await app.run({ type: "proposal_list" });
+    setPropLoading(false);
     if (!r.ok) {
-      setLedgerMsg(r.error || "Could not load change log");
+      setPropMsg(r.error || "Could not load Inbox suggestions");
       return;
     }
-    const data = (r.data || {}) as LedgerListData;
-    setChanges(Array.isArray(data.changes) ? data.changes : []);
-    setLedgerMsg("");
+    const data = (r.data || {}) as ProposalListData;
+    setProposals(Array.isArray(data.proposals) ? data.proposals : []);
+    setPropMsg("");
+  };
+
+  const loadPolicies = async () => {
+    setPolLoading(true);
+    const r = await app.run({ type: "policy_list" });
+    setPolLoading(false);
+    if (!r.ok) {
+      setPolMsg(r.error || "Could not load runtime policies");
+      return;
+    }
+    const data = (r.data || {}) as PolicyListData;
+    setPolicies(Array.isArray(data.policies) ? data.policies : []);
+    setPolMsg("");
+  };
+
+  const loadHistory = async () => {
+    setLedgerLoading(true);
+    const [lr, rr] = await Promise.all([
+      app.run({ type: "ledger_list", limit: 50 }),
+      app.run({ type: "rejection_list" }),
+    ]);
+    setLedgerLoading(false);
+    if (!lr.ok) {
+      setLedgerMsg(lr.error || "Could not load change log");
+    } else {
+      const data = (lr.data || {}) as LedgerListData;
+      setChanges(Array.isArray(data.changes) ? data.changes : []);
+      setLedgerMsg("");
+    }
+    if (rr.ok) {
+      const rdata = (rr.data || {}) as RejectionListData;
+      setRejections(Array.isArray(rdata.entries) ? rdata.entries : []);
+    }
   };
 
   const loadMods = async () => {
@@ -158,7 +298,9 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   };
 
   useEffect(() => {
-    if (tab === "changes") void loadLedger();
+    if (tab === "inbox") void loadProposals();
+    if (tab === "policies") void loadPolicies();
+    if (tab === "history") void loadHistory();
     if (tab === "mods") void loadMods();
   }, [tab]);
 
@@ -191,7 +333,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     const clean = Number(d.clean ?? 0);
     const oob = Math.max(0, checked - clean);
     app.toast(oob === 0 ? `Integrity OK (${checked} checked)` : `${oob} out-of-band edit(s) found`, oob > 0);
-    await loadLedger();
+    await loadHistory();
   };
 
   const runUndo = async (changeId: number) => {
@@ -203,7 +345,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
       return;
     }
     app.toast(`Reverted change #${changeId}`);
-    await loadLedger();
+    await loadHistory();
   };
 
   const runSearch = async (e?: Event) => {
@@ -292,10 +434,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
           {(
             [
               ["chat", "Chat"],
-              ["changes", "Changes & Undo"],
-              ["safety", "Safety"],
+              ["inbox", "Inbox"],
+              ["policies", "Policies"],
               ["mods", "Mods"],
               ["memory", "Memory"],
+              ["history", "History & Safety"],
             ] as const
           ).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id ? "true" : "false"} class={tab === id ? "on" : ""} onClick={() => setTab(id)}>
@@ -332,41 +475,94 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
           </div>
         ) : null}
 
-        {tab === "changes" ? (
+        {tab === "inbox" ? (
           <div class="atlas-panel-scroll">
             <div class="atlas-panel-bar">
-              <h3>Change Log</h3>
+              <h3>Inbox</h3>
               <span class="spacer" />
-              <button type="button" class="btn small" onClick={() => void checkIntegrity()}>
-                Check Integrity
-              </button>
-              <button type="button" class="btn small" disabled={ledgerLoading} onClick={() => void loadLedger()}>
-                {ledgerLoading ? "Loading…" : "Refresh"}
+              <button type="button" class="btn small" disabled={propLoading} onClick={() => void loadProposals()}>
+                {propLoading ? "Loading…" : "Refresh"}
               </button>
             </div>
-            {ledgerMsg ? <p class="muted small">{ledgerMsg}</p> : null}
-            {changes.length === 0 && !ledgerLoading ? (
-              <p class="muted small">No recorded changes yet. Edits to memory, skills, prompts, and mods will appear here with one-click Undo.</p>
+            <p class="muted small">Turning on, changing scope, or dismissing suggestions requires approval at your Mac.</p>
+            {propMsg ? <p class="muted small">{propMsg}</p> : null}
+            {proposals.length === 0 && !propLoading ? (
+              <div class="atlas-card">
+                {!atlasLearns ? (
+                  <>
+                    <strong>Atlas learns is off</strong>
+                    <p class="muted small">
+                      When turned on at your Mac, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes without your approval at your Mac (unless you set a Safety Dial to Free), and every change has one-click Undo.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <strong>Nothing waiting.</strong>
+                    <p class="muted small">Suggestions for memory notes, skills, and pi runtime policies will appear here for your approval.</p>
+                  </>
+                )}
+              </div>
             ) : (
               <div class="atlas-list">
-                {changes.map((ch) => (
-                  <div key={ch.change_id} class={"atlas-card" + (ch.action === "out_of_band" ? " warn" : "")}>
-                    <div class="atlas-card-row">
-                      <span class={"atlas-tag" + (ch.action === "out_of_band" ? " warn" : "")}>{ch.action === "out_of_band" ? "out of band" : ch.kind}</span>
-                      <strong class="atlas-card-title">{ch.entry_id}</strong>
-                      <span class="spacer" />
-                      <span class="muted small">{relTs(ch.ts)}</span>
-                      {ch.undoable ? (
-                        <button type="button" class="btn primary small" disabled={undoBusy === ch.change_id} onClick={() => void runUndo(ch.change_id)}>
-                          {undoBusy === ch.change_id ? "Undoing…" : "Undo"}
-                        </button>
+                {proposals.map((p) => {
+                  const title = p.kind === "policy" ? p.summary || policyTitle(p.policy_kind) : p.kind === "skill" ? p.skill_name || p.summary || p.id : p.summary || p.mem_text || p.id;
+                  const what =
+                    p.kind === "policy"
+                      ? policyWhatChanges(p.policy_kind, p.policy_threshold || 3)
+                      : p.kind === "skill"
+                        ? p.skill_description || p.summary || ""
+                        : p.mem_text || p.summary || "";
+                  return (
+                    <div key={p.id} class="atlas-card warn">
+                      <div class="atlas-card-row">
+                        <span class="atlas-tag">{proposalTypeLabel(p.kind)}</span>
+                        <strong class="atlas-card-title">{title}</strong>
+                        <span class="spacer" />
+                        {p.created_ts ? <span class="muted small">{relTs(p.created_ts)}</span> : null}
+                      </div>
+                      <div class="small muted">Applies to: {scopeLabel(p.scope_projects, p.scope_harnesses, p.scope_models, p.kind === "policy")}</div>
+                      {p.why ? <div class="small">Why: {p.why}</div> : null}
+                      {what ? <div class="small">What changes: {what}</div> : null}
+                      {p.kind === "policy" ? (
+                        <div class="muted small">Check against past sessions: {p.check_summary || "Not enough recent sessions to check yet."}</div>
                       ) : null}
+                      <div class="muted small">Approve or dismiss in the Deckhand app on your Mac.</div>
                     </div>
-                    <div class="muted small">
-                      #{ch.change_id} · {ch.action} · {ch.who}
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {tab === "policies" ? (
+          <div class="atlas-panel-scroll">
+            <div class="atlas-panel-bar">
+              <h3>Runtime Policies (pi only)</h3>
+              <span class="spacer" />
+              <button type="button" class="btn small" disabled={polLoading} onClick={() => void loadPolicies()}>
+                {polLoading ? "Loading…" : "Refresh"}
+              </button>
+            </div>
+            <p class="muted small">Runtime policies watch pi tabs for error or retry loops with no extra model calls. Turning policies on or off requires approval at your Mac.</p>
+            {polMsg ? <p class="muted small">{polMsg}</p> : null}
+            {policies.length === 0 && !polLoading ? (
+              <p class="muted small">No pi runtime policies active yet.</p>
+            ) : (
+              <div class="atlas-list">
+                {policies.map((p) => (
+                  <div key={p.id} class="atlas-card">
+                    <div class="atlas-card-row">
+                      <span class="atlas-tag">Runtime policy (pi only)</span>
+                      <strong class="atlas-card-title">{policyTitle(p.kind)}</strong>
+                      <span class="atlas-tag">{p.enabled ? "On" : "Off"}</span>
+                      <span class="spacer" />
+                      <span class="muted small">
+                        After {p.threshold}× · cap {p.max_triggers_per_session}/tab
+                      </span>
                     </div>
-                    {ch.why ? <div class="small">{ch.why}</div> : null}
-                    {ch.diff_summary ? <div class="muted small">{ch.diff_summary}</div> : null}
+                    <div class="muted small">Applies to: {scopeLabel(p.scope_projects, "pi", p.scope_models, true)}</div>
+                    <div class="small">{policyWhatChanges(p.kind, p.threshold)}</div>
                   </div>
                 ))}
               </div>
@@ -374,58 +570,16 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
           </div>
         ) : null}
 
-        {tab === "safety" ? (
-          <div class="atlas-panel-scroll">
-            <div class="atlas-card">
-              <h3>Emergency Pauses</h3>
-              <p class="muted small">You can pause Atlas learning or Lua mods immediately from a paired browser or phone. Resuming requires local approval at your Mac.</p>
-              <div class="atlas-btn-row">
-                <button type="button" class={"btn" + (learningPaused ? "" : " primary")} disabled={learningPaused} onClick={() => void pauseLearning()}>
-                  {learningPaused ? "Learning Paused (resume on Mac)" : "Pause Learning"}
-                </button>
-                <button type="button" class={"btn" + (modsPaused ? "" : " primary")} disabled={modsPaused} onClick={() => void pauseMods()}>
-                  {modsPaused ? "Mods Paused (resume on Mac)" : "Pause Mods"}
-                </button>
-              </div>
-            </div>
-
-            <div class="atlas-card">
-              <h3>Safety Dial & Master Switches</h3>
-              <p class="muted small">Local Mac only — view current settings here, change them in the Deckhand app on your Mac.</p>
-              <div class="atlas-kv-list">
-                <div class="atlas-kv">
-                  <span>Atlas learns</span>
-                  <span class="atlas-tag">{atlasLearns ? "ON" : "OFF"}</span>
-                </div>
-                <div class="atlas-kv">
-                  <span>Mods enabled</span>
-                  <span class="atlas-tag">{modsEnabled ? "ON" : "OFF"}</span>
-                </div>
-                <div class="atlas-kv">
-                  <span>Atlas Memory dial</span>
-                  <span class="atlas-tag">{dialMem}</span>
-                </div>
-                <div class="atlas-kv">
-                  <span>Atlas Skills dial</span>
-                  <span class="atlas-tag">{dialSkills}</span>
-                </div>
-                <div class="atlas-kv">
-                  <span>Lua Mods dial</span>
-                  <span class="atlas-tag">{dialMods}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        ) : null}
-
         {tab === "mods" ? (
           <div class="atlas-panel-scroll">
             <div class="atlas-panel-bar">
+              <h3>Lua Mods</h3>
+              <span class="spacer" />
               <button type="button" class="btn small" disabled={modsLoading} onClick={() => void loadMods()}>
                 {modsLoading ? "Loading…" : "Refresh"}
               </button>
-              <span class="muted small">Approving & reloading mods is local-Mac only.</span>
             </div>
+            <p class="muted small">Approving & reloading mods requires approval at your Mac.</p>
             {modsMsg ? <p class="muted small">{modsMsg}</p> : null}
             {mods.length === 0 && !modsLoading ? (
               <p class="muted small">No Lua mods installed yet.</p>
@@ -472,7 +626,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
             </form>
             {memNote ? <p class="muted small">{memNote}</p> : null}
             {!memSearched ? (
-              <p class="muted small">Search Atlas's local FTS5 index across Claude Code, pi, and Codex transcripts, memory notes, and skills.</p>
+              <p class="muted small">Search Atlas's local index across Claude Code, pi, and Codex transcripts, memory notes, and skills.</p>
             ) : memHits.length === 0 && !memBusy ? (
               <p class="muted small">No matching memory hits.</p>
             ) : (
@@ -493,6 +647,110 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {tab === "history" ? (
+          <div class="atlas-panel-scroll">
+            <div class="atlas-card">
+              <h3>Emergency Pauses</h3>
+              <p class="muted small">You can pause Atlas learning or Lua mods immediately from a paired browser or phone. Resuming requires local approval at your Mac.</p>
+              <div class="atlas-btn-row">
+                <button type="button" class={"btn" + (learningPaused ? "" : " primary")} disabled={learningPaused} onClick={() => void pauseLearning()}>
+                  {learningPaused ? "Learning Paused (resume on Mac)" : "Pause Learning"}
+                </button>
+                <button type="button" class={"btn" + (modsPaused ? "" : " primary")} disabled={modsPaused} onClick={() => void pauseMods()}>
+                  {modsPaused ? "Mods Paused (resume on Mac)" : "Pause Mods"}
+                </button>
+              </div>
+            </div>
+
+            <div class="atlas-card">
+              <h3>Safety Dials & Master Switches</h3>
+              <p class="muted small">Local Mac only — view current settings here, change them in the Deckhand app on your Mac.</p>
+              <div class="atlas-kv-list">
+                <div class="atlas-kv">
+                  <span>Atlas learns</span>
+                  <span class="atlas-tag">{atlasLearns ? "ON" : "OFF"}</span>
+                </div>
+                <div class="atlas-kv">
+                  <span>Mods enabled</span>
+                  <span class="atlas-tag">{modsEnabled ? "ON" : "OFF"}</span>
+                </div>
+                <div class="atlas-kv">
+                  <span>Atlas Memory dial</span>
+                  <span class="atlas-tag">{dialMem}</span>
+                </div>
+                <div class="atlas-kv">
+                  <span>Atlas Skills dial</span>
+                  <span class="atlas-tag">{dialSkills}</span>
+                </div>
+                <div class="atlas-kv">
+                  <span>Lua Mods dial</span>
+                  <span class="atlas-tag">{dialMods}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="atlas-panel-bar">
+              <h3>Dismissed Suggestions</h3>
+            </div>
+            {rejections.length === 0 ? (
+              <p class="muted small">Nothing dismissed. Patterns hidden with "Don't suggest this again" appear here (restorable at your Mac).</p>
+            ) : (
+              <div class="atlas-list">
+                {rejections.map((rej) => (
+                  <div key={rej.id} class="atlas-card">
+                    <div class="atlas-card-row">
+                      <span class="atlas-tag">{rej.target_surface || "suggestion"}</span>
+                      <strong class="atlas-card-title">{rej.summary || rej.signature}</strong>
+                      <span class="spacer" />
+                      {rej.created_ts ? <span class="muted small">{relTs(rej.created_ts)}</span> : null}
+                    </div>
+                    {rej.reason ? <div class="muted small">Reason: {rej.reason}</div> : null}
+                    <div class="muted small">Restore in the Deckhand app on your Mac.</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div class="atlas-panel-bar">
+              <h3>Change Log</h3>
+              <span class="spacer" />
+              <button type="button" class="btn small" onClick={() => void checkIntegrity()}>
+                Check Integrity
+              </button>
+              <button type="button" class="btn small" disabled={ledgerLoading} onClick={() => void loadHistory()}>
+                {ledgerLoading ? "Loading…" : "Refresh"}
+              </button>
+            </div>
+            {ledgerMsg ? <p class="muted small">{ledgerMsg}</p> : null}
+            {changes.length === 0 && !ledgerLoading ? (
+              <p class="muted small">No recorded changes yet. Edits to memory, skills, policies, prompts, and mods will appear here with one-click Undo.</p>
+            ) : (
+              <div class="atlas-list">
+                {changes.map((ch) => (
+                  <div key={ch.change_id} class={"atlas-card" + (ch.action === "out_of_band" ? " warn" : "")}>
+                    <div class="atlas-card-row">
+                      <span class={"atlas-tag" + (ch.action === "out_of_band" ? " warn" : "")}>{ch.action === "out_of_band" ? "out of band" : ch.kind}</span>
+                      <strong class="atlas-card-title">{ch.entry_id}</strong>
+                      <span class="spacer" />
+                      <span class="muted small">{relTs(ch.ts)}</span>
+                      {ch.undoable ? (
+                        <button type="button" class="btn primary small" disabled={undoBusy === ch.change_id} onClick={() => void runUndo(ch.change_id)}>
+                          {undoBusy === ch.change_id ? "Undoing…" : "Undo"}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div class="muted small">
+                      #{ch.change_id} · {ch.action} · {ch.who}
+                    </div>
+                    {ch.why ? <div class="small">{ch.why}</div> : null}
+                    {ch.diff_summary ? <div class="muted small">{ch.diff_summary}</div> : null}
+                  </div>
+                ))}
               </div>
             )}
           </div>

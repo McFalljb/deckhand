@@ -1150,3 +1150,52 @@ atlas_control_center_layout_and_right_sidebar :: proc(t: ^testing.T) {
 	_ = ui_layout(1280, AUDIT_H)
 	testing.expect(t, !clay.GetElementData(clay.ID("right")).found, "right sidebar hidden when right_open is false")
 }
+
+@(test)
+atlas_v2_inbox_policy_card_and_file_tab_audit :: proc(t: ^testing.T) {
+	context.allocator = au_reset("")
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	tmp_path := fmt.aprintf("%s/pd-audit-mem-%d.md", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	_ = os.write_entire_file(tmp_path, transmute([]u8)string("# Memory\n- line 1\n"))
+	defer {
+		atlas_file_close_all()
+		state.home_open = false
+		atlas_page.tab = .Chat
+		atlas_page.inbox_selected = 0
+		atlas_page.inbox_expanded = -1
+		tf_set(&atlas_page.sr_field, "")
+		_ = atlas_prop_reset_arena()
+		os.remove(tmp_path)
+	}
+
+	state.layout.left_open = true
+	state.layout.right_open = true
+	state.home_open = true
+	atlas_page.overview.loaded = true
+	atlas_page.tab = .Inbox
+
+	// Audit Inbox with a populated pi runtime policy proposal card
+	a := atlas_prop_reset_arena()
+	append(&atlas_page.proposals, Atlas_Proposal_Row{
+		id               = strings.clone("p-audit-1", a),
+		kind             = strings.clone("policy", a),
+		policy_kind      = strings.clone(core.POLICY_KIND_EXACT_RETRY, a),
+		policy_threshold = 3,
+		scope_projects   = strings.clone("/Users/me/deckhand", a),
+		scope_harnesses  = strings.clone("pi", a),
+		scope_models     = strings.clone("qwen", a),
+		summary          = strings.clone("Break identical retry loops", a),
+		why              = strings.clone("In 4 sessions this week, Qwen repeated the exact same failing command 5 to 8 times in a row.", a),
+		check_summary    = strings.clone("Would have stepped in during 4 of 5 sessions; would not have fired in 26 other recent Qwen sessions.", a),
+	})
+	cmds := ui_layout(1280, AUDIT_H)
+	for b in audit(cmds, "atlas v2 inbox proposal card", 1280) do testing.expectf(t, false, "%s", b)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop", 0)).found, "proposal card laid out")
+
+	// Audit in-Atlas file tab open
+	testing.expect(t, atlas_file_open(tmp_path, "MEMORY.md"), "open file tab in Atlas")
+	fcmds := ui_layout(1280, AUDIT_H)
+	for b in audit(fcmds, "atlas v2 file tab", 1280) do testing.expectf(t, false, "%s", b)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_file_bar")).found, "atlas_file_bar laid out")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_file_ed")).found, "atlas_file_ed laid out")
+}

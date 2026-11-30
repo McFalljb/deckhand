@@ -1486,7 +1486,7 @@ ime_commit :: proc(text: string) {
 	} else if atlas_page_shown() {
 		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
 			editor_ime_commit(ft.ed, text)
-		} else if atlas_page.tab == .Chat {
+		} else if atlas_page.tab == .Chat && state.focus_widget == "agent_input" {
 			if t := key_view(); t != nil {
 				core.claude_note_typed(core.key_tab())
 				term_text_input(t, text)
@@ -1536,14 +1536,14 @@ ime_option_composes :: proc() -> bool {
 
 // The candidate window's anchor: the field caret, else the terminal cursor.
 ime_anchor :: proc() -> [4]f32 {
-	if state.focus_widget == "" {
-		if atlas_page_shown() {
-			if atlas_active_file() != nil do return ime.caret_rect
-			if atlas_page.tab == .Chat {
-				if t := key_view(); t != nil do return {t.cursor_px.x, t.cursor_px.y, font.cell_w, font.cell_h}
-			}
-			return ime.caret_rect
+	if atlas_page_shown() {
+		if atlas_active_file() != nil do return ime.caret_rect
+		if atlas_page.tab == .Chat && state.focus_widget == "agent_input" {
+			if t := key_view(); t != nil do return {t.cursor_px.x, t.cursor_px.y, font.cell_w, font.cell_h}
 		}
+		return ime.caret_rect
+	}
+	if state.focus_widget == "" {
 		if t := key_view(); t != nil do return {t.cursor_px.x, t.cursor_px.y, font.cell_w, font.cell_h}
 	}
 	return ime.caret_rect // a field's caret, or the editor's (editor_draw)

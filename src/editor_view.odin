@@ -545,7 +545,7 @@ editor_event_embedded :: proc(e: ^Editor, box_id: clay.ElementId, ev: ^sapp.Even
 			cmd := ev.modifiers & sapp.MODIFIER_SUPER != 0
 			ctrl := ev.modifiers & sapp.MODIFIER_CTRL != 0
 			// Embedded Atlas file tabs do not host the pane-only find/replace/go-to bars.
-			if (cmd && ev.key_code == .F) || (ctrl && ev.key_code == .G) do return true
+			if (cmd && (ev.key_code == .F || ev.key_code == .L)) || (ctrl && ev.key_code == .G) do return true
 			if cmd && ev.key_code == .S {
 				if err := editor_save(e); err != "" {
 					toast_show(err, err = true)

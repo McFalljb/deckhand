@@ -554,6 +554,112 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_page.tab_scope_filter.active, "Clear button clears tab_scope_filter")
 }
 
+// Round 2 regression:
+// 1) Switching from Memory to Chat in Atlas without "agent_input" focus must NOT route IME commits
+//    or ime_anchor() to the hidden project terminal tab; focusing "agent_input" routes to Atlas's own tab.
+// 2) While Atlas is shown, goto_line (⌘L) and find_in_file (⌘F) must NOT open/focus a hidden project editor bar.
+@(test)
+atlas_ime_chat_no_hidden_leak_and_no_hidden_editor_bars :: proc(t: ^testing.T) {
+	context.allocator = bt_reset()
+	if !testing.expect(t, bt_ui(), "fonts") do return
+
+	@(static) got_proj: [dynamic]u8
+	@(static) got_home: [dynamic]u8
+	clear(&got_proj)
+	clear(&got_home)
+
+	proj_v := new(Term_View, runtime.heap_allocator())
+	term_view_init(proj_v)
+	proj_v.tab_id = 501
+	proj_v.cursor_px = {444, 555}
+	term_views[501] = proj_v
+
+	home_v := new(Term_View, runtime.heap_allocator())
+	term_view_init(home_v)
+	home_v.tab_id = 502
+	home_v.cursor_px = {111, 222}
+	term_views[502] = home_v
+
+	hidden_ed := new(Editor, runtime.heap_allocator())
+	hidden_ed.tab_id = 503
+	hidden_ed.view = .File
+	editors[503] = hidden_ed
+
+	prev_hook := term_view_input_hook
+	prev_caret := ime.caret_rect
+	term_view_input_hook = proc(v: ^Term_View, b: []u8) {
+		if v.tab_id == 501 do append(&got_proj, ..b)
+		if v.tab_id == 502 do append(&got_home, ..b)
+	}
+	defer {
+		term_view_input_hook = prev_hook
+		ime.caret_rect = prev_caret
+		delete_key(&term_views, 501)
+		delete_key(&term_views, 502)
+		delete_key(&editors, 503)
+		term_view_free(proj_v)
+		free(proj_v)
+		term_view_free(home_v)
+		free(home_v)
+		editor_free(hidden_ed)
+		delete(got_proj)
+		delete(got_home)
+		got_proj = nil
+		got_home = nil
+		state.home = 0
+		state.home_open = false
+		state.focus_widget = ""
+		atlas_page.tab = .Chat
+	}
+
+	ps := core.Open_Session{id = 10, project_id = 1, cwd = "/tmp"}
+	append(&ps.tabs, core.Tab{id = 501, kind = core.Shell_Tab{}, has_term = true, status = .Running})
+	append(&ps.tabs, core.Tab{id = 503, kind = core.Editor_Tab{path = "/tmp/a.txt"}, status = .Running})
+	ps.active_tab = 501
+	append(&state.open_sessions, ps)
+	state.current_session = 10
+
+	hs := core.Open_Session{id = 11, cwd = "/tmp"}
+	append(&hs.tabs, core.Tab{id = 502, kind = core.Pi_Tab{}, has_term = true, status = .Running})
+	hs.active_tab = 502
+	append(&state.open_sessions, hs)
+	state.home = 11
+
+	// Open Atlas on Memory (focus_widget == ""), then click Chat tab (still focus_widget == "").
+	state.home_open = true
+	state.focus_widget = ""
+	atlas_page.tab = .Memory
+	atlas_page_click({what = .Tab, idx = int(Atlas_Tab.Chat)})
+	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Chat)
+	testing.expect_value(t, state.focus_widget, "")
+
+	ime.caret_rect = {10, 20, 2, 16}
+	ime_commit("你好")
+	testing.expect_value(t, string(got_proj[:]), "")
+	testing.expect_value(t, string(got_home[:]), "")
+	anchor_unfocused := ime_anchor()
+	testing.expect_value(t, anchor_unfocused, ime.caret_rect)
+
+	// Focusing Atlas's terminal routes IME commit and candidate anchor to Atlas (never hidden project tab).
+	state.focus_widget = "agent_input"
+	ime_commit("你好")
+	testing.expect_value(t, string(got_proj[:]), "")
+	testing.expect_value(t, string(got_home[:]), "你好")
+	anchor_focused := ime_anchor()
+	testing.expect_value(t, anchor_focused.x, f32(111))
+	testing.expect_value(t, anchor_focused.y, f32(222))
+
+	// With a hidden project editor active behind Atlas, goto_line and find_in_file must do nothing.
+	state.open_sessions[0].active_tab = 503
+	state.focus_widget = ""
+	atlas_page.tab = .Inbox
+	action_run("goto_line")
+	action_run("find_in_file")
+	core.inbox_drain()
+	testing.expect_value(t, state.focus_widget, "")
+	testing.expect_value(t, hidden_ed.bar, Editor_Bar.None)
+}
+
 // Review fix: a bare click on a left/right column divider saves nothing (not even the width a
 // small window clamped it to), and dragging the right column divider updates right_width cleanly.
 @(test)

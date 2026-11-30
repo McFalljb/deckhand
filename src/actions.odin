@@ -776,18 +776,22 @@ ACTIONS := [?]Action {
 		return core.Save_File{e.tab_id}, true
 	}},
 	{id = "find_in_file", label = "Find in file", keys = "⌘F", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() do return nil, false
 		e := tab_editor()
 		if e == nil || e.refused != "" do return nil, false
 		return core.Set_Focus{"editor_find"}, true
-	}, prepare = proc() {if e := tab_editor(); e != nil do e.bar = .Find}},
+	}, prepare = proc() {if !atlas_page_shown() {if e := tab_editor(); e != nil do e.bar = .Find}}},
 	{id = "goto_line", label = "Go to line…", keys = "⌘L", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() do return nil, false
 		e := tab_editor()
 		if e == nil || e.refused != "" do return nil, false
 		return core.Set_Focus{"editor_goto"}, true
 	}, prepare = proc() {
-		if e := tab_editor(); e != nil {
-			e.bar = .Goto
-			tf_set(&e.find.goto_line, "")
+		if !atlas_page_shown() {
+			if e := tab_editor(); e != nil {
+				e.bar = .Goto
+				tf_set(&e.find.goto_line, "")
+			}
 		}
 	}},
 	{id = "toggle_wrap", label = "Toggle soft wrap", make = proc() -> (core.Command, bool) {

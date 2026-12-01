@@ -48,6 +48,15 @@ atlas_overview_user_only_and_paths :: proc(t: ^testing.T) {
 	if s, ok := paths["user_md"].(json.String); ok {
 		testing.expect_value(t, string(s), "")
 	}
+	ns, ns_ok := obj["north_star"].(json.Object)
+	if !testing.expect(t, ns_ok, "north_star object") do return
+	testing.expect_value(t, int(ns["sessions_7d"].(json.Integer)), 0)
+	testing.expect_value(t, int(ns["recall_hits_7d"].(json.Integer)), 0)
+	testing.expect_value(t, int(ns["recall_decay_candidates"].(json.Integer)), 0)
+	_, has_err_pct := ns["err_streak_pct_7d"].(json.Float)
+	_, has_retry_pct := ns["retry_streak_pct_7d"].(json.Float)
+	_, has_intr := ns["interrupts_per_session_7d"].(json.Float)
+	testing.expect(t, has_err_pct && has_retry_pct && has_intr, "north_star float rates present")
 
 	// Creating USER.md causes paths.user_md to report its exact path.
 	user_md := fmt.tprintf("%s/memory/USER.md", notes)

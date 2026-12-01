@@ -1835,6 +1835,47 @@ ledger_weekly_kind_stats :: proc(since_ts: i64) -> (stats: [Ledger_Kind]Ledger_K
 	return stats
 }
 
+// Returns the latest recorded ledger timestamp (unix seconds) for each ^mem_... entry ID
+// mentioned in non-baseline memory change summaries (excluding ARCHIVE.md / FORGOTTEN.md).
+@(private = "package")
+ledger_memory_entry_last_ts :: proc(allocator := context.temp_allocator) -> map[string]i64 {
+	out := make(map[string]i64, 32, allocator)
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+
+	for ch in ledger_store.data.changes {
+		if ch.kind != .Memory || ch.action != .Recorded || ch.who == "baseline" do continue
+		if ch.entry_id == "memory:ARCHIVE.md" || ch.entry_id == "memory:FORGOTTEN.md" do continue
+		rest := ch.diff_summary
+		for {
+			idx := strings.index(rest, "^mem_")
+			if idx < 0 do break
+			start := idx + 1 // points at "mem_"
+			end := start + 4
+			for end < len(rest) {
+				c := rest[end]
+				if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+					end += 1
+				} else {
+					break
+				}
+			}
+			cand := rest[start:end]
+			if memory_id_ok(cand) {
+				if prev, has := out[cand]; has {
+					if ch.ts > prev do out[cand] = ch.ts
+				} else {
+					out[strings.clone(cand, allocator)] = ch.ts
+				}
+			}
+			if end >= len(rest) do break
+			rest = rest[end:]
+		}
+	}
+	return out
+}
+
 // ---- command handlers ----
 
 apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {

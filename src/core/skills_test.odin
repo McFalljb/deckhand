@@ -1481,3 +1481,120 @@ skills_snapshot_detects_external_fix_to_missing_or_malformed_skill_md :: proc(t:
 	}
 	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 3)
 }
+
+@(test)
+memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "recall-p12")
+	defer sk_env_end(&env)
+	exposure_log_reset("")
+	state.settings.prompt_recall_enabled = true
+
+	ui_caller := Caller{kind = .UI}
+	proj_root, perr := os.make_directory_temp("", "deckhand-p12-proj-*", context.temp_allocator)
+	testing.expectf(t, perr == nil, "make proj temp dir: %v", perr)
+	defer os.remove_all(proj_root)
+	proj_dir := fmt.tprintf("%s/proj-telemetry", proj_root)
+	os.make_directory_all(fmt.tprintf("%s/.git", proj_dir))
+	real_proj := fs_real(proj_dir)
+	if real_proj == "" do real_proj = proj_dir
+
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.projects, Project{id = 77, name = "proj-telemetry", cwd = real_proj})
+	tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs, Tab{id = 771, kind = Claude_Tab{harness = .Claude}})
+	append(&state.open_sessions, Open_Session{id = 77, project_id = 77, pi_session_id = "sess-p12-abc", cwd = real_proj, agent = .Claude, tabs = tabs})
+	panel_caller := Caller{kind = .Panel, tab_id = 771}
+
+	// 1. Add a typed Recall memory and capture its stable ^mem_... ID.
+	r_mem := run_command(Memory_Write{
+		op      = "add",
+		target  = "recall",
+		kind    = "lesson",
+		project = "proj-telemetry",
+		text    = "Run obsidian_schema_verify before applying migrations",
+	}, ui_caller)
+	d_mem := sk_parse_data(t, r_mem)
+	stable_id := sk_str(d_mem, "id")
+	testing.expect(t, memory_id_ok(stable_id), fmt.tprintf("expected valid stable mem_id, got %q", stable_id))
+
+	// 2. Plant a legacy untagged Recall bullet (no <!-- ^mem_... -->) to verify chunk_id fallback.
+	legacy_path := fmt.tprintf("%s/memory/recall/fact.md", env.notes)
+	os.make_directory_all(fmt.tprintf("%s/memory/recall", env.notes))
+	_ = os.write_entire_file(legacy_path, transmute([]u8)string("- Legacy untagged cobalt_legacy_fallback_88 bullet\n"))
+
+	// 3. Add a project-scoped skill (not exported globally!) so memory_recall must emit its SKILL.md path.
+	r_sk := run_command(Skill_Write{
+		op             = "add",
+		name           = "scoped-telemetry-skill",
+		description    = "Verify prism_telemetry_pipeline health checks cleanly",
+		body           = SK_GOOD_BODY,
+		scope_projects = real_proj,
+	}, ui_caller)
+	testing.expectf(t, r_sk.ok, "add scoped skill: %s", r_sk.error)
+
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
+
+	// 4. Recall typed memory with trigger="post_tool_error":
+	//    Must emit [mem:<stable_id>] (NOT SQLite chunk_id) and log exposure with ZERO prompt text!
+	secret_prompt := "obsidian_schema_verify migrations UNIQUE_PROMPT_DO_NOT_LOG_991"
+	r_rec_mem := run_command(Memory_Recall{
+		prompt  = secret_prompt,
+		limit   = 3,
+		trigger = "post_tool_error",
+	}, panel_caller)
+	d_rec_mem := sk_parse_data(t, r_rec_mem)
+	ctx_mem := sk_str(d_rec_mem, "context")
+	expected_tag := fmt.tprintf("[mem:%s]", stable_id)
+	testing.expectf(t, strings.contains(ctx_mem, expected_tag), "expected stable tag %s in context, got: %s", expected_tag, ctx_mem)
+	hits_mem, hm_ok := d_rec_mem["hits"].(json.Array)
+	if testing.expect(t, hm_ok && len(hits_mem) >= 1, "expected memory recall hit") {
+		testing.expect_value(t, sk_str(hits_mem[0].(json.Object), "id"), stable_id)
+	}
+
+	// 5. Recall legacy untagged bullet -> falls back to [mem:<chunk_id>] cleanly.
+	r_rec_leg := run_command(Memory_Recall{
+		prompt = "cobalt_legacy_fallback_88 bullet",
+		limit  = 3,
+	}, panel_caller)
+	d_rec_leg := sk_parse_data(t, r_rec_leg)
+	ctx_leg := sk_str(d_rec_leg, "context")
+	testing.expectf(t, strings.contains(ctx_leg, "[mem:") && strings.contains(ctx_leg, "cobalt_legacy_fallback_88"), "legacy fallback recall failed: %s", ctx_leg)
+
+	// 6. Recall project-scoped skill with trigger="pre_tool_use":
+	//    Must emit [skill:scoped-telemetry-skill] (<path/SKILL.md>) <desc> within 600 chars!
+	r_rec_sk := run_command(Memory_Recall{
+		prompt  = "prism_telemetry_pipeline health checks",
+		limit   = 3,
+		trigger = "pre_tool_use",
+	}, panel_caller)
+	d_rec_sk := sk_parse_data(t, r_rec_sk)
+	ctx_sk := sk_str(d_rec_sk, "context")
+	testing.expect(t, len(ctx_sk) <= MEMORY_RECALL_MAX_CHARS, fmt.tprintf("exceeded 600 chars: %d", len(ctx_sk)))
+	testing.expectf(t, strings.contains(ctx_sk, "[skill:scoped-telemetry-skill] ("), "expected skill path pointer in context, got: %s", ctx_sk)
+	testing.expectf(t, strings.contains(ctx_sk, "scoped-telemetry-skill/SKILL.md)"), "expected SKILL.md path in context, got: %s", ctx_sk)
+	testing.expectf(t, strings.contains(ctx_sk, "prism_telemetry_pipeline"), "expected skill description after path, got: %s", ctx_sk)
+
+	// 7. Verify exposure log recorded stable_id (post_tool_error), legacy fallback (prompt), and skill slug (pre_tool_use),
+	//    with ZERO prompt text leaked into memory-exposures.jsonl!
+	stats_7, total_7 := exposure_log_stats(7, context.temp_allocator)
+	testing.expect_value(t, total_7, 3)
+	testing.expect_value(t, stats_7[stable_id].hits, 1)
+	testing.expect_value(t, stats_7[stable_id].kind, "memory")
+	testing.expect_value(t, stats_7["scoped-telemetry-skill"].hits, 1)
+	testing.expect_value(t, stats_7["scoped-telemetry-skill"].kind, "skill")
+
+	raw_log, rerr := os.read_entire_file(exposure_log_path(context.temp_allocator), context.temp_allocator)
+	testing.expectf(t, rerr == nil, "read exposure log: %v", rerr)
+	log_str := string(raw_log)
+	testing.expect(t, !strings.contains(log_str, "UNIQUE_PROMPT_DO_NOT_LOG_991"), "prompt text must NEVER appear in exposure log")
+	testing.expect(t, strings.contains(log_str, `"trigger":"post_tool_error"`), "post_tool_error trigger recorded")
+	testing.expect(t, strings.contains(log_str, `"trigger":"pre_tool_use"`), "pre_tool_use trigger recorded")
+	testing.expect(t, strings.contains(log_str, `"trigger":"prompt"`), "default prompt trigger recorded")
+	testing.expect(t, strings.contains(log_str, `"session_id":"sess-p12-abc"`), "session_id recorded")
+}

@@ -56,6 +56,9 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	rev_cb := review_check_circuit_breaker(apply_pause = false)
 	mod_cb := mod_check_circuit_breaker(apply_pause = false)
 	synth_last_ts, synth_eligible, synth_active := synth_overview_stats()
+	ns_w7, _ := curator_query_north_star_sessions()
+	_, recall_hits_7d := exposure_log_stats(7, context.temp_allocator)
+	decay_cands := curator_scan_recall_decay_candidates(0, context.temp_allocator)
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	user_md := ""
@@ -83,6 +86,8 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		mod_cb.tripped, mod_cb.undo_rate, mod_cb.total_agent_changes, mod_cb.reverted_changes)
 	fmt.sbprintf(&b, `,"memory":{{"indexing":%v,"docs":%d,"chunks":%d,"db_bytes":%d}}`,
 		indexing, docs, chunks, db_bytes)
+	fmt.sbprintf(&b, `,"north_star":{{"sessions_7d":%d,"err_streak_pct_7d":%.2f,"retry_streak_pct_7d":%.2f,"interrupts_per_session_7d":%.4f,"recall_hits_7d":%d,"recall_decay_candidates":%d}}`,
+		ns_w7.sessions, ns_w7.err_streak_pct, ns_w7.retry_streak_pct, ns_w7.interrupts_per_session, recall_hits_7d, len(decay_cands))
 	fmt.sbprintf(&b, `,"synthesis_last_ts":%d,"synthesis_eligible_clusters":%d,"synthesis_active":%v`,
 		synth_last_ts, synth_eligible, synth_active)
 	strings.write_string(&b, `,"paths":{"user_md":`)

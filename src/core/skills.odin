@@ -75,6 +75,7 @@ Memory_Recall :: struct {
 	limit:      int    `cmd:"omit,nonneg"`,
 	model:      string `cmd:"omit"`,
 	harness:    string `cmd:"omit"`,
+	trigger:    string `cmd:"omit"`,
 }
 
 // ---- constants & runtime state ----
@@ -2032,16 +2033,39 @@ memory_recall_passes_precision_gate :: proc(text: string, meaningful: []string) 
 }
 
 @(private = "file")
-memory_recall_best_line :: proc(body: string, meaningful: []string) -> string {
+memory_extract_stable_id :: proc(line: string) -> string {
+	if e, ok := memory_parse_entry_line(line); ok && e.id != "" {
+		return e.id
+	}
+	marker := "<!-- ^"
+	mi := strings.last_index(line, marker)
+	if mi < 0 do return ""
+	after := line[mi + len(marker):]
+	end_mi := strings.index(after, "-->")
+	if end_mi <= 0 do return ""
+	id := strings.trim_space(after[:end_mi])
+	return memory_id_ok(id) ? id : ""
+}
+
+@(private = "file")
+memory_recall_best_line :: proc(body: string, meaningful: []string) -> (best_text: string, mem_id: string) {
 	lines := strings.split_lines(body, context.temp_allocator)
 	best := ""
+	best_id := ""
 	best_hits := -1
 	for raw_l in lines {
 		lt := strings.trim_space(raw_l)
 		if lt == "" || strings.has_prefix(lt, "#") do continue
 		candidate := lt
+		cand_id := ""
 		if e, ok := memory_parse_entry_line(lt); ok && e.text != "" {
 			candidate = e.text
+			cand_id = e.id
+		} else if id := memory_extract_stable_id(lt); id != "" {
+			cand_id = id
+			if mi := strings.last_index(lt, "<!-- ^"); mi > 0 {
+				candidate = strings.trim_space(lt[:mi])
+			}
 		}
 		candidate = scope_strip_inline_tags(candidate, context.temp_allocator)
 		if candidate == "" do continue
@@ -2049,10 +2073,49 @@ memory_recall_best_line :: proc(body: string, meaningful: []string) -> string {
 		if hits > best_hits {
 			best_hits = hits
 			best = candidate
+			best_id = cand_id
 		}
 	}
-	if best == "" do return scope_strip_inline_tags(body, context.temp_allocator)
-	return best
+	if best == "" do return scope_strip_inline_tags(body, context.temp_allocator), memory_extract_stable_id(body)
+	return best, best_id
+}
+
+@(private = "file")
+memory_recall_compact_skill_path :: proc(abs_path, rel_path: string) -> string {
+	if abs_path == "" || !os.is_file(abs_path) do return ""
+	disp := abs_path
+	if home := os.get_env("HOME", context.temp_allocator); home != "" {
+		h := strings.trim_right(home, "/")
+		if h != "" && strings.has_prefix(disp, fmt.tprintf("%s/", h)) {
+			disp = fmt.tprintf("~/%s", disp[len(h) + 1:])
+		} else if real_h := fs_real(h); real_h != "" {
+			rh := strings.trim_right(real_h, "/")
+			if rh != "" && strings.has_prefix(disp, fmt.tprintf("%s/", rh)) {
+				disp = fmt.tprintf("~/%s", disp[len(rh) + 1:])
+			}
+		}
+	}
+	// Never truncate a path mid-filename; fall back to compact rel_path if abs path is too long.
+	if len(disp) > 120 && rel_path != "" {
+		disp = rel_path
+	}
+	return memory_recall_clean_snippet(disp, 120)
+}
+
+@(private = "file")
+memory_recall_normalize_trigger :: proc(raw: string) -> string {
+	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	if s == "" do return "prompt"
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			strings.write_byte(&b, c)
+			if strings.builder_len(b) >= 32 do break
+		}
+	}
+	out := strings.to_string(b)
+	return out != "" ? out : "prompt"
 }
 
 @(private = "file")
@@ -2128,23 +2191,33 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	// Build strict allow-list of candidate skills (scanned, non-archived, passing scope_matches)
 	// BEFORE scoring/budgeting. Any skill missing from disk, malformed, archived, or out of scope
 	// is excluded fail-closed even if a stale FTS row exists.
-	skill_descs := make(map[string]string, 16, context.temp_allocator)
+	Skill_Recall_Info :: struct {
+		desc:     string,
+		abs_path: string,
+		rel_path: string,
+	}
+	skill_infos := make(map[string]Skill_Recall_Info, 16, context.temp_allocator)
 	sync.lock(&skills_mu)
 	all_skills, _ := skills_scan_all_locked(context.temp_allocator)
 	sync.unlock(&skills_mu)
 	for rec in all_skills {
 		if rec.effective_status == "archived" do continue
 		if !scope_matches(rec.meta.scope, caller_scope.project_root, caller_scope.harness, caller_scope.model) do continue
-		skill_descs[rec.meta.name] = rec.meta.description
+		skill_infos[rec.meta.name] = Skill_Recall_Info{
+			desc     = rec.meta.description,
+			abs_path = rec.abs_path,
+			rel_path = rec.rel_path,
+		}
 	}
 
 	Recall_Hit :: struct {
-		id:      string,
-		kind:    string,
-		title:   string,
-		snippet: string,
-		score:   f64,
-		tag:     string,
+		id:          string,
+		exposure_id: string,
+		kind:        string,
+		title:       string,
+		snippet:     string,
+		score:       f64,
+		tag:         string,
 	}
 
 	run_recall_query :: proc(
@@ -2156,7 +2229,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		scope_proj_tag: string,
 		raw_proj_tag: string,
 		caller_scope: Caller_Runtime_Scope,
-		skill_descs: map[string]string,
+		skill_infos: map[string]Skill_Recall_Info,
 		limit: int,
 	) -> []Recall_Hit {
 		stmt, perr := sq.prepare(db, `
@@ -2205,48 +2278,68 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 			}
 
 			dedup_key := cid
+			hit_id := cid
+			exp_id := cid
 			tag := ""
 			disp_title := memory_sanitize_title(title)
 			snip := ""
 			if kind == "skill" {
 				slug := memory_recall_skill_slug_from_title(title)
 				if slug == "" do continue
-				desc, allowed := skill_descs[slug]
+				info, allowed := skill_infos[slug]
 				if !allowed do continue
 				dedup_key = fmt.tprintf("skill:%s", slug)
 				if seen_keys[dedup_key] do continue
-				gate_text := desc != "" ? fmt.tprintf("%s %s", slug, desc) : fmt.tprintf("%s %s", slug, body)
+				gate_text := info.desc != "" ? fmt.tprintf("%s %s", slug, info.desc) : fmt.tprintf("%s %s", slug, body)
 				if !memory_recall_passes_precision_gate(gate_text, meaningful) do continue
 				tag = fmt.tprintf("[skill:%s]", slug)
 				disp_title = slug
-				snip = memory_recall_clean_snippet(desc != "" ? desc : body, MEMORY_RECALL_SNIPPET_MAX_CHARS)
+				exp_id = slug
+				raw_desc := info.desc != "" ? info.desc : body
+				path_ptr := memory_recall_compact_skill_path(info.abs_path, info.rel_path)
+				if path_ptr != "" {
+					path_prefix := fmt.tprintf("(%s) ", path_ptr)
+					desc_budget := MEMORY_RECALL_SNIPPET_MAX_CHARS - len(path_prefix)
+					if desc_budget >= 24 {
+						desc_snip := memory_recall_clean_snippet(raw_desc, desc_budget)
+						snip = desc_snip != "" ? fmt.tprintf("%s%s", path_prefix, desc_snip) : strings.trim_space(path_prefix)
+					} else {
+						snip = memory_recall_clean_snippet(raw_desc, MEMORY_RECALL_SNIPPET_MAX_CHARS)
+					}
+				} else {
+					snip = memory_recall_clean_snippet(raw_desc, MEMORY_RECALL_SNIPPET_MAX_CHARS)
+				}
 			} else {
-				if seen_keys[dedup_key] do continue
-				src_text := memory_recall_best_line(body, meaningful)
+				src_text, stable_id := memory_recall_best_line(body, meaningful)
 				if !memory_recall_passes_precision_gate(src_text, meaningful) do continue
-				tag = fmt.tprintf("[mem:%s]", cid)
+				hit_id = stable_id != "" ? stable_id : cid
+				exp_id = hit_id
+				dedup_key = fmt.tprintf("mem:%s", hit_id)
+				if seen_keys[dedup_key] do continue
+				tag = fmt.tprintf("[mem:%s]", hit_id)
 				snip = memory_recall_clean_snippet(src_text, MEMORY_RECALL_SNIPPET_MAX_CHARS)
 			}
 			if snip == "" do continue
 			seen_keys[dedup_key] = true
 
 			append(&hits, Recall_Hit{
-				id      = cid,
-				kind    = kind,
-				title   = disp_title,
-				snippet = snip,
-				score   = score,
-				tag     = tag,
+				id          = hit_id,
+				exposure_id = exp_id,
+				kind        = kind,
+				title       = disp_title,
+				snippet     = snip,
+				score       = score,
+				tag         = tag,
 			})
 		}
 		return hits[:]
 	}
 
 	expr_and := memory_fts_expr(tokens, use_or = false)
-	hits := run_recall_query(db, expr_and, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_descs, limit)
+	hits := run_recall_query(db, expr_and, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_infos, limit)
 	if len(hits) == 0 && len(tokens) > 1 {
 		expr_or := memory_fts_expr(tokens, use_or = true)
-		hits = run_recall_query(db, expr_or, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_descs, limit)
+		hits = run_recall_query(db, expr_or, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_infos, limit)
 	}
 	if len(hits) == 0 {
 		return memory_recall_empty_result(), false
@@ -2287,6 +2380,18 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	strings.write_string(&cb, suffix)
 	ctx := strings.to_string(cb)
 	chars := utf8.rune_count_in_string(ctx)
+
+	// Record privacy-safe exposure telemetry for every actually-injected recall hit.
+	session_id := ""
+	if s != nil {
+		session_id = s.pi_session_id != "" ? s.pi_session_id : fmt.tprintf("session:%d", s.id)
+	} else if caller.tab_id != 0 {
+		session_id = fmt.tprintf("tab:%d", caller.tab_id)
+	}
+	trigger := memory_recall_normalize_trigger(c.trigger)
+	for h in included {
+		_ = exposure_log_record(h.exposure_id, h.kind, session_id, caller_scope.harness, caller_scope.project_root, trigger)
+	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"ok":true,"context":`)

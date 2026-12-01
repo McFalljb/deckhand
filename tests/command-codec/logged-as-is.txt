@@ -143,6 +143,7 @@ Memory_Loaded.model
 Memory_Open.id
 Memory_Recall.harness
 Memory_Recall.model
+Memory_Recall.trigger
 Memory_Search.account
 Memory_Search.harness
 Memory_Search.kind

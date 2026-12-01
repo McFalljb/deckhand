@@ -155,7 +155,7 @@ stats_record_interrupt :: proc(acc: ^Session_Stats_Acc) {
 }
 
 // Detects JSON-style `"exit_code": N` (nonzero) in Codex tool outputs alongside review_output_looks_error.
-@(private = "file")
+@(private = "package")
 stats_codex_output_looks_error :: proc(out_text: string) -> bool {
 	if out_text == "" do return false
 	if review_output_looks_error(out_text) do return true
@@ -1481,6 +1481,460 @@ codex_user_boilerplate :: proc(txt: string) -> bool {
 	return false
 }
 
+// ---- Codex managed skill usage extraction helpers ----
+
+@(private = "file")
+CODEX_MAX_USED_SKILLS :: 32
+
+@(private = "file")
+codex_append_unique_slug :: proc(dst: ^[dynamic]string, slug: string, alloc: runtime.Allocator) {
+	if len(dst^) >= CODEX_MAX_USED_SKILLS || !skill_name_ok(slug) do return
+	for ex in dst^ {
+		if ex == slug do return
+	}
+	append(dst, strings.clone(slug, alloc))
+}
+
+@(private = "file")
+codex_is_path_left_delim :: proc(c: u8) -> bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '"', '\'', '`', '(', '[', '{', '=', ':', ',', ';':
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+codex_is_path_right_delim :: proc(c: u8) -> bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '"', '\'', '`', ')', ']', '}', ',', ';', '&', '|', '>', '<', ':', '\\':
+		return true
+	}
+	return false
+}
+
+// Extracts validated Deckhand-managed skill slugs strictly under `<notes_root>/skills/<slug>/SKILL.md`
+// or `<harness-skills>/codex/<slug>/SKILL.md`. Rejects arbitrary repo `skills/`, wrong harnesses,
+// and any path traversal (`..`). Handles spaces in macOS paths (e.g. "Application Support").
+@(private = "file")
+codex_extract_managed_skill_reads :: proc(text: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
+	if text == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
+	for root in roots {
+		if root == "" do continue
+		needle := fmt.tprintf("%s/", root)
+		pos := 0
+		for pos < len(text) && len(dst^) < CODEX_MAX_USED_SKILLS {
+			rel := strings.index(text[pos:], needle)
+			if rel < 0 do break
+			idx := pos + rel
+			pos = idx + len(needle)
+
+			if idx > 0 && !codex_is_path_left_delim(text[idx - 1]) do continue
+			after := text[idx + len(needle):]
+			slash := strings.index_byte(after, '/')
+			if slash <= 0 do continue
+			slug := after[:slash]
+			if !skill_name_ok(slug) do continue
+			tail := after[slash + 1:]
+			if len(tail) < 8 || !strings.equal_fold(tail[:8], "SKILL.md") do continue
+			if len(tail) > 8 && !codex_is_path_right_delim(tail[8]) do continue
+			codex_append_unique_slug(dst, slug, alloc)
+		}
+	}
+}
+
+// Extracts exact `$<slug>` skill invocations from non-boilerplate Codex user messages.
+// Skips fenced code blocks, inline backtick code spans, and shell code/loop contexts (e.g.
+// `for x in $slug`, `echo $slug`, `export X=$slug`). Downstream recording also verifies the slug
+// actually exists under <notes_root>/skills/<slug>/SKILL.md.
+@(private = "file")
+codex_extract_dollar_skill_invocations :: proc(txt: string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
+	if txt == "" || len(dst^) >= CODEX_MAX_USED_SKILLS do return
+
+	in_fence := false
+	fence_marker := ""
+	for raw_line in strings.split_lines(txt, context.temp_allocator) {
+		if len(dst^) >= CODEX_MAX_USED_SKILLS do break
+		t := strings.trim_space(raw_line)
+		if !in_fence && (strings.has_prefix(t, "```") || strings.has_prefix(t, "~~~")) {
+			in_fence = true
+			fence_marker = t[:3]
+			continue
+		}
+		if in_fence {
+			if strings.has_prefix(t, fence_marker) {
+				in_fence = false
+				fence_marker = ""
+			}
+			continue
+		}
+
+		// Strip inline backtick code spans on this line before scanning for `$<slug>`.
+		i := 0
+		for i < len(raw_line) && len(dst^) < CODEX_MAX_USED_SKILLS {
+			if raw_line[i] == '`' {
+				open_end := i
+				for open_end < len(raw_line) && raw_line[open_end] == '`' do open_end += 1
+				ticks := open_end - i
+				close_start := -1
+				k := open_end
+				for k < len(raw_line) {
+					if raw_line[k] == '`' {
+						re := k
+						for re < len(raw_line) && raw_line[re] == '`' do re += 1
+						if re - k == ticks {
+							close_start = k
+							break
+						}
+						k = re
+						continue
+					}
+					k += 1
+				}
+				if close_start >= 0 {
+					i = close_start + ticks
+				} else {
+					i = open_end
+				}
+				continue
+			}
+			if raw_line[i] != '$' {
+				i += 1
+				continue
+			}
+			if i > 0 {
+				prev := raw_line[i - 1]
+				switch prev {
+				case ' ', '\t', '(', '[', '{', '"', '\'', ',', ';', ':':
+				case:
+					i += 1
+					continue
+				}
+			}
+
+			// Skip shell code/loop contexts immediately preceding `$<slug>` on this line.
+			// Bound the lowercased window to <= 24 bytes so huge minified lines stay linear.
+			trim_end := i
+			for trim_end > 0 && (raw_line[trim_end - 1] == ' ' || raw_line[trim_end - 1] == '\t') {
+				trim_end -= 1
+			}
+			win_start := max(0, trim_end - 24)
+			for win_start < trim_end && (raw_line[win_start] & 0xC0) == 0x80 {
+				win_start += 1
+			}
+			before_low := strings.to_lower(raw_line[win_start:trim_end], context.temp_allocator)
+			is_shell_ctx := false
+			if strings.has_suffix(before_low, "=") || strings.has_suffix(before_low, "echo") ||
+			   strings.has_suffix(before_low, "printf") || strings.has_suffix(before_low, "export") ||
+			   strings.has_suffix(before_low, "test") || strings.has_suffix(before_low, "[") ||
+			   strings.has_suffix(before_low, "[[") {
+				is_shell_ctx = true
+			} else if strings.has_suffix(before_low, " in") && strings.contains(before_low, "for ") {
+				is_shell_ctx = true
+			}
+
+			j := i + 1
+			has_alpha := false
+			for j < len(raw_line) {
+				c := raw_line[j]
+				if c >= 'a' && c <= 'z' {
+					has_alpha = true
+					j += 1
+				} else if (c >= '0' && c <= '9') || c == '-' || c == '_' {
+					j += 1
+				} else {
+					break
+				}
+			}
+			if !is_shell_ctx && j > i + 1 && has_alpha {
+				right_ok := j == len(raw_line)
+				if !right_ok {
+					switch raw_line[j] {
+					case ' ', '\t', '.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'':
+						right_ok = true
+					}
+				}
+				// Reject `for ... in $slug; do` style shell loops even if `for` had extra words.
+				if right_ok && j < len(raw_line) {
+					k := j
+					for k < len(raw_line) && (raw_line[k] == ' ' || raw_line[k] == '\t') {
+						k += 1
+					}
+					if k < len(raw_line) && raw_line[k] == ';' {
+						after_low := strings.to_lower(raw_line[k:min(len(raw_line), k + 8)], context.temp_allocator)
+						if strings.has_prefix(after_low, "; do") || strings.has_prefix(after_low, ";do") {
+							right_ok = false
+						}
+					}
+				}
+				if right_ok {
+					slug := raw_line[i + 1:j]
+					if skill_name_ok(slug) {
+						codex_append_unique_slug(dst, slug, alloc)
+					}
+				}
+			}
+			i = max(j, i + 1)
+		}
+	}
+}
+
+@(private = "file")
+codex_tool_kind_for_skill_read :: proc(tool_name: string) -> (is_read: bool, is_shell: bool) {
+	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
+	switch tn {
+	case "read", "read_file", "view_file", "open_file", "memory_read":
+		return true, false
+	case "shell", "shell_command", "exec_command", "local_shell", "bash", "container.exec":
+		return false, true
+	}
+	return false, false
+}
+
+@(private = "file")
+codex_is_ascii_digits :: proc(s: string) -> bool {
+	if len(s) == 0 do return false
+	for i in 0 ..< len(s) {
+		if s[i] < '0' || s[i] > '9' do return false
+	}
+	return true
+}
+
+// Matches strictly read-only line/range print expressions (`<N>p`, `<N>,<M>p`, or `<N>,$p`).
+@(private = "file")
+codex_sed_is_readonly_print_expr :: proc(expr: string) -> bool {
+	if len(expr) < 2 || expr[len(expr) - 1] != 'p' do return false
+	body := expr[:len(expr) - 1]
+	comma := strings.index_byte(body, ',')
+	if comma < 0 {
+		return codex_is_ascii_digits(body)
+	}
+	left := body[:comma]
+	right := body[comma + 1:]
+	if !codex_is_ascii_digits(left) do return false
+	return right == "$" || codex_is_ascii_digits(right)
+}
+
+// Checks whether a single shell command segment is strictly a read-only file viewer
+// (cat, head, tail, less, more, bat, nl, or sed in strict read-only print form
+// `sed -n '<N>[,<M>]p' <path>`) with no unquoted output redirection (`>` / `>>`).
+@(private = "package")
+codex_shell_seg_is_readonly_viewer :: proc(seg: string) -> bool {
+	s := strings.trim_space(seg)
+	if s == "" do return false
+
+	// Reject any unquoted output redirection (`>`, `>>`, `1>`, etc.).
+	quote: u8 = 0
+	for i := 0; i < len(s); i += 1 {
+		ch := s[i]
+		if quote != 0 {
+			if ch == '\\' && quote == '"' && i + 1 < len(s) { i += 1; continue }
+			if ch == quote do quote = 0
+			continue
+		}
+		if ch == '\\' && i + 1 < len(s) { i += 1; continue }
+		if ch == '\'' || ch == '"' { quote = ch; continue }
+		if ch == '>' do return false
+	}
+
+	// Tokenize quote-aware to find executable and flags.
+	toks := make([dynamic]string, 0, 8, context.temp_allocator)
+	cur := strings.builder_make(context.temp_allocator)
+	quote = 0
+	for i := 0; i < len(s); i += 1 {
+		ch := s[i]
+		if quote != 0 {
+			if ch == '\\' && quote == '"' && i + 1 < len(s) {
+				strings.write_byte(&cur, s[i + 1])
+				i += 1
+				continue
+			}
+			if ch == quote { quote = 0; continue }
+			strings.write_byte(&cur, ch)
+			continue
+		}
+		if ch == '\'' || ch == '"' { quote = ch; continue }
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			if strings.builder_len(cur) > 0 {
+				append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
+				strings.builder_reset(&cur)
+			}
+			continue
+		}
+		strings.write_byte(&cur, ch)
+	}
+	if strings.builder_len(cur) > 0 {
+		append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
+	}
+	if len(toks) < 2 do return false
+
+	fi := 0
+	for fi < len(toks) {
+		tok := toks[fi]
+		eq := strings.index_byte(tok, '=')
+		if eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "/") && !strings.has_prefix(tok, "./") {
+			fi += 1
+			continue
+		}
+		if tok == "env" && fi + 1 < len(toks) {
+			fi += 1
+			continue
+		}
+		break
+	}
+	if fi >= len(toks) do return false
+
+	raw_exe := toks[fi]
+	slash := strings.last_index_byte(raw_exe, '/')
+	base := strings.to_lower(slash >= 0 ? raw_exe[slash + 1:] : raw_exe, context.temp_allocator)
+	switch base {
+	case "cat", "head", "tail", "less", "more", "bat", "nl":
+		return true
+	case "sed":
+		// Strict allowlist: accept ONLY read-only print form `sed -n '<N>[,<M>]p' [--] <path>`
+		// (rejects -I, -i, -i.bak, `s/x/y/w ...`, GNU `e`, extra flags, etc.).
+		args := toks[fi + 1:]
+		path_arg := ""
+		if len(args) == 3 && args[0] == "-n" && codex_sed_is_readonly_print_expr(args[1]) {
+			path_arg = args[2]
+		} else if len(args) == 4 && args[0] == "-n" && codex_sed_is_readonly_print_expr(args[1]) && args[2] == "--" {
+			path_arg = args[3]
+		}
+		if path_arg == "" || strings.has_prefix(path_arg, "-") do return false
+		return true
+	}
+	return false
+}
+
+// Splits a Codex shell command quote-aware on `;`, `&&`, `||`, `|`, `\n` and extracts managed
+// SKILL.md reads ONLY from segments running an allowlisted read-only viewer.
+@(private = "file")
+codex_extract_shell_readonly_skill_reads :: proc(cmd: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
+	if cmd == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
+	quote: u8 = 0
+	start := 0
+	i := 0
+	flush := proc(seg: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
+		if codex_shell_seg_is_readonly_viewer(seg) {
+			codex_extract_managed_skill_reads(seg, roots, dst, alloc)
+		}
+	}
+	for i < len(cmd) {
+		ch := cmd[i]
+		if quote != 0 {
+			if ch == '\\' && quote == '"' && i + 1 < len(cmd) { i += 2; continue }
+			if ch == quote do quote = 0
+			i += 1
+			continue
+		}
+		if ch == '\\' && i + 1 < len(cmd) { i += 2; continue }
+		if ch == '\'' || ch == '"' { quote = ch; i += 1; continue }
+		if ch == ';' || ch == '\n' {
+			flush(cmd[start:i], roots, dst, alloc)
+			i += 1
+			start = i
+			continue
+		}
+		if ch == '|' {
+			step := (i + 1 < len(cmd) && cmd[i + 1] == '|') ? 2 : 1
+			flush(cmd[start:i], roots, dst, alloc)
+			i += step
+			start = i
+			continue
+		}
+		if ch == '&' && i + 1 < len(cmd) && cmd[i + 1] == '&' {
+			flush(cmd[start:i], roots, dst, alloc)
+			i += 2
+			start = i
+			continue
+		}
+		i += 1
+	}
+	flush(cmd[start:], roots, dst, alloc)
+}
+
+@(private = "file")
+codex_extract_tool_skill_reads :: proc(tool_name: string, inp: json.Value, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
+	if inp == nil || len(roots) == 0 do return
+	is_read, is_shell := codex_tool_kind_for_skill_read(tool_name)
+	if !is_read && !is_shell do return
+
+	scan_obj :: proc(o: json.Object, is_read, is_shell: bool, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
+		if is_read {
+			for k in ([5]string{"path", "file_path", "filepath", "file", "target_file"}) {
+				if sv, ok := o[k].(json.String); ok {
+					s := strings.trim_space(string(sv))
+					if s != "" && !skills_path_has_dotdot(s) {
+						codex_extract_managed_skill_reads(s, roots, dst, alloc)
+					}
+				}
+			}
+		}
+		if is_shell {
+			for k in ([2]string{"command", "cmd"}) {
+				v, has := o[k]
+				if !has do continue
+				#partial switch x in v {
+				case json.String:
+					s := strings.trim_space(string(x))
+					if s != "" {
+						codex_extract_shell_readonly_skill_reads(s, roots, dst, alloc)
+					}
+				case json.Array:
+					if len(x) >= 3 {
+						s0, ok0 := x[0].(json.String)
+						s1, ok1 := x[1].(json.String)
+						s2, ok2 := x[2].(json.String)
+						if ok0 && ok1 && ok2 {
+							sl := strings.last_index_byte(string(s0), '/')
+							b0 := strings.to_lower(sl >= 0 ? string(s0)[sl + 1:] : string(s0), context.temp_allocator)
+							f1 := strings.trim_space(string(s1))
+							if (b0 == "bash" || b0 == "sh" || b0 == "zsh") && (f1 == "-c" || f1 == "-lc" || f1 == "-cl") {
+								codex_extract_shell_readonly_skill_reads(string(s2), roots, dst, alloc)
+								continue
+							}
+						}
+					}
+					sb := strings.builder_make(context.temp_allocator)
+					for el in x {
+						if sv, sok := el.(json.String); sok {
+							t := strings.trim_space(string(sv))
+							if t == "" do continue
+							if strings.builder_len(sb) > 0 do strings.write_byte(&sb, ' ')
+							if strings.contains_any(t, " \t") {
+								strings.write_byte(&sb, '"')
+								strings.write_string(&sb, t)
+								strings.write_byte(&sb, '"')
+							} else {
+								strings.write_string(&sb, t)
+							}
+						}
+					}
+					joined := strings.trim_space(strings.to_string(sb))
+					if joined != "" {
+						codex_extract_shell_readonly_skill_reads(joined, roots, dst, alloc)
+					}
+				}
+			}
+		}
+	}
+
+	#partial switch v in inp {
+	case json.Object:
+		scan_obj(v, is_read, is_shell, roots, dst, alloc)
+	case json.String:
+		raw := strings.trim_space(string(v))
+		if raw == "" do return
+		if ao, aok := memory_parse_jsonl_object(raw, context.temp_allocator); aok {
+			scan_obj(ao, is_read, is_shell, roots, dst, alloc)
+		} else if is_shell {
+			codex_extract_shell_readonly_skill_reads(raw, roots, dst, alloc)
+		} else if is_read && !skills_path_has_dotdot(raw) {
+			codex_extract_managed_skill_reads(raw, roots, dst, alloc)
+		}
+	}
+}
+
 // Indexes both plain `.jsonl` and zstd-compressed `.jsonl.zst` Codex rollouts.
 @(private = "package")
 memory_chunk_codex_transcript :: proc(
@@ -1490,30 +1944,42 @@ memory_chunk_codex_transcript :: proc(
 	cred_ids: []Cred_Id = nil,
 ) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
 	Ctx :: struct {
-		alloc:            runtime.Allocator,
-		file_date:        string,
-		header_date:      string,
-		cwd:              string,
-		first_prompt:     string,
-		saw_session_meta: bool,
-		is_subagent:      bool,
-		abort_parse:      bool,
-		turns:            [dynamic]Memory_Turn,
-		turn_idx:         int,
-		last_role:        string,
-		last_text_hash:   u64,
-		last_text_len:    int,
-		last_from_event:  bool,
-		last_paired:      bool,
-		acc:              Session_Stats_Acc,
+		alloc:               runtime.Allocator,
+		file_date:           string,
+		header_date:         string,
+		session_id:          string,
+		cwd:                 string,
+		first_prompt:        string,
+		saw_session_meta:    bool,
+		is_subagent:         bool,
+		abort_parse:         bool,
+		turns:               [dynamic]Memory_Turn,
+		turn_idx:            int,
+		last_role:           string,
+		last_text_hash:      u64,
+		last_text_len:       int,
+		last_from_event:     bool,
+		last_paired:         bool,
+		acc:                 Session_Stats_Acc,
+		track_skills:        bool,
+		managed_roots:       []string,
+		pending_skill_reads: map[string][dynamic]string,
+		used_skills:         [dynamic]string,
 	}
 
+	track_skills := atlas_learning_active()
 	ctx := Ctx{
-		alloc     = alloc,
-		file_date = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		turns     = make([dynamic]Memory_Turn, alloc),
+		alloc        = alloc,
+		file_date    = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns        = make([dynamic]Memory_Turn, alloc),
+		track_skills = track_skills,
 	}
 	stats_acc_init(&ctx.acc, alloc)
+	if track_skills {
+		ctx.managed_roots = skills_codex_managed_roots(alloc)
+		ctx.pending_skill_reads = make(map[string][dynamic]string, 8, alloc)
+		ctx.used_skills = make([dynamic]string, 0, 4, alloc)
+	}
 
 	on_overflow :: proc(ud: rawptr, is_gap: bool) {
 		c := (^Ctx)(ud)
@@ -1532,6 +1998,9 @@ memory_chunk_codex_transcript :: proc(
 		}
 		if role == "user" {
 			stats_record_user_prompt(&c.acc, txt, c.alloc)
+			if c.track_skills {
+				codex_extract_dollar_skill_invocations(txt, &c.used_skills, c.alloc)
+			}
 			if c.first_prompt == "" {
 				c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 			}
@@ -1586,6 +2055,12 @@ memory_chunk_codex_transcript :: proc(
 		switch typ {
 		case "session_meta":
 			c.saw_session_meta = true
+			if sid_v, sok := pl["id"].(json.String); sok && c.session_id == "" {
+				sid_clean := strings.trim_space(string(sid_v))
+				if sid_clean != "" {
+					c.session_id = strings.clone(sid_clean, c.alloc)
+				}
+			}
 			if cwd_v, cok := pl["cwd"].(json.String); cok && c.cwd == "" {
 				c.cwd = strings.clone(string(cwd_v), c.alloc)
 			}
@@ -1658,11 +2133,31 @@ memory_chunk_codex_transcript :: proc(
 				inp := pl["arguments"]
 				if inp == nil do inp = pl["input"]
 				stats_record_tool_call(&c.acc, string(cid), string(fname), inp, c.alloc)
+				if c.track_skills && len(c.managed_roots) > 0 && cid != "" {
+					found := make([dynamic]string, 0, 2, c.alloc)
+					codex_extract_tool_skill_reads(string(fname), inp, c.managed_roots, &found, c.alloc)
+					if len(found) > 0 {
+						if len(c.pending_skill_reads) >= STATS_CALL_MAP_CAP {
+							clear(&c.pending_skill_reads)
+						}
+						c.pending_skill_reads[strings.clone(string(cid), c.alloc)] = found
+					}
+				}
 
 			case "function_call_output", "custom_tool_call_output":
 				cid, _ := pl["call_id"].(json.String)
 				out_s, _ := pl["output"].(json.String)
 				stats_record_tool_result(&c.acc, string(cid), "", false, string(out_s), c.alloc, codex_mode = true)
+				if c.track_skills && cid != "" {
+					if slugs, has := c.pending_skill_reads[string(cid)]; has {
+						if !stats_codex_output_looks_error(string(out_s)) {
+							for sl in slugs {
+								codex_append_unique_slug(&c.used_skills, sl, c.alloc)
+							}
+						}
+						delete_key(&c.pending_skill_reads, string(cid))
+					}
+				}
 			}
 
 		case "event_msg":
@@ -1700,6 +2195,14 @@ memory_chunk_codex_transcript :: proc(
 
 	if ctx.is_subagent || !ctx.saw_session_meta || ctx.abort_parse {
 		return nil, "", "", read_stamp, {}, true
+	}
+
+	if ctx.track_skills && len(ctx.used_skills) > 0 {
+		sid := ctx.session_id
+		if sid == "" {
+			sid = session_cluster_opaque_id(src.path, alloc)
+		}
+		_ = skills_record_codex_session_uses(sid, ctx.used_skills[:])
 	}
 
 	title = cut_utf8(memory_sanitize_title(ctx.first_prompt, alloc), CLAUDE_TITLE_MAX)

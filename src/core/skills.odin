@@ -1849,6 +1849,210 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
+// ---- Codex transcript skill usage tracking (bounded, deduplicated per (session_id, slug)) ----
+
+SKILLS_CODEX_SEEN_MAX :: 4096
+
+@(private = "file")
+skills_codex_seen_path :: proc(allocator := context.temp_allocator) -> string {
+	d := skills_metrics_dir(context.temp_allocator)
+	if d == "" do return ""
+	return fmt.aprintf("%s/codex-skill-seen.txt", d, allocator = allocator)
+}
+
+@(private = "file")
+skills_sanitize_codex_session_id :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	s := strings.trim_space(raw)
+	if s == "" do return ""
+	ok_chars := len(s) <= 128
+	if ok_chars {
+		for i in 0 ..< len(s) {
+			c := s[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':') {
+				ok_chars = false
+				break
+			}
+		}
+	}
+	if ok_chars do return strings.clone(s, allocator)
+	return skill_body_sha256(s, allocator)
+}
+
+// Returns the deduplicated canonical Deckhand-managed skill roots that Codex sessions may read:
+//   - <notes_root>/skills (raw, fs_real, and ~/... shortened forms)
+//   - <data_dir>/harness-skills/codex (raw, fs_real, and ~/... shortened forms)
+// Thread-safe: called from background Codex transcript indexing.
+@(private = "package")
+skills_codex_managed_roots :: proc(allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, 0, 8, allocator)
+	add_root :: proc(out: ^[dynamic]string, p: string, alloc: runtime.Allocator) {
+		t := strings.trim_right(strings.trim_space(p), "/")
+		if t == "" do return
+		for ex in out^ {
+			if ex == t do return
+		}
+		append(out, strings.clone(t, alloc))
+	}
+
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	real_home := home != "" ? strings.trim_right(fs_real(home), "/") : ""
+	add_variants :: proc(out: ^[dynamic]string, raw_dir, home, real_home: string, alloc: runtime.Allocator) {
+		if raw_dir == "" do return
+		raw_clean := strings.trim_right(raw_dir, "/")
+		real_clean := strings.trim_right(fs_real(raw_clean), "/")
+		for cand in ([2]string{raw_clean, real_clean}) {
+			if cand == "" do continue
+			add_root(out, cand, alloc)
+			if home != "" && strings.has_prefix(cand, fmt.tprintf("%s/", home)) {
+				add_root(out, fmt.tprintf("~/%s", cand[len(home) + 1:]), alloc)
+			}
+			if real_home != "" && strings.has_prefix(cand, fmt.tprintf("%s/", real_home)) {
+				add_root(out, fmt.tprintf("~/%s", cand[len(real_home) + 1:]), alloc)
+			}
+		}
+	}
+
+	sync.lock(&skills_mu)
+	sdir := skills_store_dir(context.temp_allocator)
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	sync.unlock(&skills_mu)
+
+	add_variants(&out, sdir, home, real_home, allocator)
+	if exp_root != "" {
+		add_variants(&out, fmt.tprintf("%s/codex", strings.trim_right(exp_root, "/")), home, real_home, allocator)
+	}
+	return out[:]
+}
+
+// Records deduplicated Codex skill usage (at most once per (codex_session_id, slug)).
+// Persists a bounded plain-text seen table (<data_dir>/metrics/codex-skill-seen.txt, 0600 O_NOFOLLOW
+// atomic rename) so re-indexing the same .jsonl / .jsonl.zst session NEVER double-counts usage or
+// falsely auto-graduates a draft skill. Only slugs with an existing, non-archived managed SKILL.md
+// under <notes_root>/skills/ are recorded.
+@(private = "package")
+skills_record_codex_session_uses :: proc(session_id: string, slugs: []string) -> (recorded: int) {
+	if len(slugs) == 0 || !atlas_learning_active() do return 0
+	clean_sid := skills_sanitize_codex_session_id(session_id, context.temp_allocator)
+	if clean_sid == "" do return 0
+
+	// Deduplicate & validate candidate slugs before taking skills_mu.
+	uniq_slugs := make([dynamic]string, 0, len(slugs), context.temp_allocator)
+	seen_in := make(map[string]bool, len(slugs), context.temp_allocator)
+	for raw_slug in slugs {
+		slug := strings.trim_space(raw_slug)
+		if !skill_name_ok(slug) || seen_in[slug] do continue
+		seen_in[slug] = true
+		append(&uniq_slugs, slug)
+	}
+	if len(uniq_slugs) == 0 do return 0
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	raw_dir := skills_store_dir(context.temp_allocator)
+	mdir := skills_metrics_dir(context.temp_allocator)
+	seen_path := skills_codex_seen_path(context.temp_allocator)
+	if raw_dir == "" || mdir == "" || seen_path == "" do return 0
+
+	skills_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return 0
+	if _, merr := memory_ensure_dir_nofollow(mdir); merr != "" do return 0
+
+	// Load bounded plain-text seen pairs ("<session_id>\t<slug>") without any JSON parser.
+	seen_lines := make([dynamic]string, 0, 64, context.temp_allocator)
+	seen_set := make(map[string]bool, 64, context.temp_allocator)
+	if raw_seen, exists, rerr := memory_read_text_nofollow(seen_path, context.temp_allocator); rerr == "" && exists {
+		for ln in strings.split_lines(raw_seen, context.temp_allocator) {
+			t := strings.trim_space(ln)
+			if t == "" || seen_set[t] do continue
+			tab := strings.index_byte(t, '\t')
+			if tab <= 0 || tab + 1 >= len(t) do continue
+			seen_set[t] = true
+			append(&seen_lines, t)
+		}
+	}
+
+	// Fast path: if every candidate (session_id, slug) is already recorded, do zero writes.
+	pending_slugs := make([dynamic]string, 0, len(uniq_slugs), context.temp_allocator)
+	for slug in uniq_slugs {
+		key := fmt.tprintf("%s\t%s", clean_sid, slug)
+		if !seen_set[key] {
+			append(&pending_slugs, slug)
+		}
+	}
+	if len(pending_slugs) == 0 do return 0
+
+	stats := skills_stats_load_locked(context.temp_allocator)
+	log_path := skills_usage_log_path(context.temp_allocator)
+	now_t := time.now()
+	now_unix := time.time_to_unix(now_t)
+	now_stamp := log_stamp(now_t)
+	any_graduated := false
+
+	for slug in pending_slugs {
+		abs_path, _, perr := skills_resolve_file_path(skills_dir, slug)
+		if perr != "" do continue
+		raw_skill, exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
+		if rerr != "" || !exists do continue
+		meta, _, fm_ok, _ := skill_parse_frontmatter(raw_skill, context.temp_allocator)
+		if !fm_ok || meta.status == "archived" do continue
+
+		// Record seen key first in memory so we persist idempotency atomically.
+		key := fmt.tprintf("%s\t%s", clean_sid, slug)
+		seen_set[key] = true
+		append(&seen_lines, key)
+
+		// Append privacy-safe usage event to skill-usage.jsonl (harness = "codex").
+		eb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&eb, `{"ts":`); json_quote(&eb, now_stamp)
+		strings.write_string(&eb, `,"skill":`); json_quote(&eb, slug)
+		fmt.sbprintf(&eb, `,"version":%d`, max(1, meta.version))
+		strings.write_string(&eb, `,"trigger":"agent","harness":"codex","cost_delta_usd":0.000000}`)
+		memory_metrics_append_to(log_path, strings.to_string(eb))
+
+		// Update dynamic usage stats in skill-stats.json (never modifies SKILL.md).
+		cur := stats[slug]
+		prev_count := max(meta.usage_count, cur.usage_count)
+		next_count := prev_count + 1
+		ver_uses := cur.last_version == meta.version ? cur.version_uses + 1 : 1
+		grad_ver := cur.graduated_version
+		was_active := skill_effective_status(meta, cur) == "active"
+		if meta.status == "draft" && safety_dial_of(.Atlas_Skills) != .Strict && ver_uses >= SKILL_GRADUATE_MIN_USES {
+			grad_ver = meta.version
+		}
+		next_stat := Skill_Stat{
+			usage_count       = next_count,
+			last_used_ts      = now_unix,
+			first_seen_ts     = cur.first_seen_ts,
+			graduated_version = grad_ver,
+			version_uses      = ver_uses,
+			last_version      = meta.version,
+		}
+		stats[slug] = next_stat
+		if meta.status == "draft" && !was_active && skill_effective_status(meta, next_stat) == "active" {
+			any_graduated = true
+		}
+		recorded += 1
+	}
+
+	if recorded == 0 do return 0
+
+	// Persist bounded seen table first (keep newest SKILLS_CODEX_SEEN_MAX entries) so re-indexing
+	// is strictly idempotent, then persist skill-stats.json and sync harnesses on graduation.
+	start_idx := len(seen_lines) > SKILLS_CODEX_SEEN_MAX ? len(seen_lines) - SKILLS_CODEX_SEEN_MAX : 0
+	sb := strings.builder_make(context.temp_allocator)
+	for ln in seen_lines[start_idx:] {
+		strings.write_string(&sb, ln)
+		strings.write_byte(&sb, '\n')
+	}
+	_, _ = memory_write_atomic(mdir, seen_path, strings.to_string(sb))
+	_, _ = skills_stats_save_locked(stats)
+	if any_graduated {
+		_, _ = skills_sync_harnesses_locked()
+	}
+	return recorded
+}
+
 // ---- prompt-time no-model recall (memory_recall, <= 600 chars) ----
 
 @(private = "file")
@@ -2080,26 +2284,45 @@ memory_recall_best_line :: proc(body: string, meaningful: []string) -> (best_tex
 	return best, best_id
 }
 
+@(private = "package")
+skills_path_has_dotdot :: proc(path: string) -> bool {
+	for seg in strings.split(path, "/", context.temp_allocator) {
+		if seg == ".." do return true
+	}
+	return false
+}
+
 @(private = "file")
-memory_recall_compact_skill_path :: proc(abs_path, rel_path: string) -> string {
-	if abs_path == "" || !os.is_file(abs_path) do return ""
-	disp := abs_path
-	if home := os.get_env("HOME", context.temp_allocator); home != "" {
-		h := strings.trim_right(home, "/")
-		if h != "" && strings.has_prefix(disp, fmt.tprintf("%s/", h)) {
-			disp = fmt.tprintf("~/%s", disp[len(h) + 1:])
-		} else if real_h := fs_real(h); real_h != "" {
-			rh := strings.trim_right(real_h, "/")
-			if rh != "" && strings.has_prefix(disp, fmt.tprintf("%s/", rh)) {
-				disp = fmt.tprintf("~/%s", disp[len(rh) + 1:])
-			}
+memory_recall_verified_skill_path :: proc(abs_path: string) -> string {
+	if abs_path == "" || !strings.has_prefix(abs_path, "/") do return ""
+	if skills_path_has_dotdot(abs_path) || memory_is_symlink_path(abs_path) do return ""
+	if !os.is_file(abs_path) do return ""
+	// Never truncate a path mid-filename; omit pointer if impossibly long.
+	if len(abs_path) > 240 do return ""
+	if strings.contains(abs_path, MEMORY_FENCE_START) || strings.contains(abs_path, MEMORY_FENCE_END) do return ""
+	for r in abs_path {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) ||
+		   (r >= 0x200b && r <= 0x200f) || (r >= 0x2028 && r <= 0x202e) ||
+		   (r >= 0x2060 && r <= 0x206f) || r == 0x061c || r == 0xfeff {
+			return ""
 		}
 	}
-	// Never truncate a path mid-filename; fall back to compact rel_path if abs path is too long.
-	if len(disp) > 120 && rel_path != "" {
-		disp = rel_path
+	return abs_path
+}
+
+@(private = "file")
+memory_recall_format_skill_snippet :: proc(abs_path, raw_desc: string) -> string {
+	verified := memory_recall_verified_skill_path(abs_path)
+	if verified != "" {
+		path_prefix := fmt.tprintf("(path: %s) ", verified)
+		desc_budget := max(48, MEMORY_RECALL_SNIPPET_MAX_CHARS - len(path_prefix))
+		if len(path_prefix) + desc_budget > 320 {
+			desc_budget = max(32, 320 - len(path_prefix))
+		}
+		desc_snip := memory_recall_clean_snippet(raw_desc, desc_budget)
+		return desc_snip != "" ? fmt.tprintf("%s%s", path_prefix, desc_snip) : strings.trim_space(path_prefix)
 	}
-	return memory_recall_clean_snippet(disp, 120)
+	return memory_recall_clean_snippet(raw_desc, MEMORY_RECALL_SNIPPET_MAX_CHARS)
 }
 
 @(private = "file")
@@ -2184,19 +2407,20 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 
 	recall_like_pat := memory_recall_dir_like_pattern()
 
-	db_path := memory_db_path()
-	db, oerr := memory_query_db_get(db_path)
-	if oerr != "" do return memory_recall_empty_result(), false
-
 	// Build strict allow-list of candidate skills (scanned, non-archived, passing scope_matches)
 	// BEFORE scoring/budgeting. Any skill missing from disk, malformed, archived, or out of scope
-	// is excluded fail-closed even if a stale FTS row exists.
+	// is excluded fail-closed even if a stale FTS row exists. Active project/model-scoped skills
+	// (intentionally not statically exported to global harness-skills/) are also eligible for
+	// direct recall delivery with their verified absolute SKILL.md path.
 	Skill_Recall_Info :: struct {
-		desc:     string,
-		abs_path: string,
-		rel_path: string,
+		desc:             string,
+		body:             string,
+		abs_path:         string,
+		rel_path:         string,
+		is_scoped_active: bool,
 	}
 	skill_infos := make(map[string]Skill_Recall_Info, 16, context.temp_allocator)
+	skill_order := make([dynamic]string, 0, 16, context.temp_allocator)
 	sync.lock(&skills_mu)
 	all_skills, _ := skills_scan_all_locked(context.temp_allocator)
 	sync.unlock(&skills_mu)
@@ -2204,10 +2428,19 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		if rec.effective_status == "archived" do continue
 		if !scope_matches(rec.meta.scope, caller_scope.project_root, caller_scope.harness, caller_scope.model) do continue
 		skill_infos[rec.meta.name] = Skill_Recall_Info{
-			desc     = rec.meta.description,
-			abs_path = rec.abs_path,
-			rel_path = rec.rel_path,
+			desc             = rec.meta.description,
+			body             = rec.body,
+			abs_path         = rec.abs_path,
+			rel_path         = rec.rel_path,
+			is_scoped_active = rec.effective_status == "active" && (len(rec.meta.scope.projects) > 0 || len(rec.meta.scope.models) > 0),
 		}
+		append(&skill_order, rec.meta.name)
+	}
+
+	db_path := memory_db_path()
+	db, oerr := memory_query_db_get(db_path)
+	if oerr != "" && len(skill_infos) == 0 {
+		return memory_recall_empty_result(), false
 	}
 
 	Recall_Hit :: struct {
@@ -2231,7 +2464,9 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		caller_scope: Caller_Runtime_Scope,
 		skill_infos: map[string]Skill_Recall_Info,
 		limit: int,
-	) -> []Recall_Hit {
+	) -> [dynamic]Recall_Hit {
+		hits := make([dynamic]Recall_Hit, context.temp_allocator)
+		if db == nil do return hits
 		stmt, perr := sq.prepare(db, `
 			SELECT c.chunk_id, c.kind, c.harness, c.account_id, c.project_path,
 			       c.title, c.body, bm25(curated_fts, 2.0, 1.0) AS score
@@ -2243,12 +2478,11 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 			ORDER BY score ASC, c.date DESC
 			LIMIT 24
 		`)
-		if perr != "" || stmt == nil do return nil
+		if perr != "" || stmt == nil do return hits
 		defer sq.finalize(stmt)
 		sq.bind_text(stmt, 1, fts_expr)
 		sq.bind_text(stmt, 2, recall_like_pat)
 
-		hits := make([dynamic]Recall_Hit, context.temp_allocator)
 		seen_keys := make(map[string]bool, 16, context.temp_allocator)
 
 		for sq.step(stmt) == sq.ROW {
@@ -2296,19 +2530,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 				disp_title = slug
 				exp_id = slug
 				raw_desc := info.desc != "" ? info.desc : body
-				path_ptr := memory_recall_compact_skill_path(info.abs_path, info.rel_path)
-				if path_ptr != "" {
-					path_prefix := fmt.tprintf("(%s) ", path_ptr)
-					desc_budget := MEMORY_RECALL_SNIPPET_MAX_CHARS - len(path_prefix)
-					if desc_budget >= 24 {
-						desc_snip := memory_recall_clean_snippet(raw_desc, desc_budget)
-						snip = desc_snip != "" ? fmt.tprintf("%s%s", path_prefix, desc_snip) : strings.trim_space(path_prefix)
-					} else {
-						snip = memory_recall_clean_snippet(raw_desc, MEMORY_RECALL_SNIPPET_MAX_CHARS)
-					}
-				} else {
-					snip = memory_recall_clean_snippet(raw_desc, MEMORY_RECALL_SNIPPET_MAX_CHARS)
-				}
+				snip = memory_recall_format_skill_snippet(info.abs_path, raw_desc)
 			} else {
 				src_text, stable_id := memory_recall_best_line(body, meaningful)
 				if !memory_recall_passes_precision_gate(src_text, meaningful) do continue
@@ -2332,14 +2554,68 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 				tag         = tag,
 			})
 		}
-		return hits[:]
+		return hits
 	}
 
-	expr_and := memory_fts_expr(tokens, use_or = false)
-	hits := run_recall_query(db, expr_and, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_infos, limit)
-	if len(hits) == 0 && len(tokens) > 1 {
-		expr_or := memory_fts_expr(tokens, use_or = true)
-		hits = run_recall_query(db, expr_or, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_infos, limit)
+	hits: [dynamic]Recall_Hit
+	if db != nil {
+		expr_and := memory_fts_expr(tokens, use_or = false)
+		hits = run_recall_query(db, expr_and, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_infos, limit)
+		if len(hits) == 0 && len(tokens) > 1 {
+			expr_or := memory_fts_expr(tokens, use_or = true)
+			hits = run_recall_query(db, expr_or, recall_like_pat, meaningful, caller, scope_proj_tag, raw_proj_tag, caller_scope, skill_infos, limit)
+		}
+	} else {
+		hits = make([dynamic]Recall_Hit, context.temp_allocator)
+	}
+
+	// Direct in-scope skill supplement: ensures active project-scoped and model-scoped skills
+	// (and any newly added in-scope skills not yet in FTS) are reliably delivered across pi,
+	// Claude Code, and Codex with their verified absolute SKILL.md path.
+	if len(hits) < limit && len(skill_order) > 0 {
+		seen_skills := make(map[string]bool, len(hits), context.temp_allocator)
+		for h in hits {
+			if h.kind == "skill" do seen_skills[h.exposure_id] = true
+		}
+		Direct_Skill_Cand :: struct {
+			slug:             string,
+			token_hits:       int,
+			is_scoped_active: bool,
+			snip:             string,
+		}
+		cands := make([dynamic]Direct_Skill_Cand, 0, len(skill_order), context.temp_allocator)
+		for slug in skill_order {
+			if seen_skills[slug] do continue
+			info := skill_infos[slug]
+			gate_text := info.desc != "" ? fmt.tprintf("%s %s", slug, info.desc) : fmt.tprintf("%s %s", slug, info.body)
+			if !memory_recall_passes_precision_gate(gate_text, meaningful) do continue
+			raw_desc := info.desc != "" ? info.desc : info.body
+			snip := memory_recall_format_skill_snippet(info.abs_path, raw_desc)
+			if snip == "" do continue
+			append(&cands, Direct_Skill_Cand{
+				slug             = slug,
+				token_hits       = memory_recall_count_token_matches(gate_text, meaningful),
+				is_scoped_active = info.is_scoped_active,
+				snip             = snip,
+			})
+		}
+		slice.sort_by(cands[:], proc(a, b: Direct_Skill_Cand) -> bool {
+			if a.token_hits != b.token_hits do return a.token_hits > b.token_hits
+			if a.is_scoped_active != b.is_scoped_active do return a.is_scoped_active
+			return a.slug < b.slug
+		})
+		for cnd in cands {
+			if len(hits) >= limit do break
+			append(&hits, Recall_Hit{
+				id          = fmt.tprintf("skill:%s", cnd.slug),
+				exposure_id = cnd.slug,
+				kind        = "skill",
+				title       = cnd.slug,
+				snippet     = cnd.snip,
+				score       = -f64(cnd.token_hits),
+				tag         = fmt.tprintf("[skill:%s]", cnd.slug),
+			})
+		}
 	}
 	if len(hits) == 0 {
 		return memory_recall_empty_result(), false

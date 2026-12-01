@@ -923,19 +923,20 @@ test("memory extension: tool_result fires skill_record_use once per session for 
 	});
 });
 
-test("memory extension: subagent child injects compact frozen read-only worker brief (<= 1,500 chars, data-fenced, omits Recent Sessions), registers no tools, and skips policy nudges", async () => {
+test("memory extension: subagent child injects core-gated frozen worker brief (<= 1,500 chars, instructions outside data fence, omits Recent Sessions), respects CAPS_CLAIM, and never falls back to unguarded local files", async () => {
 	const root = mkVault();
-	fs.writeFileSync(path.join(root, "memory", "USER.md"), "- Prefers short diffs\n");
-	fs.writeFileSync(path.join(root, "memory", "MEMORY.md"), "- Local fallback note token=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB\n");
+	fs.writeFileSync(path.join(root, "memory", "USER.md"), "- Local unguarded preference that must NEVER leak without core\n");
+	fs.writeFileSync(path.join(root, "memory", "MEMORY.md"), "- Local unguarded project fact [scope: project=other]\n");
 	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;
 	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
 
-	// Case 1: Connected to core -> compact frozen brief <= 1,500 chars, data-fenced, omits Recent Sessions, zero tools, zero policy nudges
+	// Case 1: Connected to core (enabled: true) -> compact frozen brief <= 1,500 chars, managed instructions
+	// OUTSIDE the data-only fence, loaded memory INSIDE <<<MEMORY_DATA_START>>>...<<<MEMORY_DATA_END>>>,
+	// omits Recent Sessions, zero tools, zero policy nudges
 	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
 		const sentMessages: any[] = [];
 		const seen: Array<{ command: any; timeoutMs: number }> = [];
 		const pi = piRules();
-		// Wrap load with a spyable sendMessage
 		const hooks: Record<string, Function[]> = {};
 		const tools: any[] = [];
 		const fakePi: any = {
@@ -979,12 +980,15 @@ test("memory extension: subagent child injects compact frozen read-only worker b
 		assert.ok(res1?.systemPrompt, "subagent child receives worker brief");
 		const brief = (res1.systemPrompt as string).slice("BASE_WORKER\n\n".length);
 		assert.ok(brief.length <= 1500, `worker brief must be <= 1500 chars (got ${brief.length})`);
-		assert.ok(brief.includes("<<<MEMORY_DATA_START>>>"), "worker brief must start data fence");
-		assert.ok(brief.endsWith("<<<MEMORY_DATA_END>>>"), "worker brief must end data fence");
+		const instIdx = brief.indexOf("Always use git worktrees.");
+		const fenceStartIdx = brief.indexOf("<<<MEMORY_DATA_START>>>");
+		const fenceEndIdx = brief.indexOf("<<<MEMORY_DATA_END>>>");
+		const memIdx = brief.indexOf("Prefers concise diffs");
+		assert.ok(instIdx >= 0 && fenceStartIdx > instIdx, "managed instructions must appear BEFORE and OUTSIDE the data-only fence");
+		assert.ok(memIdx > fenceStartIdx && memIdx < fenceEndIdx, "loaded memory must stay strictly INSIDE the data fence");
+		assert.ok(brief.endsWith("<<<MEMORY_DATA_END>>>"), "worker brief must end with closing data fence");
 		assert.equal(brief.split("<<<MEMORY_DATA_START>>>").length - 1, 1, "only one opening fence");
 		assert.equal(brief.split("<<<MEMORY_DATA_END>>>").length - 1, 1, "only one closing fence (embedded fence sanitized)");
-		assert.match(brief, /Always use git worktrees\./, "keeps managed instructions");
-		assert.match(brief, /Prefers concise diffs/, "keeps loaded memory");
 		assert.doesNotMatch(brief, /Recent Sessions/, "omits Recent Sessions heading");
 		assert.doesNotMatch(brief, /Bloat Session One/, "omits Recent Sessions entries");
 
@@ -1000,7 +1004,16 @@ test("memory extension: subagent child injects compact frozen read-only worker b
 		assert.equal(sentMessages.length, 0);
 	});
 
-	// Case 2: Core explicitly disabled (enabled: false) -> no injection, no local fallback
+	// Case 2: Disconnected from core (inherited PI_KIT_NOTES_DIR only, no DECKHAND_* env) -> NO injection (never bypasses core scope/toggle)
+	await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		const [res] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
+		assert.equal(res, undefined, "disconnected subagent child must never read unguarded local notes");
+	});
+
+	// Case 3: Core explicitly disabled (enabled: false) -> no injection
 	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
@@ -1017,7 +1030,7 @@ test("memory extension: subagent child injects compact frozen read-only worker b
 		assert.equal(res, undefined);
 	});
 
-	// Case 3: Core transport error / unreachable -> fail-open to redacted local notes fallback (<= 1500 chars, data-fenced)
+	// Case 4: Core transport error / unreachable -> fail-open to undefined (NO unguarded local fallback)
 	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
@@ -1029,14 +1042,30 @@ test("memory extension: subagent child injects compact frozen read-only worker b
 		});
 		pi.events.emit(CONTROL_READY, true);
 		const [res] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
-		assert.ok(res?.systemPrompt);
-		const brief = (res.systemPrompt as string).slice("BASE\n\n".length);
-		assert.ok(brief.length <= 1500);
-		assert.ok(brief.includes("<<<MEMORY_DATA_START>>>") && brief.endsWith("<<<MEMORY_DATA_END>>>"));
-		assert.match(brief, /Local fallback note/);
-		assert.doesNotMatch(brief, /ghp_/, "local fallback must redact secrets");
-		assert.match(brief, /\[REDACTED\]/);
-		assert.doesNotMatch(brief, /memory_update/, "read-only worker brief must not advertise write tools");
+		assert.equal(res, undefined, "core failure must fail-open without falling back to unguarded local files");
+	});
+
+	// Case 5: Subagent child respects CAPS_CLAIM when another extension claims memory
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+		const pi = piRules();
+		await pi.load("/claimer/memory.ts", (p: any) => {
+			p.events.on("deckhand:capabilities?", () => p.events.emit(CAPS_CLAIM, { capability: MEMORY_CAP, owner: "custom-mem", version: "1" }));
+		});
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		let coreCalled = false;
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "memory_loaded") {
+				coreCalled = true;
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: { ok: true, data: { enabled: true, context: "## MEMORY.md\n- should not inject\n" } },
+				});
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+		const [res] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
+		assert.equal(res, undefined, "subagent child must step back when another extension claims memory");
+		assert.equal(coreCalled, false);
 	});
 });
 
@@ -1100,7 +1129,7 @@ test("memory extension: top-level tool_result errors trigger concise redacted me
 		});
 		onToolResult({
 			toolName: "bash",
-			input: { command: "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB /Users/alice/proj/build.sh" },
+			input: { command: "curl -H 'Authorization: Bearer ghp_test1234567890abcdef1234567890' /Users/alice/proj/build.sh" },
 			content: [{ type: "text", text: "compiling...\n/Users/alice/proj/src/main.odin:42:10: error: clang linker failed pid 987654\ntrailing noise" }],
 			isError: true,
 		}, ctx);
@@ -1114,7 +1143,8 @@ test("memory extension: top-level tool_result errors trigger concise redacted me
 		const q1 = recallReqs[0].command.prompt as string;
 		assert.ok(q1.length <= 240, `error query must be <= 240 chars (got ${q1.length})`);
 		assert.match(q1, /clang linker failed/);
-		assert.doesNotMatch(q1, /ghp_/, "must redact secrets in error query");
+		assert.doesNotMatch(q1, /ghp_test/, "must redact synthetic secret token in error query");
+		assert.match(q1, /\[REDACTED\]/, "must replace secret with [REDACTED]");
 		assert.doesNotMatch(q1, /\/Users\/alice\//, "must strip noisy user home path");
 		assert.doesNotMatch(q1, /:42:10/, "must strip line:col numbers");
 		assert.doesNotMatch(q1, /987654/, "must strip long numeric pids");
@@ -1128,7 +1158,7 @@ test("memory extension: top-level tool_result errors trigger concise redacted me
 		// 3. Same normalized error (different line numbers / pids) -> deduplicated by error key (no extra RPC)
 		onToolResult({
 			toolName: "bash",
-			input: { command: "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB /Users/alice/proj/build.sh" },
+			input: { command: "curl -H 'Authorization: Bearer ghp_test1234567890abcdef1234567890' /Users/alice/proj/build.sh" },
 			content: [{ type: "text", text: "compiling...\n/Users/alice/proj/src/main.odin:99:3: error: clang linker failed pid 123456\n" }],
 			isError: true,
 		}, ctx);

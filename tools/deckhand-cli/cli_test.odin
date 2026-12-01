@@ -1978,26 +1978,45 @@ curator_and_rules_cli_subcommands :: proc(t: ^testing.T) {
 
 @(test)
 hook_skill_use :: proc(t: ^testing.T) {
+	base_tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if base_tmp == "" do base_tmp = "/tmp"
+	tmp_dir := fmt.tprintf("%s/dh-skill-use-test-%d", base_tmp, posix.getpid())
+	os.make_directory_all(tmp_dir)
+	defer os.remove_all(tmp_dir)
+
+	mk_env :: proc(tmp_dir, notes_dir, sock_path: string) -> map[string]string {
+		e := make(map[string]string)
+		e["DECKHAND_SOCKET"] = sock_path
+		e["DECKHAND_CLAUDE_TOKEN"] = "t"
+		e["TMPDIR"] = tmp_dir
+		if notes_dir != "" do e["PI_KIT_NOTES_DIR"] = notes_dir
+		return e
+	}
+
+	env := mk_env(tmp_dir, "/vault/notes", "/data/dh/run/core.sock")
+
 	// 1. Skill tool with valid kebab-case slug -> sends skill_record_use (async, silent stdout)
 	f1: Fake
-	c1 := test_ctx(&f1, stdin = `{"hook_event_name":"PostToolUse","tool_name":"Skill","tool_input":{"skill":"deploy-check","args":"--dry-run"},"tool_response":{"ok":true}}`)
+	c1 := test_ctx(&f1, stdin = `{"session_id":"sess-skill-1","hook_event_name":"PostToolUse","tool_name":"Skill","tool_input":{"skill":"deploy-check","args":"--dry-run"},"tool_response":{"ok":true}}`, env = env)
 	testing.expect_value(t, run(&c1, {"hook", "skill-use"}), 0)
 	testing.expect_value(t, len(f1.sent), 1)
 	testing.expect_value(t, f1.sent[0], `{"type":"skill_record_use","name":"deploy-check","trigger":"agent","harness":"claude"}`)
 	testing.expect_value(t, f1.timeouts[0], HOOK_ASYNC_CALL_MS)
 	silent(t, &c1)
 
-	// 2. Read tool on .../skills/<slug>/SKILL.md and .../harness-skills/<h>/<slug>/SKILL.md
+	// 2. Read tool ONLY on Deckhand-managed skill roots
 	read_cases := [][2]string {
-		{`/Users/u/.claude/skills/ci_verify-1/SKILL.md`, "ci_verify-1"},
+		{`/vault/notes/skills/ci_verify-1/SKILL.md`, "ci_verify-1"},
+		{`/vault/notes/harness-skills/claude/worktree-discipline/SKILL.md`, "worktree-discipline"},
+		{`/data/dh/harness-skills/pi/sock-derived/SKILL.md`, "sock-derived"},
 		{`/Users/u/Library/Application Support/Deckhand/notes/skills/release-prep/SKILL.md`, "release-prep"},
-		{`/Users/u/Library/Application Support/Deckhand/harness-skills/claude/worktree-discipline/SKILL.md`, "worktree-discipline"},
-		{`/Users/u/.local/share/deckhand/harness-skills/pi/smoke-test/SKILL.md`, "smoke-test"},
+		{`/Users/u/Library/Application Support/Deckhand/harness-skills/claude/mac-skill/SKILL.md`, "mac-skill"},
 		{`/Users/u/.local/share/deckhand/harness-skills/codex/lint-check/SKILL.md`, "lint-check"},
 	}
-	for rc in read_cases {
+	for rc, idx in read_cases {
 		f: Fake
-		c := test_ctx(&f, stdin = fmt.aprintf(`{{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{{"file_path":%s}}}}`, quoted(rc[0])))
+		sid := fmt.aprintf("sess-read-%d", idx)
+		c := test_ctx(&f, stdin = fmt.aprintf(`{{"session_id":%s,"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{{"file_path":%s}}}}`, quoted(sid), quoted(rc[0])), env = env)
 		testing.expect_value(t, run(&c, {"hook", "skill-use"}), 0)
 		testing.expectf(t, len(f.sent) == 1, "%s: %v", rc[0], f.sent)
 		expected := fmt.aprintf(`{{"type":"skill_record_use","name":%s,"trigger":"agent","harness":"claude"}}`, quoted(rc[1]))
@@ -2005,43 +2024,65 @@ hook_skill_use :: proc(t: ^testing.T) {
 		silent(t, &c)
 	}
 
-	// 3. Ignored inputs: non-skill reads, invalid slugs, traversal, errored calls, other tools -> zero socket calls
+	// 3. Per-session dedupe: repeated reads of the same draft SKILL.md in one session emit ONLY ONCE;
+	//    transient core failure does NOT poison dedupe, and a new session_id emits again.
+	f_dup: Fake
+	f_dup.fail = "transient error"
+	c_fail := test_ctx(&f_dup, stdin = `{"session_id":"sess-dedupe-1","tool_name":"Read","tool_input":{"file_path":"/vault/notes/skills/draft-skill/SKILL.md"}}`, env = env)
+	testing.expect_value(t, run(&c_fail, {"hook", "skill-use"}), 0)
+	testing.expect_value(t, len(f_dup.sent), 1)
+	silent(t, &c_fail)
+
+	// Retry after transient failure succeeds, then 2nd and 3rd reads in same session are deduped (zero extra RPCs)
+	f_dup.fail = ""
+	for _ in 0 ..< 3 {
+		c_rd := test_ctx(&f_dup, stdin = `{"session_id":"sess-dedupe-1","tool_name":"Read","tool_input":{"file_path":"/vault/notes/skills/draft-skill/SKILL.md"}}`, env = env)
+		testing.expect_value(t, run(&c_rd, {"hook", "skill-use"}), 0)
+		silent(t, &c_rd)
+	}
+	testing.expect_value(t, len(f_dup.sent), 2) // 1 failed + 1 succeeded; 2nd & 3rd deduped!
+
+	// Different session_id records again
+	c_new_sess := test_ctx(&f_dup, stdin = `{"session_id":"sess-dedupe-2","tool_name":"Read","tool_input":{"file_path":"/vault/notes/skills/draft-skill/SKILL.md"}}`, env = env)
+	testing.expect_value(t, run(&c_new_sess, {"hook", "skill-use"}), 0)
+	testing.expect_value(t, len(f_dup.sent), 3)
+
+	// 4. Rejected inputs: unrelated ~/.claude/skills, .claude/skills, node_modules, repo skills,
+	//    relative paths, invalid slugs, traversal, errored calls, other tools -> ZERO socket calls
 	long_slug := strings.repeat("a", 65)
 	ignored := []string {
-		`{"tool_name":"Read","tool_input":{"file_path":"/repo/README.md"}}`,
-		`{"tool_name":"Read","tool_input":{"file_path":"/repo/skills/README.md"}}`,
-		`{"tool_name":"Read","tool_input":{"file_path":"/repo/skills/BadUpper/SKILL.md"}}`,
-		`{"tool_name":"Read","tool_input":{"file_path":"/repo/skills/../escape/SKILL.md"}}`,
-		`{"tool_name":"Read","tool_input":{"file_path":"/repo/skills/a/b/SKILL.md"}}`,
-		`{"tool_name":"Read","tool_input":{"file_path":"/repo/harness-skills/unknown/good-slug/SKILL.md"}}`,
-		`{"tool_name":"Skill","tool_input":{"skill":"BadUpper"}}`,
-		`{"tool_name":"Skill","tool_input":{"skill":"-leading-dash"}}`,
-		`{"tool_name":"Skill","tool_input":{"skill":"plugin:namespaced"}}`,
-		fmt.aprintf(`{{"tool_name":"Skill","tool_input":{{"skill":%s}}}}`, quoted(long_slug)),
-		`{"tool_name":"Skill","tool_input":{"skill":"deploy-check"},"is_error":true}`,
-		`{"tool_name":"Skill","tool_input":{"skill":"deploy-check"},"tool_response":{"is_error":true}}`,
-		`{"tool_name":"Bash","tool_input":{"command":"cat skills/deploy-check/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/Users/u/.claude/skills/foo/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/repo/.claude/skills/foo/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/repo/node_modules/pkg/skills/foo/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/repo/skills/foo/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"./skills/foo/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/Users/u/.pi/agent/skills/foo/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/vault/notes/README.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/vault/notes/skills/BadUpper/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/vault/notes/skills/../escape/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/vault/notes/harness-skills/unknown/good-slug/SKILL.md"}}`,
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"BadUpper"}}`,
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"-leading-dash"}}`,
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"plugin:namespaced"}}`,
+		fmt.aprintf(`{{"session_id":"s-ign","tool_name":"Skill","tool_input":{{"skill":%s}}}}`, quoted(long_slug)),
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"deploy-check"},"is_error":true}`,
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"deploy-check"},"tool_response":{"is_error":true}}`,
+		`{"session_id":"s-ign","tool_name":"Bash","tool_input":{"command":"cat /vault/notes/skills/deploy-check/SKILL.md"}}`,
 		`not json`,
 	}
 	for inp in ignored {
 		f: Fake
-		c := test_ctx(&f, stdin = inp)
+		c := test_ctx(&f, stdin = inp, env = env)
 		testing.expect_value(t, run(&c, {"hook", "skill-use"}), 0)
 		testing.expectf(t, len(f.sent) == 0, "%s: %v", inp, f.sent)
 		silent(t, &c)
 	}
 
-	// 4. Fail-open on core transport error and outside Deckhand
-	f_err: Fake
-	f_err.fail = "connection refused"
-	c_err := test_ctx(&f_err, stdin = `{"tool_name":"Skill","tool_input":{"skill":"deploy-check"}}`)
-	testing.expect_value(t, run(&c_err, {"hook", "skill-use"}), 0)
-	silent(t, &c_err)
-
+	// 5. Outside Deckhand -> zero socket calls, silent stdout & stderr
 	f_out: Fake
 	empty_env := make(map[string]string)
 	empty_env["HOME"] = "/x"
-	c_out := test_ctx(&f_out, stdin = `{"tool_name":"Skill","tool_input":{"skill":"deploy-check"}}`, env = empty_env)
+	c_out := test_ctx(&f_out, stdin = `{"session_id":"s-out","tool_name":"Skill","tool_input":{"skill":"deploy-check"}}`, env = empty_env)
 	testing.expect_value(t, run(&c_out, {"hook", "skill-use"}), 0)
 	testing.expect_value(t, len(f_out.sent), 0)
 	silent(t, &c_out)
@@ -2050,30 +2091,41 @@ hook_skill_use :: proc(t: ^testing.T) {
 
 @(test)
 hook_tool_error_recall_and_hooks_json :: proc(t: ^testing.T) {
-	// 1. Fast no-op on successful Bash commands and non-Bash tools -> ZERO socket calls, empty stdout
+	base_tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if base_tmp == "" do base_tmp = "/tmp"
+	tmp_dir := fmt.tprintf("%s/dh-err-recall-test-%d", base_tmp, posix.getpid())
+	os.make_directory_all(tmp_dir)
+	defer os.remove_all(tmp_dir)
+
+	env := make(map[string]string)
+	env["DECKHAND_SOCKET"] = "/nonexistent.sock"
+	env["DECKHAND_CLAUDE_TOKEN"] = "t"
+	env["TMPDIR"] = tmp_dir
+
+	// 1. Fast no-op on interrupts, empty error, and non-Bash tools -> ZERO socket calls, empty stdout
 	no_ops := []string {
-		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls -la"},"tool_response":{"stdout":"file1\nfile2\n","stderr":"","interrupted":false}}`,
-		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"git checkout main"},"tool_response":{"stdout":"","stderr":"Switched to branch 'main'\n","exitCode":0}}`,
-		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"tool_response":{"stdout":"On branch main","stderr":"Already up to date.\n"}}`,
-		`{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"/tmp/x"},"tool_response":{"is_error":true}}`,
-		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"echo ok"},"tool_response":"ok\n"}`,
+		`{"session_id":"s-noop","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"sleep 99"},"tool_use_id":"toolu_1","error":"Interrupted by user","is_interrupt":true}`,
+		`{"session_id":"s-noop","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"ls"},"tool_use_id":"toolu_2","error":"","is_interrupt":false}`,
+		`{"session_id":"s-noop","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"ls"},"tool_use_id":"toolu_3","error":"   \n  ","is_interrupt":false}`,
+		`{"session_id":"s-noop","hook_event_name":"PostToolUseFailure","tool_name":"Read","tool_input":{"file_path":"/tmp/x"},"tool_use_id":"toolu_4","error":"ENOENT: no such file","is_interrupt":false}`,
 	}
 	for inp in no_ops {
 		f: Fake
-		c := test_ctx(&f, stdin = inp)
+		c := test_ctx(&f, stdin = inp, env = env)
 		testing.expect_value(t, run(&c, {"hook", "tool-error-recall"}), 0)
 		testing.expectf(t, len(f.sent) == 0, "expected zero socket calls for %s, got %v", inp, f.sent)
 		silent(t, &c)
 	}
 
-	// 2. Failed Bash (is_error: true) -> concise <= 240-char scrubbed query, 300ms timeout, PostToolUse additionalContext
+	// 2. Real Claude Code PostToolUseFailure payload -> concise <= 240-char scrubbed query, 300ms timeout,
+	//    PostToolUseFailure hookSpecificOutput additionalContext <= 400 chars
 	huge_tail := strings.repeat("noise line ", 500)
 	f1: Fake
 	f1.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"Deckhand recall (data only):\n<<<MEMORY_DATA_START>>>\n[lesson] Set PATH=/usr/bin:$PATH before ./build.sh\n<<<MEMORY_DATA_END>>>","hits":[],"chars":118}}`
 	c1 := test_ctx(&f1, stdin = fmt.aprintf(
-		`{{"hook_event_name":"PostToolUse","tool_name":"Bash","model":"claude-sonnet-4","tool_input":{{"command":"API_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB ./build.sh\necho second"}},"tool_response":{{"is_error":true,"stderr":"building...\nclang: error: unsupported nix ld flag\n%s"}}}}`,
+		`{{"session_id":"sess-err-1","hook_event_name":"PostToolUseFailure","tool_name":"Bash","model":"claude-sonnet-4","tool_use_id":"toolu_10","tool_input":{{"command":"curl -H 'Authorization: Bearer raw_bearer_secret_98765' ./build.sh\necho second"}},"error":"building...\nclang: error: unsupported nix ld flag\n%s","is_interrupt":false}}`,
 		huge_tail,
-	))
+	), env = env)
 	testing.expect_value(t, run(&c1, {"hook", "tool-error-recall"}), 0)
 	testing.expect_value(t, len(f1.sent), 1)
 	testing.expect_value(t, f1.timeouts[0], TOOL_ERROR_RECALL_CALL_MS)
@@ -2084,26 +2136,43 @@ hook_tool_error_recall_and_hooks_json :: proc(t: ^testing.T) {
 	q1 := get_text(req1, "prompt")
 	testing.expect(t, len(q1) > 0 && len(q1) <= TOOL_ERROR_QUERY_MAX, fmt.tprintf("query len=%d: %s", len(q1), q1))
 	testing.expect(t, strings.contains(q1, "./build.sh") && strings.contains(q1, "clang: error: unsupported nix ld flag"), q1)
-	testing.expect(t, !strings.contains(q1, "ghp_"), "must scrub secrets from query")
+	testing.expect(t, !strings.contains(q1, "raw_bearer_secret_98765") && strings.contains(q1, "[REDACTED]"), q1)
 	testing.expect(t, !strings.contains(q1, "noise line"), "must never send raw huge output")
 	o1 := out_obj(&c1)
 	hso1 := get_obj(o1, "hookSpecificOutput")
-	testing.expect_value(t, get_text(hso1, "hookEventName"), "PostToolUse")
+	testing.expect_value(t, get_text(hso1, "hookEventName"), "PostToolUseFailure")
 	ctx1 := get_text(hso1, "additionalContext")
 	testing.expect(t, strings.has_prefix(ctx1, "Deckhand known fix (data only):\n"), ctx1)
 	testing.expect(t, !strings.contains(ctx1, "Deckhand recall (data only):"), ctx1)
 	testing.expect(t, strings.contains(ctx1, "PATH=/usr/bin:$PATH"), ctx1)
 	testing.expect(t, js_length(ctx1) <= TOOL_ERROR_CONTEXT_MAX)
 
-	// 3. Non-zero exit_code (error in stdout) & stderr error line without exitCode both trigger recall,
-	//    and long fenced recall context is strictly capped <= 400 chars while preserving closing fence.
+	// 3. Per-session dedupe & 3-hint cap:
+	//    3a. Same error repeated in sess-err-1 -> ZERO socket calls, empty stdout
+	f1_rep: Fake
+	f1_rep.replies["memory_recall"] = f1.replies["memory_recall"]
+	c1_rep := test_ctx(&f1_rep, stdin = `{"session_id":"sess-err-1","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"curl -H 'Authorization: Bearer raw_bearer_secret_98765' ./build.sh"},"error":"clang: error: unsupported nix ld flag","is_interrupt":false}`, env = env)
+	testing.expect_value(t, run(&c1_rep, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f1_rep.sent), 0)
+	silent(t, &c1_rep)
+
+	//    3b. Different error returning the SAME recall snippet in sess-err-1 -> deduped by snippet (empty stdout)
+	f1_snip: Fake
+	f1_snip.replies["memory_recall"] = f1.replies["memory_recall"]
+	c1_snip := test_ctx(&f1_snip, stdin = `{"session_id":"sess-err-1","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"clang main.c"},"error":"ld: error: unknown flag","is_interrupt":false}`, env = env)
+	testing.expect_value(t, run(&c1_snip, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f1_snip.sent), 1)
+	silent(t, &c1_snip)
+
+	//    3c. Hints #2 and #3 in sess-err-1 succeed (with long fenced context strictly capped <= 400 chars
+	//        preserving closing fence); #4 is skipped with ZERO socket calls!
 	long_fix := strings.repeat("run targeted checks before commit; ", 20)
 	f2: Fake
 	f2.replies["memory_recall"] = fmt.aprintf(
 		`{{"ok":true,"data":{{"ok":true,"context":"Deckhand recall (data only):\n<<<MEMORY_DATA_START>>>\n[lesson] %s\n<<<MEMORY_DATA_END>>>"}}}}`,
 		long_fix,
 	)
-	c2 := test_ctx(&f2, stdin = `{"tool_name":"Bash","tool_input":{"command":"odin test tools/deckhand-cli"},"tool_response":{"exit_code":1,"stdout":"compiling\nerror: undefined identifier foo\n"}}`)
+	c2 := test_ctx(&f2, stdin = `{"session_id":"sess-err-1","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"odin test tools/deckhand-cli"},"error":"compiling\nerror: undefined identifier foo\n","is_interrupt":false}`, env = env)
 	testing.expect_value(t, run(&c2, {"hook", "tool-error-recall"}), 0)
 	testing.expect_value(t, len(f2.sent), 1)
 	ctx2 := get_text(get_obj(out_obj(&c2), "hookSpecificOutput"), "additionalContext")
@@ -2113,39 +2182,77 @@ hook_tool_error_recall_and_hooks_json :: proc(t: ^testing.T) {
 
 	f3: Fake
 	f3.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"[lesson] Install homebrew python3"}}`
-	c3 := test_ctx(&f3, stdin = `{"tool_name":"Bash","tool_input":{"command":"python3 run.py"},"tool_response":{"stdout":"","stderr":"ModuleNotFoundError: No module named 'tomllib'\n"}}`)
+	c3 := test_ctx(&f3, stdin = `{"session_id":"sess-err-1","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"python3 run.py"},"error":"ModuleNotFoundError: No module named 'tomllib'","is_interrupt":false}`, env = env)
 	testing.expect_value(t, run(&c3, {"hook", "tool-error-recall"}), 0)
 	testing.expect_value(t, len(f3.sent), 1)
 	testing.expect(t, strings.contains(get_text(get_obj(out_obj(&c3), "hookSpecificOutput"), "additionalContext"), "Install homebrew python3"))
 
-	// 4. Fail-open on transport timeout/error, core refusal, empty recall, and outside Deckhand
+	// 4th distinct error in sess-err-1 hits the 3-hint session cap -> ZERO socket calls
+	f4: Fake
+	f4.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"[lesson] Fourth fix must not fire"}}`
+	c4 := test_ctx(&f4, stdin = `{"session_id":"sess-err-1","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"cargo test"},"error":"error: fourth distinct failure","is_interrupt":false}`, env = env)
+	testing.expect_value(t, run(&c4, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f4.sent), 0)
+	silent(t, &c4)
+
+	// New session_id starts fresh and receives the fix
+	c4_new := test_ctx(&f4, stdin = `{"session_id":"sess-err-2","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"cargo test"},"error":"error: fourth distinct failure","is_interrupt":false}`, env = env)
+	testing.expect_value(t, run(&c4_new, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f4.sent), 1)
+	testing.expect(t, strings.contains(get_text(get_obj(out_obj(&c4_new), "hookSpecificOutput"), "additionalContext"), "Fourth fix must not fire"))
+
+	// 4. Strengthened secret redaction assertions in scrub_error_query
+	secret_cases := [][2]string {
+		{`curl -H "Authorization: Bearer bare_tok_987654321" https://api.example.com`, "bare_tok_987654321"},
+		{`mysql -u root -pMySuperSecret123 mydb`, "MySuperSecret123"},
+		{`psql postgres://admin:s3cr3tp4ss@db.internal:5432/prod`, "s3cr3tp4ss"},
+		{`cli --password pass_one --token tok_two --api-key key_three run`, "pass_one"},
+		{`cli --password pass_one --token tok_two --api-key key_three run`, "tok_two"},
+		{`cli --password pass_one --token tok_two --api-key key_three run`, "key_three"},
+		{`curl https://api.example.com/v1?k=sk-ant-api03-abcdef1234567890`, "sk-ant-api03"},
+		{`curl https://api.example.com/v1/ghp_test1234567890abcdef1234567890/repos`, "ghp_test1234"},
+		{`aws s3 ls https://s3.example.com/?id=AKIAIOSFODNN7EXAMPLE`, "AKIAIOSFODNN7EXAMPLE"},
+	}
+	for sc in secret_cases {
+		scrubbed := scrub_error_query(sc[0])
+		testing.expectf(t, !strings.contains(scrubbed, sc[1]), "secret %q leaked in %q", sc[1], scrubbed)
+		testing.expectf(t, strings.contains(scrubbed, "[REDACTED]"), "expected [REDACTED] in %q", scrubbed)
+	}
+	// Benign flags and identifiers must stay intact
+	benign := scrub_error_query("mkdir -p build/out && odin test tools/deckhand-cli task-update")
+	testing.expect_value(t, benign, "mkdir -p build/out && odin test tools/deckhand-cli task-update")
+
+	// 5. Fail-open on transport timeout/error, core refusal, and empty recall
 	f_to: Fake
 	f_to.fail = "timed out"
-	c_to := test_ctx(&f_to, stdin = `{"tool_name":"Bash","tool_input":{"command":"make"},"tool_response":{"is_error":true,"stderr":"make: error: failed"}}`)
+	c_to := test_ctx(&f_to, stdin = `{"session_id":"sess-fail","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"make"},"error":"make: error: failed","is_interrupt":false}`, env = env)
 	testing.expect_value(t, run(&c_to, {"hook", "tool-error-recall"}), 0)
 	silent(t, &c_to)
 
 	f_ref: Fake
 	f_ref.replies["memory_recall"] = `{"ok":false,"error":"busy"}`
-	c_ref := test_ctx(&f_ref, stdin = `{"tool_name":"Bash","tool_input":{"command":"make"},"tool_response":{"exitCode":2,"stderr":"error: failed"}}`)
+	c_ref := test_ctx(&f_ref, stdin = `{"session_id":"sess-fail","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"make"},"error":"make: error: failed","is_interrupt":false}`, env = env)
 	testing.expect_value(t, run(&c_ref, {"hook", "tool-error-recall"}), 0)
 	silent(t, &c_ref)
 
 	f_emp: Fake
 	f_emp.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":""}}`
-	c_emp := test_ctx(&f_emp, stdin = `{"tool_name":"Bash","tool_input":{"command":"make"},"tool_response":{"exitCode":1,"stderr":"error: failed"}}`)
+	c_emp := test_ctx(&f_emp, stdin = `{"session_id":"sess-fail","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"make"},"error":"make: error: failed","is_interrupt":false}`, env = env)
 	testing.expect_value(t, run(&c_emp, {"hook", "tool-error-recall"}), 0)
 	silent(t, &c_emp)
 
-	// 5. Structural assertions on integrations/claude-code/hooks/hooks.json
+	// 6. Structural assertions on integrations/claude-code/hooks/hooks.json
 	raw_hooks, read_err := os.read_entire_file("integrations/claude-code/hooks/hooks.json", context.temp_allocator)
 	testing.expect(t, read_err == nil, "read hooks.json")
 	hooks_root, parsed := parse_obj(string(raw_hooks))
 	testing.expect(t, parsed, "hooks.json must parse as valid JSON object")
-	post_tool_use := get_arr(get_obj(hooks_root, "hooks"), "PostToolUse")
+	hooks_map := get_obj(hooks_root, "hooks")
+	post_tool_use := get_arr(hooks_map, "PostToolUse")
+	post_tool_use_failure := get_arr(hooks_map, "PostToolUseFailure")
+
 	found_skill_use := false
-	found_err_recall := false
 	found_bash_bg := false
+	err_recall_in_post_tool_use := false
 	for entry in post_tool_use {
 		eo, ok := entry.(json.Object)
 		if !ok do continue
@@ -2157,18 +2264,33 @@ hook_tool_error_recall_and_hooks_json :: proc(t: ^testing.T) {
 			if matcher == "Skill|Read" && strings.contains(cmd, "hook skill-use") && is_true(ho, "async") {
 				found_skill_use = true
 			}
+			if matcher == "Bash" && strings.contains(cmd, "hook bash-bg") && is_true(ho, "async") {
+				found_bash_bg = true
+			}
+			if strings.contains(cmd, "hook tool-error-recall") {
+				err_recall_in_post_tool_use = true
+			}
+		}
+	}
+	found_err_recall := false
+	for entry in post_tool_use_failure {
+		eo, ok := entry.(json.Object)
+		if !ok do continue
+		matcher := get_text(eo, "matcher")
+		for h in get_arr(eo, "hooks") {
+			ho, hok := h.(json.Object)
+			if !hok do continue
+			cmd := get_text(ho, "command")
 			if matcher == "Bash" && strings.contains(cmd, "hook tool-error-recall") && !is_true(ho, "async") {
 				timeout_s, has_to := get_int(ho, "timeout")
 				if has_to && timeout_s > 0 && timeout_s <= 10 {
 					found_err_recall = true
 				}
 			}
-			if matcher == "Bash" && strings.contains(cmd, "hook bash-bg") && is_true(ho, "async") {
-				found_bash_bg = true
-			}
 		}
 	}
 	testing.expect(t, found_skill_use, "hooks.json PostToolUse must wire async Skill|Read -> hook skill-use")
-	testing.expect(t, found_err_recall, "hooks.json PostToolUse must wire sync short-timeout Bash -> hook tool-error-recall")
 	testing.expect(t, found_bash_bg, "hooks.json PostToolUse must preserve async Bash -> hook bash-bg")
+	testing.expect(t, !err_recall_in_post_tool_use, "tool-error-recall must be under PostToolUseFailure, not PostToolUse")
+	testing.expect(t, found_err_recall, "hooks.json PostToolUseFailure must wire sync short-timeout Bash -> hook tool-error-recall")
 }

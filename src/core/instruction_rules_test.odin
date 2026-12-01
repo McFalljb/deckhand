@@ -228,14 +228,27 @@ rule_safety_loosening_requires_user_here_even_on_free_dial :: proc(t: ^testing.T
 	agent := Caller{kind = .Control}
 	ui := Caller{kind = .UI}
 
-	// Non-safety rule auto-applies under Free dial.
-	r_safe := run_command(Rule_Propose{
+	// Non-local agent proposal MUST stage Pending even under Free dial (User_Here approval required).
+	r_safe_agent := run_command(Rule_Propose{
 		target_kind     = "global",
 		target_file     = "AGENTS.md",
 		add_lines       = []string{"- Keep PR titles concise."},
 		evidence        = "User preference",
 		target_friction = "long-titles",
 	}, agent)
+	d_safe_agent := ir_parse_data(t, r_safe_agent)
+	testing.expect_value(t, ir_bool(d_safe_agent, "applied"), false)
+	testing.expect_value(t, ir_str(d_safe_agent, "status"), "pending")
+	testing.expect_value(t, ir_bool(d_safe_agent, "safety_loosening"), false)
+
+	// Local user direct non-safety edit under Free dial applies directly.
+	r_safe := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = []string{"- Keep PR titles concise."},
+		evidence        = "User preference",
+		target_friction = "long-titles",
+	}, ui)
 	d_safe := ir_parse_data(t, r_safe)
 	testing.expect_value(t, ir_bool(d_safe, "applied"), true)
 	testing.expect_value(t, ir_bool(d_safe, "safety_loosening"), false)
@@ -1435,4 +1448,133 @@ rule_friction_word_boundary_unregistered_project_and_hand_set_rate :: proc(t: ^t
 			}
 		}
 	}
+}
+
+@(test)
+rule_managed_instructions_delivery_and_free_guard :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "managed-inst-delivery")
+	defer ir_env_end(&env)
+
+	idir := fmt.tprintf("%s/instructions", env.notes)
+	os.make_directory_all(idir)
+	agents_path := fmt.tprintf("%s/AGENTS.md", idir)
+	pi_path := fmt.tprintf("%s/pi.md", idir)
+	claude_path := fmt.tprintf("%s/CLAUDE.md", idir)
+
+	_ = os.write_entire_file(agents_path, transmute([]u8)string("- Always run tests before merge.\n"))
+	_ = os.write_entire_file(pi_path, transmute([]u8)string("- Use pi memory tools for recalls.\n"))
+	_ = os.write_entire_file(claude_path, transmute([]u8)string("- Use Read before Edit in Claude Code.\n"))
+
+	ctl := Caller{kind = .Control}
+
+	// 1. Harness-specific routing via memory_loaded (USER.md & MEMORY.md are empty!).
+	r_pi := run_command(Memory_Loaded{harness = "pi"}, ctl)
+	d_pi := ir_parse_data(t, r_pi)
+	testing.expect_value(t, ir_bool(d_pi, "enabled"), true)
+	testing.expect_value(t, ir_str(d_pi, "context"), "")
+	pi_inst := ir_str(d_pi, "instructions_context")
+	testing.expect(t, strings.has_prefix(pi_inst, "# Deckhand Managed Instructions (user-approved rules)\n"), pi_inst)
+	testing.expect(t, strings.contains(pi_inst, "## AGENTS.md\n- Always run tests before merge."), pi_inst)
+	testing.expect(t, strings.contains(pi_inst, "## pi.md\n- Use pi memory tools for recalls."), pi_inst)
+	testing.expect(t, !strings.contains(pi_inst, "CLAUDE.md"), "pi must not receive CLAUDE.md")
+	testing.expect(t, !strings.contains(pi_inst, "Use Read before Edit"), "pi must not receive CLAUDE.md body")
+
+	r_cl := run_command(Memory_Loaded{harness = "claude"}, ctl)
+	d_cl := ir_parse_data(t, r_cl)
+	cl_inst := ir_str(d_cl, "instructions_context")
+	testing.expect(t, strings.contains(cl_inst, "## AGENTS.md\n- Always run tests before merge."), cl_inst)
+	testing.expect(t, strings.contains(cl_inst, "## CLAUDE.md\n- Use Read before Edit in Claude Code."), cl_inst)
+	testing.expect(t, !strings.contains(cl_inst, "pi.md"), "claude must not receive pi.md")
+	testing.expect(t, !strings.contains(cl_inst, "pi memory tools"), "claude must not receive pi.md body")
+
+	r_cx := run_command(Memory_Loaded{harness = "codex"}, ctl)
+	d_cx := ir_parse_data(t, r_cx)
+	cx_inst := ir_str(d_cx, "instructions_context")
+	testing.expect(t, strings.contains(cx_inst, "## AGENTS.md\n- Always run tests before merge."), cx_inst)
+	testing.expect(t, !strings.contains(cx_inst, "pi.md"), "codex must not receive pi.md")
+	testing.expect(t, !strings.contains(cx_inst, "CLAUDE.md"), "codex must not receive CLAUDE.md")
+
+	// 2. memory_loaded_has_context returns true when only instructions/AGENTS.md exists (no USER.md/MEMORY.md/sessions).
+	testing.expect(t, memory_loaded_has_context(ctl), "memory_loaded_has_context must be true when instructions/AGENTS.md exists")
+
+	// 3. learning_paused = true suppresses instructions_context and memory_loaded_has_context.
+	state.settings.learning_paused = true
+	testing.expect(t, !memory_loaded_has_context(ctl), "memory_loaded_has_context must be false when learning_paused")
+	r_paused := run_command(Memory_Loaded{harness = "pi"}, ctl)
+	d_paused := ir_parse_data(t, r_paused)
+	testing.expect_value(t, ir_bool(d_paused, "enabled"), false)
+	testing.expect_value(t, ir_str(d_paused, "instructions"), "")
+	testing.expect_value(t, ir_str(d_paused, "instructions_context"), "")
+	state.settings.learning_paused = false
+
+	// 4. Symlinked instructions/AGENTS.md is refused (and whitespace-only files skipped).
+	_ = os.remove(agents_path)
+	_ = os.remove(pi_path)
+	_ = os.remove(claude_path)
+	outside := fmt.tprintf("%s/outside.md", env.root)
+	_ = os.write_entire_file(outside, transmute([]u8)string("- Escaped symlink rule.\n"))
+	_ = posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(agents_path, context.temp_allocator))
+	_ = os.write_entire_file(pi_path, transmute([]u8)string("   \n\t\n"))
+	raw_sym, fmt_sym, trunc_sym := rule_load_managed_instructions("pi")
+	testing.expect_value(t, raw_sym, "")
+	testing.expect_value(t, fmt_sym, "")
+	testing.expect_value(t, trunc_sym, false)
+	testing.expect(t, !memory_loaded_has_context(ctl), "symlinked AGENTS.md and whitespace pi.md must not report context available")
+	_ = os.remove(agents_path)
+
+	// 5. Bounding to MEMORY_INSTRUCTIONS_CONTEXT_MAX (4096 bytes) cleanly at a newline/UTF-8 boundary,
+	//    fair budget sharing so oversized AGENTS.md never starves pi.md, and secret redaction.
+	big := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 120 {
+		fmt.sbprintf(&big, "- Rule line %03d: keep managed global instructions bounded cleanly at UTF-8 newlines.\n", i)
+	}
+	_ = os.write_entire_file(agents_path, transmute([]u8)strings.to_string(big))
+	_ = os.write_entire_file(pi_path, transmute([]u8)string("- Keep pi harness rule visible even when AGENTS.md is huge.\n- Secret leak ghp_abcdefghijklmnopqrstuvwxyz1234567890 must redact.\n"))
+	raw_big, fmt_big, trunc_big := rule_load_managed_instructions("pi")
+	testing.expect(t, len(raw_big) > 0 && len(raw_big) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "raw bounded to 4096")
+	testing.expect(t, len(fmt_big) > 0 && len(fmt_big) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "formatted bounded to 4096")
+	testing.expect_value(t, trunc_big, true)
+	testing.expect(t, strings.has_suffix(fmt_big, "\n"), "bounded output ends cleanly at newline")
+	testing.expect(t, strings.contains(fmt_big, "Keep pi harness rule visible"), "pi.md must not be starved by oversized AGENTS.md")
+	testing.expect(t, !strings.contains(fmt_big, "ghp_abcdefghijklmnopqrstuvwxyz1234567890"), "secrets in instructions files must be redacted")
+
+	// 6. Security regression: non-local rule_propose ALWAYS stages Pending even under Safety_Dial.Free (global & project).
+	state.settings.dial_atlas_skills = .Free
+	_ = os.write_entire_file(agents_path, transmute([]u8)string("- Baseline rule.\n"))
+	proj_dir := fmt.tprintf("%s/proj-free", env.root)
+	os.make_directory_all(proj_dir)
+	append(&state.projects, Project{id = 77, name = "proj-free", cwd = strings.clone(proj_dir)})
+	proj_agents := fmt.tprintf("%s/AGENTS.md", proj_dir)
+	_ = os.write_entire_file(proj_agents, transmute([]u8)string("- Project baseline.\n"))
+
+	r_free_glob := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = {"- Auto-apply attempt on global under Free."},
+		evidence        = "Free dial test",
+		target_friction = "free-guard-global",
+	}, ctl)
+	d_free_glob := ir_parse_data(t, r_free_glob)
+	testing.expect_value(t, ir_bool(d_free_glob, "applied"), false)
+	testing.expect_value(t, ir_str(d_free_glob, "status"), "pending")
+	after_glob, _, _ := memory_read_text_nofollow(agents_path)
+	testing.expect_value(t, after_glob, "- Baseline rule.\n")
+
+	r_free_proj := run_command(Rule_Propose{
+		target_kind     = "project",
+		target_file     = "AGENTS.md",
+		project_id      = 77,
+		add_lines       = {"- Auto-apply attempt on project under Free."},
+		evidence        = "Free dial project test",
+		target_friction = "free-guard-project",
+	}, ctl)
+	d_free_proj := ir_parse_data(t, r_free_proj)
+	testing.expect_value(t, ir_bool(d_free_proj, "applied"), false)
+	testing.expect_value(t, ir_str(d_free_proj, "status"), "pending")
+	after_proj, _, _ := memory_read_text_nofollow(proj_agents)
+	testing.expect_value(t, after_proj, "- Project baseline.\n")
 }

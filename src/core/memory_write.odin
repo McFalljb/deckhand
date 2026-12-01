@@ -1429,6 +1429,8 @@ memory_build_loaded_context :: proc(user_md, memory_md: string, sessions: []Memo
 @(private = "package")
 memory_loaded_has_context :: proc(caller: Caller) -> bool {
 	if !atlas_learning_active() do return false
+	caller_scope := scope_resolve_caller(caller, 0, "", "")
+	if rule_has_managed_instructions(caller_scope.harness) do return true
 	mem_dir := memory_store_dir()
 	if mem_dir != "" {
 		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok && strings.trim_space(u) != "" do return true
@@ -1461,7 +1463,7 @@ memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope) -> string
 memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) {
 	enabled := atlas_learning_active()
 	if !enabled {
-		return {ok = true, data = `{"user_md":"","memory_md":"","recent_sessions":[],"total_chars":0,"enabled":false,"context":""}`}, false
+		return {ok = true, data = `{"user_md":"","memory_md":"","recent_sessions":[],"total_chars":0,"enabled":false,"context":"","instructions":"","instructions_context":"","instructions_truncated":false}`}, false
 	}
 
 	caller_scope := scope_resolve_caller(caller, c.project_id, c.harness, c.model)
@@ -1481,6 +1483,7 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 
 	sessions := memory_collect_recent_sessions(caller, c.project_id)
 	ctx := memory_build_loaded_context(user_md, memory_md, sessions[:])
+	inst_raw, inst_ctx, inst_trunc := rule_load_managed_instructions(caller_scope.harness)
 	total_chars := utf8.rune_count_in_string(user_md) + utf8.rune_count_in_string(memory_md)
 
 	b := strings.builder_make(context.temp_allocator)
@@ -1500,6 +1503,9 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 	}
 	fmt.sbprintf(&b, `],"total_chars":%d,"enabled":true,"context":`, total_chars)
 	json_quote(&b, ctx)
+	strings.write_string(&b, `,"instructions":`); json_quote(&b, inst_raw)
+	strings.write_string(&b, `,"instructions_context":`); json_quote(&b, inst_ctx)
+	fmt.sbprintf(&b, `,"instructions_truncated":%s`, inst_trunc ? "true" : "false")
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }

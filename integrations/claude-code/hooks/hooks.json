@@ -1,5 +1,5 @@
 {
-  "description": "Deckhand: report the Claude session (resume), turn start and end (Deckhand types into the tab only when idle), what still runs in the background at a turn's end (Stop, SubagentStop), attach the user's pending comments to the submitted message, show Claude's todos, subagents (their current tool and own todos) and background shells in Deckhand's right column and its model (async, nothing added to Claude's context), and the question and error dots (Stop, StopFailure)",
+  "description": "Deckhand: report the Claude session (resume), turn start and end (Deckhand types into the tab only when idle), what still runs in the background at a turn's end (Stop, SubagentStop), attach the user's pending comments to the submitted message, show Claude's todos, subagents (their current tool and own todos) and background shells in Deckhand's right column and its model (async, nothing added to Claude's context), track Deckhand shared skill usage (PostToolUse Skill|Read, async), recall known fixes on Bash failures (PostToolUseFailure Bash, sync, fail-open), and the question and error dots (Stop, StopFailure)",
   "hooks": {
     "SessionStart": [
       {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook session-start", "timeout": 10}]}
@@ -22,7 +22,11 @@
     "PostToolUse": [
       {"matcher": "TodoWrite", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook todos", "async": true, "timeout": 10}]},
       {"matcher": "TaskUpdate", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook task-update", "async": true, "timeout": 10}]},
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook bash-bg", "async": true, "timeout": 10}]}
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook bash-bg", "async": true, "timeout": 10}]},
+      {"matcher": "Skill|Read", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook skill-use", "async": true, "timeout": 10}]}
+    ],
+    "PostToolUseFailure": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook tool-error-recall", "timeout": 5}]}
     ],
     "TaskCreated": [
       {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook task-created", "async": true, "timeout": 10}]}

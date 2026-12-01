@@ -156,6 +156,7 @@ atlas_overview_north_star_cached_zero_disk_rereads :: proc(t: ^testing.T) {
 		}
 		memory_sync_reset()
 		exposure_log_reset("")
+		native_memory_reset()
 		atlas_north_star_cache_reset()
 		mod_host_reset()
 		os.remove_all(root)
@@ -169,26 +170,36 @@ atlas_overview_north_star_cached_zero_disk_rereads :: proc(t: ^testing.T) {
 	state.settings.home_dir = notes
 	memory_sync_reset()
 	exposure_log_reset("")
+	native_memory_reset()
 	atlas_north_star_cache_reset()
 	mod_host_reset()
 
 	now := time.time_to_unix(time.now())
 	testing.expect(t, exposure_log_record("mem_cache111", "memory", "s1", "pi", "/repo/a", "prompt", now - 60))
 	reads_after_seed := exposure_log_disk_reads_for_test()
+	native_reads_before := native_memory_disk_reads_for_test()
 
 	// 1. First atlas_overview computes north_star once (0 extra exposure JSONL disk reads because cache is already warm).
 	r1 := run_command(Atlas_Overview{}, Caller{kind = .UI})
 	if !testing.expectf(t, r1.ok, "overview 1: %s", r1.error) do return
 	v1, _ := jg.parse_string(r1.data, .JSON, true, context.temp_allocator, max_depth = 8)
 	testing.expect_value(t, int(v1.(json.Object)["north_star"].(json.Object)["recall_hits_7d"].(json.Integer)), 1)
+	ni1, ni1_ok := v1.(json.Object)["native_import"].(json.Object)
+	testing.expect(t, ni1_ok, "atlas_overview includes native_import object")
+	if ni1_ok {
+		testing.expect_value(t, int(ni1["total_items"].(json.Integer)), 0)
+	}
 	testing.expect_value(t, atlas_north_star_recomputes_for_test(), 1)
 	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_after_seed)
+	native_reads_after_1 := native_memory_disk_reads_for_test()
+	testing.expect_value(t, native_reads_after_1, native_reads_before + 1)
 
 	// 2. Repeated atlas_overview calls with unchanged generations hit the cache (0 recomputes, 0 disk reads).
 	r2 := run_command(Atlas_Overview{}, Caller{kind = .UI})
 	if !testing.expectf(t, r2.ok, "overview 2: %s", r2.error) do return
 	testing.expect_value(t, atlas_north_star_recomputes_for_test(), 1)
 	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_after_seed)
+	testing.expect_value(t, native_memory_disk_reads_for_test(), native_reads_after_1)
 
 	// 3. Recording another exposure bumps exposure_log_gen -> recomputes north_star cleanly from in-memory cache (still 0 extra disk reads!).
 	testing.expect(t, exposure_log_record("deploy-check", "skill", "s1", "claude", "/repo/a", "pre_tool_use", now - 10))

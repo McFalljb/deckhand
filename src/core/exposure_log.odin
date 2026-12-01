@@ -18,6 +18,8 @@ package core
 //   - Line parsing reuses memory_parse_jsonl_object (already guarded by length + depth caps).
 
 import "base:runtime"
+import "core:crypto/sha2"
+import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -37,9 +39,13 @@ EXPOSURE_RECENT_CACHE_CAP :: 32768
 
 EXPOSURE_ID_MAX_BYTES :: 128
 EXPOSURE_SESSION_MAX_BYTES :: 128
+EXPOSURE_SESSION_HASH_BYTES :: 16
 EXPOSURE_HARNESS_MAX_BYTES :: 32
 EXPOSURE_PROJECT_MAX_BYTES :: 512
 EXPOSURE_TRIGGER_MAX_BYTES :: 64
+EXPOSURE_DEFAULT_HOLDOUT_PCT :: 15
+EXPOSURE_ATTRIBUTION_MAX_ENTRIES :: 2048
+EXPOSURE_ATTRIBUTION_MAX_SESSIONS_PER_ENTRY :: 512
 
 // Overridable in tests to exercise rotation deterministically without writing 2 MiB.
 exposure_log_max_bytes: i64 = EXPOSURE_LOG_MAX_BYTES
@@ -50,17 +56,23 @@ Exposure_Stat :: struct {
 	kind:    string, // "memory" | "skill" | "policy"
 }
 
+Exposure_Event :: struct {
+	ts:           i64,
+	id:           string, // heap when cached
+	kind:         string, // "memory" | "skill" | "policy"
+	session_hash: string, // 16-hex SHA-256 prefix of session_key (never raw session ID/path)
+	holdout:      bool,
+}
+
+Exposure_Attribution :: struct {
+	exposed_sessions: [dynamic]string, // distinct 16-hex session_hash values (exposed arm)
+	holdout_sessions: [dynamic]string, // distinct 16-hex session_hash values (holdout control arm)
+}
+
 @(private = "file")
 Exposure_Seen_Entry :: struct {
 	last_ts: i64,
 	kind:    string, // heap
-}
-
-@(private = "file")
-Exposure_Recent_Event :: struct {
-	ts:   i64,
-	id:   string, // heap
-	kind: string, // heap
 }
 
 @(private = "file")
@@ -70,7 +82,7 @@ Exposure_Cache :: struct {
 	gen:           u64,                            // monotonically bumped on record/reset/rehydrate
 	first_log_ts:  i64,                            // earliest recorded exposure ts (preserved across compaction)
 	last_seen:     map[string]Exposure_Seen_Entry, // heap key + kind; preserved across compaction
-	recent_events: [dynamic]Exposure_Recent_Event, // in-memory events for O(1)/zero-disk 7d counts
+	recent_events: [dynamic]Exposure_Event,        // in-memory events for O(1)/zero-disk 7d counts & 60d attribution
 	disk_reads:    int,                            // test-observable counter of full hydration reads
 }
 
@@ -97,11 +109,43 @@ exposure_cache_clear_locked :: proc() {
 	for ev in exposure_cache.recent_events {
 		delete(ev.id, heap)
 		delete(ev.kind, heap)
+		delete(ev.session_hash, heap)
 	}
 	delete(exposure_cache.recent_events)
 	exposure_cache.recent_events = {}
 	exposure_cache.loaded = false
 	exposure_cache.first_log_ts = 0
+}
+
+// Deterministic privacy-safe holdout bucket function using SHA-256(session_key + "|" + entry_id).
+// Returns false when session_key or entry_id is empty or pct <= 0, and stays constant across
+// repeated calls so a session never flips between exposed and holdout mid-session for an entry.
+exposure_is_holdout :: proc(session_key, entry_id: string, pct: int = EXPOSURE_DEFAULT_HOLDOUT_PCT) -> bool {
+	if session_key == "" || entry_id == "" || pct <= 0 do return false
+	if pct >= 100 do return true
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	sha2.update(&ctx, transmute([]u8)session_key)
+	sep := [1]u8{'|'}
+	sha2.update(&ctx, sep[:])
+	sha2.update(&ctx, transmute([]u8)entry_id)
+	digest: [sha2.DIGEST_SIZE_256]u8
+	sha2.final(&ctx, digest[:])
+	v := (u32(digest[0]) << 24) | (u32(digest[1]) << 16) | (u32(digest[2]) << 8) | u32(digest[3])
+	return int(v % 100) < pct
+}
+
+// Privacy-safe 16-hex SHA-256 prefix of a session key (returns "" for empty input).
+// Raw session IDs / transcript paths are hashed before writing to exposure telemetry.
+exposure_session_hash :: proc(session_key: string, allocator := context.temp_allocator) -> string {
+	k := strings.trim_space(session_key)
+	if k == "" do return ""
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	sha2.update(&ctx, transmute([]u8)k)
+	digest: [sha2.DIGEST_SIZE_256]u8
+	sha2.final(&ctx, digest[:])
+	return string(hex.encode(digest[:8], allocator))
 }
 
 // Resets test override dir, rotation cap, and in-memory cache so unit tests never touch real user data.
@@ -212,6 +256,27 @@ exposure_parse_ts :: proc(o: json.Object) -> (ts: i64, ok: bool) {
 }
 
 @(private = "file")
+exposure_parse_holdout :: proc(o: json.Object) -> bool {
+	if hb, ok := o["holdout"].(json.Boolean); ok {
+		return bool(hb)
+	}
+	return false
+}
+
+@(private = "file")
+exposure_parse_session_hash :: proc(o: json.Object, allocator := context.temp_allocator) -> string {
+	if sh, ok := o["session_hash"].(json.String); ok && string(sh) != "" {
+		s := strings.trim_space(string(sh))
+		if len(s) > 32 do s = cut_utf8(s, 32)
+		return allocator == context.temp_allocator ? s : strings.clone(s, allocator)
+	}
+	if sid, ok := o["session_id"].(json.String); ok && string(sid) != "" {
+		return exposure_session_hash(string(sid), allocator)
+	}
+	return ""
+}
+
+@(private = "file")
 exposure_write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
 	rest := data
 	for len(rest) > 0 {
@@ -251,10 +316,10 @@ exposure_cache_note_seen_locked :: proc(id, kind: string, ts: i64) {
 }
 
 @(private = "file")
-exposure_cache_append_recent_locked :: proc(id, kind: string, ts: i64) {
+exposure_cache_append_recent_locked :: proc(id, kind: string, ts: i64, session_hash := "", holdout := false) {
 	heap := runtime.heap_allocator()
 	if exposure_cache.recent_events.allocator.procedure == nil {
-		exposure_cache.recent_events = make([dynamic]Exposure_Recent_Event, 0, 64, heap)
+		exposure_cache.recent_events = make([dynamic]Exposure_Event, 0, 64, heap)
 	}
 	if len(exposure_cache.recent_events) >= EXPOSURE_RECENT_CACHE_CAP {
 		// Drop oldest half when cap is reached so memory stays strictly bounded.
@@ -262,14 +327,17 @@ exposure_cache_append_recent_locked :: proc(id, kind: string, ts: i64) {
 		for i in 0 ..< drop_n {
 			delete(exposure_cache.recent_events[i].id, heap)
 			delete(exposure_cache.recent_events[i].kind, heap)
+			delete(exposure_cache.recent_events[i].session_hash, heap)
 		}
 		copy(exposure_cache.recent_events[:], exposure_cache.recent_events[drop_n:])
 		resize(&exposure_cache.recent_events, len(exposure_cache.recent_events) - drop_n)
 	}
-	append(&exposure_cache.recent_events, Exposure_Recent_Event{
-		ts   = ts,
-		id   = strings.clone(id, heap),
-		kind = kind != "" ? strings.clone(kind, heap) : "",
+	append(&exposure_cache.recent_events, Exposure_Event{
+		ts           = ts,
+		id           = strings.clone(id, heap),
+		kind         = kind != "" ? strings.clone(kind, heap) : "",
+		session_hash = session_hash != "" ? strings.clone(session_hash, heap) : "",
+		holdout      = holdout,
 	})
 }
 
@@ -339,8 +407,14 @@ exposure_cache_ensure_loaded_locked :: proc(mdir: string) {
 				if kv, kok := o["kind"].(json.String); kok && exposure_kind_ok(string(kv)) {
 					kind_s = string(kv)
 				}
-				exposure_cache_note_seen_locked(string(id_v), kind_s, ts)
-				exposure_cache_append_recent_locked(string(id_v), kind_s, ts)
+				holdout := exposure_parse_holdout(o)
+				sess_hash := exposure_parse_session_hash(o, context.temp_allocator)
+				if !holdout {
+					exposure_cache_note_seen_locked(string(id_v), kind_s, ts)
+				} else if exposure_cache.first_log_ts == 0 || ts < exposure_cache.first_log_ts {
+					exposure_cache.first_log_ts = ts
+				}
+				exposure_cache_append_recent_locked(string(id_v), kind_s, ts, sess_hash, holdout)
 			}
 		}
 	}
@@ -418,7 +492,12 @@ exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_l
 		kind_v, kind_ok := o["kind"].(json.String)
 		if !id_ok || string(id_v) == "" || !kind_ok || !exposure_kind_ok(string(kind_v)) do continue
 		// Preserve every entry's first_log_ts & last_seen before trimming old lines.
-		exposure_cache_note_seen_locked(string(id_v), string(kind_v), ts)
+		holdout := exposure_parse_holdout(o)
+		if !holdout {
+			exposure_cache_note_seen_locked(string(id_v), string(kind_v), ts)
+		} else if exposure_cache.first_log_ts == 0 || ts < exposure_cache.first_log_ts {
+			exposure_cache.first_log_ts = ts
+		}
 		if ts < cutoff do continue
 		append(&kept, t)
 		kept_bytes += i64(len(t)) + 1
@@ -454,6 +533,7 @@ exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_l
 	for ev in exposure_cache.recent_events {
 		delete(ev.id, heap)
 		delete(ev.kind, heap)
+		delete(ev.session_hash, heap)
 	}
 	clear(&exposure_cache.recent_events)
 	for i in start_ix ..< len(kept) {
@@ -464,7 +544,9 @@ exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_l
 					if kv, kok := o["kind"].(json.String); kok && exposure_kind_ok(string(kv)) {
 						kind_s = string(kv)
 					}
-					exposure_cache_append_recent_locked(string(id_v), kind_s, ts)
+					sh := exposure_parse_session_hash(o, context.temp_allocator)
+					ho := exposure_parse_holdout(o)
+					exposure_cache_append_recent_locked(string(id_v), kind_s, ts, sh, ho)
 				}
 			}
 		}
@@ -473,17 +555,26 @@ exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_l
 }
 
 // Appends one privacy-safe exposure record to <data_dir>/metrics/memory-exposures.jsonl.
-// Records ONLY {ts, id, kind, session_id, harness, project_root, trigger} — zero prompt text.
+// Records ONLY structured metadata (zero prompt text; raw session_key is hashed to 16-hex
+// session_hash before writing and never stored raw).
 exposure_log_record :: proc(
 	id, kind, session_id, harness, project_root, trigger: string,
 	now_ts: i64 = 0,
+	session_key: string = "",
+	holdout: bool = false,
 ) -> bool {
 	k := strings.to_lower(strings.trim_space(kind), context.temp_allocator)
 	if !exposure_kind_ok(k) do return false
 
 	clean_id := exposure_sanitize_field(id, EXPOSURE_ID_MAX_BYTES)
 	if clean_id == "" do return false
-	clean_sess := exposure_sanitize_field(session_id, EXPOSURE_SESSION_MAX_BYTES)
+	// Privacy invariant: when session_key is provided, NEVER write raw session_key or session_id
+	// to JSONL; only persist its 16-hex SHA-256 session_hash. When session_key is omitted
+	// (legacy callers), preserve sanitized session_id for backward compatibility while still
+	// populating session_hash for attribution.
+	trimmed_key := strings.trim_space(session_key)
+	clean_sess := trimmed_key != "" ? "" : exposure_sanitize_field(session_id, EXPOSURE_SESSION_MAX_BYTES)
+	sess_hash := exposure_session_hash(trimmed_key != "" ? trimmed_key : clean_sess, context.temp_allocator)
 	clean_harness := exposure_sanitize_field(strings.to_lower(strings.trim_space(harness), context.temp_allocator), EXPOSURE_HARNESS_MAX_BYTES)
 	clean_proj := exposure_sanitize_field(project_root, EXPOSURE_PROJECT_MAX_BYTES)
 	clean_trig := exposure_sanitize_field(strings.to_lower(strings.trim_space(trigger), context.temp_allocator), EXPOSURE_TRIGGER_MAX_BYTES)
@@ -496,6 +587,8 @@ exposure_log_record :: proc(
 	json_quote(&b, clean_id)
 	strings.write_string(&b, `,"kind":`); json_quote(&b, k)
 	strings.write_string(&b, `,"session_id":`); json_quote(&b, clean_sess)
+	strings.write_string(&b, `,"session_hash":`); json_quote(&b, sess_hash)
+	fmt.sbprintf(&b, `,"holdout":%v`, holdout)
 	strings.write_string(&b, `,"harness":`); json_quote(&b, clean_harness)
 	strings.write_string(&b, `,"project_root":`); json_quote(&b, clean_proj)
 	strings.write_string(&b, `,"trigger":`); json_quote(&b, clean_trig)
@@ -550,15 +643,19 @@ exposure_log_record :: proc(
 	}
 
 	// Update in-memory cache incrementally.
-	exposure_cache_note_seen_locked(clean_id, k, ts)
-	exposure_cache_append_recent_locked(clean_id, k, ts)
+	if !holdout {
+		exposure_cache_note_seen_locked(clean_id, k, ts)
+	} else if exposure_cache.first_log_ts == 0 || ts < exposure_cache.first_log_ts {
+		exposure_cache.first_log_ts = ts
+	}
+	exposure_cache_append_recent_locked(clean_id, k, ts, sess_hash, holdout)
 	exposure_cache.gen += 1
 	return true
 }
 
 // Single source of truth for windowed exposure counting (used by both atlas_overview via
 // exposure_log_hits_cached and curator via exposure_log_stats so their 7d totals never disagree
-// after size-based compaction).
+// after size-based compaction). Excludes holdout control records (not actually injected).
 @(private = "file")
 exposure_aggregate_locked :: proc(
 	window_days: int,
@@ -575,6 +672,7 @@ exposure_aggregate_locked :: proc(
 	}
 
 	for ev in exposure_cache.recent_events {
+		if ev.holdout do continue
 		if window_days > 0 && ev.ts < cutoff do continue
 		if stats != nil {
 			if cur, has := stats^[ev.id]; has {
@@ -690,4 +788,82 @@ exposure_log_stats :: proc(
 	exposure_cache_ensure_loaded_locked(real_mdir)
 	total = exposure_aggregate_locked(window_days, now_ts, &stats, allocator)
 	return stats, total
+}
+
+// Bounded attribution snapshot mapping each entry ID to its distinct exposed and holdout
+// session_hash sets over the last `window_days` (default 60d).
+// Strictly reads from the hydrated in-memory exposure_cache (zero extra disk reads when warm).
+// Exposed and holdout sets are kept strictly disjoint per entry (if a session hash ever appeared
+// in both arms for the same entry, exposed wins).
+exposure_log_attribution_snapshot :: proc(
+	window_days: int = 60,
+	now_ts: i64 = 0,
+	allocator := context.temp_allocator,
+) -> map[string]Exposure_Attribution {
+	out := make(map[string]Exposure_Attribution, 16, allocator)
+
+	sync.lock(&exposure_log_mu)
+	defer sync.unlock(&exposure_log_mu)
+
+	mdir_raw := exposure_log_dir_locked(context.temp_allocator)
+	if mdir_raw == "" || memory_is_symlink_path(mdir_raw) || !os.is_dir(mdir_raw) do return out
+	real_mdir := fs_real(mdir_raw)
+	if real_mdir == "" do real_mdir = mdir_raw
+	if memory_is_symlink_path(fmt.tprintf("%s/%s", real_mdir, EXPOSURE_LOG_FILENAME)) do return out
+
+	exposure_cache_ensure_loaded_locked(real_mdir)
+
+	now := now_ts > 0 ? now_ts : time.time_to_unix(time.now())
+	cutoff := window_days > 0 ? now - i64(window_days) * 86400 : 0
+
+	Arm_Sets :: struct {
+		exposed: map[string]bool,
+		holdout: map[string]bool,
+	}
+	acc := make(map[string]Arm_Sets, 16, context.temp_allocator)
+
+	for ev in exposure_cache.recent_events {
+		if window_days > 0 && ev.ts < cutoff do continue
+		if ev.id == "" || ev.session_hash == "" do continue
+
+		sets, has := acc[ev.id]
+		if !has {
+			if len(acc) >= EXPOSURE_ATTRIBUTION_MAX_ENTRIES do continue
+			sets = Arm_Sets{
+				exposed = make(map[string]bool, 8, context.temp_allocator),
+				holdout = make(map[string]bool, 4, context.temp_allocator),
+			}
+		}
+		if ev.holdout {
+			if !(ev.session_hash in sets.exposed) && len(sets.holdout) < EXPOSURE_ATTRIBUTION_MAX_SESSIONS_PER_ENTRY {
+				sets.holdout[ev.session_hash] = true
+			}
+		} else {
+			if len(sets.exposed) < EXPOSURE_ATTRIBUTION_MAX_SESSIONS_PER_ENTRY {
+				sets.exposed[ev.session_hash] = true
+			}
+			delete_key(&sets.holdout, ev.session_hash)
+		}
+		acc[ev.id] = sets
+	}
+
+	for id, sets in acc {
+		exp_list := make([dynamic]string, 0, len(sets.exposed), allocator)
+		for sh in sets.exposed {
+			append(&exp_list, strings.clone(sh, allocator))
+		}
+		slice.sort(exp_list[:])
+
+		hold_list := make([dynamic]string, 0, len(sets.holdout), allocator)
+		for sh in sets.holdout {
+			append(&hold_list, strings.clone(sh, allocator))
+		}
+		slice.sort(hold_list[:])
+
+		out[strings.clone(id, allocator)] = Exposure_Attribution{
+			exposed_sessions = exp_list,
+			holdout_sessions = hold_list,
+		}
+	}
+	return out
 }

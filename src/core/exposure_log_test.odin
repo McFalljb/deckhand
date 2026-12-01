@@ -52,8 +52,8 @@ exposure_log_record_stats_privacy_and_permissions :: proc(t: ^testing.T) {
 	for ln in lines {
 		o, ok := memory_parse_jsonl_object(ln, context.temp_allocator)
 		if !testing.expectf(t, ok, "valid json line: %s", ln) do continue
-		testing.expect_value(t, len(o), 7)
-		for k in ([7]string{"ts", "id", "kind", "session_id", "harness", "project_root", "trigger"}) {
+		testing.expect_value(t, len(o), 9)
+		for k in ([9]string{"ts", "id", "kind", "session_id", "session_hash", "holdout", "harness", "project_root", "trigger"}) {
 			testing.expectf(t, k in o, "missing key %s in %s", k, ln)
 		}
 	}
@@ -220,4 +220,108 @@ exposure_log_summary_save_failure_does_not_brick_logging :: proc(t: ^testing.T) 
 	flt, seen := exposure_log_decay_snapshot(context.temp_allocator)
 	testing.expect_value(t, flt, now - 100 * 86400)
 	testing.expect_value(t, seen["mem_live0015"], now - 30 + 15)
+}
+
+@(test)
+exposure_holdout_bucket_determinism_and_distribution :: proc(t: ^testing.T) {
+	// Edge cases: empty session_key, empty entry_id, or pct <= 0 never hold out.
+	testing.expect(t, !exposure_is_holdout("", "mem_a1b2c3d4"), "empty session_key must return false")
+	testing.expect(t, !exposure_is_holdout("sess-1", ""), "empty entry_id must return false")
+	testing.expect(t, !exposure_is_holdout("sess-1", "mem_a1b2c3d4", 0), "pct=0 must return false")
+	testing.expect(t, !exposure_is_holdout("sess-1", "mem_a1b2c3d4", -5), "pct<0 must return false")
+	testing.expect(t, exposure_is_holdout("sess-1", "mem_a1b2c3d4", 100), "pct=100 must return true")
+
+	// Determinism & ~15% distribution across 1000 sessions.
+	holdouts := 0
+	for i in 0 ..< 1000 {
+		sk := fmt.tprintf("session-uuid-%04d", i)
+		first := exposure_is_holdout(sk, "mem_holdout01")
+		// Repeated calls for the same (session_key, entry_id) never flip mid-session.
+		for _ in 0 ..< 5 {
+			testing.expect_value(t, exposure_is_holdout(sk, "mem_holdout01"), first)
+		}
+		if first do holdouts += 1
+	}
+	// Expected ~150 out of 1000 (3-sigma is +/-34; check conservative 100..200 band).
+	testing.expectf(t, holdouts >= 100 && holdouts <= 200, "expected ~15%% holdout (100..200/1000), got %d", holdouts)
+}
+
+@(test)
+exposure_session_hash_privacy_and_attribution_snapshot :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root, err := os.make_directory_temp("", "deckhand-exp-attr-*", context.temp_allocator)
+	testing.expectf(t, err == nil, "make_directory_temp: %v", err)
+	defer os.remove_all(root)
+
+	mdir := fmt.tprintf("%s/metrics", root)
+	exposure_log_reset(mdir)
+	defer exposure_log_reset("")
+
+	now := time.time_to_unix(time.now())
+
+	// Record exposed & holdout sessions with sensitive raw session_key values.
+	raw_exp_1 := "/Users/alice/private-transcript-exp-001.jsonl"
+	raw_exp_2 := "/Users/alice/private-transcript-exp-002.jsonl"
+	raw_hold_1 := "/Users/alice/private-transcript-hold-001.jsonl"
+	raw_old := "/Users/alice/private-transcript-old-090.jsonl"
+
+	// Duplicate exposures within the same session must deduplicate to 1 distinct session hash.
+	testing.expect(t, exposure_log_record("mem_attr1111", "memory", "SHOULD_NOT_APPEAR", "pi", "/repo/a", "prompt", now - 2 * 86400, session_key = raw_exp_1, holdout = false))
+	testing.expect(t, exposure_log_record("mem_attr1111", "memory", "SHOULD_NOT_APPEAR", "pi", "/repo/a", "prompt", now - 1 * 86400, session_key = raw_exp_1, holdout = false))
+	testing.expect(t, exposure_log_record("mem_attr1111", "memory", "", "claude", "/repo/a", "post_tool_error", now - 3 * 86400, session_key = raw_exp_2, holdout = false))
+	testing.expect(t, exposure_log_record("mem_attr1111", "memory", "", "codex", "/repo/a", "prompt", now - 4 * 86400, session_key = raw_hold_1, holdout = true))
+	testing.expect(t, exposure_log_record("mem_attr1111", "memory", "", "pi", "/repo/a", "prompt", now - 75 * 86400, session_key = raw_old, holdout = false))
+
+	// Privacy invariant: raw session keys and suppressed session_id NEVER appear in JSONL!
+	p := exposure_log_path(context.temp_allocator)
+	raw_bytes, rerr := os.read_entire_file(p, context.temp_allocator)
+	testing.expectf(t, rerr == nil, "read exposure log: %v", rerr)
+	raw_text := string(raw_bytes)
+	testing.expect(t, !strings.contains(raw_text, "private-transcript-exp-001"), "raw exposed session_key must NEVER appear in JSONL")
+	testing.expect(t, !strings.contains(raw_text, "private-transcript-hold-001"), "raw holdout session_key must NEVER appear in JSONL")
+	testing.expect(t, !strings.contains(raw_text, "SHOULD_NOT_APPEAR"), "session_id must be suppressed when session_key is provided")
+
+	h_exp_1 := exposure_session_hash(raw_exp_1, context.temp_allocator)
+	h_exp_2 := exposure_session_hash(raw_exp_2, context.temp_allocator)
+	h_hold_1 := exposure_session_hash(raw_hold_1, context.temp_allocator)
+	testing.expect_value(t, len(h_exp_1), 16)
+	testing.expect_value(t, len(h_hold_1), 16)
+	testing.expect(t, strings.contains(raw_text, h_exp_1), "16-hex session_hash written for exposed session")
+	testing.expect(t, strings.contains(raw_text, h_hold_1), "16-hex session_hash written for holdout session")
+	testing.expect(t, strings.contains(raw_text, `"holdout":true`), "holdout:true written for control session")
+
+	// Holdout control events must NOT inflate recall_hits_7d ("Helped N times this week").
+	testing.expect_value(t, exposure_log_hits_cached(7, now), 3)
+
+	// Warm attribution snapshot: 0 extra disk reads, exact distinct exposed/holdout sets over 60d.
+	reads_before := exposure_log_disk_reads_for_test()
+	snap := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_before)
+	attr, has := snap["mem_attr1111"]
+	if testing.expect(t, has, "mem_attr1111 present in attribution snapshot") {
+		testing.expect_value(t, len(attr.exposed_sessions), 2)
+		testing.expect_value(t, len(attr.holdout_sessions), 1)
+		if len(attr.holdout_sessions) == 1 {
+			testing.expect_value(t, attr.holdout_sessions[0], h_hold_1)
+		}
+		found_1, found_2 := false, false
+		for sh in attr.exposed_sessions {
+			if sh == h_exp_1 do found_1 = true
+			if sh == h_exp_2 do found_2 = true
+		}
+		testing.expect(t, found_1 && found_2, "both exposed session hashes present (75d old excluded)")
+	}
+
+	// Cold reload from disk preserves exact attribution snapshot and subsequent warm reads do 0 disk reads.
+	exposure_log_invalidate_cache_for_test()
+	reads_cold := exposure_log_disk_reads_for_test()
+	snap_cold := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_cold + 1)
+	attr_cold, has_cold := snap_cold["mem_attr1111"]
+	if testing.expect(t, has_cold, "cold reload preserves attribution") {
+		testing.expect_value(t, len(attr_cold.exposed_sessions), 2)
+		testing.expect_value(t, len(attr_cold.holdout_sessions), 1)
+	}
+	_ = exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_cold + 1)
 }

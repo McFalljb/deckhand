@@ -115,7 +115,9 @@ Tab_Reload :: struct {
 	note:      string, // the last outcome, for Details ("reloaded", "reload failed: …")
 	flags:     bool, // Claude tabs: a queued restart replays the user's saved flags (the user asked)
 	all:       bool, // Claude tabs: a queued restart from restart-all (due though nothing changed)
-	extras:    u64, // pi tabs: the optional extensions of the pi integration it started with (pi_integration_extras)
+	extras:            u64, // pi tabs: the optional extensions of the pi integration it started with (pi_integration_extras)
+	integration:       u64, // pi tabs: stamp of pi_integration_dir() it started with (core-only; preserved across handovers)
+	integration_stale: bool, // pi tabs: adopted from an older Deckhand core whose bundled integrations/pi differs
 }
 
 // The bar's model (State.reload). Changed by commands only.
@@ -138,7 +140,8 @@ Pi_Reload_All :: struct {
 	confirm:      string `cmd:"omit,log=token,full"`, // class session_restart
 }
 // pi_restart_updated: restart the pi tabs that started with another pi
-// version than the one on disk; idle ones now, the others once idle.
+// version than the one on disk, an earlier Deckhand's bundled pi integration,
+// or other optional pi extensions; idle ones now, the others once idle.
 Pi_Restart_Updated :: struct {
 	confirm: string `cmd:"omit,log=token,full"`, // class session_restart
 }
@@ -199,16 +202,23 @@ running_pi :: proc(s: ^Open_Session) -> ^Tab {
 	return t
 }
 
-// Whether a pi tab needs a restart: it started with another pi than the one on disk, or with
-// other optional extensions of the pi integration than the user's choices now (pi_integration.odin).
+// Whether a pi tab needs a restart: it started with another pi than the one on disk, with
+// other optional extensions of the pi integration than the user's choices now (pi_integration.odin),
+// or was adopted across a Deckhand Core upgrade running an older bundled integrations/pi.
 reload_outdated :: proc(t: ^Tab) -> bool {
-	return reload_version_outdated(t) || pi_extras_outdated(t)
+	return reload_version_outdated(t) || pi_extras_outdated(t) || t.reload.integration_stale
 }
 
 // Whether the restart is about a pi update: some running pi tab started on another version (else
-// only the pi extensions changed).
+// Deckhand's bundled integration or the optional pi extensions changed).
 restart_on_version :: proc() -> bool {
 	for &s in state.open_sessions do if t := running_pi(&s); t != nil && reload_version_outdated(t) do return true
+	return false
+}
+
+// Whether some running pi tab is still executing an older Deckhand core's bundled integrations/pi.
+restart_on_integration :: proc() -> bool {
+	for &s in state.open_sessions do if t := running_pi(&s); t != nil && t.reload.integration_stale do return true
 	return false
 }
 
@@ -346,7 +356,7 @@ reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		}
 		if len(now) + len(later) == 0 {
 			if len(cut) > 0 do return fail("no pi tab here reports to Deckhand (its pi integration did not connect): restart them by hand"), false
-			if restart do return fail("no pi tab runs an older pi or other pi extensions"), false
+			if restart do return fail("no pi tab runs an older pi, an earlier Deckhand, or other pi extensions"), false
 			return fail(only_changed ? "no pi tab needs a reload" : "no pi tab is running"), false
 		}
 		// the user's own click is the decision; background work is warned

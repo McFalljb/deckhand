@@ -71,7 +71,7 @@ tab_line :: proc(s: ^core.Open_Session, t: ^core.Tab, restart: bool) -> string {
 		what = restart ? "restarting" : "reloading"
 	case restart ? core.reload_outdated(t) : t.reload.stale:
 		switch core.reload_class(t) {
-		case .Idle:      what = restart ? (core.reload_version_outdated(t) ? fmt.tprintf("idle, on pi %s", t.reload.version) : "idle, started with other pi extensions") : "idle"
+		case .Idle:      what = restart ? (core.reload_version_outdated(t) ? fmt.tprintf("idle, on pi %s", t.reload.version) : t.reload.integration_stale ? "idle, started with an earlier Deckhand" : "idle, started with other pi extensions") : "idle"
 		case .Busy:      what = t.waiting ? "waiting for you" : "working"
 		case .Blocked:   what = fmt.tprintf("background work: %s", t.blockers[0])
 		case .No_Bridge: what = "no status from its bridge"

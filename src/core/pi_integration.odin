@@ -37,6 +37,7 @@ import jg "../jsonguard"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:time"
 
@@ -83,6 +84,8 @@ Pi_Extension :: struct {
 manifest_dir: string // the folder the cached manifest came from ("" = none read)
 @(private = "file")
 manifest: [dynamic]Pi_Extension
+@(private = "file")
+manifest_stamp: u64 // non-zero content digest of manifest_dir (0 when not loaded)
 
 // Tests: read the manifest again.
 pi_integration_forget :: proc() {
@@ -93,6 +96,7 @@ pi_integration_forget :: proc() {
 	clear(&manifest)
 	delete(manifest_dir)
 	manifest_dir = ""
+	manifest_stamp = 0
 }
 
 // The integration's folder ("" = not in this build). Temp-allocated.
@@ -179,6 +183,7 @@ manifest_load :: proc(dir: string) {
 				for e in raw.extensions do append(&manifest, Pi_Extension{name = strings.clone(e.name), required = e.required, default_on = e.default_on, does = strings.clone(e.does)})
 			} else do log_ln("Deckhand: the pi integration's extensions.json is not valid JSON")
 		}
+		manifest_stamp = integration_content_stamp(dir)
 	}
 }
 
@@ -226,6 +231,75 @@ pi_job_memory_args :: proc() -> []string {
 pi_integration_extras :: proc() -> u64 {
 	_, extras := integration_load_list()
 	return extras
+}
+
+// Non-zero FNV-1a content digest of the bundled pi integration folder this core runs with
+// (0 when none). Hashing runtime file contents (not the path) catches in-place Deckhand.app
+// updates and avoids false restarts across core upgrades that did not change integrations/pi.
+// Recorded per held pi tab in tokens.json so a core adopting tabs across a handover detects
+// tabs still running a different bundled integration and offers Restart.
+pi_integration_stamp :: proc() -> u64 {
+	dir := pi_integration_dir()
+	if dir == "" do return 0
+	manifest_load(dir)
+	return manifest_stamp
+}
+
+@(private = "file")
+fnv1a_bytes :: proc(h: ^u64, data: []u8) {
+	v := h^
+	for b in data {
+		v ~= u64(b)
+		v *= 1099511628211
+	}
+	h^ = v
+}
+
+@(private = "file")
+fnv1a_file :: proc(h: ^u64, rel, full: string) {
+	data, err := os.read_entire_file(full, context.allocator)
+	if err != nil do return
+	defer delete(data)
+	fnv1a_bytes(h, transmute([]u8)rel)
+	sep := [1]u8{0}
+	fnv1a_bytes(h, sep[:])
+	fnv1a_bytes(h, data)
+	fnv1a_bytes(h, sep[:])
+}
+
+@(private = "file")
+fnv1a_tree :: proc(h: ^u64, root, rel_dir: string, depth: int) {
+	if depth > 8 do return
+	full_dir := fmt.tprintf("%s/%s", root, rel_dir)
+	entries, err := os.read_all_directory_by_path(full_dir, context.allocator)
+	if err != nil do return
+	defer os.file_info_slice_delete(entries, context.allocator)
+	names := make([dynamic]string, 0, len(entries), context.allocator)
+	defer delete(names)
+	for e in entries {
+		if e.name == "" || strings.has_prefix(e.name, ".") || e.name == "node_modules" || e.name == "test" do continue
+		append(&names, e.name)
+	}
+	slice.sort(names[:])
+	for name in names {
+		rel := fmt.tprintf("%s/%s", rel_dir, name)
+		full := fmt.tprintf("%s/%s", root, rel)
+		switch path_kind(full) {
+		case .File: fnv1a_file(h, rel, full)
+		case .Dir:  fnv1a_tree(h, root, rel, depth + 1)
+		case .Missing, .Other:
+		}
+	}
+}
+
+@(private = "file")
+integration_content_stamp :: proc(dir: string) -> u64 {
+	h: u64 = 14695981039346656037
+	fnv1a_file(&h, "extensions.json", fmt.tprintf("%s/extensions.json", dir))
+	for sub in ([]string{"extensions", "lib", "skills"}) {
+		fnv1a_tree(&h, dir, sub, 0)
+	}
+	return h == 0 ? 1 : h
 }
 
 @(private = "file")

@@ -389,7 +389,10 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 		saved.command = kind == .Shell && (!known || saved.command)
 		if !adopt_tab(&s, &tab, id, snaps, saved, known) do continue
 		start := Held_Start{kind = kind, command = saved.command} // kept for the next relaunch
-		if _, is_pi := tab.kind.(Pi_Tab); is_pi do start.extras = tab.reload.extras
+		if _, is_pi := tab.kind.(Pi_Tab); is_pi {
+			start.extras = tab.reload.extras
+			start.integration = tab.reload.integration
+		}
 		// a Codex tab started plain (an old Codex, codex.odin) stays plain: no hooks, no token,
 		// nothing to reconnect, its prompts refused
 		if kind == .Codex && saved.plain != {} {
@@ -501,8 +504,11 @@ adopt_tab :: proc(s: ^Open_Session, tab: ^Tab, id: u32, snaps: map[u32]Handover_
 			delete(agent_model_starting)
 			agent_model_starting = strings.clone(state.home_model)
 		}
-		// the optional extensions it runs with (unknown: as now, so no restart is offered for it)
+		// the optional extensions and bundled integration it runs with (unknown: as now, so no restart is offered for it)
+		cur_int := pi_integration_stamp()
 		tab.reload.extras = known ? saved.extras : pi_integration_extras()
+		tab.reload.integration = known ? saved.integration : cur_int
+		tab.reload.integration_stale = known && cur_int != 0 && saved.integration != cur_int
 	}
 	return true
 }

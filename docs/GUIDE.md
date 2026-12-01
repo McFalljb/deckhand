@@ -2562,7 +2562,9 @@ updated (for example `npm install -g` or `brew upgrade`), a bar says "pi updated
 Restart 2 idle tabs". **Restart** starts each idle tab's pi again on the same session; busy tabs
 restart once idle, with the same warning about background work. **Later** hides it until the
 next version. The same bar says "pi extensions changed" after you turn one of
-[Deckhand's pi extensions](#coding-agents) on or off. Before stopping a tab, Deckhand asks its
+[Deckhand's pi extensions](#coding-agents) on or off, or "Deckhand updated" when an in-place
+Deckhand update leaves adopted pi and Atlas tabs running the previous release's bundled pi
+integration. Before stopping a tab, Deckhand asks its
 pi once more whether it is idle; if not, the tab waits. Atlas is a pi tab like the others: it is reloaded or restarted when idle, its
 session stays.
 

@@ -1065,8 +1065,12 @@ conn_writer :: proc(c: ^Conn) {
 		sync.cond_broadcast(&c.cond) // a reader may wait for room
 		sync.unlock(&c.mu)
 		ok := sock_write_all(c.fd, transmute([]u8)line)
+		line_len := len(line)
 		delete(line, runtime.heap_allocator())
 		if !ok {
+			if c.caller.kind == .Control {
+				log_fln("Deckhand: control socket write failed (conn %d, %d bytes); closing", c.id, line_len)
+			}
 			sock_shutdown(c.fd) // the reader sees the end and cleans up
 			sync.lock(&c.mu)
 			for l in c.out do delete(l, runtime.heap_allocator())
@@ -1100,6 +1104,9 @@ conn_reader :: proc(c: ^Conn) {
 			i := strings.index_byte(string(buf[scanned:]), '\n')
 			if i >= 0 do i += scanned
 			if (i < 0 ? len(buf) : i) > (c.ref == 0 ? SOCKET_HELLO_MAX : socket_line_max) {
+				if c.caller.kind == .Control {
+					log_fln("Deckhand: control socket line too long (conn %d); closing", c.id)
+				}
 				conn_push(c, reply_json("", fail("line too long")), force = true)
 				break loop
 			}
@@ -1319,6 +1326,11 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 		return true
 	}
 	if err != "" {
+		if c.caller.kind == .Control {
+			logged := err
+			if len(logged) > 200 do logged = logged[:200]
+			log_fln("Deckhand: control socket request refused (conn %d): %q", c.id, logged)
+		}
 		conn_push(c, reply_json(m.id, fail(err)), force = true)
 		return true
 	}
@@ -1741,10 +1753,11 @@ HELD_KIND_NAMES := [Held_Kind]string {
 }
 
 Held_Start :: struct {
-	kind:   Held_Kind,
-	extras: u64, // pi: the optional extensions it loaded (Tab.reload.extras)
-	command: bool, // shell: a command run in place (Log in…'s ssh), never a shell at its prompt
-	plain:   [3]u32, // codex: started plain (an old Codex, codex.odin), its version; {} = not
+	kind:        Held_Kind,
+	extras:      u64, // pi: the optional extensions it loaded (Tab.reload.extras)
+	integration: u64, // pi: stamp of pi_integration_dir() it loaded (Tab.reload.integration; 0 = older core / none)
+	command:     bool, // shell: a command run in place (Log in…'s ssh), never a shell at its prompt
+	plain:       [3]u32, // codex: started plain (an old Codex, codex.odin), its version; {} = not
 }
 
 @(private = "file")
@@ -1979,7 +1992,10 @@ tokens_save :: proc() {
 		if !first do strings.write_byte(&b, ',')
 		first = false
 		fmt.sbprintf(&b, `{{"term":%d,"kind":"%s"`, id, HELD_KIND_NAMES[o.start.kind])
-		if o.start.kind == .Pi do fmt.sbprintf(&b, `,"extras":%d`, transmute(i64)o.start.extras)
+		if o.start.kind == .Pi {
+			fmt.sbprintf(&b, `,"extras":%d`, transmute(i64)o.start.extras)
+			if o.start.integration != 0 do fmt.sbprintf(&b, `,"integration":%d`, transmute(i64)o.start.integration)
+		}
 		if o.start.command do strings.write_string(&b, `,"command":true`)
 		if o.start.kind == .Codex && o.start.plain != {} do fmt.sbprintf(&b, `,"codex_plain":"%d.%d.%d"`, o.start.plain[0], o.start.plain[1], o.start.plain[2])
 		if o.root > 1 do fmt.sbprintf(&b, `,"claude_root":%d`, o.root)
@@ -2074,6 +2090,11 @@ tokens_load :: proc(path: string, key: []u8) -> (ok: bool, why: string) {
 			n, nok := r.(json.Integer)
 			if !nok || st.kind != .Pi do return false, "bad extras"
 			st.extras = transmute(u64)i64(n)
+		}
+		if r, has := o["integration"]; has {
+			n, nok := r.(json.Integer)
+			if !nok || st.kind != .Pi do return false, "bad integration"
+			st.integration = transmute(u64)i64(n)
 		}
 		if r, has := o["command"]; has {
 			v, vok := r.(json.Boolean)

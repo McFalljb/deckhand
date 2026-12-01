@@ -872,3 +872,78 @@ memory_loaded_worktree_sessions_and_scoped_bullets :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r_svcb.data, "Mono Svc B Session"), "mono svc-b sees svc-b session")
 	testing.expect(t, !strings.contains(r_svcb.data, "Mono Svc A Session"), "mono svc-b must NOT see sibling svc-a session")
 }
+
+@(test)
+memory_user_approved_source_and_superseded_filter :: proc(t: ^testing.T) {
+	sync.lock(&mw_test_mu)
+	defer sync.unlock(&mw_test_mu)
+
+	root := mw_test_dir("user-approved-superseded")
+	defer os.remove_all(root)
+	notes := fmt.tprintf("%s/notes", root)
+	data := fmt.tprintf("%s/data", root)
+	_ = os.make_directory_all(notes)
+	_ = os.make_directory_all(data)
+
+	old_state := state
+	old_home := home_root
+	defer {
+		ledger_reset("")
+		state = old_state
+		home_root = old_home
+	}
+	state = {}
+	home_root = data
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	ledger_reset(data)
+
+	// 1. Provenance trust: user_approved is trusted; job remains untrusted.
+	testing.expect(t, !memory_source_is_untrusted("user_approved"), "user_approved must be trusted")
+	testing.expect(t, memory_source_is_untrusted("job"), "job must remain untrusted")
+
+	// Non-local callers cannot forge source=user_approved.
+	r_forge := run_command(Memory_Write{
+		op     = "add",
+		text   = "Forged approval bullet",
+		tier   = "recall",
+		kind   = "lesson",
+		source = "user_approved",
+	}, Caller{kind = .Panel, tab_id = 1})
+	testing.expect(t, !r_forge.ok, "non-local caller must not forge source=user_approved")
+
+	// Local user CAN write source=user_approved.
+	r_ok := run_command(Memory_Write{
+		op     = "add",
+		text   = "Locally approved preference",
+		tier   = "loaded",
+		target = "user",
+		kind   = "preference",
+		source = "user_approved",
+	}, Caller{kind = .UI})
+	testing.expectf(t, r_ok.ok, "local user user_approved failed: %s", r_ok.error)
+	user_raw, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes), context.temp_allocator)
+	testing.expect(t, strings.contains(string(user_raw), "src:user_approved"), string(user_raw))
+
+	// 2. Loaded memory injection skips ONLY Deckhand's superseded suffix markers at end of line,
+	//    never arbitrary user prose like "Use core:os2 (superseded core:os in 2025)".
+	mem_path := fmt.tprintf("%s/memory/MEMORY.md", notes)
+	mem_content := strings.concatenate({
+		"- Active current memory entry\n",
+		"- Old replaced memory entry (superseded 2026-04-01 by ^mem_new12345)\n",
+		"- Legacy dated bullet (superseded 2026-03-15)\n",
+		"- Archive format bullet (superseded by ^mem_new12345 on 2026-04-01)\n",
+		"- Use core:os2 (superseded core:os in 2025)\n",
+		"- Second active entry\n",
+	}, context.temp_allocator)
+	_ = os.write_entire_file(mem_path, transmute([]u8)mem_content)
+
+	loaded := run_command(Memory_Loaded{}, Caller{kind = .UI})
+	testing.expectf(t, loaded.ok, "memory_loaded failed: %s", loaded.error)
+	testing.expect(t, strings.contains(loaded.data, "Active current memory entry"), "active entry must be injected")
+	testing.expect(t, strings.contains(loaded.data, "Second active entry"), "second active entry must be injected")
+	testing.expect(t, strings.contains(loaded.data, "Use core:os2 (superseded core:os in 2025)"), "user prose containing '(superseded ...)' must NOT be stripped")
+	testing.expect(t, !strings.contains(loaded.data, "Old replaced memory entry"), "(superseded YYYY-MM-DD by ^mem_...) must be skipped")
+	testing.expect(t, !strings.contains(loaded.data, "Legacy dated bullet"), "(superseded YYYY-MM-DD) must be skipped")
+	testing.expect(t, !strings.contains(loaded.data, "Archive format bullet"), "(superseded by ^mem_... on YYYY-MM-DD) must be skipped")
+}

@@ -223,6 +223,14 @@ pending_proposals_refresh :: proc() -> int {
 	return pending_proposals_count_cached
 }
 
+// Returns a snapshot of currently pending proposals (uses mtime-validated cache).
+@(private = "package")
+pending_proposals_snapshot :: proc(allocator := context.temp_allocator) -> (entries: [dynamic]Pending_Proposal, err: string) {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	return pending_proposals_load_locked(allocator)
+}
+
 // Returns true if any currently pending proposal belongs to `cluster_sig` (uses mtime-validated cache).
 pending_proposals_has_cluster :: proc(cluster_sig: string) -> bool {
 	if cluster_sig == "" do return false
@@ -1201,9 +1209,6 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 				first_proj = strings.trim_space(first_proj[:comma])
 			}
 			proj_tag = memory_sanitize_tag(memory_project_label(first_proj))
-		} else if !scope_is_clear_token(strings.trim_space(c.scope_projects)) && strings.trim_space(p.scope_projects) == "" {
-			// Preserve origin project tag only when no scope_projects was set and the user did not explicitly clear to "All projects".
-			proj_tag = p.project_tag
 		}
 
 		// Resolve effective target: user override > proposal mem_target > "recall".
@@ -1240,7 +1245,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 					target  = eff_target,
 					kind    = p.mem_kind,
 					why     = p.why,
-					source  = "job",
+					source  = "user_approved",
 					project = proj_tag,
 				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
 			} else {
@@ -1251,7 +1256,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 					target  = eff_target,
 					kind    = p.mem_kind,
 					why     = p.why,
-					source  = "job",
+					source  = "user_approved",
 					project = proj_tag,
 				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
 			}
@@ -1263,7 +1268,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 				target  = "recall",
 				kind    = p.mem_kind,
 				why     = p.why,
-				source  = "job",
+				source  = "user_approved",
 				project = proj_tag,
 			}, caller, ledger_who = "atlas")
 		}

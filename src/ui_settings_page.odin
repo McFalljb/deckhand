@@ -258,7 +258,7 @@ sp_edit_commit :: proc() {
 		if no, ok := core.machine_row_no(spage.edit.target); ok do r = ui_run(core.Machine_Rename{no = no, name = name})
 	case .Web_Listen: // "" = the default
 		r = ui_run(core.Set_Web_Listen{address = name})
-	case .Review_Model: // "" = same as Atlas / pi default
+	case .Review_Model: // "" = not set (reviews paused)
 		r = ui_run(core.Set_Review_Model{model = name})
 	case .Harness_Flags: // "" = none; the core says why it refuses
 		if h, ok := flags_edit_harness(spage.edit.target); ok do r = ui_run(core.Set_Harness_Flags{harness = h, flags = name})
@@ -981,7 +981,7 @@ sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	switch s.id {
 	case "chats_dir":          return "Change…", action_detail("chats_dir")
 	case "atlas_model":        return "Change…", action_detail("agent_model")
-	case "review_model":       return "Change…", state.settings.review_model != "" ? state.settings.review_model : "Same as Atlas"
+	case "review_model":       return "Change…", state.settings.review_model != "" ? state.settings.review_model : "Not set (reviews paused)"
 	case "machine_add":        return "Add…", s.hint
 	case "web_listen":         return "Change…", fmt.tprintf("%s · %s", core.web_listen_address(), s.hint)
 	case "claude_default_flags": return "Change…", flags_default_hint(.Claude)
@@ -1074,7 +1074,7 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 		}
 		if s.id == "machine_add" && spage.edit.kind == .Add_Machine do sp_edit_row("Add a machine", "user@host or an ~/.ssh/config name")
 		if s.id == "web_listen" && spage.edit.kind == .Web_Listen do sp_edit_row("Listen address", core.WEB_LISTEN_DEFAULT)
-		if s.id == "review_model" && spage.edit.kind == .Review_Model do sp_edit_row("Review model (provider/id, empty = same as Atlas)", "anthropic/claude-haiku-4-5")
+		if s.id == "review_model" && spage.edit.kind == .Review_Model do sp_edit_row("Review model (any pi provider/id, empty = reviews paused)", "anthropic/claude-haiku-4-5")
 		if strings.has_suffix(s.id, "_default_flags") && spage.edit.kind == .Harness_Flags && strings.has_prefix(s.id, strings.concatenate({spage.edit.target, "_"}, context.temp_allocator)) do sp_edit_row("Default flags", "--model opus")
 		if s.id == "web_pair" && web_pair_open() do if sp_row(fmt.tprintf("Code: %s", web_pair.code), fmt.tprintf("Open http://%s/ in the browser and type it. It works once, for 2 minutes.", web_pair_address())) {}
 	case .Status:

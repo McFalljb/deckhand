@@ -941,9 +941,14 @@ synth_stage_memory_proposal :: proc(
 	}
 
 	def_projects := project_root != "" ? scope_canonical_repo_root(project_root, context.temp_allocator) : ""
-	def_harnesses := scope_normalize_harness(harness)
-	def_models := scope_normalize_model(model, context.temp_allocator)
-	scope_key := proposal_scope_key(def_projects, def_harnesses, def_models, context.temp_allocator)
+	existing_lines := review_collect_existing_lines(def_projects, context.temp_allocator)
+	similar_to, conflict_note, best_sim := review_check_existing_overlap(clean_text, existing_lines[:], context.temp_allocator)
+	if best_sim >= 0.70 && conflict_note == "" {
+		return "", false, false, similar_to != "" ? similar_to : "suppressed as duplicate of existing memory or instruction"
+	}
+
+	prop_projects := eff_kind == "preference" ? "" : def_projects
+	scope_key := proposal_scope_key(prop_projects, "", "", context.temp_allocator)
 	proj_tag := def_projects != "" ? memory_sanitize_tag(memory_project_label(def_projects)) : ""
 
 	seen_n := max(session_count, 2)
@@ -958,9 +963,9 @@ synth_stage_memory_proposal :: proc(
 		kind             = "memory",
 		signature        = sig,
 		scope_key        = scope_key,
-		scope_projects   = def_projects,
-		scope_harnesses  = def_harnesses,
-		scope_models     = def_models,
+		scope_projects   = prop_projects,
+		scope_harnesses  = "",
+		scope_models     = "",
 		session_id       = len(session_labels) > 0 ? session_labels[0] : "",
 		project_tag      = proj_tag,
 		summary          = cut_utf8(clean_text, 200),
@@ -970,6 +975,8 @@ synth_stage_memory_proposal :: proc(
 		mem_target       = "recall",
 		seen_sessions    = seen_n,
 		seen_session_ids = seen_ids,
+		similar_to       = similar_to,
+		conflict_note    = conflict_note,
 		is_pattern       = true,
 		cluster_sig      = cluster_sig,
 	}, allocator)
@@ -984,6 +991,7 @@ synth_stage_skill_proposal :: proc(
 	session_count: int,
 	session_labels: []string,
 	allocator := context.temp_allocator,
+	digests_text := "",
 ) -> (staged_id: string, already_pending: bool, ok: bool, reason: string) {
 	name := strings.trim_space(sname)
 	desc := redact_secrets(memory_clean_single_line(sdesc))
@@ -991,6 +999,9 @@ synth_stage_skill_proposal :: proc(
 	ev := redact_secrets(memory_clean_single_line(sev))
 	if name == "" || desc == "" || body == "" {
 		return "", false, false, "skill name, description, and body are required"
+	}
+	if digests_text != "" && !review_skill_commands_grounded(body, digests_text) {
+		return "", false, false, "skill commands not grounded in session digests"
 	}
 	if err := memory_scan_write_text(desc); err != "" {
 		return "", false, false, fmt.tprintf("description write scan refused: %s", err)
@@ -1005,12 +1016,10 @@ synth_stage_skill_proposal :: proc(
 	}
 
 	def_projects := project_root != "" ? scope_canonical_repo_root(project_root, context.temp_allocator) : ""
-	def_harnesses := scope_normalize_harness(harness)
-	def_models := scope_normalize_model(model, context.temp_allocator)
-	scope_key := proposal_scope_key(def_projects, def_harnesses, def_models, context.temp_allocator)
+	scope_key := proposal_scope_key(def_projects, "", "", context.temp_allocator)
 	proj_tag := def_projects != "" ? memory_sanitize_tag(memory_project_label(def_projects)) : ""
 
-	cand_scope, _ := scope_parse_csv_fields(def_projects, def_harnesses, def_models, context.temp_allocator)
+	cand_scope, _ := scope_parse_csv_fields(def_projects, "", "", context.temp_allocator)
 	cand_md := skill_format_markdown(Skill_Meta{
 		name        = name,
 		description = desc,
@@ -1045,8 +1054,8 @@ synth_stage_skill_proposal :: proc(
 		signature         = sig,
 		scope_key         = scope_key,
 		scope_projects    = def_projects,
-		scope_harnesses   = def_harnesses,
-		scope_models      = def_models,
+		scope_harnesses   = "",
+		scope_models      = "",
 		session_id        = len(session_labels) > 0 ? session_labels[0] : "",
 		project_tag       = proj_tag,
 		summary           = cut_utf8(summary, 200),
@@ -1148,6 +1157,7 @@ synth_query_eligible_targets :: proc(
 
 	for cl in clusters {
 		if len(targets) >= SYNTH_TOP_CLUSTERS do break
+		if review_path_excluded_default(cl.project_root, "") do continue
 		has_pending := pending_proposals_has_cluster(cl.signature)
 		elig, _ := synth_cluster_check_eligibility(st, cl.signature, cl.support_count, has_pending, now)
 		if !elig do continue
@@ -1377,6 +1387,13 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 				}
 			}
 
+			db := strings.builder_make(context.temp_allocator)
+			for d in ctx.digests {
+				strings.write_string(&db, d.digest_text)
+				strings.write_byte(&db, '\n')
+			}
+			combined_digests := strings.to_string(db)
+
 			skills_staged := 0
 			for item in payload.skills {
 				if skills_staged >= SYNTH_MAX_SKILLS do break
@@ -1388,6 +1405,7 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 					item.name, item.description, item.body, item.evidence, item.why,
 					matched_n, item.cited_sessions[:],
 					context.temp_allocator,
+					digests_text = combined_digests,
 				)
 				if sok && pid != "" {
 					if !already do append(&staged_ids, pid)
@@ -1413,6 +1431,7 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 synth_llm_allowed_now :: proc() -> (allowed: bool, pi_path: string) {
 	if !review_is_enabled() do return false, ""
 	if review_check_circuit_breaker(apply_pause = false).tripped do return false, ""
+	if review_effective_model() == "" do return false, ""
 	if synth_llm_test_hook != nil do return true, ""
 	if review_launch_preflight() != "" do return false, ""
 	return true, job_pi_path()

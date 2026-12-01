@@ -250,7 +250,7 @@ Set_Agent_Model :: struct {
 	model: string `cmd:"opt"`,
 }
 // Model for Atlas end-of-session review runner: "provider/id", optionally ":thinking";
-// "" = same as Atlas / pi default.
+// "" = not set (reviews paused; never silently falls back to agent_model).
 Set_Review_Model :: struct {
 	model: string `cmd:"opt"`,
 }

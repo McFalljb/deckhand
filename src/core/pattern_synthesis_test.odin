@@ -462,12 +462,13 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 			`{{"text":"Use Xcode clang on PATH when running build.sh test to avoid linker errors.","kind":"lesson","why":"Recurring clang linker failure","cited_sessions":[%q,%q],"quotes":["clang linker failed","Prefer using PATH=/usr/bin:$PATH with ./build.sh test"]}},`+
 			`{{"text":"Hallucinated kubernetes rule that never happened.","kind":"lesson","why":"Made up","cited_sessions":[%q,%q],"quotes":["deploy helm chart to kubernetes cluster"]}}`+
 			`],"skills":[`+
-			`{{"name":"run-xcode-build-tests","description":"Run Deckhand test suite with Xcode clang first on PATH","body":"1. Run `+"`PATH=/usr/bin:$PATH ./build.sh test`"+` and verify exit 0.\n2. Run `+"`./scripts/check-core-boundary.sh`"+` and check exit 0.\n\n## Error Recovery\n- Linker error: confirm `+"`which clang`"+` points to `+"`/usr/bin/clang`"+` before re-running.","evidence":"Repeated clang linker failure across sessions","why":"Prevents repeated build breaks","cited_sessions":[%q,%q],"quotes":["clang linker failed","Prefer using PATH=/usr/bin:$PATH with ./build.sh test"]}}`+
+			`{{"name":"run-xcode-build-tests","description":"Run Deckhand test suite with Xcode clang first on PATH","body":"1. Run `+"`PATH=/usr/bin:$PATH ./build.sh test`"+` and verify exit 0.\n2. Confirm all tests pass without clang linker errors.\n\n## Error Recovery\n- Linker error: verify Xcode PATH before re-running `+"`./build.sh test`"+`.","evidence":"Repeated clang linker failure across sessions","why":"Prevents repeated build breaks","cited_sessions":[%q,%q],"quotes":["clang linker failed","Prefer using PATH=/usr/bin:$PATH with ./build.sh test"]}}`+
 			`]}}`+"\n```",
 			s0, s1, s0, s1, s0, s1)
 		return out, 350, true, ""
 	}
 
+	state.settings.review_model = "test/review-model"
 	r_run, _ := synthesis_run_apply(Synthesis_Run{dry_run = false}, Caller{kind = .UI})
 	testing.expectf(t, r_run.ok && strings.contains(r_run.data, `"started":true`), "synthesis_run failed: %s %s", r_run.error, r_run.data)
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "synthesis worker must finish and harvest")
@@ -490,6 +491,19 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ls.data, "Use Xcode clang on PATH"), "Step 2 grounded lesson must be staged")
 	testing.expect(t, strings.contains(ls.data, "run-xcode-build-tests"), "Step 2 grounded skill must be staged")
 	testing.expect(t, !strings.contains(ls.data, "Hallucinated kubernetes"), "ungrounded LLM proposal must NEVER reach Inbox")
+
+	// Direct command-grounding regression for synthesis skills: ungrounded command must be rejected.
+	_, _, bad_sk_ok, bad_sk_reason := synth_stage_skill_proposal(
+		"cl-bad-sk", "claude", proj_path, "claude-sonnet",
+		"hallucinated-synth-skill", "Spawn pi subagents on failure",
+		"1. Run `pi subagent spawn --role fix` to recover.\n2. Check `pi agents status`.\n\n## Error Recovery\n- Retry once.",
+		"Repeated failure", "Hallucinated command",
+		2, []string{"s0", "s1"},
+		context.temp_allocator,
+		digests_text = "### Session s0 (claude)\n#### Repeated Failing Commands\n- ./build.sh test (failed 3x)\n",
+	)
+	testing.expect(t, !bad_sk_ok, "synthesis must reject skill with ungrounded commands")
+	testing.expect(t, strings.contains(bad_sk_reason, "not grounded"), bad_sk_reason)
 
 	// Verify synth-state.json was persisted and records the cluster run.
 	st_after, serr := synth_state_load(context.allocator)

@@ -37,7 +37,7 @@ Memory_Write :: struct {
 	id:      string `cmd:"omit"`,         // required for update, supersede, archive
 	version: int    `cmd:"omit,nonneg"`,   // required for update, supersede, archive (CAS)
 	kind:    string `cmd:"omit"`,         // "", "fact", "preference", "lesson", "project"
-	source:  string `cmd:"omit"`,         // "", "user", "agent", "tool_output", "web", "job", "pasted"
+	source:  string `cmd:"omit"`,         // "", "user", "user_approved", "agent", "tool_output", "web", "job", "pasted"
 	project: string `cmd:"omit"`,         // optional project tag
 	why:     string `cmd:"omit,red=bytes"`,
 	locked:  bool   `cmd:"omit"`,
@@ -105,6 +105,8 @@ memory_normalize_source :: proc(src: string, default_src: string) -> (string, bo
 	switch s {
 	case "user", "user-said":
 		return "user", true
+	case "user_approved":
+		return "user_approved", true
 	case "agent", "agent-observed":
 		return "agent", true
 	case "tool_output", "web", "job", "pasted":
@@ -1072,10 +1074,10 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	default_src := is_local ? "user" : "agent"
 	src, src_ok := memory_normalize_source(c.source, default_src)
 	if !src_ok {
-		return fail("source must be user, agent, tool_output, web, job, or pasted"), false
+		return fail("source must be user, user_approved, agent, tool_output, web, job, or pasted"), false
 	}
-	if !is_local && src == "user" {
-		return fail("non-local callers cannot set source=user"), false
+	if !is_local && (src == "user" || src == "user_approved") {
+		return fail(fmt.tprintf("non-local callers cannot set source=%s", src)), false
 	}
 
 	tier_req := strings.to_lower(strings.trim_space(c.tier), context.temp_allocator)
@@ -1618,7 +1620,38 @@ memory_loaded_has_context :: proc(caller: Caller) -> bool {
 	return len(sessions) > 0
 }
 
-// Filters Loaded Markdown lines by optional inline `[scope: ...]` tags using `scope_matches`.
+// Returns true ONLY for Deckhand's superseded suffix markers at the end of a trimmed line:
+//   - "(superseded YYYY-MM-DD)" (or "(superseded YYYY-MM-DD by ^mem_...)")
+//   - "(superseded by ^mem_...)" (or "(superseded by ^mem_... on YYYY-MM-DD)")
+// Never matches arbitrary user prose like "Use core:os2 (superseded core:os in 2025)".
+@(private = "package")
+memory_line_is_superseded :: proc(line: string) -> bool {
+	t := strings.trim_space(line)
+	if len(t) < 15 || t[len(t) - 1] != ')' do return false
+	low := strings.to_lower(t, context.temp_allocator)
+	idx := strings.last_index(low, "(superseded ")
+	if idx < 0 do return false
+	inner := strings.trim_space(low[idx + len("(superseded ") : len(low) - 1])
+	if strings.has_prefix(inner, "by ^mem_") do return true
+	if len(inner) >= 10 &&
+		inner[0] >= '0' && inner[0] <= '9' &&
+		inner[1] >= '0' && inner[1] <= '9' &&
+		inner[2] >= '0' && inner[2] <= '9' &&
+		inner[3] >= '0' && inner[3] <= '9' &&
+		inner[4] == '-' &&
+		inner[5] >= '0' && inner[5] <= '9' &&
+		inner[6] >= '0' && inner[6] <= '9' &&
+		inner[7] == '-' &&
+		inner[8] >= '0' && inner[8] <= '9' &&
+		inner[9] >= '0' && inner[9] <= '9' {
+		rest := strings.trim_space(inner[10:])
+		if rest == "" || strings.has_prefix(rest, "by ^mem_") do return true
+	}
+	return false
+}
+
+// Filters Loaded Markdown lines by optional inline `[scope: ...]` tags using `scope_matches`,
+// and skips legacy `(superseded ...)` lines so replaced bullets are never injected alongside replacements.
 // Untagged lines remain global and backward-compatible.
 @(private = "file")
 memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope) -> string {
@@ -1628,6 +1661,7 @@ memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope) -> string
 	b := strings.builder_make(context.temp_allocator)
 	kept := 0
 	for l in lines {
+		if memory_line_is_superseded(l) do continue
 		if sc, has_scope := scope_parse_inline_tag(l); has_scope {
 			if !scope_matches(sc, cs.project_root, cs.harness, cs.model) do continue
 		}

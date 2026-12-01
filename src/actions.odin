@@ -310,7 +310,7 @@ ACTIONS := [?]Action {
 		return nil, true
 	}, ui = settings_page_review_model_edit, detail = proc() -> string {
 		m := state.settings.review_model
-		return m != "" ? m : "Same as Atlas"
+		return m != "" ? m : "Not set (reviews paused)"
 	}},
 	// Atlas's prompt file (<data dir>/atlas/ATLAS.md), in an editor tab
 	{id = "agent_prompt", label = "Atlas: edit prompt", title = proc() -> string {return fmt.tprintf("%s: edit prompt", core.agent_name())}, make = proc() -> (core.Command, bool) {
@@ -328,14 +328,14 @@ ACTIONS := [?]Action {
 		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
 	}, ui = proc() {_ = atlas_inbox_triage("approve")}},
-	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: dismiss", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
-		return nil, true
-	}, ui = proc() {_ = atlas_inbox_triage("dismiss_once")}},
-	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: don't ask again", make = proc() -> (core.Command, bool) {
+	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: dismiss", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
 	}, ui = proc() {_ = atlas_inbox_triage("dismiss")}},
+	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: not now", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {_ = atlas_inbox_triage("dismiss_once")}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true

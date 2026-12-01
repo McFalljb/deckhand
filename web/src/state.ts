@@ -415,6 +415,9 @@ export class Store {
   get homeOpen(): boolean {
     return !!this.sec("view").home_open;
   }
+  get memorySyncGen(): number {
+    return Number(this.sec("view").memory_sync_gen ?? 0);
+  }
   get jobs(): Json[] {
     return this.sec("jobs").jobs ?? [];
   }

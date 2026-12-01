@@ -380,6 +380,14 @@ Markdown_Scroll.line
 Markdown_Scroll.tab_id
 Markdown_Set_View.source
 Markdown_Set_View.tab_id
+Memory_Curate.id
+Memory_Curate.op
+Memory_Curate.to
+Memory_Curate.version
+Memory_List.after
+Memory_List.kind
+Memory_List.limit
+Memory_List.tier
 Memory_Loaded.harness
 Memory_Loaded.model
 Memory_Loaded.project_id

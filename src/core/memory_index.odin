@@ -2404,7 +2404,7 @@ memory_sync_is_running :: proc() -> bool {
 	return memory_sync.running
 }
 
-// Monotonic counter incremented each time a background memory sync completes (zero disk I/O).
+// Monotonic counter incremented each time a background memory sync completes or a memory mutation commits (zero disk I/O).
 memory_sync_completed_gen :: proc() -> u64 {
 	sync.lock(&memory_sync.mu)
 	defer sync.unlock(&memory_sync.mu)
@@ -2417,6 +2417,15 @@ memory_sync_rebuild_gen :: proc() -> u64 {
 	sync.lock(&memory_sync.mu)
 	defer sync.unlock(&memory_sync.mu)
 	return memory_sync.rebuild_gen
+}
+
+// Immediately bumps the monotonic memory sync generation counter (called on local memory mutations and undo).
+@(private = "package")
+memory_sync_bump_gen :: proc() -> u64 {
+	sync.lock(&memory_sync.mu)
+	defer sync.unlock(&memory_sync.mu)
+	memory_sync.completed_gen += 1
+	return memory_sync.completed_gen
 }
 
 // Returns a snapshot of the background memory sync running flag and last known stats (zero disk I/O).

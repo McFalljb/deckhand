@@ -69,7 +69,7 @@ MEMORY_WRITE_FILE_MAX :: 2 * 1024 * 1024
 // Overridable in tests if needed.
 memory_daily_agent_cap := MEMORY_DAILY_AGENT_WRITE_CAP
 
-@(private = "file")
+@(private = "package")
 memory_write_mu: sync.Mutex
 
 // Test hook: if non-nil, called right before memory_write_atomic writes a file.
@@ -159,7 +159,7 @@ memory_id_ok :: proc(id: string) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 memory_format_entry :: proc(e: Memory_Entry, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	fmt.sbprintf(&b, "- [kind:%s v:%d src:%s", e.kind, e.version, e.source)
@@ -543,7 +543,7 @@ memory_forgotten_line_fingerprint :: proc(line: string) -> string {
 	return strings.to_lower(clean, context.temp_allocator)
 }
 
-@(private = "file")
+@(private = "package")
 memory_check_forgotten :: proc(mem_dir, text: string) -> (matched: string, hit: bool, err: string) {
 	fpath := fmt.tprintf("%s/FORGOTTEN.md", mem_dir)
 	raw, exists, rerr := memory_read_text_nofollow(fpath)
@@ -573,7 +573,7 @@ memory_today_utc :: proc() -> string {
 
 // ---- file helpers for entries ----
 
-@(private = "file")
+@(private = "package")
 memory_target_path :: proc(mem_dir, target, kind: string) -> (path, rel, tier: string) {
 	switch target {
 	case "user":
@@ -590,7 +590,7 @@ memory_target_path :: proc(mem_dir, target, kind: string) -> (path, rel, tier: s
 	return fmt.tprintf("%s/MEMORY.md", mem_dir), "MEMORY.md", "loaded"
 }
 
-@(private = "file")
+@(private = "package")
 memory_cap_for_target :: proc(target: string) -> int {
 	switch target {
 	case "user":   return MEMORY_USER_CAP
@@ -599,7 +599,7 @@ memory_cap_for_target :: proc(target: string) -> int {
 	return 0 // unbounded (recall)
 }
 
-@(private = "file")
+@(private = "package")
 memory_split_lines_keep :: proc(content: string) -> [dynamic]string {
 	out := make([dynamic]string, context.temp_allocator)
 	if content == "" do return out
@@ -612,7 +612,7 @@ memory_split_lines_keep :: proc(content: string) -> [dynamic]string {
 	return out
 }
 
-@(private = "file")
+@(private = "package")
 memory_join_lines :: proc(lines: []string) -> string {
 	if len(lines) == 0 do return ""
 	b := strings.builder_make(context.temp_allocator)
@@ -624,7 +624,7 @@ memory_join_lines :: proc(lines: []string) -> string {
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private = "package")
 Memory_Located :: struct {
 	found:   bool,
 	path:    string,
@@ -637,7 +637,7 @@ Memory_Located :: struct {
 	lines:   [dynamic]string,
 }
 
-@(private = "file")
+@(private = "package")
 memory_locate_entry :: proc(mem_dir, id: string) -> (loc: Memory_Located, err: string) {
 	Candidate :: struct {
 		path:   string,
@@ -847,7 +847,7 @@ memory_who_label :: proc(caller: Caller) -> string {
 
 // ---- path-keyed staged file batch & 2-phase commit ----
 
-@(private = "file")
+@(private = "package")
 Memory_Staged_File :: struct {
 	rel:         string,
 	abs:         string,
@@ -860,7 +860,7 @@ Memory_Staged_File :: struct {
 	dirty:       bool,
 }
 
-@(private = "file")
+@(private = "package")
 Memory_File_Batch :: struct {
 	mem_dir:     string,
 	caller:      Caller,
@@ -868,9 +868,10 @@ Memory_File_Batch :: struct {
 	count:       int,
 	dirty_order: [8]int,
 	dirty_count: int,
+	link_pair:   bool, // when true and dirty_count == 2, link both ledger changes for paired undo
 }
 
-@(private = "file")
+@(private = "package")
 memory_batch_seed_loc :: proc(b: ^Memory_File_Batch, loc: Memory_Located) -> int {
 	for i in 0 ..< b.count {
 		if b.files[i].abs == loc.path do return i
@@ -887,7 +888,7 @@ memory_batch_seed_loc :: proc(b: ^Memory_File_Batch, loc: Memory_Located) -> int
 	return ix
 }
 
-@(private = "file")
+@(private = "package")
 memory_batch_load :: proc(b: ^Memory_File_Batch, rel, abs: string) -> (ix: int, err: string) {
 	for i in 0 ..< b.count {
 		if b.files[i].abs == abs do return i, ""
@@ -909,7 +910,7 @@ memory_batch_load :: proc(b: ^Memory_File_Batch, rel, abs: string) -> (ix: int, 
 
 // Pure preview of `lines` with either `lines[replace_ix]` replaced by `new_line` (when
 // replace_ix >= 0) or `new_line` appended (when replace_ix < 0). Does not mutate `lines`.
-@(private = "file")
+@(private = "package")
 memory_join_with_edit :: proc(lines: []string, replace_ix: int, new_line: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	wrote := false
@@ -927,7 +928,7 @@ memory_join_with_edit :: proc(lines: []string, replace_ix: int, new_line: string
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private = "package")
 memory_batch_mark_dirty :: proc(b: ^Memory_File_Batch, ix: int, next_raw, summary: string, primary: bool) {
 	f := &b.files[ix]
 	f.next_raw = next_raw
@@ -954,17 +955,23 @@ memory_locate_for_cas :: proc(mem_dir, id: string, version: int, is_local: bool)
 	return loc, ""
 }
 
-@(private = "file")
+@(private = "package")
 memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary_cid: u64, err: string) {
 	if b.dirty_count == 0 do return 0, ""
 
 	// Phase 0: record baselines for pre-existing untracked files in ONE atomic ledger batch BEFORE mutating any file.
+	// For paired undo (e.g. move into a newly created destination), seed an empty baseline file so undo can restore both sides.
 	baselines := make([dynamic]Ledger_Record_Item, 0, b.dirty_count, context.temp_allocator)
 	for i in 0 ..< b.dirty_count {
 		f := &b.files[b.dirty_order[i]]
-		if !f.prev_exists do continue
 		lid := fmt.tprintf("memory:%s", f.rel)
 		if ledger_has_entry(lid) do continue
+		if !f.prev_exists {
+			if !b.link_pair do continue
+			if wok, werr := memory_write_atomic(b.mem_dir, f.abs, ""); !wok {
+				return 0, werr
+			}
+		}
 		append(&baselines, Ledger_Record_Item{
 			id           = lid,
 			kind         = .Memory,
@@ -1012,6 +1019,7 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 			who          = who,
 			why          = why,
 			diff_summary = f.summary,
+			link_pair    = b.link_pair && b.dirty_count == 2,
 		})
 	}
 	entries, lok, lerr := ledger_record_batch_internal(items[:])
@@ -1023,7 +1031,16 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 		return 0, lerr
 	}
 
-	// Phase 3: kick background index sync and return primary change_id.
+	// Phase 3: write-through memory_snapshot cache, bump memory_sync_gen, kick background index sync, and return primary change_id.
+	for k in 0 ..< b.dirty_count {
+		f := &b.files[b.dirty_order[k]]
+		memory_snapshot_update_file(b.mem_dir, f.rel, f.abs, f.next_raw)
+	}
+	gen := memory_sync_bump_gen()
+	if state.memory_sync_gen != gen {
+		state.memory_sync_gen = gen
+		window_state_changed()
+	}
 	memory_sync_trigger()
 	if primary_pos < len(entries) do primary_cid = entries[primary_pos].change_id
 	return primary_cid, ""

@@ -1148,6 +1148,7 @@ projects_section :: proc(cs: ^core.Open_Session, text_w_max, row_w: f32) {
 	for p in state.projects do if p.group == .Projects && p.machine == 0 do n += 1 // this Mac's (other machines' are under their names)
 	if n == 0 do empty_state("No projects yet", "+ adds a folder, or drop one here", row_w)
 	else if len(rows) == 0 do empty_state("No matching projects", filter_clear_hint(), row_w)
+	display_bases := core.project_display_bases()
 	for r, i in rows {
 		if core.pinned_divider_before(rows, i) do pinned_divider()
 		indent := f32(r.depth) * TREE_INDENT // nested rows (project_tidy.odin)
@@ -1163,7 +1164,7 @@ projects_section :: proc(cs: ^core.Open_Session, text_w_max, row_w: f32) {
 		if selected && state.focus_widget == "rename_project" {
 			rename_field_layout(indent) // at the row's own indent
 		} else {
-			project_row(r, j, cs, text_w_max, indent)
+			project_row(r, j, cs, text_w_max, display_bases, indent)
 		}
 		if selected do project_sessions(p, cs, text_w_max, indent)
 	}
@@ -1172,7 +1173,7 @@ projects_section :: proc(cs: ^core.Open_Session, text_w_max, row_w: f32) {
 @(private = "file")
 // Another machine's (remote): no buttons (its rows have no menu yet: sidebar_context); while that
 // machine is not online (live false) greyed, without a status.
-project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_max: f32, indent: f32 = 0, remote := false, live := true) {
+project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_max: f32, display_bases: map[string]core.Project_Display_Base, indent: f32 = 0, remote := false, live := true) {
 	th := theme()
 	p := r.project
 	id := clay.ID("proj", u32(i))
@@ -1227,7 +1228,7 @@ project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_
 			icon(expanded ? .Chevron_Down : .Chevron_Right, th.text_muted, TREE_CHEVRON)
 		}
 		icon(.Folder, selected ? th.text_secondary : th.text_muted, KIND_ICON)
-		clay.TextDynamic(clip(core.project_display(p^), room), txt(col, selected ? WEIGHT_BOLD : WEIGHT_REGULAR))
+		clay.TextDynamic(clip(core.project_display_cached(p^, display_bases), room), txt(col, selected ? WEIGHT_BOLD : WEIGHT_REGULAR))
 		spacer()
 		if kids != "" {
 			if clay.UI(clay.ID("projkids", u32(i)))({layout = {childGap = pu(GAP_INLINE), childAlignment = {y = .Center}}}) {
@@ -1977,34 +1978,37 @@ machine_add_back: bool
 @(private = "file")
 machines_sections :: proc(cs: ^core.Open_Session, text_w_max: f32) {
 	if !state.settings.remote_machines do return
-	if core.machines_in_sidebar() do for m in state.machines {
-		live := m.status == .Online
-		gap(GAP_SECTION)
-		label, why, _ := core.machine_status_text(m)
-		// an online machine's sentence is in its tooltip, but for an update to make there (no button says it)
-		note := why
-		if live && m.update != .Command_Only do note = ""
-		opens := core.machine_open_rows(m.no)
-		folded := machine_folded(m.no)
-		// a note under it says what is wrong: the header keeps its name and button, not the status too
-		machine_header(m.no, machine_dot(m), m.name, note != "" ? "" : label, core.machine_action_label(m), len(opens), text_w_max)
-		if note != "" do wrapped_note(note, text_w_max)
-		for o in opens {
-			if folded && !core.session_waiting(o.pi_session_id) do continue // folded: only waiting work stays
-			open_row(o, cs, text_w_max, remote = true, live = live)
-		}
-		if folded do continue
-		projects := core.machine_project_rows(m.no)
-		for r in projects {
-			append(&drawn.proj, r.project.id)
-			project_row(r, len(drawn.proj) - 1, cs, text_w_max, 0, remote = true, live = live)
-			if r.project.id == state.selected_project && !tree.folded do machine_sessions(cs, live, label, text_w_max)
-		}
-		if len(opens) + len(projects) > 0 do continue
-		if core.sidebar_filtering() do list_note("No matches", 0, text_w_max)
-		else if live { 	// nothing there: a folder of it added from here (its core checks it)
-			wrapped_note(MACHINE_EMPTY_HINT, text_w_max)
-			if m.hub_add_project do action_row(clay.ID("machfolder", u32(m.no)), Hit_Machine_Add_Folder(m.no), .Plus, machine_add_folder_label(m.name), 0, text_w_max)
+	if core.machines_in_sidebar() {
+		display_bases := core.project_display_bases()
+		for m in state.machines {
+			live := m.status == .Online
+			gap(GAP_SECTION)
+			label, why, _ := core.machine_status_text(m)
+			// an online machine's sentence is in its tooltip, but for an update to make there (no button says it)
+			note := why
+			if live && m.update != .Command_Only do note = ""
+			opens := core.machine_open_rows(m.no)
+			folded := machine_folded(m.no)
+			// a note under it says what is wrong: the header keeps its name and button, not the status too
+			machine_header(m.no, machine_dot(m), m.name, note != "" ? "" : label, core.machine_action_label(m), len(opens), text_w_max)
+			if note != "" do wrapped_note(note, text_w_max)
+			for o in opens {
+				if folded && !core.session_waiting(o.pi_session_id) do continue // folded: only waiting work stays
+				open_row(o, cs, text_w_max, remote = true, live = live)
+			}
+			if folded do continue
+			projects := core.machine_project_rows(m.no)
+			for r in projects {
+				append(&drawn.proj, r.project.id)
+				project_row(r, len(drawn.proj) - 1, cs, text_w_max, display_bases, 0, remote = true, live = live)
+				if r.project.id == state.selected_project && !tree.folded do machine_sessions(cs, live, label, text_w_max)
+			}
+			if len(opens) + len(projects) > 0 do continue
+			if core.sidebar_filtering() do list_note("No matches", 0, text_w_max)
+			else if live { 	// nothing there: a folder of it added from here (its core checks it)
+				wrapped_note(MACHINE_EMPTY_HINT, text_w_max)
+				if m.hub_add_project do action_row(clay.ID("machfolder", u32(m.no)), Hit_Machine_Add_Folder(m.no), .Plus, machine_add_folder_label(m.name), 0, text_w_max)
+			}
 		}
 	}
 	gap(GAP_SECTION)

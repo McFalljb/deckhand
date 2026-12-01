@@ -353,6 +353,8 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 		put(out, fmt.tprintf("webst:%d", s.id), &b)
 	}
 
+	display_bases := project_display_bases()
+
 	// ---- webm: other machines (few rows) ----
 	b = strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '[')
@@ -370,7 +372,7 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 			name := r.name
 			if r.project != nil {
 				id = r.project.id
-				name = project_display(r.project^)
+				name = project_display_cached(r.project^, display_bases)
 			}
 			fmt.sbprintf(&b, `{{"id":%d,"depth":%d,"name":`, id, r.depth)
 			json_quote(&b, name)
@@ -386,7 +388,7 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 	rows := sidebar_projects(all = true)
 	for &p in state.projects {
 		if p.group != .Projects || p.machine != 0 do continue
-		web_view_project_row(out, Sidebar_Row{project = &p, pin = project_pinned(p), hidden = project_hide_reason(p) != .None})
+		web_view_project_row(out, Sidebar_Row{project = &p, pin = project_pinned(p), hidden = project_hide_reason(p) != .None}, display_bases)
 	}
 	t := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&t, '[')
@@ -401,7 +403,7 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 			json_quote(&t, key)
 			fmt.sbprintf(&t, ",%d,%d,%d]", r.depth, r.kids, r.forced ? 1 : 0)
 		}
-		if r.project == nil do web_view_project_row(out, r) // a group folder's (the projects': above)
+		if r.project == nil do web_view_project_row(out, r, display_bases) // a group folder's (the projects': above)
 	}
 	strings.write_byte(&t, ']')
 	put(out, "webtree", &t)
@@ -566,13 +568,13 @@ web_row_key :: proc(r: Sidebar_Row) -> string {
 
 // A tree row's section: {id (0 = a group folder), name, path, pin, hidden}.
 @(private = "file")
-web_view_project_row :: proc(out: ^[dynamic][2]string, r: Sidebar_Row) {
+web_view_project_row :: proc(out: ^[dynamic][2]string, r: Sidebar_Row, display_bases: map[string]Project_Display_Base) {
 	b := strings.builder_make(context.temp_allocator)
 	id: u64
 	name, path := r.name, r.group
 	if r.project != nil {
 		id = r.project.id
-		name = project_display(r.project^)
+		name = project_display_cached(r.project^, display_bases)
 		path = r.project.cwd
 	}
 	fmt.sbprintf(&b, `{{"id":%d,"name":`, id)

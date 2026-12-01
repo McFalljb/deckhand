@@ -66,9 +66,10 @@ Owner_Project :: struct {
 // The listed projects (not Chats), for job_owner_resolve (temp allocator).
 owner_projects :: proc() -> []Owner_Project {
 	out := make([dynamic]Owner_Project, context.temp_allocator)
+	bases := project_display_bases()
 	for p in state.projects {
 		if p.group != .Projects || p.machine != 0 do continue // jobs run on this Mac
-		append(&out, Owner_Project{id = p.id, cwd = p.cwd, name = p.name, shown = project_display(p), hidden = project_hide_reason(p) != .None})
+		append(&out, Owner_Project{id = p.id, cwd = p.cwd, name = p.name, shown = project_display_cached(p, bases), hidden = project_hide_reason(p) != .None})
 	}
 	return out[:]
 }

@@ -368,6 +368,16 @@ runtime_policies_command_guard_matcher :: proc(t: ^testing.T) {
 		testing.expectf(t, !policy_match_command_guard(POLICY_RULE_TESTS_BEFORE_PUSH, cmd), "require_tests_before_push must NOT match: %q", cmd)
 	}
 
+	// Heredoc & ${...} parameter expansion regressions (Finding 6):
+	testing.expect(t, policy_match_command_guard(POLICY_RULE_TESTS_BEFORE_PUSH, "echo ${#a} && git push"), "${#a} must not split on { and hide git push")
+	testing.expect(t, policy_match_command_guard(POLICY_RULE_PREFER_RG, "echo ${FOO:-bar} | grep baz"), "${FOO:-bar} must not break pipeline matching")
+	testing.expect(t, !policy_match_command_guard(POLICY_RULE_PREFER_RG, "cat <<EOF\ngrep -rn foo src/\nEOF"), "heredoc body must not match grep")
+	testing.expect(t, !policy_match_command_guard(POLICY_RULE_PREFER_FD, "cat <<'EOF'\nfind . -name '*.odin'\nEOF"), "quoted heredoc body must not match find")
+	testing.expect(t, !policy_match_command_guard(POLICY_RULE_TESTS_BEFORE_PUSH, "cat <<-EOF\n\tgit push origin main\n\tEOF"), "tab-stripped heredoc body must not match git push")
+	testing.expect(t, policy_match_command_guard(POLICY_RULE_PREFER_RG, "cat <<EOF\nIt's a test\nEOF\ngrep foo bar"), "apostrophe in heredoc must not corrupt quoting for subsequent grep")
+	testing.expect(t, policy_match_command_guard(POLICY_RULE_PREFER_RG, "cat <<EOF | grep foo\nhello\nEOF"), "command piped on same line as <<EOF must still match")
+	testing.expect(t, !policy_match_command_guard(POLICY_RULE_PREFER_RG, `cat <<< "grep foo"`), "here-string must not match grep")
+
 	// Unknown rule fails closed.
 	testing.expect(t, !policy_match_command_guard("unknown_rule", "grep foo bar"), "unknown rule must return false")
 }
@@ -464,4 +474,57 @@ runtime_policies_cross_harness_and_shadow_mode :: proc(t: ^testing.T) {
 	testing.expect(t, policy_is_in_shadow(Runtime_Policy{shadow_mode = true, shadow_until_ts = now + 60}, now), "before deadline stays in shadow")
 	testing.expect(t, !policy_is_in_shadow(Runtime_Policy{shadow_mode = true, shadow_until_ts = now - 1}, now), "past deadline exits shadow")
 	testing.expect(t, !policy_is_in_shadow(Runtime_Policy{shadow_mode = false, shadow_until_ts = now + 60}, now), "shadow_mode=false is not in shadow")
+
+	// Finding 3: Updating an existing shadow policy with shadow_mode=true & shadow_days=0 preserves shadow_until_ts!
+	saved_orig, e_orig := policy_set_internal(
+		id = "pol_keep_clock", kind = POLICY_KIND_COMMAND_GUARD, enabled = true,
+		raw_threshold = 1, raw_max_triggers = 2, scope_projects = repo, scope_harnesses = "claude",
+		scope_models = "", why = "clock test", who = "user", allocator = context.temp_allocator,
+		rule = POLICY_RULE_PREFER_FD, shadow_mode = true, shadow_days = 7, now_unix = now - 3 * 86400,
+	)
+	testing.expectf(t, e_orig == "", "create clock policy failed: %s", e_orig)
+	saved_tog, e_tog := policy_set_internal(
+		id = "pol_keep_clock", kind = POLICY_KIND_COMMAND_GUARD, enabled = false,
+		raw_threshold = 1, raw_max_triggers = 2, scope_projects = repo, scope_harnesses = "claude",
+		scope_models = "", why = "clock test", who = "user", allocator = context.temp_allocator,
+		rule = POLICY_RULE_PREFER_FD, shadow_mode = true, shadow_days = 0, now_unix = now,
+	)
+	testing.expectf(t, e_tog == "", "toggle clock policy failed: %s", e_tog)
+	testing.expect_value(t, saved_tog.shadow_until_ts, saved_orig.shadow_until_ts)
+
+	// Finding 4, 5 & 9: Enforced command_guard ignores caller's c.shadow=true, sets harness-aware Claude notice,
+	// omits shadow_summary in policy_list, reports capped:true beyond cap, and clears notice on Claude turn start!
+	r_en := run_command(Policy_Set{
+		id                       = "pol_rg_enforced",
+		kind                     = POLICY_KIND_COMMAND_GUARD,
+		rule                     = POLICY_RULE_PREFER_RG,
+		enabled                  = true,
+		max_triggers_per_session = 1,
+		scope_projects           = repo,
+		scope_harnesses          = "claude",
+		shadow_mode              = false,
+		why                      = "enforced test",
+	}, ui)
+	testing.expectf(t, r_en.ok, "create enforced policy failed: %s", r_en.error)
+
+	// Agent tries to forge shadow=true on an enforced policy -> core ignores c.shadow and treats as enforced!
+	tr_en1 := run_command(Policy_Trigger_Record{policy_id = "pol_rg_enforced", shadow = true}, cl_caller)
+	testing.expectf(t, tr_en1.ok && strings.contains(tr_en1.data, `"shadow":false`) && strings.contains(tr_en1.data, `"recorded":true`) && strings.contains(tr_en1.data, `"capped":false`), "enforced trigger must ignore c.shadow: %s", tr_en1.data)
+	testing.expect_value(t, state.open_sessions[0].tabs[1].nudge_notice, "Deckhand nudged Claude (prefer rg over grep) · Why?")
+
+	// 2nd trigger exceeds max_triggers_per_session=1 -> capped:true, recorded:false, notice cleared/not re-set!
+	_ = tab_clear_nudge_notice(&state.open_sessions[0].tabs[1])
+	tr_en2 := run_command(Policy_Trigger_Record{policy_id = "pol_rg_enforced"}, cl_caller)
+	testing.expectf(t, tr_en2.ok && strings.contains(tr_en2.data, `"recorded":false`) && strings.contains(tr_en2.data, `"capped":true`) && strings.contains(tr_en2.data, `"auto_paused":true`), "2nd trigger must report capped:true: %s", tr_en2.data)
+	testing.expect_value(t, state.open_sessions[0].tabs[1].nudge_notice, "")
+
+	// Re-set notice and verify Claude_Turn_Report{state="submitted"} clears tab.nudge_notice!
+	tab_set_nudge_notice(&state.open_sessions[0].tabs[1], "Deckhand nudged Claude (prefer rg over grep) · Why?")
+	tr_sub := run_command(Claude_Turn_Report{tab_id = cl_tab_id, state = "submitted", title = "next turn"}, cl_caller)
+	testing.expectf(t, tr_sub.ok, "Claude_Turn_Report submitted failed: %s", tr_sub.error)
+	testing.expect_value(t, state.open_sessions[0].tabs[1].nudge_notice, "")
+
+	// policy_list omits shadow_summary ("") for enforced policy pol_rg_enforced.
+	ls_en := run_command(Policy_List{}, ui)
+	testing.expectf(t, ls_en.ok && strings.contains(ls_en.data, `"id":"pol_rg_enforced"`) && strings.contains(ls_en.data, `"shadow_active":false,"shadow_hits_7d":0,"shadow_summary":""`), "enforced policy must have empty shadow_summary: %s", ls_en.data)
 }

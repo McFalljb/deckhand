@@ -2430,6 +2430,10 @@ hook_policy_guard_shadow_enforced_benign_and_fail_open :: proc(t: ^testing.T) {
 		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push --dry-run origin main"}}`,
 		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push -n origin main"}}`,
 		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pgrep -f deckhand"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat <<EOF\ngrep -rn foo src/\nEOF"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat <<'EOF'\nfind . -name '*.odin'\nEOF"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat <<-EOF\n\tgit push origin main\n\tEOF"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat <<< \"grep foo\""}}`,
 		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/tmp/grep"}}`,
 		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":""}}`,
 	}
@@ -2441,6 +2445,41 @@ hook_policy_guard_shadow_enforced_benign_and_fail_open :: proc(t: ^testing.T) {
 		testing.expectf(t, len(f_b.sent) == 0, "benign input must not fire or hit socket (%s): %v", inp, f_b.sent)
 		silent(t, &c_b)
 	}
+
+	// 4b. Finding 6 regressions: ${#a} parameter expansion & apostrophe inside heredoc before real command DO fire!
+	push_enforced := `{"ok":true,"data":{"policies":[{"id":"pol_push_en","kind":"command_guard","rule":"require_tests_before_push","threshold":1,"max_triggers_per_session":3,"shadow_mode":false,"shadow_until_ts":0,"nudge_text":"Deckhand guardrail (require_tests_before_push): Ensure tests pass."}]}}`
+	f_param: Fake
+	f_param.replies["policy_active"] = push_enforced
+	c_param := test_ctx(&f_param, stdin = `{"session_id":"sess-pg-param","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo ${#a} && git push origin main"}}`, env = env)
+	testing.expect_value(t, run(&c_param, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_param.sent), 2)
+	testing.expect_value(t, get_text(get_obj(out_obj(&c_param), "hookSpecificOutput"), "hookEventName"), "PreToolUse")
+
+	f_hd: Fake
+	f_hd.replies["policy_active"] = enforced_reply
+	c_hd := test_ctx(&f_hd, stdin = `{"session_id":"sess-pg-hd","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat <<EOF\nIt's a test\nEOF\ngrep foo bar"}}`, env = env)
+	testing.expect_value(t, run(&c_hd, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_hd.sent), 2)
+	testing.expect_value(t, get_text(get_obj(out_obj(&c_hd), "hookSpecificOutput"), "hookEventName"), "PreToolUse")
+
+	// 4c. Finding 9 regression: empty session_id respects core policy_trigger_record capped/auto_paused reply
+	//     (calls policy_trigger_record BEFORE stdout and emits empty stdout when core reports capped).
+	f_cap: Fake
+	f_cap.replies["policy_active"] = enforced_reply
+	f_cap.replies["policy_trigger_record"] = `{"ok":true,"data":{"recorded":false,"policy_id":"pol_rg_en","kind":"command_guard","triggers_in_session":2,"auto_paused":true,"capped":true,"shadow":false,"notice":""}}`
+	c_cap := test_ctx(&f_cap, stdin = `{"session_id":"","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep foo bar"}}`, env = env)
+	testing.expect_value(t, run(&c_cap, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_cap.sent), 2)
+	silent(t, &c_cap)
+
+	// Also suppress when core returns auto_paused:true without capped:false or triggers_in_session.
+	f_ap: Fake
+	f_ap.replies["policy_active"] = enforced_reply
+	f_ap.replies["policy_trigger_record"] = `{"ok":true,"data":{"auto_paused":true}}`
+	c_ap := test_ctx(&f_ap, stdin = `{"session_id":"","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep foo bar"}}`, env = env)
+	testing.expect_value(t, run(&c_ap, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_ap.sent), 2)
+	silent(t, &c_ap)
 
 	// 5. Disconnected / unreachable core fails open with exit 0 and silent stdout & stderr.
 	f_down: Fake

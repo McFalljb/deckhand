@@ -88,7 +88,10 @@ Pending_Proposal :: struct {
 	skill_base_hash:      string, // SHA-256 hex of trimmed base body
 	// kind == "policy"
 	policy_kind:          string,
+	policy_rule:          string,
 	policy_threshold:     int,
+	policy_shadow_mode:   bool,
+	policy_shadow_days:   int,
 	check_total_sessions: int,
 	check_would_fire:     int,
 	check_enough_data:    bool,
@@ -179,6 +182,7 @@ pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pen
 	out.skill_patch_text = strings.clone(p.skill_patch_text, a)
 	out.skill_base_hash = strings.clone(p.skill_base_hash, a)
 	out.policy_kind = strings.clone(p.policy_kind, a)
+	out.policy_rule = strings.clone(p.policy_rule, a)
 	out.check_summary = strings.clone(p.check_summary, a)
 	out.cluster_sig = strings.clone(p.cluster_sig, a)
 	return out
@@ -485,7 +489,10 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			skill_base_version   = int_of(o, "skill_base_version"),
 			skill_base_hash      = str_of(o, "skill_base_hash", allocator),
 			policy_kind          = str_of(o, "policy_kind", allocator),
+			policy_rule          = str_of(o, "policy_rule", allocator),
 			policy_threshold     = int_of(o, "policy_threshold"),
+			policy_shadow_mode   = bool_of(o, "policy_shadow_mode"),
+			policy_shadow_days   = int_of(o, "policy_shadow_days"),
 			check_total_sessions = int_of(o, "check_total_sessions"),
 			check_would_fire     = int_of(o, "check_would_fire"),
 			check_enough_data    = bool_of(o, "check_enough_data"),
@@ -551,7 +558,16 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 			strings.write_string(&b, `,"skill_base_hash":`); json_quote(&b, p.skill_base_hash)
 		}
 		strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)
+		if p.policy_rule != "" {
+			strings.write_string(&b, `,"policy_rule":`); json_quote(&b, p.policy_rule)
+		}
 		fmt.sbprintf(&b, `,"policy_threshold":%d,"check_total_sessions":%d,"check_would_fire":%d,"check_enough_data":%v`, p.policy_threshold, p.check_total_sessions, p.check_would_fire, p.check_enough_data)
+		if p.policy_shadow_mode {
+			strings.write_string(&b, `,"policy_shadow_mode":true`)
+		}
+		if p.policy_shadow_days > 0 {
+			fmt.sbprintf(&b, `,"policy_shadow_days":%d`, p.policy_shadow_days)
+		}
 		strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
 		fmt.sbprintf(&b, `,"is_pattern":%v`, p.is_pattern)
 		strings.write_string(&b, `,"cluster_sig":`); json_quote(&b, p.cluster_sig)
@@ -1006,19 +1022,46 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 		out.preview = strings.to_string(pb)
 
 	case "policy":
-		scope_phrase := proposal_scope_phrase(p.scope_projects, "pi", p.scope_models, pi_only = true)
-		out.target_file = "pi policy"
-		out.delivery = fmt.tprintf("If you turn this on: adds a pi safety check %s.", scope_phrase)
-		thr := p.policy_threshold > 0 ? p.policy_threshold : 3
-		switch p.policy_kind {
-		case POLICY_KIND_ERROR_STREAK:
-			out.preview = fmt.tprintf("+ After %d failing tool calls in a row, remind pi to step back and try a different approach.", thr)
-		case POLICY_KIND_EXACT_RETRY:
-			out.preview = fmt.tprintf("+ After %d identical tool calls in a row, remind pi to inspect the error before retrying.", thr)
-		case:
-			lbl := strings.trim_space(p.summary)
-			if lbl == "" do lbl = fmt.tprintf("Triggers after %d consecutive events in a pi tab.", thr)
-			out.preview = fmt.tprintf("+ %s", lbl)
+		if p.policy_kind == POLICY_KIND_COMMAND_GUARD {
+			disp_h := strings.trim_space(p.scope_harnesses)
+			if disp_h == "" do disp_h = "claude"
+			scope_phrase := proposal_scope_phrase(p.scope_projects, "", p.scope_models, pi_only = false)
+			if p.policy_shadow_mode {
+				sd := p.policy_shadow_days > 0 ? p.policy_shadow_days : POLICY_SHADOW_DEFAULT_DAYS
+				out.target_file = fmt.tprintf("guardrail (%s, %dd shadow)", disp_h, sd)
+				out.delivery = fmt.tprintf("If you turn this on: adds a shadow guardrail (%s) %s.", disp_h, scope_phrase)
+			} else {
+				out.target_file = fmt.tprintf("guardrail (%s)", disp_h)
+				out.delivery = fmt.tprintf("If you turn this on: adds a guardrail (%s) %s.", disp_h, scope_phrase)
+			}
+			nudge := policy_vetted_nudge_text(POLICY_KIND_COMMAND_GUARD, p.policy_rule)
+			if nudge != "" {
+				if p.policy_shadow_mode {
+					sd := p.policy_shadow_days > 0 ? p.policy_shadow_days : POLICY_SHADOW_DEFAULT_DAYS
+					out.preview = fmt.tprintf("+ %s\nStarts in %d-day shadow mode (logs matching calls without nudging).", nudge, sd)
+				} else {
+					out.preview = fmt.tprintf("+ %s", nudge)
+				}
+			} else {
+				lbl := strings.trim_space(p.summary)
+				if lbl == "" do lbl = "Evaluates shell commands against a vetted Deckhand guardrail."
+				out.preview = fmt.tprintf("+ %s", lbl)
+			}
+		} else {
+			scope_phrase := proposal_scope_phrase(p.scope_projects, "pi", p.scope_models, pi_only = true)
+			out.target_file = "pi policy"
+			out.delivery = fmt.tprintf("If you turn this on: adds a pi safety check %s.", scope_phrase)
+			thr := p.policy_threshold > 0 ? p.policy_threshold : 3
+			switch p.policy_kind {
+			case POLICY_KIND_ERROR_STREAK:
+				out.preview = fmt.tprintf("+ After %d failing tool calls in a row, remind pi to step back and try a different approach.", thr)
+			case POLICY_KIND_EXACT_RETRY:
+				out.preview = fmt.tprintf("+ After %d identical tool calls in a row, remind pi to inspect the error before retrying.", thr)
+			case:
+				lbl := strings.trim_space(p.summary)
+				if lbl == "" do lbl = fmt.tprintf("Triggers after %d consecutive events in a pi tab.", thr)
+				out.preview = fmt.tprintf("+ %s", lbl)
+			}
 		}
 	}
 	return
@@ -1128,7 +1171,16 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 			}
 		} else if p.kind == "policy" {
 			strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)
+			if p.policy_rule != "" {
+				strings.write_string(&b, `,"policy_rule":`); json_quote(&b, p.policy_rule)
+			}
 			fmt.sbprintf(&b, `,"policy_threshold":%d,"check_total_sessions":%d,"check_would_fire":%d,"check_enough_data":%v`, p.policy_threshold, p.check_total_sessions, p.check_would_fire, p.check_enough_data)
+			if p.policy_shadow_mode {
+				strings.write_string(&b, `,"policy_shadow_mode":true`)
+			}
+			if p.policy_shadow_days > 0 {
+				fmt.sbprintf(&b, `,"policy_shadow_days":%d`, p.policy_shadow_days)
+			}
 			strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
 		}
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
@@ -1291,13 +1343,18 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			}, caller, agent_proposed = true)
 		}
 	} else if p.kind == "policy" {
-		if herr := policy_validate_pi_harness(eff_harnesses); herr != "" {
+		norm_h, herr := policy_validate_harnesses(eff_harnesses, context.temp_allocator)
+		if herr != "" {
 			return fail(herr), false
 		}
-		eff_harnesses = "pi"
+		if norm_h == "" {
+			norm_h = p.policy_kind == POLICY_KIND_COMMAND_GUARD ? "claude" : "pi"
+		}
+		eff_harnesses = norm_h
 		pol_id := p.signature
 		if !policy_id_valid(pol_id) {
-			pol_id = proposal_policy_signature(p.policy_kind, proposal_scope_key(eff_projects, "pi", eff_models, context.temp_allocator), context.temp_allocator)
+			sig_kind := p.policy_kind == POLICY_KIND_COMMAND_GUARD && p.policy_rule != "" ? fmt.tprintf("%s:%s", p.policy_kind, p.policy_rule) : p.policy_kind
+			pol_id = proposal_policy_signature(sig_kind, proposal_scope_key(eff_projects, eff_harnesses, eff_models, context.temp_allocator), context.temp_allocator)
 		}
 		saved, perr := policy_set_internal(
 			id               = pol_id,
@@ -1306,11 +1363,14 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			raw_threshold    = p.policy_threshold,
 			raw_max_triggers = POLICY_DEFAULT_MAX_TRIGGERS,
 			scope_projects   = eff_projects,
-			scope_harnesses  = "pi",
+			scope_harnesses  = eff_harnesses,
 			scope_models     = eff_models,
 			why              = p.why,
 			who              = "atlas-policy",
 			allocator        = context.temp_allocator,
+			rule             = p.policy_rule,
+			shadow_mode      = p.policy_shadow_mode,
+			shadow_days      = p.policy_shadow_days,
 		)
 		if perr != "" {
 			apply_res = fail(perr)

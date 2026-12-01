@@ -193,22 +193,35 @@ policy_vetted_nudge_text :: proc(kind: string, rule := "") -> string {
 	return ""
 }
 
-policy_transient_notice_text :: proc(kind: string, rule := "") -> string {
+policy_transient_notice_text :: proc(kind: string, rule := "", harness := "pi") -> string {
+	who := "pi"
+	switch harness {
+	case "claude":
+		who = "Claude"
+	case "codex":
+		who = "Codex"
+	case "pi", "":
+		who = "pi"
+	case:
+		who = harness
+	}
 	switch kind {
 	case POLICY_KIND_ERROR_STREAK:
-		return POLICY_NOTICE_ERROR_STREAK
+		if who == "pi" do return POLICY_NOTICE_ERROR_STREAK
+		return fmt.tprintf("Deckhand nudged %s (repeated failing tool calls) · Why?", who)
 	case POLICY_KIND_EXACT_RETRY:
-		return POLICY_NOTICE_EXACT_RETRY
+		if who == "pi" do return POLICY_NOTICE_EXACT_RETRY
+		return fmt.tprintf("Deckhand nudged %s (repeated identical tool calls) · Why?", who)
 	case POLICY_KIND_COMMAND_GUARD:
 		switch rule {
 		case POLICY_RULE_PREFER_RG:
-			return "Deckhand guardrail: prefer rg over grep · Why?"
+			return fmt.tprintf("Deckhand nudged %s (prefer rg over grep) · Why?", who)
 		case POLICY_RULE_PREFER_FD:
-			return "Deckhand guardrail: prefer fd over find · Why?"
+			return fmt.tprintf("Deckhand nudged %s (prefer fd over find) · Why?", who)
 		case POLICY_RULE_TESTS_BEFORE_PUSH:
-			return "Deckhand guardrail: ensure tests pass before git push · Why?"
+			return fmt.tprintf("Deckhand nudged %s (run tests before git push) · Why?", who)
 		}
-		return POLICY_NOTICE_COMMAND_GUARD
+		return fmt.tprintf("Deckhand nudged %s (command guardrail) · Why?", who)
 	}
 	return ""
 }
@@ -435,20 +448,131 @@ policy_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bo
 	return false
 }
 
+@(private = "file")
+Policy_Heredoc_Spec :: struct {
+	delim:      string,
+	strip_tabs: bool,
+}
+
+@(private = "file")
+policy_parse_heredoc_delim :: proc(s: string, start: int) -> (spec: Policy_Heredoc_Spec, next_idx: int, ok: bool) {
+	n := len(s)
+	i := start
+	if i + 1 >= n || s[i] != '<' || s[i + 1] != '<' do return {}, start, false
+	// Ignore <<< here-strings.
+	if i + 2 < n && s[i + 2] == '<' do return {}, start, false
+	i += 2
+	strip_tabs := false
+	if i < n && s[i] == '-' {
+		strip_tabs = true
+		i += 1
+	}
+	for i < n && (s[i] == ' ' || s[i] == '\t') {
+		i += 1
+	}
+	if i >= n do return {}, start, false
+
+	b := strings.builder_make(context.temp_allocator)
+	in_sq := false
+	in_dq := false
+	for i < n {
+		c := s[i]
+		if in_sq {
+			if c == '\'' {
+				in_sq = false
+			} else {
+				strings.write_byte(&b, c)
+			}
+			i += 1
+			continue
+		}
+		if in_dq {
+			if c == '\\' && i + 1 < n {
+				strings.write_byte(&b, s[i + 1])
+				i += 2
+				continue
+			}
+			if c == '"' {
+				in_dq = false
+			} else {
+				strings.write_byte(&b, c)
+			}
+			i += 1
+			continue
+		}
+		if c == '\'' {
+			in_sq = true
+			i += 1
+			continue
+		}
+		if c == '"' {
+			in_dq = true
+			i += 1
+			continue
+		}
+		if c == '\\' && i + 1 < n {
+			strings.write_byte(&b, s[i + 1])
+			i += 2
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\r', '\n', ';', '&', '|', '(', ')', '<', '>', '#':
+			delim := strings.to_string(b)
+			if delim == "" do return {}, start, false
+			return Policy_Heredoc_Spec{delim = delim, strip_tabs = strip_tabs}, i, true
+		}
+		strings.write_byte(&b, c)
+		i += 1
+	}
+	delim := strings.to_string(b)
+	if delim == "" do return {}, start, false
+	return Policy_Heredoc_Spec{delim = delim, strip_tabs = strip_tabs}, i, true
+}
+
+@(private = "file")
+policy_skip_heredocs :: proc(s: string, start: int, specs: []Policy_Heredoc_Spec) -> int {
+	n := len(s)
+	idx := start
+	for hd in specs {
+		for idx < n {
+			line_start := idx
+			for idx < n && s[idx] != '\n' {
+				idx += 1
+			}
+			line_end := idx
+			if idx < n && s[idx] == '\n' {
+				idx += 1
+			}
+			line := s[line_start:line_end]
+			line = strings.trim_right(line, "\r")
+			if hd.strip_tabs {
+				line = strings.trim_left(line, "\t")
+			}
+			if line == hd.delim {
+				break
+			}
+		}
+	}
+	return idx
+}
+
 // Deterministic, word-bounded shell command matcher for fixed vetted command_guard rules.
 // Splits command segments on unquoted &&, ||, ;, |, newlines, subshells, and command
-// substitutions while ignoring quoted strings, comments, flags like `--grep`, and benign commands.
+// substitutions while skipping heredoc bodies, preserving ${...} parameter expansions,
+// and ignoring quoted strings, comments, flags like `--grep`, and benign commands.
 policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	if !policy_rule_valid(rule) do return false
 	if strings.trim_space(command_text) == "" do return false
 
 	tokens := make([dynamic]string, 0, 16, context.temp_allocator)
 	quoted := make([dynamic]bool, 0, 16, context.temp_allocator)
+	pending_heredocs := make([dynamic]Policy_Heredoc_Spec, 0, 2, context.temp_allocator)
 	cur := strings.builder_make(context.temp_allocator)
 	in_tok := false
 	tok_quoted := false
 	in_single := false
 	in_double := false
+	param_brace_depth := 0
 
 	flush_tok :: proc(tokens: ^[dynamic]string, quoted: ^[dynamic]bool, cur: ^strings.Builder, in_tok, tok_quoted: ^bool) {
 		if !in_tok^ do return
@@ -511,6 +635,16 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 			continue
 		}
 
+		// Heredoc redirection (<<EOF, <<'EOF', <<-EOF); queue delimiter and skip body after newline.
+		if c == '<' && idx + 1 < n && command_text[idx + 1] == '<' {
+			if hd, next_i, ok := policy_parse_heredoc_delim(command_text, idx); ok {
+				flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
+				append(&pending_heredocs, hd)
+				idx = next_i
+				continue
+			}
+		}
+
 		if c == '\'' {
 			in_single = true
 			if !in_tok do tok_quoted = true
@@ -533,11 +667,40 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 			continue
 		}
 
+		// Parameter expansion ${...}: do not split on { or matching }.
+		if c == '$' && idx + 1 < n && command_text[idx + 1] == '{' {
+			param_brace_depth += 1
+			in_tok = true
+			strings.write_string(&cur, "${")
+			idx += 2
+			continue
+		}
+		if param_brace_depth > 0 {
+			if c == '{' {
+				param_brace_depth += 1
+				in_tok = true
+				strings.write_byte(&cur, c)
+				idx += 1
+				continue
+			}
+			if c == '}' {
+				param_brace_depth -= 1
+				in_tok = true
+				strings.write_byte(&cur, c)
+				idx += 1
+				continue
+			}
+		}
+
 		// Command segment separators outside quotes.
 		is_sep := false
 		sep_len := 1
+		is_nl := false
 		switch c {
-		case ';', '\n', '|', '(', ')', '{', '}', '`':
+		case '\n':
+			is_sep = true
+			is_nl = true
+		case ';', '|', '(', ')', '{', '}', '`':
 			is_sep = true
 			if c == '|' && idx + 1 < n && command_text[idx + 1] == '|' {
 				sep_len = 2
@@ -552,8 +715,8 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 				}
 			}
 		case '$':
-			// $(cmd) starts a nested command segment.
-			if idx + 1 < n && command_text[idx + 1] == '(' {
+			// $(cmd) starts a nested command segment (skip $((...)) arithmetic expansion).
+			if idx + 1 < n && command_text[idx + 1] == '(' && !(idx + 2 < n && command_text[idx + 2] == '(') {
 				is_sep = true
 				sep_len = 2
 			}
@@ -567,6 +730,10 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 			clear(&tokens)
 			clear(&quoted)
 			idx += sep_len
+			if is_nl && len(pending_heredocs) > 0 {
+				idx = policy_skip_heredocs(command_text, idx, pending_heredocs[:])
+				clear(&pending_heredocs)
+			}
 			continue
 		}
 
@@ -839,6 +1006,37 @@ runtime_policy_restore_snapshot :: proc(policy_id, snap_json: string) -> (ok: bo
 
 // ---- scope coverage helper (used by policy_check.odin cluster suggester) ----
 
+@(private = "file")
+policy_scope_covers :: proc(existing, target: Artifact_Scope) -> bool {
+	if existing.invalid || target.invalid do return false
+
+	if len(existing.projects) > 0 {
+		if len(target.projects) == 0 do return false
+		proj_only := Artifact_Scope{projects = existing.projects}
+		for p in target.projects {
+			if !scope_matches(proj_only, p, "", "") do return false
+		}
+	}
+
+	if len(existing.harnesses) > 0 {
+		if len(target.harnesses) == 0 do return false
+		h_only := Artifact_Scope{harnesses = existing.harnesses}
+		for h in target.harnesses {
+			if !scope_matches(h_only, "", h, "") do return false
+		}
+	}
+
+	if len(existing.models) > 0 {
+		if len(target.models) == 0 do return false
+		m_only := Artifact_Scope{models = existing.models}
+		for m in target.models {
+			if !scope_matches(m_only, "", "", m) do return false
+		}
+	}
+
+	return true
+}
+
 @(private = "package")
 runtime_policy_covers_scope :: proc(kind, project_root, model: string, policy_id := "", harness := "pi", rule := "") -> bool {
 	sync.lock(&runtime_policies_mu)
@@ -849,12 +1047,8 @@ runtime_policy_covers_scope :: proc(kind, project_root, model: string, policy_id
 
 	req_h_norm, herr := policy_validate_harnesses(harness, context.temp_allocator)
 	if herr != "" do return false
-	req_harnesses: []string
-	if req_h_norm != "" {
-		if rsc, rerr := scope_parse_csv_fields("", req_h_norm, "", context.temp_allocator); rerr == "" {
-			req_harnesses = rsc.harnesses
-		}
-	}
+	req_sc, rerr := scope_parse_csv_fields(project_root, req_h_norm, model, context.temp_allocator)
+	if rerr != "" || req_sc.invalid do return false
 
 	for p in policies {
 		// Any existing policy (enabled OR disabled) matching id or covering (kind, rule, scope)
@@ -864,33 +1058,12 @@ runtime_policy_covers_scope :: proc(kind, project_root, model: string, policy_id
 		if kind == POLICY_KIND_COMMAND_GUARD && p.rule != rule do continue
 		sc, serr := scope_parse_csv_fields(p.scope_projects, p.scope_harnesses, p.scope_models, context.temp_allocator)
 		if serr != "" || sc.invalid do continue
-		if len(req_harnesses) == 0 {
-			// Target covers all harnesses: only an all-harness existing policy covers it.
-			if len(sc.harnesses) > 0 do continue
-			if scope_matches(sc, project_root, "", model) do return true
-		} else {
-			all_ok := true
-			for h in req_harnesses {
-				if !scope_matches(sc, project_root, h, model) {
-					all_ok = false
-					break
-				}
-			}
-			if all_ok do return true
-		}
+		if policy_scope_covers(sc, req_sc) do return true
 	}
 	return false
 }
 
 // ---- core internal setter (used by Policy_Set and Proposal_Approve) ----
-
-@(private = "file")
-policy_infer_vetted_rule_from_why :: proc(why: string) -> string {
-	for r in ([]string{POLICY_RULE_PREFER_RG, POLICY_RULE_PREFER_FD, POLICY_RULE_TESTS_BEFORE_PUSH}) {
-		if strings.contains(why, r) do return r
-	}
-	return ""
-}
 
 @(private = "package")
 policy_set_internal :: proc(
@@ -922,22 +1095,7 @@ policy_set_internal :: proc(
 	actor := strings.trim_space(who)
 	if actor == "" do actor = "user"
 
-	eff_rule_raw := rule
-	eff_shadow := shadow_mode
-	eff_shadow_days := shadow_days
-	// Compatibility bridge for Proposal_Approve (pending_proposals.odin) approving a staged
-	// command_guard shadow proposal whose Pending_Proposal struct has no dedicated rule/shadow fields.
-	if k == POLICY_KIND_COMMAND_GUARD && strings.trim_space(eff_rule_raw) == "" && actor == "atlas-policy" {
-		if inferred := policy_infer_vetted_rule_from_why(why); inferred != "" {
-			eff_rule_raw = inferred
-			if strings.contains(strings.to_lower(why, context.temp_allocator), "shadow") {
-				eff_shadow = true
-				if eff_shadow_days <= 0 do eff_shadow_days = POLICY_SHADOW_DEFAULT_DAYS
-			}
-		}
-	}
-
-	norm_rule, rerr := policy_validate_rule(k, eff_rule_raw)
+	norm_rule, rerr := policy_validate_rule(k, rule)
 	if rerr != "" do return {}, rerr
 
 	norm_harnesses, herr := policy_validate_harnesses(scope_harnesses, context.temp_allocator)
@@ -947,7 +1105,7 @@ policy_set_internal :: proc(
 	if terr != "" do return {}, terr
 	max_t, merr := policy_validate_max_triggers(raw_max_triggers)
 	if merr != "" do return {}, merr
-	if eff_shadow_days < 0 || eff_shadow_days > POLICY_SHADOW_MAX_DAYS {
+	if shadow_days < 0 || shadow_days > POLICY_SHADOW_MAX_DAYS {
 		return {}, fmt.tprintf("shadow_days must be between 0 and %d", POLICY_SHADOW_MAX_DAYS)
 	}
 
@@ -962,8 +1120,8 @@ policy_set_internal :: proc(
 	now := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 
 	shadow_until: i64 = 0
-	if eff_shadow {
-		sd := eff_shadow_days > 0 ? min(eff_shadow_days, POLICY_SHADOW_MAX_DAYS) : POLICY_SHADOW_DEFAULT_DAYS
+	if shadow_mode {
+		sd := shadow_days > 0 ? min(shadow_days, POLICY_SHADOW_MAX_DAYS) : POLICY_SHADOW_DEFAULT_DAYS
 		shadow_until = now + i64(sd) * 86400
 	}
 
@@ -987,6 +1145,12 @@ policy_set_internal :: proc(
 			}
 		}
 
+		eff_shadow_until := shadow_until
+		// Updating an existing shadow policy without specifying shadow_days preserves its existing shadow deadline.
+		if idx >= 0 && shadow_mode && shadow_days == 0 && policies[idx].shadow_mode {
+			eff_shadow_until = policies[idx].shadow_until_ts
+		}
+
 		np := Runtime_Policy{
 			id                       = pid,
 			kind                     = k,
@@ -997,8 +1161,8 @@ policy_set_internal :: proc(
 			scope_projects           = norm_projects,
 			scope_harnesses          = norm_harnesses,
 			scope_models             = norm_models,
-			shadow_mode              = eff_shadow,
-			shadow_until_ts          = shadow_until,
+			shadow_mode              = shadow_mode,
+			shadow_until_ts          = eff_shadow_until,
 			why                      = clean_why,
 			created_by               = actor,
 			created_ts               = now,
@@ -1046,7 +1210,7 @@ policy_set_internal :: proc(
 		}
 	}
 
-	diff_summary := fmt.tprintf("%s policy %s (%s, threshold=%d, enabled=%v, shadow=%v)", existed ? "updated" : "created", pid, k, thresh, enabled, eff_shadow)
+	diff_summary := fmt.tprintf("%s policy %s (%s, threshold=%d, enabled=%v, shadow=%v)", existed ? "updated" : "created", pid, k, thresh, enabled, shadow_mode)
 	_, lok, lerr := ledger_record_policy_snapshot(pid, store_path, before_json, after_json, actor, clean_why, diff_summary)
 	if !lok {
 		// Roll back policy on ledger failure so ledger provenance never drifts.
@@ -1242,9 +1406,10 @@ policy_list_apply :: proc(c: Policy_List, caller: Caller) -> (Result, bool) {
 	fmt.sbprintf(&b, `{{"count":%d,"policies":[`, len(policies))
 	for p, i in policies {
 		if i > 0 do strings.write_byte(&b, ',')
+		sh_active := policy_is_in_shadow(p, now)
 		sh_hits := shadow_counts[p.id]
 		sh_sum := ""
-		if p.shadow_mode || sh_hits > 0 {
+		if sh_active || (p.shadow_mode && sh_hits > 0) {
 			sh_sum = policy_shadow_format_summary(sh_hits, POLICY_SHADOW_DEFAULT_DAYS, context.temp_allocator)
 		}
 		runtime_policy_write_json(
@@ -1413,7 +1578,8 @@ policy_trigger_record_apply :: proc(c: Policy_Trigger_Record, caller: Caller) ->
 	}
 
 	now := time.time_to_unix(time.now())
-	eff_shadow := c.shadow || policy_is_in_shadow(pol, now)
+	// Strictly derive shadow status from the policy's own active shadow state (never trust caller's c.shadow).
+	eff_shadow := policy_is_in_shadow(pol, now)
 
 	// Enforce per-tab, per-session trigger bound on the core side so `/new` or a
 	// session switch in the same tab cleanly resets trigger counting.
@@ -1452,16 +1618,17 @@ policy_trigger_record_apply :: proc(c: Policy_Trigger_Record, caller: Caller) ->
 	}
 
 	notice := ""
-	if !eff_shadow {
-		notice = policy_transient_notice_text(pol.kind, pol.rule)
+	if !eff_shadow && !capped {
+		notice = policy_transient_notice_text(pol.kind, pol.rule, tab_harness)
 		tab_set_nudge_notice(tab, notice)
 	}
 
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"recorded":true,"policy_id":`); json_quote(&b, pol.id)
+	fmt.sbprintf(&b, `{{"recorded":%v,"policy_id":`, !capped)
+	json_quote(&b, pol.id)
 	strings.write_string(&b, `,"kind":`); json_quote(&b, pol.kind)
-	fmt.sbprintf(&b, `,"triggers_in_session":%d,"auto_paused":%v,"shadow":%v,"notice":`, triggers_now, auto_paused, eff_shadow)
+	fmt.sbprintf(&b, `,"triggers_in_session":%d,"auto_paused":%v,"capped":%v,"shadow":%v,"notice":`, triggers_now, auto_paused, capped, eff_shadow)
 	json_quote(&b, notice)
 	strings.write_byte(&b, '}')
-	return {ok = true, data = strings.to_string(b)}, !eff_shadow
+	return {ok = true, data = strings.to_string(b)}, !eff_shadow && !capped
 }

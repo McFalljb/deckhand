@@ -14,8 +14,11 @@ package core
 //   (fail closed) and existing policy coverage, and ALWAYS staging into `pending-proposals.json`
 //   (never auto-applied, even in Safety Dial Free mode).
 
+import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import "core:sys/posix"
 import "core:time"
 import sq "../sqlite"
 
@@ -42,7 +45,10 @@ POLICY_CHECK_MIN_SESSIONS            :: 20
 POLICY_SUGGEST_MAX_PER_RUN           :: 20
 POLICY_PROSE_ESCALATION_DAYS         :: 14
 POLICY_PROSE_ESCALATION_MIN_SESSIONS :: 3
-POLICY_PROSE_ESCALATION_SCAN_LIMIT   :: 200
+POLICY_PROSE_ESCALATION_MAX_SESSIONS :: 40
+POLICY_PROSE_ESCALATION_SQL_LIMIT    :: 400
+POLICY_PROSE_ESCALATION_TAIL_BYTES   :: 256 * 1024
+POLICY_PROSE_ESCALATION_MAX_CMDS     :: 512
 
 Policy_Check_Result :: struct {
 	total_sessions: int,
@@ -403,173 +409,289 @@ policy_prose_has_word :: proc(low, word: string) -> bool {
 	return false
 }
 
+@(private = "file")
+policy_prose_has_any :: proc(low: string, phrases: []string) -> bool {
+	for ph in phrases {
+		if strings.contains(low, ph) do return true
+	}
+	return false
+}
+
 // Matches a trusted, non-superseded Loaded memory prose directive against our fixed
 // Deckhand-vetted command_guard rules (zero LLM, zero arbitrary rules).
+// Enforces directional polarity so negated/reversed rules (e.g. "Never use rg ...; grep is fine")
+// are strictly rejected.
 @(private = "package")
 policy_prose_match_command_guard_rule :: proc(text: string) -> string {
 	low := strings.to_lower(strings.trim_space(text), context.temp_allocator)
 	if low == "" do return ""
 
 	// 1. prefer_rg_over_grep
-	if policy_prose_has_word(low, "grep") &&
-	   !strings.contains(low, "grep over rg") &&
-	   !strings.contains(low, "grep instead of rg") &&
-	   !strings.contains(low, "prefer grep") &&
-	   !strings.contains(low, "use grep instead") {
-		has_rg := policy_prose_has_word(low, "rg") || policy_prose_has_word(low, "ripgrep")
-		has_cue := strings.contains(low, "prefer") ||
-			strings.contains(low, "instead of") ||
-			strings.contains(low, "over grep") ||
-			strings.contains(low, "use rg") ||
-			strings.contains(low, "use ripgrep") ||
-			strings.contains(low, "not grep") ||
-			strings.contains(low, "avoid") ||
-			strings.contains(low, "never")
-		if (has_rg && has_cue) ||
-		   strings.contains(low, "never use grep") ||
-		   strings.contains(low, "do not use grep") ||
-		   strings.contains(low, "don't use grep") ||
-		   strings.contains(low, "avoid grep") {
-			return POLICY_RULE_PREFER_RG
+	if policy_prose_has_word(low, "grep") {
+		anti_rg := policy_prose_has_any(low, {
+			"never use rg", "never use ripgrep",
+			"do not use rg", "don't use rg", "dont use rg",
+			"do not use ripgrep", "don't use ripgrep", "dont use ripgrep",
+			"avoid rg", "avoid ripgrep", "avoid using rg", "avoid using ripgrep",
+			"stop using rg", "stop using ripgrep",
+			"instead of rg", "instead of ripgrep",
+			"over rg", "over ripgrep", "rather than rg", "rather than ripgrep",
+			"prefer grep", "use grep instead", "use grep over", "use grep for",
+			"grep is fine", "grep is ok", "grep is okay", "grep is better",
+			"stick with grep", "keep using grep",
+		})
+		if !anti_rg {
+			has_rg := policy_prose_has_word(low, "rg") || policy_prose_has_word(low, "ripgrep")
+			explicit_anti_grep := policy_prose_has_any(low, {
+				"never use grep", "do not use grep", "don't use grep", "dont use grep",
+				"avoid grep", "avoid using grep", "stop using grep",
+				"not grep", "instead of grep", "over grep", "rather than grep", "replace grep",
+			})
+			positive_rg := has_rg && policy_prose_has_any(low, {
+				"prefer rg", "prefer ripgrep",
+				"use rg", "use ripgrep",
+				"always rg", "always use rg", "always use ripgrep",
+				"rg over", "ripgrep over", "rg instead", "ripgrep instead",
+			})
+			if explicit_anti_grep || positive_rg {
+				return POLICY_RULE_PREFER_RG
+			}
 		}
 	}
 
 	// 2. prefer_fd_over_find
-	if policy_prose_has_word(low, "find") &&
-	   !strings.contains(low, "find over fd") &&
-	   !strings.contains(low, "find instead of fd") &&
-	   !strings.contains(low, "prefer find") &&
-	   !strings.contains(low, "use find instead") {
-		has_fd := policy_prose_has_word(low, "fd") || strings.contains(low, "rg --files")
-		has_cue := strings.contains(low, "prefer") ||
-			strings.contains(low, "instead of") ||
-			strings.contains(low, "over find") ||
-			strings.contains(low, "use fd") ||
-			strings.contains(low, "not find") ||
-			strings.contains(low, "avoid") ||
-			strings.contains(low, "never")
-		if (has_fd && has_cue) ||
-		   strings.contains(low, "never use find") ||
-		   strings.contains(low, "do not use find") ||
-		   strings.contains(low, "don't use find") ||
-		   strings.contains(low, "avoid find") {
-			return POLICY_RULE_PREFER_FD
+	if policy_prose_has_word(low, "find") {
+		anti_fd := policy_prose_has_any(low, {
+			"never use fd", "do not use fd", "don't use fd", "dont use fd",
+			"avoid fd", "avoid using fd", "stop using fd",
+			"instead of fd", "over fd", "rather than fd",
+			"prefer find", "use find instead", "use find over", "use find for",
+			"find is fine", "find is ok", "find is okay", "find is better",
+			"stick with find", "keep using find",
+		})
+		if !anti_fd {
+			has_fd := policy_prose_has_word(low, "fd") || strings.contains(low, "rg --files")
+			explicit_anti_find := policy_prose_has_any(low, {
+				"never use find", "do not use find", "don't use find", "dont use find",
+				"avoid find", "avoid using find", "stop using find",
+				"not find", "instead of find", "over find", "rather than find", "replace find",
+			})
+			positive_fd := has_fd && policy_prose_has_any(low, {
+				"prefer fd", "use fd", "always fd", "always use fd",
+				"fd over", "fd instead", "use rg --files", "prefer rg --files",
+			})
+			if explicit_anti_find || positive_fd {
+				return POLICY_RULE_PREFER_FD
+			}
 		}
 	}
 
 	// 3. require_tests_before_push
 	if (policy_prose_has_word(low, "test") || policy_prose_has_word(low, "tests") || strings.contains(low, "test suite")) &&
-	   (policy_prose_has_word(low, "push") || policy_prose_has_word(low, "pushing")) &&
-	   (strings.contains(low, "before push") ||
-		strings.contains(low, "before git push") ||
-		strings.contains(low, "before pushing") ||
-		strings.contains(low, "prior to push") ||
-		strings.contains(low, "run tests before")) {
-		return POLICY_RULE_TESTS_BEFORE_PUSH
+	   (policy_prose_has_word(low, "push") || policy_prose_has_word(low, "pushing")) {
+		anti_tests := policy_prose_has_any(low, {
+			"no need to run test", "skip test", "skip the test",
+			"don't run test", "dont run test", "do not run test", "never run test",
+			"without running test", "without test",
+		})
+		if !anti_tests && policy_prose_has_any(low, {
+			"before push", "before git push", "before pushing", "prior to push", "run tests before",
+		}) {
+			return POLICY_RULE_TESTS_BEFORE_PUSH
+		}
 	}
 
 	return ""
 }
 
 @(private = "file")
-policy_strip_shell_line_prefix :: proc(line: string) -> string {
-	t := strings.trim_space(line)
-	if strings.has_prefix(t, "$ ") || strings.has_prefix(t, "% ") {
-		return strings.trim_space(t[2:])
-	}
-	low := strings.to_lower(t, context.temp_allocator)
-	for pfx in ([]string{"bash:", "shell:", "command:", "cmd:", "[bash]", "[tool:bash]", "[tool: bash]", "tool: bash"}) {
-		if strings.has_prefix(low, pfx) {
-			return strings.trim_space(t[len(pfx):])
-		}
-	}
-	return t
-}
-
-@(private = "file")
-policy_extract_json_command_match :: proc(rule, line: string) -> bool {
-	rest := line
-	for {
-		idx := strings.index(rest, `"command"`)
-		if idx < 0 do return false
-		rest = rest[idx + len(`"command"`):]
-		t := strings.trim_left(rest, " \t")
-		if !strings.has_prefix(t, ":") do continue
-		t = strings.trim_left(t[1:], " \t")
-		if !strings.has_prefix(t, `"`) do continue
-		t = t[1:]
-		b := strings.builder_make(context.temp_allocator)
-		i := 0
-		for i < len(t) {
-			c := t[i]
-			if c == '\\' && i + 1 < len(t) {
-				next := t[i + 1]
-				switch next {
-				case 'n': strings.write_byte(&b, '\n')
-				case 't': strings.write_byte(&b, '\t')
-				case '"', '\\', '/': strings.write_byte(&b, next)
-				case: strings.write_byte(&b, next)
-				}
-				i += 2
-				continue
-			}
-			if c == '"' do break
-			strings.write_byte(&b, c)
-			i += 1
-		}
-		if policy_match_command_guard(rule, strings.to_string(b)) do return true
-	}
-}
-
-// Verifies that a transcript chunk body contains an actual shell/Bash invocation matching
-// `rule` (via direct/prefixed command lines, inline backtick spans, or JSON `"command"` fields),
-// preventing false positives when prose merely discusses the rule.
-@(private = "package")
-policy_transcript_body_matches_rule :: proc(rule, body: string) -> bool {
-	if !policy_rule_valid(rule) || strings.trim_space(body) == "" do return false
-	it := body
-	for raw_line in strings.split_lines_iterator(&it) {
-		t := strings.trim_space(raw_line)
-		if t == "" do continue
-		cand := policy_strip_shell_line_prefix(t)
-		if policy_match_command_guard(rule, cand) do return true
-
-		// Check inline backtick command spans (`grep -rn foo src/`).
-		if strings.index_byte(t, '`') >= 0 {
-			scan := t
-			for {
-				open := strings.index_byte(scan, '`')
-				if open < 0 || open + 1 >= len(scan) do break
-				after := scan[open + 1:]
-				close := strings.index_byte(after, '`')
-				if close < 0 do break
-				span := strings.trim_space(after[:close])
-				if span != "" && policy_match_command_guard(rule, policy_strip_shell_line_prefix(span)) {
-					return true
-				}
-				scan = after[close + 1:]
-			}
-		}
-
-		// Check embedded JSON `"command": "..."` tool-call payloads.
-		if strings.contains(t, `"command"`) && policy_extract_json_command_match(rule, t) {
-			return true
-		}
+policy_is_shell_tool_name :: proc(name: string) -> bool {
+	switch strings.to_lower(strings.trim_space(name), context.temp_allocator) {
+	case "bash", "exec_command", "shell", "run_command":
+		return true
 	}
 	return false
 }
 
 @(private = "file")
-policy_rule_fts_query :: proc(rule: string) -> string {
-	switch rule {
-	case POLICY_RULE_PREFER_RG:
-		return "grep OR egrep OR fgrep"
-	case POLICY_RULE_PREFER_FD:
-		return "find"
-	case POLICY_RULE_TESTS_BEFORE_PUSH:
-		return "git AND push"
+policy_extract_cmd_from_obj :: proc(o: json.Object) -> string {
+	for key in ([]string{"command", "cmd"}) {
+		if s, ok := o[key].(json.String); ok {
+			t := strings.trim_space(string(s))
+			if t != "" do return t
+		}
+		if arr, ok := o[key].(json.Array); ok && len(arr) > 0 {
+			parts := make([dynamic]string, 0, len(arr), context.temp_allocator)
+			for item in arr {
+				if ps, pok := item.(json.String); pok {
+					append(&parts, string(ps))
+				}
+			}
+			if len(parts) >= 3 {
+				sh := parts[0]
+				if slash := strings.last_index_byte(sh, '/'); slash >= 0 {
+					sh = sh[slash + 1:]
+				}
+				if (sh == "bash" || sh == "sh" || sh == "zsh") && (parts[1] == "-c" || parts[1] == "-lc") {
+					return strings.trim_space(parts[2])
+				}
+			}
+			if len(parts) > 0 {
+				return strings.trim_space(strings.join(parts[:], " ", context.temp_allocator))
+			}
+		}
 	}
 	return ""
+}
+
+@(private = "file")
+policy_extract_shell_command_from_val :: proc(v: json.Value) -> string {
+	#partial switch x in v {
+	case json.Object:
+		return policy_extract_cmd_from_obj(x)
+	case json.String:
+		raw := strings.trim_space(string(x))
+		if raw == "" do return ""
+		if strings.has_prefix(raw, "{") {
+			if obj, ok := memory_parse_jsonl_object(raw, context.temp_allocator); ok {
+				return policy_extract_cmd_from_obj(obj)
+			}
+		}
+	}
+	return ""
+}
+
+// Safely reads up to `max_bytes` tail of a regular non-symlink transcript file (O_NOFOLLOW,
+// S_ISREG, credential inode check), dropping any partial leading line when truncated.
+@(private = "file")
+policy_read_transcript_tail :: proc(path: string, max_bytes: i64, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+	if strings.trim_space(path) == "" || max_bytes <= 0 do return "", false
+	fd, st, open_ok := memory_open_regular_fd(path, check_cred = true)
+	if !open_ok do return "", false
+	defer posix.close(fd)
+
+	if st.size <= 0 do return "", true
+
+	if strings.has_suffix(strings.to_lower(path, context.temp_allocator), ".jsonl.zst") {
+		dec, dok := memory_read_codex_zst_fd_bounded(
+			fd,
+			max_in_bytes  = 2 * 1024 * 1024,
+			max_out_bytes = max_bytes,
+			allocator     = allocator,
+			header_cap    = 1,
+			tail_cap      = max_bytes,
+			hard_out_cap  = 8 * 1024 * 1024,
+		)
+		if !dok do return "", false
+		return string(dec), true
+	}
+
+	seeked := false
+	want := st.size
+	if st.size > max_bytes {
+		if posix.lseek(fd, posix.off_t(st.size - max_bytes), .SET) < 0 {
+			return "", false
+		}
+		seeked = true
+		want = max_bytes
+	}
+
+	buf := make([dynamic]u8, 0, int(want), allocator)
+	chunk: [16 * 1024]u8
+	for i64(len(buf)) < max_bytes {
+		rem := int(min(i64(len(chunk)), max_bytes - i64(len(buf))))
+		n := posix.read(fd, raw_data(chunk[:]), uint(rem))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", false
+		}
+		if n == 0 do break
+		append(&buf, ..chunk[:n])
+	}
+
+	out := string(buf[:])
+	if seeked {
+		if nl := strings.index_byte(out, '\n'); nl >= 0 && nl + 1 < len(out) {
+			out = out[nl + 1:]
+		} else {
+			return "", true
+		}
+	}
+	return out, true
+}
+
+// Extracts ONLY actual shell/Bash tool-call command inputs (`Bash`, `bash`, `exec_command`,
+// `shell`, `run_command`) from Claude Code, pi, or Codex JSONL transcript lines.
+// Never inspects user/assistant prose text or tool outputs.
+@(private = "package")
+policy_extract_transcript_shell_cmds :: proc(tail_text: string, allocator := context.temp_allocator) -> [dynamic]string {
+	cmds := make([dynamic]string, 0, 16, allocator)
+	it := tail_text
+	for raw_line in strings.split_lines_iterator(&it) {
+		if len(cmds) >= POLICY_PROSE_ESCALATION_MAX_CMDS do break
+		t := strings.trim_space(raw_line)
+		if len(t) < 2 || t[0] != '{' do continue
+		o, ok := memory_parse_jsonl_object(t, context.temp_allocator)
+		if !ok do continue
+
+		typ, _ := o["type"].(json.String)
+		switch typ {
+		case "assistant":
+			// Claude Code transcript: {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"..."}}]}}
+			msg, mok := o["message"].(json.Object)
+			if !mok do continue
+			arr, aok := msg["content"].(json.Array)
+			if !aok do continue
+			for part in arr {
+				if len(cmds) >= POLICY_PROSE_ESCALATION_MAX_CMDS do break
+				po, pok := part.(json.Object)
+				if !pok do continue
+				pt, _ := po["type"].(json.String)
+				if pt != "tool_use" do continue
+				tname, _ := po["name"].(json.String)
+				if !policy_is_shell_tool_name(string(tname)) do continue
+				if cmd := policy_extract_shell_command_from_val(po["input"]); cmd != "" {
+					append(&cmds, strings.clone(cmd, allocator))
+				}
+			}
+		case "message":
+			// pi transcript: {"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","arguments":{"command":"..."}}]}}
+			msg, mok := o["message"].(json.Object)
+			if !mok do continue
+			role, _ := msg["role"].(json.String)
+			if role != "assistant" do continue
+			arr, aok := msg["content"].(json.Array)
+			if !aok do continue
+			for part in arr {
+				if len(cmds) >= POLICY_PROSE_ESCALATION_MAX_CMDS do break
+				po, pok := part.(json.Object)
+				if !pok do continue
+				pt, _ := po["type"].(json.String)
+				if pt != "toolCall" && pt != "tool_use" do continue
+				tname, _ := po["name"].(json.String)
+				if !policy_is_shell_tool_name(string(tname)) do continue
+				inp := po["arguments"]
+				if inp == nil do inp = po["input"]
+				if cmd := policy_extract_shell_command_from_val(inp); cmd != "" {
+					append(&cmds, strings.clone(cmd, allocator))
+				}
+			}
+		case "response_item":
+			// Codex rollout: {"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"...\"}"}}
+			pl, pok := o["payload"].(json.Object)
+			if !pok do continue
+			pt, _ := pl["type"].(json.String)
+			if pt != "function_call" && pt != "custom_tool_call" do continue
+			fname, _ := pl["name"].(json.String)
+			if !policy_is_shell_tool_name(string(fname)) do continue
+			inp := pl["arguments"]
+			if inp == nil do inp = pl["input"]
+			if cmd := policy_extract_shell_command_from_val(inp); cmd != "" {
+				append(&cmds, strings.clone(cmd, allocator))
+			}
+		}
+	}
+	return cmds
 }
 
 @(private = "file")
@@ -594,10 +716,19 @@ Prose_Rule_Candidate :: struct {
 	scope_key:       string,
 }
 
+@(private = "file")
+Recent_Session_Row :: struct {
+	source_path:  string,
+	harness:      string,
+	project_root: string,
+	model:        string,
+}
+
 // Scans Loaded memory (`USER.md`, `MEMORY.md` — trusted/user-approved non-superseded lines)
-// for vetted prose directives matching built-in `command_guard` rules, queries recent 14-day
-// `transcript_fts` + `session_stats` evidence (bounded SQL, zero LLM) for >= 3 violating
-// sessions, and stages 7-day shadow-mode `command_guard` proposals into Inbox (NEVER auto-applied).
+// for vetted prose directives matching built-in `command_guard` rules, inspects up to 40 recent
+// matching sessions from `session_stats` (last 14d) by reading up to 256 KiB tail of each
+// transcript JSONL safely (O_NOFOLLOW, S_ISREG, zero LLM) for actual shell/Bash tool-call
+// violations, and stages 7-day shadow-mode `command_guard` proposals into Inbox (NEVER auto-applied).
 @(private = "package")
 policy_suggest_prose_escalations :: proc(
 	db: ^sq.DB,
@@ -660,60 +791,79 @@ policy_suggest_prose_escalations :: proc(
 	now := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 	cutoff := now - i64(POLICY_PROSE_ESCALATION_DAYS) * 86400
 
-	for cand in candidates {
-		fts_q := policy_rule_fts_query(cand.rule)
-		if fts_q == "" do continue
+	// Fetch recent 14d sessions ONCE (ordered newest-first, bounded).
+	recent := make([dynamic]Recent_Session_Row, 0, POLICY_PROSE_ESCALATION_MAX_SESSIONS, context.temp_allocator)
+	sql_str := fmt.tprintf(
+		"SELECT source_path, harness, project_root, model FROM session_stats " +
+		"WHERE account_id = '' AND date_ts >= ?1 ORDER BY date_ts DESC LIMIT %d",
+		POLICY_PROSE_ESCALATION_SQL_LIMIT,
+	)
+	if st, perr := sq.prepare(db, sql_str); perr == "" && st != nil {
+		sq.bind_int64(st, 1, cutoff)
+		for sq.step(st) == sq.ROW {
+			src_path := sq.column_text(st, 0)
+			if src_path == "" do continue
+			append(&recent, Recent_Session_Row{
+				source_path  = strings.clone(src_path, context.temp_allocator),
+				harness      = strings.clone(scope_normalize_harness(sq.column_text(st, 1)), context.temp_allocator),
+				project_root = strings.clone(sq.column_text(st, 2), context.temp_allocator),
+				model        = strings.clone(sq.column_text(st, 3), context.temp_allocator),
+			})
+		}
+		sq.finalize(st)
+	}
+	if len(recent) == 0 do return 0, ""
 
+	// Cache extracted shell tool-call commands per transcript path so each file is read at most once.
+	cmds_by_path := make(map[string][]string, POLICY_PROSE_ESCALATION_MAX_SESSIONS, context.temp_allocator)
+
+	for cand in candidates {
 		rule_sc, serr := scope_parse_csv_fields(cand.scope_projects, cand.scope_harnesses, cand.scope_models, context.temp_allocator)
 		if serr != "" || rule_sc.invalid do continue
 
-		sql_str := fmt.tprintf(
-			"SELECT c.source_path, s.harness, s.project_root, s.model, c.body " +
-			"FROM transcript_fts " +
-			"JOIN chunks c ON c.rowid = transcript_fts.rowid " +
-			"JOIN session_stats s ON s.source_path = c.source_path " +
-			"WHERE transcript_fts MATCH ?1 AND c.kind = 'transcript' AND s.account_id = '' AND s.date_ts >= ?2 " +
-			"ORDER BY s.date_ts DESC " +
-			"LIMIT %d",
-			POLICY_PROSE_ESCALATION_SCAN_LIMIT,
-		)
-		st, perr := sq.prepare(db, sql_str)
-		if perr != "" || st == nil do continue
+		scanned := 0
+		n_violating := 0
+		for row in recent {
+			if scanned >= POLICY_PROSE_ESCALATION_MAX_SESSIONS do break
+			if !scope_matches(rule_sc, row.project_root, row.harness, row.model) do continue
+			scanned += 1
 
-		sq.bind_text(st, 1, fts_q)
-		sq.bind_int64(st, 2, cutoff)
+			cmds, cached := cmds_by_path[row.source_path]
+			if !cached {
+				if tail, ok := policy_read_transcript_tail(row.source_path, POLICY_PROSE_ESCALATION_TAIL_BYTES, context.temp_allocator); ok && tail != "" {
+					extracted := policy_extract_transcript_shell_cmds(tail, context.temp_allocator)
+					cmds = extracted[:]
+				}
+				cmds_by_path[row.source_path] = cmds
+			}
 
-		violating := make(map[string]bool, 16, context.temp_allocator)
-		for sq.step(st) == sq.ROW {
-			src_path := sq.column_text(st, 0)
-			if src_path == "" || violating[src_path] do continue
-			row_h := scope_normalize_harness(sq.column_text(st, 1))
-			row_proj := sq.column_text(st, 2)
-			row_model := sq.column_text(st, 3)
-			if !scope_matches(rule_sc, row_proj, row_h, row_model) do continue
-			body := sq.column_text(st, 4)
-			if policy_transcript_body_matches_rule(cand.rule, body) {
-				violating[strings.clone(src_path, context.temp_allocator)] = true
+			for cmd in cmds {
+				if policy_match_command_guard(cand.rule, cmd) {
+					n_violating += 1
+					break
+				}
 			}
 		}
-		sq.finalize(st)
 
-		n_violating := len(violating)
 		if n_violating < POLICY_PROSE_ESCALATION_MIN_SESSIONS do continue
 
 		if rep != nil do rep.checked_clusters += 1
 
-		sig := proposal_policy_signature(fmt.tprintf("%s:%s", POLICY_KIND_COMMAND_GUARD, cand.rule), cand.scope_key, context.temp_allocator)
+		// Default staged command_guard proposals to "claude" when the prose rule has no explicit
+		// harness scope (matching Claude Code's PreToolUse deterministic guardrail evaluator).
+		stage_harnesses := cand.scope_harnesses != "" ? cand.scope_harnesses : "claude"
+		stage_scope_key := proposal_scope_key(cand.scope_projects, stage_harnesses, cand.scope_models, context.temp_allocator)
+		sig := proposal_policy_signature(fmt.tprintf("%s:%s", POLICY_KIND_COMMAND_GUARD, cand.rule), stage_scope_key, context.temp_allocator)
 
 		// Respect code-enforced rejection memory (fail closed on error).
-		blocked, rerr := rejection_is_blocked(sig, "policy", cand.scope_key)
+		blocked, rerr := rejection_is_blocked(sig, "policy", stage_scope_key)
 		if rerr != "" || blocked {
 			if rep != nil do rep.skipped_rejected += 1
 			continue
 		}
 
 		// Skip if any existing command_guard policy (enabled or disabled) already covers this rule + scope.
-		if runtime_policy_covers_scope(POLICY_KIND_COMMAND_GUARD, cand.scope_projects, cand.scope_models, sig, cand.scope_harnesses, cand.rule) {
+		if runtime_policy_covers_scope(POLICY_KIND_COMMAND_GUARD, cand.scope_projects, cand.scope_models, sig, stage_harnesses, cand.rule) {
 			if rep != nil do rep.skipped_covered += 1
 			continue
 		}
@@ -733,7 +883,7 @@ policy_suggest_prose_escalations :: proc(
 			}
 			sq.finalize(cst)
 		}
-		if total_14d < n_violating do total_14d = n_violating
+		if total_14d < scanned do total_14d = scanned
 
 		why := fmt.tprintf(
 			"Loaded prose rule (%s) was violated in %d sessions over 14d; stage 7-day shadow guardrail.",
@@ -744,21 +894,24 @@ policy_suggest_prose_escalations :: proc(
 			policy_rule_title(cand.rule), cand.rule,
 		)
 		chk_sum := fmt.tprintf(
-			"Matched %d of %d recent sessions in the last 14 days; starts in 7-day shadow mode.",
-			n_violating, total_14d,
+			"Matched %d of %d scanned sessions in the last 14 days; starts in 7-day shadow mode.",
+			n_violating, scanned,
 		)
 
 		_, already, sterr := pending_proposals_stage(Pending_Proposal{
 			kind                 = "policy",
 			signature            = sig,
-			scope_key            = cand.scope_key,
+			scope_key            = stage_scope_key,
 			scope_projects       = cand.scope_projects,
-			scope_harnesses      = cand.scope_harnesses,
+			scope_harnesses      = stage_harnesses,
 			scope_models         = cand.scope_models,
 			summary              = summary,
 			why                  = why,
 			policy_kind          = POLICY_KIND_COMMAND_GUARD,
+			policy_rule          = cand.rule,
 			policy_threshold     = POLICY_GUARD_DEF_THRESHOLD,
+			policy_shadow_mode   = true,
+			policy_shadow_days   = POLICY_SHADOW_DEFAULT_DAYS,
 			check_total_sessions = total_14d,
 			check_would_fire     = n_violating,
 			check_enough_data    = total_14d >= POLICY_CHECK_MIN_SESSIONS,

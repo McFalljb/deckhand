@@ -1343,6 +1343,113 @@ cli_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bool)
 }
 
 // Deterministic, word-bounded shell command matcher matching core's policy_match_command_guard.
+@(private = "file")
+Cli_Heredoc_Spec :: struct {
+	delim:      string,
+	strip_tabs: bool,
+}
+
+@(private = "file")
+cli_parse_heredoc_delim :: proc(s: string, start: int) -> (spec: Cli_Heredoc_Spec, next_idx: int, ok: bool) {
+	n := len(s)
+	i := start
+	if i + 1 >= n || s[i] != '<' || s[i + 1] != '<' do return {}, start, false
+	if i + 2 < n && s[i + 2] == '<' do return {}, start, false // ignore <<< here-string
+	i += 2
+	strip_tabs := false
+	if i < n && s[i] == '-' {
+		strip_tabs = true
+		i += 1
+	}
+	for i < n && (s[i] == ' ' || s[i] == '\t') {
+		i += 1
+	}
+	if i >= n do return {}, start, false
+
+	b := strings.builder_make(context.temp_allocator)
+	in_sq := false
+	in_dq := false
+	for i < n {
+		c := s[i]
+		if in_sq {
+			if c == '\'' {
+				in_sq = false
+			} else {
+				strings.write_byte(&b, c)
+			}
+			i += 1
+			continue
+		}
+		if in_dq {
+			if c == '\\' && i + 1 < n {
+				strings.write_byte(&b, s[i + 1])
+				i += 2
+				continue
+			}
+			if c == '"' {
+				in_dq = false
+			} else {
+				strings.write_byte(&b, c)
+			}
+			i += 1
+			continue
+		}
+		if c == '\'' {
+			in_sq = true
+			i += 1
+			continue
+		}
+		if c == '"' {
+			in_dq = true
+			i += 1
+			continue
+		}
+		if c == '\\' && i + 1 < n {
+			strings.write_byte(&b, s[i + 1])
+			i += 2
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\r', '\n', ';', '&', '|', '(', ')', '<', '>', '#':
+			delim := strings.to_string(b)
+			if delim == "" do return {}, start, false
+			return Cli_Heredoc_Spec{delim = delim, strip_tabs = strip_tabs}, i, true
+		}
+		strings.write_byte(&b, c)
+		i += 1
+	}
+	delim := strings.to_string(b)
+	if delim == "" do return {}, start, false
+	return Cli_Heredoc_Spec{delim = delim, strip_tabs = strip_tabs}, i, true
+}
+
+@(private = "file")
+cli_skip_heredocs :: proc(s: string, start: int, specs: []Cli_Heredoc_Spec) -> int {
+	n := len(s)
+	idx := start
+	for hd in specs {
+		for idx < n {
+			line_start := idx
+			for idx < n && s[idx] != '\n' {
+				idx += 1
+			}
+			line_end := idx
+			if idx < n && s[idx] == '\n' {
+				idx += 1
+			}
+			line := s[line_start:line_end]
+			line = strings.trim_right(line, "\r")
+			if hd.strip_tabs {
+				line = strings.trim_left(line, "\t")
+			}
+			if line == hd.delim {
+				break
+			}
+		}
+	}
+	return idx
+}
+
 policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	switch rule {
 	case "prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push":
@@ -1353,11 +1460,13 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 
 	tokens := make([dynamic]string, 0, 16, context.temp_allocator)
 	quoted := make([dynamic]bool, 0, 16, context.temp_allocator)
+	pending_heredocs := make([dynamic]Cli_Heredoc_Spec, 0, 2, context.temp_allocator)
 	cur := strings.builder_make(context.temp_allocator)
 	in_tok := false
 	tok_quoted := false
 	in_single := false
 	in_double := false
+	param_brace_depth := 0
 
 	flush_tok :: proc(tokens: ^[dynamic]string, quoted: ^[dynamic]bool, cur: ^strings.Builder, in_tok, tok_quoted: ^bool) {
 		if !in_tok^ do return
@@ -1417,6 +1526,16 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 			continue
 		}
 
+		// Heredoc redirection (<<EOF, <<'EOF', <<-EOF); queue delimiter and skip body after newline.
+		if c == '<' && idx + 1 < n && command_text[idx + 1] == '<' {
+			if hd, next_i, ok := cli_parse_heredoc_delim(command_text, idx); ok {
+				flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
+				append(&pending_heredocs, hd)
+				idx = next_i
+				continue
+			}
+		}
+
 		if c == '\'' {
 			in_single = true
 			if !in_tok do tok_quoted = true
@@ -1438,10 +1557,39 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 			continue
 		}
 
+		// Parameter expansion ${...}: do not split on { or matching }.
+		if c == '$' && idx + 1 < n && command_text[idx + 1] == '{' {
+			param_brace_depth += 1
+			in_tok = true
+			strings.write_string(&cur, "${")
+			idx += 2
+			continue
+		}
+		if param_brace_depth > 0 {
+			if c == '{' {
+				param_brace_depth += 1
+				in_tok = true
+				strings.write_byte(&cur, c)
+				idx += 1
+				continue
+			}
+			if c == '}' {
+				param_brace_depth -= 1
+				in_tok = true
+				strings.write_byte(&cur, c)
+				idx += 1
+				continue
+			}
+		}
+
 		is_sep := false
 		sep_len := 1
+		is_nl := false
 		switch c {
-		case ';', '\n', '|', '(', ')', '{', '}', '`':
+		case '\n':
+			is_sep = true
+			is_nl = true
+		case ';', '|', '(', ')', '{', '}', '`':
 			is_sep = true
 			if c == '|' && idx + 1 < n && command_text[idx + 1] == '|' {
 				sep_len = 2
@@ -1455,7 +1603,7 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 				}
 			}
 		case '$':
-			if idx + 1 < n && command_text[idx + 1] == '(' {
+			if idx + 1 < n && command_text[idx + 1] == '(' && !(idx + 2 < n && command_text[idx + 2] == '(') {
 				is_sep = true
 				sep_len = 2
 			}
@@ -1469,6 +1617,10 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 			clear(&tokens)
 			clear(&quoted)
 			idx += sep_len
+			if is_nl && len(pending_heredocs) > 0 {
+				idx = cli_skip_heredocs(command_text, idx, pending_heredocs[:])
+				clear(&pending_heredocs)
+			}
 			continue
 		}
 
@@ -1513,7 +1665,7 @@ hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
 	policies := get_arr(get_obj(r, "data"), "policies")
 	if len(policies) == 0 do return
 
-	session_id := get_text(input, "session_id")
+	session_id := strings.trim_space(get_text(input, "session_id"))
 	st: Hook_Session_State
 	st_loaded := false
 	nudges := make([dynamic]string, 0, 4, context.temp_allocator)
@@ -1538,8 +1690,9 @@ hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
 			continue
 		}
 
-		// Enforced mode: verify vetted nudge_text, enforce per-session cap via 0600 O_NOFOLLOW state file
-		// (fail closed for hint injection if state file is unusable), record trigger, and steer via additionalContext.
+		// Enforced mode: verify vetted nudge_text, enforce local per-session cap via 0600 O_NOFOLLOW
+		// state file (fail closed for hint injection if state file is unusable), call core
+		// policy_trigger_record BEFORE writing stdout, and respect core's capped/auto_paused/shadow reply.
 		nudge := strings.trim_space(get_text(po, "nudge_text"))
 		if nudge == "" do continue
 		nudge = cut_js_units(nudge, POLICY_GUARD_NUDGE_MAX)
@@ -1557,9 +1710,7 @@ hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
 		ph := hook_sha256_prefix(pol_id, 16)
 		cur := st.policy_counts[ph]
 		if cur >= max_t do continue
-		if !hook_session_append(c, session_id, "pol", ph) do continue
 		next_count := cur + 1
-		st.policy_counts[ph] = next_count
 
 		rw := jw_begin()
 		jw_str(&rw, "type", "policy_trigger_record")
@@ -1567,7 +1718,29 @@ hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
 		jw_int(&rw, "triggers_in_session", i64(next_count))
 		jw_raw(&rw, "auto_paused", next_count >= max_t ? "true" : "false")
 		jw_raw(&rw, "shadow", "false")
-		_, _ = t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
+		rec_r, rec_err := t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
+		if rec_err != "" || !is_true(rec_r, "ok") do continue
+
+		rec_d := get_obj(rec_r, "data")
+		if rec_d != nil {
+			// Never emit additionalContext if core says this trigger is capped, not recorded, or shadow.
+			if is_true(rec_d, "capped") || is_false(rec_d, "recorded") || is_true(rec_d, "shadow") {
+				continue
+			}
+			// If core reports auto_paused without explicitly setting capped:false, only allow if
+			// core confirmed triggers_in_session is within max_t (the final allowed trigger).
+			if is_true(rec_d, "auto_paused") && !is_false(rec_d, "capped") {
+				core_trig, has_ct := get_int(rec_d, "triggers_in_session")
+				if !has_ct || int(core_trig) > max_t {
+					continue
+				}
+			}
+		}
+
+		if session_id != "" {
+			if !hook_session_append(c, session_id, "pol", ph) do continue
+			st.policy_counts[ph] = next_count
+		}
 
 		append(&nudges, nudge)
 	}

@@ -183,25 +183,6 @@ policy_suggest_deterministic_free_mode_never_auto_applies_approve_and_dismiss ::
 	}
 }
 
-@(private = "file")
-pc_insert_transcript_chunk :: proc(db: ^sq.DB, chunk_id, src_path, harness, proj, body: string) {
-	st, _ := sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1,?2,'transcript',?3,'','',?4,'2026-12-01','T',1,2,?5)")
-	defer sq.finalize(st)
-	sq.bind_text(st, 1, chunk_id)
-	sq.bind_text(st, 2, src_path)
-	sq.bind_text(st, 3, harness)
-	sq.bind_text(st, 4, proj)
-	sq.bind_text(st, 5, body)
-	sq.step(st)
-	rid := sq.last_insert_rowid(db)
-
-	fst, _ := sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1,'T',?2)")
-	defer sq.finalize(fst)
-	sq.bind_int64(fst, 1, rid)
-	sq.bind_text(fst, 2, body)
-	sq.step(fst)
-}
-
 @(test)
 policy_check_cross_harness_filtering :: proc(t: ^testing.T) {
 	root := fmt.tprintf("%s/pd-pol-xh-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
@@ -260,8 +241,10 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 	data_d := fmt.tprintf("%s/data", root)
 	notes_d := fmt.tprintf("%s/notes", root)
 	mem_d := fmt.tprintf("%s/memory", notes_d)
+	tr_d := fmt.tprintf("%s/transcripts", root)
 	os.make_directory_all(data_d)
 	os.make_directory_all(mem_d)
+	os.make_directory_all(tr_d)
 
 	old_home := home_root
 	old_notes := state.settings.home_dir
@@ -288,50 +271,81 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 	ledger_reset(data_d)
 	_ = pending_proposals_refresh()
 
+	// Verify polarity checks reject negated / reversed directives!
+	testing.expect_value(t, policy_prose_match_command_guard_rule("Never use rg on huge binary dirs; grep is fine there"), "")
+	testing.expect_value(t, policy_prose_match_command_guard_rule("Avoid rg on generated bundles; prefer grep instead"), "")
+	testing.expect_value(t, policy_prose_match_command_guard_rule("Never use fd on deep mounts; find is fine there"), "")
+	testing.expect_value(t, policy_prose_match_command_guard_rule("No need to run tests before push on WIP branches"), "")
+	testing.expect_value(t, policy_prose_match_command_guard_rule("We discussed rg and grep benchmarks."), "")
+	testing.expect_value(t, policy_prose_match_command_guard_rule("Always prefer rg over grep for repo searches."), POLICY_RULE_PREFER_RG)
+	testing.expect_value(t, policy_prose_match_command_guard_rule("Use fd instead of find for repo file searches."), POLICY_RULE_PREFER_FD)
+	testing.expect_value(t, policy_prose_match_command_guard_rule("Always run tests before git push."), POLICY_RULE_TESTS_BEFORE_PUSH)
+
 	// Seed Loaded memory:
-	// - USER.md: trusted user rule for prefer_rg_over_grep, trusted user rule for prefer_fd_over_find,
-	//   plus a superseded rule and an unapproved src:agent rule (both MUST be ignored!).
+	// - USER.md: trusted user rule for prefer_rg_over_grep, trusted user_approved rule for prefer_fd_over_find,
+	//   plus a reversed/negated rule, an unapproved src:agent rule, and a superseded rule (all MUST be ignored!).
 	user_md := strings.concatenate({
 		"# User Preferences\n",
 		"- [kind:preference v:1 src:user] Always prefer rg over grep for repo searches. <!-- ^mem_11111111 -->\n",
 		"- [kind:preference v:1 src:user_approved] Use fd instead of find for file searches. <!-- ^mem_22222222 -->\n",
+		"- [kind:preference v:1 src:user] Never use rg on huge binary dirs; grep is fine there. <!-- ^mem_22222223 -->\n",
 		"- [kind:preference v:1 src:agent] Always run tests before git push. <!-- ^mem_33333333 -->\n",
 		"- [kind:preference v:1 src:user] Always run tests before git push (superseded 2026-11-01) <!-- ^mem_44444444 -->\n",
 	}, context.temp_allocator)
 	_ = os.write_entire_file(fmt.tprintf("%s/USER.md", mem_d), transmute([]u8)user_md)
+
+	write_tr :: proc(dir, name, content: string) -> string {
+		p := fmt.tprintf("%s/%s", dir, name)
+		_ = os.write_entire_file(p, transmute([]u8)content)
+		return p
+	}
 
 	_ = os.remove(memory_db_path(context.temp_allocator))
 	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
 	if !testing.expectf(t, oerr == "", "open db: %s", oerr) do return
 
 	now := time.time_to_unix(time.now())
-	// 3 recent sessions across pi, claude, codex violating prefer_rg_over_grep within 14d:
-	pc_insert_stat(db, "/s/rg1.jsonl", "claude", "", "/proj/a", "sonnet", "R1", now - 2 * 86400, 1, 1)
-	pc_insert_transcript_chunk(db, "c_rg1", "/s/rg1.jsonl", "claude", "/proj/a", "Bash: grep -rn TODO src/")
-	pc_insert_stat(db, "/s/rg2.jsonl", "pi", "", "/proj/a", "sonnet", "R2", now - 4 * 86400, 1, 1)
-	pc_insert_transcript_chunk(db, "c_rg2", "/s/rg2.jsonl", "pi", "/proj/a", "Running `cd src && /usr/bin/grep foo bar.odin` now")
-	pc_insert_stat(db, "/s/rg3.jsonl", "codex", "", "/proj/a", "gpt-5", "R3", now - 6 * 86400, 1, 1)
-	pc_insert_transcript_chunk(db, "c_rg3", "/s/rg3.jsonl", "codex", "/proj/a", `{"tool":"Bash","command":"cat a.txt | grep needle"}`)
 
-	// Non-violating sessions that MUST NOT count:
-	// - prose mention only (no actual grep command invocation)
-	pc_insert_stat(db, "/s/rg_prose.jsonl", "claude", "", "/proj/a", "sonnet", "RP", now - 1 * 86400, 1, 1)
-	pc_insert_transcript_chunk(db, "c_rg_prose", "/s/rg_prose.jsonl", "claude", "/proj/a", "Remember to use rg instead of grep when searching files.")
-	// - old violation (> 14d ago)
-	pc_insert_stat(db, "/s/rg_old.jsonl", "claude", "", "/proj/a", "sonnet", "RO", now - 20 * 86400, 1, 1)
-	pc_insert_transcript_chunk(db, "c_rg_old", "/s/rg_old.jsonl", "claude", "/proj/a", "Bash: grep -rn old src/")
+	// 3 real JSONL transcripts across Claude (tool_use Bash), pi (toolCall bash), and Codex (function_call exec_command)
+	// violating prefer_rg_over_grep within 14d:
+	p_rg1 := write_tr(tr_d, "rg1.jsonl",
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"grep -rn TODO src/"}}]}}`+"\n")
+	pc_insert_stat(db, p_rg1, "claude", "", "/proj/a", "sonnet", "R1", now - 2 * 86400, 1, 1)
 
-	// Only 2 recent sessions violating prefer_fd_over_find (< 3 threshold -> MUST NOT stage):
-	pc_insert_stat(db, "/s/fd1.jsonl", "claude", "", "/proj/a", "sonnet", "F1", now - 2 * 86400, 1, 1)
-	pc_insert_transcript_chunk(db, "c_fd1", "/s/fd1.jsonl", "claude", "/proj/a", "$ find . -name '*.odin'")
-	pc_insert_stat(db, "/s/fd2.jsonl", "pi", "", "/proj/a", "sonnet", "F2", now - 3 * 86400, 1, 1)
-	pc_insert_transcript_chunk(db, "c_fd2", "/s/fd2.jsonl", "pi", "/proj/a", "Bash: find src -type f")
+	p_rg2 := write_tr(tr_d, "rg2.jsonl",
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"cd src && /usr/bin/grep foo bar.odin"}}]}}`+"\n")
+	pc_insert_stat(db, p_rg2, "pi", "", "/proj/a", "sonnet", "R2", now - 4 * 86400, 1, 1)
 
-	// 4 recent sessions with git push (but loaded rule is superseded / src:agent -> MUST NOT stage):
+	p_rg3 := write_tr(tr_d, "rg3.jsonl",
+		`{"type":"response_item","payload":{"type":"function_call","call_id":"fc1","name":"exec_command","arguments":"{\"cmd\":\"cat a.txt | grep needle\"}"}}`+"\n")
+	pc_insert_stat(db, p_rg3, "codex", "", "/proj/a", "gpt-5", "R3", now - 6 * 86400, 1, 1)
+
+	// Prose-only sessions that MUST NOT count as Bash violations (even with backticks or words like find/grep!):
+	for i in 0 ..< 5 {
+		p_pr := write_tr(tr_d, fmt.tprintf("prose_%d.jsonl", i),
+			`{"type":"user","message":{"role":"user","content":"Please find where auth is handled and check why the `+"`grep`"+` route is slower."}}`+"\n"+
+			`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I will find where auth is handled. The `+"`grep`"+` route is slower because of I/O."},{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"src/grep.odin"}}]}}`+"\n")
+		pc_insert_stat(db, p_pr, "claude", "", "/proj/a", "sonnet", "Prose", now - i64(i + 1) * 3600, 1, 1)
+	}
+
+	// Old violation (> 14d ago) MUST NOT count:
+	p_old := write_tr(tr_d, "rg_old.jsonl",
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t_old","name":"Bash","input":{"command":"grep -rn old src/"}}]}}`+"\n")
+	pc_insert_stat(db, p_old, "claude", "", "/proj/a", "sonnet", "RO", now - 20 * 86400, 1, 1)
+
+	// Only 2 recent sessions with real Bash find calls (< 3 threshold -> MUST NOT stage, despite 5 prose "find where auth is handled" sessions!):
+	p_fd1 := write_tr(tr_d, "fd1.jsonl",
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"f1","name":"Bash","input":{"command":"find . -name '*.odin'"}}]}}`+"\n")
+	pc_insert_stat(db, p_fd1, "claude", "", "/proj/a", "sonnet", "F1", now - 2 * 86400, 1, 1)
+	p_fd2 := write_tr(tr_d, "fd2.jsonl",
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"f2","name":"bash","arguments":{"command":"find src -type f"}}]}}`+"\n")
+	pc_insert_stat(db, p_fd2, "pi", "", "/proj/a", "sonnet", "F2", now - 3 * 86400, 1, 1)
+
+	// 4 recent sessions with real git push (but loaded rule is superseded / src:agent -> MUST NOT stage):
 	for i in 0 ..< 4 {
-		sp := fmt.tprintf("/s/push%d.jsonl", i)
-		pc_insert_stat(db, sp, "claude", "", "/proj/a", "sonnet", "GP", now - i64(i + 1) * 86400, 1, 1)
-		pc_insert_transcript_chunk(db, fmt.tprintf("c_gp%d", i), sp, "claude", "/proj/a", "Bash: git push origin main")
+		p_gp := write_tr(tr_d, fmt.tprintf("push_%d.jsonl", i),
+			`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"gp","name":"Bash","input":{"command":"git push origin main"}}]}}`+"\n")
+		pc_insert_stat(db, p_gp, "claude", "", "/proj/a", "sonnet", "GP", now - i64(i + 1) * 86400, 1, 1)
 	}
 	sq.close(db)
 
@@ -345,11 +359,14 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 	pl0 := run_command(Policy_List{}, ui)
 	testing.expectf(t, pl0.ok && strings.contains(pl0.data, `"count":0`), "prose escalation must never auto-apply: %s", pl0.data)
 
-	// Inspect staged Inbox proposal:
+	// Inspect staged Inbox proposal: explicit policy_rule, policy_shadow_mode, scope_harnesses="claude", truthful preview!
 	ls := run_command(Proposal_List{}, ui)
 	testing.expectf(t, ls.ok && strings.contains(ls.data, `"policy_kind":"command_guard"`), "must stage command_guard proposal: %s", ls.data)
+	testing.expect(t, strings.contains(ls.data, `"policy_rule":"prefer_rg_over_grep"`), ls.data)
+	testing.expect(t, strings.contains(ls.data, `"policy_shadow_mode":true`), ls.data)
+	testing.expect(t, strings.contains(ls.data, `"scope_harnesses":"claude"`), ls.data)
 	testing.expect(t, strings.contains(ls.data, "Loaded prose rule (prefer_rg_over_grep) was violated in 3 sessions over 14d; stage 7-day shadow guardrail."), ls.data)
-	testing.expect(t, !strings.contains(ls.data, "prefer_fd_over_find"), "find had <3 violations so must not stage")
+	testing.expect(t, !strings.contains(ls.data, "prefer_fd_over_find"), "find had <3 real Bash violations so prose mentions must not trigger escalation")
 	testing.expect(t, !strings.contains(ls.data, "require_tests_before_push"), "superseded/agent rule must not stage")
 
 	// Re-running Policy_Suggest reports already_pending=1, staged=0!
@@ -372,9 +389,10 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 	}
 
 	// Verify existing command_guard policy coverage suppresses re-suggestion for prefer_fd_over_find even if 3rd violation arrives.
+	p_fd3 := write_tr(tr_d, "fd3.jsonl",
+		`{"type":"response_item","payload":{"type":"function_call","call_id":"f3","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"/usr/bin/find . -type f\"]}"}}`+"\n")
 	db2, _ := memory_open_db(memory_db_path(context.temp_allocator))
-	pc_insert_stat(db2, "/s/fd3.jsonl", "codex", "", "/proj/a", "gpt-5", "F3", now - 1 * 86400, 1, 1)
-	pc_insert_transcript_chunk(db2, "c_fd3", "/s/fd3.jsonl", "codex", "/proj/a", "Bash: /usr/bin/find . -type f")
+	pc_insert_stat(db2, p_fd3, "codex", "", "/proj/a", "gpt-5", "F3", now - 1 * 86400, 1, 1)
 	sq.close(db2)
 
 	r_cov := run_command(Policy_Set{id = "existing_fd", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_PREFER_FD, enabled = true, scope_harnesses = ""}, ui)
@@ -382,4 +400,18 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 
 	sug4 := run_command(Policy_Suggest{days = 30, min_support = 2}, ui)
 	testing.expectf(t, sug4.ok && strings.contains(sug4.data, `"staged":0`) && strings.contains(sug4.data, `"skipped_covered":1`), "existing command_guard policy must suppress escalation: %s", sug4.data)
+
+	// Verify CSV multi-project / multi-model scope coverage check works accurately (Finding 8).
+	r_csv := run_command(Policy_Set{
+		id              = "csv_scope_pol",
+		kind            = POLICY_KIND_COMMAND_GUARD,
+		rule            = POLICY_RULE_TESTS_BEFORE_PUSH,
+		enabled         = true,
+		scope_projects  = "/proj/a, /proj/b",
+		scope_harnesses = "claude, codex",
+		scope_models    = "sonnet, opus",
+	}, ui)
+	testing.expectf(t, r_csv.ok, "create csv scope policy: %s", r_csv.error)
+	testing.expect(t, runtime_policy_covers_scope(POLICY_KIND_COMMAND_GUARD, "/proj/a, /proj/b", "sonnet, opus", "", "claude", POLICY_RULE_TESTS_BEFORE_PUSH), "CSV scope must be covered by matching CSV policy")
+	testing.expect(t, !runtime_policy_covers_scope(POLICY_KIND_COMMAND_GUARD, "/proj/a, /proj/c", "sonnet", "", "claude", POLICY_RULE_TESTS_BEFORE_PUSH), "CSV scope with uncovered project must return false")
 }

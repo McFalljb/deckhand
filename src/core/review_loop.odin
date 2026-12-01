@@ -20,6 +20,7 @@ import "core:crypto"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -44,6 +45,9 @@ REVIEW_CIRCUIT_BREAKER_MIN_CHANGES :: 5
 REVIEW_CIRCUIT_BREAKER_UNDO_RATIO :: 0.30
 REVIEW_BUDGET_FILE_MAX :: 256 * 1024
 REVIEW_BUDGET_MAX_RECORDS :: 500
+REVIEW_WATERMARKS_FILE_MAX :: 512 * 1024
+REVIEW_WATERMARKS_MAX_ENTRIES :: 512
+REVIEW_INCREMENTAL_HEADER_BYTES :: i64(16 * 1024)
 REVIEW_DIGEST_MAX_PER_CAT :: 10
 REVIEW_DIGEST_ITEM_MAX :: 240
 REVIEW_DIGEST_MAX_BYTES :: 8192
@@ -697,6 +701,9 @@ Review_Digest_Data :: struct {
 	user_turns:       int,
 	tool_calls:       int,
 	digest_text:      string,
+	scanned_offset:   i64,
+	digest_hash:      string,
+	transcript_real:  string,
 }
 
 @(private = "file")
@@ -720,6 +727,7 @@ REVIEW_SIGNAL_CUES := [?]string{
 	"avoid ",
 	"rule:",
 	"convention",
+	"conventions",
 	"from now on",
 }
 
@@ -732,15 +740,7 @@ review_has_untrusted_paste :: proc(txt: string) -> bool {
 
 @(private = "package")
 review_is_claude_boilerplate :: proc(txt: string) -> bool {
-	for pre in ([]string{
-		"<command-name>", "<command-message>", "<command-args>",
-		"<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>",
-		"<bash-input>", "<bash-stdout>", "<bash-stderr>",
-		"<system-reminder>", "<user-memory-input>", "Caveat:",
-	}) {
-		if strings.has_prefix(txt, pre) do return true
-	}
-	return false
+	return transcript_is_automated_notice(txt)
 }
 
 @(private = "package")
@@ -753,12 +753,35 @@ review_is_interrupt_text :: proc(txt: string) -> bool {
 		strings.contains(low, "interrupted by user")
 }
 
+@(private = "file")
+review_is_word_byte :: proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+@(private = "file")
+review_contains_cue_bounded :: proc(low, cue: string) -> bool {
+	if len(cue) == 0 || len(low) < len(cue) do return false
+	need_right := review_is_word_byte(cue[len(cue) - 1])
+	pos := 0
+	for pos <= len(low) - len(cue) {
+		idx := strings.index(low[pos:], cue)
+		if idx < 0 do return false
+		start := pos + idx
+		end := start + len(cue)
+		left_ok := start == 0 || !review_is_word_byte(low[start - 1])
+		right_ok := !need_right || end == len(low) || !review_is_word_byte(low[end])
+		if left_ok && right_ok do return true
+		pos = start + 1
+	}
+	return false
+}
+
 @(private = "package")
 review_user_message_is_signal :: proc(txt: string) -> bool {
 	if len(txt) < 12 do return false
 	low := strings.to_lower(txt, context.temp_allocator)
 	for cue in REVIEW_SIGNAL_CUES {
-		if strings.contains(low, cue) do return true
+		if review_contains_cue_bounded(low, cue) do return true
 	}
 	return false
 }
@@ -1125,35 +1148,53 @@ review_read_transcript_contained :: proc(transcript_path: string, allocator := c
 
 @(private = "package")
 review_read_transcript_contained_with_env :: proc(transcript_path: string, env: Review_Digest_Env, allocator := context.temp_allocator) -> (data: []u8, real_path: string, err: string) {
+	_, data, real_path, _, err = review_read_transcript_incremental_with_env(transcript_path, env, 0, allocator)
+	return data, real_path, err
+}
+
+// Opens and reads a transcript file safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG,
+// size bound, credential refusal, canonical fd_real_path containment inside Deckhand's known
+// transcript roots), supporting both plain `.jsonl` and zstd-compressed `.jsonl.zst` rollouts.
+// When `since_offset > 0 && since_offset <= file_size` on a plain `.jsonl`, returns the leading
+// header slice (<= REVIEW_INCREMENTAL_HEADER_BYTES, complete lines) separately in `header_data`
+// and ONLY the newly appended bytes in `data`.
+@(private = "package")
+review_read_transcript_incremental_with_env :: proc(
+	transcript_path: string,
+	env: Review_Digest_Env,
+	since_offset: i64,
+	allocator := context.temp_allocator,
+) -> (header_data: []u8, data: []u8, real_path: string, scanned_offset: i64, err: string) {
 	if transcript_path == "" || !filepath.is_abs(transcript_path) {
-		return nil, "", "transcript_path must be an absolute path inside a configured transcript root"
+		return nil, nil, "", 0, "transcript_path must be an absolute path inside a configured transcript root"
 	}
 	cpath := strings.clone_to_cstring(transcript_path, context.temp_allocator)
 	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
 	if fd < 0 {
-		return nil, "", "cannot safely read transcript file (missing, symlink, or unreadable)"
+		return nil, nil, "", 0, "cannot safely read transcript file (missing, symlink, or unreadable)"
 	}
 	defer posix.close(fd)
 
 	sb: posix.stat_t
 	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) {
-		return nil, "", "cannot safely read transcript file (not a regular file)"
+		return nil, nil, "", 0, "cannot safely read transcript file (not a regular file)"
 	}
 	if sb.st_size < 0 {
-		return nil, "", "cannot safely read transcript file (invalid size)"
+		return nil, nil, "", 0, "cannot safely read transcript file (invalid size)"
 	}
 
 	real := fd_real_path(fd)
 	if real == "" {
-		return nil, "", "cannot resolve canonical transcript path"
+		return nil, nil, "", 0, "cannot resolve canonical transcript path"
 	}
 	low_base := strings.to_lower(filepath.base(real), context.temp_allocator)
-	if !strings.has_suffix(low_base, ".jsonl") {
-		return nil, "", "transcript_path must be a .jsonl transcript file"
+	is_zst := strings.has_suffix(low_base, ".jsonl.zst")
+	if !strings.has_suffix(low_base, ".jsonl") && !is_zst {
+		return nil, nil, "", 0, "transcript_path must be a .jsonl or .jsonl.zst transcript file"
 	}
 	for cid in env.cred_ids {
 		if cid.dev == u64(sb.st_dev) && cid.inode == u64(sb.st_ino) {
-			return nil, "", "cannot safely read transcript file (credential path refused)"
+			return nil, nil, "", 0, "cannot safely read transcript file (credential path refused)"
 		}
 	}
 
@@ -1165,10 +1206,32 @@ review_read_transcript_contained_with_env :: proc(transcript_path: string, env: 
 		}
 	}
 	if !contained {
-		return nil, "", "transcript_path must be inside a configured Claude, pi, or Codex transcript root"
+		return nil, nil, "", 0, "transcript_path must be inside a configured Claude, pi, or Codex transcript root"
 	}
 
-	if sb.st_size == 0 do return nil, strings.clone(real, allocator), ""
+	file_size := i64(sb.st_size)
+	if file_size == 0 do return nil, nil, strings.clone(real, allocator), 0, ""
+
+	max_bytes := max(i64(0), env.max_transcript_bytes)
+	if is_zst {
+		if since_offset > 0 && since_offset == file_size {
+			return nil, nil, strings.clone(real, allocator), file_size, ""
+		}
+		hard_cap := max(max_bytes, memory_max_stats_stream_bytes)
+		dec, dok := memory_read_codex_zst_fd_bounded(
+			fd,
+			max_in_bytes = hard_cap,
+			max_out_bytes = max_bytes > 0 ? max_bytes : memory_max_transcript_bytes,
+			allocator = allocator,
+			header_cap = env.oversized_header_bytes,
+			tail_cap = env.oversized_tail_bytes,
+			hard_out_cap = hard_cap,
+		)
+		if !dok {
+			return nil, nil, "", 0, "cannot safely decompress .jsonl.zst transcript file"
+		}
+		return nil, dec, strings.clone(real, allocator), file_size, ""
+	}
 
 	read_up_to :: proc(fd: posix.FD, cap_bytes: i64, alloc: runtime.Allocator) -> (out: [dynamic]u8, ok: bool) {
 		if cap_bytes <= 0 do return make([dynamic]u8, 0, 0, alloc), true
@@ -1188,14 +1251,71 @@ review_read_transcript_contained_with_env :: proc(transcript_path: string, env: 
 		return out, true
 	}
 
-	file_size := i64(sb.st_size)
-	max_bytes := max(i64(0), env.max_transcript_bytes)
+	// Incremental scan: if since_offset is valid (0 < since_offset <= file_size), read a bounded
+	// leading header for metadata (cwd/harness/model) and seek to since_offset for newly appended lines.
+	if since_offset > 0 && since_offset <= file_size {
+		if since_offset == file_size {
+			return nil, nil, strings.clone(real, allocator), file_size, ""
+		}
+		hdr_cap := min(since_offset, REVIEW_INCREMENTAL_HEADER_BYTES)
+		hdr_raw, hok := read_up_to(fd, hdr_cap, allocator)
+		if !hok {
+			return nil, nil, "", 0, "cannot safely read transcript file (read error)"
+		}
+		hdr_len := 0
+		for i := len(hdr_raw) - 1; i >= 0; i -= 1 {
+			if hdr_raw[i] == '\n' {
+				hdr_len = i + 1
+				break
+			}
+		}
+		hdr_slice := hdr_len > 0 ? hdr_raw[:hdr_len] : nil
+
+		delta_len := file_size - since_offset
+		seek_off := since_offset
+		read_cap := delta_len
+		align_first_nl := false
+		if delta_len > max_bytes {
+			tail_cap := max(i64(0), env.oversized_tail_bytes)
+			if tail_cap > 0 && tail_cap < delta_len {
+				seek_off = file_size - tail_cap
+				read_cap = tail_cap
+				align_first_nl = true
+			} else {
+				read_cap = max_bytes
+			}
+		}
+		if posix.lseek(fd, posix.off_t(seek_off), .SET) < 0 {
+			return nil, nil, "", 0, "cannot safely read transcript file (seek error)"
+		}
+		delta_raw, dok := read_up_to(fd, read_cap, allocator)
+		if !dok {
+			return nil, nil, "", 0, "cannot safely read transcript file (read error)"
+		}
+		delta_slice := delta_raw[:]
+		if align_first_nl {
+			first_nl := -1
+			for i in 0 ..< len(delta_slice) {
+				if delta_slice[i] == '\n' {
+					first_nl = i
+					break
+				}
+			}
+			if first_nl >= 0 && first_nl + 1 < len(delta_slice) {
+				delta_slice = delta_slice[first_nl + 1:]
+			} else {
+				delta_slice = nil
+			}
+		}
+		return hdr_slice, delta_slice, strings.clone(real, allocator), file_size, ""
+	}
+
 	if file_size <= max_bytes {
 		buf, rok := read_up_to(fd, max_bytes, allocator)
 		if !rok {
-			return nil, "", "cannot safely read transcript file (read error)"
+			return nil, nil, "", 0, "cannot safely read transcript file (read error)"
 		}
-		return buf[:], strings.clone(real, allocator), ""
+		return nil, buf[:], strings.clone(real, allocator), file_size, ""
 	}
 
 	// Oversized transcript (> memory_max_transcript_bytes): preserve complete leading header lines
@@ -1206,7 +1326,7 @@ review_read_transcript_contained_with_env :: proc(transcript_path: string, env: 
 
 	header_raw, hok := read_up_to(fd, min(file_size, header_cap), context.temp_allocator)
 	if !hok {
-		return nil, "", "cannot safely read transcript file (read error)"
+		return nil, nil, "", 0, "cannot safely read transcript file (read error)"
 	}
 	header_len := 0
 	for i := len(header_raw) - 1; i >= 0; i -= 1 {
@@ -1220,11 +1340,11 @@ review_read_transcript_contained_with_env :: proc(transcript_path: string, env: 
 	tail_slice: []u8
 	if tail_offset > i64(header_len) {
 		if posix.lseek(fd, posix.off_t(tail_offset), .SET) < 0 {
-			return nil, "", "cannot safely read transcript file (seek error)"
+			return nil, nil, "", 0, "cannot safely read transcript file (seek error)"
 		}
 		tail_raw, tok := read_up_to(fd, tail_cap, context.temp_allocator)
 		if !tok {
-			return nil, "", "cannot safely read transcript file (read error)"
+			return nil, nil, "", 0, "cannot safely read transcript file (read error)"
 		}
 		first_nl := -1
 		for i in 0 ..< len(tail_raw) {
@@ -1238,12 +1358,12 @@ review_read_transcript_contained_with_env :: proc(transcript_path: string, env: 
 		}
 	} else {
 		if posix.lseek(fd, posix.off_t(header_len), .SET) < 0 {
-			return nil, "", "cannot safely read transcript file (seek error)"
+			return nil, nil, "", 0, "cannot safely read transcript file (seek error)"
 		}
 		rem_cap := min(tail_cap, max(i64(0), total_cap - i64(header_len)))
 		tail_raw, tok := read_up_to(fd, rem_cap, context.temp_allocator)
 		if !tok {
-			return nil, "", "cannot safely read transcript file (read error)"
+			return nil, nil, "", 0, "cannot safely read transcript file (read error)"
 		}
 		tail_slice = tail_raw[:]
 	}
@@ -1258,7 +1378,7 @@ review_read_transcript_contained_with_env :: proc(transcript_path: string, env: 
 		t_take := int(min(i64(len(tail_slice)), total_cap - i64(len(buf))))
 		append(&buf, ..tail_slice[:t_take])
 	}
-	return buf[:], strings.clone(real, allocator), ""
+	return nil, buf[:], strings.clone(real, allocator), file_size, ""
 }
 
 @(private = "package")
@@ -1302,7 +1422,7 @@ review_is_prior_stopword :: proc(tok: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 review_has_prior_transcript_match_in_db :: proc(db: ^sq.DB, query, exclude_path: string) -> bool {
 	if db == nil do return false
 	raw_tokens := memory_fts_tokens(query)
@@ -1318,9 +1438,9 @@ review_has_prior_transcript_match_in_db :: proc(db: ^sq.DB, query, exclude_path:
 
 	stmt, perr := sq.prepare_any(db, `
 		SELECT 1
-		FROM chunks_fts
-		JOIN chunks c ON c.rowid = chunks_fts.rowid
-		WHERE chunks_fts MATCH ?1 AND c.kind = 'transcript' AND c.source_path != ?2
+		FROM transcript_fts
+		JOIN chunks c ON c.rowid = transcript_fts.rowid
+		WHERE transcript_fts MATCH ?1 AND c.kind = 'transcript' AND c.source_path != ?2
 		LIMIT 1
 	`)
 	if perr != "" do return false
@@ -1344,16 +1464,68 @@ review_build_digest :: proc(
 	return review_build_digest_with_env(session_id, harness, project_cwd, transcript_path, env, alloc)
 }
 
+// Computes a deterministic FNV-1a hex hash over `digest_text` excluding the ephemeral `session=...` header line.
+@(private = "package")
+review_digest_content_hash :: proc(digest_text: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	rest := digest_text
+	for len(rest) > 0 {
+		nl := strings.index_byte(rest, '\n')
+		line := nl < 0 ? rest : rest[:nl]
+		rest = nl < 0 ? "" : rest[nl + 1:]
+		if strings.has_prefix(line, "session=") do continue
+		strings.write_string(&b, line)
+		strings.write_byte(&b, '\n')
+	}
+	h := hash.fnv64a(transmute([]u8)strings.to_string(b))
+	return fmt.aprintf("%016x", h, allocator = allocator)
+}
+
+// Extracts candidate session-id aliases from a transcript filename (pi `<ts>_<uuid>.jsonl`,
+// Claude `<uuid>.jsonl`, Codex `rollout-<time>-<uuid>.jsonl[.zst]`) for papercut joining.
+@(private = "file")
+review_transcript_session_aliases :: proc(transcript_path: string, dst: ^[dynamic]string) {
+	if transcript_path == "" do return
+	base := filepath.base(transcript_path)
+	stem := base
+	if s, _ := codex_rollout_stem(base); s != "" {
+		stem = s
+	} else if strings.has_suffix(base, ".jsonl") {
+		stem = strings.trim_suffix(base, ".jsonl")
+	}
+	add_alias :: proc(dst: ^[dynamic]string, raw: string) {
+		san := papercut_sanitize_name(raw)
+		if san == "" do return
+		for ex in dst^ {
+			if ex == san do return
+		}
+		append(dst, san)
+	}
+	add_alias(dst, stem)
+	// pi filenames: `<timestamp>_<uuid>`
+	if us := strings.last_index_byte(stem, '_'); us >= 0 && us + 1 < len(stem) {
+		add_alias(dst, stem[us + 1:])
+	}
+	// Codex filenames: `rollout-<time>-<uuid>` (36-char UUID suffix)
+	if len(stem) >= 37 && stem[len(stem) - 37] == '-' {
+		tail := stem[len(stem) - 36:]
+		if codex_id_ok(tail) {
+			add_alias(dst, tail)
+		}
+	}
+}
+
 @(private = "package")
 review_build_digest_with_env :: proc(
 	session_id, harness, project_cwd, transcript_path: string,
 	env: Review_Digest_Env,
 	alloc := context.temp_allocator,
+	since_offset: i64 = 0,
 ) -> (d: Review_Digest_Data, err: string) {
 	d.session_id = strings.clone(papercut_sanitize_name(session_id), alloc)
 	d.project = strings.clone(memory_sanitize_tag(project_cwd != "" ? review_project_label_from_env(project_cwd, env) : ""), alloc)
 	if project_cwd != "" && (strings.has_prefix(project_cwd, "/") || strings.has_prefix(project_cwd, "~/")) {
-		d.project_root = scope_canonical_project(project_cwd, alloc)
+		d.project_root = scope_canonical_repo_root(project_cwd, alloc)
 	}
 	d.user_messages = make([dynamic]string, alloc)
 	d.post_interrupts = make([dynamic]string, alloc)
@@ -1363,17 +1535,122 @@ review_build_digest_with_env :: proc(
 	d.surfaced_skills = make([dynamic]string, alloc)
 
 	transcript_real := ""
+	alt_session_ids := make([dynamic]string, 0, 4, context.temp_allocator)
+	add_alt_sid :: proc(dst: ^[dynamic]string, raw: string) {
+		san := papercut_sanitize_name(raw)
+		if san == "" do return
+		for ex in dst^ {
+			if ex == san do return
+		}
+		append(dst, san)
+	}
 	recall_surfaced := make([dynamic]string, context.temp_allocator)
+	non_human_session := false
 	if transcript_path != "" {
-		data, real_p, rerr := review_read_transcript_contained_with_env(transcript_path, env, context.temp_allocator)
+		header_data, data, real_p, scanned_off, rerr := review_read_transcript_incremental_with_env(transcript_path, env, since_offset, context.temp_allocator)
 		if rerr != "" {
 			return d, rerr
 		}
 		transcript_real = real_p
+		d.transcript_real = strings.clone(real_p, alloc)
+		d.scanned_offset = scanned_off
+		review_transcript_session_aliases(real_p, &alt_session_ids)
 
 		h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
-		if h == "" do h = review_detect_harness(string(data))
+		if h == "" {
+			h = len(header_data) > 0 ? review_detect_harness(string(header_data)) : review_detect_harness(string(data))
+		}
 		d.harness = strings.clone(h, alloc)
+
+		// Metadata-only pass over leading header when scanning incrementally (since_offset > 0):
+		// populates cwd/project/model/session aliases and detects non-human Claude sessions
+		// without re-counting user_turns, tool_calls, or old signals.
+		decided_sc := false
+		if len(header_data) > 0 {
+			hrest := string(header_data)
+			for len(hrest) > 0 {
+				nl := strings.index_byte(hrest, '\n')
+				line := nl < 0 ? hrest : hrest[:nl]
+				hrest = nl < 0 ? "" : hrest[nl + 1:]
+				line = strings.trim_right(line, "\r")
+				o, ok := memory_parse_jsonl_object(line, context.temp_allocator)
+				if !ok do continue
+				typ, _ := o["type"].(json.String)
+				switch h {
+				case "claude":
+					if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc && !decided_sc {
+						decided_sc = true
+						if bool(sc) {
+							non_human_session = true
+							break
+						}
+					}
+					if claude_line_is_non_human_session(o) {
+						non_human_session = true
+						break
+					}
+					if sid_v, sok := o["sessionId"].(json.String); sok && sid_v != "" {
+						add_alt_sid(&alt_session_ids, string(sid_v))
+					}
+					if c, cok := o["cwd"].(json.String); cok {
+						if d.project == "" do d.project = strings.clone(memory_sanitize_tag(review_project_label_from_env(string(c), env)), alloc)
+						if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
+							d.project_root = scope_canonical_repo_root(string(c), alloc)
+						}
+					}
+					if m, mok := o["model"].(json.String); mok && m != "" && !transcript_is_synthetic_model(string(m)) {
+						if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
+					}
+					if msg, mok := o["message"].(json.Object); mok {
+						if m, mmok := msg["model"].(json.String); mmok && m != "" && !transcript_is_synthetic_model(string(m)) {
+							if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
+						}
+					}
+				case "pi":
+					switch typ {
+					case "session":
+						if id_v, iok := o["id"].(json.String); iok && id_v != "" {
+							add_alt_sid(&alt_session_ids, string(id_v))
+						}
+						if c, cok := o["cwd"].(json.String); cok {
+							if d.project == "" do d.project = strings.clone(memory_sanitize_tag(review_project_label_from_env(string(c), env)), alloc)
+							if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
+								d.project_root = scope_canonical_repo_root(string(c), alloc)
+							}
+						}
+					case "model_change":
+						mid, _ := o["modelId"].(json.String)
+						prov, _ := o["provider"].(json.String)
+						if mid != "" && !transcript_is_synthetic_model(string(mid)) {
+							raw := prov != "" ? fmt.tprintf("%s/%s", string(prov), string(mid)) : string(mid)
+							if nm := scope_normalize_model(raw, alloc); nm != "" do d.session_model = nm
+						}
+					}
+				case "codex":
+					if pl, pl_ok := o["payload"].(json.Object); pl_ok {
+						if typ == "session_meta" {
+							if id_v, iok := pl["id"].(json.String); iok && id_v != "" {
+								add_alt_sid(&alt_session_ids, string(id_v))
+							}
+							if c, cok := pl["cwd"].(json.String); cok {
+								if d.project == "" do d.project = strings.clone(memory_sanitize_tag(review_project_label_from_env(string(c), env)), alloc)
+								if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
+									d.project_root = scope_canonical_repo_root(string(c), alloc)
+								}
+							}
+							if m, mok := pl["model"].(json.String); mok && m != "" && !transcript_is_synthetic_model(string(m)) {
+								if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
+							}
+						} else if typ == "turn_context" {
+							if m, mok := pl["model"].(json.String); mok && m != "" && !transcript_is_synthetic_model(string(m)) {
+								if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
+							}
+						}
+					}
+				}
+				if non_human_session do break
+			}
+		}
 
 		// Track tool calls by id -> key, and keys that previously failed.
 		call_key_by_id := make(map[string]string, 32, context.temp_allocator)
@@ -1416,6 +1693,7 @@ review_build_digest_with_env :: proc(
 				pending_interrupt_reason^ = "interrupt"
 				return
 			}
+			if transcript_is_automated_notice(txt) do return
 			d.user_turns += 1
 			san := review_sanitize_item(txt, alloc)
 			if san == "" do return
@@ -1461,7 +1739,7 @@ review_build_digest_with_env :: proc(
 			}
 		}
 
-		rest := string(data)
+		rest := non_human_session ? "" : string(data)
 		for len(rest) > 0 {
 			nl := strings.index_byte(rest, '\n')
 			line := nl < 0 ? rest : rest[:nl]
@@ -1474,13 +1752,30 @@ review_build_digest_with_env :: proc(
 
 			switch h {
 			case "claude":
+				if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
+					if !decided_sc {
+						decided_sc = true
+						if bool(sc) {
+							non_human_session = true
+							break
+						}
+					}
+					if bool(sc) do continue
+				}
+				if claude_line_is_non_human_session(o) {
+					non_human_session = true
+					break
+				}
+				if sid_v, sok := o["sessionId"].(json.String); sok && sid_v != "" {
+					add_alt_sid(&alt_session_ids, string(sid_v))
+				}
 				if c, cok := o["cwd"].(json.String); cok {
 					if d.project == "" do d.project = strings.clone(memory_sanitize_tag(review_project_label_from_env(string(c), env)), alloc)
 					if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
-						d.project_root = scope_canonical_project(string(c), alloc)
+						d.project_root = scope_canonical_repo_root(string(c), alloc)
 					}
 				}
-				if m, mok := o["model"].(json.String); mok && m != "" {
+				if m, mok := o["model"].(json.String); mok && m != "" && !transcript_is_synthetic_model(string(m)) {
 					if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
 				}
 				if typ != "user" && typ != "assistant" do continue
@@ -1488,7 +1783,7 @@ review_build_digest_with_env :: proc(
 				if m, _ := o["isCompactSummary"].(json.Boolean); m do continue
 				msg, mok := o["message"].(json.Object)
 				if !mok do continue
-				if m, mmok := msg["model"].(json.String); mmok && m != "" {
+				if m, mmok := msg["model"].(json.String); mmok && m != "" && !transcript_is_synthetic_model(string(m)) {
 					if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
 				}
 				role, _ := msg["role"].(json.String)
@@ -1569,23 +1864,26 @@ review_build_digest_with_env :: proc(
 			case "pi":
 				switch typ {
 				case "session":
+					if id_v, iok := o["id"].(json.String); iok && id_v != "" {
+						add_alt_sid(&alt_session_ids, string(id_v))
+					}
 					if c, cok := o["cwd"].(json.String); cok {
 						if d.project == "" do d.project = strings.clone(memory_sanitize_tag(review_project_label_from_env(string(c), env)), alloc)
 						if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
-							d.project_root = scope_canonical_project(string(c), alloc)
+							d.project_root = scope_canonical_repo_root(string(c), alloc)
 						}
 					}
 				case "model_change":
 					mid, _ := o["modelId"].(json.String)
 					prov, _ := o["provider"].(json.String)
-					if mid != "" {
+					if mid != "" && !transcript_is_synthetic_model(string(mid)) {
 						raw := prov != "" ? fmt.tprintf("%s/%s", string(prov), string(mid)) : string(mid)
 						if nm := scope_normalize_model(raw, alloc); nm != "" do d.session_model = nm
 					}
 				case "message":
 					msg, mok := o["message"].(json.Object)
 					if !mok do continue
-					if m, mmok := msg["model"].(json.String); mmok && m != "" {
+					if m, mmok := msg["model"].(json.String); mmok && m != "" && !transcript_is_synthetic_model(string(m)) {
 						if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
 					}
 					role, _ := msg["role"].(json.String)
@@ -1679,17 +1977,20 @@ review_build_digest_with_env :: proc(
 				if !pl_ok do continue
 				switch typ {
 				case "session_meta":
+					if id_v, iok := pl["id"].(json.String); iok && id_v != "" {
+						add_alt_sid(&alt_session_ids, string(id_v))
+					}
 					if c, cok := pl["cwd"].(json.String); cok {
 						if d.project == "" do d.project = strings.clone(memory_sanitize_tag(review_project_label_from_env(string(c), env)), alloc)
 						if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
-							d.project_root = scope_canonical_project(string(c), alloc)
+							d.project_root = scope_canonical_repo_root(string(c), alloc)
 						}
 					}
-					if m, mok := pl["model"].(json.String); mok && m != "" {
+					if m, mok := pl["model"].(json.String); mok && m != "" && !transcript_is_synthetic_model(string(m)) {
 						if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
 					}
 				case "turn_context":
-					if m, mok := pl["model"].(json.String); mok && m != "" {
+					if m, mok := pl["model"].(json.String); mok && m != "" && !transcript_is_synthetic_model(string(m)) {
 						if nm := scope_normalize_model(string(m), alloc); nm != "" do d.session_model = nm
 					}
 				case "response_item":
@@ -1763,10 +2064,23 @@ review_build_digest_with_env :: proc(
 					}
 				}
 			}
+			if non_human_session do break
+		}
+
+		if non_human_session {
+			clear(&d.user_messages)
+			clear(&d.post_interrupts)
+			clear(&d.fail_to_succeed)
+			clear(&d.repeated_prompts)
+			clear(&d.papercuts)
+			clear(&d.surfaced_skills)
+			clear(&all_user_prompts)
+			d.user_turns = 0
+			d.tool_calls = 0
 		}
 
 		// 4. Repeated prompts across earlier sessions via FTS5 (max 5 prompts checked; open DB at most once).
-		if env.db_path != "" && os.exists(env.db_path) {
+		if !non_human_session && env.db_path != "" && os.exists(env.db_path) {
 			db: ^sq.DB
 			checked := 0
 			for up in all_user_prompts {
@@ -1788,14 +2102,23 @@ review_build_digest_with_env :: proc(
 		d.harness = strings.clone(strings.to_lower(strings.trim_space(harness), context.temp_allocator), alloc)
 	}
 
-	// 5. Session papercuts recorded for this session (or project when session_id is empty).
-	if env.mem_dir != "" {
+	// 5. Session papercuts recorded for this session (matching Deckhand numeric session_id,
+	// pi_session_id / transcript header id, or transcript UUID basename; or project when empty).
+	if !non_human_session && env.mem_dir != "" {
 		pcs := papercut_read_entries(env.mem_dir, "", "", context.temp_allocator)
 		for pc in pcs {
 			matched := false
 			if d.session_id != "" && pc.session_id == d.session_id {
 				matched = true
-			} else if d.session_id == "" && d.project != "" && pc.project == d.project {
+			} else if pc.session_id != "" {
+				for alt in alt_session_ids {
+					if pc.session_id == alt {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched && d.session_id == "" && len(alt_session_ids) == 0 && d.project != "" && pc.project == d.project {
 				matched = true
 			}
 			if !matched do continue
@@ -1842,7 +2165,168 @@ review_build_digest_with_env :: proc(
 	write_sec(&b, "Session Papercuts", d.papercuts[:])
 	strings.write_string(&b, REVIEW_DIGEST_FENCE_END)
 	d.digest_text = strings.clone(strings.to_string(b), alloc)
+	d.digest_hash = review_digest_content_hash(d.digest_text, alloc)
 	return d, ""
+}
+
+// ---- persisted per-transcript review watermarks (<data_dir>/metrics/review-watermarks.json, 0600) ----
+
+@(private = "package")
+Review_Watermark_Entry :: struct {
+	last_byte_offset: i64,
+	last_digest_hash: string,
+	last_reviewed_ts: i64,
+}
+
+@(private = "file")
+review_watermarks_mu: sync.Mutex
+
+@(private = "package")
+review_watermarks_path :: proc(allocator := context.temp_allocator) -> string {
+	sync.lock(&review_budget_mu)
+	base := review_budget_dir_override
+	sync.unlock(&review_budget_mu)
+	if base == "" {
+		if home_root != "" {
+			base = strings.trim_right(home_root, "/")
+		} else {
+			base = strings.trim_right(data_dir(context.temp_allocator), "/")
+		}
+	}
+	if base == "" do return ""
+	return fmt.aprintf("%s/metrics/review-watermarks.json", strings.trim_right(base, "/"), allocator = allocator)
+}
+
+@(private = "file")
+review_watermark_key :: proc(transcript_path: string, allocator := context.temp_allocator) -> string {
+	if transcript_path == "" do return ""
+	if real := fs_real(transcript_path, allocator); real != "" {
+		return real
+	}
+	return strings.clone(transcript_path, allocator)
+}
+
+@(private = "file")
+review_watermarks_load_map :: proc(store_path: string, allocator := context.temp_allocator) -> (entries: map[string]Review_Watermark_Entry, err: string) {
+	entries = make(map[string]Review_Watermark_Entry, 16, allocator)
+	if store_path == "" do return entries, "watermarks path unavailable"
+	raw, exists, rerr := memory_read_text_nofollow(store_path, context.temp_allocator)
+	if rerr != "" do return entries, rerr
+	if !exists || strings.trim_space(raw) == "" do return entries, ""
+	if len(raw) > REVIEW_WATERMARKS_FILE_MAX do return entries, "review watermarks file exceeds max size"
+
+	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
+	if perr != nil do return entries, "review watermarks file is corrupt JSON"
+	root, rok := v.(json.Object)
+	if !rok do return entries, "review watermarks root must be a JSON object"
+	obj, o_ok := root["entries"].(json.Object)
+	if !o_ok do return entries, ""
+
+	for k, ev in obj {
+		if len(entries) >= REVIEW_WATERMARKS_MAX_ENTRIES * 2 do break
+		eo, eok := ev.(json.Object)
+		if !eok do continue
+		off: i64 = 0
+		#partial switch ov in eo["last_byte_offset"] {
+		case json.Integer: off = i64(ov)
+		case json.Float:   off = i64(ov)
+		}
+		ts: i64 = 0
+		#partial switch tv in eo["last_reviewed_ts"] {
+		case json.Integer: ts = i64(tv)
+		case json.Float:   ts = i64(tv)
+		}
+		h, _ := eo["last_digest_hash"].(json.String)
+		entries[strings.clone(k, allocator)] = Review_Watermark_Entry{
+			last_byte_offset = max(i64(0), off),
+			last_digest_hash = strings.clone(string(h), allocator),
+			last_reviewed_ts = max(i64(0), ts),
+		}
+	}
+	return entries, ""
+}
+
+@(private = "file")
+review_watermarks_save_map :: proc(store_path: string, entries: map[string]Review_Watermark_Entry) -> (ok: bool, err: string) {
+	if store_path == "" do return false, "watermarks path unavailable"
+	dir := filepath.dir(store_path)
+	real_dir, derr := memory_ensure_dir_nofollow(dir)
+	if derr != "" do return false, derr
+
+	Item :: struct {
+		key:   string,
+		entry: Review_Watermark_Entry,
+	}
+	items := make([dynamic]Item, 0, len(entries), context.temp_allocator)
+	for k, v in entries {
+		append(&items, Item{key = k, entry = v})
+	}
+	// Bounded cap: keep newest REVIEW_WATERMARKS_MAX_ENTRIES (by last_reviewed_ts desc, key asc).
+	slice.sort_by(items[:], proc(a, b: Item) -> bool {
+		if a.entry.last_reviewed_ts != b.entry.last_reviewed_ts {
+			return a.entry.last_reviewed_ts > b.entry.last_reviewed_ts
+		}
+		return a.key < b.key
+	})
+	keep := min(len(items), REVIEW_WATERMARKS_MAX_ENTRIES)
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"version":1,"entries":{`)
+	for i in 0 ..< keep {
+		if i > 0 do strings.write_byte(&b, ',')
+		it := items[i]
+		json_quote(&b, it.key)
+		fmt.sbprintf(&b, `:{{"last_byte_offset":%d,"last_digest_hash":`, it.entry.last_byte_offset)
+		json_quote(&b, it.entry.last_digest_hash)
+		fmt.sbprintf(&b, `,"last_reviewed_ts":%d}}`, it.entry.last_reviewed_ts)
+	}
+	strings.write_string(&b, "}}\n")
+	return memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(store_path)), strings.to_string(b))
+}
+
+@(private = "package")
+review_watermark_get_path :: proc(store_path, transcript_path: string, allocator := context.temp_allocator) -> (entry: Review_Watermark_Entry, found: bool) {
+	if store_path == "" || transcript_path == "" do return {}, false
+	key := review_watermark_key(transcript_path, context.temp_allocator)
+	if key == "" do return {}, false
+	sync.lock(&review_watermarks_mu)
+	defer sync.unlock(&review_watermarks_mu)
+	entries, lerr := review_watermarks_load_map(store_path, context.temp_allocator)
+	if lerr != "" do return {}, false
+	if e, ok := entries[key]; ok {
+		return Review_Watermark_Entry{
+			last_byte_offset = e.last_byte_offset,
+			last_digest_hash = strings.clone(e.last_digest_hash, allocator),
+			last_reviewed_ts = e.last_reviewed_ts,
+		}, true
+	}
+	return {}, false
+}
+
+@(private = "package")
+review_watermark_set_path :: proc(store_path, transcript_path: string, entry: Review_Watermark_Entry) -> (ok: bool, err: string) {
+	if store_path == "" || transcript_path == "" do return false, "invalid watermark key or path"
+	key := review_watermark_key(transcript_path, context.temp_allocator)
+	if key == "" do return false, "invalid watermark key"
+	sync.lock(&review_watermarks_mu)
+	defer sync.unlock(&review_watermarks_mu)
+	entries, lerr := review_watermarks_load_map(store_path, context.temp_allocator)
+	if lerr != "" {
+		// Recover cleanly from corrupt/oversized watermark file by starting fresh.
+		entries = make(map[string]Review_Watermark_Entry, 16, context.temp_allocator)
+	}
+	entries[key] = entry
+	return review_watermarks_save_map(store_path, entries)
+}
+
+@(private = "package")
+review_watermark_get :: proc(transcript_path: string, allocator := context.temp_allocator) -> (entry: Review_Watermark_Entry, found: bool) {
+	return review_watermark_get_path(review_watermarks_path(context.temp_allocator), transcript_path, allocator)
+}
+
+@(private = "package")
+review_watermark_set :: proc(transcript_path: string, entry: Review_Watermark_Entry) -> (ok: bool, err: string) {
+	return review_watermark_set_path(review_watermarks_path(context.temp_allocator), transcript_path, entry)
 }
 
 // ---- daily token budget (<data_dir>/metrics/review-budget.json, 0600, rolling 24h) ----
@@ -2187,17 +2671,21 @@ Review_Async_Run :: struct {
 	done:             bool,   // atomic: worker finished; core thread must harvest
 	// Off-core-thread digest + spawn inputs (heap-owned, snapshotted on core thread):
 	needs_digest:     bool,
+	use_watermark:    bool,
 	raw_project_cwd:  string,
 	transcript_path:  string,
 	prompt_file:      string,
 	inventory:        string,
 	pi_path:          string,
 	budget_path:      string,
+	watermarks_path:  string,
 	daily_budget:     int,
 	digest_env:       Review_Digest_Env,
 	worker_env_vars:  []string,
 	// Written by worker before setting done = true; read by core thread on harvest:
 	surfaced_skills:  []string, // heap-owned slugs surfaced/used in the session
+	scanned_offset:   i64,
+	digest_hash:      string, // heap-owned
 	stdout_raw:       string, // heap-owned
 	final_status:     string, // static literal ("ok", "skipped_empty", "failed", "timeout", "stopped")
 	exit_code:        int,
@@ -2270,11 +2758,13 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	delete(r.inventory, alloc)
 	delete(r.pi_path, alloc)
 	delete(r.budget_path, alloc)
+	delete(r.watermarks_path, alloc)
 	review_digest_env_free(&r.digest_env, alloc)
 	for ev in r.worker_env_vars do delete(ev, alloc)
 	delete(r.worker_env_vars, alloc)
 	for sk in r.surfaced_skills do delete(sk, alloc)
 	delete(r.surfaced_skills, alloc)
+	delete(r.digest_hash, alloc)
 	delete(r.stdout_raw, alloc)
 	free(r, alloc)
 }
@@ -2418,8 +2908,20 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 			return
 		}
 
-		d, derr := review_build_digest_with_env(r.session_id, r.harness, r.raw_project_cwd, r.transcript_path, r.digest_env, context.temp_allocator)
+		prev_wm: Review_Watermark_Entry
+		has_wm := false
+		since_off: i64 = 0
+		if r.use_watermark && r.transcript_path != "" {
+			prev_wm, has_wm = review_watermark_get_path(r.watermarks_path, r.transcript_path, context.temp_allocator)
+			if has_wm do since_off = prev_wm.last_byte_offset
+		}
+		d, derr := review_build_digest_with_env(r.session_id, r.harness, r.raw_project_cwd, r.transcript_path, r.digest_env, context.temp_allocator, since_offset = since_off)
 		alloc := runtime.heap_allocator()
+		r.scanned_offset = d.scanned_offset
+		if d.digest_hash != "" {
+			delete(r.digest_hash, alloc)
+			r.digest_hash = strings.clone(d.digest_hash, alloc)
+		}
 		if d.session_id != "" {
 			delete(r.session_id, alloc)
 			r.session_id = strings.clone(d.session_id, alloc)
@@ -2468,7 +2970,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 			return
 		}
 
-		if !d.should_review {
+		if !d.should_review || (r.use_watermark && has_wm && d.digest_hash != "" && d.digest_hash == prev_wm.last_digest_hash) {
 			ended := time.now()._nsec / 1_000_000_000
 			r.estimated_tokens = 0
 			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "skipped_empty", ended, 0, false, context.temp_allocator))
@@ -3305,6 +3807,9 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 		if blocked || rej_err != "" {
 			status = "suppressed_rejected"
 			msg = rej_err != "" ? fmt.tprintf("suppressed (rejection store error: %s)", rej_err) : (rej_reason != "" ? rej_reason : "suppressed by user rejection store")
+		} else if !atlas_learning_active() {
+			status = "rejected"
+			msg = "Atlas learning is off or paused"
 		} else if can_auto_apply_free {
 			res, _ := memory_write_apply(Memory_Write{
 				op      = "add",
@@ -3317,9 +3822,6 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 			}, REVIEW_CALLER)
 			status = res.ok ? "applied" : "rejected"
 			msg = res.ok ? res.data : res.error
-		} else if !atlas_learning_active() {
-			status = "rejected"
-			msg = "Atlas learning is off or paused"
 		} else {
 			// Balanced, Strict, or Free-clamped (Loaded / supersedes / suggested_scope):
 			// scan before batch-staging into pending-proposals.json (deduped + polarity-checked).
@@ -3380,6 +3882,9 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 		if blocked || rej_err != "" {
 			status = "suppressed_rejected"
 			msg = rej_err != "" ? fmt.tprintf("suppressed (rejection store error: %s)", rej_err) : (rej_reason != "" ? rej_reason : "suppressed by user rejection store")
+		} else if !atlas_learning_active() {
+			status = "rejected"
+			msg = "Atlas learning is off or paused"
 		} else if state.settings.dial_atlas_skills == .Free {
 			res, _ := skill_write_apply(Skill_Write{
 				op              = "add",
@@ -3394,9 +3899,6 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 			}, REVIEW_CALLER)
 			status = res.ok ? "applied" : "rejected"
 			msg = res.ok ? res.data : res.error
-		} else if !atlas_learning_active() {
-			status = "rejected"
-			msg = "Atlas learning is off or paused"
 		} else {
 			// Balanced or Strict: validate name, scan description/body/evidence, and lint BEFORE batch-staging.
 			sname := strings.trim_space(item.name)
@@ -3680,6 +4182,15 @@ review_harvest_finished :: proc() -> bool {
 		synth_harvest_run(r)
 	} else if r.final_status == "ok" {
 		review_apply_run_proposals(r)
+		if r.transcript_path != "" {
+			wm_path := r.watermarks_path != "" ? r.watermarks_path : review_watermarks_path(context.temp_allocator)
+			wm_ts := r.finished_ts > 0 ? r.finished_ts : (time.now()._nsec / 1_000_000_000)
+			_, _ = review_watermark_set_path(wm_path, r.transcript_path, Review_Watermark_Entry{
+				last_byte_offset = r.scanned_offset,
+				last_digest_hash = r.digest_hash,
+				last_reviewed_ts = wm_ts,
+			})
+		}
 		if state.settings.atlas_learns && !state.settings.learning_paused {
 			_, _ = policy_suggest_from_clusters()
 		}
@@ -3806,6 +4317,7 @@ review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec) -> []string {
 review_jobs_launch_async :: proc(
 	session_id, harness, project_cwd, transcript_path, prompt_file: string,
 	daily_budget: int,
+	use_watermark := false,
 ) -> (ok: bool, busy: bool, err: string) {
 	_ = review_harvest_finished()
 
@@ -3848,7 +4360,7 @@ review_jobs_launch_async :: proc(
 	r.harness = strings.clone(harness, alloc)
 	r.project = strings.clone(memory_sanitize_tag(project_cwd != "" ? memory_project_label(project_cwd) : ""), alloc)
 	if project_cwd != "" && (strings.has_prefix(project_cwd, "/") || strings.has_prefix(project_cwd, "~/")) {
-		r.project_root = scope_canonical_project(project_cwd, alloc)
+		r.project_root = scope_canonical_repo_root(project_cwd, alloc)
 	}
 	r.model = strings.clone(review_effective_model(), alloc)
 	r.allowed_tools = strings.clone(REVIEW_ALLOWED_TOOLS, alloc)
@@ -3857,12 +4369,14 @@ review_jobs_launch_async :: proc(
 	r.err_fd = -1
 
 	r.needs_digest = true
+	r.use_watermark = use_watermark
 	r.raw_project_cwd = strings.clone(project_cwd, alloc)
 	r.transcript_path = strings.clone(transcript_path, alloc)
 	r.prompt_file = strings.clone(prompt_file, alloc)
 	r.inventory = review_build_inventory(alloc)
 	r.pi_path = strings.clone(pi, alloc)
 	r.budget_path = strings.clone(budget_path, alloc)
+	r.watermarks_path = strings.clone(review_watermarks_path(context.temp_allocator), alloc)
 	r.daily_budget = daily_budget
 	r.digest_env = review_digest_env_capture(alloc)
 	r.digest_env.from_worker = true
@@ -4067,6 +4581,7 @@ Review_Session_Track :: struct {
 	last_activity:       time.Time,
 	user_turns:          int,
 	tool_calls:          int,
+	finished_turns:      int,
 	last_reviewed_turns: int,
 	reviewed:            bool,
 	harness:             string,
@@ -4164,6 +4679,12 @@ review_on_event :: proc(ev: Event) {
 		cwd := s != nil ? s.cwd : ""
 		tr := review_session_transcript_path(s)
 		review_session_record_activity(e.session_id, e.harness, cwd, tr, 0, 0, now = e.ts)
+		if review_sessions_init {
+			if rec, ok := review_sessions[e.session_id]; ok {
+				rec.finished_turns += 1
+				review_sessions[e.session_id] = rec
+			}
+		}
 	}
 }
 
@@ -4206,6 +4727,54 @@ review_session_record_activity :: proc(session_id: u64, harness, cwd, transcript
 	review_sessions[session_id] = tr
 }
 
+// Bounded O_NOFOLLOW check for whether a transcript contains at least one real tool call
+// (Claude tool_use, pi toolCall, Codex function_call / custom_tool_call) so a 1-prompt session
+// that finished a turn with tool activity is not skipped when Turn_Finished_Event carries 0 delta.
+@(private = "file")
+review_transcript_has_tool_call :: proc(path: string) -> bool {
+	if path == "" || !filepath.is_abs(path) do return false
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return false
+	defer posix.close(fd)
+	sb: posix.stat_t
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || sb.st_size <= 0 {
+		return false
+	}
+
+	SCAN_CAP :: i64(256 * 1024)
+	buf: []u8
+	low := strings.to_lower(filepath.base(path), context.temp_allocator)
+	if strings.has_suffix(low, ".jsonl.zst") {
+		dec, dok := memory_read_codex_zst_fd_bounded(fd, SCAN_CAP, SCAN_CAP, context.temp_allocator)
+		if !dok do return false
+		buf = dec
+	} else {
+		fsize := i64(sb.st_size)
+		if fsize > SCAN_CAP {
+			_ = posix.lseek(fd, posix.off_t(fsize - SCAN_CAP), .SET)
+		}
+		want := int(min(fsize, SCAN_CAP))
+		raw := make([]u8, want, context.temp_allocator)
+		got := 0
+		for got < want {
+			n := posix.read(fd, &raw[got], uint(want - got))
+			if n < 0 {
+				if posix.errno() == .EINTR do continue
+				break
+			}
+			if n == 0 do break
+			got += int(n)
+		}
+		buf = raw[:got]
+	}
+	s := string(buf)
+	return strings.contains(s, `"tool_use"`) ||
+		strings.contains(s, `"toolCall"`) ||
+		strings.contains(s, `"function_call"`) ||
+		strings.contains(s, `"custom_tool_call"`)
+}
+
 @(private = "file")
 review_track_is_due :: proc(tr: Review_Session_Track) -> bool {
 	if !tr.reviewed {
@@ -4213,6 +4782,18 @@ review_track_is_due :: proc(tr: Review_Session_Track) -> bool {
 	}
 	// Re-review only when at least 2 new user turns occurred since the last review.
 	return tr.user_turns - tr.last_reviewed_turns >= 2
+}
+
+@(private = "file")
+review_track_check_due :: proc(tr: ^Review_Session_Track) -> bool {
+	if review_track_is_due(tr^) do return true
+	if !tr.reviewed && tr.user_turns == 1 && tr.tool_calls == 0 && tr.finished_turns >= 1 && tr.transcript_path != "" {
+		if review_transcript_has_tool_call(tr.transcript_path) {
+			tr.tool_calls = 1
+			return true
+		}
+	}
+	return false
 }
 
 @(private = "package")
@@ -4353,7 +4934,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 		review_track_free(&tr)
 		delete_key(&review_sessions, session_id)
 	}
-	if !review_track_is_due(tr) do return
+	if !review_track_check_due(&tr) do return
 	if !review_is_enabled() do return
 
 	h := tr.harness != "" ? tr.harness : harness
@@ -4363,7 +4944,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 		review_pending_enqueue(sid, h, c, tr.transcript_path)
 		return
 	}
-	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false)
+	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false, incremental = true)
 	review_log_dispatch(sid, out)
 	if out.busy {
 		review_pending_enqueue(sid, h, c, tr.transcript_path)
@@ -4394,7 +4975,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 	// 1. Drain one queued closed-session review first.
 	if has_pending {
 		entry := review_pending_queue[0]
-		out := review_dispatch_internal(entry.session_id, entry.harness, entry.cwd, entry.transcript_path, dry_run = false)
+		out := review_dispatch_internal(entry.session_id, entry.harness, entry.cwd, entry.transcript_path, dry_run = false, incremental = true)
 		review_log_dispatch(entry.session_id, out)
 		if out.busy {
 			return
@@ -4407,10 +4988,10 @@ review_idle_tick :: proc(now := time.Time{}) {
 	// 2. Check open sessions that have been idle >= REVIEW_IDLE_TIMEOUT.
 	cur := now != {} ? now : time.now()
 	for sid_num, &tr in review_sessions {
-		if !review_track_is_due(tr) do continue
+		if !review_track_check_due(&tr) do continue
 		if tr.last_activity == {} || time.diff(tr.last_activity, cur) < REVIEW_IDLE_TIMEOUT do continue
 		sid := fmt.tprintf("%d", sid_num)
-		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false)
+		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false, incremental = true)
 		review_log_dispatch(sid, out)
 		if out.busy {
 			break
@@ -4440,7 +5021,7 @@ Review_Dispatch_Outcome :: struct {
 }
 
 @(private = "file")
-review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_path: string, dry_run: bool) -> (out: Review_Dispatch_Outcome) {
+review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_path: string, dry_run: bool, incremental := false) -> (out: Review_Dispatch_Outcome) {
 	out.dry_run = dry_run
 	if !state.settings.atlas_learns {
 		out.err = "Atlas learning is disabled (atlas_learns=false)"
@@ -4494,7 +5075,7 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 			out.err = fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, limit)
 			return out
 		}
-		lok, is_busy, lerr := review_jobs_launch_async(session_id, harness, project_cwd, transcript_path, prompt_file, limit)
+		lok, is_busy, lerr := review_jobs_launch_async(session_id, harness, project_cwd, transcript_path, prompt_file, limit, use_watermark = incremental)
 		if !lok {
 			out.busy = is_busy
 			if is_busy {

@@ -283,6 +283,72 @@ scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_
 	return strings.clone(base, allocator)
 }
 
+// Resolves `path` to its canonical git repository root for session consolidation:
+//   1. Calls `scope_canonical_project(path)` (which resolves symlinks and linked worktrees with commondir).
+//   2. Checks if `<canon>/.git` is a regular file containing `gitdir: <dir>` where `<dir>` contains
+//      `/.git/worktrees/<name>`, returning the parent of `/.git`.
+//   3. Fallback for deleted worktrees in history: if the path has a `<parent>/<repo>-worktrees/<slug>`
+//      segment, normalizes it to `<parent>/<repo>` (resolving `fs_real` when it exists on disk).
+scope_canonical_repo_root :: proc(path: string, allocator := context.temp_allocator) -> string {
+	canon := scope_canonical_project(path, context.temp_allocator)
+	if canon == "" do return ""
+
+	// 1. Live `.git` regular file pointing into `/.git/worktrees/<name>` (even without commondir).
+	cur := canon
+	for _ in 0 ..< SCOPE_GIT_WALK_MAX {
+		g := cur == "/" ? "/.git" : fmt.tprintf("%s/.git", cur)
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) == .OK {
+			if posix.S_ISREG(st.st_mode) {
+				if data, rok := scope_read_small_file(g, context.temp_allocator); rok {
+					line := scope_first_line(data)
+					if strings.has_prefix(line, "gitdir:") {
+						gd := strings.trim_space(line[len("gitdir:"):])
+						if gd != "" {
+							if !filepath.is_abs(gd) {
+								gd, _ = filepath.join({cur, gd}, context.temp_allocator)
+							}
+							gd_real := fs_real(gd)
+							if gd_real == "" {
+								gd_real, _ = filepath.clean(gd, context.temp_allocator)
+							}
+							gd_real = scope_trim_path(gd_real)
+							if wt_idx := strings.index(gd_real, "/.git/worktrees/"); wt_idx > 0 {
+								main_root := scope_trim_path(gd_real[:wt_idx])
+								if real := fs_real(main_root); real != "" {
+									main_root = scope_trim_path(real)
+								}
+								return strings.clone(main_root, allocator)
+							}
+						}
+					}
+				}
+			}
+			break
+		}
+		if cur == "/" do break
+		parent := scope_trim_path(filepath.dir(cur))
+		if parent == cur do break
+		cur = parent
+	}
+
+	// 2. Fallback for deleted worktrees already in history: `<parent>/<repo>-worktrees/<slug>`.
+	if idx := strings.index(canon, "-worktrees/"); idx > 0 && canon[idx - 1] != '/' {
+		after := canon[idx + len("-worktrees/"):]
+		if len(after) > 0 && after[0] != '/' {
+			cand := scope_trim_path(canon[:idx])
+			if cand != "" && cand != "/" {
+				if real := fs_real(cand); real != "" {
+					cand = scope_trim_path(real)
+				}
+				return strings.clone(cand, allocator)
+			}
+		}
+	}
+
+	return strings.clone(canon, allocator)
+}
+
 // ---- provider-stripped & thinking-stripped model matching ----
 
 @(private = "file")
@@ -314,7 +380,7 @@ scope_is_thinking_suffix :: proc(suf: string) -> bool {
 //   - strips thinking/Bedrock suffixes (`:low`, `:medium`, `:high`, `:max`, `:0`, etc.)
 scope_normalize_model :: proc(raw: string, allocator := context.temp_allocator) -> string {
 	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
-	if s == "" do return ""
+	if s == "" || s == "<synthetic>" do return ""
 
 	// 1. Strip slash provider prefix(es)
 	if slash := strings.last_index_byte(s, '/'); slash >= 0 {

@@ -2300,9 +2300,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   Deckhand also performs cluster-backed multi-session pattern synthesis (`synthesis_run`, local user
   only; also triggered automatically after background index sync at most once per 24 hours, or via
   **Check patterns** in the Atlas Inbox) over top recurring session clusters (`support >= 3` over
-  30 days, top 3 eligible clusters). Step 1 runs deterministically with zero LLM tokens, detecting
-  same-polarity user corrections or preferences recurring across at least 2 sampled sessions and
-  staging them directly as memory proposals (`"You said this in N sessions"`). Step 2 runs off the
+  30 days, top 3 eligible clusters). Step 1 runs deterministically with zero LLM tokens to detect
+  recurring same-polarity user corrections across sampled sessions as internal signals (raw
+  transcript text is never staged verbatim to the Inbox). Step 2 runs off the
   core thread on the shared review slot at lowest priority (never preempting a normal session
   review and capped at 30% of the rolling 24h review token budget), reading tail-only bounded
   transcript slices (at most 64 KiB header + 1 MiB tail for up to 3 recent sessions per cluster,

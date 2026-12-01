@@ -5,8 +5,8 @@ package core
 // Surfaces recurring cross-session patterns without hallucinating or burning tokens on sweeps:
 //   - Step 1 (Zero-LLM Recurring Correction Detector): Detects same-polarity user corrections/
 //     preferences recurring across >= 2 sampled sessions of a top cluster (via rule_token_overlap,
-//     shared >= 3 meaningful tokens) and stages directly as a memory proposal ("You said this in N
-//     sessions"), costing zero tokens.
+//     shared >= 3 meaningful tokens) as an internal signal without staging raw un-summarized
+//     transcript lines directly to the Inbox.
 //   - Step 2 (Off-Thread Cluster-Backed LLM Synthesis): For top eligible clusters (support >= 3
 //     over 30 days, top 3 clusters), builds tail-only bounded digests (<= 64 KB header + <= 1 MB
 //     tail per transcript, <= 3 transcripts, <= 2 KB digest per session, zero FTS5 queries) off
@@ -278,8 +278,8 @@ synth_build_session_digest_with_env :: proc(
 	d.title = strings.clone(review_sanitize_item(title, context.temp_allocator), allocator)
 	d.date_ts = date_ts
 	d.harness = strings.clone(eff_harness, allocator)
-	d.project_root = strings.clone(project_root, allocator)
-	d.model = strings.clone(model, allocator)
+	d.project_root = project_root != "" ? scope_canonical_repo_root(project_root, allocator) : ""
+	d.model = transcript_is_synthetic_model(model) ? "" : strings.clone(model, allocator)
 	d.user_corrections = make([dynamic]string, 0, SYNTH_DIGEST_MAX_PER_CAT, allocator)
 	d.fail_to_succeed = make([dynamic]string, 0, SYNTH_DIGEST_MAX_PER_CAT, allocator)
 	d.repeated_failing_cmds = make([dynamic]string, 0, SYNTH_DIGEST_MAX_PER_CAT, allocator)
@@ -292,7 +292,7 @@ synth_build_session_digest_with_env :: proc(
 	handle_user_text :: proc(d: ^Synth_Session_Digest, txt: string, alloc: runtime.Allocator) {
 		t := strings.trim_space(txt)
 		if t == "" do return
-		if review_has_untrusted_paste(t) || review_is_claude_boilerplate(t) || review_is_interrupt_text(t) {
+		if review_has_untrusted_paste(t) || review_is_interrupt_text(t) || transcript_is_automated_notice(t) {
 			return
 		}
 		if review_user_message_is_signal(t) {
@@ -347,6 +347,8 @@ synth_build_session_digest_with_env :: proc(
 		}
 	}
 
+	decided_sc := false
+	non_human_session := false
 	rest := raw
 	for len(rest) > 0 {
 		nl := strings.index_byte(rest, '\n')
@@ -361,6 +363,20 @@ synth_build_session_digest_with_env :: proc(
 
 		switch eff_harness {
 		case "claude":
+			if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
+				if !decided_sc {
+					decided_sc = true
+					if bool(sc) {
+						non_human_session = true
+						break
+					}
+				}
+				if bool(sc) do continue
+			}
+			if claude_line_is_non_human_session(o) {
+				non_human_session = true
+				break
+			}
 			msg, has_msg := o["message"].(json.Object)
 			if !has_msg do continue
 			switch typ {
@@ -522,6 +538,11 @@ synth_build_session_digest_with_env :: proc(
 				}
 			}
 		}
+		if non_human_session do break
+	}
+
+	if non_human_session {
+		return d, "non-human session skipped"
 	}
 
 	// Collect Repeated Failing Commands (commands that failed >= 2 times without succeeding).
@@ -927,7 +948,7 @@ synth_stage_memory_proposal :: proc(
 		return "", false, false, breason
 	}
 
-	def_projects := project_root != "" ? scope_canonical_project(project_root, context.temp_allocator) : ""
+	def_projects := project_root != "" ? scope_canonical_repo_root(project_root, context.temp_allocator) : ""
 	def_harnesses := scope_normalize_harness(harness)
 	def_models := scope_normalize_model(model, context.temp_allocator)
 	scope_key := proposal_scope_key(def_projects, def_harnesses, def_models, context.temp_allocator)
@@ -991,7 +1012,7 @@ synth_stage_skill_proposal :: proc(
 		}
 	}
 
-	def_projects := project_root != "" ? scope_canonical_project(project_root, context.temp_allocator) : ""
+	def_projects := project_root != "" ? scope_canonical_repo_root(project_root, context.temp_allocator) : ""
 	def_harnesses := scope_normalize_harness(harness)
 	def_models := scope_normalize_model(model, context.temp_allocator)
 	scope_key := proposal_scope_key(def_projects, def_harnesses, def_models, context.temp_allocator)
@@ -1339,20 +1360,9 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 
 	staged_ids := make([dynamic]string, 0, 8, context.temp_allocator)
 
-	// 1. Always stage Step 1 zero-LLM recurring corrections (even if LLM failed/budget-capped/disabled).
-	//    Only record newly staged IDs (!already_pending) in last_proposal_ids so pre-existing
-	//    proposals never block the 90-day all-dismissed cooldown.
-	for rc in ctx.recurring {
-		pid, already, ok, _ := synth_stage_memory_proposal(
-			ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
-			rc.text, "preference", rc.why,
-			rc.session_count, rc.session_labels[:],
-			context.temp_allocator,
-		)
-		if ok && pid != "" && !already {
-			append(&staged_ids, pid)
-		}
-	}
+	// 1. Step 1 recurring corrections are kept strictly as internal signals (never staged
+	//    verbatim as raw transcript text to pending-proposals.json). Only quote-grounded
+	//    Step 2 LLM synthesis proposals are staged to the Inbox.
 
 	// 2. If Step 2 LLM succeeded, parse + enforce Odin quote-grounding across >= 2 cited sessions.
 	if r.final_status == "ok" && strings.trim_space(r.stdout_raw) != "" {

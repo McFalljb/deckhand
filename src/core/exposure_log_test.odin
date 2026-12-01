@@ -128,9 +128,25 @@ exposure_log_bounded_rotation_keeps_recent_90d :: proc(t: ^testing.T) {
 	testing.expectf(t, serr == nil, "stat rotated log: %v", serr)
 	testing.expectf(t, fi.size <= exposure_log_max_bytes, "compacted file must stay <= %d bytes, got %d", exposure_log_max_bytes, fi.size)
 
-	// All >90d old entries were pruned; recent 90d entries are preserved!
+	// All >90d old entries were pruned from raw log; recent 90d entries are preserved!
 	stats_all, _ := exposure_log_stats(0, context.temp_allocator, now)
 	testing.expect(t, !("mem_old0000" in stats_all), "120d-old entry must be trimmed on compaction")
 	testing.expect(t, "mem_rec0000" in stats_all, "5d-old recent entry must be retained after compaction")
 	testing.expect(t, "mem_new0005" in stats_all, "latest entry must be retained after compaction")
+
+	// Compaction persisted exposure-summary.jsonl: cold reload from disk MUST preserve
+	// first_log_ts (120d ago) and every entry's last_seen timestamp, and warm reads do 0 disk reads!
+	testing.expect(t, os.is_file(exposure_summary_path(context.temp_allocator)), "exposure-summary.jsonl persisted on compaction")
+	exposure_log_invalidate_cache_for_test()
+	reads_before := exposure_log_disk_reads_for_test()
+	flt, seen := exposure_log_decay_snapshot(context.temp_allocator)
+	testing.expect_value(t, flt, now - 120 * 86400)
+	testing.expect_value(t, seen["mem_old0000"], now - 120 * 86400)
+	testing.expect_value(t, seen["mem_rec0000"], now - 5 * 86400)
+	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_before + 1)
+
+	// Subsequent warm calls perform ZERO disk reads.
+	_ = exposure_log_hits_cached(7, now)
+	_, _ = exposure_log_decay_snapshot(context.temp_allocator)
+	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_before + 1)
 }

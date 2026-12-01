@@ -435,21 +435,29 @@ curator_memory_line_is_pinned :: proc(line: string) -> bool {
 
 // Strictly read-only scan of memory/recall/{fact,lesson,preference,project}.md (O_NOFOLLOW)
 // for unlocked, unpinned entries aged >= 60 days with 0 exposures in the last 60 days.
+// Skips decay (returns 0 candidates with skipped_reason) until exposure telemetry has been
+// active for at least 60 days (first_log_ts > 0 && now - first_log_ts >= 60d).
 // NEVER touches USER.md, MEMORY.md, or locked entries, and never creates missing directories.
 @(private = "package")
 curator_scan_recall_decay_candidates :: proc(
 	now_ts: i64 = 0,
 	allocator := context.temp_allocator,
-) -> [dynamic]Curator_Recall_Decay_Candidate {
-	out := make([dynamic]Curator_Recall_Decay_Candidate, allocator)
+) -> (out: [dynamic]Curator_Recall_Decay_Candidate, skipped_reason: string) {
+	out = make([dynamic]Curator_Recall_Decay_Candidate, allocator)
 	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
 
-	mem_dir := memory_store_dir(context.temp_allocator)
-	if mem_dir == "" || memory_is_symlink_path(mem_dir) || !os.is_dir(mem_dir) do return out
-	recall_dir := fmt.tprintf("%s/recall", strings.trim_right(mem_dir, "/"))
-	if memory_is_symlink_path(recall_dir) || !os.is_dir(recall_dir) do return out
+	first_log_ts, last_seen := exposure_log_decay_snapshot(context.temp_allocator)
+	decay_secs := i64(CURATOR_RECALL_DECAY_DAYS) * 86400
+	if first_log_ts <= 0 || now - first_log_ts < decay_secs {
+		return out, "exposure log < 60d old"
+	}
 
-	exp_60, _ := exposure_log_stats(CURATOR_RECALL_DECAY_DAYS, context.temp_allocator, now)
+	mem_dir := memory_store_dir(context.temp_allocator)
+	if mem_dir == "" || memory_is_symlink_path(mem_dir) || !os.is_dir(mem_dir) do return out, ""
+	recall_dir := fmt.tprintf("%s/recall", strings.trim_right(mem_dir, "/"))
+	if memory_is_symlink_path(recall_dir) || !os.is_dir(recall_dir) do return out, ""
+
+	cutoff_60 := now - decay_secs
 	ledger_ts := ledger_memory_entry_last_ts(context.temp_allocator)
 
 	kinds := [4]string{"fact", "lesson", "preference", "project"}
@@ -464,20 +472,21 @@ curator_scan_recall_decay_candidates :: proc(
 			if !ok || e.id == "" do continue
 			if e.locked || curator_memory_line_is_pinned(ln) do continue
 
+			// Err on the side of keeping entries: when both ledger_ts and file_mtime exist,
+			// take max(ledger_ts, file_mtime) so manual edits or restored old mtimes never
+			// falsely age a fresh entry past 60 days.
 			ref_ts := file_mtime
 			if lts, has := ledger_ts[e.id]; has && lts > 0 {
-				ref_ts = lts
-				if file_mtime > 0 && file_mtime < ref_ts {
-					ref_ts = file_mtime
-				}
+				ref_ts = file_mtime > 0 ? max(lts, file_mtime) : lts
 			}
 			if ref_ts <= 0 do continue
 
 			age_days := int(max(now - ref_ts, 0) / 86400)
 			if age_days < CURATOR_RECALL_DECAY_DAYS do continue
 
-			exp := exp_60[e.id]
-			if exp.hits > 0 do continue
+			if seen_ts, was_seen := last_seen[e.id]; was_seen && seen_ts >= cutoff_60 {
+				continue
+			}
 
 			append(&out, Curator_Recall_Decay_Candidate{
 				id            = strings.clone(e.id, allocator),
@@ -494,7 +503,102 @@ curator_scan_recall_decay_candidates :: proc(
 		if a.rel_path != b.rel_path do return a.rel_path < b.rel_path
 		return a.id < b.id
 	})
-	return out
+	return out, ""
+}
+
+// Atomically batch-archives all eligible decayed Recall candidates per recall/<kind>.md file:
+// ONE atomic update to recall/<kind>.md + ONE ARCHIVE.md append + ONE paired ledger record
+// (who = "curator", link_pair = true), so a single Ledger_Undo restores EVERY archived entry
+// in that file cleanly. NEVER touches FORGOTTEN.md, locked/pinned entries, USER.md, or MEMORY.md.
+@(private = "file")
+curator_apply_recall_decay :: proc(cands: []Curator_Recall_Decay_Candidate) -> (archived_count: int) {
+	if len(cands) == 0 do return 0
+	raw_dir := memory_store_dir(context.temp_allocator)
+	if raw_dir == "" do return 0
+	mem_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return 0
+
+	today := memory_today_utc()
+	// Candidates are sorted by rel_path; process one contiguous per-file group at a time.
+	i := 0
+	for i < len(cands) {
+		rel := cands[i].rel_path
+		j := i + 1
+		for j < len(cands) && cands[j].rel_path == rel do j += 1
+		group := cands[i:j]
+		i = j
+
+		// Safety guard: strictly recall/{fact,lesson,preference,project}.md only.
+		kind := group[0].kind
+		if kind != "fact" && kind != "lesson" && kind != "preference" && kind != "project" do continue
+		abs_src := fmt.tprintf("%s/recall/%s.md", mem_dir, kind)
+		abs_arch := fmt.tprintf("%s/ARCHIVE.md", mem_dir)
+
+		sync.lock(&memory_write_mu)
+		batch := Memory_File_Batch{mem_dir = mem_dir, caller = Caller{kind = .Control}, link_pair = true}
+		src_ix, serr := memory_batch_load(&batch, rel, abs_src)
+		if serr != "" || !batch.files[src_ix].prev_exists {
+			sync.unlock(&memory_write_mu)
+			continue
+		}
+		arch_ix, aerr := memory_batch_load(&batch, "ARCHIVE.md", abs_arch)
+		if aerr != "" {
+			sync.unlock(&memory_write_mu)
+			continue
+		}
+
+		// Map expected CAS versions by id for this file group.
+		want_idx := make(map[string]int, len(group), context.temp_allocator)
+		for g, gi in group {
+			want_idx[g.id] = gi
+		}
+
+		kept_lines := make([dynamic]string, 0, len(batch.files[src_ix].lines), context.temp_allocator)
+		arch_lines := make([dynamic]string, 0, len(batch.files[arch_ix].lines) + len(group), context.temp_allocator)
+		for l in batch.files[arch_ix].lines do append(&arch_lines, l)
+
+		matched_group_ix := make([dynamic]int, 0, len(group), context.temp_allocator)
+		for ln in batch.files[src_ix].lines {
+			if e, ok := memory_parse_entry_line(ln); ok {
+				if gi, wanted := want_idx[e.id]; wanted && e.version == group[gi].version && !e.locked && !curator_memory_line_is_pinned(ln) {
+					append(&arch_lines, fmt.tprintf("%s (archived %s)", memory_format_entry(e), today))
+					append(&matched_group_ix, gi)
+					continue
+				}
+			}
+			append(&kept_lines, ln)
+		}
+
+		if len(matched_group_ix) == 0 {
+			sync.unlock(&memory_write_mu)
+			continue
+		}
+
+		arch_next := memory_join_lines(arch_lines[:])
+		src_next := memory_join_lines(kept_lines[:])
+		summary := ""
+		if len(matched_group_ix) == 1 {
+			summary = fmt.tprintf("archive ^%s (%s)", group[matched_group_ix[0]].id, rel)
+		} else {
+			summary = fmt.tprintf("archive %d decayed recall entries (%s)", len(matched_group_ix), rel)
+		}
+		reason := fmt.tprintf("curator recall decay: %d entries unused >= %dd with 0 exposures in 60d", len(matched_group_ix), CURATOR_RECALL_DECAY_DAYS)
+
+		// Crash-safe write order: ARCHIVE.md first, then recall/<kind>.md; paired undo links both.
+		memory_batch_mark_dirty(&batch, arch_ix, arch_next, fmt.tprintf("archive %d recall entries", len(matched_group_ix)), primary = false)
+		memory_batch_mark_dirty(&batch, src_ix, src_next, summary, primary = true)
+
+		cid, cerr := memory_batch_commit(&batch, "curator", reason)
+		sync.unlock(&memory_write_mu)
+		if cerr != "" do continue
+
+		for gi in matched_group_ix {
+			group[gi].archived = true
+			group[gi].change_id = cid
+			archived_count += 1
+		}
+	}
+	return archived_count
 }
 
 @(private = "file")
@@ -610,9 +714,11 @@ Curator_Report_Data :: struct {
 	mods:                    [dynamic]Curator_Mod_Row,
 	mod_archive_candidates:  int,
 	mods_archived_count:     int,
-	recall_decay_candidates: [dynamic]Curator_Recall_Decay_Candidate,
-	recall_archived_count:   int,
-	north_star:              North_Star_Metrics,
+	recall_decay_candidates:     [dynamic]Curator_Recall_Decay_Candidate,
+	recall_decay_skipped_reason: string,
+	recall_archival_paused:      bool,
+	recall_archived_count:       int,
+	north_star:                  North_Star_Metrics,
 	papercut_total:          int,
 	papercut_groups:         [dynamic]Papercut_Group,
 	high_undo_areas:         [dynamic]string,
@@ -798,28 +904,13 @@ curator_build_report :: proc(
 	}
 
 	// 2c. Recall-tier 60-day zero-exposure memory decay (unlocked/unpinned Recall entries only;
-	//     NEVER touches locked entries or USER.md / MEMORY.md).
-	rep.recall_decay_candidates = curator_scan_recall_decay_candidates(now, allocator)
+	//     skipped until exposure log has >= 60 days of history; NEVER touches locked entries or USER.md / MEMORY.md).
+	rep.recall_decay_candidates, rep.recall_decay_skipped_reason = curator_scan_recall_decay_candidates(now, allocator)
 	if do_apply {
-		for &cand in rep.recall_decay_candidates {
-			reason := fmt.tprintf("curator recall decay: unused for %d days (>= %d) with 0 exposures in 60d", cand.age_days, CURATOR_RECALL_DECAY_DAYS)
-			res, _ := memory_write_apply(Memory_Write{
-				op      = "archive",
-				id      = cand.id,
-				version = cand.version,
-				why     = reason,
-			}, Caller{kind = .Control}, ledger_who = "curator")
-			if res.ok {
-				cand.archived = true
-				rep.recall_archived_count += 1
-				if ro, rok := memory_parse_jsonl_object(res.data, context.temp_allocator); rok {
-					if cid_v, cok := ro["change_id"].(json.Integer); cok && cid_v > 0 {
-						cand.change_id = u64(cid_v)
-					} else if cid_f, cfok := ro["change_id"].(json.Float); cfok && cid_f > 0 {
-						cand.change_id = u64(cid_f)
-					}
-				}
-			}
+		if !atlas_learning_active() {
+			rep.recall_archival_paused = true
+		} else if len(rep.recall_decay_candidates) > 0 {
+			rep.recall_archived_count = curator_apply_recall_decay(rep.recall_decay_candidates[:])
 		}
 	}
 
@@ -934,7 +1025,13 @@ curator_build_report :: proc(
 	}
 
 	strings.write_string(&mb, "\n## Recall Decay Candidates\n")
-	if len(rep.recall_decay_candidates) == 0 {
+	strings.write_string(&mb, "_Recall exposure tracking covers memory_recall hits._\n")
+	if rep.recall_archival_paused {
+		strings.write_string(&mb, "_Recall decay archival skipped: Atlas learning is off or paused._\n")
+	}
+	if rep.recall_decay_skipped_reason != "" {
+		fmt.sbprintf(&mb, "- Skipped (%s).\n", rep.recall_decay_skipped_reason)
+	} else if len(rep.recall_decay_candidates) == 0 {
 		strings.write_string(&mb, "- None.\n")
 	} else {
 		for cand in rep.recall_decay_candidates {
@@ -1023,8 +1120,15 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 		strings.write_string(&b, `,"reason":`); json_quote(&b, cand.reason)
 		fmt.sbprintf(&b, `,"days_uncited":%d}}`, cand.days_uncited)
 	}
-	fmt.sbprintf(&b, `],"recall_decay":{{"candidates":%d,"archived":%d,"items":[`,
+	fmt.sbprintf(&b, `],"recall_decay":{{"candidates":%d,"archived":%d`,
 		len(rep.recall_decay_candidates), rep.recall_archived_count)
+	if rep.recall_decay_skipped_reason != "" {
+		strings.write_string(&b, `,"skipped_reason":`); json_quote(&b, rep.recall_decay_skipped_reason)
+	}
+	if rep.recall_archival_paused {
+		strings.write_string(&b, `,"archival_paused":true`)
+	}
+	strings.write_string(&b, `,"items":[`)
 	for cand, i in rep.recall_decay_candidates {
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"id":`); json_quote(&b, cand.id)

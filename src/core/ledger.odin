@@ -1615,7 +1615,7 @@ ledger_has_entry :: proc(id: string) -> bool {
 }
 
 // Counts recorded ledger changes of `kind` within the last `window_secs` seconds.
-// When `exclude_user` is true, excludes changes whose `who` is "user" or "baseline".
+// When `exclude_user` is true, excludes changes whose `who` is "user", "baseline", or "curator".
 @(private = "package")
 ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude_user := true) -> int {
 	now := time.now()._nsec / 1_000_000_000
@@ -1626,7 +1626,7 @@ ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude
 	n := 0
 	for ch in ledger_store.data.changes {
 		if ch.kind != kind || ch.action != .Recorded || ch.ts < cutoff do continue
-		if exclude_user && (ch.who == "user" || ch.who == "baseline") do continue
+		if exclude_user && (ch.who == "user" || ch.who == "baseline" || ch.who == "curator") do continue
 		if kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" || ch.entry_id == "memory:FORGOTTEN.md" || strings.has_prefix(ch.diff_summary, "aux:")) do continue
 		n += 1
 	}

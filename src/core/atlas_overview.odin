@@ -8,11 +8,103 @@ package core
 //   returns a single compact JSON snapshot of pending approval counts, 24h review token budget,
 //   7-day review & mod undo circuit breakers, memory index stats, and existing quick-open paths.
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
+import "core:time"
 
 Atlas_Overview :: struct {}
+
+@(private = "file")
+Atlas_North_Star_Cache :: struct {
+	mu:            sync.Mutex,
+	valid:         bool,
+	data_dir:      string, // heap
+	notes_root:    string, // heap
+	mem_sync_gen:  u64,
+	exp_gen:       u64,
+	day:           i64,
+	w7:            North_Star_Window,
+	recall_hits:   int,
+	decay_count:   int,
+	recomputes:    int,
+}
+
+@(private = "file")
+atlas_ns_cache: Atlas_North_Star_Cache
+
+@(private = "package")
+atlas_north_star_cache_reset :: proc() {
+	heap := runtime.heap_allocator()
+	sync.lock(&atlas_ns_cache.mu)
+	defer sync.unlock(&atlas_ns_cache.mu)
+	delete(atlas_ns_cache.data_dir, heap)
+	delete(atlas_ns_cache.notes_root, heap)
+	atlas_ns_cache.data_dir = ""
+	atlas_ns_cache.notes_root = ""
+	atlas_ns_cache.valid = false
+	atlas_ns_cache.recomputes = 0
+}
+
+@(private = "package")
+atlas_north_star_recomputes_for_test :: proc() -> int {
+	sync.lock(&atlas_ns_cache.mu)
+	defer sync.unlock(&atlas_ns_cache.mu)
+	return atlas_ns_cache.recomputes
+}
+
+@(private = "file")
+atlas_north_star_read_cached :: proc(
+	notes_root: string,
+) -> (w7: North_Star_Window, recall_hits_7d: int, decay_count: int) {
+	now := time.now()._nsec / 1_000_000_000
+	day := now / 86400
+	ddir := skills_metrics_dir(context.temp_allocator)
+	mgen := memory_sync_completed_gen()
+	egen := exposure_log_gen()
+
+	sync.lock(&atlas_ns_cache.mu)
+	if atlas_ns_cache.valid &&
+		atlas_ns_cache.data_dir == ddir &&
+		atlas_ns_cache.notes_root == notes_root &&
+		atlas_ns_cache.mem_sync_gen == mgen &&
+		atlas_ns_cache.exp_gen == egen &&
+		atlas_ns_cache.day == day {
+		w7 = atlas_ns_cache.w7
+		recall_hits_7d = atlas_ns_cache.recall_hits
+		decay_count = atlas_ns_cache.decay_count
+		sync.unlock(&atlas_ns_cache.mu)
+		return
+	}
+	sync.unlock(&atlas_ns_cache.mu)
+
+	// Recompute only when memory_sync_gen, exposure_log_gen, dirs, or day changed.
+	// Uses O(1) warm in-memory exposure cache (ZERO JSONL file reads when warm).
+	w7, _ = curator_query_north_star_sessions(now)
+	recall_hits_7d = exposure_log_hits_cached(7, now)
+	cands, _ := curator_scan_recall_decay_candidates(now, context.temp_allocator)
+	decay_count = len(cands)
+	egen_after := exposure_log_gen()
+
+	heap := runtime.heap_allocator()
+	sync.lock(&atlas_ns_cache.mu)
+	delete(atlas_ns_cache.data_dir, heap)
+	delete(atlas_ns_cache.notes_root, heap)
+	atlas_ns_cache.data_dir = strings.clone(ddir, heap)
+	atlas_ns_cache.notes_root = strings.clone(notes_root, heap)
+	atlas_ns_cache.mem_sync_gen = mgen
+	atlas_ns_cache.exp_gen = egen_after
+	atlas_ns_cache.day = day
+	atlas_ns_cache.w7 = w7
+	atlas_ns_cache.recall_hits = recall_hits_7d
+	atlas_ns_cache.decay_count = decay_count
+	atlas_ns_cache.valid = true
+	atlas_ns_cache.recomputes += 1
+	sync.unlock(&atlas_ns_cache.mu)
+	return
+}
 
 // Syncs state.atlas_pending, state.memory_indexing, and state.memory_sync_gen from in-memory state only (zero disk I/O).
 atlas_live_state_sync :: proc() {
@@ -56,11 +148,9 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	rev_cb := review_check_circuit_breaker(apply_pause = false)
 	mod_cb := mod_check_circuit_breaker(apply_pause = false)
 	synth_last_ts, synth_eligible, synth_active := synth_overview_stats()
-	ns_w7, _ := curator_query_north_star_sessions()
-	_, recall_hits_7d := exposure_log_stats(7, context.temp_allocator)
-	decay_cands := curator_scan_recall_decay_candidates(0, context.temp_allocator)
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
+	ns_w7, recall_hits_7d, decay_cand_count := atlas_north_star_read_cached(notes_root)
 	user_md := ""
 	memory_md := ""
 	forgotten_md := ""
@@ -87,7 +177,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	fmt.sbprintf(&b, `,"memory":{{"indexing":%v,"docs":%d,"chunks":%d,"db_bytes":%d}}`,
 		indexing, docs, chunks, db_bytes)
 	fmt.sbprintf(&b, `,"north_star":{{"sessions_7d":%d,"err_streak_pct_7d":%.2f,"retry_streak_pct_7d":%.2f,"interrupts_per_session_7d":%.4f,"recall_hits_7d":%d,"recall_decay_candidates":%d}}`,
-		ns_w7.sessions, ns_w7.err_streak_pct, ns_w7.retry_streak_pct, ns_w7.interrupts_per_session, recall_hits_7d, len(decay_cands))
+		ns_w7.sessions, ns_w7.err_streak_pct, ns_w7.retry_streak_pct, ns_w7.interrupts_per_session, recall_hits_7d, decay_cand_count)
 	fmt.sbprintf(&b, `,"synthesis_last_ts":%d,"synthesis_eligible_clusters":%d,"synthesis_active":%v`,
 		synth_last_ts, synth_eligible, synth_active)
 	strings.write_string(&b, `,"paths":{"user_md":`)

@@ -168,6 +168,125 @@ rejection_is_blocked :: proc(signature, target_surface, scope_key: string) -> (b
 	return false, ""
 }
 
+// Normalized token containment: shared / min(len(a), len(b)).
+// Guards against single-token noise against multi-token phrases while still allowing 1-of-1 exact matches.
+@(private = "package")
+review_token_containment :: proc(a, b: []string) -> f64 {
+	if len(a) == 0 || len(b) == 0 do return 0
+	shared := 0
+	for ta in a {
+		for tb in b {
+			if ta == tb {
+				shared += 1
+				break
+			}
+		}
+	}
+	if shared == 0 do return 0
+	min_len := min(len(a), len(b))
+	if min_len == 1 && (len(a) > 1 || len(b) > 1) do return 0
+	if min_len >= 2 && shared < 2 do return 0
+	return f64(shared) / f64(min_len)
+}
+
+// Extracts polarity (-1 negative, +1 positive, 0 neutral) and meaningful non-stopword body tokens.
+// Directive prefixes are stripped via rule_extract_directive; negation keywords in neutral lines
+// (e.g. "banned", "forbidden", "prohibited") also yield negative polarity so contradictions never
+// match or consolidate with positive/neutral statements.
+@(private = "package")
+review_extract_polarity_and_tokens :: proc(text: string, allocator := context.temp_allocator) -> (pol: int, body_tokens: []string) {
+	norm := rule_normalize_line(text, context.temp_allocator)
+	if norm == "" do return 0, nil
+	p, body := rule_extract_directive(norm, allocator)
+	if p != 0 {
+		return p, body
+	}
+	toks := rule_tokenize(norm, drop_stop = true, allocator = context.temp_allocator)
+	if len(toks) == 0 do return 0, nil
+	has_neg := false
+	for tok in toks {
+		switch tok {
+		case "never", "avoid", "forbid", "forbidden", "banned", "prohibited", "disallow", "disallowed", "dont", "don't":
+			has_neg = true
+		}
+	}
+	out := make([dynamic]string, 0, len(toks), allocator)
+	for tok in toks {
+		if has_neg {
+			switch tok {
+			case "never", "avoid", "forbid", "forbidden", "banned", "prohibited", "disallow", "disallowed", "dont", "don't":
+				continue
+			}
+		}
+		append(&out, strings.clone(tok, allocator))
+	}
+	return has_neg ? -1 : 0, out[:]
+}
+
+// Scope-insensitive dismissal gate for end-of-session review proposals:
+// 1) Matches entries in rejected-proposals.json with the same target_surface by exact signature (ignoring scope_key).
+// 2) Matches same-surface rejected-proposals.json summaries with identical polarity, shared >= 3, and Jaccard >= 0.50.
+// 3) For target_surface == "memory", matches FORGOTTEN.md entries by exact fingerprint or identical polarity with
+//    shared >= 3 and Jaccard >= 0.50.
+// Returns (false, "", err) on storage/read error so callers fail closed.
+rejection_is_blocked_any_scope :: proc(signature, target_surface, candidate_text: string) -> (blocked: bool, reason: string, err: string) {
+	if target_surface == "" do return false, "", ""
+	cand_pol, cand_tokens := review_extract_polarity_and_tokens(candidate_text, context.temp_allocator)
+
+	sync.lock(&rejection_mu)
+	entries, lerr := rejection_store_load_locked(context.temp_allocator)
+	sync.unlock(&rejection_mu)
+	if lerr != "" do return false, "", lerr
+
+	for e in entries {
+		if e.target_surface != target_surface do continue
+		if signature != "" && e.signature == signature {
+			return true, "suppressed by user rejection store (exact signature)", ""
+		}
+		if len(cand_tokens) >= 3 && e.summary != "" {
+			rej_pol, rej_tokens := review_extract_polarity_and_tokens(e.summary, context.temp_allocator)
+			if cand_pol != rej_pol do continue
+			shared, jacc := rule_token_overlap(cand_tokens, rej_tokens)
+			if shared >= 3 && jacc >= 0.50 {
+				return true, "suppressed by user rejection store (similar dismissed proposal)", ""
+			}
+		}
+	}
+
+	// Check FORGOTTEN.md for memory proposals only (fail closed on unreadable/symlinked file).
+	if target_surface == "memory" {
+		if mem_dir := memory_store_dir(); mem_dir != "" && strings.trim_space(candidate_text) != "" {
+			fpath := fmt.tprintf("%s/FORGOTTEN.md", mem_dir)
+			raw, exists, rerr := memory_read_text_nofollow(fpath, context.temp_allocator)
+			if rerr != "" {
+				return false, "", fmt.tprintf("cannot read FORGOTTEN.md (%s)", rerr)
+			}
+			if exists && raw != "" {
+				cand_clean := strings.to_lower(memory_clean_single_line(candidate_text), context.temp_allocator)
+				for line in strings.split_lines(raw, context.temp_allocator) {
+					lt := strings.trim_space(line)
+					if lt == "" || strings.has_prefix(lt, "#") do continue
+					term := memory_forgotten_line_fingerprint(lt)
+					if len(term) < 3 do continue
+					if cand_clean == term {
+						return true, fmt.tprintf("suppressed by FORGOTTEN.md (%s)", term), ""
+					}
+					if len(cand_tokens) >= 3 {
+						term_pol, term_tokens := review_extract_polarity_and_tokens(term, context.temp_allocator)
+						if cand_pol != term_pol do continue
+						shared, jacc := rule_token_overlap(cand_tokens, term_tokens)
+						if shared >= 3 && jacc >= 0.50 {
+							return true, fmt.tprintf("suppressed by FORGOTTEN.md (%s)", term), ""
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return false, "", ""
+}
+
 // Records a rejected proposal pattern (deduplicating by signature + target_surface + scope_key,
 // bounded to REJECTION_STORE_MAX_ENTRIES by evicting oldest entries).
 rejection_record :: proc(signature, target_surface, scope_key, summary, reason: string, allocator := context.temp_allocator) -> (entry: Rejection_Entry, ok: bool, err: string) {

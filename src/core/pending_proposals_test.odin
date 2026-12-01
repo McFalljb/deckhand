@@ -539,3 +539,347 @@ pending_proposals_all_projects_scope_and_undo_attribution :: proc(t: ^testing.T)
 	testing.expect_value(t, tot_after_user, 1)
 	testing.expect_value(t, rev_after_user, 1)
 }
+
+@(test)
+pending_proposals_new_fields_roundtrip_consolidation_and_loaded_approve :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-prop-pr2-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	notes_d := fmt.tprintf("%s/notes", root)
+	_ = os.make_directory_all(data_d)
+	_ = os.make_directory_all(fmt.tprintf("%s/memory/recall", notes_d))
+
+	old_home_root := home_root
+	old_home_dir := state.settings.home_dir
+	old_learns := state.settings.atlas_learns
+	old_paused := state.settings.learning_paused
+	defer {
+		home_root = old_home_root
+		state.settings.home_dir = old_home_dir
+		state.settings.atlas_learns = old_learns
+		state.settings.learning_paused = old_paused
+		ledger_reset("")
+		_ = pending_proposals_refresh()
+	}
+
+	home_root = data_d
+	state.settings.home_dir = notes_d
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = false
+	ledger_reset(data_d)
+	_ = pending_proposals_refresh()
+
+	ui := Caller{kind = .UI}
+
+	// 1. Round-trip persistence of all new Pending_Proposal fields.
+	pid1, already1, serr1 := pending_proposals_stage(Pending_Proposal{
+		kind            = "memory",
+		signature       = proposal_memory_signature("preference", "Always run odin test before committing changes"),
+		scope_key       = "",
+		session_id      = "s1",
+		summary         = "Always run odin test before committing changes",
+		why             = "avoid regressions",
+		mem_text        = "Always run odin test before committing changes",
+		mem_kind        = "preference",
+		mem_target      = "user",
+		supersedes_id   = "mem_12345678",
+		suggested_scope = "global",
+		seen_sessions   = 2,
+		similar_to      = "Similar to a line already in USER.md: run tests",
+		conflict_note   = "Conflicts with existing line in AGENTS.md: skip tests",
+	})
+	if !testing.expectf(t, serr1 == "" && !already1, "stage 1: %s", serr1) do return
+
+	ls1 := run_command(Proposal_List{}, ui)
+	if !testing.expectf(t, ls1.ok, "proposal_list 1: %s", ls1.error) do return
+	lv1, ljerr1 := jg.parse_string(ls1.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, ljerr1 == nil, "parse proposal_list 1") do return
+	p0 := lv1.(json.Object)["proposals"].(json.Array)[0].(json.Object)
+	testing.expect_value(t, string(p0["mem_target"].(json.String)), "user")
+	testing.expect_value(t, string(p0["supersedes_id"].(json.String)), "mem_12345678")
+	testing.expect_value(t, string(p0["suggested_scope"].(json.String)), "global")
+	testing.expect_value(t, int(p0["seen_sessions"].(json.Integer)), 2)
+	testing.expect_value(t, string(p0["similar_to"].(json.String)), "Similar to a line already in USER.md: run tests")
+	testing.expect_value(t, string(p0["conflict_note"].(json.String)), "Conflicts with existing line in AGENTS.md: skip tests")
+
+	// 2. Same-polarity near-duplicate increments seen_sessions instead of duplicating.
+	pid_dup, already_dup, serr_dup := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("preference", "Always run odin test before committing code"),
+		scope_key  = "",
+		session_id = "s2",
+		summary    = "Always run odin test before committing code",
+		why        = "seen again",
+		mem_text   = "Always run odin test before committing code",
+		mem_kind   = "preference",
+	})
+	testing.expectf(t, serr_dup == "" && already_dup && pid_dup == pid1, "near-dup must consolidate into %s (got %s, already=%v, err=%s)", pid1, pid_dup, already_dup, serr_dup)
+	testing.expect_value(t, pending_proposals_count_fast(), 1)
+
+	ls2 := run_command(Proposal_List{}, ui)
+	lv2, _ := jg.parse_string(ls2.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	testing.expect_value(t, int(lv2.(json.Object)["proposals"].(json.Array)[0].(json.Object)["seen_sessions"].(json.Integer)), 3)
+
+	// Opposite polarity must NOT consolidate.
+	pid_opp, already_opp, serr_opp := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("preference", "Never run odin test before committing changes"),
+		scope_key  = "",
+		session_id = "s3",
+		summary    = "Never run odin test before committing changes",
+		why        = "opposite",
+		mem_text   = "Never run odin test before committing changes",
+		mem_kind   = "preference",
+	})
+	testing.expectf(t, serr_opp == "" && !already_opp && pid_opp != pid1, "opposite polarity must not consolidate")
+	testing.expect_value(t, pending_proposals_count_fast(), 2)
+
+	// Approving pid1 whose supersedes_id does not exist fails cleanly and keeps proposal pending.
+	ap_missing := run_command(Proposal_Approve{id = pid1}, ui)
+	testing.expect(t, !ap_missing.ok && strings.contains(ap_missing.error, "no longer exists"), ap_missing.error)
+
+	// 3. Approve with target="loaded" (preference -> USER.md), then approve a superseding proposal.
+	pid_add, _, serr_add := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("preference", "Prefer short commit messages under 60 chars"),
+		scope_key  = "",
+		session_id = "s4",
+		summary    = "Prefer short commit messages under 60 chars",
+		why        = "user pref",
+		mem_text   = "Prefer short commit messages under 60 chars",
+		mem_kind   = "preference",
+		mem_target = "recall",
+	})
+	if !testing.expectf(t, serr_add == "", "stage add: %s", serr_add) do return
+
+	ap_loaded := run_command(Proposal_Approve{id = pid_add, target = "loaded"}, ui)
+	if !testing.expectf(t, ap_loaded.ok, "approve target=loaded failed: %s", ap_loaded.error) do return
+	user_raw1, uerr1 := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_d), context.temp_allocator)
+	testing.expect(t, uerr1 == nil && strings.contains(string(user_raw1), "Prefer short commit messages under 60 chars"), string(user_raw1))
+
+	// Extract created ^mem_... id from USER.md.
+	created_id := ""
+	for line in strings.split_lines(string(user_raw1), context.temp_allocator) {
+		if e, ok := memory_parse_entry_line(line); ok {
+			created_id = e.id
+			break
+		}
+	}
+	if !testing.expect(t, created_id != "", "must find created id in USER.md") do return
+
+	// Stage and approve a superseding proposal targeting Loaded USER.md.
+	pid_sup, _, serr_sup := pending_proposals_stage(Pending_Proposal{
+		kind          = "memory",
+		signature     = proposal_memory_signature("preference", "Prefer imperative commit subjects under 50 chars"),
+		scope_key     = "",
+		session_id    = "s5",
+		summary       = "Prefer imperative commit subjects under 50 chars",
+		why           = "refined preference",
+		mem_text      = "Prefer imperative commit subjects under 50 chars",
+		mem_kind      = "preference",
+		mem_target    = "user",
+		supersedes_id = created_id,
+	})
+	if !testing.expectf(t, serr_sup == "", "stage sup: %s", serr_sup) do return
+
+	ap_sup := run_command(Proposal_Approve{id = pid_sup}, ui)
+	if !testing.expectf(t, ap_sup.ok, "approve supersede failed: %s", ap_sup.error) do return
+	user_raw2, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_d), context.temp_allocator)
+	testing.expect(t, strings.contains(string(user_raw2), "Prefer imperative commit subjects under 50 chars"), string(user_raw2))
+	testing.expect(t, !strings.contains(string(user_raw2), "Prefer short commit messages under 60 chars"), "old entry must be replaced in USER.md")
+	arch_raw, aerr := os.read_entire_file(fmt.tprintf("%s/memory/ARCHIVE.md", notes_d), context.temp_allocator)
+	testing.expect(t, aerr == nil && strings.contains(string(arch_raw), created_id), "superseded entry must be archived in ARCHIVE.md")
+
+	// 4. Honest cap refusal when USER.md is full (must NOT silently dump to Recall).
+	filler := strings.repeat("x", 1420, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/memory/USER.md", notes_d), transmute([]u8)fmt.tprintf("- [kind:preference v:1 src:user] %s <!-- ^mem_aaaa1111 -->\n", filler))
+
+	pid_full, _, serr_full := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("preference", "Prefer explicit error messages when memory files are at capacity"),
+		scope_key  = "",
+		session_id = "s6",
+		summary    = "Prefer explicit error messages when memory files are at capacity",
+		why        = "cap test",
+		mem_text   = "Prefer explicit error messages when memory files are at capacity",
+		mem_kind   = "preference",
+		mem_target = "user",
+	})
+	if !testing.expectf(t, serr_full == "", "stage full: %s", serr_full) do return
+
+	ap_full := run_command(Proposal_Approve{id = pid_full, target = "loaded"}, ui)
+	testing.expectf(t, !ap_full.ok && strings.contains(ap_full.error, "capacity"), "full USER.md must fail honestly with capacity message (got ok=%v err=%q)", ap_full.ok, ap_full.error)
+
+	// Confirm it was NOT silently dumped to recall/preference.md.
+	rec_pref, rperr := os.read_entire_file(fmt.tprintf("%s/memory/recall/preference.md", notes_d), context.temp_allocator)
+	testing.expect(t, rperr != nil || !strings.contains(string(rec_pref), "explicit error messages when memory files are at capacity"), "must not silently route to Recall on explicit Loaded cap failure")
+
+	// 5. P1 #1: Superseding a locked Loaded entry or wrong-file target MUST be refused.
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/memory/USER.md", notes_d),
+		transmute([]u8)string("- [kind:preference v:1 src:user locked] Never disable strict lint checks <!-- ^mem_11112222 -->\n- [kind:preference v:1 src:user] Prefer concise diffs <!-- ^mem_33334444 -->\n"),
+	)
+	pid_lock_sup, _, _ := pending_proposals_stage(Pending_Proposal{
+		kind          = "memory",
+		signature     = proposal_memory_signature("preference", "Relax strict lint checks for drafts"),
+		scope_key     = "",
+		session_id    = "s7",
+		summary       = "Relax strict lint checks for drafts",
+		mem_text      = "Relax strict lint checks for drafts",
+		mem_kind      = "preference",
+		mem_target    = "user",
+		supersedes_id = "mem_11112222",
+	})
+	ap_lock := run_command(Proposal_Approve{id = pid_lock_sup}, ui)
+	testing.expectf(t, !ap_lock.ok && strings.contains(ap_lock.error, "locked"), "superseding locked entry must fail (got ok=%v err=%q)", ap_lock.ok, ap_lock.error)
+	user_after_lock, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_d), context.temp_allocator)
+	testing.expect(t, strings.contains(string(user_after_lock), "Never disable strict lint checks"), "locked USER.md entry must remain untouched")
+
+	// Wrong-file target: supersedes_id lives in USER.md, approving with target="memory" MUST be refused.
+	pid_wrong_tgt, _, _ := pending_proposals_stage(Pending_Proposal{
+		kind          = "memory",
+		signature     = proposal_memory_signature("fact", "Prefer minimal unified diffs everywhere"),
+		scope_key     = "",
+		session_id    = "s8",
+		summary       = "Prefer minimal unified diffs everywhere",
+		mem_text      = "Prefer minimal unified diffs everywhere",
+		mem_kind      = "fact",
+		mem_target    = "memory",
+		supersedes_id = "mem_33334444",
+	})
+	ap_wrong := run_command(Proposal_Approve{id = pid_wrong_tgt, target = "memory"}, ui)
+	testing.expectf(t, !ap_wrong.ok && strings.contains(ap_wrong.error, "cannot supersede"), "cross-file supersede must fail (got ok=%v err=%q)", ap_wrong.ok, ap_wrong.error)
+	user_after_wrong, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_d), context.temp_allocator)
+	testing.expect(t, strings.contains(string(user_after_wrong), "Prefer concise diffs"), "USER.md entry must remain untouched on cross-file supersede refusal")
+
+	// 6. P2 #3: Atomic no-overflow-reroute on Loaded supersede with inherited project:deckhand tag.
+	//    Set up USER.md near 1500 chars with a project:deckhand entry; approve a supersede with
+	//    scope_projects="*" (proj_tag == "") whose new text only exceeds 1500 when project:deckhand
+	//    is inherited. Must refuse cleanly and leave old entry intact (not archived, not in Recall).
+	pad_base := strings.repeat("a", 1360, context.temp_allocator)
+	near_cap_user := fmt.tprintf(
+		"- [kind:preference v:1 src:user] %s <!-- ^mem_55556666 -->\n- [kind:preference v:1 src:user project:deckhand] short old text <!-- ^mem_77778888 -->\n",
+		pad_base,
+	)
+	_ = os.write_entire_file(fmt.tprintf("%s/memory/USER.md", notes_d), transmute([]u8)near_cap_user)
+	_ = os.write_entire_file(fmt.tprintf("%s/memory/ARCHIVE.md", notes_d), transmute([]u8)string("# Archive\n"))
+	_ = os.remove(fmt.tprintf("%s/memory/recall/preference.md", notes_d))
+
+	// New text chosen so line fits WITHOUT " project:deckhand" (17 chars) but exceeds 1500 WITH it.
+	rem := MEMORY_USER_CAP - len(pad_base) - len("- [kind:preference v:1 src:user]  <!-- ^mem_55556666 -->\n") - len("- [kind:preference v:1 src:job]  <!-- ^mem_00000000 -->\n")
+	// Make text length = rem - 5 (fits without project:deckhand, overflows by +12 chars WITH project:deckhand).
+	tight_text := strings.repeat("b", max(10, rem - 5), context.temp_allocator)
+	pid_inh, _, _ := pending_proposals_stage(Pending_Proposal{
+		kind          = "memory",
+		signature     = proposal_memory_signature("preference", tight_text),
+		scope_key     = "",
+		session_id    = "s9",
+		summary       = "tight supersede test",
+		mem_text      = tight_text,
+		mem_kind      = "preference",
+		mem_target    = "user",
+		supersedes_id = "mem_77778888",
+	})
+	ap_inh := run_command(Proposal_Approve{id = pid_inh, scope_projects = "*", target = "user"}, ui)
+	testing.expectf(t, !ap_inh.ok && strings.contains(ap_inh.error, "capacity"), "inherited-project overflow on supersede must refuse (got ok=%v err=%q)", ap_inh.ok, ap_inh.error)
+	user_after_inh, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_d), context.temp_allocator)
+	testing.expect(t, strings.contains(string(user_after_inh), "mem_77778888"), "old entry must remain intact in USER.md")
+	arch_after_inh, _ := os.read_entire_file(fmt.tprintf("%s/memory/ARCHIVE.md", notes_d), context.temp_allocator)
+	testing.expect(t, !strings.contains(string(arch_after_inh), "mem_77778888"), "old entry must NOT be archived on refused supersede")
+	rec_after_inh, rierr := os.read_entire_file(fmt.tprintf("%s/memory/recall/preference.md", notes_d), context.temp_allocator)
+	testing.expect(t, rierr != nil || !strings.contains(string(rec_after_inh), tight_text), "refused supersede must NOT silently reroute to Recall")
+}
+
+@(test)
+pending_proposals_consolidation_guards_and_seen_session_dedup :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-prop-cons-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	_ = os.make_directory_all(data_d)
+
+	old_home_root := home_root
+	defer {
+		home_root = old_home_root
+		_ = pending_proposals_refresh()
+	}
+	home_root = data_d
+	_ = pending_proposals_refresh()
+
+	ui := Caller{kind = .UI}
+	scope_a := proposal_scope_key("/proj/alpha", "pi", "claude-sonnet-4")
+	scope_b := proposal_scope_key("/proj/beta", "pi", "claude-sonnet-4")
+
+	// 1. Same session reviewed twice (exact signature AND near-duplicate) keeps seen_sessions == 1.
+	pid_a, al1, e1 := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("lesson", "Run ./build.sh test before opening a pull request"),
+		scope_key  = scope_a,
+		session_id = "sess-same",
+		summary    = "Run ./build.sh test before opening a pull request",
+		mem_text   = "Run ./build.sh test before opening a pull request",
+		mem_kind   = "lesson",
+	})
+	testing.expectf(t, e1 == "" && !al1, "stage 1: %s", e1)
+
+	_, al2, _ := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("lesson", "Run ./build.sh test before opening a pull request"),
+		scope_key  = scope_a,
+		session_id = "sess-same",
+		summary    = "Run ./build.sh test before opening a pull request",
+		mem_text   = "Run ./build.sh test before opening a pull request",
+		mem_kind   = "lesson",
+	})
+	testing.expect(t, al2, "exact repeat in same session must return already=true")
+
+	_, al3, _ := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("lesson", "Run ./build.sh test before opening pull requests"),
+		scope_key  = scope_a,
+		session_id = "sess-same",
+		summary    = "Run ./build.sh test before opening pull requests",
+		mem_text   = "Run ./build.sh test before opening pull requests",
+		mem_kind   = "lesson",
+	})
+	testing.expect(t, al3, "near-dup in same session must consolidate")
+
+	ls := run_command(Proposal_List{}, ui)
+	lv, _ := jg.parse_string(ls.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	p_arr := lv.(json.Object)["proposals"].(json.Array)
+	testing.expect_value(t, len(p_arr), 1)
+	testing.expect_value(t, int(p_arr[0].(json.Object)["seen_sessions"].(json.Integer)), 1)
+
+	// 2. Different project scope_key must NOT merge into project A.
+	pid_b, al_b, _ := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("lesson", "Run ./build.sh test before opening pull requests"),
+		scope_key  = scope_b,
+		session_id = "sess-other",
+		summary    = "Run ./build.sh test before opening pull requests",
+		mem_text   = "Run ./build.sh test before opening pull requests",
+		mem_kind   = "lesson",
+	})
+	testing.expect(t, !al_b && pid_b != pid_a, "different scope_key must NOT merge")
+
+	// 3. Short/different command ("Run npm test") must NOT merge into "Run ./build.sh test before opening a pull request".
+	pid_npm, al_npm, _ := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("lesson", "Run npm test"),
+		scope_key  = scope_a,
+		session_id = "sess-other-2",
+		summary    = "Run npm test",
+		mem_text   = "Run npm test",
+		mem_kind   = "lesson",
+	})
+	testing.expect(t, !al_npm && pid_npm != pid_a, "Run npm test must NOT merge into build.sh test")
+
+	// 4. Contradiction (negation word "banned") must NOT merge into positive/neutral card.
+	pid_ban, al_ban, _ := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("lesson", "Running ./build.sh test before opening a pull request is banned"),
+		scope_key  = scope_a,
+		session_id = "sess-other-3",
+		summary    = "Running ./build.sh test before opening a pull request is banned",
+		mem_text   = "Running ./build.sh test before opening a pull request is banned",
+		mem_kind   = "lesson",
+	})
+	testing.expect(t, !al_ban && pid_ban != pid_a, "contradiction with banned must NOT merge")
+}

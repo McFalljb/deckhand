@@ -115,7 +115,7 @@ memory_normalize_source :: proc(src: string, default_src: string) -> (string, bo
 	return "", false
 }
 
-@(private = "file")
+@(private = "package")
 memory_source_is_untrusted :: proc(src: string) -> bool {
 	switch src {
 	case "tool_output", "web", "job", "pasted":
@@ -146,7 +146,7 @@ memory_gen_id :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("mem_%s", string(hex.encode(rnd[:], context.temp_allocator)), allocator = allocator)
 }
 
-@(private = "file")
+@(private = "package")
 memory_id_ok :: proc(id: string) -> bool {
 	if !strings.has_prefix(id, "mem_") do return false
 	rest := id[4:]
@@ -527,7 +527,7 @@ memory_scan_write_text :: proc(text: string) -> string {
 	return memory_scan_write_text_opts(text, MEMORY_ENTRY_TEXT_MAX, allow_tabs = false)
 }
 
-@(private = "file")
+@(private = "package")
 memory_forgotten_line_fingerprint :: proc(line: string) -> string {
 	clean := memory_clean_single_line(line)
 	// Strip only the trailing (YYYY-MM-DD...) date/id suffix that Deckhand itself writes.
@@ -673,6 +673,24 @@ memory_locate_entry :: proc(mem_dir, id: string) -> (loc: Memory_Located, err: s
 		}
 	}
 	return {}, ""
+}
+
+// Looks up an existing memory entry's current CAS version, target ("user", "memory", "recall"), and locked state.
+@(private = "package")
+memory_lookup_entry_version :: proc(id: string) -> (version: int, target: string, locked: bool, found: bool, err: string) {
+	if !memory_id_ok(id) do return 0, "", false, false, "invalid memory id"
+	raw_dir := memory_store_dir()
+	if raw_dir == "" do return 0, "", false, false, "notes root is not configured"
+	mem_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return 0, "", false, false, derr
+
+	sync.lock(&memory_write_mu)
+	defer sync.unlock(&memory_write_mu)
+
+	loc, lerr := memory_locate_entry(mem_dir, id)
+	if lerr != "" do return 0, "", false, false, lerr
+	if !loc.found do return 0, "", false, false, ""
+	return loc.entry.version, loc.target, loc.entry.locked, true, ""
 }
 
 @(private = "package")
@@ -876,7 +894,7 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 
 // ---- command handlers ----
 
-memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "") -> (Result, bool) {
+memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no_overflow_reroute := false) -> (Result, bool) {
 	is_local := memory_is_local_user(caller)
 	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
 	switch op {
@@ -1024,8 +1042,11 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "") ->
 		if berr != "" do return fail(berr), false
 		next := memory_join_with_edit(batch.files[ix].lines[:], -1, line)
 
-		// Hard cap enforcement on Loaded tier: auto-route overflow to Recall.
+		// Hard cap enforcement on Loaded tier: refuse when no_overflow_reroute is set, else auto-route overflow to Recall.
 		if cap_chars > 0 && utf8.rune_count_in_string(next) > cap_chars {
+			if no_overflow_reroute {
+				return fail(fmt.tprintf("refused: loaded file capacity exceeded (%s cap %d chars); archive or supersede an existing entry, or approve with target=recall", rel, cap_chars)), false
+			}
 			orig_rel := rel
 			target = "recall"
 			abs_path, rel, tier = memory_target_path(mem_dir, "recall", kind)
@@ -1146,6 +1167,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "") ->
 				cand_next = memory_join_with_edit(batch.files[cand_ix].lines[:], -1, new_line)
 			}
 			if utf8.rune_count_in_string(cand_next) > cap_chars {
+				if no_overflow_reroute {
+					return fail(fmt.tprintf("refused: loaded file capacity exceeded (%s cap %d chars); shorten the entry or approve with target=recall", dest_rel, cap_chars)), false
+				}
 				orig_rel := dest_rel
 				target = "recall"
 				dest_abs, dest_rel, dest_tier = memory_target_path(mem_dir, "recall", kind)

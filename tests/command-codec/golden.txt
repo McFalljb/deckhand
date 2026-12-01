@@ -11163,32 +11163,32 @@ Proposal_List.c	clone	same
 Proposal_Approve.zero	log	{"type":"proposal_approve","id":""}
 Proposal_Approve.zero	red	=log
 Proposal_Approve.zero	wire	=log
-Proposal_Approve.zero	var	{"proposal_approve":{"id":"","scope_projects":"","scope_harnesses":"","scope_models":""}}
-Proposal_Approve.zero	dump	Proposal_Approve{id="", scope_projects="", scope_harnesses="", scope_models=""}
+Proposal_Approve.zero	var	{"proposal_approve":{"id":"","scope_projects":"","scope_harnesses":"","scope_models":"","target":""}}
+Proposal_Approve.zero	dump	Proposal_Approve{id="", scope_projects="", scope_harnesses="", scope_models="", target=""}
 Proposal_Approve.zero	p.wire	=dump
 Proposal_Approve.zero	ui.wire	=p.wire
 Proposal_Approve.zero	clone	same
-Proposal_Approve.a	log	{"type":"proposal_approve","id":"s1044 \"q\\\" \n\t ✓","scope_projects":"s1045 \"q\\\" \n\t ✓","scope_harnesses":"s1046 \"q\\\" \n\t ✓","scope_models":"s1047 \"q\\\" \n\t ✓"}
-Proposal_Approve.a	red	{"type":"proposal_approve","id":"s1044 \"q\\\" \n\t ✓","scope_projects":"<redacted 17 bytes>","scope_harnesses":"s1046 \"q\\\" \n\t ✓","scope_models":"s1047 \"q\\\" \n\t ✓"}
+Proposal_Approve.a	log	{"type":"proposal_approve","id":"s1044 \"q\\\" \n\t ✓","scope_projects":"s1045 \"q\\\" \n\t ✓","scope_harnesses":"s1046 \"q\\\" \n\t ✓","scope_models":"s1047 \"q\\\" \n\t ✓","target":"s1048 \"q\\\" \n\t ✓"}
+Proposal_Approve.a	red	{"type":"proposal_approve","id":"s1044 \"q\\\" \n\t ✓","scope_projects":"<redacted 17 bytes>","scope_harnesses":"s1046 \"q\\\" \n\t ✓","scope_models":"s1047 \"q\\\" \n\t ✓","target":"s1048 \"q\\\" \n\t ✓"}
 Proposal_Approve.a	wire	=log
-Proposal_Approve.a	var	{"proposal_approve":{"id":"s1044 \"q\\\" \n\t ✓","scope_projects":"s1045 \"q\\\" \n\t ✓","scope_harnesses":"s1046 \"q\\\" \n\t ✓","scope_models":"s1047 \"q\\\" \n\t ✓"}}
-Proposal_Approve.a	dump	Proposal_Approve{id="s1044 \"q\\\" \n\t ✓", scope_projects="s1045 \"q\\\" \n\t ✓", scope_harnesses="s1046 \"q\\\" \n\t ✓", scope_models="s1047 \"q\\\" \n\t ✓"}
+Proposal_Approve.a	var	{"proposal_approve":{"id":"s1044 \"q\\\" \n\t ✓","scope_projects":"s1045 \"q\\\" \n\t ✓","scope_harnesses":"s1046 \"q\\\" \n\t ✓","scope_models":"s1047 \"q\\\" \n\t ✓","target":"s1048 \"q\\\" \n\t ✓"}}
+Proposal_Approve.a	dump	Proposal_Approve{id="s1044 \"q\\\" \n\t ✓", scope_projects="s1045 \"q\\\" \n\t ✓", scope_harnesses="s1046 \"q\\\" \n\t ✓", scope_models="s1047 \"q\\\" \n\t ✓", target="s1048 \"q\\\" \n\t ✓"}
 Proposal_Approve.a	p.wire	=dump
 Proposal_Approve.a	ui.wire	=p.wire
 Proposal_Approve.a	clone	same
-Proposal_Approve.b	log	{"type":"proposal_approve","id":"user:pw@bare1044.example/x","scope_projects":"shell sh1045: run it","scope_harnesses":"https://user:pw@host1046.example/p?q=1#f","scope_models":"subagent"}
-Proposal_Approve.b	red	{"type":"proposal_approve","id":"user:pw@bare1044.example/x","scope_projects":"<redacted 20 bytes>","scope_harnesses":"https://user:pw@host1046.example/p?q=1#f","scope_models":"subagent"}
+Proposal_Approve.b	log	{"type":"proposal_approve","id":"user:pw@bare1044.example/x","scope_projects":"shell sh1045: run it","scope_harnesses":"https://user:pw@host1046.example/p?q=1#f","scope_models":"subagent","target":"timer wk1048: wait"}
+Proposal_Approve.b	red	{"type":"proposal_approve","id":"user:pw@bare1044.example/x","scope_projects":"<redacted 20 bytes>","scope_harnesses":"https://user:pw@host1046.example/p?q=1#f","scope_models":"subagent","target":"timer wk1048: wait"}
 Proposal_Approve.b	wire	=log
-Proposal_Approve.b	var	{"proposal_approve":{"id":"user:pw@bare1044.example/x","scope_projects":"shell sh1045: run it","scope_harnesses":"https://user:pw@host1046.example/p?q=1#f","scope_models":"subagent"}}
-Proposal_Approve.b	dump	Proposal_Approve{id="user:pw@bare1044.example/x", scope_projects="shell sh1045: run it", scope_harnesses="https://user:pw@host1046.example/p?q=1#f", scope_models="subagent"}
+Proposal_Approve.b	var	{"proposal_approve":{"id":"user:pw@bare1044.example/x","scope_projects":"shell sh1045: run it","scope_harnesses":"https://user:pw@host1046.example/p?q=1#f","scope_models":"subagent","target":"timer wk1048: wait"}}
+Proposal_Approve.b	dump	Proposal_Approve{id="user:pw@bare1044.example/x", scope_projects="shell sh1045: run it", scope_harnesses="https://user:pw@host1046.example/p?q=1#f", scope_models="subagent", target="timer wk1048: wait"}
 Proposal_Approve.b	p.wire	=dump
 Proposal_Approve.b	ui.wire	=p.wire
 Proposal_Approve.b	clone	same
-Proposal_Approve.c	log	{"type":"proposal_approve","id":"https://user:pass@host1044.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1044#frag","scope_projects":"https://user:pass@host1045.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1045#frag","scope_harnesses":"https://user:pass@host1046.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1046#frag","scope_models":"https://user:pass@host1047.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1047#frag"}
-Proposal_Approve.c	red	{"type":"proposal_approve","id":"https://user:pass@host1044.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1044#frag","scope_projects":"<redacted 119 bytes>","scope_harnesses":"https://user:pass@host1046.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1046#frag","scope_models":"https://user:pass@host1047.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1047#frag"}
+Proposal_Approve.c	log	{"type":"proposal_approve","id":"https://user:pass@host1044.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1044#frag","scope_projects":"https://user:pass@host1045.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1045#frag","scope_harnesses":"https://user:pass@host1046.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1046#frag","scope_models":"https://user:pass@host1047.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1047#frag","target":"https://user:pass@host1048.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1048#frag"}
+Proposal_Approve.c	red	{"type":"proposal_approve","id":"https://user:pass@host1044.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1044#frag","scope_projects":"<redacted 119 bytes>","scope_harnesses":"https://user:pass@host1046.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1046#frag","scope_models":"https://user:pass@host1047.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1047#frag","target":"https://user:pass@host1048.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1048#frag"}
 Proposal_Approve.c	wire	=log
-Proposal_Approve.c	var	{"proposal_approve":{"id":"https://user:pass@host1044.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1044#frag","scope_projects":"https://user:pass@host1045.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1045#frag","scope_harnesses":"https://user:pass@host1046.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1046#frag","scope_models":"https://user:pass@host1047.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1047#frag"}}
-Proposal_Approve.c	dump	Proposal_Approve{id="https://user:pass@host1044.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1044#frag", scope_projects="https://user:pass@host1045.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1045#frag", scope_harnesses="https://user:pass@host1046.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1046#frag", scope_models="https://user:pass@host1047.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1047#frag"}
+Proposal_Approve.c	var	{"proposal_approve":{"id":"https://user:pass@host1044.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1044#frag","scope_projects":"https://user:pass@host1045.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1045#frag","scope_harnesses":"https://user:pass@host1046.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1046#frag","scope_models":"https://user:pass@host1047.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1047#frag","target":"https://user:pass@host1048.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1048#frag"}}
+Proposal_Approve.c	dump	Proposal_Approve{id="https://user:pass@host1044.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1044#frag", scope_projects="https://user:pass@host1045.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1045#frag", scope_harnesses="https://user:pass@host1046.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1046#frag", scope_models="https://user:pass@host1047.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1047#frag", target="https://user:pass@host1048.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1048#frag"}
 Proposal_Approve.c	p.wire	=dump
 Proposal_Approve.c	ui.wire	=p.wire
 Proposal_Approve.c	clone	same
@@ -12564,7 +12564,7 @@ session_clusters	parse.digest	7313edac0a110c15 31
 rejection_list	parse.digest	e2ffa2d042df413b 11
 rejection_restore	parse.digest	3d3770421d859edd 21
 proposal_list	parse.digest	856249ee3c48f082 11
-proposal_approve	parse.digest	bd07809bacb4d893 51
+proposal_approve	parse.digest	363a64a63f836960 61
 proposal_dismiss	parse.digest	79eb3699e13e0c44 41
 policy_list	parse.digest	5cfb277f1d6ed182 11
 policy_active	parse.digest	d4a7f1a87eaf9853 21

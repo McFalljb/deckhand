@@ -23,12 +23,14 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
+import sq "../sqlite"
 
 // ---- commands ----
 
@@ -40,6 +42,8 @@ Curator_Report :: struct {
 
 CURATOR_STALE_DAYS :: 14
 CURATOR_ARCHIVE_DAYS :: 30
+CURATOR_RECALL_DECAY_DAYS :: 60
+CURATOR_NORTH_STAR_TOP_LIMIT :: 5
 CURATOR_USAGE_LOG_MAX_BYTES :: 4 * 1024 * 1024
 CURATOR_STATE_MAX_BYTES :: 64 * 1024
 
@@ -381,27 +385,361 @@ Curator_Mod_Row :: struct {
 	archived:          bool,
 }
 
+Curator_Recall_Decay_Candidate :: struct {
+	id:            string,
+	version:       int,
+	kind:          string, // "fact" | "lesson" | "preference" | "project"
+	rel_path:      string, // "recall/<kind>.md"
+	age_days:      int,
+	exposures_60d: int,
+	archived:      bool,
+	change_id:     u64,
+}
+
+North_Star_Window :: struct {
+	sessions:               int,
+	err_streak_sessions:    int,
+	retry_streak_sessions:  int,
+	total_interrupts:       int,
+	err_streak_pct:         f64,
+	retry_streak_pct:       f64,
+	interrupts_per_session: f64,
+}
+
+North_Star_Top_Item :: struct {
+	id:   string,
+	kind: string,
+	hits: int,
+}
+
+North_Star_Metrics :: struct {
+	w7:             North_Star_Window,
+	w30:            North_Star_Window,
+	recall_hits_7d: int,
+	top_recalled:   [dynamic]North_Star_Top_Item,
+}
+
+@(private = "file")
+curator_memory_line_is_pinned :: proc(line: string) -> bool {
+	t := strings.trim_space(line)
+	if !strings.has_prefix(t, "- [") do return false
+	close_br := strings.index_byte(t, ']')
+	if close_br <= 3 do return false
+	meta := t[3:close_br]
+	for p in strings.fields(meta, context.temp_allocator) {
+		low := strings.to_lower(p, context.temp_allocator)
+		if low == "pinned" || low == "pinned:true" do return true
+	}
+	return false
+}
+
+// Strictly read-only scan of memory/recall/{fact,lesson,preference,project}.md (O_NOFOLLOW)
+// for unlocked, unpinned entries aged >= 60 days with 0 exposures in the last 60 days.
+// Skips decay (returns 0 candidates with skipped_reason) until exposure telemetry has been
+// active for at least 60 days (first_log_ts > 0 && now - first_log_ts >= 60d).
+// NEVER touches USER.md, MEMORY.md, or locked entries, and never creates missing directories.
+@(private = "package")
+curator_scan_recall_decay_candidates :: proc(
+	now_ts: i64 = 0,
+	allocator := context.temp_allocator,
+) -> (out: [dynamic]Curator_Recall_Decay_Candidate, skipped_reason: string) {
+	out = make([dynamic]Curator_Recall_Decay_Candidate, allocator)
+	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
+
+	first_log_ts, last_seen := exposure_log_decay_snapshot(context.temp_allocator)
+	decay_secs := i64(CURATOR_RECALL_DECAY_DAYS) * 86400
+	if first_log_ts <= 0 || now - first_log_ts < decay_secs {
+		return out, "exposure log < 60d old"
+	}
+
+	mem_dir := memory_store_dir(context.temp_allocator)
+	if mem_dir == "" || memory_is_symlink_path(mem_dir) || !os.is_dir(mem_dir) do return out, ""
+	recall_dir := fmt.tprintf("%s/recall", strings.trim_right(mem_dir, "/"))
+	if memory_is_symlink_path(recall_dir) || !os.is_dir(recall_dir) do return out, ""
+
+	cutoff_60 := now - decay_secs
+	ledger_ts := ledger_memory_entry_last_ts(context.temp_allocator)
+
+	kinds := [4]string{"fact", "lesson", "preference", "project"}
+	for k in kinds {
+		abs := fmt.tprintf("%s/%s.md", recall_dir, k)
+		raw, exists, rerr := memory_read_text_nofollow(abs, context.temp_allocator)
+		if rerr != "" || !exists || raw == "" do continue
+		file_mtime := curator_file_mtime(abs)
+
+		for ln in strings.split_lines(raw, context.temp_allocator) {
+			e, ok := memory_parse_entry_line(ln)
+			if !ok || e.id == "" do continue
+			if e.locked || curator_memory_line_is_pinned(ln) do continue
+
+			// Use per-entry ledger_ts when present so adding a new entry to recall/<kind>.md
+			// does not reset the age of older entries in the same file, while still protecting
+			// fresh entries whose file mtime was backdated. Fall back to file_mtime only when
+			// the entry has no ledger timestamp.
+			ref_ts := file_mtime
+			if lts, has := ledger_ts[e.id]; has && lts > 0 {
+				ref_ts = lts
+			}
+			if ref_ts <= 0 do continue
+
+			age_days := int(max(now - ref_ts, 0) / 86400)
+			if age_days < CURATOR_RECALL_DECAY_DAYS do continue
+
+			if seen_ts, was_seen := last_seen[e.id]; was_seen && seen_ts >= cutoff_60 {
+				continue
+			}
+
+			append(&out, Curator_Recall_Decay_Candidate{
+				id            = strings.clone(e.id, allocator),
+				version       = e.version,
+				kind          = k,
+				rel_path      = fmt.aprintf("recall/%s.md", k, allocator = allocator),
+				age_days      = age_days,
+				exposures_60d = 0,
+			})
+		}
+	}
+
+	slice.sort_by(out[:], proc(a, b: Curator_Recall_Decay_Candidate) -> bool {
+		if a.rel_path != b.rel_path do return a.rel_path < b.rel_path
+		return a.id < b.id
+	})
+	return out, ""
+}
+
+// Atomically batch-archives eligible decayed Recall candidates from AT MOST ONE recall/<kind>.md
+// file per curator run: ONE atomic update to recall/<kind>.md + ONE ARCHIVE.md append + ONE paired
+// ledger record (who = "curator", link_pair = true). Stopping after the first committed file group
+// ensures a second ARCHIVE.md write never supersedes the first group's linked undo record, keeping
+// every run's archival 1-click undoable while deferring any other files to the next curator run.
+// NEVER touches FORGOTTEN.md, locked/pinned entries, USER.md, or MEMORY.md.
+@(private = "file")
+curator_apply_recall_decay :: proc(cands: []Curator_Recall_Decay_Candidate) -> (archived_count: int, deferred_files: int) {
+	if len(cands) == 0 do return 0, 0
+	raw_dir := memory_store_dir(context.temp_allocator)
+	if raw_dir == "" do return 0, 0
+	mem_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return 0, 0
+
+	today := memory_today_utc()
+	// Candidates are sorted by rel_path; process one contiguous per-file group at a time.
+	i := 0
+	for i < len(cands) {
+		rel := cands[i].rel_path
+		j := i + 1
+		for j < len(cands) && cands[j].rel_path == rel do j += 1
+		group := cands[i:j]
+		i = j
+
+		// Safety guard: strictly recall/{fact,lesson,preference,project}.md only.
+		kind := group[0].kind
+		if kind != "fact" && kind != "lesson" && kind != "preference" && kind != "project" do continue
+		abs_src := fmt.tprintf("%s/recall/%s.md", mem_dir, kind)
+		abs_arch := fmt.tprintf("%s/ARCHIVE.md", mem_dir)
+
+		sync.lock(&memory_write_mu)
+		batch := Memory_File_Batch{mem_dir = mem_dir, caller = Caller{kind = .Control}, link_pair = true}
+		src_ix, serr := memory_batch_load(&batch, rel, abs_src)
+		if serr != "" || !batch.files[src_ix].prev_exists {
+			sync.unlock(&memory_write_mu)
+			continue
+		}
+		arch_ix, aerr := memory_batch_load(&batch, "ARCHIVE.md", abs_arch)
+		if aerr != "" {
+			sync.unlock(&memory_write_mu)
+			continue
+		}
+
+		// Map expected CAS versions by id for this file group.
+		want_idx := make(map[string]int, len(group), context.temp_allocator)
+		for g, gi in group {
+			want_idx[g.id] = gi
+		}
+
+		kept_lines := make([dynamic]string, 0, len(batch.files[src_ix].lines), context.temp_allocator)
+		arch_lines := make([dynamic]string, 0, len(batch.files[arch_ix].lines) + len(group), context.temp_allocator)
+		for l in batch.files[arch_ix].lines do append(&arch_lines, l)
+
+		matched_group_ix := make([dynamic]int, 0, len(group), context.temp_allocator)
+		for ln in batch.files[src_ix].lines {
+			if e, ok := memory_parse_entry_line(ln); ok {
+				if gi, wanted := want_idx[e.id]; wanted && e.version == group[gi].version && !e.locked && !curator_memory_line_is_pinned(ln) {
+					append(&arch_lines, fmt.tprintf("%s (archived %s)", memory_format_entry(e), today))
+					append(&matched_group_ix, gi)
+					continue
+				}
+			}
+			append(&kept_lines, ln)
+		}
+
+		if len(matched_group_ix) == 0 {
+			sync.unlock(&memory_write_mu)
+			continue
+		}
+
+		arch_next := memory_join_lines(arch_lines[:])
+		src_next := memory_join_lines(kept_lines[:])
+		summary := ""
+		if len(matched_group_ix) == 1 {
+			summary = fmt.tprintf("archive ^%s (%s)", group[matched_group_ix[0]].id, rel)
+		} else {
+			summary = fmt.tprintf("archive %d decayed recall entries (%s)", len(matched_group_ix), rel)
+		}
+		reason := fmt.tprintf("curator recall decay: %d entries unused >= %dd with 0 exposures in 60d", len(matched_group_ix), CURATOR_RECALL_DECAY_DAYS)
+
+		// Crash-safe write order: ARCHIVE.md first, then recall/<kind>.md; paired undo links both.
+		memory_batch_mark_dirty(&batch, arch_ix, arch_next, fmt.tprintf("archive %d recall entries", len(matched_group_ix)), primary = false)
+		memory_batch_mark_dirty(&batch, src_ix, src_next, summary, primary = true)
+
+		cid, cerr := memory_batch_commit(&batch, "curator", reason)
+		sync.unlock(&memory_write_mu)
+		if cerr != "" do continue
+
+		for gi in matched_group_ix {
+			group[gi].archived = true
+			group[gi].change_id = cid
+			archived_count += 1
+		}
+
+		// Stop after the first committed file group so ARCHIVE.md is written at most once per run
+		// and this run's paired Ledger_Undo record is never superseded by a second file group.
+		k := i
+		for k < len(cands) {
+			deferred_files += 1
+			rem_rel := cands[k].rel_path
+			for k < len(cands) && cands[k].rel_path == rem_rel do k += 1
+		}
+		break
+	}
+	return archived_count, deferred_files
+}
+
+@(private = "file")
+north_star_finalize_window :: proc(w: ^North_Star_Window) {
+	if w.sessions <= 0 do return
+	denom := f64(w.sessions)
+	w.err_streak_pct = f64(w.err_streak_sessions) * 100.0 / denom
+	w.retry_streak_pct = f64(w.retry_streak_sessions) * 100.0 / denom
+	w.interrupts_per_session = f64(w.total_interrupts) / denom
+}
+
+// Read-only aggregate query over memory-index.db's session_stats for 7d and 30d windows.
+@(private = "package")
+curator_query_north_star_sessions :: proc(now_ts: i64 = 0) -> (w7: North_Star_Window, w30: North_Star_Window) {
+	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
+	db_path := memory_db_path(context.temp_allocator)
+	if db_path == "" || !os.exists(db_path) do return {}, {}
+
+	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
+	if oerr != "" || db == nil do return {}, {}
+
+	cutoff_30 := now - 30 * 86400
+	cutoff_7 := now - 7 * 86400
+	sql_str :: `
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN max_err_streak >= 3 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN max_identical_call_streak >= 3 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(interrupts), 0),
+			COALESCE(SUM(CASE WHEN date_ts >= ?2 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN date_ts >= ?2 AND max_err_streak >= 3 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN date_ts >= ?2 AND max_identical_call_streak >= 3 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN date_ts >= ?2 THEN interrupts ELSE 0 END), 0)
+		FROM session_stats
+		WHERE date_ts >= ?1
+	`
+
+	stmt, perr := sq.prepare(db, sql_str)
+	if (perr != "" || stmt == nil) && memory_query_db_invalidate_on_err(db) {
+		db2, e2 := memory_query_db_get(db_path, create_if_missing = false)
+		if e2 == "" && db2 != nil {
+			stmt, perr = sq.prepare(db2, sql_str)
+		}
+	}
+	if perr != "" || stmt == nil do return {}, {}
+	defer sq.finalize(stmt)
+
+	sq.bind_int64(stmt, 1, cutoff_30)
+	sq.bind_int64(stmt, 2, cutoff_7)
+	if sq.step(stmt) == sq.ROW {
+		w30.sessions = int(sq.column_int64(stmt, 0))
+		w30.err_streak_sessions = int(sq.column_int64(stmt, 1))
+		w30.retry_streak_sessions = int(sq.column_int64(stmt, 2))
+		w30.total_interrupts = int(sq.column_int64(stmt, 3))
+		w7.sessions = int(sq.column_int64(stmt, 4))
+		w7.err_streak_sessions = int(sq.column_int64(stmt, 5))
+		w7.retry_streak_sessions = int(sq.column_int64(stmt, 6))
+		w7.total_interrupts = int(sq.column_int64(stmt, 7))
+		north_star_finalize_window(&w7)
+		north_star_finalize_window(&w30)
+	}
+	return w7, w30
+}
+
+// Collects 7d & 30d session_stats North Star metrics plus 7d exposure log summary + top 5 items.
+@(private = "package")
+curator_collect_north_star :: proc(now_ts: i64 = 0, allocator := context.temp_allocator) -> (ns: North_Star_Metrics) {
+	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
+	ns.w7, ns.w30 = curator_query_north_star_sessions(now)
+	ns.top_recalled = make([dynamic]North_Star_Top_Item, 0, CURATOR_NORTH_STAR_TOP_LIMIT, allocator)
+
+	exp_7, total_7 := exposure_log_stats(7, context.temp_allocator, now)
+	ns.recall_hits_7d = total_7
+	if len(exp_7) == 0 do return ns
+
+	Ranked :: struct {
+		id:      string,
+		kind:    string,
+		hits:    int,
+		last_ts: i64,
+	}
+	ranked := make([dynamic]Ranked, 0, len(exp_7), context.temp_allocator)
+	for id, st in exp_7 {
+		append(&ranked, Ranked{id = id, kind = st.kind, hits = st.hits, last_ts = st.last_ts})
+	}
+	slice.sort_by(ranked[:], proc(a, b: Ranked) -> bool {
+		if a.hits != b.hits do return a.hits > b.hits
+		if a.last_ts != b.last_ts do return a.last_ts > b.last_ts
+		return a.id < b.id
+	})
+	top_n := min(len(ranked), CURATOR_NORTH_STAR_TOP_LIMIT)
+	for i in 0 ..< top_n {
+		append(&ns.top_recalled, North_Star_Top_Item{
+			id   = strings.clone(ranked[i].id, allocator),
+			kind = strings.clone(ranked[i].kind, allocator),
+			hits = ranked[i].hits,
+		})
+	}
+	return ns
+}
+
 Curator_Report_Data :: struct {
-	generated_ts:           i64,
-	prompt_seeded:          bool,
-	first_run_report_only:  bool,
-	applied_archival:       bool,
-	ledger_stats:           [Ledger_Kind]Ledger_Kind_Weekly_Stat,
-	skills:                 [dynamic]Curator_Skill_Summary,
-	stale_candidates:       int,
-	archive_candidates:     int,
-	marked_stale_count:     int,
-	archived_count:         int,
-	mods:                   [dynamic]Curator_Mod_Row,
-	mod_archive_candidates: int,
-	mods_archived_count:    int,
-	papercut_total:         int,
-	papercut_groups:        [dynamic]Papercut_Group,
-	high_undo_areas:        [dynamic]string,
-	papercut_hotspots:      [dynamic]string,
-	drift_report:           Rule_Drift_Report,
-	prune_candidates:       [dynamic]Rule_Prune_Candidate,
-	report_md:              string,
+	generated_ts:            i64,
+	prompt_seeded:           bool,
+	first_run_report_only:   bool,
+	applied_archival:        bool,
+	ledger_stats:            [Ledger_Kind]Ledger_Kind_Weekly_Stat,
+	skills:                  [dynamic]Curator_Skill_Summary,
+	stale_candidates:        int,
+	archive_candidates:      int,
+	marked_stale_count:      int,
+	archived_count:          int,
+	mods:                    [dynamic]Curator_Mod_Row,
+	mod_archive_candidates:  int,
+	mods_archived_count:     int,
+	recall_decay_candidates:     [dynamic]Curator_Recall_Decay_Candidate,
+	recall_decay_skipped_reason: string,
+	recall_archival_paused:      bool,
+	recall_archived_count:       int,
+	recall_deferred_files:       int,
+	north_star:                  North_Star_Metrics,
+	papercut_total:          int,
+	papercut_groups:         [dynamic]Papercut_Group,
+	high_undo_areas:         [dynamic]string,
+	papercut_hotspots:       [dynamic]string,
+	drift_report:            Rule_Drift_Report,
+	prune_candidates:        [dynamic]Rule_Prune_Candidate,
+	report_md:               string,
 }
 
 curator_build_report :: proc(
@@ -579,6 +917,17 @@ curator_build_report :: proc(
 		}
 	}
 
+	// 2c. Recall-tier 60-day zero-exposure memory decay (unlocked/unpinned Recall entries only;
+	//     skipped until exposure log has >= 60 days of history; NEVER touches locked entries or USER.md / MEMORY.md).
+	rep.recall_decay_candidates, rep.recall_decay_skipped_reason = curator_scan_recall_decay_candidates(now, allocator)
+	if do_apply {
+		if !atlas_learning_active() {
+			rep.recall_archival_paused = true
+		} else if len(rep.recall_decay_candidates) > 0 {
+			rep.recall_archived_count, rep.recall_deferred_files = curator_apply_recall_decay(rep.recall_decay_candidates[:])
+		}
+	}
+
 	// 3. Papercut clusters.
 	rep.papercut_total, rep.papercut_groups = papercut_collect_groups(allocator)
 	for g in rep.papercut_groups {
@@ -593,15 +942,38 @@ curator_build_report :: proc(
 	// 5. Instruction rule pruning candidates.
 	rep.prune_candidates, _ = rule_find_prune_candidates(RULE_PRUNE_DEFAULT_AGE_DAYS, now, allocator)
 
+	// 5b. North Star metrics (7d & 30d session_stats + 7d recall/skill exposures).
+	rep.north_star = curator_collect_north_star(now, allocator)
+
 	// 6. Compact Markdown report.
 	mb := strings.builder_make(allocator)
 	strings.write_string(&mb, "# Atlas Weekly Curator Report\n\n")
 	if rep.first_run_report_only {
-		strings.write_string(&mb, "_First run: report-only mode (no skills or mods archived)._\n\n")
+		strings.write_string(&mb, "_First run: report-only mode (no skills, mods, or recall memories archived)._\n\n")
 	} else if rep.applied_archival {
-		fmt.sbprintf(&mb, "_Applied lifecycle updates: %d skills marked stale, %d skills archived, %d mods archived._\n\n",
-			rep.marked_stale_count, rep.archived_count, rep.mods_archived_count)
+		fmt.sbprintf(&mb, "_Applied lifecycle updates: %d skills marked stale, %d skills archived, %d mods archived, %d recall memories archived._\n\n",
+			rep.marked_stale_count, rep.archived_count, rep.mods_archived_count, rep.recall_archived_count)
 	}
+
+	strings.write_string(&mb, "## North Star Metrics (7d & 30d)\n")
+	fmt.sbprintf(&mb, "- 7d: %d sessions, %.1f%% error streak (>=3), %.1f%% identical retry streak (>=3), %.2f interrupts/session\n",
+		rep.north_star.w7.sessions, rep.north_star.w7.err_streak_pct, rep.north_star.w7.retry_streak_pct, rep.north_star.w7.interrupts_per_session)
+	fmt.sbprintf(&mb, "- 30d: %d sessions, %.1f%% error streak (>=3), %.1f%% identical retry streak (>=3), %.2f interrupts/session\n",
+		rep.north_star.w30.sessions, rep.north_star.w30.err_streak_pct, rep.north_star.w30.retry_streak_pct, rep.north_star.w30.interrupts_per_session)
+	fmt.sbprintf(&mb, "- Helped %d times this week", rep.north_star.recall_hits_7d)
+	if len(rep.north_star.top_recalled) > 0 {
+		strings.write_string(&mb, " (top recalled: ")
+		for item, i in rep.north_star.top_recalled {
+			if i > 0 do strings.write_string(&mb, ", ")
+			if item.kind != "" {
+				fmt.sbprintf(&mb, "%s:%s (%d)", item.kind, item.id, item.hits)
+			} else {
+				fmt.sbprintf(&mb, "%s (%d)", item.id, item.hits)
+			}
+		}
+		strings.write_byte(&mb, ')')
+	}
+	strings.write_string(&mb, "\n\n")
 
 	strings.write_string(&mb, "## Ledger & Undo Rates (7d)\n")
 	for k in Ledger_Kind {
@@ -663,6 +1035,26 @@ curator_build_report :: proc(
 	} else {
 		for cand in rep.prune_candidates {
 			fmt.sbprintf(&mb, "- %s (%s): %s (%dd uncited)\n", cand.rule_id, cand.rel_key, cand.reason, cand.days_uncited)
+		}
+	}
+
+	strings.write_string(&mb, "\n## Recall Decay Candidates\n")
+	strings.write_string(&mb, "_Recall exposure tracking covers memory_recall hits._\n")
+	if rep.recall_archival_paused {
+		strings.write_string(&mb, "_Recall decay archival skipped: Atlas learning is off or paused._\n")
+	}
+	if rep.recall_deferred_files > 0 {
+		fmt.sbprintf(&mb, "_Deferred %d additional recall file(s) to the next curator run so this run's archival stays 1-click undoable._\n", rep.recall_deferred_files)
+	}
+	if rep.recall_decay_skipped_reason != "" {
+		fmt.sbprintf(&mb, "- Skipped (%s).\n", rep.recall_decay_skipped_reason)
+	} else if len(rep.recall_decay_candidates) == 0 {
+		strings.write_string(&mb, "- None.\n")
+	} else {
+		for cand in rep.recall_decay_candidates {
+			flag_str := cand.archived ? "archived" : "archive_candidate"
+			fmt.sbprintf(&mb, "- %s (%s, age=%dd, exposures_60d=%d) [%s]\n",
+				cand.id, cand.rel_path, cand.age_days, cand.exposures_60d, flag_str)
 		}
 	}
 
@@ -745,7 +1137,37 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 		strings.write_string(&b, `,"reason":`); json_quote(&b, cand.reason)
 		fmt.sbprintf(&b, `,"days_uncited":%d}}`, cand.days_uncited)
 	}
-	strings.write_string(&b, `],"report_md":`); json_quote(&b, rep.report_md)
+	fmt.sbprintf(&b, `],"recall_decay":{{"candidates":%d,"archived":%d`,
+		len(rep.recall_decay_candidates), rep.recall_archived_count)
+	if rep.recall_decay_skipped_reason != "" {
+		strings.write_string(&b, `,"skipped_reason":`); json_quote(&b, rep.recall_decay_skipped_reason)
+	}
+	if rep.recall_archival_paused {
+		strings.write_string(&b, `,"archival_paused":true`)
+	}
+	if rep.recall_deferred_files > 0 {
+		fmt.sbprintf(&b, `,"deferred_files":%d`, rep.recall_deferred_files)
+	}
+	strings.write_string(&b, `,"items":[`)
+	for cand, i in rep.recall_decay_candidates {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"id":`); json_quote(&b, cand.id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, cand.kind)
+		strings.write_string(&b, `,"rel_path":`); json_quote(&b, cand.rel_path)
+		fmt.sbprintf(&b, `,"age_days":%d,"exposures_60d":%d,"archived":%v,"change_id":%d}}`,
+			cand.age_days, cand.exposures_60d, cand.archived, cand.change_id)
+	}
+	fmt.sbprintf(&b, `]}},"north_star":{{"sessions_7d":%d,"err_streak_pct_7d":%.2f,"retry_streak_pct_7d":%.2f,"interrupts_per_session_7d":%.4f,"sessions_30d":%d,"err_streak_pct_30d":%.2f,"retry_streak_pct_30d":%.2f,"interrupts_per_session_30d":%.4f,"recall_hits_7d":%d,"top_recalled":[`,
+		rep.north_star.w7.sessions, rep.north_star.w7.err_streak_pct, rep.north_star.w7.retry_streak_pct, rep.north_star.w7.interrupts_per_session,
+		rep.north_star.w30.sessions, rep.north_star.w30.err_streak_pct, rep.north_star.w30.retry_streak_pct, rep.north_star.w30.interrupts_per_session,
+		rep.north_star.recall_hits_7d)
+	for item, i in rep.north_star.top_recalled {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"id":`); json_quote(&b, item.id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, item.kind)
+		fmt.sbprintf(&b, `,"hits":%d}}`, item.hits)
+	}
+	strings.write_string(&b, `]},"report_md":`); json_quote(&b, rep.report_md)
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }

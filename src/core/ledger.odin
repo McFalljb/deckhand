@@ -1615,7 +1615,7 @@ ledger_has_entry :: proc(id: string) -> bool {
 }
 
 // Counts recorded ledger changes of `kind` within the last `window_secs` seconds.
-// When `exclude_user` is true, excludes changes whose `who` is "user" or "baseline".
+// When `exclude_user` is true, excludes changes whose `who` is "user", "baseline", or "curator".
 @(private = "package")
 ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude_user := true) -> int {
 	now := time.now()._nsec / 1_000_000_000
@@ -1626,7 +1626,7 @@ ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude
 	n := 0
 	for ch in ledger_store.data.changes {
 		if ch.kind != kind || ch.action != .Recorded || ch.ts < cutoff do continue
-		if exclude_user && (ch.who == "user" || ch.who == "baseline") do continue
+		if exclude_user && (ch.who == "user" || ch.who == "baseline" || ch.who == "curator") do continue
 		if kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" || ch.entry_id == "memory:FORGOTTEN.md" || strings.has_prefix(ch.diff_summary, "aux:")) do continue
 		n += 1
 	}
@@ -1833,6 +1833,60 @@ ledger_weekly_kind_stats :: proc(since_ts: i64) -> (stats: [Ledger_Kind]Ledger_K
 		}
 	}
 	return stats
+}
+
+// Returns the latest recorded ledger timestamp (unix seconds) for each ^mem_... entry ID
+// mentioned in non-baseline memory change summaries (excluding ARCHIVE.md / FORGOTTEN.md).
+@(private = "package")
+ledger_memory_entry_last_ts :: proc(allocator := context.temp_allocator) -> map[string]i64 {
+	out := make(map[string]i64, 32, allocator)
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+
+	for ch in ledger_store.data.changes {
+		if ch.kind != .Memory || ch.action != .Recorded || ch.who == "baseline" do continue
+		if ch.entry_id == "memory:ARCHIVE.md" || ch.entry_id == "memory:FORGOTTEN.md" do continue
+		rest := ch.diff_summary
+		for {
+			idx := strings.index(rest, "^mem_")
+			if idx < 0 do break
+			start := idx + 1 // points at "mem_"
+			end := start + 4
+			for end < len(rest) {
+				c := rest[end]
+				if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+					end += 1
+				} else {
+					break
+				}
+			}
+			cand := rest[start:end]
+			if memory_id_ok(cand) {
+				if prev, has := out[cand]; has {
+					if ch.ts > prev do out[cand] = ch.ts
+				} else {
+					out[strings.clone(cand, allocator)] = ch.ts
+				}
+			}
+			if end >= len(rest) do break
+			rest = rest[end:]
+		}
+	}
+	return out
+}
+
+@(private = "package")
+ledger_set_change_ts_for_test :: proc(diff_substr: string, ts: i64) {
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+	for &ch in ledger_store.data.changes {
+		if strings.contains(ch.diff_summary, diff_substr) {
+			ch.ts = ts
+		}
+	}
+	_, _ = ledger_commit_locked()
 }
 
 // ---- command handlers ----

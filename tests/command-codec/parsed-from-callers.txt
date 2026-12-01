@@ -401,6 +401,7 @@ Memory_Recall.limit
 Memory_Recall.model
 Memory_Recall.project_id
 Memory_Recall.prompt
+Memory_Recall.trigger
 Memory_Search.account
 Memory_Search.all_accounts
 Memory_Search.harness

@@ -10231,33 +10231,33 @@ Skill_Record_Use.c	clone	same
 Memory_Recall.zero	log	{"type":"memory_recall","prompt":""}
 Memory_Recall.zero	red	{"type":"memory_recall","prompt":0}
 Memory_Recall.zero	wire	=log
-Memory_Recall.zero	var	{"memory_recall":{"prompt":"","project_id":0,"limit":0,"model":"","harness":""}}
-Memory_Recall.zero	dump	Memory_Recall{prompt="", project_id=0, limit=0, model="", harness=""}
+Memory_Recall.zero	var	{"memory_recall":{"prompt":"","project_id":0,"limit":0,"model":"","harness":"","trigger":""}}
+Memory_Recall.zero	dump	Memory_Recall{prompt="", project_id=0, limit=0, model="", harness="", trigger=""}
 Memory_Recall.zero	p.wire	=dump
 Memory_Recall.zero	ui.wire	=p.wire
 Memory_Recall.zero	clone	same
-Memory_Recall.a	log	{"type":"memory_recall","prompt":"s957 \"q\\\" \n\t ✓","project_id":9,"limit":10,"model":"s960 \"q\\\" \n\t ✓","harness":"s961 \"q\\\" \n\t ✓"}
-Memory_Recall.a	red	{"type":"memory_recall","prompt":16,"project_id":9,"limit":10,"model":"s960 \"q\\\" \n\t ✓","harness":"s961 \"q\\\" \n\t ✓"}
+Memory_Recall.a	log	{"type":"memory_recall","prompt":"s957 \"q\\\" \n\t ✓","project_id":9,"limit":10,"model":"s960 \"q\\\" \n\t ✓","harness":"s961 \"q\\\" \n\t ✓","trigger":"s962 \"q\\\" \n\t ✓"}
+Memory_Recall.a	red	{"type":"memory_recall","prompt":16,"project_id":9,"limit":10,"model":"s960 \"q\\\" \n\t ✓","harness":"s961 \"q\\\" \n\t ✓","trigger":"s962 \"q\\\" \n\t ✓"}
 Memory_Recall.a	wire	=log
-Memory_Recall.a	var	{"memory_recall":{"prompt":"s957 \"q\\\" \n\t ✓","project_id":9,"limit":10,"model":"s960 \"q\\\" \n\t ✓","harness":"s961 \"q\\\" \n\t ✓"}}
-Memory_Recall.a	dump	Memory_Recall{prompt="s957 \"q\\\" \n\t ✓", project_id=9, limit=10, model="s960 \"q\\\" \n\t ✓", harness="s961 \"q\\\" \n\t ✓"}
+Memory_Recall.a	var	{"memory_recall":{"prompt":"s957 \"q\\\" \n\t ✓","project_id":9,"limit":10,"model":"s960 \"q\\\" \n\t ✓","harness":"s961 \"q\\\" \n\t ✓","trigger":"s962 \"q\\\" \n\t ✓"}}
+Memory_Recall.a	dump	Memory_Recall{prompt="s957 \"q\\\" \n\t ✓", project_id=9, limit=10, model="s960 \"q\\\" \n\t ✓", harness="s961 \"q\\\" \n\t ✓", trigger="s962 \"q\\\" \n\t ✓"}
 Memory_Recall.a	p.wire	=dump
 Memory_Recall.a	ui.wire	=p.wire
 Memory_Recall.a	clone	same
-Memory_Recall.b	log	{"type":"memory_recall","prompt":"subagent","project_id":5000000958,"model":"shell sh960: run it","harness":"https://user:pw@host961.example/p?q=1#f"}
-Memory_Recall.b	red	{"type":"memory_recall","prompt":8,"project_id":5000000958,"model":"shell sh960: run it","harness":"https://user:pw@host961.example/p?q=1#f"}
+Memory_Recall.b	log	{"type":"memory_recall","prompt":"subagent","project_id":5000000958,"model":"shell sh960: run it","harness":"https://user:pw@host961.example/p?q=1#f","trigger":"subagent"}
+Memory_Recall.b	red	{"type":"memory_recall","prompt":8,"project_id":5000000958,"model":"shell sh960: run it","harness":"https://user:pw@host961.example/p?q=1#f","trigger":"subagent"}
 Memory_Recall.b	wire	=log
-Memory_Recall.b	var	{"memory_recall":{"prompt":"subagent","project_id":5000000958,"limit":-3,"model":"shell sh960: run it","harness":"https://user:pw@host961.example/p?q=1#f"}}
-Memory_Recall.b	dump	Memory_Recall{prompt="subagent", project_id=5000000958, limit=-3, model="shell sh960: run it", harness="https://user:pw@host961.example/p?q=1#f"}
-Memory_Recall.b	p.wire	ok Memory_Recall{prompt="subagent", project_id=5000000958, limit=0, model="shell sh960: run it", harness="https://user:pw@host961.example/p?q=1#f"}
+Memory_Recall.b	var	{"memory_recall":{"prompt":"subagent","project_id":5000000958,"limit":-3,"model":"shell sh960: run it","harness":"https://user:pw@host961.example/p?q=1#f","trigger":"subagent"}}
+Memory_Recall.b	dump	Memory_Recall{prompt="subagent", project_id=5000000958, limit=-3, model="shell sh960: run it", harness="https://user:pw@host961.example/p?q=1#f", trigger="subagent"}
+Memory_Recall.b	p.wire	ok Memory_Recall{prompt="subagent", project_id=5000000958, limit=0, model="shell sh960: run it", harness="https://user:pw@host961.example/p?q=1#f", trigger="subagent"}
 Memory_Recall.b	ui.wire	=p.wire
 Memory_Recall.b	clone	same
-Memory_Recall.c	log	{"type":"memory_recall","prompt":"https://user:pass@host957.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret957#frag","project_id":5000000958,"model":"https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag","harness":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag"}
-Memory_Recall.c	red	{"type":"memory_recall","prompt":117,"project_id":5000000958,"model":"https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag","harness":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag"}
+Memory_Recall.c	log	{"type":"memory_recall","prompt":"https://user:pass@host957.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret957#frag","project_id":5000000958,"model":"https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag","harness":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag","trigger":"https://user:pass@host962.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret962#frag"}
+Memory_Recall.c	red	{"type":"memory_recall","prompt":117,"project_id":5000000958,"model":"https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag","harness":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag","trigger":"https://user:pass@host962.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret962#frag"}
 Memory_Recall.c	wire	=log
-Memory_Recall.c	var	{"memory_recall":{"prompt":"https://user:pass@host957.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret957#frag","project_id":5000000958,"limit":-3,"model":"https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag","harness":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag"}}
-Memory_Recall.c	dump	Memory_Recall{prompt="https://user:pass@host957.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret957#frag", project_id=5000000958, limit=-3, model="https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag", harness="https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag"}
-Memory_Recall.c	p.wire	ok Memory_Recall{prompt="https://user:pass@host957.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret957#frag", project_id=5000000958, limit=0, model="https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag", harness="https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag"}
+Memory_Recall.c	var	{"memory_recall":{"prompt":"https://user:pass@host957.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret957#frag","project_id":5000000958,"limit":-3,"model":"https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag","harness":"https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag","trigger":"https://user:pass@host962.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret962#frag"}}
+Memory_Recall.c	dump	Memory_Recall{prompt="https://user:pass@host957.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret957#frag", project_id=5000000958, limit=-3, model="https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag", harness="https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag", trigger="https://user:pass@host962.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret962#frag"}
+Memory_Recall.c	p.wire	ok Memory_Recall{prompt="https://user:pass@host957.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret957#frag", project_id=5000000958, limit=0, model="https://user:pass@host960.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret960#frag", harness="https://user:pass@host961.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret961#frag", trigger="https://user:pass@host962.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret962#frag"}
 Memory_Recall.c	ui.wire	=p.wire
 Memory_Recall.c	clone	same
 Set_Prompt_Recall.zero	log	{"type":"set_prompt_recall","on":false}
@@ -12631,7 +12631,7 @@ skill_write	parse.digest	1cbaef83078fd4f9 131
 skill_lint	parse.digest	393360e979c0ebe9 21
 skill_graduate	parse.digest	063e289cf25f215e 51
 skill_record_use	parse.digest	12d7c17a78038863 61
-memory_recall	parse.digest	a185de52baaa2364 61
+memory_recall	parse.digest	99bdb4625db96434 71
 set_prompt_recall	parse.digest	05f6d0d10dfc4abf 21
 mod.command	parse.digest	ed7882de470e30ec 21
 mod.action	parse.digest	a039b614256b5548 41

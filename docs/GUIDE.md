@@ -2202,7 +2202,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   linked git worktrees to their parent repository while preserving monorepo subpaths, and filtering
   optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and optional no-model
   prompt-time recall (`memory_recall`, strictly `<= 600` chars across `recall/<kind>.md` and skills
-  with a multi-token precision gate, controlled by `set_prompt_recall`)
+  with a multi-token precision gate, stable `^mem_...` tags, compact `SKILL.md` paths for skills,
+  optional `trigger` such as `prompt`/`post_tool_error`/`pre_tool_use`, privacy-safe exposure
+  telemetry with zero prompt text in `<data_dir>/metrics/memory-exposures.jsonl`, controlled by
+  `set_prompt_recall`)
   for pi, Claude Code, and Codex when `atlas_learns` is on and not paused. In the Atlas **Memory**
   tab, **What Atlas knows** (default, alongside **Search**) shows a calm, virtualized browser over
   `memory/USER.md` ("Every session", 1,500-char cap), `memory/MEMORY.md` ("Every session",
@@ -2330,9 +2333,17 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   linting, mandatory local (`User_Here`) approval via `rule_approve` for all non-local proposals
   (even under Safety Dial `free`), and warning highlights whenever a proposal loosens a safety
   constraint. Weekly curation (`curator_report`, seeded at
-  `<notes root>/prompts/curator.md`) summarizes 7-day undo rates, papercut clusters, drift
-  warnings, rule pruning candidates, and 14d stale / 30d archival of unused agent skills & mods
-  (report-only by default and on first run; never touches user, pinned, or locked items), and
+  `<notes root>/prompts/curator.md`) summarizes 7d & 30d North Star metrics (`session_stats`
+  error/retry streaks, interrupts per session, and weekly recall/skill exposures from
+  `<data_dir>/metrics/memory-exposures.jsonl`, also exposed in `atlas_overview`'s `north_star`
+  object), 7-day undo rates, papercut clusters, drift warnings, rule pruning candidates, 14d stale
+  / 30d archival of unused agent skills & mods, and 60-day zero-exposure unlocked Recall memory
+  decay (`recall_decay`, aging entries by per-entry ledger timestamp with file mtime as fallback,
+  skipped until the exposure log has at least 60 days of history, and batch-archiving at most one
+  `recall/<kind>.md` file per run into `ARCHIVE.md` with one-click ledger undo — deferring any
+  other files to the next run — when `--apply-archival` runs locally while Atlas learning is active;
+  report-only by default and on first run; never touches user, pinned, or locked items, `USER.md`,
+  `MEMORY.md`, or `FORGOTTEN.md`), and
   seeds an opt-in weekly job note (`<jobs folder>/atlas-weekly-curator.md`, `enabled: false`,
   Sunday 09:00) once per data directory (tracked via `<data_dir>/metrics/curator-job-seeded` so
   deleting the note never resurrects it).

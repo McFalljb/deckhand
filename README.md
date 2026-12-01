@@ -1,14 +1,29 @@
-# Deckhand
+<p align="center">
+  <img src="assets/icon/deckhand.svg" width="96" height="96" alt="Deckhand icon" />
+</p>
 
-[![Latest release](https://img.shields.io/github/v/release/McFalljb/deckhand)](https://github.com/McFalljb/deckhand/releases/latest)
-[![macOS 14+ on Apple silicon](https://img.shields.io/badge/macOS-14%2B%20arm64-lightgrey)](#requirements)
-[![MIT licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+<h1 align="center">Deckhand</h1>
 
-A native macOS desk for coding agents. Deckhand runs [pi](https://pi.dev),
-[Claude Code](https://code.claude.com) and [Codex](https://github.com/openai/codex) sessions in
-their own terminal UIs, with the shells, editor, browser and files they work with, in one window.
-Sessions run in a background process, so closing the window or updating the app does not stop
-them, and sessions on your other machines show in the same sidebar over `ssh`.
+<p align="center">
+  <strong>A native macOS desk for coding agents.</strong><br />
+  Run <a href="https://pi.dev">pi</a>, <a href="https://code.claude.com">Claude Code</a>, and <a href="https://github.com/openai/codex">Codex</a> side by side in their full terminal UIs — with persistent background sessions, split panes, a built-in browser and code editor, multi-machine SSH, and an optional local learning layer.
+</p>
+
+<p align="center">
+  <a href="https://github.com/McFalljb/deckhand/releases/latest"><img src="https://img.shields.io/github/v/release/McFalljb/deckhand?style=flat-square" alt="Latest release" /></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20silicon-1f2937?style=flat-square" alt="macOS 14+ Apple silicon" /></a>
+  <a href="#how-it-works"><img src="https://img.shields.io/badge/built%20with-Odin%20%2B%20Metal%20%2B%20libghostty--vt-2563eb?style=flat-square" alt="Built with Odin, Metal, and libghostty-vt" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-22c55e?style=flat-square" alt="MIT licence" /></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#why-deckhand">Why Deckhand</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#atlas">Atlas</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
 ![A pi session at work in Deckhand: the prompt is typed, the agent reads, edits and tests while its todo list fills in; then a Markdown tab is dragged into a split pane and a browser tab opens beside the agent](docs/images/deckhand-demo.gif)
 
@@ -16,104 +31,111 @@ them, and sessions on your other machines show in the same sidebar over `ssh`.
 curl -fsSL https://raw.githubusercontent.com/McFalljb/deckhand/main/scripts/install.sh | sh
 ```
 
-## Features
+---
+
+## Why Deckhand?
+
+Running one coding agent in a terminal is easy. Running five across three repos, a remote Linux box, a local dev server, and a pile of diffs turns into tab soup fast.
+
+- **Real terminal UIs, zero wrapper tax.** Deckhand runs `pi`, `claude`, and `codex` directly inside a native **Odin + Metal + `libghostty-vt`** terminal — no Electron, no chat-box skin, no accounts or API keys of its own. You keep your own installs, configs, and subscriptions.
+- **Sessions outlive the window and updates.** Every terminal lives in a detached background core and session holder. Close the window (`⌘Q`), restart Deckhand Core, or install a Deckhand update — your running agents never stop.
+- **Built for triaging many agents at once.** Live status indicators, urgency-ranked **Attention** (`⌥⌘.`), one-keystroke jump to **Next waiting** (`⌥⌘A`), **Peek** (`⌃⌥⌘A`), and the **Deck** overview (`⇧⌘\`) let you stay on top of parallel work without hunting through windows.
+- **The whole loop in one window.** Terminals, a tree-sitter code editor, a Markdown viewer, file tree, git staging/diffs, and a built-in Chromium browser your agent can inspect and drive — plus point-and-comment visual annotations that send cropped screenshots straight to your agent.
 
 ![Deckhand with three sessions open: projects and sessions with status dots on the left, a pi session in a split pane with a browser tab on a demo app beside it, and pi's todo list on the right](docs/images/deckhand.png)
 
-**Agents**
+---
 
-- pi, Claude Code and Codex tabs, each in its full terminal UI, with your own installs, accounts
-  and settings. Deckhand has no accounts or keys of its own.
-- A status mark per tab and session (working, waiting for you, finished, error), how long it has
-  been so, and what it asks.
-- Several Claude Code and Codex accounts, each tab started under the one you pick.
+## Features
 
-**What needs you**
+### Coding agents & accounts
+- **pi, Claude Code, and Codex** in their full terminal UIs, side by side in the same sidebar.
+- **Multi-account switching** for Claude Code and Codex — launch any tab under the account you pick.
+- **Live session telemetry:** status dots (`working`, `waiting for you`, `finished`, `error`), elapsed wait time, and the exact prompt or permission waiting on you.
+- **Clickable terminal file links:** `⌘`-hover underlines local file paths and `file://` URLs (including `:line`, `#L123`, `#heading`, and `file.odin(line:col)`); `⌘`-click opens them directly in Deckhand's built-in Editor or Markdown tabs.
 
-- ⌥⌘A goes to the next session waiting for you, on any machine. The Attention view (⌥⌘.) lists
-  them by urgency; Peek (⌃⌥⌘A) shows one in a panel without leaving your session.
-- The Deck (⇧⌘\\) shows every open session as a card: what it needs, its agent and machine, its
-  other tabs.
-- The bell, a macOS notification and a sound, set per kind.
+### Triage what needs you
+| Shortcut | View / Action | What it does |
+|---|---|---|
+| `⌥⌘A` | **Next waiting** | Jumps straight to the next session waiting on you, on any machine. |
+| `⌥⌘.` | **Attention** | Lists every waiting session ranked by urgency and wait time. |
+| `⌃⌥⌘A` | **Peek** | Inspects a waiting session in a read-only panel without leaving your current tab (`⌘↩` to open). |
+| `⇧⌘\` | **The Deck** | Shows every open session as a live card — status, agent, machine, and tabs at a glance. |
+| `⌘K` / `⌘/` | **Palette & Shortcuts** | Every action is searchable in the command palette; `⌘/` lists every binding. |
 
-**Tabs and panes**
+Plus per-kind macOS notifications, sounds, and the top-bar bell.
 
-- Shells, a code editor, a Markdown viewer, browser tabs and app tabs beside the agent. Drag a
-  tab to a pane's edge to split.
-- Browser tabs are a built-in Chromium the session's agent can read and act on.
-- App tabs: a program (a game engine, a tool) draws into a tab and the agent can call it.
-- An agent can open a file in a tab for you (`deckhand show`, `desk_show` in pi).
+### Split panes, editor, git & built-in browser
+- **Split any way you work:** drag any tab to a pane's edge to split shells, agents, code, docs, and web previews side by side.
+- **Built-in Chromium browser:** your session's agent can open pages, read DOM/outline/console/network, click, type, and take screenshots — and you stay in control.
+- **Point-and-comment visual feedback:** click **Annotate** (`⇧⌘.`) on a browser or app tab, point at any element, and write a note — it rides along with your next message to the agent, complete with a cropped screenshot.
+- **Files, Markdown & Git Changes:** tree-sitter syntax highlighting (13 languages), live-reloading Markdown viewer, project file tree with git status, and a Changes view to review diffs, stage, discard, and commit.
+- **Agent-driven file opening & App tabs:** agents can open files right beside themselves (`deckhand show`, `desk_show` in pi), and native tools or game engines can render directly into an **App tab** the agent can call.
 
-**Comments and Changes**
+### Other machines & browser access
+- **One sidebar across machines:** add your other Apple silicon Macs or Linux (`x86_64`) machines over your own `ssh` and `~/.ssh/config`. Deckhand installs and updates its background core there (`systemd --user` on Linux), and remote sessions, jobs, and alerts show up right alongside local ones.
+- **Cross-machine handoff:** start a fresh session in the matching project on another machine (**New session on \<host\>**), or fork an active `pi` conversation onto another machine (**Continue this conversation on \<host\>**).
+- **Deckhand in a browser (optional, off by default):** pair a desktop or mobile browser with a one-time code to access your sessions, terminals, Files, Changes, and read-only Atlas views ([guide](docs/GUIDE.md#deckhand-in-a-browser)).
 
-- Point at part of a browser page or app tab and write a note; it goes to the agent with your next
-  message, with a cropped picture.
-- A file tree per project, and a git view to stage, discard and commit.
+### Safe Lua mods & harness overlays
+- **Sandboxed Lua 5.4.7** (`deckhand do`) and a supervised mod host (`deckhand-mod-host`) with hash-pinned local approval and automatic 3-error blame/disable.
+- **Native UI hooks:** add session panels, top-bar pills, hint bars, rate-limited notifications, and sidebar/file-tree styling (see working examples in [`examples/mods/`](examples/mods/)).
+- **Cross-harness rule overlays** with unconditional safety guards.
 
-**Atlas and jobs**
+---
 
-- Atlas: a pi agent in its own full-width Control Center (⌘J) that drives Deckhand for you—opening
-  sessions, sending prompts, waiting for them to finish, and opening its own notes/files as tabs
-  inside Atlas without leaving your workspace.
-- **Atlas learns (optional, off by default).** When turned on, Deckhand watches your pi, Claude Code,
-  and Codex sessions locally and, after a session finishes, sends a redacted summary to the review
-  model you choose on your own account (capped by a daily token budget). Turning it off stops review
-  model calls and suggestions (local search indexing and any runtime policies you already turned on
-  keep working). Nothing changes how your agents behave without your say-so in the Atlas Inbox
-  (unless you set a Safety Dial to Free), and every change has one-click Undo. See
-  [How Atlas learns](docs/GUIDE.md#how-atlas-learns).
+## Atlas
 
-  | When | What happens | Do you approve it? |
-  |---|---|---|
-  | **While you work** | Local indexing and streak counting across pi, Claude Code, and Codex; any runtime policies you turned on can nudge pi if it gets stuck in an error or retry loop (no model calls). | Only policies you already turned on |
-  | **After a session ends** | Sends a secret-redacted summary to your chosen `review_model` (within your daily cap) to suggest memory notes, skills, or rules; Deckhand also checks past sessions for recurring retry loops. | Yes — suggestions wait in **Atlas → Inbox** (configurable per area via Safety Dials) |
-  | **Sunday 09:00 (opt-in)** | Flags skills unused for a month and rules that are not helping. | Yes — archival and edits require your approval |
+### Control Center & scheduled jobs
+- **Atlas (`⌘J`):** a dedicated full-width `pi` agent that can drive Deckhand itself — opening sessions, sending prompts, waiting for runs to finish, and opening its own notes and files as tabs inside Atlas.
+- **Scheduled jobs:** recurring or one-shot `pi` prompts stored as plain Markdown notes in your main folder, with a visual editor, live `pi` model & thinking-level picker, and project selector.
 
-- Jobs: pi prompts on a schedule, each written as a Markdown note in your main folder.
+### Optional local learning (off by default)
+Turn on **Atlas learns** in Settings if you want Deckhand to index your local history and help your agents improve over time across **pi**, **Claude Code**, and **Codex** — without sending anything to a third-party cloud.
 
-**Safe Lua mods and harness overlays**
+- **Local-first & budgeted:** full-text search (`memory-index.db`, SQLite FTS5) and loop detection run locally. Post-session reviews send only a secret-redacted digest to the `review_model` you pick on your own account, capped by a daily token budget.
+- **Calm, decision-ready Atlas Inbox:** nothing changes how your agents behave without your say-so (unless you set a per-area Safety Dial to Free). Every card explains **what changes**, **why**, and **what happens if turned on**, with explicit **Turn on (`A`)**, **Dismiss (`X`)**, **Don't ask again (`D`)**, live `USER.md`/`MEMORY.md` capacity gauges, and one-click atomic **Undo**.
+- **What Atlas knows (Memory browser):** inspect every Loaded (`USER.md`, `MEMORY.md`) and Recall entry, lock/unlock items, move between tiers with live capacity checks, archive, or forget — with paired undo across files.
+- **Additive, hash-pinned skill evolution:** Atlas proposes strictly additive `append_step` and `append_recovery` diffs (never silent full rewrites), verified against the skill's SHA-256 `body_hash` at approval time.
+- **Multi-session pattern synthesis:** detects recurring corrections across sessions locally (zero LLM calls) and grounds cross-session proposals in real transcript citations.
+- **Managed global instructions:** injects `<notes_root>/instructions/{AGENTS.md,CLAUDE.md,pi.md}` at session start across pi, Claude Code, and Codex without modifying your personal dotfiles.
 
-- Sandboxed Lua 5.4.7 (`deckhand do`) and a supervised mod host (`deckhand-mod-host`) with
-  hash-pinned local approval and 3-error auto-blame.
-- Mod UI surfaces: session panels, top-bar pills and hint bars, rate-limited notifications, and
-  sidebar/file-tree styling (dogfood examples in `examples/mods/`).
-- 20-mod agent cap with usage metrics and archival, plus cross-harness rule overlays with
-  unconditional safety guards.
+| When | What happens | Do you approve it? |
+|---|---|---|
+| **While you work** | Local FTS5 indexing, prompt-time Recall, and streak counting across pi, Claude Code, and Codex; enabled runtime policies can nudge pi out of retry loops (no model calls). | Only policies you already turned on |
+| **After a session ends** | Sends a secret-redacted digest to your chosen `review_model` (within your daily cap) to suggest memory notes, additive skill edits, or rules; checks past sessions for recurring retry loops. | Yes — waits in **Atlas → Inbox** (configurable via Safety Dials) |
+| **Across sessions** | Detects recurring user corrections off-thread and synthesizes grounded multi-session patterns (lowest priority, ≤ 30% of daily budget). | Yes — staged to **Atlas → Inbox** with **Pattern** badge |
+| **Sunday 09:00 (opt-in)** | Weekly Curator flags skills unused for a month and rules that aren't helping. | Yes — archival and edits require your approval |
 
-**Other machines**
+See [How Atlas learns](docs/GUIDE.md#how-atlas-learns) and [ATLAS.md](docs/ATLAS.md) for the full design.
 
-- Your other Macs and Linux (x86_64) machines in the same sidebar, over your own `ssh`. Deckhand
-  installs and updates its core there; their jobs and alerts ring here.
-- **New session on nuc in api** starts a fresh session in the project with the same folder name
-  there. **Continue this conversation on nuc** copies a pi conversation from this Mac to the other
-  machine and forks it there.
-
-**In a browser**
-
-- A core can serve Deckhand to a browser on a desktop or phone: sessions, terminals, Files and
-  Changes. Off by default; pair with a one-time code
-  ([Deckhand in a browser](docs/GUIDE.md#deckhand-in-a-browser)).
-
-**Settings and keyboard**
-
-- A Settings page (⌘,) grouped by task, with a search; Quick settings in the gear.
-- Every action has a menu item or a palette entry (⌘K); ⌘/ lists every shortcut.
-- A local control socket with a JSON protocol for scripts and agents.
+---
 
 ## How it works
 
-Deckhand is three programs on each Mac:
+Deckhand splits the UI from session ownership so crashes, window closes, and app upgrades never kill running work:
 
-- **The window** (`Deckhand.app`): what you see and type into. Browser and app tabs live here.
-- **Deckhand Core**: projects, sessions, jobs, Atlas, the bell and the control socket. It runs
-  without a window; ⌘Q closes only the window.
-- **The session holder**: keeps every tab's terminal, so sessions outlive a restart or update of
-  Deckhand Core.
+```mermaid
+flowchart LR
+  Win["Deckhand.app — Native Metal UI, Browser & App tabs"]
+  Core["Deckhand Core — Projects, Sessions, Atlas, Jobs & Socket"]
+  Holder["Session Holder — Owns PTYs, survives Core restarts"]
+  Remote["Remote Mac / Linux Core — Over ssh, systemd on Linux"]
+  Web["Browser Client — Optional, one-time pairing code"]
 
-Another machine runs only Deckhand Core and its holder (on Linux as the systemd user service
-`deckhand-core`). This Mac reaches it with your own `ssh` and `~/.ssh/config`. The window, the
-core and the holder talk only to code signed with Deckhand's certificate, under the same macOS
-user. See [How Deckhand runs](docs/GUIDE.md#how-deckhand-runs).
+  Win <-->|"Signed same-user IPC"| Core
+  Core <-->|"Adopted PTYs"| Holder
+  Core <-->|"SSH tunnel"| Remote
+  Web -.->|"Local / VPN HTTP"| Core
+```
+
+- **The window (`Deckhand.app`):** native Odin + Metal + Clay UI, `libghostty-vt` terminal rendering, tree-sitter editor, Markdown viewer, CEF browser tabs, and app tabs.
+- **Deckhand Core:** manages projects, sessions, jobs, Atlas, notifications, and the local JSON control socket. Runs headless; `⌘Q` closes only the window.
+- **The session holder:** owns every tab's PTY so terminals survive a restart or upgrade of Deckhand Core. On macOS, the window, core, and holder verify each other's code signatures under the same user (`src/trust`).
+
+See [How Deckhand runs](docs/GUIDE.md#how-deckhand-runs).
+
+---
 
 ## Install
 
@@ -121,89 +143,72 @@ user. See [How Deckhand runs](docs/GUIDE.md#how-deckhand-runs).
 curl -fsSL https://raw.githubusercontent.com/McFalljb/deckhand/main/scripts/install.sh | sh
 ```
 
-The script downloads the latest release, checks its SHA-256 and code signature, and installs
-`Deckhand.app` in `/Applications` (or `~/Applications`); it never uses `sudo`, and does nothing
-while Deckhand runs (update a running Deckhand with **Check for Updates…**, which keeps your
-sessions). [Read it](scripts/install.sh) before you pipe it to `sh`. To install by hand, download
-the zip from [Releases](https://github.com/McFalljb/deckhand/releases); the
-[guide](docs/GUIDE.md#installing) has the steps, options and the first open past Gatekeeper.
+The installer downloads the latest release, verifies its SHA-256 and code signature, and installs `Deckhand.app` into `/Applications` (or `~/Applications`) without `sudo`. It won't overwrite a running Deckhand — use **Deckhand › Check for Updates…** to update in place while keeping your sessions alive.
 
-On the first start a setup sheet offers to install or update your coding agents (showing each
-command before it runs), and asks for the main folder for notes, jobs and chats.
+- **Inspect first:** [read `scripts/install.sh`](scripts/install.sh) before piping to `sh`, or download the zip manually from [GitHub Releases](https://github.com/McFalljb/deckhand/releases).
+- **First launch (self-signed build):** releases are self-signed (not notarized with an Apple Developer ID), so macOS Gatekeeper blocks the first open. Right-click → **Open** (macOS 14), **Open Anyway** in System Settings › Privacy & Security (macOS 15+), or run `xattr -dr com.apple.quarantine /Applications/Deckhand.app`. See [Installing](docs/GUIDE.md#installing).
+- **First-run setup:** offers to install or update your coding agents (showing every command before running it) and lets you pick your main folder for notes, jobs, and chats.
+- **Other machines:** add a Mac or Linux `x86_64` host in **Settings › Machines**. Deckhand verifies the signed release tarball locally and installs/updates its core over `ssh` ([removing it](docs/GUIDE.md#removing-deckhands-core-from-a-machine)).
+- **Auto-updates:** Deckhand checks GitHub Releases about once a day, asks before updating, and verifies every update against its Ed25519 signature — sessions keep running through the handover.
 
-**Other machines**: add one in Settings › Machines. Deckhand installs its core there over `ssh`
-(a Linux machine gets the release's Linux core, checked here first) and updates it from this Mac.
-To remove it, see [Removing Deckhand's core from a machine](docs/GUIDE.md#removing-deckhands-core-from-a-machine).
-
-**Updates**: Deckhand checks GitHub Releases about once a day and asks before it updates. Each
-update is checked against its signature; sessions keep running through it.
-
-Deckhand used to be called pi-desk; see
-[From pi-desk to Deckhand](docs/GUIDE.md#from-pi-desk-to-deckhand).
+> Migrating from `pi-desk`? See [From pi-desk to Deckhand](docs/GUIDE.md#from-pi-desk-to-deckhand).
 
 ## Requirements
 
-- macOS 14 or later on Apple silicon. Intel Macs are not supported.
-- At least one coding agent: [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)
-  1.4.0+, [Claude Code](https://code.claude.com) 2.1.295+ or
-  [Codex](https://github.com/openai/codex) 0.163.0+. Atlas and jobs need pi.
-- Optional: other machines (Apple silicon Macs, or Linux on x86_64) you can reach with `ssh`.
+- **macOS 14 (Sonoma) or later on Apple silicon (arm64).** Intel Macs are not supported.
+- **At least one coding agent:** [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) `1.4.0+`, [Claude Code](https://code.claude.com) `2.1.295+`, or [Codex](https://github.com/openai/codex) `0.163.0+`. *(Atlas and Jobs require `pi`.)*
+- **Optional:** remote Apple silicon Macs or Linux `x86_64` machines reachable via `ssh`.
+
+---
 
 ## Status and limits
 
-Deckhand is an early project in active development. Expect rough edges, and changes to its files
-and protocol between releases.
+Deckhand is an active, fast-moving project. Expect rough edges and occasional format or protocol evolution between releases.
 
-- Releases are self-signed, not signed with an Apple Developer ID or notarized, so macOS blocks
-  the first open of a downloaded copy.
-- Linux runs Deckhand Core only (for other machines); the window is macOS only.
-- Codex tabs were built against a stand-in for Codex, and **Continue this conversation** was
-  tested with stand-ins for pi and the link, not yet between two real machines.
-- Only pi conversations can be continued on another machine, and only from this Mac
-  ([#115](https://github.com/McFalljb/deckhand/issues/115)).
-- A machine you allow to connect to this Mac acts as you here
-  ([Machines](docs/GUIDE.md#machines)).
-- Web access is plain HTTP (encrypt it with Tailscale, a VPN or an HTTPS proxy), shows the view
-  in one place at a time, and a paired browser acts as you; not yet tried on a real phone.
+- **Self-signed binaries:** not yet signed with an Apple Developer ID or notarized, so Gatekeeper prompts on first open.
+- **macOS window only:** Linux runs Deckhand Core and the session holder (as a remote machine target); the desktop window is macOS arm64 only.
+- **Remote & Codex testing:** Codex tabs were built against a stand-in for Codex, and **Continue this conversation** was tested with stand-ins rather than between two physical machines. Only `pi` conversations can be continued onto another machine, and only from this Mac ([#115](https://github.com/McFalljb/deckhand/issues/115)).
+- **Trust boundary:** a remote machine you allow to connect to this Mac acts as you here ([Machines](docs/GUIDE.md#machines)).
+- **Web access:** served over plain HTTP (pair behind Tailscale, a VPN, or an HTTPS reverse proxy), displays one active view at a time, and a paired browser acts as you; not yet verified on a physical phone.
+
+---
 
 ## Documentation
 
-| Doc | What it covers |
+| Document | What it covers |
 |---|---|
-| [GUIDE.md](docs/GUIDE.md) | The user guide: every feature, shortcut, setting, Atlas, mods, your data, troubleshooting. Also in the app (**Help › Deckhand user guide**). |
-| [HARNESSES.md](docs/HARNESSES.md) | How Deckhand runs pi, Claude Code and Codex, harness-rule overlays, cross-harness Atlas integration, and what setup installs. |
-| [CLAUDE-TABS.md](docs/CLAUDE-TABS.md) | Claude Code tabs, the bundled plugin, accounts. |
-| [CODEX.md](docs/CODEX.md) | Codex tabs, the per-run tools, accounts, limits. |
-| [BROWSER.md](docs/BROWSER.md) | Browser tabs, comment mode and agent access. |
-| [ATLAS.md](docs/ATLAS.md) | Atlas, jobs, memory, skills, rules, review loop and weekly Curator. |
-| [PROTOCOL.md](docs/PROTOCOL.md) | The control socket: commands, schemas, state, events, mods, known limits. |
-| [PERSISTENCE.md](docs/PERSISTENCE.md) | What Deckhand saves and restores (workspace, ledger, memory index, metrics, mods, overlays). |
-| [TAB-PROTOCOL.md](docs/TAB-PROTOCOL.md) | How a program becomes an app tab (draft). |
-| [ENGINE-BRIDGE.md](docs/ENGINE-BRIDGE.md) | A game engine in an app tab (design draft). |
-| [ROADMAP.md](docs/ROADMAP.md) | What is done and what comes next. |
-| [DEVELOPING.md](docs/DEVELOPING.md) | Building, architecture (core, holder, mod host, Lua sandbox), signing and releases. |
-| [TESTING.md](docs/TESTING.md) | Unit tests, test-mode scenes and CI. |
-| [plans/](docs/plans/) | Design records: the background core, split panes. |
+| [GUIDE.md](docs/GUIDE.md) | Complete user guide: every feature, shortcut, setting, Atlas, mods, data layout, and troubleshooting (also in-app under **Help › Deckhand user guide**). |
+| [ATLAS.md](docs/ATLAS.md) | Atlas Control Center, Jobs, Memory, Skills, Rules, Review Loop, Pattern Synthesis, and weekly Curator. |
+| [HARNESSES.md](docs/HARNESSES.md) | How Deckhand integrates pi, Claude Code, and Codex, harness-rule overlays, and managed instructions. |
+| [CLAUDE-TABS.md](docs/CLAUDE-TABS.md) | Claude Code tabs, bundled plugin, and multi-account setup. |
+| [CODEX.md](docs/CODEX.md) | Codex tabs, per-run tools, accounts, and limits. |
+| [BROWSER.md](docs/BROWSER.md) | Built-in Chromium tabs, Annotate/comment mode, and agent browser control. |
+| [PROTOCOL.md](docs/PROTOCOL.md) | Local control socket: commands, schemas, state, events, mods, and limits. |
+| [PERSISTENCE.md](docs/PERSISTENCE.md) | Everything Deckhand stores and restores (workspace, ledger, memory index, metrics, mods, overlays). |
+| [TAB-PROTOCOL.md](docs/TAB-PROTOCOL.md) | How an external program embeds as an App tab (draft). |
+| [ENGINE-BRIDGE.md](docs/ENGINE-BRIDGE.md) | Embedding a game engine in an App tab (design draft). |
+| [ROADMAP.md](docs/ROADMAP.md) | What is shipped and what comes next. |
+| [DEVELOPING.md](docs/DEVELOPING.md) | Building from source, architecture (window, core, holder, mod host, Lua sandbox), signing, and releases. |
+| [TESTING.md](docs/TESTING.md) | Unit tests, test-mode scenes, and CI. |
+| [plans/](docs/plans/) | Architecture & design records (background core, split panes). |
 
-Integration sources: [integrations/pi](integrations/pi/README.md),
-[integrations/claude-code](integrations/claude-code/README.md).
+Bundled agent integrations: [`integrations/pi`](integrations/pi/README.md) · [`integrations/claude-code`](integrations/claude-code/README.md) · [`examples/mods`](examples/mods/).
+
+---
 
 ## Building and contributing
 
-You need macOS 14+ on Apple silicon, [Odin](https://odin-lang.org/) `dev-2026-09` and `clang`
-from the Xcode command line tools.
+Requires macOS 14+ on Apple silicon, [Odin](https://odin-lang.org/) `dev-2026-09`, and `clang` from the Xcode Command Line Tools.
 
 ```sh
 git clone --recursive https://github.com/McFalljb/deckhand.git
 cd deckhand
-./build.sh run    # the first build downloads CEF (~135 MB, checksummed)
-./build.sh test   # unit tests
+./build.sh run    # first build downloads pinned CEF (~135 MB, checksummed)
+./build.sh test   # run the full unit test suite
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) to report a vulnerability.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for pull request guidelines, and [SECURITY.md](SECURITY.md) to report a security issue.
 
 ## Licence
 
-MIT; see [LICENSE](LICENSE). Third-party components and their licences are in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and in the app at
-`Contents/Resources/licenses/`.
+MIT — see [LICENSE](LICENSE). Third-party components and licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled inside the app at `Contents/Resources/licenses/`.

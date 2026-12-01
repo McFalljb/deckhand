@@ -1879,6 +1879,7 @@ memory_sync_shutdown :: proc() {
 // Resets sync state between tests (shuts down and waits for any active worker first).
 memory_sync_reset :: proc() {
 	memory_sync_shutdown()
+	review_shutdown()
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync_auto_enabled = false
@@ -2419,13 +2420,16 @@ memory_sync_rebuild_gen :: proc() -> u64 {
 	return memory_sync.rebuild_gen
 }
 
-// Immediately bumps the monotonic memory sync generation counter (called on local memory mutations and undo).
+// Immediately bumps the monotonic memory sync generation counter and syncs live Atlas state
+// (called on local memory mutations, undo, and synthesis harvest).
 @(private = "package")
 memory_sync_bump_gen :: proc() -> u64 {
 	sync.lock(&memory_sync.mu)
-	defer sync.unlock(&memory_sync.mu)
 	memory_sync.completed_gen += 1
-	return memory_sync.completed_gen
+	gen := memory_sync.completed_gen
+	sync.unlock(&memory_sync.mu)
+	atlas_live_state_sync()
+	return gen
 }
 
 // Returns a snapshot of the background memory sync running flag and last known stats (zero disk I/O).
@@ -2536,6 +2540,7 @@ memory_sync_tick :: proc() {
 
 	if run_policy_suggest && memory_sync_auto_enabled && state.settings.atlas_learns && !state.settings.learning_paused {
 		_, _ = policy_suggest_from_clusters()
+		synth_maybe_run_auto_sweep()
 	}
 
 	if kick_periodic {

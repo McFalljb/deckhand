@@ -2294,6 +2294,24 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   complete and when background indexing updates `session_stats`) stage
   policy proposals into the pending inbox where they always require local approval (never
   auto-applied, even in `free` mode).
+  Deckhand also performs cluster-backed multi-session pattern synthesis (`synthesis_run`, local user
+  only; also triggered automatically after background index sync at most once per 24 hours, or via
+  **Check patterns** in the Atlas Inbox) over top recurring session clusters (`support >= 3` over
+  30 days, top 3 eligible clusters). Step 1 runs deterministically with zero LLM tokens, detecting
+  same-polarity user corrections or preferences recurring across at least 2 sampled sessions and
+  staging them directly as memory proposals (`"You said this in N sessions"`). Step 2 runs off the
+  core thread on the shared review slot at lowest priority (never preempting a normal session
+  review and capped at 30% of the rolling 24h review token budget), reading tail-only bounded
+  transcript slices (at most 64 KiB header + 1 MiB tail for up to 3 recent sessions per cluster,
+  <= 2 KiB per digest, zero FTS5 queries), sending a single tool-less `pi` call using the editable
+  prompt at `<notes root>/prompts/synthesis.md` (<= 16 KiB total), enforcing Odin-side quote
+  grounding across at least 2 cited sessions, and staging at most 2 lessons and 1 skill per run.
+  All pattern synthesis proposals show a **Pattern** pill alongside `"Came up in N sessions"` in
+  both the native and web Atlas Inbox and always require local approval (never auto-applied, even
+  under Safety Dial `free`). Per-cluster state is persisted in `<data_dir>/metrics/synth-state.json`
+  (capped at 200 entries) with a 7-day + >= 2 new sessions re-run cooldown, pending-proposal
+  suppression, and a 90-day cooldown when all proposals from a cluster are dismissed with
+  "Don't ask again".
   Review runs write `0600` artifacts (`prompt.md`,
   `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
   `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.

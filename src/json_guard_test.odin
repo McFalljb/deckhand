@@ -721,6 +721,8 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/curator.odin", "curator_read_skill_usage", "jg.parse_string", "", ""}, // local metrics/skill-usage.jsonl (0600, CURATOR_USAGE_LOG_MAX_BYTES)
 		{"src/core/rejections.odin", "rejection_store_load_locked", "jg.parse_string", "", ""}, // local metrics/rejected-proposals.json (0600, REJECTION_STORE_MAX_BYTES)
 		{"src/core/pending_proposals.odin", "pending_proposals_load_locked", "jg.parse_string", "", ""}, // local metrics/pending-proposals.json (0600, PENDING_PROPOSALS_MAX_BYTES)
+		{"src/core/synth_state.odin", "synth_state_load_locked", "jg.parse_string", "", ""}, // local metrics/synth-state.json (0600, size-capped)
+		{"src/core/pattern_synthesis.odin", "synth_parse_llm_payload", "jg.parse_string", "", ""}, // synthesis runner stdout payload (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/runtime_policies.odin", "runtime_policies_load_locked", "jg.parse_string", "", ""}, // local <data_dir>/runtime-policies.json (0600, RUNTIME_POLICIES_MAX_BYTES)
 		{"src/core/runtime_policies.odin", "runtime_policy_parse_snapshot_json", "jg.parse_string", "", ""}, // per-policy ledger backup snapshot (0600, LEDGER_BACKUP_MAX)
 		{"src/core/socket.odin", "tokens_load", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count

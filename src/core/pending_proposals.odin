@@ -93,6 +93,9 @@ Pending_Proposal :: struct {
 	check_would_fire:     int,
 	check_enough_data:    bool,
 	check_summary:        string,
+	// pattern synthesis origin metadata (Atlas v2.2 Feature 3)
+	is_pattern:           bool,
+	cluster_sig:          string,
 	created_ts:           i64,
 }
 
@@ -177,6 +180,7 @@ pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pen
 	out.skill_base_hash = strings.clone(p.skill_base_hash, a)
 	out.policy_kind = strings.clone(p.policy_kind, a)
 	out.check_summary = strings.clone(p.check_summary, a)
+	out.cluster_sig = strings.clone(p.cluster_sig, a)
 	return out
 }
 
@@ -217,6 +221,19 @@ pending_proposals_refresh :: proc() -> int {
 	if err != "" do return pending_proposals_count_cached
 	pending_proposals_count_cached = len(entries)
 	return pending_proposals_count_cached
+}
+
+// Returns true if any currently pending proposal belongs to `cluster_sig` (uses mtime-validated cache).
+pending_proposals_has_cluster :: proc(cluster_sig: string) -> bool {
+	if cluster_sig == "" do return false
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	entries, err := pending_proposals_load_locked(context.temp_allocator)
+	if err != "" do return false
+	for p in entries {
+		if p.cluster_sig == cluster_sig do return true
+	}
+	return false
 }
 
 // ---- deterministic signatures & scope keys ----
@@ -465,6 +482,8 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			check_would_fire     = int_of(o, "check_would_fire"),
 			check_enough_data    = bool_of(o, "check_enough_data"),
 			check_summary        = str_of(o, "check_summary", allocator),
+			is_pattern           = bool_of(o, "is_pattern"),
+			cluster_sig          = str_of(o, "cluster_sig", allocator),
 			created_ts           = cts,
 		})
 	}
@@ -526,6 +545,8 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 		strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)
 		fmt.sbprintf(&b, `,"policy_threshold":%d,"check_total_sessions":%d,"check_would_fire":%d,"check_enough_data":%v`, p.policy_threshold, p.check_total_sessions, p.check_would_fire, p.check_enough_data)
 		strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
+		fmt.sbprintf(&b, `,"is_pattern":%v`, p.is_pattern)
+		strings.write_string(&b, `,"cluster_sig":`); json_quote(&b, p.cluster_sig)
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
 	}
 	strings.write_string(&b, "]}\n")
@@ -1044,6 +1065,12 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 		strings.write_string(&b, `,"suggested_scope":`); json_quote(&b, p.suggested_scope)
 		seen := p.seen_sessions > 0 ? p.seen_sessions : 1
 		fmt.sbprintf(&b, `,"seen_sessions":%d`, seen)
+		if p.is_pattern {
+			strings.write_string(&b, `,"is_pattern":true`)
+		}
+		if p.cluster_sig != "" {
+			strings.write_string(&b, `,"cluster_sig":`); json_quote(&b, p.cluster_sig)
+		}
 		strings.write_string(&b, `,"similar_to":`); json_quote(&b, p.similar_to)
 		strings.write_string(&b, `,"conflict_note":`); json_quote(&b, pres.conflict_note)
 		strings.write_string(&b, `,"delivery":`); json_quote(&b, pres.delivery)
@@ -1389,6 +1416,10 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 	if !wok do return fail(werr), false
 
 	atlas_live_state_sync()
+
+	if removed.cluster_sig != "" && c.remember {
+		synth_state_on_proposal_dismissed(removed.cluster_sig, removed.id, c.remember)
+	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"dismissed":true,"id":`); json_quote(&b, removed.id)

@@ -55,6 +55,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 
 	rev_cb := review_check_circuit_breaker(apply_pause = false)
 	mod_cb := mod_check_circuit_breaker(apply_pause = false)
+	synth_last_ts, synth_eligible, synth_active := synth_overview_stats()
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	user_md := ""
@@ -82,6 +83,8 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		mod_cb.tripped, mod_cb.undo_rate, mod_cb.total_agent_changes, mod_cb.reverted_changes)
 	fmt.sbprintf(&b, `,"memory":{{"indexing":%v,"docs":%d,"chunks":%d,"db_bytes":%d}}`,
 		indexing, docs, chunks, db_bytes)
+	fmt.sbprintf(&b, `,"synthesis_last_ts":%d,"synthesis_eligible_clusters":%d,"synthesis_active":%v`,
+		synth_last_ts, synth_eligible, synth_active)
 	strings.write_string(&b, `,"paths":{"user_md":`)
 	json_quote(&b, user_md)
 	strings.write_string(&b, `,"memory_md":`)

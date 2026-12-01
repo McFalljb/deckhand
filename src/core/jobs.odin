@@ -1139,7 +1139,7 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	}
 	preamble := fmt.tprintf("%s/preamble.md", dir)
 	_ = os.write_entire_file(preamble, transmute([]u8)job_preamble(j, scheduled))
-	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), j.def.model, job_atlas_prompt(), preamble, j.def.prompt, j.def.access)
+	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), job_effective_model(j.def), job_atlas_prompt(), preamble, j.def.prompt, j.def.access)
 	env := make([dynamic]string, context.temp_allocator)
 	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
 		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
@@ -1162,6 +1162,19 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	j.run = r
 	jobs_running_changed()
 	sched_log("%s: started %s (scheduled %s)", j.def.id, name, local_stamp(scheduled))
+	return ""
+}
+
+// Resolves the effective model for a job run.
+// For the Weekly Curator job, if no explicit job model is set, fall back to the
+// configured Atlas review model, and then to the Atlas agent model.
+@(private = "package")
+job_effective_model :: proc(def: Job_Def) -> string {
+	if m := strings.trim_space(def.model); m != "" do return m
+	if def.id == CURATOR_JOB_ID {
+		if rm := review_effective_model(); rm != "" do return rm
+		if am := strings.trim_space(state.settings.agent_model); am != "" do return am
+	}
 	return ""
 }
 

@@ -328,14 +328,14 @@ ACTIONS := [?]Action {
 		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
 	}, ui = proc() {_ = atlas_inbox_triage("approve")}},
-	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: dismiss", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
-		return nil, true
-	}, ui = proc() {_ = atlas_inbox_triage("dismiss_once")}},
-	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: don't ask again", make = proc() -> (core.Command, bool) {
+	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: dismiss", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
 	}, ui = proc() {_ = atlas_inbox_triage("dismiss")}},
+	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: not now", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {_ = atlas_inbox_triage("dismiss_once")}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true

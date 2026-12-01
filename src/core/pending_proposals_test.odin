@@ -73,10 +73,10 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	review_loop_reset(data_d)
 	review_install_jobs_launcher()
 
-	// Seed a real Claude transcript with a correction signal + model + cwd.
+	// Seed a real Claude transcript with a correction signal + grounded commands + model + cwd.
 	tr_path := fmt.tprintf("%s/s1.jsonl", claude_d)
 	tr_body := fmt.tprintf(
-		`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Always run scripts/check-core-boundary.sh before committing."}}}}`+"\n"+
+		`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Always run ` + "`scripts/check-core-boundary.sh`" + ` and ` + "`odin check src/core`" + ` before committing."}}}}`+"\n"+
 		`{{"type":"assistant","message":{{"role":"assistant","model":"anthropic/claude-haiku-4-5:medium","content":[{{"type":"text","text":"Got it."}}]}}}}`+"\n",
 		proj_d,
 	)
@@ -94,6 +94,7 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	fake_pi := fmt.tprintf("%s/fake-pi.sh", root)
 	pp_write_fake_pi(fake_pi, payload_path)
 	state.settings.pi_path = fake_pi
+	state.settings.review_model = "test/review-model"
 
 	// 1. Balanced mode stages BOTH lesson & skill into pending-proposals.json (does NOT write to memory/skills).
 	r1, _ := review_run_apply(Review_Run{session_id = "s-bal-1", harness = "claude", project = proj_d, transcript_path = tr_path}, Caller{kind = .UI})
@@ -126,8 +127,8 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 		o := item.(json.Object)
 		k := string(o["kind"].(json.String))
 		testing.expect_value(t, string(o["scope_projects"].(json.String)), real_proj)
-		testing.expect_value(t, string(o["scope_harnesses"].(json.String)), "claude")
-		testing.expect_value(t, string(o["scope_models"].(json.String)), "claude-haiku-4-5")
+		testing.expect_value(t, string(o["scope_harnesses"].(json.String)), "")
+		testing.expect_value(t, string(o["scope_models"].(json.String)), "")
 		if k == "memory" do mem_id = string(o["id"].(json.String))
 		if k == "skill" do skill_id = string(o["id"].(json.String))
 	}
@@ -149,6 +150,7 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	recall_b, rerr := os.read_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", notes_d), context.temp_allocator)
 	testing.expect(t, rerr == nil, "approved memory must exist")
 	testing.expect(t, strings.contains(string(recall_b), "[scope: projects="), string(recall_b))
+	testing.expect(t, strings.contains(string(recall_b), "src:user_approved"), string(recall_b))
 
 	// 4. Dismiss skill proposal with remember=true -> removes from inbox AND records rejection.
 	dm := run_command(Proposal_Dismiss{id = skill_id, remember = true, reason = "handled by git hook"}, Caller{kind = .UI})
@@ -311,6 +313,7 @@ pending_proposals_scope_injection_lint_fail_closed_and_pause_regressions :: proc
 	fake_pi := fmt.tprintf("%s/fake-pi-reg.sh", root)
 	pp_write_fake_pi(fake_pi, payload_bad_sk)
 	state.settings.pi_path = fake_pi
+	state.settings.review_model = "test/review-model"
 
 	r_sk, _ := review_run_apply(Review_Run{session_id = "s-reg-1", harness = "claude", project = proj_d, transcript_path = tr_path}, Caller{kind = .UI})
 	if !testing.expectf(t, r_sk.ok, "review_run bad skills failed: %s", r_sk.error) do return

@@ -80,6 +80,7 @@ review_test_setup :: proc(t: ^testing.T) -> Review_Test_Env {
 	state.settings.learning_paused = false
 	state.settings.learning_resumed_ts = 0
 	state.settings.review_disabled = false
+	state.settings.review_model = "test/review-model"
 	state.settings.review_daily_token_budget = 0
 	state.settings.dial_atlas_memory = .Balanced
 
@@ -900,7 +901,7 @@ printf 'diag: ok\n' >&2
 	}) {
 		testing.expectf(t, strings.contains(argv_s, want), "expected arg %q in %q", want, argv_s)
 	}
-	testing.expect(t, !strings.contains(argv_s, "--model"), "omits --model when review_model and agent_model are empty")
+	testing.expect(t, strings.contains(argv_s, "--model\ntest/review-model"), "passes configured review_model via --model")
 	testing.expect(t, !strings.contains(argv_s, "\n-e\n") && !strings.has_prefix(argv_s, "-e\n"), "no -e extension flags allowed")
 	testing.expect(t, !strings.contains(argv_s, "--tools"), "no --tools flag allowed (must use --no-tools)")
 
@@ -978,7 +979,7 @@ review_jobs_launcher_json_proposals_e2e_dials_and_errors :: proc(t: ^testing.T) 
 
 	tr_path := fmt.tprintf("%s/json-e2e-session.jsonl", env.claude_dir)
 	tr_body := strings.join({
-		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run scripts/check-core-boundary.sh before committing."}}`,
+		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run ` + "`scripts/check-core-boundary.sh`" + ` and ` + "`odin check src/core`" + ` before committing."}}`,
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Noted."}]}}`,
 	}, "\n", context.temp_allocator)
 	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
@@ -1253,6 +1254,8 @@ review_model_setting_and_argv_resolution :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Set_Review_Model{model = "anthropic/claude-haiku-4-5"}, Caller{kind = .Panel}).ok, "panel caller must be refused set_review_model")
 	testing.expect(t, !run_command(Set_Review_Model{model = "no-provider"}, ui).ok, "invalid model format refused")
 
+	state.settings.atlas_learns = true
+	state.settings.review_model = ""
 	d := Review_Digest_Data{session_id = "s-rm", harness = "pi", project = "/tmp/p", digest_text = "digest"}
 
 	// 1. Both empty -> job_spec.model == "" and review_build_pi_argv omits --model.
@@ -1263,14 +1266,16 @@ review_model_setting_and_argv_resolution :: proc(t: ^testing.T) {
 	for a in argv0 do if a == "--model" do has_model0 = true
 	testing.expect(t, !has_model0, "argv must omit --model when both review_model and agent_model are empty")
 
-	// 2. Fallback to agent_model when review_model is empty.
+	// 2. NEVER silently fall back to agent_model when review_model is empty; review refuses to spawn.
 	testing.expect(t, run_command(Set_Agent_Model{model = "anthropic/claude-sonnet-4"}, ui).ok)
+	testing.expect_value(t, review_effective_model(), "")
 	spec1 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
-	testing.expect_value(t, spec1.model, "anthropic/claude-sonnet-4")
-	argv1 := review_build_pi_argv("/usr/bin/pi", spec1)
-	testing.expect(t, len(argv1) >= 2 && argv1[len(argv1) - 2] == "--model" && argv1[len(argv1) - 1] == "anthropic/claude-sonnet-4", "argv uses agent_model fallback")
+	testing.expect_value(t, spec1.model, "")
+	out_nomodel := run_command(Review_Run{session_id = "s-nomodel", harness = "pi", project = "/tmp/p", dry_run = false}, ui)
+	testing.expect(t, !out_nomodel.ok, "review must refuse to launch when review_model is empty even if agent_model is set")
+	testing.expect_value(t, out_nomodel.error, REVIEW_NO_MODEL_MSG)
 
-	// 3. Explicit review_model overrides agent_model.
+	// 3. Explicit review_model is used.
 	testing.expect(t, run_command(Set_Review_Model{model = "anthropic/claude-haiku-4-5"}, ui).ok)
 	testing.expect_value(t, state.settings.review_model, "anthropic/claude-haiku-4-5")
 	spec2 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
@@ -1278,11 +1283,11 @@ review_model_setting_and_argv_resolution :: proc(t: ^testing.T) {
 	argv2 := review_build_pi_argv("/usr/bin/pi", spec2)
 	testing.expect(t, len(argv2) >= 2 && argv2[len(argv2) - 2] == "--model" && argv2[len(argv2) - 1] == "anthropic/claude-haiku-4-5", "argv uses explicit review_model")
 
-	// 4. Clearing review_model reverts to agent_model fallback.
+	// 4. Clearing review_model returns "" (never reverts to agent_model).
 	testing.expect(t, run_command(Set_Review_Model{model = ""}, ui).ok)
 	testing.expect_value(t, state.settings.review_model, "")
 	spec3 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
-	testing.expect_value(t, spec3.model, "anthropic/claude-sonnet-4")
+	testing.expect_value(t, spec3.model, "")
 }
 
 @(test)
@@ -1552,8 +1557,10 @@ review_free_mode_clamp_and_polarity_overlap_checks :: proc(t: ^testing.T) {
 	for item in arr1 {
 		po := item.(json.Object)
 		txt := string(po["mem_text"].(json.String))
-		// Every staged proposal must still store narrowest scope (canon_proj), never widened automatically.
-		testing.expect_value(t, string(po["scope_projects"].(json.String)), canon_proj)
+		// Meaning-based default scope: preferences & global-suggested lessons default to global (all projects, harnesses, models).
+		testing.expect_value(t, string(po["scope_projects"].(json.String)), "")
+		testing.expect_value(t, string(po["scope_harnesses"].(json.String)), "")
+		testing.expect_value(t, string(po["scope_models"].(json.String)), "")
 		if strings.contains(txt, "dark terminal themes") {
 			saw_loaded = true
 			testing.expect_value(t, string(po["mem_target"].(json.String)), "user")
@@ -1568,8 +1575,9 @@ review_free_mode_clamp_and_polarity_overlap_checks :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, saw_loaded && saw_supersedes && saw_suggested, "all 3 clamped Free-mode proposals must stage to Inbox")
 
-	// 2. Polarity-aware check against real ~/.pi/agent/AGENTS.md and USER.md:
-	//    - Same-polarity overlap attaches similar_to.
+	// 2. Polarity-aware check + hard duplicate suppression (>= 0.70) against real ~/.pi/agent/AGENTS.md and USER.md:
+	//    - High-overlap (>= 0.70) same-polarity duplicate is hard-suppressed ("suppressed_duplicate"), NOT staged.
+	//    - Moderate-overlap (0.45..0.70) same-polarity proposal stages with similar_to warning.
 	//    - Opposite-polarity overlap attaches conflict_note and is NEVER suppressed.
 	state.settings.dial_atlas_memory = .Balanced
 	run_dir2 := fmt.tprintf("%s/run2", env.data_dir)
@@ -1583,9 +1591,13 @@ review_free_mode_clamp_and_polarity_overlap_checks :: proc(t: ^testing.T) {
 		project       = "myproj",
 		project_root  = canon_proj,
 		session_model = "claude-sonnet-4",
-		stdout_raw    = "```json\n{\"lessons\":[{\"text\":\"Always use tabs for indentation in Makefiles when editing recipes\",\"kind\":\"lesson\",\"why\":\"similar\"},{\"text\":\"Never use tabs for indentation in Makefiles\",\"kind\":\"lesson\",\"why\":\"opposite\"},{\"text\":\"Prefer explicit error messages over silent fallbacks in tools\",\"kind\":\"preference\",\"why\":\"user overlap\"}],\"skills\":[]}\n```",
+		stdout_raw    = "```json\n{\"lessons\":[{\"text\":\"Always use tabs for indentation in Makefiles when editing recipes\",\"kind\":\"lesson\",\"why\":\"high-overlap dup\"},{\"text\":\"Always use tabs when writing custom phony targets for build scripts\",\"kind\":\"lesson\",\"why\":\"moderate overlap\"},{\"text\":\"Never use tabs for indentation in Makefiles\",\"kind\":\"lesson\",\"why\":\"opposite\"},{\"text\":\"Prefer explicit error messages over silent fallbacks in tools\",\"kind\":\"preference\",\"why\":\"user dup\"}],\"skills\":[]}\n```",
 	}
 	review_apply_run_proposals(&r2)
+
+	app2_raw, _ := os.read_entire_file(r2.applied_path, context.temp_allocator)
+	app2_s := string(app2_raw)
+	testing.expect(t, strings.contains(app2_s, `"status":"suppressed_duplicate"`), "high-overlap duplicate must record suppressed_duplicate in applied.json")
 
 	ls2 := run_command(Proposal_List{}, ui)
 	if !testing.expectf(t, ls2.ok, "proposal_list 2: %s", ls2.error) do return
@@ -1593,25 +1605,29 @@ review_free_mode_clamp_and_polarity_overlap_checks :: proc(t: ^testing.T) {
 	if !testing.expect(t, ljerr2 == nil, "parse proposal_list 2") do return
 	arr2 := lv2.(json.Object)["proposals"].(json.Array)
 
-	saw_sim_agents := false
+	saw_high_dup := false
+	saw_mod_sim_agents := false
 	saw_conf_agents := false
-	saw_sim_user := false
+	saw_user_dup := false
 	for item in arr2 {
 		po := item.(json.Object)
 		txt := string(po["mem_text"].(json.String))
 		sim := string(po["similar_to"].(json.String))
 		conf := string(po["conflict_note"].(json.String))
-		if strings.contains(txt, "Always use tabs") {
-			saw_sim_agents = strings.contains(sim, "~/.pi/agent/AGENTS.md") && conf == ""
+		if strings.contains(txt, "Always use tabs for indentation") {
+			saw_high_dup = true
+		} else if strings.contains(txt, "phony targets") {
+			saw_mod_sim_agents = strings.contains(sim, "~/.pi/agent/AGENTS.md") && conf == ""
 		} else if strings.contains(txt, "Never use tabs") {
 			saw_conf_agents = strings.contains(conf, "~/.pi/agent/AGENTS.md")
 		} else if strings.contains(txt, "Prefer explicit error messages") {
-			saw_sim_user = strings.contains(sim, "USER.md") && conf == ""
+			saw_user_dup = true
 		}
 	}
-	testing.expect(t, saw_sim_agents, "same-polarity overlap with ~/.pi/agent/AGENTS.md must set similar_to")
+	testing.expect(t, !saw_high_dup, "high-overlap (>= 0.70) same-polarity duplicate against ~/.pi/agent/AGENTS.md must be suppressed")
+	testing.expect(t, !saw_user_dup, "high-overlap (>= 0.70) same-polarity duplicate against USER.md must be suppressed")
+	testing.expect(t, saw_mod_sim_agents, "moderate-overlap (0.45..0.70) same-polarity proposal must stage with similar_to")
 	testing.expect(t, saw_conf_agents, "opposite-polarity conflict with ~/.pi/agent/AGENTS.md must set conflict_note without suppressing")
-	testing.expect(t, saw_sim_user, "same-polarity overlap with USER.md must set similar_to")
 }
 
 @(test)
@@ -2175,4 +2191,145 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 	testing.expect_value(t, inc_err, "")
 	testing.expect(t, d_inc.should_review, "already-watermarked human session with >64 KiB header must not be dropped by sdk-ts delta line")
 	testing.expect_value(t, len(d_inc.user_messages), 1)
+}
+
+@(test)
+review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+	ui := Caller{kind = .UI}
+
+	proj_a := fmt.tprintf("%s/proj-alpha", env.root)
+	proj_b := fmt.tprintf("%s/proj-beta", env.root)
+	_ = os.make_directory_all(proj_a)
+	_ = os.make_directory_all(proj_b)
+	canon_a := scope_canonical_project(proj_a, context.temp_allocator)
+
+	// 1. Full Review Inventory:
+	//    - src:user_approved entries included in USER.md / MEMORY.md
+	//    - Legacy plain bullets included; (superseded ...) bullets skipped
+	//    - Bounded ## Existing Recall Notes scoped to project_root + global (excluding foreign project & untrusted)
+	//    - Bounded ## Pending Inbox Suggestions included
+	mem_dir := fmt.tprintf("%s/memory", env.notes_dir)
+	recall_dir := fmt.tprintf("%s/recall", mem_dir)
+	_ = os.make_directory_all(recall_dir)
+
+	user_md := strings.concatenate({
+		memory_format_entry(Memory_Entry{id = "mem_aa11bb22", kind = "preference", version = 1, source = "user_approved", text = "Always write concise PR summaries"}), "\n",
+		"- Legacy plain user bullet without marker\n",
+		"- Old legacy preference (superseded 2026-04-01 by ^mem_aa11bb22)\n",
+	}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/USER.md", mem_dir), transmute([]u8)user_md)
+
+	recall_pref := strings.concatenate({
+		memory_format_entry(Memory_Entry{id = "mem_cc33dd44", kind = "preference", version = 1, source = "user_approved", text = "Prefer ripgrep over grep for fast codebase searches"}), "\n",
+		memory_format_entry(Memory_Entry{id = "mem_ee55ff66", kind = "lesson", version = 1, source = "user_approved", project = "proj-alpha", text = "Alpha-only recall note for alpha build script"}), "\n",
+		memory_format_entry(Memory_Entry{id = "mem_11223344", kind = "lesson", version = 1, source = "user_approved", project = "proj-beta", text = "Beta-only recall note for beta deploy pipeline"}), "\n",
+		memory_format_entry(Memory_Entry{id = "mem_55667788", kind = "fact", version = 1, source = "web", text = "Untrusted web recall note MUST_NOT_LEAK_INV"}), "\n",
+	}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/preference.md", recall_dir), transmute([]u8)recall_pref)
+
+	_, _, st_err := pending_proposals_stage(Pending_Proposal{
+		kind      = "memory",
+		signature = "sig-pending-inv-1",
+		summary   = "Pending inbox item about odin check flags",
+		mem_text  = "Pending inbox item about odin check flags",
+		mem_kind  = "lesson",
+	}, context.temp_allocator)
+	testing.expect_value(t, st_err, "")
+
+	inv := review_build_inventory(context.temp_allocator, nil, canon_a)
+	testing.expect(t, strings.contains(inv, "Always write concise PR summaries"), "inventory must include src:user_approved entry")
+	testing.expect(t, strings.contains(inv, "Legacy plain user bullet without marker"), "inventory must include legacy plain bullet")
+	testing.expect(t, !strings.contains(inv, "Old legacy preference"), "inventory must skip (superseded ...) bullet")
+	testing.expect(t, strings.contains(inv, "## Existing Recall Notes"), "inventory must include Existing Recall Notes section")
+	testing.expect(t, strings.contains(inv, "Prefer ripgrep over grep"), "inventory must include global recall note")
+	testing.expect(t, strings.contains(inv, "Alpha-only recall note"), "inventory must include matching-project recall note")
+	testing.expect(t, !strings.contains(inv, "Beta-only recall note"), "inventory must exclude foreign-project recall note")
+	testing.expect(t, !strings.contains(inv, "MUST_NOT_LEAK_INV"), "inventory must exclude untrusted recall note")
+	testing.expect(t, strings.contains(inv, "## Pending Inbox Suggestions"), "inventory must include Pending Inbox Suggestions section")
+	testing.expect(t, strings.contains(inv, "Pending inbox item about odin check flags"), "inventory must list pending inbox proposal")
+
+	// 2. Recall dedup & @AGENTS.md fix:
+	//    - @AGENTS.md in CLAUDE.md must NOT trigger false similar_to warning.
+	//    - Re-proposing an entry already in recall/preference.md (>= 0.70) is hard-suppressed (suppressed_duplicate).
+	//    - Opposite-polarity correction against recall/preference.md is NEVER suppressed and carries conflict_note.
+	_ = os.write_entire_file(fmt.tprintf("%s/CLAUDE.md", proj_a), transmute([]u8)string("@AGENTS.md\n"))
+	existing_a := review_collect_existing_lines(canon_a, context.temp_allocator)
+	sim_at, conf_at, score_at := review_check_existing_overlap("Always update AGENTS.md when adding new CLI flags", existing_a[:], context.temp_allocator)
+	testing.expect_value(t, sim_at, "")
+	testing.expect_value(t, conf_at, "")
+	testing.expect(t, score_at == 0.0, "@AGENTS.md must not produce false similarity against AGENTS.md mentions")
+
+	run_dir_dedup := fmt.tprintf("%s/run-dedup", env.data_dir)
+	_ = os.make_directory_all(run_dir_dedup)
+	r_dedup := Review_Async_Run{
+		run_dir       = run_dir_dedup,
+		meta_path     = fmt.tprintf("%s/meta.json", run_dir_dedup),
+		applied_path  = fmt.tprintf("%s/applied.json", run_dir_dedup),
+		session_id    = "sess-dedup",
+		harness       = "pi",
+		project       = "proj-alpha",
+		project_root  = canon_a,
+		session_model = "claude-sonnet-4",
+		stdout_raw    = "```json\n{\"lessons\":[" +
+			"{\"text\":\"Prefer ripgrep over grep for fast codebase searches\",\"kind\":\"preference\",\"why\":\"dup recall\"}," +
+			"{\"text\":\"Never use ripgrep over grep for fast codebase searches\",\"kind\":\"preference\",\"why\":\"opposite polarity\"}" +
+			"],\"skills\":[]}\n```",
+	}
+	review_apply_run_proposals(&r_dedup)
+	app_dedup_raw, _ := os.read_entire_file(r_dedup.applied_path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(app_dedup_raw), `"status":"suppressed_duplicate"`), "recall duplicate must be suppressed_duplicate")
+
+	ls_d := run_command(Proposal_List{}, ui)
+	testing.expect(t, ls_d.ok, "proposal_list after dedup")
+	testing.expect(t, !strings.contains(ls_d.data, `"mem_text":"Prefer ripgrep over grep`), "duplicate recall entry must not be staged")
+	testing.expect(t, strings.contains(ls_d.data, `"mem_text":"Never use ripgrep over grep`), "opposite-polarity correction must NOT be suppressed")
+	testing.expect(t, strings.contains(ls_d.data, "Conflicts with existing line in recall/preference.md"), "opposite-polarity correction must carry conflict_note")
+
+	// 3. Chats & Home/Atlas default path exclusion:
+	chats_dir := fmt.tprintf("%s/chats", env.notes_dir)
+	atlas_dir := fmt.tprintf("%s/atlas", env.notes_dir)
+	home_dir := fmt.tprintf("%s/home", env.data_dir)
+	testing.expect(t, review_path_excluded_default(chats_dir, ""), "<notes_root>/chats must be excluded")
+	testing.expect(t, review_path_excluded_default(fmt.tprintf("%s/quick", chats_dir), ""), "subpath of <notes_root>/chats must be excluded")
+	testing.expect(t, review_path_excluded_default(atlas_dir, ""), "<notes_root>/atlas must be excluded")
+	testing.expect(t, review_path_excluded_default(home_dir, ""), "<data_dir>/home must be excluded")
+	testing.expect(t, review_path_excluded_default("", fmt.tprintf("%s/session.jsonl", chats_dir)), "transcript under chats must be excluded")
+	testing.expect(t, !review_path_excluded_default(proj_a, fmt.tprintf("%s/s.jsonl", env.pi_dir)), "normal project dir must NOT be excluded")
+
+	// 4. Skill command grounding:
+	//    - Hallucinated `pi subagent spawn` / `pi agents status` is rejected even when digest header says Harness: pi.
+	//    - Digest-grounded `./scripts/check-core-boundary.sh` skill passes!
+	digest_real := "Session: s-ground (pi)\n## Commands Failed Then Succeeded\n- Failed: `odin check src/core`\n- Succeeded: `./scripts/check-core-boundary.sh`\n"
+	hallucinated_body := "1. Run `pi subagent spawn --role worker` to launch a helper.\n2. Check `pi agents status` for completion.\n\n## Error Recovery\n- Re-run if stalled."
+	grounded_body := "1. Run `./scripts/check-core-boundary.sh` and verify exit 0.\n2. Run `odin check src/core` to verify compilation.\n\n## Error Recovery\n- Remove window imports from src/core."
+
+	testing.expect(t, !review_skill_commands_grounded(hallucinated_body, digest_real), "hallucinated pi subagent spawn / pi agents status must fail grounding")
+	testing.expect(t, !review_skill_commands_grounded(grounded_body, "Session: s-empty\n## User Messages\n- Hello world\n"), "digest without command/papercut sections or backticks must reject skill")
+	testing.expect(t, review_skill_commands_grounded(grounded_body, digest_real), "digest-grounded ./scripts/check-core-boundary.sh skill must pass grounding")
+
+	run_dir_sk := fmt.tprintf("%s/run-skill-ground", env.data_dir)
+	_ = os.make_directory_all(run_dir_sk)
+	r_sk := Review_Async_Run{
+		run_dir       = run_dir_sk,
+		meta_path     = fmt.tprintf("%s/meta.json", run_dir_sk),
+		applied_path  = fmt.tprintf("%s/applied.json", run_dir_sk),
+		session_id    = "sess-sk-ground",
+		harness       = "pi",
+		project       = "proj-alpha",
+		project_root  = canon_a,
+		digest_text   = digest_real,
+		stdout_raw    = fmt.tprintf("```json\n{{\"lessons\":[],\"skills\":[" +
+			"{{\"name\":\"fake-subagent-skill\",\"description\":\"Spawn pi subagents\",\"body\":%q,\"evidence\":\"session\",\"why\":\"test\"}}," +
+			"{{\"name\":\"core-boundary-check\",\"description\":\"Verify core boundary before commit\",\"body\":%q,\"evidence\":\"session\",\"why\":\"test\"}}" +
+			"]}}\n```", hallucinated_body, grounded_body),
+	}
+	review_apply_run_proposals(&r_sk)
+	app_sk_raw, _ := os.read_entire_file(r_sk.applied_path, context.temp_allocator)
+	app_sk_s := string(app_sk_raw)
+	testing.expect(t, strings.contains(app_sk_s, "skill commands not grounded in session digest"), "hallucinated skill must be rejected with grounding message")
+	ls_sk := run_command(Proposal_List{}, ui)
+	testing.expect(t, !strings.contains(ls_sk.data, "fake-subagent-skill"), "hallucinated skill must NOT be staged")
+	testing.expect(t, strings.contains(ls_sk.data, "core-boundary-check"), "digest-grounded skill must be staged")
 }

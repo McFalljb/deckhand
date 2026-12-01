@@ -2856,7 +2856,7 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 			}
 		}
 
-		// 5. Action row: [Turn on A] [Dismiss X] [Don't ask again D]  ...  Enter for details
+		// 5. Action row: [Turn on A] [Dismiss D] [Not now X]  ...  Enter for details
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 			if patch_disabled {
 				if clay.UI()({
@@ -2870,8 +2870,8 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 			} else {
 				atlas_pill_btn(clay.ID("atlas_prop_ok", u32(i)), "Turn on  A", {what = .Proposal_Approve, idx = i}, active = true)
 			}
-			atlas_pill_btn(clay.ID("atlas_prop_dismiss", u32(i)), "Dismiss  X", {what = .Proposal_Dismiss_Once, idx = i})
-			atlas_pill_btn(clay.ID("atlas_prop_no", u32(i)), "Don't ask again  D", {what = .Proposal_Dismiss, idx = i})
+			atlas_pill_btn(clay.ID("atlas_prop_dismiss", u32(i)), "Dismiss  D", {what = .Proposal_Dismiss, idx = i})
+			atlas_pill_btn(clay.ID("atlas_prop_not_now", u32(i)), "Not now  X", {what = .Proposal_Dismiss_Once, idx = i})
 			spacer()
 			det_id := clay.ID("atlas_prop_det", u32(i))
 			det_hov := atlas_hovered({what = .Proposal_Toggle_Details, idx = i})
@@ -2905,7 +2905,7 @@ atlas_tab_inbox :: proc(w: f32) {
 			atlas_badge(fmt.tprintf("%d waiting", total_queue), th.waiting)
 		}
 		if pending_props > 0 {
-			clay.Text("↑/↓ select · Enter details · A Turn on · X Dismiss · D Don't ask again", txt(th.text_muted, FONT_UI_SMALL))
+			clay.Text("↑/↓ select · Enter details · A Turn on · D Dismiss · X Not now", txt(th.text_muted, FONT_UI_SMALL))
 		}
 		spacer()
 		if state.settings.atlas_learns {
@@ -3811,7 +3811,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 		}
 	}
 	if len(atlas_page.rejections) == 0 {
-		clay.Text("Nothing hidden. Suggestions you clear with \"Don't ask again\" appear here and can be restored anytime.", txt(th.text_muted, FONT_UI_SMALL))
+		clay.Text("Nothing hidden. Suggestions you dismiss appear here and can be restored anytime.", txt(th.text_muted, FONT_UI_SMALL))
 	} else {
 		for rej, i in atlas_page.rejections {
 			if clay.UI(clay.ID("atlas_rej", u32(i)))({
@@ -3998,8 +3998,8 @@ atlas_page_hit :: proc() -> Hit {
 		vis_props := min(len(atlas_page.proposals), max(ATLAS_INBOX_PAGE_SIZE, atlas_page.inbox_visible_limit))
 		for i in 0 ..< vis_props {
 			if clay.PointerOver(clay.ID("atlas_prop_ok", u32(i))) do return Hit_Atlas{what = .Proposal_Approve, idx = i}
-			if clay.PointerOver(clay.ID("atlas_prop_dismiss", u32(i))) do return Hit_Atlas{what = .Proposal_Dismiss_Once, idx = i}
-			if clay.PointerOver(clay.ID("atlas_prop_no", u32(i))) do return Hit_Atlas{what = .Proposal_Dismiss, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_dismiss", u32(i))) do return Hit_Atlas{what = .Proposal_Dismiss, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_not_now", u32(i))) do return Hit_Atlas{what = .Proposal_Dismiss_Once, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop_det", u32(i))) do return Hit_Atlas{what = .Proposal_Toggle_Details, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop_tgt_loaded", u32(i))) do return Hit_Atlas{what = .Proposal_Target_Loaded, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop_tgt_recall", u32(i))) do return Hit_Atlas{what = .Proposal_Target_Recall, idx = i}
@@ -4602,6 +4602,9 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 				return atlas_inbox_triage("dismiss_once")
 			case .D:
 				if e.key_repeat do return true
+				if (e.modifiers & sapp.MODIFIER_SHIFT) != 0 {
+					return atlas_inbox_triage("dismiss_once")
+				}
 				return atlas_inbox_triage("dismiss")
 			}
 		}

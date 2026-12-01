@@ -468,6 +468,7 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 		return out, 350, true, ""
 	}
 
+	state.settings.review_model = "test/review-model"
 	r_run, _ := synthesis_run_apply(Synthesis_Run{dry_run = false}, Caller{kind = .UI})
 	testing.expectf(t, r_run.ok && strings.contains(r_run.data, `"started":true`), "synthesis_run failed: %s %s", r_run.error, r_run.data)
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "synthesis worker must finish and harvest")

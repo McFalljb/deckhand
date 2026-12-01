@@ -223,6 +223,14 @@ pending_proposals_refresh :: proc() -> int {
 	return pending_proposals_count_cached
 }
 
+// Returns a snapshot of currently pending proposals (uses mtime-validated cache).
+@(private = "package")
+pending_proposals_snapshot :: proc(allocator := context.temp_allocator) -> (entries: [dynamic]Pending_Proposal, err: string) {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	return pending_proposals_load_locked(allocator)
+}
+
 // Returns true if any currently pending proposal belongs to `cluster_sig` (uses mtime-validated cache).
 pending_proposals_has_cluster :: proc(cluster_sig: string) -> bool {
 	if cluster_sig == "" do return false
@@ -1240,7 +1248,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 					target  = eff_target,
 					kind    = p.mem_kind,
 					why     = p.why,
-					source  = "job",
+					source  = "user_approved",
 					project = proj_tag,
 				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
 			} else {
@@ -1251,7 +1259,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 					target  = eff_target,
 					kind    = p.mem_kind,
 					why     = p.why,
-					source  = "job",
+					source  = "user_approved",
 					project = proj_tag,
 				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
 			}
@@ -1263,7 +1271,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 				target  = "recall",
 				kind    = p.mem_kind,
 				why     = p.why,
-				source  = "job",
+				source  = "user_approved",
 				project = proj_tag,
 			}, caller, ledger_who = "atlas")
 		}

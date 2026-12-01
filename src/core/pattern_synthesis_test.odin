@@ -331,7 +331,11 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 	synth_state_reset_cache_for_test()
 	memory_query_db_close()
 
+	prev_atlas_pending := state.atlas_pending
+	prev_mem_sync_gen := state.memory_sync_gen
+
 	defer {
+		review_shutdown()
 		synth_llm_test_hook = prev_hook
 		review_home_dir_override = prev_home_ov
 		if prev_claude != "" {
@@ -345,6 +349,8 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 		state.settings.learning_paused = prev_paused
 		state.settings.atlas_learns = prev_learns
 		state.settings.home_dir = prev_notes
+		state.atlas_pending = prev_atlas_pending
+		state.memory_sync_gen = prev_mem_sync_gen
 		home_root = prev_home
 		review_loop_reset("")
 		pending_proposals_reset_cache_for_test()

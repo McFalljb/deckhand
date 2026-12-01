@@ -283,6 +283,7 @@ export default function (pi: ExtensionAPI) {
 		sock = s;
 		const hello = new HelloFlow(ENV, `h${++seq}`, envToken(ENV)!); // env-read-ok: ENV is DECKHAND_CONTROL_TOKEN
 		let buf = "";
+		let closeReason: string | undefined;
 		const helloTimer = setTimeout(() => s.destroy(), HELLO_TIMEOUT_MS);
 		s.setEncoding("utf8");
 		s.on("connect", () => s.write(hello.first));
@@ -296,6 +297,7 @@ export default function (pi: ExtensionAPI) {
 				const m = parse(raw);
 				if (!m) {
 					// Malformed or unexpected protocol frame: drop the socket so pending replies fail fast and reconnect.
+					closeReason = "Deckhand sent a malformed protocol frame; the Deckhand core may be newer or broken (see its log).";
 					if (sock === s) s.destroy();
 					return;
 				}
@@ -334,10 +336,10 @@ export default function (pi: ExtensionAPI) {
 			sock = undefined;
 			ready = false;
 			pi.events.emit(CONTROL_READY, false);
-			for (const r of [...replies.values()]) r.reject(new Error("The Deckhand connection closed before the reply; check desk_state."));
+			for (const r of [...replies.values()]) r.reject(new Error(closeReason ?? "The Deckhand connection closed before the reply; check desk_state."));
 			replies.clear();
 			cancelLate.clear();
-			for (const done of [...waits]) done({ ok: false, error: "the Deckhand connection closed before the result; check desk_state" });
+			for (const done of [...waits]) done({ ok: false, error: closeReason ?? "the Deckhand connection closed before the result; check desk_state" });
 			finished.clear();
 			early.clear();
 			ours.clear();

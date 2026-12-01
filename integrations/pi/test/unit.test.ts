@@ -1838,7 +1838,7 @@ test("desk: malformed reply frame drops the socket instead of hanging desk_state
 	);
 	try {
 		corrupt = true;
-		await assert.rejects(h.tools.get("desk_state").execute("s4", {}), /connection closed before the reply/);
+		await assert.rejects(h.tools.get("desk_state").execute("s4", {}), /malformed protocol frame.*Deckhand core may be newer or broken/);
 	} finally {
 		h.close();
 	}

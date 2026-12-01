@@ -151,6 +151,8 @@ pi_tab_restart :: proc(s: ^Open_Session, tab: ^Tab, pick_model: bool) -> Result 
 	tab.reload.started = true
 	tab.reload.stale = false
 	tab.reload.extras = pi_integration_extras()
+	tab.reload.integration = pi_integration_stamp()
+	tab.reload.integration_stale = false
 	if state.reload.pi_version != "" do reload_set_version(tab, state.reload.pi_version)
 	if tab.reload.note == "restarting" do reload_set_note(tab, "")
 	if pick_model do append(&restart_pickers, Restart_Pick{tab = tab.id, deadline = time.tick_add(time.tick_now(), PICKER_WAIT)})
@@ -418,6 +420,8 @@ restart_session_apply :: proc(cmd: Command, c: Restart_Session, caller: Caller) 
 			tab.reload.stale = false
 			tab.reload.started = false
 			tab.reload.extras = pi_integration_extras()
+			tab.reload.integration = pi_integration_stamp()
+			tab.reload.integration_stale = false
 			reload_set_note(tab, "restarting")
 			if pid > 0 && pty_dying(pid) {
 				append(&restart_waits, Restart_Wait{tab = tab.id, pid = pid, since = time.tick_now()})

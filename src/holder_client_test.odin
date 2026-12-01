@@ -453,6 +453,100 @@ holder_adopt_checks_start :: proc(t: ^testing.T) {
 	testing.expect(t, !f6, "term 6 is no longer listed: pruned")
 }
 
+// Regression for #281: after a Deckhand Core upgrade handover, adopted pi/Atlas tabs whose
+// bundled integrations/pi stamp differs from the new core's (including 0 from a pre-stamp core)
+// are flagged integration_stale and surface the Restart bar ("Deckhand updated"), while tabs
+// matching the new core's stamp are not flagged.
+@(test)
+holder_adopt_flags_outdated_pi_integration :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tmp_base, terr := os.make_directory_temp("", "dh-int-adopt-*", context.temp_allocator)
+	testing.expect(t, terr == nil, "temp dir")
+	defer os.remove_all(tmp_base)
+	make_int :: proc(root, body: string) {
+		os.make_directory_all(fmt.tprintf("%s/extensions/desk", root))
+		_ = os.write_entire_file(fmt.tprintf("%s/extensions.json", root), transmute([]u8)string(`{"v":1,"extensions":[{"name":"desk","required":true,"does":"desk"}]}`))
+		_ = os.write_entire_file(fmt.tprintf("%s/extensions/desk/index.ts", root), transmute([]u8)body)
+	}
+	int_v1 := fmt.tprintf("%s/core-v1/pi", tmp_base)
+	int_v1_copy := fmt.tprintf("%s/core-v1-copy/pi", tmp_base)
+	int_v2 := fmt.tprintf("%s/core-v2/pi", tmp_base)
+	make_int(int_v1, "// desk v1\n")
+	make_int(int_v1_copy, "// desk v1\n")
+	make_int(int_v2, "// desk v2\n")
+
+	saved_ov := core.pi_integration_override
+	defer {
+		core.pi_integration_override = saved_ov
+		core.pi_integration_forget()
+	}
+	core.pi_integration_override = int_v1
+	core.pi_integration_forget()
+	stamp_v1 := core.pi_integration_stamp()
+	testing.expect(t, stamp_v1 != 0, "v1 stamp non-zero")
+
+	// Identical content in a different core path keeps the exact same stamp (no false restart bar).
+	core.pi_integration_override = int_v1_copy
+	core.pi_integration_forget()
+	testing.expect_value(t, core.pi_integration_stamp(), stamp_v1)
+
+	// Updated integration content produces a distinct stamp.
+	core.pi_integration_override = int_v2
+	core.pi_integration_forget()
+	stamp_v2 := core.pi_integration_stamp()
+	testing.expect(t, stamp_v2 != 0 && stamp_v2 != stamp_v1, "v2 stamp differs from v1")
+	extras_now := core.pi_integration_extras()
+
+	f := core.Fake_Holder{
+		mode = .Welcome,
+		terms = {fake_term(3, "pi-old\r\n"), fake_term(4, "pi-cur\r\n"), fake_term(5, "atlas-legacy\r\n")},
+		tails = {transmute([]u8)string("pi-old\r\n"), transmute([]u8)string("pi-cur\r\n"), transmute([]u8)string("atlas-legacy\r\n")},
+	}
+	core.fake_holder_start(t, &f)
+	defer core.fake_holder_stop(&f)
+	proj := adopt_proj()
+	defer os.remove(proj)
+	binds := make(map[u32]core.Held_Start, context.temp_allocator)
+	binds[3] = {kind = .Pi, extras = extras_now, integration = stamp_v1} // old core with stamp
+	binds[4] = {kind = .Pi, extras = extras_now, integration = stamp_v2} // already on new core
+	binds[5] = {kind = .Pi, extras = extras_now, integration = 0}        // pre-stamp core (0.11.4)
+	text := fmt.tprintf(
+		`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[` +
+		`{{"pi_session_id":"old-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}},` +
+		`{{"pi_session_id":"cur-2","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":4}}],"active_tab":0}}` +
+		`],"home":{{"pi_session_id":"atlas-3","held":5}}}}`,
+		f.instance, proj, proj, proj, proj, proj,
+	)
+	adopt_run(t, &f, text, binds)
+
+	old_tab, cur_tab: ^core.Tab
+	for &s in state.open_sessions {
+		if s.home do continue
+		if s.pi_session_id == "old-1" do old_tab = &s.tabs[0]
+		if s.pi_session_id == "cur-2" do cur_tab = &s.tabs[0]
+	}
+	hs := core.home_session()
+	testing.expect(t, old_tab != nil && cur_tab != nil && hs != nil, "all 3 sessions restored")
+	if old_tab == nil || cur_tab == nil || hs == nil do return
+	atlas_tab := &hs.tabs[0]
+
+	testing.expect(t, old_tab.reload.integration_stale && core.reload_outdated(old_tab), "old core pi tab flagged stale")
+	testing.expect(t, atlas_tab.reload.integration_stale && core.reload_outdated(atlas_tab), "pre-stamp Atlas tab flagged stale")
+	testing.expect(t, !cur_tab.reload.integration_stale && !core.reload_outdated(cur_tab), "current core pi tab not flagged")
+
+	// Original integration stamp is preserved in tokens.json for a subsequent handover.
+	s3, f3 := core.socket_tokens_start_of(3)
+	testing.expect(t, f3 && s3.integration == stamp_v1, "v1 stamp preserved across adopt")
+
+	// Restart bar shows "Deckhand updated" for the 2 outdated tabs.
+	old_tab.agent = .Idle
+	atlas_tab.agent = .Idle
+	cur_tab.agent = .Idle
+	testing.expect(t, core.restart_bar_shows(), "restart bar shows after upgrade handover")
+	msg, can := core.reload_message(true)
+	testing.expect(t, can && strings.has_prefix(msg, "Deckhand updated — Restart 2 idle tabs"), msg)
+}
+
 // A Codex tab's codex is recorded as "codex" (tokens.json, MAC'd), not "claude": a saved tab
 // relabelled from "codex" to "claude" (workspace.json is not MAC'd) never adopts a running codex as
 // a Claude tab (Claude's looser composer rule), nor the reverse; a Codex tab adopts its own.

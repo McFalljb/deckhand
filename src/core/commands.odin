@@ -3345,12 +3345,14 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	argv = shell_script_argv(login_shell(), pi_tab_cmd(bin), "pi") // fish and co.: /bin/sh
 	append(&argv, ..pi_integration_args()) // first: Deckhand's pi integration, `-e` per extension (pi_integration.odin)
 	tab.reload.extras = pi_integration_extras() // which optional ones: a later change offers a restart (reload_outdated)
+	tab.reload.integration = pi_integration_stamp()
+	tab.reload.integration_stale = false
 	if session_dir != "" do append(&argv, "--session-dir", session_dir)
 	if fork != "" do append(&argv, "--fork", fork) // Atlas (home_session_start) and a conversation from another machine (pi_handoff.odin): copied into session pi_session_id, here
 	if path != "" do append(&argv, "--session", path)
 	else do append(&argv, "--session-id", pi_session_id)
 	append(&argv, ..extra) // last: Atlas's (agent_extra_args)
-	return term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras}) // + PI_KIT_NOTES_DIR (folders.odin)
+	return term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration}) // + PI_KIT_NOTES_DIR (folders.odin)
 }
 
 // Runtime upkeep, not state changes: read every terminal (background tabs

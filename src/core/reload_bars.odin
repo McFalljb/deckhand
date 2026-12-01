@@ -56,8 +56,9 @@ tabs_word :: proc(k: int) -> string {return k == 1 ? "tab" : "tabs"}
 reload_message :: proc(restart: bool) -> (msg: string, can: bool) {
 	n := reload_counts(restart)
 	if restart {
-		version := restart_on_version() // else only the pi extensions changed
-		head := version ? fmt.tprintf("pi updated to %s", state.reload.pi_version) : "pi extensions changed"
+		version := restart_on_version() // else Deckhand's integration or the optional pi extensions changed
+		integration := !version && restart_on_integration()
+		head := version ? fmt.tprintf("pi updated to %s", state.reload.pi_version) : integration ? "Deckhand updated" : "pi extensions changed"
 		on := version ? fmt.tprintf(" on pi %s", state.reload.pi_version) : ""
 		switch {
 		case n.idle > 0:

@@ -1234,7 +1234,7 @@ usage_snapshot_json :: proc(b: ^strings.Builder, entries: []Usage_Account) {
 		}
 		if e.month.turns > 0 {
 			write_period :: proc(b: ^strings.Builder, name: string, p: Usage_Period) {
-				fmt.sbprintf(b, `,"%s":{"turns":%d,"input":%d,"output":%d,"cache_read":%d,"cache_write":%d,"total_tokens":%d,"cost":%.4f}`, name, p.turns, p.input, p.output, p.cache_read, p.cache_write, usage_period_tokens(p), p.cost)
+				fmt.sbprintf(b, `,"%s":{{"turns":%d,"input":%d,"output":%d,"cache_read":%d,"cache_write":%d,"total_tokens":%d,"cost":%.4f}}`, name, p.turns, p.input, p.output, p.cache_read, p.cache_write, usage_period_tokens(p), p.cost)
 			}
 			write_period(b, "today", e.today)
 			write_period(b, "week", e.week)
@@ -1244,7 +1244,7 @@ usage_snapshot_json :: proc(b: ^strings.Builder, entries: []Usage_Account) {
 				if mi > 0 do strings.write_byte(b, ',')
 				strings.write_string(b, `{"model":`)
 				json_quote(b, m.model)
-				fmt.sbprintf(b, `,"turns":%d,"total_tokens":%d,"cost":%.4f}`, m.month.turns, usage_period_tokens(m.month), m.month.cost)
+				fmt.sbprintf(b, `,"turns":%d,"total_tokens":%d,"cost":%.4f}}`, m.month.turns, usage_period_tokens(m.month), m.month.cost)
 			}
 			strings.write_byte(b, ']')
 		}

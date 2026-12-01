@@ -567,9 +567,14 @@ export default function memory(pi: ExtensionAPI) {
 					};
 					const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS);
 					if (r?.ok && r.data) {
-						frozenSnapshot = r.data.enabled === true && typeof r.data.context === "string" && r.data.context.trim()
-							? r.data.context
-							: undefined;
+						if (r.data.enabled === true) {
+							const inst = typeof r.data.instructions_context === "string" ? r.data.instructions_context.trim() : "";
+							const mem = typeof r.data.context === "string" ? r.data.context.trim() : "";
+							const parts = [inst, mem].filter(Boolean);
+							frozenSnapshot = parts.length ? parts.join("\n\n") : undefined;
+						} else {
+							frozenSnapshot = undefined;
+						}
 						snapshotFromCore = true;
 						snapshotResolved = true;
 						return frozenSnapshot;

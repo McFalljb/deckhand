@@ -500,10 +500,12 @@ controlled by the local user from the Atlas Page and CLI.
   prompt-time recall (`skill_recall`) injects data-fenced matches with zero LLM calls.
 - **Learned instruction rules** (`src/core/instruction_rules.odin`, `deckhand rules`): manages
   proposals and tracked rules in `<data dir>/metrics/instruction-rules.json` for global files
-  (`<notes root>/instructions/{CLAUDE.md,AGENTS.md,pi.md}`, 150-line cap) and registered project
+  (`<notes root>/instructions/{CLAUDE.md,AGENTS.md,pi.md}`, 150-line cap; delivered per-harness at
+  `SessionStart` via `memory_loaded` as `# Deckhand Managed Instructions (user-approved rules)`,
+  separate from the data-only memory block, without modifying user dotfiles) and registered project
   files (`<Project.cwd>/{CLAUDE.md,AGENTS.md}`, 200-line cap). Enforces a 5 proposals/week cap,
-  net-zero line growth at ≥80% of cap, an unconditional safety-loosening lock (removing or
-  replacing a safety-relevant line always queues for `User_Here` approval even under `free`),
+  net-zero line growth at ≥80% of cap, unconditional `User_Here` approval for all non-local
+  `rule_propose` calls even under `free` (with an extra safety-loosening warning banner),
   zero-LLM cross-harness drift lint (`rule_drift_lint`), and automatic post-rule friction
   re-measurement with 14-day friction-rate / 90-day uncited pruning (`rule_prune`, proposing
   removals rather than silently deleting).
@@ -534,7 +536,7 @@ controlled by the local user from the Atlas Page and CLI.
   |---|---|---|---|
   | **Mods** (`dial_mods`) | Every mod and update requires `User_Here` approval | Display-only agent mods without new capabilities can load; all other mods require `User_Here` approval | Agent mods allowed within 20-mod cap (still hash-pinned, 3-error auto-blame, and 30% undo breaker) |
   | **Atlas Memory** (`dial_atlas_memory`) | Refuses direct non-user Loaded (`USER.md`/`MEMORY.md`) writes; stages all review proposals in Inbox | Stages review proposals in Inbox; direct untrusted writes to Loaded tier route to Recall | Auto-applies review Recall notes and allows direct Loaded writes (still guarded by char caps, secret scans, and `FORGOTTEN.md`) |
-  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; stages all review proposals in Inbox | Stages review proposals in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Auto-writes review Draft skills and allows direct agent skill writes (safety-loosening rules still require `User_Here`) |
+  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; stages all review proposals in Inbox | Stages review proposals in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Auto-writes review Draft skills and allows direct agent skill writes (all non-local `rule_propose` calls still require `User_Here` approval) |
   | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
 
 - **Weekly Curator** (`src/core/curator.odin`, `deckhand curator`): uses editable

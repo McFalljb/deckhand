@@ -84,6 +84,7 @@ RULE_MAX_PROPOSALS :: 500
 RULE_MAX_TRACKED :: 500
 RULE_MAX_LINES_PER_OP :: 50
 RULE_PRUNE_MAX_PER_CALL :: 20
+MEMORY_INSTRUCTIONS_CONTEXT_MAX :: 4096
 
 @(private = "file")
 rules_mu: sync.Mutex
@@ -211,6 +212,133 @@ rule_store_path :: proc(allocator := context.temp_allocator) -> string {
 @(private = "file")
 rule_valid_global_file :: proc(name: string) -> bool {
 	return name == "CLAUDE.md" || name == "AGENTS.md" || name == "pi.md"
+}
+
+@(private = "file")
+rule_managed_files_for_harness :: proc(harness: string) -> ([]string) {
+	@(static) pi_files := [2]string{"AGENTS.md", "pi.md"}
+	@(static) claude_files := [2]string{"AGENTS.md", "CLAUDE.md"}
+	@(static) codex_files := [1]string{"AGENTS.md"}
+	switch strings.to_lower(strings.trim_space(harness), context.temp_allocator) {
+	case "pi":
+		return pi_files[:]
+	case "claude":
+		return claude_files[:]
+	case "codex":
+		return codex_files[:]
+	}
+	return codex_files[:]
+}
+
+@(private = "file")
+rule_truncate_utf8_line :: proc(s: string, max_bytes: int) -> string {
+	if len(s) <= max_bytes do return s
+	cut := cut_utf8(s, max_bytes)
+	if nl := strings.last_index_byte(cut, '\n'); nl > 0 {
+		return cut[:nl + 1]
+	}
+	return cut
+}
+
+// Fast check whether any non-empty managed global instruction file exists for the given harness
+// under <notes_root>/instructions/ (refusing symlinks, never touching ~/.pi or ~/.claude dotfiles).
+@(private = "package")
+rule_has_managed_instructions :: proc(harness: string) -> bool {
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return false
+	for fname in rule_managed_files_for_harness(harness) {
+		fpath := fmt.tprintf("%s/%s", idir, fname)
+		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
+		if err == "" && exists && strings.trim_space(text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Loads managed global instruction files from <notes_root>/instructions/ for the target harness:
+//   - "pi":     pi.md + AGENTS.md
+//   - "claude": CLAUDE.md + AGENTS.md
+//   - "codex":  AGENTS.md
+// Refuses symlinks, skips missing or whitespace-only files, redacts any secrets via memory_redact,
+// never touches user dotfiles, shares budget fairly across multiple files so neither starves the
+// other, and bounds output to MEMORY_INSTRUCTIONS_CONTEXT_MAX bytes cleanly at a newline/UTF-8 boundary.
+@(private = "package")
+rule_load_managed_instructions :: proc(harness: string, allocator := context.temp_allocator) -> (raw, formatted: string, truncated: bool) {
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return "", "", false
+
+	Entry :: struct {
+		name: string,
+		text: string,
+	}
+	entries := make([dynamic]Entry, 0, 2, context.temp_allocator)
+	// Harness-specific file first when present, then shared AGENTS.md.
+	files := rule_managed_files_for_harness(harness)
+	for i := len(files) - 1; i >= 0; i -= 1 {
+		fname := files[i]
+		fpath := fmt.tprintf("%s/%s", idir, fname)
+		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
+		if err != "" || !exists do continue
+		if strings.trim_space(text) == "" do continue
+		redacted := memory_redact(text, context.temp_allocator)
+		if strings.trim_space(redacted) == "" do continue
+		append(&entries, Entry{name = fname, text = redacted})
+	}
+	if len(entries) == 0 do return "", "", false
+
+	header :: "# Deckhand Managed Instructions (user-approved rules)\n"
+	overhead := len(header)
+	for e in entries do overhead += len("\n## \n") + len(e.name) + 1
+	avail := max(0, MEMORY_INSTRUCTIONS_CONTEXT_MAX - overhead)
+
+	// Share budget fairly when 2 files exceed the cap so AGENTS.md never starves pi.md/CLAUDE.md.
+	total_text := 0
+	for e in entries do total_text += len(e.text)
+	if total_text > avail {
+		truncated = true
+		if len(entries) == 2 {
+			half := avail / 2
+			b0, b1 := len(entries[0].text), len(entries[1].text)
+			if b0 <= half {
+				b1 = min(b1, avail - b0)
+			} else if b1 <= half {
+				b0 = min(b0, avail - b1)
+			} else {
+				b0 = half
+				b1 = avail - half
+			}
+			entries[0].text = rule_truncate_utf8_line(entries[0].text, b0)
+			entries[1].text = rule_truncate_utf8_line(entries[1].text, b1)
+		} else {
+			entries[0].text = rule_truncate_utf8_line(entries[0].text, avail)
+		}
+	}
+
+	rb := strings.builder_make(context.temp_allocator)
+	fb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&fb, header)
+	for e, idx in entries {
+		if idx > 0 do strings.write_byte(&rb, '\n')
+		strings.write_string(&rb, e.text)
+		if !strings.has_suffix(e.text, "\n") do strings.write_byte(&rb, '\n')
+
+		fmt.sbprintf(&fb, "\n## %s\n", e.name)
+		strings.write_string(&fb, e.text)
+		if !strings.has_suffix(e.text, "\n") do strings.write_byte(&fb, '\n')
+	}
+
+	raw_str := strings.to_string(rb)
+	fmt_str := strings.to_string(fb)
+	if len(raw_str) > MEMORY_INSTRUCTIONS_CONTEXT_MAX || len(fmt_str) > MEMORY_INSTRUCTIONS_CONTEXT_MAX {
+		truncated = true
+	}
+	raw_out := rule_truncate_utf8_line(raw_str, MEMORY_INSTRUCTIONS_CONTEXT_MAX)
+	fmt_out := rule_truncate_utf8_line(fmt_str, MEMORY_INSTRUCTIONS_CONTEXT_MAX)
+	if allocator == context.temp_allocator {
+		return raw_out, fmt_out, truncated
+	}
+	return strings.clone(raw_out, allocator), strings.clone(fmt_out, allocator), truncated
 }
 
 @(private = "file")
@@ -1517,9 +1645,11 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 	}
 
 	dial := safety_dial_of(.Atlas_Skills)
-	// Auto-apply ONLY under Safety_Dial.Free when NOT safety_loosening, NOT skill_or_mod,
-	// and NEVER for global proposals originating from a project tab.
-	auto_apply := dial == .Free && !safety_loosening && tk != "skill_or_mod" && !(is_tab && tk == "global")
+	// Non-local callers ALWAYS stage Pending for explicit .User_Here approval via rule_approve,
+	// even under Safety_Dial.Free (managed instruction files are delivered as standing instructions
+	// at SessionStart). Local user direct edits under Free still apply directly unless
+	// safety_loosening or skill_or_mod.
+	auto_apply := is_local && dial == .Free && !safety_loosening && tk != "skill_or_mod"
 
 	prop_id := rule_gen_id("rulep")
 	diff_sum := fmt.tprintf("%s (%+d lines%s)", rel_key, line_delta, safety_loosening ? ", SAFETY LOOSENING" : "")

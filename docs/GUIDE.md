@@ -2250,13 +2250,17 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
   `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.
   Learned instruction rules (`rule_list`, `rule_propose`,
-  `rule_approve`, `rule_prune`, `rule_drift_lint`) manage global (`<notes root>/instructions/`)
+  `rule_approve`, `rule_prune`, `rule_drift_lint`) manage global (`<notes root>/instructions/`,
+  delivered at `SessionStart` via `memory_loaded`'s `instructions_context` separate from data-only
+  Loaded memory — `AGENTS.md` + `pi.md` for pi, `AGENTS.md` + `CLAUDE.md` for Claude Code, and
+  `AGENTS.md` for Codex, symlink-refused and bounded to 4 KiB without touching user dotfiles)
   and registered project `CLAUDE.md`/`AGENTS.md` files under strict 5/week proposal caps,
   150/200-line net-zero budgets, 90-day uncited / automatic post-rule friction re-measurement
   (computing observed weekly rates from `<notes root>/memory/papercuts/` after 14+ days when
   post-rule papercuts are active, scoped to the rule's project for project rules), cross-harness drift
-  linting, and mandatory local approval + warning highlights whenever a proposal loosens a safety
-  constraint (even under Safety Dial `free`). Weekly curation (`curator_report`, seeded at
+  linting, mandatory local (`User_Here`) approval via `rule_approve` for all non-local proposals
+  (even under Safety Dial `free`), and warning highlights whenever a proposal loosens a safety
+  constraint. Weekly curation (`curator_report`, seeded at
   `<notes root>/prompts/curator.md`) summarizes 7-day undo rates, papercut clusters, drift
   warnings, rule pruning candidates, and 14d stale / 30d archival of unused agent skills & mods
   (report-only by default and on first run; never touches user, pinned, or locked items), and

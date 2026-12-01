@@ -35,6 +35,7 @@ HOOK_ASYNC_CALL_MS :: 2000
 CONTEXT_MAX :: 10_000 // Claude Code's cap on additionalContext (characters)
 COMMENTS_ASK_MAX :: 9000 // what Deckhand may put in the comments block
 MEMORY_HOOK_CONTEXT_MAX :: 6144 // bounded Loaded memory snapshot attached at SessionStart (<= ~6 KiB)
+MEMORY_INSTRUCTIONS_HOOK_MAX :: 4096 // bounded Managed Global Instructions attached at SessionStart (<= 4 KiB)
 MEMORY_RECALL_HOOK_MAX :: 600 // bounded prompt-time recall context attached at UserPromptSubmit (<= 600 chars)
 MEMORY_RECALL_PROMPT_MAX :: 1024 // max prompt bytes sent to memory_recall
 
@@ -147,19 +148,54 @@ session_title_output :: proc(title: string) -> string {
 	return session_start_output(title, "")
 }
 
-// Fetches the frozen Loaded memory snapshot from core when claude.session signaled memory_available.
+// Fetches the frozen Managed Global Instructions + Loaded memory snapshot from core when
+// claude.session signaled memory_available.
 @(private = "file")
-fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, model := "", hello_ms := HOOK_HELLO_MS, call_ms := HOOK_CALL_MS) -> string {
+fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, harness := "", model := "", hello_ms := HOOK_HELLO_MS, call_ms := HOOK_CALL_MS) -> string {
 	w := jw_begin()
 	jw_str(&w, "type", "memory_loaded")
+	if harness != "" do jw_str(&w, "harness", harness)
 	if model != "" && len(model) <= HOOK_MODEL_MAX do jw_str(&w, "model", model)
 	r, ok := hook_call(c, event, jw_end(&w), hello_ms, call_ms)
 	if !ok do return ""
 	d := get_obj(r, "data")
 	if !is_true(d, "enabled") do return ""
+	inst := get_text(d, "instructions_context")
+	if strings.trim_space(inst) == "" || len(inst) > MEMORY_INSTRUCTIONS_HOOK_MAX do inst = ""
 	ctx := get_text(d, "context")
-	if ctx == "" || len(ctx) > MEMORY_HOOK_CONTEXT_MAX || js_length(ctx) >= CONTEXT_MAX do return ""
-	return ctx
+	if strings.trim_space(ctx) == "" || len(ctx) > MEMORY_HOOK_CONTEXT_MAX do ctx = ""
+	if inst != "" && ctx != "" {
+		it := strings.trim_right_space(inst)
+		ct := strings.trim_right_space(ctx)
+		cand := fmt.aprintf("%s\n\n%s", it, ct)
+		if js_length(cand) < CONTEXT_MAX do return cand
+		// Trim the Loaded memory suffix cleanly at a newline/UTF-8 boundary instead of dropping it.
+		avail_units := CONTEXT_MAX - js_length(it) - 3
+		if avail_units > 64 {
+			cut := len(ct)
+			for cut > 0 {
+				if cut > avail_units do cut = avail_units
+				for cut > 0 && !utf8.rune_start(ct[cut]) do cut -= 1
+				if js_length(ct[:cut]) <= avail_units do break
+				cut -= 1
+			}
+			if cut > 0 {
+				trimmed := ct[:cut]
+				if nl := strings.last_index_byte(trimmed, '\n'); nl > 0 do trimmed = trimmed[:nl]
+				trimmed = strings.trim_right_space(trimmed)
+				if trimmed != "" {
+					joined := fmt.aprintf("%s\n\n%s", it, trimmed)
+					if js_length(joined) < CONTEXT_MAX do return joined
+				}
+			}
+		}
+		if js_length(it) < CONTEXT_MAX do return it
+		if js_length(ct) < CONTEXT_MAX do return ct
+		return ""
+	}
+	if inst != "" do return js_length(inst) < CONTEXT_MAX ? inst : ""
+	if ctx != "" do return js_length(ctx) < CONTEXT_MAX ? ctx : ""
+	return ""
 }
 
 // A text field cut to n bytes at a UTF-8 boundary ("" when absent or not a string). Deckhand cleans
@@ -354,7 +390,7 @@ run_hook :: proc(c: ^Ctx, event: string) {
 			title := title_of(get_text(d, "title"), HOOK_TITLE_MAX)
 			mem_ctx := ""
 			if is_true(d, "memory_available") {
-				mem_ctx = fetch_memory_loaded_context(c, event, model)
+				mem_ctx = fetch_memory_loaded_context(c, event, "claude", model)
 			}
 			if title != "" || mem_ctx != "" {
 				c.write_out(c, session_start_output(title, mem_ctx))
@@ -502,7 +538,7 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		if model != "" do jw_str(&w, "model", model)
 		r, ok := hook_call(c, event, jw_end(&w), CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
 		if ok && is_true(get_obj(r, "data"), "memory_available") {
-			if mem_ctx := fetch_memory_loaded_context(c, event, model, CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS); mem_ctx != "" {
+			if mem_ctx := fetch_memory_loaded_context(c, event, "codex", model, CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS); mem_ctx != "" {
 				c.write_out(c, session_start_output("", mem_ctx))
 			}
 		}

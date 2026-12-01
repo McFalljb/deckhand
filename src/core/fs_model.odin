@@ -167,14 +167,20 @@ fs_roots :: proc() -> []string {
 // The projects' and open sessions' folders, real paths.
 fs_base_roots :: proc() -> []string {
 	out := make([dynamic]string, context.temp_allocator)
-	add :: proc(out: ^[dynamic]string, p: string) {
+	seen := make(map[string]struct{}, context.temp_allocator)
+	add :: proc(out: ^[dynamic]string, seen: ^map[string]struct{}, p: string) {
 		if p == "" do return
 		r := fs_real(p)
-		for x in out do if x == r do return
+		if r in seen do return
+		seen[r] = {}
 		append(out, r)
 	}
-	for p in state.projects do if p.machine == 0 do add(&out, p.cwd) // another machine's folders are not this Mac's
-	for s in state.open_sessions do if !s.home && s.machine == 0 do add(&out, s.cwd)
+	for p in state.projects {
+		if p.machine != 0 do continue // another machine's folders are not this Mac's
+		if p.missing && !os.exists(p.cwd) do continue
+		add(&out, &seen, p.cwd)
+	}
+	for s in state.open_sessions do if !s.home && s.machine == 0 do add(&out, &seen, s.cwd)
 	return out[:]
 }
 

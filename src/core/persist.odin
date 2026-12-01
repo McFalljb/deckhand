@@ -336,7 +336,7 @@ workspace_json :: proc() -> string {
 	n := 0
 	for p in state.projects {
 		if p.group != .Projects || p.machine != 0 do continue // Chats is always there; another machine's is its own
-		keep := p.dir == "" || p.name != "" || p.by_hand || p.id == state.selected_project
+		keep := (p.dir == "" && !(p.claude && p.missing)) || p.name != "" || p.by_hand || p.id == state.selected_project
 		for s in saved do if s.project_id == p.id do keep = true
 		if files_session_of(p.id) != nil do keep = true
 		if !keep do continue

@@ -27,6 +27,7 @@ package main
 //   newer generation asks: Use this app's core (the same handover) or quit to update.
 
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "base:runtime"
 import "core:strconv"
@@ -717,13 +718,64 @@ client_call_wait :: proc(cmd: core.Command, wait: time.Duration, as: core.Caller
 live_agy_phase: core.Agy_Install_Phase
 @(private = "file")
 live_agy_step: string
+// The core's watched config folders as client_live_mirror last synced them (state.live.watch).
+@(private = "file")
+live_watch: [dynamic]string
+@(private = "file")
+live_watch_roots_sig: u64
+@(private = "file")
+live_watch_roots_has: bool
+
+@(private = "file")
+live_watch_same :: proc(want: []string) -> bool {
+	if len(want) != len(live_watch) do return false
+	for f, i in want do if f != live_watch[i] do return false
+	return true
+}
+
+@(private = "file")
+watch_roots_sig :: proc() -> u64 {
+	h := hash.fnv64a(transmute([]u8)string("wr"))
+	mix :: proc(h: u64, s: string) -> u64 {
+		x := hash.fnv64a(transmute([]u8)s, h)
+		sep := [1]u8{0}
+		return hash.fnv64a(sep[:], x)
+	}
+	mix_b :: proc(h: u64, b: bool) -> u64 {
+		v := [1]u8{b ? 1 : 0}
+		return hash.fnv64a(v[:], h)
+	}
+	for p in state.projects {
+		if p.machine != 0 do continue
+		h = mix(h, p.cwd)
+		h = mix_b(h, p.missing)
+	}
+	h = mix(h, "|s")
+	for s in state.open_sessions {
+		if s.home || s.machine != 0 do continue
+		h = mix(h, s.cwd)
+	}
+	h = mix(h, "|c")
+	for c in state.files.checkouts {
+		h = mix(h, c.base)
+		h = mix(h, c.path)
+	}
+	return h
+}
+
+client_live_watch_reset :: proc() {
+	for f in live_watch do delete(f, runtime.heap_allocator())
+	clear(&live_watch)
+	live_watch_roots_sig = 0
+	live_watch_roots_has = false
+}
 
 // A separate core's runtime the window follows each frame (the replica's live section): its install
 // run, into this process's core.harness_run (what the setup sheet reads), and pi's config folders
 // for the file watcher (watch_sync reads core.reload_watch_dirs). The run's strings are the
 // replica's; nothing here frees them (the core runs it: Harness_Install). When a run ends the
 // checklist looks again, as the core's own does.
-client_live_mirror :: proc() {
+client_live_mirror :: proc(at: time.Tick = {}) {
 	l := state.live.harness
 	h := &core.harness_run
 	if h.term_id != l.term_id do h.started = time.tick_now() // the Enter grace from when this window saw it start
@@ -739,7 +791,24 @@ client_live_mirror :: proc() {
 		if ended do core.harness_checklist_refresh()
 		else do core.settings_gen += 1
 	}
-	watch_sync() // and pi's config folders the core wants watched (live.watch; a no-op when unchanged)
+	// pi's config folders the core wants watched (live.watch), plus local project/session/checkout
+	// roots while any file tab is open: only sync on change or retry due
+	watch_changed := !live_watch_same(state.live.watch)
+	if watch_changed {
+		client_live_watch_reset()
+		if live_watch.allocator.procedure == nil do live_watch.allocator = runtime.heap_allocator()
+		for f in state.live.watch do append(&live_watch, strings.clone(f, runtime.heap_allocator()))
+	}
+	roots_sig := watch_roots_sig()
+	roots_changed := false
+	if !live_watch_roots_has {
+		live_watch_roots_sig = roots_sig
+		live_watch_roots_has = true
+	} else if roots_sig != live_watch_roots_sig {
+		live_watch_roots_sig = roots_sig
+		if len(editors) > 0 || len(atlas_page.file_tabs) > 0 do roots_changed = true
+	}
+	if watch_changed || roots_changed || watch_retry_due(at) do watch_sync(at)
 }
 
 // `deckhand --ctl` with a separate core (main.odin, before core.ctl_main): when DECKHAND_SOCKET is

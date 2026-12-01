@@ -438,3 +438,77 @@ web_view_status_none :: proc(t: ^testing.T) {
 	for x in out do if x[0] == fmt.tprintf("webst:%d", s.id) do j = x[1]
 	testing.expect_value(t, j, fmt.tprintf(`{{"from":0,"tabs":{{"%d":["none","idle",-1,""],"%d":["none","idle",-1,""]}}}}`, s.tabs[0].id, s.tabs[1].id))
 }
+
+// project_display_cached matches project_display across clashes, hidden projects, and renamed
+// projects; sidebar_projects and web_view_cached handle 500+ missing projects accurately.
+@(test)
+project_display_cached_and_many_missing :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	inbox_drain()
+	state = State{}
+	defer state = State{}
+
+	p_clash_a := Project{id = new_id(), group = .Projects, cwd = "/work/a/app", label = "~/work/a/app"}
+	p_clash_b := Project{id = new_id(), group = .Projects, cwd = "/work/b/app", label = "~/work/b/app"}
+	p_renamed := Project{id = new_id(), group = .Projects, cwd = "/work/c/app", label = "~/work/c/app", name = "Custom App"}
+	p_unique := Project{id = new_id(), group = .Projects, cwd = "/work/unique", label = "~/work/unique"}
+	p_solo := Project{id = new_id(), group = .Projects, cwd = "/work/solo", label = "~/work/solo"}
+	p_solo_missing := Project{id = new_id(), group = .Projects, cwd = "/gone/solo", label = "~/gone/solo", missing = true}
+	p_child := Project{id = new_id(), group = .Projects, cwd = "/work/unique/sub", label = "~/work/unique/sub", parent = p_unique.id}
+
+	append(&state.projects, p_clash_a, p_clash_b, p_renamed, p_unique, p_solo, p_solo_missing, p_child)
+
+	// 520 missing worktree projects (some nested under p_unique, some grouped)
+	for i in 0 ..< 520 {
+		p := Project{
+			id      = new_id(),
+			group   = .Projects,
+			cwd     = fmt.aprintf("/tmp/missing-wt-%d/repo", i),
+			label   = fmt.aprintf("~/missing-wt-%d/repo", i),
+			claude  = true,
+			missing = true,
+		}
+		if i % 3 == 0 do p.parent = p_unique.id
+		else if i % 3 == 1 do p.group_dir = "/tmp/missing-group"
+		append(&state.projects, p)
+	}
+
+	bases := project_display_bases()
+	for p in state.projects {
+		got := project_display_cached(p, bases)
+		want := project_display(p)
+		testing.expectf(t, got == want, "project %s: cached %q != display %q", p.cwd, got, want)
+	}
+	// Spot-check expected semantics directly
+	testing.expect_value(t, project_display_cached(p_clash_a, bases), "~/work/a/app")
+	testing.expect_value(t, project_display_cached(p_clash_b, bases), "~/work/b/app")
+	testing.expect_value(t, project_display_cached(p_renamed, bases), "Custom App")
+	testing.expect_value(t, project_display_cached(p_unique, bases), "unique")
+	testing.expect_value(t, project_display_cached(p_solo, bases), "solo")
+	testing.expect_value(t, project_display_cached(p_solo_missing, bases), "~/gone/solo")
+
+	// sidebar_projects hides missing rows and preserves parent/child hierarchy
+	rows := sidebar_projects(all = true)
+	testing.expect_value(t, len(rows), 6) // p_clash_a, p_clash_b, p_renamed, p_unique, p_child, p_solo
+	found_child := false
+	for r in rows {
+		if r.project != nil && r.project.id == p_child.id {
+			found_child = true
+			testing.expect_value(t, r.depth, 1)
+		}
+		if r.project != nil {
+			testing.expectf(t, !r.project.missing, "missing project leaked into sidebar: %s", r.project.cwd)
+		}
+	}
+	testing.expect(t, found_child, "child project nested under parent")
+
+	// web_view_cached renders webp:* rows using cached display names
+	secs := state_sections(&state)
+	out := web_view_cached(secs[:])
+	by_key := make(map[string]string, context.temp_allocator)
+	for x in out do by_key[x[0]] = x[1]
+	testing.expect(t, strings.contains(by_key[fmt.tprintf("webp:%d", p_clash_a.id)], `"name":"~/work/a/app"`), "clashing project label")
+	testing.expect(t, strings.contains(by_key[fmt.tprintf("webp:%d", p_solo.id)], `"name":"solo"`), "non-clashing solo project")
+	testing.expect(t, strings.contains(by_key[fmt.tprintf("webp:%d", p_renamed.id)], `"name":"Custom App"`), "renamed project")
+	testing.expect(t, fmt.tprintf("webp:%d", state.projects[len(state.projects) - 1].id) in by_key, "missing project webp section present")
+}

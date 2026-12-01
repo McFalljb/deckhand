@@ -297,13 +297,15 @@ sidebar_projects :: proc(all := false) -> []Sidebar_Row {
 	}
 	nodes := make([dynamic]Node, context.temp_allocator)
 	top := make([dynamic]int, context.temp_allocator)
+	id_to_idx := make(map[u64]int, context.temp_allocator)
 	words := filter_words()
 	for &p in state.projects {
 		if p.group != .Projects || p.machine != 0 do continue // another machine's: under its name (machine_projects)
 		reason := project_hide_reason(p)
 		r := Sidebar_Row{project = &p, pin = project_pinned(p), hidden = reason != .None, reason = reason}
-		st := project_quick_status(p.id, project_status(p.id))
-		r.attn = attention_tier(project_status(p.id))
+		raw_st := project_status(p.id)
+		st := project_quick_status(p.id, raw_st)
+		r.attn = attention_tier(raw_st)
 		score, ok := filter_score(words, project_name(p), p.cwd)
 		pass := true
 		if st != .Waiting { 	// waiting work always shows
@@ -314,19 +316,23 @@ sidebar_projects :: proc(all := false) -> []Sidebar_Row {
 		}
 		r.score = score
 		r.active, r.created, r.name = project_active(p), project_created(p), project_name(p)
+		id_to_idx[p.id] = len(nodes)
 		append(&nodes, Node{row = r, ok = pass, path = p.cwd, hot = p.id == state.selected_project || st == .Waiting, kids = make([dynamic]int, context.temp_allocator)})
 	}
 	n_projects := len(nodes)
+	group_to_idx := make(map[string]int, context.temp_allocator)
 	for i in 0 ..< n_projects {
 		p := nodes[i].row.project
 		at := -1
 		if p.parent != 0 {
-			for j in 0 ..< n_projects do if nodes[j].row.project.id == p.parent do at = j
+			if j, ok := id_to_idx[p.parent]; ok do at = j
 		}
 		if at < 0 && p.group_dir != "" {
-			for j in n_projects ..< len(nodes) do if nodes[j].path == p.group_dir do at = j
-			if at < 0 {
+			if j, ok := group_to_idx[p.group_dir]; ok {
+				at = j
+			} else {
 				at = len(nodes)
+				group_to_idx[p.group_dir] = at
 				append(&nodes, Node{row = {group = p.group_dir, pin = -1, name = p.group_dir[strings.last_index_byte(p.group_dir, '/') + 1:]}, path = p.group_dir, kids = make([dynamic]int, context.temp_allocator), group_in = p.group_in, group_up = p.group_up})
 			}
 		}
@@ -336,8 +342,12 @@ sidebar_projects :: proc(all := false) -> []Sidebar_Row {
 	// group rows: inside another group row or under a project (project_tidy.odin), else top-level
 	for g in n_projects ..< len(nodes) {
 		at := -1
-		if nodes[g].group_up != "" do for j in n_projects ..< len(nodes) do if nodes[j].path == nodes[g].group_up do at = j
-		if at < 0 && nodes[g].group_in != 0 do for j in 0 ..< n_projects do if nodes[j].row.project.id == nodes[g].group_in do at = j
+		if nodes[g].group_up != "" {
+			if j, ok := group_to_idx[nodes[g].group_up]; ok do at = j
+		}
+		if at < 0 && nodes[g].group_in != 0 {
+			if j, ok := id_to_idx[nodes[g].group_in]; ok do at = j
+		}
 		if at >= 0 do append(&nodes[at].kids, g)
 		else do append(&top, g)
 	}
@@ -836,6 +846,32 @@ project_display :: proc(p: Project) -> string {
 		if q.group != .Projects || q.id == p.id || q.name != "" || filepath.base(q.cwd) != base do continue
 		if project_hide_reason(q) == .None do return p.label
 	}
+	return base
+}
+
+Project_Display_Base :: struct {
+	count: int,
+	id:    u64,
+}
+
+project_display_bases :: proc() -> map[string]Project_Display_Base {
+	bases := make(map[string]Project_Display_Base, context.temp_allocator)
+	for q in state.projects {
+		if q.group != .Projects || q.name != "" || project_hide_reason(q) != .None do continue
+		base := filepath.base(q.cwd)
+		if cur, ok := bases[base]; ok {
+			if cur.id != q.id do bases[base] = {count = cur.count + 1, id = cur.id}
+		} else {
+			bases[base] = {count = 1, id = q.id}
+		}
+	}
+	return bases
+}
+
+project_display_cached :: proc(p: Project, bases: map[string]Project_Display_Base) -> string {
+	if p.name != "" do return p.name
+	base := filepath.base(p.cwd)
+	if entry, ok := bases[base]; ok && (entry.count > 1 || entry.id != p.id) do return p.label
 	return base
 }
 

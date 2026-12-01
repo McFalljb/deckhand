@@ -84,6 +84,7 @@ watch_folder :: proc(folder: string) {
 // the home folder or one above it: an open file outside every project (or in
 // such a folder) is followed by the stat poll alone.
 watch_sync :: proc(at: time.Tick = {}) {
+	watch_sync_runs_for_test += 1
 	now := at == {} ? time.tick_now() : at
 	want := make([dynamic]string, context.temp_allocator)
 	home := core.fs_real(os.get_env("HOME", context.temp_allocator))
@@ -92,16 +93,26 @@ watch_sync :: proc(at: time.Tick = {}) {
 	}
 	for f in watch.folders do if !too_wide(f, home) do append(&want, f)
 	for f in core.reload_watch_dirs() do if !too_wide(f, home) do append(&want, f) // pi's config folders (reload.odin)
+	roots: []string
+	roots_ready := false
+	in_project :: proc(d: string, roots: ^[]string, ready: ^bool) -> bool {
+		if !ready^ {
+			roots^ = core.fs_roots()
+			ready^ = true
+		}
+		for root in roots^ do if core.within(d, root) do return true
+		return false
+	}
 	for _, e in editors {
 		if e.view != .File || e.path == "" do continue
 		d := core.fs_real(dir_of(e.path))
-		if core.fs_root_of(d) == "" || too_wide(d, home) do continue
+		if too_wide(d, home) || !in_project(d, &roots, &roots_ready) do continue
 		append(&want, d)
 	}
 	for ft in atlas_page.file_tabs {
 		if ft.ed == nil || ft.ed.view != .File || ft.ed.path == "" do continue
 		d := core.fs_real(dir_of(ft.ed.path))
-		if core.fs_root_of(d) == "" || too_wide(d, home) do continue
+		if too_wide(d, home) || !in_project(d, &roots, &roots_ready) do continue
 		append(&want, d)
 	}
 	keep := make([dynamic]string, context.temp_allocator)
@@ -115,7 +126,10 @@ watch_sync :: proc(at: time.Tick = {}) {
 	}
 	same := len(keep) == len(watch.last_set)
 	if same do for f, i in keep do if f != watch.last_set[i] do same = false
-	if same do return
+	if same {
+		if watch.retry_at != {} do watch.retry_at, watch.retry_for, watch.fails = {}, 0, 0
+		return
+	}
 	// a watcher that failed waits out its backoff: never a tight loop of failing streams
 	if watch.retry_at != {} && time.tick_diff(now, watch.retry_at) > 0 do return
 	for f in watch.last_set do delete(f)
@@ -167,10 +181,18 @@ watch_roots_check :: proc(now: time.Tick) {
 	}
 }
 
+// Whether a failed watcher is past its backoff and ready for watch_sync to try again.
+watch_retry_due :: proc(at: time.Tick = {}) -> bool {
+	if watch.retry_at == {} do return false
+	now := at == {} ? time.tick_now() : at
+	return time.tick_diff(now, watch.retry_at) <= 0
+}
+
 // The platform watcher's set (fs_watch_set; tests swap it).
 watch_set_hook: proc(folders: []string, cb: proc "c" (path: cstring, flags: u32)) -> bool = fs_watch_set
 
-// Tests: the watcher's backoff (0: none), and the queued changes dropped.
+// Tests: how many times watch_sync ran, the watcher's backoff (0: none), and the queued changes dropped.
+watch_sync_runs_for_test: int
 watch_retry_for_test :: proc() -> time.Duration {return watch.retry_for}
 watch_pending_clear_for_test :: proc() {
 	sync.mutex_lock(&watch.lock)

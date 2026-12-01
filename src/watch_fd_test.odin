@@ -122,3 +122,194 @@ watch_failure_backs_off :: proc(t: ^testing.T) {
 	watch_sync(time.tick_add(at, WATCH_RETRY_MAX + time.Second))
 	testing.expect_value(t, watch_retry_for_test(), time.Duration(0))
 }
+
+// client_live_mirror gates watch_sync on state.live.watch changes and retry backoff expiry:
+// unchanged frames do not call watch_sync, watch list updates sync once, and a failed watch
+// retries once retry_at expires.
+@(test)
+client_live_mirror_gates_watch_sync :: proc(t: ^testing.T) {
+	@(static) sets: int
+	@(static) allow: bool
+	sets, allow = 0, true
+	saved_hook := watch_set_hook
+	saved_replica := core.replica_process
+	saved_live_watch := state.live.watch
+	saved_folders := watch_folders_for_test("")
+	client_live_watch_reset()
+	defer {
+		watch_set_hook = saved_hook
+		core.replica_process = saved_replica
+		state.live.watch = saved_live_watch
+		client_live_watch_reset()
+		watch_folders_for_test(saved_folders)
+		watch_pending_clear_for_test()
+	}
+	watch_set_hook = proc(folders: []string, cb: proc "c" (path: cstring, flags: u32)) -> bool {
+		sets += 1
+		return allow
+	}
+	core.replica_process = true
+	dir_a := test_dir("live-watch-a")
+	dir_b := test_dir("live-watch-b")
+
+	// Unchanged empty watch list: watch_sync is not called.
+	state.live.watch = nil
+	t0 := time.tick_now()
+	runs0 := watch_sync_runs_for_test
+	client_live_mirror(t0)
+	client_live_mirror(time.tick_add(t0, 16 * time.Millisecond))
+	testing.expect_value(t, watch_sync_runs_for_test, runs0)
+
+	// Watch list changes: watch_sync runs once, then stays idle on subsequent frames.
+	w1 := []string{dir_a}
+	state.live.watch = w1
+	client_live_mirror(time.tick_add(t0, 32 * time.Millisecond))
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 1)
+	testing.expect_value(t, sets, 1)
+	for i in 1 ..= 5 {
+		client_live_mirror(time.tick_add(t0, time.Duration(32 + i * 16) * time.Millisecond))
+	}
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 1)
+	testing.expect_value(t, sets, 1)
+
+	// Watch list changes again while watch_set_hook fails: backoff suppresses retries
+	// before retry_at, then client_live_mirror retries once retry_at expires.
+	allow = false
+	w2 := []string{dir_a, dir_b}
+	state.live.watch = w2
+	t1 := time.tick_add(t0, 200 * time.Millisecond)
+	client_live_mirror(t1)
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 2)
+	testing.expect_value(t, sets, 2)
+	testing.expect_value(t, watch_retry_for_test(), WATCH_RETRY_FIRST)
+
+	// Before retry_at: watch_sync is not called at all.
+	client_live_mirror(time.tick_add(t1, WATCH_RETRY_FIRST / 2))
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 2)
+	testing.expect_value(t, sets, 2)
+
+	// At/past retry_at: watch_sync runs and succeeds, clearing backoff.
+	allow = true
+	client_live_mirror(time.tick_add(t1, WATCH_RETRY_FIRST + time.Millisecond))
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 3)
+	testing.expect_value(t, sets, 3)
+	testing.expect_value(t, watch_retry_for_test(), time.Duration(0))
+
+	// After recovery, unchanged frames stay idle.
+	client_live_mirror(time.tick_add(t1, WATCH_RETRY_FIRST + 50 * time.Millisecond))
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 3)
+}
+
+// A failed watcher whose wanted set later returns to what is already watched (e.g. empty after
+// live.watch clears) clears retry_at in the `same` branch so client_live_mirror does not spin
+// calling watch_sync every frame past retry_at.
+@(test)
+watch_sync_same_clears_retry_backoff :: proc(t: ^testing.T) {
+	@(static) sets: int
+	sets = 0
+	saved_hook := watch_set_hook
+	saved_replica := core.replica_process
+	saved_live_watch := state.live.watch
+	saved_folders := watch_folders_for_test("")
+	client_live_watch_reset()
+	defer {
+		watch_set_hook = saved_hook
+		core.replica_process = saved_replica
+		state.live.watch = saved_live_watch
+		client_live_watch_reset()
+		watch_folders_for_test(saved_folders)
+		watch_pending_clear_for_test()
+	}
+	watch_set_hook = proc(folders: []string, cb: proc "c" (path: cstring, flags: u32)) -> bool {
+		sets += 1
+		return false
+	}
+	core.replica_process = true
+	dir_a := test_dir("live-watch-same-clear")
+
+	t0 := time.tick_now()
+	w1 := []string{dir_a}
+	state.live.watch = w1
+	runs0 := watch_sync_runs_for_test
+	client_live_mirror(t0)
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 1)
+	testing.expect_value(t, sets, 1)
+	testing.expect_value(t, watch_retry_for_test(), WATCH_RETRY_FIRST)
+
+	// Clear live.watch back to empty (matches watch.last_set == empty) and advance past retry_at:
+	// watch_sync runs once on the change, clears retry_at in `same`, and subsequent frames stay idle.
+	state.live.watch = nil
+	t1 := time.tick_add(t0, WATCH_RETRY_FIRST + time.Second)
+	client_live_mirror(t1)
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 2)
+	testing.expect_value(t, watch_retry_for_test(), time.Duration(0))
+	testing.expect(t, !watch_retry_due(time.tick_add(t1, time.Second)))
+
+	for i in 1 ..= 5 {
+		client_live_mirror(time.tick_add(t1, time.Duration(i * 16) * time.Millisecond))
+	}
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 2)
+	testing.expect_value(t, sets, 1)
+}
+
+// Adding or removing a local project triggers watch_sync on the next client_live_mirror call
+// when a file tab is open, then settles back to zero watch_sync calls on idle frames.
+@(test)
+client_live_mirror_resyncs_on_local_root_change :: proc(t: ^testing.T) {
+	saved_hook := watch_set_hook
+	saved_replica := core.replica_process
+	saved_live_watch := state.live.watch
+	saved_folders := watch_folders_for_test("")
+	saved_projects_len := len(state.projects)
+	client_live_watch_reset()
+	tab_id := u64(987654321)
+	ed := new(Editor)
+	defer {
+		delete_key(&editors, tab_id)
+		free(ed)
+		resize(&state.projects, saved_projects_len)
+		watch_set_hook = saved_hook
+		core.replica_process = saved_replica
+		state.live.watch = saved_live_watch
+		client_live_watch_reset()
+		watch_folders_for_test(saved_folders)
+		watch_pending_clear_for_test()
+	}
+	watch_set_hook = proc(folders: []string, cb: proc "c" (path: cstring, flags: u32)) -> bool {
+		return true
+	}
+	core.replica_process = true
+	state.live.watch = nil
+
+	proj_dir := test_dir("live-root-change")
+	ed.view = .File
+	ed.path = fmt.tprintf("%s/main.odin", proj_dir)
+	editors[tab_id] = ed
+
+	// First call records the baseline root signature; unchanged frames stay idle.
+	t0 := time.tick_now()
+	runs0 := watch_sync_runs_for_test
+	client_live_mirror(t0)
+	client_live_mirror(time.tick_add(t0, 16 * time.Millisecond))
+	testing.expect_value(t, watch_sync_runs_for_test, runs0)
+
+	// Adding a local project triggers one watch_sync, then idle frames stay at 0 calls.
+	append(&state.projects, core.Project{id = core.new_id(), group = .Projects, cwd = proj_dir})
+	client_live_mirror(time.tick_add(t0, 32 * time.Millisecond))
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 1)
+	testing.expect_value(t, len(watched_folders()), 1)
+	for i in 1 ..= 5 {
+		client_live_mirror(time.tick_add(t0, time.Duration(32 + i * 16) * time.Millisecond))
+	}
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 1)
+
+	// Removing the local project triggers one watch_sync, then idle frames stay at 0 calls.
+	pop(&state.projects)
+	client_live_mirror(time.tick_add(t0, 200 * time.Millisecond))
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 2)
+	testing.expect_value(t, len(watched_folders()), 0)
+	for i in 1 ..= 5 {
+		client_live_mirror(time.tick_add(t0, time.Duration(200 + i * 16) * time.Millisecond))
+	}
+	testing.expect_value(t, watch_sync_runs_for_test, runs0 + 2)
+}

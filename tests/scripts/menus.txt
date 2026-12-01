@@ -629,6 +629,8 @@ assert_menurows Pin|New session|New session with flags…|New Claude tab|New Cla
 clickmenu New job for this project…
 eventually
 assert_state focus.id job_sheet
+clickid jspreview 0
+wait 200
 assert_drawn for_project: ~/code/alpha
 key escape
 wait 300

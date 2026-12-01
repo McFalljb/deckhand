@@ -306,19 +306,24 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 
 	now := time.time_to_unix(time.now())
 
-	// 3 real JSONL transcripts across Claude (tool_use Bash), pi (toolCall bash), and Codex (function_call exec_command)
-	// violating prefer_rg_over_grep within 14d:
+	// 3 real Claude JSONL transcripts violating prefer_rg_over_grep within 14d (matching stage_harnesses="claude"):
 	p_rg1 := write_tr(tr_d, "rg1.jsonl",
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"grep -rn TODO src/"}}]}}`+"\n")
 	pc_insert_stat(db, p_rg1, "claude", "", "/proj/a", "sonnet", "R1", now - 2 * 86400, 1, 1)
 
 	p_rg2 := write_tr(tr_d, "rg2.jsonl",
-		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"cd src && /usr/bin/grep foo bar.odin"}}]}}`+"\n")
-	pc_insert_stat(db, p_rg2, "pi", "", "/proj/a", "sonnet", "R2", now - 4 * 86400, 1, 1)
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"cd src && /usr/bin/grep foo bar.odin"}}]}}`+"\n")
+	pc_insert_stat(db, p_rg2, "claude", "", "/proj/a", "sonnet", "R2", now - 4 * 86400, 1, 1)
 
 	p_rg3 := write_tr(tr_d, "rg3.jsonl",
-		`{"type":"response_item","payload":{"type":"function_call","call_id":"fc1","name":"exec_command","arguments":"{\"cmd\":\"cat a.txt | grep needle\"}"}}`+"\n")
-	pc_insert_stat(db, p_rg3, "codex", "", "/proj/a", "gpt-5", "R3", now - 6 * 86400, 1, 1)
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"cat a.txt | grep needle"}}]}}`+"\n")
+	pc_insert_stat(db, p_rg3, "claude", "", "/proj/a", "sonnet", "R3", now - 6 * 86400, 1, 1)
+
+	// Verify pi/codex extractors still work directly while non-matching harnesses don't inflate Claude's count:
+	pi_cmds := policy_extract_transcript_shell_cmds(`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"grep foo bar"}}]}}` + "\n")
+	testing.expect(t, len(pi_cmds) == 1 && policy_match_command_guard(POLICY_RULE_PREFER_RG, pi_cmds[0]), "pi toolCall extractor must extract bash command")
+	cx_cmds := policy_extract_transcript_shell_cmds(`{"type":"response_item","payload":{"type":"function_call","call_id":"fc1","name":"exec_command","arguments":"{\"cmd\":\"cat a.txt | grep needle\"}"}}` + "\n")
+	testing.expect(t, len(cx_cmds) == 1 && policy_match_command_guard(POLICY_RULE_PREFER_RG, cx_cmds[0]), "codex exec_command extractor must extract cmd")
 
 	// Prose-only sessions that MUST NOT count as Bash violations (even with backticks or words like find/grep!):
 	for i in 0 ..< 5 {
@@ -333,13 +338,20 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t_old","name":"Bash","input":{"command":"grep -rn old src/"}}]}}`+"\n")
 	pc_insert_stat(db, p_old, "claude", "", "/proj/a", "sonnet", "RO", now - 20 * 86400, 1, 1)
 
-	// Only 2 recent sessions with real Bash find calls (< 3 threshold -> MUST NOT stage, despite 5 prose "find where auth is handled" sessions!):
+	// Only 2 Claude sessions with real Bash find calls (< 3 threshold), PLUS 2 pi/codex find calls that must
+	// NOT count toward the Claude-scoped guardrail (matching stage_harnesses="claude"):
 	p_fd1 := write_tr(tr_d, "fd1.jsonl",
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"f1","name":"Bash","input":{"command":"find . -name '*.odin'"}}]}}`+"\n")
 	pc_insert_stat(db, p_fd1, "claude", "", "/proj/a", "sonnet", "F1", now - 2 * 86400, 1, 1)
 	p_fd2 := write_tr(tr_d, "fd2.jsonl",
-		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"f2","name":"bash","arguments":{"command":"find src -type f"}}]}}`+"\n")
-	pc_insert_stat(db, p_fd2, "pi", "", "/proj/a", "sonnet", "F2", now - 3 * 86400, 1, 1)
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"f2","name":"Bash","input":{"command":"find src -type f"}}]}}`+"\n")
+	pc_insert_stat(db, p_fd2, "claude", "", "/proj/a", "sonnet", "F2", now - 3 * 86400, 1, 1)
+	p_fd_pi := write_tr(tr_d, "fd_pi.jsonl",
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"fp","name":"bash","arguments":{"command":"find src -type f"}}]}}`+"\n")
+	pc_insert_stat(db, p_fd_pi, "pi", "", "/proj/a", "sonnet", "FP", now - 2 * 86400, 1, 1)
+	p_fd_cx := write_tr(tr_d, "fd_cx.jsonl",
+		`{"type":"response_item","payload":{"type":"function_call","call_id":"fc","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"/usr/bin/find . -type f\"]}"}}`+"\n")
+	pc_insert_stat(db, p_fd_cx, "codex", "", "/proj/a", "gpt-5", "FC", now - 2 * 86400, 1, 1)
 
 	// 4 recent sessions with real git push (but loaded rule is superseded / src:agent -> MUST NOT stage):
 	for i in 0 ..< 4 {
@@ -352,8 +364,10 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 	ui := Caller{kind = .UI}
 
 	// Run Policy_Suggest -> stages ONLY prefer_rg_over_grep shadow guardrail proposal!
+	policy_prose_file_reads_for_test = 0
 	sug := run_command(Policy_Suggest{days = 30, min_support = 2}, ui)
 	testing.expectf(t, sug.ok && strings.contains(sug.data, `"staged":1`), "expected 1 prose escalation staged: %s %s", sug.error, sug.data)
+	testing.expect(t, policy_prose_file_reads_for_test > 0, "first scan should read matching transcript tails")
 
 	// CRITICAL: NEVER auto-applied (even in Free mode)!
 	pl0 := run_command(Policy_List{}, ui)
@@ -366,7 +380,7 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 	testing.expect(t, strings.contains(ls.data, `"policy_shadow_mode":true`), ls.data)
 	testing.expect(t, strings.contains(ls.data, `"scope_harnesses":"claude"`), ls.data)
 	testing.expect(t, strings.contains(ls.data, "Loaded prose rule (prefer_rg_over_grep) was violated in 3 sessions over 14d; stage 7-day shadow guardrail."), ls.data)
-	testing.expect(t, !strings.contains(ls.data, "prefer_fd_over_find"), "find had <3 real Bash violations so prose mentions must not trigger escalation")
+	testing.expect(t, !strings.contains(ls.data, "prefer_fd_over_find"), "find had <3 real Claude Bash violations so prose & non-claude mentions must not trigger escalation")
 	testing.expect(t, !strings.contains(ls.data, "require_tests_before_push"), "superseded/agent rule must not stage")
 
 	// Re-running Policy_Suggest reports already_pending=1, staged=0!
@@ -388,18 +402,21 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 		testing.expectf(t, sug3.ok && strings.contains(sug3.data, `"staged":0`) && strings.contains(sug3.data, `"skipped_rejected":1`), "dismissed escalation must stay blocked: %s", sug3.data)
 	}
 
-	// Verify existing command_guard policy coverage suppresses re-suggestion for prefer_fd_over_find even if 3rd violation arrives.
+	// Verify existing command_guard policy coverage suppresses re-suggestion for prefer_fd_over_find AND
+	// short-circuits with ZERO transcript file reads once all candidates are rejected or covered!
 	p_fd3 := write_tr(tr_d, "fd3.jsonl",
-		`{"type":"response_item","payload":{"type":"function_call","call_id":"f3","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"/usr/bin/find . -type f\"]}"}}`+"\n")
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"f3","name":"Bash","input":{"command":"/usr/bin/find . -type f"}}]}}`+"\n")
 	db2, _ := memory_open_db(memory_db_path(context.temp_allocator))
-	pc_insert_stat(db2, p_fd3, "codex", "", "/proj/a", "gpt-5", "F3", now - 1 * 86400, 1, 1)
+	pc_insert_stat(db2, p_fd3, "claude", "", "/proj/a", "sonnet", "F3", now - 1 * 86400, 1, 1)
 	sq.close(db2)
 
 	r_cov := run_command(Policy_Set{id = "existing_fd", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_PREFER_FD, enabled = true, scope_harnesses = ""}, ui)
 	testing.expectf(t, r_cov.ok, "create existing fd policy: %s", r_cov.error)
 
+	policy_prose_file_reads_for_test = 0
 	sug4 := run_command(Policy_Suggest{days = 30, min_support = 2}, ui)
-	testing.expectf(t, sug4.ok && strings.contains(sug4.data, `"staged":0`) && strings.contains(sug4.data, `"skipped_covered":1`), "existing command_guard policy must suppress escalation: %s", sug4.data)
+	testing.expectf(t, sug4.ok && strings.contains(sug4.data, `"staged":0`) && strings.contains(sug4.data, `"skipped_covered":1`) && strings.contains(sug4.data, `"skipped_rejected":1`), "existing command_guard policy must suppress escalation: %s", sug4.data)
+	testing.expect_value(t, policy_prose_file_reads_for_test, 0)
 
 	// Verify CSV multi-project / multi-model scope coverage check works accurately (Finding 8).
 	r_csv := run_command(Policy_Set{

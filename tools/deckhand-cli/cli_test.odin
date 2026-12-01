@@ -2462,6 +2462,21 @@ hook_policy_guard_shadow_enforced_benign_and_fail_open :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f_hd.sent), 2)
 	testing.expect_value(t, get_text(get_obj(out_obj(&c_hd), "hookSpecificOutput"), "hookEventName"), "PreToolUse")
 
+	// Round 2 P2 regressions: <<< here-string and $((1<<2)) arithmetic shift must NOT swallow subsequent grep!
+	f_hs: Fake
+	f_hs.replies["policy_active"] = enforced_reply
+	c_hs := test_ctx(&f_hs, stdin = `{"session_id":"sess-pg-hs","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat <<< \"x\"\ngrep -rn foo ."}}`, env = env)
+	testing.expect_value(t, run(&c_hs, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_hs.sent), 2)
+	testing.expect_value(t, get_text(get_obj(out_obj(&c_hs), "hookSpecificOutput"), "hookEventName"), "PreToolUse")
+
+	f_ar: Fake
+	f_ar.replies["policy_active"] = enforced_reply
+	c_ar := test_ctx(&f_ar, stdin = `{"session_id":"sess-pg-ar","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo $((1<<2))\ngrep foo bar"}}`, env = env)
+	testing.expect_value(t, run(&c_ar, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_ar.sent), 2)
+	testing.expect_value(t, get_text(get_obj(out_obj(&c_ar), "hookSpecificOutput"), "hookEventName"), "PreToolUse")
+
 	// 4c. Finding 9 regression: empty session_id respects core policy_trigger_record capped/auto_paused reply
 	//     (calls policy_trigger_record BEFORE stdout and emits empty stdout when core reports capped).
 	f_cap: Fake

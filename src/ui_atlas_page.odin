@@ -2597,6 +2597,9 @@ atlas_prop_effective_file :: proc(p: Atlas_Proposal_Row) -> string {
 		slug := p.skill_name != "" ? p.skill_name : "draft-skill"
 		return fmt.tprintf("skills/%s/SKILL.md", slug)
 	}
+	if p.kind == "policy" && p.policy_kind == core.POLICY_KIND_COMMAND_GUARD {
+		return p.policy_shadow_mode ? "guardrail (shadow)" : "guardrail"
+	}
 	return "pi policy"
 }
 
@@ -2633,6 +2636,14 @@ atlas_prop_effective_delivery :: proc(p: Atlas_Proposal_Row) -> string {
 		}
 		return fmt.tprintf("If you turn this on: adds a draft skill (%s) that agents can load when relevant.", slug)
 	case "policy":
+		if p.policy_kind == core.POLICY_KIND_COMMAND_GUARD {
+			disp_h := eff_harnesses != "" ? eff_harnesses : "claude"
+			scope_s := atlas_prop_scope_phrase(eff_projects, "", p.scope_models, pi_only = false)
+			if p.policy_shadow_mode {
+				return fmt.tprintf("If you turn this on: adds a shadow guardrail (%s) %s.", disp_h, scope_s)
+			}
+			return fmt.tprintf("If you turn this on: adds a guardrail (%s) %s.", disp_h, scope_s)
+		}
 		scope_s := atlas_prop_scope_phrase(eff_projects, "pi", p.scope_models, pi_only = true)
 		return fmt.tprintf("If you turn this on: adds a pi safety check %s.", scope_s)
 	}

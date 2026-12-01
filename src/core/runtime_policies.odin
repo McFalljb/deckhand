@@ -573,6 +573,8 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	in_single := false
 	in_double := false
 	param_brace_depth := 0
+	arith_depth := 0
+	arith_paren_depth := 0
 
 	flush_tok :: proc(tokens: ^[dynamic]string, quoted: ^[dynamic]bool, cur: ^strings.Builder, in_tok, tok_quoted: ^bool) {
 		if !in_tok^ do return
@@ -635,8 +637,15 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 			continue
 		}
 
-		// Heredoc redirection (<<EOF, <<'EOF', <<-EOF); queue delimiter and skip body after newline.
-		if c == '<' && idx + 1 < n && command_text[idx + 1] == '<' {
+		// Here-string (<<<): consume all three '<' chars so the trailing '<<' cannot be misparsed as a heredoc.
+		if arith_depth == 0 && c == '<' && idx + 2 < n && command_text[idx + 1] == '<' && command_text[idx + 2] == '<' {
+			flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
+			idx += 3
+			continue
+		}
+
+		// Heredoc redirection (<<EOF, <<'EOF', <<-EOF); skip when inside $((...)) arithmetic expansion.
+		if arith_depth == 0 && c == '<' && idx + 1 < n && command_text[idx + 1] == '<' {
 			if hd, next_i, ok := policy_parse_heredoc_delim(command_text, idx); ok {
 				flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
 				append(&pending_heredocs, hd)
@@ -665,6 +674,46 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 			flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
 			idx += 1
 			continue
+		}
+
+		// Arithmetic expansion $((...)): track depth so bit-shifts (<<) and bitwise/logical ops never trigger heredocs or split segments.
+		if c == '$' && idx + 2 < n && command_text[idx + 1] == '(' && command_text[idx + 2] == '(' {
+			arith_depth += 1
+			in_tok = true
+			strings.write_string(&cur, "$((")
+			idx += 3
+			continue
+		}
+		if arith_depth > 0 {
+			if c == '(' {
+				arith_paren_depth += 1
+				in_tok = true
+				strings.write_byte(&cur, c)
+				idx += 1
+				continue
+			}
+			if c == ')' {
+				if arith_paren_depth > 0 {
+					arith_paren_depth -= 1
+					in_tok = true
+					strings.write_byte(&cur, c)
+					idx += 1
+					continue
+				}
+				if idx + 1 < n && command_text[idx + 1] == ')' {
+					arith_depth -= 1
+					in_tok = true
+					strings.write_string(&cur, "))")
+					idx += 2
+					continue
+				}
+			}
+			if c == '|' || c == '&' {
+				in_tok = true
+				strings.write_byte(&cur, c)
+				idx += 1
+				continue
+			}
 		}
 
 		// Parameter expansion ${...}: do not split on { or matching }.
@@ -700,8 +749,14 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 		case '\n':
 			is_sep = true
 			is_nl = true
+			arith_depth = 0
+			arith_paren_depth = 0
 		case ';', '|', '(', ')', '{', '}', '`':
 			is_sep = true
+			if c == ';' {
+				arith_depth = 0
+				arith_paren_depth = 0
+			}
 			if c == '|' && idx + 1 < n && command_text[idx + 1] == '|' {
 				sep_len = 2
 			}

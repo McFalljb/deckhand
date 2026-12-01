@@ -377,6 +377,9 @@ runtime_policies_command_guard_matcher :: proc(t: ^testing.T) {
 	testing.expect(t, policy_match_command_guard(POLICY_RULE_PREFER_RG, "cat <<EOF\nIt's a test\nEOF\ngrep foo bar"), "apostrophe in heredoc must not corrupt quoting for subsequent grep")
 	testing.expect(t, policy_match_command_guard(POLICY_RULE_PREFER_RG, "cat <<EOF | grep foo\nhello\nEOF"), "command piped on same line as <<EOF must still match")
 	testing.expect(t, !policy_match_command_guard(POLICY_RULE_PREFER_RG, `cat <<< "grep foo"`), "here-string must not match grep")
+	testing.expect(t, policy_match_command_guard(POLICY_RULE_PREFER_RG, "cat <<< \"x\"\ngrep -rn foo ."), "here-string must not queue bogus heredoc hiding subsequent grep")
+	testing.expect(t, policy_match_command_guard(POLICY_RULE_PREFER_RG, "echo $((1<<2))\ngrep foo bar"), "arithmetic bit-shift << inside $((...)) must not queue bogus heredoc")
+	testing.expect(t, policy_match_command_guard(POLICY_RULE_PREFER_RG, "echo $(((1+2)<<1)) && grep foo bar"), "nested parens inside $((...)) must not break subsequent grep")
 
 	// Unknown rule fails closed.
 	testing.expect(t, !policy_match_command_guard("unknown_rule", "grep foo bar"), "unknown rule must return false")

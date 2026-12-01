@@ -716,6 +716,9 @@ Prose_Rule_Candidate :: struct {
 	scope_key:       string,
 }
 
+@(private = "package")
+policy_prose_file_reads_for_test: int
+
 @(private = "file")
 Recent_Session_Row :: struct {
 	source_path:  string,
@@ -724,11 +727,22 @@ Recent_Session_Row :: struct {
 	model:        string,
 }
 
+@(private = "file")
+Active_Prose_Candidate :: struct {
+	cand:            Prose_Rule_Candidate,
+	stage_harnesses: string,
+	stage_scope_key: string,
+	sig:             string,
+	scan_sc:         Artifact_Scope,
+}
+
 // Scans Loaded memory (`USER.md`, `MEMORY.md` — trusted/user-approved non-superseded lines)
-// for vetted prose directives matching built-in `command_guard` rules, inspects up to 40 recent
-// matching sessions from `session_stats` (last 14d) by reading up to 256 KiB tail of each
-// transcript JSONL safely (O_NOFOLLOW, S_ISREG, zero LLM) for actual shell/Bash tool-call
-// violations, and stages 7-day shadow-mode `command_guard` proposals into Inbox (NEVER auto-applied).
+// for vetted prose directives matching built-in `command_guard` rules, short-circuits any
+// already-rejected, covered, or pending guardrail BEFORE touching SQL or transcript files,
+// inspects up to 40 recent matching sessions from `session_stats` (last 14d, scoped to the
+// target harness such as `claude`) by reading up to 256 KiB tail of each transcript JSONL
+// safely (O_NOFOLLOW, S_ISREG, zero LLM) for actual shell/Bash tool-call violations, and
+// stages 7-day shadow-mode `command_guard` proposals into Inbox (NEVER auto-applied).
 @(private = "package")
 policy_suggest_prose_escalations :: proc(
 	db: ^sq.DB,
@@ -788,6 +802,63 @@ policy_suggest_prose_escalations :: proc(
 	scan_lines(snap.mem_lines[:], &candidates, &seen_cand)
 	if len(candidates) == 0 do return 0, ""
 
+	// Short-circuit already-rejected, covered, or pending guardrails BEFORE reading any transcripts!
+	pending_snap, _ := pending_proposals_snapshot(context.temp_allocator)
+	active := make([dynamic]Active_Prose_Candidate, 0, len(candidates), context.temp_allocator)
+	seen_sig := make(map[string]bool, len(candidates), context.temp_allocator)
+
+	for cand in candidates {
+		// Default staged command_guard proposals to "claude" when the prose rule has no explicit
+		// harness scope (matching Claude Code's PreToolUse deterministic guardrail evaluator).
+		stage_harnesses := cand.scope_harnesses != "" ? cand.scope_harnesses : "claude"
+		stage_scope_key := proposal_scope_key(cand.scope_projects, stage_harnesses, cand.scope_models, context.temp_allocator)
+		sig := proposal_policy_signature(fmt.tprintf("%s:%s", POLICY_KIND_COMMAND_GUARD, cand.rule), stage_scope_key, context.temp_allocator)
+
+		sig_dedup := fmt.tprintf("%s|%s", sig, stage_scope_key)
+		if seen_sig[sig_dedup] do continue
+		seen_sig[sig_dedup] = true
+
+		// Parse scan scope using `stage_harnesses` so evidence counts match the harness
+		// where the staged guardrail will actually run.
+		scan_sc, serr := scope_parse_csv_fields(cand.scope_projects, stage_harnesses, cand.scope_models, context.temp_allocator)
+		if serr != "" || scan_sc.invalid do continue
+
+		// Respect code-enforced rejection memory (fail closed on error).
+		blocked, rerr := rejection_is_blocked(sig, "policy", stage_scope_key)
+		if rerr != "" || blocked {
+			if rep != nil do rep.skipped_rejected += 1
+			continue
+		}
+
+		// Skip if any existing command_guard policy (enabled or disabled) already covers this rule + scope.
+		if runtime_policy_covers_scope(POLICY_KIND_COMMAND_GUARD, cand.scope_projects, cand.scope_models, sig, stage_harnesses, cand.rule) {
+			if rep != nil do rep.skipped_covered += 1
+			continue
+		}
+
+		// Skip if an identical guardrail proposal is already waiting in Inbox.
+		is_pending := false
+		for pp in pending_snap {
+			if pp.kind == "policy" && pp.signature == sig && pp.scope_key == stage_scope_key {
+				is_pending = true
+				break
+			}
+		}
+		if is_pending {
+			if rep != nil do rep.already_pending += 1
+			continue
+		}
+
+		append(&active, Active_Prose_Candidate{
+			cand            = cand,
+			stage_harnesses = stage_harnesses,
+			stage_scope_key = stage_scope_key,
+			sig             = sig,
+			scan_sc         = scan_sc,
+		})
+	}
+	if len(active) == 0 do return 0, ""
+
 	now := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 	cutoff := now - i64(POLICY_PROSE_ESCALATION_DAYS) * 86400
 
@@ -817,19 +888,18 @@ policy_suggest_prose_escalations :: proc(
 	// Cache extracted shell tool-call commands per transcript path so each file is read at most once.
 	cmds_by_path := make(map[string][]string, POLICY_PROSE_ESCALATION_MAX_SESSIONS, context.temp_allocator)
 
-	for cand in candidates {
-		rule_sc, serr := scope_parse_csv_fields(cand.scope_projects, cand.scope_harnesses, cand.scope_models, context.temp_allocator)
-		if serr != "" || rule_sc.invalid do continue
-
+	for item in active {
+		cand := item.cand
 		scanned := 0
 		n_violating := 0
 		for row in recent {
 			if scanned >= POLICY_PROSE_ESCALATION_MAX_SESSIONS do break
-			if !scope_matches(rule_sc, row.project_root, row.harness, row.model) do continue
+			if !scope_matches(item.scan_sc, row.project_root, row.harness, row.model) do continue
 			scanned += 1
 
 			cmds, cached := cmds_by_path[row.source_path]
 			if !cached {
+				policy_prose_file_reads_for_test += 1
 				if tail, ok := policy_read_transcript_tail(row.source_path, POLICY_PROSE_ESCALATION_TAIL_BYTES, context.temp_allocator); ok && tail != "" {
 					extracted := policy_extract_transcript_shell_cmds(tail, context.temp_allocator)
 					cmds = extracted[:]
@@ -849,25 +919,6 @@ policy_suggest_prose_escalations :: proc(
 
 		if rep != nil do rep.checked_clusters += 1
 
-		// Default staged command_guard proposals to "claude" when the prose rule has no explicit
-		// harness scope (matching Claude Code's PreToolUse deterministic guardrail evaluator).
-		stage_harnesses := cand.scope_harnesses != "" ? cand.scope_harnesses : "claude"
-		stage_scope_key := proposal_scope_key(cand.scope_projects, stage_harnesses, cand.scope_models, context.temp_allocator)
-		sig := proposal_policy_signature(fmt.tprintf("%s:%s", POLICY_KIND_COMMAND_GUARD, cand.rule), stage_scope_key, context.temp_allocator)
-
-		// Respect code-enforced rejection memory (fail closed on error).
-		blocked, rerr := rejection_is_blocked(sig, "policy", stage_scope_key)
-		if rerr != "" || blocked {
-			if rep != nil do rep.skipped_rejected += 1
-			continue
-		}
-
-		// Skip if any existing command_guard policy (enabled or disabled) already covers this rule + scope.
-		if runtime_policy_covers_scope(POLICY_KIND_COMMAND_GUARD, cand.scope_projects, cand.scope_models, sig, stage_harnesses, cand.rule) {
-			if rep != nil do rep.skipped_covered += 1
-			continue
-		}
-
 		// Count total recent sessions in the 14d window matching this scope for check stats.
 		total_14d := 0
 		if cst, cerr := sq.prepare(db, "SELECT harness, project_root, model, COUNT(*) FROM session_stats WHERE account_id = '' AND date_ts >= ?1 GROUP BY harness, project_root, model"); cerr == "" && cst != nil {
@@ -877,7 +928,7 @@ policy_suggest_prose_escalations :: proc(
 				rp := sq.column_text(cst, 1)
 				rm := sq.column_text(cst, 2)
 				cnt := int(sq.column_int64(cst, 3))
-				if scope_matches(rule_sc, rp, rh, rm) {
+				if scope_matches(item.scan_sc, rp, rh, rm) {
 					total_14d += cnt
 				}
 			}
@@ -900,10 +951,10 @@ policy_suggest_prose_escalations :: proc(
 
 		_, already, sterr := pending_proposals_stage(Pending_Proposal{
 			kind                 = "policy",
-			signature            = sig,
-			scope_key            = stage_scope_key,
+			signature            = item.sig,
+			scope_key            = item.stage_scope_key,
 			scope_projects       = cand.scope_projects,
-			scope_harnesses      = stage_harnesses,
+			scope_harnesses      = item.stage_harnesses,
 			scope_models         = cand.scope_models,
 			summary              = summary,
 			why                  = why,

@@ -25,10 +25,12 @@ Atlas_North_Star_Cache :: struct {
 	notes_root:    string, // heap
 	mem_sync_gen:  u64,
 	exp_gen:       u64,
+	native_gen:    u64,
 	day:           i64,
 	w7:            North_Star_Window,
 	recall_hits:   int,
 	decay_count:   int,
+	native_import: Native_Memory_Summary,
 	recomputes:    int,
 }
 
@@ -45,6 +47,7 @@ atlas_north_star_cache_reset :: proc() {
 	atlas_ns_cache.data_dir = ""
 	atlas_ns_cache.notes_root = ""
 	atlas_ns_cache.valid = false
+	atlas_ns_cache.native_import = {}
 	atlas_ns_cache.recomputes = 0
 }
 
@@ -58,12 +61,13 @@ atlas_north_star_recomputes_for_test :: proc() -> int {
 @(private = "file")
 atlas_north_star_read_cached :: proc(
 	notes_root: string,
-) -> (w7: North_Star_Window, recall_hits_7d: int, decay_count: int) {
+) -> (w7: North_Star_Window, recall_hits_7d: int, decay_count: int, native_import: Native_Memory_Summary) {
 	now := time.now()._nsec / 1_000_000_000
 	day := now / 86400
 	ddir := skills_metrics_dir(context.temp_allocator)
 	mgen := memory_sync_completed_gen()
 	egen := exposure_log_gen()
+	ngen := native_memory_gen()
 
 	sync.lock(&atlas_ns_cache.mu)
 	if atlas_ns_cache.valid &&
@@ -71,22 +75,26 @@ atlas_north_star_read_cached :: proc(
 		atlas_ns_cache.notes_root == notes_root &&
 		atlas_ns_cache.mem_sync_gen == mgen &&
 		atlas_ns_cache.exp_gen == egen &&
+		atlas_ns_cache.native_gen == ngen &&
 		atlas_ns_cache.day == day {
 		w7 = atlas_ns_cache.w7
 		recall_hits_7d = atlas_ns_cache.recall_hits
 		decay_count = atlas_ns_cache.decay_count
+		native_import = atlas_ns_cache.native_import
 		sync.unlock(&atlas_ns_cache.mu)
 		return
 	}
 	sync.unlock(&atlas_ns_cache.mu)
 
-	// Recompute only when memory_sync_gen, exposure_log_gen, dirs, or day changed.
-	// Uses O(1) warm in-memory exposure cache (ZERO JSONL file reads when warm).
-	// Store pre-compute `egen` so any exposure arriving mid-recompute invalidates the cache on next read.
+	// Recompute only when memory_sync_gen, exposure_log_gen, native_memory_gen, dirs, or day changed.
+	// Uses O(1) warm in-memory exposure cache (ZERO JSONL file reads when warm) and caches the
+	// native-memory-evidence.json summary so repeated UI refreshes perform zero disk re-reads.
+	// Store pre-compute `egen`/`ngen` so any update arriving mid-recompute invalidates on next read.
 	w7, _ = curator_query_north_star_sessions(now)
 	recall_hits_7d = exposure_log_hits_cached(7, now)
 	cands, _ := curator_scan_recall_decay_candidates(now, context.temp_allocator)
 	decay_count = len(cands)
+	native_import = native_memory_load_summary()
 
 	heap := runtime.heap_allocator()
 	sync.lock(&atlas_ns_cache.mu)
@@ -96,10 +104,12 @@ atlas_north_star_read_cached :: proc(
 	atlas_ns_cache.notes_root = strings.clone(notes_root, heap)
 	atlas_ns_cache.mem_sync_gen = mgen
 	atlas_ns_cache.exp_gen = egen
+	atlas_ns_cache.native_gen = ngen
 	atlas_ns_cache.day = day
 	atlas_ns_cache.w7 = w7
 	atlas_ns_cache.recall_hits = recall_hits_7d
 	atlas_ns_cache.decay_count = decay_count
+	atlas_ns_cache.native_import = native_import
 	atlas_ns_cache.valid = true
 	atlas_ns_cache.recomputes += 1
 	sync.unlock(&atlas_ns_cache.mu)
@@ -150,7 +160,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	synth_last_ts, synth_eligible, synth_active := synth_overview_stats()
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
-	ns_w7, recall_hits_7d, decay_cand_count := atlas_north_star_read_cached(notes_root)
+	ns_w7, recall_hits_7d, decay_cand_count, native_import := atlas_north_star_read_cached(notes_root)
 	user_md := ""
 	memory_md := ""
 	forgotten_md := ""
@@ -178,6 +188,9 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		indexing, docs, chunks, db_bytes)
 	fmt.sbprintf(&b, `,"north_star":{{"sessions_7d":%d,"err_streak_pct_7d":%.2f,"retry_streak_pct_7d":%.2f,"interrupts_per_session_7d":%.4f,"recall_hits_7d":%d,"recall_decay_candidates":%d}}`,
 		ns_w7.sessions, ns_w7.err_streak_pct, ns_w7.retry_streak_pct, ns_w7.interrupts_per_session, recall_hits_7d, decay_cand_count)
+	fmt.sbprintf(&b, `,"native_import":{{"scanned_ts":%d,"claude_files":%d,"codex_files":%d,"total_items":%d,"new_items":%d,"already_covered":%d,"skipped_unsafe":%d}}`,
+		native_import.scanned_ts, native_import.claude_files, native_import.codex_files,
+		native_import.total_items, native_import.new_items, native_import.already_covered, native_import.skipped_unsafe)
 	fmt.sbprintf(&b, `,"synthesis_last_ts":%d,"synthesis_eligible_clusters":%d,"synthesis_active":%v`,
 		synth_last_ts, synth_eligible, synth_active)
 	strings.write_string(&b, `,"paths":{"user_md":`)

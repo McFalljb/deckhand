@@ -2203,9 +2203,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and optional no-model
   prompt-time recall (`memory_recall`, strictly `<= 600` chars across `recall/<kind>.md` and skills
   with a multi-token precision gate, stable `^mem_...` tags, compact `SKILL.md` paths for skills,
-  optional `trigger` such as `prompt`/`post_tool_error`/`pre_tool_use`, privacy-safe exposure
-  telemetry with zero prompt text in `<data_dir>/metrics/memory-exposures.jsonl`, controlled by
-  `set_prompt_recall`)
+  optional `trigger` such as `prompt`/`post_tool_error`/`pre_tool_use`, deterministic ~15% per-session
+  holdout control suppression for stable `^mem_...` entries when Atlas learning is active, and
+  privacy-safe exposure telemetry with zero prompt text and hashed 16-hex `session_hash` / `holdout`
+  flags in `<data_dir>/metrics/memory-exposures.jsonl`, controlled by `set_prompt_recall`)
   for pi, Claude Code, and Codex when `atlas_learns` is on and not paused. In the Atlas **Memory**
   tab, **What Atlas knows** (default, alongside **Search**) shows a calm, virtualized browser over
   `memory/USER.md` ("Every session", 1,500-char cap), `memory/MEMORY.md` ("Every session",
@@ -2337,13 +2338,25 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   error/retry streaks, interrupts per session, and weekly recall/skill exposures from
   `<data_dir>/metrics/memory-exposures.jsonl`, also exposed in `atlas_overview`'s `north_star`
   object), 7-day undo rates, papercut clusters, drift warnings, rule pruning candidates, 14d stale
-  / 30d archival of unused agent skills & mods, and 60-day zero-exposure unlocked Recall memory
-  decay (`recall_decay`, aging entries by per-entry ledger timestamp with file mtime as fallback,
-  skipped until the exposure log has at least 60 days of history, and batch-archiving at most one
-  `recall/<kind>.md` file per run into `ARCHIVE.md` with one-click ledger undo — deferring any
-  other files to the next run — when `--apply-archival` runs locally while Atlas learning is active;
-  report-only by default and on first run; never touches user, pinned, or locked items, `USER.md`,
-  `MEMORY.md`, or `FORGOTTEN.md`), and
+  / 30d archival of unused agent skills & mods, holdout outcome attribution & auto-quarantine
+  (`quarantine`, joining 60-day exposed vs. deterministic ~15% holdout session hashes against
+  `session_stats` with strict statistical guardrails — `>= 20` exposed sessions, `>= 8` holdout
+  sessions, `> +15%` worse bad-session rate, and one-sided two-proportion `z >= 1.96` — for
+  unlocked, unpinned Recall entries only, honoring prior `ledger_undo` so any entry whose
+  quarantine you undid is protected from re-quarantine for 60 days while retained in ledger
+  history), 60-day zero-exposure unlocked
+  Recall memory decay (`recall_decay`, aging entries by per-entry ledger timestamp with file mtime
+  as fallback, skipped until the exposure log has at least 60 days of history; quarantine and decay
+  share the same at-most-one-`recall/<kind>.md`-file-per-run atomic `ARCHIVE.md` batch budget so
+  every run stays one-click undoable via `ledger_undo` — deferring any other files to the next run
+  — when `--apply-archival` runs locally while Atlas learning is active; report-only by default and
+  on first run; never touches user, pinned, or locked items, `USER.md`, `MEMORY.md`, or
+  `FORGOTTEN.md`), and read-only native Claude Code & Codex memory evidence import (`native_import`,
+  gated on `atlas_learning_active()`, scanning `<claude_root>/projects/*/memory/*.md` and
+  `<codex_root>/memories/*.md` with symlink refusal at every hop, secret/PEM/prompt-injection/code
+  stripping, and Jaccard deduplication against Deckhand memory into
+  `<data_dir>/metrics/native-memory-evidence.json` without ever modifying `USER.md`, `MEMORY.md`,
+  or `recall/*.md`, and surfaced in both `curator_report` and cached `atlas_overview`), and
   seeds an opt-in weekly job note (`<jobs folder>/atlas-weekly-curator.md`, `enabled: false`,
   Sunday 09:00) once per data directory (tracked via `<data_dir>/metrics/curator-job-seeded` so
   deleting the note never resurrects it).

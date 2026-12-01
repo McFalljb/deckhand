@@ -25,6 +25,7 @@ import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -43,6 +44,18 @@ Curator_Report :: struct {
 CURATOR_STALE_DAYS :: 14
 CURATOR_ARCHIVE_DAYS :: 30
 CURATOR_RECALL_DECAY_DAYS :: 60
+CURATOR_QUARANTINE_WINDOW_DAYS :: 60
+CURATOR_QUARANTINE_MIN_EXPOSED :: 20
+CURATOR_QUARANTINE_MIN_HOLDOUT :: 8
+CURATOR_QUARANTINE_DELTA_MIN :: 0.15
+CURATOR_QUARANTINE_Z_MIN :: 1.96
+CURATOR_QUARANTINE_BAD_ERR_STREAK :: 3
+CURATOR_QUARANTINE_BAD_INTERRUPTS :: 2
+CURATOR_QUARANTINE_SESSION_SCAN_LIMIT :: 20000
+
+// Test-only opt-in to exercise curator_report's native_memory_scan_default() gating with temp env dirs.
+@(private = "package")
+curator_allow_native_default_scan_for_test := false
 CURATOR_NORTH_STAR_TOP_LIMIT :: 5
 CURATOR_USAGE_LOG_MAX_BYTES :: 4 * 1024 * 1024
 CURATOR_STATE_MAX_BYTES :: 64 * 1024
@@ -396,6 +409,23 @@ Curator_Recall_Decay_Candidate :: struct {
 	change_id:     u64,
 }
 
+Curator_Quarantine_Candidate :: struct {
+	id:               string,
+	version:          int,
+	kind:             string, // "fact" | "lesson" | "preference" | "project"
+	rel_path:         string, // "recall/<kind>.md"
+	exposed_count:    int,
+	exposed_bad:      int,
+	exposed_bad_rate: f64,
+	holdout_count:    int,
+	holdout_bad:      int,
+	holdout_bad_rate: f64,
+	delta:            f64, // exposed_bad_rate - holdout_bad_rate
+	z_score:          f64, // one-sided two-proportion z-score (>= 1.96)
+	archived:         bool,
+	change_id:        u64,
+}
+
 North_Star_Window :: struct {
 	sessions:               int,
 	err_streak_sessions:    int,
@@ -615,6 +645,412 @@ curator_apply_recall_decay :: proc(cands: []Curator_Recall_Decay_Candidate) -> (
 }
 
 @(private = "file")
+curator_count_distinct_recall_files :: proc(cands: []Curator_Recall_Decay_Candidate) -> int {
+	n := 0
+	i := 0
+	for i < len(cands) {
+		n += 1
+		rel := cands[i].rel_path
+		for i < len(cands) && cands[i].rel_path == rel do i += 1
+	}
+	return n
+}
+
+@(private = "file")
+curator_note_session_outcome :: proc(outcomes: ^map[string]bool, raw_key: string, is_bad: bool) {
+	h := exposure_session_hash(raw_key, context.temp_allocator)
+	if h == "" do return
+	if cur, has := outcomes^[h]; has {
+		outcomes^[h] = cur || is_bad
+	} else {
+		outcomes^[h] = is_bad
+	}
+}
+
+// Bounded read-only SQL scan of recent 60d session_stats rows mapping hashed session keys to
+// bad-outcome booleans (max_err_streak >= 3 or interrupts >= 2).
+@(private = "file")
+curator_query_session_outcomes_60d :: proc(now_ts: i64, allocator := context.temp_allocator) -> map[string]bool {
+	outcomes := make(map[string]bool, 64, allocator)
+	db_path := memory_db_path(context.temp_allocator)
+	if db_path == "" || !os.exists(db_path) do return outcomes
+
+	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
+	if oerr != "" || db == nil do return outcomes
+
+	cutoff_60 := now_ts - i64(CURATOR_QUARANTINE_WINDOW_DAYS) * 86400
+	sql_str :: `
+		SELECT source_path, max_err_streak, interrupts
+		FROM session_stats
+		WHERE date_ts >= ?1
+		ORDER BY date_ts DESC
+		LIMIT ?2
+	`
+	stmt, perr := sq.prepare(db, sql_str)
+	if (perr != "" || stmt == nil) && memory_query_db_invalidate_on_err(db) {
+		db2, e2 := memory_query_db_get(db_path, create_if_missing = false)
+		if e2 == "" && db2 != nil {
+			stmt, perr = sq.prepare(db2, sql_str)
+		}
+	}
+	if perr != "" || stmt == nil do return outcomes
+	defer sq.finalize(stmt)
+
+	sq.bind_int64(stmt, 1, cutoff_60)
+	sq.bind_int64(stmt, 2, CURATOR_QUARANTINE_SESSION_SCAN_LIMIT)
+	for sq.step(stmt) == sq.ROW {
+		src := sq.column_text(stmt, 0)
+		if src == "" do continue
+		max_err := int(sq.column_int64(stmt, 1))
+		intr := int(sq.column_int64(stmt, 2))
+		is_bad := max_err >= CURATOR_QUARANTINE_BAD_ERR_STREAK || intr >= CURATOR_QUARANTINE_BAD_INTERRUPTS
+
+		// Match full source_path as well as canonical filename stems (Claude UUID, pi post-'_' UUID,
+		// Codex trailing 36-char UUID) via identical 16-hex SHA-256 session_hash.
+		curator_note_session_outcome(&outcomes, src, is_bad)
+
+		base := src
+		if sl := strings.last_index_byte(src, '/'); sl >= 0 && sl + 1 < len(src) {
+			base = src[sl + 1:]
+		}
+		stem := strings.trim_suffix(base, ".zst")
+		stem = strings.trim_suffix(stem, ".jsonl")
+		if stem != "" && stem != src {
+			curator_note_session_outcome(&outcomes, stem, is_bad)
+			if us := strings.last_index_byte(stem, '_'); us >= 0 && us + 1 < len(stem) {
+				curator_note_session_outcome(&outcomes, stem[us + 1:], is_bad)
+			}
+			if strings.has_prefix(stem, "rollout-") && len(stem) >= 36 {
+				curator_note_session_outcome(&outcomes, stem[len(stem) - 36:], is_bad)
+			}
+		}
+	}
+	return outcomes
+}
+
+@(private = "file")
+curator_read_ledger_bounded :: proc(path: string, allocator := context.temp_allocator) -> (body: string, ok: bool) {
+	if path == "" || memory_is_symlink_path(path) do return "", false
+	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 do return "", false
+	defer posix.close(fd)
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", false
+	if st.st_size <= 0 || i64(st.st_size) > LEDGER_FILE_CAP do return "", false
+	buf := make([]u8, int(st.st_size), allocator)
+	got := 0
+	for got < len(buf) {
+		n := posix.read(fd, raw_data(buf[got:]), uint(len(buf)) - uint(got))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", false
+		}
+		if n == 0 do break
+		got += int(n)
+	}
+	return string(buf[:got]), true
+}
+
+// Scans ledger.json (read-only, O_NOFOLLOW) for any "curator quarantine" memory change that the
+// user reverted via Ledger_Undo within the last `window_days`, returning the set of protected
+// `mem_...` entry IDs so Curator never re-quarantines an entry the user explicitly restored.
+@(private = "file")
+curator_quarantine_undone_set :: proc(
+	window_days: int = CURATOR_QUARANTINE_WINDOW_DAYS,
+	now_ts: i64 = 0,
+	allocator := context.temp_allocator,
+) -> map[string]bool {
+	out := make(map[string]bool, 8, allocator)
+	lpath := ledger_file_path(context.temp_allocator)
+	body, rok := curator_read_ledger_bounded(lpath, context.temp_allocator)
+	if !rok || body == "" do return out
+	parsed, pok, _ := ledger_parse(body, context.temp_allocator)
+	if !pok do return out
+
+	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
+	cutoff := window_days > 0 ? now - i64(window_days) * 86400 : 0
+
+	// 1. Collect change IDs reverted within the window ("reverted change #<cid>").
+	reverted_cids := make(map[u64]bool, 8, context.temp_allocator)
+	for ch in parsed.changes {
+		if ch.kind != .Memory || ch.action != .Reverted do continue
+		if window_days > 0 && ch.ts < cutoff do continue
+		prefix :: "reverted change #"
+		if !strings.has_prefix(ch.why, prefix) do continue
+		rest := ch.why[len(prefix):]
+		end := 0
+		for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' do end += 1
+		if end == 0 do continue
+		if orig_cid, cok := strconv.parse_u64(rest[:end]); cok && orig_cid > 0 {
+			reverted_cids[orig_cid] = true
+		}
+	}
+	if len(reverted_cids) == 0 do return out
+
+	// 2. For every reverted "curator quarantine" memory change, extract all ^mem_<hex> IDs from diff_summary.
+	for ch in parsed.changes {
+		if ch.kind != .Memory || ch.action != .Recorded do continue
+		if !(ch.change_id in reverted_cids) do continue
+		if !strings.contains(strings.to_lower(ch.why, context.temp_allocator), "curator quarantine") do continue
+
+		rest := ch.diff_summary
+		for {
+			idx := strings.index(rest, "^mem_")
+			if idx < 0 do break
+			start := idx + 1 // points at "mem_"
+			end := start + 4
+			for end < len(rest) {
+				c := rest[end]
+				if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+					end += 1
+				} else {
+					break
+				}
+			}
+			cand := rest[start:end]
+			if memory_id_ok(cand) {
+				out[strings.clone(cand, allocator)] = true
+			}
+			if end >= len(rest) do break
+			rest = rest[end:]
+		}
+	}
+	return out
+}
+
+// Returns true if the user reverted a "curator quarantine" archival of `entry_id` within `window_days`.
+@(private = "package")
+ledger_entry_was_quarantine_undone :: proc(
+	entry_id: string,
+	window_days: int = CURATOR_QUARANTINE_WINDOW_DAYS,
+	now_ts: i64 = 0,
+) -> bool {
+	if !memory_id_ok(entry_id) do return false
+	undone := curator_quarantine_undone_set(window_days, now_ts, context.temp_allocator)
+	return undone[entry_id]
+}
+
+// Joins exposure_log_attribution_snapshot(60, now) against recent 60d session_stats rows to find
+// unlocked, unpinned Recall entries (recall/{fact,lesson,preference,project}.md ONLY — NEVER
+// Loaded USER.md / MEMORY.md) with statistically significant negative outcomes:
+//   - exposed_count >= 20 distinct matched sessions AND holdout_count >= 8 distinct matched sessions
+//   - exposed_bad_rate > holdout_bad_rate + 0.15 (bad = max_err_streak >= 3 or interrupts >= 2)
+//   - one-sided two-proportion z-score >= 1.96 (alpha ~2.5%)
+//   - NOT previously quarantine-undone by the user via Ledger_Undo within 60 days.
+@(private = "package")
+curator_scan_quarantine_candidates :: proc(
+	now_ts: i64 = 0,
+	allocator := context.temp_allocator,
+) -> (out: [dynamic]Curator_Quarantine_Candidate, window_truncated: bool) {
+	out = make([dynamic]Curator_Quarantine_Candidate, allocator)
+	now := now_ts > 0 ? now_ts : time.now()._nsec / 1_000_000_000
+
+	attr, trunc := exposure_log_attribution_snapshot(CURATOR_QUARANTINE_WINDOW_DAYS, now, context.temp_allocator)
+	window_truncated = trunc
+	if len(attr) == 0 do return out, window_truncated
+
+	outcomes := curator_query_session_outcomes_60d(now, context.temp_allocator)
+	if len(outcomes) == 0 do return out, window_truncated
+
+	mem_dir := memory_store_dir(context.temp_allocator)
+	if mem_dir == "" || memory_is_symlink_path(mem_dir) || !os.is_dir(mem_dir) do return out, window_truncated
+	recall_dir := fmt.tprintf("%s/recall", strings.trim_right(mem_dir, "/"))
+	if memory_is_symlink_path(recall_dir) || !os.is_dir(recall_dir) do return out, window_truncated
+
+	undone_ids := curator_quarantine_undone_set(CURATOR_QUARANTINE_WINDOW_DAYS, now, context.temp_allocator)
+
+	kinds := [4]string{"fact", "lesson", "preference", "project"}
+	for k in kinds {
+		abs := fmt.tprintf("%s/%s.md", recall_dir, k)
+		raw, exists, rerr := memory_read_text_nofollow(abs, context.temp_allocator)
+		if rerr != "" || !exists || raw == "" do continue
+
+		for ln in strings.split_lines(raw, context.temp_allocator) {
+			e, ok := memory_parse_entry_line(ln)
+			if !ok || e.id == "" do continue
+			if e.locked || curator_memory_line_is_pinned(ln) do continue
+			if undone_ids[e.id] do continue
+
+			a, has := attr[e.id]
+			if !has do continue
+
+			exp_n, exp_bad := 0, 0
+			for sh in a.exposed_sessions {
+				if is_bad, matched := outcomes[sh]; matched {
+					exp_n += 1
+					if is_bad do exp_bad += 1
+				}
+			}
+			hold_n, hold_bad := 0, 0
+			for sh in a.holdout_sessions {
+				if is_bad, matched := outcomes[sh]; matched {
+					hold_n += 1
+					if is_bad do hold_bad += 1
+				}
+			}
+			if exp_n < CURATOR_QUARANTINE_MIN_EXPOSED || hold_n < CURATOR_QUARANTINE_MIN_HOLDOUT do continue
+
+			exp_rate := f64(exp_bad) / f64(exp_n)
+			hold_rate := f64(hold_bad) / f64(hold_n)
+			delta := exp_rate - hold_rate
+			if delta <= CURATOR_QUARANTINE_DELTA_MIN + 1e-9 do continue
+
+			p_pool := f64(exp_bad + hold_bad) / f64(exp_n + hold_n)
+			se := math.sqrt(p_pool * (1.0 - p_pool) * (1.0 / f64(exp_n) + 1.0 / f64(hold_n)))
+			if se <= 0.0 do continue
+			z_score := delta / se
+			if z_score < CURATOR_QUARANTINE_Z_MIN do continue
+
+			append(&out, Curator_Quarantine_Candidate{
+				id               = strings.clone(e.id, allocator),
+				version          = e.version,
+				kind             = k,
+				rel_path         = fmt.aprintf("recall/%s.md", k, allocator = allocator),
+				exposed_count    = exp_n,
+				exposed_bad      = exp_bad,
+				exposed_bad_rate = exp_rate,
+				holdout_count    = hold_n,
+				holdout_bad      = hold_bad,
+				holdout_bad_rate = hold_rate,
+				delta            = delta,
+				z_score          = z_score,
+			})
+		}
+	}
+
+	slice.sort_by(out[:], proc(a, b: Curator_Quarantine_Candidate) -> bool {
+		if a.rel_path != b.rel_path do return a.rel_path < b.rel_path
+		if a.delta != b.delta do return a.delta > b.delta
+		return a.id < b.id
+	})
+	return out, window_truncated
+}
+
+// Atomically batch-archives eligible quarantine Recall candidates from AT MOST ONE recall/<kind>.md
+// file per curator run using the exact same Memory_File_Batch (link_pair = true, who = "curator")
+// mechanism as Recall decay, so ARCHIVE.md is written at most once and Ledger_Undo cleanly restores
+// both recall/<kind>.md and ARCHIVE.md. NEVER touches FORGOTTEN.md, locked/pinned, USER.md, or MEMORY.md.
+@(private = "file")
+curator_apply_quarantine :: proc(cands: []Curator_Quarantine_Candidate) -> (archived_count: int, deferred_files: int) {
+	if len(cands) == 0 do return 0, 0
+	raw_dir := memory_store_dir(context.temp_allocator)
+	if raw_dir == "" do return 0, 0
+	mem_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return 0, 0
+
+	today := memory_today_utc()
+	i := 0
+	for i < len(cands) {
+		rel := cands[i].rel_path
+		j := i + 1
+		for j < len(cands) && cands[j].rel_path == rel do j += 1
+		group := cands[i:j]
+		i = j
+
+		kind := group[0].kind
+		if kind != "fact" && kind != "lesson" && kind != "preference" && kind != "project" do continue
+		abs_src := fmt.tprintf("%s/recall/%s.md", mem_dir, kind)
+		abs_arch := fmt.tprintf("%s/ARCHIVE.md", mem_dir)
+
+		sync.lock(&memory_write_mu)
+		batch := Memory_File_Batch{mem_dir = mem_dir, caller = Caller{kind = .Control}, link_pair = true}
+		src_ix, serr := memory_batch_load(&batch, rel, abs_src)
+		if serr != "" || !batch.files[src_ix].prev_exists {
+			sync.unlock(&memory_write_mu)
+			continue
+		}
+		arch_ix, aerr := memory_batch_load(&batch, "ARCHIVE.md", abs_arch)
+		if aerr != "" {
+			sync.unlock(&memory_write_mu)
+			continue
+		}
+
+		want_idx := make(map[string]int, len(group), context.temp_allocator)
+		for g, gi in group {
+			want_idx[g.id] = gi
+		}
+
+		kept_lines := make([dynamic]string, 0, len(batch.files[src_ix].lines), context.temp_allocator)
+		arch_lines := make([dynamic]string, 0, len(batch.files[arch_ix].lines) + len(group), context.temp_allocator)
+		for l in batch.files[arch_ix].lines do append(&arch_lines, l)
+
+		matched_group_ix := make([dynamic]int, 0, len(group), context.temp_allocator)
+		for ln in batch.files[src_ix].lines {
+			if e, ok := memory_parse_entry_line(ln); ok {
+				if gi, wanted := want_idx[e.id]; wanted && e.version == group[gi].version && !e.locked && !curator_memory_line_is_pinned(ln) {
+					exp_pct := int(math.round(group[gi].exposed_bad_rate * 100.0))
+					hold_pct := int(math.round(group[gi].holdout_bad_rate * 100.0))
+					item_reason := fmt.tprintf("curator quarantine: negative holdout delta (exposed %d%% vs holdout %d%%)", exp_pct, hold_pct)
+					append(&arch_lines, fmt.tprintf("%s (archived %s; %s)", memory_format_entry(e), today, item_reason))
+					append(&matched_group_ix, gi)
+					continue
+				}
+			}
+			append(&kept_lines, ln)
+		}
+
+		if len(matched_group_ix) == 0 {
+			sync.unlock(&memory_write_mu)
+			continue
+		}
+
+		arch_next := memory_join_lines(arch_lines[:])
+		src_next := memory_join_lines(kept_lines[:])
+		lead := group[matched_group_ix[0]]
+		lead_exp_pct := int(math.round(lead.exposed_bad_rate * 100.0))
+		lead_hold_pct := int(math.round(lead.holdout_bad_rate * 100.0))
+		reason := fmt.tprintf("curator quarantine: negative holdout delta (exposed %d%% vs holdout %d%%)", lead_exp_pct, lead_hold_pct)
+		// List quarantined ^mem_id values in diff_summary without ever slicing mid-ID so
+		// Ledger_Undo protects every listed entry in a multi-entry batch from re-quarantine.
+		tail := fmt.tprintf(" (%s)", rel)
+		budget := LEDGER_CHANGE_DIFF_MAX - len(tail)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "quarantine ")
+		omitted := 0
+		for gi, idx in matched_group_ix {
+			item := idx > 0 ? fmt.tprintf(", ^%s", group[gi].id) : fmt.tprintf("^%s", group[gi].id)
+			if strings.builder_len(sb) + len(item) > budget {
+				omitted = len(matched_group_ix) - idx
+				break
+			}
+			strings.write_string(&sb, item)
+		}
+		if omitted > 0 {
+			more := fmt.tprintf(" (+%d more)", omitted)
+			if strings.builder_len(sb) + len(more) <= budget {
+				strings.write_string(&sb, more)
+			}
+		}
+		if strings.builder_len(sb) + len(tail) <= LEDGER_CHANGE_DIFF_MAX {
+			strings.write_string(&sb, tail)
+		}
+		summary := strings.to_string(sb)
+
+		memory_batch_mark_dirty(&batch, arch_ix, arch_next, fmt.tprintf("quarantine %d recall entries", len(matched_group_ix)), primary = false)
+		memory_batch_mark_dirty(&batch, src_ix, src_next, summary, primary = true)
+
+		cid, cerr := memory_batch_commit(&batch, "curator", reason)
+		sync.unlock(&memory_write_mu)
+		if cerr != "" do continue
+
+		for gi in matched_group_ix {
+			group[gi].archived = true
+			group[gi].change_id = cid
+			archived_count += 1
+		}
+
+		k := i
+		for k < len(cands) {
+			deferred_files += 1
+			rem_rel := cands[k].rel_path
+			for k < len(cands) && cands[k].rel_path == rem_rel do k += 1
+		}
+		break
+	}
+	return archived_count, deferred_files
+}
+
+@(private = "file")
 north_star_finalize_window :: proc(w: ^North_Star_Window) {
 	if w.sessions <= 0 do return
 	denom := f64(w.sessions)
@@ -732,6 +1168,12 @@ Curator_Report_Data :: struct {
 	recall_archival_paused:      bool,
 	recall_archived_count:       int,
 	recall_deferred_files:       int,
+	quarantine_candidates:       [dynamic]Curator_Quarantine_Candidate,
+	quarantine_archived_count:   int,
+	quarantine_deferred_files:   int,
+	quarantine_window_truncated: bool,
+	native_import:               Native_Memory_Summary,
+	native_import_paused:        bool,
 	north_star:                  North_Star_Metrics,
 	papercut_total:          int,
 	papercut_groups:         [dynamic]Papercut_Group,
@@ -917,16 +1359,43 @@ curator_build_report :: proc(
 		}
 	}
 
-	// 2c. Recall-tier 60-day zero-exposure memory decay (unlocked/unpinned Recall entries only;
-	//     skipped until exposure log has >= 60 days of history; NEVER touches locked entries or USER.md / MEMORY.md).
+	// 2c. Outcome-based auto-quarantine and 60-day zero-exposure Recall memory decay
+	//     (unlocked/unpinned Recall entries only; NEVER touches locked entries or USER.md / MEMORY.md).
+	//     BOTH share the exact 1-file-per-run atomic Memory_File_Batch budget so ARCHIVE.md is
+	//     written at most once per curator run and 1-click Ledger_Undo is never superseded.
+	rep.quarantine_candidates, rep.quarantine_window_truncated = curator_scan_quarantine_candidates(now, allocator)
 	rep.recall_decay_candidates, rep.recall_decay_skipped_reason = curator_scan_recall_decay_candidates(now, allocator)
 	if do_apply {
 		if !atlas_learning_active() {
 			rep.recall_archival_paused = true
-		} else if len(rep.recall_decay_candidates) > 0 {
-			rep.recall_archived_count, rep.recall_deferred_files = curator_apply_recall_decay(rep.recall_decay_candidates[:])
+		} else {
+			archive_budget_used := false
+			if len(rep.quarantine_candidates) > 0 {
+				rep.quarantine_archived_count, rep.quarantine_deferred_files = curator_apply_quarantine(rep.quarantine_candidates[:])
+				if rep.quarantine_archived_count > 0 {
+					archive_budget_used = true
+				}
+			}
+			if len(rep.recall_decay_candidates) > 0 {
+				if archive_budget_used {
+					rep.recall_deferred_files = curator_count_distinct_recall_files(rep.recall_decay_candidates[:])
+				} else {
+					rep.recall_archived_count, rep.recall_deferred_files = curator_apply_recall_decay(rep.recall_decay_candidates[:])
+				}
+			}
 		}
 	}
+
+	// 2d. Read-only native Claude Code & Codex memory evidence summary.
+	//     Strictly gated on atlas_learning_active(): when Atlas learning is off or paused, NEVER
+	//     reads ~/.claude or ~/.codex files. Also skipped during normal unit tests / test_mode
+	//     unless explicitly opted in via curator_allow_native_default_scan_for_test.
+	if !atlas_learning_active() {
+		rep.native_import_paused = true
+	} else if record_run && (curator_allow_native_default_scan_for_test || (!ODIN_TEST && !test_mode())) {
+		_, _ = native_memory_scan_default(now, context.temp_allocator)
+	}
+	rep.native_import = native_memory_load_summary()
 
 	// 3. Papercut clusters.
 	rep.papercut_total, rep.papercut_groups = papercut_collect_groups(allocator)
@@ -951,8 +1420,8 @@ curator_build_report :: proc(
 	if rep.first_run_report_only {
 		strings.write_string(&mb, "_First run: report-only mode (no skills, mods, or recall memories archived)._\n\n")
 	} else if rep.applied_archival {
-		fmt.sbprintf(&mb, "_Applied lifecycle updates: %d skills marked stale, %d skills archived, %d mods archived, %d recall memories archived._\n\n",
-			rep.marked_stale_count, rep.archived_count, rep.mods_archived_count, rep.recall_archived_count)
+		fmt.sbprintf(&mb, "_Applied lifecycle updates: %d skills marked stale, %d skills archived, %d mods archived, %d recall memories archived, %d memories quarantined._\n\n",
+			rep.marked_stale_count, rep.archived_count, rep.mods_archived_count, rep.recall_archived_count, rep.quarantine_archived_count)
 	}
 
 	strings.write_string(&mb, "## North Star Metrics (7d & 30d)\n")
@@ -1058,6 +1527,37 @@ curator_build_report :: proc(
 		}
 	}
 
+	strings.write_string(&mb, "\n## Holdout Outcome Attribution & Quarantine\n")
+	if rep.quarantine_window_truncated {
+		strings.write_string(&mb, "_Attribution window truncated by exposure log compaction/cap; older 60d sessions may be incomplete._\n")
+	}
+	if rep.recall_archival_paused && len(rep.quarantine_candidates) > 0 {
+		strings.write_string(&mb, "_Quarantine archival skipped: Atlas learning is off or paused._\n")
+	}
+	if rep.quarantine_deferred_files > 0 {
+		fmt.sbprintf(&mb, "_Deferred %d additional quarantine recall file(s) to the next curator run so this run's archival stays 1-click undoable._\n", rep.quarantine_deferred_files)
+	}
+	if len(rep.quarantine_candidates) == 0 {
+		strings.write_string(&mb, "- None.\n")
+	} else {
+		for cand in rep.quarantine_candidates {
+			flag_str := cand.archived ? "archived" : "quarantine_candidate"
+			fmt.sbprintf(&mb, "- %s (%s, exposed=%d/%d [%.0f%%], holdout=%d/%d [%.0f%%], delta=+%.0f%%, z=%.2f) [%s]\n",
+				cand.id, cand.rel_path,
+				cand.exposed_bad, cand.exposed_count, cand.exposed_bad_rate * 100.0,
+				cand.holdout_bad, cand.holdout_count, cand.holdout_bad_rate * 100.0,
+				cand.delta * 100.0, cand.z_score, flag_str)
+		}
+	}
+
+	strings.write_string(&mb, "\n## Native Claude & Codex Memory Evidence\n")
+	if rep.native_import_paused {
+		strings.write_string(&mb, "_Native memory scan skipped: Atlas learning is off or paused._\n")
+	}
+	fmt.sbprintf(&mb, "- Scanned files: claude=%d, codex=%d\n", rep.native_import.claude_files, rep.native_import.codex_files)
+	fmt.sbprintf(&mb, "- Extracted items: total=%d, new=%d, already_covered=%d, skipped_unsafe=%d\n",
+		rep.native_import.total_items, rep.native_import.new_items, rep.native_import.already_covered, rep.native_import.skipped_unsafe)
+
 	rep.report_md = strings.to_string(mb)
 	return rep, ""
 }
@@ -1157,7 +1657,38 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 		fmt.sbprintf(&b, `,"age_days":%d,"exposures_60d":%d,"archived":%v,"change_id":%d}}`,
 			cand.age_days, cand.exposures_60d, cand.archived, cand.change_id)
 	}
-	fmt.sbprintf(&b, `]}},"north_star":{{"sessions_7d":%d,"err_streak_pct_7d":%.2f,"retry_streak_pct_7d":%.2f,"interrupts_per_session_7d":%.4f,"sessions_30d":%d,"err_streak_pct_30d":%.2f,"retry_streak_pct_30d":%.2f,"interrupts_per_session_30d":%.4f,"recall_hits_7d":%d,"top_recalled":[`,
+	fmt.sbprintf(&b, `]}},"quarantine":{{"candidates":%d,"archived":%d`,
+		len(rep.quarantine_candidates), rep.quarantine_archived_count)
+	if rep.quarantine_deferred_files > 0 {
+		fmt.sbprintf(&b, `,"deferred_files":%d`, rep.quarantine_deferred_files)
+	}
+	if rep.quarantine_window_truncated {
+		strings.write_string(&b, `,"window_truncated":true`)
+	}
+	strings.write_string(&b, `,"items":[`)
+	for cand, i in rep.quarantine_candidates {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"id":`); json_quote(&b, cand.id)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, cand.kind)
+		strings.write_string(&b, `,"rel_path":`); json_quote(&b, cand.rel_path)
+		fmt.sbprintf(&b, `,"exposed_count":%d,"exposed_bad":%d,"exposed_bad_rate":%.4f,"holdout_count":%d,"holdout_bad":%d,"holdout_bad_rate":%.4f,"delta":%.4f,"z_score":%.4f,"archived":%v,"change_id":%d}}`,
+			cand.exposed_count, cand.exposed_bad, cand.exposed_bad_rate,
+			cand.holdout_count, cand.holdout_bad, cand.holdout_bad_rate,
+			cand.delta, cand.z_score, cand.archived, cand.change_id)
+	}
+	fmt.sbprintf(&b, `]}},"native_import":{{"scanned_ts":%d,"claude_files":%d,"codex_files":%d,"total_items":%d,"new_items":%d,"already_covered":%d,"skipped_unsafe":%d`,
+		rep.native_import.scanned_ts,
+		rep.native_import.claude_files,
+		rep.native_import.codex_files,
+		rep.native_import.total_items,
+		rep.native_import.new_items,
+		rep.native_import.already_covered,
+		rep.native_import.skipped_unsafe)
+	if rep.native_import_paused {
+		strings.write_string(&b, `,"scan_paused":true`)
+	}
+	strings.write_string(&b, `},`)
+	fmt.sbprintf(&b, `"north_star":{{"sessions_7d":%d,"err_streak_pct_7d":%.2f,"retry_streak_pct_7d":%.2f,"interrupts_per_session_7d":%.4f,"sessions_30d":%d,"err_streak_pct_30d":%.2f,"retry_streak_pct_30d":%.2f,"interrupts_per_session_30d":%.4f,"recall_hits_7d":%d,"top_recalled":[`,
 		rep.north_star.w7.sessions, rep.north_star.w7.err_streak_pct, rep.north_star.w7.retry_streak_pct, rep.north_star.w7.interrupts_per_session,
 		rep.north_star.w30.sessions, rep.north_star.w30.err_streak_pct, rep.north_star.w30.retry_streak_pct, rep.north_star.w30.interrupts_per_session,
 		rep.north_star.recall_hits_7d)

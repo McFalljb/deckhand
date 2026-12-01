@@ -2343,7 +2343,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `session_stats` with strict statistical guardrails — `>= 20` exposed sessions, `>= 8` holdout
   sessions, `> +15%` worse bad-session rate, and one-sided two-proportion `z >= 1.96` — for
   unlocked, unpinned Recall entries only, honoring prior `ledger_undo` so any entry whose
-  quarantine you undid within 60 days is never re-quarantined), 60-day zero-exposure unlocked
+  quarantine you undid is protected from re-quarantine for 60 days while retained in ledger
+  history), 60-day zero-exposure unlocked
   Recall memory decay (`recall_decay`, aging entries by per-entry ledger timestamp with file mtime
   as fallback, skipped until the exposure log has at least 60 days of history; quarantine and decay
   share the same at-most-one-`recall/<kind>.md`-file-per-run atomic `ARCHIVE.md` batch budget so

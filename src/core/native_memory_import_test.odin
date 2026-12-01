@@ -367,7 +367,15 @@ native_memory_multiline_pem_html_comments_indented_code_and_secrets_blocked :: p
 		"  NEXT_LINE_SECRET_VALUE_MUST_NEVER_BE_IMPORTED\n\n",
 		"- token:\n\n",
 		"  NEXT_NONEMPTY_SECRET_VALUE_MUST_NEVER_BE_IMPORTED\n\n",
-		"- AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQRRSSTTUUVVWWXXYYZZ0123456789==\n\n",
+		"**Password:**\n",
+		"CorrectHorseBatteryStaple1!\n\n",
+		"## Token:\n",
+		"HEADING_TOKEN_SECRET_VALUE_NEVER_LEAK\n\n",
+		"> API key:\n",
+		"QUOTE_API_KEY_SECRET_VALUE_NEVER_LEAK\n\n",
+		"- AABBCCDDEEFFGGHHIIJJKKLLMMNNOOPPQQRRSSTTUUVVWWXXYYZZ0123456789==\n",
+		"- `BACKTICK_BARE_TOKEN_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ`\n",
+		"- export MY_API_TOKEN=\"EXPORT_BARE_TOKEN_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\"\n\n",
 		"- Keep release builds pinned to Xcode clang rather than nix toolchain\n",
 	}, context.temp_allocator)
 	_ = os.write_entire_file(fmt.tprintf("%s/projects/sec-proj/memory/hostile.md", claude_d), transmute([]u8)hostile_md)
@@ -375,7 +383,7 @@ native_memory_multiline_pem_html_comments_indented_code_and_secrets_blocked :: p
 	res, saved := native_memory_scan_and_save([]string{claude_d}, "", 1700000000, context.temp_allocator)
 	testing.expect(t, saved, "evidence saved")
 	testing.expect_value(t, res.summary.new_items, 1)
-	testing.expect(t, res.summary.skipped_unsafe >= 5, "PEM, HTML comment, multi-line secrets, and bare token must count as skipped_unsafe")
+	testing.expect(t, res.summary.skipped_unsafe >= 10, "PEM, HTML comment, Markdown/plain secret labels, and bare/backtick/export tokens must count as skipped_unsafe")
 	if len(res.items) == 1 {
 		testing.expect(t, strings.contains(res.items[0].text, "Xcode clang"), res.items[0].text)
 	}
@@ -389,7 +397,12 @@ native_memory_multiline_pem_html_comments_indented_code_and_secrets_blocked :: p
 	testing.expect(t, !strings.contains(ev_text, "tab code block"), "tab indented code must NEVER leak")
 	testing.expect(t, !strings.contains(ev_text, "NEXT_LINE_SECRET_VALUE"), "next-line api_key secret must NEVER leak")
 	testing.expect(t, !strings.contains(ev_text, "NEXT_NONEMPTY_SECRET_VALUE"), "next-nonempty token secret must NEVER leak")
+	testing.expect(t, !strings.contains(ev_text, "CorrectHorseBatteryStaple1"), "bold **Password:** secret value must NEVER leak")
+	testing.expect(t, !strings.contains(ev_text, "HEADING_TOKEN_SECRET_VALUE"), "heading ## Token: secret value must NEVER leak")
+	testing.expect(t, !strings.contains(ev_text, "QUOTE_API_KEY_SECRET_VALUE"), "blockquote > API key: secret value must NEVER leak")
 	testing.expect(t, !strings.contains(ev_text, "AABBCCDDEEFFGGHH"), "bare high-entropy token must NEVER leak")
+	testing.expect(t, !strings.contains(ev_text, "BACKTICK_BARE_TOKEN"), "backtick-wrapped bare token must NEVER leak")
+	testing.expect(t, !strings.contains(ev_text, "EXPORT_BARE_TOKEN"), "export VAR= bare token must NEVER leak")
 }
 
 @(test)

@@ -1714,4 +1714,71 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 			testing.expect_value(t, attr.exposed_sessions[0], exposure_session_hash(exposed_sess, context.temp_allocator))
 		}
 	}
+
+	// 4. Budget-before-holdout: a 3rd lower-ranked hit that would NOT fit within the 600-char recall
+	//    budget (~520 body chars after fence; 2 x 180-char snippets fit, 3rd overflows) must NEVER
+	//    be logged as holdout:true even when exposure_is_holdout returns true for it.
+	long_pad := strings.repeat("z", 160, context.temp_allocator)
+	r_big1 := run_command(Memory_Write{
+		op      = "add",
+		target  = "recall",
+		kind    = "fact",
+		project = "proj-holdout",
+		text    = fmt.tprintf("budget_cap_token_991 budget_cap_token_991 budget_cap_token_991 primary fact %s", long_pad),
+	}, ui_caller)
+	d_big1 := sk_parse_data(t, r_big1)
+	big1_id := sk_str(d_big1, "id")
+	r_big2 := run_command(Memory_Write{
+		op      = "add",
+		target  = "recall",
+		kind    = "lesson",
+		project = "proj-holdout",
+		text    = fmt.tprintf("budget_cap_token_991 budget_cap_token_991 secondary lesson %s", long_pad),
+	}, ui_caller)
+	d_big2 := sk_parse_data(t, r_big2)
+	big2_id := sk_str(d_big2, "id")
+	r_tail := run_command(Memory_Write{
+		op      = "add",
+		target  = "recall",
+		kind    = "preference",
+		project = "proj-holdout",
+		text    = fmt.tprintf("budget_cap_token_991 tertiary preference overflowing 600 char budget %s", long_pad),
+	}, ui_caller)
+	d_tail := sk_parse_data(t, r_tail)
+	tail_id := sk_str(d_tail, "id")
+	testing.expect(t, memory_id_ok(big1_id) && memory_id_ok(big2_id) && memory_id_ok(tail_id), "valid budget test mem_ids")
+	r_reb2 := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb2.ok, "memory_rebuild 2: %s", r_reb2.error)
+
+	// Find a session UUID where big1_id & big2_id are NOT holdout and tail_id IS holdout.
+	budget_sess := ""
+	for i in 0 ..< 2000 {
+		cand := fmt.tprintf("uuid-budget-holdout-%04d", i)
+		if !exposure_is_holdout(cand, big1_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) &&
+			!exposure_is_holdout(cand, big2_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) &&
+			exposure_is_holdout(cand, tail_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) {
+			budget_sess = cand
+			break
+		}
+	}
+	if testing.expect(t, budget_sess != "", "found session where big1/big2=exposed and tail=holdout") {
+		tabs_b := make([dynamic]Tab, context.temp_allocator)
+		append(&tabs_b, Tab{id = 883, kind = Claude_Tab{harness = .Claude}})
+		append(&state.open_sessions, Open_Session{id = 90, project_id = 88, pi_session_id = budget_sess, cwd = real_proj, agent = .Claude, tabs = tabs_b})
+
+		r_bud := run_command(Memory_Recall{
+			prompt  = "budget_cap_token_991",
+			limit   = 3,
+			trigger = "prompt",
+		}, Caller{kind = .Panel, tab_id = 883})
+		d_bud := sk_parse_data(t, r_bud)
+		ctx_bud := sk_str(d_bud, "context")
+		testing.expect(t, strings.contains(ctx_bud, fmt.tprintf("[mem:%s]", big1_id)), "hit 1 delivered")
+		testing.expect(t, strings.contains(ctx_bud, fmt.tprintf("[mem:%s]", big2_id)), "hit 2 delivered")
+		testing.expect(t, !strings.contains(ctx_bud, fmt.tprintf("[mem:%s]", tail_id)), "overflowing hit 3 excluded by budget")
+
+		snap_b, _ := exposure_log_attribution_snapshot(60, 0, context.temp_allocator)
+		_, tail_logged := snap_b[tail_id]
+		testing.expect(t, !tail_logged, "overflowing hit outside 600-char budget must NOT be recorded as holdout")
+	}
 }

@@ -11,8 +11,8 @@ package core
 //     across compactions and restarts).
 //
 // Privacy & security invariants:
-//   - Records ONLY structured metadata: {ts, id, kind, session_id, harness, project_root, trigger}.
-//   - NEVER stores prompt text, memory/skill body text, or secret content.
+//   - Records ONLY structured metadata: {ts, id, kind, session_hash, holdout, harness, project_root, trigger}.
+//   - NEVER stores prompt text, memory/skill body text, raw session IDs/paths, or secret content.
 //   - All string fields are control-char stripped, redacted via memory_redact, and length-capped.
 //   - Symlinks and non-regular files are refused via O_NOFOLLOW + fstat(S_ISREG).
 //   - Line parsing reuses memory_parse_jsonl_object (already guarded by length + depth caps).
@@ -72,8 +72,9 @@ Exposure_Attribution :: struct {
 
 @(private = "file")
 Exposure_Seen_Entry :: struct {
-	last_ts: i64,
-	kind:    string, // heap
+	last_ts:         i64,    // latest matched ts (exposed OR holdout) — protects against false 60d decay
+	last_exposed_ts: i64,    // latest non-holdout ts — used by recall_hits_7d / exposure_log_stats
+	kind:            string, // heap
 }
 
 @(private = "file")
@@ -294,7 +295,28 @@ exposure_write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
 }
 
 @(private = "file")
-exposure_cache_note_seen_locked :: proc(id, kind: string, ts: i64) {
+exposure_format_event_line :: proc(
+	ts: i64,
+	id, kind, sess_hash: string,
+	holdout: bool,
+	harness, project_root, trigger: string,
+	allocator := context.temp_allocator,
+) -> string {
+	b := strings.builder_make(allocator)
+	fmt.sbprintf(&b, `{{"ts":%d,"id":`, ts)
+	json_quote(&b, id)
+	strings.write_string(&b, `,"kind":`); json_quote(&b, kind)
+	strings.write_string(&b, `,"session_hash":`); json_quote(&b, sess_hash)
+	fmt.sbprintf(&b, `,"holdout":%v`, holdout)
+	strings.write_string(&b, `,"harness":`); json_quote(&b, harness)
+	strings.write_string(&b, `,"project_root":`); json_quote(&b, project_root)
+	strings.write_string(&b, `,"trigger":`); json_quote(&b, trigger)
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
+}
+
+@(private = "file")
+exposure_cache_note_seen_locked :: proc(id, kind: string, ts: i64, holdout := false) {
 	if id == "" || ts <= 0 do return
 	heap := runtime.heap_allocator()
 	if exposure_cache.first_log_ts == 0 || ts < exposure_cache.first_log_ts {
@@ -303,16 +325,19 @@ exposure_cache_note_seen_locked :: proc(id, kind: string, ts: i64) {
 	if exposure_cache.last_seen.allocator.procedure == nil {
 		exposure_cache.last_seen = make(map[string]Exposure_Seen_Entry, 32, heap)
 	}
+	exp_ts := holdout ? i64(0) : ts
 	if cur, has := exposure_cache.last_seen[id]; has {
 		if ts > cur.last_ts do cur.last_ts = ts
+		if exp_ts > cur.last_exposed_ts do cur.last_exposed_ts = exp_ts
 		if cur.kind == "" && kind != "" {
 			cur.kind = strings.clone(kind, heap)
 		}
 		exposure_cache.last_seen[id] = cur
 	} else {
 		exposure_cache.last_seen[strings.clone(id, heap)] = Exposure_Seen_Entry{
-			last_ts = ts,
-			kind    = kind != "" ? strings.clone(kind, heap) : "",
+			last_ts         = ts,
+			last_exposed_ts = exp_ts,
+			kind            = kind != "" ? strings.clone(kind, heap) : "",
 		}
 	}
 }
@@ -386,7 +411,15 @@ exposure_cache_ensure_loaded_locked :: proc(mdir: string) {
 					if kv, kok := o["kind"].(json.String); kok && exposure_kind_ok(string(kv)) {
 						kind_s = string(kv)
 					}
-					exposure_cache_note_seen_locked(string(id_v), kind_s, ts)
+					if _, has_ets := o["exposed_ts"]; has_ets {
+						exposure_cache_note_seen_locked(string(id_v), kind_s, ts, holdout = true)
+						if ets, eok := exposure_parse_i64(o, "exposed_ts"); eok && ets > 0 {
+							exposure_cache_note_seen_locked(string(id_v), kind_s, ets, holdout = false)
+						}
+					} else {
+						// Legacy summary line without exposed_ts: treat ts as exposed_ts too.
+						exposure_cache_note_seen_locked(string(id_v), kind_s, ts, holdout = false)
+					}
 				}
 			}
 		}
@@ -411,11 +444,7 @@ exposure_cache_ensure_loaded_locked :: proc(mdir: string) {
 				}
 				holdout := exposure_parse_holdout(o)
 				sess_hash := exposure_parse_session_hash(o, context.temp_allocator)
-				if !holdout {
-					exposure_cache_note_seen_locked(string(id_v), kind_s, ts)
-				} else if exposure_cache.first_log_ts == 0 || ts < exposure_cache.first_log_ts {
-					exposure_cache.first_log_ts = ts
-				}
+				exposure_cache_note_seen_locked(string(id_v), kind_s, ts, holdout)
 				exposure_cache_append_recent_locked(string(id_v), kind_s, ts, sess_hash, holdout)
 			}
 		}
@@ -445,7 +474,7 @@ exposure_summary_save_locked :: proc(real_mdir: string, now_ts: i64) -> bool {
 		se := exposure_cache.last_seen[id]
 		strings.write_string(&b, `{"type":"seen","id":`); json_quote(&b, id)
 		strings.write_string(&b, `,"kind":`); json_quote(&b, se.kind)
-		fmt.sbprintf(&b, `,"ts":%d}}`+"\n", se.last_ts)
+		fmt.sbprintf(&b, `,"ts":%d,"exposed_ts":%d}}`+"\n", se.last_ts, se.last_exposed_ts)
 	}
 
 	// Write meta line LAST so tail-reads always capture first_log_ts.
@@ -493,16 +522,31 @@ exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_l
 		id_v, id_ok := o["id"].(json.String)
 		kind_v, kind_ok := o["kind"].(json.String)
 		if !id_ok || string(id_v) == "" || !kind_ok || !exposure_kind_ok(string(kind_v)) do continue
-		// Preserve every entry's first_log_ts & last_seen before trimming old lines.
+		// Preserve every entry's first_log_ts & last_seen (including holdout matches for 60d decay)
+		// before trimming old lines, and scrub any legacy raw session_id lines on rewrite.
 		holdout := exposure_parse_holdout(o)
-		if !holdout {
-			exposure_cache_note_seen_locked(string(id_v), string(kind_v), ts)
-		} else if exposure_cache.first_log_ts == 0 || ts < exposure_cache.first_log_ts {
-			exposure_cache.first_log_ts = ts
-		}
+		exposure_cache_note_seen_locked(string(id_v), string(kind_v), ts, holdout)
 		if ts < cutoff do continue
-		append(&kept, t)
-		kept_bytes += i64(len(t)) + 1
+		kept_line := t
+		if _, has_legacy_sid := o["session_id"]; has_legacy_sid {
+			sh := exposure_parse_session_hash(o, context.temp_allocator)
+			harness_s := ""
+			if hv, hok := o["harness"].(json.String); hok {
+				harness_s = exposure_sanitize_field(strings.to_lower(strings.trim_space(string(hv)), context.temp_allocator), EXPOSURE_HARNESS_MAX_BYTES)
+			}
+			proj_s := ""
+			if pv, pok := o["project_root"].(json.String); pok {
+				proj_s = exposure_sanitize_field(string(pv), EXPOSURE_PROJECT_MAX_BYTES)
+			}
+			trig_s := ""
+			if tv, tok := o["trigger"].(json.String); tok {
+				trig_s = exposure_sanitize_field(strings.to_lower(strings.trim_space(string(tv)), context.temp_allocator), EXPOSURE_TRIGGER_MAX_BYTES)
+			}
+			if trig_s == "" do trig_s = "prompt"
+			kept_line = exposure_format_event_line(ts, string(id_v), string(kind_v), sh, holdout, harness_s, proj_s, trig_s)
+		}
+		append(&kept, kept_line)
+		kept_bytes += i64(len(kept_line)) + 1
 	}
 
 	// Persist compaction-safe summary BEFORE replacing memory-exposures.jsonl.
@@ -583,17 +627,7 @@ exposure_log_record :: proc(
 
 	ts := now_ts > 0 ? now_ts : time.time_to_unix(time.now())
 
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"ts":%d,"id":`, ts)
-	json_quote(&b, clean_id)
-	strings.write_string(&b, `,"kind":`); json_quote(&b, k)
-	strings.write_string(&b, `,"session_hash":`); json_quote(&b, sess_hash)
-	fmt.sbprintf(&b, `,"holdout":%v`, holdout)
-	strings.write_string(&b, `,"harness":`); json_quote(&b, clean_harness)
-	strings.write_string(&b, `,"project_root":`); json_quote(&b, clean_proj)
-	strings.write_string(&b, `,"trigger":`); json_quote(&b, clean_trig)
-	strings.write_string(&b, "}\n")
-	line := strings.to_string(b)
+	line := fmt.tprintf("%s\n", exposure_format_event_line(ts, clean_id, k, sess_hash, holdout, clean_harness, clean_proj, clean_trig))
 
 	sync.lock(&exposure_log_mu)
 	defer sync.unlock(&exposure_log_mu)
@@ -642,12 +676,9 @@ exposure_log_record :: proc(
 		}
 	}
 
-	// Update in-memory cache incrementally.
-	if !holdout {
-		exposure_cache_note_seen_locked(clean_id, k, ts)
-	} else if exposure_cache.first_log_ts == 0 || ts < exposure_cache.first_log_ts {
-		exposure_cache.first_log_ts = ts
-	}
+	// Update in-memory cache incrementally (holdout still counts as matched for 60d decay,
+	// while last_exposed_ts stays untouched so holdout never inflates recall_hits_7d).
+	exposure_cache_note_seen_locked(clean_id, k, ts, holdout)
 	exposure_cache_append_recent_locked(clean_id, k, ts, sess_hash, holdout)
 	exposure_cache.gen += 1
 	return true
@@ -695,21 +726,22 @@ exposure_aggregate_locked :: proc(
 		total += 1
 	}
 
-	// Merge compaction-preserved last_seen timestamps: if a burst compaction trimmed an ID's
-	// raw log lines that still fell inside `window_days`, never report 0 hits for it.
+	// Merge compaction-preserved last_exposed_ts timestamps: if a burst compaction trimmed an ID's
+	// raw non-holdout log lines that still fell inside `window_days`, never report 0 hits for it.
+	// Holdout-only entries (last_exposed_ts == 0) remain excluded from recall_hits_7d / stats.
 	if window_days > 0 {
 		for id, se in exposure_cache.last_seen {
-			if se.last_ts < cutoff do continue
+			if se.last_exposed_ts < cutoff do continue
 			if stats != nil {
 				if cur, has := stats^[id]; has {
-					if se.last_ts > cur.last_ts {
-						cur.last_ts = se.last_ts
+					if se.last_exposed_ts > cur.last_ts {
+						cur.last_ts = se.last_exposed_ts
 						stats^[id] = cur
 					}
 				} else {
 					stats^[strings.clone(id, allocator)] = Exposure_Stat{
 						hits    = 1,
-						last_ts = se.last_ts,
+						last_ts = se.last_exposed_ts,
 						kind    = se.kind != "" ? strings.clone(se.kind, allocator) : "",
 					}
 					total += 1

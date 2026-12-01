@@ -1000,16 +1000,30 @@ curator_apply_quarantine :: proc(cands: []Curator_Quarantine_Candidate) -> (arch
 		lead_exp_pct := int(math.round(lead.exposed_bad_rate * 100.0))
 		lead_hold_pct := int(math.round(lead.holdout_bad_rate * 100.0))
 		reason := fmt.tprintf("curator quarantine: negative holdout delta (exposed %d%% vs holdout %d%%)", lead_exp_pct, lead_hold_pct)
-		// Always list every quarantined ^mem_id in diff_summary so Ledger_Undo protects every entry
-		// in a multi-entry batch from being re-quarantined.
+		// List quarantined ^mem_id values in diff_summary without ever slicing mid-ID so
+		// Ledger_Undo protects every listed entry in a multi-entry batch from re-quarantine.
+		tail := fmt.tprintf(" (%s)", rel)
+		budget := LEDGER_CHANGE_DIFF_MAX - len(tail)
 		sb := strings.builder_make(context.temp_allocator)
 		strings.write_string(&sb, "quarantine ")
+		omitted := 0
 		for gi, idx in matched_group_ix {
-			if idx > 0 do strings.write_string(&sb, ", ")
-			strings.write_byte(&sb, '^')
-			strings.write_string(&sb, group[gi].id)
+			item := idx > 0 ? fmt.tprintf(", ^%s", group[gi].id) : fmt.tprintf("^%s", group[gi].id)
+			if strings.builder_len(sb) + len(item) > budget {
+				omitted = len(matched_group_ix) - idx
+				break
+			}
+			strings.write_string(&sb, item)
 		}
-		fmt.sbprintf(&sb, " (%s)", rel)
+		if omitted > 0 {
+			more := fmt.tprintf(" (+%d more)", omitted)
+			if strings.builder_len(sb) + len(more) <= budget {
+				strings.write_string(&sb, more)
+			}
+		}
+		if strings.builder_len(sb) + len(tail) <= LEDGER_CHANGE_DIFF_MAX {
+			strings.write_string(&sb, tail)
+		}
 		summary := strings.to_string(sb)
 
 		memory_batch_mark_dirty(&batch, arch_ix, arch_next, fmt.tprintf("quarantine %d recall entries", len(matched_group_ix)), primary = false)

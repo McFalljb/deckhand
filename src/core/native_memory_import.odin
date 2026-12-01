@@ -207,27 +207,44 @@ native_mem_load_deckhand_lines :: proc(allocator := context.temp_allocator) -> [
 }
 
 @(private = "file")
-NATIVE_SECRET_KEY_HEADERS := [?]string{
-	"token:",
-	"api_key:",
-	"apikey:",
-	"password:",
-	"passwd:",
-	"secret:",
-	"private_key:",
-	"authorization:",
-	"credential:",
-	"bearer:",
+NATIVE_SECRET_KEY_LABELS := [?]string{
+	"password",
+	"passwd",
+	"token",
+	"api key",
+	"api-key",
+	"api_key",
+	"apikey",
+	"secret",
+	"secret key",
+	"private_key",
+	"private key",
+	"authorization",
+	"credential",
+	"bearer",
 }
 
+// Detects secret-key header lines even when wrapped in Markdown headings, bold/italic,
+// blockquotes, inline code, or bullets (e.g. `## Token:`, `**Password:**`, `> API key:`,
+// `- **api_key**:`) so the following non-empty value line is also skipped.
 @(private = "file")
 native_mem_ends_with_secret_header :: proc(s: string) -> bool {
-	low := strings.to_lower(strings.trim_space(s), context.temp_allocator)
-	if low == "" || !strings.has_suffix(low, ":") do return false
-	for hdr in NATIVE_SECRET_KEY_HEADERS {
-		if strings.has_suffix(low, hdr) {
-			if len(low) == len(hdr) do return true
-			prev := low[len(low) - len(hdr) - 1]
+	t := strings.trim_space(s)
+	// Strip leading blockquote '>' and heading '#' prefixes (plus spaces).
+	for len(t) > 0 && (t[0] == '>' || t[0] == '#') {
+		t = strings.trim_space(t[1:])
+	}
+	t = native_mem_strip_bullet(t)
+	t = strings.trim(t, "*_` \t")
+	if t == "" || !strings.has_suffix(t, ":") do return false
+	// Strip trailing ':' and any emphasis/code markers directly preceding it (e.g. `**Password**:`).
+	t = strings.trim(t[:len(t) - 1], "*_` \t")
+	if t == "" do return false
+	low := strings.to_lower(t, context.temp_allocator)
+	for lbl in NATIVE_SECRET_KEY_LABELS {
+		if strings.has_suffix(low, lbl) {
+			if len(low) == len(lbl) do return true
+			prev := low[len(low) - len(lbl) - 1]
 			is_alnum := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
 			if !is_alnum do return true
 		}
@@ -236,10 +253,29 @@ native_mem_ends_with_secret_header :: proc(s: string) -> bool {
 }
 
 // Detects high-entropy bare base64/hex/JWT-style token lines (>= 40 contiguous [A-Za-z0-9+/=_-]
-// bytes with zero whitespace) so unfenced secret values are never imported as evidence.
+// bytes with zero whitespace), stripping surrounding backticks/quotes and optional `export VAR=`
+// wrappers so unfenced secret values are never imported as evidence.
 @(private = "file")
 native_mem_is_bare_secret_token :: proc(s: string) -> bool {
-	t := strings.trim_space(s)
+	t := strings.trim(strings.trim_space(s), "` \t")
+	if len(t) > 7 && strings.equal_fold(t[:7], "export ") {
+		rest := strings.trim_space(t[7:])
+		if eq := strings.index_byte(rest, '='); eq > 0 {
+			var_name := rest[:eq]
+			var_ok := true
+			for i in 0 ..< len(var_name) {
+				c := var_name[i]
+				if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+					var_ok = false
+					break
+				}
+			}
+			if var_ok {
+				t = strings.trim_space(rest[eq + 1:])
+			}
+		}
+	}
+	t = strings.trim(t, "`\"' \t")
 	if len(t) < NATIVE_MEMORY_BARE_TOKEN_MIN_BYTES do return false
 	for i in 0 ..< len(t) {
 		c := t[i]
@@ -393,19 +429,21 @@ native_mem_extract_from_markdown :: proc(ctx: ^Native_Mem_Scan_Ctx, source, file
 			continue
 		}
 
+		// Secret-key header line (including Markdown headings/bold/quotes like "## Token:",
+		// "**Password:**", "> API key:"): check BEFORE skipping headings/quotes so the
+		// following non-empty value line is also skipped!
+		if native_mem_ends_with_secret_header(t) {
+			skip_next_secret_value = true
+			ctx.res.summary.skipped_unsafe += 1
+			continue
+		}
+
 		if strings.has_prefix(t, "#") || strings.has_prefix(t, ">") || strings.has_prefix(t, "|") || native_mem_is_hr(t) {
 			continue
 		}
 
 		raw_item := native_mem_strip_bullet(t)
 		if raw_item == "" do continue
-
-		// Secret-key header line (e.g. "api_key:", "token:", "password:"): skip this line AND next non-empty line.
-		if native_mem_ends_with_secret_header(raw_item) {
-			skip_next_secret_value = true
-			ctx.res.summary.skipped_unsafe += 1
-			continue
-		}
 
 		// High-entropy bare base64/hex token line (>= 40 contiguous token chars, zero whitespace).
 		if native_mem_is_bare_secret_token(raw_item) {

@@ -329,7 +329,8 @@ exposure_session_hash_privacy_and_attribution_snapshot :: proc(t: ^testing.T) {
 	_, _ = exposure_log_attribution_snapshot(60, now, context.temp_allocator)
 	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_cold + 1)
 
-	// Legacy JSONL line backward compatibility: old `"session_id"` without `"session_hash"` still hashes on load.
+	// Legacy JSONL line backward compatibility: old `"session_id"` without `"session_hash"` still hashes on load,
+	// AND compaction scrubs the raw `"session_id"` key into `"session_hash"`.
 	legacy_line := fmt.tprintf(`{{"ts":%d,"id":"mem_legacy01","kind":"memory","session_id":"legacy-sess-9","harness":"pi","project_root":"/repo","trigger":"prompt"}}`+"\n", now - 3600)
 	cur_raw, _ := os.read_entire_file(p, context.temp_allocator)
 	combined := strings.concatenate({string(cur_raw), legacy_line}, context.temp_allocator)
@@ -340,6 +341,37 @@ exposure_session_hash_privacy_and_attribution_snapshot :: proc(t: ^testing.T) {
 	if testing.expect(t, has_leg, "legacy session_id line must hydrate cleanly") && len(attr_leg.exposed_sessions) == 1 {
 		testing.expect_value(t, attr_leg.exposed_sessions[0], exposure_session_hash("legacy-sess-9", context.temp_allocator))
 	}
+
+	// Holdout-only entry MUST update last_seen (protecting it from false 60d decay) while staying
+	// excluded from recall_hits_7d and exposure_log_stats, both warm and after compaction + cold reload!
+	hold_only_ts := now - 2 * 86400
+	testing.expect(t, exposure_log_record("mem_holdonly", "memory", "", "claude", "/repo/a", "prompt", hold_only_ts, session_key = "hold-only-sess", holdout = true))
+	_, seen_warm := exposure_log_decay_snapshot(context.temp_allocator)
+	testing.expect_value(t, seen_warm["mem_holdonly"], hold_only_ts)
+	stats_before_c, total_before_c := exposure_log_stats(7, context.temp_allocator, now)
+	testing.expect(t, !("mem_holdonly" in stats_before_c), "holdout-only entry must not appear in exposure_log_stats")
+	testing.expect_value(t, exposure_log_hits_cached(7, now), total_before_c)
+
+	// Trigger compaction to verify (a) legacy raw "session_id" is scrubbed to "session_hash" on disk
+	// and (b) cold reload preserves holdout-only last_seen without inflating recall_hits_7d.
+	cur_after_raw, _ := os.read_entire_file(p, context.temp_allocator)
+	exposure_log_max_bytes = i64(len(cur_after_raw)) + 10
+	testing.expect(t, exposure_log_record("mem_triggerc", "memory", "", "pi", "/repo/a", "prompt", now - 60, session_key = "trig-sess", holdout = false))
+	compacted_bytes, cerr := os.read_entire_file(p, context.temp_allocator)
+	testing.expectf(t, cerr == nil, "read compacted log: %v", cerr)
+	compacted_str := string(compacted_bytes)
+	testing.expect(t, !strings.contains(compacted_str, `"session_id"`), "compaction must scrub legacy session_id key")
+	testing.expect(t, !strings.contains(compacted_str, "legacy-sess-9"), "compaction must scrub raw legacy session_id value")
+	if strings.contains(compacted_str, "mem_legacy01") {
+		testing.expect(t, strings.contains(compacted_str, exposure_session_hash("legacy-sess-9", context.temp_allocator)), "compacted legacy line must retain hashed session_hash")
+	}
+
+	exposure_log_invalidate_cache_for_test()
+	_, seen_cold := exposure_log_decay_snapshot(context.temp_allocator)
+	testing.expect_value(t, seen_cold["mem_holdonly"], hold_only_ts)
+	stats_cold_7, total_cold_7 := exposure_log_stats(7, context.temp_allocator, now)
+	testing.expect(t, !("mem_holdonly" in stats_cold_7), "cold reload must keep holdout-only entry excluded from stats")
+	testing.expect_value(t, exposure_log_hits_cached(7, now), total_cold_7)
 }
 
 @(test)

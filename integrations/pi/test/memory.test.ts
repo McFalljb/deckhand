@@ -851,3 +851,74 @@ test("memory extension: before_agent_start combines instructions_context before 
 		assert.match(res.systemPrompt, /^BASE\n\n# Deckhand Managed Instructions \(user-approved rules\)\n\n## pi\.md\n- Pi-only rule\.$/);
 	});
 });
+
+test("memory extension: tool_result fires skill_record_use once per session for Deckhand-managed SKILL.md reads, ignores non-Deckhand paths, and retries on RPC error", async () => {
+	const root = mkVault();
+	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+
+		const recorded: Array<Record<string, unknown>> = [];
+		let failNext = false;
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command?.type === "skill_record_use") {
+				recorded.push(req.command);
+				if (failNext) {
+					failNext = false;
+					pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { error: "transient rpc failure" });
+					return;
+				}
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: { ok: true, data: { skill: req.command.name, version: 1, usage_count: 1, last_used_ts: 1, status: "draft", graduated: false } },
+				});
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+
+		// 1. Unrelated files & non-Deckhand skill paths -> ignored
+		await pi.fire("tool_result", { toolName: "read", input: { path: `${root}/memory/USER.md` }, isError: false });
+		await pi.fire("tool_result", { toolName: "bash", input: { path: `${root}/skills/deploy-check/SKILL.md` }, isError: false });
+		await pi.fire("tool_result", { toolName: "read", input: { path: `/Users/someone/.pi/agent/skills/deploy-check/SKILL.md` }, isError: false });
+		await pi.fire("tool_result", { toolName: "read", input: { path: `/Users/someone/.claude/skills/deploy-check/SKILL.md` }, isError: false });
+		await pi.fire("tool_result", { toolName: "read", input: { path: `/repo/skills/deploy-check/SKILL.md` }, isError: false });
+		await pi.fire("tool_result", { toolName: "read", input: { path: `./skills/deploy-check/SKILL.md` }, isError: false });
+		// 2. Failed read of Deckhand SKILL.md -> ignored
+		await pi.fire("tool_result", { toolName: "read", input: { path: `${root}/skills/deploy-check/SKILL.md` }, isError: true });
+		assert.equal(recorded.length, 0);
+
+		// 3. Transient RPC error does NOT mark slug as recorded -> subsequent read retries and succeeds
+		failNext = true;
+		await pi.fire("tool_result", { toolName: "read", input: { path: `${root}/skills/deploy-check/SKILL.md` }, isError: false });
+		await new Promise((r) => setImmediate(r));
+		assert.equal(recorded.length, 1);
+		await pi.fire("tool_result", { toolName: "read", input: { path: `${root}/skills/deploy-check/SKILL.md` }, isError: false });
+		await new Promise((r) => setImmediate(r));
+		assert.equal(recorded.length, 2);
+
+		// 4. Third read of same skill after success -> deduplicated
+		await pi.fire("tool_result", { toolName: "read", input: { path: `${root}/skills/deploy-check/SKILL.md` }, isError: false });
+		await new Promise((r) => setImmediate(r));
+		assert.equal(recorded.length, 2);
+
+		// 5. Read from Deckhand managed harness-skills/pi/<slug>/SKILL.md -> fires once for new slug
+		await pi.fire("tool_result", { toolName: "read", input: { path: `/Users/u/Library/Application Support/Deckhand/harness-skills/pi/ci-verify/SKILL.md` }, isError: false });
+		await new Promise((r) => setImmediate(r));
+		await pi.fire("tool_result", { toolName: "read", input: { path: `/Users/u/Library/Application Support/Deckhand/harness-skills/ci-verify/SKILL.md` }, isError: false });
+		await new Promise((r) => setImmediate(r));
+
+		assert.equal(recorded.length, 3);
+		assert.deepEqual(recorded[1], { type: "skill_record_use", name: "deploy-check", trigger: "agent", harness: "pi" });
+		assert.deepEqual(recorded[2], { type: "skill_record_use", name: "ci-verify", trigger: "agent", harness: "pi" });
+
+		// 6. New session_start clears per-session dedupe set
+		await pi.start();
+		await pi.fire("tool_result", { toolName: "read", input: { path: `${root}/skills/deploy-check/SKILL.md` }, isError: false });
+		await new Promise((r) => setImmediate(r));
+		assert.equal(recorded.length, 4);
+		assert.equal(recorded[3].name, "deploy-check");
+	});
+});

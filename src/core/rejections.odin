@@ -10,13 +10,16 @@ package core
 // honour-system prompts. Users can inspect dismissed patterns via `rejection_list`
 // and restore them via `rejection_restore` (local user only).
 
+import "base:runtime"
 import "core:crypto"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
 
@@ -46,7 +49,131 @@ Rejection_Entry :: struct {
 }
 
 @(private = "file")
+Rejection_Store_Cache :: struct {
+	valid:      bool,
+	arena_init: bool,
+	arena:      virtual.Arena,
+	path:       string,
+	exists:     bool,
+	mtime_sec:  i64,
+	mtime_nsec: i64,
+	size:       i64,
+	entries:    [dynamic]Rejection_Entry,
+}
+
+@(private = "file")
+Forgotten_Lines_Cache :: struct {
+	valid:      bool,
+	arena_init: bool,
+	arena:      virtual.Arena,
+	path:       string,
+	exists:     bool,
+	mtime_sec:  i64,
+	mtime_nsec: i64,
+	size:       i64,
+	terms:      [dynamic]string,
+}
+
+@(private = "file")
 rejection_mu: sync.Mutex
+@(private = "file")
+rejection_cache: Rejection_Store_Cache
+@(private = "file")
+forgotten_cache: Forgotten_Lines_Cache
+
+@(private = "file")
+rejection_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec, mtime_nsec, size: i64) {
+	if path == "" do return false, false, 0, 0, 0
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
+		return false, false, 0, 0, 0
+	}
+	return true, posix.S_ISLNK(st.st_mode), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
+}
+
+@(private = "file")
+rejection_entry_clone :: proc(e: Rejection_Entry, a: runtime.Allocator) -> Rejection_Entry {
+	return Rejection_Entry{
+		id             = strings.clone(e.id, a),
+		signature      = strings.clone(e.signature, a),
+		target_surface = strings.clone(e.target_surface, a),
+		scope_key      = strings.clone(e.scope_key, a),
+		summary        = strings.clone(e.summary, a),
+		reason         = strings.clone(e.reason, a),
+		created_ts     = e.created_ts,
+	}
+}
+
+@(private = "file")
+rejection_cache_store_locked :: proc(path: string, exists: bool, mtime_sec, mtime_nsec, size: i64, src: []Rejection_Entry) {
+	if !rejection_cache.arena_init {
+		_ = virtual.arena_init_growing(&rejection_cache.arena)
+		rejection_cache.arena_init = true
+	} else {
+		virtual.arena_free_all(&rejection_cache.arena)
+	}
+	ca := virtual.arena_allocator(&rejection_cache.arena)
+	rejection_cache.path = strings.clone(path, ca)
+	rejection_cache.exists = exists
+	rejection_cache.mtime_sec = mtime_sec
+	rejection_cache.mtime_nsec = mtime_nsec
+	rejection_cache.size = size
+	rejection_cache.entries = make([dynamic]Rejection_Entry, 0, len(src), ca)
+	for e in src {
+		append(&rejection_cache.entries, rejection_entry_clone(e, ca))
+	}
+	rejection_cache.valid = true
+}
+
+@(private = "file")
+forgotten_terms_load_locked :: proc(fpath: string, allocator := context.temp_allocator) -> (terms: []string, err: string) {
+	ex, is_sym, mms, mmn, sz := rejection_stat_sig(fpath)
+	if !is_sym &&
+	   forgotten_cache.valid &&
+	   forgotten_cache.path == fpath &&
+	   forgotten_cache.exists == ex &&
+	   forgotten_cache.mtime_sec == mms &&
+	   forgotten_cache.mtime_nsec == mmn &&
+	   forgotten_cache.size == sz {
+		out := make([]string, len(forgotten_cache.terms), allocator)
+		for t, i in forgotten_cache.terms do out[i] = strings.clone(t, allocator)
+		return out, ""
+	}
+
+	raw, exists, rerr := memory_read_text_nofollow(fpath, context.temp_allocator)
+	if rerr != "" {
+		return nil, fmt.tprintf("cannot read FORGOTTEN.md (%s)", rerr)
+	}
+
+	if !forgotten_cache.arena_init {
+		_ = virtual.arena_init_growing(&forgotten_cache.arena)
+		forgotten_cache.arena_init = true
+	} else {
+		virtual.arena_free_all(&forgotten_cache.arena)
+	}
+	ca := virtual.arena_allocator(&forgotten_cache.arena)
+	forgotten_cache.path = strings.clone(fpath, ca)
+	forgotten_cache.exists = ex
+	forgotten_cache.mtime_sec = mms
+	forgotten_cache.mtime_nsec = mmn
+	forgotten_cache.size = sz
+	forgotten_cache.terms = make([dynamic]string, 0, 16, ca)
+
+	if exists && raw != "" {
+		for line in strings.split_lines(raw, context.temp_allocator) {
+			lt := strings.trim_space(line)
+			if lt == "" || strings.has_prefix(lt, "#") do continue
+			term := memory_forgotten_line_fingerprint(lt)
+			if len(term) < 3 do continue
+			append(&forgotten_cache.terms, strings.clone(term, ca))
+		}
+	}
+	forgotten_cache.valid = true
+
+	out := make([]string, len(forgotten_cache.terms), allocator)
+	for t, i in forgotten_cache.terms do out[i] = strings.clone(t, allocator)
+	return out, ""
+}
 
 // ---- path & ID helpers ----
 
@@ -79,9 +206,26 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 	path := rejection_store_path(context.temp_allocator)
 	if path == "" do return entries, "metrics directory unavailable"
 
+	ex, is_sym, mms, mmn, sz := rejection_stat_sig(path)
+	if !is_sym &&
+	   rejection_cache.valid &&
+	   rejection_cache.path == path &&
+	   rejection_cache.exists == ex &&
+	   rejection_cache.mtime_sec == mms &&
+	   rejection_cache.mtime_nsec == mmn &&
+	   rejection_cache.size == sz {
+		for e in rejection_cache.entries {
+			append(&entries, rejection_entry_clone(e, allocator))
+		}
+		return entries, ""
+	}
+
 	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
 	if rerr != "" do return entries, rerr
-	if !exists || strings.trim_space(raw) == "" do return entries, ""
+	if !exists || strings.trim_space(raw) == "" {
+		rejection_cache_store_locked(path, ex, mms, mmn, sz, entries[:])
+		return entries, ""
+	}
 	if len(raw) > REJECTION_STORE_MAX_BYTES do return entries, "rejected-proposals.json exceeds max size"
 
 	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
@@ -117,6 +261,7 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 			created_ts     = cts,
 		})
 	}
+	rejection_cache_store_locked(path, ex, mms, mmn, sz, entries[:])
 	return entries, ""
 }
 
@@ -143,7 +288,14 @@ rejection_store_save_locked :: proc(entries: []Rejection_Entry) -> (ok: bool, er
 		fmt.sbprintf(&b, `,"created_ts":%d}`, e.created_ts)
 	}
 	strings.write_string(&b, "]}\n")
-	return memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
+	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
+	if wok {
+		ex, _, mms, mmn, sz := rejection_stat_sig(path)
+		rejection_cache_store_locked(path, ex, mms, mmn, sz, entries[start:])
+	} else {
+		rejection_cache.valid = false
+	}
+	return wok, werr
 }
 
 // ---- core enforcement API ----
@@ -257,17 +409,15 @@ rejection_is_blocked_any_scope :: proc(signature, target_surface, candidate_text
 	if target_surface == "memory" {
 		if mem_dir := memory_store_dir(); mem_dir != "" && strings.trim_space(candidate_text) != "" {
 			fpath := fmt.tprintf("%s/FORGOTTEN.md", mem_dir)
-			raw, exists, rerr := memory_read_text_nofollow(fpath, context.temp_allocator)
-			if rerr != "" {
-				return false, "", fmt.tprintf("cannot read FORGOTTEN.md (%s)", rerr)
+			sync.lock(&rejection_mu)
+			terms, ferr := forgotten_terms_load_locked(fpath, context.temp_allocator)
+			sync.unlock(&rejection_mu)
+			if ferr != "" {
+				return false, "", ferr
 			}
-			if exists && raw != "" {
+			if len(terms) > 0 {
 				cand_clean := strings.to_lower(memory_clean_single_line(candidate_text), context.temp_allocator)
-				for line in strings.split_lines(raw, context.temp_allocator) {
-					lt := strings.trim_space(line)
-					if lt == "" || strings.has_prefix(lt, "#") do continue
-					term := memory_forgotten_line_fingerprint(lt)
-					if len(term) < 3 do continue
+				for term in terms {
 					if cand_clean == term {
 						return true, fmt.tprintf("suppressed by FORGOTTEN.md (%s)", term), ""
 					}

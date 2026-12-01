@@ -11131,33 +11131,33 @@ Rejection_Restore.c	clone	same
 Proposal_List.zero	log	{"type":"proposal_list"}
 Proposal_List.zero	red	=log
 Proposal_List.zero	wire	=log
-Proposal_List.zero	var	{"proposal_list":{}}
-Proposal_List.zero	dump	Proposal_List{}
+Proposal_List.zero	var	{"proposal_list":{"brief":false,"limit":0}}
+Proposal_List.zero	dump	Proposal_List{brief=false, limit=0}
 Proposal_List.zero	p.wire	=dump
 Proposal_List.zero	ui.wire	=p.wire
 Proposal_List.zero	clone	same
-Proposal_List.a	log	{"type":"proposal_list"}
+Proposal_List.a	log	{"type":"proposal_list","brief":true,"limit":43}
 Proposal_List.a	red	=log
 Proposal_List.a	wire	=log
-Proposal_List.a	var	{"proposal_list":{}}
-Proposal_List.a	dump	Proposal_List{}
+Proposal_List.a	var	{"proposal_list":{"brief":true,"limit":43}}
+Proposal_List.a	dump	Proposal_List{brief=true, limit=43}
 Proposal_List.a	p.wire	=dump
 Proposal_List.a	ui.wire	=p.wire
 Proposal_List.a	clone	same
 Proposal_List.b	log	{"type":"proposal_list"}
 Proposal_List.b	red	=log
 Proposal_List.b	wire	=log
-Proposal_List.b	var	{"proposal_list":{}}
-Proposal_List.b	dump	Proposal_List{}
-Proposal_List.b	p.wire	=dump
+Proposal_List.b	var	{"proposal_list":{"brief":false,"limit":-3}}
+Proposal_List.b	dump	Proposal_List{brief=false, limit=-3}
+Proposal_List.b	p.wire	ok Proposal_List{brief=false, limit=0}
 Proposal_List.b	ui.wire	=p.wire
 Proposal_List.b	clone	same
 Proposal_List.c	log	{"type":"proposal_list"}
 Proposal_List.c	red	=log
 Proposal_List.c	wire	=log
-Proposal_List.c	var	{"proposal_list":{}}
-Proposal_List.c	dump	Proposal_List{}
-Proposal_List.c	p.wire	=dump
+Proposal_List.c	var	{"proposal_list":{"brief":false,"limit":-3}}
+Proposal_List.c	dump	Proposal_List{brief=false, limit=-3}
+Proposal_List.c	p.wire	ok Proposal_List{brief=false, limit=0}
 Proposal_List.c	ui.wire	=p.wire
 Proposal_List.c	clone	same
 Proposal_Approve.zero	log	{"type":"proposal_approve","id":""}
@@ -12563,7 +12563,7 @@ rule_drift_lint	parse.digest	362560b2a56e5a07 21
 session_clusters	parse.digest	7313edac0a110c15 31
 rejection_list	parse.digest	e2ffa2d042df413b 11
 rejection_restore	parse.digest	3d3770421d859edd 21
-proposal_list	parse.digest	856249ee3c48f082 11
+proposal_list	parse.digest	1a7fdfe2860905b4 31
 proposal_approve	parse.digest	363a64a63f836960 61
 proposal_dismiss	parse.digest	79eb3699e13e0c44 41
 policy_list	parse.digest	5cfb277f1d6ed182 11

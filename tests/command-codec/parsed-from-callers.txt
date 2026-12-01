@@ -592,6 +592,8 @@ Proposal_Approve.target
 Proposal_Dismiss.id
 Proposal_Dismiss.reason
 Proposal_Dismiss.remember
+Proposal_List.brief
+Proposal_List.limit
 Quit.confirm
 Quit.stop_sessions
 Rejection_Restore.id

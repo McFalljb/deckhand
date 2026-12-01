@@ -1157,3 +1157,100 @@ pending_proposals_presentation_fields_supersede_capacity_and_locked :: proc(t: ^
 	_, _ = review_budget_record(150, "sess-dup-2")
 	testing.expect_value(t, review_budget_sessions_24h(), 2)
 }
+
+@(test)
+pending_proposals_stage_batch_cache_and_brief_mode :: proc(t: ^testing.T) {
+	tmp := fmt.tprintf("%s/pd-batch-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	notes_root := fmt.tprintf("%s/notes", tmp)
+	_ = os.make_directory_all(notes_root)
+	old_home := home_root
+	old_notes := state.settings.home_dir
+	old_mem_dir := state.settings.folders[.Memory]
+	home_root = tmp
+	state.settings.home_dir = notes_root
+	state.settings.folders[.Memory] = ""
+	defer {
+		home_root = old_home
+		state.settings.home_dir = old_notes
+		state.settings.folders[.Memory] = old_mem_dir
+		_ = pending_proposals_refresh()
+		os.remove_all(tmp)
+	}
+
+	ui := Caller{kind = .UI}
+	pending_proposals_reset_cache_for_test()
+
+	// Build a large 16 KB skill body to verify brief=true omits it from the wire payload.
+	big_body := strings.repeat("1. Run `odin test src/core` and verify exit 0.\n", 400, context.temp_allocator)
+
+	batch := [3]Pending_Proposal{
+		{
+			kind              = "skill",
+			signature         = proposal_skill_signature("batch-skill-1", "First batch skill"),
+			scope_key         = "",
+			summary           = "batch-skill-1: First batch skill",
+			why               = "repeated workflow",
+			skill_name        = "batch-skill-1",
+			skill_description = "First batch skill",
+			skill_body        = big_body,
+			skill_evidence    = "session-1",
+		},
+		{
+			kind        = "memory",
+			signature   = proposal_memory_signature("lesson", "Always run check-core-boundary before pushing"),
+			scope_key   = "",
+			summary     = "Always run check-core-boundary before pushing",
+			why         = "caught in review",
+			mem_text    = "Always run check-core-boundary before pushing",
+			mem_kind    = "lesson",
+			mem_target  = "recall",
+			session_id  = "sess-batch-1",
+		},
+		{
+			kind        = "memory",
+			signature   = proposal_memory_signature("lesson", "Always run check-core-boundary before pushing"),
+			scope_key   = "",
+			summary     = "Always run check-core-boundary before pushing",
+			why         = "duplicate in same batch",
+			mem_text    = "Always run check-core-boundary before pushing",
+			mem_kind    = "lesson",
+			mem_target  = "recall",
+			session_id  = "sess-batch-2",
+		},
+	}
+
+	res, berr := pending_proposals_stage_batch(batch[:], context.temp_allocator)
+	testing.expect_value(t, berr, "")
+	testing.expect_value(t, len(res), 3)
+	testing.expect(t, !res[0].already_pending && res[0].id != "", "skill staged")
+	testing.expect(t, !res[1].already_pending && res[1].id != "", "memory staged")
+	testing.expect(t, res[2].already_pending && res[2].id == res[1].id, "duplicate in same batch deduplicated")
+
+	// Load once + write once for the entire batch of 3 proposals!
+	reads, writes := pending_proposals_io_counts_for_test()
+	testing.expect_value(t, reads, 1)
+	testing.expect_value(t, writes, 1)
+
+	// Warm cache serves proposal_list with 0 additional disk reads!
+	ls_full := run_command(Proposal_List{}, ui)
+	testing.expect(t, ls_full.ok, ls_full.error)
+	testing.expect(t, strings.contains(ls_full.data, `"skill_body"`), "full proposal_list includes skill_body")
+
+	ls_brief := run_command(Proposal_List{brief = true}, ui)
+	testing.expect(t, ls_brief.ok, ls_brief.error)
+	testing.expect(t, !strings.contains(ls_brief.data, `"skill_body"`), "brief proposal_list must omit skill_body")
+	testing.expect(t, strings.contains(ls_brief.data, `"preview"`), "brief proposal_list still includes preview")
+	testing.expect(t, len(ls_brief.data) < len(ls_full.data) - 10_000, "brief payload must be significantly smaller")
+
+	ls_lim := run_command(Proposal_List{brief = true, limit = 1}, ui)
+	testing.expect(t, ls_lim.ok, ls_lim.error)
+	v_lim, jerr := jg.parse_string(ls_lim.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	testing.expect(t, jerr == nil, "parse limited proposal_list")
+	root_lim := v_lim.(json.Object)
+	testing.expect_value(t, int(root_lim["count"].(json.Integer)), 2)
+	testing.expect_value(t, len(root_lim["proposals"].(json.Array)), 1)
+
+	reads2, writes2 := pending_proposals_io_counts_for_test()
+	testing.expect_value(t, reads2, 1)
+	testing.expect_value(t, writes2, 1)
+}

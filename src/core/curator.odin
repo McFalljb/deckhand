@@ -472,12 +472,13 @@ curator_scan_recall_decay_candidates :: proc(
 			if !ok || e.id == "" do continue
 			if e.locked || curator_memory_line_is_pinned(ln) do continue
 
-			// Err on the side of keeping entries: when both ledger_ts and file_mtime exist,
-			// take max(ledger_ts, file_mtime) so manual edits or restored old mtimes never
-			// falsely age a fresh entry past 60 days.
+			// Use per-entry ledger_ts when present so adding a new entry to recall/<kind>.md
+			// does not reset the age of older entries in the same file, while still protecting
+			// fresh entries whose file mtime was backdated. Fall back to file_mtime only when
+			// the entry has no ledger timestamp.
 			ref_ts := file_mtime
 			if lts, has := ledger_ts[e.id]; has && lts > 0 {
-				ref_ts = file_mtime > 0 ? max(lts, file_mtime) : lts
+				ref_ts = lts
 			}
 			if ref_ts <= 0 do continue
 
@@ -506,17 +507,19 @@ curator_scan_recall_decay_candidates :: proc(
 	return out, ""
 }
 
-// Atomically batch-archives all eligible decayed Recall candidates per recall/<kind>.md file:
-// ONE atomic update to recall/<kind>.md + ONE ARCHIVE.md append + ONE paired ledger record
-// (who = "curator", link_pair = true), so a single Ledger_Undo restores EVERY archived entry
-// in that file cleanly. NEVER touches FORGOTTEN.md, locked/pinned entries, USER.md, or MEMORY.md.
+// Atomically batch-archives eligible decayed Recall candidates from AT MOST ONE recall/<kind>.md
+// file per curator run: ONE atomic update to recall/<kind>.md + ONE ARCHIVE.md append + ONE paired
+// ledger record (who = "curator", link_pair = true). Stopping after the first committed file group
+// ensures a second ARCHIVE.md write never supersedes the first group's linked undo record, keeping
+// every run's archival 1-click undoable while deferring any other files to the next curator run.
+// NEVER touches FORGOTTEN.md, locked/pinned entries, USER.md, or MEMORY.md.
 @(private = "file")
-curator_apply_recall_decay :: proc(cands: []Curator_Recall_Decay_Candidate) -> (archived_count: int) {
-	if len(cands) == 0 do return 0
+curator_apply_recall_decay :: proc(cands: []Curator_Recall_Decay_Candidate) -> (archived_count: int, deferred_files: int) {
+	if len(cands) == 0 do return 0, 0
 	raw_dir := memory_store_dir(context.temp_allocator)
-	if raw_dir == "" do return 0
+	if raw_dir == "" do return 0, 0
 	mem_dir, derr := memory_ensure_dir_nofollow(raw_dir)
-	if derr != "" do return 0
+	if derr != "" do return 0, 0
 
 	today := memory_today_utc()
 	// Candidates are sorted by rel_path; process one contiguous per-file group at a time.
@@ -597,8 +600,18 @@ curator_apply_recall_decay :: proc(cands: []Curator_Recall_Decay_Candidate) -> (
 			group[gi].change_id = cid
 			archived_count += 1
 		}
+
+		// Stop after the first committed file group so ARCHIVE.md is written at most once per run
+		// and this run's paired Ledger_Undo record is never superseded by a second file group.
+		k := i
+		for k < len(cands) {
+			deferred_files += 1
+			rem_rel := cands[k].rel_path
+			for k < len(cands) && cands[k].rel_path == rem_rel do k += 1
+		}
+		break
 	}
-	return archived_count
+	return archived_count, deferred_files
 }
 
 @(private = "file")
@@ -718,6 +731,7 @@ Curator_Report_Data :: struct {
 	recall_decay_skipped_reason: string,
 	recall_archival_paused:      bool,
 	recall_archived_count:       int,
+	recall_deferred_files:       int,
 	north_star:                  North_Star_Metrics,
 	papercut_total:          int,
 	papercut_groups:         [dynamic]Papercut_Group,
@@ -910,7 +924,7 @@ curator_build_report :: proc(
 		if !atlas_learning_active() {
 			rep.recall_archival_paused = true
 		} else if len(rep.recall_decay_candidates) > 0 {
-			rep.recall_archived_count = curator_apply_recall_decay(rep.recall_decay_candidates[:])
+			rep.recall_archived_count, rep.recall_deferred_files = curator_apply_recall_decay(rep.recall_decay_candidates[:])
 		}
 	}
 
@@ -1029,6 +1043,9 @@ curator_build_report :: proc(
 	if rep.recall_archival_paused {
 		strings.write_string(&mb, "_Recall decay archival skipped: Atlas learning is off or paused._\n")
 	}
+	if rep.recall_deferred_files > 0 {
+		fmt.sbprintf(&mb, "_Deferred %d additional recall file(s) to the next curator run so this run's archival stays 1-click undoable._\n", rep.recall_deferred_files)
+	}
 	if rep.recall_decay_skipped_reason != "" {
 		fmt.sbprintf(&mb, "- Skipped (%s).\n", rep.recall_decay_skipped_reason)
 	} else if len(rep.recall_decay_candidates) == 0 {
@@ -1127,6 +1144,9 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 	}
 	if rep.recall_archival_paused {
 		strings.write_string(&b, `,"archival_paused":true`)
+	}
+	if rep.recall_deferred_files > 0 {
+		fmt.sbprintf(&b, `,"deferred_files":%d`, rep.recall_deferred_files)
 	}
 	strings.write_string(&b, `,"items":[`)
 	for cand, i in rep.recall_decay_candidates {

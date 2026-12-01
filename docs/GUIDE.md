@@ -2338,10 +2338,12 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `<data_dir>/metrics/memory-exposures.jsonl`, also exposed in `atlas_overview`'s `north_star`
   object), 7-day undo rates, papercut clusters, drift warnings, rule pruning candidates, 14d stale
   / 30d archival of unused agent skills & mods, and 60-day zero-exposure unlocked Recall memory
-  decay (`recall_decay`, skipped until the exposure log has at least 60 days of history, and
-  batch-archived per file into `ARCHIVE.md` with one-click ledger undo when `--apply-archival` runs
-  locally while Atlas learning is active — report-only by default and on first run; never touches
-  user, pinned, or locked items, `USER.md`, `MEMORY.md`, or `FORGOTTEN.md`), and
+  decay (`recall_decay`, aging entries by per-entry ledger timestamp with file mtime as fallback,
+  skipped until the exposure log has at least 60 days of history, and batch-archiving at most one
+  `recall/<kind>.md` file per run into `ARCHIVE.md` with one-click ledger undo — deferring any
+  other files to the next run — when `--apply-archival` runs locally while Atlas learning is active;
+  report-only by default and on first run; never touches user, pinned, or locked items, `USER.md`,
+  `MEMORY.md`, or `FORGOTTEN.md`), and
   seeds an opt-in weekly job note (`<jobs folder>/atlas-weekly-curator.md`, `enabled: false`,
   Sunday 09:00) once per data directory (tracked via `<data_dir>/metrics/curator-job-seeded` so
   deleting the note never resurrects it).

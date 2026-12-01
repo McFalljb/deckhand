@@ -1876,6 +1876,19 @@ ledger_memory_entry_last_ts :: proc(allocator := context.temp_allocator) -> map[
 	return out
 }
 
+@(private = "package")
+ledger_set_change_ts_for_test :: proc(diff_substr: string, ts: i64) {
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+	for &ch in ledger_store.data.changes {
+		if strings.contains(ch.diff_summary, diff_substr) {
+			ch.ts = ts
+		}
+	}
+	_, _ = ledger_commit_locked()
+}
+
 // ---- command handlers ----
 
 apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {

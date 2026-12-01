@@ -82,11 +82,11 @@ atlas_north_star_read_cached :: proc(
 
 	// Recompute only when memory_sync_gen, exposure_log_gen, dirs, or day changed.
 	// Uses O(1) warm in-memory exposure cache (ZERO JSONL file reads when warm).
+	// Store pre-compute `egen` so any exposure arriving mid-recompute invalidates the cache on next read.
 	w7, _ = curator_query_north_star_sessions(now)
 	recall_hits_7d = exposure_log_hits_cached(7, now)
 	cands, _ := curator_scan_recall_decay_candidates(now, context.temp_allocator)
 	decay_count = len(cands)
-	egen_after := exposure_log_gen()
 
 	heap := runtime.heap_allocator()
 	sync.lock(&atlas_ns_cache.mu)
@@ -95,7 +95,7 @@ atlas_north_star_read_cached :: proc(
 	atlas_ns_cache.data_dir = strings.clone(ddir, heap)
 	atlas_ns_cache.notes_root = strings.clone(notes_root, heap)
 	atlas_ns_cache.mem_sync_gen = mgen
-	atlas_ns_cache.exp_gen = egen_after
+	atlas_ns_cache.exp_gen = egen
 	atlas_ns_cache.day = day
 	atlas_ns_cache.w7 = w7
 	atlas_ns_cache.recall_hits = recall_hits_7d

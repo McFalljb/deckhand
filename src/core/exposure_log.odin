@@ -346,19 +346,22 @@ exposure_cache_ensure_loaded_locked :: proc(mdir: string) {
 	}
 }
 
-// Atomically persists first_log_ts + per-ID last_seen as JSONL lines parsed by
-// memory_parse_jsonl_object (0600, O_NOFOLLOW) so compaction never loses history.
+// Atomically persists recent (<= 90d) per-ID last_seen plus first_log_ts as JSONL lines parsed
+// by memory_parse_jsonl_object (0600, O_NOFOLLOW) so compaction never loses history.
+// Emits {"type":"meta","first_log_ts":...} LAST so even a 4 MiB tail-read can never chop off
+// first_log_ts, and prunes stale last_seen entries older than 90 days to stay strictly bounded.
 @(private = "file")
-exposure_summary_save_locked :: proc(real_mdir: string) -> bool {
+exposure_summary_save_locked :: proc(real_mdir: string, now_ts: i64) -> bool {
 	if real_mdir == "" do return false
 	sum_path := fmt.tprintf("%s/%s", real_mdir, EXPOSURE_SUMMARY_FILENAME)
 	if memory_is_symlink_path(sum_path) do return false
 
+	cutoff := now_ts > 0 ? now_ts - EXPOSURE_LOG_RETENTION_SECS : 0
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"type":"meta","first_log_ts":%d}}`+"\n", exposure_cache.first_log_ts)
 
 	ids := make([dynamic]string, 0, len(exposure_cache.last_seen), context.temp_allocator)
-	for id in exposure_cache.last_seen {
+	for id, se in exposure_cache.last_seen {
+		if cutoff > 0 && se.last_ts < cutoff do continue
 		append(&ids, id)
 	}
 	slice.sort(ids[:])
@@ -369,13 +372,30 @@ exposure_summary_save_locked :: proc(real_mdir: string) -> bool {
 		fmt.sbprintf(&b, `,"ts":%d}}`+"\n", se.last_ts)
 	}
 
+	// Write meta line LAST so tail-reads always capture first_log_ts.
+	fmt.sbprintf(&b, `{{"type":"meta","first_log_ts":%d}}`+"\n", exposure_cache.first_log_ts)
+
 	wok, _ := memory_write_atomic(real_mdir, sum_path, strings.to_string(b))
+	if wok && cutoff > 0 {
+		heap := runtime.heap_allocator()
+		stale := make([dynamic]string, 0, context.temp_allocator)
+		for id, se in exposure_cache.last_seen {
+			if se.last_ts < cutoff {
+				append(&stale, id)
+			}
+		}
+		for id in stale {
+			k, v := delete_key(&exposure_cache.last_seen, id)
+			delete(k, heap)
+			delete(v.kind, heap)
+		}
+	}
 	return wok
 }
 
 // Rewrites the exposure log atomically, retaining only entries within the last 90 days
 // and trimming oldest entries if recent volume still exceeds the target byte cap.
-// Persists exposure-summary.jsonl FIRST so first_log_ts and all per-ID last_seen timestamps
+// Persists exposure-summary.jsonl FIRST so first_log_ts and recent per-ID last_seen timestamps
 // are never lost across compactions.
 @(private = "file")
 exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_line_bytes: i64) -> bool {
@@ -405,7 +425,7 @@ exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_l
 	}
 
 	// Persist compaction-safe summary BEFORE replacing memory-exposures.jsonl.
-	if !exposure_summary_save_locked(real_mdir) {
+	if !exposure_summary_save_locked(real_mdir, now_ts) {
 		return false
 	}
 
@@ -496,38 +516,118 @@ exposure_log_record :: proc(
 	// Hydrate cache before mutating disk so first_log_ts & last_seen reflect existing history.
 	exposure_cache_ensure_loaded_locked(real_mdir)
 
+	compaction_failed := false
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	st: posix.stat_t
+	cur_size: i64 = 0
 	if posix.lstat(cpath, &st) == .OK {
 		if !posix.S_ISREG(st.st_mode) do return false
-		if exposure_log_max_bytes > 0 && i64(st.st_size) > 0 && i64(st.st_size) + i64(len(line)) > exposure_log_max_bytes {
+		cur_size = i64(st.st_size)
+		if exposure_log_max_bytes > 0 && cur_size > 0 && cur_size + i64(len(line)) > exposure_log_max_bytes {
 			if !exposure_log_compact_locked(real_mdir, path, ts, i64(len(line))) {
-				return false
+				// Never truncate memory-exposures.jsonl without a saved summary, and never
+				// permanently brick live telemetry: allow soft-capped disk appends and keep
+				// updating the in-memory exposure cache.
+				compaction_failed = true
 			}
 		}
 	}
 
-	fd := posix.open(cpath, {.WRONLY, .CREAT, .APPEND, .NOFOLLOW, .NONBLOCK, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false
-	defer posix.close(fd)
-
-	fst: posix.stat_t
-	if posix.fstat(fd, &fst) != .OK || !posix.S_ISREG(fst.st_mode) do return false
-	_ = posix.fchmod(fd, {.IRUSR, .IWUSR})
-
-	if !exposure_write_all_fd(fd, transmute([]u8)line) {
-		return false
+	soft_cap := exposure_log_max_bytes > 0 ? exposure_log_max_bytes * 2 : 0
+	if !compaction_failed || soft_cap == 0 || cur_size + i64(len(line)) <= soft_cap {
+		fd := posix.open(cpath, {.WRONLY, .CREAT, .APPEND, .NOFOLLOW, .NONBLOCK, .CLOEXEC}, {.IRUSR, .IWUSR})
+		if fd < 0 {
+			if !compaction_failed || posix.errno() == .ELOOP do return false
+		} else {
+			defer posix.close(fd)
+			fst: posix.stat_t
+			if posix.fstat(fd, &fst) != .OK || !posix.S_ISREG(fst.st_mode) do return false
+			_ = posix.fchmod(fd, {.IRUSR, .IWUSR})
+			if !exposure_write_all_fd(fd, transmute([]u8)line) {
+				if !compaction_failed do return false
+			}
+		}
 	}
 
-	// Update in-memory cache incrementally on every successful append.
+	// Update in-memory cache incrementally.
 	exposure_cache_note_seen_locked(clean_id, k, ts)
 	exposure_cache_append_recent_locked(clean_id, k, ts)
 	exposure_cache.gen += 1
 	return true
 }
 
+// Single source of truth for windowed exposure counting (used by both atlas_overview via
+// exposure_log_hits_cached and curator via exposure_log_stats so their 7d totals never disagree
+// after size-based compaction).
+@(private = "file")
+exposure_aggregate_locked :: proc(
+	window_days: int,
+	now_ts: i64,
+	stats: ^map[string]Exposure_Stat,
+	allocator := context.temp_allocator,
+) -> (total: int) {
+	now := now_ts > 0 ? now_ts : time.time_to_unix(time.now())
+	cutoff := window_days > 0 ? now - i64(window_days) * 86400 : 0
+
+	seen_in_recent: map[string]bool
+	if stats == nil && window_days > 0 {
+		seen_in_recent = make(map[string]bool, 32, context.temp_allocator)
+	}
+
+	for ev in exposure_cache.recent_events {
+		if window_days > 0 && ev.ts < cutoff do continue
+		if stats != nil {
+			if cur, has := stats^[ev.id]; has {
+				cur.hits += 1
+				if ev.ts > cur.last_ts do cur.last_ts = ev.ts
+				if cur.kind == "" && ev.kind != "" {
+					cur.kind = strings.clone(ev.kind, allocator)
+				}
+				stats^[ev.id] = cur
+			} else {
+				stats^[strings.clone(ev.id, allocator)] = Exposure_Stat{
+					hits    = 1,
+					last_ts = ev.ts,
+					kind    = ev.kind != "" ? strings.clone(ev.kind, allocator) : "",
+				}
+			}
+		} else if window_days > 0 {
+			seen_in_recent[ev.id] = true
+		}
+		total += 1
+	}
+
+	// Merge compaction-preserved last_seen timestamps: if a burst compaction trimmed an ID's
+	// raw log lines that still fell inside `window_days`, never report 0 hits for it.
+	if window_days > 0 {
+		for id, se in exposure_cache.last_seen {
+			if se.last_ts < cutoff do continue
+			if stats != nil {
+				if cur, has := stats^[id]; has {
+					if se.last_ts > cur.last_ts {
+						cur.last_ts = se.last_ts
+						stats^[id] = cur
+					}
+				} else {
+					stats^[strings.clone(id, allocator)] = Exposure_Stat{
+						hits    = 1,
+						last_ts = se.last_ts,
+						kind    = se.kind != "" ? strings.clone(se.kind, allocator) : "",
+					}
+					total += 1
+				}
+			} else if !(id in seen_in_recent) {
+				total += 1
+			}
+		}
+	}
+	return total
+}
+
 // Fast O(1)-warm read of total exposures in the last `window_days` from the in-memory cache
 // (hydrates lazily once per metrics dir; ZERO JSONL disk reads on subsequent calls).
+// Uses exposure_aggregate_locked so atlas_overview and curator_report always report the exact
+// same recall_hits_7d even after burst size-based compaction.
 @(private = "package")
 exposure_log_hits_cached :: proc(window_days: int, now_ts: i64 = 0) -> int {
 	sync.lock(&exposure_log_mu)
@@ -540,15 +640,7 @@ exposure_log_hits_cached :: proc(window_days: int, now_ts: i64 = 0) -> int {
 	if memory_is_symlink_path(fmt.tprintf("%s/%s", real_mdir, EXPOSURE_LOG_FILENAME)) do return 0
 
 	exposure_cache_ensure_loaded_locked(real_mdir)
-	now := now_ts > 0 ? now_ts : time.time_to_unix(time.now())
-	cutoff := window_days > 0 ? now - i64(window_days) * 86400 : 0
-	total := 0
-	for ev in exposure_cache.recent_events {
-		if window_days <= 0 || ev.ts >= cutoff {
-			total += 1
-		}
-	}
-	return total
+	return exposure_aggregate_locked(window_days, now_ts, nil)
 }
 
 // Fast warm snapshot of `first_log_ts` and per-ID `last_seen` timestamps from the in-memory
@@ -596,48 +688,6 @@ exposure_log_stats :: proc(
 	if memory_is_symlink_path(log_path) do return stats, 0
 
 	exposure_cache_ensure_loaded_locked(real_mdir)
-
-	now := now_ts > 0 ? now_ts : time.time_to_unix(time.now())
-	cutoff := window_days > 0 ? now - i64(window_days) * 86400 : 0
-
-	for ev in exposure_cache.recent_events {
-		if window_days > 0 && ev.ts < cutoff do continue
-		if cur, has := stats[ev.id]; has {
-			cur.hits += 1
-			if ev.ts > cur.last_ts do cur.last_ts = ev.ts
-			if cur.kind == "" && ev.kind != "" {
-				cur.kind = strings.clone(ev.kind, allocator)
-			}
-			stats[ev.id] = cur
-		} else {
-			stats[strings.clone(ev.id, allocator)] = Exposure_Stat{
-				hits    = 1,
-				last_ts = ev.ts,
-				kind    = ev.kind != "" ? strings.clone(ev.kind, allocator) : "",
-			}
-		}
-		total += 1
-	}
-
-	// Merge compaction-preserved last_seen timestamps: if a burst compaction trimmed an ID's
-	// raw log lines that still fell inside `window_days`, never report 0 hits for it.
-	if window_days > 0 {
-		for id, se in exposure_cache.last_seen {
-			if se.last_ts < cutoff do continue
-			if cur, has := stats[id]; has {
-				if se.last_ts > cur.last_ts {
-					cur.last_ts = se.last_ts
-					stats[id] = cur
-				}
-			} else {
-				stats[strings.clone(id, allocator)] = Exposure_Stat{
-					hits    = 1,
-					last_ts = se.last_ts,
-					kind    = se.kind != "" ? strings.clone(se.kind, allocator) : "",
-				}
-				total += 1
-			}
-		}
-	}
+	total = exposure_aggregate_locked(window_days, now_ts, &stats, allocator)
 	return stats, total
 }

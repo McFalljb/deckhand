@@ -72,7 +72,7 @@ curator_recall_decay_60d_locked_protection_archival_undo_and_north_star :: proc(
 	//      so both real-time Atlas_Overview and Curator_Report see age=65d cleanly.
 	//    - One exposed entry in recall/lesson.md (age 65d, exposed 2d ago -> protected).
 	//    - One recent entry in recall/preference.md written via Memory_Write (ledger_ts = real_now)
-	//      whose file mtime is artificially backdated to 80d ago -> max(ledger_ts, file_mtime)
+	//      whose file mtime is artificially backdated to 80d ago -> per-entry ledger_ts
 	//      MUST keep it fresh (age 0d, NEVER falsely decayed!).
 	//    - Loaded USER.md and MEMORY.md entries (must NEVER be touched by decay).
 	id_unused_1 := "mem_aaaa1111"
@@ -282,4 +282,183 @@ curator_recall_decay_60d_locked_protection_archival_undo_and_north_star :: proc(
 	testing.expect(t, strings.contains(fact_restored, id_locked), "locked entry still intact after undo")
 	arch_restored, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/ARCHIVE.md", notes))
 	testing.expect(t, !strings.contains(arch_restored, id_unused_1) && !strings.contains(arch_restored, id_unused_2), "paired ledger_undo must also revert ARCHIVE.md")
+}
+
+@(test)
+curator_recall_decay_one_file_per_run_undo_and_ledger_ts_age :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root, err := os.make_directory_temp("", "deckhand-curator-r2-*", context.temp_allocator)
+	testing.expectf(t, err == nil, "make_directory_temp: %v", err)
+	defer os.remove_all(root)
+
+	notes := fmt.aprintf("%s/notes", root)
+	data_root := fmt.aprintf("%s/data", root)
+	defer delete(notes)
+	defer delete(data_root)
+	os.make_directory_all(notes)
+	os.make_directory_all(data_root)
+
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data_env := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
+	defer {
+		memory_sync_reset()
+		ledger_reset()
+		exposure_log_reset("")
+		atlas_north_star_cache_reset()
+		home_root = old_home
+		memory_sync_cooldown = old_cooldown
+		state = old_state
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		delete(old_data_env, runtime.heap_allocator())
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", data_root)
+	home_root = data_root
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	ledger_reset(data_root)
+	exposure_log_reset("")
+	atlas_north_star_cache_reset()
+
+	state = State{}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = false
+	state.settings.dial_atlas_memory = .Balanced
+	state.settings.dial_atlas_skills = .Balanced
+
+	ui := Caller{kind = .UI}
+	real_now := time.now()._nsec / 1_000_000_000
+
+	set_mtime :: proc(t: ^testing.T, p: string, ts: i64) {
+		times := [2]posix.timespec{
+			{tv_sec = posix.time_t(ts), tv_nsec = 0},
+			{tv_sec = posix.time_t(ts), tv_nsec = 0},
+		}
+		testing.expectf(t, posix.utimensat(posix.AT_FDCWD, strings.clone_to_cstring(p, context.temp_allocator), &times, {}) == .OK, "utimensat %s", p)
+	}
+
+	// Ensure exposure log has >= 60d history so decay scanning is active.
+	testing.expect(t, exposure_log_record("mem_hist0002", "memory", "s0", "pi", "/repo/a", "prompt", real_now - 65 * 86400))
+
+	// 1. Verify per-entry ledger_ts age rule:
+	//    - Add an entry to recall/fact.md via Memory_Write and backdate ONLY its ledger change ts to 65d ago.
+	//    - Then add a brand-new entry to recall/fact.md today (which bumps recall/fact.md's file_mtime to today!).
+	//    - The older 65d ledger-tracked entry MUST still be detected as a decay candidate,
+	//      while the fresh entry in the same file is NOT!
+	r_old := run_command(Memory_Write{
+		op     = "add",
+		target = "recall",
+		kind   = "fact",
+		text   = "Aged recall fact whose ledger timestamp is 65 days old",
+	}, ui)
+	if !testing.expectf(t, r_old.ok, "add aged fact: %s", r_old.error) do return
+	v_old, _ := jg.parse_string(r_old.data, .JSON, true, context.temp_allocator)
+	id_aged_fact := strings.clone(string(v_old.(json.Object)["id"].(json.String)))
+	defer delete(id_aged_fact)
+
+	// Backdate the ledger timestamp for id_aged_fact to 65 days ago.
+	ledger_set_change_ts_for_test(id_aged_fact, real_now - 65 * 86400)
+
+	// Now add a brand-new entry to recall/fact.md today (bumps recall/fact.md's mtime to real_now!).
+	r_fresh_same_file := run_command(Memory_Write{
+		op     = "add",
+		target = "recall",
+		kind   = "fact",
+		text   = "Brand-new recall fact added today into the same file",
+	}, ui)
+	if !testing.expectf(t, r_fresh_same_file.ok, "add fresh fact: %s", r_fresh_same_file.error) do return
+	v_fresh, _ := jg.parse_string(r_fresh_same_file.data, .JSON, true, context.temp_allocator)
+	id_fresh_fact := strings.clone(string(v_fresh.(json.Object)["id"].(json.String)))
+	defer delete(id_fresh_fact)
+
+	// Also add a fresh entry to recall/preference.md and backdate its file_mtime to 80d ago:
+	// per-entry ledger_ts (real_now) must still protect it!
+	r_pref := run_command(Memory_Write{
+		op     = "add",
+		target = "recall",
+		kind   = "preference",
+		text   = "Fresh preference with backdated file mtime must stay protected",
+	}, ui)
+	if !testing.expectf(t, r_pref.ok, "add fresh pref: %s", r_pref.error) do return
+	v_pref, _ := jg.parse_string(r_pref.data, .JSON, true, context.temp_allocator)
+	id_fresh_pref := strings.clone(string(v_pref.(json.Object)["id"].(json.String)))
+	defer delete(id_fresh_pref)
+	set_mtime(t, fmt.tprintf("%s/memory/recall/preference.md", notes), real_now - 80 * 86400)
+
+	// 2. Seed a second decayed recall file (recall/lesson.md) using fallback file_mtime (no ledger ts).
+	id_aged_lesson := "mem_eeee5555"
+	lesson_path := fmt.aprintf("%s/memory/recall/lesson.md", notes)
+	defer delete(lesson_path)
+	lesson_raw := fmt.tprintf(
+		"- [kind:lesson v:1 src:agent] Decayed recall lesson in second file <!-- ^%s -->\n",
+		id_aged_lesson,
+	)
+	_ = os.write_entire_file(lesson_path, transmute([]u8)lesson_raw)
+	set_mtime(t, lesson_path, real_now - 65 * 86400)
+
+	// Verify scan finds BOTH id_aged_fact (despite today's mtime on recall/fact.md!) and id_aged_lesson,
+	// and NEITHER id_fresh_fact NOR id_fresh_pref!
+	cands, skip_r := curator_scan_recall_decay_candidates(real_now, context.temp_allocator)
+	testing.expect_value(t, skip_r, "")
+	testing.expect_value(t, len(cands), 2)
+	if len(cands) == 2 {
+		testing.expect_value(t, cands[0].rel_path, "recall/fact.md")
+		testing.expect_value(t, cands[0].id, id_aged_fact)
+		testing.expect_value(t, cands[1].rel_path, "recall/lesson.md")
+		testing.expect_value(t, cands[1].id, id_aged_lesson)
+	}
+
+	// Advance past first-run report-only guard.
+	r_first := run_command(Curator_Report{apply_archival = false}, ui)
+	if !testing.expectf(t, r_first.ok, "first curator_report: %s", r_first.error) do return
+
+	// 3. Run 1 with apply_archival=true: MUST archive ONLY recall/fact.md (at most 1 file per run),
+	//    deferring recall/lesson.md to the next run so ARCHIVE.md is only written once and
+	//    Ledger_Undo cleanly restores BOTH recall/fact.md and ARCHIVE.md!
+	r_run1 := run_command(Curator_Report{apply_archival = true}, ui)
+	if !testing.expectf(t, r_run1.ok, "run1 curator_report: %s", r_run1.error) do return
+	v_run1, _ := jg.parse_string(r_run1.data, .JSON, true, context.temp_allocator)
+	o_run1 := v_run1.(json.Object)
+	rd_run1 := o_run1["recall_decay"].(json.Object)
+	testing.expect_value(t, int(rd_run1["candidates"].(json.Integer)), 2)
+	testing.expect_value(t, int(rd_run1["archived"].(json.Integer)), 1)
+	testing.expect_value(t, int(rd_run1["deferred_files"].(json.Integer)), 1)
+	md_run1 := string(o_run1["report_md"].(json.String))
+	testing.expect(t, strings.contains(md_run1, "Deferred 1 additional recall file(s) to the next curator run"), md_run1)
+
+	rd_items := rd_run1["items"].(json.Array)
+	testing.expect_value(t, len(rd_items), 2)
+	fact_item := rd_items[0].(json.Object)
+	lesson_item := rd_items[1].(json.Object)
+	testing.expect_value(t, string(fact_item["id"].(json.String)), id_aged_fact)
+	testing.expect_value(t, bool(fact_item["archived"].(json.Boolean)), true)
+	cid_fact := u64(fact_item["change_id"].(json.Integer))
+	testing.expect(t, cid_fact > 0, "archived recall/fact.md entry has ledger change_id")
+
+	testing.expect_value(t, string(lesson_item["id"].(json.String)), id_aged_lesson)
+	testing.expect_value(t, bool(lesson_item["archived"].(json.Boolean)), false)
+	testing.expect_value(t, u64(lesson_item["change_id"].(json.Integer)), u64(0))
+
+	// On disk: recall/fact.md lost ONLY id_aged_fact (kept id_fresh_fact); recall/lesson.md is untouched!
+	fact_path := fmt.tprintf("%s/memory/recall/fact.md", notes)
+	fact_after, _, _ := memory_read_text_nofollow(fact_path)
+	testing.expect(t, !strings.contains(fact_after, id_aged_fact), "aged fact archived out of recall/fact.md")
+	testing.expect(t, strings.contains(fact_after, id_fresh_fact), "fresh fact remains in recall/fact.md")
+	lesson_after, _, _ := memory_read_text_nofollow(lesson_path)
+	testing.expect(t, strings.contains(lesson_after, id_aged_lesson), "recall/lesson.md must remain intact for next run")
+	arch_after, arch_exists, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/ARCHIVE.md", notes))
+	testing.expect(t, arch_exists && strings.contains(arch_after, id_aged_fact) && !strings.contains(arch_after, id_aged_lesson), "ARCHIVE.md has only recall/fact.md entry")
+
+	// 4. Ledger_Undo on cid_fact MUST succeed (not superseded!) and restore BOTH recall/fact.md & ARCHIVE.md!
+	r_undo := run_command(Ledger_Undo{change_id = cid_fact}, ui)
+	testing.expectf(t, r_undo.ok, "ledger_undo must succeed for 1-file-per-run archival: %s", r_undo.error)
+	fact_restored, _, _ := memory_read_text_nofollow(fact_path)
+	testing.expect(t, strings.contains(fact_restored, id_aged_fact), "ledger_undo restores aged fact to recall/fact.md")
+	testing.expect(t, strings.contains(fact_restored, id_fresh_fact), "fresh fact still intact after undo")
+	arch_restored, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/ARCHIVE.md", notes))
+	testing.expect(t, !strings.contains(arch_restored, id_aged_fact), "paired ledger_undo reverts ARCHIVE.md cleanly")
 }

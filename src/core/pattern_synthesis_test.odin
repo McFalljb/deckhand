@@ -423,8 +423,8 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 	testing.expectf(t, r_busy.ok && strings.contains(r_busy.data, `"launched":false`) && strings.contains(r_busy.data, `"reason":"busy"`), "busy slot must return launched=false reason=busy: %s", r_busy.data)
 	testing.expect_value(t, pending_proposals_refresh(), 0)
 
-	// 3c. P2 #5/#7 regression: with review_disabled=true, off-thread Step 1 (zero-LLM) still runs
-	//     and stages recurring corrections with status "step1_only" without invoking Step 2 LLM!
+	// 3c. With review_disabled=true, off-thread Step 1 (zero-LLM) runs with status "step1_only"
+	//     without invoking Step 2 LLM and WITHOUT auto-staging raw transcript text verbatim!
 	llm_called := false
 	@(static) test_llm_called_flag: bool
 	test_llm_called_flag = false
@@ -438,6 +438,7 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "step1_only worker must finish")
 	llm_called = test_llm_called_flag
 	testing.expect(t, !llm_called, "Step 2 LLM hook must NOT be called when review_disabled=true")
+	testing.expect_value(t, pending_proposals_refresh(), 0)
 	st_step1, s1err := synth_state_load(context.allocator)
 	testing.expectf(t, s1err == "" && len(st_step1.clusters) == 1 && st_step1.clusters[0].last_status == "step1_only", "expected step1_only status in synth-state.json")
 	synth_state_destroy(&st_step1, context.allocator)
@@ -478,14 +479,14 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/run-xcode-build-tests/SKILL.md", notes_d)), "Free-mode clamp: skill must NOT be auto-written")
 
 	// Verify Inbox proposals:
-	// - Step 1 recurring correction ("You said this in 3 sessions")
+	// - Step 1 raw transcript text ("You said this in 3 sessions") MUST NOT be auto-staged verbatim!
 	// - Step 2 grounded lesson ("Use Xcode clang on PATH...")
 	// - Step 2 grounded skill ("run-xcode-build-tests")
 	// - Ungrounded hallucinated lesson MUST NOT be present!
 	ls, _ := proposal_list_apply(Proposal_List{}, Caller{kind = .UI})
 	testing.expectf(t, ls.ok, "proposal_list failed: %s", ls.error)
 	testing.expect(t, strings.contains(ls.data, `"is_pattern":true`), "staged proposals must carry is_pattern=true")
-	testing.expectf(t, strings.contains(ls.data, "You said this in 3 sessions"), "Step 1 recurring correction must be staged; ls.data=%s", ls.data)
+	testing.expectf(t, !strings.contains(ls.data, "You said this in 3 sessions"), "Step 1 raw transcript text must NOT be auto-staged verbatim; ls.data=%s", ls.data)
 	testing.expect(t, strings.contains(ls.data, "Use Xcode clang on PATH"), "Step 2 grounded lesson must be staged")
 	testing.expect(t, strings.contains(ls.data, "run-xcode-build-tests"), "Step 2 grounded skill must be staged")
 	testing.expect(t, !strings.contains(ls.data, "Hallucinated kubernetes"), "ungrounded LLM proposal must NEVER reach Inbox")

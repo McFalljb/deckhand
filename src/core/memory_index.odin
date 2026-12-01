@@ -1252,7 +1252,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 		}
 	}
 
-	// 4. Codex rollouts across all snapshotted Codex accounts (<home>/sessions/YYYY/MM/DD/rollout-*.jsonl)
+	// 4. Codex rollouts across all snapshotted Codex accounts (<home>/sessions/YYYY/MM/DD/rollout-*.jsonl[.zst])
 	memory_walk_codex :: proc(dir, root_real: string, acct: Memory_Codex_Account_Snap, job: ^Memory_Sync_Job, total_visited: ^int, max_entries, max_total: int, truncated: ^bool, seen: ^map[string]bool, out: ^[dynamic]Memory_Source, depth := 0) {
 		if depth > 4 || memory_sync_stopping() do return
 		if total_visited^ >= max_total {
@@ -1260,6 +1260,8 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 			return
 		}
 		names := memory_read_dir_names_bounded(dir, max_entries, total_visited, max_total, truncated, context.temp_allocator)
+		// `names` is sorted ascending, so `<stem>.jsonl` always visits before `<stem>.jsonl.zst`.
+		seen_stems := make(map[string]bool, 16, context.temp_allocator)
 		for name in names {
 			if memory_sync_stopping() { truncated^ = true; return }
 			if len(name) == 0 || name[0] == '.' do continue
@@ -1274,7 +1276,10 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 				continue
 			}
 			if !posix.S_ISREG(sb.st_mode) do continue
-			if !strings.has_prefix(name, "rollout-") || !strings.has_suffix(name, ".jsonl") do continue
+			if !strings.has_prefix(name, "rollout-") do continue
+			stem, is_zst := codex_rollout_stem(name)
+			if stem == "" do continue
+			if is_zst && stem in seen_stems do continue // prefer plain .jsonl when both exist
 			if memory_cred_inode_in(u64(sb.st_dev), u64(sb.st_ino), job.cred_ids[:]) do continue
 			st := stamp_of_stat(&sb)
 			if st.size <= 0 do continue
@@ -1282,6 +1287,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 			if !within(real, root_real) do continue
 			if real in seen^ do continue
 			seen^[real] = true
+			seen_stems[stem] = true
 			append(out, Memory_Source{
 				path          = real,
 				root_real     = root_real,

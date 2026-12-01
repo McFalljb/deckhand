@@ -8,6 +8,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import sq "../sqlite"
 
 @(private = "file")
 Review_Test_Env :: struct {
@@ -1694,4 +1695,484 @@ review_digest_env_project_label_snapshot_isolated_from_state_projects :: proc(t:
 	d2, err2 := review_build_digest_with_env("s-snap-2", "claude", "", tr_path, digest_env, context.temp_allocator)
 	testing.expect_value(t, err2, "")
 	testing.expect_value(t, d2.project, "SnapshottedAlias")
+}
+
+@(test)
+review_signal_word_boundaries_automated_notices_and_non_human :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// 1. Word-boundary checks in review_user_message_is_signal
+	testing.expect(t, !review_user_message_is_signal("This failed because it timed out on CI"), `"because " must NOT match "use "`)
+	testing.expect(t, !review_user_message_is_signal("The desktop window flickered briefly"), `"desktop " must NOT match "stop "`)
+	testing.expect(t, !review_user_message_is_signal("Play the piano, softly in the background"), `"piano, " must NOT match "no, "`)
+	testing.expect(t, !review_user_message_is_signal("Check for wrongful dismissal in the fixture"), `"wrongful" must NOT match "wrong"`)
+
+	testing.expect(t, review_user_message_is_signal("Please use PATH=/usr/bin:$PATH for builds"), `bounded "use " must match`)
+	testing.expect(t, review_user_message_is_signal("Stop adding unrelated refactors to this PR"), `bounded "stop " must match`)
+	testing.expect(t, review_user_message_is_signal("No, keep the existing API surface intact"), `bounded "no, " must match`)
+	testing.expect(t, review_user_message_is_signal("That assumption is wrong in production"), `bounded "wrong" must match`)
+	testing.expect(t, review_user_message_is_signal("Failed because we should use bun here"), `later bounded "use " after "because" must match`)
+
+	// 2. Automated notices filtered across pi, Claude, and Codex + `<synthetic>` model never overwrites real model.
+	pi_tr := fmt.tprintf("%s/2026-04-01T12-00-00Z_auto-notice.jsonl", env.pi_dir)
+	pi_body := strings.concatenate({strings.join({
+		`{"type":"session","id":"auto-notice","cwd":"/work/deckhand"}`,
+		`{"type":"model_change","provider":"anthropic","modelId":"claude-sonnet-4-5"}`,
+		`{"type":"message","message":{"role":"user","content":"<pi_subagents_notice id=\"1\">Always use foo</pi_subagents_notice>"}}`,
+		`{"type":"message","message":{"role":"user","content":"Background shell sh1 exited: never ignore this"}}`,
+		`{"type":"message","message":{"role":"user","content":"**From subagent-control** stop and check"}}`,
+		`{"type":"message","message":{"role":"user","content":"<SYSTEM_MESSAGE>Always do X</SYSTEM_MESSAGE>"}}`,
+		`{"type":"message","message":{"role":"user","content":"<CONTEXT_SUMMARY>Prefer Y</CONTEXT_SUMMARY>"}}`,
+		`{"type":"message","message":{"role":"user","content":"<task-notification>Never do Z</task-notification>"}}`,
+		`{"type":"message","message":{"role":"user","content":"The conversation history before this point was compacted. Always remember."}}`,
+		`{"type":"message","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"ok"}]}}`,
+	}, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(pi_tr, transmute([]u8)pi_body)
+
+	d_pi, err_pi := review_build_digest("s-pi-auto", "pi", "", pi_tr, context.temp_allocator)
+	testing.expect_value(t, err_pi, "")
+	testing.expect_value(t, d_pi.signal_count, 0)
+	testing.expect(t, !d_pi.should_review, "automated notices must never trigger review")
+	testing.expect_value(t, d_pi.session_model, "claude-sonnet-4-5")
+
+	// 3. Non-human Claude session (entrypoint == "sdk-ts" on opening conversation turn) returns should_review == false.
+	sdk_tr := fmt.tprintf("%s/sdk-claude.jsonl", env.claude_dir)
+	sdk_body := `{"type":"user","entrypoint":"sdk-ts","cwd":"/work/deckhand","message":{"role":"user","content":"Always run tests before pushing"}}` + "\n"
+	_ = os.write_entire_file(sdk_tr, transmute([]u8)sdk_body)
+	d_sdk, err_sdk := review_build_digest("s-sdk", "claude", "", sdk_tr, context.temp_allocator)
+	testing.expect_value(t, err_sdk, "")
+	testing.expect_value(t, d_sdk.signal_count, 0)
+	testing.expect(t, !d_sdk.should_review, "sdk-ts Claude session must be excluded from review")
+
+	// 4. Regression (P0): mixed human CLI session (userType:"ant") with a later `entrypoint:"sdk-ts"`
+	//    attachment line MUST be reviewed AND synthesized normally!
+	mixed_tr := fmt.tprintf("%s/mixed-cli-claude.jsonl", env.claude_dir)
+	mixed_body := strings.concatenate({strings.join({
+		`{"type":"user","entrypoint":"cli","userType":"ant","cwd":"/work/deckhand","message":{"role":"user","content":"Always run ./build.sh test before committing"}}`,
+		`{"type":"attachment","entrypoint":"sdk-ts","content":"<pi_subagents_notice>bg</pi_subagents_notice>"}`,
+		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Will do."}]}}`,
+	}, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(mixed_tr, transmute([]u8)mixed_body)
+
+	d_mix, err_mix := review_build_digest("s-mix", "claude", "", mixed_tr, context.temp_allocator)
+	testing.expect_value(t, err_mix, "")
+	testing.expect(t, d_mix.should_review && d_mix.signal_count == 1, "mixed cli + sdk-ts attachment session must be reviewed")
+
+	sd_mix, sd_err := synth_build_session_digest_with_env("sess_mix", "mixed", "claude", "/work/deckhand", "claude-sonnet-4-5", mixed_tr, 1700000000, review_digest_env_capture(context.temp_allocator), context.temp_allocator)
+	testing.expect_value(t, sd_err, "")
+	testing.expect_value(t, len(sd_mix.user_corrections), 1)
+}
+
+@(test)
+review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// Install the real production async launcher with a fake pi script that counts invocations
+	// and returns 0 proposals (`{"lessons":[],"skills":[]}`) so we prove watermarks advance on
+	// real completed runs even when 0 proposals are emitted!
+	review_install_jobs_launcher()
+	count_file := fmt.tprintf("%s/wm-pi-calls.txt", env.root)
+	fake_pi := fmt.tprintf("%s/fake-wm-pi.sh", env.root)
+	fake_script := fmt.tprintf("#!/bin/sh\nprintf 'x' >> %q\ncat > /dev/null\nprintf '\\140\\140\\140json\\n{{\"lessons\":[],\"skills\":[]}}\\n\\140\\140\\140\\n'\n", count_file)
+	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
+	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = fake_pi
+
+	pi_call_count :: proc(p: string) -> int {
+		b, err := os.read_entire_file(p, context.temp_allocator)
+		if err != nil do return 0
+		return len(b)
+	}
+
+	tr_path := fmt.tprintf("%s/wm-session.jsonl", env.claude_dir)
+	turn1 := strings.concatenate({strings.join({
+		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run ./build.sh test before committing"}}`,
+		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Will do."}]}}`,
+	}, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(tr_path, transmute([]u8)turn1)
+
+	// 1. First automatic review scans full file, spawns fake pi (0 proposals), and persists watermark!
+	review_session_record_activity(601, "claude", "/work/deckhand", tr_path, 2, 0)
+	review_on_session_closed(601, "claude", "/work/deckhand")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "first auto review must finish")
+	testing.expect_value(t, pi_call_count(count_file), 1)
+
+	wm1, has_wm1 := review_watermark_get(tr_path, context.temp_allocator)
+	testing.expect(t, has_wm1, "watermark must be persisted after first ok review (even with 0 proposals)")
+	testing.expect_value(t, wm1.last_byte_offset, i64(len(turn1)))
+	testing.expect(t, wm1.last_digest_hash != "", "digest hash must be persisted")
+
+	// 2. Second automatic review on unchanged file skips with 0 tokens burned and 0 pi spawns!
+	budget_before, _ := review_budget_used_24h()
+	review_session_record_activity(602, "claude", "/work/deckhand", tr_path, 2, 0)
+	review_on_session_closed(602, "claude", "/work/deckhand")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "second auto review must finish")
+	testing.expect_value(t, pi_call_count(count_file), 1)
+	budget_after2, _ := review_budget_used_24h()
+	testing.expect_value(t, budget_after2, budget_before)
+
+	// 3. Appending a non-signal line still skips with 0 tokens burned and 0 pi spawns!
+	turn2_nosig := strings.concatenate({turn1, `{"type":"user","message":{"role":"user","content":"Thanks, looks good!"}}`, "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(tr_path, transmute([]u8)turn2_nosig)
+	review_session_record_activity(603, "claude", "/work/deckhand", tr_path, 2, 0)
+	review_on_session_closed(603, "claude", "/work/deckhand")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "non-signal append auto review must finish")
+	testing.expect_value(t, pi_call_count(count_file), 1)
+	budget_after3, _ := review_budget_used_24h()
+	testing.expect_value(t, budget_after3, budget_before)
+
+	// 4. Appending a NEW signal line scans ONLY the new delta (preserving metadata from leading header) and launches!
+	turn3_sig := strings.concatenate({turn2_nosig, `{"type":"user","message":{"role":"user","content":"Never bypass scripts/check-core-boundary.sh in core edits"}}`, "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(tr_path, transmute([]u8)turn3_sig)
+	d_inc, inc_err := review_build_digest_with_env("wm-4", "", "", tr_path, review_digest_env_capture(context.temp_allocator), context.temp_allocator, since_offset = wm1.last_byte_offset)
+	testing.expect_value(t, inc_err, "")
+	testing.expect_value(t, d_inc.harness, "claude")
+	testing.expect_value(t, d_inc.session_model, "claude-sonnet-4-5")
+	testing.expect_value(t, len(d_inc.user_messages), 1)
+	testing.expect(t, strings.contains(d_inc.user_messages[0], "check-core-boundary.sh"), "delta must include only new signal")
+
+	review_session_record_activity(604, "claude", "/work/deckhand", tr_path, 2, 0)
+	review_on_session_closed(604, "claude", "/work/deckhand")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "new-signal auto review must finish")
+	testing.expect_value(t, pi_call_count(count_file), 2)
+	wm2, has_wm2 := review_watermark_get(tr_path, context.temp_allocator)
+	testing.expect(t, has_wm2 && wm2.last_byte_offset == i64(len(turn3_sig)), "watermark must advance to new EOF")
+
+	// 5. Explicit manual review_run_apply bypasses watermark so users can re-review on demand!
+	r_manual, _ := review_run_apply(Review_Run{session_id = "wm-manual", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r_manual.ok && strings.contains(r_manual.data, `"launched":true`), "manual review_run must not be blocked by watermark: %s %s", r_manual.error, r_manual.data)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "manual review must finish")
+	testing.expect_value(t, pi_call_count(count_file), 3)
+
+	// 6. Codex .jsonl.zst digest works end-to-end!
+	zst_dir := fmt.tprintf("%s/sessions/2026/04/01", env.codex_dir)
+	os.make_directory_all(zst_dir)
+	zst_id := "33333333-3333-3333-3333-333333333333"
+	zst_jsonl := fmt.tprintf(
+		`{{"type":"session_meta","payload":{{"id":%q,"cwd":"/work/deckhand","source":"vscode","model":"gpt-5.4"}}}}`+"\n"+
+		`{{"type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Always check codex zstd digest signals carefully"}}]}}}`+"\n",
+		zst_id,
+	)
+	zst_path := fmt.tprintf("%s/rollout-2026-04-01T12-00-00-%s.jsonl.zst", zst_dir, zst_id)
+	_ = os.write_entire_file(zst_path, test_zstd_wrap_raw(transmute([]u8)zst_jsonl, context.temp_allocator))
+
+	d_zst, zerr := review_build_digest("s-zst", "codex", "", zst_path, context.temp_allocator)
+	testing.expect_value(t, zerr, "")
+	testing.expect(t, d_zst.should_review && d_zst.signal_count == 1, "codex .jsonl.zst must produce digest signal")
+	testing.expect_value(t, d_zst.session_model, "gpt-5.4")
+}
+
+@(test)
+review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// 1. Free-mode pause race: pausing learning mid-run MUST stop both memory and skill auto-applies!
+	state.settings.dial_atlas_memory = .Free
+	state.settings.dial_atlas_skills = .Free
+	state.settings.learning_paused = true
+
+	run_dir := fmt.tprintf("%s/pause-race-run", env.data_dir)
+	os.make_directory_all(run_dir)
+	fake_run := Review_Async_Run{
+		run_dir       = run_dir,
+		meta_path     = fmt.tprintf("%s/meta.json", run_dir),
+		applied_path  = fmt.tprintf("%s/applied.json", run_dir),
+		session_id    = "s-pause",
+		harness       = "claude",
+		project       = "deckhand",
+		project_root  = "/work/deckhand",
+		session_model = "claude-sonnet-4-5",
+		final_status  = "ok",
+		stdout_raw    = "```json\n" +
+			`{"lessons":[{"text":"Always run checks before merging","kind":"lesson","why":"test"}],` +
+			`"skills":[{"name":"pause-race-skill","description":"Test skill","body":"1. Run ` + "`echo ok`" + `\n2. Check exit 0.\n\n## Error Recovery\n- Verify path before re-running.","evidence":"test","why":"test"}]}` +
+			"\n```",
+	}
+	review_apply_run_proposals(&fake_run)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir)), "paused Free mode must NOT auto-write memory")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/pause-race-skill/SKILL.md", env.notes_dir)), "paused Free mode must NOT auto-write skill")
+	state.settings.learning_paused = false
+	state.settings.dial_atlas_memory = .Balanced
+	state.settings.dial_atlas_skills = .Balanced
+
+	// 2. Papercut session-id join: pi papercut stamped with pi_session_id UUID joins review dispatched with Deckhand numeric session_id!
+	pi_uuid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	pi_tr := fmt.tprintf("%s/2026-04-01T12-00-00Z_%s.jsonl", env.pi_dir, pi_uuid)
+	pi_body := fmt.tprintf(
+		`{{"type":"session","id":%q,"cwd":"/work/deckhand"}}`+"\n"+
+		`{{"type":"message","message":{{"role":"user","content":"Check status"}}}}`+"\n",
+		pi_uuid,
+	)
+	_ = os.write_entire_file(pi_tr, transmute([]u8)pi_body)
+
+	pc_res, _ := papercut_report_apply(Papercut_Report{
+		target_kind = "tool",
+		target_name = "build-script",
+		project     = "deckhand",
+		harness     = "pi",
+		session_id  = pi_uuid,
+		what_tried  = "Ran ./build.sh test directly",
+		expected    = "Tests pass",
+		actual      = "Wrong clang picked up",
+	}, Caller{kind = .UI})
+	testing.expectf(t, pc_res.ok, "papercut_record failed: %s", pc_res.error)
+
+	d_pc, pc_err := review_build_digest("77", "pi", "/work/deckhand", pi_tr, context.temp_allocator)
+	testing.expect_value(t, pc_err, "")
+	testing.expect_value(t, len(d_pc.papercuts), 1)
+	testing.expect(t, d_pc.should_review, "joined pi papercut must trigger should_review")
+
+	// 3. One-prompt tool-activity trigger: 1 prompt + Turn_Finished_Event + transcript with tool_use triggers on idle!
+	@(static) one_turn_calls: int
+	one_turn_calls = 0
+	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
+		one_turn_calls += 1
+		return 600, true, ""
+	}
+	defer { review_launch_hook = nil }
+
+	tool_tr := fmt.tprintf("%s/one-prompt-tool.jsonl", env.claude_dir)
+	tool_body := strings.concatenate({strings.join({
+		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always verify migrations before deploy"}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`,
+	}, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(tool_tr, transmute([]u8)tool_body)
+
+	s := Open_Session{id = 88, project_id = 99, cwd = "/work/deckhand", pi_session_id = "cl-tool-1", agent = .Claude}
+	append(&s.tabs, Tab{id = 880, kind = Claude_Tab{session_id = "cl-tool-1", harness = .Claude}})
+	append(&state.open_sessions, s)
+	append(&state.claude_history, Claude_Record{
+		id         = "cl-tool-1",
+		cwd        = "/work/deckhand",
+		project    = "/work/deckhand",
+		transcript = strings.clone(tool_tr, runtime.heap_allocator()),
+		harness    = .Claude,
+	})
+	defer {
+		for &os_s in state.open_sessions do delete(os_s.tabs)
+		delete(state.open_sessions)
+		state.open_sessions = nil
+		for r in state.claude_history do delete(r.transcript, runtime.heap_allocator())
+		delete(state.claude_history)
+		state.claude_history = nil
+	}
+
+	t0 := time.now()
+	emit_event(Prompt_Submitted_Event{session_id = 88, tab_id = 880, harness = "claude", title = "fix", ts = t0})
+	emit_event(Turn_Finished_Event{session_id = 88, tab_id = 880, harness = "claude", status = "idle", ts = t0})
+	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
+	testing.expect_value(t, one_turn_calls, 1)
+
+	// 4. Schema v6 transcript_fts repeated-prompt check finds prior-session repeats and excludes current transcript!
+	db_path := memory_db_path(context.temp_allocator)
+	db, oerr := memory_open_db(db_path)
+	if !testing.expectf(t, oerr == "", "open v6 memory db: %s", oerr) do return
+	defer sq.close(db)
+
+	prior_path := "/tmp/prior-session.jsonl"
+	cur_path := "/tmp/current-session.jsonl"
+	ins_chunk :: proc(db: ^sq.DB, cid, spath, body: string) {
+		st, _ := sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1, ?2, 'transcript', 'claude', '', '', '/work/deckhand', '2026-04-01', 't', 1, 1, ?3)")
+		if st != nil {
+			sq.bind_text(st, 1, cid)
+			sq.bind_text(st, 2, spath)
+			sq.bind_text(st, 3, body)
+			sq.step(st)
+			sq.finalize(st)
+		}
+		rid := sq.last_insert_rowid(db)
+		fst, _ := sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, 't', ?2)")
+		if fst != nil {
+			sq.bind_int64(fst, 1, rid)
+			sq.bind_text(fst, 2, body)
+			sq.step(fst)
+			sq.finalize(fst)
+		}
+	}
+	ins_chunk(db, "mem_prior_0001", prior_path, "User: Remember to run xenon_migration_verifier before releasing builds")
+	ins_chunk(db, "mem_cur_0001", cur_path, "User: Unique current_only_quartz_prompt_99 in this session")
+
+	testing.expect(t, review_has_prior_transcript_match_in_db(db, "xenon_migration_verifier before releasing builds", cur_path), "must match prior session in transcript_fts")
+	testing.expect(t, !review_has_prior_transcript_match_in_db(db, "xenon_migration_verifier before releasing builds", prior_path), "must exclude current transcript path")
+	testing.expect(t, !review_has_prior_transcript_match_in_db(db, "current_only_quartz_prompt_99 in this session", cur_path), "must NOT match self in transcript_fts")
+
+	// 5. Regression (P2): stale papercuts recorded at or before `since_ts` do NOT re-trigger incremental reviews!
+	d_pc_inc, pc_inc_err := review_build_digest_with_env(
+		"77", "pi", "/work/deckhand", pi_tr,
+		review_digest_env_capture(context.temp_allocator),
+		context.temp_allocator,
+		since_offset = 0,
+		since_ts = time.now()._nsec / 1_000_000_000 + 60,
+	)
+	testing.expect_value(t, pc_inc_err, "")
+	testing.expect_value(t, len(d_pc_inc.papercuts), 0)
+	testing.expect(t, !d_pc_inc.should_review, "stale papercut before since_ts must not re-trigger incremental review")
+
+	// 6. Regression (P2): newline-aligned watermark offset re-reads a partial trailing JSONL line once completed!
+	part_tr := fmt.tprintf("%s/partial-line.jsonl", env.claude_dir)
+	line1 := `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run checks before merging"}}` + "\n"
+	partial_line2 := `{"type":"user","message":{"role":"user","content":"Never skip`
+	_ = os.write_entire_file(part_tr, transmute([]u8)strings.concatenate({line1, partial_line2}, context.temp_allocator))
+	d_part1, p1_err := review_build_digest_with_env("p-1", "claude", "", part_tr, review_digest_env_capture(context.temp_allocator), context.temp_allocator, since_offset = 0)
+	testing.expect_value(t, p1_err, "")
+	testing.expect_value(t, d_part1.scanned_offset, i64(len(line1)))
+
+	full_line2 := `{"type":"user","message":{"role":"user","content":"Never skip boundary checks in core"}}` + "\n"
+	_ = os.write_entire_file(part_tr, transmute([]u8)strings.concatenate({line1, full_line2}, context.temp_allocator))
+	d_part2, p2_err := review_build_digest_with_env("p-2", "claude", "", part_tr, review_digest_env_capture(context.temp_allocator), context.temp_allocator, since_offset = d_part1.scanned_offset)
+	testing.expect_value(t, p2_err, "")
+	testing.expect_value(t, len(d_part2.user_messages), 1)
+	testing.expect(t, strings.contains(d_part2.user_messages[0], "Never skip boundary checks"), "completed partial line must be parsed on next incremental scan")
+	testing.expect_value(t, d_part2.scanned_offset, i64(len(line1) + len(full_line2)))
+
+	// 7. Regression (P2): review_idle_tick does ZERO core-thread digest I/O before 30m idle threshold or when Atlas is off!
+	sync_before := review_digest_sync_count_for_test()
+	t_recent := time.now()
+	review_session_record_activity(89, "claude", "/work/deckhand", tool_tr, 1, 0, now = t_recent)
+	emit_event(Turn_Finished_Event{session_id = 89, tab_id = 890, harness = "claude", status = "idle", ts = t_recent})
+	review_idle_tick(now = time.time_add(t_recent, 5 * time.Minute))
+	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
+	state.settings.atlas_learns = false
+	review_idle_tick(now = time.time_add(t_recent, 35 * time.Minute))
+	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
+	state.settings.atlas_learns = true
+}
+
+@(test)
+review_p2_round2_regressions :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+	defer {
+		review_shutdown()
+		review_launch_hook = nil
+	}
+
+	// Fake pi that records each invocation and sleeps 2s on the first call (to keep slot busy
+	// for both pending-queue and in-flight papercut tests).
+	count_file := fmt.tprintf("%s/pi-r2-calls.txt", env.root)
+	fake_pi := fmt.tprintf("%s/fake-pi-r2.sh", env.root)
+	fake_pi_src := fmt.tprintf(
+		"#!/bin/sh\nif [ ! -f %q ]; then\n  sleep 2\nfi\necho 1 >> %q\nprintf '{{\"lessons\":[],\"skills\":[]}}\\n'\n",
+		count_file, count_file,
+	)
+	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_pi_src)
+	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = fake_pi
+	review_install_jobs_launcher()
+
+	pi_call_count :: proc(path: string) -> int {
+		raw, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil do return 0
+		n := 0
+		for b in raw {
+			if b == '\n' do n += 1
+		}
+		return n
+	}
+
+	// 1 & 4. Regressions (P2 #1 + P2 #5):
+	//   - Start an in-flight async review (session 90, sleeps 2s).
+	//   - While busy, close a 1-prompt 0-tool session (session 91) -> queued with require_tool_calls=true.
+	//   - Mid-flight (at +1.1s), file a papercut for session 90 -> ts > digest_started_ts, < finished_ts.
+	//   - After session 90 finishes, drain pending queue -> session 91 must skip (0 tools), NOT spawn pi!
+	//   - Verify session 90's watermark ts < inflight papercut ts and next incremental digest captures it!
+	inflight_tr := fmt.tprintf("%s/inflight-papercut.jsonl", env.claude_dir)
+	inflight_body := strings.concatenate({
+		`{"type":"user","sessionId":"sess-inflight-90","cwd":"/work/deckhand","message":{"role":"user","content":"Always verify migrations before deploy"}}` + "\n",
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}` + "\n",
+	}, context.temp_allocator)
+	_ = os.write_entire_file(inflight_tr, transmute([]u8)inflight_body)
+
+	no_tool_tr := fmt.tprintf("%s/one-prompt-no-tools.jsonl", env.claude_dir)
+	no_tool_body := `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run unit tests before commit"}}` + "\n"
+	_ = os.write_entire_file(no_tool_tr, transmute([]u8)no_tool_body)
+
+	t0 := time.now()
+	review_session_record_activity(90, "claude", "/work/deckhand", inflight_tr, 2, 1, now = t0)
+	review_on_session_closed(90, "claude", "/work/deckhand")
+
+	// Enqueue 1-prompt 0-tool session 91 while session 90 is in flight.
+	review_session_record_activity(91, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = t0)
+	emit_event(Turn_Finished_Event{session_id = 91, tab_id = 910, harness = "claude", status = "idle", ts = t0})
+	review_on_session_closed(91, "claude", "/work/deckhand")
+
+	// Sleep 1.1s while session 90 is still in flight, then file a papercut for session 90.
+	time.sleep(1100 * time.Millisecond)
+	pc_ts := time.now()._nsec / 1_000_000_000
+	pc_res, _ := papercut_report_apply(Papercut_Report{
+		target_kind = "tool",
+		target_name = "inflight-check",
+		project     = "deckhand",
+		harness     = "claude",
+		session_id  = "sess-inflight-90",
+		what_tried  = "Ran check while review in flight",
+		expected    = "Captured next review",
+		actual      = "Filed during review",
+	}, Caller{kind = .UI})
+	testing.expectf(t, pc_res.ok, "papercut_report_apply: %s", pc_res.error)
+
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "session 90 review must finish")
+	testing.expect_value(t, pi_call_count(count_file), 1)
+
+	// Drain queued session 91 via idle tick: require_tool_calls=true must skip it (0 pi calls added).
+	review_idle_tick(now = time.time_add(t0, 1 * time.Minute))
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "queued session 91 check must finish")
+	testing.expect_value(t, pi_call_count(count_file), 1)
+
+	// Check session 90 watermark timestamp < inflight papercut ts and next incremental digest picks it up.
+	wm, wm_ok := review_watermark_get_path(review_watermarks_path(context.temp_allocator), inflight_tr, context.temp_allocator)
+	testing.expect(t, wm_ok, "completed async review must persist watermark")
+	testing.expectf(t, wm.last_reviewed_ts < pc_ts, "watermark ts (%d) must be digest_started_ts < inflight papercut ts (%d)", wm.last_reviewed_ts, pc_ts)
+
+	d_next, next_err := review_build_digest_with_env(
+		"90", "claude", "/work/deckhand", inflight_tr,
+		review_digest_env_capture(context.temp_allocator),
+		context.temp_allocator,
+		since_offset = wm.last_byte_offset,
+		since_ts = wm.last_reviewed_ts,
+	)
+	testing.expect_value(t, next_err, "")
+	testing.expect_value(t, len(d_next.papercuts), 1)
+	testing.expect(t, d_next.should_review, "papercut filed while review was in flight must trigger next incremental review")
+
+	// 2. Regression (P2 #2): async dispatch of a 1-prompt `require_tool_calls` check must NOT set tr.reviewed=true
+	// before the worker checks d.tool_calls; if it skips (0 tools), a later 2nd prompt + close MUST still trigger!
+	review_session_record_activity(92, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = t0)
+	emit_event(Turn_Finished_Event{session_id = 92, tab_id = 920, harness = "claude", status = "idle", ts = t0})
+	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "async 1-prompt check must finish")
+	testing.expect_value(t, pi_call_count(count_file), 1)
+
+	// User sends a 2nd prompt and closes session 92 -> must now trigger review (spawns pi -> count becomes 2)!
+	review_session_record_activity(92, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = time.time_add(t0, 32 * time.Minute))
+	review_on_session_closed(92, "claude", "/work/deckhand")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "2nd-prompt close review must finish")
+	testing.expect_value(t, pi_call_count(count_file), 2)
+
+	// 3. Regression (P2 #3): incremental scan on a >64 KiB metadata-heavy Claude transcript must not let
+	// a later `entrypoint:"sdk-ts"` delta line drop an already-watermarked human session!
+	big_hdr_tr := fmt.tprintf("%s/big-header-claude.jsonl", env.claude_dir)
+	hb := strings.builder_make(context.temp_allocator)
+	pad := strings.repeat("x", 1024, context.temp_allocator)
+	for _ in 0 ..< 70 {
+		fmt.sbprintf(&hb, `{{"type":"progress","cwd":"/work/deckhand","data":%q}}`+"\n", pad)
+	}
+	strings.write_string(&hb, `{"type":"user","entrypoint":"cli","cwd":"/work/deckhand","message":{"role":"user","content":"Initial human prompt"}}`+"\n")
+	prefix_bytes := strings.builder_len(hb)
+	strings.write_string(&hb, `{"type":"user","entrypoint":"sdk-ts","cwd":"/work/deckhand","message":{"role":"user","content":"<pi_subagents_notice>done</pi_subagents_notice>"}}`+"\n")
+	strings.write_string(&hb, `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Never skip boundary checks before committing"}}`+"\n")
+	_ = os.write_entire_file(big_hdr_tr, transmute([]u8)strings.to_string(hb))
+
+	d_inc, inc_err := review_build_digest_with_env(
+		"inc-big-hdr", "claude", "/work/deckhand", big_hdr_tr,
+		review_digest_env_capture(context.temp_allocator),
+		context.temp_allocator,
+		since_offset = i64(prefix_bytes),
+	)
+	testing.expect_value(t, inc_err, "")
+	testing.expect(t, d_inc.should_review, "already-watermarked human session with >64 KiB header must not be dropped by sdk-ts delta line")
+	testing.expect_value(t, len(d_inc.user_messages), 1)
 }

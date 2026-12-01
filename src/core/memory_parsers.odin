@@ -28,6 +28,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
+import "../zstd"
 
 // Per-session directly observable counters stored in memory-index.db's session_stats table.
 // Zero prompt or tool output text is ever stored here.
@@ -88,8 +89,14 @@ stats_acc_init :: proc(acc: ^Session_Stats_Acc, alloc: runtime.Allocator) {
 	acc.failed_sigs = make(map[string]bool, 16, alloc)
 }
 
+@(private = "package")
+transcript_is_synthetic_model :: proc(raw: string) -> bool {
+	return strings.equal_fold(strings.trim_space(raw), "<synthetic>")
+}
+
 @(private = "file")
 stats_record_model :: proc(acc: ^Session_Stats_Acc, raw_model: string, alloc: runtime.Allocator) {
+	if transcript_is_synthetic_model(raw_model) do return
 	norm := scope_normalize_model(raw_model, alloc)
 	if norm != "" {
 		acc.model = norm
@@ -329,7 +336,7 @@ stats_finalize :: proc(acc: ^Session_Stats_Acc, harness, proj_path, title: strin
 	if ts <= 0 && file_mtime_ns > 0 {
 		ts = file_mtime_ns / 1_000_000_000
 	}
-	proj_root := proj_path != "" ? scope_canonical_project(proj_path, alloc) : ""
+	proj_root := proj_path != "" ? scope_canonical_repo_root(proj_path, alloc) : ""
 	return Session_Stats_Row{
 		valid                     = true,
 		harness                   = harness,
@@ -345,6 +352,171 @@ stats_finalize :: proc(acc: ^Session_Stats_Acc, harness, proj_path, title: strin
 		repeated_prompts          = acc.repeated_prompts,
 		papercut_count            = 0,
 	}
+}
+
+// Bounded streaming zstd decompressor for an already-opened regular FD (O_NOFOLLOW).
+// Refuses frames requesting a window > 2^CODEX_ZST_WINDOW_LOG_MAX, rejects corrupt/truncated frames,
+// and caps both compressed bytes read (max_in_bytes) and decompressed bytes produced (max_out_bytes).
+// When header_cap > 0 && tail_cap > 0 && hard_out_cap > max_out_bytes, oversized valid streams
+// keep complete leading header lines + a line-aligned rolling tail up to hard_out_cap.
+@(private = "package")
+memory_read_codex_zst_fd_bounded :: proc(
+	fd: posix.FD,
+	max_in_bytes: i64,
+	max_out_bytes: i64,
+	allocator := context.temp_allocator,
+	header_cap: i64 = 0,
+	tail_cap: i64 = 0,
+	hard_out_cap: i64 = 0,
+) -> (data: []u8, ok: bool) {
+	if max_in_bytes <= 0 || max_out_bytes <= 0 do return nil, false
+	d := zstd.dctx_create()
+	if d == nil do return nil, false
+	defer zstd.dctx_free(d)
+	if zstd.is_error(zstd.dctx_set_parameter(d, zstd.D_WINDOW_LOG_MAX, CODEX_ZST_WINDOW_LOG_MAX)) != 0 {
+		return nil, false
+	}
+
+	allow_oversized := header_cap > 0 && tail_cap > 0 && hard_out_cap > max_out_bytes
+	eff_hard_out := allow_oversized ? hard_out_cap : max_out_bytes
+
+	in_buf: [CODEX_ZST_READ]u8
+	out_chunk: [32 * 1024]u8
+
+	buf := make([dynamic]u8, 0, int(min(max_out_bytes, i64(64 * 1024))), allocator)
+	oversized := false
+	header_buf := make([dynamic]u8, 0, 0, context.temp_allocator)
+	tail_buf := make([dynamic]u8, 0, 0, context.temp_allocator)
+
+	total_in: i64 = 0
+	total_out: i64 = 0
+	last_r: uint = 0
+	saw_any := false
+
+	for {
+		n := posix.read(fd, raw_data(in_buf[:]), len(in_buf))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			delete(buf)
+			return nil, false
+		}
+		if n == 0 do break
+		saw_any = true
+		if total_in + i64(n) > max_in_bytes {
+			delete(buf)
+			return nil, false
+		}
+		total_in += i64(n)
+
+		input := zstd.In_Buffer{raw_data(in_buf[:]), uint(n), 0}
+		for input.pos < input.size {
+			output := zstd.Out_Buffer{raw_data(out_chunk[:]), len(out_chunk), 0}
+			before_in, before_out := input.pos, output.pos
+			r := zstd.decompress_stream(d, &output, &input)
+			if zstd.is_error(r) != 0 {
+				delete(buf)
+				return nil, false
+			}
+			last_r = r
+			if output.pos > 0 {
+				piece := out_chunk[:output.pos]
+				if total_out + i64(len(piece)) > eff_hard_out {
+					delete(buf)
+					return nil, false
+				}
+				total_out += i64(len(piece))
+
+				if !oversized {
+					if i64(len(buf)) + i64(len(piece)) <= max_out_bytes {
+						append(&buf, ..piece)
+					} else if allow_oversized {
+						oversized = true
+						// Preserve leading header_cap bytes (complete lines) and rolling tail_cap bytes.
+						h_take := int(min(i64(len(buf)), header_cap))
+						append(&header_buf, ..buf[:h_take])
+						t_keep := int(min(i64(len(buf)), tail_cap))
+						if t_keep > 0 {
+							append(&tail_buf, ..buf[len(buf) - t_keep:])
+						}
+						clear(&buf)
+						append(&tail_buf, ..piece)
+						if i64(len(tail_buf)) > tail_cap * 2 {
+							drop := len(tail_buf) - int(tail_cap)
+							copy(tail_buf[:], tail_buf[drop:])
+							resize(&tail_buf, int(tail_cap))
+						}
+					} else {
+						delete(buf)
+						return nil, false
+					}
+				} else {
+					append(&tail_buf, ..piece)
+					if i64(len(tail_buf)) > tail_cap * 2 {
+						drop := len(tail_buf) - int(tail_cap)
+						copy(tail_buf[:], tail_buf[drop:])
+						resize(&tail_buf, int(tail_cap))
+					}
+				}
+			}
+			if input.pos == before_in && output.pos == before_out {
+				delete(buf)
+				return nil, false
+			}
+		}
+	}
+
+	if saw_any && last_r != 0 {
+		delete(buf)
+		return nil, false
+	}
+
+	if !oversized {
+		return buf[:], true
+	}
+
+	// Trim header to last complete newline and tail to first complete newline after trim.
+	header_len := 0
+	for i := len(header_buf) - 1; i >= 0; i -= 1 {
+		if header_buf[i] == '\n' {
+			header_len = i + 1
+			break
+		}
+	}
+	t_start := len(tail_buf) > int(tail_cap) ? len(tail_buf) - int(tail_cap) : 0
+	tail_raw := tail_buf[t_start:]
+	tail_slice: []u8
+	for i in 0 ..< len(tail_raw) {
+		if tail_raw[i] == '\n' {
+			if i + 1 < len(tail_raw) do tail_slice = tail_raw[i + 1:]
+			break
+		}
+	}
+	if header_len > 0 do append(&buf, ..header_buf[:header_len])
+	if len(tail_slice) > 0 do append(&buf, ..tail_slice)
+	return buf[:], true
+}
+
+// Opens path safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG, optional root/cred checks)
+// and decompresses a zstd-compressed Codex rollout within strict input/output byte caps.
+@(private = "package")
+memory_read_codex_zst_bounded :: proc(
+	path: string,
+	max_in_bytes: i64,
+	max_out_bytes: i64,
+	check_cred := true,
+	has_cred_snapshot := false,
+	cred_ids: []Cred_Id = nil,
+	expect_root_real := "",
+	allocator := context.temp_allocator,
+) -> (data: []u8, stamp: Disk_Stamp, ok: bool) {
+	fd, st, open_ok := memory_open_regular_fd(path, check_cred, has_cred_snapshot, cred_ids, expect_root_real)
+	if !open_ok do return nil, {}, false
+	defer posix.close(fd)
+	if st.size == 0 do return nil, st, true
+	if st.size > max_in_bytes do return nil, {}, false
+	dec, dok := memory_read_codex_zst_fd_bounded(fd, max_in_bytes, max_out_bytes, allocator)
+	if !dok do return nil, {}, false
+	return dec, st, true
 }
 
 // Streams a transcript file line-by-line with bounded memory:
@@ -426,6 +598,111 @@ memory_stream_transcript_lines :: proc(
 		context.temp_allocator = line_alloc
 		defer context.temp_allocator = prev_temp
 		return on_line(user_data, s, collect_turns, line_alloc)
+	}
+
+	if strings.has_suffix(strings.to_lower(src.path, context.temp_allocator), ".jsonl.zst") {
+		d := zstd.dctx_create()
+		if d == nil do return {}, false, false
+		defer zstd.dctx_free(d)
+		if zstd.is_error(zstd.dctx_set_parameter(d, zstd.D_WINDOW_LOG_MAX, CODEX_ZST_WINDOW_LOG_MAX)) != 0 {
+			return {}, false, false
+		}
+		in_buf: [CODEX_ZST_READ]u8
+		out_chunk: [32 * 1024]u8
+		total_in: i64 = 0
+		total_out: i64 = 0
+		last_r: uint = 0
+		saw_any := false
+		cap_reached := false
+		collect_turns = true
+		for keep_going {
+			in_rem := max_stream - total_in
+			if in_rem <= 0 {
+				cap_reached = true
+				collect_turns = false
+				keep_going = false
+				break
+			}
+			want_in := int(min(i64(len(in_buf)), in_rem))
+			n := posix.read(fd, raw_data(in_buf[:]), uint(want_in))
+			if n < 0 {
+				if posix.errno() == .EINTR do continue
+				return {}, false, false
+			}
+			if n == 0 do break
+			saw_any = true
+			total_in += i64(n)
+
+			input := zstd.In_Buffer{raw_data(in_buf[:]), uint(n), 0}
+			for input.pos < input.size && keep_going {
+				output := zstd.Out_Buffer{raw_data(out_chunk[:]), len(out_chunk), 0}
+				before_in, before_out := input.pos, output.pos
+				r := zstd.decompress_stream(d, &output, &input)
+				if zstd.is_error(r) != 0 do return {}, false, false
+				last_r = r
+				if output.pos > 0 {
+					rem := max_stream - total_out
+					if rem <= 0 {
+						cap_reached = true
+						collect_turns = false
+						keep_going = false
+						break
+					}
+					take := int(min(i64(output.pos), rem))
+					hit_cap_now := i64(output.pos) > rem
+					total_out += i64(take)
+					if total_out > max_fts {
+						collect_turns = false
+					}
+					data := out_chunk[:take]
+					off := 0
+					for off < len(data) && keep_going {
+						nl := -1
+						for i in off ..< len(data) {
+							if data[i] == '\n' {
+								nl = i
+								break
+							}
+						}
+						if nl < 0 {
+							if !line_overflow {
+								if len(line_buf) + (len(data) - off) > CLAUDE_DISK_CHUNK {
+									line_overflow = true
+									clear(&line_buf)
+								} else {
+									append(&line_buf, ..data[off:])
+								}
+							}
+							break
+						}
+						if !line_overflow {
+							seg := data[off:nl]
+							if len(line_buf) + len(seg) > CLAUDE_DISK_CHUNK {
+								line_overflow = true
+								clear(&line_buf)
+							} else {
+								append(&line_buf, ..seg)
+							}
+						}
+						keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
+						off = nl + 1
+					}
+					if hit_cap_now {
+						cap_reached = true
+						collect_turns = false
+						keep_going = false
+						clear(&line_buf)
+						break
+					}
+				}
+				if input.pos == before_in && output.pos == before_out do return {}, false, false
+			}
+		}
+		if !cap_reached && keep_going && saw_any && last_r != 0 do return {}, false, false
+		if !cap_reached && keep_going && (len(line_buf) > 0 || line_overflow) {
+			_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
+		}
+		return read_stamp, collect_turns, true
 	}
 
 	if st.size <= max_stream {
@@ -725,17 +1002,77 @@ memory_first_line :: proc(s: string) -> string {
 	return s
 }
 
-@(private = "file")
-claude_user_boilerplate :: proc(txt: string) -> bool {
+// Unified automated-notice & boilerplate filter shared across Claude, pi, and Codex parsers,
+// review digest extraction, and pattern synthesis.
+@(private = "package")
+transcript_is_automated_notice :: proc(txt: string) -> bool {
+	t := strings.trim_space(txt)
+	if t == "" do return false
 	for pre in ([]string{
+		// Claude boilerplate
 		"<command-name>", "<command-message>", "<command-args>",
 		"<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>",
 		"<bash-input>", "<bash-stdout>", "<bash-stderr>",
 		"<system-reminder>", "<user-memory-input>", "Caveat:",
+		// Automated extension / shell / subagent / compaction notices
+		"<pi_subagents_notice", "Background shell ", "**From subagent-control**",
+		"<SYSTEM_MESSAGE>", "<CONTEXT_SUMMARY>", "<task-notification>",
+		"The conversation history before this point was compacted",
 	}) {
-		if strings.has_prefix(txt, pre) do return true
+		if strings.has_prefix(t, pre) do return true
 	}
-	return false
+	return codex_user_boilerplate(t)
+}
+
+// Stateful provenance tracker for Claude transcripts so non-human detection only looks at
+// opening real conversation lines (non-meta, non-compact, non-attachment user/assistant turns).
+// Real human CLI sessions frequently contain later `type:"attachment"` lines with `entrypoint:"sdk-ts"`;
+// those must NEVER cause a human session to be dropped. `userType` is intentionally ignored
+// (it distinguishes account types like "ant" vs "external", not human vs agent).
+@(private = "package")
+Claude_Session_Provenance :: struct {
+	decided_sc:   bool,
+	is_sidechain: bool,
+	decided_ep:   bool,
+	is_sdk_only:  bool,
+}
+
+@(private = "package")
+claude_session_check_provenance :: proc(p: ^Claude_Session_Provenance, o: json.Object) -> (stop_session: bool, skip_line: bool) {
+	if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
+		if !p.decided_sc {
+			p.decided_sc = true
+			p.is_sidechain = bool(sc)
+			if p.is_sidechain do return true, true
+		}
+		if bool(sc) do return false, true
+	}
+
+	typ, _ := o["type"].(json.String)
+	is_conv := (typ == "user" || typ == "assistant")
+	if is_conv {
+		if m, _ := o["isMeta"].(json.Boolean); m do is_conv = false
+		if m, _ := o["isCompactSummary"].(json.Boolean); m do is_conv = false
+	}
+	if is_conv {
+		if ep, has_ep := o["entrypoint"].(json.String); has_ep && string(ep) != "" {
+			if !p.decided_ep {
+				p.decided_ep = true
+				p.is_sdk_only = (string(ep) == "sdk-ts")
+			} else if p.is_sdk_only && string(ep) != "sdk-ts" {
+				p.is_sdk_only = false
+			}
+		} else if !p.decided_ep {
+			p.decided_ep = true
+			p.is_sdk_only = false
+		}
+	}
+	return false, false
+}
+
+@(private = "package")
+claude_session_is_non_human :: proc(p: Claude_Session_Provenance) -> bool {
+	return p.is_sidechain || p.is_sdk_only
 }
 
 // ---- Claude Code JSONL parser ----
@@ -755,8 +1092,7 @@ memory_chunk_claude_transcript :: proc(
 		ai_title:      string,
 		summary_title: string,
 		cwd:           string,
-		decided_sc:    bool,
-		is_sidechain:  bool,
+		prov:          Claude_Session_Provenance,
 		turns:         [dynamic]Memory_Turn,
 		turn_idx:      int,
 		acc:           Session_Stats_Acc,
@@ -786,14 +1122,9 @@ memory_chunk_claude_transcript :: proc(
 		if cwd_v, cok := o["cwd"].(json.String); cok && c.cwd == "" {
 			c.cwd = strings.clone(string(cwd_v), c.alloc)
 		}
-		if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
-			if !c.decided_sc {
-				c.decided_sc = true
-				c.is_sidechain = bool(sc)
-				if c.is_sidechain do return false // stop early on sidechain
-			}
-			if bool(sc) do return true
-		}
+		stop_sess, skip_ln := claude_session_check_provenance(&c.prov, o)
+		if stop_sess do return false
+		if skip_ln do return true
 
 		if ts, tok := o["timestamp"].(json.String); tok {
 			stats_record_ts_iso(&c.acc, string(ts))
@@ -876,7 +1207,7 @@ memory_chunk_claude_transcript :: proc(
 				stats_record_interrupt(&c.acc)
 				return true
 			}
-			if claude_user_boilerplate(txt) do return true
+			if transcript_is_automated_notice(txt) do return true
 			stats_record_user_prompt(&c.acc, txt, c.alloc)
 			if c.first_prompt == "" do c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 		}
@@ -901,7 +1232,7 @@ memory_chunk_claude_transcript :: proc(
 	if !ok do return nil, "", "", {}, {}, false
 	read_stamp = st
 
-	if ctx.is_sidechain do return nil, "", "", read_stamp, {}, true
+	if claude_session_is_non_human(ctx.prov) do return nil, "", "", read_stamp, {}, true
 
 	raw_title := ctx.custom_title
 	if raw_title == "" do raw_title = ctx.first_prompt
@@ -1062,6 +1393,7 @@ memory_chunk_pi_transcript :: proc(
 						stats_record_interrupt(&c.acc)
 						return true
 					}
+					if transcript_is_automated_notice(txt) do return true
 					stats_record_user_prompt(&c.acc, txt, c.alloc)
 					if c.first_prompt == "" {
 						c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
@@ -1149,7 +1481,7 @@ codex_user_boilerplate :: proc(txt: string) -> bool {
 	return false
 }
 
-// Indexes plain `.jsonl` Codex rollouts (compressed `.jsonl.zst` rollouts are not indexed).
+// Indexes both plain `.jsonl` and zstd-compressed `.jsonl.zst` Codex rollouts.
 @(private = "package")
 memory_chunk_codex_transcript :: proc(
 	src: Memory_Source,
@@ -1314,7 +1646,7 @@ memory_chunk_codex_transcript :: proc(
 						stats_record_interrupt(&c.acc)
 						return true
 					}
-					if codex_user_boilerplate(txt) do return true
+					if transcript_is_automated_notice(txt) do return true
 				}
 
 				ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
@@ -1353,7 +1685,7 @@ memory_chunk_codex_transcript :: proc(
 					stats_record_interrupt(&c.acc)
 					return true
 				}
-				if codex_user_boilerplate(txt) do return true
+				if transcript_is_automated_notice(txt) do return true
 			}
 
 			ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)

@@ -47,8 +47,9 @@ EXPOSURE_DEFAULT_HOLDOUT_PCT :: 15
 EXPOSURE_ATTRIBUTION_MAX_ENTRIES :: 2048
 EXPOSURE_ATTRIBUTION_MAX_SESSIONS_PER_ENTRY :: 512
 
-// Overridable in tests to exercise rotation deterministically without writing 2 MiB.
+// Overridable in tests to exercise rotation & attribution cap deterministically.
 exposure_log_max_bytes: i64 = EXPOSURE_LOG_MAX_BYTES
+exposure_attribution_max_entries: int = EXPOSURE_ATTRIBUTION_MAX_ENTRIES
 
 Exposure_Stat :: struct {
 	hits:    int,
@@ -156,6 +157,7 @@ exposure_log_reset :: proc(dir_override := "") {
 	delete(exposure_log_dir_override, heap)
 	exposure_log_dir_override = dir_override != "" ? strings.clone(strings.trim_right(dir_override, "/"), heap) : ""
 	exposure_log_max_bytes = EXPOSURE_LOG_MAX_BYTES
+	exposure_attribution_max_entries = EXPOSURE_ATTRIBUTION_MAX_ENTRIES
 	exposure_cache_clear_locked()
 	exposure_cache.disk_reads = 0
 	exposure_cache.gen += 1
@@ -555,8 +557,8 @@ exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_l
 }
 
 // Appends one privacy-safe exposure record to <data_dir>/metrics/memory-exposures.jsonl.
-// Records ONLY structured metadata (zero prompt text; raw session_key is hashed to 16-hex
-// session_hash before writing and never stored raw).
+// Records ONLY structured metadata {ts, id, kind, session_hash, holdout, harness, project_root, trigger}
+// — zero prompt text and zero raw session_id / session_key (always hashed to 16-hex SHA-256).
 exposure_log_record :: proc(
 	id, kind, session_id, harness, project_root, trigger: string,
 	now_ts: i64 = 0,
@@ -568,13 +570,12 @@ exposure_log_record :: proc(
 
 	clean_id := exposure_sanitize_field(id, EXPOSURE_ID_MAX_BYTES)
 	if clean_id == "" do return false
-	// Privacy invariant: when session_key is provided, NEVER write raw session_key or session_id
-	// to JSONL; only persist its 16-hex SHA-256 session_hash. When session_key is omitted
-	// (legacy callers), preserve sanitized session_id for backward compatibility while still
-	// populating session_hash for attribution.
+	// Privacy invariant: NEVER write raw session_key or session_id to JSONL; always hash to
+	// 16-hex SHA-256 session_hash before persisting (old JSONL lines with session_id remain
+	// readable on load via exposure_parse_session_hash for backward compatibility).
 	trimmed_key := strings.trim_space(session_key)
-	clean_sess := trimmed_key != "" ? "" : exposure_sanitize_field(session_id, EXPOSURE_SESSION_MAX_BYTES)
-	sess_hash := exposure_session_hash(trimmed_key != "" ? trimmed_key : clean_sess, context.temp_allocator)
+	raw_sess := trimmed_key != "" ? trimmed_key : strings.trim_space(session_id)
+	sess_hash := exposure_session_hash(raw_sess, context.temp_allocator)
 	clean_harness := exposure_sanitize_field(strings.to_lower(strings.trim_space(harness), context.temp_allocator), EXPOSURE_HARNESS_MAX_BYTES)
 	clean_proj := exposure_sanitize_field(project_root, EXPOSURE_PROJECT_MAX_BYTES)
 	clean_trig := exposure_sanitize_field(strings.to_lower(strings.trim_space(trigger), context.temp_allocator), EXPOSURE_TRIGGER_MAX_BYTES)
@@ -586,7 +587,6 @@ exposure_log_record :: proc(
 	fmt.sbprintf(&b, `{{"ts":%d,"id":`, ts)
 	json_quote(&b, clean_id)
 	strings.write_string(&b, `,"kind":`); json_quote(&b, k)
-	strings.write_string(&b, `,"session_id":`); json_quote(&b, clean_sess)
 	strings.write_string(&b, `,"session_hash":`); json_quote(&b, sess_hash)
 	fmt.sbprintf(&b, `,"holdout":%v`, holdout)
 	strings.write_string(&b, `,"harness":`); json_quote(&b, clean_harness)
@@ -793,28 +793,30 @@ exposure_log_stats :: proc(
 // Bounded attribution snapshot mapping each entry ID to its distinct exposed and holdout
 // session_hash sets over the last `window_days` (default 60d).
 // Strictly reads from the hydrated in-memory exposure_cache (zero extra disk reads when warm).
-// Exposed and holdout sets are kept strictly disjoint per entry (if a session hash ever appeared
-// in both arms for the same entry, exposed wins).
+// Admits entries in reverse chronological order (newest first) when hitting the entry cap so
+// active memories are prioritized, keeps exposed/holdout sets strictly disjoint per entry, and
+// reports `window_truncated = true` when compaction/cap trimmed part of the requested window.
 exposure_log_attribution_snapshot :: proc(
 	window_days: int = 60,
 	now_ts: i64 = 0,
 	allocator := context.temp_allocator,
-) -> map[string]Exposure_Attribution {
-	out := make(map[string]Exposure_Attribution, 16, allocator)
+) -> (out: map[string]Exposure_Attribution, window_truncated: bool) {
+	out = make(map[string]Exposure_Attribution, 16, allocator)
 
 	sync.lock(&exposure_log_mu)
 	defer sync.unlock(&exposure_log_mu)
 
 	mdir_raw := exposure_log_dir_locked(context.temp_allocator)
-	if mdir_raw == "" || memory_is_symlink_path(mdir_raw) || !os.is_dir(mdir_raw) do return out
+	if mdir_raw == "" || memory_is_symlink_path(mdir_raw) || !os.is_dir(mdir_raw) do return out, false
 	real_mdir := fs_real(mdir_raw)
 	if real_mdir == "" do real_mdir = mdir_raw
-	if memory_is_symlink_path(fmt.tprintf("%s/%s", real_mdir, EXPOSURE_LOG_FILENAME)) do return out
+	if memory_is_symlink_path(fmt.tprintf("%s/%s", real_mdir, EXPOSURE_LOG_FILENAME)) do return out, false
 
 	exposure_cache_ensure_loaded_locked(real_mdir)
 
 	now := now_ts > 0 ? now_ts : time.time_to_unix(time.now())
 	cutoff := window_days > 0 ? now - i64(window_days) * 86400 : 0
+	max_entries := exposure_attribution_max_entries > 0 ? exposure_attribution_max_entries : EXPOSURE_ATTRIBUTION_MAX_ENTRIES
 
 	Arm_Sets :: struct {
 		exposed: map[string]bool,
@@ -822,13 +824,18 @@ exposure_log_attribution_snapshot :: proc(
 	}
 	acc := make(map[string]Arm_Sets, 16, context.temp_allocator)
 
-	for ev in exposure_cache.recent_events {
+	oldest_retained_ts: i64 = 0
+	for idx := len(exposure_cache.recent_events) - 1; idx >= 0; idx -= 1 {
+		ev := exposure_cache.recent_events[idx]
+		if ev.ts > 0 && (oldest_retained_ts == 0 || ev.ts < oldest_retained_ts) {
+			oldest_retained_ts = ev.ts
+		}
 		if window_days > 0 && ev.ts < cutoff do continue
 		if ev.id == "" || ev.session_hash == "" do continue
 
 		sets, has := acc[ev.id]
 		if !has {
-			if len(acc) >= EXPOSURE_ATTRIBUTION_MAX_ENTRIES do continue
+			if len(acc) >= max_entries do continue
 			sets = Arm_Sets{
 				exposed = make(map[string]bool, 8, context.temp_allocator),
 				holdout = make(map[string]bool, 4, context.temp_allocator),
@@ -845,6 +852,14 @@ exposure_log_attribution_snapshot :: proc(
 			delete_key(&sets.holdout, ev.session_hash)
 		}
 		acc[ev.id] = sets
+	}
+
+	if window_days > 0 && exposure_cache.first_log_ts > 0 {
+		if oldest_retained_ts > 0 && oldest_retained_ts > cutoff && exposure_cache.first_log_ts < oldest_retained_ts {
+			window_truncated = true
+		} else if oldest_retained_ts == 0 && len(exposure_cache.last_seen) > 0 && exposure_cache.first_log_ts < now {
+			window_truncated = true
+		}
 	}
 
 	for id, sets in acc {
@@ -865,5 +880,5 @@ exposure_log_attribution_snapshot :: proc(
 			holdout_sessions = hold_list,
 		}
 	}
-	return out
+	return out, window_truncated
 }

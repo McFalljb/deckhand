@@ -33,6 +33,9 @@ import jg "../jsonguard"
 
 NATIVE_MEMORY_EVIDENCE_FILENAME :: "native-memory-evidence.json"
 NATIVE_MEMORY_MAX_FILES :: 64
+NATIVE_MEMORY_MAX_CLAUDE_FILES :: 48
+NATIVE_MEMORY_MAX_CODEX_FILES :: 16
+#assert(NATIVE_MEMORY_MAX_CLAUDE_FILES + NATIVE_MEMORY_MAX_CODEX_FILES == NATIVE_MEMORY_MAX_FILES)
 NATIVE_MEMORY_MAX_FILE_BYTES :: 64 * 1024
 NATIVE_MEMORY_MAX_ITEMS :: 200
 NATIVE_MEMORY_ITEM_MIN_BYTES :: 16
@@ -40,6 +43,7 @@ NATIVE_MEMORY_ITEM_MAX_BYTES :: 300
 NATIVE_MEMORY_DEDUP_JACCARD :: 0.70
 NATIVE_MEMORY_EVIDENCE_MAX_BYTES :: 256 * 1024
 NATIVE_MEMORY_MAX_DIR_ENTRIES :: 1024
+NATIVE_MEMORY_BARE_TOKEN_MIN_BYTES :: 40
 
 Native_Memory_Item :: struct {
 	source:      string, // "claude" | "codex"
@@ -129,29 +133,37 @@ native_mem_sanitize_filename :: proc(name: string, allocator := context.temp_all
 }
 
 @(private = "file")
-native_mem_token_jaccard :: proc(a, b: []string) -> f64 {
+native_mem_tokens_to_set :: proc(toks: []string, allocator := context.temp_allocator) -> map[string]bool {
+	s := make(map[string]bool, len(toks), allocator)
+	for tok in toks do s[tok] = true
+	return s
+}
+
+@(private = "file")
+native_mem_set_jaccard :: proc(a, b: map[string]bool) -> f64 {
 	if len(a) == 0 || len(b) == 0 do return 0.0
-	set_a := make(map[string]bool, len(a), context.temp_allocator)
-	for tok in a do set_a[tok] = true
-	set_b := make(map[string]bool, len(b), context.temp_allocator)
-	for tok in b do set_b[tok] = true
-	shared := 0
-	for tok in set_a {
-		if set_b[tok] do shared += 1
+	small, big := a, b
+	if len(b) < len(a) {
+		small, big = b, a
 	}
-	union_n := len(set_a) + len(set_b) - shared
+	shared := 0
+	for tok in small {
+		if big[tok] do shared += 1
+	}
+	union_n := len(a) + len(b) - shared
 	if union_n <= 0 do return 0.0
 	return f64(shared) / f64(union_n)
 }
 
 @(private = "file")
 Native_Mem_Deckhand_Line :: struct {
-	norm:   string,
-	tokens: []string,
+	norm:    string,
+	tok_set: map[string]bool,
 }
 
 // Strictly read-only load of existing Deckhand Loaded (USER.md, MEMORY.md) and Recall (recall/*.md)
-// entries for Jaccard deduplication. NEVER creates directories or modifies memory files.
+// entries pre-tokenized into sets for zero-allocation inner-loop Jaccard deduplication.
+// NEVER creates directories or modifies memory files.
 @(private = "file")
 native_mem_load_deckhand_lines :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Mem_Deckhand_Line {
 	out := make([dynamic]Native_Mem_Deckhand_Line, 0, 32, allocator)
@@ -185,10 +197,57 @@ native_mem_load_deckhand_lines :: proc(allocator := context.temp_allocator) -> [
 			if len(norm) < 8 do continue
 			toks := rule_tokenize(norm, drop_stop = true, allocator = allocator)
 			if len(toks) == 0 do continue
-			append(&out, Native_Mem_Deckhand_Line{norm = norm, tokens = toks})
+			append(&out, Native_Mem_Deckhand_Line{
+				norm    = norm,
+				tok_set = native_mem_tokens_to_set(toks, allocator),
+			})
 		}
 	}
 	return out
+}
+
+@(private = "file")
+NATIVE_SECRET_KEY_HEADERS := [?]string{
+	"token:",
+	"api_key:",
+	"apikey:",
+	"password:",
+	"passwd:",
+	"secret:",
+	"private_key:",
+	"authorization:",
+	"credential:",
+	"bearer:",
+}
+
+@(private = "file")
+native_mem_ends_with_secret_header :: proc(s: string) -> bool {
+	low := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	if low == "" || !strings.has_suffix(low, ":") do return false
+	for hdr in NATIVE_SECRET_KEY_HEADERS {
+		if strings.has_suffix(low, hdr) {
+			if len(low) == len(hdr) do return true
+			prev := low[len(low) - len(hdr) - 1]
+			is_alnum := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
+			if !is_alnum do return true
+		}
+	}
+	return false
+}
+
+// Detects high-entropy bare base64/hex/JWT-style token lines (>= 40 contiguous [A-Za-z0-9+/=_-]
+// bytes with zero whitespace) so unfenced secret values are never imported as evidence.
+@(private = "file")
+native_mem_is_bare_secret_token :: proc(s: string) -> bool {
+	t := strings.trim_space(s)
+	if len(t) < NATIVE_MEMORY_BARE_TOKEN_MIN_BYTES do return false
+	for i in 0 ..< len(t) {
+		c := t[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '+' || c == '/' || c == '=' || c == '_' || c == '-'
+		if !ok do return false
+	}
+	return true
 }
 
 @(private = "file")
@@ -252,21 +311,24 @@ native_mem_read_regular_fd :: proc(fd: posix.FD, allocator := context.temp_alloc
 @(private = "file")
 Native_Mem_Scan_Ctx :: struct {
 	existing:       []Native_Mem_Deckhand_Line,
-	accepted_toks:  [dynamic][]string,
+	accepted_sets:  [dynamic]map[string]bool,
 	accepted_norms: map[string]bool,
-	files_scanned:  int,
 	res:            ^Native_Memory_Scan_Result,
 	allocator:      runtime.Allocator,
 }
 
 @(private = "file")
 native_mem_extract_from_markdown :: proc(ctx: ^Native_Mem_Scan_Ctx, source, file_label, raw: string) {
-	if raw == "" do return
+	if raw == "" || len(ctx.res.items) >= NATIVE_MEMORY_MAX_ITEMS do return
 	lines := strings.split_lines(raw, context.temp_allocator)
 	in_frontmatter := false
 	in_fence := false
+	in_pem := false
+	in_html_comment := false
+	skip_next_secret_value := false
 
 	for ln, idx in lines {
+		if len(ctx.res.items) >= NATIVE_MEMORY_MAX_ITEMS do break
 		t := strings.trim_space(ln)
 		if idx == 0 && t == "---" {
 			in_frontmatter = true
@@ -282,16 +344,74 @@ native_mem_extract_from_markdown :: proc(ctx: ^Native_Mem_Scan_Ctx, source, file
 			in_fence = !in_fence
 			continue
 		}
-		if in_fence || t == "" do continue
-		if strings.has_prefix(t, "#") || strings.has_prefix(t, ">") || strings.has_prefix(t, "|") || native_mem_is_hr(t) {
+		if in_fence do continue
+
+		// Multi-line PEM block guard: skip from -----BEGIN through -----END (inclusive).
+		up := strings.to_upper(t, context.temp_allocator)
+		if in_pem {
+			if strings.contains(up, "-----END") {
+				in_pem = false
+			}
 			continue
 		}
-		if strings.has_prefix(t, "<!--") && strings.has_suffix(t, "-->") {
+		if strings.contains(up, "-----BEGIN") {
+			ctx.res.summary.skipped_unsafe += 1
+			if !strings.contains(up, "-----END") {
+				in_pem = true
+			}
+			continue
+		}
+
+		// Multi-line HTML comment guard: skip from <!-- through --> (inclusive).
+		if in_html_comment {
+			if strings.contains(t, "-->") {
+				in_html_comment = false
+			}
+			continue
+		}
+		if strings.contains(t, "<!--") {
+			ctx.res.summary.skipped_unsafe += 1
+			open_ix := strings.last_index(t, "<!--")
+			close_ix := strings.last_index(t, "-->")
+			if close_ix < open_ix {
+				in_html_comment = true
+			}
+			continue
+		}
+
+		if t == "" do continue
+
+		// Skip the next non-empty line following a secret-key header (e.g. `token:\n<value>`).
+		if skip_next_secret_value {
+			skip_next_secret_value = false
+			ctx.res.summary.skipped_unsafe += 1
+			continue
+		}
+
+		// Skip 4-space / tab indented Markdown code blocks.
+		if strings.has_prefix(ln, "    ") || strings.has_prefix(ln, "\t") {
+			continue
+		}
+
+		if strings.has_prefix(t, "#") || strings.has_prefix(t, ">") || strings.has_prefix(t, "|") || native_mem_is_hr(t) {
 			continue
 		}
 
 		raw_item := native_mem_strip_bullet(t)
 		if raw_item == "" do continue
+
+		// Secret-key header line (e.g. "api_key:", "token:", "password:"): skip this line AND next non-empty line.
+		if native_mem_ends_with_secret_header(raw_item) {
+			skip_next_secret_value = true
+			ctx.res.summary.skipped_unsafe += 1
+			continue
+		}
+
+		// High-entropy bare base64/hex token line (>= 40 contiguous token chars, zero whitespace).
+		if native_mem_is_bare_secret_token(raw_item) {
+			ctx.res.summary.skipped_unsafe += 1
+			continue
+		}
 
 		// Security scan BEFORE truncation so secrets/injections past 300 chars are still caught & dropped.
 		if scan_err := memory_scan_write_text_opts(raw_item, NATIVE_MEMORY_MAX_FILE_BYTES, allow_tabs = false); scan_err != "" {
@@ -310,15 +430,19 @@ native_mem_extract_from_markdown :: proc(ctx: ^Native_Mem_Scan_Ctx, source, file
 			continue
 		}
 
+		// Enforce the 200-item cap BEFORE running dedup on excess lines.
+		if len(ctx.res.items) >= NATIVE_MEMORY_MAX_ITEMS do break
+
 		norm := rule_normalize_line(clean, context.temp_allocator)
 		if len(norm) < 8 do continue
 		toks := rule_tokenize(norm, drop_stop = true, allocator = context.temp_allocator)
 		if len(toks) == 0 do continue
+		cand_set := native_mem_tokens_to_set(toks, context.temp_allocator)
 
-		// Deduplicate against existing Deckhand Loaded (USER.md/MEMORY.md) and Recall (recall/*.md) entries.
+		// Deduplicate against pre-tokenized Deckhand Loaded (USER.md/MEMORY.md) and Recall (recall/*.md) sets.
 		covered := false
 		for ex in ctx.existing {
-			if norm == ex.norm || native_mem_token_jaccard(toks, ex.tokens) >= NATIVE_MEMORY_DEDUP_JACCARD {
+			if norm == ex.norm || native_mem_set_jaccard(cand_set, ex.tok_set) >= NATIVE_MEMORY_DEDUP_JACCARD {
 				covered = true
 				break
 			}
@@ -332,8 +456,8 @@ native_mem_extract_from_markdown :: proc(ctx: ^Native_Mem_Scan_Ctx, source, file
 		// Deduplicate against already-accepted items from this scan.
 		dup_self := norm in ctx.accepted_norms
 		if !dup_self {
-			for prev in ctx.accepted_toks {
-				if native_mem_token_jaccard(toks, prev) >= NATIVE_MEMORY_DEDUP_JACCARD {
+			for prev in ctx.accepted_sets {
+				if native_mem_set_jaccard(cand_set, prev) >= NATIVE_MEMORY_DEDUP_JACCARD {
 					dup_self = true
 					break
 				}
@@ -341,12 +465,10 @@ native_mem_extract_from_markdown :: proc(ctx: ^Native_Mem_Scan_Ctx, source, file
 		}
 		if dup_self do continue
 
-		if len(ctx.res.items) >= NATIVE_MEMORY_MAX_ITEMS do continue
-
 		ctx.res.summary.total_items += 1
 		ctx.res.summary.new_items += 1
 		ctx.accepted_norms[norm] = true
-		append(&ctx.accepted_toks, toks)
+		append(&ctx.accepted_sets, cand_set)
 		append(&ctx.res.items, Native_Memory_Item{
 			source      = strings.clone(source, ctx.allocator),
 			file_label  = strings.clone(file_label, ctx.allocator),
@@ -356,9 +478,14 @@ native_mem_extract_from_markdown :: proc(ctx: ^Native_Mem_Scan_Ctx, source, file
 	}
 }
 
-// Lists sorted entry names in an already-opened directory fd, taking ownership of dir_fd via fdopendir
-// and returning after closing it, OR keeps dir_fd open? Here we read names from an open dir_fd using
-// fdopendir and scan children via openat BEFORE closedir(d) so there is zero double-close and zero TOCTOU.
+@(private = "file")
+native_mem_source_at_cap :: proc(ctx: ^Native_Mem_Scan_Ctx, source: string) -> bool {
+	if source == "claude" do return ctx.res.summary.claude_files >= NATIVE_MEMORY_MAX_CLAUDE_FILES
+	return ctx.res.summary.codex_files >= NATIVE_MEMORY_MAX_CODEX_FILES
+}
+
+// Reads sorted .md names from an already-opened directory fd using fdopendir and scans children
+// via openat(O_NOFOLLOW) BEFORE closedir(d) so there is zero double-close and zero TOCTOU.
 @(private = "file")
 native_mem_scan_md_dir :: proc(
 	ctx: ^Native_Mem_Scan_Ctx,
@@ -387,7 +514,7 @@ native_mem_scan_md_dir :: proc(
 	slice.sort(names[:])
 
 	for name in names {
-		if ctx.files_scanned >= NATIVE_MEMORY_MAX_FILES do break
+		if native_mem_source_at_cap(ctx, source) do break
 		cname := strings.clone_to_cstring(name, context.temp_allocator)
 		ffd := posix.openat(dir_fd, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 		if ffd < 0 do continue // refuses symlinks (.ELOOP) and unreadable entries
@@ -395,7 +522,6 @@ native_mem_scan_md_dir :: proc(
 		posix.close(ffd)
 		if !rok do continue
 
-		ctx.files_scanned += 1
 		if source == "claude" {
 			ctx.res.summary.claude_files += 1
 		} else {
@@ -409,7 +535,7 @@ native_mem_scan_md_dir :: proc(
 
 @(private = "file")
 native_mem_scan_claude_root :: proc(ctx: ^Native_Mem_Scan_Ctx, claude_root: string) {
-	if claude_root == "" || ctx.files_scanned >= NATIVE_MEMORY_MAX_FILES do return
+	if claude_root == "" || native_mem_source_at_cap(ctx, "claude") do return
 	clean_root := strings.trim_right(strings.trim_space(claude_root), "/")
 	if clean_root == "" || memory_is_symlink_path(clean_root) do return
 
@@ -442,7 +568,7 @@ native_mem_scan_claude_root :: proc(ctx: ^Native_Mem_Scan_Ctx, claude_root: stri
 	slice.sort(proj_names[:])
 
 	for pname in proj_names {
-		if ctx.files_scanned >= NATIVE_MEMORY_MAX_FILES do break
+		if native_mem_source_at_cap(ctx, "claude") do break
 		cpname := strings.clone_to_cstring(pname, context.temp_allocator)
 		pdir_fd := posix.openat(proj_fd, cpname, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 		if pdir_fd < 0 do continue // refuses symlinked project dirs
@@ -458,7 +584,7 @@ native_mem_scan_claude_root :: proc(ctx: ^Native_Mem_Scan_Ctx, claude_root: stri
 
 @(private = "file")
 native_mem_scan_codex_root :: proc(ctx: ^Native_Mem_Scan_Ctx, codex_root: string) {
-	if codex_root == "" || ctx.files_scanned >= NATIVE_MEMORY_MAX_FILES do return
+	if codex_root == "" || native_mem_source_at_cap(ctx, "codex") do return
 	clean_root := strings.trim_right(strings.trim_space(codex_root), "/")
 	if clean_root == "" || memory_is_symlink_path(clean_root) do return
 
@@ -527,7 +653,7 @@ native_memory_scan_and_save :: proc(
 	existing := native_mem_load_deckhand_lines(context.temp_allocator)
 	ctx := Native_Mem_Scan_Ctx{
 		existing       = existing[:],
-		accepted_toks  = make([dynamic][]string, 0, 32, context.temp_allocator),
+		accepted_sets  = make([dynamic]map[string]bool, 0, 32, context.temp_allocator),
 		accepted_norms = make(map[string]bool, 32, context.temp_allocator),
 		res            = &res,
 		allocator      = allocator,

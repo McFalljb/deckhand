@@ -523,10 +523,10 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 	}
 
 	// Seed Recall entries in recall/lesson.md and a decayed entry in recall/fact.md, plus Loaded USER.md / MEMORY.md.
-	id_small_exp := "mem_aa000001"  // 9 exposed, 4 holdout (insufficient exposed < 10)
-	id_small_hold := "mem_aa000002" // 12 exposed, 2 holdout (insufficient holdout < 3)
-	id_neutral := "mem_aa000003"    // 10 exposed (40% bad), 4 holdout (25% bad) -> exact +15% boundary -> MUST NOT quarantine
-	id_harmful := "mem_aa000004"    // 10 exposed (60% bad), 4 holdout (25% bad) -> +35% delta -> MUST quarantine!
+	id_small_exp := "mem_aa000001"  // 19 exposed (<20), 8 holdout (insufficient exposed sample)
+	id_small_hold := "mem_aa000002" // 20 exposed, 7 holdout (<8) (insufficient holdout sample)
+	id_low_z := "mem_aa000003"      // 20 exposed (60% bad), 8 holdout (37.5% bad) -> delta=+22.5% > 15% BUT z=1.08 < 1.96 -> MUST NOT quarantine!
+	id_harmful := "mem_aa000004"    // 20 exposed (75% bad), 8 holdout (25% bad) -> delta=+50%, z=2.45 >= 1.96 -> MUST quarantine!
 	id_locked := "mem_aa000005"     // identical harmful stats, but locked -> untouched!
 	id_pinned := "mem_aa000006"     // identical harmful stats, but pinned -> untouched!
 	id_loaded := "mem_aa000007"     // identical harmful stats, in USER.md -> untouched!
@@ -538,11 +538,11 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 	lesson_raw := fmt.tprintf(
 		"- [kind:lesson v:1 src:agent] Insufficient exposed sample entry <!-- ^%s -->\n"+
 		"- [kind:lesson v:1 src:agent] Insufficient holdout sample entry <!-- ^%s -->\n"+
-		"- [kind:lesson v:1 src:agent] Neutral recall entry at exact 15pct boundary <!-- ^%s -->\n"+
+		"- [kind:lesson v:1 src:agent] Non-significant z-score recall entry <!-- ^%s -->\n"+
 		"- [kind:lesson v:1 src:agent] Harmful recall entry causing high error streaks <!-- ^%s -->\n"+
 		"- [kind:lesson v:1 src:user locked] Locked recall entry must never quarantine <!-- ^%s -->\n"+
 		"- [kind:lesson v:1 src:user pinned] Pinned recall entry must never quarantine <!-- ^%s -->\n",
-		id_small_exp, id_small_hold, id_neutral, id_harmful, id_locked, id_pinned,
+		id_small_exp, id_small_hold, id_low_z, id_harmful, id_locked, id_pinned,
 	)
 	_ = os.write_entire_file(lesson_path, transmute([]u8)lesson_raw)
 
@@ -566,8 +566,8 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 	testing.expect(t, exposure_log_record("mem_histq001", "memory", "", "pi", "/repo/a", "prompt", now - 65 * 86400, session_key = "hist-sess-0"))
 
 	// Seed session_stats rows in memory-index.db:
-	//   - 12 bad sessions (6 via max_err_streak >= 3, 6 via interrupts >= 2)
-	//   - 12 good sessions (max_err_streak = 1, interrupts = 0)
+	//   - 24 bad sessions (12 via max_err_streak >= 3, 12 via interrupts >= 2)
+	//   - 24 good sessions (max_err_streak = 1, interrupts = 0)
 	db, oerr := memory_open_db(memory_db_path())
 	if !testing.expectf(t, oerr == "", "open db: %s", oerr) do return
 	ins_q_sess :: proc(t: ^testing.T, db: ^sq.DB, path: string, ts: i64, err_s, intr: int) {
@@ -580,13 +580,13 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 		sq.bind_int64(st, 4, i64(intr))
 		testing.expect_value(t, sq.step(st), sq.DONE)
 	}
-	bad_keys: [12]string
-	good_keys: [12]string
-	for i in 0 ..< 12 {
+	bad_keys: [24]string
+	good_keys: [24]string
+	for i in 0 ..< 24 {
 		bad_keys[i] = fmt.aprintf("q-bad-uuid-%02d", i)
 		good_keys[i] = fmt.aprintf("q-good-uuid-%02d", i)
 		// Mix Pi-style `<ts>_<uuid>.jsonl` and Claude-style `<uuid>.jsonl` paths to test canonical matching!
-		if i < 6 {
+		if i < 12 {
 			ins_q_sess(t, db, fmt.tprintf("/tmp/pi/2026-04-01T00-00-00Z_%s.jsonl", bad_keys[i]), now - i64(i + 1) * 86400, 4, 0)
 		} else {
 			ins_q_sess(t, db, fmt.tprintf("/tmp/claude/%s.jsonl", bad_keys[i]), now - i64(i + 1) * 86400, 0, 2)
@@ -594,14 +594,14 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 		ins_q_sess(t, db, fmt.tprintf("/tmp/claude/%s.jsonl", good_keys[i]), now - i64(i + 1) * 86400, 1, 0)
 	}
 	defer {
-		for i in 0 ..< 12 {
+		for i in 0 ..< 24 {
 			delete(bad_keys[i])
 			delete(good_keys[i])
 		}
 	}
 	sq.close(db)
 
-	seed_arms :: proc(t: ^testing.T, id: string, now: i64, exp_bad, exp_good, hold_bad, hold_good: int, bad_keys, good_keys: ^[12]string) {
+	seed_arms :: proc(t: ^testing.T, id: string, now: i64, exp_bad, exp_good, hold_bad, hold_good: int, bad_keys, good_keys: ^[24]string) {
 		for i in 0 ..< exp_bad {
 			testing.expect(t, exposure_log_record(id, "memory", "", "pi", "/repo/a", "prompt", now - 3600, session_key = bad_keys[i], holdout = false))
 		}
@@ -609,34 +609,36 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 			testing.expect(t, exposure_log_record(id, "memory", "", "pi", "/repo/a", "prompt", now - 3600, session_key = good_keys[i], holdout = false))
 		}
 		for i in 0 ..< hold_bad {
-			testing.expect(t, exposure_log_record(id, "memory", "", "pi", "/repo/a", "prompt", now - 3600, session_key = bad_keys[11 - i], holdout = true))
+			testing.expect(t, exposure_log_record(id, "memory", "", "pi", "/repo/a", "prompt", now - 3600, session_key = bad_keys[23 - i], holdout = true))
 		}
 		for i in 0 ..< hold_good {
-			testing.expect(t, exposure_log_record(id, "memory", "", "pi", "/repo/a", "prompt", now - 3600, session_key = good_keys[11 - i], holdout = true))
+			testing.expect(t, exposure_log_record(id, "memory", "", "pi", "/repo/a", "prompt", now - 3600, session_key = good_keys[23 - i], holdout = true))
 		}
 	}
 
 	// (a) Insufficient samples:
-	seed_arms(t, id_small_exp, now, 9, 0, 0, 4, &bad_keys, &good_keys)  // 9 exposed (<10), 4 holdout
-	seed_arms(t, id_small_hold, now, 10, 2, 0, 2, &bad_keys, &good_keys) // 12 exposed, 2 holdout (<3)
-	// (b) Neutral / exact +15% boundary (4/10 = 40% exposed vs 1/4 = 25% holdout -> delta = 0.15, NOT > 0.15):
-	seed_arms(t, id_neutral, now, 4, 6, 1, 3, &bad_keys, &good_keys)
-	// (c) Clearly harmful (+35% delta: 6/10 = 60% exposed vs 1/4 = 25% holdout):
-	seed_arms(t, id_harmful, now, 6, 4, 1, 3, &bad_keys, &good_keys)
-	seed_arms(t, id_locked, now, 6, 4, 1, 3, &bad_keys, &good_keys)
-	seed_arms(t, id_pinned, now, 6, 4, 1, 3, &bad_keys, &good_keys)
-	seed_arms(t, id_loaded, now, 6, 4, 1, 3, &bad_keys, &good_keys)
+	seed_arms(t, id_small_exp, now, 19, 0, 0, 8, &bad_keys, &good_keys)  // 19 exposed (<20), 8 holdout
+	seed_arms(t, id_small_hold, now, 16, 4, 1, 6, &bad_keys, &good_keys) // 20 exposed, 7 holdout (<8)
+	// (b) Meets floors & >15% delta (12/20 = 60% vs 3/8 = 37.5% -> +22.5%), BUT z = 1.08 < 1.96 -> MUST NOT quarantine!
+	seed_arms(t, id_low_z, now, 12, 8, 3, 5, &bad_keys, &good_keys)
+	// (c) Statistically significant harmful entry (15/20 = 75% vs 2/8 = 25% -> +50% delta, z = 2.45 >= 1.96):
+	seed_arms(t, id_harmful, now, 15, 5, 2, 6, &bad_keys, &good_keys)
+	seed_arms(t, id_locked, now, 15, 5, 2, 6, &bad_keys, &good_keys)
+	seed_arms(t, id_pinned, now, 15, 5, 2, 6, &bad_keys, &good_keys)
+	seed_arms(t, id_loaded, now, 15, 5, 2, 6, &bad_keys, &good_keys)
 
 	// Scan MUST flag ONLY id_harmful!
-	qcands := curator_scan_quarantine_candidates(now, context.temp_allocator)
+	qcands, q_trunc := curator_scan_quarantine_candidates(now, context.temp_allocator)
+	testing.expect_value(t, q_trunc, false)
 	testing.expect_value(t, len(qcands), 1)
 	if len(qcands) == 1 {
 		testing.expect_value(t, qcands[0].id, id_harmful)
 		testing.expect_value(t, qcands[0].rel_path, "recall/lesson.md")
-		testing.expect_value(t, qcands[0].exposed_count, 10)
-		testing.expect_value(t, qcands[0].exposed_bad, 6)
-		testing.expect_value(t, qcands[0].holdout_count, 4)
-		testing.expect_value(t, qcands[0].holdout_bad, 1)
+		testing.expect_value(t, qcands[0].exposed_count, 20)
+		testing.expect_value(t, qcands[0].exposed_bad, 15)
+		testing.expect_value(t, qcands[0].holdout_count, 8)
+		testing.expect_value(t, qcands[0].holdout_bad, 2)
+		testing.expect(t, qcands[0].z_score >= CURATOR_QUARANTINE_Z_MIN, "z_score >= 1.96")
 	}
 
 	// First curator run: strictly report-only!
@@ -655,7 +657,7 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 	testing.expect(t, strings.contains(q_sec, id_harmful), q_sec)
 	testing.expect(t, !strings.contains(q_sec, id_small_exp), "small exposed sample must not be flagged in quarantine section")
 	testing.expect(t, !strings.contains(q_sec, id_small_hold), "small holdout sample must not be flagged in quarantine section")
-	testing.expect(t, !strings.contains(q_sec, id_neutral), "neutral/boundary entry must not be flagged in quarantine section")
+	testing.expect(t, !strings.contains(q_sec, id_low_z), "low z-score entry must not be flagged in quarantine section")
 
 	// Second curator run with apply_archival=true:
 	// - Archives ONLY id_harmful from recall/lesson.md (sharing the 1-file-per-run budget with decay!)
@@ -682,13 +684,13 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 
 	// Verify on-disk state:
 	// - id_harmful removed from recall/lesson.md, archived in ARCHIVE.md with exact stamped reason
-	// - id_small_exp, id_small_hold, id_neutral, id_locked, id_pinned, USER.md, recall/fact.md untouched
+	// - id_small_exp, id_small_hold, id_low_z, id_locked, id_pinned, USER.md, recall/fact.md untouched
 	// - FORGOTTEN.md untouched
 	lesson_after, _, _ := memory_read_text_nofollow(lesson_path)
 	testing.expect(t, !strings.contains(lesson_after, id_harmful), "harmful entry removed from recall/lesson.md")
 	testing.expect(t, strings.contains(lesson_after, id_small_exp), "small exposed sample untouched")
 	testing.expect(t, strings.contains(lesson_after, id_small_hold), "small holdout sample untouched")
-	testing.expect(t, strings.contains(lesson_after, id_neutral), "neutral entry untouched")
+	testing.expect(t, strings.contains(lesson_after, id_low_z), "low z-score entry untouched")
 	testing.expect(t, strings.contains(lesson_after, id_locked), "locked entry untouched")
 	testing.expect(t, strings.contains(lesson_after, id_pinned), "pinned entry untouched")
 
@@ -699,7 +701,7 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 
 	arch_after, arch_exists, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/ARCHIVE.md", notes))
 	testing.expect(t, arch_exists && strings.contains(arch_after, id_harmful), "harmful entry written to ARCHIVE.md")
-	testing.expect(t, strings.contains(arch_after, "curator quarantine: negative holdout delta (exposed 60% vs holdout 25%)"), arch_after)
+	testing.expect(t, strings.contains(arch_after, "curator quarantine: negative holdout delta (exposed 75% vs holdout 25%)"), arch_after)
 	_, forgot_exists, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/FORGOTTEN.md", notes))
 	testing.expect(t, !forgot_exists, "quarantine archival must never touch FORGOTTEN.md")
 
@@ -710,4 +712,15 @@ curator_outcome_based_quarantine_guardrails_archival_undo_and_shared_budget :: p
 	testing.expect(t, strings.contains(lesson_restored, id_harmful), "ledger_undo restores quarantined entry")
 	arch_restored, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/ARCHIVE.md", notes))
 	testing.expect(t, !strings.contains(arch_restored, id_harmful), "paired ledger_undo reverts ARCHIVE.md cleanly")
+
+	// Honor prior Ledger_Undo: id_harmful MUST NOT be re-flagged or re-quarantined on subsequent curator runs!
+	testing.expect(t, ledger_entry_was_quarantine_undone(id_harmful, 60, now), "ledger_entry_was_quarantine_undone must detect reverted quarantine")
+	r_third := run_command(Curator_Report{apply_archival = true}, ui)
+	if !testing.expectf(t, r_third.ok, "third curator_report after undo: %s", r_third.error) do return
+	v_third, _ := jg.parse_string(r_third.data, .JSON, true, context.temp_allocator)
+	q_third := v_third.(json.Object)["quarantine"].(json.Object)
+	testing.expect_value(t, int(q_third["candidates"].(json.Integer)), 0)
+	testing.expect_value(t, int(q_third["archived"].(json.Integer)), 0)
+	lesson_after_third, _, _ := memory_read_text_nofollow(lesson_path)
+	testing.expect(t, strings.contains(lesson_after_third, id_harmful), "undone entry must remain intact and never be re-quarantined")
 }

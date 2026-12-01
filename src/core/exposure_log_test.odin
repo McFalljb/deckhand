@@ -39,11 +39,13 @@ exposure_log_record_stats_privacy_and_permissions :: proc(t: ^testing.T) {
 	perms := st.st_mode & (posix.S_IRWXU | posix.S_IRWXG | posix.S_IRWXO)
 	testing.expect_value(t, perms, posix.mode_t{.IRUSR, .IWUSR})
 
-	// Verify privacy invariants: ONLY the 7 allowed keys, ZERO prompt field, secrets/emails redacted.
+	// Verify privacy invariants: ONLY the 8 allowed keys, ZERO prompt field, ZERO raw session_id, secrets/emails redacted.
 	raw_bytes, rerr := os.read_entire_file(p, context.temp_allocator)
 	testing.expectf(t, rerr == nil, "read exposure log: %v", rerr)
 	raw := string(raw_bytes)
 	testing.expect(t, !strings.contains(raw, `"prompt":`), "exposure log must NEVER contain a prompt field")
+	testing.expect(t, !strings.contains(raw, `"session_id":`), "exposure log must NEVER write raw session_id field")
+	testing.expect(t, !strings.contains(raw, "sess-1"), "raw session id must NEVER appear in JSONL")
 	testing.expect(t, !strings.contains(raw, "alice@example.com"), "email in metadata must be redacted")
 	testing.expect(t, !strings.contains(raw, "sk-ant-api03-"), "API key in metadata must be redacted")
 
@@ -52,8 +54,8 @@ exposure_log_record_stats_privacy_and_permissions :: proc(t: ^testing.T) {
 	for ln in lines {
 		o, ok := memory_parse_jsonl_object(ln, context.temp_allocator)
 		if !testing.expectf(t, ok, "valid json line: %s", ln) do continue
-		testing.expect_value(t, len(o), 9)
-		for k in ([9]string{"ts", "id", "kind", "session_id", "session_hash", "holdout", "harness", "project_root", "trigger"}) {
+		testing.expect_value(t, len(o), 8)
+		for k in ([8]string{"ts", "id", "kind", "session_hash", "holdout", "harness", "project_root", "trigger"}) {
 			testing.expectf(t, k in o, "missing key %s in %s", k, ln)
 		}
 	}
@@ -293,9 +295,10 @@ exposure_session_hash_privacy_and_attribution_snapshot :: proc(t: ^testing.T) {
 	// Holdout control events must NOT inflate recall_hits_7d ("Helped N times this week").
 	testing.expect_value(t, exposure_log_hits_cached(7, now), 3)
 
-	// Warm attribution snapshot: 0 extra disk reads, exact distinct exposed/holdout sets over 60d.
+	// Warm attribution snapshot: 0 extra disk reads, exact distinct exposed/holdout sets over 60d, not truncated.
 	reads_before := exposure_log_disk_reads_for_test()
-	snap := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	snap, trunc := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	testing.expect_value(t, trunc, false)
 	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_before)
 	attr, has := snap["mem_attr1111"]
 	if testing.expect(t, has, "mem_attr1111 present in attribution snapshot") {
@@ -315,13 +318,64 @@ exposure_session_hash_privacy_and_attribution_snapshot :: proc(t: ^testing.T) {
 	// Cold reload from disk preserves exact attribution snapshot and subsequent warm reads do 0 disk reads.
 	exposure_log_invalidate_cache_for_test()
 	reads_cold := exposure_log_disk_reads_for_test()
-	snap_cold := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	snap_cold, trunc_cold := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	testing.expect_value(t, trunc_cold, false)
 	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_cold + 1)
 	attr_cold, has_cold := snap_cold["mem_attr1111"]
 	if testing.expect(t, has_cold, "cold reload preserves attribution") {
 		testing.expect_value(t, len(attr_cold.exposed_sessions), 2)
 		testing.expect_value(t, len(attr_cold.holdout_sessions), 1)
 	}
-	_ = exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	_, _ = exposure_log_attribution_snapshot(60, now, context.temp_allocator)
 	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_cold + 1)
+
+	// Legacy JSONL line backward compatibility: old `"session_id"` without `"session_hash"` still hashes on load.
+	legacy_line := fmt.tprintf(`{{"ts":%d,"id":"mem_legacy01","kind":"memory","session_id":"legacy-sess-9","harness":"pi","project_root":"/repo","trigger":"prompt"}}`+"\n", now - 3600)
+	cur_raw, _ := os.read_entire_file(p, context.temp_allocator)
+	combined := strings.concatenate({string(cur_raw), legacy_line}, context.temp_allocator)
+	_ = os.write_entire_file(p, transmute([]u8)combined)
+	exposure_log_invalidate_cache_for_test()
+	snap_leg, _ := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	attr_leg, has_leg := snap_leg["mem_legacy01"]
+	if testing.expect(t, has_leg, "legacy session_id line must hydrate cleanly") && len(attr_leg.exposed_sessions) == 1 {
+		testing.expect_value(t, attr_leg.exposed_sessions[0], exposure_session_hash("legacy-sess-9", context.temp_allocator))
+	}
+}
+
+@(test)
+exposure_attribution_newest_first_cap_and_window_truncation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root, err := os.make_directory_temp("", "deckhand-exp-trunc-*", context.temp_allocator)
+	testing.expectf(t, err == nil, "make_directory_temp: %v", err)
+	defer os.remove_all(root)
+
+	mdir := fmt.tprintf("%s/metrics", root)
+	exposure_log_reset(mdir)
+	defer exposure_log_reset("")
+
+	now := time.time_to_unix(time.now())
+
+	// 1. Reverse-chronological cap: with max_entries=2, newest 2 active IDs must be kept, oldest dropped.
+	testing.expect(t, exposure_log_record("mem_oldest01", "memory", "", "pi", "/repo/a", "prompt", now - 5 * 86400, session_key = "s1"))
+	testing.expect(t, exposure_log_record("mem_middle02", "memory", "", "pi", "/repo/a", "prompt", now - 3 * 86400, session_key = "s2"))
+	testing.expect(t, exposure_log_record("mem_newest03", "memory", "", "pi", "/repo/a", "prompt", now - 1 * 86400, session_key = "s3"))
+
+	exposure_attribution_max_entries = 2
+	snap_cap, trunc_cap := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	testing.expect_value(t, trunc_cap, false)
+	testing.expect_value(t, len(snap_cap), 2)
+	testing.expect(t, "mem_newest03" in snap_cap, "newest entry prioritized under cap")
+	testing.expect(t, "mem_middle02" in snap_cap, "second newest entry prioritized under cap")
+	testing.expect(t, !("mem_oldest01" in snap_cap), "oldest entry dropped first under cap")
+
+	// 2. Window truncation: trigger burst compaction that trims older 60d records from recent_events
+	//    while preserving older first_log_ts (40d ago) -> window_truncated MUST be true!
+	exposure_log_reset(mdir)
+	exposure_log_max_bytes = 1024
+	testing.expect(t, exposure_log_record("mem_early40d", "memory", "", "pi", "/repo/long-project-path-a", "prompt", now - 40 * 86400, session_key = "s-early"))
+	for i in 0 ..< 16 {
+		testing.expect(t, exposure_log_record(fmt.tprintf("mem_burst%03d", i), "memory", "", "claude", "/repo/long-project-path-burst-compaction", "prompt", now - 100 + i64(i), session_key = fmt.tprintf("s-burst-%d", i)))
+	}
+	_, trunc_after := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	testing.expect(t, trunc_after, "compaction trimming within 60d window must report window_truncated=true")
 }

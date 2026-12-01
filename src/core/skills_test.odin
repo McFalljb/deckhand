@@ -1522,6 +1522,15 @@ memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t:
 	stable_id := sk_str(d_mem, "id")
 	testing.expect(t, memory_id_ok(stable_id), fmt.tprintf("expected valid stable mem_id, got %q", stable_id))
 
+	// Ensure the session UUID for this test is deterministically in the exposed (non-holdout) arm
+	// for the randomly generated stable_id.
+	sess_id := "sess-p12-abc"
+	for attempt in 1 ..< 100 {
+		if !exposure_is_holdout(sess_id, stable_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) do break
+		sess_id = fmt.tprintf("sess-p12-abc-%d", attempt)
+	}
+	state.open_sessions[0].pi_session_id = sess_id
+
 	// 2. Plant a legacy untagged Recall bullet (no <!-- ^mem_... -->) to verify chunk_id fallback.
 	legacy_path := fmt.tprintf("%s/memory/recall/fact.md", env.notes)
 	os.make_directory_all(fmt.tprintf("%s/memory/recall", env.notes))
@@ -1593,8 +1602,116 @@ memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t:
 	testing.expectf(t, rerr == nil, "read exposure log: %v", rerr)
 	log_str := string(raw_log)
 	testing.expect(t, !strings.contains(log_str, "UNIQUE_PROMPT_DO_NOT_LOG_991"), "prompt text must NEVER appear in exposure log")
+	testing.expect(t, !strings.contains(log_str, sess_id), "raw session_id must NEVER appear in exposure log")
+	testing.expect(t, !strings.contains(log_str, `"session_id":`), "raw session_id key must NEVER be written")
+	testing.expect(t, strings.contains(log_str, fmt.tprintf(`"session_hash":"%s"`, exposure_session_hash(sess_id, context.temp_allocator))), "16-hex session_hash recorded")
+	testing.expect(t, strings.contains(log_str, `"holdout":false`), "holdout:false recorded for exposed hit")
 	testing.expect(t, strings.contains(log_str, `"trigger":"post_tool_error"`), "post_tool_error trigger recorded")
 	testing.expect(t, strings.contains(log_str, `"trigger":"pre_tool_use"`), "pre_tool_use trigger recorded")
 	testing.expect(t, strings.contains(log_str, `"trigger":"prompt"`), "default prompt trigger recorded")
-	testing.expect(t, strings.contains(log_str, `"session_id":"sess-p12-abc"`), "session_id recorded")
+}
+
+@(test)
+memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "recall-holdout")
+	defer sk_env_end(&env)
+	exposure_log_reset("")
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = false
+	state.settings.prompt_recall_enabled = true
+
+	ui_caller := Caller{kind = .UI}
+	proj_root, perr := os.make_directory_temp("", "deckhand-holdout-proj-*", context.temp_allocator)
+	testing.expectf(t, perr == nil, "make proj temp dir: %v", perr)
+	defer os.remove_all(proj_root)
+	proj_dir := fmt.tprintf("%s/proj-holdout", proj_root)
+	os.make_directory_all(fmt.tprintf("%s/.git", proj_dir))
+	real_proj := fs_real(proj_dir)
+	if real_proj == "" do real_proj = proj_dir
+
+	r_mem := run_command(Memory_Write{
+		op      = "add",
+		target  = "recall",
+		kind    = "lesson",
+		project = "proj-holdout",
+		text    = "Verify quartz_holdout_gate_771 before running schema deploy",
+	}, ui_caller)
+	d_mem := sk_parse_data(t, r_mem)
+	stable_id := sk_str(d_mem, "id")
+	testing.expect(t, memory_id_ok(stable_id), "valid mem_id")
+
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
+
+	// Deterministically find one holdout session UUID and one exposed session UUID for stable_id.
+	holdout_sess := ""
+	exposed_sess := ""
+	for i in 0 ..< 500 {
+		cand := fmt.tprintf("uuid-secret-holdout-test-%04d", i)
+		if exposure_is_holdout(cand, stable_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) {
+			if holdout_sess == "" do holdout_sess = cand
+		} else {
+			if exposed_sess == "" do exposed_sess = cand
+		}
+		if holdout_sess != "" && exposed_sess != "" do break
+	}
+	if !testing.expect(t, holdout_sess != "" && exposed_sess != "", "found holdout and exposed session IDs") do return
+
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.projects, Project{id = 88, name = "proj-holdout", cwd = real_proj})
+	tabs_h := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_h, Tab{id = 881, kind = Claude_Tab{harness = .Claude}})
+	append(&state.open_sessions, Open_Session{id = 88, project_id = 88, pi_session_id = holdout_sess, cwd = real_proj, agent = .Claude, tabs = tabs_h})
+	tabs_e := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_e, Tab{id = 882, kind = Claude_Tab{harness = .Claude}})
+	append(&state.open_sessions, Open_Session{id = 89, project_id = 88, pi_session_id = exposed_sess, cwd = real_proj, agent = .Claude, tabs = tabs_e})
+
+	// 1. Holdout control session: memory_recall MUST hold back stable_id from ctx/hits and log holdout:true!
+	r_hold := run_command(Memory_Recall{
+		prompt  = "quartz_holdout_gate_771 schema deploy",
+		limit   = 3,
+		trigger = "prompt",
+	}, Caller{kind = .Panel, tab_id = 881})
+	d_hold := sk_parse_data(t, r_hold)
+	testing.expect_value(t, sk_str(d_hold, "context"), "")
+	if hits_h, ok := d_hold["hits"].(json.Array); ok {
+		testing.expect_value(t, len(hits_h), 0)
+	}
+
+	// 2. Exposed session: memory_recall MUST deliver stable_id normally and log holdout:false!
+	r_exp := run_command(Memory_Recall{
+		prompt  = "quartz_holdout_gate_771 schema deploy",
+		limit   = 3,
+		trigger = "prompt",
+	}, Caller{kind = .Panel, tab_id = 882})
+	d_exp := sk_parse_data(t, r_exp)
+	ctx_exp := sk_str(d_exp, "context")
+	testing.expectf(t, strings.contains(ctx_exp, fmt.tprintf("[mem:%s]", stable_id)), "exposed session must receive recall hit, got: %s", ctx_exp)
+
+	// 3. Verify JSONL privacy (zero raw session UUIDs) and attribution snapshot accuracy!
+	raw_log, rerr := os.read_entire_file(exposure_log_path(context.temp_allocator), context.temp_allocator)
+	testing.expectf(t, rerr == nil, "read exposure log: %v", rerr)
+	log_str := string(raw_log)
+	testing.expect(t, !strings.contains(log_str, holdout_sess), "raw holdout session UUID must NEVER appear in JSONL")
+	testing.expect(t, !strings.contains(log_str, exposed_sess), "raw exposed session UUID must NEVER appear in JSONL")
+	testing.expect(t, strings.contains(log_str, `"holdout":true`), "holdout:true logged for suppressed control hit")
+	testing.expect(t, strings.contains(log_str, `"holdout":false`), "holdout:false logged for delivered hit")
+
+	snap, _ := exposure_log_attribution_snapshot(60, 0, context.temp_allocator)
+	attr, has := snap[stable_id]
+	if testing.expect(t, has, "stable_id present in attribution snapshot") {
+		testing.expect_value(t, len(attr.holdout_sessions), 1)
+		testing.expect_value(t, len(attr.exposed_sessions), 1)
+		if len(attr.holdout_sessions) == 1 {
+			testing.expect_value(t, attr.holdout_sessions[0], exposure_session_hash(holdout_sess, context.temp_allocator))
+		}
+		if len(attr.exposed_sessions) == 1 {
+			testing.expect_value(t, attr.exposed_sessions[0], exposure_session_hash(exposed_sess, context.temp_allocator))
+		}
+	}
 }

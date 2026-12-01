@@ -47,7 +47,7 @@ REVIEW_BUDGET_FILE_MAX :: 256 * 1024
 REVIEW_BUDGET_MAX_RECORDS :: 500
 REVIEW_WATERMARKS_FILE_MAX :: 512 * 1024
 REVIEW_WATERMARKS_MAX_ENTRIES :: 512
-REVIEW_INCREMENTAL_HEADER_BYTES :: i64(16 * 1024)
+REVIEW_INCREMENTAL_HEADER_BYTES :: i64(64 * 1024)
 REVIEW_DIGEST_MAX_PER_CAT :: 10
 REVIEW_DIGEST_ITEM_MAX :: 240
 REVIEW_DIGEST_MAX_BYTES :: 8192
@@ -711,10 +711,11 @@ Review_Digest_Data :: struct {
 	should_review:    bool,
 	user_turns:       int,
 	tool_calls:       int,
-	digest_text:      string,
-	scanned_offset:   i64,
-	digest_hash:      string,
-	transcript_real:  string,
+	digest_text:       string,
+	scanned_offset:    i64,
+	digest_started_ts: i64,
+	digest_hash:       string,
+	transcript_real:   string,
 }
 
 @(private = "file")
@@ -1265,9 +1266,6 @@ review_read_transcript_incremental_with_env :: proc(
 	// Incremental scan: if since_offset is valid (0 < since_offset <= file_size), read a bounded
 	// leading header for metadata (cwd/harness/model) and seek to since_offset for newly appended lines.
 	if since_offset > 0 && since_offset <= file_size {
-		if since_offset == file_size {
-			return nil, nil, strings.clone(real, allocator), file_size, ""
-		}
 		hdr_cap := min(since_offset, REVIEW_INCREMENTAL_HEADER_BYTES)
 		hdr_raw, hok := read_up_to(fd, hdr_cap, allocator)
 		if !hok {
@@ -1281,6 +1279,9 @@ review_read_transcript_incremental_with_env :: proc(
 			}
 		}
 		hdr_slice := hdr_len > 0 ? hdr_raw[:hdr_len] : nil
+		if since_offset == file_size {
+			return hdr_slice, nil, strings.clone(real, allocator), file_size, ""
+		}
 
 		delta_len := file_size - since_offset
 		seek_off := since_offset
@@ -1679,6 +1680,21 @@ review_build_digest_with_env :: proc(
 					}
 				}
 				if non_human_session do break
+			}
+		}
+
+		// Watermarks are only persisted for human sessions that already passed provenance.
+		// If an incremental scan's leading header did not reach the opening real conversation line
+		// (e.g. >64 KiB of initial metadata/progress lines), lock provenance as human so a later
+		// `sdk-ts` or `isSidechain` delta line never drops an already-watermarked human session.
+		if h == "claude" && since_offset > 0 && !non_human_session {
+			if !claude_prov.decided_ep {
+				claude_prov.decided_ep = true
+				claude_prov.is_sdk_only = false
+			}
+			if !claude_prov.decided_sc {
+				claude_prov.decided_sc = true
+				claude_prov.is_sidechain = false
 			}
 		}
 
@@ -2132,6 +2148,9 @@ review_build_digest_with_env :: proc(
 	// pi_session_id / transcript header id, or transcript UUID basename; or project when empty).
 	// On incremental reviews (`since_ts > 0`), skip stale papercuts already recorded at or before
 	// `since_ts` so an old papercut never re-triggers repeated LLM reviews on quiet turns.
+	// Capture `digest_started_ts` right before reading papercuts so papercuts filed while the
+	// LLM review is in flight are still picked up by the next incremental review.
+	d.digest_started_ts = time.now()._nsec / 1_000_000_000
 	if !non_human_session && env.mem_dir != "" {
 		pcs := papercut_read_entries(env.mem_dir, "", "", context.temp_allocator)
 		for pc in pcs {
@@ -2720,9 +2739,10 @@ Review_Async_Run :: struct {
 	digest_env:       Review_Digest_Env,
 	worker_env_vars:  []string,
 	// Written by worker before setting done = true; read by core thread on harvest:
-	surfaced_skills:  []string, // heap-owned slugs surfaced/used in the session
-	scanned_offset:   i64,
-	digest_hash:      string, // heap-owned
+	surfaced_skills:   []string, // heap-owned slugs surfaced/used in the session
+	scanned_offset:    i64,
+	digest_started_ts: i64,
+	digest_hash:       string, // heap-owned
 	stdout_raw:       string, // heap-owned
 	final_status:     string, // static literal ("ok", "skipped_empty", "failed", "timeout", "stopped")
 	exit_code:        int,
@@ -2959,6 +2979,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 		d, derr := review_build_digest_with_env(r.session_id, r.harness, r.raw_project_cwd, r.transcript_path, r.digest_env, context.temp_allocator, since_offset = since_off, since_ts = since_ts)
 		alloc := runtime.heap_allocator()
 		r.scanned_offset = d.scanned_offset
+		r.digest_started_ts = d.digest_started_ts
 		if d.digest_hash != "" {
 			delete(r.digest_hash, alloc)
 			r.digest_hash = strings.clone(d.digest_hash, alloc)
@@ -4226,12 +4247,20 @@ review_harvest_finished :: proc() -> bool {
 		review_apply_run_proposals(r)
 		if r.transcript_path != "" {
 			wm_path := r.watermarks_path != "" ? r.watermarks_path : review_watermarks_path(context.temp_allocator)
-			wm_ts := r.finished_ts > 0 ? r.finished_ts : (time.now()._nsec / 1_000_000_000)
+			wm_ts := r.digest_started_ts > 0 ? r.digest_started_ts : (r.finished_ts > 0 ? r.finished_ts : (time.now()._nsec / 1_000_000_000))
 			_, _ = review_watermark_set_path(wm_path, r.transcript_path, Review_Watermark_Entry{
 				last_byte_offset = r.scanned_offset,
 				last_digest_hash = r.digest_hash,
 				last_reviewed_ts = wm_ts,
 			})
+		}
+		if review_sessions_init {
+			if sid_u64, sok := strconv.parse_u64(r.session_id); sok {
+				if tr, tok := &review_sessions[sid_u64]; tok {
+					tr.reviewed = true
+					tr.last_reviewed_turns = tr.user_turns
+				}
+			}
 		}
 		if state.settings.atlas_learns && !state.settings.learning_paused {
 			_, _ = policy_suggest_from_clusters()
@@ -4848,10 +4877,11 @@ REVIEW_PENDING_QUEUE_CAP :: 8
 
 @(private = "file")
 Review_Pending_Entry :: struct {
-	session_id:      string,
-	harness:         string,
-	cwd:             string,
-	transcript_path: string,
+	session_id:         string,
+	harness:            string,
+	cwd:                string,
+	transcript_path:    string,
+	require_tool_calls: bool,
 }
 
 @(private = "file")
@@ -4887,11 +4917,14 @@ review_pending_clear :: proc() {
 }
 
 @(private = "file")
-review_pending_enqueue :: proc(session_id, harness, cwd, transcript_path: string) {
+review_pending_enqueue :: proc(session_id, harness, cwd, transcript_path: string, require_tool_calls := false) {
 	review_pending_ensure()
 	// Deduplicate by session_id if already queued.
-	for e in review_pending_queue {
-		if e.session_id == session_id do return
+	for &e in review_pending_queue {
+		if e.session_id == session_id {
+			if !require_tool_calls do e.require_tool_calls = false
+			return
+		}
 	}
 	if len(review_pending_queue) >= REVIEW_PENDING_QUEUE_CAP {
 		oldest := review_pending_queue[0]
@@ -4900,10 +4933,11 @@ review_pending_enqueue :: proc(session_id, harness, cwd, transcript_path: string
 	}
 	alloc := runtime.heap_allocator()
 	append(&review_pending_queue, Review_Pending_Entry{
-		session_id      = strings.clone(session_id, alloc),
-		harness         = strings.clone(harness, alloc),
-		cwd             = strings.clone(cwd, alloc),
-		transcript_path = strings.clone(transcript_path, alloc),
+		session_id         = strings.clone(session_id, alloc),
+		harness            = strings.clone(harness, alloc),
+		cwd                = strings.clone(cwd, alloc),
+		transcript_path    = strings.clone(transcript_path, alloc),
+		require_tool_calls = require_tool_calls,
 	})
 }
 
@@ -4939,13 +4973,13 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 	sid := fmt.tprintf("%d", session_id)
 	req_tools := review_track_needs_tool_check(tr)
 	if sync.atomic_load(&review_run_active) {
-		review_pending_enqueue(sid, h, c, tr.transcript_path)
+		review_pending_enqueue(sid, h, c, tr.transcript_path, req_tools)
 		return
 	}
 	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools)
 	review_log_dispatch(sid, out)
 	if out.busy {
-		review_pending_enqueue(sid, h, c, tr.transcript_path)
+		review_pending_enqueue(sid, h, c, tr.transcript_path, req_tools)
 	}
 }
 
@@ -4973,7 +5007,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 	// 1. Drain one queued closed-session review first.
 	if has_pending {
 		entry := review_pending_queue[0]
-		out := review_dispatch_internal(entry.session_id, entry.harness, entry.cwd, entry.transcript_path, dry_run = false, incremental = true)
+		out := review_dispatch_internal(entry.session_id, entry.harness, entry.cwd, entry.transcript_path, dry_run = false, incremental = true, require_tool_calls = entry.require_tool_calls)
 		review_log_dispatch(entry.session_id, out)
 		if out.busy {
 			return
@@ -4997,7 +5031,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 		}
 		if req_tools {
 			tr.one_turn_checked = true
-			if !out.skipped {
+			if !out.skipped && !out.async_queued {
 				tr.reviewed = true
 				tr.last_reviewed_turns = tr.user_turns
 			}

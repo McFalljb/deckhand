@@ -2040,3 +2040,139 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
 	state.settings.atlas_learns = true
 }
+
+@(test)
+review_p2_round2_regressions :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+	defer {
+		review_shutdown()
+		review_launch_hook = nil
+	}
+
+	// Fake pi that records each invocation and sleeps 2s on the first call (to keep slot busy
+	// for both pending-queue and in-flight papercut tests).
+	count_file := fmt.tprintf("%s/pi-r2-calls.txt", env.root)
+	fake_pi := fmt.tprintf("%s/fake-pi-r2.sh", env.root)
+	fake_pi_src := fmt.tprintf(
+		"#!/bin/sh\nif [ ! -f %q ]; then\n  sleep 2\nfi\necho 1 >> %q\nprintf '{{\"lessons\":[],\"skills\":[]}}\\n'\n",
+		count_file, count_file,
+	)
+	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_pi_src)
+	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = fake_pi
+	review_install_jobs_launcher()
+
+	pi_call_count :: proc(path: string) -> int {
+		raw, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil do return 0
+		n := 0
+		for b in raw {
+			if b == '\n' do n += 1
+		}
+		return n
+	}
+
+	// 1 & 4. Regressions (P2 #1 + P2 #5):
+	//   - Start an in-flight async review (session 90, sleeps 2s).
+	//   - While busy, close a 1-prompt 0-tool session (session 91) -> queued with require_tool_calls=true.
+	//   - Mid-flight (at +1.1s), file a papercut for session 90 -> ts > digest_started_ts, < finished_ts.
+	//   - After session 90 finishes, drain pending queue -> session 91 must skip (0 tools), NOT spawn pi!
+	//   - Verify session 90's watermark ts < inflight papercut ts and next incremental digest captures it!
+	inflight_tr := fmt.tprintf("%s/inflight-papercut.jsonl", env.claude_dir)
+	inflight_body := strings.concatenate({
+		`{"type":"user","sessionId":"sess-inflight-90","cwd":"/work/deckhand","message":{"role":"user","content":"Always verify migrations before deploy"}}` + "\n",
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}` + "\n",
+	}, context.temp_allocator)
+	_ = os.write_entire_file(inflight_tr, transmute([]u8)inflight_body)
+
+	no_tool_tr := fmt.tprintf("%s/one-prompt-no-tools.jsonl", env.claude_dir)
+	no_tool_body := `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run unit tests before commit"}}` + "\n"
+	_ = os.write_entire_file(no_tool_tr, transmute([]u8)no_tool_body)
+
+	t0 := time.now()
+	review_session_record_activity(90, "claude", "/work/deckhand", inflight_tr, 2, 1, now = t0)
+	review_on_session_closed(90, "claude", "/work/deckhand")
+
+	// Enqueue 1-prompt 0-tool session 91 while session 90 is in flight.
+	review_session_record_activity(91, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = t0)
+	emit_event(Turn_Finished_Event{session_id = 91, tab_id = 910, harness = "claude", status = "idle", ts = t0})
+	review_on_session_closed(91, "claude", "/work/deckhand")
+
+	// Sleep 1.1s while session 90 is still in flight, then file a papercut for session 90.
+	time.sleep(1100 * time.Millisecond)
+	pc_ts := time.now()._nsec / 1_000_000_000
+	pc_res, _ := papercut_report_apply(Papercut_Report{
+		target_kind = "tool",
+		target_name = "inflight-check",
+		project     = "deckhand",
+		harness     = "claude",
+		session_id  = "sess-inflight-90",
+		what_tried  = "Ran check while review in flight",
+		expected    = "Captured next review",
+		actual      = "Filed during review",
+	}, Caller{kind = .UI})
+	testing.expectf(t, pc_res.ok, "papercut_report_apply: %s", pc_res.error)
+
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "session 90 review must finish")
+	testing.expect_value(t, pi_call_count(count_file), 1)
+
+	// Drain queued session 91 via idle tick: require_tool_calls=true must skip it (0 pi calls added).
+	review_idle_tick(now = time.time_add(t0, 1 * time.Minute))
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "queued session 91 check must finish")
+	testing.expect_value(t, pi_call_count(count_file), 1)
+
+	// Check session 90 watermark timestamp < inflight papercut ts and next incremental digest picks it up.
+	wm, wm_ok := review_watermark_get_path(review_watermarks_path(context.temp_allocator), inflight_tr, context.temp_allocator)
+	testing.expect(t, wm_ok, "completed async review must persist watermark")
+	testing.expectf(t, wm.last_reviewed_ts < pc_ts, "watermark ts (%d) must be digest_started_ts < inflight papercut ts (%d)", wm.last_reviewed_ts, pc_ts)
+
+	d_next, next_err := review_build_digest_with_env(
+		"90", "claude", "/work/deckhand", inflight_tr,
+		review_digest_env_capture(context.temp_allocator),
+		context.temp_allocator,
+		since_offset = wm.last_byte_offset,
+		since_ts = wm.last_reviewed_ts,
+	)
+	testing.expect_value(t, next_err, "")
+	testing.expect_value(t, len(d_next.papercuts), 1)
+	testing.expect(t, d_next.should_review, "papercut filed while review was in flight must trigger next incremental review")
+
+	// 2. Regression (P2 #2): async dispatch of a 1-prompt `require_tool_calls` check must NOT set tr.reviewed=true
+	// before the worker checks d.tool_calls; if it skips (0 tools), a later 2nd prompt + close MUST still trigger!
+	review_session_record_activity(92, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = t0)
+	emit_event(Turn_Finished_Event{session_id = 92, tab_id = 920, harness = "claude", status = "idle", ts = t0})
+	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "async 1-prompt check must finish")
+	testing.expect_value(t, pi_call_count(count_file), 1)
+
+	// User sends a 2nd prompt and closes session 92 -> must now trigger review (spawns pi -> count becomes 2)!
+	review_session_record_activity(92, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = time.time_add(t0, 32 * time.Minute))
+	review_on_session_closed(92, "claude", "/work/deckhand")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "2nd-prompt close review must finish")
+	testing.expect_value(t, pi_call_count(count_file), 2)
+
+	// 3. Regression (P2 #3): incremental scan on a >64 KiB metadata-heavy Claude transcript must not let
+	// a later `entrypoint:"sdk-ts"` delta line drop an already-watermarked human session!
+	big_hdr_tr := fmt.tprintf("%s/big-header-claude.jsonl", env.claude_dir)
+	hb := strings.builder_make(context.temp_allocator)
+	pad := strings.repeat("x", 1024, context.temp_allocator)
+	for _ in 0 ..< 70 {
+		fmt.sbprintf(&hb, `{{"type":"progress","cwd":"/work/deckhand","data":%q}}`+"\n", pad)
+	}
+	strings.write_string(&hb, `{"type":"user","entrypoint":"cli","cwd":"/work/deckhand","message":{"role":"user","content":"Initial human prompt"}}`+"\n")
+	prefix_bytes := strings.builder_len(hb)
+	strings.write_string(&hb, `{"type":"user","entrypoint":"sdk-ts","cwd":"/work/deckhand","message":{"role":"user","content":"<pi_subagents_notice>done</pi_subagents_notice>"}}`+"\n")
+	strings.write_string(&hb, `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Never skip boundary checks before committing"}}`+"\n")
+	_ = os.write_entire_file(big_hdr_tr, transmute([]u8)strings.to_string(hb))
+
+	d_inc, inc_err := review_build_digest_with_env(
+		"inc-big-hdr", "claude", "/work/deckhand", big_hdr_tr,
+		review_digest_env_capture(context.temp_allocator),
+		context.temp_allocator,
+		since_offset = i64(prefix_bytes),
+	)
+	testing.expect_value(t, inc_err, "")
+	testing.expect(t, d_inc.should_review, "already-watermarked human session with >64 KiB header must not be dropped by sdk-ts delta line")
+	testing.expect_value(t, len(d_inc.user_messages), 1)
+}

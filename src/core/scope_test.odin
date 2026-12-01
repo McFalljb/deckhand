@@ -308,7 +308,15 @@ scope_canonical_repo_root_worktrees_and_synthetic_model :: proc(t: ^testing.T) {
 	testing.expect(t, scope_matches(sc_main, deleted_wt, "claude", "claude-sonnet-4-5"), "scope_matches must match deleted -worktrees/ path")
 	testing.expect(t, !scope_matches(sc_main, standalone, "claude", "claude-sonnet-4-5"), "scope_matches must NOT match unrelated standalone repo")
 
-	// 8. Claude's `<synthetic>` model placeholder normalizes to "".
+	// 8. Regression (P2): an ancestor `.git/` directory (e.g. ~/.git dotfiles repo) must NOT
+	// block the deleted-worktree `-worktrees/` fallback when the worktree path no longer exists!
+	os.make_directory_all(fmt.tprintf("%s/.git", tmp))
+	scope_canonical_project_cache_reset()
+	testing.expect_value(t, scope_canonical_repo_root(deleted_wt, context.temp_allocator), main_real)
+	testing.expect_value(t, scope_canonical_repo_root(deleted_wt_sub, context.temp_allocator), want_sub)
+	testing.expect_value(t, scope_canonical_repo_root(standalone, context.temp_allocator), standalone_real)
+
+	// 9. Claude's `<synthetic>` model placeholder normalizes to "".
 	testing.expect_value(t, scope_normalize_model("<synthetic>", context.temp_allocator), "")
 	testing.expect_value(t, scope_normalize_model("  <SYNTHETIC> ", context.temp_allocator), "")
 }

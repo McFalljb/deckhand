@@ -297,14 +297,20 @@ scope_canonical_repo_root :: proc(path: string, allocator := context.temp_alloca
 	if canon == "" do return ""
 
 	// 1. Walk upward for `.git`.
+	canon_exists := os.exists(canon)
 	cur := canon
 	for _ in 0 ..< SCOPE_GIT_WALK_MAX {
 		g := cur == "/" ? "/.git" : fmt.tprintf("%s/.git", cur)
 		st: posix.stat_t
 		if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) == .OK {
 			if posix.S_ISDIR(st.st_mode) {
-				// Real standalone git repo (.git directory): NEVER fall through to `-worktrees/` heuristic.
-				return strings.clone(canon, allocator)
+				// Real standalone git repo (.git directory) for an existing path: NEVER fall through
+				// to `-worktrees/` heuristic. If `canon` no longer exists on disk, an ancestor `.git/`
+				// (e.g. ~/.git dotfiles) must not block the deleted-worktree `-worktrees/` fallback.
+				if canon_exists {
+					return strings.clone(canon, allocator)
+				}
+				break
 			}
 			if posix.S_ISREG(st.st_mode) {
 				if data, rok := scope_read_small_file(g, context.temp_allocator); rok {

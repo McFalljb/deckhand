@@ -76,6 +76,20 @@ Atlas_Hit_Kind :: enum u8 {
 	Mem_Search_Go,
 	Mem_Rebuild,
 	Mem_Hit,
+	Mem_Mode_Browse,
+	Mem_Mode_Search,
+	Mem_Filter_All,
+	Mem_Filter_Loaded,
+	Mem_Filter_Recall,
+	Mem_Row_Select,
+	Mem_Load_More,
+	Mem_Curate_Lock,
+	Mem_Curate_Move_Memory,
+	Mem_Curate_Move_User,
+	Mem_Curate_Move_Recall,
+	Mem_Curate_Forget,
+	Mem_Curate_Forget_Cancel,
+	Mem_Open_File,
 	Quick_File,
 	Sr_Search_Box,
 	Sr_Search_Clear,
@@ -151,6 +165,48 @@ Atlas_Mem_Hit :: struct {
 	title:   string,
 	excerpt: string,
 }
+
+Atlas_Mem_Mode :: enum u8 {
+	Browse, // "What Atlas knows" (default)
+	Search, // FTS5 search
+}
+
+Atlas_Mem_Filter :: enum u8 {
+	All,
+	Loaded, // "Every session"
+	Recall, // "Only when relevant"
+}
+
+Atlas_Mem_Item :: struct {
+	id:         string,
+	version:    int,
+	tier:       string, // "loaded" | "recall"
+	kind:       string, // "fact" | "preference" | "lesson" | "project"
+	source:     string,
+	project:    string,
+	locked:     bool,
+	date:       string,
+	file:       string, // relative: "memory/USER.md", etc.
+	line:       int,
+	line_chars: int,
+	preview:    string,
+	text:       string,
+}
+
+Atlas_Mem_Row_Kind :: enum u8 {
+	Header,
+	Entry,
+	Load_More,
+}
+
+Atlas_Mem_Display_Row :: struct {
+	kind:     Atlas_Mem_Row_Kind,
+	label:    string,
+	item_idx: int,
+}
+
+ATLAS_MEM_ROW_H :: f32(30)
+ATLAS_MEM_DETAIL_H :: f32(160)
 
 Atlas_Ledger_Change :: struct {
 	change_id:    u64,
@@ -387,6 +443,29 @@ Atlas_Page_State :: struct {
 	mem_open_id:          string,
 	mem_open_body:        string,
 	mem_searched:         bool,
+	// Memory browser ("What Atlas knows", virtualized via core.files_visible)
+	mem_mode:             Atlas_Mem_Mode,
+	mem_filter:           Atlas_Mem_Filter,
+	mem_browse_arena:     virtual.Arena,
+	mem_browse_arena_init: bool,
+	mem_browse_loaded:    bool,
+	mem_items:            [dynamic]Atlas_Mem_Item,
+	mem_rows:             [dynamic]Atlas_Mem_Display_Row,
+	mem_total:            int,
+	mem_has_more:         bool,
+	mem_next_cursor:      string,
+	mem_user_used:        int,
+	mem_user_cap:         int,
+	mem_memory_used:      int,
+	mem_memory_cap:       int,
+	mem_browse_err:       string,
+	mem_curate_err:       string, // owned
+	mem_selected_id:      string, // owned
+	mem_forget_confirm_id: string, // owned (two-step confirmation for Forget)
+	mem_scroll:           f32,
+	mem_view_h:           f32,
+	mem_first:            int,
+	mem_last:             int,
 	// Ledger cache
 	led_arena:            virtual.Arena,
 	led_arena_init:       bool,
@@ -663,9 +742,15 @@ atlas_page_sync :: proc() {
 	if state.memory_sync_gen != atlas_page.last_memory_sync_gen {
 		atlas_page.last_memory_sync_gen = state.memory_sync_gen
 		atlas_overview_refresh()
+		if atlas_page.tab == .Memory && atlas_page.mem_mode == .Browse {
+			atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
+		}
 		if atlas_page.mem_searched && strings.trim_space(tf_text(&atlas_page.mem_field)) != "" {
 			atlas_memory_do_search()
 		}
+	}
+	if atlas_page.tab == .Memory && atlas_page.mem_mode == .Browse && !atlas_page.mem_browse_loaded {
+		atlas_memory_browse_refresh(reset = true, reset_scroll = true)
 	}
 }
 
@@ -860,8 +945,12 @@ atlas_json_csv :: proc(val: json.Value, a: runtime.Allocator) -> string {
 atlas_refresh_tab :: proc(tab: Atlas_Tab) {
 	atlas_overview_refresh()
 	switch tab {
-	case .Chat, .Memory, .Jobs:
-		// Overview only (Memory search runs on explicit query; Jobs reads state.jobs).
+	case .Chat, .Jobs:
+		// Overview only (Jobs reads state.jobs).
+	case .Memory:
+		if atlas_page.mem_mode == .Browse {
+			atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
+		}
 	case .Inbox:
 		atlas_proposals_refresh()
 		atlas_rules_refresh()
@@ -1316,6 +1405,276 @@ atlas_memory_rebuild :: proc() {
 	ui_do(core.Memory_Rebuild{full = false, async = true})
 	toast_show("Rebuilding memory index in background…")
 	app.redraw = true
+}
+
+@(private = "file")
+atlas_mem_browse_reset_arena :: proc() -> runtime.Allocator {
+	if atlas_page.mem_browse_arena_init do virtual.arena_destroy(&atlas_page.mem_browse_arena)
+	_ = virtual.arena_init_growing(&atlas_page.mem_browse_arena)
+	atlas_page.mem_browse_arena_init = true
+	a := virtual.arena_allocator(&atlas_page.mem_browse_arena)
+	atlas_page.mem_items = make([dynamic]Atlas_Mem_Item, 0, 64, a)
+	atlas_page.mem_rows = make([dynamic]Atlas_Mem_Display_Row, 0, 70, a)
+	atlas_page.mem_next_cursor = ""
+	atlas_page.mem_browse_err = ""
+	return a
+}
+
+@(private = "file")
+atlas_mem_set_forget_confirm :: proc(id: string) {
+	delete(atlas_page.mem_forget_confirm_id)
+	atlas_page.mem_forget_confirm_id = id != "" ? strings.clone(id) : ""
+}
+
+@(private = "file")
+atlas_mem_set_selected_id :: proc(id: string) {
+	if id != atlas_page.mem_selected_id {
+		atlas_mem_set_forget_confirm("")
+	}
+	delete(atlas_page.mem_selected_id)
+	atlas_page.mem_selected_id = id != "" ? strings.clone(id) : ""
+}
+
+@(private = "file")
+atlas_mem_set_curate_err :: proc(msg: string) {
+	delete(atlas_page.mem_curate_err)
+	atlas_page.mem_curate_err = msg != "" ? strings.clone(msg) : ""
+}
+
+@(private = "file")
+atlas_mem_rebuild_rows :: proc() {
+	if !atlas_page.mem_browse_arena_init do return
+	a := virtual.arena_allocator(&atlas_page.mem_browse_arena)
+	atlas_page.mem_rows = make([dynamic]Atlas_Mem_Display_Row, 0, len(atlas_page.mem_items) + 4, a)
+
+	loaded_count := 0
+	recall_count := 0
+	for it in atlas_page.mem_items {
+		if it.tier == "loaded" do loaded_count += 1
+		else do recall_count += 1
+	}
+
+	if loaded_count > 0 {
+		append(&atlas_page.mem_rows, Atlas_Mem_Display_Row{
+			kind     = .Header,
+			label    = fmt.aprintf("Every session (%d)", loaded_count, allocator = a),
+			item_idx = -1,
+		})
+		for it, i in atlas_page.mem_items {
+			if it.tier == "loaded" {
+				append(&atlas_page.mem_rows, Atlas_Mem_Display_Row{kind = .Entry, item_idx = i})
+			}
+		}
+	}
+	if recall_count > 0 {
+		append(&atlas_page.mem_rows, Atlas_Mem_Display_Row{
+			kind     = .Header,
+			label    = fmt.aprintf("Only when relevant (%d)", recall_count, allocator = a),
+			item_idx = -1,
+		})
+		for it, i in atlas_page.mem_items {
+			if it.tier != "loaded" {
+				append(&atlas_page.mem_rows, Atlas_Mem_Display_Row{kind = .Entry, item_idx = i})
+			}
+		}
+	}
+	if atlas_page.mem_has_more {
+		rem := max(0, atlas_page.mem_total - len(atlas_page.mem_items))
+		append(&atlas_page.mem_rows, Atlas_Mem_Display_Row{
+			kind     = .Load_More,
+			label    = rem > 0 ? fmt.aprintf("Load more… (%d remaining)", rem, allocator = a) : "Load more…",
+			item_idx = -1,
+		})
+	}
+}
+
+atlas_memory_browse_refresh :: proc(reset := true, reset_scroll := false, preserve_pages := false) {
+	if atlas_page.tab != .Memory || atlas_page.mem_mode != .Browse do return
+	// Disarm any pending Forget confirmation whenever the list refreshes so sync shifts can never confirm the wrong entry.
+	atlas_mem_set_forget_confirm("")
+
+	prev_count := len(atlas_page.mem_items)
+	target_count := preserve_pages && prev_count > 0 ? prev_count : 100
+
+	a: runtime.Allocator
+	after_cursor := ""
+	if reset || !atlas_page.mem_browse_arena_init {
+		a = atlas_mem_browse_reset_arena()
+		if reset_scroll do atlas_page.mem_scroll = 0
+	} else {
+		a = virtual.arena_allocator(&atlas_page.mem_browse_arena)
+		after_cursor = atlas_page.mem_next_cursor
+	}
+	atlas_page.mem_browse_loaded = true
+
+	tier_arg := ""
+	switch atlas_page.mem_filter {
+	case .All:    tier_arg = ""
+	case .Loaded: tier_arg = "loaded"
+	case .Recall: tier_arg = "recall"
+	}
+
+	seen := make(map[string]bool, max(16, len(atlas_page.mem_items) + 100), context.temp_allocator)
+	for it in atlas_page.mem_items {
+		seen[it.id] = true
+	}
+
+	pages_fetched := 0
+	max_pages := reset && preserve_pages ? 20 : 1
+	for pages_fetched < max_pages {
+		pages_fetched += 1
+		r := client_run(core.Memory_List{tier = tier_arg, after = after_cursor, limit = 100})
+		if !r.ok {
+			atlas_page.mem_browse_err = strings.clone(r.error != "" ? r.error : "could not load memory entries", a)
+			app.redraw = true
+			return
+		}
+		v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 12)
+		if jerr != nil {
+			atlas_page.mem_browse_err = strings.clone("could not parse memory list", a)
+			app.redraw = true
+			return
+		}
+		root, rok := v.(json.Object)
+		if !rok {
+			atlas_page.mem_browse_err = strings.clone("unexpected memory list format", a)
+			app.redraw = true
+			return
+		}
+
+		atlas_page.mem_total = atlas_json_int(root, "total")
+		atlas_page.mem_has_more = atlas_json_bool(root, "has_more")
+		atlas_page.mem_next_cursor = atlas_json_str(root, "next_cursor", a)
+		if caps, cok := root["capacities"].(json.Object); cok {
+			atlas_page.mem_user_used = atlas_json_int(caps, "user_used")
+			atlas_page.mem_user_cap = atlas_json_int(caps, "user_cap")
+			atlas_page.mem_memory_used = atlas_json_int(caps, "memory_used")
+			atlas_page.mem_memory_cap = atlas_json_int(caps, "memory_cap")
+		}
+
+		added := 0
+		if items, iok := root["items"].(json.Array); iok {
+			for el in items {
+				o, ook := el.(json.Object)
+				if !ook do continue
+				id_s := atlas_json_str(o, "id", a)
+				if id_s == "" || seen[id_s] do continue
+				seen[id_s] = true
+				append(&atlas_page.mem_items, Atlas_Mem_Item{
+					id         = id_s,
+					version    = atlas_json_int(o, "version"),
+					tier       = atlas_json_str(o, "tier", a),
+					kind       = atlas_json_str(o, "kind", a),
+					source     = atlas_json_str(o, "source", a),
+					project    = atlas_json_str(o, "project", a),
+					locked     = atlas_json_bool(o, "locked"),
+					date       = atlas_json_str(o, "date", a),
+					file       = atlas_json_str(o, "file", a),
+					line       = atlas_json_int(o, "line"),
+					line_chars = atlas_json_int(o, "line_chars"),
+					preview    = atlas_json_str(o, "preview", a),
+					text       = atlas_json_str(o, "text", a),
+				})
+				added += 1
+			}
+		}
+
+		if !atlas_page.mem_has_more || atlas_page.mem_next_cursor == "" || added == 0 || len(atlas_page.mem_items) >= target_count {
+			break
+		}
+		after_cursor = atlas_page.mem_next_cursor
+	}
+
+	atlas_mem_rebuild_rows()
+
+	// Preserve selection ONLY if still present; NEVER auto-select mem_items[0] when a refresh drops the selected entry.
+	if atlas_page.mem_selected_id != "" {
+		found_sel := false
+		for it in atlas_page.mem_items {
+			if it.id == atlas_page.mem_selected_id {
+				found_sel = true
+				break
+			}
+		}
+		if !found_sel {
+			atlas_mem_set_selected_id("")
+		}
+	}
+	app.redraw = true
+}
+
+@(private = "file")
+atlas_memory_selected_item :: proc() -> (item: Atlas_Mem_Item, ok: bool) {
+	if atlas_page.mem_selected_id == "" do return {}, false
+	for it in atlas_page.mem_items {
+		if it.id == atlas_page.mem_selected_id do return it, true
+	}
+	return {}, false
+}
+
+@(private = "file")
+atlas_fmt_commas :: proc(n: int) -> string {
+	s := fmt.tprintf("%d", n)
+	if len(s) <= 3 do return s
+	b := strings.builder_make(context.temp_allocator)
+	neg := s[0] == '-'
+	digits := neg ? s[1:] : s
+	if neg do strings.write_byte(&b, '-')
+	rem := len(digits) % 3
+	if rem == 0 do rem = 3
+	strings.write_string(&b, digits[:rem])
+	for i := rem; i < len(digits); i += 3 {
+		strings.write_byte(&b, ',')
+		strings.write_string(&b, digits[i:i + 3])
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+atlas_memory_curate :: proc(op: string, to := "") {
+	it, ok := atlas_memory_selected_item()
+	if !ok do return
+	atlas_mem_set_curate_err("")
+	r := client_run(core.Memory_Curate{op = op, id = it.id, version = it.version, to = to})
+	if !r.ok {
+		msg := r.error != "" ? r.error : "Memory update failed"
+		if r.data != "" {
+			if v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 6); jerr == nil {
+				if o, ook := v.(json.Object); ook && atlas_json_str(o, "code", context.temp_allocator) == "capacity" {
+					cur := atlas_json_int(o, "cur")
+					nxt := atlas_json_int(o, "next")
+					cap := atlas_json_int(o, "cap")
+					over := atlas_json_int(o, "over_by")
+					msg = fmt.tprintf("Not enough room (%s → %s / %s, over by %s chars) — move or forget an entry first",
+						atlas_fmt_commas(cur), atlas_fmt_commas(nxt), atlas_fmt_commas(cap), atlas_fmt_commas(over))
+				}
+			}
+		}
+		atlas_mem_set_curate_err(msg)
+		toast_show(msg, err = true)
+		app.redraw = true
+		return
+	}
+	switch op {
+	case "lock":   toast_show("Memory entry locked")
+	case "unlock": toast_show("Memory entry unlocked")
+	case "forget": toast_show("Memory entry forgotten")
+	case "archive": toast_show("Memory entry archived")
+	case "move":
+		dest_lbl := to == "user" ? "User profile" : (to == "memory" ? "Long-term memory" : "Recall")
+		toast_show(fmt.tprintf("Moved entry to %s", dest_lbl))
+	}
+	atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
+}
+
+@(private = "file")
+atlas_memory_open_selected_file :: proc() {
+	it, ok := atlas_memory_selected_item()
+	if !ok || it.file == "" do return
+	root := core.memory_notes_root_dir(context.temp_allocator)
+	if root == "" do return
+	abs_path := fmt.tprintf("%s/%s", root, it.file)
+	_ = atlas_file_open(abs_path, filepath.base(it.file), it.line)
 }
 
 atlas_ledger_refresh :: proc() {
@@ -1928,6 +2287,12 @@ atlas_page_layout :: proc() {
 						}
 					}
 				}
+			}
+		} else if atlas_page.tab == .Memory && atlas_page.mem_mode == .Browse {
+			if clay.UI(clay.ID("atlas_mem_browse_wrap"))({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
+			}) {
+				atlas_tab_memory_browse(content_w)
 			}
 		} else {
 			if clay.UI(clay.ID("atlas_tab_scroll"))({
@@ -2618,10 +2983,238 @@ atlas_tab_inbox :: proc(w: f32) {
 // ---- Tab 3: Memory ----
 
 @(private = "file")
+atlas_mem_cap_meter :: proc(label: string, used, cap: int, meter_w: f32) {
+	th := theme()
+	c := cap > 0 ? cap : 1
+	pct := clamp(f32(used) / f32(c), 0, 1)
+	bar_col := pct >= 0.9 ? th.error : (pct >= 0.75 ? th.waiting : th.accent)
+	if clay.UI()({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
+		backgroundColor = cc(th.bg_elevated),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			clay.TextDynamic(label, txt(th.text, FONT_UI_SMALL))
+			spacer()
+			clay.TextDynamic(fmt.tprintf("%s / %s", atlas_fmt_commas(used), atlas_fmt_commas(cap)), txt(pct >= 0.9 ? th.error : th.text_muted, FONT_UI_SMALL))
+		}
+		bar_w := max(f32(40), meter_w - px(2 * SP_2))
+		fill_w := bar_w * pct
+		if clay.UI()({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(4))}},
+			backgroundColor = cc(th.bg_app),
+			cornerRadius = clay.CornerRadiusAll(px(2)),
+		}) {
+			if fill_w > 0.5 {
+				if clay.UI()({
+					layout = {sizing = {clay.SizingFixed(fill_w), clay.SizingGrow()}},
+					backgroundColor = cc(bar_col),
+					cornerRadius = clay.CornerRadiusAll(px(2)),
+				}) {}
+			}
+		}
+	}
+}
+
+@(private = "file")
+atlas_mem_mode_bar :: proc() {
+	th := theme()
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		atlas_pill_btn(clay.ID("atlas_mem_mode_browse"), "What Atlas knows", {what = .Mem_Mode_Browse}, active = atlas_page.mem_mode == .Browse)
+		atlas_pill_btn(clay.ID("atlas_mem_mode_search"), "Search", {what = .Mem_Mode_Search}, active = atlas_page.mem_mode == .Search)
+		if atlas_page.mem_mode == .Browse {
+			gap(SP_2)
+			atlas_pill_btn(clay.ID("atlas_mem_f_all"), "All", {what = .Mem_Filter_All}, active = atlas_page.mem_filter == .All)
+			atlas_pill_btn(clay.ID("atlas_mem_f_loaded"), "Every session", {what = .Mem_Filter_Loaded}, active = atlas_page.mem_filter == .Loaded)
+			atlas_pill_btn(clay.ID("atlas_mem_f_recall"), "Only when relevant", {what = .Mem_Filter_Recall}, active = atlas_page.mem_filter == .Recall)
+			spacer()
+			clay.TextDynamic(fmt.tprintf("%d entries", atlas_page.mem_total), txt(th.text_muted, FONT_UI_SMALL))
+		}
+	}
+}
+
+@(private = "file")
+atlas_tab_memory_browse :: proc(w: f32) {
+	th := theme()
+	atlas_mem_mode_bar()
+
+	// Compact capacity meters for User profile (1,500) and Long-term memory (4,000)
+	user_cap := atlas_page.mem_user_cap > 0 ? atlas_page.mem_user_cap : core.MEMORY_USER_CAP
+	mem_cap := atlas_page.mem_memory_cap > 0 ? atlas_page.mem_memory_cap : core.MEMORY_MEMORY_CAP
+	meter_w := max(f32(120), (w - px(SP_2)) * 0.5)
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2)}}) {
+		atlas_mem_cap_meter("User profile (USER.md)", atlas_page.mem_user_used, user_cap, meter_w)
+		atlas_mem_cap_meter("Long-term memory (MEMORY.md)", atlas_page.mem_memory_used, mem_cap, meter_w)
+	}
+
+	if atlas_page.mem_browse_err != "" {
+		clay.TextDynamic(clip(atlas_page.mem_browse_err, w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+	}
+
+	// Virtualized fixed-height single-line list (uses core.files_visible so 5,000 rows render <= 40 elements)
+	rows := atlas_page.mem_rows[:]
+	n := len(rows)
+	if d := clay.GetElementData(clay.ID("atlas_mem_list")); d.found && d.boundingBox.height > 1 {
+		atlas_page.mem_view_h = d.boundingBox.height / app.dpi
+	}
+	if atlas_page.mem_view_h <= 0 do atlas_page.mem_view_h = 360
+
+	first, last, sc := core.files_visible(n, atlas_page.mem_scroll, atlas_page.mem_view_h, ATLAS_MEM_ROW_H)
+	atlas_page.mem_scroll = sc
+	atlas_page.mem_first = first
+	atlas_page.mem_last = last
+	offset := sc - f32(first) * ATLAS_MEM_ROW_H
+	total_h := f32(n) * ATLAS_MEM_ROW_H
+	overflow := total_h > atlas_page.mem_view_h
+	row_w := overflow ? max(f32(80), w - px(FILES_SCROLL_THUMB + 6)) : w
+
+	if clay.UI(clay.ID("atlas_mem_list"))({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(2)},
+		backgroundColor = cc(th.bg_elevated),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		if clay.UI(clay.ID("atlas_mem_rows"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
+			clip = {vertical = true, childOffset = {0, -px(offset)}},
+		}) {
+			if n == 0 {
+				if clay.UI()({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), childAlignment = {x = .Center, y = .Center}},
+				}) {
+					clay.Text("No memory entries yet. Atlas will show what it remembers here.", txt(th.text_muted, FONT_UI_SMALL))
+				}
+			}
+			for k in first ..< last {
+				slot := k - first
+				row := rows[k]
+				rid := clay.ID("atlas_mem_row", u32(slot))
+				switch row.kind {
+				case .Header:
+					if clay.UI(rid)({
+						layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ATLAS_MEM_ROW_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
+						backgroundColor = cc(th.bg_panel),
+					}) {
+						clay.TextDynamic(row.label, txt(th.text_secondary, WEIGHT_BOLD))
+					}
+				case .Load_More:
+					hov := atlas_hovered({what = .Mem_Load_More})
+					if clay.UI(rid)({
+						layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ATLAS_MEM_ROW_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+						backgroundColor = cc(hov ? mix(th.bg_elevated, th.text, TINT_BUTTON_HOVER) : th.bg_elevated),
+					}) {
+						clay.TextDynamic(row.label, txt(th.accent, FONT_UI_SMALL))
+					}
+				case .Entry:
+					it := atlas_page.mem_items[row.item_idx]
+					selected := it.id == atlas_page.mem_selected_id
+					hov := atlas_hovered({what = .Mem_Row_Select, idx = row.item_idx})
+					bg := selected ? mix(th.bg_elevated, th.accent, 0.16) : (hov ? mix(th.bg_elevated, th.text, TINT_BUTTON_HOVER) : th.bg_elevated)
+					if clay.UI(rid)({
+						layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ATLAS_MEM_ROW_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+						backgroundColor = cc(bg),
+					}) {
+						atlas_badge(it.kind != "" ? it.kind : "fact", it.tier == "loaded" ? th.accent : th.text_muted)
+						if it.locked {
+							atlas_badge("locked", th.waiting)
+						}
+						txt_w := max(f32(60), row_w - px(250))
+						clay.TextDynamic(clip(it.preview, txt_w, FONT_UI_SMALL), txt(selected ? th.text : th.text_secondary, FONT_UI_SMALL))
+						spacer()
+						if it.project != "" {
+							clay.TextDynamic(clip(it.project, px(90), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+						}
+						clay.TextDynamic(it.source, txt(th.text_muted, FONT_UI_SMALL))
+					}
+				}
+			}
+		}
+		if overflow {
+			h := max(atlas_page.mem_view_h * atlas_page.mem_view_h / total_h, 24)
+			y := (atlas_page.mem_view_h - h) * sc / max(total_h - atlas_page.mem_view_h, 1)
+			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(FILES_SCROLL_THUMB)), clay.SizingGrow()}, layoutDirection = .TopToBottom}}) {
+				gap(y)
+				if clay.UI(clay.ID("atlas_mem_thumb"))({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(h))}},
+					backgroundColor = cc(with_alpha(th.text_muted, 0.6)),
+					cornerRadius = clay.CornerRadiusAll(px(FILES_SCROLL_THUMB / 2)),
+				}) {}
+			}
+		}
+	}
+
+	// Fixed-height bottom detail pane for the selected row (never expands rows inline)
+	if clay.UI(clay.ID("atlas_mem_detail"))({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ATLAS_MEM_DETAIL_H))}, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
+		backgroundColor = cc(th.bg_panel),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		it, has_sel := atlas_memory_selected_item()
+		if !has_sel {
+			clay.Text("Select a memory entry above to inspect or manage it.", txt(th.text_muted, FONT_UI_SMALL))
+		} else {
+			inner_w := max(f32(80), w - px(2 * SP_3))
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				atlas_badge(it.kind != "" ? it.kind : "fact", it.tier == "loaded" ? th.accent : th.text_muted)
+				atlas_badge(fmt.tprintf("src:%s", it.source != "" ? it.source : "agent"), th.text_muted)
+				if it.project != "" do atlas_badge(it.project, th.text_muted)
+				if it.locked do atlas_badge("locked", th.waiting)
+				spacer()
+				loc_s := fmt.tprintf("%s:%d · v%d · %d chars", it.file, it.line, it.version, it.line_chars)
+				clay.TextDynamic(clip(loc_s, max(f32(80), inner_w * 0.45), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+			}
+
+			body_wrapped, _ := wrap_clip(it.text, inner_w, 2, FONT_UI_SMALL)
+			clay.TextDynamic(body_wrapped, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+
+			if atlas_page.mem_curate_err != "" {
+				clay.TextDynamic(clip(atlas_page.mem_curate_err, inner_w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+			} else if it.tier == "recall" {
+				next_mem := atlas_page.mem_memory_used + it.line_chars
+				next_u := atlas_page.mem_user_used + it.line_chars
+				cap_preview := fmt.tprintf("Move capacity: Long-term %s → %s / %s · User %s → %s / %s",
+					atlas_fmt_commas(atlas_page.mem_memory_used), atlas_fmt_commas(next_mem), atlas_fmt_commas(mem_cap),
+					atlas_fmt_commas(atlas_page.mem_user_used), atlas_fmt_commas(next_u), atlas_fmt_commas(user_cap))
+				clay.TextDynamic(clip(cap_preview, inner_w, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+			}
+
+			spacer()
+
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				atlas_pill_btn(clay.ID("atlas_mem_act_lock"), it.locked ? "Unlock" : "Lock", {what = .Mem_Curate_Lock}, active = it.locked)
+				if it.tier == "recall" {
+					next_mem := atlas_page.mem_memory_used + it.line_chars
+					next_u := atlas_page.mem_user_used + it.line_chars
+					atlas_pill_btn(clay.ID("atlas_mem_act_move_mem"), "Move to Long-term", {what = .Mem_Curate_Move_Memory}, warn = next_mem > mem_cap)
+					atlas_pill_btn(clay.ID("atlas_mem_act_move_user"), "Move to User", {what = .Mem_Curate_Move_User}, warn = next_u > user_cap)
+				} else {
+					atlas_pill_btn(clay.ID("atlas_mem_act_move_recall"), "Move to Recall", {what = .Mem_Curate_Move_Recall})
+				}
+				if !it.locked {
+					confirm_armed := atlas_page.mem_forget_confirm_id == it.id && it.id != ""
+					if confirm_armed {
+						atlas_pill_btn(clay.ID("atlas_mem_act_forget"), "Confirm forget?", {what = .Mem_Curate_Forget}, active = true, warn = true)
+						atlas_pill_btn(clay.ID("atlas_mem_act_forget_cancel"), "Cancel", {what = .Mem_Curate_Forget_Cancel})
+					} else {
+						atlas_pill_btn(clay.ID("atlas_mem_act_forget"), "Forget", {what = .Mem_Curate_Forget}, warn = true)
+					}
+				}
+				spacer()
+				atlas_pill_btn(clay.ID("atlas_mem_act_open"), "Open in file", {what = .Mem_Open_File})
+			}
+		}
+	}
+}
+
+@(private = "file")
 atlas_tab_memory :: proc(w: f32) {
 	th := theme()
 	ov := &atlas_page.overview
 	indexing := atlas_is_indexing()
+
+	atlas_mem_mode_bar()
 
 	// Full-width search bar + Search + Rebuild Index
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -3401,14 +3994,40 @@ atlas_page_hit :: proc() -> Hit {
 		if h := atlas_rules_hit("inb"); h != nil do return h
 		if h := atlas_skills_hit("inb"); h != nil do return h
 	case .Memory:
-		if clay.PointerOver(clay.ID("atlas_mem_box")) do return Hit_Atlas{what = .Mem_Search_Box}
-		if clay.PointerOver(clay.ID("atlas_mem_go")) do return Hit_Atlas{what = .Mem_Search_Go}
-		if clay.PointerOver(clay.ID("atlas_mem_rebuild")) do return Hit_Atlas{what = .Mem_Rebuild}
-		for i in 0 ..< 4 {
-			if clay.PointerOver(clay.ID("atlas_qfile", u32(i))) do return Hit_Atlas{what = .Quick_File, idx = i}
-		}
-		for i in 0 ..< len(atlas_page.mem_hits) {
-			if clay.PointerOver(clay.ID("atlas_mem_hit", u32(i))) do return Hit_Atlas{what = .Mem_Hit, idx = i}
+		if clay.PointerOver(clay.ID("atlas_mem_mode_browse")) do return Hit_Atlas{what = .Mem_Mode_Browse}
+		if clay.PointerOver(clay.ID("atlas_mem_mode_search")) do return Hit_Atlas{what = .Mem_Mode_Search}
+		if atlas_page.mem_mode == .Browse {
+			if clay.PointerOver(clay.ID("atlas_mem_f_all")) do return Hit_Atlas{what = .Mem_Filter_All}
+			if clay.PointerOver(clay.ID("atlas_mem_f_loaded")) do return Hit_Atlas{what = .Mem_Filter_Loaded}
+			if clay.PointerOver(clay.ID("atlas_mem_f_recall")) do return Hit_Atlas{what = .Mem_Filter_Recall}
+			if clay.PointerOver(clay.ID("atlas_mem_act_lock")) do return Hit_Atlas{what = .Mem_Curate_Lock}
+			if clay.PointerOver(clay.ID("atlas_mem_act_move_mem")) do return Hit_Atlas{what = .Mem_Curate_Move_Memory}
+			if clay.PointerOver(clay.ID("atlas_mem_act_move_user")) do return Hit_Atlas{what = .Mem_Curate_Move_User}
+			if clay.PointerOver(clay.ID("atlas_mem_act_move_recall")) do return Hit_Atlas{what = .Mem_Curate_Move_Recall}
+			if clay.PointerOver(clay.ID("atlas_mem_act_forget")) do return Hit_Atlas{what = .Mem_Curate_Forget}
+			if clay.PointerOver(clay.ID("atlas_mem_act_forget_cancel")) do return Hit_Atlas{what = .Mem_Curate_Forget_Cancel}
+			if clay.PointerOver(clay.ID("atlas_mem_act_open")) do return Hit_Atlas{what = .Mem_Open_File}
+			n := len(atlas_page.mem_rows)
+			lo := clamp(atlas_page.mem_first, 0, n)
+			hi := clamp(atlas_page.mem_last, lo, n)
+			for k in lo ..< hi {
+				slot := k - lo
+				if clay.PointerOver(clay.ID("atlas_mem_row", u32(slot))) {
+					row := atlas_page.mem_rows[k]
+					if row.kind == .Entry do return Hit_Atlas{what = .Mem_Row_Select, idx = row.item_idx}
+					if row.kind == .Load_More do return Hit_Atlas{what = .Mem_Load_More}
+				}
+			}
+		} else {
+			if clay.PointerOver(clay.ID("atlas_mem_box")) do return Hit_Atlas{what = .Mem_Search_Box}
+			if clay.PointerOver(clay.ID("atlas_mem_go")) do return Hit_Atlas{what = .Mem_Search_Go}
+			if clay.PointerOver(clay.ID("atlas_mem_rebuild")) do return Hit_Atlas{what = .Mem_Rebuild}
+			for i in 0 ..< 4 {
+				if clay.PointerOver(clay.ID("atlas_qfile", u32(i))) do return Hit_Atlas{what = .Quick_File, idx = i}
+			}
+			for i in 0 ..< len(atlas_page.mem_hits) {
+				if clay.PointerOver(clay.ID("atlas_mem_hit", u32(i))) do return Hit_Atlas{what = .Mem_Hit, idx = i}
+			}
 		}
 	case .Skills_Rules:
 		if clay.PointerOver(clay.ID("atlas_sr_box")) do return Hit_Atlas{what = .Sr_Search_Box}
@@ -3598,6 +4217,64 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_memory_rebuild()
 	case .Mem_Hit:
 		atlas_memory_open_hit(h.idx)
+	case .Mem_Mode_Browse:
+		if atlas_page.mem_mode != .Browse {
+			atlas_page.mem_mode = .Browse
+			atlas_clear_atlas_focus()
+			atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
+		}
+	case .Mem_Mode_Search:
+		if atlas_page.mem_mode != .Search {
+			atlas_page.mem_mode = .Search
+		}
+	case .Mem_Filter_All:
+		if atlas_page.mem_filter != .All {
+			atlas_page.mem_filter = .All
+			atlas_memory_browse_refresh(reset = true, reset_scroll = true)
+		}
+	case .Mem_Filter_Loaded:
+		if atlas_page.mem_filter != .Loaded {
+			atlas_page.mem_filter = .Loaded
+			atlas_memory_browse_refresh(reset = true, reset_scroll = true)
+		}
+	case .Mem_Filter_Recall:
+		if atlas_page.mem_filter != .Recall {
+			atlas_page.mem_filter = .Recall
+			atlas_memory_browse_refresh(reset = true, reset_scroll = true)
+		}
+	case .Mem_Row_Select:
+		if h.idx >= 0 && h.idx < len(atlas_page.mem_items) {
+			atlas_mem_set_selected_id(atlas_page.mem_items[h.idx].id)
+			atlas_mem_set_curate_err("")
+		}
+	case .Mem_Load_More:
+		if atlas_page.mem_has_more {
+			atlas_memory_browse_refresh(reset = false)
+		}
+	case .Mem_Curate_Lock:
+		if it, ok := atlas_memory_selected_item(); ok {
+			atlas_memory_curate(it.locked ? "unlock" : "lock")
+		}
+	case .Mem_Curate_Move_Memory:
+		atlas_memory_curate("move", "memory")
+	case .Mem_Curate_Move_User:
+		atlas_memory_curate("move", "user")
+	case .Mem_Curate_Move_Recall:
+		atlas_memory_curate("move", "recall")
+	case .Mem_Curate_Forget:
+		if app.clicks >= 2 do break // ignore accidental double-click on Forget
+		if it, ok := atlas_memory_selected_item(); ok && !it.locked {
+			if atlas_page.mem_forget_confirm_id == it.id {
+				atlas_mem_set_forget_confirm("")
+				atlas_memory_curate("forget")
+			} else {
+				atlas_mem_set_forget_confirm(it.id)
+			}
+		}
+	case .Mem_Curate_Forget_Cancel:
+		atlas_mem_set_forget_confirm("")
+	case .Mem_Open_File:
+		atlas_memory_open_selected_file()
 	case .Quick_File:
 		ov := &atlas_page.overview
 		paths := [4]string{ov.user_md, ov.memory_md, ov.forgotten_md, ov.review_prompt_md}
@@ -3936,6 +4613,12 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_SCROLL:
 		if in_term {
 			term_scroll(t, e)
+			app.redraw = true
+			return true
+		}
+		if atlas_page.tab == .Memory && atlas_page.mem_mode == .Browse && inside(clay.ID("atlas_mem_list"), e.mouse_x, e.mouse_y) && !over_overlay() {
+			atlas_page.mem_scroll -= e.scroll_y * SCROLL_STEP
+			_, _, atlas_page.mem_scroll = core.files_visible(len(atlas_page.mem_rows), atlas_page.mem_scroll, atlas_page.mem_view_h, ATLAS_MEM_ROW_H)
 			app.redraw = true
 			return true
 		}

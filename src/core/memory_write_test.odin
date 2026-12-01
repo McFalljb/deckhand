@@ -13,7 +13,7 @@ import "core:testing"
 import "core:unicode/utf8"
 import jg "../jsonguard"
 
-@(private = "file")
+@(private = "package")
 mw_test_mu: sync.Mutex
 
 @(private = "file")

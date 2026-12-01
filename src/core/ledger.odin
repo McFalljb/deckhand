@@ -134,15 +134,16 @@ Ledger_Entry :: struct {
 }
 
 Ledger_Change :: struct {
-	change_id:    u64,
-	entry_id:     string,
-	kind:         Ledger_Kind,
-	action:       Ledger_Action,
-	who:          string,
-	why:          string,
-	diff_summary: string,
-	ts:           i64,
-	undoable:     bool,
+	change_id:        u64,
+	entry_id:         string,
+	kind:             Ledger_Kind,
+	action:           Ledger_Action,
+	who:              string,
+	why:              string,
+	diff_summary:     string,
+	ts:               i64,
+	undoable:         bool,
+	linked_change_id: u64, // optional companion change_id (e.g. 2-file memory move) restored together on undo
 }
 
 Ledger_Data :: struct {
@@ -781,6 +782,9 @@ write_ledger_change :: proc(b: ^strings.Builder, c: Ledger_Change) {
 	strings.write_string(b, `,"diff_summary":`); json_quote(b, c.diff_summary)
 	strings.write_string(b, `,"ts":`); strings.write_i64(b, c.ts)
 	strings.write_string(b, `,"undoable":`); strings.write_string(b, c.undoable ? "true" : "false")
+	if c.linked_change_id > 0 {
+		strings.write_string(b, `,"linked_change_id":`); strings.write_u64(b, c.linked_change_id)
+	}
 	strings.write_byte(b, '}')
 }
 
@@ -915,16 +919,21 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 		kind, kok := ledger_kind_parse(string(kstr))
 		action, aok := ledger_action_parse(string(astr))
 		if !kok || !aok do return {}, false, "bad change kind or action"
+		linked_cid: u64 = 0
+		if lcid, lok := o["linked_change_id"].(json.Integer); lok && lcid > 0 {
+			linked_cid = u64(lcid)
+		}
 		append(&changes, Ledger_Change {
-			change_id    = u64(cid),
-			entry_id     = strings.clone(string(eid), allocator),
-			kind         = kind,
-			action       = action,
-			who          = strings.clone(string(who), allocator),
-			why          = strings.clone(string(why_s), allocator),
-			diff_summary = strings.clone(string(diff_s), allocator),
-			ts           = i64(ts),
-			undoable     = bool(undo),
+			change_id        = u64(cid),
+			entry_id         = strings.clone(string(eid), allocator),
+			kind             = kind,
+			action           = action,
+			who              = strings.clone(string(who), allocator),
+			why              = strings.clone(string(why_s), allocator),
+			diff_summary     = strings.clone(string(diff_s), allocator),
+			ts               = i64(ts),
+			undoable         = bool(undo),
+			linked_change_id = linked_cid,
 		})
 	}
 
@@ -994,15 +1003,16 @@ ledger_commit_locked :: proc() -> (ok: bool, why: string) {
 @(private = "file")
 ledger_append_change_locked :: proc(c: Ledger_Change, a: runtime.Allocator) {
 	append(&ledger_store.data.changes, Ledger_Change {
-		change_id    = c.change_id,
-		entry_id     = strings.clone(c.entry_id, a),
-		kind         = c.kind,
-		action       = c.action,
-		who          = strings.clone(c.who, a),
-		why          = strings.clone(c.why, a),
-		diff_summary = strings.clone(c.diff_summary, a),
-		ts           = c.ts,
-		undoable     = c.undoable,
+		change_id        = c.change_id,
+		entry_id         = strings.clone(c.entry_id, a),
+		kind             = c.kind,
+		action           = c.action,
+		who              = strings.clone(c.who, a),
+		why              = strings.clone(c.why, a),
+		diff_summary     = strings.clone(c.diff_summary, a),
+		ts               = c.ts,
+		undoable         = c.undoable,
+		linked_change_id = c.linked_change_id,
 	})
 	if len(ledger_store.data.changes) > LEDGER_MAX_CHANGES {
 		remove_range(&ledger_store.data.changes, 0, len(ledger_store.data.changes) - LEDGER_MAX_CHANGES)
@@ -1020,6 +1030,7 @@ Ledger_Record_Item :: struct {
 	diff_summary: string,
 	status:       Ledger_Status, // default .Active
 	action:       Ledger_Action, // default .Recorded
+	link_pair:    bool,          // when 2 items in a batch both set link_pair, mutually link their change_ids for paired undo
 }
 
 ledger_record_batch_internal :: proc(
@@ -1241,16 +1252,21 @@ ledger_record_batch_internal :: proc(
 				append(&ledger_store.data.entries, new_entry)
 			}
 
+			linked_cid: u64 = 0
+			if len(prepared) == 2 && prepared[0].item.link_pair && prepared[1].item.link_pair {
+				linked_cid = i == 0 ? p.cid + 1 : p.cid - 1
+			}
 			ledger_append_change_locked(Ledger_Change {
-				change_id    = p.cid,
-				entry_id     = p.item.id,
-				kind         = p.item.kind,
-				action       = p.item.action,
-				who          = p.actor,
-				why          = p.why_clean,
-				diff_summary = p.change_diff,
-				ts           = now,
-				undoable     = !p.is_dir && p.prev_snap != "",
+				change_id        = p.cid,
+				entry_id         = p.item.id,
+				kind             = p.item.kind,
+				action           = p.item.action,
+				who              = p.actor,
+				why              = p.why_clean,
+				diff_summary     = p.change_diff,
+				ts               = now,
+				undoable         = !p.is_dir && p.prev_snap != "",
+				linked_change_id = linked_cid,
 			}, a)
 		}
 
@@ -2249,6 +2265,37 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			return nil
 		}
 
+		append_linked_if_undoable :: proc(targets: ^[dynamic]Undo_Target, primary_cid: u64) -> string {
+			linked_cid: u64 = 0
+			for ch in ledger_store.data.changes {
+				if ch.change_id == primary_cid {
+					linked_cid = ch.linked_change_id
+					break
+				}
+			}
+			if linked_cid == 0 do return ""
+			for ch in ledger_store.data.changes {
+				if ch.change_id == linked_cid && ch.undoable {
+					for &e2 in ledger_store.data.entries {
+						if e2.id == ch.entry_id && e2.change_id == linked_cid && e2.prev_snapshot_path != "" {
+							append(targets, Undo_Target {
+								id            = strings.clone(e2.id, context.temp_allocator),
+								kind          = e2.kind,
+								path          = strings.clone(e2.path, context.temp_allocator),
+								restore_snap  = strings.clone(e2.prev_snapshot_path, context.temp_allocator),
+								expected_hash = strings.clone(e2.prev_hash, context.temp_allocator),
+								change_id     = linked_cid,
+								is_oob        = false,
+							})
+							return ""
+						}
+					}
+					return "cannot undo move: linked change was superseded"
+				}
+			}
+			return "cannot undo move: linked change was superseded"
+		}
+
 		if c.change_id > 0 {
 			entry_id := ""
 			is_oob := false
@@ -2288,6 +2335,11 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 				change_id     = c.change_id,
 				is_oob        = is_oob,
 			})
+			if !is_oob {
+				if lerr := append_linked_if_undoable(&targets, c.change_id); lerr != "" {
+					return fail(lerr), false
+				}
+			}
 		} else if c.id != "" {
 			e := find_entry(c.id)
 			if e == nil do return fail("entry not found"), false
@@ -2303,6 +2355,11 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 				change_id     = e.change_id,
 				is_oob        = is_oob,
 			})
+			if !is_oob {
+				if lerr := append_linked_if_undoable(&targets, e.change_id); lerr != "" {
+					return fail(lerr), false
+				}
+			}
 		} else {
 			seen := make(map[string]bool, 16, context.temp_allocator)
 			#reverse for ch in ledger_store.data.changes {
@@ -2310,6 +2367,19 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 				if seen[ch.entry_id] do continue
 				e := find_entry(ch.entry_id)
 				if e == nil || ch.change_id != e.change_id do continue
+				if ch.linked_change_id != 0 {
+					partner_ok := false
+					for ch2 in ledger_store.data.changes {
+						if ch2.change_id == ch.linked_change_id && ch2.undoable {
+							e2 := find_entry(ch2.entry_id)
+							if e2 != nil && e2.change_id == ch2.change_id && e2.prev_snapshot_path != "" {
+								partner_ok = true
+							}
+							break
+						}
+					}
+					if !partner_ok do continue
+				}
 				seen[ch.entry_id] = true
 				is_oob := ch.action == .Out_Of_Band
 				snap_name := is_oob ? e.snapshot_path : e.prev_snapshot_path
@@ -2340,6 +2410,41 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			return fail(fmt.tprintf("cannot open ledger-backups: %s", bd_why)), false
 		}
 		defer posix.close(bdfd)
+
+		// For paired undo (e.g. memory_curate move), pre-verify every target's backup snapshot
+		// exists and matches its expected hash before modifying either file on disk.
+		if single_mode && len(targets) > 1 {
+			for tgt in targets {
+				if tgt.restore_snap == "" || !ledger_backup_name_ok(tgt.restore_snap) {
+					return fail("paired undo refused: missing backup snapshot"), false
+				}
+				cbak := strings.clone_to_cstring(tgt.restore_snap, context.temp_allocator)
+				bfd := posix.openat(bdfd, cbak, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+				if bfd < 0 {
+					return fail("paired undo refused: backup snapshot missing or inaccessible"), false
+				}
+				bst: posix.stat_t
+				ok_stat := posix.fstat(bfd, &bst) == .OK && posix.S_ISREG(bst.st_mode) && bst.st_size >= 0 && i64(bst.st_size) <= LEDGER_BACKUP_MAX
+				if !ok_stat {
+					posix.close(bfd)
+					return fail("paired undo refused: invalid backup snapshot"), false
+				}
+				ctx: hash.Context
+				hash.init(&ctx, .SHA256)
+				hash.update(&ctx, transmute([]u8)string(LEDGER_FILE_DOMAIN))
+				ledger_hash_u64_le(&ctx, u64(bst.st_size))
+				streamed, hok, hwhy := ledger_hash_fd(bfd, &ctx, LEDGER_BACKUP_MAX)
+				posix.close(bfd)
+				if !hok || streamed != i64(bst.st_size) {
+					return fail(fmt.tprintf("paired undo refused: %s", !hok ? hwhy : "backup changed while reading")), false
+				}
+				sum: [32]u8
+				hash.final(&ctx, sum[:])
+				if tgt.expected_hash != "" && string(hex.encode(sum[:], context.temp_allocator)) != tgt.expected_hash {
+					return fail("paired undo refused: backup snapshot hash mismatch"), false
+				}
+			}
+		}
 
 		for tgt in targets {
 			if tgt.restore_snap == "" {
@@ -2455,6 +2560,10 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			if tgt.kind == .Skill {
 				slug := strings.trim_prefix(tgt.id, "skill:")
 				skill_stats_reconcile_after_undo(slug, tgt.path, is_skill_patch_undo)
+				skills_snapshot_invalidate()
+			} else if tgt.kind == .Memory {
+				memory_snapshot_invalidate()
+				_ = memory_sync_bump_gen()
 			}
 			append(&undone_ids, tgt.id)
 		}

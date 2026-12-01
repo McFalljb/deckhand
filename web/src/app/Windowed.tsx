@@ -21,7 +21,7 @@ export function Windowed({ items }: { items: WItem[] }) {
   // the scroll container (the column's .nav) and where this list sits in it
   useLayoutEffect(() => {
     const el = box.current;
-    const sc = el?.closest(".nav") as HTMLElement | null;
+    const sc = el?.closest(".nav, .atlas-panel-scroll") as HTMLElement | null;
     if (!el || !sc) return;
     let queued = false;
     const measure = () => {
@@ -46,7 +46,7 @@ export function Windowed({ items }: { items: WItem[] }) {
   // the list above it changed height (Open rows, a fold): measure again after the paint
   useEffect(() => {
     const el = box.current;
-    const sc = el?.closest(".nav") as HTMLElement | null;
+    const sc = el?.closest(".nav, .atlas-panel-scroll") as HTMLElement | null;
     if (!el || !sc) return;
     const top = sc.scrollTop - (el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop);
     if (Math.abs(view.top - top) >= 40 || view.h !== sc.clientHeight) setView({ top, h: sc.clientHeight });

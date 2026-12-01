@@ -15,6 +15,7 @@ import { IconButton } from "./Sidebar.tsx";
 import { TermPane } from "./Term.tsx";
 import { agentName, toggleAtlas } from "./Bars.tsx";
 import { ATLAS_START, atlasNeedsStart } from "./phone.ts";
+import { Windowed, type WItem } from "./Windowed.tsx";
 
 type AtlasTab = "chat" | "inbox" | "policies" | "mods" | "memory" | "history";
 
@@ -151,6 +152,38 @@ interface MemorySearchData {
   hits?: MemoryHit[];
 }
 
+interface MemoryBrowseItem {
+  id: string;
+  version: number;
+  tier: "loaded" | "recall" | string;
+  kind: string;
+  source: string;
+  project?: string;
+  locked: boolean;
+  archived?: boolean;
+  date?: string;
+  file: string;
+  line: number;
+  line_chars: number;
+  preview: string;
+  text: string;
+}
+
+interface MemoryCapacities {
+  user_used: number;
+  user_cap: number;
+  memory_used: number;
+  memory_cap: number;
+}
+
+interface MemoryListData {
+  items?: MemoryBrowseItem[];
+  total?: number;
+  has_more?: boolean;
+  next_cursor?: string;
+  capacities?: MemoryCapacities;
+}
+
 function relTs(ts: number): string {
   if (!ts) return "";
   const d = Math.max(0, Math.floor(Date.now() / 1000) - ts);
@@ -280,7 +313,17 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   const [modsLoading, setModsLoading] = useState(false);
   const [modsMsg, setModsMsg] = useState("");
 
-  // Memory search state
+  // Memory search & "What Atlas knows" browser state
+  const [memMode, setMemMode] = useState<"browse" | "search">("browse");
+  const [memTier, setMemTier] = useState<"" | "loaded" | "recall">("");
+  const [memBrowseItems, setMemBrowseItems] = useState<MemoryBrowseItem[]>([]);
+  const [memBrowseTotal, setMemBrowseTotal] = useState(0);
+  const [memBrowseHasMore, setMemBrowseHasMore] = useState(false);
+  const [memBrowseCursor, setMemBrowseCursor] = useState("");
+  const [memCaps, setMemCaps] = useState<MemoryCapacities>({ user_used: 0, user_cap: 1500, memory_used: 0, memory_cap: 4000 });
+  const [memBrowseLoading, setMemBrowseLoading] = useState(false);
+  const [memBrowseErr, setMemBrowseErr] = useState("");
+  const [memSelectedId, setMemSelectedId] = useState<string>("");
   const [query, setQuery] = useState("");
   const [memHits, setMemHits] = useState<MemoryHit[]>([]);
   const [memNote, setMemNote] = useState("");
@@ -290,6 +333,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   const [openHitBody, setOpenHitBody] = useState("");
   const searchSeqRef = useRef(0);
   const openSeqRef = useRef(0);
+  const browseSeqRef = useRef(0);
 
   const name = agentName(app);
   const home = store.session(store.homeSession);
@@ -364,12 +408,57 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     void loadProposals();
   }, []);
 
+  const loadMemoryBrowse = async (reset: boolean, tierOverride?: "" | "loaded" | "recall") => {
+    const seq = ++browseSeqRef.current;
+    const tier = tierOverride !== undefined ? tierOverride : memTier;
+    const after = reset ? "" : memBrowseCursor;
+    setMemBrowseLoading(true);
+    const cmd: Record<string, unknown> = { type: "memory_list", limit: 100 };
+    if (tier) cmd.tier = tier;
+    if (after) cmd.after = after;
+    const r = await app.run(cmd);
+    if (seq !== browseSeqRef.current) return;
+    setMemBrowseLoading(false);
+    if (!r.ok) {
+      setMemBrowseErr(r.error || "Could not load memory entries");
+      return;
+    }
+    const d = (r.data || {}) as MemoryListData;
+    const nextItems = Array.isArray(d.items) ? d.items : [];
+    const merged: MemoryBrowseItem[] = [];
+    const seen = new Set<string>();
+    for (const it of reset ? nextItems : [...memBrowseItems, ...nextItems]) {
+      if (!it.id || seen.has(it.id)) continue;
+      seen.add(it.id);
+      merged.push(it);
+    }
+    setMemBrowseItems(merged);
+    setMemBrowseTotal(Number(d.total ?? merged.length));
+    setMemBrowseHasMore(!!d.has_more);
+    setMemBrowseCursor(String(d.next_cursor || ""));
+    if (d.capacities) {
+      setMemCaps({
+        user_used: Number(d.capacities.user_used ?? 0),
+        user_cap: Number(d.capacities.user_cap ?? 1500),
+        memory_used: Number(d.capacities.memory_used ?? 0),
+        memory_cap: Number(d.capacities.memory_cap ?? 4000),
+      });
+    }
+    setMemBrowseErr("");
+    if (reset) {
+      setMemSelectedId((cur) => (cur && merged.some((it) => it.id === cur) ? cur : ""));
+    }
+  };
+
+  const memorySyncGen = store.memorySyncGen;
+
   useEffect(() => {
     if (tab === "inbox") void loadProposals();
     if (tab === "policies") void loadPolicies();
     if (tab === "history") void loadHistory();
     if (tab === "mods") void loadMods();
-  }, [tab]);
+    if (tab === "memory" && memMode === "browse") void loadMemoryBrowse(true);
+  }, [tab, memMode, memorySyncGen]);
 
   const disableMod = async (id: string) => {
     const r = await app.run({ type: "mod_disable", id });
@@ -773,47 +862,257 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
         ) : null}
 
         {tab === "memory" ? (
-          <div class="atlas-panel-scroll">
-            <form class="atlas-search-form" onSubmit={(e) => void runSearch(e)}>
-              <input
-                type="search"
-                class="atlas-search-input"
-                placeholder="Search transcripts, memory, skills…"
-                value={query}
-                onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-              />
-              <button type="submit" class="btn primary small" disabled={memBusy}>
-                {memBusy ? "Searching…" : "Search"}
-              </button>
-              <button type="button" class="btn small" onClick={() => void rebuildIndex()}>
-                Rebuild Index
-              </button>
-            </form>
-            {memNote ? <p class="muted small">{memNote}</p> : null}
-            {!memSearched ? (
-              <p class="muted small">Search Atlas's local index across Claude Code, pi, and Codex transcripts, memory notes, and skills.</p>
-            ) : memHits.length === 0 && !memBusy ? (
-              <p class="muted small">No matching memory hits.</p>
-            ) : (
-              <div class="atlas-list">
-                {memHits.map((hit) => {
-                  const open = openHitId === hit.id;
-                  return (
-                    <div key={hit.id} class={"atlas-card clickable" + (open ? " open" : "")} onClick={() => void toggleHit(hit.id)}>
-                      <div class="atlas-card-row">
-                        <span class="atlas-tag">{hit.harness || hit.kind}</span>
-                        <span class="muted small">{hit.date}</span>
-                        <span class="spacer" />
-                        <span class="muted small">{open ? "▾" : "▸"}</span>
+          <div class="atlas-mem-pane">
+            <div class="atlas-panel-scroll">
+              <div class="atlas-card-row">
+                <div class="segmented" role="tablist" aria-label="Memory view">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={memMode === "browse" ? "true" : "false"}
+                    class={memMode === "browse" ? "on" : ""}
+                    onClick={() => setMemMode("browse")}
+                  >
+                    What Atlas knows
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={memMode === "search" ? "true" : "false"}
+                    class={memMode === "search" ? "on" : ""}
+                    onClick={() => setMemMode("search")}
+                  >
+                    Search
+                  </button>
+                </div>
+                <span class="spacer" />
+                {memMode === "browse" ? (
+                  <>
+                    <button
+                      type="button"
+                      class="btn small"
+                      disabled={memBrowseLoading}
+                      onClick={() => void loadMemoryBrowse(true)}
+                    >
+                      {memBrowseLoading ? "Refreshing…" : "Refresh"}
+                    </button>
+                    <span class="muted small">Manage on your Mac</span>
+                  </>
+                ) : null}
+              </div>
+
+              {memMode === "browse" ? (
+                <>
+                  <div class="atlas-mem-meters">
+                    {(
+                      [
+                        ["User profile (USER.md)", memCaps.user_used, memCaps.user_cap || 1500],
+                        ["Long-term memory (MEMORY.md)", memCaps.memory_used, memCaps.memory_cap || 4000],
+                      ] as const
+                    ).map(([label, used, cap]) => {
+                      const pct = Math.min(100, Math.round((used / Math.max(1, cap)) * 100));
+                      return (
+                        <div key={label} class="atlas-card atlas-mem-meter">
+                          <div class="atlas-card-row">
+                            <span class="small">{label}</span>
+                            <span class="spacer" />
+                            <span class="muted small">
+                              {used.toLocaleString()} / {cap.toLocaleString()}
+                            </span>
+                          </div>
+                          <div class="atlas-mem-bar">
+                            <div class="atlas-mem-bar-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div class="atlas-card-row">
+                    <div class="segmented" role="group" aria-label="Memory tier filter">
+                      {(
+                        [
+                          ["", "All"],
+                          ["loaded", "Every session"],
+                          ["recall", "Only when relevant"],
+                        ] as const
+                      ).map(([t, lbl]) => (
+                        <button
+                          key={t || "all"}
+                          type="button"
+                          class={memTier === t ? "on" : ""}
+                          onClick={() => {
+                            setMemTier(t);
+                            void loadMemoryBrowse(true, t);
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <span class="spacer" />
+                    <span class="muted small">{memBrowseTotal.toLocaleString()} entries</span>
+                  </div>
+
+                  {memBrowseErr ? <p class="muted small">{memBrowseErr}</p> : null}
+
+                  {(() => {
+                    const loaded = memBrowseItems.filter((it) => it.tier === "loaded");
+                    const recall = memBrowseItems.filter((it) => it.tier !== "loaded");
+                    const wItems: WItem[] = [];
+                    if (loaded.length > 0) {
+                      wItems.push({
+                        key: "hdr:loaded",
+                        h: 32,
+                        draw: () => <div class="atlas-mem-sec-hdr small">Every session ({loaded.length})</div>,
+                      });
+                      for (const it of loaded) {
+                        const sel = it.id === memSelectedId;
+                        wItems.push({
+                          key: it.id,
+                          h: 34,
+                          draw: () => (
+                            <button
+                              type="button"
+                              class={"atlas-mem-row" + (sel ? " on" : "")}
+                              onClick={() => setMemSelectedId(it.id)}
+                            >
+                              <span class="atlas-tag">{it.kind || "fact"}</span>
+                              {it.locked ? <span class="atlas-tag">locked</span> : null}
+                              <span class="atlas-mem-row-text">{it.preview}</span>
+                              <span class="muted small">{it.source}</span>
+                            </button>
+                          ),
+                        });
+                      }
+                    }
+                    if (recall.length > 0) {
+                      wItems.push({
+                        key: "hdr:recall",
+                        h: 32,
+                        draw: () => <div class="atlas-mem-sec-hdr small">Only when relevant ({recall.length})</div>,
+                      });
+                      for (const it of recall) {
+                        const sel = it.id === memSelectedId;
+                        wItems.push({
+                          key: it.id,
+                          h: 34,
+                          draw: () => (
+                            <button
+                              type="button"
+                              class={"atlas-mem-row" + (sel ? " on" : "")}
+                              onClick={() => setMemSelectedId(it.id)}
+                            >
+                              <span class="atlas-tag">{it.kind || "fact"}</span>
+                              {it.locked ? <span class="atlas-tag">locked</span> : null}
+                              <span class="atlas-mem-row-text">{it.preview}</span>
+                              <span class="muted small">{it.source}</span>
+                            </button>
+                          ),
+                        });
+                      }
+                    }
+                    if (memBrowseHasMore) {
+                      wItems.push({
+                        key: "act:more",
+                        h: 36,
+                        draw: () => (
+                          <button
+                            type="button"
+                            class="btn small atlas-mem-more"
+                            disabled={memBrowseLoading}
+                            onClick={() => void loadMemoryBrowse(false)}
+                          >
+                            {memBrowseLoading ? "Loading…" : "Load more…"}
+                          </button>
+                        ),
+                      });
+                    }
+                    return wItems.length === 0 && !memBrowseLoading ? (
+                      <p class="muted small">No memory entries yet. Atlas will show what it remembers here.</p>
+                    ) : (
+                      <div class="atlas-card atlas-mem-list">
+                        <Windowed items={wItems} />
                       </div>
-                      {hit.title ? <strong class="atlas-card-title">{hit.title}</strong> : null}
-                      <div class="small">{hit.excerpt}</div>
-                      {open ? <pre class="atlas-mem-body">{openHitBody}</pre> : null}
+                    );
+                  })()}
+                </>
+              ) : (
+                <>
+                  <form class="atlas-search-form" onSubmit={(e) => void runSearch(e)}>
+                    <input
+                      type="search"
+                      class="atlas-search-input"
+                      placeholder="Search transcripts, memory, skills…"
+                      value={query}
+                      onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+                    />
+                    <button type="submit" class="btn primary small" disabled={memBusy}>
+                      {memBusy ? "Searching…" : "Search"}
+                    </button>
+                    <button type="button" class="btn small" onClick={() => void rebuildIndex()}>
+                      Rebuild Index
+                    </button>
+                  </form>
+                  {memNote ? <p class="muted small">{memNote}</p> : null}
+                  {!memSearched ? (
+                    <p class="muted small">Search Atlas's local index across Claude Code, pi, and Codex transcripts, memory notes, and skills.</p>
+                  ) : memHits.length === 0 && !memBusy ? (
+                    <p class="muted small">No matching memory hits.</p>
+                  ) : (
+                    <div class="atlas-list">
+                      {memHits.map((hit) => {
+                        const open = openHitId === hit.id;
+                        return (
+                          <div key={hit.id} class={"atlas-card clickable" + (open ? " open" : "")} onClick={() => void toggleHit(hit.id)}>
+                            <div class="atlas-card-row">
+                              <span class="atlas-tag">{hit.harness || hit.kind}</span>
+                              <span class="muted small">{hit.date}</span>
+                              <span class="spacer" />
+                              <span class="muted small">{open ? "▾" : "▸"}</span>
+                            </div>
+                            {hit.title ? <strong class="atlas-card-title">{hit.title}</strong> : null}
+                            <div class="small">{hit.excerpt}</div>
+                            {open ? <pre class="atlas-mem-body">{openHitBody}</pre> : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {memMode === "browse" ? (
+              <div class="atlas-mem-detail-dock">
+                {(() => {
+                  const selected = memBrowseItems.find((it) => it.id === memSelectedId);
+                  if (!selected) {
+                    return (
+                      <div class="atlas-card atlas-mem-detail">
+                        <div class="muted small">Select a memory entry above to inspect it. Manage on your Mac.</div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div class="atlas-card atlas-mem-detail">
+                      <div class="atlas-card-row">
+                        <span class="atlas-tag">{selected.kind || "fact"}</span>
+                        <span class="atlas-tag">src:{selected.source || "agent"}</span>
+                        {selected.project ? <span class="atlas-tag">{selected.project}</span> : null}
+                        {selected.locked ? <span class="atlas-tag">locked</span> : null}
+                        <span class="spacer" />
+                        <span class="muted small">
+                          {selected.file}:{selected.line} · v{selected.version} · {selected.line_chars} chars
+                        </span>
+                      </div>
+                      <div class="small">{selected.text}</div>
+                      <div class="muted small">Manage on your Mac (lock, move, forget, or edit in Deckhand).</div>
                     </div>
                   );
-                })}
+                })()}
               </div>
-            )}
+            ) : null}
           </div>
         ) : null}
 

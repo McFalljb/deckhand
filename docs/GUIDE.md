@@ -2200,7 +2200,22 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and optional no-model
   prompt-time recall (`memory_recall`, strictly `<= 600` chars across `recall/<kind>.md` and skills
   with a multi-token precision gate, controlled by `set_prompt_recall`)
-  for pi, Claude Code, and Codex when `atlas_learns` is on and not paused. Skills and memory bullets
+  for pi, Claude Code, and Codex when `atlas_learns` is on and not paused. In the Atlas **Memory**
+  tab, **What Atlas knows** (default, alongside **Search**) shows a calm, virtualized browser over
+  `memory/USER.md` ("Every session", 1,500-char cap), `memory/MEMORY.md` ("Every session",
+  4,000-char cap), and `memory/recall/*.md` ("Only when relevant") with capacity meters and a
+  fixed-height detail pane (read-only in paired Web browsers with "Manage on your Mac"). It is
+  backed by an mtime-cached snapshot and two dedicated commands: `memory_list` (user-only,
+  read-only, filterable by `tier` and `kind`, paginated via the `after` offset cursor `pos:<N>`
+  — with legacy entry-id cursors supported and `stale_cursor: true` if an explicit id is gone —
+  with `limit` default 50 / max 100 and a 64 KB response cap, returning redacted text, relative
+  `memory/...` paths only, 1-based line numbers, exact `line_chars`, and capacity totals) and
+  `memory_curate` (local Mac only, compare-and-swap `version`; `lock` / `unlock` flips only the
+  `locked` flag while preserving `src:` provenance, `archive` moves an unlocked entry to
+  `ARCHIVE.md` without touching `FORGOTTEN.md`, `forget` archives and appends to `FORGOTTEN.md`,
+  and `move` transfers an entry to `user`, `memory`, or `recall` keeping the same `id` and `src:`
+  provenance while refusing honestly with `{code: "capacity", cur, next, cap, over_by}` if the
+  destination Loaded cap would be exceeded). Skills and memory bullets
   can be scoped at runtime by `scope_projects` (absolute `/` or `~/...` paths; linked worktrees
   resolve to their parent repo while monorepo subprojects and same-named repos stay separate),
   `scope_harnesses` (`pi`, `claude`, `codex`), and `scope_models` (matched on model ID with provider

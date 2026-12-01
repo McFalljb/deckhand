@@ -7,7 +7,7 @@ package core
 //
 //   op "open"  (job: edit that job; else a new one, for_project preselected)
 //              → {path, text, based_on, id, date, note (the note does not read as a form), err,
-//                 form, owners [{label, value, folder}]}
+//                 form, owners [{label, value, folder}], models [{id, thinking}], atlas_model, default_model}
 //   op "write" (the form's fields, base: the note it is written into ("" new: id, date), path)
 //              → {text (as the preview shows it), err (what Create/Save would refuse), next, next_ok}
 //   op "read"  (text: Edit as note's) → {form (null: it stays a note), form_err, err (the parse's)}
@@ -79,6 +79,7 @@ job_draft_apply :: proc(c: Job_Draft) -> Result {
 			f = {for_project = owner, folder = folder, schedule = "manual", access = "read", notify = "always"}
 		}
 		if f.folder == "" do f.folder = "~"
+		pi_models_refresh()
 		strings.write_string(&b, `{"path":`)
 		json_quote(&b, path)
 		strings.write_string(&b, `,"text":`)
@@ -97,6 +98,12 @@ job_draft_apply :: proc(c: Job_Draft) -> Result {
 		job_draft_form_json(&b, f)
 		strings.write_string(&b, `,"owners":`)
 		job_draft_owners_json(&b, f.for_project, f.folder)
+		strings.write_string(&b, `,"models":`)
+		job_draft_models_json(&b)
+		strings.write_string(&b, `,"atlas_model":`)
+		json_quote(&b, agent_model())
+		strings.write_string(&b, `,"default_model":`)
+		json_quote(&b, pi_default_model())
 		strings.write_byte(&b, '}')
 	case "write":
 		f, ferr := job_draft_form(c)
@@ -236,6 +243,20 @@ job_draft_owners_json :: proc(b: ^strings.Builder, owner, folder: string) {
 		strings.write_string(b, `,"folder":`)
 		json_quote(b, o.folder)
 		strings.write_byte(b, '}')
+	}
+	strings.write_byte(b, ']')
+}
+
+@(private = "file")
+job_draft_models_json :: proc(b: ^strings.Builder) {
+	models := pi_models_snapshot(context.temp_allocator)
+	n := min(len(models), PI_MODELS_WIRE_MAX)
+	strings.write_byte(b, '[')
+	for m, i in models[:n] {
+		if i > 0 do strings.write_byte(b, ',')
+		strings.write_string(b, `{"id":`)
+		json_quote(b, m.id)
+		fmt.sbprintf(b, `,"thinking":%v}`, m.thinking)
 	}
 	strings.write_byte(b, ']')
 }

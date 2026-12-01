@@ -3,8 +3,9 @@
 // (job_draft: src/core/web_jobs.odin, the window's own procs), so the preview, the next run and
 // every message are the window's. Create and Save are job_save, as the window's sheet sends them.
 //
-//   desktop: the form on the left, the note it will write on the right (read-only, live)
-//   phone:   one column, with a Form | Note toggle
+//   main:  Name; Project (dropdown); Schedule; Model (dropdown + custom) & Thinking chips;
+//          Prompt (roomy full-width textarea); Access; Notify; Advanced (folded: hours, limits).
+//   right: optional live Markdown preview toggled by "Preview note" (hidden by default).
 //
 // "Edit as note" turns the sheet into the note's text, editable; "Back to form" reads it into the
 // form again (it stays a note while the text does not read). Esc or Cancel closes it and changes
@@ -36,6 +37,10 @@ interface Owner {
   value: string;
   folder: string;
 }
+interface ModelEntry {
+  id: string;
+  thinking: boolean;
+}
 interface Opened {
   path: string;
   shown: string; // the path as the window shows it (~/…)
@@ -58,26 +63,57 @@ const ACCESS: [string, string][] = [
   ["full", "Full (pi's tools)"],
 ];
 const NOTIFY = ["always", "attention", "never"];
+const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh"]);
+const THINKING_CHIPS: [string, string][] = [
+  ["", "Default"],
+  ["off", "Off"],
+  ["minimal", "Minimal"],
+  ["low", "Low"],
+  ["medium", "Medium"],
+  ["high", "High"],
+  ["xhigh", "XHigh"],
+];
+const CUSTOM_MODEL = "__custom__";
+
 const HINTS: Record<string, string> = {
   name: "Morning PR triage",
   every_n: "2",
   at: "07:00",
   custom: `cron "0 7 * * 1-5", "every 30m" or "at 2026-11-03 09:00"`,
   prompt: "What should pi do, and what should its summary say?",
-  model: "provider/id (default: Atlas's model)",
+  model: "provider/id (default: pi's default)",
   hours: `"07-22": only start in these hours`,
   max_cost: "0.50 (USD per run)",
   timeout: "20m",
   max_turns: "40",
 };
 const ADVANCED: [keyof Form, string][] = [
-  ["model", "Model"],
   ["hours", "Hours"],
   ["max_cost", "Max cost"],
   ["timeout", "Timeout"],
   ["max_turns", "Max turns"],
 ];
 const STALE = "the note changed on disk since you opened it";
+
+export function splitJobModel(full: string): { base: string; thinking: string } {
+  const s = full.trim();
+  if (!s) return { base: "", thinking: "" };
+  const slash = s.indexOf("/");
+  if (slash < 0) return { base: s, thinking: "" };
+  const after = s.slice(slash + 1);
+  const colon = after.lastIndexOf(":");
+  if (colon < 0) return { base: s, thinking: "" };
+  const suffix = after.slice(colon + 1).toLowerCase();
+  if (!THINKING_LEVELS.has(suffix)) return { base: s, thinking: "" };
+  return { base: s.slice(0, slash + 1 + colon), thinking: suffix };
+}
+
+export function joinJobModel(base: string, thinking: string): string {
+  const b = base.trim();
+  if (!b) return "";
+  const t = thinking.trim();
+  return t ? `${b}:${t}` : b;
+}
 
 // New job / Edit…: the core reads it first, and the sheet opens only with it; a refusal (no main
 // folder, no such job) is the window's own message, with no sheet shown and gone.
@@ -96,6 +132,9 @@ export function JobSheet() {
   const [opened, setOpened] = useState<Opened | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [owners, setOwners] = useState<Owner[]>([]);
+  const [models, setModels] = useState<ModelEntry[]>([]);
+  const [defaultModel, setDefaultModel] = useState("");
+  const [customModel, setCustomModel] = useState(false);
   const [noteMode, setNoteMode] = useState(false);
   const [noteText, setNoteText] = useState("");
   const [showNote, setShowNote] = useState(false);
@@ -110,6 +149,7 @@ export function JobSheet() {
   const start = useRef<string | null>(null); // the note as the sheet showed it when opened
   const seq = useRef(0);
   const nameField = useRef<HTMLInputElement>(null);
+  const customModelField = useRef<HTMLInputElement>(null);
   const close = () => app.setOverlay({ job: null });
 
   // open: the job's note read into the form, or a new one
@@ -127,7 +167,11 @@ export function JobSheet() {
     setOpened({ path: d.path, shown: d.shown, text: d.text, based_on: d.based_on, id: d.id, date: d.date });
     setForm(d.form);
     setOwners(d.owners ?? []);
-    setAdvanced(!!(d.form.model || d.form.hours || d.form.max_cost || d.form.timeout || d.form.max_turns));
+    setModels(Array.isArray(d.models) ? d.models : []);
+    setDefaultModel(typeof d.default_model === "string" ? d.default_model : "");
+    setCustomModel(false);
+    setShowNote(false);
+    setAdvanced(!!(d.form.hours || d.form.max_cost || d.form.timeout || d.form.max_turns));
     setNoteMode(!!d.note);
     setNoteText(d.note ? d.text : "");
     setErr(d.err || "");
@@ -215,6 +259,7 @@ export function JobSheet() {
     if (!r.data.form) return setErr(r.data.form_err);
     setOpened({ ...opened!, text: noteText });
     setForm(r.data.form);
+    setCustomModel(false);
     if (r.data.owners) setOwners(r.data.owners);
     setNoteMode(false);
     setErr("");
@@ -258,6 +303,37 @@ export function JobSheet() {
   const foot = msg || (edit ? "Save rewrites the note's settings, title and prompt; the rest stays" : "Create writes the job's note in the jobs folder");
   const narrow = app.phone;
 
+  const { base: modelBase, thinking: curThinking } = splitJobModel(form?.model ?? "");
+  const modelKnown = modelBase === "" || models.some((m) => m.id === modelBase);
+  const selectModelValue = customModel ? CUSTOM_MODEL : modelBase;
+  const thinkingList = THINKING_CHIPS.filter(([v]) => v !== "minimal" || curThinking === "minimal");
+
+  function pickOwner(value: string) {
+    const found = owners.find((o) => o.value === value);
+    if (!found || !form) return;
+    setForm({ ...form, for_project: found.value, folder: found.folder });
+    setDiscard(false);
+  }
+
+  function pickModel(value: string) {
+    if (value === CUSTOM_MODEL) {
+      setCustomModel(true);
+      window.setTimeout(() => customModelField.current?.focus(), 0);
+      return;
+    }
+    setCustomModel(false);
+    if (!value) {
+      set("model", "");
+      return;
+    }
+    set("model", joinJobModel(value, curThinking));
+  }
+
+  function pickThinking(lvl: string) {
+    if (!modelBase) return;
+    set("model", joinJobModel(modelBase, lvl));
+  }
+
   return (
     <div class="scrim job-scrim">
       <div class={"job-sheet" + (narrow ? " phone" : "")} role="dialog" aria-label={edit ? "Edit job" : "New job"}>
@@ -265,18 +341,13 @@ export function JobSheet() {
           <span class="job-title">{edit ? "Edit job" : "New job"}</span>
           {edit ? <span class="muted small job-path">{opened!.shown}</span> : null}
           <span class="spacer" />
-          {narrow && !noteMode ? (
-            <div class="segmented small">
-              <button type="button" class={!showNote ? "on" : ""} onClick={() => setShowNote(false)}>
-                Form
-              </button>
-              <button type="button" class={showNote ? "on" : ""} onClick={() => setShowNote(true)}>
-                Note
-              </button>
-            </div>
+          {!noteMode ? (
+            <button type="button" class={"chip" + (showNote ? " on" : "")} aria-pressed={showNote} onClick={() => setShowNote(!showNote)}>
+              Preview note
+            </button>
           ) : null}
         </div>
-        <div class="job-body">
+        <div class={"job-body" + (showNote && !narrow ? " with-preview" : "")}>
           {!form ? (
             <p class="empty">Reading the job…</p>
           ) : noteMode ? (
@@ -289,16 +360,13 @@ export function JobSheet() {
                     <input ref={nameField} class="field" type="text" value={form.name} placeholder={HINTS.name} onInput={(e) => set("name", (e.target as HTMLInputElement).value)} />
                   </Field>
                   <Field label="Project">
-                    <div class="job-owners" role="radiogroup" aria-label="Project">
+                    <select class="field job-select" value={form.for_project} aria-label="Project" onChange={(e) => pickOwner((e.target as HTMLSelectElement).value)}>
                       {owners.map((o) => (
-                        <button type="button" role="radio" aria-checked={o.value === form.for_project} class={"job-owner" + (o.value === form.for_project ? " on" : "")} onClick={() => setForm({ ...form, for_project: o.value, folder: o.folder })}>
-                          <span class="job-radio">{o.value === form.for_project ? "●" : "○"}</span>
-                          <span class="job-owner-name">{o.label}</span>
-                          <span class="spacer" />
-                          <span class="muted small job-owner-folder">{o.folder}</span>
-                        </button>
+                        <option key={o.value} value={o.value}>
+                          {o.label} ({o.folder})
+                        </option>
                       ))}
-                    </div>
+                    </select>
                   </Field>
                   <Field label="Schedule">
                     <div class="job-col">
@@ -319,8 +387,41 @@ export function JobSheet() {
                       <div class={"small" + (preview.next_ok ? " muted" : " error-ink")}>{preview.next}</div>
                     </div>
                   </Field>
+                  <Field label="Model">
+                    <div class="job-col">
+                      <select class="field job-select" value={selectModelValue} aria-label="Model" onChange={(e) => pickModel((e.target as HTMLSelectElement).value)}>
+                        <option value="">{defaultModel ? `pi's default (${defaultModel})` : "pi's default"}</option>
+                        {models.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.id}
+                          </option>
+                        ))}
+                        {!modelKnown && !customModel ? <option value={modelBase}>{modelBase}</option> : null}
+                        <option value={CUSTOM_MODEL}>Custom…</option>
+                      </select>
+                      {customModel ? (
+                        <input
+                          ref={customModelField}
+                          class="field"
+                          type="text"
+                          value={form.model}
+                          placeholder={HINTS.model}
+                          spellcheck={false}
+                          aria-label="Custom model"
+                          onInput={(e) => set("model", (e.target as HTMLInputElement).value)}
+                        />
+                      ) : null}
+                    </div>
+                  </Field>
+                  <Field label="Thinking">
+                    {!modelBase ? (
+                      <div class="job-thinking-hint muted small">Choose a model to set thinking</div>
+                    ) : (
+                      <Chips list={thinkingList} on={curThinking} pick={pickThinking} />
+                    )}
+                  </Field>
                   <Field label="Prompt">
-                    <textarea class="field job-prompt" value={form.prompt} placeholder={HINTS.prompt} onInput={(e) => set("prompt", (e.target as HTMLTextAreaElement).value)} />
+                    <textarea class="field job-prompt" rows={10} value={form.prompt} placeholder={HINTS.prompt} onInput={(e) => set("prompt", (e.target as HTMLTextAreaElement).value)} />
                   </Field>
                   <Field label="Access">
                     <Chips list={ACCESS} on={form.access} pick={(v) => set("access", v)} />
@@ -330,7 +431,7 @@ export function JobSheet() {
                   </Field>
                   <button type="button" class="job-advanced" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
                     <Icon name={advanced ? "chevron-down" : "chevron-right"} size={12} />
-                    Advanced: model, hours, limits
+                    Advanced: hours, limits
                   </button>
                   {advanced
                     ? ADVANCED.map(([k, label]) => (
@@ -341,7 +442,7 @@ export function JobSheet() {
                     : null}
                 </div>
               ) : null}
-              {!narrow || showNote ? <pre class="job-preview" aria-label="The note">{preview.text}</pre> : null}
+              {showNote ? <pre class="job-preview" aria-label="The note">{preview.text}</pre> : null}
             </>
           )}
         </div>

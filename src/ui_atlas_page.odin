@@ -3498,6 +3498,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		if d := clay.GetElementData(clay.ID("atlas_review_model")); d.found {
 			pos = {d.boundingBox.x, d.boundingBox.y + d.boundingBox.height + px(SP_1)}
 		}
+		core.pi_models_refresh()
 		menu_open(Menu_Review_Model{}, pos)
 	case .Policy_Suggest:
 		atlas_policy_suggest_run()

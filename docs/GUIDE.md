@@ -2769,13 +2769,17 @@ report**, **Open run folder** and **Delete…**.
 **New job** (and **Edit** on a job) opens a form over the window. The note stays the job's
 definition: the form only writes it.
 
-- **Name**; **Project** (your projects, then Atlas, Chats and None: it sets both `folder:` and
-  `for_project:`); **Schedule**: Manual, Hourly, Every N hours, Daily or Weekdays at a time, or
-  Custom (a cron line, `every 30m`, `at 2026-11-03 09:00`), with the next run (or what is
-  wrong) under it as you type; **Prompt**; **Access** (read or full); **Notify** (always,
-  attention, never); **Advanced** (folded): model, hours, max cost, timeout, max turns.
-- On the right, the note the form will write, as you type (a narrow window: **Form** / **Note**
-  at the top).
+- **Name**; **Project** (dropdown of your projects, then Atlas, Chats and None: it sets both
+  `folder:` and `for_project:`); **Schedule**: Manual, Hourly, Every N hours, Daily or Weekdays at
+  a time, or Custom (a cron line, `every 30m`, `at 2026-11-03 09:00`), with the next run (or what
+  is wrong) under it as you type; **Model** (dropdown of your configured pi models, pi's default,
+  or Custom model…) and **Thinking** (Default, Off, Low, Medium, High, XHigh — enabled once a model
+  is chosen); **Prompt** (full-width multiline editor); **Access** (read or full); **Notify**
+  (always, attention, never); **Advanced** (folded): hours, max cost, timeout, max turns.
+- **Preview note** in the header toggles the live read-only Markdown preview on the right (hidden
+  by default so the form and prompt have the full width).
+- **Open in Editor** (when editing an existing job) closes the sheet and opens the job's note in an
+  editor tab (asking first if you have unsaved edits in the sheet).
 - **Edit as note** turns the sheet into the note's text (for Edit job: the whole note, its
   `## Recent runs` too) to edit by hand; **Back to form** reads it into the form again, and stays
   on the text while it cannot.

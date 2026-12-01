@@ -1613,6 +1613,7 @@ ui_hit :: proc() -> Hit {
 	}
 	if shortcuts_open() do return sheet_hit() // so does the shortcuts sheet
 	if setup_open() do return setup_hit() // and the first-run sheet (ui_setup.odin)
+	if menu.open && job_sheet_open() do return menu_hit() // dropdown opened from the job sheet
 	if job_sheet_open() do return job_sheet_hit() // and the job sheet (ui_job_sheet.odin)
 	if settings_open() do return settings_hit() // and the settings popover
 	if bell_open() do return bell_hit() // and the bell's

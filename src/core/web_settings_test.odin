@@ -94,6 +94,12 @@ web_job_draft :: proc(t: ^testing.T) {
 	_, null := data(r)["form"].(json.Null)
 	testing.expect(t, null && strings.has_prefix(str_of(data(r), "form_err"), "Stays a note: "), "a text that is not a form stays a note")
 	// open: no main folder, the window's words; a new one's form and owners
+	old_pi_dir, had_pi_dir := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("PI_CODING_AGENT_DIR", "/nonexistent-deckhand-test-pi-dir")
+	defer {
+		if had_pi_dir do os.set_env("PI_CODING_AGENT_DIR", old_pi_dir)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+	}
 	testing.expect_value(t, job_draft_apply({op = "open"}).error, "no main folder (Set up Deckhand…, in the Jobs tab)")
 	state.settings.home_dir = "/nonexistent-deckhand-test"
 	r = job_draft_apply({op = "open"})
@@ -102,6 +108,10 @@ web_job_draft :: proc(t: ^testing.T) {
 	testing.expect(t, str_of(f, "for_project") == "none" && str_of(f, "preset") == "manual" && str_of(f, "access") == "read", "a new job's form")
 	owners, _ := data(r)["owners"].(json.Array)
 	testing.expect(t, len(owners) >= 2 && str_of(obj_of(owners[len(owners) - 1]), "value") == "none", "the owners end with None")
+	_, has_models := data(r)["models"].(json.Array)
+	_, has_atlas := data(r)["atlas_model"].(json.String)
+	_, has_default := data(r)["default_model"].(json.String)
+	testing.expect(t, has_models && has_atlas && has_default, "open includes models array, atlas_model, and default_model")
 	testing.expect_value(t, job_draft_apply({op = "open", job = "nope"}).error, "no such job")
 	testing.expect_value(t, job_draft_apply({op = "x"}).error, "op: open, write or read")
 }

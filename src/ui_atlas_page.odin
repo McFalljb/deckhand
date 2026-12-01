@@ -262,7 +262,10 @@ Atlas_Proposal_Row :: struct {
 	skill_created_by:     string,
 	patch_error:          string,
 	policy_kind:          string,
+	policy_rule:          string,
 	policy_threshold:     int,
+	policy_shadow_mode:   bool,
+	policy_shadow_days:   int,
 	check_total_sessions: int,
 	check_would_fire:     int,
 	check_enough_data:    bool,
@@ -279,13 +282,19 @@ Atlas_Proposal_Row :: struct {
 
 Atlas_Policy_Row :: struct {
 	id:                       string,
-	kind:                     string, // "error_streak_redirect" | "exact_retry_blocker"
+	kind:                     string, // "error_streak_redirect" | "exact_retry_blocker" | "command_guard"
+	rule:                     string, // vetted rule for command_guard ("" otherwise)
 	enabled:                  bool,
 	threshold:                int,
 	max_triggers_per_session: int,
 	scope_projects:           string,
 	scope_harnesses:          string,
 	scope_models:             string,
+	shadow_mode:              bool,
+	shadow_until_ts:          i64,
+	shadow_active:            bool,
+	shadow_hits_7d:           int,
+	shadow_summary:           string,
 	why:                      string,
 	created_by:               string,
 	nudge_text:               string,
@@ -681,7 +690,7 @@ atlas_tab_scope_matches :: proc(projects_csv, harnesses_csv, models_csv: string)
 atlas_recompute_tab_scope_matches :: proc() {
 	sf := &atlas_page.tab_scope_filter
 	for &p in atlas_page.policies {
-		p.matches_tab_scope = atlas_tab_scope_matches(p.scope_projects, "pi", p.scope_models)
+		p.matches_tab_scope = atlas_tab_scope_matches(p.scope_projects, p.scope_harnesses, p.scope_models)
 	}
 	for &sk in atlas_page.skills {
 		sk.matches_tab_scope = atlas_tab_scope_matches(sk.scope_projects, sk.scope_harnesses, sk.scope_models)
@@ -1164,7 +1173,10 @@ atlas_proposals_refresh :: proc() {
 			skill_created_by     = atlas_json_str(o, "skill_created_by", a),
 			patch_error          = atlas_json_str(o, "patch_error", a),
 			policy_kind          = atlas_json_str(o, "policy_kind", a),
+			policy_rule          = atlas_json_str(o, "policy_rule", a),
 			policy_threshold     = atlas_json_int(o, "policy_threshold"),
+			policy_shadow_mode   = atlas_json_bool(o, "policy_shadow_mode"),
+			policy_shadow_days   = atlas_json_int(o, "policy_shadow_days"),
 			check_total_sessions = atlas_json_int(o, "check_total_sessions"),
 			check_would_fire     = atlas_json_int(o, "check_would_fire"),
 			check_enough_data    = atlas_json_bool(o, "check_enough_data"),
@@ -1236,12 +1248,18 @@ atlas_policies_refresh :: proc() {
 		append(&atlas_page.policies, Atlas_Policy_Row {
 			id                       = atlas_json_str(o, "id", a),
 			kind                     = atlas_json_str(o, "kind", a),
+			rule                     = atlas_json_str(o, "rule", a),
 			enabled                  = atlas_json_bool(o, "enabled"),
 			threshold                = atlas_json_int(o, "threshold"),
 			max_triggers_per_session = atlas_json_int(o, "max_triggers_per_session"),
 			scope_projects           = atlas_json_str(o, "scope_projects", a),
 			scope_harnesses          = atlas_json_str(o, "scope_harnesses", a),
 			scope_models             = atlas_json_str(o, "scope_models", a),
+			shadow_mode              = atlas_json_bool(o, "shadow_mode"),
+			shadow_until_ts          = atlas_json_i64(o, "shadow_until_ts"),
+			shadow_active            = atlas_json_bool(o, "shadow_active"),
+			shadow_hits_7d           = atlas_json_int(o, "shadow_hits_7d"),
+			shadow_summary           = atlas_json_str(o, "shadow_summary", a),
 			why                      = atlas_json_str(o, "why", a),
 			created_by               = atlas_json_str(o, "created_by", a),
 			nudge_text               = atlas_json_str(o, "nudge_text", a),
@@ -1283,14 +1301,15 @@ atlas_proposal_set_broad_projects :: proc(idx: int, broad: bool) {
 	p := &atlas_page.proposals[idx]
 	if p.broad_projects == broad do return
 	p.broad_projects = broad
-	if p.kind == "policy" {
+	if p.kind == "policy" && p.policy_kind != core.POLICY_KIND_COMMAND_GUARD {
 		sp := p.broad_projects ? "" : p.scope_projects
 		r := client_run(core.Policy_Check{
-			kind           = p.policy_kind,
-			threshold      = p.policy_threshold,
-			scope_projects = sp,
-			scope_models   = p.scope_models,
-			days           = 30,
+			kind            = p.policy_kind,
+			threshold       = p.policy_threshold,
+			scope_projects  = sp,
+			scope_harnesses = p.scope_harnesses,
+			scope_models    = p.scope_models,
+			days            = 30,
 		})
 		if r.ok && r.data != "" {
 			v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
@@ -2084,23 +2103,37 @@ atlas_scope_label :: proc(projects, harnesses, models: string, pi_only := false)
 }
 
 @(private = "file")
-atlas_policy_title :: proc(kind: string) -> string {
+atlas_policy_title :: proc(kind: string, rule := "") -> string {
 	switch kind {
 	case core.POLICY_KIND_ERROR_STREAK: return "Redirect repeated failing tool calls"
 	case core.POLICY_KIND_EXACT_RETRY:  return "Break identical retry loops"
+	case core.POLICY_KIND_COMMAND_GUARD:
+		switch rule {
+		case core.POLICY_RULE_PREFER_RG:         return "Prefer rg over grep"
+		case core.POLICY_RULE_PREFER_FD:         return "Prefer fd over find"
+		case core.POLICY_RULE_TESTS_BEFORE_PUSH: return "Run tests before git push"
+		}
+		return "Command guardrail"
 	}
 	return kind != "" ? kind : "Runtime policy"
 }
 
 @(private = "file")
-atlas_policy_what_changes :: proc(kind: string, threshold: int) -> string {
+atlas_policy_what_changes :: proc(kind: string, threshold: int, rule := "", shadow_active := false) -> string {
 	switch kind {
 	case core.POLICY_KIND_ERROR_STREAK:
-		return fmt.tprintf("After %d failing tool calls in a row, Deckhand sends pi a short reminder to step back and try a different approach.", threshold)
+		return fmt.tprintf("After %d failing tool calls in a row, Deckhand sends a short reminder to step back and try a different approach.", threshold)
 	case core.POLICY_KIND_EXACT_RETRY:
-		return fmt.tprintf("After %d identical tool calls in a row, Deckhand sends pi a short reminder to inspect the error before retrying.", threshold)
+		return fmt.tprintf("After %d identical tool calls in a row, Deckhand sends a short reminder to inspect the error before retrying.", threshold)
+	case core.POLICY_KIND_COMMAND_GUARD:
+		base := core.policy_vetted_nudge_text(kind, rule)
+		if base == "" do base = "Checks shell commands against a fixed Deckhand guardrail rule."
+		if shadow_active {
+			return fmt.tprintf("Shadow mode (logs hits without nudging): %s", base)
+		}
+		return base
 	}
-	return fmt.tprintf("Triggers after %d consecutive events in a pi tab.", threshold)
+	return fmt.tprintf("Triggers after %d consecutive events.", threshold)
 }
 
 @(private = "file")
@@ -2564,6 +2597,9 @@ atlas_prop_effective_file :: proc(p: Atlas_Proposal_Row) -> string {
 		slug := p.skill_name != "" ? p.skill_name : "draft-skill"
 		return fmt.tprintf("skills/%s/SKILL.md", slug)
 	}
+	if p.kind == "policy" && p.policy_kind == core.POLICY_KIND_COMMAND_GUARD {
+		return p.policy_shadow_mode ? "guardrail (shadow)" : "guardrail"
+	}
 	return "pi policy"
 }
 
@@ -2600,6 +2636,14 @@ atlas_prop_effective_delivery :: proc(p: Atlas_Proposal_Row) -> string {
 		}
 		return fmt.tprintf("If you turn this on: adds a draft skill (%s) that agents can load when relevant.", slug)
 	case "policy":
+		if p.policy_kind == core.POLICY_KIND_COMMAND_GUARD {
+			disp_h := eff_harnesses != "" ? eff_harnesses : "claude"
+			scope_s := atlas_prop_scope_phrase(eff_projects, "", p.scope_models, pi_only = false)
+			if p.policy_shadow_mode {
+				return fmt.tprintf("If you turn this on: adds a shadow guardrail (%s) %s.", disp_h, scope_s)
+			}
+			return fmt.tprintf("If you turn this on: adds a guardrail (%s) %s.", disp_h, scope_s)
+		}
 		scope_s := atlas_prop_scope_phrase(eff_projects, "pi", p.scope_models, pi_only = true)
 		return fmt.tprintf("If you turn this on: adds a pi safety check %s.", scope_s)
 	}
@@ -2617,9 +2661,13 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 	title := p.summary
 	switch p.kind {
 	case "policy":
-		rare_pill = "pi policy"
+		if p.policy_kind == core.POLICY_KIND_COMMAND_GUARD {
+			rare_pill = p.policy_shadow_mode ? "Guardrail (shadow)" : "Guardrail"
+		} else {
+			rare_pill = "pi policy"
+		}
 		rare_col = th.waiting
-		if title == "" do title = atlas_policy_title(p.policy_kind)
+		if title == "" do title = atlas_policy_title(p.policy_kind, p.policy_rule)
 	case "skill":
 		if p.skill_op != "" {
 			rare_pill = "Skill edit"
@@ -2775,7 +2823,7 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 				switch p.kind {
 				case "memory": prev_s = p.mem_text != "" ? fmt.tprintf("+ %s", p.mem_text) : ""
 				case "skill":  prev_s = p.skill_description != "" ? fmt.tprintf("+ %s: %s", p.skill_name, p.skill_description) : p.skill_body
-				case "policy": prev_s = fmt.tprintf("+ %s", atlas_policy_what_changes(p.policy_kind, p.policy_threshold))
+				case "policy": prev_s = fmt.tprintf("+ %s", atlas_policy_what_changes(p.policy_kind, p.policy_threshold, p.policy_rule, p.policy_shadow_mode))
 				}
 			}
 			if prev_s != "" {
@@ -3334,8 +3382,10 @@ atlas_policy_card :: proc(p: Atlas_Policy_Row, i: int, w: f32) {
 	th := theme()
 	inner_w := max(f32(80), w - px(2 * SP_2))
 	scol := p.enabled ? th.done : th.text_muted
-	scope_txt := atlas_scope_label(p.scope_projects, "pi", p.scope_models, pi_only = true)
+	h_disp := p.scope_harnesses != "" ? p.scope_harnesses : "All harnesses"
+	scope_txt := atlas_scope_label(p.scope_projects, h_disp, p.scope_models, pi_only = (p.scope_harnesses == "pi"))
 	undo_cid := atlas_policy_undo_change_id(p.id)
+	kind_badge := p.kind == core.POLICY_KIND_COMMAND_GUARD ? "Command guardrail" : (p.scope_harnesses == "pi" ? "Runtime policy (pi)" : "Runtime policy")
 
 	if clay.UI(clay.ID("atlas_pol", u32(i)))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
@@ -3344,14 +3394,21 @@ atlas_policy_card :: proc(p: Atlas_Policy_Row, i: int, w: f32) {
 		border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			atlas_badge("Runtime policy (pi only)", th.waiting)
-			clay.TextDynamic(clip(atlas_policy_title(p.kind), max(f32(60), inner_w - px(260)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+			atlas_badge(kind_badge, th.waiting)
+			clay.TextDynamic(clip(atlas_policy_title(p.kind, p.rule), max(f32(60), inner_w - px(260)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
 			atlas_badge(p.enabled ? "On" : "Off", scol)
+			if p.shadow_active {
+				atlas_badge("Shadow", th.accent)
+			}
 			spacer()
-			clay.TextDynamic(fmt.tprintf("After %d× · cap %d/tab", p.threshold, p.max_triggers_per_session), txt(th.text_muted, FONT_UI_SMALL))
+			meta := p.kind == core.POLICY_KIND_COMMAND_GUARD ? fmt.tprintf("cap %d/tab", p.max_triggers_per_session) : fmt.tprintf("After %d× · cap %d/tab", p.threshold, p.max_triggers_per_session)
+			clay.TextDynamic(meta, txt(th.text_muted, FONT_UI_SMALL))
 		}
 		clay.TextDynamic(clip(fmt.tprintf("Applies to: %s", scope_txt), inner_w, FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
-		what_txt, _ := wrap_clip(atlas_policy_what_changes(p.kind, p.threshold), inner_w, 2, FONT_UI_SMALL)
+		if p.shadow_summary != "" {
+			clay.TextDynamic(clip(fmt.tprintf("Shadow (7d): %s", p.shadow_summary), inner_w, FONT_UI_SMALL), txt(th.accent, FONT_UI_SMALL))
+		}
+		what_txt, _ := wrap_clip(atlas_policy_what_changes(p.kind, p.threshold, p.rule, p.shadow_active), inner_w, 2, FONT_UI_SMALL)
 		clay.TextDynamic(what_txt, {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			atlas_pill_btn(clay.ID("atlas_pol_tog", u32(i)), p.enabled ? "Turn off" : "Turn on", {what = .Policy_Toggle, idx = i}, active = !p.enabled)
@@ -3478,21 +3535,21 @@ atlas_tab_skills_rules :: proc(w: f32) {
 		}
 	}
 
-	// Section 1: Runtime Policies (pi only)
+	// Section 1: Runtime Policies & Guardrails
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.Text("Runtime Policies (pi only)", txt(th.text, WEIGHT_BOLD))
+		clay.Text("Runtime Policies & Guardrails", txt(th.text, WEIGHT_BOLD))
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_sr_suggest"), "Check past sessions for loops", {what = .Policy_Suggest})
 	}
 	shown_pol := 0
 	for p, i in atlas_page.policies {
 		if !p.matches_tab_scope do continue
-		if !atlas_search_matches(q, p.id, p.kind, atlas_policy_title(p.kind), p.scope_projects, "pi", p.scope_models, p.why) do continue
+		if !atlas_search_matches(q, p.id, p.kind, p.rule, atlas_policy_title(p.kind, p.rule), p.scope_projects, p.scope_harnesses, p.scope_models, p.shadow_summary, p.why) do continue
 		atlas_policy_card(p, i, w)
 		shown_pol += 1
 	}
 	if shown_pol == 0 {
-		msg := len(atlas_page.policies) == 0 ? "No pi runtime policies active yet. Check past sessions to detect recurring error or retry loops." : "No runtime policies match this filter."
+		msg := len(atlas_page.policies) == 0 ? "No runtime policies or guardrails active yet. Check past sessions to detect recurring loops or prose-rule violations." : "No runtime policies match this filter."
 		clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
 	}
 
@@ -4420,11 +4477,14 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			r := client_run(core.Policy_Set{
 				id                       = p.id,
 				kind                     = p.kind,
+				rule                     = p.rule,
 				enabled                  = !p.enabled,
 				threshold                = p.threshold,
 				max_triggers_per_session = p.max_triggers_per_session,
 				scope_projects           = p.scope_projects,
+				scope_harnesses          = p.scope_harnesses,
 				scope_models             = p.scope_models,
+				shadow_mode              = p.shadow_mode,
 				why                      = p.why,
 			})
 			if r.ok {

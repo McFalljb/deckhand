@@ -1257,3 +1257,86 @@ pending_proposals_stage_batch_cache_and_brief_mode :: proc(t: ^testing.T) {
 	testing.expect_value(t, reads2, 1)
 	testing.expect_value(t, writes2, 1)
 }
+
+@(test)
+pending_proposals_command_guard_roundtrip_approve_to_claude_active :: proc(t: ^testing.T) {
+	tmp := fmt.tprintf("%s/pd-cg-approve-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", tmp)
+	notes_d := fmt.tprintf("%s/notes", tmp)
+	repo := fmt.tprintf("%s/repo", tmp)
+	os.make_directory_all(data_d)
+	os.make_directory_all(fmt.tprintf("%s/memory", notes_d))
+	os.make_directory_all(fmt.tprintf("%s/.git", repo))
+
+	old_home := home_root
+	old_notes := state.settings.home_dir
+	old_open := state.open_sessions
+	defer {
+		home_root = old_home
+		state.settings.home_dir = old_notes
+		state.open_sessions = old_open
+		ledger_reset()
+		runtime_policies_reset_tab_counts()
+		_ = pending_proposals_refresh()
+		_ = os.remove_all(tmp)
+	}
+
+	home_root = data_d
+	state.settings.home_dir = notes_d
+	ledger_reset(data_d)
+	runtime_policies_reset_tab_counts()
+	pending_proposals_reset_cache_for_test()
+	_ = pending_proposals_refresh()
+
+	cl_tab_id: u64 = 9501
+	s := Open_Session{id = 8501, agent = .Claude, cwd = repo}
+	s.tabs = make([dynamic]Tab, context.temp_allocator)
+	append(&s.tabs, Tab{id = cl_tab_id, kind = Claude_Tab{harness = .Claude, session_id = "cl-e2e-1", model = "claude-sonnet-4"}, title = "Claude", status = .Running})
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.open_sessions, s)
+
+	ui := Caller{kind = .UI}
+	cl_caller := Caller{kind = .Panel, tab_id = cl_tab_id, claude = true}
+
+	// Stage a command_guard shadow proposal with explicit policy_rule/policy_shadow_mode/policy_shadow_days
+	// and empty scope_harnesses (must default to "claude" on approve, and preview must say guardrail, not pi safety check).
+	sk := proposal_scope_key(repo, "", "", context.temp_allocator)
+	sig := proposal_policy_signature("command_guard:prefer_rg_over_grep", sk, context.temp_allocator)
+	prop_id, already, serr := pending_proposals_stage(Pending_Proposal{
+		kind               = "policy",
+		signature          = sig,
+		scope_key          = sk,
+		scope_projects     = repo,
+		scope_harnesses    = "",
+		summary            = "Shadow guardrail (7d) · Prefer rg over grep",
+		why                = "Repeated grep calls in recent sessions",
+		policy_kind        = POLICY_KIND_COMMAND_GUARD,
+		policy_rule        = POLICY_RULE_PREFER_RG,
+		policy_threshold   = POLICY_GUARD_DEF_THRESHOLD,
+		policy_shadow_mode = true,
+		policy_shadow_days = 7,
+	}, context.temp_allocator)
+	testing.expectf(t, serr == "" && !already && prop_id != "", "stage failed: %s", serr)
+
+	// Reset cache to prove disk persistence round-trips policy_rule / policy_shadow_mode / policy_shadow_days.
+	pending_proposals_reset_cache_for_test()
+	ls := run_command(Proposal_List{}, ui)
+	testing.expectf(t, ls.ok, "proposal_list failed: %s", ls.error)
+	testing.expect(t, strings.contains(ls.data, `"policy_rule":"prefer_rg_over_grep"`), ls.data)
+	testing.expect(t, strings.contains(ls.data, `"policy_shadow_mode":true`), ls.data)
+	testing.expect(t, strings.contains(ls.data, `"policy_shadow_days":7`), ls.data)
+	testing.expect(t, strings.contains(ls.data, "adds a shadow guardrail (claude)"), ls.data)
+	testing.expect(t, !strings.contains(ls.data, "adds a pi safety check"), ls.data)
+
+	// Approve via Proposal_Approve -> creates active Claude shadow guardrail!
+	ap := run_command(Proposal_Approve{id = prop_id}, ui)
+	testing.expectf(t, ap.ok, "proposal_approve failed: %s", ap.error)
+
+	// Claude tab calling Policy_Active{harness="claude"} sees the approved command_guard policy with rule & shadow_mode=true!
+	act := run_command(Policy_Active{harness = "claude"}, cl_caller)
+	testing.expectf(t, act.ok, "policy_active failed: %s", act.error)
+	testing.expect(t, strings.contains(act.data, `"kind":"command_guard"`), act.data)
+	testing.expect(t, strings.contains(act.data, `"rule":"prefer_rg_over_grep"`), act.data)
+	testing.expect(t, strings.contains(act.data, `"shadow_mode":true`), act.data)
+	testing.expect(t, strings.contains(act.data, POLICY_NUDGE_PREFER_RG), act.data)
+}

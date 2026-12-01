@@ -214,11 +214,14 @@ Pi_Session_Update.session_file
 Pi_Status_Update.model
 Pi_Status_Update.provider
 Pi_Status_Update.thinking
+Policy_Active.harness
 Policy_Active.model
 Policy_Check.kind
+Policy_Check.scope_harnesses
 Policy_Check.scope_models
 Policy_Set.id
 Policy_Set.kind
+Policy_Set.rule
 Policy_Set.scope_harnesses
 Policy_Set.scope_models
 Policy_Trigger_Record.policy_id

@@ -1202,6 +1202,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		switch c.state {
 		case "submitted":
 			ct.turn = .Working
+			if tab_clear_nudge_notice(tab) do ended = true
 			rt := claude_rt[tab.id]
 			rt.typed = false // the prompt the user typed went: the input is empty again
 			rt.enter_due = {} // a submission since a paste: its Enter is not due any more
@@ -1271,6 +1272,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		if len(ct.held) >= CLAUDE_HELD_MAX do return fail(fmt.tprintf("%d texts already wait for this Claude tab", CLAUDE_HELD_MAX)), false
 		hid := claude_held_id()
 		append(&ct.held, Claude_Held{id = hid, text = strings.clone(text), who = strings.clone(caller_label(caller))})
+		_ = tab_clear_nudge_notice(tab)
 		claude_timer_kick() // delivered even while frames are paused (claude_wait.odin)
 		_, why := claude_ready(tab, ct)
 		return {ok = true, data = fmt.tprintf(`{{"held":%d,"waits":%q,"id":%d}}`, len(ct.held), why, hid)}, true

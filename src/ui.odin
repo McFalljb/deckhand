@@ -853,14 +853,29 @@ pane_tree_layout :: proc(cs: ^core.Open_Session, n: int) {
 	}
 }
 
-// Transient notice shown only when a pi runtime policy actually nudged this tab.
+// Transient notice shown only when a runtime policy or guardrail nudged this tab.
 @(private = "file")
 nudge_notice_bar_layout :: proc(p: ^core.Pane) {
 	tab := core.pane_shown(p)
 	if tab == nil || tab.nudge_notice == "" do return
-	if _, is_pi := tab.kind.(core.Pi_Tab); !is_pi do return
+	_, is_pi := tab.kind.(core.Pi_Tab)
+	ct, is_claude := tab.kind.(core.Claude_Tab)
+	if !is_pi && !is_claude do return
 	th := theme()
-	msg := fmt.tprintf("Deckhand nudged pi · %s", tab.nudge_notice)
+	raw_msg := strings.trim_suffix(tab.nudge_notice, " · Why?")
+	msg := raw_msg
+	if !strings.has_prefix(raw_msg, "Deckhand ") {
+		who := "pi"
+		if is_claude {
+			switch ct.harness {
+			case .Claude: who = "Claude"
+			case .Codex:  who = "Codex"
+			case .Pi:     who = "pi"
+			case .Agy:    who = "Antigravity"
+			}
+		}
+		msg = fmt.tprintf("Deckhand nudged %s · %s", who, raw_msg)
+	}
 	hov := ui_hover == Hit(Hit_Atlas{what = .Open_Skills_Rules})
 	bar_w := p != nil && p.frame.z > 0 ? p.frame.z : centre_width()
 	if clay.UI(pid(p, "nudge_notice_bar"))({

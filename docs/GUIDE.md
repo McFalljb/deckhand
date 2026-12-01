@@ -2227,11 +2227,24 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   (`<data_dir>/metrics/review-budget.json`), and auto-pause learning with a notification if the
   7-day agent undo rate exceeds 30%. In production, `review_run` and automatic idle/close triggers
   dispatch an asynchronous, single-concurrency `pi --no-session --print --no-tools --no-mcp --exclude-tools mcp__*`
-  runner (no tools, no extensions, no socket credentials); Deckhand core harvests its fenced JSON
-  proposals (`lessons` and `skills`) on the core thread: in `free` mode they apply directly
-  through `memory_write` and `skill_write`, while in `balanced` and `strict` modes they stage into
+  runner (no tools, no extensions, no socket credentials) with a bounded, data-fenced Deckhand-owned
+  inventory (`USER.md`/`MEMORY.md` capacity headers and redacted `^id` one-liners plus existing skill
+  summaries — never untrusted repo `AGENTS.md` or untrusted Recall bullets — counted in the token
+  estimate, with all `<<<…>>>` fence sequences neutralized); Deckhand core harvests its fenced JSON
+  proposals (`lessons` and `skills`) on the core thread. Before applying or staging, core enforces
+  scope-insensitive same-surface dismissals (`rejected-proposals.json` exact signature or same-polarity
+  `>= 0.50` Jaccard similarity with `>= 3` shared tokens, plus `FORGOTTEN.md` for memory), consolidates
+  same-scope, same-polarity near-duplicate pending memory proposals by bumping `seen_sessions` once per
+  distinct session, and runs a polarity-aware check against real harness
+  instruction files (`~/.pi/agent/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+  `<notes root>/instructions/*`, project `AGENTS.md`/`CLAUDE.md`) and Loaded memory (`USER.md`/
+  `MEMORY.md`) to attach `similar_to` or `conflict_note` warnings without suppressing conflicts.
+  In `free` mode only narrow Recall adds (no Loaded target, no `supersedes`, and no
+  `suggested_scope`) apply directly through `memory_write`; any Loaded-memory, `supersedes`, or
+  `suggested_scope` proposal always stages into
   the pending inbox (`<data_dir>/metrics/pending-proposals.json`, inspected via `proposal_list`,
-  approved with optional scope edits via `proposal_approve`, or dismissed via `proposal_dismiss`).
+  approved with optional scope and `target` overrides via `proposal_approve`, or dismissed via
+  `proposal_dismiss`).
   Dismissing with `remember: true` records the pattern in `<data_dir>/metrics/rejected-proposals.json`
   (`rejection_list`, `rejection_restore`) so Deckhand enforces suppression in code before staging
   or applying future proposals. Meanwhile the background transcript indexer runs automatically on

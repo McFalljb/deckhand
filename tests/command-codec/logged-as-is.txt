@@ -219,6 +219,7 @@ Program_Status.summary
 Proposal_Approve.id
 Proposal_Approve.scope_harnesses
 Proposal_Approve.scope_models
+Proposal_Approve.target
 Proposal_Dismiss.id
 Rejection_Restore.id
 Reload_Watch.version

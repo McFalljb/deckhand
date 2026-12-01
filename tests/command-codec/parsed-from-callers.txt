@@ -588,6 +588,7 @@ Proposal_Approve.id
 Proposal_Approve.scope_harnesses
 Proposal_Approve.scope_models
 Proposal_Approve.scope_projects
+Proposal_Approve.target
 Proposal_Dismiss.id
 Proposal_Dismiss.reason
 Proposal_Dismiss.remember

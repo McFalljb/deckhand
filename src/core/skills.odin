@@ -881,6 +881,14 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 
 // ---- command handlers ----
 
+// Returns a snapshot of all non-archived/all skill records under <notes_root>/skills/ (thread-safe).
+@(private = "package")
+skills_list_records :: proc(allocator := context.temp_allocator) -> (records: [dynamic]Skill_Record, err: string) {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	return skills_scan_all_locked(allocator)
+}
+
 // Counts draft skills under <notes_root>/skills/ (used by atlas_overview).
 skill_draft_count :: proc() -> int {
 	sync.lock(&skills_mu)

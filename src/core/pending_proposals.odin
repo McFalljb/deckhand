@@ -34,6 +34,7 @@ Proposal_Approve :: struct {
 	scope_projects:  string `cmd:"omit,red=bytes"`,
 	scope_harnesses: string `cmd:"omit"`,
 	scope_models:    string `cmd:"omit"`,
+	target:          string `cmd:"omit"`, // "", "recall", "loaded", "user", "memory"
 }
 
 Proposal_Dismiss :: struct {
@@ -62,6 +63,14 @@ Pending_Proposal :: struct {
 	// kind == "memory"
 	mem_text:             string,
 	mem_kind:             string,
+	mem_target:           string, // "recall" | "user" | "memory" (default "recall")
+	supersedes_id:        string, // optional existing mem_... id to supersede
+	// review metadata (all kinds)
+	suggested_scope:      string, // "global" | "project" | "" (advisory hint only)
+	seen_sessions:        int,    // defaults to 1; bumped on distinct-session consolidation
+	seen_session_ids:     string, // compact CSV of up to 16 seen session IDs (prevents same-session double counting)
+	similar_to:           string, // core-computed same-polarity overlap warning
+	conflict_note:        string, // core-computed opposite-polarity warning
 	// kind == "skill"
 	skill_name:           string,
 	skill_description:    string,
@@ -274,6 +283,17 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 		case json.Integer: cts = i64(tv)
 		case json.Float:   cts = i64(tv)
 		}
+		mem_target := str_of(o, "mem_target", allocator)
+		if string(kind) == "memory" && mem_target == "" {
+			mem_target = strings.clone("recall", allocator)
+		}
+		seen_sessions := int_of(o, "seen_sessions")
+		if seen_sessions <= 0 do seen_sessions = 1
+		sess_id := str_of(o, "session_id", allocator)
+		seen_sids := str_of(o, "seen_session_ids", allocator)
+		if seen_sids == "" && sess_id != "" {
+			seen_sids = strings.clone(sess_id, allocator)
+		}
 		append(&entries, Pending_Proposal{
 			id                   = strings.clone(string(id), allocator),
 			kind                 = strings.clone(string(kind), allocator),
@@ -282,12 +302,19 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			scope_projects       = str_of(o, "scope_projects", allocator),
 			scope_harnesses      = str_of(o, "scope_harnesses", allocator),
 			scope_models         = str_of(o, "scope_models", allocator),
-			session_id           = str_of(o, "session_id", allocator),
+			session_id           = sess_id,
 			project_tag          = str_of(o, "project_tag", allocator),
 			summary              = str_of(o, "summary", allocator),
 			why                  = str_of(o, "why", allocator),
 			mem_text             = str_of(o, "mem_text", allocator),
 			mem_kind             = str_of(o, "mem_kind", allocator),
+			mem_target           = mem_target,
+			supersedes_id        = str_of(o, "supersedes_id", allocator),
+			suggested_scope      = str_of(o, "suggested_scope", allocator),
+			seen_sessions        = seen_sessions,
+			seen_session_ids     = seen_sids,
+			similar_to           = str_of(o, "similar_to", allocator),
+			conflict_note        = str_of(o, "conflict_note", allocator),
 			skill_name           = str_of(o, "skill_name", allocator),
 			skill_description    = str_of(o, "skill_description", allocator),
 			skill_body           = str_of(o, "skill_body", allocator),
@@ -334,6 +361,17 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 		strings.write_string(&b, `,"why":`); json_quote(&b, p.why)
 		strings.write_string(&b, `,"mem_text":`); json_quote(&b, p.mem_text)
 		strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)
+		mem_tgt := p.mem_target
+		if p.kind == "memory" && mem_tgt == "" do mem_tgt = "recall"
+		strings.write_string(&b, `,"mem_target":`); json_quote(&b, mem_tgt)
+		strings.write_string(&b, `,"supersedes_id":`); json_quote(&b, p.supersedes_id)
+		strings.write_string(&b, `,"suggested_scope":`); json_quote(&b, p.suggested_scope)
+		seen := p.seen_sessions > 0 ? p.seen_sessions : 1
+		fmt.sbprintf(&b, `,"seen_sessions":%d`, seen)
+		seen_sids := p.seen_session_ids != "" ? p.seen_session_ids : p.session_id
+		strings.write_string(&b, `,"seen_session_ids":`); json_quote(&b, seen_sids)
+		strings.write_string(&b, `,"similar_to":`); json_quote(&b, p.similar_to)
+		strings.write_string(&b, `,"conflict_note":`); json_quote(&b, p.conflict_note)
 		strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
 		strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
 		strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
@@ -349,6 +387,28 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 		pending_proposals_count_cached = kept
 	}
 	return wok, werr
+}
+
+PENDING_PROPOSAL_MAX_SEEN_SESSION_IDS :: 16
+
+@(private = "file")
+proposal_seen_session_add :: proc(csv, sid: string, allocator := context.temp_allocator) -> (next_csv: string, added: bool) {
+	s := strings.trim_space(sid)
+	if s == "" do return csv, false
+	ids := make([dynamic]string, 0, PENDING_PROPOSAL_MAX_SEEN_SESSION_IDS, context.temp_allocator)
+	if csv != "" {
+		for part in strings.split(csv, ",", context.temp_allocator) {
+			t := strings.trim_space(part)
+			if t == "" do continue
+			if t == s do return csv, false
+			append(&ids, t)
+		}
+	}
+	if len(ids) >= PENDING_PROPOSAL_MAX_SEEN_SESSION_IDS {
+		ordered_remove(&ids, 0)
+	}
+	append(&ids, s)
+	return strings.join(ids[:], ",", allocator), true
 }
 
 // Stages a review proposal into pending-proposals.json (deduping by signature + kind + scope_key).
@@ -368,17 +428,72 @@ pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_a
 		return "", false, lerr
 	}
 
-	for existing in entries {
+	for &existing in entries {
 		if existing.signature == p.signature && existing.kind == p.kind && existing.scope_key == p.scope_key {
+			if p.kind == "memory" && p.session_id != "" {
+				base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
+				if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
+					if existing.seen_sessions <= 0 do existing.seen_sessions = 1
+					existing.seen_sessions += 1
+					existing.seen_session_ids = next_ids
+					if wok, werr := pending_proposals_save_locked(entries[:]); !wok {
+						sync.unlock(&pending_proposals_mu)
+						return "", false, werr
+					}
+				}
+			}
 			id_copy := strings.clone(existing.id, allocator)
 			sync.unlock(&pending_proposals_mu)
 			return id_copy, true, ""
 		}
 	}
 
+	// Consolidate same-surface, same-scope, same-polarity near-duplicate pending memory proposals
+	// (shared >= 3 meaningful body tokens AND Jaccard >= 0.55), incrementing seen_sessions only
+	// for distinct session_ids instead of creating a duplicate card.
+	if p.kind == "memory" && strings.trim_space(p.mem_text) != "" {
+		p_pol, p_tokens := review_extract_polarity_and_tokens(p.mem_text, context.temp_allocator)
+		if len(p_tokens) >= 3 {
+			for &existing in entries {
+				if existing.kind != "memory" || existing.scope_key != p.scope_key || strings.trim_space(existing.mem_text) == "" do continue
+				e_pol, e_tokens := review_extract_polarity_and_tokens(existing.mem_text, context.temp_allocator)
+				if p_pol != e_pol do continue
+				shared, jacc := rule_token_overlap(p_tokens, e_tokens)
+				if shared >= 3 && jacc >= 0.55 {
+					should_save := false
+					if p.session_id != "" {
+						base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
+						if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
+							if existing.seen_sessions <= 0 do existing.seen_sessions = 1
+							existing.seen_sessions += 1
+							existing.seen_session_ids = next_ids
+							should_save = true
+						}
+					} else {
+						if existing.seen_sessions <= 0 do existing.seen_sessions = 1
+						existing.seen_sessions += 1
+						should_save = true
+					}
+					id_copy := strings.clone(existing.id, allocator)
+					if should_save {
+						wok, werr := pending_proposals_save_locked(entries[:])
+						sync.unlock(&pending_proposals_mu)
+						if !wok do return "", false, werr
+						return id_copy, true, ""
+					}
+					sync.unlock(&pending_proposals_mu)
+					return id_copy, true, ""
+				}
+			}
+		}
+	}
+
 	np := p
 	if np.id == "" do np.id = pending_proposal_gen_id(context.temp_allocator)
 	if np.created_ts <= 0 do np.created_ts = time.time_to_unix(time.now())
+	if np.seen_sessions <= 0 do np.seen_sessions = 1
+	if np.seen_session_ids == "" && np.session_id != "" do np.seen_session_ids = np.session_id
+	if np.kind == "memory" && np.mem_target == "" do np.mem_target = "recall"
 	append(&entries, np)
 
 	wok, werr := pending_proposals_save_locked(entries[:])
@@ -413,9 +528,17 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 		strings.write_string(&b, `,"session_id":`); json_quote(&b, p.session_id)
 		strings.write_string(&b, `,"summary":`); json_quote(&b, p.summary)
 		strings.write_string(&b, `,"why":`); json_quote(&b, p.why)
+		strings.write_string(&b, `,"suggested_scope":`); json_quote(&b, p.suggested_scope)
+		seen := p.seen_sessions > 0 ? p.seen_sessions : 1
+		fmt.sbprintf(&b, `,"seen_sessions":%d`, seen)
+		strings.write_string(&b, `,"similar_to":`); json_quote(&b, p.similar_to)
+		strings.write_string(&b, `,"conflict_note":`); json_quote(&b, p.conflict_note)
 		if p.kind == "memory" {
 			strings.write_string(&b, `,"mem_text":`); json_quote(&b, p.mem_text)
 			strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)
+			mem_tgt := p.mem_target != "" ? p.mem_target : "recall"
+			strings.write_string(&b, `,"mem_target":`); json_quote(&b, mem_tgt)
+			strings.write_string(&b, `,"supersedes_id":`); json_quote(&b, p.supersedes_id)
 		} else if p.kind == "skill" {
 			strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
 			strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
@@ -475,6 +598,14 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	eff_models, e3 := proposal_resolve_override_axis("scope_models", c.scope_models, p.scope_models)
 	if e3 != "" do return fail(e3), false
 
+	// Validate optional target override.
+	req_target := strings.to_lower(strings.trim_space(c.target), context.temp_allocator)
+	switch req_target {
+	case "", "recall", "loaded", "user", "memory":
+	case:
+		return fail("target must be recall, loaded, user, or memory"), false
+	}
+
 	// Validate final combined scope (fail closed).
 	if _, serr := scope_parse_csv_fields(eff_projects, eff_harnesses, eff_models, context.temp_allocator); serr != "" {
 		return fail(serr), false
@@ -500,15 +631,68 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			// Preserve origin project tag only when no scope_projects was set and the user did not explicitly clear to "All projects".
 			proj_tag = p.project_tag
 		}
-		apply_res, _ = memory_write_apply(Memory_Write{
-			op      = "add",
-			text    = final_text,
-			tier    = "recall",
-			kind    = p.mem_kind,
-			why     = p.why,
-			source  = "job",
-			project = proj_tag,
-		}, caller, ledger_who = "atlas")
+
+		// Resolve effective target: user override > proposal mem_target > "recall".
+		raw_target := req_target != "" ? req_target : strings.to_lower(strings.trim_space(p.mem_target), context.temp_allocator)
+		eff_target := "recall"
+		switch raw_target {
+		case "loaded":
+			eff_target = p.mem_kind == "preference" ? "user" : "memory"
+		case "user", "memory", "recall":
+			eff_target = raw_target
+		case "", "default":
+			eff_target = "recall"
+		}
+
+		if eff_target == "user" || eff_target == "memory" {
+			if p.supersedes_id != "" {
+				ver, entry_target, entry_locked, found, lerr := memory_lookup_entry_version(p.supersedes_id)
+				if lerr != "" do return fail(lerr), false
+				if !found {
+					return fail(fmt.tprintf("cannot supersede ^%s: target memory entry no longer exists", p.supersedes_id)), false
+				}
+				if entry_locked {
+					return fail(fmt.tprintf("refused: target entry ^%s is locked", p.supersedes_id)), false
+				}
+				if entry_target != eff_target {
+					return fail(fmt.tprintf("refused: cannot supersede ^%s in %s when approving to %s", p.supersedes_id, entry_target, eff_target)), false
+				}
+				apply_res, _ = memory_write_apply(Memory_Write{
+					op      = "supersede",
+					id      = p.supersedes_id,
+					version = ver,
+					text    = final_text,
+					tier    = "loaded",
+					target  = eff_target,
+					kind    = p.mem_kind,
+					why     = p.why,
+					source  = "job",
+					project = proj_tag,
+				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
+			} else {
+				apply_res, _ = memory_write_apply(Memory_Write{
+					op      = "add",
+					text    = final_text,
+					tier    = "loaded",
+					target  = eff_target,
+					kind    = p.mem_kind,
+					why     = p.why,
+					source  = "job",
+					project = proj_tag,
+				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
+			}
+		} else {
+			apply_res, _ = memory_write_apply(Memory_Write{
+				op      = "add",
+				text    = final_text,
+				tier    = "recall",
+				target  = "recall",
+				kind    = p.mem_kind,
+				why     = p.why,
+				source  = "job",
+				project = proj_tag,
+			}, caller, ledger_who = "atlas")
+		}
 	} else if p.kind == "skill" {
 		apply_res, _ = skill_write_apply(Skill_Write{
 			op              = "add",

@@ -1265,7 +1265,7 @@ rule_is_stop_word :: proc(w: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 rule_tokenize :: proc(s: string, drop_stop: bool, allocator := context.temp_allocator) -> []string {
 	out := make([dynamic]string, allocator)
 	b := strings.builder_make(context.temp_allocator)
@@ -1309,7 +1309,7 @@ rule_strip_bullet_prefix :: proc(s: string) -> string {
 	return t
 }
 
-@(private = "file")
+@(private = "package")
 rule_normalize_line :: proc(s: string, allocator := context.temp_allocator) -> string {
 	stripped := rule_strip_bullet_prefix(s)
 	b := strings.builder_make(allocator)
@@ -1330,7 +1330,7 @@ rule_normalize_line :: proc(s: string, allocator := context.temp_allocator) -> s
 	return strings.trim_right(strings.to_string(b), " .;:!")
 }
 
-@(private = "file")
+@(private = "package")
 rule_extract_directive :: proc(norm: string, allocator := context.temp_allocator) -> (pol: int, body_tokens: []string) {
 	neg_prefixes := [?]string{"never ", "do not ", "don't ", "avoid ", "forbid ", "must not ", "never use ", "do not use ", "don't use "}
 	pos_prefixes := [?]string{"always ", "must ", "always use ", "prefer ", "require ", "use "}
@@ -1354,7 +1354,7 @@ rule_extract_directive :: proc(norm: string, allocator := context.temp_allocator
 	return 0, nil
 }
 
-@(private = "file")
+@(private = "package")
 rule_token_overlap :: proc(a, b: []string) -> (shared: int, jaccard: f64) {
 	if len(a) == 0 || len(b) == 0 do return 0, 0
 	for ta in a {

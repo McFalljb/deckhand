@@ -5,7 +5,10 @@ package main
 // soft-wrapped URLs, and where terminal_link opens one.
 
 import "base:runtime"
+import "core:fmt"
+import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core"
 import gh "ghostty"
@@ -393,4 +396,298 @@ term_link_label_bounded :: proc(t: ^testing.T) {
 	h2 := strings.concatenate({"https://", strings.repeat("b", 77, context.temp_allocator), ".io/", strings.repeat("p", 50, context.temp_allocator)}, context.temp_allocator)
 	got = link_label(h2, 80)
 	testing.expectf(t, strings.rune_count(got) <= 80, "tight budget within 80: %d", strings.rune_count(got))
+}
+
+// ---- terminal file links ----
+
+@(private = "file")
+file_in :: proc(line: string, at: int, cwd: string) -> (matched, path: string, line_no: int, anchor: string, ok: bool) {
+	rs := make([dynamic]rune, context.temp_allocator)
+	for r in line do append(&rs, r)
+	lo, hi, p, l, a, found := find_file_at(rs[:], at, cwd)
+	if !found do return "", "", 0, "", false
+	b := strings.builder_make(context.temp_allocator)
+	for r in rs[lo:hi + 1] do if r > 0 do strings.write_rune(&b, r)
+	return strings.to_string(b), p, l, a, true
+}
+
+@(test)
+term_file_url_parse :: proc(t: ^testing.T) {
+	// percent-decoding, localhost, line, range, heading anchor
+	p, l, a, ok := core.file_url_parse("file:///Users/test/my%20plan.md")
+	testing.expect(t, ok, "percent-encoded space")
+	testing.expect_value(t, p, "/Users/test/my plan.md")
+	testing.expect_value(t, l, 0)
+	testing.expect_value(t, a, "")
+
+	p, l, a, ok = core.file_url_parse("file://localhost/tmp/src/main.odin#L12")
+	testing.expect(t, ok, "localhost + #L12")
+	testing.expect_value(t, p, "/tmp/src/main.odin")
+	testing.expect_value(t, l, 12)
+	testing.expect_value(t, a, "")
+
+	p, l, a, ok = core.file_url_parse("FILE:///tmp/src/main.odin#L12-L20")
+	testing.expect(t, ok, "uppercase scheme + range")
+	testing.expect_value(t, p, "/tmp/src/main.odin")
+	testing.expect_value(t, l, 12)
+	testing.expect_value(t, a, "")
+
+	p, l, a, ok = core.file_url_parse("file:///tmp/docs/plan.md#my-heading")
+	testing.expect(t, ok, "heading anchor")
+	testing.expect_value(t, p, "/tmp/docs/plan.md")
+	testing.expect_value(t, l, 0)
+	testing.expect_value(t, a, "my-heading")
+
+	// rejected: non-local host, NUL bytes, control chars, invalid UTF-8, bad escapes, non-file scheme
+	for bad in ([]string{
+		"file://evil.com/etc/passwd",
+		"file://user@localhost/etc/passwd",
+		"file:///tmp/a%00b",
+		"file:///tmp/a\x00b",
+		"file:///tmp/a%0ab",
+		"file:///tmp/a%ffb",
+		"file:///tmp/a%2",
+		"file://",
+		"file://localhost",
+		"https://example.com/a.md",
+	}) {
+		_, _, _, rok := core.file_url_parse(bad)
+		testing.expectf(t, !rok, "%q should be refused by file_url_parse", bad)
+	}
+
+	// Local machine hostname (GNU ls --hyperlink, rg, eza, kitty) is accepted.
+	hbuf: [256]u8
+	if posix.gethostname(raw_data(hbuf[:]), len(hbuf)) == .OK {
+		hn := 0
+		for hn < len(hbuf) && hbuf[hn] != 0 do hn += 1
+		if hn > 0 {
+			host := string(hbuf[:hn])
+			hp, hl, _, hok := core.file_url_parse(fmt.tprintf("file://%s/tmp/local.md#L7", host))
+			testing.expect(t, hok, "local hostname file:// URI accepted")
+			testing.expect_value(t, hp, "/tmp/local.md")
+			testing.expect_value(t, hl, 7)
+		}
+	}
+
+	// Slow network/automount paths (/net, /Volumes) are refused without touching the filesystem.
+	testing.expect(t, core.term_file_refused("/net/attacker.example/notes.md"), "/net refused")
+	testing.expect(t, core.term_file_refused("/Volumes/DisconnectedShare/notes.md"), "/Volumes refused")
+}
+
+@(test)
+term_file_detection :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	base := fmt.tprintf("/tmp/deckhand-term-file-links-%d", os.get_pid())
+	os.remove_all(base)
+	defer os.remove_all(base)
+	home := fmt.tprintf("%s/home", base)
+	proj := fmt.tprintf("%s/proj", home)
+	sub := fmt.tprintf("%s/src", proj)
+	ssh := fmt.tprintf("%s/.ssh", home)
+	os.make_directory_all(sub)
+	os.make_directory_all(ssh)
+	saved_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	defer {
+		os.set_env("HOME", saved_home)
+		delete(saved_home)
+	}
+	os.set_env("HOME", home)
+
+	readme := fmt.tprintf("%s/README.md", proj)
+	main_f := fmt.tprintf("%s/main.odin", sub)
+	paren_f := fmt.tprintf("%s/foo_(bar).md", proj)
+	home_f := fmt.tprintf("%s/notes.md", home)
+	space_f := fmt.tprintf("%s/my plan.md", proj)
+	hash_f := fmt.tprintf("%s/notes#2.md", proj)
+	env_f := fmt.tprintf("%s/.env", proj)
+	env_local := fmt.tprintf("%s/.env.local", proj)
+	ssh_key := fmt.tprintf("%s/id_rsa", ssh)
+	bare_f := fmt.tprintf("%s/plainword", proj)
+	for f in ([]string{readme, main_f, paren_f, home_f, space_f, hash_f, env_f, env_local, ssh_key, bare_f}) {
+		_ = os.write_entire_file(f, transmute([]u8)string("hello\n"))
+	}
+
+	// absolute path
+	m, p, l, a, ok := file_in(fmt.tprintf("open %s now", main_f), 8, proj)
+	testing.expect(t, ok, "absolute path")
+	testing.expect_value(t, m, main_f)
+	testing.expect_value(t, p, main_f)
+	testing.expect_value(t, l, 0)
+	testing.expect_value(t, a, "")
+
+	// home-relative ~/...
+	m, p, l, a, ok = file_in("see ~/notes.md#intro.", 6, proj)
+	testing.expect(t, ok, "home-relative path with anchor and trailing dot")
+	testing.expect_value(t, m, "~/notes.md#intro")
+	testing.expect_value(t, p, home_f)
+	testing.expect_value(t, l, 0)
+	testing.expect_value(t, a, "intro")
+
+	// relative paths: dir/file:line, ./file:line:col, ../file, file.ext
+	m, p, l, a, ok = file_in("error in src/main.odin:42:10: bad", 12, proj)
+	testing.expect(t, ok, "relative path with :line:col and trailing colon")
+	testing.expect_value(t, m, "src/main.odin:42:10")
+	testing.expect_value(t, p, main_f)
+	testing.expect_value(t, l, 42)
+
+	m, p, l, a, ok = file_in("check ./src/main.odin:7,", 10, proj)
+	testing.expect(t, ok, "./ relative with :line")
+	testing.expect_value(t, m, "./src/main.odin:7")
+	testing.expect_value(t, p, main_f)
+	testing.expect_value(t, l, 7)
+
+	m, p, l, a, ok = file_in("see ../README.md#L3-L9!", 8, sub)
+	testing.expect(t, ok, "../ relative with #L3-L9")
+	testing.expect_value(t, m, "../README.md#L3-L9")
+	testing.expect_value(t, p, readme)
+	testing.expect_value(t, l, 3)
+
+	m, p, l, a, ok = file_in("read README.md now", 6, proj)
+	testing.expect(t, ok, "file.ext in cwd")
+	testing.expect_value(t, m, "README.md")
+	testing.expect_value(t, p, readme)
+
+	// wrappers and balanced parens
+	m, p, l, a, ok = file_in("(see foo_(bar).md)", 8, proj)
+	testing.expect(t, ok, "balanced parens preserved, outer ) trimmed")
+	testing.expect_value(t, m, "foo_(bar).md")
+	testing.expect_value(t, p, paren_f)
+
+	m, p, l, a, ok = file_in("[plan](README.md).", 10, proj)
+	testing.expect(t, ok, "markdown link target")
+	testing.expect_value(t, m, "README.md")
+	testing.expect_value(t, p, readme)
+
+	// file:// in plain text with %20
+	furl := fmt.tprintf("file://%s/my%%20plan.md#L5", proj)
+	m, p, l, a, ok = file_in(fmt.tprintf("plan: %s.", furl), 10, proj)
+	testing.expect(t, ok, "plain-text file:// URI")
+	testing.expect_value(t, m, furl)
+	testing.expect_value(t, p, space_f)
+	testing.expect_value(t, l, 5)
+
+	// Odin compiler error format path(line:col) and filenames containing '#'
+	m, p, l, a, ok = file_in("Error at src/main.odin(42:5) here", 14, proj)
+	testing.expect(t, ok, "Odin file(line:col) format")
+	testing.expect_value(t, p, main_f)
+	testing.expect_value(t, l, 42)
+	m, p, l, a, ok = file_in("see notes#2.md now", 6, proj)
+	testing.expect(t, ok, "filename containing literal #")
+	testing.expect_value(t, p, hash_f)
+	testing.expect_value(t, l, 0)
+	testing.expect_value(t, a, "")
+
+	// non-existent paths, directories, bare words, and credential files are NOT matched
+	_, _, _, _, ok = file_in("missing src/does_not_exist.odin here", 12, proj)
+	testing.expect(t, !ok, "missing file not matched")
+	_, _, _, _, ok = file_in(fmt.tprintf("dir %s here", sub), 6, proj)
+	testing.expect(t, !ok, "directory not matched")
+	_, _, _, _, ok = file_in("word plainword here", 7, proj)
+	testing.expect(t, !ok, "bare word without slash or extension not matched")
+	_, _, _, _, ok = file_in("secret ./.env here", 9, proj)
+	testing.expect(t, !ok, ".env not matched")
+	_, _, _, _, ok = file_in(fmt.tprintf("secret %s here", env_local), 10, proj)
+	testing.expect(t, !ok, ".env.local not matched")
+	_, _, _, _, ok = file_in("key ~/.ssh/id_rsa here", 8, proj)
+	testing.expect(t, !ok, "~/.ssh/id_rsa not matched")
+	_, _, _, _, ok = file_in(fmt.tprintf("key %s here", ssh_key), 8, proj)
+	testing.expect(t, !ok, "absolute id_rsa not matched")
+}
+
+@(test)
+term_file_osc8_and_wrap :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	base := fmt.tprintf("/tmp/deckhand-term-file-osc8-%d", os.get_pid())
+	os.remove_all(base)
+	defer os.remove_all(base)
+	os.make_directory_all(base)
+	plan := fmt.tprintf("%s/plan.md", base)
+	env_f := fmt.tprintf("%s/.env", base)
+	long_dir := fmt.tprintf("%s/aaaaaaaaaa/bbbbbbbbbb", base)
+	os.make_directory_all(long_dir)
+	long_f := fmt.tprintf("%s/notes.md", long_dir)
+	for f in ([]string{plan, env_f, long_f}) {
+		_ = os.write_entire_file(f, transmute([]u8)string("# Title\n"))
+	}
+
+	// OSC 8 file:// hyperlink whose text differs from its target, plus refused missing & credential targets
+	text := fmt.tprintf(
+		"a \x1b]8;;file://%s#title\x1b\\open plan\x1b]8;;\x1b\\ \x1b]8;;file://%s\x1b\\secret\x1b]8;;\x1b\\ \x1b]8;;file://%s/nope.md\x1b\\miss\x1b]8;;\x1b\\\r\n",
+		plan, env_f, base,
+	)
+	g := vt(text, 40, 5)
+	defer gh.terminal_free(g)
+	l, ok := term_link_at_cell(g, 40, 5, {5, 0}, base)
+	testing.expect(t, ok, "OSC 8 file:// link")
+	testing.expect(t, l.osc8, "osc8 flag")
+	testing.expect(t, l.is_file, "is_file flag")
+	testing.expect_value(t, l.url, plan)
+	testing.expect_value(t, l.anchor, "title")
+	testing.expect_value(t, l.a, [2]int{2, 0})
+	testing.expect_value(t, l.b, [2]int{10, 0})
+
+	// remote tab (allow_files = false) never resolves OSC 8 file://
+	_, ok = term_link_at_cell(g, 40, 5, {5, 0}, base, allow_files = false)
+	testing.expect(t, !ok, "remote tab refuses file://")
+
+	// credential and missing OSC 8 file:// targets refused
+	_, ok = term_link_at_cell(g, 40, 5, {14, 0}, base)
+	testing.expect(t, !ok, "OSC 8 .env refused")
+	_, ok = term_link_at_cell(g, 40, 5, {20, 0}, base)
+	testing.expect(t, !ok, "OSC 8 missing file refused")
+
+	// soft-wrapped file path across rows (20 cols)
+	rel := "aaaaaaaaaa/bbbbbbbbbb/notes.md:14"
+	g2 := vt(fmt.tprintf("go %s ok\r\n", rel), 20, 5)
+	defer gh.terminal_free(g2)
+	for at in ([][2]int{{3, 0}, {5, 1}, {15, 1}}) {
+		wl, wok := term_link_at_cell(g2, 20, 5, at, base)
+		testing.expectf(t, wok, "wrapped file link at %v", at)
+		testing.expect(t, wl.is_file)
+		testing.expect_value(t, wl.url, long_f)
+		testing.expect_value(t, wl.line, 14)
+		testing.expect_value(t, wl.a, [2]int{3, 0})
+		testing.expect_value(t, wl.b, [2]int{15, 1})
+	}
+	_, wok := term_link_at_cell(g2, 20, 5, {17, 1}, base)
+	testing.expect(t, !wok, "past wrapped file link end")
+}
+
+@(test)
+term_file_link_menu :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tab, _ := link_setup()
+	sid := state.open_sessions[0].id
+	fpath := "/tmp/plan.md"
+
+	menu_open(Menu_Term_Link{tab_id = tab, url = fpath, is_file = true, line = 12, anchor = "summary"}, {10, 10})
+	defer menu_close()
+	has_open, has_copy, has_browser, has_reveal := false, false, false, false
+	open_cmd: core.Command
+	open_keys, copy_val := "", ""
+	for it in menu_items() {
+		if it.label == "Open in Deckhand" {
+			has_open = true
+			open_cmd = it.cmd
+			open_keys = it.keys
+		}
+		if it.label == "Copy path" {
+			has_copy = true
+			copy_val = it.copy
+		}
+		if it.label == "Open in browser tab" do has_browser = true
+		if it.label == "Reveal in Finder" do has_reveal = true
+	}
+	testing.expect(t, has_open, "Open in Deckhand present")
+	testing.expect_value(t, open_keys, "⌘-click")
+	sf, is_sf := open_cmd.(core.Show_File)
+	testing.expect(t, is_sf, "Open in Deckhand uses Show_File")
+	testing.expect_value(t, sf.path, fpath)
+	testing.expect_value(t, sf.line, 12)
+	testing.expect_value(t, sf.anchor, "summary")
+	testing.expect_value(t, sf.session, sid)
+	testing.expect(t, has_copy, "Copy path present")
+	testing.expect_value(t, copy_val, fpath)
+	testing.expect(t, !has_browser, "never Open in browser tab for file links")
+	testing.expect(t, has_reveal, "Reveal in Finder present for file inside project (/tmp)")
 }

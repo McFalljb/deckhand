@@ -226,7 +226,13 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 		m.link = strings.clone(m.link)
 		menu.target = m
 	}
-	if l, ok := target.(Menu_Term_Link); ok do menu.target = Menu_Term_Link{tab_id = l.tab_id, url = strings.clone(l.url)}
+	if l, ok := target.(Menu_Term_Link); ok do menu.target = Menu_Term_Link{
+		tab_id  = l.tab_id,
+		url     = strings.clone(l.url),
+		is_file = l.is_file,
+		line    = l.line,
+		anchor  = l.anchor != "" ? strings.clone(l.anchor) : "",
+	}
 	if n, ok := target.(core.Menu_New_Session); ok do menu.target = core.Menu_New_Session{project_id = n.project_id, cwd = strings.clone(n.cwd), run = strings.clone(n.run), folder = strings.clone(n.folder), flags = n.flags}
 	menu.at = at
 	menu.selected = -1
@@ -242,7 +248,10 @@ menu_close :: proc() {
 	if f, ok := menu.target.(Menu_Files); ok do delete(f.path)
 	if j, ok := menu.target.(Menu_Job); ok do delete(j.id)
 	if m, ok := menu.target.(Menu_Browser); ok do delete(m.link)
-	if l, ok := menu.target.(Menu_Term_Link); ok do delete(l.url)
+	if l, ok := menu.target.(Menu_Term_Link); ok {
+		delete(l.url)
+		delete(l.anchor)
+	}
 	if n, ok := menu.target.(core.Menu_New_Session); ok {
 		delete(n.cwd)
 		delete(n.run)
@@ -511,6 +520,8 @@ menu_run :: proc(i: int) {
 			}
 		}
 		ui_do_menu(it.cmd, it.label)
+	} else if l, ok := target.(Menu_Term_Link); ok && l.is_file && it.label == "Open in Deckhand" {
+		term_link_open_file(l.tab_id, l.url, l.line, l.anchor)
 	} else if mm, ok := target.(Menu_Machine); ok && it.label == "Open web page…" {
 		palette_open_pages(u64(mm)) // the palette asks for the port
 		ui_do(core.Set_Focus{"palette"})

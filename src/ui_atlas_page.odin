@@ -413,10 +413,11 @@ atlas_file_editor_rect :: proc() -> (ed: ^Editor, x, y, w, h: f32, ok: bool) {
 	return ft.ed, b.x, b.y, b.width, b.height, true
 }
 
-atlas_file_open :: proc(path: string, label := "") -> bool {
+atlas_file_open :: proc(path: string, label := "", line := 0) -> bool {
 	if path == "" do return false
 	for ft, i in atlas_page.file_tabs {
 		if ft.path == path {
+			if line > 0 && ft.ed != nil do ed_goto(ft.ed, line, 1)
 			if atlas_page.active_file < 0 do atlas_page.prev_tab = atlas_page.tab
 			atlas_page.active_file = i
 			if state.focus_widget != "" do ui_do(core.Set_Focus{""})
@@ -428,6 +429,7 @@ atlas_file_open :: proc(path: string, label := "") -> bool {
 	e.view = .File
 	e.wrap = true
 	_ = editor_load(e, path)
+	if line > 0 do ed_goto(e, line, 1)
 	lbl := label != "" ? label : filepath.base(path)
 	append(&atlas_page.file_tabs, Atlas_File_Tab{
 		path  = strings.clone(path),

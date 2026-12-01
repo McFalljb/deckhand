@@ -1174,8 +1174,26 @@ atlas_v2_inbox_policy_card_and_file_tab_audit :: proc(t: ^testing.T) {
 	atlas_page.overview.loaded = true
 	atlas_page.tab = .Inbox
 
-	// Audit Inbox with a populated pi runtime policy proposal card
+	// Audit Inbox with populated memory (supersede + capacity + conflict) and pi policy cards, collapsed & expanded
 	a := atlas_prop_reset_arena()
+	append(&atlas_page.proposals, Atlas_Proposal_Row{
+		id              = strings.clone("p-audit-mem", a),
+		kind            = strings.clone("memory", a),
+		scope_projects  = strings.clone("/Users/me/deckhand", a),
+		summary         = strings.clone("Prefer 2-space indentation", a),
+		why             = strings.clone("You corrected indentation twice.", a),
+		mem_text        = strings.clone("Prefer 2-space indentation", a),
+		mem_kind        = strings.clone("preference", a),
+		mem_target      = strings.clone("user", a),
+		supersedes_id   = strings.clone("mem_11223344", a),
+		suggested_scope = strings.clone("global", a),
+		seen_sessions   = 3,
+		conflict_note   = strings.clone("Conflicts with an existing formatting note.", a),
+		delivery        = strings.clone("If you turn this on: replaces an existing note in USER.md so every agent reads this version at the start of each session, in deckhand.", a),
+		target_file     = strings.clone("USER.md", a),
+		preview         = strings.clone("- Prefer tabs over spaces\n+ Prefer 2-space indentation", a),
+		capacity_note   = strings.clone("USER.md: 180 → 210 of 1,500 characters", a),
+	})
 	append(&atlas_page.proposals, Atlas_Proposal_Row{
 		id               = strings.clone("p-audit-1", a),
 		kind             = strings.clone("policy", a),
@@ -1186,11 +1204,24 @@ atlas_v2_inbox_policy_card_and_file_tab_audit :: proc(t: ^testing.T) {
 		scope_models     = strings.clone("qwen", a),
 		summary          = strings.clone("Break identical retry loops", a),
 		why              = strings.clone("In 4 sessions this week, Qwen repeated the exact same failing command 5 to 8 times in a row.", a),
+		delivery         = strings.clone("If you turn this on: adds a pi safety check for qwen in deckhand.", a),
+		target_file      = strings.clone("pi policy", a),
+		preview          = strings.clone("+ After 3 identical tool calls in a row, remind pi to inspect the error before retrying.", a),
 		check_summary    = strings.clone("Would have stepped in during 4 of 5 sessions; would not have fired in 26 other recent Qwen sessions.", a),
 	})
 	cmds := ui_layout(1280, AUDIT_H)
-	for b in audit(cmds, "atlas v2 inbox proposal card", 1280) do testing.expectf(t, false, "%s", b)
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop", 0)).found, "proposal card laid out")
+	for b in audit(cmds, "atlas v2.1 inbox collapsed cards", 1280) do testing.expectf(t, false, "%s", b)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop", 0)).found, "memory proposal card laid out")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop", 1)).found, "policy proposal card laid out")
+
+	// Expanded memory card with diff preview, capacity note, and When/Where controls
+	atlas_page.inbox_expanded = 0
+	ecmds := ui_layout(1280, AUDIT_H)
+	for b in audit(ecmds, "atlas v2.1 inbox expanded memory card", 1280) do testing.expectf(t, false, "%s", b)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop_tgt_loaded", 0)).found, "Every session toggle laid out")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop_tgt_recall", 0)).found, "Only when relevant toggle laid out")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop_dismiss", 0)).found, "Dismiss X button laid out")
+	atlas_page.inbox_expanded = -1
 
 	// Audit in-Atlas file tab open
 	testing.expect(t, atlas_file_open(tmp_path, "MEMORY.md"), "open file tab in Atlas")

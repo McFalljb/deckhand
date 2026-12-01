@@ -92,9 +92,15 @@ Atlas_Hit_Kind :: enum u8 {
 	Review_Model,
 	Policy_Suggest,
 	Proposal_Select,
+	Proposal_Toggle_Details,
 	Proposal_Scope_Toggle,
+	Proposal_Scope_Project,
+	Proposal_Scope_All,
+	Proposal_Harness_Toggle,
+	Proposal_Target_Loaded,
+	Proposal_Target_Recall,
 	Proposal_Approve,
-	Proposal_Defer,
+	Proposal_Dismiss_Once,
 	Proposal_Dismiss,
 	Policy_Toggle,
 	Policy_Undo,
@@ -170,6 +176,20 @@ Atlas_Proposal_Row :: struct {
 	why:                  string,
 	mem_text:             string,
 	mem_kind:             string,
+	mem_target:           string,
+	supersedes_id:        string,
+	suggested_scope:      string,
+	seen_sessions:        int,
+	similar_to:           string,
+	conflict_note:        string,
+	delivery:             string,
+	target_file:          string,
+	preview:              string,
+	capacity_note:        string,
+	loaded_target_file:   string,
+	loaded_capacity_note: string,
+	loaded_preview:       string,
+	target_locked:        bool,
 	skill_name:           string,
 	skill_description:    string,
 	skill_body:           string,
@@ -181,8 +201,10 @@ Atlas_Proposal_Row :: struct {
 	check_enough_data:    bool,
 	check_summary:        string,
 	created_ts:           i64,
-	// Local UI state for inline scope toggle (narrow default vs. all projects)
+	// Local UI state for inline scope & delivery controls
 	broad_projects:       bool,
+	broad_harness:        bool,
+	override_target:      string, // "" = default (mem_target), "loaded" = Every session, "recall" = Only when relevant
 	live_check_summary:   string,
 }
 
@@ -282,6 +304,7 @@ Atlas_Overview_Data :: struct {
 	budget_used_24h:      int,
 	budget_daily_limit:   int,
 	budget_remaining:     int,
+	budget_sessions_24h:  int,
 	rev_tripped:          bool,
 	rev_undo_rate:        f64,
 	rev_total:            int,
@@ -311,9 +334,11 @@ Atlas_Page_State :: struct {
 	laid_out:             bool,
 	last_memory_sync_gen: u64,
 	last_atlas_pending:   int,
-	// Inbox keyboard triage state
+	// Inbox keyboard triage state (pinned by proposal id across refreshes)
 	inbox_selected:       int,
 	inbox_expanded:       int, // -1 = none extra-expanded
+	inbox_selected_id:    string, // owned
+	inbox_expanded_id:    string, // owned
 	// Skills & Rules single search box + real scope filter ("Atlas: what's applied to this tab")
 	sr_field:             Text_Field,
 	tab_scope_filter:     Atlas_Tab_Scope_Filter,
@@ -835,6 +860,7 @@ atlas_overview_refresh :: proc() {
 		ov.budget_used_24h = atlas_json_int(b, "used_24h")
 		ov.budget_daily_limit = atlas_json_int(b, "daily_limit")
 		ov.budget_remaining = atlas_json_int(b, "remaining")
+		ov.budget_sessions_24h = atlas_json_int(b, "sessions_24h")
 	}
 	if rc, ok := root["review_circuit"].(json.Object); ok {
 		ov.rev_tripped = atlas_json_bool(rc, "tripped")
@@ -866,25 +892,72 @@ atlas_overview_refresh :: proc() {
 	app.redraw = true
 }
 
+atlas_inbox_set_selected :: proc(idx: int) {
+	if len(atlas_page.proposals) == 0 {
+		atlas_page.inbox_selected = 0
+		delete(atlas_page.inbox_selected_id)
+		atlas_page.inbox_selected_id = ""
+		return
+	}
+	c := clamp(idx, 0, len(atlas_page.proposals) - 1)
+	atlas_page.inbox_selected = c
+	id := atlas_page.proposals[c].id
+	if atlas_page.inbox_selected_id != id {
+		delete(atlas_page.inbox_selected_id)
+		atlas_page.inbox_selected_id = strings.clone(id)
+	}
+}
+
+atlas_inbox_set_expanded :: proc(idx: int) {
+	if idx < 0 || idx >= len(atlas_page.proposals) {
+		atlas_page.inbox_expanded = -1
+		delete(atlas_page.inbox_expanded_id)
+		atlas_page.inbox_expanded_id = ""
+		return
+	}
+	atlas_page.inbox_expanded = idx
+	id := atlas_page.proposals[idx].id
+	if atlas_page.inbox_expanded_id != id {
+		delete(atlas_page.inbox_expanded_id)
+		atlas_page.inbox_expanded_id = strings.clone(id)
+	}
+}
+
 atlas_proposals_refresh :: proc() {
-	// Preserve per-card scope toggles and live check summaries across background refreshes.
+	// Preserve per-card scope/target toggles and live check summaries across background refreshes.
 	Saved_Prop_UI :: struct {
 		broad_projects:     bool,
+		broad_harness:      bool,
+		override_target:    string,
 		live_check_summary: string,
 	}
 	saved := make(map[string]Saved_Prop_UI, len(atlas_page.proposals), context.temp_allocator)
 	for old_p in atlas_page.proposals {
-		if old_p.id != "" && (old_p.broad_projects || old_p.live_check_summary != "") {
+		if old_p.id != "" && (old_p.broad_projects || old_p.broad_harness || old_p.override_target != "" || old_p.live_check_summary != "") {
 			saved[strings.clone(old_p.id, context.temp_allocator)] = {
 				broad_projects     = old_p.broad_projects,
+				broad_harness      = old_p.broad_harness,
+				override_target    = strings.clone(old_p.override_target, context.temp_allocator),
 				live_check_summary = strings.clone(old_p.live_check_summary, context.temp_allocator),
 			}
 		}
 	}
+	// Capture current selected/expanded IDs before resetting the arena (in case caller mutated indices directly).
+	if atlas_page.inbox_selected_id == "" && atlas_page.inbox_selected >= 0 && atlas_page.inbox_selected < len(atlas_page.proposals) {
+		atlas_page.inbox_selected_id = strings.clone(atlas_page.proposals[atlas_page.inbox_selected].id)
+	}
+	if atlas_page.inbox_expanded_id == "" && atlas_page.inbox_expanded >= 0 && atlas_page.inbox_expanded < len(atlas_page.proposals) {
+		atlas_page.inbox_expanded_id = strings.clone(atlas_page.proposals[atlas_page.inbox_expanded].id)
+	}
+
 	a := atlas_prop_reset_arena()
 	atlas_page.prop_loaded = true
 	r := client_run(core.Proposal_List{})
-	if !r.ok || r.data == "" do return
+	if !r.ok || r.data == "" {
+		atlas_inbox_set_selected(0)
+		atlas_inbox_set_expanded(-1)
+		return
+	}
 	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
 	if jerr != nil do return
 	root, rok := v.(json.Object)
@@ -895,6 +968,8 @@ atlas_proposals_refresh :: proc() {
 		o, ook := item.(json.Object)
 		if !ook do continue
 		pid := atlas_json_str(o, "id", a)
+		seen := atlas_json_int(o, "seen_sessions")
+		if seen <= 0 do seen = 1
 		row := Atlas_Proposal_Row {
 			id                   = pid,
 			kind                 = atlas_json_str(o, "kind", a),
@@ -908,6 +983,20 @@ atlas_proposals_refresh :: proc() {
 			why                  = atlas_json_str(o, "why", a),
 			mem_text             = atlas_json_str(o, "mem_text", a),
 			mem_kind             = atlas_json_str(o, "mem_kind", a),
+			mem_target           = atlas_json_str(o, "mem_target", a),
+			supersedes_id        = atlas_json_str(o, "supersedes_id", a),
+			suggested_scope      = atlas_json_str(o, "suggested_scope", a),
+			seen_sessions        = seen,
+			similar_to           = atlas_json_str(o, "similar_to", a),
+			conflict_note        = atlas_json_str(o, "conflict_note", a),
+			delivery             = atlas_json_str(o, "delivery", a),
+			target_file          = atlas_json_str(o, "target_file", a),
+			preview              = atlas_json_str(o, "preview", a),
+			capacity_note        = atlas_json_str(o, "capacity_note", a),
+			loaded_target_file   = atlas_json_str(o, "loaded_target_file", a),
+			loaded_capacity_note = atlas_json_str(o, "loaded_capacity_note", a),
+			loaded_preview       = atlas_json_str(o, "loaded_preview", a),
+			target_locked        = atlas_json_bool(o, "target_locked"),
 			skill_name           = atlas_json_str(o, "skill_name", a),
 			skill_description    = atlas_json_str(o, "skill_description", a),
 			skill_body           = atlas_json_str(o, "skill_body", a),
@@ -922,15 +1011,48 @@ atlas_proposals_refresh :: proc() {
 		}
 		if prev, has := saved[pid]; has {
 			row.broad_projects = prev.broad_projects
+			row.broad_harness = prev.broad_harness
+			if prev.override_target != "" {
+				row.override_target = strings.clone(prev.override_target, a)
+			}
 			if prev.live_check_summary != "" {
 				row.live_check_summary = strings.clone(prev.live_check_summary, a)
 			}
 		}
 		append(&atlas_page.proposals, row)
 	}
-	if atlas_page.inbox_selected >= len(atlas_page.proposals) {
-		atlas_page.inbox_selected = max(0, len(atlas_page.proposals) - 1)
+
+	// Re-resolve selection and expansion by proposal id (falls back to clamped index if removed).
+	if len(atlas_page.proposals) == 0 {
+		atlas_inbox_set_selected(0)
+		atlas_inbox_set_expanded(-1)
+		return
 	}
+	found_sel := -1
+	if atlas_page.inbox_selected_id != "" {
+		for row, i in atlas_page.proposals {
+			if row.id == atlas_page.inbox_selected_id {
+				found_sel = i
+				break
+			}
+		}
+	}
+	if found_sel >= 0 {
+		atlas_inbox_set_selected(found_sel)
+	} else {
+		atlas_inbox_set_selected(clamp(atlas_page.inbox_selected, 0, len(atlas_page.proposals) - 1))
+	}
+
+	found_exp := -1
+	if atlas_page.inbox_expanded_id != "" {
+		for row, i in atlas_page.proposals {
+			if row.id == atlas_page.inbox_expanded_id {
+				found_exp = i
+				break
+			}
+		}
+	}
+	atlas_inbox_set_expanded(found_exp)
 }
 
 atlas_policies_refresh :: proc() {
@@ -991,10 +1113,11 @@ atlas_rejections_refresh :: proc() {
 	}
 }
 
-atlas_proposal_toggle_scope :: proc(idx: int) {
+atlas_proposal_set_broad_projects :: proc(idx: int, broad: bool) {
 	if idx < 0 || idx >= len(atlas_page.proposals) do return
 	p := &atlas_page.proposals[idx]
-	p.broad_projects = !p.broad_projects
+	if p.broad_projects == broad do return
+	p.broad_projects = broad
 	if p.kind == "policy" {
 		sp := p.broad_projects ? "" : p.scope_projects
 		r := client_run(core.Policy_Check{
@@ -1014,6 +1137,11 @@ atlas_proposal_toggle_scope :: proc(idx: int) {
 		}
 	}
 	app.redraw = true
+}
+
+atlas_proposal_toggle_scope :: proc(idx: int) {
+	if idx < 0 || idx >= len(atlas_page.proposals) do return
+	atlas_proposal_set_broad_projects(idx, !atlas_page.proposals[idx].broad_projects)
 }
 
 atlas_policy_suggest_run :: proc() {
@@ -1463,7 +1591,7 @@ atlas_status_text :: proc() -> (string, core.Rgba) {
 
 @(private = "file")
 atlas_pending_count :: proc() -> int {
-	return state.atlas_pending + atlas_page.overview.draft_skills
+	return state.atlas_pending
 }
 
 @(private = "file")
@@ -1928,34 +2056,138 @@ atlas_notes_warning :: proc(avail_w: f32) {
 	}
 }
 
-// ---- Tab 2: Inbox (Calm, Plain-English Decisions) ----
+// ---- Tab 2: Inbox (Calm, Decision-Ready Cards) ----
+
+@(private = "file")
+atlas_prop_is_loaded :: proc(p: Atlas_Proposal_Row) -> bool {
+	if p.override_target == "loaded" do return true
+	if p.override_target == "recall" do return false
+	return p.mem_target == "user" || p.mem_target == "memory" || p.mem_target == "loaded"
+}
+
+@(private = "file")
+atlas_prop_short_projects :: proc(projects: string) -> string {
+	p := strings.trim_space(projects)
+	if p == "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	first := true
+	for tok in strings.split_iterator(&p, ",") {
+		t := strings.trim_space(tok)
+		if t == "" do continue
+		if !first do strings.write_string(&b, ", ")
+		first = false
+		strings.write_string(&b, filepath.base(t))
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+atlas_prop_scope_phrase :: proc(projects, harnesses, models: string, pi_only := false) -> string {
+	proj_s := atlas_prop_short_projects(projects)
+	proj_part := proj_s != "" ? fmt.tprintf("in %s", proj_s) : "in all projects"
+	har := strings.trim_space(harnesses)
+	mod := strings.trim_space(models)
+	if pi_only {
+		if mod != "" do return fmt.tprintf("for %s %s", mod, proj_part)
+		return proj_part
+	}
+	if har != "" && mod != "" do return fmt.tprintf("for %s (%s) %s", har, mod, proj_part)
+	if har != "" do return fmt.tprintf("for %s %s", har, proj_part)
+	if mod != "" do return fmt.tprintf("for %s %s", mod, proj_part)
+	return proj_part
+}
+
+atlas_prop_effective_file :: proc(p: Atlas_Proposal_Row) -> string {
+	// When no local override is active, trust core's exact target_file directly.
+	if p.override_target == "" && p.target_file != "" {
+		return p.target_file
+	}
+	if p.kind == "memory" {
+		raw := p.override_target != "" ? p.override_target : p.mem_target
+		switch raw {
+		case "user":
+			return "USER.md"
+		case "memory":
+			return "MEMORY.md"
+		case "loaded":
+			if p.loaded_target_file != "" do return p.loaded_target_file
+			return p.mem_kind == "preference" ? "USER.md" : "MEMORY.md"
+		case:
+			k := p.mem_kind != "" ? p.mem_kind : "fact"
+			return fmt.tprintf("recall/%s.md", k)
+		}
+	}
+	if p.kind == "skill" {
+		slug := p.skill_name != "" ? p.skill_name : "draft-skill"
+		return fmt.tprintf("skills/%s/SKILL.md", slug)
+	}
+	return "pi policy"
+}
+
+@(private = "file")
+atlas_warn_line :: proc(msg: string) -> string {
+	if msg == "" do return ""
+	if strings.has_prefix(msg, "⚠") do return msg
+	return fmt.tprintf("⚠ %s", msg)
+}
+
+@(private = "file")
+atlas_prop_effective_delivery :: proc(p: Atlas_Proposal_Row) -> string {
+	if !p.broad_projects && !p.broad_harness && p.override_target == "" && p.delivery != "" {
+		return p.delivery
+	}
+	eff_projects := p.broad_projects ? "" : p.scope_projects
+	eff_harnesses := p.broad_harness ? "" : p.scope_harnesses
+	switch p.kind {
+	case "memory":
+		scope_s := atlas_prop_scope_phrase(eff_projects, eff_harnesses, p.scope_models, pi_only = false)
+		if atlas_prop_is_loaded(p) {
+			f := atlas_prop_effective_file(p)
+			if p.supersedes_id != "" {
+				return fmt.tprintf("If you turn this on: replaces an existing note in %s so every agent reads this version at the start of each session, %s.", f, scope_s)
+			}
+			return fmt.tprintf("If you turn this on: every agent reads this note at the start of each session, %s.", scope_s)
+		}
+		return fmt.tprintf("If you turn this on: agents see this note automatically when a prompt matches it, %s.", scope_s)
+	case "skill":
+		slug := p.skill_name != "" ? p.skill_name : "draft-skill"
+		if eff_projects != "" || eff_harnesses != "" || p.scope_models != "" {
+			scope_s := atlas_prop_scope_phrase(eff_projects, eff_harnesses, p.scope_models, pi_only = false)
+			return fmt.tprintf("If you turn this on: adds a draft skill (%s) that agents can load when relevant, %s.", slug, scope_s)
+		}
+		return fmt.tprintf("If you turn this on: adds a draft skill (%s) that agents can load when relevant.", slug)
+	case "policy":
+		scope_s := atlas_prop_scope_phrase(eff_projects, "pi", p.scope_models, pi_only = true)
+		return fmt.tprintf("If you turn this on: adds a pi safety check %s.", scope_s)
+	}
+	return p.delivery
+}
 
 @(private = "file")
 atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: bool, expanded: bool) {
 	th := theme()
 	inner_w := max(f32(80), w - px(2 * SP_3))
 
-	type_label := "Memory note"
-	type_col := th.accent
+	// Show a compact kind pill only for rarer kinds (Skill, pi policy); memory notes stay clean plain text.
+	rare_pill := ""
+	rare_col := th.accent
 	title := p.summary
 	switch p.kind {
 	case "policy":
-		type_label = "Runtime policy (pi only)"
-		type_col = th.waiting
+		rare_pill = "pi policy"
+		rare_col = th.waiting
 		if title == "" do title = atlas_policy_title(p.policy_kind)
 	case "skill":
-		type_label = "Skill"
-		type_col = th.done
-		if p.skill_name != "" do title = p.skill_name
+		rare_pill = "Skill"
+		rare_col = th.done
+		if title == "" do title = p.skill_name
 	case "memory":
-		type_label = "Memory note"
-		type_col = th.accent
 		if title == "" do title = p.mem_text
 	}
+	if title == "" do title = p.id
 
-	eff_projects := p.broad_projects ? "" : p.scope_projects
-	scope_txt := atlas_scope_label(eff_projects, p.scope_harnesses, p.scope_models, pi_only = p.kind == "policy")
-	border_col := selected ? th.accent : with_alpha(th.waiting, 0.65)
+	has_warn := p.conflict_note != "" || p.similar_to != "" || p.target_locked
+	border_col := selected ? th.accent : (has_warn ? with_alpha(th.waiting, 0.75) : th.border)
 
 	if clay.UI(clay.ID("atlas_prop", u32(i)))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
@@ -1963,74 +2195,210 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(border_col), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 	}) {
-		// Header: plain type badge + title + relative timestamp
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			atlas_badge(type_label, type_col)
-			clay.TextDynamic(clip(title, max(f32(60), inner_w - px(210)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+		// 1. Title + optional rarer-kind pill + relative age
+		if clay.UI(clay.ID("atlas_prop_hdr", u32(i)))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			if rare_pill != "" {
+				atlas_badge(rare_pill, rare_col)
+			}
+			title_max := rare_pill != "" ? max(f32(60), inner_w - px(140)) : max(f32(60), inner_w - px(70))
+			clay.TextDynamic(clip(title, title_max, WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
 			spacer()
 			if p.created_ts > 0 {
 				clay.TextDynamic(atlas_rel_ts(p.created_ts), txt(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 
-		// Applies to: line with inline scope toggle (narrow project vs. All projects)
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			clay.TextDynamic(clip(fmt.tprintf("Applies to: %s", scope_txt), max(f32(80), inner_w - px(160)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
-			if p.scope_projects != "" {
-				toggle_lbl := p.broad_projects ? "Narrow to project" : "Broaden to all projects"
-				atlas_pill_btn(clay.ID("atlas_prop_scope", u32(i)), toggle_lbl, {what = .Proposal_Scope_Toggle, idx = i})
+		// 2. Why + recurrence line ("… · came up in N sessions")
+		why_line := p.why
+		if p.seen_sessions > 1 {
+			if why_line != "" {
+				why_line = fmt.tprintf("%s · came up in %d sessions", why_line, p.seen_sessions)
+			} else {
+				why_line = fmt.tprintf("Came up in %d sessions", p.seen_sessions)
 			}
 		}
-
-		// Why: wrapped cleanly (never clipped to 1 line)
-		if p.why != "" {
-			why_w, _ := wrap_clip(fmt.tprintf("Why: %s", p.why), inner_w, expanded ? 8 : 4, FONT_UI_SMALL)
+		if why_line != "" {
+			why_w, _ := wrap_clip(why_line, inner_w, expanded ? 6 : 2, FONT_UI_SMALL)
 			clay.TextDynamic(why_w, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 		}
 
-		// What changes: concise plain-English summary
-		what_s := ""
-		switch p.kind {
-		case "policy":
-			what_s = atlas_policy_what_changes(p.policy_kind, p.policy_threshold)
-		case "memory":
-			what_s = p.mem_text != "" ? p.mem_text : p.summary
-		case "skill":
-			what_s = p.skill_description != "" ? p.skill_description : p.summary
+		// 3. Consequence line (plain-English delivery sentence)
+		delivery_s := atlas_prop_effective_delivery(p)
+		if delivery_s != "" {
+			del_w, _ := wrap_clip(delivery_s, inner_w, expanded ? 4 : 2, FONT_UI_SMALL)
+			clay.TextDynamic(del_w, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 		}
-		if what_s != "" {
-			w_txt, _ := wrap_clip(fmt.tprintf("What changes: %s", what_s), inner_w, expanded ? 10 : 4, FONT_UI_SMALL)
-			clay.TextDynamic(w_txt, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+
+		// 4. Inline warning / replaces line (visible even when collapsed so user is never blind)
+		is_loaded := p.kind == "memory" && atlas_prop_is_loaded(p)
+		eff_conflict := p.conflict_note
+		if is_loaded && p.supersedes_id != "" && p.target_locked && !strings.contains(eff_conflict, "is locked and cannot be replaced") {
+			lw := fmt.tprintf("Target note ^%s is locked and cannot be replaced — unlock it in %s first.", p.supersedes_id, atlas_prop_effective_file(p))
+			eff_conflict = eff_conflict != "" ? fmt.tprintf("%s %s", eff_conflict, lw) : lw
 		}
-		if expanded && p.kind == "skill" && p.skill_body != "" {
-			body_txt, _ := wrap_clip(p.skill_body, inner_w - px(2 * SP_2), 12, FONT_UI_SMALL)
-			if clay.UI()({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2))},
-				backgroundColor = cc(th.bg_app),
+		if !expanded {
+			if eff_conflict != "" {
+				clay.TextDynamic(clip(atlas_warn_line(eff_conflict), inner_w, FONT_UI_SMALL), txt(p.target_locked ? th.error : th.waiting, FONT_UI_SMALL))
+			} else if p.similar_to != "" {
+				clay.TextDynamic(clip(atlas_warn_line(p.similar_to), inner_w, FONT_UI_SMALL), txt(th.waiting, FONT_UI_SMALL))
+			} else if is_loaded && p.supersedes_id != "" {
+				clay.TextDynamic(clip(fmt.tprintf("Replaces an existing note in %s", atlas_prop_effective_file(p)), inner_w, FONT_UI_SMALL), txt(th.accent, FONT_UI_SMALL))
+			}
+		}
+
+		// Expanded details behind Enter (or clicking header / "Enter for details")
+		if expanded {
+			eff_file := atlas_prop_effective_file(p)
+			eff_cap := is_loaded ? (p.loaded_capacity_note != "" ? p.loaded_capacity_note : p.capacity_note) : ""
+
+			// 1. Diff & file readout
+			file_hdr := ""
+			switch p.kind {
+			case "memory":
+				if is_loaded && p.supersedes_id != "" {
+					file_hdr = fmt.tprintf("Text replacing note in %s:", eff_file)
+				} else if is_loaded {
+					file_hdr = fmt.tprintf("Text added to %s:", eff_file)
+				} else {
+					file_hdr = fmt.tprintf("Text added to %s (only shown when relevant):", eff_file)
+				}
+			case "skill":
+				file_hdr = fmt.tprintf("Draft skill added to %s:", eff_file)
+			case "policy":
+				file_hdr = "Safety check added for pi:"
+			}
+			if file_hdr != "" {
+				clay.TextDynamic(clip(file_hdr, inner_w, FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+			}
+			if p.kind == "memory" && !is_loaded && p.supersedes_id != "" {
+				clay.Text("Adds a note shown when relevant (existing note stays unchanged).", txt(th.text_muted, FONT_UI_SMALL))
+			}
+			if eff_cap != "" {
+				cap_full := strings.contains(eff_cap, "is full")
+				cap_w, _ := wrap_clip(eff_cap, inner_w, 2, FONT_UI_SMALL)
+				clay.TextDynamic(cap_w, {textColor = cc(cap_full ? th.waiting : th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+			}
+
+			// Preview box (- old / + new when Loaded supersede; strictly + lines when Recall/add)
+			prev_s := ""
+			if p.kind == "memory" {
+				if is_loaded {
+					prev_s = p.loaded_preview != "" ? p.loaded_preview : p.preview
+				} else {
+					// Strip any "- " lines when effective target is Recall ("Only when relevant").
+					raw_prev := p.preview
+					if raw_prev != "" {
+						pb := strings.builder_make(context.temp_allocator)
+						rem := raw_prev
+						for ln in strings.split_lines_iterator(&rem) {
+							if strings.has_prefix(ln, "- ") do continue
+							if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
+							strings.write_string(&pb, ln)
+						}
+						prev_s = strings.to_string(pb)
+					}
+				}
+			} else {
+				prev_s = p.preview
+			}
+			if prev_s == "" {
+				switch p.kind {
+				case "memory": prev_s = p.mem_text != "" ? fmt.tprintf("+ %s", p.mem_text) : ""
+				case "skill":  prev_s = p.skill_description != "" ? fmt.tprintf("+ %s: %s", p.skill_name, p.skill_description) : p.skill_body
+				case "policy": prev_s = fmt.tprintf("+ %s", atlas_policy_what_changes(p.policy_kind, p.policy_threshold))
+				}
+			}
+			if prev_s != "" {
+				if clay.UI()({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(2), layoutDirection = .TopToBottom},
+					backgroundColor = cc(th.bg_app),
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					rem := prev_s
+					line_n := 0
+					for ln in strings.split_lines_iterator(&rem) {
+						if line_n >= 10 do break
+						line_n += 1
+						col := th.text_secondary
+						if strings.has_prefix(ln, "+ ") do col = th.done
+						else if strings.has_prefix(ln, "- ") do col = th.error
+						wrapped, _ := wrap_clip(ln, max(f32(60), inner_w - px(2 * SP_2)), 4, FONT_UI_SMALL)
+						clay.TextDynamic(wrapped, {textColor = cc(col), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+					}
+				}
+			}
+
+			// Policy check summary (if policy)
+			if p.kind == "policy" {
+				chk := p.live_check_summary != "" ? p.live_check_summary : p.check_summary
+				if chk == "" do chk = "Not enough recent sessions to check yet."
+				chk_w, _ := wrap_clip(fmt.tprintf("Past sessions: %s", chk), inner_w, 3, FONT_UI_SMALL)
+				clay.TextDynamic(chk_w, {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+			}
+
+			// 2. Reassurance line
+			clay.Text("Starts with each agent's next session. Undo in History & Safety.", txt(th.text_muted, FONT_UI_SMALL))
+
+			// 3. Plain-English controls
+			if p.kind == "memory" {
+				// When agents see it: (•) Every session vs ( ) Only when relevant
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					clay.Text("When agents see it:", txt(th.text_secondary, FONT_UI_SMALL))
+					atlas_pill_btn(clay.ID("atlas_prop_tgt_loaded", u32(i)), is_loaded ? "• Every session" : "Every session", {what = .Proposal_Target_Loaded, idx = i}, active = is_loaded)
+					atlas_pill_btn(clay.ID("atlas_prop_tgt_recall", u32(i)), !is_loaded ? "• Only when relevant" : "Only when relevant", {what = .Proposal_Target_Recall, idx = i}, active = !is_loaded)
+				}
+			}
+
+			// Where: Only <project> vs All projects (plus optional Agent narrow toggle)
+			if p.scope_projects != "" {
+				proj_lbl := atlas_prop_short_projects(p.scope_projects)
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					clay.Text("Where:", txt(th.text_secondary, FONT_UI_SMALL))
+					atlas_pill_btn(clay.ID("atlas_prop_sc_proj", u32(i)), !p.broad_projects ? fmt.tprintf("• Only %s", proj_lbl) : fmt.tprintf("Only %s", proj_lbl), {what = .Proposal_Scope_Project, idx = i}, active = !p.broad_projects)
+					atlas_pill_btn(clay.ID("atlas_prop_sc_all", u32(i)), p.broad_projects ? "• All projects" : "All projects", {what = .Proposal_Scope_All, idx = i}, active = p.broad_projects)
+					if p.suggested_scope == "global" && !p.broad_projects {
+						clay.Text("(suggested: All projects)", txt(th.text_muted, FONT_UI_SMALL))
+					}
+				}
+			} else {
+				clay.Text("Where: All projects", txt(th.text_secondary, FONT_UI_SMALL))
+			}
+
+			if p.kind != "policy" && p.scope_harnesses != "" {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					clay.Text("Agent:", txt(th.text_secondary, FONT_UI_SMALL))
+					hlbl := p.broad_harness ? fmt.tprintf("All agents (narrow to %s)", p.scope_harnesses) : fmt.tprintf("Only %s (broaden to all)", p.scope_harnesses)
+					atlas_pill_btn(clay.ID("atlas_prop_har", u32(i)), hlbl, {what = .Proposal_Harness_Toggle, idx = i})
+				}
+			}
+
+			// 4. Full exception details (conflict_note & similar_to — no duplicated prefixes)
+			if eff_conflict != "" {
+				cw, _ := wrap_clip(atlas_warn_line(eff_conflict), inner_w, 6, FONT_UI_SMALL)
+				clay.TextDynamic(cw, {textColor = cc(p.target_locked ? th.error : th.waiting), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+			}
+			if p.similar_to != "" {
+				sw, _ := wrap_clip(atlas_warn_line(p.similar_to), inner_w, 6, FONT_UI_SMALL)
+				clay.TextDynamic(sw, {textColor = cc(th.waiting), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+			}
+		}
+
+		// 5. Action row: [Turn on A] [Dismiss X] [Don't ask again D]  ...  Enter for details
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			atlas_pill_btn(clay.ID("atlas_prop_ok", u32(i)), "Turn on  A", {what = .Proposal_Approve, idx = i}, active = true)
+			atlas_pill_btn(clay.ID("atlas_prop_dismiss", u32(i)), "Dismiss  X", {what = .Proposal_Dismiss_Once, idx = i})
+			atlas_pill_btn(clay.ID("atlas_prop_no", u32(i)), "Don't ask again  D", {what = .Proposal_Dismiss, idx = i})
+			spacer()
+			det_id := clay.ID("atlas_prop_det", u32(i))
+			det_hov := atlas_hovered({what = .Proposal_Toggle_Details, idx = i})
+			if clay.UI(det_id)({
+				layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(TAB_H - 4))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childAlignment = {y = .Center}},
+				backgroundColor = det_hov ? cc(mix(th.bg_elevated, th.text, TINT_BUTTON)) : clay.Color{},
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}) {
-				clay.TextDynamic(body_txt, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+				clay.TextDynamic(expanded ? "Enter to hide details" : "Enter for details", txt(det_hov ? th.text : th.text_muted, FONT_UI_SMALL))
 			}
 		}
-
-		// Check against past sessions: (for policies, plain-English neutral summary)
-		if p.kind == "policy" {
-			chk := p.live_check_summary != "" ? p.live_check_summary : p.check_summary
-			if chk == "" {
-				chk = "Not enough recent sessions to check yet."
-			}
-			chk_txt, _ := wrap_clip(fmt.tprintf("Check against past sessions: %s", chk), inner_w, 3, FONT_UI_SMALL)
-			clay.TextDynamic(chk_txt, {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
-		}
-
-		// Three unmistakable buttons with concise consequence hints
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			atlas_pill_btn(clay.ID("atlas_prop_ok", u32(i)), "Turn on (A)", {what = .Proposal_Approve, idx = i}, active = true)
-			atlas_pill_btn(clay.ID("atlas_prop_later", u32(i)), "Not now (N)", {what = .Proposal_Defer, idx = i})
-			atlas_pill_btn(clay.ID("atlas_prop_no", u32(i)), "Don't suggest this again (D)", {what = .Proposal_Dismiss, idx = i})
-		}
-		hint_txt, _ := wrap_clip("Turn on applies now (undo anytime) · Not now keeps it here · Don't suggest remembers in Dismissed", inner_w, 2, FONT_UI_SMALL)
-		clay.TextDynamic(hint_txt, {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 	}
 }
 
@@ -2044,9 +2412,7 @@ atlas_tab_inbox :: proc(w: f32) {
 	for m in atlas_page.mods do if atlas_mod_is_pending(m) do pending_mods += 1
 	pending_rules := 0
 	for p in atlas_page.rule_proposals do if p.status == "pending" do pending_rules += 1
-	draft_skills := 0
-	for sk in atlas_page.skills do if sk.status == "draft" do draft_skills += 1
-	total_queue := pending_props + pending_mods + pending_rules + draft_skills
+	total_queue := pending_props + pending_mods + pending_rules
 
 	// Header row
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -2055,9 +2421,12 @@ atlas_tab_inbox :: proc(w: f32) {
 			atlas_badge(fmt.tprintf("%d waiting", total_queue), th.waiting)
 		}
 		if pending_props > 0 {
-			clay.Text("↑/↓ select · Enter expand · A Turn on · N Not now · D Don't suggest again", txt(th.text_muted, FONT_UI_SMALL))
+			clay.Text("↑/↓ select · Enter details · A Turn on · X Dismiss · D Don't ask again", txt(th.text_muted, FONT_UI_SMALL))
 		}
 		spacer()
+		if state.settings.atlas_learns {
+			atlas_pill_btn(clay.ID("atlas_inb_review"), "Review now", {what = .Review_Run})
+		}
 		atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
 	}
 
@@ -2089,7 +2458,7 @@ atlas_tab_inbox :: proc(w: f32) {
 		}
 	}
 
-	// Honest empty states
+	// Calm empty state
 	if total_queue == 0 {
 		if clay.UI(clay.ID("atlas_inbox_empty"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
@@ -2103,25 +2472,22 @@ atlas_tab_inbox :: proc(w: f32) {
 				clay.TextDynamic(expl, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 				atlas_pill_btn(clay.ID("atlas_inb_enable"), "Turn on Atlas learns", {what = .Atlas_Learns}, active = true)
 			} else {
-				clay.Text("Nothing waiting.", txt(th.text, WEIGHT_BOLD))
-				clay.Text("Suggestions for memory notes, skills, rules, and pi runtime policies will appear here for your approval.", txt(th.text_muted, FONT_UI_SMALL))
-				if clay.UI()({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					atlas_pill_btn(clay.ID("atlas_inb_review"), "Review last session now", {what = .Review_Run}, active = true)
-					atlas_pill_btn(clay.ID("atlas_inb_suggest"), "Check past sessions for loops", {what = .Policy_Suggest})
-				}
+				empty_title := ov.budget_sessions_24h > 0 ? fmt.tprintf("Reviewed %d %s today · nothing waiting", ov.budget_sessions_24h, ov.budget_sessions_24h == 1 ? "session" : "sessions") : "Nothing waiting for review."
+				clay.TextDynamic(empty_title, txt(th.text, WEIGHT_BOLD))
+				clay.Text("Suggestions for memory notes, skills, project rules, and pi safety checks will appear here for your approval.", txt(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 		return
 	}
 
-	// 1. Staged proposals (runtime policies, memory notes, skills)
+	// 1. Staged proposals (memory notes, skills, pi safety checks)
 	for p, i in atlas_page.proposals {
 		atlas_proposal_card(p, i, w, i == atlas_page.inbox_selected, i == atlas_page.inbox_expanded)
 	}
 
 	// 2. Pending Instruction Rules
 	if pending_rules > 0 {
-		clay.Text("Instruction Rules", txt(th.text_secondary, WEIGHT_BOLD))
+		clay.Text("Project Rules", txt(th.text_secondary, WEIGHT_BOLD))
 		for p, i in atlas_page.rule_proposals {
 			if p.status != "pending" do continue
 			atlas_rule_proposal_card(p, i, w, "inb")
@@ -2134,15 +2500,6 @@ atlas_tab_inbox :: proc(w: f32) {
 		for m, i in atlas_page.mods {
 			if !atlas_mod_is_pending(m) do continue
 			atlas_mod_card(m, i, w, "inb")
-		}
-	}
-
-	// 4. Draft Skills
-	if draft_skills > 0 {
-		clay.Text("Draft Skills", txt(th.text_secondary, WEIGHT_BOLD))
-		for sk, i in atlas_page.skills {
-			if sk.status != "draft" do continue
-			atlas_skill_card(sk, i, w, "inb")
 		}
 	}
 }
@@ -2333,7 +2690,7 @@ atlas_rule_proposal_card :: proc(p: Atlas_Rule_Proposal_Row, i: int, w: f32, ns:
 		border = {color = cc(p.safety_loosening ? th.error : with_alpha(th.waiting, 0.75)), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			atlas_badge("Rule", th.accent)
+			atlas_badge(p.target_kind == "project" ? "Project rule" : "Global rule", th.accent)
 			clay.TextDynamic(clip(p.rel_key != "" ? p.rel_key : p.target_file, max(f32(60), w - px(220)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
 			if p.safety_loosening do atlas_badge("safety loosening", th.error)
 			spacer()
@@ -2372,7 +2729,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 			border = {color = cc(focused ? th.accent : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 		}) {
 			if q == "" && !focused {
-				clay.Text("Search applied policies, skills, and rules (by name, project, model, harness)…", txt(th.text_muted, FONT_UI_SMALL))
+				clay.Text("Search applied policies, skills, and rules (by name, project, model, agent)…", txt(th.text_muted, FONT_UI_SMALL))
 			} else {
 				if clay.UI(clay.ID("atlas_sr_text"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
 					clay.TextDynamic(tf_text(&atlas_page.sr_field), txt(th.text, FONT_UI_SMALL))
@@ -2623,7 +2980,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				atlas_pill_btn(clay.ID("atlas_sw_learns"), state.settings.atlas_learns ? "Atlas learns: ON" : "Atlas learns: OFF", {what = .Atlas_Learns}, active = state.settings.atlas_learns)
 				atlas_pill_btn(clay.ID("atlas_sw_mods"), state.settings.mods_enabled ? "Mods: ON" : "Mods: OFF", {what = .Mods_Enabled}, active = state.settings.mods_enabled)
-				atlas_pill_btn(clay.ID("atlas_sw_recall"), state.settings.prompt_recall_enabled ? "Prompt-time recall: ON" : "Prompt-time recall: OFF", {what = .Prompt_Recall}, active = state.settings.prompt_recall_enabled)
+				atlas_pill_btn(clay.ID("atlas_sw_recall"), state.settings.prompt_recall_enabled ? "Only-when-relevant notes: ON" : "Only-when-relevant notes: OFF", {what = .Prompt_Recall}, active = state.settings.prompt_recall_enabled)
 				atlas_pill_btn(clay.ID("atlas_sw_hide_rows"), state.settings.mod_allow_hide_rows ? "Mod hide rows: ON" : "Mod hide rows: OFF", {what = .Mod_Allow_Hide_Rows}, active = state.settings.mod_allow_hide_rows)
 			}
 		} else {
@@ -2632,7 +2989,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 				atlas_pill_btn(clay.ID("atlas_sw_mods"), state.settings.mods_enabled ? "Mods: ON" : "Mods: OFF", {what = .Mods_Enabled}, active = state.settings.mods_enabled)
 			}
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				atlas_pill_btn(clay.ID("atlas_sw_recall"), state.settings.prompt_recall_enabled ? "Prompt-time recall: ON" : "Prompt-time recall: OFF", {what = .Prompt_Recall}, active = state.settings.prompt_recall_enabled)
+				atlas_pill_btn(clay.ID("atlas_sw_recall"), state.settings.prompt_recall_enabled ? "Only-when-relevant notes: ON" : "Only-when-relevant notes: OFF", {what = .Prompt_Recall}, active = state.settings.prompt_recall_enabled)
 				atlas_pill_btn(clay.ID("atlas_sw_hide_rows"), state.settings.mod_allow_hide_rows ? "Mod hide rows: ON" : "Mod hide rows: OFF", {what = .Mod_Allow_Hide_Rows}, active = state.settings.mod_allow_hide_rows)
 			}
 		}
@@ -2718,7 +3075,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 		}
 	}
 	if len(atlas_page.rejections) == 0 {
-		clay.Text("Nothing dismissed. Suggestions you hide with \"Don't suggest this again\" appear here and can be restored anytime.", txt(th.text_muted, FONT_UI_SMALL))
+		clay.Text("Nothing hidden. Suggestions you clear with \"Don't ask again\" appear here and can be restored anytime.", txt(th.text_muted, FONT_UI_SMALL))
 	} else {
 		for rej, i in atlas_page.rejections {
 			if clay.UI(clay.ID("atlas_rej", u32(i)))({
@@ -2803,26 +3160,36 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 	switch verb {
 	case "approve":
 		sp := p.broad_projects ? "*" : ""
-		r := client_run(core.Proposal_Approve{id = p.id, scope_projects = sp})
+		sh := p.broad_harness ? "*" : ""
+		tgt := p.kind == "memory" ? p.override_target : ""
+		r := client_run(core.Proposal_Approve{
+			id              = p.id,
+			scope_projects  = sp,
+			scope_harnesses = sh,
+			target          = tgt,
+		})
 		if r.ok {
-			atlas_page.inbox_expanded = -1
+			atlas_inbox_set_expanded(-1)
 			toast_show(fmt.tprintf("Turned on: %s (undo anytime in History & Safety)", p.summary != "" ? p.summary : p.id))
 		} else {
 			toast_show(r.error != "" ? r.error : "Could not turn on suggestion", err = true)
 		}
 		atlas_refresh_all()
 		return true
-	case "defer":
-		if len(atlas_page.proposals) > 1 {
-			atlas_page.inbox_selected = (idx + 1) % len(atlas_page.proposals)
+	case "dismiss_once":
+		r := client_run(core.Proposal_Dismiss{id = p.id, remember = false})
+		if r.ok {
+			atlas_inbox_set_expanded(-1)
+			toast_show("Dismissed from Inbox")
+		} else {
+			toast_show(r.error != "" ? r.error : "Could not dismiss suggestion", err = true)
 		}
-		toast_show("Left in Inbox")
-		app.redraw = true
+		atlas_refresh_all()
 		return true
 	case "dismiss":
 		r := client_run(core.Proposal_Dismiss{id = p.id, remember = true})
 		if r.ok {
-			atlas_page.inbox_expanded = -1
+			atlas_inbox_set_expanded(-1)
 			toast_show("Hidden — you can restore it in History & Safety → Dismissed")
 		} else {
 			toast_show(r.error != "" ? r.error : "Could not dismiss suggestion", err = true)
@@ -2875,12 +3242,17 @@ atlas_page_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("atlas_inb_res_mods")) do return Hit_Atlas{what = .Resume_Mods}
 		if clay.PointerOver(clay.ID("atlas_inb_enable")) do return Hit_Atlas{what = .Atlas_Learns}
 		if clay.PointerOver(clay.ID("atlas_inb_review")) do return Hit_Atlas{what = .Review_Run}
-		if clay.PointerOver(clay.ID("atlas_inb_suggest")) do return Hit_Atlas{what = .Policy_Suggest}
 		for i in 0 ..< len(atlas_page.proposals) {
-			if clay.PointerOver(clay.ID("atlas_prop_scope", u32(i))) do return Hit_Atlas{what = .Proposal_Scope_Toggle, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop_ok", u32(i))) do return Hit_Atlas{what = .Proposal_Approve, idx = i}
-			if clay.PointerOver(clay.ID("atlas_prop_later", u32(i))) do return Hit_Atlas{what = .Proposal_Defer, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_dismiss", u32(i))) do return Hit_Atlas{what = .Proposal_Dismiss_Once, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop_no", u32(i))) do return Hit_Atlas{what = .Proposal_Dismiss, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_det", u32(i))) do return Hit_Atlas{what = .Proposal_Toggle_Details, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_tgt_loaded", u32(i))) do return Hit_Atlas{what = .Proposal_Target_Loaded, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_tgt_recall", u32(i))) do return Hit_Atlas{what = .Proposal_Target_Recall, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_sc_proj", u32(i))) do return Hit_Atlas{what = .Proposal_Scope_Project, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_sc_all", u32(i))) do return Hit_Atlas{what = .Proposal_Scope_All, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_har", u32(i))) do return Hit_Atlas{what = .Proposal_Harness_Toggle, idx = i}
+			if clay.PointerOver(clay.ID("atlas_prop_hdr", u32(i))) do return Hit_Atlas{what = .Proposal_Toggle_Details, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop", u32(i))) do return Hit_Atlas{what = .Proposal_Select, idx = i}
 		}
 		if h := atlas_mods_hit("inb"); h != nil do return h
@@ -3131,24 +3503,55 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_policy_suggest_run()
 	case .Proposal_Select:
 		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
-			atlas_page.inbox_selected = h.idx
-			atlas_page.inbox_expanded = atlas_page.inbox_expanded == h.idx ? -1 : h.idx
+			atlas_inbox_set_selected(h.idx)
+		}
+	case .Proposal_Toggle_Details:
+		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
+			atlas_inbox_set_selected(h.idx)
+			atlas_inbox_set_expanded(atlas_page.inbox_expanded == h.idx ? -1 : h.idx)
 		}
 	case .Proposal_Scope_Toggle:
 		atlas_proposal_toggle_scope(h.idx)
+	case .Proposal_Scope_Project:
+		atlas_proposal_set_broad_projects(h.idx, false)
+	case .Proposal_Scope_All:
+		atlas_proposal_set_broad_projects(h.idx, true)
+	case .Proposal_Harness_Toggle:
+		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
+			atlas_page.proposals[h.idx].broad_harness = !atlas_page.proposals[h.idx].broad_harness
+		}
+	case .Proposal_Target_Loaded:
+		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
+			p := &atlas_page.proposals[h.idx]
+			// Preserve explicit "user"/"memory"/"loaded" default instead of forcing "loaded" retargeting.
+			if p.mem_target == "user" || p.mem_target == "memory" || p.mem_target == "loaded" {
+				p.override_target = ""
+			} else {
+				p.override_target = "loaded"
+			}
+		}
+	case .Proposal_Target_Recall:
+		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
+			p := &atlas_page.proposals[h.idx]
+			if p.mem_target == "recall" || p.mem_target == "" {
+				p.override_target = ""
+			} else {
+				p.override_target = "recall"
+			}
+		}
 	case .Proposal_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
-			atlas_page.inbox_selected = h.idx
+			atlas_inbox_set_selected(h.idx)
 			_ = atlas_inbox_triage("approve")
 		}
-	case .Proposal_Defer:
+	case .Proposal_Dismiss_Once:
 		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
-			atlas_page.inbox_selected = h.idx
-			_ = atlas_inbox_triage("defer")
+			atlas_inbox_set_selected(h.idx)
+			_ = atlas_inbox_triage("dismiss_once")
 		}
 	case .Proposal_Dismiss:
 		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
-			atlas_page.inbox_selected = h.idx
+			atlas_inbox_set_selected(h.idx)
 			_ = atlas_inbox_triage("dismiss")
 		}
 	case .Policy_Toggle:
@@ -3318,25 +3721,25 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		no_mod := (e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT)) == 0
 		if no_mod && len(atlas_page.proposals) > 0 {
 			#partial switch e.key_code {
-			case .UP:
-				atlas_page.inbox_selected = max(0, atlas_page.inbox_selected - 1)
+			case .UP, .K:
+				atlas_inbox_set_selected(max(0, atlas_page.inbox_selected - 1))
 				app.redraw = true
 				return true
-			case .DOWN:
-				atlas_page.inbox_selected = min(len(atlas_page.proposals) - 1, atlas_page.inbox_selected + 1)
+			case .DOWN, .J:
+				atlas_inbox_set_selected(min(len(atlas_page.proposals) - 1, atlas_page.inbox_selected + 1))
 				app.redraw = true
 				return true
 			case .ENTER, .KP_ENTER:
 				if e.key_repeat do return true
-				atlas_page.inbox_expanded = atlas_page.inbox_expanded == atlas_page.inbox_selected ? -1 : atlas_page.inbox_selected
+				atlas_inbox_set_expanded(atlas_page.inbox_expanded == atlas_page.inbox_selected ? -1 : atlas_page.inbox_selected)
 				app.redraw = true
 				return true
 			case .A:
 				if e.key_repeat do return true
 				return atlas_inbox_triage("approve")
-			case .N:
+			case .X:
 				if e.key_repeat do return true
-				return atlas_inbox_triage("defer")
+				return atlas_inbox_triage("dismiss_once")
 			case .D:
 				if e.key_repeat do return true
 				return atlas_inbox_triage("dismiss")

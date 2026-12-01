@@ -589,6 +589,19 @@ a { color: inherit; }
   font-weight: 600;
 }
 .atlas-tag.warn { background: color-mix(in srgb, var(--waiting) 18%, transparent); color: var(--waiting); }
+.atlas-warn-line { color: var(--waiting); }
+.atlas-prop-details { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.atlas-diff-box {
+  margin: 0;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.atlas-diff-add { color: var(--done); }
+.atlas-diff-del { color: var(--error); }
 .atlas-btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .atlas-kv-list { display: flex; flex-direction: column; gap: 6px; }
 .atlas-kv { display: flex; align-items: center; justify-content: space-between; font-size: 13px; padding: 4px 0; border-bottom: 1px solid var(--border); }

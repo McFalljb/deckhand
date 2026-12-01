@@ -49,6 +49,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	}
 
 	budget_used, _ := review_budget_used_24h()
+	budget_sessions := review_budget_sessions_24h()
 	budget_limit := review_daily_budget()
 	budget_rem := max(0, budget_limit - budget_used)
 
@@ -73,8 +74,8 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"pending_mods":%d,"pending_rules":%d,"pending_proposals":%d,"draft_skills":%d,"total_pending":%d`,
 		pending_mods, pending_rules, pending_proposals, draft_skills, total_pending)
-	fmt.sbprintf(&b, `,"review_budget":{{"used_24h":%d,"daily_limit":%d,"remaining":%d}}`,
-		budget_used, budget_limit, budget_rem)
+	fmt.sbprintf(&b, `,"review_budget":{{"used_24h":%d,"daily_limit":%d,"remaining":%d,"sessions_24h":%d}}`,
+		budget_used, budget_limit, budget_rem, budget_sessions)
 	fmt.sbprintf(&b, `,"review_circuit":{{"tripped":%v,"undo_rate":%.4f,"total_agent_changes":%d,"reverted_changes":%d}}`,
 		rev_cb.tripped, rev_cb.undo_rate, rev_cb.total_agent_changes, rev_cb.reverted_changes)
 	fmt.sbprintf(&b, `,"mod_circuit":{{"tripped":%v,"undo_rate":%.4f,"total_changes":%d,"reverted_changes":%d}}`,

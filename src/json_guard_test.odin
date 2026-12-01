@@ -692,7 +692,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/ui_atlas_page.odin", "atlas_proposals_refresh", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_policies_refresh", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_rejections_refresh", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_proposal_toggle_scope", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_proposal_set_broad_projects", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_policy_suggest_run", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_memory_do_search", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_memory_open_hit", "jg.parse_string", "custom", ""},

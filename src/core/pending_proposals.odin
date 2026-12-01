@@ -504,6 +504,232 @@ pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_a
 	return strings.clone(np.id, allocator), false, ""
 }
 
+// ---- presentation helpers for proposal_list ----
+
+@(private = "file")
+proposal_fmt_commas :: proc(n: int) -> string {
+	if n < 1000 && n > -1000 do return fmt.tprintf("%d", n)
+	neg := n < 0
+	v := neg ? -n : n
+	raw := fmt.tprintf("%d", v)
+	b := strings.builder_make(context.temp_allocator)
+	if neg do strings.write_byte(&b, '-')
+	rem := len(raw) % 3
+	for i in 0 ..< len(raw) {
+		if i > 0 && (i - rem) % 3 == 0 {
+			strings.write_byte(&b, ',')
+		}
+		strings.write_byte(&b, raw[i])
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+proposal_scope_phrase :: proc(scope_projects, scope_harnesses, scope_models: string, pi_only := false) -> string {
+	projs := strings.builder_make(context.temp_allocator)
+	p_raw := strings.trim_space(scope_projects)
+	if p_raw != "" {
+		first := true
+		for tok in strings.split_iterator(&p_raw, ",") {
+			t := strings.trim_space(tok)
+			if t == "" do continue
+			if !first do strings.write_string(&projs, ", ")
+			first = false
+			strings.write_string(&projs, filepath.base(t))
+		}
+	}
+	proj_s := strings.to_string(projs)
+	proj_part := proj_s != "" ? fmt.tprintf("in %s", proj_s) : "in all projects"
+
+	har := strings.trim_space(scope_harnesses)
+	mod := strings.trim_space(scope_models)
+	if pi_only {
+		if mod != "" do return fmt.tprintf("for %s %s", mod, proj_part)
+		return proj_part
+	}
+	if har != "" && mod != "" {
+		return fmt.tprintf("for %s (%s) %s", har, mod, proj_part)
+	}
+	if har != "" {
+		return fmt.tprintf("for %s %s", har, proj_part)
+	}
+	if mod != "" {
+		return fmt.tprintf("for %s %s", mod, proj_part)
+	}
+	return proj_part
+}
+
+@(private = "file")
+proposal_effective_mem_target :: proc(mem_target, mem_kind: string) -> string {
+	raw := strings.to_lower(strings.trim_space(mem_target), context.temp_allocator)
+	switch raw {
+	case "loaded":
+		return mem_kind == "preference" ? "user" : "memory"
+	case "user", "memory", "recall":
+		return raw
+	}
+	return "recall"
+}
+
+@(private = "file")
+Proposal_Presentation :: struct {
+	delivery:             string,
+	target_file:          string,
+	preview:              string,
+	capacity_note:        string,
+	loaded_target_file:   string,
+	loaded_capacity_note: string,
+	loaded_preview:       string,
+	target_locked:        bool,
+	conflict_note:        string,
+}
+
+@(private = "file")
+proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_Snapshot) -> (out: Proposal_Presentation) {
+	out.conflict_note = p.conflict_note
+
+	switch p.kind {
+	case "memory":
+		eff_target := proposal_effective_mem_target(p.mem_target, p.mem_kind)
+		loaded_target := (eff_target == "user" || eff_target == "memory") ? eff_target : (p.mem_kind == "preference" ? "user" : "memory")
+		out.loaded_target_file = loaded_target == "user" ? "USER.md" : "MEMORY.md"
+
+		scope_phrase := proposal_scope_phrase(p.scope_projects, p.scope_harnesses, p.scope_models, pi_only = false)
+		clean_text := scope_strip_inline_tags(p.mem_text, context.temp_allocator)
+		if clean_text == "" do clean_text = strings.trim_space(p.mem_text)
+
+		// Compute exact projected text & project tag matching proposal_approve_apply.
+		final_text := clean_text
+		if inline_tag := proposal_format_inline_scope(p.scope_projects, p.scope_harnesses, p.scope_models); inline_tag != "" {
+			final_text = fmt.tprintf("%s %s", final_text, inline_tag)
+		}
+		proj_tag := p.project_tag
+		if p.scope_projects != "" {
+			first_proj := p.scope_projects
+			if comma := strings.index_byte(first_proj, ','); comma >= 0 {
+				first_proj = strings.trim_space(first_proj[:comma])
+			}
+			proj_tag = memory_sanitize_tag(memory_project_label(first_proj))
+		}
+
+		// Always compute Loaded projection from the cached snapshot so switching a Recall card
+		// to "Every session" in the UI immediately has accurate file, capacity, supersede, and lock info.
+		cur_chars, next_chars, cap_chars, old_text, old_target, old_found, old_locked := memory_preview_loaded_from_snapshot(
+			snap, loaded_target, p.mem_kind, final_text, proj_tag, p.supersedes_id, context.temp_allocator,
+		)
+		out.target_locked = old_locked
+		if p.supersedes_id != "" {
+			if old_found {
+				out.loaded_preview = fmt.tprintf("- %s\n+ %s", old_text, clean_text)
+			} else {
+				out.loaded_preview = fmt.tprintf("- (previous note ^%s was already removed or archived)\n+ %s", p.supersedes_id, clean_text)
+			}
+		} else {
+			out.loaded_preview = fmt.tprintf("+ %s", clean_text)
+		}
+
+		if cap_chars > 0 {
+			cur_s := proposal_fmt_commas(cur_chars)
+			next_s := proposal_fmt_commas(next_chars)
+			cap_s := proposal_fmt_commas(cap_chars)
+			if next_chars > cap_chars {
+				out.loaded_capacity_note = fmt.tprintf("%s is full (%s → %s of %s characters) — switch to Only when relevant or shorten an existing note.", out.loaded_target_file, cur_s, next_s, cap_s)
+			} else {
+				out.loaded_capacity_note = fmt.tprintf("%s: %s → %s of %s characters", out.loaded_target_file, cur_s, next_s, cap_s)
+			}
+		}
+
+		if eff_target == "user" || eff_target == "memory" {
+			out.target_file = out.loaded_target_file
+			out.preview = out.loaded_preview
+			out.capacity_note = out.loaded_capacity_note
+			if p.supersedes_id != "" {
+				out.delivery = fmt.tprintf("If you turn this on: replaces an existing note in %s so every agent reads this version at the start of each session, %s.", out.target_file, scope_phrase)
+			} else {
+				out.delivery = fmt.tprintf("If you turn this on: every agent reads this note at the start of each session, %s.", scope_phrase)
+			}
+			if old_locked {
+				lock_warn := fmt.tprintf("Target note ^%s is locked and cannot be replaced — unlock it in %s first.", p.supersedes_id, out.target_file)
+				if out.conflict_note == "" {
+					out.conflict_note = lock_warn
+				} else if !strings.contains(out.conflict_note, "is locked and cannot be replaced") {
+					out.conflict_note = fmt.tprintf("%s %s", out.conflict_note, lock_warn)
+				}
+			}
+			if old_found && old_target != "" && old_target != loaded_target {
+				old_file := old_target == "user" ? "USER.md" : "MEMORY.md"
+				xf_warn := fmt.tprintf("Cannot replace ^%s: entry is in %s, not %s.", p.supersedes_id, old_file, out.target_file)
+				if out.conflict_note == "" {
+					out.conflict_note = xf_warn
+				} else if !strings.contains(out.conflict_note, "Cannot replace ^") {
+					out.conflict_note = fmt.tprintf("%s %s", out.conflict_note, xf_warn)
+				}
+			}
+		} else {
+			// Default target is Recall ("Only when relevant"): NEVER claim replacement or emit "- old" diff.
+			k := "fact"
+			if vk, vok := memory_valid_kind(p.mem_kind); vok {
+				k = vk
+			}
+			out.target_file = fmt.tprintf("recall/%s.md", k)
+			out.delivery = fmt.tprintf("If you turn this on: agents see this note automatically when a prompt matches it, %s.", scope_phrase)
+			out.preview = fmt.tprintf("+ %s", clean_text)
+			out.capacity_note = ""
+		}
+
+	case "skill":
+		slug := strings.trim_space(p.skill_name)
+		if slug == "" do slug = "draft-skill"
+		out.target_file = fmt.tprintf("skills/%s/SKILL.md", slug)
+		if strings.trim_space(p.scope_projects) != "" || strings.trim_space(p.scope_harnesses) != "" || strings.trim_space(p.scope_models) != "" {
+			scope_phrase := proposal_scope_phrase(p.scope_projects, p.scope_harnesses, p.scope_models, pi_only = false)
+			out.delivery = fmt.tprintf("If you turn this on: adds a draft skill (%s) that agents can load when relevant, %s.", slug, scope_phrase)
+		} else {
+			out.delivery = fmt.tprintf("If you turn this on: adds a draft skill (%s) that agents can load when relevant.", slug)
+		}
+		pb := strings.builder_make(context.temp_allocator)
+		desc := strings.trim_space(p.skill_description)
+		if desc != "" {
+			fmt.sbprintf(&pb, "+ %s: %s", slug, desc)
+		} else {
+			fmt.sbprintf(&pb, "+ %s", slug)
+		}
+		body := strings.trim_space(p.skill_body)
+		if body != "" {
+			added_lines := 0
+			total_bytes := 0
+			for raw_line in strings.split_lines_iterator(&body) {
+				ln := strings.trim_space(raw_line)
+				if ln == "" do continue
+				if added_lines >= 4 || total_bytes >= 240 do break
+				if len(ln) > 100 do ln = fmt.tprintf("%s…", cut_utf8(ln, 97))
+				strings.write_byte(&pb, '\n')
+				strings.write_string(&pb, ln)
+				added_lines += 1
+				total_bytes += len(ln)
+			}
+		}
+		out.preview = strings.to_string(pb)
+
+	case "policy":
+		scope_phrase := proposal_scope_phrase(p.scope_projects, "pi", p.scope_models, pi_only = true)
+		out.target_file = "pi policy"
+		out.delivery = fmt.tprintf("If you turn this on: adds a pi safety check %s.", scope_phrase)
+		thr := p.policy_threshold > 0 ? p.policy_threshold : 3
+		switch p.policy_kind {
+		case POLICY_KIND_ERROR_STREAK:
+			out.preview = fmt.tprintf("+ After %d failing tool calls in a row, remind pi to step back and try a different approach.", thr)
+		case POLICY_KIND_EXACT_RETRY:
+			out.preview = fmt.tprintf("+ After %d identical tool calls in a row, remind pi to inspect the error before retrying.", thr)
+		case:
+			lbl := strings.trim_space(p.summary)
+			if lbl == "" do lbl = fmt.tprintf("Triggers after %d consecutive events in a pi tab.", thr)
+			out.preview = fmt.tprintf("+ %s", lbl)
+		}
+	}
+	return
+}
+
 // ---- command handlers ----
 
 proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) {
@@ -512,12 +738,16 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 	sync.unlock(&pending_proposals_mu)
 	if lerr != "" do return fail(lerr), false
 
+	// Read USER.md / MEMORY.md ONCE under memory_write_mu for all proposals.
+	mem_snap := memory_loaded_snapshot_read(context.temp_allocator)
+
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"count":%d,"proposals":[`, len(entries))
 	written := 0
 	#reverse for p in entries {
 		if written > 0 do strings.write_byte(&b, ',')
 		written += 1
+		pres := proposal_compute_presentation(p, &mem_snap)
 		strings.write_string(&b, `{"id":`); json_quote(&b, p.id)
 		strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
 		strings.write_string(&b, `,"signature":`); json_quote(&b, p.signature)
@@ -532,7 +762,21 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 		seen := p.seen_sessions > 0 ? p.seen_sessions : 1
 		fmt.sbprintf(&b, `,"seen_sessions":%d`, seen)
 		strings.write_string(&b, `,"similar_to":`); json_quote(&b, p.similar_to)
-		strings.write_string(&b, `,"conflict_note":`); json_quote(&b, p.conflict_note)
+		strings.write_string(&b, `,"conflict_note":`); json_quote(&b, pres.conflict_note)
+		strings.write_string(&b, `,"delivery":`); json_quote(&b, pres.delivery)
+		strings.write_string(&b, `,"target_file":`); json_quote(&b, pres.target_file)
+		strings.write_string(&b, `,"preview":`); json_quote(&b, pres.preview)
+		strings.write_string(&b, `,"capacity_note":`); json_quote(&b, pres.capacity_note)
+		if pres.loaded_target_file != "" {
+			strings.write_string(&b, `,"loaded_target_file":`); json_quote(&b, pres.loaded_target_file)
+		}
+		if pres.loaded_capacity_note != "" {
+			strings.write_string(&b, `,"loaded_capacity_note":`); json_quote(&b, pres.loaded_capacity_note)
+		}
+		if pres.loaded_preview != "" {
+			strings.write_string(&b, `,"loaded_preview":`); json_quote(&b, pres.loaded_preview)
+		}
+		fmt.sbprintf(&b, `,"target_locked":%v`, pres.target_locked)
 		if p.kind == "memory" {
 			strings.write_string(&b, `,"mem_text":`); json_quote(&b, p.mem_text)
 			strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)

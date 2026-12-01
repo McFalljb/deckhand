@@ -1589,6 +1589,21 @@ review_budget_used_24h :: proc() -> (used: int, err: string) {
 	return used, ""
 }
 
+review_budget_sessions_24h :: proc() -> int {
+	sync.lock(&review_budget_mu)
+	defer sync.unlock(&review_budget_mu)
+	now := time.now()._nsec / 1_000_000_000
+	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
+	if lerr != "" do return 0
+	seen := make(map[string]struct{}, len(entries), context.temp_allocator)
+	for e in entries {
+		sid := strings.trim_space(e.session_id)
+		if sid == "" do continue
+		seen[sid] = {}
+	}
+	return len(seen)
+}
+
 review_budget_record :: proc(tokens: int, session_id: string) -> (ok: bool, err: string) {
 	if tokens <= 0 do return true, ""
 	sync.lock(&review_budget_mu)

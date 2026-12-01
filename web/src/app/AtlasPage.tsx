@@ -27,8 +27,21 @@ interface ProposalItem {
   summary?: string;
   why?: string;
   mem_text?: string;
+  mem_kind?: string;
+  mem_target?: string;
+  supersedes_id?: string;
+  suggested_scope?: string;
+  seen_sessions?: number;
+  similar_to?: string;
+  conflict_note?: string;
+  delivery?: string;
+  target_file?: string;
+  preview?: string;
+  capacity_note?: string;
+  target_locked?: boolean;
   skill_name?: string;
   skill_description?: string;
+  skill_body?: string;
   policy_kind?: string;
   policy_threshold?: number;
   check_summary?: string;
@@ -36,7 +49,18 @@ interface ProposalItem {
 }
 
 interface ProposalListData {
+  count?: number;
   proposals?: ProposalItem[];
+}
+
+interface AtlasOverviewData {
+  pending_mods?: number;
+  pending_rules?: number;
+  pending_proposals?: number;
+  total_pending?: number;
+  review_budget?: {
+    sessions_24h?: number;
+  };
 }
 
 interface PolicyItem {
@@ -162,10 +186,31 @@ function policyWhatChanges(kind?: string, threshold = 3): string {
   return `Triggers after ${threshold} consecutive events in a pi tab.`;
 }
 
-function proposalTypeLabel(kind: string): string {
-  if (kind === "policy") return "Runtime policy (pi only)";
+function proposalRareBadge(kind: string): string {
+  if (kind === "policy") return "pi policy";
   if (kind === "skill") return "Skill";
-  return "Memory note";
+  return "";
+}
+
+function proposalIsLoaded(p: ProposalItem): boolean {
+  return p.mem_target === "user" || p.mem_target === "memory" || p.mem_target === "loaded";
+}
+
+function proposalTitle(p: ProposalItem): string {
+  if (p.kind === "policy") return p.summary || policyTitle(p.policy_kind);
+  if (p.kind === "skill") return p.summary || p.skill_name || p.id;
+  return p.summary || p.mem_text || p.id;
+}
+
+function proposalDeliveryFallback(p: ProposalItem): string {
+  if (p.delivery) return p.delivery;
+  if (p.kind === "policy") return policyWhatChanges(p.policy_kind, p.policy_threshold || 3);
+  if (p.kind === "skill") return p.skill_description || p.summary || "";
+  return p.mem_text || p.summary || "";
+}
+
+function warnLine(s: string): string {
+  return s.startsWith("⚠") ? s : `⚠ ${s}`;
 }
 
 export function AtlasSidebarButton({ compact }: { compact?: boolean }) {
@@ -205,6 +250,8 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
   const [propLoading, setPropLoading] = useState(false);
   const [propMsg, setPropMsg] = useState("");
+  const [overview, setOverview] = useState<AtlasOverviewData | null>(null);
+  const [expandedPropId, setExpandedPropId] = useState<string | null>(null);
 
   // Policies (pi only)
   const [policies, setPolicies] = useState<PolicyItem[]>([]);
@@ -240,7 +287,10 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
 
   const loadProposals = async () => {
     setPropLoading(true);
-    const r = await app.run({ type: "proposal_list" });
+    const [r, ov] = await Promise.all([
+      app.run({ type: "proposal_list" }),
+      app.run({ type: "atlas_overview" }),
+    ]);
     setPropLoading(false);
     if (!r.ok) {
       setPropMsg(r.error || "Could not load Inbox suggestions");
@@ -249,6 +299,9 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     const data = (r.data || {}) as ProposalListData;
     setProposals(Array.isArray(data.proposals) ? data.proposals : []);
     setPropMsg("");
+    if (ov.ok && ov.data) {
+      setOverview(ov.data as AtlasOverviewData);
+    }
   };
 
   const loadPolicies = async () => {
@@ -296,6 +349,10 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     setMods(Array.isArray(data.mods) ? data.mods : []);
     setModsMsg("");
   };
+
+  useEffect(() => {
+    void loadProposals();
+  }, []);
 
   useEffect(() => {
     if (tab === "inbox") void loadProposals();
@@ -423,6 +480,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     else app.toast("Lua mods paused");
   };
 
+  const inboxWaiting = overview?.total_pending !== undefined ? Number(overview.total_pending) : proposals.length;
+  const pendingRulesCount = Number(overview?.pending_rules ?? 0);
+  const pendingModsCount = Number(overview?.pending_mods ?? 0);
+  const sessionsReviewed24h = Number(overview?.review_budget?.sessions_24h ?? 0);
+
   return (
     <section class={"atlas-page" + (phone ? " phone" : "")} aria-label={name}>
       <header class="atlas-page-head">
@@ -442,7 +504,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
             ] as const
           ).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id ? "true" : "false"} class={tab === id ? "on" : ""} onClick={() => setTab(id)}>
-              {label}
+              {id === "inbox" && inboxWaiting > 0 ? `${label} (${inboxWaiting})` : label}
             </button>
           ))}
         </div>
@@ -479,16 +541,31 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
           <div class="atlas-panel-scroll">
             <div class="atlas-panel-bar">
               <h3>Inbox</h3>
+              {inboxWaiting > 0 ? <span class="atlas-tag warn">{inboxWaiting} waiting</span> : null}
               <span class="spacer" />
               <button type="button" class="btn small" disabled={propLoading} onClick={() => void loadProposals()}>
                 {propLoading ? "Loading…" : "Refresh"}
               </button>
             </div>
-            <p class="muted small">Turning on, changing scope, or dismissing suggestions requires approval at your Mac.</p>
+            <p class="muted small">Review and approve on your Mac.</p>
             {propMsg ? <p class="muted small">{propMsg}</p> : null}
             {proposals.length === 0 && !propLoading ? (
               <div class="atlas-card">
-                {!atlasLearns ? (
+                {pendingRulesCount > 0 ? (
+                  <>
+                    <strong>
+                      {pendingRulesCount} rule {pendingRulesCount === 1 ? "suggestion" : "suggestions"} waiting on your Mac
+                    </strong>
+                    <p class="muted small">Open Atlas → Inbox on your Mac to review pending project rule suggestions.</p>
+                  </>
+                ) : pendingModsCount > 0 ? (
+                  <>
+                    <strong>
+                      {pendingModsCount} mod {pendingModsCount === 1 ? "approval" : "approvals"} waiting on your Mac
+                    </strong>
+                    <p class="muted small">Open Atlas → Inbox or Mods on your Mac to review pending Lua mod approvals.</p>
+                  </>
+                ) : !atlasLearns ? (
                   <>
                     <strong>Atlas learns is off</strong>
                     <p class="muted small">
@@ -497,36 +574,103 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                   </>
                 ) : (
                   <>
-                    <strong>Nothing waiting.</strong>
-                    <p class="muted small">Suggestions for memory notes, skills, and pi runtime policies will appear here for your approval.</p>
+                    <strong>
+                      {sessionsReviewed24h > 0
+                        ? `Reviewed ${sessionsReviewed24h} ${sessionsReviewed24h === 1 ? "session" : "sessions"} today · nothing waiting`
+                        : "Nothing waiting for review."}
+                    </strong>
+                    <p class="muted small">Suggestions for memory notes, skills, and pi safety checks will appear here for your approval.</p>
                   </>
                 )}
               </div>
             ) : (
               <div class="atlas-list">
                 {proposals.map((p) => {
-                  const title = p.kind === "policy" ? p.summary || policyTitle(p.policy_kind) : p.kind === "skill" ? p.skill_name || p.summary || p.id : p.summary || p.mem_text || p.id;
-                  const what =
-                    p.kind === "policy"
-                      ? policyWhatChanges(p.policy_kind, p.policy_threshold || 3)
-                      : p.kind === "skill"
-                        ? p.skill_description || p.summary || ""
-                        : p.mem_text || p.summary || "";
+                  const title = proposalTitle(p);
+                  const rareBadge = proposalRareBadge(p.kind);
+                  const seen = Number(p.seen_sessions ?? 1);
+                  const whyLine = seen > 1 ? (p.why ? `${p.why} · came up in ${seen} sessions` : `Came up in ${seen} sessions`) : p.why || "";
+                  const delivery = proposalDeliveryFallback(p);
+                  const hasWarn = !!(p.conflict_note || p.similar_to || p.target_locked);
+                  const open = expandedPropId === p.id;
+                  const targetFile = p.target_file || (p.kind === "policy" ? "pi policy" : "");
+                  const isLoaded = p.kind === "memory" && proposalIsLoaded(p);
+                  const previewLines = (p.preview || "").split("\n").filter((ln) => ln.length > 0);
                   return (
-                    <div key={p.id} class="atlas-card warn">
+                    <div key={p.id} class={"atlas-card" + (hasWarn ? " warn" : "")}>
                       <div class="atlas-card-row">
-                        <span class="atlas-tag">{proposalTypeLabel(p.kind)}</span>
+                        {rareBadge ? <span class={"atlas-tag" + (p.kind === "policy" ? " warn" : "")}>{rareBadge}</span> : null}
                         <strong class="atlas-card-title">{title}</strong>
                         <span class="spacer" />
                         {p.created_ts ? <span class="muted small">{relTs(p.created_ts)}</span> : null}
                       </div>
-                      <div class="small muted">Applies to: {scopeLabel(p.scope_projects, p.scope_harnesses, p.scope_models, p.kind === "policy")}</div>
-                      {p.why ? <div class="small">Why: {p.why}</div> : null}
-                      {what ? <div class="small">What changes: {what}</div> : null}
-                      {p.kind === "policy" ? (
-                        <div class="muted small">Check against past sessions: {p.check_summary || "Not enough recent sessions to check yet."}</div>
+                      {whyLine ? <div class="small muted">{whyLine}</div> : null}
+                      {delivery ? <div class="small">{delivery}</div> : null}
+                      {!open && p.conflict_note ? (
+                        <div class="small atlas-warn-line">{warnLine(p.conflict_note)}</div>
+                      ) : !open && p.similar_to ? (
+                        <div class="small atlas-warn-line">{warnLine(p.similar_to)}</div>
+                      ) : !open && isLoaded && p.supersedes_id && targetFile ? (
+                        <div class="small muted">Replaces an existing note in {targetFile}</div>
                       ) : null}
-                      <div class="muted small">Approve or dismiss in the Deckhand app on your Mac.</div>
+                      <div class="atlas-card-row">
+                        <span class="muted small">Review and approve on your Mac</span>
+                        <span class="spacer" />
+                        <button
+                          type="button"
+                          class="btn small"
+                          aria-expanded={open ? "true" : "false"}
+                          onClick={() => setExpandedPropId(open ? null : p.id)}
+                        >
+                          {open ? "Hide details" : "Details"}
+                        </button>
+                      </div>
+                      {open ? (
+                        <div class="atlas-prop-details">
+                          {targetFile ? (
+                            <div class="small muted">
+                              {p.kind === "memory"
+                                ? isLoaded && p.supersedes_id
+                                  ? `Text replacing note in ${targetFile}:`
+                                  : isLoaded
+                                    ? `Text added to ${targetFile}:`
+                                    : `Text added to ${targetFile} (only shown when relevant):`
+                                : p.kind === "skill"
+                                  ? `Draft skill added to ${targetFile}:`
+                                  : "Safety check added for pi:"}
+                            </div>
+                          ) : null}
+                          {p.capacity_note ? (
+                            <div class={"small " + (p.capacity_note.includes("is full") ? "atlas-warn-line" : "muted")}>{p.capacity_note}</div>
+                          ) : null}
+                          {previewLines.length > 0 ? (
+                            <pre class="atlas-diff-box">
+                              {previewLines.map((ln, ix) => (
+                                <div key={ix} class={ln.startsWith("+ ") ? "atlas-diff-add" : ln.startsWith("- ") ? "atlas-diff-del" : ""}>
+                                  {ln}
+                                </div>
+                              ))}
+                            </pre>
+                          ) : null}
+                          {p.kind === "policy" ? (
+                            <div class="muted small">Past sessions: {p.check_summary || "Not enough recent sessions to check yet."}</div>
+                          ) : null}
+                          <div class="muted small">Starts with each agent's next session. Undo in History &amp; Safety.</div>
+                          {p.kind === "memory" ? (
+                            <div class="muted small">
+                              When agents see it: {isLoaded ? "Every session" : "Only when relevant"} · Where: {scopeLabel(p.scope_projects, p.scope_harnesses, p.scope_models, false)}
+                            </div>
+                          ) : (
+                            <div class="muted small">Where: {scopeLabel(p.scope_projects, p.scope_harnesses, p.scope_models, p.kind === "policy")}</div>
+                          )}
+                          {p.conflict_note ? (
+                            <div class="small atlas-warn-line">{warnLine(p.conflict_note)}</div>
+                          ) : null}
+                          {p.similar_to ? (
+                            <div class="small atlas-warn-line">{warnLine(p.similar_to)}</div>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}
@@ -698,7 +842,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               <h3>Dismissed Suggestions</h3>
             </div>
             {rejections.length === 0 ? (
-              <p class="muted small">Nothing dismissed. Patterns hidden with "Don't suggest this again" appear here (restorable at your Mac).</p>
+              <p class="muted small">Nothing hidden. Suggestions cleared with "Don't ask again" appear here (restorable at your Mac).</p>
             ) : (
               <div class="atlas-list">
                 {rejections.map((rej) => (

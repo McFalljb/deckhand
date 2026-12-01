@@ -2593,7 +2593,7 @@ One four-step loop governs everything:
 
 1. **Watch (local only):** While you work in pi, Claude Code, and Codex, Deckhand indexes transcripts locally for search and counts directly observable error and retry streaks with zero extra model calls.
 2. **Suggest:** After a session ends, Deckhand sends a secret-redacted summary to the `review_model` you chose on your own account (capped by your 24-hour token budget) to propose memory notes, skills, or rules. Deckhand also checks your local history for repeated error or retry streaks and proposes pi runtime loop-breakers when the same pattern recurs.
-3. **You decide:** Suggestions wait in **Atlas → Inbox** with plain-English **Applies to**, **Why**, **What changes**, and (for policies) **Check against past sessions**. Choose **Turn on** (`A`), **Not now** (`N`), or **Don't suggest this again** (`D`). Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac.
+3. **You decide:** Suggestions wait in **Atlas → Inbox** as calm, plain-English cards showing why the suggestion came up, how many sessions it appeared in, and what happens if you turn it on (with inline warnings for conflicts, duplicates, or replacements). Choose **Turn on** (`A`), **Dismiss** (`X`, clears the card without banning it), or **Don't ask again** (`D`, clears and remembers in Dismissed). Press `Enter` on any card for exact file/diff details, character budget, and **When agents see it** (`Every session` vs `Only when relevant`) and **Where** controls. Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac.
 4. **Keep checking:** Every approved change has one-click **Undo** in **History & Safety**, every pi runtime policy auto-pauses for the current tab after its per-session cap (default 3×), and a >30% 7-day undo rate automatically pauses learning or mods.
 
 **What stays local vs. what leaves your machine:**
@@ -2612,7 +2612,7 @@ One four-step loop governs everything:
 **Day-in-the-life walkthroughs:**
 1. *Project build habit:* You repeatedly remind Claude Code to run `PATH=/usr/bin:$PATH ./build.sh test` in `deckhand`. After the session ends, a **Memory note** card appears in **Atlas → Inbox** scoped to `Only: deckhand`. Press `A` (**Turn on**) — future sessions in `deckhand` (including its worktrees) get the note, while other repos never see it.
 2. *Model-specific retry loop (pi only):* A fast local model repeats the same failing command 5 times in a row across several pi sessions. Click **Check past sessions for loops** (or let it stage in **Inbox**): a **Runtime policy (pi only)** card shows how the rule would have behaved on your past sessions once you have 20+ recent matching pi sessions (below 20, it says `"Not enough recent matching pi sessions to check yet"`), lets you keep it scoped to that model or broaden to all projects, and activates on `A`. Next time that model loops in pi, Deckhand sends a vetted reminder and shows the transient `Deckhand nudged pi · Why?` notice.
-3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Don't suggest this again**) — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **History & Safety → Dismissed Suggestions**. Changed your mind after turning something on? Click **Undo** in **History & Safety → Change Log** (or on the policy card itself).
+3. *Dismissing or undoing a suggestion:* Don't want a suggestion right now? Press `X` (**Dismiss**) to clear it from Inbox without banning it permanently. Never want Atlas to suggest it again? Press `D` (**Don't ask again**) — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **History & Safety → Dismissed Suggestions**. Changed your mind after turning something on? Click **Undo** in **History & Safety → Change Log** (or on the policy card itself).
 
 ### The Atlas tabs
 
@@ -2620,7 +2620,7 @@ One four-step loop governs everything:
 Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
 
 #### Inbox tab
-The single place Deckhand asks for your approval: staged memory notes, skills, and pi runtime policies, pending instruction rule proposals, pending Lua mods, and draft skills. Navigate with `↑`/`↓`, press `Enter` to expand/collapse, `A` to **Turn on**, `N` for **Not now**, and `D` for **Don't suggest this again** (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off, or **Review last session now** and **Check past sessions for loops** when learning is on.
+The single place Deckhand asks for your approval: staged memory notes, skills, and pi safety checks, pending project rule proposals, and pending Lua mods (draft skills live in **Skills & Rules**). Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle file/diff details and **When agents see it** / **Where** controls, `A` to **Turn on**, `X` to **Dismiss** (`remember: false`), and `D` for **Don't ask again** (`remember: true`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off, or a calm status line (`Reviewed N sessions today · nothing waiting` or `Nothing waiting for review.`) with **Review now** in the header when learning is on. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
 
 #### Memory tab
 Full-width local search across Claude Code, pi, and Codex transcripts, memory notes, and skills, quick-open chips for `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, and `prompts/review.md` (opened as in-Atlas file tabs), index stats, inline context expansion, and non-blocking **Rebuild Index**.
@@ -2635,7 +2635,7 @@ Strictly **Lua mods** only: **Reload all**, **Refresh**, **Restart without mods*
 Atlas's scheduled jobs with **Run Now**, **Open**, and **New job…**, highlighting `atlas-weekly-curator` with **Open latest report** (opened as an in-Atlas file tab).
 
 #### History & Safety tab
-The single home for master switches (**Atlas learns**, **Mods**, **Prompt-time recall**, **Mod hide rows**), per-area **Safety Dials** (**Mods**, **Atlas Memory**, **Atlas Skills**: Strict | Balanced | Free), **Review model…** (`set_review_model`), 24-hour Review Token Budget meter, 7-day Undo Rate vs. 30% auto-pause breaker, emergency pauses (**Pause Learning** / **Pause Mods** — paired web/phone clients can pause and undo, while resuming and changing dials remain local-Mac-only), **Dismissed Suggestions** (with **Restore**), and the unified **Change Log** with one-click **Undo** (`ledger_undo`) and **Check Integrity** (`ledger_check`).
+The single home for master switches (**Atlas learns**, **Mods**, **Only-when-relevant notes**, **Mod hide rows**), per-area **Safety Dials** (**Mods**, **Atlas Memory**, **Atlas Skills**: Strict | Balanced | Free), **Review model…** (`set_review_model`), 24-hour Review Token Budget meter, 7-day Undo Rate vs. 30% auto-pause breaker, emergency pauses (**Pause Learning** / **Pause Mods** — paired web/phone clients can pause and undo, while resuming and changing dials remain local-Mac-only), **Dismissed Suggestions** (with **Restore**), and the unified **Change Log** with one-click **Undo** (`ledger_undo`) and **Check Integrity** (`ledger_check`).
 
 ### Its model
 
@@ -3662,8 +3662,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Atlas: edit prompt |  | open ATLAS.md |
 | Atlas: what's applied to this tab |  | open Atlas → Skills & Rules filtered for the focused tab's project, harness, and model |
 | Atlas Inbox: turn on selected |  | turn on the selected suggestion in Atlas → Inbox (key `A`) |
-| Atlas Inbox: not now |  | leave the selected suggestion in Atlas → Inbox (key `N`) |
-| Atlas Inbox: don't suggest again |  | dismiss and remember the selected suggestion in Atlas → Inbox (key `D`) |
+| Atlas Inbox: dismiss |  | dismiss the selected suggestion from Atlas → Inbox without remembering it (key `X`) |
+| Atlas Inbox: don't ask again |  | dismiss and remember the selected suggestion in Atlas → Inbox (key `D`) |
 | Toggle Atlas | ⌘J | show or hide the drawer |
 | Dock the agent's drawer |  | pin or unpin the drawer |
 | Atlas's notifications |  | Atlas's macOS notifications on/off |

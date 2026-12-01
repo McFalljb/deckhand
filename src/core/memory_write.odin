@@ -14,6 +14,7 @@ package core
 //   - [kind:preference v:1 src:user] Prefers concise diffs <!-- ^mem_a1b2c3d4 -->
 //   - [kind:fact v:2 src:agent locked project:deckhand] ... <!-- ^mem_a1b2c3d4 -->
 
+import "base:runtime"
 import "core:crypto"
 import "core:encoding/hex"
 import "core:fmt"
@@ -87,7 +88,7 @@ Memory_Entry :: struct {
 	text:    string,
 }
 
-@(private = "file")
+@(private = "package")
 memory_valid_kind :: proc(k: string) -> (string, bool) {
 	s := strings.to_lower(strings.trim_space(k), context.temp_allocator)
 	switch s {
@@ -691,6 +692,142 @@ memory_lookup_entry_version :: proc(id: string) -> (version: int, target: string
 	if lerr != "" do return 0, "", false, false, lerr
 	if !loc.found do return 0, "", false, false, ""
 	return loc.entry.version, loc.target, loc.entry.locked, true, ""
+}
+
+@(private = "package")
+Memory_Snap_Entry :: struct {
+	target:  string, // "user" | "memory"
+	line_ix: int,
+	text:    string,
+	locked:  bool,
+}
+
+@(private = "package")
+Memory_Loaded_Snapshot :: struct {
+	valid:        bool,
+	user_chars:   int,
+	user_lines:   [dynamic]string,
+	user_entries: map[string]Memory_Snap_Entry,
+	mem_chars:    int,
+	mem_lines:    [dynamic]string,
+	mem_entries:  map[string]Memory_Snap_Entry,
+}
+
+// Acquires memory_write_mu ONCE per proposal_list call, validates memory/ with nofollow
+// (without creating missing directories), and snapshots USER.md and MEMORY.md into memory.
+@(private = "package")
+memory_loaded_snapshot_read :: proc(allocator := context.temp_allocator) -> (snap: Memory_Loaded_Snapshot) {
+	raw_dir := memory_store_dir()
+	if raw_dir == "" do return
+	if memory_is_symlink_path(raw_dir) do return
+
+	sync.lock(&memory_write_mu)
+	defer sync.unlock(&memory_write_mu)
+
+	snap.user_lines = make([dynamic]string, allocator)
+	snap.user_entries = make(map[string]Memory_Snap_Entry, 16, allocator)
+	snap.mem_lines = make([dynamic]string, allocator)
+	snap.mem_entries = make(map[string]Memory_Snap_Entry, 32, allocator)
+
+	if !os.exists(raw_dir) {
+		snap.valid = true
+		return
+	}
+
+	real_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return
+
+	load_one :: proc(
+		path, target: string,
+		chars: ^int,
+		lines: ^[dynamic]string,
+		entries: ^map[string]Memory_Snap_Entry,
+		allocator: runtime.Allocator,
+	) -> bool {
+		raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
+		if rerr != "" do return false
+		if !exists || raw == "" do return true
+		chars^ = utf8.rune_count_in_string(raw)
+		split := memory_split_lines_keep(raw)
+		for l, idx in split {
+			cl := strings.clone(l, allocator)
+			append(lines, cl)
+			if e, ok := memory_parse_entry_line(cl); ok && e.id != "" {
+				entries[strings.clone(e.id, allocator)] = Memory_Snap_Entry{
+					target  = target,
+					line_ix = idx,
+					text    = strings.clone(e.text, allocator),
+					locked  = e.locked,
+				}
+			}
+		}
+		return true
+	}
+
+	if !load_one(fmt.tprintf("%s/USER.md", real_dir), "user", &snap.user_chars, &snap.user_lines, &snap.user_entries, allocator) do return
+	if !load_one(fmt.tprintf("%s/MEMORY.md", real_dir), "memory", &snap.mem_chars, &snap.mem_lines, &snap.mem_entries, allocator) do return
+	snap.valid = true
+	return
+}
+
+// Pure in-memory projection against a Memory_Loaded_Snapshot (zero locks, zero disk I/O).
+@(private = "package")
+memory_preview_loaded_from_snapshot :: proc(
+	snap: ^Memory_Loaded_Snapshot,
+	target, mem_kind, text, proj_tag, supersedes_id: string,
+	allocator := context.temp_allocator,
+) -> (
+	cur_chars, next_chars, cap_chars: int,
+	old_text, old_target: string,
+	old_found, old_locked: bool,
+) {
+	cap_chars = memory_cap_for_target(target)
+	if snap == nil || !snap.valid || cap_chars <= 0 do return
+
+	k := "fact"
+	if vk, vok := memory_valid_kind(mem_kind); vok {
+		k = vk
+	}
+	clean_text := strings.trim_space(text)
+
+	old_line_ix := -1
+	if supersedes_id != "" && memory_id_ok(supersedes_id) {
+		if se, ok := snap.user_entries[supersedes_id]; ok {
+			old_found = true
+			old_locked = se.locked
+			old_text = strings.clone(se.text, allocator)
+			old_target = "user"
+			if target == "user" do old_line_ix = se.line_ix
+		} else if se2, ok2 := snap.mem_entries[supersedes_id]; ok2 {
+			old_found = true
+			old_locked = se2.locked
+			old_text = strings.clone(se2.text, allocator)
+			old_target = "memory"
+			if target == "memory" do old_line_ix = se2.line_ix
+		}
+	}
+
+	lines: []string
+	if target == "user" {
+		cur_chars = snap.user_chars
+		lines = snap.user_lines[:]
+	} else {
+		cur_chars = snap.mem_chars
+		lines = snap.mem_lines[:]
+	}
+
+	preview_entry := Memory_Entry{
+		id      = "mem_00000000",
+		kind    = k,
+		version = 1,
+		source  = "job",
+		project = proj_tag,
+		text    = clean_text,
+	}
+	line := memory_format_entry(preview_entry)
+	next := memory_join_with_edit(lines, old_line_ix, line)
+	next_chars = utf8.rune_count_in_string(next)
+	return
 }
 
 @(private = "package")

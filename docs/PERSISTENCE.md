@@ -298,6 +298,15 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
   `src/core/ledger.odin`).
 - `<data dir>/memory-index.db` (`0600` WAL SQLite FTS5 search cache, fully rebuildable from source
   files) and `<data dir>/memory-metrics.jsonl` (`0600`, rotated; `src/core/memory_index.odin`).
+  Read-only model/harness routing telemetry (`src/core/routing_telemetry.odin`) aggregates only
+  numeric `session_stats` friction counters by `(project_root, harness, model)` over a bounded
+  window (`>= 10` sessions per cell, `>= 0.12` bad-session rate spread, emitting only project
+  basenames—never prompt text or raw paths), surfaced in `curator_report` (`routing` /
+  `curator-latest.md`) and cached in memory inside `atlas_overview`'s `atlas_ns_cache` for zero
+  extra SQLite queries on warm hits. Near-duplicate detection (`src/core/semantic_dedup.odin`) runs
+  purely in memory (char 3-gram cosine + stemmed token Jaccard with a strict negation/polarity
+  guard and an optional `Semantic_Embedder_Proc` callback seam for future local embeddings—no
+  extra files or external runtimes).
 - `<data dir>/metrics/review-budget.json` (rolling 24-hour review token budget;
   `src/core/review_loop.odin`), `<data dir>/metrics/skill-usage.jsonl` (append-only skill usage log,
   no prompt text) and `<data dir>/metrics/skill-stats.json` (skill usage counters;

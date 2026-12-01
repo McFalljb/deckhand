@@ -868,6 +868,62 @@ login_env_child_env_no_markers :: proc(t: ^testing.T) {
 	testing.expect(t, le_env_has(env, "PATH") && le_env_has(env, "CLAUDE_CONFIG_DIR") && le_env_has(env, "DECKHAND_CLAUDE_TAB"))
 }
 
+// Apps launched from the Dock or Finder receive no LANG/LC_* from macOS, leaving child tabs
+// (and tools like pbcopy) in the C locale. child_env falls back to LANG=en_US.UTF-8 when none
+// of LANG, LC_ALL or LC_CTYPE is set (non-empty), and preserves any explicit locale unchanged.
+@(test)
+login_env_child_env_default_locale :: proc(t: ^testing.T) {
+	saved := login_env.children
+	defer login_env.children = saved
+
+	count_key :: proc(env: []string, key: string) -> int {
+		n := 0
+		for e in env {
+			if strings.has_prefix(e, key) && len(e) > len(key) && e[len(key)] == '=' do n += 1
+		}
+		return n
+	}
+
+	// 1. None of LANG, LC_ALL, LC_CTYPE set -> adds LANG=en_US.UTF-8.
+	login_env.children = {"PATH=/usr/bin", "HOME=/le/home"}
+	env := child_env()
+	v, ok := env_lookup(env, "LANG")
+	testing.expectf(t, ok && v == "en_US.UTF-8", "expected LANG=en_US.UTF-8 when unset, got ok=%v v=%q", ok, v)
+
+	// 2. Empty LANG= (POSIX treats empty as unset) -> replaced with LANG=en_US.UTF-8, no duplicate empty entry.
+	login_env.children = {"PATH=/usr/bin", "LANG="}
+	env = child_env()
+	v, ok = env_lookup(env, "LANG")
+	testing.expectf(t, ok && v == "en_US.UTF-8", "expected LANG=en_US.UTF-8 when empty, got ok=%v v=%q", ok, v)
+	testing.expect_value(t, count_key(env, "LANG"), 1)
+
+	// 3. Explicit LANG kept untouched.
+	login_env.children = {"PATH=/usr/bin", "LANG=fr_FR.UTF-8"}
+	env = child_env()
+	v, ok = env_lookup(env, "LANG")
+	testing.expectf(t, ok && v == "fr_FR.UTF-8", "expected explicit LANG kept, got ok=%v v=%q", ok, v)
+	testing.expect_value(t, count_key(env, "LANG"), 1)
+
+	// 4. Explicit LC_ALL respected -> no LANG added.
+	login_env.children = {"PATH=/usr/bin", "LC_ALL=C"}
+	env = child_env()
+	testing.expect(t, !le_env_has(env, "LANG"), "LC_ALL set -> must not add LANG")
+
+	// 5. Explicit LC_CTYPE respected -> no LANG added.
+	login_env.children = {"PATH=/usr/bin", "LC_CTYPE=UTF-8"}
+	env = child_env()
+	testing.expect(t, !le_env_has(env, "LANG"), "LC_CTYPE set -> must not add LANG")
+
+	// 6. Locale passed in extra respected -> no LANG added.
+	login_env.children = {"PATH=/usr/bin"}
+	env = child_env({"LC_CTYPE=en_GB.UTF-8"})
+	testing.expect(t, !le_env_has(env, "LANG"), "LC_CTYPE in extra -> must not add LANG")
+	env = child_env({"LANG=de_DE.UTF-8"})
+	v, ok = env_lookup(env, "LANG")
+	testing.expectf(t, ok && v == "de_DE.UTF-8", "expected LANG from extra kept, got ok=%v v=%q", ok, v)
+	testing.expect_value(t, count_key(env, "LANG"), 1)
+}
+
 // This process's environment back to `saved` (a test changed it).
 @(private = "file")
 le_env_reset :: proc(saved: []string) {

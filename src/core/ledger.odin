@@ -2377,6 +2377,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			now := time.now()._nsec / 1_000_000_000
 			dropped_snap := ""
 			unref_dropped := false
+			is_skill_patch_undo := false
 			save_ok := true
 			save_why := ""
 			{
@@ -2414,6 +2415,9 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 
 					// Mark older changes for this entry non-undoable now that prev_snapshot_path is consumed.
 					for &ch in ledger_store.data.changes {
+						if ch.change_id == tgt.change_id && strings.has_prefix(ch.diff_summary, "patch skill:") {
+							is_skill_patch_undo = true
+						}
 						if ch.entry_id == tgt.id do ch.undoable = false
 					}
 
@@ -2449,7 +2453,8 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 				posix.unlinkat(bdfd, strings.clone_to_cstring(dropped_snap, context.temp_allocator), {})
 			}
 			if tgt.kind == .Skill {
-				skills_snapshot_invalidate()
+				slug := strings.trim_prefix(tgt.id, "skill:")
+				skill_stats_reconcile_after_undo(slug, tgt.path, is_skill_patch_undo)
 			}
 			append(&undone_ids, tgt.id)
 		}

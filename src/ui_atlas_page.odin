@@ -195,6 +195,15 @@ Atlas_Proposal_Row :: struct {
 	skill_description:    string,
 	skill_body:           string,
 	skill_evidence:       string,
+	skill_op:             string,
+	skill_patch_text:     string,
+	skill_base_version:   int,
+	skill_base_hash:      string,
+	current_body_hash:    string,
+	stale:                bool,
+	skill_locked:         bool,
+	skill_created_by:     string,
+	patch_error:          string,
 	policy_kind:          string,
 	policy_threshold:     int,
 	check_total_sessions: int,
@@ -1047,6 +1056,15 @@ atlas_proposals_refresh :: proc() {
 			skill_description    = atlas_json_str(o, "skill_description", a),
 			skill_body           = atlas_json_str(o, "skill_body", a),
 			skill_evidence       = atlas_json_str(o, "skill_evidence", a),
+			skill_op             = atlas_json_str(o, "skill_op", a),
+			skill_patch_text     = atlas_json_str(o, "skill_patch_text", a),
+			skill_base_version   = atlas_json_int(o, "skill_base_version"),
+			skill_base_hash      = atlas_json_str(o, "skill_base_hash", a),
+			current_body_hash    = atlas_json_str(o, "current_body_hash", a),
+			stale                = atlas_json_bool(o, "stale"),
+			skill_locked         = atlas_json_bool(o, "skill_locked"),
+			skill_created_by     = atlas_json_str(o, "skill_created_by", a),
+			patch_error          = atlas_json_str(o, "patch_error", a),
 			policy_kind          = atlas_json_str(o, "policy_kind", a),
 			policy_threshold     = atlas_json_int(o, "policy_threshold"),
 			check_total_sessions = atlas_json_int(o, "check_total_sessions"),
@@ -2227,15 +2245,22 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 		rare_col = th.waiting
 		if title == "" do title = atlas_policy_title(p.policy_kind)
 	case "skill":
-		rare_pill = "Skill"
-		rare_col = th.done
+		if p.skill_op != "" {
+			rare_pill = "Skill edit"
+			rare_col = th.accent
+		} else {
+			rare_pill = "Skill"
+			rare_col = th.done
+		}
 		if title == "" do title = p.skill_name
 	case "memory":
 		if title == "" do title = p.mem_text
 	}
 	if title == "" do title = p.id
 
-	has_warn := p.conflict_note != "" || p.similar_to != "" || p.target_locked
+	is_skill_patch := p.kind == "skill" && p.skill_op != ""
+	patch_disabled := is_skill_patch && (p.skill_locked || p.patch_error != "" || p.current_body_hash == "")
+	has_warn := p.conflict_note != "" || p.similar_to != "" || p.target_locked || p.skill_locked || p.stale || p.patch_error != ""
 	border_col := selected ? th.accent : (has_warn ? with_alpha(th.waiting, 0.75) : th.border)
 
 	if clay.UI(clay.ID("atlas_prop", u32(i)))({
@@ -2278,6 +2303,16 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 			clay.TextDynamic(del_w, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 		}
 
+		// 3b. Ownership & stale notes for additive skill edits
+		if is_skill_patch {
+			if p.skill_created_by == "user" {
+				clay.Text("You wrote this skill", txt(th.waiting, FONT_UI_SMALL))
+			}
+			if !patch_disabled && p.stale {
+				clay.Text("Skill updated since proposed — showing fresh diff against current body.", txt(th.waiting, FONT_UI_SMALL))
+			}
+		}
+
 		// 4. Inline warning / replaces line (visible even when collapsed so user is never blind)
 		is_loaded := p.kind == "memory" && atlas_prop_is_loaded(p)
 		eff_conflict := p.conflict_note
@@ -2312,7 +2347,11 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 					file_hdr = fmt.tprintf("Text added to %s (only shown when relevant):", eff_file)
 				}
 			case "skill":
-				file_hdr = fmt.tprintf("Draft skill added to %s:", eff_file)
+				if is_skill_patch {
+					file_hdr = fmt.tprintf("Additive edit to %s:", eff_file)
+				} else {
+					file_hdr = fmt.tprintf("Draft skill added to %s:", eff_file)
+				}
 			case "policy":
 				file_hdr = "Safety check added for pi:"
 			}
@@ -2366,12 +2405,13 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 					rem := prev_s
 					line_n := 0
 					for ln in strings.split_lines_iterator(&rem) {
-						if line_n >= 10 do break
+						if line_n >= 12 do break
 						line_n += 1
 						col := th.text_secondary
 						if strings.has_prefix(ln, "+ ") do col = th.done
 						else if strings.has_prefix(ln, "- ") do col = th.error
-						wrapped, _ := wrap_clip(ln, max(f32(60), inner_w - px(2 * SP_2)), 4, FONT_UI_SMALL)
+						max_vis := strings.has_prefix(ln, "+ ") ? 8 : 4
+						wrapped, _ := wrap_clip(ln, max(f32(60), inner_w - px(2 * SP_2)), max_vis, FONT_UI_SMALL)
 						clay.TextDynamic(wrapped, {textColor = cc(col), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 					}
 				}
@@ -2398,26 +2438,28 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 				}
 			}
 
-			// Where: Only <project> vs All projects (plus optional Agent narrow toggle)
-			if p.scope_projects != "" {
-				proj_lbl := atlas_prop_short_projects(p.scope_projects)
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					clay.Text("Where:", txt(th.text_secondary, FONT_UI_SMALL))
-					atlas_pill_btn(clay.ID("atlas_prop_sc_proj", u32(i)), !p.broad_projects ? fmt.tprintf("• Only %s", proj_lbl) : fmt.tprintf("Only %s", proj_lbl), {what = .Proposal_Scope_Project, idx = i}, active = !p.broad_projects)
-					atlas_pill_btn(clay.ID("atlas_prop_sc_all", u32(i)), p.broad_projects ? "• All projects" : "All projects", {what = .Proposal_Scope_All, idx = i}, active = p.broad_projects)
-					if p.suggested_scope == "global" && !p.broad_projects {
-						clay.Text("(suggested: All projects)", txt(th.text_muted, FONT_UI_SMALL))
+			// Where: Only <project> vs All projects (plus optional Agent narrow toggle) — not shown for in-place skill edits.
+			if !is_skill_patch {
+				if p.scope_projects != "" {
+					proj_lbl := atlas_prop_short_projects(p.scope_projects)
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+						clay.Text("Where:", txt(th.text_secondary, FONT_UI_SMALL))
+						atlas_pill_btn(clay.ID("atlas_prop_sc_proj", u32(i)), !p.broad_projects ? fmt.tprintf("• Only %s", proj_lbl) : fmt.tprintf("Only %s", proj_lbl), {what = .Proposal_Scope_Project, idx = i}, active = !p.broad_projects)
+						atlas_pill_btn(clay.ID("atlas_prop_sc_all", u32(i)), p.broad_projects ? "• All projects" : "All projects", {what = .Proposal_Scope_All, idx = i}, active = p.broad_projects)
+						if p.suggested_scope == "global" && !p.broad_projects {
+							clay.Text("(suggested: All projects)", txt(th.text_muted, FONT_UI_SMALL))
+						}
 					}
+				} else {
+					clay.Text("Where: All projects", txt(th.text_secondary, FONT_UI_SMALL))
 				}
-			} else {
-				clay.Text("Where: All projects", txt(th.text_secondary, FONT_UI_SMALL))
-			}
 
-			if p.kind != "policy" && p.scope_harnesses != "" {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					clay.Text("Agent:", txt(th.text_secondary, FONT_UI_SMALL))
-					hlbl := p.broad_harness ? fmt.tprintf("All agents (narrow to %s)", p.scope_harnesses) : fmt.tprintf("Only %s (broaden to all)", p.scope_harnesses)
-					atlas_pill_btn(clay.ID("atlas_prop_har", u32(i)), hlbl, {what = .Proposal_Harness_Toggle, idx = i})
+				if p.kind != "policy" && p.scope_harnesses != "" {
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+						clay.Text("Agent:", txt(th.text_secondary, FONT_UI_SMALL))
+						hlbl := p.broad_harness ? fmt.tprintf("All agents (narrow to %s)", p.scope_harnesses) : fmt.tprintf("Only %s (broaden to all)", p.scope_harnesses)
+						atlas_pill_btn(clay.ID("atlas_prop_har", u32(i)), hlbl, {what = .Proposal_Harness_Toggle, idx = i})
+					}
 				}
 			}
 
@@ -2434,7 +2476,18 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 
 		// 5. Action row: [Turn on A] [Dismiss X] [Don't ask again D]  ...  Enter for details
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			atlas_pill_btn(clay.ID("atlas_prop_ok", u32(i)), "Turn on  A", {what = .Proposal_Approve, idx = i}, active = true)
+			if patch_disabled {
+				if clay.UI()({
+					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(TAB_H - 4))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+					backgroundColor = cc(th.bg_app),
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+					border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+				}) {
+					clay.Text("Turn on (unavailable)", txt(th.text_muted, FONT_UI_SMALL))
+				}
+			} else {
+				atlas_pill_btn(clay.ID("atlas_prop_ok", u32(i)), "Turn on  A", {what = .Proposal_Approve, idx = i}, active = true)
+			}
 			atlas_pill_btn(clay.ID("atlas_prop_dismiss", u32(i)), "Dismiss  X", {what = .Proposal_Dismiss_Once, idx = i})
 			atlas_pill_btn(clay.ID("atlas_prop_no", u32(i)), "Don't ask again  D", {what = .Proposal_Dismiss, idx = i})
 			spacer()
@@ -3231,14 +3284,29 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 	p := atlas_page.proposals[idx]
 	switch verb {
 	case "approve":
+		if p.kind == "skill" && p.skill_op != "" {
+			if p.skill_locked {
+				toast_show(fmt.tprintf("Skill %q is locked — unlock it before applying this edit", p.skill_name), err = true)
+				return true
+			}
+			if p.patch_error != "" || p.current_body_hash == "" {
+				toast_show(p.patch_error != "" ? p.patch_error : "Target skill is missing or archived", err = true)
+				return true
+			}
+		}
 		sp := p.broad_projects ? "*" : ""
 		sh := p.broad_harness ? "*" : ""
 		tgt := p.kind == "memory" ? p.override_target : ""
+		bhash := ""
+		if p.kind == "skill" && p.skill_op != "" {
+			bhash = p.current_body_hash != "" ? p.current_body_hash : p.skill_base_hash
+		}
 		r := client_run(core.Proposal_Approve{
 			id              = p.id,
 			scope_projects  = sp,
 			scope_harnesses = sh,
 			target          = tgt,
+			base_hash       = bhash,
 		})
 		if r.ok {
 			atlas_inbox_set_expanded(-1)

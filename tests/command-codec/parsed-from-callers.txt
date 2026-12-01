@@ -584,6 +584,7 @@ Policy_Suggest.min_support
 Policy_Trigger_Record.auto_paused
 Policy_Trigger_Record.policy_id
 Policy_Trigger_Record.triggers_in_session
+Proposal_Approve.base_hash
 Proposal_Approve.id
 Proposal_Approve.scope_harnesses
 Proposal_Approve.scope_models

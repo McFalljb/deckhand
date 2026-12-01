@@ -2233,7 +2233,19 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   inventory (`USER.md`/`MEMORY.md` capacity headers and redacted `^id` one-liners plus existing skill
   summaries — never untrusted repo `AGENTS.md` or untrusted Recall bullets — counted in the token
   estimate, with all `<<<…>>>` fence sequences neutralized); Deckhand core harvests its fenced JSON
-  proposals (`lessons` and `skills`) on the core thread. Before applying or staging, core enforces
+  proposals (`lessons`, `skills`, and up to 1 additive `skill_patches` entry per run) on the core
+  thread. For additive skill evolution, the review inventory includes redacted, fence-neutralized
+  body excerpts (with `version` and 12-char `base_hash_prefix`) ONLY for up to 2 skills actually
+  surfaced/used in that session (extracted from transcript `SKILL.md` reads, `skill_record_use`,
+  `memory_recall` tags, or skill papercuts); `skill_patches` supports only `append_step` (auto-numbered
+  with concrete check, max 40 steps) and `append_recovery` (non-placeholder bullet under
+  `## Error Recovery`), enforces the lint-delta rule (refuses any newly introduced lint issue while
+  allowing pre-existing warnings on hand-written skills), uses a separate `"skill_patch"` rejection
+  surface, and ALWAYS stages to Inbox under every Safety Dial setting (including `free`). Approving
+  a skill patch via `proposal_approve` (with optional `base_hash` SHA-256 body pin) runs a dedicated
+  hash-pinned path that refuses locked, archived, missing, invalid-scope, or stale (`base_hash`
+  mismatch) skills, preserves `created_by`, `status`, and draft graduation, and reuses the exact
+  projection engine so preview bytes equal applied bytes. Before applying or staging, core enforces
   scope-insensitive same-surface dismissals (`rejected-proposals.json` exact signature or same-polarity
   `>= 0.50` Jaccard similarity with `>= 3` shared tokens, plus `FORGOTTEN.md` for memory), consolidates
   same-scope, same-polarity near-duplicate pending memory proposals by bumping `seen_sessions` once per

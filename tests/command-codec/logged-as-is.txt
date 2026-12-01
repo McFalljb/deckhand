@@ -216,6 +216,7 @@ Policy_Set.scope_harnesses
 Policy_Set.scope_models
 Policy_Trigger_Record.policy_id
 Program_Status.summary
+Proposal_Approve.base_hash
 Proposal_Approve.id
 Proposal_Approve.scope_harnesses
 Proposal_Approve.scope_models

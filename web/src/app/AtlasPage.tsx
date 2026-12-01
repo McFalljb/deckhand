@@ -42,6 +42,16 @@ interface ProposalItem {
   skill_name?: string;
   skill_description?: string;
   skill_body?: string;
+  skill_op?: string;
+  skill_patch_text?: string;
+  skill_base_version?: number;
+  skill_base_hash?: string;
+  current_body_hash?: string;
+  stale?: boolean;
+  skill_locked?: boolean;
+  skill_created_by?: string;
+  patch_diff?: string[];
+  patch_error?: string;
   policy_kind?: string;
   policy_threshold?: number;
   check_summary?: string;
@@ -186,9 +196,9 @@ function policyWhatChanges(kind?: string, threshold = 3): string {
   return `Triggers after ${threshold} consecutive events in a pi tab.`;
 }
 
-function proposalRareBadge(kind: string): string {
-  if (kind === "policy") return "pi policy";
-  if (kind === "skill") return "Skill";
+function proposalRareBadge(p: ProposalItem): string {
+  if (p.kind === "policy") return "pi policy";
+  if (p.kind === "skill") return p.skill_op ? "Skill edit" : "Skill";
   return "";
 }
 
@@ -587,15 +597,18 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               <div class="atlas-list">
                 {proposals.map((p) => {
                   const title = proposalTitle(p);
-                  const rareBadge = proposalRareBadge(p.kind);
+                  const rareBadge = proposalRareBadge(p);
+                  const isSkillPatch = p.kind === "skill" && !!p.skill_op;
                   const seen = Number(p.seen_sessions ?? 1);
                   const whyLine = seen > 1 ? (p.why ? `${p.why} · came up in ${seen} sessions` : `Came up in ${seen} sessions`) : p.why || "";
                   const delivery = proposalDeliveryFallback(p);
-                  const hasWarn = !!(p.conflict_note || p.similar_to || p.target_locked);
+                  const hasWarn = !!(p.conflict_note || p.similar_to || p.target_locked || p.skill_locked || p.stale || p.patch_error);
                   const open = expandedPropId === p.id;
                   const targetFile = p.target_file || (p.kind === "policy" ? "pi policy" : "");
                   const isLoaded = p.kind === "memory" && proposalIsLoaded(p);
-                  const previewLines = (p.preview || "").split("\n").filter((ln) => ln.length > 0);
+                  const previewLines = isSkillPatch && Array.isArray(p.patch_diff) && p.patch_diff.length > 0
+                    ? p.patch_diff
+                    : (p.preview || "").split("\n").filter((ln) => ln.length > 0);
                   return (
                     <div key={p.id} class={"atlas-card" + (hasWarn ? " warn" : "")}>
                       <div class="atlas-card-row">
@@ -606,6 +619,12 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                       </div>
                       {whyLine ? <div class="small muted">{whyLine}</div> : null}
                       {delivery ? <div class="small">{delivery}</div> : null}
+                      {isSkillPatch && p.skill_created_by === "user" ? (
+                        <div class="small atlas-warn-line">You wrote this skill</div>
+                      ) : null}
+                      {isSkillPatch && p.stale && !p.skill_locked && !p.patch_error ? (
+                        <div class="small atlas-warn-line">Skill updated since proposed — showing fresh diff against current body.</div>
+                      ) : null}
                       {!open && p.conflict_note ? (
                         <div class="small atlas-warn-line">{warnLine(p.conflict_note)}</div>
                       ) : !open && p.similar_to ? (
@@ -636,7 +655,9 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                                     ? `Text added to ${targetFile}:`
                                     : `Text added to ${targetFile} (only shown when relevant):`
                                 : p.kind === "skill"
-                                  ? `Draft skill added to ${targetFile}:`
+                                  ? isSkillPatch
+                                    ? `Additive edit to ${targetFile}:`
+                                    : `Draft skill added to ${targetFile}:`
                                   : "Safety check added for pi:"}
                             </div>
                           ) : null}

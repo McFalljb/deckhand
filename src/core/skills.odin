@@ -379,7 +379,7 @@ skill_format_markdown :: proc(meta: Skill_Meta, body: string, allocator := conte
 
 // ---- deterministic no-model skill linter ----
 
-@(private = "file")
+@(private = "package")
 skill_line_numbered_step :: proc(line: string) -> (step_num: int, rest: string, ok: bool) {
 	t := strings.trim_left(line, " \t")
 	if len(t) < 3 do return 0, "", false
@@ -413,7 +413,7 @@ skill_has_inline_backtick_cmd :: proc(s: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 skill_step_has_concrete_check :: proc(step_text: string) -> bool {
 	if strings.contains(step_text, "```") do return true
 	if skill_has_inline_backtick_cmd(step_text) do return true
@@ -443,7 +443,7 @@ skill_is_table_sep :: proc(line: string) -> bool {
 	return has_dash
 }
 
-@(private = "file")
+@(private = "package")
 skill_recovery_is_placeholder :: proc(line: string) -> (bad_phrase: string, hit: bool) {
 	low := strings.to_lower(strings.trim_space(line), context.temp_allocator)
 	if low == "" || strings.has_prefix(low, "#") || skill_is_table_sep(low) do return "", false
@@ -747,7 +747,52 @@ skills_snapshot_invalidate :: proc() {
 	skills_snapshot_invalidate_locked()
 }
 
-@(private = "file")
+// Called after ledger_undo restores a .Skill file to an earlier version:
+// - When undoing a `patch skill:` change that carried graduation forward from vN -> v(N+1),
+//   restore `graduated_version` to vN so the previously graduated draft remains active.
+// - When undoing a non-patch skill change (e.g. an agent rewrite v2 -> v3 that later graduated),
+//   NEVER promote the restored un-graduated v2 to graduated; instead clear `graduated_version`
+//   if it exceeded the restored version so a future unreviewed v3 cannot inherit graduation.
+@(private = "package")
+skill_stats_reconcile_after_undo :: proc(name, abs_path: string, is_patch_undo: bool) {
+	if !skill_name_ok(name) do return
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	skills_snapshot_invalidate_locked()
+	if abs_path == "" do return
+	raw, exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
+	if rerr != "" || !exists do return
+	restored_meta, _, fm_ok, _ := skill_parse_frontmatter(raw, context.temp_allocator)
+	if !fm_ok do return
+
+	stats := skills_stats_load_locked(context.temp_allocator)
+	if st, has := stats[name]; has {
+		changed := false
+		if is_patch_undo {
+			if st.graduated_version > 0 && st.graduated_version == restored_meta.version + 1 {
+				st.graduated_version = restored_meta.version
+				if st.last_version > restored_meta.version {
+					st.last_version = restored_meta.version
+				}
+				changed = true
+			}
+		} else if st.graduated_version > restored_meta.version {
+			st.graduated_version = 0
+			if st.last_version > restored_meta.version {
+				st.last_version = restored_meta.version
+			}
+			changed = true
+		}
+		if changed {
+			stats[name] = st
+			_, _ = skills_stats_save_locked(stats)
+		}
+		_, _ = skills_sync_harnesses_locked()
+	}
+}
+
+@(private = "package")
 skill_body_sha256 :: proc(body: string, allocator := context.temp_allocator) -> string {
 	trimmed := strings.trim_space(body)
 	ctx: sha2.Context_256
@@ -1516,6 +1561,115 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 	strings.write_string(&b, `,"path":`); json_quote(&b, rel_path)
 	fmt.sbprintf(&b, `,"change_id":%d}}`, cid)
 	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// Dedicated hash-pinned approval path for additive skill patches (Atlas v2.2 F1).
+// Runs under skills_mu and NEVER routes through local-caller skill_write_apply (so locked
+// skills are strictly refused even when approved by the local user).
+@(private = "package")
+skill_patch_approve :: proc(
+	name, op, patch_text, expected_base_hash, why: string,
+	allocator := context.temp_allocator,
+) -> Result {
+	clean_name := strings.trim_space(name)
+	if !skill_name_ok(clean_name) {
+		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})")
+	}
+	clean_op := strings.trim_space(op)
+	if clean_op != "append_step" && clean_op != "append_recovery" {
+		return fail("unsupported skill patch op (must be append_step or append_recovery)")
+	}
+	pin_hash := strings.to_lower(strings.trim_space(expected_base_hash), context.temp_allocator)
+	if pin_hash == "" {
+		return fail("skill patch approval requires a base_hash (stale)")
+	}
+
+	raw_dir := skills_store_dir()
+	if raw_dir == "" do return fail("notes root is not configured")
+	skills_dir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return fail(derr)
+
+	abs_path, rel_path, perr := skills_resolve_file_path(skills_dir, clean_name)
+	if perr != "" do return fail(perr)
+
+	clean_why := strings.trim_space(why)
+	if clean_why == "" do clean_why = fmt.tprintf("skill patch %s (%s)", clean_name, clean_op)
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path)
+	if rerr != "" do return fail(rerr)
+	if !prev_exists do return fail(fmt.tprintf("skill %q not found", clean_name))
+
+	existing_meta, existing_body, fm_ok, fm_err := skill_parse_frontmatter(prev_raw, context.temp_allocator)
+	if !fm_ok do return fail(fmt.tprintf("existing SKILL.md has invalid frontmatter: %s", fm_err))
+	if existing_meta.status == "archived" {
+		return fail(fmt.tprintf("cannot patch archived skill %q", clean_name))
+	}
+	if existing_meta.locked {
+		return fail(fmt.tprintf("skill %q is locked; unlock it before applying this edit", clean_name))
+	}
+	if existing_meta.scope.invalid {
+		return fail(fmt.tprintf("cannot patch skill %q with invalid scope_* frontmatter", clean_name))
+	}
+
+	cur_hash := skill_body_sha256(existing_body, context.temp_allocator)
+	if cur_hash != pin_hash {
+		return fail("skill changed since preview (stale): refresh Inbox and review the updated diff")
+	}
+
+	next_body, _, proj_err := skill_patch_project(existing_body, clean_op, patch_text, context.temp_allocator)
+	if proj_err != "" do return fail(proj_err)
+
+	next_meta := existing_meta
+	next_meta.name = clean_name
+	next_meta.version += 1
+
+	next_raw := skill_format_markdown(next_meta, next_body, context.temp_allocator)
+	if serr := memory_scan_write_text_opts(next_raw, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
+		return fail(serr)
+	}
+
+	summary := fmt.tprintf("patch skill:%s %s v%d", clean_name, clean_op, next_meta.version)
+	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, clean_name, next_raw, prev_raw, true, "atlas", clean_why, summary)
+	if cerr != "" do return fail(cerr)
+
+	// Preserve usage-graduation for graduated drafts across version bump, and reset curator idle clock.
+	stats := skills_stats_load_locked(context.temp_allocator)
+	if st, has := stats[clean_name]; has {
+		stats_dirty := false
+		grad_carried := false
+		if existing_meta.status == "draft" && st.graduated_version > 0 && st.graduated_version == existing_meta.version {
+			st.graduated_version = next_meta.version
+			st.last_version = next_meta.version
+			stats_dirty = true
+			grad_carried = true
+		}
+		if st.first_seen_ts > 0 {
+			st.first_seen_ts = 0
+			stats_dirty = true
+		}
+		if stats_dirty {
+			stats[clean_name] = st
+			_, _ = skills_stats_save_locked(stats)
+			if grad_carried {
+				_, _ = skills_sync_harnesses_locked()
+			}
+		}
+	}
+
+	next_hash := skill_body_sha256(next_body, context.temp_allocator)
+	b := strings.builder_make(allocator)
+	strings.write_byte(&b, '{')
+	strings.write_string(&b, `"name":`); json_quote(&b, next_meta.name)
+	fmt.sbprintf(&b, `,"version":%d`, next_meta.version)
+	strings.write_string(&b, `,"status":`); json_quote(&b, next_meta.status)
+	strings.write_string(&b, `,"created_by":`); json_quote(&b, next_meta.created_by)
+	strings.write_string(&b, `,"body_hash":`); json_quote(&b, next_hash)
+	strings.write_string(&b, `,"path":`); json_quote(&b, rel_path)
+	fmt.sbprintf(&b, `,"change_id":%d}}`, cid)
+	return {ok = true, data = strings.to_string(b)}
 }
 
 skill_graduate_apply :: proc(c: Skill_Graduate, caller: Caller) -> (Result, bool) {

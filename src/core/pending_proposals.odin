@@ -40,6 +40,7 @@ Proposal_Approve :: struct {
 	scope_harnesses: string `cmd:"omit"`,
 	scope_models:    string `cmd:"omit"`,
 	target:          string `cmd:"omit"`, // "", "recall", "loaded", "user", "memory"
+	base_hash:       string `cmd:"omit"`, // optional SHA-256 hash pin for additive skill patch approval
 }
 
 Proposal_Dismiss :: struct {
@@ -81,6 +82,10 @@ Pending_Proposal :: struct {
 	skill_description:    string,
 	skill_body:           string,
 	skill_evidence:       string,
+	skill_op:             string, // "" for new-skill add, "append_step" | "append_recovery" for additive skill edit
+	skill_patch_text:     string,
+	skill_base_version:   int,
+	skill_base_hash:      string, // SHA-256 hex of trimmed base body
 	// kind == "policy"
 	policy_kind:          string,
 	policy_threshold:     int,
@@ -167,6 +172,9 @@ pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pen
 	out.skill_description = strings.clone(p.skill_description, a)
 	out.skill_body = strings.clone(p.skill_body, a)
 	out.skill_evidence = strings.clone(p.skill_evidence, a)
+	out.skill_op = strings.clone(p.skill_op, a)
+	out.skill_patch_text = strings.clone(p.skill_patch_text, a)
+	out.skill_base_hash = strings.clone(p.skill_base_hash, a)
 	out.policy_kind = strings.clone(p.policy_kind, a)
 	out.check_summary = strings.clone(p.check_summary, a)
 	return out
@@ -269,6 +277,15 @@ proposal_skill_signature :: proc(skill_name, skill_description: string, allocato
 	key_part := n != "" ? n : proposal_norm_text(skill_description)
 	h := proposal_hash_hex16({"skill", key_part}, context.temp_allocator)
 	return fmt.aprintf("skl_%s", h, allocator = allocator)
+}
+
+// Deterministic core-computed signature for an additive skill patch proposal (distinct per slug + op + normalized text).
+proposal_skill_patch_signature :: proc(slug, op, text: string, allocator := context.temp_allocator) -> string {
+	s := strings.to_lower(strings.trim_space(slug), context.temp_allocator)
+	o := strings.to_lower(strings.trim_space(op), context.temp_allocator)
+	t := proposal_norm_text(text)
+	h := proposal_hash_hex16({"skill_patch", s, o, t}, context.temp_allocator)
+	return fmt.aprintf("skp_%s", h, allocator = allocator)
 }
 
 // Deterministic canonical scope key from (scope_projects, scope_harnesses, scope_models) CSVs.
@@ -438,6 +455,10 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			skill_description    = str_of(o, "skill_description", allocator),
 			skill_body           = str_of(o, "skill_body", allocator),
 			skill_evidence       = str_of(o, "skill_evidence", allocator),
+			skill_op             = str_of(o, "skill_op", allocator),
+			skill_patch_text     = str_of(o, "skill_patch_text", allocator),
+			skill_base_version   = int_of(o, "skill_base_version"),
+			skill_base_hash      = str_of(o, "skill_base_hash", allocator),
 			policy_kind          = str_of(o, "policy_kind", allocator),
 			policy_threshold     = int_of(o, "policy_threshold"),
 			check_total_sessions = int_of(o, "check_total_sessions"),
@@ -496,6 +517,12 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 		strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
 		strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
 		strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
+		if p.skill_op != "" {
+			strings.write_string(&b, `,"skill_op":`); json_quote(&b, p.skill_op)
+			strings.write_string(&b, `,"skill_patch_text":`); json_quote(&b, p.skill_patch_text)
+			fmt.sbprintf(&b, `,"skill_base_version":%d`, p.skill_base_version)
+			strings.write_string(&b, `,"skill_base_hash":`); json_quote(&b, p.skill_base_hash)
+		}
 		strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)
 		fmt.sbprintf(&b, `,"policy_threshold":%d,"check_total_sessions":%d,"check_would_fire":%d,"check_enough_data":%v`, p.policy_threshold, p.check_total_sessions, p.check_would_fire, p.check_enough_data)
 		strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
@@ -759,10 +786,17 @@ Proposal_Presentation :: struct {
 	loaded_preview:       string,
 	target_locked:        bool,
 	conflict_note:        string,
+	// Additive skill patch live state (recomputed via skill_patch_project against skills_snapshot)
+	current_body_hash:    string,
+	stale:                bool,
+	skill_locked:         bool,
+	skill_created_by:     string,
+	patch_diff:           []string,
+	patch_error:          string,
 }
 
 @(private = "file")
-proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_Snapshot) -> (out: Proposal_Presentation) {
+proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_Snapshot, skills_snap: []Skill_Record) -> (out: Proposal_Presentation) {
 	out.conflict_note = p.conflict_note
 
 	switch p.kind {
@@ -858,6 +892,60 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 		slug := strings.trim_space(p.skill_name)
 		if slug == "" do slug = "draft-skill"
 		out.target_file = fmt.tprintf("skills/%s/SKILL.md", slug)
+		if p.skill_op != "" {
+			// Additive skill patch: look up current skill in warm skills_snapshot (0 disk reads)
+			// and recompute diff via skill_patch_project so preview bytes == applied bytes.
+			found := false
+			rec: Skill_Record
+			for sr in skills_snap {
+				if sr.meta.name == slug {
+					rec = sr
+					found = true
+					break
+				}
+			}
+			op_label := p.skill_op == "append_recovery" ? "appends an error recovery bullet to" : "appends a numbered step to"
+			ver := found ? rec.meta.version : p.skill_base_version
+			out.delivery = fmt.tprintf("If you turn this on: %s %s (v%d).", op_label, slug, ver)
+			if !found {
+				out.stale = true
+				out.patch_error = fmt.tprintf("Target skill %q no longer exists.", slug)
+				out.conflict_note = out.patch_error
+			} else if rec.meta.status == "archived" || rec.effective_status == "archived" {
+				out.stale = true
+				out.skill_locked = rec.meta.locked
+				out.skill_created_by = rec.meta.created_by
+				out.patch_error = fmt.tprintf("Target skill %q is archived and cannot be patched.", slug)
+				out.conflict_note = out.patch_error
+			} else {
+				out.current_body_hash = rec.body_hash
+				out.skill_locked = rec.meta.locked
+				out.skill_created_by = rec.meta.created_by
+				out.target_locked = rec.meta.locked
+				hash_changed := p.skill_base_hash != "" && rec.body_hash != p.skill_base_hash
+				out.stale = hash_changed || rec.meta.locked
+				if rec.meta.locked {
+					lock_msg := fmt.tprintf("Target skill %q is locked — unlock it before applying this edit.", slug)
+					if out.conflict_note == "" {
+						out.conflict_note = lock_msg
+					} else if !strings.contains(out.conflict_note, "is locked") {
+						out.conflict_note = fmt.tprintf("%s %s", out.conflict_note, lock_msg)
+					}
+				}
+				_, diff_lines, perr := skill_patch_project(rec.body, p.skill_op, p.skill_patch_text, context.temp_allocator)
+				if perr != "" {
+					out.stale = true
+					out.patch_error = perr
+					if out.conflict_note == "" {
+						out.conflict_note = fmt.tprintf("Cannot apply edit to current skill: %s", perr)
+					}
+				} else {
+					out.patch_diff = diff_lines
+					out.preview = strings.join(diff_lines, "\n", context.temp_allocator)
+				}
+			}
+			break
+		}
 		if strings.trim_space(p.scope_projects) != "" || strings.trim_space(p.scope_harnesses) != "" || strings.trim_space(p.scope_models) != "" {
 			scope_phrase := proposal_scope_phrase(p.scope_projects, p.scope_harnesses, p.scope_models, pi_only = false)
 			out.delivery = fmt.tprintf("If you turn this on: adds a draft skill (%s) that agents can load when relevant, %s.", slug, scope_phrase)
@@ -918,6 +1006,21 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 	// Read USER.md / MEMORY.md ONCE under memory_write_mu for all proposals.
 	mem_snap := memory_loaded_snapshot_read(context.temp_allocator)
 
+	// Load skills snapshot ONCE (0 disk reads warm) only if any skill patch proposal is present.
+	skills_snap: []Skill_Record
+	has_skill_patch := false
+	for p in entries {
+		if p.kind == "skill" && p.skill_op != "" {
+			has_skill_patch = true
+			break
+		}
+	}
+	if has_skill_patch {
+		if recs, serr := skills_list_records(context.temp_allocator); serr == "" {
+			skills_snap = recs[:]
+		}
+	}
+
 	max_out := c.limit > 0 ? min(c.limit, PENDING_PROPOSALS_MAX_ENTRIES) : PENDING_PROPOSALS_MAX_ENTRIES
 
 	b := strings.builder_make(context.temp_allocator)
@@ -927,7 +1030,7 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 		if written >= max_out do break
 		if written > 0 do strings.write_byte(&b, ',')
 		written += 1
-		pres := proposal_compute_presentation(p, &mem_snap)
+		pres := proposal_compute_presentation(p, &mem_snap, skills_snap)
 		strings.write_string(&b, `{"id":`); json_quote(&b, p.id)
 		strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
 		strings.write_string(&b, `,"signature":`); json_quote(&b, p.signature)
@@ -970,6 +1073,24 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 				strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
 			}
 			strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
+			if p.skill_op != "" {
+				strings.write_string(&b, `,"skill_op":`); json_quote(&b, p.skill_op)
+				strings.write_string(&b, `,"skill_patch_text":`); json_quote(&b, p.skill_patch_text)
+				fmt.sbprintf(&b, `,"skill_base_version":%d`, p.skill_base_version)
+				strings.write_string(&b, `,"skill_base_hash":`); json_quote(&b, p.skill_base_hash)
+				strings.write_string(&b, `,"current_body_hash":`); json_quote(&b, pres.current_body_hash)
+				fmt.sbprintf(&b, `,"stale":%v,"skill_locked":%v`, pres.stale, pres.skill_locked)
+				strings.write_string(&b, `,"skill_created_by":`); json_quote(&b, pres.skill_created_by)
+				strings.write_string(&b, `,"patch_diff":[`)
+				for dl, di in pres.patch_diff {
+					if di > 0 do strings.write_byte(&b, ',')
+					json_quote(&b, dl)
+				}
+				strings.write_byte(&b, ']')
+				if pres.patch_error != "" {
+					strings.write_string(&b, `,"patch_error":`); json_quote(&b, pres.patch_error)
+				}
+			}
 		} else if p.kind == "policy" {
 			strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)
 			fmt.sbprintf(&b, `,"policy_threshold":%d,"check_total_sessions":%d,"check_would_fire":%d,"check_enough_data":%v`, p.policy_threshold, p.check_total_sessions, p.check_would_fire, p.check_enough_data)
@@ -1120,17 +1241,23 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			}, caller, ledger_who = "atlas")
 		}
 	} else if p.kind == "skill" {
-		apply_res, _ = skill_write_apply(Skill_Write{
-			op              = "add",
-			name            = p.skill_name,
-			description     = p.skill_description,
-			body            = p.skill_body,
-			evidence        = p.skill_evidence,
-			why             = p.why,
-			scope_projects  = eff_projects,
-			scope_harnesses = eff_harnesses,
-			scope_models    = eff_models,
-		}, caller, agent_proposed = true)
+		if p.skill_op != "" {
+			pin_hash := strings.trim_space(c.base_hash)
+			if pin_hash == "" do pin_hash = p.skill_base_hash
+			apply_res = skill_patch_approve(p.skill_name, p.skill_op, p.skill_patch_text, pin_hash, p.why, context.temp_allocator)
+		} else {
+			apply_res, _ = skill_write_apply(Skill_Write{
+				op              = "add",
+				name            = p.skill_name,
+				description     = p.skill_description,
+				body            = p.skill_body,
+				evidence        = p.skill_evidence,
+				why             = p.why,
+				scope_projects  = eff_projects,
+				scope_harnesses = eff_harnesses,
+				scope_models    = eff_models,
+			}, caller, agent_proposed = true)
+		}
 	} else if p.kind == "policy" {
 		if herr := policy_validate_pi_harness(eff_harnesses); herr != "" {
 			return fail(herr), false
@@ -1231,7 +1358,14 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 
 	rej_id := ""
 	if c.remember {
-		re, rok, rerr := rejection_record(removed.signature, removed.kind, removed.scope_key, removed.summary, c.reason, context.temp_allocator)
+		rej_surface := removed.kind
+		rej_summary := removed.summary
+		if removed.kind == "skill" && removed.skill_op != "" {
+			rej_surface = "skill_patch"
+			pt := removed.skill_patch_text != "" ? removed.skill_patch_text : removed.summary
+			rej_summary = fmt.tprintf("%s/%s: %s", removed.skill_name, removed.skill_op, pt)
+		}
+		re, rok, rerr := rejection_record(removed.signature, rej_surface, removed.scope_key, rej_summary, c.reason, context.temp_allocator)
 		if !rok {
 			return fail(fmt.tprintf("failed to record rejection: %s", rerr)), false
 		}

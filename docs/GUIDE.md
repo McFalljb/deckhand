@@ -1749,16 +1749,21 @@ as it does anywhere else.
 - **To paste a file's path**, drag its row from the Files tab onto the terminal (a selection of
   several: all their paths, separated by spaces). It goes to the pane you let go over, not the
   focused one.
-- **Links**: hold **⌘** over a link to underline it and see where it goes (at the bottom of the
-  terminal); **⌘-click** opens it in your default browser, and a mail link in your mail app.
-  **⇧⌘-click** opens a web link in a new browser tab of the session, in front (in your default
-  browser when Deckhand has no browser, and from Atlas's terminal). Right-click a link for
-  **Open link**, **Open in browser tab** and **Copy link**. A link in another machine's terminal
-  opens here, on this Mac, in your default browser (⇧⌘-click too; there is no **Open in browser
-  tab** for it): it is that machine's output, so it gets the same checks as any link here. Both hyperlinks
-  (OSC 8, a program's link whose text may differ from its address) and web addresses in the
-  text work, also when they wrap onto the next row. Only http, https and mailto links open:
-  file, javascript and other kinds from a program's output never do.
+- **Links**: hold **⌘** over a web link or local file path to underline it and see where it goes
+  (at the bottom of the terminal); **⌘-click** opens a web link in your default browser, a mail
+  link in your mail app, and a local file path directly in Deckhand's built-in Markdown or Editor
+  tab (jumping to `:line`, `:line:col`, `#Lline`, or `#anchor` when present; from Atlas's terminal
+  on the Atlas page, it opens as a tab inside Atlas). **⇧⌘-click** opens a web link in a new
+  browser tab of the session, in front (in your default browser when Deckhand has no browser, and
+  from Atlas's terminal). Right-click a web link for **Open link**, **Open in browser tab** and
+  **Copy link**, or a file link for **Open in Deckhand**, **Reveal in Finder** (for project and
+  settings files) and **Copy path**. A link in another machine's terminal opens here, on this Mac,
+  in your default browser (⇧⌘-click too; there is no **Open in browser tab** for it, and remote
+  terminals never resolve local file paths). Both hyperlinks (OSC 8, a program's link whose text
+  may differ from its address) and plain-text addresses/paths work, also when they wrap onto the
+  next row. Local file links match only existing regular files (never folders or credential files),
+  and external OS launch still only allows http, https and mailto links (javascript, data, and
+  file schemes never launch externally).
 - **Editing keys** work as in Ghostty, in pi and in shells (zsh, bash): ⌘⌫ deletes to the start
   of the line, ⌥⌫ deletes a word back, ⌥⌦ (fn+⌥⌫) a word forward; ⌘← and ⌘→ go to the start
   and end of the line, ⌥← and ⌥→ move by word.
@@ -3549,7 +3554,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌥⌦ | Delete a word forward |
 | ⌘←, ⌘→ | Terminal: line start, line end |
 | ⌥←, ⌥→ | Terminal: word back, word forward |
-| ⌘-click, ⇧⌘-click | Terminal: open a link in the default browser (hold ⌘ to see it; ⇧: a browser tab); right-click it for its menu |
+| ⌘-click, ⇧⌘-click | Terminal: open a web link in the default browser or a local file path in Deckhand (hold ⌘ to see it; ⇧: a browser tab for web links); right-click it for its menu |
 | Esc | goes to the program: in pi, interrupt (also in Atlas's drawer, which stays open) |
 
 **Editor**

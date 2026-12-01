@@ -182,3 +182,204 @@ policy_suggest_deterministic_free_mode_never_auto_applies_approve_and_dismiss ::
 		testing.expectf(t, sug3.ok && strings.contains(sug3.data, `"staged":0`) && strings.contains(sug3.data, `"skipped_covered":1`), "disabled policy must still suppress re-suggestion: %s", sug3.data)
 	}
 }
+
+@(private = "file")
+pc_insert_transcript_chunk :: proc(db: ^sq.DB, chunk_id, src_path, harness, proj, body: string) {
+	st, _ := sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1,?2,'transcript',?3,'','',?4,'2026-12-01','T',1,2,?5)")
+	defer sq.finalize(st)
+	sq.bind_text(st, 1, chunk_id)
+	sq.bind_text(st, 2, src_path)
+	sq.bind_text(st, 3, harness)
+	sq.bind_text(st, 4, proj)
+	sq.bind_text(st, 5, body)
+	sq.step(st)
+	rid := sq.last_insert_rowid(db)
+
+	fst, _ := sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1,'T',?2)")
+	defer sq.finalize(fst)
+	sq.bind_int64(fst, 1, rid)
+	sq.bind_text(fst, 2, body)
+	sq.step(fst)
+}
+
+@(test)
+policy_check_cross_harness_filtering :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-pol-xh-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	os.make_directory_all(data_d)
+
+	old_home := home_root
+	old_data_env, had_data_env := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	defer {
+		home_root = old_home
+		if had_data_env do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		_ = os.remove_all(root)
+	}
+	home_root = data_d
+	os.set_env("DECKHAND_DATA_DIR", data_d)
+
+	_ = os.remove(memory_db_path(context.temp_allocator))
+	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
+	if !testing.expectf(t, oerr == "", "open db: %s", oerr) do return
+
+	now := time.time_to_unix(time.now())
+	for i in 0 ..< 5 {
+		pc_insert_stat(db, fmt.tprintf("/t/pi_%d.jsonl", i), "pi", "", "/proj/xh", "sonnet", "P", now - 3600, i < 2 ? 5 : 1, 1)
+	}
+	for i in 0 ..< 8 {
+		pc_insert_stat(db, fmt.tprintf("/t/cl_%d.jsonl", i), "claude", "", "/proj/xh", "sonnet", "C", now - 3600, i < 3 ? 6 : 1, 1)
+	}
+	for i in 0 ..< 9 {
+		pc_insert_stat(db, fmt.tprintf("/t/cx_%d.jsonl", i), "codex", "", "/proj/xh", "sonnet", "X", now - 3600, i < 1 ? 5 : 1, 1)
+	}
+	sq.close(db)
+
+	ui := Caller{kind = .UI}
+
+	// Default scope_harnesses="" -> pi only (5 total, 2 would_fire).
+	r_def := run_command(Policy_Check{kind = POLICY_KIND_ERROR_STREAK, threshold = 4, scope_projects = "/proj/xh", days = 30}, ui)
+	testing.expectf(t, r_def.ok && strings.contains(r_def.data, `"total_sessions":5`) && strings.contains(r_def.data, `"would_fire":2`), "default pi check failed: %s %s", r_def.error, r_def.data)
+
+	// scope_harnesses="claude" -> claude only (8 total, 3 would_fire).
+	r_cl := run_command(Policy_Check{kind = POLICY_KIND_ERROR_STREAK, threshold = 4, scope_projects = "/proj/xh", scope_harnesses = "claude", days = 30}, ui)
+	testing.expectf(t, r_cl.ok && strings.contains(r_cl.data, `"total_sessions":8`) && strings.contains(r_cl.data, `"would_fire":3`) && strings.contains(r_cl.data, "matching claude sessions"), "claude check failed: %s %s", r_cl.error, r_cl.data)
+
+	// scope_harnesses="*" -> all harnesses (22 total >= 20 floor, 6 would_fire, enough_data=true).
+	r_all := run_command(Policy_Check{kind = POLICY_KIND_ERROR_STREAK, threshold = 4, scope_projects = "/proj/xh", scope_harnesses = "*", days = 30}, ui)
+	testing.expectf(t, r_all.ok && strings.contains(r_all.data, `"total_sessions":22`) && strings.contains(r_all.data, `"would_fire":6`) && strings.contains(r_all.data, `"enough_data":true`), "all-harness check failed: %s %s", r_all.error, r_all.data)
+
+	// command_guard kind rejected cleanly on Policy_Check.
+	r_cg := run_command(Policy_Check{kind = POLICY_KIND_COMMAND_GUARD, threshold = 1, days = 30}, ui)
+	testing.expect(t, !r_cg.ok, "command_guard must be rejected by policy_check")
+}
+
+@(test)
+policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-pol-prose-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	notes_d := fmt.tprintf("%s/notes", root)
+	mem_d := fmt.tprintf("%s/memory", notes_d)
+	os.make_directory_all(data_d)
+	os.make_directory_all(mem_d)
+
+	old_home := home_root
+	old_notes := state.settings.home_dir
+	old_data_env, had_data_env := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_dial_mem := state.settings.dial_atlas_memory
+	old_dial_sk := state.settings.dial_atlas_skills
+	defer {
+		home_root = old_home
+		state.settings.home_dir = old_notes
+		if had_data_env do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		state.settings.dial_atlas_memory = old_dial_mem
+		state.settings.dial_atlas_skills = old_dial_sk
+		ledger_reset()
+		_ = pending_proposals_refresh()
+		_ = os.remove_all(root)
+	}
+	home_root = data_d
+	state.settings.home_dir = notes_d
+	os.set_env("DECKHAND_DATA_DIR", data_d)
+	// Even in Free mode, escalated shadow guardrails MUST go to Inbox, never auto-applied!
+	state.settings.dial_atlas_memory = .Free
+	state.settings.dial_atlas_skills = .Free
+	ledger_reset(data_d)
+	_ = pending_proposals_refresh()
+
+	// Seed Loaded memory:
+	// - USER.md: trusted user rule for prefer_rg_over_grep, trusted user rule for prefer_fd_over_find,
+	//   plus a superseded rule and an unapproved src:agent rule (both MUST be ignored!).
+	user_md := strings.concatenate({
+		"# User Preferences\n",
+		"- [kind:preference v:1 src:user] Always prefer rg over grep for repo searches. <!-- ^mem_11111111 -->\n",
+		"- [kind:preference v:1 src:user_approved] Use fd instead of find for file searches. <!-- ^mem_22222222 -->\n",
+		"- [kind:preference v:1 src:agent] Always run tests before git push. <!-- ^mem_33333333 -->\n",
+		"- [kind:preference v:1 src:user] Always run tests before git push (superseded 2026-11-01) <!-- ^mem_44444444 -->\n",
+	}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/USER.md", mem_d), transmute([]u8)user_md)
+
+	_ = os.remove(memory_db_path(context.temp_allocator))
+	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
+	if !testing.expectf(t, oerr == "", "open db: %s", oerr) do return
+
+	now := time.time_to_unix(time.now())
+	// 3 recent sessions across pi, claude, codex violating prefer_rg_over_grep within 14d:
+	pc_insert_stat(db, "/s/rg1.jsonl", "claude", "", "/proj/a", "sonnet", "R1", now - 2 * 86400, 1, 1)
+	pc_insert_transcript_chunk(db, "c_rg1", "/s/rg1.jsonl", "claude", "/proj/a", "Bash: grep -rn TODO src/")
+	pc_insert_stat(db, "/s/rg2.jsonl", "pi", "", "/proj/a", "sonnet", "R2", now - 4 * 86400, 1, 1)
+	pc_insert_transcript_chunk(db, "c_rg2", "/s/rg2.jsonl", "pi", "/proj/a", "Running `cd src && /usr/bin/grep foo bar.odin` now")
+	pc_insert_stat(db, "/s/rg3.jsonl", "codex", "", "/proj/a", "gpt-5", "R3", now - 6 * 86400, 1, 1)
+	pc_insert_transcript_chunk(db, "c_rg3", "/s/rg3.jsonl", "codex", "/proj/a", `{"tool":"Bash","command":"cat a.txt | grep needle"}`)
+
+	// Non-violating sessions that MUST NOT count:
+	// - prose mention only (no actual grep command invocation)
+	pc_insert_stat(db, "/s/rg_prose.jsonl", "claude", "", "/proj/a", "sonnet", "RP", now - 1 * 86400, 1, 1)
+	pc_insert_transcript_chunk(db, "c_rg_prose", "/s/rg_prose.jsonl", "claude", "/proj/a", "Remember to use rg instead of grep when searching files.")
+	// - old violation (> 14d ago)
+	pc_insert_stat(db, "/s/rg_old.jsonl", "claude", "", "/proj/a", "sonnet", "RO", now - 20 * 86400, 1, 1)
+	pc_insert_transcript_chunk(db, "c_rg_old", "/s/rg_old.jsonl", "claude", "/proj/a", "Bash: grep -rn old src/")
+
+	// Only 2 recent sessions violating prefer_fd_over_find (< 3 threshold -> MUST NOT stage):
+	pc_insert_stat(db, "/s/fd1.jsonl", "claude", "", "/proj/a", "sonnet", "F1", now - 2 * 86400, 1, 1)
+	pc_insert_transcript_chunk(db, "c_fd1", "/s/fd1.jsonl", "claude", "/proj/a", "$ find . -name '*.odin'")
+	pc_insert_stat(db, "/s/fd2.jsonl", "pi", "", "/proj/a", "sonnet", "F2", now - 3 * 86400, 1, 1)
+	pc_insert_transcript_chunk(db, "c_fd2", "/s/fd2.jsonl", "pi", "/proj/a", "Bash: find src -type f")
+
+	// 4 recent sessions with git push (but loaded rule is superseded / src:agent -> MUST NOT stage):
+	for i in 0 ..< 4 {
+		sp := fmt.tprintf("/s/push%d.jsonl", i)
+		pc_insert_stat(db, sp, "claude", "", "/proj/a", "sonnet", "GP", now - i64(i + 1) * 86400, 1, 1)
+		pc_insert_transcript_chunk(db, fmt.tprintf("c_gp%d", i), sp, "claude", "/proj/a", "Bash: git push origin main")
+	}
+	sq.close(db)
+
+	ui := Caller{kind = .UI}
+
+	// Run Policy_Suggest -> stages ONLY prefer_rg_over_grep shadow guardrail proposal!
+	sug := run_command(Policy_Suggest{days = 30, min_support = 2}, ui)
+	testing.expectf(t, sug.ok && strings.contains(sug.data, `"staged":1`), "expected 1 prose escalation staged: %s %s", sug.error, sug.data)
+
+	// CRITICAL: NEVER auto-applied (even in Free mode)!
+	pl0 := run_command(Policy_List{}, ui)
+	testing.expectf(t, pl0.ok && strings.contains(pl0.data, `"count":0`), "prose escalation must never auto-apply: %s", pl0.data)
+
+	// Inspect staged Inbox proposal:
+	ls := run_command(Proposal_List{}, ui)
+	testing.expectf(t, ls.ok && strings.contains(ls.data, `"policy_kind":"command_guard"`), "must stage command_guard proposal: %s", ls.data)
+	testing.expect(t, strings.contains(ls.data, "Loaded prose rule (prefer_rg_over_grep) was violated in 3 sessions over 14d; stage 7-day shadow guardrail."), ls.data)
+	testing.expect(t, !strings.contains(ls.data, "prefer_fd_over_find"), "find had <3 violations so must not stage")
+	testing.expect(t, !strings.contains(ls.data, "require_tests_before_push"), "superseded/agent rule must not stage")
+
+	// Re-running Policy_Suggest reports already_pending=1, staged=0!
+	sug2 := run_command(Policy_Suggest{days = 30, min_support = 2}, ui)
+	testing.expectf(t, sug2.ok && strings.contains(sug2.data, `"staged":0`) && strings.contains(sug2.data, `"already_pending":1`), "second run must dedupe: %s", sug2.data)
+
+	// Extract proposal ID and dismiss with remember=true -> blocks re-suggestion!
+	prop_id := ""
+	if idx := strings.index(ls.data, `{"id":"`); idx >= 0 {
+		rest := ls.data[idx + len(`{"id":"`):]
+		if q := strings.index_byte(rest, '"'); q > 0 {
+			prop_id = rest[:q]
+		}
+	}
+	if testing.expect(t, prop_id != "", "must find staged proposal id") {
+		dis := run_command(Proposal_Dismiss{id = prop_id, remember = true, reason = "no thanks"}, ui)
+		testing.expectf(t, dis.ok, "dismiss failed: %s", dis.error)
+		sug3 := run_command(Policy_Suggest{days = 30, min_support = 2}, ui)
+		testing.expectf(t, sug3.ok && strings.contains(sug3.data, `"staged":0`) && strings.contains(sug3.data, `"skipped_rejected":1`), "dismissed escalation must stay blocked: %s", sug3.data)
+	}
+
+	// Verify existing command_guard policy coverage suppresses re-suggestion for prefer_fd_over_find even if 3rd violation arrives.
+	db2, _ := memory_open_db(memory_db_path(context.temp_allocator))
+	pc_insert_stat(db2, "/s/fd3.jsonl", "codex", "", "/proj/a", "gpt-5", "F3", now - 1 * 86400, 1, 1)
+	pc_insert_transcript_chunk(db2, "c_fd3", "/s/fd3.jsonl", "codex", "/proj/a", "Bash: /usr/bin/find . -type f")
+	sq.close(db2)
+
+	r_cov := run_command(Policy_Set{id = "existing_fd", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_PREFER_FD, enabled = true, scope_harnesses = ""}, ui)
+	testing.expectf(t, r_cov.ok, "create existing fd policy: %s", r_cov.error)
+
+	sug4 := run_command(Policy_Suggest{days = 30, min_support = 2}, ui)
+	testing.expectf(t, sug4.ok && strings.contains(sug4.data, `"staged":0`) && strings.contains(sug4.data, `"skipped_covered":1`), "existing command_guard policy must suppress escalation: %s", sug4.data)
+}

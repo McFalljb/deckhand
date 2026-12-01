@@ -35,27 +35,42 @@ runtime_policies_validation_pi_only_and_permissions :: proc(t: ^testing.T) {
 	r_bad_kind2 := run_command(Policy_Set{id = "p1", kind = "exploration_budget_nudge", enabled = true, threshold = 3}, ui)
 	testing.expect(t, !r_bad_kind2.ok, "exploration_budget_nudge must be rejected")
 
-	// Reject claude / codex harnesses with exact pi-only error.
-	r_claude := run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3, scope_harnesses = "claude"}, ui)
-	testing.expect(t, !r_claude.ok && strings.contains(r_claude.error, POLICY_PI_ONLY_ERR), "claude harness must be rejected with pi-only error")
-	r_codex := run_command(Policy_Set{id = "p1", kind = POLICY_KIND_EXACT_RETRY, enabled = true, threshold = 3, scope_harnesses = "codex"}, ui)
-	testing.expect(t, !r_codex.ok && strings.contains(r_codex.error, POLICY_PI_ONLY_ERR), "codex harness must be rejected with pi-only error")
+	// Reject unknown harnesses; accept pi, claude, codex, CSV, and "" (all harnesses).
+	r_bad_h := run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3, scope_harnesses = "unknown_harness"}, ui)
+	testing.expect(t, !r_bad_h.ok, "unknown_harness must be rejected")
+	r_claude := run_command(Policy_Set{id = "p_cl", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_PREFER_RG, enabled = true, scope_harnesses = "claude"}, ui)
+	testing.expectf(t, r_claude.ok && strings.contains(r_claude.data, `"scope_harnesses":"claude"`) && strings.contains(r_claude.data, POLICY_NUDGE_PREFER_RG), "claude command_guard must succeed: %s %s", r_claude.error, r_claude.data)
+	r_codex := run_command(Policy_Set{id = "p_cx", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_PREFER_FD, enabled = true, scope_harnesses = "codex"}, ui)
+	testing.expectf(t, r_codex.ok && strings.contains(r_codex.data, `"scope_harnesses":"codex"`) && strings.contains(r_codex.data, POLICY_NUDGE_PREFER_FD), "codex command_guard must succeed: %s %s", r_codex.error, r_codex.data)
+	r_multi := run_command(Policy_Set{id = "p_multi", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_TESTS_BEFORE_PUSH, enabled = true, scope_harnesses = "pi, claude, codex"}, ui)
+	testing.expectf(t, r_multi.ok && strings.contains(r_multi.data, `"scope_harnesses":"pi, claude, codex"`) && strings.contains(r_multi.data, POLICY_NUDGE_TESTS_BEFORE_PUSH), "multi-harness command_guard must succeed: %s %s", r_multi.error, r_multi.data)
 
-	// Threshold bounds validation: error_streak_redirect (2..10), exact_retry_blocker (2..5).
+	// command_guard rule validation: fail closed on missing/unknown rule; reject rule on non-command_guard.
+	testing.expect(t, !run_command(Policy_Set{id = "p_bad_r1", kind = POLICY_KIND_COMMAND_GUARD, enabled = true}, ui).ok, "command_guard without rule rejected")
+	testing.expect(t, !run_command(Policy_Set{id = "p_bad_r2", kind = POLICY_KIND_COMMAND_GUARD, rule = "arbitrary_regex_.*", enabled = true}, ui).ok, "unknown command_guard rule rejected")
+	testing.expect(t, !run_command(Policy_Set{id = "p_bad_r3", kind = POLICY_KIND_ERROR_STREAK, rule = POLICY_RULE_PREFER_RG, enabled = true, threshold = 3}, ui).ok, "rule on error_streak rejected")
+
+	// Threshold bounds validation: error_streak_redirect (2..10), exact_retry_blocker (2..5), command_guard (1..10, default 1).
 	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 1}, ui).ok, "error_streak threshold 1 rejected")
 	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 11}, ui).ok, "error_streak threshold 11 rejected")
 	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_EXACT_RETRY, enabled = true, threshold = 1}, ui).ok, "exact_retry threshold 1 rejected")
 	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_EXACT_RETRY, enabled = true, threshold = 6}, ui).ok, "exact_retry threshold 6 rejected")
+	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_PREFER_RG, enabled = true, threshold = 11}, ui).ok, "command_guard threshold 11 rejected")
 	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3, max_triggers_per_session = 11}, ui).ok, "max_triggers 11 rejected")
 
 	// Fail closed on invalid scope syntax.
 	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3, scope_models = "[qwen]"}, ui).ok, "invalid bracket scope rejected")
 
-	// Valid creation succeeds with fixed vetted nudge_text and scope_harnesses == "pi".
-	r_ok := run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 4, max_triggers_per_session = 2, scope_models = "qwen", why = "stop error loops"}, ui)
+	// Valid creation succeeds with fixed vetted nudge_text and preserves empty scope_harnesses (= all harnesses) or explicit "pi".
+	r_ok := run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 4, max_triggers_per_session = 2, scope_harnesses = "pi", scope_models = "qwen", why = "stop error loops"}, ui)
 	if testing.expectf(t, r_ok.ok, "valid policy_set failed: %s", r_ok.error) {
 		testing.expect(t, strings.contains(r_ok.data, POLICY_NUDGE_ERROR_STREAK), "must return fixed vetted nudge_text")
-		testing.expect(t, strings.contains(r_ok.data, `"scope_harnesses":"pi"`), "must force pi harness")
+		testing.expect(t, strings.contains(r_ok.data, `"scope_harnesses":"pi"`), "must store normalized pi harness")
+	}
+	r_all := run_command(Policy_Set{id = "p_all", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_PREFER_RG, enabled = true}, ui)
+	if testing.expectf(t, r_all.ok, "all-harness command_guard failed: %s", r_all.error) {
+		testing.expect(t, strings.contains(r_all.data, `"scope_harnesses":""`), "empty scope_harnesses means all harnesses")
+		testing.expect(t, strings.contains(r_all.data, `"threshold":1`), "command_guard threshold defaults to 1")
 	}
 
 	// Policy_List allowed for UI, refused for Panel.
@@ -171,8 +186,8 @@ runtime_policies_active_scoping_mod_denial_and_trigger_record :: proc(t: ^testin
 	append(&state.open_sessions, s_pi)
 
 	ui := Caller{kind = .UI}
-	// Policy scoped to main_repo + haiku (must match worktree pi tab!).
-	r1 := run_command(Policy_Set{id = "pol_match", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3, max_triggers_per_session = 2, scope_projects = main_repo, scope_models = "haiku"}, ui)
+	// Policy scoped to main_repo + pi + haiku (must match worktree pi tab, NOT Claude tab!).
+	r1 := run_command(Policy_Set{id = "pol_match", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3, max_triggers_per_session = 2, scope_projects = main_repo, scope_harnesses = "pi", scope_models = "haiku"}, ui)
 	// Policy scoped to qwen (must NOT match haiku tab).
 	r2 := run_command(Policy_Set{id = "pol_qwen", kind = POLICY_KIND_EXACT_RETRY, enabled = true, threshold = 3, scope_models = "qwen"}, ui)
 	// Disabled policy (must NOT be returned).
@@ -227,6 +242,7 @@ runtime_policies_active_scoping_mod_denial_and_trigger_record :: proc(t: ^testin
 	state.open_sessions[0].pi_session_id = "new-session-uuid"
 	tr_new := run_command(Policy_Trigger_Record{policy_id = "pol_match", triggers_in_session = 1}, Caller{kind = .Panel, tab_id = pi_tab_id})
 	testing.expectf(t, tr_new.ok && strings.contains(tr_new.data, `"triggers_in_session":1`) && strings.contains(tr_new.data, `"auto_paused":false`), "new pi_session_id must reset core trigger counts: %s", tr_new.data)
+	_ = tab_clear_nudge_notice(&state.open_sessions[0].tabs[0])
 }
 
 @(test)
@@ -264,4 +280,188 @@ runtime_policies_fail_closed_on_unknown_entries_preserving_file :: proc(t: ^test
 	// Verify future_c is still intact on disk.
 	after_raw, exists, rerr := memory_read_text_nofollow(store_path, context.temp_allocator)
 	testing.expect(t, rerr == "" && exists && strings.contains(after_raw, `"id":"future_c"`), "unknown future policy must remain intact on disk")
+}
+
+@(test)
+runtime_policies_command_guard_matcher :: proc(t: ^testing.T) {
+	// prefer_rg_over_grep positives
+	rg_hits := []string{
+		"grep -rn foo src/",
+		"/usr/bin/grep foo bar.txt",
+		"FOO=1 BAR=\"a b\" grep -i baz .",
+		"env -u LANG LC_ALL=C grep foo file",
+		"sudo -E grep foo /etc/hosts",
+		"command -p grep foo src/",
+		"cat foo.txt | grep bar",
+		"cd src && grep -r bar .",
+		"ls || egrep 'a|b' file",
+		"echo ok; fgrep literal file",
+		"echo $(grep foo bar)",
+		"x=`grep foo bar`",
+	}
+	for cmd in rg_hits {
+		testing.expectf(t, policy_match_command_guard(POLICY_RULE_PREFER_RG, cmd), "prefer_rg_over_grep should match: %q", cmd)
+	}
+
+	// prefer_rg_over_grep negatives
+	rg_misses := []string{
+		"",
+		"   ",
+		"rg -n foo src/",
+		"git log --grep=foo",
+		`git log --grep "foo bar"`,
+		"echo grep",
+		`echo "grep -rn foo src/"`,
+		`echo 'cd src && grep foo'`,
+		"pgrep -f deckhand",
+		"# grep -rn foo",
+		"rg foo # instead of grep",
+		"python3 -c 'import os; grep = 1'",
+	}
+	for cmd in rg_misses {
+		testing.expectf(t, !policy_match_command_guard(POLICY_RULE_PREFER_RG, cmd), "prefer_rg_over_grep must NOT match: %q", cmd)
+	}
+
+	// prefer_fd_over_find positives & negatives
+	fd_hits := []string{
+		"find . -name '*.odin'",
+		"cd repo && /usr/bin/find src -type f",
+		"FOO=1 find src -maxdepth 2",
+		"sudo find /var/log -name '*.log'",
+	}
+	for cmd in fd_hits {
+		testing.expectf(t, policy_match_command_guard(POLICY_RULE_PREFER_FD, cmd), "prefer_fd_over_find should match: %q", cmd)
+	}
+	fd_misses := []string{
+		"fd '\\.odin$'",
+		"rg --files src/",
+		"echo find",
+		`echo "find . -name '*.odin'"`,
+		"git log --grep=find",
+		"# find . -type f",
+	}
+	for cmd in fd_misses {
+		testing.expectf(t, !policy_match_command_guard(POLICY_RULE_PREFER_FD, cmd), "prefer_fd_over_find must NOT match: %q", cmd)
+	}
+
+	// require_tests_before_push positives & negatives
+	push_hits := []string{
+		"git push",
+		"git push origin main",
+		"git -C /repo --no-pager push -u origin feat",
+		"/usr/bin/git -c user.name=test push",
+		"git status && git push origin feat",
+	}
+	for cmd in push_hits {
+		testing.expectf(t, policy_match_command_guard(POLICY_RULE_TESTS_BEFORE_PUSH, cmd), "require_tests_before_push should match: %q", cmd)
+	}
+	push_misses := []string{
+		"git push --dry-run origin main",
+		"git push -n origin main",
+		"git push origin feat --dry-run",
+		"git status",
+		`git commit -m "run tests before git push"`,
+		`echo "git push origin main"`,
+		"# git push origin main",
+	}
+	for cmd in push_misses {
+		testing.expectf(t, !policy_match_command_guard(POLICY_RULE_TESTS_BEFORE_PUSH, cmd), "require_tests_before_push must NOT match: %q", cmd)
+	}
+
+	// Unknown rule fails closed.
+	testing.expect(t, !policy_match_command_guard("unknown_rule", "grep foo bar"), "unknown rule must return false")
+}
+
+@(test)
+runtime_policies_cross_harness_and_shadow_mode :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-rtpol-sh-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	repo := fmt.tprintf("%s/repo", root)
+	os.make_directory_all(data_d)
+	os.make_directory_all(repo)
+
+	old_home := home_root
+	old_open := state.open_sessions
+	defer {
+		home_root = old_home
+		state.open_sessions = old_open
+		ledger_reset()
+		runtime_policies_reset_tab_counts()
+		_ = os.remove_all(root)
+	}
+	home_root = data_d
+	ledger_reset(data_d)
+	runtime_policies_reset_tab_counts()
+
+	pi_tab_id: u64 = 9101
+	cl_tab_id: u64 = 9102
+	cx_tab_id: u64 = 9103
+	s := Open_Session{id = 8101, agent = .Pi, cwd = repo}
+	s.tabs = make([dynamic]Tab, context.temp_allocator)
+	append(&s.tabs, Tab{id = pi_tab_id, kind = Pi_Tab{model = "claude-sonnet-4"}, title = "pi", status = .Running})
+	append(&s.tabs, Tab{id = cl_tab_id, kind = Claude_Tab{harness = .Claude, session_id = "cl-sess-1", model = "claude-sonnet-4"}, title = "Claude", status = .Running})
+	append(&s.tabs, Tab{id = cx_tab_id, kind = Claude_Tab{harness = .Codex, session_id = "cx-sess-1", model = "gpt-5.4"}, title = "Codex", status = .Running})
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.open_sessions, s)
+
+	ui := Caller{kind = .UI}
+	cl_caller := Caller{kind = .Panel, tab_id = cl_tab_id, claude = true}
+	cx_caller := Caller{kind = .Panel, tab_id = cx_tab_id, claude = true}
+	pi_caller := Caller{kind = .Panel, tab_id = pi_tab_id}
+
+	// Create a 7-day shadow command_guard policy scoped to claude + codex.
+	r_sh := run_command(Policy_Set{
+		id              = "pol_rg_shadow",
+		kind            = POLICY_KIND_COMMAND_GUARD,
+		rule            = POLICY_RULE_PREFER_RG,
+		enabled         = true,
+		scope_projects  = repo,
+		scope_harnesses = "claude, codex",
+		shadow_mode     = true,
+		shadow_days     = 7,
+		why             = "test 7d shadow mode",
+	}, ui)
+	testing.expectf(t, r_sh.ok && strings.contains(r_sh.data, `"shadow_mode":true`) && strings.contains(r_sh.data, `"rule":"prefer_rg_over_grep"`), "create shadow policy failed: %s %s", r_sh.error, r_sh.data)
+
+	// Claude tab calling Policy_Active{harness="claude"} receives pol_rg_shadow with shadow_mode=true!
+	act_cl := run_command(Policy_Active{harness = "claude"}, cl_caller)
+	testing.expectf(t, act_cl.ok && strings.contains(act_cl.data, `"id":"pol_rg_shadow"`) && strings.contains(act_cl.data, `"shadow_mode":true`) && strings.contains(act_cl.data, POLICY_NUDGE_PREFER_RG), "claude active failed: %s", act_cl.data)
+
+	// Codex tab calling Policy_Active{harness="codex"} also receives pol_rg_shadow!
+	act_cx := run_command(Policy_Active{harness = "codex"}, cx_caller)
+	testing.expectf(t, act_cx.ok && strings.contains(act_cx.data, `"id":"pol_rg_shadow"`), "codex active failed: %s", act_cx.data)
+
+	// Pi tab does NOT receive claude,codex policy, and cannot spoof harness="claude"!
+	act_pi := run_command(Policy_Active{}, pi_caller)
+	testing.expectf(t, act_pi.ok && act_pi.data == `{"policies":[]}`, "pi must not get claude/codex policy: %s", act_pi.data)
+	act_pi_spoof := run_command(Policy_Active{harness = "claude"}, pi_caller)
+	testing.expectf(t, act_pi_spoof.ok && act_pi_spoof.data == `{"policies":[]}`, "pi must not spoof claude harness: %s", act_pi_spoof.data)
+
+	// .Mod is denied Policy_Trigger_Record even with all caps.
+	testing.expect(t, !run_command(Policy_Trigger_Record{policy_id = "pol_rg_shadow", shadow = true}, Caller{kind = .Mod, mod_id = "m1", mod_caps = MOD_CAPS_ALL}).ok, ".Mod must be denied policy_trigger_record")
+
+	// Pi tab cannot record triggers for a claude,codex policy (scope mismatch).
+	testing.expect(t, !run_command(Policy_Trigger_Record{policy_id = "pol_rg_shadow", shadow = true}, pi_caller).ok, "pi tab refused trigger for claude-only policy")
+
+	// Claude tab records 3 shadow hits -> logged with shadow:true, NO nudge_notice set on tab!
+	for _ in 0 ..< 3 {
+		tr := run_command(Policy_Trigger_Record{policy_id = "pol_rg_shadow", shadow = true}, cl_caller)
+		testing.expectf(t, tr.ok && strings.contains(tr.data, `"shadow":true`) && strings.contains(tr.data, `"notice":""`), "shadow trigger failed: %s %s", tr.error, tr.data)
+	}
+	testing.expect_value(t, state.open_sessions[0].tabs[1].nudge_notice, "")
+
+	// policy_shadow_summary returns 3 and "would have caught 3 calls this week", and policy_list surfaces it!
+	hits, sum := policy_shadow_summary("pol_rg_shadow", 7)
+	testing.expect_value(t, hits, 3)
+	testing.expect_value(t, sum, "would have caught 3 calls this week")
+
+	ls := run_command(Policy_List{}, ui)
+	testing.expectf(t, ls.ok && strings.contains(ls.data, `"shadow_active":true`) && strings.contains(ls.data, `"shadow_hits_7d":3`) && strings.contains(ls.data, `"would have caught 3 calls this week"`), "policy_list must surface shadow summary: %s", ls.data)
+
+	// Verify shadow window expiry logic: now >= shadow_until_ts -> policy_is_in_shadow == false.
+	now := time.time_to_unix(time.now())
+	testing.expect(t, policy_is_in_shadow(Runtime_Policy{shadow_mode = true, shadow_until_ts = 0}, now), "shadow_until_ts==0 stays in shadow")
+	testing.expect(t, policy_is_in_shadow(Runtime_Policy{shadow_mode = true, shadow_until_ts = now + 60}, now), "before deadline stays in shadow")
+	testing.expect(t, !policy_is_in_shadow(Runtime_Policy{shadow_mode = true, shadow_until_ts = now - 1}, now), "past deadline exits shadow")
+	testing.expect(t, !policy_is_in_shadow(Runtime_Policy{shadow_mode = false, shadow_until_ts = now + 60}, now), "shadow_mode=false is not in shadow")
 }

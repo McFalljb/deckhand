@@ -182,7 +182,7 @@ inherits the login environment. Deckhand stores folders and names, never a secre
 | `.claude-plugin/plugin.json` | name `deckhand` |
 | `.claude-plugin/marketplace.json` | lets the folder be added as a marketplace; **not published** (Deckhand passes `--plugin-dir`, nothing is installed) |
 | `bin/deckhand` (and `bin/pi-desk`, an alias kept for pi-kit and older sessions) | on Claude's Bash PATH: `exec "$DECKHAND_CLI" "$@"`. Outside a Deckhand Claude tab: `hook …` exit 0 silently, anything else prints an error JSON (exit 2) |
-| `hooks/hooks.json` | SessionStart → `deckhand hook session-start`; UserPromptSubmit → `prompt-submit`; Stop → `stop`; StopFailure → `stop-failure`; Notification → `notification`; PostToolUseFailure `Bash` → `tool-error-recall` (sync, short timeout); async (§6a): PostModelSwitch → `model`, PostToolUse `TodoWrite` → `todos`, PostToolUse `TaskUpdate` → `task-update`, PostToolUse `Bash` → `bash-bg`, PostToolUse `Skill\|Read` → `skill-use`, TaskCreated → `task-created`, TaskCompleted → `task-completed`, PreToolUse `Agent\|Task` → `agent-launch`, PreToolUse `*` → `agent-tool`, SubagentStart → `subagent-start`, SubagentStop → `subagent-stop` |
+| `hooks/hooks.json` | SessionStart → `deckhand hook session-start`; UserPromptSubmit → `prompt-submit`; Stop → `stop`; StopFailure → `stop-failure`; Notification → `notification`; PreToolUse `Bash` → `policy-guard` (sync, 3 s timeout, fail-open); PostToolUseFailure `Bash` → `tool-error-recall` (sync, short timeout); async (§6a): PostModelSwitch → `model`, PostToolUse `TodoWrite` → `todos`, PostToolUse `TaskUpdate` → `task-update`, PostToolUse `Bash` → `bash-bg`, PostToolUse `Skill\|Read` → `skill-use`, TaskCreated → `task-created`, TaskCompleted → `task-completed`, PreToolUse `Agent\|Task` → `agent-launch`, PreToolUse `*` → `agent-tool`, SubagentStart → `subagent-start`, SubagentStop → `subagent-stop` |
 | `skills/deckhand/SKILL.md` | a short stub: what the command is for; `deckhand --skill` prints the manual (`tools/deckhand-cli/manual.md`, embedded in the CLI) |
 
 **The CLI** (`tools/deckhand-cli/`, Odin, no dependencies) mirrors the pi integration's `browser` and
@@ -229,6 +229,15 @@ Claude: errors exit 0 with nothing printed):
   (`"async": true`): Claude never waits for them; they print nothing ever (Claude Code would hand
   an async hook's JSON output to Claude on its next turn), so they add nothing to Claude's context
   or token use.
+- `policy-guard` (sync, PreToolUse `Bash`, 3 s timeout, fail-open): skips non-Bash tools and
+  benign commands with zero socket I/O; otherwise queries core `policy_active` (`harness: "claude"`)
+  for active vetted `command_guard` policies. Matched shadow-mode policies record a silent
+  `policy_trigger_record` (`shadow: true`) and emit nothing on stdout; matched enforced policies
+  enforce the per-session cap (`max_triggers_per_session`) via the `0600` `O_NOFOLLOW` session
+  state file, record `policy_trigger_record` (`shadow: false`), and print
+  `{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":…}}` carrying the
+  policy's fixed Deckhand-vetted guidance (never hard-denying commands). Exits 0 silently if core
+  is disconnected or unreachable.
 - `tool-error-recall` (sync, PostToolUseFailure `Bash`, short timeout, fail-open): skips
   interrupts and empty errors with zero socket I/O; otherwise sends a scrubbed `<= 240`-char query
   to `memory_recall` (deduped per session, max 3 hints) and prints

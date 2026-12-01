@@ -2348,3 +2348,140 @@ hook_tool_error_recall_and_hooks_json :: proc(t: ^testing.T) {
 	testing.expect(t, !err_recall_in_post_tool_use, "tool-error-recall must be under PostToolUseFailure, not PostToolUse")
 	testing.expect(t, found_err_recall, "hooks.json PostToolUseFailure must wire sync short-timeout Bash -> hook tool-error-recall")
 }
+
+@(test)
+hook_policy_guard_shadow_enforced_benign_and_fail_open :: proc(t: ^testing.T) {
+	base_tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if base_tmp == "" do base_tmp = "/tmp"
+	tmp_dir := fmt.tprintf("%s/dh-pol-guard-test-%d", base_tmp, posix.getpid())
+	os.make_directory_all(tmp_dir)
+	defer os.remove_all(tmp_dir)
+
+	env := make(map[string]string)
+	env["DECKHAND_SOCKET"] = "/nonexistent.sock"
+	env["DECKHAND_CLAUDE_TOKEN"] = "t"
+	env["TMPDIR"] = tmp_dir
+
+	// 1. Shadow mode: logs policy_trigger_record with shadow:true and emits empty stdout.
+	f_sh: Fake
+	f_sh.replies["policy_active"] = `{"ok":true,"data":{"policies":[{"id":"pol_rg_sh","kind":"command_guard","rule":"prefer_rg_over_grep","threshold":1,"max_triggers_per_session":2,"shadow_mode":true,"shadow_until_ts":9999999999,"nudge_text":"Deckhand guardrail (prefer_rg_over_grep): Use rg (ripgrep) instead of grep for repo searches."}]}}`
+	c_sh := test_ctx(&f_sh, stdin = `{"session_id":"sess-pg-sh","hook_event_name":"PreToolUse","tool_name":"Bash","model":"claude-sonnet-4","tool_input":{"command":"cd src && /usr/bin/grep -rn foo ."}}`, env = env)
+	testing.expect_value(t, run(&c_sh, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_sh.sent), 2)
+	req_act, _ := parse_obj(f_sh.sent[0])
+	testing.expect_value(t, get_text(req_act, "type"), "policy_active")
+	testing.expect_value(t, get_text(req_act, "harness"), "claude")
+	testing.expect_value(t, get_text(req_act, "model"), "claude-sonnet-4")
+	req_rec, _ := parse_obj(f_sh.sent[1])
+	testing.expect_value(t, get_text(req_rec, "type"), "policy_trigger_record")
+	testing.expect_value(t, get_text(req_rec, "policy_id"), "pol_rg_sh")
+	testing.expect(t, is_true(req_rec, "shadow"), "shadow mode must log shadow:true")
+	silent(t, &c_sh)
+
+	// 2. Enforced mode: emits valid PreToolUse hookSpecificOutput JSON with vetted nudge_text,
+	//    records shadow:false, and enforces max_triggers_per_session (2) via 0600 O_NOFOLLOW state file.
+	enforced_reply := `{"ok":true,"data":{"policies":[{"id":"pol_rg_en","kind":"command_guard","rule":"prefer_rg_over_grep","threshold":1,"max_triggers_per_session":2,"shadow_mode":false,"shadow_until_ts":0,"nudge_text":"Deckhand guardrail (prefer_rg_over_grep): Use rg (ripgrep) instead of grep for repo searches."}]}}`
+	for attempt in 1 ..= 3 {
+		f_en: Fake
+		f_en.replies["policy_active"] = enforced_reply
+		c_en := test_ctx(&f_en, stdin = `{"session_id":"sess-pg-en","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"FOO=1 BAR=\"a b\" grep -rn needle src/"}}`, env = env)
+		testing.expect_value(t, run(&c_en, {"hook", "policy-guard"}), 0)
+		if attempt <= 2 {
+			testing.expect_value(t, len(f_en.sent), 2)
+			rec_o, _ := parse_obj(f_en.sent[1])
+			testing.expect_value(t, get_text(rec_o, "type"), "policy_trigger_record")
+			testing.expect(t, is_false(rec_o, "shadow"), "enforced mode must log shadow:false")
+			o := out_obj(&c_en)
+			hso := get_obj(o, "hookSpecificOutput")
+			testing.expect_value(t, get_text(hso, "hookEventName"), "PreToolUse")
+			testing.expect_value(t, get_text(hso, "additionalContext"), "Deckhand guardrail (prefer_rg_over_grep): Use rg (ripgrep) instead of grep for repo searches.")
+		} else {
+			// 3rd call hits max_triggers_per_session == 2 -> no trigger record, empty stdout!
+			testing.expect_value(t, len(f_en.sent), 1)
+			silent(t, &c_en)
+		}
+	}
+
+	// New session_id starts fresh and emits again.
+	f_new: Fake
+	f_new.replies["policy_active"] = enforced_reply
+	c_new := test_ctx(&f_new, stdin = `{"session_id":"sess-pg-en-2","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat x | grep y"}}`, env = env)
+	testing.expect_value(t, run(&c_new, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_new.sent), 2)
+	testing.expect_value(t, get_text(get_obj(out_obj(&c_new), "hookSpecificOutput"), "hookEventName"), "PreToolUse")
+
+	// 3. Unusable/full session state file fails closed for enforced hint injection (exits 0, empty stdout).
+	f_full: Fake
+	f_full.replies["policy_active"] = enforced_reply
+	c_full := test_ctx(&f_full, stdin = `{"session_id":"sess-pg-full","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep foo bar"}}`, env = env)
+	full_path := hook_session_state_path(&c_full, "sess-pg-full")
+	_ = os.write_entire_file(full_path, transmute([]u8)strings.repeat("x", HOOK_SESSION_STATE_MAX))
+	testing.expect_value(t, run(&c_full, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_full.sent), 1)
+	silent(t, &c_full)
+
+	// 4. Benign commands & non-Bash tools do NOT fire (ZERO socket calls, empty stdout).
+	benign_inputs := []string{
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rg foo src/"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git log --grep=foo"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo grep"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo \"grep -rn foo\""}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"fd '\\.odin$'"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push --dry-run origin main"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push -n origin main"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pgrep -f deckhand"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/tmp/grep"}}`,
+		`{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":""}}`,
+	}
+	for inp in benign_inputs {
+		f_b: Fake
+		f_b.replies["policy_active"] = enforced_reply
+		c_b := test_ctx(&f_b, stdin = inp, env = env)
+		testing.expect_value(t, run(&c_b, {"hook", "policy-guard"}), 0)
+		testing.expectf(t, len(f_b.sent) == 0, "benign input must not fire or hit socket (%s): %v", inp, f_b.sent)
+		silent(t, &c_b)
+	}
+
+	// 5. Disconnected / unreachable core fails open with exit 0 and silent stdout & stderr.
+	f_down: Fake
+	f_down.fail = "cannot connect to Deckhand"
+	c_down := test_ctx(&f_down, stdin = `{"session_id":"sess-pg-down","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep foo bar"}}`, env = env)
+	testing.expect_value(t, run(&c_down, {"hook", "policy-guard"}), 0)
+	silent(t, &c_down)
+	testing.expect_value(t, strings.to_string(c_down.err), "")
+
+	// Outside Deckhand (missing env) also exits 0 silently.
+	f_out: Fake
+	empty_env := make(map[string]string)
+	empty_env["HOME"] = "/x"
+	c_out := test_ctx(&f_out, stdin = `{"session_id":"s-out","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep foo bar"}}`, env = empty_env)
+	testing.expect_value(t, run(&c_out, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_out.sent), 0)
+	silent(t, &c_out)
+	testing.expect_value(t, strings.to_string(c_out.err), "")
+
+	// 6. Structural assertion on integrations/claude-code/hooks/hooks.json:
+	//    PreToolUse must wire sync 3s-timeout Bash -> hook policy-guard.
+	raw_hooks, read_err := os.read_entire_file("integrations/claude-code/hooks/hooks.json", context.temp_allocator)
+	testing.expect(t, read_err == nil, "read hooks.json")
+	hooks_root, parsed := parse_obj(string(raw_hooks))
+	testing.expect(t, parsed, "hooks.json must parse")
+	pre_tool_use := get_arr(get_obj(hooks_root, "hooks"), "PreToolUse")
+	found_policy_guard := false
+	for entry in pre_tool_use {
+		eo, ok := entry.(json.Object)
+		if !ok do continue
+		if get_text(eo, "matcher") != "Bash" do continue
+		for h in get_arr(eo, "hooks") {
+			ho, hok := h.(json.Object)
+			if !hok do continue
+			if strings.contains(get_text(ho, "command"), "hook policy-guard") && !is_true(ho, "async") {
+				to_s, has_to := get_int(ho, "timeout")
+				if has_to && to_s == 3 {
+					found_policy_guard = true
+				}
+			}
+		}
+	}
+	testing.expect(t, found_policy_guard, "hooks.json PreToolUse must wire sync 3s Bash -> hook policy-guard")
+}

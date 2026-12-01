@@ -11323,129 +11323,129 @@ Policy_List.c	clone	same
 Policy_Active.zero	log	{"type":"policy_active"}
 Policy_Active.zero	red	=log
 Policy_Active.zero	wire	=log
-Policy_Active.zero	var	{"policy_active":{"model":""}}
-Policy_Active.zero	dump	Policy_Active{model=""}
+Policy_Active.zero	var	{"policy_active":{"model":"","harness":""}}
+Policy_Active.zero	dump	Policy_Active{model="", harness=""}
 Policy_Active.zero	p.wire	=dump
 Policy_Active.zero	ui.wire	=p.wire
 Policy_Active.zero	clone	same
-Policy_Active.a	log	{"type":"policy_active","model":"s1059 \"q\\\" \n\t ✓"}
+Policy_Active.a	log	{"type":"policy_active","model":"s1059 \"q\\\" \n\t ✓","harness":"s1060 \"q\\\" \n\t ✓"}
 Policy_Active.a	red	=log
 Policy_Active.a	wire	=log
-Policy_Active.a	var	{"policy_active":{"model":"s1059 \"q\\\" \n\t ✓"}}
-Policy_Active.a	dump	Policy_Active{model="s1059 \"q\\\" \n\t ✓"}
+Policy_Active.a	var	{"policy_active":{"model":"s1059 \"q\\\" \n\t ✓","harness":"s1060 \"q\\\" \n\t ✓"}}
+Policy_Active.a	dump	Policy_Active{model="s1059 \"q\\\" \n\t ✓", harness="s1060 \"q\\\" \n\t ✓"}
 Policy_Active.a	p.wire	=dump
 Policy_Active.a	ui.wire	=p.wire
 Policy_Active.a	clone	same
-Policy_Active.b	log	{"type":"policy_active","model":"user:pw@bare1059.example/x"}
+Policy_Active.b	log	{"type":"policy_active","model":"user:pw@bare1059.example/x","harness":"shell sh1060: run it"}
 Policy_Active.b	red	=log
 Policy_Active.b	wire	=log
-Policy_Active.b	var	{"policy_active":{"model":"user:pw@bare1059.example/x"}}
-Policy_Active.b	dump	Policy_Active{model="user:pw@bare1059.example/x"}
+Policy_Active.b	var	{"policy_active":{"model":"user:pw@bare1059.example/x","harness":"shell sh1060: run it"}}
+Policy_Active.b	dump	Policy_Active{model="user:pw@bare1059.example/x", harness="shell sh1060: run it"}
 Policy_Active.b	p.wire	=dump
 Policy_Active.b	ui.wire	=p.wire
 Policy_Active.b	clone	same
-Policy_Active.c	log	{"type":"policy_active","model":"https://user:pass@host1059.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1059#frag"}
+Policy_Active.c	log	{"type":"policy_active","model":"https://user:pass@host1059.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1059#frag","harness":"https://user:pass@host1060.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1060#frag"}
 Policy_Active.c	red	=log
 Policy_Active.c	wire	=log
-Policy_Active.c	var	{"policy_active":{"model":"https://user:pass@host1059.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1059#frag"}}
-Policy_Active.c	dump	Policy_Active{model="https://user:pass@host1059.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1059#frag"}
+Policy_Active.c	var	{"policy_active":{"model":"https://user:pass@host1059.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1059#frag","harness":"https://user:pass@host1060.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1060#frag"}}
+Policy_Active.c	dump	Policy_Active{model="https://user:pass@host1059.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1059#frag", harness="https://user:pass@host1060.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1060#frag"}
 Policy_Active.c	p.wire	=dump
 Policy_Active.c	ui.wire	=p.wire
 Policy_Active.c	clone	same
 Policy_Set.zero	log	{"type":"policy_set","id":"","kind":""}
 Policy_Set.zero	red	=log
 Policy_Set.zero	wire	=log
-Policy_Set.zero	var	{"policy_set":{"id":"","kind":"","enabled":false,"threshold":0,"max_triggers_per_session":0,"scope_projects":"","scope_harnesses":"","scope_models":"","why":""}}
-Policy_Set.zero	dump	Policy_Set{id="", kind="", enabled=false, threshold=0, max_triggers_per_session=0, scope_projects="", scope_harnesses="", scope_models="", why=""}
+Policy_Set.zero	var	{"policy_set":{"id":"","kind":"","enabled":false,"threshold":0,"max_triggers_per_session":0,"scope_projects":"","scope_harnesses":"","scope_models":"","why":"","rule":"","shadow_mode":false,"shadow_days":0}}
+Policy_Set.zero	dump	Policy_Set{id="", kind="", enabled=false, threshold=0, max_triggers_per_session=0, scope_projects="", scope_harnesses="", scope_models="", why="", rule="", shadow_mode=false, shadow_days=0}
 Policy_Set.zero	p.wire	=dump
 Policy_Set.zero	ui.wire	=p.wire
 Policy_Set.zero	clone	same
-Policy_Set.a	log	{"type":"policy_set","id":"s1062 \"q\\\" \n\t ✓","kind":"s1063 \"q\\\" \n\t ✓","enabled":true,"threshold":16,"max_triggers_per_session":17,"scope_projects":"s1067 \"q\\\" \n\t ✓","scope_harnesses":"s1068 \"q\\\" \n\t ✓","scope_models":"s1069 \"q\\\" \n\t ✓","why":"s1070 \"q\\\" \n\t ✓"}
-Policy_Set.a	red	{"type":"policy_set","id":"s1062 \"q\\\" \n\t ✓","kind":"s1063 \"q\\\" \n\t ✓","enabled":true,"threshold":16,"max_triggers_per_session":17,"scope_projects":"<redacted 17 bytes>","scope_harnesses":"s1068 \"q\\\" \n\t ✓","scope_models":"s1069 \"q\\\" \n\t ✓","why":"<redacted 17 bytes>"}
+Policy_Set.a	log	{"type":"policy_set","id":"s1062 \"q\\\" \n\t ✓","kind":"s1063 \"q\\\" \n\t ✓","enabled":true,"threshold":16,"max_triggers_per_session":17,"scope_projects":"s1067 \"q\\\" \n\t ✓","scope_harnesses":"s1068 \"q\\\" \n\t ✓","scope_models":"s1069 \"q\\\" \n\t ✓","why":"s1070 \"q\\\" \n\t ✓","rule":"s1071 \"q\\\" \n\t ✓","shadow_mode":true,"shadow_days":24}
+Policy_Set.a	red	{"type":"policy_set","id":"s1062 \"q\\\" \n\t ✓","kind":"s1063 \"q\\\" \n\t ✓","enabled":true,"threshold":16,"max_triggers_per_session":17,"scope_projects":"<redacted 17 bytes>","scope_harnesses":"s1068 \"q\\\" \n\t ✓","scope_models":"s1069 \"q\\\" \n\t ✓","why":"<redacted 17 bytes>","rule":"s1071 \"q\\\" \n\t ✓","shadow_mode":true,"shadow_days":24}
 Policy_Set.a	wire	=log
-Policy_Set.a	var	{"policy_set":{"id":"s1062 \"q\\\" \n\t ✓","kind":"s1063 \"q\\\" \n\t ✓","enabled":true,"threshold":16,"max_triggers_per_session":17,"scope_projects":"s1067 \"q\\\" \n\t ✓","scope_harnesses":"s1068 \"q\\\" \n\t ✓","scope_models":"s1069 \"q\\\" \n\t ✓","why":"s1070 \"q\\\" \n\t ✓"}}
-Policy_Set.a	dump	Policy_Set{id="s1062 \"q\\\" \n\t ✓", kind="s1063 \"q\\\" \n\t ✓", enabled=true, threshold=16, max_triggers_per_session=17, scope_projects="s1067 \"q\\\" \n\t ✓", scope_harnesses="s1068 \"q\\\" \n\t ✓", scope_models="s1069 \"q\\\" \n\t ✓", why="s1070 \"q\\\" \n\t ✓"}
+Policy_Set.a	var	{"policy_set":{"id":"s1062 \"q\\\" \n\t ✓","kind":"s1063 \"q\\\" \n\t ✓","enabled":true,"threshold":16,"max_triggers_per_session":17,"scope_projects":"s1067 \"q\\\" \n\t ✓","scope_harnesses":"s1068 \"q\\\" \n\t ✓","scope_models":"s1069 \"q\\\" \n\t ✓","why":"s1070 \"q\\\" \n\t ✓","rule":"s1071 \"q\\\" \n\t ✓","shadow_mode":true,"shadow_days":24}}
+Policy_Set.a	dump	Policy_Set{id="s1062 \"q\\\" \n\t ✓", kind="s1063 \"q\\\" \n\t ✓", enabled=true, threshold=16, max_triggers_per_session=17, scope_projects="s1067 \"q\\\" \n\t ✓", scope_harnesses="s1068 \"q\\\" \n\t ✓", scope_models="s1069 \"q\\\" \n\t ✓", why="s1070 \"q\\\" \n\t ✓", rule="s1071 \"q\\\" \n\t ✓", shadow_mode=true, shadow_days=24}
 Policy_Set.a	p.wire	=dump
 Policy_Set.a	ui.wire	=p.wire
 Policy_Set.a	clone	same
-Policy_Set.b	log	{"type":"policy_set","id":"subagent","kind":"timer wk1063: wait","scope_projects":"subagent","scope_harnesses":"timer wk1068: wait","scope_models":"user:pw@bare1069.example/x","why":"shell sh1070: run it"}
-Policy_Set.b	red	{"type":"policy_set","id":"subagent","kind":"timer wk1063: wait","scope_projects":"<redacted 8 bytes>","scope_harnesses":"timer wk1068: wait","scope_models":"user:pw@bare1069.example/x","why":"<redacted 20 bytes>"}
+Policy_Set.b	log	{"type":"policy_set","id":"subagent","kind":"timer wk1063: wait","scope_projects":"subagent","scope_harnesses":"timer wk1068: wait","scope_models":"user:pw@bare1069.example/x","why":"shell sh1070: run it","rule":"https://user:pw@host1071.example/p?q=1#f"}
+Policy_Set.b	red	{"type":"policy_set","id":"subagent","kind":"timer wk1063: wait","scope_projects":"<redacted 8 bytes>","scope_harnesses":"timer wk1068: wait","scope_models":"user:pw@bare1069.example/x","why":"<redacted 20 bytes>","rule":"https://user:pw@host1071.example/p?q=1#f"}
 Policy_Set.b	wire	=log
-Policy_Set.b	var	{"policy_set":{"id":"subagent","kind":"timer wk1063: wait","enabled":false,"threshold":-3,"max_triggers_per_session":-3,"scope_projects":"subagent","scope_harnesses":"timer wk1068: wait","scope_models":"user:pw@bare1069.example/x","why":"shell sh1070: run it"}}
-Policy_Set.b	dump	Policy_Set{id="subagent", kind="timer wk1063: wait", enabled=false, threshold=-3, max_triggers_per_session=-3, scope_projects="subagent", scope_harnesses="timer wk1068: wait", scope_models="user:pw@bare1069.example/x", why="shell sh1070: run it"}
-Policy_Set.b	p.wire	ok Policy_Set{id="subagent", kind="timer wk1063: wait", enabled=false, threshold=0, max_triggers_per_session=0, scope_projects="subagent", scope_harnesses="timer wk1068: wait", scope_models="user:pw@bare1069.example/x", why="shell sh1070: run it"}
+Policy_Set.b	var	{"policy_set":{"id":"subagent","kind":"timer wk1063: wait","enabled":false,"threshold":-3,"max_triggers_per_session":-3,"scope_projects":"subagent","scope_harnesses":"timer wk1068: wait","scope_models":"user:pw@bare1069.example/x","why":"shell sh1070: run it","rule":"https://user:pw@host1071.example/p?q=1#f","shadow_mode":false,"shadow_days":-3}}
+Policy_Set.b	dump	Policy_Set{id="subagent", kind="timer wk1063: wait", enabled=false, threshold=-3, max_triggers_per_session=-3, scope_projects="subagent", scope_harnesses="timer wk1068: wait", scope_models="user:pw@bare1069.example/x", why="shell sh1070: run it", rule="https://user:pw@host1071.example/p?q=1#f", shadow_mode=false, shadow_days=-3}
+Policy_Set.b	p.wire	ok Policy_Set{id="subagent", kind="timer wk1063: wait", enabled=false, threshold=0, max_triggers_per_session=0, scope_projects="subagent", scope_harnesses="timer wk1068: wait", scope_models="user:pw@bare1069.example/x", why="shell sh1070: run it", rule="https://user:pw@host1071.example/p?q=1#f", shadow_mode=false, shadow_days=0}
 Policy_Set.b	ui.wire	=p.wire
 Policy_Set.b	clone	same
-Policy_Set.c	log	{"type":"policy_set","id":"https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag","kind":"https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag","scope_projects":"https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag","scope_harnesses":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_models":"https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag","why":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag"}
-Policy_Set.c	red	{"type":"policy_set","id":"https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag","kind":"https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag","scope_projects":"<redacted 119 bytes>","scope_harnesses":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_models":"https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag","why":"<redacted 119 bytes>"}
+Policy_Set.c	log	{"type":"policy_set","id":"https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag","kind":"https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag","scope_projects":"https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag","scope_harnesses":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_models":"https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag","why":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag","rule":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag"}
+Policy_Set.c	red	{"type":"policy_set","id":"https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag","kind":"https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag","scope_projects":"<redacted 119 bytes>","scope_harnesses":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_models":"https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag","why":"<redacted 119 bytes>","rule":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag"}
 Policy_Set.c	wire	=log
-Policy_Set.c	var	{"policy_set":{"id":"https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag","kind":"https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag","enabled":false,"threshold":-3,"max_triggers_per_session":-3,"scope_projects":"https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag","scope_harnesses":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_models":"https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag","why":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag"}}
-Policy_Set.c	dump	Policy_Set{id="https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag", kind="https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag", enabled=false, threshold=-3, max_triggers_per_session=-3, scope_projects="https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag", scope_harnesses="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", scope_models="https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag", why="https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag"}
-Policy_Set.c	p.wire	ok Policy_Set{id="https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag", kind="https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag", enabled=false, threshold=0, max_triggers_per_session=0, scope_projects="https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag", scope_harnesses="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", scope_models="https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag", why="https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag"}
+Policy_Set.c	var	{"policy_set":{"id":"https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag","kind":"https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag","enabled":false,"threshold":-3,"max_triggers_per_session":-3,"scope_projects":"https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag","scope_harnesses":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_models":"https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag","why":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag","rule":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag","shadow_mode":false,"shadow_days":-3}}
+Policy_Set.c	dump	Policy_Set{id="https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag", kind="https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag", enabled=false, threshold=-3, max_triggers_per_session=-3, scope_projects="https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag", scope_harnesses="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", scope_models="https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag", why="https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag", rule="https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag", shadow_mode=false, shadow_days=-3}
+Policy_Set.c	p.wire	ok Policy_Set{id="https://user:pass@host1062.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1062#frag", kind="https://user:pass@host1063.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1063#frag", enabled=false, threshold=0, max_triggers_per_session=0, scope_projects="https://user:pass@host1067.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1067#frag", scope_harnesses="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", scope_models="https://user:pass@host1069.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1069#frag", why="https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag", rule="https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag", shadow_mode=false, shadow_days=0}
 Policy_Set.c	ui.wire	=p.wire
 Policy_Set.c	clone	same
 Policy_Trigger_Record.zero	log	{"type":"policy_trigger_record","policy_id":""}
 Policy_Trigger_Record.zero	red	=log
 Policy_Trigger_Record.zero	wire	=log
-Policy_Trigger_Record.zero	var	{"policy_trigger_record":{"policy_id":"","triggers_in_session":0,"auto_paused":false}}
-Policy_Trigger_Record.zero	dump	Policy_Trigger_Record{policy_id="", triggers_in_session=0, auto_paused=false}
+Policy_Trigger_Record.zero	var	{"policy_trigger_record":{"policy_id":"","triggers_in_session":0,"auto_paused":false,"shadow":false}}
+Policy_Trigger_Record.zero	dump	Policy_Trigger_Record{policy_id="", triggers_in_session=0, auto_paused=false, shadow=false}
 Policy_Trigger_Record.zero	p.wire	=dump
 Policy_Trigger_Record.zero	ui.wire	=p.wire
 Policy_Trigger_Record.zero	clone	same
-Policy_Trigger_Record.a	log	{"type":"policy_trigger_record","policy_id":"s1065 \"q\\\" \n\t ✓","triggers_in_session":17,"auto_paused":true}
+Policy_Trigger_Record.a	log	{"type":"policy_trigger_record","policy_id":"s1065 \"q\\\" \n\t ✓","triggers_in_session":17,"auto_paused":true,"shadow":true}
 Policy_Trigger_Record.a	red	=log
 Policy_Trigger_Record.a	wire	=log
-Policy_Trigger_Record.a	var	{"policy_trigger_record":{"policy_id":"s1065 \"q\\\" \n\t ✓","triggers_in_session":17,"auto_paused":true}}
-Policy_Trigger_Record.a	dump	Policy_Trigger_Record{policy_id="s1065 \"q\\\" \n\t ✓", triggers_in_session=17, auto_paused=true}
+Policy_Trigger_Record.a	var	{"policy_trigger_record":{"policy_id":"s1065 \"q\\\" \n\t ✓","triggers_in_session":17,"auto_paused":true,"shadow":true}}
+Policy_Trigger_Record.a	dump	Policy_Trigger_Record{policy_id="s1065 \"q\\\" \n\t ✓", triggers_in_session=17, auto_paused=true, shadow=true}
 Policy_Trigger_Record.a	p.wire	=dump
 Policy_Trigger_Record.a	ui.wire	=p.wire
 Policy_Trigger_Record.a	clone	same
 Policy_Trigger_Record.b	log	{"type":"policy_trigger_record","policy_id":"shell sh1065: run it"}
 Policy_Trigger_Record.b	red	=log
 Policy_Trigger_Record.b	wire	=log
-Policy_Trigger_Record.b	var	{"policy_trigger_record":{"policy_id":"shell sh1065: run it","triggers_in_session":-3,"auto_paused":false}}
-Policy_Trigger_Record.b	dump	Policy_Trigger_Record{policy_id="shell sh1065: run it", triggers_in_session=-3, auto_paused=false}
-Policy_Trigger_Record.b	p.wire	ok Policy_Trigger_Record{policy_id="shell sh1065: run it", triggers_in_session=0, auto_paused=false}
+Policy_Trigger_Record.b	var	{"policy_trigger_record":{"policy_id":"shell sh1065: run it","triggers_in_session":-3,"auto_paused":false,"shadow":false}}
+Policy_Trigger_Record.b	dump	Policy_Trigger_Record{policy_id="shell sh1065: run it", triggers_in_session=-3, auto_paused=false, shadow=false}
+Policy_Trigger_Record.b	p.wire	ok Policy_Trigger_Record{policy_id="shell sh1065: run it", triggers_in_session=0, auto_paused=false, shadow=false}
 Policy_Trigger_Record.b	ui.wire	=p.wire
 Policy_Trigger_Record.b	clone	same
 Policy_Trigger_Record.c	log	{"type":"policy_trigger_record","policy_id":"https://user:pass@host1065.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1065#frag"}
 Policy_Trigger_Record.c	red	=log
 Policy_Trigger_Record.c	wire	=log
-Policy_Trigger_Record.c	var	{"policy_trigger_record":{"policy_id":"https://user:pass@host1065.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1065#frag","triggers_in_session":-3,"auto_paused":false}}
-Policy_Trigger_Record.c	dump	Policy_Trigger_Record{policy_id="https://user:pass@host1065.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1065#frag", triggers_in_session=-3, auto_paused=false}
-Policy_Trigger_Record.c	p.wire	ok Policy_Trigger_Record{policy_id="https://user:pass@host1065.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1065#frag", triggers_in_session=0, auto_paused=false}
+Policy_Trigger_Record.c	var	{"policy_trigger_record":{"policy_id":"https://user:pass@host1065.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1065#frag","triggers_in_session":-3,"auto_paused":false,"shadow":false}}
+Policy_Trigger_Record.c	dump	Policy_Trigger_Record{policy_id="https://user:pass@host1065.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1065#frag", triggers_in_session=-3, auto_paused=false, shadow=false}
+Policy_Trigger_Record.c	p.wire	ok Policy_Trigger_Record{policy_id="https://user:pass@host1065.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1065#frag", triggers_in_session=0, auto_paused=false, shadow=false}
 Policy_Trigger_Record.c	ui.wire	=p.wire
 Policy_Trigger_Record.c	clone	same
 Policy_Check.zero	log	{"type":"policy_check","kind":""}
 Policy_Check.zero	red	=log
 Policy_Check.zero	wire	=log
-Policy_Check.zero	var	{"policy_check":{"kind":"","threshold":0,"scope_projects":"","scope_models":"","days":0}}
-Policy_Check.zero	dump	Policy_Check{kind="", threshold=0, scope_projects="", scope_models="", days=0}
+Policy_Check.zero	var	{"policy_check":{"kind":"","threshold":0,"scope_projects":"","scope_models":"","days":0,"scope_harnesses":""}}
+Policy_Check.zero	dump	Policy_Check{kind="", threshold=0, scope_projects="", scope_models="", days=0, scope_harnesses=""}
 Policy_Check.zero	p.wire	=dump
 Policy_Check.zero	ui.wire	=p.wire
 Policy_Check.zero	clone	same
-Policy_Check.a	log	{"type":"policy_check","kind":"s1068 \"q\\\" \n\t ✓","threshold":20,"scope_projects":"s1070 \"q\\\" \n\t ✓","scope_models":"s1071 \"q\\\" \n\t ✓","days":23}
-Policy_Check.a	red	{"type":"policy_check","kind":"s1068 \"q\\\" \n\t ✓","threshold":20,"scope_projects":"<redacted 17 bytes>","scope_models":"s1071 \"q\\\" \n\t ✓","days":23}
+Policy_Check.a	log	{"type":"policy_check","kind":"s1068 \"q\\\" \n\t ✓","threshold":20,"scope_projects":"s1070 \"q\\\" \n\t ✓","scope_models":"s1071 \"q\\\" \n\t ✓","days":23,"scope_harnesses":"s1073 \"q\\\" \n\t ✓"}
+Policy_Check.a	red	{"type":"policy_check","kind":"s1068 \"q\\\" \n\t ✓","threshold":20,"scope_projects":"<redacted 17 bytes>","scope_models":"s1071 \"q\\\" \n\t ✓","days":23,"scope_harnesses":"s1073 \"q\\\" \n\t ✓"}
 Policy_Check.a	wire	=log
-Policy_Check.a	var	{"policy_check":{"kind":"s1068 \"q\\\" \n\t ✓","threshold":20,"scope_projects":"s1070 \"q\\\" \n\t ✓","scope_models":"s1071 \"q\\\" \n\t ✓","days":23}}
-Policy_Check.a	dump	Policy_Check{kind="s1068 \"q\\\" \n\t ✓", threshold=20, scope_projects="s1070 \"q\\\" \n\t ✓", scope_models="s1071 \"q\\\" \n\t ✓", days=23}
+Policy_Check.a	var	{"policy_check":{"kind":"s1068 \"q\\\" \n\t ✓","threshold":20,"scope_projects":"s1070 \"q\\\" \n\t ✓","scope_models":"s1071 \"q\\\" \n\t ✓","days":23,"scope_harnesses":"s1073 \"q\\\" \n\t ✓"}}
+Policy_Check.a	dump	Policy_Check{kind="s1068 \"q\\\" \n\t ✓", threshold=20, scope_projects="s1070 \"q\\\" \n\t ✓", scope_models="s1071 \"q\\\" \n\t ✓", days=23, scope_harnesses="s1073 \"q\\\" \n\t ✓"}
 Policy_Check.a	p.wire	=dump
 Policy_Check.a	ui.wire	=p.wire
 Policy_Check.a	clone	same
-Policy_Check.b	log	{"type":"policy_check","kind":"timer wk1068: wait","scope_projects":"shell sh1070: run it","scope_models":"https://user:pw@host1071.example/p?q=1#f"}
-Policy_Check.b	red	{"type":"policy_check","kind":"timer wk1068: wait","scope_projects":"<redacted 20 bytes>","scope_models":"https://user:pw@host1071.example/p?q=1#f"}
+Policy_Check.b	log	{"type":"policy_check","kind":"timer wk1068: wait","scope_projects":"shell sh1070: run it","scope_models":"https://user:pw@host1071.example/p?q=1#f","scope_harnesses":"timer wk1073: wait"}
+Policy_Check.b	red	{"type":"policy_check","kind":"timer wk1068: wait","scope_projects":"<redacted 20 bytes>","scope_models":"https://user:pw@host1071.example/p?q=1#f","scope_harnesses":"timer wk1073: wait"}
 Policy_Check.b	wire	=log
-Policy_Check.b	var	{"policy_check":{"kind":"timer wk1068: wait","threshold":-3,"scope_projects":"shell sh1070: run it","scope_models":"https://user:pw@host1071.example/p?q=1#f","days":-3}}
-Policy_Check.b	dump	Policy_Check{kind="timer wk1068: wait", threshold=-3, scope_projects="shell sh1070: run it", scope_models="https://user:pw@host1071.example/p?q=1#f", days=-3}
-Policy_Check.b	p.wire	ok Policy_Check{kind="timer wk1068: wait", threshold=0, scope_projects="shell sh1070: run it", scope_models="https://user:pw@host1071.example/p?q=1#f", days=0}
+Policy_Check.b	var	{"policy_check":{"kind":"timer wk1068: wait","threshold":-3,"scope_projects":"shell sh1070: run it","scope_models":"https://user:pw@host1071.example/p?q=1#f","days":-3,"scope_harnesses":"timer wk1073: wait"}}
+Policy_Check.b	dump	Policy_Check{kind="timer wk1068: wait", threshold=-3, scope_projects="shell sh1070: run it", scope_models="https://user:pw@host1071.example/p?q=1#f", days=-3, scope_harnesses="timer wk1073: wait"}
+Policy_Check.b	p.wire	ok Policy_Check{kind="timer wk1068: wait", threshold=0, scope_projects="shell sh1070: run it", scope_models="https://user:pw@host1071.example/p?q=1#f", days=0, scope_harnesses="timer wk1073: wait"}
 Policy_Check.b	ui.wire	=p.wire
 Policy_Check.b	clone	same
-Policy_Check.c	log	{"type":"policy_check","kind":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_projects":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag","scope_models":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag"}
-Policy_Check.c	red	{"type":"policy_check","kind":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_projects":"<redacted 119 bytes>","scope_models":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag"}
+Policy_Check.c	log	{"type":"policy_check","kind":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_projects":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag","scope_models":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag","scope_harnesses":"https://user:pass@host1073.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1073#frag"}
+Policy_Check.c	red	{"type":"policy_check","kind":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","scope_projects":"<redacted 119 bytes>","scope_models":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag","scope_harnesses":"https://user:pass@host1073.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1073#frag"}
 Policy_Check.c	wire	=log
-Policy_Check.c	var	{"policy_check":{"kind":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","threshold":-3,"scope_projects":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag","scope_models":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag","days":-3}}
-Policy_Check.c	dump	Policy_Check{kind="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", threshold=-3, scope_projects="https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag", scope_models="https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag", days=-3}
-Policy_Check.c	p.wire	ok Policy_Check{kind="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", threshold=0, scope_projects="https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag", scope_models="https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag", days=0}
+Policy_Check.c	var	{"policy_check":{"kind":"https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag","threshold":-3,"scope_projects":"https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag","scope_models":"https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag","days":-3,"scope_harnesses":"https://user:pass@host1073.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1073#frag"}}
+Policy_Check.c	dump	Policy_Check{kind="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", threshold=-3, scope_projects="https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag", scope_models="https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag", days=-3, scope_harnesses="https://user:pass@host1073.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1073#frag"}
+Policy_Check.c	p.wire	ok Policy_Check{kind="https://user:pass@host1068.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1068#frag", threshold=0, scope_projects="https://user:pass@host1070.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1070#frag", scope_models="https://user:pass@host1071.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1071#frag", days=0, scope_harnesses="https://user:pass@host1073.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1073#frag"}
 Policy_Check.c	ui.wire	=p.wire
 Policy_Check.c	clone	same
 Policy_Suggest.zero	log	{"type":"policy_suggest"}
@@ -12665,10 +12665,10 @@ proposal_list	parse.digest	9069291d379b1ae6 31
 proposal_approve	parse.digest	020b2563c5b1fb41 71
 proposal_dismiss	parse.digest	a6723d33a37aaa70 41
 policy_list	parse.digest	5cfb277f1d6ed182 11
-policy_active	parse.digest	085cd2c775e0be81 21
-policy_set	parse.digest	21c8d80757d6ead2 101
-policy_trigger_record	parse.digest	3415b27f78d4c0cf 41
-policy_check	parse.digest	f117476baee4d948 61
+policy_active	parse.digest	7149db9e7c1c1de5 31
+policy_set	parse.digest	7f50e5a76c30ddd4 131
+policy_trigger_record	parse.digest	a5338a112fe4ce9f 51
+policy_check	parse.digest	5b39367651abc617 71
 policy_suggest	parse.digest	40602b68e497e4b4 31
 synthesis_run	parse.digest	d93992f8845bb936 21
 mod_list	parse.digest	4703d896df21f1ce 11

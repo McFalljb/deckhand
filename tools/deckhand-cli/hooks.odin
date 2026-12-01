@@ -47,6 +47,12 @@ TOOL_ERROR_QUERY_MAX :: 240 // max error query bytes sent to memory_recall
 TOOL_ERROR_CONTEXT_MAX :: 400 // max additionalContext chars returned by tool-error-recall
 TOOL_ERROR_SCAN_MAX :: 4096 // max bytes of error text scanned for first error line
 TOOL_ERROR_MAX_HINTS_PER_SESSION :: 3 // max Bash error-recall hints emitted per Claude session
+POLICY_GUARD_HELLO_MS :: 500 // PreToolUse Bash deterministic guardrail: fast fail-open (< 3s hook timeout)
+POLICY_GUARD_CALL_MS :: 500
+POLICY_GUARD_RECORD_MS :: 300
+POLICY_GUARD_CMD_MAX :: 16384 // max command bytes scanned by policy-guard
+POLICY_GUARD_NUDGE_MAX :: 600 // max vetted nudge_text chars emitted per matched policy
+POLICY_GUARD_DEFAULT_MAX_TRIGGERS :: 3
 SKILL_USE_MAX_PER_SESSION :: 64 // max unique skill_record_use calls per Claude session
 HOOK_SESSION_STATE_MAX :: 8192 // max bytes for per-session 0600 dedupe state file in TMPDIR
 MEMORY_FENCE_START :: "<<<MEMORY_DATA_START>>>"
@@ -102,6 +108,10 @@ hook_output :: proc(ctx: string) -> string {
 
 post_tool_use_failure_output :: proc(ctx: string) -> string {
 	return fmt.aprintf(`{{"hookSpecificOutput":{{"hookEventName":"PostToolUseFailure","additionalContext":%s}}}}`, quoted(ctx))
+}
+
+pre_tool_use_output :: proc(ctx: string) -> string {
+	return fmt.aprintf(`{{"hookSpecificOutput":{{"hookEventName":"PreToolUse","additionalContext":%s}}}}`, quoted(ctx))
 }
 
 @(private = "file")
@@ -540,6 +550,10 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		// PostToolUseFailure on Bash (sync, fast fail-open): skip interrupts/empty errors with zero socket I/O;
 		// dedupe per session (max 3 hints), query core memory_recall with a concise scrubbed signature, and attach <= 400-char fix hint.
 		hook_tool_error_recall(c, input)
+	case "policy-guard":
+		// PreToolUse on Bash (sync, 3s timeout, fail-open): evaluate active command_guard policies for Claude;
+		// shadow policies log shadow:true silently, enforced policies emit vetted additionalContext under per-session cap.
+		hook_policy_guard(c, input)
 	// Codex's hooks (Deckhand passes them per run with -c: src/core/codex.odin). The same reports as
 	// Claude's, with Codex's own field names (the same as Claude Code's); nothing on stdout but
 	// UserPromptSubmit's comments (its additionalContext, as Claude's): Codex would add a
@@ -613,6 +627,7 @@ Hook_Session_State :: struct {
 	skills:         map[string]bool,
 	error_keys:     map[string]bool,
 	error_snippets: map[string]bool,
+	policy_counts:  map[string]int,
 	unusable:       bool,
 }
 
@@ -641,6 +656,7 @@ hook_session_load :: proc(c: ^Ctx, session_id: string) -> (st: Hook_Session_Stat
 	st.skills = make(map[string]bool, 16, context.temp_allocator)
 	st.error_keys = make(map[string]bool, 16, context.temp_allocator)
 	st.error_snippets = make(map[string]bool, 8, context.temp_allocator)
+	st.policy_counts = make(map[string]int, 8, context.temp_allocator)
 	p := hook_session_state_path(c, session_id)
 	if p == "" do return
 	fd := posix.open(strings.clone_to_cstring(p, context.temp_allocator), {.NOFOLLOW})
@@ -676,6 +692,13 @@ hook_session_load :: proc(c: ^Ctx, session_id: string) -> (st: Hook_Session_Stat
 			st.error_keys[strings.clone(t[len("errk:"):], context.temp_allocator)] = true
 		} else if strings.has_prefix(t, "errs:") {
 			st.error_snippets[strings.clone(t[len("errs:"):], context.temp_allocator)] = true
+		} else if strings.has_prefix(t, "pol:") {
+			k := t[len("pol:"):]
+			if prev, ok := st.policy_counts[k]; ok {
+				st.policy_counts[k] = prev + 1
+			} else {
+				st.policy_counts[strings.clone(k, context.temp_allocator)] = 1
+			}
 		}
 	}
 	return
@@ -1163,4 +1186,394 @@ hook_tool_error_recall :: proc(c: ^Ctx, input: json.Object) {
 	if !hook_session_append(c, session_id, "errs", snip_hash) do return
 	_ = hook_session_append(c, session_id, "errk", err_key_hash)
 	c.write_out(c, post_tool_use_failure_output(formatted))
+}
+
+// ---- PreToolUse Bash deterministic guardrail (self-contained; never imports src/core) ----
+
+@(private = "file")
+cli_is_env_assignment :: proc(tok: string) -> bool {
+	eq := strings.index_byte(tok, '=')
+	if eq <= 0 do return false
+	for i in 0 ..< eq {
+		c := tok[i]
+		is_alpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		is_digit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !is_alpha do return false
+		} else {
+			if !is_alpha && !is_digit do return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+cli_cmd_basename :: proc(tok: string) -> string {
+	s := tok
+	if slash := strings.last_index_byte(s, '/'); slash >= 0 {
+		s = s[slash + 1:]
+	}
+	return s
+}
+
+@(private = "file")
+cli_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bool) -> bool {
+	if len(tokens) == 0 do return false
+
+	i := 0
+	for i < len(tokens) {
+		tok := tokens[i]
+		if tok == "" {
+			i += 1
+			continue
+		}
+		if !quoted[i] && cli_is_env_assignment(tok) {
+			i += 1
+			continue
+		}
+		base := cli_cmd_basename(tok)
+		switch base {
+		case "!", "if", "then", "else", "elif", "do", "while", "until":
+			i += 1
+			continue
+		case "command", "builtin", "exec", "nohup", "time":
+			i += 1
+			for i < len(tokens) && strings.has_prefix(tokens[i], "-") {
+				if tokens[i] == "--" {
+					i += 1
+					break
+				}
+				i += 1
+			}
+			continue
+		case "env":
+			i += 1
+			for i < len(tokens) {
+				t := tokens[i]
+				if t == "--" {
+					i += 1
+					break
+				}
+				if strings.has_prefix(t, "-") {
+					i += 1
+					if (t == "-u" || t == "-C" || t == "-S" || t == "--unset" || t == "--chdir") && i < len(tokens) {
+						i += 1
+					}
+					continue
+				}
+				if !quoted[i] && cli_is_env_assignment(t) {
+					i += 1
+					continue
+				}
+				break
+			}
+			continue
+		case "sudo":
+			i += 1
+			for i < len(tokens) {
+				t := tokens[i]
+				if t == "--" {
+					i += 1
+					break
+				}
+				if strings.has_prefix(t, "-") {
+					i += 1
+					if (t == "-u" || t == "-g" || t == "-C" || t == "-h" || t == "-p" || t == "-r" || t == "-t" || t == "-U") && i < len(tokens) {
+						i += 1
+					}
+					continue
+				}
+				if !quoted[i] && cli_is_env_assignment(t) {
+					i += 1
+					continue
+				}
+				break
+			}
+			continue
+		case "xargs":
+			i += 1
+			for i < len(tokens) && strings.has_prefix(tokens[i], "-") {
+				t := tokens[i]
+				if t == "--" {
+					i += 1
+					break
+				}
+				i += 1
+				if (t == "-I" || t == "-n" || t == "-P" || t == "-L" || t == "-d" || t == "-E" || t == "-s") && i < len(tokens) {
+					i += 1
+				}
+			}
+			continue
+		}
+		break
+	}
+
+	if i >= len(tokens) do return false
+	cmd := cli_cmd_basename(tokens[i])
+
+	switch rule {
+	case "prefer_rg_over_grep":
+		return cmd == "grep" || cmd == "egrep" || cmd == "fgrep"
+	case "prefer_fd_over_find":
+		return cmd == "find"
+	case "require_tests_before_push":
+		if cmd != "git" do return false
+		j := i + 1
+		for j < len(tokens) && strings.has_prefix(tokens[j], "-") {
+			fl := tokens[j]
+			if fl == "--" {
+				j += 1
+				break
+			}
+			j += 1
+			switch fl {
+			case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix":
+				if j < len(tokens) do j += 1
+			}
+		}
+		if j >= len(tokens) || tokens[j] != "push" do return false
+		for k := j + 1; k < len(tokens); k += 1 {
+			arg := tokens[k]
+			if arg == "--" do break
+			if arg == "--dry-run" || arg == "-n" do return false
+		}
+		return true
+	}
+	return false
+}
+
+// Deterministic, word-bounded shell command matcher matching core's policy_match_command_guard.
+policy_match_command_guard :: proc(rule, command_text: string) -> bool {
+	switch rule {
+	case "prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push":
+	case:
+		return false
+	}
+	if strings.trim_space(command_text) == "" do return false
+
+	tokens := make([dynamic]string, 0, 16, context.temp_allocator)
+	quoted := make([dynamic]bool, 0, 16, context.temp_allocator)
+	cur := strings.builder_make(context.temp_allocator)
+	in_tok := false
+	tok_quoted := false
+	in_single := false
+	in_double := false
+
+	flush_tok :: proc(tokens: ^[dynamic]string, quoted: ^[dynamic]bool, cur: ^strings.Builder, in_tok, tok_quoted: ^bool) {
+		if !in_tok^ do return
+		append(tokens, strings.clone(strings.to_string(cur^), context.temp_allocator))
+		append(quoted, tok_quoted^)
+		strings.builder_reset(cur)
+		in_tok^ = false
+		tok_quoted^ = false
+	}
+
+	n := len(command_text)
+	idx := 0
+	for idx < n {
+		c := command_text[idx]
+
+		if in_single {
+			if c == '\'' {
+				in_single = false
+			} else {
+				strings.write_byte(&cur, c)
+			}
+			idx += 1
+			continue
+		}
+
+		if in_double {
+			if c == '\\' && idx + 1 < n {
+				strings.write_byte(&cur, command_text[idx + 1])
+				idx += 2
+				continue
+			}
+			if c == '"' {
+				in_double = false
+			} else {
+				strings.write_byte(&cur, c)
+			}
+			idx += 1
+			continue
+		}
+
+		if c == '#' && !in_tok {
+			for idx < n && command_text[idx] != '\n' {
+				idx += 1
+			}
+			continue
+		}
+
+		if c == '\\' && idx + 1 < n {
+			next := command_text[idx + 1]
+			if next == '\n' {
+				idx += 2
+				continue
+			}
+			in_tok = true
+			strings.write_byte(&cur, next)
+			idx += 2
+			continue
+		}
+
+		if c == '\'' {
+			in_single = true
+			if !in_tok do tok_quoted = true
+			in_tok = true
+			idx += 1
+			continue
+		}
+		if c == '"' {
+			in_double = true
+			if !in_tok do tok_quoted = true
+			in_tok = true
+			idx += 1
+			continue
+		}
+
+		if c == ' ' || c == '\t' || c == '\r' {
+			flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
+			idx += 1
+			continue
+		}
+
+		is_sep := false
+		sep_len := 1
+		switch c {
+		case ';', '\n', '|', '(', ')', '{', '}', '`':
+			is_sep = true
+			if c == '|' && idx + 1 < n && command_text[idx + 1] == '|' {
+				sep_len = 2
+			}
+		case '&':
+			prev_is_redir := idx > 0 && (command_text[idx - 1] == '>' || command_text[idx - 1] == '<')
+			if !prev_is_redir {
+				is_sep = true
+				if idx + 1 < n && command_text[idx + 1] == '&' {
+					sep_len = 2
+				}
+			}
+		case '$':
+			if idx + 1 < n && command_text[idx + 1] == '(' {
+				is_sep = true
+				sep_len = 2
+			}
+		}
+
+		if is_sep {
+			flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
+			if cli_segment_matches_rule(rule, tokens[:], quoted[:]) {
+				return true
+			}
+			clear(&tokens)
+			clear(&quoted)
+			idx += sep_len
+			continue
+		}
+
+		in_tok = true
+		strings.write_byte(&cur, c)
+		idx += 1
+	}
+
+	flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
+	return cli_segment_matches_rule(rule, tokens[:], quoted[:])
+}
+
+@(private = "file")
+policy_match_any_command_guard :: proc(command_text: string) -> bool {
+	for rule in ([]string{"prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push"}) {
+		if policy_match_command_guard(rule, command_text) do return true
+	}
+	return false
+}
+
+@(private = "file")
+hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
+	if get_text(input, "tool_name") != "Bash" do return
+	cmd := strings.trim_space(get_text(get_obj(input, "tool_input"), "command"))
+	if cmd == "" do return
+	cmd = cut_utf8_bytes(cmd, POLICY_GUARD_CMD_MAX)
+
+	// Fast no-op before any socket I/O for benign commands that cannot match any vetted rule.
+	if !policy_match_any_command_guard(cmd) do return
+
+	t, terr := transport(c, POLICY_GUARD_HELLO_MS)
+	if terr != "" do return // disconnected/unreachable core: fail open silently (exit 0)
+
+	w := jw_begin()
+	jw_str(&w, "type", "policy_active")
+	jw_str(&w, "harness", "claude")
+	model := get_text(input, "model")
+	if model != "" && len(model) <= HOOK_MODEL_MAX do jw_str(&w, "model", model)
+	r, err := t.call(t, jw_end(&w), POLICY_GUARD_CALL_MS)
+	if err != "" || !is_true(r, "ok") do return // fail open silently
+
+	policies := get_arr(get_obj(r, "data"), "policies")
+	if len(policies) == 0 do return
+
+	session_id := get_text(input, "session_id")
+	st: Hook_Session_State
+	st_loaded := false
+	nudges := make([dynamic]string, 0, 4, context.temp_allocator)
+
+	for item in policies {
+		po, pok := item.(json.Object)
+		if !pok do continue
+		if get_text(po, "kind") != "command_guard" do continue
+		pol_id := get_text(po, "id")
+		rule := get_text(po, "rule")
+		if pol_id == "" || !policy_match_command_guard(rule, cmd) do continue
+
+		if is_true(po, "shadow_mode") {
+			// Shadow mode: log hit silently with shadow:true and emit NOTHING on stdout.
+			rw := jw_begin()
+			jw_str(&rw, "type", "policy_trigger_record")
+			jw_str(&rw, "policy_id", pol_id)
+			jw_int(&rw, "triggers_in_session", 1)
+			jw_raw(&rw, "auto_paused", "false")
+			jw_raw(&rw, "shadow", "true")
+			_, _ = t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
+			continue
+		}
+
+		// Enforced mode: verify vetted nudge_text, enforce per-session cap via 0600 O_NOFOLLOW state file
+		// (fail closed for hint injection if state file is unusable), record trigger, and steer via additionalContext.
+		nudge := strings.trim_space(get_text(po, "nudge_text"))
+		if nudge == "" do continue
+		nudge = cut_js_units(nudge, POLICY_GUARD_NUDGE_MAX)
+		if nudge == "" do continue
+
+		max_i, has_max := get_int(po, "max_triggers_per_session")
+		max_t := has_max && max_i > 0 ? int(min(max_i, 10)) : POLICY_GUARD_DEFAULT_MAX_TRIGGERS
+
+		if !st_loaded {
+			st = hook_session_load(c, session_id)
+			st_loaded = true
+		}
+		if st.unusable do continue
+
+		ph := hook_sha256_prefix(pol_id, 16)
+		cur := st.policy_counts[ph]
+		if cur >= max_t do continue
+		if !hook_session_append(c, session_id, "pol", ph) do continue
+		next_count := cur + 1
+		st.policy_counts[ph] = next_count
+
+		rw := jw_begin()
+		jw_str(&rw, "type", "policy_trigger_record")
+		jw_str(&rw, "policy_id", pol_id)
+		jw_int(&rw, "triggers_in_session", i64(next_count))
+		jw_raw(&rw, "auto_paused", next_count >= max_t ? "true" : "false")
+		jw_raw(&rw, "shadow", "false")
+		_, _ = t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
+
+		append(&nudges, nudge)
+	}
+
+	if len(nudges) == 0 do return
+	combined := cut_js_units(strings.join(nudges[:], "\n", context.temp_allocator), CONTEXT_MAX - 1)
+	if combined == "" do return
+	c.write_out(c, pre_tool_use_output(combined))
 }

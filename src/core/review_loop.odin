@@ -3646,6 +3646,7 @@ review_check_existing_overlap :: proc(
 	best_sim := 0.0
 	best_sim_ix := -1
 	best_dup_sim = 0.0
+	best_dup_ix := -1
 	best_conf := 0.0
 	best_conf_ix := -1
 
@@ -3678,11 +3679,16 @@ review_check_existing_overlap :: proc(
 			}
 			if jacc >= 0.45 && jacc > best_dup_sim {
 				best_dup_sim = jacc
+				best_dup_ix = i
 			}
 		}
 	}
 
-	if best_sim_ix >= 0 {
+	// If hard suppression will fire, attribute the message to the exact Jaccard-duplicate line.
+	if best_dup_ix >= 0 && best_dup_sim >= 0.70 {
+		ex := existing[best_dup_ix]
+		similar_to = fmt.aprintf("Similar to a line already in %s: %s", ex.label, ex.snippet, allocator = allocator)
+	} else if best_sim_ix >= 0 {
 		ex := existing[best_sim_ix]
 		similar_to = fmt.aprintf("Similar to a line already in %s: %s", ex.label, ex.snippet, allocator = allocator)
 	}
@@ -3919,7 +3925,6 @@ review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) 
 		strings.contains(digest_text, "#### Repeated Failing Commands") ||
 		strings.contains(digest_text, "#### Fail-to-Succeed Patterns")
 	has_digest_backtick := strings.contains(digest_text, "`")
-	if !has_cmd_section && !has_digest_backtick do return false
 
 	low_digest := strings.to_lower(digest_text, context.temp_allocator)
 
@@ -3948,8 +3953,8 @@ review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) 
 		return false
 	}
 
-	check_span :: proc(raw_span, low_digest: string) -> bool {
-		span := strings.trim_space(raw_span)
+	check_single_cmd :: proc(raw_part, low_digest: string, saw_cmd: ^bool) -> bool {
+		span := strings.trim_space(raw_part)
 		if span == "" do return true
 		if strings.has_prefix(span, "$ ") do span = strings.trim_space(span[2:])
 		if span == "" || strings.has_prefix(span, "#") do return true
@@ -3980,6 +3985,7 @@ review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) 
 			if !looks_cmd do return true
 		}
 
+		saw_cmd^ = true
 		if is_subcmd_cli(cmd) && fi + 1 < len(fields) {
 			sub := strings.to_lower(strings.trim_right(fields[fi + 1], ";|&)"), context.temp_allocator)
 			if len(sub) >= 2 && sub[0] >= 'a' && sub[0] <= 'z' && !strings.contains_any(sub, "/.<>$()") {
@@ -3990,15 +3996,63 @@ review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) 
 		return review_contains_token_boundary(low_digest, cmd)
 	}
 
+	check_span :: proc(raw_span, low_digest: string, saw_cmd: ^bool) -> bool {
+		// Split chained shell commands on `&&`, `||`, `|`, and `;` so every command in a pipeline is checked.
+		rest := raw_span
+		for len(rest) > 0 {
+			cut_at := -1
+			skip := 1
+			for i := 0; i < len(rest); i += 1 {
+				b := rest[i]
+				if b == ';' || b == '|' {
+					cut_at = i
+					skip = (b == '|' && i + 1 < len(rest) && rest[i + 1] == '|') ? 2 : 1
+					break
+				}
+				if b == '&' && i + 1 < len(rest) && rest[i + 1] == '&' {
+					cut_at = i
+					skip = 2
+					break
+				}
+			}
+			part := cut_at < 0 ? rest : rest[:cut_at]
+			if !check_single_cmd(part, low_digest, saw_cmd) do return false
+			if cut_at < 0 do break
+			rest = rest[cut_at + skip:]
+		}
+		return true
+	}
+
+	is_shell_fence_lang :: proc(lang: string) -> bool {
+		switch strings.to_lower(strings.trim_space(lang), context.temp_allocator) {
+		case "", "sh", "bash", "zsh", "shell", "console":
+			return true
+		}
+		return false
+	}
+
+	saw_cmd := false
 	in_fence := false
+	fence_marker := ""
+	fence_is_shell := false
 	for raw_line in strings.split_lines(skill_body, context.temp_allocator) {
 		t := strings.trim_space(raw_line)
-		if strings.has_prefix(t, "```") {
-			in_fence = !in_fence
+		if !in_fence && (strings.has_prefix(t, "```") || strings.has_prefix(t, "~~~")) {
+			in_fence = true
+			fence_marker = t[:3]
+			fence_is_shell = is_shell_fence_lang(t[3:])
 			continue
 		}
 		if in_fence {
-			if !check_span(t, low_digest) do return false
+			if strings.has_prefix(t, fence_marker) {
+				in_fence = false
+				fence_marker = ""
+				fence_is_shell = false
+				continue
+			}
+			if fence_is_shell {
+				if !check_span(t, low_digest, &saw_cmd) do return false
+			}
 			continue
 		}
 		if t == "" || strings.has_prefix(t, "#") do continue
@@ -4011,9 +4065,11 @@ review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) 
 			if close_rel < 0 do break
 			span := t[start : start + close_rel]
 			pos = start + close_rel + 1
-			if !check_span(span, low_digest) do return false
+			if !check_span(span, low_digest, &saw_cmd) do return false
 		}
 	}
+	// If the skill invokes shell commands, require command/backtick evidence in the digest.
+	if saw_cmd && !has_cmd_section && !has_digest_backtick do return false
 	return true
 }
 
@@ -5114,13 +5170,14 @@ review_path_excluded_default :: proc(cwd, transcript_path: string) -> bool {
 	if cwd == "" && transcript_path == "" do return false
 
 	excl := make([dynamic]string, 0, 8, context.temp_allocator)
+	exact_excl := make([dynamic]string, 0, 4, context.temp_allocator)
 	add_excl :: proc(dst: ^[dynamic]string, raw: string) {
 		p := strings.trim_right(strings.trim_space(raw), "/")
 		if p == "" do return
-		append(dst, p)
+		append(dst, strings.clone(p, context.temp_allocator))
 		if r := fs_real(p); r != "" {
 			rt := strings.trim_right(r, "/")
-			if rt != "" && rt != p do append(dst, rt)
+			if rt != "" && rt != p do append(dst, strings.clone(rt, context.temp_allocator))
 		}
 	}
 
@@ -5135,8 +5192,10 @@ review_path_excluded_default :: proc(cwd, transcript_path: string) -> bool {
 		add_excl(&excl, at)
 	}
 	if hc := home_cwd(); hc != "" {
-		defer delete(hc)
-		add_excl(&excl, hc)
+		// Match home_cwd() by exact equality only so users whose main folder is e.g. ~/code
+		// do not exclude every project checkout under it. Clone into temp_allocator before freeing.
+		add_excl(&exact_excl, hc)
+		delete(hc)
 	}
 	if dd := strings.trim_right(data_dir(context.temp_allocator), "/"); dd != "" {
 		add_excl(&excl, fmt.tprintf("%s/home", dd))
@@ -5147,13 +5206,16 @@ review_path_excluded_default :: proc(cwd, transcript_path: string) -> bool {
 	if ov_dd != "" {
 		add_excl(&excl, fmt.tprintf("%s/home", strings.trim_right(ov_dd, "/")))
 	}
-	if len(excl) == 0 do return false
+	if len(excl) == 0 && len(exact_excl) == 0 do return false
 
-	matches_excl :: proc(path: string, excl: []string) -> bool {
+	matches_excl :: proc(path: string, excl, exact_excl: []string) -> bool {
 		p := strings.trim_right(strings.trim_space(path), "/")
 		if p == "" do return false
 		rp := fs_real(p)
 		if rp != "" do rp = strings.trim_right(rp, "/")
+		for e in exact_excl {
+			if p == e || (rp != "" && rp == e) do return true
+		}
 		for e in excl {
 			if p == e || (len(p) > len(e) && strings.has_prefix(p, e) && p[len(e)] == '/') do return true
 			if rp != "" && (rp == e || (len(rp) > len(e) && strings.has_prefix(rp, e) && rp[len(e)] == '/')) do return true
@@ -5161,7 +5223,7 @@ review_path_excluded_default :: proc(cwd, transcript_path: string) -> bool {
 		return false
 	}
 
-	return matches_excl(cwd, excl[:]) || matches_excl(transcript_path, excl[:])
+	return matches_excl(cwd, excl[:], exact_excl[:]) || matches_excl(transcript_path, excl[:], exact_excl[:])
 }
 
 @(private = "package")
@@ -5314,7 +5376,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 	}
 	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools)
 	review_log_dispatch(sid, out)
-	if out.busy {
+	if out.busy || out.err == REVIEW_NO_MODEL_MSG {
 		review_pending_enqueue(sid, h, c, tr.transcript_path, req_tools)
 	}
 }

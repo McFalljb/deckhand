@@ -15,14 +15,54 @@ package core
 // and thinking suffixes (`:medium`, `:high`), matching case-insensitively on exact id,
 // wildcard glob (`*`), or token-boundary family (`haiku`, `claude-haiku`, `qwen`, `gpt-5`).
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
+import "core:time"
 
 SCOPE_GIT_FILE_MAX :: 4096
 SCOPE_GIT_WALK_MAX :: 64
+SCOPE_CANON_CACHE_CAP :: 256
+SCOPE_CANON_CACHE_TTL :: 30 * time.Second
+
+@(private = "file")
+Scope_Canon_Entry :: struct {
+	value:      string, // heap
+	expires_at: time.Tick,
+}
+
+@(private = "file")
+Scope_Canon_Cache :: struct {
+	mu:      sync.Mutex,
+	entries: map[string]Scope_Canon_Entry, // heap key & value
+}
+
+@(private = "file")
+scope_canon_cache: Scope_Canon_Cache
+
+@(private = "package")
+scope_canon_cache_len :: proc() -> int {
+	sync.lock(&scope_canon_cache.mu)
+	defer sync.unlock(&scope_canon_cache.mu)
+	return len(scope_canon_cache.entries)
+}
+
+// Clears the bounded scope_canonical_project() cache (called on shutdown and test resets).
+scope_canonical_project_cache_reset :: proc() {
+	heap := runtime.heap_allocator()
+	sync.lock(&scope_canon_cache.mu)
+	for k, v in scope_canon_cache.entries {
+		delete(k, heap)
+		delete(v.value, heap)
+	}
+	delete(scope_canon_cache.entries)
+	scope_canon_cache.entries = {}
+	sync.unlock(&scope_canon_cache.mu)
+}
 
 Artifact_Scope :: struct {
 	projects:          []string,
@@ -109,6 +149,65 @@ scope_canonical_project :: proc(path: string, allocator := context.temp_allocato
 		}
 	}
 
+	// Fast bounded 256-entry TTL cache (thread-safe: called from both core thread and sync worker).
+	now := time.tick_now()
+	sync.lock(&scope_canon_cache.mu)
+	if entry, ok := scope_canon_cache.entries[raw]; ok && now._nsec < entry.expires_at._nsec {
+		res := strings.clone(entry.value, allocator)
+		sync.unlock(&scope_canon_cache.mu)
+		return res
+	}
+	sync.unlock(&scope_canon_cache.mu)
+
+	computed := scope_canonical_project_uncached(raw, context.temp_allocator)
+
+	heap := runtime.heap_allocator()
+	exp := time.tick_add(time.tick_now(), SCOPE_CANON_CACHE_TTL)
+	sync.lock(&scope_canon_cache.mu)
+	if scope_canon_cache.entries.allocator.procedure == nil {
+		scope_canon_cache.entries = make(map[string]Scope_Canon_Entry, 64, heap)
+	}
+	if prev, has := scope_canon_cache.entries[raw]; has {
+		delete(prev.value, heap)
+		scope_canon_cache.entries[raw] = Scope_Canon_Entry{
+			value      = strings.clone(computed, heap),
+			expires_at = exp,
+		}
+	} else {
+		if len(scope_canon_cache.entries) >= SCOPE_CANON_CACHE_CAP {
+			// Evict expired entries first; if still at capacity, clear to stay strictly bounded.
+			now2 := time.tick_now()
+			expired := make([dynamic]string, 0, 16, context.temp_allocator)
+			for k, v in scope_canon_cache.entries {
+				if now2._nsec >= v.expires_at._nsec do append(&expired, k)
+			}
+			for k in expired {
+				if v, ok := scope_canon_cache.entries[k]; ok {
+					delete(v.value, heap)
+					delete_key(&scope_canon_cache.entries, k)
+					delete(k, heap)
+				}
+			}
+			if len(scope_canon_cache.entries) >= SCOPE_CANON_CACHE_CAP {
+				for k, v in scope_canon_cache.entries {
+					delete(k, heap)
+					delete(v.value, heap)
+				}
+				clear(&scope_canon_cache.entries)
+			}
+		}
+		scope_canon_cache.entries[strings.clone(raw, heap)] = Scope_Canon_Entry{
+			value      = strings.clone(computed, heap),
+			expires_at = exp,
+		}
+	}
+	sync.unlock(&scope_canon_cache.mu)
+
+	return strings.clone(computed, allocator)
+}
+
+@(private = "file")
+scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_allocator) -> string {
 	base := fs_real(raw)
 	if base == "" {
 		cleaned, _ := filepath.clean(raw, context.temp_allocator)

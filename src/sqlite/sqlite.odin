@@ -24,6 +24,10 @@ DB :: struct {}
 Stmt :: struct {}
 
 OK :: 0
+READONLY :: 8
+IOERR :: 10
+CORRUPT :: 11
+SCHEMA :: 17
 ROW :: 100
 DONE :: 101
 
@@ -50,6 +54,8 @@ foreign lib {
 	open_v2 :: proc(filename: cstring, db: ^^DB, flags: c.int, vfs: cstring) -> c.int ---
 	@(link_name = "sqlite3_close_v2")
 	close_v2 :: proc(db: ^DB) -> c.int ---
+	@(link_name = "sqlite3_errcode")
+	errcode :: proc(db: ^DB) -> c.int ---
 	@(link_name = "sqlite3_errmsg")
 	errmsg :: proc(db: ^DB) -> cstring ---
 	@(link_name = "sqlite3_errstr")
@@ -160,6 +166,41 @@ open_readonly :: proc(path: string) -> (db: ^DB, err: string) {
 	return db, ""
 }
 
+// Opens a Deckhand-owned WAL database at path (absolute) read-only for persistent core-thread
+// queries (sees concurrent WAL commits from background writers without creating the file or taking
+// write locks). Sets DBCONFIG_DEFENSIVE, LIMIT_ATTACHED=0, query_only=ON, busy_timeout, 8 MiB
+// page cache, and mmap_size=0. Close with close.
+open_readonly_wal :: proc(path: string, busy_ms := 50) -> (db: ^DB, err: string) {
+	if len(path) == 0 || path[0] != '/' do return nil, "not an absolute path"
+	if strings.index_byte(path, 0) >= 0 do return nil, "a NUL in the path"
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	rc := open_v2(cpath, &db, OPEN_READONLY | OPEN_NOMUTEX | OPEN_EXRESCODE | OPEN_NOFOLLOW, nil)
+	if rc != OK {
+		err = db != nil ? strings.clone(string(errmsg(db)), context.temp_allocator) : strings.clone(string(errstr(rc)), context.temp_allocator)
+		if db != nil do close_v2(db)
+		return nil, err
+	}
+	if busy_ms > 0 do busy_timeout(db, c.int(busy_ms))
+	limit(db, LIMIT_ATTACHED, 0)
+	if rc = db_config(db, DBCONFIG_DEFENSIVE, c.int(1), (^c.int)(nil)); rc != OK {
+		err = strings.clone(string(errmsg(db)), context.temp_allocator)
+		close_v2(db)
+		return nil, err
+	}
+	for pragma in ([4]string{
+		"PRAGMA trusted_schema=OFF",
+		"PRAGMA query_only=ON",
+		"PRAGMA cache_size=-8000",
+		"PRAGMA mmap_size=0",
+	}) {
+		if perr := exec(db, pragma); perr != "" {
+			close_v2(db)
+			return nil, perr
+		}
+	}
+	return db, ""
+}
+
 // Opens (or creates) a Deckhand-owned database at path (absolute) read-write, with WAL mode,
 // busy_timeout, no ATTACH, and untrusted schema protection. Close with close.
 open_readwrite :: proc(path: string, busy_ms := 5000) -> (db: ^DB, err: string) {
@@ -250,6 +291,16 @@ exec :: proc(db: ^DB, sql: string) -> string {
 begin_immediate :: proc(db: ^DB) -> string {return exec(db, "BEGIN IMMEDIATE")}
 commit :: proc(db: ^DB) -> string {return exec(db, "COMMIT")}
 rollback :: proc(db: ^DB) -> string {return exec(db, "ROLLBACK")}
+
+// Runs SQLite VACUUM on a Deckhand-owned read-write DB (outside any transaction).
+// Temporarily raises LIMIT_ATTACHED to 1 strictly for SQLite's internal VACUUM temp DB and
+// unconditionally restores LIMIT_ATTACHED to 0 before returning.
+vacuum :: proc(db: ^DB) -> string {
+	if db == nil do return "nil database"
+	limit(db, LIMIT_ATTACHED, 1)
+	defer limit(db, LIMIT_ATTACHED, 0)
+	return exec(db, "VACUUM;")
+}
 
 bind_text :: proc(stmt: ^Stmt, i: int, s: string) -> c.int {
 	if len(s) == 0 do return bind_text_c(stmt, c.int(i), "", 0, TRANSIENT)

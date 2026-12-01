@@ -65,7 +65,7 @@ Memory_Rebuild :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "5"
+MEMORY_SCHEMA_VERSION :: "6"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
 MEMORY_DEFAULT_LIMIT :: 10
@@ -73,6 +73,9 @@ MEMORY_MAX_LIMIT :: 50
 MEMORY_MAX_NOTE_BYTES :: 2 * 1024 * 1024
 MEMORY_MAX_TRANSCRIPT_BYTES :: 16 * 1024 * 1024
 MEMORY_MAX_STATS_STREAM_BYTES :: 64 * 1024 * 1024
+MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS :: 90
+MEMORY_TRANSCRIPT_RETENTION_SECS :: i64(MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS) * 86400
+MEMORY_TRANSCRIPT_MAX_CHUNKS :: 200
 MEMORY_CHUNK_MAX_BYTES :: 2000
 MEMORY_MD_CHUNK_LINES :: 36
 MEMORY_EXCERPT_MAX_BYTES :: 600
@@ -380,49 +383,257 @@ ensure_0600_nofollow :: proc(path: string) -> bool {
 	return true
 }
 
+@(private = "file")
+memory_read_schema_version :: proc(db: ^sq.DB) -> string {
+	ver := ""
+	if stmt, perr := sq.prepare(db, "SELECT value FROM meta WHERE key = 'schema_version'"); perr == "" && stmt != nil {
+		if sq.step(stmt) == sq.ROW do ver = sq.column_text(stmt, 0)
+		sq.finalize(stmt)
+	}
+	return ver
+}
+
 @(private = "package")
 memory_open_db :: proc(path: string, from_worker := false) -> (db: ^sq.DB, err: string) {
 	if path == "" do return nil, "data directory is not available"
 	if !ensure_0600_nofollow(path) do return nil, "refused to open memory index database (symlink or inaccessible)"
 	db, err = sq.open_readwrite(path)
 	if err != "" do return nil, err
-	migrated, serr := memory_ensure_schema(db)
+	// Cap WAL growth at 8 MiB on RW connections so long-lived RO handles don't pin an unbounded -wal.
+	_ = sq.exec(db, "PRAGMA journal_size_limit = 8388608;")
+
+	migrated, serr := memory_ensure_schema(db, in_tx = false)
 	if serr != "" {
 		sq.close(db)
 		return nil, serr
 	}
-	if migrated && !from_worker {
-		memory_sync_mark_dirty()
-		if memory_sync_auto_enabled {
-			_ = memory_sync_kick_if_needed(path)
+	if migrated {
+		sync.lock(&memory_sync.mu)
+		memory_sync.rebuild_gen += 1
+		sync.unlock(&memory_sync.mu)
+		if !from_worker {
+			memory_sync_mark_dirty()
+			if memory_sync_auto_enabled {
+				_ = memory_sync_kick_if_needed(path)
+			}
 		}
 	}
 	return db, ""
 }
 
+// Persistent core-thread read-only SQLite handle reused across memory_search, memory_open,
+// memory_recall, session_clusters, policy_check, and memory_has_prior_transcript_match.
 @(private = "file")
-memory_ensure_schema :: proc(db: ^sq.DB) -> (migrated: bool, err: string) {
+Memory_Query_DB :: struct {
+	db:          ^sq.DB,
+	path:        string, // heap
+	dev:         u64,
+	inode:       u64,
+	rebuild_gen: u64,
+}
+
+@(private = "file")
+memory_query_db: Memory_Query_DB
+
+@(private = "package")
+memory_query_db_is_open :: proc() -> bool {
+	return memory_query_db.db != nil
+}
+
+@(private = "package")
+memory_query_db_close :: proc() {
+	heap := runtime.heap_allocator()
+	if memory_query_db.db != nil {
+		sq.close(memory_query_db.db)
+		memory_query_db.db = nil
+	}
+	delete(memory_query_db.path, heap)
+	memory_query_db.path = ""
+	memory_query_db.dev = 0
+	memory_query_db.inode = 0
+	memory_query_db.rebuild_gen = 0
+}
+
+// Invalidates and closes the persistent read-only handle if the last SQLite error was a
+// recoverable schema/IO/corruption error (so the caller can reopen once and retry).
+@(private = "package")
+memory_query_db_invalidate_on_err :: proc(db: ^sq.DB) -> bool {
+	if db == nil do return false
+	rc := int(sq.errcode(db)) & 0xff
+	if rc == sq.SCHEMA || rc == sq.IOERR || rc == sq.CORRUPT {
+		memory_query_db_close()
+		return true
+	}
+	return false
+}
+
+// Returns a borrowed persistent read-only handle to memory-index.db on the core thread.
+// Callers MUST NOT close the returned handle. Automatically reopens if db_path changed,
+// the file inode changed (unlinked/recreated), or a full rebuild/migration completed.
+@(private = "package")
+memory_query_db_get :: proc(path: string, create_if_missing := true) -> (db: ^sq.DB, err: string) {
+	if path == "" do return nil, "data directory is not available"
+
+	sb, ok := memory_lstat(path)
+	if ok {
+		if posix.S_ISLNK(sb.st_mode) || !posix.S_ISREG(sb.st_mode) {
+			memory_query_db_close()
+			return nil, "refused to open memory index database (symlink or inaccessible)"
+		}
+		cur_rgen := memory_sync_rebuild_gen()
+		if memory_query_db.db != nil &&
+			memory_query_db.path == path &&
+			memory_query_db.dev == u64(sb.st_dev) &&
+			memory_query_db.inode == u64(sb.st_ino) &&
+			memory_query_db.rebuild_gen == cur_rgen {
+			return memory_query_db.db, ""
+		}
+	} else {
+		memory_query_db_close()
+		if !create_if_missing do return nil, "memory index database does not exist"
+	}
+
+	memory_query_db_close()
+
+	heap := runtime.heap_allocator()
+	if ok {
+		if ro, ro_err := sq.open_readonly_wal(path); ro_err == "" && ro != nil {
+			ver := ""
+			if st, perr := sq.prepare(ro, "SELECT value FROM meta WHERE key = 'schema_version'"); perr == "" && st != nil {
+				if sq.step(st) == sq.ROW do ver = sq.column_text(st, 0)
+				sq.finalize(st)
+			}
+			if ver == MEMORY_SCHEMA_VERSION {
+				memory_query_db = Memory_Query_DB{
+					db          = ro,
+					path        = strings.clone(path, heap),
+					dev         = u64(sb.st_dev),
+					inode       = u64(sb.st_ino),
+					rebuild_gen = memory_sync_rebuild_gen(),
+				}
+				return ro, ""
+			}
+			sq.close(ro)
+		}
+	}
+
+	if !create_if_missing && !ok {
+		return nil, "memory index database does not exist"
+	}
+
+	// Ensure DB exists and is migrated to MEMORY_SCHEMA_VERSION using a short RW open, then reopen RO.
+	rw, rw_err := memory_open_db(path)
+	if rw_err != "" do return nil, rw_err
+	sq.close(rw)
+
+	sb2, ok2 := memory_lstat(path)
+	if !ok2 || posix.S_ISLNK(sb2.st_mode) || !posix.S_ISREG(sb2.st_mode) {
+		return nil, "memory index database is unavailable"
+	}
+	ro, ro_err := sq.open_readonly_wal(path)
+	if ro_err != "" || ro == nil {
+		return nil, ro_err != "" ? ro_err : "memory index database is unavailable"
+	}
+	memory_query_db = Memory_Query_DB{
+		db          = ro,
+		path        = strings.clone(path, heap),
+		dev         = u64(sb2.st_dev),
+		inode       = u64(sb2.st_ino),
+		rebuild_gen = memory_sync_rebuild_gen(),
+	}
+	return ro, ""
+}
+
+@(private = "file")
+memory_try_vacuum_if_needed :: proc(db: ^sq.DB) {
+	if db == nil do return
+	needs := false
+	if st, perr := sq.prepare(db, "SELECT value FROM meta WHERE key = 'needs_vacuum'"); perr == "" && st != nil {
+		if sq.step(st) == sq.ROW && sq.column_text(st, 0) == "1" {
+			needs = true
+		}
+		sq.finalize(st)
+	}
+	if !needs do return
+	_ = sq.exec(db, "PRAGMA auto_vacuum = INCREMENTAL;")
+	if sq.vacuum(db) == "" {
+		_ = sq.exec(db, "DELETE FROM meta WHERE key = 'needs_vacuum';")
+		_ = sq.exec(db, "PRAGMA wal_checkpoint(TRUNCATE);")
+	}
+}
+
+@(private = "file")
+memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err: string) {
 	// Fast read-only check: when schema is already at MEMORY_SCHEMA_VERSION, return without
 	// taking any write lock so concurrent search/open never wait behind background indexing.
-	ver := ""
-	if stmt, perr := sq.prepare(db, "SELECT value FROM meta WHERE key = 'schema_version'"); perr == "" && stmt != nil {
-		if sq.step(stmt) == sq.ROW do ver = sq.column_text(stmt, 0)
-		sq.finalize(stmt)
-	}
-	if ver == MEMORY_SCHEMA_VERSION do return false, ""
+	cur_ver := memory_read_schema_version(db)
+	if cur_ver == MEMORY_SCHEMA_VERSION do return false, ""
 
+	// On a brand-new empty DB, configure incremental auto_vacuum before the first CREATE TABLE
+	// so it takes effect immediately without needing VACUUM or a write transaction on every open.
+	if !in_tx && cur_ver == "" {
+		_ = sq.exec(db, "PRAGMA auto_vacuum = INCREMENTAL;")
+	}
+
+	prev_ver := ""
+	if !in_tx {
+		if berr := sq.begin_immediate(db); berr != "" do return false, berr
+		ok_tx := false
+		defer if !ok_tx do sq.rollback(db)
+
+		// Re-check inside BEGIN IMMEDIATE so concurrent openers serialize cleanly and the
+		// second opener no-ops if the first already migrated to MEMORY_SCHEMA_VERSION.
+		prev_ver = memory_read_schema_version(db)
+		if prev_ver == MEMORY_SCHEMA_VERSION {
+			if cerr := sq.commit(db); cerr != "" do return false, cerr
+			ok_tx = true
+			return false, ""
+		}
+
+		if derr := memory_create_v6_schema(db, prev_ver); derr != "" do return false, derr
+		if prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION {
+			if verr := sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('needs_vacuum', '1');"); verr != "" {
+				return false, verr
+			}
+		}
+		if cerr := sq.commit(db); cerr != "" do return false, cerr
+		ok_tx = true
+	} else {
+		prev_ver = memory_read_schema_version(db)
+		if prev_ver == MEMORY_SCHEMA_VERSION do return false, ""
+		if derr := memory_create_v6_schema(db, prev_ver); derr != "" do return false, derr
+		if prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION {
+			if verr := sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('needs_vacuum', '1');"); verr != "" {
+				return false, verr
+			}
+		}
+	}
+
+	// On in-place schema upgrade (e.g. v5 -> v6), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
+	// outside the transaction. Because all tables were just dropped and recreated empty, VACUUM
+	// completes in milliseconds, safely reclaims disk space on the existing inode using SQLite's
+	// own locking, and activates incremental auto-vacuum. If busy, `needs_vacuum` retries on sync.
+	if !in_tx && prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION {
+		memory_try_vacuum_if_needed(db)
+	}
+
+	return true, ""
+}
+
+@(private = "file")
+memory_create_v6_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 	if cerr := sq.exec(db, `
 		CREATE TABLE IF NOT EXISTS meta (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
 		);
-	`); cerr != "" do return false, cerr
+	`); cerr != "" do return cerr
 
-	if ver != "" && ver != MEMORY_SCHEMA_VERSION {
-		if derr := memory_drop_tables(db); derr != "" do return false, derr
+	if prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION {
+		if derr := memory_drop_tables(db); derr != "" do return derr
 	}
 
-	if cerr := sq.exec(db, `
+	return sq.exec(db, `
 		CREATE TABLE IF NOT EXISTS sources (
 			path TEXT PRIMARY KEY,
 			kind TEXT NOT NULL,
@@ -453,10 +664,19 @@ memory_ensure_schema :: proc(db: ^sq.DB) -> (migrated: bool, err: string) {
 		);
 		CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source_path, start_pos);
 		CREATE INDEX IF NOT EXISTS idx_chunks_scope ON chunks(kind, harness, account_id, project_path, date);
-		CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+		CREATE VIRTUAL TABLE IF NOT EXISTS curated_fts USING fts5(
 			title,
 			body,
-			tokenize='porter unicode61'
+			content='chunks',
+			content_rowid='rowid',
+			tokenize='porter unicode61 remove_diacritics 2'
+		);
+		CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(
+			title,
+			body,
+			content='',
+			contentless_delete=1,
+			tokenize='porter unicode61 remove_diacritics 2'
 		);
 		CREATE TABLE IF NOT EXISTS session_stats (
 			source_path TEXT PRIMARY KEY,
@@ -475,15 +695,17 @@ memory_ensure_schema :: proc(db: ^sq.DB) -> (migrated: bool, err: string) {
 			papercut_count INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE INDEX IF NOT EXISTS idx_session_stats_scope ON session_stats(harness, account_id, project_root, model, date_ts);
+		CREATE INDEX IF NOT EXISTS idx_session_stats_date_harness ON session_stats(date_ts, harness, project_root, model);
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '` + MEMORY_SCHEMA_VERSION + `');
-	`); cerr != "" do return false, cerr
-	return true, ""
+	`)
 }
 
 @(private = "file")
 memory_drop_tables :: proc(db: ^sq.DB) -> string {
 	return sq.exec(db, `
 		DROP TABLE IF EXISTS chunks_fts;
+		DROP TABLE IF EXISTS curated_fts;
+		DROP TABLE IF EXISTS transcript_fts;
 		DROP TABLE IF EXISTS chunks;
 		DROP TABLE IF EXISTS sources;
 		DROP TABLE IF EXISTS session_stats;
@@ -1209,28 +1431,34 @@ Memory_Sync_Stats :: struct {
 
 @(private = "file")
 Memory_Write_Stmts :: struct {
-	del_fts:   ^sq.Stmt,
-	del_chk:   ^sq.Stmt,
-	del_src:   ^sq.Stmt,
-	del_stats: ^sq.Stmt,
-	ins_src:   ^sq.Stmt,
-	ins_chk:   ^sq.Stmt,
-	ins_fts:   ^sq.Stmt,
-	ins_stats: ^sq.Stmt,
+	del_curated_fts:    ^sq.Stmt,
+	del_transcript_fts: ^sq.Stmt,
+	del_chk:            ^sq.Stmt,
+	del_src:            ^sq.Stmt,
+	del_stats:          ^sq.Stmt,
+	ins_src:            ^sq.Stmt,
+	ins_chk:            ^sq.Stmt,
+	ins_curated_fts:    ^sq.Stmt,
+	ins_transcript_fts: ^sq.Stmt,
+	ins_stats:          ^sq.Stmt,
 }
 
 @(private = "file")
 memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: string) {
-	e1, e2, e3, e4, e5, e6, e7, e8: string
-	s.del_fts, e1 = sq.prepare_any(db, "DELETE FROM chunks_fts WHERE rowid IN (SELECT rowid FROM chunks WHERE source_path = ?1)")
-	s.del_chk, e2 = sq.prepare_any(db, "DELETE FROM chunks WHERE source_path = ?1")
-	s.del_src, e3 = sq.prepare_any(db, "DELETE FROM sources WHERE path = ?1")
-	s.del_stats, e4 = sq.prepare_any(db, "DELETE FROM session_stats WHERE source_path = ?1")
-	s.ins_src, e5 = sq.prepare_any(db, "INSERT OR REPLACE INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")
-	s.ins_chk, e6 = sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
-	s.ins_fts, e7 = sq.prepare_any(db, "INSERT INTO chunks_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
-	s.ins_stats, e8 = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, harness, account_id, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)")
-	for e in ([8]string{e1, e2, e3, e4, e5, e6, e7, e8}) {
+	e1, e2, e3, e4, e5, e6, e7, e8, e9, e10: string
+	// External-content FTS5 delete command MUST run BEFORE deleting from chunks.
+	s.del_curated_fts, e1 = sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
+	// Contentless-delete FTS5 (content='', contentless_delete=1) supports direct DELETE by rowid.
+	s.del_transcript_fts, e2 = sq.prepare_any(db, "DELETE FROM transcript_fts WHERE rowid IN (SELECT rowid FROM chunks WHERE source_path = ?1 AND kind = 'transcript')")
+	s.del_chk, e3 = sq.prepare_any(db, "DELETE FROM chunks WHERE source_path = ?1")
+	s.del_src, e4 = sq.prepare_any(db, "DELETE FROM sources WHERE path = ?1")
+	s.del_stats, e5 = sq.prepare_any(db, "DELETE FROM session_stats WHERE source_path = ?1")
+	s.ins_src, e6 = sq.prepare_any(db, "INSERT OR REPLACE INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")
+	s.ins_chk, e7 = sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
+	s.ins_curated_fts, e8 = sq.prepare_any(db, "INSERT INTO curated_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
+	s.ins_transcript_fts, e9 = sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
+	s.ins_stats, e10 = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, harness, account_id, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)")
+	for e in ([10]string{e1, e2, e3, e4, e5, e6, e7, e8, e9, e10}) {
 		if e != "" {
 			memory_finalize_write_stmts(&s)
 			return {}, e
@@ -1241,19 +1469,22 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 
 @(private = "file")
 memory_finalize_write_stmts :: proc(s: ^Memory_Write_Stmts) {
-	if s.del_fts != nil { sq.finalize(s.del_fts); s.del_fts = nil }
+	if s.del_curated_fts != nil { sq.finalize(s.del_curated_fts); s.del_curated_fts = nil }
+	if s.del_transcript_fts != nil { sq.finalize(s.del_transcript_fts); s.del_transcript_fts = nil }
 	if s.del_chk != nil { sq.finalize(s.del_chk); s.del_chk = nil }
 	if s.del_src != nil { sq.finalize(s.del_src); s.del_src = nil }
 	if s.del_stats != nil { sq.finalize(s.del_stats); s.del_stats = nil }
 	if s.ins_src != nil { sq.finalize(s.ins_src); s.ins_src = nil }
 	if s.ins_chk != nil { sq.finalize(s.ins_chk); s.ins_chk = nil }
-	if s.ins_fts != nil { sq.finalize(s.ins_fts); s.ins_fts = nil }
+	if s.ins_curated_fts != nil { sq.finalize(s.ins_curated_fts); s.ins_curated_fts = nil }
+	if s.ins_transcript_fts != nil { sq.finalize(s.ins_transcript_fts); s.ins_transcript_fts = nil }
 	if s.ins_stats != nil { sq.finalize(s.ins_stats); s.ins_stats = nil }
 }
 
 @(private = "file")
 memory_remove_source :: proc(s: ^Memory_Write_Stmts, p: string) {
-	sq.reset(s.del_fts); sq.clear_bindings(s.del_fts); sq.bind_text(s.del_fts, 1, p); sq.step(s.del_fts)
+	sq.reset(s.del_curated_fts); sq.clear_bindings(s.del_curated_fts); sq.bind_text(s.del_curated_fts, 1, p); sq.step(s.del_curated_fts)
+	sq.reset(s.del_transcript_fts); sq.clear_bindings(s.del_transcript_fts); sq.bind_text(s.del_transcript_fts, 1, p); sq.step(s.del_transcript_fts)
 	sq.reset(s.del_chk); sq.clear_bindings(s.del_chk); sq.bind_text(s.del_chk, 1, p); sq.step(s.del_chk)
 	sq.reset(s.del_src); sq.clear_bindings(s.del_src); sq.bind_text(s.del_src, 1, p); sq.step(s.del_src)
 	sq.reset(s.del_stats); sq.clear_bindings(s.del_stats); sq.bind_text(s.del_stats, 1, p); sq.step(s.del_stats)
@@ -1327,27 +1558,40 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 		sq.step(stmts.ins_stats)
 	}
 
-	for ch in chunks {
-		sq.reset(stmts.ins_chk); sq.clear_bindings(stmts.ins_chk)
-		sq.bind_text(stmts.ins_chk, 1, ch.chunk_id)
-		sq.bind_text(stmts.ins_chk, 2, src.path)
-		sq.bind_text(stmts.ins_chk, 3, src.kind)
-		sq.bind_text(stmts.ins_chk, 4, src.harness)
-		sq.bind_text(stmts.ins_chk, 5, src.account_id)
-		sq.bind_text(stmts.ins_chk, 6, src.account_label)
-		sq.bind_text(stmts.ins_chk, 7, proj_path)
-		sq.bind_text(stmts.ins_chk, 8, ch.date)
-		sq.bind_text(stmts.ins_chk, 9, ch.title)
-		sq.bind_int64(stmts.ins_chk, 10, i64(ch.start_pos))
-		sq.bind_int64(stmts.ins_chk, 11, i64(ch.end_pos))
-		sq.bind_text(stmts.ins_chk, 12, ch.body)
-		if sq.step(stmts.ins_chk) != sq.DONE do continue
-		rid := sq.last_insert_rowid(db)
-		sq.reset(stmts.ins_fts); sq.clear_bindings(stmts.ins_fts)
-		sq.bind_int64(stmts.ins_fts, 1, rid)
-		sq.bind_text(stmts.ins_fts, 2, ch.title)
-		sq.bind_text(stmts.ins_fts, 3, ch.body)
-		sq.step(stmts.ins_fts)
+	// Transcript FTS age retention: transcripts older than MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS
+	// still populate session_stats (kept forever for clustering/metrics) and sources, but insert
+	// 0 chunks into chunks / transcript_fts.
+	skip_fts_chunks := false
+	if src.kind == "transcript" && stats_row.valid && stats_row.date_ts > 0 && now_s > MEMORY_TRANSCRIPT_RETENTION_SECS {
+		if now_s - stats_row.date_ts > MEMORY_TRANSCRIPT_RETENTION_SECS {
+			skip_fts_chunks = true
+		}
+	}
+
+	if !skip_fts_chunks {
+		fts_stmt := src.kind == "transcript" ? stmts.ins_transcript_fts : stmts.ins_curated_fts
+		for ch in chunks {
+			sq.reset(stmts.ins_chk); sq.clear_bindings(stmts.ins_chk)
+			sq.bind_text(stmts.ins_chk, 1, ch.chunk_id)
+			sq.bind_text(stmts.ins_chk, 2, src.path)
+			sq.bind_text(stmts.ins_chk, 3, src.kind)
+			sq.bind_text(stmts.ins_chk, 4, src.harness)
+			sq.bind_text(stmts.ins_chk, 5, src.account_id)
+			sq.bind_text(stmts.ins_chk, 6, src.account_label)
+			sq.bind_text(stmts.ins_chk, 7, proj_path)
+			sq.bind_text(stmts.ins_chk, 8, ch.date)
+			sq.bind_text(stmts.ins_chk, 9, ch.title)
+			sq.bind_int64(stmts.ins_chk, 10, i64(ch.start_pos))
+			sq.bind_int64(stmts.ins_chk, 11, i64(ch.end_pos))
+			sq.bind_text(stmts.ins_chk, 12, ch.body)
+			if sq.step(stmts.ins_chk) != sq.DONE do continue
+			rid := sq.last_insert_rowid(db)
+			sq.reset(fts_stmt); sq.clear_bindings(fts_stmt)
+			sq.bind_int64(fts_stmt, 1, rid)
+			sq.bind_text(fts_stmt, 2, ch.title)
+			sq.bind_text(fts_stmt, 3, ch.body)
+			sq.step(fts_stmt)
+		}
 	}
 	return true
 }
@@ -1553,6 +1797,7 @@ Memory_Sync_State :: struct {
 	active_gen:             u64,
 	pending_gen:            u64,
 	completed_gen:          u64,
+	rebuild_gen:            u64,
 	waiters:                [dynamic]Memory_Rebuild_Waiter, // heap
 	completed:              [dynamic]Memory_Rebuild_Done,   // heap
 }
@@ -1626,6 +1871,9 @@ memory_sync_shutdown :: proc() {
 		}
 	}
 	delete(waiters)
+	memory_query_db_close()
+	memory_project_label_cache_reset()
+	scope_canonical_project_cache_reset()
 }
 
 // Resets sync state between tests (shuts down and waits for any active worker first).
@@ -1647,6 +1895,7 @@ memory_sync_reset :: proc() {
 	memory_sync.active_gen = 0
 	memory_sync.pending_gen = 0
 	memory_sync.completed_gen = 0
+	memory_sync.rebuild_gen = 0
 	delete(memory_sync.last_db_path, heap)
 	memory_sync.last_db_path = ""
 	delete(memory_sync.last_err, heap)
@@ -1677,12 +1926,77 @@ memory_sync_enable_auto :: proc() {
 	}
 }
 
+// Prunes transcript chunks + transcript_fts entries whose session_stats.date_ts has aged past
+// MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS, leaving sources and session_stats intact so clustering
+// keeps full history and incremental sync does not re-index the expired transcripts.
+@(private = "package")
+memory_prune_expired_transcript_chunks :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: int, err: string) {
+	if db == nil || now_unix <= MEMORY_TRANSCRIPT_RETENTION_SECS do return 0, ""
+	cutoff := now_unix - MEMORY_TRANSCRIPT_RETENTION_SECS
+
+	// Fast read-only probe so we don't take a write lock when nothing has expired.
+	has_expired := false
+	if probe, perr := sq.prepare(db, `
+		SELECT 1
+		FROM chunks c
+		JOIN session_stats s ON s.source_path = c.source_path
+		WHERE c.kind = 'transcript' AND s.date_ts > 0 AND s.date_ts < ?1
+		LIMIT 1
+	`); perr == "" && probe != nil {
+		sq.bind_int64(probe, 1, cutoff)
+		has_expired = sq.step(probe) == sq.ROW
+		sq.finalize(probe)
+	}
+	if !has_expired do return 0, ""
+
+	if berr := sq.begin_immediate(db); berr != "" do return 0, berr
+	ok_tx := false
+	defer if !ok_tx do sq.rollback(db)
+
+	rowids := make([dynamic]i64, context.temp_allocator)
+	sel, serr := sq.prepare(db, `
+		SELECT c.rowid
+		FROM chunks c
+		JOIN session_stats s ON s.source_path = c.source_path
+		WHERE c.kind = 'transcript' AND s.date_ts > 0 AND s.date_ts < ?1
+	`)
+	if serr != "" || sel == nil do return 0, serr
+	sq.bind_int64(sel, 1, cutoff)
+	for sq.step(sel) == sq.ROW {
+		append(&rowids, sq.column_int64(sel, 0))
+	}
+	sq.finalize(sel)
+
+	if len(rowids) > 0 {
+		del_fts, e1 := sq.prepare_any(db, "DELETE FROM transcript_fts WHERE rowid = ?1")
+		if e1 != "" || del_fts == nil do return 0, e1
+		defer sq.finalize(del_fts)
+		del_chk, e2 := sq.prepare_any(db, "DELETE FROM chunks WHERE rowid = ?1")
+		if e2 != "" || del_chk == nil do return 0, e2
+		defer sq.finalize(del_chk)
+
+		for rid in rowids {
+			sq.reset(del_fts); sq.clear_bindings(del_fts); sq.bind_int64(del_fts, 1, rid)
+			if sq.step(del_fts) != sq.DONE do return 0, "failed deleting expired transcript_fts row"
+			sq.reset(del_chk); sq.clear_bindings(del_chk); sq.bind_int64(del_chk, 1, rid)
+			if sq.step(del_chk) != sq.DONE do return 0, "failed deleting expired chunk row"
+		}
+		pruned = len(rowids)
+	}
+
+	if cerr := sq.commit(db); cerr != "" do return 0, cerr
+	ok_tx = true
+	return pruned, ""
+}
+
 @(private = "package")
 memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats, err: string) {
 	t0 := time.tick_now()
 	db, oerr := memory_open_db(job.db_path, from_worker = true)
 	if oerr != "" do return stats, oerr
 	defer sq.close(db)
+
+	memory_try_vacuum_if_needed(db)
 
 	if job.full {
 		// Drop and recreate tables atomically inside a transaction so concurrent readers
@@ -1691,9 +2005,12 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		ok_tx := false
 		defer if !ok_tx do sq.rollback(db)
 		if derr := memory_drop_tables(db); derr != "" do return stats, derr
-		if _, serr := memory_ensure_schema(db); serr != "" do return stats, serr
+		if _, serr := memory_ensure_schema(db, in_tx = true); serr != "" do return stats, serr
 		if cerr := sq.commit(db); cerr != "" do return stats, cerr
 		ok_tx = true
+		sync.lock(&memory_sync.mu)
+		memory_sync.rebuild_gen += 1
+		sync.unlock(&memory_sync.mu)
 	}
 
 	Prev :: struct {
@@ -1783,6 +2100,18 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			if cerr := sq.commit(db); cerr != "" do return stats, cerr
 			ok_tx = true
 		}
+	}
+
+	pruned := 0
+	if !memory_sync_stopping() {
+		now_prune := time.time_to_unix(time.now())
+		pruned_n, perr := memory_prune_expired_transcript_chunks(db, now_prune)
+		if perr == "" do pruned = pruned_n
+	}
+
+	if (len(to_remove) > 0 || stats.indexed > 0 || pruned > 0 || job.full) && !memory_sync_stopping() {
+		_ = sq.exec(db, "PRAGMA incremental_vacuum(200);")
+		_ = sq.exec(db, "PRAGMA wal_checkpoint(TRUNCATE);")
 	}
 
 	if st, perr := sq.prepare(db, "SELECT count(*) FROM sources"); perr == "" && st != nil {
@@ -2082,6 +2411,14 @@ memory_sync_completed_gen :: proc() -> u64 {
 	return memory_sync.completed_gen
 }
 
+// Monotonic counter incremented on full rebuild or schema migration so persistent RO handles reopen.
+@(private = "file")
+memory_sync_rebuild_gen :: proc() -> u64 {
+	sync.lock(&memory_sync.mu)
+	defer sync.unlock(&memory_sync.mu)
+	return memory_sync.rebuild_gen
+}
+
 // Returns a snapshot of the background memory sync running flag and last known stats (zero disk I/O).
 memory_sync_stats_snapshot :: proc() -> (indexing: bool, stats: Memory_Sync_Stats, has_stats: bool) {
 	sync.lock(&memory_sync.mu)
@@ -2103,12 +2440,19 @@ memory_index_stats_read :: proc() -> (indexing: bool, docs, chunks: int, db_byte
 	if fi, serr := os.stat(db_path, context.temp_allocator); serr == nil {
 		db_bytes = fi.size
 	}
-	db, oerr := memory_open_db(db_path)
+	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
 	if oerr != "" do return snap_indexing, 0, 0, db_bytes
-	defer sq.close(db)
 	if st, perr := sq.prepare(db, "SELECT count(*) FROM sources"); perr == "" && st != nil {
 		if sq.step(st) == sq.ROW do docs = int(sq.column_int64(st, 0))
 		sq.finalize(st)
+	} else if memory_query_db_invalidate_on_err(db) {
+		db2, e2 := memory_query_db_get(db_path, create_if_missing = false)
+		if e2 != "" || db2 == nil do return snap_indexing, 0, 0, db_bytes
+		db = db2
+		if st2, pe2 := sq.prepare(db, "SELECT count(*) FROM sources"); pe2 == "" && st2 != nil {
+			if sq.step(st2) == sq.ROW do docs = int(sq.column_int64(st2, 0))
+			sq.finalize(st2)
+		}
 	}
 	if st, perr := sq.prepare(db, "SELECT count(*) FROM chunks"); perr == "" && st != nil {
 		if sq.step(st) == sq.ROW do chunks = int(sq.column_int64(st, 0))
@@ -2547,25 +2891,101 @@ memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, r
 	return false
 }
 
+@(private = "file")
+Memory_Project_Label_Cache :: struct {
+	valid:  bool,
+	count:  int,
+	sig:    u64,
+	labels: map[string]string, // heap-owned path -> heap-owned sanitized label
+}
+
+@(private = "file")
+memory_project_label_cache: Memory_Project_Label_Cache
+
+@(private = "package")
+memory_project_label_cache_valid :: proc() -> bool {
+	return memory_project_label_cache.valid
+}
+
+@(private = "package")
+memory_project_label_cache_reset :: proc() {
+	heap := runtime.heap_allocator()
+	for k, v in memory_project_label_cache.labels {
+		delete(k, heap)
+		delete(v, heap)
+	}
+	delete(memory_project_label_cache.labels)
+	memory_project_label_cache = {}
+}
+
+@(private = "file")
+memory_projects_signature :: proc() -> (count: int, sig: u64) {
+	count = len(state.projects)
+	h: u64 = 14695981039346656037 // FNV-1a 64-bit offset basis
+	fnv_bytes :: proc(h: u64, data: []u8) -> u64 {
+		x := h
+		for b in data {
+			x ~= u64(b)
+			x *= 1099511628211
+		}
+		return x
+	}
+	fnv_u64 :: proc(h, v: u64) -> u64 {
+		val := v
+		buf := transmute([8]u8)val
+		return fnv_bytes(h, buf[:])
+	}
+	sep := [1]u8{0}
+	for p in state.projects {
+		h = fnv_u64(h, p.id)
+		h = fnv_u64(h, p.machine)
+		h = fnv_bytes(h, transmute([]u8)p.cwd)
+		h = fnv_bytes(h, sep[:])
+		h = fnv_bytes(h, transmute([]u8)p.name)
+		h = fnv_bytes(h, sep[:])
+		h = fnv_bytes(h, transmute([]u8)p.label)
+		h = fnv_bytes(h, sep[:])
+	}
+	return count, h
+}
+
 @(private = "package")
 memory_project_label :: proc(project_path: string) -> string {
 	if project_path == "" do return ""
-	raw := ""
-	for p in state.projects {
-		rp := fs_real(p.cwd)
-		if p.cwd == project_path || (rp != "" && rp == project_path) {
-			if p.name != "" {
-				raw = p.name
-				break
+	count, sig := memory_projects_signature()
+	if !memory_project_label_cache.valid || memory_project_label_cache.count != count || memory_project_label_cache.sig != sig {
+		heap := runtime.heap_allocator()
+		for k, v in memory_project_label_cache.labels {
+			delete(k, heap)
+			delete(v, heap)
+		}
+		if memory_project_label_cache.labels.allocator.procedure == nil {
+			memory_project_label_cache.labels = make(map[string]string, max(16, count * 2), heap)
+		} else {
+			clear(&memory_project_label_cache.labels)
+		}
+		for p in state.projects {
+			raw := p.name != "" ? p.name : p.label
+			if raw == "" do continue
+			san := memory_sanitize_title(raw, context.temp_allocator)
+			if p.cwd != "" && !(p.cwd in memory_project_label_cache.labels) {
+				memory_project_label_cache.labels[strings.clone(p.cwd, heap)] = strings.clone(san, heap)
 			}
-			if p.label != "" {
-				raw = p.label
-				break
+			if p.cwd != "" {
+				rp := fs_real(p.cwd)
+				if rp != "" && rp != p.cwd && !(rp in memory_project_label_cache.labels) {
+					memory_project_label_cache.labels[strings.clone(rp, heap)] = strings.clone(san, heap)
+				}
 			}
 		}
+		memory_project_label_cache.valid = true
+		memory_project_label_cache.count = count
+		memory_project_label_cache.sig = sig
 	}
-	if raw == "" do raw = filepath.base(project_path)
-	return memory_sanitize_title(raw)
+	if val, ok := memory_project_label_cache.labels[project_path]; ok {
+		return strings.clone(val, context.temp_allocator)
+	}
+	return memory_sanitize_title(filepath.base(project_path))
 }
 
 // ---- command handlers ----
@@ -2589,9 +3009,8 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 	if len(tokens) == 0 do return fail("query has no searchable terms"), false
 
 	db_path := memory_db_path()
-	db, oerr := memory_open_db(db_path)
+	db, oerr := memory_query_db_get(db_path)
 	if oerr != "" do return fail(oerr), false
-	defer sq.close(db)
 
 	// Kick background sync worker if needed without blocking the main thread.
 	indexing := memory_sync_kick_if_needed(db_path)
@@ -2610,16 +3029,16 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		end_pos:       int,
 	}
 
-	run_query :: proc(db: ^sq.DB, fts_expr: string, c: Memory_Search, sc: Memory_Scope, limit: int) -> ([]Hit, string) {
+	run_table_query :: proc(db: ^sq.DB, fts_table, fts_expr: string, c: Memory_Search, sc: Memory_Scope, limit: int, out: ^[dynamic]Hit) -> string {
 		sb := strings.builder_make(context.temp_allocator)
-		strings.write_string(&sb, `
-			SELECT c.chunk_id, c.kind, c.harness, bm25(chunks_fts, 2.0, 1.0) AS score,
+		fmt.sbprintf(&sb, `
+			SELECT c.chunk_id, c.kind, c.harness, bm25(%s, 2.0, 1.0) AS score,
 			       c.date, c.project_path, c.account_label, c.title, c.body,
 			       c.start_pos, c.end_pos
-			FROM chunks_fts
-			JOIN chunks c ON c.rowid = chunks_fts.rowid
-			WHERE chunks_fts MATCH ?1
-		`)
+			FROM %s
+			JOIN chunks c ON c.rowid = %s.rowid
+			WHERE %s MATCH ?1
+		`, fts_table, fts_table, fts_table, fts_table)
 
 		binds := make([dynamic]string, context.temp_allocator)
 		append(&binds, fts_expr)
@@ -2692,20 +3111,19 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		fmt.sbprintf(&sb, " ORDER BY score ASC, c.date DESC LIMIT %d", limit)
 
 		stmt, perr := sq.prepare(db, strings.to_string(sb))
-		if perr != "" || stmt == nil do return nil, perr
+		if perr != "" || stmt == nil do return perr
 		defer sq.finalize(stmt)
 
 		for val, i in binds {
 			sq.bind_text(stmt, i + 1, val)
 		}
 
-		hits := make([dynamic]Hit, context.temp_allocator)
 		for sq.step(stmt) == sq.ROW {
 			body := sq.column_text(stmt, 8)
 			if len(body) > MEMORY_EXCERPT_MAX_BYTES {
 				body = fmt.tprintf("%s…", cut_utf8(body, MEMORY_EXCERPT_MAX_BYTES))
 			}
-			append(&hits, Hit{
+			append(out, Hit{
 				id            = sq.column_text(stmt, 0),
 				kind          = sq.column_text(stmt, 1),
 				harness       = sq.column_text(stmt, 2),
@@ -2719,11 +3137,74 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 				end_pos       = int(sq.column_int64(stmt, 10)),
 			})
 		}
+		return ""
+	}
+
+	run_query :: proc(db: ^sq.DB, fts_expr: string, c: Memory_Search, sc: Memory_Scope, limit: int) -> ([]Hit, string) {
+		use_curated := c.kind != "transcript" && c.harness == ""
+		use_transcript := c.kind == "" || c.kind == "transcript"
+		if use_curated && use_transcript {
+			curated_hits := make([dynamic]Hit, context.temp_allocator)
+			if err := run_table_query(db, "curated_fts", fts_expr, c, sc, limit, &curated_hits); err != "" {
+				return nil, err
+			}
+			transcript_hits := make([dynamic]Hit, context.temp_allocator)
+			if err := run_table_query(db, "transcript_fts", fts_expr, c, sc, limit, &transcript_hits); err != "" {
+				return nil, err
+			}
+			// Raw BM25 scores from two separate FTS5 tables with very different corpus sizes are
+			// uncalibrated (small curated_fts can clamp IDF ~ 0). Merge via Reciprocal Rank Fusion
+			// (k = 60), breaking equal-rank ties in favor of curated notes, then date DESC, then id ASC.
+			Ranked_Hit :: struct {
+				hit:        Hit,
+				rrf:        f64,
+				is_curated: bool,
+			}
+			merged := make([dynamic]Ranked_Hit, 0, len(curated_hits) + len(transcript_hits), context.temp_allocator)
+			for h, rank in curated_hits {
+				append(&merged, Ranked_Hit{hit = h, rrf = 1.0 / (60.0 + f64(rank + 1)), is_curated = true})
+			}
+			for h, rank in transcript_hits {
+				append(&merged, Ranked_Hit{hit = h, rrf = 1.0 / (60.0 + f64(rank + 1)), is_curated = false})
+			}
+			if len(merged) > 1 {
+				slice.sort_by(merged[:], proc(a, b: Ranked_Hit) -> bool {
+					if a.rrf != b.rrf do return a.rrf > b.rrf
+					if a.is_curated != b.is_curated do return a.is_curated
+					if a.hit.date != b.hit.date do return a.hit.date > b.hit.date
+					return a.hit.id < b.hit.id
+				})
+			}
+			n := min(len(merged), limit)
+			hits := make([dynamic]Hit, 0, n, context.temp_allocator)
+			for i in 0 ..< n {
+				append(&hits, merged[i].hit)
+			}
+			return hits[:], ""
+		}
+
+		hits := make([dynamic]Hit, context.temp_allocator)
+		if use_curated {
+			if err := run_table_query(db, "curated_fts", fts_expr, c, sc, limit, &hits); err != "" {
+				return nil, err
+			}
+		}
+		if use_transcript {
+			if err := run_table_query(db, "transcript_fts", fts_expr, c, sc, limit, &hits); err != "" {
+				return nil, err
+			}
+		}
 		return hits[:], ""
 	}
 
 	expr_and := memory_fts_expr(tokens, use_or = false)
 	hits, qerr := run_query(db, expr_and, c, sc, limit)
+	if qerr != "" && memory_query_db_invalidate_on_err(db) {
+		if db2, e2 := memory_query_db_get(db_path); e2 == "" {
+			db = db2
+			hits, qerr = run_query(db, expr_and, c, sc, limit)
+		}
+	}
 	if qerr != "" do return fail(qerr), false
 	if len(hits) == 0 && len(tokens) > 1 {
 		expr_or := memory_fts_expr(tokens, use_or = true)
@@ -2777,9 +3258,8 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	if id == "" do return fail("id is empty"), false
 
 	db_path := memory_db_path()
-	db, oerr := memory_open_db(db_path)
+	db, oerr := memory_query_db_get(db_path)
 	if oerr != "" do return fail(oerr), false
-	defer sq.close(db)
 
 	open_fail :: proc(caller: Caller, t0: time.Tick) -> (Result, bool) {
 		lat_ms := i64(time.duration_milliseconds(time.tick_since(t0)))
@@ -2886,7 +3366,7 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	cur_stamp := stamp_of_stat(&sb)
 	stamp_matches := cur_stamp.mtime == row.mtime_ns && cur_stamp.size == row.size && cur_stamp.inode == row.inode
 	if !stamp_matches {
-		// End the read snapshot before taking a short write transaction to refresh this ONE source.
+		// End the read snapshot before opening a short-lived RW handle to refresh this ONE source.
 		sq.commit(db)
 		in_read_tx = false
 
@@ -2894,53 +3374,61 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		// busy timeout (150ms) so the main thread never stalls behind a worker batch. Fail closed
 		// on ANY refresh error — never fall through to returning the known-stale row.
 		memory_sync_mark_dirty()
-		sq.busy_timeout(db, 150)
-		if berr := sq.begin_immediate(db); berr != "" {
-			return open_fail(caller, t0)
-		}
-		ok_tx := false
-		defer if !ok_tx do sq.rollback(db)
-		stmts, perr := memory_prepare_write_stmts(db)
-		if perr != "" do return open_fail(caller, t0)
-		defer memory_finalize_write_stmts(&stmts)
+		{
+			rw_db, rw_err := memory_open_db(db_path)
+			if rw_err != "" do return open_fail(caller, t0)
+			defer sq.close(rw_db)
+			sq.busy_timeout(rw_db, 150)
+			if berr := sq.begin_immediate(rw_db); berr != "" {
+				return open_fail(caller, t0)
+			}
+			ok_tx := false
+			defer if !ok_tx do sq.rollback(rw_db)
+			stmts, perr := memory_prepare_write_stmts(rw_db)
+			if perr != "" do return open_fail(caller, t0)
+			defer memory_finalize_write_stmts(&stmts)
 
-		scratch: virtual.Arena
-		_ = virtual.arena_init_growing(&scratch)
-		defer virtual.arena_destroy(&scratch)
-		src := Memory_Source{
-			path          = row.source_path,
-			root_real     = expect_root_real,
-			kind          = row.kind,
-			harness       = row.harness,
-			account_id    = row.account_id,
-			account_label = row.account_label,
-			rel_title     = rel_title,
-			mtime_ns      = cur_stamp.mtime,
-			size          = cur_stamp.size,
-			inode         = cur_stamp.inode,
-		}
-		// Never stream-scan oversized transcripts (> memory_max_transcript_bytes) on the main thread.
-		if row.kind == "transcript" && cur_stamp.size > memory_max_transcript_bytes {
-			return open_fail(caller, t0)
-		}
-		// For transcripts, snapshot sign-in credential inodes on the main thread so hardlinks
-		// to auth.json are refused without credential_path rejecting ~/.codex/sessions/.
-		indexed_ok := false
-		if row.kind == "transcript" {
-			cids := credential_ids()
-			indexed_ok = memory_index_one(db, &stmts, src, time.time_to_unix(time.now()), &scratch, has_cred_snapshot = true, cred_ids = cids)
-		} else {
-			indexed_ok = memory_index_one(db, &stmts, src, time.time_to_unix(time.now()), &scratch, has_cred_snapshot = false)
-		}
-		if cerr := sq.commit(db); cerr != "" {
-			return open_fail(caller, t0)
-		}
-		ok_tx = true
-		if !indexed_ok {
-			return open_fail(caller, t0)
+			scratch: virtual.Arena
+			_ = virtual.arena_init_growing(&scratch)
+			defer virtual.arena_destroy(&scratch)
+			src := Memory_Source{
+				path          = row.source_path,
+				root_real     = expect_root_real,
+				kind          = row.kind,
+				harness       = row.harness,
+				account_id    = row.account_id,
+				account_label = row.account_label,
+				rel_title     = rel_title,
+				mtime_ns      = cur_stamp.mtime,
+				size          = cur_stamp.size,
+				inode         = cur_stamp.inode,
+			}
+			// Never stream-scan oversized transcripts (> memory_max_transcript_bytes) on the main thread.
+			if row.kind == "transcript" && cur_stamp.size > memory_max_transcript_bytes {
+				return open_fail(caller, t0)
+			}
+			// For transcripts, snapshot sign-in credential inodes on the main thread so hardlinks
+			// to auth.json are refused without credential_path rejecting ~/.codex/sessions/.
+			indexed_ok := false
+			if row.kind == "transcript" {
+				cids := credential_ids()
+				indexed_ok = memory_index_one(rw_db, &stmts, src, time.time_to_unix(time.now()), &scratch, has_cred_snapshot = true, cred_ids = cids)
+			} else {
+				indexed_ok = memory_index_one(rw_db, &stmts, src, time.time_to_unix(time.now()), &scratch, has_cred_snapshot = false)
+			}
+			if cerr := sq.commit(rw_db); cerr != "" {
+				return open_fail(caller, t0)
+			}
+			ok_tx = true
+			if !indexed_ok {
+				return open_fail(caller, t0)
+			}
 		}
 
-		// Open a fresh read snapshot for the re-query + neighbor query.
+		// Re-fetch persistent RO handle (in case memory_open_db bumped rebuild_gen or migrated)
+		// before opening a fresh read snapshot for the re-query + neighbor query.
+		db, oerr = memory_query_db_get(db_path, create_if_missing = false)
+		if oerr != "" || db == nil do return open_fail(caller, t0)
 		if berr := sq.exec(db, "BEGIN DEFERRED"); berr != "" do return fail(berr), false
 		in_read_tx = true
 
@@ -3091,18 +3579,24 @@ memory_has_prior_transcript_match :: proc(query, exclude_path: string) -> bool {
 
 	db_path := memory_db_path()
 	if db_path == "" || !os.exists(db_path) do return false
-	db, oerr := memory_open_db(db_path)
+	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
 	if oerr != "" do return false
-	defer sq.close(db)
 
-	stmt, perr := sq.prepare_any(db, `
+	sql_str :: `
 		SELECT 1
-		FROM chunks_fts
-		JOIN chunks c ON c.rowid = chunks_fts.rowid
-		WHERE chunks_fts MATCH ?1 AND c.kind = 'transcript' AND c.source_path != ?2
+		FROM transcript_fts
+		JOIN chunks c ON c.rowid = transcript_fts.rowid
+		WHERE transcript_fts MATCH ?1 AND c.kind = 'transcript' AND c.source_path != ?2
 		LIMIT 1
-	`)
-	if perr != "" do return false
+	`
+	stmt, perr := sq.prepare(db, sql_str)
+	if perr != "" && memory_query_db_invalidate_on_err(db) {
+		if db2, e2 := memory_query_db_get(db_path, create_if_missing = false); e2 == "" {
+			db = db2
+			stmt, perr = sq.prepare(db, sql_str)
+		}
+	}
+	if perr != "" || stmt == nil do return false
 	defer sq.finalize(stmt)
 
 	sq.bind_text(stmt, 1, fts_expr)

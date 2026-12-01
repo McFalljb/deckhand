@@ -1719,9 +1719,8 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	recall_like_pat := memory_recall_dir_like_pattern()
 
 	db_path := memory_db_path()
-	db, oerr := memory_open_db(db_path)
+	db, oerr := memory_query_db_get(db_path)
 	if oerr != "" do return memory_recall_empty_result(), false
-	defer sq.close(db)
 
 	// Build strict allow-list of candidate skills (scanned, non-archived, passing scope_matches)
 	// BEFORE scoring/budgeting. Any skill missing from disk, malformed, archived, or out of scope
@@ -1759,10 +1758,10 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	) -> []Recall_Hit {
 		stmt, perr := sq.prepare(db, `
 			SELECT c.chunk_id, c.kind, c.harness, c.account_id, c.project_path,
-			       c.title, c.body, bm25(chunks_fts, 2.0, 1.0) AS score
-			FROM chunks_fts
-			JOIN chunks c ON c.rowid = chunks_fts.rowid
-			WHERE chunks_fts MATCH ?1
+			       c.title, c.body, bm25(curated_fts, 2.0, 1.0) AS score
+			FROM curated_fts
+			JOIN chunks c ON c.rowid = curated_fts.rowid
+			WHERE curated_fts MATCH ?1
 			  AND c.kind IN ('memory', 'skill')
 			  AND (c.kind = 'skill' OR (?2 != '' AND c.source_path LIKE ?2 ESCAPE '\'))
 			ORDER BY score ASC, c.date DESC

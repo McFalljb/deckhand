@@ -181,10 +181,15 @@ policy_check_past_sessions :: proc(
 	allocator := context.temp_allocator,
 ) -> (res: Policy_Check_Result, err: string) {
 	db_path := memory_db_path(context.temp_allocator)
-	db, oerr := memory_open_db(db_path)
+	db, oerr := memory_query_db_get(db_path)
 	if oerr != "" do return {}, oerr
-	defer sq.close(db)
-	return policy_check_past_sessions_db(db, kind, threshold, scope_projects, scope_models, days, account_id, now_unix, allocator)
+	res, err = policy_check_past_sessions_db(db, kind, threshold, scope_projects, scope_models, days, account_id, now_unix, allocator)
+	if err != "" && memory_query_db_invalidate_on_err(db) {
+		if db2, e2 := memory_query_db_get(db_path); e2 == "" {
+			res, err = policy_check_past_sessions_db(db2, kind, threshold, scope_projects, scope_models, days, account_id, now_unix, allocator)
+		}
+	}
+	return res, err
 }
 
 // ---- deterministic cluster -> policy proposal staging (ZERO LLM) ----
@@ -348,10 +353,15 @@ policy_suggest_from_clusters :: proc(
 	now_unix: i64 = 0,
 ) -> (rep: Policy_Suggest_Report, err: string) {
 	db_path := memory_db_path(context.temp_allocator)
-	db, oerr := memory_open_db(db_path)
+	db, oerr := memory_query_db_get(db_path)
 	if oerr != "" do return {}, oerr
-	defer sq.close(db)
-	return policy_suggest_from_clusters_db(db, days, min_support, now_unix)
+	rep, err = policy_suggest_from_clusters_db(db, days, min_support, now_unix)
+	if err != "" && memory_query_db_invalidate_on_err(db) {
+		if db2, e2 := memory_query_db_get(db_path); e2 == "" {
+			rep, err = policy_suggest_from_clusters_db(db2, days, min_support, now_unix)
+		}
+	}
+	return rep, err
 }
 
 // ---- command handlers ----

@@ -8,6 +8,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 import "core:unicode/utf8"
 import jg "../jsonguard"
 
@@ -1299,4 +1300,89 @@ memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) 
 	d_long := sk_parse_data(t, run_command(Memory_Recall{prompt = "pipeline token validator", limit = 5}, agent_caller))
 	ctx_long := sk_str(d_long, "context")
 	testing.expectf(t, strings.contains(ctx_long, "One two three"), "expected >32-word snake_case bullet to pass precision gate, got: %q", ctx_long)
+}
+
+@(test)
+memory_recall_queries_curated_fts_only_never_transcripts :: proc(t: ^testing.T) {
+	root := sk_test_dir(t, "recall-curated-only")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	pi_sess := fmt.tprintf("%s/sessions/proj", pi_agent)
+	repo := fmt.tprintf("%s/repo", root)
+	for d in ([]string{ddir, notes, pi_sess, fmt.tprintf("%s/.git", repo)}) do os.make_directory_all(d)
+
+	old_state := state
+	old_home := home_root
+	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_cl, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_cx, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	memory_sync_reset()
+	defer {
+		memory_sync_reset()
+		state = old_state
+		home_root = old_home
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if had_cx do os.set_env("CODEX_HOME", old_cx)
+		else do os.unset_env("CODEX_HOME")
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", root))
+	os.set_env("CODEX_HOME", fmt.tprintf("%s/no-codex", root))
+	home_root = ddir
+	state = {}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = false
+	state.settings.prompt_recall_enabled = true
+
+	ui_caller := Caller{kind = .UI}
+	agent_caller := Caller{kind = .Control}
+
+	// Write a curated recall memory note and a recent pi transcript with distinct unique tokens.
+	r_add := run_command(Memory_Write{
+		op     = "add",
+		target = "recall",
+		kind   = "lesson",
+		text   = "Always pass --verify-curated for xylophone_curated_only_992 builds",
+	}, ui_caller)
+	testing.expectf(t, r_add.ok, "memory_write failed: %s", r_add.error)
+
+	now_s := time.time_to_unix(time.now())
+	t_now := time.unix(now_s - 60, 0)
+	y, mo, d := time.date(t_now)
+	iso := fmt.tprintf("%04d-%02d-%02dT12:00:00Z", y, int(mo), d)
+	tr_path := fmt.tprintf("%s/t1.jsonl", pi_sess)
+	tr_body := fmt.tprintf(
+		`{{"type":"session","id":"t1","timestamp":%q,"cwd":%q}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Debug xylophone_transcript_only_991 failure"}}}}`+"\n",
+		iso, repo, iso,
+	)
+	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
+
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "memory_rebuild failed: %s", r_reb.error)
+
+	// memory_search finds BOTH curated and transcript tokens.
+	r_s_tr := run_command(Memory_Search{query = "xylophone_transcript_only_991"}, ui_caller)
+	testing.expect(t, r_s_tr.ok && strings.contains(r_s_tr.data, "xylophone_transcript_only_991"), r_s_tr.data)
+	r_s_cur := run_command(Memory_Search{query = "xylophone_curated_only_992"}, ui_caller)
+	testing.expect(t, r_s_cur.ok && strings.contains(r_s_cur.data, "xylophone_curated_only_992"), r_s_cur.data)
+
+	// memory_recall queries curated_fts ONLY: finds curated note, NEVER returns transcript token.
+	d_rec_tr := sk_parse_data(t, run_command(Memory_Recall{prompt = "xylophone_transcript_only_991", limit = 5}, agent_caller))
+	testing.expect_value(t, sk_str(d_rec_tr, "context"), "")
+
+	d_rec_cur := sk_parse_data(t, run_command(Memory_Recall{prompt = "xylophone_curated_only_992", limit = 5}, agent_caller))
+	testing.expect(t, strings.contains(sk_str(d_rec_cur, "context"), "xylophone_curated_only_992"), sk_str(d_rec_cur, "context"))
 }

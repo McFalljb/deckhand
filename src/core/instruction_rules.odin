@@ -1020,22 +1020,28 @@ rule_mark_removed_tracked_rules :: proc(store: ^Rule_Store_Data, rel_key: string
 rule_refresh_citations_from_index :: proc(store: ^Rule_Store_Data) -> bool {
 	db_path := memory_db_path()
 	if db_path == "" || !os.exists(db_path) do return false
-	db, oerr := memory_open_db(db_path)
+	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
 	if oerr != "" do return false
-	defer sq.close(db)
 
-	stmt, perr := sq.prepare_any(db, `
+	sql_str :: `
 		SELECT MAX(CASE
 			WHEN s.mtime_ns > 0 THEN s.mtime_ns / 1000000000
 			WHEN s.updated_at > 0 THEN s.updated_at
 			ELSE 0
 		END)
-		FROM chunks_fts
-		JOIN chunks c ON c.rowid = chunks_fts.rowid
+		FROM transcript_fts
+		JOIN chunks c ON c.rowid = transcript_fts.rowid
 		LEFT JOIN sources s ON s.path = c.source_path
-		WHERE chunks_fts MATCH ?1 AND c.kind = 'transcript'
-	`)
-	if perr != "" do return false
+		WHERE transcript_fts MATCH ?1 AND c.kind = 'transcript'
+	`
+	stmt, perr := sq.prepare(db, sql_str)
+	if perr != "" && memory_query_db_invalidate_on_err(db) {
+		if db2, e2 := memory_query_db_get(db_path, create_if_missing = false); e2 == "" {
+			db = db2
+			stmt, perr = sq.prepare(db, sql_str)
+		}
+	}
+	if perr != "" || stmt == nil do return false
 	defer sq.finalize(stmt)
 
 	query_max_ts :: proc(stmt: ^sq.Stmt, fts_expr: string) -> i64 {

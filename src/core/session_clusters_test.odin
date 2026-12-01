@@ -609,3 +609,104 @@ session_stats_giant_tool_result_preserves_identical_call_streak :: proc(t: ^test
 		testing.expect_value(t, row.max_identical_call_streak, 3)
 	}
 }
+
+@(test)
+session_clusters_window_function_samples_and_index_plan :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-sc-window-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	os.make_directory_all(data_d)
+
+	old_home_root := home_root
+	old_data_dir, had_data_dir := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	memory_sync_reset()
+	defer {
+		memory_sync_reset()
+		home_root = old_home_root
+		if had_data_dir do os.set_env("DECKHAND_DATA_DIR", old_data_dir)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		_ = os.remove_all(root)
+	}
+	home_root = data_d
+	os.set_env("DECKHAND_DATA_DIR", data_d)
+
+	db_path := memory_db_path(context.temp_allocator)
+	db, oerr := memory_open_db(db_path)
+	if !testing.expectf(t, oerr == "", "open db: %s", oerr) do return
+	defer sq.close(db)
+
+	now := time.time_to_unix(time.now())
+	ins :: proc(db: ^sq.DB, path, harness, proj, model, title: string, ts: i64, err_s, ident_s, intr, rep: int) {
+		st, _ := sq.prepare_any(db, "INSERT INTO session_stats(source_path, harness, account_id, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1,?2,'',?3,?4,?5,?6,10,?7,?8,?9,0,?10,0)")
+		defer sq.finalize(st)
+		sq.bind_text(st, 1, path)
+		sq.bind_text(st, 2, harness)
+		sq.bind_text(st, 3, proj)
+		sq.bind_text(st, 4, model)
+		sq.bind_text(st, 5, title)
+		sq.bind_int64(st, 6, ts)
+		sq.bind_int64(st, 7, i64(err_s))
+		sq.bind_int64(st, 8, i64(ident_s))
+		sq.bind_int64(st, 9, i64(intr))
+		sq.bind_int64(st, 10, i64(rep))
+		sq.step(st)
+	}
+
+	// Insert 7 sessions for cluster A (pi, /proj/a, qwen) with err_streak >= 3 -> must cap samples at 5 most recent.
+	for i in 1 ..= 7 {
+		ins(db, fmt.tprintf("/p/a%d.jsonl", i), "pi", "/proj/a", "qwen3.5", fmt.tprintf("Session A%d", i), now - i64(8 - i) * 3600, 3 + i, 0, 0, 0)
+	}
+	// Insert 3 sessions for cluster B (pi, /proj/b, claude-haiku) with interrupts >= 2.
+	for i in 1 ..= 3 {
+		ins(db, fmt.tprintf("/p/b%d.jsonl", i), "pi", "/proj/b", "claude-haiku", fmt.tprintf("Session B%d", i), now - i64(4 - i) * 1800, 0, 0, 2 + i, 0)
+	}
+
+	sc := Memory_Scope{all_accounts = true, allow_pi = true}
+	clusters, qerr := session_clusters_query(db, 30, 2, sc, now, context.temp_allocator)
+	if !testing.expectf(t, qerr == "", "session_clusters_query failed: %s", qerr) do return
+	testing.expect_value(t, len(clusters), 2)
+	if len(clusters) == 2 {
+		// Cluster 0: err_streak on /proj/a (support=7, max=10, 5 most recent samples A7..A3)
+		testing.expect_value(t, clusters[0].cause, "err_streak")
+		testing.expect_value(t, clusters[0].support_count, 7)
+		testing.expect_value(t, clusters[0].max_value, 10)
+		testing.expect_value(t, len(clusters[0].sample_sessions), 5)
+		if len(clusters[0].sample_sessions) == 5 {
+			testing.expect_value(t, clusters[0].sample_sessions[0].title, "Session A7")
+			testing.expect_value(t, clusters[0].sample_sessions[4].title, "Session A3")
+			testing.expect(t, strings.has_prefix(clusters[0].sample_sessions[0].session_id, "sess_"), clusters[0].sample_sessions[0].session_id)
+		}
+		// Cluster 1: interrupts on /proj/b (support=3, max=5, 3 samples B3..B1)
+		testing.expect_value(t, clusters[1].cause, "interrupts")
+		testing.expect_value(t, clusters[1].support_count, 3)
+		testing.expect_value(t, len(clusters[1].sample_sessions), 3)
+		if len(clusters[1].sample_sessions) == 3 {
+			testing.expect_value(t, clusters[1].sample_sessions[0].title, "Session B3")
+			testing.expect_value(t, clusters[1].sample_sessions[2].title, "Session B1")
+		}
+	}
+
+	// Verify EXPLAIN QUERY PLAN uses idx_session_stats_date_harness!
+	plan_st, perr := sq.prepare(db, `
+		EXPLAIN QUERY PLAN
+		SELECT harness, project_root, model, COUNT(*) AS cnt, MAX(max_err_streak) AS max_v
+		FROM session_stats
+		WHERE date_ts >= ?1 AND max_err_streak >= ?2
+		GROUP BY harness, project_root, model
+	`)
+	if testing.expectf(t, perr == "" && plan_st != nil, "explain prepare: %s", perr) {
+		defer sq.finalize(plan_st)
+		sq.bind_int64(plan_st, 1, now - 30 * 86400)
+		sq.bind_int64(plan_st, 2, 3)
+		used_idx := false
+		plan_lines := strings.builder_make(context.temp_allocator)
+		for sq.step(plan_st) == sq.ROW {
+			detail := sq.column_text(plan_st, 3)
+			strings.write_string(&plan_lines, detail)
+			strings.write_byte(&plan_lines, '\n')
+			if strings.contains(detail, "idx_session_stats_date_harness") {
+				used_idx = true
+			}
+		}
+		testing.expectf(t, used_idx, "expected EXPLAIN QUERY PLAN to use idx_session_stats_date_harness, got:\n%s", strings.to_string(plan_lines))
+	}
+}

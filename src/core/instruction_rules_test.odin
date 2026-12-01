@@ -806,7 +806,7 @@ rule_current_rate_unmeasured_and_citation_refresh :: proc(t: ^testing.T) {
 		VALUES ('/tmp/t1.jsonl', 'transcript', 'pi', '', '', '', 't1', %d, 100, 1, %d);
 		INSERT INTO chunks(rowid, chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body)
 		VALUES (1, 'c1', '/tmp/t1.jsonl', 'transcript', 'pi', '', '', '', '2026-11-27', 't1', 0, 80, 'Followed rule_cited99 to verify schema migrations with dry-run first.');
-		INSERT INTO chunks_fts(rowid, title, body) VALUES (1, 't1', 'Followed rule_cited99 to verify schema migrations with dry-run first.');
+		INSERT INTO transcript_fts(rowid, title, body) VALUES (1, 't1', 'Followed rule_cited99 to verify schema migrations with dry-run first.');
 	`, recent_ts * 1_000_000_000, recent_ts)
 	ierr := sq.exec(db, ins)
 	testing.expect(t, ierr == "", ierr)

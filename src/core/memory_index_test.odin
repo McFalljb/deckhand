@@ -1077,8 +1077,8 @@ memory_index_round2_review_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(r_upem_open.data, "MIIEowIBAAKCAQEAunclosedsecretbody906"), "unclosed PEM body must not leak in open")
 	testing.expect(t, strings.contains(r_upem_open.data, "[REDACTED PRIVATE KEY]"))
 
-	// Verify (7): schema version bumped to 4 (harness metadata for Claude, pi, Codex)
-	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "5")
+	// Verify (7): schema version bumped to 6 (split curated_fts + contentless-delete transcript_fts)
+	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "6")
 }
 
 @(test)
@@ -2248,4 +2248,450 @@ memory_index_self_healing_migration_auto_sync_and_policy_suggest :: proc(t: ^tes
 	memory_sync_tick()
 	memory_sync_wait()
 	testing.expect_value(t, count_table(t, db_path, "sources"), 4)
+}
+
+@(test)
+memory_index_schema_v6_split_fts_retention_cap_and_compaction :: proc(t: ^testing.T) {
+	root := mem_test_dir("v6-schema")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	mem_dir := fmt.tprintf("%s/memory", notes)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	pi_sess := fmt.tprintf("%s/sessions/proj", pi_agent)
+	repo := fmt.tprintf("%s/repo", root)
+	for d in ([]string{ddir, mem_dir, pi_sess, fmt.tprintf("%s/.git", repo)}) do os.make_directory_all(d)
+
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_cl, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_cx, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	memory_sync_reset()
+	defer {
+		memory_sync_reset()
+		state = old_state
+		home_root = old_home
+		memory_sync_cooldown = old_cooldown
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if had_cx do os.set_env("CODEX_HOME", old_cx)
+		else do os.unset_env("CODEX_HOME")
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", root))
+	os.set_env("CODEX_HOME", fmt.tprintf("%s/no-codex", root))
+	home_root = ddir
+	memory_sync_cooldown = 0
+	state = {}
+	state.settings.home_dir = notes
+
+	// 1. Seed a bloated v5 DB (legacy chunks + chunks_fts) and verify v5 -> v6 in-place upgrade
+	//    shrinks the file on disk via VACUUM and enables PRAGMA auto_vacuum = INCREMENTAL (2).
+	db_path := memory_db_path(context.temp_allocator)
+	{
+		raw, rerr := sq.open_readwrite(db_path)
+		if !testing.expectf(t, rerr == "", "open v5 raw db: %s", rerr) do return
+		testing.expect_value(t, sq.exec(raw, `
+			CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+			INSERT INTO meta(key, value) VALUES ('schema_version', '5');
+			CREATE TABLE chunks (rowid INTEGER PRIMARY KEY, body TEXT);
+			CREATE VIRTUAL TABLE chunks_fts USING fts5(title, body, tokenize='porter unicode61');
+		`), "")
+		pad := strings.repeat("legacy_v5_bloat_word ", 400, context.temp_allocator)
+		_ = sq.begin_immediate(raw)
+		if st, pe := sq.prepare_any(raw, "INSERT INTO chunks(body) VALUES (?1)"); pe == "" && st != nil {
+			if fst, fpe := sq.prepare_any(raw, "INSERT INTO chunks_fts(rowid, title, body) VALUES (?1, 't', ?2)"); fpe == "" && fst != nil {
+				for _ in 0 ..< 40 {
+					sq.reset(st); sq.bind_text(st, 1, pad); sq.step(st)
+					rid := sq.last_insert_rowid(raw)
+					sq.reset(fst); sq.bind_int64(fst, 1, rid); sq.bind_text(fst, 2, pad); sq.step(fst)
+				}
+				sq.finalize(fst)
+			}
+			sq.finalize(st)
+		}
+		_ = sq.commit(raw)
+		_ = sq.exec(raw, "PRAGMA wal_checkpoint(TRUNCATE);")
+		// Confirm the seed v5 DB genuinely starts with auto_vacuum = 0 (NONE), like legacy v5 DBs.
+		if st, pe := sq.prepare(raw, "PRAGMA auto_vacuum"); testing.expect(t, pe == "" && st != nil) {
+			if sq.step(st) == sq.ROW {
+				testing.expect_value(t, int(sq.column_int64(st, 0)), 0)
+			}
+			sq.finalize(st)
+		}
+		sq.close(raw)
+	}
+	v5_fi, v5_err := os.stat(db_path, context.temp_allocator)
+	testing.expect(t, v5_err == nil && v5_fi.size > 200_000, fmt.tprintf("expected bloated v5 DB > 200 KB, got %d", v5_fi.size))
+
+	{
+		db, oerr := memory_open_db(db_path)
+		if !testing.expectf(t, oerr == "", "v5->v6 upgrade failed: %s", oerr) do return
+		defer sq.close(db)
+
+		// Verify auto_vacuum = 2 (INCREMENTAL)
+		if st, pe := sq.prepare(db, "PRAGMA auto_vacuum"); testing.expect(t, pe == "" && st != nil) {
+			if sq.step(st) == sq.ROW {
+				testing.expect_value(t, int(sq.column_int64(st, 0)), 2)
+			}
+			sq.finalize(st)
+		}
+		// Verify curated_fts & transcript_fts exist and legacy chunks_fts does NOT
+		has_tbl :: proc(db: ^sq.DB, name: string) -> bool {
+			st, pe := sq.prepare(db, "SELECT 1 FROM sqlite_master WHERE name = ?1")
+			if pe != "" || st == nil do return false
+			defer sq.finalize(st)
+			sq.bind_text(st, 1, name)
+			return sq.step(st) == sq.ROW
+		}
+		testing.expect(t, has_tbl(db, "curated_fts"), "v6 must create curated_fts")
+		testing.expect(t, has_tbl(db, "transcript_fts"), "v6 must create transcript_fts")
+		testing.expect(t, !has_tbl(db, "chunks_fts"), "v6 must NOT have legacy chunks_fts")
+	}
+	v6_fi, v6_err := os.stat(db_path, context.temp_allocator)
+	testing.expect(t, v6_err == nil && v6_fi.size < v5_fi.size / 2, fmt.tprintf("expected v6 DB to shrink from %d, got %d", v5_fi.size, v6_fi.size))
+
+	// 2. Write:
+	//    (a) curated memory note
+	//    (b) recent transcript
+	//    (c) 91-day-old transcript (must populate session_stats with 0 FTS chunks!)
+	//    (d) 260-turn transcript (must cap at <= 200 FTS chunks, keeping all/recent user turns)
+	note_path := fmt.tprintf("%s/v6-note.md", mem_dir)
+	testing.expect(t, mem_write(note_path, "# Curated V6\nUse cobalt_curated_token_v6 for fast recall.\n"))
+
+	now_s := time.time_to_unix(time.now())
+	recent_t := time.unix(now_s - 3600, 0)
+	ry, rmo, rd := time.date(recent_t)
+	recent_iso := fmt.tprintf("%04d-%02d-%02dT12:00:00Z", ry, int(rmo), rd)
+
+	old_t := time.unix(now_s - 91 * 86400, 0)
+	oy, omo, od := time.date(old_t)
+	old_iso := fmt.tprintf("%04d-%02d-%02dT12:00:00Z", oy, int(omo), od)
+
+	recent_tr := fmt.tprintf("%s/recent.jsonl", pi_sess)
+	testing.expect(t, mem_write(recent_tr, fmt.tprintf(
+		`{{"type":"session","id":"r1","timestamp":%q,"cwd":%q}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Investigate amber_transcript_token_v6 failure"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"text","text":"Resolved amber_transcript_token_v6 cleanly."}}]}}}}`+"\n",
+		recent_iso, repo, recent_iso, recent_iso,
+	)))
+
+	old_tr := fmt.tprintf("%s/old91d.jsonl", pi_sess)
+	testing.expect(t, mem_write(old_tr, fmt.tprintf(
+		`{{"type":"session","id":"old91","timestamp":%q,"cwd":%q}}`+"\n"+
+		`{{"type":"model_change","modelId":"qwen3.5-35b"}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Ancient obsidian_91d_token_v6 prompt"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"text","text":"Ancient reply"}}]}}}`+"\n",
+		old_iso, repo, old_iso, old_iso,
+	)))
+
+	big_tr := fmt.tprintf("%s/big260.jsonl", pi_sess)
+	{
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"type":"session","id":"big260","timestamp":%q,"cwd":%q}}`+"\n", recent_iso, repo)
+		for i in 1 ..= 130 {
+			fmt.sbprintf(&sb, `{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"User turn %d bigcap_user_token_%d"}}}}`+"\n", recent_iso, i, i)
+			fmt.sbprintf(&sb, `{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"text","text":"Assistant reply %d bigcap_asst_token_%d"}}]}}}`+"\n", recent_iso, i, i)
+		}
+		testing.expect(t, mem_write(big_tr, strings.to_string(sb)))
+	}
+
+	ui := Caller{kind = .UI}
+	r_reb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expectf(t, r_reb.ok, "rebuild failed: %s", r_reb.error)
+
+	// Verify 91-day-old transcript is in session_stats but has 0 chunks in chunks/transcript_fts!
+	{
+		db, oerr := memory_open_db(db_path)
+		if !testing.expectf(t, oerr == "", "open db: %s", oerr) do return
+		defer sq.close(db)
+
+		real_old := fs_real(old_tr)
+		real_big := fs_real(big_tr)
+
+		count_by_src :: proc(db: ^sq.DB, sql_q, src: string) -> int {
+			st, pe := sq.prepare(db, sql_q)
+			if pe != "" || st == nil do return -1
+			defer sq.finalize(st)
+			sq.bind_text(st, 1, src)
+			if sq.step(st) == sq.ROW do return int(sq.column_int64(st, 0))
+			return 0
+		}
+		testing.expect_value(t, count_by_src(db, "SELECT count(*) FROM session_stats WHERE source_path = ?1", real_old), 1)
+		testing.expect_value(t, count_by_src(db, "SELECT count(*) FROM chunks WHERE source_path = ?1", real_old), 0)
+
+		// Verify 260-turn transcript is capped at <= MEMORY_TRANSCRIPT_MAX_CHUNKS (200)
+		big_cnt := count_by_src(db, "SELECT count(*) FROM chunks WHERE source_path = ?1", real_big)
+		testing.expectf(t, big_cnt > 0 && big_cnt <= MEMORY_TRANSCRIPT_MAX_CHUNKS, "expected big transcript chunks in 1..%d, got %d", MEMORY_TRANSCRIPT_MAX_CHUNKS, big_cnt)
+		testing.expect_value(t, big_cnt, MEMORY_TRANSCRIPT_MAX_CHUNKS)
+	}
+
+	// Verify memory_search respects kind filters across curated_fts and transcript_fts
+	r_all := run_command(Memory_Search{query = "cobalt_curated_token_v6"}, ui)
+	testing.expect(t, r_all.ok && strings.contains(r_all.data, "cobalt_curated_token_v6"), r_all.data)
+	r_tr_only := run_command(Memory_Search{query = "cobalt_curated_token_v6", kind = "transcript"}, ui)
+	testing.expect(t, r_tr_only.ok && strings.contains(r_tr_only.data, `"total":0`), r_tr_only.data)
+	r_mem_only := run_command(Memory_Search{query = "amber_transcript_token_v6", kind = "memory"}, ui)
+	testing.expect(t, r_mem_only.ok && strings.contains(r_mem_only.data, `"total":0`), r_mem_only.data)
+	r_tr_hit := run_command(Memory_Search{query = "amber_transcript_token_v6", kind = "transcript"}, ui)
+	testing.expect(t, r_tr_hit.ok && strings.contains(r_tr_hit.data, "amber_transcript_token_v6"), r_tr_hit.data)
+	r_old_hit := run_command(Memory_Search{query = "obsidian_91d_token_v6"}, ui)
+	testing.expect(t, r_old_hit.ok && strings.contains(r_old_hit.data, `"total":0`), "91d old transcript must not be in FTS")
+
+	// 3. Delete curated note & recent transcript, incremental rebuild, and verify:
+	//    - curated_fts passes FTS5 integrity-check cleanly (with DBCONFIG_DEFENSIVE!)
+	//    - deleted transcript hits are completely removed from transcript_fts!
+	_ = os.remove(note_path)
+	_ = os.remove(recent_tr)
+	r_inc := run_command(Memory_Rebuild{full = false}, ui)
+	testing.expectf(t, r_inc.ok, "incremental rebuild after delete failed: %s", r_inc.error)
+
+	r_gone_cur := run_command(Memory_Search{query = "cobalt_curated_token_v6"}, ui)
+	testing.expect(t, r_gone_cur.ok && strings.contains(r_gone_cur.data, `"total":0`), "deleted curated note must be removed from curated_fts")
+	r_gone_tr := run_command(Memory_Search{query = "amber_transcript_token_v6"}, ui)
+	testing.expect(t, r_gone_tr.ok && strings.contains(r_gone_tr.data, `"total":0`), "deleted transcript must be removed from transcript_fts")
+
+	{
+		db, oerr := memory_open_db(db_path)
+		if !testing.expectf(t, oerr == "", "open db for integrity check: %s", oerr) do return
+		defer sq.close(db)
+		ierr := sq.exec(db, "INSERT INTO curated_fts(curated_fts) VALUES('integrity-check');")
+		testing.expectf(t, ierr == "", "curated_fts integrity-check failed after deletion: %s", ierr)
+	}
+}
+
+@(test)
+memory_project_label_cache_and_persistent_query_db :: proc(t: ^testing.T) {
+	root := mem_test_dir("caches-ro")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	os.make_directory_all(ddir)
+
+	old_state := state
+	old_home := home_root
+	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	memory_sync_reset()
+	defer {
+		memory_sync_reset()
+		state = old_state
+		home_root = old_home
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	home_root = ddir
+	state = {}
+
+	// 1. memory_project_label() with 1,000 projects: accurate, fast, and auto-invalidates on mutation.
+	projs := make([dynamic]Project, 0, 1000, context.temp_allocator)
+	for i in 0 ..< 1000 {
+		append(&projs, Project{
+			id    = u64(i + 1),
+			cwd   = fmt.tprintf("/virtual/workspace/proj-%04d", i),
+			name  = fmt.tprintf("Project %04d", i),
+			label = fmt.tprintf("proj-%04d", i),
+		})
+	}
+	state.projects = projs
+
+	t0 := time.tick_now()
+	for i in 0 ..< 1000 {
+		got := memory_project_label(fmt.tprintf("/virtual/workspace/proj-%04d", i))
+		want := fmt.tprintf("Project %04d", i)
+		if got != want {
+			testing.expectf(t, false, "project %d label mismatch: got %q want %q", i, got, want)
+			break
+		}
+	}
+	elapsed_ms := time.duration_milliseconds(time.tick_since(t0))
+	testing.expectf(t, elapsed_ms < 2000, "1000 memory_project_label lookups took too long: %.1f ms", elapsed_ms)
+
+	// Rename project #500 -> cache signature changes and immediately reflects new name
+	state.projects[500].name = "Renamed Halfway"
+	testing.expect_value(t, memory_project_label("/virtual/workspace/proj-0500"), "Renamed Halfway")
+
+	// Remove last project -> falls back to filepath.base
+	pop(&state.projects)
+	testing.expect_value(t, memory_project_label("/virtual/workspace/proj-0999"), "proj-0999")
+
+	// 2. Persistent read-only handle reuse, inode-change reopen, and clean shutdown close.
+	db_path := memory_db_path(context.temp_allocator)
+	db1, e1 := memory_query_db_get(db_path)
+	if !testing.expectf(t, e1 == "" && db1 != nil, "first memory_query_db_get: %s", e1) do return
+	db2, e2 := memory_query_db_get(db_path)
+	testing.expectf(t, e2 == "" && db2 == db1, "expected persistent handle reuse")
+
+	// Unlink & recreate DB -> inode changes -> must reopen fresh handle automatically
+	_ = os.remove(db_path)
+	_ = os.remove(fmt.tprintf("%s-wal", db_path))
+	_ = os.remove(fmt.tprintf("%s-shm", db_path))
+	db3, e3 := memory_query_db_get(db_path)
+	testing.expectf(t, e3 == "" && db3 != nil, "reopen after unlink: %s", e3)
+
+	// Shutdown closes handle cleanly
+	memory_sync_shutdown()
+	testing.expect(t, !memory_query_db_is_open(), "memory_sync_shutdown must close persistent memory_query_db")
+	testing.expect(t, !memory_project_label_cache_valid(), "memory_sync_shutdown must reset memory_project_label_cache")
+
+	// 3. scope_canonical_project bounded cache (>256 entries never exceeds cap, resettable)
+	scope_canonical_project_cache_reset()
+	for i in 0 ..< 300 {
+		p := fmt.tprintf("/nonexistent/cache-test/repo-%04d", i)
+		_ = scope_canonical_project(p, context.temp_allocator)
+	}
+	testing.expect(t, scope_canon_cache_len() <= SCOPE_CANON_CACHE_CAP, fmt.tprintf("cache exceeded cap: %d", scope_canon_cache_len()))
+	scope_canonical_project_cache_reset()
+	testing.expect_value(t, scope_canon_cache_len(), 0)
+}
+
+@(test)
+memory_index_review_round1_regressions :: proc(t: ^testing.T) {
+	root := mem_test_dir("r1-reg")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	mem_dir := fmt.tprintf("%s/memory", notes)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	pi_sess := fmt.tprintf("%s/sessions/proj", pi_agent)
+	repo := fmt.tprintf("%s/repo", root)
+	for d in ([]string{ddir, mem_dir, pi_sess, fmt.tprintf("%s/.git", repo)}) do os.make_directory_all(d)
+
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_cl, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_cx, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	memory_sync_reset()
+	defer {
+		memory_sync_reset()
+		state = old_state
+		home_root = old_home
+		memory_sync_cooldown = old_cooldown
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if had_cx do os.set_env("CODEX_HOME", old_cx)
+		else do os.unset_env("CODEX_HOME")
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", root))
+	os.set_env("CODEX_HOME", fmt.tprintf("%s/no-codex", root))
+	home_root = ddir
+	memory_sync_cooldown = 0
+	state = {}
+	state.settings.home_dir = notes
+
+	now_s := time.time_to_unix(time.now())
+	recent_t := time.unix(now_s - 3600, 0)
+	ry, rmo, rd := time.date(recent_t)
+	recent_iso := fmt.tprintf("%04d-%02d-%02dT12:00:00Z", ry, int(rmo), rd)
+
+	// 1. Small curated corpus (all 3 notes contain "quasar_rrf_term" -> raw curated IDF ~ 0)
+	//    plus curated note containing "migration" for Porter stemming test.
+	testing.expect(t, mem_write(fmt.tprintf("%s/note1.md", mem_dir), "# Note 1\nUse quasar_rrf_term and verify schema migration steps.\n"))
+	testing.expect(t, mem_write(fmt.tprintf("%s/note2.md", mem_dir), "# Note 2\nUse quasar_rrf_term in production checklists.\n"))
+	testing.expect(t, mem_write(fmt.tprintf("%s/note3.md", mem_dir), "# Note 3\nUse quasar_rrf_term for canary checks.\n"))
+
+	// 2. Transcripts: 1 matching "quasar_rrf_term" + "deploy" + "prune_me_91d_token",
+	//    plus 5 unrelated transcripts so transcript_fts has high IDF for "quasar_rrf_term".
+	tr_target := fmt.tprintf("%s/target.jsonl", pi_sess)
+	testing.expect(t, mem_write(tr_target, fmt.tprintf(
+		`{{"type":"session","id":"t0","timestamp":%q,"cwd":%q}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Help deploy quasar_rrf_term and prune_me_91d_token"}}}}`+"\n",
+		recent_iso, repo, recent_iso,
+	)))
+	for i in 1 ..= 5 {
+		p := fmt.tprintf("%s/noise-%d.jsonl", pi_sess, i)
+		testing.expect(t, mem_write(p, fmt.tprintf(
+			`{{"type":"session","id":"n%d","timestamp":%q,"cwd":%q}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Unrelated session noise number %d"}}}}`+"\n",
+			i, recent_iso, repo, recent_iso, i,
+		)))
+	}
+
+	ui := Caller{kind = .UI}
+	r_reb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expectf(t, r_reb.ok, "initial rebuild failed: %s", r_reb.error)
+
+	// Verify Porter stemming in BOTH curated_fts ("migrations" -> "migration") and transcript_fts ("deploying" -> "deploy")!
+	r_stem_cur := run_command(Memory_Search{query = "migrations", kind = "memory"}, ui)
+	testing.expectf(t, r_stem_cur.ok && strings.contains(r_stem_cur.data, "migration"), "curated Porter stemming failed: %s", r_stem_cur.data)
+
+	r_stem_tr := run_command(Memory_Search{query = "deploying", kind = "transcript"}, ui)
+	testing.expectf(t, r_stem_tr.ok && strings.contains(r_stem_tr.data, "deploy"), "transcript Porter stemming failed: %s", r_stem_tr.data)
+
+	// Verify RRF merge surfaces curated hit at rank #1 even when curated corpus IDF is ~0!
+	r_rrf := run_command(Memory_Search{query = "quasar_rrf_term", limit = 5}, ui)
+	testing.expectf(t, r_rrf.ok, "rrf search failed: %s", r_rrf.error)
+	if o, ok := mem_parse_data(t, r_rrf.data); ok {
+		hits := o["hits"].(json.Array)
+		testing.expect(t, len(hits) >= 2, fmt.tprintf("expected >=2 hits, got %d", len(hits)))
+		if len(hits) > 0 {
+			first_kind := string(hits[0].(json.Object)["kind"].(json.String))
+			testing.expect_value(t, first_kind, "memory")
+		}
+	}
+
+	// Verify 90-day retention prunes ALREADY-INDEXED transcript chunks on incremental sync
+	// while keeping session_stats and sources intact!
+	r_pre := run_command(Memory_Search{query = "prune_me_91d_token", kind = "transcript"}, ui)
+	testing.expect(t, r_pre.ok && strings.contains(r_pre.data, "prune_me_91d_token"), "target transcript must be searchable before aging")
+
+	db_path := memory_db_path(context.temp_allocator)
+	real_target := fs_real(tr_target)
+	{
+		db, oerr := memory_open_db(db_path)
+		if !testing.expectf(t, oerr == "", "open db to age session_stats: %s", oerr) do return
+		defer sq.close(db)
+		st, pe := sq.prepare_any(db, "UPDATE session_stats SET date_ts = ?1 WHERE source_path = ?2")
+		if !testing.expectf(t, pe == "" && st != nil, "prepare age update: %s", pe) do return
+		sq.bind_int64(st, 1, now_s - 91 * 86400)
+		sq.bind_text(st, 2, real_target)
+		sq.step(st)
+		sq.finalize(st)
+	}
+
+	// Run incremental sync (file is unchanged on disk, so only retention pruning will remove its chunks).
+	r_inc := run_command(Memory_Rebuild{full = false}, ui)
+	testing.expectf(t, r_inc.ok, "incremental sync prune failed: %s", r_inc.error)
+
+	r_post := run_command(Memory_Search{query = "prune_me_91d_token", kind = "transcript"}, ui)
+	testing.expectf(t, r_post.ok && strings.contains(r_post.data, `"total":0`), "aged transcript must be pruned from transcript_fts: %s", r_post.data)
+
+	{
+		db, oerr := memory_open_db(db_path)
+		if !testing.expectf(t, oerr == "", "open db after prune: %s", oerr) do return
+		defer sq.close(db)
+		cnt :: proc(db: ^sq.DB, q, src: string) -> int {
+			st, pe := sq.prepare(db, q)
+			if pe != "" || st == nil do return -1
+			defer sq.finalize(st)
+			sq.bind_text(st, 1, src)
+			if sq.step(st) == sq.ROW do return int(sq.column_int64(st, 0))
+			return 0
+		}
+		testing.expect_value(t, cnt(db, "SELECT count(*) FROM chunks WHERE source_path = ?1", real_target), 0)
+		testing.expect_value(t, cnt(db, "SELECT count(*) FROM session_stats WHERE source_path = ?1", real_target), 1)
+		testing.expect_value(t, cnt(db, "SELECT count(*) FROM sources WHERE path = ?1", real_target), 1)
+	}
 }

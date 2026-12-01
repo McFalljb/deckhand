@@ -225,44 +225,72 @@ session_clusters_query :: proc(
 	}
 
 	// Attach up to SESSION_CLUSTERS_SAMPLE_LIMIT most recent sample sessions per cluster
-	// (with opaque session_id hashes — never raw transcript paths).
-	sample_scope_clause := session_clusters_scope_where(sc, project_filter, 6)
-	for &cl in clusters {
-		col := ""
-		thresh := 0
-		for spec in SESSION_CLUSTER_CAUSES {
-			if spec.cause == cl.cause {
-				col = spec.column
-				thresh = spec.threshold
-				break
+	// in a SINGLE window-function query (eliminating the N+1 sample loop; opaque session_id
+	// hashes only — never raw transcript paths).
+	if len(clusters) > 0 {
+		cluster_idx := make(map[string]int, len(clusters), context.temp_allocator)
+		needed_causes: [4]bool
+		for cl, i in clusters {
+			key := fmt.tprintf("%s\x00%s\x00%s\x00%s", cl.cause, cl.harness, cl.project_root, cl.model)
+			cluster_idx[key] = i
+			for spec, si in SESSION_CLUSTER_CAUSES {
+				if spec.cause == cl.cause {
+					needed_causes[si] = true
+					break
+				}
 			}
 		}
-		if col == "" do continue
 
-		sample_sql := fmt.tprintf(
-			"SELECT title, date_ts, source_path " +
-			"FROM session_stats " +
-			"WHERE date_ts >= ?1 AND %s >= ?2 AND harness = ?3 AND project_root = ?4 AND model = ?5%s " +
-			"ORDER BY date_ts DESC " +
-			"LIMIT %d",
-			col, sample_scope_clause, SESSION_CLUSTERS_SAMPLE_LIMIT,
-		)
-		sst, sperr := sq.prepare(db, sample_sql)
-		if sperr != "" || sst == nil do continue
-		sq.bind_int64(sst, 1, cutoff)
-		sq.bind_int64(sst, 2, i64(thresh))
-		sq.bind_text(sst, 3, cl.harness)
-		sq.bind_text(sst, 4, cl.project_root)
-		sq.bind_text(sst, 5, cl.model)
-		session_clusters_bind_scope(sst, sc, project_filter, 6)
-		for sq.step(sst) == sq.ROW {
-			append(&cl.sample_sessions, Session_Cluster_Sample{
-				title      = strings.clone(sq.column_text(sst, 0), allocator),
-				date_ts    = sq.column_int64(sst, 1),
-				session_id = session_cluster_opaque_id(sq.column_text(sst, 2), allocator),
-			})
+		sample_scope_clause := session_clusters_scope_where(sc, project_filter, 2)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "WITH ranked AS (")
+		branch_n := 0
+		for spec, si in SESSION_CLUSTER_CAUSES {
+			if !needed_causes[si] do continue
+			if branch_n > 0 do strings.write_string(&sb, " UNION ALL ")
+			fmt.sbprintf(
+				&sb,
+				"SELECT '%s' AS cause, harness, project_root, model, title, date_ts, source_path, "+
+				"ROW_NUMBER() OVER (PARTITION BY harness, project_root, model ORDER BY date_ts DESC) AS rn "+
+				"FROM session_stats "+
+				"WHERE date_ts >= ?1 AND %s >= %d%s",
+				spec.cause, spec.column, spec.threshold, sample_scope_clause,
+			)
+			branch_n += 1
 		}
-		sq.finalize(sst)
+		fmt.sbprintf(
+			&sb,
+			") SELECT cause, harness, project_root, model, title, date_ts, source_path "+
+			"FROM ranked WHERE rn <= %d ORDER BY cause, harness, project_root, model, rn ASC",
+			SESSION_CLUSTERS_SAMPLE_LIMIT,
+		)
+
+		if branch_n > 0 {
+			sst, sperr := sq.prepare(db, strings.to_string(sb))
+			if sperr == "" && sst != nil {
+				defer sq.finalize(sst)
+				sq.bind_int64(sst, 1, cutoff)
+				session_clusters_bind_scope(sst, sc, project_filter, 2)
+				for sq.step(sst) == sq.ROW {
+					key := fmt.tprintf(
+						"%s\x00%s\x00%s\x00%s",
+						sq.column_text(sst, 0),
+						sq.column_text(sst, 1),
+						sq.column_text(sst, 2),
+						sq.column_text(sst, 3),
+					)
+					if idx, ok := cluster_idx[key]; ok {
+						if len(clusters[idx].sample_sessions) < SESSION_CLUSTERS_SAMPLE_LIMIT {
+							append(&clusters[idx].sample_sessions, Session_Cluster_Sample{
+								title      = strings.clone(sq.column_text(sst, 4), allocator),
+								date_ts    = sq.column_int64(sst, 5),
+								session_id = session_cluster_opaque_id(sq.column_text(sst, 6), allocator),
+							})
+						}
+					}
+				}
+			}
+		}
 	}
 
 	return clusters, ""
@@ -278,11 +306,16 @@ session_clusters_apply :: proc(c: Session_Clusters, caller: Caller) -> (Result, 
 	if serr != "" do return fail(serr), false
 
 	db_path := memory_db_path(context.temp_allocator)
-	db, oerr := memory_open_db(db_path)
+	db, oerr := memory_query_db_get(db_path)
 	if oerr != "" do return fail(oerr), false
-	defer sq.close(db)
 
 	clusters, qerr := session_clusters_query(db, days, min_support, sc, 0, context.temp_allocator)
+	if qerr != "" && memory_query_db_invalidate_on_err(db) {
+		if db2, e2 := memory_query_db_get(db_path); e2 == "" {
+			db = db2
+			clusters, qerr = session_clusters_query(db, days, min_support, sc, 0, context.temp_allocator)
+		}
+	}
 	if qerr != "" do return fail(qerr), false
 
 	b := strings.builder_make(context.temp_allocator)

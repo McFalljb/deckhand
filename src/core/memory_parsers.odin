@@ -613,7 +613,9 @@ memory_stream_transcript_lines :: proc(
 	return read_stamp, false, true
 }
 
-// Emits redacted, bounded chunks for a parsed sequence of conversation turns.
+// Emits redacted, bounded chunks for a parsed sequence of conversation turns, capped at
+// MEMORY_TRANSCRIPT_MAX_CHUNKS (keeping all/recent user turns + bounded recent assistant turns
+// in original chronological order so giant transcripts never bloat the DB).
 // Redacts each turn with memory_redact BEFORE splitting into bounded sub-chunks so secrets
 // or PEM blocks spanning sub-chunk boundaries never leak.
 @(private = "file")
@@ -623,18 +625,26 @@ memory_emit_turn_chunks :: proc(
 	turns: []Memory_Turn,
 	alloc: runtime.Allocator,
 ) -> [dynamic]Memory_Chunk {
-	chunks := make([dynamic]Memory_Chunk, alloc)
+	Tagged_Chunk :: struct {
+		chunk:   Memory_Chunk,
+		is_user: bool,
+	}
+	tagged := make([dynamic]Tagged_Chunk, 0, min(len(turns), MEMORY_TRANSCRIPT_MAX_CHUNKS), alloc)
 	for tr in turns {
-		prefix := tr.role == "user" ? "User: " : "Assistant: "
+		is_user := tr.role == "user"
+		prefix := is_user ? "User: " : "Assistant: "
 		full := memory_redact(strings.concatenate({prefix, tr.text}, alloc), alloc)
 		if len(full) <= MEMORY_CHUNK_MAX_BYTES {
-			append(&chunks, Memory_Chunk{
-				chunk_id  = memory_chunk_id(src.kind, src.path, tr.idx, tr.idx, 0, alloc),
-				date      = tr.date,
-				title     = title,
-				start_pos = tr.idx,
-				end_pos   = tr.idx,
-				body      = full,
+			append(&tagged, Tagged_Chunk{
+				chunk = Memory_Chunk{
+					chunk_id  = memory_chunk_id(src.kind, src.path, tr.idx, tr.idx, 0, alloc),
+					date      = tr.date,
+					title     = title,
+					start_pos = tr.idx,
+					end_pos   = tr.idx,
+					body      = full,
+				},
+				is_user = is_user,
 			})
 		} else {
 			sub := 0
@@ -642,18 +652,49 @@ memory_emit_turn_chunks :: proc(
 			for off < len(full) {
 				piece := cut_utf8(full[off:], MEMORY_CHUNK_MAX_BYTES)
 				if len(piece) == 0 do break
-				append(&chunks, Memory_Chunk{
-					chunk_id  = memory_chunk_id(src.kind, src.path, tr.idx, tr.idx, sub, alloc),
-					date      = tr.date,
-					title     = title,
-					start_pos = tr.idx,
-					end_pos   = tr.idx,
-					body      = piece,
+				append(&tagged, Tagged_Chunk{
+					chunk = Memory_Chunk{
+						chunk_id  = memory_chunk_id(src.kind, src.path, tr.idx, tr.idx, sub, alloc),
+						date      = tr.date,
+						title     = title,
+						start_pos = tr.idx,
+						end_pos   = tr.idx,
+						body      = piece,
+					},
+					is_user = is_user,
 				})
 				off += len(piece)
 				sub += 1
 			}
 		}
+	}
+
+	if len(tagged) <= MEMORY_TRANSCRIPT_MAX_CHUNKS {
+		chunks := make([dynamic]Memory_Chunk, 0, len(tagged), alloc)
+		for tc in tagged do append(&chunks, tc.chunk)
+		return chunks
+	}
+
+	// Over cap: prioritize all/recent user turns first, then fill remaining budget with recent
+	// assistant turns, preserving original chronological order.
+	keep := make([]bool, len(tagged), alloc)
+	budget := MEMORY_TRANSCRIPT_MAX_CHUNKS
+	for i := len(tagged) - 1; i >= 0 && budget > 0; i -= 1 {
+		if tagged[i].is_user {
+			keep[i] = true
+			budget -= 1
+		}
+	}
+	for i := len(tagged) - 1; i >= 0 && budget > 0; i -= 1 {
+		if !tagged[i].is_user {
+			keep[i] = true
+			budget -= 1
+		}
+	}
+
+	chunks := make([dynamic]Memory_Chunk, 0, MEMORY_TRANSCRIPT_MAX_CHUNKS, alloc)
+	for tc, i in tagged {
+		if keep[i] do append(&chunks, tc.chunk)
 	}
 	return chunks
 }

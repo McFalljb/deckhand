@@ -2319,6 +2319,16 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   <= 2 KiB per digest, zero FTS5 queries), sending a single tool-less `pi` call using the editable
   prompt at `<notes root>/prompts/synthesis.md` (<= 16 KiB total), enforcing Odin-side quote
   grounding across at least 2 cited sessions, and staging at most 2 lessons and 1 skill per run.
+  Synthesized skills are additionally execution-verified: each session digest extracts canonical
+  exit-0 shell command/subcommand keys (`Observed Exit-0 Commands`, preserving clean relative
+  `./...` paths with no arguments or flags, skipping piped/multiline/background launches and
+  requiring explicit exit-0 status across Codex shell tools), skill proposals require at least 2
+  cited sessions with observed exit-0 commands sharing at least 1 canonical key (clusters without
+  `>= 2` exit-0 trajectories skip skills while still staging lessons), every backticked or fenced
+  shell command in numbered steps (including flag-bearing CLIs and shell-evasion wrappers) must
+  match the cited sessions' exit-0 command/subcommand allowlist with at least one shared key used
+  in the numbered steps (alongside whole-body digest command grounding across preamble and Error
+  Recovery), and staged skills append a deterministic verified exit-0 summary to `evidence`.
   All pattern synthesis proposals show a **Pattern** pill alongside `"Came up in N sessions"` in
   both the native and web Atlas Inbox and always require local approval (never auto-applied, even
   under Safety Dial `free`). Per-cluster state is persisted in `<data_dir>/metrics/synth-state.json`

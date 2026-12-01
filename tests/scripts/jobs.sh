@@ -111,7 +111,7 @@ FAKE_KEY="sk-""ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX"
 chk "redacted" '! grep -rq "$FAKE_KEY" "$NOTES" "$D"/sec1/runs/*/summary.md "$D"/sec1/runs/*/meta.json "$D/sec1/state.json" "$W/data/commands.log"'
 chk "redacted marker" 'grep -q "\[REDACTED\]" "$D"/sec1/runs/*/summary.md'
 # the job.finished event (the notification centre's), and no Atlas notice
-chk "job.finished event" 'grep -q "\"event\":\"job.finished\",\"job\":\"ok1\"" "$W/data/commands.log"'
+chk "job.finished event" 'grep -qE "\"event\":\"job\.finished\"(,\"seq\":[0-9]+)?,\"job\":\"ok1\"" "$W/data/commands.log"'
 # ATLAS.md moved as a copy (§8); the data folder's stays
 chk "ATLAS.md copied" 'grep -q "Custom prompt text" "$NOTES/atlas/ATLAS.md" && grep -q "^type: atlas" "$NOTES/atlas/ATLAS.md"'
 chk "ATLAS.md fallback kept" 'grep -q "Custom prompt text" "$W/data/atlas/ATLAS.md"'

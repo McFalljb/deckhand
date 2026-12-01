@@ -12,6 +12,7 @@ package main
 // them are kept from the last layout in `drawn`, so a click never acts on a
 // row that moved since it was drawn.
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:mem/virtual"
@@ -200,17 +201,23 @@ Menu_Target :: union {
 	Menu_Handoff, // the palette's New session on another machine…, several matches (ui_handoff.odin)
 	Menu_Pi_Handoff, // the palette's Continue this conversation on another machine…, several matches (ui_handoff.odin)
 	Menu_Review_Model, // Atlas Page -> History & Safety review model picker
+	Menu_Job_Model, // Job sheet -> Model dropdown picker (ui_job_sheet.odin)
+	Menu_Job_Owner, // Job sheet -> Project dropdown picker (ui_job_sheet.odin)
 }
 
 Menu_Review_Model :: struct {}
+Menu_Job_Model :: struct {}
+Menu_Job_Owner :: struct {}
 
 Menu_Machine :: distinct u64 // its number
 
 Menu :: struct {
-	open:     bool,
-	target:   Menu_Target,
-	at:       [2]f32, // framebuffer px
-	selected: int, // keyboard selection, -1 = none
+	open:          bool,
+	target:        Menu_Target,
+	at:            [2]f32, // framebuffer px
+	selected:      int, // keyboard selection, -1 = none
+	models:        [dynamic]core.Pi_Model_Entry, // heap snapshot taken once in menu_open
+	default_model: string, // heap snapshot of pi_default_model() taken once in menu_open
 }
 menu: Menu
 
@@ -234,6 +241,18 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 		anchor  = l.anchor != "" ? strings.clone(l.anchor) : "",
 	}
 	if n, ok := target.(core.Menu_New_Session); ok do menu.target = core.Menu_New_Session{project_id = n.project_id, cwd = strings.clone(n.cwd), run = strings.clone(n.run), folder = strings.clone(n.folder), flags = n.flags}
+	#partial switch _ in target {
+	case Menu_Job_Model, Menu_Review_Model:
+		heap := runtime.heap_allocator()
+		if menu.models.allocator.procedure == nil do menu.models = make([dynamic]core.Pi_Model_Entry, heap)
+		snap := core.pi_models_snapshot(context.temp_allocator)
+		for m in snap[:min(len(snap), core.PI_MODELS_WIRE_MAX)] {
+			append(&menu.models, core.Pi_Model_Entry{id = strings.clone(m.id, heap), thinking = m.thinking})
+		}
+		if dm := core.pi_default_model(context.temp_allocator); dm != "" {
+			menu.default_model = strings.clone(dm, heap)
+		}
+	}
 	menu.at = at
 	menu.selected = -1
 	menu.open = true
@@ -261,6 +280,11 @@ menu_close :: proc() {
 		delete(w.path)
 		delete(w.branch)
 	}
+	heap := runtime.heap_allocator()
+	for m in menu.models do delete(m.id, heap)
+	clear(&menu.models)
+	delete(menu.default_model, heap)
+	menu.default_model = ""
 	menu.target = nil
 	menu.open = false
 	app.redraw = true
@@ -419,11 +443,44 @@ menu_items :: proc() -> []core.Menu_Item {
 		if am != "" {
 			append(&items, core.Menu_Item{label = fmt.tprintf("Atlas's model (%s)", am), check = cur == am, cmd = core.Set_Review_Model{model = am}})
 		}
-		if cur != "" && cur != am {
+		am_base, _ := core.agent_model_split(am)
+		cur_seen := cur == "" || cur == am
+		added_any := false
+		for m in menu.models {
+			if m.id == am || m.id == am_base do continue
+			if !added_any {
+				sep(&items)
+				added_any = true
+			}
+			if cur == m.id do cur_seen = true
+			append(&items, core.Menu_Item{label = m.id, check = cur == m.id, cmd = core.Set_Review_Model{model = m.id}})
+		}
+		if !cur_seen {
 			append(&items, core.Menu_Item{label = cur, check = true, cmd = core.Set_Review_Model{model = cur}})
 		}
 		append(&items, core.Menu_Item{sep = true})
 		append(&items, core.Menu_Item{label = "Custom model in Settings…", action = "review_model"})
+	case Menu_Job_Model:
+		base, _ := job_sheet_model_parts()
+		def_label := menu.default_model != "" ? fmt.tprintf("pi's default (%s)", menu.default_model) : "pi's default"
+		append(&items, core.Menu_Item{label = def_label, check = base == "" && !job_sheet.custom_model})
+		base_seen := base == ""
+		if len(menu.models) > 0 {
+			sep(&items)
+			for m in menu.models {
+				if m.id == base do base_seen = true
+				append(&items, core.Menu_Item{label = m.id, check = !job_sheet.custom_model && base == m.id})
+			}
+		}
+		if !base_seen && !job_sheet.custom_model {
+			append(&items, core.Menu_Item{label = base, check = true})
+		}
+		sep(&items)
+		append(&items, core.Menu_Item{label = "Custom model…", check = job_sheet.custom_model})
+	case Menu_Job_Owner:
+		for c in job_sheet.choices {
+			append(&items, core.Menu_Item{label = c.label, keys = clip_path_left(c.folder, px(MENU_W_MAX * 0.45), FONT_UI_SMALL), check = c.value == job_sheet.owner})
+		}
 	case Menu_Sort:
 		sec := core.Sort_Section(t)
 		for by in core.Sort_By do append(&items, core.Menu_Item{label = SORT_LABELS[by], check = state.sidebar.sort[sec] == by, cmd = core.Set_Sort{section = sec, by = by}})
@@ -528,6 +585,17 @@ menu_run :: proc(i: int) {
 	} else if mm, ok := target.(Menu_Machine); ok && strings.has_prefix(it.label, "Add folder on ") {
 		palette_open_folders(u64(mm)) // the palette asks for the path
 		ui_do(core.Set_Focus{"palette"})
+	} else if _, ok := target.(Menu_Job_Model); ok {
+		if i == 0 {
+			job_sheet_pick_model("", false)
+		} else if it.label == "Custom model…" {
+			base, _ := job_sheet_model_parts()
+			job_sheet_pick_model(base, true)
+		} else {
+			job_sheet_pick_model(it.label, false)
+		}
+	} else if _, ok := target.(Menu_Job_Owner); ok {
+		job_sheet_pick_owner(i)
 	}
 	menu_close()
 }
@@ -563,10 +631,25 @@ menu_event :: proc(e: ^sapp.Event) -> bool {
 		if r, ok := h.(Hit_Menu_Row); ok do menu_run(int(r))
 		else do menu_close() // a click outside only closes it
 		return true
-	case .KEY_UP, .CHAR, .CLIPBOARD_PASTED, .MOUSE_SCROLL, .MOUSE_UP:
+	case .MOUSE_SCROLL:
+		if menu_pointer_over({e.mouse_x, e.mouse_y}) {
+			chrome_scroll_event(e)
+			app.redraw = true
+		}
+		return true
+	case .KEY_UP, .CHAR, .CLIPBOARD_PASTED, .MOUSE_UP:
 		return true
 	}
 	return false
+}
+
+@(private = "file")
+menu_pointer_over :: proc(pt: [2]f32) -> bool {
+	if clay.GetCurrentContext() == nil do return false
+	d := clay.GetElementData(clay.ID("menu"))
+	if !d.found do return false
+	b := d.boundingBox
+	return pt.x >= b.x && pt.x <= b.x + b.width && pt.y >= b.y && pt.y <= b.y + b.height
 }
 
 @(private = "file")
@@ -580,6 +663,15 @@ menu_step :: proc(d: int) {
 		if !items[i].sep && !items[i].note do break
 	}
 	menu.selected = i
+	if clay.GetCurrentContext() == nil do return
+	sc := clay.GetScrollContainerData(clay.ID("menu"))
+	list, row := clay.GetElementData(clay.ID("menu")), clay.GetElementData(clay.ID("menurow", u32(i)))
+	if sc.found && list.found && row.found {
+		pad := px(PAD_OVERLAY)
+		l, r := list.boundingBox, row.boundingBox
+		if r.y < l.y + pad do sc.scrollPosition.y += (l.y + pad) - r.y
+		else if r.y + r.height > l.y + l.height - pad do sc.scrollPosition.y -= (r.y + r.height) - (l.y + l.height - pad)
+	}
 }
 
 // Menu rows under the pointer (while a menu is open nothing else is hit).
@@ -1516,16 +1608,22 @@ menu_layout :: proc(w, h: f32) {
 	}
 	box_w := clamp(need + px(2 * PAD_OVERLAY + 2 * PAD_ROW), px(MENU_W), px(MENU_W_MAX))
 	inner := box_w - px(2 * PAD_OVERLAY + 2 * PAD_ROW)
+	max_h := max(h - px(2 * SP_4), px(MENU_ROW_H * 4))
+	scrolling := box_h > max_h
+	final_h := scrolling ? max_h : box_h
 	x := clamp(menu.at.x, 0, max(w - box_w, 0))
-	y := clamp(menu.at.y, 0, max(h - box_h, 0))
+	y := clamp(menu.at.y, 0, max(h - final_h, 0))
+	z: i16 = job_sheet_open() ? 12 : 8
+	clip_cfg := scrolling ? clay.ClipElementConfig{vertical = true, childOffset = clay.GetScrollOffset()} : clay.ClipElementConfig{}
 	if clay.UI(clay.ID("menu"))({
-		layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(PAD_OVERLAY))},
+		layout = {sizing = {clay.SizingFixed(box_w), scrolling ? clay.SizingFixed(final_h) : clay.SizingFit()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(PAD_OVERLAY))},
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = 8},
+		clip = clip_cfg,
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = z},
 	}) {
-		overlay_shadow("menu_shadow", 8)
+		overlay_shadow("menu_shadow", z)
 		for it, i in items {
 			if it.sep {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_SEP_H))}, childAlignment = {y = .Center}}}) {

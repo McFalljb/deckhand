@@ -1158,26 +1158,21 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .job-title { font-weight: 700; }
 .job-path { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .job-body { flex: 1; min-height: 0; display: flex; gap: 12px; }
-.job-form { flex: 0 0 55%; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; }
+.job-form { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; }
+.job-body.with-preview .job-form { flex: 0 0 55%; }
 .job-sheet.phone .job-form { flex: 1; padding-right: 0; }
 .job-field { display: flex; gap: 8px; align-items: flex-start; }
 .job-label { flex: 0 0 72px; min-height: 28px; display: flex; align-items: center; color: var(--text-secondary); font-size: 12px; }
 .job-ctl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .job-ctl > .field { width: 100%; }
+.job-select { width: 100%; cursor: pointer; }
+.job-thinking-hint { min-height: 28px; display: flex; align-items: center; }
 .job-col { display: flex; flex-direction: column; gap: 6px; }
 .job-inline { display: flex; align-items: center; gap: 8px; }
 .job-short { width: 88px; }
 .job-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .job-chips .chip { height: 24px; }
-.job-owners { height: calc(5 * 26px + 8px); overflow-y: auto; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-field); }
-.job-owner { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-secondary); font-size: 12px; text-align: left; cursor: pointer; }
-.job-owner:hover { background: var(--hover); color: var(--text); }
-.job-owner.on { background: var(--selected); color: var(--text); }
-.job-owner.on .job-radio { color: var(--accent); }
-.job-radio { color: var(--text-muted); }
-.job-owner-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.job-owner-folder { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.job-prompt { min-height: calc(5 * 26px); resize: vertical; font: inherit; }
+.job-prompt { min-height: calc(10 * 24px); resize: vertical; font: inherit; }
 .job-advanced { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0; border: 0; background: none; color: var(--text-secondary); font-size: 12px; cursor: pointer; }
 .job-advanced:hover { color: var(--text); }
 .job-preview { flex: 1; min-width: 0; margin: 0; padding: 8px; overflow: auto; border-radius: var(--radius-md); background: var(--bg-field); color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; line-height: 1.45; white-space: pre; }
@@ -1192,8 +1187,6 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .job-sheet.phone .job-label { min-height: 0; flex-basis: auto; }
 .job-sheet.phone .field { font-size: 16px; }
 .job-sheet.phone .job-chips .chip { height: 32px; font-size: 13px; }
-.job-sheet.phone .job-owner { height: 36px; font-size: 14px; }
-.job-sheet.phone .job-owners { height: calc(4 * 36px + 8px); }
 .job-sheet.phone .btn { min-height: 36px; }
 .job-top .btn { white-space: nowrap; }
 .job-more { display: inline-flex; opacity: 0; transition: opacity 120ms; }

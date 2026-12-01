@@ -1,0 +1,203 @@
+package main
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "core:time"
+import "core"
+import sapp "../vendor/sokol-odin/sokol/app"
+
+@(test)
+job_sheet_model_thinking_and_toggles :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fmt.aprintf("%s/dh-jsui-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes := fmt.aprintf("%s/notes", dir)
+	fake_home := fmt.aprintf("%s/home", dir)
+	fake_pi := fmt.aprintf("%s/pi-agent", dir)
+	os.make_directory_all(notes)
+	os.make_directory_all(fake_home)
+	os.make_directory_all(fake_pi)
+	_ = os.write_entire_file(fmt.tprintf("%s/settings.json", fake_pi), transmute([]u8)string(`{"defaultProvider":"google","defaultModel":"gemini-2.5-pro","enabledModels":["openai/gpt-5"]}`))
+
+	saved := state.settings
+	old_root := core.home_root
+	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("HOME", fake_home)
+	os.set_env("PI_CODING_AGENT_DIR", fake_pi)
+	core.home_root = dir
+	defer {
+		if job_sheet_open() do core.run_command(core.Job_Sheet{open = false}, {kind = .UI})
+		if menu.open do menu_close()
+		core.jobs_reset()
+		core.jobs_rows_free_all()
+		state.projects = {}
+		state.settings = saved
+		core.home_root = old_root
+		os.set_env("HOME", old_home)
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		os.remove_all(dir)
+	}
+
+	// Verify stable Sheet_Hit_Kind indices expected by tests/scripts/jobs.txt
+	testing.expect_value(t, int(Sheet_Hit_Kind.Mode), 6)
+	testing.expect_value(t, int(Sheet_Hit_Kind.Cancel), 8)
+	testing.expect_value(t, int(Sheet_Hit_Kind.Save), 9)
+	testing.expect_value(t, int(Sheet_Hit_Kind.Reload), 10)
+
+	ui := core.Caller{kind = .UI}
+	state.settings.home_dir = ""
+	testing.expect(t, core.run_command(core.Set_Home_Dir{path = notes}, ui).ok)
+	state.settings.agent_model = strings.clone("anthropic/claude-sonnet-4")
+
+	r := core.run_command(core.Job_Sheet{open = true}, ui)
+	testing.expect(t, r.ok, r.error)
+	testing.expect(t, job_sheet_open(), "sheet open")
+	testing.expect(t, !job_sheet.show_note, "preview hidden by default")
+	testing.expect(t, !job_sheet.advanced, "advanced folded by default")
+
+	// Thinking is a no-op when model is pi's default (never builds ":high")
+	job_sheet_pick_thinking("high")
+	f, _ := job_sheet_form()
+	testing.expect_value(t, f.model, "")
+
+	// Picking a model + thinking composes provider/id:thinking
+	job_sheet_pick_model("openai/gpt-5", false)
+	job_sheet_pick_thinking("high")
+	f, _ = job_sheet_form()
+	testing.expect_value(t, f.model, "openai/gpt-5:high")
+
+	// Switching models preserves thinking
+	job_sheet_pick_model("anthropic/claude-sonnet-4", false)
+	f, _ = job_sheet_form()
+	testing.expect_value(t, f.model, "anthropic/claude-sonnet-4:high")
+
+	// Clearing thinking keeps base model
+	job_sheet_pick_thinking("")
+	f, _ = job_sheet_form()
+	testing.expect_value(t, f.model, "anthropic/claude-sonnet-4")
+
+	// Back to pi's default clears model
+	job_sheet_pick_model("", false)
+	f, _ = job_sheet_form()
+	testing.expect_value(t, f.model, "")
+
+	// Custom model toggle focuses .Model
+	job_sheet_pick_model("", true)
+	testing.expect(t, job_sheet.custom_model, "custom model active")
+	testing.expect_value(t, job_sheet.focus, Sheet_Field.Model)
+
+	// Preview toggle flips show_note
+	sheet_click({what = .Preview})
+	testing.expect(t, job_sheet.show_note, "preview toggled on")
+	sheet_click({what = .Preview})
+	testing.expect(t, !job_sheet.show_note, "preview toggled off")
+
+	// Menu_Job_Model shows pi's default (from settings.json), NOT Same as Atlas
+	menu_open(Menu_Job_Model{}, {0, 0})
+	mitems := menu_items()
+	testing.expect(t, len(mitems) >= 3, "model menu has default, models/sep, custom")
+	testing.expect_value(t, mitems[0].label, "pi's default (google/gemini-2.5-pro)")
+	testing.expect_value(t, mitems[len(mitems) - 1].label, "Custom model…")
+
+	// Outside-menu MOUSE_SCROLL is swallowed cleanly while menu is open
+	scroll_ev := sapp.Event{type = .MOUSE_SCROLL, mouse_x = -500, mouse_y = -500, scroll_y = -3}
+	testing.expect(t, job_sheet_event(&scroll_ev), "scroll swallowed while menu open")
+	testing.expect(t, menu.open, "menu stays open on scroll")
+
+	// Escape while menu is open closes ONLY the menu, NOT the job sheet
+	esc_ev := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	testing.expect(t, job_sheet_event(&esc_ev), "escape handled by menu")
+	testing.expect(t, !menu.open, "menu closed on Escape")
+	testing.expect(t, job_sheet_open(), "job sheet remains open after menu Escape")
+
+	menu_open(Menu_Job_Owner{}, {0, 0})
+	oitems := menu_items()
+	testing.expect(t, len(oitems) >= 2, "owner menu has Chats and None")
+	menu_close()
+
+	// Menu_Review_Model still uses Same as Atlas (default) and includes live pi models
+	menu_open(Menu_Review_Model{}, {0, 0})
+	ritems := menu_items()
+	testing.expect(t, len(ritems) >= 3, "review model menu populated")
+	testing.expect_value(t, ritems[0].label, "Same as Atlas (default)")
+	menu_close()
+
+	// Close sheet cleanly
+	testing.expect(t, core.run_command(core.Job_Sheet{open = false}, ui).ok)
+}
+
+@(test)
+job_sheet_open_in_editor_discard_guard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fmt.aprintf("%s/dh-jsed-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes := fmt.aprintf("%s/notes", dir)
+	fake_home := fmt.aprintf("%s/home", dir)
+	fake_pi := fmt.aprintf("%s/pi-agent", dir)
+	os.make_directory_all(notes)
+	os.make_directory_all(fake_home)
+	os.make_directory_all(fake_pi)
+
+	saved := state.settings
+	old_root := core.home_root
+	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("HOME", fake_home)
+	os.set_env("PI_CODING_AGENT_DIR", fake_pi)
+	core.home_root = dir
+	defer {
+		if job_sheet_open() do core.run_command(core.Job_Sheet{open = false}, {kind = .UI})
+		if menu.open do menu_close()
+		core.jobs_reset()
+		core.jobs_rows_free_all()
+		state.projects = {}
+		state.settings = saved
+		core.home_root = old_root
+		os.set_env("HOME", old_home)
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		os.remove_all(dir)
+	}
+
+	ui := core.Caller{kind = .UI}
+	state.settings.home_dir = ""
+	testing.expect(t, core.run_command(core.Set_Home_Dir{path = notes}, ui).ok)
+
+	f := Job_Form{
+		name        = "Edit test",
+		for_project = "none",
+		folder      = "~",
+		schedule    = "manual",
+		prompt      = "Check status.",
+		access      = "read",
+		notify      = "always",
+		model       = "anthropic/claude-sonnet-4:minimal",
+	}
+	note, nerr := job_form_new_note(f, "ed1234", "2026-11-30")
+	testing.expect_value(t, nerr, "")
+	sr := core.run_command(core.Job_Save{text = note}, ui)
+	testing.expect(t, sr.ok, sr.error)
+	core.jobs_rows_build()
+
+	r := core.run_command(core.Job_Sheet{open = true, job = "ed1234"}, ui)
+	testing.expect(t, r.ok, r.error)
+	// Model alone does NOT expand Advanced anymore
+	testing.expect(t, !job_sheet.advanced, "model does not auto-expand advanced")
+	base, th := job_sheet_model_parts()
+	testing.expect_value(t, base, "anthropic/claude-sonnet-4")
+	testing.expect_value(t, th, "minimal")
+
+	// Dirty edit: first Open_Editor arms guard and keeps sheet open
+	tf_set(&job_sheet.fields[.Name], "Changed name")
+	sheet_click({what = .Open_Editor})
+	testing.expect(t, job_sheet_open(), "still open while discard armed")
+	testing.expect(t, job_sheet.open_armed, "open_armed set")
+
+	// Second Open_Editor closes sheet (and dispatches Open_File)
+	sheet_click({what = .Open_Editor})
+	core.inbox_drain()
+	testing.expect(t, !job_sheet_open(), "sheet closed on second Open_Editor click")
+}

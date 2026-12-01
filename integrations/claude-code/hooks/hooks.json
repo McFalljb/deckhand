@@ -22,7 +22,9 @@
     "PostToolUse": [
       {"matcher": "TodoWrite", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook todos", "async": true, "timeout": 10}]},
       {"matcher": "TaskUpdate", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook task-update", "async": true, "timeout": 10}]},
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook bash-bg", "async": true, "timeout": 10}]}
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook bash-bg", "async": true, "timeout": 10}]},
+      {"matcher": "Skill|Read", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook skill-use", "async": true, "timeout": 10}]},
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook tool-error-recall", "timeout": 5}]}
     ],
     "TaskCreated": [
       {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook task-created", "async": true, "timeout": 10}]}

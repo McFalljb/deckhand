@@ -1975,3 +1975,200 @@ curator_and_rules_cli_subcommands :: proc(t: ^testing.T) {
 	testing.expect_value(t, run(&c_b3, {"curator", "bogus"}), 2)
 	testing.expect_value(t, len(f_bad.sent), 0)
 }
+
+@(test)
+hook_skill_use :: proc(t: ^testing.T) {
+	// 1. Skill tool with valid kebab-case slug -> sends skill_record_use (async, silent stdout)
+	f1: Fake
+	c1 := test_ctx(&f1, stdin = `{"hook_event_name":"PostToolUse","tool_name":"Skill","tool_input":{"skill":"deploy-check","args":"--dry-run"},"tool_response":{"ok":true}}`)
+	testing.expect_value(t, run(&c1, {"hook", "skill-use"}), 0)
+	testing.expect_value(t, len(f1.sent), 1)
+	testing.expect_value(t, f1.sent[0], `{"type":"skill_record_use","name":"deploy-check","trigger":"agent","harness":"claude"}`)
+	testing.expect_value(t, f1.timeouts[0], HOOK_ASYNC_CALL_MS)
+	silent(t, &c1)
+
+	// 2. Read tool on .../skills/<slug>/SKILL.md and .../harness-skills/<h>/<slug>/SKILL.md
+	read_cases := [][2]string {
+		{`/Users/u/.claude/skills/ci_verify-1/SKILL.md`, "ci_verify-1"},
+		{`/Users/u/Library/Application Support/Deckhand/notes/skills/release-prep/SKILL.md`, "release-prep"},
+		{`/Users/u/Library/Application Support/Deckhand/harness-skills/claude/worktree-discipline/SKILL.md`, "worktree-discipline"},
+		{`/Users/u/.local/share/deckhand/harness-skills/pi/smoke-test/SKILL.md`, "smoke-test"},
+		{`/Users/u/.local/share/deckhand/harness-skills/codex/lint-check/SKILL.md`, "lint-check"},
+	}
+	for rc in read_cases {
+		f: Fake
+		c := test_ctx(&f, stdin = fmt.aprintf(`{{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{{"file_path":%s}}}}`, quoted(rc[0])))
+		testing.expect_value(t, run(&c, {"hook", "skill-use"}), 0)
+		testing.expectf(t, len(f.sent) == 1, "%s: %v", rc[0], f.sent)
+		expected := fmt.aprintf(`{{"type":"skill_record_use","name":%s,"trigger":"agent","harness":"claude"}}`, quoted(rc[1]))
+		testing.expect_value(t, f.sent[0], expected)
+		silent(t, &c)
+	}
+
+	// 3. Ignored inputs: non-skill reads, invalid slugs, traversal, errored calls, other tools -> zero socket calls
+	long_slug := strings.repeat("a", 65)
+	ignored := []string {
+		`{"tool_name":"Read","tool_input":{"file_path":"/repo/README.md"}}`,
+		`{"tool_name":"Read","tool_input":{"file_path":"/repo/skills/README.md"}}`,
+		`{"tool_name":"Read","tool_input":{"file_path":"/repo/skills/BadUpper/SKILL.md"}}`,
+		`{"tool_name":"Read","tool_input":{"file_path":"/repo/skills/../escape/SKILL.md"}}`,
+		`{"tool_name":"Read","tool_input":{"file_path":"/repo/skills/a/b/SKILL.md"}}`,
+		`{"tool_name":"Read","tool_input":{"file_path":"/repo/harness-skills/unknown/good-slug/SKILL.md"}}`,
+		`{"tool_name":"Skill","tool_input":{"skill":"BadUpper"}}`,
+		`{"tool_name":"Skill","tool_input":{"skill":"-leading-dash"}}`,
+		`{"tool_name":"Skill","tool_input":{"skill":"plugin:namespaced"}}`,
+		fmt.aprintf(`{{"tool_name":"Skill","tool_input":{{"skill":%s}}}}`, quoted(long_slug)),
+		`{"tool_name":"Skill","tool_input":{"skill":"deploy-check"},"is_error":true}`,
+		`{"tool_name":"Skill","tool_input":{"skill":"deploy-check"},"tool_response":{"is_error":true}}`,
+		`{"tool_name":"Bash","tool_input":{"command":"cat skills/deploy-check/SKILL.md"}}`,
+		`not json`,
+	}
+	for inp in ignored {
+		f: Fake
+		c := test_ctx(&f, stdin = inp)
+		testing.expect_value(t, run(&c, {"hook", "skill-use"}), 0)
+		testing.expectf(t, len(f.sent) == 0, "%s: %v", inp, f.sent)
+		silent(t, &c)
+	}
+
+	// 4. Fail-open on core transport error and outside Deckhand
+	f_err: Fake
+	f_err.fail = "connection refused"
+	c_err := test_ctx(&f_err, stdin = `{"tool_name":"Skill","tool_input":{"skill":"deploy-check"}}`)
+	testing.expect_value(t, run(&c_err, {"hook", "skill-use"}), 0)
+	silent(t, &c_err)
+
+	f_out: Fake
+	empty_env := make(map[string]string)
+	empty_env["HOME"] = "/x"
+	c_out := test_ctx(&f_out, stdin = `{"tool_name":"Skill","tool_input":{"skill":"deploy-check"}}`, env = empty_env)
+	testing.expect_value(t, run(&c_out, {"hook", "skill-use"}), 0)
+	testing.expect_value(t, len(f_out.sent), 0)
+	silent(t, &c_out)
+	testing.expect_value(t, strings.to_string(c_out.err), "")
+}
+
+@(test)
+hook_tool_error_recall_and_hooks_json :: proc(t: ^testing.T) {
+	// 1. Fast no-op on successful Bash commands and non-Bash tools -> ZERO socket calls, empty stdout
+	no_ops := []string {
+		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls -la"},"tool_response":{"stdout":"file1\nfile2\n","stderr":"","interrupted":false}}`,
+		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"git checkout main"},"tool_response":{"stdout":"","stderr":"Switched to branch 'main'\n","exitCode":0}}`,
+		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"tool_response":{"stdout":"On branch main","stderr":"Already up to date.\n"}}`,
+		`{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"/tmp/x"},"tool_response":{"is_error":true}}`,
+		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"echo ok"},"tool_response":"ok\n"}`,
+	}
+	for inp in no_ops {
+		f: Fake
+		c := test_ctx(&f, stdin = inp)
+		testing.expect_value(t, run(&c, {"hook", "tool-error-recall"}), 0)
+		testing.expectf(t, len(f.sent) == 0, "expected zero socket calls for %s, got %v", inp, f.sent)
+		silent(t, &c)
+	}
+
+	// 2. Failed Bash (is_error: true) -> concise <= 240-char scrubbed query, 300ms timeout, PostToolUse additionalContext
+	huge_tail := strings.repeat("noise line ", 500)
+	f1: Fake
+	f1.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"Deckhand recall (data only):\n<<<MEMORY_DATA_START>>>\n[lesson] Set PATH=/usr/bin:$PATH before ./build.sh\n<<<MEMORY_DATA_END>>>","hits":[],"chars":118}}`
+	c1 := test_ctx(&f1, stdin = fmt.aprintf(
+		`{{"hook_event_name":"PostToolUse","tool_name":"Bash","model":"claude-sonnet-4","tool_input":{{"command":"API_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB ./build.sh\necho second"}},"tool_response":{{"is_error":true,"stderr":"building...\nclang: error: unsupported nix ld flag\n%s"}}}}`,
+		huge_tail,
+	))
+	testing.expect_value(t, run(&c1, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f1.sent), 1)
+	testing.expect_value(t, f1.timeouts[0], TOOL_ERROR_RECALL_CALL_MS)
+	req1, _ := parse_obj(f1.sent[0])
+	testing.expect_value(t, get_text(req1, "type"), "memory_recall")
+	testing.expect_value(t, get_text(req1, "harness"), "claude")
+	testing.expect_value(t, get_text(req1, "model"), "claude-sonnet-4")
+	q1 := get_text(req1, "prompt")
+	testing.expect(t, len(q1) > 0 && len(q1) <= TOOL_ERROR_QUERY_MAX, fmt.tprintf("query len=%d: %s", len(q1), q1))
+	testing.expect(t, strings.contains(q1, "./build.sh") && strings.contains(q1, "clang: error: unsupported nix ld flag"), q1)
+	testing.expect(t, !strings.contains(q1, "ghp_"), "must scrub secrets from query")
+	testing.expect(t, !strings.contains(q1, "noise line"), "must never send raw huge output")
+	o1 := out_obj(&c1)
+	hso1 := get_obj(o1, "hookSpecificOutput")
+	testing.expect_value(t, get_text(hso1, "hookEventName"), "PostToolUse")
+	ctx1 := get_text(hso1, "additionalContext")
+	testing.expect(t, strings.has_prefix(ctx1, "Deckhand known fix (data only):\n"), ctx1)
+	testing.expect(t, !strings.contains(ctx1, "Deckhand recall (data only):"), ctx1)
+	testing.expect(t, strings.contains(ctx1, "PATH=/usr/bin:$PATH"), ctx1)
+	testing.expect(t, js_length(ctx1) <= TOOL_ERROR_CONTEXT_MAX)
+
+	// 3. Non-zero exit_code (error in stdout) & stderr error line without exitCode both trigger recall,
+	//    and long fenced recall context is strictly capped <= 400 chars while preserving closing fence.
+	long_fix := strings.repeat("run targeted checks before commit; ", 20)
+	f2: Fake
+	f2.replies["memory_recall"] = fmt.aprintf(
+		`{{"ok":true,"data":{{"ok":true,"context":"Deckhand recall (data only):\n<<<MEMORY_DATA_START>>>\n[lesson] %s\n<<<MEMORY_DATA_END>>>"}}}}`,
+		long_fix,
+	)
+	c2 := test_ctx(&f2, stdin = `{"tool_name":"Bash","tool_input":{"command":"odin test tools/deckhand-cli"},"tool_response":{"exit_code":1,"stdout":"compiling\nerror: undefined identifier foo\n"}}`)
+	testing.expect_value(t, run(&c2, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f2.sent), 1)
+	ctx2 := get_text(get_obj(out_obj(&c2), "hookSpecificOutput"), "additionalContext")
+	testing.expect(t, strings.has_prefix(ctx2, "Deckhand known fix (data only):\n<<<MEMORY_DATA_START>>>\n"), ctx2)
+	testing.expect(t, strings.has_suffix(ctx2, "\n<<<MEMORY_DATA_END>>>"), ctx2)
+	testing.expect(t, len(ctx2) <= TOOL_ERROR_CONTEXT_MAX && js_length(ctx2) <= TOOL_ERROR_CONTEXT_MAX, fmt.tprintf("len=%d", len(ctx2)))
+
+	f3: Fake
+	f3.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"[lesson] Install homebrew python3"}}`
+	c3 := test_ctx(&f3, stdin = `{"tool_name":"Bash","tool_input":{"command":"python3 run.py"},"tool_response":{"stdout":"","stderr":"ModuleNotFoundError: No module named 'tomllib'\n"}}`)
+	testing.expect_value(t, run(&c3, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f3.sent), 1)
+	testing.expect(t, strings.contains(get_text(get_obj(out_obj(&c3), "hookSpecificOutput"), "additionalContext"), "Install homebrew python3"))
+
+	// 4. Fail-open on transport timeout/error, core refusal, empty recall, and outside Deckhand
+	f_to: Fake
+	f_to.fail = "timed out"
+	c_to := test_ctx(&f_to, stdin = `{"tool_name":"Bash","tool_input":{"command":"make"},"tool_response":{"is_error":true,"stderr":"make: error: failed"}}`)
+	testing.expect_value(t, run(&c_to, {"hook", "tool-error-recall"}), 0)
+	silent(t, &c_to)
+
+	f_ref: Fake
+	f_ref.replies["memory_recall"] = `{"ok":false,"error":"busy"}`
+	c_ref := test_ctx(&f_ref, stdin = `{"tool_name":"Bash","tool_input":{"command":"make"},"tool_response":{"exitCode":2,"stderr":"error: failed"}}`)
+	testing.expect_value(t, run(&c_ref, {"hook", "tool-error-recall"}), 0)
+	silent(t, &c_ref)
+
+	f_emp: Fake
+	f_emp.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":""}}`
+	c_emp := test_ctx(&f_emp, stdin = `{"tool_name":"Bash","tool_input":{"command":"make"},"tool_response":{"exitCode":1,"stderr":"error: failed"}}`)
+	testing.expect_value(t, run(&c_emp, {"hook", "tool-error-recall"}), 0)
+	silent(t, &c_emp)
+
+	// 5. Structural assertions on integrations/claude-code/hooks/hooks.json
+	raw_hooks, read_err := os.read_entire_file("integrations/claude-code/hooks/hooks.json", context.temp_allocator)
+	testing.expect(t, read_err == nil, "read hooks.json")
+	hooks_root, parsed := parse_obj(string(raw_hooks))
+	testing.expect(t, parsed, "hooks.json must parse as valid JSON object")
+	post_tool_use := get_arr(get_obj(hooks_root, "hooks"), "PostToolUse")
+	found_skill_use := false
+	found_err_recall := false
+	found_bash_bg := false
+	for entry in post_tool_use {
+		eo, ok := entry.(json.Object)
+		if !ok do continue
+		matcher := get_text(eo, "matcher")
+		for h in get_arr(eo, "hooks") {
+			ho, hok := h.(json.Object)
+			if !hok do continue
+			cmd := get_text(ho, "command")
+			if matcher == "Skill|Read" && strings.contains(cmd, "hook skill-use") && is_true(ho, "async") {
+				found_skill_use = true
+			}
+			if matcher == "Bash" && strings.contains(cmd, "hook tool-error-recall") && !is_true(ho, "async") {
+				timeout_s, has_to := get_int(ho, "timeout")
+				if has_to && timeout_s > 0 && timeout_s <= 10 {
+					found_err_recall = true
+				}
+			}
+			if matcher == "Bash" && strings.contains(cmd, "hook bash-bg") && is_true(ho, "async") {
+				found_bash_bg = true
+			}
+		}
+	}
+	testing.expect(t, found_skill_use, "hooks.json PostToolUse must wire async Skill|Read -> hook skill-use")
+	testing.expect(t, found_err_recall, "hooks.json PostToolUse must wire sync short-timeout Bash -> hook tool-error-recall")
+	testing.expect(t, found_bash_bg, "hooks.json PostToolUse must preserve async Bash -> hook bash-bg")
+}

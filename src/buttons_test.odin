@@ -7,12 +7,14 @@ package main
 // (one thread, harmless processes).
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
 import "core"
+import jg "jsonguard"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
@@ -552,12 +554,20 @@ atlas_file_tab_opens_inside_atlas_without_closing :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_active_file() == nil, "explicit Discard closes dirty Atlas file tab")
 }
 
-// Self-Improving Harness v2: Inbox keyboard triage (N / ↑ / ↓ / Enter), CHAR/KEY_DOWN leak
-// prevention (P1-1), key_repeat guard, and real scope filtering for atlas_applied_to_tab (P1-6).
+// Self-Improving Harness v2.1: Inbox keyboard triage (↑/↓/j/k, Enter, A Turn on, X Dismiss,
+// D Don't ask again), CHAR/KEY_DOWN leak prevention (P1-1), key_repeat guard, and real scope
+// filtering for atlas_applied_to_tab (P1-6).
 @(test)
 atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
 	if !testing.expect(t, bt_ui(), "fonts") do return
+	dir := fmt.aprintf("%s/pd-atlas-inb-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes_root := fmt.aprintf("%s/notes", dir)
+	_ = os.make_directory_all(notes_root)
+	old_home := core.home_root
+	old_notes := state.settings.home_dir
+	core.home_root = dir
+	state.settings.home_dir = notes_root
 	defer {
 		atlas_file_close_all()
 		atlas_clear_tab_scope_filter()
@@ -567,48 +577,98 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 		atlas_page.inbox_expanded = -1
 		tf_set(&atlas_page.sr_field, "")
 		_ = atlas_prop_reset_arena()
+		core.home_root = old_home
+		state.settings.home_dir = old_notes
+		os.remove_all(dir)
 	}
+
+	// Stage 3 real pending proposals in core so A / X / D exercise real Proposal_Approve / Proposal_Dismiss.
+	p1_id, _, e1 := core.pending_proposals_stage(core.Pending_Proposal{
+		kind           = "memory",
+		signature      = core.proposal_memory_signature("preference", "Keep answers concise"),
+		scope_key      = core.proposal_scope_key("/tmp/deckhand", "", ""),
+		scope_projects = "/tmp/deckhand",
+		summary        = "Keep answers concise",
+		why            = "You asked for shorter replies.",
+		mem_text       = "Keep answers concise",
+		mem_kind       = "preference",
+		mem_target     = "recall",
+	})
+	testing.expect(t, e1 == "" && p1_id != "", "stage p1")
+	p2_id, _, e2 := core.pending_proposals_stage(core.Pending_Proposal{
+		kind       = "memory",
+		signature  = core.proposal_memory_signature("lesson", "Dismiss me once"),
+		scope_key  = "",
+		summary    = "Dismiss me once",
+		why        = "One-off suggestion.",
+		mem_text   = "Dismiss me once",
+		mem_kind   = "lesson",
+		mem_target = "recall",
+	})
+	testing.expect(t, e2 == "" && p2_id != "", "stage p2")
+	p3_id, _, e3 := core.pending_proposals_stage(core.Pending_Proposal{
+		kind       = "memory",
+		signature  = core.proposal_memory_signature("lesson", "Never suggest again"),
+		scope_key  = "",
+		summary    = "Never suggest again",
+		why        = "Unwanted suggestion.",
+		mem_text   = "Never suggest again",
+		mem_kind   = "lesson",
+		mem_target = "recall",
+	})
+	testing.expect(t, e3 == "" && p3_id != "", "stage p3")
 
 	state.home_open = true
 	state.focus_widget = ""
 	atlas_page.tab = .Inbox
 	atlas_page.overview.loaded = true
-	a := atlas_prop_reset_arena()
-	append(&atlas_page.proposals, Atlas_Proposal_Row{
-		id               = strings.clone("prop-1", a),
-		kind             = strings.clone("policy", a),
-		policy_kind      = strings.clone(core.POLICY_KIND_EXACT_RETRY, a),
-		policy_threshold = 3,
-		summary          = strings.clone("Break identical retry loops", a),
-		why              = strings.clone("Repeated the same failing tool call in 4 recent sessions.", a),
-		check_summary    = strings.clone("Would have stepped in during 4 sessions.", a),
-	})
-	append(&atlas_page.proposals, Atlas_Proposal_Row{
-		id      = strings.clone("prop-2", a),
-		kind    = strings.clone("memory", a),
-		summary = strings.clone("Run build.sh test with /usr/bin first", a),
-		why     = strings.clone("Avoids nix clang mismatch on macOS.", a),
-	})
+	atlas_proposals_refresh()
+	testing.expect_value(t, len(atlas_page.proposals), 3)
 	atlas_page.inbox_selected = 0
 
-	// Down arrow selects second card; Enter toggles expand; N defers & advances.
+	// Down / J selects next card; Up / K selects previous card; Enter toggles details.
 	ev_down := sapp.Event{type = .KEY_DOWN, key_code = .DOWN}
 	testing.expect(t, atlas_page_event(&ev_down), "Down key handled in Inbox")
+	testing.expect_value(t, atlas_page.inbox_selected, 1)
+
+	ev_j := sapp.Event{type = .KEY_DOWN, key_code = .J}
+	testing.expect(t, atlas_page_event(&ev_j), "J key handled in Inbox")
+	testing.expect_value(t, atlas_page.inbox_selected, 2)
+
+	ev_k := sapp.Event{type = .KEY_DOWN, key_code = .K}
+	testing.expect(t, atlas_page_event(&ev_k), "K key handled in Inbox")
 	testing.expect_value(t, atlas_page.inbox_selected, 1)
 
 	ev_enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
 	testing.expect(t, atlas_page_event(&ev_enter), "Enter key handled in Inbox")
 	testing.expect_value(t, atlas_page.inbox_expanded, 1)
 
-	// key_repeat on N must be consumed without advancing selection.
-	ev_n_rep := sapp.Event{type = .KEY_DOWN, key_code = .N, key_repeat = true}
-	testing.expect(t, atlas_page_event(&ev_n_rep), "repeated N key consumed")
-	testing.expect_value(t, atlas_page.inbox_selected, 1)
+	// key_repeat on X must be consumed without dismissing.
+	ev_x_rep := sapp.Event{type = .KEY_DOWN, key_code = .X, key_repeat = true}
+	testing.expect(t, atlas_page_event(&ev_x_rep), "repeated X key consumed")
+	testing.expect_value(t, len(atlas_page.proposals), 3)
 
-	ev_n := sapp.Event{type = .KEY_DOWN, key_code = .N}
-	testing.expect(t, atlas_page_event(&ev_n), "N key handled in Inbox")
-	testing.expect_value(t, atlas_page.inbox_selected, 0)
+	// Dismiss (X) on selected card (index 1 = p2, newest-first order: [p3, p2, p1]) calls Proposal_Dismiss{remember = false}.
+	ev_x := sapp.Event{type = .KEY_DOWN, key_code = .X}
+	testing.expect(t, atlas_page_event(&ev_x), "X key dismisses selected card")
 	testing.expect_value(t, len(atlas_page.proposals), 2)
+	atlas_rejections_refresh()
+	testing.expect_value(t, len(atlas_page.rejections), 0) // remember=false must NOT add to rejected list
+
+	// Don't ask again (D) on index 0 (= p3) calls Proposal_Dismiss{remember = true} and records rejection.
+	atlas_page.inbox_selected = 0
+	ev_d := sapp.Event{type = .KEY_DOWN, key_code = .D}
+	testing.expect(t, atlas_page_event(&ev_d), "D key dismisses and remembers")
+	testing.expect_value(t, len(atlas_page.proposals), 1)
+	atlas_rejections_refresh()
+	testing.expect_value(t, len(atlas_page.rejections), 1)
+
+	// Remaining card is p1 (mem_target="recall", scope_projects="/tmp/deckhand").
+	// Switch target to "loaded" (Every session) and scope to "All projects", then Turn on (A).
+	atlas_page_click({what = .Proposal_Target_Loaded, idx = 0})
+	atlas_page_click({what = .Proposal_Scope_All, idx = 0})
+	testing.expect_value(t, atlas_page.proposals[0].override_target, "loaded")
+	testing.expect_value(t, atlas_page.proposals[0].broad_projects, true)
 
 	// P1-1 regression: BOTH KEY_DOWN and CHAR 'a' (plus KEY_UP) must be consumed on Inbox
 	// so nothing ever leaks to a hidden project tab's terminal or editor.
@@ -618,9 +678,16 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_page_event(&ev_a_down), "KEY_DOWN 'a' consumed on Inbox")
 	testing.expect(t, atlas_page_event(&ev_a_char), "CHAR 'a' consumed on Inbox (no leak to hidden tab)")
 	testing.expect(t, atlas_page_event(&ev_a_up), "KEY_UP 'a' consumed on Inbox")
+	testing.expect_value(t, len(atlas_page.proposals), 0)
+
+	// Verify p1 was written to USER.md (since override_target="loaded" + mem_kind="preference") without project scope tag.
+	user_md_bytes, read_err := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_root), context.temp_allocator)
+	testing.expect(t, read_err == nil, "USER.md created after approving with target=loaded")
+	user_md := string(user_md_bytes)
+	testing.expect(t, strings.contains(user_md, "Keep answers concise"), "USER.md contains approved preference")
+	testing.expect(t, !strings.contains(user_md, "[scope:"), "broad_projects cleared project scope tag")
 
 	// P1-6 regression: real scope filtering via core.scope_matches for a worktree/repo + pi + qwen tab.
-	// An All-projects skill AND a repo+qwen policy BOTH match, while an unrelated model's policy is hidden.
 	atlas_open_applied_to_tab()
 	testing.expect(t, atlas_page_shown(), "atlas_applied_to_tab opens Atlas")
 	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Skills_Rules)
@@ -633,6 +700,144 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_tab_scope_matches("/Users/me/other-repo", "pi", "qwen"), "unrelated project policy is hidden")
 	atlas_page_click({what = .Sr_Scope_Clear})
 	testing.expect(t, !atlas_page.tab_scope_filter.active, "Clear button clears tab_scope_filter")
+}
+
+// PR 3 review regressions:
+// - Retargeting ("Every session" / "Only when relevant") preserves explicit "user"/"memory" defaults
+//   and writes to the exact file shown on the card.
+// - Flipping a supersede proposal to "Only when relevant" writes to recall and leaves the old Loaded entry intact.
+// - Background refresh inserting a new proposal at index 0 keeps inbox_selected and inbox_expanded pinned by id.
+@(test)
+atlas_inbox_retargeting_supersede_flip_and_id_pinning :: proc(t: ^testing.T) {
+	context.allocator = bt_reset()
+	if !testing.expect(t, bt_ui(), "fonts") do return
+	dir := fmt.aprintf("%s/pd-atlas-retarget-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes_root := fmt.aprintf("%s/notes", dir)
+	_ = os.make_directory_all(notes_root)
+	old_home := core.home_root
+	old_notes := state.settings.home_dir
+	core.home_root = dir
+	state.settings.home_dir = notes_root
+	defer {
+		atlas_file_close_all()
+		state.home_open = false
+		atlas_page.tab = .Chat
+		atlas_inbox_set_selected(0)
+		atlas_inbox_set_expanded(-1)
+		_ = atlas_prop_reset_arena()
+		core.home_root = old_home
+		state.settings.home_dir = old_notes
+		os.remove_all(dir)
+	}
+
+	// Seed an existing USER.md entry to test supersede flip -> recall.
+	w0 := client_run(core.Memory_Write{
+		op     = "add",
+		tier   = "loaded",
+		target = "user",
+		kind   = "preference",
+		text   = "Original user note stays intact",
+		source = "user",
+	})
+	if !testing.expectf(t, w0.ok, "seed USER.md: %s", w0.error) do return
+	v0, _ := jg.parse_string(w0.data, .JSON, true, context.temp_allocator, max_depth = 6)
+	orig_id := strings.clone(string(v0.(json.Object)["id"].(json.String)), context.temp_allocator)
+
+	// 1. mem_target="memory" with mem_kind="preference": must display MEMORY.md and stay MEMORY.md when re-clicking Every session.
+	id_mem_pref, _, _ := core.pending_proposals_stage(core.Pending_Proposal{
+		kind       = "memory",
+		signature  = core.proposal_memory_signature("preference", "Project preference stored in MEMORY"),
+		scope_key  = "",
+		summary    = "Mem pref",
+		mem_text   = "Project preference stored in MEMORY",
+		mem_kind   = "preference",
+		mem_target = "memory",
+	})
+	// 2. mem_target="user" with mem_kind="fact": must display USER.md and stay USER.md when re-clicking Every session.
+	id_user_fact, _, _ := core.pending_proposals_stage(core.Pending_Proposal{
+		kind       = "memory",
+		signature  = core.proposal_memory_signature("fact", "Personal fact stored in USER"),
+		scope_key  = "",
+		summary    = "User fact",
+		mem_text   = "Personal fact stored in USER",
+		mem_kind   = "fact",
+		mem_target = "user",
+	})
+	// 3. Supersede proposal (default user) that user will flip to Only when relevant.
+	id_sup, _, _ := core.pending_proposals_stage(core.Pending_Proposal{
+		kind          = "memory",
+		signature     = core.proposal_memory_signature("preference", "Flipped supersede goes to recall"),
+		scope_key     = "",
+		summary       = "Supersede flip",
+		mem_text      = "Flipped supersede goes to recall",
+		mem_kind      = "preference",
+		mem_target    = "user",
+		supersedes_id = orig_id,
+	})
+
+	state.home_open = true
+	atlas_page.tab = .Inbox
+	atlas_proposals_refresh()
+	testing.expect_value(t, len(atlas_page.proposals), 3)
+
+	// ID pinning: select and expand id_mem_pref (index 2 in newest-first order), then stage a 4th proposal
+	// (which inserts at index 0 on refresh) and verify selection & expansion stay pinned to id_mem_pref.
+	idx_mp := -1
+	for p, i in atlas_page.proposals do if p.id == id_mem_pref do idx_mp = i
+	testing.expect(t, idx_mp >= 0, "found id_mem_pref")
+	atlas_inbox_set_selected(idx_mp)
+	atlas_inbox_set_expanded(idx_mp)
+
+	id_extra, _, _ := core.pending_proposals_stage(core.Pending_Proposal{
+		kind       = "memory",
+		signature  = core.proposal_memory_signature("lesson", "Newly arrived card at index 0"),
+		scope_key  = "",
+		summary    = "New arrival",
+		mem_text   = "Newly arrived card at index 0",
+		mem_kind   = "lesson",
+		mem_target = "recall",
+	})
+	testing.expect(t, id_extra != "", "staged extra card")
+	atlas_proposals_refresh()
+	testing.expect_value(t, len(atlas_page.proposals), 4)
+	testing.expect_value(t, atlas_page.proposals[0].id, id_extra)
+	testing.expect_value(t, atlas_page.proposals[atlas_page.inbox_selected].id, id_mem_pref)
+	testing.expect_value(t, atlas_page.proposals[atlas_page.inbox_expanded].id, id_mem_pref)
+
+	// Re-clicking Every session on id_mem_pref preserves mem_target="memory" and writes to MEMORY.md.
+	sel := atlas_page.inbox_selected
+	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "MEMORY.md")
+	atlas_page_click({what = .Proposal_Target_Recall, idx = sel})
+	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "recall/preference.md")
+	atlas_page_click({what = .Proposal_Target_Loaded, idx = sel})
+	testing.expect_value(t, atlas_page.proposals[sel].override_target, "")
+	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "MEMORY.md")
+	atlas_page_click({what = .Proposal_Approve, idx = sel})
+	mem_bytes, merr := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes_root), context.temp_allocator)
+	testing.expect(t, merr == nil && strings.contains(string(mem_bytes), "Project preference stored in MEMORY"), "wrote to MEMORY.md")
+
+	// Re-clicking Every session on id_user_fact preserves mem_target="user" and writes to USER.md.
+	idx_uf := -1
+	for p, i in atlas_page.proposals do if p.id == id_user_fact do idx_uf = i
+	testing.expect(t, idx_uf >= 0, "found id_user_fact")
+	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[idx_uf]), "USER.md")
+	atlas_page_click({what = .Proposal_Target_Loaded, idx = idx_uf})
+	testing.expect_value(t, atlas_page.proposals[idx_uf].override_target, "")
+	atlas_page_click({what = .Proposal_Approve, idx = idx_uf})
+	user_bytes, uerr := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_root), context.temp_allocator)
+	testing.expect(t, uerr == nil && strings.contains(string(user_bytes), "Personal fact stored in USER"), "wrote to USER.md")
+
+	// Flipping supersede proposal id_sup to Only when relevant writes to recall/preference.md and leaves orig_id intact in USER.md.
+	idx_sup := -1
+	for p, i in atlas_page.proposals do if p.id == id_sup do idx_sup = i
+	testing.expect(t, idx_sup >= 0, "found id_sup")
+	atlas_page_click({what = .Proposal_Target_Recall, idx = idx_sup})
+	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[idx_sup]), "recall/preference.md")
+	atlas_page_click({what = .Proposal_Approve, idx = idx_sup})
+	rec_bytes, rerr := os.read_entire_file(fmt.tprintf("%s/memory/recall/preference.md", notes_root), context.temp_allocator)
+	testing.expect(t, rerr == nil && strings.contains(string(rec_bytes), "Flipped supersede goes to recall"), "wrote flipped supersede to recall/preference.md")
+	user_bytes2, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_root), context.temp_allocator)
+	testing.expect(t, strings.contains(string(user_bytes2), "Original user note stays intact"), "original USER.md entry remains intact")
 }
 
 // Round 2 regression:

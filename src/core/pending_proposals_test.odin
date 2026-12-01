@@ -883,3 +883,277 @@ pending_proposals_consolidation_guards_and_seen_session_dedup :: proc(t: ^testin
 	})
 	testing.expect(t, !al_ban && pid_ban != pid_a, "contradiction with banned must NOT merge")
 }
+
+@(test)
+pending_proposals_presentation_fields_supersede_capacity_and_locked :: proc(t: ^testing.T) {
+	tmp := fmt.tprintf("%s/pd-prop-pres-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
+	notes_root := fmt.tprintf("%s/notes", tmp)
+	_ = os.make_directory_all(notes_root)
+	old_home := home_root
+	old_notes := state.settings.home_dir
+	old_mem_dir := state.settings.folders[.Memory]
+	home_root = tmp
+	state.settings.home_dir = notes_root
+	state.settings.folders[.Memory] = ""
+	_ = pending_proposals_refresh()
+	defer {
+		home_root = old_home
+		state.settings.home_dir = old_notes
+		state.settings.folders[.Memory] = old_mem_dir
+		_ = pending_proposals_refresh()
+		os.remove_all(tmp)
+	}
+
+	ui := Caller{kind = .UI}
+
+	// Seed USER.md with one unlocked entry and one locked entry.
+	w1 := run_command(Memory_Write{
+		op     = "add",
+		tier   = "loaded",
+		target = "user",
+		kind   = "preference",
+		text   = "Prefer tabs over spaces",
+		source = "user",
+	}, ui)
+	if !testing.expectf(t, w1.ok, "seed unlocked USER.md entry: %s", w1.error) do return
+	v1, _ := jg.parse_string(w1.data, .JSON, true, context.temp_allocator, max_depth = 6)
+	unlocked_id := strings.clone(string(v1.(json.Object)["id"].(json.String)), context.temp_allocator)
+
+	w2 := run_command(Memory_Write{
+		op     = "add",
+		tier   = "loaded",
+		target = "user",
+		kind   = "preference",
+		text   = "Never push directly to main",
+		source = "user",
+		locked = true,
+	}, ui)
+	if !testing.expectf(t, w2.ok, "seed locked USER.md entry: %s", w2.error) do return
+	v2, _ := jg.parse_string(w2.data, .JSON, true, context.temp_allocator, max_depth = 6)
+	locked_id := strings.clone(string(v2.(json.Object)["id"].(json.String)), context.temp_allocator)
+
+	// 1. Superseding unlocked entry in USER.md -> delivery, target_file, "- old\n+ new" preview, capacity_note.
+	_, _, e1 := pending_proposals_stage(Pending_Proposal{
+		kind          = "memory",
+		signature     = proposal_memory_signature("preference", "Prefer 2-space indentation"),
+		scope_key     = "",
+		summary       = "Use 2-space indentation",
+		why           = "You corrected formatting twice.",
+		mem_text      = "Prefer 2-space indentation",
+		mem_kind      = "preference",
+		mem_target    = "user",
+		supersedes_id = unlocked_id,
+	})
+	testing.expect(t, e1 == "", e1)
+
+	// 2. Superseding locked entry -> target_locked = true and lock warning in conflict_note.
+	_, _, e2 := pending_proposals_stage(Pending_Proposal{
+		kind          = "memory",
+		signature     = proposal_memory_signature("preference", "Allow direct pushes to main"),
+		scope_key     = "",
+		summary       = "Allow pushes to main",
+		mem_text      = "Allow direct pushes to main",
+		mem_kind      = "preference",
+		mem_target    = "user",
+		supersedes_id = locked_id,
+	})
+	testing.expect(t, e2 == "", e2)
+
+	// 3. Recall memory proposal -> recall/lesson.md, empty capacity_note, "+ ..." preview.
+	_, _, e3 := pending_proposals_stage(Pending_Proposal{
+		kind           = "memory",
+		signature      = proposal_memory_signature("lesson", "Run build.sh test with /usr/bin first"),
+		scope_key      = proposal_scope_key("/tmp/deckhand", "pi", ""),
+		scope_projects = "/tmp/deckhand",
+		scope_harnesses = "pi",
+		summary        = "Use Xcode clang on macOS",
+		mem_text       = "Run build.sh test with /usr/bin first",
+		mem_kind       = "lesson",
+		mem_target     = "recall",
+	})
+	testing.expect(t, e3 == "", e3)
+
+	// 4. Skill proposal -> skills/<slug>/SKILL.md and bounded preview.
+	_, _, e4 := pending_proposals_stage(Pending_Proposal{
+		kind              = "skill",
+		signature         = proposal_skill_signature("release-check", "Verify release steps"),
+		scope_key         = "",
+		summary           = "release-check",
+		skill_name        = "release-check",
+		skill_description = "Verify release steps",
+		skill_body        = "1. Run tests\n2. Check tag\n",
+	})
+	testing.expect(t, e4 == "", e4)
+
+	// 5. Policy proposal -> pi policy and delivery sentence.
+	_, _, e5 := pending_proposals_stage(Pending_Proposal{
+		kind             = "policy",
+		signature        = "pol_test_pres",
+		scope_key        = proposal_scope_key("/tmp/deckhand", "pi", ""),
+		scope_projects   = "/tmp/deckhand",
+		scope_harnesses  = "pi",
+		summary          = "Break identical retry loops",
+		policy_kind      = POLICY_KIND_EXACT_RETRY,
+		policy_threshold = 3,
+	})
+	testing.expect(t, e5 == "", e5)
+
+	ls := run_command(Proposal_List{}, ui)
+	if !testing.expectf(t, ls.ok, "proposal_list failed: %s", ls.error) do return
+	lv, jerr := jg.parse_string(ls.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, jerr == nil, "parse proposal_list JSON") do return
+	arr := lv.(json.Object)["proposals"].(json.Array)
+	testing.expect_value(t, len(arr), 5)
+
+	by_summary := make(map[string]json.Object, 5, context.temp_allocator)
+	for item in arr {
+		o := item.(json.Object)
+		by_summary[string(o["summary"].(json.String))] = o
+	}
+
+	// Verify unlocked supersede card
+	sup := by_summary["Use 2-space indentation"]
+	testing.expect_value(t, string(sup["target_file"].(json.String)), "USER.md")
+	testing.expect(t, strings.contains(string(sup["delivery"].(json.String)), "replaces an existing note in USER.md"), "supersede delivery text")
+	testing.expect_value(t, string(sup["preview"].(json.String)), "- Prefer tabs over spaces\n+ Prefer 2-space indentation")
+	testing.expect(t, strings.contains(string(sup["capacity_note"].(json.String)), "of 1,500 characters"), "capacity_note has formatted cap")
+	testing.expect_value(t, bool(sup["target_locked"].(json.Boolean)), false)
+
+	// Verify locked supersede card
+	lck := by_summary["Allow pushes to main"]
+	testing.expect_value(t, bool(lck["target_locked"].(json.Boolean)), true)
+	testing.expect(t, strings.contains(string(lck["conflict_note"].(json.String)), "locked"), "locked warning surfaced in conflict_note")
+
+	// Verify recall card
+	rec := by_summary["Use Xcode clang on macOS"]
+	testing.expect_value(t, string(rec["target_file"].(json.String)), "recall/lesson.md")
+	testing.expect(t, strings.contains(string(rec["delivery"].(json.String)), "when a prompt matches it, for pi in deckhand."), "recall delivery scope")
+	testing.expect_value(t, string(rec["preview"].(json.String)), "+ Run build.sh test with /usr/bin first")
+	testing.expect_value(t, string(rec["capacity_note"].(json.String)), "")
+
+	// Verify skill card
+	sk := by_summary["release-check"]
+	testing.expect_value(t, string(sk["target_file"].(json.String)), "skills/release-check/SKILL.md")
+	testing.expect(t, strings.contains(string(sk["delivery"].(json.String)), "draft skill (release-check)"), "skill delivery")
+	testing.expect(t, strings.contains(string(sk["preview"].(json.String)), "+ release-check: Verify release steps"), "skill preview")
+
+	// Verify policy card
+	pol := by_summary["Break identical retry loops"]
+	testing.expect_value(t, string(pol["target_file"].(json.String)), "pi policy")
+	testing.expect(t, strings.contains(string(pol["delivery"].(json.String)), "adds a pi safety check in deckhand."), "policy delivery")
+	testing.expect(t, strings.contains(string(pol["preview"].(json.String)), "After 3 identical tool calls"), "policy preview")
+
+	// 6. Over-cap warning: fill USER.md near 1,500 chars (two 650-char entries) and verify capacity_note warns "is full".
+	pad1 := strings.repeat("x", 650, context.temp_allocator)
+	w_pad1 := run_command(Memory_Write{
+		op     = "add",
+		tier   = "loaded",
+		target = "user",
+		kind   = "preference",
+		text   = pad1,
+		source = "user",
+	}, ui)
+	if !testing.expectf(t, w_pad1.ok, "seed near-cap USER.md 1: %s", w_pad1.error) do return
+	pad2 := strings.repeat("y", 550, context.temp_allocator)
+	w_pad2 := run_command(Memory_Write{
+		op     = "add",
+		tier   = "loaded",
+		target = "user",
+		kind   = "preference",
+		text   = pad2,
+		source = "user",
+	}, ui)
+	if !testing.expectf(t, w_pad2.ok, "seed near-cap USER.md 2: %s", w_pad2.error) do return
+
+	_, _, e6 := pending_proposals_stage(Pending_Proposal{
+		kind       = "memory",
+		signature  = proposal_memory_signature("preference", "This extra preference note pushes USER.md over its 1500 character limit easily when added"),
+		scope_key  = "",
+		summary    = "Over cap pref",
+		mem_text   = "This extra preference note pushes USER.md over its 1500 character limit easily when added",
+		mem_kind   = "preference",
+		mem_target = "user",
+	})
+	testing.expect(t, e6 == "", e6)
+
+	ls2 := run_command(Proposal_List{}, ui)
+	lv2, _ := jg.parse_string(ls2.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	found_full := false
+	for item in lv2.(json.Object)["proposals"].(json.Array) {
+		o := item.(json.Object)
+		if string(o["summary"].(json.String)) == "Over cap pref" {
+			cn := string(o["capacity_note"].(json.String))
+			testing.expectf(t, strings.contains(cn, "USER.md is full") && strings.contains(cn, "Only when relevant"), "expected over-cap warning, got: %s", cn)
+			found_full = true
+		}
+	}
+	testing.expect(t, found_full, "found over-cap proposal in proposal_list")
+
+	// 7. Recall proposal with supersedes_id must NOT claim replacement or emit "- old" in preview,
+	//    while still populating loaded_preview / loaded_capacity_note for UI toggling.
+	_, _, e7 := pending_proposals_stage(Pending_Proposal{
+		kind          = "memory",
+		signature     = proposal_memory_signature("preference", "Prefer 4-space indentation in Python"),
+		scope_key     = "",
+		summary       = "Recall supersede check",
+		mem_text      = "Prefer 4-space indentation in Python",
+		mem_kind      = "preference",
+		mem_target    = "recall",
+		supersedes_id = unlocked_id,
+	})
+	testing.expect(t, e7 == "", e7)
+
+	// 8. Cross-file supersedes_id (entry in USER.md, proposal targeting MEMORY.md) warns in conflict_note.
+	_, _, e8 := pending_proposals_stage(Pending_Proposal{
+		kind          = "memory",
+		signature     = proposal_memory_signature("fact", "Cross-file replace attempt"),
+		scope_key     = "",
+		summary       = "Cross-file replace",
+		mem_text      = "Cross-file replace attempt",
+		mem_kind      = "fact",
+		mem_target    = "memory",
+		supersedes_id = unlocked_id,
+	})
+	testing.expect(t, e8 == "", e8)
+
+	// 9. Lock warning dedup: an unrelated "locked" word in conflict_note must NOT suppress the lock warning.
+	_, _, e9 := pending_proposals_stage(Pending_Proposal{
+		kind          = "memory",
+		signature     = proposal_memory_signature("preference", "Change locked mutex rule"),
+		scope_key     = "",
+		summary       = "Locked word dedup",
+		mem_text      = "Change locked mutex rule",
+		mem_kind      = "preference",
+		mem_target    = "user",
+		supersedes_id = locked_id,
+		conflict_note = "Conflicts with existing note mentioning locked mutexes.",
+	})
+	testing.expect(t, e9 == "", e9)
+
+	ls3 := run_command(Proposal_List{}, ui)
+	lv3, _ := jg.parse_string(ls3.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	by3 := make(map[string]json.Object, 8, context.temp_allocator)
+	for item in lv3.(json.Object)["proposals"].(json.Array) {
+		o := item.(json.Object)
+		by3[string(o["summary"].(json.String))] = o
+	}
+
+	rsup := by3["Recall supersede check"]
+	testing.expect_value(t, string(rsup["target_file"].(json.String)), "recall/preference.md")
+	testing.expect(t, !strings.contains(string(rsup["delivery"].(json.String)), "replaces"), "recall delivery must not claim replacement")
+	testing.expect_value(t, string(rsup["preview"].(json.String)), "+ Prefer 4-space indentation in Python")
+	testing.expect_value(t, string(rsup["capacity_note"].(json.String)), "")
+	testing.expect(t, strings.contains(string(rsup["loaded_preview"].(json.String)), "- Prefer tabs over spaces"), "loaded_preview populated for UI toggle")
+
+	xf := by3["Cross-file replace"]
+	testing.expect(t, strings.contains(string(xf["conflict_note"].(json.String)), "entry is in USER.md, not MEMORY.md"), "cross-file conflict note")
+
+	ld := by3["Locked word dedup"]
+	testing.expect(t, strings.contains(string(ld["conflict_note"].(json.String)), "is locked and cannot be replaced"), "unrelated locked word must not suppress lock warning")
+
+	// 10. review_budget_sessions_24h deduplicates repeated entries for the same session_id.
+	_, _ = review_budget_record(100, "sess-dup-1")
+	_, _ = review_budget_record(200, "sess-dup-1")
+	_, _ = review_budget_record(150, "sess-dup-2")
+	testing.expect_value(t, review_budget_sessions_24h(), 2)
+}

@@ -328,11 +328,11 @@ ACTIONS := [?]Action {
 		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
 	}, ui = proc() {_ = atlas_inbox_triage("approve")}},
-	{id = "atlas_inbox_defer", label = "Atlas Inbox: not now", make = proc() -> (core.Command, bool) {
+	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: dismiss", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
-	}, ui = proc() {_ = atlas_inbox_triage("defer")}},
-	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: don't suggest again", make = proc() -> (core.Command, bool) {
+	}, ui = proc() {_ = atlas_inbox_triage("dismiss_once")}},
+	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: don't ask again", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
 	}, ui = proc() {_ = atlas_inbox_triage("dismiss")}},

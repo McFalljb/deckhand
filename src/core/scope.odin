@@ -285,20 +285,27 @@ scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_
 
 // Resolves `path` to its canonical git repository root for session consolidation:
 //   1. Calls `scope_canonical_project(path)` (which resolves symlinks and linked worktrees with commondir).
-//   2. Checks if `<canon>/.git` is a regular file containing `gitdir: <dir>` where `<dir>` contains
-//      `/.git/worktrees/<name>`, returning the parent of `/.git`.
+//   2. Walks upward for `.git`:
+//      - If `.git` is a directory, returns `canon` immediately (never rewrites standalone repos).
+//      - If `.git` is a regular file containing `gitdir: <dir>` with `/.git/worktrees/<name>`,
+//        returns `<main_root>` (preserving any relative subpath inside the worktree).
 //   3. Fallback for deleted worktrees in history: if the path has a `<parent>/<repo>-worktrees/<slug>`
-//      segment, normalizes it to `<parent>/<repo>` (resolving `fs_real` when it exists on disk).
+//      segment (and either `<parent>/<repo>` exists on disk or `canon` no longer exists), normalizes
+//      it to `<parent>/<repo>` while preserving any trailing subpath after `<slug>/`.
 scope_canonical_repo_root :: proc(path: string, allocator := context.temp_allocator) -> string {
 	canon := scope_canonical_project(path, context.temp_allocator)
 	if canon == "" do return ""
 
-	// 1. Live `.git` regular file pointing into `/.git/worktrees/<name>` (even without commondir).
+	// 1. Walk upward for `.git`.
 	cur := canon
 	for _ in 0 ..< SCOPE_GIT_WALK_MAX {
 		g := cur == "/" ? "/.git" : fmt.tprintf("%s/.git", cur)
 		st: posix.stat_t
 		if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) == .OK {
+			if posix.S_ISDIR(st.st_mode) {
+				// Real standalone git repo (.git directory): NEVER fall through to `-worktrees/` heuristic.
+				return strings.clone(canon, allocator)
+			}
 			if posix.S_ISREG(st.st_mode) {
 				if data, rok := scope_read_small_file(g, context.temp_allocator); rok {
 					line := scope_first_line(data)
@@ -318,6 +325,12 @@ scope_canonical_repo_root :: proc(path: string, allocator := context.temp_alloca
 								if real := fs_real(main_root); real != "" {
 									main_root = scope_trim_path(real)
 								}
+								if canon != cur && cur != "/" && strings.has_prefix(canon, fmt.tprintf("%s/", cur)) {
+									rel := canon[len(cur) + 1:]
+									if rel != "" {
+										return fmt.aprintf("%s/%s", main_root, rel, allocator = allocator)
+									}
+								}
 								return strings.clone(main_root, allocator)
 							}
 						}
@@ -332,16 +345,26 @@ scope_canonical_repo_root :: proc(path: string, allocator := context.temp_alloca
 		cur = parent
 	}
 
-	// 2. Fallback for deleted worktrees already in history: `<parent>/<repo>-worktrees/<slug>`.
+	// 2. Fallback for deleted worktrees already in history: `<parent>/<repo>-worktrees/<slug>[/<subpath>]`.
 	if idx := strings.index(canon, "-worktrees/"); idx > 0 && canon[idx - 1] != '/' {
 		after := canon[idx + len("-worktrees/"):]
 		if len(after) > 0 && after[0] != '/' {
 			cand := scope_trim_path(canon[:idx])
 			if cand != "" && cand != "/" {
-				if real := fs_real(cand); real != "" {
-					cand = scope_trim_path(real)
+				cand_exists := os.is_dir(cand)
+				if cand_exists || !os.exists(canon) {
+					if real := fs_real(cand); real != "" {
+						cand = scope_trim_path(real)
+					}
+					// Preserve trailing subpath after `<slug>/` consistently with live worktrees.
+					if slash := strings.index_byte(after, '/'); slash > 0 && slash + 1 < len(after) {
+						sub := scope_trim_path(after[slash + 1:])
+						if sub != "" && sub != "/" {
+							return fmt.aprintf("%s/%s", cand, sub, allocator = allocator)
+						}
+					}
+					return strings.clone(cand, allocator)
 				}
-				return strings.clone(cand, allocator)
 			}
 		}
 	}
@@ -488,11 +511,11 @@ scope_matches :: proc(scope: Artifact_Scope, project_root, harness, model: strin
 	if scope.invalid do return false
 
 	if len(scope.projects) > 0 {
-		actual_proj := scope_canonical_project(project_root, context.temp_allocator)
+		actual_proj := scope_canonical_repo_root(project_root, context.temp_allocator)
 		if actual_proj == "" do return false
 		matched := false
 		for p in scope.projects {
-			canon_p := scope_canonical_project(p, context.temp_allocator)
+			canon_p := scope_canonical_repo_root(p, context.temp_allocator)
 			if canon_p != "" && (actual_proj == canon_p || (canon_p != "/" && strings.has_prefix(actual_proj, fmt.tprintf("%s/", canon_p)))) {
 				matched = true
 				break

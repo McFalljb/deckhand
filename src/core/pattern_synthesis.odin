@@ -347,8 +347,8 @@ synth_build_session_digest_with_env :: proc(
 		}
 	}
 
-	decided_sc := false
-	non_human_session := false
+	prov: Claude_Session_Provenance
+	stop_sess := false
 	rest := raw
 	for len(rest) > 0 {
 		nl := strings.index_byte(rest, '\n')
@@ -363,20 +363,12 @@ synth_build_session_digest_with_env :: proc(
 
 		switch eff_harness {
 		case "claude":
-			if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
-				if !decided_sc {
-					decided_sc = true
-					if bool(sc) {
-						non_human_session = true
-						break
-					}
-				}
-				if bool(sc) do continue
-			}
-			if claude_line_is_non_human_session(o) {
-				non_human_session = true
+			ss, skip_ln := claude_session_check_provenance(&prov, o)
+			if ss {
+				stop_sess = true
 				break
 			}
+			if skip_ln do continue
 			msg, has_msg := o["message"].(json.Object)
 			if !has_msg do continue
 			switch typ {
@@ -538,10 +530,10 @@ synth_build_session_digest_with_env :: proc(
 				}
 			}
 		}
-		if non_human_session do break
+		if stop_sess do break
 	}
 
-	if non_human_session {
+	if eff_harness == "claude" && claude_session_is_non_human(prov) {
 		return d, "non-human session skipped"
 	}
 

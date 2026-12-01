@@ -150,6 +150,7 @@ papercut_mu: sync.Mutex
 Papercut_Entry :: struct {
 	id:            string,
 	date:          string,
+	ts:            i64, // optional unix seconds (0 for legacy entries without ts:)
 	target_kind:   string,
 	target_name:   string,
 	project:       string,
@@ -211,7 +212,11 @@ papercut_escape_pipe :: proc(s: string) -> string {
 @(private = "file")
 papercut_format_line :: proc(e: Papercut_Entry, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
-	fmt.sbprintf(&b, "- [date:%s target:%s/%s", e.date, e.target_kind, e.target_name)
+	fmt.sbprintf(&b, "- [date:%s", e.date)
+	if e.ts > 0 {
+		fmt.sbprintf(&b, " ts:%d", e.ts)
+	}
+	fmt.sbprintf(&b, " target:%s/%s", e.target_kind, e.target_name)
 	if e.project != "" {
 		strings.write_string(&b, " proj:")
 		strings.write_string(&b, e.project)
@@ -261,6 +266,10 @@ papercut_parse_line :: proc(line: string, default_kind: string) -> (e: Papercut_
 	for tok in strings.fields(meta, context.temp_allocator) {
 		if strings.has_prefix(tok, "date:") {
 			e.date = tok[5:]
+		} else if strings.has_prefix(tok, "ts:") {
+			if parsed_ts, ts_ok := strconv.parse_i64(tok[3:]); ts_ok && parsed_ts > 0 {
+				e.ts = parsed_ts
+			}
 		} else if strings.has_prefix(tok, "target:") {
 			tgt := tok[7:]
 			if sl := strings.index_byte(tgt, '/'); sl > 0 {
@@ -311,6 +320,7 @@ papercut_read_entries :: proc(mem_dir, kind_filter, project_filter: string, allo
 			append(&out, Papercut_Entry{
 				id            = strings.clone(e.id, allocator),
 				date          = strings.clone(e.date, allocator),
+				ts            = e.ts,
 				target_kind   = strings.clone(e.target_kind, allocator),
 				target_name   = strings.clone(e.target_name, allocator),
 				project       = strings.clone(e.project, allocator),
@@ -379,6 +389,7 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	entry := Papercut_Entry{
 		id            = papercut_gen_id(),
 		date          = memory_today_utc(),
+		ts            = time.now()._nsec / 1_000_000_000,
 		target_kind   = tk,
 		target_name   = tname,
 		project       = proj,
@@ -1292,7 +1303,15 @@ review_read_transcript_incremental_with_env :: proc(
 		if !dok {
 			return nil, nil, "", 0, "cannot safely read transcript file (read error)"
 		}
+		last_nl_len :: proc(b: []u8) -> i64 {
+			for i := len(b) - 1; i >= 0; i -= 1 {
+				if b[i] == '\n' do return i64(i + 1)
+			}
+			return 0
+		}
+
 		delta_slice := delta_raw[:]
+		delta_consumed := last_nl_len(delta_raw[:])
 		if align_first_nl {
 			first_nl := -1
 			for i in 0 ..< len(delta_slice) {
@@ -1307,7 +1326,15 @@ review_read_transcript_incremental_with_env :: proc(
 				delta_slice = nil
 			}
 		}
-		return hdr_slice, delta_slice, strings.clone(real, allocator), file_size, ""
+		scanned_end := delta_consumed > 0 ? seek_off + delta_consumed : since_offset
+		return hdr_slice, delta_slice, strings.clone(real, allocator), scanned_end, ""
+	}
+
+	last_nl_len_full :: proc(b: []u8) -> i64 {
+		for i := len(b) - 1; i >= 0; i -= 1 {
+			if b[i] == '\n' do return i64(i + 1)
+		}
+		return 0
 	}
 
 	if file_size <= max_bytes {
@@ -1315,7 +1342,7 @@ review_read_transcript_incremental_with_env :: proc(
 		if !rok {
 			return nil, nil, "", 0, "cannot safely read transcript file (read error)"
 		}
-		return nil, buf[:], strings.clone(real, allocator), file_size, ""
+		return nil, buf[:], strings.clone(real, allocator), last_nl_len_full(buf[:]), ""
 	}
 
 	// Oversized transcript (> memory_max_transcript_bytes): preserve complete leading header lines
@@ -1338,6 +1365,7 @@ review_read_transcript_incremental_with_env :: proc(
 
 	tail_offset := max(i64(0), file_size - tail_cap)
 	tail_slice: []u8
+	scanned_end := i64(header_len)
 	if tail_offset > i64(header_len) {
 		if posix.lseek(fd, posix.off_t(tail_offset), .SET) < 0 {
 			return nil, nil, "", 0, "cannot safely read transcript file (seek error)"
@@ -1345,6 +1373,9 @@ review_read_transcript_incremental_with_env :: proc(
 		tail_raw, tok := read_up_to(fd, tail_cap, context.temp_allocator)
 		if !tok {
 			return nil, nil, "", 0, "cannot safely read transcript file (read error)"
+		}
+		if t_end := last_nl_len_full(tail_raw[:]); t_end > 0 {
+			scanned_end = tail_offset + t_end
 		}
 		first_nl := -1
 		for i in 0 ..< len(tail_raw) {
@@ -1365,6 +1396,9 @@ review_read_transcript_incremental_with_env :: proc(
 		if !tok {
 			return nil, nil, "", 0, "cannot safely read transcript file (read error)"
 		}
+		if t_end := last_nl_len_full(tail_raw[:]); t_end > 0 {
+			scanned_end = i64(header_len) + t_end
+		}
 		tail_slice = tail_raw[:]
 	}
 
@@ -1378,7 +1412,7 @@ review_read_transcript_incremental_with_env :: proc(
 		t_take := int(min(i64(len(tail_slice)), total_cap - i64(len(buf))))
 		append(&buf, ..tail_slice[:t_take])
 	}
-	return nil, buf[:], strings.clone(real, allocator), file_size, ""
+	return nil, buf[:], strings.clone(real, allocator), scanned_end, ""
 }
 
 @(private = "package")
@@ -1521,6 +1555,7 @@ review_build_digest_with_env :: proc(
 	env: Review_Digest_Env,
 	alloc := context.temp_allocator,
 	since_offset: i64 = 0,
+	since_ts: i64 = 0,
 ) -> (d: Review_Digest_Data, err: string) {
 	d.session_id = strings.clone(papercut_sanitize_name(session_id), alloc)
 	d.project = strings.clone(memory_sanitize_tag(project_cwd != "" ? review_project_label_from_env(project_cwd, env) : ""), alloc)
@@ -1545,6 +1580,7 @@ review_build_digest_with_env :: proc(
 		append(dst, san)
 	}
 	recall_surfaced := make([dynamic]string, context.temp_allocator)
+	claude_prov: Claude_Session_Provenance
 	non_human_session := false
 	if transcript_path != "" {
 		header_data, data, real_p, scanned_off, rerr := review_read_transcript_incremental_with_env(transcript_path, env, since_offset, context.temp_allocator)
@@ -1565,7 +1601,6 @@ review_build_digest_with_env :: proc(
 		// Metadata-only pass over leading header when scanning incrementally (since_offset > 0):
 		// populates cwd/project/model/session aliases and detects non-human Claude sessions
 		// without re-counting user_turns, tool_calls, or old signals.
-		decided_sc := false
 		if len(header_data) > 0 {
 			hrest := string(header_data)
 			for len(hrest) > 0 {
@@ -1578,17 +1613,12 @@ review_build_digest_with_env :: proc(
 				typ, _ := o["type"].(json.String)
 				switch h {
 				case "claude":
-					if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc && !decided_sc {
-						decided_sc = true
-						if bool(sc) {
-							non_human_session = true
-							break
-						}
-					}
-					if claude_line_is_non_human_session(o) {
+					ss, skip_ln := claude_session_check_provenance(&claude_prov, o)
+					if ss {
 						non_human_session = true
 						break
 					}
+					if skip_ln do continue
 					if sid_v, sok := o["sessionId"].(json.String); sok && sid_v != "" {
 						add_alt_sid(&alt_session_ids, string(sid_v))
 					}
@@ -1752,20 +1782,12 @@ review_build_digest_with_env :: proc(
 
 			switch h {
 			case "claude":
-				if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
-					if !decided_sc {
-						decided_sc = true
-						if bool(sc) {
-							non_human_session = true
-							break
-						}
-					}
-					if bool(sc) do continue
-				}
-				if claude_line_is_non_human_session(o) {
+				ss, skip_ln := claude_session_check_provenance(&claude_prov, o)
+				if ss {
 					non_human_session = true
 					break
 				}
+				if skip_ln do continue
 				if sid_v, sok := o["sessionId"].(json.String); sok && sid_v != "" {
 					add_alt_sid(&alt_session_ids, string(sid_v))
 				}
@@ -2067,6 +2089,10 @@ review_build_digest_with_env :: proc(
 			if non_human_session do break
 		}
 
+		if h == "claude" && claude_session_is_non_human(claude_prov) {
+			non_human_session = true
+		}
+
 		if non_human_session {
 			clear(&d.user_messages)
 			clear(&d.post_interrupts)
@@ -2104,9 +2130,19 @@ review_build_digest_with_env :: proc(
 
 	// 5. Session papercuts recorded for this session (matching Deckhand numeric session_id,
 	// pi_session_id / transcript header id, or transcript UUID basename; or project when empty).
+	// On incremental reviews (`since_ts > 0`), skip stale papercuts already recorded at or before
+	// `since_ts` so an old papercut never re-triggers repeated LLM reviews on quiet turns.
 	if !non_human_session && env.mem_dir != "" {
 		pcs := papercut_read_entries(env.mem_dir, "", "", context.temp_allocator)
 		for pc in pcs {
+			if since_ts > 0 {
+				if pc.ts > 0 {
+					if pc.ts <= since_ts do continue
+				} else {
+					// Legacy papercut without unix ts: already covered by the prior review.
+					continue
+				}
+			}
 			matched := false
 			if d.session_id != "" && pc.session_id == d.session_id {
 				matched = true
@@ -2670,9 +2706,10 @@ Review_Async_Run :: struct {
 	stop_requested:   bool,   // atomic
 	done:             bool,   // atomic: worker finished; core thread must harvest
 	// Off-core-thread digest + spawn inputs (heap-owned, snapshotted on core thread):
-	needs_digest:     bool,
-	use_watermark:    bool,
-	raw_project_cwd:  string,
+	needs_digest:       bool,
+	use_watermark:      bool,
+	require_tool_calls: bool,
+	raw_project_cwd:    string,
 	transcript_path:  string,
 	prompt_file:      string,
 	inventory:        string,
@@ -2911,11 +2948,15 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 		prev_wm: Review_Watermark_Entry
 		has_wm := false
 		since_off: i64 = 0
+		since_ts: i64 = 0
 		if r.use_watermark && r.transcript_path != "" {
 			prev_wm, has_wm = review_watermark_get_path(r.watermarks_path, r.transcript_path, context.temp_allocator)
-			if has_wm do since_off = prev_wm.last_byte_offset
+			if has_wm {
+				since_off = prev_wm.last_byte_offset
+				since_ts = prev_wm.last_reviewed_ts
+			}
 		}
-		d, derr := review_build_digest_with_env(r.session_id, r.harness, r.raw_project_cwd, r.transcript_path, r.digest_env, context.temp_allocator, since_offset = since_off)
+		d, derr := review_build_digest_with_env(r.session_id, r.harness, r.raw_project_cwd, r.transcript_path, r.digest_env, context.temp_allocator, since_offset = since_off, since_ts = since_ts)
 		alloc := runtime.heap_allocator()
 		r.scanned_offset = d.scanned_offset
 		if d.digest_hash != "" {
@@ -2970,7 +3011,8 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 			return
 		}
 
-		if !d.should_review || (r.use_watermark && has_wm && d.digest_hash != "" && d.digest_hash == prev_wm.last_digest_hash) {
+		insufficient_activity := r.require_tool_calls && d.tool_calls < 1 && d.user_turns < 2
+		if !d.should_review || insufficient_activity || (r.use_watermark && has_wm && d.digest_hash != "" && d.digest_hash == prev_wm.last_digest_hash) {
 			ended := time.now()._nsec / 1_000_000_000
 			r.estimated_tokens = 0
 			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "skipped_empty", ended, 0, false, context.temp_allocator))
@@ -4318,6 +4360,7 @@ review_jobs_launch_async :: proc(
 	session_id, harness, project_cwd, transcript_path, prompt_file: string,
 	daily_budget: int,
 	use_watermark := false,
+	require_tool_calls := false,
 ) -> (ok: bool, busy: bool, err: string) {
 	_ = review_harvest_finished()
 
@@ -4370,6 +4413,7 @@ review_jobs_launch_async :: proc(
 
 	r.needs_digest = true
 	r.use_watermark = use_watermark
+	r.require_tool_calls = require_tool_calls
 	r.raw_project_cwd = strings.clone(project_cwd, alloc)
 	r.transcript_path = strings.clone(transcript_path, alloc)
 	r.prompt_file = strings.clone(prompt_file, alloc)
@@ -4582,6 +4626,7 @@ Review_Session_Track :: struct {
 	user_turns:          int,
 	tool_calls:          int,
 	finished_turns:      int,
+	one_turn_checked:    bool,
 	last_reviewed_turns: int,
 	reviewed:            bool,
 	harness:             string,
@@ -4682,6 +4727,7 @@ review_on_event :: proc(ev: Event) {
 		if review_sessions_init {
 			if rec, ok := review_sessions[e.session_id]; ok {
 				rec.finished_turns += 1
+				rec.one_turn_checked = false
 				review_sessions[e.session_id] = rec
 			}
 		}
@@ -4724,76 +4770,27 @@ review_session_record_activity :: proc(session_id: u64, harness, cwd, transcript
 	tr.last_activity = ts
 	tr.user_turns += user_turns_delta
 	tr.tool_calls += tool_calls_delta
+	if user_turns_delta > 0 || tool_calls_delta > 0 {
+		tr.one_turn_checked = false
+	}
 	review_sessions[session_id] = tr
-}
-
-// Bounded O_NOFOLLOW check for whether a transcript contains at least one real tool call
-// (Claude tool_use, pi toolCall, Codex function_call / custom_tool_call) so a 1-prompt session
-// that finished a turn with tool activity is not skipped when Turn_Finished_Event carries 0 delta.
-@(private = "file")
-review_transcript_has_tool_call :: proc(path: string) -> bool {
-	if path == "" || !filepath.is_abs(path) do return false
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
-	if fd < 0 do return false
-	defer posix.close(fd)
-	sb: posix.stat_t
-	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || sb.st_size <= 0 {
-		return false
-	}
-
-	SCAN_CAP :: i64(256 * 1024)
-	buf: []u8
-	low := strings.to_lower(filepath.base(path), context.temp_allocator)
-	if strings.has_suffix(low, ".jsonl.zst") {
-		dec, dok := memory_read_codex_zst_fd_bounded(fd, SCAN_CAP, SCAN_CAP, context.temp_allocator)
-		if !dok do return false
-		buf = dec
-	} else {
-		fsize := i64(sb.st_size)
-		if fsize > SCAN_CAP {
-			_ = posix.lseek(fd, posix.off_t(fsize - SCAN_CAP), .SET)
-		}
-		want := int(min(fsize, SCAN_CAP))
-		raw := make([]u8, want, context.temp_allocator)
-		got := 0
-		for got < want {
-			n := posix.read(fd, &raw[got], uint(want - got))
-			if n < 0 {
-				if posix.errno() == .EINTR do continue
-				break
-			}
-			if n == 0 do break
-			got += int(n)
-		}
-		buf = raw[:got]
-	}
-	s := string(buf)
-	return strings.contains(s, `"tool_use"`) ||
-		strings.contains(s, `"toolCall"`) ||
-		strings.contains(s, `"function_call"`) ||
-		strings.contains(s, `"custom_tool_call"`)
 }
 
 @(private = "file")
 review_track_is_due :: proc(tr: Review_Session_Track) -> bool {
 	if !tr.reviewed {
-		return tr.user_turns >= 2 || tr.tool_calls >= 1
+		if tr.user_turns >= 2 || tr.tool_calls >= 1 do return true
+		// A 1-prompt session that finished a turn may have real tool calls in its transcript;
+		// let the off-thread digest worker verify d.tool_calls >= 1 once (zero core-thread I/O).
+		return tr.user_turns == 1 && tr.finished_turns >= 1 && !tr.one_turn_checked && tr.transcript_path != ""
 	}
 	// Re-review only when at least 2 new user turns occurred since the last review.
 	return tr.user_turns - tr.last_reviewed_turns >= 2
 }
 
 @(private = "file")
-review_track_check_due :: proc(tr: ^Review_Session_Track) -> bool {
-	if review_track_is_due(tr^) do return true
-	if !tr.reviewed && tr.user_turns == 1 && tr.tool_calls == 0 && tr.finished_turns >= 1 && tr.transcript_path != "" {
-		if review_transcript_has_tool_call(tr.transcript_path) {
-			tr.tool_calls = 1
-			return true
-		}
-	}
-	return false
+review_track_needs_tool_check :: proc(tr: Review_Session_Track) -> bool {
+	return !tr.reviewed && tr.user_turns < 2 && tr.tool_calls == 0
 }
 
 @(private = "package")
@@ -4934,17 +4931,18 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string) {
 		review_track_free(&tr)
 		delete_key(&review_sessions, session_id)
 	}
-	if !review_track_check_due(&tr) do return
 	if !review_is_enabled() do return
+	if !review_track_is_due(tr) do return
 
 	h := tr.harness != "" ? tr.harness : harness
 	c := tr.cwd != "" ? tr.cwd : cwd
 	sid := fmt.tprintf("%d", session_id)
+	req_tools := review_track_needs_tool_check(tr)
 	if sync.atomic_load(&review_run_active) {
 		review_pending_enqueue(sid, h, c, tr.transcript_path)
 		return
 	}
-	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false, incremental = true)
+	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools)
 	review_log_dispatch(sid, out)
 	if out.busy {
 		review_pending_enqueue(sid, h, c, tr.transcript_path)
@@ -4988,16 +4986,25 @@ review_idle_tick :: proc(now := time.Time{}) {
 	// 2. Check open sessions that have been idle >= REVIEW_IDLE_TIMEOUT.
 	cur := now != {} ? now : time.now()
 	for sid_num, &tr in review_sessions {
-		if !review_track_check_due(&tr) do continue
 		if tr.last_activity == {} || time.diff(tr.last_activity, cur) < REVIEW_IDLE_TIMEOUT do continue
+		if !review_track_is_due(tr) do continue
 		sid := fmt.tprintf("%d", sid_num)
-		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false, incremental = true)
+		req_tools := review_track_needs_tool_check(tr)
+		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools)
 		review_log_dispatch(sid, out)
 		if out.busy {
 			break
 		}
-		tr.reviewed = true
-		tr.last_reviewed_turns = tr.user_turns
+		if req_tools {
+			tr.one_turn_checked = true
+			if !out.skipped {
+				tr.reviewed = true
+				tr.last_reviewed_turns = tr.user_turns
+			}
+		} else {
+			tr.reviewed = true
+			tr.last_reviewed_turns = tr.user_turns
+		}
 		break // at most 1 due idle session per tick
 	}
 }
@@ -5021,7 +5028,7 @@ Review_Dispatch_Outcome :: struct {
 }
 
 @(private = "file")
-review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_path: string, dry_run: bool, incremental := false) -> (out: Review_Dispatch_Outcome) {
+review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_path: string, dry_run: bool, incremental := false, require_tool_calls := false) -> (out: Review_Dispatch_Outcome) {
 	out.dry_run = dry_run
 	if !state.settings.atlas_learns {
 		out.err = "Atlas learning is disabled (atlas_learns=false)"
@@ -5075,7 +5082,7 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 			out.err = fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, limit)
 			return out
 		}
-		lok, is_busy, lerr := review_jobs_launch_async(session_id, harness, project_cwd, transcript_path, prompt_file, limit, use_watermark = incremental)
+		lok, is_busy, lerr := review_jobs_launch_async(session_id, harness, project_cwd, transcript_path, prompt_file, limit, use_watermark = incremental, require_tool_calls = require_tool_calls)
 		if !lok {
 			out.busy = is_busy
 			if is_busy {
@@ -5107,8 +5114,8 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 	}
 	out.digest = d
 
-	// Skip-if-empty gate: zero wasted tokens when no learning signals were found.
-	if !d.should_review {
+	// Skip-if-empty or insufficient 1-turn tool activity gate: zero wasted tokens.
+	if !d.should_review || (require_tool_calls && d.tool_calls < 1 && d.user_turns < 2) {
 		used, berr := review_budget_used_24h()
 		if berr != "" {
 			out.err = fmt.tprintf("review budget error: %s", berr)
@@ -5116,7 +5123,7 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 		}
 		out.ok = true
 		out.skipped = true
-		out.skip_reason = "no learning signals found"
+		out.skip_reason = !d.should_review ? "no learning signals found" : "single-turn session had no tool calls"
 		out.budget_used = used
 		out.budget_limit = review_daily_budget()
 		return out

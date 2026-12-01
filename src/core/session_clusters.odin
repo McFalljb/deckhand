@@ -166,7 +166,7 @@ session_clusters_query :: proc(
 
 	project_filter := ""
 	if sc.project_path != "" {
-		project_filter = scope_canonical_project(sc.project_path, context.temp_allocator)
+		project_filter = scope_canonical_repo_root(sc.project_path, context.temp_allocator)
 	}
 	scope_clause := session_clusters_scope_where(sc, project_filter, 4)
 

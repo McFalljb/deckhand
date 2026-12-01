@@ -601,7 +601,6 @@ memory_stream_transcript_lines :: proc(
 	}
 
 	if strings.has_suffix(strings.to_lower(src.path, context.temp_allocator), ".jsonl.zst") {
-		if st.size > max_stream do return {}, false, false
 		d := zstd.dctx_create()
 		if d == nil do return {}, false, false
 		defer zstd.dctx_free(d)
@@ -614,16 +613,24 @@ memory_stream_transcript_lines :: proc(
 		total_out: i64 = 0
 		last_r: uint = 0
 		saw_any := false
+		cap_reached := false
 		collect_turns = true
 		for keep_going {
-			n := posix.read(fd, raw_data(in_buf[:]), len(in_buf))
+			in_rem := max_stream - total_in
+			if in_rem <= 0 {
+				cap_reached = true
+				collect_turns = false
+				keep_going = false
+				break
+			}
+			want_in := int(min(i64(len(in_buf)), in_rem))
+			n := posix.read(fd, raw_data(in_buf[:]), uint(want_in))
 			if n < 0 {
 				if posix.errno() == .EINTR do continue
 				return {}, false, false
 			}
 			if n == 0 do break
 			saw_any = true
-			if total_in + i64(n) > max_stream do return {}, false, false
 			total_in += i64(n)
 
 			input := zstd.In_Buffer{raw_data(in_buf[:]), uint(n), 0}
@@ -634,12 +641,20 @@ memory_stream_transcript_lines :: proc(
 				if zstd.is_error(r) != 0 do return {}, false, false
 				last_r = r
 				if output.pos > 0 {
-					if total_out + i64(output.pos) > max_stream do return {}, false, false
-					total_out += i64(output.pos)
+					rem := max_stream - total_out
+					if rem <= 0 {
+						cap_reached = true
+						collect_turns = false
+						keep_going = false
+						break
+					}
+					take := int(min(i64(output.pos), rem))
+					hit_cap_now := i64(output.pos) > rem
+					total_out += i64(take)
 					if total_out > max_fts {
 						collect_turns = false
 					}
-					data := out_chunk[:output.pos]
+					data := out_chunk[:take]
 					off := 0
 					for off < len(data) && keep_going {
 						nl := -1
@@ -672,12 +687,19 @@ memory_stream_transcript_lines :: proc(
 						keep_going = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
 						off = nl + 1
 					}
+					if hit_cap_now {
+						cap_reached = true
+						collect_turns = false
+						keep_going = false
+						clear(&line_buf)
+						break
+					}
 				}
 				if input.pos == before_in && output.pos == before_out do return {}, false, false
 			}
 		}
-		if keep_going && saw_any && last_r != 0 do return {}, false, false
-		if keep_going && (len(line_buf) > 0 || line_overflow) {
+		if !cap_reached && keep_going && saw_any && last_r != 0 do return {}, false, false
+		if !cap_reached && keep_going && (len(line_buf) > 0 || line_overflow) {
 			_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
 		}
 		return read_stamp, collect_turns, true
@@ -1002,17 +1024,55 @@ transcript_is_automated_notice :: proc(txt: string) -> bool {
 	return codex_user_boilerplate(t)
 }
 
-// Identifies non-human / agent-driven Claude sessions (SDK or non-external userType).
-// Missing or empty fields remain treated as normal human sessions.
+// Stateful provenance tracker for Claude transcripts so non-human detection only looks at
+// opening real conversation lines (non-meta, non-compact, non-attachment user/assistant turns).
+// Real human CLI sessions frequently contain later `type:"attachment"` lines with `entrypoint:"sdk-ts"`;
+// those must NEVER cause a human session to be dropped. `userType` is intentionally ignored
+// (it distinguishes account types like "ant" vs "external", not human vs agent).
 @(private = "package")
-claude_line_is_non_human_session :: proc(o: json.Object) -> bool {
-	if ep, has_ep := o["entrypoint"].(json.String); has_ep && string(ep) == "sdk-ts" {
-		return true
+Claude_Session_Provenance :: struct {
+	decided_sc:   bool,
+	is_sidechain: bool,
+	decided_ep:   bool,
+	is_sdk_only:  bool,
+}
+
+@(private = "package")
+claude_session_check_provenance :: proc(p: ^Claude_Session_Provenance, o: json.Object) -> (stop_session: bool, skip_line: bool) {
+	if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
+		if !p.decided_sc {
+			p.decided_sc = true
+			p.is_sidechain = bool(sc)
+			if p.is_sidechain do return true, true
+		}
+		if bool(sc) do return false, true
 	}
-	if ut, has_ut := o["userType"].(json.String); has_ut && string(ut) != "" && string(ut) != "external" {
-		return true
+
+	typ, _ := o["type"].(json.String)
+	is_conv := (typ == "user" || typ == "assistant")
+	if is_conv {
+		if m, _ := o["isMeta"].(json.Boolean); m do is_conv = false
+		if m, _ := o["isCompactSummary"].(json.Boolean); m do is_conv = false
 	}
-	return false
+	if is_conv {
+		if ep, has_ep := o["entrypoint"].(json.String); has_ep && string(ep) != "" {
+			if !p.decided_ep {
+				p.decided_ep = true
+				p.is_sdk_only = (string(ep) == "sdk-ts")
+			} else if p.is_sdk_only && string(ep) != "sdk-ts" {
+				p.is_sdk_only = false
+			}
+		} else if !p.decided_ep {
+			p.decided_ep = true
+			p.is_sdk_only = false
+		}
+	}
+	return false, false
+}
+
+@(private = "package")
+claude_session_is_non_human :: proc(p: Claude_Session_Provenance) -> bool {
+	return p.is_sidechain || p.is_sdk_only
 }
 
 // ---- Claude Code JSONL parser ----
@@ -1032,9 +1092,7 @@ memory_chunk_claude_transcript :: proc(
 		ai_title:      string,
 		summary_title: string,
 		cwd:           string,
-		decided_sc:    bool,
-		is_sidechain:  bool,
-		is_non_human:  bool,
+		prov:          Claude_Session_Provenance,
 		turns:         [dynamic]Memory_Turn,
 		turn_idx:      int,
 		acc:           Session_Stats_Acc,
@@ -1064,18 +1122,9 @@ memory_chunk_claude_transcript :: proc(
 		if cwd_v, cok := o["cwd"].(json.String); cok && c.cwd == "" {
 			c.cwd = strings.clone(string(cwd_v), c.alloc)
 		}
-		if sc, has_sc := o["isSidechain"].(json.Boolean); has_sc {
-			if !c.decided_sc {
-				c.decided_sc = true
-				c.is_sidechain = bool(sc)
-				if c.is_sidechain do return false // stop early on sidechain
-			}
-			if bool(sc) do return true
-		}
-		if claude_line_is_non_human_session(o) {
-			c.is_non_human = true
-			return false
-		}
+		stop_sess, skip_ln := claude_session_check_provenance(&c.prov, o)
+		if stop_sess do return false
+		if skip_ln do return true
 
 		if ts, tok := o["timestamp"].(json.String); tok {
 			stats_record_ts_iso(&c.acc, string(ts))
@@ -1183,7 +1232,7 @@ memory_chunk_claude_transcript :: proc(
 	if !ok do return nil, "", "", {}, {}, false
 	read_stamp = st
 
-	if ctx.is_sidechain || ctx.is_non_human do return nil, "", "", read_stamp, {}, true
+	if claude_session_is_non_human(ctx.prov) do return nil, "", "", read_stamp, {}, true
 
 	raw_title := ctx.custom_title
 	if raw_title == "" do raw_title = ctx.first_prompt

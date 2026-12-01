@@ -1736,7 +1736,7 @@ review_signal_word_boundaries_automated_notices_and_non_human :: proc(t: ^testin
 	testing.expect(t, !d_pi.should_review, "automated notices must never trigger review")
 	testing.expect_value(t, d_pi.session_model, "claude-sonnet-4-5")
 
-	// 3. Non-human Claude session (entrypoint == "sdk-ts") returns should_review == false.
+	// 3. Non-human Claude session (entrypoint == "sdk-ts" on opening conversation turn) returns should_review == false.
 	sdk_tr := fmt.tprintf("%s/sdk-claude.jsonl", env.claude_dir)
 	sdk_body := `{"type":"user","entrypoint":"sdk-ts","cwd":"/work/deckhand","message":{"role":"user","content":"Always run tests before pushing"}}` + "\n"
 	_ = os.write_entire_file(sdk_tr, transmute([]u8)sdk_body)
@@ -1744,6 +1744,24 @@ review_signal_word_boundaries_automated_notices_and_non_human :: proc(t: ^testin
 	testing.expect_value(t, err_sdk, "")
 	testing.expect_value(t, d_sdk.signal_count, 0)
 	testing.expect(t, !d_sdk.should_review, "sdk-ts Claude session must be excluded from review")
+
+	// 4. Regression (P0): mixed human CLI session (userType:"ant") with a later `entrypoint:"sdk-ts"`
+	//    attachment line MUST be reviewed AND synthesized normally!
+	mixed_tr := fmt.tprintf("%s/mixed-cli-claude.jsonl", env.claude_dir)
+	mixed_body := strings.concatenate({strings.join({
+		`{"type":"user","entrypoint":"cli","userType":"ant","cwd":"/work/deckhand","message":{"role":"user","content":"Always run ./build.sh test before committing"}}`,
+		`{"type":"attachment","entrypoint":"sdk-ts","content":"<pi_subagents_notice>bg</pi_subagents_notice>"}`,
+		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Will do."}]}}`,
+	}, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(mixed_tr, transmute([]u8)mixed_body)
+
+	d_mix, err_mix := review_build_digest("s-mix", "claude", "", mixed_tr, context.temp_allocator)
+	testing.expect_value(t, err_mix, "")
+	testing.expect(t, d_mix.should_review && d_mix.signal_count == 1, "mixed cli + sdk-ts attachment session must be reviewed")
+
+	sd_mix, sd_err := synth_build_session_digest_with_env("sess_mix", "mixed", "claude", "/work/deckhand", "claude-sonnet-4-5", mixed_tr, 1700000000, review_digest_env_capture(context.temp_allocator), context.temp_allocator)
+	testing.expect_value(t, sd_err, "")
+	testing.expect_value(t, len(sd_mix.user_corrections), 1)
 }
 
 @(test)
@@ -1980,4 +1998,45 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	testing.expect(t, review_has_prior_transcript_match_in_db(db, "xenon_migration_verifier before releasing builds", cur_path), "must match prior session in transcript_fts")
 	testing.expect(t, !review_has_prior_transcript_match_in_db(db, "xenon_migration_verifier before releasing builds", prior_path), "must exclude current transcript path")
 	testing.expect(t, !review_has_prior_transcript_match_in_db(db, "current_only_quartz_prompt_99 in this session", cur_path), "must NOT match self in transcript_fts")
+
+	// 5. Regression (P2): stale papercuts recorded at or before `since_ts` do NOT re-trigger incremental reviews!
+	d_pc_inc, pc_inc_err := review_build_digest_with_env(
+		"77", "pi", "/work/deckhand", pi_tr,
+		review_digest_env_capture(context.temp_allocator),
+		context.temp_allocator,
+		since_offset = 0,
+		since_ts = time.now()._nsec / 1_000_000_000 + 60,
+	)
+	testing.expect_value(t, pc_inc_err, "")
+	testing.expect_value(t, len(d_pc_inc.papercuts), 0)
+	testing.expect(t, !d_pc_inc.should_review, "stale papercut before since_ts must not re-trigger incremental review")
+
+	// 6. Regression (P2): newline-aligned watermark offset re-reads a partial trailing JSONL line once completed!
+	part_tr := fmt.tprintf("%s/partial-line.jsonl", env.claude_dir)
+	line1 := `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run checks before merging"}}` + "\n"
+	partial_line2 := `{"type":"user","message":{"role":"user","content":"Never skip`
+	_ = os.write_entire_file(part_tr, transmute([]u8)strings.concatenate({line1, partial_line2}, context.temp_allocator))
+	d_part1, p1_err := review_build_digest_with_env("p-1", "claude", "", part_tr, review_digest_env_capture(context.temp_allocator), context.temp_allocator, since_offset = 0)
+	testing.expect_value(t, p1_err, "")
+	testing.expect_value(t, d_part1.scanned_offset, i64(len(line1)))
+
+	full_line2 := `{"type":"user","message":{"role":"user","content":"Never skip boundary checks in core"}}` + "\n"
+	_ = os.write_entire_file(part_tr, transmute([]u8)strings.concatenate({line1, full_line2}, context.temp_allocator))
+	d_part2, p2_err := review_build_digest_with_env("p-2", "claude", "", part_tr, review_digest_env_capture(context.temp_allocator), context.temp_allocator, since_offset = d_part1.scanned_offset)
+	testing.expect_value(t, p2_err, "")
+	testing.expect_value(t, len(d_part2.user_messages), 1)
+	testing.expect(t, strings.contains(d_part2.user_messages[0], "Never skip boundary checks"), "completed partial line must be parsed on next incremental scan")
+	testing.expect_value(t, d_part2.scanned_offset, i64(len(line1) + len(full_line2)))
+
+	// 7. Regression (P2): review_idle_tick does ZERO core-thread digest I/O before 30m idle threshold or when Atlas is off!
+	sync_before := review_digest_sync_count_for_test()
+	t_recent := time.now()
+	review_session_record_activity(89, "claude", "/work/deckhand", tool_tr, 1, 0, now = t_recent)
+	emit_event(Turn_Finished_Event{session_id = 89, tab_id = 890, harness = "claude", status = "idle", ts = t_recent})
+	review_idle_tick(now = time.time_add(t_recent, 5 * time.Minute))
+	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
+	state.settings.atlas_learns = false
+	review_idle_tick(now = time.time_add(t_recent, 35 * time.Minute))
+	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
+	state.settings.atlas_learns = true
 }

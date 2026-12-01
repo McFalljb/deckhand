@@ -2704,8 +2704,8 @@ test_zstd_wrap_raw :: proc(payload: []u8, allocator := context.temp_allocator) -
 	// Magic: 0xFD2FB528 LE
 	append(&out, 0x28, 0xB5, 0x2F, 0xFD)
 	// Frame_Header_Descriptor = 0x00 (Window_Descriptor present, no FCS, no checksum)
-	// Window_Descriptor = 0x00 (1 KiB window)
-	append(&out, 0x00, 0x00)
+	// Window_Descriptor = 0x38 (Exponent=7, Mantissa=0 -> 128 KiB window, >= max raw block size)
+	append(&out, 0x00, 0x38)
 	// Block_Header (24-bit LE): Last_Block=1, Block_Type=0 (Raw_Block), Block_Size=len(payload)
 	hdr := u32(len(payload) << 3) | 1
 	append(&out, u8(hdr & 0xFF), u8((hdr >> 8) & 0xFF), u8((hdr >> 16) & 0xFF))
@@ -2799,11 +2799,21 @@ memory_index_codex_zst_and_provenance_hardening :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(fmt.tprintf("%s/rollout-2026-04-01T12-01-00-%s.jsonl", codex_day, twin_id), transmute([]u8)twin_plain)
 	_ = os.write_entire_file(fmt.tprintf("%s/rollout-2026-04-01T12-01-00-%s.jsonl.zst", codex_day, twin_id), test_zstd_wrap_raw(transmute([]u8)twin_zst, context.temp_allocator))
 
-	// 3. Claude non-human SDK session (entrypoint: "sdk-ts") -> excluded from chunks & session_stats!
+	// 3. Claude non-human SDK session (entrypoint: "sdk-ts" on opening conversation turn) -> excluded from chunks & session_stats!
 	sdk_tr := fmt.tprintf("%s/projects/slug/sdk-session.jsonl", claude_d)
 	testing.expect(t, mem_write(sdk_tr, fmt.tprintf(
 		`{{"type":"user","entrypoint":"sdk-ts","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"sdk_non_human_token_88 should never be indexed"}}}}`+"\n",
 		repo_main, iso,
+	)))
+
+	// 3b. Regression (P0): real human CLI Claude session with `userType:"ant"` AND a later
+	//     `type:"attachment"` line carrying `entrypoint:"sdk-ts"` MUST still be indexed!
+	mixed_tr := fmt.tprintf("%s/projects/slug/mixed-cli-session.jsonl", claude_d)
+	testing.expect(t, mem_write(mixed_tr, fmt.tprintf(
+		`{{"type":"user","entrypoint":"cli","userType":"ant","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"Investigate mixed_cli_human_token_44 build issue"}}}}`+"\n"+
+		`{{"type":"attachment","entrypoint":"sdk-ts","timestamp":%q,"content":"<pi_subagents_notice>bg update</pi_subagents_notice>"}}`+"\n"+
+		`{{"type":"assistant","timestamp":%q,"message":{{"role":"assistant","model":"claude-sonnet-4-5","content":[{{"type":"text","text":"Fixed mixed_cli_human_token_44."}}]}}}}`+"\n",
+		repo_main, iso, iso, iso,
 	)))
 
 	// 4. Claude normal session with `<synthetic>` model after a real model + automated notices ->
@@ -2855,9 +2865,41 @@ memory_index_codex_zst_and_provenance_hardening :: proc(t: ^testing.T) {
 	r_tz := run_command(Memory_Search{query = "twin_zst_should_skip_token_77", kind = "transcript"}, ui)
 	testing.expectf(t, r_tz.ok && strings.contains(r_tz.data, `"total":0`), "zst twin must be skipped when plain exists: %s", r_tz.data)
 
-	// Verify non-human SDK session was NOT indexed!
+	// Verify non-human SDK session was NOT indexed, while mixed CLI + sdk-ts attachment session WAS indexed!
 	r_sdk := run_command(Memory_Search{query = "sdk_non_human_token_88", kind = "transcript"}, ui)
 	testing.expectf(t, r_sdk.ok && strings.contains(r_sdk.data, `"total":0`), "sdk-ts session must not be indexed: %s", r_sdk.data)
+	r_mixed := run_command(Memory_Search{query = "mixed_cli_human_token_44", kind = "transcript"}, ui)
+	testing.expectf(t, r_mixed.ok && strings.contains(r_mixed.data, "mixed_cli_human_token_44"), "mixed cli+sdk-ts attachment session MUST be indexed: %s", r_mixed.data)
+
+	// 7. Regression (P2): oversized .jsonl.zst hitting memory_max_stats_stream_bytes stops cleanly
+	//    with read_ok=true and valid stats_row from prefix (no infinite retry loop).
+	{
+		old_max_fts := memory_max_transcript_bytes
+		old_max_stream := memory_max_stats_stream_bytes
+		memory_max_transcript_bytes = 256
+		memory_max_stats_stream_bytes = 512
+		defer {
+			memory_max_transcript_bytes = old_max_fts
+			memory_max_stats_stream_bytes = old_max_stream
+		}
+		big_zst_b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&big_zst_b, `{{"type":"session_meta","timestamp":%q,"payload":{{"id":%q,"cwd":%q,"source":"vscode","model":"gpt-5.4"}}}}`+"\n", iso, zst_id, repo_main)
+		for i in 0 ..< 25 {
+			fmt.sbprintf(&big_zst_b, `{{"type":"response_item","timestamp":%q,"payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Repeated padding line %d for zstd stream cap test"}}]}}}`+"\n", iso, i)
+		}
+		big_zst_p := fmt.tprintf("%s/rollout-2026-04-01T12-05-00-%s.jsonl.zst", codex_day, zst_id)
+		_ = os.write_entire_file(big_zst_p, test_zstd_wrap_raw(transmute([]u8)strings.to_string(big_zst_b), context.temp_allocator))
+		real_big_zst := fs_real(big_zst_p)
+		_, _, _, _, big_stats, big_ok := memory_chunk_codex_transcript(Memory_Source{
+			path      = real_big_zst,
+			root_real = fs_real(fmt.tprintf("%s/sessions", codex_d)),
+			kind      = "transcript",
+			harness   = "codex",
+			mtime_ns  = now_s * 1_000_000_000,
+		}, context.temp_allocator, has_cred_snapshot = true)
+		testing.expect(t, big_ok, "oversized .jsonl.zst hitting stream cap must return ok=true from prefix (no retry loop)")
+		testing.expect(t, big_stats.valid && big_stats.model == "gpt-5.4", "prefix session_stats must still be populated")
+	}
 
 	// Verify session_stats table rows:
 	// - zst Codex rollout present with consolidated project_root == fs_real(repo_main)

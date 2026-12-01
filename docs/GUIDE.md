@@ -2190,8 +2190,12 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   to `active` after 3+ real uses or local-user `skill_graduate`, privacy-safe per-skill usage
   events via `skill_record_use` in `<data_dir>/metrics/skill-usage.jsonl` — automatically fired
   once per session by the pi memory extension when pi reads a Deckhand-managed `SKILL.md` under
-  `<notes root>/skills/` or `<data_dir>/harness-skills/`, and active cross-harness
-  export across pi, Claude Code, and Codex), and Deckhand's local SQLite FTS5 search index across
+  `<notes root>/skills/` or `<data_dir>/harness-skills/`, and recorded once per Codex session during
+  `.jsonl`/`.jsonl.zst` transcript indexing when Codex reads a Deckhand-managed `SKILL.md` under
+  `<notes root>/skills/` or `<data_dir>/harness-skills/codex/` or invokes an existing managed
+  `$<slug>` skill (deduplicated per `(session_id, slug)` via `<data_dir>/metrics/codex-skill-seen.txt`
+  so re-indexing never double-counts or falsely auto-graduates a draft skill) — plus active
+  cross-harness export across pi, Claude Code, and Codex), and Deckhand's local SQLite FTS5 search index across
   Claude Code, pi,
   and Codex transcripts (filterable by `kind` and `harness`, with caller scoping, secret/email
   redaction, and data fencing). Typed entries carry stable `^mem_...` IDs and compare-and-swap
@@ -2202,11 +2206,13 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   linked git worktrees to their parent repository while preserving monorepo subpaths, and filtering
   optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and optional no-model
   prompt-time recall (`memory_recall`, strictly `<= 600` chars across `recall/<kind>.md` and skills
-  with a multi-token precision gate, stable `^mem_...` tags, compact `SKILL.md` paths for skills,
-  optional `trigger` such as `prompt`/`post_tool_error`/`pre_tool_use`, deterministic ~15% per-session
-  holdout control suppression for stable `^mem_...` entries when Atlas learning is active, and
-  privacy-safe exposure telemetry with zero prompt text and hashed 16-hex `session_hash` / `holdout`
-  flags in `<data_dir>/metrics/memory-exposures.jsonl`, controlled by `set_prompt_recall`)
+  with a multi-token precision gate, stable `^mem_...` tags, verified absolute `path: <abs>`
+  `SKILL.md` pointers for matching skills (including active project- and model-scoped skills that
+  are not statically exported globally), optional `trigger` such as
+  `prompt`/`post_tool_error`/`pre_tool_use`, deterministic ~15% per-session holdout control
+  suppression for stable `^mem_...` entries when Atlas learning is active, and privacy-safe exposure
+  telemetry with zero prompt text and hashed 16-hex `session_hash` / `holdout` flags in
+  `<data_dir>/metrics/memory-exposures.jsonl`, controlled by `set_prompt_recall`)
   for pi, Claude Code, and Codex when `atlas_learns` is on and not paused. In the Atlas **Memory**
   tab, **What Atlas knows** (default, alongside **Search**) shows a calm, virtualized browser over
   `memory/USER.md` ("Every session", 1,500-char cap), `memory/MEMORY.md` ("Every session",

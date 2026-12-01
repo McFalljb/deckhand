@@ -1782,3 +1782,107 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 		testing.expect(t, !tail_logged, "overflowing hit outside 600-char budget must NOT be recorded as holdout")
 	}
 }
+
+@(test)
+memory_recall_project_and_model_scoped_skill_delivery_across_harnesses :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "recall-p21-scoped")
+	defer sk_env_end(&env)
+	exposure_log_reset("")
+	state.settings.prompt_recall_enabled = true
+
+	ui_caller := Caller{kind = .UI}
+
+	proj_tmp, perr := os.make_directory_temp("", "deckhand-p21-proj-*", context.temp_allocator)
+	testing.expectf(t, perr == nil, "make proj temp dir: %v", perr)
+	defer os.remove_all(proj_tmp)
+	real_root := fs_real(proj_tmp)
+	if real_root == "" do real_root = proj_tmp
+	repo_a := fmt.tprintf("%s/repo-a", real_root)
+	repo_b := fmt.tprintf("%s/repo-b", real_root)
+	os.make_directory_all(fmt.tprintf("%s/.git", repo_a))
+	os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
+
+	// 1. Add an active project-scoped skill (repo_a) and an active model-scoped skill (gpt-5.4).
+	//    Neither should be statically exported to global harness-skills/{pi,claude,codex}/.
+	r_proj := run_command(Skill_Write{
+		op             = "add",
+		name           = "repo-a-release-runbook",
+		description    = "Run nebula_release_preflight checks cleanly for repo A",
+		body           = SK_GOOD_BODY,
+		scope_projects = repo_a,
+	}, ui_caller)
+	testing.expectf(t, r_proj.ok, "add project-scoped skill: %s", r_proj.error)
+
+	r_mod := run_command(Skill_Write{
+		op           = "add",
+		name         = "gpt5-schema-runbook",
+		description  = "Verify aurora_schema_guardrails on gpt-5.4 runs",
+		body         = SK_GOOD_BODY,
+		scope_models = "gpt-5.4",
+	}, ui_caller)
+	testing.expectf(t, r_mod.ok, "add model-scoped skill: %s", r_mod.error)
+
+	_, serr := skills_sync_harnesses()
+	testing.expect_value(t, serr, "")
+	exp_root := skills_harness_export_root()
+	for h in ([3]string{"pi", "claude", "codex"}) {
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/repo-a-release-runbook/SKILL.md", exp_root, h)), "project-scoped skill must NOT export globally to %s", h)
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/gpt5-schema-runbook/SKILL.md", exp_root, h)), "model-scoped skill must NOT export globally to %s", h)
+	}
+
+	real_notes := fs_real(env.notes)
+	if real_notes == "" do real_notes = env.notes
+	expected_proj_abs := fmt.tprintf("%s/skills/repo-a-release-runbook/SKILL.md", strings.trim_right(real_notes, "/"))
+	expected_mod_abs := fmt.tprintf("%s/skills/gpt5-schema-runbook/SKILL.md", strings.trim_right(real_notes, "/"))
+
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.projects, Project{id = 81, name = "repo-a", cwd = repo_a})
+	append(&state.projects, Project{id = 82, name = "repo-b", cwd = repo_b})
+
+	tabs_a := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_a, Tab{id = 811, kind = Claude_Tab{harness = .Claude, model = "claude-sonnet-4-5"}})
+	append(&tabs_a, Tab{id = 812, kind = Claude_Tab{harness = .Codex, model = "gpt-5.4"}})
+	append(&state.open_sessions, Open_Session{id = 81, project_id = 81, cwd = repo_a, agent = .Claude, tabs = tabs_a})
+
+	tabs_b := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_b, Tab{id = 821, kind = Claude_Tab{harness = .Codex, model = "gpt-5.4"}})
+	append(&state.open_sessions, Open_Session{id = 82, project_id = 82, cwd = repo_b, agent = .Claude, tabs = tabs_b})
+
+	claude_a := Caller{kind = .Panel, tab_id = 811}
+	codex_a := Caller{kind = .Panel, tab_id = 812}
+	codex_b := Caller{kind = .Panel, tab_id = 821}
+
+	// 2. Even BEFORE memory_rebuild (no FTS lag!), active project-scoped skill is delivered
+	//    to BOTH Claude Code and Codex in repo_a with verified absolute `path: <abs>`!
+	for label_caller in ([]struct{ name: string, caller: Caller }{{"claude", claude_a}, {"codex", codex_a}}) {
+		r := run_command(Memory_Recall{prompt = "nebula_release_preflight checks", limit = 3}, label_caller.caller)
+		d := sk_parse_data(t, r)
+		ctx := sk_str(d, "context")
+		testing.expectf(t, len(ctx) > 0 && len(ctx) <= MEMORY_RECALL_MAX_CHARS, "%s len=%d", label_caller.name, len(ctx))
+		testing.expectf(t, strings.contains(ctx, "[skill:repo-a-release-runbook]"), "%s missing skill tag: %s", label_caller.name, ctx)
+		testing.expectf(t, strings.contains(ctx, fmt.tprintf("path: %s)", expected_proj_abs)), "%s missing verified abs SKILL.md path %s in: %s", label_caller.name, expected_proj_abs, ctx)
+		testing.expectf(t, strings.contains(ctx, "nebula_release_preflight"), "%s missing summary: %s", label_caller.name, ctx)
+	}
+
+	// 3. Out-of-scope project (repo_b) MUST NOT receive repo_a's project-scoped skill.
+	r_other_proj := run_command(Memory_Recall{prompt = "nebula_release_preflight checks", limit = 3}, codex_b)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_other_proj), "context"), "")
+
+	// 4. Rebuild FTS and verify both project-scoped and model-scoped skills deliver verified abs path.
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
+
+	r_codex_mod := run_command(Memory_Recall{prompt = "aurora_schema_guardrails", limit = 3}, codex_a)
+	ctx_mod := sk_str(sk_parse_data(t, r_codex_mod), "context")
+	testing.expectf(t, strings.contains(ctx_mod, "[skill:gpt5-schema-runbook]"), "codex gpt-5.4 missing model-scoped skill: %s", ctx_mod)
+	testing.expectf(t, strings.contains(ctx_mod, fmt.tprintf("path: %s)", expected_mod_abs)), "codex missing verified abs model skill path %s in: %s", expected_mod_abs, ctx_mod)
+
+	// Claude Sonnet tab MUST NOT receive gpt-5.4 model-scoped skill.
+	r_claude_wrong_mod := run_command(Memory_Recall{prompt = "aurora_schema_guardrails", limit = 3}, claude_a)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_claude_wrong_mod), "context"), "")
+}

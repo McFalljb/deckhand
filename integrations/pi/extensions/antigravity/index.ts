@@ -228,11 +228,49 @@ export default function antigravity(pi: ExtensionAPI) {
 			await Promise.all([...live.values()].map(({ ag }) => ag.closeAll()));
 		});
 
-		// agy owns automatic compaction; only an explicit /compact can cut pi's transcript.
+		// agy owns automatic compaction: when agy just compacted at end_turn without reporting a
+		// post-compaction occupancy below threshold, record a non-cutting pi compaction boundary
+		// (keeping every currently-retained branch entry so neither pi's transcript nor visible
+		// chat history is trimmed) instead of returning { cancel: true } and printing
+		// "Auto-compaction cancelled". All other automatic threshold/overflow compactions are cancelled.
 		pi.on("session_before_compact", async (event, ctx) => {
 			const ag = activeProvider(ctx);
 			if (!ag) return undefined;
-			if (event.reason === "threshold" || event.reason === "overflow" || event.signal?.aborted) return { cancel: true };
+			if (event.signal?.aborted) return { cancel: true };
+			if (event.reason === "threshold" || event.reason === "overflow") {
+				if (event.reason !== "threshold" || !event.preparation) return { cancel: true };
+				const sm = ctx.sessionManager;
+				const branch = event.branchEntries ?? sm.getBranch();
+				const entry = branch.findLast((e: any) => e.type === "message" && e.message.role === "assistant");
+				const answer = entry?.type === "message" && entry.message.role === "assistant" ? entry.message : undefined;
+				const auto = ag.consumeAutoCompaction(sm.getSessionId?.() ?? "default", answer);
+				if (!auto) return { cancel: true };
+				// Keep the whole currently-retained branch (from the previous compaction's firstKeptEntryId
+				// if one exists, else from the first branch entry) so automatic compaction never cuts pi's
+				// transcript or clears visible chat history.
+				const prevIdx = branch.findLastIndex((e: any) => e.type === "compaction");
+				const prevKeep = prevIdx >= 0 ? branch[prevIdx]?.firstKeptEntryId : undefined;
+				const prevSummary = prevIdx >= 0 && typeof branch[prevIdx]?.summary === "string" ? branch[prevIdx].summary.trim() : "";
+				const prevBase = prevSummary.replace(/\n\nAntigravity compacted context[^\n]*$/, "").trim();
+				const summary =
+					prevBase && !prevBase.startsWith("Antigravity compacted context") && !auto.summary.includes(prevBase)
+						? `${prevBase}\n\n${auto.summary}`
+						: auto.summary;
+				const keepFrom =
+					prevIdx >= 0
+						? prevKeep && branch.some((e: any) => e.id === prevKeep)
+							? prevKeep
+							: (branch[prevIdx + 1]?.id ?? entry?.id)
+						: branch[0]?.id;
+				let { firstKeptEntryId, tokensBefore } = event.preparation;
+				if (keepFrom) firstKeptEntryId = keepFrom;
+				if (entry?.id && branch.length > 0) {
+					const anchor = branch.findIndex((e: any) => e.id === entry.id);
+					const kept = branch.findIndex((e: any) => e.id === firstKeptEntryId);
+					if (anchor >= 0 && (kept < 0 || kept > anchor)) firstKeptEntryId = entry.id;
+				}
+				return { compaction: { summary, firstKeptEntryId, tokensBefore: auto.beforeUsed ?? tokensBefore } };
+			}
 			const { r, anchorId } = await compactActive(ag, ctx, event.signal);
 			if (r.status !== "compacted" && r.status !== "unverified" && r.status !== "no-session") {
 				if (ctx.hasUI) ctx.ui.notify(compactionNotice(r), "warning");

@@ -537,6 +537,8 @@ interface SessionState {
 	waitingForQuestion?: boolean;
 	/** Occupancy high-water mark after a compaction that didn't verify a reduction. */
 	compactHighWater?: number;
+	/** One-shot auto-compaction result awaiting pi's immediate post-turn threshold hook. */
+	pendingAutoCompaction?: { responseId: string; timestamp: number; summary: string; beforeUsed?: number };
 	/** The blocks of the last turn that reached agy (session/prompt went out) and failed. */
 	failedSent?: string;
 	/** Local MCP bridge exposing pi's active extension tools to agy. */
@@ -617,6 +619,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		const a = st.agy;
 		st.agy = undefined;
 		st.bridgeMounted = false;
+		st.pendingAutoCompaction = undefined;
 		if (a) void a.close().catch(() => {});
 	};
 
@@ -806,11 +809,25 @@ export function createAntigravity(o: AntigravityOptions) {
 				}
 			}
 			const beforeUsedHint = resumed && typeof lastAnswer.usage?.totalTokens === "number" && lastAnswer.usage.totalTokens > 0 ? lastAnswer.usage.totalTokens : undefined;
+			st!.pendingAutoCompaction = undefined;
 			return await runAgyCompact(st!, agy!, { signal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId, contextWindow: opts?.contextWindow, beforeUsedHint });
 		} finally {
 			st!.busy = false;
 			o.status?.(undefined);
 		}
+	}
+
+	/** Consumes a one-shot auto-compaction result recorded for `lastAnswer` at end_turn. */
+	function consumeAutoCompaction(
+		sessionId: string,
+		lastAnswer: { provider?: string; responseId?: string; timestamp?: number } | undefined,
+	) {
+		const st = sessions.get(sessionId);
+		const pending = st?.pendingAutoCompaction;
+		if (!st || !pending || !lastAnswer) return undefined;
+		if (lastAnswer.provider !== pid || lastAnswer.responseId !== pending.responseId || lastAnswer.timestamp !== pending.timestamp) return undefined;
+		st.pendingAutoCompaction = undefined;
+		return { summary: pending.summary, beforeUsed: pending.beforeUsed };
 	}
 
 	/** The turn's agy session; `lost`: it was to resume a session and agy started a new one instead (no session/resume). */
@@ -960,6 +977,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			return answer.finish("error", plan.error);
 		}
 		st.busy = true;
+		st.pendingAutoCompaction = undefined;
 		const titles = new Map<string, string>();
 		const refusedCallIds = new Set<string>();
 		const bridgedCallIds = new Set<string>();
@@ -1052,7 +1070,12 @@ export function createAntigravity(o: AntigravityOptions) {
 			detachLegSignal();
 			const batch = activeTurn.queued.splice(0);
 			for (const c of batch) ans.toolCall(c.id, c.name, c.args);
-			if (st!.agy?.contextUsed && st!.agy.contextUsed > 0) ans.msg.usage.totalTokens = st!.agy.contextUsed;
+			// Do not stamp over-threshold usage onto intermediate toolUse legs: agy is paused waiting
+			// for pi's bridged tool result and cannot compact until end_turn, so exceeding pi's
+			// threshold here only triggers a spurious mid-turn "Auto-compaction cancelled".
+			const used = st!.agy?.contextUsed;
+			const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, st!.agy?.contextSize, model.contextWindow));
+			if (used && used > 0 && (threshold === undefined || used <= threshold)) ans.msg.usage.totalTokens = used;
 			if (st!.acpSessionId) ans.msg.responseId = st!.acpSessionId;
 			recordAnswer(ans, true, false);
 			ans.finish("toolUse");
@@ -1323,7 +1346,16 @@ export function createAntigravity(o: AntigravityOptions) {
 							const r = await runAgyCompact(st, agy, { signal: turnSignal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId: model.id, contextWindow: model.contextWindow });
 							if (r.status === "compacted") {
 								if (r.afterUsed !== undefined) u = turnUsage();
-								activeTurn.answer.note(`↻ ${compactionNotice(r)}`);
+								const notice = compactionNotice(r);
+								activeTurn.answer.note(`↻ ${notice}`);
+								if (r.afterUsed === undefined || r.afterUsed > threshold) {
+									st.pendingAutoCompaction = {
+										responseId: st.acpSessionId ?? agy.sessionId,
+										timestamp: activeTurn.answer.msg.timestamp,
+										summary: r.summary || notice,
+										beforeUsed: r.beforeUsed,
+									};
+								}
 							}
 						}
 					}
@@ -1387,6 +1419,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		},
 		sessions,
 		compact,
+		consumeAutoCompaction,
 		/** Where model changes are announced (the session's ctx.modelRegistry). */
 		bind(r: Registry | undefined) {
 			registry = r;

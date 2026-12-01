@@ -2078,7 +2078,16 @@ hook_skill_use :: proc(t: ^testing.T) {
 		silent(t, &c)
 	}
 
-	// 5. Outside Deckhand -> zero socket calls, silent stdout & stderr
+	// 5. Full (>= HOOK_SESSION_STATE_MAX) session state file fails closed for Read skill-use tracking (zero socket calls)
+	f_full_sk: Fake
+	c_full_sk := test_ctx(&f_full_sk, stdin = `{"session_id":"sess-skill-full","tool_name":"Read","tool_input":{"file_path":"/vault/notes/skills/draft-skill/SKILL.md"}}`, env = env)
+	full_sk_path := hook_session_state_path(&c_full_sk, "sess-skill-full")
+	_ = os.write_entire_file(full_sk_path, transmute([]u8)strings.repeat("x", HOOK_SESSION_STATE_MAX))
+	testing.expect_value(t, run(&c_full_sk, {"hook", "skill-use"}), 0)
+	testing.expect_value(t, len(f_full_sk.sent), 0)
+	silent(t, &c_full_sk)
+
+	// 6. Outside Deckhand -> zero socket calls, silent stdout & stderr
 	f_out: Fake
 	empty_env := make(map[string]string)
 	empty_env["HOME"] = "/x"
@@ -2201,9 +2210,54 @@ hook_tool_error_recall_and_hooks_json :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f4.sent), 1)
 	testing.expect(t, strings.contains(get_text(get_obj(out_obj(&c4_new), "hookSpecificOutput"), "additionalContext"), "Fourth fix must not fire"))
 
-	// 4. Strengthened secret redaction assertions in scrub_error_query
+	// 4. Real Claude Code framing lines ("Exit code 1\nError: ..." and truncation wrapper) are skipped
+	//    so the real error reaches memory_recall and two distinct errors with "Exit code 1" do not collide!
+	f_frame: Fake
+	f_frame.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"[lesson] Run npm install for express"}}`
+	c_fr1 := test_ctx(&f_frame, stdin = `{"session_id":"sess-frame","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"node server.js"},"tool_use_id":"toolu_f1","error":"Exit code 1\nError: Cannot find module 'express'","is_interrupt":false}`, env = env)
+	testing.expect_value(t, run(&c_fr1, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f_frame.sent), 1)
+	req_fr1, _ := parse_obj(f_frame.sent[0])
+	q_fr1 := get_text(req_fr1, "prompt")
+	testing.expect(t, strings.contains(q_fr1, "Cannot find module 'express'"), q_fr1)
+	testing.expect(t, !strings.contains(q_fr1, "Exit code 1"), q_fr1)
+
+	f_frame.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"[lesson] Run npm install for lodash"}}`
+	c_fr2 := test_ctx(&f_frame, stdin = `{"session_id":"sess-frame","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"node server.js"},"tool_use_id":"toolu_f2","error":"Exit code 1\n... [1200 characters truncated] ...\nError: Cannot find module 'lodash'","is_interrupt":false}`, env = env)
+	testing.expect_value(t, run(&c_fr2, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f_frame.sent), 2)
+	req_fr2, _ := parse_obj(f_frame.sent[1])
+	q_fr2 := get_text(req_fr2, "prompt")
+	testing.expect(t, strings.contains(q_fr2, "Cannot find module 'lodash'"), q_fr2)
+	testing.expect(t, !strings.contains(q_fr2, "characters truncated"), q_fr2)
+
+	// 4b. Full (>= HOOK_SESSION_STATE_MAX) or unwritable session state fails closed for hint emission (exit 0, empty stdout)
+	f_full: Fake
+	f_full.replies["memory_recall"] = `{"ok":true,"data":{"ok":true,"context":"[lesson] Must not emit when state file full"}}`
+	c_full := test_ctx(&f_full, stdin = `{"session_id":"sess-full","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"make"},"error":"make: error: failed","is_interrupt":false}`, env = env)
+	full_path := hook_session_state_path(&c_full, "sess-full")
+	_ = os.write_entire_file(full_path, transmute([]u8)strings.repeat("x", HOOK_SESSION_STATE_MAX))
+	testing.expect_value(t, run(&c_full, {"hook", "tool-error-recall"}), 0)
+	testing.expect_value(t, len(f_full.sent), 0)
+	silent(t, &c_full)
+
+	bad_tmp_env := make(map[string]string)
+	bad_tmp_env["DECKHAND_SOCKET"] = "/nonexistent.sock"
+	bad_tmp_env["DECKHAND_CLAUDE_TOKEN"] = "t"
+	bad_tmp_env["TMPDIR"] = fmt.tprintf("%s/nonexistent-subdir", tmp_dir)
+	c_unw := test_ctx(&f_full, stdin = `{"session_id":"sess-unw","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"make"},"error":"make: error: failed","is_interrupt":false}`, env = bad_tmp_env)
+	testing.expect_value(t, run(&c_unw, {"hook", "tool-error-recall"}), 0)
+	silent(t, &c_unw)
+
+	// 5. Strengthened secret redaction assertions in scrub_error_query
 	secret_cases := [][2]string {
 		{`curl -H "Authorization: Bearer bare_tok_987654321" https://api.example.com`, "bare_tok_987654321"},
+		{`curl -H "Authorization: token123secret" https://api.example.com`, "token123secret"},
+		{`curl -H "X-Api-Key: abc123def" https://api.example.com`, "abc123def"},
+		{`curl -H "Cookie: sid_secret_99" https://api.example.com`, "sid_secret_99"},
+		{`curl -u admin:hunter2 https://api.example.com`, "hunter2"},
+		{`curl -uadmin:hunter2 https://api.example.com`, "hunter2"},
+		{`curl --user admin:hunter2 https://api.example.com`, "hunter2"},
 		{`mysql -u root -pMySuperSecret123 mydb`, "MySuperSecret123"},
 		{`psql postgres://admin:s3cr3tp4ss@db.internal:5432/prod`, "s3cr3tp4ss"},
 		{`cli --password pass_one --token tok_two --api-key key_three run`, "pass_one"},
@@ -2222,7 +2276,7 @@ hook_tool_error_recall_and_hooks_json :: proc(t: ^testing.T) {
 	benign := scrub_error_query("mkdir -p build/out && odin test tools/deckhand-cli task-update")
 	testing.expect_value(t, benign, "mkdir -p build/out && odin test tools/deckhand-cli task-update")
 
-	// 5. Fail-open on transport timeout/error, core refusal, and empty recall
+	// 6. Fail-open on transport timeout/error, core refusal, and empty recall
 	f_to: Fake
 	f_to.fail = "timed out"
 	c_to := test_ctx(&f_to, stdin = `{"session_id":"sess-fail","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"make"},"error":"make: error: failed","is_interrupt":false}`, env = env)

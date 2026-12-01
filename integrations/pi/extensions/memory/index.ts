@@ -186,8 +186,14 @@ function truncateAtBoundary(s: string, maxChars: number): string {
 	if (maxChars === 1) return "…";
 	const slice = s.slice(0, maxChars - 1);
 	const nl = slice.lastIndexOf("\n");
-	const cut = nl >= Math.floor(maxChars * 0.5) ? slice.slice(0, nl) : slice;
-	return `${cut.trimEnd()}…`;
+	let cut = (nl >= Math.floor(maxChars * 0.5) ? slice.slice(0, nl) : slice).trimEnd();
+	if (cut.length > 0) {
+		const lastCode = cut.charCodeAt(cut.length - 1);
+		if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {
+			cut = cut.slice(0, -1);
+		}
+	}
+	return `${cut}…`;
 }
 
 function stripRecentSessions(md: string): string {

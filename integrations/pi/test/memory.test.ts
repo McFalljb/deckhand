@@ -1067,6 +1067,33 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 		assert.equal(res, undefined, "subagent child must step back when another extension claims memory");
 		assert.equal(coreCalled, false);
 	});
+
+	// Case 6: Truncation across a UTF-16 surrogate pair (emoji 🚀) at the 1,500-char boundary never leaves a lone surrogate
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		// Single line of 🚀 (2 UTF-16 code units each) exceeding 1,500 chars, padded by both even & odd offsets
+		for (const pad of [0, 1]) {
+			const pi2 = piRules();
+			await pi2.load(extPath, await loadMemory());
+			await pi2.start();
+			const emojiLine = `${"a".repeat(pad)}${"🚀".repeat(900)}`;
+			pi2.events.on(CONTROL_EVENT, (req: any) => {
+				if (req.command.type === "memory_loaded") {
+					pi2.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+						result: { ok: true, data: { enabled: true, context: emojiLine } },
+					});
+				}
+			});
+			pi2.events.emit(CONTROL_READY, true);
+			const [res] = await pi2.fire("before_agent_start", { systemPrompt: "BASE" });
+			assert.ok(res?.systemPrompt);
+			const brief = (res.systemPrompt as string).slice("BASE\n\n".length);
+			assert.ok(brief.length <= 1500, `brief must be <= 1500 chars (got ${brief.length})`);
+			assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(brief), false, "worker brief must not contain lone surrogates");
+		}
+	});
 });
 
 test("memory extension: top-level tool_result errors trigger concise redacted memory_recall and inject deduped steer hints (max 3/session, fail-open)", async () => {

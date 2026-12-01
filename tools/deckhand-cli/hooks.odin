@@ -613,6 +613,7 @@ Hook_Session_State :: struct {
 	skills:         map[string]bool,
 	error_keys:     map[string]bool,
 	error_snippets: map[string]bool,
+	unusable:       bool,
 }
 
 @(private = "file")
@@ -627,7 +628,6 @@ hook_sha256_prefix :: proc(s: string, n: int) -> string {
 	return encoded[:n]
 }
 
-@(private = "file")
 hook_session_state_path :: proc(c: ^Ctx, session_id: string) -> string {
 	sid := strings.trim_space(session_id)
 	if sid == "" do return ""
@@ -644,10 +644,20 @@ hook_session_load :: proc(c: ^Ctx, session_id: string) -> (st: Hook_Session_Stat
 	p := hook_session_state_path(c, session_id)
 	if p == "" do return
 	fd := posix.open(strings.clone_to_cstring(p, context.temp_allocator), {.NOFOLLOW})
-	if fd < 0 do return
+	if fd < 0 {
+		if posix.errno() != .ENOENT do st.unusable = true
+		return
+	}
 	defer posix.close(fd)
 	sb: posix.stat_t
-	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || sb.st_uid != posix.getuid() do return
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || sb.st_uid != posix.getuid() {
+		st.unusable = true
+		return
+	}
+	if sb.st_size >= HOOK_SESSION_STATE_MAX {
+		st.unusable = true
+		return
+	}
 	buf: [HOOK_SESSION_STATE_MAX]u8
 	total := 0
 	for total < len(buf) {
@@ -672,21 +682,22 @@ hook_session_load :: proc(c: ^Ctx, session_id: string) -> (st: Hook_Session_Stat
 }
 
 @(private = "file")
-hook_session_append :: proc(c: ^Ctx, session_id, kind, val_hash: string) {
-	if val_hash == "" do return
+hook_session_append :: proc(c: ^Ctx, session_id, kind, val_hash: string) -> bool {
+	if strings.trim_space(session_id) == "" do return true
+	if val_hash == "" do return false
 	p := hook_session_state_path(c, session_id)
-	if p == "" do return
+	if p == "" do return false
 	fd := posix.open(
 		strings.clone_to_cstring(p, context.temp_allocator),
 		{.WRONLY, .CREAT, .APPEND, .NOFOLLOW},
 		{.IRUSR, .IWUSR},
 	)
-	if fd < 0 do return
+	if fd < 0 do return false
 	defer posix.close(fd)
 	sb: posix.stat_t
-	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || sb.st_uid != posix.getuid() do return
-	if sb.st_size >= HOOK_SESSION_STATE_MAX do return
-	_ = fd_write(fd, fmt.tprintf("%s:%s\n", kind, val_hash))
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || sb.st_uid != posix.getuid() do return false
+	if sb.st_size >= HOOK_SESSION_STATE_MAX do return false
+	return fd_write(fd, fmt.tprintf("%s:%s\n", kind, val_hash))
 }
 
 // Skill slug validation matching core: [a-z0-9][a-z0-9_-]{0,63}.
@@ -801,7 +812,7 @@ hook_skill_use :: proc(c: ^Ctx, event: string, input: json.Object) {
 	session_id := get_text(input, "session_id")
 	st := hook_session_load(c, session_id)
 	sh := hook_sha256_prefix(slug, 16)
-	if st.skills[sh] || len(st.skills) >= SKILL_USE_MAX_PER_SESSION do return
+	if st.unusable || st.skills[sh] || len(st.skills) >= SKILL_USE_MAX_PER_SESSION do return
 
 	w := jw_begin()
 	jw_str(&w, "type", "skill_record_use")
@@ -809,7 +820,7 @@ hook_skill_use :: proc(c: ^Ctx, event: string, input: json.Object) {
 	jw_str(&w, "trigger", "agent")
 	jw_str(&w, "harness", "claude")
 	if _, ok := hook_call(c, event, jw_end(&w), HOOK_ASYNC_HELLO_MS, HOOK_ASYNC_CALL_MS); ok {
-		hook_session_append(c, session_id, "skill", sh)
+		_ = hook_session_append(c, session_id, "skill", sh)
 	}
 }
 
@@ -852,18 +863,47 @@ has_error_indicator :: proc(line: string) -> bool {
 }
 
 @(private = "file")
+is_error_framing_line :: proc(line: string) -> bool {
+	low := strings.to_lower(strings.trim_space(line), context.temp_allocator)
+	if low == "" do return false
+	if strings.has_prefix(low, "exit code ") {
+		rest := strings.trim_right(strings.trim_space(low[len("exit code "):]), ".:")
+		if len(rest) > 0 {
+			all_digits := true
+			for i in 0 ..< len(rest) {
+				if rest[i] < '0' || rest[i] > '9' {
+					all_digits = false
+					break
+				}
+			}
+			if all_digits do return true
+		}
+	}
+	if strings.contains(low, "characters truncated]") || strings.contains(low, "lines truncated]") {
+		return true
+	}
+	return false
+}
+
+@(private = "file")
 first_error_line :: proc(text: string) -> (line: string, matched: bool) {
 	if text == "" do return "", false
 	scan := cut_utf8_bytes(text, TOOL_ERROR_SCAN_MAX)
 	first_non_empty := ""
+	first_framing := ""
 	it := scan
 	for raw_line in strings.split_lines_iterator(&it) {
 		t := strings.trim_space(raw_line)
 		if t == "" do continue
+		if is_error_framing_line(t) {
+			if first_framing == "" do first_framing = t
+			continue
+		}
 		if first_non_empty == "" do first_non_empty = t
 		if has_error_indicator(t) do return t, true
 	}
-	return first_non_empty, false
+	if first_non_empty != "" do return first_non_empty, false
+	return first_framing, false
 }
 
 @(private = "file")
@@ -956,7 +996,7 @@ looks_secret_token :: proc(tok: string) -> bool {
 }
 
 @(private = "file")
-is_secret_next_token_flag :: proc(tok: string) -> bool {
+is_secret_next_token_flag :: proc(tok: string, has_curl: bool) -> bool {
 	clean := strings.trim(tok, `"'()[]{}<>,;`)
 	low := strings.to_lower(clean, context.temp_allocator)
 	switch low {
@@ -964,6 +1004,15 @@ is_secret_next_token_flag :: proc(tok: string) -> bool {
 		"--password", "--passwd", "--token", "--api-key", "--apikey", "--api_key",
 		"--secret", "--auth-token", "--access-token", "--refresh-token", "--bearer":
 		return true
+	case "-u", "--user":
+		return has_curl
+	}
+	// Secret header key ending with ":" followed by whitespace (e.g. -H "X-Api-Key: abc123", -H "Authorization: tok")
+	if strings.has_suffix(low, ":") && len(low) > 1 {
+		hdr := low[:len(low) - 1]
+		if has_secret_key_name(hdr) || hdr == "cookie" || hdr == "set-cookie" || hdr == "x-auth-token" || hdr == "proxy-authorization" {
+			return true
+		}
 	}
 	return false
 }
@@ -972,12 +1021,15 @@ scrub_error_query :: proc(s: string) -> string {
 	fields := strings.fields(s, context.temp_allocator)
 	if len(fields) == 0 do return ""
 	has_mysql := false
+	has_curl := false
 	for tok in fields {
 		low := strings.to_lower(strings.trim(tok, `"'()[]{}<>,;`), context.temp_allocator)
 		if slash := strings.last_index_byte(low, '/'); slash >= 0 do low = low[slash + 1:]
 		if low == "mysql" || low == "mysqldump" || low == "mariadb" || low == "mariadb-dump" {
 			has_mysql = true
-			break
+		}
+		if low == "curl" || low == "wget" {
+			has_curl = true
 		}
 	}
 	b := strings.builder_make(context.temp_allocator)
@@ -985,16 +1037,37 @@ scrub_error_query :: proc(s: string) -> string {
 	for tok, i in fields {
 		if i > 0 do strings.write_byte(&b, ' ')
 		if redact_next {
+			low_next := strings.to_lower(strings.trim(tok, `"'()[]{}<>,;`), context.temp_allocator)
+			if low_next == "bearer" || low_next == "basic" {
+				// Keep auth scheme keyword and leave redact_next armed for the credential token.
+				strings.write_string(&b, tok)
+				continue
+			}
 			strings.write_string(&b, "[REDACTED]")
 			redact_next = false
 			continue
 		}
-		if is_secret_next_token_flag(tok) {
+		clean := strings.trim(tok, `"'()[]{}<>,;`)
+		low := strings.to_lower(clean, context.temp_allocator)
+		if is_secret_next_token_flag(tok, has_curl) {
 			strings.write_string(&b, tok)
 			redact_next = true
 			continue
 		}
-		clean := strings.trim(tok, `"'()[]{}<>,;`)
+		if low == "--user" && i + 1 < len(fields) && strings.index_byte(fields[i + 1], ':') >= 0 {
+			strings.write_string(&b, tok)
+			redact_next = true
+			continue
+		}
+		if strings.has_prefix(low, "--user=") && strings.index_byte(clean[len("--user="):], ':') >= 0 {
+			strings.write_string(&b, "--user=[REDACTED]")
+			continue
+		}
+		if strings.has_prefix(clean, "-u") && !strings.has_prefix(clean, "--") && len(clean) > 2 &&
+			(has_curl || strings.index_byte(clean[2:], ':') >= 0) {
+			strings.write_string(&b, "-u[REDACTED]")
+			continue
+		}
 		if has_mysql && strings.has_prefix(clean, "-p") && !strings.has_prefix(clean, "--") && len(clean) > 2 {
 			strings.write_string(&b, "-p[REDACTED]")
 			continue
@@ -1060,6 +1133,7 @@ hook_tool_error_recall :: proc(c: ^Ctx, input: json.Object) {
 
 	session_id := get_text(input, "session_id")
 	st := hook_session_load(c, session_id)
+	if st.unusable do return
 	if len(st.error_snippets) >= TOOL_ERROR_MAX_HINTS_PER_SESSION do return
 	err_key_hash := hook_sha256_prefix(strings.to_lower(query, context.temp_allocator), 16)
 	if st.error_keys[err_key_hash] do return
@@ -1077,15 +1151,16 @@ hook_tool_error_recall :: proc(c: ^Ctx, input: json.Object) {
 
 	formatted := format_tool_error_context(get_text(get_obj(r, "data"), "context"))
 	if formatted == "" {
-		hook_session_append(c, session_id, "errk", err_key_hash)
+		_ = hook_session_append(c, session_id, "errk", err_key_hash)
 		return
 	}
 	snip_hash := hook_sha256_prefix(strings.to_lower(formatted, context.temp_allocator), 16)
 	if st.error_snippets[snip_hash] {
-		hook_session_append(c, session_id, "errk", err_key_hash)
+		_ = hook_session_append(c, session_id, "errk", err_key_hash)
 		return
 	}
+	// Fail-closed for hint injection if we cannot record the session cap/dedupe entry (still exits 0).
+	if !hook_session_append(c, session_id, "errs", snip_hash) do return
+	_ = hook_session_append(c, session_id, "errk", err_key_hash)
 	c.write_out(c, post_tool_use_failure_output(formatted))
-	hook_session_append(c, session_id, "errk", err_key_hash)
-	hook_session_append(c, session_id, "errs", snip_hash)
 }

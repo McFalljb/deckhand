@@ -41,7 +41,7 @@ REJECTION_REASON_MAX :: 240
 Rejection_Entry :: struct {
 	id:             string,
 	signature:      string,
-	target_surface: string, // "memory" | "skill" | "policy" | "rule"
+	target_surface: string, // "memory" | "skill" | "skill_patch" | "policy" | "rule"
 	scope_key:      string,
 	summary:        string,
 	reason:         string,
@@ -375,15 +375,34 @@ review_extract_polarity_and_tokens :: proc(text: string, allocator := context.te
 	return has_neg ? -1 : 0, out[:]
 }
 
+// Splits "<slug>/<op>: <patch_text>" for "skill_patch" rejection entries so fuzzy Jaccard
+// matching only compares patches targeting the SAME skill slug and op.
+@(private = "file")
+rejection_split_skill_patch_scope :: proc(s: string) -> (scope_prefix, body: string, ok: bool) {
+	colon := strings.index(s, ": ")
+	if colon <= 0 do return "", "", false
+	prefix := strings.trim_space(s[:colon])
+	if strings.index_byte(prefix, '/') <= 0 do return "", "", false
+	return strings.to_lower(prefix, context.temp_allocator), strings.trim_space(s[colon + 2:]), true
+}
+
 // Scope-insensitive dismissal gate for end-of-session review proposals:
 // 1) Matches entries in rejected-proposals.json with the same target_surface by exact signature (ignoring scope_key).
-// 2) Matches same-surface rejected-proposals.json summaries with identical polarity, shared >= 3, and Jaccard >= 0.50.
+// 2) Matches same-surface rejected-proposals.json summaries with identical polarity, shared >= 3, and Jaccard >= 0.50
+//    (for target_surface == "skill_patch", fuzzy matching is strictly scoped to the same <slug>/<op> prefix).
 // 3) For target_surface == "memory", matches FORGOTTEN.md entries by exact fingerprint or identical polarity with
 //    shared >= 3 and Jaccard >= 0.50.
 // Returns (false, "", err) on storage/read error so callers fail closed.
 rejection_is_blocked_any_scope :: proc(signature, target_surface, candidate_text: string) -> (blocked: bool, reason: string, err: string) {
 	if target_surface == "" do return false, "", ""
-	cand_pol, cand_tokens := review_extract_polarity_and_tokens(candidate_text, context.temp_allocator)
+	is_skill_patch := target_surface == "skill_patch"
+	cand_patch_scope := ""
+	cand_fuzzy_text := candidate_text
+	cand_has_patch_scope := false
+	if is_skill_patch {
+		cand_patch_scope, cand_fuzzy_text, cand_has_patch_scope = rejection_split_skill_patch_scope(candidate_text)
+	}
+	cand_pol, cand_tokens := review_extract_polarity_and_tokens(cand_fuzzy_text, context.temp_allocator)
 
 	sync.lock(&rejection_mu)
 	entries, lerr := rejection_store_load_locked(context.temp_allocator)
@@ -396,7 +415,14 @@ rejection_is_blocked_any_scope :: proc(signature, target_surface, candidate_text
 			return true, "suppressed by user rejection store (exact signature)", ""
 		}
 		if len(cand_tokens) >= 3 && e.summary != "" {
-			rej_pol, rej_tokens := review_extract_polarity_and_tokens(e.summary, context.temp_allocator)
+			rej_fuzzy_text := e.summary
+			if is_skill_patch {
+				if !cand_has_patch_scope do continue
+				rej_scope, rej_body, rej_ok := rejection_split_skill_patch_scope(e.summary)
+				if !rej_ok || rej_scope != cand_patch_scope do continue
+				rej_fuzzy_text = rej_body
+			}
+			rej_pol, rej_tokens := review_extract_polarity_and_tokens(rej_fuzzy_text, context.temp_allocator)
 			if cand_pol != rej_pol do continue
 			shared, jacc := rule_token_overlap(cand_tokens, rej_tokens)
 			if shared >= 3 && jacc >= 0.50 {

@@ -1295,7 +1295,7 @@ test("auto-compaction waits for the final bridged MCP leg and never consumes a p
 		const opts = { sessionId: "pi-mcp" };
 		const first = await drive(r.ag.provider.streamSimple(MODEL, { messages }, opts));
 		assert.equal(first.msg.stopReason, "toolUse", first.msg.errorMessage);
-		assert.equal(first.msg.usage.totalTokens, 410_000);
+		assert.equal(first.msg.usage.totalTokens, 0, "omits over-threshold usage on intermediate toolUse leg so pi does not trigger mid-turn auto-compaction");
 		assert.equal(compactPrompts(r.f).length, 0, "agy is parked waiting for the tool result");
 		const { id, name } = first.msg.content.find((b: any) => b.type === "toolCall");
 		const result = { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text: "desk is ready" }], timestamp: clock++ };
@@ -2983,5 +2983,112 @@ test("silent /compact without usage_update remains unverified, and resumed resta
 		assert.equal(next.msg.usage.totalTokens, 37_708);
 	} finally {
 		await r2.ag.closeAll();
+	}
+});
+
+test("threshold session_before_compact records non-cutting pi compaction boundary after agy silent auto-compaction instead of cancelling", async () => {
+	const f = fake();
+	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_COMPACT: "summarizer" }).env, async () => {
+		const pi = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: 600_000 } }));
+		await pi.start();
+		try {
+			const [h] = pi.extensions[0].handlers.get("session_before_compact");
+			const { ctx, branch, turn } = extensionConversation(pi);
+			ctx.model = { ...MODEL, contextWindow: 1_000_000 };
+			await turn("occupancy:100000/1048576");
+			const firstEntry = branch[0]!;
+			const initial = await turn("occupancy:402246/1048576");
+			const answer = branch.at(-1)!;
+			assert.equal(initial.usage.totalTokens, 402_246);
+			assert.match(thinkingOf(initial), /Antigravity compacted context \(was 402,246 tokens; new occupancy appears on the next turn\)/);
+			assert.equal(compactPrompts(f).length, 1);
+
+			// Overflow still cancels without consuming the threshold boundary; threshold records a non-cutting compaction once.
+			const shell = { type: "message", id: "shell", message: { role: "bashExecution", command: "echo hi", output: "hi" } };
+			const withTrailing = [...branch, shell];
+			const prep = { firstKeptEntryId: shell.id, tokensBefore: 402_246 };
+			assert.deepEqual(await h({ reason: "overflow", branchEntries: withTrailing, preparation: prep, signal: new AbortController().signal }, ctx), { cancel: true });
+
+			const auto = await h({ reason: "threshold", branchEntries: withTrailing, preparation: prep, signal: new AbortController().signal }, ctx);
+			assert.ok(auto?.compaction, `expected pi compaction entry instead of cancel, got ${JSON.stringify(auto)}`);
+			assert.equal(auto.compaction.firstKeptEntryId, firstEntry.id, "keeps the whole branch without cutting pi's transcript");
+			assert.equal(auto.compaction.tokensBefore, 402_246);
+			assert.match(auto.compaction.summary, /Antigravity compacted context \(was 402,246 tokens; new occupancy appears on the next turn\)/);
+			assert.equal(compactPrompts(f).length, 1, "does not re-send /compact to agy");
+
+			// One-shot: a repeat threshold hook on the same message cancels instead of looping.
+			assert.deepEqual(await h({ reason: "threshold", branchEntries: withTrailing, preparation: prep, signal: new AbortController().signal }, ctx), { cancel: true });
+
+			// Simulate pi appending the compaction entry (projected as a compactionSummary followed by the kept entries).
+			const summaryMsg = { role: "compactionSummary", summary: auto.compaction.summary, tokensBefore: auto.compaction.tokensBefore, timestamp: Date.now() };
+			const projected = [summaryMsg, ...branch.map((e) => e.message), user("occupancy:37708/1048576")];
+			const st = prov(pi, "antigravity");
+			const after = await drive(st.streamSimple(ctx.model, { messages: projected }, { sessionId: "active-pi-session" }));
+			assert.equal(after.msg.responseId, initial.responseId);
+			assert.equal(after.msg.usage.totalTokens, 37_708);
+			branch.push({ type: "compaction", id: "cmp1", firstKeptEntryId: answer.id, summary: "manual cut", tokensBefore: 402_246 });
+			branch.push({ type: "message", id: `e${branch.length}`, message: user("occupancy:37708/1048576") });
+			branch.push({ type: "message", id: `e${branch.length}`, message: after.msg });
+			assert.equal(compactPrompts(f).length, 1);
+
+			// When a prior compaction already trimmed older entries, a later auto-compaction preserves that boundary and its summary (does not resurrect older entries or drop the prior summary).
+			await turn("occupancy:410000/1048576");
+			assert.equal(compactPrompts(f).length, 2);
+			const auto2 = await h({ reason: "threshold", branchEntries: [...branch], preparation: { firstKeptEntryId: branch.at(-1)!.id, tokensBefore: 410_000 }, signal: new AbortController().signal }, ctx);
+			assert.equal(auto2?.compaction?.firstKeptEntryId, answer.id, "preserves prior compaction boundary");
+			assert.match(auto2?.compaction?.summary ?? "", /^manual cut\n\nAntigravity compacted context \(was 410,000 tokens/);
+
+			// An unconsumed pending auto-compaction is cleared when the next turn starts.
+			await turn("occupancy:435000/1048576");
+			assert.equal(compactPrompts(f).length, 3);
+			const later = await turn("occupancy:35000/1048576");
+			assert.equal(later.usage.totalTokens, 35_000);
+			assert.deepEqual(await h({ reason: "threshold", branchEntries: [...branch], preparation: { firstKeptEntryId: branch.at(-1)!.id, tokensBefore: 35_000 }, signal: new AbortController().signal }, ctx), { cancel: true });
+		} finally {
+			await pi.fire("session_shutdown");
+		}
+	});
+});
+
+test("threshold session_before_compact also records non-cutting boundary when agy shrinks but stays above threshold", async () => {
+	const f = fake();
+	// Standard fake-agy shrinks to 35,000; reserveTokens 980,000 on 1M window gives a 20,000 threshold so 35,000 > 20,000.
+	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log }).env, async () => {
+		const pi = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: 980_000 } }));
+		await pi.start();
+		try {
+			const [h] = pi.extensions[0].handlers.get("session_before_compact");
+			const { ctx, branch, turn } = extensionConversation(pi);
+			ctx.model = { ...MODEL, contextWindow: 1_000_000 };
+			const initial = await turn("occupancy:50000");
+			assert.equal(initial.usage.totalTokens, 35_000);
+			assert.equal(compactPrompts(f).length, 1);
+			const auto = await h({ reason: "threshold", branchEntries: [...branch], preparation: { firstKeptEntryId: branch.at(-1)!.id, tokensBefore: 35_000 }, signal: new AbortController().signal }, ctx);
+			assert.ok(auto?.compaction, `expected non-cutting boundary when afterUsed > threshold, got ${JSON.stringify(auto)}`);
+			assert.equal(auto.compaction.firstKeptEntryId, branch[0]!.id);
+			assert.equal(auto.compaction.tokensBefore, 50_000);
+		} finally {
+			await pi.fire("session_shutdown");
+		}
+	});
+});
+
+test("bridged MCP toolUse leg still stamps contextUsed when below compaction threshold", async () => {
+	const r = rig({}, { compactionThreshold: () => 400_000 });
+	try {
+		const sys = { ...SYS, toolsAdded: [{ name: "desk_state", description: "Read desk state", parameters: { type: "object" } }] };
+		const messages = [sys, user("occupancy:350000\nmcp-call: desk_state {}")];
+		const opts = { sessionId: "pi-mcp-below" };
+		const first = await drive(r.ag.provider.streamSimple(MODEL, { messages }, opts));
+		assert.equal(first.msg.stopReason, "toolUse", first.msg.errorMessage);
+		assert.equal(first.msg.usage.totalTokens, 350_000);
+		const { id, name } = first.msg.content.find((b: any) => b.type === "toolCall");
+		const result = { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text: "ok" }], timestamp: clock++ };
+		const last = await drive(r.ag.provider.streamSimple(MODEL, { messages: [...messages, first.msg, result] }, opts));
+		assert.equal(last.msg.stopReason, "stop");
+		assert.equal(last.msg.usage.totalTokens, 350_000);
+		assert.equal(compactPrompts(r.f).length, 0);
+	} finally {
+		await r.ag.closeAll();
 	}
 });

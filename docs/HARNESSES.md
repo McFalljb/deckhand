@@ -433,13 +433,22 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   `totalTokens` (which pi's `calculateContextTokens()` reads for the context meter) tracks ACP
   `usage_update.used` (and updates the model's `contextWindow` from `usage_update.size`), falling
   back to a per-round average when `usage_update` is absent on multi-round turns so summed tool-step
-  totals cannot blow past 100%. Pi's automatic threshold/overflow compaction is cancelled. After a
+  totals cannot blow past 100%. After a
   completed turn, the provider uses pi's `compaction.enabled`, `reserveTokens` and per-model
-  `modelOverrides` to decide whether to send agy a bare `/compact`, without cutting pi's transcript.
+  `modelOverrides` to decide whether to send agy a bare `/compact`.
   Only a reported drop in usage updates the completed answer's context meter; when agy completes
   `/compact` as a silent internal checkpoint summarization turn (reporting the summarizer call's own
-  `totalTokens` in `usage_update` with no assistant text or tool calls), the compaction is still
-  recognized and the new occupancy appears on the next turn. If usage stays above
+  `totalTokens` in `usage_update` with no assistant text or tool calls) or reports post-compaction
+  usage still above the threshold, the compaction is still recognized, pi's immediate post-turn
+  `threshold` compaction hook records a non-cutting compaction boundary (retaining the whole
+  currently-kept branch so pi's transcript and visible chat history are not trimmed, while pi's
+  context meter waits for the next turn's real occupancy without showing "Auto-compaction
+  cancelled" on that turn), and the new occupancy appears on the next turn. Mid-turn bridged
+  `toolUse` legs omit over-threshold usage stamps so pi does not trigger auto-compaction from
+  agy's occupancy while agy is paused for a tool result (pi's own trailing-message estimate can
+  still cross the threshold if a prior turn ended just below it); other automatic
+  threshold/overflow compactions (including subsequent turns that stay above the threshold during
+  agy's 20,000-token cooldown) are cancelled without cutting pi's transcript. If usage stays above
   the threshold, another attempt waits for 20,000 tokens of growth unless usage first drops back
   to the threshold or below. `/antigravity compact` runs the same bounded command on the live idle
   branch without editing the transcript. Pi's explicit `/compact` preserves the live session's

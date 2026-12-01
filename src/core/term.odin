@@ -322,6 +322,24 @@ child_env :: proc(extra: []string = nil) -> []string {
 	}
 	append(&out, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Deckhand")
 	for x in extra do if !strings.has_prefix(x, "!") do append(&out, x)
+	// Apps launched from the Dock or Finder receive no locale from macOS, leaving child tabs
+	// (and tools like pbcopy) in the C locale. Fall back to UTF-8 when none of LANG, LC_ALL
+	// or LC_CTYPE is set non-empty.
+	has_locale := false
+	empty_lang_idx := -1
+	for e, idx in out {
+		if e == "LANG=" {
+			empty_lang_idx = idx
+		} else if (strings.has_prefix(e, "LANG=") && len(e) > len("LANG=")) ||
+			(strings.has_prefix(e, "LC_ALL=") && len(e) > len("LC_ALL=")) ||
+			(strings.has_prefix(e, "LC_CTYPE=") && len(e) > len("LC_CTYPE=")) {
+			has_locale = true
+		}
+	}
+	if !has_locale {
+		if empty_lang_idx >= 0 do out[empty_lang_idx] = "LANG=en_US.UTF-8"
+		else do append(&out, "LANG=en_US.UTF-8")
+	}
 	return out[:]
 }
 

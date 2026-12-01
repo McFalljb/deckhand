@@ -56,6 +56,8 @@ interface ProposalItem {
   policy_kind?: string;
   policy_threshold?: number;
   check_summary?: string;
+  is_pattern?: boolean;
+  cluster_sig?: string;
   created_ts?: number;
 }
 
@@ -701,6 +703,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                   return (
                     <div key={p.id} class={"atlas-card" + (hasWarn ? " warn" : "")}>
                       <div class="atlas-card-row">
+                        {p.is_pattern ? <span class="atlas-tag">Pattern</span> : null}
                         {rareBadge ? <span class={"atlas-tag" + (p.kind === "policy" ? " warn" : "")}>{rareBadge}</span> : null}
                         <strong class="atlas-card-title">{title}</strong>
                         <span class="spacer" />

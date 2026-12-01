@@ -723,14 +723,14 @@ REVIEW_SIGNAL_CUES := [?]string{
 	"from now on",
 }
 
-@(private = "file")
+@(private = "package")
 review_has_untrusted_paste :: proc(txt: string) -> bool {
 	if strings.contains(txt, "\x1b[200~") || strings.contains(txt, "\x1b[201~") do return true
-	if strings.contains(txt, "<<<MEMORY_DATA_") || strings.contains(txt, "<<<UNTRUSTED") || strings.contains(txt, "<<<REVIEW_DIGEST_") do return true
+	if strings.contains(txt, "<<<MEMORY_DATA_") || strings.contains(txt, "<<<UNTRUSTED") || strings.contains(txt, "<<<REVIEW_DIGEST_") || strings.contains(txt, "<<<SYNTH_DIGEST_") do return true
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 review_is_claude_boilerplate :: proc(txt: string) -> bool {
 	for pre in ([]string{
 		"<command-name>", "<command-message>", "<command-args>",
@@ -743,7 +743,7 @@ review_is_claude_boilerplate :: proc(txt: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 review_is_interrupt_text :: proc(txt: string) -> bool {
 	if strings.has_prefix(txt, "[Request interrupted") || strings.has_prefix(txt, "<turn_aborted>") do return true
 	low := strings.to_lower(txt, context.temp_allocator)
@@ -753,7 +753,7 @@ review_is_interrupt_text :: proc(txt: string) -> bool {
 		strings.contains(low, "interrupted by user")
 }
 
-@(private = "file")
+@(private = "package")
 review_user_message_is_signal :: proc(txt: string) -> bool {
 	if len(txt) < 12 do return false
 	low := strings.to_lower(txt, context.temp_allocator)
@@ -795,7 +795,7 @@ review_neutralize_fences :: proc(s: string, allocator := context.temp_allocator)
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private = "package")
 review_sanitize_item :: proc(s: string, alloc: runtime.Allocator) -> string {
 	clean := memory_clean_single_line(s)
 	red := redact_secrets(clean)
@@ -804,7 +804,7 @@ review_sanitize_item :: proc(s: string, alloc: runtime.Allocator) -> string {
 	return strings.clone(cut, alloc)
 }
 
-@(private = "file")
+@(private = "package")
 review_append_unique :: proc(list: ^[dynamic]string, item: string, max_items := REVIEW_DIGEST_MAX_PER_CAT) {
 	if item == "" || len(list^) >= max_items do return
 	for existing in list^ {
@@ -897,7 +897,7 @@ review_extract_skill_recall_tags :: proc(text: string, dst: ^[dynamic]string, al
 	}
 }
 
-@(private = "file")
+@(private = "package")
 review_tool_cmd_key :: proc(tool_name: string, args_str: string, alloc: runtime.Allocator) -> string {
 	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
 	if tn == "" do tn = "tool"
@@ -908,7 +908,7 @@ review_tool_cmd_key :: proc(tool_name: string, args_str: string, alloc: runtime.
 	return fmt.aprintf("%s:%s", tn, cmd_cut, allocator = alloc)
 }
 
-@(private = "file")
+@(private = "package")
 review_extract_cmd_from_obj :: proc(o: json.Object) -> string {
 	for k in ([]string{"command", "cmd", "path", "file_path", "query", "pattern"}) {
 		if v, ok := o[k].(json.String); ok && len(v) > 0 {
@@ -1069,7 +1069,7 @@ review_digest_env_capture :: proc(allocator := context.temp_allocator) -> Review
 	}
 }
 
-@(private = "file")
+@(private = "package")
 review_digest_env_free :: proc(env: ^Review_Digest_Env, alloc: runtime.Allocator) {
 	for r in env.known_transcript_roots do delete(r, alloc)
 	delete(env.known_transcript_roots, alloc)
@@ -1094,7 +1094,7 @@ review_digest_env_free :: proc(env: ^Review_Digest_Env, alloc: runtime.Allocator
 }
 
 // Worker-safe equivalent of memory_project_label() using only the snapshotted env.project_labels.
-@(private = "file")
+@(private = "package")
 review_project_label_from_env :: proc(project_path: string, env: Review_Digest_Env) -> string {
 	if project_path == "" do return ""
 	raw := ""
@@ -1123,7 +1123,7 @@ review_read_transcript_contained :: proc(transcript_path: string, allocator := c
 	return review_read_transcript_contained_with_env(transcript_path, env, allocator)
 }
 
-@(private = "file")
+@(private = "package")
 review_read_transcript_contained_with_env :: proc(transcript_path: string, env: Review_Digest_Env, allocator := context.temp_allocator) -> (data: []u8, real_path: string, err: string) {
 	if transcript_path == "" || !filepath.is_abs(transcript_path) {
 		return nil, "", "transcript_path must be an absolute path inside a configured transcript root"
@@ -1261,7 +1261,7 @@ review_read_transcript_contained_with_env :: proc(transcript_path: string, env: 
 	return buf[:], strings.clone(real, allocator), ""
 }
 
-@(private = "file")
+@(private = "package")
 review_detect_harness :: proc(data: string) -> string {
 	rest := data
 	for i := 0; i < 10 && len(rest) > 0; i += 1 {
@@ -1847,11 +1847,14 @@ review_build_digest_with_env :: proc(
 
 // ---- daily token budget (<data_dir>/metrics/review-budget.json, 0600, rolling 24h) ----
 
+SYNTH_BUDGET_SHARE_PCT :: 30
+
 @(private = "file")
 Review_Budget_Entry :: struct {
 	ts:         i64,
 	tokens:     int,
 	session_id: string,
+	kind:       string, // "" / "review" | "synthesis"
 }
 
 @(private = "file")
@@ -1907,10 +1910,12 @@ review_budget_load :: proc(path: string, now_unix: i64, allocator := context.tem
 		}
 		if ts < cutoff || toks <= 0 do continue
 		sid, _ := o["session_id"].(json.String)
+		kind, _ := o["kind"].(json.String)
 		append(&out, Review_Budget_Entry{
 			ts         = ts,
 			tokens     = toks,
 			session_id = strings.clone(string(sid), allocator),
+			kind       = strings.clone(string(kind), allocator),
 		})
 	}
 	return out, ""
@@ -1931,6 +1936,10 @@ review_budget_save :: proc(path: string, entries: []Review_Budget_Entry) -> (ok:
 		e := entries[i]
 		fmt.sbprintf(&b, `{{"ts":%d,"tokens":%d,"session_id":`, e.ts, e.tokens)
 		json_quote(&b, e.session_id)
+		if e.kind != "" {
+			strings.write_string(&b, `,"kind":`)
+			json_quote(&b, e.kind)
+		}
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}\n")
@@ -2005,6 +2014,78 @@ review_budget_try_reserve_path :: proc(path: string, daily_budget, tokens: int, 
 		ts         = now,
 		tokens     = tokens,
 		session_id = papercut_sanitize_name(session_id),
+	})
+	return review_budget_save(path, entries[:])
+}
+
+// Maximum 24h token budget available to cluster-backed pattern synthesis (<= 30% of daily review budget).
+review_budget_synthesis_cap :: proc(daily_budget := 0) -> int {
+	b := daily_budget > 0 ? daily_budget : review_daily_budget()
+	return (b * SYNTH_BUDGET_SHARE_PCT) / 100
+}
+
+// Tokens spent by pattern synthesis in the rolling 24h window.
+review_budget_synthesis_used_24h :: proc() -> (used: int, err: string) {
+	sync.lock(&review_budget_mu)
+	defer sync.unlock(&review_budget_mu)
+	now := time.now()._nsec / 1_000_000_000
+	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
+	if lerr != "" do return 0, lerr
+	for e in entries {
+		if e.kind == "synthesis" do used += e.tokens
+	}
+	return used, ""
+}
+
+// Checks whether synthesis has room under BOTH the 30% synthesis cap and the overall 24h review budget.
+review_budget_synthesis_has_room :: proc(estimated_tokens: int) -> (ok: bool, synth_used, synth_cap, total_used, total_budget: int, err: string) {
+	total_budget = review_daily_budget()
+	synth_cap = review_budget_synthesis_cap(total_budget)
+	sync.lock(&review_budget_mu)
+	now := time.now()._nsec / 1_000_000_000
+	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
+	sync.unlock(&review_budget_mu)
+	if lerr != "" do return false, 0, synth_cap, 0, total_budget, lerr
+	for e in entries {
+		total_used += e.tokens
+		if e.kind == "synthesis" do synth_used += e.tokens
+	}
+	if total_used >= total_budget || (estimated_tokens > 0 && total_used + estimated_tokens > total_budget) {
+		return false, synth_used, synth_cap, total_used, total_budget, ""
+	}
+	if synth_used >= synth_cap || (estimated_tokens > 0 && synth_used + estimated_tokens > synth_cap) {
+		return false, synth_used, synth_cap, total_used, total_budget, ""
+	}
+	return true, synth_used, synth_cap, total_used, total_budget, ""
+}
+
+// Worker-safe atomic budget check + reservation for pattern synthesis (<= 30% of rolling 24h budget).
+@(private = "package")
+review_budget_try_reserve_synthesis_path :: proc(path: string, daily_budget, tokens: int, cluster_sig: string) -> (ok: bool, err: string) {
+	if tokens <= 0 do return true, ""
+	sync.lock(&review_budget_mu)
+	defer sync.unlock(&review_budget_mu)
+	now := time.now()._nsec / 1_000_000_000
+	entries, lerr := review_budget_load(path, now, context.temp_allocator)
+	if lerr != "" do return false, lerr
+	total_used := 0
+	synth_used := 0
+	for e in entries {
+		total_used += e.tokens
+		if e.kind == "synthesis" do synth_used += e.tokens
+	}
+	synth_cap := review_budget_synthesis_cap(daily_budget)
+	if synth_used >= synth_cap || synth_used + tokens > synth_cap {
+		return false, fmt.tprintf("synthesis 24h budget cap exhausted (%d/%d tokens used; 30%% of %d)", synth_used, synth_cap, daily_budget)
+	}
+	if total_used >= daily_budget || total_used + tokens > daily_budget {
+		return false, fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", total_used, daily_budget)
+	}
+	append(&entries, Review_Budget_Entry{
+		ts         = now,
+		tokens     = tokens,
+		session_id = papercut_sanitize_name(cluster_sig),
+		kind       = "synthesis",
 	})
 	return review_budget_save(path, entries[:])
 }
@@ -2122,6 +2203,8 @@ Review_Async_Run :: struct {
 	exit_code:        int,
 	finished_ts:      i64,
 	timed_out:        bool,
+	// Non-nil when this review slot is running cluster-backed pattern synthesis (lowest priority).
+	synth_ctx:        ^Synth_Async_Context,
 }
 
 @(private = "file")
@@ -2139,7 +2222,7 @@ review_install_jobs_launcher :: proc() {
 	review_launch_hook = review_jobs_launch_spec
 }
 
-@(private = "file")
+@(private = "package")
 review_runs_base_dir :: proc(allocator := context.temp_allocator) -> string {
 	sync.lock(&review_budget_mu)
 	base := review_budget_dir_override
@@ -2155,7 +2238,7 @@ review_runs_base_dir :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/jobs/atlas-review/runs", strings.trim_right(base, "/"), allocator = allocator)
 }
 
-@(private = "file")
+@(private = "package")
 review_async_run_free :: proc(r: ^Review_Async_Run) {
 	if r == nil do return
 	if r.th != nil {
@@ -2164,6 +2247,10 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 		r.th = nil
 	}
 	alloc := runtime.heap_allocator()
+	if r.synth_ctx != nil {
+		synth_async_context_free(r.synth_ctx)
+		r.synth_ctx = nil
+	}
 	delete(r.run_dir, alloc)
 	delete(r.prompt_path, alloc)
 	delete(r.summary_path, alloc)
@@ -2192,7 +2279,7 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	free(r, alloc)
 }
 
-@(private = "file")
+@(private = "package")
 review_meta_json :: proc(
 	r: ^Review_Async_Run,
 	status: string,
@@ -2247,7 +2334,7 @@ review_drain_fd :: proc(fd: posix.FD, dst: ^[dynamic]u8, cap_bytes: int) -> (clo
 	}
 }
 
-@(private = "file")
+@(private = "package")
 review_spawn_pi_process :: proc(
 	pi_path, model, run_dir, prompt_path: string,
 	env_vars: []string,
@@ -2317,7 +2404,11 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	defer free_all(context.temp_allocator)
 	defer sync.atomic_store(&r.done, true)
 
-	if r.needs_digest {
+	if r.synth_ctx != nil {
+		if !synth_worker_prepare(r) {
+			return
+		}
+	} else if r.needs_digest {
 		if sync.atomic_load(&r.stop_requested) {
 			ended := time.now()._nsec / 1_000_000_000
 			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
@@ -2954,7 +3045,7 @@ Review_Proposal_Payload :: struct {
 // 1) fenced ```json ... ``` block,
 // 2) fenced ``` ... ``` block, or
 // 3) raw trimmed JSON object starting with '{'.
-@(private = "file")
+@(private = "package")
 review_extract_json_block :: proc(raw: string, allocator := context.temp_allocator) -> (json_text: string, ok: bool) {
 	lines := strings.split_lines(raw, context.temp_allocator)
 
@@ -3585,7 +3676,9 @@ review_harvest_finished :: proc() -> bool {
 		r.th = nil
 	}
 
-	if r.final_status == "ok" {
+	if r.synth_ctx != nil {
+		synth_harvest_run(r)
+	} else if r.final_status == "ok" {
 		review_apply_run_proposals(r)
 		if state.settings.atlas_learns && !state.settings.learning_paused {
 			_, _ = policy_suggest_from_clusters()
@@ -3616,6 +3709,30 @@ review_shutdown :: proc() {
 @(private = "package")
 review_is_running :: proc() -> bool {
 	return sync.atomic_load(&review_run_active)
+}
+
+// Returns true if the shared review execution slot is currently running pattern synthesis.
+review_is_synthesis_running :: proc() -> bool {
+	if !sync.atomic_load(&review_run_active) do return false
+	sync.lock(&review_runner_mu)
+	defer sync.unlock(&review_runner_mu)
+	return review_current_run != nil && review_current_run.synth_ctx != nil
+}
+
+// Claims the shared review execution slot for lowest-priority pattern synthesis.
+// Refuses cleanly if a normal session review is active OR queued in review_pending.
+@(private = "package")
+review_slot_launch_synthesis :: proc(r: ^Review_Async_Run) -> (ok: bool, busy: bool) {
+	_ = review_harvest_finished()
+	if len(review_pending_queue) > 0 do return false, true
+	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
+		return false, true
+	}
+	sync.lock(&review_runner_mu)
+	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
+	review_current_run = r
+	sync.unlock(&review_runner_mu)
+	return true, false
 }
 
 // Sets review_run_active directly for deterministic busy-path unit tests.
@@ -3654,7 +3771,7 @@ review_wait_for_idle :: proc(timeout := 5 * time.Second) -> bool {
 }
 
 // Preflight checks for the built-in review runner (runs before charging token budget).
-@(private = "file")
+@(private = "package")
 review_launch_preflight :: proc() -> string {
 	if ODIN_TEST && state.settings.pi_path == "" {
 		return JOBS_NEED_PI

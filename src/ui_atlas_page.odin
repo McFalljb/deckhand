@@ -103,6 +103,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Curator_Report_Open,
 	Curator_Run,
 	Review_Run,
+	Synthesis_Run,
 	Review_Model,
 	Policy_Suggest,
 	Proposal_Select,
@@ -266,6 +267,8 @@ Atlas_Proposal_Row :: struct {
 	check_would_fire:     int,
 	check_enough_data:    bool,
 	check_summary:        string,
+	is_pattern:           bool,
+	cluster_sig:          string,
 	created_ts:           i64,
 	// Local UI state for inline scope & delivery controls
 	broad_projects:       bool,
@@ -392,6 +395,9 @@ Atlas_Overview_Data :: struct {
 	review_prompt_md:     string,
 	curator_report_md:    string,
 	mods_dir:             string,
+	synthesis_last_ts:    i64,
+	synthesis_eligible:   int,
+	synthesis_active:     bool,
 }
 
 Atlas_Page_State :: struct {
@@ -1021,6 +1027,9 @@ atlas_overview_refresh :: proc() {
 		ov.mem_chunks = atlas_json_int(m, "chunks")
 		ov.mem_db_bytes = atlas_json_i64(m, "db_bytes")
 	}
+	ov.synthesis_last_ts = atlas_json_i64(root, "synthesis_last_ts")
+	ov.synthesis_eligible = atlas_json_int(root, "synthesis_eligible_clusters")
+	ov.synthesis_active = atlas_json_bool(root, "synthesis_active")
 	if p, ok := root["paths"].(json.Object); ok {
 		ov.user_md = atlas_json_str(p, "user_md", a)
 		ov.memory_md = atlas_json_str(p, "memory_md", a)
@@ -1160,6 +1169,8 @@ atlas_proposals_refresh :: proc() {
 			check_would_fire     = atlas_json_int(o, "check_would_fire"),
 			check_enough_data    = atlas_json_bool(o, "check_enough_data"),
 			check_summary        = atlas_json_str(o, "check_summary", a),
+			is_pattern           = atlas_json_bool(o, "is_pattern"),
+			cluster_sig          = atlas_json_str(o, "cluster_sig", a),
 			created_ts           = atlas_json_i64(o, "created_ts"),
 		}
 		if prev, has := saved[pid]; has {
@@ -2634,12 +2645,18 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(border_col), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 	}) {
-		// 1. Title + optional rarer-kind pill + relative age
+		// 1. Title + optional Pattern / rarer-kind pill + relative age
 		if clay.UI(clay.ID("atlas_prop_hdr", u32(i)))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			if p.is_pattern {
+				atlas_badge("Pattern", th.accent)
+			}
 			if rare_pill != "" {
 				atlas_badge(rare_pill, rare_col)
 			}
-			title_max := rare_pill != "" ? max(f32(60), inner_w - px(140)) : max(f32(60), inner_w - px(70))
+			badge_reserve: f32 = 70
+			if p.is_pattern do badge_reserve += 70
+			if rare_pill != "" do badge_reserve += 70
+			title_max := max(f32(60), inner_w - px(badge_reserve))
 			clay.TextDynamic(clip(title, title_max, WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
 			spacer()
 			if p.created_ts > 0 {
@@ -2892,6 +2909,7 @@ atlas_tab_inbox :: proc(w: f32) {
 		}
 		spacer()
 		if state.settings.atlas_learns {
+			atlas_pill_btn(clay.ID("atlas_inb_synth"), ov.synthesis_active ? "Checking patterns…" : "Check patterns", {what = .Synthesis_Run})
 			atlas_pill_btn(clay.ID("atlas_inb_review"), "Review now", {what = .Review_Run})
 		}
 		atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
@@ -3974,6 +3992,7 @@ atlas_page_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("atlas_inb_res_learn")) do return Hit_Atlas{what = .Resume_Learning}
 		if clay.PointerOver(clay.ID("atlas_inb_res_mods")) do return Hit_Atlas{what = .Resume_Mods}
 		if clay.PointerOver(clay.ID("atlas_inb_enable")) do return Hit_Atlas{what = .Atlas_Learns}
+		if !atlas_page.overview.synthesis_active && clay.PointerOver(clay.ID("atlas_inb_synth")) do return Hit_Atlas{what = .Synthesis_Run}
 		if clay.PointerOver(clay.ID("atlas_inb_review")) do return Hit_Atlas{what = .Review_Run}
 		if clay.PointerOver(clay.ID("atlas_inb_more")) do return Hit_Atlas{what = .Inbox_Show_More}
 		vis_props := min(len(atlas_page.proposals), max(ATLAS_INBOX_PAGE_SIZE, atlas_page.inbox_visible_limit))
@@ -4311,6 +4330,25 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_curator_run()
 	case .Review_Run:
 		atlas_review_run()
+	case .Synthesis_Run:
+		if atlas_page.overview.synthesis_active do return
+		r := client_run(core.Synthesis_Run{})
+		if !r.ok {
+			toast_show(r.error != "" ? r.error : "Could not check patterns", err = true)
+		} else {
+			if strings.contains(r.data, `"launched":true`) {
+				atlas_page.overview.synthesis_active = true
+				toast_show("Checking recurring session patterns in the background")
+			} else if strings.contains(r.data, `"busy":true`) {
+				toast_show("A session review or pattern check is already running")
+			} else if strings.contains(r.data, `"eligible_count":0`) {
+				toast_show("No new recurring pattern clusters ready yet")
+			} else {
+				toast_show("Checked recurring session patterns")
+			}
+			atlas_overview_refresh()
+			atlas_proposals_refresh()
+		}
 	case .Review_Model:
 		pos := app.pointer
 		if d := clay.GetElementData(clay.ID("atlas_review_model")); d.found {

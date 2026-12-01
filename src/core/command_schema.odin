@@ -441,6 +441,7 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "policy_trigger_record", data_schema = `{"type":"object","properties":{"recorded":{"type":"boolean"},"policy_id":{"type":"string"},"kind":{"type":"string"},"triggers_in_session":{"type":"integer","minimum":1},"auto_paused":{"type":"boolean"},"notice":{"type":"string"}},"required":["recorded","policy_id","kind","triggers_in_session","auto_paused","notice"]}`},
 	{type = "policy_check", data_schema = `{"type":"object","properties":{"total_sessions":{"type":"integer","minimum":0},"would_fire":{"type":"integer","minimum":0},"clean_sessions":{"type":"integer","minimum":0},"enough_data":{"type":"boolean"},"summary_text":{"type":"string"}},"required":["total_sessions","would_fire","clean_sessions","enough_data","summary_text"]}`},
 	{type = "policy_suggest", data_schema = `{"type":"object","properties":{"checked_clusters":{"type":"integer","minimum":0},"staged":{"type":"integer","minimum":0},"already_pending":{"type":"integer","minimum":0},"skipped_rejected":{"type":"integer","minimum":0},"skipped_covered":{"type":"integer","minimum":0}},"required":["checked_clusters","staged","already_pending","skipped_rejected","skipped_covered"]}`},
+	{type = "synthesis_run", data_schema = `{"type":"object"}`},
 }
 
 @(private = "file")
@@ -549,6 +550,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "policy_trigger_record", example = `{"type":"policy_trigger_record","policy_id":"pol_err_streak","triggers_in_session":1,"auto_paused":false}`},
 	{type = "policy_check", example = `{"type":"policy_check","kind":"error_streak_redirect","threshold":3,"days":30}`},
 	{type = "policy_suggest", example = `{"type":"policy_suggest","days":30,"min_support":2}`},
+	{type = "synthesis_run", example = `{"type":"synthesis_run","dry_run":true}`},
 }
 
 // Concrete valid JSON command object string for any non-Internal command (temp allocator).

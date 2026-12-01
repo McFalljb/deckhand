@@ -119,11 +119,11 @@ job_sheet_model_thinking_and_toggles :: proc(t: ^testing.T) {
 	testing.expect(t, len(oitems) >= 2, "owner menu has Chats and None")
 	menu_close()
 
-	// Menu_Review_Model still uses Same as Atlas (default) and includes live pi models
+	// Menu_Review_Model shows "Not set (reviews paused)" when empty and includes live pi models
 	menu_open(Menu_Review_Model{}, {0, 0})
 	ritems := menu_items()
 	testing.expect(t, len(ritems) >= 3, "review model menu populated")
-	testing.expect_value(t, ritems[0].label, "Same as Atlas (default)")
+	testing.expect_value(t, ritems[0].label, "Not set (reviews paused)")
 	menu_close()
 
 	// Close sheet cleanly

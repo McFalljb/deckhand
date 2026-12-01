@@ -438,7 +438,7 @@ menu_items :: proc() -> []core.Menu_Item {
 		if s := core.find_session(u64(t)); s != nil do pi_handoff_items(&items, s.project_id, s.pi_session_id)
 	case Menu_Review_Model:
 		cur := state.settings.review_model
-		append(&items, core.Menu_Item{label = "Same as Atlas (default)", check = cur == "", cmd = core.Set_Review_Model{model = ""}})
+		append(&items, core.Menu_Item{label = "Not set (reviews paused)", check = cur == "", cmd = core.Set_Review_Model{model = ""}})
 		am := core.agent_model()
 		if am != "" {
 			append(&items, core.Menu_Item{label = fmt.tprintf("Atlas's model (%s)", am), check = cur == am, cmd = core.Set_Review_Model{model = am}})

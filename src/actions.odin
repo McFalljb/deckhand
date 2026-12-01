@@ -310,7 +310,7 @@ ACTIONS := [?]Action {
 		return nil, true
 	}, ui = settings_page_review_model_edit, detail = proc() -> string {
 		m := state.settings.review_model
-		return m != "" ? m : "Same as Atlas"
+		return m != "" ? m : "Not set (reviews paused)"
 	}},
 	// Atlas's prompt file (<data dir>/atlas/ATLAS.md), in an editor tab
 	{id = "agent_prompt", label = "Atlas: edit prompt", title = proc() -> string {return fmt.tprintf("%s: edit prompt", core.agent_name())}, make = proc() -> (core.Command, bool) {

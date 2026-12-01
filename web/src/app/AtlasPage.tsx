@@ -1165,7 +1165,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               <h3>Dismissed Suggestions</h3>
             </div>
             {rejections.length === 0 ? (
-              <p class="muted small">Nothing hidden. Suggestions cleared with "Don't ask again" appear here (restorable at your Mac).</p>
+              <p class="muted small">Nothing hidden. Suggestions you dismiss appear here (restorable at your Mac).</p>
             ) : (
               <div class="atlas-list">
                 {rejections.map((rej) => (

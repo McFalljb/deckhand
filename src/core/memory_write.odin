@@ -1620,12 +1620,34 @@ memory_loaded_has_context :: proc(caller: Caller) -> bool {
 	return len(sessions) > 0
 }
 
-// Returns true for legacy or marked superseded memory lines containing "(superseded " (case-insensitive).
+// Returns true ONLY for Deckhand's superseded suffix markers at the end of a trimmed line:
+//   - "(superseded YYYY-MM-DD)" (or "(superseded YYYY-MM-DD by ^mem_...)")
+//   - "(superseded by ^mem_...)" (or "(superseded by ^mem_... on YYYY-MM-DD)")
+// Never matches arbitrary user prose like "Use core:os2 (superseded core:os in 2025)".
 @(private = "package")
 memory_line_is_superseded :: proc(line: string) -> bool {
-	if line == "" do return false
-	low := strings.to_lower(line, context.temp_allocator)
-	return strings.contains(low, "(superseded ")
+	t := strings.trim_space(line)
+	if len(t) < 15 || t[len(t) - 1] != ')' do return false
+	low := strings.to_lower(t, context.temp_allocator)
+	idx := strings.last_index(low, "(superseded ")
+	if idx < 0 do return false
+	inner := strings.trim_space(low[idx + len("(superseded ") : len(low) - 1])
+	if strings.has_prefix(inner, "by ^mem_") do return true
+	if len(inner) >= 10 &&
+		inner[0] >= '0' && inner[0] <= '9' &&
+		inner[1] >= '0' && inner[1] <= '9' &&
+		inner[2] >= '0' && inner[2] <= '9' &&
+		inner[3] >= '0' && inner[3] <= '9' &&
+		inner[4] == '-' &&
+		inner[5] >= '0' && inner[5] <= '9' &&
+		inner[6] >= '0' && inner[6] <= '9' &&
+		inner[7] == '-' &&
+		inner[8] >= '0' && inner[8] <= '9' &&
+		inner[9] >= '0' && inner[9] <= '9' {
+		rest := strings.trim_space(inner[10:])
+		if rest == "" || strings.has_prefix(rest, "by ^mem_") do return true
+	}
+	return false
 }
 
 // Filters Loaded Markdown lines by optional inline `[scope: ...]` tags using `scope_matches`,

@@ -925,12 +925,15 @@ memory_user_approved_source_and_superseded_filter :: proc(t: ^testing.T) {
 	user_raw, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes), context.temp_allocator)
 	testing.expect(t, strings.contains(string(user_raw), "src:user_approved"), string(user_raw))
 
-	// 2. Loaded memory injection skips legacy (superseded ...) lines (case-insensitive).
+	// 2. Loaded memory injection skips ONLY Deckhand's superseded suffix markers at end of line,
+	//    never arbitrary user prose like "Use core:os2 (superseded core:os in 2025)".
 	mem_path := fmt.tprintf("%s/memory/MEMORY.md", notes)
 	mem_content := strings.concatenate({
 		"- Active current memory entry\n",
 		"- Old replaced memory entry (superseded 2026-04-01 by ^mem_new12345)\n",
-		"- Another old bullet (Superseded by newer rule)\n",
+		"- Legacy dated bullet (superseded 2026-03-15)\n",
+		"- Archive format bullet (superseded by ^mem_new12345 on 2026-04-01)\n",
+		"- Use core:os2 (superseded core:os in 2025)\n",
 		"- Second active entry\n",
 	}, context.temp_allocator)
 	_ = os.write_entire_file(mem_path, transmute([]u8)mem_content)
@@ -939,6 +942,8 @@ memory_user_approved_source_and_superseded_filter :: proc(t: ^testing.T) {
 	testing.expectf(t, loaded.ok, "memory_loaded failed: %s", loaded.error)
 	testing.expect(t, strings.contains(loaded.data, "Active current memory entry"), "active entry must be injected")
 	testing.expect(t, strings.contains(loaded.data, "Second active entry"), "second active entry must be injected")
-	testing.expect(t, !strings.contains(loaded.data, "Old replaced memory entry"), "lowercase (superseded ...) line must be skipped on injection")
-	testing.expect(t, !strings.contains(loaded.data, "Another old bullet"), "mixed-case (Superseded ...) line must be skipped on injection")
+	testing.expect(t, strings.contains(loaded.data, "Use core:os2 (superseded core:os in 2025)"), "user prose containing '(superseded ...)' must NOT be stripped")
+	testing.expect(t, !strings.contains(loaded.data, "Old replaced memory entry"), "(superseded YYYY-MM-DD by ^mem_...) must be skipped")
+	testing.expect(t, !strings.contains(loaded.data, "Legacy dated bullet"), "(superseded YYYY-MM-DD) must be skipped")
+	testing.expect(t, !strings.contains(loaded.data, "Archive format bullet"), "(superseded by ^mem_... on YYYY-MM-DD) must be skipped")
 }

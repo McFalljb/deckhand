@@ -1209,9 +1209,6 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 				first_proj = strings.trim_space(first_proj[:comma])
 			}
 			proj_tag = memory_sanitize_tag(memory_project_label(first_proj))
-		} else if !scope_is_clear_token(strings.trim_space(c.scope_projects)) && strings.trim_space(p.scope_projects) == "" {
-			// Preserve origin project tag only when no scope_projects was set and the user did not explicitly clear to "All projects".
-			proj_tag = p.project_tag
 		}
 
 		// Resolve effective target: user override > proposal mem_target > "recall".

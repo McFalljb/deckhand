@@ -57,7 +57,6 @@ REVIEW_INVENTORY_FENCE_START :: "<<<REVIEW_INVENTORY_START>>>"
 REVIEW_INVENTORY_FENCE_END :: "<<<REVIEW_INVENTORY_END>>>"
 REVIEW_INVENTORY_LOADED_MAX_BYTES :: 1800
 REVIEW_INVENTORY_RECALL_MAX_BYTES :: 1200
-REVIEW_INVENTORY_PENDING_MAX_BYTES :: 800
 REVIEW_INVENTORY_SKILLS_MAX_BYTES :: 1000
 REVIEW_INVENTORY_ITEM_MAX :: 140
 REVIEW_NO_MODEL_MSG :: "Atlas review model is not configured (choose any pi model in Atlas settings)"
@@ -3236,7 +3235,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	r.timed_out = timed_out
 }
 
-// ---- safe minimal Deckhand-owned inventory (NEVER untrusted repo AGENTS.md or Recall) ----
+// ---- safe minimal Deckhand-owned inventory (trusted Loaded, Recall, & active Skills only; NEVER untrusted repo AGENTS.md or unapproved pending proposals) ----
 
 @(private = "file")
 review_inventory_sanitize :: proc(s: string, max_bytes := REVIEW_INVENTORY_ITEM_MAX) -> string {
@@ -3280,16 +3279,15 @@ review_format_surfaced_skills_from_snaps :: proc(
 }
 
 @(private = "file")
-review_recall_line_matches_project :: proc(raw_line, entry_project, project_root: string) -> bool {
+review_recall_line_matches_project :: proc(raw_line, project_root: string) -> bool {
 	if project_root == "" do return true
 	if sc, has_scope := scope_parse_inline_tag(raw_line); has_scope && len(sc.projects) > 0 {
-		if !scope_matches(sc, project_root, "", "") do return false
-	}
-	if entry_project != "" {
-		want_tag := memory_sanitize_tag(memory_project_label(project_root))
-		if want_tag != "" && strings.to_lower(entry_project, context.temp_allocator) != strings.to_lower(want_tag, context.temp_allocator) {
-			return false
-		}
+		// Check ONLY sc.projects (ignore sc.harnesses / sc.models so pre-PR Recall entries
+		// stamped with harnesses=...; models=... still match the project).
+		proj_only := sc
+		proj_only.harnesses = nil
+		proj_only.models = nil
+		if !scope_matches(proj_only, project_root, "", "") do return false
 	}
 	return true
 }
@@ -3375,17 +3373,15 @@ review_build_inventory :: proc(allocator := context.temp_allocator, surfaced_ski
 					continue
 				}
 				text := t
-				entry_proj := ""
 				if e, ok := memory_parse_entry_line(t); ok {
 					// Defense in depth: never feed untrusted-source bullets (web, tool_output, pasted, job) into the review prompt.
 					// Locally approved Inbox entries use src:user_approved (trusted) and ARE included.
 					if memory_source_is_untrusted(strings.to_lower(strings.trim_space(e.source), context.temp_allocator)) do continue
 					text = e.text
-					entry_proj = e.project
 				} else if strings.has_prefix(t, "- ") {
 					text = strings.trim_space(t[2:])
 				}
-				if !review_recall_line_matches_project(t, entry_proj, project_root) do continue
+				if !review_recall_line_matches_project(t, project_root) do continue
 				san := review_inventory_sanitize(text, REVIEW_INVENTORY_ITEM_MAX)
 				if san == "" do continue
 				row := fmt.tprintf("- [%s]: %s\n", rkind, san)
@@ -3400,28 +3396,6 @@ review_build_inventory :: proc(allocator := context.temp_allocator, surfaced_ski
 		}
 		if strings.builder_len(recall_b) > 0 {
 			strings.write_string(&b, strings.to_string(recall_b))
-		}
-	}
-
-	// Bounded pending Inbox suggestions so the review LLM avoids re-proposing waiting items.
-	if pending, perr := pending_proposals_snapshot(context.temp_allocator); perr == "" && len(pending) > 0 {
-		pend_b := strings.builder_make(context.temp_allocator)
-		wrote_pend_hdr := false
-		for p in pending {
-			body_txt := p.summary != "" ? p.summary : p.mem_text
-			san := review_inventory_sanitize(body_txt, REVIEW_INVENTORY_ITEM_MAX)
-			if san == "" do continue
-			row := fmt.tprintf("- [%s]: %s\n", review_neutralize_fences(p.kind), san)
-			hdr := wrote_pend_hdr ? "" : "\n## Pending Inbox Suggestions\n"
-			if strings.builder_len(pend_b) + len(hdr) + len(row) > REVIEW_INVENTORY_PENDING_MAX_BYTES do break
-			if !wrote_pend_hdr {
-				strings.write_string(&pend_b, hdr)
-				wrote_pend_hdr = true
-			}
-			strings.write_string(&pend_b, row)
-		}
-		if strings.builder_len(pend_b) > 0 {
-			strings.write_string(&b, strings.to_string(pend_b))
 		}
 	}
 
@@ -3484,7 +3458,7 @@ Review_Existing_Line :: struct {
 }
 
 @(private = "file")
-review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, allocator := context.temp_allocator, tail := false) -> (text: string, ok: bool) {
 	if path == "" do return "", false
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
@@ -3503,6 +3477,13 @@ review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, a
 		}
 	}
 
+	sliced_tail := false
+	if tail && i64(sb.st_size) > max_bytes {
+		if posix.lseek(fd, posix.off_t(i64(sb.st_size) - max_bytes), .SET) >= 0 {
+			sliced_tail = true
+		}
+	}
+
 	want_cap := min(i64(sb.st_size), max_bytes)
 	if want_cap <= 0 do return "", false
 	buf := make([dynamic]u8, 0, int(want_cap), allocator)
@@ -3517,7 +3498,13 @@ review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, a
 		if n == 0 do break
 		append(&buf, ..chunk[:n])
 	}
-	return string(buf[:]), true
+	res := string(buf[:])
+	if sliced_tail {
+		if nl := strings.index_byte(res, '\n'); nl >= 0 && nl + 1 < len(res) {
+			res = res[nl + 1:]
+		}
+	}
+	return res, true
 }
 
 @(private = "package")
@@ -3588,7 +3575,7 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 	}
 
 	for src in sources {
-		raw, rok := review_read_text_bounded(src.abs, REVIEW_EXISTING_FILE_MAX_BYTES, src.nofollow, context.temp_allocator)
+		raw, rok := review_read_text_bounded(src.abs, REVIEW_EXISTING_FILE_MAX_BYTES, src.nofollow, context.temp_allocator, tail = src.is_recall)
 		if !rok || raw == "" do continue
 		in_fence := false
 		for raw_line in strings.split_lines(raw, context.temp_allocator) {
@@ -3603,12 +3590,10 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 			if src.is_memory && memory_line_is_superseded(t) do continue
 			line_text := t
 			if src.is_memory {
-				entry_proj := ""
 				if e, ok := memory_parse_entry_line(t); ok {
 					line_text = e.text
-					entry_proj = e.project
 				}
-				if src.is_recall && !review_recall_line_matches_project(t, entry_proj, project_root) {
+				if src.is_recall && !review_recall_line_matches_project(t, project_root) {
 					continue
 				}
 			}
@@ -3630,20 +3615,37 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 	return out
 }
 
+@(private = "file")
+review_token_jaccard :: proc(a, b: []string) -> f64 {
+	if len(a) == 0 || len(b) == 0 do return 0.0
+	set_a := make(map[string]bool, len(a), context.temp_allocator)
+	for tok in a do set_a[tok] = true
+	set_b := make(map[string]bool, len(b), context.temp_allocator)
+	for tok in b do set_b[tok] = true
+	shared := 0
+	for tok in set_a {
+		if set_b[tok] do shared += 1
+	}
+	union_n := len(set_a) + len(set_b) - shared
+	if union_n <= 0 do return 0.0
+	return f64(shared) / f64(union_n)
+}
+
 @(private = "package")
 review_check_existing_overlap :: proc(
 	cand_text: string,
 	existing: []Review_Existing_Line,
 	allocator := context.temp_allocator,
-) -> (similar_to: string, conflict_note: string, best_sim: f64) {
+) -> (similar_to: string, conflict_note: string, best_dup_sim: f64) {
 	if strings.trim_space(cand_text) == "" || len(existing) == 0 do return "", "", 0.0
 	norm := rule_normalize_line(cand_text, context.temp_allocator)
 	if len(norm) < 4 do return "", "", 0.0
 	pol, body := rule_extract_directive(norm, context.temp_allocator)
 	toks := rule_tokenize(norm, drop_stop = true, allocator = context.temp_allocator)
 
-	best_sim = 0.0
+	best_sim := 0.0
 	best_sim_ix := -1
+	best_dup_sim = 0.0
 	best_conf := 0.0
 	best_conf_ix := -1
 
@@ -3657,7 +3659,7 @@ review_check_existing_overlap :: proc(
 			}
 			continue
 		}
-		// Same polarity (or neutral): check token containment (>= 0.45).
+		// Moderate overlap warning uses containment (>= 0.45).
 		cont := review_token_containment(toks, ex.tokens)
 		if pol != 0 && pol == ex.pol {
 			cont = max(cont, review_token_containment(body, ex.body))
@@ -3665,6 +3667,18 @@ review_check_existing_overlap :: proc(
 		if cont >= 0.45 && cont > best_sim {
 			best_sim = cont
 			best_sim_ix = i
+		}
+		// Hard duplicate suppression requires BOTH matching polarity (pol == ex.pol, so neutral never
+		// suppresses against an explicit directive) AND symmetric Jaccard similarity (>= 0.70, so a
+		// short generic rule never suppresses a much more specific new lesson).
+		if pol == ex.pol {
+			jacc := review_token_jaccard(toks, ex.tokens)
+			if pol != 0 {
+				jacc = max(jacc, review_token_jaccard(body, ex.body))
+			}
+			if jacc >= 0.45 && jacc > best_dup_sim {
+				best_dup_sim = jacc
+			}
 		}
 	}
 
@@ -3676,7 +3690,7 @@ review_check_existing_overlap :: proc(
 		ex := existing[best_conf_ix]
 		conflict_note = fmt.aprintf("Conflicts with existing line in %s: %s", ex.label, ex.snippet, allocator = allocator)
 	}
-	return similar_to, conflict_note, best_sim
+	return similar_to, conflict_note, best_dup_sim
 }
 
 // ---- JSON proposal parsing & core-thread apply ----
@@ -3873,39 +3887,47 @@ review_parse_proposals :: proc(stdout_raw: string, allocator := context.temp_all
 // Parses and applies (in Free mode) or stages (in Balanced/Strict mode) a finished review run's
 // JSON proposals on the core thread, enforcing code-level rejection suppression FIRST and
 // writing <run_dir>/applied.json (0600, O_NOFOLLOW).
-// Deterministic command-grounding gate for review-proposed skills:
-// Extracts backticked command spans from numbered steps (or all non-heading lines if no numbered steps)
-// in `skill_body`. Rejects the skill if `digest_text` has no command/papercut evidence or if any
-// backticked shell command token does not appear in `digest_text` (case-insensitive).
+@(private = "file")
+review_contains_token_boundary :: proc(haystack, needle: string) -> bool {
+	if needle == "" || len(needle) > len(haystack) do return false
+	is_ident :: proc(c: u8) -> bool {
+		return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/'
+	}
+	pos := 0
+	for pos <= len(haystack) - len(needle) {
+		rel := strings.index(haystack[pos:], needle)
+		if rel < 0 do return false
+		idx := pos + rel
+		left_ok := idx == 0 || !is_ident(haystack[idx - 1])
+		right_idx := idx + len(needle)
+		right_ok := right_idx == len(haystack) || !is_ident(haystack[right_idx])
+		if left_ok && right_ok do return true
+		pos = idx + 1
+	}
+	return false
+}
+
+// Deterministic command-grounding gate for review- and synthesis-proposed skills:
+// Scans BOTH inline backtick spans AND fenced code blocks across ALL non-heading lines of `skill_body`.
+// Rejects the skill if `digest_text` has no command/papercut evidence or if any shell command token
+// does not appear in `digest_text` on word boundaries (case-insensitive).
 @(private = "package")
 review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) -> bool {
 	if strings.trim_space(digest_text) == "" do return false
 	has_cmd_section := strings.contains(digest_text, "## Commands Failed Then Succeeded") ||
-		strings.contains(digest_text, "## Papercuts")
+		strings.contains(digest_text, "## Papercuts") ||
+		strings.contains(digest_text, "#### Repeated Failing Commands") ||
+		strings.contains(digest_text, "#### Fail-to-Succeed Patterns")
 	has_digest_backtick := strings.contains(digest_text, "`")
 	if !has_cmd_section && !has_digest_backtick do return false
 
 	low_digest := strings.to_lower(digest_text, context.temp_allocator)
 
-	step_lines := make([dynamic]string, 0, 16, context.temp_allocator)
-	all_lines := make([dynamic]string, 0, 32, context.temp_allocator)
-	for raw_line in strings.split_lines(skill_body, context.temp_allocator) {
-		t := strings.trim_space(raw_line)
-		if t == "" || strings.has_prefix(t, "#") do continue
-		append(&all_lines, t)
-		i := 0
-		for i < len(t) && t[i] >= '0' && t[i] <= '9' do i += 1
-		if i > 0 && i < len(t) && (t[i] == '.' || t[i] == ')') {
-			append(&step_lines, t)
-		}
-	}
-	scan_lines := len(step_lines) > 0 ? step_lines[:] : all_lines[:]
-
 	is_subcmd_cli :: proc(cmd: string) -> bool {
 		switch cmd {
 		case "pi", "claude", "codex", "git", "odin", "npm", "npx", "pnpm", "yarn",
 		     "cargo", "go", "docker", "kubectl", "gh", "brew", "python", "python3",
-		     "pip", "uv", "deckhand", "deckhand-core-serve", "./build.sh":
+		     "pip", "uv", "make", "deckhand", "deckhand-core-serve", "./build.sh":
 			return true
 		}
 		return false
@@ -3917,7 +3939,7 @@ review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) 
 		}
 		if is_subcmd_cli(cmd) do return true
 		switch cmd {
-		case "rg", "grep", "fd", "find", "sed", "awk", "curl", "make", "cmake",
+		case "rg", "grep", "fd", "find", "sed", "awk", "curl", "cmake",
 		     "sh", "bash", "zsh", "cat", "ls", "cp", "mv", "rm", "mkdir", "chmod",
 		     "sqlite3", "jq", "ssh", "scp", "rsync", "tar", "unzip", "xcodebuild",
 		     "swift", "clang", "gcc", "node", "bun", "deno", "pytest", "ruff":
@@ -3926,55 +3948,70 @@ review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) 
 		return false
 	}
 
-	for line in scan_lines {
+	check_span :: proc(raw_span, low_digest: string) -> bool {
+		span := strings.trim_space(raw_span)
+		if span == "" do return true
+		if strings.has_prefix(span, "$ ") do span = strings.trim_space(span[2:])
+		if span == "" || strings.has_prefix(span, "#") do return true
+
+		fields := strings.fields(span, context.temp_allocator)
+		if len(fields) == 0 do return true
+		fi := 0
+		for fi < len(fields) {
+			tok := fields[fi]
+			eq := strings.index_byte(tok, '=')
+			if eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "./") && !strings.has_prefix(tok, "/") {
+				fi += 1
+				continue
+			}
+			break
+		}
+		if fi >= len(fields) do return true
+		raw_cmd := fields[fi]
+		// Do not misclassify function calls like `foo_bar(a, b)` or `pkg.fn(x)` as shell commands.
+		if strings.index_byte(raw_cmd, '(') >= 0 do return true
+		cmd := strings.to_lower(strings.trim_right(raw_cmd, ";|&)"), context.temp_allocator)
+		if cmd == "" do return true
+
+		has_args := fi + 1 < len(fields)
+		if !is_known_shell_cmd(cmd) && !has_args do return true
+		if !is_known_shell_cmd(cmd) && has_args {
+			looks_cmd := len(cmd) >= 2 && ((cmd[0] >= 'a' && cmd[0] <= 'z') || cmd[0] == '.' || cmd[0] == '/')
+			if !looks_cmd do return true
+		}
+
+		if is_subcmd_cli(cmd) && fi + 1 < len(fields) {
+			sub := strings.to_lower(strings.trim_right(fields[fi + 1], ";|&)"), context.temp_allocator)
+			if len(sub) >= 2 && sub[0] >= 'a' && sub[0] <= 'z' && !strings.contains_any(sub, "/.<>$()") {
+				pair := fmt.tprintf("%s %s", cmd, sub)
+				return review_contains_token_boundary(low_digest, pair)
+			}
+		}
+		return review_contains_token_boundary(low_digest, cmd)
+	}
+
+	in_fence := false
+	for raw_line in strings.split_lines(skill_body, context.temp_allocator) {
+		t := strings.trim_space(raw_line)
+		if strings.has_prefix(t, "```") {
+			in_fence = !in_fence
+			continue
+		}
+		if in_fence {
+			if !check_span(t, low_digest) do return false
+			continue
+		}
+		if t == "" || strings.has_prefix(t, "#") do continue
 		pos := 0
-		for pos < len(line) {
-			open_rel := strings.index_byte(line[pos:], '`')
+		for pos < len(t) {
+			open_rel := strings.index_byte(t[pos:], '`')
 			if open_rel < 0 do break
 			start := pos + open_rel + 1
-			close_rel := strings.index_byte(line[start:], '`')
+			close_rel := strings.index_byte(t[start:], '`')
 			if close_rel < 0 do break
-			span := strings.trim_space(line[start : start + close_rel])
+			span := t[start : start + close_rel]
 			pos = start + close_rel + 1
-			if span == "" do continue
-
-			fields := strings.fields(span, context.temp_allocator)
-			if len(fields) == 0 do continue
-			fi := 0
-			for fi < len(fields) {
-				tok := fields[fi]
-				eq := strings.index_byte(tok, '=')
-				if eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "./") && !strings.has_prefix(tok, "/") {
-					fi += 1
-					continue
-				}
-				break
-			}
-			if fi >= len(fields) do continue
-			cmd := strings.to_lower(strings.trim_right(fields[fi], ";|&)"), context.temp_allocator)
-			if cmd == "" do continue
-
-			has_args := fi + 1 < len(fields)
-			if !is_known_shell_cmd(cmd) && !has_args do continue
-			if !is_known_shell_cmd(cmd) && has_args {
-				looks_cmd := len(cmd) >= 2 && ((cmd[0] >= 'a' && cmd[0] <= 'z') || cmd[0] == '.' || cmd[0] == '/')
-				if !looks_cmd do continue
-			}
-
-			if is_subcmd_cli(cmd) && fi + 1 < len(fields) {
-				sub := strings.to_lower(strings.trim_right(fields[fi + 1], ";|&)"), context.temp_allocator)
-				if len(sub) >= 2 && sub[0] >= 'a' && sub[0] <= 'z' && !strings.contains_any(sub, "/.<>$") {
-					pair := fmt.tprintf("%s %s", cmd, sub)
-					if !strings.contains(low_digest, pair) {
-						return false
-					}
-					continue
-				}
-			}
-
-			if !strings.contains(low_digest, cmd) {
-				return false
-			}
+			if !check_span(span, low_digest) do return false
 		}
 	}
 	return true
@@ -4092,59 +4129,57 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 		} else if !atlas_learning_active() {
 			status = "rejected"
 			msg = "Atlas learning is off or paused"
-		} else if can_auto_apply_free {
-			res, _ := memory_write_apply(Memory_Write{
-				op      = "add",
-				text    = stripped_text,
-				tier    = "recall",
-				kind    = mkind,
-				why     = item.why,
-				source  = "job",
-				project = proj_tag,
-			}, REVIEW_CALLER)
-			status = res.ok ? "applied" : "rejected"
-			msg = res.ok ? res.data : res.error
 		} else {
-			// Balanced, Strict, or Free-clamped (Loaded / supersedes / suggested_scope):
-			// scan before batch-staging into pending-proposals.json (deduped + polarity-checked).
-			if scan_err := memory_scan_write_text(stripped_text); scan_err != "" {
-				status = "rejected"
-				msg = scan_err
+			clean_text := memory_clean_single_line(stripped_text)
+			similar_to, conflict_note, best_dup_sim := review_check_existing_overlap(clean_text, existing_lines[:], context.temp_allocator)
+			if clean_text != "" && best_dup_sim >= 0.70 && conflict_note == "" {
+				status = "suppressed_duplicate"
+				msg = similar_to != "" ? similar_to : "suppressed as duplicate of existing memory or instruction"
+			} else if can_auto_apply_free {
+				res, _ := memory_write_apply(Memory_Write{
+					op      = "add",
+					text    = stripped_text,
+					tier    = "recall",
+					kind    = mkind,
+					why     = item.why,
+					source  = "job",
+					project = proj_tag,
+				}, REVIEW_CALLER)
+				status = res.ok ? "applied" : "rejected"
+				msg = res.ok ? res.data : res.error
 			} else {
-				clean_text := memory_clean_single_line(stripped_text)
-				if clean_text == "" {
+				// Balanced, Strict, or Free-clamped (Loaded / supersedes / suggested_scope):
+				// scan before batch-staging into pending-proposals.json (deduped + polarity-checked).
+				if scan_err := memory_scan_write_text(stripped_text); scan_err != "" {
+					status = "rejected"
+					msg = scan_err
+				} else if clean_text == "" {
 					status = "rejected"
 					msg = "text must be non-empty"
 				} else {
-					similar_to, conflict_note, best_sim := review_check_existing_overlap(clean_text, existing_lines[:], context.temp_allocator)
-					if best_sim >= 0.70 && conflict_note == "" {
-						status = "suppressed_duplicate"
-						msg = similar_to != "" ? similar_to : "suppressed as duplicate of existing memory or instruction"
-					} else {
-						prop_projects := (mkind == "preference" || suggested_scope == "global") ? "" : def_projects
-						prop_scope_key := proposal_scope_key(prop_projects, "", "", context.temp_allocator)
-						bidx = len(batch_props)
-						append(&batch_props, Pending_Proposal{
-							kind            = "memory",
-							signature       = sig,
-							scope_key       = prop_scope_key,
-							scope_projects  = prop_projects,
-							scope_harnesses = "",
-							scope_models    = "",
-							session_id      = r.session_id,
-							project_tag     = proj_tag,
-							summary         = cut_utf8(redact_secrets(clean_text), 200),
-							why             = cut_utf8(redact_secrets(memory_clean_single_line(item.why)), 240),
-							mem_text        = clean_text,
-							mem_kind        = mkind,
-							mem_target      = mem_target,
-							supersedes_id   = supersedes_id,
-							suggested_scope = suggested_scope,
-							seen_sessions   = 1,
-							similar_to      = similar_to,
-							conflict_note   = conflict_note,
-						})
-					}
+					prop_projects := (mkind == "preference" || suggested_scope == "global") ? "" : def_projects
+					prop_scope_key := proposal_scope_key(prop_projects, "", "", context.temp_allocator)
+					bidx = len(batch_props)
+					append(&batch_props, Pending_Proposal{
+						kind            = "memory",
+						signature       = sig,
+						scope_key       = prop_scope_key,
+						scope_projects  = prop_projects,
+						scope_harnesses = "",
+						scope_models    = "",
+						session_id      = r.session_id,
+						project_tag     = proj_tag,
+						summary         = cut_utf8(redact_secrets(clean_text), 200),
+						why             = cut_utf8(redact_secrets(memory_clean_single_line(item.why)), 240),
+						mem_text        = clean_text,
+						mem_kind        = mkind,
+						mem_target      = mem_target,
+						supersedes_id   = supersedes_id,
+						suggested_scope = suggested_scope,
+						seen_sessions   = 1,
+						similar_to      = similar_to,
+						conflict_note   = conflict_note,
+					})
 				}
 			}
 		}
@@ -5096,6 +5131,13 @@ review_path_excluded_default :: proc(cwd, transcript_path: string) -> bool {
 	if ch := folder_of(.Chats); ch != "" {
 		add_excl(&excl, ch)
 	}
+	if at := folder_of(.Atlas); at != "" {
+		add_excl(&excl, at)
+	}
+	if hc := home_cwd(); hc != "" {
+		defer delete(hc)
+		add_excl(&excl, hc)
+	}
 	if dd := strings.trim_right(data_dir(context.temp_allocator), "/"); dd != "" {
 		add_excl(&excl, fmt.tprintf("%s/home", dd))
 	}
@@ -5308,7 +5350,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 		}
 		out := review_dispatch_internal(entry.session_id, entry.harness, entry.cwd, entry.transcript_path, dry_run = false, incremental = true, require_tool_calls = entry.require_tool_calls)
 		review_log_dispatch(entry.session_id, out)
-		if out.busy {
+		if out.busy || out.err == REVIEW_NO_MODEL_MSG {
 			return
 		}
 		review_pending_entry_free(&entry)
@@ -5330,7 +5372,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 		req_tools := review_track_needs_tool_check(tr)
 		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools)
 		review_log_dispatch(sid, out)
-		if out.busy {
+		if out.busy || out.err == REVIEW_NO_MODEL_MSG {
 			break
 		}
 		if req_tools {

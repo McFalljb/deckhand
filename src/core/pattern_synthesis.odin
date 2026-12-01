@@ -991,6 +991,7 @@ synth_stage_skill_proposal :: proc(
 	session_count: int,
 	session_labels: []string,
 	allocator := context.temp_allocator,
+	digests_text := "",
 ) -> (staged_id: string, already_pending: bool, ok: bool, reason: string) {
 	name := strings.trim_space(sname)
 	desc := redact_secrets(memory_clean_single_line(sdesc))
@@ -998,6 +999,9 @@ synth_stage_skill_proposal :: proc(
 	ev := redact_secrets(memory_clean_single_line(sev))
 	if name == "" || desc == "" || body == "" {
 		return "", false, false, "skill name, description, and body are required"
+	}
+	if digests_text != "" && !review_skill_commands_grounded(body, digests_text) {
+		return "", false, false, "skill commands not grounded in session digests"
 	}
 	if err := memory_scan_write_text(desc); err != "" {
 		return "", false, false, fmt.tprintf("description write scan refused: %s", err)
@@ -1383,6 +1387,13 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 				}
 			}
 
+			db := strings.builder_make(context.temp_allocator)
+			for d in ctx.digests {
+				strings.write_string(&db, d.digest_text)
+				strings.write_byte(&db, '\n')
+			}
+			combined_digests := strings.to_string(db)
+
 			skills_staged := 0
 			for item in payload.skills {
 				if skills_staged >= SYNTH_MAX_SKILLS do break
@@ -1394,6 +1405,7 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 					item.name, item.description, item.body, item.evidence, item.why,
 					matched_n, item.cited_sessions[:],
 					context.temp_allocator,
+					digests_text = combined_digests,
 				)
 				if sok && pid != "" {
 					if !already do append(&staged_ids, pid)

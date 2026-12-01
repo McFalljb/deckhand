@@ -2314,7 +2314,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   under Safety Dial `free`). Per-cluster state is persisted in `<data_dir>/metrics/synth-state.json`
   (capped at 200 entries) with a 7-day + >= 2 new sessions re-run cooldown, pending-proposal
   suppression, and a 90-day cooldown when all proposals from a cluster are dismissed with
-  "Don't ask again".
+  **Dismiss** (`remember: true`).
   Review runs write `0600` artifacts (`prompt.md`,
   `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
   `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.
@@ -2655,7 +2655,7 @@ One four-step loop governs everything:
 
 **How `Applies to` scoping works:**
 - Every scoped memory note, skill, and pi runtime policy uses an AND filter across **project** (canonical git repo root, so worktrees under `repo-worktrees/<slug>` match `repo`), **harness** (`pi`, `claude`, `codex`), and **model** (provider-stripped, so `qwen` matches `openrouter/qwen-2.5-coder`).
-- New suggestions default to the narrowest scope where the pattern happened; you can broaden a suggestion to **All projects** right on its Inbox card.
+- New suggestions use meaning-based default scope: personal preferences and globally scoped lessons apply across all projects, harnesses, and models; project lessons, facts, and skills default to the canonical git repo root (carrying across harnesses and models). You can broaden a project suggestion to **All projects** right on its Inbox card.
 - Use ⌘K → **Atlas: what's applied to this tab** anytime to jump to **Skills & Rules** filtered for the focused tab's project, harness, and model.
 
 **Cross-harness vs. pi only:**

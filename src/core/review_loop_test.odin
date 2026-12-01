@@ -1591,7 +1591,7 @@ review_free_mode_clamp_and_polarity_overlap_checks :: proc(t: ^testing.T) {
 		project       = "myproj",
 		project_root  = canon_proj,
 		session_model = "claude-sonnet-4",
-		stdout_raw    = "```json\n{\"lessons\":[{\"text\":\"Always use tabs for indentation in Makefiles when editing recipes\",\"kind\":\"lesson\",\"why\":\"high-overlap dup\"},{\"text\":\"Always use tabs when writing custom phony targets for build scripts\",\"kind\":\"lesson\",\"why\":\"moderate overlap\"},{\"text\":\"Never use tabs for indentation in Makefiles\",\"kind\":\"lesson\",\"why\":\"opposite\"},{\"text\":\"Prefer explicit error messages over silent fallbacks in tools\",\"kind\":\"preference\",\"why\":\"user dup\"}],\"skills\":[]}\n```",
+		stdout_raw    = "```json\n{\"lessons\":[{\"text\":\"Always use tabs for indentation in Makefiles\",\"kind\":\"lesson\",\"why\":\"high-overlap dup\"},{\"text\":\"Always use tabs when writing custom phony targets for build scripts\",\"kind\":\"lesson\",\"why\":\"moderate overlap\"},{\"text\":\"Never use tabs for indentation in Makefiles\",\"kind\":\"lesson\",\"why\":\"opposite\"},{\"text\":\"Prefer explicit error messages over silent fallbacks\",\"kind\":\"preference\",\"why\":\"user dup\"}],\"skills\":[]}\n```",
 	}
 	review_apply_run_proposals(&r2)
 
@@ -2204,12 +2204,14 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	_ = os.make_directory_all(proj_a)
 	_ = os.make_directory_all(proj_b)
 	canon_a := scope_canonical_project(proj_a, context.temp_allocator)
+	canon_b := scope_canonical_project(proj_b, context.temp_allocator)
 
 	// 1. Full Review Inventory:
 	//    - src:user_approved entries included in USER.md / MEMORY.md
-	//    - Legacy plain bullets included; (superseded ...) bullets skipped
-	//    - Bounded ## Existing Recall Notes scoped to project_root + global (excluding foreign project & untrusted)
-	//    - Bounded ## Pending Inbox Suggestions included
+	//    - Legacy plain bullets included; (superseded YYYY-MM-DD...) bullets skipped
+	//    - Bounded ## Existing Recall Notes scoped by sc.projects ONLY (pre-PR entries with
+	//      harnesses=...; models=... still match; legacy project:<tag> without [scope:] stays global)
+	//    - Unapproved Pending Inbox Suggestions are NEVER injected into the review prompt!
 	mem_dir := fmt.tprintf("%s/memory", env.notes_dir)
 	recall_dir := fmt.tprintf("%s/recall", mem_dir)
 	_ = os.make_directory_all(recall_dir)
@@ -2222,9 +2224,9 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	_ = os.write_entire_file(fmt.tprintf("%s/USER.md", mem_dir), transmute([]u8)user_md)
 
 	recall_pref := strings.concatenate({
-		memory_format_entry(Memory_Entry{id = "mem_cc33dd44", kind = "preference", version = 1, source = "user_approved", text = "Prefer ripgrep over grep for fast codebase searches"}), "\n",
-		memory_format_entry(Memory_Entry{id = "mem_ee55ff66", kind = "lesson", version = 1, source = "user_approved", project = "proj-alpha", text = "Alpha-only recall note for alpha build script"}), "\n",
-		memory_format_entry(Memory_Entry{id = "mem_11223344", kind = "lesson", version = 1, source = "user_approved", project = "proj-beta", text = "Beta-only recall note for beta deploy pipeline"}), "\n",
+		memory_format_entry(Memory_Entry{id = "mem_cc33dd44", kind = "preference", version = 1, source = "user_approved", project = "proj-beta", text = "Prefer ripgrep over grep for fast codebase searches"}), "\n",
+		memory_format_entry(Memory_Entry{id = "mem_ee55ff66", kind = "lesson", version = 1, source = "user_approved", text = fmt.tprintf("Alpha-only pre-PR recall note for alpha build script [scope: projects=%s; harnesses=pi; models=gemini-4-neon]", canon_a)}), "\n",
+		memory_format_entry(Memory_Entry{id = "mem_11223344", kind = "lesson", version = 1, source = "user_approved", text = fmt.tprintf("Beta-only scoped recall note for beta deploy pipeline [scope: projects=%s]", canon_b)}), "\n",
 		memory_format_entry(Memory_Entry{id = "mem_55667788", kind = "fact", version = 1, source = "web", text = "Untrusted web recall note MUST_NOT_LEAK_INV"}), "\n",
 	}, context.temp_allocator)
 	_ = os.write_entire_file(fmt.tprintf("%s/preference.md", recall_dir), transmute([]u8)recall_pref)
@@ -2232,8 +2234,8 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	_, _, st_err := pending_proposals_stage(Pending_Proposal{
 		kind      = "memory",
 		signature = "sig-pending-inv-1",
-		summary   = "Pending inbox item about odin check flags",
-		mem_text  = "Pending inbox item about odin check flags",
+		summary   = "UNAPPROVED_PENDING_MUST_NOT_LEAK_INTO_INVENTORY",
+		mem_text  = "UNAPPROVED_PENDING_MUST_NOT_LEAK_INTO_INVENTORY",
 		mem_kind  = "lesson",
 	}, context.temp_allocator)
 	testing.expect_value(t, st_err, "")
@@ -2243,23 +2245,71 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	testing.expect(t, strings.contains(inv, "Legacy plain user bullet without marker"), "inventory must include legacy plain bullet")
 	testing.expect(t, !strings.contains(inv, "Old legacy preference"), "inventory must skip (superseded ...) bullet")
 	testing.expect(t, strings.contains(inv, "## Existing Recall Notes"), "inventory must include Existing Recall Notes section")
-	testing.expect(t, strings.contains(inv, "Prefer ripgrep over grep"), "inventory must include global recall note")
-	testing.expect(t, strings.contains(inv, "Alpha-only recall note"), "inventory must include matching-project recall note")
-	testing.expect(t, !strings.contains(inv, "Beta-only recall note"), "inventory must exclude foreign-project recall note")
+	testing.expect(t, strings.contains(inv, "Prefer ripgrep over grep"), "inventory must include global recall note even with legacy origin project tag")
+	testing.expect(t, strings.contains(inv, "Alpha-only pre-PR recall note"), "inventory must include pre-PR Recall note with harnesses/models scope matching project")
+	testing.expect(t, !strings.contains(inv, "Beta-only scoped recall note"), "inventory must exclude foreign [scope: projects=...] recall note")
 	testing.expect(t, !strings.contains(inv, "MUST_NOT_LEAK_INV"), "inventory must exclude untrusted recall note")
-	testing.expect(t, strings.contains(inv, "## Pending Inbox Suggestions"), "inventory must include Pending Inbox Suggestions section")
-	testing.expect(t, strings.contains(inv, "Pending inbox item about odin check flags"), "inventory must list pending inbox proposal")
+	testing.expect(t, !strings.contains(inv, "## Pending Inbox Suggestions"), "inventory must NOT include unapproved Pending Inbox Suggestions")
+	testing.expect(t, !strings.contains(inv, "UNAPPROVED_PENDING_MUST_NOT_LEAK_INTO_INVENTORY"), "pending proposal text must NOT leak into inventory")
 
-	// 2. Recall dedup & @AGENTS.md fix:
-	//    - @AGENTS.md in CLAUDE.md must NOT trigger false similar_to warning.
-	//    - Re-proposing an entry already in recall/preference.md (>= 0.70) is hard-suppressed (suppressed_duplicate).
-	//    - Opposite-polarity correction against recall/preference.md is NEVER suppressed and carries conflict_note.
-	_ = os.write_entire_file(fmt.tprintf("%s/CLAUDE.md", proj_a), transmute([]u8)string("@AGENTS.md\n"))
+	// 2. Recall dedup, @AGENTS.md fix, symmetric Jaccard, & polarity safety:
+	_ = os.write_entire_file(fmt.tprintf("%s/CLAUDE.md", proj_a), transmute([]u8)string(
+		"@AGENTS.md\n" +
+		"- Run tests before pushing\n" +
+		"- Never use tabs for indentation in Odin files\n",
+	))
 	existing_a := review_collect_existing_lines(canon_a, context.temp_allocator)
 	sim_at, conf_at, score_at := review_check_existing_overlap("Always update AGENTS.md when adding new CLI flags", existing_a[:], context.temp_allocator)
 	testing.expect_value(t, sim_at, "")
 	testing.expect_value(t, conf_at, "")
 	testing.expect(t, score_at == 0.0, "@AGENTS.md must not produce false similarity against AGENTS.md mentions")
+
+	// Failure Scenario A (symmetric Jaccard): short generic "Run tests before pushing" must NOT suppress a much more specific lesson!
+	_, conf_spec, dup_spec := review_check_existing_overlap("Run ./build.sh test with PATH=/usr/bin:$PATH before pushing changes to avoid nix clang linker errors", existing_a[:], context.temp_allocator)
+	testing.expect_value(t, conf_spec, "")
+	testing.expectf(t, dup_spec < 0.70, "specific lesson must NOT have symmetric dup_sim >= 0.70 against short generic rule (got %v)", dup_spec)
+
+	// Failure Scenario B (polarity safety): neutral candidate must NOT be suppressed against explicit directive!
+	_, _, dup_neu := review_check_existing_overlap("Tabs are required for indentation in Odin files", existing_a[:], context.temp_allocator)
+	testing.expectf(t, dup_neu == 0.0, "neutral candidate (pol=0) must NOT suppress against explicit directive (pol=-1); got %v", dup_neu)
+
+	// Free-mode dedup before auto-apply: duplicate recall entry must be suppressed_duplicate even under Free mode!
+	old_dial := state.settings.dial_atlas_memory
+	state.settings.dial_atlas_memory = .Free
+	run_dir_free_dup := fmt.tprintf("%s/run-free-dup", env.data_dir)
+	_ = os.make_directory_all(run_dir_free_dup)
+	r_free_dup := Review_Async_Run{
+		run_dir       = run_dir_free_dup,
+		meta_path     = fmt.tprintf("%s/meta.json", run_dir_free_dup),
+		applied_path  = fmt.tprintf("%s/applied.json", run_dir_free_dup),
+		session_id    = "sess-free-dup",
+		harness       = "pi",
+		project       = "proj-alpha",
+		project_root  = canon_a,
+		stdout_raw    = "```json\n{\"lessons\":[{\"text\":\"Prefer ripgrep over grep for fast codebase searches\",\"kind\":\"preference\",\"why\":\"dup under free\"}],\"skills\":[]}\n```",
+	}
+	review_apply_run_proposals(&r_free_dup)
+	app_fd_raw, _ := os.read_entire_file(r_free_dup.applied_path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(app_fd_raw), `"status":"suppressed_duplicate"`), "Free mode must suppress duplicate before auto-apply")
+	state.settings.dial_atlas_memory = old_dial
+
+	// Tail-read large (>64 KiB) Recall file: newest entry at EOF must still be deduped!
+	big_lesson := strings.builder_make(context.temp_allocator)
+	for bi in 0 ..< 800 {
+		fmt.sbprintf(&big_lesson, "- Filler historical recall line number %04d about unrelated legacy scripts and modules\n", bi)
+	}
+	strings.write_string(&big_lesson, memory_format_entry(Memory_Entry{
+		id     = "mem_99887766",
+		kind   = "lesson",
+		version = 1,
+		source = "user_approved",
+		text   = "Always pass TMPDIR=/tmp when running deckhand integration suites",
+	}))
+	strings.write_byte(&big_lesson, '\n')
+	_ = os.write_entire_file(fmt.tprintf("%s/lesson.md", recall_dir), transmute([]u8)strings.to_string(big_lesson))
+	existing_big := review_collect_existing_lines(canon_a, context.temp_allocator)
+	_, _, dup_tail := review_check_existing_overlap("Always pass TMPDIR=/tmp when running deckhand integration suites", existing_big[:], context.temp_allocator)
+	testing.expectf(t, dup_tail >= 0.70, "tail-read >64 KiB recall file must dedup newest entry at EOF (got %v)", dup_tail)
 
 	run_dir_dedup := fmt.tprintf("%s/run-dedup", env.data_dir)
 	_ = os.make_directory_all(run_dir_dedup)
@@ -2287,7 +2337,7 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	testing.expect(t, strings.contains(ls_d.data, `"mem_text":"Never use ripgrep over grep`), "opposite-polarity correction must NOT be suppressed")
 	testing.expect(t, strings.contains(ls_d.data, "Conflicts with existing line in recall/preference.md"), "opposite-polarity correction must carry conflict_note")
 
-	// 3. Chats & Home/Atlas default path exclusion:
+	// 3. Chats & Home/Atlas default path exclusion (including home_cwd() and folder_of(.Atlas)):
 	chats_dir := fmt.tprintf("%s/chats", env.notes_dir)
 	atlas_dir := fmt.tprintf("%s/atlas", env.notes_dir)
 	home_dir := fmt.tprintf("%s/home", env.data_dir)
@@ -2295,19 +2345,50 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	testing.expect(t, review_path_excluded_default(fmt.tprintf("%s/quick", chats_dir), ""), "subpath of <notes_root>/chats must be excluded")
 	testing.expect(t, review_path_excluded_default(atlas_dir, ""), "<notes_root>/atlas must be excluded")
 	testing.expect(t, review_path_excluded_default(home_dir, ""), "<data_dir>/home must be excluded")
+	testing.expect(t, review_path_excluded_default(env.notes_dir, ""), "home_cwd() (state.settings.home_dir) must be excluded")
 	testing.expect(t, review_path_excluded_default("", fmt.tprintf("%s/session.jsonl", chats_dir)), "transcript under chats must be excluded")
 	testing.expect(t, !review_path_excluded_default(proj_a, fmt.tprintf("%s/s.jsonl", env.pi_dir)), "normal project dir must NOT be excluded")
 
-	// 4. Skill command grounding:
-	//    - Hallucinated `pi subagent spawn` / `pi agents status` is rejected even when digest header says Harness: pi.
-	//    - Digest-grounded `./scripts/check-core-boundary.sh` skill passes!
-	digest_real := "Session: s-ground (pi)\n## Commands Failed Then Succeeded\n- Failed: `odin check src/core`\n- Succeeded: `./scripts/check-core-boundary.sh`\n"
+	// 4. review_idle_tick must NOT mark tr.reviewed=true when review_model == "":
+	//    once user sets review_model later, the idle session can still be reviewed!
+	@(static) idle_retry_calls: int
+	idle_retry_calls = 0
+	old_hook := review_launch_hook
+	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
+		idle_retry_calls += 1
+		return 100, true, ""
+	}
+	defer { review_launch_hook = old_hook }
+
+	idle_tr := fmt.tprintf("%s/idle-retry.jsonl", env.pi_dir)
+	_ = os.write_entire_file(idle_tr, transmute([]u8)fmt.tprintf(
+		`{{"type":"session","id":"s-idle-retry","cwd":%q}}`+"\n"+
+		`{{"type":"message","message":{{"role":"user","content":"Always verify boundary checks before merging"}}}}`+"\n"+
+		`{{"type":"message","message":{{"role":"user","content":"Second prompt"}}}}`+"\n",
+		proj_a,
+	))
+	t_idle := time.unix(1700000000, 0)
+	state.settings.review_model = ""
+	review_session_record_activity(777, "pi", proj_a, idle_tr, 2, 0, now = t_idle)
+	review_idle_tick(now = time.time_add(t_idle, 31 * time.Minute))
+	testing.expect_value(t, idle_retry_calls, 0)
+	// Now user configures review_model -> next idle tick MUST dispatch!
+	state.settings.review_model = "test/review-model"
+	review_idle_tick(now = time.time_add(t_idle, 32 * time.Minute))
+	testing.expect_value(t, idle_retry_calls, 1)
+
+	// 5. Tightened skill command grounding (backticks + fenced blocks, word boundaries, function calls):
+	digest_real := "Session: s-ground (pi)\n## Commands Failed Then Succeeded\n- Failed: `odin check src/core`\n- Succeeded: `./scripts/check-core-boundary.sh`\n- Note: used merge to make sure everything works.\n"
 	hallucinated_body := "1. Run `pi subagent spawn --role worker` to launch a helper.\n2. Check `pi agents status` for completion.\n\n## Error Recovery\n- Re-run if stalled."
-	grounded_body := "1. Run `./scripts/check-core-boundary.sh` and verify exit 0.\n2. Run `odin check src/core` to verify compilation.\n\n## Error Recovery\n- Remove window imports from src/core."
+	hallucinated_fence := "Run the helper:\n```sh\npi subagent spawn --role worker\n```\n"
+	hallucinated_word_boundary := "1. Run `rg foo` and `sed -i s/a/b/ file` and `make build`.\n"
+	grounded_with_fn := "1. Run `./scripts/check-core-boundary.sh` and verify exit 0.\n2. Call `foo_bar(a, b)` in tests.\n3. Run `odin check src/core` to verify compilation.\n\n## Error Recovery\n- Remove window imports from src/core."
 
 	testing.expect(t, !review_skill_commands_grounded(hallucinated_body, digest_real), "hallucinated pi subagent spawn / pi agents status must fail grounding")
-	testing.expect(t, !review_skill_commands_grounded(grounded_body, "Session: s-empty\n## User Messages\n- Hello world\n"), "digest without command/papercut sections or backticks must reject skill")
-	testing.expect(t, review_skill_commands_grounded(grounded_body, digest_real), "digest-grounded ./scripts/check-core-boundary.sh skill must pass grounding")
+	testing.expect(t, !review_skill_commands_grounded(hallucinated_fence, digest_real), "hallucinated command inside fenced code block must fail grounding")
+	testing.expect(t, !review_skill_commands_grounded(hallucinated_word_boundary, digest_real), "rg/sed/make build must NOT match merge/used/make sure via substring")
+	testing.expect(t, !review_skill_commands_grounded(grounded_with_fn, "Session: s-empty\n## User Messages\n- Hello world\n"), "digest without command/papercut sections or backticks must reject skill")
+	testing.expect(t, review_skill_commands_grounded(grounded_with_fn, digest_real), "digest-grounded ./scripts/check-core-boundary.sh + function call foo_bar(a, b) must pass grounding")
 
 	run_dir_sk := fmt.tprintf("%s/run-skill-ground", env.data_dir)
 	_ = os.make_directory_all(run_dir_sk)
@@ -2323,7 +2404,7 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 		stdout_raw    = fmt.tprintf("```json\n{{\"lessons\":[],\"skills\":[" +
 			"{{\"name\":\"fake-subagent-skill\",\"description\":\"Spawn pi subagents\",\"body\":%q,\"evidence\":\"session\",\"why\":\"test\"}}," +
 			"{{\"name\":\"core-boundary-check\",\"description\":\"Verify core boundary before commit\",\"body\":%q,\"evidence\":\"session\",\"why\":\"test\"}}" +
-			"]}}\n```", hallucinated_body, grounded_body),
+			"]}}\n```", hallucinated_body, grounded_with_fn),
 	}
 	review_apply_run_proposals(&r_sk)
 	app_sk_raw, _ := os.read_entire_file(r_sk.applied_path, context.temp_allocator)

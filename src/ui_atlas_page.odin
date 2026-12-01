@@ -3757,7 +3757,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 			clay.Text("Review model", txt(th.text_secondary, FONT_UI_SMALL))
 			spacer()
-			rm := state.settings.review_model != "" ? state.settings.review_model : "Same as Atlas"
+			rm := state.settings.review_model != "" ? state.settings.review_model : "Pick a review model"
 			atlas_pill_btn(clay.ID("atlas_review_model"), fmt.tprintf("%s ▾", clip(rm, max(f32(80), w * 0.45), FONT_UI_SMALL)), {what = .Review_Model})
 		}
 

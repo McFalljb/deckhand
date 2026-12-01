@@ -2185,7 +2185,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
   with deterministic no-model linting via `skill_lint`, draft-by-default agent writes that graduate
   to `active` after 3+ real uses or local-user `skill_graduate`, privacy-safe per-skill usage
-  events via `skill_record_use` in `<data_dir>/metrics/skill-usage.jsonl`, and active cross-harness
+  events via `skill_record_use` in `<data_dir>/metrics/skill-usage.jsonl` — automatically fired
+  once per session by the pi memory extension when pi reads a Deckhand-managed `SKILL.md` under
+  `<notes root>/skills/` or `<data_dir>/harness-skills/`, and active cross-harness
   export across pi, Claude Code, and Codex), and Deckhand's local SQLite FTS5 search index across
   Claude Code, pi,
   and Codex transcripts (filterable by `kind` and `harness`, with caller scoping, secret/email
@@ -2242,7 +2244,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   In `free` mode only narrow Recall adds (no Loaded target, no `supersedes`, and no
   `suggested_scope`) apply directly through `memory_write`; any Loaded-memory, `supersedes`, or
   `suggested_scope` proposal always stages into
-  the pending inbox (`<data_dir>/metrics/pending-proposals.json`, inspected via `proposal_list`,
+  the pending inbox (`<data_dir>/metrics/pending-proposals.json`, inspected via `proposal_list`
+  with optional `brief: true` to omit raw `skill_body` and `limit` up to 200,
   approved with optional scope and `target` overrides via `proposal_approve`, or dismissed via
   `proposal_dismiss`).
   Dismissing with `remember: true` records the pattern in `<data_dir>/metrics/rejected-proposals.json`
@@ -2620,7 +2623,7 @@ One four-step loop governs everything:
 Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
 
 #### Inbox tab
-The single place Deckhand asks for your approval: staged memory notes, skills, and pi safety checks, pending project rule proposals, and pending Lua mods (draft skills live in **Skills & Rules**). Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle file/diff details and **When agents see it** / **Where** controls, `A` to **Turn on**, `X` to **Dismiss** (`remember: false`), and `D` for **Don't ask again** (`remember: true`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off, or a calm status line (`Reviewed N sessions today · nothing waiting` or `Nothing waiting for review.`) with **Review now** in the header when learning is on. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
+The single place Deckhand asks for your approval: staged memory notes, skills, and pi safety checks, pending project rule proposals, and pending Lua mods (draft skills live in **Skills & Rules**). Long queues render the first 40 cards at a time with a **Show more (N remaining)** button so frame rates stay smooth. Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle file/diff details and **When agents see it** / **Where** controls, `A` to **Turn on**, `X` to **Dismiss** (`remember: false`), and `D` for **Don't ask again** (`remember: true`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off, or a calm status line (`Reviewed N sessions today · nothing waiting` or `Nothing waiting for review.`) with **Review now** in the header when learning is on. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
 
 #### Memory tab
 Full-width local search across Claude Code, pi, and Codex transcripts, memory notes, and skills, quick-open chips for `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, and `prompts/review.md` (opened as in-Atlas file tabs), index stats, inline context expansion, and non-blocking **Rebuild Index**.

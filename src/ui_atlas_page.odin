@@ -102,6 +102,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Proposal_Approve,
 	Proposal_Dismiss_Once,
 	Proposal_Dismiss,
+	Inbox_Show_More,
 	Policy_Toggle,
 	Policy_Undo,
 	Rejection_Restore,
@@ -222,6 +223,7 @@ Atlas_Policy_Row :: struct {
 	nudge_text:               string,
 	created_ts:               i64,
 	updated_ts:               i64,
+	matches_tab_scope:        bool,
 }
 
 Atlas_Rejection_Row :: struct {
@@ -264,6 +266,7 @@ Atlas_Skill_Row :: struct {
 	usage_count:     int,
 	locked:          bool,
 	pinned:          bool,
+	matches_tab_scope: bool,
 }
 
 Atlas_Rule_Proposal_Row :: struct {
@@ -292,6 +295,7 @@ Atlas_Tracked_Rule_Row :: struct {
 	current_rate:    f64,
 	status:          string,
 	line_count:      int,
+	matches_tab_scope: bool,
 }
 
 Atlas_Overview_Data :: struct {
@@ -337,6 +341,7 @@ Atlas_Page_State :: struct {
 	// Inbox keyboard triage state (pinned by proposal id across refreshes)
 	inbox_selected:       int,
 	inbox_expanded:       int, // -1 = none extra-expanded
+	inbox_visible_limit:  int, // capped per-frame Clay layout (default 40)
 	inbox_selected_id:    string, // owned
 	inbox_expanded_id:    string, // owned
 	// Skills & Rules single search box + real scope filter ("Atlas: what's applied to this tab")
@@ -404,11 +409,14 @@ Atlas_Page_State :: struct {
 	drift_summary:        string,
 }
 
+ATLAS_INBOX_PAGE_SIZE :: 40
+
 atlas_page: Atlas_Page_State = {
-	tab            = .Chat,
-	prev_tab       = .Chat,
-	active_file    = -1,
-	inbox_expanded = -1,
+	tab                 = .Chat,
+	prev_tab            = .Chat,
+	active_file         = -1,
+	inbox_expanded      = -1,
+	inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
 }
 
 atlas_page_shown :: proc() -> bool {
@@ -514,6 +522,9 @@ atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 	deck.on = false
 	atlas_page.tab = tab
 	atlas_page.active_file = -1
+	if tab == .Inbox {
+		atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
+	}
 	if !state.home_open {
 		ui_do(core.Set_Home{open = true})
 	}
@@ -535,6 +546,7 @@ atlas_clear_tab_scope_filter :: proc() {
 	delete(f.model)
 	delete(f.label)
 	f^ = {}
+	atlas_recompute_tab_scope_matches()
 	app.redraw = true
 }
 
@@ -559,6 +571,7 @@ atlas_set_tab_scope_filter :: proc(cwd, harness, model: string) {
 		model        = strings.clone(model),
 		label        = strings.clone(strings.to_string(b)),
 	}
+	atlas_recompute_tab_scope_matches()
 	app.redraw = true
 }
 
@@ -568,6 +581,25 @@ atlas_tab_scope_matches :: proc(projects_csv, harnesses_csv, models_csv: string)
 	sc, err := core.scope_parse_csv_fields(projects_csv, harnesses_csv, models_csv, context.temp_allocator)
 	if err != "" || sc.invalid do return false
 	return core.scope_matches(sc, f.project_root, f.harness, f.model)
+}
+
+@(private = "file")
+atlas_recompute_tab_scope_matches :: proc() {
+	sf := &atlas_page.tab_scope_filter
+	for &p in atlas_page.policies {
+		p.matches_tab_scope = atlas_tab_scope_matches(p.scope_projects, "pi", p.scope_models)
+	}
+	for &sk in atlas_page.skills {
+		sk.matches_tab_scope = atlas_tab_scope_matches(sk.scope_projects, sk.scope_harnesses, sk.scope_models)
+	}
+	for &tr in atlas_page.tracked_rules {
+		if sf.active && tr.target_kind == "project" {
+			proj_dir := tr.target_file != "" ? filepath.dir(tr.target_file) : ""
+			tr.matches_tab_scope = atlas_tab_scope_matches(proj_dir, "", "")
+		} else {
+			tr.matches_tab_scope = true
+		}
+	}
 }
 
 // Opens Atlas -> Skills & Rules filtered via core.scope_matches for the focused coding tab's
@@ -617,15 +649,7 @@ atlas_page_sync :: proc() {
 	}
 	if state.atlas_pending != atlas_page.last_atlas_pending {
 		atlas_page.last_atlas_pending = state.atlas_pending
-		atlas_overview_refresh()
-		if atlas_page.tab == .Inbox || atlas_page.tab == .Mods || atlas_page.tab == .Skills_Rules || atlas_page.tab == .History_Safety {
-			atlas_proposals_refresh()
-			atlas_policies_refresh()
-			atlas_rejections_refresh()
-			atlas_mods_refresh()
-			atlas_rules_refresh()
-			atlas_skills_refresh()
-		}
+		atlas_refresh_tab(atlas_page.tab)
 	}
 	if state.memory_sync_gen != atlas_page.last_memory_sync_gen {
 		atlas_page.last_memory_sync_gen = state.memory_sync_gen
@@ -822,15 +846,34 @@ atlas_json_csv :: proc(val: json.Value, a: runtime.Allocator) -> string {
 	return strings.clone(strings.to_string(b), a)
 }
 
-atlas_refresh_all :: proc() {
+// Lazy active-tab refresh: always refreshes atlas_overview + ONLY the currently active tab's data,
+// avoiding 8 sequential blocking client_run() IPCs on every open/sync/click.
+atlas_refresh_tab :: proc(tab: Atlas_Tab) {
 	atlas_overview_refresh()
-	atlas_proposals_refresh()
-	atlas_policies_refresh()
-	atlas_rejections_refresh()
-	atlas_mods_refresh()
-	atlas_rules_refresh()
-	atlas_skills_refresh()
-	atlas_ledger_refresh()
+	switch tab {
+	case .Chat, .Memory, .Jobs:
+		// Overview only (Memory search runs on explicit query; Jobs reads state.jobs).
+	case .Inbox:
+		atlas_proposals_refresh()
+		atlas_rules_refresh()
+		atlas_mods_refresh()
+	case .Skills_Rules:
+		atlas_skills_refresh()
+		atlas_policies_refresh()
+		atlas_rules_refresh()
+		if len(atlas_page.policies) > 0 || !atlas_page.led_loaded {
+			atlas_ledger_refresh()
+		}
+	case .Mods:
+		atlas_mods_refresh()
+	case .History_Safety:
+		atlas_ledger_refresh()
+		atlas_rejections_refresh()
+	}
+}
+
+atlas_refresh_all :: proc() {
+	atlas_refresh_tab(atlas_page.tab)
 }
 
 atlas_overview_refresh :: proc() {
@@ -901,6 +944,9 @@ atlas_inbox_set_selected :: proc(idx: int) {
 	}
 	c := clamp(idx, 0, len(atlas_page.proposals) - 1)
 	atlas_page.inbox_selected = c
+	if c >= max(ATLAS_INBOX_PAGE_SIZE, atlas_page.inbox_visible_limit) {
+		atlas_page.inbox_visible_limit = ((c / ATLAS_INBOX_PAGE_SIZE) + 1) * ATLAS_INBOX_PAGE_SIZE
+	}
 	id := atlas_page.proposals[c].id
 	if atlas_page.inbox_selected_id != id {
 		delete(atlas_page.inbox_selected_id)
@@ -952,7 +998,7 @@ atlas_proposals_refresh :: proc() {
 
 	a := atlas_prop_reset_arena()
 	atlas_page.prop_loaded = true
-	r := client_run(core.Proposal_List{})
+	r := client_run(core.Proposal_List{brief = true})
 	if !r.ok || r.data == "" {
 		atlas_inbox_set_selected(0)
 		atlas_inbox_set_expanded(-1)
@@ -1085,6 +1131,7 @@ atlas_policies_refresh :: proc() {
 			updated_ts               = atlas_json_i64(o, "updated_ts"),
 		})
 	}
+	atlas_recompute_tab_scope_matches()
 }
 
 atlas_rejections_refresh :: proc() {
@@ -1394,6 +1441,7 @@ atlas_skills_refresh :: proc() {
 			pinned          = atlas_json_bool(o, "pinned"),
 		})
 	}
+	atlas_recompute_tab_scope_matches()
 }
 
 atlas_rules_refresh :: proc() {
@@ -1463,6 +1511,7 @@ atlas_rules_refresh :: proc() {
 			})
 		}
 	}
+	atlas_recompute_tab_scope_matches()
 }
 
 atlas_drift_lint_run :: proc() {
@@ -1521,7 +1570,7 @@ atlas_review_run :: proc() {
 				reason := atlas_json_str(root, "skip_reason", context.temp_allocator)
 				msg = reason != "" ? fmt.tprintf("Review skipped: %s", reason) : "Review skipped"
 			} else if atlas_json_bool(root, "launched") {
-				msg = "Session review launched"
+				msg = atlas_json_int(root, "signal_count") == 0 ? "Session review queued" : "Session review launched"
 			}
 		}
 	}
@@ -2480,9 +2529,18 @@ atlas_tab_inbox :: proc(w: f32) {
 		return
 	}
 
-	// 1. Staged proposals (memory notes, skills, pi safety checks)
-	for p, i in atlas_page.proposals {
+	// 1. Staged proposals (memory notes, skills, pi safety checks) — capped to 40 visible cards per page for 120 FPS Clay layout.
+	vis_limit := max(ATLAS_INBOX_PAGE_SIZE, atlas_page.inbox_visible_limit)
+	vis_props := min(len(atlas_page.proposals), vis_limit)
+	for i in 0 ..< vis_props {
+		p := atlas_page.proposals[i]
 		atlas_proposal_card(p, i, w, i == atlas_page.inbox_selected, i == atlas_page.inbox_expanded)
+	}
+	if len(atlas_page.proposals) > vis_props {
+		rem := len(atlas_page.proposals) - vis_props
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {0, 0, pu(SP_1), pu(SP_1)}, childAlignment = {x = .Center, y = .Center}}}) {
+			atlas_pill_btn(clay.ID("atlas_inb_more"), fmt.tprintf("Show more (%d remaining)", rem), {what = .Inbox_Show_More})
+		}
 	}
 
 	// 2. Pending Instruction Rules
@@ -2764,7 +2822,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	}
 	shown_pol := 0
 	for p, i in atlas_page.policies {
-		if !atlas_tab_scope_matches(p.scope_projects, "pi", p.scope_models) do continue
+		if !p.matches_tab_scope do continue
 		if !atlas_search_matches(q, p.id, p.kind, atlas_policy_title(p.kind), p.scope_projects, "pi", p.scope_models, p.why) do continue
 		atlas_policy_card(p, i, w)
 		shown_pol += 1
@@ -2778,7 +2836,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	clay.Text("Skills", txt(th.text, WEIGHT_BOLD))
 	shown_sk := 0
 	for sk, i in atlas_page.skills {
-		if !atlas_tab_scope_matches(sk.scope_projects, sk.scope_harnesses, sk.scope_models) do continue
+		if !sk.matches_tab_scope do continue
 		if !atlas_search_matches(q, sk.name, sk.description, sk.status, sk.scope_projects, sk.scope_harnesses, sk.scope_models) do continue
 		atlas_skill_card(sk, i, w, "sr")
 		shown_sk += 1
@@ -2801,10 +2859,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 
 	shown_rules := 0
 	for tr, i in atlas_page.tracked_rules {
-		if sf.active && tr.target_kind == "project" {
-			proj_dir := tr.target_file != "" ? filepath.dir(tr.target_file) : ""
-			if !atlas_tab_scope_matches(proj_dir, "", "") do continue
-		}
+		if !tr.matches_tab_scope do continue
 		if !atlas_search_matches(q, tr.rule_id, tr.target_kind, tr.rel_key, tr.target_file, tr.summary, tr.status) do continue
 		shown_rules += 1
 		cap_n := tr.target_kind == "project" ? 200 : 150
@@ -2920,9 +2975,27 @@ atlas_tab_mods :: proc(w: f32) {
 // ---- Tab 6: Jobs ----
 
 @(private = "file")
+atlas_jobs_sync_ids :: proc() {
+	if atlas_page.jobs_arena_init && len(atlas_page.job_ids) == len(state.jobs) {
+		same := true
+		for j, i in state.jobs {
+			if atlas_page.job_ids[i] != j.id {
+				same = false
+				break
+			}
+		}
+		if same do return
+	}
+	ja := atlas_jobs_reset_arena()
+	for j in state.jobs {
+		append(&atlas_page.job_ids, strings.clone(j.id, ja))
+	}
+}
+
+@(private = "file")
 atlas_tab_jobs :: proc(w: f32) {
 	th := theme()
-	ja := atlas_jobs_reset_arena()
+	atlas_jobs_sync_ids()
 	ov := &atlas_page.overview
 
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -2935,7 +3008,6 @@ atlas_tab_jobs :: proc(w: f32) {
 		return
 	}
 	for j, i in state.jobs {
-		append(&atlas_page.job_ids, strings.clone(j.id, ja))
 		is_curator := j.id == "atlas-weekly-curator"
 		if clay.UI(clay.ID("atlas_job", u32(i)))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
@@ -3242,7 +3314,9 @@ atlas_page_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("atlas_inb_res_mods")) do return Hit_Atlas{what = .Resume_Mods}
 		if clay.PointerOver(clay.ID("atlas_inb_enable")) do return Hit_Atlas{what = .Atlas_Learns}
 		if clay.PointerOver(clay.ID("atlas_inb_review")) do return Hit_Atlas{what = .Review_Run}
-		for i in 0 ..< len(atlas_page.proposals) {
+		if clay.PointerOver(clay.ID("atlas_inb_more")) do return Hit_Atlas{what = .Inbox_Show_More}
+		vis_props := min(len(atlas_page.proposals), max(ATLAS_INBOX_PAGE_SIZE, atlas_page.inbox_visible_limit))
+		for i in 0 ..< vis_props {
 			if clay.PointerOver(clay.ID("atlas_prop_ok", u32(i))) do return Hit_Atlas{what = .Proposal_Approve, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop_dismiss", u32(i))) do return Hit_Atlas{what = .Proposal_Dismiss_Once, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop_no", u32(i))) do return Hit_Atlas{what = .Proposal_Dismiss, idx = i}
@@ -3388,11 +3462,10 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		if atlas_page.tab != .Chat {
 			if state.focus_widget == "agent_input" do ui_do(core.Set_Focus{""})
 		}
-		if atlas_page.tab != .Chat && atlas_page.tab != .Memory {
-			atlas_refresh_all()
-		} else {
-			atlas_overview_refresh()
+		if atlas_page.tab == .Inbox {
+			atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
 		}
+		atlas_refresh_tab(atlas_page.tab)
 	case .File_Tab:
 		if h.idx >= 0 && h.idx < len(atlas_page.file_tabs) {
 			if atlas_page.active_file < 0 do atlas_page.prev_tab = atlas_page.tab
@@ -3555,6 +3628,9 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			atlas_inbox_set_selected(h.idx)
 			_ = atlas_inbox_triage("dismiss")
 		}
+	case .Inbox_Show_More:
+		atlas_page.inbox_visible_limit = max(ATLAS_INBOX_PAGE_SIZE, atlas_page.inbox_visible_limit) + ATLAS_INBOX_PAGE_SIZE
+		app.redraw = true
 	case .Policy_Toggle:
 		if h.idx >= 0 && h.idx < len(atlas_page.policies) {
 			p := atlas_page.policies[h.idx]

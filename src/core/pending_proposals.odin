@@ -18,16 +18,21 @@ import "core:crypto/sha2"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
 
 // ---- commands ----
 
-Proposal_List :: struct {}
+Proposal_List :: struct {
+	brief: bool `cmd:"omit"`,
+	limit: int  `cmd:"omit,nonneg,max=200"`,
+}
 
 Proposal_Approve :: struct {
 	id:              string,
@@ -87,9 +92,106 @@ Pending_Proposal :: struct {
 }
 
 @(private = "file")
+Pending_Proposals_Cache :: struct {
+	valid:      bool,
+	arena_init: bool,
+	arena:      virtual.Arena,
+	path:       string,
+	exists:     bool,
+	mtime_sec:  i64,
+	mtime_nsec: i64,
+	size:       i64,
+	entries:    [dynamic]Pending_Proposal,
+}
+
+@(private = "file")
 pending_proposals_mu: sync.Mutex
 @(private = "file")
 pending_proposals_count_cached: int
+@(private = "file")
+pending_proposals_cache: Pending_Proposals_Cache
+@(private = "file")
+pending_proposals_disk_reads: int // test-observable counter
+@(private = "file")
+pending_proposals_disk_writes: int // test-observable counter
+
+@(private = "package")
+pending_proposals_io_counts_for_test :: proc() -> (reads, writes: int) {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	return pending_proposals_disk_reads, pending_proposals_disk_writes
+}
+
+@(private = "package")
+pending_proposals_reset_cache_for_test :: proc() {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	pending_proposals_cache.valid = false
+	pending_proposals_disk_reads = 0
+	pending_proposals_disk_writes = 0
+}
+
+@(private = "file")
+pending_proposals_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec, mtime_nsec, size: i64) {
+	if path == "" do return false, false, 0, 0, 0
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
+		return false, false, 0, 0, 0
+	}
+	return true, posix.S_ISLNK(st.st_mode), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
+}
+
+@(private = "file")
+pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pending_Proposal {
+	out := p
+	out.id = strings.clone(p.id, a)
+	out.kind = strings.clone(p.kind, a)
+	out.signature = strings.clone(p.signature, a)
+	out.scope_key = strings.clone(p.scope_key, a)
+	out.scope_projects = strings.clone(p.scope_projects, a)
+	out.scope_harnesses = strings.clone(p.scope_harnesses, a)
+	out.scope_models = strings.clone(p.scope_models, a)
+	out.session_id = strings.clone(p.session_id, a)
+	out.project_tag = strings.clone(p.project_tag, a)
+	out.summary = strings.clone(p.summary, a)
+	out.why = strings.clone(p.why, a)
+	out.mem_text = strings.clone(p.mem_text, a)
+	out.mem_kind = strings.clone(p.mem_kind, a)
+	out.mem_target = strings.clone(p.mem_target, a)
+	out.supersedes_id = strings.clone(p.supersedes_id, a)
+	out.suggested_scope = strings.clone(p.suggested_scope, a)
+	out.seen_session_ids = strings.clone(p.seen_session_ids, a)
+	out.similar_to = strings.clone(p.similar_to, a)
+	out.conflict_note = strings.clone(p.conflict_note, a)
+	out.skill_name = strings.clone(p.skill_name, a)
+	out.skill_description = strings.clone(p.skill_description, a)
+	out.skill_body = strings.clone(p.skill_body, a)
+	out.skill_evidence = strings.clone(p.skill_evidence, a)
+	out.policy_kind = strings.clone(p.policy_kind, a)
+	out.check_summary = strings.clone(p.check_summary, a)
+	return out
+}
+
+@(private = "file")
+pending_proposals_cache_store_locked :: proc(path: string, exists: bool, mtime_sec, mtime_nsec, size: i64, src: []Pending_Proposal) {
+	if !pending_proposals_cache.arena_init {
+		_ = virtual.arena_init_growing(&pending_proposals_cache.arena)
+		pending_proposals_cache.arena_init = true
+	} else {
+		virtual.arena_free_all(&pending_proposals_cache.arena)
+	}
+	ca := virtual.arena_allocator(&pending_proposals_cache.arena)
+	pending_proposals_cache.path = strings.clone(path, ca)
+	pending_proposals_cache.exists = exists
+	pending_proposals_cache.mtime_sec = mtime_sec
+	pending_proposals_cache.mtime_nsec = mtime_nsec
+	pending_proposals_cache.size = size
+	pending_proposals_cache.entries = make([dynamic]Pending_Proposal, 0, len(src), ca)
+	for p in src {
+		append(&pending_proposals_cache.entries, pending_proposal_clone(p, ca))
+	}
+	pending_proposals_cache.valid = true
+}
 
 // Fast in-memory count of pending review proposals (ZERO disk I/O — safe for core_tick).
 pending_proposals_count_fast :: proc() -> int {
@@ -240,10 +342,27 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 	path := pending_proposals_path(context.temp_allocator)
 	if path == "" do return entries, "metrics directory unavailable"
 
+	ex, is_sym, mms, mmn, sz := pending_proposals_stat_sig(path)
+	if !is_sym &&
+	   pending_proposals_cache.valid &&
+	   pending_proposals_cache.path == path &&
+	   pending_proposals_cache.exists == ex &&
+	   pending_proposals_cache.mtime_sec == mms &&
+	   pending_proposals_cache.mtime_nsec == mmn &&
+	   pending_proposals_cache.size == sz {
+		for p in pending_proposals_cache.entries {
+			append(&entries, pending_proposal_clone(p, allocator))
+		}
+		pending_proposals_count_cached = len(entries)
+		return entries, ""
+	}
+
+	pending_proposals_disk_reads += 1
 	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
 	if rerr != "" do return entries, rerr
 	if !exists || strings.trim_space(raw) == "" {
 		pending_proposals_count_cached = 0
+		pending_proposals_cache_store_locked(path, ex, mms, mmn, sz, entries[:])
 		return entries, ""
 	}
 	if len(raw) > PENDING_PROPOSALS_MAX_BYTES do return entries, "pending-proposals.json exceeds max size"
@@ -329,6 +448,7 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 		})
 	}
 	pending_proposals_count_cached = len(entries)
+	pending_proposals_cache_store_locked(path, ex, mms, mmn, sz, entries[:])
 	return entries, ""
 }
 
@@ -382,9 +502,15 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
 	}
 	strings.write_string(&b, "]}\n")
-	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
+	dest := fmt.tprintf("%s/%s", real_dir, filepath.base(path))
+	wok, werr := memory_write_atomic(real_dir, dest, strings.to_string(b))
 	if wok {
+		pending_proposals_disk_writes += 1
 		pending_proposals_count_cached = kept
+		ex, _, mms, mmn, sz := pending_proposals_stat_sig(path)
+		pending_proposals_cache_store_locked(path, ex, mms, mmn, sz, entries[start:])
+	} else {
+		pending_proposals_cache.valid = false
 	}
 	return wok, werr
 }
@@ -411,6 +537,81 @@ proposal_seen_session_add :: proc(csv, sid: string, allocator := context.temp_al
 	return strings.join(ids[:], ",", allocator), true
 }
 
+Pending_Proposal_Stage_Result :: struct {
+	id:              string,
+	already_pending: bool,
+	err:             string,
+}
+
+@(private = "file")
+pending_proposals_stage_one_locked :: proc(
+	entries: ^[dynamic]Pending_Proposal,
+	p: Pending_Proposal,
+	allocator := context.temp_allocator,
+) -> (staged_id: string, already_pending: bool, dirty: bool, err: string) {
+	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" {
+		return "", false, false, "invalid proposal kind"
+	}
+	if p.signature == "" {
+		return "", false, false, "proposal signature is required"
+	}
+
+	for &existing in entries^ {
+		if existing.signature == p.signature && existing.kind == p.kind && existing.scope_key == p.scope_key {
+			if p.kind == "memory" && p.session_id != "" {
+				base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
+				if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
+					if existing.seen_sessions <= 0 do existing.seen_sessions = 1
+					existing.seen_sessions += 1
+					existing.seen_session_ids = next_ids
+					dirty = true
+				}
+			}
+			return strings.clone(existing.id, allocator), true, dirty, ""
+		}
+	}
+
+	// Consolidate same-surface, same-scope, same-polarity near-duplicate pending memory proposals
+	// (shared >= 3 meaningful body tokens AND Jaccard >= 0.55), incrementing seen_sessions only
+	// for distinct session_ids instead of creating a duplicate card.
+	if p.kind == "memory" && strings.trim_space(p.mem_text) != "" {
+		p_pol, p_tokens := review_extract_polarity_and_tokens(p.mem_text, context.temp_allocator)
+		if len(p_tokens) >= 3 {
+			for &existing in entries^ {
+				if existing.kind != "memory" || existing.scope_key != p.scope_key || strings.trim_space(existing.mem_text) == "" do continue
+				e_pol, e_tokens := review_extract_polarity_and_tokens(existing.mem_text, context.temp_allocator)
+				if p_pol != e_pol do continue
+				shared, jacc := rule_token_overlap(p_tokens, e_tokens)
+				if shared >= 3 && jacc >= 0.55 {
+					if p.session_id != "" {
+						base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
+						if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
+							if existing.seen_sessions <= 0 do existing.seen_sessions = 1
+							existing.seen_sessions += 1
+							existing.seen_session_ids = next_ids
+							dirty = true
+						}
+					} else {
+						if existing.seen_sessions <= 0 do existing.seen_sessions = 1
+						existing.seen_sessions += 1
+						dirty = true
+					}
+					return strings.clone(existing.id, allocator), true, dirty, ""
+				}
+			}
+		}
+	}
+
+	np := p
+	if np.id == "" do np.id = pending_proposal_gen_id(context.temp_allocator)
+	if np.created_ts <= 0 do np.created_ts = time.time_to_unix(time.now())
+	if np.seen_sessions <= 0 do np.seen_sessions = 1
+	if np.seen_session_ids == "" && np.session_id != "" do np.seen_session_ids = np.session_id
+	if np.kind == "memory" && np.mem_target == "" do np.mem_target = "recall"
+	append(entries, np)
+	return strings.clone(np.id, allocator), false, true, ""
+}
+
 // Stages a review proposal into pending-proposals.json (deduping by signature + kind + scope_key).
 // Updates the in-memory cached count and syncs state.atlas_pending.
 pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_allocator) -> (staged_id: string, already_pending: bool, err: string) {
@@ -428,80 +629,56 @@ pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_a
 		return "", false, lerr
 	}
 
-	for &existing in entries {
-		if existing.signature == p.signature && existing.kind == p.kind && existing.scope_key == p.scope_key {
-			if p.kind == "memory" && p.session_id != "" {
-				base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
-				if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
-					if existing.seen_sessions <= 0 do existing.seen_sessions = 1
-					existing.seen_sessions += 1
-					existing.seen_session_ids = next_ids
-					if wok, werr := pending_proposals_save_locked(entries[:]); !wok {
-						sync.unlock(&pending_proposals_mu)
-						return "", false, werr
-					}
-				}
-			}
-			id_copy := strings.clone(existing.id, allocator)
-			sync.unlock(&pending_proposals_mu)
-			return id_copy, true, ""
-		}
+	id, already, dirty, serr := pending_proposals_stage_one_locked(&entries, p, allocator)
+	if serr != "" {
+		sync.unlock(&pending_proposals_mu)
+		return "", false, serr
 	}
-
-	// Consolidate same-surface, same-scope, same-polarity near-duplicate pending memory proposals
-	// (shared >= 3 meaningful body tokens AND Jaccard >= 0.55), incrementing seen_sessions only
-	// for distinct session_ids instead of creating a duplicate card.
-	if p.kind == "memory" && strings.trim_space(p.mem_text) != "" {
-		p_pol, p_tokens := review_extract_polarity_and_tokens(p.mem_text, context.temp_allocator)
-		if len(p_tokens) >= 3 {
-			for &existing in entries {
-				if existing.kind != "memory" || existing.scope_key != p.scope_key || strings.trim_space(existing.mem_text) == "" do continue
-				e_pol, e_tokens := review_extract_polarity_and_tokens(existing.mem_text, context.temp_allocator)
-				if p_pol != e_pol do continue
-				shared, jacc := rule_token_overlap(p_tokens, e_tokens)
-				if shared >= 3 && jacc >= 0.55 {
-					should_save := false
-					if p.session_id != "" {
-						base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
-						if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
-							if existing.seen_sessions <= 0 do existing.seen_sessions = 1
-							existing.seen_sessions += 1
-							existing.seen_session_ids = next_ids
-							should_save = true
-						}
-					} else {
-						if existing.seen_sessions <= 0 do existing.seen_sessions = 1
-						existing.seen_sessions += 1
-						should_save = true
-					}
-					id_copy := strings.clone(existing.id, allocator)
-					if should_save {
-						wok, werr := pending_proposals_save_locked(entries[:])
-						sync.unlock(&pending_proposals_mu)
-						if !wok do return "", false, werr
-						return id_copy, true, ""
-					}
-					sync.unlock(&pending_proposals_mu)
-					return id_copy, true, ""
-				}
-			}
-		}
+	if dirty {
+		wok, werr := pending_proposals_save_locked(entries[:])
+		sync.unlock(&pending_proposals_mu)
+		if !wok do return "", false, werr
+		if !already do atlas_live_state_sync()
+		return id, already, ""
 	}
-
-	np := p
-	if np.id == "" do np.id = pending_proposal_gen_id(context.temp_allocator)
-	if np.created_ts <= 0 do np.created_ts = time.time_to_unix(time.now())
-	if np.seen_sessions <= 0 do np.seen_sessions = 1
-	if np.seen_session_ids == "" && np.session_id != "" do np.seen_session_ids = np.session_id
-	if np.kind == "memory" && np.mem_target == "" do np.mem_target = "recall"
-	append(&entries, np)
-
-	wok, werr := pending_proposals_save_locked(entries[:])
 	sync.unlock(&pending_proposals_mu)
-	if !wok do return "", false, werr
+	return id, already, ""
+}
 
-	atlas_live_state_sync()
-	return strings.clone(np.id, allocator), false, ""
+// Stages N review proposals in a single load + single atomic write (zero N-write amplification).
+pending_proposals_stage_batch :: proc(proposals: []Pending_Proposal, allocator := context.temp_allocator) -> (results: []Pending_Proposal_Stage_Result, err: string) {
+	out := make([]Pending_Proposal_Stage_Result, len(proposals), allocator)
+	if len(proposals) == 0 do return out, ""
+
+	sync.lock(&pending_proposals_mu)
+	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
+	if lerr != "" {
+		sync.unlock(&pending_proposals_mu)
+		return nil, lerr
+	}
+
+	any_dirty := false
+	any_new := false
+	for p, i in proposals {
+		id, already, dirty, serr := pending_proposals_stage_one_locked(&entries, p, allocator)
+		out[i] = Pending_Proposal_Stage_Result{
+			id              = id,
+			already_pending = already,
+			err             = serr != "" ? strings.clone(serr, allocator) : "",
+		}
+		if dirty do any_dirty = true
+		if serr == "" && !already do any_new = true
+	}
+
+	if any_dirty {
+		wok, werr := pending_proposals_save_locked(entries[:])
+		sync.unlock(&pending_proposals_mu)
+		if !wok do return nil, werr
+		if any_new do atlas_live_state_sync()
+		return out, ""
+	}
+	sync.unlock(&pending_proposals_mu)
+	return out, ""
 }
 
 // ---- presentation helpers for proposal_list ----
@@ -741,10 +918,13 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 	// Read USER.md / MEMORY.md ONCE under memory_write_mu for all proposals.
 	mem_snap := memory_loaded_snapshot_read(context.temp_allocator)
 
+	max_out := c.limit > 0 ? min(c.limit, PENDING_PROPOSALS_MAX_ENTRIES) : PENDING_PROPOSALS_MAX_ENTRIES
+
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"count":%d,"proposals":[`, len(entries))
 	written := 0
 	#reverse for p in entries {
+		if written >= max_out do break
 		if written > 0 do strings.write_byte(&b, ',')
 		written += 1
 		pres := proposal_compute_presentation(p, &mem_snap)
@@ -786,7 +966,9 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 		} else if p.kind == "skill" {
 			strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
 			strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
-			strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
+			if !c.brief {
+				strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
+			}
 			strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
 		} else if p.kind == "policy" {
 			strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)

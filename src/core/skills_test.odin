@@ -1386,3 +1386,98 @@ memory_recall_queries_curated_fts_only_never_transcripts :: proc(t: ^testing.T) 
 	d_rec_cur := sk_parse_data(t, run_command(Memory_Recall{prompt = "xylophone_curated_only_992", limit = 5}, agent_caller))
 	testing.expect(t, strings.contains(sk_str(d_rec_cur, "context"), "xylophone_curated_only_992"), sk_str(d_rec_cur, "context"))
 }
+
+@(test)
+skills_snapshot_warm_zero_reopen_body_hash_and_invalidation :: proc(t: ^testing.T) {
+	env := sk_env_begin(t, "snap-cache")
+	defer sk_env_end(&env)
+
+	ui_caller := Caller{kind = .UI}
+	agent_caller := Caller{kind = .Panel, tab_id = 1}
+
+	r_add := run_command(Skill_Write{
+		op          = "add",
+		name        = "snap-cache-skill",
+		description = "Verify warm snapshot caching",
+		body        = SK_GOOD_BODY,
+	}, agent_caller)
+	testing.expectf(t, r_add.ok, "add skill: %s", r_add.error)
+
+	skills_snapshot_reset_for_test()
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 0)
+
+	// 1. First read populates warm snapshot (1 disk scan) and computes SHA-256 body_hash.
+	recs1, err1 := skills_list_records(context.temp_allocator)
+	testing.expect_value(t, err1, "")
+	testing.expect_value(t, len(recs1), 1)
+	testing.expect_value(t, len(recs1[0].body_hash), 64)
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 1)
+
+	// 2. Subsequent reads across skill_list, skill_draft_count, memory_recall, and review_build_inventory
+	//    serve from the warm snapshot with 0 additional disk scans / file opens!
+	r_ls := run_command(Skill_List{}, ui_caller)
+	testing.expect(t, r_ls.ok, r_ls.error)
+	testing.expect_value(t, skill_draft_count(), 1)
+	_ = review_build_inventory(context.temp_allocator)
+	r_rec := run_command(Memory_Recall{prompt = "verify warm snapshot caching", limit = 3}, agent_caller)
+	testing.expect(t, r_rec.ok, r_rec.error)
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 1)
+
+	// 3. skill_record_use invalidates snapshot so next read reflects updated usage_count.
+	r_use := run_command(Skill_Record_Use{name = "snap-cache-skill", trigger = "agent", harness = "pi"}, agent_caller)
+	testing.expectf(t, r_use.ok, "record_use: %s", r_use.error)
+	recs2, _ := skills_list_records(context.temp_allocator)
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 2)
+	testing.expect_value(t, recs2[0].meta.usage_count, 1)
+
+	// 4. skill_graduate invalidates snapshot so next read reflects active status.
+	r_grad := run_command(Skill_Graduate{name = "snap-cache-skill", expected_version = 1}, ui_caller)
+	testing.expectf(t, r_grad.ok, "graduate: %s", r_grad.error)
+	// Note: skill_graduate calls skills_sync_harnesses_locked which warms the snapshot; next read is still warm!
+	scans_after_grad := skills_snapshot_disk_scans_for_test()
+	testing.expect_value(t, skill_draft_count(), 0)
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), scans_after_grad)
+	recs3, _ := skills_list_records(context.temp_allocator)
+	testing.expect_value(t, recs3[0].effective_status, "active")
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), scans_after_grad)
+}
+
+@(test)
+skills_snapshot_detects_external_fix_to_missing_or_malformed_skill_md :: proc(t: ^testing.T) {
+	env := sk_env_begin(t, "snap-missing-fix")
+	defer sk_env_end(&env)
+
+	// 1. Create skills/foo/ with NO SKILL.md yet, and scan -> caches the miss.
+	foo_dir := fmt.tprintf("%s/skills/foo", env.notes)
+	os.make_directory_all(foo_dir)
+	skills_snapshot_reset_for_test()
+
+	recs0, err0 := skills_scan_all(context.temp_allocator)
+	testing.expect_value(t, err0, "")
+	testing.expect_value(t, len(recs0), 0)
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 1)
+
+	// 2. Write a malformed SKILL.md externally and expire the recheck window -> cache detects exists=false->true and rescans.
+	foo_md := fmt.tprintf("%s/SKILL.md", foo_dir)
+	_ = os.write_entire_file(foo_md, transmute([]u8)string("not valid frontmatter yet"))
+	skills_snapshot_expire_recheck_for_test()
+
+	recs1, err1 := skills_scan_all(context.temp_allocator)
+	testing.expect_value(t, err1, "")
+	testing.expect_value(t, len(recs1), 0)
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 2)
+
+	// 3. Fix SKILL.md externally with valid frontmatter (changing size/mtime) and expire recheck window -> cache detects fix and returns `foo`!
+	valid_md := "---\nname: foo\ndescription: Externally fixed skill\nstatus: active\n---\n\n1. Run `true` and verify exit 0.\n2. Check output.\n\n## Error Recovery\n- Retry once.\n"
+	_ = os.write_entire_file(foo_md, transmute([]u8)valid_md)
+	skills_snapshot_expire_recheck_for_test()
+
+	recs2, err2 := skills_scan_all(context.temp_allocator)
+	testing.expect_value(t, err2, "")
+	testing.expect_value(t, len(recs2), 1)
+	if len(recs2) == 1 {
+		testing.expect_value(t, recs2[0].meta.name, "foo")
+		testing.expect_value(t, recs2[0].meta.description, "Externally fixed skill")
+	}
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 3)
+}

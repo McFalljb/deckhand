@@ -288,7 +288,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   const loadProposals = async () => {
     setPropLoading(true);
     const [r, ov] = await Promise.all([
-      app.run({ type: "proposal_list" }),
+      app.run({ type: "proposal_list", brief: true }),
       app.run({ type: "atlas_overview" }),
     ]);
     setPropLoading(false);

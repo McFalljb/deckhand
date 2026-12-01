@@ -26,6 +26,74 @@ const CORE_MEMORY_TIMEOUT_MS = 10_000;
 
 const FENCE_START = "<<<MEMORY_DATA_START>>>";
 const FENCE_END = "<<<MEMORY_DATA_END>>>";
+const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const DECKHAND_MANAGED_HARNESS_RE = /[\\/](?:Application Support[\\/]Deckhand|\.local[\\/]share[\\/]deckhand)[\\/]harness-skills[\\/](?:(?:pi|claude|codex)[\\/])?([a-z0-9][a-z0-9_-]{0,63})[\\/]SKILL\.md$/;
+const DECKHAND_MANAGED_SKILLS_RE = /[\\/](?:Application Support[\\/]Deckhand|\.local[\\/]share[\\/]deckhand)[\\/](?:notes[\\/])?skills[\\/]([a-z0-9][a-z0-9_-]{0,63})[\\/]SKILL\.md$/;
+const MAX_RECORDED_SKILLS_PER_SESSION = 64;
+
+function extractSkillSlugUnderRoot(rootDir: string, candidatePath: string, allowHarnessSubdir: boolean): string | undefined {
+	if (!rootDir) return undefined;
+	const resolvedRoot = path.resolve(rootDir);
+	const resolvedCand = path.resolve(candidatePath);
+	const rel = path.relative(resolvedRoot, resolvedCand);
+	if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+	const parts = rel.split(path.sep);
+	if (!allowHarnessSubdir) {
+		if (parts.length === 3 && parts[0] === "skills" && parts[2] === "SKILL.md" && SKILL_SLUG_RE.test(parts[1])) {
+			return parts[1];
+		}
+		return undefined;
+	}
+	if (parts[0] !== "harness-skills" || parts[parts.length - 1] !== "SKILL.md") return undefined;
+	if (parts.length === 3 && SKILL_SLUG_RE.test(parts[1])) return parts[1];
+	if (parts.length === 4 && (parts[1] === "pi" || parts[1] === "claude" || parts[1] === "codex") && SKILL_SLUG_RE.test(parts[2])) {
+		return parts[2];
+	}
+	return undefined;
+}
+
+function extractSkillSlugFromReadArgs(toolName: string, args: unknown): string | undefined {
+	const t = toolName.toLowerCase();
+	if (t !== "read" && t !== "read_file" && t !== "memory_read") return undefined;
+	if (!args || typeof args !== "object") return undefined;
+	const a = args as Record<string, unknown>;
+	const rawPath = typeof a.path === "string"
+		? a.path
+		: typeof a.file_path === "string"
+			? a.file_path
+			: typeof a.filePath === "string"
+				? a.filePath
+				: "";
+	const trimmed = rawPath.trim();
+	if (!trimmed) return undefined;
+
+	const notesRoot = process.env.PI_KIT_NOTES_DIR?.trim() || "";
+	if (t === "memory_read") {
+		if (!path.isAbsolute(trimmed)) {
+			const parts = trimmed.replaceAll("\\", "/").replace(/^\.?\//, "").split("/");
+			if (parts.length === 3 && parts[0] === "skills" && parts[2] === "SKILL.md" && SKILL_SLUG_RE.test(parts[1])) {
+				return parts[1];
+			}
+		}
+		return notesRoot ? extractSkillSlugUnderRoot(notesRoot, trimmed, false) : undefined;
+	}
+
+	if (notesRoot) {
+		const slug = extractSkillSlugUnderRoot(notesRoot, trimmed, false);
+		if (slug) return slug;
+	}
+	const socketPath = process.env.DECKHAND_SOCKET?.trim() || "";
+	if (socketPath && path.basename(path.dirname(socketPath)) === "run") {
+		const dataDir = path.dirname(path.dirname(socketPath));
+		const slug = extractSkillSlugUnderRoot(dataDir, trimmed, true);
+		if (slug) return slug;
+	}
+	const hm = DECKHAND_MANAGED_HARNESS_RE.exec(trimmed);
+	if (hm) return hm[1];
+	const sm = DECKHAND_MANAGED_SKILLS_RE.exec(trimmed);
+	if (sm) return sm[1];
+	return undefined;
+}
 
 function sanitizeTitleForFence(title: unknown): string {
 	if (typeof title !== "string") return "";
@@ -99,6 +167,9 @@ export default function memory(pi: ExtensionAPI) {
 	let snapshotFromCore = false;
 	let snapshotPromise: Promise<string | undefined> | undefined;
 	const policyTracker = createRuntimePolicyTracker();
+	const recordedSkillsThisSession = new Set<string>();
+	const inFlightSkills = new Set<string>();
+	let skillSessionGen = 0;
 	let policiesRefreshInFlight = false;
 	let policiesFailCooldownUntil = 0;
 	let control = false;
@@ -622,6 +693,9 @@ export default function memory(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		policyTracker.resetSession();
+		skillSessionGen += 1;
+		recordedSkillsThisSession.clear();
+		inFlightSkills.clear();
 		policiesFailCooldownUntil = 0;
 		if (hasCoreConnection()) {
 			void refreshActivePolicies(modelNameOf(ctx));
@@ -663,6 +737,31 @@ export default function memory(pi: ExtensionAPI) {
 		if (!toolName) return;
 		const args = event?.input !== undefined ? event.input : event?.args;
 		const isError = Boolean(event?.isError);
+		if (!isError && hasCoreConnection()) {
+			const slug = extractSkillSlugFromReadArgs(toolName, args);
+			if (
+				slug &&
+				!recordedSkillsThisSession.has(slug) &&
+				!inFlightSkills.has(slug) &&
+				recordedSkillsThisSession.size + inFlightSkills.size < MAX_RECORDED_SKILLS_PER_SESSION
+			) {
+				const gen = skillSessionGen;
+				inFlightSkills.add(slug);
+				void callCore({
+					type: "skill_record_use",
+					name: slug,
+					trigger: "agent",
+					harness: "pi",
+				}, 2000)
+					.then((r) => {
+						if (gen === skillSessionGen && r?.ok !== false) recordedSkillsThisSession.add(slug);
+					})
+					.catch(() => {})
+					.finally(() => {
+						if (gen === skillSessionGen) inFlightSkills.delete(slug);
+					});
+			}
+		}
 		const triggers = policyTracker.onToolResult(toolName, args, isError);
 		if (!triggers.length) return;
 		for (const t of triggers) {

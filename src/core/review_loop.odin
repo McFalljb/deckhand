@@ -31,6 +31,7 @@ import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
 import jg "../jsonguard"
+import sq "../sqlite"
 
 // ---- constants ----
 
@@ -894,11 +895,107 @@ review_known_transcript_roots :: proc(allocator := context.temp_allocator) -> []
 	return roots[:]
 }
 
+// Snapshotted core-thread project label entry (avoids cross-thread reads of state.projects).
+@(private = "file")
+Review_Project_Label_Entry :: struct {
+	cwd:      string,
+	real_cwd: string,
+	name:     string,
+	label:    string,
+}
+
+// Snapshotted core-thread inputs for running review_build_digest off the core thread.
+@(private = "package")
+Review_Digest_Env :: struct {
+	known_transcript_roots: []string,
+	cred_ids:               []Cred_Id,
+	project_labels:         []Review_Project_Label_Entry,
+	mem_dir:                string,
+	db_path:                string,
+	max_transcript_bytes:   i64,
+	oversized_header_bytes: i64,
+	oversized_tail_bytes:   i64,
+	from_worker:            bool,
+}
+
+@(private = "package")
+review_digest_env_capture :: proc(allocator := context.temp_allocator) -> Review_Digest_Env {
+	roots := review_known_transcript_roots(allocator)
+	raw_cids := credential_ids()
+	cids := make([]Cred_Id, len(raw_cids), allocator)
+	copy(cids, raw_cids)
+	plabels := make([]Review_Project_Label_Entry, len(state.projects), allocator)
+	for p, i in state.projects {
+		rp := fs_real(p.cwd)
+		plabels[i] = Review_Project_Label_Entry{
+			cwd      = strings.clone(p.cwd, allocator),
+			real_cwd = rp != "" ? strings.clone(rp, allocator) : "",
+			name     = strings.clone(p.name, allocator),
+			label    = strings.clone(p.label, allocator),
+		}
+	}
+	return Review_Digest_Env{
+		known_transcript_roots = roots,
+		cred_ids               = cids,
+		project_labels         = plabels,
+		mem_dir                = strings.clone(memory_store_dir(context.temp_allocator), allocator),
+		db_path                = strings.clone(memory_db_path(context.temp_allocator), allocator),
+		max_transcript_bytes   = memory_max_transcript_bytes,
+		oversized_header_bytes = review_oversized_header_bytes,
+		oversized_tail_bytes   = review_oversized_tail_bytes,
+		from_worker            = false,
+	}
+}
+
+@(private = "file")
+review_digest_env_free :: proc(env: ^Review_Digest_Env, alloc: runtime.Allocator) {
+	for r in env.known_transcript_roots do delete(r, alloc)
+	delete(env.known_transcript_roots, alloc)
+	delete(env.cred_ids, alloc)
+	for pl in env.project_labels {
+		delete(pl.cwd, alloc)
+		delete(pl.real_cwd, alloc)
+		delete(pl.name, alloc)
+		delete(pl.label, alloc)
+	}
+	delete(env.project_labels, alloc)
+	delete(env.mem_dir, alloc)
+	delete(env.db_path, alloc)
+	env^ = {}
+}
+
+// Worker-safe equivalent of memory_project_label() using only the snapshotted env.project_labels.
+@(private = "file")
+review_project_label_from_env :: proc(project_path: string, env: Review_Digest_Env) -> string {
+	if project_path == "" do return ""
+	raw := ""
+	for p in env.project_labels {
+		if p.cwd == project_path || (p.real_cwd != "" && p.real_cwd == project_path) {
+			if p.name != "" {
+				raw = p.name
+				break
+			}
+			if p.label != "" {
+				raw = p.label
+				break
+			}
+		}
+	}
+	if raw == "" do raw = filepath.base(project_path)
+	return memory_sanitize_title(raw)
+}
+
 // Opens and reads a transcript file safely (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, S_ISREG,
 // size bound, credential refusal, and canonical fd_real_path containment inside Deckhand's
 // known transcript roots).
 @(private = "package")
 review_read_transcript_contained :: proc(transcript_path: string, allocator := context.temp_allocator) -> (data: []u8, real_path: string, err: string) {
+	env := review_digest_env_capture(context.temp_allocator)
+	return review_read_transcript_contained_with_env(transcript_path, env, allocator)
+}
+
+@(private = "file")
+review_read_transcript_contained_with_env :: proc(transcript_path: string, env: Review_Digest_Env, allocator := context.temp_allocator) -> (data: []u8, real_path: string, err: string) {
 	if transcript_path == "" || !filepath.is_abs(transcript_path) {
 		return nil, "", "transcript_path must be an absolute path inside a configured transcript root"
 	}
@@ -925,15 +1022,14 @@ review_read_transcript_contained :: proc(transcript_path: string, allocator := c
 	if !strings.has_suffix(low_base, ".jsonl") {
 		return nil, "", "transcript_path must be a .jsonl transcript file"
 	}
-	for cid in credential_ids() {
+	for cid in env.cred_ids {
 		if cid.dev == u64(sb.st_dev) && cid.inode == u64(sb.st_ino) {
 			return nil, "", "cannot safely read transcript file (credential path refused)"
 		}
 	}
 
-	roots := review_known_transcript_roots(context.temp_allocator)
 	contained := false
-	for r in roots {
+	for r in env.known_transcript_roots {
 		if within(real, r) {
 			contained = true
 			break
@@ -964,7 +1060,7 @@ review_read_transcript_contained :: proc(transcript_path: string, allocator := c
 	}
 
 	file_size := i64(sb.st_size)
-	max_bytes := max(i64(0), memory_max_transcript_bytes)
+	max_bytes := max(i64(0), env.max_transcript_bytes)
 	if file_size <= max_bytes {
 		buf, rok := read_up_to(fd, max_bytes, allocator)
 		if !rok {
@@ -975,8 +1071,8 @@ review_read_transcript_contained :: proc(transcript_path: string, allocator := c
 
 	// Oversized transcript (> memory_max_transcript_bytes): preserve complete leading header lines
 	// (session metadata / cwd / harness detection) plus the clean-line-aligned recent tail.
-	header_cap := max(i64(0), review_oversized_header_bytes)
-	tail_cap := max(i64(0), review_oversized_tail_bytes)
+	header_cap := max(i64(0), env.oversized_header_bytes)
+	tail_cap := max(i64(0), env.oversized_tail_bytes)
 	total_cap := header_cap + tail_cap
 
 	header_raw, hok := read_up_to(fd, min(file_size, header_cap), context.temp_allocator)
@@ -1058,6 +1154,54 @@ review_detect_harness :: proc(data: string) -> string {
 	return "claude"
 }
 
+@(private = "file")
+review_digest_sync_count: int // test-observable counter of synchronous core-thread digest builds
+
+@(private = "package")
+review_digest_sync_count_for_test :: proc() -> int {
+	return review_digest_sync_count
+}
+
+@(private = "file")
+review_is_prior_stopword :: proc(tok: string) -> bool {
+	low := strings.to_lower(tok, context.temp_allocator)
+	switch low {
+	case "the", "and", "for", "that", "this", "with", "from", "into",
+	     "please", "use", "same", "have", "just", "your", "about", "what", "when", "make", "like":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+review_has_prior_transcript_match_in_db :: proc(db: ^sq.DB, query, exclude_path: string) -> bool {
+	if db == nil do return false
+	raw_tokens := memory_fts_tokens(query)
+	tokens := make([dynamic]string, 0, len(raw_tokens), context.temp_allocator)
+	for tok in raw_tokens {
+		if len(tok) < 3 || review_is_prior_stopword(tok) do continue
+		append(&tokens, tok)
+		if len(tokens) >= 6 do break
+	}
+	if len(tokens) < 3 do return false
+	fts_expr := memory_fts_expr(tokens[:], use_or = false)
+	if fts_expr == "" do return false
+
+	stmt, perr := sq.prepare_any(db, `
+		SELECT 1
+		FROM chunks_fts
+		JOIN chunks c ON c.rowid = chunks_fts.rowid
+		WHERE chunks_fts MATCH ?1 AND c.kind = 'transcript' AND c.source_path != ?2
+		LIMIT 1
+	`)
+	if perr != "" do return false
+	defer sq.finalize(stmt)
+
+	sq.bind_text(stmt, 1, fts_expr)
+	sq.bind_text(stmt, 2, exclude_path)
+	return sq.step(stmt) == sq.ROW
+}
+
 // Pure Odin deterministic digest builder (NO model).
 // Parses Claude Code, pi, or Codex JSONL transcripts with O_NOFOLLOW + size bounds,
 // extracts strictly bounded, redacted, data-fenced learning signals, and returns
@@ -1066,8 +1210,19 @@ review_build_digest :: proc(
 	session_id, harness, project_cwd, transcript_path: string,
 	alloc := context.temp_allocator,
 ) -> (d: Review_Digest_Data, err: string) {
+	review_digest_sync_count += 1
+	env := review_digest_env_capture(context.temp_allocator)
+	return review_build_digest_with_env(session_id, harness, project_cwd, transcript_path, env, alloc)
+}
+
+@(private = "package")
+review_build_digest_with_env :: proc(
+	session_id, harness, project_cwd, transcript_path: string,
+	env: Review_Digest_Env,
+	alloc := context.temp_allocator,
+) -> (d: Review_Digest_Data, err: string) {
 	d.session_id = strings.clone(papercut_sanitize_name(session_id), alloc)
-	d.project = strings.clone(memory_sanitize_tag(project_cwd != "" ? memory_project_label(project_cwd) : ""), alloc)
+	d.project = strings.clone(memory_sanitize_tag(project_cwd != "" ? review_project_label_from_env(project_cwd, env) : ""), alloc)
 	if project_cwd != "" && (strings.has_prefix(project_cwd, "/") || strings.has_prefix(project_cwd, "~/")) {
 		d.project_root = scope_canonical_project(project_cwd, alloc)
 	}
@@ -1079,7 +1234,7 @@ review_build_digest :: proc(
 
 	transcript_real := ""
 	if transcript_path != "" {
-		data, real_p, rerr := review_read_transcript_contained(transcript_path, context.temp_allocator)
+		data, real_p, rerr := review_read_transcript_contained_with_env(transcript_path, env, context.temp_allocator)
 		if rerr != "" {
 			return d, rerr
 		}
@@ -1171,7 +1326,7 @@ review_build_digest :: proc(
 			switch h {
 			case "claude":
 				if c, cok := o["cwd"].(json.String); cok {
-					if d.project == "" do d.project = strings.clone(memory_sanitize_tag(memory_project_label(string(c))), alloc)
+					if d.project == "" do d.project = strings.clone(memory_sanitize_tag(review_project_label_from_env(string(c), env)), alloc)
 					if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
 						d.project_root = scope_canonical_project(string(c), alloc)
 					}
@@ -1255,7 +1410,7 @@ review_build_digest :: proc(
 				switch typ {
 				case "session":
 					if c, cok := o["cwd"].(json.String); cok {
-						if d.project == "" do d.project = strings.clone(memory_sanitize_tag(memory_project_label(string(c))), alloc)
+						if d.project == "" do d.project = strings.clone(memory_sanitize_tag(review_project_label_from_env(string(c), env)), alloc)
 						if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
 							d.project_root = scope_canonical_project(string(c), alloc)
 						}
@@ -1351,7 +1506,7 @@ review_build_digest :: proc(
 				switch typ {
 				case "session_meta":
 					if c, cok := pl["cwd"].(json.String); cok {
-						if d.project == "" do d.project = strings.clone(memory_sanitize_tag(memory_project_label(string(c))), alloc)
+						if d.project == "" do d.project = strings.clone(memory_sanitize_tag(review_project_label_from_env(string(c), env)), alloc)
 						if d.project_root == "" && (strings.has_prefix(string(c), "/") || strings.has_prefix(string(c), "~/")) {
 							d.project_root = scope_canonical_project(string(c), alloc)
 						}
@@ -1423,24 +1578,32 @@ review_build_digest :: proc(
 			}
 		}
 
-		// 4. Repeated prompts across earlier sessions via FTS5 (max 5 prompts checked).
-		checked := 0
-		for up in all_user_prompts {
-			if checked >= 5 do break
-			if len(up) < 16 do continue
-			checked += 1
-			if memory_has_prior_transcript_match(up, transcript_real) {
-				review_append_unique(&d.repeated_prompts, fmt.aprintf("Repeated across prior session: %s", up, allocator = alloc))
+		// 4. Repeated prompts across earlier sessions via FTS5 (max 5 prompts checked; open DB at most once).
+		if env.db_path != "" && os.exists(env.db_path) {
+			db: ^sq.DB
+			checked := 0
+			for up in all_user_prompts {
+				if checked >= 5 do break
+				if len(up) < 16 do continue
+				checked += 1
+				if db == nil {
+					opened, oerr := memory_open_db(env.db_path, from_worker = env.from_worker)
+					if oerr != "" do break
+					db = opened
+				}
+				if review_has_prior_transcript_match_in_db(db, up, transcript_real) {
+					review_append_unique(&d.repeated_prompts, fmt.aprintf("Repeated across prior session: %s", up, allocator = alloc))
+				}
 			}
+			if db != nil do sq.close(db)
 		}
 	} else {
 		d.harness = strings.clone(strings.to_lower(strings.trim_space(harness), context.temp_allocator), alloc)
 	}
 
 	// 5. Session papercuts recorded for this session (or project when session_id is empty).
-	mem_dir := memory_store_dir()
-	if mem_dir != "" {
-		pcs := papercut_read_entries(mem_dir, "", "", context.temp_allocator)
+	if env.mem_dir != "" {
+		pcs := papercut_read_entries(env.mem_dir, "", "", context.temp_allocator)
 		for pc in pcs {
 			matched := false
 			if d.session_id != "" && pc.session_id == d.session_id {
@@ -1629,6 +1792,28 @@ review_budget_has_room :: proc(estimated_tokens: int) -> (ok: bool, used, budget
 	return true, used, budget, ""
 }
 
+// Worker-safe atomic budget check + reservation using a snapshotted budget_path and daily_budget.
+@(private = "file")
+review_budget_try_reserve_path :: proc(path: string, daily_budget, tokens: int, session_id: string) -> (ok: bool, err: string) {
+	if tokens <= 0 do return true, ""
+	sync.lock(&review_budget_mu)
+	defer sync.unlock(&review_budget_mu)
+	now := time.now()._nsec / 1_000_000_000
+	entries, lerr := review_budget_load(path, now, context.temp_allocator)
+	if lerr != "" do return false, lerr
+	used := 0
+	for e in entries do used += e.tokens
+	if used >= daily_budget || used + tokens > daily_budget {
+		return false, fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, daily_budget)
+	}
+	append(&entries, Review_Budget_Entry{
+		ts         = now,
+		tokens     = tokens,
+		session_id = papercut_sanitize_name(session_id),
+	})
+	return review_budget_save(path, entries[:])
+}
+
 // ---- circuit breaker (>30% weekly undo rate) ----
 
 Review_Circuit_Status :: struct {
@@ -1723,9 +1908,20 @@ Review_Async_Run :: struct {
 	th:               ^thread.Thread,
 	stop_requested:   bool,   // atomic
 	done:             bool,   // atomic: worker finished; core thread must harvest
+	// Off-core-thread digest + spawn inputs (heap-owned, snapshotted on core thread):
+	needs_digest:     bool,
+	raw_project_cwd:  string,
+	transcript_path:  string,
+	prompt_file:      string,
+	inventory:        string,
+	pi_path:          string,
+	budget_path:      string,
+	daily_budget:     int,
+	digest_env:       Review_Digest_Env,
+	worker_env_vars:  []string,
 	// Written by worker before setting done = true; read by core thread on harvest:
 	stdout_raw:       string, // heap-owned
-	final_status:     string, // static literal ("ok", "failed", "timeout", "stopped")
+	final_status:     string, // static literal ("ok", "skipped_empty", "failed", "timeout", "stopped")
 	exit_code:        int,
 	finished_ts:      i64,
 	timed_out:        bool,
@@ -1784,6 +1980,15 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	delete(r.session_model, alloc)
 	delete(r.model, alloc)
 	delete(r.allowed_tools, alloc)
+	delete(r.raw_project_cwd, alloc)
+	delete(r.transcript_path, alloc)
+	delete(r.prompt_file, alloc)
+	delete(r.inventory, alloc)
+	delete(r.pi_path, alloc)
+	delete(r.budget_path, alloc)
+	review_digest_env_free(&r.digest_env, alloc)
+	for ev in r.worker_env_vars do delete(ev, alloc)
+	delete(r.worker_env_vars, alloc)
 	delete(r.stdout_raw, alloc)
 	free(r, alloc)
 }
@@ -1844,10 +2049,189 @@ review_drain_fd :: proc(fd: posix.FD, dst: ^[dynamic]u8, cap_bytes: int) -> (clo
 }
 
 @(private = "file")
+review_spawn_pi_process :: proc(
+	pi_path, model, run_dir, prompt_path: string,
+	env_vars: []string,
+) -> (pid: posix.pid_t, out_fd, err_fd: posix.FD, err: string) {
+	out_fd = -1
+	err_fd = -1
+
+	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model})
+	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
+	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
+
+	c_env := make([]cstring, len(env_vars) + 1, context.temp_allocator)
+	for e, i in env_vars do c_env[i] = strings.clone_to_cstring(e, context.temp_allocator)
+
+	in_fd := posix.open(strings.clone_to_cstring(prompt_path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC})
+	out_fds: [2]posix.FD
+	err_fds: [2]posix.FD
+	if in_fd < 0 || posix.pipe(&out_fds) != .OK {
+		if in_fd >= 0 do posix.close(in_fd)
+		return 0, -1, -1, "could not open pipes for review run"
+	}
+	if posix.pipe(&err_fds) != .OK {
+		posix.close(in_fd)
+		posix.close(out_fds[0])
+		posix.close(out_fds[1])
+		return 0, -1, -1, "could not open stderr pipe for review run"
+	}
+
+	posix.fcntl(out_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
+	posix.fcntl(out_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
+	posix.fcntl(err_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
+	posix.fcntl(err_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
+	posix.fcntl(out_fds[0], .SETFL, posix.fcntl(out_fds[0], .GETFL) | posix.O_NONBLOCK)
+	posix.fcntl(err_fds[0], .SETFL, posix.fcntl(err_fds[0], .GETFL) | posix.O_NONBLOCK)
+
+	attr, fa: [512]u8
+	posix_spawnattr_init(&attr)
+	defer posix_spawnattr_destroy(&attr)
+	posix_spawnattr_setflags(&attr, i16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+	posix_spawnattr_setpgroup(&attr, 0)
+	posix_spawn_file_actions_init(&fa)
+	defer posix_spawn_file_actions_destroy(&fa)
+	posix_spawn_file_actions_adddup2(&fa, i32(in_fd), 0)
+	posix_spawn_file_actions_adddup2(&fa, i32(out_fds[1]), 1)
+	posix_spawn_file_actions_adddup2(&fa, i32(err_fds[1]), 2)
+	posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(run_dir, context.temp_allocator))
+
+	spawn_pid: posix.pid_t
+	sync.rw_mutex_shared_lock(&fork_lock)
+	spawn_err := posix.posix_spawn(&spawn_pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))
+	sync.rw_mutex_shared_unlock(&fork_lock)
+
+	posix.close(in_fd)
+	posix.close(out_fds[1])
+	posix.close(err_fds[1])
+	if spawn_err != .NONE {
+		posix.close(out_fds[0])
+		posix.close(err_fds[0])
+		return 0, -1, -1, "could not start review pi process"
+	}
+	return spawn_pid, out_fds[0], err_fds[0], ""
+}
+
+@(private = "file")
 review_run_worker :: proc(r: ^Review_Async_Run) {
 	context.allocator = runtime.heap_allocator()
 	defer free_all(context.temp_allocator)
 	defer sync.atomic_store(&r.done, true)
+
+	if r.needs_digest {
+		if sync.atomic_load(&r.stop_requested) {
+			ended := time.now()._nsec / 1_000_000_000
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
+			r.final_status = "stopped"
+			r.exit_code = 0
+			r.finished_ts = ended
+			return
+		}
+
+		d, derr := review_build_digest_with_env(r.session_id, r.harness, r.raw_project_cwd, r.transcript_path, r.digest_env, context.temp_allocator)
+		alloc := runtime.heap_allocator()
+		if d.session_id != "" {
+			delete(r.session_id, alloc)
+			r.session_id = strings.clone(d.session_id, alloc)
+		}
+		if d.harness != "" {
+			delete(r.harness, alloc)
+			r.harness = strings.clone(d.harness, alloc)
+		}
+		if d.project != "" {
+			delete(r.project, alloc)
+			r.project = strings.clone(d.project, alloc)
+		}
+		if d.project_root != "" {
+			delete(r.project_root, alloc)
+			r.project_root = strings.clone(d.project_root, alloc)
+		}
+		if d.session_model != "" {
+			delete(r.session_model, alloc)
+			r.session_model = strings.clone(d.session_model, alloc)
+		}
+
+		if derr != "" {
+			ended := time.now()._nsec / 1_000_000_000
+			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(derr))
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
+			r.final_status = "failed"
+			r.exit_code = -1
+			r.finished_ts = ended
+			return
+		}
+
+		if !d.should_review {
+			ended := time.now()._nsec / 1_000_000_000
+			r.estimated_tokens = 0
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "skipped_empty", ended, 0, false, context.temp_allocator))
+			r.final_status = "skipped_empty"
+			r.exit_code = 0
+			r.finished_ts = ended
+			return
+		}
+
+		prompt_body := REVIEW_DEFAULT_PROMPT
+		if r.prompt_file != "" {
+			if raw, exists, rerr := memory_read_text_nofollow(r.prompt_file, context.temp_allocator); rerr == "" && exists && strings.trim_space(raw) != "" {
+				prompt_body = raw
+			}
+		}
+		r.estimated_tokens = review_estimate_tokens(d.digest_text, r.inventory, len(prompt_body))
+
+		if rok, rerr := review_budget_try_reserve_path(r.budget_path, r.daily_budget, r.estimated_tokens, r.session_id); !rok {
+			ended := time.now()._nsec / 1_000_000_000
+			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(rerr))
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
+			r.final_status = "failed"
+			r.exit_code = -1
+			r.finished_ts = ended
+			return
+		}
+
+		combined_prompt := ""
+		if r.inventory != "" {
+			combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), r.inventory, d.digest_text)
+		} else {
+			combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), d.digest_text)
+		}
+		if wok, werr := memory_write_atomic(r.run_dir, r.prompt_path, combined_prompt); !wok {
+			ended := time.now()._nsec / 1_000_000_000
+			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(werr))
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
+			r.final_status = "failed"
+			r.exit_code = -1
+			r.finished_ts = ended
+			return
+		}
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator))
+
+		if sync.atomic_load(&r.stop_requested) {
+			ended := time.now()._nsec / 1_000_000_000
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
+			r.final_status = "stopped"
+			r.exit_code = 0
+			r.finished_ts = ended
+			return
+		}
+
+		// Release ~16 MB transcript/digest scratch memory before spawning and waiting on pi.
+		free_all(context.temp_allocator)
+
+		pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars)
+		if serr != "" {
+			ended := time.now()._nsec / 1_000_000_000
+			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(serr))
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
+			r.final_status = "failed"
+			r.exit_code = -1
+			r.finished_ts = ended
+			return
+		}
+		r.pid = pid
+		r.out_fd = out_fd
+		r.err_fd = err_fd
+	}
 
 	stdout_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
 	defer delete(stdout_buf)
@@ -2376,10 +2760,28 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 	// Collect existing harness instruction & Loaded memory lines once for polarity/overlap checks.
 	existing_lines := review_collect_existing_lines(def_projects, context.temp_allocator)
 
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"ok":true,"lessons":[`)
+	Lesson_Report :: struct {
+		status:     string,
+		sig:        string,
+		kind:       string,
+		text:       string,
+		msg:        string,
+		batch_idx:  int, // -1 if not staged via batch
+	}
+	Skill_Report :: struct {
+		status:    string,
+		sig:       string,
+		name:      string,
+		msg:       string,
+		batch_idx: int, // -1 if not staged via batch
+	}
 
 	n_lessons := min(len(payload.lessons), REVIEW_MAX_LESSONS)
+	n_skills := min(len(payload.skills), REVIEW_MAX_SKILLS)
+	lesson_reports := make([]Lesson_Report, n_lessons, context.temp_allocator)
+	skill_reports := make([]Skill_Report, n_skills, context.temp_allocator)
+	batch_props := make([dynamic]Pending_Proposal, 0, n_lessons + n_skills, context.temp_allocator)
+
 	for i in 0 ..< n_lessons {
 		item := payload.lessons[i]
 		// Strip any agent-embedded [scope: ...] tags up front so signatures and staged text cannot inject scope.
@@ -2418,6 +2820,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 
 		status := ""
 		msg := ""
+		bidx := -1
 
 		// Scope-insensitive dismissal gate (same surface in rejected-proposals.json + FORGOTTEN.md).
 		blocked, rej_reason, rej_err := rejection_is_blocked_any_scope(sig, "memory", stripped_text)
@@ -2448,7 +2851,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 			msg = "Atlas learning is off or paused"
 		} else {
 			// Balanced, Strict, or Free-clamped (Loaded / supersedes / suggested_scope):
-			// scan before staging into pending-proposals.json (deduped + polarity-checked).
+			// scan before batch-staging into pending-proposals.json (deduped + polarity-checked).
 			if scan_err := memory_scan_write_text(stripped_text); scan_err != "" {
 				status = "rejected"
 				msg = scan_err
@@ -2459,7 +2862,8 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 					msg = "text must be non-empty"
 				} else {
 					similar_to, conflict_note := review_check_existing_overlap(clean_text, existing_lines[:], context.temp_allocator)
-					pid, already, serr := pending_proposals_stage(Pending_Proposal{
+					bidx = len(batch_props)
+					append(&batch_props, Pending_Proposal{
 						kind            = "memory",
 						signature       = sig,
 						scope_key       = scope_key,
@@ -2478,34 +2882,27 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 						seen_sessions   = 1,
 						similar_to      = similar_to,
 						conflict_note   = conflict_note,
-					}, context.temp_allocator)
-					if serr != "" {
-						status = "rejected"
-						msg = serr
-					} else {
-						status = "pending"
-						msg = already ? fmt.tprintf("already pending (%s)", pid) : fmt.tprintf("staged as %s", pid)
-					}
+					})
 				}
 			}
 		}
 
-		if i > 0 do strings.write_byte(&b, ',')
-		strings.write_string(&b, `{"status":`); json_quote(&b, status)
-		strings.write_string(&b, `,"signature":`); json_quote(&b, sig)
-		strings.write_string(&b, `,"kind":`); json_quote(&b, redact_secrets(item.kind))
-		strings.write_string(&b, `,"text":`); json_quote(&b, redact_secrets(stripped_text))
-		strings.write_string(&b, `,"message":`); json_quote(&b, redact_secrets(msg))
-		strings.write_byte(&b, '}')
+		lesson_reports[i] = Lesson_Report{
+			status    = status,
+			sig       = sig,
+			kind      = redact_secrets(item.kind),
+			text      = redact_secrets(stripped_text),
+			msg       = msg,
+			batch_idx = bidx,
+		}
 	}
 
-	strings.write_string(&b, `],"skills":[`)
-	n_skills := min(len(payload.skills), REVIEW_MAX_SKILLS)
 	for i in 0 ..< n_skills {
 		item := payload.skills[i]
 		sig := proposal_skill_signature(item.name, item.description, context.temp_allocator)
 		status := ""
 		msg := ""
+		bidx := -1
 
 		skill_cand_text := fmt.tprintf("%s %s", item.name, item.description)
 		blocked, rej_reason, rej_err := rejection_is_blocked_any_scope(sig, "skill", skill_cand_text)
@@ -2530,7 +2927,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 			status = "rejected"
 			msg = "Atlas learning is off or paused"
 		} else {
-			// Balanced or Strict: validate name, scan description/body/evidence, and lint BEFORE staging.
+			// Balanced or Strict: validate name, scan description/body/evidence, and lint BEFORE batch-staging.
 			sname := strings.trim_space(item.name)
 			sdesc := strings.trim_space(item.description)
 			sbody := strings.trim_space(item.body)
@@ -2566,7 +2963,8 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 					msg = fmt.tprintf("skill lint failed: %s", strings.join(issues, "; ", context.temp_allocator))
 				} else {
 					summary := fmt.tprintf("%s: %s", sname, memory_clean_single_line(sdesc))
-					pid, already, serr := pending_proposals_stage(Pending_Proposal{
+					bidx = len(batch_props)
+					append(&batch_props, Pending_Proposal{
 						kind              = "skill",
 						signature         = sig,
 						scope_key         = scope_key,
@@ -2581,23 +2979,68 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 						skill_description = sdesc,
 						skill_body        = sbody,
 						skill_evidence    = sev,
-					}, context.temp_allocator)
-					if serr != "" {
-						status = "rejected"
-						msg = serr
-					} else {
-						status = "pending"
-						msg = already ? fmt.tprintf("already pending (%s)", pid) : fmt.tprintf("staged as %s", pid)
-					}
+					})
 				}
 			}
 		}
 
+		skill_reports[i] = Skill_Report{
+			status    = status,
+			sig       = sig,
+			name      = redact_secrets(item.name),
+			msg       = msg,
+			batch_idx = bidx,
+		}
+	}
+
+	if len(batch_props) > 0 {
+		batch_res, batch_err := pending_proposals_stage_batch(batch_props[:], context.temp_allocator)
+		for &lr in lesson_reports {
+			if lr.batch_idx < 0 do continue
+			if batch_err != "" {
+				lr.status = "rejected"
+				lr.msg = batch_err
+			} else if br := batch_res[lr.batch_idx]; br.err != "" {
+				lr.status = "rejected"
+				lr.msg = br.err
+			} else {
+				lr.status = "pending"
+				lr.msg = br.already_pending ? fmt.tprintf("already pending (%s)", br.id) : fmt.tprintf("staged as %s", br.id)
+			}
+		}
+		for &sr in skill_reports {
+			if sr.batch_idx < 0 do continue
+			if batch_err != "" {
+				sr.status = "rejected"
+				sr.msg = batch_err
+			} else if br := batch_res[sr.batch_idx]; br.err != "" {
+				sr.status = "rejected"
+				sr.msg = br.err
+			} else {
+				sr.status = "pending"
+				sr.msg = br.already_pending ? fmt.tprintf("already pending (%s)", br.id) : fmt.tprintf("staged as %s", br.id)
+			}
+		}
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"ok":true,"lessons":[`)
+	for lr, i in lesson_reports {
 		if i > 0 do strings.write_byte(&b, ',')
-		strings.write_string(&b, `{"status":`); json_quote(&b, status)
-		strings.write_string(&b, `,"signature":`); json_quote(&b, sig)
-		strings.write_string(&b, `,"name":`); json_quote(&b, redact_secrets(item.name))
-		strings.write_string(&b, `,"message":`); json_quote(&b, redact_secrets(msg))
+		strings.write_string(&b, `{"status":`); json_quote(&b, lr.status)
+		strings.write_string(&b, `,"signature":`); json_quote(&b, lr.sig)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, lr.kind)
+		strings.write_string(&b, `,"text":`); json_quote(&b, lr.text)
+		strings.write_string(&b, `,"message":`); json_quote(&b, redact_secrets(lr.msg))
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, `],"skills":[`)
+	for sr, i in skill_reports {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"status":`); json_quote(&b, sr.status)
+		strings.write_string(&b, `,"signature":`); json_quote(&b, sr.sig)
+		strings.write_string(&b, `,"name":`); json_quote(&b, sr.name)
+		strings.write_string(&b, `,"message":`); json_quote(&b, redact_secrets(sr.msg))
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}\n")
@@ -2721,6 +3164,101 @@ review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec) -> []string {
 		append(&argv, "--model", spec.model)
 	}
 	return argv[:]
+}
+
+// Snapshots all core-thread inputs in < 1 ms and launches review_run_worker to build the
+// digest, check skip-if-empty, reserve budget, and spawn pi entirely off the core thread.
+@(private = "file")
+review_jobs_launch_async :: proc(
+	session_id, harness, project_cwd, transcript_path, prompt_file: string,
+	daily_budget: int,
+) -> (ok: bool, busy: bool, err: string) {
+	_ = review_harvest_finished()
+
+	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
+		return false, true, "a review run is already in progress"
+	}
+	started_async := false
+	defer if !started_async {
+		sync.atomic_store(&review_run_active, false)
+	}
+
+	if perr := review_launch_preflight(); perr != "" {
+		return false, false, perr
+	}
+	pi := job_pi_path()
+	runs_base := review_runs_base_dir(context.temp_allocator)
+	budget_path := review_budget_path(context.temp_allocator)
+
+	now := time.now()._nsec / 1_000_000_000
+	utc := time.unix(now, 0)
+	y, mo, d := time.date(utc)
+	h, mi, s := time.clock(utc)
+	seq := sync.atomic_add(&review_run_seq, 1) + 1
+	stamp := fmt.tprintf("%04d%02d%02dT%02d%02d%02dZ-%d", y, int(mo), d, h, mi, s, seq)
+	run_dir_raw := fmt.tprintf("%s/%s", runs_base, stamp)
+	run_dir, derr := memory_ensure_dir_nofollow(run_dir_raw)
+	if derr != "" {
+		return false, false, fmt.tprintf("cannot create review run directory: %s", derr)
+	}
+
+	alloc := runtime.heap_allocator()
+	r := new(Review_Async_Run, alloc)
+	r.run_dir = strings.clone(run_dir, alloc)
+	r.prompt_path = fmt.aprintf("%s/prompt.md", run_dir, allocator = alloc)
+	r.summary_path = fmt.aprintf("%s/summary.md", run_dir, allocator = alloc)
+	r.stderr_path = fmt.aprintf("%s/stderr.log", run_dir, allocator = alloc)
+	r.meta_path = fmt.aprintf("%s/meta.json", run_dir, allocator = alloc)
+	r.applied_path = fmt.aprintf("%s/applied.json", run_dir, allocator = alloc)
+	r.session_id = strings.clone(papercut_sanitize_name(session_id), alloc)
+	r.harness = strings.clone(harness, alloc)
+	r.project = strings.clone(memory_sanitize_tag(project_cwd != "" ? memory_project_label(project_cwd) : ""), alloc)
+	if project_cwd != "" && (strings.has_prefix(project_cwd, "/") || strings.has_prefix(project_cwd, "~/")) {
+		r.project_root = scope_canonical_project(project_cwd, alloc)
+	}
+	r.model = strings.clone(review_effective_model(), alloc)
+	r.allowed_tools = strings.clone(REVIEW_ALLOWED_TOOLS, alloc)
+	r.started = now
+	r.out_fd = -1
+	r.err_fd = -1
+
+	r.needs_digest = true
+	r.raw_project_cwd = strings.clone(project_cwd, alloc)
+	r.transcript_path = strings.clone(transcript_path, alloc)
+	r.prompt_file = strings.clone(prompt_file, alloc)
+	r.inventory = review_build_inventory(alloc)
+	r.pi_path = strings.clone(pi, alloc)
+	r.budget_path = strings.clone(budget_path, alloc)
+	r.daily_budget = daily_budget
+	r.digest_env = review_digest_env_capture(alloc)
+	r.digest_env.from_worker = true
+
+	env_tmp := make([dynamic]string, context.temp_allocator)
+	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
+		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env_tmp, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
+	}
+	append(&env_tmp, fmt.tprintf("PATH=%s", jobs_env_path()))
+	run_env := []string{
+		"DECKHAND_JOB=atlas-review",
+		fmt.tprintf("DECKHAND_RUN=%s", stamp),
+		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
+	}
+	append(&env_tmp, ..env_with_legacy(run_env))
+	r.worker_env_vars = make([]string, len(env_tmp), alloc)
+	for ev, i in env_tmp do r.worker_env_vars[i] = strings.clone(ev, alloc)
+
+	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
+		review_async_run_free(r)
+		return false, false, fmt.tprintf("cannot write review meta.json: %s", werr)
+	}
+
+	sync.lock(&review_runner_mu)
+	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
+	review_current_run = r
+	sync.unlock(&review_runner_mu)
+
+	started_async = true
+	return true, false, ""
 }
 
 // Production async review launcher wired to Deckhand's Jobs runner conventions.
@@ -2940,6 +3478,7 @@ review_loop_reset :: proc(budget_dir_override := "") {
 	review_oversized_header_bytes = REVIEW_OVERSIZED_HEADER_BYTES
 	review_oversized_tail_bytes = REVIEW_OVERSIZED_TAIL_BYTES
 	review_home_dir_override = ""
+	review_digest_sync_count = 0
 }
 
 @(private = "file")
@@ -3149,6 +3688,8 @@ review_log_dispatch :: proc(sid: string, out: Review_Dispatch_Outcome) {
 			return
 		}
 		log_fln("atlas review (session %s): %s", sid, redact_secrets(out.err))
+	} else if out.async_queued {
+		log_fln("atlas review (session %s): queued (digest building off-thread)", sid)
 	} else if out.launched {
 		log_fln("atlas review (session %s): launched (%d est tokens)", sid, out.tokens_used)
 	}
@@ -3240,6 +3781,7 @@ Review_Dispatch_Outcome :: struct {
 	skipped:         bool,
 	skip_reason:     string,
 	launched:        bool,
+	async_queued:    bool,
 	dry_run:         bool,
 	tokens_used:     int,
 	digest:          Review_Digest_Data,
@@ -3275,6 +3817,57 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 	prompt_file, _, perr := review_ensure_prompt_seeded(context.temp_allocator)
 	if perr != "" {
 		out.err = perr
+		return out
+	}
+
+	// Production async path: snapshot core-thread inputs (< 1 ms) and build the digest + spawn pi
+	// entirely on review_run_worker so session close / idle ticks NEVER block the core thread!
+	if !dry_run && review_launch_hook == review_jobs_launch_spec {
+		_ = review_harvest_finished()
+		if sync.atomic_load(&review_run_active) {
+			out.busy = true
+			out.skipped = true
+			out.skip_reason = "a review run is already in progress"
+			out.err = "a review run is already in progress"
+			return out
+		}
+		if pre_err := review_launch_preflight(); pre_err != "" {
+			out.err = pre_err
+			return out
+		}
+		has_room, used, limit, berr := review_budget_has_room(0)
+		out.budget_used = used
+		out.budget_limit = limit
+		if berr != "" {
+			out.err = fmt.tprintf("review budget error: %s", berr)
+			return out
+		}
+		if !has_room {
+			out.err = fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, limit)
+			return out
+		}
+		lok, is_busy, lerr := review_jobs_launch_async(session_id, harness, project_cwd, transcript_path, prompt_file, limit)
+		if !lok {
+			out.busy = is_busy
+			if is_busy {
+				out.skipped = true
+				out.skip_reason = "a review run is already in progress"
+			}
+			out.err = lerr != "" ? lerr : "review job launcher failed"
+			return out
+		}
+		out.spec = Review_Job_Spec{
+			session_id    = strings.clone(papercut_sanitize_name(session_id), context.temp_allocator),
+			harness       = strings.clone(harness, context.temp_allocator),
+			model         = strings.clone(review_effective_model(), context.temp_allocator),
+			allowed_tools = REVIEW_ALLOWED_TOOLS,
+			no_shell      = true,
+			no_network    = true,
+			prompt_file   = strings.clone(prompt_file, context.temp_allocator),
+		}
+		out.launched = true
+		out.async_queued = true
+		out.ok = true
 		return out
 	}
 

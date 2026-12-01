@@ -1612,3 +1612,86 @@ review_free_mode_clamp_and_polarity_overlap_checks :: proc(t: ^testing.T) {
 	testing.expect(t, saw_conf_agents, "opposite-polarity conflict with ~/.pi/agent/AGENTS.md must set conflict_note without suppressing")
 	testing.expect(t, saw_sim_user, "same-polarity overlap with USER.md must set similar_to")
 }
+
+@(test)
+review_on_session_closed_runs_digest_off_core_thread_and_skips_empty :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// Fake pi script that must NOT be spawned for an empty-signal transcript.
+	marker := fmt.tprintf("%s/pi-was-spawned", env.root)
+	fake_pi := fmt.tprintf("%s/fake-pi-skip.sh", env.root)
+	_ = os.write_entire_file(fake_pi, transmute([]u8)fmt.tprintf("#!/bin/sh\ntouch %q\nprintf '{\"lessons\":[],\"skills\":[]}\\n'\n", marker))
+	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = fake_pi
+
+	review_install_jobs_launcher()
+
+	// Empty-signal transcript (routine chatter, zero corrections/interrupts/fail-to-succeed).
+	empty_tr := fmt.tprintf("%s/empty-session.jsonl", env.claude_dir)
+	empty_body := strings.join({
+		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Hello, can you list the files in src?"}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Sure, here are the files."}]}}`,
+	}, "\n", context.temp_allocator)
+	_ = os.write_entire_file(empty_tr, transmute([]u8)empty_body)
+
+	before_sync := review_digest_sync_count_for_test()
+	review_session_record_activity(991, "claude", "/work/deckhand", empty_tr, 2, 0)
+	review_on_session_closed(991, "claude", "/work/deckhand")
+
+	// Core thread must NOT have executed review_build_digest synchronously!
+	testing.expect_value(t, review_digest_sync_count_for_test(), before_sync)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "off-core-thread worker must finish and harvest cleanly")
+	testing.expect_value(t, review_digest_sync_count_for_test(), before_sync)
+
+	// Empty-signal transcript must skip spawning pi and charge 0 tokens!
+	testing.expect(t, !os.exists(marker), "pi must NOT be spawned for empty-signal transcript")
+	used, berr := review_budget_used_24h()
+	testing.expect_value(t, berr, "")
+	testing.expect_value(t, used, 0)
+
+	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
+	entries, derr := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
+	testing.expect(t, derr == nil && len(entries) == 1, "expected 1 run dir")
+	if derr == nil && len(entries) == 1 {
+		mb, mok := os.read_entire_file(fmt.tprintf("%s/meta.json", entries[0].fullpath), context.temp_allocator)
+		testing.expect(t, mok == nil && strings.contains(string(mb), `"status":"skipped_empty"`), string(mb))
+	}
+}
+
+@(test)
+review_digest_env_project_label_snapshot_isolated_from_state_projects :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	proj_dir := fmt.tprintf("%s/custom-repo-dir", env.root)
+	os.make_directory_all(proj_dir)
+
+	// Populate state.projects with a custom project name, capture Review_Digest_Env, then clear state.projects
+	// to prove the worker digest builder resolves the project label strictly from its snapshot (never reading state.projects).
+	old_projects := state.projects
+	defer { state.projects = old_projects }
+	projs := make([dynamic]Project, 0, 1, context.temp_allocator)
+	append(&projs, Project{id = 1, cwd = proj_dir, name = "SnapshottedAlias"})
+	state.projects = projs
+
+	digest_env := review_digest_env_capture(context.temp_allocator)
+	state.projects = nil
+
+	tr_path := fmt.tprintf("%s/snap-label.jsonl", env.claude_dir)
+	tr_body := strings.join({
+		fmt.tprintf(`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Always run unit tests before merging."}}}}`, proj_dir),
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Got it."}]}}`,
+	}, "\n", context.temp_allocator)
+	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
+
+	// Case 1: project_cwd passed directly
+	d1, err1 := review_build_digest_with_env("s-snap-1", "claude", proj_dir, tr_path, digest_env, context.temp_allocator)
+	testing.expect_value(t, err1, "")
+	testing.expect_value(t, d1.project, "SnapshottedAlias")
+
+	// Case 2: project_cwd omitted, resolved from transcript cwd via snapshotted project_labels
+	d2, err2 := review_build_digest_with_env("s-snap-2", "claude", "", tr_path, digest_env, context.temp_allocator)
+	testing.expect_value(t, err2, "")
+	testing.expect_value(t, d2.project, "SnapshottedAlias")
+}

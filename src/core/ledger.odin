@@ -2448,6 +2448,9 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			if unref_dropped {
 				posix.unlinkat(bdfd, strings.clone_to_cstring(dropped_snap, context.temp_allocator), {})
 			}
+			if tgt.kind == .Skill {
+				skills_snapshot_invalidate()
+			}
 			append(&undone_ids, tgt.id)
 		}
 	}

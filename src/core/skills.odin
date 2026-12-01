@@ -10,9 +10,12 @@ package core
 //   - Harness sync: <data_dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md (active skills only; never overwrites user skills)
 
 import "base:runtime"
+import "core:crypto/sha2"
+import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -126,6 +129,7 @@ Skill_Record :: struct {
 	rel_path:         string, // skills/<slug>/SKILL.md
 	abs_path:         string,
 	body:             string,
+	body_hash:        string, // SHA-256 hex of trimmed body
 }
 
 // ---- validation & paths ----
@@ -662,7 +666,194 @@ skills_stats_save_locked :: proc(stats: map[string]Skill_Stat) -> (ok: bool, err
 			st.usage_count, st.last_used_ts, st.first_seen_ts, st.graduated_version, st.version_uses, st.last_version)
 	}
 	strings.write_string(&b, "}\n")
-	return memory_write_atomic(mdir, p, strings.to_string(b))
+	wok, werr := memory_write_atomic(mdir, p, strings.to_string(b))
+	if wok {
+		skills_snapshot_invalidate_locked()
+	}
+	return wok, werr
+}
+
+// ---- in-memory skills snapshot cache (0 file opens when warm) ----
+
+SKILLS_SNAPSHOT_RECHECK_INTERVAL :: 2 * time.Second
+
+@(private = "file")
+Skill_File_Stat_Sig :: struct {
+	abs_path:   string,
+	exists:     bool,
+	mtime_sec:  i64,
+	mtime_nsec: i64,
+	size:       i64,
+}
+
+@(private = "file")
+Skills_Snapshot_Cache :: struct {
+	valid:            bool,
+	arena_init:       bool,
+	arena:            virtual.Arena,
+	skills_dir:       string,
+	stats_path:       string,
+	dir_exists:       bool,
+	dir_mtime_sec:    i64,
+	dir_mtime_nsec:   i64,
+	stats_exists:     bool,
+	stats_mtime_sec:  i64,
+	stats_mtime_nsec: i64,
+	stats_size:       i64,
+	last_check:       time.Tick,
+	file_sigs:        [dynamic]Skill_File_Stat_Sig,
+	records:          [dynamic]Skill_Record,
+	stats:            map[string]Skill_Stat,
+}
+
+@(private = "file")
+skills_snapshot: Skills_Snapshot_Cache
+@(private = "file")
+skills_snapshot_disk_scans: int // test-observable counter of full disk scans
+
+@(private = "package")
+skills_snapshot_disk_scans_for_test :: proc() -> int {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	return skills_snapshot_disk_scans
+}
+
+@(private = "package")
+skills_snapshot_reset_for_test :: proc() {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	skills_snapshot.valid = false
+	skills_snapshot.last_check = {}
+	skills_snapshot_disk_scans = 0
+}
+
+@(private = "package")
+skills_snapshot_expire_recheck_for_test :: proc() {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	skills_snapshot.last_check = {}
+}
+
+@(private = "file")
+skills_snapshot_invalidate_locked :: proc() {
+	skills_snapshot.valid = false
+	skills_snapshot.last_check = {}
+}
+
+@(private = "package")
+skills_snapshot_invalidate :: proc() {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	skills_snapshot_invalidate_locked()
+}
+
+@(private = "file")
+skill_body_sha256 :: proc(body: string, allocator := context.temp_allocator) -> string {
+	trimmed := strings.trim_space(body)
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	if len(trimmed) > 0 {
+		sha2.update(&ctx, transmute([]u8)trimmed)
+	}
+	digest: [32]u8
+	sha2.final(&ctx, digest[:])
+	return string(hex.encode(digest[:], allocator))
+}
+
+@(private = "file")
+skills_stat_sig :: proc(path: string) -> (exists: bool, mtime_sec, mtime_nsec, size: i64) {
+	if path == "" do return false, 0, 0, 0
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
+		return false, 0, 0, 0
+	}
+	return true, i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
+}
+
+@(private = "file")
+skills_clone_scope :: proc(sc: Artifact_Scope, allocator: runtime.Allocator) -> Artifact_Scope {
+	out := Artifact_Scope{invalid = sc.invalid}
+	if len(sc.projects) > 0 {
+		ps := make([]string, len(sc.projects), allocator)
+		for s, i in sc.projects do ps[i] = strings.clone(s, allocator)
+		out.projects = ps
+	}
+	if len(sc.harnesses) > 0 {
+		hs := make([]string, len(sc.harnesses), allocator)
+		for s, i in sc.harnesses do hs[i] = strings.clone(s, allocator)
+		out.harnesses = hs
+	}
+	if len(sc.models) > 0 {
+		ms := make([]string, len(sc.models), allocator)
+		for s, i in sc.models do ms[i] = strings.clone(s, allocator)
+		out.models = ms
+	}
+	if len(sc.raw_invalid_lines) > 0 {
+		rs := make([]string, len(sc.raw_invalid_lines), allocator)
+		for s, i in sc.raw_invalid_lines do rs[i] = strings.clone(s, allocator)
+		out.raw_invalid_lines = rs
+	}
+	return out
+}
+
+@(private = "file")
+skills_clone_record :: proc(rec: Skill_Record, allocator: runtime.Allocator) -> Skill_Record {
+	meta := rec.meta
+	meta.name = strings.clone(rec.meta.name, allocator)
+	meta.description = strings.clone(rec.meta.description, allocator)
+	meta.created_by = strings.clone(rec.meta.created_by, allocator)
+	meta.status = strings.clone(rec.meta.status, allocator)
+	meta.evidence = strings.clone(rec.meta.evidence, allocator)
+	meta.scope = skills_clone_scope(rec.meta.scope, allocator)
+	return Skill_Record{
+		meta             = meta,
+		effective_status = strings.clone(rec.effective_status, allocator),
+		always_listed    = rec.always_listed,
+		first_seen_ts    = rec.first_seen_ts,
+		rel_path         = strings.clone(rec.rel_path, allocator),
+		abs_path         = strings.clone(rec.abs_path, allocator),
+		body             = strings.clone(rec.body, allocator),
+		body_hash        = strings.clone(rec.body_hash, allocator),
+	}
+}
+
+@(private = "file")
+skills_clone_records :: proc(src: []Skill_Record, allocator: runtime.Allocator) -> [dynamic]Skill_Record {
+	out := make([dynamic]Skill_Record, 0, len(src), allocator)
+	for rec in src {
+		append(&out, skills_clone_record(rec, allocator))
+	}
+	return out
+}
+
+@(private = "file")
+skills_snapshot_is_fresh_locked :: proc(cur_dir, cur_stats: string) -> bool {
+	if !skills_snapshot.valid do return false
+	if cur_dir != skills_snapshot.skills_dir || cur_stats != skills_snapshot.stats_path {
+		return false
+	}
+	// Single cheap lstat on the skills root dir catches added/removed skill folders immediately (0 file opens).
+	de, dms, dmn, _ := skills_stat_sig(cur_dir)
+	if de != skills_snapshot.dir_exists || dms != skills_snapshot.dir_mtime_sec || dmn != skills_snapshot.dir_mtime_nsec {
+		return false
+	}
+	// Throttle per-file (mtime, size) stat validation to at most once every 2 seconds.
+	if skills_snapshot.last_check != {} && time.tick_since(skills_snapshot.last_check) < SKILLS_SNAPSHOT_RECHECK_INTERVAL {
+		return true
+	}
+	se, sms, smn, ssz := skills_stat_sig(cur_stats)
+	if se != skills_snapshot.stats_exists || sms != skills_snapshot.stats_mtime_sec || smn != skills_snapshot.stats_mtime_nsec || ssz != skills_snapshot.stats_size {
+		return false
+	}
+	for sig in skills_snapshot.file_sigs {
+		fe, fms, fmn, fsz := skills_stat_sig(sig.abs_path)
+		if fe != sig.exists do return false
+		if fe && (fms != sig.mtime_sec || fmn != sig.mtime_nsec || fsz != sig.size) {
+			return false
+		}
+	}
+	skills_snapshot.last_check = time.tick_now()
+	return true
 }
 
 // ---- scanning skills & cross-harness serving ----
@@ -677,18 +868,58 @@ skill_effective_status :: proc(meta: Skill_Meta, st: Skill_Stat) -> string {
 
 @(private = "file")
 skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records: [dynamic]Skill_Record, err: string) {
+	sdir := skills_store_dir(context.temp_allocator)
+	spath := skills_stats_path(context.temp_allocator)
+	if skills_snapshot_is_fresh_locked(sdir, spath) {
+		return skills_clone_records(skills_snapshot.records[:], allocator), ""
+	}
+
 	records = make([dynamic]Skill_Record, allocator)
-	sdir := skills_store_dir()
-	if sdir == "" || !os.is_dir(sdir) do return records, ""
+	if sdir == "" {
+		return records, ""
+	}
 	if memory_is_symlink_path(sdir) do return records, "skills directory is a symlink"
+
+	skills_snapshot_disk_scans += 1
+
+	if !skills_snapshot.arena_init {
+		_ = virtual.arena_init_growing(&skills_snapshot.arena)
+		skills_snapshot.arena_init = true
+	} else {
+		virtual.arena_free_all(&skills_snapshot.arena)
+	}
+	ca := virtual.arena_allocator(&skills_snapshot.arena)
+	skills_snapshot.valid = false
+	skills_snapshot.skills_dir = strings.clone(sdir, ca)
+	skills_snapshot.stats_path = strings.clone(spath, ca)
+	skills_snapshot.file_sigs = make([dynamic]Skill_File_Stat_Sig, 0, 16, ca)
+	skills_snapshot.records = make([dynamic]Skill_Record, 0, 16, ca)
+	skills_snapshot.stats = make(map[string]Skill_Stat, 16, ca)
+	skills_snapshot.dir_exists, skills_snapshot.dir_mtime_sec, skills_snapshot.dir_mtime_nsec, _ = skills_stat_sig(sdir)
+	skills_snapshot.stats_exists, skills_snapshot.stats_mtime_sec, skills_snapshot.stats_mtime_nsec, skills_snapshot.stats_size = skills_stat_sig(spath)
+
+	if !os.is_dir(sdir) {
+		skills_snapshot.valid = true
+		skills_snapshot.last_check = time.tick_now()
+		return records, ""
+	}
 	real_root := fs_real(sdir)
-	if real_root == "" do return records, ""
+	if real_root == "" {
+		skills_snapshot.valid = true
+		skills_snapshot.last_check = time.tick_now()
+		return records, ""
+	}
 	real_root = strings.trim_right(real_root, "/")
 
-	stats := skills_stats_load_locked(context.temp_allocator)
+	stats := skills_stats_load_locked(ca)
+	skills_snapshot.stats = stats
 
 	d := posix.opendir(strings.clone_to_cstring(real_root, context.temp_allocator))
-	if d == nil do return records, ""
+	if d == nil {
+		skills_snapshot.valid = true
+		skills_snapshot.last_check = time.tick_now()
+		return records, ""
+	}
 	defer posix.closedir(d)
 
 	names := make([dynamic]string, context.temp_allocator)
@@ -707,27 +938,44 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 		real_sub := fs_real(sub)
 		if real_sub == "" || !strings.has_prefix(real_sub, fmt.tprintf("%s/", real_root)) do continue
 		f := fmt.tprintf("%s/SKILL.md", real_sub)
+		f_owned := strings.clone(f, ca)
+		// Stat BEFORE reading (and record even when missing/unreadable/malformed) so out-of-band
+		// fixes to a broken/missing SKILL.md invalidate the cache and concurrent edits can never
+		// cache stale bytes under a newer (mtime, size) signature.
+		fe, fms, fmn, fsz := skills_stat_sig(f)
+		append(&skills_snapshot.file_sigs, Skill_File_Stat_Sig{
+			abs_path   = f_owned,
+			exists     = fe,
+			mtime_sec  = fms,
+			mtime_nsec = fmn,
+			size       = fsz,
+		})
 		raw, exists, rerr := memory_read_text_nofollow(f, context.temp_allocator)
 		if rerr != "" || !exists do continue
-		meta, body, fm_ok, _ := skill_parse_frontmatter(raw, allocator)
+		meta, body, fm_ok, _ := skill_parse_frontmatter(raw, ca)
 		if !fm_ok do continue
 		// Always key skill identity on the validated directory slug `nm` (ignoring mismatched frontmatter `name:`).
-		meta.name = strings.clone(nm, allocator)
+		meta.name = strings.clone(nm, ca)
 		st := stats[nm]
 		if st.usage_count > meta.usage_count do meta.usage_count = st.usage_count
 		if st.last_used_ts > meta.last_used_ts do meta.last_used_ts = st.last_used_ts
 		eff := skill_effective_status(meta, st)
-		append(&records, Skill_Record{
+		rec := Skill_Record{
 			meta             = meta,
-			effective_status = eff,
+			effective_status = strings.clone(eff, ca),
 			always_listed    = eff == "active",
 			first_seen_ts    = st.first_seen_ts,
-			rel_path         = fmt.aprintf("skills/%s/SKILL.md", nm, allocator = allocator),
-			abs_path         = strings.clone(f, allocator),
+			rel_path         = fmt.aprintf("skills/%s/SKILL.md", nm, allocator = ca),
+			abs_path         = f_owned,
 			body             = body,
-		})
+			body_hash        = skill_body_sha256(body, ca),
+		}
+		append(&skills_snapshot.records, rec)
 	}
-	return records, ""
+
+	skills_snapshot.valid = true
+	skills_snapshot.last_check = time.tick_now()
+	return skills_clone_records(skills_snapshot.records[:], allocator), ""
 }
 
 // Exports ONLY effective `status: active` skills to Deckhand's managed harness-skills directory
@@ -1008,7 +1256,8 @@ skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_
 	}
 	if len(entries) > 0 do cid = entries[0].change_id
 
-	// Phase 3: trigger FTS5 index refresh and cross-harness active export.
+	// Phase 3: invalidate in-memory skills snapshot, then trigger FTS5 index refresh and cross-harness active export.
+	skills_snapshot_invalidate_locked()
 	memory_sync_trigger()
 	_, _ = skills_sync_harnesses_locked()
 	return cid, ""

@@ -1,15 +1,20 @@
 package core
 
-// Atlas Phase 1.1a:
-// Rolling 7-day Inbox triage outcomes (<data_dir>/metrics/review-quality.json) for the
-// dismissal-aware circuit breaker.
-// - Tracks ONLY "memory" and "skill" proposal decisions (strictly excluding model-free
-//   "policy" loop-breakers).
-// - Trips and auto-pauses review runs when the recent window has >= 8 decisions AND
-//   dismissal rate >= 75% (e.g. >= 6/8 dismissed).
-// - Resets cleanly when the user approves a proposal after tripping, calls
-//   `review_reset_breaker`, or toggles learning back on via `set_learning_paused(false)`.
-// - Bounded at 1,024 entries / 256 KiB file cap, atomic 0600 O_NOFOLLOW, mutex-guarded.
+// Atlas Phase 1.1:
+// 1. Rolling 7-day Inbox triage outcomes (<data_dir>/metrics/review-quality.json) for the
+//    dismissal-aware circuit breaker.
+//    - Tracks ONLY "memory" and "skill" proposal decisions (strictly excluding model-free
+//      "policy" loop-breakers).
+//    - Trips and auto-pauses review runs when the recent window has >= 8 decisions AND
+//      dismissal rate >= 75% (e.g. >= 6/8 dismissed).
+//    - Resets cleanly when the user approves a proposal after tripping, calls
+//      `review_reset_breaker`, or toggles learning back on via `set_learning_paused(false)`.
+//    - Bounded at 1,024 entries / 256 KiB file cap, atomic 0600 O_NOFOLLOW, mutex-guarded.
+// 2. Weekly "Learned this week" digest (<data_dir>/metrics/weekly-learned.json):
+//    - Stores compact records of Human_Lessons Recall auto-writes (`source="atlas_auto"`)
+//      for the Atlas Inbox digest with 1-click Undo (`ledger_undo`).
+//    - Bounded at 64 entries / 256 KiB file cap, rolling 7-day window, atomic 0600 O_NOFOLLOW,
+//      mutex-guarded.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -21,6 +26,10 @@ import "core:time"
 import jg "../jsonguard"
 
 // ---- constants ----
+
+WEEKLY_LEARNED_MAX_ENTRIES :: 64
+WEEKLY_LEARNED_FILE_MAX :: 256 * 1024
+WEEKLY_LEARNED_WINDOW_SECS :: i64(7 * 86400)
 
 REVIEW_QUALITY_MAX_ENTRIES :: 1024
 REVIEW_QUALITY_FILE_MAX :: 256 * 1024
@@ -36,6 +45,8 @@ atlas_metrics_paths_mu: sync.Mutex
 @(private = "file")
 atlas_metrics_dir_override: string
 @(private = "file")
+weekly_learned_path_override: string
+@(private = "file")
 review_quality_path_override: string
 
 // Resets Atlas metrics path overrides (called by review_loop_reset in tests).
@@ -44,9 +55,19 @@ atlas_metrics_reset :: proc(dir_override := "") {
 	defer sync.unlock(&atlas_metrics_paths_mu)
 	alloc := runtime.heap_allocator()
 	delete(atlas_metrics_dir_override, alloc)
+	delete(weekly_learned_path_override, alloc)
 	delete(review_quality_path_override, alloc)
 	atlas_metrics_dir_override = dir_override != "" ? strings.clone(dir_override, alloc) : ""
+	weekly_learned_path_override = ""
 	review_quality_path_override = ""
+}
+
+weekly_learned_set_path_override :: proc(path: string) {
+	sync.lock(&atlas_metrics_paths_mu)
+	defer sync.unlock(&atlas_metrics_paths_mu)
+	alloc := runtime.heap_allocator()
+	delete(weekly_learned_path_override, alloc)
+	weekly_learned_path_override = path != "" ? strings.clone(path, alloc) : ""
 }
 
 review_quality_set_path_override :: proc(path: string) {
@@ -74,6 +95,16 @@ atlas_metrics_base_dir :: proc(allocator := context.temp_allocator) -> string {
 	// Never touch real user data from unit tests that did not configure an isolated data dir.
 	if ODIN_TEST do return ""
 	return skills_metrics_dir(allocator)
+}
+
+weekly_learned_path :: proc(allocator := context.temp_allocator) -> string {
+	sync.lock(&atlas_metrics_paths_mu)
+	ov := weekly_learned_path_override
+	sync.unlock(&atlas_metrics_paths_mu)
+	if ov != "" do return strings.clone(ov, allocator)
+	mdir := atlas_metrics_base_dir(context.temp_allocator)
+	if mdir == "" do return ""
+	return fmt.aprintf("%s/weekly-learned.json", mdir, allocator = allocator)
 }
 
 review_quality_path :: proc(allocator := context.temp_allocator) -> string {
@@ -124,8 +155,9 @@ review_quality_load_locked :: proc(path: string, now_unix: i64, allocator := con
 	if path == "" do return store, ""
 	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
 	if rerr != "" do return store, rerr
-	if !exists || strings.trim_space(raw) == "" do return store, ""
+	if !exists do return store, ""
 	if len(raw) > REVIEW_QUALITY_FILE_MAX do return store, "review-quality.json exceeds max size"
+	if strings.trim_space(raw) == "" do return store, ""
 
 	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
 	if perr != nil do return store, "review-quality.json is corrupt JSON"
@@ -370,4 +402,154 @@ review_reset_breaker :: proc(now_override: i64 = 0) -> (ok: bool, err: string) {
 		window_state_changed()
 	}
 	return ok, err
+}
+
+// ---- weekly "Learned this week" digest (<data_dir>/metrics/weekly-learned.json) ----
+
+Weekly_Learned_Entry :: struct {
+	id:        string,
+	text:      string,
+	why:       string,
+	kind:      string,
+	project:   string,
+	ts:        i64,
+	change_id: u64,
+}
+
+@(private = "file")
+weekly_learned_mu: sync.Mutex
+
+@(private = "file")
+weekly_learned_load_locked :: proc(path: string, now_unix: i64, allocator := context.temp_allocator) -> (entries: [dynamic]Weekly_Learned_Entry, err: string) {
+	entries = make([dynamic]Weekly_Learned_Entry, 0, 16, allocator)
+	if path == "" do return entries, ""
+	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
+	if rerr != "" do return entries, rerr
+	if !exists do return entries, ""
+	if len(raw) > WEEKLY_LEARNED_FILE_MAX do return entries, "weekly-learned.json exceeds max size"
+	if strings.trim_space(raw) == "" do return entries, ""
+
+	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
+	if perr != nil do return entries, "weekly-learned.json is corrupt JSON"
+	root, rok := v.(json.Object)
+	if !rok do return entries, "weekly-learned.json root must be a JSON object"
+	arr, aok := root["entries"].(json.Array)
+	if !aok do return entries, ""
+
+	cutoff := now_unix - WEEKLY_LEARNED_WINDOW_SECS
+	str_of :: proc(o: json.Object, k: string, alloc: runtime.Allocator) -> string {
+		if s, ok := o[k].(json.String); ok do return strings.clone(string(s), alloc)
+		return ""
+	}
+	for item in arr {
+		if len(entries) >= WEEKLY_LEARNED_MAX_ENTRIES * 2 do break
+		o, ok := item.(json.Object)
+		if !ok do continue
+		ts: i64 = 0
+		#partial switch tv in o["ts"] {
+		case json.Integer: ts = i64(tv)
+		case json.Float:   ts = i64(tv)
+		}
+		if ts < cutoff do continue
+		cid: u64 = 0
+		#partial switch cv in o["change_id"] {
+		case json.Integer:
+			if cv > 0 do cid = u64(cv)
+		case json.Float:
+			if cv > 0 do cid = u64(cv)
+		}
+		id := str_of(o, "id", allocator)
+		txt := str_of(o, "text", allocator)
+		if id == "" || txt == "" do continue
+		append(&entries, Weekly_Learned_Entry{
+			id        = id,
+			text      = txt,
+			why       = str_of(o, "why", allocator),
+			kind      = str_of(o, "kind", allocator),
+			project   = str_of(o, "project", allocator),
+			ts        = ts,
+			change_id = cid,
+		})
+	}
+	return entries, ""
+}
+
+@(private = "file")
+weekly_learned_save_locked :: proc(path: string, entries: []Weekly_Learned_Entry) -> (ok: bool, err: string) {
+	if path == "" do return false, "weekly-learned path unavailable"
+	dir := filepath.dir(path)
+	real_dir, derr := memory_ensure_dir_nofollow(dir)
+	if derr != "" do return false, derr
+
+	start := len(entries) > WEEKLY_LEARNED_MAX_ENTRIES ? len(entries) - WEEKLY_LEARNED_MAX_ENTRIES : 0
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"version":1,"entries":[`)
+	for i in start ..< len(entries) {
+		if i > start do strings.write_byte(&b, ',')
+		e := entries[i]
+		strings.write_string(&b, `{"id":`); json_quote(&b, e.id)
+		strings.write_string(&b, `,"text":`); json_quote(&b, e.text)
+		strings.write_string(&b, `,"why":`); json_quote(&b, e.why)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, e.kind)
+		strings.write_string(&b, `,"project":`); json_quote(&b, e.project)
+		fmt.sbprintf(&b, `,"ts":%d,"change_id":%d}}`, e.ts, e.change_id)
+	}
+	strings.write_string(&b, "]}\n")
+	return memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
+}
+
+weekly_learned_record :: proc(entry: Weekly_Learned_Entry, now_override: i64 = 0) -> (ok: bool, err: string) {
+	path := weekly_learned_path(context.temp_allocator)
+	if path == "" do return false, ""
+	now := now_override > 0 ? now_override : (time.now()._nsec / 1_000_000_000)
+
+	sync.lock(&weekly_learned_mu)
+	defer sync.unlock(&weekly_learned_mu)
+
+	entries, lerr := weekly_learned_load_locked(path, now, context.temp_allocator)
+	if lerr != "" {
+		entries = make([dynamic]Weekly_Learned_Entry, 0, 8, context.temp_allocator)
+	}
+	e := entry
+	if e.ts <= 0 do e.ts = now
+	e.text = cut_utf8(redact_secrets(memory_clean_single_line(e.text)), 240)
+	e.why = cut_utf8(redact_secrets(memory_clean_single_line(e.why)), 240)
+	e.project = memory_sanitize_tag(e.project)
+	e.kind = memory_sanitize_tag(strings.to_lower(e.kind, context.temp_allocator))
+	append(&entries, e)
+	return weekly_learned_save_locked(path, entries[:])
+}
+
+weekly_learned_list :: proc(allocator := context.temp_allocator, now_override: i64 = 0) -> (entries: [dynamic]Weekly_Learned_Entry, err: string) {
+	path := weekly_learned_path(context.temp_allocator)
+	if path == "" do return make([dynamic]Weekly_Learned_Entry, allocator), ""
+	now := now_override > 0 ? now_override : (time.now()._nsec / 1_000_000_000)
+
+	sync.lock(&weekly_learned_mu)
+	defer sync.unlock(&weekly_learned_mu)
+	return weekly_learned_load_locked(path, now, allocator)
+}
+
+// Removes any entry matching `change_id` from weekly-learned.json after a ledger_undo.
+weekly_learned_remove_change_id :: proc(change_id: u64, now_override: i64 = 0) {
+	if change_id == 0 do return
+	path := weekly_learned_path(context.temp_allocator)
+	if path == "" do return
+	now := now_override > 0 ? now_override : (time.now()._nsec / 1_000_000_000)
+
+	sync.lock(&weekly_learned_mu)
+	defer sync.unlock(&weekly_learned_mu)
+
+	entries, lerr := weekly_learned_load_locked(path, now, context.temp_allocator)
+	if lerr != "" || len(entries) == 0 do return
+	removed := false
+	for i := len(entries) - 1; i >= 0; i -= 1 {
+		if entries[i].change_id == change_id {
+			ordered_remove(&entries, i)
+			removed = true
+		}
+	}
+	if removed {
+		_, _ = weekly_learned_save_locked(path, entries[:])
+	}
 }

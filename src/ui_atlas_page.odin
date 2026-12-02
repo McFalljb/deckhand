@@ -375,6 +375,16 @@ Atlas_Tracked_Rule_Row :: struct {
 	matches_tab_scope: bool,
 }
 
+Atlas_Weekly_Learned_Row :: struct {
+	id:        string,
+	text:      string,
+	why:       string,
+	kind:      string,
+	project:   string,
+	ts:        i64,
+	change_id: u64,
+}
+
 Atlas_Overview_Data :: struct {
 	loaded:               bool,
 	pending_mods:         int,
@@ -412,6 +422,7 @@ Atlas_Overview_Data :: struct {
 	synthesis_last_ts:    i64,
 	synthesis_eligible:   int,
 	synthesis_active:     bool,
+	weekly_learned:       []Atlas_Weekly_Learned_Row,
 }
 
 Atlas_Page_State :: struct {
@@ -1049,6 +1060,24 @@ atlas_overview_refresh :: proc() {
 	ov.synthesis_last_ts = atlas_json_i64(root, "synthesis_last_ts")
 	ov.synthesis_eligible = atlas_json_int(root, "synthesis_eligible_clusters")
 	ov.synthesis_active = atlas_json_bool(root, "synthesis_active")
+	if wl_arr, ok := root["weekly_learned"].(json.Array); ok && len(wl_arr) > 0 {
+		rows := make([dynamic]Atlas_Weekly_Learned_Row, 0, len(wl_arr), a)
+		for item in wl_arr {
+			o, ook := item.(json.Object)
+			if !ook do continue
+			cid := atlas_json_i64(o, "change_id")
+			append(&rows, Atlas_Weekly_Learned_Row{
+				id        = atlas_json_str(o, "id", a),
+				text      = atlas_json_str(o, "text", a),
+				why       = atlas_json_str(o, "why", a),
+				kind      = atlas_json_str(o, "kind", a),
+				project   = atlas_json_str(o, "project", a),
+				ts        = atlas_json_i64(o, "ts"),
+				change_id = cid > 0 ? u64(cid) : 0,
+			})
+		}
+		ov.weekly_learned = rows[:]
+	}
 	if p, ok := root["paths"].(json.Object); ok {
 		ov.user_md = atlas_json_str(p, "user_md", a)
 		ov.memory_md = atlas_json_str(p, "memory_md", a)
@@ -3020,6 +3049,7 @@ atlas_tab_inbox :: proc(w: f32) {
 				clay.Text("Suggestions for memory notes, skills, project rules, and pi safety checks will appear here for your approval.", txt(th.text_muted, FONT_UI_SMALL))
 			}
 		}
+		atlas_weekly_learned_section(w)
 		return
 	}
 
@@ -3052,6 +3082,47 @@ atlas_tab_inbox :: proc(w: f32) {
 		for m, i in atlas_page.mods {
 			if !atlas_mod_is_pending(m) do continue
 			atlas_mod_card(m, i, w, "inb")
+		}
+	}
+
+	// 4. Weekly auto-learned Recall digest with 1-click Undo
+	atlas_weekly_learned_section(w)
+}
+
+@(private = "file")
+atlas_weekly_learned_section :: proc(w: f32) {
+	ov := &atlas_page.overview
+	if len(ov.weekly_learned) == 0 do return
+	th := theme()
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {0, 0, pu(SP_2), 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		clay.Text("Learned this week", txt(th.text_secondary, WEIGHT_BOLD))
+		atlas_badge(fmt.tprintf("%d", len(ov.weekly_learned)), th.accent)
+		clay.Text("Recall notes auto-saved from your typed lessons", txt(th.text_muted, FONT_UI_SMALL))
+	}
+	for wl, i in ov.weekly_learned {
+		if clay.UI(clay.ID("atlas_wl", u32(i)))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+			backgroundColor = cc(th.bg_elevated),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+		}) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+				atlas_badge(wl.kind != "" ? wl.kind : "lesson", th.accent)
+				if wl.project != "" {
+					atlas_badge(wl.project, th.text_muted)
+				}
+				clay.TextDynamic(clip(wl.text, max(f32(80), w - px(240)), FONT_UI_SMALL), txt(th.text, FONT_UI_SMALL))
+				spacer()
+				if wl.ts > 0 {
+					clay.TextDynamic(atlas_rel_ts(wl.ts), txt(th.text_muted, FONT_UI_SMALL))
+				}
+				if wl.change_id > 0 {
+					atlas_pill_btn(clay.ID("atlas_wl_undo", u32(i)), "Undo", {what = .Ledger_Undo, uval = wl.change_id}, active = true)
+				}
+			}
+			if wl.why != "" {
+				clay.TextDynamic(clip(wl.why, max(f32(80), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+			}
 		}
 	}
 }
@@ -4091,6 +4162,11 @@ atlas_page_hit :: proc() -> Hit {
 			if clay.PointerOver(clay.ID("atlas_prop_har", u32(i))) do return Hit_Atlas{what = .Proposal_Harness_Toggle, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop_hdr", u32(i))) do return Hit_Atlas{what = .Proposal_Toggle_Details, idx = i}
 			if clay.PointerOver(clay.ID("atlas_prop", u32(i))) do return Hit_Atlas{what = .Proposal_Select, idx = i}
+		}
+		for wl, i in atlas_page.overview.weekly_learned {
+			if wl.change_id > 0 && clay.PointerOver(clay.ID("atlas_wl_undo", u32(i))) {
+				return Hit_Atlas{what = .Ledger_Undo, uval = wl.change_id}
+			}
 		}
 		if h := atlas_mods_hit("inb"); h != nil do return h
 		if h := atlas_rules_hit("inb"); h != nil do return h

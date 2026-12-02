@@ -207,8 +207,9 @@ Open_Session :: struct {
 	nodes:         [dynamic]Layout_Node, // the tree, nodes[root]
 	root:          int,
 	focused_pane:  u64, // the pane that gets the keyboard
-	pane_mru:      [dynamic]u64, // panes most recently focused last: where focus goes when one closes
-	zoomed_pane:   u64, // the pane filling the panes' area (zoom_pane; 0 = none): follows the session, never saved; cleared by a split, a close or focus moving to another pane (panes.odin)
+	pane_mru:             [dynamic]u64, // panes most recently focused last: where focus goes when one closes
+	zoomed_pane:          u64, // the pane filling the panes' area (zoom_pane; 0 = none): follows the session, never saved; cleared by a split, a close or focus moving to another pane (panes.odin)
+	agent_text_delivered: bool, // core-only taint: true once any non-local caller delivers text/prompts to this session (review_loop.odin)
 }
 
 // Left column and right panel sizes in logical px.

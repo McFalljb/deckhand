@@ -12312,6 +12312,38 @@ Restart_Session.c	dump	Restart_Session{session=5000001149, tab_id=5000001150, co
 Restart_Session.c	p.wire	=dump
 Restart_Session.c	ui.wire	=p.wire
 Restart_Session.c	clone	same
+Agents_Md_Propose.zero	log	{"type":"agents_md_propose","project_root":""}
+Agents_Md_Propose.zero	red	{"type":"agents_md_propose","project_root":"<redacted 0 bytes>"}
+Agents_Md_Propose.zero	wire	=log
+Agents_Md_Propose.zero	var	{"agents_md_propose":{"project_root":"","apply":false,"max_items":0,"expected_digest":""}}
+Agents_Md_Propose.zero	dump	Agents_Md_Propose{project_root="", apply=false, max_items=0, expected_digest=""}
+Agents_Md_Propose.zero	p.wire	=dump
+Agents_Md_Propose.zero	ui.wire	=p.wire
+Agents_Md_Propose.zero	clone	same
+Agents_Md_Propose.a	log	{"type":"agents_md_propose","project_root":"s1152 \"q\\\" \n\t ✓","apply":true,"max_items":5,"expected_digest":"s1155 \"q\\\" \n\t ✓"}
+Agents_Md_Propose.a	red	{"type":"agents_md_propose","project_root":"<redacted 17 bytes>","apply":true,"max_items":5,"expected_digest":"s1155 \"q\\\" \n\t ✓"}
+Agents_Md_Propose.a	wire	=log
+Agents_Md_Propose.a	var	{"agents_md_propose":{"project_root":"s1152 \"q\\\" \n\t ✓","apply":true,"max_items":5,"expected_digest":"s1155 \"q\\\" \n\t ✓"}}
+Agents_Md_Propose.a	dump	Agents_Md_Propose{project_root="s1152 \"q\\\" \n\t ✓", apply=true, max_items=5, expected_digest="s1155 \"q\\\" \n\t ✓"}
+Agents_Md_Propose.a	p.wire	=dump
+Agents_Md_Propose.a	ui.wire	=p.wire
+Agents_Md_Propose.a	clone	same
+Agents_Md_Propose.b	log	{"type":"agents_md_propose","project_root":"subagent","expected_digest":"shell sh1155: run it"}
+Agents_Md_Propose.b	red	{"type":"agents_md_propose","project_root":"<redacted 8 bytes>","expected_digest":"shell sh1155: run it"}
+Agents_Md_Propose.b	wire	=log
+Agents_Md_Propose.b	var	{"agents_md_propose":{"project_root":"subagent","apply":false,"max_items":-3,"expected_digest":"shell sh1155: run it"}}
+Agents_Md_Propose.b	dump	Agents_Md_Propose{project_root="subagent", apply=false, max_items=-3, expected_digest="shell sh1155: run it"}
+Agents_Md_Propose.b	p.wire	ok Agents_Md_Propose{project_root="subagent", apply=false, max_items=0, expected_digest="shell sh1155: run it"}
+Agents_Md_Propose.b	ui.wire	=p.wire
+Agents_Md_Propose.b	clone	same
+Agents_Md_Propose.c	log	{"type":"agents_md_propose","project_root":"https://user:pass@host1152.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1152#frag","expected_digest":"https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag"}
+Agents_Md_Propose.c	red	{"type":"agents_md_propose","project_root":"<redacted 119 bytes>","expected_digest":"https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag"}
+Agents_Md_Propose.c	wire	=log
+Agents_Md_Propose.c	var	{"agents_md_propose":{"project_root":"https://user:pass@host1152.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1152#frag","apply":false,"max_items":-3,"expected_digest":"https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag"}}
+Agents_Md_Propose.c	dump	Agents_Md_Propose{project_root="https://user:pass@host1152.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1152#frag", apply=false, max_items=-3, expected_digest="https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag"}
+Agents_Md_Propose.c	p.wire	ok Agents_Md_Propose{project_root="https://user:pass@host1152.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1152#frag", apply=false, max_items=0, expected_digest="https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag"}
+Agents_Md_Propose.c	ui.wire	=p.wire
+Agents_Md_Propose.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -12695,6 +12727,7 @@ bar.remove	parse.digest	91a1b8fb4aea7314 31
 mod_style_set	parse.digest	5071748293f9e8d9 81
 mod_style_clear	parse.digest	ec86df8b0e6152a1 31
 set_mod_allow_hide_rows	parse.digest	070da570040aeb66 21
+agents_md_propose	parse.digest	895b584b6b139892 51
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

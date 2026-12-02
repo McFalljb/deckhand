@@ -9,6 +9,10 @@ Add_Claude_Account.harness
 Add_Claude_Account.label
 Add_Project.cwd
 Add_Project.machine
+Agents_Md_Propose.apply
+Agents_Md_Propose.expected_digest
+Agents_Md_Propose.max_items
+Agents_Md_Propose.project_root
 App_Call.method
 App_Call.params
 App_Call.tab_id

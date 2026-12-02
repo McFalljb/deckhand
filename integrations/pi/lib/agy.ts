@@ -252,11 +252,14 @@ export class AgySession {
 		if (opt.currentValue !== modelId) await this.setConfig(opt.id, modelId);
 	}
 
-	/** Thinking: pi's level when agy's `thought_level` option has a value of that name. */
+	/** Thinking: pi's level when agy's `thought_level` option has a value of that name (or "off" when pi turns thinking off and agy offers "off"). */
 	async selectThinking(level: string | undefined) {
 		const opt = configOption(this.configOptions, "thought_level");
-		if (!opt || !level) return;
-		if (selectValues(opt).some((v) => v.value === level) && opt.currentValue !== level) await this.setConfig(opt.id, level);
+		if (!opt) return;
+		const vals = selectValues(opt);
+		const target = level ?? (vals.some((v) => v.value === "off") ? "off" : undefined);
+		if (!target) return;
+		if (vals.some((v) => v.value === target) && opt.currentValue !== target) await this.setConfig(opt.id, target);
 	}
 
 	get thinkingLevels(): string[] {

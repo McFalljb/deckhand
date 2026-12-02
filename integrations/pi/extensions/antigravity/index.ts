@@ -61,6 +61,7 @@ import {
 	claimListing,
 	noteModelList,
 	noteModels,
+	noteModelThinking,
 	notSignedIn,
 	prepareProfile,
 	profileOf,
@@ -174,6 +175,7 @@ export default function antigravity(pi: ExtensionAPI) {
 			launch: (key) => launchOf(current(a.name), key),
 			ledgerDir: path.join(profileOf(root, a).acpDir, "deckhand-sessions"),
 			onModels: (n, list, thinking) => noteModels(root, a.name, list, thinking, n),
+			onModelThinking: (modelId, levels) => noteModelThinking(root, a.name, modelId, levels),
 			initialModels: cachedModels(root, a.name),
 			approvals: () => ({ cwd, hasUI: !!uiCtx?.hasUI, ui: uiCtx?.hasUI ? (uiCtx.ui as any) : undefined, readonly: readonlySession(), mode: approvalsOf(root, a.name) }),
 		});

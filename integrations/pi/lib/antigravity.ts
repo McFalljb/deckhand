@@ -142,9 +142,33 @@ export const RETRY_NOTE = "[pi retried the previous message; Antigravity may alr
 export const SUMMARY_TEXT =
 	"This conversation is held by Google Antigravity: its agy session keeps the whole context, so pi did not summarize it. Ask the agent to recall anything from earlier.";
 
+export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
+export type PiThinkingLevelMap = Partial<Record<PiThinkingLevel, string | null>>;
+
+/**
+ * Maps agy's advertised `thought_level` values to pi's `thinkingLevelMap`.
+ * pi only exposes `xhigh` / `max` when present in `thinkingLevelMap`, and hides any level mapped
+ * to `null`, so mirroring agy's options lets pi offer `xhigh` (and omit levels agy does not have).
+ */
+export function thinkingLevelMapOf(thinking: readonly string[]): PiThinkingLevelMap | undefined {
+	const supported = new Set(thinking);
+	if (!PI_THINKING_LEVELS.some((l) => supported.has(l))) return undefined;
+	const map: PiThinkingLevelMap = {};
+	for (const l of PI_THINKING_LEVELS) map[l] = supported.has(l) ? l : null;
+	return map;
+}
+
 /** One pi model for an agy model. Thinking is on offer when agy has thought levels. */
-export function piModel(m: { id: string; name: string; contextWindow?: number }, reasoning: boolean, provider = PROVIDER_ID, account = "default") {
+export function piModel(
+	m: { id: string; name: string; contextWindow?: number },
+	reasoning: boolean,
+	provider = PROVIDER_ID,
+	account = "default",
+	thinkingLevels?: readonly string[],
+) {
 	const where = account === "default" ? "Antigravity" : `Antigravity: ${account}`;
+	const thinkingLevelMap = reasoning && thinkingLevels ? thinkingLevelMapOf(thinkingLevels) : undefined;
 	return {
 		id: m.id,
 		name: m.id === DEFAULT_MODEL_ID ? `${where} (agy's default model)` : `${m.name} (${where})`,
@@ -152,6 +176,7 @@ export function piModel(m: { id: string; name: string; contextWindow?: number },
 		provider,
 		baseUrl: "acp:agy",
 		reasoning,
+		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 		input: ["text", "image"] as ("text" | "image")[],
 		cost: { ...ZERO_COST },
 		contextWindow: typeof m.contextWindow === "number" && m.contextWindow > 0 ? m.contextWindow : CONTEXT_WINDOW,
@@ -168,13 +193,19 @@ export function modelList(
 	provider = PROVIDER_ID,
 	account = "default",
 	contextWindows?: ReadonlyMap<string, number>,
+	thinkingByModel?: ReadonlyMap<string, readonly string[]>,
 ): PiModel[] {
+	const levelsFor = (id: string) => thinkingByModel?.get(id) ?? thinking;
 	const seen = new Set([DEFAULT_MODEL_ID]);
-	const out = [piModel({ id: DEFAULT_MODEL_ID, name: "default", contextWindow: contextWindows?.get(DEFAULT_MODEL_ID) }, thinking.length > 0, provider, account)];
+	const defLevels = levelsFor(DEFAULT_MODEL_ID);
+	const out = [
+		piModel({ id: DEFAULT_MODEL_ID, name: "default", contextWindow: contextWindows?.get(DEFAULT_MODEL_ID) }, defLevels.length > 0, provider, account, defLevels),
+	];
 	for (const m of models)
 		if (!seen.has(m.id)) {
 			seen.add(m.id);
-			out.push(piModel({ ...m, contextWindow: contextWindows?.get(m.id) }, thinking.length > 0, provider, account));
+			const lvls = levelsFor(m.id);
+			out.push(piModel({ ...m, contextWindow: contextWindows?.get(m.id) }, lvls.length > 0, provider, account, lvls));
 		}
 	return out;
 }
@@ -491,8 +522,10 @@ export interface AntigravityOptions {
 	approvals?: () => Omit<ApprovalContext, "signal">;
 	/** Told agy's models, its thinking levels and their count (without `default`) whenever a list with models arrives. */
 	onModels?: (count: number, models: AgyModel[], thinking: string[]) => void;
+	/** Told a single model's live thinking levels when observed via selectModel / config_option_update. */
+	onModelThinking?: (modelId: string, thinking: string[]) => void;
 	/** The models /model shows until agy lists them (the account's cached list: agy-accounts cachedModels). */
-	initialModels?: { models: AgyModel[]; thinking: string[] };
+	initialModels?: { models: AgyModel[]; thinking: string[]; thinkingByModel?: Record<string, string[]> };
 	/** agy opened a session for this account (it authenticated): the account's sign-in is known to work. */
 	onOpened?: () => void;
 }
@@ -584,9 +617,12 @@ export function createAntigravity(o: AntigravityOptions) {
 	const pid = o.providerId ?? PROVIDER_ID, account = o.account ?? "default";
 	const explain = o.explain ?? ((m: string) => m);
 	const contextWindows = new Map<string, number>();
+	const thinkingByModel = new Map<string, string[]>(
+		Object.entries(o.initialModels?.thinkingByModel ?? {}).filter(([, v]) => Array.isArray(v) && v.length > 0).map(([k, v]) => [k, [...v]]),
+	);
 	let lastAgyModels: AgyModel[] = o.initialModels?.models ?? [];
 	let lastThinking: string[] = o.initialModels?.thinking ?? [];
-	let models: PiModel[] = modelList(lastAgyModels, lastThinking, pid, account, contextWindows);
+	let models: PiModel[] = modelList(lastAgyModels, lastThinking, pid, account, contextWindows, thinkingByModel);
 	let registry: Registry | undefined;
 	const sessions = new Map<string, SessionState>();
 	const ledger: Ledger | undefined = o.ledgerDir ? fileLedger(o.ledgerDir) : undefined;
@@ -595,7 +631,7 @@ export function createAntigravity(o: AntigravityOptions) {
 	const setModels = async (list: AgyModel[], thinking: string[]) => {
 		lastAgyModels = list;
 		lastThinking = thinking;
-		const next = modelList(list, thinking, pid, account, contextWindows);
+		const next = modelList(list, thinking, pid, account, contextWindows, thinkingByModel);
 		if (next.length > 1) o.onModels?.(next.length - 1, list, thinking);
 		if (JSON.stringify(next) === JSON.stringify(models)) return false;
 		models = next;
@@ -609,7 +645,20 @@ export function createAntigravity(o: AntigravityOptions) {
 		const rounded = Math.round(size);
 		if (contextWindows.get(modelId) === rounded) return;
 		contextWindows.set(modelId, rounded);
-		const next = modelList(lastAgyModels, lastThinking, pid, account, contextWindows);
+		const next = modelList(lastAgyModels, lastThinking, pid, account, contextWindows, thinkingByModel);
+		if (JSON.stringify(next) === JSON.stringify(models)) return;
+		models = next;
+		void registry?.refresh({ providers: [pid], allowNetwork: false }).catch(() => {});
+	};
+
+	const noteThinkingLevels = (modelId: string | undefined, levels: readonly string[]) => {
+		if (!modelId || levels.length === 0) return;
+		const prev = thinkingByModel.get(modelId);
+		if (prev && prev.length === levels.length && prev.every((v, i) => v === levels[i])) return;
+		const copy = [...levels];
+		thinkingByModel.set(modelId, copy);
+		o.onModelThinking?.(modelId, copy);
+		const next = modelList(lastAgyModels, lastThinking, pid, account, contextWindows, thinkingByModel);
 		if (JSON.stringify(next) === JSON.stringify(models)) return;
 		models = next;
 		void registry?.refresh({ providers: [pid], allowNetwork: false }).catch(() => {});
@@ -898,7 +947,14 @@ export function createAntigravity(o: AntigravityOptions) {
 		st.agy = agy;
 		st.bridgeMounted = !!st.bridge;
 		st.acpSessionId = agy.sessionId;
-		void setModels(agy.models, agy.thinkingLevels);
+		const resumedSession = !!resumeId && agy.sessionId === resumeId;
+		const resumedNonDefault = resumedSession && agy.currentModel && agy.currentModel !== DEFAULT_MODEL_ID && lastThinking.length > 0;
+		if (resumedNonDefault) {
+			noteThinkingLevels(agy.currentModel, agy.thinkingLevels);
+			void setModels(agy.models, lastThinking);
+		} else {
+			void setModels(agy.models, agy.thinkingLevels);
+		}
 		return { agy, lost: !!wanted && agy.sessionId !== wanted };
 	}
 
@@ -1133,6 +1189,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				// it cannot be set again, then the chosen model against agy's current options
 				await agy.setMode("default");
 				await agy.selectModel(model.id);
+				noteThinkingLevels(model.id, agy.thinkingLevels);
 				await agy.selectThinking(options.reasoning);
 			} catch (e) {
 				return finishCurrent("error", explain((e as Error).message), false); // SignInRequired names the account's command
@@ -1178,6 +1235,11 @@ export function createAntigravity(o: AntigravityOptions) {
 							break;
 						case "current_mode_update":
 						case "config_option_update": {
+							if (u?.sessionUpdate === "config_option_update") {
+								const targetModel = agy.currentModel || model.id;
+								noteThinkingLevels(targetModel, agy.thinkingLevels);
+								if (model.id === DEFAULT_MODEL_ID && targetModel !== DEFAULT_MODEL_ID) noteThinkingLevels(DEFAULT_MODEL_ID, agy.thinkingLevels);
+							}
 							// agy left its default mode mid-turn: what it does now cannot be undone, but it is shown,
 							// and the next prompt goes out only once default is back (setMode above)
 							const mode = agy.currentMode;

@@ -336,6 +336,7 @@ export function noteModelCount(root: string, name: string, count: number) {
 export interface ModelCache {
 	models: { id: string; name: string; description?: string }[];
 	thinking: string[];
+	thinkingByModel?: Record<string, string[]>;
 	at: number;
 	triedAt?: number;
 	signedOut?: boolean;
@@ -366,8 +367,26 @@ export function cachedModels(root: string, name: string): ModelCache | undefined
 				.map((m: any) => ({ id: m.id, name: m.name, ...(str(m.description) ? { description: m.description } : {}) }))
 		: [];
 	const thinking = Array.isArray(e.thinking) ? e.thinking.filter((t: unknown) => str(t, 100)).slice(0, 20) : [];
+	let thinkingByModel: Record<string, string[]> | undefined;
+	if (isObj(e.thinkingByModel)) {
+		const entries: [string, string[]][] = [];
+		for (const [k, v] of Object.entries(e.thinkingByModel)) {
+			if (!str(k, 200) || !Array.isArray(v)) continue;
+			const lvls = v.filter((t: unknown) => str(t, 100)).slice(0, 20);
+			if (lvls.length > 0) entries.push([k, lvls]);
+			if (entries.length >= 200) break;
+		}
+		if (entries.length > 0) thinkingByModel = Object.fromEntries(entries);
+	}
 	const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
-	return { models, thinking, at: num(e.at) ?? 0, ...(num(e.triedAt) !== undefined ? { triedAt: num(e.triedAt) } : {}), ...(e.signedOut === true ? { signedOut: true } : {}) };
+	return {
+		models,
+		thinking,
+		...(thinkingByModel ? { thinkingByModel } : {}),
+		at: num(e.at) ?? 0,
+		...(num(e.triedAt) !== undefined ? { triedAt: num(e.triedAt) } : {}),
+		...(e.signedOut === true ? { signedOut: true } : {}),
+	};
 }
 
 /** Changes the account's cached model list (`change` gets what is there, or an empty one). */
@@ -410,7 +429,24 @@ export function claimListing(root: string, name: string, freshMs: number): boole
 /** agy listed the account's models (a session, a listing): the list, its count for Deckhand, and the account is signed in. */
 export function noteModels(root: string, name: string, models: ModelCache["models"], thinking: string[], count: number) {
 	noteModelCount(root, name, count);
-	noteModelList(root, name, (c) => ({ models: models.map((m) => ({ id: m.id, name: m.name, ...(m.description ? { description: m.description } : {}) })), thinking: [...thinking], at: Date.now(), ...(c.triedAt ? { triedAt: c.triedAt } : {}) }));
+	noteModelList(root, name, (c) => ({
+		models: models.map((m) => ({ id: m.id, name: m.name, ...(m.description ? { description: m.description } : {}) })),
+		thinking: [...thinking],
+		...(c.thinkingByModel ? { thinkingByModel: c.thinkingByModel } : {}),
+		at: Date.now(),
+		...(c.triedAt ? { triedAt: c.triedAt } : {}),
+	}));
+}
+
+/** Records a model's live `thought_level` options in the account's model cache so restarts keep per-model levels. */
+export function noteModelThinking(root: string, name: string, modelId: string, thinking: readonly string[]) {
+	if (!str(modelId, 200)) return;
+	const lvls = thinking.filter((t) => str(t, 100)).slice(0, 20);
+	if (lvls.length === 0) return;
+	noteModelList(root, name, (c) => ({
+		...c,
+		thinkingByModel: { ...(c.thinkingByModel ?? {}), [modelId]: [...lvls] },
+	}));
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

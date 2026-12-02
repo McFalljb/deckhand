@@ -9,22 +9,26 @@ package core
 //     diff preview and `preview_digest = sha256(prev_raw || 0 || next_raw)` with ZERO disk writes,
 //     and NEVER auto-commits or auto-pushes.
 //   - Pins canonicalized, symlink-checked `project_root` via a single `dir_fd` for all reads,
-//     exclusive baseline creation, atomic writes, and rollback `unlinkat` (handles APFS
-//     case-insensitive `agents.md` and hard-linked `CLAUDE.md`/`AGENTS.md` cleanly while refusing
-//     symlinks and parent-dir symlink swaps).
+//     exclusive baseline creation, atomic writes, and inode-checked rollback `unlinkat` (handles
+//     APFS case-insensitive `agents.md` cleanly while refusing symlinks and parent-dir symlink
+//     swaps; preview reads hard-linked `CLAUDE.md`/`AGENTS.md`, while `apply = true` refuses
+//     hard-linked `AGENTS.md` with `st_nlink > 1` so atomic `renameat` never breaks links).
 //   - Collects ONLY durable, `src:user_approved`, unlocked, non-superseded project-scoped
 //     conventions from Deckhand Loaded (`MEMORY.md`) and Recall (`recall/lesson.md`,
-//     `recall/fact.md`) whose `[scope: projects=...]` matches `project_root` (excluding personal
-//     `USER.md` preferences, untrusted sources, and any line failing `memory_scan_write_text_opts`),
-//     strips inline `[scope: ...]` and `^mem_...` metadata, and deduplicates against existing
-//     `AGENTS.md` / `CLAUDE.md` lines using token Jaccard >= 0.65.
+//     `recall/fact.md`) whose `[scope: projects=...]` matches `project_root` without `harnesses=`
+//     or `models=` qualifiers (excluding personal `USER.md` preferences, untrusted sources, and any
+//     line failing `memory_scan_write_text_opts`), strips inline `[scope: ...]` and `^mem_...`
+//     metadata, and deduplicates against existing `AGENTS.md` / `CLAUDE.md` lines using token
+//     Jaccard >= 0.65.
 //   - When `apply = true` is explicitly passed by the local user, requires `expected_digest != ""`
-//     matching the freshly computed `preview_digest` before touching disk or the ledger. Creates a
-//     brand-new `AGENTS.md` baseline exclusively with `O_CREAT|O_EXCL|O_NOFOLLOW` on `dir_fd`
-//     (refusing concurrent file appearance untouched), writes `<project_root>/AGENTS.md`
-//     atomically (`O_NOFOLLOW` + `fstatat(AT_SYMLINK_NOFOLLOW)` + `renameat`, refusing symlinks),
+//     matching the freshly computed `preview_digest` before touching disk or the ledger, and
+//     refuses hard-linked `AGENTS.md` (`st_nlink > 1`). Creates a brand-new `AGENTS.md` baseline
+//     exclusively with `O_CREAT|O_EXCL|O_NOFOLLOW` on `dir_fd` (recording its `(st_dev, st_ino)`
+//     so rollback `unlinkat` never deletes a concurrently replaced file), re-verifies `AGENTS.md`
+//     immediately before `renameat`, preserves CRLF line endings when present, writes atomically,
 //     and records a shared ledger entry (`ledger_record_internal`, kind = `.Prompt`) with a
-//     pre-write baseline snapshot so `Ledger_Undo` always works cleanly.
+//     pre-write baseline snapshot so `Ledger_Undo` restores existing files to their prior contents
+//     or reverts newly created files to an empty baseline.
 
 import "core:crypto"
 import "core:crypto/sha2"
@@ -86,37 +90,46 @@ agents_md_open_root_dirfd :: proc(real_root: string) -> (dir_fd: posix.FD, err: 
 	return dir_fd, ""
 }
 
+@(private = "package")
+Agents_Md_File_Id :: struct {
+	valid: bool,
+	dev:   posix.dev_t,
+	ino:   posix.ino_t,
+}
+
 // Reads `filename` relative to an already-verified `dir_fd` using `openat(O_NOFOLLOW)` + `fstat`.
 // Refuses symlinks (ELOOP), non-regular files, and files exceeding `max_bytes`, while working
-// cleanly on APFS case-insensitive files (e.g. `agents.md`) and hard-linked `CLAUDE.md`/`AGENTS.md`.
+// cleanly on APFS case-insensitive files (e.g. `agents.md`) and returning `nlink` so callers
+// can allow preview reads on hard-linked `CLAUDE.md`/`AGENTS.md` while refusing atomic replace.
 @(private = "file")
 agents_md_read_from_dirfd :: proc(
 	dir_fd: posix.FD,
 	filename: string,
 	max_bytes: int,
 	allocator := context.temp_allocator,
-) -> (text: string, exists: bool, err: string) {
+) -> (text: string, exists: bool, nlink: u64, err: string) {
 	if filename == "" || strings.contains(filename, "/") || strings.index_byte(filename, 0) >= 0 {
-		return "", false, "invalid filename"
+		return "", false, 0, "invalid filename"
 	}
 	cname := strings.clone_to_cstring(filename, context.temp_allocator)
 	fd := posix.openat(dir_fd, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 	if fd < 0 {
 		e := posix.errno()
-		if e == .ENOENT do return "", false, ""
-		if e == .ELOOP do return "", false, fmt.tprintf("refused symlink: %s", filename)
-		return "", false, fmt.tprintf("cannot open %s: %s", filename, posix.strerror(e))
+		if e == .ENOENT do return "", false, 0, ""
+		if e == .ELOOP do return "", false, 0, fmt.tprintf("refused symlink: %s", filename)
+		return "", false, 0, fmt.tprintf("cannot open %s: %s", filename, posix.strerror(e))
 	}
 	defer posix.close(fd)
 
 	st: posix.stat_t
 	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
-		return "", false, fmt.tprintf("%s is not a regular file", filename)
+		return "", false, 0, fmt.tprintf("%s is not a regular file", filename)
 	}
 	if st.st_size < 0 || i64(st.st_size) > i64(max_bytes) {
-		return "", false, fmt.tprintf("%s exceeds %d-byte limit", filename, max_bytes)
+		return "", false, 0, fmt.tprintf("%s exceeds %d-byte limit", filename, max_bytes)
 	}
-	if st.st_size == 0 do return "", true, ""
+	nlink = u64(st.st_nlink)
+	if st.st_size == 0 do return "", true, nlink, ""
 
 	buf := make([]u8, int(st.st_size), allocator)
 	got := 0
@@ -124,36 +137,59 @@ agents_md_read_from_dirfd :: proc(
 		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
 		if n < 0 {
 			if posix.errno() == .EINTR do continue
-			return "", false, fmt.tprintf("cannot read %s", filename)
+			return "", false, 0, fmt.tprintf("cannot read %s", filename)
 		}
 		if n == 0 do break
 		got += int(n)
 	}
-	return string(buf[:got]), true, ""
+	return string(buf[:got]), true, nlink, ""
 }
 
 // Exclusively creates a brand-new empty `AGENTS.md` baseline inside the pinned `dir_fd` using
-// O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC (mode 0644). Refuses EEXIST cleanly so a concurrently
-// created user file or symlink is never overwritten.
+// O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC (mode 0644), recording its `(st_dev, st_ino)` via `fstat`
+// before closing so any rollback `unlinkat` can verify identity. Refuses EEXIST cleanly so a
+// concurrently created user file or symlink is never overwritten.
 @(private = "package")
-agents_md_create_empty_baseline_excl :: proc(dir_fd: posix.FD) -> (ok: bool, err: string) {
-	if dir_fd < 0 do return false, "invalid directory descriptor"
+agents_md_create_empty_baseline_excl :: proc(dir_fd: posix.FD) -> (file_id: Agents_Md_File_Id, ok: bool, err: string) {
+	if dir_fd < 0 do return {}, false, "invalid directory descriptor"
 	mode: posix.mode_t = {.IRUSR, .IWUSR, .IRGRP, .IROTH}
 	fd := posix.openat(dir_fd, "AGENTS.md", {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, mode)
 	if fd < 0 {
 		e := posix.errno()
 		if e == .EEXIST {
-			return false, "AGENTS.md appeared concurrently; preview again"
+			return {}, false, "AGENTS.md appeared concurrently; preview again"
 		}
 		if e == .ELOOP {
-			return false, "refused symlink for AGENTS.md"
+			return {}, false, "refused symlink for AGENTS.md"
 		}
-		return false, fmt.tprintf("cannot create AGENTS.md baseline: %s", posix.strerror(e))
+		return {}, false, fmt.tprintf("cannot create AGENTS.md baseline: %s", posix.strerror(e))
 	}
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK {
+		e := posix.errno()
+		posix.close(fd)
+		return {}, false, fmt.tprintf("cannot stat AGENTS.md baseline: %s", posix.strerror(e))
+	}
+	file_id = Agents_Md_File_Id{valid = true, dev = st.st_dev, ino = st.st_ino}
 	_ = posix.fsync(fd)
 	posix.close(fd)
 	_ = posix.fsync(dir_fd)
-	return true, ""
+	return file_id, true, ""
+}
+
+// Unlinks `AGENTS.md` inside pinned `dir_fd` ONLY if `fstatat(AT_SYMLINK_NOFOLLOW)` still
+// matches the recorded `(st_dev, st_ino)`, so rollback never deletes a concurrently replaced file.
+@(private = "package")
+agents_md_unlink_if_same_inode :: proc(dir_fd: posix.FD, expected: Agents_Md_File_Id) -> bool {
+	if dir_fd < 0 || !expected.valid do return false
+	st: posix.stat_t
+	if posix.fstatat(dir_fd, "AGENTS.md", &st, {.SYMLINK_NOFOLLOW}) != .OK {
+		return false
+	}
+	if st.st_dev != expected.dev || st.st_ino != expected.ino {
+		return false
+	}
+	return posix.unlinkat(dir_fd, "AGENTS.md", {}) == .OK
 }
 
 @(private = "file")
@@ -171,23 +207,37 @@ agents_md_write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
 }
 
 // Atomically writes `AGENTS.md` inside an already-pinned `dir_fd` using O_NOFOLLOW,
-// fstatat(AT_SYMLINK_NOFOLLOW), fsync, and renameat. Refuses symlinks or non-regular targets.
-@(private = "file")
-agents_md_write_atomic_nofollow_dirfd :: proc(dir_fd: posix.FD, body: string) -> (ok: bool, err: string) {
-	if dir_fd < 0 do return false, "invalid directory descriptor"
-	if len(body) > AGENTS_MD_MAX_BYTES do return false, "AGENTS.md exceeds 256 KiB limit"
+// fstatat(AT_SYMLINK_NOFOLLOW), fsync, and renameat. Refuses symlinks, non-regular targets, and
+// hard-linked targets (`st_nlink > 1`). When `check_prev` is true (existing file update), re-reads
+// `AGENTS.md` via `dir_fd` immediately before `renameat` and refuses if bytes no longer equal
+// `expected_prev_raw`. When `baseline_id.valid` is true (brand-new file update), verifies the
+// empty baseline inode still matches immediately before `renameat`. Returns `written_id` (the
+// `(st_dev, st_ino)` of the newly renamed file) for inode-checked rollback.
+@(private = "package")
+agents_md_write_atomic_nofollow_dirfd :: proc(
+	dir_fd: posix.FD,
+	body: string,
+	check_prev := false,
+	expected_prev_raw := "",
+	baseline_id: Agents_Md_File_Id = {},
+) -> (written_id: Agents_Md_File_Id, ok: bool, err: string) {
+	if dir_fd < 0 do return {}, false, "invalid directory descriptor"
+	if len(body) > AGENTS_MD_MAX_BYTES do return {}, false, "AGENTS.md exceeds 256 KiB limit"
 
-	// Refuse symlink or non-regular existing AGENTS.md; preserve safe mode bits when present.
+	// Refuse symlink, non-regular, or hard-linked existing AGENTS.md; preserve safe mode bits.
 	mode: posix.mode_t = {.IRUSR, .IWUSR, .IRGRP, .IROTH}
 	st: posix.stat_t
 	if posix.fstatat(dir_fd, "AGENTS.md", &st, {.SYMLINK_NOFOLLOW}) == .OK {
 		if !posix.S_ISREG(st.st_mode) {
-			return false, "refused symlink or non-regular AGENTS.md"
+			return {}, false, "refused symlink or non-regular AGENTS.md"
+		}
+		if st.st_nlink > 1 {
+			return {}, false, "AGENTS.md has multiple hard links; refusing atomic replace to avoid breaking links"
 		}
 		safe := st.st_mode & ({.IRUSR, .IWUSR, .IRGRP, .IROTH})
 		if safe != {} do mode = safe | {.IRUSR, .IWUSR}
 	} else if posix.errno() != .ENOENT {
-		return false, fmt.tprintf("cannot stat AGENTS.md: %s", posix.strerror(posix.errno()))
+		return {}, false, fmt.tprintf("cannot stat AGENTS.md: %s", posix.strerror(posix.errno()))
 	}
 
 	rnd: [8]u8
@@ -196,45 +246,80 @@ agents_md_write_atomic_nofollow_dirfd :: proc(dir_fd: posix.FD, body: string) ->
 	ctmp := strings.clone_to_cstring(tmp_name, context.temp_allocator)
 	tmp_fd := posix.openat(dir_fd, ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, mode)
 	if tmp_fd < 0 {
-		return false, fmt.tprintf("cannot create temp AGENTS.md: %s", posix.strerror(posix.errno()))
+		return {}, false, fmt.tprintf("cannot create temp AGENTS.md: %s", posix.strerror(posix.errno()))
 	}
 
 	good := agents_md_write_all_fd(tmp_fd, transmute([]u8)body)
 	if good do _ = posix.fchmod(tmp_fd, mode)
 	if good do good = posix.fsync(tmp_fd) == .OK
+	tmp_st: posix.stat_t
+	if good {
+		if posix.fstat(tmp_fd, &tmp_st) == .OK {
+			written_id = Agents_Md_File_Id{valid = true, dev = tmp_st.st_dev, ino = tmp_st.st_ino}
+		} else {
+			good = false
+		}
+	}
 	posix.close(tmp_fd)
 	if !good {
 		posix.unlinkat(dir_fd, ctmp, {})
-		return false, "cannot write temp AGENTS.md"
+		return {}, false, "cannot write temp AGENTS.md"
 	}
 
-	// Re-check target right before renameat (closes symlink swap race).
+	// Re-check target right before renameat (closes symlink swap, hard-link, and concurrent-edit races).
 	st2: posix.stat_t
 	if posix.fstatat(dir_fd, "AGENTS.md", &st2, {.SYMLINK_NOFOLLOW}) == .OK {
 		if !posix.S_ISREG(st2.st_mode) {
 			posix.unlinkat(dir_fd, ctmp, {})
-			return false, "refused symlink or non-regular AGENTS.md"
+			return {}, false, "refused symlink or non-regular AGENTS.md"
+		}
+		if st2.st_nlink > 1 {
+			posix.unlinkat(dir_fd, ctmp, {})
+			return {}, false, "AGENTS.md has multiple hard links; refusing atomic replace to avoid breaking links"
+		}
+		if baseline_id.valid && (st2.st_dev != baseline_id.dev || st2.st_ino != baseline_id.ino || st2.st_size != 0) {
+			posix.unlinkat(dir_fd, ctmp, {})
+			return {}, false, "AGENTS.md changed concurrently; preview again"
 		}
 	} else if posix.errno() != .ENOENT {
 		posix.unlinkat(dir_fd, ctmp, {})
-		return false, "cannot verify AGENTS.md before rename"
+		return {}, false, "cannot verify AGENTS.md before rename"
+	} else if check_prev || baseline_id.valid {
+		posix.unlinkat(dir_fd, ctmp, {})
+		return {}, false, "AGENTS.md changed concurrently; preview again"
+	}
+
+	if check_prev {
+		cur_raw, cur_exists, cur_nlink, cur_err := agents_md_read_from_dirfd(dir_fd, "AGENTS.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
+		if cur_err != "" || !cur_exists {
+			posix.unlinkat(dir_fd, ctmp, {})
+			return {}, false, "AGENTS.md changed concurrently; preview again"
+		}
+		if cur_nlink > 1 {
+			posix.unlinkat(dir_fd, ctmp, {})
+			return {}, false, "AGENTS.md has multiple hard links; refusing atomic replace to avoid breaking links"
+		}
+		if cur_raw != expected_prev_raw {
+			posix.unlinkat(dir_fd, ctmp, {})
+			return {}, false, "AGENTS.md changed concurrently; preview again"
+		}
 	}
 
 	if posix.renameat(dir_fd, ctmp, dir_fd, "AGENTS.md") != .OK {
 		e := fmt.tprintf("cannot replace AGENTS.md: %s", posix.strerror(posix.errno()))
 		posix.unlinkat(dir_fd, ctmp, {})
-		return false, e
+		return {}, false, e
 	}
 	_ = posix.fsync(dir_fd)
-	return true, ""
+	return written_id, true, ""
 }
 
 @(private = "file")
-agents_md_restore_on_rollback :: proc(dir_fd: posix.FD, prev_raw: string, prev_exists: bool) {
+agents_md_restore_on_rollback :: proc(dir_fd: posix.FD, prev_raw: string, prev_exists: bool, created_id: Agents_Md_File_Id) {
 	if prev_exists {
-		_, _ = agents_md_write_atomic_nofollow_dirfd(dir_fd, prev_raw)
+		_, _, _ = agents_md_write_atomic_nofollow_dirfd(dir_fd, prev_raw)
 	} else {
-		_ = posix.unlinkat(dir_fd, "AGENTS.md", {})
+		_ = agents_md_unlink_if_same_inode(dir_fd, created_id)
 	}
 }
 
@@ -329,6 +414,8 @@ agents_md_strip_mem_refs :: proc(s: string) -> string {
 @(private = "file")
 agents_md_scope_matches_repo :: proc(scope: Artifact_Scope, canon_repo: string) -> bool {
 	if scope.invalid || len(scope.projects) == 0 || canon_repo == "" do return false
+	// Repo AGENTS.md applies to every harness and model, so exclude harness- or model-scoped entries.
+	if len(scope.harnesses) > 0 || len(scope.models) > 0 do return false
 	for p in scope.projects {
 		canon_p := scope_canonical_repo_root(p, context.temp_allocator)
 		if canon_p == "" do continue
@@ -508,25 +595,26 @@ agents_md_build_update :: proc(
 		}
 	}
 
-	// Compose next file content.
+	// Compose next file content, preserving CRLF line endings when existing_raw uses CRLF.
+	eol := strings.contains(existing_raw, "\r\n") ? "\r\n" : "\n"
 	nb := strings.builder_make(allocator)
 	wrote := 0
 	for i in 0 ..< insert_at {
-		if wrote > 0 do strings.write_byte(&nb, '\n')
+		if wrote > 0 do strings.write_string(&nb, eol)
 		strings.write_string(&nb, old_lines[i])
 		wrote += 1
 	}
 	for ins in inserted {
-		if wrote > 0 do strings.write_byte(&nb, '\n')
+		if wrote > 0 do strings.write_string(&nb, eol)
 		strings.write_string(&nb, ins)
 		wrote += 1
 	}
 	for i in insert_at ..< len(old_lines) {
-		if wrote > 0 do strings.write_byte(&nb, '\n')
+		if wrote > 0 do strings.write_string(&nb, eol)
 		strings.write_string(&nb, old_lines[i])
 		wrote += 1
 	}
-	if wrote > 0 do strings.write_byte(&nb, '\n')
+	if wrote > 0 do strings.write_string(&nb, eol)
 	next_raw = strings.to_string(nb)
 
 	// Compose minimal unified diff for this contiguous insertion.
@@ -609,14 +697,14 @@ agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result
 	}
 
 	// Pin canonical project_root dirfd once for both O_NOFOLLOW reads and writes (handles APFS
-	// case-insensitive `agents.md` and hard-linked `CLAUDE.md`/`AGENTS.md` cleanly while refusing
-	// symlinks and parent-dir symlink swaps).
+	// case-insensitive `agents.md` cleanly while refusing symlinks and parent-dir symlink swaps;
+	// preview reads hard-linked `CLAUDE.md`/`AGENTS.md`, while apply refuses `st_nlink > 1`).
 	dir_fd, derr := agents_md_open_root_dirfd(real_root)
 	if derr != "" do return fail(derr), false
 	defer posix.close(dir_fd)
 
-	prev_raw, prev_exists, aerr := agents_md_read_from_dirfd(dir_fd, "AGENTS.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
-	claude_raw, claude_exists, cerr := agents_md_read_from_dirfd(dir_fd, "CLAUDE.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
+	prev_raw, prev_exists, prev_nlink, aerr := agents_md_read_from_dirfd(dir_fd, "AGENTS.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
+	claude_raw, claude_exists, _, cerr := agents_md_read_from_dirfd(dir_fd, "CLAUDE.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
 
 	if aerr != "" do return fail(aerr), false
 
@@ -637,6 +725,9 @@ agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result
 		if c.expected_digest == "" || c.expected_digest != preview_digest {
 			return fail("preview_digest mismatch — preview again before applying"), false
 		}
+		if prev_exists && prev_nlink > 1 {
+			return fail("AGENTS.md has multiple hard links; refusing atomic replace to avoid breaking links"), false
+		}
 	}
 
 	applied := false
@@ -650,12 +741,14 @@ agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result
 		}
 
 		lid := agents_md_ledger_id(real_root, context.temp_allocator)
+		baseline_id: Agents_Md_File_Id
 
 		// Record a pre-write baseline snapshot so `Ledger_Undo` ALWAYS works cleanly:
 		// - If AGENTS.md already exists and is untracked or out-of-band, snapshot its exact prior content.
 		// - If AGENTS.md does not exist yet, create an empty baseline file exclusively via
-		//   O_CREAT|O_EXCL|O_NOFOLLOW on the pinned dirfd (refusing concurrent appearance without
-		//   touching the user's file) and snapshot it first so `Ledger_Undo` reverts back to empty.
+		//   O_CREAT|O_EXCL|O_NOFOLLOW on the pinned dirfd (recording its `(st_dev, st_ino)` for
+		//   inode-checked rollback and refusing concurrent appearance untouched) and snapshot it
+		//   first so `Ledger_Undo` reverts back to empty.
 		if prev_exists {
 			tracked, clean, _ := ledger_entry_verify(lid, target_path)
 			if !tracked || !clean {
@@ -671,9 +764,11 @@ agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result
 				}
 			}
 		} else {
-			if cok, cerr_excl := agents_md_create_empty_baseline_excl(dir_fd); !cok {
+			bid, cok, cerr_excl := agents_md_create_empty_baseline_excl(dir_fd)
+			if !cok {
 				return fail(cerr_excl), false
 			}
+			baseline_id = bid
 			if _, bok, berr := ledger_record_internal(
 				lid,
 				.Prompt,
@@ -682,14 +777,21 @@ agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result
 				"initial empty AGENTS.md baseline",
 				"baseline",
 			); !bok {
-				_ = posix.unlinkat(dir_fd, "AGENTS.md", {})
+				_ = agents_md_unlink_if_same_inode(dir_fd, baseline_id)
 				return fail(fmt.tprintf("cannot record initial AGENTS.md ledger baseline: %s", berr)), false
 			}
 		}
 
-		if wok, werr := agents_md_write_atomic_nofollow_dirfd(dir_fd, next_raw); !wok {
+		written_id, wok, werr := agents_md_write_atomic_nofollow_dirfd(
+			dir_fd,
+			next_raw,
+			check_prev = prev_exists,
+			expected_prev_raw = prev_raw,
+			baseline_id = baseline_id,
+		)
+		if !wok {
 			if !prev_exists {
-				_ = posix.unlinkat(dir_fd, "AGENTS.md", {})
+				_ = agents_md_unlink_if_same_inode(dir_fd, baseline_id)
 			}
 			return fail(werr), false
 		}
@@ -704,7 +806,7 @@ agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result
 			diff_summary,
 		)
 		if !lok {
-			agents_md_restore_on_rollback(dir_fd, prev_raw, prev_exists)
+			agents_md_restore_on_rollback(dir_fd, prev_raw, prev_exists, written_id)
 			return fail(fmt.tprintf("cannot record AGENTS.md ledger change: %s", lerr)), false
 		}
 		applied = true

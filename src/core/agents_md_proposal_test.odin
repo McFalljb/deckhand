@@ -276,16 +276,29 @@ agents_md_propose_dry_run_filters_and_zero_writes :: proc(t: ^testing.T) {
 	}, context.temp_allocator)
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/MEMORY.md", env.mem_dir), transmute([]u8)mem_lines) == nil)
 
-	lesson_md := fmt.tprintf(
-		"%s\n",
+	lesson_md := strings.concatenate({
 		memory_format_entry(Memory_Entry{
 			id      = "mem_30000001",
 			kind    = "lesson",
 			version = 1,
 			source  = "user_approved",
-			text    = fmt.tprintf("Bump HOLDER_REV whenever changing holderwire framing [scope: projects=%s; harnesses=pi]", repo),
-		}),
-	)
+			text    = fmt.tprintf("Bump HOLDER_REV whenever changing holderwire framing [scope: projects=%s]", repo),
+		}), "\n",
+		memory_format_entry(Memory_Entry{
+			id      = "mem_30000002",
+			kind    = "lesson",
+			version = 1,
+			source  = "user_approved",
+			text    = fmt.tprintf("Harness-scoped pi quirk must not leak into shared AGENTS.md [scope: projects=%s; harnesses=pi]", repo),
+		}), "\n",
+		memory_format_entry(Memory_Entry{
+			id      = "mem_30000003",
+			kind    = "lesson",
+			version = 1,
+			source  = "user_approved",
+			text    = fmt.tprintf("Model-scoped hint must not leak into shared AGENTS.md [scope: projects=%s; models=claude-sonnet-4]", repo),
+		}), "\n",
+	}, context.temp_allocator)
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/lesson.md", env.recall_dir), transmute([]u8)lesson_md) == nil)
 
 	fact_md := fmt.tprintf(
@@ -328,6 +341,8 @@ agents_md_propose_dry_run_filters_and_zero_writes :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(diff, "deprecated build rule"), "superseded entries must be excluded")
 	testing.expect(t, !strings.contains(diff, "another repository"), "other-project entries must be excluded")
 	testing.expect(t, !strings.contains(diff, "Global unscoped"), "unscoped entries must be excluded")
+	testing.expect(t, !strings.contains(diff, "Harness-scoped pi quirk"), "harnesses= scoped entries must be excluded")
+	testing.expect(t, !strings.contains(diff, "Model-scoped hint"), "models= scoped entries must be excluded")
 
 	after_raw, rerr := os.read_entire_file(agents_path, context.temp_allocator)
 	testing.expect(t, rerr == nil && string(after_raw) == orig_agents, "dry-run must make ZERO disk writes")
@@ -479,7 +494,8 @@ agents_md_propose_brand_new_file_and_ledger_undo :: proc(t: ^testing.T) {
 	testing.expect(t, uerr == nil && string(undone_raw) == "", "Ledger_Undo must revert brand-new AGENTS.md back to empty baseline")
 }
 
-// (e) Hard-linked CLAUDE.md/AGENTS.md and pinned-dirfd O_NOFOLLOW reads work cleanly.
+// (e) Hard-linked CLAUDE.md/AGENTS.md: preview reads cleanly via pinned dirfd, while apply=true
+// refuses atomic replace so the hard link is never broken and inodes/contents remain identical.
 @(test)
 agents_md_propose_hardlinked_claude_md_works :: proc(t: ^testing.T) {
 	sync.lock(&am_test_mu)
@@ -492,7 +508,8 @@ agents_md_propose_hardlinked_claude_md_works :: proc(t: ^testing.T) {
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	agents_path := fmt.tprintf("%s/AGENTS.md", repo)
 	claude_path := fmt.tprintf("%s/CLAUDE.md", repo)
-	testing.expect(t, os.write_entire_file(agents_path, transmute([]u8)string("# Shared Guide\n\n- Keep core boundary clean.\n")) == nil)
+	orig := "# Shared Guide\n\n- Keep core boundary clean.\n"
+	testing.expect(t, os.write_entire_file(agents_path, transmute([]u8)orig) == nil)
 	link_res := posix.link(
 		strings.clone_to_cstring(agents_path, context.temp_allocator),
 		strings.clone_to_cstring(claude_path, context.temp_allocator),
@@ -517,12 +534,29 @@ agents_md_propose_hardlinked_claude_md_works :: proc(t: ^testing.T) {
 	}, context.temp_allocator)
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/MEMORY.md", env.mem_dir), transmute([]u8)mem_md) == nil)
 
+	// Preview works cleanly on hard-linked AGENTS.md/CLAUDE.md.
 	r := run_command(Agents_Md_Propose{project_root = repo, apply = false}, {kind = .UI})
 	d := am_parse_data(t, r)
 	testing.expect_value(t, am_bool(d, "ok"), true)
 	testing.expect_value(t, am_int(d, "already_covered"), 1)
 	testing.expect_value(t, am_int(d, "added_count"), 1)
-	testing.expect_value(t, len(am_str(d, "preview_digest")), 64)
+	digest := am_str(d, "preview_digest")
+	testing.expect_value(t, len(digest), 64)
+
+	// apply=true refuses hard-linked AGENTS.md (st_nlink > 1) and keeps links/inodes/contents intact.
+	r_app := run_command(Agents_Md_Propose{project_root = repo, apply = true, expected_digest = digest}, {kind = .UI})
+	testing.expect(t, !r_app.ok && strings.contains(r_app.error, "hard links"), r_app.error)
+
+	st_a, st_c: posix.stat_t
+	testing.expect(t, posix.stat(strings.clone_to_cstring(agents_path, context.temp_allocator), &st_a) == .OK)
+	testing.expect(t, posix.stat(strings.clone_to_cstring(claude_path, context.temp_allocator), &st_c) == .OK)
+	testing.expect(t, st_a.st_dev == st_c.st_dev && st_a.st_ino == st_c.st_ino, "AGENTS.md and CLAUDE.md must remain hard-linked with identical inodes")
+	testing.expect(t, u64(st_a.st_nlink) == 2, "hard link count must remain 2")
+
+	a_after, _ := os.read_entire_file(agents_path, context.temp_allocator)
+	c_after, _ := os.read_entire_file(claude_path, context.temp_allocator)
+	testing.expect_value(t, string(a_after), orig)
+	testing.expect_value(t, string(c_after), orig)
 }
 
 // (f) Symlinked AGENTS.md, symlinked project_root, and non-git directories are refused fail-closed.
@@ -693,10 +727,21 @@ agents_md_propose_refuses_concurrent_brand_new_agents_md :: proc(t: ^testing.T) 
 	testing.expectf(t, derr == "" && dir_fd >= 0, "open root dirfd failed: %s", derr)
 	defer posix.close(dir_fd)
 
-	ok_excl, err_excl := agents_md_create_empty_baseline_excl(dir_fd)
+	_, ok_excl, err_excl := agents_md_create_empty_baseline_excl(dir_fd)
 	testing.expect(t, !ok_excl && strings.contains(err_excl, "appeared concurrently"), err_excl)
 	after_excl, _ := os.read_entire_file(agents_path, context.temp_allocator)
 	testing.expect_value(t, string(after_excl), user_file)
+
+	// Pre-renameat re-verification: atomic replace refuses if AGENTS.md bytes changed since prev_raw.
+	_, ok_changed, err_changed := agents_md_write_atomic_nofollow_dirfd(
+		dir_fd,
+		"# Replacement\n",
+		check_prev = true,
+		expected_prev_raw = "# Outdated prior content\n",
+	)
+	testing.expect(t, !ok_changed && strings.contains(err_changed, "changed concurrently"), err_changed)
+	after_changed, _ := os.read_entire_file(agents_path, context.temp_allocator)
+	testing.expect_value(t, string(after_changed), user_file)
 
 	// End-to-end apply with the pre-creation digest is also refused without touching user's file.
 	r_app := run_command(Agents_Md_Propose{project_root = repo, apply = true, expected_digest = digest_empty}, {kind = .UI})
@@ -704,13 +749,84 @@ agents_md_propose_refuses_concurrent_brand_new_agents_md :: proc(t: ^testing.T) 
 	after_app, _ := os.read_entire_file(agents_path, context.temp_allocator)
 	testing.expect_value(t, string(after_app), user_file)
 
+	// Inode-checked rollback unlinkat: refuses to unlink if AGENTS.md was replaced by a different inode,
+	// and unlinks cleanly when (st_dev, st_ino) still matches.
+	_ = posix.unlinkat(dir_fd, "AGENTS.md", {})
+	bid, ok_b, err_b := agents_md_create_empty_baseline_excl(dir_fd)
+	testing.expectf(t, ok_b && bid.valid, "baseline create failed: %s", err_b)
+	// Replace AGENTS.md atomically via another file (distinct inode).
+	other_tmp := fmt.tprintf("%s/.user-race.tmp", repo)
+	testing.expect(t, os.write_entire_file(other_tmp, transmute([]u8)user_file) == nil)
+	testing.expect(t, posix.renameat(dir_fd, ".user-race.tmp", dir_fd, "AGENTS.md") == .OK)
+	testing.expect(t, !agents_md_unlink_if_same_inode(dir_fd, bid), "rollback must NOT unlink a replaced inode")
+	after_rb, _ := os.read_entire_file(agents_path, context.temp_allocator)
+	testing.expect_value(t, string(after_rb), user_file)
+	// Matching inode IS unlinked cleanly.
+	_ = posix.unlinkat(dir_fd, "AGENTS.md", {})
+	bid2, ok_b2, _ := agents_md_create_empty_baseline_excl(dir_fd)
+	testing.expect(t, ok_b2 && bid2.valid, "second baseline create failed")
+	testing.expect(t, agents_md_unlink_if_same_inode(dir_fd, bid2), "rollback must unlink matching baseline inode")
+	testing.expect(t, !os.exists(agents_path), "matching baseline inode must be removed")
+
 	// Also verify O_CREAT|O_EXCL refuses a concurrently placed symlink without touching its target.
 	outside := fmt.tprintf("%s/outside-race.md", env.root)
 	testing.expect(t, os.write_entire_file(outside, transmute([]u8)string("untouched-target\n")) == nil)
-	_ = posix.unlinkat(dir_fd, "AGENTS.md", {})
 	posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(agents_path, context.temp_allocator))
-	ok_sym, err_sym := agents_md_create_empty_baseline_excl(dir_fd)
+	_, ok_sym, err_sym := agents_md_create_empty_baseline_excl(dir_fd)
 	testing.expect(t, !ok_sym && err_sym != "", "O_CREAT|O_EXCL must refuse existing symlink")
 	outside_after, _ := os.read_entire_file(outside, context.temp_allocator)
 	testing.expect_value(t, string(outside_after), "untouched-target\n")
+}
+
+// (i) Existing CRLF (`\r\n`) AGENTS.md preserves CRLF line endings on apply and restores cleanly on undo.
+@(test)
+agents_md_propose_preserves_crlf_line_endings :: proc(t: ^testing.T) {
+	sync.lock(&am_test_mu)
+	defer sync.unlock(&am_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := am_env_begin(t, "crlf")
+	defer am_env_end(&env)
+
+	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
+	orig_crlf := "# Repo Rules\r\n\r\n- Keep diffs surgical.\r\n"
+	agents_path := fmt.tprintf("%s/AGENTS.md", repo)
+	testing.expect(t, os.write_entire_file(agents_path, transmute([]u8)orig_crlf) == nil)
+
+	mem_md := fmt.tprintf(
+		"%s\n",
+		memory_format_entry(Memory_Entry{
+			id      = "mem_92000001",
+			kind    = "fact",
+			version = 1,
+			source  = "user_approved",
+			text    = fmt.tprintf("Preserve CRLF line endings when updating Windows-formatted repo docs [scope: projects=%s]", repo),
+		}),
+	)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/MEMORY.md", env.mem_dir), transmute([]u8)mem_md) == nil)
+
+	r_pre := run_command(Agents_Md_Propose{project_root = repo, apply = false}, {kind = .UI})
+	d_pre := am_parse_data(t, r_pre)
+	digest := am_str(d_pre, "preview_digest")
+	testing.expect_value(t, am_int(d_pre, "added_count"), 1)
+	testing.expect_value(t, len(digest), 64)
+
+	r_app := run_command(Agents_Md_Propose{project_root = repo, apply = true, expected_digest = digest}, {kind = .UI})
+	d_app := am_parse_data(t, r_app)
+	testing.expect_value(t, am_bool(d_app, "applied"), true)
+	testing.expect_value(t, am_bool(d_app, "undoable"), true)
+	cid := am_u64(d_app, "change_id")
+
+	written_raw, werr := os.read_entire_file(agents_path, context.temp_allocator)
+	testing.expect(t, werr == nil, "AGENTS.md readable after CRLF apply")
+	written := string(written_raw)
+	testing.expect(t, strings.has_prefix(written, orig_crlf), "original CRLF prefix must be preserved byte-for-byte")
+	testing.expect(t, strings.contains(written, "## Learned Conventions\r\n\r\n- Preserve CRLF line endings when updating Windows-formatted repo docs\r\n"), written)
+	stripped_crlf, _ := strings.replace_all(written, "\r\n", "", context.temp_allocator)
+	testing.expect(t, !strings.contains(stripped_crlf, "\n"), "updated CRLF AGENTS.md must not introduce bare LF")
+
+	r_undo := run_command(Ledger_Undo{change_id = cid}, {kind = .UI})
+	testing.expectf(t, r_undo.ok, "Ledger_Undo failed on CRLF file: %s", r_undo.error)
+	restored_raw, rerr := os.read_entire_file(agents_path, context.temp_allocator)
+	testing.expect(t, rerr == nil && string(restored_raw) == orig_crlf, "Ledger_Undo must restore exact original CRLF bytes")
 }

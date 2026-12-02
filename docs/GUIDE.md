@@ -2355,7 +2355,18 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   post-rule papercuts are active, scoped to the rule's project for project rules), cross-harness drift
   linting, mandatory local (`User_Here`) approval via `rule_approve` for all non-local proposals
   (even under Safety Dial `free`), and warning highlights whenever a proposal loosens a safety
-  constraint. Weekly curation (`curator_report`, seeded at
+  constraint. Local users can also preview or atomically apply durable `src:user_approved`
+  project-scoped conventions from `MEMORY.md`, `recall/lesson.md`, and `recall/fact.md` into a
+  repository's `AGENTS.md` under `## Learned Conventions` via `agents_md_propose` (dry-run unified
+  diff by default with zero disk writes, returning `preview_digest` as
+  `sha256(prev_raw || 0 || next_raw)` while excluding personal `USER.md` preferences, untrusted
+  sources, superseded/locked entries, secrets/prompt injections, and lines already covered in
+  `AGENTS.md`/`CLAUDE.md` at Jaccard `>= 0.65`; `apply: true` requires matching `expected_digest`
+  from the preview before touching disk or the ledger, creates a brand-new `AGENTS.md` baseline
+  exclusively with `O_CREAT|O_EXCL` on the pinned directory fd so concurrent file creation is
+  refused untouched, writes atomically via `O_NOFOLLOW`, and records a ledger baseline so
+  `ledger_undo` restores cleanly and `undoable` is reported, without ever committing or pushing).
+  Weekly curation (`curator_report`, seeded at
   `<notes root>/prompts/curator.md`) summarizes 7d & 30d North Star metrics (`session_stats`
   error/retry streaks, interrupts per session, and weekly recall/skill exposures from
   `<data_dir>/metrics/memory-exposures.jsonl`, also exposed in `atlas_overview`'s `north_star`

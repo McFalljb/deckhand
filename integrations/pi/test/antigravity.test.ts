@@ -11,10 +11,10 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { AcpConnection, agyEnv, agyTooOld, answerAgentRequest, CLIENT_INFO, findAgy, initializeParams, NOT_FOUND, parseAgyVersion, SignInRequired, signInLink } from "../lib/acp.ts";
 import { AgySession, agyVersion, modelsOf, probeModels, SIGN_IN_HINT } from "../lib/agy.ts";
-import { agyEnvFor, claimListing, dataRoot, linkUserConfig, loadAccounts, PLANS_URL, profileOf, riderReason, storedAccounts, sweepRunDirs, updateAccounts } from "../lib/agy-accounts.ts";
+import { agyEnvFor, cachedModels, claimListing, dataRoot, linkUserConfig, loadAccounts, noteModels, noteModelThinking, PLANS_URL, profileOf, riderReason, storedAccounts, sweepRunDirs, updateAccounts } from "../lib/agy-accounts.ts";
 import { fileLedger } from "../lib/agy-ledger.ts";
 import { agyLogin, CODE_REDIRECT_URI, linkInLine, loginAnswer, parseSignInLink } from "../lib/agy-login.ts";
-import { compactionNotice, createAntigravity, planTurn, RETRY_NOTE, SUMMARY_TEXT } from "../lib/antigravity.ts";
+import { compactionNotice, createAntigravity, modelList, planTurn, RETRY_NOTE, SUMMARY_TEXT, thinkingLevelMapOf } from "../lib/antigravity.ts";
 import { piRules } from "./pi-rules.ts";
 
 
@@ -3090,5 +3090,168 @@ test("bridged MCP toolUse leg still stamps contextUsed when below compaction thr
 		assert.equal(compactPrompts(r.f).length, 0);
 	} finally {
 		await r.ag.closeAll();
+	}
+});
+
+test("thinkingLevelMapOf and modelList expose xhigh/max from agy thought_level and hide unsupported levels", () => {
+	assert.equal(thinkingLevelMapOf([]), undefined);
+	assert.equal(thinkingLevelMapOf(["custom-only"]), undefined);
+	assert.deepEqual(thinkingLevelMapOf(["low", "medium", "high", "xhigh"]), {
+		off: null,
+		minimal: null,
+		low: "low",
+		medium: "medium",
+		high: "high",
+		xhigh: "xhigh",
+		max: null,
+	});
+	const list = modelList(
+		[
+			{ id: "gemini-4-neon", name: "Gemini 4 Neon" },
+			{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+		],
+		["low", "medium", "high", "xhigh"],
+		"antigravity",
+		"default",
+		undefined,
+		new Map([["gemini-4-hydrogen", ["low", "high"]]]),
+	);
+	assert.equal(list[0].thinkingLevelMap?.xhigh, "xhigh");
+	assert.equal(list[1].id, "gemini-4-neon");
+	assert.equal(list[1].thinkingLevelMap?.xhigh, "xhigh");
+	assert.equal(list[1].thinkingLevelMap?.off, null);
+	assert.equal(list[2].id, "gemini-4-hydrogen");
+	assert.equal(list[2].thinkingLevelMap?.xhigh, null);
+	assert.equal(list[2].thinkingLevelMap?.high, "high");
+});
+
+test("antigravity provider forwards xhigh and tracks per-model thinkingLevelMap without clobbering other models", async () => {
+	const r = rig({
+		FAKE_AGY_THINKING_LEVELS: "gemini-3.8-pro=low,medium,high,xhigh;gemini-3.8-flash=low,high",
+	});
+	let refreshes = 0;
+	r.ag.bind({
+		refresh: async () => {
+			refreshes++;
+		},
+	});
+	try {
+		const proModel = { ...MODEL, id: "gemini-3.8-pro" };
+		const first = await drive(r.ag.provider.streamSimple(proModel, { messages: [user("hello")] }, { sessionId: "pi-xhigh", reasoning: "xhigh" }));
+		assert.equal(first.msg.stopReason, "stop", first.msg.errorMessage);
+		assert.match(textOfMsg(first.msg), /model gemini-3\.8-pro, mode default, thinking xhigh/);
+		const pro = r.ag.models.find((m) => m.id === "gemini-3.8-pro");
+		assert.equal(pro?.thinkingLevelMap?.xhigh, "xhigh");
+		assert.equal(pro?.thinkingLevelMap?.off, null);
+
+		const flashModel = { ...MODEL, id: "gemini-3.8-flash" };
+		const second = await drive(r.ag.provider.streamSimple(flashModel, { messages: [user("hello"), first.msg, user("fast")] }, { sessionId: "pi-xhigh", reasoning: "low" }));
+		assert.equal(second.msg.stopReason, "stop", second.msg.errorMessage);
+		assert.match(textOfMsg(second.msg), /model gemini-3\.8-flash, mode default, thinking low/);
+		const flash = r.ag.models.find((m) => m.id === "gemini-3.8-flash");
+		const proAfter = r.ag.models.find((m) => m.id === "gemini-3.8-pro");
+		assert.equal(flash?.thinkingLevelMap?.xhigh, null, "flash drops xhigh once selected");
+		assert.equal(flash?.thinkingLevelMap?.low, "low");
+		assert.equal(proAfter?.thinkingLevelMap?.xhigh, "xhigh", "pro keeps xhigh after switching to flash");
+		assert.ok(refreshes >= 2, `expected registry refresh on model list and per-model thinking update, got ${refreshes}`);
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("reopening a dropped session on a non-default model (continue) keeps account thinking levels; mid-turn drift updates drifted model only", async () => {
+	const onModelsCalls: string[][] = [];
+	const onModelThinkingCalls: [string, string[]][] = [];
+	const r = rig(
+		{
+			FAKE_AGY_THINKING_LEVELS: "gemini-3.8-pro=low,medium,high,xhigh;gemini-3.8-flash=low,high",
+		},
+		{
+			initialModels: {
+				models: [
+					{ id: "gemini-3.8-pro", name: "Gemini 3.8 Pro" },
+					{ id: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
+				],
+				thinking: ["low", "medium", "high", "xhigh"],
+			},
+			onModels: (_n, _m, thinking) => onModelsCalls.push([...thinking]),
+			onModelThinking: (id, thinking) => onModelThinkingCalls.push([id, [...thinking]]),
+		},
+	);
+	try {
+		const flashModel = { ...MODEL, id: "gemini-3.8-flash" };
+		const first = await drive(r.ag.provider.streamSimple(flashModel, { messages: [user("one")] }, { sessionId: "pi-reopen", reasoning: "low" }));
+		assert.equal(first.msg.stopReason, "stop", first.msg.errorMessage);
+		// Simulate agy process exit/drop while on flash, then continue the same session.
+		const st = r.ag.sessions.get("pi-reopen")!;
+		await st.agy?.close();
+		st.agy = undefined;
+
+		const second = await drive(r.ag.provider.streamSimple(flashModel, { messages: [user("one"), first.msg, user("two")] }, { sessionId: "pi-reopen", reasoning: "low" }));
+		assert.equal(second.msg.stopReason, "stop", second.msg.errorMessage);
+		const proAfter = r.ag.models.find((m) => m.id === "gemini-3.8-pro");
+		assert.equal(proAfter?.thinkingLevelMap?.xhigh, "xhigh", "continue on flash must not strip xhigh from pro");
+		assert.ok(onModelsCalls.every((lvls) => lvls.includes("xhigh")), `cache callback must keep xhigh, got ${JSON.stringify(onModelsCalls)}`);
+		assert.ok(onModelThinkingCalls.some(([id, lvls]) => id === "gemini-3.8-flash" && !lvls.includes("xhigh")));
+	} finally {
+		await r.ag.closeAll();
+	}
+
+	// Mid-turn model drift: agy switches from pro -> flash during turn 1. Pro must keep xhigh.
+	const d = rig({
+		FAKE_AGY_THINKING_LEVELS: "gemini-3.8-pro=low,medium,high,xhigh;gemini-3.8-flash=low,high",
+		FAKE_AGY_DRIFT_DURING: "model",
+	});
+	try {
+		const proModel = { ...MODEL, id: "gemini-3.8-pro" };
+		const turn = await drive(d.ag.provider.streamSimple(proModel, { messages: [user("drift")] }, { sessionId: "pi-drift", reasoning: "xhigh" }));
+		assert.equal(turn.msg.stopReason, "stop", turn.msg.errorMessage);
+		assert.equal(d.ag.models.find((m) => m.id === "gemini-3.8-pro")?.thinkingLevelMap?.xhigh, "xhigh", "drifted config_option_update must not overwrite pro");
+		assert.equal(d.ag.models.find((m) => m.id === "gemini-3.8-flash")?.thinkingLevelMap?.xhigh, null, "drifted config_option_update records under flash");
+	} finally {
+		await d.ag.closeAll();
+	}
+});
+
+test("thinkingByModel persists in agy-model-lists.json across restarts even when default model lacks xhigh; selectThinking honors off when offered", async () => {
+	const root = mkdtempSync(path.join(TMP_ROOT, "cache-thinking-"));
+	noteModels(
+		root,
+		"default",
+		[
+			{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+			{ id: "gemini-4-neon", name: "Gemini 4 Neon" },
+		],
+		["low", "high"],
+		2,
+	);
+	noteModelThinking(root, "default", "gemini-4-neon", ["low", "medium", "high", "xhigh"]);
+	// A later account-level noteModels preserves persisted per-model thinkingByModel.
+	noteModels(
+		root,
+		"default",
+		[
+			{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+			{ id: "gemini-4-neon", name: "Gemini 4 Neon" },
+		],
+		["low", "high"],
+		2,
+	);
+	const cached = cachedModels(root, "default");
+	assert.deepEqual(cached?.thinkingByModel, { "gemini-4-neon": ["low", "medium", "high", "xhigh"] });
+
+	const ag = createAntigravity({ agyPath: AGY, cwd: () => TMP_ROOT, initialModels: cached });
+	assert.equal(ag.models.find((m) => m.id === "gemini-4-neon")?.thinkingLevelMap?.xhigh, "xhigh");
+	assert.equal(ag.models.find((m) => m.id === "gemini-4-hydrogen")?.thinkingLevelMap?.xhigh, null);
+
+	// selectThinking(undefined) actively sends "off" when agy advertises "off".
+	const f = fake({ FAKE_AGY_THINKING_LEVELS: "off,low,high" });
+	const s = await AgySession.open({ agyPath: AGY, cwd: f.cwd, env: f.env });
+	try {
+		await s.selectThinking(undefined);
+		const sets = f.read().filter((m) => m.method === "session/set_config_option").map((m) => [m.params.configId, m.params.value]);
+		assert.ok(sets.some(([k, v]) => k === "thinking_level" && v === "off"), `expected thinking_level=off, got ${JSON.stringify(sets)}`);
+	} finally {
+		await s.close();
 	}
 });

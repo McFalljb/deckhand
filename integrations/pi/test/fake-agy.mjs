@@ -128,6 +128,24 @@ function serve() {
 	// resumed session reports none; FAKE_AGY_MODE_STUCK=1: setting the mode leaves it as it was;
 	// FAKE_AGY_NO_MODEL_OPTION=1: no model option; FAKE_AGY_NO_RESUME=1: no session/resume
 	const noModes = (s) => env.FAKE_AGY_NO_MODE_AT_ALL === "1" || (s.resumed && env.FAKE_AGY_RESUME_NO_MODES === "1");
+	const thinkingOptionsFor = (modelId) => {
+		const raw = env.FAKE_AGY_THINKING_LEVELS;
+		let levels = ["low", "high"];
+		if (raw) {
+			if (raw.includes("=")) {
+				const byModel = new Map(
+					raw.split(";").filter(Boolean).map((entry) => {
+						const [k, v = ""] = entry.split("=");
+						return [k.trim(), v.split(",").map((x) => x.trim()).filter(Boolean)];
+					}),
+				);
+				levels = byModel.get(modelId) ?? byModel.get("*") ?? levels;
+			} else {
+				levels = raw.split(",").map((x) => x.trim()).filter(Boolean);
+			}
+		}
+		return levels.map((value) => ({ value, name: value[0].toUpperCase() + value.slice(1) }));
+	};
 	const configOptions = (s) => [
 		...(env.FAKE_AGY_NO_MODES === "1" || noModes(s) ? [] : [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: s.mode, options: [{ value: "default", name: "Default" }, { value: "auto", name: "Auto" }] }]),
 		...(env.FAKE_AGY_NO_MODEL_OPTION === "1" ? [] : [{
@@ -141,7 +159,7 @@ function serve() {
 				{ group: "Fast", name: "Fast", options: [{ value: "gemini-3.8-flash", name: "Gemini 3.8 Flash" }] },
 			],
 		}]),
-		{ id: "thinking_level", name: "Thinking level", category: "thought_level", type: "select", currentValue: s.thinking, options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+		{ id: "thinking_level", name: "Thinking level", category: "thought_level", type: "select", currentValue: s.thinking, options: thinkingOptionsFor(s.model) },
 	];
 	const newSession = (id) => {
 		const s = { id, mode: "auto", model: "gemini-3.8-pro", thinking: "high", turns: 0, mcpClients: new Map() };

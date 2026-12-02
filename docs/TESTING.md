@@ -111,6 +111,9 @@ test process makes and removes its own temp folder (`src/core/tmpdir_test.odin`)
 `--only NAME,…` runs named tests (`python3 tests/unit.py --only docs_cover_actions_and_commands`:
 the docs check, after one `./build.sh`); `--no-build` skips the test build.
 
+Atlas's deterministic 20-session offline replay regression suite (`src/core/atlas_replay_eval_test.odin`) runs in `tests/unit.py` over isolated synthetic pi, Claude Code, and Codex (`.jsonl`/`.jsonl.zst`) fixtures with no network or real agent processes.
+It guards noise filtering, worktree canonicalization, prose-to-guardrail escalation, Codex skill usage, review inventory/dedup/watermarks, holdout attribution, z-tested quarantine undo, native importer safety, and skill command grounding.
+
 ## Scenes
 
 Tiers: **required** = every pull request; **full** = `--all` and nightly; **manual** = run by name

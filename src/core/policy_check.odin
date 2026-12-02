@@ -563,10 +563,13 @@ policy_extract_shell_command_from_val :: proc(v: json.Value) -> string {
 
 // Safely reads up to `max_bytes` tail of a regular non-symlink transcript file (O_NOFOLLOW,
 // S_ISREG, credential inode check), dropping any partial leading line when truncated.
+// Uses `has_cred_snapshot = true` with `credential_ids()` so sign-in files (.credentials.json,
+// .claude.json, auth.json, pi sign-ins) are strictly refused while real transcripts under
+// ~/.claude/projects/ and ~/.codex/sessions/ remain readable.
 @(private = "file")
-policy_read_transcript_tail :: proc(path: string, max_bytes: i64, allocator := context.temp_allocator) -> (text: string, ok: bool) {
+policy_read_transcript_tail :: proc(path: string, max_bytes: i64, cred_ids: []Cred_Id, allocator := context.temp_allocator) -> (text: string, ok: bool) {
 	if strings.trim_space(path) == "" || max_bytes <= 0 do return "", false
-	fd, st, open_ok := memory_open_regular_fd(path, check_cred = true)
+	fd, st, open_ok := memory_open_regular_fd(path, check_cred = true, has_cred_snapshot = true, cred_ids = cred_ids)
 	if !open_ok do return "", false
 	defer posix.close(fd)
 
@@ -866,7 +869,7 @@ policy_suggest_prose_escalations :: proc(
 	recent := make([dynamic]Recent_Session_Row, 0, POLICY_PROSE_ESCALATION_MAX_SESSIONS, context.temp_allocator)
 	sql_str := fmt.tprintf(
 		"SELECT source_path, harness, project_root, model FROM session_stats " +
-		"WHERE account_id = '' AND date_ts >= ?1 ORDER BY date_ts DESC LIMIT %d",
+		"WHERE date_ts >= ?1 ORDER BY date_ts DESC LIMIT %d",
 		POLICY_PROSE_ESCALATION_SQL_LIMIT,
 	)
 	if st, perr := sq.prepare(db, sql_str); perr == "" && st != nil {
@@ -886,6 +889,7 @@ policy_suggest_prose_escalations :: proc(
 	if len(recent) == 0 do return 0, ""
 
 	// Cache extracted shell tool-call commands per transcript path so each file is read at most once.
+	cred_ids := credential_ids()
 	cmds_by_path := make(map[string][]string, POLICY_PROSE_ESCALATION_MAX_SESSIONS, context.temp_allocator)
 
 	for item in active {
@@ -900,7 +904,7 @@ policy_suggest_prose_escalations :: proc(
 			cmds, cached := cmds_by_path[row.source_path]
 			if !cached {
 				policy_prose_file_reads_for_test += 1
-				if tail, ok := policy_read_transcript_tail(row.source_path, POLICY_PROSE_ESCALATION_TAIL_BYTES, context.temp_allocator); ok && tail != "" {
+				if tail, ok := policy_read_transcript_tail(row.source_path, POLICY_PROSE_ESCALATION_TAIL_BYTES, cred_ids, context.temp_allocator); ok && tail != "" {
 					extracted := policy_extract_transcript_shell_cmds(tail, context.temp_allocator)
 					cmds = extracted[:]
 				}
@@ -921,7 +925,7 @@ policy_suggest_prose_escalations :: proc(
 
 		// Count total recent sessions in the 14d window matching this scope for check stats.
 		total_14d := 0
-		if cst, cerr := sq.prepare(db, "SELECT harness, project_root, model, COUNT(*) FROM session_stats WHERE account_id = '' AND date_ts >= ?1 GROUP BY harness, project_root, model"); cerr == "" && cst != nil {
+		if cst, cerr := sq.prepare(db, "SELECT harness, project_root, model, COUNT(*) FROM session_stats WHERE date_ts >= ?1 GROUP BY harness, project_root, model"); cerr == "" && cst != nil {
 			sq.bind_int64(cst, 1, cutoff)
 			for sq.step(cst) == sq.ROW {
 				rh := scope_normalize_harness(sq.column_text(cst, 0))

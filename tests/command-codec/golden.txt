@@ -12344,6 +12344,38 @@ Agents_Md_Propose.c	dump	Agents_Md_Propose{project_root="https://user:pass@host1
 Agents_Md_Propose.c	p.wire	ok Agents_Md_Propose{project_root="https://user:pass@host1152.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1152#frag", apply=false, max_items=0, expected_digest="https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag"}
 Agents_Md_Propose.c	ui.wire	=p.wire
 Agents_Md_Propose.c	clone	same
+Skill_Verify.zero	log	{"type":"skill_verify","name":""}
+Skill_Verify.zero	red	=log
+Skill_Verify.zero	wire	=log
+Skill_Verify.zero	var	{"skill_verify":{"name":"","project_root":"","run_checks":false,"confirm_digest":""}}
+Skill_Verify.zero	dump	Skill_Verify{name="", project_root="", run_checks=false, confirm_digest=""}
+Skill_Verify.zero	p.wire	=dump
+Skill_Verify.zero	ui.wire	=p.wire
+Skill_Verify.zero	clone	same
+Skill_Verify.a	log	{"type":"skill_verify","name":"s1155 \"q\\\" \n\t ✓","project_root":"s1156 \"q\\\" \n\t ✓","run_checks":true,"confirm_digest":"s1158 \"q\\\" \n\t ✓"}
+Skill_Verify.a	red	{"type":"skill_verify","name":"s1155 \"q\\\" \n\t ✓","project_root":"<redacted 17 bytes>","run_checks":true,"confirm_digest":"s1158 \"q\\\" \n\t ✓"}
+Skill_Verify.a	wire	=log
+Skill_Verify.a	var	{"skill_verify":{"name":"s1155 \"q\\\" \n\t ✓","project_root":"s1156 \"q\\\" \n\t ✓","run_checks":true,"confirm_digest":"s1158 \"q\\\" \n\t ✓"}}
+Skill_Verify.a	dump	Skill_Verify{name="s1155 \"q\\\" \n\t ✓", project_root="s1156 \"q\\\" \n\t ✓", run_checks=true, confirm_digest="s1158 \"q\\\" \n\t ✓"}
+Skill_Verify.a	p.wire	=dump
+Skill_Verify.a	ui.wire	=p.wire
+Skill_Verify.a	clone	same
+Skill_Verify.b	log	{"type":"skill_verify","name":"shell sh1155: run it","project_root":"https://user:pw@host1156.example/p?q=1#f","confirm_digest":"timer wk1158: wait"}
+Skill_Verify.b	red	{"type":"skill_verify","name":"shell sh1155: run it","project_root":"<redacted 40 bytes>","confirm_digest":"timer wk1158: wait"}
+Skill_Verify.b	wire	=log
+Skill_Verify.b	var	{"skill_verify":{"name":"shell sh1155: run it","project_root":"https://user:pw@host1156.example/p?q=1#f","run_checks":false,"confirm_digest":"timer wk1158: wait"}}
+Skill_Verify.b	dump	Skill_Verify{name="shell sh1155: run it", project_root="https://user:pw@host1156.example/p?q=1#f", run_checks=false, confirm_digest="timer wk1158: wait"}
+Skill_Verify.b	p.wire	=dump
+Skill_Verify.b	ui.wire	=p.wire
+Skill_Verify.b	clone	same
+Skill_Verify.c	log	{"type":"skill_verify","name":"https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag","project_root":"https://user:pass@host1156.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1156#frag","confirm_digest":"https://user:pass@host1158.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1158#frag"}
+Skill_Verify.c	red	{"type":"skill_verify","name":"https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag","project_root":"<redacted 119 bytes>","confirm_digest":"https://user:pass@host1158.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1158#frag"}
+Skill_Verify.c	wire	=log
+Skill_Verify.c	var	{"skill_verify":{"name":"https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag","project_root":"https://user:pass@host1156.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1156#frag","run_checks":false,"confirm_digest":"https://user:pass@host1158.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1158#frag"}}
+Skill_Verify.c	dump	Skill_Verify{name="https://user:pass@host1155.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1155#frag", project_root="https://user:pass@host1156.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1156#frag", run_checks=false, confirm_digest="https://user:pass@host1158.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1158#frag"}
+Skill_Verify.c	p.wire	=dump
+Skill_Verify.c	ui.wire	=p.wire
+Skill_Verify.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -12728,6 +12760,7 @@ mod_style_set	parse.digest	5071748293f9e8d9 81
 mod_style_clear	parse.digest	ec86df8b0e6152a1 31
 set_mod_allow_hide_rows	parse.digest	070da570040aeb66 21
 agents_md_propose	parse.digest	895b584b6b139892 51
+skill_verify	parse.digest	7b44c310a486c346 51
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

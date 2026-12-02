@@ -1591,6 +1591,7 @@ cleanup :: proc "c" () {
 	core.titles_save()
 	core.socket_stop()
 	core.jobs_shutdown()
+	core.skill_verify_shutdown()
 	core.review_shutdown()
 	core.memory_sync_shutdown()
 	core.close_all()

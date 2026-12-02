@@ -805,6 +805,10 @@ Skill_Record_Use.harness
 Skill_Record_Use.name
 Skill_Record_Use.trigger
 Skill_Record_Use.version
+Skill_Verify.confirm_digest
+Skill_Verify.name
+Skill_Verify.project_root
+Skill_Verify.run_checks
 Skill_Write.body
 Skill_Write.description
 Skill_Write.evidence

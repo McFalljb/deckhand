@@ -2186,7 +2186,23 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, `MEMORY.md` 4,000-char Loaded cap,
   unbounded `recall/<kind>.md` Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`, `daily/YYYY-MM-DD.md`,
   `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
-  with deterministic no-model linting via `skill_lint`, draft-by-default agent writes that graduate
+  with deterministic no-model linting via `skill_lint`, local-user verification via `skill_verify`
+  (preview-confirmed execution: default `run_checks: false` runs zero subprocesses, validates
+  deterministic lint, step command/script existence, and every `## Verify` / `verify:` command
+  against a plain-operand-only allowlist — never flags, `git`, interpreters, wrappers, or absolute
+  paths; flags belong in a committed `./` repo script — and returns `checks` plus
+  `checks_digest = sha256(skill_raw || 0 || real_project_root)` along with `status`
+  (`idle` / `running` / `passed` / `failed`) and `last_check` only when an in-memory result matches
+  both `checks_digest` and the repository's current `HEAD`; optional asynchronous `run_checks: true`
+  requires a matching `confirm_digest`, runs checks directly via `posix_spawnp` in a temporary
+  detached `git clone --shared` checkout in `TMPDIR` — leaving the source repository's worktrees,
+  refs, config, and stash untouched, though practical limits apply: **HEAD only** (uncommitted
+  changes excluded), **submodules not initialized**, **30 s timeout per check**, and explicitly
+  **not a sandbox** (same OS user, network, and `$HOME`) — with unconditional temp-clone cleanup,
+  process-group kill on timeout or core shutdown (including during clone/checkout), non-fatal
+  draining past 64 KiB with up to 4 KiB redacted diagnostic `output` per check and
+  `output_truncated`, and bounded 32-entry in-memory results kept for the core's lifetime),
+  draft-by-default agent writes that graduate
   to `active` after 3+ real uses or local-user `skill_graduate`, privacy-safe per-skill usage
   events via `skill_record_use` in `<data_dir>/metrics/skill-usage.jsonl` — automatically fired
   once per session by the pi memory extension when pi reads a Deckhand-managed `SKILL.md` under

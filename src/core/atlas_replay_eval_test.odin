@@ -479,14 +479,61 @@ atlas_replay_sessions_01_to_10_pi_and_claude_corpus :: proc(t: ^testing.T) {
 		}
 	}
 
+	// Negative credential-refusal & root-containment regression for policy_read_transcript_tail /
+	// policy_suggest_prose_escalations: plant 3 hostile session_stats rows containing fake Bash `find`
+	// violations (which would otherwise cross the >= 3 threshold for prefer_fd_over_find!):
+	//   1) $CLAUDE_CONFIG_DIR/.credentials.json (blocked by BOTH cred_ids inode AND root containment)
+	//   2) Hard link to $CODEX_HOME/auth.json INSIDE $CLAUDE_CONFIG_DIR/projects/atlas-repo/
+	//      (inside transcript root, proving cred_ids inode check blocks hard-linked credentials!)
+	//   3) Out-of-root non-credential file outside $CLAUDE_CONFIG_DIR/projects/ with account_id set
+	//      (blocked by memory_transcript_root_real containment!)
+	fake_find_jsonl := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"badf","name":"Bash","input":{"command":"find . -name '*.odin'"}}]}}` + "\n"
+	cred_claude_p := atlas_replay_write_file(t, fmt.tprintf("%s/.credentials.json", env.claude_dir), fake_find_jsonl)
+	cred_codex_p := atlas_replay_write_file(t, fmt.tprintf("%s/auth.json", env.codex_dir), fake_find_jsonl)
+	hardlink_auth_raw := fmt.tprintf("%s/hardlink-auth.jsonl", cl_sdir)
+	testing.expect(t, posix.link(
+		strings.clone_to_cstring(cred_codex_p, context.temp_allocator),
+		strings.clone_to_cstring(hardlink_auth_raw, context.temp_allocator),
+	) == .OK, "create hard link to $CODEX_HOME/auth.json inside claude projects dir")
+	hardlink_auth_p := fs_real(hardlink_auth_raw, context.temp_allocator)
+	outside_p := atlas_replay_write_file(t, fmt.tprintf("%s/escaped-outside.jsonl", env.root), fake_find_jsonl)
+
+	now_s := time.time_to_unix(time.now())
+	cred_snap := credential_ids()
+	cl_root_real := memory_transcript_root_real("claude", env.claude_dir)
+	testing.expect(t, cl_root_real != "", "claude transcript root must resolve")
+	_, cred_cl_ok := policy_read_transcript_tail(cred_claude_p, POLICY_PROSE_ESCALATION_TAIL_BYTES, cred_snap, cl_root_real, context.temp_allocator)
+	testing.expect(t, !cred_cl_ok, "policy_read_transcript_tail must refuse $CLAUDE_CONFIG_DIR/.credentials.json")
+	_, cred_cl_noroot_ok := policy_read_transcript_tail(cred_claude_p, POLICY_PROSE_ESCALATION_TAIL_BYTES, cred_snap, "", context.temp_allocator)
+	testing.expect(t, !cred_cl_noroot_ok, "policy_read_transcript_tail must refuse .credentials.json even without expect_root_real")
+	_, hl_ok := policy_read_transcript_tail(hardlink_auth_p, POLICY_PROSE_ESCALATION_TAIL_BYTES, cred_snap, cl_root_real, context.temp_allocator)
+	testing.expect(t, !hl_ok, "policy_read_transcript_tail must refuse hard link to $CODEX_HOME/auth.json inside projects dir")
+	_, out_ok := policy_read_transcript_tail(outside_p, POLICY_PROSE_ESCALATION_TAIL_BYTES, cred_snap, cl_root_real, context.temp_allocator)
+	testing.expect(t, !out_ok, "policy_read_transcript_tail must refuse out-of-root file when expect_root_real is set")
+
+	ins_hostile_stat :: proc(t: ^testing.T, db: ^sq.DB, path, acct, proj: string, ts: i64) {
+		st, pe := sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, harness, account_id, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1,'claude',?2,?3,'claude-sonnet-4-5','hostile',?4,1,0,0,0,0,0,0)")
+		if !testing.expectf(t, pe == "" && st != nil, "prepare hostile stat: %s", pe) do return
+		defer sq.finalize(st)
+		sq.bind_text(st, 1, path)
+		sq.bind_text(st, 2, acct)
+		sq.bind_text(st, 3, proj)
+		sq.bind_int64(st, 4, ts)
+		testing.expect_value(t, sq.step(st), sq.DONE)
+	}
+	ins_hostile_stat(t, db, cred_claude_p, env.claude_dir, env.repo_main, now_s - 60)
+	ins_hostile_stat(t, db, hardlink_auth_p, env.claude_dir, env.repo_main, now_s - 120)
+	ins_hostile_stat(t, db, outside_p, env.claude_dir, env.repo_main, now_s - 180)
+
 	// Prose -> Guardrail Escalation on the REAL Memory_Rebuild-populated DB (s08, s09, s10):
 	// - 3 real Claude Bash `grep` calls -> stages `prefer_rg_over_grep` (shadow mode, claude)!
-	// - 3 prose-only `"find where auth is handled"` mentions -> MUST NOT stage `prefer_fd_over_find`!
+	// - 3 prose-only `"find where auth is handled"` mentions + 3 refused hostile credential/out-of-root
+	//   rows -> MUST NOT stage `prefer_fd_over_find`!
 	// - Never auto-applies even in Free mode!
 	state.settings.dial_atlas_memory = .Free
 	state.settings.dial_atlas_skills = .Free
 	rep_prose: Policy_Suggest_Report
-	staged_n, serr := policy_suggest_prose_escalations(db, time.time_to_unix(time.now()), &rep_prose)
+	staged_n, serr := policy_suggest_prose_escalations(db, now_s, &rep_prose)
 	testing.expect_value(t, serr, "")
 	testing.expect_value(t, staged_n, 1)
 	testing.expect_value(t, rep_prose.staged, 1)
@@ -494,7 +541,7 @@ atlas_replay_sessions_01_to_10_pi_and_claude_corpus :: proc(t: ^testing.T) {
 	ls_p := run_command(Proposal_List{}, ui)
 	testing.expectf(t, ls_p.ok && strings.contains(ls_p.data, `"policy_rule":"prefer_rg_over_grep"`), "must stage prefer_rg_over_grep from 3 real Bash grep violations: %s", ls_p.data)
 	testing.expect(t, strings.contains(ls_p.data, `"policy_shadow_mode":true`), ls_p.data)
-	testing.expect(t, !strings.contains(ls_p.data, "prefer_fd_over_find"), "prose-only 'find where auth is handled' must NOT trigger prefer_fd_over_find escalation")
+	testing.expect(t, !strings.contains(ls_p.data, "prefer_fd_over_find"), "prose-only mentions and refused credential/out-of-root paths must NOT trigger prefer_fd_over_find escalation")
 	pl_free := run_command(Policy_List{}, ui)
 	testing.expectf(t, pl_free.ok && strings.contains(pl_free.data, `"count":0`), "escalated guardrails must never auto-apply: %s", pl_free.data)
 	_ = s10

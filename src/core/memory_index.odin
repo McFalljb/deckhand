@@ -927,8 +927,9 @@ memory_real_dir_nofollow :: proc(dir: string) -> string {
 }
 
 // Returns the expected canonical root directory for a transcript row (main thread).
-// Used by memory_open_apply to verify fd_real_path(fd) cannot escape via parent-dir or root symlink swaps.
-@(private = "file")
+// Used by memory_open_apply and policy_suggest_prose_escalations to verify fd_real_path(fd)
+// cannot escape via parent-dir or root symlink swaps.
+@(private = "package")
 memory_transcript_root_real :: proc(harness, account_id: string) -> string {
 	switch harness {
 	case "claude":

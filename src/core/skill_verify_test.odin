@@ -571,9 +571,10 @@ skill_verify_shutdown_kills_child_and_cleans_tmp_clone :: proc(t: ^testing.T) {
 
 	os.make_directory_all(fmt.tprintf("%s/scripts", repo))
 	hang_script := fmt.tprintf("%s/scripts/hang.sh", repo)
-	// Spawn a background child process in the same process group and wait so we verify
-	// process-group termination (-pgid) as well as temp clone removal.
-	testing.expect(t, os.write_entire_file(hang_script, transmute([]u8)string("#!/bin/sh\nsleep 30 &\nwait\n")) == nil)
+	// Signal `.started` inside the temp clone once hang.sh is running (after rev-parse/clone/checkout),
+	// then spawn a background child in the same process group and wait so we deterministically verify
+	// process-group termination (-pgid) and temp clone removal.
+	testing.expect(t, os.write_entire_file(hang_script, transmute([]u8)string("#!/bin/sh\ntouch .started\nsleep 30 &\nwait\n")) == nil)
 	posix.chmod(strings.clone_to_cstring(hang_script, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 
 	_, aok := git_run(repo, "add", ".")
@@ -588,16 +589,21 @@ skill_verify_shutdown_kills_child_and_cleans_tmp_clone :: proc(t: ^testing.T) {
 	r := run_command(Skill_Verify{name = "hang-skill", project_root = repo, run_checks = true, confirm_digest = dig}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 
-	// Wait until the worker has cloned and spawned the child process group.
+	// Wait until the worker has cloned, checked out, and started hang.sh in its own process group.
 	deadline := time.tick_add(time.tick_now(), 5 * time.Second)
 	pgid: posix.pid_t
+	tmp_dir := ""
 	for time.tick_now()._nsec < deadline._nsec {
-		pgid = skill_verify_active_child_pgid()
-		if pgid > 0 do break
+		td := skill_verify_get_last_tmp_dir(context.temp_allocator)
+		p := skill_verify_active_child_pgid()
+		if td != "" && p > 0 && os.exists(fmt.tprintf("%s/.started", td)) {
+			tmp_dir = td
+			pgid = p
+			break
+		}
 		time.sleep(20 * time.Millisecond)
 	}
 	testing.expect(t, pgid > 0, "expected active child pgid while hang script is running")
-	tmp_dir := skill_verify_get_last_tmp_dir(context.temp_allocator)
 	testing.expect(t, tmp_dir != "" && os.exists(tmp_dir), "expected temp clone dir to exist while running")
 
 	// Shutdown must kill the process group and wait until tmp_dir is removed.
@@ -609,4 +615,142 @@ skill_verify_shutdown_kills_child_and_cleans_tmp_clone :: proc(t: ^testing.T) {
 	// Process group must be dead (signal 0 fails).
 	alive := posix.kill(-pgid, posix.Signal(0)) == .OK
 	testing.expect(t, !alive, fmt.tprintf("child process group -%d must be terminated after shutdown", pgid))
+}
+
+// (f) HEAD movement invalidation (zero-subprocess HEAD peek across loose ref, packed-refs,
+// detached HEAD, and linked worktree) + bounded redacted diagnostic output + lingering grandchild.
+@(test)
+skill_verify_head_staleness_diag_output_and_grandchild :: proc(t: ^testing.T) {
+	sync.lock(&sv_test_mu)
+	defer sync.unlock(&sv_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sv_env_begin(t, "p2-polish")
+	defer sv_env_end(&env)
+
+	repo := fmt.tprintf("%s/repo", env.root)
+	sv_init_git_repo(t, repo)
+
+	os.make_directory_all(fmt.tprintf("%s/scripts", repo))
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/README.md", repo), transmute([]u8)string("v1\n")) == nil)
+
+	ok_script := fmt.tprintf("%s/scripts/ok.sh", repo)
+	testing.expect(t, os.write_entire_file(ok_script, transmute([]u8)string("#!/bin/sh\nexit 0\n")) == nil)
+	posix.chmod(strings.clone_to_cstring(ok_script, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+
+	// Failing script that prints a diagnostic error AND a secret token (must be redacted!).
+	diag_fail := fmt.tprintf("%s/scripts/diag_fail.sh", repo)
+	testing.expect(t, os.write_entire_file(diag_fail, transmute([]u8)string(
+		"#!/bin/sh\necho 'assertion failed: expected 42 got 0'\necho 'leaked token: ghp_1234567890abcdefghijklmnopqrstuvwxyz1234'\nexit 1\n",
+	)) == nil)
+	posix.chmod(strings.clone_to_cstring(diag_fail, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+
+	// Script that spawns a lingering grandchild holding stdout open and exits 0 immediately.
+	grandchild := fmt.tprintf("%s/scripts/grandchild.sh", repo)
+	testing.expect(t, os.write_entire_file(grandchild, transmute([]u8)string("#!/bin/sh\nsleep 30 &\necho 'parent-done'\nexit 0\n")) == nil)
+	posix.chmod(strings.clone_to_cstring(grandchild, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+
+	_, aok := git_run(repo, "add", ".")
+	testing.expect(t, aok, "git add failed")
+	_, cok := git_run(repo, "commit", "-q", "-m", "commit A")
+	testing.expect(t, cok, "git commit A failed")
+
+	head_a_raw, hok_a := git_run(repo, "rev-parse", "HEAD")
+	head_a := strings.trim_space(head_a_raw)
+	testing.expect(t, hok_a && head_a != "", "rev-parse commit A")
+	real_repo := strings.trim_right(fs_real(repo), "/")
+
+	// Verify pure-file zero-subprocess HEAD peek on loose ref.
+	testing.expect_value(t, skill_verify_peek_head_sha(real_repo, context.temp_allocator), head_a)
+
+	// 1. Verify passes at commit A -> static preview returns status="passed", verified=true.
+	sv_write_skill(t, env.notes, "head-stale",
+		"---\nname: head-stale\ndescription: Verify HEAD staleness\n---\n\n1. Run `./scripts/ok.sh` and verify exit 0.\n2. Run `git status` and confirm exit 0.\n\n## Verify\nverify: `./scripts/ok.sh`\n\n## Error Recovery\n- Failure: inspect script.\n")
+	dig_a, _ := sv_preview_digest(t, "head-stale", repo)
+	r_run_a := run_command(Skill_Verify{name = "head-stale", project_root = repo, run_checks = true, confirm_digest = dig_a}, {kind = .UI})
+	testing.expect(t, r_run_a.ok, r_run_a.error)
+	testing.expect(t, skill_verify_wait_for_idle(), "commit A verification should finish")
+
+	_, d_at_a := sv_preview_digest(t, "head-stale", repo)
+	testing.expect_value(t, sv_str(d_at_a, "status"), "passed")
+	testing.expect_value(t, sv_bool(d_at_a, "verified"), true)
+	last_a, has_last_a := sv_obj(d_at_a, "last_check")
+	testing.expect(t, has_last_a && sv_str(last_a, "head") == head_a, "last_check.head must match commit A")
+
+	// 2. Make commit B -> static preview MUST invalidate passed status (status="idle", verified=false, no last_check).
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/README.md", repo), transmute([]u8)string("v2\n")) == nil)
+	_, aok2 := git_run(repo, "add", "README.md")
+	testing.expect(t, aok2, "git add commit B")
+	_, cok2 := git_run(repo, "commit", "-q", "-m", "commit B")
+	testing.expect(t, cok2, "git commit B")
+	head_b_raw, hok_b := git_run(repo, "rev-parse", "HEAD")
+	head_b := strings.trim_space(head_b_raw)
+	testing.expect(t, hok_b && head_b != "" && head_b != head_a, "rev-parse commit B")
+	testing.expect_value(t, skill_verify_peek_head_sha(real_repo, context.temp_allocator), head_b)
+
+	dig_b, d_at_b := sv_preview_digest(t, "head-stale", repo)
+	testing.expect_value(t, dig_b, dig_a)
+	testing.expect_value(t, sv_str(d_at_b, "status"), "idle")
+	testing.expect_value(t, sv_bool(d_at_b, "verified"), false)
+	_, has_stale_b := sv_obj(d_at_b, "last_check")
+	testing.expect(t, !has_stale_b, "HEAD movement must omit stale last_check")
+
+	// 3. Test packed-refs and linked worktree HEAD peek (zero subprocesses).
+	_, pok := git_run(repo, "pack-refs", "--all", "--prune")
+	testing.expect(t, pok, "git pack-refs")
+	testing.expect_value(t, skill_verify_peek_head_sha(real_repo, context.temp_allocator), head_b)
+
+	linked_wt := fmt.tprintf("%s/linked-wt", env.root)
+	_, wtok := git_run(repo, "worktree", "add", "-q", "--detach", linked_wt, head_a)
+	testing.expect(t, wtok, "git worktree add linked")
+	defer {
+		_, _ = git_run(repo, "worktree", "remove", "--force", linked_wt)
+	}
+	real_linked := strings.trim_right(fs_real(linked_wt), "/")
+	testing.expect_value(t, skill_verify_peek_head_sha(real_linked, context.temp_allocator), head_a)
+
+	// 4. Failing check returns bounded, secret-redacted diagnostic `output` in last_check.results[0].
+	sv_write_skill(t, env.notes, "diag-fail",
+		"---\nname: diag-fail\ndescription: Diagnostic failure check\n---\n\n1. Run `./scripts/diag_fail.sh` and verify exit 0.\n2. Run `git status` and confirm exit 0.\n\n## Verify\nverify: `./scripts/diag_fail.sh`\n\n## Error Recovery\n- Failure: inspect assertion.\n")
+	dig_df, _ := sv_preview_digest(t, "diag-fail", repo)
+	r_df := run_command(Skill_Verify{name = "diag-fail", project_root = repo, run_checks = true, confirm_digest = dig_df}, {kind = .UI})
+	testing.expect(t, r_df.ok, r_df.error)
+	testing.expect(t, skill_verify_wait_for_idle(), "diag-fail worker should finish")
+
+	_, d_df := sv_preview_digest(t, "diag-fail", repo)
+	testing.expect_value(t, sv_str(d_df, "status"), "failed")
+	last_df, has_df := sv_obj(d_df, "last_check")
+	testing.expect(t, has_df, "last_check present for failed run")
+	res_df, has_res_df := sv_arr(last_df, "results")
+	testing.expect(t, has_res_df && len(res_df) == 1, "results has 1 entry")
+	if len(res_df) == 1 {
+		r0, ok0 := res_df[0].(json.Object)
+		testing.expect(t, ok0, "result entry is object")
+		out0 := sv_str(r0, "output")
+		testing.expect(t, strings.contains(out0, "assertion failed: expected 42 got 0"), fmt.tprintf("expected diagnostic text in output, got %q", out0))
+		testing.expect(t, !strings.contains(out0, "ghp_1234567890"), fmt.tprintf("secret must be redacted from diagnostic output, got %q", out0))
+		testing.expect(t, len(out0) <= SKILL_VERIFY_DIAG_OUTPUT_CAP, "diagnostic output must be bounded to 4 KiB")
+	}
+
+	// 5. UTF-8 boundary-safe tail truncation at 4 KiB.
+	big_utf8 := strings.concatenate({strings.repeat("✓", 2000, context.temp_allocator), "TAIL_OK"}, context.temp_allocator)
+	diag_tail, diag_trunc := skill_verify_format_diag_output(big_utf8, context.temp_allocator)
+	testing.expect(t, diag_trunc, "6007-byte output must be truncated")
+	testing.expect(t, len(diag_tail) <= SKILL_VERIFY_DIAG_OUTPUT_CAP, "tail must fit 4 KiB cap")
+	testing.expect(t, strings.has_suffix(diag_tail, "TAIL_OK"), "tail must preserve end of diagnostic output")
+	testing.expect(t, (diag_tail[0] & 0xC0) != 0x80, "tail must start on a UTF-8 rune boundary")
+
+	// 6. Lingering grandchild holding stdout open: direct child exits immediately, process group
+	//    is killed BEFORE waitpid reaps direct child, and check completes promptly.
+	sv_write_skill(t, env.notes, "grandchild-ok",
+		"---\nname: grandchild-ok\ndescription: Grandchild cleanup check\n---\n\n1. Run `./scripts/grandchild.sh` and verify exit 0.\n2. Run `git status` and confirm exit 0.\n\n## Verify\nverify: `./scripts/grandchild.sh`\n\n## Error Recovery\n- Failure: inspect process group.\n")
+	dig_gc, _ := sv_preview_digest(t, "grandchild-ok", repo)
+	t0 := time.tick_now()
+	r_gc := run_command(Skill_Verify{name = "grandchild-ok", project_root = repo, run_checks = true, confirm_digest = dig_gc}, {kind = .UI})
+	testing.expect(t, r_gc.ok, r_gc.error)
+	testing.expect(t, skill_verify_wait_for_idle(5 * time.Second), "grandchild check must finish promptly without hanging for 30s")
+	elapsed := time.tick_since(t0)
+	testing.expectf(t, elapsed < 5 * time.Second, "grandchild check took too long (%v)", elapsed)
+	_, d_gc := sv_preview_digest(t, "grandchild-ok", repo)
+	testing.expect_value(t, sv_str(d_gc, "status"), "passed")
 }

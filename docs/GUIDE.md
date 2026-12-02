@@ -2193,13 +2193,16 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   paths; flags belong in a committed `./` repo script — and returns `checks` plus
   `checks_digest = sha256(skill_raw || 0 || real_project_root)` along with `status`
   (`idle` / `running` / `passed` / `failed`) and `last_check` only when an in-memory result matches
-  `checks_digest`; optional asynchronous `run_checks: true` requires a matching `confirm_digest`,
-  runs checks directly via `posix_spawnp` in a temporary detached `git clone --shared` checkout in
-  `TMPDIR` — leaving the source repository's worktrees, refs, config, and stash untouched, though
-  explicitly **not a sandbox**: checks run as the same OS user with the same network and `$HOME` —
-  with unconditional temp-clone cleanup, process-group kill on 30 s timeout or core shutdown,
-  non-fatal draining past 64 KiB with `output_truncated`, and bounded 32-entry in-memory results
-  kept for the core's lifetime), draft-by-default agent writes that graduate
+  both `checks_digest` and the repository's current `HEAD`; optional asynchronous `run_checks: true`
+  requires a matching `confirm_digest`, runs checks directly via `posix_spawnp` in a temporary
+  detached `git clone --shared` checkout in `TMPDIR` — leaving the source repository's worktrees,
+  refs, config, and stash untouched, though practical limits apply: **HEAD only** (uncommitted
+  changes excluded), **submodules not initialized**, **30 s timeout per check**, and explicitly
+  **not a sandbox** (same OS user, network, and `$HOME`) — with unconditional temp-clone cleanup,
+  process-group kill on timeout or core shutdown (including during clone/checkout), non-fatal
+  draining past 64 KiB with up to 4 KiB redacted diagnostic `output` per check and
+  `output_truncated`, and bounded 32-entry in-memory results kept for the core's lifetime),
+  draft-by-default agent writes that graduate
   to `active` after 3+ real uses or local-user `skill_graduate`, privacy-safe per-skill usage
   events via `skill_record_use` in `<data_dir>/metrics/skill-usage.jsonl` — automatically fired
   once per session by the pi memory extension when pi reads a Deckhand-managed `SKILL.md` under

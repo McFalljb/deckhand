@@ -43,6 +43,7 @@ import "core:crypto/sha2"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -62,6 +63,7 @@ Skill_Verify :: struct {
 
 SKILL_VERIFY_DEFAULT_TIMEOUT :: 30 * time.Second
 SKILL_VERIFY_OUTPUT_CAP :: 64 * 1024
+SKILL_VERIFY_DIAG_OUTPUT_CAP :: 4 * 1024
 SKILL_VERIFY_MAX_CMDS :: 32
 SKILL_VERIFY_CACHE_MAX :: 32
 SKILL_VERIFY_SHUTDOWN_GRACE :: 1500 * time.Millisecond
@@ -86,6 +88,7 @@ Skill_Verify_Check_Result :: struct {
 	command:          string,
 	status:           Skill_Verify_Check_Status,
 	output_truncated: bool,
+	output:           string, // bounded (<= 4 KiB) redacted UTF-8-safe diagnostic tail
 }
 
 Skill_Verify_Record :: struct {
@@ -160,6 +163,7 @@ skill_verify_record_free :: proc(rec: ^Skill_Verify_Record, alloc: runtime.Alloc
 	delete(rec.summary, alloc)
 	for r in rec.results {
 		delete(r.command, alloc)
+		delete(r.output, alloc)
 	}
 	delete(rec.results, alloc)
 	rec^ = {}
@@ -182,6 +186,7 @@ skill_verify_record_clone :: proc(rec: Skill_Verify_Record, alloc: runtime.Alloc
 				command          = strings.clone(r.command, alloc),
 				status           = r.status,
 				output_truncated = r.output_truncated,
+				output           = strings.clone(r.output, alloc),
 			}
 		}
 	}
@@ -996,17 +1001,27 @@ skill_verify_run_argv :: proc(
 	posix.close(pipe_out[1])
 	if err != .NONE do return "", .Start_Failed, false, false
 
-	// Publish pgid immediately so skill_verify_shutdown() can signal -pid.
+	// Publish pgid immediately so skill_verify_shutdown() can signal -pid while pid is unreaped.
+	// Invariant: `skill_verify_active_pgid` is cleared under `skill_verify_mu` and every
+	// `posix.kill(-pid, ...)` completes BEFORE `waitpid(pid, ...)` reaps the child, so neither
+	// `skill_verify_run_argv` nor `skill_verify_shutdown()` can ever signal a reused PID.
 	sync.lock(&skill_verify_mu)
 	skill_verify_active_pgid = pid
 	already_cancelled := skill_verify_cancel_requested
 	sync.unlock(&skill_verify_mu)
-	defer {
+
+	clear_pgid :: proc(pid: posix.pid_t) {
 		sync.lock(&skill_verify_mu)
 		if skill_verify_active_pgid == pid {
 			skill_verify_active_pgid = 0
 		}
 		sync.unlock(&skill_verify_mu)
+	}
+	defer clear_pgid(pid)
+
+	exited_unreaped :: proc(pid: posix.pid_t) -> bool {
+		info: posix.siginfo_t
+		return posix.waitid(.P_PID, posix.id_t(pid), &info, {.EXITED, .NOHANG, .NOWAIT}) == 0 && info.si_pid == pid
 	}
 
 	b := strings.builder_make(context.temp_allocator)
@@ -1037,15 +1052,15 @@ skill_verify_run_argv :: proc(
 					}
 				}
 			} else if pr == 0 && exited {
-				// Direct child already exited and no buffered output remains: kill any lingering
-				// grandchild holding pipe_out[1] open so we don't stall until timeout.
+				// Direct child already exited (still unreaped) and no buffered output remains:
+				// kill any lingering grandchild holding pipe_out[1] open so we don't stall.
 				posix.kill(-pid, .SIGKILL)
 				pipe_open = false
 			}
 		} else {
 			time.sleep(10 * time.Millisecond)
 		}
-		if !exited && posix.waitpid(pid, &wstatus, {.NOHANG}) == pid do exited = true
+		if !exited && exited_unreaped(pid) do exited = true
 		if exited && !pipe_open do break
 		if skill_verify_is_cancelled() {
 			cancelled = true
@@ -1058,24 +1073,164 @@ skill_verify_run_argv :: proc(
 	}
 
 	if cancelled || status == .Timed_Out {
-		// Kill entire process group (-pid) so grandchildren cannot hold pipes open.
+		// Kill entire process group (-pid) while pid is still unreaped.
 		posix.kill(-pid, .SIGTERM)
 		grace := cancelled ? min(changes_kill_grace, 300 * time.Millisecond) : changes_kill_grace
 		grace_end := time.tick_now()._nsec + i64(grace)
 		for !exited && time.tick_now()._nsec < grace_end {
-			if posix.waitpid(pid, &wstatus, {.NOHANG}) == pid do exited = true
+			if exited_unreaped(pid) do exited = true
 			else do time.sleep(20 * time.Millisecond)
 		}
 		posix.kill(-pid, .SIGKILL)
-		if !exited do posix.waitpid(pid, &wstatus, {})
+		clear_pgid(pid)
+		for posix.waitpid(pid, &wstatus, {}) < 0 && posix.errno() == .EINTR {}
 		if cancelled do status = .Failed
 		return strings.to_string(b), status, output_truncated, cancelled
 	}
 
-	// Clean up any stray background descendants in the group after normal exit.
+	// Clean up any stray background descendants while pid is still unreaped, then clear pgid and reap.
 	posix.kill(-pid, .SIGKILL)
+	clear_pgid(pid)
+	for posix.waitpid(pid, &wstatus, {}) < 0 && posix.errno() == .EINTR {}
 	if !(posix.WIFEXITED(wstatus) && posix.WEXITSTATUS(wstatus) == 0) do status = .Failed
 	return strings.to_string(b), status, output_truncated, false
+}
+
+// Runs git via `skill_verify_run_argv` (with GIT_FLAGS: hooks & fsmonitor disabled) so slow
+// rev-parse/clone/checkout operations are immediately cancellable by `skill_verify_shutdown()`.
+@(private = "file")
+skill_verify_run_git :: proc(work_dir: string, timeout: time.Duration, args: ..string) -> (out: string, ok: bool, cancelled: bool) {
+	cmd := make([dynamic]string, 0, len(GIT_FLAGS) + len(args), context.temp_allocator)
+	flags := GIT_FLAGS
+	append(&cmd, ..flags[:])
+	append(&cmd, ..args)
+	out_s, st, _, canc := skill_verify_run_argv(work_dir, cmd[:], timeout, SKILL_VERIFY_OUTPUT_CAP)
+	return out_s, st == .Ok, canc
+}
+
+// Redacts secrets first, then returns a UTF-8-safe tail capped at `SKILL_VERIFY_DIAG_OUTPUT_CAP`
+// (4 KiB) so failed/timed-out checks carry actionable diagnostics without leaking secrets.
+@(private = "package")
+skill_verify_format_diag_output :: proc(raw: string, allocator := context.temp_allocator) -> (diag: string, truncated: bool) {
+	if raw == "" do return "", false
+	red := memory_redact(raw, context.temp_allocator)
+	red = strings.trim_right(red, "\x00")
+	if len(red) <= SKILL_VERIFY_DIAG_OUTPUT_CAP {
+		return strings.clone(red, allocator), false
+	}
+	start := len(red) - SKILL_VERIFY_DIAG_OUTPUT_CAP
+	for start < len(red) && (red[start] & 0xC0) == 0x80 {
+		start += 1
+	}
+	return strings.clone(red[start:], allocator), true
+}
+
+// ---- zero-subprocess HEAD SHA peek (for static preview staleness detection) ----
+
+@(private = "file")
+skill_verify_is_git_sha :: proc(s: string) -> bool {
+	if len(s) != 40 && len(s) != 64 do return false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		is_hex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !is_hex do return false
+	}
+	return true
+}
+
+@(private = "file")
+skill_verify_read_ref_sha :: proc(path: string, allocator := context.temp_allocator) -> string {
+	if path == "" || memory_is_symlink_path(path) do return ""
+	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
+	if rerr != "" || !exists do return ""
+	s := strings.trim_space(raw)
+	if !skill_verify_is_git_sha(s) do return ""
+	return strings.to_lower(s, allocator)
+}
+
+// Pure file-read, zero-subprocess lookup of `HEAD` SHA for `project_root` (supports normal `.git`
+// directories, linked worktree `.git` gitfiles verified via `wt_verified`, detached HEAD, loose
+// refs, and `packed-refs`). Returns "" cleanly on any non-git directory or unusual format.
+@(private = "package")
+skill_verify_peek_head_sha :: proc(project_root: string, allocator := context.temp_allocator) -> string {
+	if project_root == "" do return ""
+	common_dir := wt_verified(project_root)
+	if common_dir == "" do return ""
+
+	git_entry := fmt.tprintf("%s/.git", project_root)
+	fi, err := os.lstat(git_entry, context.temp_allocator)
+	if err != nil do return ""
+
+	git_dir := common_dir
+	if fi.type == .Regular {
+		raw_gf, exists, rerr := memory_read_text_nofollow(git_entry, context.temp_allocator)
+		if rerr != "" || !exists do return ""
+		trimmed := strings.trim_space(raw_gf)
+		if !strings.has_prefix(trimmed, "gitdir:") do return ""
+		gd := strings.trim_space(trimmed[len("gitdir:"):])
+		if gd == "" do return ""
+		if !filepath.is_abs(gd) {
+			joined, jerr := filepath.join({project_root, gd}, context.temp_allocator)
+			if jerr != nil do return ""
+			gd = joined
+		}
+		gd = strings.trim_right(fs_real(gd), "/")
+		if gd == "" do return ""
+		git_dir = gd
+	} else if fi.type != .Directory {
+		return ""
+	}
+
+	head_path := fmt.tprintf("%s/HEAD", git_dir)
+	if memory_is_symlink_path(head_path) do return ""
+	head_raw, hexists, herr := memory_read_text_nofollow(head_path, context.temp_allocator)
+	if herr != "" || !hexists do return ""
+	head_line := strings.trim_space(head_raw)
+	if head_line == "" do return ""
+
+	// Detached HEAD: direct SHA.
+	if skill_verify_is_git_sha(head_line) {
+		return strings.to_lower(head_line, allocator)
+	}
+
+	// Symbolic ref: `ref: refs/heads/...`
+	if !strings.has_prefix(head_line, "ref:") do return ""
+	ref_name := strings.trim_space(head_line[len("ref:"):])
+	if ref_name == "" || strings.has_prefix(ref_name, "/") || strings.contains(ref_name, "\\") ||
+	   strings.index_byte(ref_name, 0) >= 0 || strings.index_byte(ref_name, '\n') >= 0 || strings.index_byte(ref_name, '\r') >= 0 {
+		return ""
+	}
+	for seg in strings.split(ref_name, "/", context.temp_allocator) {
+		if seg == "" || seg == "." || seg == ".." do return ""
+	}
+
+	// 1. Loose ref under per-worktree git_dir, then common_dir.
+	if sha := skill_verify_read_ref_sha(fmt.tprintf("%s/%s", git_dir, ref_name), allocator); sha != "" {
+		return sha
+	}
+	if git_dir != common_dir {
+		if sha := skill_verify_read_ref_sha(fmt.tprintf("%s/%s", common_dir, ref_name), allocator); sha != "" {
+			return sha
+		}
+	}
+
+	// 2. Fallback to `<common_dir>/packed-refs`.
+	packed_path := fmt.tprintf("%s/packed-refs", common_dir)
+	if memory_is_symlink_path(packed_path) do return ""
+	packed_raw, pexists, perr := memory_read_text_nofollow(packed_path, context.temp_allocator)
+	if perr != "" || !pexists do return ""
+	for line in strings.split_lines(packed_raw, context.temp_allocator) {
+		t := strings.trim_space(line)
+		if t == "" || t[0] == '#' || t[0] == '^' do continue
+		sp := strings.index_byte(t, ' ')
+		if sp <= 0 || sp + 1 >= len(t) do continue
+		sha := t[:sp]
+		name := strings.trim_space(t[sp + 1:])
+		if name == ref_name && skill_verify_is_git_sha(sha) {
+			return strings.to_lower(sha, allocator)
+		}
+	}
+	return ""
 }
 
 // ---- background worker thread ----
@@ -1138,8 +1293,9 @@ skill_verify_worker :: proc(job: ^Skill_Verify_Job) {
 		})
 	}
 
-	// 1. Resolve HEAD sha from project_root (handles detached HEAD too).
-	head_raw, has_head := git_run(job.real_project_root, "rev-parse", "--verify", "-q", "HEAD")
+	// 1. Resolve HEAD sha from project_root (handles detached HEAD too; cancellable via shutdown).
+	head_raw, has_head, head_canc := skill_verify_run_git(job.real_project_root, GIT_TIMEOUT, "rev-parse", "--verify", "-q", "HEAD")
+	if head_canc do return
 	head_sha := strings.trim_space(head_raw)
 	if !has_head || head_sha == "" {
 		store_outcome(job.checks_digest, "", false, false, "project_root has no HEAD commit to verify against", nil)
@@ -1176,20 +1332,18 @@ skill_verify_worker :: proc(job: ^Skill_Verify_Job) {
 		}
 	}
 
-	// 3. Shared clone + detached HEAD checkout (zero touches to source repo worktrees/refs/config/stash).
-	clone_cmd := make([dynamic]string, 0, len(GIT_FLAGS) + 7, context.temp_allocator)
-	flags := GIT_FLAGS
-	append(&clone_cmd, ..flags[:])
-	append(&clone_cmd, "clone", "--shared", "--no-checkout", "-q", "--", job.real_project_root, tmp_dir)
-	if _, clone_ok := run_bounded("", clone_cmd[:], SKILL_VERIFY_DEFAULT_TIMEOUT); !clone_ok {
-		if skill_verify_is_cancelled() do return
+	// 3. Shared clone + detached HEAD checkout via skill_verify_run_argv so skill_verify_shutdown()
+	//    can cancel slow clones/checkouts immediately and let `defer os.remove_all(tmp_dir)` clean up.
+	_, clone_ok, clone_canc := skill_verify_run_git(tmp_base, SKILL_VERIFY_DEFAULT_TIMEOUT, "clone", "--shared", "--no-checkout", "-q", "--", job.real_project_root, tmp_dir)
+	if clone_canc || skill_verify_is_cancelled() do return
+	if !clone_ok {
 		store_outcome(job.checks_digest, head_sha, false, false, "failed to create temporary shared git clone", nil)
 		return
 	}
-	if skill_verify_is_cancelled() do return
 
-	if _, co_ok := git_run_for(tmp_dir, SKILL_VERIFY_DEFAULT_TIMEOUT, "checkout", "-q", "--detach", head_sha); !co_ok {
-		if skill_verify_is_cancelled() do return
+	_, co_ok, co_canc := skill_verify_run_git(tmp_dir, SKILL_VERIFY_DEFAULT_TIMEOUT, "checkout", "-q", "--detach", head_sha)
+	if co_canc || skill_verify_is_cancelled() do return
+	if !co_ok {
 		store_outcome(job.checks_digest, head_sha, false, false, "failed to checkout HEAD in temporary shared clone", nil)
 		return
 	}
@@ -1207,9 +1361,11 @@ skill_verify_worker :: proc(job: ^Skill_Verify_Job) {
 		if skill_verify_is_cancelled() do return
 
 		cmd_label := job.verify_lines[idx]
-		_, st, trunc, cancelled := skill_verify_run_argv(real_clone, argv, job.timeout, SKILL_VERIFY_OUTPUT_CAP)
+		raw_out, st, drain_trunc, cancelled := skill_verify_run_argv(real_clone, argv, job.timeout, SKILL_VERIFY_OUTPUT_CAP)
 		if cancelled do return
-		if trunc do any_truncated = true
+		diag_out, diag_trunc := skill_verify_format_diag_output(raw_out, context.temp_allocator)
+		res_trunc := drain_trunc || diag_trunc
+		if res_trunc do any_truncated = true
 
 		check_st: Skill_Verify_Check_Status
 		switch st {
@@ -1225,7 +1381,8 @@ skill_verify_worker :: proc(job: ^Skill_Verify_Job) {
 		append(&results, Skill_Verify_Check_Result{
 			command          = cmd_label,
 			status           = check_st,
-			output_truncated = trunc,
+			output_truncated = res_trunc,
+			output           = diag_out,
 		})
 
 		if st != .Ok {
@@ -1244,7 +1401,7 @@ skill_verify_worker :: proc(job: ^Skill_Verify_Job) {
 
 	if checks_passed {
 		if any_truncated {
-			summary = fmt.tprintf("verified in shared clone (%d check(s) passed; output truncated at 64 KiB)", len(results))
+			summary = fmt.tprintf("verified in shared clone (%d check(s) passed; output truncated)", len(results))
 		} else {
 			summary = fmt.tprintf("verified in shared clone (%d check(s) passed)", len(results))
 		}
@@ -1444,13 +1601,21 @@ skill_verify_apply :: proc(c: Skill_Verify, caller: Caller) -> (Result, bool) {
 		}
 	} else {
 		// Static preview (`run_checks = false`): zero subprocesses; report live/cached status ONLY
-		// when the active digest or in-memory cache matches `checks_digest`.
+		// when the active digest or in-memory cache matches `checks_digest` AND repo HEAD has not
+		// moved since the cached run.
+		head_stale := false
+		cur_head := real_project_root != "" ? skill_verify_peek_head_sha(real_project_root, context.temp_allocator) : ""
+
 		sync.lock(&skill_verify_mu)
 		is_this_running := skill_verify_active && skill_verify_active_digest == checks_digest
 		if !is_this_running {
 			if rec, found := skill_verify_cache_get_locked(checks_digest, context.temp_allocator); found {
-				has_last_check = true
-				last_check = rec
+				if cur_head != "" && rec.head != "" && cur_head != rec.head {
+					head_stale = true
+				} else {
+					has_last_check = true
+					last_check = rec
+				}
 			}
 		}
 		sync.unlock(&skill_verify_mu)
@@ -1463,7 +1628,7 @@ skill_verify_apply :: proc(c: Skill_Verify, caller: Caller) -> (Result, bool) {
 			status = "idle"
 		}
 
-		verified = lint_ok && len(commands_missing) == 0 && len(verify_errors) == 0 && (!has_last_check || last_check.status == .Passed)
+		verified = lint_ok && len(commands_missing) == 0 && len(verify_errors) == 0 && !head_stale && (!has_last_check || last_check.status == .Passed)
 
 		switch {
 		case !lint_ok:
@@ -1472,6 +1637,8 @@ skill_verify_apply :: proc(c: Skill_Verify, caller: Caller) -> (Result, bool) {
 			summary = fmt.tprintf("invalid verify command: %s", verify_errors[0])
 		case len(commands_missing) > 0:
 			summary = fmt.tprintf("missing referenced command(s): %s", strings.join(commands_missing[:], ", ", context.temp_allocator))
+		case head_stale:
+			summary = "repository HEAD changed since last verification; run checks again"
 		case has_last_check && last_check.summary != "":
 			summary = last_check.summary
 		case:
@@ -1526,7 +1693,12 @@ skill_verify_apply :: proc(c: Skill_Verify, caller: Caller) -> (Result, bool) {
 			json_quote(&b, memory_redact(r.command, context.temp_allocator))
 			strings.write_string(&b, `,"status":`)
 			json_quote(&b, skill_verify_check_status_str(r.status))
-			fmt.sbprintf(&b, `,"output_truncated":%v}`, r.output_truncated)
+			fmt.sbprintf(&b, `,"output_truncated":%v`, r.output_truncated)
+			if r.output != "" {
+				strings.write_string(&b, `,"output":`)
+				json_quote(&b, r.output)
+			}
+			strings.write_byte(&b, '}')
 		}
 		fmt.sbprintf(&b, `],"output_truncated":%v,"checked_at":%d,"summary":`, last_check.output_truncated, last_check.checked_at)
 		json_quote(&b, memory_redact(last_check.summary, context.temp_allocator))

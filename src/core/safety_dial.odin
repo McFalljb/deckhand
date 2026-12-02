@@ -118,14 +118,23 @@ apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Re
 	if !c.paused && caller.kind != .Internal && (caller_from_hub(caller) || caller_from_web(caller)) {
 		return fail("only the local user can resume learning"), false
 	}
-	if state.settings.learning_paused == c.paused do return {ok = true}, false
-	state.settings.learning_paused = c.paused
-	review_quality_set_auto_paused(false)
-	if !c.paused {
-		now_unix := time.now()._nsec / 1_000_000_000
-		latest := max(ledger_latest_change_ts(), review_quality_latest_ts(now_unix))
-		state.settings.learning_resumed_ts = max(now_unix, latest + 1)
+	if c.paused {
+		if state.settings.learning_paused do return {ok = true}, false
+		state.settings.learning_paused = true
+		review_quality_set_auto_paused(false)
+		return {ok = true}, true
 	}
+	// Resuming must clear a tripped undo or dismissal circuit breaker even if
+	// learning_paused was still false (for example, when Inbox dismissals crossed
+	// the threshold before a review_run applied learning_paused = true).
+	was_paused := state.settings.learning_paused
+	cb_tripped := review_check_circuit_breaker(apply_pause = false).tripped
+	if !was_paused && !cb_tripped do return {ok = true}, false
+	state.settings.learning_paused = false
+	now_unix := time.now()._nsec / 1_000_000_000
+	latest_q, _, _ := review_quality_reset_store(now_unix)
+	latest := max(ledger_latest_change_ts(), latest_q)
+	state.settings.learning_resumed_ts = max(state.settings.learning_resumed_ts, max(now_unix, latest + 1))
 	return {ok = true}, true
 }
 
@@ -133,17 +142,21 @@ apply_set_mods_paused :: proc(c: Set_Mods_Paused, caller: Caller) -> (Result, bo
 	if !c.paused && caller.kind != .Internal && (caller_from_hub(caller) || caller_from_web(caller)) {
 		return fail("only the local user can resume mods"), false
 	}
-	if state.settings.mods_paused == c.paused do return {ok = true}, false
-	state.settings.mods_paused = c.paused
 	if c.paused {
+		if state.settings.mods_paused do return {ok = true}, false
+		state.settings.mods_paused = true
 		mod_host_pause_all()
-	} else {
-		now_unix := time.now()._nsec / 1_000_000_000
-		latest := ledger_latest_change_ts()
-		state.settings.mods_resumed_ts = max(now_unix, latest + 1)
-		if state.settings.mods_enabled {
-			mod_host_resume()
-		}
+		return {ok = true}, true
+	}
+	was_paused := state.settings.mods_paused
+	cb_tripped := mod_check_circuit_breaker(apply_pause = false).tripped
+	if !was_paused && !cb_tripped do return {ok = true}, false
+	state.settings.mods_paused = false
+	now_unix := time.now()._nsec / 1_000_000_000
+	latest := ledger_latest_change_ts()
+	state.settings.mods_resumed_ts = max(state.settings.mods_resumed_ts, max(now_unix, latest + 1))
+	if state.settings.mods_enabled {
+		mod_host_resume()
 	}
 	return {ok = true}, true
 }

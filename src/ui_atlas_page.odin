@@ -3011,7 +3011,17 @@ atlas_tab_inbox :: proc(w: f32) {
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 			border = {color = cc(th.error), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 		}) {
-			msg := ov.rev_tripped ? fmt.tprintf("Learning paused automatically: %d of %d recent changes were undone.", ov.rev_reverted, ov.rev_total) : "Atlas learning is paused."
+			rev_undo_tripped := ov.rev_total >= 5 && ov.rev_undo_rate > 0.30
+			msg: string
+			if rev_undo_tripped {
+				msg = fmt.tprintf("Learning paused automatically: %d of %d recent changes were undone.", ov.rev_reverted, ov.rev_total)
+			} else if ov.rev_dismiss_tripped {
+				msg = fmt.tprintf("Learning paused automatically: %d of %d recent Inbox proposals were dismissed.", ov.rev_dismiss_dismissed, ov.rev_dismiss_decided)
+			} else if ov.rev_tripped {
+				msg = fmt.tprintf("Learning paused automatically: %d of %d recent changes were undone.", ov.rev_reverted, ov.rev_total)
+			} else {
+				msg = "Atlas learning is paused."
+			}
 			clay.TextDynamic(clip(msg, max(f32(80), w - px(160)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 			spacer()
 			atlas_pill_btn(clay.ID("atlas_inb_res_learn"), "Resume Learning", {what = .Resume_Learning}, active = true, warn = true)
@@ -3945,8 +3955,8 @@ atlas_tab_history_safety :: proc(w: f32) {
 
 		// Emergency Pauses + Manual Review / Curator triggers
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			lp := state.settings.learning_paused
-			mp := state.settings.mods_paused
+			lp := state.settings.learning_paused || ov.rev_tripped
+			mp := state.settings.mods_paused || ov.mod_tripped
 			atlas_pill_btn(clay.ID("atlas_card_pl"), lp ? "Resume Learning" : "Pause Learning", {what = .Pause_Learning}, active = lp, warn = lp)
 			atlas_pill_btn(clay.ID("atlas_card_pm"), mp ? "Resume Mods" : "Pause Mods", {what = .Pause_Mods}, active = mp, warn = mp)
 			spacer()
@@ -4377,10 +4387,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Mod_Allow_Hide_Rows:
 		ui_do(core.Set_Mod_Allow_Hide_Rows{on = !state.settings.mod_allow_hide_rows})
 	case .Pause_Learning:
-		ui_do(core.Set_Learning_Paused{paused = !state.settings.learning_paused})
+		should_resume := state.settings.learning_paused || atlas_page.overview.rev_tripped
+		ui_do(core.Set_Learning_Paused{paused = !should_resume})
 		atlas_overview_refresh()
 	case .Pause_Mods:
-		ui_do(core.Set_Mods_Paused{paused = !state.settings.mods_paused})
+		should_resume := state.settings.mods_paused || atlas_page.overview.mod_tripped
+		ui_do(core.Set_Mods_Paused{paused = !should_resume})
 		atlas_overview_refresh()
 	case .Resume_Learning:
 		ui_do(core.Set_Learning_Paused{paused = false})
@@ -4728,8 +4740,8 @@ atlas_page_tip :: proc(h: Hit_Atlas) -> (label, keys: string) {
 	case .File_Save:         return "Save file", "⌘S"
 	case .File_Open_Project: return "Open this file in a regular project editor tab", ""
 	case .File_Tab_Close:    return "Close file tab", ""
-	case .Pause_Learning:    return state.settings.learning_paused ? "Resume Atlas learning" : "Emergency pause all Atlas learning", ""
-	case .Pause_Mods:        return state.settings.mods_paused ? "Resume Lua mods" : "Emergency pause all Lua mods", ""
+	case .Pause_Learning:    return (state.settings.learning_paused || atlas_page.overview.rev_tripped) ? "Resume Atlas learning" : "Emergency pause all Atlas learning", ""
+	case .Pause_Mods:        return (state.settings.mods_paused || atlas_page.overview.mod_tripped) ? "Resume Lua mods" : "Emergency pause all Lua mods", ""
 	case .Mod_Restart_Safe:  return "Pause all mods and stop running mod hosts", ""
 	case .Notes:             return "Set up Deckhand's main folder", ""
 	}

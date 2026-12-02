@@ -947,3 +947,128 @@ memory_user_approved_source_and_superseded_filter :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(loaded.data, "Legacy dated bullet"), "(superseded YYYY-MM-DD) must be skipped")
 	testing.expect(t, !strings.contains(loaded.data, "Archive format bullet"), "(superseded by ^mem_... on YYYY-MM-DD) must be skipped")
 }
+
+@(test)
+memory_atlas_auto_untrusted_tier_guards :: proc(t: ^testing.T) {
+	sync.lock(&mw_test_mu)
+	defer sync.unlock(&mw_test_mu)
+
+	root := mw_test_dir("atlas-auto-guards")
+	defer os.remove_all(root)
+	notes := fmt.tprintf("%s/notes", root)
+	data := fmt.tprintf("%s/data", root)
+	_ = os.make_directory_all(notes)
+	_ = os.make_directory_all(data)
+
+	old_state := state
+	old_home := home_root
+	defer {
+		ledger_reset("")
+		state = old_state
+		home_root = old_home
+	}
+	state = {}
+	home_root = data
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	state.settings.dial_atlas_memory = .Balanced
+	ledger_reset(data)
+
+	ui := Caller{kind = .UI}
+
+	// 1. atlas_auto MUST be untrusted (so it never feeds back into REVIEW_INVENTORY).
+	testing.expect(t, memory_source_is_untrusted("atlas_auto"), "atlas_auto must be untrusted")
+
+	// 2. External/CLI/agent/UI/Control callers are refused source=atlas_auto (allow_atlas_auto defaults to false).
+	for caller in ([]Caller{ui, {kind = .Panel, tab_id = 1}, {kind = .Control}, REVIEW_CALLER}) {
+		r_ref := run_command(Memory_Write{
+			op     = "add",
+			text   = "Caller must not pass source=atlas_auto",
+			tier   = "recall",
+			target = "recall",
+			kind   = "lesson",
+			source = "atlas_auto",
+		}, caller)
+		testing.expect(t, !r_ref.ok, "external/default caller must be refused source=atlas_auto")
+	}
+
+	// 3. Even with allow_atlas_auto=true, Loaded tier/target is strictly refused on add.
+	r_loaded, _ := memory_write_apply(Memory_Write{
+		op     = "add",
+		text   = "atlas_auto cannot write Loaded",
+		tier   = "loaded",
+		target = "memory",
+		kind   = "lesson",
+		source = "atlas_auto",
+	}, REVIEW_CALLER, allow_atlas_auto = true)
+	testing.expect(t, !r_loaded.ok, "atlas_auto must be refused on tier=loaded")
+
+	r_user, _ := memory_write_apply(Memory_Write{
+		op     = "add",
+		text   = "atlas_auto cannot target USER.md",
+		tier   = "recall",
+		target = "user",
+		kind   = "preference",
+		source = "atlas_auto",
+	}, REVIEW_CALLER, allow_atlas_auto = true)
+	testing.expect(t, !r_user.ok, "atlas_auto must be refused on target=user")
+
+	r_notier, _ := memory_write_apply(Memory_Write{
+		op     = "add",
+		text   = "atlas_auto requires explicit tier=recall",
+		kind   = "lesson",
+		source = "atlas_auto",
+	}, REVIEW_CALLER, allow_atlas_auto = true)
+	testing.expect(t, !r_notier.ok, "atlas_auto must require explicit tier=recall")
+
+	// 4. Seed a Loaded entry and verify update, supersede, and archive with source=atlas_auto are refused.
+	r_seed := run_command(Memory_Write{
+		op     = "add",
+		text   = "User loaded invariant for atlas_auto CAS guard test",
+		tier   = "loaded",
+		target = "memory",
+		kind   = "fact",
+		source = "user",
+	}, ui)
+	testing.expectf(t, r_seed.ok, "seed loaded entry failed: %s", r_seed.error)
+	seed_id := ""
+	if idx := strings.index(r_seed.data, `"id":"`); idx >= 0 {
+		rest := r_seed.data[idx + 6:]
+		if end := strings.index_byte(rest, '"'); end > 0 {
+			seed_id = rest[:end]
+		}
+	}
+	testing.expect(t, seed_id != "", "seeded loaded entry id must parse")
+
+	for cas_op in ([]string{"update", "supersede", "archive"}) {
+		r_cas, _ := memory_write_apply(Memory_Write{
+			op      = cas_op,
+			id      = seed_id,
+			version = 1,
+			text    = "Attempt to mutate Loaded via atlas_auto",
+			tier    = "recall",
+			target  = "recall",
+			kind    = "fact",
+			source  = "atlas_auto",
+		}, REVIEW_CALLER, allow_atlas_auto = true)
+		testing.expectf(t, !r_cas.ok, "atlas_auto %s against Loaded entry must be refused", cas_op)
+	}
+
+	// 5. Internal allow_atlas_auto=true succeeds on tier=recall, writes src:atlas_auto,
+	//    and NEVER feeds back into review_build_inventory.
+	r_ok, _ := memory_write_apply(Memory_Write{
+		op     = "add",
+		text   = "Internal recall auto-write verification lesson",
+		tier   = "recall",
+		target = "recall",
+		kind   = "lesson",
+		source = "atlas_auto",
+	}, REVIEW_CALLER, ledger_who = "atlas", allow_atlas_auto = true)
+	testing.expectf(t, r_ok.ok, "internal allow_atlas_auto recall add failed: %s", r_ok.error)
+	rec_raw, rec_err := os.read_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", notes), context.temp_allocator)
+	testing.expect(t, rec_err == nil, "recall/lesson.md must exist")
+	testing.expect(t, strings.contains(string(rec_raw), "src:atlas_auto"), string(rec_raw))
+
+	inv := review_build_inventory(context.temp_allocator)
+	testing.expect(t, !strings.contains(inv, "Internal recall auto-write verification lesson"), "atlas_auto entries must NEVER feed back into REVIEW_INVENTORY")
+}

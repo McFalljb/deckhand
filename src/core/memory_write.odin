@@ -109,6 +109,8 @@ memory_normalize_source :: proc(src: string, default_src: string) -> (string, bo
 		return "user_approved", true
 	case "agent", "agent-observed":
 		return "agent", true
+	case "atlas_auto":
+		return "atlas_auto", true
 	case "tool_output", "web", "job", "pasted":
 		return s, true
 	}
@@ -121,7 +123,7 @@ memory_normalize_source :: proc(src: string, default_src: string) -> (string, bo
 @(private = "package")
 memory_source_is_untrusted :: proc(src: string) -> bool {
 	switch src {
-	case "tool_output", "web", "job", "pasted":
+	case "atlas_auto", "tool_output", "web", "job", "pasted":
 		return true
 	}
 	return false
@@ -1050,7 +1052,7 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 
 // ---- command handlers ----
 
-memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no_overflow_reroute := false) -> (Result, bool) {
+memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no_overflow_reroute := false, allow_atlas_auto := false) -> (Result, bool) {
 	is_local := memory_is_local_user(caller)
 	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
 	switch op {
@@ -1074,7 +1076,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	default_src := is_local ? "user" : "agent"
 	src, src_ok := memory_normalize_source(c.source, default_src)
 	if !src_ok {
-		return fail("source must be user, user_approved, agent, tool_output, web, job, or pasted"), false
+		return fail("source must be user, user_approved, agent, atlas_auto, tool_output, web, job, or pasted"), false
 	}
 	if !is_local && (src == "user" || src == "user_approved") {
 		return fail(fmt.tprintf("non-local callers cannot set source=%s", src)), false
@@ -1090,6 +1092,15 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	}
 	if tier_req == "recall" && target_req == "" {
 		target_req = "recall"
+	}
+
+	if src == "atlas_auto" {
+		if !allow_atlas_auto {
+			return fail("source=atlas_auto is restricted to internal Atlas review"), false
+		}
+		if tier_req != "recall" || (target_req != "" && target_req != "recall") {
+			return fail("source=atlas_auto is strictly restricted to tier=recall"), false
+		}
 	}
 
 	kind_req := ""
@@ -1222,6 +1233,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	case "update":
 		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
+		if src == "atlas_auto" && loc.tier != "recall" {
+			return fail("source=atlas_auto is strictly restricted to tier=recall"), false
+		}
 		if !is_local && loc.tier == "loaded" && dial == .Strict {
 			return fail("strict mode requires user approval for loaded memory"), false
 		}
@@ -1273,6 +1287,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	case "supersede":
 		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
+		if src == "atlas_auto" && loc.tier != "recall" {
+			return fail("source=atlas_auto is strictly restricted to tier=recall"), false
+		}
 
 		target := target_req != "" ? target_req : loc.target
 		kind := kind_req != "" ? kind_req : loc.entry.kind
@@ -1370,6 +1387,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	case "archive":
 		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
+		if src == "atlas_auto" && loc.tier != "recall" {
+			return fail("source=atlas_auto is strictly restricted to tier=recall"), false
+		}
 		if !is_local && loc.tier == "loaded" && dial == .Strict {
 			return fail("strict mode requires user approval for loaded memory"), false
 		}

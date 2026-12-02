@@ -120,9 +120,10 @@ apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Re
 	}
 	if state.settings.learning_paused == c.paused do return {ok = true}, false
 	state.settings.learning_paused = c.paused
+	review_quality_set_auto_paused(false)
 	if !c.paused {
 		now_unix := time.now()._nsec / 1_000_000_000
-		latest := ledger_latest_change_ts()
+		latest := max(ledger_latest_change_ts(), review_quality_latest_ts(now_unix))
 		state.settings.learning_resumed_ts = max(now_unix, latest + 1)
 	}
 	return {ok = true}, true

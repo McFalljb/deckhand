@@ -302,3 +302,69 @@ atlas_overview_routing_summary_cached_zero_extra_sql_on_warm_hits :: proc(t: ^te
 	testing.expect_value(t, atlas_north_star_recomputes_for_test(), 1)
 	testing.expect_value(t, routing_query_count_for_test(), 1)
 }
+
+@(test)
+atlas_overview_surfaces_dismissal_breaker_fields :: proc(t: ^testing.T) {
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	root := fmt.aprintf("%s/pd-atlas-ov-dismiss-%d", tmp, time.now()._nsec)
+	notes := fmt.aprintf("%s/notes", root)
+	data := fmt.aprintf("%s/data", root)
+	os.make_directory_all(fmt.tprintf("%s/memory", notes))
+	os.make_directory_all(fmt.tprintf("%s/metrics", data))
+
+	old_home_root := home_root
+	old_state := state
+	defer {
+		review_loop_reset("")
+		ledger_reset("")
+		home_root = old_home_root
+		state = old_state
+		mod_host_reset()
+		os.remove_all(root)
+		delete(data)
+		delete(notes)
+		delete(root)
+	}
+
+	home_root = data
+	state = {}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	ledger_reset(data)
+	review_loop_reset(data)
+	mod_host_reset()
+
+	now := time.now()._nsec / 1_000_000_000
+	for i in 0 ..< 6 {
+		_, _ = review_quality_record_decision(false, "memory", now_override = now - 60 + i64(i))
+	}
+	for i in 0 ..< 2 {
+		_, _ = review_quality_record_decision(true, "skill", now_override = now - 30 + i64(i))
+	}
+
+	r := run_command(Atlas_Overview{}, Caller{kind = .UI})
+	if !testing.expectf(t, r.ok, "atlas_overview failed: %s", r.error) do return
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, jerr == nil, "parse atlas_overview JSON") do return
+	rc, rc_ok := v.(json.Object)["review_circuit"].(json.Object)
+	if !testing.expect(t, rc_ok, "review_circuit object") do return
+	testing.expect_value(t, bool(rc["tripped"].(json.Boolean)), true)
+	testing.expect_value(t, bool(rc["dismiss_tripped"].(json.Boolean)), true)
+	testing.expect_value(t, int(rc["dismiss_decided_7d"].(json.Integer)), 8)
+	testing.expect_value(t, int(rc["dismiss_dismissed_7d"].(json.Integer)), 6)
+	rate_pct, rpok := rc["dismiss_rate_pct"].(json.Float)
+	testing.expect(t, rpok && rate_pct >= 74.9 && rate_pct <= 75.1, "dismiss_rate_pct should be 75.0")
+	reason, rok := rc["reason"].(json.String)
+	testing.expect(t, rok && string(reason) == REVIEW_CIRCUIT_BREAKER_DISMISS_REASON, "reason must describe dismissal breaker")
+
+	// Resetting breaker clears dismissal fields in atlas_overview.
+	_, _ = review_reset_breaker()
+	r2 := run_command(Atlas_Overview{}, Caller{kind = .UI})
+	if !testing.expectf(t, r2.ok, "atlas_overview 2 failed: %s", r2.error) do return
+	v2, jerr2 := jg.parse_string(r2.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, jerr2 == nil, "parse atlas_overview 2") do return
+	rc2 := v2.(json.Object)["review_circuit"].(json.Object)
+	testing.expect_value(t, bool(rc2["tripped"].(json.Boolean)), false)
+	testing.expect_value(t, bool(rc2["dismiss_tripped"].(json.Boolean)), false)
+	testing.expect_value(t, int(rc2["dismiss_decided_7d"].(json.Integer)), 0)
+}

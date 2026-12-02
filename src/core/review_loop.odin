@@ -50,6 +50,11 @@ REVIEW_WATERMARKS_MAX_ENTRIES :: 512
 REVIEW_INCREMENTAL_HEADER_BYTES :: i64(64 * 1024)
 REVIEW_DIGEST_MAX_PER_CAT :: 10
 REVIEW_DIGEST_ITEM_MAX :: 240
+REVIEW_DIGEST_CMD_DISPLAY_MAX :: 240
+REVIEW_DIGEST_ERR_SNIPPET_MAX :: 120
+REVIEW_DIGEST_MAX_SUPERVISOR :: 6
+REVIEW_DIGEST_SUPERVISOR_Q_MAX :: 120
+REVIEW_DIGEST_SUPERVISOR_A_MAX :: 140
 REVIEW_DIGEST_MAX_BYTES :: 8192
 REVIEW_DIGEST_FENCE_START :: "<<<REVIEW_DIGEST_START>>>"
 REVIEW_DIGEST_FENCE_END :: "<<<REVIEW_DIGEST_END>>>"
@@ -703,12 +708,13 @@ Review_Digest_Data :: struct {
 	project:          string,
 	project_root:     string,
 	session_model:    string,
-	user_messages:    [dynamic]string,
-	post_interrupts:  [dynamic]string,
-	fail_to_succeed:  [dynamic]string,
-	repeated_prompts: [dynamic]string,
-	papercuts:        [dynamic]string,
-	surfaced_skills:  [dynamic]string,
+	user_messages:        [dynamic]string,
+	post_interrupts:      [dynamic]string,
+	fail_to_succeed:      [dynamic]string,
+	supervisor_decisions: [dynamic]string,
+	repeated_prompts:     [dynamic]string,
+	papercuts:            [dynamic]string,
+	surfaced_skills:      [dynamic]string,
 	signal_count:     int,
 	should_review:    bool,
 	user_turns:       int,
@@ -943,6 +949,100 @@ review_tool_cmd_key :: proc(tool_name: string, args_str: string, alloc: runtime.
 	// Keep first 64 bytes of normalized command so retries of the same command match.
 	cmd_cut := cut_utf8(cmd, 64)
 	return fmt.aprintf("%s:%s", tn, cmd_cut, allocator = alloc)
+}
+
+@(private = "package")
+review_tool_display_cmd :: proc(tool_name: string, args_str: string, alloc: runtime.Allocator) -> string {
+	clean := memory_clean_single_line(args_str)
+	if clean != "" {
+		red := review_neutralize_fences(redact_secrets(clean), context.temp_allocator)
+		return strings.clone(cut_utf8(red, REVIEW_DIGEST_CMD_DISPLAY_MAX), alloc)
+	}
+	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
+	if tn == "" do tn = "tool"
+	red_tn := review_neutralize_fences(redact_secrets(tn), context.temp_allocator)
+	return strings.clone(cut_utf8(red_tn, 64), alloc)
+}
+
+@(private = "package")
+review_extract_error_snippet :: proc(out_text: string, max_bytes := REVIEW_DIGEST_ERR_SNIPPET_MAX, alloc := context.temp_allocator) -> string {
+	if strings.trim_space(out_text) == "" do return ""
+	picked := ""
+	first_nonempty := ""
+	for raw_line in strings.split_lines(out_text, context.temp_allocator) {
+		ln := memory_clean_single_line(raw_line)
+		if ln == "" do continue
+		if first_nonempty == "" do first_nonempty = ln
+		low := strings.to_lower(ln, context.temp_allocator)
+		if strings.contains(low, "error") ||
+		   strings.contains(low, "failed") ||
+		   strings.contains(low, "exit ") ||
+		   strings.contains(low, "exited") ||
+		   strings.contains(low, "denied") ||
+		   strings.contains(low, "cannot") ||
+		   strings.contains(low, "not found") ||
+		   strings.contains(low, "unknown") ||
+		   strings.contains(low, "invalid") ||
+		   strings.contains(low, "fatal") ||
+		   strings.contains(low, "panic") ||
+		   strings.contains(low, "exception") ||
+		   strings.contains(low, "no such") {
+			picked = ln
+			break
+		}
+	}
+	if picked == "" do picked = first_nonempty
+	if picked == "" do return ""
+	red := review_neutralize_fences(redact_secrets(picked), context.temp_allocator)
+	return strings.clone(cut_utf8(red, max_bytes), alloc)
+}
+
+@(private = "file")
+review_is_supervisor_tool :: proc(tool_name: string) -> bool {
+	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
+	return strings.contains(tn, "contact_supervisor") || strings.contains(tn, "subagent_supervisor")
+}
+
+@(private = "file")
+review_extract_supervisor_input :: proc(o: json.Object) -> (question: string, is_reply: bool, skip: bool) {
+	if r, rok := o["reason"].(json.String); rok {
+		if strings.equal_fold(strings.trim_space(string(r)), "progress_update") {
+			return "", false, true
+		}
+	}
+	if act, aok := o["action"].(json.String); aok {
+		as := strings.to_lower(strings.trim_space(string(act)), context.temp_allocator)
+		switch as {
+		case "list", "pending", "status":
+			return "", false, true
+		case "reply":
+			is_reply = true
+		}
+	}
+	for k in ([]string{"message", "question", "prompt"}) {
+		if v, ok := o[k].(json.String); ok && strings.trim_space(string(v)) != "" {
+			return string(v), is_reply, false
+		}
+	}
+	if iv, iok := o["interview"].(json.Object); iok {
+		for k in ([]string{"title", "question", "message", "prompt"}) {
+			if v, ok := iv[k].(json.String); ok && strings.trim_space(string(v)) != "" {
+				return string(v), is_reply, false
+			}
+		}
+	}
+	if r, rok := o["reason"].(json.String); rok && strings.trim_space(string(r)) != "" {
+		return string(r), is_reply, false
+	}
+	return "", is_reply, false
+}
+
+@(private = "file")
+review_extract_supervisor_input_str :: proc(raw: string) -> (question: string, is_reply: bool, skip: bool) {
+	if ao, aok := memory_parse_jsonl_object(raw, context.temp_allocator); aok {
+		return review_extract_supervisor_input(ao)
+	}
+	return strings.trim_space(raw), false, false
 }
 
 @(private = "package")
@@ -1568,6 +1668,7 @@ review_build_digest_with_env :: proc(
 	d.user_messages = make([dynamic]string, alloc)
 	d.post_interrupts = make([dynamic]string, alloc)
 	d.fail_to_succeed = make([dynamic]string, alloc)
+	d.supervisor_decisions = make([dynamic]string, alloc)
 	d.repeated_prompts = make([dynamic]string, alloc)
 	d.papercuts = make([dynamic]string, alloc)
 	d.surfaced_skills = make([dynamic]string, alloc)
@@ -1700,9 +1801,22 @@ review_build_digest_with_env :: proc(
 			}
 		}
 
-		// Track tool calls by id -> key, and keys that previously failed.
-		call_key_by_id := make(map[string]string, 32, context.temp_allocator)
-		failed_keys := make(map[string]bool, 16, context.temp_allocator)
+		// Track tool calls by id -> (retry key, full display cmd, supervisor metadata),
+		// and failed retry keys -> (display cmd, concise error snippet).
+		Tool_Call_Meta :: struct {
+			key:                 string,
+			display_cmd:         string,
+			is_supervisor:       bool,
+			supervisor_q:        string,
+			supervisor_is_reply: bool,
+		}
+		Failed_Attempt :: struct {
+			has:      bool,
+			cmd:      string,
+			err_snip: string,
+		}
+		call_meta_by_id := make(map[string]Tool_Call_Meta, 32, context.temp_allocator)
+		failed_attempts := make(map[string]Failed_Attempt, 16, context.temp_allocator)
 		pending_interrupt := false
 		pending_interrupt_reason := ""
 		all_user_prompts := make([dynamic]string, context.temp_allocator)
@@ -1759,17 +1873,45 @@ review_build_digest_with_env :: proc(
 
 		handle_tool_result :: proc(
 			d: ^Review_Digest_Data,
-			key: string,
+			meta: Tool_Call_Meta,
 			is_err: bool,
 			out_text: string,
-			failed_keys: ^map[string]bool,
+			failed_attempts: ^map[string]Failed_Attempt,
 			pending_interrupt: ^bool,
 			pending_interrupt_reason: ^string,
 			alloc: runtime.Allocator,
 		) {
+			key := meta.key
+			display_cmd := meta.display_cmd != "" ? meta.display_cmd : review_sanitize_item(key, context.temp_allocator)
 			err_now := is_err || review_output_looks_error(out_text)
+
+			// Mine contact_supervisor / subagent_supervisor Q&A pairs (redacted, fence-neutralized, <= 6 items).
+			if meta.is_supervisor && !is_err && len(d.supervisor_decisions) < REVIEW_DIGEST_MAX_SUPERVISOR {
+				q_clean := review_neutralize_fences(redact_secrets(memory_clean_single_line(meta.supervisor_q)), context.temp_allocator)
+				a_clean := review_neutralize_fences(redact_secrets(memory_clean_single_line(out_text)), context.temp_allocator)
+				item := ""
+				if meta.supervisor_is_reply && q_clean != "" {
+					item = fmt.aprintf("Decision: %s", cut_utf8(q_clean, REVIEW_DIGEST_ITEM_MAX), allocator = alloc)
+				} else if q_clean != "" && a_clean != "" {
+					item = fmt.aprintf("Q: %s -> A: %s", cut_utf8(q_clean, REVIEW_DIGEST_SUPERVISOR_Q_MAX), cut_utf8(a_clean, REVIEW_DIGEST_SUPERVISOR_A_MAX), allocator = alloc)
+				} else if q_clean != "" {
+					item = fmt.aprintf("Q: %s", cut_utf8(q_clean, REVIEW_DIGEST_ITEM_MAX), allocator = alloc)
+				} else if a_clean != "" {
+					item = fmt.aprintf("A: %s", cut_utf8(a_clean, REVIEW_DIGEST_ITEM_MAX), allocator = alloc)
+				}
+				if item != "" {
+					review_append_unique(&d.supervisor_decisions, item, REVIEW_DIGEST_MAX_SUPERVISOR)
+				}
+			}
+
 			if err_now {
-				if key != "" do failed_keys^[key] = true
+				if key != "" {
+					failed_attempts^[key] = Failed_Attempt{
+						has      = true,
+						cmd      = display_cmd,
+						err_snip = review_extract_error_snippet(out_text, REVIEW_DIGEST_ERR_SNIPPET_MAX, context.temp_allocator),
+					}
+				}
 				low := strings.to_lower(out_text, context.temp_allocator)
 				if strings.contains(low, "permission") ||
 					strings.contains(low, "denied") ||
@@ -1780,10 +1922,25 @@ review_build_digest_with_env :: proc(
 					pending_interrupt^ = true
 					pending_interrupt_reason^ = "denied permission/interrupt"
 				}
-			} else if key != "" && failed_keys^[key] {
-				delete_key(failed_keys, key)
-				san_key := review_sanitize_item(key, alloc)
-				review_append_unique(&d.fail_to_succeed, fmt.aprintf("%s (failed then succeeded)", san_key, allocator = alloc))
+			} else if key != "" {
+				if prev, had := failed_attempts^[key]; had && prev.has {
+					delete_key(failed_attempts, key)
+					cmd1 := prev.cmd != "" ? prev.cmd : display_cmd
+					cmd2 := display_cmd != "" ? display_cmd : cmd1
+					entry := ""
+					if cmd2 == cmd1 {
+						if prev.err_snip != "" {
+							entry = fmt.aprintf("Failed (%s): %s -> Succeeded (same cmd)", prev.err_snip, cmd1, allocator = alloc)
+						} else {
+							entry = fmt.aprintf("Failed: %s -> Succeeded (same cmd)", cmd1, allocator = alloc)
+						}
+					} else if prev.err_snip != "" {
+						entry = fmt.aprintf("Failed (%s): %s -> Succeeded: %s", prev.err_snip, cmd1, cmd2, allocator = alloc)
+					} else {
+						entry = fmt.aprintf("Failed: %s -> Succeeded: %s", cmd1, cmd2, allocator = alloc)
+					}
+					review_append_unique(&d.fail_to_succeed, entry)
+				}
 			}
 		}
 
@@ -1853,8 +2010,16 @@ review_build_digest_with_env :: proc(
 							tid, _ := po["id"].(json.String)
 							tname, _ := po["name"].(json.String)
 							cmd_str := ""
+							is_sup := review_is_supervisor_tool(string(tname))
+							sup_q := ""
+							sup_reply := false
 							if inp, iok := po["input"].(json.Object); iok {
 								cmd_str = review_extract_cmd_from_obj(inp)
+								if is_sup {
+									sup_skip := false
+									sup_q, sup_reply, sup_skip = review_extract_supervisor_input(inp)
+									if sup_skip do is_sup = false
+								}
 								if review_is_skill_read_tool(string(tname)) {
 									review_extract_skill_read_path(cmd_str, &d.surfaced_skills, alloc)
 								}
@@ -1865,7 +2030,13 @@ review_build_digest_with_env :: proc(
 								}
 							}
 							if tid != "" {
-								call_key_by_id[strings.clone(string(tid), context.temp_allocator)] = review_tool_cmd_key(string(tname), cmd_str, context.temp_allocator)
+								call_meta_by_id[strings.clone(string(tid), context.temp_allocator)] = Tool_Call_Meta{
+									key                 = review_tool_cmd_key(string(tname), cmd_str, context.temp_allocator),
+									display_cmd         = review_tool_display_cmd(string(tname), cmd_str, context.temp_allocator),
+									is_supervisor       = is_sup,
+									supervisor_q        = strings.clone(sup_q, context.temp_allocator),
+									supervisor_is_reply = sup_reply,
+								}
 							}
 						case "tool_result":
 							tid, _ := po["tool_use_id"].(json.String)
@@ -1886,11 +2057,11 @@ review_build_digest_with_env :: proc(
 								}
 								out_txt = strings.to_string(rb)
 							}
-							key := call_key_by_id[string(tid)]
-							if is_recall_tool_key(key) {
+							meta := call_meta_by_id[string(tid)]
+							if is_recall_tool_key(meta.key) {
 								review_extract_skill_recall_tags(out_txt, &recall_surfaced, alloc)
 							}
-							handle_tool_result(&d, key, bool(is_err), out_txt, &failed_keys, &pending_interrupt, &pending_interrupt_reason, alloc)
+							handle_tool_result(&d, meta, bool(is_err), out_txt, &failed_attempts, &pending_interrupt, &pending_interrupt_reason, alloc)
 						}
 					}
 					if role == "user" {
@@ -1961,8 +2132,16 @@ review_build_digest_with_env :: proc(
 									tid, _ := po["id"].(json.String)
 									tname, _ := po["name"].(json.String)
 									cmd_str := ""
+									is_sup := review_is_supervisor_tool(string(tname))
+									sup_q := ""
+									sup_reply := false
 									if args_obj, ok2 := po["arguments"].(json.Object); ok2 {
 										cmd_str = review_extract_cmd_from_obj(args_obj)
+										if is_sup {
+											sup_skip := false
+											sup_q, sup_reply, sup_skip = review_extract_supervisor_input(args_obj)
+											if sup_skip do is_sup = false
+										}
 										if review_is_skill_read_tool(string(tname)) {
 											review_extract_skill_read_path(cmd_str, &d.surfaced_skills, alloc)
 										}
@@ -1973,12 +2152,23 @@ review_build_digest_with_env :: proc(
 										}
 									} else if args_s, ok3 := po["arguments"].(json.String); ok3 {
 										cmd_str = string(args_s)
+										if is_sup {
+											sup_skip := false
+											sup_q, sup_reply, sup_skip = review_extract_supervisor_input_str(cmd_str)
+											if sup_skip do is_sup = false
+										}
 										if review_is_skill_read_tool(string(tname)) {
 											review_extract_skill_read_path(cmd_str, &d.surfaced_skills, alloc)
 										}
 									}
 									if tid != "" {
-										call_key_by_id[strings.clone(string(tid), context.temp_allocator)] = review_tool_cmd_key(string(tname), cmd_str, context.temp_allocator)
+										call_meta_by_id[strings.clone(string(tid), context.temp_allocator)] = Tool_Call_Meta{
+											key                 = review_tool_cmd_key(string(tname), cmd_str, context.temp_allocator),
+											display_cmd         = review_tool_display_cmd(string(tname), cmd_str, context.temp_allocator),
+											is_supervisor       = is_sup,
+											supervisor_q        = strings.clone(sup_q, context.temp_allocator),
+											supervisor_is_reply = sup_reply,
+										}
 									}
 								}
 							}
@@ -2003,12 +2193,15 @@ review_build_digest_with_env :: proc(
 							}
 							out_txt = strings.to_string(rb)
 						}
-						key := call_key_by_id[string(tid)]
-						if key == "" && tname != "" do key = review_tool_cmd_key(string(tname), "", context.temp_allocator)
-						if is_recall_tool_key(key) {
+						meta := call_meta_by_id[string(tid)]
+						if meta.key == "" && tname != "" {
+							meta.key = review_tool_cmd_key(string(tname), "", context.temp_allocator)
+							meta.display_cmd = review_tool_display_cmd(string(tname), "", context.temp_allocator)
+						}
+						if is_recall_tool_key(meta.key) {
 							review_extract_skill_recall_tags(out_txt, &recall_surfaced, alloc)
 						}
-						handle_tool_result(&d, key, bool(is_err), out_txt, &failed_keys, &pending_interrupt, &pending_interrupt_reason, alloc)
+						handle_tool_result(&d, meta, bool(is_err), out_txt, &failed_attempts, &pending_interrupt, &pending_interrupt_reason, alloc)
 					}
 				}
 
@@ -2064,27 +2257,49 @@ review_build_digest_with_env :: proc(
 						cid, _ := pl["call_id"].(json.String)
 						fname, _ := pl["name"].(json.String)
 						fargs, _ := pl["arguments"].(json.String)
-						if review_is_skill_read_tool(string(fname)) {
-							review_extract_skill_read_path(string(fargs), &d.surfaced_skills, alloc)
-						}
-						if string(fname) == "skill_record_use" && len(fargs) > 0 {
+						cmd_str := string(fargs)
+						is_sup := review_is_supervisor_tool(string(fname))
+						sup_q := ""
+						sup_reply := false
+						if len(fargs) > 0 {
 							if ao, aok := memory_parse_jsonl_object(string(fargs), context.temp_allocator); aok {
-								if sname, sok := ao["name"].(json.String); sok && skill_name_ok(string(sname)) {
-									review_append_unique(&d.surfaced_skills, strings.clone(string(sname), alloc))
+								if extracted := review_extract_cmd_from_obj(ao); extracted != "" {
+									cmd_str = extracted
 								}
+								if is_sup {
+									sup_skip := false
+									sup_q, sup_reply, sup_skip = review_extract_supervisor_input(ao)
+									if sup_skip do is_sup = false
+								}
+								if string(fname) == "skill_record_use" {
+									if sname, sok := ao["name"].(json.String); sok && skill_name_ok(string(sname)) {
+										review_append_unique(&d.surfaced_skills, strings.clone(string(sname), alloc))
+									}
+								}
+							} else if is_sup {
+								sup_q = strings.trim_space(string(fargs))
 							}
 						}
+						if review_is_skill_read_tool(string(fname)) {
+							review_extract_skill_read_path(cmd_str, &d.surfaced_skills, alloc)
+						}
 						if cid != "" {
-							call_key_by_id[strings.clone(string(cid), context.temp_allocator)] = review_tool_cmd_key(string(fname), string(fargs), context.temp_allocator)
+							call_meta_by_id[strings.clone(string(cid), context.temp_allocator)] = Tool_Call_Meta{
+								key                 = review_tool_cmd_key(string(fname), cmd_str, context.temp_allocator),
+								display_cmd         = review_tool_display_cmd(string(fname), cmd_str, context.temp_allocator),
+								is_supervisor       = is_sup,
+								supervisor_q        = strings.clone(sup_q, context.temp_allocator),
+								supervisor_is_reply = sup_reply,
+							}
 						}
 					case "function_call_output":
 						cid, _ := pl["call_id"].(json.String)
 						out_s, _ := pl["output"].(json.String)
-						key := call_key_by_id[string(cid)]
-						if is_recall_tool_key(key) {
+						meta := call_meta_by_id[string(cid)]
+						if is_recall_tool_key(meta.key) {
 							review_extract_skill_recall_tags(string(out_s), &recall_surfaced, alloc)
 						}
-						handle_tool_result(&d, key, false, string(out_s), &failed_keys, &pending_interrupt, &pending_interrupt_reason, alloc)
+						handle_tool_result(&d, meta, false, string(out_s), &failed_attempts, &pending_interrupt, &pending_interrupt_reason, alloc)
 					}
 				case "event_msg":
 					pt, _ := pl["type"].(json.String)
@@ -2115,6 +2330,7 @@ review_build_digest_with_env :: proc(
 			clear(&d.user_messages)
 			clear(&d.post_interrupts)
 			clear(&d.fail_to_succeed)
+			clear(&d.supervisor_decisions)
 			clear(&d.repeated_prompts)
 			clear(&d.papercuts)
 			clear(&d.surfaced_skills)
@@ -2192,7 +2408,7 @@ review_build_digest_with_env :: proc(
 		review_append_unique(&d.surfaced_skills, slug)
 	}
 
-	d.signal_count = len(d.user_messages) + len(d.post_interrupts) + len(d.fail_to_succeed) + len(d.repeated_prompts) + len(d.papercuts)
+	d.signal_count = len(d.user_messages) + len(d.post_interrupts) + len(d.fail_to_succeed) + len(d.supervisor_decisions) + len(d.repeated_prompts) + len(d.papercuts)
 	d.should_review = d.signal_count > 0
 
 	// Build bounded, redacted, data-fenced digest text (NEVER includes raw transcript_path).
@@ -2205,21 +2421,56 @@ review_build_digest_with_env :: proc(
 		d.project != "" ? review_neutralize_fences(d.project) : "unknown",
 		d.signal_count,
 	)
-	write_sec :: proc(b: ^strings.Builder, heading: string, items: []string) {
-		if len(items) == 0 do return
-		fmt.sbprintf(b, "\n## %s\n", heading)
-		for it in items {
-			if strings.builder_len(b^) + len(it) + 64 >= REVIEW_DIGEST_MAX_BYTES do break
-			strings.write_string(b, "- ")
-			strings.write_string(b, it)
-			strings.write_byte(b, '\n')
+	Digest_Sec :: struct {
+		heading:     string,
+		items:       []string,
+		reserve_cap: int,
+		hard_cap:    int,
+	}
+	secs := [?]Digest_Sec{
+		{"User Corrections & Preferences", d.user_messages[:], 2048, 0},
+		{"Turns After Interrupt or Denied Permission", d.post_interrupts[:], 1536, 0},
+		{"Commands Failed Then Succeeded", d.fail_to_succeed[:], 2048, 2048},
+		{"Supervisor Decisions", d.supervisor_decisions[:], 1152, 0},
+		{"Repeated Prompts Across Sessions", d.repeated_prompts[:], 640, 0},
+		{"Session Papercuts", d.papercuts[:], 640, 0},
+	}
+	estimate_sec_bytes :: proc(s: Digest_Sec) -> int {
+		if len(s.items) == 0 do return 0
+		n := len(s.heading) + 5
+		for it in s.items do n += len(it) + 3
+		return n
+	}
+	end_guard := len(REVIEW_DIGEST_FENCE_END) + 16
+	for sec, si in secs {
+		if len(sec.items) == 0 do continue
+		reserved_after := 0
+		for j in si + 1 ..< len(secs) {
+			if len(secs[j].items) == 0 do continue
+			reserved_after += min(estimate_sec_bytes(secs[j]), secs[j].reserve_cap)
+		}
+		avail := REVIEW_DIGEST_MAX_BYTES - end_guard - strings.builder_len(b) - reserved_after
+		if sec.hard_cap > 0 && avail > sec.hard_cap {
+			avail = sec.hard_cap
+		}
+		hdr := fmt.tprintf("\n## %s\n", sec.heading)
+		first_need := len(hdr) + len(sec.items[0]) + 3
+		if first_need > avail || strings.builder_len(b) + first_need + end_guard > REVIEW_DIGEST_MAX_BYTES {
+			continue
+		}
+		sec_start := strings.builder_len(b)
+		strings.write_string(&b, hdr)
+		for it in sec.items {
+			need := len(it) + 3
+			used_sec := strings.builder_len(b) - sec_start
+			if used_sec + need > avail || strings.builder_len(b) + need + end_guard > REVIEW_DIGEST_MAX_BYTES {
+				break
+			}
+			strings.write_string(&b, "- ")
+			strings.write_string(&b, it)
+			strings.write_byte(&b, '\n')
 		}
 	}
-	write_sec(&b, "User Corrections & Preferences", d.user_messages[:])
-	write_sec(&b, "Turns After Interrupt or Denied Permission", d.post_interrupts[:])
-	write_sec(&b, "Commands Failed Then Succeeded", d.fail_to_succeed[:])
-	write_sec(&b, "Repeated Prompts Across Sessions", d.repeated_prompts[:])
-	write_sec(&b, "Session Papercuts", d.papercuts[:])
 	strings.write_string(&b, REVIEW_DIGEST_FENCE_END)
 	d.digest_text = strings.clone(strings.to_string(b), alloc)
 	d.digest_hash = review_digest_content_hash(d.digest_text, alloc)
@@ -2631,18 +2882,25 @@ review_budget_try_reserve_synthesis_path :: proc(path: string, daily_budget, tok
 	return review_budget_save(path, entries[:])
 }
 
-// ---- circuit breaker (>30% weekly undo rate) ----
+// ---- circuit breaker (>30% weekly undo rate OR >=75% weekly inbox dismissal rate) ----
 
 Review_Circuit_Status :: struct {
 	tripped:             bool,
 	total_agent_changes: int,
 	reverted_changes:    int,
 	undo_rate:           f64,
+	dismiss_tripped:     bool,
+	decided_proposals:   int,
+	dismissed_proposals: int,
+	dismissal_rate:      f64,
+	reason:              string,
 }
 
 // Inspects the shared ledger's .Memory and .Skill changes since max(now - 7d, learning_resumed_ts)
-// (excluding user/baseline/papercuts). If total >= 5 and reverted/total > 0.30, automatically
-// pauses learning (state.settings.learning_paused = true) and emits a prominent notice.
+// (excluding user/baseline/papercuts) AND rolling 7d Inbox triage outcomes in review-quality.json.
+// Trips and auto-pauses learning (state.settings.learning_paused = true) if EITHER:
+//   - total_agent_changes >= 5 AND undo_rate > 30%, OR
+//   - decided_proposals >= 8 AND dismissal_rate >= 75% (memory/skill proposals only).
 review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit_Status) {
 	now := time.now()._nsec / 1_000_000_000
 	window_start := max(now - 7 * 86400, state.settings.learning_resumed_ts)
@@ -2652,21 +2910,48 @@ review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit
 	if total > 0 {
 		st.undo_rate = f64(reverted) / f64(total)
 	}
-	if total >= REVIEW_CIRCUIT_BREAKER_MIN_CHANGES && st.undo_rate > REVIEW_CIRCUIT_BREAKER_UNDO_RATIO {
+	undo_tripped := total >= REVIEW_CIRCUIT_BREAKER_MIN_CHANGES && st.undo_rate > REVIEW_CIRCUIT_BREAKER_UNDO_RATIO
+
+	decided, _, dismissed, d_rate := review_quality_stats(window_start, now)
+	st.decided_proposals = decided
+	st.dismissed_proposals = dismissed
+	st.dismissal_rate = d_rate
+	dismiss_tripped := review_quality_is_paused(now)
+	st.dismiss_tripped = dismiss_tripped
+
+	if undo_tripped || dismiss_tripped {
 		st.tripped = true
+		if undo_tripped {
+			st.reason = fmt.tprintf("Undo rate exceeded 30%% over last 7 days (%d/%d agent changes undone)", reverted, total)
+		} else {
+			st.reason = REVIEW_CIRCUIT_BREAKER_DISMISS_REASON
+		}
 		if apply_pause {
 			was_paused := state.settings.learning_paused
 			state.settings.learning_paused = true
 			if !was_paused {
+				if !undo_tripped && dismiss_tripped {
+					review_quality_set_auto_paused(true, now)
+				}
 				persist.gen += 1
 				window_state_changed()
-				pct := int(st.undo_rate * 100.0 + 0.5)
-				notify_atlas_warning(
-					"atlas-review-circuit-breaker",
-					"Atlas learning paused (high undo rate)",
-					fmt.tprintf("%d of %d agent changes (%d%%) undone in the last 7 days (>30%%). Resume in Atlas Settings or via set_learning_paused(false).",
-						reverted, total, pct),
-				)
+				if undo_tripped {
+					pct := int(st.undo_rate * 100.0 + 0.5)
+					notify_atlas_warning(
+						"atlas-review-circuit-breaker",
+						"Atlas learning paused (high undo rate)",
+						fmt.tprintf("%d of %d agent changes (%d%%) undone in the last 7 days (>30%%). Resume in Atlas Settings or via set_learning_paused(false).",
+							reverted, total, pct),
+					)
+				} else {
+					pct := int(st.dismissal_rate * 100.0 + 0.5)
+					notify_atlas_warning(
+						"atlas-review-circuit-breaker",
+						"Atlas learning paused (high dismissal rate)",
+						fmt.tprintf("%s (%d of %d proposals, %d%%). Resume in Atlas Settings or via set_learning_paused(false).",
+							REVIEW_CIRCUIT_BREAKER_DISMISS_REASON, dismissed, decided, pct),
+					)
+				}
 			}
 		}
 	}
@@ -3281,13 +3566,16 @@ review_format_surfaced_skills_from_snaps :: proc(
 @(private = "file")
 review_recall_line_matches_project :: proc(raw_line, project_root: string) -> bool {
 	if project_root == "" do return true
-	if sc, has_scope := scope_parse_inline_tag(raw_line); has_scope && len(sc.projects) > 0 {
-		// Check ONLY sc.projects (ignore sc.harnesses / sc.models so pre-PR Recall entries
-		// stamped with harnesses=...; models=... still match the project).
-		proj_only := sc
-		proj_only.harnesses = nil
-		proj_only.models = nil
-		if !scope_matches(proj_only, project_root, "", "") do return false
+	if sc, has_scope := scope_parse_inline_tag(raw_line); has_scope {
+		if sc.invalid do return false
+		if len(sc.projects) > 0 {
+			// Check ONLY sc.projects (ignore sc.harnesses / sc.models so pre-PR entries
+			// stamped with harnesses=...; models=... still match the project).
+			proj_only := sc
+			proj_only.harnesses = nil
+			proj_only.models = nil
+			if !scope_matches(proj_only, project_root, "", "") do return false
+		}
 	}
 	return true
 }
@@ -3593,9 +3881,10 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 				if e, ok := memory_parse_entry_line(t); ok {
 					line_text = e.text
 				}
-				if src.is_recall && !review_recall_line_matches_project(t, project_root) {
+				if !review_recall_line_matches_project(t, project_root) {
 					continue
 				}
+				line_text = scope_strip_inline_tags(line_text, context.temp_allocator)
 			}
 			norm := rule_normalize_line(line_text, context.temp_allocator)
 			if len(norm) < 8 do continue
@@ -5034,6 +5323,7 @@ review_loop_reset :: proc(budget_dir_override := "") {
 	review_oversized_tail_bytes = REVIEW_OVERSIZED_TAIL_BYTES
 	review_home_dir_override = ""
 	review_digest_sync_count = 0
+	atlas_metrics_reset(budget_dir_override)
 }
 
 @(private = "file")
@@ -5495,8 +5785,13 @@ review_dispatch_internal :: proc(session_id, harness, project_cwd, transcript_pa
 
 	out.circuit = review_check_circuit_breaker(apply_pause = true)
 	if out.circuit.tripped {
-		out.err = fmt.tprintf("review circuit breaker tripped: %d/%d agent changes undone in last 7 days (>30%%); learning paused",
-			out.circuit.reverted_changes, out.circuit.total_agent_changes)
+		if out.circuit.reason == REVIEW_CIRCUIT_BREAKER_DISMISS_REASON {
+			out.err = fmt.tprintf("review circuit breaker tripped: %s (%d/%d dismissed); learning paused",
+				out.circuit.reason, out.circuit.dismissed_proposals, out.circuit.decided_proposals)
+		} else {
+			out.err = fmt.tprintf("review circuit breaker tripped: %d/%d agent changes undone in last 7 days (>30%%); learning paused",
+				out.circuit.reverted_changes, out.circuit.total_agent_changes)
+		}
 		return out
 	}
 
@@ -5733,6 +6028,7 @@ review_digest_apply :: proc(c: Review_Digest, caller: Caller) -> (Result, bool) 
 	write_str_array(&b, "user_messages", d.user_messages[:])
 	write_str_array(&b, "post_interrupts", d.post_interrupts[:])
 	write_str_array(&b, "fail_to_succeed", d.fail_to_succeed[:])
+	write_str_array(&b, "supervisor_decisions", d.supervisor_decisions[:])
 	write_str_array(&b, "repeated_prompts", d.repeated_prompts[:])
 	write_str_array(&b, "papercuts", d.papercuts[:])
 	strings.write_string(&b, `,"digest":`); json_quote(&b, d.digest_text)
@@ -5740,8 +6036,13 @@ review_digest_apply :: proc(c: Review_Digest, caller: Caller) -> (Result, bool) 
 		!state.settings.review_disabled, state.settings.atlas_learns, state.settings.learning_paused)
 	fmt.sbprintf(&b, `,"budget":{{"used_24h":%d,"daily_limit":%d,"remaining":%d}}`,
 		used, limit, max(0, limit - used))
-	fmt.sbprintf(&b, `,"circuit_breaker":{{"tripped":%v,"total_agent_changes":%d,"reverted_changes":%d,"undo_rate":%.4f}}}}`,
-		circuit.tripped, circuit.total_agent_changes, circuit.reverted_changes, circuit.undo_rate)
+	fmt.sbprintf(&b, `,"circuit_breaker":{{"tripped":%v,"total_agent_changes":%d,"reverted_changes":%d,"undo_rate":%.4f,"decided_proposals":%d,"dismissed_proposals":%d,"dismissal_rate":%.4f`,
+		circuit.tripped, circuit.total_agent_changes, circuit.reverted_changes, circuit.undo_rate,
+		circuit.decided_proposals, circuit.dismissed_proposals, circuit.dismissal_rate)
+	if circuit.reason != "" {
+		strings.write_string(&b, `,"reason":`); json_quote(&b, circuit.reason)
+	}
+	strings.write_string(&b, "}}")
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
@@ -5773,7 +6074,12 @@ review_run_apply :: proc(c: Review_Run, caller: Caller) -> (Result, bool) {
 	}
 	fmt.sbprintf(&b, `,"budget":{{"used_24h":%d,"daily_limit":%d,"remaining":%d}}`,
 		out.budget_used, out.budget_limit, max(0, out.budget_limit - out.budget_used))
-	fmt.sbprintf(&b, `,"circuit_breaker":{{"tripped":%v,"total_agent_changes":%d,"reverted_changes":%d,"undo_rate":%.4f}}}}`,
-		out.circuit.tripped, out.circuit.total_agent_changes, out.circuit.reverted_changes, out.circuit.undo_rate)
+	fmt.sbprintf(&b, `,"circuit_breaker":{{"tripped":%v,"total_agent_changes":%d,"reverted_changes":%d,"undo_rate":%.4f,"decided_proposals":%d,"dismissed_proposals":%d,"dismissal_rate":%.4f`,
+		out.circuit.tripped, out.circuit.total_agent_changes, out.circuit.reverted_changes, out.circuit.undo_rate,
+		out.circuit.decided_proposals, out.circuit.dismissed_proposals, out.circuit.dismissal_rate)
+	if out.circuit.reason != "" {
+		strings.write_string(&b, `,"reason":`); json_quote(&b, out.circuit.reason)
+	}
+	strings.write_string(&b, "}}")
 	return {ok = true, data = strings.to_string(b)}, state_changed
 }

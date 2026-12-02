@@ -2248,14 +2248,20 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   browser and resumed locally). End-of-session reviews (`review_digest`, `review_run`,
   `set_review_enabled`, `set_review_budget`) run a deterministic, model-free digest builder across
   Claude Code, pi, and Codex transcripts (extracting corrections, post-interrupt/denied turns,
-  fail-then-succeed commands, repeated prompts, and Recall-only `papercut_report` /
+  fail-then-succeed command episodes with up to 240-byte redacted commands and 120-byte error
+  snippets, up to 6 redacted `contact_supervisor`/`subagent_supervisor` decisions, repeated
+  prompts, and Recall-only `papercut_report` /
   `papercut_list` friction reports under `<notes root>/memory/papercuts/`, and reading the 64 KiB
   header plus the recent 4 MiB tail for transcripts larger than 16 MB instead of skipping them),
   skip empty sessions,
   use a user-editable `<notes root>/prompts/review.md` (tracked in the ledger as `.Prompt` and
   protected from agent edits), enforce a rolling 24h token budget
   (`<data_dir>/metrics/review-budget.json`), and auto-pause learning with a notification if the
-  7-day agent undo rate exceeds 30%. In production, `review_run` and automatic idle/close triggers
+  7-day agent undo rate exceeds 30% or if the rolling 7-day Inbox dismissal rate
+  (`<data_dir>/metrics/review-quality.json`, tracking `memory` and `skill` proposals only and
+  excluding model-free `policy` loop-breakers) reaches 75% over at least 8 decided proposals
+  (resetting cleanly when you approve a proposal or click **Resume Learning**, and surfacing the
+  7-day Inbox dismissal rate in **History & Safety** while paused). In production, `review_run` and automatic idle/close triggers
   dispatch an asynchronous, single-concurrency `pi --no-session --print --no-tools --no-mcp --exclude-tools mcp__*`
   runner (no tools, no extensions, no socket credentials) with a bounded, data-fenced Deckhand-owned
   inventory (`USER.md`/`MEMORY.md` capacity headers and redacted `^id` one-liners plus existing skill
@@ -2694,7 +2700,7 @@ One four-step loop governs everything:
 1. **Watch (local only):** While you work in pi, Claude Code, and Codex, Deckhand indexes transcripts locally for search and counts directly observable error and retry streaks with zero extra model calls.
 2. **Suggest:** After a session ends, Deckhand sends a secret-redacted summary to the `review_model` you chose on your own account (capped by your 24-hour token budget) to propose memory notes, skills, or rules. Deckhand also checks your local history for repeated error or retry streaks and proposes pi runtime loop-breakers when the same pattern recurs.
 3. **You decide:** Suggestions wait in **Atlas → Inbox** as calm, plain-English cards showing why the suggestion came up, how many sessions it appeared in, and what happens if you turn it on (with inline warnings for conflicts, duplicates, or replacements). Choose **Turn on** (`A`), **Dismiss** (`D`, clears and remembers in **History & Safety → Dismissed** so it is not re-suggested), or **Not now** (`X` or `Shift+D`, clears the card once without remembering it). Press `Enter` on any card for exact file/diff details, character budget, and **When agents see it** (`Every session` vs `Only when relevant`) and **Where** controls. Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac.
-4. **Keep checking:** Every approved change has one-click **Undo** in **History & Safety**, every pi runtime policy auto-pauses for the current tab after its per-session cap (default 3×), and a >30% 7-day undo rate automatically pauses learning or mods.
+4. **Keep checking:** Every approved change has one-click **Undo** in **History & Safety**, every pi runtime policy auto-pauses for the current tab after its per-session cap (default 3×), and either a >30% 7-day undo rate or a >=75% 7-day Inbox dismissal rate over >=8 memory/skill decisions automatically pauses learning (and >30% undo rate pauses mods).
 
 **What stays local vs. what leaves your machine:**
 - **Stays local:** local transcript search indexing, per-session streak counts, past-session policy checks, your dismissed-suggestions list, active runtime policies, and live pi runtime nudges (zero model calls).

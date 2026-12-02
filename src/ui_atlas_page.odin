@@ -118,6 +118,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Proposal_Dismiss_Once,
 	Proposal_Dismiss,
 	Inbox_Show_More,
+	Weekly_Learned_Undo,
 	Policy_Toggle,
 	Policy_Undo,
 	Rejection_Restore,
@@ -3116,8 +3117,8 @@ atlas_weekly_learned_section :: proc(w: f32) {
 				if wl.ts > 0 {
 					clay.TextDynamic(atlas_rel_ts(wl.ts), txt(th.text_muted, FONT_UI_SMALL))
 				}
-				if wl.change_id > 0 {
-					atlas_pill_btn(clay.ID("atlas_wl_undo", u32(i)), "Undo", {what = .Ledger_Undo, uval = wl.change_id}, active = true)
+				if wl.id != "" || wl.change_id > 0 {
+					atlas_pill_btn(clay.ID("atlas_wl_undo", u32(i)), "Undo", {what = .Weekly_Learned_Undo, idx = i}, active = true)
 				}
 			}
 			if wl.why != "" {
@@ -4164,8 +4165,8 @@ atlas_page_hit :: proc() -> Hit {
 			if clay.PointerOver(clay.ID("atlas_prop", u32(i))) do return Hit_Atlas{what = .Proposal_Select, idx = i}
 		}
 		for wl, i in atlas_page.overview.weekly_learned {
-			if wl.change_id > 0 && clay.PointerOver(clay.ID("atlas_wl_undo", u32(i))) {
-				return Hit_Atlas{what = .Ledger_Undo, uval = wl.change_id}
+			if (wl.id != "" || wl.change_id > 0) && clay.PointerOver(clay.ID("atlas_wl_undo", u32(i))) {
+				return Hit_Atlas{what = .Weekly_Learned_Undo, idx = i}
 			}
 		}
 		if h := atlas_mods_hit("inb"); h != nil do return h
@@ -4573,6 +4574,28 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Inbox_Show_More:
 		atlas_page.inbox_visible_limit = max(ATLAS_INBOX_PAGE_SIZE, atlas_page.inbox_visible_limit) + ATLAS_INBOX_PAGE_SIZE
 		app.redraw = true
+	case .Weekly_Learned_Undo:
+		if h.idx >= 0 && h.idx < len(atlas_page.overview.weekly_learned) {
+			wl := atlas_page.overview.weekly_learned[h.idx]
+			if wl.id != "" {
+				r := client_run(core.Memory_Write{
+					op      = "archive",
+					target  = "recall",
+					kind    = wl.kind != "" ? wl.kind : "lesson",
+					id      = wl.id,
+					version = 1,
+					why     = "Reverted from Learned this week",
+				})
+				if !r.ok {
+					toast_show(r.error != "" ? r.error : "Undo failed", err = true)
+				} else {
+					toast_show("Reverted learned note")
+					atlas_refresh_all()
+				}
+			} else if wl.change_id > 0 {
+				atlas_ledger_undo(wl.change_id)
+			}
+		}
 	case .Policy_Toggle:
 		if h.idx >= 0 && h.idx < len(atlas_page.policies) {
 			p := atlas_page.policies[h.idx]

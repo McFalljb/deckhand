@@ -844,6 +844,9 @@ claude_open :: proc(s: ^Open_Session, cwd, resume: string, args: []string, calle
 		session_show_tab(s, tab.id)
 		focus_session(s.id, caller)
 	}
+	if resume != "" || resume_path != "" {
+		s.opened_existing_transcript = true
+	}
 	if resume != "" {
 		p := find_project(s.project_id)
 		history_touch(resume, cwd, p != nil ? p.cwd : s.cwd, args, account, harness)
@@ -862,7 +865,14 @@ claude_open :: proc(s: ^Open_Session, cwd, resume: string, args: []string, calle
 // the session.
 @(private = "file")
 claude_open_session :: proc(p: ^Project, cwd, resume: string, args: []string, caller: Caller, account: string, resume_path := "", harness: Harness) -> (Result, bool) {
-	append(&state.open_sessions, Open_Session{id = new_id(), agent = .Claude, project_id = p.id, cwd = strings.clone(p.cwd), pi_session_id = strings.clone(resume)})
+	append(&state.open_sessions, Open_Session{
+		id                         = new_id(),
+		agent                      = .Claude,
+		project_id                 = p.id,
+		cwd                        = strings.clone(p.cwd),
+		pi_session_id              = strings.clone(resume),
+		opened_existing_transcript = resume != "" || resume_path != "",
+	})
 	s := &state.open_sessions[len(state.open_sessions) - 1]
 	id := s.id
 	r, _ := claude_open(s, cwd, resume, args, caller, account, resume_path, harness)

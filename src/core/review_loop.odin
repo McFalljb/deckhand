@@ -762,10 +762,70 @@ Review_Digest_Data :: struct {
 @(private = "package")
 review_session_is_clean_eligible :: proc(s: ^Open_Session) -> bool {
 	if s == nil do return false
-	if s.machine != 0 || s.home || s.restored || s.agent_text_delivered do return false
+	if s.machine != 0 || s.home || s.restored || s.agent_text_delivered || s.opened_existing_transcript do return false
 	if s.agent == .Files do return false
 	h := event_session_harness(s)
 	return h == "pi" || h == "claude" || h == "codex"
+}
+
+@(private = "file")
+review_find_live_session :: proc(session_id: string) -> ^Open_Session {
+	if session_id == "" do return nil
+	parsed_id, is_num := strconv.parse_u64(session_id)
+	for &s in state.open_sessions {
+		if (is_num && s.id == parsed_id) || (s.pi_session_id != "" && s.pi_session_id == session_id) {
+			return &s
+		}
+		for tab in s.tabs {
+			if ct, ok := tab.kind.(Claude_Tab); ok && ct.session_id == session_id {
+				return &s
+			}
+		}
+	}
+	return nil
+}
+
+@(private = "file")
+review_is_same_or_ancestor :: proc(candidate, target: string) -> bool {
+	if candidate == "" || target == "" do return false
+	if candidate == target do return true
+	if candidate == "/" do return true
+	return len(target) > len(candidate) && strings.has_prefix(target, candidate) && target[len(candidate)] == '/'
+}
+
+// Returns true iff def_projects is a concrete, scope-encodable git repository root
+// that is NOT empty, "/", $HOME, home_cwd(), or an ancestor of either.
+@(private = "package")
+review_project_root_is_concrete_repo :: proc(def_projects: string) -> bool {
+	raw := strings.trim_space(def_projects)
+	if raw == "" || strings.contains_any(raw, ",;[]\r\n") do return false
+	p := fs_real(raw)
+	if p == "" {
+		cleaned, _ := filepath.clean(raw, context.temp_allocator)
+		p = cleaned
+	}
+	p = strings.trim_right(p, "/")
+	if p == "" || p == "/" || !filepath.is_abs(p) do return false
+
+	if env_home := os.get_env("HOME", context.temp_allocator); env_home != "" {
+		h := fs_real(env_home)
+		if h == "" do h, _ = filepath.clean(env_home, context.temp_allocator)
+		h = strings.trim_right(h, "/")
+		if review_is_same_or_ancestor(p, h) do return false
+	}
+
+	if hc := home_cwd(); hc != "" {
+		defer delete(hc)
+		h := fs_real(hc)
+		if h == "" do h, _ = filepath.clean(hc, context.temp_allocator)
+		h = strings.trim_right(h, "/")
+		if review_is_same_or_ancestor(p, h) do return false
+	}
+
+	g := fmt.tprintf("%s/.git", p)
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) != .OK do return false
+	return posix.S_ISDIR(st.st_mode) || posix.S_ISREG(st.st_mode)
 }
 
 // Returns true iff raw_txt is a short (<= 400B after trimming leading/trailing spaces),
@@ -1824,7 +1884,7 @@ review_build_digest_with_env :: proc(
 	check_claude_non_interactive_ep :: proc(o: json.Object) -> bool {
 		if ep, has_ep := o["entrypoint"].(json.String); has_ep {
 			low_ep := strings.to_lower(strings.trim_space(string(ep)), context.temp_allocator)
-			if strings.has_prefix(low_ep, "sdk") || low_ep == "exec" || low_ep == "print" || low_ep == "subagent" {
+			if low_ep != "" && low_ep != "cli" {
 				return true
 			}
 		}
@@ -3652,7 +3712,8 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 				}
 			}
 			human_est := review_estimate_tokens(d.human_digest_text, r.inventory, len(REVIEW_HUMAN_LESSONS_PROMPT))
-			full_est := review_estimate_tokens(d.digest_text, "", full_prompt_bytes) + r.full_inventory_bytes / 4
+			// Account for up to 2 surfaced-skill excerpts (~1200B each + framing) added by the Full pass.
+			full_est := review_estimate_tokens(d.digest_text, "", full_prompt_bytes) + r.full_inventory_bytes / 4 + (2 * 1200) / 4 + 256
 			r.estimated_tokens = human_est
 
 			// Reserve for Human_Lessons ONLY if enough daily budget remains for BOTH passes;
@@ -3991,6 +4052,7 @@ review_build_inventory_impl :: proc(
 					row = fmt.tprintf("- ^%s [%s]: %s\n", review_neutralize_fences(e.id), review_neutralize_fences(e.kind), san)
 				}
 			} else if t := strings.trim_space(line); strings.has_prefix(t, "- ") {
+				if strict_human do continue
 				bullet_text := strings.trim_space(t[2:])
 				san := review_inventory_sanitize(bullet_text, REVIEW_INVENTORY_ITEM_MAX)
 				if san == "" do continue
@@ -4838,6 +4900,14 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 	if r.kind == .Human_Lessons {
 		auto_written := 0
 		can_auto := r.clean_eligible && state.settings.dial_atlas_memory == .Balanced && atlas_learning_active()
+		// Re-check live session taint at harvest: if the session is still open and became tainted
+		// (e.g. a non-local Pi_Prompt / Claude_Prompt / Send_Text arrived mid-run), drop auto-writes.
+		if can_auto && r.session_id != "" {
+			if live_s := review_find_live_session(r.session_id); live_s != nil && !review_session_is_clean_eligible(live_s) {
+				can_auto = false
+			}
+		}
+		project_inline_tag := review_project_root_is_concrete_repo(def_projects) ? proposal_format_inline_scope(def_projects, "", "") : ""
 		for i in 0 ..< n_lessons {
 			item := payload.lessons[i]
 			stripped_text := scope_strip_inline_tags(item.text, context.temp_allocator)
@@ -4876,8 +4946,9 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 			blocked, rej_reason, rej_err := rejection_is_blocked_any_scope(sig, "memory", stripped_text)
 			clean_text := memory_clean_single_line(stripped_text)
 
-			// Require concrete project scope: global scope or unscoped preference goes to Inbox via the Full pass.
-			has_project_scope := def_projects != "" && suggested_scope != "global" && (mkind != "preference" || suggested_scope == "project")
+			// Require concrete git repo project scope with a non-empty inline scope tag:
+			// global scope, broad/non-repo root, unencodable scope tag, or unscoped preference goes to Inbox via the Full pass.
+			has_project_scope := project_inline_tag != "" && suggested_scope != "global" && (mkind != "preference" || suggested_scope == "project")
 
 			if !can_auto {
 				status = "dropped"
@@ -4909,10 +4980,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 					status = "suppressed_duplicate"
 					msg = similar_to != "" ? similar_to : "suppressed as duplicate of existing memory or instruction"
 				} else {
-					auto_text := clean_text
-					if inline_tag := proposal_format_inline_scope(def_projects, "", ""); inline_tag != "" {
-						auto_text = fmt.tprintf("%s %s", clean_text, inline_tag)
-					}
+					auto_text := fmt.tprintf("%s %s", clean_text, project_inline_tag)
 					eff_proj := proj_tag != "" ? proj_tag : memory_sanitize_tag(memory_project_label(def_projects))
 					res, _ := memory_write_apply(Memory_Write{
 						op      = "add",
@@ -6192,7 +6260,7 @@ review_build_human_job_spec :: proc(d: Review_Digest_Data, alloc := context.temp
 
 REVIEW_PENDING_QUEUE_CAP :: 8
 
-@(private = "file")
+@(private = "package")
 Review_Pending_Entry :: struct {
 	session_id:         string,
 	harness:            string,
@@ -6206,7 +6274,7 @@ Review_Pending_Entry :: struct {
 
 @(private = "file")
 review_pending_init: bool
-@(private = "file")
+@(private = "package")
 review_pending_queue: [dynamic]Review_Pending_Entry
 
 @(private = "file")
@@ -6227,7 +6295,7 @@ review_pending_entry_free :: proc(e: ^Review_Pending_Entry) {
 	e^ = {}
 }
 
-@(private = "file")
+@(private = "package")
 review_pending_clear :: proc() {
 	if !review_pending_init do return
 	for &e in review_pending_queue {
@@ -6236,7 +6304,7 @@ review_pending_clear :: proc() {
 	clear(&review_pending_queue)
 }
 
-@(private = "file")
+@(private = "package")
 review_pending_push_front_full :: proc(session_id, harness, cwd, transcript_path: string, incremental, require_tool_calls: bool) {
 	review_pending_ensure()
 	for i := len(review_pending_queue) - 1; i >= 0; i -= 1 {
@@ -6247,10 +6315,19 @@ review_pending_push_front_full :: proc(session_id, harness, cwd, transcript_path
 		}
 	}
 	if len(review_pending_queue) >= REVIEW_PENDING_QUEUE_CAP {
-		last_idx := len(review_pending_queue) - 1
-		dropped := review_pending_queue[last_idx]
+		// Evict the oldest normal (non-paired_full) queued entry (matching review_pending_enqueue).
+		drop_idx := -1
+		for e, i in review_pending_queue {
+			if !e.paired_full {
+				drop_idx = i
+				break
+			}
+		}
+		if drop_idx < 0 do drop_idx = len(review_pending_queue) - 1
+		dropped := review_pending_queue[drop_idx]
+		log_fln("atlas review: pending queue full (%d), evicting oldest queued session %s", REVIEW_PENDING_QUEUE_CAP, dropped.session_id)
 		review_pending_entry_free(&dropped)
-		ordered_remove(&review_pending_queue, last_idx)
+		ordered_remove(&review_pending_queue, drop_idx)
 	}
 	alloc := runtime.heap_allocator()
 	inject_at(&review_pending_queue, 0, Review_Pending_Entry{
@@ -6265,7 +6342,7 @@ review_pending_push_front_full :: proc(session_id, harness, cwd, transcript_path
 	})
 }
 
-@(private = "file")
+@(private = "package")
 review_pending_enqueue :: proc(session_id, harness, cwd, transcript_path: string, require_tool_calls := false, clean_eligible := false) {
 	review_pending_ensure()
 	// Deduplicate by session_id if already queued as a normal entry.
@@ -6277,12 +6354,17 @@ review_pending_enqueue :: proc(session_id, harness, cwd, transcript_path: string
 		}
 	}
 	if len(review_pending_queue) >= REVIEW_PENDING_QUEUE_CAP {
-		// Never evict a paired_full follow-up at index 0.
-		drop_idx := 0
-		if review_pending_queue[0].paired_full && len(review_pending_queue) > 1 {
-			drop_idx = 1
+		// Evict the oldest normal (non-paired_full) queued entry.
+		drop_idx := -1
+		for e, i in review_pending_queue {
+			if !e.paired_full {
+				drop_idx = i
+				break
+			}
 		}
+		if drop_idx < 0 do drop_idx = 0
 		oldest := review_pending_queue[drop_idx]
+		log_fln("atlas review: pending queue full (%d), evicting oldest queued session %s", REVIEW_PENDING_QUEUE_CAP, oldest.session_id)
 		review_pending_entry_free(&oldest)
 		ordered_remove(&review_pending_queue, drop_idx)
 	}
@@ -6727,23 +6809,11 @@ review_resolve_session_target :: proc(
 	if session_id == "" do return res_sid, res_harness, res_project, res_transcript, nil, ""
 
 	// Resolve by session_id via Deckhand's open_sessions and claude_history.
-	parsed_id, is_num := strconv.parse_u64(session_id)
-	for &s in state.open_sessions {
-		matched := (is_num && s.id == parsed_id) || (s.pi_session_id != "" && s.pi_session_id == session_id)
-		if !matched {
-			for tab in s.tabs {
-				if ct, ok := tab.kind.(Claude_Tab); ok && ct.session_id == session_id {
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched do continue
-		live_session = &s
+	if s := review_find_live_session(session_id); s != nil {
+		live_session = s
 		if res_project == "" do res_project = s.cwd
-		if res_harness == "" do res_harness = event_session_harness(&s)
-		if res_transcript == "" do res_transcript = review_session_transcript_path(&s)
-		break
+		if res_harness == "" do res_harness = event_session_harness(s)
+		if res_transcript == "" do res_transcript = review_session_transcript_path(s)
 	}
 
 	if res_transcript == "" {

@@ -62,6 +62,7 @@ STATE_WIRE_SKIPS := [?]Wire_Skip {
 	{"Open_Session", "title_size", .Core_Only, "the title cache: session_file's size when the title was read"},
 	{"Open_Session", "mtime", .Core_Only, "the title cache: session_file's modification time then"},
 	{"Open_Session", "agent_text_delivered", .Core_Only, "Atlas review_loop input-isolation taint: set when a non-local caller delivers text/prompts"},
+	{"Open_Session", "opened_existing_transcript", .Core_Only, "Atlas review_loop input-isolation: true for resumed, existing-file, or forked/handed-off sessions"},
 	{"Tab_Reload", "inflight", .Core_Only, "the request id of what went to the bridge"},
 	{"Tab_Reload", "pid", .Core_Only, "the old pi's process while a restart waits for it to exit"},
 	{"Tab_Reload", "stopped", .Core_Only, "when it was hung up on (a monotonic clock of the core's process)"},

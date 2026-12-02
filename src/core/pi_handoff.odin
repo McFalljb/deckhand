@@ -409,7 +409,8 @@ handoff_in_fork :: proc() -> (Result, bool) {
 		delete(temp, runtime.heap_allocator())
 	}
 	// sent before: its session open here (shown), or its file (resumed)
-	for s in state.open_sessions do if !s.home && s.machine == 0 && s.pi_session_id == id {
+	for &s in state.open_sessions do if !s.home && s.machine == 0 && s.pi_session_id == id {
+		s.opened_existing_transcript = true
 		gone(temp)
 		delete(id, heap)
 		focus_session(s.id, {kind = .Internal})

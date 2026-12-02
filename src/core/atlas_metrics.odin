@@ -553,3 +553,29 @@ weekly_learned_remove_change_id :: proc(change_id: u64, now_override: i64 = 0) {
 		_, _ = weekly_learned_save_locked(path, entries[:])
 	}
 }
+
+// Removes any entry matching `mem_id` from weekly-learned.json after archiving or superseding that Recall entry.
+weekly_learned_remove_mem_id :: proc(mem_id: string, now_override: i64 = 0) {
+	id := strings.trim_space(mem_id)
+	if strings.has_prefix(id, "^") do id = strings.trim_space(id[1:])
+	if id == "" do return
+	path := weekly_learned_path(context.temp_allocator)
+	if path == "" do return
+	now := now_override > 0 ? now_override : (time.now()._nsec / 1_000_000_000)
+
+	sync.lock(&weekly_learned_mu)
+	defer sync.unlock(&weekly_learned_mu)
+
+	entries, lerr := weekly_learned_load_locked(path, now, context.temp_allocator)
+	if lerr != "" || len(entries) == 0 do return
+	removed := false
+	for i := len(entries) - 1; i >= 0; i -= 1 {
+		if entries[i].id == id {
+			ordered_remove(&entries, i)
+			removed = true
+		}
+	}
+	if removed {
+		_, _ = weekly_learned_save_locked(path, entries[:])
+	}
+}

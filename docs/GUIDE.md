@@ -2304,34 +2304,41 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `<notes root>/instructions/*`, project `AGENTS.md`/`CLAUDE.md`) and Loaded memory (`USER.md`/
   `MEMORY.md`) to attach `similar_to` or `conflict_note` warnings without suppressing conflicts.
   In `balanced` mode, Deckhand runs a smaller, input-isolated **Human-Only Lessons** pass ahead of
-  the full review pass ONLY when ALL fail-closed conditions hold: the session is a live, locally
-  hosted interactive pi, Claude Code, or Codex session in Deckhand's state (never a manual
-  `review_run transcript_path=...`, never an unknown session, never a restored post-restart
-  session, and never a remote-machine session), no non-local caller (`!memory_is_local_user`) ever
-  delivered text or prompts into that session (`agent_text_delivered == false` across `send_text`,
-  `pi_prompt`, `claude_prompt`, and Claude held-text delivery), the transcript confirms interactive
-  human provenance (excluding Claude sidechains and `sdk-ts`/`exec`/`print` sessions, Codex
-  subagent rollouts and `codex exec`, and pi subagent/non-interactive sessions), and at least one
-  eligible single-line (`<= 400` bytes, no `\n`/`\r`, no paste or fence markers, not an automated
-  notice or interrupt) human turn appears in the three human-only sections (User Corrections &
-  Preferences, Turns After Interrupt or Denied Permission, Repeated Prompts Across Sessions). That
-  pass reads ONLY its fixed memory-only prompt template, trusted `user`/`user_approved` Loaded and
-  Recall one-liners (zero skill bodies or summaries, zero `atlas_auto`, `job`, `web`, `pasted`,
+  the full review pass ONLY when ALL fail-closed conditions hold: the session is a brand-new, live,
+  locally hosted interactive pi, Claude Code, or Codex session started in the current core lifetime
+  (never a manual `review_run transcript_path=...`, never an unknown session, never a restored
+  post-restart session, never a resumed, existing-file, or forked/handed-off session, and never a
+  remote-machine session), no non-local caller (`!memory_is_local_user`) ever delivered text or
+  prompts into that session (`agent_text_delivered == false` across `send_text`, `pi_prompt`,
+  `claude_prompt`, and Claude held-text delivery — re-checked at harvest if the session is still
+  open), the transcript confirms interactive human provenance (excluding Claude sidechains and
+  non-`cli` entrypoints such as `sdk-ts`/`exec`/`print`, Codex subagent rollouts and `codex exec`,
+  and pi subagent/non-interactive sessions), and at least one eligible single-line (`<= 400` bytes,
+  no `\n`/`\r`, no paste or fence markers, not an automated notice or interrupt) human turn appears
+  in the three human-only sections (User Corrections & Preferences, Turns After Interrupt or Denied
+  Permission, Repeated Prompts Across Sessions). That pass reads ONLY its fixed memory-only prompt
+  template, explicit `src:user` / `src:user_approved` Loaded and Recall one-liners (zero untagged
+  legacy bullets, zero skill bodies or summaries, zero `atlas_auto`, `job`, `web`, `pasted`,
   `tool_output`, or `agent` entries), and those three human-only sections (zero tool output,
   assistant text, error snippets, fail-then-succeed commands, supervisor Q&A, or papercuts), and
-  reserves daily budget only when both passes fit (falling back to the full pass alone when only
-  one slot remains). Qualifying proposals from that pass — strictly project-scoped Recall-only
-  additions, capped at 3 per run (no Loaded memory, no skills, no policies, no updates/supersedes/
-  archives, no global or unscoped preferences, no conflicts, no duplicates, and no previously
-  rejected or `FORGOTTEN.md` items) — write directly with `source="atlas_auto"` (which stays
-  untrusted and excluded from review inventories) and are logged to
-  `<data_dir>/metrics/weekly-learned.json` for the **Learned this week** list in **Atlas → Inbox**
-  with 1-click **Undo** (`ledger_undo`, which removes the undone entry from `weekly-learned.json`).
+  reserves daily budget only when both passes fit (including headroom for surfaced-skill excerpts on
+  the paired full pass, falling back to the full pass alone when only one slot remains). Qualifying
+  proposals from that pass — strictly scoped to a concrete git repository root (never empty, `/`,
+  `$HOME`, `home_cwd()`, their ancestors, non-git folders, or paths whose inline `[scope: ...]` tag
+  cannot be encoded), Recall-only additions, capped at 3 per run (no Loaded memory, no skills, no
+  policies, no updates/supersedes/archives, no global or unscoped preferences, no conflicts, no
+  duplicates, and no previously rejected or `FORGOTTEN.md` items) — write directly with
+  `source="atlas_auto"` (which stays untrusted and excluded from review inventories) and are logged
+  to `<data_dir>/metrics/weekly-learned.json` for the **Learned this week** list in **Atlas → Inbox**
+  with 1-click **Undo**, which archives that specific `^mem_id` out of Recall into `FORGOTTEN.md`
+  (and removes only that row from `weekly-learned.json` while leaving sibling notes in the same
+  Recall file intact; manual `ledger_undo` also cleans up matching entries).
   The full review pass runs immediately afterward, deduplicating against newly written `atlas_auto`
   Recall entries (with inline `[scope: ...]` tags stripped before token comparison) while keeping
   100% Inbox-only staging under `balanced`. Remaining threat-model boundaries: a short (`<= 400`-byte)
   single-line paste submitted directly by the user without paste/fence markers can still teach a
-  Recall note, and a shell-capable agent that drives a PTY externally via `osascript`/`tmux` or
+  Recall note, pi extensions calling `sendUserMessage` write `role:user` turns without going through
+  Deckhand commands, and a shell-capable agent that drives a PTY externally via `osascript`/`tmux` or
   edits transcripts directly can bypass transcript filters (such an agent can already call
   `memory_write` on Recall directly, so this adds no new capability).
   In `free` mode only narrow Recall adds (no Loaded target, no `supersedes`, and no
@@ -2794,7 +2801,7 @@ One four-step loop governs everything:
 Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
 
 #### Inbox tab
-The single place Deckhand asks for your approval: staged memory notes, skills, and pi safety checks, pending project rule proposals, and pending Lua mods (draft skills live in **Skills & Rules**). Below the queue (even when the queue is empty), **Learned this week** lists any project-scoped Recall notes auto-saved in Balanced mode from your short, typed lessons (`weekly-learned.json`), each with a one-click **Undo** button. Long queues render the first 40 cards at a time with a **Show more (N remaining)** button so frame rates stay smooth. Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle file/diff details and **When agents see it** / **Where** controls, `A` to **Turn on**, `D` to **Dismiss** (`remember: true`), and `X` or `Shift+D` for **Not now** (`remember: false`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off, or a calm status line (`Reviewed N sessions today · nothing waiting` or `Nothing waiting for review.`) with **Review now** in the header when learning is on. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
+The single place Deckhand asks for your approval: staged memory notes, skills, and pi safety checks, pending project rule proposals, and pending Lua mods (draft skills live in **Skills & Rules**). Below the queue (even when the queue is empty), **Learned this week** lists any project-scoped Recall notes auto-saved in Balanced mode from your short, typed lessons (`weekly-learned.json`), each with a one-click **Undo** button that archives that specific `^mem_id` out of Recall into `FORGOTTEN.md`. Long queues render the first 40 cards at a time with a **Show more (N remaining)** button so frame rates stay smooth. Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle file/diff details and **When agents see it** / **Where** controls, `A` to **Turn on**, `D` to **Dismiss** (`remember: true`), and `X` or `Shift+D` for **Not now** (`remember: false`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off, or a calm status line (`Reviewed N sessions today · nothing waiting` or `Nothing waiting for review.`) with **Review now** in the header when learning is on. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
 
 #### Memory tab
 Full-width local search across Claude Code, pi, and Codex transcripts, memory notes, and skills, quick-open chips for `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, and `prompts/review.md` (opened as in-Atlas file tabs), index stats, inline context expansion, and non-blocking **Rebuild Index**.

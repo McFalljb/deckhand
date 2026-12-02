@@ -25,6 +25,10 @@ import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
+// Overridable in tests (same pattern as reload_send and comments_prompt).
+@(private = "package")
+pi_prompt_send := socket_bridge_send
+
 Add_Project :: struct {
 	cwd:     string, // added at the top if not listed yet (and shown again if hidden), then selected
 	machine: u64 `cmd:"omit"`, // another machine's number (0 = this Mac): added there, by its core (machine_route.odin)
@@ -2333,7 +2337,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if r, bad := bridge_target(tab, caller); bad do return r, false
 		if tab.waiting do return fail("pi is waiting for the user"), false
 		if err := prompt_images_check(c.images); err != "" do return fail(err), false
-		if !socket_bridge_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
+		if !pi_prompt_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
 		if s != nil && !memory_is_local_user(caller) {
 			s.agent_text_delivered = true
 		}
@@ -3194,13 +3198,14 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 		return fail("could not start pi"), false
 	}
 	s := Open_Session {
-		id            = new_id(),
-		pi_session_id = strings.clone(pi_session_id),
-		session_dir   = strings.clone(session_dir),
-		session_file  = strings.clone(path), // "" for a new chat until its bridge reports it
-		project_id    = p.id,
-		cwd           = strings.clone(at),
-		active_tab    = tab.id,
+		id                         = new_id(),
+		pi_session_id              = strings.clone(pi_session_id),
+		session_dir                = strings.clone(session_dir),
+		session_file               = strings.clone(path), // "" for a new chat until its bridge reports it
+		project_id                 = p.id,
+		cwd                        = strings.clone(at),
+		active_tab                 = tab.id,
+		opened_existing_transcript = path != "" || fork != "",
 	}
 	append(&s.tabs, tab)
 	session_panes_init(&s)

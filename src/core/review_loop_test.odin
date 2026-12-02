@@ -2839,7 +2839,8 @@ review_human_digest_and_trusted_inventory_strict_isolation :: proc(t: ^testing.T
 	_ = os.write_entire_file(fmt.tprintf("%s/USER.md", mem_dir), transmute([]u8)string(
 		"# User\n" +
 		"- [kind:preference v:1 src:user] TRUSTED_USER_LOADED_LINE <!-- ^mem_11111111 -->\n" +
-		"- [kind:preference v:1 src:agent] AGENT_LOADED_CANARY <!-- ^mem_22222222 -->\n",
+		"- [kind:preference v:1 src:agent] AGENT_LOADED_CANARY <!-- ^mem_22222222 -->\n" +
+		"- LEGACY_UNTAGGED_LOADED_CANARY\n",
 	))
 	_ = os.write_entire_file(fmt.tprintf("%s/recall/lesson.md", mem_dir), transmute([]u8)string(
 		"# Recall\n" +
@@ -2864,6 +2865,7 @@ review_human_digest_and_trusted_inventory_strict_isolation :: proc(t: ^testing.T
 	testing.expect(t, strings.contains(inv_trusted, "TRUSTED_APPROVED_RECALL_LINE"), inv_trusted)
 	for forbidden_inv in ([]string{
 		"AGENT_LOADED_CANARY",
+		"LEGACY_UNTAGGED_LOADED_CANARY",
 		"UNTRUSTED_ATLAS_AUTO_CANARY",
 		"UNTRUSTED_JOB_CANARY",
 		"UNTRUSTED_WEB_CANARY",
@@ -2880,7 +2882,7 @@ review_human_digest_and_trusted_inventory_strict_isolation :: proc(t: ^testing.T
 	}
 
 	// 4. Non-human transcripts fail closed across Claude, Codex, and pi.
-	// 4a. Claude sidechain / sdk-ts
+	// 4a. Claude sidechain / sdk-ts / non-cli entrypoint ("exec")
 	cl_sdk := fmt.tprintf("%s/sdk-only.jsonl", env.claude_dir)
 	_ = os.write_entire_file(cl_sdk, transmute([]u8)string(
 		`{"type":"user","entrypoint":"sdk-ts","cwd":"/work/deckhand","message":{"role":"user","content":"Always use rg instead of grep."}}` + "\n",
@@ -2888,6 +2890,14 @@ review_human_digest_and_trusted_inventory_strict_isolation :: proc(t: ^testing.T
 	d_sdk, _ := review_build_digest("cl-sdk", "claude", "/work/deckhand", cl_sdk, context.temp_allocator)
 	testing.expect(t, !d_sdk.transcript_interactive_human, "Claude sdk-ts must fail closed")
 	testing.expect_value(t, len(d_sdk.human_lines), 0)
+
+	cl_exec := fmt.tprintf("%s/exec-only.jsonl", env.claude_dir)
+	_ = os.write_entire_file(cl_exec, transmute([]u8)string(
+		`{"type":"user","entrypoint":"exec","cwd":"/work/deckhand","message":{"role":"user","content":"Always use rg instead of grep."}}` + "\n",
+	))
+	d_exec, _ := review_build_digest("cl-exec", "claude", "/work/deckhand", cl_exec, context.temp_allocator)
+	testing.expect(t, !d_exec.transcript_interactive_human, "Claude non-cli entrypoint (exec) must fail closed")
+	testing.expect_value(t, len(d_exec.human_lines), 0)
 
 	// 4b. Codex exec & subagent
 	cx_exec := fmt.tprintf("%s/codex-exec.jsonl", env.codex_dir)
@@ -2928,7 +2938,7 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	defer review_test_teardown(env)
 
 	repo := fmt.tprintf("%s/repo", env.root)
-	_ = os.make_directory_all(repo)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", repo))
 	tr_path := fmt.tprintf("%s/live-claude.jsonl", env.claude_dir)
 	tr_body := fmt.tprintf(
 		`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Always run ./build.sh test before opening a PR."}}}}` + "\n" +
@@ -2979,7 +2989,7 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Human_Lessons)
 	testing.expect_value(t, kinds_seen[1], Review_Run_Kind.Full)
 
-	// 4. Restored session (post-restart) MUST fail closed (Full only).
+	// 4. Restored session (post-restart) AND resumed/existing-file/handed-off session MUST fail closed (Full only).
 	kinds_count = 0
 	state.open_sessions[0].restored = true
 	r_rest, _ := review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
@@ -2987,6 +2997,31 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	testing.expect_value(t, kinds_count, 1)
 	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
 	state.open_sessions[0].restored = false
+
+	kinds_count = 0
+	state.open_sessions[0].opened_existing_transcript = true
+	testing.expect(t, !review_session_is_clean_eligible(&state.open_sessions[0]), "resumed/existing/handed-off session must NOT be clean_eligible")
+	r_resumed, _ := review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
+	testing.expectf(t, r_resumed.ok, "resumed review_run failed: %s", r_resumed.error)
+	testing.expect_value(t, kinds_count, 1)
+	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	state.open_sessions[0].opened_existing_transcript = false
+
+	// 4b. Claude non-cli entrypoint ("exec") on an otherwise clean live session MUST NOT run Human_Lessons!
+	tr_exec_path := fmt.tprintf("%s/live-claude-exec.jsonl", env.claude_dir)
+	tr_exec_body := fmt.tprintf(
+		`{{"type":"user","entrypoint":"exec","cwd":%q,"message":{{"role":"user","content":"Always run ./build.sh test before opening a PR."}}}}` + "\n" +
+		`{{"type":"assistant","entrypoint":"exec","message":{{"role":"assistant","content":[{{"type":"text","text":"Understood."}}]}}}}` + "\n",
+		repo,
+	)
+	_ = os.write_entire_file(tr_exec_path, transmute([]u8)tr_exec_body)
+	state.claude_history[0].transcript = tr_exec_path
+	kinds_count = 0
+	r_exec, _ := review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
+	testing.expectf(t, r_exec.ok, "exec-entrypoint review_run failed: %s", r_exec.error)
+	testing.expect_value(t, kinds_count, 1)
+	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	state.claude_history[0].transcript = tr_path
 
 	// 5. Safety Dial Strict (Careful) or Free MUST NOT run Human_Lessons.
 	kinds_count = 0
@@ -3047,6 +3082,25 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	testing.expectf(t, st_script.ok, "Script Send_Text failed: %s", st_script.error)
 	testing.expect(t, state.open_sessions[0].agent_text_delivered, "Script Send_Text must taint agent_text_delivered")
 
+	// 9b. Pi_Prompt from non-local caller (.Control / hub .UI) taints agent_text_delivered; local .UI Pi_Prompt does NOT.
+	pi_tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&pi_tabs, Tab{id = 9102, status = .Running, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{
+		id = 9105, agent = .Pi, pi_session_id = "pi-taint-sid", cwd = repo, tabs = pi_tabs,
+	})
+	old_pi_send := pi_prompt_send
+	pi_prompt_send = proc(tab_id: u64, request_id: u64, cmd: Command) -> bool { return true }
+	defer { pi_prompt_send = old_pi_send }
+
+	pp_ui := run_command(Pi_Prompt{tab_id = 9102, text = "local user pi prompt"}, Caller{kind = .UI}, 101)
+	testing.expectf(t, pp_ui.ok, "local UI Pi_Prompt failed: %s", pp_ui.error)
+	testing.expect(t, !state.open_sessions[1].agent_text_delivered, "local UI Pi_Prompt must NOT taint")
+
+	pp_ctrl := run_command(Pi_Prompt{tab_id = 9102, text = "control agent pi prompt"}, Caller{kind = .Control}, 102)
+	testing.expectf(t, pp_ctrl.ok, "Control Pi_Prompt failed: %s", pp_ctrl.error)
+	testing.expect(t, state.open_sessions[1].agent_text_delivered, "Control Pi_Prompt must taint agent_text_delivered")
+	testing.expect(t, !review_session_is_clean_eligible(&state.open_sessions[1]), "tainted Pi session must not be clean_eligible")
+
 	// 10. Claude_Deliver of a held agent text (who != "you") taints even when delivered by .Internal timer.
 	state.open_sessions[0].agent_text_delivered = false
 	if ct, is_cl := &state.open_sessions[0].tabs[0].kind.(Claude_Tab); is_cl {
@@ -3080,7 +3134,7 @@ review_human_lessons_apply_cap_scope_dedup_and_two_pass_ordering :: proc(t: ^tes
 	defer review_test_teardown(env)
 
 	repo := fmt.tprintf("%s/deckhand", env.root)
-	_ = os.make_directory_all(repo)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", repo))
 	state.settings.dial_atlas_memory = .Balanced
 
 	// Seed an existing Loaded rule so we can test conflict deferral.
@@ -3258,4 +3312,161 @@ review_human_lessons_apply_cap_scope_dedup_and_two_pass_ordering :: proc(t: ^tes
 
 	delete(state.claude_history)
 	state.claude_history = nil
+}
+
+@(test)
+review_human_lessons_scope_guards_harvest_taint_per_entry_undo_and_queue_eviction :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	state.settings.dial_atlas_memory = .Balanced
+	_ = os.make_directory_all(memory_store_dir())
+
+	run_dir := fmt.tprintf("%s/hl-guards", env.root)
+	_ = os.make_directory_all(run_dir)
+
+	// 1. Project roots that MUST NEVER auto-write globally:
+	//    - comma path (e.g. /Users/u/Clients/Acme, Inc/app with .git)
+	//    - bracket path (with .git)
+	//    - $HOME (even if ~/.git exists)
+	//    - home_cwd() and ancestor of home_cwd()
+	//    - "/" root
+	//    - non-git directory
+	comma_repo := fmt.tprintf("%s/Clients/Acme, Inc/app", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", comma_repo))
+	bracket_repo := fmt.tprintf("%s/Clients/[team]/app", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", bracket_repo))
+	non_git_dir := fmt.tprintf("%s/plain-dir", env.root)
+	_ = os.make_directory_all(non_git_dir)
+	env_home := os.get_env("HOME", context.temp_allocator)
+
+	bad_roots := [?]string{
+		comma_repo,
+		bracket_repo,
+		non_git_dir,
+		env_home,
+		env.notes_dir, // home_cwd()
+		env.root,      // ancestor of home_cwd()
+		"/",
+		"",
+	}
+	for br, idx in bad_roots {
+		testing.expectf(t, !review_project_root_is_concrete_repo(br), "bad root %q must fail concrete repo check", br)
+		rb := Review_Async_Run{
+			kind           = .Human_Lessons,
+			clean_eligible = true,
+			run_dir        = run_dir,
+			meta_path      = fmt.tprintf("%s/meta-bad-%d.json", run_dir, idx),
+			applied_path   = fmt.tprintf("%s/app-bad-%d.json", run_dir, idx),
+			session_id     = fmt.tprintf("hl-bad-%d", idx),
+			harness        = "claude",
+			project        = "app",
+			project_root   = br,
+			stdout_raw     = fmt.tprintf(
+				"```json\n{{\"lessons\":[{{\"text\":\"Run bad-root check %d before merging.\",\"kind\":\"lesson\",\"why\":\"user typed\",\"target\":\"recall\",\"suggested_scope\":\"project\"}}]}}\n```",
+				idx,
+			),
+		}
+		review_apply_run_proposals(&rb)
+	}
+	wl0, _ := weekly_learned_list(context.temp_allocator)
+	testing.expect_value(t, len(wl0), 0)
+	_, lesson_ex0, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/lesson.md", memory_store_dir()), context.temp_allocator)
+	testing.expect(t, !lesson_ex0, "bad project roots must NEVER write untagged/global Recall notes")
+
+	// 2. Live session taint arriving BETWEEN dispatch and harvest drops auto-writes at harvest!
+	good_repo := fmt.tprintf("%s/good-repo", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", good_repo))
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	t_tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&t_tabs, Tab{id = 9301, status = .Running, kind = Claude_Tab{session_id = "mid-taint-sid", harness = .Claude}})
+	append(&state.open_sessions, Open_Session{
+		id                   = 9300,
+		agent                = .Claude,
+		pi_session_id        = "mid-taint-sid",
+		cwd                  = good_repo,
+		tabs                 = t_tabs,
+		agent_text_delivered = true, // arrived mid-run after Human_Lessons was already dispatched with clean_eligible=true
+	})
+	r_mid := Review_Async_Run{
+		kind           = .Human_Lessons,
+		clean_eligible = true,
+		run_dir        = run_dir,
+		meta_path      = fmt.tprintf("%s/meta-mid.json", run_dir),
+		applied_path   = fmt.tprintf("%s/app-mid.json", run_dir),
+		session_id     = "9300",
+		harness        = "claude",
+		project        = "good-repo",
+		project_root   = good_repo,
+		stdout_raw     = "```json\n" +
+			`{"lessons":[{"text":"Run harvest-taint check before shipping.","kind":"lesson","why":"user typed","target":"recall","suggested_scope":"project"}]}` +
+			"\n```",
+	}
+	review_apply_run_proposals(&r_mid)
+	wl_mid, _ := weekly_learned_list(context.temp_allocator)
+	testing.expect_value(t, len(wl_mid), 0)
+	_, lesson_ex_mid, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/lesson.md", memory_store_dir()), context.temp_allocator)
+	testing.expect(t, !lesson_ex_mid, "mid-run taint detected at harvest must drop all Human_Lessons auto-writes")
+
+	// 3. Single Human_Lessons run writes 2 lessons to recall/lesson.md -> archiving the FIRST (older)
+	//    lesson by mem_id succeeds, removes it from recall/lesson.md and weekly-learned.json,
+	//    and keeps the SECOND lesson intact in both!
+	state.open_sessions[0].agent_text_delivered = false
+	r_two := Review_Async_Run{
+		kind           = .Human_Lessons,
+		clean_eligible = true,
+		run_dir        = run_dir,
+		meta_path      = fmt.tprintf("%s/meta-two.json", run_dir),
+		applied_path   = fmt.tprintf("%s/app-two.json", run_dir),
+		session_id     = "9300",
+		harness        = "claude",
+		project        = "good-repo",
+		project_root   = good_repo,
+		stdout_raw     = "```json\n" +
+			`{"lessons":[` +
+			`{"text":"Run scripts/check-core-boundary.sh before committing.","kind":"lesson","why":"first typed lesson","target":"recall","suggested_scope":"project"},` +
+			`{"text":"Run python3 scripts/check-env-reads.py after env edits.","kind":"lesson","why":"second typed lesson","target":"recall","suggested_scope":"project"}` +
+			`]}` + "\n```",
+	}
+	review_apply_run_proposals(&r_two)
+
+	wl_two, _ := weekly_learned_list(context.temp_allocator)
+	if !testing.expect_value(t, len(wl_two), 2) do return
+	first_id := strings.clone(wl_two[0].id, context.temp_allocator)
+	second_id := strings.clone(wl_two[1].id, context.temp_allocator)
+
+	arch_res, _ := memory_write_apply(Memory_Write{
+		op      = "archive",
+		target  = "recall",
+		kind    = "lesson",
+		id      = first_id,
+		version = 1,
+		why     = "Reverted from Learned this week",
+	}, Caller{kind = .UI})
+	testing.expectf(t, arch_res.ok, "archiving older lesson %s failed: %s", first_id, arch_res.error)
+
+	wl_after, _ := weekly_learned_list(context.temp_allocator)
+	testing.expect_value(t, len(wl_after), 1)
+	if len(wl_after) == 1 {
+		testing.expect_value(t, wl_after[0].id, second_id)
+	}
+	rec_l, rec_ex, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/lesson.md", memory_store_dir()), context.temp_allocator)
+	testing.expect(t, rec_ex, "recall/lesson.md must still exist")
+	testing.expect(t, !strings.contains(rec_l, first_id), "older undone lesson must be removed from recall/lesson.md")
+	testing.expect(t, strings.contains(rec_l, second_id), "second lesson must remain intact in recall/lesson.md")
+
+	// 4. review_pending_push_front_full eviction when full evicts oldest normal entry, NOT newest!
+	review_pending_clear()
+	for i in 0 ..< REVIEW_PENDING_QUEUE_CAP {
+		review_pending_enqueue(fmt.tprintf("q-sess-%d", i), "claude", good_repo, "", false, false)
+	}
+	testing.expect_value(t, len(review_pending_queue), REVIEW_PENDING_QUEUE_CAP)
+	review_pending_push_front_full("paired-full-sid", "claude", good_repo, "", true, false)
+	testing.expect_value(t, len(review_pending_queue), REVIEW_PENDING_QUEUE_CAP)
+	testing.expect_value(t, review_pending_queue[0].session_id, "paired-full-sid")
+	testing.expect(t, review_pending_queue[0].paired_full, "index 0 must be paired_full")
+	// Oldest normal entry (q-sess-0) must have been evicted; q-sess-1..q-sess-7 must remain!
+	testing.expect_value(t, review_pending_queue[1].session_id, "q-sess-1")
+	testing.expect_value(t, review_pending_queue[REVIEW_PENDING_QUEUE_CAP - 1].session_id, fmt.tprintf("q-sess-%d", REVIEW_PENDING_QUEUE_CAP - 1))
+	review_pending_clear()
 }

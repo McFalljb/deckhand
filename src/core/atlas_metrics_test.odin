@@ -440,7 +440,7 @@ atlas_metrics_weekly_learned_persistence_caps_security_and_undo_removal :: proc(
 		testing.expect_value(t, items[1].change_id, u64(42))
 	}
 
-	// 2. Removing by change_id deletes the undone entry cleanly.
+	// 2. Removing by change_id AND by mem_id (with or without '^' prefix) deletes matching entries cleanly.
 	weekly_learned_remove_change_id(41, now_override = now)
 	items2, lerr2 := weekly_learned_list(context.temp_allocator, now_override = now)
 	testing.expect_value(t, lerr2, "")
@@ -449,6 +449,11 @@ atlas_metrics_weekly_learned_persistence_caps_security_and_undo_removal :: proc(
 		testing.expect_value(t, items2[0].id, "mem_rec22222")
 		testing.expect_value(t, items2[0].change_id, u64(42))
 	}
+
+	weekly_learned_remove_mem_id("^mem_rec22222", now_override = now)
+	items2b, lerr2b := weekly_learned_list(context.temp_allocator, now_override = now)
+	testing.expect_value(t, lerr2b, "")
+	testing.expect_value(t, len(items2b), 0)
 
 	// 3. Bounded cap (WEEKLY_LEARNED_MAX_ENTRIES = 64) keeps newest entries.
 	for i in 0 ..< WEEKLY_LEARNED_MAX_ENTRIES + 10 {

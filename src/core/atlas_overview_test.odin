@@ -3,6 +3,7 @@ package core
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
@@ -455,4 +456,55 @@ atlas_overview_weekly_learned_surfaces_and_ledger_undo_removes :: proc(t: ^testi
 	wl2, wl2_ok := v2.(json.Object)["weekly_learned"].(json.Array)
 	if !testing.expect(t, wl2_ok, "weekly_learned array present after undo") do return
 	testing.expect_value(t, len(wl2), 0)
+
+	// 3. Per-entry 1-click Undo via Memory_Write(op="archive", id=mem_id):
+	//    When two lessons are written to the same recall/lesson.md, undoing the FIRST (older)
+	//    lesson succeeds, removes ONLY the first from recall/lesson.md & weekly-learned.json,
+	//    adds it to FORGOTTEN.md, and keeps the SECOND intact in both!
+	w1, _ := memory_write_apply(Memory_Write{
+		op = "add", text = "Run scripts/check-core-boundary.sh before PR [scope: projects=/work/deckhand]",
+		tier = "recall", target = "recall", kind = "lesson", why = "first lesson", source = "atlas_auto", project = "deckhand",
+	}, REVIEW_CALLER, ledger_who = "atlas", allow_atlas_auto = true)
+	if !testing.expectf(t, w1.ok, "write 1 failed: %s", w1.error) do return
+	id1, cid1 := review_parse_mem_write_ids(w1.data)
+	_, _ = weekly_learned_record(Weekly_Learned_Entry{
+		id = id1, text = "Run scripts/check-core-boundary.sh before PR", why = "first lesson",
+		kind = "lesson", project = "deckhand", ts = time.now()._nsec / 1_000_000_000 - 10, change_id = cid1,
+	})
+
+	w2, _ := memory_write_apply(Memory_Write{
+		op = "add", text = "Use Homebrew python3 when running tomllib scenes [scope: projects=/work/deckhand]",
+		tier = "recall", target = "recall", kind = "lesson", why = "second lesson", source = "atlas_auto", project = "deckhand",
+	}, REVIEW_CALLER, ledger_who = "atlas", allow_atlas_auto = true)
+	if !testing.expectf(t, w2.ok, "write 2 failed: %s", w2.error) do return
+	id2, cid2 := review_parse_mem_write_ids(w2.data)
+	_, _ = weekly_learned_record(Weekly_Learned_Entry{
+		id = id2, text = "Use Homebrew python3 when running tomllib scenes", why = "second lesson",
+		kind = "lesson", project = "deckhand", ts = time.now()._nsec / 1_000_000_000, change_id = cid2,
+	})
+
+	// Archive the FIRST (older) lesson by mem_id (exact command dispatched by UI "Undo" button).
+	ra := run_command(Memory_Write{
+		op = "archive", target = "recall", kind = "lesson", id = id1, version = 1, why = "Reverted from Learned this week",
+	}, Caller{kind = .UI})
+	if !testing.expectf(t, ra.ok, "archive older mem_id failed: %s", ra.error) do return
+
+	r3 := run_command(Atlas_Overview{}, Caller{kind = .UI})
+	if !testing.expectf(t, r3.ok, "atlas_overview 3 failed: %s", r3.error) do return
+	v3, jerr3 := jg.parse_string(r3.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, jerr3 == nil, "parse atlas_overview 3") do return
+	wl3, wl3_ok := v3.(json.Object)["weekly_learned"].(json.Array)
+	if !testing.expect(t, wl3_ok, "weekly_learned array present after per-entry undo") do return
+	testing.expect_value(t, len(wl3), 1)
+	if len(wl3) == 1 {
+		testing.expect_value(t, string(wl3[0].(json.Object)["id"].(json.String)), id2)
+	}
+
+	rec_raw, rec_ex, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/recall/lesson.md", notes), context.temp_allocator)
+	testing.expect(t, rec_ex, "recall/lesson.md must still exist")
+	testing.expect(t, !strings.contains(rec_raw, id1), "older undone lesson must be removed from recall/lesson.md")
+	testing.expect(t, strings.contains(rec_raw, id2), "second lesson must remain intact in recall/lesson.md")
+
+	forg_raw, forg_ex, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/FORGOTTEN.md", notes), context.temp_allocator)
+	testing.expect(t, forg_ex && strings.contains(forg_raw, id1), "undone lesson must be appended to FORGOTTEN.md")
 }

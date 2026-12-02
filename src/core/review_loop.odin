@@ -3913,6 +3913,33 @@ review_contains_token_boundary :: proc(haystack, needle: string) -> bool {
 	return false
 }
 
+@(private = "package")
+review_is_subcmd_cli :: proc(cmd: string) -> bool {
+	switch cmd {
+	case "pi", "claude", "codex", "git", "odin", "npm", "npx", "pnpm", "yarn",
+	     "cargo", "go", "docker", "kubectl", "gh", "brew", "python", "python3",
+	     "pip", "uv", "make", "deckhand", "deckhand-core-serve", "./build.sh":
+		return true
+	}
+	return false
+}
+
+@(private = "package")
+review_is_known_shell_cmd :: proc(cmd: string) -> bool {
+	if strings.has_prefix(cmd, "./") || strings.has_prefix(cmd, "../") || strings.has_prefix(cmd, "/") {
+		return true
+	}
+	if review_is_subcmd_cli(cmd) do return true
+	switch cmd {
+	case "rg", "grep", "fd", "find", "sed", "awk", "curl", "cmake",
+	     "sh", "bash", "zsh", "cat", "ls", "cp", "mv", "rm", "mkdir", "chmod",
+	     "sqlite3", "jq", "ssh", "scp", "rsync", "tar", "unzip", "xcodebuild",
+	     "swift", "clang", "gcc", "node", "bun", "deno", "pytest", "ruff":
+		return true
+	}
+	return false
+}
+
 // Deterministic command-grounding gate for review- and synthesis-proposed skills:
 // Scans BOTH inline backtick spans AND fenced code blocks across ALL non-heading lines of `skill_body`.
 // Rejects the skill if `digest_text` has no command/papercut evidence or if any shell command token
@@ -3927,31 +3954,6 @@ review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) 
 	has_digest_backtick := strings.contains(digest_text, "`")
 
 	low_digest := strings.to_lower(digest_text, context.temp_allocator)
-
-	is_subcmd_cli :: proc(cmd: string) -> bool {
-		switch cmd {
-		case "pi", "claude", "codex", "git", "odin", "npm", "npx", "pnpm", "yarn",
-		     "cargo", "go", "docker", "kubectl", "gh", "brew", "python", "python3",
-		     "pip", "uv", "make", "deckhand", "deckhand-core-serve", "./build.sh":
-			return true
-		}
-		return false
-	}
-
-	is_known_shell_cmd :: proc(cmd: string) -> bool {
-		if strings.has_prefix(cmd, "./") || strings.has_prefix(cmd, "../") || strings.has_prefix(cmd, "/") {
-			return true
-		}
-		if is_subcmd_cli(cmd) do return true
-		switch cmd {
-		case "rg", "grep", "fd", "find", "sed", "awk", "curl", "cmake",
-		     "sh", "bash", "zsh", "cat", "ls", "cp", "mv", "rm", "mkdir", "chmod",
-		     "sqlite3", "jq", "ssh", "scp", "rsync", "tar", "unzip", "xcodebuild",
-		     "swift", "clang", "gcc", "node", "bun", "deno", "pytest", "ruff":
-			return true
-		}
-		return false
-	}
 
 	check_single_cmd :: proc(raw_part, low_digest: string, saw_cmd: ^bool) -> bool {
 		span := strings.trim_space(raw_part)
@@ -3979,14 +3981,14 @@ review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) 
 		if cmd == "" do return true
 
 		has_args := fi + 1 < len(fields)
-		if !is_known_shell_cmd(cmd) && !has_args do return true
-		if !is_known_shell_cmd(cmd) && has_args {
+		if !review_is_known_shell_cmd(cmd) && !has_args do return true
+		if !review_is_known_shell_cmd(cmd) && has_args {
 			looks_cmd := len(cmd) >= 2 && ((cmd[0] >= 'a' && cmd[0] <= 'z') || cmd[0] == '.' || cmd[0] == '/')
 			if !looks_cmd do return true
 		}
 
 		saw_cmd^ = true
-		if is_subcmd_cli(cmd) && fi + 1 < len(fields) {
+		if review_is_subcmd_cli(cmd) && fi + 1 < len(fields) {
 			sub := strings.to_lower(strings.trim_right(fields[fi + 1], ";|&)"), context.temp_allocator)
 			if len(sub) >= 2 && sub[0] >= 'a' && sub[0] <= 'z' && !strings.contains_any(sub, "/.<>$()") {
 				pair := fmt.tprintf("%s %s", cmd, sub)

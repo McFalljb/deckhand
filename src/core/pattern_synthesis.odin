@@ -79,6 +79,9 @@ You have no tools. Respond with **one fenced ` + "`json`" + ` code block** match
 - Every skill MUST satisfy the static skill linter: valid kebab-case ` + "`name`" + `, non-empty ` + "`description`" + `,
   at least 2 numbered steps with backticked commands or verifiable checks, and an ` + "`## Error Recovery`" + ` section
   with concrete actions (no placeholders like "try again" or "retry").
+- Execution verification for skills: only propose a skill if at least 2 cited sessions share an observed exit-0 command
+  under ` + "`Observed Exit-0 Commands`" + `; every backticked shell command in your numbered steps MUST come from
+  ` + "`Observed Exit-0 Commands`" + ` in those cited sessions (never invent commands or copy untested prose commands).
 
 ` + "```json\n" + `{"lessons":[{"text":"Always run ./build.sh test with PATH=/usr/bin:$PATH on Nix hosts.","kind":"lesson","why":"Recurring build failure across sessions","cited_sessions":["sess_a","sess_b"],"quotes":["use PATH=/usr/bin:$PATH for build.sh","clang failed without /usr/bin on PATH"]}],"skills":[{"name":"fix-nix-clang-build","description":"Run Deckhand builds with Xcode clang ahead of Nix on PATH","body":"1. Run ` + "`PATH=/usr/bin:$PATH ./build.sh test`" + ` and verify exit 0.\n2. Run ` + "`./scripts/check-core-boundary.sh`" + ` and check exit 0.\n\n## Error Recovery\n- Linker mismatch: confirm ` + "`which clang`" + ` resolves to ` + "`/usr/bin/clang`" + ` before retrying.","evidence":"Repeated linker failure across sessions","why":"Prevents repeated build failures","cited_sessions":["sess_a","sess_b"],"quotes":["clang failed without /usr/bin on PATH","use PATH=/usr/bin:$PATH for build.sh"]}]}
 ` + "```\n"
@@ -126,7 +129,8 @@ Synth_Session_Digest :: struct {
 	user_corrections:      [dynamic]string,
 	fail_to_succeed:       [dynamic]string,
 	repeated_failing_cmds: [dynamic]string,
-	digest_text:           string, // <= SYNTH_SESSION_DIGEST_MAX_BYTES (2 KB)
+	exit0_cmds:            [dynamic]string, // bounded, redacted, normalized exit-0 shell command skeletons
+	digest_text:           string,          // <= SYNTH_SESSION_DIGEST_MAX_BYTES (2 KB)
 }
 
 Synth_Recurring_Correction :: struct {
@@ -211,6 +215,8 @@ synth_session_digest_free :: proc(d: ^Synth_Session_Digest, alloc := context.all
 	delete(d.fail_to_succeed)
 	for s in d.repeated_failing_cmds do delete(s, alloc)
 	delete(d.repeated_failing_cmds)
+	for s in d.exit0_cmds do delete(s, alloc)
+	delete(d.exit0_cmds)
 	delete(d.digest_text, alloc)
 }
 
@@ -248,12 +254,286 @@ synth_async_context_free :: proc(ctx: ^Synth_Async_Context) {
 	free(ctx, alloc)
 }
 
+// ---- execution-verified exit-0 shell command key helpers ----
+
+SYNTH_EXIT0_MAX_PER_SESSION :: 6
+
+@(private = "file")
+synth_is_shell_tool :: proc(tool_name: string) -> bool {
+	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
+	switch tn {
+	case "bash", "shell", "shell_command", "exec_command", "local_shell", "run_command", "container.exec":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+synth_codex_output_is_err :: proc(out_text: string) -> bool {
+	if out_text == "" do return false
+	if review_output_looks_error(out_text) do return true
+	low := strings.to_lower(out_text, context.temp_allocator)
+	rest := low
+	for {
+		idx := strings.index(rest, `"exit_code"`)
+		if idx < 0 do break
+		after := rest[idx + len(`"exit_code"`):]
+		rest = after
+		i := 0
+		for i < len(after) && (after[i] == ' ' || after[i] == ':' || after[i] == '\t') do i += 1
+		if i < len(after) && after[i] == '-' do i += 1
+		start := i
+		nonzero := false
+		for i < len(after) && after[i] >= '0' && after[i] <= '9' {
+			if after[i] != '0' do nonzero = true
+			i += 1
+		}
+		if i > start && nonzero do return true
+	}
+	return false
+}
+
+// Codex exec_command may return while a background session is still running ("Process running with
+// session ID ..."). Require explicit exit-0 confirmation and no running-session marker.
+@(private = "file")
+synth_codex_exec_output_is_exit0 :: proc(out_text: string) -> bool {
+	if out_text == "" || synth_codex_output_is_err(out_text) do return false
+	low := strings.to_lower(out_text, context.temp_allocator)
+	if strings.contains(low, "process running with session id") ||
+	   strings.contains(low, "still running") ||
+	   strings.contains(low, "running in background") {
+		return false
+	}
+	return strings.contains(low, "process exited with code 0") ||
+		strings.contains(low, "exit code: 0") ||
+		strings.contains(low, "exit code 0") ||
+		strings.contains(low, `"exit_code":0`) ||
+		strings.contains(low, `"exit_code": 0`)
+}
+
+@(private = "file")
+synth_extract_shell_cmd_from_obj :: proc(o: json.Object, alloc := context.temp_allocator) -> string {
+	for k in ([2]string{"command", "cmd"}) {
+		v, has := o[k]
+		if !has do continue
+		#partial switch x in v {
+		case json.String:
+			s := strings.trim_space(string(x))
+			if s != "" do return strings.clone(s, alloc)
+		case json.Array:
+			if len(x) >= 3 {
+				s0, ok0 := x[0].(json.String)
+				s1, ok1 := x[1].(json.String)
+				s2, ok2 := x[2].(json.String)
+				if ok0 && ok1 && ok2 {
+					b0 := strings.to_lower(filepath.base(string(s0)), context.temp_allocator)
+					f1 := strings.trim_space(string(s1))
+					if (b0 == "bash" || b0 == "sh" || b0 == "zsh") && (f1 == "-c" || f1 == "-lc" || f1 == "-cl") {
+						s := strings.trim_space(string(s2))
+						if s != "" do return strings.clone(s, alloc)
+					}
+				}
+			}
+			sb := strings.builder_make(context.temp_allocator)
+			for el in x {
+				es, ok := el.(json.String)
+				if !ok do continue
+				t := strings.trim_space(string(es))
+				if t == "" do continue
+				if strings.builder_len(sb) > 0 do strings.write_byte(&sb, ' ')
+				strings.write_string(&sb, t)
+			}
+			joined := strings.trim_space(strings.to_string(sb))
+			if joined != "" do return strings.clone(joined, alloc)
+		}
+	}
+	return ""
+}
+
+@(private = "file")
+synth_is_subcmd_tok :: proc(tok: string) -> bool {
+	if len(tok) < 2 || len(tok) > 24 do return false
+	if tok[0] < 'a' || tok[0] > 'z' do return false
+	for i in 1 ..< len(tok) {
+		c := tok[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// Shared command-key parser used for both exit-0 collection and skill step verification.
+// Returns canonical key (lowercased executable basename, plus immediate subcommand matching
+// ^[a-z][a-z0-9_-]{1,23}$ for subcommand CLIs), safe runnable display form (preserving clean
+// relative `./...` paths while stripping machine prefixes/args/flags), and `is_cmd`.
+// For subcommand CLIs without a valid subcommand (e.g. `git -C /repo diff`), returns key=""
+// so collection skips it and step verification rejects it (never allowing bare `git`).
+@(private = "package")
+synth_cmd_key :: proc(
+	part: string,
+	observed_keys: ^map[string]bool = nil,
+	alloc := context.temp_allocator,
+) -> (key: string, display: string, is_cmd: bool) {
+	s := strings.trim_space(part)
+	if strings.has_prefix(s, "$ ") do s = strings.trim_space(s[2:])
+	if s == "" || strings.has_prefix(s, "#") do return "", "", false
+
+	fields := strings.fields(s, context.temp_allocator)
+	fi := 0
+	for fi < len(fields) {
+		tok := fields[fi]
+		if tok == "env" && fi + 1 < len(fields) {
+			fi += 1
+			continue
+		}
+		eq := strings.index_byte(tok, '=')
+		if eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "./") && !strings.has_prefix(tok, "../") && !strings.has_prefix(tok, "/") {
+			fi += 1
+			continue
+		}
+		break
+	}
+	if fi >= len(fields) do return "", "", false
+
+	raw_exe := strings.trim_right(fields[fi], ";|&)")
+	if raw_exe == "" || strings.index_byte(raw_exe, '(') >= 0 do return "", "", false
+	raw_low := strings.to_lower(strings.trim_right(raw_exe, "/"), context.temp_allocator)
+	base := strings.to_lower(filepath.base(raw_low), context.temp_allocator)
+	if base == "" || base == "." || base == ".." do return "", "", false
+	switch base {
+	case "cd", "export", "unset", "set", "env", "true", "false":
+		return "", "", false
+	}
+	if !((base[0] >= 'a' && base[0] <= 'z') || (base[0] >= '0' && base[0] <= '9')) do return "", "", false
+	for i in 0 ..< len(base) {
+		c := base[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+			return "", "", false
+		}
+	}
+
+	disp_exe := base
+	if strings.has_prefix(raw_low, "./") && !strings.contains(raw_low, "..") && len(raw_low) <= 64 {
+		rel_ok := true
+		for i in 2 ..< len(raw_low) {
+			c := raw_low[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/') {
+				rel_ok = false
+				break
+			}
+		}
+		if rel_ok do disp_exe = raw_low
+	}
+
+	is_known := review_is_known_shell_cmd(raw_low) || review_is_known_shell_cmd(base)
+	is_sub := review_is_subcmd_cli(base) || review_is_subcmd_cli(raw_low) || base == "build.sh"
+
+	k := base
+	disp := disp_exe
+	if is_sub {
+		sub := ""
+		if fi + 1 < len(fields) {
+			tok := strings.trim_right(fields[fi + 1], ";|&)")
+			if synth_is_subcmd_tok(tok) {
+				sub = tok
+			}
+		}
+		if sub != "" {
+			k = fmt.tprintf("%s %s", base, sub)
+			disp = fmt.tprintf("%s %s", disp_exe, sub)
+		} else {
+			return "", "", is_known
+		}
+	}
+
+	// Treat a lowercase CLI binary followed by a -f / --flag arg (e.g. `terraform destroy -auto-approve`)
+	// as a command so unobserved third-party CLIs with flags fail closed during step verification.
+	has_flag_cli := false
+	if !is_known && fi + 1 < len(fields) && len(raw_exe) >= 2 && len(raw_exe) <= 32 && raw_exe[0] >= 'a' && raw_exe[0] <= 'z' {
+		bin_ok := true
+		for i in 1 ..< len(raw_exe) {
+			c := raw_exe[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+				bin_ok = false
+				break
+			}
+		}
+		if bin_ok {
+			for idx := fi + 1; idx < len(fields); idx += 1 {
+				ft := fields[idx]
+				if len(ft) >= 2 && ft[0] == '-' && ft != "--" && (ft[1] == '-' || (ft[1] >= 'a' && ft[1] <= 'z') || (ft[1] >= 'A' && ft[1] <= 'Z')) {
+					has_flag_cli = true
+					break
+				}
+			}
+		}
+	}
+
+	is_cmd = is_known || has_flag_cli || (observed_keys != nil && observed_keys^[k])
+	return strings.clone(k, alloc), strings.clone(disp, alloc), is_cmd
+}
+
+// Extracts guaranteed exit-0 command keys from a shell command that exited with status 0.
+// Reject-instead-of-parse: records ONLY single-line commands free of `|`, `;`, backticks,
+// substitutions (`$(`, `<(`, `>(`), heredocs (`<<`), and backgrounding `&` (allowing `&&`,
+// `>&`, `&>`, `<&`), splitting on `&&` and storing canonical runnable display forms
+// (deduplicated by basename key, with zero arguments or flags).
+@(private = "file")
+synth_collect_exit0_from_raw_cmd :: proc(d: ^Synth_Session_Digest, raw_cmd: string, alloc: runtime.Allocator) {
+	s := strings.trim_space(raw_cmd)
+	if s == "" || len(d.exit0_cmds) >= SYNTH_EXIT0_MAX_PER_SESSION do return
+
+	for i := 0; i < len(s); i += 1 {
+		ch := s[i]
+		if ch == '\n' || ch == '\r' || ch == '|' || ch == ';' || ch == '`' {
+			return
+		}
+		if (ch == '$' || ch == '<' || ch == '>') && i + 1 < len(s) && s[i + 1] == '(' {
+			return
+		}
+		if ch == '<' && i + 1 < len(s) && s[i + 1] == '<' {
+			return
+		}
+		if ch == '&' {
+			if i + 1 < len(s) && s[i + 1] == '&' {
+				i += 1
+				continue
+			}
+			is_redir := (i > 0 && (s[i - 1] == '>' || s[i - 1] == '<')) || (i + 1 < len(s) && s[i + 1] == '>')
+			if !is_redir do return
+		}
+	}
+
+	for part in strings.split(s, "&&", context.temp_allocator) {
+		if len(d.exit0_cmds) >= SYNTH_EXIT0_MAX_PER_SESSION do break
+		key, disp, _ := synth_cmd_key(part, nil, context.temp_allocator)
+		if key == "" || disp == "" do continue
+		found_idx := -1
+		for ex, i in d.exit0_cmds {
+			ex_key, _, _ := synth_cmd_key(ex, nil, context.temp_allocator)
+			if ex_key == key {
+				found_idx = i
+				break
+			}
+		}
+		if found_idx >= 0 {
+			if strings.has_prefix(disp, "./") && !strings.has_prefix(d.exit0_cmds[found_idx], "./") {
+				delete(d.exit0_cmds[found_idx], alloc)
+				d.exit0_cmds[found_idx] = strings.clone(disp, alloc)
+			}
+			continue
+		}
+		append(&d.exit0_cmds, strings.clone(disp, alloc))
+	}
+}
+
 // ---- tail-only bounded session digest builder (worker-safe, zero FTS5 queries) ----
 
 // Reads at most 64 KB header + 1 MB tail of a single transcript via Review_Digest_Env
 // containment (O_NOFOLLOW, known_transcript_roots, cred_ids, redact_secrets) and builds a
 // bounded <= 2 KB Synth_Session_Digest with User Corrections/Preferences, Repeated Failing
-// Commands, and Fail-to-Succeed Patterns. Zero FTS5 queries!
+// Commands, Fail-to-Succeed Patterns, and Observed Exit-0 Commands. Zero FTS5 queries!
 synth_build_session_digest_with_env :: proc(
 	session_label, title, harness_hint, project_root, model, transcript_path: string,
 	date_ts: i64,
@@ -283,10 +563,16 @@ synth_build_session_digest_with_env :: proc(
 	d.user_corrections = make([dynamic]string, 0, SYNTH_DIGEST_MAX_PER_CAT, allocator)
 	d.fail_to_succeed = make([dynamic]string, 0, SYNTH_DIGEST_MAX_PER_CAT, allocator)
 	d.repeated_failing_cmds = make([dynamic]string, 0, SYNTH_DIGEST_MAX_PER_CAT, allocator)
+	d.exit0_cmds = make([dynamic]string, 0, SYNTH_EXIT0_MAX_PER_SESSION, allocator)
 
-	// Per-session tool tracking for fail-to-succeed and repeated failing commands.
-	pending_cmds := make(map[string]string, 32, context.temp_allocator) // call_id -> cmd_key
-	failed_cmds := make(map[string]int, 32, context.temp_allocator)     // cmd_key -> fail_count
+	// Per-session tool tracking for fail-to-succeed, repeated failing commands, and exit-0 shell commands.
+	Pending_Shell_Cmd :: struct {
+		cmd:             string,
+		is_exec_command: bool,
+	}
+	pending_cmds := make(map[string]string, 32, context.temp_allocator)                  // call_id -> cmd_key
+	pending_shell_cmds := make(map[string]Pending_Shell_Cmd, 32, context.temp_allocator) // call_id -> raw shell cmd
+	failed_cmds := make(map[string]int, 32, context.temp_allocator)                      // cmd_key -> fail_count
 	failed_order := make([dynamic]string, 0, 16, context.temp_allocator)
 
 	handle_user_text :: proc(d: ^Synth_Session_Digest, txt: string, alloc: runtime.Allocator) {
@@ -391,10 +677,29 @@ synth_build_session_digest_with_env :: proc(
 							rtxt := ""
 							if rs, rsok := bo["content"].(json.String); rsok {
 								rtxt = string(rs)
+							} else if carr, cok := bo["content"].(json.Array); cok {
+								for cblk in carr {
+									cbo, cbok := cblk.(json.Object)
+									if !cbok do continue
+									if ts, tsok := cbo["text"].(json.String); tsok && len(rtxt) == 0 {
+										rtxt = string(ts)
+									}
+								}
 							}
 							if !is_err && rtxt != "" && review_output_looks_error(rtxt) do is_err = true
 							if ck, found := pending_cmds[string(tid)]; found {
 								handle_tool_result(&d, ck, rtxt, is_err, &failed_cmds, &failed_order, allocator)
+							}
+							is_bg_res := rtxt != "" && strings.contains(strings.to_lower(rtxt, context.temp_allocator), "running in background")
+							if tur, tok := o["toolUseResult"].(json.Object); tok {
+								if bid, bok := tur["backgroundTaskId"].(json.String); bok && strings.trim_space(string(bid)) != "" {
+									is_bg_res = true
+								}
+							}
+							if !is_err && !is_bg_res {
+								if sh, sh_ok := pending_shell_cmds[string(tid)]; sh_ok {
+									synth_collect_exit0_from_raw_cmd(&d, sh.cmd, allocator)
+								}
 							}
 						}
 					}
@@ -409,11 +714,23 @@ synth_build_session_digest_with_env :: proc(
 							tid, _ := bo["id"].(json.String)
 							tname, _ := bo["name"].(json.String)
 							arg_s := ""
+							shell_s := ""
 							if inp, iok := bo["input"].(json.Object); iok {
 								arg_s = review_extract_cmd_from_obj(inp)
+								is_bg := false
+								if bg, bg_ok := inp["run_in_background"].(json.Boolean); bg_ok && bool(bg) {
+									is_bg = true
+								}
+								if !is_bg && synth_is_shell_tool(string(tname)) {
+									shell_s = synth_extract_shell_cmd_from_obj(inp, context.temp_allocator)
+								}
 							}
 							if tid != "" {
-								pending_cmds[strings.clone(string(tid), context.temp_allocator)] = review_tool_cmd_key(string(tname), arg_s, context.temp_allocator)
+								id_key := strings.clone(string(tid), context.temp_allocator)
+								pending_cmds[id_key] = review_tool_cmd_key(string(tname), arg_s, context.temp_allocator)
+								if shell_s != "" {
+									pending_shell_cmds[id_key] = Pending_Shell_Cmd{cmd = shell_s}
+								}
 							}
 						}
 					}
@@ -450,13 +767,26 @@ synth_build_session_digest_with_env :: proc(
 							tid, _ := bo["id"].(json.String)
 							tname, _ := bo["name"].(json.String)
 							arg_s := ""
-							if args_o, aok2 := bo["arguments"].(json.Object); aok2 {
-								arg_s = review_extract_cmd_from_obj(args_o)
-							} else if inp, iok := bo["input"].(json.Object); iok {
-								arg_s = review_extract_cmd_from_obj(inp)
+							shell_s := ""
+							args_obj, has_args_obj := bo["arguments"].(json.Object)
+							if !has_args_obj {
+								args_obj, has_args_obj = bo["input"].(json.Object)
+							}
+							if has_args_obj {
+								arg_s = review_extract_cmd_from_obj(args_obj)
+								is_bg := false
+								if bg, bg_ok := args_obj["run_in_background"].(json.Boolean); bg_ok && bool(bg) do is_bg = true
+								if bg, bg_ok := args_obj["background"].(json.Boolean); bg_ok && bool(bg) do is_bg = true
+								if !is_bg && synth_is_shell_tool(string(tname)) {
+									shell_s = synth_extract_shell_cmd_from_obj(args_obj, context.temp_allocator)
+								}
 							}
 							if tid != "" {
-								pending_cmds[strings.clone(string(tid), context.temp_allocator)] = review_tool_cmd_key(string(tname), arg_s, context.temp_allocator)
+								id_key := strings.clone(string(tid), context.temp_allocator)
+								pending_cmds[id_key] = review_tool_cmd_key(string(tname), arg_s, context.temp_allocator)
+								if shell_s != "" {
+									pending_shell_cmds[id_key] = Pending_Shell_Cmd{cmd = shell_s}
+								}
 							}
 						}
 					}
@@ -468,6 +798,14 @@ synth_build_session_digest_with_env :: proc(
 				}
 				is_err := false
 				if eb, eok := msg["isError"].(json.Boolean); eok do is_err = bool(eb)
+				if det, dok := msg["details"].(json.Object); dok {
+					#partial switch ec in det["exitCode"] {
+					case json.Integer:
+						if ec != 0 do is_err = true
+					case json.Float:
+						if ec != 0 do is_err = true
+					}
+				}
 				rtxt := ""
 				if rs, rsok := msg["content"].(json.String); rsok {
 					rtxt = string(rs)
@@ -488,6 +826,11 @@ synth_build_session_digest_with_env :: proc(
 					}
 				}
 				handle_tool_result(&d, ck, rtxt, is_err, &failed_cmds, &failed_order, allocator)
+				if !is_err {
+					if sh, sh_ok := pending_shell_cmds[string(tid)]; sh_ok {
+						synth_collect_exit0_from_raw_cmd(&d, sh.cmd, allocator)
+					}
+				}
 			}
 
 		case "codex":
@@ -509,24 +852,45 @@ synth_build_session_digest_with_env :: proc(
 						}
 					}
 				}
-			case "function_call":
+			case "function_call", "custom_tool_call":
 				cid, _ := payload["call_id"].(json.String)
 				tname, _ := payload["name"].(json.String)
 				arg_s := ""
-				if as, aok := payload["arguments"].(json.String); aok {
+				shell_s := ""
+				raw_arg_val := payload["arguments"]
+				if raw_arg_val == nil do raw_arg_val = payload["input"]
+				if as, aok := raw_arg_val.(json.String); aok {
 					if ao, aok2 := memory_parse_jsonl_object(string(as), context.temp_allocator); aok2 {
 						arg_s = review_extract_cmd_from_obj(ao)
+						if synth_is_shell_tool(string(tname)) {
+							shell_s = synth_extract_shell_cmd_from_obj(ao, context.temp_allocator)
+						}
+					} else if synth_is_shell_tool(string(tname)) {
+						shell_s = strings.trim_space(string(as))
+						arg_s = shell_s
 					}
 				}
 				if cid != "" {
-					pending_cmds[strings.clone(string(cid), context.temp_allocator)] = review_tool_cmd_key(string(tname), arg_s, context.temp_allocator)
+					id_key := strings.clone(string(cid), context.temp_allocator)
+					pending_cmds[id_key] = review_tool_cmd_key(string(tname), arg_s, context.temp_allocator)
+					if shell_s != "" {
+						pending_shell_cmds[id_key] = Pending_Shell_Cmd{
+							cmd             = shell_s,
+							is_exec_command = strings.equal_fold(strings.trim_space(string(tname)), "exec_command"),
+						}
+					}
 				}
-			case "function_call_output":
+			case "function_call_output", "custom_tool_call_output":
 				cid, _ := payload["call_id"].(json.String)
 				out_s, _ := payload["output"].(json.String)
-				is_err := review_output_looks_error(string(out_s))
+				is_err := synth_codex_output_is_err(string(out_s))
 				if ck, found := pending_cmds[string(cid)]; found {
 					handle_tool_result(&d, ck, string(out_s), is_err, &failed_cmds, &failed_order, allocator)
+				}
+				if !is_err && synth_codex_exec_output_is_exit0(string(out_s)) {
+					if sh, sh_ok := pending_shell_cmds[string(cid)]; sh_ok {
+						synth_collect_exit0_from_raw_cmd(&d, sh.cmd, allocator)
+					}
 				}
 			}
 		}
@@ -547,7 +911,18 @@ synth_build_session_digest_with_env :: proc(
 		}
 	}
 
-	// Format bounded <= 2 KB digest text.
+	// Format bounded <= 2 KB digest text, reserving space so compact Observed Exit-0 Commands
+	// is never silently dropped by verbose earlier sections.
+	exit0_sec := ""
+	if len(d.exit0_cmds) > 0 {
+		eb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&eb, "#### Observed Exit-0 Commands\n")
+		for cmd in d.exit0_cmds {
+			fmt.sbprintf(&eb, "- `%s`\n", cmd)
+		}
+		exit0_sec = cut_utf8(strings.to_string(eb), 512)
+	}
+
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "### Session %s (%s)\n", d.session_label, d.harness)
 	if d.title != "" {
@@ -564,8 +939,28 @@ synth_build_session_digest_with_env :: proc(
 	write_sec(&b, "Repeated Failing Commands", d.repeated_failing_cmds[:])
 	write_sec(&b, "Fail-to-Succeed Patterns", d.fail_to_succeed[:])
 
-	digest_str := cut_utf8(strings.to_string(b), SYNTH_SESSION_DIGEST_MAX_BYTES)
-	d.digest_text = strings.clone(digest_str, allocator)
+	main_body := strings.to_string(b)
+	if exit0_sec != "" {
+		max_main := SYNTH_SESSION_DIGEST_MAX_BYTES - len(exit0_sec)
+		if max_main < 0 do max_main = 0
+		if len(main_body) > max_main {
+			main_body = cut_utf8(main_body, max_main)
+			if nl := strings.last_index_byte(main_body, '\n'); nl >= 0 {
+				main_body = main_body[:nl + 1]
+			}
+		}
+		fb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&fb, main_body)
+		if len(main_body) > 0 && !strings.has_suffix(main_body, "\n") {
+			strings.write_byte(&fb, '\n')
+		}
+		strings.write_string(&fb, exit0_sec)
+		digest_str := cut_utf8(strings.to_string(fb), SYNTH_SESSION_DIGEST_MAX_BYTES)
+		d.digest_text = strings.clone(digest_str, allocator)
+	} else {
+		digest_str := cut_utf8(main_body, SYNTH_SESSION_DIGEST_MAX_BYTES)
+		d.digest_text = strings.clone(digest_str, allocator)
+	}
 	return d, ""
 }
 
@@ -724,6 +1119,7 @@ synth_verify_grounding :: proc(
 	quotes: []string,
 	digests: []Synth_Session_Digest,
 	proposal_text: string,
+	include_exit0 := false,
 ) -> (ok: bool, matched_sessions: int, reason: string) {
 	if len(digests) < 2 {
 		return false, 0, "fewer than 2 sampled session digests available"
@@ -816,7 +1212,8 @@ synth_verify_grounding :: proc(
 		for qs in qspecs {
 			if quote_matches_items(qs, d.user_corrections[:]) ||
 			   quote_matches_items(qs, d.repeated_failing_cmds[:]) ||
-			   quote_matches_items(qs, d.fail_to_succeed[:]) {
+			   quote_matches_items(qs, d.fail_to_succeed[:]) ||
+			   (include_exit0 && quote_matches_items(qs, d.exit0_cmds[:])) {
 				sess_matched = true
 				for tok in qs.tokens {
 					append(&matched_quote_tokens, tok)
@@ -838,6 +1235,321 @@ synth_verify_grounding :: proc(
 		return false, matched_sessions, "proposal text does not share >= 2 meaningful tokens with matched quotes"
 	}
 	return true, matched_sessions, ""
+}
+
+// ---- Step 2: Execution-Verified Skill Command Grounding (pure) ----
+
+@(private = "package")
+Synth_Skill_Verify_Result :: struct {
+	ok:                  bool,
+	reason:              string,
+	exit0_session_count: int,
+	shared_skeletons:    [dynamic]string,
+	evidence_summary:    string,
+}
+
+// Verifies execution-verified skill synthesis invariants on numbered steps (outside ## Error Recovery /
+// ## Troubleshooting) and shell fences inside numbered steps. Whole-body preamble & Error Recovery
+// text grounding is enforced alongside this via review_skill_commands_grounded in synth_stage_skill_proposal.
+@(private = "package")
+synth_verify_skill_execution_grounding :: proc(
+	cited_sessions: []string,
+	skill_body: string,
+	digests: []Synth_Session_Digest,
+	allocator := context.temp_allocator,
+) -> Synth_Skill_Verify_Result {
+	res: Synth_Skill_Verify_Result
+	res.shared_skeletons = make([dynamic]string, 0, 4, allocator)
+
+	if len(digests) < 2 {
+		res.reason = "fewer than 2 sampled session digests available"
+		return res
+	}
+
+	digest_by_label := make(map[string]int, len(digests), context.temp_allocator)
+	for d, i in digests {
+		lbl := strings.trim_space(d.session_label)
+		if lbl != "" do digest_by_label[lbl] = i
+	}
+
+	valid_cited := make([dynamic]int, 0, len(cited_sessions), context.temp_allocator)
+	seen_cited := make(map[string]bool, len(cited_sessions), context.temp_allocator)
+	for raw_sid in cited_sessions {
+		sid := strings.trim_space(raw_sid)
+		if sid == "" || seen_cited[sid] do continue
+		idx, found := digest_by_label[sid]
+		if !found {
+			res.reason = "fabricated or unknown cited session label"
+			return res
+		}
+		seen_cited[sid] = true
+		append(&valid_cited, idx)
+	}
+	if len(valid_cited) < 2 {
+		res.reason = "skill must cite at least 2 distinct sampled sessions"
+		return res
+	}
+
+	allow := make(map[string]int, 16, context.temp_allocator)
+	observed_keys := make(map[string]bool, 16, context.temp_allocator)
+	sessions_with_exit0 := 0
+	for didx in valid_cited {
+		d := digests[didx]
+		seen_in_sess := make(map[string]bool, len(d.exit0_cmds), context.temp_allocator)
+		for raw_cmd in d.exit0_cmds {
+			key, _, _ := synth_cmd_key(raw_cmd, nil, context.temp_allocator)
+			if key == "" || seen_in_sess[key] do continue
+			seen_in_sess[key] = true
+			allow[key] = allow[key] + 1
+			observed_keys[key] = true
+		}
+		if len(seen_in_sess) > 0 do sessions_with_exit0 += 1
+	}
+	res.exit0_session_count = sessions_with_exit0
+	if sessions_with_exit0 < 2 {
+		res.reason = "skill requires at least 2 cited sessions with observed exit-0 commands"
+		return res
+	}
+
+	for k, cnt in allow {
+		if cnt >= 2 do append(&res.shared_skeletons, strings.clone(k, allocator))
+	}
+	if len(res.shared_skeletons) == 0 {
+		res.reason = "skill requires at least 1 shared normalized exit-0 command key across >= 2 cited sessions"
+		return res
+	}
+	slice.sort(res.shared_skeletons[:])
+
+	is_safe_inline_json_or_paren :: proc(p: string) -> bool {
+		if len(p) < 2 do return false
+		if p[0] == '{' {
+			if p[len(p) - 1] != '}' do return false
+			inner := strings.trim_space(p[1 : len(p) - 1])
+			if inner == "" do return true
+			return inner[0] == '"' && strings.contains(inner, ":")
+		}
+		if p[0] == '(' {
+			if p[len(p) - 1] != ')' do return false
+			inner := p[1 : len(p) - 1]
+			if inner == "" || strings.index_any(inner, " \t\r\n/") >= 0 do return false
+			return !review_is_known_shell_cmd(strings.to_lower(inner, context.temp_allocator))
+		}
+		return false
+	}
+
+	part_is_evasion_wrapper :: proc(raw_part: string, in_fence: bool) -> bool {
+		p := strings.trim_space(raw_part)
+		if strings.has_prefix(p, "$ ") do p = strings.trim_space(p[2:])
+		if p == "" || strings.has_prefix(p, "#") do return false
+
+		check_toks := [2]string{p, ""}
+		fields := strings.fields(p, context.temp_allocator)
+		fi := 0
+		for fi < len(fields) {
+			tok := fields[fi]
+			if tok == "env" && fi + 1 < len(fields) { fi += 1; continue }
+			eq := strings.index_byte(tok, '=')
+			if eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "./") && !strings.has_prefix(tok, "../") && !strings.has_prefix(tok, "/") {
+				fi += 1
+				continue
+			}
+			break
+		}
+		if fi > 0 && fi < len(fields) {
+			check_toks[1] = strings.trim_space(strings.join(fields[fi:], " ", context.temp_allocator))
+		}
+
+		for cand in check_toks {
+			if cand == "" do continue
+			c0 := cand[0]
+			if in_fence {
+				if c0 == '(' || c0 == '{' || c0 == '\\' || c0 == '!' || c0 == '"' || c0 == '\'' {
+					return true
+				}
+			} else {
+				if c0 == '(' || c0 == '{' {
+					if !is_safe_inline_json_or_paren(cand) do return true
+				} else if c0 == '\\' || c0 == '!' || c0 == '"' || c0 == '\'' {
+					if strings.index_any(cand, " \t") >= 0 do return true
+				}
+			}
+		}
+		return false
+	}
+
+	check_step_span :: proc(
+		raw_span: string,
+		in_fence: bool,
+		allow: ^map[string]int,
+		observed_keys: ^map[string]bool,
+		saw_step_cmd: ^bool,
+		saw_shared_step_cmd: ^bool,
+	) -> (ok: bool, bad_cmd: string) {
+		trimmed := strings.trim_space(raw_span)
+		if trimmed == "" do return true, ""
+		if strings.contains(trimmed, "$(") || strings.contains(trimmed, "<<") || strings.contains(trimmed, "`") {
+			return false, trimmed
+		}
+		rest := trimmed
+		for len(rest) > 0 {
+			cut := -1
+			skip := 1
+			for i := 0; i < len(rest); i += 1 {
+				ch := rest[i]
+				if ch == ';' {
+					cut = i; skip = 1; break
+				}
+				if ch == '|' {
+					cut = i
+					skip = (i + 1 < len(rest) && rest[i + 1] == '|') ? 2 : 1
+					break
+				}
+				if ch == '&' {
+					if i + 1 < len(rest) && rest[i + 1] == '&' {
+						cut = i; skip = 2; break
+					}
+					is_redir := (i > 0 && (rest[i - 1] == '>' || rest[i - 1] == '<')) || (i + 1 < len(rest) && rest[i + 1] == '>')
+					if !is_redir {
+						cut = i; skip = 1; break
+					}
+				}
+			}
+			part := cut < 0 ? rest : rest[:cut]
+			if part_is_evasion_wrapper(part, in_fence) {
+				return false, strings.trim_space(part)
+			}
+			key, _, is_cmd := synth_cmd_key(part, observed_keys, context.temp_allocator)
+			if is_cmd {
+				cnt := allow^[key]
+				if cnt == 0 {
+					return false, key != "" ? key : strings.trim_space(part)
+				}
+				saw_step_cmd^ = true
+				if cnt >= 2 do saw_shared_step_cmd^ = true
+			}
+			if cut < 0 do break
+			rest = rest[cut + skip:]
+		}
+		return true, ""
+	}
+
+	is_shell_fence_lang :: proc(lang: string) -> bool {
+		switch strings.to_lower(strings.trim_space(lang), context.temp_allocator) {
+		case "", "sh", "bash", "zsh", "shell", "console":
+			return true
+		}
+		return false
+	}
+
+	saw_step_cmd := false
+	saw_shared_step_cmd := false
+	in_numbered_step := false
+	in_recovery := false
+	in_fence := false
+	fence_marker := ""
+	fence_is_shell := false
+
+	for raw_line in strings.split_lines(skill_body, context.temp_allocator) {
+		t := strings.trim_space(raw_line)
+		if !in_fence && (strings.has_prefix(t, "```") || strings.has_prefix(t, "~~~")) {
+			in_fence = true
+			fence_marker = t[:3]
+			fence_is_shell = is_shell_fence_lang(t[3:])
+			continue
+		}
+		if in_fence {
+			if strings.has_prefix(t, fence_marker) {
+				in_fence = false
+				fence_marker = ""
+				fence_is_shell = false
+				continue
+			}
+			if fence_is_shell && in_numbered_step && !in_recovery {
+				if cok, bad := check_step_span(t, true, &allow, &observed_keys, &saw_step_cmd, &saw_shared_step_cmd); !cok {
+					res.reason = fmt.aprintf("command %q is not grounded in cited sessions' exit-0 allowlist", bad, allocator = allocator)
+					return res
+				}
+			}
+			continue
+		}
+		if strings.has_prefix(t, "#") {
+			in_numbered_step = false
+			low_h := strings.to_lower(strings.trim_left(t, "# \t"), context.temp_allocator)
+			in_recovery = strings.has_prefix(low_h, "error recovery") ||
+				strings.has_prefix(low_h, "troubleshooting") ||
+				strings.has_prefix(low_h, "error-recovery")
+			continue
+		}
+		if in_recovery do continue
+		if _, _, is_step := skill_line_numbered_step(raw_line); is_step {
+			in_numbered_step = true
+		}
+		if !in_numbered_step do continue
+
+		i := 0
+		for i < len(raw_line) {
+			if raw_line[i] != '`' { i += 1; continue }
+			open_end := i
+			for open_end < len(raw_line) && raw_line[open_end] == '`' do open_end += 1
+			ticks := open_end - i
+			close_start := -1
+			for j := open_end; j < len(raw_line); {
+				if raw_line[j] == '`' {
+					run_end := j
+					for run_end < len(raw_line) && raw_line[run_end] == '`' do run_end += 1
+					if run_end - j == ticks { close_start = j; break }
+					j = run_end
+					continue
+				}
+				j += 1
+			}
+			if close_start < 0 { i = open_end; continue }
+			if cok, bad := check_step_span(raw_line[open_end:close_start], false, &allow, &observed_keys, &saw_step_cmd, &saw_shared_step_cmd); !cok {
+				res.reason = fmt.aprintf("command %q is not grounded in cited sessions' exit-0 allowlist", bad, allocator = allocator)
+				return res
+			}
+			i = close_start + ticks
+		}
+	}
+
+	if !saw_step_cmd {
+		res.reason = "skill numbered steps must include at least one grounded exit-0 shell command"
+		return res
+	}
+	if !saw_shared_step_cmd {
+		res.reason = "skill numbered steps must include at least one shared exit-0 command key observed across >= 2 cited sessions"
+		return res
+	}
+
+	show_n := min(len(res.shared_skeletons), 3)
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, "Verified exit-0 across %d sessions: ", sessions_with_exit0)
+	for i in 0 ..< show_n {
+		if i > 0 do strings.write_string(&sb, ", ")
+		strings.write_string(&sb, res.shared_skeletons[i])
+	}
+	res.evidence_summary = strings.clone(cut_utf8(strings.to_string(sb), 220), allocator)
+	res.ok = true
+	return res
+}
+
+@(private = "file")
+synth_combine_skill_evidence :: proc(raw_ev, verified_summary: string, alloc := context.temp_allocator) -> string {
+	ev := redact_secrets(memory_clean_single_line(raw_ev))
+	vs := redact_secrets(memory_clean_single_line(verified_summary))
+	if vs == "" do return strings.clone(cut_utf8(ev, SKILL_EVIDENCE_MAX), alloc)
+	if ev == "" do return strings.clone(cut_utf8(vs, SKILL_EVIDENCE_MAX), alloc)
+	if strings.contains(ev, vs) do return strings.clone(cut_utf8(ev, SKILL_EVIDENCE_MAX), alloc)
+
+	// Always preserve the deterministic verified trajectory basis in full.
+	max_ev := SKILL_EVIDENCE_MAX - len(vs) - 3
+	if max_ev <= 0 {
+		return strings.clone(cut_utf8(vs, SKILL_EVIDENCE_MAX), alloc)
+	}
+	if len(ev) > max_ev {
+		ev = cut_utf8(ev, max_ev)
+	}
+	return fmt.aprintf("%s | %s", ev, vs, allocator = alloc)
 }
 
 // ---- Step 2 LLM JSON parser ----
@@ -992,6 +1704,7 @@ synth_stage_skill_proposal :: proc(
 	session_labels: []string,
 	allocator := context.temp_allocator,
 	digests_text := "",
+	digests: []Synth_Session_Digest = nil,
 ) -> (staged_id: string, already_pending: bool, ok: bool, reason: string) {
 	name := strings.trim_space(sname)
 	desc := redact_secrets(memory_clean_single_line(sdesc))
@@ -999,6 +1712,13 @@ synth_stage_skill_proposal :: proc(
 	ev := redact_secrets(memory_clean_single_line(sev))
 	if name == "" || desc == "" || body == "" {
 		return "", false, false, "skill name, description, and body are required"
+	}
+	if len(digests) > 0 {
+		ev_res := synth_verify_skill_execution_grounding(session_labels, body, digests, context.temp_allocator)
+		if !ev_res.ok {
+			return "", false, false, ev_res.reason
+		}
+		ev = synth_combine_skill_evidence(ev, ev_res.evidence_summary, context.temp_allocator)
 	}
 	if digests_text != "" && !review_skill_commands_grounded(body, digests_text) {
 		return "", false, false, "skill commands not grounded in session digests"
@@ -1398,7 +2118,7 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 			for item in payload.skills {
 				if skills_staged >= SYNTH_MAX_SKILLS do break
 				skill_prop_text := fmt.tprintf("%s %s %s", item.name, item.description, item.body)
-				gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], skill_prop_text)
+				gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], skill_prop_text, include_exit0 = true)
 				if !gok do continue
 				pid, already, sok, _ := synth_stage_skill_proposal(
 					ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
@@ -1406,6 +2126,7 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 					matched_n, item.cited_sessions[:],
 					context.temp_allocator,
 					digests_text = combined_digests,
+					digests = ctx.digests[:],
 				)
 				if sok && pid != "" {
 					if !already do append(&staged_ids, pid)

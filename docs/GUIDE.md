@@ -2277,7 +2277,11 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   (`<data_dir>/metrics/review-quality.json`, tracking `memory` and `skill` proposals only and
   excluding model-free `policy` loop-breakers) reaches 75% over at least 8 decided proposals
   (resetting cleanly when you approve a proposal or click **Resume Learning**, and surfacing the
-  7-day Inbox dismissal rate in **History & Safety** while paused). In production, `review_run` and automatic idle/close triggers
+  7-day Inbox dismissal rate in **History & Safety** while paused). When `review_run` or
+  `review_digest` is called without `session_id` or `transcript_path` (for example via **Review now**
+  or **Review last session now** in Atlas), it automatically targets the most recent eligible open or
+  recently closed local session (excluding Home and Chats by default), or skips cleanly if none has a
+  transcript. In production, `review_run` and automatic idle/close triggers
   dispatch an asynchronous, single-concurrency `pi --no-session --print --no-tools --no-mcp --exclude-tools mcp__*`
   runner (no tools, no extensions, no socket credentials) with a bounded, data-fenced Deckhand-owned
   inventory (`USER.md`/`MEMORY.md` capacity headers and redacted `^id` one-liners plus existing skill

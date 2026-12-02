@@ -3470,3 +3470,111 @@ review_human_lessons_scope_guards_harvest_taint_per_entry_undo_and_queue_evictio
 	testing.expect_value(t, review_pending_queue[REVIEW_PENDING_QUEUE_CAP - 1].session_id, fmt.tprintf("q-sess-%d", REVIEW_PENDING_QUEUE_CAP - 1))
 	review_pending_clear()
 }
+
+@(test)
+review_run_empty_target_picks_most_recent_eligible_session_or_skips :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+	defer delete(state.open_sessions)
+
+	claude_proj := fmt.tprintf("%s/projects/p", env.claude_dir)
+	_ = os.make_directory_all(claude_proj)
+
+	old_home := review_home_dir_override
+	home_dir := fmt.tprintf("%s/DeckhandHome", env.root)
+	_ = os.make_directory_all(home_dir)
+	review_home_dir_override = home_dir
+	defer review_home_dir_override = old_home
+
+	ui := Caller{kind = .UI}
+
+	// 1. With no eligible open or closed sessions (only a Home session), Review_Run{} skips cleanly
+	//    on the production async path without launching an empty job.
+	home_tr := fmt.tprintf("%s/home.jsonl", claude_proj)
+	_ = os.write_entire_file(home_tr, transmute([]u8)string(`{"type":"user","message":{"role":"user","content":"Always use rg instead of grep."}}` + "\n"))
+	append(&state.open_sessions, Open_Session{id = 9501, home = true, cwd = home_dir})
+	review_session_record_activity(9501, "pi", home_dir, home_tr, 2, 1, now = time.Time{_nsec = 5_000_000_000})
+
+	review_launch_hook = review_jobs_launch_spec
+	r_empty, _ := review_run_apply(Review_Run{}, ui)
+	testing.expectf(t, r_empty.ok, "empty Review_Run with no eligible session should return ok+skipped: %s", r_empty.error)
+	testing.expect(t, strings.contains(r_empty.data, `"skipped":true`), r_empty.data)
+	testing.expect(t, strings.contains(r_empty.data, `"launched":false`), r_empty.data)
+	testing.expect(t, strings.contains(r_empty.data, "no eligible recent session"), r_empty.data)
+
+	// 2. Add two eligible sessions (older + newer) plus an excluded chats session with an even newer ts.
+	proj_old := fmt.tprintf("%s/repo-old", env.root)
+	proj_new := fmt.tprintf("%s/repo-new", env.root)
+	proj_chats := fmt.tprintf("%s/chats", env.notes_dir)
+	_ = os.make_directory_all(proj_old)
+	_ = os.make_directory_all(proj_new)
+	_ = os.make_directory_all(proj_chats)
+
+	tr_old := fmt.tprintf("%s/old.jsonl", claude_proj)
+	tr_new := fmt.tprintf("%s/new.jsonl", claude_proj)
+	tr_chats := fmt.tprintf("%s/chats.jsonl", claude_proj)
+	_ = os.write_entire_file(tr_old, transmute([]u8)string(`{"type":"user","message":{"role":"user","content":"No, always run make test for repo-old."}}` + "\n"))
+	_ = os.write_entire_file(tr_new, transmute([]u8)string(`{"type":"user","message":{"role":"user","content":"No, always run ./build.sh test for repo-new."}}` + "\n"))
+	_ = os.write_entire_file(tr_chats, transmute([]u8)string(`{"type":"user","message":{"role":"user","content":"No, never do that in chats."}}` + "\n"))
+
+	now_ns := time.now()._nsec
+	t_stale := time.Time{_nsec = now_ns - 600_000_000_000}
+	t_old := time.Time{_nsec = now_ns - 300_000_000_000}
+	t_new := time.Time{_nsec = now_ns - 60_000_000_000}
+	t_chats := time.Time{_nsec = now_ns - 30_000_000_000}
+	t_closed_new := time.Time{_nsec = now_ns - 10_000_000_000}
+	_ = os.chtimes(tr_old, t_old, t_old)
+	_ = os.chtimes(tr_new, t_new, t_new)
+	_ = os.chtimes(tr_chats, t_chats, t_chats)
+
+	append(&state.open_sessions, Open_Session{id = 9502, agent = .Claude, cwd = proj_old})
+	append(&state.open_sessions, Open_Session{id = 9503, agent = .Claude, cwd = proj_new})
+	append(&state.open_sessions, Open_Session{id = 9504, agent = .Claude, cwd = proj_chats})
+	review_session_record_activity(9502, "claude", proj_old, tr_old, 2, 1, now = t_old)
+	review_session_record_activity(9503, "claude", proj_new, tr_new, 2, 1, now = t_new)
+	review_session_record_activity(9504, "claude", proj_chats, tr_chats, 2, 1, now = t_chats)
+
+	// dry_run=true exercises review_resolve_session_target + digest building synchronously.
+	r_pick, _ := review_run_apply(Review_Run{dry_run = true}, ui)
+	testing.expectf(t, r_pick.ok, "Review_Run{} with eligible sessions failed: %s", r_pick.error)
+	testing.expect(t, strings.contains(r_pick.data, `"skipped":false`), r_pick.data)
+	testing.expect(t, strings.contains(r_pick.data, "./build.sh test for repo-new"), r_pick.data)
+	testing.expect(t, !strings.contains(r_pick.data, "repo-old"), r_pick.data)
+	testing.expect(t, !strings.contains(r_pick.data, "in chats"), r_pick.data)
+
+	// 3. Closing a stale idle session whose last activity is older than the active open session
+	//    must NOT beat the newer open session (close time is not session activity).
+	tr_stale := fmt.tprintf("%s/stale-closed.jsonl", claude_proj)
+	_ = os.write_entire_file(tr_stale, transmute([]u8)string(`{"type":"user","message":{"role":"user","content":"No, always use bazel for stale-repo."}}` + "\n"))
+	_ = os.chtimes(tr_stale, t_stale, t_stale)
+	proj_stale := fmt.tprintf("%s/repo-stale", env.root)
+	_ = os.make_directory_all(proj_stale)
+	review_session_record_activity(9506, "claude", proj_stale, tr_stale, 2, 1, now = t_stale)
+	state.settings.learning_paused = true
+	review_on_session_closed(9506, "claude", proj_stale, clean_eligible = false)
+	state.settings.learning_paused = false
+
+	r_after_stale, _ := review_run_apply(Review_Run{dry_run = true}, ui)
+	testing.expectf(t, r_after_stale.ok, "Review_Run{} after stale close failed: %s", r_after_stale.error)
+	testing.expect(t, strings.contains(r_after_stale.data, "./build.sh test for repo-new"), r_after_stale.data)
+	testing.expect(t, !strings.contains(r_after_stale.data, "stale-repo"), r_after_stale.data)
+
+	// 4. Close a newer session -> Review_Run{} falls back to review_last_closed even after removal
+	//    from open_sessions, and a later close of an older session must not overwrite it.
+	tr_closed := fmt.tprintf("%s/closed.jsonl", claude_proj)
+	_ = os.write_entire_file(tr_closed, transmute([]u8)string(`{"type":"user","message":{"role":"user","content":"No, always use cargo nextest for closed-repo."}}` + "\n"))
+	_ = os.chtimes(tr_closed, t_closed_new, t_closed_new)
+	proj_closed := fmt.tprintf("%s/repo-closed", env.root)
+	_ = os.make_directory_all(proj_closed)
+	review_session_record_activity(9505, "claude", proj_closed, tr_closed, 2, 1, now = t_closed_new)
+	state.settings.learning_paused = true
+	review_on_session_closed(9505, "claude", proj_closed, clean_eligible = false)
+	review_session_record_activity(9507, "claude", proj_stale, tr_stale, 2, 1, now = t_stale)
+	review_on_session_closed(9507, "claude", proj_stale, clean_eligible = false)
+	state.settings.learning_paused = false
+
+	r_closed, _ := review_run_apply(Review_Run{dry_run = true}, ui)
+	testing.expectf(t, r_closed.ok, "Review_Run{} after session close failed: %s", r_closed.error)
+	testing.expect(t, strings.contains(r_closed.data, "cargo nextest for closed-repo"), r_closed.data)
+	testing.expect(t, !strings.contains(r_closed.data, "stale-repo"), r_closed.data)
+}

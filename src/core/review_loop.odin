@@ -5979,6 +5979,44 @@ review_sessions_ensure :: proc() {
 }
 
 @(private = "file")
+Review_Last_Closed :: struct {
+	session_id:      string,
+	harness:         string,
+	cwd:             string,
+	transcript_path: string,
+	activity_at:     i64,
+}
+
+@(private = "file")
+review_last_closed: Review_Last_Closed
+
+@(private = "file")
+review_last_closed_free :: proc() {
+	delete(review_last_closed.session_id, runtime.heap_allocator())
+	delete(review_last_closed.harness, runtime.heap_allocator())
+	delete(review_last_closed.cwd, runtime.heap_allocator())
+	delete(review_last_closed.transcript_path, runtime.heap_allocator())
+	review_last_closed = {}
+}
+
+@(private = "file")
+review_last_closed_set :: proc(session_id, harness, cwd, transcript_path: string, activity_at: i64) {
+	if review_last_closed.transcript_path != "" &&
+	   os.is_file(review_last_closed.transcript_path) &&
+	   activity_at < review_last_closed.activity_at {
+		return
+	}
+	review_last_closed_free()
+	review_last_closed = Review_Last_Closed{
+		session_id      = strings.clone(session_id, runtime.heap_allocator()),
+		harness         = strings.clone(harness, runtime.heap_allocator()),
+		cwd             = strings.clone(cwd, runtime.heap_allocator()),
+		transcript_path = strings.clone(transcript_path, runtime.heap_allocator()),
+		activity_at     = activity_at,
+	}
+}
+
+@(private = "file")
 review_track_free :: proc(tr: ^Review_Session_Track) {
 	delete(tr.harness, runtime.heap_allocator())
 	delete(tr.cwd, runtime.heap_allocator())
@@ -6001,6 +6039,7 @@ review_loop_reset :: proc(budget_dir_override := "") {
 		}
 		clear(&review_sessions)
 	}
+	review_last_closed_free()
 	review_last_idle_check = {}
 	review_launch_hook = nil
 	papercut_daily_agent_cap = PAPERCUT_DAILY_AGENT_CAP
@@ -6415,13 +6454,22 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string, clean_el
 		review_track_free(&tr)
 		delete_key(&review_sessions, session_id)
 	}
+	h := tr.harness != "" ? tr.harness : harness
+	c := tr.cwd != "" ? tr.cwd : cwd
+	sid := fmt.tprintf("%d", session_id)
+	if tr.transcript_path != "" && !review_path_excluded_default(c, tr.transcript_path) {
+		activity_ts := tr.last_activity._nsec
+		if fi, serr := os.stat(tr.transcript_path, context.temp_allocator); serr == nil {
+			if fi.modification_time._nsec > activity_ts {
+				activity_ts = fi.modification_time._nsec
+			}
+		}
+		review_last_closed_set(sid, h, c, tr.transcript_path, activity_ts)
+	}
 	if !review_is_enabled() do return
 	if !review_track_is_due(tr) do return
 
-	h := tr.harness != "" ? tr.harness : harness
-	c := tr.cwd != "" ? tr.cwd : cwd
 	if review_path_excluded_default(c, tr.transcript_path) do return
-	sid := fmt.tprintf("%d", session_id)
 	req_tools := review_track_needs_tool_check(tr)
 	if sync.atomic_load(&review_run_active) {
 		review_pending_enqueue(sid, h, c, tr.transcript_path, req_tools, clean_eligible)
@@ -6590,6 +6638,12 @@ review_dispatch_internal :: proc(
 	// Production async path: snapshot core-thread inputs (< 1 ms) and build the digest + spawn pi
 	// entirely on review_run_worker so session close / idle ticks NEVER block the core thread!
 	if !dry_run && review_launch_hook == review_jobs_launch_spec {
+		if transcript_path == "" {
+			out.ok = true
+			out.skipped = true
+			out.skip_reason = "no eligible recent session with a transcript found"
+			return out
+		}
 		_ = review_harvest_finished()
 		if sync.atomic_load(&review_run_active) {
 			out.busy = true
@@ -6790,6 +6844,79 @@ review_dispatch_internal :: proc(
 // ---- command handlers: review_digest & review_run ----
 
 @(private = "file")
+review_pick_recent_session_target :: proc(
+	filter_harness, filter_project: string,
+) -> (res_sid, res_harness, res_project, res_transcript: string, live_session: ^Open_Session) {
+	best_ts: i64 = -1
+	best_active := false
+	filter_proj_real := filter_project != "" ? fs_real(filter_project) : ""
+
+	matches_filters :: proc(h, cwd, filter_h, filter_p, filter_p_real: string) -> bool {
+		if filter_h != "" && !strings.equal_fold(h, filter_h) do return false
+		if filter_p != "" {
+			if cwd != filter_p {
+				if filter_p_real == "" || fs_real(cwd) != filter_p_real do return false
+			}
+		}
+		return true
+	}
+
+	for &s in state.open_sessions {
+		if s.home || s.machine != 0 || s.agent == .Files || open_session_is_chat(&s) do continue
+		tr := review_session_transcript_path(&s)
+		if tr == "" || !os.is_file(tr) do continue
+		if review_path_excluded_default(s.cwd, tr) do continue
+
+		h := event_session_harness(&s)
+		ts: i64 = 0
+		if review_sessions_init {
+			if track, ok := review_sessions[s.id]; ok {
+				if track.harness != "" do h = track.harness
+				if track.last_activity._nsec > ts {
+					ts = track.last_activity._nsec
+				}
+			}
+		}
+		if !matches_filters(h, s.cwd, filter_harness, filter_project, filter_proj_real) do continue
+		if fi, serr := os.stat(tr, context.temp_allocator); serr == nil {
+			if fi.modification_time._nsec > ts {
+				ts = fi.modification_time._nsec
+			}
+		}
+		is_act := s.id == state.current_session
+		if live_session == nil || ts > best_ts || (ts == best_ts && is_act && !best_active) {
+			best_ts = ts
+			best_active = is_act
+			live_session = &s
+			res_sid = fmt.tprintf("%d", s.id)
+			res_harness = h
+			res_project = s.cwd
+			res_transcript = tr
+		}
+	}
+
+	if review_last_closed.transcript_path != "" &&
+	   !review_path_excluded_default(review_last_closed.cwd, review_last_closed.transcript_path) &&
+	   os.is_file(review_last_closed.transcript_path) &&
+	   matches_filters(review_last_closed.harness, review_last_closed.cwd, filter_harness, filter_project, filter_proj_real) {
+		closed_ts := review_last_closed.activity_at
+		if fi, serr := os.stat(review_last_closed.transcript_path, context.temp_allocator); serr == nil {
+			if fi.modification_time._nsec > closed_ts {
+				closed_ts = fi.modification_time._nsec
+			}
+		}
+		if live_session == nil || closed_ts > best_ts {
+			live_session = nil
+			res_sid = strings.clone(review_last_closed.session_id, context.temp_allocator)
+			res_harness = strings.clone(review_last_closed.harness, context.temp_allocator)
+			res_project = strings.clone(review_last_closed.cwd, context.temp_allocator)
+			res_transcript = strings.clone(review_last_closed.transcript_path, context.temp_allocator)
+		}
+	}
+	return res_sid, res_harness, res_project, res_transcript, live_session
+}
+
+@(private = "file")
 review_resolve_session_target :: proc(
 	session_id, harness, project, transcript_path: string,
 	caller: Caller,
@@ -6806,7 +6933,13 @@ review_resolve_session_target :: proc(
 		return res_sid, res_harness, res_project, res_transcript, nil, ""
 	}
 
-	if session_id == "" do return res_sid, res_harness, res_project, res_transcript, nil, ""
+	if session_id == "" {
+		picked_sid, picked_h, picked_proj, picked_tr, picked_live := review_pick_recent_session_target(harness, project)
+		if picked_tr != "" {
+			return picked_sid, picked_h, picked_proj, picked_tr, picked_live, ""
+		}
+		return res_sid, res_harness, res_project, res_transcript, nil, ""
+	}
 
 	// Resolve by session_id via Deckhand's open_sessions and claude_history.
 	if s := review_find_live_session(session_id); s != nil {

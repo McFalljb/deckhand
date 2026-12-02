@@ -2373,6 +2373,13 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   stripping, and Jaccard deduplication against Deckhand memory into
   `<data_dir>/metrics/native-memory-evidence.json` without ever modifying `USER.md`, `MEMORY.md`,
   or `recall/*.md`, and surfaced in both `curator_report` and cached `atlas_overview`), and
+  read-only model/harness routing telemetry (`routing` JSON + `## Model & Harness Routing Insights`
+  in `curator-latest.md`, aggregating numeric 60-day `session_stats` friction counters per
+  `(project_root, harness, model)` with minimum sample floor `n >= 10`, `>= 12%` bad-session rate
+  spread, and two-proportion `z >= 1.96`, emitting sanitized project basenames only — disambiguated
+  as `<parent>/<basename>` on collision — and cached in `atlas_overview`'s
+  `routing_recommendations_count` and `routing_top_recommendation` with zero extra SQLite queries on
+  warm hits), and
   seeds an opt-in weekly job note (`<jobs folder>/atlas-weekly-curator.md`, `enabled: false`,
   Sunday 09:00) once per data directory (tracked via `<data_dir>/metrics/curator-job-seeded` so
   deleting the note never resurrects it).

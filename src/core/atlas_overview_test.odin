@@ -6,6 +6,7 @@ import "core:os"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
+import sq "../sqlite"
 
 @(test)
 atlas_overview_user_only_and_paths :: proc(t: ^testing.T) {
@@ -209,4 +210,95 @@ atlas_overview_north_star_cached_zero_disk_rereads :: proc(t: ^testing.T) {
 	testing.expect_value(t, int(v3.(json.Object)["north_star"].(json.Object)["recall_hits_7d"].(json.Integer)), 2)
 	testing.expect_value(t, atlas_north_star_recomputes_for_test(), 2)
 	testing.expect_value(t, exposure_log_disk_reads_for_test(), reads_after_seed)
+}
+
+@(test)
+atlas_overview_routing_summary_cached_zero_extra_sql_on_warm_hits :: proc(t: ^testing.T) {
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	root := fmt.aprintf("%s/pd-atlas-rt-cache-%d", tmp, time.now()._nsec)
+	notes := fmt.aprintf("%s/notes", root)
+	data := fmt.aprintf("%s/data", root)
+	os.make_directory_all(fmt.tprintf("%s/memory", notes))
+	os.make_directory_all(fmt.tprintf("%s/metrics", data))
+
+	old_home_root := home_root
+	old_home_dir := state.settings.home_dir
+	old_data_env, had_data_env := os.lookup_env("DECKHAND_DATA_DIR", context.allocator)
+	defer {
+		home_root = old_home_root
+		state.settings.home_dir = old_home_dir
+		if had_data_env {
+			os.set_env("DECKHAND_DATA_DIR", old_data_env)
+			delete(old_data_env)
+		} else {
+			os.unset_env("DECKHAND_DATA_DIR")
+		}
+		memory_sync_reset()
+		exposure_log_reset("")
+		native_memory_reset()
+		atlas_north_star_cache_reset()
+		mod_host_reset()
+		os.remove_all(root)
+		delete(data)
+		delete(notes)
+		delete(root)
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", data)
+	home_root = data
+	state.settings.home_dir = notes
+	memory_sync_reset()
+	exposure_log_reset("")
+	native_memory_reset()
+	atlas_north_star_cache_reset()
+	mod_host_reset()
+
+	now := time.now()._nsec / 1_000_000_000
+	db, oerr := memory_open_db(memory_db_path())
+	if !testing.expectf(t, oerr == "", "open db: %s", oerr) do return
+	ins :: proc(t: ^testing.T, db: ^sq.DB, path, harness, model: string, ts: i64, err_s: int) {
+		st, pe := sq.prepare_any(db, "INSERT INTO session_stats(source_path, harness, account_id, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1,?2,'','/work/atlas-app',?3,'t',?4,10,?5,0,0,0,0,0)")
+		if !testing.expectf(t, pe == "" && st != nil, "prepare: %s", pe) do return
+		defer sq.finalize(st)
+		sq.bind_text(st, 1, path)
+		sq.bind_text(st, 2, harness)
+		sq.bind_text(st, 3, model)
+		sq.bind_int64(st, 4, ts)
+		sq.bind_int64(st, 5, i64(err_s))
+		testing.expect_value(t, sq.step(st), sq.DONE)
+	}
+	for i in 0 ..< 12 {
+		ins(t, db, fmt.tprintf("/tmp/ov-g-%d.jsonl", i), "claude", "sonnet", now - i64(i + 1) * 60, i == 0 ? 3 : 0)
+	}
+	for i in 0 ..< 12 {
+		ins(t, db, fmt.tprintf("/tmp/ov-b-%d.jsonl", i), "pi", "legacy", now - i64(i + 1) * 60, i < 6 ? 3 : 0)
+	}
+	sq.close(db)
+
+	routing_query_count_reset_for_test()
+
+	// 1. First atlas_overview queries SQLite once and caches routing summary.
+	r1 := run_command(Atlas_Overview{}, Caller{kind = .UI})
+	if !testing.expectf(t, r1.ok, "overview 1: %s", r1.error) do return
+	v1, jerr1 := jg.parse_string(r1.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, jerr1 == nil, "parse overview 1") do return
+	o1 := v1.(json.Object)
+	testing.expect_value(t, int(o1["routing_recommendations_count"].(json.Integer)), 1)
+	top1 := string(o1["routing_top_recommendation"].(json.String))
+	testing.expect_value(t, top1, "In atlas-app: claude/sonnet had 8% bad-session rate (n=12) vs pi/legacy 50% (n=12)")
+	testing.expect_value(t, atlas_north_star_recomputes_for_test(), 1)
+	testing.expect_value(t, routing_query_count_for_test(), 1)
+
+	// 2. Repeated warm atlas_overview calls perform ZERO recomputes and ZERO extra SQLite queries!
+	for _ in 0 ..< 3 {
+		rw := run_command(Atlas_Overview{}, Caller{kind = .UI})
+		if !testing.expectf(t, rw.ok, "warm overview: %s", rw.error) do return
+		vw, jerrw := jg.parse_string(rw.data, .JSON, true, context.temp_allocator, max_depth = 8)
+		if !testing.expect(t, jerrw == nil, "parse warm overview") do return
+		ow := vw.(json.Object)
+		testing.expect_value(t, int(ow["routing_recommendations_count"].(json.Integer)), 1)
+		testing.expect_value(t, string(ow["routing_top_recommendation"].(json.String)), top1)
+	}
+	testing.expect_value(t, atlas_north_star_recomputes_for_test(), 1)
+	testing.expect_value(t, routing_query_count_for_test(), 1)
 }

@@ -19,19 +19,21 @@ Atlas_Overview :: struct {}
 
 @(private = "file")
 Atlas_North_Star_Cache :: struct {
-	mu:            sync.Mutex,
-	valid:         bool,
-	data_dir:      string, // heap
-	notes_root:    string, // heap
-	mem_sync_gen:  u64,
-	exp_gen:       u64,
-	native_gen:    u64,
-	day:           i64,
-	w7:            North_Star_Window,
-	recall_hits:   int,
-	decay_count:   int,
-	native_import: Native_Memory_Summary,
-	recomputes:    int,
+	mu:                sync.Mutex,
+	valid:             bool,
+	data_dir:          string, // heap
+	notes_root:        string, // heap
+	mem_sync_gen:      u64,
+	exp_gen:           u64,
+	native_gen:        u64,
+	day:               i64,
+	w7:                North_Star_Window,
+	recall_hits:       int,
+	decay_count:       int,
+	native_import:     Native_Memory_Summary,
+	routing_rec_count: int,
+	routing_top_rec:   string, // heap
+	recomputes:        int,
 }
 
 @(private = "file")
@@ -44,8 +46,11 @@ atlas_north_star_cache_reset :: proc() {
 	defer sync.unlock(&atlas_ns_cache.mu)
 	delete(atlas_ns_cache.data_dir, heap)
 	delete(atlas_ns_cache.notes_root, heap)
+	delete(atlas_ns_cache.routing_top_rec, heap)
 	atlas_ns_cache.data_dir = ""
 	atlas_ns_cache.notes_root = ""
+	atlas_ns_cache.routing_top_rec = ""
+	atlas_ns_cache.routing_rec_count = 0
 	atlas_ns_cache.valid = false
 	atlas_ns_cache.native_import = {}
 	atlas_ns_cache.recomputes = 0
@@ -61,7 +66,14 @@ atlas_north_star_recomputes_for_test :: proc() -> int {
 @(private = "file")
 atlas_north_star_read_cached :: proc(
 	notes_root: string,
-) -> (w7: North_Star_Window, recall_hits_7d: int, decay_count: int, native_import: Native_Memory_Summary) {
+) -> (
+	w7: North_Star_Window,
+	recall_hits_7d: int,
+	decay_count: int,
+	native_import: Native_Memory_Summary,
+	routing_rec_count: int,
+	routing_top_rec: string,
+) {
 	now := time.now()._nsec / 1_000_000_000
 	day := now / 86400
 	ddir := skills_metrics_dir(context.temp_allocator)
@@ -81,6 +93,10 @@ atlas_north_star_read_cached :: proc(
 		recall_hits_7d = atlas_ns_cache.recall_hits
 		decay_count = atlas_ns_cache.decay_count
 		native_import = atlas_ns_cache.native_import
+		routing_rec_count = atlas_ns_cache.routing_rec_count
+		if atlas_ns_cache.routing_top_rec != "" {
+			routing_top_rec = strings.clone(atlas_ns_cache.routing_top_rec, context.temp_allocator)
+		}
 		sync.unlock(&atlas_ns_cache.mu)
 		return
 	}
@@ -88,18 +104,25 @@ atlas_north_star_read_cached :: proc(
 
 	// Recompute only when memory_sync_gen, exposure_log_gen, native_memory_gen, dirs, or day changed.
 	// Uses O(1) warm in-memory exposure cache (ZERO JSONL file reads when warm) and caches the
-	// native-memory-evidence.json summary so repeated UI refreshes perform zero disk re-reads.
+	// native-memory-evidence.json summary + routing telemetry insights so repeated UI refreshes
+	// perform zero extra SQLite or disk re-reads.
 	// Store pre-compute `egen`/`ngen` so any update arriving mid-recompute invalidates on next read.
 	w7, _ = curator_query_north_star_sessions(now)
 	recall_hits_7d = exposure_log_hits_cached(7, now)
 	cands, _ := curator_scan_recall_decay_candidates(now, context.temp_allocator)
 	decay_count = len(cands)
 	native_import = native_memory_load_summary()
+	routing := routing_query_insights(ROUTING_DEFAULT_WINDOW_DAYS, ROUTING_DEFAULT_MIN_SESSIONS, now, context.temp_allocator)
+	routing_rec_count = len(routing.recommendations)
+	if routing_rec_count > 0 {
+		routing_top_rec = routing.recommendations[0].summary
+	}
 
 	heap := runtime.heap_allocator()
 	sync.lock(&atlas_ns_cache.mu)
 	delete(atlas_ns_cache.data_dir, heap)
 	delete(atlas_ns_cache.notes_root, heap)
+	delete(atlas_ns_cache.routing_top_rec, heap)
 	atlas_ns_cache.data_dir = strings.clone(ddir, heap)
 	atlas_ns_cache.notes_root = strings.clone(notes_root, heap)
 	atlas_ns_cache.mem_sync_gen = mgen
@@ -110,6 +133,8 @@ atlas_north_star_read_cached :: proc(
 	atlas_ns_cache.recall_hits = recall_hits_7d
 	atlas_ns_cache.decay_count = decay_count
 	atlas_ns_cache.native_import = native_import
+	atlas_ns_cache.routing_rec_count = routing_rec_count
+	atlas_ns_cache.routing_top_rec = routing_top_rec != "" ? strings.clone(routing_top_rec, heap) : ""
 	atlas_ns_cache.valid = true
 	atlas_ns_cache.recomputes += 1
 	sync.unlock(&atlas_ns_cache.mu)
@@ -160,7 +185,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	synth_last_ts, synth_eligible, synth_active := synth_overview_stats()
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
-	ns_w7, recall_hits_7d, decay_cand_count, native_import := atlas_north_star_read_cached(notes_root)
+	ns_w7, recall_hits_7d, decay_cand_count, native_import, routing_rec_count, routing_top_rec := atlas_north_star_read_cached(notes_root)
 	user_md := ""
 	memory_md := ""
 	forgotten_md := ""
@@ -193,6 +218,8 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		native_import.total_items, native_import.new_items, native_import.already_covered, native_import.skipped_unsafe)
 	fmt.sbprintf(&b, `,"synthesis_last_ts":%d,"synthesis_eligible_clusters":%d,"synthesis_active":%v`,
 		synth_last_ts, synth_eligible, synth_active)
+	fmt.sbprintf(&b, `,"routing_recommendations_count":%d,"routing_top_recommendation":`, routing_rec_count)
+	json_quote(&b, routing_top_rec)
 	strings.write_string(&b, `,"paths":{"user_md":`)
 	json_quote(&b, user_md)
 	strings.write_string(&b, `,"memory_md":`)

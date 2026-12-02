@@ -1522,15 +1522,6 @@ memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t:
 	stable_id := sk_str(d_mem, "id")
 	testing.expect(t, memory_id_ok(stable_id), fmt.tprintf("expected valid stable mem_id, got %q", stable_id))
 
-	// Ensure the session UUID for this test is deterministically in the exposed (non-holdout) arm
-	// for the randomly generated stable_id.
-	sess_id := "sess-p12-abc"
-	for attempt in 1 ..< 100 {
-		if !exposure_is_holdout(sess_id, stable_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) do break
-		sess_id = fmt.tprintf("sess-p12-abc-%d", attempt)
-	}
-	state.open_sessions[0].pi_session_id = sess_id
-
 	// 2. Plant a legacy untagged Recall bullet (no <!-- ^mem_... -->) to verify chunk_id fallback.
 	legacy_path := fmt.tprintf("%s/memory/recall/fact.md", env.notes)
 	os.make_directory_all(fmt.tprintf("%s/memory/recall", env.notes))
@@ -1548,6 +1539,26 @@ memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t:
 
 	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
 	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
+
+	// Look up the legacy bullet's indexed chunk_id so we pick a session UUID deterministically in
+	// the exposed (non-holdout) arm for BOTH stable_id and the legacy fallback chunk_id.
+	legacy_id := ""
+	if r_ls := run_command(Memory_Search{query = "cobalt_legacy_fallback_88", kind = "memory"}, ui_caller); r_ls.ok {
+		d_ls := sk_parse_data(t, r_ls)
+		if hits, hok := d_ls["hits"].(json.Array); hok && len(hits) > 0 {
+			if ho, ook := hits[0].(json.Object); ook {
+				legacy_id = sk_str(ho, "id")
+			}
+		}
+	}
+	sess_id := "sess-p12-abc"
+	for attempt in 1 ..< 200 {
+		hold_stable := exposure_is_holdout(sess_id, stable_id, EXPOSURE_DEFAULT_HOLDOUT_PCT)
+		hold_legacy := legacy_id != "" && exposure_is_holdout(sess_id, legacy_id, EXPOSURE_DEFAULT_HOLDOUT_PCT)
+		if !hold_stable && !hold_legacy do break
+		sess_id = fmt.tprintf("sess-p12-abc-%d", attempt)
+	}
+	state.open_sessions[0].pi_session_id = sess_id
 
 	// 4. Recall typed memory with trigger="post_tool_error":
 	//    Must emit [mem:<stable_id>] (NOT SQLite chunk_id) and log exposure with ZERO prompt text!

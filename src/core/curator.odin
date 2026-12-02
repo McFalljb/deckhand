@@ -1175,6 +1175,7 @@ Curator_Report_Data :: struct {
 	native_import:               Native_Memory_Summary,
 	native_import_paused:        bool,
 	north_star:                  North_Star_Metrics,
+	routing:                     Routing_Insights,
 	papercut_total:          int,
 	papercut_groups:         [dynamic]Papercut_Group,
 	high_undo_areas:         [dynamic]string,
@@ -1414,6 +1415,9 @@ curator_build_report :: proc(
 	// 5b. North Star metrics (7d & 30d session_stats + 7d recall/skill exposures).
 	rep.north_star = curator_collect_north_star(now, allocator)
 
+	// 5c. Learned model/harness routing insights (60d window, >= 10 sessions per cell, >= 0.12 bad-rate spread).
+	rep.routing = routing_query_insights(ROUTING_DEFAULT_WINDOW_DAYS, ROUTING_DEFAULT_MIN_SESSIONS, now, allocator)
+
 	// 6. Compact Markdown report.
 	mb := strings.builder_make(allocator)
 	strings.write_string(&mb, "# Atlas Weekly Curator Report\n\n")
@@ -1558,6 +1562,18 @@ curator_build_report :: proc(
 	fmt.sbprintf(&mb, "- Extracted items: total=%d, new=%d, already_covered=%d, skipped_unsafe=%d\n",
 		rep.native_import.total_items, rep.native_import.new_items, rep.native_import.already_covered, rep.native_import.skipped_unsafe)
 
+	strings.write_string(&mb, "\n## Model & Harness Routing Insights\n")
+	if len(rep.routing.recommendations) == 0 {
+		fmt.sbprintf(&mb, "- None (window=%dd, min_sessions=%d, qualifying_cells=%d).\n",
+			rep.routing.window_days, rep.routing.min_sessions, rep.routing.qualifying_cells)
+	} else {
+		fmt.sbprintf(&mb, "_Window: %dd, min_sessions: %d, qualifying_cells: %d._\n",
+			rep.routing.window_days, rep.routing.min_sessions, rep.routing.qualifying_cells)
+		for rec in rep.routing.recommendations {
+			fmt.sbprintf(&mb, "- %s\n", rec.summary)
+		}
+	}
+
 	rep.report_md = strings.to_string(mb)
 	return rep, ""
 }
@@ -1697,6 +1713,20 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 		strings.write_string(&b, `{"id":`); json_quote(&b, item.id)
 		strings.write_string(&b, `,"kind":`); json_quote(&b, item.kind)
 		fmt.sbprintf(&b, `,"hits":%d}}`, item.hits)
+	}
+	fmt.sbprintf(&b, `]},"routing":{{"window_days":%d,"min_sessions":%d,"qualifying_cells":%d,"recommendations":[`,
+		rep.routing.window_days, rep.routing.min_sessions, rep.routing.qualifying_cells)
+	for rec, i in rep.routing.recommendations {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"project":`); json_quote(&b, rec.project_name)
+		strings.write_string(&b, `,"best_harness":`); json_quote(&b, rec.best_harness)
+		strings.write_string(&b, `,"best_model":`); json_quote(&b, rec.best_model)
+		fmt.sbprintf(&b, `,"best_sessions":%d,"best_bad_rate":%.4f`, rec.best_sessions, rec.best_bad_rate)
+		strings.write_string(&b, `,"worst_harness":`); json_quote(&b, rec.worst_harness)
+		strings.write_string(&b, `,"worst_model":`); json_quote(&b, rec.worst_model)
+		fmt.sbprintf(&b, `,"worst_sessions":%d,"worst_bad_rate":%.4f,"spread":%.4f,"z_score":%.4f`, rec.worst_sessions, rec.worst_bad_rate, rec.bad_rate_spread, rec.z_score)
+		strings.write_string(&b, `,"summary":`); json_quote(&b, rec.summary)
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `]},"report_md":`); json_quote(&b, rep.report_md)
 	strings.write_byte(&b, '}')

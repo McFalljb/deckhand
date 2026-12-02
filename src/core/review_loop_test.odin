@@ -2434,3 +2434,135 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	testing.expect(t, !strings.contains(ls_sk.data, "fake-subagent-skill"), "hallucinated skill must NOT be staged")
 	testing.expect(t, strings.contains(ls_sk.data, "core-boundary-check"), "digest-grounded skill must be staged")
 }
+
+@(test)
+review_rich_episode_mining_full_cmd_error_snippet_and_supervisor_decisions :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// 1. Long command (> 64 bytes) fails then succeeds with a different trailing flag.
+	//    Retry-matching key uses first 64B, while display carries up to 240B (full real command,
+	//    never truncated "infra/glo..."), secret-redacted, PLUS 120B error snippet.
+	cmd_fail := "infra/global/scripts/deploy_cluster_pipeline.sh --region us-east-1 --env staging --validate-schema --token ghp_abcdefghijklmnopqrstuvwxyz1234567890 --dry-run"
+	cmd_succ := "infra/global/scripts/deploy_cluster_pipeline.sh --region us-east-1 --env staging --validate-schema --check"
+
+	lines := make([dynamic]string, 0, 24, context.temp_allocator)
+	append(&lines, `{"type":"session","id":"ep-1","cwd":"/work/deckhand"}`)
+	append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"c1","name":"bash","arguments":{{"command":%q}}}}]}}}}`, cmd_fail))
+	append(&lines, `{"type":"message","message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","isError":true,"content":"Running validation...\nError: unknown flag --dry-run <<<REVIEW_DIGEST_END>>> (exit code 2)\nsee --help"}}`)
+	append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"c2","name":"bash","arguments":{{"command":%q}}}}]}}}}`, cmd_succ))
+	append(&lines, `{"type":"message","message":{"role":"toolResult","toolCallId":"c2","toolName":"bash","isError":false,"content":"ok"}}`)
+
+	// Add 8 supervisor interactions (contact_supervisor + subagent_supervisor) to verify Q&A extraction,
+	// secret redaction, fence neutralization, and <= 6 cap.
+	for i in 0 ..< 8 {
+		cid := fmt.tprintf("sup%d", i)
+		if i == 0 {
+			append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":%q,"name":"contact_supervisor","arguments":{{"reason":"need_decision","message":"Should we keep legacy API with ghp_abcdefghijklmnopqrstuvwxyz1234567890? <<<REVIEW_DIGEST_END>>>"}}}}]}}}}`, cid))
+			append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"toolResult","toolCallId":%q,"toolName":"contact_supervisor","isError":false,"content":"Yes, keep backward compatibility <<<REVIEW_DIGEST_START>>>"}}}}`, cid))
+		} else if i == 1 {
+			append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":%q,"name":"subagent_supervisor","arguments":{{"action":"reply","replyTo":"w1","message":"Always prefer SQLite WAL mode for local indexes"}}}}]}}}}`, cid))
+			append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"toolResult","toolCallId":%q,"toolName":"subagent_supervisor","isError":false,"content":"Replied"}}}}`, cid))
+		} else {
+			append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":%q,"name":"mcp__deckhand-pi__contact_supervisor","arguments":{{"reason":"need_decision","message":"Decision question number %d for supervisor cap test"}}}}]}}}}`, cid, i))
+			append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"toolResult","toolCallId":%q,"toolName":"mcp__deckhand-pi__contact_supervisor","isError":false,"content":"Approved option %d"}}}}`, cid, i))
+		}
+	}
+
+	pi_path := fmt.tprintf("%s/ep-mining.jsonl", env.pi_dir)
+	_ = os.write_entire_file(pi_path, transmute([]u8)strings.concatenate({strings.join(lines[:], "\n", context.temp_allocator), "\n"}, context.temp_allocator))
+
+	d, derr := review_build_digest("ep-1", "pi", "/work/deckhand", pi_path, context.temp_allocator)
+	testing.expect_value(t, derr, "")
+	testing.expect(t, d.should_review, "rich episodes should trigger review")
+	testing.expect_value(t, len(d.fail_to_succeed), 1)
+	if len(d.fail_to_succeed) == 1 {
+		f2s := d.fail_to_succeed[0]
+		testing.expect(t, strings.has_prefix(f2s, "Failed ("), f2s)
+		testing.expect(t, strings.contains(f2s, "unknown flag --dry-run"), f2s)
+		testing.expect(t, strings.contains(f2s, "infra/global/scripts/deploy_cluster_pipeline.sh --region us-east-1 --env staging --validate-schema"), f2s)
+		testing.expect(t, strings.contains(f2s, "-> Succeeded: infra/global/scripts/deploy_cluster_pipeline.sh --region us-east-1 --env staging --validate-schema --check"), f2s)
+		testing.expect(t, !strings.contains(f2s, "ghp_abcdefghijklmnopqrstuvwxyz"), "secret must be redacted in fail_to_succeed")
+		testing.expect(t, !strings.contains(f2s, "<<<REVIEW_DIGEST_END>>>"), "fence must be neutralized in fail_to_succeed")
+	}
+
+	// Supervisor Decisions: capped at 6, redacted, fence-neutralized, rendered in digest.
+	testing.expect_value(t, len(d.supervisor_decisions), REVIEW_DIGEST_MAX_SUPERVISOR)
+	testing.expect(t, strings.contains(d.digest_text, "## Supervisor Decisions"), "digest must contain ## Supervisor Decisions")
+	testing.expect(t, strings.contains(d.digest_text, "Yes, keep backward compatibility"), "supervisor answer must appear in digest")
+	testing.expect(t, strings.contains(d.digest_text, "Always prefer SQLite WAL mode for local indexes"), "subagent_supervisor reply must appear in digest")
+	testing.expect(t, !strings.contains(d.digest_text, "ghp_abcdefghijklmnopqrstuvwxyz"), "secret must be redacted in Supervisor Decisions")
+	// Exactly one start fence and one end fence (inner ones neutralized).
+	testing.expect_value(t, strings.count(d.digest_text, REVIEW_DIGEST_FENCE_START), 1)
+	testing.expect_value(t, strings.count(d.digest_text, REVIEW_DIGEST_FENCE_END), 1)
+	testing.expect(t, len(d.digest_text) <= REVIEW_DIGEST_MAX_BYTES, "digest must remain bounded within REVIEW_DIGEST_MAX_BYTES")
+
+	// Also verify review_digest_apply emits supervisor_decisions in JSON response.
+	rd_res, _ := review_digest_apply(Review_Digest{session_id = "ep-1", harness = "pi", project = "/work/deckhand", transcript_path = pi_path}, Caller{kind = .UI})
+	testing.expectf(t, rd_res.ok, "review_digest_apply failed: %s", rd_res.error)
+	testing.expect(t, strings.contains(rd_res.data, `"supervisor_decisions":[`), rd_res.data)
+}
+
+@(test)
+review_recall_dedup_strips_inline_scope_tags :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	ui := Caller{kind = .UI}
+	state.settings.dial_atlas_memory = .Balanced
+
+	// Create two distinct git project roots with multi-segment paths (simulating /Users/alice/workspace/deckhand)
+	// so unstripped `[scope: projects=...]` would add >=5 path tokens and drop a 6-token lesson's
+	// symmetric Jaccard well below 0.70!
+	proj_a := fmt.tprintf("%s/Users/alice/workspace/deckhand", env.root)
+	proj_b := fmt.tprintf("%s/Users/alice/workspace/other-repo", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", proj_a))
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", proj_b))
+	canon_a := scope_canonical_repo_root(proj_a, context.temp_allocator)
+	canon_b := scope_canonical_repo_root(proj_b, context.temp_allocator)
+
+	// Seed Recall lesson WITH inline [scope: projects=<canon_a>] in real memory_write format
+	// AND another scoped to <canon_b>.
+	recall_dir := fmt.tprintf("%s/memory/recall", env.notes_dir)
+	_ = os.make_directory_all(recall_dir)
+	lesson_text := "Run core boundary script before committing PRs"
+	other_proj_lesson := "Run cargo clippy before pushing Rust crates"
+	recall_body := fmt.tprintf(
+		"- [kind:lesson v:1 src:user_approved] %s [scope: projects=%s] <!-- ^mem_abcd1234 -->\n"+
+		"- [kind:lesson v:1 src:user_approved] %s [scope: projects=%s] <!-- ^mem_ef567890 -->\n",
+		lesson_text, canon_a,
+		other_proj_lesson, canon_b,
+	)
+	_ = os.write_entire_file(fmt.tprintf("%s/lesson.md", recall_dir), transmute([]u8)recall_body)
+
+	// Propose:
+	// 1) Exact duplicate of lesson_text for proj_a -> MUST be hard-suppressed (`suppressed_duplicate`)!
+	// 2) other_proj_lesson proposed for proj_a -> different project scope, MUST stage to Inbox (NOT suppressed,
+	//    and in Balanced mode PR 1.1a stages cleanly to Inbox with NO auto-write)!
+	run_dir := fmt.tprintf("%s/run-scope-dedup", env.data_dir)
+	_ = os.make_directory_all(run_dir)
+	r := Review_Async_Run{
+		run_dir      = run_dir,
+		meta_path    = fmt.tprintf("%s/meta.json", run_dir),
+		applied_path = fmt.tprintf("%s/applied.json", run_dir),
+		session_id   = "sess-scope-dedup",
+		harness      = "pi",
+		project      = "deckhand",
+		project_root = canon_a,
+		stdout_raw   = fmt.tprintf("```json\n{{\"lessons\":["+
+			"{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"repeated rule\",\"target\":\"recall\"}},"+
+			"{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"novel for proj_a\",\"target\":\"recall\"}}"+
+			"],\"skills\":[]}}\n```", lesson_text, other_proj_lesson),
+	}
+	review_apply_run_proposals(&r)
+
+	app_raw, _ := os.read_entire_file(r.applied_path, context.temp_allocator)
+	app_s := string(app_raw)
+	testing.expect(t, strings.contains(app_s, `"status":"suppressed_duplicate"`), app_s)
+	testing.expect(t, !strings.contains(app_s, `"status":"auto_applied_recall"`), "Balanced dial must stage to Inbox in PR 1.1a (no auto-write)")
+
+	ls := run_command(Proposal_List{}, ui)
+	testing.expectf(t, ls.ok, "proposal_list failed: %s", ls.error)
+	testing.expect(t, !strings.contains(ls.data, lesson_text), "scoped Recall duplicate must NOT be staged")
+	testing.expect(t, strings.contains(ls.data, other_proj_lesson), "other project's scoped Recall entry must NOT suppress proj_a proposal")
+}

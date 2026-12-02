@@ -1405,6 +1405,9 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	sync.unlock(&pending_proposals_mu)
 
 	atlas_live_state_sync()
+	if p.kind == "memory" || p.kind == "skill" {
+		_, _ = review_quality_record_decision(true, p.kind)
+	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"approved":true,"id":`); json_quote(&b, p.id)
@@ -1482,6 +1485,9 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 
 	atlas_live_state_sync()
 
+	if c.remember && (removed.kind == "memory" || removed.kind == "skill") {
+		_, _ = review_quality_record_decision(false, removed.kind)
+	}
 	if removed.cluster_sig != "" && c.remember {
 		synth_state_on_proposal_dismissed(removed.cluster_sig, removed.id, c.remember)
 	}

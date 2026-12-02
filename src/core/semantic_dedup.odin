@@ -107,12 +107,23 @@ semantic_dedup_is_negation_word :: proc(w: string) -> bool {
 	return false
 }
 
+// Maps UTF-8 right single quotation mark / curly apostrophe (U+2019) to ASCII '\''
+// so contractions like "Don’t", "can’t", "won’t", "shouldn’t", "mustn’t" normalize
+// identically before polarity checks and tokenization. Zero allocation on ASCII inputs.
+@(private = "file")
+semantic_dedup_normalize_apostrophes :: proc(s: string, allocator := context.temp_allocator) -> string {
+	if !strings.contains(s, "\xe2\x80\x99") do return s
+	res, _ := strings.replace_all(s, "\xe2\x80\x99", "'", allocator)
+	return res
+}
+
 // O(len(s)) directional negation detector. Keeps apostrophes and internal hyphens
 // inside words so contractions ("don't") match while compounds ("no-op", "non-empty")
 // do not trigger false negation.
 @(private = "file")
 semantic_dedup_is_negated :: proc(s: string) -> bool {
 	if len(s) == 0 do return false
+	norm := semantic_dedup_normalize_apostrophes(s, context.temp_allocator)
 	b := strings.builder_make(0, 32, context.temp_allocator)
 	check_word :: proc(b: ^strings.Builder) -> bool {
 		if strings.builder_len(b^) == 0 do return false
@@ -120,8 +131,8 @@ semantic_dedup_is_negated :: proc(s: string) -> bool {
 		strings.builder_reset(b)
 		return w != "" && semantic_dedup_is_negation_word(w)
 	}
-	for i in 0 ..< len(s) {
-		c := s[i]
+	for i in 0 ..< len(norm) {
+		c := norm[i]
 		if c >= 'A' && c <= 'Z' do c += 32
 		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '\'' || c == '-' {
 			strings.write_byte(&b, c)
@@ -133,13 +144,112 @@ semantic_dedup_is_negated :: proc(s: string) -> bool {
 }
 
 @(private = "file")
+semantic_dedup_normalize_for_compare :: proc(s: string, allocator := context.temp_allocator) -> string {
+	norm := semantic_dedup_normalize_apostrophes(s, context.temp_allocator)
+	b := strings.builder_make(0, len(norm), allocator)
+	prev_space := true
+	for i in 0 ..< len(norm) {
+		c := norm[i]
+		if c >= 'A' && c <= 'Z' do c += 32
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			if !prev_space {
+				strings.write_byte(&b, ' ')
+				prev_space = true
+			}
+		} else if c != '`' && c != '*' {
+			strings.write_byte(&b, c)
+			prev_space = false
+		}
+	}
+	return strings.trim_right(strings.trim_space(strings.to_string(b)), " .;:!")
+}
+
+// Extracts distinctive (preferred_only, discouraged_only) stemmed token sets when a rule
+// contains a directional comparative separator (" instead of ", " rather than ", " over ",
+// ", not ", " not ") splitting it into two non-empty sides.
+@(private = "file")
+semantic_dedup_extract_directional :: proc(
+	s: string,
+) -> (pref_only: map[string]bool, disc_only: map[string]bool, ok: bool) {
+	norm := semantic_dedup_normalize_for_compare(s, context.temp_allocator)
+	if len(norm) == 0 do return nil, nil, false
+
+	seps := [5]string{" instead of ", " rather than ", " over ", ", not ", " not "}
+	left := ""
+	right := ""
+	matched := false
+	for sep in seps {
+		if idx := strings.index(norm, sep); idx > 0 && idx + len(sep) < len(norm) {
+			left = strings.trim_space(norm[:idx])
+			right = strings.trim_space(norm[idx + len(sep):])
+			if left != "" && right != "" {
+				matched = true
+				break
+			}
+		}
+	}
+	if !matched do return nil, nil, false
+
+	ltoks := semantic_dedup_tokenize(left, context.temp_allocator)
+	rtoks := semantic_dedup_tokenize(right, context.temp_allocator)
+	if len(ltoks) == 0 || len(rtoks) == 0 do return nil, nil, false
+
+	lset := make(map[string]bool, len(ltoks), context.temp_allocator)
+	rset := make(map[string]bool, len(rtoks), context.temp_allocator)
+	for w in ltoks do lset[semantic_dedup_light_stem(w)] = true
+	for w in rtoks do rset[semantic_dedup_light_stem(w)] = true
+
+	// Retain only tokens distinctive to each side so shared verbs/nouns appearing on both
+	// sides of the same rule never cause a rule to conflict with itself.
+	pref_only = make(map[string]bool, len(lset), context.temp_allocator)
+	disc_only = make(map[string]bool, len(rset), context.temp_allocator)
+	for w in lset {
+		if !rset[w] do pref_only[w] = true
+	}
+	for w in rset {
+		if !lset[w] do disc_only[w] = true
+	}
+	if len(pref_only) == 0 || len(disc_only) == 0 do return nil, nil, false
+	return pref_only, disc_only, true
+}
+
+@(private = "file")
+semantic_dedup_sets_overlap :: proc(a, b: map[string]bool) -> bool {
+	if len(a) == 0 || len(b) == 0 do return false
+	if len(a) <= len(b) {
+		for k in a {
+			if b[k] do return true
+		}
+	} else {
+		for k in b {
+			if a[k] do return true
+		}
+	}
+	return false
+}
+
+// Returns true when both rules express directional comparisons whose preferred and
+// discouraged sides are swapped (e.g., "Use tabs, not spaces" vs "Use spaces, not tabs",
+// or "Prefer rebase over merge" vs "Prefer merge over rebase").
+@(private = "file")
+semantic_dedup_directional_conflict :: proc(a, b: string) -> bool {
+	ap, ad, aok := semantic_dedup_extract_directional(a)
+	if !aok do return false
+	bp, bd, bok := semantic_dedup_extract_directional(b)
+	if !bok do return false
+	return semantic_dedup_sets_overlap(ap, bd) && semantic_dedup_sets_overlap(ad, bp)
+}
+
+@(private = "file")
 semantic_dedup_polarity_conflict :: proc(a, b: string) -> bool {
-	return semantic_dedup_is_negated(a) != semantic_dedup_is_negated(b)
+	if semantic_dedup_is_negated(a) != semantic_dedup_is_negated(b) do return true
+	return semantic_dedup_directional_conflict(a, b)
 }
 
 // O(len(s)) alphanumeric lowercased deduplicated meaningful tokens (len >= 2, stop words dropped).
 @(private = "file")
 semantic_dedup_tokenize :: proc(s: string, allocator := context.temp_allocator) -> []string {
+	norm := semantic_dedup_normalize_apostrophes(s, context.temp_allocator)
 	out := make([dynamic]string, 0, 16, allocator)
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	b := strings.builder_make(0, 32, context.temp_allocator)
@@ -153,8 +263,8 @@ semantic_dedup_tokenize :: proc(s: string, allocator := context.temp_allocator) 
 		}
 		strings.builder_reset(b)
 	}
-	for i in 0 ..< len(s) {
-		c := s[i]
+	for i in 0 ..< len(norm) {
+		c := norm[i]
 		if c >= 'A' && c <= 'Z' do c += 32
 		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
 			strings.write_byte(&b, c)
@@ -299,7 +409,7 @@ semantic_dedup_is_duplicate :: proc(
 	cand, existing: string,
 	threshold: f64 = SEMANTIC_DEDUP_DEFAULT_THRESHOLD,
 ) -> bool {
-	if math.is_nan(threshold) || threshold > 1.0 do return false
+	if math.is_nan(threshold) || threshold <= 0.0 || threshold > 1.0 do return false
 	if strings.trim_space(cand) == "" || strings.trim_space(existing) == "" do return false
 	if semantic_dedup_polarity_conflict(cand, existing) do return false
 

@@ -25,6 +25,7 @@ import sq "../sqlite"
 ROUTING_DEFAULT_WINDOW_DAYS :: 60
 ROUTING_DEFAULT_MIN_SESSIONS :: 10
 ROUTING_MIN_BAD_RATE_SPREAD :: 0.12
+ROUTING_MIN_Z_SCORE :: 1.96
 ROUTING_MAX_RECOMMENDATIONS :: 8
 ROUTING_CELL_SCAN_LIMIT :: 2048
 
@@ -61,6 +62,7 @@ Routing_Recommendation :: struct {
 	worst_sessions:  int,
 	worst_bad_rate:  f64,
 	bad_rate_spread: f64,
+	z_score:         f64,
 	summary:         string,
 }
 
@@ -115,6 +117,32 @@ routing_project_basename :: proc(project_root: string, allocator := context.temp
 		base = trimmed[sl + 1:]
 	}
 	return routing_clean_label(base, allocator)
+}
+
+// Formats "<parent>/<basename>" to disambiguate colliding project basenames without
+// exposing full local filesystem paths.
+@(private = "file")
+routing_project_parent_basename :: proc(project_root: string, allocator := context.temp_allocator) -> string {
+	trimmed := strings.trim_right(strings.trim_space(project_root), "/")
+	if trimmed == "" do return ""
+	sl := strings.last_index_byte(trimmed, '/')
+	if sl < 0 || sl + 1 >= len(trimmed) {
+		return routing_clean_label(trimmed, allocator)
+	}
+	base := routing_clean_label(trimmed[sl + 1:], context.temp_allocator)
+	parent_path := strings.trim_right(trimmed[:sl], "/")
+	if parent_path == "" {
+		return strings.clone(base, allocator)
+	}
+	parent := parent_path
+	if psl := strings.last_index_byte(parent_path, '/'); psl >= 0 && psl + 1 < len(parent_path) {
+		parent = parent_path[psl + 1:]
+	}
+	clean_parent := routing_clean_label(parent, context.temp_allocator)
+	if clean_parent == "" {
+		return strings.clone(base, allocator)
+	}
+	return fmt.aprintf("%s/%s", clean_parent, base, allocator = allocator)
 }
 
 @(private = "file")
@@ -207,7 +235,7 @@ routing_query_insights :: proc(
 		if proj_root == "" || harness == "" || model == "" || model == "<synthetic>" || sessions < eff_min {
 			continue
 		}
-		proj_name := routing_project_basename(proj_root, allocator)
+		proj_name := routing_project_basename(proj_root, context.temp_allocator)
 		if proj_name == "" do continue
 
 		err_sess := int(sq.column_int64(stmt, 4))
@@ -237,7 +265,7 @@ routing_query_insights :: proc(
 	}
 
 	out.qualifying_cells = len(out.cells)
-	if out.qualifying_cells < 2 do return out
+	if out.qualifying_cells == 0 do return out
 
 	// Ensure cells are grouped contiguously by project_root with deterministic order.
 	slice.sort_by(out.cells[:], proc(a, b: Routing_Cell) -> bool {
@@ -246,6 +274,31 @@ routing_query_insights :: proc(
 		if a.harness != b.harness do return a.harness < b.harness
 		return a.model < b.model
 	})
+
+	// Disambiguate colliding basenames across distinct project_roots (e.g. /a/app and /b/app
+	// -> "a/app" and "b/app") while keeping unique basenames compact ("<basename>").
+	base_counts := make(map[string]int, 16, context.temp_allocator)
+	{
+		idx := 0
+		for idx < len(out.cells) {
+			proj := out.cells[idx].project_root
+			bn := out.cells[idx].project_name
+			base_counts[bn] = base_counts[bn] + 1
+			idx += 1
+			for idx < len(out.cells) && out.cells[idx].project_root == proj {
+				idx += 1
+			}
+		}
+	}
+	for &cell in out.cells {
+		if base_counts[cell.project_name] > 1 {
+			cell.project_name = routing_project_parent_basename(cell.project_root, allocator)
+		} else {
+			cell.project_name = strings.clone(cell.project_name, allocator)
+		}
+	}
+
+	if out.qualifying_cells < 2 do return out
 
 	all_recs := make([dynamic]Routing_Recommendation, 0, 16, context.temp_allocator)
 	i := 0
@@ -271,6 +324,12 @@ routing_query_insights :: proc(
 		spread := worst.bad_rate - best.bad_rate
 		if spread + 1e-9 < ROUTING_MIN_BAD_RATE_SPREAD do continue
 
+		p_pool := f64(worst.bad_sessions + best.bad_sessions) / f64(worst.sessions + best.sessions)
+		se := math.sqrt(p_pool * (1.0 - p_pool) * (1.0 / f64(worst.sessions) + 1.0 / f64(best.sessions)))
+		if se <= 0.0 do continue
+		z_score := spread / se
+		if z_score < ROUTING_MIN_Z_SCORE do continue
+
 		append(&all_recs, Routing_Recommendation{
 			project_name    = best.project_name,
 			best_harness    = best.harness,
@@ -282,6 +341,7 @@ routing_query_insights :: proc(
 			worst_sessions  = worst.sessions,
 			worst_bad_rate  = worst.bad_rate,
 			bad_rate_spread = spread,
+			z_score         = z_score,
 		})
 	}
 

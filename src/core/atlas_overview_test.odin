@@ -271,7 +271,7 @@ atlas_overview_routing_summary_cached_zero_extra_sql_on_warm_hits :: proc(t: ^te
 		ins(t, db, fmt.tprintf("/tmp/ov-g-%d.jsonl", i), "claude", "sonnet", now - i64(i + 1) * 60, i == 0 ? 3 : 0)
 	}
 	for i in 0 ..< 12 {
-		ins(t, db, fmt.tprintf("/tmp/ov-b-%d.jsonl", i), "pi", "legacy", now - i64(i + 1) * 60, i < 5 ? 3 : 0)
+		ins(t, db, fmt.tprintf("/tmp/ov-b-%d.jsonl", i), "pi", "legacy", now - i64(i + 1) * 60, i < 6 ? 3 : 0)
 	}
 	sq.close(db)
 
@@ -285,7 +285,7 @@ atlas_overview_routing_summary_cached_zero_extra_sql_on_warm_hits :: proc(t: ^te
 	o1 := v1.(json.Object)
 	testing.expect_value(t, int(o1["routing_recommendations_count"].(json.Integer)), 1)
 	top1 := string(o1["routing_top_recommendation"].(json.String))
-	testing.expect_value(t, top1, "In atlas-app: claude/sonnet had 8% bad-session rate (n=12) vs pi/legacy 42% (n=12)")
+	testing.expect_value(t, top1, "In atlas-app: claude/sonnet had 8% bad-session rate (n=12) vs pi/legacy 50% (n=12)")
 	testing.expect_value(t, atlas_north_star_recomputes_for_test(), 1)
 	testing.expect_value(t, routing_query_count_for_test(), 1)
 

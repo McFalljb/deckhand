@@ -1724,7 +1724,7 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 		fmt.sbprintf(&b, `,"best_sessions":%d,"best_bad_rate":%.4f`, rec.best_sessions, rec.best_bad_rate)
 		strings.write_string(&b, `,"worst_harness":`); json_quote(&b, rec.worst_harness)
 		strings.write_string(&b, `,"worst_model":`); json_quote(&b, rec.worst_model)
-		fmt.sbprintf(&b, `,"worst_sessions":%d,"worst_bad_rate":%.4f,"spread":%.4f`, rec.worst_sessions, rec.worst_bad_rate, rec.bad_rate_spread)
+		fmt.sbprintf(&b, `,"worst_sessions":%d,"worst_bad_rate":%.4f,"spread":%.4f,"z_score":%.4f`, rec.worst_sessions, rec.worst_bad_rate, rec.bad_rate_spread, rec.z_score)
 		strings.write_string(&b, `,"summary":`); json_quote(&b, rec.summary)
 		strings.write_byte(&b, '}')
 	}

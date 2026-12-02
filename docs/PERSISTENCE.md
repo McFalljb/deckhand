@@ -300,8 +300,9 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
   files) and `<data dir>/memory-metrics.jsonl` (`0600`, rotated; `src/core/memory_index.odin`).
   Read-only model/harness routing telemetry (`src/core/routing_telemetry.odin`) aggregates only
   numeric `session_stats` friction counters by `(project_root, harness, model)` over a bounded
-  window (`>= 10` sessions per cell, `>= 0.12` bad-session rate spread, emitting only project
-  basenames—never prompt text or raw paths), surfaced in `curator_report` (`routing` /
+  window (`>= 10` sessions per cell, `>= 0.12` bad-session rate spread, and two-proportion
+  `z >= 1.96`, emitting sanitized project basenames only—disambiguated as `<parent>/<basename>` on
+  collision, never prompt text or raw paths), surfaced in `curator_report` (`routing` /
   `curator-latest.md`) and cached in memory inside `atlas_overview`'s `atlas_ns_cache` for zero
   extra SQLite queries on warm hits. Near-duplicate detection (`src/core/semantic_dedup.odin`) runs
   purely in memory (char 3-gram cosine + stemmed token Jaccard with a strict negation/polarity

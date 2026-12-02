@@ -1,6 +1,7 @@
 package core
 
 import "base:runtime"
+import "core:math"
 import "core:strings"
 import "core:testing"
 
@@ -56,6 +57,32 @@ semantic_dedup_morphological_polarity_short_unrelated_and_embedder_seam :: proc(
 
 	testing.expect_value(t, semantic_dedup_score("Prefer raw SQL queries in handlers", "Avoid raw SQL queries in handlers"), 0.0)
 	testing.expect(t, !semantic_dedup_is_duplicate("Prefer raw SQL queries in handlers", "Avoid raw SQL queries in handlers"), "prefer vs avoid must never collide")
+
+	// UTF-8 curly apostrophe (U+2019) contractions must trigger the polarity guard.
+	testing.expect_value(t, semantic_dedup_score("Don\xe2\x80\x99t force push to the main branch", "Force push to the main branch"), 0.0)
+	testing.expect(t, !semantic_dedup_is_duplicate("Don\xe2\x80\x99t force push to the main branch", "Force push to the main branch"), "curly-apostrophe Don't must never match affirmative")
+	testing.expect_value(t, semantic_dedup_score("You can\xe2\x80\x99t skip unit tests before pushing", "You can skip unit tests before pushing"), 0.0)
+	testing.expect(t, !semantic_dedup_is_duplicate("You can\xe2\x80\x99t skip unit tests before pushing", "You can skip unit tests before pushing"), "curly-apostrophe can't must never match affirmative")
+
+	// Swapped directional comparisons must return 0.0 / false.
+	testing.expect_value(t, semantic_dedup_score("Use tabs, not spaces", "Use spaces, not tabs"), 0.0)
+	testing.expect(t, !semantic_dedup_is_duplicate("Use tabs, not spaces", "Use spaces, not tabs"), "swapped ', not ' comparison must never match")
+	testing.expect_value(t, semantic_dedup_score("Prefer rebase over merge", "Prefer merge over rebase"), 0.0)
+	testing.expect(t, !semantic_dedup_is_duplicate("Prefer rebase over merge", "Prefer merge over rebase"), "swapped 'over' comparison must never match")
+	testing.expect_value(t, semantic_dedup_score("Prefer rebase instead of merge", "Prefer merge instead of rebase"), 0.0)
+	testing.expect(t, !semantic_dedup_is_duplicate("Prefer rebase instead of merge", "Prefer merge instead of rebase"), "swapped 'instead of' comparison must never match")
+	testing.expect_value(t, semantic_dedup_score("Prefer rebase rather than merge", "Prefer merge rather than rebase"), 0.0)
+	testing.expect(t, !semantic_dedup_is_duplicate("Prefer rebase rather than merge", "Prefer merge rather than rebase"), "swapped 'rather than' comparison must never match")
+
+	// Same-direction comparison sharing a verb on both sides must NOT self-conflict.
+	testing.expect(t, semantic_dedup_score("Prefer running tests over running linters", "Prefer running tests over running linters") >= 0.99, "identical directional rule must not self-conflict")
+	testing.expect(t, semantic_dedup_is_duplicate("Prefer running tests over running linters", "Prefer running tests over running linters"), "identical directional rule must match itself")
+
+	// Invalid thresholds (<= 0, > 1.0, NaN) must return false.
+	testing.expect(t, !semantic_dedup_is_duplicate(a1, b1, 0.0), "threshold == 0.0 must return false")
+	testing.expect(t, !semantic_dedup_is_duplicate(a1, b1, -0.5), "negative threshold must return false")
+	testing.expect(t, !semantic_dedup_is_duplicate(a1, b1, 1.1), "threshold > 1.0 must return false")
+	testing.expect(t, !semantic_dedup_is_duplicate(a1, b1, math.nan_f64()), "NaN threshold must return false")
 
 	// Two matching negative directives CAN still deduplicate against each other.
 	neg_a := "Never force push commits to main branch"

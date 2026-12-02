@@ -295,6 +295,8 @@ Skill_List.status
 Skill_Record_Use.harness
 Skill_Record_Use.name
 Skill_Record_Use.trigger
+Skill_Verify.confirm_digest
+Skill_Verify.name
 Skill_Write.name
 Skill_Write.op
 Skill_Write.scope_harnesses

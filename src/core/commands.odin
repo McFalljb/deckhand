@@ -950,6 +950,8 @@ Command :: union {
 	Restart_Session,
 	// Atlas Phase 3.1a: Repo AGENTS.md diff proposals (agents_md_proposal.odin)
 	Agents_Md_Propose,
+	// Atlas Phase 3.1b: Skill verification (skill_verify.odin)
+	Skill_Verify,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1085,7 +1087,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, Loaded snapshot, memory list, papercut list, review digest, skills, recall, atlas overview, curator, rules, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, atlas_overview.odin, instruction_rules.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
+	case Memory_Search, Memory_Open, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, curator, rules, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, instruction_rules.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1782,6 +1784,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return skill_lint_apply(c, caller)
 	case Skill_Graduate:
 		return skill_graduate_apply(c, caller)
+	case Skill_Verify:
+		return skill_verify_apply(c, caller)
 	case Skill_Record_Use:
 		return skill_record_use_apply(c, caller)
 	case Memory_Recall:

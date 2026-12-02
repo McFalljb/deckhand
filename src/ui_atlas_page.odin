@@ -386,10 +386,15 @@ Atlas_Overview_Data :: struct {
 	budget_daily_limit:   int,
 	budget_remaining:     int,
 	budget_sessions_24h:  int,
-	rev_tripped:          bool,
-	rev_undo_rate:        f64,
-	rev_total:            int,
-	rev_reverted:         int,
+	rev_tripped:           bool,
+	rev_undo_rate:         f64,
+	rev_total:             int,
+	rev_reverted:          int,
+	rev_dismiss_tripped:   bool,
+	rev_dismiss_decided:   int,
+	rev_dismiss_dismissed: int,
+	rev_dismiss_rate_pct:  f64,
+	rev_reason:            string,
 	mod_tripped:          bool,
 	mod_undo_rate:        f64,
 	mod_total:            int,
@@ -1023,6 +1028,11 @@ atlas_overview_refresh :: proc() {
 		ov.rev_undo_rate = atlas_json_f64(rc, "undo_rate")
 		ov.rev_total = atlas_json_int(rc, "total_agent_changes")
 		ov.rev_reverted = atlas_json_int(rc, "reverted_changes")
+		ov.rev_dismiss_tripped = atlas_json_bool(rc, "dismiss_tripped")
+		ov.rev_dismiss_decided = atlas_json_int(rc, "dismiss_decided_7d")
+		ov.rev_dismiss_dismissed = atlas_json_int(rc, "dismiss_dismissed_7d")
+		ov.rev_dismiss_rate_pct = atlas_json_f64(rc, "dismiss_rate_pct")
+		ov.rev_reason = atlas_json_str(rc, "reason", a)
 	}
 	if mc, ok := root["mod_circuit"].(json.Object); ok {
 		ov.mod_tripped = atlas_json_bool(mc, "tripped")
@@ -3831,18 +3841,34 @@ atlas_tab_history_safety :: proc(w: f32) {
 			atlas_meter_bar(bfrac, bfrac >= 0.9 ? th.waiting : th.accent)
 		}
 
-		// 7d Undo Rate vs. 30% breaker (single home)
+		// 7d Undo Rate (30% breaker) or Inbox Dismiss Rate (75% breaker)
 		worst_rate := max(ov.rev_undo_rate, ov.mod_undo_rate)
-		tripped := ov.rev_tripped || ov.mod_tripped
-		pct_i := int(worst_rate * 100.0 + 0.5)
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.Text("7-day Undo Rate (30% auto-pause)", txt(th.text_secondary, FONT_UI_SMALL))
-				spacer()
-				u_txt := tripped ? fmt.tprintf("%d%% — paused", pct_i) : fmt.tprintf("%d%% / 30%%", pct_i)
-				clay.TextDynamic(u_txt, txt(tripped ? th.error : (pct_i >= 20 ? th.waiting : th.text_muted), FONT_UI_SMALL))
+		rev_undo_tripped := ov.rev_total >= 5 && ov.rev_undo_rate > 0.30
+		undo_tripped := rev_undo_tripped || ov.mod_tripped || (ov.rev_tripped && !ov.rev_dismiss_tripped)
+		show_dismiss := ov.rev_dismiss_tripped && !undo_tripped
+		if show_dismiss {
+			dpct_i := int(ov.rev_dismiss_rate_pct + 0.5)
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					clay.Text("7-day Inbox Dismiss Rate (75% auto-pause)", txt(th.text_secondary, FONT_UI_SMALL))
+					spacer()
+					d_txt := fmt.tprintf("%d%% (%d/%d) — paused", dpct_i, ov.rev_dismiss_dismissed, ov.rev_dismiss_decided)
+					clay.TextDynamic(d_txt, txt(th.error, FONT_UI_SMALL))
+				}
+				atlas_meter_bar(f32(ov.rev_dismiss_rate_pct / 75.0), th.error)
 			}
-			atlas_meter_bar(f32(worst_rate / 0.30), tripped ? th.error : (pct_i >= 20 ? th.waiting : th.done))
+		} else {
+			tripped := undo_tripped
+			pct_i := int(worst_rate * 100.0 + 0.5)
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					clay.Text("7-day Undo Rate (30% auto-pause)", txt(th.text_secondary, FONT_UI_SMALL))
+					spacer()
+					u_txt := tripped ? fmt.tprintf("%d%% — paused", pct_i) : fmt.tprintf("%d%% / 30%%", pct_i)
+					clay.TextDynamic(u_txt, txt(tripped ? th.error : (pct_i >= 20 ? th.waiting : th.text_muted), FONT_UI_SMALL))
+				}
+				atlas_meter_bar(f32(worst_rate / 0.30), tripped ? th.error : (pct_i >= 20 ? th.waiting : th.done))
+			}
 		}
 
 		// Emergency Pauses + Manual Review / Curator triggers

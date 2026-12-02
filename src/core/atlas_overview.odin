@@ -205,8 +205,14 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		pending_mods, pending_rules, pending_proposals, draft_skills, total_pending)
 	fmt.sbprintf(&b, `,"review_budget":{{"used_24h":%d,"daily_limit":%d,"remaining":%d,"sessions_24h":%d}}`,
 		budget_used, budget_limit, budget_rem, budget_sessions)
-	fmt.sbprintf(&b, `,"review_circuit":{{"tripped":%v,"undo_rate":%.4f,"total_agent_changes":%d,"reverted_changes":%d}}`,
-		rev_cb.tripped, rev_cb.undo_rate, rev_cb.total_agent_changes, rev_cb.reverted_changes)
+	fmt.sbprintf(&b, `,"review_circuit":{{"tripped":%v,"undo_rate":%.4f,"total_agent_changes":%d,"reverted_changes":%d,"dismiss_tripped":%v,"dismiss_decided_7d":%d,"dismiss_dismissed_7d":%d,"dismiss_rate_pct":%.2f`,
+		rev_cb.tripped, rev_cb.undo_rate, rev_cb.total_agent_changes, rev_cb.reverted_changes,
+		rev_cb.dismiss_tripped, rev_cb.decided_proposals, rev_cb.dismissed_proposals, rev_cb.dismissal_rate * 100.0)
+	if rev_cb.reason != "" {
+		strings.write_string(&b, `,"reason":`)
+		json_quote(&b, rev_cb.reason)
+	}
+	strings.write_byte(&b, '}')
 	fmt.sbprintf(&b, `,"mod_circuit":{{"tripped":%v,"undo_rate":%.4f,"total_changes":%d,"reverted_changes":%d}}`,
 		mod_cb.tripped, mod_cb.undo_rate, mod_cb.total_agent_changes, mod_cb.reverted_changes)
 	fmt.sbprintf(&b, `,"memory":{{"indexing":%v,"docs":%d,"chunks":%d,"db_bytes":%d}}`,

@@ -367,3 +367,35 @@ atlas_metrics_pending_proposals_and_review_run_breaker_e2e :: proc(t: ^testing.T
 	rr_after, _ := review_run_apply(Review_Run{session_id = "s-brk-4", harness = "claude", transcript_path = tr_path, dry_run = true}, ui)
 	testing.expectf(t, rr_after.ok, "review_run should succeed after set_learning_paused(false): %s", rr_after.error)
 }
+
+@(test)
+atlas_metrics_approval_after_window_decay_clears_auto_pause :: proc(t: ^testing.T) {
+	env := atlas_metrics_test_setup()
+	defer atlas_metrics_test_teardown(env)
+
+	now := time.now()._nsec / 1_000_000_000
+
+	// 1. Record 6 dismissals + 2 approvals at current time -> trip breaker via review_check_circuit_breaker
+	//    so state.settings.learning_paused == true and store.auto_paused == true.
+	for i in 0 ..< 6 {
+		_, _ = review_quality_record_decision(false, "memory", now_override = now - 60 + i64(i))
+	}
+	for i in 0 ..< 2 {
+		_, _ = review_quality_record_decision(true, "skill", now_override = now - 30 + i64(i))
+	}
+	st := review_check_circuit_breaker(apply_pause = true)
+	testing.expect(t, st.tripped && st.dismiss_tripped, "6/8 dismissals must trip breaker")
+	testing.expect(t, state.settings.learning_paused, "breaker must auto-pause learning")
+
+	// 2. Simulate >7 days passing so old dismissals decay out of the window (decided == 0 < 8).
+	future := now + REVIEW_QUALITY_WINDOW_SECS + 3600
+	dec_fut, _, _, _ := review_quality_stats(state.settings.learning_resumed_ts, now_override = future)
+	testing.expect_value(t, dec_fut, 0)
+	testing.expect(t, !review_quality_is_paused(now_override = future), "decayed window is no longer >=8")
+	testing.expect(t, state.settings.learning_paused, "learning is still paused from earlier auto-pause")
+
+	// 3. Approving a proposal after window decay MUST still clear store.auto_paused and unpause learning!
+	ok, err := review_quality_record_decision(true, "memory", now_override = future)
+	testing.expectf(t, ok && err == "", "approval after decay failed: %s", err)
+	testing.expect(t, !state.settings.learning_paused, "approval after 7d window decay must clear auto_paused and unpause learning")
+}

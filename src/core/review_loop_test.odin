@@ -2566,3 +2566,194 @@ review_recall_dedup_strips_inline_scope_tags :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(ls.data, lesson_text), "scoped Recall duplicate must NOT be staged")
 	testing.expect(t, strings.contains(ls.data, other_proj_lesson), "other project's scoped Recall entry must NOT suppress proj_a proposal")
 }
+
+@(test)
+review_loaded_memory_project_scope_dedup_isolation :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	ui := Caller{kind = .UI}
+	state.settings.dial_atlas_memory = .Balanced
+
+	repo_a := fmt.tprintf("%s/Users/alice/workspace/repo-a", env.root)
+	repo_b := fmt.tprintf("%s/Users/alice/workspace/repo-b", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", repo_a))
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
+	canon_a := scope_canonical_repo_root(repo_a, context.temp_allocator)
+	canon_b := scope_canonical_repo_root(repo_b, context.temp_allocator)
+
+	mem_dir := fmt.tprintf("%s/memory", env.notes_dir)
+	_ = os.make_directory_all(mem_dir)
+	scoped_lesson := "Use SQLite WAL mode for local index databases"
+	unscoped_lesson := "Keep Odin parser unit tests deterministic with fixtures"
+	mem_body := fmt.tprintf(
+		"- [kind:lesson v:1 src:user_approved] %s [scope: projects=%s] <!-- ^mem_aa112233 -->\n"+
+		"- [kind:lesson v:1 src:user_approved] %s <!-- ^mem_bb445566 -->\n",
+		scoped_lesson, canon_a,
+		unscoped_lesson,
+	)
+	_ = os.write_entire_file(fmt.tprintf("%s/MEMORY.md", mem_dir), transmute([]u8)mem_body)
+
+	// 1. Proposing scoped_lesson for repo_b MUST NOT be suppressed by repo_a's Loaded entry!
+	run_b := fmt.tprintf("%s/run-loaded-b", env.data_dir)
+	_ = os.make_directory_all(run_b)
+	rb := Review_Async_Run{
+		run_dir      = run_b,
+		meta_path    = fmt.tprintf("%s/meta.json", run_b),
+		applied_path = fmt.tprintf("%s/applied.json", run_b),
+		session_id   = "sess-loaded-b",
+		harness      = "pi",
+		project      = "repo-b",
+		project_root = canon_b,
+		stdout_raw   = fmt.tprintf("```json\n{{\"lessons\":[{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"needed in repo-b\",\"target\":\"recall\"}}],\"skills\":[]}}\n```", scoped_lesson),
+	}
+	review_apply_run_proposals(&rb)
+	app_b_raw, _ := os.read_entire_file(rb.applied_path, context.temp_allocator)
+	app_b := string(app_b_raw)
+	testing.expect(t, !strings.contains(app_b, `"status":"suppressed_duplicate"`), app_b)
+	testing.expect(t, strings.contains(app_b, `"status":"pending"`), app_b)
+
+	// 2. Proposing scoped_lesson AND unscoped_lesson for repo_a MUST suppress BOTH!
+	run_a := fmt.tprintf("%s/run-loaded-a", env.data_dir)
+	_ = os.make_directory_all(run_a)
+	ra := Review_Async_Run{
+		run_dir      = run_a,
+		meta_path    = fmt.tprintf("%s/meta.json", run_a),
+		applied_path = fmt.tprintf("%s/applied.json", run_a),
+		session_id   = "sess-loaded-a",
+		harness      = "pi",
+		project      = "repo-a",
+		project_root = canon_a,
+		stdout_raw   = fmt.tprintf("```json\n{{\"lessons\":["+
+			"{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"dup scoped\",\"target\":\"recall\"}},"+
+			"{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"dup unscoped\",\"target\":\"recall\"}}"+
+			"],\"skills\":[]}}\n```", scoped_lesson, unscoped_lesson),
+	}
+	review_apply_run_proposals(&ra)
+	app_a_raw, _ := os.read_entire_file(ra.applied_path, context.temp_allocator)
+	app_a := string(app_a_raw)
+	testing.expect_value(t, strings.count(app_a, `"status":"suppressed_duplicate"`), 2)
+
+	ls := run_command(Proposal_List{}, ui)
+	testing.expectf(t, ls.ok, "proposal_list failed: %s", ls.error)
+	testing.expect(t, strings.contains(ls.data, scoped_lesson), "repo-b proposal must remain staged")
+	testing.expect(t, !strings.contains(ls.data, unscoped_lesson), "unscoped Loaded duplicate must not be staged")
+}
+
+@(test)
+review_digest_busy_session_reserves_budget_and_dedups_same_cmd :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// File a session papercut so ## Session Papercuts is populated at the end of the digest.
+	rp, _ := papercut_report_apply(Papercut_Report{
+		target_kind = "tool",
+		target_name = "odin",
+		what_tried  = "odin check on linux target",
+		expected    = "clean compile",
+		actual      = "missing posix guard on linux target",
+		session_id  = "busy-1",
+		project     = "deckhand",
+		harness     = "pi",
+	}, Caller{kind = .Control})
+	testing.expectf(t, rp.ok, "papercut_report failed: %s", rp.error)
+
+	lines := make([dynamic]string, 0, 128, context.temp_allocator)
+	append(&lines, `{"type":"session","id":"busy-1","cwd":"/work/deckhand"}`)
+
+	pad := strings.repeat("abcdefghij", 16, context.temp_allocator) // 160B filler
+
+	// 10 long user corrections (~220B each).
+	for i in 0 ..< 10 {
+		msg := fmt.tprintf("Please never skip validation step %d when building %s", i, pad)
+		append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"user","content":%q}}}}`, msg))
+	}
+
+	// 10 long post-interrupt turns (~220B each).
+	for i in 0 ..< 10 {
+		append(&lines, `{"type":"message","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"stopping"}]}}`)
+		msg := fmt.tprintf("After abort %d remember to preserve worktree %s", i, pad)
+		append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"user","content":%q}}}}`, msg))
+	}
+
+	// 8 long fail->succeed commands (>200B each). Episode 0 retries the EXACT same command!
+	same_cmd := fmt.tprintf("scripts/run_full_pipeline.sh --mode strict --workspace %s --retry-check", pad)
+	append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"fs0a","name":"bash","arguments":{{"command":%q}}}}]}}}}`, same_cmd))
+	append(&lines, `{"type":"message","message":{"role":"toolResult","toolCallId":"fs0a","toolName":"bash","isError":true,"content":"Error: lock file busy (exit 1)"}}`)
+	append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"fs0b","name":"bash","arguments":{{"command":%q}}}}]}}}}`, same_cmd))
+	append(&lines, `{"type":"message","message":{"role":"toolResult","toolCallId":"fs0b","toolName":"bash","isError":false,"content":"ok"}}`)
+
+	for i in 1 ..< 8 {
+		c1 := fmt.tprintf("scripts/deploy_stage_%d.sh --region us-east-1 --payload %s --dry-run", i, pad)
+		c2 := fmt.tprintf("scripts/deploy_stage_%d.sh --region us-east-1 --payload %s --apply", i, pad)
+		append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"f%da","name":"bash","arguments":{{"command":%q}}}}]}}}}`, i, c1))
+		append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"toolResult","toolCallId":"f%da","toolName":"bash","isError":true,"content":"Error: unknown option --dry-run on stage %d"}}}}`, i, i))
+		append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"f%db","name":"bash","arguments":{{"command":%q}}}}]}}}}`, i, c2))
+		append(&lines, fmt.tprintf(`{{"type":"message","message":{{"role":"toolResult","toolCallId":"f%db","toolName":"bash","isError":false,"content":"ok"}}}}`, i))
+	}
+
+	// 2 supervisor decisions.
+	append(&lines, `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"sup-busy-1","name":"contact_supervisor","arguments":{"reason":"need_decision","message":"Should we reserve digest budget for later sections?"}}]}}`)
+	append(&lines, `{"type":"message","message":{"role":"toolResult","toolCallId":"sup-busy-1","toolName":"contact_supervisor","isError":false,"content":"Yes, reserve space for Supervisor Decisions and Session Papercuts"}}`)
+
+	pi_path := fmt.tprintf("%s/busy-session.jsonl", env.pi_dir)
+	_ = os.write_entire_file(pi_path, transmute([]u8)strings.concatenate({strings.join(lines[:], "\n", context.temp_allocator), "\n"}, context.temp_allocator))
+
+	d, derr := review_build_digest("busy-1", "pi", "/work/deckhand", pi_path, context.temp_allocator)
+	testing.expect_value(t, derr, "")
+	testing.expect(t, len(d.digest_text) <= REVIEW_DIGEST_MAX_BYTES, "busy digest must respect REVIEW_DIGEST_MAX_BYTES")
+	testing.expect(t, len(d.fail_to_succeed) >= 1, "should capture fail_to_succeed episodes")
+	if len(d.fail_to_succeed) >= 1 {
+		f0 := d.fail_to_succeed[0]
+		testing.expect(t, strings.contains(f0, "-> Succeeded (same cmd)"), f0)
+		testing.expect_value(t, strings.count(f0, "scripts/run_full_pipeline.sh"), 1)
+	}
+	testing.expect(t, strings.contains(d.digest_text, "## Supervisor Decisions"), "Supervisor Decisions must NOT be starved in busy session")
+	testing.expect(t, strings.contains(d.digest_text, "reserve space for Supervisor Decisions"), "supervisor decision content must appear")
+	testing.expect(t, strings.contains(d.digest_text, "## Session Papercuts"), "Session Papercuts must NOT be starved in busy session")
+	testing.expect(t, strings.contains(d.digest_text, "missing posix guard on linux target"), "papercut content must appear")
+}
+
+@(test)
+review_supervisor_skips_progress_update_and_readonly_actions :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// 1. Session with ONLY routine progress_update and read-only subagent_supervisor calls (list/pending/status).
+	routine_lines := []string{
+		`{"type":"session","id":"sup-routine","cwd":"/work/deckhand"}`,
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"p1","name":"contact_supervisor","arguments":{"reason":"progress_update","message":"Finished step 1 of 3"}}]}}`,
+		`{"type":"message","message":{"role":"toolResult","toolCallId":"p1","toolName":"contact_supervisor","isError":false,"content":"Noted"}}`,
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"s1","name":"subagent_supervisor","arguments":{"action":"list"}}]}}`,
+		`{"type":"message","message":{"role":"toolResult","toolCallId":"s1","toolName":"subagent_supervisor","isError":false,"content":"[]"}}`,
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"s2","name":"subagent_supervisor","arguments":{"action":"pending"}}]}}`,
+		`{"type":"message","message":{"role":"toolResult","toolCallId":"s2","toolName":"subagent_supervisor","isError":false,"content":"none"}}`,
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"s3","name":"subagent_supervisor","arguments":{"action":"status"}}]}}`,
+		`{"type":"message","message":{"role":"toolResult","toolCallId":"s3","toolName":"subagent_supervisor","isError":false,"content":"idle"}}`,
+	}
+	routine_path := fmt.tprintf("%s/sup-routine.jsonl", env.pi_dir)
+	_ = os.write_entire_file(routine_path, transmute([]u8)strings.concatenate({strings.join(routine_lines, "\n", context.temp_allocator), "\n"}, context.temp_allocator))
+
+	dr, derr := review_build_digest("sup-routine", "pi", "/work/deckhand", routine_path, context.temp_allocator)
+	testing.expect_value(t, derr, "")
+	testing.expect_value(t, len(dr.supervisor_decisions), 0)
+	testing.expect_value(t, dr.signal_count, 0)
+	testing.expect(t, !dr.should_review, "routine progress_update and list/pending/status must NOT trigger review")
+
+	// 2. Adding a substantive need_decision call DOES capture a supervisor decision and trigger review.
+	subst_lines := []string{
+		`{"type":"session","id":"sup-subst","cwd":"/work/deckhand"}`,
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"p1","name":"contact_supervisor","arguments":{"reason":"progress_update","message":"Working on tests"}}]}}`,
+		`{"type":"message","message":{"role":"toolResult","toolCallId":"p1","toolName":"contact_supervisor","isError":false,"content":"ok"}}`,
+		`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"d1","name":"contact_supervisor","arguments":{"reason":"need_decision","message":"Keep strict mode default for Loaded memory?"}}]}}`,
+		`{"type":"message","message":{"role":"toolResult","toolCallId":"d1","toolName":"contact_supervisor","isError":false,"content":"Yes, stage Loaded memory to Inbox"}}`,
+	}
+	subst_path := fmt.tprintf("%s/sup-subst.jsonl", env.pi_dir)
+	_ = os.write_entire_file(subst_path, transmute([]u8)strings.concatenate({strings.join(subst_lines, "\n", context.temp_allocator), "\n"}, context.temp_allocator))
+
+	ds, dserr := review_build_digest("sup-subst", "pi", "/work/deckhand", subst_path, context.temp_allocator)
+	testing.expect_value(t, dserr, "")
+	testing.expect_value(t, len(ds.supervisor_decisions), 1)
+	testing.expect(t, ds.should_review, "need_decision must trigger review")
+	testing.expect(t, strings.contains(ds.supervisor_decisions[0], "stage Loaded memory to Inbox"), ds.supervisor_decisions[0])
+}

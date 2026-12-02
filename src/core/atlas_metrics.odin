@@ -236,7 +236,7 @@ review_quality_record_decision :: proc(approved: bool, kind := "", now_override:
 
 		if approved {
 			dec, _, dis, _ := review_quality_count_window(store, state.settings.learning_resumed_ts, now)
-			if review_quality_tripped_counts(dec, dis) {
+			if store.auto_paused || review_quality_tripped_counts(dec, dis) {
 				clear(&store.outcomes)
 				store.reset_ts = ts
 				if store.auto_paused {

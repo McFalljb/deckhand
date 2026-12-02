@@ -1004,34 +1004,45 @@ review_is_supervisor_tool :: proc(tool_name: string) -> bool {
 }
 
 @(private = "file")
-review_extract_supervisor_input :: proc(o: json.Object) -> (question: string, is_reply: bool) {
-	if act, aok := o["action"].(json.String); aok && strings.equal_fold(strings.trim_space(string(act)), "reply") {
-		is_reply = true
+review_extract_supervisor_input :: proc(o: json.Object) -> (question: string, is_reply: bool, skip: bool) {
+	if r, rok := o["reason"].(json.String); rok {
+		if strings.equal_fold(strings.trim_space(string(r)), "progress_update") {
+			return "", false, true
+		}
+	}
+	if act, aok := o["action"].(json.String); aok {
+		as := strings.to_lower(strings.trim_space(string(act)), context.temp_allocator)
+		switch as {
+		case "list", "pending", "status":
+			return "", false, true
+		case "reply":
+			is_reply = true
+		}
 	}
 	for k in ([]string{"message", "question", "prompt"}) {
 		if v, ok := o[k].(json.String); ok && strings.trim_space(string(v)) != "" {
-			return string(v), is_reply
+			return string(v), is_reply, false
 		}
 	}
 	if iv, iok := o["interview"].(json.Object); iok {
 		for k in ([]string{"title", "question", "message", "prompt"}) {
 			if v, ok := iv[k].(json.String); ok && strings.trim_space(string(v)) != "" {
-				return string(v), is_reply
+				return string(v), is_reply, false
 			}
 		}
 	}
 	if r, rok := o["reason"].(json.String); rok && strings.trim_space(string(r)) != "" {
-		return string(r), is_reply
+		return string(r), is_reply, false
 	}
-	return "", is_reply
+	return "", is_reply, false
 }
 
 @(private = "file")
-review_extract_supervisor_input_str :: proc(raw: string) -> (question: string, is_reply: bool) {
+review_extract_supervisor_input_str :: proc(raw: string) -> (question: string, is_reply: bool, skip: bool) {
 	if ao, aok := memory_parse_jsonl_object(raw, context.temp_allocator); aok {
 		return review_extract_supervisor_input(ao)
 	}
-	return strings.trim_space(raw), false
+	return strings.trim_space(raw), false, false
 }
 
 @(private = "package")
@@ -1917,7 +1928,13 @@ review_build_digest_with_env :: proc(
 					cmd1 := prev.cmd != "" ? prev.cmd : display_cmd
 					cmd2 := display_cmd != "" ? display_cmd : cmd1
 					entry := ""
-					if prev.err_snip != "" {
+					if cmd2 == cmd1 {
+						if prev.err_snip != "" {
+							entry = fmt.aprintf("Failed (%s): %s -> Succeeded (same cmd)", prev.err_snip, cmd1, allocator = alloc)
+						} else {
+							entry = fmt.aprintf("Failed: %s -> Succeeded (same cmd)", cmd1, allocator = alloc)
+						}
+					} else if prev.err_snip != "" {
 						entry = fmt.aprintf("Failed (%s): %s -> Succeeded: %s", prev.err_snip, cmd1, cmd2, allocator = alloc)
 					} else {
 						entry = fmt.aprintf("Failed: %s -> Succeeded: %s", cmd1, cmd2, allocator = alloc)
@@ -1999,7 +2016,9 @@ review_build_digest_with_env :: proc(
 							if inp, iok := po["input"].(json.Object); iok {
 								cmd_str = review_extract_cmd_from_obj(inp)
 								if is_sup {
-									sup_q, sup_reply = review_extract_supervisor_input(inp)
+									sup_skip := false
+									sup_q, sup_reply, sup_skip = review_extract_supervisor_input(inp)
+									if sup_skip do is_sup = false
 								}
 								if review_is_skill_read_tool(string(tname)) {
 									review_extract_skill_read_path(cmd_str, &d.surfaced_skills, alloc)
@@ -2119,7 +2138,9 @@ review_build_digest_with_env :: proc(
 									if args_obj, ok2 := po["arguments"].(json.Object); ok2 {
 										cmd_str = review_extract_cmd_from_obj(args_obj)
 										if is_sup {
-											sup_q, sup_reply = review_extract_supervisor_input(args_obj)
+											sup_skip := false
+											sup_q, sup_reply, sup_skip = review_extract_supervisor_input(args_obj)
+											if sup_skip do is_sup = false
 										}
 										if review_is_skill_read_tool(string(tname)) {
 											review_extract_skill_read_path(cmd_str, &d.surfaced_skills, alloc)
@@ -2132,7 +2153,9 @@ review_build_digest_with_env :: proc(
 									} else if args_s, ok3 := po["arguments"].(json.String); ok3 {
 										cmd_str = string(args_s)
 										if is_sup {
-											sup_q, sup_reply = review_extract_supervisor_input_str(cmd_str)
+											sup_skip := false
+											sup_q, sup_reply, sup_skip = review_extract_supervisor_input_str(cmd_str)
+											if sup_skip do is_sup = false
 										}
 										if review_is_skill_read_tool(string(tname)) {
 											review_extract_skill_read_path(cmd_str, &d.surfaced_skills, alloc)
@@ -2174,7 +2197,6 @@ review_build_digest_with_env :: proc(
 						if meta.key == "" && tname != "" {
 							meta.key = review_tool_cmd_key(string(tname), "", context.temp_allocator)
 							meta.display_cmd = review_tool_display_cmd(string(tname), "", context.temp_allocator)
-							meta.is_supervisor = review_is_supervisor_tool(string(tname))
 						}
 						if is_recall_tool_key(meta.key) {
 							review_extract_skill_recall_tags(out_txt, &recall_surfaced, alloc)
@@ -2245,7 +2267,9 @@ review_build_digest_with_env :: proc(
 									cmd_str = extracted
 								}
 								if is_sup {
-									sup_q, sup_reply = review_extract_supervisor_input(ao)
+									sup_skip := false
+									sup_q, sup_reply, sup_skip = review_extract_supervisor_input(ao)
+									if sup_skip do is_sup = false
 								}
 								if string(fname) == "skill_record_use" {
 									if sname, sok := ao["name"].(json.String); sok && skill_name_ok(string(sname)) {
@@ -2397,24 +2421,56 @@ review_build_digest_with_env :: proc(
 		d.project != "" ? review_neutralize_fences(d.project) : "unknown",
 		d.signal_count,
 	)
-	write_sec :: proc(b: ^strings.Builder, heading: string, items: []string) {
-		if len(items) == 0 do return
-		hdr := fmt.tprintf("\n## %s\n", heading)
-		if strings.builder_len(b^) + len(hdr) + 64 >= REVIEW_DIGEST_MAX_BYTES do return
-		strings.write_string(b, hdr)
-		for it in items {
-			if strings.builder_len(b^) + len(it) + 64 >= REVIEW_DIGEST_MAX_BYTES do break
-			strings.write_string(b, "- ")
-			strings.write_string(b, it)
-			strings.write_byte(b, '\n')
+	Digest_Sec :: struct {
+		heading:     string,
+		items:       []string,
+		reserve_cap: int,
+		hard_cap:    int,
+	}
+	secs := [?]Digest_Sec{
+		{"User Corrections & Preferences", d.user_messages[:], 2048, 0},
+		{"Turns After Interrupt or Denied Permission", d.post_interrupts[:], 1536, 0},
+		{"Commands Failed Then Succeeded", d.fail_to_succeed[:], 2048, 2048},
+		{"Supervisor Decisions", d.supervisor_decisions[:], 1152, 0},
+		{"Repeated Prompts Across Sessions", d.repeated_prompts[:], 640, 0},
+		{"Session Papercuts", d.papercuts[:], 640, 0},
+	}
+	estimate_sec_bytes :: proc(s: Digest_Sec) -> int {
+		if len(s.items) == 0 do return 0
+		n := len(s.heading) + 5
+		for it in s.items do n += len(it) + 3
+		return n
+	}
+	end_guard := len(REVIEW_DIGEST_FENCE_END) + 16
+	for sec, si in secs {
+		if len(sec.items) == 0 do continue
+		reserved_after := 0
+		for j in si + 1 ..< len(secs) {
+			if len(secs[j].items) == 0 do continue
+			reserved_after += min(estimate_sec_bytes(secs[j]), secs[j].reserve_cap)
+		}
+		avail := REVIEW_DIGEST_MAX_BYTES - end_guard - strings.builder_len(b) - reserved_after
+		if sec.hard_cap > 0 && avail > sec.hard_cap {
+			avail = sec.hard_cap
+		}
+		hdr := fmt.tprintf("\n## %s\n", sec.heading)
+		first_need := len(hdr) + len(sec.items[0]) + 3
+		if first_need > avail || strings.builder_len(b) + first_need + end_guard > REVIEW_DIGEST_MAX_BYTES {
+			continue
+		}
+		sec_start := strings.builder_len(b)
+		strings.write_string(&b, hdr)
+		for it in sec.items {
+			need := len(it) + 3
+			used_sec := strings.builder_len(b) - sec_start
+			if used_sec + need > avail || strings.builder_len(b) + need + end_guard > REVIEW_DIGEST_MAX_BYTES {
+				break
+			}
+			strings.write_string(&b, "- ")
+			strings.write_string(&b, it)
+			strings.write_byte(&b, '\n')
 		}
 	}
-	write_sec(&b, "User Corrections & Preferences", d.user_messages[:])
-	write_sec(&b, "Turns After Interrupt or Denied Permission", d.post_interrupts[:])
-	write_sec(&b, "Commands Failed Then Succeeded", d.fail_to_succeed[:])
-	write_sec(&b, "Supervisor Decisions", d.supervisor_decisions[:])
-	write_sec(&b, "Repeated Prompts Across Sessions", d.repeated_prompts[:])
-	write_sec(&b, "Session Papercuts", d.papercuts[:])
 	strings.write_string(&b, REVIEW_DIGEST_FENCE_END)
 	d.digest_text = strings.clone(strings.to_string(b), alloc)
 	d.digest_hash = review_digest_content_hash(d.digest_text, alloc)
@@ -2833,6 +2889,7 @@ Review_Circuit_Status :: struct {
 	total_agent_changes: int,
 	reverted_changes:    int,
 	undo_rate:           f64,
+	dismiss_tripped:     bool,
 	decided_proposals:   int,
 	dismissed_proposals: int,
 	dismissal_rate:      f64,
@@ -2860,6 +2917,7 @@ review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit
 	st.dismissed_proposals = dismissed
 	st.dismissal_rate = d_rate
 	dismiss_tripped := review_quality_is_paused(now)
+	st.dismiss_tripped = dismiss_tripped
 
 	if undo_tripped || dismiss_tripped {
 		st.tripped = true
@@ -3508,13 +3566,16 @@ review_format_surfaced_skills_from_snaps :: proc(
 @(private = "file")
 review_recall_line_matches_project :: proc(raw_line, project_root: string) -> bool {
 	if project_root == "" do return true
-	if sc, has_scope := scope_parse_inline_tag(raw_line); has_scope && len(sc.projects) > 0 {
-		// Check ONLY sc.projects (ignore sc.harnesses / sc.models so pre-PR Recall entries
-		// stamped with harnesses=...; models=... still match the project).
-		proj_only := sc
-		proj_only.harnesses = nil
-		proj_only.models = nil
-		if !scope_matches(proj_only, project_root, "", "") do return false
+	if sc, has_scope := scope_parse_inline_tag(raw_line); has_scope {
+		if sc.invalid do return false
+		if len(sc.projects) > 0 {
+			// Check ONLY sc.projects (ignore sc.harnesses / sc.models so pre-PR entries
+			// stamped with harnesses=...; models=... still match the project).
+			proj_only := sc
+			proj_only.harnesses = nil
+			proj_only.models = nil
+			if !scope_matches(proj_only, project_root, "", "") do return false
+		}
 	}
 	return true
 }
@@ -3820,7 +3881,7 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 				if e, ok := memory_parse_entry_line(t); ok {
 					line_text = e.text
 				}
-				if src.is_recall && !review_recall_line_matches_project(t, project_root) {
+				if !review_recall_line_matches_project(t, project_root) {
 					continue
 				}
 				line_text = scope_strip_inline_tags(line_text, context.temp_allocator)

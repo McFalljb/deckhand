@@ -268,6 +268,15 @@ mod_metrics_undo_circuit_breaker_and_resume_watermark :: proc(t: ^testing.T) {
 	cb_after := mod_check_circuit_breaker(apply_pause = true)
 	testing.expect(t, !cb_after.tripped, "circuit breaker must not re-trip on history before mods_resumed_ts")
 	testing.expect(t, !state.settings.mods_paused)
+
+	// Same edge case as learning: if breaker is tripped while mods_paused is still false,
+	// Set_Mods_Paused{paused = false} must still advance mods_resumed_ts and clear the breaker.
+	state.settings.mods_resumed_ts = 0
+	state.settings.mods_paused = false
+	testing.expect(t, mod_check_circuit_breaker(apply_pause = false).tripped, "breaker should be tripped with mods_resumed_ts=0")
+	r_res2, ch_res2 := apply_set_mods_paused(Set_Mods_Paused{paused = false}, {kind = .UI})
+	testing.expect(t, r_res2.ok && ch_res2, "Set_Mods_Paused(false) must clear tripped mod breaker even when mods_paused==false")
+	testing.expect(t, !mod_check_circuit_breaker(apply_pause = false).tripped, "mod breaker must be cleared after resume")
 	_ = dir
 }
 

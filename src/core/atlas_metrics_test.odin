@@ -489,3 +489,48 @@ atlas_metrics_weekly_learned_persistence_caps_security_and_undo_removal :: proc(
 	testing.expect(t, berr != "", "oversized weekly-learned.json must fail closed")
 	weekly_learned_set_path_override("")
 }
+
+@(test)
+atlas_metrics_resume_learning_clears_tripped_dismissal_breaker_before_review_run :: proc(t: ^testing.T) {
+	env := atlas_metrics_test_setup()
+	defer atlas_metrics_test_teardown(env)
+
+	ui := Caller{kind = .UI}
+	now := time.now()._nsec / 1_000_000_000
+
+	// Reproduce exact user flow: dismiss 8+ Inbox items (trips dismissal breaker while
+	// state.settings.learning_paused is still false because no review_run has executed yet).
+	for i in 0 ..< 8 {
+		ok, err := review_quality_record_decision(false, "memory", now_override = now - 10 + i64(i))
+		testing.expectf(t, ok && err == "", "record dismiss %d failed: %s", i, err)
+	}
+	testing.expect(t, !state.settings.learning_paused, "learning_paused is still false before review_run")
+	cb_before := review_check_circuit_breaker(apply_pause = false)
+	testing.expect(t, cb_before.tripped && cb_before.dismiss_tripped, "overview breaker must report tripped")
+
+	// Clicking "Resume Learning" sends Set_Learning_Paused{paused = false} while learning_paused == false.
+	// It MUST clear the tripped dismissal breaker, reset review-quality.json, and advance learning_resumed_ts.
+	res, changed := apply_set_learning_paused(Set_Learning_Paused{paused = false}, ui)
+	testing.expectf(t, res.ok && changed, "Set_Learning_Paused(false) must clear tripped breaker even when learning_paused==false: %s", res.error)
+	testing.expect(t, !state.settings.learning_paused, "learning must remain unpaused")
+	testing.expect(t, state.settings.learning_resumed_ts > 0, "learning_resumed_ts must advance")
+	testing.expect(t, !review_quality_is_paused(), "dismissal breaker must be cleared after resume")
+	cb_after := review_check_circuit_breaker(apply_pause = false)
+	testing.expect(t, !cb_after.tripped && !cb_after.dismiss_tripped, "overview breaker must report untripped after resume")
+
+	// Calling resume a second time when already unpaused and untripped must be a clean no-op.
+	res2, changed2 := apply_set_learning_paused(Set_Learning_Paused{paused = false}, ui)
+	testing.expect(t, res2.ok && !changed2, "second resume when untripped must be a no-op")
+
+	// 8 new dismissals AFTER resume must trip the breaker again (confirming new outcomes are stamped >= learning_resumed_ts).
+	for i in 0 ..< 8 {
+		ok, err := review_quality_record_decision(false, "memory")
+		testing.expectf(t, ok && err == "", "post-resume dismiss %d failed: %s", i, err)
+	}
+	testing.expect(t, review_quality_is_paused(), "8 new dismissals after resume must re-trip breaker")
+
+	// Manually pausing while tripped must set learning_paused=true and MUST NOT clear the breaker.
+	res_p, ch_p := apply_set_learning_paused(Set_Learning_Paused{paused = true}, ui)
+	testing.expect(t, res_p.ok && ch_p && state.settings.learning_paused, "manual pause must set learning_paused")
+	testing.expect(t, review_quality_is_paused(), "manual pause must not clear tripped dismissal breaker")
+}

@@ -359,32 +359,41 @@ review_quality_latest_ts :: proc(now_override: i64 = 0) -> i64 {
 	return latest
 }
 
+// Clears outcomes and auto_paused in review-quality.json and advances reset_ts.
+// Returns the latest timestamp seen in the store so callers can advance learning_resumed_ts past it.
+@(private = "package")
+review_quality_reset_store :: proc(now_override: i64 = 0) -> (latest: i64, ok: bool, err: string) {
+	now := now_override > 0 ? now_override : (time.now()._nsec / 1_000_000_000)
+	path := review_quality_path(context.temp_allocator)
+	ok = true
+	if path == "" do return 0, true, ""
+
+	sync.lock(&review_quality_mu)
+	defer sync.unlock(&review_quality_mu)
+
+	store, lerr := review_quality_load_locked(path, now, context.temp_allocator)
+	if lerr != "" {
+		store = Review_Quality_Store{
+			outcomes = make([dynamic]Review_Quality_Outcome, 0, 8, context.temp_allocator),
+		}
+	}
+	latest = store.reset_ts
+	for e in store.outcomes {
+		if e.ts > latest do latest = e.ts
+	}
+	clear(&store.outcomes)
+	store.reset_ts = max(now, latest)
+	store.auto_paused = false
+	ok, err = review_quality_save_locked(path, store)
+	return latest, ok, err
+}
+
 // Explicitly resets the dismissal-aware circuit breaker and unpauses learning.
 review_reset_breaker :: proc(now_override: i64 = 0) -> (ok: bool, err: string) {
 	now := now_override > 0 ? now_override : (time.now()._nsec / 1_000_000_000)
-	path := review_quality_path(context.temp_allocator)
-	latest: i64 = 0
-	ok = true
-
-	if path != "" {
-		sync.lock(&review_quality_mu)
-		defer sync.unlock(&review_quality_mu)
-
-		store, lerr := review_quality_load_locked(path, now, context.temp_allocator)
-		if lerr != "" {
-			store = Review_Quality_Store{
-				outcomes = make([dynamic]Review_Quality_Outcome, 0, 8, context.temp_allocator),
-			}
-		}
-		latest = store.reset_ts
-		for e in store.outcomes {
-			if e.ts > latest do latest = e.ts
-		}
-		clear(&store.outcomes)
-		store.reset_ts = max(now, latest)
-		store.auto_paused = false
-		ok, err = review_quality_save_locked(path, store)
-	}
+	latest, rok, rerr := review_quality_reset_store(now)
+	ok = rok
+	err = rerr
 
 	latest_all := max(ledger_latest_change_ts(), latest)
 	next_resume := max(now, latest_all + 1)

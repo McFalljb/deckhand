@@ -183,6 +183,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	rev_cb := review_check_circuit_breaker(apply_pause = false)
 	mod_cb := mod_check_circuit_breaker(apply_pause = false)
 	synth_last_ts, synth_eligible, synth_active := synth_overview_stats()
+	learned, _ := weekly_learned_list(context.temp_allocator)
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	ns_w7, recall_hits_7d, decay_cand_count, native_import, routing_rec_count, routing_top_rec := atlas_north_star_read_cached(notes_root)
@@ -226,6 +227,19 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		synth_last_ts, synth_eligible, synth_active)
 	fmt.sbprintf(&b, `,"routing_recommendations_count":%d,"routing_top_recommendation":`, routing_rec_count)
 	json_quote(&b, routing_top_rec)
+	strings.write_string(&b, `,"weekly_learned":[`)
+	wl_written := 0
+	#reverse for wl in learned {
+		if wl_written > 0 do strings.write_byte(&b, ',')
+		wl_written += 1
+		strings.write_string(&b, `{"id":`); json_quote(&b, wl.id)
+		strings.write_string(&b, `,"text":`); json_quote(&b, wl.text)
+		strings.write_string(&b, `,"why":`); json_quote(&b, wl.why)
+		strings.write_string(&b, `,"kind":`); json_quote(&b, wl.kind)
+		strings.write_string(&b, `,"project":`); json_quote(&b, wl.project)
+		fmt.sbprintf(&b, `,"ts":%d,"change_id":%d}}`, wl.ts, wl.change_id)
+	}
+	strings.write_byte(&b, ']')
 	strings.write_string(&b, `,"paths":{"user_md":`)
 	json_quote(&b, user_md)
 	strings.write_string(&b, `,"memory_md":`)

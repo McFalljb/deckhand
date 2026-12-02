@@ -2618,6 +2618,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			} else if tgt.kind == .Memory {
 				memory_snapshot_invalidate()
 				_ = memory_sync_bump_gen()
+				weekly_learned_remove_change_id(tgt.change_id)
 			}
 			append(&undone_ids, tgt.id)
 		}

@@ -399,3 +399,93 @@ atlas_metrics_approval_after_window_decay_clears_auto_pause :: proc(t: ^testing.
 	testing.expectf(t, ok && err == "", "approval after decay failed: %s", err)
 	testing.expect(t, !state.settings.learning_paused, "approval after 7d window decay must clear auto_paused and unpause learning")
 }
+
+@(test)
+atlas_metrics_weekly_learned_persistence_caps_security_and_undo_removal :: proc(t: ^testing.T) {
+	env := atlas_metrics_test_setup()
+	defer atlas_metrics_test_teardown(env)
+
+	now := time.now()._nsec / 1_000_000_000
+	wpath := weekly_learned_path(context.temp_allocator)
+	testing.expect(t, strings.has_suffix(wpath, "/metrics/weekly-learned.json"), wpath)
+
+	// 1. Persists with 0600 perms, prunes >7d entries, redacts secrets.
+	old_ts := now - WEEKLY_LEARNED_WINDOW_SECS - 3600
+	ok0, err0 := weekly_learned_record(Weekly_Learned_Entry{
+		id = "mem_old11111", text = "Expired entry", why = "old", kind = "lesson", project = "deckhand", ts = old_ts, change_id = 10,
+	}, now_override = old_ts)
+	testing.expectf(t, ok0 && err0 == "", "record old failed: %s", err0)
+
+	ok1, err1 := weekly_learned_record(Weekly_Learned_Entry{
+		id = "mem_rec11111", text = "Always run ./build.sh test with token sk-ant-api03-secret1234567890abcdef", why = "user typed", kind = "lesson", project = "deckhand", ts = now - 60, change_id = 41,
+	}, now_override = now)
+	testing.expectf(t, ok1 && err1 == "", "record recent 1 failed: %s", err1)
+	ok2, err2 := weekly_learned_record(Weekly_Learned_Entry{
+		id = "mem_rec22222", text = "Prefer rg over grep in deckhand", why = "user correction", kind = "fact", project = "deckhand", ts = now - 30, change_id = 42,
+	}, now_override = now)
+	testing.expectf(t, ok2 && err2 == "", "record recent 2 failed: %s", err2)
+
+	cpath := strings.clone_to_cstring(wpath, context.temp_allocator)
+	st: posix.stat_t
+	testing.expect(t, posix.lstat(cpath, &st) == .OK, "weekly-learned.json must exist")
+	perms := st.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
+	testing.expect_value(t, perms, posix.mode_t{.IRUSR, .IWUSR})
+
+	items, lerr := weekly_learned_list(context.temp_allocator, now_override = now)
+	testing.expect_value(t, lerr, "")
+	testing.expect_value(t, len(items), 2)
+	if len(items) == 2 {
+		testing.expect_value(t, items[0].id, "mem_rec11111")
+		testing.expect(t, !strings.contains(items[0].text, "sk-ant-api03-secret"), "secrets must be redacted in weekly-learned.json")
+		testing.expect_value(t, items[1].change_id, u64(42))
+	}
+
+	// 2. Removing by change_id AND by mem_id (with or without '^' prefix) deletes matching entries cleanly.
+	weekly_learned_remove_change_id(41, now_override = now)
+	items2, lerr2 := weekly_learned_list(context.temp_allocator, now_override = now)
+	testing.expect_value(t, lerr2, "")
+	testing.expect_value(t, len(items2), 1)
+	if len(items2) == 1 {
+		testing.expect_value(t, items2[0].id, "mem_rec22222")
+		testing.expect_value(t, items2[0].change_id, u64(42))
+	}
+
+	weekly_learned_remove_mem_id("^mem_rec22222", now_override = now)
+	items2b, lerr2b := weekly_learned_list(context.temp_allocator, now_override = now)
+	testing.expect_value(t, lerr2b, "")
+	testing.expect_value(t, len(items2b), 0)
+
+	// 3. Bounded cap (WEEKLY_LEARNED_MAX_ENTRIES = 64) keeps newest entries.
+	for i in 0 ..< WEEKLY_LEARNED_MAX_ENTRIES + 10 {
+		_, _ = weekly_learned_record(Weekly_Learned_Entry{
+			id = fmt.tprintf("mem_cap%05d", i),
+			text = fmt.tprintf("Lesson number %d", i),
+			kind = "lesson",
+			project = "deckhand",
+			ts = now + i64(i),
+			change_id = u64(100 + i),
+		}, now_override = now + i64(i))
+	}
+	capped, cerr := weekly_learned_list(context.temp_allocator, now_override = now + 100)
+	testing.expect_value(t, cerr, "")
+	testing.expect_value(t, len(capped), WEEKLY_LEARNED_MAX_ENTRIES)
+	if len(capped) == WEEKLY_LEARNED_MAX_ENTRIES {
+		testing.expect_value(t, capped[len(capped) - 1].id, fmt.tprintf("mem_cap%05d", WEEKLY_LEARNED_MAX_ENTRIES + 9))
+	}
+
+	// 4. Symlink & oversized file fail closed.
+	sym_path := fmt.tprintf("%s/metrics/weekly-sym.json", env.data_dir)
+	_ = posix.symlink(strings.clone_to_cstring(wpath, context.temp_allocator), strings.clone_to_cstring(sym_path, context.temp_allocator))
+	weekly_learned_set_path_override(sym_path)
+	_, serr := weekly_learned_list(context.temp_allocator, now_override = now)
+	testing.expect(t, serr != "", "symlink weekly-learned.json must fail closed")
+
+	big_path := fmt.tprintf("%s/metrics/weekly-big.json", env.data_dir)
+	big_buf := make([]u8, WEEKLY_LEARNED_FILE_MAX + 32, context.temp_allocator)
+	for i in 0 ..< len(big_buf) do big_buf[i] = ' '
+	_ = os.write_entire_file(big_path, big_buf)
+	weekly_learned_set_path_override(big_path)
+	_, berr := weekly_learned_list(context.temp_allocator, now_override = now)
+	testing.expect(t, berr != "", "oversized weekly-learned.json must fail closed")
+	weekly_learned_set_path_override("")
+}

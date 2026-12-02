@@ -173,6 +173,10 @@ memory_curate_apply :: proc(c: Memory_Curate, caller: Caller) -> (Result, bool) 
 		cid, cerr := memory_batch_commit(&batch, who, why)
 		if cerr != "" do return fail(cerr), false
 
+		if loc.tier == "recall" {
+			weekly_learned_remove_mem_id(loc.entry.id)
+		}
+
 		return memory_curate_ok_result(
 			op, loc.entry.id, loc.entry.version, loc.tier, loc.target, loc.rel,
 			false, true, did_forget, utf8.rune_count_in_string(shrunk), cid,

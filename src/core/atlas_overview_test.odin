@@ -3,6 +3,7 @@ package core
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
@@ -367,4 +368,143 @@ atlas_overview_surfaces_dismissal_breaker_fields :: proc(t: ^testing.T) {
 	testing.expect_value(t, bool(rc2["tripped"].(json.Boolean)), false)
 	testing.expect_value(t, bool(rc2["dismiss_tripped"].(json.Boolean)), false)
 	testing.expect_value(t, int(rc2["dismiss_decided_7d"].(json.Integer)), 0)
+}
+
+@(test)
+atlas_overview_weekly_learned_surfaces_and_ledger_undo_removes :: proc(t: ^testing.T) {
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	root := fmt.aprintf("%s/pd-atlas-wl-%d", tmp, time.now()._nsec)
+	notes := fmt.aprintf("%s/notes", root)
+	data := fmt.aprintf("%s/data", root)
+	os.make_directory_all(fmt.tprintf("%s/memory/recall", notes))
+	os.make_directory_all(fmt.tprintf("%s/metrics", data))
+
+	old_home_root := home_root
+	old_state := state
+	defer {
+		review_loop_reset("")
+		ledger_reset("")
+		memory_sync_reset()
+		home_root = old_home_root
+		state = old_state
+		mod_host_reset()
+		os.remove_all(root)
+		delete(data)
+		delete(notes)
+		delete(root)
+	}
+
+	home_root = data
+	state = {}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	state.settings.dial_atlas_memory = .Balanced
+	memory_sync_reset()
+	ledger_reset(data)
+	review_loop_reset(data)
+	mod_host_reset()
+
+	// Seed a real Recall atlas_auto memory entry through memory_write_apply + weekly_learned_record.
+	wres, _ := memory_write_apply(Memory_Write{
+		op      = "add",
+		text    = "Run ./build.sh test before committing [scope: projects=/work/deckhand]",
+		tier    = "recall",
+		target  = "recall",
+		kind    = "lesson",
+		why     = "User typed testing convention",
+		source  = "atlas_auto",
+		project = "deckhand",
+	}, REVIEW_CALLER, ledger_who = "atlas", allow_atlas_auto = true)
+	if !testing.expectf(t, wres.ok, "memory_write_apply failed: %s", wres.error) do return
+	mem_id, cid := review_parse_mem_write_ids(wres.data)
+	testing.expect(t, mem_id != "" && cid > 0, "must extract mem_id and change_id")
+
+	wok, werr := weekly_learned_record(Weekly_Learned_Entry{
+		id        = mem_id,
+		text      = "Run ./build.sh test before committing",
+		why       = "User typed testing convention",
+		kind      = "lesson",
+		project   = "deckhand",
+		ts        = time.now()._nsec / 1_000_000_000,
+		change_id = cid,
+	})
+	testing.expectf(t, wok && werr == "", "weekly_learned_record failed: %s", werr)
+
+	// 1. atlas_overview surfaces weekly_learned entry with matching id & change_id.
+	r1 := run_command(Atlas_Overview{}, Caller{kind = .UI})
+	if !testing.expectf(t, r1.ok, "atlas_overview 1 failed: %s", r1.error) do return
+	v1, jerr1 := jg.parse_string(r1.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, jerr1 == nil, "parse atlas_overview 1") do return
+	wl1, wl1_ok := v1.(json.Object)["weekly_learned"].(json.Array)
+	if !testing.expect(t, wl1_ok, "weekly_learned array present") do return
+	testing.expect_value(t, len(wl1), 1)
+	if len(wl1) == 1 {
+		o := wl1[0].(json.Object)
+		testing.expect_value(t, string(o["id"].(json.String)), mem_id)
+		testing.expect_value(t, u64(o["change_id"].(json.Integer)), cid)
+		testing.expect_value(t, string(o["project"].(json.String)), "deckhand")
+	}
+
+	// 2. 1-click Undo via Ledger_Undo reverts the memory write AND immediately removes it from weekly-learned.json and atlas_overview!
+	ru := run_command(Ledger_Undo{change_id = cid}, Caller{kind = .UI})
+	if !testing.expectf(t, ru.ok, "ledger_undo failed: %s", ru.error) do return
+
+	r2 := run_command(Atlas_Overview{}, Caller{kind = .UI})
+	if !testing.expectf(t, r2.ok, "atlas_overview 2 failed: %s", r2.error) do return
+	v2, jerr2 := jg.parse_string(r2.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, jerr2 == nil, "parse atlas_overview 2") do return
+	wl2, wl2_ok := v2.(json.Object)["weekly_learned"].(json.Array)
+	if !testing.expect(t, wl2_ok, "weekly_learned array present after undo") do return
+	testing.expect_value(t, len(wl2), 0)
+
+	// 3. Per-entry 1-click Undo via Memory_Write(op="archive", id=mem_id):
+	//    When two lessons are written to the same recall/lesson.md, undoing the FIRST (older)
+	//    lesson succeeds, removes ONLY the first from recall/lesson.md & weekly-learned.json,
+	//    adds it to FORGOTTEN.md, and keeps the SECOND intact in both!
+	w1, _ := memory_write_apply(Memory_Write{
+		op = "add", text = "Run scripts/check-core-boundary.sh before PR [scope: projects=/work/deckhand]",
+		tier = "recall", target = "recall", kind = "lesson", why = "first lesson", source = "atlas_auto", project = "deckhand",
+	}, REVIEW_CALLER, ledger_who = "atlas", allow_atlas_auto = true)
+	if !testing.expectf(t, w1.ok, "write 1 failed: %s", w1.error) do return
+	id1, cid1 := review_parse_mem_write_ids(w1.data)
+	_, _ = weekly_learned_record(Weekly_Learned_Entry{
+		id = id1, text = "Run scripts/check-core-boundary.sh before PR", why = "first lesson",
+		kind = "lesson", project = "deckhand", ts = time.now()._nsec / 1_000_000_000 - 10, change_id = cid1,
+	})
+
+	w2, _ := memory_write_apply(Memory_Write{
+		op = "add", text = "Use Homebrew python3 when running tomllib scenes [scope: projects=/work/deckhand]",
+		tier = "recall", target = "recall", kind = "lesson", why = "second lesson", source = "atlas_auto", project = "deckhand",
+	}, REVIEW_CALLER, ledger_who = "atlas", allow_atlas_auto = true)
+	if !testing.expectf(t, w2.ok, "write 2 failed: %s", w2.error) do return
+	id2, cid2 := review_parse_mem_write_ids(w2.data)
+	_, _ = weekly_learned_record(Weekly_Learned_Entry{
+		id = id2, text = "Use Homebrew python3 when running tomllib scenes", why = "second lesson",
+		kind = "lesson", project = "deckhand", ts = time.now()._nsec / 1_000_000_000, change_id = cid2,
+	})
+
+	// Archive the FIRST (older) lesson by mem_id (exact command dispatched by UI "Undo" button).
+	ra := run_command(Memory_Write{
+		op = "archive", target = "recall", kind = "lesson", id = id1, version = 1, why = "Reverted from Learned this week",
+	}, Caller{kind = .UI})
+	if !testing.expectf(t, ra.ok, "archive older mem_id failed: %s", ra.error) do return
+
+	r3 := run_command(Atlas_Overview{}, Caller{kind = .UI})
+	if !testing.expectf(t, r3.ok, "atlas_overview 3 failed: %s", r3.error) do return
+	v3, jerr3 := jg.parse_string(r3.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if !testing.expect(t, jerr3 == nil, "parse atlas_overview 3") do return
+	wl3, wl3_ok := v3.(json.Object)["weekly_learned"].(json.Array)
+	if !testing.expect(t, wl3_ok, "weekly_learned array present after per-entry undo") do return
+	testing.expect_value(t, len(wl3), 1)
+	if len(wl3) == 1 {
+		testing.expect_value(t, string(wl3[0].(json.Object)["id"].(json.String)), id2)
+	}
+
+	rec_raw, rec_ex, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/recall/lesson.md", notes), context.temp_allocator)
+	testing.expect(t, rec_ex, "recall/lesson.md must still exist")
+	testing.expect(t, !strings.contains(rec_raw, id1), "older undone lesson must be removed from recall/lesson.md")
+	testing.expect(t, strings.contains(rec_raw, id2), "second lesson must remain intact in recall/lesson.md")
+
+	forg_raw, forg_ex, _ := memory_read_text_nofollow(fmt.tprintf("%s/memory/FORGOTTEN.md", notes), context.temp_allocator)
+	testing.expect(t, forg_ex && strings.contains(forg_raw, id1), "undone lesson must be appended to FORGOTTEN.md")
 }

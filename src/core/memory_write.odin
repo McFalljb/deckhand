@@ -872,7 +872,8 @@ Memory_File_Batch :: struct {
 	count:       int,
 	dirty_order: [8]int,
 	dirty_count: int,
-	link_pair:   bool, // when true and dirty_count == 2, link both ledger changes for paired undo
+	link_pair:           bool, // when true and dirty_count == 2, link both ledger changes for paired undo
+	seed_empty_baseline: bool, // when true, seed an empty baseline snapshot for newly created files so the first write is 1-click undoable
 }
 
 @(private = "package")
@@ -971,7 +972,7 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 		lid := fmt.tprintf("memory:%s", f.rel)
 		if ledger_has_entry(lid) do continue
 		if !f.prev_exists {
-			if !b.link_pair do continue
+			if !b.link_pair && !b.seed_empty_baseline do continue
 			if wok, werr := memory_write_atomic(b.mem_dir, f.abs, ""); !wok {
 				return 0, werr
 			}
@@ -1167,7 +1168,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		}
 	}
 
-	batch := Memory_File_Batch{mem_dir = mem_dir, caller = caller}
+	batch := Memory_File_Batch{mem_dir = mem_dir, caller = caller, seed_empty_baseline = (src == "atlas_auto")}
 
 	switch op {
 	case "add":
@@ -1382,6 +1383,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		cid, cerr := memory_batch_commit(&batch, who, why)
 		if cerr != "" do return fail(cerr), false
 
+		if loc.tier == "recall" {
+			weekly_learned_remove_mem_id(loc.entry.id)
+		}
 		return memory_write_ok_result(new_entry.id, loc.entry.id, new_entry.version, dest_tier, target, dest_rel, routed_to_recall, true, false, out_chars, cid, note), false
 
 	case "archive":
@@ -1427,6 +1431,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		cid, cerr := memory_batch_commit(&batch, who, why)
 		if cerr != "" do return fail(cerr), false
 
+		if loc.tier == "recall" {
+			weekly_learned_remove_mem_id(loc.entry.id)
+		}
 		return memory_write_ok_result(loc.entry.id, "", loc.entry.version, loc.tier, loc.target, loc.rel, false, true, did_forget, utf8.rune_count_in_string(shrunk), cid, ""), false
 	}
 

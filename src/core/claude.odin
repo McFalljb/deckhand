@@ -844,6 +844,9 @@ claude_open :: proc(s: ^Open_Session, cwd, resume: string, args: []string, calle
 		session_show_tab(s, tab.id)
 		focus_session(s.id, caller)
 	}
+	if resume != "" || resume_path != "" {
+		s.opened_existing_transcript = true
+	}
 	if resume != "" {
 		p := find_project(s.project_id)
 		history_touch(resume, cwd, p != nil ? p.cwd : s.cwd, args, account, harness)
@@ -862,7 +865,14 @@ claude_open :: proc(s: ^Open_Session, cwd, resume: string, args: []string, calle
 // the session.
 @(private = "file")
 claude_open_session :: proc(p: ^Project, cwd, resume: string, args: []string, caller: Caller, account: string, resume_path := "", harness: Harness) -> (Result, bool) {
-	append(&state.open_sessions, Open_Session{id = new_id(), agent = .Claude, project_id = p.id, cwd = strings.clone(p.cwd), pi_session_id = strings.clone(resume)})
+	append(&state.open_sessions, Open_Session{
+		id                         = new_id(),
+		agent                      = .Claude,
+		project_id                 = p.id,
+		cwd                        = strings.clone(p.cwd),
+		pi_session_id              = strings.clone(resume),
+		opened_existing_transcript = resume != "" || resume_path != "",
+	})
 	s := &state.open_sessions[len(state.open_sessions) - 1]
 	id := s.id
 	r, _ := claude_open(s, cwd, resume, args, caller, account, resume_path, harness)
@@ -963,6 +973,10 @@ tab_free_kind :: proc(tab: ^Tab) {
 	delete(ct.held)
 	ct^ = {}
 	delete_key(&claude_rt, tab.id)
+	if len(claude_rt) == 0 {
+		delete(claude_rt)
+		claude_rt = nil
+	}
 	claude_work_reset(tab.id) // its todos and subagents (claude_panels.odin)
 }
 
@@ -984,6 +998,10 @@ claude_tab_gone :: proc(tab: ^Tab) {
 	ct.ended = .None
 	window_state_changed()
 	delete_key(&claude_rt, tab.id)
+	if len(claude_rt) == 0 {
+		delete(claude_rt)
+		claude_rt = nil
+	}
 	codex_plain_forget(tab.id) // an old Codex's plain mark (codex.odin)
 	agy_started_forget(tab.id) // agy.odin
 	claude_work_reset(tab.id) // its panels went with the exit (Tab_Exited)
@@ -1260,7 +1278,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		if ct == nil do return fail("no such Claude tab"), false
 		return {ok = true}, comments_claude_attached(s, c.attachment_id)
 	case Claude_Prompt:
-		_, tab, ct := claude_tab_of(c.tab_id)
+		s, tab, ct := claude_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		if owns_tab(caller, c.tab_id) do return fail("a caller cannot act on its own tab"), false
 		if tab.status != .Running do return fail("Claude is not running in this tab"), false
@@ -1272,6 +1290,9 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		if len(ct.held) >= CLAUDE_HELD_MAX do return fail(fmt.tprintf("%d texts already wait for this Claude tab", CLAUDE_HELD_MAX)), false
 		hid := claude_held_id()
 		append(&ct.held, Claude_Held{id = hid, text = strings.clone(text), who = strings.clone(caller_label(caller))})
+		if s != nil && !memory_is_local_user(caller) {
+			s.agent_text_delivered = true
+		}
 		_ = tab_clear_nudge_notice(tab)
 		claude_timer_kick() // delivered even while frames are paused (claude_wait.odin)
 		_, why := claude_ready(tab, ct)
@@ -1320,7 +1341,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		}
 		return fail("op must be send or drop"), false
 	case Claude_Deliver:
-		_, tab, ct := claude_tab_of(c.tab_id)
+		s, tab, ct := claude_tab_of(c.tab_id)
 		if ct == nil || len(ct.held) == 0 do return {ok = true}, false
 		if ok, why := claude_ready(tab, ct); !ok && !c.force do return fail(why), false
 
@@ -1336,6 +1357,9 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			return fail(why), true
 		}
 		ordered_remove(&ct.held, 0)
+		if s != nil && (!memory_is_local_user(caller) || h.who != "you") {
+			s.agent_text_delivered = true
+		}
 		term_paste(t, h.text)
 		delete(h.text)
 		delete(h.who)

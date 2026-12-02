@@ -25,6 +25,10 @@ import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
+// Overridable in tests (same pattern as reload_send and comments_prompt).
+@(private = "package")
+pi_prompt_send := socket_bridge_send
+
 Add_Project :: struct {
 	cwd:     string, // added at the top if not listed yet (and shown again if hidden), then selected
 	machine: u64 `cmd:"omit"`, // another machine's number (0 = this Mac): added there, by its core (machine_route.odin)
@@ -1488,6 +1492,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		_, is_shell := tab.kind.(Shell_Tab)
 		submit := is_shell && caller.kind != .UI
 		if !guarded {
+			if s != nil && len(c.text) > 0 && !memory_is_local_user(caller) {
+				s.agent_text_delivered = true
+			}
 			term_paste(t, c.text, submit)
 			return {ok = true}, false // the child's screen changes, not State
 		}
@@ -1497,7 +1504,11 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		data := term_paste_bytes(t, c.text, submit)
 		if len(data) > HOLDER_GUARD_MAX do return fail("text too long for a shell prompt: a control caller sends at most 64 KB"), false
 		switch holder_input_if_idle(t.pty.held, data) {
-		case .Written: term_scroll_to_bottom(t)
+		case .Written:
+			if s != nil && !memory_is_local_user(caller) {
+				s.agent_text_delivered = true
+			}
+			term_scroll_to_bottom(t)
 		case .Busy:    return fail(FG_BUSY), false
 		case .Gone:    return fail("the tab's process has exited"), false
 		case .Unknown: return fail(FG_UNKNOWN), false
@@ -2322,11 +2333,14 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		return {ok = true}, true
 	case Pi_Prompt:
-		_, tab := pi_tab(c.tab_id)
+		s, tab := pi_tab(c.tab_id)
 		if r, bad := bridge_target(tab, caller); bad do return r, false
 		if tab.waiting do return fail("pi is waiting for the user"), false
 		if err := prompt_images_check(c.images); err != "" do return fail(err), false
-		if !socket_bridge_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
+		if !pi_prompt_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
+		if s != nil && !memory_is_local_user(caller) {
+			s.agent_text_delivered = true
+		}
 		cleared := tab_clear_nudge_notice(tab)
 		return {ok = true, pending = true}, cleared
 	case Pi_Reload:
@@ -2921,6 +2935,7 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 	closed_harness := event_session_harness(s)
 	closed_is_chat := open_session_is_chat(s)
 	closed_cwd := strings.clone(s.cwd, context.temp_allocator)
+	closed_clean_eligible := review_session_is_clean_eligible(s)
 	for &tab in s.tabs {
 		claude_tab_gone(&tab)
 		tab_free_kind(&tab)
@@ -2954,7 +2969,7 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 		}
 	}
 	emit_session_closed(id, closed_project, closed_harness, closed_is_chat, reason)
-	review_on_session_closed(id, closed_harness, closed_cwd)
+	review_on_session_closed(id, closed_harness, closed_cwd, closed_clean_eligible)
 }
 
 forget_confirmations_for :: proc(tab_id: u64) {
@@ -3183,13 +3198,14 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 		return fail("could not start pi"), false
 	}
 	s := Open_Session {
-		id            = new_id(),
-		pi_session_id = strings.clone(pi_session_id),
-		session_dir   = strings.clone(session_dir),
-		session_file  = strings.clone(path), // "" for a new chat until its bridge reports it
-		project_id    = p.id,
-		cwd           = strings.clone(at),
-		active_tab    = tab.id,
+		id                         = new_id(),
+		pi_session_id              = strings.clone(pi_session_id),
+		session_dir                = strings.clone(session_dir),
+		session_file               = strings.clone(path), // "" for a new chat until its bridge reports it
+		project_id                 = p.id,
+		cwd                        = strings.clone(at),
+		active_tab                 = tab.id,
+		opened_existing_transcript = path != "" || fork != "",
 	}
 	append(&s.tabs, tab)
 	session_panes_init(&s)

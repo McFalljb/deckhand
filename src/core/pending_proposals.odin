@@ -349,7 +349,7 @@ proposal_scope_key :: proc(scope_projects, scope_harnesses, scope_models: string
 }
 
 // Formats an inline `[scope: ...]` tag from validated scope CSVs, or "" if global.
-@(private = "file")
+@(private = "package")
 proposal_format_inline_scope :: proc(scope_projects, scope_harnesses, scope_models: string) -> string {
 	sc, err := scope_parse_csv_fields(scope_projects, scope_harnesses, scope_models, context.temp_allocator)
 	if err != "" || sc.invalid do return ""

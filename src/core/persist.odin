@@ -907,18 +907,18 @@ workspace_restore :: proc(text: string) -> string {
 		if das, dok := enum_of(st, "dial_atlas_skills", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Atlas_Skills, level = das})
 		if al, aok := st["atlas_learns"].(json.Boolean); aok do run(Set_Atlas_Learns{on = bool(al)})
 		if me, mok := st["mods_enabled"].(json.Boolean); mok do run(Set_Mods_Enabled{on = bool(me)})
-		if lp, lok := st["learning_paused"].(json.Boolean); lok do run(Set_Learning_Paused{paused = bool(lp)})
 		if lrt, lrok := st["learning_resumed_ts"].(json.Integer); lrok && lrt > 0 {
 			state.settings.learning_resumed_ts = i64(lrt)
 		} else if lrtf, lrfok := st["learning_resumed_ts"].(json.Float); lrfok && lrtf > 0 {
 			state.settings.learning_resumed_ts = i64(lrtf)
 		}
-		if mp, mok := st["mods_paused"].(json.Boolean); mok do run(Set_Mods_Paused{paused = bool(mp)})
+		if lp, lok := st["learning_paused"].(json.Boolean); lok && bool(lp) do run(Set_Learning_Paused{paused = true})
 		if mrt, mrok := st["mods_resumed_ts"].(json.Integer); mrok && mrt > 0 {
 			state.settings.mods_resumed_ts = i64(mrt)
 		} else if mrtf, mrfok := st["mods_resumed_ts"].(json.Float); mrfok && mrtf > 0 {
 			state.settings.mods_resumed_ts = i64(mrtf)
 		}
+		if mp, mok := st["mods_paused"].(json.Boolean); mok && bool(mp) do run(Set_Mods_Paused{paused = true})
 		if rd, rok := st["review_disabled"].(json.Boolean); rok do run(Set_Review_Enabled{on = !bool(rd)})
 		if rb, rok := st["review_daily_token_budget"].(json.Integer); rok && rb >= 0 do run(Set_Review_Budget{tokens = int(rb)})
 		else if rbf, rfok := st["review_daily_token_budget"].(json.Float); rfok && rbf >= 0 do run(Set_Review_Budget{tokens = int(rbf)})

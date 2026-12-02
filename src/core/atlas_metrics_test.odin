@@ -521,4 +521,16 @@ atlas_metrics_resume_learning_clears_tripped_dismissal_breaker_before_review_run
 	// Calling resume a second time when already unpaused and untripped must be a clean no-op.
 	res2, changed2 := apply_set_learning_paused(Set_Learning_Paused{paused = false}, ui)
 	testing.expect(t, res2.ok && !changed2, "second resume when untripped must be a no-op")
+
+	// 8 new dismissals AFTER resume must trip the breaker again (confirming new outcomes are stamped >= learning_resumed_ts).
+	for i in 0 ..< 8 {
+		ok, err := review_quality_record_decision(false, "memory")
+		testing.expectf(t, ok && err == "", "post-resume dismiss %d failed: %s", i, err)
+	}
+	testing.expect(t, review_quality_is_paused(), "8 new dismissals after resume must re-trip breaker")
+
+	// Manually pausing while tripped must set learning_paused=true and MUST NOT clear the breaker.
+	res_p, ch_p := apply_set_learning_paused(Set_Learning_Paused{paused = true}, ui)
+	testing.expect(t, res_p.ok && ch_p && state.settings.learning_paused, "manual pause must set learning_paused")
+	testing.expect(t, review_quality_is_paused(), "manual pause must not clear tripped dismissal breaker")
 }

@@ -70,6 +70,7 @@ Pending_Proposal :: struct {
 	mem_text:             string,
 	mem_kind:             string,
 	mem_target:           string, // "recall" | "user" | "memory" (default "recall")
+	mem_refs:             string, // optional comma-separated verifiable L2 citations (sess_<16hex>[#...])
 	supersedes_id:        string, // optional existing mem_... id to supersede
 	// review metadata (all kinds)
 	suggested_scope:      string, // "global" | "project" | "" (advisory hint only)
@@ -169,6 +170,7 @@ pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pen
 	out.mem_text = strings.clone(p.mem_text, a)
 	out.mem_kind = strings.clone(p.mem_kind, a)
 	out.mem_target = strings.clone(p.mem_target, a)
+	out.mem_refs = strings.clone(p.mem_refs, a)
 	out.supersedes_id = strings.clone(p.supersedes_id, a)
 	out.suggested_scope = strings.clone(p.suggested_scope, a)
 	out.seen_session_ids = strings.clone(p.seen_session_ids, a)
@@ -474,6 +476,7 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			mem_text             = str_of(o, "mem_text", allocator),
 			mem_kind             = str_of(o, "mem_kind", allocator),
 			mem_target           = mem_target,
+			mem_refs             = memory_clean_refs_csv(str_of(o, "mem_refs", context.temp_allocator), MEMORY_REFS_MAX_RECALL, allocator),
 			supersedes_id        = str_of(o, "supersedes_id", allocator),
 			suggested_scope      = str_of(o, "suggested_scope", allocator),
 			seen_sessions        = seen_sessions,
@@ -539,6 +542,12 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 		mem_tgt := p.mem_target
 		if p.kind == "memory" && mem_tgt == "" do mem_tgt = "recall"
 		strings.write_string(&b, `,"mem_target":`); json_quote(&b, mem_tgt)
+		if p.mem_refs != "" {
+			clean_refs := memory_clean_refs_csv(p.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
+			if clean_refs != "" {
+				strings.write_string(&b, `,"mem_refs":`); json_quote(&b, clean_refs)
+			}
+		}
 		strings.write_string(&b, `,"supersedes_id":`); json_quote(&b, p.supersedes_id)
 		strings.write_string(&b, `,"suggested_scope":`); json_quote(&b, p.suggested_scope)
 		seen := p.seen_sessions > 0 ? p.seen_sessions : 1
@@ -630,13 +639,21 @@ pending_proposals_stage_one_locked :: proc(
 
 	for &existing in entries^ {
 		if existing.signature == p.signature && existing.kind == p.kind && existing.scope_key == p.scope_key {
-			if p.kind == "memory" && p.session_id != "" {
-				base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
-				if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
-					if existing.seen_sessions <= 0 do existing.seen_sessions = 1
-					existing.seen_sessions += 1
-					existing.seen_session_ids = next_ids
-					dirty = true
+			if p.kind == "memory" {
+				if p.session_id != "" {
+					base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
+					if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
+						if existing.seen_sessions <= 0 do existing.seen_sessions = 1
+						existing.seen_sessions += 1
+						existing.seen_session_ids = next_ids
+						dirty = true
+					}
+				}
+				if p.mem_refs != "" {
+					if merged_refs, refs_changed := memory_merge_refs_csv(existing.mem_refs, p.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator); refs_changed {
+						existing.mem_refs = merged_refs
+						dirty = true
+					}
 				}
 			}
 			return strings.clone(existing.id, allocator), true, dirty, ""
@@ -668,6 +685,12 @@ pending_proposals_stage_one_locked :: proc(
 						existing.seen_sessions += 1
 						dirty = true
 					}
+					if p.mem_refs != "" {
+						if merged_refs, refs_changed := memory_merge_refs_csv(existing.mem_refs, p.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator); refs_changed {
+							existing.mem_refs = merged_refs
+							dirty = true
+						}
+					}
 					return strings.clone(existing.id, allocator), true, dirty, ""
 				}
 			}
@@ -679,7 +702,10 @@ pending_proposals_stage_one_locked :: proc(
 	if np.created_ts <= 0 do np.created_ts = time.time_to_unix(time.now())
 	if np.seen_sessions <= 0 do np.seen_sessions = 1
 	if np.seen_session_ids == "" && np.session_id != "" do np.seen_session_ids = np.session_id
-	if np.kind == "memory" && np.mem_target == "" do np.mem_target = "recall"
+	if np.kind == "memory" {
+		if np.mem_target == "" do np.mem_target = "recall"
+		if np.mem_refs != "" do np.mem_refs = memory_clean_refs_csv(np.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
+	}
 	append(entries, np)
 	return strings.clone(np.id, allocator), false, true, ""
 }
@@ -1143,6 +1169,9 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 			strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)
 			mem_tgt := p.mem_target != "" ? p.mem_target : "recall"
 			strings.write_string(&b, `,"mem_target":`); json_quote(&b, mem_tgt)
+			if p.mem_refs != "" {
+				strings.write_string(&b, `,"mem_refs":`); json_quote(&b, p.mem_refs)
+			}
 			strings.write_string(&b, `,"supersedes_id":`); json_quote(&b, p.supersedes_id)
 		} else if p.kind == "skill" {
 			strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
@@ -1275,6 +1304,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			eff_target = "recall"
 		}
 
+		eff_refs := memory_clean_refs_csv(p.mem_refs, memory_refs_cap_for_target(eff_target), context.temp_allocator)
 		if eff_target == "user" || eff_target == "memory" {
 			if p.supersedes_id != "" {
 				ver, entry_target, entry_locked, found, lerr := memory_lookup_entry_version(p.supersedes_id)
@@ -1299,6 +1329,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 					why     = p.why,
 					source  = "user_approved",
 					project = proj_tag,
+					refs    = eff_refs,
 				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
 			} else {
 				apply_res, _ = memory_write_apply(Memory_Write{
@@ -1310,6 +1341,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 					why     = p.why,
 					source  = "user_approved",
 					project = proj_tag,
+					refs    = eff_refs,
 				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
 			}
 		} else {
@@ -1322,6 +1354,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 				why     = p.why,
 				source  = "user_approved",
 				project = proj_tag,
+				refs    = eff_refs,
 			}, caller, ledger_who = "atlas")
 		}
 	} else if p.kind == "skill" {

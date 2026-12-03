@@ -3578,3 +3578,112 @@ review_run_empty_target_picks_most_recent_eligible_session_or_skips :: proc(t: ^
 	testing.expect(t, strings.contains(r_closed.data, "cargo nextest for closed-repo"), r_closed.data)
 	testing.expect(t, !strings.contains(r_closed.data, "stale-repo"), r_closed.data)
 }
+
+@(test)
+review_pr4_mem_refs_staging_persistence_consolidation_and_approval :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	ui := Caller{kind = .UI}
+
+	// 1. Verify updated REVIEW_DEFAULT_PROMPT emphasizes concise lessons & [scope: models=...] scaffolds.
+	testing.expect(t, strings.contains(REVIEW_DEFAULT_PROMPT, "concise"), "REVIEW_DEFAULT_PROMPT must emphasize concise lessons")
+	testing.expect(t, strings.contains(REVIEW_DEFAULT_PROMPT, "[scope: models=...]"), "REVIEW_DEFAULT_PROMPT must mention [scope: models=...] scaffolds")
+
+	// Prepare two distinct real transcript paths so memory_session_id produces two distinct sess_<16hex> refs.
+	tr1 := fmt.tprintf("%s/pr4-review-s1.jsonl", env.claude_dir)
+	tr2 := fmt.tprintf("%s/pr4-review-s2.jsonl", env.claude_dir)
+	_ = os.write_entire_file(tr1, transmute([]u8)string(`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run check-core-boundary before commit."}}` + "\n"))
+	_ = os.write_entire_file(tr2, transmute([]u8)string(`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run check-core-boundary before commit."}}` + "\n"))
+	tr1_real := fs_real(tr1)
+	if tr1_real == "" do tr1_real = tr1
+	tr2_real := fs_real(tr2)
+	if tr2_real == "" do tr2_real = tr2
+	sid1 := memory_session_id(tr1_real)
+	sid2 := memory_session_id(tr2_real)
+	testing.expect(t, memory_ref_ok(sid1) && memory_ref_ok(sid2) && sid1 != sid2, "expected two distinct valid sess_<16hex> refs")
+
+	// 2. Balanced mode: review_apply_run_proposals stages Inbox proposal WITH mem_refs = sid1.
+	run_dir := fmt.tprintf("%s/pr4-run", env.root)
+	_ = os.make_directory_all(run_dir)
+	state.settings.dial_atlas_memory = .Balanced
+	run1 := Review_Async_Run{
+		kind            = .Full,
+		run_dir         = run_dir,
+		meta_path       = fmt.tprintf("%s/meta1.json", run_dir),
+		applied_path    = fmt.tprintf("%s/applied1.json", run_dir),
+		session_id      = "rev-pr4-1",
+		harness         = "claude",
+		project         = "deckhand",
+		project_root    = "/work/deckhand",
+		transcript_real = tr1_real,
+		stdout_raw      = `{"lessons":[{"text":"Run scripts/check-core-boundary.sh before committing core changes.","kind":"lesson","why":"observed in session"}],"skills":[]}`,
+	}
+	review_apply_run_proposals(&run1)
+	app1_raw, _ := os.read_entire_file(run1.applied_path, context.temp_allocator)
+	testing.expectf(t, strings.contains(string(app1_raw), `"status":"pending"`), "applied1.json: %s", string(app1_raw))
+
+	// Verify proposal_list exposes mem_refs = sid1.
+	r_list1, _ := proposal_list_apply(Proposal_List{limit = 20}, ui)
+	testing.expectf(t, r_list1.ok, "proposal_list 1 failed: %s", r_list1.error)
+	testing.expect(t, strings.contains(r_list1.data, fmt.tprintf(`"mem_refs":%q`, sid1)), r_list1.data)
+
+	// 3. Reload from pending-proposals.json (disk persistence round-trip) preserves mem_refs.
+	pending_proposals_reset_cache_for_test()
+	pending_proposals_refresh()
+	r_list_reload, _ := proposal_list_apply(Proposal_List{limit = 20}, ui)
+	testing.expectf(t, r_list_reload.ok, "proposal_list after reload failed: %s", r_list_reload.error)
+	testing.expect(t, strings.contains(r_list_reload.data, fmt.tprintf(`"mem_refs":%q`, sid1)), r_list_reload.data)
+
+	// 4. Duplicate proposal from second session consolidates mem_refs to "sid1,sid2".
+	run2 := Review_Async_Run{
+		kind            = .Full,
+		run_dir         = run_dir,
+		meta_path       = fmt.tprintf("%s/meta2.json", run_dir),
+		applied_path    = fmt.tprintf("%s/applied2.json", run_dir),
+		session_id      = "rev-pr4-2",
+		harness         = "claude",
+		project         = "deckhand",
+		project_root    = "/work/deckhand",
+		transcript_real = tr2_real,
+		stdout_raw      = `{"lessons":[{"text":"Run scripts/check-core-boundary.sh before committing core changes.","kind":"lesson","why":"observed again"}],"skills":[]}`,
+	}
+	review_apply_run_proposals(&run2)
+
+	r_list2, _ := proposal_list_apply(Proposal_List{limit = 20}, ui)
+	testing.expectf(t, r_list2.ok, "proposal_list 2 failed: %s", r_list2.error)
+	both_refs := fmt.tprintf("%s,%s", sid1, sid2)
+	testing.expect(t, strings.contains(r_list2.data, fmt.tprintf(`"mem_refs":%q`, both_refs)), r_list2.data)
+
+	// Extract proposal ID and approve into MEMORY.md -> written entry MUST contain refs:sid1,sid2!
+	v_l2, l2_err := json.parse_string(r_list2.data, .JSON, true, context.temp_allocator)
+	testing.expectf(t, l2_err == nil, "parse proposal_list: %v", l2_err)
+	items, items_ok := v_l2.(json.Object)["proposals"].(json.Array)
+	if !testing.expect(t, items_ok && len(items) == 1, r_list2.data) do return
+	prop_id := string(items[0].(json.Object)["id"].(json.String))
+
+	r_app, _ := proposal_approve_apply(Proposal_Approve{id = prop_id, target = "memory"}, ui)
+	testing.expectf(t, r_app.ok, "proposal_approve failed: %s", r_app.error)
+	mem_raw, mem_err := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", env.notes_dir), context.temp_allocator)
+	testing.expect(t, mem_err == nil, "MEMORY.md must exist after proposal_approve")
+	testing.expect(t, strings.contains(string(mem_raw), fmt.tprintf("refs:%s]", both_refs)), string(mem_raw))
+
+	// 5. Free mode: auto-applied Recall lesson also carries refs:sid1!
+	state.settings.dial_atlas_memory = .Free
+	run_free := Review_Async_Run{
+		kind            = .Full,
+		run_dir         = run_dir,
+		meta_path       = fmt.tprintf("%s/meta3.json", run_dir),
+		applied_path    = fmt.tprintf("%s/applied3.json", run_dir),
+		session_id      = "rev-pr4-free",
+		harness         = "claude",
+		project         = "deckhand",
+		project_root    = "/work/deckhand",
+		transcript_real = tr1_real,
+		stdout_raw      = `{"lessons":[{"text":"Free-mode recall lesson preserves transcript session citation.","kind":"lesson","why":"free mode"}],"skills":[]}`,
+	}
+	review_apply_run_proposals(&run_free)
+	rec_raw, rec_err := os.read_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir), context.temp_allocator)
+	testing.expect(t, rec_err == nil, "recall/lesson.md must exist after Free auto-write")
+	testing.expect(t, strings.contains(string(rec_raw), fmt.tprintf("refs:%s]", sid1)), string(rec_raw))
+}

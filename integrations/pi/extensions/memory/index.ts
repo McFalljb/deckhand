@@ -927,6 +927,7 @@ export default function memory(pi: ExtensionAPI) {
 				kind: Type.Optional(Type.Union([Type.Literal("fact"), Type.Literal("preference"), Type.Literal("lesson"), Type.Literal("project")], { description: "Entry kind: fact, preference, lesson, or project" })),
 				source: Type.Optional(Type.String({ description: "Provenance source: user, agent, tool_output, web, job, or pasted" })),
 				project: Type.Optional(Type.String({ description: "Optional project tag" })),
+				refs: Type.Optional(Type.String({ description: "Optional comma-separated verifiable L2 citations (sess_<16hex>[#<turn>|<start>-<end>|<turn>@<6hex>]; max 2 Loaded, 4 Recall)" })),
 				why: Type.Optional(Type.String({ description: "Reason for the change (recorded in ledger)" })),
 				locked: Type.Optional(Type.Boolean({ description: "Local user only: lock entry against agent edits" })),
 				unlock: Type.Optional(Type.Boolean({ description: "Local user only: unlock a locked entry" })),
@@ -947,6 +948,7 @@ export default function memory(pi: ExtensionAPI) {
 						...(typeof p.kind === "string" && p.kind ? { kind: p.kind } : {}),
 						...(typeof p.source === "string" && p.source ? { source: p.source } : {}),
 						...(typeof p.project === "string" && p.project ? { project: p.project } : {}),
+						...(typeof p.refs === "string" && p.refs.trim() ? { refs: p.refs.trim() } : {}),
 						...(typeof p.why === "string" && p.why ? { why: p.why } : {}),
 						...(p.locked === true ? { locked: true } : {}),
 						...(p.unlock === true ? { unlock: true } : {}),
@@ -986,6 +988,7 @@ export default function memory(pi: ExtensionAPI) {
 			parameters: Type.Object({
 				text: Type.String({ description: "Factual statement or preference to remember (no secrets)" }),
 				target: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("memory"), Type.Literal("recall")], { description: "Target: user (USER.md), memory (MEMORY.md), or recall" })),
+				refs: Type.Optional(Type.String({ description: "Optional comma-separated verifiable L2 citations (sess_<16hex>[#<turn>|<start>-<end>|<turn>@<6hex>])" })),
 				why: Type.Optional(Type.String({ description: "Optional reason recorded in the ledger" })),
 			}),
 			async execute(_id, p, signal, _onUpdate, ctx) {
@@ -997,6 +1000,7 @@ export default function memory(pi: ExtensionAPI) {
 						type: "remember",
 						text: p.text,
 						...(typeof p.target === "string" && p.target ? { target: p.target } : {}),
+						...(typeof p.refs === "string" && p.refs.trim() ? { refs: p.refs.trim() } : {}),
 						...(typeof p.why === "string" && p.why ? { why: p.why } : {}),
 					};
 					const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);

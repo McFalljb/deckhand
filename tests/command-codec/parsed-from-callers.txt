@@ -457,6 +457,7 @@ Memory_Write.kind
 Memory_Write.locked
 Memory_Write.op
 Memory_Write.project
+Memory_Write.refs
 Memory_Write.source
 Memory_Write.target
 Memory_Write.text
@@ -656,6 +657,7 @@ Quit.stop_sessions
 Rejection_Restore.id
 Reload_File.confirm
 Reload_File.tab_id
+Remember.refs
 Remember.target
 Remember.text
 Remember.why

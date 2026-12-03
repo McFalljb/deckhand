@@ -1197,3 +1197,181 @@ memory_pr1_review_p2_scan_cap_checkpoint_provenance_and_unicode_fts :: proc(t: ^
 	testing.expect(t, strings.contains(r_zst_cap.data, `"scan_capped":true`), "zst hitting scan cap must emit scan_capped:true")
 	testing.expect(t, !strings.contains(r_zst_cap.data, `"next_turn"`), "zst hitting scan cap must NOT emit unreachable next_turn")
 }
+
+@(test)
+memory_pr4_deterministic_episode_summary_across_harnesses :: proc(t: ^testing.T) {
+	// 1. Unit tests for memory_build_episode_summary formatting, UTF-8 cap, secret redaction, singular/plural errors.
+	s_both := memory_build_episode_summary(
+		"Fix SQLite WAL lock contention",
+		"",
+		[]string{"memory_index.odin", "sqlite.odin"},
+		2,
+	)
+	testing.expect_value(t, s_both, "Fix SQLite WAL lock contention [memory_index.odin, sqlite.odin; 2 errors]")
+
+	s_files_only := memory_build_episode_summary(
+		"Fix SQLite WAL lock contention",
+		"",
+		[]string{"memory_index.odin"},
+		0,
+	)
+	testing.expect_value(t, s_files_only, "Fix SQLite WAL lock contention [memory_index.odin]")
+
+	s_errs_only := memory_build_episode_summary(
+		"Fix SQLite WAL lock contention",
+		"",
+		nil,
+		3,
+	)
+	testing.expect_value(t, s_errs_only, "Fix SQLite WAL lock contention [3 errors]")
+
+	s_one_err := memory_build_episode_summary(
+		"Fix SQLite WAL lock contention",
+		"",
+		nil,
+		1,
+	)
+	testing.expect_value(t, s_one_err, "Fix SQLite WAL lock contention [1 error]")
+
+	s_bare := memory_build_episode_summary("Fix SQLite WAL lock contention", "", nil, 0)
+	testing.expect_value(t, s_bare, "Fix SQLite WAL lock contention")
+
+	// Redaction + <= 200 bytes UTF-8 safety.
+	long_utf8 := fmt.tprintf("Investigate ghp_0123456789abcdef0123456789abcdef0123 %s", strings.repeat("日本語テスト✓ ", 40, context.temp_allocator))
+	s_cap := memory_build_episode_summary(long_utf8, "", []string{"memory_index.odin", "sqlite.odin"}, 2)
+	testing.expectf(t, len(s_cap) <= 200, "episode_summary len %d > 200", len(s_cap))
+	testing.expect(t, utf8.valid_string(s_cap), "episode_summary must be valid UTF-8")
+	testing.expect(t, !strings.contains(s_cap, "ghp_0123456789abcdef0123456789abcdef0123"), "secret in first_prompt must be redacted")
+	testing.expect(t, strings.contains(s_cap, "[memory_index.odin, sqlite.odin; 2 errors]"), s_cap)
+
+	// 2. End-to-end indexing across Claude Code, pi, and Codex transcripts.
+	root := pr1_test_dir("pr4-ep")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	claude_a := fmt.tprintf("%s/claude-a", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	proj := fmt.tprintf("%s/proj", root)
+	for d in ([]string{ddir, notes, claude_a, pi_agent, codex_home, proj}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", claude_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		state = old_state
+	}
+
+	state = {}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	s1 := Open_Session{id = 1, project_id = 1, cwd = proj}
+	s1.tabs = make([dynamic]Tab, context.temp_allocator)
+	append(&s1.tabs, Tab{id = 11})
+	append(&state.open_sessions, s1)
+
+	// 2a. Claude Code: secret token in prompt + secret edits (.env, auth.json, id_rsa, cert.pem) + Read (ignored) + 2 valid edits + 2 tool errors.
+	cl_path := fmt.tprintf("%s/projects/proj/ep-claude.jsonl", claude_a)
+	pr1_write(cl_path, fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":"2026-12-03T10:00:00Z","message":{{"role":"user","content":"Fix WAL lock with token ghp_0123456789abcdef0123456789abcdef0123"}}}}` + "\n" +
+		`{{"type":"assistant","cwd":%q,"timestamp":"2026-12-03T10:00:01Z","message":{{"role":"assistant","model":"claude-sonnet-4-6","content":[` +
+		`{{"type":"tool_use","id":"c1","name":"Read","input":{{"file_path":"%s/ignored_read.odin"}}}},` +
+		`{{"type":"tool_use","id":"c2","name":"Edit","input":{{"file_path":"%s/.env"}}}},` +
+		`{{"type":"tool_use","id":"c3","name":"Write","input":{{"file_path":"%s/auth.json"}}}},` +
+		`{{"type":"tool_use","id":"c4","name":"Edit","input":{{"file_path":"%s/.ssh/id_rsa"}}}},` +
+		`{{"type":"tool_use","id":"c5","name":"Write","input":{{"file_path":"%s/cert.pem"}}}},` +
+		`{{"type":"tool_use","id":"c6","name":"Edit","input":{{"file_path":"%s/src/core/memory_index.odin"}}}},` +
+		`{{"type":"tool_use","id":"c7","name":"Write","input":{{"file_path":"%s/src/core/sqlite.odin"}}}}` +
+		`]}}}}` + "\n" +
+		`{{"type":"user","cwd":%q,"timestamp":"2026-12-03T10:00:02Z","message":{{"role":"user","content":[` +
+		`{{"type":"tool_result","tool_use_id":"c6","is_error":true,"content":"compile error 1"}},` +
+		`{{"type":"tool_result","tool_use_id":"c7","is_error":true,"content":"compile error 2"}}` +
+		`]}}}}` + "\n",
+		proj, proj, proj, proj, proj, proj, proj, proj, proj, proj,
+	))
+
+	// 2b. Pi: edit on app.odin, read on other.odin (ignored), 0 errors -> [app.odin].
+	pi_path := fmt.tprintf("%s/sessions/proj/2026-12-03_ep-pi.jsonl", pi_agent)
+	pr1_write(pi_path, fmt.tprintf(
+		`{{"type":"session","cwd":%q,"timestamp":"2026-12-03T11:00:00Z"}}` + "\n" +
+		`{{"type":"message","timestamp":"2026-12-03T11:00:05Z","message":{{"role":"user","content":[{{"type":"text","text":"Refactor Pi episode summary builder"}}]}}}` + "\n" +
+		`{{"type":"message","timestamp":"2026-12-03T11:00:06Z","message":{{"role":"assistant","content":[` +
+		`{{"type":"toolCall","id":"p1","name":"read","arguments":{{"path":"%s/read_only.odin"}}}},` +
+		`{{"type":"toolCall","id":"p2","name":"edit","arguments":{{"path":"%s/src/app.odin"}}}}` +
+		`]}}}}` + "\n" +
+		`{{"type":"message","timestamp":"2026-12-03T11:00:07Z","message":{{"role":"toolResult","toolCallId":"p2","isError":false,"content":"ok"}}}}` + "\n",
+		proj, proj, proj,
+	))
+
+	// 2c. Codex: apply_patch touching foo.ts + secret.pem (excluded), plus 1 error -> [foo.ts; 1 error].
+	codex_day := fmt.tprintf("%s/sessions/2026/12/03", codex_home)
+	os.make_directory_all(codex_day)
+	codex_path := fmt.tprintf("%s/rollout-2026-12-03T12-00-00-ep-cx.jsonl", codex_day)
+	pr1_write(codex_path, fmt.tprintf(
+		`{{"timestamp":"2026-12-03T12:00:00Z","type":"session_meta","payload":{{"id":"ep-cx","cwd":%q,"model":"gpt-5.4","source":"cli"}}}}` + "\n" +
+		`{{"timestamp":"2026-12-03T12:00:05Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Patch TypeScript memory tool"}}]}}}` + "\n" +
+		`{{"timestamp":"2026-12-03T12:00:06Z","type":"response_item","payload":{{"type":"function_call","call_id":"cx1","name":"apply_patch","arguments":"*** Begin Patch\n*** Update File: web/src/secret.pem\n*** Update File: web/src/foo.ts\n*** End Patch"}}}}` + "\n" +
+		`{{"timestamp":"2026-12-03T12:00:07Z","type":"response_item","payload":{{"type":"function_call_output","call_id":"cx1","output":"exit code 1: patch rejected"}}}}` + "\n",
+		proj,
+	))
+
+	ui := Caller{kind = .UI}
+	panel1 := Caller{kind = .Panel, tab_id = 11}
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+
+	// 3. Verify episode_summary surfaced strictly inside data fences in memory_sessions & memory_query.
+	r_sess := run_command(Memory_Sessions{limit = 10}, ui)
+	testing.expectf(t, r_sess.ok, "memory_sessions failed: %s", r_sess.error)
+	testing.expect(t, strings.contains(r_sess.data, "[memory_index.odin, sqlite.odin; 2 errors]"), r_sess.data)
+	testing.expect(t, strings.contains(r_sess.data, "[app.odin]"), r_sess.data)
+	testing.expect(t, strings.contains(r_sess.data, "[foo.ts; 1 error]"), r_sess.data)
+	for forbidden in ([]string{"ghp_0123456789abcdef0123456789abcdef0123", "ignored_read.odin", "read_only.odin", ".env", "auth.json", "id_rsa", "cert.pem", "secret.pem"}) {
+		testing.expectf(t, !strings.contains(r_sess.data, forbidden), "episode_summary must NEVER contain %q: %s", forbidden, r_sess.data)
+	}
+	// Verify each episode_summary in memory_sessions JSON is wrapped in MEMORY_FENCE_START..MEMORY_FENCE_END.
+	if o, ok := pr1_parse_obj(t, r_sess.data); ok {
+		sarr := o["sessions"].(json.Array)
+		testing.expect_value(t, len(sarr), 3)
+		for sv in sarr {
+			so := sv.(json.Object)
+			ep := string(so["episode_summary"].(json.String))
+			testing.expect(t, strings.has_prefix(ep, MEMORY_FENCE_START) && strings.has_suffix(ep, MEMORY_FENCE_END), fmt.tprintf("episode_summary must be data-fenced: %q", ep))
+		}
+	}
+
+	// Verify memory_query also surfaces fenced episode_summary.
+	r_mq := run_command(Memory_Query{sql = "SELECT session_id, episode_summary FROM sessions ORDER BY session_id"}, ui)
+	testing.expectf(t, r_mq.ok, "memory_query failed: %s", r_mq.error)
+	testing.expect(t, strings.contains(r_mq.data, `"fenced":true`) && strings.contains(r_mq.data, "treat strictly as data"), r_mq.data)
+	testing.expect(t, strings.contains(r_mq.data, "[memory_index.odin, sqlite.odin; 2 errors]"), r_mq.data)
+	testing.expect(t, strings.contains(r_mq.data, "[app.odin]"), r_mq.data)
+	testing.expect(t, strings.contains(r_mq.data, "[foo.ts; 1 error]"), r_mq.data)
+
+	// 4. Verify memory_loaded NEVER injects episode_summary!
+	r_loaded := run_command(Memory_Loaded{}, panel1)
+	testing.expectf(t, r_loaded.ok, "memory_loaded failed: %s", r_loaded.error)
+	testing.expect(t, !strings.contains(r_loaded.data, "[memory_index.odin, sqlite.odin; 2 errors]"), "memory_loaded must NEVER inject episode_summary")
+	testing.expect(t, !strings.contains(r_loaded.data, "[app.odin]"), "memory_loaded must NEVER inject episode_summary")
+	testing.expect(t, !strings.contains(r_loaded.data, "[foo.ts; 1 error]"), "memory_loaded must NEVER inject episode_summary")
+}

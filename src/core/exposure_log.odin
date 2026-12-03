@@ -57,12 +57,21 @@ Exposure_Stat :: struct {
 	kind:    string, // "memory" | "skill" | "policy"
 }
 
+Exposure_Promo_Stat :: struct {
+	hits:          int,
+	open_hits:     int,
+	distinct_days: int,
+	last_ts:       i64,
+	kind:          string,
+}
+
 Exposure_Event :: struct {
 	ts:           i64,
 	id:           string, // heap when cached
 	kind:         string, // "memory" | "skill" | "policy"
 	session_hash: string, // 16-hex SHA-256 prefix of session_key (never raw session ID/path)
 	holdout:      bool,
+	is_open:      bool,   // true when trigger == "memory_open"
 }
 
 Exposure_Attribution :: struct {
@@ -343,7 +352,7 @@ exposure_cache_note_seen_locked :: proc(id, kind: string, ts: i64, holdout := fa
 }
 
 @(private = "file")
-exposure_cache_append_recent_locked :: proc(id, kind: string, ts: i64, session_hash := "", holdout := false) {
+exposure_cache_append_recent_locked :: proc(id, kind: string, ts: i64, session_hash := "", holdout := false, is_open := false) {
 	heap := runtime.heap_allocator()
 	if exposure_cache.recent_events.allocator.procedure == nil {
 		exposure_cache.recent_events = make([dynamic]Exposure_Event, 0, 64, heap)
@@ -365,6 +374,7 @@ exposure_cache_append_recent_locked :: proc(id, kind: string, ts: i64, session_h
 		kind         = kind != "" ? strings.clone(kind, heap) : "",
 		session_hash = session_hash != "" ? strings.clone(session_hash, heap) : "",
 		holdout      = holdout,
+		is_open      = is_open,
 	})
 }
 
@@ -444,8 +454,12 @@ exposure_cache_ensure_loaded_locked :: proc(mdir: string) {
 				}
 				holdout := exposure_parse_holdout(o)
 				sess_hash := exposure_parse_session_hash(o, context.temp_allocator)
+				is_open := false
+				if tv, tok := o["trigger"].(json.String); tok && strings.equal_fold(strings.trim_space(string(tv)), "memory_open") {
+					is_open = true
+				}
 				exposure_cache_note_seen_locked(string(id_v), kind_s, ts, holdout)
-				exposure_cache_append_recent_locked(string(id_v), kind_s, ts, sess_hash, holdout)
+				exposure_cache_append_recent_locked(string(id_v), kind_s, ts, sess_hash, holdout, is_open)
 			}
 		}
 	}
@@ -592,7 +606,11 @@ exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_l
 					}
 					sh := exposure_parse_session_hash(o, context.temp_allocator)
 					ho := exposure_parse_holdout(o)
-					exposure_cache_append_recent_locked(string(id_v), kind_s, ts, sh, ho)
+					io := false
+					if tv, tok := o["trigger"].(json.String); tok && strings.equal_fold(strings.trim_space(string(tv)), "memory_open") {
+						io = true
+					}
+					exposure_cache_append_recent_locked(string(id_v), kind_s, ts, sh, ho, io)
 				}
 			}
 		}
@@ -679,7 +697,7 @@ exposure_log_record :: proc(
 	// Update in-memory cache incrementally (holdout still counts as matched for 60d decay,
 	// while last_exposed_ts stays untouched so holdout never inflates recall_hits_7d).
 	exposure_cache_note_seen_locked(clean_id, k, ts, holdout)
-	exposure_cache_append_recent_locked(clean_id, k, ts, sess_hash, holdout)
+	exposure_cache_append_recent_locked(clean_id, k, ts, sess_hash, holdout, clean_trig == "memory_open")
 	exposure_cache.gen += 1
 	return true
 }
@@ -913,4 +931,67 @@ exposure_log_attribution_snapshot :: proc(
 		}
 	}
 	return out, window_truncated
+}
+
+// Aggregates non-holdout exposure/open counts and distinct UTC days per ID over the last
+// `window_days` (default 60d) strictly from the hydrated in-memory exposure cache (zero extra
+// disk reads when warm; never creates files or dirs). Used by Curator for L0 promotion candidates.
+@(private = "package")
+exposure_log_promotion_stats :: proc(
+	window_days: int = 60,
+	now_ts: i64 = 0,
+	allocator := context.temp_allocator,
+) -> map[string]Exposure_Promo_Stat {
+	out := make(map[string]Exposure_Promo_Stat, 16, allocator)
+
+	sync.lock(&exposure_log_mu)
+	defer sync.unlock(&exposure_log_mu)
+
+	mdir_raw := exposure_log_dir_locked(context.temp_allocator)
+	if mdir_raw == "" || memory_is_symlink_path(mdir_raw) || !os.is_dir(mdir_raw) do return out
+	real_mdir := fs_real(mdir_raw)
+	if real_mdir == "" do real_mdir = mdir_raw
+	if memory_is_symlink_path(fmt.tprintf("%s/%s", real_mdir, EXPOSURE_LOG_FILENAME)) do return out
+
+	exposure_cache_ensure_loaded_locked(real_mdir)
+
+	now := now_ts > 0 ? now_ts : time.time_to_unix(time.now())
+	cutoff := window_days > 0 ? now - i64(window_days) * 86400 : 0
+
+	Promo_Acc :: struct {
+		hits:      int,
+		open_hits: int,
+		last_ts:   i64,
+		kind:      string,
+		days:      map[i64]bool,
+	}
+	acc := make(map[string]Promo_Acc, 16, context.temp_allocator)
+
+	for ev in exposure_cache.recent_events {
+		if ev.holdout || ev.id == "" || ev.ts <= 0 do continue
+		if window_days > 0 && ev.ts < cutoff do continue
+
+		pa, has := acc[ev.id]
+		if !has {
+			pa.days = make(map[i64]bool, 4, context.temp_allocator)
+			pa.kind = ev.kind
+		}
+		pa.hits += 1
+		if ev.is_open do pa.open_hits += 1
+		if ev.ts > pa.last_ts do pa.last_ts = ev.ts
+		if pa.kind == "" && ev.kind != "" do pa.kind = ev.kind
+		pa.days[ev.ts / 86400] = true
+		acc[ev.id] = pa
+	}
+
+	for id, pa in acc {
+		out[strings.clone(id, allocator)] = Exposure_Promo_Stat{
+			hits          = pa.hits,
+			open_hits     = pa.open_hits,
+			distinct_days = len(pa.days),
+			last_ts       = pa.last_ts,
+			kind          = pa.kind != "" ? strings.clone(pa.kind, allocator) : "",
+		}
+	}
+	return out
 }

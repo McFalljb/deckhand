@@ -43,12 +43,14 @@ Memory_Write :: struct {
 	why:     string `cmd:"omit,red=bytes"`,
 	locked:  bool   `cmd:"omit"`,
 	unlock:  bool   `cmd:"omit"`,
+	refs:    string `cmd:"omit"`,         // optional comma-separated verifiable L2 citations (sess_<16hex>[#...])
 }
 
 Remember :: struct {
 	text:   string `cmd:"red=bytes"`,
 	target: string `cmd:"omit"`,         // "", "user", "memory", "recall"
 	why:    string `cmd:"omit,red=bytes"`,
+	refs:   string `cmd:"omit"`,         // optional comma-separated verifiable L2 citations (sess_<16hex>[#...])
 }
 
 Memory_Loaded :: struct {
@@ -66,6 +68,8 @@ MEMORY_RECENT_SESSIONS_MAX :: 5
 MEMORY_DAILY_AGENT_WRITE_CAP :: 20
 MEMORY_ENTRY_TEXT_MAX :: 1000
 MEMORY_WRITE_FILE_MAX :: 2 * 1024 * 1024
+MEMORY_REFS_MAX_LOADED :: 2
+MEMORY_REFS_MAX_RECALL :: 4
 
 // Overridable in tests if needed.
 memory_daily_agent_cap := MEMORY_DAILY_AGENT_WRITE_CAP
@@ -86,7 +90,163 @@ Memory_Entry :: struct {
 	source:  string,
 	locked:  bool,
 	project: string,
+	refs:    []string,
 	text:    string,
+}
+
+@(private = "package")
+memory_refs_cap_for_tier :: proc(tier: string) -> int {
+	return tier == "loaded" ? MEMORY_REFS_MAX_LOADED : MEMORY_REFS_MAX_RECALL
+}
+
+@(private = "package")
+memory_refs_cap_for_target :: proc(target: string) -> int {
+	return (target == "user" || target == "memory") ? MEMORY_REFS_MAX_LOADED : MEMORY_REFS_MAX_RECALL
+}
+
+// Strict validator for verifiable L2 citations.
+// Accepted forms ONLY:
+//   - sess_<16hex>
+//   - sess_<16hex>#<turn>          (turn >= 1)
+//   - sess_<16hex>#<start>-<end>   (1 <= start <= end)
+//   - sess_<16hex>#<turn>@<6hex>   (turn >= 1, 6 lowercase hex chars)
+@(private = "package")
+memory_ref_ok :: proc(ref: string) -> bool {
+	if len(ref) < 21 || len(ref) > 64 do return false
+	if !memory_session_id_valid(ref[:21]) do return false
+	if len(ref) == 21 do return true
+	if ref[21] != '#' do return false
+	rest := ref[22:]
+	if len(rest) == 0 do return false
+
+	parse_pos_turn :: proc(s: string) -> (val: int, ok: bool) {
+		if len(s) == 0 || len(s) > 9 do return 0, false
+		if s[0] < '1' || s[0] > '9' do return 0, false
+		v := 0
+		for i in 0 ..< len(s) {
+			c := s[i]
+			if c < '0' || c > '9' do return 0, false
+			v = v * 10 + int(c - '0')
+		}
+		return v, v >= 1
+	}
+
+	if at := strings.index_byte(rest, '@'); at >= 0 {
+		turn_s := rest[:at]
+		hash_s := rest[at + 1:]
+		if _, tok := parse_pos_turn(turn_s); !tok do return false
+		if len(hash_s) != 6 do return false
+		for i in 0 ..< 6 {
+			c := hash_s[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) do return false
+		}
+		return true
+	}
+
+	if dash := strings.index_byte(rest, '-'); dash >= 0 {
+		s_val, sok := parse_pos_turn(rest[:dash])
+		e_val, eok := parse_pos_turn(rest[dash + 1:])
+		if !sok || !eok do return false
+		return s_val <= e_val
+	}
+
+	_, tok := parse_pos_turn(rest)
+	return tok
+}
+
+// Strict parser for write-time CSV `refs`: rejects malformed tokens or tier-cap violations.
+@(private = "package")
+memory_parse_refs_strict :: proc(raw: string, max_refs: int, tier_label: string, allocator := context.temp_allocator) -> (refs: []string, err: string) {
+	trimmed := strings.trim_space(raw)
+	if trimmed == "" do return nil, ""
+	out := make([dynamic]string, 0, min(max_refs, 4), allocator)
+	it := trimmed
+	for part in strings.split_iterator(&it, ",") {
+		tok := strings.trim_space(part)
+		if tok == "" {
+			return nil, "malformed ref: empty ref token (expected sess_<16hex>[#<turn>|<start>-<end>|<turn>@<6hex>])"
+		}
+		if !memory_ref_ok(tok) {
+			safe_tok := cut_utf8(memory_redact(tok, context.temp_allocator), 64)
+			return nil, fmt.tprintf("malformed ref %q: expected sess_<16hex>, sess_<16hex>#<turn>, sess_<16hex>#<start>-<end>, or sess_<16hex>#<turn>@<6hex>", safe_tok)
+		}
+		dup := false
+		for ex in out {
+			if ex == tok {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			if len(out) >= max_refs {
+				return nil, fmt.tprintf("too many refs (%d max for %s tier)", max_refs, tier_label)
+			}
+			append(&out, allocator == context.temp_allocator ? tok : strings.clone(tok, allocator))
+		}
+	}
+	return out[:], ""
+}
+
+// Best-effort CSV cleaner for stored proposals: drops malformed tokens, deduplicates, enforces cap.
+@(private = "package")
+memory_clean_refs_csv :: proc(raw: string, max_refs: int, allocator := context.temp_allocator) -> string {
+	trimmed := strings.trim_space(raw)
+	if trimmed == "" || max_refs <= 0 do return ""
+	out := make([dynamic]string, 0, min(max_refs, 4), context.temp_allocator)
+	it := trimmed
+	for part in strings.split_iterator(&it, ",") {
+		tok := strings.trim_space(part)
+		if !memory_ref_ok(tok) do continue
+		dup := false
+		for ex in out {
+			if ex == tok {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			append(&out, tok)
+			if len(out) >= max_refs do break
+		}
+	}
+	if len(out) == 0 do return ""
+	return strings.join(out[:], ",", allocator)
+}
+
+// Merges valid refs from `add_csv` into `existing_csv` up to `max_refs`.
+@(private = "package")
+memory_merge_refs_csv :: proc(existing_csv, add_csv: string, max_refs := MEMORY_REFS_MAX_RECALL, allocator := context.temp_allocator) -> (merged: string, changed: bool) {
+	base := memory_clean_refs_csv(existing_csv, max_refs, context.temp_allocator)
+	extra := strings.trim_space(add_csv)
+	if extra == "" {
+		return allocator == context.temp_allocator ? base : strings.clone(base, allocator), false
+	}
+	out := make([dynamic]string, 0, min(max_refs, 4), context.temp_allocator)
+	if base != "" {
+		it := base
+		for part in strings.split_iterator(&it, ",") {
+			append(&out, part)
+		}
+	}
+	it2 := extra
+	for part in strings.split_iterator(&it2, ",") {
+		if len(out) >= max_refs do break
+		tok := strings.trim_space(part)
+		if !memory_ref_ok(tok) do continue
+		dup := false
+		for ex in out {
+			if ex == tok {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			append(&out, tok)
+			changed = true
+		}
+	}
+	if len(out) == 0 do return "", false
+	return strings.join(out[:], ",", allocator), changed
 }
 
 @(private = "package")
@@ -173,6 +333,19 @@ memory_format_entry :: proc(e: Memory_Entry, allocator := context.temp_allocator
 		strings.write_string(&b, " project:")
 		strings.write_string(&b, e.project)
 	}
+	if len(e.refs) > 0 {
+		wrote_ref := false
+		for r in e.refs {
+			if !memory_ref_ok(r) do continue
+			if !wrote_ref {
+				strings.write_string(&b, " refs:")
+				wrote_ref = true
+			} else {
+				strings.write_byte(&b, ',')
+			}
+			strings.write_string(&b, r)
+		}
+	}
 	strings.write_string(&b, "] ")
 	strings.write_string(&b, e.text)
 	fmt.sbprintf(&b, " <!-- ^%s -->", e.id)
@@ -180,7 +353,7 @@ memory_format_entry :: proc(e: Memory_Entry, allocator := context.temp_allocator
 }
 
 @(private = "package")
-memory_parse_entry_line :: proc(line: string) -> (e: Memory_Entry, ok: bool) {
+memory_parse_entry_line :: proc(line: string, max_refs := MEMORY_REFS_MAX_RECALL) -> (e: Memory_Entry, ok: bool) {
 	t := strings.trim_space(line)
 	if !strings.has_prefix(t, "- [") do return {}, false
 	close_br := strings.index_byte(t, ']')
@@ -206,6 +379,8 @@ memory_parse_entry_line :: proc(line: string) -> (e: Memory_Entry, ok: bool) {
 	e.version = 1
 	e.source = "agent"
 
+	ref_cap := max_refs > 0 ? min(max_refs, MEMORY_REFS_MAX_RECALL) : 0
+	refs_acc := make([dynamic]string, 0, ref_cap, context.temp_allocator)
 	parts := strings.fields(meta, context.temp_allocator)
 	for p in parts {
 		if p == "locked" {
@@ -224,9 +399,96 @@ memory_parse_entry_line :: proc(line: string) -> (e: Memory_Entry, ok: bool) {
 			e.source = p[4:]
 		} else if strings.has_prefix(p, "project:") {
 			e.project = p[8:]
+		} else if strings.has_prefix(p, "refs:") && ref_cap > 0 {
+			raw_refs := p[5:]
+			for tok in strings.split_iterator(&raw_refs, ",") {
+				if len(refs_acc) >= ref_cap do break
+				r := strings.trim_space(tok)
+				if !memory_ref_ok(r) do continue
+				dup := false
+				for ex in refs_acc {
+					if ex == r {
+						dup = true
+						break
+					}
+				}
+				if !dup do append(&refs_acc, r)
+			}
 		}
 	}
+	if len(refs_acc) > 0 do e.refs = refs_acc[:]
 	return e, true
+}
+
+// Returns the rune count of a single line for USER.md / MEMORY.md cap accounting,
+// excluding valid `refs:...` metadata tokens (up to MEMORY_REFS_MAX_LOADED valid refs)
+// inside a typed entry's `[...]` header so L2 provenance pointers incur zero L0 budget tax
+// while malformed or oversized hand-edited ref strings cannot bypass Loaded caps.
+@(private = "package")
+memory_line_budget_runes :: proc(line: string) -> int {
+	raw_runes := utf8.rune_count_in_string(line)
+	t := strings.trim_space(line)
+	if !strings.has_prefix(t, "- [") do return raw_runes
+	close_br := strings.index_byte(t, ']')
+	if close_br <= 3 do return raw_runes
+
+	rest := strings.trim_space(t[close_br + 1:])
+	marker := "<!-- ^"
+	mi := strings.last_index(rest, marker)
+	if mi < 0 do return raw_runes
+	after := rest[mi + len(marker):]
+	end_mi := strings.index(after, "-->")
+	if end_mi <= 0 do return raw_runes
+	if !memory_id_ok(strings.trim_space(after[:end_mi])) do return raw_runes
+
+	meta := t[3:close_br]
+	excluded := 0
+	valid_refs_seen := 0
+	for tok in strings.fields(meta, context.temp_allocator) {
+		if !strings.has_prefix(tok, "refs:") do continue
+		raw_refs := tok[5:]
+		if raw_refs == "" do continue
+		tok_ok := true
+		tok_count := 0
+		it := raw_refs
+		for part in strings.split_iterator(&it, ",") {
+			if !memory_ref_ok(part) {
+				tok_ok = false
+				break
+			}
+			tok_count += 1
+		}
+		if tok_ok && tok_count > 0 && valid_refs_seen + tok_count <= MEMORY_REFS_MAX_LOADED {
+			valid_refs_seen += tok_count
+			// Valid refs are pure ASCII; exclude token + its single leading space inside `[...]`.
+			excluded += len(tok) + (len(meta) > len(tok) ? 1 : 0)
+		}
+	}
+	return max(0, raw_runes - excluded)
+}
+
+// Computes total budget runes for a Loaded memory file (USER.md / MEMORY.md),
+// excluding valid `refs:...` metadata tokens while preserving exact newline counts.
+@(private = "package")
+memory_budget_runes :: proc(content: string) -> int {
+	if content == "" do return 0
+	total := 0
+	pos := 0
+	n := len(content)
+	for pos < n {
+		end := pos
+		for end < n && content[end] != '\n' {
+			end += 1
+		}
+		total += memory_line_budget_runes(content[pos:end])
+		if end < n {
+			total += 1 // '\n'
+			pos = end + 1
+		} else {
+			pos = n
+		}
+	}
+	return total
 }
 
 // ---- paths & safe atomic file I/O ----
@@ -662,8 +924,9 @@ memory_locate_entry :: proc(mem_dir, id: string) -> (loc: Memory_Located, err: s
 		if rerr != "" do return {}, rerr
 		if !exists || raw == "" do continue
 		lines := memory_split_lines_keep(raw)
+		ref_cap := memory_refs_cap_for_tier(c.tier)
 		for l, idx in lines {
-			e, ok := memory_parse_entry_line(l)
+			e, ok := memory_parse_entry_line(l, ref_cap)
 			if ok && e.id == id {
 				return Memory_Located{
 					found   = true,
@@ -753,12 +1016,12 @@ memory_loaded_snapshot_read :: proc(allocator := context.temp_allocator) -> (sna
 		raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
 		if rerr != "" do return false
 		if !exists || raw == "" do return true
-		chars^ = utf8.rune_count_in_string(raw)
+		chars^ = memory_budget_runes(raw)
 		split := memory_split_lines_keep(raw)
 		for l, idx in split {
 			cl := strings.clone(l, allocator)
 			append(lines, cl)
-			if e, ok := memory_parse_entry_line(cl); ok && e.id != "" {
+			if e, ok := memory_parse_entry_line(cl, MEMORY_REFS_MAX_LOADED); ok && e.id != "" {
 				entries[strings.clone(e.id, allocator)] = Memory_Snap_Entry{
 					target  = target,
 					line_ix = idx,
@@ -832,7 +1095,7 @@ memory_preview_loaded_from_snapshot :: proc(
 	}
 	line := memory_format_entry(preview_entry)
 	next := memory_join_with_edit(lines, old_line_ix, line)
-	next_chars = utf8.rune_count_in_string(next)
+	next_chars = memory_budget_runes(next)
 	return
 }
 
@@ -1195,6 +1458,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			}
 		}
 
+		parsed_refs, refs_err := memory_parse_refs_strict(c.refs, memory_refs_cap_for_target(target), target == "recall" ? "recall" : "loaded")
+		if refs_err != "" do return fail(refs_err), false
+
 		new_entry := Memory_Entry{
 			id      = memory_gen_id(),
 			kind    = kind,
@@ -1202,6 +1468,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			source  = src,
 			locked  = c.locked,
 			project = proj_tag,
+			refs    = parsed_refs,
 			text    = clean_text,
 		}
 		line := memory_format_entry(new_entry)
@@ -1212,8 +1479,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		if berr != "" do return fail(berr), false
 		next := memory_join_with_edit(batch.files[ix].lines[:], -1, line)
 
-		// Hard cap enforcement on Loaded tier: refuse when no_overflow_reroute is set, else auto-route overflow to Recall.
-		if cap_chars > 0 && utf8.rune_count_in_string(next) > cap_chars {
+		// Hard cap enforcement on Loaded tier (refs:... excluded from L0 budget):
+		// refuse when no_overflow_reroute is set, else auto-route overflow to Recall.
+		if cap_chars > 0 && memory_budget_runes(next) > cap_chars {
 			if no_overflow_reroute {
 				return fail(fmt.tprintf("refused: loaded file capacity exceeded (%s cap %d chars); archive or supersede an existing entry, or approve with target=recall", rel, cap_chars)), false
 			}
@@ -1231,7 +1499,8 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		cid, cerr := memory_batch_commit(&batch, who, why)
 		if cerr != "" do return fail(cerr), false
 
-		return memory_write_ok_result(new_entry.id, "", new_entry.version, tier, target, rel, routed_to_recall, false, false, utf8.rune_count_in_string(next), cid, note), false
+		out_chars := tier == "loaded" ? memory_budget_runes(next) : utf8.rune_count_in_string(next)
+		return memory_write_ok_result(new_entry.id, "", new_entry.version, tier, target, rel, routed_to_recall, false, false, out_chars, cid, note), false
 
 	case "update":
 		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
@@ -1252,6 +1521,11 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		updated.source = src
 		if kind_req != "" do updated.kind = kind_req
 		if proj_tag != "" do updated.project = proj_tag
+		if strings.trim_space(c.refs) != "" {
+			parsed_refs, refs_err := memory_parse_refs_strict(c.refs, memory_refs_cap_for_tier(loc.tier), loc.tier)
+			if refs_err != "" do return fail(refs_err), false
+			updated.refs = parsed_refs
+		}
 		if is_local {
 			if c.locked do updated.locked = true
 			else if c.unlock do updated.locked = false
@@ -1262,7 +1536,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		next := memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, new_line)
 
 		cap_chars := memory_cap_for_target(loc.target)
-		if cap_chars > 0 && utf8.rune_count_in_string(next) > cap_chars {
+		if cap_chars > 0 && memory_budget_runes(next) > cap_chars {
 			// Overflow on Loaded update: crash-safe order is recall_ix first, then loc_ix.
 			recall_abs, recall_rel, recall_tier := memory_target_path(mem_dir, "recall", updated.kind)
 			recall_ix, rerr := memory_batch_load(&batch, recall_rel, recall_abs)
@@ -1285,7 +1559,8 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		cid, cerr := memory_batch_commit(&batch, who, why)
 		if cerr != "" do return fail(cerr), false
 
-		return memory_write_ok_result(updated.id, "", updated.version, loc.tier, loc.target, loc.rel, false, false, false, utf8.rune_count_in_string(next), cid, ""), false
+		out_chars := loc.tier == "loaded" ? memory_budget_runes(next) : utf8.rune_count_in_string(next)
+		return memory_write_ok_result(updated.id, "", updated.version, loc.tier, loc.target, loc.rel, false, false, false, out_chars, cid, ""), false
 
 	case "supersede":
 		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
@@ -1316,6 +1591,10 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			}
 		}
 
+		// Supersede starts fresh unless caller explicitly supplies new refs.
+		parsed_refs, refs_err := memory_parse_refs_strict(c.refs, memory_refs_cap_for_target(target), target == "recall" ? "recall" : "loaded")
+		if refs_err != "" do return fail(refs_err), false
+
 		new_entry := Memory_Entry{
 			id      = memory_gen_id(),
 			kind    = kind,
@@ -1323,6 +1602,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			source  = src,
 			locked  = c.locked,
 			project = proj_tag != "" ? proj_tag : loc.entry.project,
+			refs    = parsed_refs,
 			text    = clean_text,
 		}
 		new_line := memory_format_entry(new_entry)
@@ -1342,7 +1622,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 				if cerr != "" do return fail(cerr), false
 				cand_next = memory_join_with_edit(batch.files[cand_ix].lines[:], -1, new_line)
 			}
-			if utf8.rune_count_in_string(cand_next) > cap_chars {
+			if memory_budget_runes(cand_next) > cap_chars {
 				if no_overflow_reroute {
 					return fail(fmt.tprintf("refused: loaded file capacity exceeded (%s cap %d chars); shorten the entry or approve with target=recall", dest_rel, cap_chars)), false
 				}
@@ -1370,7 +1650,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			dest_next := memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, new_line)
 			memory_batch_mark_dirty(&batch, arch_ix, arch_next, sup_summary, primary = false)
 			memory_batch_mark_dirty(&batch, loc_ix, dest_next, sup_summary, primary = true)
-			out_chars = utf8.rune_count_in_string(dest_next)
+			out_chars = dest_tier == "loaded" ? memory_budget_runes(dest_next) : utf8.rune_count_in_string(dest_next)
 		} else {
 			// Cross-file supersede: dest_ix, then ARCHIVE.md, then loc_ix.
 			dest_next := memory_join_with_edit(batch.files[dest_ix].lines[:], -1, new_line)
@@ -1379,7 +1659,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			memory_batch_mark_dirty(&batch, dest_ix, dest_next, sup_summary, primary = true)
 			memory_batch_mark_dirty(&batch, arch_ix, arch_next, sup_summary, primary = false)
 			memory_batch_mark_dirty(&batch, loc_ix, shrunk, fmt.tprintf("aux: remove superseded ^%s", loc.entry.id), primary = false)
-			out_chars = utf8.rune_count_in_string(dest_next)
+			out_chars = dest_tier == "loaded" ? memory_budget_runes(dest_next) : utf8.rune_count_in_string(dest_next)
 		}
 
 		cid, cerr := memory_batch_commit(&batch, who, why)
@@ -1391,6 +1671,11 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		return memory_write_ok_result(new_entry.id, loc.entry.id, new_entry.version, dest_tier, target, dest_rel, routed_to_recall, true, false, out_chars, cid, note), false
 
 	case "archive":
+		if strings.trim_space(c.refs) != "" {
+			if _, refs_err := memory_parse_refs_strict(c.refs, MEMORY_REFS_MAX_RECALL, "recall"); refs_err != "" {
+				return fail(refs_err), false
+			}
+		}
 		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
 		if src == "atlas_auto" && loc.tier != "recall" {
@@ -1436,7 +1721,8 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		if loc.tier == "recall" {
 			weekly_learned_remove_mem_id(loc.entry.id)
 		}
-		return memory_write_ok_result(loc.entry.id, "", loc.entry.version, loc.tier, loc.target, loc.rel, false, true, did_forget, utf8.rune_count_in_string(shrunk), cid, ""), false
+		out_chars := loc.tier == "loaded" ? memory_budget_runes(shrunk) : utf8.rune_count_in_string(shrunk)
+		return memory_write_ok_result(loc.entry.id, "", loc.entry.version, loc.tier, loc.target, loc.rel, false, true, did_forget, out_chars, cid, ""), false
 	}
 
 	return fail("unsupported memory_write op"), false
@@ -1485,6 +1771,7 @@ remember_apply :: proc(c: Remember, caller: Caller) -> (Result, bool) {
 		kind   = target == "user" ? "preference" : "fact",
 		source = is_local ? "user" : "agent",
 		why    = c.why != "" ? c.why : "remember",
+		refs   = c.refs,
 	}
 	return memory_write_apply(mw, caller)
 }
@@ -1852,6 +2139,38 @@ memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope) -> string
 	return strings.trim_right_space(strings.to_string(b))
 }
 
+@(private = "file")
+memory_cut_loaded_by_budget :: proc(s: string, cap_runes: int) -> string {
+	if cap_runes <= 0 || s == "" do return ""
+	if memory_budget_runes(s) <= cap_runes do return s
+	b := strings.builder_make(context.temp_allocator)
+	used := 0
+	pos := 0
+	n := len(s)
+	for pos < n {
+		end := pos
+		for end < n && s[end] != '\n' do end += 1
+		line := s[pos:end]
+		has_nl := end < n
+		line_cost := memory_line_budget_runes(line)
+		sep_cost := strings.builder_len(b) > 0 ? 1 : 0
+		if used + sep_cost + line_cost <= cap_runes {
+			if sep_cost > 0 do strings.write_byte(&b, '\n')
+			strings.write_string(&b, line)
+			used += sep_cost + line_cost
+		} else {
+			rem := cap_runes - used - sep_cost
+			if rem > 0 {
+				if sep_cost > 0 do strings.write_byte(&b, '\n')
+				strings.write_string(&b, cut_runes(line, rem))
+			}
+			break
+		}
+		pos = has_nl ? end + 1 : n
+	}
+	return strings.to_string(b)
+}
+
 memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) {
 	enabled := atlas_learning_active()
 	caller_scope := scope_resolve_caller(caller, c.project_id, c.harness, c.model)
@@ -1876,16 +2195,16 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 		if mem_dir != "" {
 			if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
 				filtered_u := memory_filter_loaded_md(u, caller_scope)
-				user_md = cut_runes(memory_redact(filtered_u), MEMORY_USER_CAP)
+				user_md = memory_cut_loaded_by_budget(memory_redact(filtered_u), MEMORY_USER_CAP)
 			}
 			if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
 				filtered_m := memory_filter_loaded_md(m, caller_scope)
-				memory_md = cut_runes(memory_redact(filtered_m), MEMORY_MEMORY_CAP)
+				memory_md = memory_cut_loaded_by_budget(memory_redact(filtered_m), MEMORY_MEMORY_CAP)
 			}
 		}
 		sessions = memory_collect_recent_sessions(caller, c.project_id)
 		ctx = memory_build_loaded_context(user_md, memory_md, sessions[:])
-		total_chars = utf8.rune_count_in_string(user_md) + utf8.rune_count_in_string(memory_md)
+		total_chars = memory_budget_runes(user_md) + memory_budget_runes(memory_md)
 	}
 
 	b := strings.builder_make(context.temp_allocator)

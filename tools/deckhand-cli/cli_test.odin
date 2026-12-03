@@ -2730,6 +2730,29 @@ memory_cli_sessions_and_read_session :: proc(t: ^testing.T) {
 	testing.expect_value(t, get_text(od, "type"), "memory_describe")
 	testing.expect_value(t, get_text(od, "account"), "Personal")
 	testing.expect(t, is_true(od, "all_accounts"))
+
+	// 5. memory write & memory remember --refs wiring.
+	name_w, cmd_w, err_w := parse_memory_cli({"write", "--op", "add", "--target", "memory", "--kind", "fact", "--refs", "sess_0123456789abcdef#42@9f3a1c", "SQLite uses WAL mode"})
+	testing.expect_value(t, name_w, "memory write")
+	testing.expect_value(t, err_w, "")
+	ow, okw := parse_obj(cmd_w)
+	testing.expect(t, okw, cmd_w)
+	testing.expect_value(t, get_text(ow, "type"), "memory_write")
+	testing.expect_value(t, get_text(ow, "refs"), "sess_0123456789abcdef#42@9f3a1c")
+
+	_, _, err_w_empty_refs := parse_memory_cli({"write", "--op", "add", "--refs", "   ", "text"})
+	testing.expect(t, err_w_empty_refs != "", "write --refs empty must fail")
+
+	name_r, cmd_r, err_r := parse_memory_cli({"remember", "--target", "user", "--refs", "sess_0123456789abcdef#5-7", "Prefer concise diffs"})
+	testing.expect_value(t, name_r, "memory remember")
+	testing.expect_value(t, err_r, "")
+	or_obj, okr := parse_obj(cmd_r)
+	testing.expect(t, okr, cmd_r)
+	testing.expect_value(t, get_text(or_obj, "type"), "remember")
+	testing.expect_value(t, get_text(or_obj, "refs"), "sess_0123456789abcdef#5-7")
+
+	_, _, err_r_empty_refs := parse_memory_cli({"remember", "--refs", "", "text"})
+	testing.expect(t, err_r_empty_refs != "", "remember --refs empty must fail")
 }
 
 @(test)

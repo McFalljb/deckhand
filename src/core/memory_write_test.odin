@@ -1074,3 +1074,253 @@ memory_atlas_auto_untrusted_tier_guards :: proc(t: ^testing.T) {
 	inv := review_build_inventory(context.temp_allocator)
 	testing.expect(t, !strings.contains(inv, "Internal recall auto-write verification lesson"), "atlas_auto entries must NEVER feed back into REVIEW_INVENTORY")
 }
+
+@(test)
+memory_pr4_verifiable_refs_budget_preservation_and_expect_hash :: proc(t: ^testing.T) {
+	sync.lock(&mw_test_mu)
+	defer sync.unlock(&mw_test_mu)
+
+	// 1. Strict ref validator: all 4 accepted forms + malformed rejections.
+	r_sess := "sess_a1b2c3d4e5f60708"
+	r_turn := "sess_a1b2c3d4e5f60708#42"
+	r_range := "sess_a1b2c3d4e5f60708#12-18"
+	r_hash := "sess_a1b2c3d4e5f60708#42@9f3a1c"
+	r_same := "sess_0123456789abcdef#1-1"
+	for valid in ([]string{r_sess, r_turn, r_range, r_hash, r_same}) {
+		testing.expectf(t, memory_ref_ok(valid), "expected valid ref: %q", valid)
+	}
+	for bad in ([]string{
+		"",
+		"sess_A1b2c3d4e5f60708",        // uppercase session hex
+		"sess_a1b2c3d4e5f6070",         // 15 hex chars
+		"sess_a1b2c3d4e5f607080",       // 17 hex chars
+		"sess_a1b2c3d4e5f60708#",       // empty turn
+		"sess_a1b2c3d4e5f60708#0",      // turn < 1
+		"sess_a1b2c3d4e5f60708#01",     // leading zero
+		"sess_a1b2c3d4e5f60708#18-12",  // start > end
+		"sess_a1b2c3d4e5f60708#0-5",    // start < 1
+		"sess_a1b2c3d4e5f60708#1-05",   // leading zero in end
+		"sess_a1b2c3d4e5f60708#1-",     // missing end
+		"sess_a1b2c3d4e5f60708#1@9f3a1",   // 5 hex chars
+		"sess_a1b2c3d4e5f60708#1@9f3a1cd", // 7 hex chars
+		"sess_a1b2c3d4e5f60708#1@9F3A1C",  // uppercase hash hex
+		"sess_a1b2c3d4e5f60708#1-2@9f3a1c", // range + hash disallowed
+		"sess_a1b2c3d4e5f60708@9f3a1c",     // hash without turn
+		"other_a1b2c3d4e5f60708#1",         // wrong prefix
+	}) {
+		testing.expectf(t, !memory_ref_ok(bad), "expected invalid ref to fail: %q", bad)
+	}
+
+	// 2. Parse drops malformed refs cleanly, deduplicates, and enforces tier caps without crashing.
+	dirty_line := "- [kind:fact v:2 src:agent project:deckhand refs:bad_tok,sess_a1b2c3d4e5f60708#1,sess_a1b2c3d4e5f60708#1,sess_1111111111111111#2@abcdef,sess_2222222222222222#3-5,sess_3333333333333333,sess_4444444444444444#9] Parsed fact text <!-- ^mem_11223344 -->"
+	e_rec, ok_rec := memory_parse_entry_line(dirty_line, MEMORY_REFS_MAX_RECALL)
+	testing.expect(t, ok_rec, "parse must succeed even with malformed refs")
+	testing.expect_value(t, len(e_rec.refs), 4)
+	if len(e_rec.refs) == 4 {
+		testing.expect_value(t, e_rec.refs[0], "sess_a1b2c3d4e5f60708#1")
+		testing.expect_value(t, e_rec.refs[1], "sess_1111111111111111#2@abcdef")
+		testing.expect_value(t, e_rec.refs[2], "sess_2222222222222222#3-5")
+		testing.expect_value(t, e_rec.refs[3], "sess_3333333333333333")
+	}
+	e_load, ok_load := memory_parse_entry_line(dirty_line, MEMORY_REFS_MAX_LOADED)
+	testing.expect(t, ok_load, "loaded parse must succeed")
+	testing.expect_value(t, len(e_load.refs), 2)
+
+	// Setup isolated workspace + transcript for write, budget, curation, and expect_hash tests.
+	root := mw_test_dir("pr4-refs")
+	defer os.remove_all(root)
+	notes := fmt.tprintf("%s/notes", root)
+	data := fmt.tprintf("%s/data", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	proj := fmt.tprintf("%s/proj", root)
+	for d in ([]string{notes, data, pi_agent, proj}) do os.make_directory_all(d)
+
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", data)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		ledger_reset("")
+		state = old_state
+		home_root = old_home
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+	}
+
+	state = {}
+	home_root = data
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	ledger_reset(data)
+
+	ui := Caller{kind = .UI}
+
+	// 3. Explicit write rejects malformed refs and tier-cap overflow (>2 Loaded, >4 Recall).
+	r_bad_ref := run_command(Memory_Write{
+		op = "add", target = "memory", kind = "fact", text = "Bad ref test", refs = "sess_bad#0",
+	}, ui)
+	testing.expect(t, !r_bad_ref.ok && strings.contains(r_bad_ref.error, "malformed ref"), r_bad_ref.error)
+
+	r_rem_bad := run_command(Remember{text = "Bad remember ref", target = "user", refs = "sess_123"}, ui)
+	testing.expect(t, !r_rem_bad.ok && strings.contains(r_rem_bad.error, "malformed ref"), r_rem_bad.error)
+
+	three_refs := "sess_1111111111111111#1,sess_2222222222222222#2,sess_3333333333333333#3"
+	r_load_cap := run_command(Memory_Write{
+		op = "add", target = "memory", kind = "fact", text = "Too many loaded refs", refs = three_refs,
+	}, ui)
+	testing.expect(t, !r_load_cap.ok && strings.contains(r_load_cap.error, "too many refs"), r_load_cap.error)
+
+	five_refs := "sess_1111111111111111#1,sess_2222222222222222#2,sess_3333333333333333#3,sess_4444444444444444#4,sess_5555555555555555#5"
+	r_rec_cap := run_command(Memory_Write{
+		op = "add", target = "recall", kind = "fact", text = "Too many recall refs", refs = five_refs,
+	}, ui)
+	testing.expect(t, !r_rec_cap.ok && strings.contains(r_rec_cap.error, "too many refs"), r_rec_cap.error)
+
+	// 4. Zero L0 budget tax: entries near MEMORY_USER_CAP with 2 content-hashed refs fit cleanly
+	//    and are NOT truncated by memory_loaded; malformed hand-edited refs DO count against cap!
+	two_hashed_refs := "sess_a1b2c3d4e5f60708#42@9f3a1c,sess_0123456789abcdef#10@00ffaa"
+	// Check exact budget rune calculation excludes valid refs:...
+	sample_with_refs := fmt.tprintf("- [kind:preference v:1 src:user refs:%s] Pref text <!-- ^mem_aaaabbbb -->", two_hashed_refs)
+	sample_no_refs := "- [kind:preference v:1 src:user] Pref text <!-- ^mem_aaaabbbb -->"
+	testing.expect_value(t, memory_line_budget_runes(sample_with_refs), memory_line_budget_runes(sample_no_refs))
+	// Malformed refs token must NOT be excluded from budget accounting (cannot smuggle arbitrary prose).
+	sample_smuggled := "- [kind:preference v:1 src:user refs:not_valid_ref_smuggled_prose_padding] Pref text <!-- ^mem_aaaabbbb -->"
+	testing.expect(t, memory_line_budget_runes(sample_smuggled) > memory_line_budget_runes(sample_no_refs), "malformed refs token must NOT bypass L0 budget")
+
+	// Fill USER.md right up to near MEMORY_USER_CAP (1500) using entries that each carry 2 hashed refs (~68 extra raw runes each).
+	// Raw size will exceed 1500 runes, while budget size stays <= 1500!
+	pad_180 := strings.repeat("a", 180, context.temp_allocator)
+	for i in 0 ..< 6 {
+		r_u := run_command(Remember{
+			text   = fmt.tprintf("U%d %s", i, pad_180),
+			target = "user",
+			refs   = two_hashed_refs,
+		}, ui)
+		testing.expectf(t, r_u.ok, "near-cap USER.md add %d must succeed with zero refs tax: %s", i, r_u.error)
+	}
+	user_raw, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes), context.temp_allocator)
+	raw_runes := utf8.rune_count_in_string(string(user_raw))
+	budget_runes := memory_budget_runes(string(user_raw))
+	testing.expectf(t, raw_runes > MEMORY_USER_CAP, "expected raw USER.md runes (%d) > cap (%d) due to refs", raw_runes, MEMORY_USER_CAP)
+	testing.expectf(t, budget_runes <= MEMORY_USER_CAP, "expected budget USER.md runes (%d) <= cap (%d)", budget_runes, MEMORY_USER_CAP)
+
+	r_ld := run_command(Memory_Loaded{}, ui)
+	testing.expectf(t, r_ld.ok, "memory_loaded failed: %s", r_ld.error)
+	testing.expect(t, strings.contains(r_ld.data, "U5 "), "last entry in USER.md must NOT be truncated when refs push raw length over cap")
+	testing.expect(t, strings.contains(r_ld.data, two_hashed_refs), "refs must stay visible in L0 memory_loaded")
+
+	// 5. Preservation across update, supersede, lock/unlock, move (Recall 4 -> Loaded 2), and archive.
+	four_refs := "sess_1111111111111111#1,sess_2222222222222222#2@aabbcc,sess_3333333333333333#3-5,sess_4444444444444444"
+	r_rec_add := run_command(Memory_Write{
+		op = "add", target = "recall", kind = "fact", project = "deckhand",
+		text = "SQLite index uses contentless transcript_fts.",
+		refs = four_refs,
+	}, ui)
+	testing.expectf(t, r_rec_add.ok, "recall add with 4 refs failed: %s", r_rec_add.error)
+	d_rec_add, _ := mw_parse_data(t, r_rec_add.data)
+	id_rec := mw_str(d_rec_add, "id")
+
+	// 5a. memory_list returns parsed refs array.
+	r_ml := run_command(Memory_List{tier = "recall"}, ui)
+	testing.expect(t, r_ml.ok && strings.contains(r_ml.data, `"refs":["sess_1111111111111111#1"`), r_ml.data)
+
+	// 5b. update without refs preserves all 4 existing refs.
+	r_upd1 := run_command(Memory_Write{
+		op = "update", id = id_rec, version = 1,
+		text = "SQLite index uses contentless transcript_fts v2.",
+	}, ui)
+	testing.expectf(t, r_upd1.ok, "update preserving refs failed: %s", r_upd1.error)
+	rec_file := fmt.tprintf("%s/memory/recall/fact.md", notes)
+	rec_txt, _ := os.read_entire_file(rec_file, context.temp_allocator)
+	testing.expect(t, strings.contains(string(rec_txt), fmt.tprintf("refs:%s", four_refs)), string(rec_txt))
+
+	// 5c. lock & unlock preserve all 4 refs.
+	testing.expect(t, run_command(Memory_Curate{op = "lock", id = id_rec, version = 2}, ui).ok)
+	rec_txt, _ = os.read_entire_file(rec_file, context.temp_allocator)
+	testing.expect(t, strings.contains(string(rec_txt), "locked") && strings.contains(string(rec_txt), fmt.tprintf("refs:%s", four_refs)), string(rec_txt))
+	testing.expect(t, run_command(Memory_Curate{op = "unlock", id = id_rec, version = 3}, ui).ok)
+	rec_txt, _ = os.read_entire_file(rec_file, context.temp_allocator)
+	testing.expect(t, strings.contains(string(rec_txt), fmt.tprintf("refs:%s", four_refs)), string(rec_txt))
+
+	// 5d. move Recall -> Loaded trims 4 refs down to first 2 valid refs.
+	r_mv := run_command(Memory_Curate{op = "move", id = id_rec, version = 4, to = "memory"}, ui)
+	testing.expectf(t, r_mv.ok, "move Recall->Loaded failed: %s", r_mv.error)
+	mem_txt, _ := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), context.temp_allocator)
+	testing.expect(t, strings.contains(string(mem_txt), "refs:sess_1111111111111111#1,sess_2222222222222222#2@aabbcc]"), string(mem_txt))
+	testing.expect(t, !strings.contains(string(mem_txt), "sess_3333333333333333"), "3rd ref must be trimmed on Recall->Loaded move")
+
+	// 5e. update WITH explicit refs replaces them.
+	r_upd2 := run_command(Memory_Write{
+		op = "update", id = id_rec, version = 5,
+		text = "SQLite index uses contentless transcript_fts v3.",
+		refs = "sess_9999999999999999#7",
+	}, ui)
+	testing.expectf(t, r_upd2.ok, "update replacing refs failed: %s", r_upd2.error)
+	mem_txt, _ = os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), context.temp_allocator)
+	testing.expect(t, strings.contains(string(mem_txt), "refs:sess_9999999999999999#7]"), string(mem_txt))
+	testing.expect(t, !strings.contains(string(mem_txt), "sess_1111111111111111"), "replaced ref must be gone")
+
+	// 5f. supersede without refs starts fresh on new entry, while archiving old entry WITH its refs in ARCHIVE.md.
+	r_sup := run_command(Memory_Write{
+		op = "supersede", id = id_rec, version = 6,
+		text = "Superseding fresh fact without refs.",
+	}, ui)
+	testing.expectf(t, r_sup.ok, "supersede without refs failed: %s", r_sup.error)
+	d_sup, _ := mw_parse_data(t, r_sup.data)
+	id_sup := mw_str(d_sup, "id")
+	mem_txt, _ = os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), context.temp_allocator)
+	testing.expect(t, strings.contains(string(mem_txt), id_sup) && !strings.contains(string(mem_txt), "refs:sess_9999999999999999"), string(mem_txt))
+	arch_txt, _ := os.read_entire_file(fmt.tprintf("%s/memory/ARCHIVE.md", notes), context.temp_allocator)
+	testing.expect(t, strings.contains(string(arch_txt), id_rec) && strings.contains(string(arch_txt), "refs:sess_9999999999999999#7"), string(arch_txt))
+
+	// 6. End-to-end expect_hash / stale_ref verification against PR 1 memory_read_session.
+	pi_path := fmt.tprintf("%s/sessions/proj/2026-12-03_cite.jsonl", pi_agent)
+	os.make_directory_all(fmt.tprintf("%s/sessions/proj", pi_agent))
+	turn1_v1 := fmt.tprintf(
+		`{{"type":"session","cwd":%q,"timestamp":"2026-12-03T10:00:00Z"}}` + "\n" +
+		`{{"type":"message","timestamp":"2026-12-03T10:00:05Z","message":{{"role":"user","content":[{{"type":"text","text":"Use WAL mode for sqlite memory index."}}]}}}}` + "\n",
+		proj,
+	)
+	_ = os.write_entire_file(pi_path, transmute([]u8)turn1_v1)
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+
+	real_pi := fs_real(pi_path)
+	if real_pi == "" do real_pi = pi_path
+	sid := memory_session_id(real_pi)
+	h6 := memory_turn_hash6("User: Use WAL mode for sqlite memory index.")
+	cited_ref := fmt.tprintf("%s#1@%s", sid, h6)
+	testing.expectf(t, memory_ref_ok(cited_ref), "generated content-hashed ref must pass memory_ref_ok: %s", cited_ref)
+
+	r_cite := run_command(Memory_Write{
+		op = "add", target = "recall", kind = "fact",
+		text = "SQLite memory index enables WAL mode.",
+		refs = cited_ref,
+	}, ui)
+	testing.expectf(t, r_cite.ok, "add cited fact failed: %s", r_cite.error)
+
+	// Matching hash -> stale_ref omitted / false.
+	r_rs_ok := run_command(Memory_Read_Session{session_id = sid, from_turn = 1, to_turn = 1, expect_hash = h6}, ui)
+	testing.expectf(t, r_rs_ok.ok, "memory_read_session match failed: %s", r_rs_ok.error)
+	testing.expect(t, !strings.contains(r_rs_ok.data, `"stale_ref":true`), r_rs_ok.data)
+
+	// Mutate transcript turn 1 body and re-index -> stale_ref: true!
+	turn1_v2 := fmt.tprintf(
+		`{{"type":"session","cwd":%q,"timestamp":"2026-12-03T10:00:00Z"}}` + "\n" +
+		`{{"type":"message","timestamp":"2026-12-03T10:00:05Z","message":{{"role":"user","content":[{{"type":"text","text":"Changed body text for stale hash test."}}]}}}}` + "\n",
+		proj,
+	)
+	_ = os.write_entire_file(pi_path, transmute([]u8)turn1_v2)
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+	r_rs_stale := run_command(Memory_Read_Session{session_id = sid, from_turn = 1, to_turn = 1, expect_hash = h6}, ui)
+	testing.expectf(t, r_rs_stale.ok, "memory_read_session stale failed: %s", r_rs_stale.error)
+	testing.expect(t, strings.contains(r_rs_stale.data, `"stale_ref":true`), r_rs_stale.data)
+}

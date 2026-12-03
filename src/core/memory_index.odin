@@ -74,8 +74,8 @@ Set_Memory_Fts_Retention :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "8"
-MEMORY_SCHEMA_VERSION_NUM :: 8
+MEMORY_SCHEMA_VERSION :: "9"
+MEMORY_SCHEMA_VERSION_NUM :: 9
 MEMORY_TURN_NUMBERING_VERSION :: "2"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
@@ -1735,7 +1735,7 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 	sq.bind_int64(stmts.ins_src, 10, i64(turn_count))
 	sq.bind_int64(stmts.ins_src, 11, chunks_complete)
 	sq.bind_int64(stmts.ins_src, 12, i64(skipped_oversized))
-	sq.bind_text(stmts.ins_src, 13, "")
+	sq.bind_text(stmts.ins_src, 13, src.kind == "transcript" ? stats_row.episode_summary : "")
 	sq.bind_int64(stmts.ins_src, 14, read_stamp.mtime)
 	sq.bind_int64(stmts.ins_src, 15, read_stamp.size)
 	sq.bind_int64(stmts.ins_src, 16, i64(read_stamp.inode))
@@ -4359,6 +4359,43 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		`{{"ts":%q,"op":"open","caller":%q,"found":true,"latency_ms":%d}}`,
 		log_stamp(time.now()), caller_kind_label(caller.kind), lat_ms,
 	))
+
+	// Record exposure_log trigger="memory_open" ONLY for authorized, successful opens of Recall
+	// entries (memory/recall/*.md), extracting validated ^mem_... entry IDs (zero prompt text/secrets).
+	if row.kind == "memory" {
+		if mem_dir := memory_store_dir(context.temp_allocator); mem_dir != "" {
+			real_mem := fs_real(mem_dir, context.temp_allocator)
+			if real_mem == "" do real_mem = mem_dir
+			recall_prefix := fmt.tprintf("%s/recall/", strings.trim_right(real_mem, "/"))
+			if strings.has_prefix(row.source_path, recall_prefix) &&
+			   strings.has_suffix(strings.to_lower(row.source_path, context.temp_allocator), ".md") {
+				seen_ids := make(map[string]bool, 8, context.temp_allocator)
+				caller_scope := scope_resolve_caller(caller, 0, "", "")
+				sess_key := ""
+				if s, is_proj := memory_caller_project_session(caller); is_proj && s != nil {
+					sess_key = s.pi_session_id != "" ? s.pi_session_id : fmt.tprintf("tab:%d", caller.tab_id)
+				} else if caller.tab_id != 0 {
+					sess_key = fmt.tprintf("tab:%d", caller.tab_id)
+				}
+				it := row.body
+				for ln in strings.split_lines_iterator(&it) {
+					if len(seen_ids) >= 32 do break
+					if e, ok := memory_parse_entry_line(ln); ok && memory_id_ok(e.id) && !seen_ids[e.id] {
+						seen_ids[e.id] = true
+						_ = exposure_log_record(
+							id           = e.id,
+							kind         = "memory",
+							session_id   = "",
+							harness      = caller_scope.harness,
+							project_root = caller_scope.project_root,
+							trigger      = "memory_open",
+							session_key  = sess_key,
+						)
+					}
+				}
+			}
+		}
+	}
 
 	return {ok = true, data = strings.to_string(b)}, false
 }

@@ -51,6 +51,7 @@ Session_Stats_Row :: struct {
 	failed_then_succeeded:     int,
 	repeated_prompts:          int,
 	papercut_count:            int,
+	episode_summary:           string, // deterministic $0 1-line summary (<= 200B, redacted, non-secret basenames only)
 }
 
 @(private = "file")
@@ -1140,10 +1141,14 @@ STATS_FAILED_MAP_CAP :: 512
 STATS_SIG_MAX_BYTES :: 256
 
 @(private = "file")
+EPISODE_SUMMARY_MAX_BYTES :: 200
+
+@(private = "file")
 Session_Stats_Acc :: struct {
 	model:                       string,
 	date_ts:                     i64,
 	tool_calls:                  int,
+	tool_err_count:              int,
 	cur_err_streak:              int,
 	max_err_streak:              int,
 	cur_ident_streak:            int,
@@ -1152,6 +1157,8 @@ Session_Stats_Acc :: struct {
 	interrupt_counted_this_turn: bool,
 	failed_then_succeeded:       int,
 	repeated_prompts:            int,
+	edited_files:                [2]string,
+	edited_file_count:           int,
 	last_call_sig:               string,
 	last_user_prompt:            string,
 	call_sig_by_id:              map[string]string,
@@ -1376,6 +1383,95 @@ stats_record_tool_call :: proc(acc: ^Session_Stats_Acc, call_id, tool_name: stri
 }
 
 @(private = "file")
+stats_record_edited_files :: proc(acc: ^Session_Stats_Acc, tool_name: string, raw_inp: json.Value, home, real_home: string, alloc: runtime.Allocator) {
+	if acc.edited_file_count >= len(acc.edited_files) do return
+	if !memory_tool_is_edit_write(tool_name) do return
+	inp := raw_inp
+	if sv, is_str := raw_inp.(json.String); is_str {
+		trimmed := strings.trim_space(string(sv))
+		if len(trimmed) >= 2 && trimmed[0] == '{' {
+			if obj, ok := memory_parse_jsonl_object(trimmed, context.temp_allocator); ok {
+				inp = obj
+			}
+		}
+	}
+	paths := memory_tool_extract_edit_paths(inp)
+	for p in paths {
+		if acc.edited_file_count >= len(acc.edited_files) do break
+		if memory_tool_path_is_secret(p, home, real_home) do continue
+		norm, _ := strings.replace_all(p, "\\", "/", context.temp_allocator)
+		base := strings.trim_space(filepath.base(norm))
+		if base == "" || base == "." || base == ".." do continue
+		if memory_tool_path_is_secret(base, home, real_home) do continue
+		if memory_redact(base, context.temp_allocator) != base do continue
+		clean_base := cut_utf8(memory_sanitize_title(base, context.temp_allocator), 48)
+		if clean_base == "" do continue
+		dup := false
+		for i in 0 ..< acc.edited_file_count {
+			if acc.edited_files[i] == clean_base {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			acc.edited_files[acc.edited_file_count] = strings.clone(clean_base, alloc)
+			acc.edited_file_count += 1
+		}
+	}
+}
+
+// Deterministic $0 1-line episode summary (<= 200 bytes UTF-8, redacted, sanitized, strictly
+// excluding secret-looking basenames) from first_prompt + up to 2 edited basenames + error count.
+@(private = "package")
+memory_build_episode_summary :: proc(
+	first_prompt, fallback_title: string,
+	edited_files: []string,
+	tool_err_count: int,
+	alloc := context.temp_allocator,
+) -> string {
+	raw_head := strings.trim_space(first_prompt)
+	if raw_head == "" do raw_head = strings.trim_space(fallback_title)
+	head := memory_sanitize_title(memory_redact(raw_head, context.temp_allocator), context.temp_allocator)
+
+	n_files := min(len(edited_files), 2)
+	files_str := n_files > 0 ? strings.join(edited_files[:n_files], ", ", context.temp_allocator) : ""
+	err_str := ""
+	if tool_err_count == 1 {
+		err_str = "1 error"
+	} else if tool_err_count > 1 {
+		err_str = fmt.tprintf("%d errors", tool_err_count)
+	}
+
+	suffix := ""
+	if files_str != "" && err_str != "" {
+		suffix = fmt.tprintf(" [%s; %s]", files_str, err_str)
+	} else if files_str != "" {
+		suffix = fmt.tprintf(" [%s]", files_str)
+	} else if err_str != "" {
+		suffix = fmt.tprintf(" [%s]", err_str)
+	}
+
+	combined := ""
+	if head == "" {
+		combined = strings.trim_space(suffix)
+	} else if suffix == "" {
+		combined = cut_utf8(head, EPISODE_SUMMARY_MAX_BYTES)
+	} else if len(head) + len(suffix) <= EPISODE_SUMMARY_MAX_BYTES {
+		combined = fmt.tprintf("%s%s", head, suffix)
+	} else if len(suffix) < EPISODE_SUMMARY_MAX_BYTES {
+		head_budget := EPISODE_SUMMARY_MAX_BYTES - len(suffix)
+		trimmed_head := strings.trim_right_space(cut_utf8(head, head_budget))
+		combined = trimmed_head != "" ? fmt.tprintf("%s%s", trimmed_head, suffix) : strings.trim_space(suffix)
+	} else {
+		combined = cut_utf8(head, EPISODE_SUMMARY_MAX_BYTES)
+	}
+
+	final := cut_utf8(memory_sanitize_title(memory_redact(combined, context.temp_allocator), context.temp_allocator), EPISODE_SUMMARY_MAX_BYTES)
+	if final == "" do return ""
+	return strings.clone(final, alloc)
+}
+
+@(private = "file")
 stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator, codex_mode := false) {
 	err_now := is_err || (codex_mode ? stats_codex_output_looks_error(out_text) : review_output_looks_error(out_text))
 	key := ""
@@ -1386,6 +1482,7 @@ stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool
 		key = stats_canonical_tool_sig(fallback_tool_name, nil, alloc)
 	}
 	if err_now {
+		acc.tool_err_count += 1
 		acc.cur_err_streak += 1
 		if acc.cur_err_streak > acc.max_err_streak {
 			acc.max_err_streak = acc.cur_err_streak
@@ -2273,6 +2370,7 @@ memory_chunk_claude_transcript :: proc(
 					tid, _ := po["id"].(json.String)
 					tname, _ := po["name"].(json.String)
 					stats_record_tool_call(&c.acc, string(tid), string(tname), po["input"], c.alloc)
+					stats_record_edited_files(&c.acc, string(tname), po["input"], c.home, c.real_home, c.alloc)
 					if collect_turns {
 						memory_tool_record_call(&c.pending_tools, string(tid), string(tname), po["input"], c.home, c.real_home, c.alloc)
 					}
@@ -2357,6 +2455,7 @@ memory_chunk_claude_transcript :: proc(
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
 	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
+	stats_row.episode_summary = memory_build_episode_summary(ctx.first_prompt, title, ctx.acc.edited_files[:ctx.acc.edited_file_count], ctx.acc.tool_err_count, alloc)
 	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
@@ -2511,6 +2610,7 @@ memory_chunk_pi_transcript :: proc(
 								inp := po["arguments"]
 								if inp == nil do inp = po["input"]
 								stats_record_tool_call(&c.acc, string(tid), string(tname), inp, c.alloc)
+								stats_record_edited_files(&c.acc, string(tname), inp, c.home, c.real_home, c.alloc)
 								if collect_turns {
 									memory_tool_record_call(&c.pending_tools, string(tid), string(tname), inp, c.home, c.real_home, c.alloc)
 								}
@@ -2596,6 +2696,7 @@ memory_chunk_pi_transcript :: proc(
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
 	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
+	stats_row.episode_summary = memory_build_episode_summary(ctx.first_prompt, title, ctx.acc.edited_files[:ctx.acc.edited_file_count], ctx.acc.tool_err_count, alloc)
 	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
@@ -3281,6 +3382,7 @@ memory_chunk_codex_transcript :: proc(
 				inp := pl["arguments"]
 				if inp == nil do inp = pl["input"]
 				stats_record_tool_call(&c.acc, string(cid), string(fname), inp, c.alloc)
+				stats_record_edited_files(&c.acc, string(fname), inp, c.home, c.real_home, c.alloc)
 				if collect_turns {
 					memory_tool_record_call(&c.pending_tools, string(cid), string(fname), inp, c.home, c.real_home, c.alloc)
 				}
@@ -3377,5 +3479,6 @@ memory_chunk_codex_transcript :: proc(
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
 	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
+	stats_row.episode_summary = memory_build_episode_summary(ctx.first_prompt, title, ctx.acc.edited_files[:ctx.acc.edited_file_count], ctx.acc.tool_err_count, alloc)
 	return chunks, title, project_path, read_stamp, stats_row, true
 }

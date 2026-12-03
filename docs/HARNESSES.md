@@ -315,17 +315,35 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
 - **Pi extension tools and system prompt bridge** (`lib/agy-mcp.ts`, `lib/agy-mcp-stdio.mjs`):
   all non-built-in pi tools active in the tab (`browser_*`, `desk_show`, `app_*`, Home's `desk_*`,
   `bash_bg`/`monitor`/`wake_later`, `todo`, `subagent`, and any installed pi extension tools —
-  excluding pi's built-in file/shell tools and `antigravity` itself) are served to agy through an
+  excluding pi's built-in file/shell tools and `antigravity` itself), plus pi `exposure: "deferred"`
+  tools (routed through the hidden `antigravity_deferred_tool` proxy), are served to agy through an
   authenticated loopback TCP bridge reached by `agy-mcp-stdio.mjs` (configured via a `0600` file
   in a `0700` temp dir; no secrets in argv, no extra env reads) and passed in `session/new` and
-  `session/resume` `mcpServers` (`deckhand-pi`). When agy invokes one of these tools, `decide`
-  auto-allows the `deckhand-pi` call, `antigravity.ts` emits a real pi `toolCall` (`stopReason:
-  "toolUse"`), parks the MCP `tools/call` response on a Promise until pi executes the tool under
-  pi's own guardrails, tokens and panels, and delivers the `toolResult` (including images) on the
-  next `streamSimple` call to unblock agy (same park-and-resume pattern as `pi-claude-bridge`).
-  Parallel MCP tool calls coalesce into one pi `toolUse` turn, and dynamic tool changes notify agy
-  via `notifications/tools/list_changed`. pi's skills (such as Atlas's `deckhand-desk`), appended
-  instructions and custom extension sections are forwarded via `session/new`
+  `session/resume` `mcpServers` (`deckhand-pi`). Because agy 1.5.18 declares every `mcpServers` tool
+  eagerly under a shared session byte budget (~51–60 KB, shared with everything else in the session
+  including skills, rules, and any MCP servers the user configured in agy themselves, packing
+  smallest schemas first and silently dropping the rest — which would otherwise drop large core
+  tools such as `subagent`, `todo`, and `ask_user`), `planBridgeTools` packs tools deterministically
+  inside a conservative 32 KB margin (`BRIDGE_EAGER_BUDGET_BYTES`, measured as
+  `{"name","description","parameters"}` UTF-8 bytes; a safety margin, not an absolute guarantee when
+  user-configured agy MCP servers consume substantial budget): when every bridged tool (active and
+  deferred) fits, all are declared directly with no gateway; otherwise room is reserved for one
+  bridge-served gateway tool (`deckhand_tool`, whose listed names are capped at 4 KB with
+  `...and N more; use action "search"`), `BRIDGE_PRIORITY_TOOLS` are packed in priority order while
+  they fit regardless of exposure (so deferred priority tools such as `intercom` keep their place),
+  remaining room is filled smallest-first from active (non-deferred) tools only (ties by name), and
+  every other active or deferred tool stays gateway-only and reachable via
+  `search`/`describe`/`call` (removing the old 32-tool deferred count cap). `search` and `describe`
+  are answered directly by the bridge with no pi tool call; `call` routes through the same
+  `onToolCall` path as a direct call so pi executes and renders the real tool. When agy invokes one
+  of these tools (directly or via `deckhand_tool`), `decide` auto-allows the `deckhand-pi` call
+  quietly, `antigravity.ts` emits a real pi `toolCall` (`stopReason: "toolUse"`), parks the MCP
+  `tools/call` response on a Promise until pi executes the tool under pi's own guardrails, tokens
+  and panels, and delivers the `toolResult` (including images) on the next `streamSimple` call to
+  unblock agy (same park-and-resume pattern as `pi-claude-bridge`). Parallel MCP tool calls coalesce
+  into one pi `toolUse` turn, and dynamic wire-list changes (including gateway tool-list updates)
+  notify agy via `notifications/tools/list_changed`. pi's skills (such as Atlas's `deckhand-desk`),
+  appended instructions and custom extension sections are forwarded via `session/new`
   `_meta.antigravity.systemPrompt.append` when advertised (else prepended on a new session's first
   prompt).
 - **Approvals** (`lib/agy-approvals.ts` `decide`, during a turn of a tab or of the tool; outside a

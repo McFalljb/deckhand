@@ -304,11 +304,14 @@ names the command to run.
 - **Deckhand and pi extensions.** Every non-built-in pi extension tool active in the tab
   (`browser_*`, `desk_show`, `app_*`, Atlas's `desk_*` in Home, `bash_bg`/`monitor`/`wake_later`,
   `todo`, `subagent`, and any other pi extension you installed) is bridged into the agy session
-  through a local per-session MCP server (`deckhand-pi`). When agy calls one of those tools, pi
-  itself runs it under pi's own policies, Deckhand tokens, TUI rendering and panels, and returns
-  the result (including screenshots) to agy. pi's skills (such as Atlas's `deckhand-desk` skill),
-  appended instructions and custom extension prompt sections are forwarded to new agy sessions as
-  well.
+  through a local per-session MCP server (`deckhand-pi`). When a tab has more tool schemas than fit
+  comfortably inside Antigravity's eager declaration budget, Deckhand declares core tools directly
+  by priority and exposes the remaining tools through a `deckhand_tool` gateway on the same server
+  so nothing is silently dropped. When agy calls any of those tools (directly or through
+  `deckhand_tool`), pi itself runs it under pi's own policies, Deckhand tokens, TUI rendering and
+  panels, and returns the result (including screenshots) to agy. pi's skills (such as Atlas's
+  `deckhand-desk` skill), appended instructions and custom extension prompt sections are forwarded
+  to new agy sessions as well.
 - agy keeps the conversation itself. When pi compacts, it keeps a short note instead of a summary.
   Deckhand goes on in agy's session only when it holds exactly the conversation you see. If another
   model answered earlier, you went back in `/tree`, `/fork`ed or `/resume`d an older branch, or

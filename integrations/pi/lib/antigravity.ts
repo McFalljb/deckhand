@@ -50,10 +50,10 @@ import {
 	extractPiTools,
 	extractTrailingToolResults,
 	isBridgeMcpCall,
-	MAX_DEFERRED_BRIDGED_TOOLS,
 	type McpCallResult,
 	type PiToolBridge,
 	type PiToolDef,
+	planBridgeTools,
 } from "./agy-mcp.ts";
 
 
@@ -610,8 +610,6 @@ interface SessionState {
 	staleToolsWarned?: boolean;
 	/** Whether we already attempted a session/resume remount for the current stale bridge state without seeing a fresh tools/list. */
 	bridgeRemountTried?: boolean;
-	/** Whether we already emitted a one-time note about hitting MAX_DEFERRED_BRIDGED_TOOLS. */
-	deferredCapWarned?: boolean;
 	/** Active (possibly parked) agy turn for this pi session. */
 	activeTurn?: ActiveTurn;
 	/** Monotonic counter for synthetic pi toolCallIds emitted for bridged MCP calls. */
@@ -715,28 +713,22 @@ export function createAntigravity(o: AntigravityOptions) {
 		const activeMap = new Map<string, PiToolDef>();
 		for (const t of extractPiTools(context)) activeMap.set(t.name, t);
 		const extra = o.getExtraPiTools?.();
-		const deferredRaw: PiToolDef[] = [];
+		const deferredList: PiToolDef[] = [];
 		const seenDeferred = new Set<string>();
 		if (o.deferredProxyTool) {
 			for (const t of extra?.deferred ?? []) {
 				if (typeof t?.name === "string" && t.name && !EXCLUDED_TOOLS.has(t.name) && !activeMap.has(t.name) && !seenDeferred.has(t.name)) {
 					seenDeferred.add(t.name);
-					deferredRaw.push(t);
+					deferredList.push(t);
 				}
 			}
 		}
-		deferredRaw.sort((a, b) => a.name.localeCompare(b.name));
-		const deferredList = deferredRaw.slice(0, MAX_DEFERRED_BRIDGED_TOOLS);
-		const droppedDeferred =
-			deferredRaw.length > MAX_DEFERRED_BRIDGED_TOOLS
-				? deferredRaw.slice(MAX_DEFERRED_BRIDGED_TOOLS).map((t) => t.name)
-				: [];
+		deferredList.sort((a, b) => a.name.localeCompare(b.name));
 		const activeList = [...activeMap.values()];
 		return {
 			bridgedTools: [...activeList, ...deferredList],
 			activeNames: new Set(activeList.map((t) => t.name)),
 			deferredNames: new Set(deferredList.map((t) => t.name)),
-			droppedDeferred,
 		};
 	};
 
@@ -1080,15 +1072,12 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (!st) sessions.set(key, (st = { produced: [], busy: false, toolCallSeq: 0 }));
 
 		const nativePluginSkills = readNativePluginSkills();
-		const { bridgedTools, activeNames, deferredNames, droppedDeferred } = collectBridgedTools(context);
-		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools, nativePluginSkills);
+		const { bridgedTools, activeNames, deferredNames } = collectBridgedTools(context);
+		const hasGateway = bridgedTools.length > 0 && planBridgeTools(bridgedTools, { deferredTools: deferredNames }).gateway !== undefined;
+		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway);
 		const piSystemSections = extractPiSystemPromptSections(context, nativePluginSkills) ?? "";
 		st.activeTools = activeNames;
 		st.deferredTools = deferredNames;
-		const warnDeferredCap =
-			droppedDeferred.length > 0 && !st.deferredCapWarned
-				? `⚠ Antigravity deferred tool bridge cap (${MAX_DEFERRED_BRIDGED_TOOLS}) reached; omitted: ${droppedDeferred.join(", ")}`
-				: undefined;
 
 		// If a prior turn is parked waiting for pi to execute bridged MCP tool(s):
 		if (st.activeTurn && !st.activeTurn.answer) {
@@ -1096,7 +1085,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			const matched = results.filter((r) => st!.activeTurn!.parked.has(r.toolCallId));
 			if (matched.length > 0) {
 				// Non-blocking: emit notifications/tools/list_changed without holding back the parked tool result.
-				if (st.bridge) st.bridge.setTools(bridgedTools);
+				if (st.bridge) st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
 				answer.msg.timestamp = nextTimestamp(st, answer.msg.timestamp);
 				if (st.acpSessionId) answer.msg.responseId = st.acpSessionId;
 				st.activeTurn.resume(answer, signal, matched, steerText);
@@ -1278,10 +1267,10 @@ export function createAntigravity(o: AntigravityOptions) {
 							}
 							return Promise.resolve({ content: [{ type: "text", text: `Pi tool "${name}" is not currently callable` }], isError: true });
 						},
-						{ instructions: piSystemPrompt },
+						{ instructions: piSystemPrompt, deferredTools: deferredNames },
 					);
 				} else {
-					const changed = st.bridge.setTools(bridgedTools);
+					const changed = st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
 					if (changed) {
 						st.staleToolsWarned = false;
 						st.bridgeRemountTried = false;
@@ -1317,7 +1306,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					}
 				}
 			} else if (st.bridge) {
-				st.bridge.setTools([]);
+				st.bridge.setTools([], { deferredTools: undefined });
 			}
 
 			let agy: AgySession;
@@ -1364,10 +1353,6 @@ export function createAntigravity(o: AntigravityOptions) {
 			// aborted before the prompt went out: nothing reached agy, so there is no turn to cancel
 			if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
 			activeTurn.answer?.start();
-			if (warnDeferredCap && !st.deferredCapWarned) {
-				st.deferredCapWarned = true;
-				activeTurn.answer?.note(warnDeferredCap);
-			}
 			if (warnStaleTools) {
 				activeTurn.answer?.note(
 					!st.bridge?.hasClient()

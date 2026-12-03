@@ -604,6 +604,8 @@ interface SessionState {
 	lastSystemSections?: string;
 	/** Whether we already emitted a thinking note that this agy cannot refresh stale tools via session/resume. */
 	staleToolsWarned?: boolean;
+	/** Whether we already attempted a session/resume remount for the current stale bridge state without seeing a fresh tools/list. */
+	bridgeRemountTried?: boolean;
 	/** Whether we already emitted a one-time note about hitting MAX_DEFERRED_BRIDGED_TOOLS. */
 	deferredCapWarned?: boolean;
 	/** Active (possibly parked) agy turn for this pi session. */
@@ -698,6 +700,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		st.bridgeMounted = false;
 		st.staleToolsWarned = false;
 		st.pendingAutoCompaction = undefined;
+		st.bridge?.disconnectClients();
 		if (a) void a.close().catch(() => {});
 	};
 
@@ -998,6 +1001,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (agy.sessionId !== st.acpSessionId || plan.mode === "new") {
 			st.compactHighWater = undefined;
 			st.waitingForQuestion = false;
+			st.bridgeRemountTried = false;
 		}
 		if (agy.sessionId !== st.acpSessionId) {
 			if (st.acpSessionId) ledger?.release(st.acpSessionId, st);
@@ -1249,27 +1253,37 @@ export function createAntigravity(o: AntigravityOptions) {
 					);
 				} else {
 					const changed = st.bridge.setTools(bridgedTools);
-					if (changed) st.staleToolsWarned = false;
+					if (changed) {
+						st.staleToolsWarned = false;
+						st.bridgeRemountTried = false;
+					} else if (!st.bridge.isStale()) {
+						st.bridgeRemountTried = false;
+					}
 					if ((changed || (st.bridge.isStale() && !st.staleToolsWarned)) && st.agy?.conn.alive && st.bridgeMounted) {
 						// Wait briefly at a turn boundary so agy's McpManager.handleToolListChanged finishes
-						// tools/list before session/prompt arrives. Abortable via signal; skips re-waiting
-						// once this agy has already been warned as non-refreshing until tools change again.
+						// tools/list before session/prompt arrives (returns immediately if no client is connected).
+						// Abortable via signal; skips re-waiting once this agy has already been warned as
+						// non-refreshing until tools change again.
 						await st.bridge.waitForRefresh(o.listChangedWaitMs ?? 1500, signal);
 						if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
 						if (st.bridge.isStale()) {
-							// Fallback: if this agy did not re-list tools on list_changed, re-mount via
-							// session/resume ONLY when resume is advertised and owned by this session.
+							// Fallback: if this agy did not re-list tools (or its MCP client disconnected / never
+							// listed), re-mount via session/resume ONCE when resume is advertised and owned by this
+							// session. Guarded by bridgeRemountTried to prevent reconnect loops.
 							const canResume =
 								plan.mode === "continue" &&
 								!!st.acpSessionId &&
 								st.agy.initialize?.agentCapabilities?.sessionCapabilities?.resume != null &&
 								(!ledger || ledger.free(st.acpSessionId, st));
-							if (canResume) {
+							if (canResume && !st.bridgeRemountTried) {
+								st.bridgeRemountTried = true;
 								st.bridgeMounted = false;
 							} else if (!st.staleToolsWarned) {
 								st.staleToolsWarned = true;
 								warnStaleTools = true;
 							}
+						} else {
+							st.bridgeRemountTried = false;
 						}
 					}
 				}
@@ -1326,7 +1340,11 @@ export function createAntigravity(o: AntigravityOptions) {
 				activeTurn.answer?.note(warnDeferredCap);
 			}
 			if (warnStaleTools) {
-				activeTurn.answer?.note("⚠ Antigravity did not refresh deckhand-pi tools after tools/list_changed and does not advertise session/resume; newly activated pi tools may require starting a new session");
+				activeTurn.answer?.note(
+					st.bridgeRemountTried
+						? "⚠ Antigravity did not connect or list deckhand-pi tools even after session/resume; pi extension tools may require starting a new session"
+						: "⚠ Antigravity did not refresh deckhand-pi tools after tools/list_changed and does not advertise session/resume; newly activated pi tools may require starting a new session",
+				);
 			}
 			// what this prompt's updates said: agy's last refused action with nothing after it, and
 			// an ask_question agy is waiting on (answered by the next prompt)

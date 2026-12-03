@@ -173,7 +173,7 @@ function serve() {
 		s?.mcpClients?.clear?.();
 	};
 	const connectMcp = async (s, servers) => {
-		if (!Array.isArray(servers) || !servers.length) return;
+		if (!Array.isArray(servers) || !servers.length || env.FAKE_AGY_SKIP_MCP === "1") return;
 		for (const srv of servers) {
 			if (!srv?.name || !srv?.command) continue;
 			const child = spawnChild(srv.command, Array.isArray(srv.args) ? srv.args : [], { stdio: ["pipe", "pipe", "pipe"] });
@@ -377,6 +377,11 @@ function serve() {
 			}
 			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done multi-round" } });
 			return end("end_turn", { inputTokens: 600_000, outputTokens: 60_000, cachedReadTokens: 1_140_000 });
+		}
+		if (/^mcp-drop$/m.test(said)) {
+			closeMcp(s);
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "dropped mcp" } });
+			return end("end_turn", FAKE_USAGE);
 		}
 		// mcp-call: <toolName> <jsonArgs> (one or more lines; multiple lines run concurrently in one batch)
 		const mcpLines = said.split("\n").map((l) => /^mcp-call:\s*(\S+)\s*(.*)$/.exec(l.trim())).filter(Boolean);

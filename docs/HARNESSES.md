@@ -350,20 +350,30 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
     Deckhand-managed profiles (`prepareProfile`, never for `inPlace` user folders), Deckhand
     maintains a `deckhand-first` entry in `<profile>/config/hooks.json` (mode `0600`, atomic
     temp+rename, preserving all other entries and their order, skipped without throwing if `config`
-    or `hooks.json` is a symlink or not a JSON object) with exact-match `PreToolUse` rules for
-    agy's overlapping built-ins `invoke_subagent`, `define_subagent`, `swarm` (replaced by
-    `subagent`) and `ask_question` (replaced by `ask_user`). `createPiToolBridge` writes a `0600`
+    or `hooks.json` is a symlink or not a JSON object) with anchored `PreToolUse` rules for agy's
+    overlapping built-ins `invoke_subagent`, `define_subagent`, and `swarm` (replaced by
+    `subagent`). If the user's `deckhand-first` entry has `"enabled": false`, Deckhand preserves
+    that flag when refreshing the entry and treats the hook as not installed (omitting
+    `DECKHAND_AGY_FIRST` and the instructions sentence). `createPiToolBridge` writes a `0600`
     per-session `deny-tools` file (one built-in name per line) inside its `0700` temp directory and
-    rewrites it atomically whenever `setTools` changes which replacements are callable through the
-    bridge (direct or via `deckhand_tool`, checked via `hasTool`); its path is passed to agy in
-    `DECKHAND_AGY_FIRST` (`agyEnvFor`). Each hook command drains stdin and denies only when
-    `DECKHAND_AGY_FIRST` names a readable file containing that tool as a whole line, naming the
-    Deckhand replacement (direct or through `deckhand_tool`); it fails open (`{"decision":"allow"}`)
-    whenever the variable is unset, the file is missing/unreadable/empty, or the replacement is not
-    callable (no bridge, extension not loaded, tool deactivated). Standalone Antigravity tabs share
-    these profiles and never set `DECKHAND_AGY_FIRST`, so they are unaffected. When the hook is
-    installed, `[Deckhand pi session]` adds one conditional sentence noting those four built-ins are
-    blocked while `subagent` / `ask_user` are available.
+    rewrites it atomically whenever reachability changes (removing `deny-tools` on write failure so
+    stale denials fail open); a built-in is listed only while `subagent` is callable AND an
+    authenticated MCP client has listed tools at a version that can reach it (empty when no client
+    is connected or after the last client disconnects; immediate when `deckhand_tool` was already
+    declared to that client; cleared immediately when `subagent` stops being callable). Its path is
+    passed to agy in `DECKHAND_AGY_FIRST` (`agyEnvFor`). Each hook command drains stdin and denies
+    only when `DECKHAND_AGY_FIRST` names a readable file containing that tool as a whole line,
+    naming the Deckhand replacement (direct or through `deckhand_tool`); otherwise it prints
+    `{"decision":"allow"}`. Live-verified agy 1.5.18 `PreToolUse` semantics: `{"decision":"allow"}`
+    proceeds to agy's normal policy (not an auto-approve; permission requests still fire as normal,
+    and `invoke_subagent` does not trigger a permission request in ACP either way), `{}` is treated
+    by agy as a deny with an empty reason (`tool call denied by pre-tool hook: `, so `PreToolUse`
+    hooks must never print `{}`), and empty stdout also proceeds normally. For any session without
+    `DECKHAND_AGY_FIRST` (including standalone Antigravity tabs sharing these managed profiles),
+    the hook answers `allow`, which leaves agy's normal handling of the call unchanged (checked
+    against agy 1.5.18). When the hook is active, `[Deckhand pi session]` adds one conditional
+    sentence noting those three built-ins are blocked when the Deckhand `subagent` tool is
+    available.
 - **Approvals** (`lib/agy-approvals.ts` `decide`, during a turn of a tab or of the tool; outside a
   turn, and in probes, everything is declined as before: `answerAgentRequest`). agy stays in its
   `default` mode (fail closed, as above), where it asks, and each request is answered once: agy's

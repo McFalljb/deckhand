@@ -660,6 +660,8 @@ export const signInHint = (root: string, a: Account): "file" | "keychain" | "non
 /**
  * Ensures `<geminiHome>/config/hooks.json` in a Deckhand-managed profile contains the
  * `deckhand-first` PreToolUse hook entry, preserving all other entries and their order.
+ * If the existing `deckhand-first` entry has `"enabled": false` (user opt-out), preserves that
+ * flag while still refreshing the entry and returns false (treated as not installed).
  * Fails open (returns false without throwing or modifying anything) if `config` or `hooks.json`
  * is a symlink, `hooks.json` is not a JSON object, or the filesystem cannot be updated.
  * Skips rewriting when the content is already identical.
@@ -689,7 +691,10 @@ export function ensureDeckhandFirstHook(geminiHome: string): boolean {
 			if (!isObj(raw)) return false;
 			parsed = raw;
 		}
-		const entry = buildDeckhandFirstHookEntry();
+		const existingEntry = parsed[DECKHAND_FIRST_HOOK_NAME];
+		const disabled = isObj(existingEntry) && existingEntry.enabled === false;
+		const baseEntry = buildDeckhandFirstHookEntry();
+		const entry = disabled ? { enabled: false, ...baseEntry } : baseEntry;
 		const next: Record<string, unknown> = {};
 		let replaced = false;
 		for (const [k, v] of Object.entries(parsed)) {
@@ -704,12 +709,12 @@ export function ensureDeckhandFirstHook(geminiHome: string): boolean {
 		const nextText = `${JSON.stringify(next, null, 2)}\n`;
 		if (
 			existingText !== undefined &&
-			(nextText === existingText || (replaced && JSON.stringify(parsed[DECKHAND_FIRST_HOOK_NAME]) === JSON.stringify(entry)))
+			(nextText === existingText || (replaced && JSON.stringify(existingEntry) === JSON.stringify(entry)))
 		) {
-			return true;
+			return !disabled;
 		}
 		writeAtomic(hooksFile, nextText);
-		return true;
+		return !disabled;
 	} catch {
 		return false;
 	}

@@ -96,18 +96,15 @@ export interface AgyBuiltinReplacement {
 const SUBAGENT_DENY_REASON =
 	"Deckhand: use the Deckhand subagent tool instead (mcp_deckhand-pi_subagent, or call subagent through deckhand_tool if not declared directly; agents such as deckhand.worker and deckhand.reviewer) so the run is tracked in Deckhand's Subagents panel.";
 
-const ASK_QUESTION_DENY_REASON =
-	"Deckhand: use the Deckhand ask_user tool instead (mcp_deckhand-pi_ask_user, or call ask_user through deckhand_tool if not declared directly); agy's ask_question cannot be answered in a pi tab.";
-
 /**
  * agy built-in tools blocked by the `deckhand-first` PreToolUse hook while their Deckhand
- * replacement is callable through the `deckhand-pi` bridge (direct or via `deckhand_tool`).
+ * replacement is callable and reachable by a connected agy MCP client (direct or via
+ * `deckhand_tool`).
  */
 export const AGY_DECKHAND_FIRST_RULES: readonly AgyBuiltinReplacement[] = [
 	{ builtin: "invoke_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON },
 	{ builtin: "define_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON },
 	{ builtin: "swarm", replacement: "subagent", reason: SUBAGENT_DENY_REASON },
-	{ builtin: "ask_question", replacement: "ask_user", reason: ASK_QUESTION_DENY_REASON },
 ];
 
 /** Returns the agy built-in tool names whose Deckhand replacement is currently callable via `hasTool`. */
@@ -123,7 +120,18 @@ function shSingleQuote(value: string): string {
 	return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-/** Builds the POSIX `sh` PreToolUse hook command for one `AGY_DECKHAND_FIRST_RULES` entry. */
+/**
+ * Builds the POSIX `sh` PreToolUse hook command for one `AGY_DECKHAND_FIRST_RULES` entry.
+ *
+ * Live-verified agy 1.5.18 PreToolUse command hook semantics:
+ * - stdout `{"decision":"allow"}`: proceeds to agy's normal policy (not an auto-approve;
+ *   permission requests still fire for tools that need one, and `invoke_subagent` behaves
+ *   identically with and without the hook).
+ * - stdout `{}`: agy DENIES the call with an empty reason (`tool call denied by pre-tool hook: `).
+ *   Never print `{}` from a PreToolUse hook.
+ * - empty stdout: proceeds to agy's normal policy; we print explicit `{"decision":"allow"}`.
+ * - `invoke_subagent` does not trigger a permission request in ACP sessions either way.
+ */
 export function buildDeckhandFirstHookCommand(rule: AgyBuiltinReplacement): string {
 	const denyJson = JSON.stringify({ decision: "deny", reason: rule.reason });
 	const allowJson = JSON.stringify({ decision: "allow" });
@@ -430,7 +438,7 @@ export function extractPiSystemPrompt(
 			? ` If ${BRIDGE_GATEWAY_TOOL} is declared, tools not declared directly are reached through it (call describe to inspect a tool's schema, then call to run it); they are just as much Deckhand tools as the directly declared ones.`
 			: "";
 		const deckhandFirstNote = deckhandFirstHook
-			? " Antigravity's built-in invoke_subagent, define_subagent, swarm and ask_question are blocked in this tab when the Deckhand subagent / ask_user tools are available."
+			? " Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this tab when the Deckhand subagent tool is available."
 			: "";
 		out.push(
 			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${deckhandFirstNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
@@ -874,6 +882,8 @@ export async function createPiToolBridge(
 		budgetBytes?: number;
 		priorityTools?: readonly string[];
 		deferredTools?: ReadonlySet<string>;
+		/** Optional atomic write override for tests (defaults to writeFileSync 0600 + renameSync). */
+		writeDenyFile?: (tmp: string, dest: string, content: string) => void;
 	} = {},
 ): Promise<PiToolBridge> {
 	const serverName = opts.serverName ?? BRIDGE_MCP_SERVER;
@@ -897,12 +907,13 @@ export async function createPiToolBridge(
 	const listWaiters = new Set<{ target: number; resolve: (ok: boolean) => void; timer: NodeJS.Timeout }>();
 	const token = crypto.randomBytes(24).toString("hex");
 	const sockets = new Set<net.Socket>();
-	/** Authenticated client sockets mapped to the highest `toolsVersion` served via `tools/list` on that socket. */
-	const authed = new Map<net.Socket, number>();
+	/** Authenticated client sockets mapped to the last `tools/list` snapshot served on that socket. */
+	const authed = new Map<net.Socket, { version: number; directTools: ReadonlySet<string>; hasGateway: boolean }>();
+	let syncDenyList = () => {};
 
 	const maxListedVersion = (): number => {
 		let max = 0;
-		for (const v of authed.values()) if (v > max) max = v;
+		for (const v of authed.values()) if (v.version > max) max = v.version;
 		return max;
 	};
 
@@ -1079,10 +1090,15 @@ export async function createPiToolBridge(
 		if (method === "tools/list") {
 			const ver = toolsVersion;
 			send(sock, { jsonrpc: "2.0", id, result: { tools: plan.wireTools } });
-			const prev = authed.get(sock) ?? 0;
-			if (ver > prev) {
-				authed.set(sock, ver);
-				notifyListWaiters();
+			const prev = authed.get(sock);
+			if (prev) {
+				authed.set(sock, {
+					version: Math.max(prev.version, ver),
+					directTools: new Set(directByName.keys()),
+					hasGateway: plan.gateway !== undefined,
+				});
+				syncDenyList();
+				if (ver > prev.version) notifyListWaiters();
 			}
 			return;
 		}
@@ -1129,7 +1145,7 @@ export async function createPiToolBridge(
 				if (!isAuthed) {
 					if (parsed?.auth === token) {
 						isAuthed = true;
-						authed.set(sock, 0);
+						authed.set(sock, { version: 0, directTools: new Set(), hasGateway: false });
 					} else {
 						sock.destroy();
 						return;
@@ -1141,7 +1157,7 @@ export async function createPiToolBridge(
 		});
 		const dropSocket = () => {
 			sockets.delete(sock);
-			authed.delete(sock);
+			if (authed.delete(sock)) syncDenyList();
 		};
 		sock.on("close", dropSocket);
 		sock.on("error", dropSocket);
@@ -1163,27 +1179,45 @@ export async function createPiToolBridge(
 	fs.writeFileSync(cfgPath, `${JSON.stringify({ port, token })}\n`, { mode: 0o600 });
 
 	const hasTool = (name: string) => allByName.has(name) || (allByName.size > 0 && name === BRIDGE_GATEWAY_TOOL);
+	const isReplacementReachable = (name: string): boolean => {
+		if (!allByName.has(name)) return false;
+		for (const view of authed.values()) {
+			if (view.version > 0 && (view.hasGateway || view.directTools.has(name))) return true;
+		}
+		return false;
+	};
 
 	const denyListPath = path.join(dir, "deny-tools");
+	const writeDenyFile =
+		opts.writeDenyFile ??
+		((tmp: string, dest: string, content: string) => {
+			fs.writeFileSync(tmp, content, { mode: 0o600 });
+			fs.renameSync(tmp, dest);
+		});
 	let denyListContent: string | undefined;
 	let denyWriteSeq = 0;
 	let cleaned = false;
 	const writeDenyList = () => {
 		if (cleaned) return;
-		const denied = deniedAgyBuiltins(hasTool);
+		const denied = deniedAgyBuiltins(isReplacementReachable);
 		const content = denied.length > 0 ? `${denied.join("\n")}\n` : "";
 		if (content === denyListContent) return;
 		const tmp = path.join(dir, `.deny-tools.tmp-${process.pid}-${++denyWriteSeq}`);
 		try {
-			fs.writeFileSync(tmp, content, { mode: 0o600 });
-			fs.renameSync(tmp, denyListPath);
+			writeDenyFile(tmp, denyListPath, content);
 			denyListContent = content;
 		} catch {
+			denyListContent = undefined;
 			try {
 				fs.rmSync(tmp, { force: true });
 			} catch {}
+			// Fail open: remove any stale deny list so denials cannot outlive a removed tool.
+			try {
+				fs.rmSync(denyListPath, { force: true });
+			} catch {}
 		}
 	};
+	syncDenyList = writeDenyList;
 	writeDenyList();
 
 	const cleanupSync = () => {
@@ -1253,7 +1287,10 @@ export async function createPiToolBridge(
 			settleWaiters(false);
 			for (const sock of [...sockets]) sock.destroy();
 			sockets.clear();
-			authed.clear();
+			if (authed.size > 0) {
+				authed.clear();
+				writeDenyList();
+			}
 		},
 		hasTool,
 		async close() {

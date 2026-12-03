@@ -165,31 +165,43 @@ function extractPlainPiSystemPrompt(joined: string, nativePluginSkills?: Readonl
 	if (joined.length <= 40 || /^You are pi\.?$/i.test(joined)) return "";
 	let body = joined;
 	if (/^You are (?:a |an expert )?coding assistant\b/i.test(joined)) {
-		const headerEndMatchers = [
-			/(?:^|\n)Pi documentation\b[\s\S]*?following related cross-references\./,
-			/<\/rules>/,
-			/(?:^|\n)- Show file paths clearly when working with files\b/,
-		];
-		let cut = -1;
-		for (const re of headerEndMatchers) {
-			const m = re.exec(joined);
-			if (m) {
-				cut = m.index + m[0].length;
-				break;
-			}
-		}
-		if (cut >= 0) {
-			body = joined.slice(cut).trim();
+		// Current pi (1.7+) wraps every non-preamble section in `<name>\n...\n</name>` tags.
+		// Strip the leading preamble and whole tagged native sections (`tools`, `rules`, `docs`,
+		// `project_context`, `cwd`) so `<addendum>` (ATLAS.md, APPEND_SYSTEM.md, guide), `<skills>`,
+		// and custom/appended sections survive cleanly.
+		if (/\n<(?:tools|rules|docs|addendum|project_context|skills|cwd)>\n/.test(joined)) {
+			body = joined.replace(/^You are (?:a |an expert )?coding assistant[^\n]*(?:\n+|$)/i, "");
+			body = body.replace(
+				/(?:^|\n+)<(tools|rules|docs|project_context|cwd)>\n[\s\S]*?\n<\/\1>(?=\n|$)/g,
+				"\n\n",
+			);
 		} else {
-			const skillsIdx = joined.indexOf("<available_skills>");
-			if (skillsIdx < 0) return "";
-			body = joined.slice(skillsIdx).trim();
+			// Untagged older pi fallback.
+			const headerEndMatchers = [
+				/(?:^|\n)Pi documentation\b[\s\S]*?following related cross-references\./,
+				/<\/rules>/,
+				/(?:^|\n)- Show file paths clearly when working with files\b/,
+			];
+			let cut = -1;
+			for (const re of headerEndMatchers) {
+				const m = re.exec(joined);
+				if (m) {
+					cut = m.index + m[0].length;
+					break;
+				}
+			}
+			if (cut >= 0) {
+				body = joined.slice(cut).trim();
+			} else {
+				const skillsIdx = joined.indexOf("<available_skills>");
+				if (skillsIdx < 0) return "";
+				body = joined.slice(skillsIdx).trim();
+			}
+			body = body.replace(
+				/(?:^|\n{2,})Project-specific instructions and guidelines:\s*(?:<project_instructions\b[^>]*>[\s\S]*?<\/project_instructions>\s*)+/g,
+				"\n\n",
+			);
 		}
-		// Strip pi's project_context block (agy loads AGENTS.md / global rules natively).
-		body = body.replace(
-			/(?:^|\n{2,})Project-specific instructions and guidelines:\s*(?:<project_instructions\b[^>]*>[\s\S]*?<\/project_instructions>\s*)+/g,
-			"\n\n",
-		);
 	}
 	return filterAvailableSkills(body, nativePluginSkills).replace(/\n{3,}/g, "\n\n").trim();
 }

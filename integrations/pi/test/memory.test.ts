@@ -1701,6 +1701,16 @@ test("memory extension: injects into event.systemPromptOptions.sections.deckhand
 		assert.ok(res2?.message, "recall custom message still returned");
 		assert.equal("systemPrompt" in (res2 ?? {}), false, "must not return systemPrompt alongside recall message");
 		assert.match(sections2.deckhand_memory ?? "", /Keep Atlas identity intact/);
+
+		// When an earlier handler already set forceSystemPrompt, pi ignores sections — fall back to { systemPrompt }.
+		const forcedSections: Record<string, string> = {};
+		const [res3] = await pi.fire("before_agent_start", {
+			prompt: "hi",
+			systemPrompt: "FORCED_EARLIER",
+			systemPromptOptions: { sections: forcedSections, forceSystemPrompt: "FORCED_EARLIER" },
+		});
+		assert.match(res3?.systemPrompt ?? "", /^FORCED_EARLIER\n\n[\s\S]*Keep Atlas identity intact/);
+		assert.equal(forcedSections.deckhand_memory, undefined);
 	});
 
 	// 2. Subagent child worker: also writes sections.deckhand_memory without returning replacement systemPrompt.

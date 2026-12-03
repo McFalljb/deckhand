@@ -574,11 +574,11 @@ export default function memory(pi: ExtensionAPI) {
 			if (yielded) return undefined;
 			const brief = await loadFrozenWorkerBrief(modelNameOf(ctx));
 			if (!brief) return undefined;
-			// Write into pi's structured sections when available so we never trigger forceSystemPrompt
-			// (which flattens sections and drops prompt caching / structured addendum forwarding in agy).
-			const sections = event?.systemPromptOptions?.sections;
-			if (sections && typeof sections === "object") {
-				sections.deckhand_memory = brief;
+			// Write into pi's structured sections when available and no earlier handler forced a flat
+			// prompt (which causes pi to ignore sections). Otherwise append via { systemPrompt }.
+			const opts = event?.systemPromptOptions;
+			if (opts?.sections && typeof opts.sections === "object" && opts.forceSystemPrompt === undefined) {
+				opts.sections.deckhand_memory = brief;
 				return undefined;
 			}
 			const base = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
@@ -1650,11 +1650,11 @@ export default function memory(pi: ExtensionAPI) {
 			message?: { customType: string; content: string; display: boolean; details: undefined };
 		} = {};
 		if (snap) {
-			// Write into pi's structured sections when available so we never trigger forceSystemPrompt
-			// (which flattens sections and can drop ATLAS.md/addendum or break prompt caching).
-			const sections = event?.systemPromptOptions?.sections;
-			if (sections && typeof sections === "object") {
-				sections.deckhand_memory = snap;
+			// Write into pi's structured sections when available and no earlier handler forced a flat
+			// prompt (which causes pi to ignore sections). Otherwise append via { systemPrompt }.
+			const opts = event?.systemPromptOptions;
+			if (opts?.sections && typeof opts.sections === "object" && opts.forceSystemPrompt === undefined) {
+				opts.sections.deckhand_memory = snap;
 			} else {
 				const base = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
 				out.systemPrompt = base ? `${base}\n\n${snap}` : snap;

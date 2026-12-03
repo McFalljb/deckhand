@@ -50,7 +50,7 @@ import net from "node:net";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Panel, type Run, type ShellRow, SUBAGENT_EVENTS } from "../../lib/rows.ts";
-import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deskSocket, deskToken, envToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
+import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deskSocket, deskToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
 import { peerCloseCommand, peerEventText, peerOpenCommand, peerOpenResult, peerSendCommand, peerStatusCommand, peerStatusResult, unknownSlashError } from "../../lib/peer-pi.ts";
 
 export { inDesk } from "../../lib/protocol.ts";
@@ -408,20 +408,20 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function registerPeerTools() {
-		if (peerToolsRegistered || isPeerTab || closed || !ctx || envToken("DECKHAND_CONTROL_TOKEN")) return;
+		if (peerToolsRegistered || isPeerTab || closed || !ctx) return;
 		peerToolsRegistered = true;
 
 		pi.registerTool({
 			name: "pi_tab_open",
 			label: "Open a peer Pi tab",
 			description:
-				"Open a fresh, isolated Deckhand Pi tab in cwd behind the user's view (zero shared history). cwd must be inside your project or a git worktree of your project. Returns {tabId, sessionId}. You receive a native wakeup message when the peer transitions to idle, waits on the user, errors, stops, or is adopted by the user.",
+				"Open a fresh, isolated Deckhand Pi tab in cwd behind the user's view (zero shared history). cwd must be inside any Deckhand project or a git worktree of one. Returns {tabId, sessionId}. You receive a native wakeup message when the peer transitions to idle, waits on the user, errors, stops, or is adopted by the user.",
 			promptSnippet: "Open a fresh, isolated peer Deckhand Pi tab behind the user's view",
 			promptGuidelines: [
 				"Peer Pi tabs (pi_tab_open, pi_tab_status, pi_tab_send, pi_tab_close): use them when you need an isolated top-level Pi session (e.g. running /autoresearch or a separate agent arm with its own subagents). You receive a native wakeup message when a peer becomes idle, so do not poll pi_tab_status in a loop.",
 			],
 			parameters: Type.Object({
-				cwd: Type.String({ description: "Working directory (inside your project or one of its git worktrees)" }),
+				cwd: Type.String({ description: "Working directory (inside any Deckhand project or a git worktree of one)" }),
 				title: Type.Optional(Type.String({ description: "Optional short title for the peer tab (e.g. 'arm-a')" })),
 				model: Type.Optional(Type.String({ description: "Optional pi --model value (e.g. 'anthropic/claude-opus-4-6' or 'antigravity/gemini-4-neon')" })),
 				prompt: Type.Optional(Type.String({ description: "Optional initial prompt or slash command (e.g. '/autoresearch go') delivered once ready" })),

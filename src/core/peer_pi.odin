@@ -3,17 +3,18 @@ package core
 // Peer Pi tab controls (pi_tab_open, pi_tab_status, pi_tab_send, pi_tab_close) and
 // native peer wakeup delivery (pi.peer_event).
 //
-// A project Pi tab can spawn isolated peer Pi sessions behind the user's view, check their
-// status, send prompts or slash commands, receive native wakeups when a peer finishes,
-// waits on the user, errors, exits, or is adopted by the user, and close peers it spawned.
+// Any top-level Pi tab (a project's or Atlas's) can spawn isolated peer Pi sessions behind the
+// user's view in any local Deckhand project or a git worktree of one, check their status, send
+// prompts or slash commands, receive native wakeups when a peer finishes, waits on the user,
+// errors, exits, or is adopted by the user, and close peers it spawned.
 //
 // Security & isolation invariants:
 // - Ownership is bound to (owner_tab, owner_pi_session_id): a .Panel caller only sees,
 //   drives, or closes peer tabs it spawned in its current conversation.
 // - Non-.UI/.Internal callers (.Control, .Script, .Mod) can only target tracked peer tabs
 //   with pi_tab_send/pi_tab_close (never bypassing Close_Session confirmation on user sessions).
-// - .Panel CWD is restricted to the caller's own project (fs_check) or a git worktree of
-//   the caller's own project repository (never another project, .git, or credentials).
+// - .Panel CWD must be inside a registered local Deckhand project or a git worktree of one's
+//   repository (never .git, credential/account folders, or folders outside every project).
 // - Peer sessions cannot spawn nested peer tabs (depth cap = 1) and are always tainted with
 //   agent_text_delivered = true so Atlas Human_Lessons ignores agent-driven peer turns.
 // - Local .UI interaction (focus, prompt, or typing) adopts a peer session: ownership drops,
@@ -206,40 +207,63 @@ peer_model_check :: proc(model: string) -> (clean, err: string) {
 }
 
 // Resolves and validates cwd for pi_tab_open, and chooses the owning Project to attach under.
-// For .Panel callers: strictly restricted to the caller's own project (fs_check) or a git
-// worktree of the caller's own project repository (never another project, .git, or credentials).
+// For .Panel callers (any top-level pi tab, Atlas included): any local Deckhand project
+// (state.projects, group .Projects, this Mac) or a git worktree of one; never .git, never a
+// credential folder, never a folder outside every project (an open session's own folder or
+// Atlas's home folder alone is not enough).
 @(private = "file")
 peer_resolve_cwd :: proc(raw_cwd: string, caller: Caller) -> (proj: ^Project, at: string, session_dir: string, err: string) {
 	want := strings.trim_space(raw_cwd)
 	if want == "" do return nil, "", "", "cwd is required"
 
 	if caller.kind == .Panel {
-		own_sess := caller_session(caller)
-		if own_sess == nil do return nil, "", "", "the calling pi tab has no session"
-		own_proj := find_project(own_sess.project_id)
-		if own_proj == nil do return nil, "", "", "the calling pi tab has no project"
-
-		// Path 1: inside caller's own project via fs_check (which enforces own-project boundary,
-		// no .git, no credential paths).
-		checked, _, fserr := fs_check(want, caller, allow_root = true)
-		if fserr == "" {
-			if path_kind(checked) != .Dir do return nil, "", "", "cwd is not a folder"
-			if why := account_holding_why(checked); why != "" do return nil, "", "", why
-			sd := own_proj.dir != "" ? own_proj.dir : pi_store_dir(own_proj.cwd)
-			return own_proj, checked, checked == fs_real(own_proj.cwd) ? "" : sd, ""
-		}
-
-		// Path 2: a git worktree of the caller's OWN project repository only.
+		if caller_session(caller) == nil do return nil, "", "", "the calling pi tab has no session"
+		// Relative paths start from the calling tab's folder; absolute and ~/ paths as given.
 		abs := fs_abs(want, caller)
-		if abs == "" do return nil, "", "", fserr
-		real := fs_real(abs)
-		if real == "" || path_kind(real) != .Dir do return nil, "", "", "cwd does not exist or is not a folder"
-		if why := account_holding_why(real); why != "" do return nil, "", "", why
-		if wt_err := wt_checkout_err(own_proj.cwd, real, listed = false); wt_err == "" {
-			sd := own_proj.dir != "" ? own_proj.dir : pi_store_dir(own_proj.cwd)
-			return own_proj, real, real == fs_real(own_proj.cwd) ? "" : sd, ""
+		if abs == "" do return nil, "", "", "cwd is relative and the calling pi tab has no folder"
+
+		// A git worktree of any local project's repository (its top folder, outside every
+		// project folder or in an open session's folder that is no project).
+		worktree_of :: proc(cand: string) -> (proj: ^Project, at: string, session_dir: string, err: string, ok: bool) {
+			if cand == "" || path_kind(cand) != .Dir do return nil, "", "", "", false
+			for &p in state.projects {
+				if p.group != .Projects || p.machine != 0 do continue
+				if wt_checkout_err(p.cwd, cand, listed = false) != "" do continue
+				if why := account_holding_why(cand); why != "" do return nil, "", "", why, true
+				sd := p.dir != "" ? p.dir : pi_store_dir(p.cwd)
+				return &p, cand, cand == fs_real(p.cwd) ? "" : sd, "", true
+			}
+			return nil, "", "", "", false
 		}
-		return nil, "", "", "a pi tab may open peer tabs only inside its own project or a git worktree of its own project"
+		// Checked as a project-wide caller (every known root, never .git); the calling tab's own
+		// project is no longer the boundary.
+		real, _, fserr := fs_check(abs, Caller{kind = .Control}, allow_root = true)
+		if fserr != "" {
+			if wp, wat, wsd, werr, ok := worktree_of(fs_real(abs)); ok do return wp, wat, wsd, werr
+			if fserr == FS_NOT_IN_PROJECT do return nil, "", "", "cwd must be inside a Deckhand project or a git worktree of one"
+			return nil, "", "", fserr
+		}
+		if path_kind(real) != .Dir do return nil, "", "", "cwd is not a folder"
+		if why := account_holding_why(real); why != "" do return nil, "", "", why
+		// The most specific local project holding real (a project nested in another wins).
+		best: ^Project
+		best_root := ""
+		for &p in state.projects {
+			if p.group != .Projects || p.machine != 0 do continue
+			pr := fs_real(p.cwd)
+			if pr == "" || !within(real, pr) do continue
+			if best == nil || len(pr) > len(best_root) {
+				best = &p
+				best_root = pr
+			}
+		}
+		if best == nil {
+			if wp, wat, wsd, werr, ok := worktree_of(real); ok do return wp, wat, wsd, werr
+			return nil, "", "", "cwd must be inside a Deckhand project or a git worktree of one"
+		}
+		if real == best_root do return best, real, "", ""
+		sd := best.dir != "" ? best.dir : pi_store_dir(best.cwd)
+		return best, real, sd, ""
 	}
 
 	// Non-panel callers (.Control, .Script, .UI, .Internal): must be an existing directory inside

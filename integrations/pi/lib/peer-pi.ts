@@ -16,7 +16,7 @@ function requireTabId(tabId: unknown): number {
 
 export function peerOpenCommand(p: R): R {
 	if (typeof p?.cwd !== "string" || !p.cwd.trim()) {
-		throw new Error("cwd (path to a folder inside your project or one of its git worktrees) is required.");
+		throw new Error("cwd (path to a folder inside any Deckhand project or a git worktree of one) is required.");
 	}
 	const cmd: R = { type: "pi_tab_open", cwd: p.cwd.trim() };
 	if (typeof p.title === "string" && p.title.trim()) cmd.title = p.title.trim();

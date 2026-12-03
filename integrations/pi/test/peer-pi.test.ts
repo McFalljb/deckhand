@@ -246,11 +246,11 @@ test("bridge: regular project pi tab registers pi_tab_* tools, drives them, hand
 	});
 });
 
-test("bridge: peer tabs (peer_tab: true) and Home (DECKHAND_CONTROL_TOKEN) do NOT register pi_tab_* tools", async () => {
+test("bridge: peer tabs (peer_tab: true) do NOT register pi_tab_* tools; Home (DECKHAND_CONTROL_TOKEN) does", async () => {
 	await withMockDeckhand({ peerTab: true }, async ({ tools }) => {
 		assert.equal(tools.size, 0, "peer tab must not register pi_tab_* (max depth 1)");
 	});
 	await withMockDeckhand({ controlToken: true }, async ({ tools }) => {
-		assert.equal(tools.size, 0, "Home (Atlas) must not register pi_tab_*");
+		assert.deepEqual([...tools.keys()].sort(), ["pi_tab_close", "pi_tab_open", "pi_tab_send", "pi_tab_status"], "Home (Atlas) registers pi_tab_*");
 	});
 });

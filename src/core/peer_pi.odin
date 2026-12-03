@@ -289,7 +289,8 @@ peer_resolve_cwd :: proc(raw_cwd: string, caller: Caller) -> (proj: ^Project, at
 
 // Verifies caller ownership/access for an active peer tab entry.
 // For .Panel callers: requires matching owner_tab AND owner_pi_session_id.
-// For .Control/.Script/.Mod: requires an actively owned peer tab (refuses user-adopted/detached peers).
+// For .Control/.Script/.Mod: requires a tracked peer tab (adopted/detached peers are removed from
+// peer_tabs on adoption/detach, so non-UI callers can never close or drive user sessions via pi_tab_*).
 // For .UI/.Internal: allowed on any tracked peer tab.
 @(private = "file")
 peer_target_check :: proc(tab_id: u64, caller: Caller) -> (s: ^Open_Session, tab: ^Tab, entry: ^Peer_Tab_Entry, err: string) {
@@ -299,14 +300,9 @@ peer_target_check :: proc(tab_id: u64, caller: Caller) -> (s: ^Open_Session, tab
 	if !tracked {
 		return nil, nil, nil, "not a peer pi tab"
 	}
-	if caller.kind != .UI && caller.kind != .Internal {
-		if e.owner_tab == 0 {
-			return nil, nil, nil, "this peer pi tab was adopted by the user or detached"
-		}
-	}
 	if caller.kind == .Panel {
 		if caller.claude do return nil, nil, nil, "Claude tabs cannot drive peer pi tabs"
-		if e.owner_tab != caller.tab_id {
+		if e.owner_tab == 0 || e.owner_tab != caller.tab_id {
 			return nil, nil, nil, "this peer pi tab is not owned by your tab (it may have been adopted by the user)"
 		}
 		own := caller_session(caller)
@@ -838,6 +834,34 @@ peer_pi_on_bridge_done :: proc(c: Bridge_Done) -> bool {
 					e.awaiting_deadline = time.tick_add(time.tick_now(), PEER_START_WAIT)
 				}
 			}
+			// Flush a pi_tab_send that was parked behind this in-flight send.
+			if e.pending_send_req != 0 && e.pending_prompt == "" && e.init_prompt_req == 0 && !e.awaiting_start && peer_bridge_connected(tab_id) {
+				_, tab := pi_tab(tab_id)
+				if tab != nil && tab.status == .Running && !tab.waiting {
+					if tab.agent == .Idle || tab.agent == .Error {
+						rid := e.pending_send_req
+						text := e.pending_send_text
+						if peer_bridge_send(tab_id, rid, peer_prompt_wire_body(text)) {
+							e.pending_send_req = 0
+							delete(e.pending_send_text)
+							e.pending_send_text = ""
+							e.inflight_send_req = rid
+							e.awaiting_start = true
+							e.awaiting_deadline = time.tick_add(time.tick_now(), PEER_START_WAIT)
+						}
+					} else if tab.agent == .Working && !strings.has_prefix(e.pending_send_text, "/") {
+						rid := e.pending_send_req
+						text := e.pending_send_text
+						if peer_bridge_send(tab_id, rid, peer_prompt_wire_body(text)) {
+							e.pending_send_req = 0
+							delete(e.pending_send_text)
+							e.pending_send_text = ""
+							e.inflight_send_req = rid
+							e.followup_queued = true
+						}
+					}
+				}
+			}
 			break
 		}
 		return false
@@ -888,16 +912,36 @@ peer_pi_on_cancel :: proc(request_id: u64) -> bool {
 	return false
 }
 
+// Detaches a tracked peer tab so it becomes a normal user session (removes from peer_tabs and
+// clears socket peer flag consistently across adoption, owner /new, and owner close).
+@(private = "file")
+peer_detach_entry :: proc(tab_id: u64, reason: string) {
+	e, ok := &peer_tabs[tab_id]
+	if !ok do return
+	socket_set_peer_tab(tab_id, false)
+	if e.pending_send_req != 0 {
+		rid := e.pending_send_req
+		e.pending_send_req = 0
+		delete(e.pending_send_text)
+		e.pending_send_text = ""
+		emit_event(Finished_Event{request_id = rid, result = fail(reason)})
+	}
+	peer_entry_free(e)
+	delete_key(&peer_tabs, tab_id)
+}
+
 // Called from Pi_Session_Update: drops stale-conversation outbox items, detaches old peers, and flushes outbox.
 peer_pi_on_owner_session_update :: proc(s: ^Open_Session, tab: ^Tab) {
 	if s == nil || tab == nil do return
 	// If owner switched to a different pi session (/new or /resume), detach old peers.
-	for _, &e in peer_tabs {
+	detach_ids := make([dynamic]u64, context.temp_allocator)
+	for peer_tid, &e in peer_tabs {
 		if e.owner_tab == tab.id && e.owner_pi_session_id != "" && e.owner_pi_session_id != s.pi_session_id {
-			e.owner_tab = 0
-			delete(e.owner_pi_session_id)
-			e.owner_pi_session_id = ""
+			append(&detach_ids, peer_tid)
 		}
+	}
+	for peer_tid in detach_ids {
+		peer_detach_entry(peer_tid, "owner tab switched to a different conversation")
 	}
 	// Drop any queued/in-flight outbox wakeups belonging to an earlier conversation in this owner tab.
 	if q, ok := &peer_outbox[tab.id]; ok {
@@ -914,32 +958,23 @@ peer_pi_on_owner_session_update :: proc(s: ^Open_Session, tab: ^Tab) {
 	peer_outbox_flush(tab.id, force = true)
 }
 
-// Called when local .UI focuses, prompts, or types into a session: adopts an owned peer session.
+// Called when local .UI focuses, prompts, or types into a session: adopts a peer session into
+// a normal user session, notifies its former owner (if any), and removes it from peer_tabs so
+// no non-UI caller (Panel, Control, Script, Mod) can drive or close it via pi_tab_*.
 peer_pi_on_ui_interact :: proc(s: ^Open_Session, caller: Caller) {
 	if s == nil || !memory_is_local_user(caller) do return
 	tab := session_pi_tab(s)
 	if tab == nil do return
 	e, ok := &peer_tabs[tab.id]
-	if !ok || e.owner_tab == 0 do return
+	if !ok do return
 
 	prev_owner := e.owner_tab
 	prev_owner_pi := strings.clone(e.owner_pi_session_id, context.temp_allocator)
-	e.owner_tab = 0
-	delete(e.owner_pi_session_id)
-	e.owner_pi_session_id = ""
-	socket_set_peer_tab(tab.id, false)
-	if e.pending_send_req != 0 {
-		rid := e.pending_send_req
-		e.pending_send_req = 0
-		delete(e.pending_send_text)
-		e.pending_send_text = ""
-		emit_event(Finished_Event{request_id = rid, result = fail("peer tab was adopted by the user")})
+	title := strings.clone(e.title, context.temp_allocator)
+	peer_detach_entry(tab.id, "peer tab was adopted by the user")
+	if prev_owner != 0 {
+		peer_emit_event(prev_owner, prev_owner_pi, tab.id, s.id, title, "adopted")
 	}
-	delete(e.pending_prompt)
-	e.pending_prompt = ""
-	e.awaiting_start = false
-	e.followup_queued = false
-	peer_emit_event(prev_owner, prev_owner_pi, tab.id, s.id, e.title, "adopted")
 }
 
 // Called from Tab_Exited when a peer tab exits (owner exits do NOT detach peers so pi_restart keeps them).
@@ -1000,15 +1035,16 @@ peer_pi_on_session_closed :: proc(s: ^Open_Session, caller: Caller) {
 		delete_key(&peer_tabs, tab.id)
 	}
 
-	// Case 2: The closed session is an OWNER tab — detach its peers (they stay alive for the user)
+	// Case 2: The closed session is an OWNER tab — detach its peers (they stay alive as normal user sessions)
 	// and free its outbox/counters.
+	detach_ids := make([dynamic]u64, context.temp_allocator)
 	for peer_tid, &pe in peer_tabs {
 		if pe.owner_tab == tab.id {
-			pe.owner_tab = 0
-			delete(pe.owner_pi_session_id)
-			pe.owner_pi_session_id = ""
-			socket_set_peer_tab(peer_tid, false)
+			append(&detach_ids, peer_tid)
 		}
+	}
+	for peer_tid in detach_ids {
+		peer_detach_entry(peer_tid, "owner tab was closed")
 	}
 	if q, ok := &peer_outbox[tab.id]; ok {
 		for item in q.items {

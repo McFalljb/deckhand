@@ -602,18 +602,19 @@ test("antigravity extension: antigravity_deferred_tool is model-only, hidden via
 	assert.equal(extractPiSystemPromptSections({ messages: [{ role: "system", content: "", sections: { preamble: "You are pi.", skills: "S" } }] }), "S");
 });
 
-test("review regressions: hiddenDeclarations respected, proxy-active guard enforced, abortable waitForRefresh, and aborted system-section updates preserved for next turn", async () => {
-	// 1. Extension readExtraPiTools never exposes hidden active tools (e.g. codemode.mode: "only")
-	//    and omits deferred tools when our proxy tool is not in pi.getActiveTools().
+test("review regressions: hiddenDeclarations respected, proxy-active guard enforced, abortable waitForRefresh with live client, deferred cap note, and aborted system-section updates preserved", async () => {
+	// 1. Extension readExtraPiTools + collectBridgedTools end-to-end:
+	//    - Hidden active tools (e.g. desk_show hidden by codemode.mode:"only") NEVER leak into agy
+	//    - Deferred tools are omitted when our proxy is NOT in pi.getActiveTools(), and exposed when it IS
 	const antigravityExt = (await import("../extensions/antigravity/index.ts")).default;
 	const handlers = new Map<string, ((...a: any[]) => any)[]>();
-	const providers: any[] = [];
-	let activeList = ["read", "codemode", "desk_show"]; // proxy NOT in activeList yet!
+	let registeredProvider: any;
+	let activeList = ["read", "codemode", "desk_show"]; // proxy NOT active
 	const pi: any = {
 		on: (n: string, fn: any) => (handlers.get(n) ?? handlers.set(n, []).get(n)!).push(fn),
 		registerTool: () => {},
 		registerCommand: () => {},
-		registerProvider: (p: any) => providers.push(p),
+		registerProvider: (p: any) => (registeredProvider = p),
 		unregisterProvider: () => {},
 		getActiveTools: () => activeList,
 		getAllTools: () => [
@@ -622,33 +623,108 @@ test("review regressions: hiddenDeclarations respected, proxy-active guard enfor
 			{ name: "intercom", exposure: "deferred", description: "Intercom" },
 		],
 	};
+	const cwd = mkdtempSync(path.join(TMP_ROOT, "ext-e2e-"));
+	const log = path.join(TMP_ROOT, `log-${seq++}.jsonl`);
 	const prevPath = process.env.PATH;
+	const prevLog = process.env.FAKE_AGY_LOG;
 	const binDir = mkdtempSync(path.join(TMP_ROOT, "agybin2-"));
 	chmodSync(FAKE, 0o755);
 	const fsMod = await import("node:fs");
 	fsMod.symlinkSync(FAKE, path.join(binDir, "agy"));
 	process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+	process.env.FAKE_AGY_LOG = log;
 	const prevProbe = (globalThis as any)[Symbol.for("deckhand.antigravity.probe")];
 	(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = { off: true, delayMs: 0 };
+	assertTempData();
+	const { dataRoot } = await import("../lib/agy-accounts.ts");
+	const root = dataRoot();
+	fsMod.mkdirSync(path.join(root, "profiles", "default", "antigravity-acp"), { recursive: true });
+	fsMod.writeFileSync(path.join(root, "profiles", "default", "antigravity-acp", "acp_token.json"), "{}");
+	const ctx: any = { cwd, hasUI: false, model: { provider: "antigravity", id: "default" }, modelRegistry: { refresh: async () => {}, registerProvider: () => {} } };
 	try {
 		antigravityExt(pi);
-		const ctx: any = { cwd: TMP_ROOT, hasUI: false, model: { provider: "antigravity", id: "default" }, modelRegistry: {} };
 		for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
-		// Verify waitForRefresh aborts cleanly without waiting for timeoutMs
-		const bridge = await createPiToolBridge([{ name: "desk_show", description: "Show" }], async () => ({ content: [] }));
-		const ac = new AbortController();
-		const t0 = Date.now();
-		setTimeout(() => ac.abort(), 10);
-		await bridge.waitForRefresh(5000, ac.signal);
-		assert.ok(Date.now() - t0 < 500, "waitForRefresh must abort promptly");
-		await bridge.close();
-		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+		assert.ok(registeredProvider?.streamSimple, "antigravity provider registered");
+
+		// Turn with proxy NOT active: only codemode reaches agy (no hidden desk_show, no uncallable intercom)
+		const sysCodemode = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
+		const t1 = await drive(registeredProvider.streamSimple(MODEL, { messages: [sysCodemode, user("hi")] }, { sessionId: "ext-hidden-1" }));
+		assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+		const entries1 = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		const conn1 = entries1.find((m) => m.mcpConnected === BRIDGE_MCP_SERVER);
+		assert.deepEqual(conn1?.tools, ["codemode"]);
+
+		// Now proxy IS active: deferred intercom IS bridged, while hidden desk_show stays excluded!
+		activeList = ["read", "codemode", "desk_show", DEFERRED_PROXY_TOOL];
+		const t2 = await drive(registeredProvider.streamSimple(MODEL, { messages: [sysCodemode, user("hi 2")] }, { sessionId: "ext-hidden-2" }));
+		assert.equal(t2.msg.stopReason, "stop", t2.msg.errorMessage);
+		const entries2 = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		const connects = entries2.filter((m) => m.mcpConnected === BRIDGE_MCP_SERVER);
+		assert.deepEqual(connects.at(-1)?.tools, ["codemode", "intercom"]);
 	} finally {
+		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
 		process.env.PATH = prevPath;
+		if (prevLog === undefined) delete process.env.FAKE_AGY_LOG;
+		else process.env.FAKE_AGY_LOG = prevLog;
 		(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = prevProbe;
 	}
 
-	// 2. If a turn with updated system sections is aborted during onPayload (before dispatch),
+	// 2. waitForRefresh aborts promptly even with a live authenticated client that never re-lists!
+	const bridge = await createPiToolBridge([{ name: "desk_show", description: "Show" }], async () => ({ content: [] }));
+	const cfgPath = bridge.mcpServerSpec.args[1];
+	const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+	const netMod = await import("node:net");
+	const sock = netMod.createConnection({ host: "127.0.0.1", port: cfg.port });
+	try {
+		await new Promise<void>((resolve, reject) => {
+			sock.once("connect", resolve);
+			sock.once("error", reject);
+		});
+		sock.write(`${JSON.stringify({ auth: cfg.token })}\n`);
+		sock.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+		await new Promise<void>((resolve) => sock.once("data", () => resolve()));
+		assert.equal(bridge.setTools([{ name: "desk_show" }, { name: "new_tool" }]), true);
+		assert.equal(bridge.isStale(), true, "authenticated client has not re-listed yet");
+		const ac = new AbortController();
+		const t0 = Date.now();
+		setTimeout(() => ac.abort(), 30);
+		const refreshed = await bridge.waitForRefresh(5000, ac.signal);
+		const elapsed = Date.now() - t0;
+		assert.equal(refreshed, false);
+		assert.ok(elapsed >= 20 && elapsed < 500, `waitForRefresh must wait until abort then exit promptly (took ${elapsed}ms)`);
+	} finally {
+		sock.destroy();
+		await bridge.close();
+	}
+
+	// 3. Deferred cap overflow emits a one-time thinking note (never stderr) and skips repeating on turn 2.
+	const capCwd = mkdtempSync(path.join(TMP_ROOT, "cap-"));
+	const capLog = path.join(TMP_ROOT, `log-${seq++}.jsonl`);
+	const manyDeferred = Array.from({ length: 34 }, (_, i) => ({ name: `def_${String(i).padStart(2, "0")}`, description: "d" }));
+	const capAg = createAntigravity({
+		agyPath: FAKE,
+		cwd: () => capCwd,
+		env: { ...agyEnv(), FAKE_AGY_LOG: capLog },
+		approvals: () => ({ cwd: capCwd, hasUI: false, readonly: false, mode: "allow" }),
+		deferredProxyTool: DEFERRED_PROXY_TOOL,
+		getExtraPiTools: () => ({ deferred: manyDeferred }),
+	});
+	try {
+		const m1 = [user("cap turn 1")];
+		const r1 = await drive(capAg.provider.streamSimple(MODEL, { messages: m1 }, { sessionId: "pi-cap" }));
+		assert.equal(r1.msg.stopReason, "stop");
+		const thinking1 = r1.msg.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
+		assert.match(thinking1, /deferred tool bridge cap \(32\) reached; omitted: def_32, def_33/);
+
+		const r2 = await drive(capAg.provider.streamSimple(MODEL, { messages: [...m1, r1.msg, user("cap turn 2")] }, { sessionId: "pi-cap" }));
+		assert.equal(r2.msg.stopReason, "stop");
+		const thinking2 = r2.msg.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
+		assert.doesNotMatch(thinking2, /deferred tool bridge cap/);
+	} finally {
+		await capAg.closeAll();
+	}
+
+	// 4. If a turn with updated system sections is aborted during onPayload (before dispatch),
 	//    st.lastSystemSections does NOT advance, so the next turn still delivers the update!
 	const r = rig();
 	const sys1 = { role: "system", content: "", sections: { skills: "base" }, toolsAdded: [{ name: "desk_show", description: "Show", parameters: { type: "object", properties: {} } }] };

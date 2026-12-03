@@ -1052,11 +1052,10 @@ export function createAntigravity(o: AntigravityOptions) {
 		const piSystemSections = extractPiSystemPromptSections(context) ?? "";
 		st.activeTools = activeNames;
 		st.deferredTools = deferredNames;
-		let warnDeferredCap: string | undefined;
-		if (droppedDeferred.length > 0 && !st.deferredCapWarned) {
-			st.deferredCapWarned = true;
-			warnDeferredCap = `⚠ Antigravity deferred tool bridge cap (${MAX_DEFERRED_BRIDGED_TOOLS}) reached; omitted: ${droppedDeferred.join(", ")}`;
-		}
+		const warnDeferredCap =
+			droppedDeferred.length > 0 && !st.deferredCapWarned
+				? `⚠ Antigravity deferred tool bridge cap (${MAX_DEFERRED_BRIDGED_TOOLS}) reached; omitted: ${droppedDeferred.join(", ")}`
+				: undefined;
 
 		// If a prior turn is parked waiting for pi to execute bridged MCP tool(s):
 		if (st.activeTurn && !st.activeTurn.answer) {
@@ -1322,7 +1321,10 @@ export function createAntigravity(o: AntigravityOptions) {
 			// aborted before the prompt went out: nothing reached agy, so there is no turn to cancel
 			if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
 			activeTurn.answer?.start();
-			if (warnDeferredCap) activeTurn.answer?.note(warnDeferredCap);
+			if (warnDeferredCap && !st.deferredCapWarned) {
+				st.deferredCapWarned = true;
+				activeTurn.answer?.note(warnDeferredCap);
+			}
 			if (warnStaleTools) {
 				activeTurn.answer?.note("⚠ Antigravity did not refresh deckhand-pi tools after tools/list_changed and does not advertise session/resume; newly activated pi tools may require starting a new session");
 			}
@@ -1467,7 +1469,14 @@ export function createAntigravity(o: AntigravityOptions) {
 					return finishCurrent("error", explain((e as Error).message), false);
 				}
 				if (activeTurn.aborted) {
-					if (response === GONE) drop(st); // agy did not end the turn: its process goes
+					if (response === GONE) {
+						drop(st); // agy did not end the turn: its process goes
+					} else if (!follow && shouldRecordSections && dispatched) {
+						// Prompt already reached agy and cancel was acknowledged on the live session:
+						// record the sections agy received so a subsequent turn detects later section changes.
+						st.lastSystemSections = pendingSystemSections;
+						shouldRecordSections = false;
+					}
 					return finishCurrent("aborted", "Request was aborted", false);
 				}
 				if (!follow && shouldRecordSections) {

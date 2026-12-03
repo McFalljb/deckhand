@@ -386,4 +386,28 @@ peer_pi_review_regressions :: proc(t: ^testing.T) {
 	_ = run_command(Pi_Session_Update{tab_id = owner_tab, pi_session_id = "owner-conv-2", session_file = ""}, owner)
 	peer_pi_tick(time.tick_add(time.tick_now(), PEER_OUTBOX_RETRY + time.Second))
 	testing.expect_value(t, len(peer_mock_calls), calls_before_new) // stale event dropped, never pushed to new conversation!
+
+	// 6. Control caller without tab_id (CLI control token: tab_id=0) can open, inspect, send, park behind in-flight send, and close its own peer!
+	ctl := Caller{kind = .Control, tab_id = 0}
+	r_ctl_open := run_command(Pi_Tab_Open{cwd = root, title = "cli-peer"}, ctl)
+	testing.expectf(t, r_ctl_open.ok, "Control open failed: %s", r_ctl_open.error)
+	ctl_peer := r_ctl_open.created_id
+	peer_mock_connected[ctl_peer] = true
+	_ = run_command(Pi_Status_Update{tab_id = ctl_peer, agent = .Working}, Caller{kind = .Panel, tab_id = ctl_peer})
+	r_ctl_st := run_command(Pi_Tab_Status{tab_id = ctl_peer}, ctl)
+	testing.expectf(t, r_ctl_st.ok, "Control status on own tab_id=0 peer failed: %s", r_ctl_st.error)
+
+	// Send A (in-flight) + B (parked behind A while Working); Bridge_Done for A flushes B immediately!
+	r_a := run_command(Pi_Tab_Send{tab_id = ctl_peer, message = "msg A"}, ctl, request_id = 910)
+	testing.expectf(t, r_a.ok && r_a.pending, "send A failed: %s", r_a.error)
+	r_b := run_command(Pi_Tab_Send{tab_id = ctl_peer, message = "msg B"}, ctl, request_id = 911)
+	testing.expectf(t, r_b.ok && r_b.pending, "send B should park behind A: %s", r_b.error)
+	calls_before_a_done := len(peer_mock_calls)
+	_ = run_command(Bridge_Done{request_id = 910, ok = true}, Caller{kind = .Internal})
+	testing.expect_value(t, len(peer_mock_calls), calls_before_a_done + 1)
+	testing.expect(t, peer_mock_calls[len(peer_mock_calls) - 1].request_id == 911, "parked send B flushed on A's Bridge_Done")
+	_ = run_command(Bridge_Done{request_id = 911, ok = true}, Caller{kind = .Internal})
+
+	r_ctl_close_own := run_command(Pi_Tab_Close{tab_id = ctl_peer}, ctl)
+	testing.expectf(t, r_ctl_close_own.ok, "Control close on own tab_id=0 peer failed: %s", r_ctl_close_own.error)
 }

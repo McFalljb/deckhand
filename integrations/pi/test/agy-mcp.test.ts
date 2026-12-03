@@ -5,7 +5,8 @@
 import { assertTempData } from "./temp-home.ts";
 import "./typebox-stub.ts";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -952,4 +953,74 @@ test("agyEnvFor always sets DECKHAND_AGY_ACP=1 and extractPiSystemPrompt dedupli
 		new Set(["shared-deploy", "pi-only-skill"]),
 	);
 	assert.equal(allNative, undefined);
+
+	// Running the real guarded hooks.json shell commands under agyEnvFor() exits 0 and prints {}.
+	const ssHook = `if [ "\${DECKHAND_AGY_ACP:-}" = "1" ] || [ -z "\${DECKHAND_CLI:-}" ] || [ ! -x "$DECKHAND_CLI" ]; then cat >/dev/null 2>&1; printf '{}'; else exec "$DECKHAND_CLI" hook agy-session-start; fi`;
+	const ptuHook = `if [ "\${DECKHAND_AGY_ACP:-}" = "1" ] || [ -z "\${DECKHAND_CLI:-}" ] || [ ! -x "$DECKHAND_CLI" ]; then cat >/dev/null 2>&1; printf '{}'; else exec "$DECKHAND_CLI" hook agy-post-tool-use; fi`;
+	for (const cmd of [ssHook, ptuHook]) {
+		const res = spawnSync("/bin/sh", ["-c", cmd], { env, input: '{"cwd":"/tmp"}\n', encoding: "utf8" });
+		assert.equal(res.status, 0);
+		assert.equal(res.stdout, "{}");
+	}
+});
+
+test("createAntigravity deduplicates native deckhand-skills plugin skills from real profileOf() layout", async () => {
+	const { profileOf } = await import("../lib/agy-accounts.ts");
+	const root = mkdtempSync(path.join(TMP_ROOT, "agy-prof-root-"));
+	const prof = profileOf(root, { name: "default", method: "oauth-personal" });
+	const ledgerDir = path.join(prof.acpDir, "deckhand-sessions");
+	const nativeSkillDir = path.join(prof.geminiHome, "config", "plugins", "deckhand-skills", "skills", "shared-deploy");
+	mkdirSync(ledgerDir, { recursive: true });
+	mkdirSync(nativeSkillDir, { recursive: true });
+	writeFileSync(path.join(nativeSkillDir, "SKILL.md"), "---\nname: shared-deploy\n---\nNative skill.\n");
+
+	const skillsXml = `<available_skills>
+  <skill>
+    <name>shared-deploy</name>
+    <description>Already loaded by agy deckhand-skills plugin</description>
+    <location>/data/harness-skills/pi/shared-deploy/SKILL.md</location>
+  </skill>
+  <skill>
+    <name>pi-only-skill</name>
+    <description>Only in pi</description>
+    <location>/data/harness-skills/pi/pi-only-skill/SKILL.md</location>
+  </skill>
+</available_skills>`;
+
+	for (const passProfileDir of [true, false]) {
+		const cwd = mkdtempSync(path.join(TMP_ROOT, "proj-dedup-"));
+		const log = path.join(TMP_ROOT, `log-${seq++}.jsonl`);
+		const env = { ...agyEnv(), FAKE_AGY_LOG: log };
+		const ag = createAntigravity({
+			agyPath: FAKE,
+			cwd: () => cwd,
+			env,
+			ledgerDir,
+			...(passProfileDir ? { profileDir: prof.geminiHome } : {}),
+			approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
+		});
+		try {
+			const turn = await drive(
+				ag.provider.streamSimple(
+					MODEL,
+					{
+						messages: [
+							{ role: "system", content: "", sections: { skills: skillsXml, addendum: "Keep concise." } },
+							user("hello"),
+						],
+					},
+					{ sessionId: `dedup-${passProfileDir ? "explicit" : "fallback"}` },
+				),
+			);
+			assert.equal(turn.msg.stopReason, "stop");
+			const entries = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+			const snew = entries.find((m) => m.method === "session/new");
+			assert.ok(snew, "session/new sent");
+			const appended = snew.params?._meta?.antigravity?.systemPrompt?.append ?? "";
+			assert.doesNotMatch(appended, /shared-deploy/, `duplicate native skill stripped (profileDir=${passProfileDir})`);
+			assert.match(appended, /pi-only-skill/, `pi-only skill preserved (profileDir=${passProfileDir})`);
+		} finally {
+			await ag.closeAll();
+		}
+	}
 });

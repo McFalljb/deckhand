@@ -10,9 +10,12 @@ package core
 //     Antigravity extension uses, so sign-in and conversations are shared with it) when this agy
 //     takes it (`agy --app_data_dir antigravity-acp help` exits 0), else without it, after a line
 //     saying so (a future agy that drops the flag still starts, on its default folder).
-//   - Deckhand adds no permission flag, setting, hook, plugin or MCP server: agy's own prompts
-//     are the only approvals, and its self-update is left on. No token goes into its environment:
-//     nothing it runs can reach Deckhand's socket.
+//   - Deckhand adds no permission flags, settings overrides, or MCP servers: agy's own prompts
+//     are the only approvals, and its self-update is left on. For managed account profiles (never
+//     ~/.gemini/), Deckhand links its managed `deckhand-skills` plugin (`config/plugins/deckhand-skills`)
+//     carrying shared skills and `SessionStart`/`PostToolUse` hooks (guarded to fail open outside
+//     Deckhand and under pi ACP), and passes DECKHAND_CLI/DECKHAND_SOCKET/DECKHAND_CLAUDE_TOKEN
+//     for those hooks.
 //   - Deckhand types nothing into it on its own (no held prompts, no comments, no one's send_text):
 //     there are no hooks to say its composer is empty yet. A file the user drops on it is typed
 //     into its prompt, never sent, as on Claude and Codex tabs (agy_drop_refusal).

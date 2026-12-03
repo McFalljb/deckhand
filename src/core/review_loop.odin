@@ -1094,7 +1094,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 		}
 		seg1 := after[:s1]
 		after_1 := after[s1 + 1:]
-		if seg1 == "pi" || seg1 == "claude" || seg1 == "codex" {
+		if seg1 == "pi" || seg1 == "claude" || seg1 == "codex" || seg1 == "agy" {
 			s2 := strings.index_byte(after_1, '/')
 			if s2 > 0 {
 				slug := after_1[:s2]
@@ -1143,6 +1143,34 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 			}
 		}
 		rest = after_1
+	}
+
+	// 3. Scan for Antigravity managed-profile plugin symlink paths:
+	//    "antigravity/profiles/<name>/config/plugins/deckhand-skills/skills/<slug>/SKILL.md"
+	rest = text
+	for len(rest) > 0 && len(dst^) < REVIEW_DIGEST_MAX_PER_CAT {
+		idx := strings.index(rest, "antigravity/profiles/")
+		if idx < 0 do break
+		after := rest[idx + len("antigravity/profiles/"):]
+		s1 := strings.index_byte(after, '/')
+		if s1 <= 0 {
+			rest = after
+			continue
+		}
+		after_prof := after[s1 + 1:]
+		prefix :: "config/plugins/deckhand-skills/skills/"
+		if strings.has_prefix(after_prof, prefix) {
+			after_sk := after_prof[len(prefix):]
+			s2 := strings.index_byte(after_sk, '/')
+			if s2 > 0 {
+				slug := after_sk[:s2]
+				tail := after_sk[s2 + 1:]
+				if len(tail) >= 8 && strings.equal_fold(tail[:8], "SKILL.md") && skill_name_ok(slug) {
+					review_append_unique(dst, strings.clone(slug, alloc))
+				}
+			}
+		}
+		rest = after_prof
 	}
 }
 

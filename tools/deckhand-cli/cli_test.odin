@@ -2863,4 +2863,50 @@ test_agy_hooks_session_start_and_post_tool_use :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.to_string(c_ptu2.out), "{}")
 	testing.expect_value(t, len(f_ptu2.sent), 1)
 	testing.expect(t, strings.contains(f_ptu2.sent[0], `"name":"proj-agy-skill"`), "records agy-projects skill slug")
+
+	// 4. Real symlinked config/plugins/deckhand-skills path (and external symlink resolving into agy-plugin)
+	// attribute usage to harness="agy".
+	data_root := fmt.tprintf("%s/data-root", tmp_dir)
+	agy_skill_dir := fmt.tprintf("%s/harness-skills/agy-plugin/skills/sym-agy-skill", data_root)
+	os.make_directory_all(agy_skill_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", agy_skill_dir), transmute([]u8)string("# sym-agy-skill\n"))
+
+	prof_plugins := fmt.tprintf("%s/antigravity/profiles/default/config/plugins", data_root)
+	os.make_directory_all(prof_plugins)
+	prof_link := fmt.tprintf("%s/deckhand-skills", prof_plugins)
+	_ = posix.symlink(
+		strings.clone_to_cstring(fmt.tprintf("%s/harness-skills/agy-plugin", data_root), context.temp_allocator),
+		strings.clone_to_cstring(prof_link, context.temp_allocator),
+	)
+
+	ext_link := fmt.tprintf("%s/ext-plugin-link", tmp_dir)
+	_ = posix.symlink(
+		strings.clone_to_cstring(fmt.tprintf("%s/harness-skills/agy-plugin", data_root), context.temp_allocator),
+		strings.clone_to_cstring(ext_link, context.temp_allocator),
+	)
+
+	env_real := make(map[string]string, context.temp_allocator)
+	env_real["DECKHAND_SOCKET"] = fmt.tprintf("%s/run/sock", data_root)
+	env_real["DECKHAND_CLAUDE_TOKEN"] = "tok"
+	env_real["TMPDIR"] = tmp_dir
+
+	f_sym1: Fake
+	f_sym1.replies["skill_record_use"] = `{"ok":true,"data":{"skill":"sym-agy-skill"}}`
+	sym_stdin1 := fmt.tprintf(`{{"conversationId":"conv-agy-sym-1","toolCall":{{"name":"read_file","args":{{"Path":"%s/skills/sym-agy-skill/SKILL.md"}}}}}}`, prof_link)
+	c_sym1 := test_ctx(&f_sym1, stdin = sym_stdin1, env = env_real)
+	testing.expect_value(t, run(&c_sym1, {"hook", "agy-post-tool-use"}), 0)
+	testing.expect_value(t, strings.to_string(c_sym1.out), "{}")
+	testing.expect_value(t, len(f_sym1.sent), 1)
+	testing.expect(t, strings.contains(f_sym1.sent[0], `"name":"sym-agy-skill"`), "records symlinked profile plugin skill slug")
+	testing.expect(t, strings.contains(f_sym1.sent[0], `"harness":"agy"`), "records harness=agy for profile plugin path")
+
+	f_sym2: Fake
+	f_sym2.replies["skill_record_use"] = `{"ok":true,"data":{"skill":"sym-agy-skill"}}`
+	sym_stdin2 := fmt.tprintf(`{{"conversationId":"conv-agy-sym-2","toolCall":{{"name":"view_file","args":{{"AbsolutePath":"%s/skills/sym-agy-skill/SKILL.md"}}}}}}`, ext_link)
+	c_sym2 := test_ctx(&f_sym2, stdin = sym_stdin2, env = env_real)
+	testing.expect_value(t, run(&c_sym2, {"hook", "agy-post-tool-use"}), 0)
+	testing.expect_value(t, strings.to_string(c_sym2.out), "{}")
+	testing.expect_value(t, len(f_sym2.sent), 1)
+	testing.expect(t, strings.contains(f_sym2.sent[0], `"name":"sym-agy-skill"`), "realpath resolves symlink into agy-plugin")
+	testing.expect(t, strings.contains(f_sym2.sent[0], `"harness":"agy"`), "records harness=agy via realpath")
 }

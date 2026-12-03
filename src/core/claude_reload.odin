@@ -548,6 +548,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 	info := &state.reload.claude
 	#partial switch c in cmd {
 	case Claude_Restart_Changed:
+		if claude_kind_harness(c.harness) == .Agy do return fail("Antigravity tabs have no reload bar yet"), false
 		codex := harness_is_codex(c.harness)
 		if codex {
 			info = &state.reload.codex
@@ -608,7 +609,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 		return {ok = true, data = strings.to_string(b)}, true
 	case Claude_Reload_Later:
 		info = claude_reload_info(c.harness)
-		if c.update && !harness_is_codex(c.harness) do info.update_dismissed = true
+		if c.update && claude_kind_harness(c.harness) == .Claude do info.update_dismissed = true
 		else {
 			info.dismissed = true
 			info.from_save = false
@@ -647,7 +648,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 			info.dismissed = false
 			if c.from_save do info.from_save = true
 		}
-		if !harness_is_codex(c.harness) && c.ident != "" && c.ident != info.ident {
+		if claude_kind_harness(c.harness) == .Claude && c.ident != "" && c.ident != info.ident {
 			first := info.ident == ""
 			delete(info.ident)
 			delete(info.version)
@@ -676,7 +677,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 		return {ok = true}, true
 	case Claude_Restart_Anyway:
 		_, t, ct := claude_tab_of(c.tab_id)
-		if ct == nil || harness_is_codex(ct.harness) do return fail("no such Claude tab"), false
+		if ct == nil || !harness_is_claude(ct.harness) do return fail("no such Claude tab"), false
 		if t.status != .Running do return fail("Claude is not running in this tab"), false
 		if t.reload.queued != .Restart do return fail("no restart waits in this tab"), false
 		class := claude_restart_class(t)
@@ -745,8 +746,15 @@ Watcher :: struct {
 @(private = "file")
 cws: [Harness]Watcher
 
-// The bars' model of a harness (State.reload.claude, State.reload.codex).
-claude_reload_info :: proc(h: Harness) -> ^Claude_Reload_Info {return harness_is_codex(h) ? &state.reload.codex : &state.reload.claude}
+// The bars' model of a harness (State.reload.claude, State.reload.codex, State.reload.agy).
+claude_reload_info :: proc(h: Harness) -> ^Claude_Reload_Info {
+	switch claude_kind_harness(h) {
+	case .Codex: return &state.reload.codex
+	case .Agy:   return &state.reload.agy
+	case .Claude, .Pi:
+	}
+	return &state.reload.claude
+}
 
 // Forgets the watchers' state (tests).
 claude_reload_watch_reset :: proc() {
@@ -882,7 +890,7 @@ codex_reload_note_save :: proc(path: string) {
 // queued ones that are idle now, polls while a Claude (Codex) tab runs, reports after the
 // debounce. Claude's and Codex's watchers each.
 claude_reload_tick :: proc() {
-	for h in ([2]Harness{.Claude, .Codex}) do reload_tick_of(h)
+	for h in ([3]Harness{.Claude, .Codex, .Agy}) do reload_tick_of(h)
 }
 
 @(private = "file")
@@ -1064,7 +1072,7 @@ claude_reload_poll :: proc(h: Harness) {
 			if keys_changed(&s) do pending_add(w, s.path, s.scope, now)
 		}
 	}
-	if h == .Codex do return // Codex's version: no bar (codex.odin checks it at each start)
+	if h == .Codex || h == .Agy do return // Codex and Antigravity: no version bar
 	// claude's version on disk: found again now and then (PATH may change), looked at each poll
 	if w.last_find == {} || time.tick_since(w.last_find) > CLAUDE_FIND_EVERY || hook_env(.Claude_Bin) != "" {
 		w.last_find = now

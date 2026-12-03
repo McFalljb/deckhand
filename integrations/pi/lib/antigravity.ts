@@ -528,6 +528,8 @@ export interface AntigravityOptions {
 	compactionThreshold?: (modelId: string, contextWindow: number) => number | undefined;
 	/** Where the record of agy's sessions lives (lib/agy-ledger.ts; the account profile's). Without it, no session is ever resumed from a transcript. */
 	ledgerDir?: string;
+	/** The account profile's geminiHome folder (where `config/plugins/deckhand-skills/skills` lives). */
+	profileDir?: string;
 	/**
 	 * How agy's requests are judged during a turn (lib/agy-approvals.ts), read for each request: the
 	 * tab's UI, its folder, read-only, the account's approvals mode. Default: no UI, the session's
@@ -1044,8 +1046,12 @@ export function createAntigravity(o: AntigravityOptions) {
 	}
 
 	function readNativePluginSkills(): ReadonlySet<string> | undefined {
-		if (!o.ledgerDir) return undefined;
-		const skillsDir = path.join(path.dirname(o.ledgerDir), "config", "plugins", "deckhand-skills", "skills");
+		const profileDir = o.profileDir
+			?? (o.ledgerDir && path.basename(o.ledgerDir) === "deckhand-sessions"
+				? path.dirname(path.dirname(o.ledgerDir))
+				: undefined);
+		if (!profileDir) return undefined;
+		const skillsDir = path.join(profileDir, "config", "plugins", "deckhand-skills", "skills");
 		try {
 			const entries = fs.readdirSync(skillsDir);
 			const names = new Set<string>();

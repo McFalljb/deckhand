@@ -6,9 +6,41 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
+
+@(private = "file")
+agy_test_run_hook_sh :: proc(cmd: string, extra_env: []string, stdin_json := "{\"cwd\":\"/tmp\"}\n") -> (stdout: string, exit_code: int) {
+	in_r, in_w, ierr := os.pipe()
+	if ierr != nil do return "", -1
+	out_r, out_w, oerr := os.pipe()
+	if oerr != nil {
+		os.close(in_r)
+		os.close(in_w)
+		return "", -1
+	}
+	defer os.close(out_r)
+
+	argv := make([dynamic]string, context.temp_allocator)
+	append(&argv, "/usr/bin/env", "-i", "PATH=/usr/bin:/bin")
+	for kv in extra_env do append(&argv, kv)
+	append(&argv, "/bin/sh", "-c", cmd)
+
+	p, perr := os.process_start({command = argv[:], stdin = in_r, stdout = out_w, stderr = out_w})
+	os.close(in_r)
+	os.close(out_w)
+	if perr != nil {
+		os.close(in_w)
+		return "", -1
+	}
+	_, _ = os.write_string(in_w, stdin_json)
+	os.close(in_w)
+	data, _ := os.read_entire_file(out_r, context.temp_allocator)
+	st, _ := os.process_wait(p)
+	return string(data), st.exit_code
+}
 
 // Verifies tokens_load round-trip (save, load, adopt) for Held_Kind.Agy.
 @(test)
@@ -110,14 +142,27 @@ test_agy_full_harness_parity :: proc(t: ^testing.T) {
 	dm := hv.(json.Object)["deckhand-memory"].(json.Object)
 	ss := dm["SessionStart"].(json.Array)
 	testing.expect_value(t, len(ss), 1)
-	testing.expect(t, strings.contains(string(ss[0].(json.Object)["command"].(json.String)), "agy-session-start"), "SessionStart hook command")
+	ss_cmd := string(ss[0].(json.Object)["command"].(json.String))
+	testing.expect(t, strings.contains(ss_cmd, "agy-session-start"), "SessionStart hook command")
 	ptu := dm["PostToolUse"].(json.Array)
 	testing.expect_value(t, len(ptu), 1)
 	ptu_group := ptu[0].(json.Object)
 	testing.expect_value(t, string(ptu_group["matcher"].(json.String)), "read_file|view_file")
 	ptu_hooks := ptu_group["hooks"].(json.Array)
 	testing.expect_value(t, len(ptu_hooks), 1)
-	testing.expect(t, strings.contains(string(ptu_hooks[0].(json.Object)["command"].(json.String)), "agy-post-tool-use"), "PostToolUse hook command")
+	ptu_cmd := string(ptu_hooks[0].(json.Object)["command"].(json.String))
+	testing.expect(t, strings.contains(ptu_cmd, "agy-post-tool-use"), "PostToolUse hook command")
+
+	// Execute real parsed hooks.json commands under /bin/sh -c with DECKHAND_CLI unset and with DECKHAND_AGY_ACP=1.
+	for cmd in ([]string{ss_cmd, ptu_cmd}) {
+		out_unset, code_unset := agy_test_run_hook_sh(cmd, {})
+		testing.expect_value(t, code_unset, 0)
+		testing.expect_value(t, out_unset, "{}")
+
+		out_acp, code_acp := agy_test_run_hook_sh(cmd, {"DECKHAND_AGY_ACP=1", "DECKHAND_CLI=/bin/echo"})
+		testing.expect_value(t, code_acp, 0)
+		testing.expect_value(t, out_acp, "{}")
+	}
 
 	// 4. Active global & project-scoped agy skills export to agy-plugin/skills/ and agy-projects/<hash>/skills/.
 	proj_dir := fmt.tprintf("%s/repo-agy", env.root)
@@ -181,4 +226,139 @@ test_agy_full_harness_parity :: proc(t: ^testing.T) {
 	testing.expect(t, found_agy_md, "claude_reload_build(.Agy) watches instructions/agy.md")
 	testing.expect(t, found_agy_skills, "claude_reload_build(.Agy) watches harness-skills/agy-plugin/skills")
 	testing.expect(t, found_agy_proj, "claude_reload_build(.Agy) watches harness-skills/agy-projects/<hash>/skills")
+}
+
+// Verifies claude_reload_poll_now(.Agy) never touches state.reload.claude and never probes Claude's binary.
+@(test)
+test_agy_reload_poll_isolates_claude :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "agy-reload-iso")
+	defer ir_env_end(&env)
+
+	prev_claude := state.reload.claude
+	prev_agy := state.reload.agy
+	defer {
+		state.reload.claude = prev_claude
+		state.reload.agy = prev_agy
+		claude_reload_watch_reset()
+	}
+
+	state.reload.claude = Claude_Reload_Info{gen = 42, version = "2.1.999", ident = "2.1.999"}
+	state.reload.agy = {}
+	claude_reload_watch_reset()
+
+	proj_dir := fmt.tprintf("%s/repo", env.root)
+	_ = os.make_directory_all(proj_dir)
+	idir := rule_instructions_dir(context.temp_allocator)
+	_ = os.make_directory_all(idir)
+	agy_md := fmt.tprintf("%s/agy.md", idir)
+	_ = os.write_entire_file(agy_md, transmute([]u8)string("v1\n"))
+
+	// Register a synthetic running .Agy tab so cwds_now(.Agy) keeps watching across polls.
+	tabs := make([dynamic]Tab)
+	append(&tabs, Tab{id = 999901, kind = Claude_Tab{harness = .Agy}, status = .Running, cwd = proj_dir})
+	prev_len := len(state.open_sessions)
+	append(&state.open_sessions, Open_Session{id = 999901, tabs = tabs})
+	defer {
+		for len(state.open_sessions) > prev_len {
+			s := pop(&state.open_sessions)
+			delete(s.tabs)
+		}
+	}
+
+	// First poll establishes the watched sources baseline.
+	claude_reload_poll_now(.Agy)
+	// Modify watched agy.md and poll .Agy again.
+	_ = os.write_entire_file(agy_md, transmute([]u8)string("v2 - updated content\n"))
+	claude_reload_poll_now(.Agy)
+
+	testing.expect_value(t, state.reload.claude.gen, u64(42))
+	testing.expect_value(t, len(state.reload.claude.changed), 0)
+	testing.expect_value(t, state.reload.claude.version, "2.1.999")
+	testing.expect_value(t, state.reload.claude.ident, "2.1.999")
+	testing.expect(t, state.reload.agy.gen > 0, "state.reload.agy recorded the change")
+	testing.expect(t, len(state.reload.agy.changed) > 0, "state.reload.agy.changed populated")
+}
+
+// Verifies agy_sync_profile_plugin_link refuses ~/.gemini, refuses symlinked profile/config/plugins,
+// refuses an existing real deckhand-skills directory, and replaces a stale symlink.
+@(test)
+test_agy_sync_profile_plugin_link_safety :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "agy-link-safety")
+	defer ir_env_end(&env)
+
+	prev_home_override := customization_home_override
+	fake_home := fmt.tprintf("%s/fake-home", env.root)
+	_ = os.make_directory_all(fake_home)
+	customization_home_override = fake_home
+	defer customization_home_override = prev_home_override
+
+	// Ensure agy-plugin target exists.
+	{
+		sync.lock(&skills_mu)
+		_, serr := skills_sync_harnesses_locked()
+		sync.unlock(&skills_mu)
+		testing.expect_value(t, serr, "")
+	}
+
+	root := agy_profiles_root()
+	_ = os.make_directory_all(root)
+	outside := fmt.tprintf("%s/outside", env.root)
+	_ = os.make_directory_all(outside)
+
+	// 1. Refuses ~/.gemini
+	user_gemini := fmt.tprintf("%s/.gemini", fake_home)
+	_ = os.make_directory_all(user_gemini)
+	testing.expect(t, !agy_sync_profile_plugin_link(user_gemini), "refuses ~/.gemini")
+
+	// 2. Refuses symlinked profile directory
+	sym_prof := fmt.tprintf("%s/sym-prof", root)
+	_ = posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(sym_prof, context.temp_allocator))
+	testing.expect(t, !agy_sync_profile_plugin_link(sym_prof), "refuses symlinked profile dir")
+
+	// 3. Refuses symlinked config directory
+	prof_sym_cfg := fmt.tprintf("%s/sym-cfg", root)
+	_ = os.make_directory_all(prof_sym_cfg)
+	_ = posix.symlink(
+		strings.clone_to_cstring(outside, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/config", prof_sym_cfg), context.temp_allocator),
+	)
+	testing.expect(t, !agy_sync_profile_plugin_link(prof_sym_cfg), "refuses symlinked config dir")
+
+	// 4. Refuses symlinked plugins directory
+	prof_sym_plg := fmt.tprintf("%s/sym-plg", root)
+	_ = os.make_directory_all(fmt.tprintf("%s/config", prof_sym_plg))
+	_ = posix.symlink(
+		strings.clone_to_cstring(outside, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/config/plugins", prof_sym_plg), context.temp_allocator),
+	)
+	testing.expect(t, !agy_sync_profile_plugin_link(prof_sym_plg), "refuses symlinked plugins dir")
+
+	// 5. Refuses existing real deckhand-skills folder
+	prof_real_dir := fmt.tprintf("%s/real-dir", root)
+	real_ds := fmt.tprintf("%s/config/plugins/deckhand-skills", prof_real_dir)
+	_ = os.make_directory_all(real_ds)
+	testing.expect(t, !agy_sync_profile_plugin_link(prof_real_dir), "refuses existing real deckhand-skills dir")
+	testing.expect(t, !memory_is_symlink_path(real_ds), "real deckhand-skills dir preserved")
+
+	// 6. Replaces a stale symlink at deckhand-skills
+	prof_stale := fmt.tprintf("%s/stale-link", root)
+	_ = os.make_directory_all(fmt.tprintf("%s/config/plugins", prof_stale))
+	stale_link := fmt.tprintf("%s/config/plugins/deckhand-skills", prof_stale)
+	_ = posix.symlink(
+		strings.clone_to_cstring(fmt.tprintf("%s/nonexistent-target", env.root), context.temp_allocator),
+		strings.clone_to_cstring(stale_link, context.temp_allocator),
+	)
+	testing.expect(t, agy_sync_profile_plugin_link(prof_stale), "replaces stale symlink")
+	testing.expect(t, memory_is_symlink_path(stale_link), "deckhand-skills is still a symlink")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/hooks.json", stale_link)), "replaced symlink resolves to agy-plugin")
 }

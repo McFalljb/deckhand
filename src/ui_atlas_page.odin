@@ -4812,9 +4812,9 @@ atlas_tab_skills_rules :: proc(w: f32) {
 			title := ba.count == 1 ? "Adopt 1 Native Skill into Deckhand" : fmt.tprintf("Adopt %d Native Skills into Deckhand", ba.count)
 			clay.TextDynamic(title, txt(th.text, WEIGHT_BOLD))
 			if ba.skipped_count > 0 {
-				clay.TextDynamic(fmt.tprintf("%d skipped (already in Deckhand or duplicate slug). Symlinked or ~/.gemini skills are copied safely without archiving.", ba.skipped_count), txt(th.text_secondary, FONT_UI_SMALL))
+				clay.TextDynamic(fmt.tprintf("%d skipped (already in Deckhand or duplicate slug). Symlinked skills are copied safely without archiving.", ba.skipped_count), txt(th.text_secondary, FONT_UI_SMALL))
 			} else {
-				clay.Text("Symlinked or ~/.gemini skills are copied safely without archiving. Archived copies are reversible in History.", txt(th.text_secondary, FONT_UI_SMALL))
+				clay.Text("Symlinked skills are copied safely without archiving. Archived copies are reversible in History.", txt(th.text_secondary, FONT_UI_SMALL))
 			}
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				arch_lbl := ba.archive_source ? "☑ Archive native copies & clean symlinks" : "☐ Archive native copies & clean symlinks"
@@ -4860,7 +4860,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 						arch_lbl := sa.archive_source ? "☑ Archive native copy (recommended)" : "☐ Archive native copy"
 						atlas_pill_btn(clay.ID("atlas_sk_adopt_arch"), arch_lbl, {what = .Native_Skill_Adopt_Toggle_Archive}, active = sa.archive_source)
 					} else {
-						why := sa.has_symlink_ancestor ? "Archive disabled: inside a symlinked folder (copy-only)" : "Archive disabled: ~/.gemini is read-only (copy-only)"
+						why := sa.has_symlink_ancestor ? "Archive disabled: inside a symlinked folder (copy-only)" : "Archive disabled: source is read-only (copy-only)"
 						clay.TextDynamic(why, txt(th.text_muted, FONT_UI_SMALL))
 					}
 					spacer()
@@ -4888,7 +4888,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	if show_native {
 		for ns, ni in atlas_page.native_skills {
 			if sf.active && sf.harness != "" {
-				matches_h := ns.harness == sf.harness || (sf.harness == "codex" && ns.also_codex)
+				matches_h := ns.harness == sf.harness || ((sf.harness == "codex" || sf.harness == "agy") && ns.also_codex)
 				if !matches_h do continue
 			}
 			if !atlas_search_matches(q, ns.name, ns.description, ns.harness, ns.account, ns.source_path) do continue
@@ -5512,7 +5512,7 @@ atlas_page_hit :: proc() -> Hit {
 		// Instructions controls
 		if clay.PointerOver(clay.ID("atlas_inst_edit_global")) do return Hit_Atlas{what = .Inst_Edit_Global}
 		if clay.PointerOver(clay.ID("atlas_inst_prev_tog")) do return Hit_Atlas{what = .Inst_Preview_Toggle}
-		for hi in 0 ..< 3 {
+		for hi in 0 ..< 4 {
 			if clay.PointerOver(clay.ID("atlas_inst_edit_h", u32(hi))) do return Hit_Atlas{what = .Inst_Edit_Harness, idx = hi}
 			if clay.PointerOver(clay.ID("atlas_inst_prev_h", u32(hi))) do return Hit_Atlas{what = .Inst_Preview_Harness, idx = hi}
 			for mi in 0 ..< 3 {
@@ -5632,8 +5632,8 @@ atlas_skills_hit :: proc(ns: string) -> Hit {
 		if ns == "sr" {
 			if clay.PointerOver(clay.ID("atlas_sr_sk_trust", u32(i))) do return Hit_Atlas{what = .Skill_Trust_Assets, idx = i}
 			if clay.PointerOver(clay.ID("atlas_sr_sk_scope", u32(i))) do return Hit_Atlas{what = .Skill_Scope_Toggle, idx = i}
-			for code in 0 ..< 4 {
-				if clay.PointerOver(clay.ID("atlas_sr_sk_har", u32(i * 4 + code))) do return Hit_Atlas{what = .Skill_Harness_Toggle, idx = i, uval = u64(code)}
+			for code in 0 ..< 5 {
+				if clay.PointerOver(clay.ID("atlas_sr_sk_har", u32(i * 5 + code))) do return Hit_Atlas{what = .Skill_Harness_Toggle, idx = i, uval = u64(code)}
 			}
 		}
 	}

@@ -1352,7 +1352,7 @@ skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: str
 CLAUDE_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\",\"description\":\"Deckhand-managed shared skills\",\"version\":\"1.0.0\"}\n"
 CLAUDE_PROJECT_PLUGIN_JSON :: "{\"name\":\"deckhand-project-skills\",\"description\":\"Deckhand project-scoped skills\",\"version\":\"1.0.0\"}\n"
 AGY_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\"}\n"
-AGY_GLOBAL_HOOKS_JSON :: "{\"deckhand-memory\":{\"SessionStart\":[{\"type\":\"command\",\"command\":\"\\\"$DECKHAND_CLI\\\" hook agy-session-start\",\"timeout\":10}],\"PostToolUse\":[{\"matcher\":\"read_file|view_file\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$DECKHAND_CLI\\\" hook agy-post-tool-use\",\"timeout\":5}]}]}}\n"
+AGY_GLOBAL_HOOKS_JSON :: `{"deckhand-memory":{"SessionStart":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-session-start; fi","timeout":10}],"PostToolUse":[{"matcher":"read_file|view_file","hooks":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-post-tool-use; fi","timeout":5}]}]}}` + "\n"
 
 @(private = "file")
 skills_sync_skill_map_locked :: proc(

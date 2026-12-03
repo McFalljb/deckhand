@@ -888,16 +888,24 @@ slug_from_managed_rel :: proc(rel: []string, allow_notes_subdir: bool) -> string
 	if n == 6 && rel[0] == "harness-skills" && (rel[1] == "claude-projects" || rel[1] == "agy-projects") && skill_proj_hash_ok(rel[2]) && rel[3] == "skills" {
 		return slug
 	}
+	if n == 9 && rel[0] == "antigravity" && rel[1] == "profiles" && rel[2] != "" && rel[3] == "config" && rel[4] == "plugins" && rel[5] == "deckhand-skills" && rel[6] == "skills" {
+		return slug
+	}
 	if allow_notes_subdir && n == 4 && rel[0] == "notes" && rel[1] == "skills" do return slug
 	return ""
 }
 
-// Extracts a validated skill slug ONLY from Deckhand-managed skill roots:
-//   - under PI_KIT_NOTES_DIR: <notes_root>/skills/<slug>/SKILL.md or <notes_root>/harness-skills/(<h>/)?<slug>/SKILL.md
-//   - under Deckhand data dir (derived from DECKHAND_SOCKET=.../run/<sock>): harness-skills/(<h>/)?<slug>/SKILL.md or (notes/)?skills/<slug>/SKILL.md
-//   - under Deckhand's standard managed app data paths (Application Support/Deckhand or .local/share/deckhand)
-// Unrelated ~/.claude/skills/, .claude/skills/, node_modules/, and arbitrary repo skills/ paths are rejected.
-skill_slug_from_read_path :: proc(c: ^Ctx, raw: string) -> string {
+@(private = "file")
+realpath_temp :: proc(raw: string) -> string {
+	if raw == "" do return ""
+	buf: [4096]u8
+	r := posix.realpath(strings.clone_to_cstring(raw, context.temp_allocator), raw_data(buf[:]))
+	if r == nil do return ""
+	return strings.clone(string(r), context.temp_allocator)
+}
+
+@(private = "file")
+skill_slug_from_read_path_lexical :: proc(c: ^Ctx, raw: string) -> string {
 	cand, ok := split_clean_abs_path(raw)
 	if !ok do return ""
 
@@ -907,6 +915,11 @@ skill_slug_from_read_path :: proc(c: ^Ctx, raw: string) -> string {
 			if root_parts, rok := split_clean_abs_path(notes_root); rok && parts_have_prefix(cand, root_parts) {
 				if slug := slug_from_managed_rel(cand[len(root_parts):], false); slug != "" do return slug
 			}
+			if real_notes := realpath_temp(notes_root); real_notes != "" && real_notes != notes_root {
+				if root_parts, rok := split_clean_abs_path(real_notes); rok && parts_have_prefix(cand, root_parts) {
+					if slug := slug_from_managed_rel(cand[len(root_parts):], false); slug != "" do return slug
+				}
+			}
 		}
 		// 2. Deckhand data dir derived from DECKHAND_SOCKET (<data_dir>/run/<sock>)
 		if sock, _ := tab_env(c); sock != "" {
@@ -914,6 +927,12 @@ skill_slug_from_read_path :: proc(c: ^Ctx, raw: string) -> string {
 				data_parts := sock_parts[:len(sock_parts) - 2]
 				if parts_have_prefix(cand, data_parts) {
 					if slug := slug_from_managed_rel(cand[len(data_parts):], true); slug != "" do return slug
+				}
+				data_dir := strings.concatenate({"/", strings.join(data_parts, "/", context.temp_allocator)}, context.temp_allocator)
+				if real_data := realpath_temp(data_dir); real_data != "" && real_data != data_dir {
+					if real_parts, rok := split_clean_abs_path(real_data); rok && parts_have_prefix(cand, real_parts) {
+						if slug := slug_from_managed_rel(cand[len(real_parts):], true); slug != "" do return slug
+					}
 				}
 			}
 		}
@@ -928,6 +947,21 @@ skill_slug_from_read_path :: proc(c: ^Ctx, raw: string) -> string {
 		if i + 2 < n && cand[i] == ".local" && cand[i + 1] == "share" && cand[i + 2] == "deckhand" {
 			if slug := slug_from_managed_rel(cand[i + 3:], true); slug != "" do return slug
 		}
+	}
+	return ""
+}
+
+// Extracts a validated skill slug ONLY from Deckhand-managed skill roots:
+//   - under PI_KIT_NOTES_DIR: <notes_root>/skills/<slug>/SKILL.md or <notes_root>/harness-skills/(<h>/)?<slug>/SKILL.md
+//   - under Deckhand data dir (derived from DECKHAND_SOCKET=.../run/<sock>): harness-skills/(<h>/)?<slug>/SKILL.md,
+//     antigravity/profiles/<name>/config/plugins/deckhand-skills/skills/<slug>/SKILL.md, or (notes/)?skills/<slug>/SKILL.md
+//   - under Deckhand's standard managed app data paths (Application Support/Deckhand or .local/share/deckhand)
+//   - symlinked paths whose realpath resolves into one of the managed roots above
+// Unrelated ~/.claude/skills/, .claude/skills/, node_modules/, and arbitrary repo skills/ paths are rejected.
+skill_slug_from_read_path :: proc(c: ^Ctx, raw: string) -> string {
+	if slug := skill_slug_from_read_path_lexical(c, raw); slug != "" do return slug
+	if resolved := realpath_temp(raw); resolved != "" && resolved != raw {
+		return skill_slug_from_read_path_lexical(c, resolved)
 	}
 	return ""
 }

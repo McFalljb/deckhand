@@ -1648,8 +1648,11 @@ older one from 0.157.0 runs as a plain terminal tab (below).
 
 An Antigravity tab runs Google's [Antigravity CLI](https://antigravity.google/docs/getting-started)
 (`agy`) in a terminal tab, in the session's folder, with your login shell's environment and
-**agy's own sign-in and settings**. Deckhand adds no settings, hooks, plugins or permission flags:
+**agy's own sign-in and settings**. Deckhand adds no permission flags or settings overrides:
 agy's own prompts are the only approvals, and agy keeps updating itself as it does in a terminal.
+For managed Antigravity account profiles (never `~/.gemini/`), Deckhand links its managed
+`deckhand-skills` plugin (`config/plugins/deckhand-skills`) to share Deckhand skills and run
+`SessionStart` / `PostToolUse` hooks for memory, instructions, and skill usage tracking.
 Tabs use your configured Antigravity account profile (`--gemini_dir` and `--app_data_dir
 antigravity-acp`, shared with pi's Antigravity models, see
 [Antigravity accounts](#antigravity-accounts)); an agy that no longer takes those flags runs on its

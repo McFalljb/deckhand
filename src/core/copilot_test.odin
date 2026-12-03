@@ -176,6 +176,7 @@ copilot_args_and_mcp_no_secrets :: proc(t: ^testing.T) {
 
 @(test)
 copilot_tokens_load_round_trip :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	// tokens_load must accept both "copilot" and "agy" held kinds without rejecting tokens.json
 	dir, derr := os.make_directory_temp("", "dh-cop-tok-", context.temp_allocator)
 	testing.expect(t, derr == nil, "temp dir")
@@ -261,6 +262,7 @@ copilot_machine_route_refused :: proc(t: ^testing.T) {
 
 @(test)
 copilot_wait_starts_until_hook_heard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	claude_status_reset()
 	defer claude_status_reset()
 	tab := Tab{id = 9001, status = .Running, kind = Claude_Tab{harness = .Copilot}}
@@ -320,6 +322,7 @@ copilot_hooks_json_fail_open_without_cli :: proc(t: ^testing.T) {
 
 @(test)
 copilot_turn_report_marks_heard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	prev_state := state
 	defer state = prev_state
 	claude_status_reset()
@@ -348,6 +351,7 @@ copilot_turn_report_marks_heard :: proc(t: ^testing.T) {
 
 @(test)
 copilot_send_now_refused_and_sending_label :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	prev_state := state
 	defer state = prev_state
 	claude_status_reset()
@@ -376,37 +380,45 @@ copilot_send_now_refused_and_sending_label :: proc(t: ^testing.T) {
 
 @(test)
 copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	prev_state := state
 	prev_persist := persist
 	prev_platform := platform
 	prev_found := harness_found[.Copilot]
-	old_cmd, had_cmd := os.lookup_env("DECKHAND_COPILOT_CMD", context.temp_allocator)
-	old_plg, had_plg := os.lookup_env("DECKHAND_COPILOT_PLUGIN", context.temp_allocator)
-	old_shell, had_shell := os.lookup_env("SHELL", context.temp_allocator)
+	prev_cli_override := claude_cli_override
+	old_cmd, had_cmd := os.lookup_env("DECKHAND_COPILOT_CMD", runtime.heap_allocator())
+	old_plg, had_plg := os.lookup_env("DECKHAND_COPILOT_PLUGIN", runtime.heap_allocator())
+	old_shell, had_shell := os.lookup_env("SHELL", runtime.heap_allocator())
 	defer {
 		for _, tm in terms {
 			term_free(tm)
 			free(tm)
 		}
 		clear(&terms)
+		inbox_drain()
+		claude_status_reset()
 		state = prev_state
 		persist = prev_persist
 		platform = prev_platform
 		harness_found[.Copilot] = prev_found
+		claude_cli_override = prev_cli_override
 		if had_cmd do os.set_env("DECKHAND_COPILOT_CMD", old_cmd)
 		else do os.unset_env("DECKHAND_COPILOT_CMD")
 		if had_plg do os.set_env("DECKHAND_COPILOT_PLUGIN", old_plg)
 		else do os.unset_env("DECKHAND_COPILOT_PLUGIN")
 		if had_shell do os.set_env("SHELL", old_shell)
 		else do os.unset_env("SHELL")
+		delete(old_cmd)
+		delete(old_plg)
+		delete(old_shell)
 	}
 
-	context.allocator = runtime.heap_allocator()
 	for _, tm in terms {
 		term_free(tm)
 		free(tm)
 	}
 	clear(&terms)
+	inbox_drain()
 	state = State{layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT}}
 	persist = {}
 	platform = {quit = proc() {}}
@@ -415,6 +427,7 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 	wd, _ := os.get_working_directory(context.temp_allocator)
 	os.set_env("DECKHAND_COPILOT_PLUGIN", fmt.tprintf("%s/integrations/copilot", wd))
 	harness_found[.Copilot] = .Yes
+	claude_cli_override = "/usr/bin/true"
 
 	dir, derr := os.make_directory_temp("", "dh-cop-start-", context.temp_allocator)
 	testing.expect(t, derr == nil, "temp dir")
@@ -440,9 +453,7 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 	testing.expect_value(t, ct_fail.session_id, "")
 
 	// (c) Failed copilot_args (missing deckhand-cli) after minting sid leaves ct.session_id == ""
-	prev_cli_override := claude_cli_override
 	claude_cli_override = "-"
-	defer claude_cli_override = prev_cli_override
 	ct_fail2 := Claude_Tab{harness = .Copilot}
 	tm_fail2: Term
 	defer term_free(&tm_fail2)
@@ -453,6 +464,7 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 
 @(test)
 copilot_new_tab_cross_harness_guard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	prev_state := state
 	prev_found := harness_found[.Copilot]
 	defer {
@@ -478,6 +490,7 @@ copilot_new_tab_cross_harness_guard :: proc(t: ^testing.T) {
 
 @(test)
 copilot_reload_commands_isolated :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	prev_state := state
 	defer state = prev_state
 

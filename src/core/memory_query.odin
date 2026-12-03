@@ -70,7 +70,7 @@ MEMORY_QUERY_MAX_MEMORIES :: 10_000
 MEMORY_QUERY_MAX_SNAPSHOT_BYTES :: 16 * 1024 * 1024 // 16 MiB
 MEMORY_QUERY_MAX_OUTPUT_BYTES :: 32 * 1024 // 32 KiB
 MEMORY_QUERY_MAX_OPS :: 500_000
-MEMORY_QUERY_PROGRESS_STEP :: 1_000
+MEMORY_QUERY_PROGRESS_STEP :: 100
 MEMORY_QUERY_TIMEOUT_MS :: 200
 MEMORY_QUERY_LIMIT_LENGTH :: 8192
 MEMORY_QUERY_LIMIT_COLUMN :: 32
@@ -971,8 +971,8 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scop
 			proj_lbl := mq_project_label_from_snap(eff_proj, job.project_labels[:])
 			eff_ts := sq.column_int64(st, 6)
 			date_s := eff_ts > 0 ? date_from_ns(eff_ts * 1_000_000_000) : ""
-			title_s := memory_sanitize_title(sq.column_text(st, 7))
-			ep_s := memory_sanitize_title(sq.column_text(st, 16))
+			title_s := cut_utf8(memory_sanitize_title(sq.column_text(st, 7)), MEMORY_QUERY_LIMIT_LENGTH)
+			ep_s := cut_utf8(memory_sanitize_title(sq.column_text(st, 16)), MEMORY_QUERY_LIMIT_LENGTH)
 			row_bytes := len(title_s) + len(ep_s) + 128
 			if est_bytes + row_bytes > max_bytes {
 				scope_truncated = true
@@ -1070,7 +1070,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scop
 				scope_truncated = true
 				break
 			}
-			title_s := memory_sanitize_title(sq.column_text(st, 6))
+			title_s := cut_utf8(memory_sanitize_title(sq.column_text(st, 6)), MEMORY_QUERY_LIMIT_LENGTH)
 			body_s := cut_utf8(sq.column_text(st, 10), MEMORY_QUERY_LIMIT_LENGTH)
 			row_bytes := len(title_s) + len(body_s) + 96
 			if est_bytes + row_bytes > max_bytes {
@@ -1122,7 +1122,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scop
 				scope_truncated = true
 				break
 			}
-			title_s := memory_sanitize_title(sq.column_text(st, 2))
+			title_s := cut_utf8(memory_sanitize_title(sq.column_text(st, 2)), MEMORY_QUERY_LIMIT_LENGTH)
 			body_s := cut_utf8(sq.column_text(st, 6), MEMORY_QUERY_LIMIT_LENGTH)
 			row_bytes := len(title_s) + len(body_s) + 64
 			if est_bytes + row_bytes > max_bytes {

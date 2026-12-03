@@ -1621,6 +1621,20 @@ test("review-1 item 1: malformed gateway arguments return isError instead of {},
 			{ name: "memory_write", args: {} },
 			{ name: "memory_write", args: {} },
 		]);
+
+		// Review 2: a flattened tool parameter is refused even when it is named `query` (a `search` key) or sits beside an object `arguments`.
+		calls.length = 0;
+		const [flatQuery, strayBesideObject, okObject] = await rpcOverBridge(bridge, [
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", query: "agy budget" } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", arguments: {}, path: "a.md", content: "hi" } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", arguments: { query: "inside" }, toolSummary: "ok" } } },
+		]);
+		assert.equal(flatQuery.result.isError, true);
+		assert.match(flatQuery.result.content[0].text, /Unexpected top-level keys \(query\)/);
+		assert.equal(strayBesideObject.result.isError, true);
+		assert.match(strayBesideObject.result.content[0].text, /Unexpected top-level keys \(content, path\)/);
+		assert.equal(okObject.result.isError, undefined);
+		assert.deepEqual(calls, [{ name: "memory_write", args: { query: "inside" } }]);
 	} finally {
 		await bridge.close();
 	}

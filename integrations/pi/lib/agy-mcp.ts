@@ -509,7 +509,8 @@ export interface BridgeToolPlan {
 
 const MAX_GATEWAY_SEARCH_RESULTS = 20;
 
-const GATEWAY_KNOWN_KEYS = new Set(["action", "name", "arguments", "query", "toolSummary"]);
+/** Top-level keys a gateway `call` may carry (`toolSummary` is injected by agy). `query` belongs to `search` only. */
+const GATEWAY_CALL_KEYS = new Set(["action", "name", "arguments", "toolSummary"]);
 
 const GATEWAY_PARAMETERS: Record<string, unknown> = {
 	type: "object",
@@ -928,9 +929,15 @@ export async function createPiToolBridge(
 			if (target === BRIDGE_GATEWAY_TOOL || !allByName.has(target)) {
 				return { content: [{ type: "text", text: formatUnknownToolError(target, allCallableNames) }], isError: true };
 			}
-			const strayKeys = Object.keys(args).filter((k) => !GATEWAY_KNOWN_KEYS.has(k)).sort(cmpName);
+			const strayKeys = Object.keys(args).filter((k) => !GATEWAY_CALL_KEYS.has(k)).sort(cmpName);
 			const expectedShape = `{"action":"call","name":"${target}","arguments":{...}}`;
-			const strayNote = strayKeys.length ? ` Unexpected top-level keys: ${strayKeys.join(", ")}.` : "";
+			// A tool parameter placed beside `arguments` would be dropped silently: refuse instead, whatever `arguments` holds.
+			if (strayKeys.length > 0) {
+				return {
+					content: [{ type: "text", text: `Unexpected top-level keys (${strayKeys.join(", ")}) in ${BRIDGE_GATEWAY_TOOL} call for "${target}". Pass tool parameters inside "arguments": ${expectedShape}.` }],
+					isError: true,
+				};
+			}
 			const rawArgs = args.arguments;
 			let toolArgs: Record<string, unknown>;
 			if (isRecord(rawArgs)) {
@@ -941,28 +948,22 @@ export async function createPiToolBridge(
 					parsed = JSON.parse(rawArgs);
 				} catch {
 					return {
-						content: [{ type: "text", text: `Invalid "arguments" string for "${target}" (must parse to a JSON object). Expected ${expectedShape}.${strayNote}` }],
+						content: [{ type: "text", text: `Invalid "arguments" string for "${target}" (must parse to a JSON object). Expected ${expectedShape}.` }],
 						isError: true,
 					};
 				}
 				if (!isRecord(parsed)) {
 					return {
-						content: [{ type: "text", text: `Invalid "arguments" for "${target}" (parsed JSON must be an object). Expected ${expectedShape}.${strayNote}` }],
+						content: [{ type: "text", text: `Invalid "arguments" for "${target}" (parsed JSON must be an object). Expected ${expectedShape}.` }],
 						isError: true,
 					};
 				}
 				toolArgs = parsed;
 			} else if (rawArgs === undefined) {
-				if (strayKeys.length > 0) {
-					return {
-						content: [{ type: "text", text: `Unexpected top-level keys (${strayKeys.join(", ")}) in ${BRIDGE_GATEWAY_TOOL} call for "${target}". Pass tool parameters inside "arguments": ${expectedShape}.` }],
-						isError: true,
-					};
-				}
 				toolArgs = {};
 			} else {
 				return {
-					content: [{ type: "text", text: `Invalid "arguments" for "${target}" (must be an object). Expected ${expectedShape}.${strayNote}` }],
+					content: [{ type: "text", text: `Invalid "arguments" for "${target}" (must be an object). Expected ${expectedShape}.` }],
 					isError: true,
 				};
 			}

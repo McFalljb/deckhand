@@ -1078,7 +1078,7 @@ memory_index_round2_review_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r_upem_open.data, "[REDACTED PRIVATE KEY]"))
 
 	// Verify (7): schema version bumped to 8 (isolated tool_fts alongside curated_fts + transcript_fts)
-	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "8")
+	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "9")
 }
 
 @(test)

@@ -23,8 +23,8 @@ MEMORY_USAGE :: `Usage:
   deckhand memory query <sql> [--session SESSION_ID] [--limit N] [--project-id ID] [--account NAME] [--all-accounts]
   deckhand memory describe [--project-id ID] [--account NAME] [--all-accounts]
   deckhand memory rebuild [--full]
-  deckhand memory write --op add|update|supersede|archive [--tier loaded|recall] [--target user|memory|recall] [--id ID] [--version N] [--kind fact|preference|lesson|project] [--source SRC] [--project PROJ] [--why WHY] [--locked] [--unlock] [text...]
-  deckhand memory remember [--target user|memory|recall] [--why WHY] <text...>
+  deckhand memory write --op add|update|supersede|archive [--tier loaded|recall] [--target user|memory|recall] [--id ID] [--version N] [--kind fact|preference|lesson|project] [--source SRC] [--project PROJ] [--refs REFS] [--why WHY] [--locked] [--unlock] [text...]
+  deckhand memory remember [--target user|memory|recall] [--refs REFS] [--why WHY] <text...>
   deckhand memory loaded [--project-id ID]`
 
 parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
@@ -249,7 +249,7 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 
 	case "write":
 		name = "memory write"
-		f, ferr := parse_flags(rest, {"op", "tier", "target", "id", "version", "kind", "source", "project", "why"}, {"locked", "unlock"})
+		f, ferr := parse_flags(rest, {"op", "tier", "target", "id", "version", "kind", "source", "project", "refs", "why"}, {"locked", "unlock"})
 		if ferr != "" do return name, "", ferr
 		op := strings.trim_space(f.vals["op"])
 		if op == "" do op = "add"
@@ -302,6 +302,11 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 		if s, ok := f.vals["project"]; ok {
 			if strings.trim_space(s) != "" do jw_str(&w, "project", strings.trim_space(s))
 		}
+		if s, ok := f.vals["refs"]; ok {
+			r := strings.trim_space(s)
+			if r == "" do return name, "", "--refs cannot be empty"
+			jw_str(&w, "refs", r)
+		}
 		if s, ok := f.vals["why"]; ok {
 			if strings.trim_space(s) != "" do jw_str(&w, "why", strings.trim_space(s))
 		}
@@ -311,16 +316,21 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 
 	case "remember":
 		name = "memory remember"
-		f, ferr := parse_flags(rest, {"target", "why"}, nil)
+		f, ferr := parse_flags(rest, {"target", "refs", "why"}, nil)
 		if ferr != "" do return name, "", ferr
 		text := strings.trim_space(strings.join(f.pos[:], " "))
-		if text == "" do return name, "", "TEXT is required: `deckhand memory remember [--target user|memory|recall] [--why WHY] <text>`"
+		if text == "" do return name, "", "TEXT is required: `deckhand memory remember [--target user|memory|recall] [--refs REFS] [--why WHY] <text>`"
 		jw_str(&w, "type", "remember")
 		jw_str(&w, "text", text)
 		if s, ok := f.vals["target"]; ok {
 			t := strings.trim_space(s)
 			if t != "user" && t != "memory" && t != "recall" do return name, "", "--target must be user, memory, or recall"
 			jw_str(&w, "target", t)
+		}
+		if s, ok := f.vals["refs"]; ok {
+			r := strings.trim_space(s)
+			if r == "" do return name, "", "--refs cannot be empty"
+			jw_str(&w, "refs", r)
 		}
 		if s, ok := f.vals["why"]; ok {
 			if strings.trim_space(s) != "" do jw_str(&w, "why", strings.trim_space(s))

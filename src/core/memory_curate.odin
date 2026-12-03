@@ -103,23 +103,24 @@ memory_curate_apply :: proc(c: Memory_Curate, caller: Caller) -> (Result, bool) 
 	case "lock", "unlock":
 		want_locked := op == "lock"
 		updated := loc.entry
+		cap_chars := memory_cap_for_target(loc.target)
+		ref_ovh := memory_ref_overhead_for_target(loc.target)
+		cur_chars := cap_chars > 0 ? memory_budget_runes(loc.raw, ref_ovh) : utf8.rune_count_in_string(loc.raw)
 		if updated.locked == want_locked {
 			return memory_curate_ok_result(
 				op, updated.id, updated.version, loc.tier, loc.target, loc.rel,
-				updated.locked, false, false, utf8.rune_count_in_string(loc.raw), 0,
+				updated.locked, false, false, cur_chars, 0,
 			), false
 		}
 		updated.locked = want_locked
 		updated.version += 1
-		// Strictly preserve exact text, kind, project, and source (src: provenance).
+		// Strictly preserve exact text, kind, project, refs, and source (src: provenance).
 
 		new_line := memory_format_entry(updated)
 		loc_ix := memory_batch_seed_loc(&batch, loc)
 		next := memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, new_line)
 
-		cap_chars := memory_cap_for_target(loc.target)
-		cur_chars := utf8.rune_count_in_string(loc.raw)
-		next_chars := utf8.rune_count_in_string(next)
+		next_chars := cap_chars > 0 ? memory_budget_runes(next, ref_ovh) : utf8.rune_count_in_string(next)
 		if cap_chars > 0 && next_chars > cap_chars && next_chars > cur_chars {
 			over_by := next_chars - cap_chars
 			return Result{
@@ -177,9 +178,10 @@ memory_curate_apply :: proc(c: Memory_Curate, caller: Caller) -> (Result, bool) 
 			weekly_learned_remove_mem_id(loc.entry.id)
 		}
 
+		shrunk_chars := loc.tier == "loaded" ? memory_budget_runes(shrunk, memory_ref_overhead_for_target(loc.target)) : utf8.rune_count_in_string(shrunk)
 		return memory_curate_ok_result(
 			op, loc.entry.id, loc.entry.version, loc.tier, loc.target, loc.rel,
-			false, true, did_forget, utf8.rune_count_in_string(shrunk), cid,
+			false, true, did_forget, shrunk_chars, cid,
 		), false
 
 	case "move":
@@ -199,7 +201,11 @@ memory_curate_apply :: proc(c: Memory_Curate, caller: Caller) -> (Result, bool) 
 
 		updated := loc.entry
 		updated.version += 1
-		// Keep same id, source (src:), project, kind, locked, and text.
+		// Keep same id, source (src:), project, kind, locked, refs (trimmed to Loaded cap when moving to Loaded), and text.
+		dest_ref_cap := memory_refs_cap_for_target(to_req)
+		if len(updated.refs) > dest_ref_cap {
+			updated.refs = updated.refs[:dest_ref_cap]
+		}
 		new_line := memory_format_entry(updated)
 
 		dest_abs, dest_rel, dest_tier := memory_target_path(mem_dir, to_req, updated.kind)
@@ -207,10 +213,11 @@ memory_curate_apply :: proc(c: Memory_Curate, caller: Caller) -> (Result, bool) 
 		dest_ix, derr2 := memory_batch_load(&batch, dest_rel, dest_abs)
 		if derr2 != "" do return fail(derr2), false
 
-		cur_chars := utf8.rune_count_in_string(batch.files[dest_ix].prev_raw)
-		dest_next := memory_join_with_edit(batch.files[dest_ix].lines[:], -1, new_line)
-		next_chars := utf8.rune_count_in_string(dest_next)
 		cap_chars := memory_cap_for_target(to_req)
+		dest_ref_ovh := memory_ref_overhead_for_target(to_req)
+		cur_chars := cap_chars > 0 ? memory_budget_runes(batch.files[dest_ix].prev_raw, dest_ref_ovh) : utf8.rune_count_in_string(batch.files[dest_ix].prev_raw)
+		dest_next := memory_join_with_edit(batch.files[dest_ix].lines[:], -1, new_line)
+		next_chars := cap_chars > 0 ? memory_budget_runes(dest_next, dest_ref_ovh) : utf8.rune_count_in_string(dest_next)
 
 		// Honest capacity refusal: NEVER silently reroute to Recall; leave BOTH files untouched.
 		if cap_chars > 0 && next_chars > cap_chars {

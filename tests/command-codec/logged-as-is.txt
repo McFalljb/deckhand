@@ -165,6 +165,7 @@ Memory_Write.id
 Memory_Write.kind
 Memory_Write.op
 Memory_Write.project
+Memory_Write.refs
 Memory_Write.source
 Memory_Write.target
 Memory_Write.tier
@@ -246,6 +247,7 @@ Proposal_Approve.target
 Proposal_Dismiss.id
 Rejection_Restore.id
 Reload_Watch.version
+Remember.refs
 Remember.target
 Remove_Antigravity_Account.account
 Remove_Claude_Account.account

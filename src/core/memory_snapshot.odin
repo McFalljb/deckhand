@@ -79,12 +79,13 @@ Memory_Snapshot_Entry :: struct {
 	kind:       string, // "fact" | "preference" | "lesson" | "project"
 	source:     string, // src: provenance
 	project:    string,
+	refs:       []string,
 	locked:     bool,
 	archived:   bool,
 	date:       string, // YYYY-MM-DD (UTC, from file mtime)
 	preview:    string, // redacted preview <= 240 bytes
 	text:       string, // redacted full text <= MEMORY_ENTRY_TEXT_MAX bytes
-	line_chars: int,    // exact rune contribution of that line (+ '\n') in the file
+	line_chars: int,    // exact L0 budget rune contribution of that line (+ '\n', excluding refs:...)
 }
 
 Memory_Capacities :: struct {
@@ -229,13 +230,14 @@ memory_slot_reset_arena :: proc(slot: ^Memory_Snapshot_Slot) -> runtime.Allocato
 @(private = "file")
 memory_snapshot_parse_slot :: proc(slot: ^Memory_Snapshot_Slot, slot_idx: int, raw: string, sig: Memory_File_Sig) {
 	ca := memory_slot_reset_arena(slot)
+	def := MEMORY_SLOT_DEFS[slot_idx]
 	slot.sig = sig
-	slot.chars = utf8.rune_count_in_string(raw)
+	slot.chars = def.tier == "loaded" ? memory_budget_runes(raw, memory_ref_overhead_for_target(def.target)) : utf8.rune_count_in_string(raw)
 	slot.entries = make([dynamic]Memory_Snapshot_Entry, 0, 16, ca)
 	if raw == "" do return
 
-	def := MEMORY_SLOT_DEFS[slot_idx]
 	date_s := memory_date_from_mtime(sig.mtime_sec, ca)
+	ref_cap := memory_refs_cap_for_tier(def.tier)
 
 	// Fast single-pass line scan without allocating a full []string slice for all lines.
 	pos := 0
@@ -254,7 +256,7 @@ memory_snapshot_parse_slot :: proc(slot: ^Memory_Snapshot_Slot, slot_idx: int, r
 		pos = end < n ? end + 1 : n
 
 		if len(line) < 10 do continue
-		e, ok := memory_parse_entry_line(line)
+		e, ok := memory_parse_entry_line(line, ref_cap)
 		if !ok do continue
 
 		redacted := memory_redact(e.text)
@@ -262,8 +264,18 @@ memory_snapshot_parse_slot :: proc(slot: ^Memory_Snapshot_Slot, slot_idx: int, r
 		prev_txt := cut_utf8(full_txt, MEMORY_PREVIEW_MAX_BYTES)
 		next_v := e
 		next_v.version += 1
+		next_v.refs = nil // refs:... metadata incurs zero L0 budget tax
 		formatted_next := memory_format_entry(next_v, context.temp_allocator)
-		line_chars := utf8.rune_count_in_string(formatted_next) + 1 // exact formatted line at v+1 + '\n' contribution
+		line_chars := utf8.rune_count_in_string(formatted_next) + 1 // exact L0 budget line at v+1 + '\n' contribution
+
+		refs_copy: []string
+		if len(e.refs) > 0 {
+			rc := make([]string, len(e.refs), ca)
+			for r, ri in e.refs {
+				rc[ri] = strings.clone(r, ca)
+			}
+			refs_copy = rc
+		}
 
 		append(&slot.entries, Memory_Snapshot_Entry{
 			id         = strings.clone(e.id, ca),
@@ -275,6 +287,7 @@ memory_snapshot_parse_slot :: proc(slot: ^Memory_Snapshot_Slot, slot_idx: int, r
 			kind       = strings.clone(e.kind, ca),
 			source     = strings.clone(e.source, ca),
 			project    = strings.clone(e.project, ca),
+			refs       = refs_copy,
 			locked     = e.locked,
 			archived   = false,
 			date       = date_s,
@@ -422,6 +435,14 @@ memory_list_format_item :: proc(b: ^strings.Builder, e: Memory_Snapshot_Entry) {
 	strings.write_string(b, `,"kind":`); json_quote(b, e.kind)
 	strings.write_string(b, `,"source":`); json_quote(b, e.source)
 	strings.write_string(b, `,"project":`); json_quote(b, e.project)
+	if len(e.refs) > 0 {
+		strings.write_string(b, `,"refs":[`)
+		for r, ri in e.refs {
+			if ri > 0 do strings.write_byte(b, ',')
+			json_quote(b, r)
+		}
+		strings.write_byte(b, ']')
+	}
 	fmt.sbprintf(b, `,"locked":%v,"archived":%v`, e.locked, e.archived)
 	strings.write_string(b, `,"date":`); json_quote(b, e.date)
 	strings.write_string(b, `,"file":`); json_quote(b, e.file)

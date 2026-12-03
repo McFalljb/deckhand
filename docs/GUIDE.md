@@ -2450,7 +2450,13 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `<notes root>/prompts/curator.md`) summarizes 7d & 30d North Star metrics (`session_stats`
   error/retry streaks, interrupts per session, and weekly recall/skill exposures from
   `<data_dir>/metrics/memory-exposures.jsonl`, also exposed in `atlas_overview`'s `north_star`
-  object), 7-day undo rates, papercut clusters, drift warnings, rule pruning candidates, 14d stale
+  object), short-window 7d & 30d search health telemetry (`search_health` from
+  `<data_dir>/memory-metrics.jsonl`: search count, zero-hit rate, open count / search-to-open
+  ratio, and p95 latency), exposure-driven Promote-to-L0 candidates (`promote_to_l0`, surfacing
+  Recall entries with `>= 3` exposures or `memory_open` opens across `>= 2` distinct days over the
+  last 60 days — never auto-promoted without your approval), Loaded capacity health (`loaded_health`,
+  reporting `USER.md` and `MEMORY.md` utilization excluding verifiable `refs:...` citations from
+  the L0 budget and listing oldest unlocked entries for review when `>= 75%` full), 7-day undo rates, papercut clusters, drift warnings, rule pruning candidates, 14d stale
   / 30d archival of unused agent skills & mods, holdout outcome attribution & auto-quarantine
   (`quarantine`, joining 60-day exposed vs. deterministic ~15% holdout session hashes against
   `session_stats` with strict statistical guardrails — `>= 20` exposed sessions, `>= 8` holdout

@@ -1578,3 +1578,78 @@ test("memory extension: memory_query + memory_describe tools, data fencing, BROW
 		assert.equal(qcmd.limit, 20);
 	});
 });
+
+test("memory extension: memory_write and remember forward optional refs to core", async () => {
+	const mod = await import(`../extensions/memory/index.ts?${Math.random()}`);
+	const tools = new Map<string, any>();
+	const hooks = new Map<string, any>();
+	const handlers = new Map<string, ((p: any) => void)[]>();
+	const sentCmds: any[] = [];
+	const pi = {
+		events: {
+			on: (ev: string, fn: (p: any) => void) => {
+				const arr = handlers.get(ev) ?? [];
+				arr.push(fn);
+				handlers.set(ev, arr);
+				return () => {
+					const cur = handlers.get(ev);
+					if (cur) handlers.set(ev, cur.filter((x) => x !== fn));
+				};
+			},
+			emit: (ev: string, p: any) => {
+				for (const fn of [...(handlers.get(ev) ?? [])]) fn(p);
+			},
+		},
+		registerTool: (t: any) => tools.set(t.name, t),
+		on: (ev: string, fn: any) => hooks.set(ev, fn),
+		getAllTools: () => [...tools.keys()].map((name) => ({ name })),
+	};
+
+	await withEnv({ PI_KIT_NOTES_DIR: mkVault() }, async () => {
+		mod.default(pi);
+		pi.events.emit(CONTROL_READY, true);
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			sentCmds.push(req.command);
+			if (req.command.type === "memory_write" || req.command.type === "remember") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							id: "mem_9a8b7c6d",
+							version: 1,
+							tier: "loaded",
+							target: "memory",
+							file: "MEMORY.md",
+							routed_to_recall: false,
+							archived: false,
+							forgotten: false,
+							chars: 80,
+							change_id: 1,
+						},
+					},
+				});
+			}
+		});
+
+		await hooks.get("session_start")({}, {});
+		await tools.get("memory_write").execute("1", {
+			op: "add",
+			target: "memory",
+			kind: "fact",
+			text: "SQLite index uses contentless transcript_fts.",
+			refs: "sess_a1b2c3d4e5f60708#42@9f3a1c",
+		});
+		const mwCmd = sentCmds.find((c) => c.type === "memory_write");
+		assert.ok(mwCmd, "memory_write command sent");
+		assert.equal(mwCmd.refs, "sess_a1b2c3d4e5f60708#42@9f3a1c");
+
+		await tools.get("remember").execute("2", {
+			text: "Prefer ripgrep over grep.",
+			target: "user",
+			refs: "sess_a1b2c3d4e5f60708#5-7",
+		});
+		const remCmd = sentCmds.find((c) => c.type === "remember");
+		assert.ok(remCmd, "remember command sent");
+		assert.equal(remCmd.refs, "sess_a1b2c3d4e5f60708#5-7");
+	});
+});

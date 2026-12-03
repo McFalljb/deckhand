@@ -13,7 +13,10 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { agyEnv } from "../lib/acp.ts";
 import {
+	BRIDGE_EAGER_BUDGET_BYTES,
+	BRIDGE_GATEWAY_TOOL,
 	BRIDGE_MCP_SERVER,
+	BRIDGE_PRIORITY_TOOLS,
 	createPiToolBridge,
 	DEFERRED_PROXY_TOOL,
 	extractPiSystemPrompt,
@@ -22,6 +25,9 @@ import {
 	extractTrailingToolResults,
 	flattenSchema,
 	isBridgeMcpCall,
+	measureToolBytes,
+	measureWireToolBytes,
+	planBridgeTools,
 	type PiToolDef,
 } from "../lib/agy-mcp.ts";
 import { createAntigravity, planTurn, usageOf } from "../lib/antigravity.ts";
@@ -139,13 +145,17 @@ test("extractPiSystemPrompt: forwards skills, addendum and custom sections, drop
 	assert.match(text, /Always write concise tests\./);
 	assert.match(text, /Custom extension guidance\./);
 	assert.match(text, /deckhand-pi/);
+	assert.match(text, /deckhand_tool/);
+	assert.match(text, /prefer these Deckhand\/pi MCP tools over overlapping built-in tools/);
 });
 
 test("isBridgeMcpCall: matches our deckhand-pi server by ServerName/ToolName and prefixed names, ignores foreign MCP servers", () => {
-	const bridge = { server: BRIDGE_MCP_SERVER, hasTool: (n: string) => n === "desk_show" || n === "browser_tabs" };
+	const bridge = { server: BRIDGE_MCP_SERVER, hasTool: (n: string) => n === "desk_show" || n === "browser_tabs" || n === BRIDGE_GATEWAY_TOOL };
 	assert.equal(isBridgeMcpCall({ kind: "other", rawInput: { ServerName: "deckhand-pi", ToolName: "desk_show" } }, bridge), "desk_show");
 	assert.equal(isBridgeMcpCall({ kind: "other", title: "mcp__deckhand-pi__browser_tabs" }, bridge), "browser_tabs");
 	assert.equal(isBridgeMcpCall({ kind: "other", title: "MCP Tool desk_show?" }, bridge), "desk_show");
+	assert.equal(isBridgeMcpCall({ kind: "other", title: "mcp_deckhand-pi_deckhand_tool", rawInput: { action: "call", name: "memory_write", arguments: {} } }, bridge), BRIDGE_GATEWAY_TOOL);
+	assert.equal(isBridgeMcpCall({ kind: "other", rawInput: { ServerName: "deckhand-pi", ToolName: "deckhand_tool", Arguments: { action: "describe", name: "memory_write" } } }, bridge), BRIDGE_GATEWAY_TOOL);
 	assert.equal(isBridgeMcpCall({ kind: "other", rawInput: { ServerName: "ops", ToolName: "deploy" } }, bridge), undefined);
 	assert.equal(isBridgeMcpCall({ kind: "execute", rawInput: { CommandLine: "desk_show" }, title: "desk_show" }, bridge), undefined);
 });
@@ -184,7 +194,7 @@ test("end-to-end: bridged pi tools run through pi (stopReason toolUse -> toolRes
 		assert.match(snew.params._meta?.antigravity?.systemPrompt?.append ?? "", /deckhand-desk/);
 		const conn = entries.find((m) => m.mcpConnected === BRIDGE_MCP_SERVER);
 		assert.ok(conn, "fake-agy connected to real agy-mcp-stdio.mjs");
-		assert.deepEqual(conn.tools, ["desk_show", "browser_tabs", "browser_screenshot", "desk_state", "bash_bg", "todo"]);
+		assert.deepEqual(conn.tools, ["bash_bg", "browser_screenshot", "browser_tabs", "desk_show", "desk_state", "todo"]);
 
 		// Pi executes desk_show and delivers toolResult on the next streamSimple
 		msgs.push(leg1.msg, toolResult(calls1[0].id, "desk_show", [{ type: "text", text: "Shown README.md in tab t1" }]));
@@ -698,7 +708,7 @@ test("review regressions: hiddenDeclarations respected, proxy-active guard enfor
 		await bridge.close();
 	}
 
-	// 3. Deferred cap overflow emits a one-time thinking note (never stderr) and skips repeating on turn 2.
+	// 3. >32 deferred tools are all bridged without dropping or emitting a cap warning (the planner + gateway handle budget overflow).
 	const capCwd = mkdtempSync(path.join(TMP_ROOT, "cap-"));
 	const capLog = path.join(TMP_ROOT, `log-${seq++}.jsonl`);
 	const manyDeferred = Array.from({ length: 34 }, (_, i) => ({ name: `def_${String(i).padStart(2, "0")}`, description: "d" }));
@@ -711,16 +721,19 @@ test("review regressions: hiddenDeclarations respected, proxy-active guard enfor
 		getExtraPiTools: () => ({ deferred: manyDeferred }),
 	});
 	try {
-		const m1 = [user("cap turn 1")];
-		const r1 = await drive(capAg.provider.streamSimple(MODEL, { messages: m1 }, { sessionId: "pi-cap" }));
-		assert.equal(r1.msg.stopReason, "stop");
-		const thinking1 = r1.msg.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
-		assert.match(thinking1, /deferred tool bridge cap \(32\) reached; omitted: def_32, def_33/);
+		const m1 = [user('mcp-call: def_33 {"ok":true}')];
+		const leg1 = await drive(capAg.provider.streamSimple(MODEL, { messages: m1 }, { sessionId: "pi-cap" }));
+		assert.equal(leg1.msg.stopReason, "toolUse", leg1.msg.errorMessage);
+		const thinking1 = leg1.msg.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
+		assert.doesNotMatch(thinking1, /deferred tool bridge cap/);
+		const calls = toolCallsOf(leg1.msg);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].name, DEFERRED_PROXY_TOOL);
+		assert.deepEqual(calls[0].arguments, { name: "def_33", arguments: { ok: true } });
 
-		const r2 = await drive(capAg.provider.streamSimple(MODEL, { messages: [...m1, r1.msg, user("cap turn 2")] }, { sessionId: "pi-cap" }));
-		assert.equal(r2.msg.stopReason, "stop");
-		const thinking2 = r2.msg.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
-		assert.doesNotMatch(thinking2, /deferred tool bridge cap/);
+		const leg2 = await drive(capAg.provider.streamSimple(MODEL, { messages: [...m1, leg1.msg, toolResult(calls[0].id, DEFERRED_PROXY_TOOL, "ran-33")] }, { sessionId: "pi-cap" }));
+		assert.equal(leg2.msg.stopReason, "stop", leg2.msg.errorMessage);
+		assert.equal(textOf(leg2.msg), "mcp-results: def_33:ran-33");
 	} finally {
 		await capAg.closeAll();
 	}
@@ -1071,4 +1084,489 @@ test("extractPiSystemPrompt: preserves ATLAS.md addendum when a flattened plain 
 	// Trivial stubs stay dropped.
 	assert.equal(extractPiSystemPromptSections({ systemPrompt: "You are pi." }), undefined);
 	assert.equal(extractPiSystemPromptSections({ systemPrompt: "You are an expert coding assistant operating inside pi." }), undefined);
+});
+
+const FIXTURE_SIZES_PATH = path.join(path.dirname(new URL(import.meta.url).pathname), "fixtures", "agy-tool-sizes.json");
+const FIXTURE_SIZES: Record<string, number> = JSON.parse(readFileSync(FIXTURE_SIZES_PATH, "utf8"));
+
+function syntheticTool(name: string, targetBytes: number): PiToolDef {
+	const parameters = { type: "object", properties: {} };
+	const baseLen = Buffer.byteLength(JSON.stringify({ name, description: "", parameters }), "utf8");
+	const padLen = targetBytes - baseLen;
+	assert.ok(padLen >= 0, `targetBytes ${targetBytes} too small for ${name} (base ${baseLen})`);
+	const prefix = `Tool ${name}. `;
+	const description = padLen <= prefix.length ? "x".repeat(padLen) : `${prefix}${"x".repeat(padLen - prefix.length)}`;
+	return { name, description, parameters };
+}
+
+function buildFixtureTools(): PiToolDef[] {
+	return Object.entries(FIXTURE_SIZES).map(([name, bytes]) => syntheticTool(name, bytes));
+}
+
+async function rpcOverBridge(bridge: Awaited<ReturnType<typeof createPiToolBridge>>, requests: { method: string; params?: any }[]) {
+	const cfg = JSON.parse(readFileSync(bridge.mcpServerSpec.args[1], "utf8"));
+	const sock = net.createConnection({ host: "127.0.0.1", port: cfg.port });
+	sock.setEncoding("utf8");
+	const responses: any[] = [];
+	try {
+		await new Promise<void>((resolve, reject) => {
+			sock.once("connect", resolve);
+			sock.once("error", reject);
+		});
+		sock.write(`${JSON.stringify({ auth: cfg.token })}\n`);
+		let buf = "";
+		let nextId = 1;
+		for (const req of requests) {
+			const id = nextId++;
+			const reply = new Promise<any>((resolve, reject) => {
+				const onData = (chunk: string) => {
+					buf += chunk;
+					for (;;) {
+						const nl = buf.indexOf("\n");
+						if (nl < 0) break;
+						const line = buf.slice(0, nl).trim();
+						buf = buf.slice(nl + 1);
+						if (!line) continue;
+						const parsed = JSON.parse(line);
+						if (parsed.id === id) {
+							sock.off("data", onData);
+							resolve(parsed);
+							return;
+						}
+					}
+				};
+				sock.on("data", onData);
+				setTimeout(() => (sock.off("data", onData), reject(new Error(`timeout waiting for ${req.method}`))), 2000).unref?.();
+			});
+			sock.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: req.method, params: req.params ?? {} })}\n`);
+			responses.push(await reply);
+		}
+		return responses;
+	} finally {
+		sock.destroy();
+	}
+}
+
+test("regression: 86-tool fixture fits within agy eager budget and keeps core tools direct + gateway for the rest", async () => {
+	const tools = buildFixtureTools();
+	assert.equal(tools.length, 86);
+	const plan = planBridgeTools(tools);
+	assert.ok(plan.totalInputBytes > BRIDGE_EAGER_BUDGET_BYTES, "fixture must overflow budget before planning");
+	assert.ok(plan.directBytes <= BRIDGE_EAGER_BUDGET_BYTES, `plan.directBytes (${plan.directBytes}) exceeds budget`);
+	assert.ok(plan.gateway, "gateway tool must be planned when tools overflow budget");
+
+	const directNames = new Set(plan.direct.map((t) => t.name));
+	const gatewayOnlyNames = new Set(plan.gatewayOnly.map((t) => t.name));
+	assert.equal(directNames.size + gatewayOnlyNames.size, tools.length, "every input tool is either direct or gateway-only");
+
+	// Core high-priority tools are always direct
+	assert.ok(directNames.has("subagent"), "subagent must be direct");
+	assert.ok(directNames.has("todo"), "todo must be direct");
+	assert.ok(directNames.has("ask_user"), "ask_user must be direct");
+
+	// Every priority tool in the fixture is direct unless it genuinely cannot fit in the remaining headroom
+	const priorityInFixture = BRIDGE_PRIORITY_TOOLS.filter((name) => name in FIXTURE_SIZES);
+	const skippedPriority = priorityInFixture.filter((name) => !directNames.has(name));
+	assert.deepEqual(skippedPriority, ["intercom"], "only intercom (4877 B) genuinely cannot fit after the first 20 priority tools + gateway");
+	for (const name of skippedPriority) {
+		assert.ok(gatewayOnlyNames.has(name), `skipped priority tool ${name} must still be in gatewayOnly`);
+	}
+
+	// Verify over the real TCP socket protocol
+	const calls: { name: string; args: Record<string, unknown> }[] = [];
+	const bridge = await createPiToolBridge(tools, async (name, args) => {
+		calls.push({ name, args });
+		return { content: [{ type: "text", text: `ran:${name}:${JSON.stringify(args)}` }] };
+	});
+	try {
+		const [listed] = await rpcOverBridge(bridge, [{ method: "tools/list" }]);
+		const wireTools: any[] = listed.result.tools;
+		const totalWireBytes = wireTools.reduce((sum, t) => sum + measureWireToolBytes(t), 0);
+		assert.equal(totalWireBytes, plan.directBytes);
+		assert.ok(
+			totalWireBytes <= BRIDGE_EAGER_BUDGET_BYTES,
+			`wire tools/list total bytes (${totalWireBytes}) must stay within ${BRIDGE_EAGER_BUDGET_BYTES}-byte eager budget`,
+		);
+		const wireNames = new Set(wireTools.map((t) => t.name));
+		assert.ok(wireNames.has("subagent"), "subagent must be direct on wire");
+		assert.ok(wireNames.has("todo"), "todo must be direct on wire");
+		assert.ok(wireNames.has("ask_user"), "ask_user must be direct on wire");
+		assert.ok(wireNames.has(BRIDGE_GATEWAY_TOOL), "deckhand_tool gateway must be present on wire");
+
+		const gwWire = wireTools.find((t) => t.name === BRIDGE_GATEWAY_TOOL);
+		assert.ok(gwWire);
+		assert.match(gwWire.description, /callable only through this tool/i);
+		const sortedGatewayNames = [...gatewayOnlyNames].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+		assert.ok(
+			gwWire.description.includes(sortedGatewayNames.join(", ")),
+			"gateway description must include all gateway-only tool names, sorted and comma-separated",
+		);
+
+		// Every non-direct tool is callable via deckhand_tool(action: "call")
+		const sampleGatewayCalls = sortedGatewayNames.map((name) => ({
+			method: "tools/call",
+			params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name, arguments: { k: name } } },
+		}));
+		const callReplies = await rpcOverBridge(bridge, sampleGatewayCalls);
+		assert.equal(callReplies.length, sortedGatewayNames.length);
+		for (let i = 0; i < sortedGatewayNames.length; i++) {
+			const name = sortedGatewayNames[i];
+			assert.equal(callReplies[i].result.isError, undefined, `gateway call for ${name} must succeed`);
+			assert.equal(callReplies[i].result.content[0].text, `ran:${name}:{"k":"${name}"}`);
+		}
+		assert.equal(calls.length, sortedGatewayNames.length);
+	} finally {
+		await bridge.close();
+	}
+});
+
+test("planBridgeTools: small tool set is all-direct with no deckhand_tool gateway", () => {
+	const small: PiToolDef[] = [
+		{ name: "todo", description: "Manage todos", parameters: { type: "object", properties: {} } },
+		{ name: "desk_show", description: "Show a file", parameters: { type: "object", properties: { path: { type: "string" } } } },
+		{ name: "browser_tabs", description: "List tabs", parameters: { type: "object", properties: {} } },
+	];
+	const plan = planBridgeTools(small);
+	assert.equal(plan.gateway, undefined);
+	assert.deepEqual(plan.gatewayOnly, []);
+	assert.deepEqual(plan.direct.map((t) => t.name), ["browser_tabs", "desk_show", "todo"]);
+	assert.deepEqual(plan.wireTools.map((t) => t.name), ["browser_tabs", "desk_show", "todo"]);
+	assert.equal(plan.wireTools.some((t) => t.name === BRIDGE_GATEWAY_TOOL), false);
+	assert.equal(plan.directBytes, small.reduce((s, t) => s + measureToolBytes(t), 0));
+});
+
+test("planBridgeTools: deterministic and independent of input order for both small and overflowing tool sets", () => {
+	const small: PiToolDef[] = [
+		{ name: "z_tool", description: "Z" },
+		{ name: "a_tool", description: "A" },
+		{ name: "m_tool", description: "M" },
+	];
+	assert.deepEqual(planBridgeTools(small), planBridgeTools([...small].reverse()));
+
+	const fixture = buildFixtureTools();
+	const baseline = planBridgeTools(fixture);
+	const reversed = planBridgeTools([...fixture].reverse());
+	assert.deepEqual(reversed, baseline);
+
+	// Deterministic pseudo-random shuffle (LCG)
+	const shuffled = [...fixture];
+	let seed = 0x5eed1234;
+	for (let i = shuffled.length - 1; i > 0; i--) {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		const j = seed % (i + 1);
+		[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+	}
+	assert.deepEqual(planBridgeTools(shuffled), baseline);
+});
+
+test("gateway protocol over TCP: search, describe, call (with images, direct tools, lenient direct call, and unknown-name close matches)", async () => {
+	const bigDesc = (lead: string, extra = 400) => `${lead} ${"a".repeat(extra)}`;
+	const tools: PiToolDef[] = [
+		{ name: "subagent", description: "Run subagents.", parameters: { type: "object", properties: { task: { type: "string" } }, required: ["task"] } },
+		{ name: "todo", description: "Track tasks.", parameters: { type: "object", properties: { action: { type: "string" } } } },
+		// Overflowing non-priority tools so gateway is active under a small custom budget
+		{ name: "browser_screenshot", description: bigDesc("Capture a screenshot of a browser tab. Second sentence omitted in search summary.", 500), parameters: { type: "object", properties: { tab: { type: "string" } }, required: ["tab"] } },
+		{ name: "memory_write", description: bigDesc("Write durable memory notes to disk without a short first sentence and lots of trailing detail", 600), parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] } },
+		// 25 matching tools to verify bounded search output
+		...Array.from({ length: 25 }, (_, i) => ({
+			name: `widget_op_${String(i).padStart(2, "0")}`,
+			description: bigDesc(`Perform widget operation ${i}. Extra details here.`, 200),
+			parameters: { type: "object", properties: { id: { type: "number" } } },
+		})),
+	];
+
+	const received: { name: string; args: Record<string, unknown> }[] = [];
+	const bridge = await createPiToolBridge(
+		tools,
+		async (name, args) => {
+			received.push({ name, args });
+			if (name === "browser_screenshot") {
+				return {
+					content: [
+						{ type: "text", text: `shot:${args.tab}` },
+						{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+					],
+				};
+			}
+			return { content: [{ type: "text", text: `ok:${name}:${JSON.stringify(args)}` }] };
+		},
+		{ budgetBytes: 2_500 },
+	);
+
+	try {
+		assert.equal(bridge.hasTool("subagent"), true);
+		assert.equal(bridge.hasTool("memory_write"), true, "hasTool true for gateway-only tools");
+		assert.equal(bridge.hasTool(BRIDGE_GATEWAY_TOOL), true, "hasTool true for active gateway tool");
+		assert.equal(bridge.hasTool("nonexistent"), false);
+
+		const [searchShot, searchLongDesc, searchBounded, descGw, descDirect, descUnknown, callGwImg, callDirectViaGw, callGwDirectly, callUnknown, callSelf] =
+			await rpcOverBridge(bridge, [
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "search", query: "SCREENSHOT" } } },
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "search", query: "durable memory" } } },
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "search", query: "widget" } } },
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "describe", name: "memory_write" } } },
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "describe", name: "subagent" } } },
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "describe", name: "memory_writ" } } },
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "browser_screenshot", arguments: { tab: "b1" } } } },
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "subagent", arguments: { task: "go" } } } },
+				{ method: "tools/call", params: { name: "memory_write", arguments: { path: "p.md", content: "hi" } } },
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_writ", arguments: {} } } },
+				{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: BRIDGE_GATEWAY_TOOL, arguments: {} } } },
+			]);
+
+		// search: case-insensitive, first sentence only
+		assert.equal(searchShot.result.isError, undefined);
+		assert.equal(searchShot.result.content[0].text, "- browser_screenshot: Capture a screenshot of a browser tab.");
+
+		// search: description-only match & clipped to ~160 chars when no short first sentence
+		assert.equal(searchLongDesc.result.isError, undefined);
+		assert.match(searchLongDesc.result.content[0].text, /^- memory_write: Write durable memory notes.*…$/);
+		assert.ok(searchLongDesc.result.content[0].text.length <= "- memory_write: ".length + 160);
+
+		// search: bounded output
+		const expectedWidgetInGw = planBridgeTools(tools, { budgetBytes: 2_500 }).gatewayOnly.filter((t) => t.name.startsWith("widget_op_")).length;
+		assert.ok(expectedWidgetInGw > 20, `expected >20 widget tools in gateway (got ${expectedWidgetInGw})`);
+		const boundedLines = searchBounded.result.content[0].text.split("\n");
+		assert.equal(boundedLines.length, 21, "20 capped results + 1 truncation line");
+		assert.match(boundedLines[20], new RegExp(`and ${expectedWidgetInGw - 20} more match`));
+
+		// describe gateway-only tool returns full JSON schema
+		assert.equal(descGw.result.isError, undefined);
+		const parsedGw = JSON.parse(descGw.result.content[0].text);
+		assert.equal(parsedGw.name, "memory_write");
+		assert.match(parsedGw.description, /^Write durable memory notes/);
+		assert.deepEqual(parsedGw.parameters.required, ["path", "content"]);
+
+		// describe direct tool tells the agent its direct mcp_deckhand-pi_<name> declaration
+		assert.equal(descDirect.result.isError, undefined);
+		assert.match(descDirect.result.content[0].text, /mcp_deckhand-pi_subagent/);
+
+		// describe unknown returns isError with close match
+		assert.equal(descUnknown.result.isError, true);
+		assert.match(descUnknown.result.content[0].text, /memory_write/);
+
+		// call gateway-only tool returns text + image blocks unchanged
+		assert.equal(callGwImg.result.isError, undefined);
+		assert.deepEqual(callGwImg.result.content, [
+			{ type: "text", text: "shot:b1" },
+			{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+		]);
+
+		// call direct tool via gateway still runs it
+		assert.equal(callDirectViaGw.result.isError, undefined);
+		assert.equal(callDirectViaGw.result.content[0].text, 'ok:subagent:{"task":"go"}');
+
+		// lenient direct tools/call for a gateway-only tool name still runs it
+		assert.equal(callGwDirectly.result.isError, undefined);
+		assert.equal(callGwDirectly.result.content[0].text, 'ok:memory_write:{"path":"p.md","content":"hi"}');
+
+		// call unknown returns isError listing close matches
+		assert.equal(callUnknown.result.isError, true);
+		assert.match(callUnknown.result.content[0].text, /Close matches:.*memory_write/);
+
+		// calling deckhand_tool recursively returns isError
+		assert.equal(callSelf.result.isError, true);
+
+		// search & describe NEVER invoked onToolCall; only the 3 real tool calls did
+		assert.deepEqual(received, [
+			{ name: "browser_screenshot", args: { tab: "b1" } },
+			{ name: "subagent", args: { task: "go" } },
+			{ name: "memory_write", args: { path: "p.md", content: "hi" } },
+		]);
+	} finally {
+		await bridge.close();
+	}
+});
+
+test("setTools: emits notifications/tools/list_changed only when the wire list changes, and keeps hasTool true for gateway-only tools", async () => {
+	const baseTools: PiToolDef[] = [
+		{ name: "subagent", description: "Core subagent.", parameters: { type: "object", properties: {} } },
+		{ name: "gw_alpha", description: `Alpha ${"a".repeat(900)}`, parameters: { type: "object", properties: {} } },
+		{ name: "gw_beta", description: `Beta ${"b".repeat(900)}`, parameters: { type: "object", properties: {} } },
+	];
+	const bridge = await createPiToolBridge(baseTools, async () => ({ content: [{ type: "text", text: "ok" }] }), { budgetBytes: 1_200 });
+	const cfg = JSON.parse(readFileSync(bridge.mcpServerSpec.args[1], "utf8"));
+	const sock = net.createConnection({ host: "127.0.0.1", port: cfg.port });
+	sock.setEncoding("utf8");
+	let listChangedCount = 0;
+	let buf = "";
+	sock.on("data", (chunk: string) => {
+		buf += chunk;
+		for (;;) {
+			const nl = buf.indexOf("\n");
+			if (nl < 0) break;
+			const line = buf.slice(0, nl).trim();
+			buf = buf.slice(nl + 1);
+			if (!line) continue;
+			const parsed = JSON.parse(line);
+			if (parsed.method === "notifications/tools/list_changed") listChangedCount++;
+		}
+	});
+	try {
+		await new Promise<void>((resolve, reject) => {
+			sock.once("connect", resolve);
+			sock.once("error", reject);
+		});
+		sock.write(`${JSON.stringify({ auth: cfg.token })}\n`);
+		sock.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(bridge.isStale(), false);
+		assert.equal(bridge.hasTool("gw_alpha"), true);
+		assert.equal(bridge.hasTool("gw_beta"), true);
+
+		// 1. Reordering the same tools does NOT change the wire list
+		assert.equal(bridge.setTools([...baseTools].reverse()), false);
+		assert.equal(bridge.isStale(), false);
+
+		// 2. Changing only a gateway-only tool's description (still gateway-only) does NOT change wire tools
+		assert.equal(
+			bridge.setTools([
+				baseTools[0],
+				{ name: "gw_alpha", description: `Alpha v2 ${"a".repeat(900)}`, parameters: { type: "object", properties: {} } },
+				baseTools[2],
+			]),
+			false,
+		);
+		assert.equal(bridge.isStale(), false);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(listChangedCount, 0);
+
+		// Describe still reflects the updated description immediately
+		const [desc] = await rpcOverBridge(bridge, [
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "describe", name: "gw_alpha" } } },
+		]);
+		assert.match(desc.result.content[0].text, /Alpha v2/);
+
+		// 3. Adding a new gateway-only tool changes the gateway description -> MUST emit list_changed & bump version
+		assert.equal(
+			bridge.setTools([
+				...baseTools,
+				{ name: "gw_gamma", description: `Gamma ${"g".repeat(900)}`, parameters: { type: "object", properties: {} } },
+			]),
+			true,
+		);
+		assert.equal(bridge.isStale(), true);
+		assert.equal(bridge.hasTool("gw_gamma"), true);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(listChangedCount, 1);
+
+		// 4. Shrinking back to a small set removes the gateway -> hasTool(deckhand_tool) becomes false
+		assert.equal(bridge.setTools([baseTools[0]]), true);
+		assert.equal(bridge.hasTool(BRIDGE_GATEWAY_TOOL), false);
+		assert.equal(bridge.hasTool("gw_alpha"), false);
+		assert.equal(bridge.hasTool("subagent"), true);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(listChangedCount, 2);
+	} finally {
+		sock.destroy();
+		await bridge.close();
+	}
+});
+
+test("guard: first 20 priority tools plus gateway fit within BRIDGE_EAGER_BUDGET_BYTES at fixture sizes", () => {
+	const first20 = BRIDGE_PRIORITY_TOOLS.slice(0, 20);
+	assert.equal(first20.length, 20);
+	const fixture = buildFixtureTools();
+	const plan = planBridgeTools(fixture);
+	const directNames = new Set(plan.direct.map((t) => t.name));
+	const missing = first20.filter((name) => !directNames.has(name));
+	assert.equal(
+		missing.length,
+		0,
+		`Priority tools [${missing.join(", ")}] did not fit in BRIDGE_EAGER_BUDGET_BYTES (${BRIDGE_EAGER_BUDGET_BYTES} B; plan used ${plan.directBytes} B). Adding or growing core tool schemas evicts other tools from agy's eager budget—trim core schemas or re-measure the cutoff against live agy before adjusting the budget.`,
+	);
+});
+
+test("end-to-end gateway correlation: deckhand_tool search/describe stay bridge-local, call renders real pi tool (active & deferred) with no extra approval or thinking noise", async () => {
+	const cwd = mkdtempSync(path.join(TMP_ROOT, "gw-e2e-"));
+	const log = path.join(TMP_ROOT, `log-${seq++}.jsonl`);
+	const allFixture = buildFixtureTools();
+	// Treat intercom as a deferred tool (matches real pi setups with toolExposure: "deferred"),
+	// and the remaining 85 tools as active extension tools. Both intercom and memory_write land in the gateway.
+	const intercomTool = allFixture.find((t) => t.name === "intercom")!;
+	const activeFixture = allFixture.filter((t) => t.name !== "intercom");
+	const ag = createAntigravity({
+		agyPath: FAKE,
+		cwd: () => cwd,
+		env: { ...agyEnv(), FAKE_AGY_LOG: log },
+		// Strictest mode: approvals ask + readonly, confirming deckhand_tool is auto-allowed quietly just like direct bridged tools
+		approvals: () => ({ cwd, hasUI: false, readonly: true, mode: "ask" }),
+		deferredProxyTool: DEFERRED_PROXY_TOOL,
+		getExtraPiTools: () => ({ deferred: [intercomTool] }),
+	});
+	const sys = { role: "system", content: "You are pi.", toolsAdded: activeFixture };
+	try {
+		// Turn 1: agy calls deckhand_tool search & describe -> answered by bridge with NO pi toolCall and NO thinking noise
+		const msgs: any[] = [
+			sys,
+			user(
+				'mcp-call: deckhand_tool {"action":"search","query":"memory_write"}\n' +
+					'mcp-call: deckhand_tool {"action":"describe","name":"memory_write"}',
+			),
+		];
+		const t1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-gw-e2e" }));
+		assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+		assert.deepEqual(toolCallsOf(t1.msg), [], "search/describe must not emit pi toolCalls");
+		assert.deepEqual(
+			t1.msg.content.filter((b: any) => b.type === "thinking"),
+			[],
+			"gateway search/describe must not emit approval or failure thinking notes",
+		);
+		assert.match(textOf(t1.msg), /memory_write/);
+		msgs.push(t1.msg);
+
+		// Turn 2: agy calls active gateway-only tool memory_write via deckhand_tool -> pi executes REAL memory_write tool
+		msgs.push(user('mcp-call: deckhand_tool {"action":"call","name":"memory_write","arguments":{"path":"note.md","content":"hello"}}'));
+		const t2leg1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-gw-e2e" }));
+		assert.equal(t2leg1.msg.stopReason, "toolUse", t2leg1.msg.errorMessage);
+		assert.deepEqual(
+			t2leg1.msg.content.filter((b: any) => b.type === "thinking"),
+			[],
+			"gateway call must not emit spurious thinking blocks above pi's native toolCall",
+		);
+		const calls2 = toolCallsOf(t2leg1.msg);
+		assert.equal(calls2.length, 1);
+		assert.equal(calls2[0].name, "memory_write");
+		assert.deepEqual(calls2[0].arguments, { path: "note.md", content: "hello" });
+
+		msgs.push(
+			t2leg1.msg,
+			toolResult(calls2[0].id, "memory_write", [
+				{ type: "text", text: "Saved note.md" },
+				{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+			]),
+		);
+		const t2leg2 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-gw-e2e" }));
+		assert.equal(t2leg2.msg.stopReason, "stop", t2leg2.msg.errorMessage);
+		assert.equal(textOf(t2leg2.msg), "mcp-results: deckhand_tool:Saved note.md[+1img]");
+		msgs.push(t2leg2.msg);
+
+		// Turn 3: agy calls deferred gateway-only tool intercom via deckhand_tool -> routed via antigravity_deferred_tool proxy
+		msgs.push(user('mcp-call: deckhand_tool {"action":"call","name":"intercom","arguments":{"action":"list"}}'));
+		const t3leg1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-gw-e2e" }));
+		assert.equal(t3leg1.msg.stopReason, "toolUse", t3leg1.msg.errorMessage);
+		const calls3 = toolCallsOf(t3leg1.msg);
+		assert.equal(calls3.length, 1);
+		assert.equal(calls3[0].name, DEFERRED_PROXY_TOOL);
+		assert.deepEqual(calls3[0].arguments, { name: "intercom", arguments: { action: "list" } });
+
+		msgs.push(t3leg1.msg, toolResult(calls3[0].id, DEFERRED_PROXY_TOOL, [{ type: "text", text: "2 peers" }]));
+		const t3leg2 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-gw-e2e" }));
+		assert.equal(t3leg2.msg.stopReason, "stop", t3leg2.msg.errorMessage);
+		assert.equal(textOf(t3leg2.msg), "mcp-results: deckhand_tool:2 peers");
+		msgs.push(t3leg2.msg);
+
+		// Turn 4: gateway error (unknown tool) -> agy emits tool_call_update failed, suppressed by bridgedCallIds (no spurious thinking note)
+		msgs.push(user('mcp-call: deckhand_tool {"action":"call","name":"memory_writ","arguments":{}}'));
+		const t4 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-gw-e2e" }));
+		assert.equal(t4.msg.stopReason, "stop", t4.msg.errorMessage);
+		assert.deepEqual(
+			t4.msg.content.filter((b: any) => b.type === "thinking"),
+			[],
+			"failed gateway call must not emit duplicate failed-tool thinking note",
+		);
+		assert.match(textOf(t4.msg), /ERR:Unknown pi tool.*memory_write/);
+	} finally {
+		await ag.closeAll();
+	}
 });

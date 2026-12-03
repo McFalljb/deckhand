@@ -4244,7 +4244,7 @@ review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, a
 }
 
 @(private = "package")
-review_collect_existing_lines :: proc(project_root: string, allocator := context.temp_allocator) -> [dynamic]Review_Existing_Line {
+review_collect_existing_lines :: proc(project_root: string, allocator := context.temp_allocator, harness := "") -> [dynamic]Review_Existing_Line {
 	out := make([dynamic]Review_Existing_Line, allocator)
 
 	Source_Spec :: struct {
@@ -4282,13 +4282,30 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 		}
 	}
 
-	// 2. Deckhand-managed instructions/* (strictly O_NOFOLLOW).
+	// 2. Deckhand-managed instructions/* (strictly O_NOFOLLOW, overrides.json-aware).
 	if idir := rule_instructions_dir(context.temp_allocator); idir != "" && !memory_is_symlink_path(idir) {
 		if real_idir := fs_real(idir); real_idir != "" {
 			d := strings.trim_right(real_idir, "/")
-			add_source(&sources, &seen_real, "instructions/AGENTS.md", fmt.tprintf("%s/AGENTS.md", d), true, false)
-			add_source(&sources, &seen_real, "instructions/CLAUDE.md", fmt.tprintf("%s/CLAUDE.md", d), true, false)
-			add_source(&sources, &seen_real, "instructions/pi.md", fmt.tprintf("%s/pi.md", d), true, false)
+			h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
+			hfile := instruction_harness_filename(h)
+			if hfile != "" {
+				mode := instruction_override_mode(h)
+				switch mode {
+				case .Inherit:
+					add_source(&sources, &seen_real, "instructions/AGENTS.md", fmt.tprintf("%s/AGENTS.md", d), true, false)
+				case .Append:
+					add_source(&sources, &seen_real, "instructions/AGENTS.md", fmt.tprintf("%s/AGENTS.md", d), true, false)
+					add_source(&sources, &seen_real, fmt.tprintf("instructions/%s", hfile), fmt.tprintf("%s/%s", d, hfile), true, false)
+				case .Replace:
+					// Do NOT include instructions/AGENTS.md when harness is in replace mode.
+					add_source(&sources, &seen_real, fmt.tprintf("instructions/%s", hfile), fmt.tprintf("%s/%s", d, hfile), true, false)
+				}
+			} else {
+				add_source(&sources, &seen_real, "instructions/AGENTS.md", fmt.tprintf("%s/AGENTS.md", d), true, false)
+				add_source(&sources, &seen_real, "instructions/CLAUDE.md", fmt.tprintf("%s/CLAUDE.md", d), true, false)
+				add_source(&sources, &seen_real, "instructions/pi.md", fmt.tprintf("%s/pi.md", d), true, false)
+				add_source(&sources, &seen_real, "instructions/codex.md", fmt.tprintf("%s/codex.md", d), true, false)
+			}
 		}
 	}
 
@@ -4857,7 +4874,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 	skill_scope_key := proposal_scope_key(def_projects, "", "", context.temp_allocator)
 
 	// Collect existing harness instruction, Loaded memory, and Recall memory lines once for dedup/polarity checks.
-	existing_lines := review_collect_existing_lines(def_projects, context.temp_allocator)
+	existing_lines := review_collect_existing_lines(def_projects, context.temp_allocator, harness = r.harness)
 
 	Lesson_Report :: struct {
 		status:     string,

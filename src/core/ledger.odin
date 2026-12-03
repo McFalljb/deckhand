@@ -1801,6 +1801,7 @@ ledger_weekly_kind_stats :: proc(since_ts: i64) -> (stats: [Ledger_Kind]Ledger_K
 	for ch in ledger_store.data.changes {
 		if is_excluded(ch, since_ts) do continue
 		if ch.action != .Recorded do continue
+		if ch.who == "user" do continue
 		stats[ch.kind].total += 1
 		recorded_ids[ch.change_id] = ch.kind
 		entry_remaining[ch.entry_id] += 1

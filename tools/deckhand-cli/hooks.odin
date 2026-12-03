@@ -38,7 +38,8 @@ HOOK_ASYNC_CALL_MS :: 2000
 CONTEXT_MAX :: 10_000 // Claude Code's cap on additionalContext (characters)
 COMMENTS_ASK_MAX :: 9000 // what Deckhand may put in the comments block
 MEMORY_HOOK_CONTEXT_MAX :: 6144 // bounded Loaded memory snapshot attached at SessionStart (<= ~6 KiB)
-MEMORY_INSTRUCTIONS_HOOK_MAX :: 4096 // bounded Managed Global Instructions attached at SessionStart (<= 4 KiB)
+MEMORY_INSTRUCTIONS_HOOK_MAX :: 6000 // reserved UTF-16 budget for Deckhand Managed Instructions at SessionStart
+INSTRUCTIONS_TRUNCATED_FOOTER :: "\n\n[Deckhand instructions truncated — shorten in Atlas → Instructions & Skills]"
 MEMORY_RECALL_HOOK_MAX :: 600 // bounded prompt-time recall context attached at UserPromptSubmit (<= 600 chars)
 MEMORY_RECALL_PROMPT_MAX :: 1024 // max prompt bytes sent to memory_recall
 TOOL_ERROR_RECALL_HELLO_MS :: 300 // PostToolUseFailure Bash error recall: strict short timeout, fail-open
@@ -175,8 +176,34 @@ session_title_output :: proc(title: string) -> string {
 	return session_start_output(title, "")
 }
 
+// Trims s cleanly to at most max_units UTF-16 code units at a UTF-8 rune boundary,
+// preferring a newline boundary when available.
+@(private = "file")
+trim_utf16_boundary :: proc(s: string, max_units: int) -> string {
+	if max_units <= 0 || s == "" do return ""
+	if js_length(s) <= max_units do return strings.trim_right_space(s)
+	cut := 0
+	units := 0
+	for r, idx in s {
+		u := r > 0xFFFF ? 2 : 1
+		if units + u > max_units do break
+		units += u
+		cut = idx + utf8.rune_size(r)
+	}
+	if cut <= 0 do return ""
+	trimmed := s[:cut]
+	if nl := strings.last_index_byte(trimmed, '\n'); nl > 0 {
+		trimmed = trimmed[:nl]
+	}
+	return strings.trim_right_space(trimmed)
+}
+
 // Fetches the frozen Managed Global Instructions + Loaded memory snapshot from core when
-// claude.session signaled memory_available.
+// claude.session signaled memory_available or instructions_available.
+// Instructions are read independently of `enabled` (which gates Loaded memory only) and
+// use a deterministic layered budget inside CONTEXT_MAX (10,000 UTF-16 chars):
+//   - up to 6,000 UTF-16 chars for instructions_context (clean trim + footer if exceeded)
+//   - remaining space up to CONTEXT_MAX for Loaded memory `context` (clean trim if exceeded)
 @(private = "file")
 fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, harness := "", model := "", hello_ms := HOOK_HELLO_MS, call_ms := HOOK_CALL_MS) -> string {
 	w := jw_begin()
@@ -186,42 +213,51 @@ fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, harness := "", model
 	r, ok := hook_call(c, event, jw_end(&w), hello_ms, call_ms)
 	if !ok do return ""
 	d := get_obj(r, "data")
-	if !is_true(d, "enabled") do return ""
-	inst := get_text(d, "instructions_context")
-	if strings.trim_space(inst) == "" || len(inst) > MEMORY_INSTRUCTIONS_HOOK_MAX do inst = ""
-	ctx := get_text(d, "context")
-	if strings.trim_space(ctx) == "" || len(ctx) > MEMORY_HOOK_CONTEXT_MAX do ctx = ""
-	if inst != "" && ctx != "" {
-		it := strings.trim_right_space(inst)
-		ct := strings.trim_right_space(ctx)
-		cand := fmt.aprintf("%s\n\n%s", it, ct)
-		if js_length(cand) < CONTEXT_MAX do return cand
-		// Trim the Loaded memory suffix cleanly at a newline/UTF-8 boundary instead of dropping it.
-		avail_units := CONTEXT_MAX - js_length(it) - 3
-		if avail_units > 64 {
-			cut := len(ct)
-			for cut > 0 {
-				if cut > avail_units do cut = avail_units
-				for cut > 0 && !utf8.rune_start(ct[cut]) do cut -= 1
-				if js_length(ct[:cut]) <= avail_units do break
-				cut -= 1
-			}
-			if cut > 0 {
-				trimmed := ct[:cut]
-				if nl := strings.last_index_byte(trimmed, '\n'); nl > 0 do trimmed = trimmed[:nl]
-				trimmed = strings.trim_right_space(trimmed)
-				if trimmed != "" {
-					joined := fmt.aprintf("%s\n\n%s", it, trimmed)
-					if js_length(joined) < CONTEXT_MAX do return joined
-				}
+	enabled := is_true(d, "enabled")
+
+	inst := strings.trim_right_space(get_text(d, "instructions_context"))
+	if strings.trim_space(inst) == "" {
+		inst = ""
+	} else if js_length(inst) > MEMORY_INSTRUCTIONS_HOOK_MAX {
+		avail := MEMORY_INSTRUCTIONS_HOOK_MAX - js_length(INSTRUCTIONS_TRUNCATED_FOOTER)
+		clipped := trim_utf16_boundary(inst, avail)
+		if clipped != "" {
+			inst = fmt.aprintf("%s%s", clipped, INSTRUCTIONS_TRUNCATED_FOOTER)
+		} else {
+			inst = ""
+		}
+	}
+
+	ctx := ""
+	if enabled {
+		raw_ctx := strings.trim_right_space(get_text(d, "context"))
+		if strings.trim_space(raw_ctx) != "" {
+			if len(raw_ctx) > MEMORY_HOOK_CONTEXT_MAX {
+				ctx = trim_utf16_boundary(raw_ctx, MEMORY_HOOK_CONTEXT_MAX)
+			} else {
+				ctx = raw_ctx
 			}
 		}
-		if js_length(it) < CONTEXT_MAX do return it
-		if js_length(ct) < CONTEXT_MAX do return ct
+	}
+
+	if inst != "" && ctx != "" {
+		cand := fmt.aprintf("%s\n\n%s", inst, ctx)
+		if js_length(cand) < CONTEXT_MAX do return cand
+		// Trim the Loaded memory suffix cleanly at a newline/UTF-8 boundary instead of dropping it.
+		avail_units := CONTEXT_MAX - js_length(inst) - 3
+		if avail_units > 64 {
+			trimmed := trim_utf16_boundary(ctx, avail_units)
+			if trimmed != "" {
+				joined := fmt.aprintf("%s\n\n%s", inst, trimmed)
+				if js_length(joined) < CONTEXT_MAX do return joined
+			}
+		}
+		if js_length(inst) < CONTEXT_MAX do return inst
+		if js_length(ctx) < CONTEXT_MAX do return ctx
 		return ""
 	}
-	if inst != "" do return js_length(inst) < CONTEXT_MAX ? inst : ""
-	if ctx != "" do return js_length(ctx) < CONTEXT_MAX ? ctx : ""
+	if inst != "" do return js_length(inst) < CONTEXT_MAX ? inst : trim_utf16_boundary(inst, CONTEXT_MAX - 1)
+	if ctx != "" do return js_length(ctx) < CONTEXT_MAX ? ctx : trim_utf16_boundary(ctx, CONTEXT_MAX - 1)
 	return ""
 }
 
@@ -416,7 +452,7 @@ run_hook :: proc(c: ^Ctx, event: string) {
 			d := get_obj(r, "data")
 			title := title_of(get_text(d, "title"), HOOK_TITLE_MAX)
 			mem_ctx := ""
-			if is_true(d, "memory_available") {
+			if is_true(d, "memory_available") || is_true(d, "instructions_available") {
 				mem_ctx = fetch_memory_loaded_context(c, event, "claude", model)
 			}
 			if title != "" || mem_ctx != "" {
@@ -575,7 +611,7 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		if len(model) > HOOK_MODEL_MAX do model = ""
 		if model != "" do jw_str(&w, "model", model)
 		r, ok := hook_call(c, event, jw_end(&w), CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
-		if ok && is_true(get_obj(r, "data"), "memory_available") {
+		if ok && (is_true(get_obj(r, "data"), "memory_available") || is_true(get_obj(r, "data"), "instructions_available")) {
 			if mem_ctx := fetch_memory_loaded_context(c, event, "codex", model, CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS); mem_ctx != "" {
 				c.write_out(c, session_start_output("", mem_ctx))
 			}

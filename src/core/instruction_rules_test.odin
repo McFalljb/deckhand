@@ -12,10 +12,10 @@ import "core:time"
 import jg "../jsonguard"
 import sq "../sqlite"
 
-@(private = "file")
+@(private = "package")
 ir_test_mu: sync.Mutex
 
-@(private = "file")
+@(private = "package")
 IR_Env :: struct {
 	root:          string,
 	notes:         string,
@@ -27,7 +27,7 @@ IR_Env :: struct {
 	old_data_env:  string,
 }
 
-@(private = "file")
+@(private = "package")
 ir_env_begin :: proc(t: ^testing.T, label: string) -> IR_Env {
 	e: IR_Env
 	dir, err := os.make_directory_temp("", fmt.tprintf("deckhand-ir-%s-*", label), context.temp_allocator)
@@ -66,7 +66,7 @@ ir_env_begin :: proc(t: ^testing.T, label: string) -> IR_Env {
 	return e
 }
 
-@(private = "file")
+@(private = "package")
 ir_env_end :: proc(e: ^IR_Env) {
 	for &n in state.notices.items do notice_free(&n)
 	delete(state.notices.items)
@@ -518,12 +518,23 @@ curator_weekly_report_stale_archival_and_prompt_protection :: proc(t: ^testing.T
 		now - 20 * 86400,
 	))
 
-	// Record 2 memory changes and undo 1 -> 50% memory undo rate!
-	r_m1 := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Fact one for curator"}, ui)
+	// Record 2 agent memory changes and undo 1 -> 50% memory undo rate!
+	r_m1 := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Fact one for curator"}, agent)
 	testing.expect(t, r_m1.ok)
-	r_m2 := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Fact two for curator"}, ui)
+	r_m2 := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Fact two for curator"}, agent)
 	d_m2 := ir_parse_data(t, r_m2)
 	_ = run_command(Ledger_Undo{change_id = u64(ir_int(d_m2, "change_id"))}, ui)
+
+	// Record user-authored edits and undo them -> must be excluded from Curator weekly stats and high_undo_areas
+	// (3 user prompt edits + 3 undos would be 3/3 = 100% >= 3 threshold if not excluded; 1 user memory write + undo would push memory to 3).
+	r_um := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "User fact excluded from curator"}, ui)
+	d_um := ir_parse_data(t, r_um)
+	_ = run_command(Ledger_Undo{change_id = u64(ir_int(d_um, "change_id"))}, ui)
+	for i in 0 ..< 3 {
+		r_up := run_command(Instructions_Set{target = "global", text = fmt.tprintf("- User prompt rule %d excluded from curator\n", i)}, ui)
+		d_up := ir_parse_data(t, r_up)
+		_ = run_command(Ledger_Undo{change_id = u64(ir_int(d_up, "change_id"))}, ui)
+	}
 
 	// 2. Non-local caller cannot pass apply_archival=true.
 	web_user := Caller{kind = .UI, web = true}
@@ -544,11 +555,17 @@ curator_weekly_report_stale_archival_and_prompt_protection :: proc(t: ^testing.T
 	testing.expect(t, !review_prompt_write_allowed(agent, cpath), "agents must not edit prompts/curator.md")
 	testing.expect(t, review_prompt_write_allowed(ui, cpath), "local user may edit prompts/curator.md")
 
-	// Check memory undo rate = 0.5 (1 of 2 undone).
+	// Check memory undo rate = 0.5 (1 of 2 agent writes undone; user memory & prompt edits/undos excluded).
 	led_obj, _ := d_first["ledger"].(json.Object)
 	mem_stat, _ := led_obj["memory"].(json.Object)
 	testing.expect_value(t, ir_int(mem_stat, "total"), 2)
 	testing.expect_value(t, ir_int(mem_stat, "reverted"), 1)
+	prompt_stat, _ := led_obj["prompt"].(json.Object)
+	testing.expect_value(t, ir_int(prompt_stat, "total"), 0)
+	testing.expect_value(t, ir_int(prompt_stat, "reverted"), 0)
+	fric_obj, _ := d_first["friction"].(json.Object)
+	high_undo, _ := fric_obj["high_undo_areas"].(json.Array)
+	testing.expect_value(t, len(high_undo), 0)
 
 	// Check papercuts grouped count = 2.
 	pc_obj, _ := d_first["papercuts"].(json.Object)
@@ -1501,14 +1518,16 @@ rule_managed_instructions_delivery_and_free_guard :: proc(t: ^testing.T) {
 	// 2. memory_loaded_has_context returns true when only instructions/AGENTS.md exists (no USER.md/MEMORY.md/sessions).
 	testing.expect(t, memory_loaded_has_context(ctl), "memory_loaded_has_context must be true when instructions/AGENTS.md exists")
 
-	// 3. learning_paused = true suppresses instructions_context and memory_loaded_has_context.
+	// 3. learning_paused = true suppresses Loaded memory (enabled=false, context=""),
+	//    while user-managed instructions remain delivered (instructions_available=true).
 	state.settings.learning_paused = true
-	testing.expect(t, !memory_loaded_has_context(ctl), "memory_loaded_has_context must be false when learning_paused")
+	testing.expect(t, memory_loaded_has_context(ctl), "memory_loaded_has_context must remain true when managed instructions exist even if learning_paused")
 	r_paused := run_command(Memory_Loaded{harness = "pi"}, ctl)
 	d_paused := ir_parse_data(t, r_paused)
 	testing.expect_value(t, ir_bool(d_paused, "enabled"), false)
-	testing.expect_value(t, ir_str(d_paused, "instructions"), "")
-	testing.expect_value(t, ir_str(d_paused, "instructions_context"), "")
+	testing.expect_value(t, ir_bool(d_paused, "instructions_available"), true)
+	testing.expect_value(t, ir_str(d_paused, "context"), "")
+	testing.expect(t, strings.contains(ir_str(d_paused, "instructions_context"), "Always run tests before merge."), "managed instructions must still be delivered when learning_paused")
 	state.settings.learning_paused = false
 
 	// 4. Symlinked instructions/AGENTS.md is refused (and whitespace-only files skipped).
@@ -1526,17 +1545,17 @@ rule_managed_instructions_delivery_and_free_guard :: proc(t: ^testing.T) {
 	testing.expect(t, !memory_loaded_has_context(ctl), "symlinked AGENTS.md and whitespace pi.md must not report context available")
 	_ = os.remove(agents_path)
 
-	// 5. Bounding to MEMORY_INSTRUCTIONS_CONTEXT_MAX (4096 bytes) cleanly at a newline/UTF-8 boundary,
+	// 5. Bounding to MEMORY_INSTRUCTIONS_CONTEXT_MAX (16384 bytes) cleanly at a newline/UTF-8 boundary,
 	//    fair budget sharing so oversized AGENTS.md never starves pi.md, and secret redaction.
 	big := strings.builder_make(context.temp_allocator)
-	for i in 0 ..< 120 {
+	for i in 0 ..< 260 {
 		fmt.sbprintf(&big, "- Rule line %03d: keep managed global instructions bounded cleanly at UTF-8 newlines.\n", i)
 	}
 	_ = os.write_entire_file(agents_path, transmute([]u8)strings.to_string(big))
 	_ = os.write_entire_file(pi_path, transmute([]u8)string("- Keep pi harness rule visible even when AGENTS.md is huge.\n- Secret leak ghp_abcdefghijklmnopqrstuvwxyz1234567890 must redact.\n"))
 	raw_big, fmt_big, trunc_big := rule_load_managed_instructions("pi")
-	testing.expect(t, len(raw_big) > 0 && len(raw_big) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "raw bounded to 4096")
-	testing.expect(t, len(fmt_big) > 0 && len(fmt_big) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "formatted bounded to 4096")
+	testing.expect(t, len(raw_big) > 0 && len(raw_big) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "raw bounded to MEMORY_INSTRUCTIONS_CONTEXT_MAX")
+	testing.expect(t, len(fmt_big) > 0 && len(fmt_big) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "formatted bounded to MEMORY_INSTRUCTIONS_CONTEXT_MAX")
 	testing.expect_value(t, trunc_big, true)
 	testing.expect(t, strings.has_suffix(fmt_big, "\n"), "bounded output ends cleanly at newline")
 	testing.expect(t, strings.contains(fmt_big, "Keep pi harness rule visible"), "pi.md must not be starved by oversized AGENTS.md")

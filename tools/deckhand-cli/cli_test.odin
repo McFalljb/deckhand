@@ -1775,6 +1775,42 @@ memory_cli_write_remember_loaded_and_hooks :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(get_text(hso_cx, "additionalContext"), "# Deckhand Managed Instructions"))
 	testing.expect(t, strings.contains(get_text(hso_cx, "additionalContext"), "Uses git worktrees"))
 	testing.expect(t, len(f_cx.sent) >= 2 && strings.contains(f_cx.sent[1], `"type":"memory_loaded"`) && strings.contains(f_cx.sent[1], `"harness":"codex"`) && strings.contains(f_cx.sent[1], `"model":"gpt-5.4"`), "Codex SessionStart forwards harness and model to memory_loaded")
+
+	// 7. Decoupled instructions: when enabled=false and instructions_available=true, SessionStart delivers
+	//    instructions_context while suppressing Loaded memory `context`.
+	f_off: Fake
+	f_off.replies["claude.session"] = `{"ok":true,"data":{"instructions_available":true}}`
+	f_off.replies["memory_loaded"] = `{"ok":true,"data":{"enabled":false,"instructions_available":true,"instructions_context":"# Deckhand Managed Instructions\n- Keep PRs small.\n","context":"# Deckhand Loaded Memory\n- Should not appear when enabled=false\n"}}`
+	c_off := test_ctx(&f_off, stdin = `{"session_id":"abc-off","source":"startup"}`)
+	testing.expect_value(t, run(&c_off, {"hook", "session-start"}), 0)
+	hso_off := get_obj(out_obj(&c_off), "hookSpecificOutput")
+	off_ctx := get_text(hso_off, "additionalContext")
+	testing.expect(t, strings.contains(off_ctx, "Keep PRs small."), "instructions delivered when enabled=false")
+	testing.expect(t, !strings.contains(off_ctx, "Should not appear"), "Loaded memory suppressed when enabled=false")
+
+	// 8. Budgeted truncation inside CONTEXT_MAX (no silent drop > 4 KB!):
+	//    > 6,000 UTF-16 chars of instructions trims cleanly with footer and leaves room for Loaded memory.
+	big_inst := strings.builder_make()
+	strings.write_string(&big_inst, "# Deckhand Managed Instructions\n")
+	for i in 0 ..< 140 {
+		fmt.sbprintf(&big_inst, "- Instruction line %03d: verify deterministic layered budget inside CONTEXT_MAX.\n", i)
+	}
+	big_mem := strings.builder_make()
+	strings.write_string(&big_mem, "# Deckhand Loaded Memory\n")
+	for i in 0 ..< 90 {
+		fmt.sbprintf(&big_mem, "- Memory bullet %03d: stays within remaining CONTEXT_MAX budget cleanly.\n", i)
+	}
+	f_bud: Fake
+	f_bud.replies["claude.session"] = `{"ok":true,"data":{"memory_available":true,"instructions_available":true}}`
+	f_bud.replies["memory_loaded"] = fmt.aprintf(`{{"ok":true,"data":{{"enabled":true,"instructions_available":true,"instructions_context":%s,"context":%s}}}}`,
+		quoted(strings.to_string(big_inst)), quoted(strings.to_string(big_mem)))
+	c_bud := test_ctx(&f_bud, stdin = `{"session_id":"abc-bud","source":"startup"}`)
+	testing.expect_value(t, run(&c_bud, {"hook", "session-start"}), 0)
+	bud_ctx := get_text(get_obj(out_obj(&c_bud), "hookSpecificOutput"), "additionalContext")
+	testing.expect(t, len(bud_ctx) > 4096, "instructions > 4 KB must NOT be silently dropped")
+	testing.expect(t, js_length(bud_ctx) < CONTEXT_MAX, "combined additionalContext stays strictly under CONTEXT_MAX")
+	testing.expect(t, strings.contains(bud_ctx, "[Deckhand instructions truncated — shorten in Atlas → Instructions & Skills]"), "trimmed instructions include truncation footer")
+	testing.expect(t, strings.contains(bud_ctx, "# Deckhand Loaded Memory"), "Loaded memory fits in remaining budget after trimmed instructions")
 }
 
 @(test)

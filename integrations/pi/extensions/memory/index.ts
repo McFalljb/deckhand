@@ -247,22 +247,26 @@ function formatWorkerBrief(instRaw: string, memRaw: string): string | undefined 
 }
 
 function buildWorkerBriefFromCore(data: R): string | undefined {
+	// Managed instructions are user customization and are delivered independently of data.enabled.
 	const inst = typeof data?.instructions_context === "string" && data.instructions_context.trim()
 		? data.instructions_context.trim()
 		: typeof data?.instructions === "string" && data.instructions.trim()
 			? data.instructions.trim()
 			: "";
+	// Loaded memory (context / MEMORY.md / USER.md) remains gated on data.enabled === true.
 	let mem = "";
-	if (typeof data?.context === "string" && data.context.trim()) {
-		mem = stripRecentSessions(data.context);
-	}
-	if (!mem) {
-		const sections: string[] = [];
-		const memMd = typeof data?.memory_md === "string" ? data.memory_md.trim() : "";
-		const userMd = typeof data?.user_md === "string" ? data.user_md.trim() : "";
-		if (memMd) sections.push(`## MEMORY.md\n${memMd}`);
-		if (userMd) sections.push(`## USER.md\n${userMd}`);
-		mem = sections.join("\n\n");
+	if (data?.enabled === true) {
+		if (typeof data?.context === "string" && data.context.trim()) {
+			mem = stripRecentSessions(data.context);
+		}
+		if (!mem) {
+			const sections: string[] = [];
+			const memMd = typeof data?.memory_md === "string" ? data.memory_md.trim() : "";
+			const userMd = typeof data?.user_md === "string" ? data.user_md.trim() : "";
+			if (memMd) sections.push(`## MEMORY.md\n${memMd}`);
+			if (userMd) sections.push(`## USER.md\n${userMd}`);
+			mem = sections.join("\n\n");
+		}
 	}
 	return formatWorkerBrief(inst, mem);
 }
@@ -436,7 +440,7 @@ export default function memory(pi: ExtensionAPI) {
 					};
 					const r = await callCore(cmd, WORKER_BRIEF_TIMEOUT_MS);
 					if (r?.ok && r.data) {
-						frozenWorkerBrief = r.data.enabled === true ? buildWorkerBriefFromCore(r.data) : undefined;
+						frozenWorkerBrief = buildWorkerBriefFromCore(r.data);
 						workerBriefFromCore = true;
 						workerBriefResolved = true;
 						return frozenWorkerBrief;
@@ -903,14 +907,12 @@ export default function memory(pi: ExtensionAPI) {
 					};
 					const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS);
 					if (r?.ok && r.data) {
-						if (r.data.enabled === true) {
-							const inst = typeof r.data.instructions_context === "string" ? r.data.instructions_context.trim() : "";
-							const mem = typeof r.data.context === "string" ? r.data.context.trim() : "";
-							const parts = [inst, mem].filter(Boolean);
-							frozenSnapshot = parts.length ? parts.join("\n\n") : undefined;
-						} else {
-							frozenSnapshot = undefined;
-						}
+						// Managed instructions are delivered independently of Atlas learning enabled state;
+						// Loaded memory (`context`) remains gated on `enabled === true`.
+						const inst = typeof r.data.instructions_context === "string" ? r.data.instructions_context.trim() : "";
+						const mem = r.data.enabled === true && typeof r.data.context === "string" ? r.data.context.trim() : "";
+						const parts = [inst, mem].filter(Boolean);
+						frozenSnapshot = parts.length ? parts.join("\n\n") : undefined;
 						snapshotFromCore = true;
 						snapshotResolved = true;
 						return frozenSnapshot;

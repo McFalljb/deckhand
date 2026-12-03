@@ -908,6 +908,12 @@ Command :: union {
 	Rule_Approve,
 	Rule_Prune,
 	Rule_Drift_Lint,
+	// Unified Instructions Core & Reversible Adoption (customization.odin)
+	Instructions_Get,
+	Instructions_Set,
+	Instructions_Adopt,
+	Adoption_List,
+	Adoption_Restore,
 	// Self-Improving Harness v2 Slice 2: SQL clustering, code-enforced rejections, pending inbox (session_clusters.odin, rejections.odin, pending_proposals.odin)
 	Session_Clusters,
 	Rejection_List,
@@ -1091,7 +1097,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, curator, rules, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, instruction_rules.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
+	case Memory_Search, Memory_Open, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Adoption_List, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, curator, rules, unified instructions & adoption queries, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, instruction_rules.odin, customization.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1854,6 +1860,16 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return rule_prune_apply(c, caller)
 	case Rule_Drift_Lint:
 		return rule_drift_lint_apply(c, caller)
+	case Instructions_Get:
+		return instructions_get_apply(c, caller)
+	case Instructions_Set:
+		return instructions_set_apply(c, caller)
+	case Instructions_Adopt:
+		return instructions_adopt_apply(c, caller)
+	case Adoption_List:
+		return adoption_list_apply(c, caller)
+	case Adoption_Restore:
+		return adoption_restore_apply(c, caller)
 	case Agents_Md_Propose:
 		return agents_md_propose_apply(c, caller)
 	case Session_Clusters:

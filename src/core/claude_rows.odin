@@ -104,8 +104,9 @@ claude_rows_session :: proc(ct: ^Claude_Tab, c: Claude_Session_Report, caller: C
 		}
 		has_title = rec.named && rec.title != ""
 	}
+	inst_avail := memory_loaded_has_instructions(caller)
 	mem_avail := memory_loaded_has_context(caller)
-	if !has_title && !mem_avail do return ""
+	if !has_title && !mem_avail && !inst_avail do return ""
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')
 	wrote := false
@@ -117,6 +118,11 @@ claude_rows_session :: proc(ct: ^Claude_Tab, c: Claude_Session_Report, caller: C
 	if mem_avail {
 		if wrote do strings.write_byte(&b, ',')
 		strings.write_string(&b, `"memory_available":true`)
+		wrote = true
+	}
+	if inst_avail {
+		if wrote do strings.write_byte(&b, ',')
+		strings.write_string(&b, `"instructions_available":true`)
 	}
 	strings.write_byte(&b, '}')
 	return strings.to_string(b)

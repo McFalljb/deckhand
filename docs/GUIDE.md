@@ -2403,10 +2403,14 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
   `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.
   Learned instruction rules (`rule_list`, `rule_propose`,
-  `rule_approve`, `rule_prune`, `rule_drift_lint`) manage global (`<notes root>/instructions/`,
-  delivered at `SessionStart` via `memory_loaded`'s `instructions_context` separate from data-only
-  Loaded memory — `AGENTS.md` + `pi.md` for pi, `AGENTS.md` + `CLAUDE.md` for Claude Code, and
-  `AGENTS.md` for Codex, symlink-refused and bounded to 4 KiB without touching user dotfiles)
+  `rule_approve`, `rule_prune`, `rule_drift_lint`) and unified instructions commands
+  (`instructions_get`, `instructions_set`, `instructions_adopt`, `adoption_list`,
+  `adoption_restore`) manage global (`<notes root>/instructions/`, with `AGENTS.md`,
+  per-harness overrides `pi.md`, `CLAUDE.md`, `codex.md`, and `overrides.json` modes
+  `inherit`/`append`/`replace`, delivered at `SessionStart` via `memory_loaded`'s
+  `instructions_context` independently of Atlas learning and separate from data-only
+  Loaded memory — symlink-refused and budgeted up to 16 KiB in pi and 6,000 UTF-16 chars
+  inside Claude/Codex's 10,000-char `SessionStart` budget without touching user dotfiles)
   and registered project `CLAUDE.md`/`AGENTS.md` files under strict 5/week proposal caps,
   150/200-line net-zero budgets, 90-day uncited / automatic post-rule friction re-measurement
   (computing observed weekly rates from `<notes root>/memory/papercuts/` after 14+ days when

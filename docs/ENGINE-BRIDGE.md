@@ -313,7 +313,8 @@ pushed into a turn). Every call is logged without values or code text. Fields: [
 - A **Claude tab**: the `deckhand app …` verbs ([CLAUDE-TABS.md](CLAUDE-TABS.md)).
 - **Atlas**: the same commands over `control` (any app tab), and `new_app_tab` through `desk_run`.
 - Another pi extension can reach the commands through pi's event bus: emit `deckhand:command`
-  `{requestId, command}` (browser and app commands only) and listen on
+  `{requestId, command}` (the allowlisted commands only: browser, app, `show_file`, memory, skill,
+  policy and Instructions & Skills commands; `BROWSER_COMMANDS` in `integrations/pi/lib/protocol.ts`) and listen on
   `deckhand:command:reply:<requestId>`. The integration replies `{result}` when connected,
   `{error}` when not; no reply means pi is not in Deckhand. (`DECKHAND_*` variables are taken out
   of pi's environment when the integration loads, so they can't tell.)

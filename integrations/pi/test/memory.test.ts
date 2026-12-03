@@ -3,12 +3,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { CAPS_CLAIM, MEMORY_CAP } from "../lib/claims.ts";
-import { browserRefusal, CONTROL_EVENT, CONTROL_READY } from "../lib/protocol.ts";
+import { browserRefusal, CONTROL_EVENT, CONTROL_READY, forgetDeckhandEnv } from "../lib/protocol.ts";
 import {
 	appendDailyNote,
 	buildMemorySnapshot,
@@ -1734,5 +1735,187 @@ test("memory extension: injects into event.systemPromptOptions.sections.deckhand
 		});
 		assert.equal(res, undefined, "subagent child must not return replacement systemPrompt when sections is available");
 		assert.match(childSections.deckhand_memory ?? "", /Use git worktrees/);
+	});
+});
+
+test("memory extension + real bridge: skills_inventory flows through real browserRefusal over deckhand:command to fake core", async () => {
+	const dir = fs.mkdtempSync(path.join(TMP_ROOT, "bridge-cust-"));
+	const sockPath = path.join(dir, "deckhand.sock");
+	const received: any[] = [];
+	let clientSock: net.Socket | undefined;
+	let helloDone = false;
+	let onHello: (() => void) | undefined;
+
+	const server = net.createServer((s) => {
+		clientSock = s;
+		let buf = "";
+		s.setEncoding("utf8");
+		s.on("data", (chunk: string) => {
+			buf += chunk;
+			let nl: number;
+			while ((nl = buf.indexOf("\n")) >= 0) {
+				const m = JSON.parse(buf.slice(0, nl));
+				buf = buf.slice(nl + 1);
+				received.push(m);
+				if (m.type === "hello") {
+					s.write(`${JSON.stringify({ v: 1, id: m.id, type: "result", result: { ok: true, data: { tab_id: 42, capabilities: ["pi_tab", "panels", "state", "events"] } } })}\n`);
+					helloDone = true;
+					onHello?.();
+				} else if (m.type === "command" && m.command?.type === "skills_inventory") {
+					s.write(`${JSON.stringify({
+						v: 1,
+						id: m.id,
+						type: "result",
+						result: {
+							ok: true,
+							data: {
+								deckhand_skills: [{ name: "deploy-check", version: 2, status: "active" }],
+								native_skills: [{ slug: "local-helper", harness: "pi" }],
+							},
+						},
+					})}\n`);
+				} else if (m.type === "command" && m.command?.type === "policy_active") {
+					s.write(`${JSON.stringify({ v: 1, id: m.id, type: "result", result: { ok: true, data: { policies: [] } } })}\n`);
+				}
+			}
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+
+	const savedSock = process.env.DECKHAND_SOCKET;
+	const savedTok = process.env.DECKHAND_TOKEN;
+	const savedCtl = process.env.DECKHAND_CONTROL_TOKEN;
+	const savedRo = process.env.PI_KIT_READONLY;
+	forgetDeckhandEnv();
+	process.env.DECKHAND_SOCKET = sockPath;
+	process.env.DECKHAND_TOKEN = "tok-bridge-cust";
+	delete process.env.DECKHAND_CONTROL_TOKEN;
+	delete process.env.PI_KIT_READONLY;
+
+	const handlers = new Map<string, ((...a: any[]) => any)[]>();
+	const listeners = new Map<string, ((x: any) => void)[]>();
+	const tools = new Map<string, any>();
+	const pi: any = {
+		on: (e: string, f: any) => (handlers.get(e) ?? handlers.set(e, []).get(e)!).push(f),
+		registerTool: (t: any) => tools.set(t.name, t),
+		registerCommand: () => {},
+		getAllTools: () => [...tools.keys()].map((name) => ({ name })),
+		getCommands: () => [],
+		events: {
+			on: (e: string, f: any) => {
+				(listeners.get(e) ?? listeners.set(e, []).get(e)!).push(f);
+				return () => listeners.set(e, (listeners.get(e) ?? []).filter((g) => g !== f));
+			},
+			emit: (e: string, x: any) => {
+				for (const f of [...(listeners.get(e) ?? [])]) f(x);
+			},
+		},
+	};
+
+	const ctx: any = {
+		mode: "tui",
+		cwd: dir,
+		isIdle: () => true,
+		hasPendingMessages: () => false,
+		sessionManager: { getSessionId: () => "sess-cust", getSessionFile: () => "" },
+	};
+
+	try {
+		const bridgeMod = await import(`../extensions/bridge/index.ts?${Math.random()}`);
+		const memoryMod = await import(`../extensions/memory/index.ts?${Math.random()}`);
+		bridgeMod.default(pi);
+		memoryMod.default(pi);
+		for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
+
+		if (!helloDone) {
+			await new Promise<void>((resolve, reject) => {
+				const t = setTimeout(() => reject(new Error("bridge hello timeout")), 2000);
+				onHello = () => {
+					clearTimeout(t);
+					resolve();
+				};
+			});
+		}
+		// Give bridge a tick to flip ready after processing the hello reply line.
+		await new Promise((r) => setTimeout(r, 30));
+
+		const invTool = tools.get("skills_inventory");
+		assert.ok(invTool, "skills_inventory tool must be registered in a project pi tab");
+		const res = await invTool.execute("inv-1", { project_id: 7 });
+		const parsed = JSON.parse(res.content[0].text);
+		assert.equal(parsed.deckhand_skills[0].name, "deploy-check");
+		assert.equal(parsed.native_skills[0].slug, "local-helper");
+		assert.ok(
+			received.some((m) => m.type === "command" && m.command?.type === "skills_inventory" && m.command?.project_id === 7),
+			"fake core must receive skills_inventory forwarded through real bridge browserRefusal",
+		);
+	} finally {
+		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+		clientSock?.destroy();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		forgetDeckhandEnv();
+		if (savedSock === undefined) delete process.env.DECKHAND_SOCKET;
+		else process.env.DECKHAND_SOCKET = savedSock;
+		if (savedTok === undefined) delete process.env.DECKHAND_TOKEN;
+		else process.env.DECKHAND_TOKEN = savedTok;
+		if (savedCtl === undefined) delete process.env.DECKHAND_CONTROL_TOKEN;
+		else process.env.DECKHAND_CONTROL_TOKEN = savedCtl;
+		if (savedRo === undefined) delete process.env.PI_KIT_READONLY;
+		else process.env.PI_KIT_READONLY = savedRo;
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("memory extension: read-only sessions refuse all mutating customization tools and allow read-only ones", async () => {
+	const root = mkVault();
+	const extPath = path.resolve(import.meta.dirname, "../extensions/memory/index.ts");
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_KIT_READONLY: "1" }, async () => {
+		const pi = piRules();
+		const sentTypes: string[] = [];
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			const t = req.command?.type;
+			sentTypes.push(t);
+			if (t === "instructions_get") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { result: { ok: true, data: { global: { exists: false } } } });
+			} else if (t === "skills_inventory") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { result: { ok: true, data: { deckhand_skills: [], native_skills: [] } } });
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+
+		const toolByName = (name: string) => {
+			const entry = pi.tools().find((t) => t.name === name);
+			assert.ok(entry, `tool ${name} registered`);
+			return entry.tool;
+		};
+
+		// Read-only customization tools remain callable.
+		const ig = await toolByName("instructions_get").execute("ro-1", {});
+		assert.deepEqual(JSON.parse(ig.content[0].text), { global: { exists: false } });
+		const si = await toolByName("skills_inventory").execute("ro-2", {});
+		assert.deepEqual(JSON.parse(si.content[0].text), { deckhand_skills: [], native_skills: [] });
+
+		// Every mutating customization tool refuses in a read-only session without calling core.
+		const mutatingCalls: Array<[string, Record<string, unknown>]> = [
+			["instructions_set", { target: "global", text: "hi" }],
+			["instructions_adopt", { source_path: "/tmp/AGENTS.md", target: "global" }],
+			["skill_set_scope", { name: "demo", harnesses: "pi" }],
+			["skill_adopt", { source_path: "/tmp/demo" }],
+			["skills_adopt_all", {}],
+			["skill_trust_assets", { name: "demo" }],
+			["skills_trust_all", {}],
+		];
+		for (const [name, args] of mutatingCalls) {
+			await assert.rejects(
+				() => toolByName(name).execute(`ro-${name}`, args),
+				new RegExp(`read-only session; ${name} is not allowed`),
+				`${name} must refuse in read-only sessions`,
+			);
+		}
+		assert.deepEqual(sentTypes, ["instructions_get", "skills_inventory"], "mutating tools must not send core commands in read-only sessions");
 	});
 });

@@ -2236,8 +2236,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   if another extension already set `gpt_rules`).
 - **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
   `memory_sessions`, `memory_read_session`, `memory_query`, `memory_describe`,
-  `memory_write`, `remember`, `memory_read`, `memory_note`, `memory_update`, `skill_list`, and
-  `skill_write` over
+  `memory_write`, `remember`, `memory_read`, `memory_note`, `memory_update`, `papercut_report`,
+  `skill_list`, `skill_write`, `instructions_get`, `instructions_set`, `instructions_adopt`,
+  `skills_inventory`, `skill_set_scope`, `skill_adopt`, `skills_adopt_all`, `skill_trust_assets`,
+  and `skills_trust_all` over
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, `MEMORY.md` 4,000-char Loaded cap,
   unbounded `recall/<kind>.md` Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`, `daily/YYYY-MM-DD.md`,
   `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills

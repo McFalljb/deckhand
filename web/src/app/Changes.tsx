@@ -244,7 +244,8 @@ function ReviewButton({ s, list }: { s: OpenSession; list: ChangesList | null | 
   const tabs = app.store.tabs(s.id);
   const claude = s.agent === "claude";
   const main = claude ? tabs[0] : tabs.find((t) => t.kind && "pi_tab" in t.kind);
-  const word = claude ? (main?.kind?.claude_tab?.codex ? "Codex" : "Claude") : "pi";
+  const k = main?.kind ? ("copilot_tab" in main.kind ? "Copilot" : "agy_tab" in main.kind ? "Antigravity" : main.kind.claude_tab?.codex ? "Codex" : "Claude") : "Claude";
+  const word = claude ? k : "pi";
   let why = "";
   if (!main || main.status !== "running") why = `this session's ${word} is not running`;
   else if (!claude && main.waiting) why = "pi is waiting for you";

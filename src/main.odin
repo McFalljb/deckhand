@@ -1657,6 +1657,7 @@ launch_start :: proc(claude: bool, pid: u64) -> core.Command {
 	if !core.pi_installed() {
 		if core.claude_installed() do return core.New_Claude_Session{project_id = pid, harness = .Claude} // Claude Code without pi (harness.odin)
 		if core.codex_installed() do return core.New_Claude_Session{project_id = pid, harness = .Codex} // Codex alone
+		if core.copilot_installed() do return core.New_Claude_Session{project_id = pid, harness = .Copilot} // Copilot alone
 	}
 	return core.New_Chat{project_id = pid}
 }

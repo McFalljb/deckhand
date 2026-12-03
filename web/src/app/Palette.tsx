@@ -75,8 +75,9 @@ export const ACTIONS: Action[] = [
   // a phone names no pane (the Mac's focused pane is not the phone's to pick)
   { id: "new_shell_tab", label: "New shell tab", keys: { k: "t", alt: true }, when: (app) => !!cur(app), run: (app) => app.run({ type: "new_shell_tab", session: cur(app)!.id, pane: (!app.phone && panes(app)?.focused_pane) || undefined }) },
   // while that harness is there (harness.ts); the account is the core's pick, as the native palette's
-  { id: "new_claude_tab", label: "New Claude tab", when: (app) => !!cur(app) && newTabChoices(app.store, cur(app)!.machine, { session: cur(app)!.id }, false, "").length > 0, run: (app) => app.run({ type: "new_claude_tab", session: cur(app)!.id }) },
-  { id: "new_codex_tab", label: "New Codex tab", when: (app) => !!cur(app) && newTabChoices(app.store, cur(app)!.machine, { session: cur(app)!.id }, true, "").length > 0, run: (app) => app.run({ type: "new_claude_tab", session: cur(app)!.id, harness: "codex" }) },
+  { id: "new_claude_tab", label: "New Claude tab", when: (app) => !!cur(app) && newTabChoices(app.store, cur(app)!.machine, { session: cur(app)!.id }, "claude", "").length > 0, run: (app) => app.run({ type: "new_claude_tab", session: cur(app)!.id }) },
+  { id: "new_codex_tab", label: "New Codex tab", when: (app) => !!cur(app) && newTabChoices(app.store, cur(app)!.machine, { session: cur(app)!.id }, "codex", "").length > 0, run: (app) => app.run({ type: "new_claude_tab", session: cur(app)!.id, harness: "codex" }) },
+  { id: "new_copilot_tab", label: "New Copilot tab", when: (app) => !!cur(app) && newTabChoices(app.store, cur(app)!.machine, { session: cur(app)!.id }, "copilot", "").length > 0, run: (app) => app.run({ type: "new_claude_tab", session: cur(app)!.id, harness: "copilot" }) },
   { id: "show_changes", label: "Show changes", when: (app) => !!cur(app) && !cur(app)!.machine && !cur(app)!.home, run: (app) => app.run({ type: "changes_open", session: cur(app)!.id }) },
   { id: "close_tab", label: "Close tab", when: (app) => !!curTab(app), run: (app) => app.run({ type: "close_tab", tab_id: curTab(app)!.id }) },
   { id: "close_session", label: "Close session", when: (app) => !!cur(app), run: (app) => app.run({ type: "close_session", session: cur(app)!.id }) },

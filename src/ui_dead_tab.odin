@@ -118,8 +118,9 @@ dead_tab_tip_for :: proc(h: Hit_Dead_Tab) -> (label, keys: string) {
 	if tab := dead_shown(hit_pane()); tab != nil {
 		if ct, is := tab.kind.(core.Claude_Tab); is {
 			switch ct.harness {
-			case .Codex: return "Start Codex again in this tab, resuming its conversation (codex resume)", ""
-			case .Agy:   return "Start Antigravity again in this tab (a new conversation: Deckhand does not know its conversation yet)", ""
+			case .Codex:   return "Start Codex again in this tab, resuming its conversation (codex resume)", ""
+			case .Agy:     return "Start Antigravity again in this tab (a new conversation: Deckhand does not know its conversation yet)", ""
+			case .Copilot: return "Start Copilot again in this tab, resuming its session (copilot --session-id)", ""
 			case .Claude, .Pi:
 			}
 			if h.part == .Restart_Model do return "Start Claude Code again, resuming its conversation, then pick another model (/model)", ""

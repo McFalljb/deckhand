@@ -10,7 +10,7 @@ export type IconName =
   | "sliders" | "close" | "more" | "check" | "folder" | "chat" | "sort" | "bell" | "alert" | "clock"
   | "play" | "pause" | "stop" | "info" | "eye" | "deck" | "split-right" | "split-down" | "refresh"
   | "file" | "new-file" | "new-folder" | "collapse-all" | "branch" | "eye-off" | "folder-open"
-  | "file-code" | "file-doc" | "file-config" | "file-image" | "file-shell" | "file-lock" | "file-git" | "file-env" | "file-binary" | "file-agent" | "pi" | "claude" | "codex" | "terminal" | "pin" | "keyboard" | "back" | "send" | "atlas" | "arrow-up" | "arrow-down";
+  | "file-code" | "file-doc" | "file-config" | "file-image" | "file-shell" | "file-lock" | "file-git" | "file-env" | "file-binary" | "file-agent" | "pi" | "claude" | "codex" | "agy" | "copilot" | "terminal" | "pin" | "keyboard" | "back" | "send" | "atlas" | "arrow-up" | "arrow-down";
 
 function paths(name: IconName): ComponentChildren {
   switch (name) {
@@ -113,6 +113,10 @@ function paths(name: IconName): ComponentChildren {
       return <path d="M8 2.5v11M3.25 5.25l9.5 5.5M12.75 5.25l-9.5 5.5" />;
     case "codex":
       return <path d="m3.5 4.5 3.5 3.5-3.5 3.5M8.5 12h4" />;
+    case "agy":
+      return <path d="M3 12.5 8 3l5 9.5M6 13.5h4" />;
+    case "copilot":
+      return <><path d="M3 5.5h10" /><circle cx="5.5" cy="9.5" r="2.2" /><circle cx="10.5" cy="9.5" r="2.2" /></>;
     case "terminal":
       return <><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="m4.75 6.25 2 1.75-2 1.75M8.25 10h3" /></>;
     case "pin":
@@ -172,10 +176,12 @@ export function Logo({ name, size = 14, class: cls }: { name: "pi" | "claude"; s
   );
 }
 
-export function HarnessIcon({ harness, size = 14 }: { harness: "pi" | "claude" | "codex" | "shell"; size?: number }) {
+export function HarnessIcon({ harness, size = 14 }: { harness: "pi" | "claude" | "codex" | "agy" | "copilot" | "shell"; size?: number }) {
   if (harness === "pi") return <Logo name="pi" size={size} />;
   if (harness === "claude") return <Logo name="claude" size={size} />;
   if (harness === "codex") return <Icon name="codex" size={size} />;
+  if (harness === "agy") return <Icon name="agy" size={size} />;
+  if (harness === "copilot") return <Icon name="copilot" size={size} />;
   return <Icon name="terminal" size={size} />;
 }
 

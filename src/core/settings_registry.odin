@@ -130,6 +130,8 @@ SETTINGS := [?]Setting {
 	{id = "codex_plugins", section = .Agents, card = "Codex", label = "Plugins", hint = "Installed in plugins/cache, by folder name. Install or remove them in Codex", keywords = "codex plugins marketplace extensions", kind = .List, row = CODEX_PLUGIN_ROW, read_only = true},
 	{id = "codex_full_access", section = .Agents, card = "Codex", label = "Full access in new Codex tabs", hint = "Codex acts without asking, outside its sandbox. Tabs you start only, never an agent's.", keywords = "codex dangerously bypass approvals sandbox flags default permissions", kind = .Switch, action = "codex_full_access", command = "set_claude_default_flags"},
 	{id = "codex_default_flags", section = .Agents, card = "Codex", label = "Default flags…", hint = "Before a tab's own flags, in the tabs you start", keywords = "codex flags default model sandbox approval search profile command line arguments", kind = .Button, action = "codex_default_flags", command = "set_harness_flags"},
+	{id = "copilot_status", section = .Agents, card = "Copilot", label = "Copilot", hint = "Its version and Deckhand's plugin", keywords = "copilot github install update version plugin checklist", kind = .Status, command = "setup_sheet", row = HARNESS_SETTINGS_ROW},
+	{id = "copilot_default_flags", section = .Agents, card = "Copilot", label = "Default flags…", hint = "Before a tab's own flags, in the tabs you start", keywords = "copilot flags default model effort agent sandbox command line arguments", kind = .Button, action = "copilot_default_flags", command = "set_harness_flags"},
 	// ---- Machines: other machines' sessions over the user's own ssh ----
 	{id = "remote_machines", section = .Machines, label = "Machines over SSH", hint = "Off: no link to any machine; your list is kept", keywords = "machines remote ssh links", kind = .Switch, action = "remote_machines", command = "set_remote_machines", row = MACHINE_SSH_ROW},
 	{id = "machines", section = .Machines, label = "Your machines", hint = "Connect, log in, update, rename or remove", keywords = "machine remote ssh connect log in login update install rename remove take back", kind = .List, command = "machine_connect", row = MACHINE_ROW},
@@ -254,10 +256,11 @@ setting_for_row :: proc(path: string) -> ^Setting {
 		id := "pi_status"
 		if it := harness_item(path[len(HARNESS_SETTINGS_ROW):]); it != nil {
 			switch HARNESS_MANIFEST[it.row].harness {
-			case .Pi:     id = "pi_status"
-			case .Claude: id = "claude_status"
-			case .Codex:  id = "codex_status"
-			case .Agy:    id = "agy_status"
+			case .Pi:      id = "pi_status"
+			case .Claude:  id = "claude_status"
+			case .Codex:   id = "codex_status"
+			case .Agy:     id = "agy_status"
+			case .Copilot: id = "copilot_status"
 			}
 		}
 		return setting_by_id(id)

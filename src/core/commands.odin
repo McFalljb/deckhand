@@ -2025,6 +2025,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		switch c.harness {
 		case .Codex:       on, warning = &state.settings.codex_full_access, CODEX_FULL_ACCESS_CONFIRM
 		case .Agy:         return fail("Antigravity tabs have no such default: agy's own prompts are its approvals (give --dangerously-skip-permissions as a tab's flag)"), false
+		case .Copilot:     return fail("Copilot tabs have no such default: give --allow-all or --yolo in Copilot default flags or as a tab's flag"), false
 		case .Claude, .Pi:
 		}
 		if on^ == c.skip_permissions do return {ok = true}, false

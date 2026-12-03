@@ -100,6 +100,7 @@ claude_kind_harness :: proc(h: Harness) -> Harness {
 	switch h {
 	case .Codex:       return .Codex
 	case .Agy:         return .Agy
+	case .Copilot:     return .Copilot
 	case .Claude, .Pi: return .Claude
 	}
 	return .Claude
@@ -286,6 +287,26 @@ claude_wait_of :: proc(tab: ^Tab, ct: ^Claude_Tab) -> Claude_Wait {
 	if rt.enter_due != {} do return .Sending
 	switch ct.harness {
 	case .Agy: return .Starting // nothing is typed into it (agy.odin): never ready
+	case .Copilot:
+		// Copilot (copilot.odin): never auto-send Enter while a trust or login dialog might be
+		// open! Stay .Starting until hooks have reported claude.session for this run.
+		if !claude_status_has_heard(tab.id) do return .Starting
+		v := tab_status_view(tab^)
+		if v.source == .Osc7501 {
+			#partial switch v.state {
+			case .Blocked: return .Waiting
+			case .Working: return .Working
+			}
+		}
+		#partial switch ct.turn {
+		case .Working: return .Working
+		case .Waiting: return .Waiting
+		}
+		if rt.typed do return .Typing
+		t := term_of(tab.id)
+		if t == nil || !t.running do return .Not_Running
+		if !mode_on(t, 2004) do return .No_Paste
+		return .None
 	case .Codex:
 		// Codex (codex.odin) starts its session, and so its hooks, at the first prompt: before that
 		// its own OSC 7501 alone says it is idle. It must always say so (it reports nothing while a
@@ -397,7 +418,7 @@ claude_tick :: proc() {
 				// Enter now would steer the turn or answer a dialog; dropped (the text stays typed)
 				enter := true
 				switch ct.harness {
-				case .Codex:
+				case .Codex, .Copilot:
 					v := tab_status_view(tab)
 					if (v.source == .Osc7501 && (v.state == .Working || v.state == .Blocked)) || ct.turn == .Waiting do enter = false
 				case .Claude, .Pi, .Agy: // its Enter goes (an Antigravity tab never has one: agy.odin)
@@ -488,6 +509,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	switch ct.harness {
 	case .Codex:       return codex_start(s, t, tab_id, ct, cwd, flags, defaults) // codex.odin: its own flags' rule and account; no plugin
 	case .Agy:         return agy_start(s, t, tab_id, ct, cwd, flags, defaults) // agy.odin: a plain tab on agy's own sign-in
+	case .Copilot:     return copilot_start(s, t, tab_id, ct, cwd, flags, defaults) // copilot.odin: plugin + MCP + --session-id
 	case .Claude, .Pi: // claude, below (.Pi: never, claude_harness_check)
 	}
 	plugin := claude_plugin_dir()
@@ -1052,7 +1074,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		if c.resume != "" {
 			if !harness_tab_id_ok(c.harness, c.resume) do return fail(fmt.tprintf("resume must be a %s session id", harness_short(c.harness))), false
 			// a conversation resumes in its own harness only (codex.odin: one id, one harness)
-			if harness_is_codex(c.harness) && claude_conversation_seen(find_project(s.project_id), c.resume) do return fail("that id is another harness's conversation"), false
+			if (harness_is_codex(c.harness) || c.harness == .Copilot) && claude_conversation_seen(find_project(s.project_id), c.resume) do return fail("that id is another harness's conversation"), false
 			if harness_is_claude(c.harness) do codex_claim_drop(find_project(s.project_id), c.resume)
 			if rec, _ := claude_record(c.resume); rec != nil && rec.harness != c.harness do return fail("that id is another harness's conversation"), false
 			if tid := claude_tab_of_session(c.resume); tid != 0 {
@@ -1164,6 +1186,19 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			r, ch := claude_open_session(p, cwd, id, args, caller, account, harness = .Codex)
 			if !r.ok do return r, ch
 			return {ok = true, created_id = find_session(r.created_id).tabs[0].id}, true
+		case .Copilot:
+			if !copilot_id_ok(rec.id) do return fail("not a Copilot session id"), false
+			if mr, missing := copilot_missing(caller); missing do return mr, false
+			id := strings.clone(rec.id, context.temp_allocator)
+			args: []string
+			if caller.kind == .UI {
+				args = make([]string, len(rec.args), context.temp_allocator)
+				for x, i in rec.args do args[i] = strings.clone(x, context.temp_allocator)
+			}
+			cwd := claude_resume_cwd(rec, p)
+			r, ch := claude_open_session(p, cwd, id, args, caller, "", harness = .Copilot)
+			if !r.ok do return r, ch
+			return {ok = true, created_id = find_session(r.created_id).tabs[0].id}, true
 		case .Agy: return fail("an Antigravity conversation is not resumed from its row yet"), false // no records yet (agy.odin)
 		case .Claude, .Pi: // Claude Code's, below
 		}
@@ -1189,12 +1224,12 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		project := p != nil ? p.cwd : s.cwd
 		// one id, one harness (codex.odin): Codex never takes Claude Code's; Claude Code's own
 		// transcript beats a Codex claim on its id
-		if harness_is_codex(ct.harness) && claude_conversation_seen(p, c.session_id) do return fail("that id is another harness's conversation"), false
+		if (harness_is_codex(ct.harness) || ct.harness == .Copilot) && claude_conversation_seen(p, c.session_id) do return fail("that id is another harness's conversation"), false
 		if harness_is_claude(ct.harness) do codex_claim_drop(p, c.session_id)
 		if rec, _ := claude_record(c.session_id); rec != nil && rec.project != project do return fail("that Claude session belongs to another project"), false
 		if rec, _ := claude_record(c.session_id); rec != nil && rec.harness != ct.harness do return fail("that id is another harness's conversation"), false
 		if claude_id_taken(s, tab, p, c.session_id) do return fail("that id is another session's"), false
-		if harness_is_codex(ct.harness) do claude_status_heard(tab.id) // its hooks run (claude_status.odin)
+		if harness_is_codex(ct.harness) || ct.harness == .Copilot do claude_status_heard(tab.id) // its hooks run (claude_status.odin)
 		if ct.session_id != c.session_id {
 			delete(ct.session_id)
 			ct.session_id = strings.clone(c.session_id)
@@ -1216,7 +1251,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		ts, tab, ct := claude_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		was := ct.turn
-		if harness_is_codex(ct.harness) do claude_status_heard(tab.id) // its hooks run (claude_status.odin)
+		if harness_is_codex(ct.harness) || ct.harness == .Copilot do claude_status_heard(tab.id) // its hooks run (claude_status.odin)
 		defer if claude_status_turn(ts, tab, was, c.state, c.idle_prompt) do window_state_changed() // dots without OSC 7501 (claude_status.odin)
 		ended := claude_rows_turn(ct, c.state, c.question, c.idle_prompt) // the question and error dots (claude_rows.odin)
 		if claude_mode_report(tab.id, ct, c.permission_mode) do ended = true // Shift+Tab's switch, at the next prompt or turn's end (claude_mode.odin)
@@ -1317,6 +1352,9 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 				// Codex: only at an idle composer per OSC 7501 and the hooks (never into a running
 				// turn: Enter would steer it); Send now skips just the wait for what the user typed
 				if w := claude_wait_of(tab, ct); w != .None && w != .Typing do return fail(CODEX_WAIT_WHY[w]), false
+				return claude_apply(Claude_Deliver{tab_id = c.tab_id, force = true}, caller, request_id)
+			case .Copilot:
+				if w := claude_wait_of(tab, ct); w != .None && w != .Typing do return fail(COPILOT_WAIT_WHY[w]), false
 				return claude_apply(Claude_Deliver{tab_id = c.tab_id, force = true}, caller, request_id)
 			case .Agy: return fail(AGY_NO_TYPING), false
 			case .Claude, .Pi: // Claude Code's rule, below

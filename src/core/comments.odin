@@ -837,16 +837,17 @@ comments_claude_target :: proc(s: ^Open_Session) -> ^Tab {
 @(private = "file")
 claude_send_refusal :: proc(tab: ^Tab) -> string {
 	ct := &tab.kind.(Claude_Tab)
+	if ct.harness == .Copilot do return "Copilot tabs don't attach comments yet"
 	ok, why := claude_ready(tab, ct)
 	if ok do return ""
-	if harness_is_codex(ct.harness) && why == "sending" do return "Codex is working: wait for its turn to end"
+	if why == "sending" do return fmt.tprintf("%s is working: wait for its turn to end", harness_short(ct.harness))
 	switch why {
-	case "Claude is working", "sending":           return "Claude is working: wait for its turn to end"
-	case "Claude is waiting for you":               return "Claude is waiting for you: answer Claude first"
-	case "Claude is starting":                      return "Claude is starting: wait until it is ready"
-	case "you are typing a message":                return fmt.tprintf("you are typing a message in %s: send or clear it first", harness_short(ct.harness))
-	case "Codex is working":                        return "Codex is working: wait for its turn to end"
-	case "Codex is waiting for you":                return "Codex is waiting for you: answer Codex first"
+	case "Claude is working":                      return "Claude is working: wait for its turn to end"
+	case "Claude is waiting for you":              return "Claude is waiting for you: answer Claude first"
+	case "Claude is starting":                     return "Claude is starting: wait until it is ready"
+	case "you are typing a message":               return fmt.tprintf("you are typing a message in %s: send or clear it first", harness_short(ct.harness))
+	case "Codex is working":                       return "Codex is working: wait for its turn to end"
+	case "Codex is waiting for you":               return "Codex is waiting for you: answer Codex first"
 	}
 	return why
 }

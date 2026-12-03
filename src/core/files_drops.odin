@@ -49,7 +49,7 @@ pane_drop_tab_of :: proc(tab: ^Tab) -> Pane_Drop_Tab {
 		if !live do return .Exited
 		switch k.harness {
 		case .Codex:       return .Codex
-		case .Claude, .Pi, .Agy: return .Agent // Antigravity: typed into its prompt, as Claude's (agy_drop_refusal)
+		case .Claude, .Pi, .Agy, .Copilot: return .Agent // Antigravity/Copilot: typed into its prompt, as Claude's
 		}
 	case Editor_Tab, Markdown_Tab, Browser_Tab, Changes_Tab, App_Tab: return .Document
 	}

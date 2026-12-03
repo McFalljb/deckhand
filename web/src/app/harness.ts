@@ -24,9 +24,10 @@ export function newSessionChoices(store: Store, projectId: number): NewSessionCh
   const list = own ?? (p?.group === "chats" ? m?.chats : m?.projects) ?? [];
   const out: NewSessionChoice[] = list.map((c) => {
     const account = c.account ? { account: c.account } : {};
+    const h = c.harness === "codex" || c.harness === "agy" || c.harness === "copilot" ? { harness: c.harness } : {};
     return {
       label: c.label,
-      cmd: c.harness === "pi" ? { type: "new_chat", project_id: projectId } : c.harness === "codex" ? { type: "new_claude_session", project_id: projectId, harness: "codex", ...account } : { type: "new_claude_session", project_id: projectId, ...account },
+      cmd: c.harness === "pi" ? { type: "new_chat", project_id: projectId } : { type: "new_claude_session", project_id: projectId, ...h, ...account },
     };
   });
   if (out.length) return out;
@@ -56,14 +57,15 @@ export interface NewTabChoice {
   cmd: object;
 }
 
-// New Claude tab (codex: New Codex tab) rows for a session or a project on machine, once per
+// New Claude / Codex / Copilot tab rows for a session or a project on machine, once per
 // account while there are several; [] while that harness is not there.
-export function newTabChoices(store: Store, machine: number, target: { session: number } | { project_id: number }, codex: boolean, label: string): NewTabChoice[] {
+export function newTabChoices(store: Store, machine: number, target: { session: number } | { project_id: number }, harness: boolean | "claude" | "codex" | "copilot", label: string): NewTabChoice[] {
   const m = there(store, machine);
-  const list = (codex ? m?.codex_tab : m?.claude_tab) ?? [];
+  const h = harness === true ? "codex" : harness === false ? "claude" : harness;
+  const list = (h === "codex" ? m?.codex_tab : h === "copilot" ? m?.copilot_tab : m?.claude_tab) ?? [];
   return list.map((t) => ({
     label: t.name ? `${label} · ${t.name}` : label,
-    cmd: { type: "new_claude_tab", ...target, ...(codex ? { harness: "codex" } : {}), ...(t.account ? { account: t.account } : {}) },
+    cmd: { type: "new_claude_tab", ...target, ...(h !== "claude" ? { harness: h } : {}), ...(t.account ? { account: t.account } : {}) },
   }));
 }
 
@@ -82,7 +84,7 @@ const MODE_LABELS: Record<string, [string, boolean]> = {
   "codex-approves": ["approves for you", true],
 };
 export function modeBadge(kind: Record<string, unknown> | null | undefined): { label: string; warn: boolean } | null {
-  const ct = kind?.claude_tab as { permission_mode?: unknown } | undefined;
+  const ct = (kind?.claude_tab ?? kind?.agy_tab ?? kind?.copilot_tab) as { permission_mode?: unknown } | undefined;
   const m = typeof ct?.permission_mode === "string" ? ct.permission_mode : "";
   if (!m || m === "default") return null;
   const known = Object.prototype.hasOwnProperty.call(MODE_LABELS, m) ? MODE_LABELS[m] : undefined;

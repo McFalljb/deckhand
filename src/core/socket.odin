@@ -1803,6 +1803,7 @@ Held_Kind :: enum u8 {
 	Claude,
 	Codex, // a Codex tab's codex (codex.odin): never adopted as a Claude tab, nor the reverse
 	Agy, // an Antigravity tab's agy (agy.odin): never adopted as a Claude or Codex tab, nor the reverse
+	Copilot, // a Copilot tab's copilot (copilot.odin): never adopted as another harness's tab
 }
 
 HELD_KIND_NAMES := [Held_Kind]string {
@@ -1812,6 +1813,7 @@ HELD_KIND_NAMES := [Held_Kind]string {
 	.Claude  = "claude",
 	.Codex   = "codex",
 	.Agy     = "agy",
+	.Copilot = "copilot",
 }
 
 Held_Start :: struct {
@@ -2141,12 +2143,13 @@ tokens_load :: proc(path: string, key: []u8) -> (ok: bool, why: string) {
 		kn, kok := o["kind"].(json.String)
 		if !kok do return false, "bad kind"
 		switch kn {
-		case "shell":  st.kind = .Shell
-		case "pi":     st.kind = .Pi
-		case "claude": st.kind = .Claude
-		case "codex":  st.kind = .Codex
-		case "agy":    st.kind = .Agy
-		case:          return false, "bad kind"
+		case "shell":   st.kind = .Shell
+		case "pi":      st.kind = .Pi
+		case "claude":  st.kind = .Claude
+		case "codex":   st.kind = .Codex
+		case "agy":     st.kind = .Agy
+		case "copilot": st.kind = .Copilot
+		case:           return false, "bad kind"
 		}
 
 		if r, has := o["extras"]; has {

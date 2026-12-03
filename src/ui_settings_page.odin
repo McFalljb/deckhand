@@ -698,7 +698,7 @@ sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, pr
 				sp_button(sp_item({do_ = .Open_Atlas_Instructions}), "Open in Atlas →")
 			}
 		}
-		for card in ([]string{"pi", "Claude Code", "Codex"}) {
+		for card in ([]string{"pi", "Claude Code", "Codex", "Copilot"}) {
 			if card == "pi" && !core.pi_installed() && !sp_has_status(card, rows) do continue
 			if sp_card(card) {
 				for &s in core.SETTINGS do if s.section == .Agents && s.card == card do sp_setting(&s, rows)
@@ -993,7 +993,8 @@ sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	case "machine_add":        return "Add…", s.hint
 	case "web_listen":         return "Change…", fmt.tprintf("%s · %s", core.web_listen_address(), s.hint)
 	case "claude_default_flags": return "Change…", flags_default_hint(.Claude)
-	case "codex_default_flags":  return "Change…", flags_default_hint(.Codex)
+	case "codex_default_flags":   return "Change…", flags_default_hint(.Codex)
+	case "copilot_default_flags": return "Change…", flags_default_hint(.Copilot)
 	case "pi_default_flags":     return "Change…", flags_default_hint(.Pi)
 	case "web_pair":           return "Pair…", web_pair_hint(s.hint)
 	case "setup":              return "Set up…", s.hint

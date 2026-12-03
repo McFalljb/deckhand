@@ -21,10 +21,11 @@ import "core:strings"
 
 // The npm package of each harness (Volta's image folders are named by it).
 HARNESS_NPM_PACKAGES := [Harness]string {
-	.Pi     = PI_PACKAGE,
-	.Claude = "@anthropic-ai/claude-code",
-	.Codex  = "@openai/codex",
-	.Agy    = "", // Google's installer, not npm
+	.Pi      = PI_PACKAGE,
+	.Claude  = "@anthropic-ai/claude-code",
+	.Codex   = "@openai/codex",
+	.Agy     = "", // Google's installer, not npm
+	.Copilot = "@github/copilot",
 }
 
 // "v22.3.0" or "22.3.0" -> {22, 3, 0}; ok = false for anything else.

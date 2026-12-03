@@ -1695,6 +1695,35 @@ default folder, and the tab says so.
 - **Not installed**: install agy with Google's installer (it puts `agy` in `~/.local/bin`), then
   **Refresh shell environment** or restart Deckhand.
 
+### Copilot tabs
+
+A Copilot tab runs [GitHub Copilot CLI](https://github.com/github/copilot-cli) (`copilot`,
+version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`--plugin-dir`) and
+`deckhand-cli mcp` (`--additional-mcp-config`) loaded per run without writing to `~/.copilot/`.
+
+- **Start one**: **New session** and pick **Copilot** (listed once `copilot` is installed),
+  **New Copilot tab** in a project's menu, **New Copilot tab here** in a session's menu, or the
+  palette's **New Copilot tab** (in the session on screen). **New Copilot tab with flags…** (the
+  tab strip's **+**, a project's menu, the palette) asks for flags on one line first; **Default
+  Copilot flags…** (Settings › Coding agents › Copilot, or the palette) sets defaults for every
+  Copilot tab you start.
+- **Session resume**: Deckhand gives each tab its own UUID via `--session-id <uuid>`, records it
+  in Copilot history (`copilot_sessions` in `workspace.json`), and resumes the exact session on
+  **Restart** or from its sidebar row.
+- **Status & hooks**: Copilot CLI reports native OSC 7501 status, and Deckhand's bundled plugin
+  reports `sessionStart` (with loaded memory context), `userPromptSubmitted`, `agentStop`, and
+  `notification`. Deckhand never auto-sends Enter into startup trust or login dialogs (waits until
+  hooks report `claude.session`), and refuses control characters or leading `/`, `!`, and `@` in
+  automated pastes.
+- **Credential guard**: Inside `COPILOT_HOME` / `~/.copilot`, only `settings.json`,
+  `copilot-instructions.md`, `lsp-config.json`, and `instructions/`, `skills/`, `agents/` are
+  readable in the editor, Files, or uploads; `mcp-config.json`, `config.json`, `providers.json`,
+  `session-state/`, and all other files are denied by default.
+- **Extra flags** (yours only): `--model`, `--effort`, `--reasoning-effort`, `--agent`,
+  `--add-dir`, `--allow-all`, `--yolo`, `--allow-tool`, `--deny-tool`, `--allow-url`,
+  `--deny-url`, `--sandbox`, `--no-sandbox`, and `--no-auto-update`. Session/plugin/MCP/print/ACP/remote
+  flags are refused. `--allow-all` and `--yolo` show the **bypass** badge.
+
 ### Comments for the agent
 
 You can point at part of a tab and write a note for the session's agent; the note waits and goes
@@ -3848,9 +3877,10 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | New Claude tab | ⌥⌘T | Claude Code in the session on screen, with Deckhand's plugin |
 | New Codex tab |  | Codex in the session on screen, with Deckhand's hooks and tools ([Codex tabs](#codex-tabs)) |
 | New Antigravity tab |  | agy in the session on screen, on agy's own sign-in ([Antigravity tabs](#antigravity-tabs)) |
-| New Claude tab with flags…, New Codex tab with flags…, New Antigravity tab with flags… |  | the same, with flags you type on one line first ([Flags for a tab](#claude-code-tabs)) |
+| New Copilot tab |  | GitHub Copilot CLI in the session on screen, with Deckhand's plugin and MCP server ([Copilot tabs](#copilot-tabs)) |
+| New Claude tab with flags…, New Codex tab with flags…, New Antigravity tab with flags…, New Copilot tab with flags… |  | the same, with flags you type on one line first ([Flags for a tab](#claude-code-tabs)) |
 | New session with flags… |  | a new session in the selected project, picking the agent, with flags you type first |
-| Default Claude Code flags…, Default Codex flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Coding agents; only you, at this Mac) |
+| Default Claude Code flags…, Default Codex flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Coding agents; only you, at this Mac) |
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |

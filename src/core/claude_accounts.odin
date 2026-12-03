@@ -148,7 +148,7 @@ marked :: proc(d: string, harness: Harness) -> bool {
 	case .Codex:
 		if k, _ := path_stat(strings.concatenate({d, "/auth.json"}, context.temp_allocator)); k == .File do return true
 		return path_kind(strings.concatenate({d, "/sessions"}, context.temp_allocator)) == .Dir
-	case .Agy:         return false // no accounts yet (agy.odin)
+	case .Agy, .Copilot: return false // no multi-account UI in claude_accounts
 	case .Claude, .Pi: // .Pi: never an account's (claude_harness_check)
 	}
 	for f in ([2]string{".claude.json", ".credentials.json"}) {
@@ -169,8 +169,8 @@ agy_no_account: string
 @(private = "file")
 settings_of :: proc(harness: Harness) -> ^[dynamic]Claude_Account_Setting {
 	switch harness {
-	case .Codex:       return &state.settings.codex_accounts
-	case .Agy:         return &agy_no_accounts
+	case .Codex:         return &state.settings.codex_accounts
+	case .Agy, .Copilot: return &agy_no_accounts
 	case .Claude, .Pi:
 	}
 	return &state.settings.claude_accounts
@@ -178,8 +178,8 @@ settings_of :: proc(harness: Harness) -> ^[dynamic]Claude_Account_Setting {
 @(private = "file")
 chosen_of :: proc(harness: Harness) -> ^string {
 	switch harness {
-	case .Codex:       return &state.settings.codex_account_default
-	case .Agy:         return &agy_no_account
+	case .Codex:         return &state.settings.codex_account_default
+	case .Agy, .Copilot: return &agy_no_account
 	case .Claude, .Pi:
 	}
 	return &state.settings.claude_account_default
@@ -189,6 +189,7 @@ claude_account_last_of :: proc(harness: Harness) -> ^string {
 	switch harness {
 	case .Codex:       return &state.settings.codex_account_last
 	case .Agy:         return &state.settings.agy_account_last
+	case .Copilot:     return &agy_no_account
 	case .Claude, .Pi:
 	}
 	return &state.settings.claude_account_last
@@ -202,6 +203,7 @@ env_default :: proc(harness: Harness) -> string {
 	case .Agy:
 		p := agy_profiles_root()
 		return p != "" ? strings.concatenate({p, "/default"}, context.temp_allocator) : ""
+	case .Copilot:     return copilot_home()
 	case .Claude, .Pi:
 	}
 	return claude_config_dir()
@@ -209,8 +211,8 @@ env_default :: proc(harness: Harness) -> string {
 @(private = "file")
 home_config :: proc(harness: Harness) -> string {
 	switch harness {
-	case .Codex:       return codex_home_config()
-	case .Agy:         return ""
+	case .Codex:         return codex_home_config()
+	case .Agy, .Copilot: return ""
 	case .Claude, .Pi:
 	}
 	return claude_home_config()
@@ -480,8 +482,8 @@ claude_account_env :: proc(account: string, harness: Harness) -> []string {
 	if d == "" || d == env_default(harness) do return nil
 	marker, name := "DECKHAND_CLAUDE_ACCOUNT", "CLAUDE_CONFIG_DIR"
 	switch harness {
-	case .Codex:       marker, name = "DECKHAND_CODEX_ACCOUNT", "CODEX_HOME"
-	case .Agy:         return nil
+	case .Codex:         marker, name = "DECKHAND_CODEX_ACCOUNT", "CODEX_HOME"
+	case .Agy, .Copilot: return nil
 	case .Claude, .Pi:
 	}
 	out := make([dynamic]string, context.temp_allocator)
@@ -650,12 +652,21 @@ account_holding_why :: proc(path: string) -> string {
 claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 	heap := runtime.heap_allocator()
 	defer if changed do claude_accounts_gen += 1
-	// Antigravity tabs have no accounts yet (agy.odin)
+	// Antigravity and Copilot tabs do not use claude_accounts
+	COPILOT_NO_ACCOUNTS :: "Copilot tabs use your default COPILOT_HOME (multi-account UI is not supported yet)"
 	#partial switch c in cmd {
-	case Add_Claude_Account:         if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
-	case Rename_Claude_Account:      if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
-	case Remove_Claude_Account:      if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
-	case Set_Claude_Account_Default: if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
+	case Add_Claude_Account:
+		if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
+		if c.harness == .Copilot do return fail(COPILOT_NO_ACCOUNTS), false
+	case Rename_Claude_Account:
+		if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
+		if c.harness == .Copilot do return fail(COPILOT_NO_ACCOUNTS), false
+	case Remove_Claude_Account:
+		if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
+		if c.harness == .Copilot do return fail(COPILOT_NO_ACCOUNTS), false
+	case Set_Claude_Account_Default:
+		if c.harness == .Agy do return fail(AGY_NO_ACCOUNTS), false
+		if c.harness == .Copilot do return fail(COPILOT_NO_ACCOUNTS), false
 	}
 	#partial switch c in cmd {
 	case Add_Claude_Account:

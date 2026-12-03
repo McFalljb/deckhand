@@ -1028,6 +1028,74 @@ hook_codex :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.to_string(c.out), "")
 }
 
+@(test)
+hook_copilot :: proc(t: ^testing.T) {
+	sid := "01a1d0d6-5353-7ff3-9308-ff91070ad530"
+	// 1. copilot-session-start without memory_available -> sends claude.session and prints {}
+	{
+		f: Fake
+		f.replies["claude.session"] = `{"ok":true,"data":{}}`
+		c := test_ctx(&f, stdin = fmt.aprintf(`{{"session_id":"%s","cwd":"/w/p","source":"startup","model":"gpt-5"}}`, sid))
+		testing.expect_value(t, run(&c, {"hook", "copilot-session-start"}), 0)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], fmt.aprintf(`{{"type":"claude.session","session_id":"%s","cwd":"/w/p","source":"startup","model":"gpt-5"}}`, sid))
+		testing.expect_value(t, strings.to_string(c.out), "{}")
+	}
+	// 2. copilot-session-start with memory_available -> calls memory_loaded(harness="copilot") and prints top-level additionalContext
+	{
+		f: Fake
+		f.replies["claude.session"] = `{"ok":true,"data":{"memory_available":true}}`
+		f.replies["memory_loaded"] = `{"ok":true,"data":{"enabled":true,"context":"Remember this."}}`
+		c := test_ctx(&f, stdin = fmt.aprintf(`{{"sessionId":"%s","cwd":"/w/p"}}`, sid))
+		testing.expect_value(t, run(&c, {"hook", "copilot-session-start"}), 0)
+		testing.expect_value(t, len(f.sent), 2)
+		testing.expect(t, strings.contains(f.sent[1], `"harness":"copilot"`), f.sent[1])
+		testing.expect(t, strings.contains(strings.to_string(c.out), `"additionalContext":"Remember this."`), strings.to_string(c.out))
+	}
+	// 2b. copilot-session-start falls back to DECKHAND_COPILOT_SESSION when stdin omits session_id/sessionId
+	{
+		f: Fake
+		f.replies["claude.session"] = `{"ok":true,"data":{}}`
+		env := make(map[string]string)
+		env["DECKHAND_SOCKET"] = "/nonexistent.sock"
+		env["DECKHAND_CLAUDE_TOKEN"] = "t"
+		env["DECKHAND_COPILOT_SESSION"] = sid
+		defer delete(env)
+		c := test_ctx(&f, stdin = `{"cwd":"/w/p"}`, env = env)
+		testing.expect_value(t, run(&c, {"hook", "copilot-session-start"}), 0)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], fmt.aprintf(`{{"type":"claude.session","session_id":"%s","cwd":"/w/p"}}`, sid))
+		testing.expect_value(t, strings.to_string(c.out), "{}")
+	}
+	// 3. copilot-prompt-submit -> sends state="submitted" (NOT "working") + title
+	{
+		f: Fake
+		f.replies["claude.turn"] = `{"ok":true}`
+		c := test_ctx(&f, stdin = `{"prompt":"fix the flaky test"}`)
+		testing.expect_value(t, run(&c, {"hook", "copilot-prompt-submit"}), 0)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.turn","state":"submitted","title":"fix the flaky test"}`)
+	}
+	// 4. copilot-stop -> sends state="idle"
+	{
+		f: Fake
+		f.replies["claude.turn"] = `{"ok":true}`
+		c := test_ctx(&f, stdin = `{"last_assistant_message":"All done."}`)
+		testing.expect_value(t, run(&c, {"hook", "copilot-stop"}), 0)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.turn","state":"idle"}`)
+	}
+	// 5. copilot-notification -> forwards permission_prompt and elicitation_dialog as waiting
+	for kind in ([]string{"permission_prompt", "elicitation_dialog"}) {
+		f: Fake
+		f.replies["claude.turn"] = `{"ok":true}`
+		c := test_ctx(&f, stdin = fmt.aprintf(`{{"notification_type":"%s"}}`, kind))
+		testing.expect_value(t, run(&c, {"hook", "copilot-notification"}), 0)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.turn","state":"waiting"}`)
+	}
+}
+
 // Codex's UserPromptSubmit: the turn, then the pending comments as additionalContext (Claude's
 // path, Codex's image line), marked delivered only once printed; nothing pending: nothing printed.
 @(test)

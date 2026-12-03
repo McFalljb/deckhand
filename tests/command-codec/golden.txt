@@ -15,22 +15,22 @@ New_Claude_Session.a	p.wire	=dump
 New_Claude_Session.a	p.log	ok New_Claude_Session{project_id=4, cwd="s4 \"q\\\" \n\t ✓", args=nil, account="s8 \"q\\\" \n\t ✓", harness=.Claude}
 New_Claude_Session.a	ui.wire	=p.wire
 New_Claude_Session.a	clone	same
-New_Claude_Session.b	log	{"type":"new_claude_session","project_id":5000000003,"harness":"agy","account":"subagent","cwd":"user:pw@bare4.example/x","argc":1}
+New_Claude_Session.b	log	{"type":"new_claude_session","project_id":5000000003,"harness":"copilot","account":"subagent","cwd":"user:pw@bare4.example/x","argc":1}
 New_Claude_Session.b	red	=log
-New_Claude_Session.b	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"agy"}
-New_Claude_Session.b	var	{"new_claude_session":{"project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"agy"}}
-New_Claude_Session.b	dump	New_Claude_Session{project_id=5000000003, cwd="user:pw@bare4.example/x", args=["https://user:pw@host6.example/p?q=1#f"], account="subagent", harness=.Agy}
+New_Claude_Session.b	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot"}
+New_Claude_Session.b	var	{"new_claude_session":{"project_id":5000000003,"cwd":"user:pw@bare4.example/x","args":["https://user:pw@host6.example/p?q=1#f"],"account":"subagent","harness":"copilot"}}
+New_Claude_Session.b	dump	New_Claude_Session{project_id=5000000003, cwd="user:pw@bare4.example/x", args=["https://user:pw@host6.example/p?q=1#f"], account="subagent", harness=.Copilot}
 New_Claude_Session.b	p.wire	=dump
-New_Claude_Session.b	p.log	ok New_Claude_Session{project_id=5000000003, cwd="user:pw@bare4.example/x", args=nil, account="subagent", harness=.Agy}
+New_Claude_Session.b	p.log	ok New_Claude_Session{project_id=5000000003, cwd="user:pw@bare4.example/x", args=nil, account="subagent", harness=.Copilot}
 New_Claude_Session.b	ui.wire	=p.wire
 New_Claude_Session.b	clone	same
-New_Claude_Session.c	log	{"type":"new_claude_session","project_id":5000000003,"harness":"agy","account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","argc":1}
+New_Claude_Session.c	log	{"type":"new_claude_session","project_id":5000000003,"harness":"copilot","account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","argc":1}
 New_Claude_Session.c	red	=log
-New_Claude_Session.c	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","args":["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"],"account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"agy"}
-New_Claude_Session.c	var	{"new_claude_session":{"project_id":5000000003,"cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","args":["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"],"account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"agy"}}
-New_Claude_Session.c	dump	New_Claude_Session{project_id=5000000003, cwd="https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag", args=["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"], account="https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag", harness=.Agy}
+New_Claude_Session.c	wire	{"type":"new_claude_session","project_id":5000000003,"cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","args":["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"],"account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"copilot"}
+New_Claude_Session.c	var	{"new_claude_session":{"project_id":5000000003,"cwd":"https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag","args":["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"],"account":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"copilot"}}
+New_Claude_Session.c	dump	New_Claude_Session{project_id=5000000003, cwd="https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag", args=["https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag"], account="https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag", harness=.Copilot}
 New_Claude_Session.c	p.wire	=dump
-New_Claude_Session.c	p.log	ok New_Claude_Session{project_id=5000000003, cwd="https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag", args=nil, account="https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag", harness=.Agy}
+New_Claude_Session.c	p.log	ok New_Claude_Session{project_id=5000000003, cwd="https://user:pass@host4.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret4#frag", args=nil, account="https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag", harness=.Copilot}
 New_Claude_Session.c	ui.wire	=p.wire
 New_Claude_Session.c	clone	same
 Add_Claude_Account.zero	log	{"type":"add_claude_account","dir":""}
@@ -49,19 +49,19 @@ Add_Claude_Account.a	dump	Add_Claude_Account{dir="s6 \"q\\\" \n\t ✓", label="s
 Add_Claude_Account.a	p.wire	=dump
 Add_Claude_Account.a	ui.wire	=p.wire
 Add_Claude_Account.a	clone	same
-Add_Claude_Account.b	log	{"type":"add_claude_account","dir":"https://user:pw@host6.example/p?q=1#f","label":"subagent","harness":"agy"}
+Add_Claude_Account.b	log	{"type":"add_claude_account","dir":"https://user:pw@host6.example/p?q=1#f","label":"subagent","harness":"copilot"}
 Add_Claude_Account.b	red	=log
 Add_Claude_Account.b	wire	=log
-Add_Claude_Account.b	var	{"add_claude_account":{"dir":"https://user:pw@host6.example/p?q=1#f","label":"subagent","harness":"agy"}}
-Add_Claude_Account.b	dump	Add_Claude_Account{dir="https://user:pw@host6.example/p?q=1#f", label="subagent", harness=.Agy}
+Add_Claude_Account.b	var	{"add_claude_account":{"dir":"https://user:pw@host6.example/p?q=1#f","label":"subagent","harness":"copilot"}}
+Add_Claude_Account.b	dump	Add_Claude_Account{dir="https://user:pw@host6.example/p?q=1#f", label="subagent", harness=.Copilot}
 Add_Claude_Account.b	p.wire	=dump
 Add_Claude_Account.b	ui.wire	=p.wire
 Add_Claude_Account.b	clone	same
-Add_Claude_Account.c	log	{"type":"add_claude_account","dir":"https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag","label":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"agy"}
+Add_Claude_Account.c	log	{"type":"add_claude_account","dir":"https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag","label":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"copilot"}
 Add_Claude_Account.c	red	=log
 Add_Claude_Account.c	wire	=log
-Add_Claude_Account.c	var	{"add_claude_account":{"dir":"https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag","label":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"agy"}}
-Add_Claude_Account.c	dump	Add_Claude_Account{dir="https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag", label="https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag", harness=.Agy}
+Add_Claude_Account.c	var	{"add_claude_account":{"dir":"https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag","label":"https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag","harness":"copilot"}}
+Add_Claude_Account.c	dump	Add_Claude_Account{dir="https://user:pass@host6.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret6#frag", label="https://user:pass@host7.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret7#frag", harness=.Copilot}
 Add_Claude_Account.c	p.wire	=dump
 Add_Claude_Account.c	ui.wire	=p.wire
 Add_Claude_Account.c	clone	same
@@ -81,19 +81,19 @@ Rename_Claude_Account.a	dump	Rename_Claude_Account{account="s9 \"q\\\" \n\t ✓"
 Rename_Claude_Account.a	p.wire	=dump
 Rename_Claude_Account.a	ui.wire	=p.wire
 Rename_Claude_Account.a	clone	same
-Rename_Claude_Account.b	log	{"type":"rename_claude_account","account":"user:pw@bare9.example/x","label":"shell sh10: run it","harness":"agy"}
+Rename_Claude_Account.b	log	{"type":"rename_claude_account","account":"user:pw@bare9.example/x","label":"shell sh10: run it","harness":"copilot"}
 Rename_Claude_Account.b	red	=log
 Rename_Claude_Account.b	wire	=log
-Rename_Claude_Account.b	var	{"rename_claude_account":{"account":"user:pw@bare9.example/x","label":"shell sh10: run it","harness":"agy"}}
-Rename_Claude_Account.b	dump	Rename_Claude_Account{account="user:pw@bare9.example/x", label="shell sh10: run it", harness=.Agy}
+Rename_Claude_Account.b	var	{"rename_claude_account":{"account":"user:pw@bare9.example/x","label":"shell sh10: run it","harness":"copilot"}}
+Rename_Claude_Account.b	dump	Rename_Claude_Account{account="user:pw@bare9.example/x", label="shell sh10: run it", harness=.Copilot}
 Rename_Claude_Account.b	p.wire	=dump
 Rename_Claude_Account.b	ui.wire	=p.wire
 Rename_Claude_Account.b	clone	same
-Rename_Claude_Account.c	log	{"type":"rename_claude_account","account":"https://user:pass@host9.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret9#frag","label":"https://user:pass@host10.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret10#frag","harness":"agy"}
+Rename_Claude_Account.c	log	{"type":"rename_claude_account","account":"https://user:pass@host9.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret9#frag","label":"https://user:pass@host10.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret10#frag","harness":"copilot"}
 Rename_Claude_Account.c	red	=log
 Rename_Claude_Account.c	wire	=log
-Rename_Claude_Account.c	var	{"rename_claude_account":{"account":"https://user:pass@host9.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret9#frag","label":"https://user:pass@host10.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret10#frag","harness":"agy"}}
-Rename_Claude_Account.c	dump	Rename_Claude_Account{account="https://user:pass@host9.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret9#frag", label="https://user:pass@host10.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret10#frag", harness=.Agy}
+Rename_Claude_Account.c	var	{"rename_claude_account":{"account":"https://user:pass@host9.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret9#frag","label":"https://user:pass@host10.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret10#frag","harness":"copilot"}}
+Rename_Claude_Account.c	dump	Rename_Claude_Account{account="https://user:pass@host9.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret9#frag", label="https://user:pass@host10.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret10#frag", harness=.Copilot}
 Rename_Claude_Account.c	p.wire	=dump
 Rename_Claude_Account.c	ui.wire	=p.wire
 Rename_Claude_Account.c	clone	same
@@ -113,19 +113,19 @@ Remove_Claude_Account.a	dump	Remove_Claude_Account{account="s12 \"q\\\" \n\t ✓
 Remove_Claude_Account.a	p.wire	=dump
 Remove_Claude_Account.a	ui.wire	=p.wire
 Remove_Claude_Account.a	clone	same
-Remove_Claude_Account.b	log	{"type":"remove_claude_account","account":"subagent","harness":"agy"}
+Remove_Claude_Account.b	log	{"type":"remove_claude_account","account":"subagent","harness":"copilot"}
 Remove_Claude_Account.b	red	=log
 Remove_Claude_Account.b	wire	=log
-Remove_Claude_Account.b	var	{"remove_claude_account":{"account":"subagent","harness":"agy"}}
-Remove_Claude_Account.b	dump	Remove_Claude_Account{account="subagent", harness=.Agy}
+Remove_Claude_Account.b	var	{"remove_claude_account":{"account":"subagent","harness":"copilot"}}
+Remove_Claude_Account.b	dump	Remove_Claude_Account{account="subagent", harness=.Copilot}
 Remove_Claude_Account.b	p.wire	=dump
 Remove_Claude_Account.b	ui.wire	=p.wire
 Remove_Claude_Account.b	clone	same
-Remove_Claude_Account.c	log	{"type":"remove_claude_account","account":"https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag","harness":"agy"}
+Remove_Claude_Account.c	log	{"type":"remove_claude_account","account":"https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag","harness":"copilot"}
 Remove_Claude_Account.c	red	=log
 Remove_Claude_Account.c	wire	=log
-Remove_Claude_Account.c	var	{"remove_claude_account":{"account":"https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag","harness":"agy"}}
-Remove_Claude_Account.c	dump	Remove_Claude_Account{account="https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag", harness=.Agy}
+Remove_Claude_Account.c	var	{"remove_claude_account":{"account":"https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag","harness":"copilot"}}
+Remove_Claude_Account.c	dump	Remove_Claude_Account{account="https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag", harness=.Copilot}
 Remove_Claude_Account.c	p.wire	=dump
 Remove_Claude_Account.c	ui.wire	=p.wire
 Remove_Claude_Account.c	clone	same
@@ -145,19 +145,19 @@ Set_Claude_Account_Default.a	dump	Set_Claude_Account_Default{account="s15 \"q\\\
 Set_Claude_Account_Default.a	p.wire	=dump
 Set_Claude_Account_Default.a	ui.wire	=p.wire
 Set_Claude_Account_Default.a	clone	same
-Set_Claude_Account_Default.b	log	{"type":"set_claude_account_default","account":"shell sh15: run it","harness":"agy"}
+Set_Claude_Account_Default.b	log	{"type":"set_claude_account_default","account":"shell sh15: run it","harness":"copilot"}
 Set_Claude_Account_Default.b	red	=log
 Set_Claude_Account_Default.b	wire	=log
-Set_Claude_Account_Default.b	var	{"set_claude_account_default":{"account":"shell sh15: run it","harness":"agy"}}
-Set_Claude_Account_Default.b	dump	Set_Claude_Account_Default{account="shell sh15: run it", harness=.Agy}
+Set_Claude_Account_Default.b	var	{"set_claude_account_default":{"account":"shell sh15: run it","harness":"copilot"}}
+Set_Claude_Account_Default.b	dump	Set_Claude_Account_Default{account="shell sh15: run it", harness=.Copilot}
 Set_Claude_Account_Default.b	p.wire	=dump
 Set_Claude_Account_Default.b	ui.wire	=p.wire
 Set_Claude_Account_Default.b	clone	same
-Set_Claude_Account_Default.c	log	{"type":"set_claude_account_default","account":"https://user:pass@host15.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret15#frag","harness":"agy"}
+Set_Claude_Account_Default.c	log	{"type":"set_claude_account_default","account":"https://user:pass@host15.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret15#frag","harness":"copilot"}
 Set_Claude_Account_Default.c	red	=log
 Set_Claude_Account_Default.c	wire	=log
-Set_Claude_Account_Default.c	var	{"set_claude_account_default":{"account":"https://user:pass@host15.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret15#frag","harness":"agy"}}
-Set_Claude_Account_Default.c	dump	Set_Claude_Account_Default{account="https://user:pass@host15.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret15#frag", harness=.Agy}
+Set_Claude_Account_Default.c	var	{"set_claude_account_default":{"account":"https://user:pass@host15.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret15#frag","harness":"copilot"}}
+Set_Claude_Account_Default.c	dump	Set_Claude_Account_Default{account="https://user:pass@host15.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret15#frag", harness=.Copilot}
 Set_Claude_Account_Default.c	p.wire	=dump
 Set_Claude_Account_Default.c	ui.wire	=p.wire
 Set_Claude_Account_Default.c	clone	same
@@ -1147,19 +1147,19 @@ Set_Last_Harness.a	dump	Set_Last_Harness{harness=.Claude}
 Set_Last_Harness.a	p.wire	err unknown command set_last_harness
 Set_Last_Harness.a	ui.wire	=p.wire
 Set_Last_Harness.a	clone	same
-Set_Last_Harness.b	log	{"type":"set_last_harness","harness":"agy"}
+Set_Last_Harness.b	log	{"type":"set_last_harness","harness":"copilot"}
 Set_Last_Harness.b	red	=log
 Set_Last_Harness.b	wire	=log
-Set_Last_Harness.b	var	{"set_last_harness":{"harness":"agy"}}
-Set_Last_Harness.b	dump	Set_Last_Harness{harness=.Agy}
+Set_Last_Harness.b	var	{"set_last_harness":{"harness":"copilot"}}
+Set_Last_Harness.b	dump	Set_Last_Harness{harness=.Copilot}
 Set_Last_Harness.b	p.wire	err unknown command set_last_harness
 Set_Last_Harness.b	ui.wire	=p.wire
 Set_Last_Harness.b	clone	same
-Set_Last_Harness.c	log	{"type":"set_last_harness","harness":"agy"}
+Set_Last_Harness.c	log	{"type":"set_last_harness","harness":"copilot"}
 Set_Last_Harness.c	red	=log
 Set_Last_Harness.c	wire	=log
-Set_Last_Harness.c	var	{"set_last_harness":{"harness":"agy"}}
-Set_Last_Harness.c	dump	Set_Last_Harness{harness=.Agy}
+Set_Last_Harness.c	var	{"set_last_harness":{"harness":"copilot"}}
+Set_Last_Harness.c	dump	Set_Last_Harness{harness=.Copilot}
 Set_Last_Harness.c	p.wire	err unknown command set_last_harness
 Set_Last_Harness.c	ui.wire	=p.wire
 Set_Last_Harness.c	clone	same
@@ -1948,19 +1948,19 @@ Set_Claude_Default_Flags.a	dump	Set_Claude_Default_Flags{skip_permissions=true, 
 Set_Claude_Default_Flags.a	p.wire	=dump
 Set_Claude_Default_Flags.a	ui.wire	=p.wire
 Set_Claude_Default_Flags.a	clone	same
-Set_Claude_Default_Flags.b	log	{"type":"set_claude_default_flags","skip_permissions":false,"harness":"agy","confirm":"https://user:pw@host186.example/p?q=1#f"}
-Set_Claude_Default_Flags.b	red	{"type":"set_claude_default_flags","skip_permissions":false,"harness":"agy","confirm":"<redacted>"}
+Set_Claude_Default_Flags.b	log	{"type":"set_claude_default_flags","skip_permissions":false,"harness":"copilot","confirm":"https://user:pw@host186.example/p?q=1#f"}
+Set_Claude_Default_Flags.b	red	{"type":"set_claude_default_flags","skip_permissions":false,"harness":"copilot","confirm":"<redacted>"}
 Set_Claude_Default_Flags.b	wire	=log
-Set_Claude_Default_Flags.b	var	{"set_claude_default_flags":{"skip_permissions":false,"harness":"agy","confirm":"https://user:pw@host186.example/p?q=1#f"}}
-Set_Claude_Default_Flags.b	dump	Set_Claude_Default_Flags{skip_permissions=false, harness=.Agy, confirm="https://user:pw@host186.example/p?q=1#f"}
+Set_Claude_Default_Flags.b	var	{"set_claude_default_flags":{"skip_permissions":false,"harness":"copilot","confirm":"https://user:pw@host186.example/p?q=1#f"}}
+Set_Claude_Default_Flags.b	dump	Set_Claude_Default_Flags{skip_permissions=false, harness=.Copilot, confirm="https://user:pw@host186.example/p?q=1#f"}
 Set_Claude_Default_Flags.b	p.wire	=dump
 Set_Claude_Default_Flags.b	ui.wire	=p.wire
 Set_Claude_Default_Flags.b	clone	same
-Set_Claude_Default_Flags.c	log	{"type":"set_claude_default_flags","skip_permissions":false,"harness":"agy","confirm":"https://user:pass@host186.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret186#frag"}
-Set_Claude_Default_Flags.c	red	{"type":"set_claude_default_flags","skip_permissions":false,"harness":"agy","confirm":"<redacted>"}
+Set_Claude_Default_Flags.c	log	{"type":"set_claude_default_flags","skip_permissions":false,"harness":"copilot","confirm":"https://user:pass@host186.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret186#frag"}
+Set_Claude_Default_Flags.c	red	{"type":"set_claude_default_flags","skip_permissions":false,"harness":"copilot","confirm":"<redacted>"}
 Set_Claude_Default_Flags.c	wire	=log
-Set_Claude_Default_Flags.c	var	{"set_claude_default_flags":{"skip_permissions":false,"harness":"agy","confirm":"https://user:pass@host186.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret186#frag"}}
-Set_Claude_Default_Flags.c	dump	Set_Claude_Default_Flags{skip_permissions=false, harness=.Agy, confirm="https://user:pass@host186.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret186#frag"}
+Set_Claude_Default_Flags.c	var	{"set_claude_default_flags":{"skip_permissions":false,"harness":"copilot","confirm":"https://user:pass@host186.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret186#frag"}}
+Set_Claude_Default_Flags.c	dump	Set_Claude_Default_Flags{skip_permissions=false, harness=.Copilot, confirm="https://user:pass@host186.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret186#frag"}
 Set_Claude_Default_Flags.c	p.wire	=dump
 Set_Claude_Default_Flags.c	ui.wire	=p.wire
 Set_Claude_Default_Flags.c	clone	same
@@ -1980,19 +1980,19 @@ Set_Harness_Flags.a	dump	Set_Harness_Flags{harness=.Claude, flags="s188 \"q\\\" 
 Set_Harness_Flags.a	p.wire	=dump
 Set_Harness_Flags.a	ui.wire	=p.wire
 Set_Harness_Flags.a	clone	same
-Set_Harness_Flags.b	log	{"type":"set_harness_flags","harness":"agy","flags":"timer wk188: wait"}
-Set_Harness_Flags.b	red	{"type":"set_harness_flags","harness":"agy","flags_bytes":17}
+Set_Harness_Flags.b	log	{"type":"set_harness_flags","harness":"copilot","flags":"timer wk188: wait"}
+Set_Harness_Flags.b	red	{"type":"set_harness_flags","harness":"copilot","flags_bytes":17}
 Set_Harness_Flags.b	wire	=log
-Set_Harness_Flags.b	var	{"set_harness_flags":{"harness":"agy","flags":"timer wk188: wait"}}
-Set_Harness_Flags.b	dump	Set_Harness_Flags{harness=.Agy, flags="timer wk188: wait"}
+Set_Harness_Flags.b	var	{"set_harness_flags":{"harness":"copilot","flags":"timer wk188: wait"}}
+Set_Harness_Flags.b	dump	Set_Harness_Flags{harness=.Copilot, flags="timer wk188: wait"}
 Set_Harness_Flags.b	p.wire	=dump
 Set_Harness_Flags.b	ui.wire	=p.wire
 Set_Harness_Flags.b	clone	same
-Set_Harness_Flags.c	log	{"type":"set_harness_flags","harness":"agy","flags":"https://user:pass@host188.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret188#frag"}
-Set_Harness_Flags.c	red	{"type":"set_harness_flags","harness":"agy","flags_bytes":117}
+Set_Harness_Flags.c	log	{"type":"set_harness_flags","harness":"copilot","flags":"https://user:pass@host188.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret188#frag"}
+Set_Harness_Flags.c	red	{"type":"set_harness_flags","harness":"copilot","flags_bytes":117}
 Set_Harness_Flags.c	wire	=log
-Set_Harness_Flags.c	var	{"set_harness_flags":{"harness":"agy","flags":"https://user:pass@host188.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret188#frag"}}
-Set_Harness_Flags.c	dump	Set_Harness_Flags{harness=.Agy, flags="https://user:pass@host188.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret188#frag"}
+Set_Harness_Flags.c	var	{"set_harness_flags":{"harness":"copilot","flags":"https://user:pass@host188.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret188#frag"}}
+Set_Harness_Flags.c	dump	Set_Harness_Flags{harness=.Copilot, flags="https://user:pass@host188.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret188#frag"}
 Set_Harness_Flags.c	p.wire	=dump
 Set_Harness_Flags.c	ui.wire	=p.wire
 Set_Harness_Flags.c	clone	same
@@ -4290,16 +4290,16 @@ Restore_Session.a	clone	same
 Restore_Session.b	log	{"type":"restore_session","project_id":5000000402,"pi_session_id":"timer wk403: wait","session_dir":"user:pw@bare404.example/x","cwd":"shell sh405: run it","tabs":[{"kind":"claude","title":"https://user:pw@host411.example/p?q=1#f","cwd":"subagent","pane":-3}],"pi_pane":-3,"panes":{"count":18446744073709551613,"focused":18446744073709551613,"tree":[{"split":"down","ratio":437.412,"a":-3,"b":-3}]}}
 Restore_Session.b	red	=log
 Restore_Session.b	wire	=log
-Restore_Session.b	var	{"restore_session":{"project_id":5000000402,"pi_session_id":"timer wk403: wait","session_dir":"user:pw@bare404.example/x","cwd":"shell sh405: run it","tabs":[{"kind":"claude","title":"https://user:pw@host411.example/p?q=1#f","cwd":"subagent","active":false,"claude_id":"user:pw@bare414.example/x","args":["https://user:pw@host416.example/p?q=1#f"],"account":"subagent","harness":"agy","pane":-3,"pane_active":false,"held":3000000000}],"home":false,"agent":"files","layout":{"nodes":[{"leaf":false,"pane":-3,"dir":"down","ratio":437.41235,"a":-3,"b":-3}],"panes":-3,"focused":-3},"pi_pane":-3,"pi_active":false,"pi_held":3000000000,"no_file":false}}
-Restore_Session.b	dump	Restore_Session{project_id=5000000402, pi_session_id="timer wk403: wait", session_dir="user:pw@bare404.example/x", cwd="shell sh405: run it", tabs=[Restore_Tab{kind=.Claude, title="https://user:pw@host411.example/p?q=1#f", cwd="subagent", active=false, claude_id="user:pw@bare414.example/x", args=["https://user:pw@host416.example/p?q=1#f"], account="subagent", harness=.Agy, pane=-3, pane_active=false, held=3000000000}], home=false, agent=.Files, layout=Restore_Layout{nodes=[Restore_Node{leaf=false, pane=-3, dir=.Down, ratio=437.41235, a=-3, b=-3}], panes=-3, focused=-3}, pi_pane=-3, pi_active=false, pi_held=3000000000, no_file=false}
+Restore_Session.b	var	{"restore_session":{"project_id":5000000402,"pi_session_id":"timer wk403: wait","session_dir":"user:pw@bare404.example/x","cwd":"shell sh405: run it","tabs":[{"kind":"claude","title":"https://user:pw@host411.example/p?q=1#f","cwd":"subagent","active":false,"claude_id":"user:pw@bare414.example/x","args":["https://user:pw@host416.example/p?q=1#f"],"account":"subagent","harness":"copilot","pane":-3,"pane_active":false,"held":3000000000}],"home":false,"agent":"files","layout":{"nodes":[{"leaf":false,"pane":-3,"dir":"down","ratio":437.41235,"a":-3,"b":-3}],"panes":-3,"focused":-3},"pi_pane":-3,"pi_active":false,"pi_held":3000000000,"no_file":false}}
+Restore_Session.b	dump	Restore_Session{project_id=5000000402, pi_session_id="timer wk403: wait", session_dir="user:pw@bare404.example/x", cwd="shell sh405: run it", tabs=[Restore_Tab{kind=.Claude, title="https://user:pw@host411.example/p?q=1#f", cwd="subagent", active=false, claude_id="user:pw@bare414.example/x", args=["https://user:pw@host416.example/p?q=1#f"], account="subagent", harness=.Copilot, pane=-3, pane_active=false, held=3000000000}], home=false, agent=.Files, layout=Restore_Layout{nodes=[Restore_Node{leaf=false, pane=-3, dir=.Down, ratio=437.41235, a=-3, b=-3}], panes=-3, focused=-3}, pi_pane=-3, pi_active=false, pi_held=3000000000, no_file=false}
 Restore_Session.b	p.wire	err unknown command restore_session
 Restore_Session.b	ui.wire	=p.wire
 Restore_Session.b	clone	same
 Restore_Session.c	log	{"type":"restore_session","project_id":5000000402,"pi_session_id":"https://user:pass@host403.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret403#frag","session_dir":"https://user:pass@host404.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret404#frag","cwd":"https://user:pass@host405.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret405#frag","tabs":[{"kind":"claude","title":"https://user:pass@host411.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret411#frag","cwd":"https://user:pass@host412.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret412#frag","pane":-3}],"pi_pane":-3,"panes":{"count":18446744073709551613,"focused":18446744073709551613,"tree":[{"split":"down","ratio":437.412,"a":-3,"b":-3}]}}
 Restore_Session.c	red	=log
 Restore_Session.c	wire	=log
-Restore_Session.c	var	{"restore_session":{"project_id":5000000402,"pi_session_id":"https://user:pass@host403.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret403#frag","session_dir":"https://user:pass@host404.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret404#frag","cwd":"https://user:pass@host405.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret405#frag","tabs":[{"kind":"claude","title":"https://user:pass@host411.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret411#frag","cwd":"https://user:pass@host412.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret412#frag","active":false,"claude_id":"https://user:pass@host414.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret414#frag","args":["https://user:pass@host416.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret416#frag"],"account":"https://user:pass@host417.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret417#frag","harness":"agy","pane":-3,"pane_active":false,"held":3000000000}],"home":false,"agent":"files","layout":{"nodes":[{"leaf":false,"pane":-3,"dir":"down","ratio":437.41235,"a":-3,"b":-3}],"panes":-3,"focused":-3},"pi_pane":-3,"pi_active":false,"pi_held":3000000000,"no_file":false}}
-Restore_Session.c	dump	Restore_Session{project_id=5000000402, pi_session_id="https://user:pass@host403.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret403#frag", session_dir="https://user:pass@host404.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret404#frag", cwd="https://user:pass@host405.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret405#frag", tabs=[Restore_Tab{kind=.Claude, title="https://user:pass@host411.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret411#frag", cwd="https://user:pass@host412.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret412#frag", active=false, claude_id="https://user:pass@host414.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret414#frag", args=["https://user:pass@host416.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret416#frag"], account="https://user:pass@host417.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret417#frag", harness=.Agy, pane=-3, pane_active=false, held=3000000000}], home=false, agent=.Files, layout=Restore_Layout{nodes=[Restore_Node{leaf=false, pane=-3, dir=.Down, ratio=437.41235, a=-3, b=-3}], panes=-3, focused=-3}, pi_pane=-3, pi_active=false, pi_held=3000000000, no_file=false}
+Restore_Session.c	var	{"restore_session":{"project_id":5000000402,"pi_session_id":"https://user:pass@host403.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret403#frag","session_dir":"https://user:pass@host404.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret404#frag","cwd":"https://user:pass@host405.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret405#frag","tabs":[{"kind":"claude","title":"https://user:pass@host411.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret411#frag","cwd":"https://user:pass@host412.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret412#frag","active":false,"claude_id":"https://user:pass@host414.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret414#frag","args":["https://user:pass@host416.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret416#frag"],"account":"https://user:pass@host417.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret417#frag","harness":"copilot","pane":-3,"pane_active":false,"held":3000000000}],"home":false,"agent":"files","layout":{"nodes":[{"leaf":false,"pane":-3,"dir":"down","ratio":437.41235,"a":-3,"b":-3}],"panes":-3,"focused":-3},"pi_pane":-3,"pi_active":false,"pi_held":3000000000,"no_file":false}}
+Restore_Session.c	dump	Restore_Session{project_id=5000000402, pi_session_id="https://user:pass@host403.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret403#frag", session_dir="https://user:pass@host404.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret404#frag", cwd="https://user:pass@host405.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret405#frag", tabs=[Restore_Tab{kind=.Claude, title="https://user:pass@host411.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret411#frag", cwd="https://user:pass@host412.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret412#frag", active=false, claude_id="https://user:pass@host414.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret414#frag", args=["https://user:pass@host416.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret416#frag"], account="https://user:pass@host417.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret417#frag", harness=.Copilot, pane=-3, pane_active=false, held=3000000000}], home=false, agent=.Files, layout=Restore_Layout{nodes=[Restore_Node{leaf=false, pane=-3, dir=.Down, ratio=437.41235, a=-3, b=-3}], panes=-3, focused=-3}, pi_pane=-3, pi_active=false, pi_held=3000000000, no_file=false}
 Restore_Session.c	p.wire	err unknown command restore_session
 Restore_Session.c	ui.wire	=p.wire
 Restore_Session.c	clone	same
@@ -8924,22 +8924,22 @@ New_Claude_Tab.a	p.wire	=dump
 New_Claude_Tab.a	p.log	ok New_Claude_Tab{session=35, project_id=36, cwd="s836 \"q\\\" \n\t ✓", resume="s837 \"q\\\" \n\t ✓", args=nil, account="s841 \"q\\\" \n\t ✓", harness=.Claude}
 New_Claude_Tab.a	ui.wire	=p.wire
 New_Claude_Tab.a	clone	same
-New_Claude_Tab.b	log	{"type":"new_claude_tab","session":5000000834,"project_id":5000000835,"cwd":"https://user:pw@host836.example/p?q=1#f","resume":"subagent","argc":1,"account":"shell sh840: run it","harness":"agy"}
+New_Claude_Tab.b	log	{"type":"new_claude_tab","session":5000000834,"project_id":5000000835,"cwd":"https://user:pw@host836.example/p?q=1#f","resume":"subagent","argc":1,"account":"shell sh840: run it","harness":"copilot"}
 New_Claude_Tab.b	red	=log
-New_Claude_Tab.b	wire	{"type":"new_claude_tab","session":5000000834,"project_id":5000000835,"cwd":"https://user:pw@host836.example/p?q=1#f","resume":"subagent","args":["user:pw@bare839.example/x"],"account":"shell sh840: run it","harness":"agy"}
-New_Claude_Tab.b	var	{"new_claude_tab":{"session":5000000834,"project_id":5000000835,"cwd":"https://user:pw@host836.example/p?q=1#f","resume":"subagent","args":["user:pw@bare839.example/x"],"account":"shell sh840: run it","harness":"agy"}}
-New_Claude_Tab.b	dump	New_Claude_Tab{session=5000000834, project_id=5000000835, cwd="https://user:pw@host836.example/p?q=1#f", resume="subagent", args=["user:pw@bare839.example/x"], account="shell sh840: run it", harness=.Agy}
+New_Claude_Tab.b	wire	{"type":"new_claude_tab","session":5000000834,"project_id":5000000835,"cwd":"https://user:pw@host836.example/p?q=1#f","resume":"subagent","args":["user:pw@bare839.example/x"],"account":"shell sh840: run it","harness":"copilot"}
+New_Claude_Tab.b	var	{"new_claude_tab":{"session":5000000834,"project_id":5000000835,"cwd":"https://user:pw@host836.example/p?q=1#f","resume":"subagent","args":["user:pw@bare839.example/x"],"account":"shell sh840: run it","harness":"copilot"}}
+New_Claude_Tab.b	dump	New_Claude_Tab{session=5000000834, project_id=5000000835, cwd="https://user:pw@host836.example/p?q=1#f", resume="subagent", args=["user:pw@bare839.example/x"], account="shell sh840: run it", harness=.Copilot}
 New_Claude_Tab.b	p.wire	=dump
-New_Claude_Tab.b	p.log	ok New_Claude_Tab{session=5000000834, project_id=5000000835, cwd="https://user:pw@host836.example/p?q=1#f", resume="subagent", args=nil, account="shell sh840: run it", harness=.Agy}
+New_Claude_Tab.b	p.log	ok New_Claude_Tab{session=5000000834, project_id=5000000835, cwd="https://user:pw@host836.example/p?q=1#f", resume="subagent", args=nil, account="shell sh840: run it", harness=.Copilot}
 New_Claude_Tab.b	ui.wire	=p.wire
 New_Claude_Tab.b	clone	same
-New_Claude_Tab.c	log	{"type":"new_claude_tab","session":5000000834,"project_id":5000000835,"cwd":"https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag","resume":"https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag","argc":1,"account":"https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag","harness":"agy"}
+New_Claude_Tab.c	log	{"type":"new_claude_tab","session":5000000834,"project_id":5000000835,"cwd":"https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag","resume":"https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag","argc":1,"account":"https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag","harness":"copilot"}
 New_Claude_Tab.c	red	=log
-New_Claude_Tab.c	wire	{"type":"new_claude_tab","session":5000000834,"project_id":5000000835,"cwd":"https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag","resume":"https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag","args":["https://user:pass@host839.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret839#frag"],"account":"https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag","harness":"agy"}
-New_Claude_Tab.c	var	{"new_claude_tab":{"session":5000000834,"project_id":5000000835,"cwd":"https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag","resume":"https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag","args":["https://user:pass@host839.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret839#frag"],"account":"https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag","harness":"agy"}}
-New_Claude_Tab.c	dump	New_Claude_Tab{session=5000000834, project_id=5000000835, cwd="https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag", resume="https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag", args=["https://user:pass@host839.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret839#frag"], account="https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag", harness=.Agy}
+New_Claude_Tab.c	wire	{"type":"new_claude_tab","session":5000000834,"project_id":5000000835,"cwd":"https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag","resume":"https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag","args":["https://user:pass@host839.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret839#frag"],"account":"https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag","harness":"copilot"}
+New_Claude_Tab.c	var	{"new_claude_tab":{"session":5000000834,"project_id":5000000835,"cwd":"https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag","resume":"https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag","args":["https://user:pass@host839.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret839#frag"],"account":"https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag","harness":"copilot"}}
+New_Claude_Tab.c	dump	New_Claude_Tab{session=5000000834, project_id=5000000835, cwd="https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag", resume="https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag", args=["https://user:pass@host839.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret839#frag"], account="https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag", harness=.Copilot}
 New_Claude_Tab.c	p.wire	=dump
-New_Claude_Tab.c	p.log	ok New_Claude_Tab{session=5000000834, project_id=5000000835, cwd="https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag", resume="https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag", args=nil, account="https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag", harness=.Agy}
+New_Claude_Tab.c	p.log	ok New_Claude_Tab{session=5000000834, project_id=5000000835, cwd="https://user:pass@host836.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret836#frag", resume="https://user:pass@host837.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret837#frag", args=nil, account="https://user:pass@host840.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret840#frag", harness=.Copilot}
 New_Claude_Tab.c	ui.wire	=p.wire
 New_Claude_Tab.c	clone	same
 Claude_Resume.zero	log	{"type":"claude_resume","claude_session_id":""}
@@ -9281,16 +9281,16 @@ Claude_Restore_History.a	clone	same
 Claude_Restore_History.b	log	{"type":"claude_restore_history","records":1}
 Claude_Restore_History.b	red	=log
 Claude_Restore_History.b	wire	=log
-Claude_Restore_History.b	var	{"claude_restore_history":{"records":[{"id":"shell sh870: run it","cwd":"https://user:pw@host871.example/p?q=1#f","project":"subagent","title":"timer wk873: wait","used":-3,"args":["https://user:pw@host876.example/p?q=1#f"],"named":false,"transcript":"timer wk878: wait","model":"user:pw@bare879.example/x","readonly":false,"account":"https://user:pw@host881.example/p?q=1#f","codex":false,"harness":"agy"}]}}
-Claude_Restore_History.b	dump	Claude_Restore_History{records=[Claude_Record{id="shell sh870: run it", cwd="https://user:pw@host871.example/p?q=1#f", project="subagent", title="timer wk873: wait", used=-3, args=["https://user:pw@host876.example/p?q=1#f"], named=false, transcript="timer wk878: wait", model="user:pw@bare879.example/x", readonly=false, account="https://user:pw@host881.example/p?q=1#f", harness=.Agy}]}
+Claude_Restore_History.b	var	{"claude_restore_history":{"records":[{"id":"shell sh870: run it","cwd":"https://user:pw@host871.example/p?q=1#f","project":"subagent","title":"timer wk873: wait","used":-3,"args":["https://user:pw@host876.example/p?q=1#f"],"named":false,"transcript":"timer wk878: wait","model":"user:pw@bare879.example/x","readonly":false,"account":"https://user:pw@host881.example/p?q=1#f","codex":false,"harness":"copilot"}]}}
+Claude_Restore_History.b	dump	Claude_Restore_History{records=[Claude_Record{id="shell sh870: run it", cwd="https://user:pw@host871.example/p?q=1#f", project="subagent", title="timer wk873: wait", used=-3, args=["https://user:pw@host876.example/p?q=1#f"], named=false, transcript="timer wk878: wait", model="user:pw@bare879.example/x", readonly=false, account="https://user:pw@host881.example/p?q=1#f", harness=.Copilot}]}
 Claude_Restore_History.b	p.wire	err unknown command claude_restore_history
 Claude_Restore_History.b	ui.wire	=p.wire
 Claude_Restore_History.b	clone	same
 Claude_Restore_History.c	log	{"type":"claude_restore_history","records":1}
 Claude_Restore_History.c	red	=log
 Claude_Restore_History.c	wire	=log
-Claude_Restore_History.c	var	{"claude_restore_history":{"records":[{"id":"https://user:pass@host870.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret870#frag","cwd":"https://user:pass@host871.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret871#frag","project":"https://user:pass@host872.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret872#frag","title":"https://user:pass@host873.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret873#frag","used":-3,"args":["https://user:pass@host876.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret876#frag"],"named":false,"transcript":"https://user:pass@host878.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret878#frag","model":"https://user:pass@host879.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret879#frag","readonly":false,"account":"https://user:pass@host881.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret881#frag","codex":false,"harness":"agy"}]}}
-Claude_Restore_History.c	dump	Claude_Restore_History{records=[Claude_Record{id="https://user:pass@host870.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret870#frag", cwd="https://user:pass@host871.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret871#frag", project="https://user:pass@host872.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret872#frag", title="https://user:pass@host873.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret873#frag", used=-3, args=["https://user:pass@host876.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret876#frag"], named=false, transcript="https://user:pass@host878.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret878#frag", model="https://user:pass@host879.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret879#frag", readonly=false, account="https://user:pass@host881.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret881#frag", harness=.Agy}]}
+Claude_Restore_History.c	var	{"claude_restore_history":{"records":[{"id":"https://user:pass@host870.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret870#frag","cwd":"https://user:pass@host871.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret871#frag","project":"https://user:pass@host872.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret872#frag","title":"https://user:pass@host873.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret873#frag","used":-3,"args":["https://user:pass@host876.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret876#frag"],"named":false,"transcript":"https://user:pass@host878.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret878#frag","model":"https://user:pass@host879.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret879#frag","readonly":false,"account":"https://user:pass@host881.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret881#frag","codex":false,"harness":"copilot"}]}}
+Claude_Restore_History.c	dump	Claude_Restore_History{records=[Claude_Record{id="https://user:pass@host870.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret870#frag", cwd="https://user:pass@host871.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret871#frag", project="https://user:pass@host872.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret872#frag", title="https://user:pass@host873.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret873#frag", used=-3, args=["https://user:pass@host876.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret876#frag"], named=false, transcript="https://user:pass@host878.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret878#frag", model="https://user:pass@host879.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret879#frag", readonly=false, account="https://user:pass@host881.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret881#frag", harness=.Copilot}]}
 Claude_Restore_History.c	p.wire	err unknown command claude_restore_history
 Claude_Restore_History.c	ui.wire	=p.wire
 Claude_Restore_History.c	clone	same
@@ -9535,22 +9535,22 @@ Claude_Restart_Changed.a	p.wire	=dump
 Claude_Restart_Changed.a	p.log	ok Claude_Restart_Changed{update=true, all=true, confirm="<redacted>", harness=.Claude}
 Claude_Restart_Changed.a	ui.wire	=p.wire
 Claude_Restart_Changed.a	clone	same
-Claude_Restart_Changed.b	log	{"type":"claude_restart_changed","harness":"agy","confirm":"<redacted>"}
+Claude_Restart_Changed.b	log	{"type":"claude_restart_changed","harness":"copilot","confirm":"<redacted>"}
 Claude_Restart_Changed.b	red	=log
-Claude_Restart_Changed.b	wire	{"type":"claude_restart_changed","harness":"agy","confirm":"timer wk893: wait"}
-Claude_Restart_Changed.b	var	{"claude_restart_changed":{"update":false,"all":false,"confirm":"timer wk893: wait","harness":"agy"}}
-Claude_Restart_Changed.b	dump	Claude_Restart_Changed{update=false, all=false, confirm="timer wk893: wait", harness=.Agy}
+Claude_Restart_Changed.b	wire	{"type":"claude_restart_changed","harness":"copilot","confirm":"timer wk893: wait"}
+Claude_Restart_Changed.b	var	{"claude_restart_changed":{"update":false,"all":false,"confirm":"timer wk893: wait","harness":"copilot"}}
+Claude_Restart_Changed.b	dump	Claude_Restart_Changed{update=false, all=false, confirm="timer wk893: wait", harness=.Copilot}
 Claude_Restart_Changed.b	p.wire	=dump
-Claude_Restart_Changed.b	p.log	ok Claude_Restart_Changed{update=false, all=false, confirm="<redacted>", harness=.Agy}
+Claude_Restart_Changed.b	p.log	ok Claude_Restart_Changed{update=false, all=false, confirm="<redacted>", harness=.Copilot}
 Claude_Restart_Changed.b	ui.wire	=p.wire
 Claude_Restart_Changed.b	clone	same
-Claude_Restart_Changed.c	log	{"type":"claude_restart_changed","harness":"agy","confirm":"<redacted>"}
+Claude_Restart_Changed.c	log	{"type":"claude_restart_changed","harness":"copilot","confirm":"<redacted>"}
 Claude_Restart_Changed.c	red	=log
-Claude_Restart_Changed.c	wire	{"type":"claude_restart_changed","harness":"agy","confirm":"https://user:pass@host893.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret893#frag"}
-Claude_Restart_Changed.c	var	{"claude_restart_changed":{"update":false,"all":false,"confirm":"https://user:pass@host893.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret893#frag","harness":"agy"}}
-Claude_Restart_Changed.c	dump	Claude_Restart_Changed{update=false, all=false, confirm="https://user:pass@host893.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret893#frag", harness=.Agy}
+Claude_Restart_Changed.c	wire	{"type":"claude_restart_changed","harness":"copilot","confirm":"https://user:pass@host893.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret893#frag"}
+Claude_Restart_Changed.c	var	{"claude_restart_changed":{"update":false,"all":false,"confirm":"https://user:pass@host893.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret893#frag","harness":"copilot"}}
+Claude_Restart_Changed.c	dump	Claude_Restart_Changed{update=false, all=false, confirm="https://user:pass@host893.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret893#frag", harness=.Copilot}
 Claude_Restart_Changed.c	p.wire	=dump
-Claude_Restart_Changed.c	p.log	ok Claude_Restart_Changed{update=false, all=false, confirm="<redacted>", harness=.Agy}
+Claude_Restart_Changed.c	p.log	ok Claude_Restart_Changed{update=false, all=false, confirm="<redacted>", harness=.Copilot}
 Claude_Restart_Changed.c	ui.wire	=p.wire
 Claude_Restart_Changed.c	clone	same
 Claude_Reload_Later.zero	log	{"type":"claude_reload_later"}
@@ -9569,19 +9569,19 @@ Claude_Reload_Later.a	dump	Claude_Reload_Later{update=true, harness=.Claude}
 Claude_Reload_Later.a	p.wire	=dump
 Claude_Reload_Later.a	ui.wire	=p.wire
 Claude_Reload_Later.a	clone	same
-Claude_Reload_Later.b	log	{"type":"claude_reload_later","harness":"agy"}
+Claude_Reload_Later.b	log	{"type":"claude_reload_later","harness":"copilot"}
 Claude_Reload_Later.b	red	=log
 Claude_Reload_Later.b	wire	=log
-Claude_Reload_Later.b	var	{"claude_reload_later":{"update":false,"harness":"agy"}}
-Claude_Reload_Later.b	dump	Claude_Reload_Later{update=false, harness=.Agy}
+Claude_Reload_Later.b	var	{"claude_reload_later":{"update":false,"harness":"copilot"}}
+Claude_Reload_Later.b	dump	Claude_Reload_Later{update=false, harness=.Copilot}
 Claude_Reload_Later.b	p.wire	=dump
 Claude_Reload_Later.b	ui.wire	=p.wire
 Claude_Reload_Later.b	clone	same
-Claude_Reload_Later.c	log	{"type":"claude_reload_later","harness":"agy"}
+Claude_Reload_Later.c	log	{"type":"claude_reload_later","harness":"copilot"}
 Claude_Reload_Later.c	red	=log
 Claude_Reload_Later.c	wire	=log
-Claude_Reload_Later.c	var	{"claude_reload_later":{"update":false,"harness":"agy"}}
-Claude_Reload_Later.c	dump	Claude_Reload_Later{update=false, harness=.Agy}
+Claude_Reload_Later.c	var	{"claude_reload_later":{"update":false,"harness":"copilot"}}
+Claude_Reload_Later.c	dump	Claude_Reload_Later{update=false, harness=.Copilot}
 Claude_Reload_Later.c	p.wire	=dump
 Claude_Reload_Later.c	ui.wire	=p.wire
 Claude_Reload_Later.c	clone	same
@@ -9601,19 +9601,19 @@ Claude_Reload_Watch.a	dump	Claude_Reload_Watch{paths=["s898 \"q\\\" \n\t ✓", "
 Claude_Reload_Watch.a	p.wire	err unknown command claude_reload_watch
 Claude_Reload_Watch.a	ui.wire	=p.wire
 Claude_Reload_Watch.a	clone	same
-Claude_Reload_Watch.b	log	{"type":"claude_reload_watch","files":-2,"harness":"agy","version":"subagent"}
+Claude_Reload_Watch.b	log	{"type":"claude_reload_watch","files":-2,"harness":"copilot","version":"subagent"}
 Claude_Reload_Watch.b	red	=log
 Claude_Reload_Watch.b	wire	=log
-Claude_Reload_Watch.b	var	{"claude_reload_watch":{"paths":["timer wk898: wait"],"more":-3,"scopes":["https://user:pw@host901.example/p?q=1#f"],"version":"subagent","ident":"timer wk903: wait","from_save":false,"harness":"agy"}}
-Claude_Reload_Watch.b	dump	Claude_Reload_Watch{paths=["timer wk898: wait"], more=-3, scopes=["https://user:pw@host901.example/p?q=1#f"], version="subagent", ident="timer wk903: wait", from_save=false, harness=.Agy}
+Claude_Reload_Watch.b	var	{"claude_reload_watch":{"paths":["timer wk898: wait"],"more":-3,"scopes":["https://user:pw@host901.example/p?q=1#f"],"version":"subagent","ident":"timer wk903: wait","from_save":false,"harness":"copilot"}}
+Claude_Reload_Watch.b	dump	Claude_Reload_Watch{paths=["timer wk898: wait"], more=-3, scopes=["https://user:pw@host901.example/p?q=1#f"], version="subagent", ident="timer wk903: wait", from_save=false, harness=.Copilot}
 Claude_Reload_Watch.b	p.wire	err unknown command claude_reload_watch
 Claude_Reload_Watch.b	ui.wire	=p.wire
 Claude_Reload_Watch.b	clone	same
-Claude_Reload_Watch.c	log	{"type":"claude_reload_watch","files":-2,"harness":"agy","version":"https://user:pass@host902.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret902#frag"}
+Claude_Reload_Watch.c	log	{"type":"claude_reload_watch","files":-2,"harness":"copilot","version":"https://user:pass@host902.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret902#frag"}
 Claude_Reload_Watch.c	red	=log
 Claude_Reload_Watch.c	wire	=log
-Claude_Reload_Watch.c	var	{"claude_reload_watch":{"paths":["https://user:pass@host898.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret898#frag"],"more":-3,"scopes":["https://user:pass@host901.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret901#frag"],"version":"https://user:pass@host902.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret902#frag","ident":"https://user:pass@host903.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret903#frag","from_save":false,"harness":"agy"}}
-Claude_Reload_Watch.c	dump	Claude_Reload_Watch{paths=["https://user:pass@host898.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret898#frag"], more=-3, scopes=["https://user:pass@host901.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret901#frag"], version="https://user:pass@host902.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret902#frag", ident="https://user:pass@host903.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret903#frag", from_save=false, harness=.Agy}
+Claude_Reload_Watch.c	var	{"claude_reload_watch":{"paths":["https://user:pass@host898.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret898#frag"],"more":-3,"scopes":["https://user:pass@host901.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret901#frag"],"version":"https://user:pass@host902.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret902#frag","ident":"https://user:pass@host903.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret903#frag","from_save":false,"harness":"copilot"}}
+Claude_Reload_Watch.c	dump	Claude_Reload_Watch{paths=["https://user:pass@host898.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret898#frag"], more=-3, scopes=["https://user:pass@host901.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret901#frag"], version="https://user:pass@host902.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret902#frag", ident="https://user:pass@host903.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret903#frag", from_save=false, harness=.Copilot}
 Claude_Reload_Watch.c	p.wire	err unknown command claude_reload_watch
 Claude_Reload_Watch.c	ui.wire	=p.wire
 Claude_Reload_Watch.c	clone	same
@@ -12456,19 +12456,19 @@ Harness_Overlay_Set.a	dump	Harness_Overlay_Set{harness=.Claude, row_id="s1166 \"
 Harness_Overlay_Set.a	p.wire	=dump
 Harness_Overlay_Set.a	ui.wire	=p.wire
 Harness_Overlay_Set.a	clone	same
-Harness_Overlay_Set.b	log	{"type":"harness_overlay_set","harness":"agy","row_id":"https://user:pw@host1166.example/p?q=1#f","min_version":"subagent","install_cmd":"timer wk1168: wait","update_cmd":"user:pw@bare1169.example/x","status_rules":[{"match_text":"timer wk1173: wait","target_status":"error"}],"why":"https://user:pw@host1176.example/p?q=1#f"}
+Harness_Overlay_Set.b	log	{"type":"harness_overlay_set","harness":"copilot","row_id":"https://user:pw@host1166.example/p?q=1#f","min_version":"subagent","install_cmd":"timer wk1168: wait","update_cmd":"user:pw@bare1169.example/x","status_rules":[{"match_text":"timer wk1173: wait","target_status":"error"}],"why":"https://user:pw@host1176.example/p?q=1#f"}
 Harness_Overlay_Set.b	red	=log
 Harness_Overlay_Set.b	wire	=log
-Harness_Overlay_Set.b	var	{"harness_overlay_set":{"harness":"agy","row_id":"https://user:pw@host1166.example/p?q=1#f","min_version":"subagent","install_cmd":"timer wk1168: wait","update_cmd":"user:pw@bare1169.example/x","status_rules":[{"match_text":"timer wk1173: wait","target_status":"error"}],"why":"https://user:pw@host1176.example/p?q=1#f"}}
-Harness_Overlay_Set.b	dump	Harness_Overlay_Set{harness=.Agy, row_id="https://user:pw@host1166.example/p?q=1#f", min_version="subagent", install_cmd="timer wk1168: wait", update_cmd="user:pw@bare1169.example/x", status_rules=[Harness_Status_Rule{match_text="timer wk1173: wait", target_status=.Error}], why="https://user:pw@host1176.example/p?q=1#f"}
+Harness_Overlay_Set.b	var	{"harness_overlay_set":{"harness":"copilot","row_id":"https://user:pw@host1166.example/p?q=1#f","min_version":"subagent","install_cmd":"timer wk1168: wait","update_cmd":"user:pw@bare1169.example/x","status_rules":[{"match_text":"timer wk1173: wait","target_status":"error"}],"why":"https://user:pw@host1176.example/p?q=1#f"}}
+Harness_Overlay_Set.b	dump	Harness_Overlay_Set{harness=.Copilot, row_id="https://user:pw@host1166.example/p?q=1#f", min_version="subagent", install_cmd="timer wk1168: wait", update_cmd="user:pw@bare1169.example/x", status_rules=[Harness_Status_Rule{match_text="timer wk1173: wait", target_status=.Error}], why="https://user:pw@host1176.example/p?q=1#f"}
 Harness_Overlay_Set.b	p.wire	=dump
 Harness_Overlay_Set.b	ui.wire	=p.wire
 Harness_Overlay_Set.b	clone	same
-Harness_Overlay_Set.c	log	{"type":"harness_overlay_set","harness":"agy","row_id":"https://user:pass@host1166.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1166#frag","min_version":"https://user:pass@host1167.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1167#frag","install_cmd":"https://user:pass@host1168.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1168#frag","update_cmd":"https://user:pass@host1169.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1169#frag","status_rules":[{"match_text":"https://user:pass@host1173.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1173#frag","target_status":"error"}],"why":"https://user:pass@host1176.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1176#frag"}
+Harness_Overlay_Set.c	log	{"type":"harness_overlay_set","harness":"copilot","row_id":"https://user:pass@host1166.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1166#frag","min_version":"https://user:pass@host1167.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1167#frag","install_cmd":"https://user:pass@host1168.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1168#frag","update_cmd":"https://user:pass@host1169.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1169#frag","status_rules":[{"match_text":"https://user:pass@host1173.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1173#frag","target_status":"error"}],"why":"https://user:pass@host1176.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1176#frag"}
 Harness_Overlay_Set.c	red	=log
 Harness_Overlay_Set.c	wire	=log
-Harness_Overlay_Set.c	var	{"harness_overlay_set":{"harness":"agy","row_id":"https://user:pass@host1166.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1166#frag","min_version":"https://user:pass@host1167.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1167#frag","install_cmd":"https://user:pass@host1168.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1168#frag","update_cmd":"https://user:pass@host1169.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1169#frag","status_rules":[{"match_text":"https://user:pass@host1173.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1173#frag","target_status":"error"}],"why":"https://user:pass@host1176.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1176#frag"}}
-Harness_Overlay_Set.c	dump	Harness_Overlay_Set{harness=.Agy, row_id="https://user:pass@host1166.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1166#frag", min_version="https://user:pass@host1167.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1167#frag", install_cmd="https://user:pass@host1168.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1168#frag", update_cmd="https://user:pass@host1169.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1169#frag", status_rules=[Harness_Status_Rule{match_text="https://user:pass@host1173.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1173#frag", target_status=.Error}], why="https://user:pass@host1176.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1176#frag"}
+Harness_Overlay_Set.c	var	{"harness_overlay_set":{"harness":"copilot","row_id":"https://user:pass@host1166.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1166#frag","min_version":"https://user:pass@host1167.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1167#frag","install_cmd":"https://user:pass@host1168.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1168#frag","update_cmd":"https://user:pass@host1169.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1169#frag","status_rules":[{"match_text":"https://user:pass@host1173.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1173#frag","target_status":"error"}],"why":"https://user:pass@host1176.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1176#frag"}}
+Harness_Overlay_Set.c	dump	Harness_Overlay_Set{harness=.Copilot, row_id="https://user:pass@host1166.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1166#frag", min_version="https://user:pass@host1167.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1167#frag", install_cmd="https://user:pass@host1168.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1168#frag", update_cmd="https://user:pass@host1169.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1169#frag", status_rules=[Harness_Status_Rule{match_text="https://user:pass@host1173.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1173#frag", target_status=.Error}], why="https://user:pass@host1176.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1176#frag"}
 Harness_Overlay_Set.c	p.wire	=dump
 Harness_Overlay_Set.c	ui.wire	=p.wire
 Harness_Overlay_Set.c	clone	same
@@ -13127,7 +13127,7 @@ setup_sheet	parse.digest	307ad8c3c453fb2c 21
 set_chats_readonly	parse.digest	93778d33fb10b0d1 21
 set_pi_extension	parse.digest	c16f02a939930466 31
 set_claude_default_flags	parse.digest	f32d765631c5b8ac 31
-set_harness_flags	parse.digest	063f0d3983371edf 31
+set_harness_flags	parse.digest	5ee84b6d06d9b5cf 31
 set_confirm_policy	parse.digest	1ced7ff92dd2f21f 41
 set_close_confirm	parse.digest	1a41f8f00ccab742 31
 pi.session	parse.digest	c789e3bac9dadd53 51

@@ -369,6 +369,7 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 			switch tab.kind.(Claude_Tab).harness { // a Codex tab's codex is its own kind
 			case .Codex:       kind = .Codex
 			case .Agy:         kind = .Agy
+			case .Copilot:     kind = .Copilot
 			case .Claude, .Pi: kind = .Claude
 			}
 		case Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab:

@@ -174,6 +174,13 @@ HARNESS_MANIFEST := [?]Harness_Row {
 		why = "Runs Antigravity tabs and sessions (shares Google's agy CLI with pi's Antigravity)",
 		source = "https://antigravity.google/docs/getting-started (Google's own installer; on a Mac, Settings' Install agy… does its steps with more checks and never runs agy: agy_install.odin)",
 	},
+	{
+		harness = .Copilot, id = "copilot", name = "Copilot", kind = .Harness, need = .Required, min_version = COPILOT_MIN_VERSION, detect = .Binary,
+		install = "brew install --cask copilot-cli",
+		update = {.Unknown = "", .Managed = "", .Brew = "{pm} upgrade --cask copilot-cli", .Npm = "{pm} install -g --prefix {prefix} @github/copilot@latest", .Bun = "{pm} add -g @github/copilot@latest", .Pnpm = "{pm} add -g @github/copilot@latest", .Yarn = "", .Nix = "", .Mise = ""},
+		why = "Runs GitHub Copilot CLI tabs and sessions (Deckhand's plugin and MCP server load per run, nothing is written to ~/.copilot)",
+		source = "https://github.com/github/copilot-cli",
+	},
 }
 
 // pi's official installer (README "Getting started"; it pins pi's dependencies and installs Node
@@ -215,6 +222,8 @@ install_layout :: proc(h: Harness, real, agent_dir: string) -> Install_Layout {
 		if strings.contains(real, CODEX_STANDALONE_DIR) do return .Managed // Codex's own installer (codex.odin)
 		if strings.contains(real, "/node_modules/") do return .Npm
 	case .Agy: // Google's installer only (it updates itself)
+	case .Copilot:
+		if strings.contains(real, "/node_modules/") do return .Npm
 	}
 	return .Unknown
 }
@@ -424,6 +433,8 @@ harness_version_of :: proc(h: Harness, bin: string) -> string {
 		return codex_version_of(bin)
 	case .Agy:
 		return agy_seen_version(bin)
+	case .Copilot:
+		return copilot_version_of(bin)
 	}
 	return ""
 }
@@ -594,6 +605,7 @@ harness_facts_now :: proc() -> Harness_Facts {
 	f.integration[.Pi] = pi_integration_dir() != ""
 	f.integration[.Claude] = claude_plugin_dir() != ""
 	f.integration[.Codex] = claude_cli_path() != "" // its hooks are the bundled CLI (codex.odin)
+	f.integration[.Copilot] = copilot_plugin_dir() != "" && claude_cli_path() != ""
 	if f.installed[.Codex] && f.version[.Codex] != "" && !claude_version_below(f.version[.Codex], CODEX_MIN_VERSION) {
 		codex_login_check() // once per recheck, on a worker: the next refresh shows its answer
 		f.codex_signed_out = codex_login_state() == .Signed_Out

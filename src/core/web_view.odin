@@ -473,9 +473,9 @@ web_view_new_choices :: proc(b: ^strings.Builder) {
 		else {
 			_, claude, cx := machine_harnesses(no)
 			switch harness {
-			case .Codex:       on = cx
-			case .Agy:         on = false // not offered on other machines yet (agy.odin)
-			case .Claude, .Pi: on = claude
+			case .Codex:         on = cx
+			case .Agy, .Copilot: on = false // not offered on other machines yet
+			case .Claude, .Pi:   on = claude
 			}
 		}
 		if on {
@@ -508,6 +508,8 @@ web_view_new_choices :: proc(b: ^strings.Builder) {
 		tabs(b, no, .Claude)
 		strings.write_string(b, `,"codex_tab":`)
 		tabs(b, no, .Codex)
+		strings.write_string(b, `,"copilot_tab":`)
+		tabs(b, no, .Copilot)
 		strings.write_string(b, `,"note":`)
 		json_quote(b, no == 0 ? NO_HARNESS : machine_no_harness_note(no))
 		if no == 0 do web_view_new_project_rows(b, rows)
@@ -551,6 +553,8 @@ web_view_new_key :: proc() -> u64 {
 	if pi_installed() do k |= 1 << 8
 	if claude_installed() do k |= 1 << 9
 	if codex_installed() do k |= 1 << 10
+	if copilot_installed() do k |= 1 << 11
+	if agy_installed() do k |= 1 << 12
 	for h in ([2]Harness{.Claude, .Codex}) do if len(claude_accounts(h)) >= 2 {
 		for &p in state.projects do if p.machine == 0 {
 			k = hash.fnv64a(transmute([]u8)claude_account_pick(&p, h), k)
@@ -593,7 +597,8 @@ web_view_session_rows :: proc(out: ^[dynamic][2]string, section: Sort_Section, l
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, `{"label":`)
 		json_quote(&b, session_label(s, section == .Chats))
-		fmt.sbprintf(&b, `,"open":%d,"pin":%d,"hidden":%v,"dot":"%s","claude":%v,"codex":%v,"modified":%d}}`, open_session_any(s.id), session_pinned(s.id), session_hidden(s.id), ROW_STATUS_NAMES[session_status(s.id)], s.claude, s.codex, s.modified._nsec)
+		h := session_harness(s)
+		fmt.sbprintf(&b, `,"open":%d,"pin":%d,"hidden":%v,"dot":"%s","claude":%v,"codex":%v,"harness":"%s","modified":%d}}`, open_session_any(s.id), session_pinned(s.id), session_hidden(s.id), ROW_STATUS_NAMES[session_status(s.id)], s.claude, s.codex, HARNESS_KEYS[h], s.modified._nsec)
 		put(out, strings.concatenate({prefix, s.id}, context.temp_allocator), &b)
 	}
 	o := strings.builder_make(context.temp_allocator)

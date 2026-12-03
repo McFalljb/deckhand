@@ -1,6 +1,6 @@
 // The phone's choices that need no DOM (Phone.tsx, Palette.tsx, Files.tsx use them; tests too).
 
-import { tabKind, isTerminalTab, type Panel, type Tab, type WebView } from "../state.ts";
+import { isClaudeFamilyTab, tabKind, isTerminalTab, type Panel, type Tab, type WebView } from "../state.ts";
 import type { MenuItem, Overlay } from "./ctx.ts";
 
 // ---- typing ----
@@ -69,7 +69,7 @@ export function exitBar(tab: Tab): { text: string; restart: string; close: boole
   const k = tabKind(tab);
   return {
     text: `Exited${code ? ` (${code})` : ""}`,
-    restart: k === "pi_tab" ? "pi_restart" : k === "claude_tab" ? "claude_restart" : "",
+    restart: k === "pi_tab" ? "pi_restart" : isClaudeFamilyTab(k) ? "claude_restart" : "",
     close: k !== "pi_tab",
   };
 }
@@ -116,7 +116,7 @@ export function insertPath(tabs: Tab[], active: number, path: string): InsertPat
   const t = tabs.find((x) => x.id === active);
   if (!t || !isTerminalTab(t) || t.status !== "running") return null;
   if (CONTROL.test(path)) return { error: "a name has a control character" };
-  const shell = tabKind(t) !== "pi_tab" && tabKind(t) !== "claude_tab";
+  const shell = tabKind(t) !== "pi_tab" && !isClaudeFamilyTab(tabKind(t));
   const quote = shell || MUST_QUOTE.test(path) || "/!$@".includes(path[0] ?? "");
   const text = (quote ? "'" + path.replaceAll("'", "'\\''") + "'" : path) + " ";
   return { cmd: { type: "send_text", tab_id: t.id, text, generated: true } };

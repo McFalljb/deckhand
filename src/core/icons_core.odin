@@ -70,4 +70,5 @@ Icon :: enum u8 {
 	File_Agent, // a four-pointed sparkle
 	Eye_Off, // an eye struck through: the Files tab's ignored files hidden
 	Harness_Agy, // Antigravity: an arch (an "A" without its bar) over a short base line
+	Harness_Copilot, // Copilot: a twin-lens visor / flight glyph
 }

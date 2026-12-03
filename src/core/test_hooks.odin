@@ -83,6 +83,9 @@ Hook :: enum u8 {
 	Claude_Managed_Dir, // Claude Code's managed settings folder instead of /Library/Application Support/ClaudeCode ("" = none; usage_claude.odin)
 	Agy_Cmd, // what an Antigravity tab runs instead of agy (agy.odin)
 	Agy_Bin, // the agy binary the lookup finds (agy.odin); test mode and unit tests find agy only so
+	Copilot_Cmd, // what a Copilot tab runs instead of copilot (copilot.odin)
+	Copilot_Bin, // the copilot binary the lookup finds (copilot.odin); test mode and unit tests find copilot only so
+	Copilot_Plugin, // the bundled Copilot plugin folder override for tests (copilot.odin)
 	Mod_Host_Bin, // the deckhand-mod-host binary override for tests (mod_host.odin)
 }
 
@@ -137,6 +140,9 @@ when TEST_HOOKS {
 		.Claude_Managed_Dir = "DECKHAND_CLAUDE_MANAGED_DIR",
 		.Agy_Cmd          = "DECKHAND_AGY_CMD",
 		.Agy_Bin          = "DECKHAND_AGY_BIN",
+		.Copilot_Cmd      = "DECKHAND_COPILOT_CMD",
+		.Copilot_Bin      = "DECKHAND_COPILOT_BIN",
+		.Copilot_Plugin   = "DECKHAND_COPILOT_PLUGIN",
 		.Mod_Host_Bin     = "DECKHAND_MOD_HOST_BIN",
 	}
 }

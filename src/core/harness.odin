@@ -30,10 +30,11 @@ import "core:time"
 
 // Saved names (workspace.json settings.last_harness).
 HARNESS_KEYS := [Harness]string {
-	.Pi     = "pi",
-	.Claude = "claude",
-	.Codex  = "codex",
-	.Agy    = "agy",
+	.Pi      = "pi",
+	.Claude  = "claude",
+	.Codex   = "codex",
+	.Agy     = "agy",
+	.Copilot = "copilot",
 }
 
 // The install commands are the coding agents checklist's (harness_manifest.odin, codex.odin).
@@ -92,6 +93,8 @@ harness_folders :: proc(h: Harness, home, agent_dir: string) -> []string {
 	case .Codex:
 	case .Agy: // Google's installer's folder
 		if filepath.is_abs(home) do append(&out, strings.concatenate({home, "/.local/bin"}, context.temp_allocator))
+	case .Copilot:
+		if filepath.is_abs(home) do append(&out, strings.concatenate({home, "/.local/bin"}, context.temp_allocator))
 	}
 	return out[:]
 }
@@ -132,6 +135,11 @@ harness_binary :: proc(h: Harness) -> string {
 		if b, _ := agy_detect(); b != "" do return b
 	case .Codex:
 		if b := hook_env(.Codex_Bin); filepath.is_abs(b) do return b
+		when TEST_HOOKS {
+			if ODIN_TEST || test_mode() do return ""
+		}
+	case .Copilot:
+		if b := hook_env(.Copilot_Bin); filepath.is_abs(b) do return b
 		when TEST_HOOKS {
 			if ODIN_TEST || test_mode() do return ""
 		}
@@ -401,7 +409,7 @@ new_session_choices :: proc(p: ^Project, cwd: string) -> []Menu_Item {
 			cmd: Command = New_Chat{project_id = p.id}
 			if cwd != "" do cmd = Worktree_Session{project_id = p.id, path = cwd}
 			append(&out, Menu_Item{label = HARNESSES[.Pi].name, icon = harness_icon(.Pi), cmd = cmd})
-		case .Claude, .Codex, .Agy:
+		case .Claude, .Codex, .Agy, .Copilot:
 			if h == .Codex {
 				// a project or a checkout of it, or Chats
 				if !codex_installed() do continue
@@ -411,6 +419,11 @@ new_session_choices :: proc(p: ^Project, cwd: string) -> []Menu_Item {
 			} else if h == .Agy {
 				// a project or a checkout of it, or Chats
 				if !agy_installed() do continue
+				if p.group == .Chats {
+					if cwd != "" do continue
+				} else if p.group != .Projects do continue
+			} else if h == .Copilot {
+				if !copilot_installed() do continue
 				if p.group == .Chats {
 					if cwd != "" do continue
 				} else if p.group != .Projects do continue
@@ -471,6 +484,12 @@ agy_offered :: proc(id: u64) -> bool {
 	return agy_installed()
 }
 
+// Whether New Copilot tab is offered for id: this Mac's only, while copilot is installed here.
+copilot_offered :: proc(id: u64) -> bool {
+	if id_machine(id) != 0 do return false
+	return copilot_installed()
+}
+
 // Whether New Claude tab is offered for id (a project's or an open session's): this Mac's, while
 // claude is installed here; another machine's, while its checklist says it has Claude Code
 // (machine_harnesses), never by this Mac's install.
@@ -519,6 +538,7 @@ machine_no_harness_note :: proc(no: u64) -> string {
 HARNESS_FOUND_PI_SH :: `case "${_dh_found:-}" in /*) if [ -f "$_dh_found/pi" ] && [ -x "$_dh_found/pi" ]; then command -v pi >/dev/null 2>&1 || printf '%s\n' "Deckhand: starting pi from $_dh_found/pi, where Deckhand found it (it is not on your login shell's PATH)."; PATH="$_dh_found:$PATH"; export PATH; fi;; esac; `
 HARNESS_FOUND_CLAUDE_SH :: `case "${_dh_found:-}" in /*) if [ -f "$_dh_found/claude" ] && [ -x "$_dh_found/claude" ]; then command -v claude >/dev/null 2>&1 || printf '%s\n' "Deckhand: starting Claude Code from $_dh_found/claude, where Deckhand found it (it is not on your login shell's PATH)."; PATH="$_dh_found:$PATH"; export PATH; fi;; esac; `
 HARNESS_FOUND_AGY_SH :: `case "${_dh_found:-}" in /*) if [ -f "$_dh_found/agy" ] && [ -x "$_dh_found/agy" ]; then command -v agy >/dev/null 2>&1 || printf '%s\n' "Deckhand: starting Antigravity from $_dh_found/agy, where Deckhand found it (it is not on your login shell's PATH)."; PATH="$_dh_found:$PATH"; export PATH; fi;; esac; `
+HARNESS_FOUND_COPILOT_SH :: `case "${_dh_found:-}" in /*) if [ -f "$_dh_found/copilot" ] && [ -x "$_dh_found/copilot" ]; then command -v copilot >/dev/null 2>&1 || printf '%s\n' "Deckhand: starting Copilot from $_dh_found/copilot, where Deckhand found it (it is not on your login shell's PATH)."; PATH="$_dh_found:$PATH"; export PATH; fi;; esac; `
 HARNESS_FOUND_CODEX_SH :: `case "${_dh_found:-}" in /*) if [ -f "$_dh_found/codex" ] && [ -x "$_dh_found/codex" ]; then command -v codex >/dev/null 2>&1 || printf '%s\n' "Deckhand: starting Codex from $_dh_found/codex, where Deckhand found it (it is not on your login shell's PATH)."; PATH="$_dh_found:$PATH"; export PATH; fi;; esac; `
 
 // `_dh_found=<bin's folder, links resolved>; ` for the front of a tab's command. bin is the path the

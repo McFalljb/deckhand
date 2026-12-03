@@ -64,6 +64,7 @@ Sp_Do :: enum u8 {
 	More, // a card's "All files…"
 	Edit_Save,
 	Edit_Cancel,
+	Open_Atlas_Instructions, // quiet link from Coding agents -> Atlas -> Instructions & Skills
 }
 
 Sp_Item :: struct {
@@ -379,6 +380,8 @@ sp_run :: proc(k: int) {
 		} else do spage.more[strings.clone(it.action)] = true
 	case .Edit_Save:   sp_edit_commit()
 	case .Edit_Cancel: sp_edit_end()
+	case .Open_Atlas_Instructions:
+		atlas_page_open(.Skills_Rules)
 	}
 }
 
@@ -690,6 +693,11 @@ sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, pr
 			sp_setting(core.setting_by_id("agent_notify"), rows)
 		}
 	case .Agents:
+		if sp_card("Deckhand Instructions & Skills") {
+			if sp_row("Deckhand Instructions & Skills", "Manage shared Global instructions, per-harness overrides, unified multi-file skills, and native adoption in Atlas", nil) {
+				sp_button(sp_item({do_ = .Open_Atlas_Instructions}), "Open in Atlas →")
+			}
+		}
 		for card in ([]string{"pi", "Claude Code", "Codex"}) {
 			if card == "pi" && !core.pi_installed() && !sp_has_status(card, rows) do continue
 			if sp_card(card) {

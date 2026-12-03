@@ -29,7 +29,7 @@ LOG="$W/agy.log"
 fail=0
 for n in 1 2; do
   RUN=$(mktemp -d "${TMPDIR:-/tmp}/pdx.XXXXXX")
-  env -u AGY_CLI_DISABLE_AUTO_UPDATE -u AGY_CLI_FORCE_FILE_TOKEN_STORAGE -u GEMINI_HOME \
+  env -u AGY_CLI_DISABLE_AUTO_UPDATE -u AGY_CLI_FORCE_FILE_TOKEN_STORAGE -u GEMINI_HOME -u DECKHAND_AGY_ACP \
     HOME="$FAKE_HOME" CFFIXED_USER_HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/agy-$n.txt \
     DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" DECKHAND_CMD='exec sleep 600' \
     DECKHAND_AGY_BIN="$W/bin/agy" \
@@ -52,7 +52,7 @@ argv = [s for s in starts if "argv" in s]
 osc = [s for s in starts if "osc" in s]
 bad = []
 if len(argv) < 6: bad.append(f"{len(argv)} starts, want at least 6")
-if not all(s["env_ok"] for s in argv): bad.append("a start's environment had a Deckhand token, socket or account")
+if not all(s["env_ok"] for s in argv): bad.append("a start's environment had a disallowed account/ACP/GEMINI_HOME variable")
 if not all(s["osc"] for s in osc): bad.append("a start's OSC 7501 query went unanswered")
 if any("--conversation" in s["argv"] for s in argv): bad.append("--conversation without a known id")
 if not any(s["argv"] == ["--model", "gemini-test"] for s in argv): bad.append("the user's flags never reached agy")

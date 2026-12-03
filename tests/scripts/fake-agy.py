@@ -10,8 +10,9 @@ src/core/agy.odin). It behaves like agy 1.5.18 where Deckhand can see it (the sp
   --agent, --dangerously-skip-permissions, --sandbox) and --conversation <uuid>; never --settings,
   --gemini_dir, --app_data_dir (the script's own), print mode or a word. Prints `FAKE AGY ARGS OK
   <argv>` (else `FAKE AGY ARGS BAD: <why>` and exit 3).
-- Checks the environment: no Deckhand token, socket, tab or account variable, no
-  AGY_CLI_DISABLE_AUTO_UPDATE. Prints `FAKE AGY ENV OK` (else `FAKE AGY ENV BAD: <name>`).
+- Checks the environment: no Claude/Codex account variable, no AGY_CLI_DISABLE_AUTO_UPDATE, no
+  GEMINI_HOME, and no DECKHAND_AGY_ACP (standalone agy tabs receive Deckhand's hook socket/token
+  env for agy-plugin hooks, never ACP mode). Prints `FAKE AGY ENV OK` (else `FAKE AGY ENV BAD: <name>`).
 - Asks the terminal `OSC 7501 ; ?` (BEL, as agy does). Answered: reports as agy does: at its
   start `blocked:kind=auth` ("Sign in required") then, 30 ms later, `idle`; no answer: no reports
   at all (`FAKE AGY NO 7501`).
@@ -40,7 +41,7 @@ PASTE_END = ESC + "[201~"
 LOG = os.environ.get("FAKE_AGY_LOG", "")
 VALUE_FLAGS = {"--model", "--effort", "--mode", "--add-dir", "--agent", "--conversation", "--gemini_dir", "--app_data_dir"}
 SWITCHES = {"--dangerously-skip-permissions", "--sandbox"}
-NEVER_ENV = ("DECKHAND_CLAUDE_TOKEN", "DECKHAND_SOCKET", "DECKHAND_CLAUDE_TAB", "DECKHAND_CLAUDE_ACCOUNT", "DECKHAND_CODEX_ACCOUNT", "PI_DESK_CLAUDE_TOKEN", "AGY_CLI_DISABLE_AUTO_UPDATE", "GEMINI_HOME")
+NEVER_ENV = ("DECKHAND_CLAUDE_ACCOUNT", "DECKHAND_CODEX_ACCOUNT", "AGY_CLI_DISABLE_AUTO_UPDATE", "GEMINI_HOME", "DECKHAND_AGY_ACP")
 
 
 def log(obj):

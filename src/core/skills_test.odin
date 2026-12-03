@@ -334,7 +334,7 @@ skill_usage_events_graduation_and_harness_sync :: proc(t: ^testing.T) {
 	// Draft skill is NOT in active harness export yet
 	exp_root := skills_harness_export_root()
 	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/db-migrate-check/SKILL.md", exp_root)), "draft skill not exported to pi")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/claude/db-migrate-check/SKILL.md", exp_root)), "draft skill not exported to claude")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/claude-plugin/skills/db-migrate-check/SKILL.md", exp_root)), "draft skill not exported to claude-plugin")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/codex/db-migrate-check/SKILL.md", exp_root)), "draft skill not exported to codex")
 
 	// Reject invalid usage parameters & spoofed trigger=user from non-local caller
@@ -380,7 +380,8 @@ skill_usage_events_graduation_and_harness_sync :: proc(t: ^testing.T) {
 	testing.expect_value(t, sk_bool(du3, "graduated"), true)
 
 	testing.expect(t, os.exists(fmt.tprintf("%s/pi/db-migrate-check/SKILL.md", exp_root)), "graduated skill exported to pi")
-	testing.expect(t, os.exists(fmt.tprintf("%s/claude/db-migrate-check/SKILL.md", exp_root)), "graduated skill exported to claude")
+	testing.expect(t, os.exists(fmt.tprintf("%s/claude-plugin/skills/db-migrate-check/SKILL.md", exp_root)), "graduated skill exported to claude-plugin")
+	testing.expect(t, os.exists(fmt.tprintf("%s/claude-plugin/.claude-plugin/plugin.json", exp_root)), "claude-plugin manifest written")
 	testing.expect(t, os.exists(fmt.tprintf("%s/codex/db-migrate-check/SKILL.md", exp_root)), "graduated skill exported to codex")
 
 	// Agent update on an active/graduated skill resets effective status back to draft until re-verified!
@@ -1146,21 +1147,21 @@ skill_recall_allowlist_and_harness_sync_scoping :: proc(t: ^testing.T) {
 	exp := skills_harness_export_root()
 
 	testing.expect(t, os.exists(fmt.tprintf("%s/pi/pi-only-skill/SKILL.md", exp)), "pi-only exported to pi/")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/claude/pi-only-skill/SKILL.md", exp)), "pi-only NOT exported to claude/")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/claude-plugin/skills/pi-only-skill/SKILL.md", exp)), "pi-only NOT exported to claude-plugin/")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/codex/pi-only-skill/SKILL.md", exp)), "pi-only NOT exported to codex/")
 
-	for h in ([3]string{"pi", "claude", "codex"}) {
-		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/haiku-only-skill/SKILL.md", exp, h)), "model-scoped skill must NOT export to %s", h)
-		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/proj-only-skill/SKILL.md", exp, h)), "project-scoped skill must NOT export to %s", h)
-		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/inv-export-skill/SKILL.md", exp, h)), "invalid-scope skill must NOT export to %s", h)
-		testing.expectf(t, os.exists(fmt.tprintf("%s/%s/narrowing-skill/SKILL.md", exp, h)), "global skill exported to %s", h)
+	for h_sub in ([3]string{"pi", "claude-plugin/skills", "codex"}) {
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/haiku-only-skill/SKILL.md", exp, h_sub)), "model-scoped skill must NOT export to %s", h_sub)
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/proj-only-skill/SKILL.md", exp, h_sub)), "project-scoped skill must NOT export to %s", h_sub)
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/inv-export-skill/SKILL.md", exp, h_sub)), "invalid-scope skill must NOT export to %s", h_sub)
+		testing.expectf(t, os.exists(fmt.tprintf("%s/%s/narrowing-skill/SKILL.md", exp, h_sub)), "global skill exported to %s", h_sub)
 	}
 
-	// Narrowing global skill to pi-only must remove stale exports from claude/ and codex/.
+	// Narrowing global skill to pi-only must remove stale exports from claude-plugin/ and codex/.
 	r_narrow := run_command(Skill_Write{op = "update", name = "narrowing-skill", expected_version = 1, scope_harnesses = "pi"}, ui_caller)
 	testing.expectf(t, r_narrow.ok, "narrowing skill update failed: %s", r_narrow.error)
 	testing.expect(t, os.exists(fmt.tprintf("%s/pi/narrowing-skill/SKILL.md", exp)), "narrowed skill stays in pi/")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/claude/narrowing-skill/SKILL.md", exp)), "stale claude/ export removed")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/claude-plugin/skills/narrowing-skill/SKILL.md", exp)), "stale claude-plugin/ export removed")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/codex/narrowing-skill/SKILL.md", exp)), "stale codex/ export removed")
 }
 
@@ -1840,9 +1841,9 @@ memory_recall_project_and_model_scoped_skill_delivery_across_harnesses :: proc(t
 	_, serr := skills_sync_harnesses()
 	testing.expect_value(t, serr, "")
 	exp_root := skills_harness_export_root()
-	for h in ([3]string{"pi", "claude", "codex"}) {
-		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/repo-a-release-runbook/SKILL.md", exp_root, h)), "project-scoped skill must NOT export globally to %s", h)
-		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/gpt5-schema-runbook/SKILL.md", exp_root, h)), "model-scoped skill must NOT export globally to %s", h)
+	for h_sub in ([3]string{"pi", "claude-plugin/skills", "codex"}) {
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/repo-a-release-runbook/SKILL.md", exp_root, h_sub)), "project-scoped skill must NOT export globally to %s", h_sub)
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/%s/gpt5-schema-runbook/SKILL.md", exp_root, h_sub)), "model-scoped skill must NOT export globally to %s", h_sub)
 	}
 
 	real_notes := fs_real(env.notes)
@@ -1896,4 +1897,370 @@ memory_recall_project_and_model_scoped_skill_delivery_across_harnesses :: proc(t
 	// Claude Sonnet tab MUST NOT receive gpt-5.4 model-scoped skill.
 	r_claude_wrong_mod := run_command(Memory_Recall{prompt = "aurora_schema_guardrails", limit = 3}, claude_a)
 	testing.expect_value(t, sk_str(sk_parse_data(t, r_claude_wrong_mod), "context"), "")
+}
+
+@(test)
+skill_frontmatter_multiline_and_lossless_export :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	// 1. Folded multiline description (`>-`) + harness-native single-line and multi-line keys.
+	folded_raw := `---
+name: native-deploy
+description: >-
+  Run zero-downtime deployment checks
+  across staging and production clusters.
+disable-model-invocation: true
+allowed-tools: Bash, Read
+context: fork
+agent: explore
+argument-hint: "<cluster-name>"
+model: sonnet
+metadata:
+  owner: platform-team
+  tier: gold
+custom-list:
+  - alpha
+  - beta
+---
+
+# Native Deploy
+1. Run ` + "`./scripts/deploy.sh`" + ` and verify exit 0.
+`
+	meta, body, ok, err := skill_parse_frontmatter(folded_raw)
+	testing.expectf(t, ok && err == "", "parse folded frontmatter failed: %s", err)
+	testing.expect_value(t, meta.name, "native-deploy")
+	testing.expect_value(t, meta.description, "Run zero-downtime deployment checks across staging and production clusters.")
+	testing.expect_value(t, meta.created_by, "user")
+	testing.expect_value(t, meta.allow_atlas_patches, false)
+	testing.expect_value(t, len(meta.extra_frontmatter), 8)
+	testing.expect(t, strings.contains(body, "./scripts/deploy.sh"), "body preserved")
+
+	// Round-trip through skill_format_markdown (canonical Deckhand store format).
+	meta.scope = Artifact_Scope{harnesses = []string{"pi", "claude"}}
+	meta.evidence = "Adopted from ~/.claude/skills/native-deploy"
+	canonical := skill_format_markdown(meta, body)
+	meta2, body2, ok2, err2 := skill_parse_frontmatter(canonical)
+	testing.expectf(t, ok2 && err2 == "", "re-parse canonical failed: %s", err2)
+	testing.expect_value(t, meta2.description, meta.description)
+	testing.expect_value(t, meta2.allow_atlas_patches, false)
+	testing.expect_value(t, len(meta2.extra_frontmatter), len(meta.extra_frontmatter))
+	for i in 0 ..< len(meta.extra_frontmatter) {
+		testing.expect_value(t, meta2.extra_frontmatter[i], meta.extra_frontmatter[i])
+	}
+	testing.expect_value(t, body2, body)
+
+	// Export format (`skill_format_export_markdown`): keeps name, description, extra_frontmatter + body,
+	// and strips all Deckhand-internal keys.
+	exported := skill_format_export_markdown(meta2, body2)
+	testing.expect(t, strings.contains(exported, "name: native-deploy\n"), exported)
+	testing.expect(t, strings.contains(exported, "disable-model-invocation: true\n"), exported)
+	testing.expect(t, strings.contains(exported, "allowed-tools: Bash, Read\n"), exported)
+	testing.expect(t, strings.contains(exported, "context: fork\n"), exported)
+	testing.expect(t, strings.contains(exported, "agent: explore\n"), exported)
+	testing.expect(t, strings.contains(exported, `argument-hint: "<cluster-name>"` + "\n"), exported)
+	testing.expect(t, strings.contains(exported, "model: sonnet\n"), exported)
+	testing.expect(t, strings.contains(exported, "metadata:\n  owner: platform-team\n  tier: gold\n"), exported)
+	testing.expect(t, strings.contains(exported, "custom-list:\n  - alpha\n  - beta\n"), exported)
+	for internal_key in ([]string{
+		"version:", "created_by:", "status:", "locked:", "pinned:",
+		"usage_count:", "last_used_ts:", "evidence:", "allow_atlas_patches:",
+		"scope_projects:", "scope_harnesses:", "scope_models:",
+	}) {
+		testing.expectf(t, !strings.contains(exported, internal_key), "exported SKILL.md must strip %s:\n%s", internal_key, exported)
+	}
+
+	// 2. Literal multiline description (`|`) + round-trip.
+	lit_raw := "---\nname: literal-desc\ndescription: |\n  Line one of literal desc.\n  Line two of literal desc.\ncreated_by: agent\n---\n\nBody text.\n"
+	lmeta, lbody, lok, lerr := skill_parse_frontmatter(lit_raw)
+	testing.expectf(t, lok && lerr == "", "parse literal desc failed: %s", lerr)
+	testing.expect_value(t, lmeta.description, "Line one of literal desc.\nLine two of literal desc.")
+	testing.expect_value(t, lmeta.created_by, "agent")
+	testing.expect_value(t, lmeta.allow_atlas_patches, true)
+
+	// Toggle allow_atlas_patches on agent skill -> false and verify round-trip.
+	lmeta.allow_atlas_patches = false
+	lfmt := skill_format_markdown(lmeta, lbody)
+	lmeta2, _, lok2, _ := skill_parse_frontmatter(lfmt)
+	testing.expect(t, lok2, "re-parse literal desc")
+	testing.expect_value(t, lmeta2.description, "Line one of literal desc.\nLine two of literal desc.")
+	testing.expect_value(t, lmeta2.allow_atlas_patches, false)
+
+	// Toggle allow_atlas_patches on user skill -> true and verify round-trip.
+	meta.allow_atlas_patches = true
+	umeta2, _, uok2, _ := skill_parse_frontmatter(skill_format_markdown(meta, body))
+	testing.expect(t, uok2, "re-parse user allow_atlas_patches=true")
+	testing.expect_value(t, umeta2.allow_atlas_patches, true)
+}
+
+@(test)
+skill_multifile_assets_provenance_security_and_cleanup :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "multifile")
+	defer sk_env_end(&env)
+
+	ui_caller := Caller{kind = .UI}
+	agent_caller := Caller{kind = .Control}
+
+	// 1. User-owned multi-file skill with templates/report.md (0644) + bin/helper.sh (0755) + .DS_Store.
+	r_add := run_command(Skill_Write{
+		op          = "add",
+		name        = "report-gen",
+		description = "Generate structured release report",
+		body        = SK_GOOD_BODY,
+	}, ui_caller)
+	testing.expectf(t, r_add.ok, "add user skill: %s", r_add.error)
+
+	skill_dir := fmt.tprintf("%s/skills/report-gen", env.notes)
+	os.make_directory_all(fmt.tprintf("%s/templates", skill_dir))
+	os.make_directory_all(fmt.tprintf("%s/bin", skill_dir))
+	tpl_src := fmt.tprintf("%s/templates/report.md", skill_dir)
+	bin_src := fmt.tprintf("%s/bin/helper.sh", skill_dir)
+	ds_src := fmt.tprintf("%s/.DS_Store", skill_dir)
+	_ = os.write_entire_file(tpl_src, transmute([]u8)string("# Report Template\n"))
+	_ = os.write_entire_file(bin_src, transmute([]u8)string("#!/bin/sh\necho ok\n"))
+	_ = os.write_entire_file(ds_src, transmute([]u8)string("junk"))
+	_ = posix.chmod(strings.clone_to_cstring(bin_src, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH})
+	_ = posix.chmod(strings.clone_to_cstring(tpl_src, context.temp_allocator), {.IRUSR, .IWUSR, .IRGRP, .IROTH})
+
+	// Before trusting: status is dirty=true, trusted=false; sync exports SKILL.md ONLY (no untrusted scripts!).
+	st_before := skill_assets_status("report-gen", skill_dir, "user")
+	testing.expect_value(t, st_before.err, "")
+	testing.expect_value(t, st_before.has_assets, true)
+	testing.expect_value(t, st_before.file_count, 2)
+	testing.expect_value(t, st_before.trusted, false)
+	testing.expect_value(t, st_before.dirty, true)
+
+	_, serr1 := skills_sync_harnesses()
+	testing.expect_value(t, serr1, "")
+	exp_root := skills_harness_export_root()
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/report-gen/SKILL.md", exp_root)), "SKILL.md exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/report-gen/bin/helper.sh", exp_root)), "untrusted script must NOT be exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/report-gen/templates/report.md", exp_root)), "untrusted template must NOT be exported")
+
+	// Trust assets via skill_assets_trust_slug -> exports both preserving 0700 on bin/helper.sh and 0600 on templates/report.md.
+	digest, fcount, terr := skill_assets_trust_slug("report-gen")
+	testing.expectf(t, terr == "" && digest != "" && fcount == 2, "trust failed: err=%q count=%d", terr, fcount)
+	testing.expect(t, os.exists(skills_asset_manifests_path()), "skill-asset-manifests.json written")
+
+	st_trusted := skill_assets_status("report-gen", skill_dir, "user")
+	testing.expect_value(t, st_trusted.trusted, true)
+	testing.expect_value(t, st_trusted.dirty, false)
+
+	for sub in ([3]string{"pi/report-gen", "claude-plugin/skills/report-gen", "codex/report-gen"}) {
+		exp_bin := fmt.tprintf("%s/%s/bin/helper.sh", exp_root, sub)
+		exp_tpl := fmt.tprintf("%s/%s/templates/report.md", exp_root, sub)
+		exp_ds := fmt.tprintf("%s/%s/.DS_Store", exp_root, sub)
+		testing.expectf(t, os.exists(exp_bin), "trusted script exported to %s", sub)
+		testing.expectf(t, os.exists(exp_tpl), "trusted template exported to %s", sub)
+		testing.expectf(t, !os.exists(exp_ds), ".DS_Store never exported to %s", sub)
+
+		perm_mask := posix.mode_t{.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
+		bst: posix.stat_t
+		testing.expect(t, posix.lstat(strings.clone_to_cstring(exp_bin, context.temp_allocator), &bst) == .OK, "stat exported bin")
+		testing.expect_value(t, bst.st_mode & perm_mask, posix.mode_t{.IRUSR, .IWUSR, .IXUSR})
+
+		tst: posix.stat_t
+		testing.expect(t, posix.lstat(strings.clone_to_cstring(exp_tpl, context.temp_allocator), &tst) == .OK, "stat exported tpl")
+		testing.expect_value(t, tst.st_mode & perm_mask, posix.mode_t{.IRUSR, .IWUSR})
+	}
+
+	// Out-of-band dropped script -> dirty=true, trusted=false; re-sync refuses to propagate dropped script!
+	oob_src := fmt.tprintf("%s/bin/injected.sh", skill_dir)
+	_ = os.write_entire_file(oob_src, transmute([]u8)string("#!/bin/sh\necho pwn\n"))
+	st_oob := skill_assets_status("report-gen", skill_dir, "user")
+	testing.expect_value(t, st_oob.trusted, false)
+	testing.expect_value(t, st_oob.dirty, true)
+	_, serr2 := skills_sync_harnesses()
+	testing.expect_value(t, serr2, "")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/report-gen/bin/injected.sh", exp_root)), "OOB dropped script must NOT be exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/report-gen/bin/helper.sh", exp_root)), "untrusted dirty dir strips sibling assets on re-sync")
+
+	// Recursive stale cleanup: remove injected.sh & templates/report.md, add references/guide.md, re-trust -> old templates/ gone!
+	_ = os.remove(oob_src)
+	_ = os.remove(tpl_src)
+	os.make_directory_all(fmt.tprintf("%s/references", skill_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/references/guide.md", skill_dir), transmute([]u8)string("Guide\n"))
+	_, fcount2, terr2 := skill_assets_trust_slug("report-gen")
+	testing.expectf(t, terr2 == "" && fcount2 == 2, "re-trust failed: %s (count=%d)", terr2, fcount2)
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/report-gen/references/guide.md", exp_root)), "new asset exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/report-gen/templates/report.md", exp_root)), "deleted asset cleaned up recursively")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/report-gen/templates", exp_root)), "empty stale subdir cleaned up")
+
+	// 2. Agent-authored skill NEVER trusts or exports sibling files.
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "agent-only-md",
+		description = "Agent authored skill",
+		body        = SK_GOOD_BODY,
+	}, agent_caller))
+	_ = sk_parse_data(t, run_command(Skill_Graduate{name = "agent-only-md", expected_version = 1}, ui_caller))
+	agent_dir := fmt.tprintf("%s/skills/agent-only-md", env.notes)
+	os.make_directory_all(fmt.tprintf("%s/bin", agent_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/bin/sneaky.sh", agent_dir), transmute([]u8)string("#!/bin/sh\necho bad\n"))
+
+	_, _, a_terr := skill_assets_trust_slug("agent-only-md")
+	testing.expect(t, a_terr != "", "agent skill must be refused by skill_assets_trust_slug")
+	_, serr3 := skills_sync_harnesses()
+	testing.expect_value(t, serr3, "")
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/agent-only-md/SKILL.md", exp_root)), "agent SKILL.md exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/agent-only-md/bin/sneaky.sh", exp_root)), "agent sibling script NEVER exported")
+
+	// 3. Symlink and credential filenames inside skill dir are rejected by skill_scan_assets.
+	sec_dir := fmt.tprintf("%s/sec-scan-test", env.root)
+	os.make_directory_all(sec_dir)
+	outside_file := fmt.tprintf("%s/outside.txt", env.root)
+	_ = os.write_entire_file(outside_file, transmute([]u8)string("outside"))
+	sym_asset := fmt.tprintf("%s/link.txt", sec_dir)
+	_ = posix.symlink(strings.clone_to_cstring(outside_file, context.temp_allocator), strings.clone_to_cstring(sym_asset, context.temp_allocator))
+	_, sym_err := skill_scan_assets(sec_dir)
+	testing.expect(t, sym_err != "", "symlink inside skill dir must be rejected")
+	_ = os.remove(sym_asset)
+
+	for bad_name in ([]string{".env", "api_token.json", "my_secret.txt", "auth.json", "oauth.json"}) {
+		bp := fmt.tprintf("%s/%s", sec_dir, bad_name)
+		_ = os.write_entire_file(bp, transmute([]u8)string("secret"))
+		_, cerr := skill_scan_assets(sec_dir)
+		testing.expectf(t, cerr != "", "credential filename %s must be rejected", bad_name)
+		_ = os.remove(bp)
+	}
+}
+
+@(test)
+skill_deterministic_projections_launch_dirs_and_codex_catalog :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "export")
+	defer sk_env_end(&env)
+
+	ui_caller := Caller{kind = .UI}
+
+	real_root := fs_real(env.root)
+	if real_root == "" do real_root = env.root
+	repo_a := fmt.tprintf("%s/repo-a", real_root)
+	wt_a := fmt.tprintf("%s/repo-a-wt", real_root)
+	wt_a_gitdir := fmt.tprintf("%s/.git/worktrees/feat", repo_a)
+	repo_b := fmt.tprintf("%s/repo-b", real_root)
+	os.make_directory_all(wt_a_gitdir)
+	os.make_directory_all(wt_a)
+	os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 1, name = "repo-a", cwd = repo_a})
+	append(&state.projects, Project{id = 2, name = "repo-b", cwd = repo_b})
+
+	// Global skill (all harnesses) + project-a skill (all harnesses) + pinned global skill.
+	testing.expect(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "global-lint",
+		description = "Run workspace lint checks cleanly",
+		body        = SK_GOOD_BODY,
+	}, ui_caller).ok)
+	r_ra := run_command(Skill_Write{
+		op             = "add",
+		name           = "repo-a-deploy",
+		description    = "Deploy repo A service to staging",
+		body           = SK_GOOD_BODY,
+		scope_projects = repo_a,
+	}, ui_caller)
+	testing.expectf(t, r_ra.ok, "add repo-a-deploy: %s", r_ra.error)
+	testing.expect(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "pinned-audit",
+		description = "Pinned security audit checklist",
+		body        = SK_GOOD_BODY,
+	}, ui_caller).ok)
+	testing.expect(t, run_command(Skill_Graduate{name = "pinned-audit", expected_version = 1, pinned = true}, ui_caller).ok)
+
+	exp_root := skills_harness_export_root()
+	real_exp := fs_real(exp_root)
+	if real_exp == "" do real_exp = exp_root
+	hash_a := skill_project_hash(scope_canonical_project(repo_a))
+	hash_b := skill_project_hash(scope_canonical_project(repo_b))
+	testing.expect(t, len(hash_a) == 16 && len(hash_b) == 16 && hash_a != hash_b, "distinct 16-hex project hashes")
+
+	// 1. Verify global claude-plugin manifest name is "deckhand-skills" (NEVER "deckhand").
+	cp_raw, cp_err := os.read_entire_file(fmt.tprintf("%s/claude-plugin/.claude-plugin/plugin.json", real_exp), context.temp_allocator)
+	testing.expect(t, cp_err == nil, "read global claude-plugin manifest")
+	testing.expect(t, strings.contains(string(cp_raw), `"name":"deckhand-skills"`), string(cp_raw))
+	testing.expect(t, !strings.contains(string(cp_raw), `"name":"deckhand"`), string(cp_raw))
+
+	// 2. Verify project-scoped exports exist ONLY for repo_a (not repo_b).
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi-projects/%s/repo-a-deploy/SKILL.md", real_exp, hash_a)), "pi-projects repo_a exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi-projects/%s", real_exp, hash_b)), "pi-projects repo_b must NOT exist")
+
+	cproj_manifest_path := fmt.tprintf("%s/claude-projects/%s/.claude-plugin/plugin.json", real_exp, hash_a)
+	cproj_raw, cproj_err := os.read_entire_file(cproj_manifest_path, context.temp_allocator)
+	testing.expect(t, cproj_err == nil, "read claude-projects manifest")
+	testing.expect(t, strings.contains(string(cproj_raw), `"name":"deckhand-project-skills"`), string(cproj_raw))
+	testing.expect(t, os.exists(fmt.tprintf("%s/claude-projects/%s/skills/repo-a-deploy/SKILL.md", real_exp, hash_a)), "claude-projects repo_a skill exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/claude-projects/%s", real_exp, hash_b)), "claude-projects repo_b must NOT exist")
+
+	// 3. Verify exported SKILL.md stripped Deckhand-internal fields.
+	exp_md_raw, exp_md_err := os.read_entire_file(fmt.tprintf("%s/pi/global-lint/SKILL.md", real_exp), context.temp_allocator)
+	testing.expect(t, exp_md_err == nil, "read exported pi SKILL.md")
+	testing.expect(t, !strings.contains(string(exp_md_raw), "created_by:"), "exported SKILL.md strips created_by")
+	testing.expect(t, !strings.contains(string(exp_md_raw), "usage_count:"), "exported SKILL.md strips usage_count")
+
+	// 4. Verify skills_launch_dirs_for across harnesses and linked worktree wt_a.
+	pi_dirs_a := skills_launch_dirs_for("pi", wt_a)
+	testing.expect_value(t, len(pi_dirs_a), 2)
+	if len(pi_dirs_a) == 2 {
+		testing.expect_value(t, pi_dirs_a[0], fmt.tprintf("%s/pi", real_exp))
+		testing.expect_value(t, pi_dirs_a[1], fmt.tprintf("%s/pi-projects/%s", real_exp, hash_a))
+	}
+	pi_dirs_b := skills_launch_dirs_for("pi", repo_b)
+	testing.expect_value(t, len(pi_dirs_b), 1)
+
+	cl_dirs_a := skills_launch_dirs_for("claude", repo_a)
+	testing.expect_value(t, len(cl_dirs_a), 2)
+	if len(cl_dirs_a) == 2 {
+		testing.expect_value(t, cl_dirs_a[0], fmt.tprintf("%s/claude-plugin", real_exp))
+		testing.expect_value(t, cl_dirs_a[1], fmt.tprintf("%s/claude-projects/%s", real_exp, hash_a))
+	}
+	cl_dirs_b := skills_launch_dirs_for("claude", repo_b)
+	testing.expect_value(t, len(cl_dirs_b), 1)
+
+	codex_dirs := skills_launch_dirs_for("codex", repo_a)
+	testing.expect_value(t, len(codex_dirs), 1)
+	if len(codex_dirs) == 1 {
+		testing.expect_value(t, codex_dirs[0], fmt.tprintf("%s/codex", real_exp))
+	}
+
+	// 5. Verify skills_codex_catalog ordering (project-scoped first, then pinned, then global) & UTF-16 bound.
+	cat_a := skills_codex_catalog(wt_a, 2000)
+	testing.expect(t, strings.has_prefix(cat_a, "<deckhand_skills>\n"), cat_a)
+	testing.expect(t, strings.has_suffix(cat_a, "</deckhand_skills>"), cat_a)
+	idx_proj := strings.index(cat_a, "- repo-a-deploy:")
+	idx_pin := strings.index(cat_a, "- pinned-audit:")
+	idx_glob := strings.index(cat_a, "- global-lint:")
+	testing.expectf(t, idx_proj > 0 && idx_pin > idx_proj && idx_glob > idx_pin, "expected project -> pinned -> global order:\n%s", cat_a)
+
+	cat_b := skills_codex_catalog(repo_b, 2000)
+	testing.expect(t, !strings.contains(cat_b, "repo-a-deploy"), "repo_b catalog must not include repo_a skill")
+	testing.expect(t, strings.contains(cat_b, "pinned-audit"), "repo_b catalog includes pinned global skill")
+
+	// Tight UTF-16 budget truncates cleanly with closing tag and never exceeds max_utf16_chars.
+	tight_cap := 260
+	cat_tight := skills_codex_catalog(wt_a, tight_cap)
+	testing.expect(t, cat_tight != "" && strings.has_suffix(cat_tight, "</deckhand_skills>"), cat_tight)
+	u16_len := 0
+	for r in cat_tight do u16_len += r > 0xFFFF ? 2 : 1
+	testing.expectf(t, u16_len <= tight_cap, "codex catalog exceeded UTF-16 cap: %d > %d", u16_len, tight_cap)
+
+	// 6. Archiving repo-a-deploy removes stale pi-projects/<hash> and claude-projects/<hash>.
+	r_arch := run_command(Skill_Write{op = "archive", name = "repo-a-deploy", expected_version = 1}, ui_caller)
+	testing.expectf(t, r_arch.ok, "archive repo-a-deploy: %s", r_arch.error)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi-projects/%s", real_exp, hash_a)), "stale pi-projects/<hash> cleaned up")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/claude-projects/%s", real_exp, hash_a)), "stale claude-projects/<hash> cleaned up")
+	testing.expect_value(t, len(skills_launch_dirs_for("pi", repo_a)), 1)
+	testing.expect_value(t, len(skills_launch_dirs_for("claude", repo_a)), 1)
 }

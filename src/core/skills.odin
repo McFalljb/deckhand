@@ -94,23 +94,26 @@ MEMORY_RECALL_SNIPPET_MAX_CHARS :: 180
 // Overridable in tests.
 skill_daily_agent_cap := SKILL_DAILY_AGENT_WRITE_CAP
 
-@(private = "file")
+@(private = "package")
 skills_mu: sync.Mutex
 
 // ---- data structures ----
 
 Skill_Meta :: struct {
-	name:         string,
-	description:  string,
-	version:      int,
-	created_by:   string, // "user" | "agent"
-	status:       string, // "draft" | "active" | "stale" | "archived"
-	locked:       bool,
-	pinned:       bool,
-	usage_count:  int,
-	last_used_ts: i64,
-	evidence:     string,
-	scope:        Artifact_Scope,
+	name:                    string,
+	description:             string,
+	version:                 int,
+	created_by:              string, // "user" | "agent"
+	status:                  string, // "draft" | "active" | "stale" | "archived"
+	locked:                  bool,
+	pinned:                  bool,
+	usage_count:             int,
+	last_used_ts:            i64,
+	evidence:                string,
+	allow_atlas_patches:     bool,
+	allow_atlas_patches_set: bool,
+	scope:                   Artifact_Scope,
+	extra_frontmatter:       [dynamic]string,
 }
 
 Skill_Stat :: struct {
@@ -168,7 +171,7 @@ skills_store_dir :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/skills", trimmed, allocator = allocator)
 }
 
-@(private = "file")
+@(private = "package")
 skills_data_base_dir :: proc(allocator := context.temp_allocator) -> string {
 	if home_root != "" do return strings.trim_right(home_root, "/")
 	d := data_dir(allocator)
@@ -265,6 +268,133 @@ skill_quote_yaml :: proc(s: string, allocator := context.temp_allocator) -> stri
 	return strings.to_string(b)
 }
 
+@(private = "file")
+skill_yaml_block_scalar_header :: proc(v: string) -> (folded: bool, explicit_indent: int, ok: bool) {
+	if len(v) == 0 do return false, 0, false
+	if v[0] != '>' && v[0] != '|' do return false, 0, false
+	folded = v[0] == '>'
+	rest := v[1:]
+	seen_chomp := false
+	seen_indent := false
+	i := 0
+	for i < len(rest) {
+		c := rest[i]
+		if (c == '-' || c == '+') && !seen_chomp {
+			seen_chomp = true
+			i += 1
+		} else if c >= '1' && c <= '9' && !seen_indent {
+			seen_indent = true
+			explicit_indent = int(c - '0')
+			i += 1
+		} else {
+			break
+		}
+	}
+	tail := strings.trim_space(rest[i:])
+	if tail != "" && !strings.has_prefix(tail, "#") {
+		return false, 0, false
+	}
+	return folded, explicit_indent, true
+}
+
+@(private = "file")
+skill_parse_yaml_block_scalar :: proc(lines: []string, start_idx: int, folded: bool, explicit_indent: int, allocator: runtime.Allocator) -> (val: string, next_idx: int) {
+	j := start_idx
+	for j < len(lines) {
+		l := lines[j]
+		if strings.trim_space(l) == "" {
+			j += 1
+			continue
+		}
+		if l[0] == ' ' || l[0] == '\t' {
+			j += 1
+			continue
+		}
+		break
+	}
+	next_idx = j
+
+	// Exclude trailing blank lines from scalar content.
+	last := j
+	for last > start_idx && strings.trim_space(lines[last - 1]) == "" {
+		last -= 1
+	}
+	if last <= start_idx {
+		return "", next_idx
+	}
+
+	base_indent := explicit_indent
+	if base_indent <= 0 {
+		min_ind := -1
+		for k in start_idx ..< last {
+			l := lines[k]
+			if strings.trim_space(l) == "" do continue
+			ind := 0
+			for ind < len(l) && (l[ind] == ' ' || l[ind] == '\t') do ind += 1
+			if min_ind < 0 || ind < min_ind do min_ind = ind
+		}
+		base_indent = max(0, min_ind)
+	}
+
+	b := strings.builder_make(allocator)
+	if folded {
+		prev_was_text := false
+		blank_count := 0
+		for k in start_idx ..< last {
+			l := lines[k]
+			if strings.trim_space(l) == "" {
+				if prev_was_text do blank_count += 1
+				continue
+			}
+			strip := min(base_indent, len(l))
+			// Only strip leading whitespace up to base_indent.
+			s_idx := 0
+			for s_idx < strip && (l[s_idx] == ' ' || l[s_idx] == '\t') do s_idx += 1
+			content := l[s_idx:]
+			if prev_was_text {
+				if blank_count == 0 {
+					strings.write_byte(&b, ' ')
+				} else {
+					for _ in 0 ..< blank_count {
+						strings.write_byte(&b, '\n')
+					}
+				}
+			}
+			strings.write_string(&b, content)
+			prev_was_text = true
+			blank_count = 0
+		}
+	} else {
+		for k in start_idx ..< last {
+			if k > start_idx do strings.write_byte(&b, '\n')
+			l := lines[k]
+			if strings.trim_space(l) == "" do continue
+			strip := min(base_indent, len(l))
+			s_idx := 0
+			for s_idx < strip && (l[s_idx] == ' ' || l[s_idx] == '\t') do s_idx += 1
+			strings.write_string(&b, l[s_idx:])
+		}
+	}
+	return strings.to_string(b), next_idx
+}
+
+@(private = "file")
+skill_write_description_yaml :: proc(b: ^strings.Builder, desc: string) {
+	if strings.index_byte(desc, '\n') >= 0 {
+		strings.write_string(b, "description: |-\n")
+		parts := strings.split(desc, "\n", context.temp_allocator)
+		for p in parts {
+			if p == "" {
+				strings.write_byte(b, '\n')
+			} else {
+				fmt.sbprintf(b, "  %s\n", p)
+			}
+		}
+		return
+	}
+	fmt.sbprintf(b, "description: %s\n", skill_quote_yaml(desc))
+}
+
 skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> (meta: Skill_Meta, body: string, ok: bool, err: string) {
 	norm, _ := strings.replace_all(raw, "\r\n", "\n", context.temp_allocator)
 	if !strings.has_prefix(norm, "---\n") {
@@ -291,15 +421,31 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 		status     = "active",
 	}
 
+	fm_lines := lines[:end_idx]
 	last_key := ""
-	for l in lines[:end_idx] {
+	has_allow_atlas_patches := false
+	i := 0
+	for i < len(fm_lines) {
+		l := fm_lines[i]
 		lt := strings.trim_space(l)
-		if lt == "" || strings.has_prefix(lt, "#") do continue
+		if lt == "" || strings.has_prefix(lt, "#") {
+			i += 1
+			continue
+		}
 		// Detect multi-line YAML list items under a scope_* key and fail closed (preserving raw line).
 		if strings.has_prefix(lt, "- ") || lt == "-" {
 			if strings.has_prefix(last_key, "scope_") {
 				scope_append_invalid_line(&meta.scope, l, allocator)
 			}
+			i += 1
+			continue
+		}
+		// Indented stray lines after a known key (e.g. scope_* invalid continuation).
+		if l[0] == ' ' || l[0] == '\t' {
+			if strings.has_prefix(last_key, "scope_") {
+				scope_append_invalid_line(&meta.scope, l, allocator)
+			}
+			i += 1
 			continue
 		}
 		colon := strings.index_byte(lt, ':')
@@ -307,46 +453,105 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 			if strings.has_prefix(last_key, "scope_") {
 				scope_append_invalid_line(&meta.scope, l, allocator)
 			}
+			i += 1
 			continue
 		}
 		k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
 		v := strings.trim_space(lt[colon + 1:])
 		last_key = k
 		if scope_parse_line(&meta.scope, k, v, allocator) {
+			i += 1
 			continue
 		}
 		switch k {
 		case "name":
 			meta.name = skill_unquote_yaml(v, allocator)
+			i += 1
 		case "description":
-			meta.description = skill_unquote_yaml(v, allocator)
+			if folded, exp_ind, is_blk := skill_yaml_block_scalar_header(v); is_blk {
+				meta.description, i = skill_parse_yaml_block_scalar(fm_lines, i + 1, folded, exp_ind, allocator)
+			} else {
+				meta.description = skill_unquote_yaml(v, allocator)
+				i += 1
+			}
 		case "version":
 			sv := strings.trim_prefix(skill_unquote_yaml(v, context.temp_allocator), "v:")
 			if n, pok := strconv.parse_int(sv); pok && n > 0 {
 				meta.version = n
 			}
+			i += 1
 		case "created_by":
 			cb := strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator)
 			if cb == "user" || cb == "agent" do meta.created_by = cb
+			i += 1
 		case "status":
 			st := strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator)
 			if skill_status_ok(st) do meta.status = st
+			i += 1
 		case "locked":
 			meta.locked = strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator) == "true"
+			i += 1
 		case "pinned":
 			meta.pinned = strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator) == "true"
+			i += 1
 		case "usage_count":
 			if n, pok := strconv.parse_int(skill_unquote_yaml(v, context.temp_allocator)); pok && n >= 0 {
 				meta.usage_count = n
 			}
+			i += 1
 		case "last_used_ts":
 			if n, pok := strconv.parse_i64(skill_unquote_yaml(v, context.temp_allocator)); pok && n >= 0 {
 				meta.last_used_ts = n
 			}
+			i += 1
 		case "evidence":
 			meta.evidence = skill_unquote_yaml(v, allocator)
+			i += 1
+		case "allow_atlas_patches":
+			meta.allow_atlas_patches = strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator) == "true"
+			has_allow_atlas_patches = true
+			i += 1
+		case:
+			// Preserve unknown / harness-native frontmatter entry verbatim (single-line or multi-line block/list).
+			j := i + 1
+			allow_zero_list := v == ""
+			for j < len(fm_lines) {
+				nl := fm_lines[j]
+				nlt := strings.trim_space(nl)
+				if nlt == "" {
+					j += 1
+					continue
+				}
+				if nl[0] == ' ' || nl[0] == '\t' {
+					j += 1
+					continue
+				}
+				if allow_zero_list && (strings.has_prefix(nlt, "- ") || nlt == "-") {
+					j += 1
+					continue
+				}
+				break
+			}
+			last := j
+			for last > i + 1 && strings.trim_space(fm_lines[last - 1]) == "" {
+				last -= 1
+			}
+			if meta.extra_frontmatter == nil {
+				meta.extra_frontmatter = make([dynamic]string, 0, 4, allocator)
+			}
+			if last == i + 1 {
+				append(&meta.extra_frontmatter, strings.clone(l, allocator))
+			} else {
+				append(&meta.extra_frontmatter, strings.join(fm_lines[i:last], "\n", allocator))
+			}
+			i = j
 		}
 	}
+
+	if !has_allow_atlas_patches {
+		meta.allow_atlas_patches = meta.created_by == "agent"
+	}
+	meta.allow_atlas_patches_set = true
 
 	body_start := pos + len(lines[end_idx])
 	if body_start < len(rest) && rest[body_start] == '\n' do body_start += 1
@@ -359,16 +564,46 @@ skill_format_markdown :: proc(meta: Skill_Meta, body: string, allocator := conte
 	b := strings.builder_make(allocator)
 	strings.write_string(&b, "---\n")
 	fmt.sbprintf(&b, "name: %s\n", meta.name)
-	fmt.sbprintf(&b, "description: %s\n", skill_quote_yaml(meta.description))
+	skill_write_description_yaml(&b, meta.description)
 	fmt.sbprintf(&b, "version: %d\n", max(1, meta.version))
-	fmt.sbprintf(&b, "created_by: %s\n", meta.created_by == "user" ? "user" : "agent")
+	cb := meta.created_by == "user" ? "user" : "agent"
+	fmt.sbprintf(&b, "created_by: %s\n", cb)
 	fmt.sbprintf(&b, "status: %s\n", skill_status_ok(meta.status) ? meta.status : "draft")
 	fmt.sbprintf(&b, "locked: %v\n", meta.locked)
 	fmt.sbprintf(&b, "pinned: %v\n", meta.pinned)
 	fmt.sbprintf(&b, "usage_count: %d\n", max(0, meta.usage_count))
 	fmt.sbprintf(&b, "last_used_ts: %d\n", max(i64(0), meta.last_used_ts))
 	fmt.sbprintf(&b, "evidence: %s\n", skill_quote_yaml(meta.evidence))
+	if (cb == "user" && meta.allow_atlas_patches) || (cb == "agent" && meta.allow_atlas_patches_set && !meta.allow_atlas_patches) {
+		fmt.sbprintf(&b, "allow_atlas_patches: %v\n", meta.allow_atlas_patches)
+	}
 	scope_format_lines(&b, meta.scope)
+	for ef in meta.extra_frontmatter {
+		if strings.trim_space(ef) == "" do continue
+		strings.write_string(&b, ef)
+		strings.write_byte(&b, '\n')
+	}
+	strings.write_string(&b, "---\n\n")
+	trimmed_body := strings.trim_space(body)
+	if trimmed_body != "" {
+		strings.write_string(&b, trimmed_body)
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
+// Clean harness-facing export format: emits ONLY name, description, and preserved
+// harness-native extra_frontmatter + body, stripping all Deckhand-internal fields.
+skill_format_export_markdown :: proc(meta: Skill_Meta, body: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, "---\n")
+	fmt.sbprintf(&b, "name: %s\n", meta.name)
+	skill_write_description_yaml(&b, meta.description)
+	for ef in meta.extra_frontmatter {
+		if strings.trim_space(ef) == "" do continue
+		strings.write_string(&b, ef)
+		strings.write_byte(&b, '\n')
+	}
 	strings.write_string(&b, "---\n\n")
 	trimmed_body := strings.trim_space(body)
 	if trimmed_body != "" {
@@ -851,6 +1086,15 @@ skills_clone_record :: proc(rec: Skill_Record, allocator: runtime.Allocator) -> 
 	meta.status = strings.clone(rec.meta.status, allocator)
 	meta.evidence = strings.clone(rec.meta.evidence, allocator)
 	meta.scope = skills_clone_scope(rec.meta.scope, allocator)
+	if len(rec.meta.extra_frontmatter) > 0 {
+		ef := make([dynamic]string, 0, len(rec.meta.extra_frontmatter), allocator)
+		for entry in rec.meta.extra_frontmatter {
+			append(&ef, strings.clone(entry, allocator))
+		}
+		meta.extra_frontmatter = ef
+	} else {
+		meta.extra_frontmatter = nil
+	}
 	return Skill_Record{
 		meta             = meta,
 		effective_status = strings.clone(rec.effective_status, allocator),
@@ -1098,7 +1342,32 @@ skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: str
 	return skills_sync_harnesses_locked(export_root)
 }
 
+CLAUDE_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\",\"description\":\"Deckhand-managed shared skills\",\"version\":\"1.0.0\"}\n"
+CLAUDE_PROJECT_PLUGIN_JSON :: "{\"name\":\"deckhand-project-skills\",\"description\":\"Deckhand project-scoped skills\",\"version\":\"1.0.0\"}\n"
+
 @(private = "file")
+skills_sync_skill_map_locked :: proc(
+	real_export: string,
+	target_skills_dir: string,
+	skill_map: map[string]Skill_Record,
+	manifests: map[string]Skill_Asset_Manifest,
+) -> string {
+	real_dir, derr := memory_ensure_dir_nofollow(target_skills_dir)
+	if derr != "" do return derr
+
+	skill_cleanup_stale_exports(real_export, real_dir, skill_map)
+
+	for name, rec in skill_map {
+		content := skill_format_export_markdown(rec.meta, rec.body, context.temp_allocator)
+		src_dir := filepath.dir(rec.abs_path)
+		if eok, eerr := skill_export_dir_atomic(real_export, real_dir, name, content, src_dir, rec.meta.created_by, manifests); !eok {
+			return eerr
+		}
+	}
+	return ""
+}
+
+@(private = "package")
 skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, err: string) {
 	root := export_root != "" ? strings.trim_right(export_root, "/") : skills_harness_export_root()
 	if root == "" do return 0, ""
@@ -1106,70 +1375,124 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	records, serr := skills_scan_all_locked(context.temp_allocator)
 	if serr != "" do return 0, serr
 
-	// Static harness-skills export can only enforce harness scope; skip invalid-scope skills
-	// and project/model-scoped skills (which are delivered at runtime via memory_recall).
-	exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
+	// Split active, valid-scope, non-model-scoped skills into global vs project-scoped.
+	global_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
+	project_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
 	for rec in records {
 		if rec.effective_status != "active" do continue
 		if rec.meta.scope.invalid do continue
-		if len(rec.meta.scope.projects) > 0 || len(rec.meta.scope.models) > 0 do continue
-		append(&exportable, rec)
+		if len(rec.meta.scope.models) > 0 do continue
+		if len(rec.meta.scope.projects) > 0 {
+			append(&project_exportable, rec)
+		} else {
+			append(&global_exportable, rec)
+		}
 	}
-	active_count = len(exportable)
+	active_count = len(global_exportable) + len(project_exportable)
 
 	real_export, rerr := memory_ensure_dir_nofollow(root)
 	if rerr != "" do return active_count, rerr
 
-	for harness in ([3]string{"pi", "claude", "codex"}) {
-		hdir := fmt.tprintf("%s/%s", real_export, harness)
-		real_hdir, herr := memory_ensure_dir_nofollow(hdir)
-		if herr != "" do return active_count, herr
+	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
 
-		harness_set := make(map[string]Skill_Record, len(exportable), context.temp_allocator)
-		for rec in exportable {
+	// 1. Global pi & codex exports: <export_root>/{pi,codex}/<slug>/SKILL.md (+ trusted assets).
+	for harness in ([2]string{"pi", "codex"}) {
+		hdir := fmt.tprintf("%s/%s", real_export, harness)
+		harness_set := make(map[string]Skill_Record, len(global_exportable), context.temp_allocator)
+		for rec in global_exportable {
 			if scope_matches(rec.meta.scope, "", harness, "") {
 				harness_set[rec.meta.name] = rec
 			}
 		}
+		if herr := skills_sync_skill_map_locked(real_export, hdir, harness_set, manifests); herr != "" {
+			return active_count, herr
+		}
+	}
 
-		// Remove stale managed skill copies that are no longer active or no longer match this harness.
-		if dp := posix.opendir(strings.clone_to_cstring(real_hdir, context.temp_allocator)); dp != nil {
-			defer posix.closedir(dp)
-			for {
-				ent := posix.readdir(dp)
-				if ent == nil do break
-				nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
-				if nm == "." || nm == ".." || !skill_name_ok(nm) do continue
-				if !(nm in harness_set) {
-					stale_dir := fmt.tprintf("%s/%s", real_hdir, nm)
-					st: posix.stat_t
-					if posix.lstat(strings.clone_to_cstring(stale_dir, context.temp_allocator), &st) != .OK ||
-					   posix.S_ISLNK(st.st_mode) || !posix.S_ISDIR(st.st_mode) {
-						continue
-					}
-					stale_file := fmt.tprintf("%s/SKILL.md", stale_dir)
-					fst: posix.stat_t
-					if posix.lstat(strings.clone_to_cstring(stale_file, context.temp_allocator), &fst) == .OK &&
-					   !posix.S_ISLNK(fst.st_mode) && posix.S_ISREG(fst.st_mode) {
-						_ = posix.unlink(strings.clone_to_cstring(stale_file, context.temp_allocator))
-					}
-					_ = posix.rmdir(strings.clone_to_cstring(stale_dir, context.temp_allocator))
+	// 2. Global Claude plugin export:
+	//    <export_root>/claude-plugin/.claude-plugin/plugin.json (name: "deckhand-skills")
+	//    <export_root>/claude-plugin/skills/<slug>/SKILL.md (+ trusted assets)
+	claude_global_set := make(map[string]Skill_Record, len(global_exportable), context.temp_allocator)
+	for rec in global_exportable {
+		if scope_matches(rec.meta.scope, "", "claude", "") {
+			claude_global_set[rec.meta.name] = rec
+		}
+	}
+	claude_plugin_dir := fmt.tprintf("%s/claude-plugin", real_export)
+	if len(claude_global_set) > 0 {
+		real_cp, cperr := memory_ensure_dir_nofollow(claude_plugin_dir)
+		if cperr != "" do return active_count, cperr
+		manifest_path := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cp)
+		if wok, werr := memory_write_atomic(real_export, manifest_path, CLAUDE_GLOBAL_PLUGIN_JSON); !wok {
+			return active_count, werr
+		}
+		if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cp), claude_global_set, manifests); cerr != "" {
+			return active_count, cerr
+		}
+	} else if os.is_dir(claude_plugin_dir) && !memory_is_symlink_path(claude_plugin_dir) {
+		skill_remove_tree_nofollow(real_export, claude_plugin_dir)
+	}
+
+	// 3. Project-scoped exports for registered projects (pi-projects/<hash>/ & claude-projects/<hash>/).
+	pi_proj_keep := make(map[string]bool, 8, context.temp_allocator)
+	claude_proj_keep := make(map[string]bool, 8, context.temp_allocator)
+
+	if len(project_exportable) > 0 && len(state.projects) > 0 {
+		seen_proj_roots := make(map[string]bool, len(state.projects), context.temp_allocator)
+		for proj in state.projects {
+			canon := skills_canonical_cwd(proj.cwd, context.temp_allocator)
+			if canon == "" || seen_proj_roots[canon] do continue
+			seen_proj_roots[canon] = true
+			phash := skill_project_hash(canon, context.temp_allocator)
+			if phash == "" do continue
+
+			// pi-projects/<hash>/<slug>/SKILL.md
+			pi_pset := make(map[string]Skill_Record, len(project_exportable), context.temp_allocator)
+			for rec in project_exportable {
+				if scope_matches(rec.meta.scope, canon, "pi", "") {
+					pi_pset[rec.meta.name] = rec
+				}
+			}
+			if len(pi_pset) > 0 {
+				pi_proj_keep[phash] = true
+				pdir := fmt.tprintf("%s/pi-projects/%s", real_export, phash)
+				if perr := skills_sync_skill_map_locked(real_export, pdir, pi_pset, manifests); perr != "" {
+					return active_count, perr
+				}
+			}
+
+			// claude-projects/<hash>/.claude-plugin/plugin.json + skills/<slug>/SKILL.md
+			cl_pset := make(map[string]Skill_Record, len(project_exportable), context.temp_allocator)
+			for rec in project_exportable {
+				if scope_matches(rec.meta.scope, canon, "claude", "") {
+					cl_pset[rec.meta.name] = rec
+				}
+			}
+			if len(cl_pset) > 0 {
+				claude_proj_keep[phash] = true
+				cdir := fmt.tprintf("%s/claude-projects/%s", real_export, phash)
+				real_cdir, cderr := memory_ensure_dir_nofollow(cdir)
+				if cderr != "" do return active_count, cderr
+				cmanifest := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cdir)
+				if wok, werr := memory_write_atomic(real_export, cmanifest, CLAUDE_PROJECT_PLUGIN_JSON); !wok {
+					return active_count, werr
+				}
+				if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cdir), cl_pset, manifests); cerr != "" {
+					return active_count, cerr
 				}
 			}
 		}
-
-		// Write matching active skills atomically inside Deckhand's managed export directory.
-		for name, rec in harness_set {
-			dest_dir := fmt.tprintf("%s/%s", real_hdir, name)
-			dest_file := fmt.tprintf("%s/SKILL.md", dest_dir)
-			out_meta := rec.meta
-			out_meta.status = "active"
-			content := skill_format_markdown(out_meta, rec.body)
-			if wok, werr := memory_write_atomic(real_export, dest_file, content); !wok {
-				return active_count, werr
-			}
-		}
 	}
+
+	pi_projects_root := fmt.tprintf("%s/pi-projects", real_export)
+	if os.is_dir(pi_projects_root) && !memory_is_symlink_path(pi_projects_root) {
+		skill_cleanup_stale_project_dirs(real_export, pi_projects_root, pi_proj_keep)
+	}
+	claude_projects_root := fmt.tprintf("%s/claude-projects", real_export)
+	if os.is_dir(claude_projects_root) && !memory_is_symlink_path(claude_projects_root) {
+		skill_cleanup_stale_project_dirs(real_export, claude_projects_root, claude_proj_keep)
+	}
+
 	return active_count, ""
 }
 
@@ -1406,16 +1729,19 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 		parsed_scope, scope_err := scope_parse_csv_fields(c.scope_projects, c.scope_harnesses, c.scope_models)
 		if scope_err != "" do return fail(scope_err), false
 
+		created_by := (is_local && !agent_proposed) ? "user" : "agent"
 		next_meta = Skill_Meta{
-			name        = name,
-			description = desc,
-			version     = 1,
-			created_by  = (is_local && !agent_proposed) ? "user" : "agent",
-			status      = is_local ? "active" : "draft",
-			locked      = is_local && c.locked,
-			pinned      = false,
-			evidence    = ev,
-			scope       = parsed_scope,
+			name                    = name,
+			description             = desc,
+			version                 = 1,
+			created_by              = created_by,
+			status                  = is_local ? "active" : "draft",
+			locked                  = is_local && c.locked,
+			pinned                  = false,
+			evidence                = ev,
+			allow_atlas_patches     = created_by == "agent",
+			allow_atlas_patches_set = true,
+			scope                   = parsed_scope,
 		}
 		summary = fmt.tprintf("add skill:%s v1 (%s)", name, next_meta.status)
 

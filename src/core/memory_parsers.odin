@@ -631,8 +631,31 @@ memory_tool_is_shell :: proc(tool_name: string) -> bool {
 memory_tool_is_edit_write :: proc(tool_name: string) -> bool {
 	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
 	switch tn {
-	case "edit", "edit_file", "write", "write_file", "apply_patch", "str_replace", "str_replace_editor", "multi_edit", "notebookedit":
+	case "edit", "edit_file", "write", "write_file", "apply_patch", "str_replace", "str_replace_editor", "multi_edit", "multiedit", "notebookedit":
 		return true
+	}
+	return false
+}
+
+// Broadened secret-basename exclusion for deterministic L1 episode_summary:
+// wraps memory_tool_path_is_secret and also rejects secret/credential/token/key basenames
+// (e.g. secrets.yaml, token.txt, service-account.json, master.key.enc, *.p12, *.kdbx).
+@(private = "package")
+memory_basename_is_secret_for_summary :: proc(path, home, real_home: string) -> bool {
+	if memory_tool_path_is_secret(path, home, real_home) do return true
+	norm, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+	base := strings.trim_space(filepath.base(norm))
+	if base == "" || base == "." || base == ".." do return true
+	if memory_tool_path_is_secret(base, home, real_home) do return true
+	low := strings.to_lower(base, context.temp_allocator)
+	for kw in ([]string{
+		"secret", "secrets", "token", "credential", "passwd", "password",
+		"private_key", "service-account", "service_account", "master.key",
+	}) {
+		if strings.contains(low, kw) do return true
+	}
+	for ext in ([]string{".key", ".p12", ".pfx", ".jks", ".kdbx", ".netrc"}) {
+		if strings.has_suffix(low, ext) do return true
 	}
 	return false
 }
@@ -1398,11 +1421,10 @@ stats_record_edited_files :: proc(acc: ^Session_Stats_Acc, tool_name: string, ra
 	paths := memory_tool_extract_edit_paths(inp)
 	for p in paths {
 		if acc.edited_file_count >= len(acc.edited_files) do break
-		if memory_tool_path_is_secret(p, home, real_home) do continue
+		if memory_basename_is_secret_for_summary(p, home, real_home) do continue
 		norm, _ := strings.replace_all(p, "\\", "/", context.temp_allocator)
 		base := strings.trim_space(filepath.base(norm))
 		if base == "" || base == "." || base == ".." do continue
-		if memory_tool_path_is_secret(base, home, real_home) do continue
 		if memory_redact(base, context.temp_allocator) != base do continue
 		clean_base := cut_utf8(memory_sanitize_title(base, context.temp_allocator), 48)
 		if clean_base == "" do continue

@@ -494,10 +494,11 @@ Curator_Loaded_Health :: struct {
 Curator_Search_Health_Window :: struct {
 	searches:             int,
 	zero_hits:            int,
-	zero_hit_rate:        f64, // 0.0 .. 1.0
+	zero_hit_rate:        f64,  // 0.0 .. 1.0
 	opens:                int,
-	search_to_open_ratio: f64, // opens / searches
+	search_to_open_ratio: f64,  // opens / searches
 	p95_latency_ms:       i64,
+	window_truncated:     bool, // true when log rotation trimmed entries newer than this window's cutoff
 }
 
 Curator_Search_Health :: struct {
@@ -1287,7 +1288,7 @@ curator_collect_loaded_health :: proc(
 	ledger_ts := ledger_memory_entry_last_ts(context.temp_allocator)
 
 	inspect_one :: proc(
-		abs_path: string,
+		abs_path, target: string,
 		fh: ^Curator_Loaded_File_Health,
 		ledger_ts: map[string]i64,
 		now: i64,
@@ -1295,12 +1296,11 @@ curator_collect_loaded_health :: proc(
 	) {
 		raw, exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
 		if rerr != "" || !exists || raw == "" do return
-		fh.chars = memory_budget_runes(raw)
+		fh.chars = memory_budget_runes(raw, memory_ref_overhead_for_target(target))
 		if fh.cap > 0 {
 			fh.percent = f64(fh.chars) * 100.0 / f64(fh.cap)
 		}
 		fh.at_warn = fh.percent >= CURATOR_LOADED_WARN_PCT
-		file_mtime := curator_file_mtime(abs_path)
 
 		Cand :: struct {
 			entry:   Curator_Loaded_Oldest_Entry,
@@ -1318,7 +1318,9 @@ curator_collect_loaded_health :: proc(
 			if e.locked || curator_memory_line_is_pinned(ln) do continue
 			fh.unlocked_count += 1
 			if fh.at_warn {
-				ref_ts := file_mtime
+				// Legacy entries without a ledger timestamp fall back to 0 (with line_ix tie-break)
+				// so they sort as OLDEST unlocked for review rather than newest via file mtime.
+				ref_ts: i64 = 0
 				if lts, has := ledger_ts[e.id]; has && lts > 0 {
 					ref_ts = lts
 				}
@@ -1355,8 +1357,8 @@ curator_collect_loaded_health :: proc(
 		}
 	}
 
-	inspect_one(fmt.tprintf("%s/USER.md", trimmed_dir), &lh.user, ledger_ts, now, allocator)
-	inspect_one(fmt.tprintf("%s/MEMORY.md", trimmed_dir), &lh.memory, ledger_ts, now, allocator)
+	inspect_one(fmt.tprintf("%s/USER.md", trimmed_dir), "user", &lh.user, ledger_ts, now, allocator)
+	inspect_one(fmt.tprintf("%s/MEMORY.md", trimmed_dir), "memory", &lh.memory, ledger_ts, now, allocator)
 	return lh
 }
 
@@ -1407,17 +1409,24 @@ curator_collect_search_health :: proc(now_ts: i64 = 0) -> (sh: Curator_Search_He
 		cutoff_7, cutoff_30: i64,
 		sh: ^Curator_Search_Health,
 		lats_7, lats_30: ^[dynamic]i64,
+		earliest_ts: ^i64,
+		saw_file: ^bool,
 	) {
 		if path == "" || memory_is_symlink_path(path) do return
 		raw, rok := curator_read_tail_nofollow(path, LOG_FILE_CAP, context.temp_allocator)
 		if !rok || raw == "" do return
+		saw_file^ = true
 		for ln in strings.split_lines(raw, context.temp_allocator) {
 			t := strings.trim_space(ln)
 			if t == "" || t[0] != '{' do continue
 			o, ok := memory_parse_jsonl_object(t, context.temp_allocator)
 			if !ok do continue
 			ts, tok := parse_ts(o)
-			if !tok || ts < cutoff_30 do continue
+			if !tok || ts <= 0 do continue
+			if earliest_ts^ == 0 || ts < earliest_ts^ {
+				earliest_ts^ = ts
+			}
+			if ts < cutoff_30 do continue
 			op_v, op_ok := o["op"].(json.String)
 			if !op_ok do continue
 			in_7 := ts >= cutoff_7
@@ -1457,8 +1466,16 @@ curator_collect_search_health :: proc(now_ts: i64 = 0) -> (sh: Curator_Search_He
 		}
 	}
 
-	scan_file(fmt.tprintf("%s.1", mpath), cutoff_7, cutoff_30, &sh, &lats_7, &lats_30)
-	scan_file(mpath, cutoff_7, cutoff_30, &sh, &lats_7, &lats_30)
+	earliest_ts: i64 = 0
+	has_rotated := false
+	has_active := false
+	rot_path := fmt.tprintf("%s.1", mpath)
+	scan_file(rot_path, cutoff_7, cutoff_30, &sh, &lats_7, &lats_30, &earliest_ts, &has_rotated)
+	scan_file(mpath, cutoff_7, cutoff_30, &sh, &lats_7, &lats_30, &earliest_ts, &has_active)
+	if has_rotated && earliest_ts > 0 {
+		if earliest_ts > cutoff_30 do sh.w30.window_truncated = true
+		if earliest_ts > cutoff_7  do sh.w7.window_truncated = true
+	}
 	curator_search_health_finalize(&sh.w7, lats_7[:])
 	curator_search_health_finalize(&sh.w30, lats_30[:])
 	return sh
@@ -1770,12 +1787,14 @@ curator_build_report :: proc(
 		strings.write_byte(&mb, ')')
 	}
 	strings.write_string(&mb, "\n\n## Search Health Telemetry (7d & 30d)\n")
-	fmt.sbprintf(&mb, "- 7d: %d searches, %.1f%% zero-hit (%d), %d opens (open/search=%.2f), p95=%dms\n",
+	w7_trunc := rep.search_health.w7.window_truncated ? " [window truncated by log rotation]" : ""
+	w30_trunc := rep.search_health.w30.window_truncated ? " [window truncated by log rotation]" : ""
+	fmt.sbprintf(&mb, "- 7d: %d searches, %.1f%% zero-hit (%d), %d opens (open/search=%.2f), p95=%dms%s\n",
 		rep.search_health.w7.searches, rep.search_health.w7.zero_hit_rate * 100.0, rep.search_health.w7.zero_hits,
-		rep.search_health.w7.opens, rep.search_health.w7.search_to_open_ratio, rep.search_health.w7.p95_latency_ms)
-	fmt.sbprintf(&mb, "- 30d: %d searches, %.1f%% zero-hit (%d), %d opens (open/search=%.2f), p95=%dms\n",
+		rep.search_health.w7.opens, rep.search_health.w7.search_to_open_ratio, rep.search_health.w7.p95_latency_ms, w7_trunc)
+	fmt.sbprintf(&mb, "- 30d: %d searches, %.1f%% zero-hit (%d), %d opens (open/search=%.2f), p95=%dms%s\n",
 		rep.search_health.w30.searches, rep.search_health.w30.zero_hit_rate * 100.0, rep.search_health.w30.zero_hits,
-		rep.search_health.w30.opens, rep.search_health.w30.search_to_open_ratio, rep.search_health.w30.p95_latency_ms)
+		rep.search_health.w30.opens, rep.search_health.w30.search_to_open_ratio, rep.search_health.w30.p95_latency_ms, w30_trunc)
 
 	strings.write_string(&mb, "\n## Promote to Loaded (L0) Candidates\n")
 	strings.write_string(&mb, "_Recall entries exposed or opened >= 3 times across >= 2 distinct days (last 60d). Never auto-promoted; promote via Atlas UI or `memory_curate move`._\n")
@@ -2116,14 +2135,22 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 	write_loaded_file_json(&b, rep.loaded_health.user)
 	strings.write_string(&b, `,"memory":`)
 	write_loaded_file_json(&b, rep.loaded_health.memory)
-	fmt.sbprintf(
-		&b,
-		`}},"search_health":{{"w7":{{"searches":%d,"zero_hits":%d,"zero_hit_rate":%.4f,"opens":%d,"search_to_open_ratio":%.4f,"p95_latency_ms":%d}},"w30":{{"searches":%d,"zero_hits":%d,"zero_hit_rate":%.4f,"opens":%d,"search_to_open_ratio":%.4f,"p95_latency_ms":%d}}}},"report_md":`,
-		rep.search_health.w7.searches, rep.search_health.w7.zero_hits, rep.search_health.w7.zero_hit_rate,
-		rep.search_health.w7.opens, rep.search_health.w7.search_to_open_ratio, rep.search_health.w7.p95_latency_ms,
-		rep.search_health.w30.searches, rep.search_health.w30.zero_hits, rep.search_health.w30.zero_hit_rate,
-		rep.search_health.w30.opens, rep.search_health.w30.search_to_open_ratio, rep.search_health.w30.p95_latency_ms,
-	)
+	write_search_window_json :: proc(b: ^strings.Builder, w: Curator_Search_Health_Window) {
+		fmt.sbprintf(
+			b,
+			`{{"searches":%d,"zero_hits":%d,"zero_hit_rate":%.4f,"opens":%d,"search_to_open_ratio":%.4f,"p95_latency_ms":%d`,
+			w.searches, w.zero_hits, w.zero_hit_rate, w.opens, w.search_to_open_ratio, w.p95_latency_ms,
+		)
+		if w.window_truncated {
+			strings.write_string(b, `,"window_truncated":true`)
+		}
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(&b, `},"search_health":{"w7":`)
+	write_search_window_json(&b, rep.search_health.w7)
+	strings.write_string(&b, `,"w30":`)
+	write_search_window_json(&b, rep.search_health.w30)
+	strings.write_string(&b, `},"report_md":`)
 	json_quote(&b, rep.report_md)
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false

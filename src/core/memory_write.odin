@@ -63,7 +63,9 @@ Memory_Loaded :: struct {
 
 MEMORY_USER_CAP :: 1500
 MEMORY_MEMORY_CAP :: 4000
-MEMORY_LOADED_CONTEXT_MAX :: 6144
+MEMORY_USER_REF_OVERHEAD_MAX :: 1024
+MEMORY_MEMORY_REF_OVERHEAD_MAX :: 2048
+MEMORY_LOADED_CONTEXT_MAX :: 9216
 MEMORY_RECENT_SESSIONS_MAX :: 5
 MEMORY_DAILY_AGENT_WRITE_CAP :: 20
 MEMORY_ENTRY_TEXT_MAX :: 1000
@@ -420,26 +422,33 @@ memory_parse_entry_line :: proc(line: string, max_refs := MEMORY_REFS_MAX_RECALL
 	return e, true
 }
 
-// Returns the rune count of a single line for USER.md / MEMORY.md cap accounting,
-// excluding valid `refs:...` metadata tokens (up to MEMORY_REFS_MAX_LOADED valid refs)
-// inside a typed entry's `[...]` header so L2 provenance pointers incur zero L0 budget tax
-// while malformed or oversized hand-edited ref strings cannot bypass Loaded caps.
+// Returns the max excluded `refs:...` rune overhead allowed for a Loaded target ("user" | "memory").
 @(private = "package")
-memory_line_budget_runes :: proc(line: string) -> int {
-	raw_runes := utf8.rune_count_in_string(line)
+memory_ref_overhead_for_target :: proc(target: string) -> int {
+	switch target {
+	case "user":   return MEMORY_USER_REF_OVERHEAD_MAX
+	case "memory": return MEMORY_MEMORY_REF_OVERHEAD_MAX
+	}
+	return 0
+}
+
+// Returns the excluded ASCII rune count of valid `refs:...` metadata tokens (up to
+// MEMORY_REFS_MAX_LOADED valid refs) inside a typed entry's `[...]` header.
+@(private = "package")
+memory_line_ref_excluded_runes :: proc(line: string) -> int {
 	t := strings.trim_space(line)
-	if !strings.has_prefix(t, "- [") do return raw_runes
+	if !strings.has_prefix(t, "- [") do return 0
 	close_br := strings.index_byte(t, ']')
-	if close_br <= 3 do return raw_runes
+	if close_br <= 3 do return 0
 
 	rest := strings.trim_space(t[close_br + 1:])
 	marker := "<!-- ^"
 	mi := strings.last_index(rest, marker)
-	if mi < 0 do return raw_runes
+	if mi < 0 do return 0
 	after := rest[mi + len(marker):]
 	end_mi := strings.index(after, "-->")
-	if end_mi <= 0 do return raw_runes
-	if !memory_id_ok(strings.trim_space(after[:end_mi])) do return raw_runes
+	if end_mi <= 0 do return 0
+	if !memory_id_ok(strings.trim_space(after[:end_mi])) do return 0
 
 	meta := t[3:close_br]
 	excluded := 0
@@ -464,15 +473,28 @@ memory_line_budget_runes :: proc(line: string) -> int {
 			excluded += len(tok) + (len(meta) > len(tok) ? 1 : 0)
 		}
 	}
-	return max(0, raw_runes - excluded)
+	return excluded
+}
+
+// Returns the rune count of a single line for USER.md / MEMORY.md cap accounting,
+// excluding valid `refs:...` metadata tokens (up to MEMORY_REFS_MAX_LOADED valid refs)
+// inside a typed entry's `[...]` header so L2 provenance pointers incur zero L0 budget tax
+// while malformed or oversized hand-edited ref strings cannot bypass Loaded caps.
+@(private = "package")
+memory_line_budget_runes :: proc(line: string) -> int {
+	raw_runes := utf8.rune_count_in_string(line)
+	return max(0, raw_runes - memory_line_ref_excluded_runes(line))
 }
 
 // Computes total budget runes for a Loaded memory file (USER.md / MEMORY.md),
-// excluding valid `refs:...` metadata tokens while preserving exact newline counts.
+// excluding up to `max_ref_overhead` runes of valid `refs:...` metadata tokens across the file
+// while preserving exact newline counts so normal entries pay zero budget tax and adversarial
+// tiny-entry ref spam counts against the Loaded cap.
 @(private = "package")
-memory_budget_runes :: proc(content: string) -> int {
+memory_budget_runes :: proc(content: string, max_ref_overhead := MEMORY_MEMORY_REF_OVERHEAD_MAX) -> int {
 	if content == "" do return 0
-	total := 0
+	raw_total := 0
+	excluded_total := 0
 	pos := 0
 	n := len(content)
 	for pos < n {
@@ -480,15 +502,18 @@ memory_budget_runes :: proc(content: string) -> int {
 		for end < n && content[end] != '\n' {
 			end += 1
 		}
-		total += memory_line_budget_runes(content[pos:end])
+		line := content[pos:end]
+		raw_total += utf8.rune_count_in_string(line)
+		excluded_total += memory_line_ref_excluded_runes(line)
 		if end < n {
-			total += 1 // '\n'
+			raw_total += 1 // '\n'
 			pos = end + 1
 		} else {
 			pos = n
 		}
 	}
-	return total
+	capped_excluded := max_ref_overhead >= 0 ? min(excluded_total, max_ref_overhead) : excluded_total
+	return max(0, raw_total - capped_excluded)
 }
 
 // ---- paths & safe atomic file I/O ----
@@ -1016,7 +1041,7 @@ memory_loaded_snapshot_read :: proc(allocator := context.temp_allocator) -> (sna
 		raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
 		if rerr != "" do return false
 		if !exists || raw == "" do return true
-		chars^ = memory_budget_runes(raw)
+		chars^ = memory_budget_runes(raw, memory_ref_overhead_for_target(target))
 		split := memory_split_lines_keep(raw)
 		for l, idx in split {
 			cl := strings.clone(l, allocator)
@@ -1095,7 +1120,7 @@ memory_preview_loaded_from_snapshot :: proc(
 	}
 	line := memory_format_entry(preview_entry)
 	next := memory_join_with_edit(lines, old_line_ix, line)
-	next_chars = memory_budget_runes(next)
+	next_chars = memory_budget_runes(next, memory_ref_overhead_for_target(target))
 	return
 }
 
@@ -1458,7 +1483,9 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			}
 		}
 
-		parsed_refs, refs_err := memory_parse_refs_strict(c.refs, memory_refs_cap_for_target(target), target == "recall" ? "recall" : "loaded")
+		// Validate ref syntax and hard max (4) up front; enforce Loaded's <=2 cap only if
+		// the entry stays in Loaded (so Loaded->Recall overflow reroutes may keep 3-4 valid refs).
+		parsed_refs, refs_err := memory_parse_refs_strict(c.refs, MEMORY_REFS_MAX_RECALL, "recall")
 		if refs_err != "" do return fail(refs_err), false
 
 		new_entry := Memory_Entry{
@@ -1475,31 +1502,43 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 
 		abs_path, rel, tier := memory_target_path(mem_dir, target, kind)
 		cap_chars := memory_cap_for_target(target)
+		ref_ovh := memory_ref_overhead_for_target(target)
 		ix, berr := memory_batch_load(&batch, rel, abs_path)
 		if berr != "" do return fail(berr), false
 		next := memory_join_with_edit(batch.files[ix].lines[:], -1, line)
 
-		// Hard cap enforcement on Loaded tier (refs:... excluded from L0 budget):
+		// Hard cap enforcement on Loaded tier (refs:... excluded up to ref_ovh):
 		// refuse when no_overflow_reroute is set, else auto-route overflow to Recall.
-		if cap_chars > 0 && memory_budget_runes(next) > cap_chars {
-			if no_overflow_reroute {
-				return fail(fmt.tprintf("refused: loaded file capacity exceeded (%s cap %d chars); archive or supersede an existing entry, or approve with target=recall", rel, cap_chars)), false
+		if cap_chars > 0 {
+			check_next := next
+			if len(parsed_refs) > MEMORY_REFS_MAX_LOADED {
+				// Prevent extra 3rd/4th refs from falsely triggering Loaded overflow when text fits.
+				chk := new_entry
+				chk.refs = parsed_refs[:MEMORY_REFS_MAX_LOADED]
+				check_next = memory_join_with_edit(batch.files[ix].lines[:], -1, memory_format_entry(chk))
 			}
-			orig_rel := rel
-			target = "recall"
-			abs_path, rel, tier = memory_target_path(mem_dir, "recall", kind)
-			routed_to_recall = true
-			note = fmt.tprintf("Loaded tier (%s) is at its %d-char cap; routed entry to %s", orig_rel, cap_chars, rel)
-			ix, berr = memory_batch_load(&batch, rel, abs_path)
-			if berr != "" do return fail(berr), false
-			next = memory_join_with_edit(batch.files[ix].lines[:], -1, line)
+			if memory_budget_runes(check_next, ref_ovh) > cap_chars {
+				if no_overflow_reroute {
+					return fail(fmt.tprintf("refused: loaded file capacity exceeded (%s cap %d chars); archive or supersede an existing entry, or approve with target=recall", rel, cap_chars)), false
+				}
+				orig_rel := rel
+				target = "recall"
+				abs_path, rel, tier = memory_target_path(mem_dir, "recall", kind)
+				routed_to_recall = true
+				note = fmt.tprintf("Loaded tier (%s) is at its %d-char cap; routed entry to %s", orig_rel, cap_chars, rel)
+				ix, berr = memory_batch_load(&batch, rel, abs_path)
+				if berr != "" do return fail(berr), false
+				next = memory_join_with_edit(batch.files[ix].lines[:], -1, line)
+			} else if len(parsed_refs) > MEMORY_REFS_MAX_LOADED {
+				return fail(fmt.tprintf("too many refs (%d max for loaded tier)", MEMORY_REFS_MAX_LOADED)), false
+			}
 		}
 
 		memory_batch_mark_dirty(&batch, ix, next, fmt.tprintf("add ^%s (%s)", new_entry.id, rel), primary = true)
 		cid, cerr := memory_batch_commit(&batch, who, why)
 		if cerr != "" do return fail(cerr), false
 
-		out_chars := tier == "loaded" ? memory_budget_runes(next) : utf8.rune_count_in_string(next)
+		out_chars := tier == "loaded" ? memory_budget_runes(next, memory_ref_overhead_for_target(target)) : utf8.rune_count_in_string(next)
 		return memory_write_ok_result(new_entry.id, "", new_entry.version, tier, target, rel, routed_to_recall, false, false, out_chars, cid, note), false
 
 	case "update":
@@ -1536,7 +1575,8 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		next := memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, new_line)
 
 		cap_chars := memory_cap_for_target(loc.target)
-		if cap_chars > 0 && memory_budget_runes(next) > cap_chars {
+		ref_ovh := memory_ref_overhead_for_target(loc.target)
+		if cap_chars > 0 && memory_budget_runes(next, ref_ovh) > cap_chars {
 			// Overflow on Loaded update: crash-safe order is recall_ix first, then loc_ix.
 			recall_abs, recall_rel, recall_tier := memory_target_path(mem_dir, "recall", updated.kind)
 			recall_ix, rerr := memory_batch_load(&batch, recall_rel, recall_abs)
@@ -1559,7 +1599,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		cid, cerr := memory_batch_commit(&batch, who, why)
 		if cerr != "" do return fail(cerr), false
 
-		out_chars := loc.tier == "loaded" ? memory_budget_runes(next) : utf8.rune_count_in_string(next)
+		out_chars := loc.tier == "loaded" ? memory_budget_runes(next, ref_ovh) : utf8.rune_count_in_string(next)
 		return memory_write_ok_result(updated.id, "", updated.version, loc.tier, loc.target, loc.rel, false, false, false, out_chars, cid, ""), false
 
 	case "supersede":
@@ -1592,7 +1632,8 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		}
 
 		// Supersede starts fresh unless caller explicitly supplies new refs.
-		parsed_refs, refs_err := memory_parse_refs_strict(c.refs, memory_refs_cap_for_target(target), target == "recall" ? "recall" : "loaded")
+		// Validate syntax + hard max (4) up front; enforce Loaded's <=2 cap only if entry stays in Loaded.
+		parsed_refs, refs_err := memory_parse_refs_strict(c.refs, MEMORY_REFS_MAX_RECALL, "recall")
 		if refs_err != "" do return fail(refs_err), false
 
 		new_entry := Memory_Entry{
@@ -1613,16 +1654,23 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		// (e.g. recall/fact.md -> full MEMORY.md -> recall/fact.md) collapses cleanly to dest_ix == loc_ix.
 		dest_abs, dest_rel, dest_tier := memory_target_path(mem_dir, target, kind)
 		cap_chars := memory_cap_for_target(target)
+		ref_ovh := memory_ref_overhead_for_target(target)
 		if cap_chars > 0 {
+			check_line := new_line
+			if len(parsed_refs) > MEMORY_REFS_MAX_LOADED {
+				chk := new_entry
+				chk.refs = parsed_refs[:MEMORY_REFS_MAX_LOADED]
+				check_line = memory_format_entry(chk)
+			}
 			cand_next := ""
 			if dest_abs == loc.path {
-				cand_next = memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, new_line)
+				cand_next = memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, check_line)
 			} else {
 				cand_ix, cerr := memory_batch_load(&batch, dest_rel, dest_abs)
 				if cerr != "" do return fail(cerr), false
-				cand_next = memory_join_with_edit(batch.files[cand_ix].lines[:], -1, new_line)
+				cand_next = memory_join_with_edit(batch.files[cand_ix].lines[:], -1, check_line)
 			}
-			if memory_budget_runes(cand_next) > cap_chars {
+			if memory_budget_runes(cand_next, ref_ovh) > cap_chars {
 				if no_overflow_reroute {
 					return fail(fmt.tprintf("refused: loaded file capacity exceeded (%s cap %d chars); shorten the entry or approve with target=recall", dest_rel, cap_chars)), false
 				}
@@ -1631,6 +1679,8 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 				dest_abs, dest_rel, dest_tier = memory_target_path(mem_dir, "recall", kind)
 				routed_to_recall = true
 				note = fmt.tprintf("Loaded tier (%s) exceeded %d-char cap on supersede; routed ^%s to %s", orig_rel, cap_chars, new_entry.id, dest_rel)
+			} else if len(parsed_refs) > MEMORY_REFS_MAX_LOADED {
+				return fail(fmt.tprintf("too many refs (%d max for loaded tier)", MEMORY_REFS_MAX_LOADED)), false
 			}
 		}
 
@@ -1650,7 +1700,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			dest_next := memory_join_with_edit(batch.files[loc_ix].lines[:], loc.line_ix, new_line)
 			memory_batch_mark_dirty(&batch, arch_ix, arch_next, sup_summary, primary = false)
 			memory_batch_mark_dirty(&batch, loc_ix, dest_next, sup_summary, primary = true)
-			out_chars = dest_tier == "loaded" ? memory_budget_runes(dest_next) : utf8.rune_count_in_string(dest_next)
+			out_chars = dest_tier == "loaded" ? memory_budget_runes(dest_next, memory_ref_overhead_for_target(target)) : utf8.rune_count_in_string(dest_next)
 		} else {
 			// Cross-file supersede: dest_ix, then ARCHIVE.md, then loc_ix.
 			dest_next := memory_join_with_edit(batch.files[dest_ix].lines[:], -1, new_line)
@@ -1659,7 +1709,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			memory_batch_mark_dirty(&batch, dest_ix, dest_next, sup_summary, primary = true)
 			memory_batch_mark_dirty(&batch, arch_ix, arch_next, sup_summary, primary = false)
 			memory_batch_mark_dirty(&batch, loc_ix, shrunk, fmt.tprintf("aux: remove superseded ^%s", loc.entry.id), primary = false)
-			out_chars = dest_tier == "loaded" ? memory_budget_runes(dest_next) : utf8.rune_count_in_string(dest_next)
+			out_chars = dest_tier == "loaded" ? memory_budget_runes(dest_next, memory_ref_overhead_for_target(target)) : utf8.rune_count_in_string(dest_next)
 		}
 
 		cid, cerr := memory_batch_commit(&batch, who, why)
@@ -1721,7 +1771,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		if loc.tier == "recall" {
 			weekly_learned_remove_mem_id(loc.entry.id)
 		}
-		out_chars := loc.tier == "loaded" ? memory_budget_runes(shrunk) : utf8.rune_count_in_string(shrunk)
+		out_chars := loc.tier == "loaded" ? memory_budget_runes(shrunk, memory_ref_overhead_for_target(loc.target)) : utf8.rune_count_in_string(shrunk)
 		return memory_write_ok_result(loc.entry.id, "", loc.entry.version, loc.tier, loc.target, loc.rel, false, true, did_forget, out_chars, cid, ""), false
 	}
 
@@ -2140,11 +2190,12 @@ memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope) -> string
 }
 
 @(private = "file")
-memory_cut_loaded_by_budget :: proc(s: string, cap_runes: int) -> string {
+memory_cut_loaded_by_budget :: proc(s: string, cap_runes: int, max_ref_overhead := MEMORY_MEMORY_REF_OVERHEAD_MAX) -> string {
 	if cap_runes <= 0 || s == "" do return ""
-	if memory_budget_runes(s) <= cap_runes do return s
+	if memory_budget_runes(s, max_ref_overhead) <= cap_runes do return s
 	b := strings.builder_make(context.temp_allocator)
 	used := 0
+	ref_excluded_used := 0
 	pos := 0
 	n := len(s)
 	for pos < n {
@@ -2152,12 +2203,17 @@ memory_cut_loaded_by_budget :: proc(s: string, cap_runes: int) -> string {
 		for end < n && s[end] != '\n' do end += 1
 		line := s[pos:end]
 		has_nl := end < n
-		line_cost := memory_line_budget_runes(line)
+		raw_line := utf8.rune_count_in_string(line)
+		line_excl := memory_line_ref_excluded_runes(line)
+		avail_excl := max_ref_overhead >= 0 ? max(0, max_ref_overhead - ref_excluded_used) : line_excl
+		eff_excl := min(line_excl, avail_excl)
+		line_cost := max(0, raw_line - eff_excl)
 		sep_cost := strings.builder_len(b) > 0 ? 1 : 0
 		if used + sep_cost + line_cost <= cap_runes {
 			if sep_cost > 0 do strings.write_byte(&b, '\n')
 			strings.write_string(&b, line)
 			used += sep_cost + line_cost
+			ref_excluded_used += eff_excl
 		} else {
 			rem := cap_runes - used - sep_cost
 			if rem > 0 {
@@ -2195,16 +2251,16 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 		if mem_dir != "" {
 			if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
 				filtered_u := memory_filter_loaded_md(u, caller_scope)
-				user_md = memory_cut_loaded_by_budget(memory_redact(filtered_u), MEMORY_USER_CAP)
+				user_md = memory_cut_loaded_by_budget(memory_redact(filtered_u), MEMORY_USER_CAP, MEMORY_USER_REF_OVERHEAD_MAX)
 			}
 			if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
 				filtered_m := memory_filter_loaded_md(m, caller_scope)
-				memory_md = memory_cut_loaded_by_budget(memory_redact(filtered_m), MEMORY_MEMORY_CAP)
+				memory_md = memory_cut_loaded_by_budget(memory_redact(filtered_m), MEMORY_MEMORY_CAP, MEMORY_MEMORY_REF_OVERHEAD_MAX)
 			}
 		}
 		sessions = memory_collect_recent_sessions(caller, c.project_id)
 		ctx = memory_build_loaded_context(user_md, memory_md, sessions[:])
-		total_chars = memory_budget_runes(user_md) + memory_budget_runes(memory_md)
+		total_chars = memory_budget_runes(user_md, MEMORY_USER_REF_OVERHEAD_MAX) + memory_budget_runes(memory_md, MEMORY_MEMORY_REF_OVERHEAD_MAX)
 	}
 
 	b := strings.builder_make(context.temp_allocator)

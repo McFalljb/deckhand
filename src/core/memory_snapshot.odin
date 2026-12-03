@@ -232,7 +232,7 @@ memory_snapshot_parse_slot :: proc(slot: ^Memory_Snapshot_Slot, slot_idx: int, r
 	ca := memory_slot_reset_arena(slot)
 	def := MEMORY_SLOT_DEFS[slot_idx]
 	slot.sig = sig
-	slot.chars = def.tier == "loaded" ? memory_budget_runes(raw) : utf8.rune_count_in_string(raw)
+	slot.chars = def.tier == "loaded" ? memory_budget_runes(raw, memory_ref_overhead_for_target(def.target)) : utf8.rune_count_in_string(raw)
 	slot.entries = make([dynamic]Memory_Snapshot_Entry, 0, 16, ca)
 	if raw == "" do return
 

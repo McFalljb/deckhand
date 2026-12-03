@@ -1324,3 +1324,126 @@ memory_pr4_verifiable_refs_budget_preservation_and_expect_hash :: proc(t: ^testi
 	testing.expectf(t, r_rs_stale.ok, "memory_read_session stale failed: %s", r_rs_stale.error)
 	testing.expect(t, strings.contains(r_rs_stale.data, `"stale_ref":true`), r_rs_stale.data)
 }
+
+@(test)
+memory_pr4_p1_loaded_context_max_and_ref_overhead_cap :: proc(t: ^testing.T) {
+	sync.lock(&mw_test_mu)
+	defer sync.unlock(&mw_test_mu)
+
+	root := mw_test_dir("pr4-p1-ctx")
+	defer os.remove_all(root)
+	notes := fmt.tprintf("%s/notes", root)
+	data := fmt.tprintf("%s/data", root)
+	proj := fmt.tprintf("%s/proj", root)
+	for d in ([]string{notes, data, proj}) do os.make_directory_all(d)
+
+	old_state := state
+	old_home := home_root
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", data)
+	defer {
+		ledger_reset("")
+		state = old_state
+		home_root = old_home
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+	}
+
+	state = {}
+	home_root = data
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	ledger_reset(data)
+
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	state.claude_history = make([dynamic]Claude_Record, context.temp_allocator)
+	append(&state.projects, Project{id = 1, name = "proj", cwd = proj})
+	tabs := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs, Tab{id = 501, kind = Pi_Tab{}})
+	append(&state.open_sessions, Open_Session{id = 50, project_id = 1, cwd = proj, agent = .Pi, tabs = tabs})
+	append(&state.claude_history, Claude_Record{
+		id      = "rec-sess-1",
+		cwd     = proj,
+		project = proj,
+		title   = "Recent Session Canary Must Survive Loaded Context",
+		used    = 1796000000,
+		harness = .Claude,
+	})
+
+	ui := Caller{kind = .UI}
+	two_refs := "sess_a1b2c3d4e5f60708#42@9f3a1c,sess_0123456789abcdef#10@00ffaa"
+
+	// 1. Fill USER.md (~1,400 budget chars with refs) + MEMORY.md (~3,850 budget chars across 25 entries each with 2 valid refs).
+	//    Raw combined size exceeds 7,000 bytes (well above old 6,144 MEMORY_LOADED_CONTEXT_MAX),
+	//    yet every MEMORY.md entry AND ## Recent Sessions MUST survive intact in memory_loaded!
+	u_pad := strings.repeat("u", 180, context.temp_allocator)
+	for i in 0 ..< 6 {
+		ru := run_command(Memory_Write{
+			op = "add", target = "user", kind = "preference",
+			text = fmt.tprintf("UserPref%d %s", i, u_pad),
+			refs = two_refs,
+		}, ui)
+		testing.expectf(t, ru.ok && !strings.contains(ru.data, `"routed_to_recall":true`), "USER.md add %d should fit: %s", i, ru.data)
+	}
+
+	m_pad := strings.repeat("m", 95, context.temp_allocator)
+	for i in 0 ..< 25 {
+		rm := run_command(Memory_Write{
+			op = "add", target = "memory", kind = "fact",
+			text = fmt.tprintf("MemFact%02d %s", i, m_pad),
+			refs = two_refs,
+		}, ui)
+		testing.expectf(t, rm.ok && !strings.contains(rm.data, `"routed_to_recall":true`), "MEMORY.md add %d should fit: %s", i, rm.data)
+	}
+
+	r_ld := run_command(Memory_Loaded{}, Caller{kind = .Panel, tab_id = 501})
+	testing.expectf(t, r_ld.ok, "memory_loaded failed: %s", r_ld.error)
+	v_ld, ok_ld := mw_parse_data(t, r_ld.data)
+	if !ok_ld do return
+	ctx := mw_str(v_ld, "context")
+	testing.expect(t, strings.contains(ctx, "UserPref5 "), "tail USER.md entry must survive in loaded context")
+	testing.expect(t, strings.contains(ctx, "MemFact24 "), "tail MEMORY.md entry must NOT be silently truncated from loaded context")
+	testing.expect(t, strings.contains(ctx, "## Recent Sessions"), "## Recent Sessions section must survive intact in loaded context")
+	testing.expect(t, strings.contains(ctx, "Recent Session Canary Must Survive Loaded Context"), "recent session item must survive intact")
+
+	// 2. Ref-spam DoS bound: attempting to pack 80 tiny entries each with 2 valid hashed refs (~68B refs each = 5,440B refs)
+	//    into MEMORY.md MUST be bounded by MEMORY_MEMORY_REF_OVERHEAD_MAX (2,048 runes) + MEMORY_MEMORY_CAP (4,000 runes)
+	//    so raw file size never balloons unboundedly (overflows reroute to Recall once budget + ref overhead cap hits!).
+	_ = os.remove(fmt.tprintf("%s/memory/MEMORY.md", notes))
+	ledger_reset(data)
+	rerouted := 0
+	for i in 0 ..< 80 {
+		rs := run_command(Memory_Write{
+			op = "add", target = "memory", kind = "fact",
+			text = fmt.tprintf("t%02d", i),
+			refs = two_refs,
+		}, ui)
+		testing.expectf(t, rs.ok, "spam write %d failed: %s", i, rs.error)
+		if strings.contains(rs.data, `"routed_to_recall":true`) {
+			rerouted += 1
+		}
+	}
+	mem_raw, _ := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), context.temp_allocator)
+	testing.expectf(t, rerouted > 0, "tiny-entry ref spam must eventually overflow to recall (raw MEMORY.md=%d bytes)", len(mem_raw))
+	testing.expectf(t, len(mem_raw) <= MEMORY_MEMORY_CAP + 2048, "raw MEMORY.md (%d bytes) must stay bounded by cap + ref overhead", len(mem_raw))
+
+	// 3. P2 #5: Ref tier cap checked AFTER Loaded -> Recall overflow reroute!
+	//    - On a Loaded file with room (fresh MEMORY.md), 3 valid refs MUST still be rejected for >2 Loaded refs.
+	//    - On a Loaded file at cap (USER.md ~1482/1500), an overflowing entry with 3 valid refs
+	//      MUST reroute to Recall with routed_to_recall=true and preserve all 3 refs!
+	_ = os.remove(fmt.tprintf("%s/memory/MEMORY.md", notes))
+	ledger_reset(data)
+	three_refs := "sess_1111111111111111#1,sess_2222222222222222#2,sess_3333333333333333#3"
+	r_fit_3 := run_command(Remember{text = "Tiny fact that fits in MEMORY.md", target = "memory", refs = three_refs}, ui)
+	testing.expect(t, !r_fit_3.ok && strings.contains(r_fit_3.error, "too many refs"), r_fit_3.error)
+
+	r_ovf_3 := run_command(Remember{
+		text   = fmt.tprintf("Overflow pref with three valid refs %s", strings.repeat("p", 300, context.temp_allocator)),
+		target = "user",
+		refs   = three_refs,
+	}, ui)
+	testing.expectf(t, r_ovf_3.ok && strings.contains(r_ovf_3.data, `"routed_to_recall":true`), "overflow with 3 refs should reroute to recall: %s / %s", r_ovf_3.error, r_ovf_3.data)
+	pref_rec, _ := os.read_entire_file(fmt.tprintf("%s/memory/recall/preference.md", notes), context.temp_allocator)
+	testing.expect(t, strings.contains(string(pref_rec), fmt.tprintf("refs:%s]", three_refs)), string(pref_rec))
+}

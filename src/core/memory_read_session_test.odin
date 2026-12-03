@@ -1291,7 +1291,8 @@ memory_pr4_deterministic_episode_summary_across_harnesses :: proc(t: ^testing.T)
 	append(&s1.tabs, Tab{id = 11})
 	append(&state.open_sessions, s1)
 
-	// 2a. Claude Code: secret token in prompt + secret edits (.env, auth.json, id_rsa, cert.pem) + Read (ignored) + 2 valid edits + 2 tool errors.
+	// 2a. Claude Code: secret token in prompt + secret edits (.env, auth.json, id_rsa, cert.pem,
+	//     secrets.yaml, token.txt, service-account.json, master.key.enc) + Read (ignored) + Edit & MultiEdit + 2 tool errors.
 	cl_path := fmt.tprintf("%s/projects/proj/ep-claude.jsonl", claude_a)
 	pr1_write(cl_path, fmt.tprintf(
 		`{{"type":"user","cwd":%q,"timestamp":"2026-12-03T10:00:00Z","message":{{"role":"user","content":"Fix WAL lock with token ghp_0123456789abcdef0123456789abcdef0123"}}}}` + "\n" +
@@ -1301,14 +1302,18 @@ memory_pr4_deterministic_episode_summary_across_harnesses :: proc(t: ^testing.T)
 		`{{"type":"tool_use","id":"c3","name":"Write","input":{{"file_path":"%s/auth.json"}}}},` +
 		`{{"type":"tool_use","id":"c4","name":"Edit","input":{{"file_path":"%s/.ssh/id_rsa"}}}},` +
 		`{{"type":"tool_use","id":"c5","name":"Write","input":{{"file_path":"%s/cert.pem"}}}},` +
-		`{{"type":"tool_use","id":"c6","name":"Edit","input":{{"file_path":"%s/src/core/memory_index.odin"}}}},` +
+		`{{"type":"tool_use","id":"c5b","name":"Edit","input":{{"file_path":"%s/secrets.yaml"}}}},` +
+		`{{"type":"tool_use","id":"c5c","name":"Write","input":{{"file_path":"%s/token.txt"}}}},` +
+		`{{"type":"tool_use","id":"c5d","name":"Edit","input":{{"file_path":"%s/service-account.json"}}}},` +
+		`{{"type":"tool_use","id":"c5e","name":"Write","input":{{"file_path":"%s/master.key.enc"}}}},` +
+		`{{"type":"tool_use","id":"c6","name":"MultiEdit","input":{{"file_path":"%s/src/core/memory_index.odin"}}}},` +
 		`{{"type":"tool_use","id":"c7","name":"Write","input":{{"file_path":"%s/src/core/sqlite.odin"}}}}` +
 		`]}}}}` + "\n" +
 		`{{"type":"user","cwd":%q,"timestamp":"2026-12-03T10:00:02Z","message":{{"role":"user","content":[` +
 		`{{"type":"tool_result","tool_use_id":"c6","is_error":true,"content":"compile error 1"}},` +
 		`{{"type":"tool_result","tool_use_id":"c7","is_error":true,"content":"compile error 2"}}` +
 		`]}}}}` + "\n",
-		proj, proj, proj, proj, proj, proj, proj, proj, proj, proj,
+		proj, proj, proj, proj, proj, proj, proj, proj, proj, proj, proj, proj, proj, proj,
 	))
 
 	// 2b. Pi: edit on app.odin, read on other.odin (ignored), 0 errors -> [app.odin].
@@ -1346,7 +1351,11 @@ memory_pr4_deterministic_episode_summary_across_harnesses :: proc(t: ^testing.T)
 	testing.expect(t, strings.contains(r_sess.data, "[memory_index.odin, sqlite.odin; 2 errors]"), r_sess.data)
 	testing.expect(t, strings.contains(r_sess.data, "[app.odin]"), r_sess.data)
 	testing.expect(t, strings.contains(r_sess.data, "[foo.ts; 1 error]"), r_sess.data)
-	for forbidden in ([]string{"ghp_0123456789abcdef0123456789abcdef0123", "ignored_read.odin", "read_only.odin", ".env", "auth.json", "id_rsa", "cert.pem", "secret.pem"}) {
+	for forbidden in ([]string{
+		"ghp_0123456789abcdef0123456789abcdef0123", "ignored_read.odin", "read_only.odin",
+		".env", "auth.json", "id_rsa", "cert.pem", "secret.pem",
+		"secrets.yaml", "token.txt", "service-account.json", "master.key.enc",
+	}) {
 		testing.expectf(t, !strings.contains(r_sess.data, forbidden), "episode_summary must NEVER contain %q: %s", forbidden, r_sess.data)
 	}
 	// Verify each episode_summary in memory_sessions JSON is wrapped in MEMORY_FENCE_START..MEMORY_FENCE_END.

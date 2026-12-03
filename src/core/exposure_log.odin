@@ -458,7 +458,10 @@ exposure_cache_ensure_loaded_locked :: proc(mdir: string) {
 				if tv, tok := o["trigger"].(json.String); tok && strings.equal_fold(strings.trim_space(string(tv)), "memory_open") {
 					is_open = true
 				}
-				exposure_cache_note_seen_locked(string(id_v), kind_s, ts, holdout)
+				// memory_open events feed promotion stats only; never refresh decay last_seen.
+				if !is_open {
+					exposure_cache_note_seen_locked(string(id_v), kind_s, ts, holdout)
+				}
 				exposure_cache_append_recent_locked(string(id_v), kind_s, ts, sess_hash, holdout, is_open)
 			}
 		}
@@ -536,10 +539,16 @@ exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_l
 		id_v, id_ok := o["id"].(json.String)
 		kind_v, kind_ok := o["kind"].(json.String)
 		if !id_ok || string(id_v) == "" || !kind_ok || !exposure_kind_ok(string(kind_v)) do continue
-		// Preserve every entry's first_log_ts & last_seen (including holdout matches for 60d decay)
+		// Preserve every non-open entry's first_log_ts & last_seen (including holdout matches for 60d decay)
 		// before trimming old lines, and scrub any legacy raw session_id lines on rewrite.
 		holdout := exposure_parse_holdout(o)
-		exposure_cache_note_seen_locked(string(id_v), string(kind_v), ts, holdout)
+		is_open := false
+		if tv, tok := o["trigger"].(json.String); tok && strings.equal_fold(strings.trim_space(string(tv)), "memory_open") {
+			is_open = true
+		}
+		if !is_open {
+			exposure_cache_note_seen_locked(string(id_v), string(kind_v), ts, holdout)
+		}
 		if ts < cutoff do continue
 		kept_line := t
 		if _, has_legacy_sid := o["session_id"]; has_legacy_sid {
@@ -695,9 +704,13 @@ exposure_log_record :: proc(
 	}
 
 	// Update in-memory cache incrementally (holdout still counts as matched for 60d decay,
-	// while last_exposed_ts stays untouched so holdout never inflates recall_hits_7d).
-	exposure_cache_note_seen_locked(clean_id, k, ts, holdout)
-	exposure_cache_append_recent_locked(clean_id, k, ts, sess_hash, holdout, clean_trig == "memory_open")
+	// while last_exposed_ts stays untouched so holdout never inflates recall_hits_7d;
+	// memory_open events feed promotion stats only and never refresh decay last_seen).
+	is_open := clean_trig == "memory_open"
+	if !is_open {
+		exposure_cache_note_seen_locked(clean_id, k, ts, holdout)
+	}
+	exposure_cache_append_recent_locked(clean_id, k, ts, sess_hash, holdout, is_open)
 	exposure_cache.gen += 1
 	return true
 }
@@ -881,6 +894,7 @@ exposure_log_attribution_snapshot :: proc(
 			oldest_retained_ts = ev.ts
 		}
 		if window_days > 0 && ev.ts < cutoff do continue
+		if ev.is_open do continue // memory_open never contaminates holdout/exposed quarantine attribution
 		if ev.id == "" || ev.session_hash == "" do continue
 
 		sets, has := acc[ev.id]
@@ -959,11 +973,12 @@ exposure_log_promotion_stats :: proc(
 	cutoff := window_days > 0 ? now - i64(window_days) * 86400 : 0
 
 	Promo_Acc :: struct {
-		hits:      int,
-		open_hits: int,
-		last_ts:   i64,
-		kind:      string,
-		days:      map[i64]bool,
+		hits:           int,
+		open_hits:      int,
+		last_ts:        i64,
+		kind:           string,
+		days:           map[i64]bool,
+		open_sess_days: map[string]bool,
 	}
 	acc := make(map[string]Promo_Acc, 16, context.temp_allocator)
 
@@ -974,13 +989,25 @@ exposure_log_promotion_stats :: proc(
 		pa, has := acc[ev.id]
 		if !has {
 			pa.days = make(map[i64]bool, 4, context.temp_allocator)
+			pa.open_sess_days = make(map[string]bool, 4, context.temp_allocator)
 			pa.kind = ev.kind
+		}
+		day := ev.ts / 86400
+		if ev.is_open && ev.session_hash != "" {
+			// Deduplicate repeated memory_open calls for the same (entry_id, session_key) per UTC day.
+			sd_key := fmt.tprintf("%s|%d", ev.session_hash, day)
+			if sd_key in pa.open_sess_days {
+				if ev.ts > pa.last_ts do pa.last_ts = ev.ts
+				acc[ev.id] = pa
+				continue
+			}
+			pa.open_sess_days[sd_key] = true
 		}
 		pa.hits += 1
 		if ev.is_open do pa.open_hits += 1
 		if ev.ts > pa.last_ts do pa.last_ts = ev.ts
 		if pa.kind == "" && ev.kind != "" do pa.kind = ev.kind
-		pa.days[ev.ts / 86400] = true
+		pa.days[day] = true
 		acc[ev.id] = pa
 	}
 

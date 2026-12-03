@@ -1003,3 +1003,194 @@ curator_pr4_recall_open_exposure_promote_loaded_health_and_search_health :: proc
 	latest_disk, latest_err := os.read_entire_file(fmt.tprintf("%s/memory/curator-latest.md", notes), context.temp_allocator)
 	testing.expect(t, latest_err == nil && strings.contains(string(latest_disk), "## Search Health Telemetry"), "curator-latest.md persisted")
 }
+
+@(test)
+curator_pr4_p1_open_isolation_and_per_entry_recall_chunking :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root, err := os.make_directory_temp("", "deckhand-curator-pr4-p1-*", context.temp_allocator)
+	testing.expectf(t, err == nil, "make_directory_temp: %v", err)
+	defer os.remove_all(root)
+
+	notes := fmt.aprintf("%s/notes", root)
+	data_root := fmt.aprintf("%s/data", root)
+	defer delete(notes)
+	defer delete(data_root)
+	os.make_directory_all(notes)
+	os.make_directory_all(data_root)
+
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data_env := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
+	defer {
+		memory_sync_reset()
+		ledger_reset()
+		exposure_log_reset("")
+		native_memory_reset()
+		atlas_north_star_cache_reset()
+		home_root = old_home
+		memory_sync_cooldown = old_cooldown
+		state = old_state
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		delete(old_data_env, runtime.heap_allocator())
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", data_root)
+	home_root = data_root
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	ledger_reset(data_root)
+	exposure_log_reset("")
+	native_memory_reset()
+	atlas_north_star_cache_reset()
+
+	state = State{}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = false
+	state.settings.dial_atlas_memory = .Balanced
+	state.settings.dial_atlas_skills = .Balanced
+
+	ui := Caller{kind = .UI}
+	now := time.now()._nsec / 1_000_000_000
+
+	// 1. Seed memory/recall/lesson.md with 3 typed entries (A, B, C) in the same file.
+	r_a := run_command(Memory_Write{op = "add", target = "recall", kind = "lesson", text = "Entry Alpha UniqueNeedleA111 for single-entry recall chunking"}, ui)
+	r_b := run_command(Memory_Write{op = "add", target = "recall", kind = "lesson", text = "Entry Beta SiblingNeedleB222 co-located in recall/lesson.md"}, ui)
+	r_c := run_command(Memory_Write{op = "add", target = "recall", kind = "lesson", text = "Entry Gamma SiblingNeedleC333 co-located in recall/lesson.md"}, ui)
+	if !testing.expect(t, r_a.ok && r_b.ok && r_c.ok, "seed recall/lesson.md entries A/B/C") do return
+
+	extract_id :: proc(data: string) -> string {
+		v, _ := jg.parse_string(data, .JSON, true, context.temp_allocator)
+		return strings.clone(string(v.(json.Object)["id"].(json.String)))
+	}
+	id_a := extract_id(r_a.data); defer delete(id_a)
+	id_b := extract_id(r_b.data); defer delete(id_b)
+	id_c := extract_id(r_c.data); defer delete(id_c)
+
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+
+	// Search for entry A and open its chunk: must return ONLY entry A (NOT co-located B or C!).
+	r_sa := run_command(Memory_Search{query = "UniqueNeedleA111", kind = "memory"}, ui)
+	if !testing.expectf(t, r_sa.ok, "search A: %s", r_sa.error) do return
+	v_sa, _ := jg.parse_string(r_sa.data, .JSON, true, context.temp_allocator)
+	hits_a := v_sa.(json.Object)["hits"].(json.Array)
+	if !testing.expect(t, len(hits_a) > 0, "expected search hit for A") do return
+	chunk_a := strings.clone(string(hits_a[0].(json.Object)["id"].(json.String)))
+	defer delete(chunk_a)
+
+	// Open entry A from two distinct sessions today, plus a 3rd open recorded on an earlier day.
+	r_oa1 := run_command(Memory_Open{id = chunk_a}, ui)
+	testing.expectf(t, r_oa1.ok, "open A #1: %s", r_oa1.error)
+	testing.expect(t, strings.contains(r_oa1.data, id_a), "opened chunk must contain A")
+	testing.expect(t, !strings.contains(r_oa1.data, id_b) && !strings.contains(r_oa1.data, id_c),
+		"per-entry recall chunk must NOT include sibling entries B or C in chunk body")
+	// Verify before/after neighbor context still works across adjacent per-entry chunks.
+	r_oa_ctx := run_command(Memory_Open{id = chunk_a, after = 1}, ui)
+	testing.expect(t, r_oa_ctx.ok && strings.contains(r_oa_ctx.data, id_b), "memory_open after=1 must still reach adjacent entry B")
+
+	// Open A again (today) and record 1 earlier-day open -> 3 opens across 2 days for A ONLY.
+	testing.expect(t, run_command(Memory_Open{id = chunk_a}, ui).ok)
+	testing.expect(t, exposure_log_record(id_a, "memory", "", "pi", "", "memory_open", now - 2 * 86400, session_key = "sess-day-prev"))
+
+	// Check promote_to_l0: ONLY entry A must qualify — NEVER sibling B or C!
+	promos := curator_scan_promote_to_l0_candidates(now, context.temp_allocator)
+	testing.expect_value(t, len(promos), 1)
+	if len(promos) == 1 {
+		testing.expect_value(t, promos[0].id, id_a)
+	}
+
+	// Verify (entry_id, session_key) per UTC day deduplication in exposure_log_promotion_stats:
+	// 5 repeated memory_open calls from the SAME session on day 1 + 1 on day 2 = 2 hits (<3 -> NOT promoted).
+	day1 := (now / 86400) * 86400 + 3600
+	day2 := day1 - 86400
+	for k in 0 ..< 5 {
+		testing.expect(t, exposure_log_record(id_b, "memory", "", "pi", "", "memory_open", day1 + i64(k * 10), session_key = "same-sess-spam"))
+	}
+	testing.expect(t, exposure_log_record(id_b, "memory", "", "pi", "", "memory_open", day2 + 100, session_key = "same-sess-spam"))
+	pstats := exposure_log_promotion_stats(60, now, context.temp_allocator)
+	testing.expect_value(t, pstats[id_b].hits, 2)
+	testing.expect_value(t, pstats[id_b].open_hits, 2)
+
+	// 2. Quarantine/holdout isolation + no decay last_seen refresh from memory_open:
+	//    Record a holdout event for session S on entry X (id_c), then memory_open entry X in session S.
+	//    exposure_log_attribution_snapshot MUST STILL count session S in holdout (NOT moved to exposed!),
+	//    and exposure_log_decay_snapshot MUST NOT refresh last_seen on memory_open.
+	sess_s := "holdout-session-S"
+	sh_s := exposure_session_hash(sess_s, context.temp_allocator)
+	old_hold_ts := now - 10 * 86400
+	testing.expect(t, exposure_log_record(id_c, "memory", "", "pi", "", "prompt", old_hold_ts, session_key = sess_s, holdout = true))
+	testing.expect(t, exposure_log_record(id_c, "memory", "", "pi", "", "memory_open", now - 60, session_key = sess_s, holdout = false))
+
+	attr, _ := exposure_log_attribution_snapshot(60, now, context.temp_allocator)
+	att_c, has_c := attr[id_c]
+	testing.expect(t, has_c, "entry C must appear in attribution snapshot")
+	testing.expect_value(t, len(att_c.exposed_sessions), 0)
+	testing.expect_value(t, len(att_c.holdout_sessions), 1)
+	if len(att_c.holdout_sessions) == 1 {
+		testing.expect_value(t, att_c.holdout_sessions[0], sh_s)
+	}
+
+	_, decay_last := exposure_log_decay_snapshot(context.temp_allocator)
+	testing.expect_value(t, decay_last[id_c], old_hold_ts)
+
+	// 3. P2 #3: Legacy no-ledger Loaded entry sorts OLDEST ahead of a recently added ledger entry
+	//    even when USER.md's file mtime is bumped to today!
+	user_path := fmt.tprintf("%s/memory/USER.md", notes)
+	pad500 := strings.repeat("z", 500, context.temp_allocator)
+	legacy_id := "mem_1e9ac001"
+	_ = os.write_entire_file(user_path, transmute([]u8)fmt.tprintf(
+		"- [kind:preference v:1 src:user] Legacy hand-written preference %s <!-- ^%s -->\n",
+		pad500, legacy_id,
+	))
+	r_recent := run_command(Memory_Write{
+		op = "add", target = "user", kind = "preference",
+		text = fmt.tprintf("Recent ledger-tracked preference %s", pad500),
+	}, ui)
+	testing.expectf(t, r_recent.ok, "add recent user pref: %s", r_recent.error)
+	recent_id := extract_id(r_recent.data); defer delete(recent_id)
+	r_recent2 := run_command(Memory_Write{
+		op = "add", target = "user", kind = "preference",
+		text = "Second recent preference to push USER.md >= 75%%",
+	}, ui)
+	testing.expectf(t, r_recent2.ok, "add second user pref: %s", r_recent2.error)
+
+	lh := curator_collect_loaded_health(now, context.temp_allocator)
+	testing.expect(t, lh.user.at_warn, "USER.md should be >= 75% full")
+	testing.expect(t, len(lh.user.oldest_unlocked) >= 2, "expected >= 2 oldest_unlocked entries")
+	if len(lh.user.oldest_unlocked) >= 2 {
+		testing.expect_value(t, lh.user.oldest_unlocked[0].id, legacy_id)
+		testing.expect_value(t, lh.user.oldest_unlocked[1].id, recent_id)
+	}
+
+	// 4. P2 #6: search_health window_truncated indicator when rotated memory-metrics.jsonl.1 exists
+	//    and earliest retained timestamp is newer than 30d (and/or 7d) cutoff.
+	mpath := memory_metrics_path(context.temp_allocator)
+	os.make_directory_all(fmt.tprintf("%s/metrics", data_root))
+	// Case A: rotated .1 starts at now-10d -> w30.window_truncated=true, w7.window_truncated=false!
+	_ = os.write_entire_file(fmt.tprintf("%s.1", mpath), transmute([]u8)fmt.tprintf(
+		`{{"ts":%d,"op":"search","hits":1,"zero_hit":false,"latency_ms":10}}` + "\n",
+		now - 10 * 86400,
+	))
+	_ = os.write_entire_file(mpath, transmute([]u8)fmt.tprintf(
+		`{{"ts":%d,"op":"search","hits":2,"zero_hit":false,"latency_ms":20}}` + "\n",
+		now - 1 * 86400,
+	))
+	sh_a := curator_collect_search_health(now)
+	testing.expect_value(t, sh_a.w30.window_truncated, true)
+	testing.expect_value(t, sh_a.w7.window_truncated, false)
+
+	// Case B: rotated .1 starts at now-2d -> BOTH w7 & w30 report window_truncated=true in JSON & markdown!
+	_ = os.write_entire_file(fmt.tprintf("%s.1", mpath), transmute([]u8)fmt.tprintf(
+		`{{"ts":%d,"op":"search","hits":1,"zero_hit":false,"latency_ms":15}}` + "\n",
+		now - 2 * 86400,
+	))
+	r_sh_rep := run_command(Curator_Report{apply_archival = false}, ui)
+	testing.expectf(t, r_sh_rep.ok, "curator_report window_truncated failed: %s", r_sh_rep.error)
+	v_sh_rep, _ := jg.parse_string(r_sh_rep.data, .JSON, true, context.temp_allocator)
+	sh_obj := v_sh_rep.(json.Object)["search_health"].(json.Object)
+	testing.expect_value(t, bool(sh_obj["w7"].(json.Object)["window_truncated"].(json.Boolean)), true)
+	testing.expect_value(t, bool(sh_obj["w30"].(json.Object)["window_truncated"].(json.Boolean)), true)
+	testing.expect(t, strings.contains(string(v_sh_rep.(json.Object)["report_md"].(json.String)), "[window truncated by log rotation]"), "report_md notes window truncation")
+}

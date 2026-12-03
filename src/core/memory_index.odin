@@ -1558,9 +1558,29 @@ memory_chunk_markdown :: proc(src: Memory_Source, alloc: runtime.Allocator, has_
 		})
 	}
 
+	is_recall_md := src.kind == "memory" &&
+		strings.has_suffix(strings.to_lower(src.path, context.temp_allocator), ".md") &&
+		(strings.has_prefix(src.rel_title, "memory/recall/") ||
+		 strings.has_prefix(src.rel_title, "recall/") ||
+		 (src.root_real != "" && strings.has_prefix(src.path, fmt.tprintf("%s/recall/", strings.trim_right(src.root_real, "/")))))
+
 	for line, idx in lines {
 		ln := idx + 1
 		trimmed := strings.trim_space(line)
+		// Emit one chunk per typed bullet entry in Recall files (memory/recall/*.md) so
+		// memory_search and memory_open target the exact single ^mem_ entry (no multi-entry over-counting).
+		if is_recall_md {
+			if _, is_typed := memory_parse_entry_line(line); is_typed {
+				if chunk_lines > 0 {
+					flush(&chunks, src, cur_heading, file_date, chunk_start, ln - 1, &buf, alloc)
+					chunk_lines = 0
+				}
+				strings.write_string(&buf, line)
+				flush(&chunks, src, cur_heading, file_date, ln, ln, &buf, alloc)
+				chunk_start = ln + 1
+				continue
+			}
+		}
 		is_heading := strings.has_prefix(trimmed, "# ") || strings.has_prefix(trimmed, "## ") || strings.has_prefix(trimmed, "### ")
 		if is_heading {
 			if chunk_lines > 0 {

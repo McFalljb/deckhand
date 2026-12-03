@@ -677,6 +677,47 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		// for agy-plugin / agy-projects SKILL.md reads, then always emit {}.
 		hook_agy_post_tool_use(c, event, input)
 		c.write_out(c, "{}")
+	case "copilot-session-start":
+		sid := cut_field(input, "session_id", 64)
+		if sid == "" do sid = cut_field(input, "sessionId", 64)
+		if !codex_uuid(sid) {
+			hook_fail(c, event, "no Copilot session_id on stdin")
+			return
+		}
+		w := jw_begin()
+		jw_str(&w, "type", "claude.session")
+		jw_str(&w, "session_id", sid)
+		if cwd := get_text(input, "cwd"); cwd != "" && len(cwd) <= HOOK_PATH_MAX do jw_str(&w, "cwd", cwd)
+		if src := cut_field(input, "source", 32); src != "" do jw_str(&w, "source", src)
+		model := get_text(input, "model")
+		if len(model) > HOOK_MODEL_MAX do model = ""
+		if model != "" do jw_str(&w, "model", model)
+		r, ok := hook_call(c, event, jw_end(&w), CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
+		mem_ctx := ""
+		if ok && (is_true(get_obj(r, "data"), "memory_available") || is_true(get_obj(r, "data"), "instructions_available") || is_true(get_obj(r, "data"), "skills_catalog_available")) {
+			mem_ctx = fetch_memory_loaded_context(c, event, "copilot", model, CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
+		}
+		if mem_ctx != "" {
+			ow := jw_begin()
+			jw_str(&ow, "additionalContext", mem_ctx)
+			c.write_out(c, jw_end(&ow))
+		} else {
+			c.write_out(c, "{}")
+		}
+	case "copilot-prompt-submit":
+		prompt, _ := get_str(input, "prompt")
+		hook_call(c, event, turn_cmd("submitted", title_of(prompt, HOOK_TITLE_MAX)), CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
+	case "copilot-stop":
+		hook_call(c, event, turn_cmd("idle", question = ends_with_question(get_text(input, "last_assistant_message"))), CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
+	case "copilot-notification":
+		kind, _ := get_str(input, "notification_type")
+		if kind == "" do kind, _ = get_str(input, "type")
+		switch kind {
+		case "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
+			hook_call(c, event, turn_cmd("waiting"), CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
+		case "idle_prompt":
+			hook_call(c, event, turn_cmd("idle", idle_prompt = true), CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
+		}
 	case "notification":
 		kind, _ := get_str(input, "notification_type")
 		switch kind {

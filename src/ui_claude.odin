@@ -122,7 +122,10 @@ claude_hit :: proc() -> Hit {
 claude_tip :: proc(h: Hit_Claude) -> (label, keys: string) {
 	switch h {
 	case 0:
-		if t, _ := held_tab(hit_pane()); t != nil && core.tab_harness(t^) == .Codex do return "Send the first waiting message now (only while Codex is idle), into whatever is typed in its composer", ""
+		if t, _ := held_tab(hit_pane()); t != nil {
+			if core.tab_harness(t^) == .Codex do return "Send the first waiting message now (only while Codex is idle), into whatever is typed in its composer", ""
+			if core.tab_harness(t^) == .Copilot do return "Send the first waiting message now (only while Copilot is idle), into whatever is typed in its composer", ""
+		}
 		return "Send the first waiting message now, into whatever is typed in Claude's prompt", ""
 	case 1: return "Drop the waiting messages (nothing is sent)", ""
 	case 2:

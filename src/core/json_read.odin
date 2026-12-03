@@ -608,23 +608,24 @@ harness_key :: proc(r: ^Rd) -> Harness {
 	s := get_str(r, "harness")
 	defer delete(s, r.a)
 	for k, h in HARNESS_KEYS do if k == s do return h
-	if r.err == "" do r.err = "harness must be pi, claude, codex or agy"
+	if r.err == "" do r.err = "harness must be pi, claude, codex, agy or copilot"
 	return .Pi
 }
 
 // A Claude tab's (or Claude command's) harness: "claude" (or none) is .Claude, "codex" .Codex
-// (codex.odin); never .Pi.
+// (codex.odin), "agy" .Agy (agy.odin), "copilot" .Copilot (copilot.odin); never .Pi.
 @(private = "file")
 harness_claude_tab :: proc(r: ^Rd) -> Harness {
 	v, has := r.obj["harness"]
 	if !has do return .Claude
 	s, _ := v.(json.String)
 	switch string(s) {
-	case "claude": return .Claude
-	case "codex":  return .Codex
-	case "agy":    return .Agy
+	case "claude":  return .Claude
+	case "codex":   return .Codex
+	case "agy":     return .Agy
+	case "copilot": return .Copilot
 	}
-	if r.err == "" do r.err = "harness must be claude, codex or agy"
+	if r.err == "" do r.err = "harness must be claude, codex, agy or copilot"
 	return .Claude
 }
 

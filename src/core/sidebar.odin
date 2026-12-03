@@ -121,6 +121,7 @@ Harness :: enum u8 {
 	Claude,
 	Codex, // a Codex CLI tab is a Claude tab record with harness .Codex (codex.odin)
 	Agy, // Google's Antigravity CLI (agy) tab: a Claude tab record with harness .Agy (agy.odin)
+	Copilot, // GitHub Copilot CLI (copilot) tab: a Claude tab record with harness .Copilot (copilot.odin)
 }
 
 // A harness's name, its logo (an Icon that draws a logos.odin mark; .None while it has none)
@@ -131,10 +132,11 @@ Harness_Mark :: struct {
 	glyph: Icon,
 }
 HARNESSES := [Harness]Harness_Mark {
-	.Pi     = {name = "pi", logo = .Logo_Pi, glyph = .Harness_Pi},
-	.Claude = {name = "Claude Code", logo = .Logo_Claude if LOGO_CLAUDE_ON else .None, glyph = .Harness_Claude}, // logos.odin: LOGO_CLAUDE_ON
-	.Codex  = {name = "Codex", logo = .None, glyph = .Harness_Codex}, // no logo of its own: a plain prompt glyph
-	.Agy    = {name = "Antigravity", logo = .None, glyph = .Harness_Agy}, // no logo of its own: a plain arch glyph
+	.Pi      = {name = "pi", logo = .Logo_Pi, glyph = .Harness_Pi},
+	.Claude  = {name = "Claude Code", logo = .Logo_Claude if LOGO_CLAUDE_ON else .None, glyph = .Harness_Claude}, // logos.odin: LOGO_CLAUDE_ON
+	.Codex   = {name = "Codex", logo = .None, glyph = .Harness_Codex}, // no logo of its own: a plain prompt glyph
+	.Agy     = {name = "Antigravity", logo = .None, glyph = .Harness_Agy}, // no logo of its own: a plain arch glyph
+	.Copilot = {name = "Copilot", logo = .None, glyph = .Harness_Copilot}, // no logo of its own: a plain glyph
 }
 
 // The icon a harness shows: its logo, else its glyph.
@@ -151,7 +153,10 @@ open_session_row_icon :: proc(s: ^Open_Session, dimmed: bool) -> Icon {
 	return harness_row_icon(open_session_harness(s), dimmed)
 }
 
-session_harness :: proc(s: Session) -> Harness {return s.codex ? .Codex : s.claude ? .Claude : .Pi}
+session_harness :: proc(s: Session) -> Harness {
+	if s.harness != .Pi do return s.harness
+	return s.codex ? .Codex : s.claude ? .Claude : .Pi
+}
 
 // An open session's harness: a Claude-only session's main tab (its first) says Claude Code or
 // Codex (a Codex session is a Claude session whose main tab's harness is .Codex: codex.odin), else pi.
@@ -164,7 +169,9 @@ open_session_harness :: proc(s: ^Open_Session) -> Harness {
 // A Claude row's account label while there are several accounts ("" = no tag).
 session_account_tag :: proc(s: Session) -> string {
 	if !s.claude do return ""
-	return claude_account_tag(s.account, s.codex ? .Codex : .Claude)
+	h := session_harness(s)
+	if h == .Pi do h = .Claude
+	return claude_account_tag(s.account, h)
 }
 
 // Whether a session needs the user's answer (tab_need's NEED_WAITING: blocked, or its agent asked a
@@ -521,7 +528,8 @@ sessions_with_new :: proc(section: Sort_Section, list: []Session, project: u64 =
 claude_rows :: proc(p: Project, out: ^[dynamic]Session) {
 	row :: proc(r: Claude_Record) -> Session {
 		t := time.unix(r.used, 0)
-		s := Session{id = r.id, title = r.title, untitled = harness_untitled(r.harness), when_ = utc_minute(t), modified = t, claude = true, account = r.account, codex = harness_is_codex(r.harness)}
+		h := claude_kind_harness(r.harness)
+		s := Session{id = r.id, title = r.title, untitled = harness_untitled(h), when_ = utc_minute(t), modified = t, claude = true, account = r.account, codex = harness_is_codex(h), harness = h}
 		if f := claude_disk_of(r.id); f != nil {
 			if f.created != {} do s.when_ = utc_minute(f.created)
 			s.gone = f.gone
@@ -535,7 +543,7 @@ claude_rows :: proc(p: Project, out: ^[dynamic]Session) {
 		if r, _ := claude_record(o.pi_session_id); r == nil {
 			t := time.unix(o.shown_at / 1e9, 0)
 			h := len(o.tabs) > 0 ? tab_harness(o.tabs[0]) : Harness.Claude
-			append(out, Session{id = o.pi_session_id, untitled = harness_untitled(h), when_ = utc_minute(t), modified = t, claude = true, codex = h == .Codex})
+			append(out, Session{id = o.pi_session_id, untitled = harness_untitled(h), when_ = utc_minute(t), modified = t, claude = true, codex = h == .Codex, harness = h})
 		}
 	}
 	claude_disk_rows(p, out)

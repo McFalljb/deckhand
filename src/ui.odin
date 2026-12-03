@@ -871,7 +871,8 @@ nudge_notice_bar_layout :: proc(p: ^core.Pane) {
 			case .Claude: who = "Claude"
 			case .Codex:  who = "Codex"
 			case .Pi:     who = "pi"
-			case .Agy:    who = "Antigravity"
+			case .Agy:     who = "Antigravity"
+			case .Copilot: who = "Copilot"
 			}
 		}
 		msg = fmt.tprintf("Deckhand nudged %s · %s", who, raw_msg)

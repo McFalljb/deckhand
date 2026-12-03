@@ -106,10 +106,11 @@ flags_join :: proc(args: []string) -> string {
 // Why these flags cannot go to a harness's tab ("" = they can): its own rule.
 harness_args_check :: proc(h: Harness, args: []string) -> string {
 	switch h {
-	case .Claude: return claude_args_check(args)
-	case .Codex:  return codex_args_check(args)
-	case .Agy:    return agy_args_check(args)
-	case .Pi:     return pi_args_check(args)
+	case .Claude:  return claude_args_check(args)
+	case .Codex:   return codex_args_check(args)
+	case .Agy:     return agy_args_check(args)
+	case .Copilot: return copilot_args_check(args)
+	case .Pi:      return pi_args_check(args)
 	}
 	return ""
 }

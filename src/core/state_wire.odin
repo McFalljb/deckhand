@@ -151,6 +151,28 @@ state_sections :: proc(s: ^State) -> [dynamic][2]string {
 			append(&out, [2]string{sec.name, strings.to_string(b)})
 			continue
 		}
+		if sec.name == "claude" {
+			// Copilot history goes in a separate grow-only field so older builds never read
+			// unknown harnesses inside claude_history as Claude Code records.
+			other := make([dynamic]Claude_Record, context.temp_allocator)
+			copilot := make([dynamic]Claude_Record, context.temp_allocator)
+			for r in s.claude_history {
+				if r.harness == .Copilot do append(&copilot, r)
+				else do append(&other, r)
+			}
+			saved := s.claude_history
+			s.claude_history = other
+			wire_write_fields(&b, s, type_info_of(State), sec.fields)
+			s.claude_history = saved
+			if len(copilot) > 0 && len(b.buf) > 0 && b.buf[len(b.buf) - 1] == '}' {
+				pop(&b.buf)
+				strings.write_string(&b, `,"copilot_history":`)
+				wire_write(&b, &copilot, type_info_of(type_of(copilot)))
+				strings.write_byte(&b, '}')
+			}
+			append(&out, [2]string{sec.name, strings.to_string(b)})
+			continue
+		}
 		wire_write_fields(&b, s, type_info_of(State), sec.fields)
 		append(&out, [2]string{sec.name, strings.to_string(b)})
 	}
@@ -434,10 +456,17 @@ wire_write :: proc(b: ^strings.Builder, data: rawptr, ti: ^runtime.Type_Info) {
 // kind it does not know (nil: never a Claude Code tab it could resume or restart as one); this
 // version reads it back as a Claude_Tab with harness .Agy (state_read.odin).
 STATE_WIRE_AGY_TAB :: "Agy_Tab"
+STATE_WIRE_COPILOT_TAB :: "Copilot_Tab"
 
-// The name a union value goes by: its variant's (wire_variant_name), but an Antigravity tab's.
+// The name a union value goes by: its variant's (wire_variant_name), except Antigravity and Copilot tabs.
 wire_union_name :: proc(data: rawptr, vt: ^runtime.Type_Info) -> string {
-	if vt.id == typeid_of(Claude_Tab) && (^Claude_Tab)(data).harness == .Agy do return STATE_WIRE_AGY_TAB
+	if vt.id == typeid_of(Claude_Tab) {
+		switch (^Claude_Tab)(data).harness {
+		case .Agy:     return STATE_WIRE_AGY_TAB
+		case .Copilot: return STATE_WIRE_COPILOT_TAB
+		case .Pi, .Claude, .Codex:
+		}
+	}
 	return wire_variant_name(vt)
 }
 
@@ -470,6 +499,7 @@ wire_write_struct :: proc(b: ^strings.Builder, data: rawptr, name: string, st: r
 			json_quote(b, STATE_WIRE_CODEX_KEY)
 			strings.write_string(b, harness_is_codex(h) ? ":true" : ":false")
 			if name == "Claude_Record" && h == .Agy do strings.write_string(b, `,"harness":"agy"`)
+			if name == "Claude_Record" && h == .Copilot do strings.write_string(b, `,"harness":"copilot"`)
 			continue
 		}
 		json_quote(b, wire_key(st.names[k], st.tags[k]))

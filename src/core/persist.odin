@@ -387,6 +387,7 @@ workspace_json :: proc() -> string {
 				switch ct.harness {
 				case .Codex:       kind = "codex"
 				case .Agy:         kind = "agy" // an older Deckhand drops it too (never claude on its id)
+				case .Copilot:     kind = "copilot" // an older Deckhand drops it too (never claude on its id)
 				case .Claude, .Pi:
 				}
 			}
@@ -512,10 +513,15 @@ workspace_json :: proc() -> string {
 		k(&w, "claude_sessions")
 		strings.write_byte(&w.b, '[')
 		written := 0
+		copilot_count := 0
 		for r in state.claude_history {
-			// an Antigravity conversation is not saved yet (agy.odin): an older Deckhand would read
-			// one as Claude Code's
+			// Antigravity and Copilot conversations never go into claude_sessions: an older
+			// Deckhand would read unknown harnesses there as Claude Code's.
 			if r.harness == .Agy do continue
+			if r.harness == .Copilot {
+				copilot_count += 1
+				continue
+			}
 			if written > 0 do strings.write_byte(&w.b, ',')
 			written += 1
 			open_obj(&w)
@@ -529,8 +535,8 @@ workspace_json :: proc() -> string {
 			if r.model != "" do ks(&w, "model", r.model)
 			if r.account != "" do ks(&w, "account", r.account)
 			switch r.harness {
-			case .Codex:       kb(&w, "codex", true) // a Codex conversation (codex.odin)
-			case .Claude, .Pi, .Agy: // .Agy: never here (above)
+			case .Codex:                 kb(&w, "codex", true) // a Codex conversation (codex.odin)
+			case .Claude, .Pi, .Agy, .Copilot: // .Agy / .Copilot: never here (above)
 			}
 			if len(r.args) > 0 {
 				k(&w, "args")
@@ -539,6 +545,35 @@ workspace_json :: proc() -> string {
 			close_obj(&w)
 		}
 		strings.write_byte(&w.b, ']')
+
+		if copilot_count > 0 {
+			strings.write_string(&w.b, ",\n")
+			w.first = true
+			k(&w, "copilot_sessions")
+			strings.write_byte(&w.b, '[')
+			cwritten := 0
+			for r in state.claude_history {
+				if r.harness != .Copilot do continue
+				if cwritten > 0 do strings.write_byte(&w.b, ',')
+				cwritten += 1
+				open_obj(&w)
+				ks(&w, "id", r.id)
+				ks(&w, "cwd", r.cwd)
+				ks(&w, "project", r.project)
+				if r.title != "" do ks(&w, "title", r.title)
+				ki(&w, "used", int(r.used))
+				if r.named do kb(&w, "named", true)
+				if r.transcript != "" do ks(&w, "transcript", r.transcript)
+				if r.model != "" do ks(&w, "model", r.model)
+				if r.account != "" do ks(&w, "account", r.account)
+				if len(r.args) > 0 {
+					k(&w, "args")
+					write_strings(&w.b, r.args)
+				}
+				close_obj(&w)
+			}
+			strings.write_byte(&w.b, ']')
+		}
 	}
 
 	// quota and usage last read (usage.odin): numbers and labels, so a restart shows them with their age
@@ -999,14 +1034,15 @@ workspace_restore :: proc(text: string) -> string {
 				if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
 				continue
 			}
-			if kind == "claude" || kind == "codex" || kind == "agy" {
-				// Claude Code: resumed with --resume once its session is focused (claude.odin); Codex: codex resume (codex.odin); Antigravity: agy (agy.odin)
+			if kind == "claude" || kind == "codex" || kind == "agy" || kind == "copilot" {
+				// Claude Code: resumed with --resume once its session is focused (claude.odin); Codex: codex resume (codex.odin); Antigravity: agy (agy.odin); Copilot: copilot --session-id (copilot.odin)
 				id, _ := to["claude_session_id"].(json.String)
 				cwd, _ := to["cwd"].(json.String)
 				args := make([dynamic]string, context.temp_allocator)
 				if a, aok := to["args"].(json.Array); aok do for v in a do if x, xok := v.(json.String); xok do append(&args, string(x))
 				acct, _ := to["account"].(json.String) // an older file's "readonly" is ignored: a full agent from its next start
-				append(&tabs, Restore_Tab{kind = .Claude, cwd = cwd, claude_id = id, args = args[:], account = string(acct), harness = kind == "codex" ? .Codex : kind == "agy" ? .Agy : .Claude, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], held = held})
+				h := kind == "codex" ? Harness.Codex : kind == "agy" ? Harness.Agy : kind == "copilot" ? Harness.Copilot : Harness.Claude
+				append(&tabs, Restore_Tab{kind = .Claude, cwd = cwd, claude_id = id, args = args[:], account = string(acct), harness = h, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], held = held})
 				continue
 			}
 			if kind != "shell" do continue // the pi tab is always made; unknown kinds are dropped
@@ -1108,7 +1144,38 @@ workspace_restore :: proc(text: string) -> string {
 			append(&recs, Claude_Record{id = id, cwd = cwd, project = project, title = one_line(title, context.temp_allocator), used = i64(used), args = args[:], named = bool(named), transcript = string(transcript), model = string(model), account = string(acct), harness = codex ? .Codex : .Claude})
 		}
 	}
-	if len(recs) > 0 do run(Claude_Restore_History{records = recs[:]})
+	if list, is := root["copilot_sessions"].(json.Array); is {
+		for v in list {
+			o, ok := v.(json.Object)
+			if !ok do continue
+			id, _ := o["id"].(json.String)
+			cwd, _ := o["cwd"].(json.String)
+			project, _ := o["project"].(json.String)
+			title, _ := o["title"].(json.String)
+			used, _ := o["used"].(json.Integer)
+			named, _ := o["named"].(json.Boolean)
+			transcript, _ := o["transcript"].(json.String)
+			model, _ := o["model"].(json.String)
+			acct, _ := o["account"].(json.String)
+			args := make([dynamic]string, context.temp_allocator)
+			if a, aok := o["args"].(json.Array); aok do for x in a do if xs, xok := x.(json.String); xok do append(&args, string(xs))
+			if id == "" || !strings.has_prefix(project, "/") || copilot_args_check(args[:]) != "" do continue
+			append(&recs, Claude_Record{id = id, cwd = cwd, project = project, title = one_line(title, context.temp_allocator), used = i64(used), args = args[:], named = bool(named), transcript = string(transcript), model = string(model), account = string(acct), harness = .Copilot})
+		}
+	}
+	if len(recs) > 0 {
+		// sort merged history most-recent-first so restored Copilot and Claude/Codex rows interleave cleanly
+		for i := 1; i < len(recs); i += 1 {
+			key := recs[i]
+			j := i - 1
+			for j >= 0 && recs[j].used < key.used {
+				recs[j + 1] = recs[j]
+				j -= 1
+			}
+			recs[j + 1] = key
+		}
+		run(Claude_Restore_History{records = recs[:]})
+	}
 
 	// the left column: pins and hidden items by identity, sort, folds
 	if sb, is := root["sidebar"].(json.Object); is {

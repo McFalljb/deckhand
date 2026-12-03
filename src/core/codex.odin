@@ -935,6 +935,7 @@ claude_harness_missing :: proc(harness: Harness, caller: Caller) -> (r: Result, 
 	switch harness {
 	case .Codex:       return codex_missing(caller)
 	case .Agy:         return agy_missing(caller)
+	case .Copilot:     return copilot_missing(caller)
 	case .Claude, .Pi: return claude_missing(caller) // .Pi: never a Claude tab's (claude_harness_check)
 	}
 	return claude_missing(caller)
@@ -955,6 +956,12 @@ codex_paste_refusal :: proc(tab: ^Tab, text: string, drop := false) -> string {
 	switch ct.harness {
 	case .Agy:         return drop ? agy_drop_refusal(tab, text) : AGY_NO_TYPING // agy.odin
 	case .Claude, .Pi: return ""
+	case .Copilot:
+		if why := copilot_command_text(text); why != "" do return why
+		w := replica_process ? tab.live.claude_wait : claude_wait_of(tab, ct)
+		if tab.status != .Running do w = .Not_Running
+		if w == .Typing do w = .None
+		return COPILOT_WAIT_WHY[w]
 	case .Codex:
 	}
 	if !replica_process && codex_plain_version(tab.id) != "" do return CODEX_PLAIN_REFUSAL // nothing typed into a plain tab

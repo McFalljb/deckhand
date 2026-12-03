@@ -70,17 +70,19 @@ harness_install_apply :: proc(c: Harness_Install) -> Result {
 // $_pa is pi's agent folder as pi reads PI_CODING_AGENT_DIR ("~" and "~/…" expanded; script below).
 @(private = "file")
 HARNESS_GUARD_PATHS := [Harness][2]string {
-	.Pi     = {`$_pa/bin/pi`, `$HOME/.pi/agent/bin/pi`},
-	.Claude = {`$HOME/.local/bin/claude`, `$HOME/.claude/local/claude`},
-	.Codex  = {`/opt/homebrew/bin/codex`, `/usr/local/bin/codex`}, // npm's global bin is on PATH: command -v finds it
-	.Agy    = {`$HOME/.local/bin/agy`, `$HOME/.local/bin/agy`}, // Google's installer; the checklist installs no agy (#211)
+	.Pi      = {`$_pa/bin/pi`, `$HOME/.pi/agent/bin/pi`},
+	.Claude  = {`$HOME/.local/bin/claude`, `$HOME/.claude/local/claude`},
+	.Codex   = {`/opt/homebrew/bin/codex`, `/usr/local/bin/codex`}, // npm's global bin is on PATH: command -v finds it
+	.Agy     = {`$HOME/.local/bin/agy`, `$HOME/.local/bin/agy`}, // Google's installer; the checklist installs no agy (#211)
+	.Copilot = {`$HOME/.local/bin/copilot`, `/opt/homebrew/bin/copilot`},
 }
 
 HARNESS_BIN_NAMES := [Harness]string {
-	.Pi     = "pi",
-	.Claude = "claude",
-	.Codex  = "codex",
-	.Agy    = "agy",
+	.Pi      = "pi",
+	.Claude  = "claude",
+	.Codex   = "codex",
+	.Agy     = "agy",
+	.Copilot = "copilot",
 }
 
 // After the click, Enter is not the terminal's for this long: the habitual Enter (Next) must not

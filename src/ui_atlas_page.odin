@@ -946,7 +946,8 @@ atlas_open_applied_to_tab :: proc() {
 			case .Pi:     harness = "pi"
 			case .Claude: harness = "claude"
 			case .Codex:  harness = "codex"
-			case .Agy:    harness = "agy"
+			case .Agy:     harness = "agy"
+			case .Copilot: harness = "copilot"
 			}
 		}
 	}

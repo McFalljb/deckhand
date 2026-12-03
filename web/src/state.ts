@@ -172,6 +172,7 @@ export interface WebSessionRow {
   dot: string;
   claude: boolean;
   codex: boolean;
+  harness?: string;
   modified: number;
 }
 export interface WebAttention {
@@ -212,7 +213,7 @@ export interface WebFilter {
   pinned: boolean;
 }
 export interface WebNewChoice {
-  harness: "pi" | "claude" | "codex";
+  harness: "pi" | "claude" | "codex" | "agy" | "copilot";
   label: string;
   account?: string; // "" = the core's pick
 }
@@ -226,6 +227,7 @@ export interface WebNewChoices {
   chats: WebNewChoice[];
   claude_tab?: WebNewTab[]; // New Claude tab there ([] = not installed)
   codex_tab?: WebNewTab[];
+  copilot_tab?: WebNewTab[];
   note: string; // why a list is empty
   project_rows?: { project: number; rows: WebNewChoice[] }[]; // a project whose picker is not its kind's list (its last used account first)
 }
@@ -502,16 +504,32 @@ export class Store {
   }
 }
 
-// The variant name of a tab's kind union: "pi_tab", "shell_tab", "claude_tab", "editor_tab", …
+export type AgentTabKind = "pi" | "claude" | "codex" | "agy" | "copilot";
+
+// The variant name of a tab's kind union: "pi_tab", "shell_tab", "claude_tab", "agy_tab", "copilot_tab", "editor_tab", …
 export function tabKind(t: Tab): string {
   if (!t.kind || typeof t.kind !== "object") return "";
   return Object.keys(t.kind)[0] ?? "";
 }
 
+export function isClaudeFamilyTab(k: string): boolean {
+  return k === "claude_tab" || k === "agy_tab" || k === "copilot_tab";
+}
+
+export function agentTabKind(t: Tab | undefined | null): AgentTabKind | null {
+  if (!t) return null;
+  const k = tabKind(t);
+  if (k === "pi_tab") return "pi";
+  if (k === "agy_tab") return "agy";
+  if (k === "copilot_tab") return "copilot";
+  if (k === "claude_tab") return (t.kind as any)?.claude_tab?.codex ? "codex" : "claude";
+  return null;
+}
+
 // A tab whose program runs in a terminal the core can stream.
 export function isTerminalTab(t: Tab): boolean {
   const k = tabKind(t);
-  return k === "pi_tab" || k === "shell_tab" || k === "claude_tab" || !!t.has_term;
+  return k === "pi_tab" || k === "shell_tab" || isClaudeFamilyTab(k) || !!t.has_term;
 }
 
 export function sessionTitle(store: Store, s: OpenSession): string {

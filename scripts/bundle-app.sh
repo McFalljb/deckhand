@@ -124,8 +124,9 @@ if [ -f build/deckhand-cli ] && [ -d build/claude-code ]; then
   # across the update) run …/MacOS/pi-desk-cli by its absolute path (PI_DESK_CLI, a read-only
   # tab's guard hook). Kept until 0.2.0 at least (docs/DEVELOPING.md, "The rename").
   ln -sfn deckhand-cli "$C/MacOS/pi-desk-cli"
-  rm -rf "$C/Resources/claude-code"
+  rm -rf "$C/Resources/claude-code" "$C/Resources/copilot"
   cp -R build/claude-code "$C/Resources/claude-code"
+  [ -d build/copilot ] && cp -R build/copilot "$C/Resources/copilot"
 fi
 # Deckhand Core.app (docs/plans/background-core.md §7.1, §10.3 M4-A): the session holder as its
 # main executable, the CLI and the integrations, identifier dev.deckhand.core, which holder_install
@@ -149,6 +150,7 @@ if [ -f build/deckhand-core ]; then
   [ -f build/deckhand-core-serve ] && cp build/deckhand-core-serve "$N/Contents/MacOS/deckhand-core-serve"
   [ -d build/pi ] && cp -R build/pi "$N/Contents/Resources/integrations/pi"
   [ -d build/claude-code ] && cp -R build/claude-code "$N/Contents/Resources/integrations/claude-code"
+  [ -d build/copilot ] && cp -R build/copilot "$N/Contents/Resources/integrations/copilot"
   # inside out: the CLI, then the bundle (which signs its main executable, deckhand-core)
   [ -f "$N/Contents/MacOS/deckhand" ] && sign_code --identifier dev.deckhand.cli "$N/Contents/MacOS/deckhand"
   [ -f "$N/Contents/MacOS/deckhand-mod-host" ] && sign_code --identifier dev.deckhand.mod-host "$N/Contents/MacOS/deckhand-mod-host"

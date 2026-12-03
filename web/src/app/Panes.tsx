@@ -3,7 +3,7 @@
 // and file tabs have their own views; browser and app tabs say they are at the Mac only.
 
 import { useRef } from "preact/hooks";
-import { isTerminalTab, tabKind, type LayoutNode, type OpenSession, type Panes, type Tab } from "../state.ts";
+import { agentTabKind, isClaudeFamilyTab, isTerminalTab, tabKind, type AgentTabKind, type LayoutNode, type OpenSession, type Panes, type Tab } from "../state.ts";
 import { stripView } from "../status.ts";
 import { keysLabel, menuAt, useApp, wished, type App, type MenuItem } from "./ctx.ts";
 import { HarnessIcon, Icon, StatusMark } from "./icons.tsx";
@@ -30,11 +30,10 @@ const KIND_WORDS: Record<string, string> = {
   changes_tab: "a Changes",
 };
 
-export function tabHarness(t: Tab): "pi" | "claude" | "codex" | "shell" | "" {
-  const k = tabKind(t);
-  if (k === "pi_tab") return "pi";
-  if (k === "claude_tab") return t.kind?.claude_tab?.codex ? "codex" : "claude";
-  if (k === "shell_tab") return "shell";
+export function tabHarness(t: Tab): AgentTabKind | "shell" | "" {
+  const a = agentTabKind(t);
+  if (a) return a;
+  if (tabKind(t) === "shell_tab") return "shell";
   return "";
 }
 
@@ -236,8 +235,8 @@ export function newTabItems(app: App, s: OpenSession, paneId?: number): MenuItem
   const items: MenuItem[] = [
     { label: "Shell", keys: keysLabel({ k: "t", alt: true }), run: () => app.run({ type: "new_shell_tab", session: s.id, ...pane }) },
   ];
-  // Claude Code and Codex while they are there, once per account while there are several (harness.ts)
-  for (const c of [...newTabChoices(app.store, s.machine, { session: s.id }, false, "Claude Code"), ...newTabChoices(app.store, s.machine, { session: s.id }, true, "Codex")]) items.push({ label: c.label, run: () => app.run(c.cmd) });
+  // Claude Code, Codex, and Copilot while they are there, once per account while there are several (harness.ts)
+  for (const c of [...newTabChoices(app.store, s.machine, { session: s.id }, "claude", "Claude Code"), ...newTabChoices(app.store, s.machine, { session: s.id }, "codex", "Codex"), ...newTabChoices(app.store, s.machine, { session: s.id }, "copilot", "Copilot")]) items.push({ label: c.label, run: () => app.run(c.cmd) });
   if (!s.machine) items.push({ label: "Changes", run: () => app.run({ type: "changes_open", session: s.id }) });
   return items;
 }
@@ -255,7 +254,7 @@ function tabItems(app: App, s: OpenSession, t: Tab, paneId: number, only: boolea
     items.push({ sep: true });
   }
   if (k === "pi_tab") items.push({ label: "Restart pi", run: () => app.run({ type: "pi_restart", tab_id: t.id }) });
-  if (k === "claude_tab") items.push({ label: "Restart", run: () => app.run({ type: "claude_restart", tab_id: t.id }) });
+  if (isClaudeFamilyTab(k)) items.push({ label: "Restart", run: () => app.run({ type: "claude_restart", tab_id: t.id }) });
   if (t.unseen) items.push({ label: "Mark as read", run: () => app.run({ type: "set_unread", tab_id: t.id, unread: false }) });
   else items.push({ label: "Mark as unread", run: () => app.run({ type: "set_unread", tab_id: t.id, unread: true }) });
   items.push({ sep: true });

@@ -4,7 +4,7 @@
 // (src/core/web_view.odin), so they match the window's exactly.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { OpenSession, Store, WebProjectRow, WebSessionRow } from "../state.ts";
+import { agentTabKind, type AgentTabKind, type OpenSession, type Store, type WebProjectRow, type WebSessionRow } from "../state.ts";
 import { sessionView, tabView, type Dot } from "../status.ts";
 import { ago, keysLabel, menuAt, useApp, type App, type MenuItem, shownSession, wished } from "./ctx.ts";
 import { narrowTree, ownFilter } from "./treefilter.ts";
@@ -27,10 +27,9 @@ const SORTS = [
   ["attention", "Needs attention", "Sessions by attention"],
 ] as const;
 
-export function openHarness(store: Store, s: OpenSession): "pi" | "claude" | "codex" {
+export function openHarness(store: Store, s: OpenSession): AgentTabKind {
   if (s.agent !== "claude") return "pi";
-  const t = store.tabs(s.id)[0];
-  return t?.kind?.claude_tab?.codex ? "codex" : "claude";
+  return agentTabKind(store.tabs(s.id)[0]) ?? "claude";
 }
 
 export function Sidebar({ width, onResize, forceSessions }: { width: number; onResize: (w: number, done: boolean) => void; forceSessions?: boolean }) {
@@ -545,8 +544,8 @@ export function newSession(app: App, projectId: number, e?: { clientX: number; c
 
 // New Claude tab / New Codex tab rows for a session or project on machine: once per account while
 // there are several, none while that harness is not there (harness.ts).
-export function tabItems(app: App, machine: number, target: { session: number } | { project_id: number }, claudeLabel: string, codexLabel: string): MenuItem[] {
-  return [...newTabChoices(app.store, machine, target, false, claudeLabel), ...newTabChoices(app.store, machine, target, true, codexLabel)].map((c) => ({ label: c.label, run: () => app.run(c.cmd) }));
+export function tabItems(app: App, machine: number, target: { session: number } | { project_id: number }, claudeLabel: string, codexLabel: string, copilotLabel = "New Copilot tab"): MenuItem[] {
+  return [...newTabChoices(app.store, machine, target, "claude", claudeLabel), ...newTabChoices(app.store, machine, target, "codex", codexLabel), ...newTabChoices(app.store, machine, target, "copilot", copilotLabel)].map((c) => ({ label: c.label, run: () => app.run(c.cmd) }));
 }
 
 
@@ -583,7 +582,7 @@ function SessionRow({ r, projectId, chat, depth }: { r: WebSessionRow; projectId
   const current = (!!open && open.id === shownSession(app)) || opening.has(r.id);
   const when = dot === "waiting" ? "Waiting for you" : r.hidden ? "hidden" : ago(r.modified) || "new";
   const marked = !!open || dot !== "none";
-  const harness = r.codex ? "codex" : r.claude ? "claude" : "pi";
+  const harness: AgentTabKind = r.harness === "copilot" || r.harness === "agy" || r.harness === "codex" || r.harness === "claude" || r.harness === "pi" ? r.harness : r.codex ? "codex" : r.claude ? "claude" : "pi";
   return (
     <div
       class={"row session-row" + (current ? " current" : "") + (r.hidden ? " dim" : "")}

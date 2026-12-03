@@ -62,6 +62,7 @@ Session :: struct {
 	found:    bool, // Claude: a transcript found on disk, not in Deckhand's history
 	gone:     bool, // Claude: Deckhand's history entry whose transcript is gone (greyed)
 	codex:    bool, // with claude: a Codex conversation (codex.odin), its row's icon and words
+	harness:  Harness, // the row's harness (.Pi = use claude/codex booleans for older wire data)
 }
 
 @(private = "file")

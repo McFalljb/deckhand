@@ -1,0 +1,6 @@
+{
+  "name": "deckhand",
+  "version": "1.0.0",
+  "description": "Deckhand integration hooks for GitHub Copilot CLI",
+  "hooks": "hooks/hooks.json"
+}

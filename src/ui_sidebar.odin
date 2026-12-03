@@ -326,6 +326,10 @@ menu_items :: proc() -> []core.Menu_Item {
 			core.claude_account_items(&items, "New Antigravity tab", core.New_Claude_Tab{project_id = p.id, harness = .Agy})
 			append(&items, core.Menu_Item{label = "New Antigravity tab with flags…", cmd = core.New_Claude_Tab{project_id = p.id, harness = .Agy}, flags = true})
 		}
+		if p.group == .Projects && core.copilot_offered(p.id) { // copilot.odin
+			append(&items, core.Menu_Item{label = "New Copilot tab", cmd = core.New_Claude_Tab{project_id = p.id, harness = .Copilot}})
+			append(&items, core.Menu_Item{label = "New Copilot tab with flags…", cmd = core.New_Claude_Tab{project_id = p.id, harness = .Copilot}, flags = true})
+		}
 		if core.folder_of(.Jobs) != "" do append(&items, core.Menu_Item{label = "New job for this project…", cmd = core.Job_Sheet{open = true, for_project = core.path_tilde(p.cwd)}})
 		append(&items, core.Menu_Item{label = "Rename…", rename = true})
 		sep(&items)
@@ -361,6 +365,7 @@ menu_items :: proc() -> []core.Menu_Item {
 		if id := core.open_session_any(t.pi_session_id); id != 0 && core.claude_installed() do core.claude_account_items(&items, "New Claude tab here", core.New_Claude_Tab{session = id, harness = .Claude}) // claude.odin
 		if id := core.open_session_any(t.pi_session_id); id != 0 && core.codex_offered(id) do core.claude_account_items(&items, "New Codex tab here", core.New_Claude_Tab{session = id, harness = .Codex}) // codex.odin
 		if id := core.open_session_any(t.pi_session_id); id != 0 && core.agy_offered(id) do core.claude_account_items(&items, "New Antigravity tab here", core.New_Claude_Tab{session = id, harness = .Agy}) // agy.odin
+		if id := core.open_session_any(t.pi_session_id); id != 0 && core.copilot_offered(id) do append(&items, core.Menu_Item{label = "New Copilot tab here", cmd = core.New_Claude_Tab{session = id, harness = .Copilot}}) // copilot.odin
 		if r, _ := core.claude_record(t.pi_session_id); r != nil do append(&items, core.Menu_Item{label = "Rename…", rename = true}) // a Claude session's row: Deckhand's own title
 		else if core.pi_rename_offered(t.pi_session_id) do append(&items, core.Menu_Item{label = "Rename…", rename = true}) // a pi session open here: its running pi names it (pi_rename.odin)
 		handoff_items(&items, t.project_id) // New session on <machine> in <project> (ui_handoff.odin)
@@ -389,7 +394,7 @@ menu_items :: proc() -> []core.Menu_Item {
 			append(&items, core.Menu_Item{label = "Close session", cmd = core.Close_Session{session = id}})
 		}
 	case Menu_New:
-		for id in ([]string{"new_shell_tab", "new_claude_tab", "new_claude_tab_flags", "new_codex_tab_flags", "new_agy_tab_flags", "new_browser_tab", "new_app_tab", "new_chat", "new_session", "new_session_flags"}) {
+		for id in ([]string{"new_shell_tab", "new_claude_tab", "new_claude_tab_flags", "new_codex_tab_flags", "new_agy_tab_flags", "new_copilot_tab", "new_copilot_tab_flags", "new_browser_tab", "new_app_tab", "new_chat", "new_session", "new_session_flags"}) {
 			if t.pane != 0 && (id == "new_chat" || id == "new_session" || id == "new_session_flags") do continue // a pane's "+": tabs only
 			a := action_by_id(id)
 			if a == nil || !action_ok(id) do continue

@@ -238,7 +238,7 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 		schema_write_enum_vals(b, f.names)
 	case "harness_ct":
 		schema_prop_begin(b, n_props, f.key)
-		strings.write_string(b, `{"type":"string","enum":["claude","codex","agy"],"default":"claude"}`)
+		strings.write_string(b, `{"type":"string","enum":["claude","codex","agy","copilot"],"default":"claude"}`)
 	case "harness_key":
 		append(required, f.key)
 		schema_prop_begin(b, n_props, f.key)

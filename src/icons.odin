@@ -253,6 +253,11 @@ draw_icon :: proc(ic: core.Icon, x, y, w, h: f32, col: core.Rgba, param: u8 = 0)
 		stroke_line(P(ox, s, 3), P(oy, s, 12.5), P(ox, s, 8), P(oy, s, 3), sw, col, true)
 		stroke_line(P(ox, s, 8), P(oy, s, 3), P(ox, s, 13), P(oy, s, 12.5), sw, col, true)
 		stroke_line(P(ox, s, 6), P(oy, s, 13.5), P(ox, s, 10), P(oy, s, 13.5), sw, col, true)
+	case .Harness_Copilot:
+		// twin-lens visor: rounded brow bar and two lenses
+		stroke_line(P(ox, s, 3), P(oy, s, 5.5), P(ox, s, 13), P(oy, s, 5.5), sw, col, true)
+		stroke_ring(X(ox, s, sw, 5.5), X(oy, s, sw, 9.5), 2.2 * s, sw, col)
+		stroke_ring(X(ox, s, sw, 10.5), X(oy, s, sw, 9.5), 2.2 * s, sw, col)
 	case .Harness_Claude:
 		// an asterisk: three strokes through the middle
 		cx, cy, r := P(ox, s, 8), P(oy, s, 8), 5.5 * s

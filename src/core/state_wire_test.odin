@@ -370,6 +370,12 @@ state_wire_completeness :: proc(t: ^testing.T) {
 		os.nodes[0].parent = -1
 		os.root = 1
 	}
+	// copilot_history is sent in its own grow-only array after claude_history (state_wire.odin):
+	// keep non-Copilot records before Copilot ones so completeness covers both arrays without reordering
+	if len(s.claude_history) >= 2 {
+		s.claude_history[0].harness = .Codex
+		s.claude_history[1].harness = .Copilot
+	}
 	text := state_full_json(&s)
 	r := replica_of(t, text)
 	testing.expect(t, state_full_json(&r) == text, "encode -> decode -> encode is the same (every field set)")

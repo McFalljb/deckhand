@@ -67,6 +67,12 @@ claude_status_heard :: proc(tab_id: u64) {
 	}
 }
 
+// Whether a hook has reported in this run of tab_id (claude.session / claude.turn).
+claude_status_has_heard :: proc(tab_id: u64) -> bool {
+	r, has := status_rt[tab_id]
+	return has && r.start == claude_wait_run(tab_id) && r.heard
+}
+
 @(private = "file")
 status_rt: map[u64]Status_Rt
 @(private = "file")
@@ -175,6 +181,12 @@ claude_hooks_silent :: proc(tab: ^Tab, now := time.Tick{}) -> bool {
 	if !is do return false
 	switch ct.harness {
 	case .Agy: return false // no hooks (agy.odin)
+	case .Copilot:
+		if tab.status != .Running do return false
+		r, has := status_rt[tab.id]
+		if !has || r.start != claude_wait_run(tab.id) || r.heard || r.up == {} do return false
+		now := now == {} ? time.tick_now() : now
+		return time.tick_diff(r.up, now) >= CLAUDE_HOOKS_GRACE
 	case .Codex:
 		if codex_plain_version(tab.id) != "" do return false // started without hooks (codex.odin): its bar says so
 		if tab.status != .Running do return false
@@ -275,6 +287,10 @@ claude_status_message :: proc(tab: ^Tab, now := time.Tick{}) -> string {
 		if claude_hooks_silent(tab, now) do return CODEX_HOOKS_SILENT
 		return "" // a Codex too old to start at all never starts (codex_start)
 	case .Agy: return "" // no hooks, no bars (agy.odin)
+	case .Copilot:
+		if rt_of(tab.id).dismissed do return ""
+		if claude_hooks_silent(tab, now) do return COPILOT_HOOKS_SILENT
+		return ""
 	case .Claude, .Pi: // Claude Code's bars, below
 	}
 	old := old_version(tab)
@@ -303,7 +319,7 @@ claude_status_dismiss :: proc(tab: ^Tab, now := time.Tick{}) {
 	}
 	if ct, is := tab.kind.(Claude_Tab); is {
 		switch ct.harness {
-		case .Codex, .Agy:
+		case .Codex, .Agy, .Copilot:
 			rt_of(tab.id).dismissed = true // its bars, for this run
 			return
 		case .Claude, .Pi: // below

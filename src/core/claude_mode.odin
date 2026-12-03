@@ -144,6 +144,11 @@ claude_mode_of_args :: proc(h: Harness, args: []string) -> string {
 		case 1: return CODEX_MODE_APPROVES
 		}
 		return ""
+	case .Copilot:
+		for a in args {
+			if a == "--allow-all" || a == "--yolo" do return "bypassPermissions"
+		}
+		return ""
 	case .Claude, .Pi: // Claude Code's flags, below
 	}
 	mode := ""

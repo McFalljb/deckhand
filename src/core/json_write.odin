@@ -316,6 +316,7 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 		switch (^Harness)(data)^ {
 		case .Codex:       kv_str(w, f.key, "codex")
 		case .Agy:         kv_str(w, f.key, "agy")
+		case .Copilot:     kv_str(w, f.key, "copilot")
 		case .Claude, .Pi:
 		}
 	case "images": write_prompt_images(w.b, (^[]Prompt_Image)(data)^)
@@ -486,6 +487,7 @@ write_command_hook :: proc(w: ^Jw, cmd: Command, mode: Cmd_Mode) -> bool {
 		switch c.harness {
 		case .Codex:       kv_str(w, "harness", "codex")
 		case .Agy:         kv_str(w, "harness", "agy")
+		case .Copilot:     kv_str(w, "harness", "copilot")
 		case .Claude, .Pi:
 		}
 		if c.account != "" do kv_str(w, "account", c.account)

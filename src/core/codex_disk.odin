@@ -79,7 +79,7 @@ disk_homes :: proc(h: Harness) -> []Disk_Home {
 	switch h {
 	case .Codex:
 		for a in claude_accounts(harness = .Codex) do if root := codex_sessions_dir(a.dir); root != "" do append(&out, Disk_Home{account = a.dir, root = root})
-	case .Pi, .Claude, .Agy:
+	case .Pi, .Claude, .Agy, .Copilot:
 	}
 	return out[:]
 }
@@ -91,7 +91,7 @@ disk_files :: proc(h: Harness, homes: []Disk_Home) -> []Disk_File {
 	switch h {
 	case .Codex:
 		return codex_disk_files(homes)
-	case .Pi, .Claude, .Agy:
+	case .Pi, .Claude, .Agy, .Copilot:
 		return nil
 	}
 	return nil
@@ -103,7 +103,7 @@ disk_first_line :: proc(h: Harness, path: string) -> (cwd, source: string, skip,
 	switch h {
 	case .Codex:
 		return codex_first_line(path)
-	case .Pi, .Claude, .Agy:
+	case .Pi, .Claude, .Agy, .Copilot:
 		return "", "", true, false
 	}
 	return "", "", true, false

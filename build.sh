@@ -270,8 +270,9 @@ fi
 build_claude() {
   odin build tools/deckhand-cli -out:build/deckhand-cli $OPT -minimum-os-version:$MACOS_MIN
   odin build tools/deckhand-mod-host -out:build/deckhand-mod-host $OPT -minimum-os-version:$MACOS_MIN
-  rm -rf build/claude-code
+  rm -rf build/claude-code build/copilot
   cp -R integrations/claude-code build/claude-code
+  cp -R integrations/copilot build/copilot
   build_pi
 }
 # pi tabs (src/core/pi_integration.odin, docs/HARNESSES.md): Deckhand's pi integration, loaded per tab

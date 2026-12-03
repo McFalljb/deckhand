@@ -2,7 +2,7 @@
 // messages, hooks silent, an old version, Codex signed out, the hot-reload bars), as the core wrote
 // them (the "webbars" section: src/core/tab_bars.odin, web_bars_json). Text only, with the
 // actions a browser may take: a command, copying text, or its Settings screen.
-import { tabKind, type Store, type Tab } from "../state.ts";
+import { agentTabKind, type Store, type Tab } from "../state.ts";
 
 export interface WebBarAction {
   label: string;
@@ -20,10 +20,7 @@ export interface WebBar {
 }
 
 export function tabHarnessKey(t: Tab): string {
-  const k = tabKind(t);
-  if (k === "pi_tab") return "pi";
-  if (k === "claude_tab") return (t.kind as any).claude_tab?.codex ? "codex" : "claude";
-  return "";
+  return agentTabKind(t) ?? "";
 }
 
 // Which action is the bar's primary button: the last command (Restart, Reload; else Later), as the

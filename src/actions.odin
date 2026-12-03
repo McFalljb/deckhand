@@ -101,6 +101,9 @@ ACTIONS := [?]Action {
 	{id = "codex_default_flags", title = proc() -> string {return "Default Codex flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Codex, flags = state.settings.harness_flags[.Codex]}, true
 	}, ui = proc() {settings_page_flags_edit(.Codex)}, detail = proc() -> string {return flags_default_hint(.Codex)}},
+	{id = "copilot_default_flags", title = proc() -> string {return "Default Copilot flags…"}, make = proc() -> (core.Command, bool) {
+		return core.Set_Harness_Flags{harness = .Copilot, flags = state.settings.harness_flags[.Copilot]}, true
+	}, ui = proc() {settings_page_flags_edit(.Copilot)}, detail = proc() -> string {return flags_default_hint(.Copilot)}},
 	{id = "pi_default_flags", title = proc() -> string {return "Default pi flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Pi, flags = state.settings.harness_flags[.Pi]}, true
 	}, ui = proc() {settings_page_flags_edit(.Pi)}, detail = proc() -> string {return flags_default_hint(.Pi)}},
@@ -158,6 +161,12 @@ ACTIONS := [?]Action {
 		if cs == nil || cs.home || cs.missing || !core.agy_offered(cs.id) do return nil, false
 		return core.New_Claude_Tab{session = cs.id, harness = .Agy}, true
 	}},
+	// Copilot (copilot.odin): copilot in the session on screen's folder, this Mac's only
+	{id = "new_copilot_tab", label = "New Copilot tab", title = proc() -> string {return core.copilot_label("New Copilot tab")}, make = proc() -> (core.Command, bool) {
+		cs := core.cur()
+		if cs == nil || cs.home || cs.missing || !core.copilot_offered(cs.id) do return nil, false
+		return core.New_Claude_Tab{session = cs.id, harness = .Copilot}, true
+	}},
 	// the same starts with the user's flags first (ui_flags.odin): the palette asks for them
 	{id = "new_claude_tab_flags", label = "New Claude tab with flags…", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
@@ -174,6 +183,11 @@ ACTIONS := [?]Action {
 		if cs == nil || cs.home || cs.missing || !core.agy_offered(cs.id) do return nil, false
 		return core.New_Claude_Tab{session = cs.id, harness = .Agy}, true
 	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Agy})}},
+	{id = "new_copilot_tab_flags", label = "New Copilot tab with flags…", make = proc() -> (core.Command, bool) {
+		cs := core.cur()
+		if cs == nil || cs.home || cs.missing || !core.copilot_offered(cs.id) do return nil, false
+		return core.New_Claude_Tab{session = cs.id, harness = .Copilot}, true
+	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Copilot})}},
 	{id = "new_session_flags", label = "New session with flags…", make = proc() -> (core.Command, bool) {
 		if core.find_project(state.selected_project) == nil || !flags_picker_any(state.selected_project) do return nil, false
 		return core.New_Chat{project_id = state.selected_project}, true

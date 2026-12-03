@@ -17,6 +17,7 @@ harness_short :: proc(h: Harness) -> string {
 	switch h {
 	case .Codex:       return "Codex"
 	case .Agy:         return "Antigravity"
+	case .Copilot:     return "Copilot"
 	case .Claude, .Pi:
 	}
 	return "Claude"
@@ -27,6 +28,7 @@ harness_title :: proc(h: Harness) -> string {
 	switch h {
 	case .Codex:       return "Codex"
 	case .Agy:         return "Antigravity"
+	case .Copilot:     return "Copilot"
 	case .Claude, .Pi:
 	}
 	return "Claude Code"
@@ -37,6 +39,7 @@ harness_word :: proc(h: Harness) -> string {
 	switch h {
 	case .Codex:       return "codex"
 	case .Agy:         return "agy"
+	case .Copilot:     return "copilot"
 	case .Claude, .Pi:
 	}
 	return "claude"
@@ -47,6 +50,7 @@ harness_tab_args_check :: proc(h: Harness, args: []string) -> string {
 	switch h {
 	case .Codex:       return codex_args_check(args)
 	case .Agy:         return agy_args_check(args)
+	case .Copilot:     return copilot_args_check(args)
 	case .Claude, .Pi:
 	}
 	return claude_args_check(args)
@@ -57,6 +61,7 @@ harness_tab_id_ok :: proc(h: Harness, id: string) -> bool {
 	switch h {
 	case .Codex:       return codex_id_ok(id)
 	case .Agy:         return agy_id_ok(id)
+	case .Copilot:     return copilot_id_ok(id)
 	case .Claude, .Pi:
 	}
 	return claude_id_ok(id)
@@ -67,6 +72,7 @@ harness_tab_defaults :: proc(h: Harness, args: []string) -> []string {
 	switch h {
 	case .Codex:       return codex_with_defaults(args)
 	case .Agy:         return agy_with_defaults(args)
+	case .Copilot:     return copilot_with_defaults(args)
 	case .Claude, .Pi:
 	}
 	return claude_with_defaults(args)
@@ -77,6 +83,7 @@ harness_tab_installed :: proc(h: Harness) -> bool {
 	switch h {
 	case .Codex:       return codex_installed()
 	case .Agy:         return agy_installed()
+	case .Copilot:     return copilot_installed()
 	case .Claude, .Pi:
 	}
 	return claude_installed()
@@ -87,6 +94,7 @@ harness_tab_missing :: proc(h: Harness, caller: Caller) -> (r: Result, missing: 
 	switch h {
 	case .Codex:       return codex_missing(caller)
 	case .Agy:         return agy_missing(caller)
+	case .Copilot:     return copilot_missing(caller)
 	case .Claude, .Pi:
 	}
 	return claude_missing(caller)
@@ -97,6 +105,7 @@ harness_tab_label :: proc(h: Harness, label: string) -> string {
 	switch h {
 	case .Codex:       return codex_label(label)
 	case .Agy:         return agy_label(label)
+	case .Copilot:     return copilot_label(label)
 	case .Claude, .Pi:
 	}
 	return claude_label(label)
@@ -107,6 +116,7 @@ harness_tab_command_text :: proc(h: Harness, text: string) -> string {
 	switch h {
 	case .Codex:       return codex_command_text(text)
 	case .Agy:         return AGY_NO_TYPING
+	case .Copilot:     return copilot_command_text(text)
 	case .Claude, .Pi:
 	}
 	return claude_command_text(text)
@@ -117,6 +127,7 @@ harness_tab_missing_text :: proc(h: Harness) -> string {
 	switch h {
 	case .Codex:       return CODEX_MISSING
 	case .Agy:         return AGY_MISSING
+	case .Copilot:     return COPILOT_MISSING
 	case .Claude, .Pi:
 	}
 	return CLAUDE_MISSING
@@ -127,6 +138,7 @@ harness_tab_wait_why :: proc(h: Harness, w: Claude_Wait) -> string {
 	switch h {
 	case .Codex:       return CODEX_WAIT_WHY[w]
 	case .Agy:         return AGY_NO_TYPING
+	case .Copilot:     return COPILOT_WAIT_WHY[w]
 	case .Claude, .Pi:
 	}
 	return CLAUDE_WAIT_WHY[w]
@@ -137,6 +149,7 @@ harness_tab_missing_hint :: proc(h: Harness) -> string {
 	switch h {
 	case .Codex:       return CODEX_MISSING_HINT
 	case .Agy:         return AGY_MISSING_HINT
+	case .Copilot:     return COPILOT_MISSING_HINT
 	case .Claude, .Pi:
 	}
 	return CLAUDE_MISSING_HINT
@@ -148,6 +161,7 @@ claude_harness_json :: proc(b: ^strings.Builder, h: Harness) {
 	switch h {
 	case .Codex:       strings.write_string(b, `,"harness":"codex"`)
 	case .Agy:         strings.write_string(b, `,"harness":"agy"`)
+	case .Copilot:     strings.write_string(b, `,"harness":"copilot"`)
 	case .Claude, .Pi:
 	}
 }
@@ -161,6 +175,7 @@ claude_account_noun :: proc(h: Harness) -> string {
 	switch h {
 	case .Codex:       return "Codex home"
 	case .Agy:         return "Antigravity profile"
+	case .Copilot:     return "Copilot home"
 	case .Claude, .Pi:
 	}
 	return "Claude Code config folder"
@@ -172,6 +187,7 @@ harness_untitled :: proc(h: Harness) -> string {
 	switch h {
 	case .Codex:       return "Untitled Codex session"
 	case .Agy:         return "Untitled Antigravity session"
+	case .Copilot:     return "Untitled Copilot session"
 	case .Claude, .Pi:
 	}
 	return "Untitled Claude session"
@@ -182,6 +198,7 @@ harness_tab_installed_now :: proc(h: Harness) -> bool {
 	switch h {
 	case .Codex:       return codex_installed_now()
 	case .Agy:         return agy_installed_now()
+	case .Copilot:     return copilot_installed_now()
 	case .Claude, .Pi:
 	}
 	return claude_installed_now()

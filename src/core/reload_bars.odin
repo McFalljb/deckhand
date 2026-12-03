@@ -102,8 +102,8 @@ reload_message :: proc(restart: bool) -> (msg: string, can: bool) {
 claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Reload_Counts) {
 	want := claude_kind_harness(harness)
 	switch want {
-	case .Codex:       if update do return // no update bar
-	case .Agy, .Copilot: return // no settings bar yet
+	case .Codex, .Copilot: if update do return // no update bar
+	case .Agy:             return // no settings bar yet
 	case .Claude, .Pi:
 	}
 	for &s in state.open_sessions {
@@ -137,7 +137,12 @@ claude_bar_shows :: proc(update: bool, harness := Harness.Claude) -> bool {
 		if update || info.dismissed do return false
 		n := claude_reload_counts(false, .Codex)
 		return n.idle + n.busy + n.no_bridge + n.queued + n.reloading > 0 || info.from_save
-	case .Agy, .Copilot: return false // no settings bar yet
+	case .Copilot:
+		info := state.reload.copilot
+		if update || info.dismissed do return false
+		n := claude_reload_counts(false, .Copilot)
+		return n.idle + n.busy + n.no_bridge + n.queued + n.reloading > 0 || info.from_save
+	case .Agy: return false // no settings bar yet
 	case .Claude, .Pi: // Claude Code's bars, below
 	}
 	info := state.reload.claude
@@ -168,8 +173,9 @@ claude_reload_silent_tab :: proc(update: bool) -> (tab: ^Tab, why: string) {
 // The bar's text, and whether its Restart button shows.
 claude_reload_message :: proc(update: bool, harness := Harness.Claude) -> (msg: string, can: bool) {
 	switch harness {
-	case .Codex:       return codex_reload_message()
-	case .Agy, .Copilot: return "", false
+	case .Codex:   return codex_reload_message()
+	case .Copilot: return copilot_reload_message()
+	case .Agy:     return "", false
 	case .Claude, .Pi: // Claude Code's, below
 	}
 	n := claude_reload_counts(update)
@@ -219,4 +225,27 @@ codex_reload_message :: proc() -> (msg: string, can: bool) {
 		return fmt.tprintf("%s — %d Codex %s %s no conversation yet: new settings apply when you restart %s", head, n.no_bridge, tabs_word(n.no_bridge), one ? "has" : "have", one ? "it" : "them"), false
 	}
 	return fmt.tprintf("%s — new Codex tabs use it", head), false
+}
+
+// The Copilot bar's text (changed Copilot files a running Copilot reads only at start), and whether
+// its Restart button shows.
+copilot_reload_message :: proc() -> (msg: string, can: bool) {
+	n := claude_reload_counts(false, .Copilot)
+	head := "Copilot settings changed"
+	switch {
+	case n.idle > 0:
+		msg = fmt.tprintf("%s — Restart %d idle Copilot %s", head, n.idle, tabs_word(n.idle))
+		if n.busy > 0 do msg = fmt.tprintf("%s · %d busy when idle", msg, n.busy)
+		return msg, true
+	case n.busy > 0:
+		return fmt.tprintf("%s — %d busy Copilot %s restart when idle", head, n.busy, tabs_word(n.busy)), true
+	case n.queued > 0:
+		return fmt.tprintf("Restarting Copilot — %d %s wait until idle", n.queued, tabs_word(n.queued)), false
+	case n.reloading > 0:
+		return fmt.tprintf("Restarting %d Copilot %s…", n.reloading, tabs_word(n.reloading)), false
+	case n.no_bridge > 0:
+		one := n.no_bridge == 1
+		return fmt.tprintf("%s — %d Copilot %s %s no conversation yet: new settings apply when you restart %s", head, n.no_bridge, tabs_word(n.no_bridge), one ? "has" : "have", one ? "it" : "them"), false
+	}
+	return fmt.tprintf("%s — new Copilot tabs use it", head), false
 }

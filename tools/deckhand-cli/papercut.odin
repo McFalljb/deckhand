@@ -117,8 +117,8 @@ parse_review_cli :: proc(args: []string) -> (name, cmd, err: string) {
 		}
 		if s, ok := f.vals["harness"]; ok {
 			h := strings.trim_space(s)
-			if h != "claude" && h != "pi" && h != "codex" && h != "agy" {
-				return name, "", "--harness must be claude, pi, codex, or agy"
+			if h != "claude" && h != "pi" && h != "codex" && h != "agy" && h != "copilot" {
+				return name, "", "--harness must be claude, pi, codex, agy, or copilot"
 			}
 			jw_str(&w, "harness", h)
 		}
@@ -141,8 +141,8 @@ parse_review_cli :: proc(args: []string) -> (name, cmd, err: string) {
 		}
 		if s, ok := f.vals["harness"]; ok {
 			h := strings.trim_space(s)
-			if h != "claude" && h != "pi" && h != "codex" && h != "agy" {
-				return name, "", "--harness must be claude, pi, codex, or agy"
+			if h != "claude" && h != "pi" && h != "codex" && h != "agy" && h != "copilot" {
+				return name, "", "--harness must be claude, pi, codex, agy, or copilot"
 			}
 			jw_str(&w, "harness", h)
 		}

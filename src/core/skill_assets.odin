@@ -908,8 +908,16 @@ skills_find_project_export_dir :: proc(
 	return ""
 }
 
+@(private = "file")
+skills_copilot_plugin_ready :: proc(plugin_dir: string) -> bool {
+	if plugin_dir == "" || !os.is_dir(plugin_dir) || memory_is_symlink_path(plugin_dir) do return false
+	manifest := fmt.tprintf("%s/plugin.json", strings.trim_right(plugin_dir, "/"))
+	if !os.is_file(manifest) || memory_is_symlink_path(manifest) do return false
+	return skills_dir_has_exported_skills(fmt.tprintf("%s/skills", strings.trim_right(plugin_dir, "/")))
+}
+
 // Returns the deterministic harness-skills directories to pass at launch time for a
-// given harness ("pi" | "claude" | "codex") and working directory `cwd`.
+// given harness ("pi" | "claude" | "codex" | "copilot") and working directory `cwd`.
 skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := context.temp_allocator) -> (dirs: []string) {
 	h := scope_normalize_harness(harness)
 	if h == "" do return nil
@@ -941,6 +949,14 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 		gdir := fmt.tprintf("%s/codex", real_exp)
 		if skills_dir_has_exported_skills(gdir) {
 			append(&out, strings.clone(gdir, allocator))
+		}
+	case "copilot":
+		gdir := fmt.tprintf("%s/copilot-plugin", real_exp)
+		if skills_copilot_plugin_ready(gdir) {
+			append(&out, strings.clone(gdir, allocator))
+		}
+		if pdir := skills_find_project_export_dir(fmt.tprintf("%s/copilot-projects", real_exp), cwd, skills_copilot_plugin_ready, allocator); pdir != "" {
+			append(&out, pdir)
 		}
 	}
 	return out[:]

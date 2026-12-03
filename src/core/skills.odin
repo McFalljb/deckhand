@@ -1351,6 +1351,8 @@ skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: str
 
 CLAUDE_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\",\"description\":\"Deckhand-managed shared skills\",\"version\":\"1.0.0\"}\n"
 CLAUDE_PROJECT_PLUGIN_JSON :: "{\"name\":\"deckhand-project-skills\",\"description\":\"Deckhand project-scoped skills\",\"version\":\"1.0.0\"}\n"
+COPILOT_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\",\"description\":\"Deckhand-managed shared skills\",\"version\":\"1.0.0\",\"skills\":\"skills/\"}\n"
+COPILOT_PROJECT_PLUGIN_JSON :: "{\"name\":\"deckhand-project-skills\",\"description\":\"Deckhand project-scoped skills\",\"version\":\"1.0.0\",\"skills\":\"skills/\"}\n"
 AGY_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\"}\n"
 AGY_GLOBAL_HOOKS_JSON :: `{"deckhand-memory":{"SessionStart":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-session-start; fi","timeout":10}],"PostToolUse":[{"matcher":"read_file|view_file","hooks":[{"type":"command","command":"if [ \"${DECKHAND_AGY_ACP:-}\" = \"1\" ] || [ -z \"${DECKHAND_CLI:-}\" ] || [ ! -x \"$DECKHAND_CLI\" ]; then cat >/dev/null 2>&1; printf '{}'; else exec \"$DECKHAND_CLI\" hook agy-post-tool-use; fi","timeout":5}]}]}}` + "\n"
 
@@ -1533,11 +1535,44 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		}
 	}
 
+	// 2c. Global Copilot plugin export:
+	//     <export_root>/copilot-plugin/plugin.json (name: "deckhand-skills", skills: "skills/")
+	//     <export_root>/copilot-plugin/skills/<slug>/SKILL.md (+ trusted assets)
+	copilot_global_set := make(map[string]Skill_Record, len(global_exportable), context.temp_allocator)
+	for rec in global_exportable {
+		if scope_matches(rec.meta.scope, "", "copilot", "") {
+			copilot_global_set[rec.meta.name] = rec
+		}
+	}
+	copilot_plugin_dir := fmt.tprintf("%s/copilot-plugin", real_export)
+	if len(copilot_global_set) > 0 {
+		real_cop, coperr := memory_ensure_dir_nofollow(copilot_plugin_dir)
+		if coperr != "" {
+			if first_err == "" do first_err = coperr
+		} else {
+			cop_manifest := fmt.tprintf("%s/plugin.json", real_cop)
+			cur_cm, cur_cm_ok, _ := memory_read_text_nofollow(cop_manifest, context.temp_allocator)
+			cm_ok := true
+			cm_err := ""
+			if !cur_cm_ok || cur_cm != COPILOT_GLOBAL_PLUGIN_JSON {
+				cm_ok, cm_err = memory_write_atomic(real_export, cop_manifest, COPILOT_GLOBAL_PLUGIN_JSON)
+			}
+			if !cm_ok {
+				if first_err == "" do first_err = cm_err
+			} else if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cop), copilot_global_set, manifests); cerr != "" && first_err == "" {
+				first_err = cerr
+			}
+		}
+	} else if os.is_dir(copilot_plugin_dir) && !memory_is_symlink_path(copilot_plugin_dir) {
+		skill_remove_tree_nofollow(real_export, copilot_plugin_dir)
+	}
+
 	// 3. Project-scoped exports derived directly from active skills' scope.projects
 	//    (never reads unsynchronized state.projects, safe on background memory_sync_worker!).
 	pi_proj_keep := make(map[string]bool, 8, context.temp_allocator)
 	claude_proj_keep := make(map[string]bool, 8, context.temp_allocator)
 	agy_proj_keep := make(map[string]bool, 8, context.temp_allocator)
+	copilot_proj_keep := make(map[string]bool, 8, context.temp_allocator)
 
 	if len(project_exportable) > 0 {
 		seen_proj_roots := make(map[string]bool, len(project_exportable), context.temp_allocator)
@@ -1607,6 +1642,35 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 						first_err = aerr
 					}
 				}
+
+				// copilot-projects/<hash>/plugin.json + skills/<slug>/SKILL.md
+				cop_pset := make(map[string]Skill_Record, len(project_exportable), context.temp_allocator)
+				for cand in project_exportable {
+					if scope_matches(cand.meta.scope, canon, "copilot", "") {
+						cop_pset[cand.meta.name] = cand
+					}
+				}
+				if len(cop_pset) > 0 {
+					copilot_proj_keep[phash] = true
+					cpdir := fmt.tprintf("%s/copilot-projects/%s", real_export, phash)
+					real_cpdir, cpderr := memory_ensure_dir_nofollow(cpdir)
+					if cpderr != "" {
+						if first_err == "" do first_err = cpderr
+					} else {
+						cpmanifest := fmt.tprintf("%s/plugin.json", real_cpdir)
+						cur_cpm, cur_cpm_ok, _ := memory_read_text_nofollow(cpmanifest, context.temp_allocator)
+						cpm_ok := true
+						cpm_err := ""
+						if !cur_cpm_ok || cur_cpm != COPILOT_PROJECT_PLUGIN_JSON {
+							cpm_ok, cpm_err = memory_write_atomic(real_export, cpmanifest, COPILOT_PROJECT_PLUGIN_JSON)
+						}
+						if !cpm_ok {
+							if first_err == "" do first_err = cpm_err
+						} else if cperr2 := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cpdir), cop_pset, manifests); cperr2 != "" && first_err == "" {
+							first_err = cperr2
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1622,6 +1686,10 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	agy_projects_root := fmt.tprintf("%s/agy-projects", real_export)
 	if os.is_dir(agy_projects_root) && !memory_is_symlink_path(agy_projects_root) {
 		skill_cleanup_stale_project_dirs(real_export, agy_projects_root, agy_proj_keep)
+	}
+	copilot_projects_root := fmt.tprintf("%s/copilot-projects", real_export)
+	if os.is_dir(copilot_projects_root) && !memory_is_symlink_path(copilot_projects_root) {
+		skill_cleanup_stale_project_dirs(real_export, copilot_projects_root, copilot_proj_keep)
 	}
 
 	claude_reload_mark_skills_dirty()
@@ -2223,8 +2291,8 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 		return fail("non-local callers cannot set trigger=user"), false
 	}
 	harness := strings.to_lower(strings.trim_space(c.harness), context.temp_allocator)
-	if harness != "pi" && harness != "claude" && harness != "codex" && harness != "agy" {
-		return fail("harness must be pi, claude, codex, or agy"), false
+	if harness != "pi" && harness != "claude" && harness != "codex" && harness != "agy" && harness != "copilot" {
+		return fail("harness must be pi, claude, codex, agy, or copilot"), false
 	}
 	if math.is_nan(c.cost_delta_usd) || math.is_inf(c.cost_delta_usd, 0) || c.cost_delta_usd < 0 {
 		return fail("cost_delta_usd must be a non-negative finite number"), false

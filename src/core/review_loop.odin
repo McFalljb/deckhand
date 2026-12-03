@@ -766,7 +766,7 @@ review_session_is_clean_eligible :: proc(s: ^Open_Session) -> bool {
 	if s.machine != 0 || s.home || s.restored || s.agent_text_delivered || s.opened_existing_transcript do return false
 	if s.agent == .Files do return false
 	h := event_session_harness(s)
-	return h == "pi" || h == "claude" || h == "codex"
+	return h == "pi" || h == "claude" || h == "codex" || h == "copilot"
 }
 
 @(private = "file")
@@ -1094,7 +1094,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 		}
 		seg1 := after[:s1]
 		after_1 := after[s1 + 1:]
-		if seg1 == "pi" || seg1 == "claude" || seg1 == "codex" || seg1 == "agy" {
+		if seg1 == "pi" || seg1 == "claude" || seg1 == "codex" || seg1 == "agy" || seg1 == "copilot" {
 			s2 := strings.index_byte(after_1, '/')
 			if s2 > 0 {
 				slug := after_1[:s2]
@@ -1116,7 +1116,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 					}
 				}
 			}
-		} else if seg1 == "claude-plugin" || seg1 == "agy-plugin" {
+		} else if seg1 == "claude-plugin" || seg1 == "agy-plugin" || seg1 == "copilot-plugin" {
 			if strings.has_prefix(after_1, "skills/") {
 				after_2 := after_1[7:]
 				s3 := strings.index_byte(after_2, '/')
@@ -1128,7 +1128,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 					}
 				}
 			}
-		} else if seg1 == "claude-projects" || seg1 == "agy-projects" {
+		} else if seg1 == "claude-projects" || seg1 == "agy-projects" || seg1 == "copilot-projects" {
 			s2 := strings.index_byte(after_1, '/')
 			if s2 == 16 && strings.has_prefix(after_1[s2 + 1:], "skills/") {
 				after_3 := after_1[s2 + 1 + 7:]
@@ -1787,6 +1787,8 @@ review_detect_harness :: proc(data: string) -> string {
 		switch typ {
 		case "session_meta", "response_item", "event_msg":
 			return "codex"
+		case "session.start", "user.message", "assistant.message", "tool.execution_start", "tool.execution_complete", "skill.invoked":
+			return "copilot"
 		case "session", "session_info", "message":
 			return "pi"
 		case "user", "assistant", "custom-title", "ai-title":
@@ -4371,6 +4373,7 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 		add_source(&sources, &seen_real, "~/.codex/AGENTS.md", fmt.tprintf("%s/.codex/AGENTS.md", h), false, false)
 		add_source(&sources, &seen_real, "~/.gemini/AGENTS.md", fmt.tprintf("%s/.gemini/AGENTS.md", h), false, false)
 		add_source(&sources, &seen_real, "~/.gemini/GEMINI.md", fmt.tprintf("%s/.gemini/GEMINI.md", h), false, false)
+		add_source(&sources, &seen_real, "~/.copilot/copilot-instructions.md", fmt.tprintf("%s/.copilot/copilot-instructions.md", h), false, false)
 	} else {
 		if pdir := strings.trim_right(pi_agent_dir(), "/"); pdir != "" {
 			add_source(&sources, &seen_real, "~/.pi/agent/AGENTS.md", fmt.tprintf("%s/AGENTS.md", pdir), false, false)
@@ -4380,6 +4383,9 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 			add_source(&sources, &seen_real, "~/.codex/AGENTS.md", fmt.tprintf("%s/.codex/AGENTS.md", home), false, false)
 			add_source(&sources, &seen_real, "~/.gemini/AGENTS.md", fmt.tprintf("%s/.gemini/AGENTS.md", home), false, false)
 			add_source(&sources, &seen_real, "~/.gemini/GEMINI.md", fmt.tprintf("%s/.gemini/GEMINI.md", home), false, false)
+		}
+		if cdir := strings.trim_right(copilot_home(), "/"); cdir != "" {
+			add_source(&sources, &seen_real, "~/.copilot/copilot-instructions.md", fmt.tprintf("%s/copilot-instructions.md", cdir), false, false)
 		}
 	}
 
@@ -4415,6 +4421,9 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 				if instruction_override_mode("agy") != .Inherit {
 					add_source(&sources, &seen_real, "instructions/agy.md", fmt.tprintf("%s/agy.md", d), true, false)
 				}
+				if instruction_override_mode("copilot") != .Inherit {
+					add_source(&sources, &seen_real, "instructions/copilot.md", fmt.tprintf("%s/copilot.md", d), true, false)
+				}
 			}
 		}
 	}
@@ -4424,6 +4433,7 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 		pr := strings.trim_right(project_root, "/")
 		add_source(&sources, &seen_real, "AGENTS.md", fmt.tprintf("%s/AGENTS.md", pr), true, false)
 		add_source(&sources, &seen_real, "CLAUDE.md", fmt.tprintf("%s/CLAUDE.md", pr), true, false)
+		add_source(&sources, &seen_real, ".github/copilot-instructions.md", fmt.tprintf("%s/.github/copilot-instructions.md", pr), true, false)
 	}
 
 	// 4. Deckhand Loaded memory (USER.md & MEMORY.md) & Recall memory (recall/*.md), strictly O_NOFOLLOW.
@@ -4780,7 +4790,7 @@ review_contains_token_boundary :: proc(haystack, needle: string) -> bool {
 @(private = "package")
 review_is_subcmd_cli :: proc(cmd: string) -> bool {
 	switch cmd {
-	case "pi", "claude", "codex", "git", "odin", "npm", "npx", "pnpm", "yarn",
+	case "pi", "claude", "codex", "agy", "copilot", "git", "odin", "npm", "npx", "pnpm", "yarn",
 	     "cargo", "go", "docker", "kubectl", "gh", "brew", "python", "python3",
 	     "pip", "uv", "make", "deckhand", "deckhand-core-serve", "./build.sh":
 		return true

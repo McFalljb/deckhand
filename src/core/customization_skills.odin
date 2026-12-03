@@ -307,6 +307,20 @@ customization_discover_native_skills_raw :: proc(allocator := context.temp_alloc
 		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
 	}
 
+	// 5. copilot: read-only discovery of $COPILOT_HOME/skills/<slug>/SKILL.md and
+	//    registered projects' .github/skills & .copilot/skills (NEVER writes to ~/.copilot/).
+	cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
+	if cdir != "" {
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
+	}
+	for p in state.projects {
+		if p.cwd == "" || show_slow_path(p.cwd) do continue
+		pr := strings.trim_right(p.cwd, "/")
+		plabel := p.name != "" ? p.name : filepath.base(pr)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.github/skills", pr), "copilot", false, plabel, true, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.copilot/skills", pr), "copilot", false, plabel, true, allocator)
+	}
+
 	return raw
 }
 
@@ -443,6 +457,7 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 				overlaps_claude := (ns.harness == "claude") && skill_scope_matches_harness(rec.meta.scope, "claude")
 				overlaps_codex := (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
 				overlaps_agy := (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy")
+				overlaps_copilot := (ns.harness == "copilot" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "copilot")
 				if ns.also_codex {
 					if overlaps_pi {
 						if scount > 0 do strings.write_byte(&b, ',')
@@ -465,9 +480,16 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 						strings.write_string(&b, `,"pi_native_wins":false}`)
 						scount += 1
 					}
+					if overlaps_copilot {
+						if scount > 0 do strings.write_byte(&b, ',')
+						strings.write_string(&b, `{"harness":"copilot","account":`); json_quote(&b, ns.account)
+						strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
+						strings.write_string(&b, `,"pi_native_wins":false}`)
+						scount += 1
+					}
 					continue
 				}
-				if !overlaps_pi && !overlaps_claude && !overlaps_codex && !overlaps_agy do continue
+				if !overlaps_pi && !overlaps_claude && !overlaps_codex && !overlaps_agy && !overlaps_copilot do continue
 				if scount > 0 do strings.write_byte(&b, ',')
 				strings.write_string(&b, `{"harness":`); json_quote(&b, ns.harness)
 				strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
@@ -687,6 +709,7 @@ skill_classify_native_source :: proc(src_dir: string, natives: []Native_Skill_It
 	}
 	low := strings.to_lower(clean, context.temp_allocator)
 	if strings.contains(low, "/.gemini/") do return "agy", "default"
+	if strings.contains(low, "/.copilot/") || strings.contains(low, "/.github/skills/") do return "copilot", "default"
 	if strings.contains(low, "/.pi/") || strings.contains(low, "/.agents/") do return "pi", "default"
 	if strings.contains(low, "/.claude") do return "claude", "default"
 	if strings.contains(low, "/.codex") do return "codex", "default"
@@ -814,7 +837,14 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 
 	natives := customization_discover_native_skills(context.temp_allocator)
 	harness_lbl, account_lbl := skill_classify_native_source(src_dir, natives[:])
-	can_archive := !any_sym
+	src_read_only := harness_lbl == "copilot"
+	for ns in natives {
+		if ns.source_path == src_dir && !ns.can_archive && !ns.has_symlink_ancestor && !ns.is_symlink {
+			src_read_only = true
+			break
+		}
+	}
+	can_archive := !any_sym && !src_read_only
 
 	sdir_raw := skills_store_dir(context.temp_allocator)
 	if sdir_raw == "" do return fail("skills directory is not configured"), false
@@ -857,6 +887,9 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 	if perr != "" do return fail(perr), false
 
 	if c.archive_source {
+		if src_read_only {
+			return fail("cannot archive read-only native skill; copy-only adoption is allowed"), false
+		}
 		if any_sym {
 			return fail("cannot archive skill inside a symlinked path; copy-only adoption is allowed"), false
 		}

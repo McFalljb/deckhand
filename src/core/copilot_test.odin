@@ -492,6 +492,7 @@ copilot_new_tab_cross_harness_guard :: proc(t: ^testing.T) {
 @(test)
 copilot_reload_commands_isolated :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
 	prev_state := state
 	defer state = prev_state
 
@@ -501,17 +502,30 @@ copilot_reload_commands_isolated :: proc(t: ^testing.T) {
 	append(&sess.tabs, Tab{id = 7001, status = .Running, kind = Claude_Tab{harness = .Copilot}})
 	append(&state.open_sessions, sess)
 
+	// 1. Watch marks Copilot reload state & tab stale, never touching state.reload.claude.
+	r3 := run_command(Claude_Reload_Watch{harness = .Copilot, paths = {"/tmp/copilot-instructions.md"}, scopes = {""}}, {kind = .Internal})
+	testing.expect(t, r3.ok, r3.error)
+	testing.expect_value(t, state.reload.claude.gen, 0)
+	testing.expect(t, state.reload.copilot.gen > 0, "state.reload.copilot.gen incremented")
+	testing.expect(t, claude_bar_shows(false, .Copilot), "Copilot reload bar shows")
+	testing.expect(t, !claude_bar_shows(false, .Claude), "Claude reload bar stays hidden")
+	msg, _ := claude_reload_message(false, .Copilot)
+	testing.expect(t, strings.contains(msg, "Copilot") && !strings.contains(msg, "Claude"), msg)
+
+	// 2. Copilot has no update bar; Restart_Changed with no session_id returns Copilot copy.
+	ru := run_command(Claude_Restart_Changed{harness = .Copilot, update = true}, {kind = .UI})
+	testing.expect(t, !ru.ok && strings.contains(ru.error, "Copilot"), ru.error)
 	r1 := run_command(Claude_Restart_Changed{harness = .Copilot, all = true}, {kind = .UI})
 	testing.expect(t, !r1.ok && strings.contains(r1.error, "Copilot"), r1.error)
 
+	// 3. Later dismisses Copilot bar only, leaving Claude's untouched.
 	r2 := run_command(Claude_Reload_Later{harness = .Copilot}, {kind = .UI})
-	testing.expect(t, !r2.ok && strings.contains(r2.error, "Copilot"), r2.error)
+	testing.expect(t, r2.ok, r2.error)
+	testing.expect(t, state.reload.copilot.dismissed, "state.reload.copilot.dismissed set")
 	testing.expect(t, !state.reload.claude.dismissed, "state.reload.claude.dismissed must stay untouched")
+	testing.expect(t, !claude_bar_shows(false, .Copilot), "Copilot reload bar hidden after Later")
 
-	r3 := run_command(Claude_Reload_Watch{harness = .Copilot, paths = {"/tmp/x"}}, {kind = .Internal})
-	testing.expect(t, !r3.ok && strings.contains(r3.error, "Copilot"), r3.error)
-	testing.expect_value(t, state.reload.claude.gen, 0)
-
+	// 4. Restart_Anyway remains Claude-only.
 	r4 := run_command(Claude_Restart_Anyway{tab_id = 7001}, {kind = .UI})
 	testing.expect(t, !r4.ok && r4.error == "no such Claude tab", r4.error)
 }

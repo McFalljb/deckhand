@@ -536,7 +536,7 @@ instruction_write_overrides_locked :: proc(updates: map[string]Instruction_Overr
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')
 	wrote := 0
-	for h in ([4]string{"pi", "claude", "codex", "agy"}) {
+	for h in ([5]string{"pi", "claude", "codex", "agy", "copilot"}) {
 		if m, found := merged[h]; found {
 			if wrote > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, h)
@@ -646,6 +646,31 @@ customization_dedup_native_instructions :: proc(
 	return out
 }
 
+@(private = "file")
+customization_scan_copilot_instructions_dir :: proc(
+	out: ^[dynamic]Native_Instruction_File,
+	seen: ^map[string]bool,
+	dir, account: string,
+	depth: int,
+	remaining: ^int,
+	allocator := context.temp_allocator,
+) {
+	if dir == "" || depth > 4 || remaining^ <= 0 || !os.is_dir(dir) do return
+	ents, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return
+	for e in ents {
+		if remaining^ <= 0 do break
+		if e.name == "" || e.name == "." || e.name == ".." do continue
+		full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), e.name)
+		if e.type == .Directory {
+			customization_scan_copilot_instructions_dir(out, seen, full, account, depth + 1, remaining, allocator)
+		} else if strings.has_suffix(strings.to_lower(e.name, context.temp_allocator), ".instructions.md") {
+			remaining^ -= 1
+			customization_probe_native_file(out, seen, "copilot", account, full, true, allocator)
+		}
+	}
+}
+
 @(private = "package")
 customization_discover_native_instructions :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Instruction_File {
 	raw := make([dynamic]Native_Instruction_File, 0, 8, context.temp_allocator)
@@ -687,6 +712,25 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 	if home != "" {
 		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/AGENTS.md", home), false, allocator)
 		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/GEMINI.md", home), false, allocator)
+	}
+
+	// 5. copilot: read-only discovery of $COPILOT_HOME/copilot-instructions.md,
+	//    $COPILOT_HOME/instructions/**/*.instructions.md, and registered projects'
+	//    .github/copilot-instructions.md & .github/instructions/**/*.instructions.md.
+	//    NEVER writes to ~/.copilot/ or $COPILOT_HOME/.
+	cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
+	if cdir != "" {
+		customization_probe_native_file(&raw, &seen, "copilot", "default", fmt.tprintf("%s/copilot-instructions.md", cdir), true, allocator)
+		rem := 64
+		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/instructions", cdir), "default", 0, &rem, allocator)
+	}
+	for p in state.projects {
+		if p.cwd == "" || show_slow_path(p.cwd) do continue
+		pr := strings.trim_right(p.cwd, "/")
+		plabel := p.name != "" ? p.name : filepath.base(pr)
+		customization_probe_native_file(&raw, &seen, "copilot", plabel, fmt.tprintf("%s/.github/copilot-instructions.md", pr), true, allocator)
+		rem := 64
+		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/.github/instructions", pr), plabel, 0, &rem, allocator)
 	}
 
 	return customization_dedup_native_instructions(raw[:], allocator)
@@ -882,6 +926,8 @@ customization_target_to_file :: proc(target: string) -> (norm_target, fname: str
 		return "codex", "codex.md", true
 	case "agy":
 		return "agy", "agy.md", true
+	case "copilot":
+		return "copilot", "copilot.md", true
 	}
 	return "", "", false
 }
@@ -899,6 +945,7 @@ customization_classify_source :: proc(source_path: string, natives: []Native_Ins
 	if strings.contains(low, "/.claude") do return "claude", "default"
 	if strings.contains(low, "/.codex") do return "codex", "default"
 	if strings.contains(low, "/.gemini/") do return "agy", "default"
+	if strings.contains(low, "/.copilot/") || strings.has_suffix(low, "/copilot-instructions.md") || strings.has_suffix(low, ".instructions.md") do return "copilot", "default"
 	return "custom", "default"
 }
 
@@ -929,7 +976,7 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 	json_quote(&b, global_hash)
 	fmt.sbprintf(&b, `,"estimated_tokens":%d}},"harnesses":{{`, (len(global_raw) + 3) / 4)
 
-	for h, hi in ([4]string{"pi", "claude", "codex", "agy"}) {
+	for h, hi in ([5]string{"pi", "claude", "codex", "agy", "copilot"}) {
 		if hi > 0 do strings.write_byte(&b, ',')
 		json_quote(&b, h)
 		strings.write_string(&b, `:{`)
@@ -1001,7 +1048,7 @@ instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, 
 	}
 	target, fname, tok := customization_target_to_file(c.target)
 	if !tok {
-		return fail("target must be global, pi, claude, codex, or agy"), false
+		return fail("target must be global, pi, claude, codex, agy, or copilot"), false
 	}
 
 	mode_str := strings.trim_space(c.mode)
@@ -1009,7 +1056,7 @@ instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, 
 	has_mode := false
 	if mode_str != "" {
 		if target == "global" {
-			return fail("mode is only valid for harness targets (pi, claude, codex, agy)"), false
+			return fail("mode is only valid for harness targets (pi, claude, codex, agy, copilot)"), false
 		}
 		mok: bool
 		new_mode, mok = instruction_parse_mode(mode_str)
@@ -1133,7 +1180,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	}
 	target, fname, tok := customization_target_to_file(c.target)
 	if !tok {
-		return fail("target must be global, pi, claude, codex, or agy"), false
+		return fail("target must be global, pi, claude, codex, agy, or copilot"), false
 	}
 
 	mode_str := strings.trim_space(c.mode)
@@ -1141,7 +1188,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	has_mode := false
 	if mode_str != "" {
 		if target == "global" {
-			return fail("mode is only valid for harness targets (pi, claude, codex, agy)"), false
+			return fail("mode is only valid for harness targets (pi, claude, codex, agy, copilot)"), false
 		}
 		mok: bool
 		new_mode, mok = instruction_parse_mode(mode_str)
@@ -1182,7 +1229,14 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 
 	natives := customization_discover_native_instructions(context.temp_allocator)
 	harness_lbl, account_lbl := customization_classify_source(src_path, natives[:])
-	can_archive := !any_sym
+	src_read_only := harness_lbl == "copilot"
+	for nf in natives {
+		if nf.source_path == src_path && nf.read_only {
+			src_read_only = true
+			break
+		}
+	}
+	can_archive := !any_sym && !src_read_only
 
 	idir_raw := rule_instructions_dir(context.temp_allocator)
 	if idir_raw == "" do return fail("notes root is not configured"), false
@@ -1213,6 +1267,9 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 		return fail("source file changed since preview (expected_digest mismatch)"), false
 	}
 	if c.archive_source {
+		if src_read_only {
+			return fail("cannot archive read-only native instruction file; copy-only adoption is allowed"), false
+		}
 		if any_sym {
 			return fail("cannot archive source inside a symlinked path; copy-only adoption is allowed"), false
 		}
@@ -1521,7 +1578,7 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 				if adoption_remove_recursive_nofollow(clean_dest) == "" {
 					removed_copy = true
 					base := filepath.base(clean_dest)
-					if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" || base == "agy.md" {
+					if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" || base == "agy.md" || base == "copilot.md" {
 						_, _ = ledger_record_removal_internal(
 							fmt.tprintf("rule:global/%s", base),
 							.Prompt,
@@ -1533,10 +1590,11 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 						// reset that harness back to "inherit" so it continues receiving Global AGENTS.md.
 						h_reset := ""
 						switch base {
-						case "pi.md":     h_reset = "pi"
-						case "CLAUDE.md": h_reset = "claude"
-						case "codex.md":  h_reset = "codex"
-						case "agy.md":    h_reset = "agy"
+						case "pi.md":      h_reset = "pi"
+						case "CLAUDE.md":  h_reset = "claude"
+						case "codex.md":   h_reset = "codex"
+						case "agy.md":     h_reset = "agy"
+						case "copilot.md": h_reset = "copilot"
 						}
 						if h_reset != "" {
 							cur_mode := instruction_override_mode(h_reset)

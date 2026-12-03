@@ -69,10 +69,14 @@ export interface PiToolBridge {
 	readonly mcpServerSpec: AcpMcpServerSpec;
 	/** Updates the exposed tool list and notifies connected MCP clients when it changed. Returns true if changed. */
 	setTools(tools: PiToolDef[]): boolean;
-	/** Whether the tool list changed since the latest authenticated `tools/list` served to a client. */
+	/** Whether at least one authenticated MCP client is currently connected to this bridge. */
+	hasClient(): boolean;
+	/** Whether no connected authenticated client has listed the latest tool version. */
 	isStale(): boolean;
 	/** Waits up to `timeoutMs` (or until `signal` aborts) for an authenticated client to fetch `tools/list` at the latest tool version. */
 	waitForRefresh(timeoutMs?: number, signal?: AbortSignal): Promise<boolean>;
+	/** Closes any currently connected client sockets (used when tearing down an old agy session before remounting). */
+	disconnectClients(): void;
 	/** Whether `name` is currently exposed by this bridge. */
 	hasTool(name: string): boolean;
 	/** Closes the TCP server and removes the temporary 0600 config file and 0700 folder. */
@@ -97,28 +101,26 @@ const textOf = (content: unknown): string =>
 
 /**
  * Extracts pi's currently active non-built-in extension tools from `context`.
- * Replays pi 1.5 system-message `toolsAdded` / `toolsRemoved` deltas when present, falling back
- * to `context.tools`. Excludes pi's built-in file/shell tools and `antigravity`.
+ * Seeds from `context.tools` when present and replays pi 1.5 system-message `toolsRemoved` /
+ * `toolsAdded` deltas in order (matching pi-ai's `normalizeContext` + `getCurrentTools`).
+ * Excludes pi's built-in file/shell tools, `antigravity`, and the internal deferred proxy.
  */
 export function extractPiTools(context: any): PiToolDef[] {
 	const map = new Map<string, PiToolDef>();
-	let sawSystemTools = false;
+	if (Array.isArray(context?.tools)) {
+		for (const t of context.tools) if (typeof t?.name === "string" && t.name) map.set(t.name, t);
+	}
 	for (const m of Array.isArray(context?.messages) ? context.messages : []) {
 		if (m?.role !== "system") continue;
 		if (Array.isArray(m.toolsRemoved)) {
-			sawSystemTools = true;
 			for (const t of m.toolsRemoved) {
 				const name = typeof t === "string" ? t : typeof t?.name === "string" ? t.name : "";
 				if (name) map.delete(name);
 			}
 		}
 		if (Array.isArray(m.toolsAdded)) {
-			sawSystemTools = true;
 			for (const t of m.toolsAdded) if (typeof t?.name === "string" && t.name) map.set(t.name, t);
 		}
-	}
-	if (!sawSystemTools && Array.isArray(context?.tools)) {
-		for (const t of context.tools) if (typeof t?.name === "string" && t.name) map.set(t.name, t);
 	}
 	return [...map.values()].filter((t) => !EXCLUDED_TOOLS.has(t.name));
 }
@@ -368,21 +370,29 @@ export async function createPiToolBridge(
 	let toolNames = new Set(tools.map((t) => t.name));
 	let toolKey = JSON.stringify(wireTools(tools));
 	let toolsVersion = 1;
-	let listedVersion = 0;
 	const listWaiters = new Set<{ target: number; resolve: (ok: boolean) => void; timer: NodeJS.Timeout }>();
 	const token = crypto.randomBytes(24).toString("hex");
 	const sockets = new Set<net.Socket>();
-	const authed = new Set<net.Socket>();
+	/** Authenticated client sockets mapped to the highest `toolsVersion` served via `tools/list` on that socket. */
+	const authed = new Map<net.Socket, number>();
 
-	const notifyListWaiters = () => {
+	const maxListedVersion = (): number => {
+		let max = 0;
+		for (const v of authed.values()) if (v > max) max = v;
+		return max;
+	};
+
+	const settleWaiters = (ok: boolean) => {
 		for (const w of [...listWaiters]) {
-			if (listedVersion >= w.target) {
+			if (!ok || maxListedVersion() >= w.target) {
 				clearTimeout(w.timer);
 				listWaiters.delete(w);
-				w.resolve(true);
+				w.resolve(ok);
 			}
 		}
 	};
+
+	const notifyListWaiters = () => settleWaiters(true);
 
 	const send = (sock: net.Socket, msg: unknown) => {
 		if (!sock.destroyed) sock.write(`${JSON.stringify(msg)}\n`);
@@ -409,8 +419,9 @@ export async function createPiToolBridge(
 		if (method === "tools/list") {
 			const ver = toolsVersion;
 			send(sock, { jsonrpc: "2.0", id, result: { tools: wireTools(tools) } });
-			if (ver > listedVersion) {
-				listedVersion = ver;
+			const prev = authed.get(sock) ?? 0;
+			if (ver > prev) {
+				authed.set(sock, ver);
 				notifyListWaiters();
 			}
 			return;
@@ -466,7 +477,7 @@ export async function createPiToolBridge(
 				if (!isAuthed) {
 					if (parsed?.auth === token) {
 						isAuthed = true;
-						authed.add(sock);
+						authed.set(sock, 0);
 					} else {
 						sock.destroy();
 						return;
@@ -476,14 +487,12 @@ export async function createPiToolBridge(
 				void handleJsonRpc(sock, parsed);
 			}
 		});
-		sock.on("close", () => {
+		const dropSocket = () => {
 			sockets.delete(sock);
 			authed.delete(sock);
-		});
-		sock.on("error", () => {
-			sockets.delete(sock);
-			authed.delete(sock);
-		});
+		};
+		sock.on("close", dropSocket);
+		sock.on("error", dropSocket);
 	});
 
 	await new Promise<void>((resolve, reject) => {
@@ -525,18 +534,21 @@ export async function createPiToolBridge(
 			if (nextKey !== toolKey) {
 				toolKey = nextKey;
 				toolsVersion += 1;
-				for (const sock of authed) send(sock, { jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+				for (const sock of authed.keys()) send(sock, { jsonrpc: "2.0", method: "notifications/tools/list_changed" });
 				return true;
 			}
 			return false;
 		},
+		hasClient() {
+			return authed.size > 0;
+		},
 		isStale() {
-			return authed.size > 0 && listedVersion < toolsVersion;
+			return maxListedVersion() < toolsVersion;
 		},
 		waitForRefresh(timeoutMs = 1500, signal?: AbortSignal) {
 			const target = toolsVersion;
-			if (listedVersion >= target || authed.size === 0 || timeoutMs <= 0 || signal?.aborted) {
-				return Promise.resolve(listedVersion >= target);
+			if (maxListedVersion() >= target || timeoutMs <= 0 || signal?.aborted) {
+				return Promise.resolve(maxListedVersion() >= target);
 			}
 			return new Promise<boolean>((resolve) => {
 				const finish = (ok: boolean) => {
@@ -545,16 +557,22 @@ export async function createPiToolBridge(
 					signal?.removeEventListener("abort", onAbort);
 					resolve(ok);
 				};
-				const onAbort = () => finish(listedVersion >= target);
+				const onAbort = () => finish(maxListedVersion() >= target);
 				const w = {
 					target,
 					resolve: finish,
-					timer: setTimeout(() => finish(listedVersion >= target), timeoutMs),
+					timer: setTimeout(() => finish(maxListedVersion() >= target), timeoutMs),
 				};
 				w.timer.unref?.();
 				signal?.addEventListener("abort", onAbort, { once: true });
 				listWaiters.add(w);
 			});
+		},
+		disconnectClients() {
+			settleWaiters(false);
+			for (const sock of [...sockets]) sock.destroy();
+			sockets.clear();
+			authed.clear();
 		},
 		hasTool(name: string) {
 			return toolNames.has(name);

@@ -760,3 +760,157 @@ test("review regressions: hiddenDeclarations respected, proxy-active guard enfor
 		await r.ag.closeAll();
 	}
 });
+
+test("extractPiTools: preserves context.tools when system messages only carry later toolsAdded/toolsRemoved deltas", () => {
+	const baseTools: PiToolDef[] = [
+		{ name: "read", description: "Read", parameters: { type: "object", properties: {} } },
+		{ name: "ask_user", description: "Ask user", parameters: { type: "object", properties: {} } },
+		{ name: "subagent", description: "Run subagent", parameters: { type: "object", properties: {} } },
+		{ name: "todo", description: "Manage todos", parameters: { type: "object", properties: {} } },
+	];
+	const withAddedDelta = extractPiTools({
+		tools: baseTools,
+		messages: [{ role: "system", content: "", toolsAdded: [{ name: "skill_list", description: "List skills", parameters: { type: "object", properties: {} } }] }],
+	});
+	assert.deepEqual(
+		withAddedDelta.map((t) => t.name),
+		["ask_user", "subagent", "todo", "skill_list"],
+	);
+
+	const withRemovedDelta = extractPiTools({
+		tools: baseTools,
+		messages: [{ role: "system", content: "", toolsRemoved: [{ name: "todo" }] }],
+	});
+	assert.deepEqual(
+		withRemovedDelta.map((t) => t.name),
+		["ask_user", "subagent"],
+	);
+});
+
+test("PiToolBridge: tracks listedVersion per connected socket so disconnect or new unlisted client is detected as stale", async () => {
+	const bridge = await createPiToolBridge(
+		[{ name: "ask_user", description: "Ask" }, { name: "todo", description: "Todo" }],
+		async () => ({ content: [{ type: "text", text: "ok" }] }),
+	);
+	const cfg = JSON.parse(readFileSync(bridge.mcpServerSpec.args[1], "utf8"));
+	const connectAuthed = async () => {
+		const s = net.createConnection({ host: "127.0.0.1", port: cfg.port });
+		await new Promise<void>((resolve, reject) => {
+			s.once("connect", resolve);
+			s.once("error", reject);
+		});
+		s.write(`${JSON.stringify({ auth: cfg.token })}\n`);
+		return s;
+	};
+	let s1: net.Socket | undefined;
+	let s2: net.Socket | undefined;
+	try {
+		assert.equal(bridge.hasClient(), false, "no client before connect");
+		assert.equal(bridge.isStale(), true, "stale before any client lists tools");
+
+		s1 = await connectAuthed();
+		s1.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+		await new Promise<void>((resolve) => s1!.once("data", () => resolve()));
+		assert.equal(bridge.hasClient(), true);
+		assert.equal(bridge.isStale(), false, "fresh once s1 lists current version");
+
+		// s1 disconnects (simulates agy-mcp-stdio.mjs crash or agy restart)
+		const s1Closed = new Promise<void>((resolve) => s1!.once("close", () => resolve()));
+		s1.destroy();
+		await s1Closed;
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(bridge.hasClient(), false);
+		assert.equal(bridge.isStale(), true, "stale after sole client disconnects");
+
+		// New client s2 connects and authenticates, but has NOT called tools/list yet
+		s2 = await connectAuthed();
+		s2.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })}\n`);
+		await new Promise<void>((resolve) => s2!.once("data", () => resolve()));
+		assert.equal(bridge.hasClient(), true);
+		assert.equal(bridge.isStale(), true, "stale when new socket s2 has not called tools/list yet");
+
+		// s2 calls tools/list -> now fresh again
+		s2.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+		await new Promise<void>((resolve) => s2!.once("data", () => resolve()));
+		assert.equal(bridge.isStale(), false, "fresh once s2 lists current version");
+
+		// disconnectClients tears down old agy sockets cleanly before a remount
+		bridge.disconnectClients();
+		assert.equal(bridge.hasClient(), false);
+		assert.equal(bridge.isStale(), true);
+	} finally {
+		s1?.destroy();
+		s2?.destroy();
+		await bridge.close();
+	}
+});
+
+test("bridge reconnect: disconnected agy-mcp-stdio client triggers clean session/resume remount on next turn", async () => {
+	const r = rig();
+	const sys = { role: "system", content: "You are pi.", toolsAdded: DECKHAND_TOOLS };
+	try {
+		const msgs: any[] = [sys, user("mcp-drop")];
+		const t1 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-drop-remount" }));
+		assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+		assert.equal(textOf(t1.msg), "dropped mcp");
+		msgs.push(t1.msg);
+
+		// Give the bridge TCP server a tick to observe the closed socket
+		await new Promise((resolve) => setTimeout(resolve, 30));
+
+		// Turn 2: bridge client is gone while agy is still alive -> must remount via session/resume and run desk_show
+		msgs.push(user('mcp-call: desk_show {"path":"README.md"}'));
+		const t2leg1 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-drop-remount" }));
+		assert.equal(t2leg1.msg.stopReason, "toolUse", t2leg1.msg.errorMessage);
+		const calls = toolCallsOf(t2leg1.msg);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].name, "desk_show");
+
+		msgs.push(t2leg1.msg, toolResult(calls[0].id, "desk_show", [{ type: "text", text: "Shown" }]));
+		const t2leg2 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-drop-remount" }));
+		assert.equal(t2leg2.msg.stopReason, "stop", t2leg2.msg.errorMessage);
+		assert.equal(textOf(t2leg2.msg), "mcp-results: desk_show:Shown");
+
+		const entries = r.read();
+		assert.equal(entries.filter((m) => m.method === "session/resume").length, 1, "remounted once via session/resume");
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("bridge reconnect: agy that never connects deckhand-pi remounts at most once (no reconnect loop)", async () => {
+	const r = rig({ FAKE_AGY_SKIP_MCP: "1" });
+	const sys = { role: "system", content: "You are pi.", toolsAdded: DECKHAND_TOOLS };
+	try {
+		const msgs: any[] = [sys, user("turn 1")];
+		const t1 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-no-loop" }));
+		assert.equal(t1.msg.stopReason, "stop");
+		msgs.push(t1.msg);
+
+		// Turn 2: tries one session/resume remount
+		msgs.push(user("turn 2"));
+		const t2 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-no-loop" }));
+		assert.equal(t2.msg.stopReason, "stop");
+		msgs.push(t2.msg);
+
+		// Turn 3: must NOT remount again; warns once
+		msgs.push(user("turn 3"));
+		const t3 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-no-loop" }));
+		assert.equal(t3.msg.stopReason, "stop");
+		const thinking3 = t3.msg.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
+		assert.match(thinking3, /deckhand-pi/);
+		msgs.push(t3.msg);
+
+		// Turn 4: still no extra remount and no repeated warning
+		msgs.push(user("turn 4"));
+		const t4 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-no-loop" }));
+		assert.equal(t4.msg.stopReason, "stop");
+		const thinking4 = t4.msg.content.filter((b: any) => b.type === "thinking").map((b: any) => b.thinking).join("\n");
+		assert.doesNotMatch(thinking4, /deckhand-pi/);
+
+		const entries = r.read();
+		assert.equal(entries.filter((m) => m.method === "session/resume").length, 1, "at most one remount attempt when agy never connects");
+	} finally {
+		await r.ag.closeAll();
+	}
+});

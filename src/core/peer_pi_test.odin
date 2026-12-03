@@ -1,5 +1,6 @@
 package core
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -127,11 +128,17 @@ peer_pi_open_status_send_wakeup_close :: proc(t: ^testing.T) {
 	_, owner_sess, owner_tab := peer_test_setup_owner(root)
 	owner := Caller{kind = .Panel, tab_id = owner_tab}
 
-	// 1. Cross-project / outside-project cwd is strictly refused for .Panel.
+	// 1. Another registered local project: allowed for .Panel, attached under that project.
 	other_proj := Project{id = new_id(), cwd = strings.clone(other), label = "other", group = .Projects}
 	append(&state.projects, other_proj)
-	r_bad_cwd := run_command(Pi_Tab_Open{cwd = other}, owner)
-	testing.expectf(t, !r_bad_cwd.ok, "panel must not open peer in another project, got ok")
+	r_other := run_command(Pi_Tab_Open{cwd = other}, owner)
+	testing.expectf(t, r_other.ok, "panel must open a peer in another local project: %s", r_other.error)
+	testing.expect_value(t, state.current_session, owner_sess)
+	if other_s, _ := pi_tab(r_other.created_id); testing.expect(t, other_s != nil, "cross-project peer session exists") {
+		testing.expect_value(t, other_s.project_id, other_proj.id)
+	}
+	r_other_close := run_command(Pi_Tab_Close{tab_id = r_other.created_id}, owner)
+	testing.expectf(t, r_other_close.ok, "closing the cross-project peer failed: %s", r_other_close.error)
 
 	// 2. Flag injection in model is refused.
 	r_bad_model := run_command(Pi_Tab_Open{cwd = root, model = "-e evil.ts"}, owner)
@@ -410,4 +417,210 @@ peer_pi_review_regressions :: proc(t: ^testing.T) {
 
 	r_ctl_close_own := run_command(Pi_Tab_Close{tab_id = ctl_peer}, ctl)
 	testing.expectf(t, r_ctl_close_own.ok, "Control close on own tab_id=0 peer failed: %s", r_ctl_close_own.error)
+}
+
+@(private = "file")
+peer_git :: proc(dir: string, args: ..string) -> bool {
+	full := make([dynamic]string, context.temp_allocator)
+	append(&full, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main")
+	append(&full, ..args)
+	_, ok := git_run(dir, ..full[:])
+	return ok
+}
+
+// Atlas (Home: home = true, project_id = 0) and any project pi tab may open peers in any
+// registered local project or a git worktree of one; never in .git, a folder outside every
+// project (Atlas's own folder, an open session's folder that is no project, a stray temp dir),
+// and never from a peer (depth 1).
+@(test)
+peer_pi_any_project_and_atlas :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+	old_home, had_home := os.lookup_env("HOME", heap)
+	old_nosys, had_nosys := os.lookup_env("GIT_CONFIG_NOSYSTEM", heap)
+	defer {
+		if had_home do os.set_env("HOME", old_home)
+		else do os.unset_env("HOME")
+		if had_nosys do os.set_env("GIT_CONFIG_NOSYSTEM", old_nosys)
+		else do os.unset_env("GIT_CONFIG_NOSYSTEM")
+		delete(old_home, heap)
+		delete(old_nosys, heap)
+	}
+	defer wt_refresh() // wt_where_forget (file-private): forgets the temp repositories' cached places
+	saved := state
+	state = {}
+	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
+	os.set_env("DECKHAND_CMD", "sleep 60")
+	peer_test_reset()
+	defer {
+		close_all()
+		peer_test_restore()
+		if saved_cmd == "" do os.unset_env("DECKHAND_CMD")
+		else do os.set_env("DECKHAND_CMD", saved_cmd)
+		state = saved
+	}
+
+	base, err := os.make_directory_temp("", "dh-peer-any-*", context.temp_allocator)
+	testing.expect(t, err == nil, "temp dir")
+	defer os.remove_all(base)
+	base = fs_real(base)
+	proj := fmt.tprintf("%s/proj", base)
+	nested := fmt.tprintf("%s/proj/nested", base)
+	notes := fmt.tprintf("%s/notes", base)
+	stray := fmt.tprintf("%s/stray", base)
+	loose := fmt.tprintf("%s/loose", base)
+	for d in ([]string{proj, nested, notes, stray, loose, fmt.tprintf("%s/proj/.git", base), fmt.tprintf("%s/proj/sub", base)}) do os.make_directory_all(d)
+
+	// The owning project of an unrelated project pi tab, plus the target projects.
+	os.make_directory_all(fmt.tprintf("%s/owner", base))
+	owner_proj, _, owner_tab := peer_test_setup_owner(fmt.tprintf("%s/owner", base))
+	target := Project{id = new_id(), cwd = strings.clone(proj), label = "target", group = .Projects}
+	append(&state.projects, target)
+	inner := Project{id = new_id(), cwd = strings.clone(nested), label = "inner", group = .Projects}
+	append(&state.projects, inner)
+
+	// An open session in a folder that is no registered project (still an fs_roots entry).
+	loose_s := Open_Session{id = new_id(), pi_session_id = strings.clone("loose"), cwd = strings.clone(loose)}
+	session_panes_init(&loose_s)
+	append(&state.open_sessions, loose_s)
+
+	// Atlas: Home, no project, its own folder outside every project.
+	atlas_tab := Tab{id = new_id(), kind = Pi_Tab{}, title = "Atlas", status = .Running, agent = .Idle}
+	atlas_s := Open_Session{id = new_id(), home = true, project_id = 0, pi_session_id = strings.clone("atlas-conv"), cwd = strings.clone(notes), active_tab = atlas_tab.id}
+	append(&atlas_s.tabs, atlas_tab)
+	session_panes_init(&atlas_s)
+	append(&state.open_sessions, atlas_s)
+	peer_mock_connected[atlas_tab.id] = true
+	atlas := Caller{kind = .Panel, tab_id = atlas_tab.id}
+	owner := Caller{kind = .Panel, tab_id = owner_tab}
+
+	// Atlas opens a peer in a registered project, gets its ids, inspects and closes it.
+	r_open := run_command(Pi_Tab_Open{cwd = proj, title = "atlas-arm"}, atlas)
+	testing.expectf(t, r_open.ok, "Atlas pi_tab_open failed: %s", r_open.error)
+	peer_tab := r_open.created_id
+	testing.expect(t, peer_tab != 0, "Atlas got a peer tab id")
+	testing.expect(t, strings.contains(r_open.data, fmt.tprintf(`"tab_id":%d`, peer_tab)) && strings.contains(r_open.data, `"session_id":`), "open returns tab and session ids")
+	peer_s, _ := pi_tab(peer_tab)
+	if testing.expect(t, peer_s != nil, "Atlas's peer session exists") {
+		testing.expect_value(t, peer_s.project_id, target.id)
+		testing.expect(t, peer_s.agent_text_delivered, "Atlas's peer is tainted")
+		testing.expect(t, !peer_s.home, "a peer is never Home")
+	}
+	r_st := run_command(Pi_Tab_Status{tab_id = peer_tab}, atlas)
+	testing.expectf(t, r_st.ok, "Atlas pi_tab_status failed: %s", r_st.error)
+	// The other pi tab does not own it.
+	r_st_other := run_command(Pi_Tab_Status{tab_id = peer_tab}, owner)
+	testing.expect(t, !r_st_other.ok, "a non-owner pi tab must not see Atlas's peer")
+
+	// Depth 1: Atlas's peer cannot open a peer of its own, even in a registered project.
+	r_nested := run_command(Pi_Tab_Open{cwd = proj}, Caller{kind = .Panel, tab_id = peer_tab})
+	testing.expect(t, !r_nested.ok, "a peer must not open a nested peer")
+
+	r_close := run_command(Pi_Tab_Close{tab_id = peer_tab}, atlas)
+	testing.expectf(t, r_close.ok, "Atlas pi_tab_close failed: %s", r_close.error)
+
+	// A project nested in another: the most specific project owns the peer.
+	r_inner := run_command(Pi_Tab_Open{cwd = nested}, atlas)
+	testing.expectf(t, r_inner.ok, "open in nested project failed: %s", r_inner.error)
+	if s, _ := pi_tab(r_inner.created_id); testing.expect(t, s != nil) do testing.expect_value(t, s.project_id, inner.id)
+	_ = run_command(Pi_Tab_Close{tab_id = r_inner.created_id}, atlas)
+
+	// A project pi tab opens a peer in another project's subfolder; relative paths start from its own folder.
+	r_sub := run_command(Pi_Tab_Open{cwd = fmt.tprintf("%s/sub", proj)}, owner)
+	testing.expectf(t, r_sub.ok, "project tab open in another project failed: %s", r_sub.error)
+	if s, _ := pi_tab(r_sub.created_id); testing.expect(t, s != nil) do testing.expect_value(t, s.project_id, target.id)
+	_ = run_command(Pi_Tab_Close{tab_id = r_sub.created_id}, owner)
+	r_rel := run_command(Pi_Tab_Open{cwd = "."}, owner)
+	testing.expectf(t, r_rel.ok, "relative cwd from a project tab failed: %s", r_rel.error)
+	if s, _ := pi_tab(r_rel.created_id); testing.expect(t, s != nil) do testing.expect_value(t, s.project_id, owner_proj)
+	_ = run_command(Pi_Tab_Close{tab_id = r_rel.created_id}, owner)
+
+	// Still refused for .Panel callers (Atlas and project tabs alike).
+	for c in ([]Caller{atlas, owner}) {
+		for bad in ([]string{stray, notes, loose, fmt.tprintf("%s/proj/.git", base), base, "/"}) {
+			r := run_command(Pi_Tab_Open{cwd = bad}, c)
+			testing.expectf(t, !r.ok, "panel %d must not open a peer in %s", c.tab_id, bad)
+		}
+	}
+	r_rel_atlas := run_command(Pi_Tab_Open{cwd = "."}, atlas) // Atlas's own folder
+	testing.expect(t, !r_rel_atlas.ok, "Atlas's own folder is no project")
+
+	// A git worktree of a registered project's repository (outside every project folder).
+	home := fmt.tprintf("%s/home", base)
+	os.make_directory_all(home)
+	os.set_env("HOME", home)
+	os.set_env("GIT_CONFIG_NOSYSTEM", "1")
+	repo := fmt.tprintf("%s/repo", base)
+	wt := fmt.tprintf("%s/repo-wt", base)
+	os.make_directory_all(repo)
+	if !peer_git(repo, "init", "-q") do return // no git here
+	_ = os.write_entire_file(fmt.tprintf("%s/a.txt", repo), transmute([]u8)string("a\n"))
+	peer_git(repo, "add", ".")
+	peer_git(repo, "commit", "-qm", "init")
+	if !peer_git(repo, "worktree", "add", "-q", "-b", "feature", wt) do return
+	repo_proj := Project{id = new_id(), cwd = strings.clone(repo), label = "repo", group = .Projects}
+	append(&state.projects, repo_proj)
+	r_wt := run_command(Pi_Tab_Open{cwd = wt}, atlas)
+	testing.expectf(t, r_wt.ok, "Atlas open in a worktree of a project failed: %s", r_wt.error)
+	if s, _ := pi_tab(r_wt.created_id); testing.expect(t, s != nil) do testing.expect_value(t, s.project_id, repo_proj.id)
+	_ = run_command(Pi_Tab_Close{tab_id = r_wt.created_id}, atlas)
+	r_wt_git := run_command(Pi_Tab_Open{cwd = fmt.tprintf("%s/.git", repo)}, atlas)
+	testing.expect(t, !r_wt_git.ok, "a repository's .git is refused")
+
+	// A linked worktree inside .git (the project's own, or a .git folder outside every project).
+	in_git := fmt.tprintf("%s/.git/wt", repo)
+	outer_git := fmt.tprintf("%s/outer/.git/repo-wt", base)
+	os.make_directory_all(fmt.tprintf("%s/outer/.git", base))
+	if testing.expect(t, peer_git(repo, "worktree", "add", "-q", "-b", "in-git", in_git), "worktree in .git") &&
+	   testing.expect(t, peer_git(repo, "worktree", "add", "-q", "-b", "outer-git", outer_git), "worktree in an outer .git") {
+		for c in ([]Caller{atlas, owner}) do for bad in ([]string{in_git, outer_git}) {
+			r := run_command(Pi_Tab_Open{cwd = bad}, c)
+			if r.ok do _ = run_command(Pi_Tab_Close{tab_id = r.created_id}, c)
+			testing.expectf(t, !r.ok, "panel %d must not open a peer in a worktree inside .git: %s", c.tab_id, bad)
+		}
+	}
+
+	// A monorepo with only a package registered: its top folder is not the package's worktree.
+	mono := fmt.tprintf("%s/mono", base)
+	os.make_directory_all(fmt.tprintf("%s/pkg-a", mono))
+	if testing.expect(t, peer_git(mono, "init", "-q"), "git init mono") {
+		append(&state.projects, Project{id = new_id(), cwd = strings.clone(fmt.tprintf("%s/pkg-a", mono)), label = "pkg-a", group = .Projects})
+		r := run_command(Pi_Tab_Open{cwd = mono}, atlas)
+		if r.ok do _ = run_command(Pi_Tab_Close{tab_id = r.created_id}, atlas)
+		testing.expect(t, !r.ok, "a monorepo's top folder is refused when only a package is registered")
+	}
+
+	// Credential and account folders, inside a registered project, registered themselves, or
+	// inside a worktree of a project.
+	creds := fmt.tprintf("%s/creds", proj)
+	cjson := fmt.tprintf("%s/cjson", proj)
+	os.make_directory_all(creds)
+	os.make_directory_all(cjson)
+	_ = os.write_entire_file(fmt.tprintf("%s/.credentials.json", creds), transmute([]u8)string("{}"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", cjson), transmute([]u8)string("{}"))
+	claude_dir := fmt.tprintf("%s/.claude", home)
+	agent_dir := strings.clone(pi_agent_dir(), context.temp_allocator)
+	for d in ([]string{claude_dir, agent_dir}) {
+		os.make_directory_all(d)
+		append(&state.projects, Project{id = new_id(), cwd = strings.clone(d), label = "account", group = .Projects})
+	}
+	// a fresh worktree: claude_marked remembers a folder for a second
+	wt_cred := fmt.tprintf("%s/repo-wt-cred", base)
+	testing.expect(t, peer_git(repo, "worktree", "add", "-q", "-b", "cred", wt_cred), "worktree with a credential file")
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", wt_cred), transmute([]u8)string("{}"))
+	for c in ([]Caller{atlas, owner}) do for bad in ([]string{creds, cjson, claude_dir, agent_dir, wt_cred}) {
+		r := run_command(Pi_Tab_Open{cwd = bad}, c)
+		if r.ok do _ = run_command(Pi_Tab_Close{tab_id = r.created_id}, c)
+		testing.expectf(t, !r.ok, "panel %d must not open a peer in a credential folder %s", c.tab_id, bad)
+	}
+
+	// HOME itself, even as a (dotfiles) repository holding a registered project.
+	os.make_directory_all(fmt.tprintf("%s/code", home))
+	if testing.expect(t, peer_git(home, "init", "-q"), "git init HOME") {
+		wt_refresh() // HOME was looked up before it held .git
+		append(&state.projects, Project{id = new_id(), cwd = strings.clone(fmt.tprintf("%s/code", home)), label = "code", group = .Projects})
+		r := run_command(Pi_Tab_Open{cwd = home}, atlas)
+		if r.ok do _ = run_command(Pi_Tab_Close{tab_id = r.created_id}, atlas)
+		testing.expectf(t, !r.ok, "HOME is refused even as a repository holding a project (%s)", r.error)
+	}
 }

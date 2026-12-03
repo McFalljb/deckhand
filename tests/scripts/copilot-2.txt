@@ -1,0 +1,23 @@
+# Copilot tabs, run 2 (tests/scripts/copilot.sh): same data dir.
+# The Copilot session persists and resumes cleanly with the exact same --session-id <uuid>.
+wait 1500
+window_active on
+assert_state open_sessions.# 1
+assert_state open_sessions.0.tabs.0.harness copilot
+assert_state claude_sessions.# 1
+assert_state claude_sessions.0.harness copilot
+command {"type":"focus_session","session":$session,"reopen":true}
+waitfor FAKE COPILOT ARGS OK 10000
+waitfor FAKE COPILOT SESSION STARTED 10000
+waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state idle
+# A follow-up turn on the resumed session
+type verify resume
+key enter
+waitfor PROMPT: verify resume 10000
+waitstate 10000 open_sessions.0.tabs.0.turn idle
+waitstate 5000 open_sessions.0.tabs.0.agent_status.osc7501.state done
+shot copilot/resumed
+ui_command {"type":"quit"}
+assert_result error needs_confirmation
+ui_command {"type":"quit","confirm":"$token"}
+wait 2000

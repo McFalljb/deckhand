@@ -162,6 +162,11 @@ claude_status_tick :: proc(now := time.Tick{}) {
 				window_state_changed()
 			}
 		}
+		if ct.harness == .Copilot {
+			if v := tab_status_view(tab); v.source == .Osc7501 {
+				if r.worked == {} && (v.state == .Working || v.state == .Blocked || v.state == .Done) do r.worked = now
+			}
+		}
 		silent := claude_hooks_silent(&tab, now)
 		if silent != r.silent {
 			r.silent = silent
@@ -183,10 +188,13 @@ claude_hooks_silent :: proc(tab: ^Tab, now := time.Tick{}) -> bool {
 	case .Agy: return false // no hooks (agy.odin)
 	case .Copilot:
 		if tab.status != .Running do return false
+		// Copilot: no hook in this run, CLAUDE_HOOKS_GRACE after its first turn began (OSC 7501),
+		// matching Codex's rule so holder-adopted tabs sitting idle after a core restart do not
+		// trigger a false silent-hooks banner (sessionStart already fired before restart).
 		r, has := status_rt[tab.id]
-		if !has || r.start != claude_wait_run(tab.id) || r.heard || r.up == {} do return false
+		if !has || r.start != claude_wait_run(tab.id) || r.heard || r.worked == {} do return false
 		now := now == {} ? time.tick_now() : now
-		return time.tick_diff(r.up, now) >= CLAUDE_HOOKS_GRACE
+		return time.tick_diff(r.worked, now) >= CLAUDE_HOOKS_GRACE
 	case .Codex:
 		if codex_plain_version(tab.id) != "" do return false // started without hooks (codex.odin): its bar says so
 		if tab.status != .Running do return false

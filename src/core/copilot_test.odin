@@ -7,6 +7,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import jg "../jsonguard"
 
 @(test)
@@ -513,4 +514,113 @@ copilot_reload_commands_isolated :: proc(t: ^testing.T) {
 
 	r4 := run_command(Claude_Restart_Anyway{tab_id = 7001}, {kind = .UI})
 	testing.expect(t, !r4.ok && r4.error == "no such Claude tab", r4.error)
+}
+
+@(test)
+copilot_comments_mixed_pi_vs_copilot_only :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	prev_state := state
+	defer state = prev_state
+	claude_status_reset()
+	defer claude_status_reset()
+
+	state = {}
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+
+	// 1. Mixed pi + Copilot session with the Copilot tab focused:
+	// comments_claude_target and comments_claude_main must skip the .Copilot tab so Send now falls through to pi.
+	mixed := Open_Session{
+		id         = 800,
+		agent      = .Pi,
+		active_tab = 8002,
+		tabs       = make([dynamic]Tab, context.temp_allocator),
+		comments   = make([dynamic]Pending_Comment, context.temp_allocator),
+	}
+	append(&mixed.tabs, Tab{id = 8001, status = .Running, agent = .Idle, kind = Pi_Tab{}})
+	append(&mixed.tabs, Tab{id = 8002, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	append(&mixed.comments, Pending_Comment{id = 1, text = "send to pi"})
+	append(&state.open_sessions, mixed)
+
+	// 2. Copilot-only session (s.agent == .Claude whose main tab is .Copilot):
+	// Send now must still refuse cleanly with "Copilot tabs don't attach comments yet".
+	cop_only := Open_Session{
+		id         = 801,
+		agent      = .Claude,
+		active_tab = 8011,
+		tabs       = make([dynamic]Tab, context.temp_allocator),
+		comments   = make([dynamic]Pending_Comment, context.temp_allocator),
+	}
+	append(&cop_only.tabs, Tab{id = 8011, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	append(&cop_only.comments, Pending_Comment{id = 2, text = "check copilot"})
+	append(&state.open_sessions, cop_only)
+
+	s_mixed := &state.open_sessions[0]
+	testing.expect(t, comments_claude_target(s_mixed) == nil, "mixed pi+Copilot must skip focused Copilot tab")
+	testing.expect(t, comments_claude_main(s_mixed) == nil, "mixed pi+Copilot has no Claude main tab")
+	ok_m, why_m := comments_can_send(s_mixed)
+	testing.expectf(t, ok_m && why_m == "", "mixed pi+Copilot Send now must fall through to pi (got ok=%v why=%q)", ok_m, why_m)
+	ok_mt, why_mt := comments_can_send(s_mixed, for_tab = true)
+	testing.expectf(t, ok_mt && why_mt == "", "mixed pi+Copilot for_tab Send now must fall through to pi (got ok=%v why=%q)", ok_mt, why_mt)
+
+	s_cop := &state.open_sessions[1]
+	testing.expect(t, comments_claude_target(s_cop) != nil, "Copilot-only session targets its Copilot tab")
+	testing.expect(t, comments_claude_main(s_cop) != nil, "Copilot-only session has its Copilot main tab")
+	ok_c, why_c := comments_can_send(s_cop)
+	testing.expect(t, !ok_c, "Copilot-only Send now must be refused")
+	testing.expect_value(t, why_c, "Copilot tabs don't attach comments yet")
+	ok_ct, why_ct := comments_can_send(s_cop, for_tab = true)
+	testing.expect(t, !ok_ct, "Copilot-only for_tab Send now must be refused")
+	testing.expect_value(t, why_ct, "Copilot tabs don't attach comments yet")
+}
+
+@(test)
+copilot_hooks_silent_requires_worked_turn :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	prev_state := state
+	defer state = prev_state
+	claude_status_reset()
+	defer claude_status_reset()
+
+	state = {}
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	sess := Open_Session{
+		id    = 810,
+		agent = .Claude,
+		cwd   = "/tmp/p",
+		tabs  = make([dynamic]Tab, context.temp_allocator),
+	}
+	// Holder-adopted Copilot tab: has a persisted session_id, heard == false after core restart.
+	append(&sess.tabs, Tab{
+		id     = 8101,
+		status = .Running,
+		kind   = Claude_Tab{harness = .Copilot, session_id = "01a1d0d6-5353-7ff3-9308-ff91070ad530"},
+	})
+	append(&state.open_sessions, sess)
+
+	_, tab, _ := claude_tab_of(8101)
+	testing.expect(t, tab != nil, "copilot tab found")
+
+	// Idle at its prompt for longer than CLAUDE_HOOKS_GRACE: must NOT trigger a false silent-hooks banner.
+	run_command(Program_Status{tab_id = 8101, summary = {state = .Idle, app = "copilot", progress = -1}})
+	t0 := time.tick_now()
+	claude_status_tick(t0)
+	t_idle := time.tick_add(t0, CLAUDE_HOOKS_GRACE + time.Second)
+	claude_status_tick(t_idle)
+	testing.expect(t, !claude_hooks_silent(tab, t_idle), "holder-adopted idle Copilot tab must not show silent-hooks banner")
+	testing.expect_value(t, claude_status_message(tab, t_idle), "")
+
+	// Once a turn actually starts (OSC 7501 working) and hooks stay silent past CLAUDE_HOOKS_GRACE: banner MUST show.
+	run_command(Program_Status{tab_id = 8101, summary = {state = .Working, app = "copilot", progress = -1}})
+	t_work := time.tick_add(t_idle, time.Second)
+	claude_status_tick(t_work)
+	testing.expect(t, !claude_hooks_silent(tab, t_work), "not silent immediately when turn begins")
+	t_later := time.tick_add(t_work, CLAUDE_HOOKS_GRACE + time.Second)
+	claude_status_tick(t_later)
+	testing.expect(t, claude_hooks_silent(tab, t_later), "Copilot tab that ran a turn with silent hooks must trigger banner")
+	testing.expect_value(t, claude_status_message(tab, t_later), COPILOT_HOOKS_SILENT)
+
+	// Once a hook reports, the banner clears.
+	claude_status_heard(8101)
+	testing.expect(t, !claude_hooks_silent(tab, t_later), "silent-hooks banner clears once a hook reports")
+	testing.expect_value(t, claude_status_message(tab, t_later), "")
 }

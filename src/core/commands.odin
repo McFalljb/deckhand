@@ -2453,8 +2453,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if peer_pi_on_bridge_done(c) do return {ok = true}, false
 		reload_bridge_done(c) // a reload of the hot-reload bar finished (reload.odin)
 		sent := comments_bridge_done(c.request_id, c.ok) // Send now's pi.prompt (comments.odin)
+		renamed := pi_rename_bridge_done(c.request_id, c.ok) // pi_rename.odin: update title cache & lists now
 		emit_event(Finished_Event{request_id = c.request_id, result = {ok = c.ok, error = c.error}})
-		return {ok = true}, sent
+		return {ok = true}, sent || renamed
 	case Open_File, Editor_State, Save_File, Goto_Line, Reload_File, Keep_Buffer, Diff_File, Set_Wrap, List_Dir, Create_File, Create_Dir, Rename_Path, Delete_Path, Reveal_In_Finder, Keep_Tab, Git_Head_Done, Git_Status_Done, File_List_Done, Fs_Copy, Fs_Copy_Done, Restore_Path, Find_Files:
 		return tab_host_apply(cmd, caller, request_id) // editor: the window hosts it (tabhost_route.odin)
 	case Set_Left_Tab, Files_Expand, Files_Collapse_All, Files_Reveal, Set_Files_Filter, Set_Files_Hide_Ignored:

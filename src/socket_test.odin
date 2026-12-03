@@ -1607,6 +1607,109 @@ socket_bridge_pi_rename :: proc(t: ^testing.T) {
 	tc_close(ctl)
 }
 
+// Issue #321: renaming a pi session immediately updates the displayed title in state
+// (listed sessions, open session, title cache, and session-titles.tsv) on Bridge_Done
+// without waiting for a background rescan or blocking the main thread on large .jsonl files.
+@(test)
+socket_bridge_pi_rename_updates_title_immediately :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := sk_start(t)
+	defer sk_stop()
+	old_home := os.get_env("HOME", runtime.heap_allocator())
+	defer {
+		os.set_env("HOME", old_home)
+		delete(old_home, runtime.heap_allocator())
+	}
+	os.set_env("HOME", dir)
+	core.titles_clear()
+	defer core.titles_clear()
+	core.titles_load(dir)
+
+	// Create a large (> TITLE_INLINE = 1 MiB) .jsonl session file with an initial name.
+	sess_path := fmt.tprintf("%s/2026-10-30T10-00-00-000Z_abc-big.jsonl", dir)
+	{
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"abc-big","cwd":"%s"}}` + "\n", dir)
+		pad := strings.repeat("x", 1000, context.temp_allocator)
+		for _ in 0 ..< 1100 {
+			fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":"%s"}}}}` + "\n", pad)
+		}
+		strings.write_string(&b, `{"type":"session_info","id":"s1","name":"Old title"}` + "\n")
+		_ = os.write_entire_file(sess_path, transmute([]u8)strings.to_string(b))
+	}
+
+	// Prime the title cache (simulating a previously scanned large session).
+	fi, fi_err := os.stat(sess_path, context.temp_allocator)
+	testing.expect(t, fi_err == nil, "stat session file")
+	_ = core.title_of(sess_path, fi.size, fi.modification_time, allocator = context.temp_allocator)
+	for core.titles_busy() do time.sleep(time.Millisecond)
+	core.titles_tick()
+	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "Old title")
+
+	sess_id, _, env_tok := sk_pi_tab(t, dir)
+	bridge, _ := tc_hello(env_tok)
+	defer tc_close(bridge)
+	tc_req(bridge, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"pi.session","pi_session_id":"abc-big","session_file":"%s","cwd":"%s"}}`, sess_path, dir))
+	tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":[]}`)
+	for core.titles_busy() do time.sleep(time.Millisecond)
+	core.titles_tick()
+
+	// Verify state.sessions (left-hand tree view) has our session with the old title.
+	testing.expect_value(t, len(state.sessions), 1)
+	testing.expect_value(t, state.sessions[0].id, "abc-big")
+	testing.expect_value(t, state.sessions[0].title, "Old title")
+	os_sess := core.find_session(sess_id)
+	testing.expect(t, os_sess != nil, "open session exists")
+	testing.expect_value(t, core.open_session_title(os_sess), "Old title")
+
+	ctl, _ := tc_hello(core.socket_mint_token({kind = .Control}))
+	defer tc_close(ctl)
+
+	ver_before := state.version
+	bytes_before := core.title_bytes_read
+
+	// Rename the session through pi_rename.
+	tc_send(ctl, `{"id":"r1","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"  New shiny title  "}}`)
+	req := tc_recv(bridge)
+	testing.expect_value(t, core.json_path(req, "type"), "pi.name")
+	testing.expect_value(t, core.json_path(req, "name"), "New shiny title")
+	reply := tc_recv(ctl)
+	testing.expect_value(t, core.json_path(reply, "result.pending"), "true")
+
+	// Simulate pi's setSessionName appending the session_info entry to the .jsonl file, then answering ok.
+	if f, oerr := os.open(sess_path, {.Write, .Append}); oerr == nil {
+		os.write_string(f, `{"type":"session_info","id":"s2","name":"New shiny title"}` + "\n")
+		os.close(f)
+	}
+	tc_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, core.json_path(req, "id")))
+	fin := tc_recv(ctl)
+	testing.expect_value(t, core.json_path(fin, "event"), "finished")
+	testing.expect_value(t, core.json_path(fin, "result.ok"), "true")
+
+	// Immediately after Bridge_Done (no Rescan, no background refresh):
+	testing.expect_value(t, state.sessions[0].title, "New shiny title")
+	testing.expect_value(t, core.open_session_title(os_sess), "New shiny title")
+	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "New shiny title")
+	testing.expect(t, state.version > ver_before, "state.version bumped for UI/web delta")
+	testing.expect_value(t, core.title_bytes_read, bytes_before) // 0 bytes read on main thread
+
+	// session-titles.tsv on disk is updated immediately too.
+	tsv, tsv_err := os.read_entire_file(fmt.tprintf("%s/session-titles.tsv", dir), context.temp_allocator)
+	testing.expect(t, tsv_err == nil, "session-titles.tsv written")
+	testing.expect(t, strings.contains(string(tsv), "New shiny title"), "session-titles.tsv has new title")
+
+	// A failed rename must NOT overwrite the displayed or cached title.
+	tc_send(ctl, `{"id":"r2","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"Should not apply"}}`)
+	req = tc_recv(bridge)
+	_ = tc_recv(ctl)
+	tc_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":false,"error":"pi is busy"}}}}`, core.json_path(req, "id")))
+	fin = tc_recv(ctl)
+	testing.expect_value(t, core.json_path(fin, "result.ok"), "false")
+	testing.expect_value(t, state.sessions[0].title, "New shiny title")
+	testing.expect_value(t, core.open_session_title(os_sess), "New shiny title")
+	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "New shiny title")
+}
+
 @(test)
 socket_subscribe_since_replay_and_missed :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

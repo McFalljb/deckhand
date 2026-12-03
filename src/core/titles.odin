@@ -66,6 +66,7 @@ Title_Scan :: struct {
 Title_Entry :: struct {
 	size:  i64,
 	mtime: i64, // ns
+	gen:   u64, // bumped by titles_set_name so an in-flight worker scan does not clobber a newer rename
 	scan:  Title_Scan,
 }
 
@@ -160,9 +161,39 @@ titles_store :: proc(path: string, size, mtime: i64, sc: Title_Scan) {
 	if titles.entries.allocator.procedure == nil do titles.entries = make(map[string]Title_Entry, heap)
 	if e, ok := &titles.entries[path]; ok {
 		scan_free(&e.scan)
-		e^ = {size = size, mtime = mtime, scan = sc}
+		e.size, e.mtime, e.scan = size, mtime, sc
 	} else do titles.entries[strings.clone(path, heap)] = {size = size, mtime = mtime, scan = sc}
 	titles.dirty = true
+}
+
+// Records a known session_info name for `path` (e.g. right after pi_rename
+// succeeds) without reading the file on the main thread. Preserves the scan
+// offset and fallback fields so a later append still scans incrementally.
+titles_set_name :: proc(path, name: string) {
+	if path == "" do return
+	heap := runtime.heap_allocator()
+	clean := clean_title(name, heap)
+	fi, stat_err := os.stat(path, context.temp_allocator)
+	sync.lock(&titles.mu)
+	if titles.entries.allocator.procedure == nil do titles.entries = make(map[string]Title_Entry, heap)
+	if e, ok := &titles.entries[path]; ok {
+		delete(e.scan.name, heap)
+		e.scan.name = clean
+		if stat_err == nil {
+			e.size = fi.size
+			e.mtime = fi.modification_time._nsec
+		}
+		e.gen += 1
+	} else {
+		e := Title_Entry{scan = {name = clean}, gen = 1}
+		if stat_err == nil {
+			e.size = fi.size
+			e.mtime = fi.modification_time._nsec
+		}
+		titles.entries[strings.clone(path, heap)] = e
+	}
+	titles.dirty = true
+	sync.unlock(&titles.mu)
 }
 
 @(private = "file")
@@ -196,17 +227,37 @@ titles_worker :: proc() {
 		}
 		path := pop_front(&titles.queue)
 		sc: Title_Scan
-		if e, ok := titles.entries[path]; ok do sc = scan_clone(e.scan)
+		gen: u64
+		if e, ok := titles.entries[path]; ok {
+			sc = scan_clone(e.scan)
+			gen = e.gen
+		}
 		sync.unlock(&titles.mu)
 
 		if fi, err := os.stat(path, context.temp_allocator); err == nil {
 			title_scan_file(path, &sc, fi.size)
-			titles_store(path, sc.offset, fi.modification_time._nsec, sc)
-		} else do scan_free(&sc)
-		sync.lock(&titles.mu)
-		delete_key(&titles.queued, path)
-		titles.changed = true
-		sync.unlock(&titles.mu)
+			sync.lock(&titles.mu)
+			if e, ok := &titles.entries[path]; ok && e.gen != gen {
+				// titles_set_name updated this file while we were scanning: do not clobber it.
+				scan_free(&sc)
+			} else {
+				if titles.entries.allocator.procedure == nil do titles.entries = make(map[string]Title_Entry, heap)
+				if e, ok := &titles.entries[path]; ok {
+					scan_free(&e.scan)
+					e.size, e.mtime, e.scan = sc.offset, fi.modification_time._nsec, sc
+				} else do titles.entries[strings.clone(path, heap)] = {size = sc.offset, mtime = fi.modification_time._nsec, scan = sc}
+				titles.dirty = true
+			}
+			delete_key(&titles.queued, path)
+			titles.changed = true
+			sync.unlock(&titles.mu)
+		} else {
+			scan_free(&sc)
+			sync.lock(&titles.mu)
+			delete_key(&titles.queued, path)
+			titles.changed = true
+			sync.unlock(&titles.mu)
+		}
 		delete(path, heap)
 		free_all(context.temp_allocator)
 		if platform.wake != nil do platform.wake()

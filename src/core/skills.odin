@@ -1384,13 +1384,17 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	if serr != "" do return 0, serr
 
 	// Split active, valid-scope, non-model-scoped skills into global vs project-scoped,
-	// and track live non-archived user skills for orphan manifest pruning.
+	// and track live non-archived user skills vs explicitly archived/non-user skills for
+	// orphan manifest pruning (never prune a manifest merely because SKILL.md failed to parse mid-edit).
 	global_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
 	project_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
 	live_user_slugs := make(map[string]bool, len(records), context.temp_allocator)
+	prune_parsed_slugs := make(map[string]bool, len(records), context.temp_allocator)
 	for rec in records {
-		if rec.meta.created_by == "user" && rec.effective_status != "archived" {
+		if rec.meta.created_by == "user" && rec.effective_status != "archived" && rec.meta.status != "archived" {
 			live_user_slugs[rec.meta.name] = true
+		} else {
+			prune_parsed_slugs[rec.meta.name] = true
 		}
 		if rec.effective_status != "active" do continue
 		if rec.meta.scope.invalid do continue
@@ -1408,10 +1412,21 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 
 	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
 	if len(manifests) > 0 {
+		sdir := skills_store_dir(context.temp_allocator)
 		stale_keys := make([dynamic]string, 0, 4, context.temp_allocator)
 		for slug in manifests {
-			if !live_user_slugs[slug] {
+			if live_user_slugs[slug] do continue
+			if prune_parsed_slugs[slug] {
 				append(&stale_keys, slug)
+				continue
+			}
+			// Not in parsed records: only prune if <notes_root>/skills/<slug>/SKILL.md is actually absent on disk.
+			if sdir != "" {
+				md_path := fmt.tprintf("%s/%s/SKILL.md", sdir, slug)
+				st: posix.stat_t
+				if posix.lstat(strings.clone_to_cstring(md_path, context.temp_allocator), &st) != .OK {
+					append(&stale_keys, slug)
+				}
 			}
 		}
 		if len(stale_keys) > 0 {
@@ -1627,7 +1642,7 @@ skill_lint_apply :: proc(c: Skill_Lint, caller: Caller) -> (Result, bool) {
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-@(private = "file")
+@(private = "package")
 skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string) -> (cid: u64, err: string) {
 	lid := fmt.tprintf("skill:%s", name)
 

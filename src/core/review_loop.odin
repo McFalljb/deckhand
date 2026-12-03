@@ -66,6 +66,7 @@ REVIEW_INVENTORY_FENCE_END :: "<<<REVIEW_INVENTORY_END>>>"
 REVIEW_INVENTORY_LOADED_MAX_BYTES :: 1800
 REVIEW_INVENTORY_RECALL_MAX_BYTES :: 1200
 REVIEW_INVENTORY_SKILLS_MAX_BYTES :: 1000
+REVIEW_INVENTORY_USER_SKILLS_MAX_BYTES :: 600
 REVIEW_INVENTORY_ITEM_MAX :: 140
 REVIEW_NO_MODEL_MSG :: "Atlas review model is not configured (choose any pi model in Atlas settings)"
 REVIEW_EXISTING_FILE_MAX_BYTES :: 64 * 1024
@@ -1053,7 +1054,7 @@ review_is_skill_read_tool :: proc(tool_name: string) -> bool {
 // Extracts validated skill slugs from actual skill file read tool paths:
 //   - "skills/<slug>/SKILL.md"
 //   - "harness-skills/<harness>/<slug>/SKILL.md"
-@(private = "file")
+@(private = "package")
 review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
 	if text == "" || len(dst^) >= REVIEW_DIGEST_MAX_PER_CAT do return
 
@@ -1076,7 +1077,11 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 		rest = after
 	}
 
-	// 2. Scan for "harness-skills/<harness>/<slug>/SKILL.md"
+	// 2. Scan for all exported harness-skills layouts:
+	//    - "harness-skills/{pi,claude,codex}/<slug>/SKILL.md"
+	//    - "harness-skills/pi-projects/<hash>/<slug>/SKILL.md"
+	//    - "harness-skills/claude-plugin/skills/<slug>/SKILL.md"
+	//    - "harness-skills/claude-projects/<hash>/skills/<slug>/SKILL.md"
 	rest = text
 	for len(rest) > 0 && len(dst^) < REVIEW_DIGEST_MAX_PER_CAT {
 		idx := strings.index(rest, "harness-skills/")
@@ -1087,18 +1092,57 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 			rest = after
 			continue
 		}
-		after_h := after[s1 + 1:]
-		s2 := strings.index_byte(after_h, '/')
-		if s2 <= 0 {
-			rest = after_h
-			continue
+		seg1 := after[:s1]
+		after_1 := after[s1 + 1:]
+		if seg1 == "pi" || seg1 == "claude" || seg1 == "codex" {
+			s2 := strings.index_byte(after_1, '/')
+			if s2 > 0 {
+				slug := after_1[:s2]
+				tail := after_1[s2 + 1:]
+				if len(tail) >= 8 && strings.equal_fold(tail[:8], "SKILL.md") && skill_name_ok(slug) {
+					review_append_unique(dst, strings.clone(slug, alloc))
+				}
+			}
+		} else if seg1 == "pi-projects" {
+			s2 := strings.index_byte(after_1, '/')
+			if s2 == 16 {
+				after_2 := after_1[s2 + 1:]
+				s3 := strings.index_byte(after_2, '/')
+				if s3 > 0 {
+					slug := after_2[:s3]
+					tail := after_2[s3 + 1:]
+					if len(tail) >= 8 && strings.equal_fold(tail[:8], "SKILL.md") && skill_name_ok(slug) {
+						review_append_unique(dst, strings.clone(slug, alloc))
+					}
+				}
+			}
+		} else if seg1 == "claude-plugin" {
+			if strings.has_prefix(after_1, "skills/") {
+				after_2 := after_1[7:]
+				s3 := strings.index_byte(after_2, '/')
+				if s3 > 0 {
+					slug := after_2[:s3]
+					tail := after_2[s3 + 1:]
+					if len(tail) >= 8 && strings.equal_fold(tail[:8], "SKILL.md") && skill_name_ok(slug) {
+						review_append_unique(dst, strings.clone(slug, alloc))
+					}
+				}
+			}
+		} else if seg1 == "claude-projects" {
+			s2 := strings.index_byte(after_1, '/')
+			if s2 == 16 && strings.has_prefix(after_1[s2 + 1:], "skills/") {
+				after_3 := after_1[s2 + 1 + 7:]
+				s4 := strings.index_byte(after_3, '/')
+				if s4 > 0 {
+					slug := after_3[:s4]
+					tail := after_3[s4 + 1:]
+					if len(tail) >= 8 && strings.equal_fold(tail[:8], "SKILL.md") && skill_name_ok(slug) {
+						review_append_unique(dst, strings.clone(slug, alloc))
+					}
+				}
+			}
 		}
-		slug := after_h[:s2]
-		tail := after_h[s2 + 1:]
-		if len(tail) >= 8 && strings.equal_fold(tail[:8], "SKILL.md") && skill_name_ok(slug) {
-			review_append_unique(dst, strings.clone(slug, alloc))
-		}
-		rest = after_h
+		rest = after_1
 	}
 }
 
@@ -4121,11 +4165,16 @@ review_build_inventory_impl :: proc(
 	}
 
 	// Bounded existing Deckhand-owned skills: omitted completely for Human_Lessons (include_skills == false).
+	// Separate budgets ensure adopting 20+ user skills NEVER crowds Atlas-learned skills out of
+	// REVIEW_INVENTORY_SKILLS_MAX_BYTES: Atlas-learned skills get their full reserved budget first,
+	// and user skills fill their own bounded section afterwards.
 	if include_skills {
-		skills_b := strings.builder_make(context.temp_allocator)
+		agent_skills_b := strings.builder_make(context.temp_allocator)
+		user_skills_b := strings.builder_make(context.temp_allocator)
 		surf_sec := ""
 		if recs, serr := skills_list_records(context.temp_allocator); serr == "" && len(recs) > 0 {
-			wrote_hdr := false
+			wrote_agent_hdr := false
+			wrote_user_hdr := false
 			for rec in recs {
 				if rec.effective_status != "active" do continue
 				slug := review_inventory_sanitize(rec.meta.name, 64)
@@ -4133,13 +4182,23 @@ review_build_inventory_impl :: proc(
 				desc := review_inventory_sanitize(rec.meta.description, 100)
 				if slug == "" do continue
 				row := fmt.tprintf("- %s (%s): %s\n", slug, st, desc)
-				hdr := wrote_hdr ? "" : "\n## Existing Skills\n"
-				if strings.builder_len(skills_b) + len(hdr) + len(row) > REVIEW_INVENTORY_SKILLS_MAX_BYTES do break
-				if !wrote_hdr {
-					strings.write_string(&skills_b, hdr)
-					wrote_hdr = true
+				if rec.meta.created_by == "user" {
+					hdr := wrote_user_hdr ? "" : "\n## User Skills\n"
+					if strings.builder_len(user_skills_b) + len(hdr) + len(row) > REVIEW_INVENTORY_USER_SKILLS_MAX_BYTES do continue
+					if !wrote_user_hdr {
+						strings.write_string(&user_skills_b, hdr)
+						wrote_user_hdr = true
+					}
+					strings.write_string(&user_skills_b, row)
+				} else {
+					hdr := wrote_agent_hdr ? "" : "\n## Existing Skills\n"
+					if strings.builder_len(agent_skills_b) + len(hdr) + len(row) > REVIEW_INVENTORY_SKILLS_MAX_BYTES do continue
+					if !wrote_agent_hdr {
+						strings.write_string(&agent_skills_b, hdr)
+						wrote_agent_hdr = true
+					}
+					strings.write_string(&agent_skills_b, row)
 				}
-				strings.write_string(&skills_b, row)
 			}
 			if len(surfaced_skills) > 0 {
 				snaps := make([]Review_Skill_Snap, len(recs), context.temp_allocator)
@@ -4149,7 +4208,7 @@ review_build_inventory_impl :: proc(
 						version       = rec.meta.version,
 						body_hash     = rec.body_hash,
 						body          = rec.body,
-						locked        = rec.meta.locked,
+						locked        = rec.meta.locked || !rec.meta.allow_atlas_patches,
 						status        = rec.effective_status,
 						scope_invalid = rec.meta.scope.invalid,
 					}
@@ -4157,8 +4216,11 @@ review_build_inventory_impl :: proc(
 				surf_sec = review_format_surfaced_skills_from_snaps(surfaced_skills, snaps, context.temp_allocator)
 			}
 		}
-		if strings.builder_len(skills_b) > 0 {
-			strings.write_string(&b, strings.to_string(skills_b))
+		if strings.builder_len(agent_skills_b) > 0 {
+			strings.write_string(&b, strings.to_string(agent_skills_b))
+		}
+		if strings.builder_len(user_skills_b) > 0 {
+			strings.write_string(&b, strings.to_string(user_skills_b))
 		}
 		if surf_sec != "" {
 			strings.write_string(&b, surf_sec)
@@ -5367,6 +5429,9 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 					} else if rec.meta.locked {
 						status = "rejected"
 						msg = fmt.tprintf("skill %q is locked", sname)
+					} else if !rec.meta.allow_atlas_patches {
+						status = "rejected"
+						msg = fmt.tprintf("skill %q does not allow automatic Atlas patches", sname)
 					} else if rec.meta.scope.invalid {
 						status = "rejected"
 						msg = fmt.tprintf("skill %q has invalid scope frontmatter", sname)

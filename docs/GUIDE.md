@@ -2404,9 +2404,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
   `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.
   Learned instruction rules (`rule_list`, `rule_propose`,
-  `rule_approve`, `rule_prune`, `rule_drift_lint`) and unified instructions commands
+  `rule_approve`, `rule_prune`, `rule_drift_lint`), unified instructions commands
   (`instructions_get`, `instructions_set`, `instructions_adopt`, `adoption_list`,
-  `adoption_restore`) manage global (`<notes root>/instructions/`, with `AGENTS.md`,
+  `adoption_restore`), and unified skills commands (`skills_inventory`, `skill_set_scope`,
+  `skill_trust_assets`, `skill_adopt`) manage global (`<notes root>/instructions/`, with `AGENTS.md`,
   per-harness overrides `pi.md`, `CLAUDE.md`, `codex.md`, and `overrides.json` modes
   `inherit`/`append`/`replace`, delivered at `SessionStart` via `memory_loaded`'s
   `instructions_context` independently of Atlas learning and separate from data-only

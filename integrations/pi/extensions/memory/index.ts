@@ -40,7 +40,8 @@ const ERROR_RECALL_HEADER = "Deckhand known fix (data only):";
 const FENCE_START = "<<<MEMORY_DATA_START>>>";
 const FENCE_END = "<<<MEMORY_DATA_END>>>";
 const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const DECKHAND_MANAGED_HARNESS_RE = /[\\/](?:Application Support[\\/]Deckhand|\.local[\\/]share[\\/]deckhand)[\\/]harness-skills[\\/](?:(?:pi|claude|codex)[\\/])?([a-z0-9][a-z0-9_-]{0,63})[\\/]SKILL\.md$/;
+const SKILL_PROJ_HASH_RE = /^[0-9a-f]{16}$/;
+const DECKHAND_MANAGED_HARNESS_RE = /[\\/](?:Application Support[\\/]Deckhand|\.local[\\/]share[\\/]deckhand)[\\/]harness-skills[\\/](?:(?:pi|claude|codex)[\\/]|claude-plugin[\\/]skills[\\/]|claude-projects[\\/][0-9a-f]{16}[\\/]skills[\\/]|pi-projects[\\/][0-9a-f]{16}[\\/])?([a-z0-9][a-z0-9_-]{0,63})[\\/]SKILL\.md$/;
 const DECKHAND_MANAGED_SKILLS_RE = /[\\/](?:Application Support[\\/]Deckhand|\.local[\\/]share[\\/]deckhand)[\\/](?:notes[\\/])?skills[\\/]([a-z0-9][a-z0-9_-]{0,63})[\\/]SKILL\.md$/;
 const MAX_RECORDED_SKILLS_PER_SESSION = 64;
 const ERROR_LINE_RE = /\b(?:error|failed|fatal|exception|panic|enoent|eacces|eaddrinuse|cannot|unable|not found|denied|refused|invalid|syntax|undefined|segfault|traceback|assertion|command not found|exit(?:ed)?(?: with)?(?: code| status)?\s+[1-9])\b|error:|ERR!/i;
@@ -62,6 +63,15 @@ function extractSkillSlugUnderRoot(rootDir: string, candidatePath: string, allow
 	if (parts.length === 3 && SKILL_SLUG_RE.test(parts[1])) return parts[1];
 	if (parts.length === 4 && (parts[1] === "pi" || parts[1] === "claude" || parts[1] === "codex") && SKILL_SLUG_RE.test(parts[2])) {
 		return parts[2];
+	}
+	if (parts.length === 5 && parts[1] === "claude-plugin" && parts[2] === "skills" && SKILL_SLUG_RE.test(parts[3])) {
+		return parts[3];
+	}
+	if (parts.length === 5 && parts[1] === "pi-projects" && SKILL_PROJ_HASH_RE.test(parts[2]) && SKILL_SLUG_RE.test(parts[3])) {
+		return parts[3];
+	}
+	if (parts.length === 6 && parts[1] === "claude-projects" && SKILL_PROJ_HASH_RE.test(parts[2]) && parts[3] === "skills" && SKILL_SLUG_RE.test(parts[4])) {
+		return parts[4];
 	}
 	return undefined;
 }

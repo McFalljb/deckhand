@@ -509,6 +509,9 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	fallback := ""
 	argv := shell_script_argv(login_shell(), cmd, "claude") // fish and co.: /bin/sh (commands.odin)
 	append(&argv, "--plugin-dir", plugin)
+	for sdir in skills_launch_dirs_for("claude", cwd, context.temp_allocator) {
+		append(&argv, "--plugin-dir", sdir)
+	}
 	args := flags ? ct.args : nil // the user's; an agent's restart starts without them (§3)
 	if defaults do args = claude_with_defaults(args)
 	// Deckhand's status line (usage_claude.odin): --settings naming `deckhand statusline` here, or

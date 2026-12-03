@@ -186,6 +186,9 @@ skill_scan_assets_walk :: proc(
 		if !posix.S_ISREG(st.st_mode) {
 			return fmt.tprintf("refused non-regular file in skill assets: %s", rel)
 		}
+		if st.st_nlink > 1 {
+			return fmt.tprintf("refused hard-linked file in skill assets: %s", rel)
+		}
 		if skill_asset_is_credential_name(nm, is_dir = false) {
 			return fmt.tprintf("refused credential filename in skill assets: %s", rel)
 		}
@@ -204,6 +207,10 @@ skill_scan_assets_walk :: proc(
 		if posix.fstat(fd, &fst) != .OK || !posix.S_ISREG(fst.st_mode) {
 			posix.close(fd)
 			return fmt.tprintf("refused non-regular file in skill assets: %s", rel)
+		}
+		if fst.st_nlink > 1 {
+			posix.close(fd)
+			return fmt.tprintf("refused hard-linked file in skill assets: %s", rel)
 		}
 		if fst.st_size < 0 || scan.total_bytes + i64(fst.st_size) > SKILL_ASSETS_MAX_BYTES {
 			posix.close(fd)
@@ -537,7 +544,7 @@ skill_write_file_nofollow_mode :: proc(path: string, data: []u8, mode: posix.mod
 	return true, ""
 }
 
-@(private = "file")
+@(private = "package")
 skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: string, executable: bool) -> (ok: bool, err: string) {
 	csrc := strings.clone_to_cstring(src_path, context.temp_allocator)
 	sfd := posix.open(csrc, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
@@ -547,6 +554,9 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 	fst: posix.stat_t
 	if posix.fstat(sfd, &fst) != .OK || !posix.S_ISREG(fst.st_mode) {
 		return false, "source skill asset is not a regular file"
+	}
+	if fst.st_nlink > 1 {
+		return false, "refused hard-linked file in skill assets"
 	}
 	if fst.st_size < 0 || i64(fst.st_size) > SKILL_ASSETS_MAX_BYTES {
 		return false, "source skill asset exceeds size cap"
@@ -579,7 +589,7 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 	return skill_write_file_nofollow_mode(dst_path, data, mode)
 }
 
-@(private = "file")
+@(private = "package")
 skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string) -> (ok: bool, err: string) {
 	if rel_dir == "" || rel_dir == "." do return true, ""
 	cur := base_dir

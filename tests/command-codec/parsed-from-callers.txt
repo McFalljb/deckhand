@@ -821,6 +821,12 @@ Show_File.anchor
 Show_File.line
 Show_File.path
 Show_File.session
+Skill_Adopt.archive_source
+Skill_Adopt.expected_digest
+Skill_Adopt.harnesses
+Skill_Adopt.name
+Skill_Adopt.projects
+Skill_Adopt.source_path
 Skill_Graduate.expected_version
 Skill_Graduate.name
 Skill_Graduate.pinned
@@ -832,6 +838,12 @@ Skill_Record_Use.harness
 Skill_Record_Use.name
 Skill_Record_Use.trigger
 Skill_Record_Use.version
+Skill_Set_Scope.allow_atlas_patches
+Skill_Set_Scope.expected_version
+Skill_Set_Scope.harnesses
+Skill_Set_Scope.name
+Skill_Set_Scope.projects
+Skill_Trust_Assets.name
 Skill_Verify.confirm_digest
 Skill_Verify.name
 Skill_Verify.project_root
@@ -848,6 +860,7 @@ Skill_Write.scope_models
 Skill_Write.scope_projects
 Skill_Write.unlock
 Skill_Write.why
+Skills_Inventory.project_id
 Split_Pane.direction
 Split_Pane.no_focus
 Split_Pane.pane

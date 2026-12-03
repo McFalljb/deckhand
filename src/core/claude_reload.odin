@@ -1102,6 +1102,22 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 			for f in PLUGIN_FILES do add(w, fmt.tprintf("%s/%s", plugin, f), "", .File, ids)
 			add(w, fmt.tprintf("%s/agents", plugin), "", .Folder, ids)
 		}
+		// Deckhand unified instructions & exported Claude skill plugin dirs (customization.odin, skill_assets.odin).
+		if idir := rule_instructions_dir(context.temp_allocator); idir != "" && path_kind(idir) == .Dir {
+			add(w, idir, "", .Folder, ids)
+		}
+		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
+			cp_skills := fmt.tprintf("%s/claude-plugin/skills", exp_root)
+			if path_kind(cp_skills) == .Dir do add(w, cp_skills, "", .Folder, ids)
+			for c in cwds {
+				if canon := skills_canonical_cwd(c, context.temp_allocator); canon != "" {
+					if h := skill_project_hash(canon, context.temp_allocator); h != "" {
+						pdir := fmt.tprintf("%s/claude-projects/%s/skills", exp_root, h)
+						if path_kind(pdir) == .Dir do add(w, pdir, c, .Folder, ids)
+					}
+				}
+			}
+		}
 		for c in cwds {
 			// instructions: the cwd (watched for being made) and every folder above it
 			d, _ := filepath.clean(c, context.temp_allocator)
@@ -1148,6 +1164,14 @@ codex_sources :: proc(w: ^Watcher, cwds: []string) {
 		for d in CODEX_POLLED_FOLDERS do add(w, fmt.tprintf("%s/%s", home, d), sc, .Folder, ids)
 	}
 	for c in cwds do for d in codex_project_dirs(c) do for name in CODEX_PROJECT_FILES do add(w, fmt.tprintf("%s/%s", d == "/" ? "" : d, name), d, .File, ids)
+	// Deckhand unified instructions & exported Codex skills (customization.odin, skill_assets.odin).
+	if idir := rule_instructions_dir(context.temp_allocator); idir != "" && path_kind(idir) == .Dir {
+		add(w, idir, "", .Folder, ids)
+	}
+	if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
+		cx_skills := fmt.tprintf("%s/codex", exp_root)
+		if path_kind(cx_skills) == .Dir do add(w, cx_skills, "", .Folder, ids)
+	}
 }
 
 // The folders whose AGENTS.md (AGENTS.override.md) a Codex at cwd reads: the cwd and each folder

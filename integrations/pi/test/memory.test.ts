@@ -932,22 +932,31 @@ test("memory extension: tool_result fires skill_record_use once per session for 
 		await new Promise((r) => setImmediate(r));
 		assert.equal(recorded.length, 2);
 
-		// 5. Read from Deckhand managed harness-skills/pi/<slug>/SKILL.md -> fires once for new slug
+		// 5. Read from Deckhand managed harness-skills layouts (global + pi-projects + claude-plugin + claude-projects)
 		await pi.fire("tool_result", { toolName: "read", input: { path: `/Users/u/Library/Application Support/Deckhand/harness-skills/pi/ci-verify/SKILL.md` }, isError: false });
 		await new Promise((r) => setImmediate(r));
 		await pi.fire("tool_result", { toolName: "read", input: { path: `/Users/u/Library/Application Support/Deckhand/harness-skills/ci-verify/SKILL.md` }, isError: false });
 		await new Promise((r) => setImmediate(r));
+		await pi.fire("tool_result", { toolName: "read", input: { path: `/Users/u/Library/Application Support/Deckhand/harness-skills/pi-projects/0123456789abcdef/proj-pi-skill/SKILL.md` }, isError: false });
+		await new Promise((r) => setImmediate(r));
+		await pi.fire("tool_result", { toolName: "read", input: { path: `/Users/u/Library/Application Support/Deckhand/harness-skills/claude-plugin/skills/cl-plugin-skill/SKILL.md` }, isError: false });
+		await new Promise((r) => setImmediate(r));
+		await pi.fire("tool_result", { toolName: "read", input: { path: `/Users/u/Library/Application Support/Deckhand/harness-skills/claude-projects/fedcba9876543210/skills/cl-proj-skill/SKILL.md` }, isError: false });
+		await new Promise((r) => setImmediate(r));
 
-		assert.equal(recorded.length, 3);
+		assert.equal(recorded.length, 6);
 		assert.deepEqual(recorded[1], { type: "skill_record_use", name: "deploy-check", trigger: "agent", harness: "pi" });
 		assert.deepEqual(recorded[2], { type: "skill_record_use", name: "ci-verify", trigger: "agent", harness: "pi" });
+		assert.deepEqual(recorded[3], { type: "skill_record_use", name: "proj-pi-skill", trigger: "agent", harness: "pi" });
+		assert.deepEqual(recorded[4], { type: "skill_record_use", name: "cl-plugin-skill", trigger: "agent", harness: "pi" });
+		assert.deepEqual(recorded[5], { type: "skill_record_use", name: "cl-proj-skill", trigger: "agent", harness: "pi" });
 
 		// 6. New session_start clears per-session dedupe set
 		await pi.start();
 		await pi.fire("tool_result", { toolName: "read", input: { path: `${root}/skills/deploy-check/SKILL.md` }, isError: false });
 		await new Promise((r) => setImmediate(r));
-		assert.equal(recorded.length, 4);
-		assert.equal(recorded[3].name, "deploy-check");
+		assert.equal(recorded.length, 7);
+		assert.equal(recorded[6].name, "deploy-check");
 	});
 });
 

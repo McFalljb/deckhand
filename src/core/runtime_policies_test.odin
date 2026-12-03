@@ -161,6 +161,7 @@ runtime_policies_active_scoping_mod_denial_and_trigger_record :: proc(t: ^testin
 	os.make_directory_all(fmt.tprintf("%s/.git/worktrees/wt1", main_repo))
 	os.make_directory_all(wt_repo)
 	_ = os.write_entire_file(fmt.tprintf("%s/.git/worktrees/wt1/commondir", main_repo), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.git/worktrees/wt1/gitdir", main_repo), transmute([]u8)fmt.tprintf("%s/.git\n", wt_repo))
 	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_repo), transmute([]u8)fmt.tprintf("gitdir: %s/.git/worktrees/wt1\n", main_repo))
 
 	old_home := home_root

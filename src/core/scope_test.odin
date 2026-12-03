@@ -37,6 +37,7 @@ scope_canonical_project_worktrees_and_same_basename_repos :: proc(t: ^testing.T)
 	sc_mkdir(t, wt_a_sub)
 	sc_write(t, fmt.tprintf("%s/.git", wt_a), fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
 	sc_write(t, fmt.tprintf("%s/commondir", wt_a_gitdir), "../..\n")
+	sc_write(t, fmt.tprintf("%s/gitdir", wt_a_gitdir), fmt.tprintf("%s/.git\n", wt_a))
 
 	// Symlink pointing to worktree
 	sym_wt_a := fmt.tprintf("%s/sym-fix-x", real_root)
@@ -62,6 +63,7 @@ scope_canonical_project_worktrees_and_same_basename_repos :: proc(t: ^testing.T)
 	sc_mkdir(t, mono_wt_svc_a)
 	sc_write(t, fmt.tprintf("%s/.git", mono_wt), fmt.tprintf("gitdir: %s\n", mono_wt_gitdir))
 	sc_write(t, fmt.tprintf("%s/commondir", mono_wt_gitdir), "../..\n")
+	sc_write(t, fmt.tprintf("%s/gitdir", mono_wt_gitdir), fmt.tprintf("%s/.git\n", mono_wt))
 
 	// Dotfiles home repo: <root>/fake-home/.git (normal dir) with non-git child folder <root>/fake-home/notes
 	fake_home := fmt.tprintf("%s/fake-home", real_root)

@@ -100,6 +100,7 @@ atlas_replay_begin :: proc(t: ^testing.T, tag: string) -> Atlas_Replay_Env {
 	}
 	_ = os.write_entire_file(fmt.tprintf("%s/.git", repo_wt), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_gitdir))
 	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_gitdir), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/gitdir", wt_gitdir), transmute([]u8)fmt.tprintf("%s/.git\n", repo_wt))
 
 	old_env_home, had_env_home := os.lookup_env("HOME", heap)
 	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", heap)

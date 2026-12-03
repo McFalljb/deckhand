@@ -196,6 +196,7 @@ function formatCoreReadSession(data: R): string {
 	const flags = [
 		data.include_tools ? "tools" : "",
 		data.truncated ? `truncated(next_turn=${data.next_turn})` : (typeof data.next_turn === "number" && data.next_turn > 0 ? `next_turn=${data.next_turn}` : ""),
+		data.scan_capped ? "scan_capped" : "",
 		data.stale_ref ? "stale_ref" : "",
 		typeof data.skipped_oversized_lines === "number" && data.skipped_oversized_lines > 0 ? `skipped_oversized=${data.skipped_oversized_lines}` : "",
 	].filter(Boolean);

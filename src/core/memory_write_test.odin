@@ -783,6 +783,7 @@ memory_loaded_worktree_sessions_and_scoped_bullets :: proc(t: ^testing.T) {
 	os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
 	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
 	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/gitdir", wt_a_gitdir), transmute([]u8)fmt.tprintf("%s/.git\n", wt_a))
 
 	// Write Loaded MEMORY.md with untagged global bullet + scoped bullets + malformed scope bullet.
 	mem_md := fmt.tprintf(
@@ -849,6 +850,7 @@ memory_loaded_worktree_sessions_and_scoped_bullets :: proc(t: ^testing.T) {
 	os.make_directory_all(mono_wt_svc_a)
 	_ = os.write_entire_file(fmt.tprintf("%s/.git", mono_wt), transmute([]u8)fmt.tprintf("gitdir: %s\n", mono_wt_gitdir))
 	_ = os.write_entire_file(fmt.tprintf("%s/commondir", mono_wt_gitdir), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/gitdir", mono_wt_gitdir), transmute([]u8)fmt.tprintf("%s/.git\n", mono_wt))
 
 	append(&state.projects, Project{id = 2, name = "svc-a-wt", cwd = mono_wt_svc_a})
 	append(&state.projects, Project{id = 3, name = "svc-b", cwd = mono_svc_b})

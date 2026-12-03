@@ -400,8 +400,10 @@ memory_pr1_canonical_project_worktree_and_monorepo_isolation :: proc(t: ^testing
 	}
 	pr1_write(fmt.tprintf("%s/.git", wt_a), fmt.tprintf("gitdir: %s\n", wt_a_gd))
 	pr1_write(fmt.tprintf("%s/commondir", wt_a_gd), "../..\n")
+	pr1_write(fmt.tprintf("%s/gitdir", wt_a_gd), fmt.tprintf("%s/.git\n", wt_a))
 	pr1_write(fmt.tprintf("%s/.git", mono_wt), fmt.tprintf("gitdir: %s\n", mono_wt_gd))
 	pr1_write(fmt.tprintf("%s/commondir", mono_wt_gd), "../..\n")
+	pr1_write(fmt.tprintf("%s/gitdir", mono_wt_gd), fmt.tprintf("%s/.git\n", mono_wt))
 
 	old_state := state
 	old_cooldown := memory_sync_cooldown
@@ -938,4 +940,258 @@ memory_pr1_loaded_recent_sessions_and_no_migration :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(ctx_s, "## Recent Sessions"), "context must render ## Recent Sessions")
 		testing.expect(t, strings.contains(ctx_s, sid_cl) && strings.contains(ctx_s, sid_pi), fmt.tprintf("## Recent Sessions must include sess_... handles: %s", ctx_s))
 	}
+}
+
+@(test)
+memory_pr1_review_p0_async_worker_error_free_and_p1_forged_gitdir_scope :: proc(t: ^testing.T) {
+	root := pr1_test_dir("rev1")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	claude_a := fmt.tprintf("%s/claude-a", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	proj_a := fmt.tprintf("%s/proj-a", root)
+	proj_b := fmt.tprintf("%s/proj-b", root)
+	proj_b_git := fmt.tprintf("%s/.git", proj_b)
+	fake_gd := fmt.tprintf("%s/.fake", proj_a)
+	for d in ([]string{ddir, notes, claude_a, pi_agent, proj_a, proj_b_git, fake_gd}) do os.make_directory_all(d)
+
+	// P1 spoof attempt: /w/proj-a/.git -> gitdir: /w/proj-a/.fake, and .fake/commondir -> /w/proj-b/.git
+	// (even with a forged .fake/gitdir pointing back to /w/proj-a/.git).
+	pr1_write(fmt.tprintf("%s/.git", proj_a), fmt.tprintf("gitdir: %s\n", fake_gd))
+	pr1_write(fmt.tprintf("%s/commondir", fake_gd), fmt.tprintf("%s\n", proj_b_git))
+	pr1_write(fmt.tprintf("%s/gitdir", fake_gd), fmt.tprintf("%s/.git\n", proj_a))
+
+	// Also test forged link pointing to a real worktree entry belonging to ANOTHER checkout of proj_b.
+	real_wt_b := fmt.tprintf("%s/proj-b-real-wt", root)
+	real_wt_b_gd := fmt.tprintf("%s/worktrees/real-wt", proj_b_git)
+	proj_c := fmt.tprintf("%s/proj-c", root)
+	for d in ([]string{real_wt_b, real_wt_b_gd, proj_c}) do os.make_directory_all(d)
+	pr1_write(fmt.tprintf("%s/.git", real_wt_b), fmt.tprintf("gitdir: %s\n", real_wt_b_gd))
+	pr1_write(fmt.tprintf("%s/commondir", real_wt_b_gd), "../..\n")
+	pr1_write(fmt.tprintf("%s/gitdir", real_wt_b_gd), fmt.tprintf("%s/.git\n", real_wt_b))
+	// proj_c tries to hijack real_wt_b_gd even though real_wt_b_gd/gitdir points to real_wt_b/.git!
+	pr1_write(fmt.tprintf("%s/.git", proj_c), fmt.tprintf("gitdir: %s\n", real_wt_b_gd))
+
+	scope_canonical_project_cache_reset()
+	defer scope_canonical_project_cache_reset()
+
+	canon_a := scope_canonical_project(proj_a)
+	canon_b := scope_canonical_project(proj_b)
+	canon_real_wt_b := scope_canonical_project(real_wt_b)
+	canon_c := scope_canonical_project(proj_c)
+	testing.expectf(t, canon_a == proj_a, "P1: forged .git + .fake/commondir must NOT redirect proj_a (%q) to proj_b (%q)", canon_a, canon_b)
+	testing.expectf(t, canon_real_wt_b == canon_b, "valid bidirectional worktree must resolve to proj_b (%q vs %q)", canon_real_wt_b, canon_b)
+	testing.expectf(t, canon_c == proj_c, "P1: hijacked worktree gitdir with mismatched backlink must NOT redirect proj_c (%q) to proj_b (%q)", canon_c, canon_b)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", claude_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		state = old_state
+	}
+
+	state = {}
+	state.settings.home_dir = notes
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	s_a := Open_Session{id = 1, project_id = 1, cwd = proj_a}
+	s_a.tabs = make([dynamic]Tab, context.temp_allocator)
+	append(&s_a.tabs, Tab{id = 101})
+	append(&state.open_sessions, s_a)
+
+	// Index a secret transcript belonging to proj_b.
+	pi_b := fmt.tprintf("%s/sessions/b/2026-12-02_secret_b.jsonl", pi_agent)
+	pr1_write(pi_b, fmt.tprintf(
+		`{{"type":"session","cwd":%q,"timestamp":"2026-12-02T10:00:00Z"}}` + "\n" +
+		`{{"type":"message","timestamp":"2026-12-02T10:00:05Z","message":{{"role":"user","content":[{{"type":"text","text":"Project B confidential_spoof_canary_987"}}]}}}` + "\n",
+		proj_b,
+	))
+	sid_b := memory_session_id(pi_b)
+
+	// Index a Claude transcript in proj_a that we will unlink before async worker runs (P0).
+	cl_unlinked := fmt.tprintf("%s/projects/a/unlinked.jsonl", claude_a)
+	pr1_write(cl_unlinked, fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":"2026-12-02T10:00:00Z","message":{{"role":"user","content":"Will be unlinked before async read"}}}}` + "\n",
+		proj_a,
+	))
+	sid_unlinked := memory_session_id(cl_unlinked)
+
+	ui := Caller{kind = .UI}
+	panel_a := Caller{kind = .Panel, tab_id = 101}
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+
+	// P1 end-to-end: tab in forged proj_a cannot search, list, or read proj_b's transcript (with or without include_tools).
+	r_sb := run_command(Memory_Search{query = "confidential_spoof_canary_987"}, panel_a)
+	testing.expect(t, r_sb.ok && !strings.contains(r_sb.data, "confidential_spoof_canary_987"), "P1: forged .git must not search proj_b")
+	r_lb := run_command(Memory_Sessions{}, panel_a)
+	testing.expect(t, r_lb.ok && !strings.contains(r_lb.data, sid_b), "P1: forged .git must not list proj_b")
+	r_rb := run_command(Memory_Read_Session{session_id = sid_b, include_tools = true}, panel_a)
+	testing.expect(t, !r_rb.ok && r_rb.error == "not found or out of scope", "P1: forged .git must not read proj_b")
+
+	// P0: Unlink indexed transcript, then run async memory_read_session with include_tools=true
+	// (so worker opens FD, hits !open_ok, and returns heap-allocated error freed by tick() & cancel()).
+	_ = os.remove(cl_unlinked)
+
+	heap := runtime.heap_allocator()
+	pr1_events_log = make([dynamic]Event, heap)
+	old_sink := window.test_event
+	window.test_event = proc(ev: Event) {
+		if f, is_fin := ev.(Finished_Event); is_fin {
+			append(&pr1_events_log, Finished_Event{
+				request_id = f.request_id,
+				result     = result_clone(f.result, runtime.heap_allocator()),
+				private    = f.private,
+			})
+		}
+	}
+	defer {
+		window.test_event = old_sink
+		for ev in pr1_events_log {
+			if f, is := ev.(Finished_Event); is do result_free(f.result)
+		}
+		delete(pr1_events_log)
+		pr1_events_log = {}
+	}
+
+	// Path 1: worker finishes -> memory_read_session_tick() frees d.err cleanly.
+	r_p0_1, _ := memory_read_session_apply(Memory_Read_Session{session_id = sid_unlinked, include_tools = true}, ui, request_id = 9101)
+	testing.expect(t, r_p0_1.ok && r_p0_1.pending, "P0: unlinked include_tools read must dispatch async worker")
+	memory_read_session_wait()
+	memory_read_session_tick()
+
+	got_9101 := false
+	for ev in pr1_events_log {
+		if f, is_fin := ev.(Finished_Event); is_fin && f.request_id == 9101 {
+			got_9101 = f.private && !f.result.ok && f.result.error == "not found or out of scope"
+		}
+	}
+	testing.expect(t, got_9101, "P0: async worker open failure must emit private uniform error without malloc crash")
+
+	// Path 2: worker finishes -> memory_read_session_cancel() frees d.err cleanly before tick().
+	r_p0_2, _ := memory_read_session_apply(Memory_Read_Session{session_id = sid_unlinked, include_tools = true}, ui, request_id = 9102)
+	testing.expect(t, r_p0_2.ok && r_p0_2.pending, "P0: second async dispatch must succeed")
+	memory_read_session_wait()
+	testing.expect(t, memory_read_session_cancel(9102, "cancelled after complete"), "P0: cancel must drain completed error cleanly without malloc crash")
+}
+
+@(test)
+memory_pr1_review_p2_scan_cap_checkpoint_provenance_and_unicode_fts :: proc(t: ^testing.T) {
+	// 1. Non-ASCII punctuation in memory_fts_parse must split tokens and reject 1-char final wildcard segment.
+	e_emdash, _, _ := memory_fts_parse("foo\u2014a*", false)
+	testing.expect_value(t, e_emdash, `"foo" "a"`)
+	e_cafe, _, _ := memory_fts_parse("caf\u00e9*", false)
+	testing.expect_value(t, e_cafe, `"caf` + "\u00e9" + `"*`)
+
+	root := pr1_test_dir("rev2")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	claude_a := fmt.tprintf("%s/claude-a", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	proj := fmt.tprintf("%s/proj", root)
+	for d in ([]string{ddir, notes, claude_a, codex_home, proj}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	old_scan_cap := memory_read_scan_max_bytes
+	old_zst_cap := memory_read_zst_max_out_bytes
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	memory_turn_cache_reset()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", claude_a)
+	os.set_env("CODEX_HOME", codex_home)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_read_scan_max_bytes = old_scan_cap
+		memory_read_zst_max_out_bytes = old_zst_cap
+		memory_sync_reset()
+		memory_turn_cache_reset()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		state = old_state
+	}
+
+	state = {}
+	state.settings.home_dir = notes
+
+	// 2. Mixed cli (turns 1..25) + sdk-ts (turns 26..35) Claude session: checkpoint resume at from_turn=26
+	//    must preserve Claude_Session_Provenance from turn 1 and NOT reject the session as non-human.
+	cl_mixed := fmt.tprintf("%s/projects/proj/mixed-prov.jsonl", claude_a)
+	{
+		sb := strings.builder_make(context.temp_allocator)
+		for i in 1 ..= 35 {
+			ep := i <= 25 ? "cli" : "sdk-ts"
+			role := i % 2 == 1 ? "user" : "assistant"
+			if role == "user" {
+				fmt.sbprintf(&sb, `{{"type":"user","cwd":%q,"entrypoint":%q,"timestamp":"2026-12-02T10:%02d:00Z","message":{{"role":"user","content":"MixedTurn %d marker_%d"}}}}` + "\n", proj, ep, i % 60, i, i)
+			} else {
+				fmt.sbprintf(&sb, `{{"type":"assistant","cwd":%q,"entrypoint":%q,"timestamp":"2026-12-02T10:%02d:00Z","message":{{"role":"assistant","content":[{{"type":"text","text":"MixedTurn %d reply_%d"}}]}}}` + "\n", proj, ep, i % 60, i, i)
+			}
+		}
+		pr1_write(cl_mixed, strings.to_string(sb))
+	}
+
+	// 3. Codex .jsonl.zst rollout for testing zst scan_capped without bogus next_turn.
+	codex_day := fmt.tprintf("%s/sessions/2026/12/02", codex_home)
+	os.make_directory_all(codex_day)
+	zst_sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&zst_sb, `{{"timestamp":"2026-12-02T08:00:00Z","type":"session_meta","payload":{{"id":"cx-cap-1","cwd":%q,"model":"gpt-5.4","source":"cli"}}}}` + "\n", proj)
+	for i in 1 ..= 10 {
+		fmt.sbprintf(&zst_sb, `{{"timestamp":"2026-12-02T08:00:%02dZ","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"ZstCapTurn %d %s"}}]}}}` + "\n", i, i, strings.repeat("z", 120, context.temp_allocator))
+	}
+	codex_zst := fmt.tprintf("%s/rollout-2026-12-02T08-00-00-cx-cap-1.jsonl.zst", codex_day)
+	_ = os.write_entire_file(codex_zst, test_zstd_wrap_raw(transmute([]u8)strings.to_string(zst_sb), context.temp_allocator))
+
+	ui := Caller{kind = .UI}
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+
+	sid_mixed := memory_session_id(cl_mixed)
+	sid_zst := memory_session_id(codex_zst)
+
+	// Populate checkpoint at turn 25 via include_tools=true (forces disk streaming), then resume at turn 26!
+	r1 := run_command(Memory_Read_Session{session_id = sid_mixed, from_turn = 1, to_turn = 25, include_tools = true}, ui)
+	testing.expect(t, r1.ok && strings.contains(r1.data, "MixedTurn 25"), "turns 1..25 must succeed and populate checkpoint 25")
+	r2 := run_command(Memory_Read_Session{session_id = sid_mixed, from_turn = 26, to_turn = 35, include_tools = true}, ui)
+	testing.expectf(t, r2.ok, "P2: checkpoint resume at turn 26 on mixed cli+sdk-ts session must NOT fail: %s", r2.error)
+	testing.expect(t, strings.contains(r2.data, "MixedTurn 26") && strings.contains(r2.data, "MixedTurn 35"), "resumed window must include turns 26..35")
+
+	// 4. Plain .jsonl scan cap: lowering memory_read_scan_max_bytes stops reading early, sets scan_capped=true, and omits bogus next_turn.
+	memory_turn_cache_reset()
+	memory_read_scan_max_bytes = 600
+	r_plain_cap := run_command(Memory_Read_Session{session_id = sid_mixed, from_turn = 1, to_turn = 35, include_tools = true}, ui)
+	testing.expectf(t, r_plain_cap.ok, "plain .jsonl scan cap must succeed: %s", r_plain_cap.error)
+	testing.expect(t, strings.contains(r_plain_cap.data, `"scan_capped":true`), "plain .jsonl hitting scan cap must emit scan_capped:true")
+	testing.expect(t, !strings.contains(r_plain_cap.data, `"next_turn"`), "plain .jsonl hitting scan cap must NOT emit unreachable next_turn")
+
+	// 5. Codex .jsonl.zst scan cap: lowering memory_read_zst_max_out_bytes sets scan_capped=true and omits bogus next_turn.
+	memory_read_zst_max_out_bytes = 600
+	r_zst_cap := run_command(Memory_Read_Session{session_id = sid_zst, from_turn = 1, to_turn = 10, include_tools = true}, ui)
+	testing.expectf(t, r_zst_cap.ok, "zst scan cap must succeed: %s", r_zst_cap.error)
+	testing.expect(t, strings.contains(r_zst_cap.data, `"scan_capped":true`), "zst hitting scan cap must emit scan_capped:true")
+	testing.expect(t, !strings.contains(r_zst_cap.data, `"next_turn"`), "zst hitting scan cap must NOT emit unreachable next_turn")
 }

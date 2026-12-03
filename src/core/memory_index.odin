@@ -36,6 +36,7 @@ import "core:sys/posix"
 import "core:text/regex"
 import "core:thread"
 import "core:time"
+import "core:unicode"
 import "core:unicode/utf8"
 import sq "../sqlite"
 
@@ -2042,7 +2043,7 @@ memory_prune_expired_transcript_chunks :: proc(db: ^sq.DB, now_unix: i64) -> (pr
 	sq.finalize(sel)
 
 	if len(rowids) > 0 {
-		if upd, e0 := sq.prepare_any(db, `
+		upd, e0 := sq.prepare_any(db, `
 			UPDATE sources SET chunks_complete = 0
 			WHERE path IN (
 				SELECT DISTINCT c.source_path
@@ -2050,11 +2051,11 @@ memory_prune_expired_transcript_chunks :: proc(db: ^sq.DB, now_unix: i64) -> (pr
 				JOIN session_stats s ON s.source_path = c.source_path
 				WHERE c.kind = 'transcript' AND s.date_ts > 0 AND s.date_ts < ?1
 			)
-		`); e0 == "" && upd != nil {
-			defer sq.finalize(upd)
-			sq.bind_int64(upd, 1, cutoff)
-			sq.step(upd)
-		}
+		`)
+		if e0 != "" || upd == nil do return 0, e0 != "" ? e0 : "failed preparing chunks_complete update"
+		defer sq.finalize(upd)
+		sq.bind_int64(upd, 1, cutoff)
+		if sq.step(upd) != sq.DONE do return 0, "failed updating chunks_complete for pruned sources"
 		del_fts, e1 := sq.prepare_any(db, "DELETE FROM transcript_fts WHERE rowid = ?1")
 		if e1 != "" || del_fts == nil do return 0, e1
 		defer sq.finalize(del_fts)
@@ -2781,11 +2782,11 @@ memory_fts_parse :: proc(raw: string, use_or: bool) -> (expr: string, tokens: []
 		is_phrase: bool,
 		is_prefix: bool,
 	}
-	is_word_rune :: proc(r: rune) -> bool {
-		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r >= 0x80
-	}
 	is_alnum_rune :: proc(r: rune) -> bool {
-		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r >= 0x80
+		return unicode.is_letter(r) || unicode.is_digit(r)
+	}
+	is_word_rune :: proc(r: rune) -> bool {
+		return is_alnum_rune(r) || r == '_'
 	}
 	final_segment_alnum_ok :: proc(tok: string) -> bool {
 		seg := tok

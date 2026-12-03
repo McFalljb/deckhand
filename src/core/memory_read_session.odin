@@ -64,13 +64,15 @@ MEMORY_READ_SESSION_DEFAULT_SPAN :: 20
 MEMORY_READ_SESSION_MAX_TURNS :: 100
 MEMORY_READ_SESSION_MAX_BYTES :: 32 * 1024
 MEMORY_READ_TOOL_SNIPPET_MAX :: 4096
-MEMORY_READ_ZST_MAX_OUT_BYTES :: 64 * 1024 * 1024
+MEMORY_READ_SCAN_MAX_BYTES :: 64 * 1024 * 1024
+MEMORY_READ_ZST_MAX_OUT_BYTES :: MEMORY_READ_SCAN_MAX_BYTES
 MEMORY_READ_MAX_GLOBAL_WORKERS :: 4
 MEMORY_TURN_CACHE_MAX_FILES :: 64
 MEMORY_TURN_CHECKPOINT_STRIDE :: 25
 MEMORY_TURN_CACHE_MAX_POINTS :: 1024
 
 // Overridable in unit tests.
+memory_read_scan_max_bytes: i64 = MEMORY_READ_SCAN_MAX_BYTES
 memory_read_zst_max_out_bytes: i64 = MEMORY_READ_ZST_MAX_OUT_BYTES
 
 // ---- session ID & turn hash helpers ----
@@ -350,6 +352,7 @@ Memory_Turn_Cache_Key :: struct {
 Memory_Turn_Checkpoint :: struct {
 	turn:   int, // prose turn index completed BEFORE byte_offset (next line begins turn + 1)
 	offset: i64,
+	prov:   Claude_Session_Provenance, // provenance state immediately before byte_offset
 }
 
 @(private = "file")
@@ -469,6 +472,7 @@ Memory_Turn_Window_Result :: struct {
 	turns:                   [dynamic]Memory_Window_Turn,
 	skipped_oversized_lines: int,
 	saw_more_after_to:       bool,
+	scan_capped:             bool,
 	ok:                      bool,
 	err:                     string,
 }
@@ -535,11 +539,13 @@ memory_read_transcript_turn_window :: proc(
 
 	start_turn := 0
 	start_offset: i64 = 0
+	start_prov: Claude_Session_Provenance
 	if !is_zst && from_turn > 1 {
 		if cp, found := memory_turn_cache_lookup(cache_key, from_turn); found && cp.offset > 0 && cp.offset < stamp.size {
 			if posix.lseek(fd, posix.off_t(cp.offset), .SET) >= 0 {
 				start_turn = cp.turn
 				start_offset = cp.offset
+				start_prov = cp.prov
 			}
 		}
 	}
@@ -554,6 +560,7 @@ memory_read_transcript_turn_window :: proc(
 		skipped_oversized_lines: int,
 		saw_more_after_to:       bool,
 		prov:                    Claude_Session_Provenance,
+		prov_before_line:        Claude_Session_Provenance,
 		codex_subagent:          bool,
 		codex_last_role:         string,
 		codex_last_hash:         u64,
@@ -574,6 +581,8 @@ memory_read_transcript_turn_window :: proc(
 		to_turn            = to_turn,
 		include_tools      = include_tools,
 		turn_idx           = start_turn,
+		prov               = start_prov,
+		prov_before_line   = start_prov,
 		turns              = &res.turns,
 		pending_pre_tools  = make([dynamic]string, 0, 4, alloc),
 		new_checkpoints    = make([dynamic]Memory_Turn_Checkpoint, 0, 8, alloc),
@@ -598,12 +607,13 @@ memory_read_transcript_turn_window :: proc(
 
 	record_prose_turn :: proc(c: ^Scan_Ctx, role, txt: string, line_start_offset: i64) -> bool {
 		// Record checkpoint right BEFORE starting turn K*25 + 1 so seeking to line_start_offset
-		// with turn_idx = K*25 lands cleanly on the first line of turn K*25 + 1.
+		// with turn_idx = K*25 and prov = prov_before_line lands cleanly on the first line of turn K*25 + 1.
 		if c.record_checkpoints && c.turn_idx > 0 && c.turn_idx > c.last_cp_turn &&
 		   c.turn_idx % MEMORY_TURN_CHECKPOINT_STRIDE == 0 && line_start_offset > 0 {
 			append(&c.new_checkpoints, Memory_Turn_Checkpoint{
 				turn   = c.turn_idx,
 				offset = line_start_offset,
+				prov   = c.prov_before_line,
 			})
 			c.last_cp_turn = c.turn_idx
 		}
@@ -638,6 +648,7 @@ memory_read_transcript_turn_window :: proc(
 
 		switch c.harness {
 		case "claude":
+			c.prov_before_line = c.prov
 			stop_sess, skip_ln := claude_session_check_provenance(&c.prov, o)
 			if stop_sess do return false
 			if skip_ln do return true
@@ -1026,7 +1037,7 @@ memory_read_transcript_turn_window :: proc(
 						keep_going = dispatch(&sctx, &line_buf, &line_overflow, 0, &line_arena, line_alloc)
 						off = nl + 1
 					}
-					if hit_cap_now {
+					if hit_cap_now && keep_going {
 						cap_reached = true
 						keep_going = false
 						clear(&line_buf)
@@ -1047,11 +1058,14 @@ memory_read_transcript_turn_window :: proc(
 			_ = dispatch(&sctx, &line_buf, &line_overflow, 0, &line_arena, line_alloc)
 		}
 		if cap_reached {
-			sctx.saw_more_after_to = true
+			res.scan_capped = true
 		}
 	} else {
 		chunk: [32 * 1024]u8
 		cur_off := start_offset
+		max_scan := memory_read_scan_max_bytes
+		total_read: i64 = 0
+		cap_reached := false
 		for keep_going {
 			if is_cancelled(cancel_flag) {
 				res.err = "cancelled"
@@ -1064,10 +1078,20 @@ memory_read_transcript_turn_window :: proc(
 				return res
 			}
 			if n == 0 do break
+			rem := max_scan - total_read
+			if rem <= 0 {
+				cap_reached = true
+				keep_going = false
+				clear(&line_buf)
+				break
+			}
+			take := int(min(i64(n), rem))
+			hit_cap_now := i64(n) > rem
+			total_read += i64(take)
 			chunk_base := cur_off
-			cur_off += i64(n)
+			cur_off += i64(take)
 
-			data := chunk[:n]
+			data := chunk[:take]
 			off := 0
 			for off < len(data) && keep_going {
 				nl := -1
@@ -1101,9 +1125,18 @@ memory_read_transcript_turn_window :: proc(
 				off = nl + 1
 				line_start_off = chunk_base + i64(off)
 			}
+			if hit_cap_now && keep_going {
+				cap_reached = true
+				keep_going = false
+				clear(&line_buf)
+				break
+			}
 		}
-		if keep_going && (len(line_buf) > 0 || line_overflow) {
+		if keep_going && !cap_reached && (len(line_buf) > 0 || line_overflow) {
 			_ = dispatch(&sctx, &line_buf, &line_overflow, line_start_off, &line_arena, line_alloc)
+		}
+		if cap_reached {
+			res.scan_capped = true
 		}
 		if len(sctx.new_checkpoints) > 0 {
 			memory_turn_cache_store(cache_key, sctx.new_checkpoints[:])
@@ -1144,6 +1177,7 @@ memory_read_session_format_json :: proc(
 	meta: Memory_Read_Session_Meta,
 	turns: []Memory_Window_Turn,
 	saw_more_after_to: bool,
+	scan_capped := false,
 	allocator := context.temp_allocator,
 ) -> string {
 	// Check expect_hash against the redacted prose body of from_turn (if supplied).
@@ -1235,6 +1269,9 @@ memory_read_session_format_json :: proc(
 	)
 	if next_turn > 0 {
 		fmt.sbprintf(&b, `,"next_turn":%d`, next_turn)
+	}
+	if scan_capped {
+		strings.write_string(&b, `,"scan_capped":true`)
 	}
 	if stale_ref {
 		strings.write_string(&b, `,"stale_ref":true`)
@@ -1344,7 +1381,7 @@ memory_read_session_run_job :: proc(job: ^Memory_Read_Job, allocator := context.
 			cred_ids = job.cred_ids[:],
 			expect_root_real = job.expect_root_real,
 		)
-		if !open_ok do return "", "not found or out of scope"
+		if !open_ok do return "", strings.clone("not found or out of scope", allocator)
 	}
 	defer posix.close(fd)
 
@@ -1369,7 +1406,7 @@ memory_read_session_run_job :: proc(job: ^Memory_Read_Job, allocator := context.
 		scratch_alloc,
 	)
 	if !wres.ok {
-		return "", wres.err != "" ? strings.clone(wres.err, allocator) : "not found or out of scope"
+		return "", strings.clone(wres.err != "" ? wres.err : "not found or out of scope", allocator)
 	}
 
 	meta := job.meta
@@ -1377,7 +1414,7 @@ memory_read_session_run_job :: proc(job: ^Memory_Read_Job, allocator := context.
 	if meta.date == "" && st.mtime > 0 {
 		meta.date = date_from_ns(st.mtime)
 	}
-	out := memory_read_session_format_json(meta, wres.turns[:], wres.saw_more_after_to, allocator)
+	out := memory_read_session_format_json(meta, wres.turns[:], wres.saw_more_after_to, wres.scan_capped, allocator)
 	return out, ""
 }
 
@@ -1387,7 +1424,6 @@ memory_read_session_worker :: proc(raw_job: rawptr) {
 	heap := runtime.heap_allocator()
 
 	data, err := memory_read_session_run_job(job, heap)
-	was_cancelled := sync.atomic_load(&job.cancelled)
 	free_all(context.temp_allocator)
 
 	sync.lock(&memory_read_state.mu)
@@ -1398,6 +1434,7 @@ memory_read_session_worker :: proc(raw_job: rawptr) {
 			break
 		}
 	}
+	was_cancelled := sync.atomic_load(&job.cancelled)
 	if !memory_read_state.shutdown && !was_cancelled && job.request_id != 0 {
 		if memory_read_state.completed.allocator.procedure == nil {
 			memory_read_state.completed = make([dynamic]Memory_Read_Done, heap)
@@ -1742,7 +1779,7 @@ memory_read_session_apply :: proc(c: Memory_Read_Session, caller: Caller, reques
 			sq.commit(db)
 			in_read_tx = false
 
-			data := memory_read_session_format_json(meta, turns[:], saw_more, context.temp_allocator)
+			data := memory_read_session_format_json(meta, turns[:], saw_more, false, context.temp_allocator)
 			lat_ms := i64(time.duration_milliseconds(time.tick_since(t0)))
 			memory_metrics_append(fmt.tprintf(
 				`{{"ts":%q,"op":"read_session","caller":%q,"found":true,"async":false,"latency_ms":%d}}`,

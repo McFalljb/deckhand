@@ -876,6 +876,7 @@ skill_scoped_write_list_recall_and_fail_closed :: proc(t: ^testing.T) {
 	os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
 	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
 	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/gitdir", wt_a_gitdir), transmute([]u8)fmt.tprintf("%s/.git\n", wt_a))
 
 	// 1. Skill_Write rejects invalid harness scope.
 	r_bad := run_command(Skill_Write{

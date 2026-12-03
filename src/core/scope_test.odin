@@ -271,13 +271,36 @@ scope_canonical_repo_root_worktrees_and_synthetic_model :: proc(t: ^testing.T) {
 	os.make_directory_all(wt_git_dir)
 	os.make_directory_all(live_wt)
 
-	// 1. Live `.git`-file worktree WITHOUT commondir (only `gitdir: <main>/.git/worktrees/<name>`).
+	// 1. Live `.git`-file worktree WITHOUT commondir (verified by `<gitdir>/gitdir` back-link).
 	_ = os.write_entire_file(
 		fmt.tprintf("%s/.git", live_wt),
 		transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_git_dir),
 	)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/gitdir", wt_git_dir),
+		transmute([]u8)fmt.tprintf("%s/.git\n", live_wt),
+	)
 	main_real := fs_real(main_repo)
 	testing.expect_value(t, scope_canonical_repo_root(live_wt, context.temp_allocator), main_real)
+
+	// 1b. Security regression: forged `.git` file pointing at `<other>/.git/worktrees/x` (even non-existent
+	//     or existing without a matching `<gitdir>/gitdir` back-link) must NOT spoof `scope_canonical_repo_root`
+	//     or `scope_matches`.
+	forged_wt := fmt.tprintf("%s/forged-wt", tmp)
+	os.make_directory_all(forged_wt)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/.git", forged_wt),
+		transmute([]u8)fmt.tprintf("gitdir: %s/worktrees/nonexistent\n", main_git),
+	)
+	forged_real := fs_real(forged_wt)
+	testing.expect_value(t, scope_canonical_repo_root(forged_wt, context.temp_allocator), forged_real)
+	// Even pointing at a real worktree gitdir belonging to `live_wt` must NOT spoof `main_real`.
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/.git", forged_wt),
+		transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_git_dir),
+	)
+	scope_canonical_project_cache_reset()
+	testing.expect_value(t, scope_canonical_repo_root(forged_wt, context.temp_allocator), forged_real)
 
 	// 2. Deleted `<parent>/<repo>-worktrees/<slug>` path when `<parent>/<repo>` exists on disk.
 	deleted_wt := fmt.tprintf("%s/deckhand-worktrees/old-deleted-branch", tmp)
@@ -309,6 +332,7 @@ scope_canonical_repo_root_worktrees_and_synthetic_model :: proc(t: ^testing.T) {
 	testing.expect(t, scope_matches(sc_main, live_wt, "claude", "claude-sonnet-4-5"), "scope_matches must match live .git-file worktree")
 	testing.expect(t, scope_matches(sc_main, deleted_wt, "claude", "claude-sonnet-4-5"), "scope_matches must match deleted -worktrees/ path")
 	testing.expect(t, !scope_matches(sc_main, standalone, "claude", "claude-sonnet-4-5"), "scope_matches must NOT match unrelated standalone repo")
+	testing.expect(t, !scope_matches(sc_main, forged_wt, "claude", "claude-sonnet-4-5"), "scope_matches must NOT match forged .git-file worktree")
 
 	// 8. Regression (P2): an ancestor `.git/` directory (e.g. ~/.git dotfiles repo) must NOT
 	// block the deleted-worktree `-worktrees/` fallback when the worktree path no longer exists!

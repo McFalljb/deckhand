@@ -2153,6 +2153,7 @@ skill_deterministic_projections_launch_dirs_and_codex_catalog :: proc(t: ^testin
 	os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
 	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
 	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/gitdir", wt_a_gitdir), transmute([]u8)fmt.tprintf("%s/.git\n", wt_a))
 
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	append(&state.projects, Project{id = 1, name = "repo-a", cwd = repo_a})
@@ -2290,6 +2291,7 @@ skill_phase2a_security_and_edge_case_regressions :: proc(t: ^testing.T) {
 	os.make_directory_all(wt_a_sub)
 	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
 	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/gitdir", wt_a_gitdir), transmute([]u8)fmt.tprintf("%s/.git\n", wt_a))
 
 	// 1. P0 Regression: agent Skill_Write with `---` inside multiline description must NEVER
 	//    close frontmatter early or escalate created_by/status/scope.

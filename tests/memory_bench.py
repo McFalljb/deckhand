@@ -6,15 +6,21 @@ Default mode: builds an in-memory SQLite FTS5 index (porter unicode61, bm25(2.0,
 over a synthetic 24-document corpus (Claude, pi, and Codex transcripts, memory notes, skills)
 and evaluates 16 ground-truth queries for recall@5 and MRR.
 
-Optional local mode (never commit outputs or private data to git):
+Optional local modes (never commit outputs or private data to git):
   python3 tests/memory_bench.py --notes-dir ~/Deckhand --claude-dir ~/.claude --query "sqlite wal"
+  python3 tests/memory_bench.py --metrics-report
 """
 
+from __future__ import annotations
+
 import argparse
+from datetime import datetime, timezone
 import json
+import math
 import os
 import re
 import sqlite3
+import stat
 import sys
 import time
 from pathlib import Path
@@ -224,13 +230,311 @@ def run_local(notes_dir: str | None, claude_dir: str | None, query: str, limit: 
     return 0
 
 
+METRICS_MAX_FILE_BYTES = 4 * 1024 * 1024
+
+
+def default_metrics_path(
+    platform: str | None = None,
+    env: dict[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    env_map = os.environ if env is None else env
+    plat = sys.platform if platform is None else platform
+    home_dir = Path.home() if home is None else home
+    data_dir = env_map.get("DECKHAND_DATA_DIR", "").strip()
+    if data_dir:
+        return Path(data_dir).expanduser() / "memory-metrics.jsonl"
+    if plat == "darwin":
+        primary = home_dir / "Library" / "Application Support" / "Deckhand" / "memory-metrics.jsonl"
+        if primary.exists():
+            return primary
+        legacy = home_dir / "Library" / "Application Support" / "pi-desk" / "memory-metrics.jsonl"
+        if legacy.exists():
+            return legacy
+        return primary
+    # Matches src/core/platform.odin: always ~/.local/share/deckhand (never $XDG_DATA_HOME).
+    return home_dir / ".local" / "share" / "deckhand" / "memory-metrics.jsonl"
+
+
+def _parse_metric_ts(val: object) -> float | None:
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        fval = float(val)
+        return fval if fval > 0 and math.isfinite(fval) else None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        if s.endswith(("Z", "z")):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ts = dt.timestamp()
+        return ts if ts > 0 and math.isfinite(ts) else None
+    return None
+
+
+def _parse_nonneg_num(val: object) -> float | None:
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        fval = float(val)
+        if fval >= 0 and math.isfinite(fval):
+            return fval
+    return None
+
+
+def _percentile(values: list[float], pct: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    idx = math.ceil(pct * len(ordered)) - 1
+    idx = max(0, min(len(ordered) - 1, idx))
+    return round(ordered[idx], 2)
+
+
+def _read_regular_file_nofollow(path: Path) -> str | None:
+    if path.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        chunks: list[bytes] = []
+        remaining = METRICS_MAX_FILE_BYTES
+        while remaining > 0:
+            buf = os.read(fd, min(65536, remaining))
+            if not buf:
+                break
+            chunks.append(buf)
+            remaining -= len(buf)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _empty_window_summary() -> dict:
+    return {
+        "searches": 0,
+        "zero_hits": 0,
+        "zero_hit_rate": 0.0,
+        "zero_hit_pct": 0.0,
+        "opens": 0,
+        "search_to_open_ratio": 0.0,
+        "p50_ms": None,
+        "p95_ms": None,
+        "read_session": {"count": 0, "p95_ms": None},
+        "memory_query": {"count": 0, "p95_ms": None},
+        "window_truncated": False,
+    }
+
+
+def collect_metrics_report(metrics_path: Path, now_ts: float | None = None) -> dict:
+    now = time.time() if now_ts is None else float(now_ts)
+    cutoffs = {
+        "7d": now - 7 * 86400,
+        "30d": now - 30 * 86400,
+    }
+    rot_path = Path(f"{metrics_path}.1")
+
+    acc: dict[str, dict] = {}
+    for wname in ("7d", "30d"):
+        acc[wname] = {
+            "searches": 0,
+            "zero_hits": 0,
+            "opens": 0,
+            "search_lats": [],
+            "read_session_count": 0,
+            "read_session_lats": [],
+            "memory_query_count": 0,
+            "memory_query_lats": [],
+        }
+
+    earliest_ts: float | None = None
+    entries_parsed = 0
+    malformed_lines = 0
+    has_rotated = False
+    has_active = False
+
+    def scan_text(raw: str) -> None:
+        nonlocal earliest_ts, entries_parsed, malformed_lines
+        for line in raw.splitlines():
+            trimmed = line.strip()
+            if not trimmed:
+                continue
+            if not trimmed.startswith("{"):
+                malformed_lines += 1
+                continue
+            try:
+                obj = json.loads(trimmed)
+            except json.JSONDecodeError:
+                malformed_lines += 1
+                continue
+            if not isinstance(obj, dict):
+                malformed_lines += 1
+                continue
+            ts = _parse_metric_ts(obj.get("ts"))
+            if ts is None:
+                malformed_lines += 1
+                continue
+            entries_parsed += 1
+            if earliest_ts is None or ts < earliest_ts:
+                earliest_ts = ts
+            if ts < cutoffs["30d"]:
+                continue
+            op = obj.get("op")
+            if not isinstance(op, str):
+                continue
+            for wname, cutoff in cutoffs.items():
+                if ts < cutoff:
+                    continue
+                bucket = acc[wname]
+                if op == "search":
+                    bucket["searches"] += 1
+                    zh = obj.get("zero_hit")
+                    if isinstance(zh, bool):
+                        is_zero = zh
+                    else:
+                        hits_num = _parse_nonneg_num(obj.get("hits"))
+                        is_zero = hits_num == 0.0 if hits_num is not None else False
+                    if is_zero:
+                        bucket["zero_hits"] += 1
+                    lat = _parse_nonneg_num(obj.get("latency_ms"))
+                    if lat is not None:
+                        bucket["search_lats"].append(lat)
+                elif op == "open":
+                    if obj.get("found") is not False:
+                        bucket["opens"] += 1
+                elif op == "read_session":
+                    bucket["read_session_count"] += 1
+                    lat = _parse_nonneg_num(obj.get("latency_ms"))
+                    if lat is not None:
+                        bucket["read_session_lats"].append(lat)
+                elif op == "query":
+                    bucket["memory_query_count"] += 1
+                    lat = _parse_nonneg_num(obj.get("latency_ms"))
+                    if lat is not None:
+                        bucket["memory_query_lats"].append(lat)
+
+    rot_raw = _read_regular_file_nofollow(rot_path)
+    if rot_raw is not None:
+        has_rotated = True
+        scan_text(rot_raw)
+    act_raw = _read_regular_file_nofollow(metrics_path)
+    if act_raw is not None:
+        has_active = True
+        scan_text(act_raw)
+
+    windows: dict[str, dict] = {}
+    for wname, cutoff in cutoffs.items():
+        b = acc[wname]
+        searches = b["searches"]
+        zero_hits = b["zero_hits"]
+        opens = b["opens"]
+        zero_hit_rate = round(zero_hits / searches, 4) if searches > 0 else 0.0
+        ratio = round(opens / searches, 4) if searches > 0 else 0.0
+        windows[wname] = {
+            "searches": searches,
+            "zero_hits": zero_hits,
+            "zero_hit_rate": zero_hit_rate,
+            "zero_hit_pct": round(zero_hit_rate * 100.0, 2),
+            "opens": opens,
+            "search_to_open_ratio": ratio,
+            "p50_ms": _percentile(b["search_lats"], 0.50),
+            "p95_ms": _percentile(b["search_lats"], 0.95),
+            "read_session": {
+                "count": b["read_session_count"],
+                "p95_ms": _percentile(b["read_session_lats"], 0.95),
+            },
+            "memory_query": {
+                "count": b["memory_query_count"],
+                "p95_ms": _percentile(b["memory_query_lats"], 0.95),
+            },
+            "window_truncated": bool(has_rotated and earliest_ts is not None and earliest_ts > cutoff),
+        }
+
+    found = has_rotated or has_active
+    return {
+        "mode": "metrics_report",
+        "metrics_file": str(metrics_path),
+        "found": found,
+        "rotated_read": has_rotated,
+        "entries_parsed": entries_parsed,
+        "malformed_lines": malformed_lines,
+        "windows": windows if found else {"7d": _empty_window_summary(), "30d": _empty_window_summary()},
+    }
+
+
+def _fmt_ms(val: float | None) -> str:
+    if val is None:
+        return "n/a"
+    if val == int(val):
+        return f"{int(val)}ms"
+    return f"{val:.2f}ms"
+
+
+def format_metrics_report(report: dict) -> str:
+    mfile = report["metrics_file"]
+    if not report["found"] or report["entries_parsed"] == 0:
+        return f"No memory metrics found at {mfile}"
+
+    rot_note = " (including .1 rotated log)" if report["rotated_read"] else ""
+    lines = [f"Memory metrics report: {mfile}{rot_note}"]
+    for wname in ("7d", "30d"):
+        w = report["windows"][wname]
+        lines.append(
+            f"  {wname}: {w['searches']} searches, {w['zero_hits']} zero-hit ({w['zero_hit_pct']:.1f}%), "
+            f"{w['opens']} opens (open/search={w['search_to_open_ratio']:.2f}), "
+            f"latency p50={_fmt_ms(w['p50_ms'])} p95={_fmt_ms(w['p95_ms'])}"
+        )
+        rs = w["read_session"]
+        if rs["count"] > 0:
+            lines.append(f"      read_session: {rs['count']} calls, p95={_fmt_ms(rs['p95_ms'])}")
+        mq = w["memory_query"]
+        if mq["count"] > 0:
+            lines.append(f"      memory_query: {mq['count']} calls, p95={_fmt_ms(mq['p95_ms'])}")
+        if w["window_truncated"]:
+            lines.append("      note: window_truncated (rotated .1 log starts after window cutoff)")
+    return "\n".join(lines)
+
+
+def run_metrics_report(metrics_file: str | None, as_json: bool, now_ts: float | None = None) -> int:
+    path = Path(metrics_file).expanduser() if metrics_file else default_metrics_path()
+    report = collect_metrics_report(path, now_ts=now_ts)
+    if as_json:
+        print(json.dumps(report))
+    else:
+        print(format_metrics_report(report))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Atlas A1 FTS5 BM25 retrieval benchmark")
     ap.add_argument("--notes-dir", help="Optional local notes dir (never committed to git)")
     ap.add_argument("--claude-dir", help="Optional local Claude config dir (never committed to git)")
     ap.add_argument("--query", default="sqlite wal", help="Query for local mode")
     ap.add_argument("--limit", type=int, default=5, help="Max hits for local mode")
+    ap.add_argument("--metrics-report", action="store_true", help="Summarize local memory-metrics.jsonl telemetry for 7d/30d windows")
+    ap.add_argument("--metrics-file", help="Override path to memory-metrics.jsonl (used with --metrics-report)")
+    ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON (used with --metrics-report)")
     args = ap.parse_args()
+    if args.metrics_report:
+        return run_metrics_report(args.metrics_file, args.json)
     if args.notes_dir or args.claude_dir:
         return run_local(args.notes_dir, args.claude_dir, args.query, args.limit)
     return run_synthetic()

@@ -2359,6 +2359,10 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 
 	need_reset_incomplete := false
 	sync.lock(&memory_sync.mu)
+	if memory_sync.has_retention_override {
+		job.retention_days = memory_sync.retention_override
+		memory_sync.has_retention_override = false
+	}
 	if memory_sync.reset_incomplete {
 		need_reset_incomplete = true
 		memory_sync.reset_incomplete = false

@@ -698,10 +698,10 @@ export default function memory(pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "memory_sessions",
 			label: "List indexed sessions",
-			description: "List indexed Claude, pi, and Codex sessions with opaque session_id handles, turn counts, chunks_complete flags, and session_stats counters (sanitized, data-fenced titles; never raw paths). Enforces caller project and account scoping.",
+			description: "List indexed Claude, pi, Codex, and Copilot sessions with opaque session_id handles, turn counts, chunks_complete flags, and session_stats counters (sanitized, data-fenced titles; never raw paths). Enforces caller project and account scoping.",
 			promptSnippet: "List indexed coding sessions with opaque session_id handles and filters",
 			parameters: Type.Object({
-				harness: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi"), Type.Literal("codex")], { description: "Filter by harness: claude, pi, or codex" })),
+				harness: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi"), Type.Literal("codex"), Type.Literal("copilot")], { description: "Filter by harness: claude, pi, codex, or copilot" })),
 				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (control/Atlas only)" })),
 				account: Type.Optional(Type.String({ description: "Optional account label/dir filter" })),
 				all_accounts: Type.Optional(Type.Boolean({ description: "Local user only: include all accounts" })),

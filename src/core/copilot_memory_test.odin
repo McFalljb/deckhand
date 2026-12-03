@@ -258,6 +258,104 @@ copilot_memory_index_search_open_and_scoping :: proc(t: ^testing.T) {
 	testing.expect(t, settings_credential(ev1), "settings_credential denies events.jsonl")
 	testing.expect(t, copilot_credential(fmt.tprintf("%s/%s/workspace.yaml", ss, sid2)), "workspace.yaml stays denied")
 	testing.expect(t, copilot_credential(ss), "session-state itself stays denied")
+
+	// memory_sessions{harness = "copilot"}: the Alpha panel lists only session 1; Control lists both.
+	sessions_of :: proc(t: ^testing.T, r: Result) -> (ids: [dynamic]string) {
+		ids = make([dynamic]string, context.temp_allocator)
+		testing.expectf(t, r.ok, "memory_sessions failed: %s", r.error)
+		if !r.ok do return
+		o, ok := cpm_parse(t, r.data)
+		if !ok do return
+		for sv in o["sessions"].(json.Array) {
+			so := sv.(json.Object)
+			testing.expect_value(t, string(so["harness"].(json.String)), "copilot")
+			append(&ids, string(so["session_id"].(json.String)))
+		}
+		return
+	}
+	panel_ids := sessions_of(t, run_command(Memory_Sessions{harness = "copilot"}, panel))
+	testing.expectf(t, len(panel_ids) == 1, "panel copilot sessions: %v", panel_ids)
+	ctl_ids := sessions_of(t, run_command(Memory_Sessions{harness = "copilot"}, ctl))
+	testing.expectf(t, len(ctl_ids) == 2, "control copilot sessions: %v", ctl_ids)
+	testing.expect_value(t, len(sessions_of(t, run_command(Memory_Sessions{harness = "copilot", account = "Default"}, ctl))), 2)
+	testing.expect(t, !run_command(Memory_Sessions{harness = "gemini"}, ui).ok, "unknown harness fails")
+	s1_sid := len(panel_ids) == 1 ? panel_ids[0] : ""
+
+	// memory_read_session, SQLite fast path (chunks_complete, stamp matches, no tools).
+	rr := run_command(Memory_Read_Session{session_id = s1_sid, from_turn = 1, to_turn = 3}, panel)
+	testing.expectf(t, rr.ok, "copilot read_session (fast path) failed: %s", rr.error)
+	testing.expect(t, strings.contains(rr.data, "[Turn 1]") && strings.contains(rr.data, "[Turn 3]"), rr.data)
+	testing.expect(t, strings.contains(rr.data, "Third turn follow-up"), rr.data)
+	testing.expect(t, !strings.contains(rr.data, "dana@copilot.example"), "fast path stays redacted")
+	testing.expect(t, !strings.contains(rr.data, "copilot_subagent_canary_2207"), "fast path never shows a subagent reply")
+
+	// Disk-streaming fallback with include_tools (the session's own project tab): same turn
+	// numbering as the index, tool notes attached and redacted, no subagent reply.
+	rt2 := run_command(Memory_Read_Session{session_id = s1_sid, from_turn = 1, to_turn = 3, include_tools = true}, panel)
+	testing.expectf(t, rt2.ok, "copilot read_session (include_tools) failed: %s", rt2.error)
+	testing.expect(t, strings.contains(rt2.data, "[Turn 1]") && strings.contains(rt2.data, "[Turn 2]") && strings.contains(rt2.data, "[Turn 3]"), rt2.data)
+	testing.expect(t, strings.contains(rt2.data, "Third turn follow-up"), rt2.data)
+	testing.expect(t, strings.contains(rt2.data, "[tool_call: bash]") && strings.contains(rt2.data, "copilot_tooltest_marker"), rt2.data)
+	testing.expect(t, strings.contains(rt2.data, "[tool_result: error]") && strings.contains(rt2.data, "copilot_tool_failure_marker"), rt2.data)
+	testing.expect(t, !strings.contains(rt2.data, "sk-ant-abcdefghijklmnopqrstuvwx"), "tool notes stay redacted")
+	testing.expect(t, !strings.contains(rt2.data, "dana@copilot.example"), "fallback prose stays redacted")
+	testing.expect(t, !strings.contains(rt2.data, "copilot_subagent_canary_2207"), "fallback never shows a subagent reply")
+	testing.expect(t, !strings.contains(rt2.data, "copilot_truncated_canary_5150"), "fallback skips malformed lines")
+
+	// Disk-streaming fallback on a stale stamp (the file grew since indexing): the new turn reads.
+	testing.expect(t, cpm_write(ev1, strings.concatenate({s1, cpm_event("assistant.message", "2026-12-01T10:00:08.000Z", `{"content":"copilot_stale_turn_four_marker"}`)}, context.temp_allocator)))
+	rs := run_command(Memory_Read_Session{session_id = s1_sid, from_turn = 3, to_turn = 4}, panel)
+	testing.expectf(t, rs.ok, "copilot read_session (stale stamp) failed: %s", rs.error)
+	testing.expect(t, strings.contains(rs.data, "[Turn 4]") && strings.contains(rs.data, "copilot_stale_turn_four_marker"), rs.data)
+	testing.expect(t, strings.contains(rs.data, "Third turn follow-up"), rs.data)
+}
+
+@(test)
+copilot_memory_notes_walk_credential_guard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := cpm_dir("cred")
+	defer os.remove_all(root)
+	ddir := fmt.tprintf("%s/data", root)
+	cp_home := fmt.tprintf("%s/Copilot-Home", root)
+	os.make_directory_all(ddir)
+	for d in ([]string{"session-state/88888888-8888-4888-8888-888888888888", "mcp-secrets", "mcp-oauth-config", "skills/a", "instructions", "logs"}) {
+		os.make_directory_all(fmt.tprintf("%s/%s", cp_home, d))
+	}
+
+	saved := make([dynamic]Cpm_Env, runtime.heap_allocator())
+	cpm_env_set(&saved, "DECKHAND_DATA_DIR", ddir)
+	cpm_env_set(&saved, "COPILOT_HOME", cp_home)
+	defer cpm_env_restore(&saved)
+
+	job := memory_sync_job_make(false)
+	defer memory_sync_job_free(job)
+
+	blocked := []string{
+		"session-state/88888888-8888-4888-8888-888888888888/plan.md",
+		"session-state/88888888-8888-4888-8888-888888888888/notes.txt",
+		"session-state/88888888-8888-4888-8888-888888888888/events.jsonl",
+		"mcp-secrets/note.txt",
+		"mcp-oauth-config/github.md",
+		"logs/session.md",
+		"config.json",
+		"README.md",
+		"SESSION-STATE/88888888-8888-4888-8888-888888888888/plan.md", // APFS is case-insensitive
+	}
+	for rel in blocked {
+		p := fmt.tprintf("%s/%s", cp_home, rel)
+		testing.expectf(t, memory_is_credential_path_pure(p, job), "%s must be refused to the notes walk", rel)
+		// Lowercased too (job dirs are lowercased for APFS parity).
+		testing.expectf(t, memory_is_credential_path_pure(strings.to_lower(p, context.temp_allocator), job), "%s (lowercase) must be refused", rel)
+	}
+	allowed := []string{
+		"copilot-instructions.md",
+		"skills/a/SKILL.md",
+		"instructions/style.md",
+	}
+	for rel in allowed {
+		p := fmt.tprintf("%s/%s", cp_home, rel)
+		testing.expectf(t, !memory_is_credential_path_pure(p, job), "%s is Copilot user config, allowed", rel)
+	}
 }
 
 @(test)
@@ -341,10 +439,29 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	for d in ([]string{ddir, notes, ss}) do os.make_directory_all(d)
 	testing.expect(t, cpm_write(native, "---\nname: cp-never-used\ndescription: native\n---\nnative\n"))
 
+	// Mirrors sk_env_begin/sk_env_end: every data dir lives inside root, the memory sync worker
+	// a Skill_Write kicks is joined and the ledger store dropped BEFORE root is removed (this
+	// defer runs before the os.remove_all above), and the real user data dir is never touched.
 	prev_state := state
 	prev_home := home_root
+	prev_cooldown := memory_sync_cooldown
+	saved := make([dynamic]Cpm_Env, runtime.heap_allocator())
+	cpm_env_set(&saved, "DECKHAND_DATA_DIR", ddir)
+	cpm_env_set(&saved, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/claude", root))
+	cpm_env_set(&saved, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi-agent", root))
+	cpm_env_set(&saved, "CODEX_HOME", fmt.tprintf("%s/codex-home", root))
+	// Not <root>/copilot: the direct parser calls below read its session-state without the
+	// indexer's credential snapshot, which copilot_credential would (rightly) refuse.
+	cpm_env_set(&saved, "COPILOT_HOME", fmt.tprintf("%s/copilot-home", root))
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	ledger_reset(ddir)
 	skills_snapshot_reset_for_test()
 	defer {
+		memory_sync_reset()
+		ledger_reset()
+		memory_sync_cooldown = prev_cooldown
+		cpm_env_restore(&saved)
 		state = prev_state
 		home_root = prev_home
 		skills_snapshot_reset_for_test()
@@ -380,14 +497,14 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 		cpm_event("session.start", "2026-12-02T10:00:00.000Z", `{"sessionId":"aaaaaaaa-0000-4000-8000-000000000001"}`),
 		// The managed skill, twice in one session: one use.
 		cpm_event("skill.invoked", "2026-12-02T10:00:01.000Z", strings.concatenate({`{"name":"cp-deploy-check","path":`, cpm_q(managed_md), `,"content":"..."}`}, context.temp_allocator)),
-		cpm_event("skill.invoked", "2026-12-02T10:00:02.000Z", `{"name":"cp-deploy-check"}`),
+		cpm_event("skill.invoked", "2026-12-02T10:00:02.000Z", strings.concatenate({`{"name":"cp-deploy-check","path":`, cpm_q(managed_md), `}`}, context.temp_allocator)),
 		// A native Copilot skill sharing the name of a managed one: never counted.
 		cpm_event("skill.invoked", "2026-12-02T10:00:03.000Z", strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(native), `}`}, context.temp_allocator)),
 		// A traversal out of the managed folder: never counted.
 		cpm_event("skill.invoked", "2026-12-02T10:00:04.000Z", strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(fmt.tprintf("%s/skills/../../copilot/skills/cp-never-used/SKILL.md", notes)), `}`}, context.temp_allocator)),
 		// Unknown or invalid names: never counted.
-		cpm_event("skill.invoked", "2026-12-02T10:00:05.000Z", `{"name":"phantom-copilot-skill"}`),
-		cpm_event("skill.invoked", "2026-12-02T10:00:06.000Z", `{"name":"../../etc/passwd"}`),
+		cpm_event("skill.invoked", "2026-12-02T10:00:05.000Z", `{"name":"phantom-copilot-skill","path":"/nope/phantom-copilot-skill/SKILL.md"}`),
+		cpm_event("skill.invoked", "2026-12-02T10:00:06.000Z", `{"name":"../../etc/passwd","path":"/etc/passwd"}`),
 	}, context.temp_allocator))
 
 	for _ in 0 ..< 3 { 	// re-indexing the same session never double-counts
@@ -400,7 +517,7 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	// A second session counts again.
 	src2 := write_session(ss, "aaaaaaaa-0000-4000-8000-000000000002", strings.concatenate({
 		cpm_event("session.start", "2026-12-02T11:00:00.000Z", `{"sessionId":"aaaaaaaa-0000-4000-8000-000000000002"}`),
-		cpm_event("skill.invoked", "2026-12-02T11:00:01.000Z", `{"name":"cp-deploy-check"}`),
+		cpm_event("skill.invoked", "2026-12-02T11:00:01.000Z", strings.concatenate({`{"name":"cp-deploy-check","path":`, cpm_q(managed_md), `}`}, context.temp_allocator)),
 	}, context.temp_allocator))
 	_, _, _, _, _, ok2 := memory_chunk_copilot_transcript(src2, context.temp_allocator)
 	testing.expect(t, ok2)
@@ -421,9 +538,60 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 
 	// Atlas learning off: nothing is recorded.
 	state.settings.atlas_learns = false
-	src3 := write_session(ss, "aaaaaaaa-0000-4000-8000-000000000003", cpm_event("skill.invoked", "2026-12-02T12:00:00.000Z", `{"name":"cp-deploy-check"}`))
+	src3 := write_session(ss, "aaaaaaaa-0000-4000-8000-000000000003", cpm_event("skill.invoked", "2026-12-02T12:00:00.000Z", strings.concatenate({`{"name":"cp-deploy-check","path":`, cpm_q(managed_md), `}`}, context.temp_allocator)))
 	_, _, _, _, _, ok3 := memory_chunk_copilot_transcript(src3, context.temp_allocator)
 	testing.expect(t, ok3)
 	state.settings.atlas_learns = true
 	testing.expect_value(t, lookup("cp-deploy-check"), 2)
+
+	// skill.invoked path validation fails closed. cp-never-used is managed but must stay at 0:
+	//   - path missing, empty, null or not a string;
+	//   - a path under the managed skills folder that is a symlink escaping it;
+	//   - a managed SKILL.md path whose slug does not match the invoked name;
+	//   - a managed path that is not <slug>/SKILL.md (an asset beside it, a nested folder).
+	never_md := fmt.tprintf("%s/skills/cp-never-used/SKILL.md", notes)
+	// A harness-skills export of cp-never-used whose SKILL.md is a symlink to the native skill,
+	// and a whole exported skill folder symlinked to the native one: the raw paths look managed,
+	// the real paths are not.
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	testing.expect(t, strings.has_prefix(exp_root, root), exp_root)
+	esc_file_dir := fmt.tprintf("%s/copilot-x/cp-never-used", exp_root)
+	os.make_directory_all(esc_file_dir)
+	testing.expect(t, os.symlink(native, fmt.tprintf("%s/SKILL.md", esc_file_dir)) == nil)
+	os.make_directory_all(fmt.tprintf("%s/copilot-y", exp_root))
+	esc_link := fmt.tprintf("%s/copilot-y/cp-never-used", exp_root)
+	testing.expect(t, os.symlink(fmt.tprintf("%s/copilot/skills/cp-never-used", root), esc_link) == nil)
+	bad_events := []string{
+		`{"name":"cp-never-used"}`,
+		`{"name":"cp-never-used","path":""}`,
+		`{"name":"cp-never-used","path":null}`,
+		`{"name":"cp-never-used","path":42}`,
+		`{"name":"cp-never-used","path":{"p":"x"}}`,
+		strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(fmt.tprintf("%s/SKILL.md", esc_link)), `}`}, context.temp_allocator),
+		strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(fmt.tprintf("%s/SKILL.md", esc_file_dir)), `}`}, context.temp_allocator),
+		strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(managed_md), `}`}, context.temp_allocator),
+		strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(fmt.tprintf("%s/skills/cp-never-used/assets/SKILL.md", notes)), `}`}, context.temp_allocator),
+		strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(fmt.tprintf("%s/skills/cp-never-used/README.md", notes)), `}`}, context.temp_allocator),
+	}
+	for ev, i in bad_events {
+		sid := fmt.tprintf("bbbbbbbb-0000-4000-8000-%012d", i)
+		src := write_session(ss, sid, strings.concatenate({
+			cpm_event("session.start", "2026-12-02T13:00:00.000Z", strings.concatenate({`{"sessionId":"`, sid, `"}`}, context.temp_allocator)),
+			cpm_event("skill.invoked", "2026-12-02T13:00:01.000Z", ev),
+		}, context.temp_allocator))
+		_, _, _, _, _, okb := memory_chunk_copilot_transcript(src, context.temp_allocator)
+		testing.expect(t, okb)
+		testing.expectf(t, lookup("cp-never-used") == 0, "skill.invoked %s must not count", ev)
+	}
+	testing.expect_value(t, lookup("cp-deploy-check"), 2)
+
+	// Control: the same managed skill's own SKILL.md path counts.
+	sid_ok :: "bbbbbbbb-0000-4000-8000-999999999999"
+	src_ok := write_session(ss, sid_ok, strings.concatenate({
+		cpm_event("session.start", "2026-12-02T14:00:00.000Z", `{"sessionId":"bbbbbbbb-0000-4000-8000-999999999999"}`),
+		cpm_event("skill.invoked", "2026-12-02T14:00:01.000Z", strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(never_md), `}`}, context.temp_allocator)),
+	}, context.temp_allocator))
+	_, _, _, _, _, okc := memory_chunk_copilot_transcript(src_ok, context.temp_allocator)
+	testing.expect(t, okc)
+	testing.expect_value(t, lookup("cp-never-used"), 1)
 }

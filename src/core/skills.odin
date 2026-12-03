@@ -2409,13 +2409,9 @@ skills_sanitize_codex_session_id :: proc(raw: string, allocator := context.temp_
 	return skill_body_sha256(s, allocator)
 }
 
-// Returns the deduplicated canonical Deckhand-managed skill roots that Codex sessions may read:
-//   - <notes_root>/skills (raw, fs_real, and ~/... shortened forms)
-//   - <data_dir>/harness-skills/codex (raw, fs_real, and ~/... shortened forms)
-// Thread-safe: called from background Codex transcript indexing.
-@(private = "package")
-skills_codex_managed_roots :: proc(allocator := context.temp_allocator) -> []string {
-	out := make([dynamic]string, 0, 8, allocator)
+// Adds raw_dir's raw, fs_real and ~/... shortened forms to out (deduplicated, no trailing "/").
+@(private = "file")
+skills_add_root_variants :: proc(out: ^[dynamic]string, raw_dir, home, real_home: string, alloc: runtime.Allocator) {
 	add_root :: proc(out: ^[dynamic]string, p: string, alloc: runtime.Allocator) {
 		t := strings.trim_right(strings.trim_space(p), "/")
 		if t == "" do return
@@ -2424,35 +2420,63 @@ skills_codex_managed_roots :: proc(allocator := context.temp_allocator) -> []str
 		}
 		append(out, strings.clone(t, alloc))
 	}
-
-	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
-	real_home := home != "" ? strings.trim_right(fs_real(home), "/") : ""
-	add_variants :: proc(out: ^[dynamic]string, raw_dir, home, real_home: string, alloc: runtime.Allocator) {
-		if raw_dir == "" do return
-		raw_clean := strings.trim_right(raw_dir, "/")
-		real_clean := strings.trim_right(fs_real(raw_clean), "/")
-		for cand in ([2]string{raw_clean, real_clean}) {
-			if cand == "" do continue
-			add_root(out, cand, alloc)
-			if home != "" && strings.has_prefix(cand, fmt.tprintf("%s/", home)) {
-				add_root(out, fmt.tprintf("~/%s", cand[len(home) + 1:]), alloc)
-			}
-			if real_home != "" && strings.has_prefix(cand, fmt.tprintf("%s/", real_home)) {
-				add_root(out, fmt.tprintf("~/%s", cand[len(real_home) + 1:]), alloc)
-			}
+	if raw_dir == "" do return
+	raw_clean := strings.trim_right(raw_dir, "/")
+	real_clean := strings.trim_right(fs_real(raw_clean), "/")
+	for cand in ([2]string{raw_clean, real_clean}) {
+		if cand == "" do continue
+		add_root(out, cand, alloc)
+		if home != "" && strings.has_prefix(cand, fmt.tprintf("%s/", home)) {
+			add_root(out, fmt.tprintf("~/%s", cand[len(home) + 1:]), alloc)
+		}
+		if real_home != "" && strings.has_prefix(cand, fmt.tprintf("%s/", real_home)) {
+			add_root(out, fmt.tprintf("~/%s", cand[len(real_home) + 1:]), alloc)
 		}
 	}
+}
+
+// Returns the deduplicated canonical Deckhand-managed skill roots that Codex sessions may read:
+//   - <notes_root>/skills (raw, fs_real, and ~/... shortened forms)
+//   - <data_dir>/harness-skills/codex (raw, fs_real, and ~/... shortened forms)
+// Thread-safe: called from background Codex transcript indexing.
+@(private = "package")
+skills_codex_managed_roots :: proc(allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, 0, 8, allocator)
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	real_home := home != "" ? strings.trim_right(fs_real(home), "/") : ""
 
 	sync.lock(&skills_mu)
 	sdir := skills_store_dir(context.temp_allocator)
 	exp_root := skills_harness_export_root(context.temp_allocator)
 	sync.unlock(&skills_mu)
 
-	add_variants(&out, sdir, home, real_home, allocator)
+	skills_add_root_variants(&out, sdir, home, real_home, allocator)
 	if exp_root != "" {
-		add_variants(&out, fmt.tprintf("%s/codex", strings.trim_right(exp_root, "/")), home, real_home, allocator)
+		skills_add_root_variants(&out, fmt.tprintf("%s/codex", strings.trim_right(exp_root, "/")), home, real_home, allocator)
 	}
 	return out[:]
+}
+
+// The Deckhand-managed skill roots a Copilot skill.invoked path may name, kept apart by layout:
+//   - notes_roots:  <notes_root>/skills            (<root>/<slug>/SKILL.md)
+//   - export_roots: <data_dir>/harness-skills      (<root>/<harness>/<slug>/SKILL.md or
+//                                                    <root>/<plugin>/skills/<slug>/SKILL.md)
+// Each in raw, fs_real and ~/... shortened forms. Thread-safe: called from background indexing.
+@(private = "package")
+skills_copilot_managed_roots :: proc(allocator := context.temp_allocator) -> (notes_roots, export_roots: []string) {
+	notes := make([dynamic]string, 0, 4, allocator)
+	exports := make([dynamic]string, 0, 4, allocator)
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	real_home := home != "" ? strings.trim_right(fs_real(home), "/") : ""
+
+	sync.lock(&skills_mu)
+	sdir := skills_store_dir(context.temp_allocator)
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	sync.unlock(&skills_mu)
+
+	skills_add_root_variants(&notes, sdir, home, real_home, allocator)
+	skills_add_root_variants(&exports, exp_root, home, real_home, allocator)
+	return notes[:], exports[:]
 }
 
 // Records deduplicated Codex skill usage (at most once per (codex_session_id, slug)).

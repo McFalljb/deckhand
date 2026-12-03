@@ -1152,7 +1152,7 @@ memory_is_secret_path_pure :: proc(p, home, real_home: string) -> bool {
 
 // Pure credential-path check for the background worker (mirrors settings_credential + show_secret
 // using only snapshotted dirs in job, never reading core globals or env vars).
-@(private = "file")
+@(private = "package")
 memory_is_credential_path_pure :: proc(p: string, job: ^Memory_Sync_Job) -> bool {
 	if memory_is_secret_path_pure(p, job.home, job.real_home) do return true
 
@@ -1230,6 +1230,24 @@ memory_is_credential_path_pure :: proc(p: string, job: ^Memory_Sync_Job) -> bool
 		if c == job.agy_profiles_root || c == job.agy_profiles_root_real do return true
 		first, _, _ := strings.partition(p[len(c) + 1:], "/")
 		if first != "skills" && first != "rules" && first != "workflows" do return true
+	}
+
+	// Copilot homes (mirrors copilot_credential, case-insensitive for APFS): COPILOT_HOME's
+	// sensitive files and folders even when it is HOME or above, then a fail-closed allowlist
+	// inside each Copilot home (session-state/, logs/, secrets and the rest are never notes).
+	for f in job.copilot_sensitive_files {
+		if f != "" && lp == f do return true
+	}
+	for d in job.copilot_sensitive_folders {
+		if d != "" && (lp == d || strings.has_prefix(lp, strings.concatenate({d, "/"}, context.temp_allocator))) do return true
+	}
+	for c in job.copilot_dirs {
+		if c == "" || len(lp) <= len(c) || !strings.has_prefix(lp, c) || lp[len(c)] != '/' do continue
+		first, _, rest := strings.partition(lp[len(c) + 1:], "/")
+		allowed := false
+		for f in COPILOT_CONFIG_FOLDERS do if first == f do allowed = true
+		if rest == "" do for f in COPILOT_CONFIG_FILES do if first == f do allowed = true
+		if !allowed do return true
 	}
 
 	return false
@@ -1915,6 +1933,9 @@ Memory_Sync_Job :: struct {
 	agy_dirs:               [dynamic]string,
 	agy_profiles_root:      string,
 	agy_profiles_root_real: string,
+	copilot_dirs:           [dynamic]string, // lowercased Copilot homes (and their real paths)
+	copilot_sensitive_files:   [dynamic]string, // lowercased raw COPILOT_HOME sensitive files (and real paths)
+	copilot_sensitive_folders: [dynamic]string, // lowercased raw COPILOT_HOME sensitive folders (and real paths)
 	retention_days:         int,
 	full:                   bool,
 }
@@ -2007,6 +2028,33 @@ memory_sync_job_make :: proc(full: bool) -> ^Memory_Sync_Job {
 	apr := agy_profiles_root()
 	job.agy_profiles_root = strings.clone(apr, heap)
 	job.agy_profiles_root_real = strings.clone(fs_real(apr), heap)
+
+	add_lower :: proc(dst: ^[dynamic]string, s: string, heap: runtime.Allocator) {
+		t := strings.trim_right(s, "/")
+		if t == "" do return
+		add_unique_str(dst, strings.to_lower(t, context.temp_allocator), heap)
+	}
+	job.copilot_dirs = make([dynamic]string, heap)
+	for cd in copilot_dirs() {
+		add_lower(&job.copilot_dirs, cd, heap)
+		add_lower(&job.copilot_dirs, fs_real(cd), heap)
+	}
+	job.copilot_sensitive_files = make([dynamic]string, heap)
+	job.copilot_sensitive_folders = make([dynamic]string, heap)
+	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
+		ch, _ := filepath.clean(h, context.temp_allocator)
+		base := strings.trim_right(ch, "/")
+		for f in COPILOT_SENSITIVE_FILES {
+			a := strings.concatenate({base, "/", f}, context.temp_allocator)
+			add_lower(&job.copilot_sensitive_files, a, heap)
+			add_lower(&job.copilot_sensitive_files, fs_real(a), heap)
+		}
+		for d in COPILOT_SENSITIVE_FOLDERS {
+			a := strings.concatenate({base, "/", d}, context.temp_allocator)
+			add_lower(&job.copilot_sensitive_folders, a, heap)
+			add_lower(&job.copilot_sensitive_folders, fs_real(a), heap)
+		}
+	}
 	job.retention_days = memory_fts_retention_days()
 
 	job.full = full
@@ -2058,6 +2106,12 @@ memory_sync_job_free :: proc(job: ^Memory_Sync_Job) {
 	delete(job.agy_dirs)
 	delete(job.agy_profiles_root, heap)
 	delete(job.agy_profiles_root_real, heap)
+	for s in job.copilot_dirs do delete(s, heap)
+	delete(job.copilot_dirs)
+	for s in job.copilot_sensitive_files do delete(s, heap)
+	delete(job.copilot_sensitive_files)
+	for s in job.copilot_sensitive_folders do delete(s, heap)
+	delete(job.copilot_sensitive_folders)
 	free(job, heap)
 }
 
@@ -3535,6 +3589,8 @@ memory_default_account_dir :: proc(h: Harness) -> string {
 
 @(private = "package")
 memory_tab_account_dir :: proc(tab_id: u64, h: Harness) -> string {
+	// Copilot has one home (COPILOT_HOME, no per-tab account), so never ask claude_account_dir.
+	if h == .Copilot do return memory_default_account_dir(.Copilot)
 	if tab_id != 0 {
 		if _, tab, _ := find_tab(tab_id); tab != nil {
 			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == h {

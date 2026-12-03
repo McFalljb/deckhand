@@ -1974,6 +1974,7 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, sco
 	if !memory_is_local_user(caller) {
 		claude_acct := is_proj ? memory_tab_account_dir(caller.tab_id, .Claude) : memory_default_account_dir(.Claude)
 		codex_acct := is_proj ? memory_tab_account_dir(caller.tab_id, .Codex) : memory_default_account_dir(.Codex)
+		copilot_acct := is_proj ? memory_tab_account_dir(caller.tab_id, .Copilot) : memory_default_account_dir(.Copilot)
 		parts := make([dynamic]string, context.temp_allocator)
 		append(&parts, "(s.harness = 'pi' AND s.account_id = '')")
 		if claude_acct != "" {
@@ -1983,6 +1984,10 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, sco
 		if codex_acct != "" {
 			xa := next_param(&binds, codex_acct)
 			append(&parts, fmt.tprintf("(s.harness = 'codex' AND s.account_id = ?%d)", xa))
+		}
+		if copilot_acct != "" {
+			pa := next_param(&binds, copilot_acct)
+			append(&parts, fmt.tprintf("(s.harness = 'copilot' AND s.account_id = ?%d)", pa))
 		}
 		strings.write_string(&sb, " AND (")
 		for part, i in parts {

@@ -3578,34 +3578,35 @@ copilot_workspace_cwd :: proc(events_path, root_real: string, has_cred_snapshot:
 	return ""
 }
 
-// Whether a skill.invoked path is a Deckhand-managed skill (the notes skills folder or anything
-// Deckhand exports under <data>/harness-skills), so a native Copilot skill that happens to share a
-// managed skill's name is never counted.
+// Whether a skill.invoked path names the Deckhand-managed SKILL.md of skill `name`: exactly
+// <notes>/skills/<name>/SKILL.md, <harness-skills>/<harness>/<name>/SKILL.md or
+// <harness-skills>/<plugin>/skills/<name>/SKILL.md. When the path resolves, its real path must
+// match too (a symlink out of the managed roots is refused), so a native Copilot skill that only
+// shares a managed skill's name is never counted.
 @(private = "file")
-copilot_skill_path_managed :: proc(path: string, roots: []string) -> bool {
+copilot_skill_path_managed :: proc(path, name: string, notes_roots, export_roots: []string) -> bool {
+	shape_ok :: proc(p, name: string, notes_roots, export_roots: []string) -> bool {
+		for r in notes_roots {
+			if r == "" || len(p) <= len(r) + 1 || !path_under(p, r) do continue
+			if p[len(r) + 1:] == strings.concatenate({name, "/SKILL.md"}, context.temp_allocator) do return true
+		}
+		for r in export_roots {
+			if r == "" || len(p) <= len(r) + 1 || !path_under(p, r) do continue
+			parts := strings.split(p[len(r) + 1:], "/", context.temp_allocator)
+			if len(parts) == 3 && parts[0] != "" && parts[1] == name && parts[2] == "SKILL.md" do return true
+			if len(parts) == 4 && parts[0] != "" && parts[1] == "skills" && parts[2] == name && parts[3] == "SKILL.md" do return true
+		}
+		return false
+	}
+	n := strings.trim_space(name)
 	p := strings.trim_space(path)
-	if p == "" do return false
+	if n == "" || p == "" do return false
 	p, _ = filepath.clean(p, context.temp_allocator)
-	cands := [2]string{p, fs_real(p)}
-	for c in cands {
-		if c == "" do continue
-		for r in roots {
-			if r != "" && path_under(c, r) do return true
-		}
+	if !shape_ok(p, n, notes_roots, export_roots) do return false
+	if real := fs_real(p); real != "" {
+		return shape_ok(real, n, notes_roots, export_roots)
 	}
-	return false
-}
-
-@(private = "file")
-copilot_skill_managed_roots :: proc(alloc: runtime.Allocator) -> []string {
-	out := make([dynamic]string, 0, 8, alloc)
-	for r in skills_codex_managed_roots(alloc) do append(&out, r)
-	if exp := skills_harness_export_root(context.temp_allocator); exp != "" {
-		for c in ([2]string{strings.trim_right(exp, "/"), strings.trim_right(fs_real(exp), "/")}) {
-			if c != "" do append(&out, strings.clone(c, alloc))
-		}
-	}
-	return out[:]
+	return true
 }
 
 @(private = "package")
@@ -3633,7 +3634,8 @@ memory_chunk_copilot_transcript :: proc(
 		skipped_oversized_lines: int,
 		acc:                     Session_Stats_Acc,
 		track_skills:            bool,
-		managed_roots:           []string,
+		notes_roots:             []string,
+		export_roots:            []string,
 		used_skills:             [dynamic]string,
 	}
 
@@ -3650,7 +3652,7 @@ memory_chunk_copilot_transcript :: proc(
 	}
 	stats_acc_init(&ctx.acc, alloc)
 	if track_skills {
-		ctx.managed_roots = copilot_skill_managed_roots(alloc)
+		ctx.notes_roots, ctx.export_roots = skills_copilot_managed_roots(alloc)
 		ctx.used_skills = make([dynamic]string, 0, 4, alloc)
 	}
 
@@ -3800,8 +3802,10 @@ memory_chunk_copilot_transcript :: proc(
 			if !c.track_skills do return true
 			name, ok := data["name"].(json.String)
 			if !ok do return true
-			// Fail closed on where the skill came from: with a path, it must be Deckhand's own.
-			if p, pok := data["path"].(json.String); pok && p != "" && !copilot_skill_path_managed(string(p), c.managed_roots) do return true
+			// Fail closed on where the skill came from: a missing, empty, null or non-string path,
+			// or one that is not this managed skill's own SKILL.md, is never counted.
+			p, pok := data["path"].(json.String)
+			if !pok || p == "" || !copilot_skill_path_managed(string(p), string(name), c.notes_roots, c.export_roots) do return true
 			codex_append_unique_slug(&c.used_skills, strings.trim_space(string(name)), c.alloc)
 		}
 		return true

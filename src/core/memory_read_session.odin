@@ -36,7 +36,7 @@ import "../zstd"
 // ---- commands ----
 
 Memory_Sessions :: struct {
-	harness:      string `cmd:"omit"`, // "", "claude", "pi", "codex"
+	harness:      string `cmd:"omit"`, // "", "claude", "pi", "codex", "copilot"
 	project_id:   u64    `cmd:"omit"`,
 	account:      string `cmd:"omit"`,
 	all_accounts: bool   `cmd:"omit"`,
@@ -114,8 +114,8 @@ memory_caller_may_sessions :: proc(caller: Caller, c: Memory_Sessions) -> bool {
 
 memory_sessions_apply :: proc(c: Memory_Sessions, caller: Caller) -> (r: Result, changed: bool) {
 	t0 := time.tick_now()
-	if c.harness != "" && c.harness != "claude" && c.harness != "pi" && c.harness != "codex" {
-		return fail("harness must be claude, pi, or codex"), false
+	if c.harness != "" && c.harness != "claude" && c.harness != "pi" && c.harness != "codex" && c.harness != "copilot" {
+		return fail("harness must be claude, pi, codex, or copilot"), false
 	}
 
 	sc, serr := memory_resolve_search_scope(caller, Memory_Search{
@@ -195,6 +195,10 @@ memory_sessions_apply :: proc(c: Memory_Sessions, caller: Caller) -> (r: Result,
 			if sc.codex_account != "" {
 				xa := next_param(binds, sc.codex_account)
 				append(&parts, fmt.tprintf("(s.harness = 'codex' AND s.account_id = ?%d)", xa))
+			}
+			if sc.copilot_account != "" {
+				pa := next_param(binds, sc.copilot_account)
+				append(&parts, fmt.tprintf("(s.harness = 'copilot' AND s.account_id = ?%d)", pa))
 			}
 			if sc.allow_pi {
 				append(&parts, "(s.harness = 'pi' AND s.account_id = '')")
@@ -901,6 +905,59 @@ memory_read_transcript_turn_window :: proc(
 				if txt == "" do return true
 				if role == "user" && (stats_is_interrupt_text(txt) || transcript_is_automated_notice(txt)) do return true
 				return add_codex_turn(c, role, txt, from_event = true, line_start_offset = line_start_offset)
+			}
+			return true
+
+		case "copilot":
+			// Same turn numbering as memory_chunk_copilot_transcript: user.message and top-level
+			// assistant.message (a subagent's reply, with a parentToolCallId, is skipped).
+			typ, _ := o["type"].(json.String)
+			data, data_ok := o["data"].(json.Object)
+			if typ == "" || !data_ok do return true
+			switch typ {
+			case "user.message", "assistant.message":
+				if typ == "assistant.message" {
+					if p, ok := data["parentToolCallId"].(json.String); ok && p != "" do return true
+				}
+				s, ok := data["content"].(json.String)
+				if !ok do return true
+				txt := strings.trim_space(string(s))
+				if txt == "" do return true
+				role := typ == "user.message" ? "user" : "assistant"
+				if role == "user" && (stats_is_interrupt_text(txt) || transcript_is_automated_notice(txt)) do return true
+				return record_prose_turn(c, role, txt, line_start_offset)
+
+			case "tool.execution_start":
+				if c.include_tools {
+					tname, _ := data["toolName"].(json.String)
+					if tname == "" do tname, _ = data["name"].(json.String)
+					args := memory_compact_tool_args(data["arguments"], c.alloc)
+					note := args != "" ? fmt.aprintf("[tool_call: %s] %s", string(tname), args, allocator = c.alloc) : fmt.aprintf("[tool_call: %s]", string(tname), allocator = c.alloc)
+					attach_tool(c, note)
+				}
+
+			case "tool.execution_complete":
+				if c.include_tools {
+					is_err := false
+					if ok_v, has := data["success"].(json.Boolean); has do is_err = !bool(ok_v)
+					out_txt := ""
+					if res, ok := data["result"].(json.Object); ok {
+						if s, sok := res["content"].(json.String); sok do out_txt = string(s)
+					} else if s, sok := data["result"].(json.String); sok {
+						out_txt = string(s)
+					}
+					if eo, ok := data["error"].(json.Object); ok {
+						is_err = true
+						if m, mok := eo["message"].(json.String); mok && m != "" do out_txt = string(m)
+					} else if es, ok := data["error"].(json.String); ok && es != "" {
+						is_err = true
+						out_txt = string(es)
+					}
+					status := is_err ? "error" : "ok"
+					comp := memory_compact_tool_output(out_txt, c.alloc)
+					note := comp != "" ? fmt.aprintf("[tool_result: %s] %s", status, comp, allocator = c.alloc) : fmt.aprintf("[tool_result: %s]", status, allocator = c.alloc)
+					attach_tool(c, note)
+				}
 			}
 			return true
 		}

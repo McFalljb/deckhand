@@ -1731,8 +1731,11 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
 - **Transcript search**: Deckhand's own indexer reads `session-state/<uuid>/events.jsonl` (never
   through the editor, Files, uploads or agents) into the local search index: your prompts,
   Copilot's replies and high-signal tool calls, all redacted, with the project taken from the
-  session's `cwd`. Search them with `memory_search` and `harness` = `copilot`; Deckhand-managed
-  skills Copilot invokes (`skill.invoked`) count as skill uses once per session.
+  session's `cwd`. Search them with `memory_search`, list them with `memory_sessions` and read
+  them with `memory_read_session`, with `harness` = `copilot`. The notes walk never indexes
+  anything in a Copilot home outside that allowlist. A Deckhand-managed skill Copilot invokes
+  (`skill.invoked`) counts as one use per session, and only when the event's `path` is that
+  skill's own managed `SKILL.md`.
 - **Extra flags** (yours only): `--model`, `--effort`, `--reasoning-effort`, `--agent`,
   `--add-dir`, `--allow-all`, `--yolo`, `--allow-tool`, `--deny-tool`, `--allow-url`,
   `--deny-url`, `--sandbox`, `--no-sandbox`, and `--no-auto-update`. Session/plugin/MCP/print/ACP/remote

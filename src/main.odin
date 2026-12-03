@@ -531,6 +531,7 @@ frame :: proc "c" () {
 	if files_drag_tick() do app.redraw = true // a Files drag: a held folder opens, edge scroll (ui_files.odin)
 	if files_copy_tick() do app.redraw = true // a Files paste's copy finished: the next one (ui_files_clip.odin)
 	if files_drops_tick() do app.redraw = true // a Finder drop's next copy, a Finder drag's hover (ui_files_drops.odin)
+	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_page.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
 	if app_frames_tick() do app.redraw = true // app tabs: a frame arrived, an exit, a stall (app_tab.odin)
 	dh_cef_pump_due() // CEF's pump when its timer is overdue (cef_macos.m)

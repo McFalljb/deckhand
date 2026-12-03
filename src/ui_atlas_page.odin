@@ -611,6 +611,19 @@ Atlas_Overview_Data :: struct {
 	weekly_learned:       []Atlas_Weekly_Learned_Row,
 }
 
+ATLAS_LOAD_TIMEOUT :: 15 * time.Second
+ATLAS_LOAD_HEADER_DELAY :: 150 * time.Millisecond
+
+Atlas_Async_Load :: struct {
+	req_id:       string, // heap; non-empty while a separate-core request is in flight
+	sent_at:      time.Tick,
+	sock:         rawptr, // client.sock when sent (detects reconnect / link swap)
+	loading:      bool,   // true while waiting for a separate-core reply
+	dirty:        bool,   // another refresh was requested while in flight; send one follow-up on completion
+	header_shown: bool,   // delayed header "Loading…" crossed ATLAS_LOAD_HEADER_DELAY
+	err:          string, // heap; short error message if last load failed or timed out
+}
+
 Atlas_Page_State :: struct {
 	tab:                  Atlas_Tab,
 	prev_tab:             Atlas_Tab,
@@ -642,6 +655,7 @@ Atlas_Page_State :: struct {
 	pol_arena:            virtual.Arena,
 	pol_arena_init:       bool,
 	pol_loaded:           bool,
+	pol_load:             Atlas_Async_Load,
 	policies:             [dynamic]Atlas_Policy_Row,
 	// Dismissed / rejected patterns cache (Rejection_List)
 	rej_arena:            virtual.Arena,
@@ -687,8 +701,8 @@ Atlas_Page_State :: struct {
 	led_arena:            virtual.Arena,
 	led_arena_init:       bool,
 	led_loaded:           bool,
+	led_load:             Atlas_Async_Load,
 	led_changes:          [dynamic]Atlas_Ledger_Change,
-	led_error:            string,
 	led_oob_count:        int,
 	led_checked:          bool,
 	// Jobs drawn ids
@@ -704,6 +718,7 @@ Atlas_Page_State :: struct {
 	skills_arena:         virtual.Arena,
 	skills_arena_init:    bool,
 	skills_loaded:        bool,
+	skills_load:          Atlas_Async_Load,
 	skills:               [dynamic]Atlas_Skill_Row,
 	native_skills:        [dynamic]Atlas_Native_Skill_Row,
 	skill_filter:         Atlas_Skill_Filter,
@@ -712,6 +727,7 @@ Atlas_Page_State :: struct {
 	// Instructions cache (Instructions_Get)
 	inst_arena:           virtual.Arena,
 	inst_arena_init:      bool,
+	inst_load:            Atlas_Async_Load,
 	instructions:         Atlas_Instructions_Data,
 	inst_preview_open:    bool,
 	inst_preview_harness: int, // 0=pi, 1=claude, 2=codex
@@ -720,12 +736,14 @@ Atlas_Page_State :: struct {
 	adopt_arena:          virtual.Arena,
 	adopt_arena_init:     bool,
 	adopt_loaded:         bool,
+	adopt_load:           Atlas_Async_Load,
 	adoptions:            [dynamic]Atlas_Adoption_Row,
 	adopt_confirm:        Atlas_Adoption_Confirm_State,
 	// Rules cache
 	rules_arena:          virtual.Arena,
 	rules_arena_init:     bool,
 	rules_loaded:         bool,
+	rules_load:           Atlas_Async_Load,
 	rule_proposals:       [dynamic]Atlas_Rule_Proposal_Row,
 	tracked_rules:        [dynamic]Atlas_Tracked_Rule_Row,
 	drift_summary:        string,
@@ -964,6 +982,7 @@ atlas_open_applied_to_tab :: proc() {
 // Called from ui_layout BEFORE clay.BeginLayout() so all state sync & refreshes happen outside layout.
 atlas_page_sync :: proc() {
 	if !atlas_page_shown() do return
+	if atlas_page_tick() do app.redraw = true
 	// If anything (Agent_Model_Picker, ⌘J, external caller) focused Atlas's terminal while on a
 	// non-Chat tab or file tab, switch to Chat so hidden-terminal focus can never occur.
 	if (atlas_page.tab != .Chat || atlas_page.active_file >= 0) && state.focus_widget == "agent_input" {
@@ -1097,7 +1116,6 @@ atlas_led_reset_arena :: proc() -> runtime.Allocator {
 	atlas_page.led_arena_init = true
 	a := virtual.arena_allocator(&atlas_page.led_arena)
 	atlas_page.led_changes = make([dynamic]Atlas_Ledger_Change, a)
-	atlas_page.led_error = ""
 	return a
 }
 
@@ -1277,9 +1295,144 @@ atlas_json_csv :: proc(val: json.Value, a: runtime.Allocator) -> string {
 	return strings.clone(strings.to_string(b), a)
 }
 
+// ---- non-blocking separate-core load helpers (reusing client.results / client.abandoned) ----
+
+@(private = "file")
+atlas_load_drop :: proc(l: ^Atlas_Async_Load, taken := false, abandon := true) {
+	heap := runtime.heap_allocator()
+	if l.req_id != "" {
+		if taken {
+		} else if l.req_id in client.results {
+			_ = client_take_result(l.req_id)
+		} else if abandon && client.sock != nil && rawptr(client.sock) == l.sock && !client.lost {
+			if client.abandoned == nil do client.abandoned = make(map[string]bool, heap)
+			client.abandoned[strings.clone(l.req_id, heap)] = true
+		}
+		delete(l.req_id, heap)
+		l.req_id = ""
+	}
+	l.sock = nil
+	l.loading = false
+	l.header_shown = false
+}
+
+@(private = "file")
+atlas_load_set_err :: proc(l: ^Atlas_Async_Load, msg: string) {
+	heap := runtime.heap_allocator()
+	delete(l.err, heap)
+	l.err = msg != "" ? strings.clone(msg, heap) : ""
+}
+
+@(private = "file")
+atlas_load_clear :: proc(l: ^Atlas_Async_Load) {
+	l.dirty = false
+	atlas_load_drop(l, abandon = false)
+	atlas_load_set_err(l, "")
+}
+
+@(private = "file")
+atlas_load_show_header :: proc(l: Atlas_Async_Load) -> bool {
+	return l.loading && (l.header_shown || time.tick_since(l.sent_at) >= ATLAS_LOAD_HEADER_DELAY)
+}
+
+// Sends a read-only load command using the existing client.results mechanism:
+// - In-process or unattached (tests): runs synchronously via client_run and returns ready=true.
+// - Separate core (client.sock != nil): dispatches non-blocking via client_send_raw (zero wait)
+//   so multiple section loads do not stack CLIENT_WAIT stalls and slow replies are never abandoned
+//   at 250 ms; atlas_page_tick applies the reply as soon as it arrives.
+// - While a load is already in flight and force=false, marks dirty instead of abandoning/resending
+//   so frequent refreshes coalesce into a single follow-up when the in-flight request completes.
+@(private = "file")
+atlas_load_start :: proc(l: ^Atlas_Async_Load, cmd: core.Command, force := false) -> (r: core.Result, ready: bool) {
+	if !client.attached || client.sock == nil {
+		l.dirty = false
+		atlas_load_drop(l)
+		atlas_load_set_err(l, "")
+		return client_run(cmd), true
+	}
+	if client_lost_refuse(note = false) {
+		l.dirty = false
+		atlas_load_drop(l, abandon = false)
+		atlas_load_set_err(l, LOST_NOTE)
+		app.redraw = true
+		return {}, false
+	}
+	if !force && l.loading && l.req_id != "" && rawptr(client.sock) == l.sock {
+		l.dirty = true
+		return {}, false
+	}
+	l.dirty = false
+	atlas_load_drop(l)
+	atlas_load_set_err(l, "")
+	client_facts()
+	id := client_next_id()
+	if !client_send_raw(core.window_msg_command(cmd, id)) {
+		atlas_load_set_err(l, "Could not reach Deckhand's background core")
+		app.redraw = true
+		return {}, false
+	}
+	l.req_id = strings.clone(id, runtime.heap_allocator())
+	l.sent_at = time.tick_now()
+	l.sock = rawptr(client.sock)
+	l.loading = true
+	l.header_shown = false
+	app.redraw = true
+	return {}, false
+}
+
+@(private = "file")
+atlas_load_poll :: proc(l: ^Atlas_Async_Load, apply: proc(core.Result), retry: proc(bool)) -> bool {
+	if l.req_id == "" do return false
+	if l.req_id in client.results {
+		r := client_take_result(l.req_id)
+		was_dirty := l.dirty
+		l.dirty = false
+		atlas_load_drop(l, taken = true)
+		apply(r)
+		if was_dirty && client.sock != nil && !client.lost {
+			retry(false)
+		}
+		return true
+	}
+	if rawptr(client.sock) != l.sock || (client.sock != nil && client.lost) {
+		l.dirty = false
+		atlas_load_drop(l, abandon = false)
+		atlas_load_set_err(l, LOST_NOTE)
+		return true
+	}
+	if time.tick_since(l.sent_at) >= ATLAS_LOAD_TIMEOUT {
+		was_dirty := l.dirty
+		l.dirty = false
+		atlas_load_drop(l, abandon = true)
+		atlas_load_set_err(l, "Timed out waiting for Deckhand's background core")
+		if was_dirty && client.sock != nil && !client.lost {
+			retry(false)
+		}
+		return true
+	}
+	if l.loading && !l.header_shown && time.tick_since(l.sent_at) >= ATLAS_LOAD_HEADER_DELAY {
+		l.header_shown = true
+		return true
+	}
+	return false
+}
+
+// Per frame (main.odin) and at layout sync (atlas_page_sync): applies arrived separate-core
+// replies (or records link-loss/timeout errors) without blocking the UI thread.
+atlas_page_tick :: proc() -> bool {
+	changed := false
+	if atlas_load_poll(&atlas_page.inst_load, atlas_instructions_apply, atlas_instructions_refresh) do changed = true
+	if atlas_load_poll(&atlas_page.skills_load, atlas_skills_apply, atlas_skills_refresh) do changed = true
+	if atlas_load_poll(&atlas_page.adopt_load, atlas_adoptions_apply, atlas_adoptions_refresh) do changed = true
+	if atlas_load_poll(&atlas_page.pol_load, atlas_policies_apply, atlas_policies_refresh) do changed = true
+	if atlas_load_poll(&atlas_page.rules_load, atlas_rules_apply, atlas_rules_refresh) do changed = true
+	if atlas_load_poll(&atlas_page.led_load, atlas_ledger_apply, atlas_ledger_refresh) do changed = true
+	return changed && atlas_page_shown()
+}
+
 // Lazy active-tab refresh: always refreshes atlas_overview + ONLY the currently active tab's data,
 // avoiding 8 sequential blocking client_run() IPCs on every open/sync/click.
-atlas_refresh_tab :: proc(tab: Atlas_Tab) {
+atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false) {
 	atlas_overview_refresh()
 	switch tab {
 	case .Chat, .Jobs:
@@ -1290,28 +1443,28 @@ atlas_refresh_tab :: proc(tab: Atlas_Tab) {
 		}
 	case .Inbox:
 		atlas_proposals_refresh()
-		atlas_rules_refresh()
+		atlas_rules_refresh(force)
 		atlas_mods_refresh()
 	case .Skills_Rules:
-		atlas_instructions_refresh()
-		atlas_skills_refresh()
-		atlas_adoptions_refresh()
-		atlas_policies_refresh()
-		atlas_rules_refresh()
+		atlas_instructions_refresh(force)
+		atlas_skills_refresh(force)
+		atlas_adoptions_refresh(force)
+		atlas_policies_refresh(force)
+		atlas_rules_refresh(force)
 		if len(atlas_page.policies) > 0 || !atlas_page.led_loaded {
-			atlas_ledger_refresh()
+			atlas_ledger_refresh(force)
 		}
 	case .Mods:
 		atlas_mods_refresh()
 	case .History_Safety:
-		atlas_ledger_refresh()
+		atlas_ledger_refresh(force)
 		atlas_rejections_refresh()
-		atlas_adoptions_refresh()
+		atlas_adoptions_refresh(force)
 	}
 }
 
-atlas_refresh_all :: proc() {
-	atlas_refresh_tab(atlas_page.tab)
+atlas_refresh_all :: proc(force := false) {
+	atlas_refresh_tab(atlas_page.tab, force)
 }
 
 atlas_overview_refresh :: proc() {
@@ -1580,17 +1733,45 @@ atlas_proposals_refresh :: proc() {
 	atlas_inbox_set_expanded(found_exp)
 }
 
-atlas_policies_refresh :: proc() {
+atlas_policies_refresh :: proc(force := false) {
+	if r, ready := atlas_load_start(&atlas_page.pol_load, core.Policy_List{}, force); ready {
+		atlas_policies_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_policies_apply :: proc(r: core.Result) {
+	if !r.ok {
+		atlas_load_set_err(&atlas_page.pol_load, r.error != "" ? r.error : "could not load policies")
+		app.redraw = true
+		return
+	}
+	if r.pending || r.data == "" {
+		atlas_load_set_err(&atlas_page.pol_load, "background core reply did not finish")
+		app.redraw = true
+		return
+	}
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if jerr != nil {
+		atlas_load_set_err(&atlas_page.pol_load, "could not parse policies")
+		app.redraw = true
+		return
+	}
+	root, rok := v.(json.Object)
+	if !rok {
+		atlas_load_set_err(&atlas_page.pol_load, "unexpected policies response")
+		app.redraw = true
+		return
+	}
+	arr, aok := root["policies"].(json.Array)
+	if !aok {
+		atlas_load_set_err(&atlas_page.pol_load, "unexpected policies response")
+		app.redraw = true
+		return
+	}
 	a := atlas_pol_reset_arena()
 	atlas_page.pol_loaded = true
-	r := client_run(core.Policy_List{})
-	if !r.ok || r.data == "" do return
-	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
-	if jerr != nil do return
-	root, rok := v.(json.Object)
-	if !rok do return
-	arr, aok := root["policies"].(json.Array)
-	if !aok do return
+	atlas_load_set_err(&atlas_page.pol_load, "")
 	for item in arr {
 		o, ook := item.(json.Object)
 		if !ook do continue
@@ -1617,6 +1798,7 @@ atlas_policies_refresh :: proc() {
 		})
 	}
 	atlas_recompute_tab_scope_matches()
+	app.redraw = true
 }
 
 atlas_rejections_refresh :: proc() {
@@ -2056,27 +2238,39 @@ atlas_memory_open_selected_file :: proc() {
 	_ = atlas_file_open(abs_path, filepath.base(it.file), it.line)
 }
 
-atlas_ledger_refresh :: proc() {
-	a := atlas_led_reset_arena()
-	atlas_page.led_loaded = true
-	r := client_run(core.Ledger_List{limit = 50})
+atlas_ledger_refresh :: proc(force := false) {
+	if r, ready := atlas_load_start(&atlas_page.led_load, core.Ledger_List{limit = 50}, force); ready {
+		atlas_ledger_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_ledger_apply :: proc(r: core.Result) {
 	if !r.ok {
-		atlas_page.led_error = strings.clone(r.error != "" ? r.error : "failed to load ledger", a)
+		atlas_load_set_err(&atlas_page.led_load, r.error != "" ? r.error : "failed to load ledger")
+		app.redraw = true
+		return
+	}
+	if r.pending || r.data == "" {
+		atlas_load_set_err(&atlas_page.led_load, "background core reply did not finish")
 		app.redraw = true
 		return
 	}
 	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 12)
 	if jerr != nil {
-		atlas_page.led_error = strings.clone("could not parse ledger", a)
+		atlas_load_set_err(&atlas_page.led_load, "could not parse ledger")
 		app.redraw = true
 		return
 	}
 	root, rok := v.(json.Object)
 	if !rok {
-		atlas_page.led_error = strings.clone("unexpected ledger response format", a)
+		atlas_load_set_err(&atlas_page.led_load, "unexpected ledger response format")
 		app.redraw = true
 		return
 	}
+	a := atlas_led_reset_arena()
+	atlas_page.led_loaded = true
+	atlas_load_set_err(&atlas_page.led_load, "")
 	if changes, cok := root["changes"].(json.Array); cok {
 		for item in changes {
 			o, ook := item.(json.Object)
@@ -2168,26 +2362,59 @@ atlas_mods_refresh :: proc() {
 	}
 }
 
-atlas_instructions_refresh :: proc() {
-	a := atlas_inst_reset_arena()
-	inst := Atlas_Instructions_Data{
-		loaded           = true,
-		all_native_files = make([dynamic]Atlas_Native_Inst_File, 0, 8, a),
+atlas_instructions_refresh :: proc(force := false) {
+	if r, ready := atlas_load_start(&atlas_page.inst_load, core.Instructions_Get{}, force); ready {
+		atlas_instructions_apply(r)
 	}
-	r := client_run(core.Instructions_Get{})
-	if !r.ok || r.data == "" {
-		atlas_page.instructions = inst
+}
+
+@(private = "file")
+atlas_instructions_refresh_sync :: proc() -> bool {
+	atlas_page.inst_load.dirty = false
+	atlas_load_drop(&atlas_page.inst_load)
+	atlas_load_set_err(&atlas_page.inst_load, "")
+	r: core.Result
+	if client.attached && client.sock != nil {
+		if client_lost_refuse(note = false) {
+			atlas_load_set_err(&atlas_page.inst_load, LOST_NOTE)
+			return false
+		}
+		r, _ = client_call_wait(core.Instructions_Get{}, 2 * time.Second)
+	} else {
+		r = client_run(core.Instructions_Get{})
+	}
+	atlas_instructions_apply(r)
+	return atlas_page.inst_load.err == "" && atlas_page.instructions.loaded
+}
+
+@(private = "file")
+atlas_instructions_apply :: proc(r: core.Result) {
+	if !r.ok {
+		atlas_load_set_err(&atlas_page.inst_load, r.error != "" ? r.error : "could not load instructions")
+		app.redraw = true
+		return
+	}
+	if r.pending || r.data == "" {
+		atlas_load_set_err(&atlas_page.inst_load, "background core reply did not finish")
+		app.redraw = true
 		return
 	}
 	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
 	if jerr != nil {
-		atlas_page.instructions = inst
+		atlas_load_set_err(&atlas_page.inst_load, "could not parse instructions")
+		app.redraw = true
 		return
 	}
 	root, rok := v.(json.Object)
 	if !rok {
-		atlas_page.instructions = inst
+		atlas_load_set_err(&atlas_page.inst_load, "unexpected instructions response")
+		app.redraw = true
 		return
+	}
+	a := atlas_inst_reset_arena()
+	inst := Atlas_Instructions_Data{
+		loaded           = true,
+		all_native_files = make([dynamic]Atlas_Native_Inst_File, 0, 8, a),
 	}
 	if g, gok := root["global"].(json.Object); gok {
 		inst.global_path = atlas_json_str(g, "path", a)
@@ -2250,20 +2477,49 @@ atlas_instructions_refresh :: proc() {
 		}
 	}
 	atlas_page.instructions = inst
+	atlas_load_set_err(&atlas_page.inst_load, "")
 	app.redraw = true
 }
 
-atlas_adoptions_refresh :: proc() {
+atlas_adoptions_refresh :: proc(force := false) {
+	if r, ready := atlas_load_start(&atlas_page.adopt_load, core.Adoption_List{}, force); ready {
+		atlas_adoptions_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_adoptions_apply :: proc(r: core.Result) {
+	if !r.ok {
+		atlas_load_set_err(&atlas_page.adopt_load, r.error != "" ? r.error : "could not load adoptions")
+		app.redraw = true
+		return
+	}
+	if r.pending || r.data == "" {
+		atlas_load_set_err(&atlas_page.adopt_load, "background core reply did not finish")
+		app.redraw = true
+		return
+	}
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if jerr != nil {
+		atlas_load_set_err(&atlas_page.adopt_load, "could not parse adoptions")
+		app.redraw = true
+		return
+	}
+	root, rok := v.(json.Object)
+	if !rok {
+		atlas_load_set_err(&atlas_page.adopt_load, "unexpected adoptions response")
+		app.redraw = true
+		return
+	}
+	arr, aok := root["adoptions"].(json.Array)
+	if !aok {
+		atlas_load_set_err(&atlas_page.adopt_load, "unexpected adoptions response")
+		app.redraw = true
+		return
+	}
 	a := atlas_adopt_reset_arena()
 	atlas_page.adopt_loaded = true
-	r := client_run(core.Adoption_List{})
-	if !r.ok || r.data == "" do return
-	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
-	if jerr != nil do return
-	root, rok := v.(json.Object)
-	if !rok do return
-	arr, aok := root["adoptions"].(json.Array)
-	if !aok do return
+	atlas_load_set_err(&atlas_page.adopt_load, "")
 	for item in arr {
 		o, ook := item.(json.Object)
 		if !ook do continue
@@ -2475,7 +2731,10 @@ atlas_inst_edit_target :: proc(target, existing_path, label: string, exists: boo
 	if !now_exists || path == "" {
 		// Re-check disk via a fresh Instructions_Get AND os.exists(path) before creating
 		// a missing file so an externally-created file is never truncated to empty.
-		atlas_instructions_refresh()
+		if !atlas_instructions_refresh_sync() {
+			toast_show(fmt.tprintf("Could not check %s — click Refresh and try again", label), err = true)
+			return
+		}
 		if target == "global" {
 			path = atlas_page.instructions.global_path
 			now_exists = atlas_page.instructions.global_exists
@@ -2497,17 +2756,20 @@ atlas_inst_edit_target :: proc(target, existing_path, label: string, exists: boo
 				toast_show(r.error != "" ? r.error : fmt.tprintf("Could not create %s", label), err = true)
 				return
 			}
-			atlas_instructions_refresh()
+			if path == "" && r.data != "" {
+				path = core.json_path(r.data, "path")
+			}
 			if target == "global" {
-				path = atlas_page.instructions.global_path
+				atlas_page.instructions.global_exists = true
 			} else {
-				for h in atlas_page.instructions.harnesses {
+				for &h in atlas_page.instructions.harnesses {
 					if h.harness == target {
-						path = h.override_path
+						h.override_exists = true
 						break
 					}
 				}
 			}
+			atlas_instructions_refresh()
 		}
 	}
 	if path != "" {
@@ -2608,15 +2870,39 @@ atlas_skill_toggle_scope :: proc(sk: Atlas_Skill_Row) {
 	atlas_skills_refresh()
 }
 
-atlas_skills_refresh :: proc() {
+atlas_skills_refresh :: proc(force := false) {
+	if r, ready := atlas_load_start(&atlas_page.skills_load, core.Skills_Inventory{}, force); ready {
+		atlas_skills_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_skills_apply :: proc(r: core.Result) {
+	if !r.ok {
+		atlas_load_set_err(&atlas_page.skills_load, r.error != "" ? r.error : "could not load skills")
+		app.redraw = true
+		return
+	}
+	if r.pending || r.data == "" {
+		atlas_load_set_err(&atlas_page.skills_load, "background core reply did not finish")
+		app.redraw = true
+		return
+	}
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+	if jerr != nil {
+		atlas_load_set_err(&atlas_page.skills_load, "could not parse skills inventory")
+		app.redraw = true
+		return
+	}
+	root, rok := v.(json.Object)
+	if !rok {
+		atlas_load_set_err(&atlas_page.skills_load, "unexpected skills inventory response")
+		app.redraw = true
+		return
+	}
 	a := atlas_skills_reset_arena()
 	atlas_page.skills_loaded = true
-	r := client_run(core.Skills_Inventory{})
-	if !r.ok || r.data == "" do return
-	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
-	if jerr != nil do return
-	root, rok := v.(json.Object)
-	if !rok do return
+	atlas_load_set_err(&atlas_page.skills_load, "")
 	if arr, aok := root["deckhand_skills"].(json.Array); aok {
 		for item in arr {
 			o, ook := item.(json.Object)
@@ -2683,17 +2969,42 @@ atlas_skills_refresh :: proc() {
 		}
 	}
 	atlas_recompute_tab_scope_matches()
+	app.redraw = true
 }
 
-atlas_rules_refresh :: proc() {
+atlas_rules_refresh :: proc(force := false) {
+	if r, ready := atlas_load_start(&atlas_page.rules_load, core.Rule_List{}, force); ready {
+		atlas_rules_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_rules_apply :: proc(r: core.Result) {
+	if !r.ok {
+		atlas_load_set_err(&atlas_page.rules_load, r.error != "" ? r.error : "could not load tracked rules")
+		app.redraw = true
+		return
+	}
+	if r.pending || r.data == "" {
+		atlas_load_set_err(&atlas_page.rules_load, "background core reply did not finish")
+		app.redraw = true
+		return
+	}
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+	if jerr != nil {
+		atlas_load_set_err(&atlas_page.rules_load, "could not parse tracked rules")
+		app.redraw = true
+		return
+	}
+	root, rok := v.(json.Object)
+	if !rok {
+		atlas_load_set_err(&atlas_page.rules_load, "unexpected tracked rules response")
+		app.redraw = true
+		return
+	}
 	a := atlas_rules_reset_arena()
 	atlas_page.rules_loaded = true
-	r := client_run(core.Rule_List{})
-	if !r.ok || r.data == "" do return
-	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
-	if jerr != nil do return
-	root, rok := v.(json.Object)
-	if !rok do return
+	atlas_load_set_err(&atlas_page.rules_load, "")
 	join_lines :: proc(val: json.Value, prefix: string, b: ^strings.Builder) {
 		arr, ok := val.(json.Array)
 		if !ok do return
@@ -2753,6 +3064,7 @@ atlas_rules_refresh :: proc() {
 		}
 	}
 	atlas_recompute_tab_scope_matches()
+	app.redraw = true
 }
 
 atlas_drift_lint_run :: proc() {
@@ -4449,8 +4761,20 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		clay.Text("Instructions", txt(th.text, WEIGHT_BOLD))
+		if inst.loaded && atlas_load_show_header(atlas_page.inst_load) {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		}
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_inst_prev_tog"), atlas_page.inst_preview_open ? "Hide Effective Preview" : "Effective Preview", {what = .Inst_Preview_Toggle}, active = atlas_page.inst_preview_open)
+	}
+	if atlas_page.inst_load.err != "" {
+		clay.TextDynamic(clip(fmt.tprintf("Could not load instructions: %s — click Refresh to retry.", atlas_page.inst_load.err), inner_w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+	}
+	if !inst.loaded && (atlas_page.inst_load.loading || atlas_page.inst_load.err != "") {
+		if atlas_page.inst_load.loading {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		}
+		return
 	}
 
 	// Global Instructions (AGENTS.md) card
@@ -4725,9 +5049,15 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	// Tracked Atlas Rules & Hygiene (right below Instructions)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		clay.Text("Tracked Atlas Rules & Hygiene", txt(th.text, WEIGHT_BOLD))
+		if atlas_page.rules_loaded && atlas_load_show_header(atlas_page.rules_load) {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		}
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_rule_lint"), "Run Drift Lint", {what = .Rule_Drift_Lint})
 		atlas_pill_btn(clay.ID("atlas_rule_prune"), "Check Pruning", {what = .Rule_Prune})
+	}
+	if atlas_page.rules_load.err != "" {
+		clay.TextDynamic(clip(fmt.tprintf("Could not load tracked rules: %s — click Refresh to retry.", atlas_page.rules_load.err), inner_w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 	}
 	if atlas_page.drift_summary != "" {
 		clay.TextDynamic(clip(atlas_page.drift_summary, w, FONT_UI_SMALL), txt(th.accent, FONT_UI_SMALL))
@@ -4768,8 +5098,14 @@ atlas_tab_skills_rules :: proc(w: f32) {
 		}
 	}
 	if shown_rules == 0 {
-		msg := len(atlas_page.tracked_rules) == 0 ? "No tracked Atlas rules yet." : "No instruction rules match this filter."
-		clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
+		if !atlas_page.rules_loaded && atlas_page.rules_load.loading {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		} else if !atlas_page.rules_loaded && atlas_page.rules_load.err != "" {
+			// Error already shown above; do not show empty-state copy.
+		} else {
+			msg := len(atlas_page.tracked_rules) == 0 ? "No tracked Atlas rules yet." : "No instruction rules match this filter."
+			clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
+		}
 	}
 
 	// Section 2: Unified Skills Library (Deckhand + Native + Atlas learned + Shadowed)
@@ -4793,6 +5129,9 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	}
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		clay.Text("Skills", txt(th.text, WEIGHT_BOLD))
+		if atlas_page.skills_loaded && atlas_load_show_header(atlas_page.skills_load) {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		}
 		if adoptable_native_n > 0 {
 			atlas_pill_btn(clay.ID("atlas_sk_adopt_all"), fmt.tprintf("Adopt all native (%d)…", adoptable_native_n), {what = .Skills_Adopt_All_Start}, active = atlas_page.skills_adopt_all.active)
 		}
@@ -4803,6 +5142,9 @@ atlas_tab_skills_rules :: proc(w: f32) {
 		for flt in Atlas_Skill_Filter {
 			atlas_pill_btn(clay.ID("atlas_sk_filter", u32(flt)), ATLAS_SKILL_FILTER_LABELS[flt], {what = .Skill_Filter, idx = int(flt)}, active = atlas_page.skill_filter == flt)
 		}
+	}
+	if atlas_page.skills_load.err != "" {
+		clay.TextDynamic(clip(fmt.tprintf("Could not load skills: %s — click Refresh to retry.", atlas_page.skills_load.err), inner_w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 	}
 
 	// Inline Bulk Adopt All confirmation banner
@@ -4902,15 +5244,27 @@ atlas_tab_skills_rules :: proc(w: f32) {
 		}
 	}
 	if shown_sk == 0 {
-		msg := (len(atlas_page.skills) == 0 && len(atlas_page.native_skills) == 0) ? "No Deckhand or native skills found yet." : "No skills match this filter."
-		clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
+		if !atlas_page.skills_loaded && atlas_page.skills_load.loading {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		} else if !atlas_page.skills_loaded && atlas_page.skills_load.err != "" {
+			// Error already shown above; do not show empty-state copy.
+		} else {
+			msg := (len(atlas_page.skills) == 0 && len(atlas_page.native_skills) == 0) ? "No Deckhand or native skills found yet." : "No skills match this filter."
+			clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
+		}
 	}
 
 	// Section 3: Runtime Policies & Guardrails
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		clay.Text("Runtime Policies & Guardrails", txt(th.text, WEIGHT_BOLD))
+		if atlas_page.pol_loaded && atlas_load_show_header(atlas_page.pol_load) {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		}
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_sr_suggest"), "Check past sessions for loops", {what = .Policy_Suggest})
+	}
+	if atlas_page.pol_load.err != "" {
+		clay.TextDynamic(clip(fmt.tprintf("Could not load policies: %s — click Refresh to retry.", atlas_page.pol_load.err), inner_w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 	}
 	shown_pol := 0
 	for p, i in atlas_page.policies {
@@ -4920,8 +5274,14 @@ atlas_tab_skills_rules :: proc(w: f32) {
 		shown_pol += 1
 	}
 	if shown_pol == 0 {
-		msg := len(atlas_page.policies) == 0 ? "No runtime policies or guardrails active yet. Check past sessions to detect recurring loops or prose-rule violations." : "No runtime policies match this filter."
-		clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
+		if !atlas_page.pol_loaded && atlas_page.pol_load.loading {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		} else if !atlas_page.pol_loaded && atlas_page.pol_load.err != "" {
+			// Error already shown above; do not show empty-state copy.
+		} else {
+			msg := len(atlas_page.policies) == 0 ? "No runtime policies or guardrails active yet. Check past sessions to detect recurring loops or prose-rule violations." : "No runtime policies match this filter."
+			clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
+		}
 	}
 }
 
@@ -5188,6 +5548,12 @@ atlas_tab_history_safety :: proc(w: f32) {
 		if len(atlas_page.adoptions) > 0 {
 			atlas_badge(fmt.tprintf("%d", len(atlas_page.adoptions)), th.text_muted)
 		}
+		if atlas_page.adopt_loaded && atlas_load_show_header(atlas_page.adopt_load) {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		}
+	}
+	if atlas_page.adopt_load.err != "" {
+		clay.TextDynamic(clip(fmt.tprintf("Could not load adoptions: %s — click Refresh to retry.", atlas_page.adopt_load.err), w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 	}
 	if atlas_page.adopt_confirm.active {
 		ac := &atlas_page.adopt_confirm
@@ -5224,7 +5590,13 @@ atlas_tab_history_safety :: proc(w: f32) {
 		}
 	}
 	if len(atlas_page.adoptions) == 0 {
-		clay.Text("No archived native files or skills. Adopting with “Archive native copy” saves a reversible backup here.", txt(th.text_muted, FONT_UI_SMALL))
+		if !atlas_page.adopt_loaded && atlas_page.adopt_load.loading {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		} else if !atlas_page.adopt_loaded && atlas_page.adopt_load.err != "" {
+			// Error already shown above; do not show empty-state copy.
+		} else {
+			clay.Text("No archived native files or skills. Adopting with “Archive native copy” saves a reversible backup here.", txt(th.text_muted, FONT_UI_SMALL))
+		}
 	} else {
 		for ad, i in atlas_page.adoptions {
 			scol := ad.restored ? th.text_muted : (ad.archived ? th.done : th.text_muted)
@@ -5295,17 +5667,25 @@ atlas_tab_history_safety :: proc(w: f32) {
 			badge_txt := atlas_page.led_oob_count == 0 ? "Clean" : fmt.tprintf("%d OOB", atlas_page.led_oob_count)
 			atlas_badge(badge_txt, badge_col)
 		}
+		if atlas_page.led_loaded && atlas_load_show_header(atlas_page.led_load) {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		}
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_led_check"), "Check Integrity", {what = .Ledger_Check})
 		atlas_pill_btn(clay.ID("atlas_led_refresh"), "Refresh", {what = .Ledger_Refresh})
 	}
 
-	if atlas_page.led_error != "" {
-		clay.TextDynamic(clip(atlas_page.led_error, w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
-		return
+	if atlas_page.led_load.err != "" {
+		clay.TextDynamic(clip(fmt.tprintf("Could not load change log: %s — click Refresh to retry.", atlas_page.led_load.err), w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 	}
 	if len(atlas_page.led_changes) == 0 {
-		clay.Text("No recorded changes yet. Edits to memory, skills, policies, prompts, and mods will appear here with one-click Undo.", txt(th.text_muted, FONT_UI_SMALL))
+		if !atlas_page.led_loaded && atlas_page.led_load.loading {
+			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		} else if !atlas_page.led_loaded && atlas_page.led_load.err != "" {
+			// Error already shown above; do not show empty-state copy.
+		} else {
+			clay.Text("No recorded changes yet. Edits to memory, skills, policies, prompts, and mods will appear here with one-click Undo.", txt(th.text_muted, FONT_UI_SMALL))
+		}
 		return
 	}
 
@@ -5828,7 +6208,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Sr_Scope_Clear:
 		atlas_clear_tab_scope_filter()
 	case .Ledger_Refresh:
-		atlas_refresh_all()
+		atlas_refresh_all(force = true)
 	case .Ledger_Check:
 		atlas_ledger_check()
 	case .Ledger_Undo:
@@ -5974,6 +6354,9 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 				why                      = p.why,
 			})
 			if r.ok {
+				if !r.pending {
+					atlas_page.policies[h.idx].enabled = !p.enabled
+				}
 				toast_show(p.enabled ? "Turned off runtime policy" : "Turned on runtime policy")
 			} else {
 				toast_show(r.error != "" ? r.error : "Could not update policy", err = true)
@@ -6073,8 +6456,15 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			sk := atlas_page.skills[h.idx]
 			r := client_run(core.Skill_Trust_Assets{name = sk.name})
-			if r.ok do toast_show(fmt.tprintf("Synced updated files for %s", sk.name))
-			else do toast_show(r.error != "" ? r.error : "Could not sync skill files", err = true)
+			if r.ok {
+				if !r.pending {
+					atlas_page.skills[h.idx].assets_dirty = false
+					atlas_page.skills[h.idx].assets_trusted = true
+				}
+				toast_show(fmt.tprintf("Synced updated files for %s", sk.name))
+			} else {
+				toast_show(r.error != "" ? r.error : "Could not sync skill files", err = true)
+			}
 			atlas_skills_refresh()
 		}
 	case .Native_Skill_Open:
@@ -6154,6 +6544,9 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			modes := [3]string{"inherit", "append", "replace"}
 			r := client_run(core.Instructions_Set{target = targets[hi], mode = modes[mi]})
 			if r.ok {
+				if !r.pending {
+					atlas_page.instructions.harnesses[hi].mode = modes[mi]
+				}
 				toast_show(fmt.tprintf("%s instructions → %s", targets[hi], modes[mi]))
 			} else {
 				toast_show(r.error != "" ? r.error : "Could not update instruction mode", err = true)

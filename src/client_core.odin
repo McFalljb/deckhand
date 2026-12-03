@@ -708,7 +708,13 @@ client_call_wait :: proc(cmd: core.Command, wait: time.Duration, as: core.Caller
 	client_send_raw(core.window_msg_command(cmd, id, now = true, as = as))
 	start := time.tick_now()
 	for !(id in client.results) && !client.lost && time.tick_since(start) < wait do client_io(20)
-	if !(id in client.results) do return core.fail("the background core did not answer in time"), 0
+	if !(id in client.results) {
+		if !client.lost {
+			if client.abandoned == nil do client.abandoned = make(map[string]bool, runtime.heap_allocator())
+			client.abandoned[strings.clone(id, runtime.heap_allocator())] = true
+		}
+		return core.fail("the background core did not answer in time"), 0
+	}
 	request_id = client.pending[id] or_else 0 // pending: the core sends its finished (window_link_finished)
 	return client_take_result(id), request_id
 }

@@ -183,7 +183,7 @@ client_reattach :: proc() {
 
 // The link is up (tabhost_link.odin sends on it).
 client_link_up :: proc() -> bool {return client.attached || client.host}
-client_send_raw :: proc(text: string) {client_raw(text)}
+client_send_raw :: proc(text: string) -> bool {return client_raw(text)}
 client_next_id :: proc() -> string {return client_id()}
 client_take_result :: proc(id: string) -> core.Result {return client_take(id)}
 

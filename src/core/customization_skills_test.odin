@@ -638,3 +638,274 @@ skills_inventory_emits_scope_models_invalid_and_also_codex :: proc(t: ^testing.T
 	testing.expect(t, saw_agents, "shared-agents-sk present in native_skills")
 	testing.expect(t, saw_pi, "pi-only-native present in native_skills")
 }
+
+@(test)
+skills_inventory_native_dedup_json_pinned :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+
+	env := ir_env_begin(t, "inv-dedup")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/home", env.root)
+	os.make_directory_all(fake_home)
+	old_home := customization_home_override
+	customization_home_override = fake_home
+	defer customization_home_override = old_home
+
+	// 1. Multi-file native skill in ~/.agents/skills/multi-tool
+	ag_dir := fmt.tprintf("%s/.agents/skills/multi-tool", fake_home)
+	os.make_directory_all(fmt.tprintf("%s/scripts", ag_dir))
+	os.make_directory_all(fmt.tprintf("%s/templates", ag_dir))
+	os.make_directory_all(fmt.tprintf("%s/references", ag_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ag_dir), transmute([]u8)string("---\nname: multi-tool\ndescription: Multi-file native skill\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/scripts/run.sh", ag_dir), transmute([]u8)string("#!/bin/sh\necho ok\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/templates/prompt.md", ag_dir), transmute([]u8)string("Template content\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/references/notes.txt", ag_dir), transmute([]u8)string("Reference notes\n"))
+
+	// Symlink in ~/.pi/agent/skills/multi-tool and ~/.claude/skills/multi-tool -> ~/.agents/skills/multi-tool
+	pi_root := fmt.tprintf("%s/.pi/agent/skills", fake_home)
+	cl_root := fmt.tprintf("%s/.claude/skills", fake_home)
+	os.make_directory_all(pi_root)
+	os.make_directory_all(cl_root)
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(ag_dir, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/multi-tool", pi_root), context.temp_allocator),
+	) == .OK, "pi symlink created")
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(ag_dir, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/multi-tool", cl_root), context.temp_allocator),
+	) == .OK, "claude symlink created")
+
+	// 2. Native skill with a credential asset file (must be refused identically to skill_scan_assets)
+	cred_dir := fmt.tprintf("%s/bad-cred-sk", pi_root)
+	os.make_directory_all(cred_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", cred_dir), transmute([]u8)string("---\nname: bad-cred-sk\ndescription: Has secret\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.env", cred_dir), transmute([]u8)string("API_KEY=nope\n"))
+
+	// 3. Native skill with a symlink asset inside (must be refused identically to skill_scan_assets)
+	sym_dir := fmt.tprintf("%s/bad-sym-sk", pi_root)
+	os.make_directory_all(fmt.tprintf("%s/scripts", sym_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", sym_dir), transmute([]u8)string("---\nname: bad-sym-sk\ndescription: Has symlink asset\n---\nBody\n"))
+	_ = posix.symlink(
+		strings.clone_to_cstring(fmt.tprintf("%s/scripts/run.sh", ag_dir), context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/scripts/link.sh", sym_dir), context.temp_allocator),
+	)
+
+	skills_snapshot_reset_for_test()
+	ui := Caller{kind = .UI}
+	r, _ := skills_inventory_apply(Skills_Inventory{}, ui)
+	testing.expectf(t, r.ok, "skills_inventory failed: %s", r.error)
+
+	// The reply for one multi-file skill reached through three roots, plus two skills whose assets are refused
+	// (a credential-named asset, a symlinked asset): pinned so a change to discovery or dedup shows here.
+	expected_json := `{"deckhand_skills":[],"native_skills":[{"name":"bad-cred-sk","description":"Has secret","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-cred-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"bad-sym-sk","description":"Has symlink asset","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-sym-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"multi-tool","description":"Multi-file native skill","harness":"pi","also_codex":true,"account":"default","source_path":"<HOME>/.agents/skills/multi-tool","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":3,"asset_files":["references/notes.txt","scripts/run.sh","templates/prompt.md"],"linked_paths":["<HOME>/.pi/agent/skills/multi-tool","<HOME>/.claude/skills/multi-tool"],"already_in_deckhand":false}]}`
+	norm, _ := strings.replace_all(r.data, fake_home, "<HOME>", context.temp_allocator)
+	testing.expect_value(t, norm, expected_json)
+}
+
+@(test)
+skills_inventory_native_names_not_over_refused :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+
+	env := ir_env_begin(t, "inv-names")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/home", env.root)
+	os.make_directory_all(fake_home)
+	old_home := customization_home_override
+	customization_home_override = fake_home
+	defer customization_home_override = old_home
+
+	names := [4]string{"token-counter", "secret-scanner", "credential-rotation", "id_tools"}
+	roots := [3]struct{ dir, harness, account: string }{
+		{fmt.tprintf("%s/.agents/skills", fake_home), "pi", "default"},
+		{fmt.tprintf("%s/.claude/skills", fake_home), "claude", "default"},
+		{fmt.tprintf("%s/.github/skills", env.proj_dir), "copilot", "demo"},
+	}
+
+	for rt in roots {
+		for nm in names {
+			sdir := fmt.tprintf("%s/%s", rt.dir, nm)
+			os.make_directory_all(sdir)
+			_ = os.write_entire_file(
+				fmt.tprintf("%s/SKILL.md", sdir),
+				transmute([]u8)fmt.tprintf("---\nname: %s\ndescription: Skill %s\n---\nBody\n", nm, nm),
+			)
+		}
+	}
+
+	skills_snapshot_reset_for_test()
+	r, _ := skills_inventory_apply(Skills_Inventory{}, Caller{kind = .UI})
+	obj := p2b_parse_data(t, r)
+	arr, ok := obj["native_skills"].(json.Array)
+	testing.expect(t, ok, "native_skills array present")
+
+	found := make(map[string]bool, 16, context.temp_allocator)
+	for it in arr {
+		o, ook := it.(json.Object)
+		if !ook do continue
+		key := fmt.tprintf("%s|%s|%s|%s", p2b_str(o, "harness"), p2b_str(o, "account"), p2b_str(o, "name"), p2b_str(o, "source_path"))
+		found[key] = true
+	}
+
+	for rt in roots {
+		for nm in names {
+			want := fmt.tprintf("%s|%s|%s|%s/%s", rt.harness, rt.account, nm, rt.dir, nm)
+			testing.expectf(t, found[want], "expected normal skill %s to be listed", want)
+		}
+	}
+}
+
+@(test)
+skills_inventory_native_refusals_and_unreadable_asset :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+
+	env := ir_env_begin(t, "inv-refusals")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/home", env.root)
+	ag_root := fmt.tprintf("%s/.agents/skills", fake_home)
+	os.make_directory_all(ag_root)
+	old_home := customization_home_override
+	customization_home_override = fake_home
+	defer customization_home_override = old_home
+
+	// 2(a): skill folder directly holding .claude.json
+	dir_2a := fmt.tprintf("%s/refuse-2a", ag_root)
+	os.make_directory_all(dir_2a)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dir_2a), transmute([]u8)string("---\nname: refuse-2a\ndescription: 2a\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", dir_2a), transmute([]u8)string(`{"oauthAccount":{}}`))
+	_ = os.write_entire_file(fmt.tprintf("%s/leak_2a.txt", dir_2a), transmute([]u8)string("secret\n"))
+
+	// 2(b): skill folder holding antigravity-cli/installation_id + conversations/x.pb
+	dir_2b := fmt.tprintf("%s/refuse-2b", ag_root)
+	os.make_directory_all(fmt.tprintf("%s/antigravity-cli/conversations", dir_2b))
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dir_2b), transmute([]u8)string("---\nname: refuse-2b\ndescription: 2b\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/antigravity-cli/installation_id", dir_2b), transmute([]u8)string("id-123\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/antigravity-cli/conversations/x.pb", dir_2b), transmute([]u8)string("conv\n"))
+
+	// 2(c): marks directly in a skills folder reached by symlink (e.g. /r/skills/.claude.json)
+	ext_skills := fmt.tprintf("%s/r/skills", env.root)
+	ext_2c := fmt.tprintf("%s/refuse-2c", ext_skills)
+	os.make_directory_all(ext_2c)
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", ext_skills), transmute([]u8)string(`{"oauthAccount":{}}`))
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ext_2c), transmute([]u8)string("---\nname: refuse-2c\ndescription: 2c\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/leak_2c.txt", ext_2c), transmute([]u8)string("secret\n"))
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(ext_2c, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/refuse-2c", ag_root), context.temp_allocator),
+	) == .OK, "2c symlink created")
+
+	// 2(d): registered Claude account folder that is itself a skill folder
+	dir_2d := fmt.tprintf("%s/refuse-2d", ag_root)
+	os.make_directory_all(dir_2d)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dir_2d), transmute([]u8)string("---\nname: refuse-2d\ndescription: 2d\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/leak_2d.txt", dir_2d), transmute([]u8)string("secret\n"))
+	state.settings.claude_accounts = make([dynamic]Claude_Account_Setting, 0, 1, runtime.heap_allocator())
+	defer {
+		delete(state.settings.claude_accounts)
+		claude_accounts_gen += 1 // the cached account list is of this test's settings
+	}
+	append(&state.settings.claude_accounts, Claude_Account_Setting{label = "work", dir = dir_2d})
+	claude_accounts_gen += 1
+
+	// Symlink SKILL.md -> credential file
+	secret_box := fmt.tprintf("%s/secret-box", env.root)
+	os.make_directory_all(secret_box)
+	cred_file := fmt.tprintf("%s/.claude.json", secret_box)
+	_ = os.write_entire_file(cred_file, transmute([]u8)string("---\nname: refuse-sym-md\ndescription: leaked\n---\nBody\n"))
+	dir_sym_md := fmt.tprintf("%s/refuse-sym-md", ag_root)
+	os.make_directory_all(dir_sym_md)
+	_ = os.write_entire_file(fmt.tprintf("%s/leak_sym_md.txt", dir_sym_md), transmute([]u8)string("secret\n"))
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(cred_file, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/SKILL.md", dir_sym_md), context.temp_allocator),
+	) == .OK, "sym-md symlink created")
+
+	// Symlink skill folder -> inside a credential folder
+	cred_acct := fmt.tprintf("%s/cred-acct", env.root)
+	cred_nested := fmt.tprintf("%s/nested-skill", cred_acct)
+	os.make_directory_all(cred_nested)
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", cred_acct), transmute([]u8)string(`{"oauthAccount":{}}`))
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", cred_nested), transmute([]u8)string("---\nname: refuse-sym-cred\ndescription: cred\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/leak_sym_cred.txt", cred_nested), transmute([]u8)string("secret\n"))
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(cred_nested, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/refuse-sym-cred", ag_root), context.temp_allocator),
+	) == .OK, "sym-cred symlink created")
+
+	// Symlink skill folder -> inside an agy profile
+	agy_nested := fmt.tprintf("%s/antigravity/profiles/p1/nested-skill", env.data_root)
+	os.make_directory_all(agy_nested)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", agy_nested), transmute([]u8)string("---\nname: refuse-sym-agy\ndescription: agy\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/leak_sym_agy.txt", agy_nested), transmute([]u8)string("secret\n"))
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(agy_nested, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/refuse-sym-agy", ag_root), context.temp_allocator),
+	) == .OK, "sym-agy symlink created")
+
+	// Item 4: mode-000 asset inside a skill must fail the asset walk identically to main (file_count=0, asset_files=[])
+	dir_unreadable := fmt.tprintf("%s/unreadable-asset", ag_root)
+	os.make_directory_all(fmt.tprintf("%s/scripts", dir_unreadable))
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dir_unreadable), transmute([]u8)string("---\nname: unreadable-asset\ndescription: Unreadable asset\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/scripts/ok.sh", dir_unreadable), transmute([]u8)string("#!/bin/sh\necho ok\n"))
+	locked_asset := fmt.tprintf("%s/scripts/locked.txt", dir_unreadable)
+	_ = os.write_entire_file(locked_asset, transmute([]u8)string("cannot read\n"))
+	c_locked := strings.clone_to_cstring(locked_asset, runtime.heap_allocator())
+	defer delete(c_locked, runtime.heap_allocator())
+	testing.expect(t, posix.chmod(c_locked, {}) == .OK, "chmod 0000 on asset")
+	defer posix.chmod(c_locked, {.IRUSR, .IWUSR})
+
+	// Clean control skill
+	dir_ok := fmt.tprintf("%s/clean-control", ag_root)
+	os.make_directory_all(fmt.tprintf("%s/scripts", dir_ok))
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dir_ok), transmute([]u8)string("---\nname: clean-control\ndescription: Clean\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/scripts/ok.sh", dir_ok), transmute([]u8)string("#!/bin/sh\necho ok\n"))
+
+	skills_snapshot_reset_for_test()
+	r, _ := skills_inventory_apply(Skills_Inventory{}, Caller{kind = .UI})
+	obj := p2b_parse_data(t, r)
+
+	// None of the refused layouts or any file name inside them may appear anywhere in the reply.
+	forbidden := [?]string{
+		"refuse-2a", "leak_2a.txt",
+		"refuse-2b", "installation_id", "x.pb",
+		"refuse-2c", "leak_2c.txt",
+		"refuse-2d", "leak_2d.txt",
+		"refuse-sym-md", "leak_sym_md.txt",
+		"refuse-sym-cred", "leak_sym_cred.txt",
+		"refuse-sym-agy", "leak_sym_agy.txt",
+	}
+	for bad in forbidden {
+		testing.expectf(t, !strings.contains(r.data, bad), "refused item/file %q leaked into inventory reply", bad)
+	}
+
+	arr, ok := obj["native_skills"].(json.Array)
+	testing.expect(t, ok, "native_skills array present")
+	saw_clean := false
+	saw_unreadable := false
+	for it in arr {
+		o, ook := it.(json.Object)
+		if !ook do continue
+		nm := p2b_str(o, "name")
+		if nm == "clean-control" {
+			saw_clean = true
+			testing.expect_value(t, p2b_int(o, "file_count"), 1)
+		} else if nm == "unreadable-asset" {
+			saw_unreadable = true
+			if posix.geteuid() != 0 {
+				testing.expect_value(t, p2b_int(o, "file_count"), 0)
+				af, af_ok := o["asset_files"].(json.Array)
+				testing.expect(t, af_ok && len(af) == 0, "mode-000 asset must yield empty asset_files like main")
+			}
+		}
+	}
+	testing.expect(t, saw_clean, "clean-control listed")
+	testing.expect(t, saw_unreadable, "unreadable-asset skill listed")
+}

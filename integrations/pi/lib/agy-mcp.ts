@@ -78,6 +78,79 @@ export const PI_BUILTIN_TOOLS = new Set(["read", "write", "edit", "bash", "grep"
 /** Tools excluded from the bridge: pi's built-ins, `antigravity` itself, our internal deferred proxy, and our bridge gateway name. */
 export const EXCLUDED_TOOLS = new Set([...PI_BUILTIN_TOOLS, "antigravity", DEFERRED_PROXY_TOOL, BRIDGE_GATEWAY_TOOL]);
 
+/** Environment variable carrying the per-session deny-list file path to agy's `deckhand-first` PreToolUse hook. */
+export const DECKHAND_AGY_FIRST_ENV = "DECKHAND_AGY_FIRST";
+
+/** Entry key written into a managed agy profile's `<geminiHome>/config/hooks.json`. */
+export const DECKHAND_FIRST_HOOK_NAME = "deckhand-first";
+
+export interface AgyBuiltinReplacement {
+	/** agy built-in tool name blocked while `replacement` is callable through the bridge. */
+	readonly builtin: string;
+	/** Deckhand/pi tool name that replaces `builtin`. */
+	readonly replacement: string;
+	/** Deny reason returned to the model by the PreToolUse hook. */
+	readonly reason: string;
+}
+
+const SUBAGENT_DENY_REASON =
+	"Deckhand: use the Deckhand subagent tool instead (mcp_deckhand-pi_subagent, or call subagent through deckhand_tool if not declared directly; agents such as deckhand.worker and deckhand.reviewer) so the run is tracked in Deckhand's Subagents panel.";
+
+const ASK_QUESTION_DENY_REASON =
+	"Deckhand: use the Deckhand ask_user tool instead (mcp_deckhand-pi_ask_user, or call ask_user through deckhand_tool if not declared directly); agy's ask_question cannot be answered in a pi tab.";
+
+/**
+ * agy built-in tools blocked by the `deckhand-first` PreToolUse hook while their Deckhand
+ * replacement is callable through the `deckhand-pi` bridge (direct or via `deckhand_tool`).
+ */
+export const AGY_DECKHAND_FIRST_RULES: readonly AgyBuiltinReplacement[] = [
+	{ builtin: "invoke_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON },
+	{ builtin: "define_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON },
+	{ builtin: "swarm", replacement: "subagent", reason: SUBAGENT_DENY_REASON },
+	{ builtin: "ask_question", replacement: "ask_user", reason: ASK_QUESTION_DENY_REASON },
+];
+
+/** Returns the agy built-in tool names whose Deckhand replacement is currently callable via `hasTool`. */
+export function deniedAgyBuiltins(hasTool: (name: string) => boolean): string[] {
+	const out: string[] = [];
+	for (const rule of AGY_DECKHAND_FIRST_RULES) {
+		if (hasTool(rule.replacement)) out.push(rule.builtin);
+	}
+	return out;
+}
+
+function shSingleQuote(value: string): string {
+	return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/** Builds the POSIX `sh` PreToolUse hook command for one `AGY_DECKHAND_FIRST_RULES` entry. */
+export function buildDeckhandFirstHookCommand(rule: AgyBuiltinReplacement): string {
+	const denyJson = JSON.stringify({ decision: "deny", reason: rule.reason });
+	const allowJson = JSON.stringify({ decision: "allow" });
+	return (
+		`cat >/dev/null 2>&1; ` +
+		`if [ -n "\${${DECKHAND_AGY_FIRST_ENV}:-}" ] && [ -f "$${DECKHAND_AGY_FIRST_ENV}" ] && [ -r "$${DECKHAND_AGY_FIRST_ENV}" ] && grep -qxF -- ${shSingleQuote(rule.builtin)} "$${DECKHAND_AGY_FIRST_ENV}" 2>/dev/null; ` +
+		`then printf '%s\\n' ${shSingleQuote(denyJson)}; ` +
+		`else printf '%s\\n' ${shSingleQuote(allowJson)}; fi`
+	);
+}
+
+/** Builds the `deckhand-first` entry for a managed profile's `<geminiHome>/config/hooks.json`. */
+export function buildDeckhandFirstHookEntry() {
+	return {
+		PreToolUse: AGY_DECKHAND_FIRST_RULES.map((rule) => ({
+			matcher: `^${rule.builtin}$`,
+			hooks: [
+				{
+					type: "command" as const,
+					command: buildDeckhandFirstHookCommand(rule),
+					timeout: 5,
+				},
+			],
+		})),
+	};
+}
+
 const STDIO_SHIM = path.join(path.dirname(fileURLToPath(import.meta.url)), "agy-mcp-stdio.mjs");
 
 export interface PiToolDef {
@@ -111,6 +184,10 @@ export interface AcpMcpServerSpec {
 export interface PiToolBridge {
 	readonly serverName: string;
 	readonly mcpServerSpec: AcpMcpServerSpec;
+	/** Path to the 0600 per-session deny list file inside the bridge's 0700 temp directory. */
+	readonly denyListPath: string;
+	/** Updates the MCP `initialize` instructions returned to connecting clients. */
+	setInstructions(instructions: string | undefined): void;
 	/** Updates the exposed tool list and notifies connected MCP clients when it changed. Returns true if changed. */
 	setTools(tools: PiToolDef[], opts?: { deferredTools?: ReadonlySet<string> }): boolean;
 	/** Whether at least one authenticated MCP client is currently connected to this bridge. */
@@ -308,6 +385,7 @@ export function extractPiSystemPrompt(
 	bridgedTools: readonly PiToolDef[],
 	nativePluginSkills?: ReadonlySet<string>,
 	hasGateway?: boolean,
+	deckhandFirstHook?: boolean,
 ): string | undefined {
 	const out: string[] = [];
 	const core = extractPiSystemPromptSections(context, nativePluginSkills);
@@ -351,8 +429,11 @@ export function extractPiSystemPrompt(
 		const gatewayNote = gatewayActive
 			? ` If ${BRIDGE_GATEWAY_TOOL} is declared, tools not declared directly are reached through it (call describe to inspect a tool's schema, then call to run it); they are just as much Deckhand tools as the directly declared ones.`
 			: "";
+		const deckhandFirstNote = deckhandFirstHook
+			? " Antigravity's built-in invoke_subagent, define_subagent, swarm and ask_question are blocked in this tab when the Deckhand subagent / ask_user tools are available."
+			: "";
 		out.push(
-			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
+			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${deckhandFirstNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
 		);
 	}
 
@@ -796,6 +877,7 @@ export async function createPiToolBridge(
 	} = {},
 ): Promise<PiToolBridge> {
 	const serverName = opts.serverName ?? BRIDGE_MCP_SERVER;
+	let currentInstructions = opts.instructions;
 	let currentDeferredTools = opts.deferredTools;
 	const planWith = (list: readonly PiToolDef[], deferredTools = currentDeferredTools) =>
 		planBridgeTools(list, { budgetBytes: opts.budgetBytes, priorityTools: opts.priorityTools, deferredTools });
@@ -989,7 +1071,7 @@ export async function createPiToolBridge(
 					protocolVersion: typeof msg?.params?.protocolVersion === "string" ? msg.params.protocolVersion : "2024-11-05",
 					capabilities: { tools: { listChanged: true } },
 					serverInfo: { name: serverName, version: "0.1.0" },
-					...(opts.instructions ? { instructions: opts.instructions } : {}),
+					...(currentInstructions ? { instructions: currentInstructions } : {}),
 				},
 			});
 		}
@@ -1080,7 +1162,30 @@ export async function createPiToolBridge(
 	const cfgPath = path.join(dir, "mcp.json");
 	fs.writeFileSync(cfgPath, `${JSON.stringify({ port, token })}\n`, { mode: 0o600 });
 
+	const hasTool = (name: string) => allByName.has(name) || (allByName.size > 0 && name === BRIDGE_GATEWAY_TOOL);
+
+	const denyListPath = path.join(dir, "deny-tools");
+	let denyListContent: string | undefined;
+	let denyWriteSeq = 0;
 	let cleaned = false;
+	const writeDenyList = () => {
+		if (cleaned) return;
+		const denied = deniedAgyBuiltins(hasTool);
+		const content = denied.length > 0 ? `${denied.join("\n")}\n` : "";
+		if (content === denyListContent) return;
+		const tmp = path.join(dir, `.deny-tools.tmp-${process.pid}-${++denyWriteSeq}`);
+		try {
+			fs.writeFileSync(tmp, content, { mode: 0o600 });
+			fs.renameSync(tmp, denyListPath);
+			denyListContent = content;
+		} catch {
+			try {
+				fs.rmSync(tmp, { force: true });
+			} catch {}
+		}
+	};
+	writeDenyList();
+
 	const cleanupSync = () => {
 		if (cleaned) return;
 		cleaned = true;
@@ -1097,10 +1202,15 @@ export async function createPiToolBridge(
 			args: [STDIO_SHIM, cfgPath],
 			env: [],
 		},
+		denyListPath,
+		setInstructions(instructions: string | undefined) {
+			currentInstructions = instructions;
+		},
 		setTools(next: PiToolDef[], setOpts?: { deferredTools?: ReadonlySet<string> }) {
 			if (setOpts !== undefined) currentDeferredTools = setOpts.deferredTools;
 			const nextPlan = planWith(next);
 			applyPlan(nextPlan);
+			writeDenyList();
 			const nextKey = JSON.stringify(nextPlan.wireTools);
 			if (nextKey !== toolKey) {
 				toolKey = nextKey;
@@ -1145,9 +1255,7 @@ export async function createPiToolBridge(
 			sockets.clear();
 			authed.clear();
 		},
-		hasTool(name: string) {
-			return allByName.has(name) || (allByName.size > 0 && name === BRIDGE_GATEWAY_TOOL);
-		},
+		hasTool,
 		async close() {
 			for (const w of [...listWaiters]) {
 				clearTimeout(w.timer);

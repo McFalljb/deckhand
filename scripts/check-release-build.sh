@@ -48,6 +48,8 @@ DECKHAND_HOLDER_HOOKS"
 #     its start, which `deckhand statusline` runs only when Deckhand does not answer
 #   DECKHAND_AGY_ACP: set to 1 by pi's Antigravity ACP provider (integrations/pi/lib/agy-accounts.ts)
 #     so the shared agy-plugin hooks no-op instead of double-injecting alongside pi
+#   DECKHAND_AGY_FIRST: per-session deny-list file path set by pi's Antigravity ACP provider
+#     (integrations/pi/lib/agy-accounts.ts) for the deckhand-first PreToolUse hook
 ALLOWED_SUFFIXES="SOCKET TOKEN CONTROL_TOKEN MOD_TOKEN CLAUDE_TOKEN CLAUDE_TAB CLAUDE_ACCOUNT CODEX_ACCOUNT CLI SHOTS_DIR APP JOB RUN RUN_DIR SCHEDULED_AT GUI_LAUNCH CEF_SHARED_TEXTURE"
 ALLOWED="DECKHAND_
 PI_DESK_
@@ -56,6 +58,7 @@ DECKHAND_SUCCESSOR_SECRET
 DECKHAND_STATUSLINE_DEPTH
 DECKHAND_STATUSLINE_USER
 DECKHAND_AGY_ACP
+DECKHAND_AGY_FIRST
 DECKHAND_COPILOT_SESSION"
 for x in $ALLOWED_SUFFIXES; do ALLOWED="$ALLOWED
 DECKHAND_$x

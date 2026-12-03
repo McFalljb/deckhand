@@ -346,6 +346,24 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   appended instructions and custom extension sections are forwarded via `session/new`
   `_meta.antigravity.systemPrompt.append` when advertised (else prepended on a new session's first
   prompt).
+  - **Deckhand-first PreToolUse hook** (`AGY_DECKHAND_FIRST_RULES`, `ensureDeckhandFirstHook`): on
+    Deckhand-managed profiles (`prepareProfile`, never for `inPlace` user folders), Deckhand
+    maintains a `deckhand-first` entry in `<profile>/config/hooks.json` (mode `0600`, atomic
+    temp+rename, preserving all other entries and their order, skipped without throwing if `config`
+    or `hooks.json` is a symlink or not a JSON object) with exact-match `PreToolUse` rules for
+    agy's overlapping built-ins `invoke_subagent`, `define_subagent`, `swarm` (replaced by
+    `subagent`) and `ask_question` (replaced by `ask_user`). `createPiToolBridge` writes a `0600`
+    per-session `deny-tools` file (one built-in name per line) inside its `0700` temp directory and
+    rewrites it atomically whenever `setTools` changes which replacements are callable through the
+    bridge (direct or via `deckhand_tool`, checked via `hasTool`); its path is passed to agy in
+    `DECKHAND_AGY_FIRST` (`agyEnvFor`). Each hook command drains stdin and denies only when
+    `DECKHAND_AGY_FIRST` names a readable file containing that tool as a whole line, naming the
+    Deckhand replacement (direct or through `deckhand_tool`); it fails open (`{"decision":"allow"}`)
+    whenever the variable is unset, the file is missing/unreadable/empty, or the replacement is not
+    callable (no bridge, extension not loaded, tool deactivated). Standalone Antigravity tabs share
+    these profiles and never set `DECKHAND_AGY_FIRST`, so they are unaffected. When the hook is
+    installed, `[Deckhand pi session]` adds one conditional sentence noting those four built-ins are
+    blocked while `subagent` / `ask_user` are available.
 - **Approvals** (`lib/agy-approvals.ts` `decide`, during a turn of a tab or of the tool; outside a
   turn, and in probes, everything is declined as before: `answerAgentRequest`). agy stays in its
   `default` mode (fail closed, as above), where it asks, and each request is answered once: agy's

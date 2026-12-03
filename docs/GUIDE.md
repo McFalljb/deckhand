@@ -309,7 +309,12 @@ names the command to run.
   by priority and exposes the remaining tools through a `deckhand_tool` gateway on the same server
   so nothing is silently dropped. When agy calls any of those tools (directly or through
   `deckhand_tool`), pi itself runs it under pi's own policies, Deckhand tokens, TUI rendering and
-  panels, and returns the result (including screenshots) to agy. pi's skills (such as Atlas's
+  panels, and returns the result (including screenshots) to agy. On Deckhand-managed profiles,
+  agy's overlapping built-in subagent and question tools (`invoke_subagent`, `define_subagent`,
+  `swarm`, and `ask_question`) are blocked by a profile `PreToolUse` hook whenever Deckhand's
+  `subagent` / `ask_user` tools are available in the tab, steering the model to Deckhand's tools
+  (standalone Antigravity tabs and in-place user folders are unaffected, and the built-ins still
+  work whenever the Deckhand replacements are not loaded). pi's skills (such as Atlas's
   `deckhand-desk` skill), appended instructions and custom extension prompt sections are forwarded
   to new agy sessions as well.
 - agy keeps the conversation itself. When pi compacts, it keeps a short note instead of a summary.

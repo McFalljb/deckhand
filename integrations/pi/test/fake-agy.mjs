@@ -48,7 +48,13 @@ if (env.FAKE_AGY_CHILD === "1") {
 	log({ event: "child", pid: c.pid, pgid: process.pid });
 	c.unref();
 }
-log({ argv: args, cwd: process.cwd(), deckhandEnv: Object.keys(env).filter((k) => k.startsWith("DECKHAND_")), env: Object.fromEntries(SEEN_ENV.filter((k) => env[k] !== undefined).map((k) => [k, env[k]])) });
+log({
+	argv: args,
+	cwd: process.cwd(),
+	deckhandEnv: Object.keys(env).filter((k) => k.startsWith("DECKHAND_")),
+	...(env.DECKHAND_AGY_FIRST !== undefined ? { deckhandFirst: env.DECKHAND_AGY_FIRST } : {}),
+	env: Object.fromEntries(SEEN_ENV.filter((k) => env[k] !== undefined).map((k) => [k, env[k]])),
+});
 // the profile: --gemini-dir and --app-data-dir (joined beneath it), as agy takes them
 const argOf = (name) => (args.indexOf(name) >= 0 ? args[args.indexOf(name) + 1] : undefined);
 const profile = argOf("--gemini-dir");
@@ -381,6 +387,19 @@ function serve() {
 		if (/^mcp-drop$/m.test(said)) {
 			closeMcp(s);
 			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "dropped mcp" } });
+			return end("end_turn", FAKE_USAGE);
+		}
+		if (/^read-deny-list$/m.test(said)) {
+			const p = env.DECKHAND_AGY_FIRST;
+			let body = "<unset>";
+			if (p !== undefined) {
+				try {
+					body = fs.readFileSync(p, "utf8");
+				} catch {
+					body = "<unreadable>";
+				}
+			}
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `deny-list:${JSON.stringify({ path: p ?? null, body })}` } });
 			return end("end_turn", FAKE_USAGE);
 		}
 		// mcp-call: <toolName> <jsonArgs> (one or more lines; multiple lines run concurrently in one batch)

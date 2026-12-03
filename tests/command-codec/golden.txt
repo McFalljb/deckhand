@@ -12824,6 +12824,134 @@ Skill_Verify.c	dump	Skill_Verify{name="https://user:pass@host1197.example.com/a/
 Skill_Verify.c	p.wire	=dump
 Skill_Verify.c	ui.wire	=p.wire
 Skill_Verify.c	clone	same
+Pi_Tab_Open.zero	log	{"type":"pi_tab_open","cwd":""}
+Pi_Tab_Open.zero	red	=log
+Pi_Tab_Open.zero	wire	=log
+Pi_Tab_Open.zero	var	{"pi_tab_open":{"cwd":"","title":"","model":"","prompt":""}}
+Pi_Tab_Open.zero	dump	Pi_Tab_Open{cwd="", title="", model="", prompt=""}
+Pi_Tab_Open.zero	p.wire	=dump
+Pi_Tab_Open.zero	ui.wire	=p.wire
+Pi_Tab_Open.zero	clone	same
+Pi_Tab_Open.a	log	{"type":"pi_tab_open","cwd":"s1200 \"q\\\" \n\t ✓","title":"s1201 \"q\\\" \n\t ✓","model":"s1202 \"q\\\" \n\t ✓","prompt":"s1203 \"q\\\" \n\t ✓"}
+Pi_Tab_Open.a	red	{"type":"pi_tab_open","cwd":"s1200 \"q\\\" \n\t ✓","title":"s1201 \"q\\\" \n\t ✓","model":"s1202 \"q\\\" \n\t ✓","prompt":"<redacted 17 bytes>"}
+Pi_Tab_Open.a	wire	=log
+Pi_Tab_Open.a	var	{"pi_tab_open":{"cwd":"s1200 \"q\\\" \n\t ✓","title":"s1201 \"q\\\" \n\t ✓","model":"s1202 \"q\\\" \n\t ✓","prompt":"s1203 \"q\\\" \n\t ✓"}}
+Pi_Tab_Open.a	dump	Pi_Tab_Open{cwd="s1200 \"q\\\" \n\t ✓", title="s1201 \"q\\\" \n\t ✓", model="s1202 \"q\\\" \n\t ✓", prompt="s1203 \"q\\\" \n\t ✓"}
+Pi_Tab_Open.a	p.wire	=dump
+Pi_Tab_Open.a	ui.wire	=p.wire
+Pi_Tab_Open.a	clone	same
+Pi_Tab_Open.b	log	{"type":"pi_tab_open","cwd":"shell sh1200: run it","title":"https://user:pw@host1201.example/p?q=1#f","model":"subagent","prompt":"timer wk1203: wait"}
+Pi_Tab_Open.b	red	{"type":"pi_tab_open","cwd":"shell sh1200: run it","title":"https://user:pw@host1201.example/p?q=1#f","model":"subagent","prompt":"<redacted 18 bytes>"}
+Pi_Tab_Open.b	wire	=log
+Pi_Tab_Open.b	var	{"pi_tab_open":{"cwd":"shell sh1200: run it","title":"https://user:pw@host1201.example/p?q=1#f","model":"subagent","prompt":"timer wk1203: wait"}}
+Pi_Tab_Open.b	dump	Pi_Tab_Open{cwd="shell sh1200: run it", title="https://user:pw@host1201.example/p?q=1#f", model="subagent", prompt="timer wk1203: wait"}
+Pi_Tab_Open.b	p.wire	=dump
+Pi_Tab_Open.b	ui.wire	=p.wire
+Pi_Tab_Open.b	clone	same
+Pi_Tab_Open.c	log	{"type":"pi_tab_open","cwd":"https://user:pass@host1200.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1200#frag","title":"https://user:pass@host1201.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1201#frag","model":"https://user:pass@host1202.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1202#frag","prompt":"https://user:pass@host1203.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1203#frag"}
+Pi_Tab_Open.c	red	{"type":"pi_tab_open","cwd":"https://user:pass@host1200.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1200#frag","title":"https://user:pass@host1201.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1201#frag","model":"https://user:pass@host1202.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1202#frag","prompt":"<redacted 119 bytes>"}
+Pi_Tab_Open.c	wire	=log
+Pi_Tab_Open.c	var	{"pi_tab_open":{"cwd":"https://user:pass@host1200.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1200#frag","title":"https://user:pass@host1201.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1201#frag","model":"https://user:pass@host1202.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1202#frag","prompt":"https://user:pass@host1203.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1203#frag"}}
+Pi_Tab_Open.c	dump	Pi_Tab_Open{cwd="https://user:pass@host1200.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1200#frag", title="https://user:pass@host1201.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1201#frag", model="https://user:pass@host1202.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1202#frag", prompt="https://user:pass@host1203.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1203#frag"}
+Pi_Tab_Open.c	p.wire	=dump
+Pi_Tab_Open.c	ui.wire	=p.wire
+Pi_Tab_Open.c	clone	same
+Pi_Tab_Status.zero	log	{"type":"pi_tab_status","tab_id":0}
+Pi_Tab_Status.zero	red	=log
+Pi_Tab_Status.zero	wire	=log
+Pi_Tab_Status.zero	var	{"pi_tab_status":{"tab_id":0}}
+Pi_Tab_Status.zero	dump	Pi_Tab_Status{tab_id=0}
+Pi_Tab_Status.zero	p.wire	=dump
+Pi_Tab_Status.zero	ui.wire	=p.wire
+Pi_Tab_Status.zero	clone	same
+Pi_Tab_Status.a	log	{"type":"pi_tab_status","tab_id":4}
+Pi_Tab_Status.a	red	=log
+Pi_Tab_Status.a	wire	=log
+Pi_Tab_Status.a	var	{"pi_tab_status":{"tab_id":4}}
+Pi_Tab_Status.a	dump	Pi_Tab_Status{tab_id=4}
+Pi_Tab_Status.a	p.wire	=dump
+Pi_Tab_Status.a	ui.wire	=p.wire
+Pi_Tab_Status.a	clone	same
+Pi_Tab_Status.b	log	{"type":"pi_tab_status","tab_id":5000001203}
+Pi_Tab_Status.b	red	=log
+Pi_Tab_Status.b	wire	=log
+Pi_Tab_Status.b	var	{"pi_tab_status":{"tab_id":5000001203}}
+Pi_Tab_Status.b	dump	Pi_Tab_Status{tab_id=5000001203}
+Pi_Tab_Status.b	p.wire	=dump
+Pi_Tab_Status.b	ui.wire	=p.wire
+Pi_Tab_Status.b	clone	same
+Pi_Tab_Status.c	log	{"type":"pi_tab_status","tab_id":5000001203}
+Pi_Tab_Status.c	red	=log
+Pi_Tab_Status.c	wire	=log
+Pi_Tab_Status.c	var	{"pi_tab_status":{"tab_id":5000001203}}
+Pi_Tab_Status.c	dump	Pi_Tab_Status{tab_id=5000001203}
+Pi_Tab_Status.c	p.wire	=dump
+Pi_Tab_Status.c	ui.wire	=p.wire
+Pi_Tab_Status.c	clone	same
+Pi_Tab_Send.zero	log	{"type":"pi_tab_send","tab_id":0,"message":""}
+Pi_Tab_Send.zero	red	{"type":"pi_tab_send","tab_id":0,"message":"<redacted 0 bytes>"}
+Pi_Tab_Send.zero	wire	=log
+Pi_Tab_Send.zero	var	{"pi_tab_send":{"tab_id":0,"message":""}}
+Pi_Tab_Send.zero	dump	Pi_Tab_Send{tab_id=0, message=""}
+Pi_Tab_Send.zero	p.wire	=dump
+Pi_Tab_Send.zero	ui.wire	=p.wire
+Pi_Tab_Send.zero	clone	same
+Pi_Tab_Send.a	log	{"type":"pi_tab_send","tab_id":7,"message":"s1207 \"q\\\" \n\t ✓"}
+Pi_Tab_Send.a	red	{"type":"pi_tab_send","tab_id":7,"message":"<redacted 17 bytes>"}
+Pi_Tab_Send.a	wire	=log
+Pi_Tab_Send.a	var	{"pi_tab_send":{"tab_id":7,"message":"s1207 \"q\\\" \n\t ✓"}}
+Pi_Tab_Send.a	dump	Pi_Tab_Send{tab_id=7, message="s1207 \"q\\\" \n\t ✓"}
+Pi_Tab_Send.a	p.wire	=dump
+Pi_Tab_Send.a	ui.wire	=p.wire
+Pi_Tab_Send.a	clone	same
+Pi_Tab_Send.b	log	{"type":"pi_tab_send","tab_id":5000001206,"message":"subagent"}
+Pi_Tab_Send.b	red	{"type":"pi_tab_send","tab_id":5000001206,"message":"<redacted 8 bytes>"}
+Pi_Tab_Send.b	wire	=log
+Pi_Tab_Send.b	var	{"pi_tab_send":{"tab_id":5000001206,"message":"subagent"}}
+Pi_Tab_Send.b	dump	Pi_Tab_Send{tab_id=5000001206, message="subagent"}
+Pi_Tab_Send.b	p.wire	=dump
+Pi_Tab_Send.b	ui.wire	=p.wire
+Pi_Tab_Send.b	clone	same
+Pi_Tab_Send.c	log	{"type":"pi_tab_send","tab_id":5000001206,"message":"https://user:pass@host1207.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1207#frag"}
+Pi_Tab_Send.c	red	{"type":"pi_tab_send","tab_id":5000001206,"message":"<redacted 119 bytes>"}
+Pi_Tab_Send.c	wire	=log
+Pi_Tab_Send.c	var	{"pi_tab_send":{"tab_id":5000001206,"message":"https://user:pass@host1207.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1207#frag"}}
+Pi_Tab_Send.c	dump	Pi_Tab_Send{tab_id=5000001206, message="https://user:pass@host1207.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1207#frag"}
+Pi_Tab_Send.c	p.wire	=dump
+Pi_Tab_Send.c	ui.wire	=p.wire
+Pi_Tab_Send.c	clone	same
+Pi_Tab_Close.zero	log	{"type":"pi_tab_close","tab_id":0}
+Pi_Tab_Close.zero	red	=log
+Pi_Tab_Close.zero	wire	=log
+Pi_Tab_Close.zero	var	{"pi_tab_close":{"tab_id":0}}
+Pi_Tab_Close.zero	dump	Pi_Tab_Close{tab_id=0}
+Pi_Tab_Close.zero	p.wire	=dump
+Pi_Tab_Close.zero	ui.wire	=p.wire
+Pi_Tab_Close.zero	clone	same
+Pi_Tab_Close.a	log	{"type":"pi_tab_close","tab_id":10}
+Pi_Tab_Close.a	red	=log
+Pi_Tab_Close.a	wire	=log
+Pi_Tab_Close.a	var	{"pi_tab_close":{"tab_id":10}}
+Pi_Tab_Close.a	dump	Pi_Tab_Close{tab_id=10}
+Pi_Tab_Close.a	p.wire	=dump
+Pi_Tab_Close.a	ui.wire	=p.wire
+Pi_Tab_Close.a	clone	same
+Pi_Tab_Close.b	log	{"type":"pi_tab_close","tab_id":5000001209}
+Pi_Tab_Close.b	red	=log
+Pi_Tab_Close.b	wire	=log
+Pi_Tab_Close.b	var	{"pi_tab_close":{"tab_id":5000001209}}
+Pi_Tab_Close.b	dump	Pi_Tab_Close{tab_id=5000001209}
+Pi_Tab_Close.b	p.wire	=dump
+Pi_Tab_Close.b	ui.wire	=p.wire
+Pi_Tab_Close.b	clone	same
+Pi_Tab_Close.c	log	{"type":"pi_tab_close","tab_id":5000001209}
+Pi_Tab_Close.c	red	=log
+Pi_Tab_Close.c	wire	=log
+Pi_Tab_Close.c	var	{"pi_tab_close":{"tab_id":5000001209}}
+Pi_Tab_Close.c	dump	Pi_Tab_Close{tab_id=5000001209}
+Pi_Tab_Close.c	p.wire	=dump
+Pi_Tab_Close.c	ui.wire	=p.wire
+Pi_Tab_Close.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -13223,6 +13351,10 @@ mod_style_clear	parse.digest	354741b8520a0e35 31
 set_mod_allow_hide_rows	parse.digest	070da570040aeb66 21
 agents_md_propose	parse.digest	8ad049e52345d2ce 51
 skill_verify	parse.digest	f0914ccce5372d9e 51
+pi_tab_open	parse.digest	f83f447293310478 51
+pi_tab_status	parse.digest	c9e355cb1843011e 21
+pi_tab_send	parse.digest	d4fc91a5c42054ed 31
+pi_tab_close	parse.digest	221c98ff6cdf11a9 21
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

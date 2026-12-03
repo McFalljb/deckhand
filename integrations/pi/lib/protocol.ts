@@ -378,12 +378,16 @@ export function mergePanels(into: Map<string, Panel>, list: unknown): void {
 }
 export type CommandOutcome = { result: Record<string, any> } | { error: string };
 /**
- * The Deckhand core-routed commands that either route forwards: browser tools (never the user-only
- * ones: browser_upload_answer, browser_agent_take_over, browser_agent_stop), app tools (app_call,
- * app_screenshot, app_input, app_events, get_state, new_app_tab, app_restart, app_close,
- * app_declared; Deckhand keeps a pi tab to its own session and declared names), desk_show
- * (show_file), and Atlas memory tools (memory_search, memory_open, memory_rebuild, memory_write,
- * remember, memory_loaded).
+ * The Deckhand core-routed commands that deckhand:command / deckhand:control:command forward:
+ * - browser tools (never the user-only ones: browser_upload_answer, browser_agent_take_over,
+ *   browser_agent_stop),
+ * - app tools (app_call, app_screenshot, app_input, app_events, get_state, new_app_tab,
+ *   app_restart, app_close, app_declared; Deckhand keeps a pi tab to its own session and declared
+ *   names),
+ * - desk_show (show_file),
+ * - Atlas memory, skills, instructions customization, papercut and runtime-policy tools
+ *   (memory_*, remember, papercut_report, skill_*, skills_*, instructions_*, policy_active,
+ *   policy_trigger_record; core enforces scoping and the Safety Dial on mutations).
  */
 export const BROWSER_COMMANDS: ReadonlySet<string> = new Set([
 	"browser_tabs", "browser_open", "browser_navigate", "browser_read", "browser_screenshot", "browser_wait", "browser_console", "browser_network", "browser_comments",
@@ -395,12 +399,14 @@ export const BROWSER_COMMANDS: ReadonlySet<string> = new Set([
 	"memory_write", "remember", "memory_loaded",
 	"papercut_report",
 	"skill_list", "skill_write", "skill_lint", "skill_record_use", "memory_recall",
+	"instructions_get", "instructions_set", "instructions_adopt",
+	"skills_inventory", "skill_set_scope", "skill_adopt", "skills_adopt_all", "skill_trust_assets", "skills_trust_all",
 	"policy_active", "policy_trigger_record",
 ]);
 /** Why a command may not go over deckhand:command / deckhand:control:command, or undefined. */
 export function browserRefusal(cmd: unknown): string | undefined {
 	const type = (cmd as Record<string, unknown> | undefined)?.type;
-	if (typeof type !== "string" || !BROWSER_COMMANDS.has(type)) return `This route forwards only the commands of the browser, app and desk_show tools (${[...BROWSER_COMMANDS].join(", ")}), not ${JSON.stringify(type ?? null)}.`;
+	if (typeof type !== "string" || !BROWSER_COMMANDS.has(type)) return `This route forwards only allowlisted Deckhand pi-extension commands (${[...BROWSER_COMMANDS].join(", ")}), not ${JSON.stringify(type ?? null)}.`;
 }
 
 /**

@@ -1000,8 +1000,8 @@ test("desk-browser routes forward only the browser, app and desk_show tools' com
 	for (const type of ["browser_tabs", "browser_open", "browser_navigate", "browser_read", "browser_screenshot", "browser_wait", "browser_console", "browser_network", "browser_comments", "show_file"])
 		assert.equal(proto.browserRefusal({ type, tab_id: 3 }), undefined, type);
 	for (const type of ["send_text", "close_tab", "browser_agent_stop", "browser_back", "pi.prompt", "comments_clear", "", "BROWSER_READ"])
-		assert.match(proto.browserRefusal({ type }) ?? "", /forwards only the commands of the browser, app and desk_show tools/, type);
-	assert.match(proto.browserRefusal(undefined) ?? "", /forwards only the commands of the browser, app and desk_show tools/);
+		assert.match(proto.browserRefusal({ type }) ?? "", /forwards only allowlisted Deckhand pi-extension commands/, type);
+	assert.match(proto.browserRefusal(undefined) ?? "", /forwards only allowlisted Deckhand pi-extension commands/);
 });
 
 test("desk-browser: screenshots carry the page-data note; recordings say what ends them", () => {
@@ -1160,7 +1160,123 @@ test("desk-browser routes: the act commands are forwarded; the user-only ones st
 	for (const type of ["browser_click", "browser_type", "browser_press", "browser_scroll", "browser_select", "browser_hover", "browser_upload"])
 		assert.equal(proto.browserRefusal({ type, tab_id: 3 }), undefined, type);
 	for (const type of ["browser_upload_answer", "browser_agent_take_over", "browser_agent_stop", "browser_eval", "browser_drag"])
-		assert.match(proto.browserRefusal({ type, tab_id: 3 }) ?? "", /forwards only the commands of the browser, app and desk_show tools/, type);
+		assert.match(proto.browserRefusal({ type, tab_id: 3 }) ?? "", /forwards only allowlisted Deckhand pi-extension commands/, type);
+});
+
+test("pi command routes: customization commands are forwarded; user-only and non-routed ones stay refused", async () => {
+	const proto: Record<string, any> = await import("../lib/protocol.ts");
+	const customization = [
+		"instructions_get",
+		"instructions_set",
+		"instructions_adopt",
+		"skills_inventory",
+		"skill_set_scope",
+		"skill_adopt",
+		"skills_adopt_all",
+		"skill_trust_assets",
+		"skills_trust_all",
+	];
+	for (const type of customization)
+		assert.equal(proto.browserRefusal({ type }), undefined, `expected ${type} to be allowed by browserRefusal`);
+	const refused = [
+		"browser_upload_answer",
+		"browser_agent_take_over",
+		"browser_agent_stop",
+		"adoption_list",
+		"adoption_restore",
+		"skill_verify",
+		"agents_md_propose",
+		"pi_tab_open",
+		"pi_tab_status",
+		"pi_tab_send",
+		"pi_tab_close",
+		"review_digest",
+		"papercut_list",
+	];
+	for (const type of refused)
+		assert.ok(proto.browserRefusal({ type }), `expected ${type} to stay refused by browserRefusal`);
+});
+
+test("pi command routes guard: every core command sent over deckhand:command / deckhand:control:command is allowed by browserRefusal", async () => {
+	const proto: Record<string, any> = await import("../lib/protocol.ts");
+	const piRoot = path.resolve(import.meta.dirname, "..");
+	const extRoot = path.join(piRoot, "extensions");
+	const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+
+	// Find every extension file that sends commands over COMMAND_EVENT / CONTROL_EVENT (excluding the route servers bridge and desk).
+	const senders: string[] = [];
+	const walkTs = (dir: string): string[] => {
+		const out: string[] = [];
+		for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+			const full = path.join(dir, ent.name);
+			if (ent.isDirectory()) out.push(...walkTs(full));
+			else if (ent.isFile() && ent.name.endsWith(".ts")) out.push(full);
+		}
+		return out;
+	};
+	for (const file of walkTs(extRoot)) {
+		const rel = path.relative(piRoot, file);
+		if (rel === "extensions/bridge/index.ts" || rel === "extensions/desk/index.ts") continue;
+		const src = stripComments(fs.readFileSync(file, "utf8"));
+		if (/\b(?:COMMAND_EVENT|CONTROL_EVENT)\b|["']deckhand:(?:control:)?command["']/.test(src)) {
+			senders.push(file);
+		}
+	}
+	assert.ok(senders.length >= 2, `expected at least browser and memory route senders, found: ${senders.join(", ")}`);
+
+	// Collect sender extension files and any local lib/*.ts modules they import (excluding protocol.ts).
+	const filesToScan = new Set<string>(senders);
+	for (const sender of senders) {
+		const src = stripComments(fs.readFileSync(sender, "utf8"));
+		for (const m of src.matchAll(/from\s+["'](\.\.[^"']+\.ts)["']/g)) {
+			const resolved = path.resolve(path.dirname(sender), m[1]);
+			const rel = path.relative(piRoot, resolved);
+			if (rel !== "lib/protocol.ts" && fs.existsSync(resolved)) filesToScan.add(resolved);
+		}
+	}
+
+	// Extract every core command type built/sent in those files.
+	const NON_COMMANDS = new Set(["text", "image"]);
+	const sent = new Map<string, Set<string>>(); // command type -> set of relative file paths
+	const record = (cmdType: string, rel: string) => {
+		if (!cmdType || NON_COMMANDS.has(cmdType)) return;
+		const set = sent.get(cmdType) ?? new Set<string>();
+		set.add(rel);
+		sent.set(cmdType, set);
+	};
+	for (const file of filesToScan) {
+		const rel = path.relative(piRoot, file);
+		const src = stripComments(fs.readFileSync(file, "utf8"));
+		// Direct command literals: `{ type: "foo_bar", ... }` or `type: "foo_bar"`
+		for (const m of src.matchAll(/\btype\s*:\s*"([a-z][a-z0-9_]*)"(?!\s+as\s+const)/g)) {
+			record(m[1], rel);
+		}
+		// Typed union command parameter like `logCommand(type: "browser_console" | "browser_network", ...)`
+		for (const m of src.matchAll(/\btype\s*:\s*((?:"[a-z][a-z0-9_]*"\s*\|\s*)+"[a-z][a-z0-9_]*")/g)) {
+			for (const lit of m[1].matchAll(/"([a-z][a-z0-9_]*)"/g)) record(lit[1], rel);
+		}
+		// Tuple-driven `call({ type, ... })` loops like `[["app_restart", "app_restart", ...], ["app_close", "app_close", ...]]`
+		for (const m of src.matchAll(/\[\s*"([a-z][a-z0-9_]*)"\s*,\s*"([a-z][a-z0-9_]*)"/g)) {
+			if (m[1] === m[2]) record(m[2], rel);
+		}
+	}
+
+	// Sanity check: make sure extraction saw representative commands from both browser and memory extensions.
+	for (const expected of ["browser_tabs", "browser_console", "app_call", "app_restart", "show_file", "memory_search", "skills_inventory", "instructions_get", "policy_active"]) {
+		assert.ok(sent.has(expected), `static extractor missed expected command "${expected}"`);
+	}
+
+	const missing: string[] = [];
+	for (const [cmdType, files] of [...sent.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+		if (proto.browserRefusal({ type: cmdType }) !== undefined) {
+			missing.push(`${cmdType} (sent by ${[...files].sort().join(", ")})`);
+		}
+	}
+	assert.deepEqual(
+		missing,
+		[],
+		`Commands sent over deckhand:command / deckhand:control:command but refused by browserRefusal:\n  - ${missing.join("\n  - ")}`,
+	);
 });
 
 // ---- step 8, security review round 1 ----

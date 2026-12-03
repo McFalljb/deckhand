@@ -20,6 +20,8 @@ MEMORY_USAGE :: `Usage:
   deckhand memory sessions [--harness claude|pi|codex] [--project-id ID] [--account NAME] [--all-accounts] [--model NAME] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--min-errors N] [--limit N] [--offset N]
   deckhand memory open <id> [--before N] [--after N]
   deckhand memory read-session <session_id> [--from N] [--to M] [--include-tools] [--expect-hash HASH]
+  deckhand memory query <sql> [--session SESSION_ID] [--limit N] [--project-id ID] [--account NAME] [--all-accounts]
+  deckhand memory describe [--project-id ID] [--account NAME] [--all-accounts]
   deckhand memory rebuild [--full]
   deckhand memory write --op add|update|supersede|archive [--tier loaded|recall] [--target user|memory|recall] [--id ID] [--version N] [--kind fact|preference|lesson|project] [--source SRC] [--project PROJ] [--why WHY] [--locked] [--unlock] [text...]
   deckhand memory remember [--target user|memory|recall] [--why WHY] <text...>
@@ -184,6 +186,58 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 		}
 		return name, jw_end(&w), ""
 
+	case "query":
+		name = "memory query"
+		f, ferr := parse_flags(rest, {"session", "limit", "project-id", "account"}, {"all-accounts"})
+		if ferr != "" do return name, "", ferr
+		sql := strings.trim_space(strings.join(f.pos[:], " "))
+		if sql == "" do return name, "", "SQL is required: `deckhand memory query <sql> [--session ID] [--limit N] [--account NAME] [--all-accounts]`"
+		jw_str(&w, "type", "memory_query")
+		jw_str(&w, "sql", sql)
+		if s, ok := f.vals["session"]; ok {
+			sid := strings.trim_space(s)
+			if sid == "" do return name, "", "--session cannot be empty"
+			jw_str(&w, "session_id", sid)
+		}
+		if s, ok := f.vals["limit"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n < 1 || n > 100 do return name, "", "--limit must be a whole number between 1 and 100"
+			jw_int(&w, "limit", n)
+		}
+		if s, ok := f.vals["project-id"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n <= 0 do return name, "", "--project-id must be a positive project id"
+			jw_int(&w, "project_id", n)
+		}
+		if s, ok := f.vals["account"]; ok {
+			if strings.trim_space(s) == "" do return name, "", "--account cannot be empty"
+			jw_str(&w, "account", strings.trim_space(s))
+		}
+		if f.bools["all-accounts"] {
+			jw_bool(&w, "all_accounts", true)
+		}
+		return name, jw_end(&w), ""
+
+	case "describe":
+		name = "memory describe"
+		f, ferr := parse_flags(rest, {"project-id", "account"}, {"all-accounts"})
+		if ferr != "" do return name, "", ferr
+		if len(f.pos) > 0 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
+		jw_str(&w, "type", "memory_describe")
+		if s, ok := f.vals["project-id"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n <= 0 do return name, "", "--project-id must be a positive project id"
+			jw_int(&w, "project_id", n)
+		}
+		if s, ok := f.vals["account"]; ok {
+			if strings.trim_space(s) == "" do return name, "", "--account cannot be empty"
+			jw_str(&w, "account", strings.trim_space(s))
+		}
+		if f.bools["all-accounts"] {
+			jw_bool(&w, "all_accounts", true)
+		}
+		return name, jw_end(&w), ""
+
 	case "rebuild":
 		name = "memory rebuild"
 		f, ferr := parse_flags(rest, nil, {"full"})
@@ -313,7 +367,7 @@ run_memory :: proc(c: ^Ctx, args: []string) -> int {
 	}
 	timeout_ms := DEFAULT_TIMEOUT_MS
 	if name == "memory rebuild" do timeout_ms = 300_000
-	else if name == "memory read-session" do timeout_ms = 60_000
+	else if name == "memory read-session" || name == "memory query" do timeout_ms = 60_000
 	result, err := t.call(t, cmd, timeout_ms)
 	if err != "" {
 		println_out(c, local_error(name, err))

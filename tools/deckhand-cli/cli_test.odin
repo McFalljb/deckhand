@@ -2691,13 +2691,45 @@ memory_cli_sessions_and_read_session :: proc(t: ^testing.T) {
 		"Bash(deckhand memory sessions *)",
 		"Bash(deckhand memory open *)",
 		"Bash(deckhand memory read-session *)",
+		"Bash(deckhand memory describe)",
 		"Bash(pi-desk memory search *)",
 		"Bash(pi-desk memory sessions *)",
 		"Bash(pi-desk memory open *)",
 		"Bash(pi-desk memory read-session *)",
+		"Bash(pi-desk memory describe)",
 	}) {
 		testing.expectf(t, strings.contains(skill_txt, want), "SKILL.md missing read-only entry %s", want)
 	}
+	// Arbitrary SQL queries must NOT be auto-allowlisted in SKILL.md!
+	testing.expect(t, !strings.contains(skill_txt, "Bash(deckhand memory query"), "SKILL.md must NOT auto-allowlist deckhand memory query")
+	testing.expect(t, !strings.contains(skill_txt, "Bash(pi-desk memory query"), "SKILL.md must NOT auto-allowlist pi-desk memory query")
+
+	// 4. memory query & memory describe CLI parsing and bounds validation.
+	name_q, cmd_q, err_q := parse_memory_cli({"query", "SELECT harness, count(*) FROM sessions GROUP BY harness", "--session", "sess_0123456789abcdef", "--limit", "25", "--account", "Work", "--all-accounts"})
+	testing.expect_value(t, name_q, "memory query")
+	testing.expect_value(t, err_q, "")
+	oq, okq := parse_obj(cmd_q)
+	testing.expect(t, okq, cmd_q)
+	testing.expect_value(t, get_text(oq, "type"), "memory_query")
+	testing.expect_value(t, get_text(oq, "sql"), "SELECT harness, count(*) FROM sessions GROUP BY harness")
+	testing.expect_value(t, get_text(oq, "session_id"), "sess_0123456789abcdef")
+	testing.expect_value(t, get_text(oq, "account"), "Work")
+	testing.expect(t, is_true(oq, "all_accounts"))
+	if v, ok := get_int(oq, "limit"); ok do testing.expect_value(t, v, 25)
+
+	_, _, err_q_empty := parse_memory_cli({"query"})
+	testing.expect(t, err_q_empty != "", "memory query without SQL must fail")
+	_, _, err_q_lim := parse_memory_cli({"query", "SELECT 1", "--limit", "101"})
+	testing.expect(t, err_q_lim != "", "memory query --limit > 100 must fail")
+
+	name_d, cmd_d, err_d := parse_memory_cli({"describe", "--account", "Personal", "--all-accounts"})
+	testing.expect_value(t, name_d, "memory describe")
+	testing.expect_value(t, err_d, "")
+	od, okd := parse_obj(cmd_d)
+	testing.expect(t, okd, cmd_d)
+	testing.expect_value(t, get_text(od, "type"), "memory_describe")
+	testing.expect_value(t, get_text(od, "account"), "Personal")
+	testing.expect(t, is_true(od, "all_accounts"))
 }
 
 @(test)

@@ -145,6 +145,8 @@ MOD_DENIED_COMMANDS := [?]string {
 	"session_clusters",
 	"memory_sessions",
 	"memory_read_session",
+	"memory_query",
+	"memory_describe",
 	"policy_active",
 	"policy_trigger_record",
 }

@@ -216,6 +216,50 @@ function formatCoreReadSession(data: R): string {
 	return `${note}${head}\n${embedTitleInsideFence(data.title, data.content)}`;
 }
 
+function formatCoreQuery(data: R): string {
+	const cols = Array.isArray(data?.columns) ? data.columns.map((c: unknown) => sanitizeTitleForFence(String(c ?? ""))) : [];
+	const rows = Array.isArray(data?.rows) ? data.rows : [];
+	const rowCount = typeof data?.row_count === "number" ? data.row_count : rows.length;
+	const flags = [
+		`rows:${rowCount}`,
+		typeof data?.elapsed_ms === "number" ? `${data.elapsed_ms}ms` : "",
+		data?.truncated === true ? "truncated" : "",
+		data?.scope_truncated === true ? "scope_truncated" : "",
+	].filter(Boolean).join(" | ");
+	const note = typeof data?.note === "string" && data.note ? `${data.note}\n` : "";
+	const bodyPayload = sanitizeFenceBody(JSON.stringify({ columns: cols, rows }));
+	return `${note}Query result (${flags})\n${FENCE_START}\n${bodyPayload}\n${FENCE_END}`;
+}
+
+function formatCoreDescribe(data: R): string {
+	const lines: string[] = [];
+	const sessionsCount = typeof data?.sessions_count === "number" ? data.sessions_count : 0;
+	const eventsCount = typeof data?.events_count === "number" ? data.events_count : 0;
+	const memoriesCount = typeof data?.memories_count === "number" ? data.memories_count : 0;
+	const toolsInc = data?.tools_included === true;
+	lines.push(`Sandboxed memory SQL schema (sessions: ${sessionsCount}, events: ${eventsCount}, memories: ${memoriesCount}, tools_included: ${toolsInc})`);
+	const tables = data?.tables && typeof data.tables === "object" ? data.tables : {};
+	for (const tname of ["sessions", "events", "memories"]) {
+		const cols = Array.isArray(tables[tname])
+			? tables[tname].map((c: any) => `${c.name} ${c.type}`).join(", ")
+			: "";
+		if (cols) lines.push(`- ${tname}(${cols})`);
+	}
+	const lim = data?.limits && typeof data.limits === "object" ? data.limits : undefined;
+	if (lim) {
+		lines.push(`Limits: max_sessions=${lim.max_sessions}, max_events=${lim.max_events}, max_snapshot_bytes=${lim.max_snapshot_bytes}, max_rows=${lim.max_rows}, max_output_bytes=${lim.max_output_bytes}, max_ops=${lim.max_ops}, timeout_ms=${lim.timeout_ms}`);
+	}
+	const examples = Array.isArray(data?.examples) ? data.examples : [];
+	if (examples.length) {
+		lines.push("Examples:");
+		for (const ex of examples) {
+			const sid = typeof ex.session_id === "string" && ex.session_id ? ` [session_id=${ex.session_id}]` : "";
+			lines.push(`- ${ex.description}${sid}: ${ex.sql}`);
+		}
+	}
+	return lines.join("\n");
+}
+
 function notesRootFromEnv(): string | undefined {
 	const raw = process.env.PI_KIT_NOTES_DIR?.trim();
 	if (!raw) return undefined;
@@ -720,6 +764,66 @@ export default function memory(pi: ExtensionAPI) {
 				const r = await callCore(cmd, CORE_READ_SESSION_TIMEOUT_MS, signal);
 				if (!r?.ok) throw new Error(r?.error || "memory_read_session failed");
 				return text(formatCoreReadSession(r.data ?? {}));
+			},
+		});
+
+		pi.registerTool({
+			name: "memory_query",
+			label: "Run sandboxed SQL over scoped memory",
+			description: "Run a read-only SQLite SELECT query against a physically isolated per-scope :memory: snapshot (tables: sessions, events, memories; call memory_describe first for exact columns and limits). Enforces caller scope, tool-chunk privilege gate, context-free authorizer, 500k op / 200 ms abort, 100-row / 32 KiB output cap, secret redaction, and data fencing.",
+			promptSnippet: "Run a sandboxed read-only SQL SELECT query over scoped sessions, events, and memories",
+			parameters: Type.Object({
+				sql: Type.String({ description: "Single read-only SQLite SELECT query (<= 4096 bytes) over sessions, events, memories" }),
+				session_id: Type.Optional(Type.String({ description: "Optional opaque sess_<16hex> handle to materialize only that session's events" })),
+				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (control/Atlas only)" })),
+				account: Type.Optional(Type.String({ description: "Optional account label/dir filter" })),
+				all_accounts: Type.Optional(Type.Boolean({ description: "Local user only: include all accounts" })),
+				limit: Type.Optional(Type.Number({ description: "Max rows to return (1-100, default 50)" })),
+			}),
+			async execute(_id, p, signal) {
+				const sql = typeof p.sql === "string" ? p.sql.trim() : "";
+				if (!sql) throw new Error("sql is required.");
+				if (!hasCoreConnection()) {
+					throw new Error("memory_query requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "memory_query",
+					sql,
+					...(typeof p.session_id === "string" && p.session_id.trim() ? { session_id: p.session_id.trim() } : {}),
+					...(typeof p.project_id === "number" && p.project_id > 0 ? { project_id: p.project_id } : {}),
+					...(typeof p.account === "string" && p.account ? { account: p.account } : {}),
+					...(p.all_accounts === true ? { all_accounts: true } : {}),
+					...(typeof p.limit === "number" && p.limit > 0 ? { limit: p.limit } : {}),
+				};
+				const r = await callCore(cmd, CORE_READ_SESSION_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "memory_query failed");
+				return text(formatCoreQuery(r.data ?? {}));
+			},
+		});
+
+		pi.registerTool({
+			name: "memory_describe",
+			label: "Describe sandboxed memory SQL schema",
+			description: "Return exact column schemas for the sandboxed memory_query tables (sessions, events, memories), scoped row counts, snapshot/execution limits, tools_included flag, and canonical example queries.",
+			promptSnippet: "Inspect the memory_query SQL schema, scoped row counts, limits, and examples",
+			parameters: Type.Object({
+				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (control/Atlas only)" })),
+				account: Type.Optional(Type.String({ description: "Optional account label/dir filter" })),
+				all_accounts: Type.Optional(Type.Boolean({ description: "Local user only: include all accounts" })),
+			}),
+			async execute(_id, p, signal) {
+				if (!hasCoreConnection()) {
+					throw new Error("memory_describe requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "memory_describe",
+					...(typeof p.project_id === "number" && p.project_id > 0 ? { project_id: p.project_id } : {}),
+					...(typeof p.account === "string" && p.account ? { account: p.account } : {}),
+					...(p.all_accounts === true ? { all_accounts: true } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "memory_describe failed");
+				return text(formatCoreDescribe(r.data ?? {}));
 			},
 		});
 

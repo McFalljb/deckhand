@@ -2183,7 +2183,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   runs an OpenAI GPT model (your `~/.pi/agent/rules/gpt.md` overrides the bundled copy; steps back
   if another extension already set `gpt_rules`).
 - **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
-  `memory_sessions`, `memory_read_session`,
+  `memory_sessions`, `memory_read_session`, `memory_query`, `memory_describe`,
   `memory_write`, `remember`, `memory_read`, `memory_note`, `memory_update`, `skill_list`, and
   `skill_write` over
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, `MEMORY.md` 4,000-char Loaded cap,
@@ -2222,8 +2222,11 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   tab, configurable `memory_fts_retention_days` via `set_memory_fts_retention` defaulting to 365
   days with `0` = unlimited and automatic re-indexing when widened, plus a 250,000 total transcript
   chunk soft ceiling that prunes oldest sessions' chunks while keeping `sources` and
-  `session_stats` readable via `memory_sessions`/`memory_read_session`, caller scoping, secret/email
-  redaction, and data fencing). Typed entries carry stable `^mem_...` IDs and compare-and-swap
+  `session_stats` readable via `memory_sessions`/`memory_read_session`, plus physically isolated
+  sandboxed read-only SQL analytics over scoped `:memory:` snapshots via `memory_describe` and
+  `memory_query` — `sessions`, `events`, and `memories` tables only, zero raw paths or cross-tenant
+  rows, strict pure-function authorizer, 500k op / 200 ms abort, 100-row / 32 KiB cap, caller
+  scoping, secret/email redaction, and data fencing). Typed entries carry stable `^mem_...` IDs and compare-and-swap
   `v:N` versions; Loaded-tier overflows and (in `balanced` mode) untrusted sources (`tool_output`,
   `web`, `job`, `pasted`) auto-route to Recall. Includes secret/PEM/invisible-Unicode/prompt-injection
   write scans, `FORGOTTEN.md` and `locked`-entry guards, a 20-changes/day agent write cap,

@@ -24,10 +24,14 @@ DB :: struct {}
 Stmt :: struct {}
 
 OK :: 0
+NOMEM :: 7
 READONLY :: 8
+INTERRUPT :: 9
 IOERR :: 10
 CORRUPT :: 11
 SCHEMA :: 17
+TOOBIG :: 18
+AUTH :: 23
 ROW :: 100
 DONE :: 101
 
@@ -35,11 +39,24 @@ OPEN_READONLY :: 0x00000001
 OPEN_READWRITE :: 0x00000002
 OPEN_CREATE :: 0x00000004
 OPEN_URI :: 0x00000040
+OPEN_MEMORY :: 0x00000080
 OPEN_NOMUTEX :: 0x00008000 // one connection per thread: the caller's own
 OPEN_NOFOLLOW :: 0x01000000
 OPEN_EXRESCODE :: 0x02000000
 
 DBCONFIG_DEFENSIVE :: 1010
+
+// authorizer return codes (OK :: 0 above)
+DENY :: 1
+IGNORE :: 2
+
+// authorizer action codes
+PRAGMA :: 19
+READ :: 20
+SELECT :: 21
+ATTACH :: 24
+FUNCTION :: 31
+RECURSIVE :: 33
 
 // column types (sqlite3_column_type)
 INTEGER :: 1
@@ -47,6 +64,9 @@ FLOAT :: 2
 TEXT :: 3
 BLOB :: 4
 NULL :: 5
+
+Authorizer_Proc :: #type proc "c" (userdata: rawptr, action: c.int, arg1, arg2, arg3, arg4: cstring) -> c.int
+Progress_Proc :: #type proc "c" (userdata: rawptr) -> c.int
 
 @(default_calling_convention = "c")
 foreign lib {
@@ -66,6 +86,12 @@ foreign lib {
 	prepare_v2 :: proc(db: ^DB, sql: cstring, n: c.int, stmt: ^^Stmt, tail: ^cstring) -> c.int ---
 	@(link_name = "sqlite3_stmt_readonly")
 	stmt_readonly :: proc(stmt: ^Stmt) -> c.int ---
+	@(link_name = "sqlite3_stmt_isexplain")
+	stmt_isexplain :: proc(stmt: ^Stmt) -> c.int ---
+	@(link_name = "sqlite3_set_authorizer")
+	set_authorizer :: proc(db: ^DB, cb: Authorizer_Proc, userdata: rawptr) -> c.int ---
+	@(link_name = "sqlite3_progress_handler")
+	progress_handler :: proc(db: ^DB, n_ops: c.int, cb: Progress_Proc, userdata: rawptr) ---
 	@(link_name = "sqlite3_bind_text")
 	bind_text_c :: proc(stmt: ^Stmt, i: c.int, text: cstring, n: c.int, destructor: rawptr) -> c.int ---
 	@(link_name = "sqlite3_bind_int64")
@@ -88,6 +114,8 @@ foreign lib {
 	last_insert_rowid :: proc(db: ^DB) -> i64 ---
 	@(link_name = "sqlite3_column_count")
 	column_count :: proc(stmt: ^Stmt) -> c.int ---
+	@(link_name = "sqlite3_column_name")
+	column_name_c :: proc(stmt: ^Stmt, i: c.int) -> cstring ---
 	@(link_name = "sqlite3_column_type")
 	column_type :: proc(stmt: ^Stmt, i: c.int) -> c.int ---
 	@(link_name = "sqlite3_column_int64")
@@ -110,7 +138,21 @@ foreign lib {
 	libversion :: proc() -> cstring ---
 }
 
+LIMIT_LENGTH :: 0
+LIMIT_SQL_LENGTH :: 1
+LIMIT_COLUMN :: 2
+LIMIT_EXPR_DEPTH :: 3
+LIMIT_COMPOUND_SELECT :: 4
+LIMIT_VDBE_OP :: 5
+LIMIT_FUNCTION_ARG :: 6
 LIMIT_ATTACHED :: 7
+LIMIT_LIKE_PATTERN_LENGTH :: 8
+LIMIT_VARIABLE_NUMBER :: 9
+LIMIT_TRIGGER_DEPTH :: 10
+LIMIT_WORKER_THREADS :: 11
+LIMIT_PARSER_DEPTH :: 12
+LIMIT_SCHEMA :: 13
+LIMIT_TRIGGER_STEPS :: 14
 
 // SQLITE_TRANSIENT: SQLite copies a bound string at once
 @(private)
@@ -234,8 +276,49 @@ open_readwrite :: proc(path: string, busy_ms := 5000) -> (db: ^DB, err: string) 
 	return db, ""
 }
 
+// Opens a fresh private in-memory SQLite database (`:memory:`, no URI, no ATTACH, defensive mode
+// on, trusted_schema=OFF). Close with close.
+open_memory :: proc() -> (db: ^DB, err: string) {
+	rc := open_v2(":memory:", &db, OPEN_READWRITE | OPEN_MEMORY | OPEN_NOMUTEX | OPEN_EXRESCODE, nil)
+	if rc != OK {
+		err = db != nil ? strings.clone(string(errmsg(db)), context.temp_allocator) : strings.clone(string(errstr(rc)), context.temp_allocator)
+		if db != nil do close_v2(db)
+		return nil, err
+	}
+	limit(db, LIMIT_ATTACHED, 0)
+	if rc = db_config(db, DBCONFIG_DEFENSIVE, c.int(1), (^c.int)(nil)); rc != OK {
+		err = strings.clone(string(errmsg(db)), context.temp_allocator)
+		close_v2(db)
+		return nil, err
+	}
+	if perr := exec(db, "PRAGMA trusted_schema=OFF"); perr != "" {
+		close_v2(db)
+		return nil, perr
+	}
+	return db, ""
+}
+
 close :: proc(db: ^DB) {
 	if db != nil do close_v2(db)
+}
+
+// Prepares one SQL statement and returns the unparsed tail so callers can enforce their own
+// multi-statement, readonly, and isexplain checks. Finalize stmt with finalize.
+prepare_with_tail :: proc(db: ^DB, sql: string) -> (stmt: ^Stmt, tail: string, err: string) {
+	if strings.index_byte(sql, 0) >= 0 do return nil, "", "a NUL in the statement"
+	csql := strings.clone_to_cstring(sql, context.temp_allocator)
+	ctail: cstring
+	rc := prepare_v2(db, csql, c.int(len(sql)), &stmt, &ctail)
+	if rc != OK {
+		return nil, "", strings.clone(string(errmsg(db)), context.temp_allocator)
+	}
+	if stmt == nil {
+		return nil, "", "empty SQL statement"
+	}
+	if ctail != nil {
+		tail = strings.clone(string(ctail), context.temp_allocator)
+	}
+	return stmt, tail, ""
 }
 
 // A statement SQLite calls read only, else none (err says why). Finalize it with finalize.
@@ -305,6 +388,13 @@ vacuum :: proc(db: ^DB) -> string {
 bind_text :: proc(stmt: ^Stmt, i: int, s: string) -> c.int {
 	if len(s) == 0 do return bind_text_c(stmt, c.int(i), "", 0, TRANSIENT)
 	return bind_text_c(stmt, c.int(i), cstring(raw_data(s)), c.int(len(s)), TRANSIENT)
+}
+
+// A column's name (a copy in allocator); "" if NULL.
+column_name :: proc(stmt: ^Stmt, i: int, allocator := context.temp_allocator) -> string {
+	p := column_name_c(stmt, c.int(i))
+	if p == nil do return ""
+	return strings.clone(string(p), allocator)
 }
 
 // A column's text (a copy in allocator); "" for NULL.

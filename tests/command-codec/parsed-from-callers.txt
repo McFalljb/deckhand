@@ -400,6 +400,9 @@ Memory_Curate.id
 Memory_Curate.op
 Memory_Curate.to
 Memory_Curate.version
+Memory_Describe.account
+Memory_Describe.all_accounts
+Memory_Describe.project_id
 Memory_List.after
 Memory_List.kind
 Memory_List.limit
@@ -410,6 +413,12 @@ Memory_Loaded.project_id
 Memory_Open.after
 Memory_Open.before
 Memory_Open.id
+Memory_Query.account
+Memory_Query.all_accounts
+Memory_Query.limit
+Memory_Query.project_id
+Memory_Query.session_id
+Memory_Query.sql
 Memory_Read_Session.expect_hash
 Memory_Read_Session.from_turn
 Memory_Read_Session.include_tools

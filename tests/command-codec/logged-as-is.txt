@@ -136,12 +136,15 @@ Markdown_Scroll.anchor
 Memory_Curate.id
 Memory_Curate.op
 Memory_Curate.to
+Memory_Describe.account
 Memory_List.after
 Memory_List.kind
 Memory_List.tier
 Memory_Loaded.harness
 Memory_Loaded.model
 Memory_Open.id
+Memory_Query.account
+Memory_Query.session_id
 Memory_Read_Session.expect_hash
 Memory_Read_Session.session_id
 Memory_Recall.harness

@@ -1713,7 +1713,8 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
 - **Status & hooks**: Copilot CLI reports native OSC 7501 status, and Deckhand's bundled plugin
   reports `sessionStart` (with loaded memory context and Deckhand instructions), `userPromptSubmitted`, `agentStop`, and
   `notification`. Deckhand never auto-sends Enter into startup trust or login dialogs (waits until
-  hooks report the session).
+  hooks report `claude.session`), and refuses control characters or leading `/`, `!`, and `@` in
+  automated pastes.
 - **Instructions, skills & reload bar**: Atlas manages Copilot's `copilot.md` override
   (`inherit` / `append` / `replace`), discovers native `$COPILOT_HOME/copilot-instructions.md`,
   `$COPILOT_HOME/instructions/**/*.instructions.md`, `$COPILOT_HOME/skills/`, and project
@@ -1723,8 +1724,6 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
   `copilot-projects/<hash>`) mounted via repeated `--plugin-dir`. Changes to allowed Copilot config
   files, repo instructions, or exported Copilot skills show an isolated **Copilot settings changed**
   reload bar.
-  hooks report `claude.session`), and refuses control characters or leading `/`, `!`, and `@` in
-  automated pastes.
 - **Credential guard**: Inside `COPILOT_HOME` / `~/.copilot`, only `settings.json`,
   `copilot-instructions.md`, `lsp-config.json`, and `instructions/`, `skills/`, `agents/` are
   readable in the editor, Files, or uploads; `mcp-config.json`, `config.json`, `providers.json`,

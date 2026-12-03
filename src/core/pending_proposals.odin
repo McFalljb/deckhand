@@ -1146,10 +1146,12 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 		}
 		target_inst_file :: proc(t: string) -> string {
 			switch strings.to_lower(strings.trim_space(t), context.temp_allocator) {
-			case "global": return "instructions/AGENTS.md"
-			case "pi":     return "instructions/pi.md"
-			case "claude": return "instructions/CLAUDE.md"
-			case "codex":  return "instructions/codex.md"
+			case "global":  return "instructions/AGENTS.md"
+			case "pi":      return "instructions/pi.md"
+			case "claude":  return "instructions/CLAUDE.md"
+			case "codex":   return "instructions/codex.md"
+			case "agy":     return "instructions/agy.md"
+			case "copilot": return "instructions/copilot.md"
 			}
 			return t != "" ? fmt.tprintf("instructions/%s", t) : "instructions"
 		}

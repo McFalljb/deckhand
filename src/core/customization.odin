@@ -658,6 +658,9 @@ customization_scan_copilot_instructions_dir :: proc(
 	if dir == "" || depth > 4 || remaining^ <= 0 || !os.is_dir(dir) do return
 	ents, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return
+	slice.sort_by(ents, proc(a, b: os.File_Info) -> bool {
+		return a.name < b.name
+	})
 	for e in ents {
 		if remaining^ <= 0 do break
 		if e.name == "" || e.name == "." || e.name == ".." do continue
@@ -725,7 +728,7 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/instructions", cdir), "default", 0, &rem, allocator)
 	}
 	for p in state.projects {
-		if p.cwd == "" || show_slow_path(p.cwd) do continue
+		if p.machine != 0 || p.cwd == "" || show_slow_path(p.cwd) do continue
 		pr := strings.trim_right(p.cwd, "/")
 		plabel := p.name != "" ? p.name : filepath.base(pr)
 		customization_probe_native_file(&raw, &seen, "copilot", plabel, fmt.tprintf("%s/.github/copilot-instructions.md", pr), true, allocator)
@@ -945,7 +948,7 @@ customization_classify_source :: proc(source_path: string, natives: []Native_Ins
 	if strings.contains(low, "/.claude") do return "claude", "default"
 	if strings.contains(low, "/.codex") do return "codex", "default"
 	if strings.contains(low, "/.gemini/") do return "agy", "default"
-	if strings.contains(low, "/.copilot/") || strings.has_suffix(low, "/copilot-instructions.md") || strings.has_suffix(low, ".instructions.md") do return "copilot", "default"
+	if strings.contains(low, "/.copilot/") || strings.has_suffix(low, "/copilot-instructions.md") || (strings.has_suffix(low, ".instructions.md") && (copilot_path_in_home(clean) || strings.contains(low, "/.github/instructions/"))) do return "copilot", "default"
 	return "custom", "default"
 }
 
@@ -1229,7 +1232,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 
 	natives := customization_discover_native_instructions(context.temp_allocator)
 	harness_lbl, account_lbl := customization_classify_source(src_path, natives[:])
-	src_read_only := harness_lbl == "copilot"
+	src_read_only := harness_lbl == "copilot" || copilot_path_in_home(src_path)
 	for nf in natives {
 		if nf.source_path == src_path && nf.read_only {
 			src_read_only = true

@@ -399,6 +399,29 @@ copilot_dirs :: proc() -> []string {
 	return out[:]
 }
 
+// Whether p (or its resolved realpath) is inside a Copilot home directory ($COPILOT_HOME,
+// $XDG_CONFIG_HOME/.copilot, or ~/.copilot; case-insensitive for APFS).
+copilot_path_in_home :: proc(p: string) -> bool {
+	if p == "" do return false
+	clean, _ := filepath.clean(p, context.temp_allocator)
+	lp := strings.to_lower(strings.trim_right(clean, "/"), context.temp_allocator)
+	rp := fs_real(clean)
+	lrp := rp != "" ? strings.to_lower(strings.trim_right(rp, "/"), context.temp_allocator) : ""
+	match :: proc(cand, base: string) -> bool {
+		if cand == "" || base == "" do return false
+		if cand == base do return true
+		return len(cand) > len(base) && strings.has_prefix(cand, base) && cand[len(base)] == '/'
+	}
+	for home in copilot_dirs() {
+		for c in ([2]string{home, fs_real(home)}) {
+			if c == "" do continue
+			lc := strings.to_lower(strings.trim_right(c, "/"), context.temp_allocator)
+			if match(lp, lc) || match(lrp, lc) do return true
+		}
+	}
+	return false
+}
+
 // Whether p (clean, absolute) is Copilot's credentials, secrets, or state rather than allowed
 // user config. Fail-closed allowlist mirroring codex_credential (case-insensitive for APFS).
 copilot_credential :: proc(p: string) -> bool {

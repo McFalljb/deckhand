@@ -497,7 +497,7 @@ rule_resolve_target_path :: proc(
 	switch target_kind {
 	case "global":
 		if !rule_valid_global_file(tf) {
-			return "", "", "", 0, "global target_file must be CLAUDE.md, AGENTS.md, pi.md, codex.md, or agy.md"
+			return "", "", "", 0, "global target_file must be CLAUDE.md, AGENTS.md, pi.md, codex.md, agy.md, or copilot.md"
 		}
 		idir_raw := rule_instructions_dir(context.temp_allocator)
 		if idir_raw == "" do return "", "", "", 0, "notes root is not configured"

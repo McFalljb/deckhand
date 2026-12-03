@@ -314,7 +314,7 @@ customization_discover_native_skills_raw :: proc(allocator := context.temp_alloc
 		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
 	}
 	for p in state.projects {
-		if p.cwd == "" || show_slow_path(p.cwd) do continue
+		if p.machine != 0 || p.cwd == "" || show_slow_path(p.cwd) do continue
 		pr := strings.trim_right(p.cwd, "/")
 		plabel := p.name != "" ? p.name : filepath.base(pr)
 		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.github/skills", pr), "copilot", false, plabel, true, allocator)
@@ -837,7 +837,7 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 
 	natives := customization_discover_native_skills(context.temp_allocator)
 	harness_lbl, account_lbl := skill_classify_native_source(src_dir, natives[:])
-	src_read_only := harness_lbl == "copilot"
+	src_read_only := harness_lbl == "copilot" || copilot_path_in_home(src_dir) || copilot_path_in_home(real_s)
 	for ns in natives {
 		if ns.source_path == src_dir && !ns.can_archive && !ns.has_symlink_ancestor && !ns.is_symlink {
 			src_read_only = true
@@ -1305,7 +1305,7 @@ skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, 
 			continue
 		}
 
-		can_arch := !any_sym
+		can_arch := ns.can_archive && !ns.read_only && !any_sym
 
 		selected_by_slug[slug] = len(selected)
 		append(&selected, Bulk_Adopt_Plan_Item{

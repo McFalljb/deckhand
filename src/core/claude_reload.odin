@@ -1268,11 +1268,11 @@ copilot_sources :: proc(w: ^Watcher, cwds: []string) {
 	for c in cwds {
 		for d in codex_project_dirs(c) {
 			p := d == "/" ? "" : d
-			add(w, fmt.tprintf("%s/.github/copilot-instructions.md", p), c, .File, ids)
-			add(w, fmt.tprintf("%s/.github/instructions", p), c, .Folder, ids)
-			add(w, fmt.tprintf("%s/.github/skills", p), c, .Folder, ids)
-			add(w, fmt.tprintf("%s/.copilot/skills", p), c, .Folder, ids)
-			add(w, fmt.tprintf("%s/AGENTS.md", p), c, .File, ids)
+			add(w, fmt.tprintf("%s/.github/copilot-instructions.md", p), d, .File, ids)
+			add(w, fmt.tprintf("%s/.github/instructions", p), d, .Folder, ids)
+			add(w, fmt.tprintf("%s/.github/skills", p), d, .Folder, ids)
+			add(w, fmt.tprintf("%s/.copilot/skills", p), d, .Folder, ids)
+			add(w, fmt.tprintf("%s/AGENTS.md", p), d, .File, ids)
 		}
 	}
 }

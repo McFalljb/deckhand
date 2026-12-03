@@ -168,3 +168,225 @@ test_copilot_pr2_customization_and_skills_parity :: proc(t: ^testing.T) {
 	)
 	testing.expect_value(t, len(extracted), 2)
 }
+
+// Regression (Finding 1): both single Skill_Adopt{archive_source = true} AND bulk
+// Skills_Adopt_All{archive_source = true} must NEVER move/delete read-only Copilot skills out of
+// $COPILOT_HOME/skills/ or <project>/.github/skills/.
+@(test)
+test_copilot_pr2_bulk_and_single_skill_adopt_read_only :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "copilot-bulk-ro")
+	defer ir_env_end(&env)
+
+	real_root := fs_real(env.root)
+	if real_root == "" do real_root = env.root
+
+	prev_home_override := customization_home_override
+	fake_home := fmt.tprintf("%s/fake-home", real_root)
+	_ = os.make_directory_all(fake_home)
+	customization_home_override = fake_home
+	defer customization_home_override = prev_home_override
+
+	cop_skill_dir := fmt.tprintf("%s/.copilot/skills/cop-home-sk", fake_home)
+	cop_skill_md := fmt.tprintf("%s/SKILL.md", cop_skill_dir)
+	_ = os.make_directory_all(cop_skill_dir)
+	_ = os.write_entire_file(cop_skill_md, transmute([]u8)string("---\nname: cop-home-sk\ndescription: Home Copilot skill\n---\nHome body\n"))
+
+	proj_dir := fmt.tprintf("%s/repo-proj", real_root)
+	proj_skill_dir := fmt.tprintf("%s/.github/skills/cop-proj-sk", proj_dir)
+	proj_skill_md := fmt.tprintf("%s/SKILL.md", proj_skill_dir)
+	_ = os.make_directory_all(proj_skill_dir)
+	_ = os.write_entire_file(proj_skill_md, transmute([]u8)string("---\nname: cop-proj-sk\ndescription: Project Copilot skill\n---\nProject body\n"))
+
+	prev_projects := state.projects
+	test_projects := make([dynamic]Project, 0, 1, runtime.heap_allocator())
+	append(&test_projects, Project{id = 998, name = "repo-proj", cwd = proj_dir})
+	state.projects = test_projects
+	defer {
+		state.projects = prev_projects
+		delete(test_projects)
+	}
+
+	ui := Caller{kind = .UI}
+
+	// 1. Single Skill_Adopt{archive_source = true} on $COPILOT_HOME/skills/* is refused.
+	r_prev := run_command(Skill_Adopt{source_path = cop_skill_dir}, ui)
+	testing.expect(t, r_prev.ok, r_prev.error)
+	v_prev, jerr1 := jg.parse_string(r_prev.data, allocator = context.temp_allocator)
+	testing.expect(t, jerr1 == nil, "Skill_Adopt preview JSON parses")
+	testing.expect(t, v_prev.(json.Object)["can_archive"].(json.Boolean) == false, "single preview reports can_archive=false")
+	single_digest := string(v_prev.(json.Object)["digest"].(json.String))
+
+	r_arch := run_command(Skill_Adopt{source_path = cop_skill_dir, expected_digest = single_digest, archive_source = true}, ui)
+	testing.expect(t, !r_arch.ok && strings.contains(r_arch.error, "read-only"), r_arch.error)
+	testing.expect(t, os.is_file(cop_skill_md), "$COPILOT_HOME/skills/cop-home-sk/SKILL.md must remain intact")
+
+	// 2. Bulk Skills_Adopt_All{archive_source = true} adopts copy-only with "archived":false and
+	//    leaves both $COPILOT_HOME/skills/* and <proj>/.github/skills/* intact on disk.
+	r_bprev := run_command(Skills_Adopt_All{archive_source = true}, ui)
+	testing.expect(t, r_bprev.ok, r_bprev.error)
+	v_bprev, jerr2 := jg.parse_string(r_bprev.data, allocator = context.temp_allocator)
+	testing.expect(t, jerr2 == nil, "Skills_Adopt_All preview JSON parses")
+	batch_digest := string(v_bprev.(json.Object)["digest"].(json.String))
+	items := v_bprev.(json.Object)["items"].(json.Array)
+	testing.expectf(t, len(items) == 2, "expected 2 copilot skills in bulk preview, got %d", len(items))
+	for item in items {
+		testing.expect(t, item.(json.Object)["can_archive"].(json.Boolean) == false, "bulk preview item must report can_archive=false")
+	}
+
+	r_bulk := run_command(Skills_Adopt_All{archive_source = true, expected_digest = batch_digest}, ui)
+	testing.expect(t, r_bulk.ok, r_bulk.error)
+	v_bulk, jerr3 := jg.parse_string(r_bulk.data, allocator = context.temp_allocator)
+	testing.expect(t, jerr3 == nil, "Skills_Adopt_All execute JSON parses")
+	adopted := v_bulk.(json.Object)["adopted"].(json.Array)
+	testing.expectf(t, len(adopted) == 2, "expected 2 adopted skills, got %d", len(adopted))
+	for a in adopted {
+		testing.expect(t, a.(json.Object)["archived"].(json.Boolean) == false, "bulk adopt must report archived=false for read-only Copilot skills")
+	}
+	testing.expect(t, os.is_file(cop_skill_md), "$COPILOT_HOME/skills/cop-home-sk/SKILL.md intact after bulk adopt")
+	testing.expect(t, os.is_file(proj_skill_md), "<proj>/.github/skills/cop-proj-sk/SKILL.md intact after bulk adopt")
+}
+
+// Regression (Findings 2 & 5): custom $COPILOT_HOME without "/.copilot/" is still protected as
+// read-only for Instructions_Adopt & Skill_Adopt (including mixed-case spelling on APFS), while
+// unrelated *.instructions.md files outside $COPILOT_HOME and .github/instructions/ are not
+// misclassified as Copilot.
+@(test)
+test_copilot_pr2_custom_copilot_home_read_only_and_classification :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "copilot-custom-home")
+	defer ir_env_end(&env)
+
+	real_root := fs_real(env.root)
+	if real_root == "" do real_root = env.root
+
+	prev_home_override := customization_home_override
+	customization_home_override = ""
+	defer customization_home_override = prev_home_override
+
+	old_ch, had_ch := os.lookup_env("COPILOT_HOME", runtime.heap_allocator())
+	custom_cop := fmt.tprintf("%s/custom-cop", real_root)
+	os.set_env("COPILOT_HOME", custom_cop)
+	defer {
+		if had_ch do os.set_env("COPILOT_HOME", old_ch)
+		else do os.unset_env("COPILOT_HOME")
+		delete(old_ch)
+	}
+
+	_ = os.make_directory_all(fmt.tprintf("%s/agents", custom_cop))
+	_ = os.make_directory_all(fmt.tprintf("%s/instructions", custom_cop))
+	_ = os.make_directory_all(fmt.tprintf("%s/skills/foo", custom_cop))
+	agent_md := fmt.tprintf("%s/agents/x.agent.md", custom_cop)
+	inst_md := fmt.tprintf("%s/instructions/go.md", custom_cop)
+	skill_dir := fmt.tprintf("%s/skills/foo", custom_cop)
+	skill_md := fmt.tprintf("%s/SKILL.md", skill_dir)
+	_ = os.write_entire_file(agent_md, transmute([]u8)string("# Custom agent\n"))
+	_ = os.write_entire_file(inst_md, transmute([]u8)string("# Go rules\n"))
+	_ = os.write_entire_file(skill_md, transmute([]u8)string("---\nname: foo\ndescription: Custom home skill\n---\nFoo body\n"))
+
+	ui := Caller{kind = .UI}
+
+	// 1. Instructions_Adopt{archive_source = true} on agents/x.agent.md and instructions/go.md refused.
+	for src in ([]string{agent_md, inst_md}) {
+		rp := run_command(Instructions_Adopt{source_path = src, target = "copilot"}, ui)
+		testing.expect(t, rp.ok, rp.error)
+		vp, _ := jg.parse_string(rp.data, allocator = context.temp_allocator)
+		testing.expect(t, vp.(json.Object)["can_archive"].(json.Boolean) == false, "custom $COPILOT_HOME file must report can_archive=false")
+		d := string(vp.(json.Object)["digest"].(json.String))
+
+		ra := run_command(Instructions_Adopt{source_path = src, target = "copilot", expected_digest = d, archive_source = true}, ui)
+		testing.expect(t, !ra.ok && strings.contains(ra.error, "read-only"), ra.error)
+		testing.expect(t, os.is_file(src), "custom $COPILOT_HOME file must remain untouched on disk")
+	}
+
+	// 2. Skill_Adopt{archive_source = true} on skills/foo and mixed-case spelling refused.
+	mixed_skill_dir := fmt.tprintf("%s/CUSTOM-COP/SKILLS/foo", real_root)
+	testing.expect(t, copilot_path_in_home(mixed_skill_dir), "copilot_path_in_home matches mixed-case custom $COPILOT_HOME")
+
+	skill_cases := make([dynamic]string, 0, 2, context.temp_allocator)
+	append(&skill_cases, skill_dir)
+	if os.is_dir(mixed_skill_dir) {
+		append(&skill_cases, mixed_skill_dir)
+	}
+	for sdir in skill_cases {
+		rp := run_command(Skill_Adopt{source_path = sdir}, ui)
+		testing.expect(t, rp.ok, rp.error)
+		vp, _ := jg.parse_string(rp.data, allocator = context.temp_allocator)
+		testing.expect(t, vp.(json.Object)["can_archive"].(json.Boolean) == false, "custom $COPILOT_HOME skill must report can_archive=false")
+		d := string(vp.(json.Object)["digest"].(json.String))
+
+		ra := run_command(Skill_Adopt{source_path = sdir, expected_digest = d, archive_source = true}, ui)
+		testing.expect(t, !ra.ok && strings.contains(ra.error, "read-only"), ra.error)
+		testing.expect(t, os.is_file(skill_md), "custom $COPILOT_HOME skill must remain untouched on disk")
+	}
+
+	// 3. Finding 5: unrelated *.instructions.md outside $COPILOT_HOME and .github/instructions/
+	//    is classified as "custom", not "copilot".
+	unrelated_dir := fmt.tprintf("%s/user-notes", real_root)
+	unrelated_md := fmt.tprintf("%s/team.instructions.md", unrelated_dir)
+	_ = os.make_directory_all(unrelated_dir)
+	_ = os.write_entire_file(unrelated_md, transmute([]u8)string("# Team notes\n"))
+	r_unrel := run_command(Instructions_Adopt{source_path = unrelated_md, target = "global"}, ui)
+	testing.expect(t, r_unrel.ok, r_unrel.error)
+	if !r_unrel.ok do return
+	v_unrel, jerr_u := jg.parse_string(r_unrel.data, allocator = context.temp_allocator)
+	testing.expect(t, jerr_u == nil, "unrelated adopt preview JSON parses")
+	if jerr_u != nil do return
+	testing.expect_value(t, string(v_unrel.(json.Object)["harness"].(json.String)), "custom")
+}
+
+// Regression (Finding 3): repo-level Copilot watchers use the ancestor repo dir `d` as their
+// scope so sibling Copilot tabs in different subdirectories (/repo/pkg-a and /repo/pkg-b) both
+// get marked stale when /repo/.github/copilot-instructions.md changes.
+@(test)
+test_copilot_pr2_reload_repo_scope_sibling_tabs :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	prev_state := state
+	defer state = prev_state
+	claude_reload_watch_reset()
+	defer claude_reload_watch_reset()
+
+	repo, derr := os.make_directory_temp("", "dh-cop-repo-scope-", context.temp_allocator)
+	testing.expect(t, derr == nil, "temp repo dir")
+	defer os.remove_all(repo)
+
+	pkg_a := fmt.tprintf("%s/pkg-a", repo)
+	pkg_b := fmt.tprintf("%s/pkg-b", repo)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", repo))
+	_ = os.make_directory_all(fmt.tprintf("%s/.github", repo))
+	_ = os.make_directory_all(pkg_a)
+	_ = os.make_directory_all(pkg_b)
+
+	inst := fmt.tprintf("%s/.github/copilot-instructions.md", repo)
+	_ = os.write_entire_file(inst, transmute([]u8)string("v1\n"))
+
+	state = {}
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	sa := Open_Session{id = 810, agent = .Claude, cwd = pkg_a, tabs = make([dynamic]Tab, context.temp_allocator)}
+	append(&sa.tabs, Tab{id = 8101, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	sb := Open_Session{id = 820, agent = .Claude, cwd = pkg_b, tabs = make([dynamic]Tab, context.temp_allocator)}
+	append(&sb.tabs, Tab{id = 8201, status = .Running, kind = Claude_Tab{harness = .Copilot}})
+	append(&state.open_sessions, sa, sb)
+
+	// Baseline poll builds the watcher for both sibling cwds.
+	claude_reload_poll_now(.Copilot)
+	testing.expect(t, !state.open_sessions[0].tabs[0].reload.stale, "tab A starts clean")
+	testing.expect(t, !state.open_sessions[1].tabs[0].reload.stale, "tab B starts clean")
+
+	// Modify repo-root .github/copilot-instructions.md (different size guarantees stamp change).
+	_ = os.write_entire_file(inst, transmute([]u8)string("v2 - updated repo copilot instructions\n"))
+	claude_reload_poll_now(.Copilot)
+
+	testing.expect(t, state.open_sessions[0].tabs[0].reload.stale, "tab A in /repo/pkg-a must be marked stale")
+	testing.expect(t, state.open_sessions[1].tabs[0].reload.stale, "tab B in /repo/pkg-b must be marked stale")
+}

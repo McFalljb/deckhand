@@ -593,6 +593,10 @@ mq_write_harness_scope :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, al
 		xa := mq_next_param(binds, sc.codex_account)
 		append(&parts, fmt.tprintf("(%s.harness = 'codex' AND %s.account_id = ?%d)", alias, alias, xa))
 	}
+	if sc.copilot_account != "" {
+		pa := mq_next_param(binds, sc.copilot_account)
+		append(&parts, fmt.tprintf("(%s.harness = 'copilot' AND %s.account_id = ?%d)", alias, alias, pa))
+	}
 	if sc.allow_pi {
 		append(&parts, fmt.tprintf("(%s.harness = 'pi' AND %s.account_id = '')", alias, alias))
 	}
@@ -644,6 +648,8 @@ mq_scope_allows_transcript_row :: proc(sc: Memory_Scope, harness, account_id, pr
 		return sc.claude_account != "" && account_id == sc.claude_account
 	case "codex":
 		return sc.codex_account != "" && account_id == sc.codex_account
+	case "copilot":
+		return sc.copilot_account != "" && account_id == sc.copilot_account
 	case "pi":
 		return sc.allow_pi && account_id == ""
 	}
@@ -1479,6 +1485,7 @@ mq_job_free :: proc(job: ^Memory_Query_Job) {
 	delete(job.scope.project_path, heap)
 	delete(job.scope.claude_account, heap)
 	delete(job.scope.codex_account, heap)
+	delete(job.scope.copilot_account, heap)
 	delete(job.scope_key, heap)
 	delete(job.own_canon_proj, heap)
 	mq_free_project_labels(&job.project_labels, heap)
@@ -1744,11 +1751,12 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	may_tools_ever, is_local, own_canon_proj := mq_caller_tool_policy(caller)
 
 	scope_key := fmt.tprintf(
-		"pt=%v|p=%s|cl=%s|cx=%s|pi=%v|all=%v",
+		"pt=%v|p=%s|cl=%s|cx=%s|cp=%s|pi=%v|all=%v",
 		sc.is_project_tab,
 		sc.project_path,
 		sc.claude_account,
 		sc.codex_account,
+		sc.copilot_account,
 		sc.allow_pi,
 		sc.all_accounts,
 	)
@@ -1770,6 +1778,7 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 		project_path   = strings.clone(sc.project_path, heap),
 		claude_account = strings.clone(sc.claude_account, heap),
 		codex_account  = strings.clone(sc.codex_account, heap),
+		copilot_account = strings.clone(sc.copilot_account, heap),
 		allow_pi       = sc.allow_pi,
 		all_accounts   = sc.all_accounts,
 	}

@@ -379,7 +379,7 @@ COPILOT_CONFIG_FOLDERS := [?]string{"instructions", "skills", "agents"}
 COPILOT_SENSITIVE_FILES := [?]string{"config.json", "providers.json", "mcp-config.json", "permissions-config.json", "session-store.db"}
 COPILOT_SENSITIVE_FOLDERS := [?]string{"mcp-oauth-config", "mcp-secrets"}
 
-@(private = "file")
+@(private = "package")
 copilot_dirs :: proc() -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	add :: proc(out: ^[dynamic]string, d: string) {

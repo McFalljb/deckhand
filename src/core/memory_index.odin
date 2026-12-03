@@ -48,7 +48,7 @@ Memory_Search :: struct {
 	query:        string `cmd:"red=len"`,
 	limit:        int `cmd:"omit,nonneg,max=50"`,
 	kind:         string `cmd:"omit"`, // "", "transcript", "memory", "skill"
-	harness:      string `cmd:"omit"`, // "", "claude", "pi", "codex"
+	harness:      string `cmd:"omit"`, // "", "claude", "pi", "codex", "copilot"
 	role:         string `cmd:"omit"`, // "", "user", "assistant", "tool"
 	project_id:   u64 `cmd:"omit"`,
 	account:      string `cmd:"omit"`,
@@ -956,7 +956,7 @@ Memory_Source :: struct {
 	path:          string,
 	root_real:     string, // canonical root directory the opened FD must stay within
 	kind:          string, // "transcript", "memory", "skill"
-	harness:       string, // "claude", "pi", "codex", or "" for memory/skill
+	harness:       string, // "claude", "pi", "codex", "copilot", or "" for memory/skill
 	account_id:    string,
 	account_label: string,
 	rel_title:     string, // for memory/skill: relative path under notes root
@@ -1018,6 +1018,17 @@ Memory_Codex_Account_Snap :: struct {
 	label:        string,
 	sessions_dir: string,
 }
+
+// Copilot CLI's COPILOT_HOME (one account: no multi-account UI) and its session-state folder,
+// read only by this indexer (copilot_credential keeps denying session-state/ everywhere else).
+@(private = "file")
+Memory_Copilot_Account_Snap :: struct {
+	dir:       string,
+	label:     string,
+	state_dir: string, // <dir>/session-state
+}
+
+MEMORY_COPILOT_ACCOUNT_LABEL :: "Default"
 
 @(private = "file")
 memory_notes_dirs :: proc() -> (roots: [dynamic]Memory_Notes_Root) {
@@ -1106,6 +1117,13 @@ memory_transcript_root_real :: proc(harness, account_id: string) -> string {
 		return sdir_real
 	case "pi":
 		return memory_real_dir_nofollow(memory_pi_sessions_dir())
+	case "copilot":
+		if account_id == "" do return ""
+		acct_real := fs_real(account_id)
+		if acct_real == "" do return ""
+		sdir_real := memory_real_dir_nofollow(fmt.tprintf("%s/session-state", strings.trim_right(account_id, "/")))
+		if sdir_real == "" || !within(sdir_real, acct_real) do return ""
+		return sdir_real
 	}
 	return ""
 }
@@ -1134,7 +1152,7 @@ memory_is_secret_path_pure :: proc(p, home, real_home: string) -> bool {
 
 // Pure credential-path check for the background worker (mirrors settings_credential + show_secret
 // using only snapshotted dirs in job, never reading core globals or env vars).
-@(private = "file")
+@(private = "package")
 memory_is_credential_path_pure :: proc(p: string, job: ^Memory_Sync_Job) -> bool {
 	if memory_is_secret_path_pure(p, job.home, job.real_home) do return true
 
@@ -1212,6 +1230,24 @@ memory_is_credential_path_pure :: proc(p: string, job: ^Memory_Sync_Job) -> bool
 		if c == job.agy_profiles_root || c == job.agy_profiles_root_real do return true
 		first, _, _ := strings.partition(p[len(c) + 1:], "/")
 		if first != "skills" && first != "rules" && first != "workflows" do return true
+	}
+
+	// Copilot homes (mirrors copilot_credential, case-insensitive for APFS): COPILOT_HOME's
+	// sensitive files and folders even when it is HOME or above, then a fail-closed allowlist
+	// inside each Copilot home (session-state/, logs/, secrets and the rest are never notes).
+	for f in job.copilot_sensitive_files {
+		if f != "" && lp == f do return true
+	}
+	for d in job.copilot_sensitive_folders {
+		if d != "" && (lp == d || strings.has_prefix(lp, strings.concatenate({d, "/"}, context.temp_allocator))) do return true
+	}
+	for c in job.copilot_dirs {
+		if c == "" || len(lp) <= len(c) || !strings.has_prefix(lp, c) || lp[len(c)] != '/' do continue
+		first, _, rest := strings.partition(lp[len(c) + 1:], "/")
+		allowed := false
+		for f in COPILOT_CONFIG_FOLDERS do if first == f do allowed = true
+		if rest == "" do for f in COPILOT_CONFIG_FILES do if first == f do allowed = true
+		if !allowed do return true
 	}
 
 	return false
@@ -1470,7 +1506,54 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 		memory_walk_codex(sroot_real, sroot_real, a, job, &total_visited, max_entries, max_total, &scan_truncated, &seen, &out)
 	}
 
+	// 5. Copilot CLI sessions (<COPILOT_HOME>/session-state/<uuid>/events.jsonl)
+	for a in job.copilot_accounts {
+		if memory_sync_stopping() || total_visited >= max_total { scan_truncated = true; break }
+		memory_walk_copilot(a, job, &total_visited, max_entries, max_total, &scan_truncated, &seen, &out)
+	}
+
 	return out, scan_truncated
+}
+
+// Adds <state_dir>/<session>/events.jsonl for one Copilot home. Never follows a symlinked
+// session-state, session folder or events.jsonl, and keeps every path inside session-state.
+@(private = "file")
+memory_walk_copilot :: proc(acct: Memory_Copilot_Account_Snap, job: ^Memory_Sync_Job, total_visited: ^int, max_entries, max_total: int, truncated: ^bool, seen: ^map[string]bool, out: ^[dynamic]Memory_Source) {
+	acct_real := fs_real(acct.dir)
+	if acct_real == "" || acct.state_dir == "" do return
+	sroot_real := memory_real_dir_nofollow(acct.state_dir)
+	if sroot_real == "" || !within(sroot_real, acct_real) do return
+	names := memory_read_dir_names_bounded(sroot_real, max_entries, total_visited, max_total, truncated, context.temp_allocator)
+	for name in names {
+		if memory_sync_stopping() || total_visited^ >= max_total { truncated^ = true; return }
+		if len(name) == 0 || name[0] == '.' || memory_skip_dir_name(name) do continue
+		sdir := fmt.tprintf("%s/%s", sroot_real, name)
+		dsb, dok := memory_lstat(sdir)
+		if !dok || !posix.S_ISDIR(dsb.st_mode) do continue // refuses symlinked session folders
+		sdir_real := fs_real(sdir)
+		if sdir_real == "" || !within(sdir_real, sroot_real) do continue
+		full := fmt.tprintf("%s/events.jsonl", sdir_real)
+		fsb, fok := memory_lstat(full)
+		if !fok || !posix.S_ISREG(fsb.st_mode) do continue
+		if memory_cred_inode_in(u64(fsb.st_dev), u64(fsb.st_ino), job.cred_ids[:]) do continue
+		st := stamp_of_stat(&fsb)
+		if st.size <= 0 do continue
+		real := fs_real(full)
+		if real == "" || !within(real, sroot_real) do continue
+		if real in seen^ do continue
+		seen^[real] = true
+		append(out, Memory_Source{
+			path          = real,
+			root_real     = sroot_real,
+			kind          = "transcript",
+			harness       = "copilot",
+			account_id    = acct.dir,
+			account_label = acct.label,
+			mtime_ns      = st.mtime,
+			size          = st.size,
+			inode         = st.inode,
+		})
+	}
 }
 
 // ---- date helpers ----
@@ -1710,6 +1793,8 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 			chunks, title, proj_path, read_stamp, stats_row, read_ok = memory_chunk_pi_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids, home, real_home)
 		case "codex":
 			chunks, title, proj_path, read_stamp, stats_row, read_ok = memory_chunk_codex_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids, home, real_home)
+		case "copilot":
+			chunks, title, proj_path, read_stamp, stats_row, read_ok = memory_chunk_copilot_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids, home, real_home)
 		case:
 			chunks, title, proj_path, read_stamp, stats_row, read_ok = memory_chunk_claude_transcript(src, scratch_alloc, has_cred_snapshot, cred_ids, home, real_home)
 		}
@@ -1839,6 +1924,7 @@ Memory_Sync_Job :: struct {
 	accounts:               [dynamic]Memory_Account_Snap,
 	pi_sessions_dir:        string,
 	codex_accounts:         [dynamic]Memory_Codex_Account_Snap,
+	copilot_accounts:       [dynamic]Memory_Copilot_Account_Snap,
 	cred_ids:               [dynamic]Cred_Id,
 	pi_agent_dirs:          [dynamic]string,
 	claude_dirs:            [dynamic]string,
@@ -1847,6 +1933,9 @@ Memory_Sync_Job :: struct {
 	agy_dirs:               [dynamic]string,
 	agy_profiles_root:      string,
 	agy_profiles_root_real: string,
+	copilot_dirs:           [dynamic]string, // lowercased Copilot homes (and their real paths)
+	copilot_sensitive_files:   [dynamic]string, // lowercased raw COPILOT_HOME sensitive files (and real paths)
+	copilot_sensitive_folders: [dynamic]string, // lowercased raw COPILOT_HOME sensitive folders (and real paths)
 	retention_days:         int,
 	full:                   bool,
 }
@@ -1886,6 +1975,14 @@ memory_sync_job_make :: proc(full: bool) -> ^Memory_Sync_Job {
 			dir          = strings.clone(a.dir, heap),
 			label        = strings.clone(a.label, heap),
 			sessions_dir = strings.clone(sdir, heap),
+		})
+	}
+	job.copilot_accounts = make([dynamic]Memory_Copilot_Account_Snap, heap)
+	if ch := memory_default_account_dir(.Copilot); ch != "" {
+		append(&job.copilot_accounts, Memory_Copilot_Account_Snap{
+			dir       = strings.clone(ch, heap),
+			label     = strings.clone(MEMORY_COPILOT_ACCOUNT_LABEL, heap),
+			state_dir = strings.clone(fmt.tprintf("%s/session-state", strings.trim_right(ch, "/")), heap),
 		})
 	}
 	job.cred_ids = make([dynamic]Cred_Id, heap)
@@ -1931,6 +2028,33 @@ memory_sync_job_make :: proc(full: bool) -> ^Memory_Sync_Job {
 	apr := agy_profiles_root()
 	job.agy_profiles_root = strings.clone(apr, heap)
 	job.agy_profiles_root_real = strings.clone(fs_real(apr), heap)
+
+	add_lower :: proc(dst: ^[dynamic]string, s: string, heap: runtime.Allocator) {
+		t := strings.trim_right(s, "/")
+		if t == "" do return
+		add_unique_str(dst, strings.to_lower(t, context.temp_allocator), heap)
+	}
+	job.copilot_dirs = make([dynamic]string, heap)
+	for cd in copilot_dirs() {
+		add_lower(&job.copilot_dirs, cd, heap)
+		add_lower(&job.copilot_dirs, fs_real(cd), heap)
+	}
+	job.copilot_sensitive_files = make([dynamic]string, heap)
+	job.copilot_sensitive_folders = make([dynamic]string, heap)
+	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
+		ch, _ := filepath.clean(h, context.temp_allocator)
+		base := strings.trim_right(ch, "/")
+		for f in COPILOT_SENSITIVE_FILES {
+			a := strings.concatenate({base, "/", f}, context.temp_allocator)
+			add_lower(&job.copilot_sensitive_files, a, heap)
+			add_lower(&job.copilot_sensitive_files, fs_real(a), heap)
+		}
+		for d in COPILOT_SENSITIVE_FOLDERS {
+			a := strings.concatenate({base, "/", d}, context.temp_allocator)
+			add_lower(&job.copilot_sensitive_folders, a, heap)
+			add_lower(&job.copilot_sensitive_folders, fs_real(a), heap)
+		}
+	}
 	job.retention_days = memory_fts_retention_days()
 
 	job.full = full
@@ -1963,6 +2087,12 @@ memory_sync_job_free :: proc(job: ^Memory_Sync_Job) {
 		delete(a.sessions_dir, heap)
 	}
 	delete(job.codex_accounts)
+	for a in job.copilot_accounts {
+		delete(a.dir, heap)
+		delete(a.label, heap)
+		delete(a.state_dir, heap)
+	}
+	delete(job.copilot_accounts)
 	delete(job.cred_ids)
 	for s in job.pi_agent_dirs do delete(s, heap)
 	delete(job.pi_agent_dirs)
@@ -1976,6 +2106,12 @@ memory_sync_job_free :: proc(job: ^Memory_Sync_Job) {
 	delete(job.agy_dirs)
 	delete(job.agy_profiles_root, heap)
 	delete(job.agy_profiles_root_real, heap)
+	for s in job.copilot_dirs do delete(s, heap)
+	delete(job.copilot_dirs)
+	for s in job.copilot_sensitive_files do delete(s, heap)
+	delete(job.copilot_sensitive_files)
+	for s in job.copilot_sensitive_folders do delete(s, heap)
+	delete(job.copilot_sensitive_folders)
 	free(job, heap)
 }
 
@@ -3419,12 +3555,26 @@ Memory_Scope :: struct {
 	project_path:   string, // "" = all projects allowed; non-empty = restricted to this canonical project cwd
 	claude_account: string, // allowed Claude account dir when !all_accounts
 	codex_account:  string, // allowed Codex account dir when !all_accounts
+	copilot_account: string, // allowed Copilot home (COPILOT_HOME) when !all_accounts
 	allow_pi:       bool,   // whether pi transcripts (account_id == "") are allowed
 	all_accounts:   bool,   // local-user only: all Claude + Codex accounts + pi
 }
 
 @(private = "file")
 memory_default_account_for :: proc(h: Harness) -> (dir, label: string) {
+	if h == .Copilot {
+		// One Copilot home (no multi-account UI): COPILOT_HOME, else ~/.copilot. Tests never
+		// fall back to the real ~/.copilot: they must set COPILOT_HOME.
+		when TEST_HOOKS {
+			if ODIN_TEST || test_mode() {
+				if os.get_env("COPILOT_HOME", context.temp_allocator) == "" do return "", ""
+			}
+		}
+		d := copilot_home()
+		if d == "" do return "", ""
+		cleaned, _ := filepath.clean(d, context.temp_allocator)
+		return cleaned, MEMORY_COPILOT_ACCOUNT_LABEL
+	}
 	accts := claude_accounts(h)
 	for a in accts do if a.chosen do return a.dir, a.label
 	if len(accts) > 0 do return accts[0].dir, accts[0].label
@@ -3439,6 +3589,8 @@ memory_default_account_dir :: proc(h: Harness) -> string {
 
 @(private = "package")
 memory_tab_account_dir :: proc(tab_id: u64, h: Harness) -> string {
+	// Copilot has one home (COPILOT_HOME, no per-tab account), so never ask claude_account_dir.
+	if h == .Copilot do return memory_default_account_dir(.Copilot)
 	if tab_id != 0 {
 		if _, tab, _ := find_tab(tab_id); tab != nil {
 			if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == h {
@@ -3527,6 +3679,7 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 		sc.project_path = canon
 		sc.claude_account = memory_tab_account_dir(caller.tab_id, .Claude)
 		sc.codex_account = memory_tab_account_dir(caller.tab_id, .Codex)
+		sc.copilot_account = memory_tab_account_dir(caller.tab_id, .Copilot)
 		sc.allow_pi = true
 		return sc, ""
 	}
@@ -3552,12 +3705,28 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 
 	def_claude_dir, def_claude_label := memory_default_account_for(.Claude)
 	def_codex_dir, def_codex_label := memory_default_account_for(.Codex)
+	def_copilot_dir, def_copilot_label := memory_default_account_for(.Copilot)
 	if c.account != "" {
 		if c.harness == "pi" {
 			return sc, "pi transcripts do not use accounts"
 		}
+		// Copilot has one home: only its label or folder matches, for every caller.
+		copilot_matched := false
+		if c.harness == "" || c.harness == "copilot" {
+			n := strings.trim_space(c.account)
+			cleaned, _ := filepath.clean(n, context.temp_allocator)
+			if def_copilot_dir != "" && (strings.equal_fold(n, def_copilot_label) || cleaned == def_copilot_dir) {
+				sc.copilot_account = def_copilot_dir
+				copilot_matched = true
+			}
+		}
+		if c.harness == "copilot" {
+			if !copilot_matched do return sc, "no such Copilot account (Copilot uses one COPILOT_HOME)"
+			sc.allow_pi = false
+			return sc, ""
+		}
 		if memory_is_local_user(caller) {
-			matched := false
+			matched := copilot_matched
 			last_err := ""
 			if c.harness == "" || c.harness == "claude" {
 				if dir, aerr := claude_account_resolve(c.account, .Claude); aerr == "" && dir != "" {
@@ -3585,7 +3754,7 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 			// matching an active default account.
 			n := strings.trim_space(c.account)
 			cleaned, _ := filepath.clean(n, context.temp_allocator)
-			matched := false
+			matched := copilot_matched
 			if (c.harness == "" || c.harness == "claude") && def_claude_dir != "" &&
 				(strings.equal_fold(n, def_claude_label) || cleaned == def_claude_dir) {
 				sc.claude_account = def_claude_dir
@@ -3604,6 +3773,7 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 	} else {
 		sc.claude_account = def_claude_dir
 		sc.codex_account = def_codex_dir
+		sc.copilot_account = def_copilot_dir
 		sc.allow_pi = true
 	}
 	return sc, ""
@@ -3637,6 +3807,9 @@ memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, r
 		case "codex":
 			own_acct := memory_tab_account_dir(caller.tab_id, .Codex)
 			return own_acct != "" && row_account_id == own_acct
+		case "copilot":
+			own_acct := memory_tab_account_dir(caller.tab_id, .Copilot)
+			return own_acct != "" && row_account_id == own_acct
 		}
 		return false
 	}
@@ -3650,6 +3823,9 @@ memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, r
 		return def_acct != "" && row_account_id == def_acct
 	case "codex":
 		def_acct := memory_default_account_dir(.Codex)
+		return def_acct != "" && row_account_id == def_acct
+	case "copilot":
+		def_acct := memory_default_account_dir(.Copilot)
 		return def_acct != "" && row_account_id == def_acct
 	}
 	return false
@@ -3761,8 +3937,8 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 	if c.kind != "" && c.kind != "transcript" && c.kind != "memory" && c.kind != "skill" {
 		return fail("kind must be transcript, memory, or skill"), false
 	}
-	if c.harness != "" && c.harness != "claude" && c.harness != "pi" && c.harness != "codex" {
-		return fail("harness must be claude, pi, or codex"), false
+	if c.harness != "" && c.harness != "claude" && c.harness != "pi" && c.harness != "codex" && c.harness != "copilot" {
+		return fail("harness must be claude, pi, codex, or copilot"), false
 	}
 	if c.role != "" && c.role != "user" && c.role != "assistant" && c.role != "tool" {
 		return fail("role must be user, assistant, or tool"), false
@@ -3855,6 +4031,10 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 			if sc.codex_account != "" {
 				xa := next_param(binds, sc.codex_account)
 				append(&parts, fmt.tprintf("(c.harness = 'codex' AND c.account_id = ?%d)", xa))
+			}
+			if sc.copilot_account != "" {
+				pa := next_param(binds, sc.copilot_account)
+				append(&parts, fmt.tprintf("(c.harness = 'copilot' AND c.account_id = ?%d)", pa))
 			}
 			if sc.allow_pi {
 				append(&parts, "(c.harness = 'pi' AND c.account_id = '')")

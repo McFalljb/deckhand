@@ -561,7 +561,17 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	os.make_directory_all(fmt.tprintf("%s/copilot-y", exp_root))
 	esc_link := fmt.tprintf("%s/copilot-y/cp-never-used", exp_root)
 	testing.expect(t, os.symlink(fmt.tprintf("%s/copilot/skills/cp-never-used", root), esc_link) == nil)
+	// <notes>/skills/ext is a symlink to the native skill folder, so ext/.. is the native skills
+	// folder on disk even though the path lexically collapses to the managed SKILL.md.
+	dotdot_link := fmt.tprintf("%s/skills/ext", notes)
+	testing.expect(t, os.symlink(fmt.tprintf("%s/copilot/skills/cp-never-used", root), dotdot_link) == nil)
+	defer os.remove(dotdot_link)
+	// "~/" paths resolve against HOME (here root), never the working directory.
+	cpm_env_set(&saved, "HOME", root)
+	home_esc := fmt.tprintf("~/%s/SKILL.md", esc_link[len(root) + 1:])
 	bad_events := []string{
+		strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(fmt.tprintf("%s/skills/ext/../cp-never-used/SKILL.md", notes)), `}`}, context.temp_allocator),
+		strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(home_esc), `}`}, context.temp_allocator),
 		`{"name":"cp-never-used"}`,
 		`{"name":"cp-never-used","path":""}`,
 		`{"name":"cp-never-used","path":null}`,
@@ -585,6 +595,16 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, lookup("cp-deploy-check"), 2)
 
+	// A "~/" path to the real managed SKILL.md counts.
+	sid_home :: "bbbbbbbb-0000-4000-8000-888888888888"
+	src_home := write_session(ss, sid_home, strings.concatenate({
+		cpm_event("session.start", "2026-12-02T14:00:00.000Z", `{"sessionId":"bbbbbbbb-0000-4000-8000-888888888888"}`),
+		cpm_event("skill.invoked", "2026-12-02T14:00:01.000Z", `{"name":"cp-never-used","path":"~/notes/skills/cp-never-used/SKILL.md"}`),
+	}, context.temp_allocator))
+	_, _, _, _, _, okh := memory_chunk_copilot_transcript(src_home, context.temp_allocator)
+	testing.expect(t, okh)
+	testing.expect_value(t, lookup("cp-never-used"), 1)
+
 	// Control: the same managed skill's own SKILL.md path counts.
 	sid_ok :: "bbbbbbbb-0000-4000-8000-999999999999"
 	src_ok := write_session(ss, sid_ok, strings.concatenate({
@@ -593,5 +613,86 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	}, context.temp_allocator))
 	_, _, _, _, _, okc := memory_chunk_copilot_transcript(src_ok, context.temp_allocator)
 	testing.expect(t, okc)
-	testing.expect_value(t, lookup("cp-never-used"), 1)
+	testing.expect_value(t, lookup("cp-never-used"), 2)
+}
+
+// memory_loaded recent_sessions: a Copilot claude_history record (id = the session-state <uuid>)
+// gets the sess_... handle of its indexed <COPILOT_HOME>/session-state/<uuid>/events.jsonl, for
+// local and non-local callers alike (the transcript base name is always events.jsonl).
+@(test)
+copilot_memory_loaded_recent_session_handle :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := cpm_dir("loaded")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	cp_home := fmt.tprintf("%s/copilot-home", root)
+	proj := fmt.tprintf("%s/proj", root)
+	for d in ([]string{ddir, notes, cp_home, proj}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	saved := make([dynamic]Cpm_Env, runtime.heap_allocator())
+	cpm_env_set(&saved, "DECKHAND_DATA_DIR", ddir)
+	cpm_env_set(&saved, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/claude", root))
+	cpm_env_set(&saved, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi-agent", root))
+	cpm_env_set(&saved, "CODEX_HOME", fmt.tprintf("%s/codex-home", root))
+	cpm_env_set(&saved, "COPILOT_HOME", cp_home)
+	ledger_reset(ddir)
+	defer {
+		memory_sync_reset()
+		ledger_reset()
+		memory_sync_cooldown = old_cooldown
+		cpm_env_restore(&saved)
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	sid :: "55555555-5555-4555-8555-555555555555"
+	state = State{}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	append(&state.projects, Project{id = 10, cwd = proj, name = "Proj", label = "Proj"})
+	sess := Open_Session{id = 100, project_id = 10, cwd = proj}
+	append(&sess.tabs, Tab{id = 401, title = "Copilot", kind = Claude_Tab{harness = .Copilot}})
+	append(&state.open_sessions, sess)
+	append(&state.claude_history, Claude_Record{id = sid, harness = .Copilot, project = proj, cwd = proj, title = "Copilot recent work", used = 1796000000})
+	claude_accounts_gen += 1
+	defer {
+		for &osess in state.open_sessions do delete(osess.tabs)
+		delete(state.open_sessions)
+		delete(state.projects)
+		delete(state.claude_history)
+	}
+
+	ev := fmt.tprintf("%s/session-state/%s/events.jsonl", cp_home, sid)
+	testing.expect(t, cpm_write(ev, strings.concatenate({
+		cpm_event("session.start", "2026-12-02T10:00:00.000Z", strings.concatenate({`{"sessionId":"`, sid, `","context":{"cwd":`, cpm_q(proj), `}}`}, context.temp_allocator)),
+		cpm_event("user.message", "2026-12-02T10:00:01.000Z", `{"content":"Copilot recent work"}`),
+	}, context.temp_allocator)))
+	rb := run_command(Memory_Rebuild{full = true}, Caller{kind = .UI})
+	testing.expectf(t, rb.ok, "rebuild failed: %s", rb.error)
+	handle := memory_session_id(ev)
+	testing.expect(t, strings.has_prefix(handle, "sess_"), handle)
+
+	callers := []Caller{{kind = .UI}, {kind = .Control}, {kind = .Panel, tab_id = 401}}
+	for c in callers {
+		r := run_command(Memory_Loaded{}, c)
+		testing.expectf(t, r.ok, "memory_loaded (%v) failed: %s", c.kind, r.error)
+		o, ok := cpm_parse(t, r.data)
+		if !ok do continue
+		found := false
+		for sv in o["recent_sessions"].(json.Array) {
+			so := sv.(json.Object)
+			if string(so["id"].(json.String)) != sid do continue
+			found = true
+			testing.expect_value(t, string(so["harness"].(json.String)), "copilot")
+			got, _ := so["session_id"].(json.String)
+			testing.expectf(t, string(got) == handle, "%v: copilot recent session handle = %q, want %q (%s)", c.kind, string(got), handle, r.data)
+		}
+		testing.expectf(t, found, "%v: copilot recent session missing: %s", c.kind, r.data)
+	}
 }

@@ -23,6 +23,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
 import "core:mem/virtual"
+import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -3601,9 +3602,18 @@ copilot_skill_path_managed :: proc(path, name: string, notes_roots, export_roots
 	n := strings.trim_space(name)
 	p := strings.trim_space(path)
 	if n == "" || p == "" do return false
+	// Refuse ".." before cleaning: <root>/ext/../<slug> with ext a symlink must not collapse lexically.
+	if skills_path_has_dotdot(p) do return false
 	p, _ = filepath.clean(p, context.temp_allocator)
 	if !shape_ok(p, n, notes_roots, export_roots) do return false
-	if real := fs_real(p); real != "" {
+	// fs_real treats "~/..." as relative to cwd; resolve it against HOME instead.
+	abs := p
+	if strings.has_prefix(p, "~/") {
+		home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+		if home == "" do return false
+		abs = strings.concatenate({home, p[1:]}, context.temp_allocator)
+	}
+	if real := fs_real(abs); real != "" {
 		return shape_ok(real, n, notes_roots, export_roots)
 	}
 	return true

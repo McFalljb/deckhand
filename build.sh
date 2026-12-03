@@ -398,6 +398,8 @@ test_guards() {
   sh tests/core-move-verify-test.sh
   # scripts/install.sh's checks before any download (fake uname, sysctl, pgrep; no network)
   sh tests/scripts/install-test.sh
+  # scripts/bundle-app.sh's Info.plist generator: valid XML and required TCC usage strings
+  sh tests/bundle-plist-test.sh
   # the scenes runner's --changed selection (no app, no git)
   python3 -B tests/scenes_test.py -q
   # the memory benchmark & local telemetry report utility

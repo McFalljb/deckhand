@@ -26,7 +26,7 @@ C=$APP/Contents
 FW_NAME="Chromium Embedded Framework.framework"
 VERSION=$(sed -n 's/^CEF_VERSION=//p' vendor/cef/VERSION)
 # the bundle id stays Deckhand's (docs/DEVELOPING.md): macOS keeps notification settings by it.
-# Privacy permissions (camera, microphone, location, folders) also depend on the code signature:
+# Privacy permissions (camera, microphone, location, Bluetooth, folders) also depend on the code signature:
 # kept across rebuilds and updates when signed with the same certificate (scripts/sign.sh), asked
 # for again after each one when signed ad hoc.
 ID=dev.pi-desk.app
@@ -55,14 +55,15 @@ plist() { # PATH EXECUTABLE ID NAME [LSUIElement]
     # reads ~/Library/Google/Google Chrome Brand.plist, which Google Chrome shares
     # (docs/BROWSER.md §2.3; cef_start refuses to start CEF without it)
     [ "${5:-}" = ui_element ] || echo '  <key>KSBrandID</key><string></string>'
-    # a web page may ask for the camera, the microphone or the location (after the user's Allow in
-    # its bar, docs/BROWSER.md "Step 3 results"): macOS asks the user once more with these words,
-    # and without them it would end Deckhand instead
+    # a web page may ask for the camera, the microphone, the location or Bluetooth (e.g. WebAuthn
+    # passkey/security key sign-in; docs/BROWSER.md "Step 3 results"): macOS asks the user once
+    # more with these words, and without them it would end Deckhand instead
     if [ "${5:-}" != ui_element ]; then
       echo '  <key>NSCameraUsageDescription</key><string>A web page in a browser tab asked to use the camera.</string>'
       echo '  <key>NSMicrophoneUsageDescription</key><string>A web page in a browser tab asked to use the microphone.</string>'
       echo '  <key>NSLocationUsageDescription</key><string>A web page in a browser tab asked for your location.</string>'
       echo '  <key>NSLocationWhenInUseUsageDescription</key><string>A web page in a browser tab asked for your location.</string>'
+      echo '  <key>NSBluetoothAlwaysUsageDescription</key><string>A web page in a browser tab asked to use Bluetooth, such as for passkey or security key sign-in.</string>'
       # the Files tab and the editor list and open folders macOS protects: it asks the user with
       # these words (docs/GUIDE.md "The Files tab"); an ad-hoc build asks again after each update
       echo '  <key>NSDesktopFolderUsageDescription</key><string>Deckhand shows and edits files in your Desktop folder for your projects.</string>'

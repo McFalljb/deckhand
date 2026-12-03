@@ -493,7 +493,7 @@ commands are the user's only: `browser_zoom`, `browser_find`, `browser_find_clos
 | Find | ⌘F, "N of M", ⌘G / ⇧⌘G |
 | Zoom | ⌘+ ⌘− ⌘0 with a browser tab on screen; 25–500 %; Chromium keeps it per host |
 | Downloads | safe names (`download_safe_name`), never overwriting (`O_EXCL`), quarantine flag; a bar with progress, Cancel, Open, Show in Finder |
-| Permissions | a bar, this time only. The app's Info.plist has camera, microphone and location usage strings |
+| Permissions | a bar, this time only. The app's Info.plist has camera, microphone, location and Bluetooth usage strings |
 | Crash bar | Reload |
 | DevTools | Chromium's own, in its own window, in process |
 

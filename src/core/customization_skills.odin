@@ -75,6 +75,17 @@ Native_Skill_Item :: struct {
 	asset_files:          [dynamic]string,
 	linked_paths:         [dynamic]string,
 	has_writable_link:    bool,
+	real_path:            string, // canonical resolved path (internal, per-call dedup)
+}
+
+@(private = "file")
+Native_Skill_Dir_Cache :: struct {
+	refused:        bool,
+	md_ok:          bool,
+	fm_name:        string,
+	desc:           string,
+	assets_scanned: bool,
+	asset_files:    []string,
 }
 
 // ---- read-only native skill discovery ----
@@ -90,9 +101,26 @@ native_skill_first_desc_line :: proc(body: string, allocator := context.temp_all
 }
 
 @(private = "file")
+native_skill_entry_is_credential :: proc(name: string) -> bool {
+	if skill_asset_is_credential_name(name, is_dir = true) || skill_asset_is_credential_name(name, is_dir = false) {
+		return true
+	}
+	low := strings.to_lower(name, context.temp_allocator)
+	if strings.has_prefix(low, ".claude.json.") do return true
+	switch low {
+	case "oauth_creds.json", "google_accounts.json":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
 native_skill_scan_dir :: proc(
 	out: ^[dynamic]Native_Skill_Item,
 	seen: ^map[string]bool,
+	dir_cache: ^map[string]Native_Skill_Dir_Cache,
+	safe_roots: ^map[string]bool,
+	cred_ids: []Cred_Id,
 	skills_root: string,
 	harness: string,
 	also_codex: bool,
@@ -103,13 +131,15 @@ native_skill_scan_dir :: proc(
 	if skills_root == "" do return
 	clean_root, _ := filepath.clean(skills_root, context.temp_allocator)
 	if clean_root == "" || !strings.has_prefix(clean_root, "/") do return
-	if customization_is_agy_profile_path(clean_root) || settings_credential_name(clean_root) || settings_credential(clean_root) {
-		return
-	}
-	if real_root := fs_real(clean_root); real_root != "" && customization_is_agy_profile_path(real_root) {
-		return
-	}
+	if customization_is_agy_profile_path(clean_root) do return
 	if !os.is_dir(clean_root) do return
+	if settings_credential(clean_root) do return
+	real_root := strings.trim_right(fs_real(clean_root), "/")
+	if real_root != "" && customization_is_agy_profile_path(real_root) {
+		return
+	}
+	safe_roots^[clean_root] = true
+	if real_root != "" do safe_roots^[real_root] = true
 
 	entries, derr := os.read_all_directory_by_path(clean_root, context.temp_allocator)
 	if derr != nil do return
@@ -123,65 +153,132 @@ native_skill_scan_dir :: proc(
 	}
 	slice.sort(names[:])
 
+	root_has_sym_anc := path_has_symlink_ancestor(clean_root, stop_at_home = true)
+
 	for nm in names {
 		sdir := fmt.tprintf("%s/%s", strings.trim_right(clean_root, "/"), nm)
 		key := fmt.tprintf("%s\x00%s", sdir, account)
 		if seen^[key] do continue
 
-		if customization_is_agy_profile_path(sdir) || settings_credential_name(sdir) || settings_credential(sdir) {
-			continue
-		}
+		if native_skill_entry_is_credential(nm) do continue
 		if !os.is_dir(sdir) do continue
+
+		real_s := strings.trim_right(fs_real(sdir), "/")
+		// Verify canonical real_s at most once per unique real directory; children of already-verified
+		// skills roots need only the entry-name check above, while targets outside verified roots
+		// run the full agy-profile and credential path checks.
+		if real_s != "" && real_s != sdir {
+			if cached, has := dir_cache^[real_s]; has {
+				if cached.refused || !cached.md_ok do continue
+			} else {
+				rbase := filepath.base(real_s)
+				if native_skill_entry_is_credential(rbase) {
+					dir_cache^[real_s] = {refused = true}
+					continue
+				}
+				rparent := filepath.dir(real_s)
+				if !safe_roots^[rparent] {
+					if filepath.base(rparent) == "skills" && !customization_is_agy_profile_path(rparent) && !settings_credential(rparent) {
+						safe_roots^[rparent] = true
+					} else if customization_is_agy_profile_path(real_s) || settings_credential_name(real_s) {
+						dir_cache^[real_s] = {refused = true}
+						continue
+					}
+				}
+			}
+		}
 
 		skill_md := fmt.tprintf("%s/SKILL.md", sdir)
 		is_sym := memory_is_symlink_path(sdir) || memory_is_symlink_path(skill_md)
-		has_sym_anc := path_has_symlink_ancestor(sdir, stop_at_home = true) || path_has_symlink_ancestor(skill_md, stop_at_home = true)
+		has_sym_anc := root_has_sym_anc || is_sym
 		any_sym := is_sym || has_sym_anc
 
-		raw_md, exists, is_reg, rerr := customization_read_native_bounded(
-			skill_md,
-			CUSTOMIZATION_INSTRUCTION_MAX_BYTES,
-			nofollow = !any_sym,
-			allocator = context.temp_allocator,
-		)
-		if !exists || !is_reg || rerr != "" do continue
+		fm_name := ""
+		desc := ""
+		if real_s != "" {
+			if cached, has := dir_cache^[real_s]; has {
+				if !cached.md_ok do continue
+				fm_name = cached.fm_name
+				desc = cached.desc
+			} else {
+				raw_md, exists, is_reg, rerr := customization_read_native_bounded(
+					skill_md,
+					CUSTOMIZATION_INSTRUCTION_MAX_BYTES,
+					nofollow = !any_sym,
+					allocator = context.temp_allocator,
+					cred_ids = cred_ids,
+					parent_checked = true,
+				)
+				if !exists || !is_reg || rerr != "" {
+					dir_cache^[real_s] = {md_ok = false}
+					continue
+				}
+				meta, body, fm_ok, _ := skill_parse_frontmatter(raw_md, context.temp_allocator)
+				if fm_ok {
+					if skill_name_ok(meta.name) {
+						fm_name = meta.name
+					}
+					desc = strings.trim_space(meta.description)
+					if desc == "" {
+						desc = native_skill_first_desc_line(body, context.temp_allocator)
+					}
+				} else {
+					desc = native_skill_first_desc_line(raw_md, context.temp_allocator)
+				}
+				dir_cache^[real_s] = {md_ok = true, fm_name = fm_name, desc = desc}
+			}
+		} else {
+			raw_md, exists, is_reg, rerr := customization_read_native_bounded(
+				skill_md,
+				CUSTOMIZATION_INSTRUCTION_MAX_BYTES,
+				nofollow = !any_sym,
+				allocator = context.temp_allocator,
+			)
+			if !exists || !is_reg || rerr != "" do continue
+			meta, body, fm_ok, _ := skill_parse_frontmatter(raw_md, context.temp_allocator)
+			if fm_ok {
+				if skill_name_ok(meta.name) {
+					fm_name = meta.name
+				}
+				desc = strings.trim_space(meta.description)
+				if desc == "" {
+					desc = native_skill_first_desc_line(body, context.temp_allocator)
+				}
+			} else {
+				desc = native_skill_first_desc_line(raw_md, context.temp_allocator)
+			}
+		}
 
 		seen^[key] = true
 
-		slug := ""
-		desc := ""
-		meta, body, fm_ok, _ := skill_parse_frontmatter(raw_md, context.temp_allocator)
-		if fm_ok {
-			if skill_name_ok(meta.name) {
-				slug = meta.name
-			}
-			desc = strings.trim_space(meta.description)
-			if desc == "" {
-				desc = native_skill_first_desc_line(body, context.temp_allocator)
-			}
-		} else {
-			desc = native_skill_first_desc_line(raw_md, context.temp_allocator)
-		}
+		slug := fm_name
 		if slug == "" {
 			low_nm := strings.to_lower(nm, context.temp_allocator)
 			slug = skill_name_ok(low_nm) ? low_nm : nm
 		}
 
-		// Scan bounded sibling assets (templates/, bin/, scripts/, etc.) safely.
+		// List bounded sibling assets (templates/, bin/, scripts/, etc.) safely without hashing;
+		// each real skill directory is walked at most once per inventory call.
 		asset_files := make([dynamic]string, 0, 4, allocator)
-		scan_dir := sdir
-		if is_sym {
-			real_s := strings.trim_right(fs_real(sdir), "/")
-			if real_s != "" && !customization_is_agy_profile_path(real_s) && !settings_credential_name(real_s) && !settings_credential(real_s) {
-				scan_dir = real_s
-			} else {
-				scan_dir = ""
-			}
-		}
+		scan_dir := is_sym ? real_s : sdir
 		if scan_dir != "" {
-			if scan, serr := skill_scan_assets(scan_dir, context.temp_allocator); serr == "" {
-				for af in scan.files {
-					append(&asset_files, strings.clone(af.rel_path, allocator))
+			if real_s != "" {
+				if entry, ok := &dir_cache^[real_s]; ok {
+					if !entry.assets_scanned {
+						entry.assets_scanned = true
+						if listed, lerr := skill_list_assets(scan_dir, context.temp_allocator, root_checked = true); lerr == "" {
+							entry.asset_files = listed[:]
+						}
+					}
+					for af in entry.asset_files {
+						append(&asset_files, strings.clone(af, allocator))
+					}
+				}
+			} else {
+				if listed, lerr := skill_list_assets(scan_dir, context.temp_allocator); lerr == "" {
+					for af in listed {
+						append(&asset_files, strings.clone(af, allocator))
+					}
 				}
 			}
 		}
@@ -200,6 +297,7 @@ native_skill_scan_dir :: proc(
 			read_only            = read_only,
 			file_count           = len(asset_files),
 			asset_files          = asset_files,
+			real_path            = real_s != "" ? strings.clone(real_s, allocator) : "",
 		})
 	}
 }
@@ -225,7 +323,7 @@ customization_dedup_native_skills :: proc(
 	}
 
 	for ns in raw {
-		rp := strings.trim_right(fs_real(ns.source_path), "/")
+		rp := ns.real_path != "" ? ns.real_path : strings.trim_right(fs_real(ns.source_path), "/")
 		if rp == "" do rp = ns.source_path
 		if idx, found := real_to_idx[rp]; found {
 			ex := &out[idx]
@@ -268,57 +366,60 @@ customization_dedup_native_skills :: proc(
 customization_discover_native_skills_raw :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
 	raw := make([dynamic]Native_Skill_Item, 0, 16, allocator)
 	seen := make(map[string]bool, 32, context.temp_allocator)
+	dir_cache := make(map[string]Native_Skill_Dir_Cache, 32, context.temp_allocator)
+	safe_roots := make(map[string]bool, 16, context.temp_allocator)
+	cred_ids := credential_ids()
 	home := customization_home_dir(context.temp_allocator)
 
 	// 1. pi: <pi_agent_dir>/skills/<slug>/SKILL.md + ~/.agents/skills/<slug>/SKILL.md (shared with codex)
 	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
 	if pdir != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
 	}
 	if home != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
 	}
 
 	// 2. claude: per-account <claude_dir>/skills/<slug>/SKILL.md
 	if customization_home_override != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.claude/skills", home), "claude", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/.claude/skills", home), "claude", false, "default", false, allocator)
 	} else {
 		for acc in claude_accounts(.Claude) {
 			if acc.dir == "" do continue
 			label := acc.label != "" ? acc.label : "default"
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "claude", false, label, false, allocator)
+			native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "claude", false, label, false, allocator)
 		}
 	}
 
 	// 3. codex: per-account <codex_dir>/skills/<slug>/SKILL.md (shared ~/.agents/skills already scanned above with also_codex=true)
 	if customization_home_override != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.codex/skills", home), "codex", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/.codex/skills", home), "codex", false, "default", false, allocator)
 	} else {
 		for acc in claude_accounts(.Codex) {
 			if acc.dir == "" do continue
 			label := acc.label != "" ? acc.label : "default"
-			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "codex", false, label, false, allocator)
+			native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "codex", false, label, false, allocator)
 		}
 	}
 
 	// 4. agy: ~/.gemini/antigravity/skills/<slug>/SKILL.md
 	// NEVER reads <data_dir>/antigravity/profiles/!
 	if home != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
 	}
 
 	// 5. copilot: read-only discovery of $COPILOT_HOME/skills/<slug>/SKILL.md and
 	//    registered projects' .github/skills & .copilot/skills (NEVER writes to ~/.copilot/).
 	cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
 	if cdir != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
+		native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
 	}
 	for p in state.projects {
 		if p.machine != 0 || p.cwd == "" || show_slow_path(p.cwd) do continue
 		pr := strings.trim_right(p.cwd, "/")
 		plabel := p.name != "" ? p.name : filepath.base(pr)
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.github/skills", pr), "copilot", false, plabel, true, allocator)
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.copilot/skills", pr), "copilot", false, plabel, true, allocator)
+		native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/.github/skills", pr), "copilot", false, plabel, true, allocator)
+		native_skill_scan_dir(&raw, &seen, &dir_cache, &safe_roots, cred_ids, fmt.tprintf("%s/.copilot/skills", pr), "copilot", false, plabel, true, allocator)
 	}
 
 	return raw

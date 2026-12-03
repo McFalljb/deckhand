@@ -45,6 +45,7 @@ TIMING = [
     "editor_perf_50k",
     "syntax_large_parse",
     "buffer_large_file",
+    "skills_inventory_multi_root_perf",
 ]
 # Slow tests that get a process of their own (their file's other tests run in another)
 ALONE = ["layout_no_overlap_1", "layout_no_overlap_2", "layout_no_overlap_3", "layout_no_overlap_4"]

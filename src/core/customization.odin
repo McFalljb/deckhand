@@ -465,15 +465,19 @@ customization_read_native_bounded :: proc(
 	max_bytes: int,
 	nofollow: bool,
 	allocator := context.temp_allocator,
+	cred_ids: []Cred_Id = nil,
+	parent_checked := false,
 ) -> (text: string, exists: bool, is_regular: bool, err: string) {
 	if path == "" || !strings.has_prefix(path, "/") || strings.index_byte(path, 0) >= 0 || customization_path_has_dotdot(path) {
 		return "", false, false, "invalid path"
 	}
-	if customization_is_agy_profile_path(path) {
-		return "", false, false, "antigravity profile paths are refused"
-	}
-	if settings_credential_name(path) || settings_credential(path) {
-		return "", false, false, "credential path refused"
+	if !parent_checked {
+		if customization_is_agy_profile_path(path) {
+			return "", false, false, "antigravity profile paths are refused"
+		}
+		if settings_credential(path, cred_ids) {
+			return "", false, false, "credential path refused"
+		}
 	}
 
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
@@ -495,11 +499,28 @@ customization_read_native_bounded :: proc(
 	if !posix.S_ISREG(st.st_mode) {
 		return "", true, false, "path is not a regular file"
 	}
-	if credential_fd(fd, u64(st.st_dev), u64(st.st_ino)) {
-		return "", true, true, "credential path refused"
-	}
-	if rp := fd_real_path(fd); rp != "" && customization_is_agy_profile_path(rp) {
-		return "", true, true, "antigravity profile paths are refused"
+	if parent_checked {
+		if credential_inode(u64(st.st_dev), u64(st.st_ino), cred_ids) {
+			return "", true, true, "credential path refused"
+		}
+		if rp := fd_real_path(fd); rp != "" {
+			if customization_is_agy_profile_path(rp) {
+				return "", true, true, "antigravity profile paths are refused"
+			}
+			// If SKILL.md was a symlink to another file or directory, run the full credential path check.
+			if !strings.equal_fold(filepath.base(rp), "SKILL.md") || strings.trim_right(filepath.dir(rp), "/") != strings.trim_right(fs_real(filepath.dir(path)), "/") {
+				if settings_credential(rp, cred_ids) {
+					return "", true, true, "credential path refused"
+				}
+			}
+		}
+	} else {
+		if credential_fd(fd, u64(st.st_dev), u64(st.st_ino), cred_ids) {
+			return "", true, true, "credential path refused"
+		}
+		if rp := fd_real_path(fd); rp != "" && customization_is_agy_profile_path(rp) {
+			return "", true, true, "antigravity profile paths are refused"
+		}
 	}
 	if st.st_size < 0 || i64(st.st_size) > i64(max_bytes) {
 		return "", true, true, fmt.tprintf("file exceeds %d-byte limit", max_bytes)

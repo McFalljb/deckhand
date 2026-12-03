@@ -8,6 +8,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 import jg "../jsonguard"
 
 @(private = "file")
@@ -637,4 +638,149 @@ skills_inventory_emits_scope_models_invalid_and_also_codex :: proc(t: ^testing.T
 	}
 	testing.expect(t, saw_agents, "shared-agents-sk present in native_skills")
 	testing.expect(t, saw_pi, "pi-only-native present in native_skills")
+}
+
+@(test)
+skills_inventory_native_dedup_byte_identical_no_hash :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+
+	env := ir_env_begin(t, "inv-dedup")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/home", env.root)
+	os.make_directory_all(fake_home)
+	old_home := customization_home_override
+	customization_home_override = fake_home
+	defer customization_home_override = old_home
+
+	// 1. Multi-file native skill in ~/.agents/skills/multi-tool
+	ag_dir := fmt.tprintf("%s/.agents/skills/multi-tool", fake_home)
+	os.make_directory_all(fmt.tprintf("%s/scripts", ag_dir))
+	os.make_directory_all(fmt.tprintf("%s/templates", ag_dir))
+	os.make_directory_all(fmt.tprintf("%s/references", ag_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ag_dir), transmute([]u8)string("---\nname: multi-tool\ndescription: Multi-file native skill\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/scripts/run.sh", ag_dir), transmute([]u8)string("#!/bin/sh\necho ok\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/templates/prompt.md", ag_dir), transmute([]u8)string("Template content\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/references/notes.txt", ag_dir), transmute([]u8)string("Reference notes\n"))
+
+	// Symlink in ~/.pi/agent/skills/multi-tool and ~/.claude/skills/multi-tool -> ~/.agents/skills/multi-tool
+	pi_root := fmt.tprintf("%s/.pi/agent/skills", fake_home)
+	cl_root := fmt.tprintf("%s/.claude/skills", fake_home)
+	os.make_directory_all(pi_root)
+	os.make_directory_all(cl_root)
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(ag_dir, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/multi-tool", pi_root), context.temp_allocator),
+	) == .OK, "pi symlink created")
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(ag_dir, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/multi-tool", cl_root), context.temp_allocator),
+	) == .OK, "claude symlink created")
+
+	// 2. Native skill with a credential asset file (must be refused identically to skill_scan_assets)
+	cred_dir := fmt.tprintf("%s/bad-cred-sk", pi_root)
+	os.make_directory_all(cred_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", cred_dir), transmute([]u8)string("---\nname: bad-cred-sk\ndescription: Has secret\n---\nBody\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.env", cred_dir), transmute([]u8)string("API_KEY=nope\n"))
+
+	// 3. Native skill with a symlink asset inside (must be refused identically to skill_scan_assets)
+	sym_dir := fmt.tprintf("%s/bad-sym-sk", pi_root)
+	os.make_directory_all(fmt.tprintf("%s/scripts", sym_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", sym_dir), transmute([]u8)string("---\nname: bad-sym-sk\ndescription: Has symlink asset\n---\nBody\n"))
+	_ = posix.symlink(
+		strings.clone_to_cstring(fmt.tprintf("%s/scripts/run.sh", ag_dir), context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/scripts/link.sh", sym_dir), context.temp_allocator),
+	)
+
+	skills_snapshot_reset_for_test()
+	hashes_before := sync.atomic_load(&skill_asset_hash_count)
+	walks_before := sync.atomic_load(&skill_asset_walk_count)
+	ui := Caller{kind = .UI}
+	r, _ := skills_inventory_apply(Skills_Inventory{}, ui)
+	hashes_delta := sync.atomic_load(&skill_asset_hash_count) - hashes_before
+	walks_delta := sync.atomic_load(&skill_asset_walk_count) - walks_before
+	testing.expectf(t, r.ok, "skills_inventory failed: %s", r.error)
+
+	// Byte-identical JSON captured from unmodified code before this optimization.
+	expected_json := `{"deckhand_skills":[],"native_skills":[{"name":"bad-cred-sk","description":"Has secret","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-cred-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"bad-sym-sk","description":"Has symlink asset","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-sym-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"multi-tool","description":"Multi-file native skill","harness":"pi","also_codex":true,"account":"default","source_path":"<HOME>/.agents/skills/multi-tool","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":3,"asset_files":["references/notes.txt","scripts/run.sh","templates/prompt.md"],"linked_paths":["<HOME>/.pi/agent/skills/multi-tool","<HOME>/.claude/skills/multi-tool"],"already_in_deckhand":false}]}`
+	norm, _ := strings.replace_all(r.data, fake_home, "<HOME>", context.temp_allocator)
+	testing.expect_value(t, norm, expected_json)
+
+	// Native inventory must never invoke asset hashing and must walk each real skill directory once
+	// (3 unique real skill dirs: bad-cred-sk, bad-sym-sk, multi-tool; multi-tool reached via 3 roots).
+	testing.expect_value(t, hashes_delta, 0)
+	testing.expect_value(t, walks_delta, 3)
+
+	// Verify skill_scan_assets still hashes when called for trust/adopt decisions.
+	scan, serr := skill_scan_assets(ag_dir, context.temp_allocator)
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, len(scan.files), 3)
+	testing.expect(t, scan.manifest_sha256 != "", "skill_scan_assets still computes manifest_sha256")
+	testing.expect(t, sync.atomic_load(&skill_asset_hash_count) > hashes_before, "skill_scan_assets invokes hashing")
+}
+
+@(test)
+skills_inventory_multi_root_perf :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+
+	env := ir_env_begin(t, "inv-perf")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/home", env.root)
+	ag_root := fmt.tprintf("%s/.agents/skills", fake_home)
+	pi_root := fmt.tprintf("%s/.pi/agent/skills", fake_home)
+	cl_root := fmt.tprintf("%s/.claude/skills", fake_home)
+	os.make_directory_all(ag_root)
+	os.make_directory_all(pi_root)
+	os.make_directory_all(cl_root)
+
+	old_home := customization_home_override
+	customization_home_override = fake_home
+	defer customization_home_override = old_home
+
+	// 40 multi-file skills in ~/.agents/skills, symlinked from ~/.pi/agent/skills and ~/.claude/skills (120 raw entries).
+	payload := strings.repeat("0123456789abcdef\n", 512, context.temp_allocator) // ~8.7 KB per asset
+	for i in 0 ..< 40 {
+		slug := fmt.tprintf("skill-%02d", i)
+		sdir := fmt.tprintf("%s/%s", ag_root, slug)
+		os.make_directory_all(fmt.tprintf("%s/scripts", sdir))
+		os.make_directory_all(fmt.tprintf("%s/templates", sdir))
+		os.make_directory_all(fmt.tprintf("%s/references", sdir))
+		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", sdir), transmute([]u8)fmt.tprintf("---\nname: %s\ndescription: Skill %02d description\n---\nBody for %s\n", slug, i, slug))
+		_ = os.write_entire_file(fmt.tprintf("%s/scripts/run.sh", sdir), transmute([]u8)payload)
+		_ = os.write_entire_file(fmt.tprintf("%s/templates/a.md", sdir), transmute([]u8)payload)
+		_ = os.write_entire_file(fmt.tprintf("%s/templates/b.md", sdir), transmute([]u8)payload)
+		_ = os.write_entire_file(fmt.tprintf("%s/references/spec.md", sdir), transmute([]u8)payload)
+		_ = posix.symlink(
+			strings.clone_to_cstring(sdir, context.temp_allocator),
+			strings.clone_to_cstring(fmt.tprintf("%s/%s", pi_root, slug), context.temp_allocator),
+		)
+		_ = posix.symlink(
+			strings.clone_to_cstring(sdir, context.temp_allocator),
+			strings.clone_to_cstring(fmt.tprintf("%s/%s", cl_root, slug), context.temp_allocator),
+		)
+	}
+
+	skills_snapshot_reset_for_test()
+	ui := Caller{kind = .UI}
+	best_cpu := time.Duration(1 << 62)
+	for _ in 0 ..< 5 {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		hashes_before := sync.atomic_load(&skill_asset_hash_count)
+		walks_before := sync.atomic_load(&skill_asset_walk_count)
+		t_cpu := thread_cpu_now()
+		r, _ := skills_inventory_apply(Skills_Inventory{}, ui)
+		d_cpu := thread_cpu_since(t_cpu)
+		testing.expectf(t, r.ok && len(r.data) > 0, "skills_inventory failed: %s", r.error)
+		testing.expect_value(t, sync.atomic_load(&skill_asset_hash_count) - hashes_before, 0)
+		testing.expect_value(t, sync.atomic_load(&skill_asset_walk_count) - walks_before, 40)
+		best_cpu = min(best_cpu, d_cpu)
+	}
+	on_ci := os.get_env("CI", context.temp_allocator) != ""
+	limit := on_ci ? 100 * time.Millisecond : 60 * time.Millisecond
+	perf_expect(t, "skills_inventory_multi_root_perf: 40 multi-file skills across 3 roots, best of 5", best_cpu, limit)
 }

@@ -334,7 +334,13 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 			if si > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, sp)
 		}
-		strings.write_string(&b, `],"path":`); json_quote(&b, rec.abs_path)
+		strings.write_string(&b, `],"scope_models":[`)
+		for sm, si in rec.meta.scope.models {
+			if si > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, sm)
+		}
+		fmt.sbprintf(&b, `],"scope_invalid":%s,"path":`, rec.meta.scope.invalid ? "true" : "false")
+		json_quote(&b, rec.abs_path)
 		fmt.sbprintf(&b, `,"assets":{{"file_count":%d,"total_bytes":%d,"has_assets":%s,"trusted":%s,"dirty":%s}},"shadowed_by":[`,
 			ast.file_count,
 			ast.total_bytes,
@@ -385,6 +391,7 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		strings.write_string(&b, `{"name":`); json_quote(&b, ns.name)
 		strings.write_string(&b, `,"description":`); json_quote(&b, ns.description)
 		strings.write_string(&b, `,"harness":`); json_quote(&b, ns.harness)
+		fmt.sbprintf(&b, `,"also_codex":%s`, ns.also_codex ? "true" : "false")
 		strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
 		strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
 		fmt.sbprintf(&b, `,"is_symlink":%s,"has_symlink_ancestor":%s,"can_archive":%s,"file_count":%d,"asset_files":[`,

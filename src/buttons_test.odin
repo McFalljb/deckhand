@@ -1292,3 +1292,88 @@ harness_command_breaks_long_paths :: proc(t: ^testing.T) {
 	long := strings.repeat("x", 200, context.temp_allocator)
 	testing.expect_value(t, strings.count(break_long_words(long, room, .Mono), "\n") > 0, true)
 }
+
+// Phase 3a review regressions:
+// - atlas_inst_edit_target never truncates an externally-created AGENTS.md when UI cache is stale.
+// - atlas_skills_refresh parses scope_models, scope_invalid, and also_codex, and atlas_skill_toggle_harness updates scope.
+// - Adoption_Restore_Remove opens inline confirmation instead of deleting on 1 click.
+@(test)
+atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
+	context.allocator = bt_reset()
+	if !testing.expect(t, bt_ui(), "fonts") do return
+
+	dir := fmt.aprintf("%s/pd-atlas-is-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes_root := fmt.aprintf("%s/notes", dir)
+	inst_dir := fmt.aprintf("%s/instructions", notes_root)
+	sk_dir := fmt.aprintf("%s/skills/demo-sk", notes_root)
+	_ = os.make_directory_all(inst_dir)
+	_ = os.make_directory_all(sk_dir)
+
+	old_home := core.home_root
+	old_notes := state.settings.home_dir
+	core.home_root = dir
+	state.settings.home_dir = notes_root
+	defer {
+		atlas_file_close_all()
+		atlas_adopt_confirm_clear()
+		atlas_inst_adopt_clear()
+		atlas_skill_adopt_clear()
+		state.home_open = false
+		atlas_page.tab = .Chat
+		core.home_root = old_home
+		state.settings.home_dir = old_notes
+		os.remove_all(dir)
+	}
+
+	// 1. Externally-created AGENTS.md must NOT be truncated when stale global_exists is false.
+	agents_md := fmt.aprintf("%s/AGENTS.md", inst_dir)
+	orig_content := "# External Global Instructions\nKeep tests green.\n"
+	_ = os.write_entire_file(agents_md, transmute([]u8)orig_content)
+	atlas_page.instructions.global_exists = false
+	atlas_page.instructions.global_path = ""
+
+	atlas_inst_edit_target("global", "", "AGENTS.md", false)
+	got_bytes, rerr := os.read_entire_file(agents_md, context.temp_allocator)
+	testing.expect(t, rerr == nil, "AGENTS.md readable after edit click")
+	testing.expect_value(t, string(got_bytes), orig_content)
+	testing.expect(t, atlas_active_file() != nil, "AGENTS.md opened in Atlas_File_Tab")
+	atlas_file_close_all()
+
+	// 2. atlas_skills_refresh parses scope_models, and atlas_skill_toggle_harness toggles harnesses.
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/SKILL.md", sk_dir),
+		transmute([]u8)string("---\nname: demo-sk\ndescription: Demo skill\nversion: 1\ncreated_by: user\nstatus: active\nscope_models: qwen\n---\nBody\n"),
+	)
+	atlas_skills_refresh()
+	testing.expect_value(t, len(atlas_page.skills), 1)
+	testing.expect_value(t, atlas_page.skills[0].name, "demo-sk")
+	testing.expect_value(t, atlas_page.skills[0].scope_models, "qwen")
+	testing.expect(t, !atlas_page.skills[0].scope_invalid, "valid scope_invalid is false")
+
+	atlas_skill_toggle_harness(atlas_page.skills[0], 1) // All -> pi
+	testing.expect_value(t, atlas_page.skills[0].scope_harnesses, "pi")
+	atlas_skill_toggle_harness(atlas_page.skills[0], 2) // pi -> pi, claude
+	testing.expect_value(t, atlas_page.skills[0].scope_harnesses, "pi, claude")
+	atlas_skill_toggle_harness(atlas_page.skills[0], 0) // -> All
+	testing.expect_value(t, atlas_page.skills[0].scope_harnesses, "")
+
+	// 3. Adoption_Restore_Remove opens inline confirmation banner instead of deleting immediately.
+	aa := atlas_adopt_reset_arena()
+	append(&atlas_page.adoptions, Atlas_Adoption_Row{
+		id          = strings.clone("adopt-test-1", aa),
+		kind        = strings.clone("instruction", aa),
+		harness     = strings.clone("pi", aa),
+		account     = strings.clone("default", aa),
+		source_path = strings.clone("/tmp/fake-native/AGENTS.md", aa),
+		dest_path   = strings.clone(agents_md, aa),
+		archived    = true,
+		restored    = false,
+	})
+	atlas_page_click({what = .Adoption_Restore_Remove, idx = 0})
+	testing.expect(t, atlas_page.adopt_confirm.active, "Restore & remove opens inline confirmation")
+	testing.expect(t, atlas_page.adopt_confirm.remove_deckhand_copy, "remove_deckhand_copy flag set")
+	testing.expect(t, !atlas_page.adopt_confirm.force_overwrite, "force_overwrite initially false")
+	testing.expect(t, os.exists(agents_md), "AGENTS.md NOT deleted before user confirms")
+	atlas_page_click({what = .Adoption_Restore_Cancel})
+	testing.expect(t, !atlas_page.adopt_confirm.active, "Cancel closes confirmation banner")
+}

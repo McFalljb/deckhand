@@ -565,3 +565,75 @@ test_phase2b_review_findings_regressions :: proc(t: ^testing.T) {
 	testing.expect_value(t, st1.st_mtim.tv_sec, st2.st_mtim.tv_sec)
 	testing.expect_value(t, st1.st_mtim.tv_nsec, st2.st_mtim.tv_nsec)
 }
+
+@(test)
+skills_inventory_emits_scope_models_invalid_and_also_codex :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := ir_env_begin(t, "p3a-inv")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/home", env.root)
+	os.make_directory_all(fake_home)
+	old_home := customization_home_override
+	customization_home_override = fake_home
+	defer customization_home_override = old_home
+
+	// 1. Deckhand skill with scope_models
+	m_dir := fmt.tprintf("%s/skills/model-scoped", env.notes)
+	os.make_directory_all(m_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", m_dir), transmute([]u8)string("---\nname: model-scoped\ndescription: Qwen helper\nversion: 1\ncreated_by: user\nstatus: active\nscope_models: qwen\n---\nBody\n"))
+
+	// 2. Deckhand skill with invalid scope frontmatter
+	inv_dir := fmt.tprintf("%s/skills/bad-scope", env.notes)
+	os.make_directory_all(inv_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", inv_dir), transmute([]u8)string("---\nname: bad-scope\ndescription: Invalid scope\nversion: 1\ncreated_by: user\nstatus: active\nscope_harnesses: bogus_harness\n---\nBody\n"))
+
+	// 3. Native skills: ~/.agents/skills/* (also_codex=true) vs ~/.pi/agent/skills/* (also_codex=false)
+	ag_dir := fmt.tprintf("%s/.agents/skills/shared-agents-sk", fake_home)
+	os.make_directory_all(ag_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ag_dir), transmute([]u8)string("---\nname: shared-agents-sk\ndescription: Shared pi+codex\n---\nBody\n"))
+
+	pi_dir := fmt.tprintf("%s/.pi/agent/skills/pi-only-native", fake_home)
+	os.make_directory_all(pi_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", pi_dir), transmute([]u8)string("---\nname: pi-only-native\ndescription: Pi native\n---\nBody\n"))
+
+	skills_snapshot_reset_for_test()
+	ui := Caller{kind = .UI}
+	r, _ := skills_inventory_apply(Skills_Inventory{}, ui)
+	obj := p2b_parse_data(t, r)
+
+	saw_model, saw_invalid := false, false
+	for dv in obj["deckhand_skills"].(json.Array) {
+		o := dv.(json.Object)
+		nm := p2b_str(o, "name")
+		if nm == "model-scoped" {
+			saw_model = true
+			ms := o["scope_models"].(json.Array)
+			testing.expect_value(t, len(ms), 1)
+			testing.expect_value(t, string(ms[0].(json.String)), "qwen")
+			testing.expect(t, !p2b_bool(o, "scope_invalid"), "valid scope must emit scope_invalid=false")
+		}
+		if nm == "bad-scope" {
+			saw_invalid = true
+			testing.expect(t, p2b_bool(o, "scope_invalid"), "invalid scope must emit scope_invalid=true")
+		}
+	}
+	testing.expect(t, saw_model, "model-scoped skill present in inventory")
+	testing.expect(t, saw_invalid, "bad-scope skill present in inventory")
+
+	saw_agents, saw_pi := false, false
+	for nv in obj["native_skills"].(json.Array) {
+		o := nv.(json.Object)
+		nm := p2b_str(o, "name")
+		if nm == "shared-agents-sk" {
+			saw_agents = true
+			testing.expect(t, p2b_bool(o, "also_codex"), "~/.agents/skills/* must emit also_codex=true")
+		}
+		if nm == "pi-only-native" {
+			saw_pi = true
+			testing.expect(t, !p2b_bool(o, "also_codex"), "~/.pi/agent/skills/* must emit also_codex=false")
+		}
+	}
+	testing.expect(t, saw_agents, "shared-agents-sk present in native_skills")
+	testing.expect(t, saw_pi, "pi-only-native present in native_skills")
+}

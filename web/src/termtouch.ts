@@ -28,7 +28,7 @@ export interface TouchScrolling {
 
 export function installTouchScroll(el: HTMLElement, ops: TouchScrollOps): TouchScrolling {
   const s = new TouchScroll();
-  let id = -1; // the finger followed
+  let id: number | null = null; // the finger followed (null: none; iOS WebKit can assign negative Touch.identifier)
   let at = { x: 0, y: 0 };
   let frame = 0;
   let swallow = false; // this touch stopped a coast: its tap goes nowhere
@@ -53,7 +53,7 @@ export function installTouchScroll(el: HTMLElement, ops: TouchScrollOps): TouchS
     if (e.touches.length !== 1) {
       // a second finger (a pinch): not a scroll any more
       s.stop();
-      id = -1;
+      id = null;
       return;
     }
     const t = e.touches[0];
@@ -62,7 +62,7 @@ export function installTouchScroll(el: HTMLElement, ops: TouchScrollOps): TouchS
     swallow = s.start(t.clientX, t.clientY, performance.now());
   };
   const move = (e: TouchEvent) => {
-    const t = id < 0 || e.touches.length !== 1 ? null : find(e.changedTouches);
+    const t = id === null || e.touches.length !== 1 ? null : find(e.changedTouches);
     if (!t) return;
     at = { x: t.clientX, y: t.clientY };
     const r = s.move(t.clientX, t.clientY, performance.now(), ops.cellH());
@@ -71,8 +71,8 @@ export function installTouchScroll(el: HTMLElement, ops: TouchScrollOps): TouchS
     if (r.lines) ops.scroll(r.lines, at.x, at.y);
   };
   const end = (e: TouchEvent) => {
-    if (id < 0 || !find(e.changedTouches)) return;
-    id = -1;
+    if (id === null || !find(e.changedTouches)) return;
+    id = null;
     const scrolled = s.scrolling;
     if ((scrolled || swallow) && e.cancelable) e.preventDefault(); // no mouse events, no click
     swallow = false;
@@ -82,8 +82,8 @@ export function installTouchScroll(el: HTMLElement, ops: TouchScrollOps): TouchS
     }
   };
   const cancel = (e: TouchEvent) => {
-    if (id < 0 || !find(e.changedTouches)) return;
-    id = -1;
+    if (id === null || !find(e.changedTouches)) return;
+    id = null;
     swallow = false;
     s.stop();
   };
@@ -91,7 +91,7 @@ export function installTouchScroll(el: HTMLElement, ops: TouchScrollOps): TouchS
   const stop = () => {
     stopCoast();
     s.stop();
-    id = -1;
+    id = null;
     swallow = false;
   };
   const hidden = () => {

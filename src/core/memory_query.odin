@@ -1290,9 +1290,24 @@ mq_execute_locked :: proc(
 	}
 	strings.write_string(&out, `],"rows":[`)
 
-	row_count := 0
+	// Step SQLite first without running regex redaction inside the stepping loop so the 200 ms
+	// progress_handler deadline bounds pure SQLite execution rather than post-step redaction.
+	Raw_Cell_Kind :: enum {
+		Null,
+		Int,
+		Float,
+		Text,
+		Blob,
+	}
+	Raw_Cell :: struct {
+		kind: Raw_Cell_Kind,
+		i:    i64,
+		f:    f64,
+		s:    string,
+	}
+	raw_rows := make([dynamic][]Raw_Cell, 0, min(row_limit, 64), context.temp_allocator)
+	raw_est_bytes := strings.builder_len(out) + tail_reserve
 	truncated := false
-	row_buf := strings.builder_make(context.temp_allocator)
 
 	step_error :: proc(mem_db: ^sq.DB, rc: c.int, progress: ^Memory_Query_Progress, allocator: runtime.Allocator) -> (msg: string, healthy: bool) {
 		base_rc := int(rc) & 0xff
@@ -1324,30 +1339,64 @@ mq_execute_locked :: proc(
 			emsg, h := step_error(mem_db, rc, &progress, allocator)
 			return "", emsg, h
 		}
-		if row_count >= row_limit {
+		if len(raw_rows) >= row_limit || raw_est_bytes > max_out * 2 {
 			truncated = true
 			break
 		}
 
+		cells := make([]Raw_Cell, ncols, context.temp_allocator)
+		row_est := 4
+		for i in 0 ..< ncols {
+			switch sq.column_type(stmt, c.int(i)) {
+			case sq.NULL:
+				cells[i] = {kind = .Null}
+				row_est += 5
+			case sq.INTEGER:
+				cells[i] = {kind = .Int, i = sq.column_int64(stmt, c.int(i))}
+				row_est += 12
+			case sq.FLOAT:
+				cells[i] = {kind = .Float, f = sq.column_double(stmt, c.int(i))}
+				row_est += 16
+			case sq.TEXT:
+				s := sq.column_text(stmt, i)
+				cells[i] = {kind = .Text, s = s}
+				row_est += len(s) + 3
+			case sq.BLOB:
+				cells[i] = {kind = .Blob}
+				row_est += 9
+			case:
+				cells[i] = {kind = .Null}
+				row_est += 5
+			}
+		}
+		append(&raw_rows, cells)
+		raw_est_bytes += row_est
+	}
+
+	// SQLite execution finished; now redact, fence-neutralize, and serialize up to max_out bytes.
+	row_count := 0
+	row_buf := strings.builder_make(context.temp_allocator)
+	for cells in raw_rows {
+		if mq_is_cancelled(cancel_flag) {
+			return "", strings.clone("cancelled", allocator), true
+		}
 		strings.builder_reset(&row_buf)
 		if row_count > 0 do strings.write_byte(&row_buf, ',')
 		strings.write_byte(&row_buf, '[')
-		for i in 0 ..< ncols {
+		for cell, i in cells {
 			if i > 0 do strings.write_byte(&row_buf, ',')
-			switch sq.column_type(stmt, c.int(i)) {
-			case sq.NULL:
+			switch cell.kind {
+			case .Null:
 				strings.write_string(&row_buf, "null")
-			case sq.INTEGER:
-				strings.write_i64(&row_buf, sq.column_int64(stmt, c.int(i)))
-			case sq.FLOAT:
-				mq_write_float(&row_buf, sq.column_double(stmt, c.int(i)))
-			case sq.TEXT:
-				clean := mq_sanitize_text_cell(sq.column_text(stmt, i))
+			case .Int:
+				strings.write_i64(&row_buf, cell.i)
+			case .Float:
+				mq_write_float(&row_buf, cell.f)
+			case .Text:
+				clean := mq_sanitize_text_cell(cell.s)
 				json_quote(&row_buf, clean)
-			case sq.BLOB:
+			case .Blob:
 				strings.write_string(&row_buf, `"[blob]"`)
-			case:
-				strings.write_string(&row_buf, "null")
 			}
 		}
 		strings.write_byte(&row_buf, ']')

@@ -490,7 +490,6 @@ export async function createPiToolBridge(
 		const dropSocket = () => {
 			sockets.delete(sock);
 			authed.delete(sock);
-			if (authed.size === 0) settleWaiters(false);
 		};
 		sock.on("close", dropSocket);
 		sock.on("error", dropSocket);
@@ -548,7 +547,7 @@ export async function createPiToolBridge(
 		},
 		waitForRefresh(timeoutMs = 1500, signal?: AbortSignal) {
 			const target = toolsVersion;
-			if (maxListedVersion() >= target || authed.size === 0 || timeoutMs <= 0 || signal?.aborted) {
+			if (maxListedVersion() >= target || timeoutMs <= 0 || signal?.aborted) {
 				return Promise.resolve(maxListedVersion() >= target);
 			}
 			return new Promise<boolean>((resolve) => {

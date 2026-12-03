@@ -1001,7 +1001,10 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (agy.sessionId !== st.acpSessionId || plan.mode === "new") {
 			st.compactHighWater = undefined;
 			st.waitingForQuestion = false;
+		}
+		if (plan.mode === "new") {
 			st.bridgeRemountTried = false;
+			st.staleToolsWarned = false;
 		}
 		if (agy.sessionId !== st.acpSessionId) {
 			if (st.acpSessionId) ledger?.release(st.acpSessionId, st);
@@ -1341,9 +1344,11 @@ export function createAntigravity(o: AntigravityOptions) {
 			}
 			if (warnStaleTools) {
 				activeTurn.answer?.note(
-					st.bridgeRemountTried
-						? "⚠ Antigravity did not connect or list deckhand-pi tools even after session/resume; pi extension tools may require starting a new session"
-						: "⚠ Antigravity did not refresh deckhand-pi tools after tools/list_changed and does not advertise session/resume; newly activated pi tools may require starting a new session",
+					!st.bridge?.hasClient()
+						? "⚠ Antigravity did not connect to deckhand-pi MCP bridge; pi extension tools may require starting a new session"
+						: st.bridgeRemountTried
+							? "⚠ Antigravity did not list updated deckhand-pi tools even after session/resume; pi extension tools may require starting a new session"
+							: "⚠ Antigravity did not refresh deckhand-pi tools after tools/list_changed and does not advertise session/resume; newly activated pi tools may require starting a new session",
 				);
 			}
 			// what this prompt's updates said: agy's last refused action with nothing after it, and

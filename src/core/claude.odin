@@ -1074,7 +1074,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		if c.resume != "" {
 			if !harness_tab_id_ok(c.harness, c.resume) do return fail(fmt.tprintf("resume must be a %s session id", harness_short(c.harness))), false
 			// a conversation resumes in its own harness only (codex.odin: one id, one harness)
-			if harness_is_codex(c.harness) && claude_conversation_seen(find_project(s.project_id), c.resume) do return fail("that id is another harness's conversation"), false
+			if (harness_is_codex(c.harness) || c.harness == .Copilot) && claude_conversation_seen(find_project(s.project_id), c.resume) do return fail("that id is another harness's conversation"), false
 			if harness_is_claude(c.harness) do codex_claim_drop(find_project(s.project_id), c.resume)
 			if rec, _ := claude_record(c.resume); rec != nil && rec.harness != c.harness do return fail("that id is another harness's conversation"), false
 			if tid := claude_tab_of_session(c.resume); tid != 0 {
@@ -1251,7 +1251,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		ts, tab, ct := claude_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
 		was := ct.turn
-		if harness_is_codex(ct.harness) do claude_status_heard(tab.id) // its hooks run (claude_status.odin)
+		if harness_is_codex(ct.harness) || ct.harness == .Copilot do claude_status_heard(tab.id) // its hooks run (claude_status.odin)
 		defer if claude_status_turn(ts, tab, was, c.state, c.idle_prompt) do window_state_changed() // dots without OSC 7501 (claude_status.odin)
 		ended := claude_rows_turn(ct, c.state, c.question, c.idle_prompt) // the question and error dots (claude_rows.odin)
 		if claude_mode_report(tab.id, ct, c.permission_mode) do ended = true // Shift+Tab's switch, at the next prompt or turn's end (claude_mode.odin)

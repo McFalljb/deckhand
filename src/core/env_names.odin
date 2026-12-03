@@ -19,6 +19,7 @@ DESK_SET_ENV := [?]string {
 	"SOCKET", "TOKEN", "CONTROL_TOKEN", "SHOTS_DIR", // every tab kind's transport
 	"CLAUDE_TOKEN", "CLAUDE_TAB", "CLAUDE_ACCOUNT", "CLI", // Claude tabs
 	"CODEX_ACCOUNT", // Codex tabs (CODEX_ACCOUNT_SH)
+	"COPILOT_SESSION", // Copilot tabs (copilot_start -> copilot-session-start hook fallback)
 	"CLAUDE_READONLY", // no longer set (read-only chats are gone); still dropped, so a tab never inherits an old one
 	"STATUSLINE_USER", "STATUSLINE_DEPTH", // a Claude tab's status line (usage_claude.odin) and deckhand statusline's guard
 	"APP", // app tabs

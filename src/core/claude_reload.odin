@@ -549,6 +549,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 	#partial switch c in cmd {
 	case Claude_Restart_Changed:
 		if claude_kind_harness(c.harness) == .Agy do return fail("Antigravity tabs have no reload bar yet"), false
+		if c.harness == .Copilot do return fail("Copilot tabs do not support reload yet"), false
 		codex := harness_is_codex(c.harness)
 		if codex {
 			info = &state.reload.codex
@@ -608,6 +609,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 		strings.write_byte(&b, '}')
 		return {ok = true, data = strings.to_string(b)}, true
 	case Claude_Reload_Later:
+		if c.harness == .Copilot do return fail("Copilot tabs do not support reload yet"), false
 		info = claude_reload_info(c.harness)
 		if c.update && claude_kind_harness(c.harness) == .Claude do info.update_dismissed = true
 		else {
@@ -620,6 +622,7 @@ claude_reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r
 		}
 		return {ok = true}, true
 	case Claude_Reload_Watch:
+		if c.harness == .Copilot do return fail("Copilot tabs do not support reload yet"), false
 		info = claude_reload_info(c.harness)
 		if len(c.paths) > 0 || c.more > 0 {
 			// a new round: Details lists only what changed since nothing was pending
@@ -751,7 +754,7 @@ claude_reload_info :: proc(h: Harness) -> ^Claude_Reload_Info {
 	switch claude_kind_harness(h) {
 	case .Codex: return &state.reload.codex
 	case .Agy:   return &state.reload.agy
-	case .Claude, .Pi:
+	case .Claude, .Pi, .Copilot:
 	}
 	return &state.reload.claude
 }
@@ -1072,7 +1075,7 @@ claude_reload_poll :: proc(h: Harness) {
 			if keys_changed(&s) do pending_add(w, s.path, s.scope, now)
 		}
 	}
-	if h == .Codex || h == .Agy do return // Codex and Antigravity: no version bar
+	if h != .Claude do return // only Claude has a version bar
 	// claude's version on disk: found again now and then (PATH may change), looked at each poll
 	if w.last_find == {} || time.tick_since(w.last_find) > CLAUDE_FIND_EVERY || hook_env(.Claude_Bin) != "" {
 		w.last_find = now

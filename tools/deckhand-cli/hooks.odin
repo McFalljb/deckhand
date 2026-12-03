@@ -680,6 +680,7 @@ run_hook :: proc(c: ^Ctx, event: string) {
 	case "copilot-session-start":
 		sid := cut_field(input, "session_id", 64)
 		if sid == "" do sid = cut_field(input, "sessionId", 64)
+		if sid == "" && c.getenv != nil do sid = strings.trim_space(c.getenv("DECKHAND_COPILOT_SESSION"))
 		if !codex_uuid(sid) {
 			hook_fail(c, event, "no Copilot session_id on stdin")
 			return

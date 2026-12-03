@@ -437,7 +437,7 @@ export function sessionItems(app: App, s: OpenSession): MenuItem[] {
   if (!s.machine) {
     items.push({ label: pin >= 0 ? "Unpin" : "Pin", run: () => app.run({ type: "set_pinned", pi_session_id: s.pi_session_id, pinned: pin < 0 }) });
     items.push({ label: "New shell tab here", run: () => app.run({ type: "new_shell_tab", session: s.id }) });
-    items.push(...tabItems(app, s.machine, { session: s.id }, "New Claude tab here", "New Codex tab here"));
+    items.push(...tabItems(app, s.machine, { session: s.id }, "New Claude tab here", "New Codex tab here", "New Copilot tab here"));
     items.push({ sep: true });
     if (s.agent === "claude") items.push(renameItem(app, s.pi_session_id, store.webTitle(s.id)?.title ?? s.title));
     items.push(...infoItems(app, s.project_id, s.pi_session_id));
@@ -628,7 +628,7 @@ function sessionRowItems(app: App, r: WebSessionRow, projectId: number, open?: O
   const items: MenuItem[] = [
     { label: r.pin >= 0 ? "Unpin" : "Pin", run: () => app.run({ type: "set_pinned", pi_session_id: r.id, pinned: r.pin < 0 }) },
   ];
-  if (open) items.push(...tabItems(app, open.machine, { session: open.id }, "New Claude tab here", "New Codex tab here"));
+  if (open) items.push(...tabItems(app, open.machine, { session: open.id }, "New Claude tab here", "New Codex tab here", "New Copilot tab here"));
   items.push({ sep: true });
   if (r.claude) items.push(renameItem(app, r.id, r.label));
   items.push(...infoItems(app, projectId, r.id));

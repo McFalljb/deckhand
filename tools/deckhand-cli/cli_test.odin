@@ -1052,6 +1052,21 @@ hook_copilot :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(f.sent[1], `"harness":"copilot"`), f.sent[1])
 		testing.expect(t, strings.contains(strings.to_string(c.out), `"additionalContext":"Remember this."`), strings.to_string(c.out))
 	}
+	// 2b. copilot-session-start falls back to DECKHAND_COPILOT_SESSION when stdin omits session_id/sessionId
+	{
+		f: Fake
+		f.replies["claude.session"] = `{"ok":true,"data":{}}`
+		env := make(map[string]string)
+		env["DECKHAND_SOCKET"] = "/nonexistent.sock"
+		env["DECKHAND_CLAUDE_TOKEN"] = "t"
+		env["DECKHAND_COPILOT_SESSION"] = sid
+		defer delete(env)
+		c := test_ctx(&f, stdin = `{"cwd":"/w/p"}`, env = env)
+		testing.expect_value(t, run(&c, {"hook", "copilot-session-start"}), 0)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], fmt.aprintf(`{{"type":"claude.session","session_id":"%s","cwd":"/w/p"}}`, sid))
+		testing.expect_value(t, strings.to_string(c.out), "{}")
+	}
 	// 3. copilot-prompt-submit -> sends state="submitted" (NOT "working") + title
 	{
 		f: Fake

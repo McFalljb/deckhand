@@ -38,7 +38,7 @@ KNOWN = {
     "COPILOT_HOME",  # Copilot CLI's own (the user's env, as tabs get it): its folder, which the credential guard refuses (copilot.odin)
     "NVM_DIR", "FNM_DIR",  # nvm's and fnm's folders as tabs get them: harness binaries looked for there by stat (harness.odin)
     "CFFIXED_USER_HOME",  # browser.odin: only a test-mode check that the scene set it
-    "DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_MOD_TOKEN", "DECKHAND_CLAUDE_TOKEN", "DECKHAND_SHOTS_DIR", "DECKHAND_AGY_ACP",  # the CLIs' transport & agy ACP double-injection guard
+    "DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_MOD_TOKEN", "DECKHAND_CLAUDE_TOKEN", "DECKHAND_SHOTS_DIR", "DECKHAND_AGY_ACP", "DECKHAND_COPILOT_SESSION",  # the CLIs' transport & harness hook guards
     "DECKHAND_GUI_LAUNCH", "DECKHAND_CEF_SHARED_TEXTURE",  # the user's workarounds
     "_DECKHAND_RESPONSIBLE",  # the holder's own TCC re-exec marker (src/holder/sys_darwin.odin; check-release-build.sh)
     "DECKHAND_STATUSLINE_DEPTH",  # deckhand statusline's own guard against running itself again (statusline.odin)

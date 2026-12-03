@@ -10,9 +10,9 @@ package core
 //     non-mutating `--plugin-dir` hooks even in untrusted folders. Older versions are refused
 //     with a clear update hint (no plain fallback).
 //   - Non-mutating per-run integration: `--plugin-dir <bundled integrations/copilot>`,
-//     `--additional-mcp-config` for `deckhand-cli mcp` (never putting `DECKHAND_CLAUDE_TOKEN`
-//     in argv; the stdio MCP child inherits tab env), and `--session-id <uuid>` (minted by
-//     Deckhand if empty, validated by `copilot_id_ok`). Zero writes to `~/.copilot/`.
+//     `--additional-mcp-config` for `deckhand-cli mcp` (using `${VAR}` env expansion so zero
+//     secret values ever appear in argv), and `--session-id <uuid>` (minted by Deckhand if
+//     empty, validated by `copilot_id_ok`). Zero writes to `~/.copilot/`.
 //   - Safe readiness gate: `claude_wait_of` returns `.Starting` until hooks report
 //     `claude.session` (never auto-sending Enter into trust/login dialogs).
 //   - Fail-closed credential allowlist (`copilot_credential` + `copilot_credential_files`):
@@ -133,9 +133,11 @@ COPILOT_FLAGS_REFUSED := [?][2]string {
 // Why these flags cannot go to a Copilot tab ("" = they can).
 copilot_args_check :: proc(args: []string) -> string {
 	if len(args) > CLAUDE_ARGS_MAX do return fmt.tprintf("at most %d extra flags", CLAUDE_ARGS_MAX)
+	for a in args {
+		if a == "" || len(a) > 1024 || strings.contains_any(a, "\x00\r\n") do return "an extra flag is empty, too long or has a line break"
+	}
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
-		if a == "" || len(a) > 1024 || strings.contains_any(a, "\x00\r\n") do return "an extra flag is empty, too long or has a line break"
 		if !strings.has_prefix(a, "-") do return fmt.tprintf("%q is not a flag (copilot would take a word for a subcommand or a prompt)", a)
 		name, _, val := strings.partition(a, "=")
 		has_val := strings.contains(a, "=")
@@ -163,13 +165,14 @@ copilot_args_check :: proc(args: []string) -> string {
 // The user's default flags before the tab's own (Settings' Default flags; temp; never saved).
 copilot_with_defaults :: proc(args: []string) -> []string {return harness_with_defaults(.Copilot, args)}
 
-// Inline JSON for --additional-mcp-config (temp): Deckhand's stdio MCP server only.
-// Never puts DECKHAND_CLAUDE_TOKEN or any secret in argv; the stdio server inherits tab env.
+// Inline JSON for --additional-mcp-config (temp): Deckhand's local stdio MCP server.
+// Copilot CLI local stdio MCP servers only inherit PATH and minimal platform vars, so Deckhand's
+// transport vars are passed via `${VAR}` env expansion — zero secret values ever appear in argv.
 copilot_mcp_config :: proc(cli: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"mcpServers":{"deckhand":{"command":`)
+	strings.write_string(&b, `{"mcpServers":{"deckhand":{"type":"local","command":`)
 	json_quote(&b, cli)
-	strings.write_string(&b, `,"args":["mcp"]}}}`)
+	strings.write_string(&b, `,"args":["mcp"],"tools":["*"],"env":{"DECKHAND_SOCKET":"${DECKHAND_SOCKET}","DECKHAND_CLAUDE_TOKEN":"${DECKHAND_CLAUDE_TOKEN}","DECKHAND_CLAUDE_TAB":"${DECKHAND_CLAUDE_TAB}","DECKHAND_SHOTS_DIR":"${DECKHAND_SHOTS_DIR}"}}}}`)
 	return strings.to_string(b)
 }
 
@@ -193,7 +196,9 @@ copilot_args :: proc(cli, plugin, session_id: string, user: []string = nil) -> (
 // ---- version ----
 
 // Static version probe from copilot's install layout (Homebrew Caskroom/Cellar, or npm
-// package.json); never executes the binary. "" = unknown.
+// package.json); never executes the binary. Unknown static install layouts (e.g.
+// ~/.local/bin/copilot) return "" and are intentionally allowed through so we never execute the
+// binary just to probe its version.
 copilot_version_of :: proc(bin: string) -> string {
 	if bin == "" do return ""
 	bin := volta_target(.Copilot, bin)
@@ -257,27 +262,36 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 		return false, why
 	}
 	if defaults do user = copilot_with_defaults(user)
-	// Mint a UUID if the tab has no session id yet (exact resume via --session-id <uuid>)
+	// Mint a UUID if the tab has no session id yet (exact resume via --session-id <uuid>).
+	// Keep it local until copilot_args and term_start succeed so failures never mutate ct.session_id.
 	sid := ct.session_id
+	minted := false
 	if sid == "" {
 		sid = new_uuid()
-		ct.session_id = sid
-		if s != nil && s.agent == .Claude && len(s.tabs) > 0 && s.tabs[0].id == tab_id && s.pi_session_id == "" {
-			s.pi_session_id = strings.clone(sid)
-		}
+		minted = true
 	}
 	args, awhy := copilot_args(cli, plugin, sid, user)
 	if awhy != "" {
+		if minted do delete(sid)
 		why = fmt.tprintf("Copilot can't start: %s.", awhy)
 		term_note(t, why)
 		return false, why
 	}
 	argv := shell_script_argv(login_shell(), copilot_tab_cmd(bin), "copilot")
 	append(&argv, ..args)
-	env := pi_extra_env(socket_claude_env(tab_id, cli))
-	if !term_start(t, argv[:], cwd, env_with_legacy(env), {kind = .Copilot}) {
+	env := make([dynamic]string, context.temp_allocator)
+	append(&env, ..pi_extra_env(socket_claude_env(tab_id, cli)))
+	append(&env, fmt.tprintf("DECKHAND_COPILOT_SESSION=%s", sid))
+	if !term_start(t, argv[:], cwd, env_with_legacy(env[:]), {kind = .Copilot}) {
+		if minted do delete(sid)
 		socket_forget_tab(tab_id)
 		return false, ""
+	}
+	if minted {
+		ct.session_id = sid
+	}
+	if s != nil && s.agent == .Claude && s.pi_session_id == "" && (len(s.tabs) == 0 || s.tabs[0].id == tab_id) {
+		s.pi_session_id = strings.clone(sid)
 	}
 	claude_run_started(tab_id, t, ct)
 	return true, ""
@@ -351,9 +365,10 @@ copilot_home :: proc() -> string {
 COPILOT_CONFIG_FILES := [?]string{"settings.json", "copilot-instructions.md", "lsp-config.json"}
 COPILOT_CONFIG_FOLDERS := [?]string{"instructions", "skills", "agents"}
 
-// Well-known sensitive files inside COPILOT_HOME (protected by inode in credential_ids even when
-// COPILOT_HOME is set to HOME or above).
+// Well-known sensitive files and folders inside COPILOT_HOME (protected even when COPILOT_HOME
+// is set to HOME or above).
 COPILOT_SENSITIVE_FILES := [?]string{"config.json", "providers.json", "mcp-config.json", "permissions-config.json", "session-store.db"}
+COPILOT_SENSITIVE_FOLDERS := [?]string{"mcp-oauth-config", "mcp-secrets"}
 
 @(private = "file")
 copilot_dirs :: proc() -> []string {
@@ -366,6 +381,9 @@ copilot_dirs :: proc() -> []string {
 		append(out, c)
 	}
 	add(&out, copilot_home())
+	if xdg, ok := env_lookup(child_base_env(), "XDG_CONFIG_HOME"); ok && filepath.is_abs(xdg) {
+		add(&out, strings.concatenate({strings.trim_right(xdg, "/"), "/.copilot"}, context.temp_allocator))
+	}
 	if home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"); home != "" {
 		add(&out, strings.concatenate({home, "/.copilot"}, context.temp_allocator))
 	}
@@ -373,23 +391,41 @@ copilot_dirs :: proc() -> []string {
 }
 
 // Whether p (clean, absolute) is Copilot's credentials, secrets, or state rather than allowed
-// user config. Fail-closed allowlist mirroring codex_credential.
+// user config. Fail-closed allowlist mirroring codex_credential (case-insensitive for APFS).
 copilot_credential :: proc(p: string) -> bool {
-	// Even if COPILOT_HOME is set to HOME or above, protect its sensitive top-level files directly.
+	lp := strings.to_lower(p, context.temp_allocator)
+	rp := fs_real(p)
+	lrp := rp != "" ? strings.to_lower(rp, context.temp_allocator) : ""
+	// Even if COPILOT_HOME is set to HOME or above, protect its sensitive top-level files and folders directly.
 	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
 		ch, _ := filepath.clean(h, context.temp_allocator)
 		base := strings.trim_right(ch, "/")
 		for f in COPILOT_SENSITIVE_FILES {
 			a := strings.concatenate({base, "/", f}, context.temp_allocator)
+			la := strings.to_lower(a, context.temp_allocator)
 			ra := fs_real(a)
-			if p == a || (ra != "" && (p == ra || fs_real(p) == ra)) do return true
+			lra := ra != "" ? strings.to_lower(ra, context.temp_allocator) : ""
+			if lp == la || (lra != "" && (lp == lra || lrp == lra)) do return true
+		}
+		for d in COPILOT_SENSITIVE_FOLDERS {
+			a := strings.concatenate({base, "/", d}, context.temp_allocator)
+			la := strings.to_lower(a, context.temp_allocator)
+			la_pfx := strings.concatenate({la, "/"}, context.temp_allocator)
+			if lp == la || strings.has_prefix(lp, la_pfx) do return true
+			if ra := fs_real(a); ra != "" {
+				lra := strings.to_lower(ra, context.temp_allocator)
+				lra_pfx := strings.concatenate({lra, "/"}, context.temp_allocator)
+				if lp == lra || strings.has_prefix(lp, lra_pfx) || (lrp != "" && (lrp == lra || strings.has_prefix(lrp, lra_pfx))) do return true
+			}
 		}
 	}
-	// Any path inside a .copilot directory anywhere (case-insensitive) outside the allowlist.
+	// Any path inside a Copilot home directory (case-insensitive) outside the allowlist.
 	for home in copilot_dirs() {
 		for c in ([2]string{home, fs_real(home)}) {
-			if c == "" || len(p) <= len(c) || !strings.has_prefix(p, c) || p[len(c)] != '/' do continue
-			first, _, rest := strings.partition(p[len(c) + 1:], "/")
+			if c == "" do continue
+			lc := strings.to_lower(c, context.temp_allocator)
+			if len(lp) <= len(lc) || !strings.has_prefix(lp, lc) || lp[len(lc)] != '/' do continue
+			first, _, rest := strings.partition(lp[len(lc) + 1:], "/")
 			allowed := false
 			for f in COPILOT_CONFIG_FOLDERS do if first == f do allowed = true
 			if rest == "" do for f in COPILOT_CONFIG_FILES do if first == f do allowed = true

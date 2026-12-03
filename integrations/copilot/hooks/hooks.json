@@ -4,28 +4,28 @@
     "sessionStart": [
       {
         "type": "command",
-        "bash": "\"$DECKHAND_CLI\" hook copilot-session-start",
+        "bash": "[ -n \"$DECKHAND_CLI\" ] && \"$DECKHAND_CLI\" hook copilot-session-start || printf '{}'",
         "timeoutSec": 10
       }
     ],
     "userPromptSubmitted": [
       {
         "type": "command",
-        "bash": "\"$DECKHAND_CLI\" hook copilot-prompt-submit",
+        "bash": "[ -n \"$DECKHAND_CLI\" ] && \"$DECKHAND_CLI\" hook copilot-prompt-submit || true",
         "timeoutSec": 10
       }
     ],
     "agentStop": [
       {
         "type": "command",
-        "bash": "\"$DECKHAND_CLI\" hook copilot-stop",
+        "bash": "[ -n \"$DECKHAND_CLI\" ] && \"$DECKHAND_CLI\" hook copilot-stop || true",
         "timeoutSec": 10
       }
     ],
     "notification": [
       {
         "type": "command",
-        "bash": "\"$DECKHAND_CLI\" hook copilot-notification",
+        "bash": "[ -n \"$DECKHAND_CLI\" ] && \"$DECKHAND_CLI\" hook copilot-notification || true",
         "timeoutSec": 10
       }
     ]

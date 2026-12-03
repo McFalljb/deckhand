@@ -174,6 +174,16 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 						append(&fixed.claude_history, r)
 					}
 					delete(cops)
+					// Keep merged history most-recent-first (matching workspace_restore)
+					for i := 1; i < len(fixed.claude_history); i += 1 {
+						key := fixed.claude_history[i]
+						j := i - 1
+						for j >= 0 && fixed.claude_history[j].used < key.used {
+							fixed.claude_history[j + 1] = fixed.claude_history[j]
+							j -= 1
+						}
+						fixed.claude_history[j + 1] = key
+					}
 				}
 			}
 			has_fixed[fixed_i] = true

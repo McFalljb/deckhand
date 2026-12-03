@@ -370,11 +370,14 @@ state_wire_completeness :: proc(t: ^testing.T) {
 		os.nodes[0].parent = -1
 		os.root = 1
 	}
-	// copilot_history is sent in its own grow-only array after claude_history (state_wire.odin):
-	// keep non-Copilot records before Copilot ones so completeness covers both arrays without reordering
+	// copilot_history is sent in its own grow-only array after claude_history (state_wire.odin)
+	// and re-merged by `used` descending on the replica (state_read.odin): set descending `used`
+	// timestamps so completeness covers both arrays without reordering
 	if len(s.claude_history) >= 2 {
 		s.claude_history[0].harness = .Codex
+		s.claude_history[0].used = 200
 		s.claude_history[1].harness = .Copilot
+		s.claude_history[1].used = 100
 	}
 	text := state_full_json(&s)
 	r := replica_of(t, text)

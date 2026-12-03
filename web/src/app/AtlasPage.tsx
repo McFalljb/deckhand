@@ -2,11 +2,11 @@
 // Mirrors the native Atlas Control Center with calm plain-English wording:
 //   - Chat (Atlas terminal, or Start Atlas empty state)
 //   - Inbox (pending proposals from proposal_list; local-Mac-only approval note)
-//   - Policies (pi-only runtime policies from policy_list; local-Mac-only toggle note)
+//   - Instructions & Skills (instructions_get, skills_inventory, and pi-only runtime policies)
 //   - Mods (Lua mods from mod_list; remote Disable/Revert, local-Mac-only Approve/Reload)
 //   - Memory (memory_search, memory_open inline expansion, memory_rebuild)
 //   - History & Safety (Emergency Pauses, Safety Dials, Dismissed list from rejection_list,
-//     and Change Log with one-click Undo)
+//     Adopted Native Files & Skills from adoption_list, and Change Log with one-click Undo)
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "./ctx.ts";
@@ -16,8 +16,38 @@ import { TermPane } from "./Term.tsx";
 import { agentName, toggleAtlas } from "./Bars.tsx";
 import { ATLAS_START, atlasNeedsStart } from "./phone.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
+import {
+  adoptionStatusLabel,
+  computeContextBudget,
+  effectiveLayersForHarness,
+  filterSkills,
+  formatBytes,
+  harnessLabel,
+  harnessOverrideFilename,
+  harnessShortLabel,
+  overrideModeLabel,
+  parseAdoptionList,
+  parseInstructionsData,
+  parseSkillsInventory,
+  skillOriginLabel,
+  skillStatusLabel,
+  SUPPORTED_HARNESSES,
+  type AdoptionItem,
+  type InstructionsData,
+  type SkillFilter,
+  type SkillsInventoryData,
+  type SupportedHarness,
+} from "./atlas_customization.ts";
 
-type AtlasTab = "chat" | "inbox" | "policies" | "mods" | "memory" | "history";
+export type AtlasTab = "chat" | "inbox" | "instructions" | "mods" | "memory" | "history";
+
+let pendingAtlasTab: AtlasTab | null = null;
+const atlasTabListeners = new Set<(t: AtlasTab) => void>();
+
+export function requestAtlasTab(next: AtlasTab): void {
+  pendingAtlasTab = next;
+  for (const fn of atlasTabListeners) fn(next);
+}
 
 interface ProposalItem {
   id: string;
@@ -288,8 +318,23 @@ export function AtlasSidebarButton({ compact }: { compact?: boolean }) {
 export function AtlasPage({ phone }: { phone?: boolean }) {
   const app = useApp();
   const { store } = app;
-  const [tab, setTab] = useState<AtlasTab>("chat");
+  const [tab, setTab] = useState<AtlasTab>(() => {
+    const p = pendingAtlasTab;
+    pendingAtlasTab = null;
+    return p || "chat";
+  });
   const [starting, setStarting] = useState(false);
+
+  useEffect(() => {
+    const onReq = (next: AtlasTab) => {
+      pendingAtlasTab = null;
+      setTab(next);
+    };
+    atlasTabListeners.add(onReq);
+    return () => {
+      atlasTabListeners.delete(onReq);
+    };
+  }, []);
 
   // Inbox (pending proposals)
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
@@ -298,13 +343,21 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   const [overview, setOverview] = useState<AtlasOverviewData | null>(null);
   const [expandedPropId, setExpandedPropId] = useState<string | null>(null);
 
-  // Policies (pi only)
+  // Instructions, Skills & Runtime Policies
+  const [instructions, setInstructions] = useState<InstructionsData | null>(null);
+  const [skillsInv, setSkillsInv] = useState<SkillsInventoryData>({ deckhand_skills: [], native_skills: [] });
+  const [custLoading, setCustLoading] = useState(false);
+  const [custMsg, setCustMsg] = useState("");
+  const [previewHarness, setPreviewHarness] = useState<SupportedHarness>("pi");
+  const [skillFilter, setSkillFilter] = useState<SkillFilter>("all");
+  const [skillQuery, setSkillQuery] = useState("");
   const [policies, setPolicies] = useState<PolicyItem[]>([]);
-  const [polLoading, setPolLoading] = useState(false);
   const [polMsg, setPolMsg] = useState("");
+  const custSeqRef = useRef(0);
 
-  // Dismissed patterns + Change Log
+  // Dismissed patterns, Adopted Native Files & Skills, + Change Log
   const [rejections, setRejections] = useState<RejectionItem[]>([]);
+  const [adoptions, setAdoptions] = useState<AdoptionItem[]>([]);
   const [changes, setChanges] = useState<LedgerChange[]>([]);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [ledgerMsg, setLedgerMsg] = useState("");
@@ -360,24 +413,46 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     }
   };
 
-  const loadPolicies = async () => {
-    setPolLoading(true);
-    const r = await app.run({ type: "policy_list" });
-    setPolLoading(false);
-    if (!r.ok) {
-      setPolMsg(r.error || "Could not load runtime policies");
-      return;
+  const loadInstructionsAndSkills = async () => {
+    const seq = ++custSeqRef.current;
+    setCustLoading(true);
+    const [ir, sr, pr] = await Promise.all([
+      app.run({ type: "instructions_get" }),
+      app.run({ type: "skills_inventory" }),
+      app.run({ type: "policy_list" }),
+    ]);
+    if (seq !== custSeqRef.current) return;
+    setCustLoading(false);
+
+    const errs: string[] = [];
+    if (!ir.ok) {
+      errs.push(ir.error || "Could not load instructions");
+    } else {
+      setInstructions(parseInstructionsData(ir.data));
     }
-    const data = (r.data || {}) as PolicyListData;
-    setPolicies(Array.isArray(data.policies) ? data.policies : []);
-    setPolMsg("");
+
+    if (!sr.ok) {
+      errs.push(sr.error || "Could not load skills inventory");
+    } else {
+      setSkillsInv(parseSkillsInventory(sr.data));
+    }
+    setCustMsg(errs.join(" · "));
+
+    if (!pr.ok) {
+      setPolMsg(pr.error || "Could not load runtime policies");
+    } else {
+      const data = (pr.data || {}) as PolicyListData;
+      setPolicies(Array.isArray(data.policies) ? data.policies : []);
+      setPolMsg("");
+    }
   };
 
   const loadHistory = async () => {
     setLedgerLoading(true);
-    const [lr, rr] = await Promise.all([
+    const [lr, rr, ar] = await Promise.all([
       app.run({ type: "ledger_list", limit: 50 }),
       app.run({ type: "rejection_list" }),
+      app.run({ type: "adoption_list" }),
     ]);
     setLedgerLoading(false);
     if (!lr.ok) {
@@ -390,6 +465,9 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     if (rr.ok) {
       const rdata = (rr.data || {}) as RejectionListData;
       setRejections(Array.isArray(rdata.entries) ? rdata.entries : []);
+    }
+    if (ar.ok) {
+      setAdoptions(parseAdoptionList(ar.data));
     }
   };
 
@@ -456,7 +534,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
 
   useEffect(() => {
     if (tab === "inbox") void loadProposals();
-    if (tab === "policies") void loadPolicies();
+    if (tab === "instructions") void loadInstructionsAndSkills();
     if (tab === "history") void loadHistory();
     if (tab === "mods") void loadMods();
     if (tab === "memory" && memMode === "browse") void loadMemoryBrowse(true);
@@ -598,7 +676,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
             [
               ["chat", "Chat"],
               ["inbox", "Inbox"],
-              ["policies", "Policies"],
+              ["instructions", "Instructions & Skills"],
               ["mods", "Mods"],
               ["memory", "Memory"],
               ["history", "History & Safety"],
@@ -792,18 +870,331 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
           </div>
         ) : null}
 
-        {tab === "policies" ? (
+        {tab === "instructions" ? (
           <div class="atlas-panel-scroll">
             <div class="atlas-panel-bar">
-              <h3>Runtime Policies (pi only)</h3>
+              <h3>Instructions &amp; Skills</h3>
               <span class="spacer" />
-              <button type="button" class="btn small" disabled={polLoading} onClick={() => void loadPolicies()}>
-                {polLoading ? "Loading…" : "Refresh"}
+              <button type="button" class="btn small" disabled={custLoading} onClick={() => void loadInstructionsAndSkills()}>
+                {custLoading ? "Loading…" : "Refresh"}
               </button>
+            </div>
+            <p class="muted small">Editing instructions and adopting native files require your Mac (local confirmation).</p>
+            {custMsg ? <p class="muted small">{custMsg}</p> : null}
+
+            {/* ---- Instructions Section ---- */}
+            <div class="atlas-panel-bar">
+              <h3>Instructions</h3>
+            </div>
+            {instructions ? (
+              (() => {
+                const g = instructions.global;
+                const activeH = instructions.harnesses[previewHarness];
+                const budget = computeContextBudget(instructions, previewHarness);
+                const layers = effectiveLayersForHarness(instructions, previewHarness);
+                return (
+                  <>
+                    <div class="atlas-card">
+                      <div class="atlas-card-row">
+                        <strong class="atlas-card-title">Global (AGENTS.md)</strong>
+                        <span class="atlas-tag">{g.exists && g.bytes > 0 ? "Configured" : "Empty"}</span>
+                        <span class="spacer" />
+                        <span class="muted small">
+                          {g.lines.toLocaleString()} {g.lines === 1 ? "line" : "lines"} · {formatBytes(g.bytes)} · ~{g.estimated_tokens.toLocaleString()} tokens
+                        </span>
+                      </div>
+                      {g.path ? <div class="muted small mono atlas-path-line">{g.path}</div> : null}
+                    </div>
+
+                    <div class="atlas-card">
+                      <div class="atlas-card-row">
+                        <strong class="atlas-card-title">Per-Harness Overrides</strong>
+                        <span class="spacer" />
+                        <span class="muted small">Manage modes &amp; edit on your Mac</span>
+                      </div>
+                      <div class="atlas-kv-list">
+                        {SUPPORTED_HARNESSES.map((h) => {
+                          const info = instructions.harnesses[h];
+                          return (
+                            <div key={h} class="atlas-kv atlas-kv-wrap">
+                              <div class="atlas-card-row">
+                                <span>{harnessLabel(h)}</span>
+                                <span class="atlas-tag">{overrideModeLabel(info.mode)}</span>
+                                {info.override_exists ? (
+                                  <span class="muted small mono">{harnessOverrideFilename(h)}</span>
+                                ) : null}
+                              </div>
+                              <div class="atlas-card-row">
+                                {info.hook_cap_warning ? <span class="atlas-tag warn">Near/over hook cap</span> : null}
+                                {info.duplicate_warning ? <span class="atlas-tag warn">Native file also present</span> : null}
+                                <span class="muted small">
+                                  {formatBytes(info.effective_bytes)} · ~{info.estimated_tokens.toLocaleString()} tok
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div class="muted small atlas-agy-note">
+                        <strong>agy (read-only):</strong> {instructions.agy.note}
+                        {instructions.agy.native_files.length > 0
+                          ? ` (${instructions.agy.native_files.length} native ${instructions.agy.native_files.length === 1 ? "file" : "files"} discovered)`
+                          : ""}
+                      </div>
+                    </div>
+
+                    <div class={"atlas-card" + (budget.level !== "ok" ? " warn" : "")}>
+                      <div class="atlas-card-row">
+                        <strong class="atlas-card-title">Effective Preview</strong>
+                        <span class="spacer" />
+                        <div class="segmented" role="tablist" aria-label="Effective preview harness">
+                          {SUPPORTED_HARNESSES.map((h) => (
+                            <button
+                              key={h}
+                              type="button"
+                              role="tab"
+                              aria-selected={previewHarness === h ? "true" : "false"}
+                              class={previewHarness === h ? "on" : ""}
+                              onClick={() => setPreviewHarness(h)}
+                            >
+                              {harnessShortLabel(h)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div class="atlas-layers">
+                        <div class="muted small">Composed layers:</div>
+                        <ol class="atlas-layer-list small">
+                          {layers.map((layer, idx) => (
+                            <li key={idx}>{layer}</li>
+                          ))}
+                        </ol>
+                      </div>
+
+                      <div class="atlas-context-meter">
+                        <div class="atlas-card-row">
+                          <span class="small">Estimated Effective Context ({harnessShortLabel(previewHarness)})</span>
+                          {budget.level === "over" ? (
+                            <span class="atlas-tag warn">Over cap</span>
+                          ) : budget.level === "warn" ? (
+                            <span class="atlas-tag warn">High context</span>
+                          ) : null}
+                          <span class="spacer" />
+                          <span class="muted small">
+                            {formatBytes(budget.effectiveBytes)} / {formatBytes(budget.capBytes)} · ~{budget.estimatedTokens.toLocaleString()} tokens
+                          </span>
+                        </div>
+                        <div class="atlas-mem-bar">
+                          <div
+                            class={"atlas-mem-bar-fill" + (budget.level === "over" ? " over" : budget.level === "warn" ? " warn" : "")}
+                            style={{ width: `${budget.pct}%` }}
+                          />
+                        </div>
+                        {budget.nativeBytes > 0 ? (
+                          <div class="muted small">
+                            Combined with native files: {formatBytes(budget.combinedBytes)} (~{budget.combinedTokens.toLocaleString()} tokens)
+                          </div>
+                        ) : null}
+                        {budget.note ? <div class="small atlas-warn-line">{warnLine(budget.note)}</div> : null}
+                        {previewHarness === "codex" ? (
+                          <div class="muted small">Not delivered to plain Codex tabs (applies to Deckhand-managed Codex tabs and --resume).</div>
+                        ) : null}
+                      </div>
+
+                      {activeH.effective_text ? (
+                        <pre class="atlas-mem-body">{activeH.effective_text}</pre>
+                      ) : (
+                        <p class="muted small">No Deckhand instructions active for {harnessLabel(previewHarness)} yet.</p>
+                      )}
+
+                      {activeH.native_files.length > 0 ? (
+                        <div class="atlas-prop-details">
+                          <div class="muted small">Discovered native instruction files ({harnessLabel(previewHarness)}):</div>
+                          <div class="atlas-list">
+                            {activeH.native_files.map((nf) => (
+                              <div key={`${nf.source_path}:${nf.account}`} class="atlas-subrow">
+                                <div class="atlas-card-row">
+                                  <strong class="small">{nf.filename}</strong>
+                                  <span class="atlas-tag">{nf.account}</span>
+                                  {nf.has_symlink_ancestor ? <span class="atlas-tag">Symlink</span> : null}
+                                  {activeH.duplicate_warning && nf.bytes > 0 ? <span class="atlas-tag warn">Duplicate</span> : null}
+                                  {nf.read_only ? <span class="atlas-tag">Read-only</span> : null}
+                                  <span class="spacer" />
+                                  <span class="muted small">{formatBytes(nf.bytes)}</span>
+                                </div>
+                                <div class="muted small mono atlas-path-line">{nf.source_path}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {instructions.agy.native_files.length > 0 ? (
+                        <div class="atlas-prop-details">
+                          <div class="muted small">Discovered standalone agy files (read-only):</div>
+                          <div class="atlas-list">
+                            {instructions.agy.native_files.map((nf) => (
+                              <div key={`${nf.source_path}:${nf.account}`} class="atlas-subrow">
+                                <div class="atlas-card-row">
+                                  <strong class="small">{nf.filename}</strong>
+                                  <span class="atlas-tag">agy ({nf.account})</span>
+                                  <span class="atlas-tag">Read-only</span>
+                                  {nf.has_symlink_ancestor ? <span class="atlas-tag">Symlink</span> : null}
+                                  <span class="spacer" />
+                                  <span class="muted small">{formatBytes(nf.bytes)}</span>
+                                </div>
+                                <div class="muted small mono atlas-path-line">{nf.source_path}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  </>
+                );
+              })()
+            ) : !custLoading ? (
+              <p class="muted small">Instructions data is not available yet.</p>
+            ) : null}
+
+            {/* ---- Unified Skills Section ---- */}
+            {(() => {
+              const shadowedCount = skillsInv.deckhand_skills.filter((s) => s.shadowed_by.length > 0).length;
+              const filtered = filterSkills(skillsInv, skillFilter, skillQuery);
+              const totalShown = filtered.deckhand.length + filtered.native.length;
+              return (
+                <>
+                  <div class="atlas-panel-bar">
+                    <h3>Unified Skills</h3>
+                    <span class="atlas-tag">{skillsInv.deckhand_skills.length} Deckhand</span>
+                    <span class="atlas-tag">{skillsInv.native_skills.length} Native</span>
+                    {shadowedCount > 0 ? <span class="atlas-tag warn">{shadowedCount} Shadowed</span> : null}
+                  </div>
+
+                  <div class="atlas-skills-controls">
+                    <div class="segmented" role="group" aria-label="Skill filter">
+                      {(
+                        [
+                          ["all", "All"],
+                          ["deckhand", "Deckhand"],
+                          ["native", "Native"],
+                          ["atlas", "Atlas learned"],
+                          ["shadowed", "Shadowed"],
+                        ] as const
+                      ).map(([f, lbl]) => (
+                        <button key={f} type="button" class={skillFilter === f ? "on" : ""} onClick={() => setSkillFilter(f)}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="search"
+                      class="atlas-search-input"
+                      placeholder="Filter skills…"
+                      value={skillQuery}
+                      onInput={(e) => setSkillQuery((e.target as HTMLInputElement).value)}
+                    />
+                  </div>
+
+                  {totalShown === 0 && !custLoading ? (
+                    <p class="muted small">
+                      {skillsInv.deckhand_skills.length === 0 && skillsInv.native_skills.length === 0
+                        ? "No Deckhand or native skills found yet."
+                        : "No skills match the current filter."}
+                    </p>
+                  ) : (
+                    <div class="atlas-list">
+                      {filtered.deckhand.map((sk) => {
+                        const isShadowed = sk.shadowed_by.length > 0;
+                        const piNativeWins = sk.shadowed_by.some((sh) => sh.pi_native_wins);
+                        const scopeProjectsLabel = sk.scope_projects.length > 0
+                          ? `Only: ${sk.scope_projects.map(baseName).join(", ")}`
+                          : "Global";
+                        return (
+                          <div key={`dh:${sk.name}`} class={"atlas-card" + (isShadowed || sk.assets.dirty ? " warn" : "")}>
+                            <div class="atlas-card-row">
+                              <strong class="atlas-card-title">{sk.name}</strong>
+                              <span class="atlas-tag">{skillOriginLabel(sk.created_by)}</span>
+                              <span class={"atlas-tag" + (sk.status === "stale" ? " warn" : "")}>{skillStatusLabel(sk.status)}</span>
+                              {sk.pinned ? <span class="atlas-tag">Pinned</span> : null}
+                              {sk.locked ? <span class="atlas-tag">Locked</span> : null}
+                              {sk.assets.has_assets ? (
+                                <span class="atlas-tag">
+                                  {sk.assets.file_count} {sk.assets.file_count === 1 ? "file" : "files"}
+                                </span>
+                              ) : null}
+                              {sk.assets.dirty ? <span class="atlas-tag warn">Needs sync on Mac</span> : null}
+                              <span class="spacer" />
+                              <span class="muted small">
+                                {sk.usage_count} {sk.usage_count === 1 ? "use" : "uses"}
+                              </span>
+                            </div>
+                            {sk.description ? <div class="small">{sk.description}</div> : null}
+                            <div class="atlas-card-row">
+                              {sk.scope_harnesses.length === 0 ? (
+                                <span class="atlas-tag">All harnesses</span>
+                              ) : (
+                                sk.scope_harnesses.map((h) => (
+                                  <span key={h} class="atlas-tag">
+                                    {harnessShortLabel(h)}
+                                  </span>
+                                ))
+                              )}
+                              <span class="muted small">{scopeProjectsLabel}</span>
+                            </div>
+                            {isShadowed ? (
+                              <div class="atlas-shadow-banner">
+                                <div class="small atlas-warn-line">
+                                  {piNativeWins
+                                    ? warnLine("Shadowed in pi (native wins) — pi loads native skills first, so this Deckhand skill is overridden. Archive the native copy or rename on your Mac.")
+                                    : warnLine("Shadowed by a native skill with the same name.")}
+                                </div>
+                                {sk.shadowed_by.map((sh) => (
+                                  <div key={`${sh.harness}:${sh.account}:${sh.source_path}`} class="muted small mono atlas-path-line">
+                                    {harnessShortLabel(sh.harness)} ({sh.account}): {sh.source_path}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+
+                      {filtered.native.map((ns) => (
+                        <div key={`native:${ns.harness}:${ns.account}:${ns.source_path}`} class="atlas-card">
+                          <div class="atlas-card-row">
+                            <strong class="atlas-card-title">{ns.name}</strong>
+                            <span class="atlas-tag">
+                              Native · {harnessShortLabel(ns.harness)} ({ns.account})
+                            </span>
+                            {ns.file_count > 0 ? (
+                              <span class="atlas-tag">
+                                {ns.file_count} {ns.file_count === 1 ? "file" : "files"}
+                              </span>
+                            ) : null}
+                            {ns.is_symlink || ns.has_symlink_ancestor ? <span class="atlas-tag">Symlink</span> : null}
+                            {ns.already_in_deckhand ? <span class="atlas-tag warn">Already in Deckhand</span> : null}
+                            <span class="spacer" />
+                            <span class="muted small">Adopt on your Mac</span>
+                          </div>
+                          {ns.description ? <div class="small">{ns.description}</div> : null}
+                          <div class="muted small mono atlas-path-line">{ns.source_path}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+
+            {/* ---- Runtime Policies & Guardrails Section ---- */}
+            <div class="atlas-panel-bar">
+              <h3>Runtime Policies &amp; Guardrails (pi only)</h3>
             </div>
             <p class="muted small">Runtime policies watch pi tabs for error or retry loops with no extra model calls. Turning policies on or off requires approval at your Mac.</p>
             {polMsg ? <p class="muted small">{polMsg}</p> : null}
-            {policies.length === 0 && !polLoading ? (
+            {policies.length === 0 && !custLoading ? (
               <p class="muted small">No pi runtime policies active yet.</p>
             ) : (
               <div class="atlas-list">
@@ -1180,6 +1571,38 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                     <div class="muted small">Restore in the Deckhand app on your Mac.</div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            <div class="atlas-panel-bar">
+              <h3>Adopted Native Files &amp; Skills</h3>
+            </div>
+            {adoptions.length === 0 ? (
+              <p class="muted small">No adopted native files or skills yet. Archived native backups appear here and can be restored on your Mac.</p>
+            ) : (
+              <div class="atlas-list">
+                {adoptions.map((ad) => {
+                  const st = adoptionStatusLabel(ad);
+                  return (
+                    <div key={ad.id} class="atlas-card">
+                      <div class="atlas-card-row">
+                        <span class="atlas-tag">{ad.kind || "file"}</span>
+                        <span class="atlas-tag">
+                          {harnessShortLabel(ad.harness)} ({ad.account})
+                        </span>
+                        <span class={"atlas-tag" + (st.warn ? " warn" : "")}>{st.label}</span>
+                        <span class="spacer" />
+                        {ad.ts ? <span class="muted small">{relTs(ad.ts)}</span> : null}
+                      </div>
+                      <div class="small mono atlas-path-line">{ad.source_path}</div>
+                      {ad.archived && !ad.restored ? (
+                        <div class="muted small">Restore on your Mac</div>
+                      ) : ad.restored && ad.restored_ts ? (
+                        <div class="muted small">Restored {relTs(ad.restored_ts)}</div>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
             )}
 

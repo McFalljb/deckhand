@@ -1,0 +1,84 @@
+# Copilot tabs, run 1 (tests/scripts/copilot.sh): a fake copilot (fake-copilot.py) that checks
+# Deckhand's command line (--plugin-dir, --additional-mcp-config with ${VAR} env refs and zero raw
+# token in argv, --session-id <uuid>) and runs the real hook commands from
+# integrations/copilot/hooks/hooks.json.
+wait 1500
+window_active on
+command {"type":"add_project","cwd":"$homedir/proj"}
+command {"type":"rescan"}
+wait 300
+# 1. + New session picker lists pi and Copilot (no Claude Code or Codex here)
+clickid new
+eventually
+assert_menurows pi|Copilot|-|With flags…
+shot copilot/picker
+key escape
+# 2. New_Claude_Session{harness=.Copilot}: starts in .Starting until sessionStart hook fires
+ui_command {"type":"new_claude_session","project_id":$project,"harness":"copilot","args":["--model","gpt-5"]}
+assert_result ok true
+eventually
+assert_state open_sessions.# 1
+assert_state open_sessions.0.agent claude
+assert_state open_sessions.0.tabs.# 1
+assert_state open_sessions.0.tabs.0.kind claude
+assert_state open_sessions.0.tabs.0.harness copilot
+waitfor FAKE COPILOT ARGS OK 10000
+waitfor FAKE COPILOT HOOKS OK 4 5000
+waitfor FAKE COPILOT WAITING START 5000
+waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state idle
+# Even with OSC 7501 idle and bracketed paste on, Copilot stays .Starting until sessionStart fires
+control_command {"type":"claude_prompt","tab_id":$tab,"text":"early prompt"}
+assert_result ok true
+assert_state open_sessions.0.tabs.0.held 1
+assert_state open_sessions.0.tabs.0.held_wait Copilot is starting (or a dialog is still open)
+# 3. Fire real sessionStart hook (camelCase JSON): tab moves out of .Starting and registers its row
+type !start
+key enter
+waitfor FAKE COPILOT SESSION STARTED 10000
+waitstate 10000 open_sessions.0.tabs.0.held_wait you are typing in the Copilot tab
+assert_state claude_sessions.# 1
+assert_state claude_sessions.0.harness copilot
+shot copilot/new-tab
+# Send the held prompt now: userPromptSubmitted -> working -> agentStop -> idle
+ui_command {"type":"claude_held","tab_id":$tab,"op":"send"}
+assert_result ok true
+waitfor PROMPT: early prompt 15000
+waitstate 10000 open_sessions.0.tabs.0.held 0
+waitstate 10000 open_sessions.0.tabs.0.turn idle
+waitstate 5000 open_sessions.0.tabs.0.agent_status.osc7501.state done
+# 4. Typed turn: userPromptSubmitted -> working -> agentStop -> idle
+type fix the tests
+key enter
+waitfor PROMPT: fix the tests 10000
+waitstate 5000 open_sessions.0.tabs.0.turn working
+waitstate 10000 open_sessions.0.tabs.0.turn idle
+waitstate 5000 open_sessions.0.tabs.0.agent_status.osc7501.state done
+# 5. MCP server check: expands ${VAR} refs, calls state tool, rejects wrong token
+type !mcp
+key enter
+waitfor FAKE MCP OK 15000
+assert_not_screen FAKE MCP BAD
+waitstate 10000 open_sessions.0.tabs.0.turn idle
+# 6. Composer command guard: slash commands, shell lines, and @mentions are refused
+control_command {"type":"claude_prompt","tab_id":$tab,"text":"/clear"}
+assert_result ok false
+control_command {"type":"claude_prompt","tab_id":$tab,"text":"!rm -rf ~"}
+assert_result ok false
+control_command {"type":"claude_prompt","tab_id":$tab,"text":"read @secrets.txt"}
+assert_result ok false
+assert_not_screen SLASH COMMAND RAN
+assert_not_screen SHELL MODE
+assert_not_screen MENTION POPUP
+# 7. Disallowed Copilot flags are refused
+ui_command {"type":"new_claude_tab","session":$session,"harness":"copilot","args":["--bogus"]}
+assert_result ok false
+# 8. Tab title, model, and tooltip identify Copilot
+assert_state open_sessions.0.tabs.0.title Copilot
+assert_state open_sessions.0.tabs.0.model gpt-5
+hover tab 0
+eventually
+assert_tip Copilot · model gpt-5
+ui_command {"type":"quit"}
+assert_result error needs_confirmation
+ui_command {"type":"quit","confirm":"$token"}
+wait 2000

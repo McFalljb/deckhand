@@ -815,6 +815,8 @@ comments_claude_attached :: proc(s: ^Open_Session, attachment_id: u64) -> bool {
 // Where Send now goes: the session's active tab when it is a running Claude tab, else nil (its
 // pi, as before). With no Claude tab, or a dead one, nothing changes for pi.
 // A Claude-only session's main Claude tab while it runs (nil = none, or a pi session).
+// When s.agent == .Pi this always returns nil; for a Copilot-only session (s.agent == .Claude)
+// it returns the Copilot main tab so Send now refuses cleanly via claude_send_refusal.
 comments_claude_main :: proc(s: ^Open_Session) -> ^Tab {
 	if s == nil || s.home || s.agent != .Claude || len(s.tabs) == 0 do return nil
 	tab := &s.tabs[0]
@@ -823,11 +825,16 @@ comments_claude_main :: proc(s: ^Open_Session) -> ^Tab {
 	return tab
 }
 
+// In a mixed pi + Copilot session, skip a focused Copilot tab so comments fall through to pi
+// (like a shell tab), while in a Copilot-only session (s.agent == .Claude) return it so Send now
+// refuses cleanly with "Copilot tabs don't attach comments yet".
 comments_claude_target :: proc(s: ^Open_Session) -> ^Tab {
 	if s == nil || s.home do return nil
 	_, tab, _ := find_tab(s.active_tab)
 	if tab == nil || tab.status != .Running do return nil
-	if _, is := tab.kind.(Claude_Tab); !is do return nil
+	ct, is := tab.kind.(Claude_Tab)
+	if !is do return nil
+	if s.agent == .Pi && ct.harness == .Copilot do return nil
 	return tab
 }
 

@@ -721,6 +721,8 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/skills.odin", "skills_stats_load_locked", "jg.parse_string", "", ""}, // local metrics/skill-stats.json (0600, size-capped)
 		{"src/core/skill_assets.odin", "skills_asset_manifests_load_locked", "jg.parse_string", "", ""}, // local <data_dir>/skill-asset-manifests.json (0600, size-capped)
 		{"src/core/instruction_rules.odin", "rule_store_load_locked", "jg.parse_string", "", ""}, // local metrics/instruction-rules.json (0600, RULE_STORE_MAX_BYTES)
+		{"src/core/instruction_rules.odin", "instruction_read_overrides_map", "jg.parse_string", "", ""}, // local instructions/overrides.json (0600, size-capped)
+		{"src/core/customization.odin", "adoption_parse_manifest", "jg.parse_string", "", ""}, // local adoption-backups/<id>/manifest.json (0600, size-capped)
 		{"src/core/curator.odin", "curator_state_load_locked", "jg.parse_string", "", ""}, // local metrics/curator-state.json (0600, CURATOR_STATE_MAX_BYTES)
 		{"src/core/curator.odin", "curator_read_skill_usage", "jg.parse_string", "", ""}, // local metrics/skill-usage.jsonl (0600, CURATOR_USAGE_LOG_MAX_BYTES)
 		{"src/core/native_memory_import.odin", "native_memory_load_summary", "jg.parse_string", "", ""}, // local metrics/native-memory-evidence.json (0600, O_NOFOLLOW, NATIVE_MEMORY_EVIDENCE_MAX_BYTES)

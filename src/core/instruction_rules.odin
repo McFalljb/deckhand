@@ -84,9 +84,22 @@ RULE_MAX_PROPOSALS :: 500
 RULE_MAX_TRACKED :: 500
 RULE_MAX_LINES_PER_OP :: 50
 RULE_PRUNE_MAX_PER_CALL :: 20
-MEMORY_INSTRUCTIONS_CONTEXT_MAX :: 4096
+MEMORY_INSTRUCTIONS_CONTEXT_MAX :: 16384
+INSTRUCTION_OVERRIDES_MAX_BYTES :: 16384
 
-@(private = "file")
+Instruction_Override_Mode :: enum u8 {
+	Inherit,
+	Append,
+	Replace,
+}
+
+INSTRUCTION_OVERRIDE_MODE_NAMES := [Instruction_Override_Mode]string {
+	.Inherit = "inherit",
+	.Append  = "append",
+	.Replace = "replace",
+}
+
+@(private = "package")
 rules_mu: sync.Mutex
 @(private = "file")
 rule_pending_count_cached: int
@@ -209,25 +222,113 @@ rule_store_path :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/instruction-rules.json", mdir, allocator = allocator)
 }
 
-@(private = "file")
+@(private = "package")
 rule_valid_global_file :: proc(name: string) -> bool {
-	return name == "CLAUDE.md" || name == "AGENTS.md" || name == "pi.md"
+	return name == "CLAUDE.md" || name == "AGENTS.md" || name == "pi.md" || name == "codex.md"
+}
+
+@(private = "package")
+instruction_harness_filename :: proc(harness: string) -> string {
+	switch strings.to_lower(strings.trim_space(harness), context.temp_allocator) {
+	case "pi":
+		return "pi.md"
+	case "claude":
+		return "CLAUDE.md"
+	case "codex":
+		return "codex.md"
+	}
+	return ""
+}
+
+@(private = "package")
+instruction_parse_mode :: proc(s: string) -> (Instruction_Override_Mode, bool) {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "inherit":
+		return .Inherit, true
+	case "append":
+		return .Append, true
+	case "replace":
+		return .Replace, true
+	}
+	return .Inherit, false
+}
+
+@(private = "package")
+instruction_overrides_path :: proc(allocator := context.temp_allocator) -> string {
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir == "" do return ""
+	return fmt.aprintf("%s/overrides.json", idir, allocator = allocator)
+}
+
+// Reads explicit override modes from <notes_root>/instructions/overrides.json (if present and valid).
+// Returns a map of harness ("pi", "claude", "codex") -> mode for entries explicitly present.
+@(private = "package")
+instruction_read_overrides_map :: proc(allocator := context.temp_allocator) -> map[string]Instruction_Override_Mode {
+	out := make(map[string]Instruction_Override_Mode, 4, allocator)
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return out
+	opath := fmt.tprintf("%s/overrides.json", idir)
+	raw, exists, err := memory_read_text_nofollow(opath, context.temp_allocator)
+	if err != "" || !exists || len(raw) == 0 || len(raw) > INSTRUCTION_OVERRIDES_MAX_BYTES do return out
+	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
+	if perr != nil do return out
+	obj, ok := val.(json.Object)
+	if !ok do return out
+	for h in ([3]string{"pi", "claude", "codex"}) {
+		if s, sok := obj[h].(json.String); sok {
+			if m, mok := instruction_parse_mode(s); mok {
+				out[h] = m
+			}
+		}
+	}
+	return out
+}
+
+// Effective override mode for harness ("pi", "claude", "codex"):
+// - Explicit value in <notes_root>/instructions/overrides.json when present;
+// - Otherwise "append" if <notes_root>/instructions/<H>.md exists and is non-empty (Atlas A5 compat);
+// - Otherwise "inherit".
+@(private = "package")
+instruction_override_mode :: proc(harness: string) -> Instruction_Override_Mode {
+	h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
+	fname := instruction_harness_filename(h)
+	if fname == "" do return .Inherit
+
+	ov := instruction_read_overrides_map(context.temp_allocator)
+	if m, found := ov[h]; found {
+		return m
+	}
+
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir != "" && !memory_is_symlink_path(idir) && os.is_dir(idir) {
+		fpath := fmt.tprintf("%s/%s", idir, fname)
+		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
+		if err == "" && exists && strings.trim_space(text) != "" {
+			return .Append
+		}
+	}
+	return .Inherit
 }
 
 @(private = "file")
-rule_managed_files_for_harness :: proc(harness: string) -> ([]string) {
-	@(static) pi_files := [2]string{"AGENTS.md", "pi.md"}
-	@(static) claude_files := [2]string{"AGENTS.md", "CLAUDE.md"}
-	@(static) codex_files := [1]string{"AGENTS.md"}
-	switch strings.to_lower(strings.trim_space(harness), context.temp_allocator) {
-	case "pi":
-		return pi_files[:]
-	case "claude":
-		return claude_files[:]
-	case "codex":
-		return codex_files[:]
+rule_managed_files_for_harness :: proc(harness: string, allocator := context.temp_allocator) -> []string {
+	h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
+	fname := instruction_harness_filename(h)
+	out := make([dynamic]string, 0, 2, allocator)
+	if fname == "" {
+		append(&out, "AGENTS.md")
+		return out[:]
 	}
-	return codex_files[:]
+	switch instruction_override_mode(h) {
+	case .Inherit:
+		append(&out, "AGENTS.md")
+	case .Append:
+		append(&out, "AGENTS.md")
+		append(&out, fname)
+	case .Replace:
+		append(&out, fname)
+	}
+	return out[:]
 }
 
 @(private = "file")
@@ -273,10 +374,10 @@ rule_load_managed_instructions :: proc(harness: string, allocator := context.tem
 		text: string,
 	}
 	entries := make([dynamic]Entry, 0, 2, context.temp_allocator)
-	// Harness-specific file first when present, then shared AGENTS.md.
-	files := rule_managed_files_for_harness(harness)
-	for i := len(files) - 1; i >= 0; i -= 1 {
-		fname := files[i]
+	// Composition order: AGENTS.md first, then harness override (<H>.md) in append mode;
+	// <H>.md only in replace mode; AGENTS.md only in inherit mode.
+	files := rule_managed_files_for_harness(harness, context.temp_allocator)
+	for fname in files {
 		fpath := fmt.tprintf("%s/%s", idir, fname)
 		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
 		if err != "" || !exists do continue
@@ -355,7 +456,7 @@ rule_status_ok :: proc(s: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 rule_gen_id :: proc(prefix: string, allocator := context.temp_allocator) -> string {
 	rnd: [4]u8
 	crypto.rand_bytes(rnd[:])
@@ -392,7 +493,7 @@ rule_resolve_target_path :: proc(
 	switch target_kind {
 	case "global":
 		if !rule_valid_global_file(tf) {
-			return "", "", "", 0, "global target_file must be CLAUDE.md, AGENTS.md, or pi.md"
+			return "", "", "", 0, "global target_file must be CLAUDE.md, AGENTS.md, pi.md, or codex.md"
 		}
 		idir_raw := rule_instructions_dir(context.temp_allocator)
 		if idir_raw == "" do return "", "", "", 0, "notes root is not configured"
@@ -636,7 +737,7 @@ rule_validate_single_lines :: proc(lines: []string) -> string {
 	return ""
 }
 
-@(private = "file")
+@(private = "package")
 rule_split_lines :: proc(raw: string, allocator := context.temp_allocator) -> [dynamic]string {
 	out := make([dynamic]string, allocator)
 	if raw == "" do return out
@@ -701,7 +802,7 @@ rule_apply_line_edits :: proc(
 	if before_count * 10 >= line_cap * 8 && len(clean_adds) > removed_count {
 		return "", before_count, after_count, removed_count, fmt.tprintf("instruction file is at %d/%d lines (>=80%% cap); net-zero growth requires removing at least %d line(s) when adding %d", before_count, line_cap, len(clean_adds), len(clean_adds))
 	}
-	if after_count > line_cap {
+	if after_count > line_cap && (after_count >= before_count && !(len(clean_adds) == 0 && allow_missing_removals)) {
 		return "", before_count, after_count, removed_count, fmt.tprintf("instruction file would exceed %d-line cap (%d lines); remove or move lines first", line_cap, after_count)
 	}
 
@@ -932,7 +1033,7 @@ rule_store_save_locked :: proc(store: ^Rule_Store_Data) -> (ok: bool, err: strin
 
 // ---- atomic file + ledger commit ----
 
-@(private = "file")
+@(private = "package")
 rule_commit_file_and_ledger :: proc(
 	base_dir, abs_path, rel_key, next_raw, prev_raw: string,
 	prev_exists: bool,
@@ -1393,7 +1494,16 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 	if idir != "" && os.is_dir(idir) && !memory_is_symlink_path(idir) {
 		if real_idir := fs_real(idir); real_idir != "" {
 			real_idir = strings.trim_right(real_idir, "/")
-			for nm in ([3]string{"CLAUDE.md", "AGENTS.md", "pi.md"}) {
+			for nm in ([4]string{"CLAUDE.md", "AGENTS.md", "pi.md", "codex.md"}) {
+				// Skip inactive per-harness override files when overrides.json sets that harness to "inherit".
+				switch nm {
+				case "pi.md":
+					if instruction_override_mode("pi") == .Inherit do continue
+				case "CLAUDE.md":
+					if instruction_override_mode("claude") == .Inherit do continue
+				case "codex.md":
+					if instruction_override_mode("codex") == .Inherit do continue
+				}
 				abs := fmt.tprintf("%s/%s", real_idir, nm)
 				append(&targets, Lint_Target{
 					label = fmt.tprintf("global/%s", nm),
@@ -1462,11 +1572,32 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 	}
 
 	// Cross-file duplicate and contradiction scan.
+	// When harness H is in "replace" mode in overrides.json, skip cross-checking global/AGENTS.md
+	// against global/<H>.md so intentional overrides never trigger false warnings.
+	replace_pi := instruction_override_mode("pi") == .Replace
+	replace_claude := instruction_override_mode("claude") == .Replace
+	replace_codex := instruction_override_mode("codex") == .Replace
+	is_replaced_pair :: proc(fa, fb: string, rep_pi, rep_claude, rep_codex: bool) -> bool {
+		other := ""
+		if fa == "global/AGENTS.md" {
+			other = fb
+		} else if fb == "global/AGENTS.md" {
+			other = fa
+		} else {
+			return false
+		}
+		if other == "global/pi.md" && rep_pi do return true
+		if other == "global/CLAUDE.md" && rep_claude do return true
+		if other == "global/codex.md" && rep_codex do return true
+		return false
+	}
+
 	for i in 0 ..< len(bullets) {
 		a := bullets[i]
 		for j in i + 1 ..< len(bullets) {
 			b := bullets[j]
 			if a.file == b.file do continue
+			if is_replaced_pair(a.file, b.file, replace_pi, replace_claude, replace_codex) do continue
 
 			// Duplicate check: identical normalized text OR Jaccard >= 0.80 with >= 3 tokens.
 			is_dup := a.norm == b.norm

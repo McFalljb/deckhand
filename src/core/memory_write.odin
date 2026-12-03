@@ -1634,10 +1634,17 @@ memory_build_loaded_context :: proc(user_md, memory_md: string, sessions: []Memo
 }
 
 @(private = "package")
-memory_loaded_has_context :: proc(caller: Caller) -> bool {
+memory_loaded_has_instructions :: proc(caller: Caller, harness := "") -> bool {
+	caller_scope := scope_resolve_caller(caller, 0, harness, "")
+	return rule_has_managed_instructions(caller_scope.harness)
+}
+
+@(private = "package")
+memory_loaded_has_context :: proc(caller: Caller, harness := "") -> bool {
+	// Managed global/per-harness instructions are user customization and are delivered
+	// independently of atlas_learning_active() (atlas_learns / learning_paused / circuit breaker).
+	if memory_loaded_has_instructions(caller, harness) do return true
 	if !atlas_learning_active() do return false
-	caller_scope := scope_resolve_caller(caller, 0, "", "")
-	if rule_has_managed_instructions(caller_scope.harness) do return true
 	mem_dir := memory_store_dir()
 	if mem_dir != "" {
 		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok && strings.trim_space(u) != "" do return true
@@ -1701,29 +1708,34 @@ memory_filter_loaded_md :: proc(raw: string, cs: Caller_Runtime_Scope) -> string
 
 memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) {
 	enabled := atlas_learning_active()
-	if !enabled {
-		return {ok = true, data = `{"user_md":"","memory_md":"","recent_sessions":[],"total_chars":0,"enabled":false,"context":"","instructions":"","instructions_context":"","instructions_truncated":false}`}, false
-	}
-
 	caller_scope := scope_resolve_caller(caller, c.project_id, c.harness, c.model)
+
+	// User-managed instructions are always populated (and redacted via memory_redact) whenever
+	// effective managed instructions exist for the harness, even when Atlas learning is off or paused.
+	inst_raw, inst_ctx, inst_trunc := rule_load_managed_instructions(caller_scope.harness)
+	inst_avail := inst_ctx != ""
+
 	user_md := ""
 	memory_md := ""
-	mem_dir := memory_store_dir()
-	if mem_dir != "" {
-		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
-			filtered_u := memory_filter_loaded_md(u, caller_scope)
-			user_md = cut_runes(memory_redact(filtered_u), MEMORY_USER_CAP)
+	sessions: [dynamic]Memory_Recent_Session
+	ctx := ""
+	total_chars := 0
+	if enabled {
+		mem_dir := memory_store_dir()
+		if mem_dir != "" {
+			if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
+				filtered_u := memory_filter_loaded_md(u, caller_scope)
+				user_md = cut_runes(memory_redact(filtered_u), MEMORY_USER_CAP)
+			}
+			if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
+				filtered_m := memory_filter_loaded_md(m, caller_scope)
+				memory_md = cut_runes(memory_redact(filtered_m), MEMORY_MEMORY_CAP)
+			}
 		}
-		if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
-			filtered_m := memory_filter_loaded_md(m, caller_scope)
-			memory_md = cut_runes(memory_redact(filtered_m), MEMORY_MEMORY_CAP)
-		}
+		sessions = memory_collect_recent_sessions(caller, c.project_id)
+		ctx = memory_build_loaded_context(user_md, memory_md, sessions[:])
+		total_chars = utf8.rune_count_in_string(user_md) + utf8.rune_count_in_string(memory_md)
 	}
-
-	sessions := memory_collect_recent_sessions(caller, c.project_id)
-	ctx := memory_build_loaded_context(user_md, memory_md, sessions[:])
-	inst_raw, inst_ctx, inst_trunc := rule_load_managed_instructions(caller_scope.harness)
-	total_chars := utf8.rune_count_in_string(user_md) + utf8.rune_count_in_string(memory_md)
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')
@@ -1740,11 +1752,11 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 		strings.write_string(&b, `,"date":`); json_quote(&b, s.date)
 		strings.write_byte(&b, '}')
 	}
-	fmt.sbprintf(&b, `],"total_chars":%d,"enabled":true,"context":`, total_chars)
+	fmt.sbprintf(&b, `],"total_chars":%d,"enabled":%s,"context":`, total_chars, enabled ? "true" : "false")
 	json_quote(&b, ctx)
 	strings.write_string(&b, `,"instructions":`); json_quote(&b, inst_raw)
 	strings.write_string(&b, `,"instructions_context":`); json_quote(&b, inst_ctx)
-	fmt.sbprintf(&b, `,"instructions_truncated":%s`, inst_trunc ? "true" : "false")
+	fmt.sbprintf(&b, `,"instructions_truncated":%s,"instructions_available":%s`, inst_trunc ? "true" : "false", inst_avail ? "true" : "false")
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }

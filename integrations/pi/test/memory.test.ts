@@ -850,6 +850,34 @@ test("memory extension: before_agent_start combines instructions_context before 
 		const [res] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
 		assert.match(res.systemPrompt, /^BASE\n\n# Deckhand Managed Instructions \(user-approved rules\)\n\n## pi\.md\n- Pi-only rule\.$/);
 	});
+
+	// Case 3: enabled: false (Atlas learning off/paused) still delivers instructions_context while suppressing Loaded memory context.
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							enabled: false,
+							instructions_available: true,
+							instructions_context: "# Deckhand Managed Instructions (user-approved rules)\n\n## AGENTS.md\n- Always run tests.\n",
+							context: "# Deckhand Loaded Memory\n- Should not leak when enabled=false\n",
+						},
+					},
+				});
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+
+		const [res] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
+		assert.ok(res?.systemPrompt?.includes("Always run tests."), "instructions_context delivered even when enabled=false");
+		assert.ok(!res?.systemPrompt?.includes("Should not leak"), "Loaded memory suppressed when enabled=false");
+	});
 });
 
 test("memory extension: tool_result fires skill_record_use once per session for Deckhand-managed SKILL.md reads, ignores non-Deckhand paths, and retries on RPC error", async () => {
@@ -1013,7 +1041,7 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 		assert.equal(res, undefined, "disconnected subagent child must never read unguarded local notes");
 	});
 
-	// Case 3: Core explicitly disabled (enabled: false) -> no injection
+	// Case 3: Core explicitly disabled (enabled: false) with no instructions -> no injection
 	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
@@ -1028,6 +1056,32 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 		pi.events.emit(CONTROL_READY, true);
 		const [res] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
 		assert.equal(res, undefined);
+	});
+
+	// Case 3b: Core learning disabled (enabled: false) WITH instructions_context -> delivers instructions only, suppresses Loaded memory
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							enabled: false,
+							instructions_available: true,
+							instructions_context: "# Deckhand Managed Instructions (user-approved rules)\n\n## AGENTS.md\n- Subagent rule.\n",
+							context: "## MEMORY.md\n- Must not inject when enabled=false\n",
+						},
+					},
+				});
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+		const [res] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
+		assert.ok(res?.systemPrompt?.includes("Subagent rule."), "subagent child receives managed instructions even when enabled=false");
+		assert.ok(!res?.systemPrompt?.includes("Must not inject"), "subagent child suppresses Loaded memory when enabled=false");
 	});
 
 	// Case 4: Core transport error / unreachable -> fail-open to undefined (NO unguarded local fallback)

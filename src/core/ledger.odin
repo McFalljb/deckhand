@@ -1614,8 +1614,57 @@ ledger_has_entry :: proc(id: string) -> bool {
 	return false
 }
 
+// Records the intentional removal of a tracked file (e.g. adoption_restore with
+// remove_deckhand_copy=true): appends a non-undoable change record and removes the
+// entry from ledger_store.data.entries so ledger_check never reports an out-of-band
+// missing file.
+@(private = "package")
+ledger_record_removal_internal :: proc(id: string, kind: Ledger_Kind, who, why, diff_summary: string) -> (ok: bool, err: string) {
+	if id == "" do return true, ""
+	sync.lock(&ledger_store.write_mu)
+	defer sync.unlock(&ledger_store.write_mu)
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	ledger_ensure_loaded_locked()
+
+	idx := -1
+	for e, i in ledger_store.data.entries {
+		if e.id == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 do return true, ""
+
+	a := virtual.arena_allocator(&ledger_store.arena)
+	cid := ledger_store.data.next_change_id
+	if cid == 0 do cid = 1
+	ledger_store.data.next_change_id = cid + 1
+	now := time.now()._nsec / 1_000_000_000
+	actor := who != "" ? ledger_sanitize_text(who, LEDGER_WHO_MAX, context.temp_allocator) : "user_direct"
+	why_clean := ledger_sanitize_text(why, LEDGER_WHY_MAX, context.temp_allocator)
+	diff_clean := ledger_sanitize_text(diff_summary, LEDGER_CHANGE_DIFF_MAX, context.temp_allocator)
+
+	ordered_remove(&ledger_store.data.entries, idx)
+	ledger_append_change_locked(Ledger_Change{
+		change_id    = cid,
+		entry_id     = id,
+		kind         = kind,
+		action       = .Reverted,
+		who          = actor,
+		why          = why_clean,
+		diff_summary = diff_clean,
+		ts           = now,
+		undoable     = false,
+	}, a)
+	if cok, cwhy := ledger_commit_locked(); !cok {
+		return false, fmt.tprintf("cannot save ledger: %s", cwhy)
+	}
+	return true, ""
+}
+
 // Counts recorded ledger changes of `kind` within the last `window_secs` seconds.
-// When `exclude_user` is true, excludes changes whose `who` is "user", "baseline", or "curator".
+// When `exclude_user` is true, excludes changes whose `who` is "user", "user_direct", "baseline", or "curator".
 @(private = "package")
 ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude_user := true) -> int {
 	now := time.now()._nsec / 1_000_000_000
@@ -1626,7 +1675,7 @@ ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude
 	n := 0
 	for ch in ledger_store.data.changes {
 		if ch.kind != kind || ch.action != .Recorded || ch.ts < cutoff do continue
-		if exclude_user && (ch.who == "user" || ch.who == "baseline" || ch.who == "curator") do continue
+		if exclude_user && (ch.who == "user" || ch.who == "user_direct" || ch.who == "baseline" || ch.who == "curator") do continue
 		if kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" || ch.entry_id == "memory:FORGOTTEN.md" || strings.has_prefix(ch.diff_summary, "aux:")) do continue
 		n += 1
 	}
@@ -1645,7 +1694,7 @@ papercut_count_recent_agent :: proc(window_secs: i64 = 86400) -> int {
 	n := 0
 	for ch in ledger_store.data.changes {
 		if ch.kind != .Memory || ch.action != .Recorded || ch.ts < cutoff do continue
-		if ch.who == "user" || ch.who == "baseline" do continue
+		if ch.who == "user" || ch.who == "user_direct" || ch.who == "baseline" do continue
 		if !strings.has_prefix(ch.entry_id, "memory:papercuts/") do continue
 		n += 1
 	}
@@ -1695,7 +1744,7 @@ ledger_recent_agent_undo_stats :: proc(since_ts: i64) -> (total_agent_changes, r
 	for ch in ledger_store.data.changes {
 		if is_excluded(ch, since_ts) do continue
 		if ch.action != .Recorded do continue
-		if ch.who == "user" || ch.who == "baseline" do continue
+		if ch.who == "user" || ch.who == "user_direct" || ch.who == "baseline" do continue
 		total_agent_changes += 1
 		agent_change_ids[ch.change_id] = true
 		agent_entry_remaining[ch.entry_id] += 1
@@ -1739,7 +1788,7 @@ ledger_recent_agent_mod_undo_stats :: proc(since_ts: i64) -> (total_agent_change
 	for ch in ledger_store.data.changes {
 		if ch.kind != .Mod || ch.ts < since_ts do continue
 		if ch.action != .Recorded do continue
-		if ch.who == "user" || ch.who == "baseline" do continue
+		if ch.who == "user" || ch.who == "user_direct" || ch.who == "baseline" do continue
 		total_agent_changes += 1
 		agent_change_ids[ch.change_id] = true
 		agent_entry_remaining[ch.entry_id] += 1
@@ -1801,6 +1850,7 @@ ledger_weekly_kind_stats :: proc(since_ts: i64) -> (stats: [Ledger_Kind]Ledger_K
 	for ch in ledger_store.data.changes {
 		if is_excluded(ch, since_ts) do continue
 		if ch.action != .Recorded do continue
+		if ch.who == "user_direct" do continue
 		stats[ch.kind].total += 1
 		recorded_ids[ch.change_id] = ch.kind
 		entry_remaining[ch.entry_id] += 1

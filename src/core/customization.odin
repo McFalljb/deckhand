@@ -1,0 +1,1180 @@
+package core
+
+// Unified Instructions Core, Read-Only Native Discovery, Ancestor Symlink Safety,
+// and Dedicated Reversible Adoption Backup & Restore (Phase 1).
+//
+// Canonical storage layout:
+//   - <notes_root>/instructions/AGENTS.md       (Deckhand Global)
+//   - <notes_root>/instructions/overrides.json  ({ "pi": "inherit"|"append"|"replace", "claude": ..., "codex": ... })
+//   - <notes_root>/instructions/pi.md           (optional pi override)
+//   - <notes_root>/instructions/CLAUDE.md       (optional Claude Code override — canonical uppercase)
+//   - <notes_root>/instructions/codex.md        (optional Codex override)
+//   - <data_dir>/adoption-backups/<adopt-id>/
+//       manifest.json
+//       payload/<basename>                      (original file or directory)
+
+import "core:crypto/sha2"
+import "core:encoding/hex"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:time"
+import jg "../jsonguard"
+
+// ---- commands ----
+
+Instructions_Get :: struct {}
+
+Instructions_Set :: struct {
+	target:        string        `cmd:"red=bytes"`,      // "global" | "pi" | "claude" | "codex"
+	mode:          string        `cmd:"omit,red=bytes"`, // "", "inherit" | "append" | "replace"
+	text:          Maybe(string) `cmd:"red=bytes"`,      // full markdown content when editing file
+	expected_hash: string        `cmd:"omit,red=bytes"`, // optional CAS SHA-256 hex of current file
+}
+
+Instructions_Adopt :: struct {
+	source_path:     string `cmd:"red=path"`,
+	target:          string `cmd:"red=bytes"`,      // "global" | "pi" | "claude" | "codex"
+	mode:            string `cmd:"omit,red=bytes"`, // optional mode for harness target
+	archive_source:  bool   `cmd:"omit"`,
+	expected_digest: string `cmd:"omit,red=bytes"`, // "" = dry-run preview; non-empty = execute
+}
+
+Adoption_List :: struct {}
+
+Adoption_Restore :: struct {
+	id:                   string `cmd:"red=bytes"`,
+	remove_deckhand_copy: bool   `cmd:"omit"`,
+	force_overwrite:      bool   `cmd:"omit"`,
+}
+
+// ---- constants & test hooks ----
+
+CUSTOMIZATION_INSTRUCTION_MAX_BYTES :: 256 * 1024
+CUSTOMIZATION_HOOK_WARN_BYTES :: 6000
+CUSTOMIZATION_PI_WARN_BYTES :: 16384
+ADOPTION_MAX_LIST :: 200
+ADOPTION_DIR_MAX_FILES :: 256
+
+// Test override for $HOME (empty in production).
+@(private = "package")
+customization_home_override: string
+
+// ---- data structures ----
+
+Native_Instruction_File :: struct {
+	harness:              string,
+	account:              string,
+	source_path:          string,
+	filename:             string,
+	bytes:                int,
+	digest:               string,
+	has_symlink_ancestor: bool,
+	can_archive:          bool,
+	read_only:            bool,
+}
+
+Adoption_Manifest :: struct {
+	id:          string,
+	kind:        string, // "instruction" | "skill"
+	harness:     string,
+	account:     string,
+	source_path: string,
+	dest_path:   string,
+	archived:    bool,
+	backup_rel:  string,
+	ts:          i64,
+	restored:    bool,
+	restored_ts: i64,
+}
+
+// ---- path, hash, & security helpers ----
+
+@(private = "file")
+customization_home_dir :: proc(allocator := context.temp_allocator) -> string {
+	if customization_home_override != "" {
+		return strings.clone(strings.trim_right(customization_home_override, "/"), allocator)
+	}
+	return strings.clone(strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"), allocator)
+}
+
+@(private = "package")
+customization_sha256_hex :: proc(data: string, allocator := context.temp_allocator) -> string {
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	sha2.update(&ctx, transmute([]u8)data)
+	digest: [sha2.DIGEST_SIZE_256]u8
+	sha2.final(&ctx, digest[:])
+	return strings.clone(string(hex.encode(digest[:], context.temp_allocator)), allocator)
+}
+
+// Checks EVERY path component from $HOME (when stop_at_home is true and path is under $HOME)
+// or from "/" down to `path` via lstat. Returns true if ANY component is a symlink.
+// Fail-closed: returns true for empty or non-absolute paths.
+@(private = "package")
+path_has_symlink_ancestor :: proc(path: string, stop_at_home := true) -> bool {
+	if path == "" || !strings.has_prefix(path, "/") || strings.index_byte(path, 0) >= 0 {
+		return true
+	}
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	if !strings.has_prefix(clean, "/") do return true
+
+	start_prefix := ""
+	if stop_at_home {
+		home := customization_home_dir(context.temp_allocator)
+		if home != "" {
+			if clean == home || strings.has_prefix(clean, fmt.tprintf("%s/", home)) {
+				start_prefix = home
+			} else if real_home := strings.trim_right(fs_real(home), "/"); real_home != "" &&
+				(clean == real_home || strings.has_prefix(clean, fmt.tprintf("%s/", real_home))) {
+				start_prefix = real_home
+			}
+		}
+	}
+
+	check_lstat :: proc(p: string) -> bool {
+		sb: posix.stat_t
+		cp := strings.clone_to_cstring(p, context.temp_allocator)
+		return posix.lstat(cp, &sb) == .OK && posix.S_ISLNK(sb.st_mode)
+	}
+
+	if start_prefix != "" {
+		if check_lstat(start_prefix) do return true
+		if clean == start_prefix do return false
+		rest := clean[len(start_prefix):]
+		if strings.has_prefix(rest, "/") do rest = rest[1:]
+		if rest == "" do return false
+		cur := start_prefix
+		for part in strings.split(rest, "/", context.temp_allocator) {
+			if part == "" || part == "." do continue
+			cur = fmt.tprintf("%s/%s", cur, part)
+			if check_lstat(cur) do return true
+		}
+		return false
+	}
+
+	// Path outside $HOME (or stop_at_home == false): walk from "/".
+	rest := strings.trim_left(clean, "/")
+	if rest == "" do return false
+	cur := ""
+	for part in strings.split(rest, "/", context.temp_allocator) {
+		if part == "" || part == "." do continue
+		cur = fmt.tprintf("%s/%s", cur, part)
+		if check_lstat(cur) do return true
+	}
+	return false
+}
+
+// Explicit guard: NEVER read or write inside <data_dir>/antigravity/profiles/.
+@(private = "package")
+customization_is_agy_profile_path :: proc(path: string) -> bool {
+	if path == "" do return false
+	dd := strings.trim_right(data_dir(context.temp_allocator), "/")
+	if dd == "" do return false
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	real := fs_real(clean)
+	for base in ([2]string{dd, strings.trim_right(fs_real(dd), "/")}) {
+		if base == "" do continue
+		prof := fmt.tprintf("%s/antigravity/profiles", base)
+		if clean == prof || strings.has_prefix(clean, fmt.tprintf("%s/", prof)) do return true
+		if real != "" && (real == prof || strings.has_prefix(real, fmt.tprintf("%s/", prof))) do return true
+	}
+	return false
+}
+
+@(private = "file")
+customization_path_has_dotdot :: proc(path: string) -> bool {
+	for seg in strings.split(path, "/", context.temp_allocator) {
+		if seg == ".." do return true
+	}
+	return false
+}
+
+// Scans user-authored or adopted instruction content for NUL bytes, size cap, private keys,
+// and secret-shaped tokens without blocking normal user prose or line counts.
+@(private = "file")
+customization_scan_user_text :: proc(text: string) -> string {
+	if len(text) > CUSTOMIZATION_INSTRUCTION_MAX_BYTES {
+		return fmt.tprintf("instruction text exceeds %d-byte limit", CUSTOMIZATION_INSTRUCTION_MAX_BYTES)
+	}
+	if strings.index_byte(text, 0) >= 0 {
+		return "refused: contains NUL bytes"
+	}
+	up := strings.to_upper(text, context.temp_allocator)
+	if strings.contains(up, "PRIVATE KEY-----") {
+		return "refused: contains private key material (never store secrets in instructions)"
+	}
+	if redact_secrets(text) != text {
+		return "refused: contains secret or credential-shaped text (never store secrets in instructions)"
+	}
+	return ""
+}
+
+// Bounded read for native discovery / adoption. Refuses credentials, agy profiles, and non-regular files.
+// When nofollow is true, uses O_NOFOLLOW; when false (copy-only discovery/adoption of a dotfiles symlink),
+// still verifies credential_fd after open.
+@(private = "file")
+customization_read_native_bounded :: proc(
+	path: string,
+	max_bytes: int,
+	nofollow: bool,
+	allocator := context.temp_allocator,
+) -> (text: string, exists: bool, is_regular: bool, err: string) {
+	if path == "" || !strings.has_prefix(path, "/") || strings.index_byte(path, 0) >= 0 || customization_path_has_dotdot(path) {
+		return "", false, false, "invalid path"
+	}
+	if customization_is_agy_profile_path(path) {
+		return "", false, false, "antigravity profile paths are refused"
+	}
+	if settings_credential_name(path) || settings_credential(path) {
+		return "", false, false, "credential path refused"
+	}
+
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
+	if nofollow do flags += {.NOFOLLOW}
+	fd := posix.open(cpath, flags)
+	if fd < 0 {
+		e := posix.errno()
+		if e == .ENOENT do return "", false, false, ""
+		if e == .ELOOP do return "", true, false, "refused symlink"
+		return "", false, false, fmt.tprintf("cannot open file: %s", posix.strerror(e))
+	}
+	defer posix.close(fd)
+
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK {
+		return "", true, false, "cannot stat file"
+	}
+	if !posix.S_ISREG(st.st_mode) {
+		return "", true, false, "path is not a regular file"
+	}
+	if credential_fd(fd, u64(st.st_dev), u64(st.st_ino)) {
+		return "", true, true, "credential path refused"
+	}
+	if rp := fd_real_path(fd); rp != "" && customization_is_agy_profile_path(rp) {
+		return "", true, true, "antigravity profile paths are refused"
+	}
+	if st.st_size < 0 || i64(st.st_size) > i64(max_bytes) {
+		return "", true, true, fmt.tprintf("file exceeds %d-byte limit", max_bytes)
+	}
+	if st.st_size == 0 do return "", true, true, ""
+	buf := make([]u8, int(st.st_size), allocator)
+	got := 0
+	for got < len(buf) {
+		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", true, true, "cannot read file"
+		}
+		if n == 0 do break
+		got += int(n)
+	}
+	return string(buf[:got]), true, true, ""
+}
+
+// ---- overrides.json write helper ----
+
+@(private = "file")
+instruction_write_overrides_locked :: proc(updates: map[string]Instruction_Override_Mode) -> (ok: bool, err: string) {
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir == "" do return false, "notes root is not configured"
+	real_dir, derr := memory_ensure_dir_nofollow(idir)
+	if derr != "" do return false, derr
+
+	merged := instruction_read_overrides_map(context.temp_allocator)
+	for k, v in updates {
+		merged[k] = v
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '{')
+	wrote := 0
+	for h in ([3]string{"pi", "claude", "codex"}) {
+		if m, found := merged[h]; found {
+			if wrote > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, h)
+			strings.write_byte(&b, ':')
+			json_quote(&b, INSTRUCTION_OVERRIDE_MODE_NAMES[m])
+			wrote += 1
+		}
+	}
+	strings.write_string(&b, "}\n")
+
+	opath := fmt.tprintf("%s/overrides.json", real_dir)
+	return memory_write_atomic(real_dir, opath, strings.to_string(b))
+}
+
+// ---- read-only native discovery scanner ----
+
+@(private = "file")
+customization_probe_native_file :: proc(
+	out: ^[dynamic]Native_Instruction_File,
+	seen: ^map[string]bool,
+	harness, account, source_path: string,
+	read_only: bool,
+	allocator := context.temp_allocator,
+) {
+	if source_path == "" do return
+	clean, _ := filepath.clean(source_path, context.temp_allocator)
+	key := fmt.tprintf("%s\x00%s", clean, account)
+	if seen^[key] do return
+	seen^[key] = true
+
+	if customization_is_agy_profile_path(clean) || settings_credential_name(clean) || settings_credential(clean) {
+		return
+	}
+	has_sym := path_has_symlink_ancestor(clean, stop_at_home = true)
+	text, exists, is_reg, rerr := customization_read_native_bounded(clean, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = false, allocator = context.temp_allocator)
+	if !exists || rerr != "" || !is_reg do return
+
+	leaf_sym := memory_is_symlink_path(clean)
+	can_arch := !read_only && !has_sym && !leaf_sym
+	append(out, Native_Instruction_File{
+		harness              = strings.clone(harness, allocator),
+		account              = strings.clone(account, allocator),
+		source_path          = strings.clone(clean, allocator),
+		filename             = strings.clone(filepath.base(clean), allocator),
+		bytes                = len(text),
+		digest               = customization_sha256_hex(text, allocator),
+		has_symlink_ancestor = has_sym || leaf_sym,
+		can_archive          = can_arch,
+		read_only            = read_only,
+	})
+}
+
+@(private = "package")
+customization_discover_native_instructions :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Instruction_File {
+	out := make([dynamic]Native_Instruction_File, 0, 8, allocator)
+	seen := make(map[string]bool, 16, context.temp_allocator)
+	home := customization_home_dir(context.temp_allocator)
+
+	// 1. pi: <pi_agent_dir>/AGENTS.md
+	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
+	if pdir != "" {
+		customization_probe_native_file(&out, &seen, "pi", "default", fmt.tprintf("%s/AGENTS.md", pdir), false, allocator)
+	}
+
+	// 2. claude: per-account <claude_dir>/CLAUDE.md
+	if customization_home_override != "" {
+		customization_probe_native_file(&out, &seen, "claude", "default", fmt.tprintf("%s/.claude/CLAUDE.md", home), false, allocator)
+	} else {
+		for acc in claude_accounts(.Claude) {
+			if acc.dir == "" do continue
+			label := acc.label != "" ? acc.label : "default"
+			customization_probe_native_file(&out, &seen, "claude", label, fmt.tprintf("%s/CLAUDE.md", strings.trim_right(acc.dir, "/")), false, allocator)
+		}
+	}
+
+	// 3. codex: per-account <codex_dir>/AGENTS.md and AGENTS.override.md
+	if customization_home_override != "" {
+		customization_probe_native_file(&out, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.md", home), false, allocator)
+		customization_probe_native_file(&out, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.override.md", home), false, allocator)
+	} else {
+		for acc in claude_accounts(.Codex) {
+			if acc.dir == "" do continue
+			label := acc.label != "" ? acc.label : "default"
+			d := strings.trim_right(acc.dir, "/")
+			customization_probe_native_file(&out, &seen, "codex", label, fmt.tprintf("%s/AGENTS.md", d), false, allocator)
+			customization_probe_native_file(&out, &seen, "codex", label, fmt.tprintf("%s/AGENTS.override.md", d), false, allocator)
+		}
+	}
+
+	// 4. agy: ~/.gemini/AGENTS.md and ~/.gemini/GEMINI.md (read-only discovery ONLY — NEVER <data_dir>/antigravity/profiles/)
+	if home != "" {
+		customization_probe_native_file(&out, &seen, "agy", "default", fmt.tprintf("%s/.gemini/AGENTS.md", home), true, allocator)
+		customization_probe_native_file(&out, &seen, "agy", "default", fmt.tprintf("%s/.gemini/GEMINI.md", home), true, allocator)
+	}
+
+	return out
+}
+
+// ---- adoption backup & restore helpers ----
+
+@(private = "package")
+adoption_backups_root :: proc(allocator := context.temp_allocator) -> string {
+	dd := strings.trim_right(data_dir(context.temp_allocator), "/")
+	if dd == "" do return ""
+	return fmt.aprintf("%s/adoption-backups", dd, allocator = allocator)
+}
+
+@(private = "file")
+adoption_id_ok :: proc(id: string) -> bool {
+	if len(id) < 4 || len(id) > 64 do return false
+	for i in 0 ..< len(id) {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+		if !ok do return false
+	}
+	return true
+}
+
+@(private = "file")
+adoption_write_manifest_json :: proc(b: ^strings.Builder, m: Adoption_Manifest) {
+	strings.write_string(b, `{"id":`); json_quote(b, m.id)
+	strings.write_string(b, `,"kind":`); json_quote(b, m.kind)
+	strings.write_string(b, `,"harness":`); json_quote(b, m.harness)
+	strings.write_string(b, `,"account":`); json_quote(b, m.account)
+	strings.write_string(b, `,"source_path":`); json_quote(b, m.source_path)
+	strings.write_string(b, `,"dest_path":`); json_quote(b, m.dest_path)
+	fmt.sbprintf(b, `,"archived":%s`, m.archived ? "true" : "false")
+	strings.write_string(b, `,"backup_rel":`); json_quote(b, m.backup_rel)
+	fmt.sbprintf(b, `,"ts":%d,"restored":%s,"restored_ts":%d}}`, m.ts, m.restored ? "true" : "false", m.restored_ts)
+}
+
+@(private = "file")
+adoption_parse_manifest :: proc(raw: string, allocator := context.temp_allocator) -> (m: Adoption_Manifest, ok: bool) {
+	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
+	if perr != nil do return {}, false
+	o, is_obj := val.(json.Object)
+	if !is_obj do return {}, false
+	get_s :: proc(o: json.Object, k: string, a := context.temp_allocator) -> string {
+		if s, sok := o[k].(json.String); sok do return strings.clone(s, a)
+		return ""
+	}
+	get_b :: proc(o: json.Object, k: string) -> bool {
+		if v, vok := o[k].(json.Boolean); vok do return v
+		return false
+	}
+	get_i :: proc(o: json.Object, k: string) -> i64 {
+		if v, vok := o[k].(json.Integer); vok do return i64(v)
+		if v, vok := o[k].(json.Float); vok do return i64(v)
+		return 0
+	}
+	m.id = get_s(o, "id", a = allocator)
+	if !adoption_id_ok(m.id) do return {}, false
+	m.kind = get_s(o, "kind", a = allocator)
+	m.harness = get_s(o, "harness", a = allocator)
+	m.account = get_s(o, "account", a = allocator)
+	m.source_path = get_s(o, "source_path", a = allocator)
+	m.dest_path = get_s(o, "dest_path", a = allocator)
+	m.archived = get_b(o, "archived")
+	m.backup_rel = get_s(o, "backup_rel", a = allocator)
+	m.ts = get_i(o, "ts")
+	m.restored = get_b(o, "restored")
+	m.restored_ts = get_i(o, "restored_ts")
+	return m, true
+}
+
+@(private = "file")
+adoption_remove_recursive_nofollow :: proc(path: string, depth := 0) -> string {
+	if depth > 8 do return "directory nesting too deep"
+	sb: posix.stat_t
+	cp := strings.clone_to_cstring(path, context.temp_allocator)
+	if posix.lstat(cp, &sb) != .OK {
+		if posix.errno() == .ENOENT do return ""
+		return "cannot stat path for removal"
+	}
+	if posix.S_ISLNK(sb.st_mode) do return "refused symlink during removal"
+	if !posix.S_ISDIR(sb.st_mode) {
+		if posix.unlink(cp) != .OK do return "cannot unlink file"
+		return ""
+	}
+	entries, derr := os.read_all_directory_by_path(path, context.temp_allocator)
+	if derr != nil do return "cannot read directory for removal"
+	if len(entries) > ADOPTION_DIR_MAX_FILES do return "directory exceeds entry limit"
+	for e in entries {
+		if e.name == "." || e.name == ".." do continue
+		child := fmt.tprintf("%s/%s", strings.trim_right(path, "/"), e.name)
+		if rerr := adoption_remove_recursive_nofollow(child, depth + 1); rerr != "" do return rerr
+	}
+	if posix.rmdir(cp) != .OK do return "cannot remove directory"
+	return ""
+}
+
+// Moves a regular file or directory from src to dst.
+// Tries atomic rename first; on EXDEV, performs a verified copy + unlink (with rollback on error).
+@(private = "file")
+adoption_move_path :: proc(src, dst: string) -> string {
+	csrc := strings.clone_to_cstring(src, context.temp_allocator)
+	cdst := strings.clone_to_cstring(dst, context.temp_allocator)
+	if posix.rename(csrc, cdst) == 0 {
+		return ""
+	}
+	if posix.errno() != .EXDEV {
+		return fmt.tprintf("cannot move path: %s", posix.strerror(posix.errno()))
+	}
+
+	// Cross-device fallback for regular files.
+	st: posix.stat_t
+	if posix.lstat(csrc, &st) != .OK || posix.S_ISLNK(st.st_mode) {
+		return "cannot cross-device move symlink or missing path"
+	}
+	if posix.S_ISREG(st.st_mode) {
+		raw, exists, rerr := memory_read_text_nofollow(src, context.temp_allocator)
+		if rerr != "" || !exists do return rerr != "" ? rerr : "source file disappeared"
+		dst_dir := filepath.dir(dst)
+		if wok, werr := memory_write_atomic(dst_dir, dst, raw); !wok {
+			return werr
+		}
+		// Verify digest before unlinking source.
+		copied, cexists, cerr := memory_read_text_nofollow(dst, context.temp_allocator)
+		if cerr != "" || !cexists || customization_sha256_hex(copied) != customization_sha256_hex(raw) {
+			_ = posix.unlink(cdst)
+			return "cross-device copy verification failed"
+		}
+		if posix.unlink(csrc) != .OK {
+			_ = posix.unlink(cdst)
+			return "cannot unlink source after cross-device copy"
+		}
+		return ""
+	}
+	return "cross-device directory move not supported"
+}
+
+@(private = "file")
+customization_write_native_file_json :: proc(b: ^strings.Builder, nf: Native_Instruction_File) {
+	strings.write_string(b, `{"harness":`); json_quote(b, nf.harness)
+	strings.write_string(b, `,"account":`); json_quote(b, nf.account)
+	strings.write_string(b, `,"source_path":`); json_quote(b, nf.source_path)
+	strings.write_string(b, `,"filename":`); json_quote(b, nf.filename)
+	fmt.sbprintf(b, `,"bytes":%d,"digest":`, nf.bytes)
+	json_quote(b, nf.digest)
+	fmt.sbprintf(b, `,"has_symlink_ancestor":%s,"can_archive":%s,"read_only":%s}}`,
+		nf.has_symlink_ancestor ? "true" : "false",
+		nf.can_archive ? "true" : "false",
+		nf.read_only ? "true" : "false")
+}
+
+@(private = "file")
+customization_target_to_file :: proc(target: string) -> (norm_target, fname: string, ok: bool) {
+	t := strings.to_lower(strings.trim_space(target), context.temp_allocator)
+	switch t {
+	case "global":
+		return "global", "AGENTS.md", true
+	case "pi":
+		return "pi", "pi.md", true
+	case "claude":
+		return "claude", "CLAUDE.md", true
+	case "codex":
+		return "codex", "codex.md", true
+	}
+	return "", "", false
+}
+
+@(private = "file")
+customization_classify_source :: proc(source_path: string, natives: []Native_Instruction_File) -> (harness, account: string) {
+	clean, _ := filepath.clean(source_path, context.temp_allocator)
+	for nf in natives {
+		if nf.source_path == clean {
+			return nf.harness, nf.account
+		}
+	}
+	low := strings.to_lower(clean, context.temp_allocator)
+	if strings.contains(low, "/.pi/") do return "pi", "default"
+	if strings.contains(low, "/.claude") do return "claude", "default"
+	if strings.contains(low, "/.codex") do return "codex", "default"
+	if strings.contains(low, "/.gemini/") do return "agy", "default"
+	return "custom", "default"
+}
+
+// ---- command handlers ----
+
+instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, bool) {
+	idir := rule_instructions_dir(context.temp_allocator)
+	global_path := idir != "" ? fmt.tprintf("%s/AGENTS.md", idir) : ""
+	global_raw := ""
+	global_exists := false
+	if global_path != "" && !memory_is_symlink_path(idir) {
+		raw, ex, rerr := memory_read_text_nofollow(global_path, context.temp_allocator)
+		if rerr == "" && ex {
+			global_raw = raw
+			global_exists = true
+		}
+	}
+	global_lines := len(rule_split_lines(global_raw, context.temp_allocator))
+	global_hash := global_exists ? customization_sha256_hex(global_raw, context.temp_allocator) : ""
+
+	natives := customization_discover_native_instructions(context.temp_allocator)
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"global":{"path":`); json_quote(&b, global_path)
+	fmt.sbprintf(&b, `,"exists":%s,"text":`, global_exists ? "true" : "false")
+	json_quote(&b, global_raw)
+	fmt.sbprintf(&b, `,"bytes":%d,"lines":%d,"hash":`, len(global_raw), global_lines)
+	json_quote(&b, global_hash)
+	fmt.sbprintf(&b, `,"estimated_tokens":%d}},"harnesses":{{`, (len(global_raw) + 3) / 4)
+
+	for h, hi in ([3]string{"pi", "claude", "codex"}) {
+		if hi > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, h)
+		strings.write_string(&b, `:{`)
+
+		mode := instruction_override_mode(h)
+		fname := instruction_harness_filename(h)
+		opath := idir != "" ? fmt.tprintf("%s/%s", idir, fname) : ""
+		oraw := ""
+		oexists := false
+		if opath != "" && !memory_is_symlink_path(idir) {
+			raw, ex, rerr := memory_read_text_nofollow(opath, context.temp_allocator)
+			if rerr == "" && ex {
+				oraw = raw
+				oexists = true
+			}
+		}
+		ohash := oexists ? customization_sha256_hex(oraw, context.temp_allocator) : ""
+
+		_, eff_fmt, eff_trunc := rule_load_managed_instructions(h, context.temp_allocator)
+		eff_bytes := len(eff_fmt)
+		warn_cap := h == "pi" ? CUSTOMIZATION_PI_WARN_BYTES : CUSTOMIZATION_HOOK_WARN_BYTES
+		hook_warn := eff_trunc || eff_bytes > warn_cap
+
+		native_nonempty := false
+		for nf in natives {
+			if nf.harness == h && nf.bytes > 0 {
+				native_nonempty = true
+				break
+			}
+		}
+		dup_warn := eff_bytes > 0 && native_nonempty
+
+		strings.write_string(&b, `"mode":`); json_quote(&b, INSTRUCTION_OVERRIDE_MODE_NAMES[mode])
+		strings.write_string(&b, `,"override_path":`); json_quote(&b, opath)
+		fmt.sbprintf(&b, `,"override_exists":%s,"override_text":`, oexists ? "true" : "false")
+		json_quote(&b, oraw)
+		strings.write_string(&b, `,"override_hash":`); json_quote(&b, ohash)
+		strings.write_string(&b, `,"effective_text":`); json_quote(&b, eff_fmt)
+		fmt.sbprintf(&b, `,"effective_bytes":%d,"estimated_tokens":%d,"truncated":%s,"hook_cap_warning":%s,"duplicate_warning":%s,"native_files":[`,
+			eff_bytes, (eff_bytes + 3) / 4,
+			eff_trunc ? "true" : "false",
+			hook_warn ? "true" : "false",
+			dup_warn ? "true" : "false")
+		nc := 0
+		for nf in natives {
+			if nf.harness != h do continue
+			if nc > 0 do strings.write_byte(&b, ',')
+			customization_write_native_file_json(&b, nf)
+			nc += 1
+		}
+		strings.write_string(&b, `]}`)
+	}
+
+	strings.write_string(&b, `},"agy":{"read_only":true,"note":"Standalone agy tabs are read-only discovery only; antigravity/* models in pi tabs receive full Deckhand instructions.","native_files":[`)
+	ac := 0
+	for nf in natives {
+		if nf.harness != "agy" do continue
+		if ac > 0 do strings.write_byte(&b, ',')
+		customization_write_native_file_json(&b, nf)
+		ac += 1
+	}
+	strings.write_string(&b, `]}}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can modify Deckhand instructions"), false
+	}
+	target, fname, tok := customization_target_to_file(c.target)
+	if !tok {
+		return fail("target must be global, pi, claude, or codex"), false
+	}
+
+	mode_str := strings.trim_space(c.mode)
+	new_mode: Instruction_Override_Mode
+	has_mode := false
+	if mode_str != "" {
+		if target == "global" {
+			return fail("mode is only valid for harness targets (pi, claude, codex)"), false
+		}
+		mok: bool
+		new_mode, mok = instruction_parse_mode(mode_str)
+		if !mok {
+			return fail("mode must be inherit, append, or replace"), false
+		}
+		has_mode = true
+	}
+
+	new_text, has_text := c.text.?
+	if !has_text && !has_mode {
+		return fail("at least one of mode or text is required"), false
+	}
+	if has_text {
+		if serr := customization_scan_user_text(new_text); serr != "" {
+			return fail(serr), false
+		}
+	}
+
+	idir_raw := rule_instructions_dir(context.temp_allocator)
+	if idir_raw == "" do return fail("notes root is not configured"), false
+	if memory_is_symlink_path(idir_raw) do return fail("instructions directory is a symlink"), false
+
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+
+	real_dir, derr := memory_ensure_dir_nofollow(idir_raw)
+	if derr != "" do return fail(derr), false
+
+	abs_path := fmt.tprintf("%s/%s", real_dir, fname)
+	if memory_is_symlink_path(abs_path) do return fail("target instruction file is a symlink"), false
+	if settings_credential_name(abs_path) do return fail("credential path refused"), false
+
+	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
+	if rerr != "" do return fail(rerr), false
+
+	if c.expected_hash != "" {
+		cur_hash := prev_exists ? customization_sha256_hex(prev_raw, context.temp_allocator) : ""
+		if cur_hash != c.expected_hash {
+			return fail("instruction file changed on disk (expected_hash mismatch)"), false
+		}
+	}
+
+	change_id: u64 = 0
+	final_raw := prev_raw
+	final_exists := prev_exists
+	if has_text {
+		rel_key := fmt.tprintf("global/%s", fname)
+		summary := fmt.tprintf("user edited %s (%d bytes)", rel_key, len(new_text))
+		cid, cerr := rule_commit_file_and_ledger(real_dir, abs_path, rel_key, new_text, prev_raw, prev_exists, "user_direct", "user edited instruction", summary)
+		if cerr != "" do return fail(cerr), false
+		change_id = cid
+		final_raw = new_text
+		final_exists = true
+	}
+
+	if has_mode {
+		updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
+		updates[target] = new_mode
+		if wok, werr := instruction_write_overrides_locked(updates); !wok {
+			return fail(werr), false
+		}
+	}
+
+	eff_mode := target == "global" ? "" : INSTRUCTION_OVERRIDE_MODE_NAMES[instruction_override_mode(target)]
+	final_hash := final_exists ? customization_sha256_hex(final_raw, context.temp_allocator) : ""
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"target":`); json_quote(&b, target)
+	strings.write_string(&b, `,"file":`); json_quote(&b, fname)
+	strings.write_string(&b, `,"path":`); json_quote(&b, abs_path)
+	strings.write_string(&b, `,"mode":`); json_quote(&b, eff_mode)
+	strings.write_string(&b, `,"hash":`); json_quote(&b, final_hash)
+	fmt.sbprintf(&b, `,"bytes":%d,"change_id":%d}}`, len(final_raw), change_id)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// Returns true if `path` (or its canonical realpath) lies inside Deckhand's own
+// <notes_root> or <data_dir>, preventing instructions_adopt from moving/adopting
+// Deckhand's own managed files or backups.
+@(private = "file")
+customization_is_deckhand_owned_path :: proc(path: string) -> bool {
+	under :: proc(cand, root: string) -> bool {
+		if cand == "" || root == "" do return false
+		c := strings.trim_right(cand, "/")
+		r := strings.trim_right(root, "/")
+		if c == "" || r == "" do return false
+		if c == r do return true
+		return strings.has_prefix(c, fmt.tprintf("%s/", r))
+	}
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	real_p := fs_real(clean)
+
+	roots := [3]string{
+		memory_notes_root_dir(context.temp_allocator),
+		data_dir(context.temp_allocator),
+		home_root,
+	}
+	for root in roots {
+		if root == "" do continue
+		if under(clean, root) || (real_p != "" && under(real_p, root)) do return true
+		if rr := fs_real(root); rr != "" {
+			if under(clean, rr) || (real_p != "" && under(real_p, rr)) do return true
+		}
+	}
+	return false
+}
+
+instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can adopt native instructions"), false
+	}
+	target, fname, tok := customization_target_to_file(c.target)
+	if !tok {
+		return fail("target must be global, pi, claude, or codex"), false
+	}
+
+	mode_str := strings.trim_space(c.mode)
+	new_mode: Instruction_Override_Mode
+	has_mode := false
+	if mode_str != "" {
+		if target == "global" {
+			return fail("mode is only valid for harness targets (pi, claude, codex)"), false
+		}
+		mok: bool
+		new_mode, mok = instruction_parse_mode(mode_str)
+		if !mok {
+			return fail("mode must be inherit, append, or replace"), false
+		}
+		has_mode = true
+	}
+
+	src_raw_path := strings.trim_space(c.source_path)
+	if src_raw_path == "" || !strings.has_prefix(src_raw_path, "/") || strings.index_byte(src_raw_path, 0) >= 0 || customization_path_has_dotdot(src_raw_path) {
+		return fail("source_path must be a clean absolute path"), false
+	}
+	src_path, _ := filepath.clean(src_raw_path, context.temp_allocator)
+	if customization_is_agy_profile_path(src_path) {
+		return fail("antigravity profile paths are refused"), false
+	}
+	if settings_credential_name(src_path) || settings_credential(src_path) {
+		return fail("credential path refused"), false
+	}
+	if customization_is_deckhand_owned_path(src_path) {
+		return fail("cannot adopt a file inside Deckhand's own notes or data directory"), false
+	}
+
+	has_sym_anc := path_has_symlink_ancestor(src_path, stop_at_home = true)
+	leaf_sym := memory_is_symlink_path(src_path)
+	any_sym := has_sym_anc || leaf_sym
+
+	src_text, src_exists, src_is_reg, rerr := customization_read_native_bounded(src_path, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = false, allocator = context.temp_allocator)
+	if rerr != "" do return fail(rerr), false
+	if !src_exists do return fail("source_path does not exist"), false
+	if !src_is_reg do return fail("source_path must be a regular file"), false
+
+	if serr := customization_scan_user_text(src_text); serr != "" {
+		return fail(serr), false
+	}
+	digest := customization_sha256_hex(src_text, context.temp_allocator)
+
+	natives := customization_discover_native_instructions(context.temp_allocator)
+	harness_lbl, account_lbl := customization_classify_source(src_path, natives[:])
+	is_agy_src := harness_lbl == "agy"
+	can_archive := !any_sym && !is_agy_src
+
+	idir_raw := rule_instructions_dir(context.temp_allocator)
+	if idir_raw == "" do return fail("notes root is not configured"), false
+	if memory_is_symlink_path(idir_raw) do return fail("instructions directory is a symlink"), false
+	dest_preview := fmt.tprintf("%s/%s", idir_raw, fname)
+
+	// Dry-run preview when expected_digest == "".
+	if strings.trim_space(c.expected_digest) == "" {
+		prev_raw, prev_exists, _ := memory_read_text_nofollow(dest_preview, context.temp_allocator)
+		conflict := prev_exists && strings.trim_space(prev_raw) != ""
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"dry_run":true,"source_path":`); json_quote(&b, src_path)
+		strings.write_string(&b, `,"target":`); json_quote(&b, target)
+		strings.write_string(&b, `,"dest_path":`); json_quote(&b, dest_preview)
+		strings.write_string(&b, `,"harness":`); json_quote(&b, harness_lbl)
+		strings.write_string(&b, `,"account":`); json_quote(&b, account_lbl)
+		strings.write_string(&b, `,"digest":`); json_quote(&b, digest)
+		fmt.sbprintf(&b, `,"bytes":%d,"conflict":%s,"has_symlink_ancestor":%s,"can_archive":%s}}`,
+			len(src_text),
+			conflict ? "true" : "false",
+			any_sym ? "true" : "false",
+			can_archive ? "true" : "false")
+		return {ok = true, data = strings.to_string(b)}, false
+	}
+
+	// Execute adoption.
+	if strings.trim_space(c.expected_digest) != digest {
+		return fail("source file changed since preview (expected_digest mismatch)"), false
+	}
+	if c.archive_source {
+		if any_sym {
+			return fail("cannot archive source inside a symlinked path; copy-only adoption is allowed"), false
+		}
+		if is_agy_src {
+			return fail("cannot archive standalone agy instructions; copy-only adoption is allowed"), false
+		}
+		// Re-verify source with O_NOFOLLOW before archiving.
+		_, ex2, reg2, err2 := customization_read_native_bounded(src_path, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = true, allocator = context.temp_allocator)
+		if err2 != "" || !ex2 || !reg2 {
+			return fail("source_path is not a regular non-symlink file"), false
+		}
+	}
+
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+
+	real_dir, derr := memory_ensure_dir_nofollow(idir_raw)
+	if derr != "" do return fail(derr), false
+
+	dest_path := fmt.tprintf("%s/%s", real_dir, fname)
+	if memory_is_symlink_path(dest_path) do return fail("target instruction file is a symlink"), false
+	if settings_credential_name(dest_path) do return fail("credential path refused"), false
+
+	prev_raw, prev_exists, perr := memory_read_text_nofollow(dest_path, context.temp_allocator)
+	if perr != "" do return fail(perr), false
+
+	// When archiving, move source into backup + write manifest BEFORE committing the
+	// Deckhand copy / overrides.json, so a failed archive never leaves partial state,
+	// and a failed Deckhand commit cleanly rolls back the archive.
+	adopt_id := ""
+	archived := false
+	backup_entry_dir := ""
+	backup_dst := ""
+	if c.archive_source {
+		backups_root := adoption_backups_root(context.temp_allocator)
+		if backups_root == "" {
+			return fail("data directory is not available for adoption backup"), false
+		}
+		real_broot, berr := memory_ensure_dir_nofollow(backups_root)
+		if berr != "" do return fail(berr), false
+
+		adopt_id = rule_gen_id("adopt", context.temp_allocator)
+		backup_entry_dir = fmt.tprintf("%s/%s", real_broot, adopt_id)
+		payload_dir := fmt.tprintf("%s/payload", backup_entry_dir)
+		if _, perr2 := memory_ensure_dir_nofollow(payload_dir); perr2 != "" {
+			return fail(perr2), false
+		}
+		base := filepath.base(src_path)
+		backup_dst = fmt.tprintf("%s/%s", payload_dir, base)
+		if merr := adoption_move_path(src_path, backup_dst); merr != "" {
+			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+			return fail(merr), false
+		}
+		now := time.now()._nsec / 1_000_000_000
+		manifest := Adoption_Manifest{
+			id          = adopt_id,
+			kind        = "instruction",
+			harness     = harness_lbl,
+			account     = account_lbl,
+			source_path = src_path,
+			dest_path   = dest_path,
+			archived    = true,
+			backup_rel  = fmt.tprintf("payload/%s", base),
+			ts          = now,
+			restored    = false,
+			restored_ts = 0,
+		}
+		mb := strings.builder_make(context.temp_allocator)
+		adoption_write_manifest_json(&mb, manifest)
+		strings.write_byte(&mb, '\n')
+		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
+		if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
+			_ = adoption_move_path(backup_dst, src_path)
+			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+			return fail(merr2), false
+		}
+		archived = true
+	}
+
+	rel_key := fmt.tprintf("global/%s", fname)
+	summary := fmt.tprintf("adopted %s into %s", filepath.base(src_path), rel_key)
+	cid, cerr := rule_commit_file_and_ledger(real_dir, dest_path, rel_key, src_text, prev_raw, prev_exists, "user_direct", fmt.tprintf("adopted from %s", src_path), summary)
+	if cerr != "" {
+		if archived {
+			_ = adoption_move_path(backup_dst, src_path)
+			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+		}
+		return fail(cerr), false
+	}
+
+	if has_mode {
+		updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
+		updates[target] = new_mode
+		if wok, werr := instruction_write_overrides_locked(updates); !wok {
+			memory_restore_file(real_dir, dest_path, prev_raw, prev_exists)
+			if archived {
+				_ = adoption_move_path(backup_dst, src_path)
+				_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+			}
+			return fail(werr), false
+		}
+	}
+
+	eff_mode := target == "global" ? "" : INSTRUCTION_OVERRIDE_MODE_NAMES[instruction_override_mode(target)]
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"dry_run":false,"adopt_id":`); json_quote(&b, adopt_id)
+	strings.write_string(&b, `,"source_path":`); json_quote(&b, src_path)
+	strings.write_string(&b, `,"dest_path":`); json_quote(&b, dest_path)
+	strings.write_string(&b, `,"target":`); json_quote(&b, target)
+	strings.write_string(&b, `,"mode":`); json_quote(&b, eff_mode)
+	strings.write_string(&b, `,"digest":`); json_quote(&b, digest)
+	fmt.sbprintf(&b, `,"archived":%s,"change_id":%d}}`, archived ? "true" : "false", cid)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) {
+	broot := adoption_backups_root(context.temp_allocator)
+	manifests := make([dynamic]Adoption_Manifest, 0, 8, context.temp_allocator)
+	if broot != "" && os.is_dir(broot) && !memory_is_symlink_path(broot) {
+		if entries, derr := os.read_all_directory_by_path(broot, context.temp_allocator); derr == nil {
+			for e in entries {
+				if len(manifests) >= ADOPTION_MAX_LIST do break
+				if !adoption_id_ok(e.name) do continue
+				edir := fmt.tprintf("%s/%s", broot, e.name)
+				if memory_is_symlink_path(edir) || !os.is_dir(edir) do continue
+				mpath := fmt.tprintf("%s/manifest.json", edir)
+				raw, exists, rerr := memory_read_text_nofollow(mpath, context.temp_allocator)
+				if rerr != "" || !exists do continue
+				if m, mok := adoption_parse_manifest(raw, context.temp_allocator); mok {
+					append(&manifests, m)
+				}
+			}
+		}
+	}
+	slice.sort_by(manifests[:], proc(a, b: Adoption_Manifest) -> bool {
+		if a.ts != b.ts do return a.ts > b.ts
+		return a.id > b.id
+	})
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"adoptions":[`)
+	for m, i in manifests {
+		if i > 0 do strings.write_byte(&b, ',')
+		adoption_write_manifest_json(&b, m)
+	}
+	strings.write_string(&b, `]}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can restore an adopted item"), false
+	}
+	id := strings.trim_space(c.id)
+	if !adoption_id_ok(id) {
+		return fail("invalid adoption id"), false
+	}
+
+	broot := adoption_backups_root(context.temp_allocator)
+	if broot == "" || memory_is_symlink_path(broot) {
+		return fail("adoption backups directory is not available"), false
+	}
+	entry_dir := fmt.tprintf("%s/%s", broot, id)
+	if memory_is_symlink_path(entry_dir) || !os.is_dir(entry_dir) {
+		return fail("adoption backup not found"), false
+	}
+	mpath := fmt.tprintf("%s/manifest.json", entry_dir)
+	raw, exists, rerr := memory_read_text_nofollow(mpath, context.temp_allocator)
+	if rerr != "" || !exists {
+		return fail("adoption manifest not found"), false
+	}
+	m, mok := adoption_parse_manifest(raw, context.temp_allocator)
+	if !mok {
+		return fail("invalid adoption manifest"), false
+	}
+	if !m.archived || m.backup_rel == "" {
+		return fail("adoption has no archived payload to restore"), false
+	}
+	if m.restored {
+		return fail("adoption was already restored"), false
+	}
+	if customization_path_has_dotdot(m.backup_rel) || strings.has_prefix(m.backup_rel, "/") {
+		return fail("invalid backup_rel in manifest"), false
+	}
+	if m.source_path == "" || !strings.has_prefix(m.source_path, "/") || customization_path_has_dotdot(m.source_path) {
+		return fail("invalid source_path in manifest"), false
+	}
+	if customization_is_agy_profile_path(m.source_path) || settings_credential_name(m.source_path) || settings_credential(m.source_path) {
+		return fail("refused restore to credential or agy profile path"), false
+	}
+
+	payload_path := fmt.tprintf("%s/%s", entry_dir, m.backup_rel)
+	pst: posix.stat_t
+	cpayload := strings.clone_to_cstring(payload_path, context.temp_allocator)
+	if posix.lstat(cpayload, &pst) != .OK || posix.S_ISLNK(pst.st_mode) {
+		return fail("adoption backup payload is missing or invalid"), false
+	}
+
+	src_parent := filepath.dir(m.source_path)
+	if path_has_symlink_ancestor(src_parent, stop_at_home = true) {
+		return fail("refused restore into a symlinked parent directory"), false
+	}
+
+	// Non-clobber guard: refuse to overwrite an existing file or directory at source_path unless force_overwrite is true.
+	// When force_overwrite is true, move the existing occupant aside to a temporary sibling FIRST,
+	// move payload into place, and only delete the temp sibling after the restore succeeds (rolling back on failure).
+	csrc := strings.clone_to_cstring(m.source_path, context.temp_allocator)
+	sst: posix.stat_t
+	src_occupied := posix.lstat(csrc, &sst) == .OK
+	prev_sibling := ""
+	if src_occupied {
+		if !c.force_overwrite {
+			return fail("a file or directory already exists at source_path; pass force_overwrite=true to overwrite"), false
+		}
+		if posix.S_ISLNK(sst.st_mode) {
+			return fail("refused to overwrite symlink at source_path"), false
+		}
+		prev_sibling = fmt.tprintf("%s.deckhand-restore-prev-%d", m.source_path, time.now()._nsec)
+		if serr2 := adoption_move_path(m.source_path, prev_sibling); serr2 != "" {
+			return fail(serr2), false
+		}
+	}
+
+	if _, perr := memory_ensure_dir_nofollow(src_parent); perr != "" {
+		if prev_sibling != "" do _ = adoption_move_path(prev_sibling, m.source_path)
+		return fail(perr), false
+	}
+	if merr := adoption_move_path(payload_path, m.source_path); merr != "" {
+		if prev_sibling != "" do _ = adoption_move_path(prev_sibling, m.source_path)
+		return fail(merr), false
+	}
+	if prev_sibling != "" {
+		_ = adoption_remove_recursive_nofollow(prev_sibling)
+	}
+
+	removed_copy := false
+	if c.remove_deckhand_copy && m.dest_path != "" {
+		// Strictly verify dest_path is inside <notes_root>/instructions/ or <notes_root>/skills/.
+		sync.lock(&rules_mu)
+		defer sync.unlock(&rules_mu)
+		nroot := memory_notes_root_dir(context.temp_allocator)
+		if nroot != "" && !memory_is_symlink_path(m.dest_path) {
+			real_nroot := strings.trim_right(fs_real(nroot), "/")
+			clean_dest, _ := filepath.clean(m.dest_path, context.temp_allocator)
+			inst_prefix := fmt.tprintf("%s/instructions/", real_nroot)
+			skill_prefix := fmt.tprintf("%s/skills/", real_nroot)
+			raw_inst_prefix := fmt.tprintf("%s/instructions/", nroot)
+			raw_skill_prefix := fmt.tprintf("%s/skills/", nroot)
+			in_inst := (real_nroot != "" && strings.has_prefix(clean_dest, inst_prefix)) || strings.has_prefix(clean_dest, raw_inst_prefix)
+			in_skills := (real_nroot != "" && strings.has_prefix(clean_dest, skill_prefix)) || strings.has_prefix(clean_dest, raw_skill_prefix)
+			if (in_inst || in_skills) && !customization_path_has_dotdot(clean_dest) {
+				if adoption_remove_recursive_nofollow(clean_dest) == "" {
+					removed_copy = true
+					if in_inst {
+						base := filepath.base(clean_dest)
+						if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" {
+							_, _ = ledger_record_removal_internal(
+								fmt.tprintf("rule:global/%s", base),
+								.Prompt,
+								"user_direct",
+								fmt.tprintf("removed Deckhand copy on restore of %s", m.id),
+								fmt.tprintf("removed global/%s on adoption restore", base),
+							)
+							// If removing a harness override file while overrides.json has it set to replace/append,
+							// reset that harness back to "inherit" so it continues receiving Global AGENTS.md.
+							h_reset := ""
+							switch base {
+							case "pi.md":     h_reset = "pi"
+							case "CLAUDE.md": h_reset = "claude"
+							case "codex.md":  h_reset = "codex"
+							}
+							if h_reset != "" {
+								cur_mode := instruction_override_mode(h_reset)
+								if cur_mode == .Replace || cur_mode == .Append {
+									updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
+									updates[h_reset] = .Inherit
+									_, _ = instruction_write_overrides_locked(updates)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	m.restored = true
+	m.restored_ts = time.now()._nsec / 1_000_000_000
+	mb := strings.builder_make(context.temp_allocator)
+	adoption_write_manifest_json(&mb, m)
+	strings.write_byte(&mb, '\n')
+	if mok2, merr2 := memory_write_atomic(entry_dir, mpath, strings.to_string(mb)); !mok2 {
+		return fail(merr2), false
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"id":`); json_quote(&b, m.id)
+	strings.write_string(&b, `,"source_path":`); json_quote(&b, m.source_path)
+	strings.write_string(&b, `,"dest_path":`); json_quote(&b, m.dest_path)
+	fmt.sbprintf(&b, `,"restored":true,"removed_deckhand_copy":%s}}`, removed_copy ? "true" : "false")
+	return {ok = true, data = strings.to_string(b)}, false
+}

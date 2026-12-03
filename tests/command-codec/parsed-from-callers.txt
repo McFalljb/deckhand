@@ -9,6 +9,9 @@ Add_Claude_Account.harness
 Add_Claude_Account.label
 Add_Project.cwd
 Add_Project.machine
+Adoption_Restore.force_overwrite
+Adoption_Restore.id
+Adoption_Restore.remove_deckhand_copy
 Agents_Md_Propose.apply
 Agents_Md_Propose.expected_digest
 Agents_Md_Propose.max_items
@@ -291,6 +294,15 @@ Harness_Overlay_Set.why
 Holder_Recover.stop
 Holder_Replace.stop
 Install_Agy.confirm
+Instructions_Adopt.archive_source
+Instructions_Adopt.expected_digest
+Instructions_Adopt.mode
+Instructions_Adopt.source_path
+Instructions_Adopt.target
+Instructions_Set.expected_hash
+Instructions_Set.mode
+Instructions_Set.target
+Instructions_Set.text
 Job_Create.folder
 Job_Create.for_project
 Job_Create.name

@@ -1176,33 +1176,36 @@ memory_pr2_short_db_sql_cli_secret_redaction :: proc(t: ^testing.T) {
 			`{{"type":"toolCall","id":"c2","name":"bash","arguments":{{"command":"MYSQL_PWD=mypw_leak2 mysql -e \"SHOW TABLES\""}}}},`+
 			`{{"type":"toolCall","id":"c3","name":"bash","arguments":{{"command":"mysql -uroot -pmysql_leak3 -e \"SHOW TABLES\""}}}},`+
 			`{{"type":"toolCall","id":"c4","name":"bash","arguments":{{"command":"curl -u admin:curl_leak4 https://api.example.com/health"}}}},`+
-			`{{"type":"toolCall","id":"c5","name":"bash","arguments":{{"command":"psql postgres://app:uri_leak5@db/prod -c \"SELECT 1\""}}}},`+
-			`{{"type":"toolCall","id":"c6","name":"bash","arguments":{{"command":"sqlite3 app.db \"UPDATE users SET password='sql_leak6'\""}}}}`+
+			`{{"type":"toolCall","id":"c5","name":"bash","arguments":{{"command":"psql postgres://app:uri_leak5/base64+pw@db/prod -c \"SELECT 1\""}}}},`+
+			`{{"type":"toolCall","id":"c6","name":"bash","arguments":{{"command":"sqlite3 app.db \"UPDATE users SET password='sql_leak6'\""}}}},`+
+			`{{"type":"toolCall","id":"c7","name":"bash","arguments":{{"command":"bash -c 'set -euo pipefail; ./build.sh test'"}}}}`+
 		`]}}}}`+"\n"+
 		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c1","toolName":"bash","isError":false,"content":"1 row"}}}}`+"\n"+
 		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c2","toolName":"bash","isError":false,"content":"tables"}}}}`+"\n"+
 		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c3","toolName":"bash","isError":false,"content":"tables"}}}}`+"\n"+
 		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c4","toolName":"bash","isError":true,"content":"Error: 401 unauthorized"}}}}`+"\n"+
 		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c5","toolName":"bash","isError":false,"content":"1 row"}}}}`+"\n"+
-		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c6","toolName":"bash","isError":false,"content":"1 row"}}}}`+"\n",
-		iso, proj, iso, iso, iso, iso, iso, iso, iso, iso,
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c6","toolName":"bash","isError":false,"content":"1 row"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c7","toolName":"bash","isError":true,"content":"Error: test_set_pipefail_sentinel failed"}}}}`+"\n",
+		iso, proj, iso, iso, iso, iso, iso, iso, iso, iso, iso,
 	)))
 
 	ui := Caller{kind = .UI}
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 
-	// Confirm the 6 tool chunks were indexed, yet NONE of the 6 passwords appear anywhere in chunks or tool_fts!
+	// Confirm all 7 tool chunks were indexed (including `set -euo pipefail; ./build.sh test`),
+	// yet NONE of the 6 passwords (including `/` inside URI password) appear in chunks or tool_fts!
 	db, oerr := memory_query_db_get(memory_db_path(), create_if_missing = false)
 	testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr)
 	if db != nil {
 		if st, pe := sq.prepare(db, "SELECT count(*) FROM chunks WHERE role = 'tool'"); pe == "" && st != nil {
-			if sq.step(st) == sq.ROW do testing.expect_value(t, int(sq.column_int64(st, 0)), 6)
+			if sq.step(st) == sq.ROW do testing.expect_value(t, int(sq.column_int64(st, 0)), 7)
 			sq.finalize(st)
 		}
 		if st, pe := sq.prepare(db, "SELECT body FROM chunks"); pe == "" && st != nil {
 			for sq.step(st) == sq.ROW {
 				body := sq.column_text(st, 0)
-				for leaked in ([]string{"pgpw_leak1", "mypw_leak2", "mysql_leak3", "curl_leak4", "uri_leak5", "sql_leak6"}) {
+				for leaked in ([]string{"pgpw_leak1", "mypw_leak2", "mysql_leak3", "curl_leak4", "uri_leak5", "base64+pw", "sql_leak6"}) {
 					testing.expectf(t, !strings.contains(body, leaked), "password %q leaked into chunks.body: %s", leaked, body)
 				}
 			}
@@ -1213,4 +1216,6 @@ memory_pr2_short_db_sql_cli_secret_redaction :: proc(t: ^testing.T) {
 		rs := run_command(Memory_Search{query = leaked, role = "tool"}, ui)
 		testing.expectf(t, rs.ok && strings.contains(rs.data, `"total":0`), "password %q must not match tool_fts: %s", leaked, rs.data)
 	}
+	r_set := run_command(Memory_Search{query = "test_set_pipefail_sentinel", role = "tool"}, ui)
+	testing.expectf(t, r_set.ok && strings.contains(r_set.data, "test_set_pipefail_sentinel"), "set -euo pipefail script failure must be indexed in tool_fts: %s", r_set.data)
 }

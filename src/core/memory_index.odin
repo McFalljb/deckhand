@@ -146,11 +146,15 @@ apply_set_memory_fts_retention :: proc(c: Set_Memory_Fts_Retention) -> (Result, 
 	widened := (days == 0 && old_days > 0) || (old_days > 0 && days > old_days)
 	if widened {
 		memory_reset_incomplete_transcript_stamps()
-		sync.lock(&memory_sync.mu)
-		memory_sync.reset_incomplete = true
-		sync.unlock(&memory_sync.mu)
 	}
-	memory_sync_mark_dirty()
+	sync.lock(&memory_sync.mu)
+	memory_sync.has_retention_override = true
+	memory_sync.retention_override = days
+	if widened {
+		memory_sync.reset_incomplete = true
+	}
+	memory_sync.dirty = true
+	sync.unlock(&memory_sync.mu)
 	return {ok = true}, true
 }
 
@@ -1982,6 +1986,8 @@ Memory_Sync_State :: struct {
 	dirty:                  bool,
 	full_pending:           bool,
 	reset_incomplete:       bool,
+	has_retention_override: bool,
+	retention_override:     int,
 	shutdown:               bool,
 	last_done:              time.Tick,
 	last_done_ok:           bool,
@@ -2037,6 +2043,8 @@ memory_sync_shutdown :: proc() {
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
 	memory_sync.reset_incomplete = false
+	memory_sync.has_retention_override = false
+	memory_sync.retention_override = 0
 	memory_sync.pending_gen = 0
 	if memory_sync.pending_job != nil {
 		memory_sync_job_free(memory_sync.pending_job)
@@ -2090,6 +2098,8 @@ memory_sync_reset :: proc() {
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
 	memory_sync.reset_incomplete = false
+	memory_sync.has_retention_override = false
+	memory_sync.retention_override = 0
 	memory_sync.last_done = {}
 	memory_sync.last_done_ok = false
 	memory_sync.auto_started_at = {}
@@ -2591,6 +2601,10 @@ memory_sync_worker :: proc() {
 			} else {
 				job.full = next_full
 				memory_sync.active_job = job
+			}
+			if memory_sync.has_retention_override {
+				memory_sync.active_job.retention_days = memory_sync.retention_override
+				memory_sync.has_retention_override = false
 			}
 			sync.unlock(&memory_sync.mu)
 			if (had_completed || (err_copy == "" && stats.indexed > 0)) && platform.wake != nil do platform.wake()

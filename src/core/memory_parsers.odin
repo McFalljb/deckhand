@@ -371,8 +371,20 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
 		args := toks[fi + 1:]
 		switch base {
-		case "env", "printenv", "export", "eval", "set", "declare", "typeset":
+		case "env", "printenv", "export", "eval":
 			return true
+		case "set":
+			// Only bare `set` (no args) dumps all shell variables; allow `set -euo pipefail` / `set -e`.
+			if len(args) == 0 do return true
+		case "declare", "typeset":
+			// Bare `declare`/`typeset` or `-p`/`-x` (e.g. `declare -px`, `typeset -x`) dumps env vars.
+			if len(args) == 0 do return true
+			for a in args {
+				if a == "-p" || a == "-x" ||
+				   (len(a) >= 2 && a[0] == '-' && a[1] != '-' && (strings.index_byte(a[1:], 'p') >= 0 || strings.index_byte(a[1:], 'x') >= 0)) {
+					return true
+				}
+			}
 		case "security":
 			for a in args {
 				la := strings.to_lower(a, context.temp_allocator)
@@ -887,17 +899,23 @@ memory_tool_prepare_call :: proc(tool_name: string, raw_inp: json.Value, home, r
 @(private = "file")
 TOOL_OUT_REDACT_WINDOW :: 8192
 
-// Bounds multi-MB tool output to first 8 KiB + last 8 KiB on UTF-8 rune boundaries before running
-// regex redaction so stale memory_open refreshes never stall on huge stdout dumps.
+// Bounds multi-MB tool output to first 8 KiB + last 8 KiB on newline / UTF-8 boundaries before running
+// regex redaction so stale memory_open refreshes never stall on huge stdout dumps or slice a secret mid-line.
 @(private = "file")
 memory_tool_bound_output :: proc(out_text: string) -> string {
 	if len(out_text) <= TOOL_OUT_REDACT_WINDOW * 2 do return out_text
 	head := cut_utf8(out_text, TOOL_OUT_REDACT_WINDOW)
+	if nl := strings.last_index_byte(head, '\n'); nl >= 0 {
+		head = head[:nl]
+	}
 	tail_start := len(out_text) - TOOL_OUT_REDACT_WINDOW
 	for tail_start < len(out_text) && (out_text[tail_start] & 0xC0) == 0x80 {
 		tail_start += 1
 	}
 	tail := tail_start < len(out_text) ? out_text[tail_start:] : ""
+	if nl := strings.index_byte(tail, '\n'); nl >= 0 && nl + 1 < len(tail) {
+		tail = tail[nl + 1:]
+	}
 	return fmt.tprintf("%s\n%s", head, tail)
 }
 

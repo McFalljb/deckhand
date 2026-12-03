@@ -643,7 +643,7 @@ REDACTIONS := [?]Redaction {
 	{`\bAIza[0-9A-Za-z_\-]{35}\b`, {}, 0, "[REDACTED]"},
 	{`\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`, {}, 0, "[REDACTED JWT]"},
 	{`(\bBearer\s+["']?)([A-Za-z0-9._\-+/=]{16,})`, {.Case_Insensitive}, 1, "[REDACTED]"},
-	{`(\b[a-z][a-z0-9+.\-]*://[^:@/\s"']+:)([^@/\s"']+)(@)`, {.Case_Insensitive}, 3, "[REDACTED]"},
+	{`(\b[a-z][a-z0-9+.\-]*://[^:@/\s"']+:)([^@\s"']+)(@)`, {.Case_Insensitive}, 3, "[REDACTED]"},
 	{"(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token|access[-_]?token|refresh[-_]?token)(?:\\s*=\\s*|[ \\t]+)[\"']?)([^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
 	{"(\\b(?:mysql|mariadb|sshpass)\\b[^\\n;|&]*\\s-p[ \\t]*)('[^']*'|\"[^\"]*\"|[^\\s\\-\"'`,;][^\\s\"'`,;]*)", {.Case_Insensitive}, 1, "[REDACTED]"},
 	{"(\\bredis-cli\\b[^\\n;|&]*\\s-a[ \\t]+)('[^']*'|\"[^\"]*\"|[^\\s\\-\"'`,;][^\\s\"'`,;]*)", {.Case_Insensitive}, 1, "[REDACTED]"},

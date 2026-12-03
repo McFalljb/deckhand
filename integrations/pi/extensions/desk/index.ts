@@ -28,7 +28,7 @@
  *   send_text into a pi tab or a tab waiting for the user (see refusal in state.ts).
  *
  * - Browser tabs: extensions/browser's tools go through this connection here (Home may name
- *   any session): `deckhand:control:command` {requestId, command, timeoutMs?} (browser_* commands only, with
+ *   any session): `deckhand:control:command` {requestId, command, timeoutMs?} (the allowlisted commands only: BROWSER_COMMANDS in lib/protocol.ts, with
  *   desk_run's refusals) answered on
  *   `deckhand:control:command:reply:<requestId>` with {result} or {error}; `:cancel` {requestId},
  *   or the call's timeout, also sends Deckhand a `cancel` line for a long command's request id; `deckhand:control`
@@ -643,7 +643,7 @@ export default function (pi: ExtensionAPI) {
 		const requestId = String(req?.requestId ?? "");
 		const answer = (o: { result: R } | { error: string }) => pi.events.emit(`${CONTROL_EVENT}:reply:${requestId}`, o);
 		if (!requestId) return answer({ error: "a requestId is required" });
-		// the browser, app and desk_show tools' commands only (BROWSER_COMMANDS), and never on Home's own tab (as desk_run)
+		// the allowlisted pi-extension commands only (BROWSER_COMMANDS), and never on Home's own tab (as desk_run)
 		const why = browserRefusal(req?.command) ?? refusal(req.command, undefined, own());
 		if (why) return answer({ error: why });
 		const ac = new AbortController();

@@ -1197,6 +1197,9 @@ test("pi command routes: customization commands are forwarded; user-only and non
 		assert.ok(proto.browserRefusal({ type }), `expected ${type} to stay refused by browserRefusal`);
 });
 
+// Static scan: it sees literal `type: "..."` values in sender files and the lib helpers they import directly.
+// A type built at run time (a template string or a variable) is not seen here; cover such a tool with a
+// route test through the real bridge, as memory.test.ts does for skills_inventory.
 test("pi command routes guard: every core command sent over deckhand:command / deckhand:control:command is allowed by browserRefusal", async () => {
 	const proto: Record<string, any> = await import("../lib/protocol.ts");
 	const piRoot = path.resolve(import.meta.dirname, "..");

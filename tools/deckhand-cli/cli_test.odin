@@ -2074,13 +2074,35 @@ hook_skill_use :: proc(t: ^testing.T) {
 	testing.expect_value(t, f1.timeouts[0], HOOK_ASYNC_CALL_MS)
 	silent(t, &c1)
 
-	// 2. Read tool ONLY on Deckhand-managed skill roots
+	// 1b. Namespaced Claude plugin Skill tool calls strip <plugin>: prefix before validation
+	ns_cases := [][2]string {
+		{"deckhand-skills:deploy-check", "deploy-check"},
+		{"deckhand-project-skills:proj-helper", "proj-helper"},
+	}
+	for nc, idx in ns_cases {
+		f: Fake
+		sid := fmt.aprintf("sess-ns-%d", idx)
+		c := test_ctx(&f, stdin = fmt.aprintf(`{{"session_id":%s,"hook_event_name":"PostToolUse","tool_name":"Skill","tool_input":{{"skill":%s}}}}`, quoted(sid), quoted(nc[0])), env = env)
+		testing.expect_value(t, run(&c, {"hook", "skill-use"}), 0)
+		testing.expectf(t, len(f.sent) == 1, "%s: %v", nc[0], f.sent)
+		expected := fmt.aprintf(`{{"type":"skill_record_use","name":%s,"trigger":"agent","harness":"claude"}}`, quoted(nc[1]))
+		testing.expect_value(t, f.sent[0], expected)
+		silent(t, &c)
+	}
+
+	// 2. Read tool ONLY on Deckhand-managed skill roots (including Phase 2 plugin & per-project layouts)
 	read_cases := [][2]string {
 		{`/vault/notes/skills/ci_verify-1/SKILL.md`, "ci_verify-1"},
 		{`/vault/notes/harness-skills/claude/worktree-discipline/SKILL.md`, "worktree-discipline"},
 		{`/data/dh/harness-skills/pi/sock-derived/SKILL.md`, "sock-derived"},
+		{`/data/dh/harness-skills/claude-plugin/skills/global-plugin-skill/SKILL.md`, "global-plugin-skill"},
+		{`/data/dh/harness-skills/claude-projects/0123456789abcdef/skills/proj-claude-skill/SKILL.md`, "proj-claude-skill"},
+		{`/data/dh/harness-skills/pi-projects/0123456789abcdef/proj-pi-skill/SKILL.md`, "proj-pi-skill"},
 		{`/Users/u/Library/Application Support/Deckhand/notes/skills/release-prep/SKILL.md`, "release-prep"},
 		{`/Users/u/Library/Application Support/Deckhand/harness-skills/claude/mac-skill/SKILL.md`, "mac-skill"},
+		{`/Users/u/Library/Application Support/Deckhand/harness-skills/claude-plugin/skills/mac-plugin-skill/SKILL.md`, "mac-plugin-skill"},
+		{`/Users/u/Library/Application Support/Deckhand/harness-skills/claude-projects/fedcba9876543210/skills/mac-proj-claude/SKILL.md`, "mac-proj-claude"},
+		{`/Users/u/Library/Application Support/Deckhand/harness-skills/pi-projects/fedcba9876543210/mac-proj-pi/SKILL.md`, "mac-proj-pi"},
 		{`/Users/u/.local/share/deckhand/harness-skills/codex/lint-check/SKILL.md`, "lint-check"},
 	}
 	for rc, idx in read_cases {
@@ -2133,7 +2155,11 @@ hook_skill_use :: proc(t: ^testing.T) {
 		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/vault/notes/harness-skills/unknown/good-slug/SKILL.md"}}`,
 		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"BadUpper"}}`,
 		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"-leading-dash"}}`,
-		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"plugin:namespaced"}}`,
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"other-plugin:deploy-check"}}`,
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":":missing-ns"}}`,
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"deckhand-skills:BadUpper"}}`,
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"a:b:c"}}`,
+		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/data/dh/harness-skills/pi-projects/not-a-hash/proj-pi-skill/SKILL.md"}}`,
 		fmt.aprintf(`{{"session_id":"s-ign","tool_name":"Skill","tool_input":{{"skill":%s}}}}`, quoted(long_slug)),
 		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"deploy-check"},"is_error":true}`,
 		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"deploy-check"},"tool_response":{"is_error":true}}`,
@@ -2665,4 +2691,39 @@ memory_cli_sessions_and_read_session :: proc(t: ^testing.T) {
 	}) {
 		testing.expectf(t, strings.contains(skill_txt, want), "SKILL.md missing read-only entry %s", want)
 	}
+}
+
+@(test)
+test_codex_session_start_skills_catalog :: proc(t: ^testing.T) {
+	// 1. skills_catalog_available:true triggers memory_loaded and injects skills_catalog even when enabled:false.
+	f1: Fake
+	f1.replies["claude.session"] = `{"ok":true,"data":{"skills_catalog_available":true}}`
+	f1.replies["memory_loaded"] = `{"ok":true,"data":{"enabled":false,"context":"SHOULD NOT APPEAR","instructions_context":"","skills_catalog":"<deckhand_skills>\n- deploy-check: Verify deploy (/data/harness-skills/codex/deploy-check/SKILL.md)\n</deckhand_skills>","skills_catalog_available":true}}`
+	c1 := test_ctx(&f1, stdin = `{"session_id":"11111111-1111-1111-1111-111111111111","cwd":"/tmp/proj","source":"startup"}`)
+	testing.expect_value(t, run(&c1, {"hook", "codex-session-start"}), 0)
+	testing.expect_value(t, len(f1.sent), 2)
+	out1 := strings.to_string(c1.out)
+	testing.expect(t, strings.contains(out1, "<deckhand_skills>"), "codex-session-start must inject skills_catalog even with enabled:false")
+	testing.expect(t, strings.contains(out1, "deploy-check"), "codex-session-start must include skill entry")
+	testing.expect(t, !strings.contains(out1, "SHOULD NOT APPEAR"), "loaded memory must remain gated on enabled:true")
+
+	// 2. Layered CONTEXT_MAX budget: instructions (<=6000) + skills_catalog (<=2000) + loaded memory (remaining room < 10000).
+	f2: Fake
+	f2.replies["claude.session"] = `{"ok":true,"data":{"memory_available":true,"instructions_available":true,"skills_catalog_available":true}}`
+	big_inst := strings.repeat("I", 5000)
+	big_cat := fmt.tprintf("<deckhand_skills>\n- s: %s\n</deckhand_skills>", strings.repeat("S", 1800))
+	big_mem := fmt.tprintf("%s\n%s\n%s", strings.repeat("M", 2500), strings.repeat("N", 2500), strings.repeat("Z", 1000))
+	f2.replies["memory_loaded"] = fmt.aprintf(
+		`{{"ok":true,"data":{{"enabled":true,"instructions_context":%s,"skills_catalog":%s,"context":%s}}}}`,
+		quoted(big_inst), quoted(big_cat), quoted(big_mem),
+	)
+	c2 := test_ctx(&f2, stdin = `{"session_id":"22222222-2222-2222-2222-222222222222","cwd":"/tmp/proj","source":"startup"}`)
+	testing.expect_value(t, run(&c2, {"hook", "codex-session-start"}), 0)
+	root2, ok2 := parse_obj(strings.to_string(c2.out))
+	testing.expect(t, ok2, "codex-session-start output must parse")
+	add_ctx := get_text(get_obj(root2, "hookSpecificOutput"), "additionalContext")
+	testing.expect(t, strings.contains(add_ctx, "IIII"), "instructions preserved in layered budget")
+	testing.expect(t, strings.contains(add_ctx, "<deckhand_skills>"), "skills_catalog preserved in layered budget")
+	testing.expect(t, strings.contains(add_ctx, "MMMM"), "loaded memory fits in remaining layered budget")
+	testing.expect(t, js_length(add_ctx) < CONTEXT_MAX, "layered output must stay strictly under CONTEXT_MAX")
 }

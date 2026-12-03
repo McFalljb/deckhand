@@ -1772,10 +1772,18 @@ memory_loaded_has_instructions :: proc(caller: Caller, harness := "") -> bool {
 }
 
 @(private = "package")
+memory_loaded_has_codex_skills :: proc(caller: Caller, harness := "") -> bool {
+	caller_scope := scope_resolve_caller(caller, 0, harness, "")
+	if caller_scope.harness != "codex" do return false
+	return skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator) != ""
+}
+
+@(private = "package")
 memory_loaded_has_context :: proc(caller: Caller, harness := "") -> bool {
-	// Managed global/per-harness instructions are user customization and are delivered
-	// independently of atlas_learning_active() (atlas_learns / learning_paused / circuit breaker).
+	// Managed global/per-harness instructions and Codex skill catalog are user customization and
+	// are delivered independently of atlas_learning_active() (atlas_learns / learning_paused / circuit breaker).
 	if memory_loaded_has_instructions(caller, harness) do return true
+	if memory_loaded_has_codex_skills(caller, harness) do return true
 	if !atlas_learning_active() do return false
 	mem_dir := memory_store_dir()
 	if mem_dir != "" {
@@ -1851,6 +1859,11 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 	inst_raw, inst_ctx, inst_trunc := rule_load_managed_instructions(caller_scope.harness)
 	inst_avail := inst_ctx != ""
 
+	// Active matching Codex skills catalog is also user customization, populated whenever
+	// harness == "codex" and matching active skills exist, independent of atlas_learning_active().
+	skills_cat := caller_scope.harness == "codex" ? skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator) : ""
+	skills_cat_avail := skills_cat != ""
+
 	user_md := ""
 	memory_md := ""
 	sessions: [dynamic]Memory_Recent_Session
@@ -1896,6 +1909,8 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 	strings.write_string(&b, `,"instructions":`); json_quote(&b, inst_raw)
 	strings.write_string(&b, `,"instructions_context":`); json_quote(&b, inst_ctx)
 	fmt.sbprintf(&b, `,"instructions_truncated":%s,"instructions_available":%s`, inst_trunc ? "true" : "false", inst_avail ? "true" : "false")
+	strings.write_string(&b, `,"skills_catalog":`); json_quote(&b, skills_cat)
+	fmt.sbprintf(&b, `,"skills_catalog_available":%s`, skills_cat_avail ? "true" : "false")
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }

@@ -186,6 +186,9 @@ skill_scan_assets_walk :: proc(
 		if !posix.S_ISREG(st.st_mode) {
 			return fmt.tprintf("refused non-regular file in skill assets: %s", rel)
 		}
+		if st.st_nlink > 1 {
+			return fmt.tprintf("refused hard-linked file in skill assets: %s", rel)
+		}
 		if skill_asset_is_credential_name(nm, is_dir = false) {
 			return fmt.tprintf("refused credential filename in skill assets: %s", rel)
 		}
@@ -204,6 +207,10 @@ skill_scan_assets_walk :: proc(
 		if posix.fstat(fd, &fst) != .OK || !posix.S_ISREG(fst.st_mode) {
 			posix.close(fd)
 			return fmt.tprintf("refused non-regular file in skill assets: %s", rel)
+		}
+		if fst.st_nlink > 1 {
+			posix.close(fd)
+			return fmt.tprintf("refused hard-linked file in skill assets: %s", rel)
 		}
 		if fst.st_size < 0 || scan.total_bytes + i64(fst.st_size) > SKILL_ASSETS_MAX_BYTES {
 			posix.close(fd)
@@ -537,7 +544,7 @@ skill_write_file_nofollow_mode :: proc(path: string, data: []u8, mode: posix.mod
 	return true, ""
 }
 
-@(private = "file")
+@(private = "package")
 skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: string, executable: bool) -> (ok: bool, err: string) {
 	csrc := strings.clone_to_cstring(src_path, context.temp_allocator)
 	sfd := posix.open(csrc, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
@@ -547,6 +554,9 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 	fst: posix.stat_t
 	if posix.fstat(sfd, &fst) != .OK || !posix.S_ISREG(fst.st_mode) {
 		return false, "source skill asset is not a regular file"
+	}
+	if fst.st_nlink > 1 {
+		return false, "refused hard-linked file in skill assets"
 	}
 	if fst.st_size < 0 || i64(fst.st_size) > SKILL_ASSETS_MAX_BYTES {
 		return false, "source skill asset exceeds size cap"
@@ -579,7 +589,7 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 	return skill_write_file_nofollow_mode(dst_path, data, mode)
 }
 
-@(private = "file")
+@(private = "package")
 skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string) -> (ok: bool, err: string) {
 	if rel_dir == "" || rel_dir == "." do return true, ""
 	cur := base_dir
@@ -603,10 +613,39 @@ skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string) -> (ok: bool, err: s
 	return true, ""
 }
 
+@(private = "file")
+skill_export_dir_matches :: proc(dest_dir, skill_md_content: string, desired_assets: []Skill_Asset_Entry) -> bool {
+	dest_md := fmt.tprintf("%s/SKILL.md", dest_dir)
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(dest_md, context.temp_allocator), &st) != .OK {
+		return false
+	}
+	if posix.S_ISLNK(st.st_mode) || !posix.S_ISREG(st.st_mode) || (.IXUSR in st.st_mode) {
+		return false
+	}
+	cur_md, exists, rerr := memory_read_text_nofollow(dest_md, context.temp_allocator)
+	if rerr != "" || !exists || cur_md != skill_md_content {
+		return false
+	}
+	cur_scan, serr := skill_scan_assets(dest_dir, context.temp_allocator)
+	if serr != "" || len(cur_scan.files) != len(desired_assets) {
+		return false
+	}
+	for i in 0 ..< len(desired_assets) {
+		a := cur_scan.files[i]
+		b := desired_assets[i]
+		if a.rel_path != b.rel_path || a.executable != b.executable || a.sha256 != b.sha256 {
+			return false
+		}
+	}
+	return true
+}
+
 // Builds `<parent_dir>/<slug>/` into a sibling temp staging directory inside `parent_dir`
 // and swaps it atomically into place, recursively removing the replaced directory.
 // Copies sibling assets ONLY when `created_by == "user"` and the scanned manifest matches
-// `manifests[slug]`.
+// `manifests[slug]`. Skips the rewrite cleanly when the existing export dir already matches
+// byte-for-byte with the same file set and executable modes (preserving mtimes/inodes).
 @(private = "package")
 skill_export_dir_atomic :: proc(
 	real_export_root: string,
@@ -636,6 +675,24 @@ skill_export_dir_atomic :: proc(
 		dest_exists = true
 	}
 
+	// Determine trusted sibling assets once so we can both short-circuit identical exports
+	// and copy verified files during staging without scanning twice.
+	desired_assets: []Skill_Asset_Entry
+	if created_by == "user" && src_skill_dir != "" {
+		if trusted, has_trusted := manifests[slug]; has_trusted {
+			scan, serr := skill_scan_assets(src_skill_dir, context.temp_allocator)
+			if serr == "" && len(scan.files) > 0 &&
+			   scan.manifest_sha256 == trusted.manifest_sha256 &&
+			   len(scan.files) == trusted.file_count {
+				desired_assets = scan.files[:]
+			}
+		}
+	}
+
+	if dest_exists && skill_export_dir_matches(dest_dir, skill_md_content, desired_assets) {
+		return true, ""
+	}
+
 	rnd: [6]u8
 	crypto.rand_bytes(rnd[:])
 	tag := string(hex.encode(rnd[:], context.temp_allocator))
@@ -657,25 +714,16 @@ skill_export_dir_atomic :: proc(
 	}
 
 	// 2. For user-owned skills with a matching trusted manifest, copy verified sibling assets.
-	if created_by == "user" && src_skill_dir != "" {
-		if trusted, has_trusted := manifests[slug]; has_trusted {
-			scan, serr := skill_scan_assets(src_skill_dir, context.temp_allocator)
-			if serr == "" && len(scan.files) > 0 &&
-			   scan.manifest_sha256 == trusted.manifest_sha256 &&
-			   len(scan.files) == trusted.file_count {
-				for asset in scan.files {
-					rel_dir := filepath.dir(asset.rel_path)
-					if rel_dir != "" && rel_dir != "." {
-						if mok, merr := skill_mkdir_rel_nofollow(stage_dir, rel_dir); !mok {
-							return false, merr
-						}
-					}
-					dst_asset := fmt.tprintf("%s/%s", stage_dir, asset.rel_path)
-					if cok, cerr := skill_copy_verified_asset_nofollow(asset.abs_path, dst_asset, asset.sha256, asset.executable); !cok {
-						return false, cerr
-					}
-				}
+	for asset in desired_assets {
+		rel_dir := filepath.dir(asset.rel_path)
+		if rel_dir != "" && rel_dir != "." {
+			if mok, merr := skill_mkdir_rel_nofollow(stage_dir, rel_dir); !mok {
+				return false, merr
 			}
+		}
+		dst_asset := fmt.tprintf("%s/%s", stage_dir, asset.rel_path)
+		if cok, cerr := skill_copy_verified_asset_nofollow(asset.abs_path, dst_asset, asset.sha256, asset.executable); !cok {
+			return false, cerr
 		}
 	}
 

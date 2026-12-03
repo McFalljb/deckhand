@@ -1062,6 +1062,23 @@ reload_build :: proc(cwds: []string) {
 			add_dir(fmt.tprintf("%s/prompts", pd), "")
 			add_dir(fmt.tprintf("%s/rules", pd), "")
 		}
+		// Deckhand unified instructions (pi-relevant files only; cold-start safe) & exported pi skills.
+		if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
+			add_file(fmt.tprintf("%s/AGENTS.md", idir), "")
+			add_file(fmt.tprintf("%s/pi.md", idir), "")
+			add_file(fmt.tprintf("%s/overrides.json", idir), "")
+		}
+		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
+			add_dir(fmt.tprintf("%s/pi", exp_root), "")
+			for c in cwds {
+				if c == RELOAD_SCOPE_ATLAS do continue
+				if canon := skills_canonical_cwd(c, context.temp_allocator); canon != "" {
+					if h := skill_project_hash(canon, context.temp_allocator); h != "" {
+						add_dir(fmt.tprintf("%s/pi-projects/%s", exp_root, h), c)
+					}
+				}
+			}
+		}
 	}
 	// keep what was known of sources still watched
 	for &s in rw.srcs {

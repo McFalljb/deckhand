@@ -39,6 +39,7 @@ CONTEXT_MAX :: 10_000 // Claude Code's cap on additionalContext (characters)
 COMMENTS_ASK_MAX :: 9000 // what Deckhand may put in the comments block
 MEMORY_HOOK_CONTEXT_MAX :: 6144 // bounded Loaded memory snapshot attached at SessionStart (<= ~6 KiB)
 MEMORY_INSTRUCTIONS_HOOK_MAX :: 6000 // reserved UTF-16 budget for Deckhand Managed Instructions at SessionStart
+MEMORY_SKILLS_CATALOG_HOOK_MAX :: 2000 // reserved UTF-16 budget for Codex <deckhand_skills> catalog at SessionStart
 INSTRUCTIONS_TRUNCATED_FOOTER :: "\n\n[Deckhand instructions truncated — shorten in Atlas → Instructions & Skills]"
 MEMORY_RECALL_HOOK_MAX :: 600 // bounded prompt-time recall context attached at UserPromptSubmit (<= 600 chars)
 MEMORY_RECALL_PROMPT_MAX :: 1024 // max prompt bytes sent to memory_recall
@@ -200,11 +201,13 @@ trim_utf16_boundary :: proc(s: string, max_units: int) -> string {
 	return strings.trim_right_space(trimmed)
 }
 
-// Fetches the frozen Managed Global Instructions + Loaded memory snapshot from core when
-// claude.session signaled memory_available or instructions_available.
-// Instructions are read independently of `enabled` (which gates Loaded memory only) and
-// use a deterministic layered budget inside CONTEXT_MAX (10,000 UTF-16 chars):
+// Fetches the frozen Managed Global Instructions + Codex Skills Catalog + Loaded memory
+// snapshot from core when claude.session signaled memory_available, instructions_available,
+// or skills_catalog_available.
+// Instructions and skills_catalog are read independently of `enabled` (which gates Loaded
+// memory only) and use a deterministic layered budget inside CONTEXT_MAX (10,000 UTF-16 chars):
 //   - up to 6,000 UTF-16 chars for instructions_context (clean trim + footer if exceeded)
+//   - up to 2,000 UTF-16 chars for skills_catalog (clean trim if exceeded)
 //   - remaining space up to CONTEXT_MAX for Loaded memory `context` (clean trim if exceeded)
 @(private = "file")
 fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, harness := "", model := "", hello_ms := HOOK_HELLO_MS, call_ms := HOOK_CALL_MS) -> string {
@@ -230,6 +233,13 @@ fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, harness := "", model
 		}
 	}
 
+	skills_cat := strings.trim_right_space(get_text(d, "skills_catalog"))
+	if strings.trim_space(skills_cat) == "" {
+		skills_cat = ""
+	} else if js_length(skills_cat) > MEMORY_SKILLS_CATALOG_HOOK_MAX {
+		skills_cat = trim_utf16_boundary(skills_cat, MEMORY_SKILLS_CATALOG_HOOK_MAX)
+	}
+
 	ctx := ""
 	if enabled {
 		raw_ctx := strings.trim_right_space(get_text(d, "context"))
@@ -242,23 +252,32 @@ fetch_memory_loaded_context :: proc(c: ^Ctx, event: string, harness := "", model
 		}
 	}
 
-	if inst != "" && ctx != "" {
-		cand := fmt.aprintf("%s\n\n%s", inst, ctx)
+	prefix := ""
+	if inst != "" && skills_cat != "" {
+		prefix = fmt.aprintf("%s\n\n%s", inst, skills_cat)
+	} else if inst != "" {
+		prefix = inst
+	} else if skills_cat != "" {
+		prefix = skills_cat
+	}
+
+	if prefix != "" && ctx != "" {
+		cand := fmt.aprintf("%s\n\n%s", prefix, ctx)
 		if js_length(cand) < CONTEXT_MAX do return cand
 		// Trim the Loaded memory suffix cleanly at a newline/UTF-8 boundary instead of dropping it.
-		avail_units := CONTEXT_MAX - js_length(inst) - 3
+		avail_units := CONTEXT_MAX - js_length(prefix) - 3
 		if avail_units > 64 {
 			trimmed := trim_utf16_boundary(ctx, avail_units)
 			if trimmed != "" {
-				joined := fmt.aprintf("%s\n\n%s", inst, trimmed)
+				joined := fmt.aprintf("%s\n\n%s", prefix, trimmed)
 				if js_length(joined) < CONTEXT_MAX do return joined
 			}
 		}
-		if js_length(inst) < CONTEXT_MAX do return inst
+		if js_length(prefix) < CONTEXT_MAX do return prefix
 		if js_length(ctx) < CONTEXT_MAX do return ctx
 		return ""
 	}
-	if inst != "" do return js_length(inst) < CONTEXT_MAX ? inst : trim_utf16_boundary(inst, CONTEXT_MAX - 1)
+	if prefix != "" do return js_length(prefix) < CONTEXT_MAX ? prefix : trim_utf16_boundary(prefix, CONTEXT_MAX - 1)
 	if ctx != "" do return js_length(ctx) < CONTEXT_MAX ? ctx : trim_utf16_boundary(ctx, CONTEXT_MAX - 1)
 	return ""
 }
@@ -454,7 +473,7 @@ run_hook :: proc(c: ^Ctx, event: string) {
 			d := get_obj(r, "data")
 			title := title_of(get_text(d, "title"), HOOK_TITLE_MAX)
 			mem_ctx := ""
-			if is_true(d, "memory_available") || is_true(d, "instructions_available") {
+			if is_true(d, "memory_available") || is_true(d, "instructions_available") || is_true(d, "skills_catalog_available") {
 				mem_ctx = fetch_memory_loaded_context(c, event, "claude", model)
 			}
 			if title != "" || mem_ctx != "" {
@@ -613,7 +632,7 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		if len(model) > HOOK_MODEL_MAX do model = ""
 		if model != "" do jw_str(&w, "model", model)
 		r, ok := hook_call(c, event, jw_end(&w), CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS)
-		if ok && (is_true(get_obj(r, "data"), "memory_available") || is_true(get_obj(r, "data"), "instructions_available")) {
+		if ok && (is_true(get_obj(r, "data"), "memory_available") || is_true(get_obj(r, "data"), "instructions_available") || is_true(get_obj(r, "data"), "skills_catalog_available")) {
 			if mem_ctx := fetch_memory_loaded_context(c, event, "codex", model, CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS); mem_ctx != "" {
 				c.write_out(c, session_start_output("", mem_ctx))
 			}
@@ -801,6 +820,30 @@ parts_have_prefix :: proc(cand, prefix: []string) -> bool {
 }
 
 @(private = "file")
+skill_proj_hash_ok :: proc(s: string) -> bool {
+	if len(s) != 16 do return false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) do return false
+	}
+	return true
+}
+
+// Extracts a validated skill slug from a Claude Code Skill tool input, stripping
+// ONLY Deckhand's own plugin namespace prefixes ("deckhand-skills:<slug>" or
+// "deckhand-project-skills:<slug>") before skill_slug_ok validation.
+skill_slug_from_tool_name :: proc(raw: string) -> string {
+	cand := strings.trim_space(raw)
+	if colon := strings.index_byte(cand, ':'); colon >= 0 {
+		ns := cand[:colon]
+		rest := cand[colon + 1:]
+		if (ns != "deckhand-skills" && ns != "deckhand-project-skills") || !skill_slug_ok(rest) do return ""
+		return rest
+	}
+	return skill_slug_ok(cand) ? cand : ""
+}
+
+@(private = "file")
 slug_from_managed_rel :: proc(rel: []string, allow_notes_subdir: bool) -> string {
 	n := len(rel)
 	if n < 3 || rel[n - 1] != "SKILL.md" do return ""
@@ -808,6 +851,15 @@ slug_from_managed_rel :: proc(rel: []string, allow_notes_subdir: bool) -> string
 	if !skill_slug_ok(slug) do return ""
 	if n == 3 && (rel[0] == "skills" || rel[0] == "harness-skills") do return slug
 	if n == 4 && rel[0] == "harness-skills" && (rel[1] == "pi" || rel[1] == "claude" || rel[1] == "codex") {
+		return slug
+	}
+	if n == 5 && rel[0] == "harness-skills" && rel[1] == "claude-plugin" && rel[2] == "skills" {
+		return slug
+	}
+	if n == 5 && rel[0] == "harness-skills" && rel[1] == "pi-projects" && skill_proj_hash_ok(rel[2]) {
+		return slug
+	}
+	if n == 6 && rel[0] == "harness-skills" && rel[1] == "claude-projects" && skill_proj_hash_ok(rel[2]) && rel[3] == "skills" {
 		return slug
 	}
 	if allow_notes_subdir && n == 4 && rel[0] == "notes" && rel[1] == "skills" do return slug
@@ -862,8 +914,7 @@ hook_skill_use :: proc(c: ^Ctx, event: string, input: json.Object) {
 	slug := ""
 	switch tool {
 	case "Skill":
-		cand := strings.trim_space(get_text(ti, "skill"))
-		if skill_slug_ok(cand) do slug = cand
+		slug = skill_slug_from_tool_name(get_text(ti, "skill"))
 	case "Read":
 		slug = skill_slug_from_read_path(c, get_text(ti, "file_path"))
 	case:

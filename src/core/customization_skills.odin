@@ -1,0 +1,877 @@
+package core
+
+// Unified Skills Inventory, Read-Only Native Skill Discovery, Single-Click Scope/Trust
+// Mutations, and Reversible Multi-File Skill Adoption (Phase 2b).
+
+import "base:runtime"
+import "core:crypto/sha2"
+import "core:encoding/hex"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:time"
+
+// ---- commands ----
+
+Skills_Inventory :: struct {
+	project_id: u64 `cmd:"omit"`,
+}
+
+Skill_Set_Scope :: struct {
+	name:                string        `cmd:"red=bytes"`,
+	harnesses:           Maybe(string) `cmd:"red=bytes"`, // "" = All, or comma-separated "pi,claude,codex"
+	projects:            Maybe(string) `cmd:"red=bytes"`, // "" = Global, or comma-separated project paths
+	allow_atlas_patches: Maybe(bool),
+	expected_version:    int           `cmd:"omit,nonneg"`,
+}
+
+Skill_Trust_Assets :: struct {
+	name: string `cmd:"red=bytes"`,
+}
+
+Skill_Adopt :: struct {
+	source_path:     string `cmd:"red=path"`,
+	name:            string `cmd:"omit,red=bytes"`,
+	harnesses:       string `cmd:"omit,red=bytes"`,
+	projects:        string `cmd:"omit,red=bytes"`,
+	archive_source:  bool   `cmd:"omit"`,
+	expected_digest: string `cmd:"omit,red=bytes"`, // "" = dry-run preview; non-empty = execute
+}
+
+// ---- constants & data structures ----
+
+NATIVE_SKILL_DIR_MAX :: 256
+
+Native_Skill_Item :: struct {
+	name:                 string,
+	description:          string,
+	harness:              string, // "pi" | "claude" | "codex" | "agy"
+	also_codex:           bool,   // true for ~/.agents/skills/* (shared by pi and codex)
+	account:              string,
+	source_path:          string, // canonical skill directory path
+	is_symlink:           bool,
+	has_symlink_ancestor: bool,
+	can_archive:          bool,
+	read_only:            bool,
+	file_count:           int,
+	asset_files:          [dynamic]string,
+}
+
+// ---- read-only native skill discovery ----
+
+@(private = "file")
+native_skill_first_desc_line :: proc(body: string, allocator := context.temp_allocator) -> string {
+	for raw in strings.split_lines(body, context.temp_allocator) {
+		t := strings.trim_space(raw)
+		if t == "" || strings.has_prefix(t, "#") || strings.has_prefix(t, "---") do continue
+		return strings.clone(cut_utf8(one_line(t, context.temp_allocator), 200), allocator)
+	}
+	return ""
+}
+
+@(private = "file")
+native_skill_scan_dir :: proc(
+	out: ^[dynamic]Native_Skill_Item,
+	seen: ^map[string]bool,
+	skills_root: string,
+	harness: string,
+	also_codex: bool,
+	account: string,
+	read_only: bool,
+	allocator := context.temp_allocator,
+) {
+	if skills_root == "" do return
+	clean_root, _ := filepath.clean(skills_root, context.temp_allocator)
+	if clean_root == "" || !strings.has_prefix(clean_root, "/") do return
+	if customization_is_agy_profile_path(clean_root) || settings_credential_name(clean_root) || settings_credential(clean_root) {
+		return
+	}
+	if real_root := fs_real(clean_root); real_root != "" && customization_is_agy_profile_path(real_root) {
+		return
+	}
+	if !os.is_dir(clean_root) do return
+
+	entries, derr := os.read_all_directory_by_path(clean_root, context.temp_allocator)
+	if derr != nil do return
+
+	names := make([dynamic]string, 0, min(len(entries), NATIVE_SKILL_DIR_MAX), context.temp_allocator)
+	for e in entries {
+		if len(names) >= NATIVE_SKILL_DIR_MAX do break
+		if e.name == "" || e.name == "." || e.name == ".." do continue
+		if e.name == ".DS_Store" || e.name == ".localized" || strings.has_prefix(e.name, "._") do continue
+		append(&names, e.name)
+	}
+	slice.sort(names[:])
+
+	for nm in names {
+		sdir := fmt.tprintf("%s/%s", strings.trim_right(clean_root, "/"), nm)
+		key := fmt.tprintf("%s\x00%s", sdir, account)
+		if seen^[key] do continue
+
+		if customization_is_agy_profile_path(sdir) || settings_credential_name(sdir) || settings_credential(sdir) {
+			continue
+		}
+		if !os.is_dir(sdir) do continue
+
+		skill_md := fmt.tprintf("%s/SKILL.md", sdir)
+		is_sym := memory_is_symlink_path(sdir) || memory_is_symlink_path(skill_md)
+		has_sym_anc := path_has_symlink_ancestor(sdir, stop_at_home = true) || path_has_symlink_ancestor(skill_md, stop_at_home = true)
+		any_sym := is_sym || has_sym_anc
+
+		raw_md, exists, is_reg, rerr := customization_read_native_bounded(
+			skill_md,
+			CUSTOMIZATION_INSTRUCTION_MAX_BYTES,
+			nofollow = !any_sym,
+			allocator = context.temp_allocator,
+		)
+		if !exists || !is_reg || rerr != "" do continue
+
+		seen^[key] = true
+
+		slug := ""
+		desc := ""
+		meta, body, fm_ok, _ := skill_parse_frontmatter(raw_md, context.temp_allocator)
+		if fm_ok {
+			if skill_name_ok(meta.name) {
+				slug = meta.name
+			}
+			desc = strings.trim_space(meta.description)
+			if desc == "" {
+				desc = native_skill_first_desc_line(body, context.temp_allocator)
+			}
+		} else {
+			desc = native_skill_first_desc_line(raw_md, context.temp_allocator)
+		}
+		if slug == "" {
+			low_nm := strings.to_lower(nm, context.temp_allocator)
+			slug = skill_name_ok(low_nm) ? low_nm : nm
+		}
+
+		// Scan bounded sibling assets (templates/, bin/, scripts/, etc.) safely.
+		asset_files := make([dynamic]string, 0, 4, allocator)
+		scan_dir := sdir
+		if is_sym {
+			real_s := strings.trim_right(fs_real(sdir), "/")
+			if real_s != "" && !customization_is_agy_profile_path(real_s) && !settings_credential_name(real_s) && !settings_credential(real_s) {
+				scan_dir = real_s
+			} else {
+				scan_dir = ""
+			}
+		}
+		if scan_dir != "" {
+			if scan, serr := skill_scan_assets(scan_dir, context.temp_allocator); serr == "" {
+				for af in scan.files {
+					append(&asset_files, strings.clone(af.rel_path, allocator))
+				}
+			}
+		}
+
+		can_arch := !read_only && !any_sym
+		append(out, Native_Skill_Item{
+			name                 = strings.clone(slug, allocator),
+			description          = strings.clone(desc, allocator),
+			harness              = strings.clone(harness, allocator),
+			also_codex           = also_codex,
+			account              = strings.clone(account, allocator),
+			source_path          = strings.clone(sdir, allocator),
+			is_symlink           = is_sym,
+			has_symlink_ancestor = has_sym_anc || is_sym,
+			can_archive          = can_arch,
+			read_only            = read_only,
+			file_count           = len(asset_files),
+			asset_files          = asset_files,
+		})
+	}
+}
+
+@(private = "package")
+customization_discover_native_skills :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
+	out := make([dynamic]Native_Skill_Item, 0, 16, allocator)
+	seen := make(map[string]bool, 32, context.temp_allocator)
+	home := customization_home_dir(context.temp_allocator)
+
+	// 1. pi: <pi_agent_dir>/skills/<slug>/SKILL.md + ~/.agents/skills/<slug>/SKILL.md (shared with codex)
+	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
+	if pdir != "" {
+		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
+	}
+	if home != "" {
+		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
+	}
+
+	// 2. claude: per-account <claude_dir>/skills/<slug>/SKILL.md
+	if customization_home_override != "" {
+		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/.claude/skills", home), "claude", false, "default", false, allocator)
+	} else {
+		for acc in claude_accounts(.Claude) {
+			if acc.dir == "" do continue
+			label := acc.label != "" ? acc.label : "default"
+			native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "claude", false, label, false, allocator)
+		}
+	}
+
+	// 3. codex: per-account <codex_dir>/skills/<slug>/SKILL.md (shared ~/.agents/skills already scanned above with also_codex=true)
+	if customization_home_override != "" {
+		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/.codex/skills", home), "codex", false, "default", false, allocator)
+	} else {
+		for acc in claude_accounts(.Codex) {
+			if acc.dir == "" do continue
+			label := acc.label != "" ? acc.label : "default"
+			native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "codex", false, label, false, allocator)
+		}
+	}
+
+	// 4. agy (read-only discovery ONLY): ~/.gemini/antigravity/skills/<slug>/SKILL.md
+	// NEVER reads <data_dir>/antigravity/profiles/!
+	if home != "" {
+		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", true, allocator)
+	}
+
+	return out
+}
+
+// ---- scope overlap helpers ----
+
+@(private = "file")
+skill_scope_matches_harness :: proc(sc: Artifact_Scope, harness: string) -> bool {
+	if len(sc.harnesses) == 0 do return true
+	for h in sc.harnesses {
+		if h == harness do return true
+	}
+	return false
+}
+
+@(private = "file")
+skill_parse_harnesses_csv :: proc(raw: string, allocator := context.temp_allocator) -> (out: []string, err: string) {
+	trimmed := strings.trim_space(raw)
+	if trimmed == "" || trimmed == "*" do return nil, ""
+	items, ok, perr := scope_parse_axis_csv("scope_harnesses", trimmed, allocator)
+	if !ok do return nil, perr
+	return items, ""
+}
+
+@(private = "file")
+skill_parse_projects_csv :: proc(raw: string, allocator := context.temp_allocator) -> (out: []string, err: string) {
+	trimmed := strings.trim_space(raw)
+	if trimmed == "" || trimmed == "*" do return nil, ""
+	items, ok, perr := scope_parse_axis_csv("scope_projects", trimmed, allocator)
+	if !ok do return nil, perr
+	for it in items {
+		clean_it := strings.trim_right(strings.trim_space(it), "/")
+		if clean_it == "" || clean_it == "~" {
+			return nil, fmt.tprintf("scope_projects path %q must name a specific project directory (not root)", it)
+		}
+	}
+	return items, ""
+}
+
+// ---- command handlers ----
+
+skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, bool) {
+	records, rerr := skills_list_records(context.temp_allocator)
+	if rerr != "" do return fail(rerr), false
+
+	manifests: map[string]Skill_Asset_Manifest
+	{
+		sync.lock(&skills_mu)
+		defer sync.unlock(&skills_mu)
+		manifests = skills_asset_manifests_load_locked(context.temp_allocator)
+	}
+
+	natives := customization_discover_native_skills(context.temp_allocator)
+
+	// Index non-archived Deckhand skill slugs for `already_in_deckhand`.
+	dh_slugs := make(map[string]bool, len(records), context.temp_allocator)
+	for rec in records {
+		if rec.effective_status != "archived" && rec.meta.status != "archived" {
+			dh_slugs[rec.meta.name] = true
+		}
+	}
+
+	proj_cwd := ""
+	if c.project_id != 0 {
+		if p := find_project(c.project_id); p != nil {
+			proj_cwd = skills_canonical_cwd(p.cwd, context.temp_allocator)
+		}
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"deckhand_skills":[`)
+
+	for rec, idx in records {
+		if idx > 0 do strings.write_byte(&b, ',')
+		skill_dir := filepath.dir(rec.abs_path)
+		ast := skill_assets_status_locked(rec.meta.name, skill_dir, rec.meta.created_by, manifests, context.temp_allocator)
+
+		strings.write_string(&b, `{"name":`); json_quote(&b, rec.meta.name)
+		strings.write_string(&b, `,"description":`); json_quote(&b, rec.meta.description)
+		strings.write_string(&b, `,"status":`); json_quote(&b, rec.effective_status)
+		strings.write_string(&b, `,"created_by":`); json_quote(&b, rec.meta.created_by)
+		fmt.sbprintf(&b, `,"version":%d,"usage_count":%d,"locked":%s,"pinned":%s,"allow_atlas_patches":%s`,
+			rec.meta.version,
+			rec.meta.usage_count,
+			rec.meta.locked ? "true" : "false",
+			rec.meta.pinned ? "true" : "false",
+			rec.meta.allow_atlas_patches ? "true" : "false")
+		if proj_cwd != "" {
+			proj_only := rec.meta.scope
+			proj_only.harnesses = nil
+			proj_only.models = nil
+			matches := scope_matches(proj_only, proj_cwd, "", "")
+			fmt.sbprintf(&b, `,"matches_project":%s`, matches ? "true" : "false")
+		}
+		strings.write_string(&b, `,"scope_harnesses":[`)
+		for sh, si in rec.meta.scope.harnesses {
+			if si > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, sh)
+		}
+		strings.write_string(&b, `],"scope_projects":[`)
+		for sp, si in rec.meta.scope.projects {
+			if si > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, sp)
+		}
+		strings.write_string(&b, `],"path":`); json_quote(&b, rec.abs_path)
+		fmt.sbprintf(&b, `,"assets":{{"file_count":%d,"total_bytes":%d,"has_assets":%s,"trusted":%s,"dirty":%s}},"shadowed_by":[`,
+			ast.file_count,
+			ast.total_bytes,
+			ast.has_assets ? "true" : "false",
+			ast.trusted ? "true" : "false",
+			ast.dirty ? "true" : "false")
+
+		scount := 0
+		if rec.meta.status == "active" && !rec.meta.scope.invalid {
+			for ns in natives {
+				if ns.name != rec.meta.name do continue
+				if ns.harness == "agy" do continue
+				overlaps_pi := (ns.harness == "pi") && skill_scope_matches_harness(rec.meta.scope, "pi")
+				overlaps_claude := (ns.harness == "claude") && skill_scope_matches_harness(rec.meta.scope, "claude")
+				overlaps_codex := (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
+				if ns.also_codex {
+					if overlaps_pi {
+						if scount > 0 do strings.write_byte(&b, ',')
+						strings.write_string(&b, `{"harness":"pi","account":`); json_quote(&b, ns.account)
+						strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
+						strings.write_string(&b, `,"pi_native_wins":true}`)
+						scount += 1
+					}
+					if overlaps_codex {
+						if scount > 0 do strings.write_byte(&b, ',')
+						strings.write_string(&b, `{"harness":"codex","account":`); json_quote(&b, ns.account)
+						strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
+						strings.write_string(&b, `,"pi_native_wins":false}`)
+						scount += 1
+					}
+					continue
+				}
+				if !overlaps_pi && !overlaps_claude && !overlaps_codex do continue
+				if scount > 0 do strings.write_byte(&b, ',')
+				strings.write_string(&b, `{"harness":`); json_quote(&b, ns.harness)
+				strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
+				strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
+				fmt.sbprintf(&b, `,"pi_native_wins":%s}}`, overlaps_pi ? "true" : "false")
+				scount += 1
+			}
+		}
+		strings.write_string(&b, `]}`)
+	}
+
+	strings.write_string(&b, `],"native_skills":[`)
+	for ns, idx in natives {
+		if idx > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"name":`); json_quote(&b, ns.name)
+		strings.write_string(&b, `,"description":`); json_quote(&b, ns.description)
+		strings.write_string(&b, `,"harness":`); json_quote(&b, ns.harness)
+		strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
+		strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
+		fmt.sbprintf(&b, `,"is_symlink":%s,"has_symlink_ancestor":%s,"can_archive":%s,"file_count":%d,"asset_files":[`,
+			ns.is_symlink ? "true" : "false",
+			ns.has_symlink_ancestor ? "true" : "false",
+			ns.can_archive ? "true" : "false",
+			ns.file_count)
+		for af, ai in ns.asset_files {
+			if ai > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, af)
+		}
+		fmt.sbprintf(&b, `],"already_in_deckhand":%s}}`, dh_slugs[ns.name] ? "true" : "false")
+	}
+	strings.write_string(&b, `]}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+skill_set_scope_apply :: proc(c: Skill_Set_Scope, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can modify skill scope"), false
+	}
+	name := strings.trim_space(c.name)
+	if !skill_name_ok(name) {
+		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
+	}
+
+	h_val, has_h := c.harnesses.?
+	p_val, has_p := c.projects.?
+	a_val, has_a := c.allow_atlas_patches.?
+	if !has_h && !has_p && !has_a {
+		return fail("at least one of harnesses, projects, or allow_atlas_patches is required"), false
+	}
+
+	new_harnesses: []string
+	if has_h {
+		herr: string
+		new_harnesses, herr = skill_parse_harnesses_csv(h_val, context.temp_allocator)
+		if herr != "" do return fail(herr), false
+	}
+	new_projects: []string
+	if has_p {
+		perr: string
+		new_projects, perr = skill_parse_projects_csv(p_val, context.temp_allocator)
+		if perr != "" do return fail(perr), false
+	}
+
+	raw_dir := skills_store_dir(context.temp_allocator)
+	if raw_dir == "" do return fail("skills directory is not configured"), false
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	sdir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return fail(derr), false
+
+	skill_dir := fmt.tprintf("%s/%s", sdir, name)
+	if memory_is_symlink_path(skill_dir) do return fail("refused symlink in skills directory"), false
+	abs_path := fmt.tprintf("%s/SKILL.md", skill_dir)
+	if memory_is_symlink_path(abs_path) do return fail("refused symlink for SKILL.md"), false
+
+	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
+	if rerr != "" do return fail(rerr), false
+	if !prev_exists do return fail(fmt.tprintf("skill %q not found", name)), false
+
+	meta, body, fm_ok, fm_err := skill_parse_frontmatter(prev_raw, context.temp_allocator)
+	if !fm_ok do return fail(fm_err), false
+
+	if c.expected_version > 0 && meta.version != c.expected_version {
+		return fail(fmt.tprintf("version mismatch for skill %q (expected v%d, current is v%d)", name, c.expected_version, meta.version)), false
+	}
+
+	if meta.scope.invalid {
+		// Fail closed: never silently clear an invalid scope via partial update.
+		if !has_h || !has_p {
+			return fail(`existing skill has invalid scope_* frontmatter; update must explicitly provide valid harnesses and projects (or fix all scope axes via skill_write)`), false
+		}
+		meta.scope = Artifact_Scope{
+			harnesses = new_harnesses,
+			projects  = new_projects,
+			models    = nil,
+			invalid   = false,
+		}
+	} else {
+		if has_h {
+			meta.scope.harnesses = new_harnesses
+		}
+		if has_p {
+			meta.scope.projects = new_projects
+		}
+	}
+	if has_a {
+		meta.allow_atlas_patches = a_val
+		meta.allow_atlas_patches_set = true
+	}
+	meta.version += 1
+
+	next_raw := skill_format_markdown(meta, body, context.temp_allocator)
+	summary := fmt.tprintf("user updated scope for skill %s (v%d)", name, meta.version)
+	cid, cerr := skill_commit_ledger_and_sync(sdir, abs_path, name, next_raw, prev_raw, true, "user_direct", "user updated skill scope", summary)
+	if cerr != "" do return fail(cerr), false
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"name":`); json_quote(&b, name)
+	fmt.sbprintf(&b, `,"version":%d,"allow_atlas_patches":%s,"scope_harnesses":[`, meta.version, meta.allow_atlas_patches ? "true" : "false")
+	for sh, si in meta.scope.harnesses {
+		if si > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, sh)
+	}
+	strings.write_string(&b, `],"scope_projects":[`)
+	for sp, si in meta.scope.projects {
+		if si > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, sp)
+	}
+	fmt.sbprintf(&b, `],"change_id":%d}}`, cid)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+skill_trust_assets_apply :: proc(c: Skill_Trust_Assets, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can trust skill assets"), false
+	}
+	name := strings.trim_space(c.name)
+	if !skill_name_ok(name) {
+		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
+	}
+	msha, fcount, err := skill_assets_trust_slug(name, context.temp_allocator)
+	if err != "" do return fail(err), false
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"name":`); json_quote(&b, name)
+	strings.write_string(&b, `,"manifest_sha256":`); json_quote(&b, msha)
+	fmt.sbprintf(&b, `,"file_count":%d}}`, fcount)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+@(private = "file")
+skill_classify_native_source :: proc(src_dir: string, natives: []Native_Skill_Item) -> (harness, account: string) {
+	clean, _ := filepath.clean(src_dir, context.temp_allocator)
+	for ns in natives {
+		if ns.source_path == clean {
+			return ns.harness, ns.account
+		}
+	}
+	low := strings.to_lower(clean, context.temp_allocator)
+	if strings.contains(low, "/.gemini/") do return "agy", "default"
+	if strings.contains(low, "/.pi/") || strings.contains(low, "/.agents/") do return "pi", "default"
+	if strings.contains(low, "/.claude") do return "claude", "default"
+	if strings.contains(low, "/.codex") do return "codex", "default"
+	return "custom", "default"
+}
+
+@(private = "file")
+skill_adopt_combined_digest :: proc(skill_md_text, assets_manifest_sha: string, allocator := context.temp_allocator) -> string {
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	sha2.update(&ctx, transmute([]u8)skill_md_text)
+	sep := [1]u8{0}
+	sha2.update(&ctx, sep[:])
+	if assets_manifest_sha != "" {
+		sha2.update(&ctx, transmute([]u8)assets_manifest_sha)
+	}
+	digest: [sha2.DIGEST_SIZE_256]u8
+	sha2.final(&ctx, digest[:])
+	return strings.clone(string(hex.encode(digest[:], context.temp_allocator)), allocator)
+}
+
+skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can adopt native skills"), false
+	}
+
+	raw_src := strings.trim_space(c.source_path)
+	if raw_src == "" || !strings.has_prefix(raw_src, "/") || strings.index_byte(raw_src, 0) >= 0 || customization_path_has_dotdot(raw_src) {
+		return fail("source_path must be a clean absolute path"), false
+	}
+	clean_src, _ := filepath.clean(raw_src, context.temp_allocator)
+	// Accept either the skill directory or its SKILL.md path; normalize to skill directory.
+	src_dir := strings.equal_fold(filepath.base(clean_src), "SKILL.md") ? filepath.dir(clean_src) : clean_src
+	src_dir = strings.trim_right(src_dir, "/")
+	if src_dir == "" || src_dir == "/" {
+		return fail("invalid skill source directory"), false
+	}
+
+	if customization_is_agy_profile_path(src_dir) {
+		return fail("antigravity profile paths are refused"), false
+	}
+	if settings_credential_name(src_dir) || settings_credential(src_dir) {
+		return fail("credential path refused"), false
+	}
+	if customization_is_deckhand_owned_path(src_dir) {
+		return fail("cannot adopt a skill inside Deckhand's own notes or data directory"), false
+	}
+	if !os.is_dir(src_dir) {
+		return fail("source skill directory does not exist"), false
+	}
+
+	skill_md_path := fmt.tprintf("%s/SKILL.md", src_dir)
+	is_sym := memory_is_symlink_path(src_dir) || memory_is_symlink_path(skill_md_path)
+	has_sym_anc := path_has_symlink_ancestor(src_dir, stop_at_home = true) || path_has_symlink_ancestor(skill_md_path, stop_at_home = true)
+	any_sym := is_sym || has_sym_anc
+
+	src_text, src_exists, src_is_reg, rerr := customization_read_native_bounded(
+		skill_md_path,
+		CUSTOMIZATION_INSTRUCTION_MAX_BYTES,
+		nofollow = !any_sym,
+		allocator = context.temp_allocator,
+	)
+	if rerr != "" do return fail(rerr), false
+	if !src_exists do return fail("source skill directory does not contain SKILL.md"), false
+	if !src_is_reg do return fail("source SKILL.md must be a regular file"), false
+
+	if serr := customization_scan_user_text(src_text); serr != "" {
+		return fail(serr), false
+	}
+
+	parsed_meta, parsed_body, fm_ok, _ := skill_parse_frontmatter(src_text, context.temp_allocator)
+	slug := strings.trim_space(c.name)
+	if slug == "" {
+		if fm_ok && skill_name_ok(parsed_meta.name) {
+			slug = parsed_meta.name
+		} else {
+			slug = strings.to_lower(filepath.base(src_dir), context.temp_allocator)
+		}
+	}
+	if !skill_name_ok(slug) {
+		return fail("invalid target skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
+	}
+
+	desc := fm_ok ? strings.trim_space(parsed_meta.description) : ""
+	if desc == "" {
+		desc = native_skill_first_desc_line(fm_ok ? parsed_body : src_text, context.temp_allocator)
+	}
+	if desc == "" {
+		desc = slug
+	}
+	body := fm_ok ? parsed_body : src_text
+
+	// Validate description and body with the same write security scan & size caps as skill_write
+	// (blocks bidi/invisible/control Unicode, prompt injection, and ensures adopted skills stay editable).
+	if serr := memory_scan_write_text_opts(desc, SKILL_DESC_MAX, allow_tabs = false); serr != "" {
+		return fail(serr), false
+	}
+	if serr := memory_scan_write_text_opts(body, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
+		return fail(serr), false
+	}
+
+	// Always resolve realpath (even when has_sym_anc && !is_sym) and enforce credential,
+	// agy profile, and Deckhand-owned directory guards on the resolved target!
+	real_s := strings.trim_right(fs_real(src_dir), "/")
+	if real_s == "" {
+		return fail("cannot resolve source skill directory"), false
+	}
+	if customization_is_agy_profile_path(real_s) {
+		return fail("antigravity profile paths are refused"), false
+	}
+	if settings_credential_name(real_s) || settings_credential(real_s) {
+		return fail("credential path refused"), false
+	}
+	if customization_is_deckhand_owned_path(real_s) {
+		return fail("cannot adopt a skill inside Deckhand's own notes or data directory"), false
+	}
+
+	// Scan safe sibling files (templates/, bin/, scripts/, references/, etc.).
+	asset_scan, aserr := skill_scan_assets(real_s, context.temp_allocator)
+	if aserr != "" {
+		return fail(aserr), false
+	}
+
+	digest := skill_adopt_combined_digest(src_text, asset_scan.manifest_sha256, context.temp_allocator)
+
+	natives := customization_discover_native_skills(context.temp_allocator)
+	harness_lbl, account_lbl := skill_classify_native_source(src_dir, natives[:])
+	low_src := strings.to_lower(src_dir, context.temp_allocator)
+	is_agy_src := harness_lbl == "agy" || strings.contains(low_src, "/.gemini/")
+	can_archive := !any_sym && !is_agy_src
+
+	sdir_raw := skills_store_dir(context.temp_allocator)
+	if sdir_raw == "" do return fail("skills directory is not configured"), false
+	if memory_is_symlink_path(sdir_raw) do return fail("skills directory is a symlink"), false
+
+	dest_skill_dir_preview := fmt.tprintf("%s/%s", sdir_raw, slug)
+	dest_md_preview := fmt.tprintf("%s/SKILL.md", dest_skill_dir_preview)
+	_, conflict_md, _ := memory_read_text_nofollow(dest_md_preview, context.temp_allocator)
+	conflict := conflict_md || os.exists(dest_skill_dir_preview)
+
+	// Dry-run preview when expected_digest == "".
+	if strings.trim_space(c.expected_digest) == "" {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"dry_run":true,"source_path":`); json_quote(&b, src_dir)
+		strings.write_string(&b, `,"slug":`); json_quote(&b, slug)
+		strings.write_string(&b, `,"description":`); json_quote(&b, desc)
+		strings.write_string(&b, `,"harness":`); json_quote(&b, harness_lbl)
+		strings.write_string(&b, `,"account":`); json_quote(&b, account_lbl)
+		strings.write_string(&b, `,"digest":`); json_quote(&b, digest)
+		fmt.sbprintf(&b, `,"file_count":%d,"asset_files":[`, len(asset_scan.files))
+		for af, i in asset_scan.files {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, af.rel_path)
+		}
+		fmt.sbprintf(&b, `],"conflict":%s,"has_symlink_ancestor":%s,"can_archive":%s}}`,
+			conflict ? "true" : "false",
+			any_sym ? "true" : "false",
+			can_archive ? "true" : "false")
+		return {ok = true, data = strings.to_string(b)}, false
+	}
+
+	// Execute adoption.
+	if strings.trim_space(c.expected_digest) != digest {
+		return fail("source skill changed since preview (expected_digest mismatch)"), false
+	}
+
+	parsed_harnesses, herr := skill_parse_harnesses_csv(c.harnesses, context.temp_allocator)
+	if herr != "" do return fail(herr), false
+	parsed_projects, perr := skill_parse_projects_csv(c.projects, context.temp_allocator)
+	if perr != "" do return fail(perr), false
+
+	if c.archive_source {
+		if any_sym {
+			return fail("cannot archive skill inside a symlinked path; copy-only adoption is allowed"), false
+		}
+		if is_agy_src {
+			return fail("cannot archive standalone agy skills; copy-only adoption is allowed"), false
+		}
+		_, ex2, reg2, err2 := customization_read_native_bounded(skill_md_path, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = true, allocator = context.temp_allocator)
+		if err2 != "" || !ex2 || !reg2 {
+			return fail("source SKILL.md is not a regular non-symlink file"), false
+		}
+	}
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	real_sdir, derr := memory_ensure_dir_nofollow(sdir_raw)
+	if derr != "" do return fail(derr), false
+
+	dest_skill_dir := fmt.tprintf("%s/%s", real_sdir, slug)
+	if memory_is_symlink_path(dest_skill_dir) do return fail("target skill directory is a symlink"), false
+	if os.exists(dest_skill_dir) {
+		return fail(fmt.tprintf("skill %q already exists in Deckhand; pass a different name or archive the existing skill first", slug)), false
+	}
+	real_dest_dir, dderr := memory_ensure_dir_nofollow(dest_skill_dir)
+	if dderr != "" do return fail(dderr), false
+
+	dest_md := fmt.tprintf("%s/SKILL.md", real_dest_dir)
+	if memory_is_symlink_path(dest_md) do return fail("target SKILL.md is a symlink"), false
+
+	adopted_meta := Skill_Meta{
+		name                    = slug,
+		description             = desc,
+		version                 = 1,
+		created_by              = "user",
+		status                  = "active",
+		allow_atlas_patches     = false,
+		allow_atlas_patches_set = true,
+		scope                   = Artifact_Scope{
+			harnesses = parsed_harnesses,
+			projects  = parsed_projects,
+		},
+		extra_frontmatter       = parsed_meta.extra_frontmatter,
+	}
+	next_md := skill_format_markdown(adopted_meta, body, context.temp_allocator)
+	if serr := memory_scan_write_text_opts(next_md, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
+		_ = adoption_remove_recursive_nofollow(real_dest_dir)
+		return fail(serr), false
+	}
+
+	// Copy all safe sibling assets first (O_NOFOLLOW, st_nlink == 1, verified SHA-256, 0700 exec / 0600 data).
+	for asset in asset_scan.files {
+		rel_dir := filepath.dir(asset.rel_path)
+		if rel_dir != "" && rel_dir != "." {
+			if mok, merr := skill_mkdir_rel_nofollow(real_dest_dir, rel_dir); !mok {
+				_ = adoption_remove_recursive_nofollow(real_dest_dir)
+				return fail(merr), false
+			}
+		}
+		dst_asset := fmt.tprintf("%s/%s", real_dest_dir, asset.rel_path)
+		if cok, cerr := skill_copy_verified_asset_nofollow(asset.abs_path, dst_asset, asset.sha256, asset.executable); !cok {
+			_ = adoption_remove_recursive_nofollow(real_dest_dir)
+			return fail(cerr), false
+		}
+	}
+
+	// Archive native skill directory BEFORE final ledger commit if requested (rolling back cleanly on error).
+	adopt_id := ""
+	archived := false
+	backup_entry_dir := ""
+	backup_dst := ""
+	if c.archive_source {
+		backups_root := adoption_backups_root(context.temp_allocator)
+		if backups_root == "" {
+			_ = adoption_remove_recursive_nofollow(real_dest_dir)
+			return fail("data directory is not available for adoption backup"), false
+		}
+		real_broot, berr := memory_ensure_dir_nofollow(backups_root)
+		if berr != "" {
+			_ = adoption_remove_recursive_nofollow(real_dest_dir)
+			return fail(berr), false
+		}
+
+		adopt_id = rule_gen_id("adopt", context.temp_allocator)
+		backup_entry_dir = fmt.tprintf("%s/%s", real_broot, adopt_id)
+		payload_dir := fmt.tprintf("%s/payload", backup_entry_dir)
+		if _, perr2 := memory_ensure_dir_nofollow(payload_dir); perr2 != "" {
+			_ = adoption_remove_recursive_nofollow(real_dest_dir)
+			return fail(perr2), false
+		}
+		backup_dst = fmt.tprintf("%s/%s", payload_dir, slug)
+		if merr := adoption_move_path(src_dir, backup_dst); merr != "" {
+			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+			_ = adoption_remove_recursive_nofollow(real_dest_dir)
+			return fail(merr), false
+		}
+		now := time.now()._nsec / 1_000_000_000
+		manifest := Adoption_Manifest{
+			id          = adopt_id,
+			kind        = "skill",
+			harness     = harness_lbl,
+			account     = account_lbl,
+			source_path = src_dir,
+			dest_path   = real_dest_dir,
+			archived    = true,
+			backup_rel  = fmt.tprintf("payload/%s", slug),
+			ts          = now,
+			restored    = false,
+			restored_ts = 0,
+		}
+		mb := strings.builder_make(context.temp_allocator)
+		adoption_write_manifest_json(&mb, manifest)
+		strings.write_byte(&mb, '\n')
+		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
+		if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
+			_ = adoption_move_path(backup_dst, src_dir)
+			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+			_ = adoption_remove_recursive_nofollow(real_dest_dir)
+			return fail(merr2), false
+		}
+		archived = true
+	}
+
+	summary := fmt.tprintf("adopted skill %s (%d sibling files)", slug, len(asset_scan.files))
+	cid, cerr := skill_commit_ledger_and_sync(
+		real_sdir,
+		dest_md,
+		slug,
+		next_md,
+		"",
+		false,
+		"user_direct",
+		fmt.tprintf("adopted skill from %s", src_dir),
+		summary,
+	)
+	if cerr != "" {
+		if archived {
+			_ = adoption_move_path(backup_dst, src_dir)
+			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+		}
+		_ = adoption_remove_recursive_nofollow(real_dest_dir)
+		return fail(cerr), false
+	}
+
+	// Save the asset trust manifest ONLY AFTER archive + commit succeed (never leaving an orphan
+	// manifest on failure), then re-sync harness-skills so trusted sibling assets export immediately.
+	assets_trusted := false
+	if len(asset_scan.files) > 0 {
+		manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+		manifests[slug] = Skill_Asset_Manifest{
+			manifest_sha256 = asset_scan.manifest_sha256,
+			file_count      = len(asset_scan.files),
+			updated_ts      = time.time_to_unix(time.now()),
+		}
+		if sok, swerr := skills_asset_manifests_save_locked(manifests); !sok {
+			return fail(swerr), false
+		}
+		_, _ = skills_sync_harnesses_locked()
+		assets_trusted = true
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"dry_run":false,"adopt_id":`); json_quote(&b, adopt_id)
+	strings.write_string(&b, `,"slug":`); json_quote(&b, slug)
+	strings.write_string(&b, `,"source_path":`); json_quote(&b, src_dir)
+	strings.write_string(&b, `,"dest_path":`); json_quote(&b, real_dest_dir)
+	strings.write_string(&b, `,"digest":`); json_quote(&b, digest)
+	fmt.sbprintf(&b, `,"file_count":%d,"assets_trusted":%s,"archived":%s,"change_id":%d}}`,
+		len(asset_scan.files),
+		assets_trusted ? "true" : "false",
+		archived ? "true" : "false",
+		cid)
+	return {ok = true, data = strings.to_string(b)}, false
+}

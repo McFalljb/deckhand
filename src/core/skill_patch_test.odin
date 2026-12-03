@@ -216,7 +216,7 @@ test_skill_patch_golden_equality_and_approve_invariants :: proc(t: ^testing.T) {
 
 	ui := Caller{kind = .UI}
 
-	// 1. Create a user-owned active skill and verify golden equality for append_step + append_recovery.
+	// 1. Create a user-owned active skill (explicitly opted into allow_atlas_patches) and verify golden equality for append_step + append_recovery.
 	w1, _ := skill_write_apply(Skill_Write{
 		op          = "add",
 		name        = "user-deploy",
@@ -224,6 +224,14 @@ test_skill_patch_golden_equality_and_approve_invariants :: proc(t: ^testing.T) {
 		body        = SKILL_PATCH_SAMPLE_BODY,
 	}, ui)
 	if !testing.expectf(t, w1.ok, "add user-deploy failed: %s", w1.error) do return
+	{
+		sp := fmt.tprintf("%s/skills/user-deploy/SKILL.md", notes_d)
+		if raw, ok_r, _ := memory_read_text_nofollow(sp, context.temp_allocator); ok_r {
+			patched, _ := strings.replace_all(raw, "status: active\n", "status: active\nallow_atlas_patches: true\n", context.temp_allocator)
+			_ = os.write_entire_file(sp, transmute([]u8)patched)
+		}
+		skills_snapshot_reset_for_test()
+	}
 
 	base_hash1 := skill_body_sha256(SKILL_PATCH_SAMPLE_BODY, context.temp_allocator)
 	step_text := "Run `odin check src/core -no-entry-point` and verify exit 0."
@@ -411,7 +419,9 @@ test_skill_patch_review_relevance_gate_free_clamp_and_rejection_isolation :: pro
 
 	ui := Caller{kind = .UI}
 
-	// Create 2 active skills: "surfaced-skill" and "unrelated-skill".
+	// Create 2 active Atlas-learned skills: "surfaced-skill" and "unrelated-skill".
+	// (Phase 2b: user-owned skills default to allow_atlas_patches=false; mark these created_by: agent
+	// so they are eligible for automatic skill_patches in this test.)
 	for nm in ([]string{"surfaced-skill", "unrelated-skill"}) {
 		w, _ := skill_write_apply(Skill_Write{
 			op          = "add",
@@ -420,7 +430,13 @@ test_skill_patch_review_relevance_gate_free_clamp_and_rejection_isolation :: pro
 			body        = SKILL_PATCH_SAMPLE_BODY,
 		}, ui)
 		if !testing.expectf(t, w.ok, "add %s failed: %s", nm, w.error) do return
+		sp := fmt.tprintf("%s/skills/%s/SKILL.md", notes_d, nm)
+		if raw, ok_r, _ := memory_read_text_nofollow(sp, context.temp_allocator); ok_r {
+			patched, _ := strings.replace_all(raw, "created_by: user\n", "created_by: agent\n", context.temp_allocator)
+			_ = os.write_entire_file(sp, transmute([]u8)patched)
+		}
 	}
+	skills_snapshot_reset_for_test()
 
 	base_hash := skill_body_sha256(SKILL_PATCH_SAMPLE_BODY, context.temp_allocator)
 	hash_prefix := base_hash[:12]

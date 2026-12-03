@@ -95,7 +95,7 @@ Adoption_Manifest :: struct {
 
 // ---- path, hash, & security helpers ----
 
-@(private = "file")
+@(private = "package")
 customization_home_dir :: proc(allocator := context.temp_allocator) -> string {
 	if customization_home_override != "" {
 		return strings.clone(strings.trim_right(customization_home_override, "/"), allocator)
@@ -187,7 +187,7 @@ customization_is_agy_profile_path :: proc(path: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 customization_path_has_dotdot :: proc(path: string) -> bool {
 	for seg in strings.split(path, "/", context.temp_allocator) {
 		if seg == ".." do return true
@@ -197,7 +197,7 @@ customization_path_has_dotdot :: proc(path: string) -> bool {
 
 // Scans user-authored or adopted instruction content for NUL bytes, size cap, private keys,
 // and secret-shaped tokens without blocking normal user prose or line counts.
-@(private = "file")
+@(private = "package")
 customization_scan_user_text :: proc(text: string) -> string {
 	if len(text) > CUSTOMIZATION_INSTRUCTION_MAX_BYTES {
 		return fmt.tprintf("instruction text exceeds %d-byte limit", CUSTOMIZATION_INSTRUCTION_MAX_BYTES)
@@ -218,7 +218,7 @@ customization_scan_user_text :: proc(text: string) -> string {
 // Bounded read for native discovery / adoption. Refuses credentials, agy profiles, and non-regular files.
 // When nofollow is true, uses O_NOFOLLOW; when false (copy-only discovery/adoption of a dotfiles symlink),
 // still verifies credential_fd after open.
-@(private = "file")
+@(private = "package")
 customization_read_native_bounded :: proc(
 	path: string,
 	max_bytes: int,
@@ -414,7 +414,7 @@ adoption_id_ok :: proc(id: string) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 adoption_write_manifest_json :: proc(b: ^strings.Builder, m: Adoption_Manifest) {
 	strings.write_string(b, `{"id":`); json_quote(b, m.id)
 	strings.write_string(b, `,"kind":`); json_quote(b, m.kind)
@@ -461,7 +461,7 @@ adoption_parse_manifest :: proc(raw: string, allocator := context.temp_allocator
 	return m, true
 }
 
-@(private = "file")
+@(private = "package")
 adoption_remove_recursive_nofollow :: proc(path: string, depth := 0) -> string {
 	if depth > 8 do return "directory nesting too deep"
 	sb: posix.stat_t
@@ -489,7 +489,7 @@ adoption_remove_recursive_nofollow :: proc(path: string, depth := 0) -> string {
 
 // Moves a regular file or directory from src to dst.
 // Tries atomic rename first; on EXDEV, performs a verified copy + unlink (with rollback on error).
-@(private = "file")
+@(private = "package")
 adoption_move_path :: proc(src, dst: string) -> string {
 	csrc := strings.clone_to_cstring(src, context.temp_allocator)
 	cdst := strings.clone_to_cstring(dst, context.temp_allocator)
@@ -761,7 +761,7 @@ instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, 
 // Returns true if `path` (or its canonical realpath) lies inside Deckhand's own
 // <notes_root> or <data_dir>, preventing instructions_adopt from moving/adopting
 // Deckhand's own managed files or backups.
-@(private = "file")
+@(private = "package")
 customization_is_deckhand_owned_path :: proc(path: string) -> bool {
 	under :: proc(cand, root: string) -> bool {
 		if cand == "" || root == "" do return false
@@ -1114,8 +1114,6 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 	removed_copy := false
 	if c.remove_deckhand_copy && m.dest_path != "" {
 		// Strictly verify dest_path is inside <notes_root>/instructions/ or <notes_root>/skills/.
-		sync.lock(&rules_mu)
-		defer sync.unlock(&rules_mu)
 		nroot := memory_notes_root_dir(context.temp_allocator)
 		if nroot != "" && !memory_is_symlink_path(m.dest_path) {
 			real_nroot := strings.trim_right(fs_real(nroot), "/")
@@ -1126,37 +1124,56 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 			raw_skill_prefix := fmt.tprintf("%s/skills/", nroot)
 			in_inst := (real_nroot != "" && strings.has_prefix(clean_dest, inst_prefix)) || strings.has_prefix(clean_dest, raw_inst_prefix)
 			in_skills := (real_nroot != "" && strings.has_prefix(clean_dest, skill_prefix)) || strings.has_prefix(clean_dest, raw_skill_prefix)
-			if (in_inst || in_skills) && !customization_path_has_dotdot(clean_dest) {
+			if in_inst && !customization_path_has_dotdot(clean_dest) {
+				sync.lock(&rules_mu)
+				defer sync.unlock(&rules_mu)
 				if adoption_remove_recursive_nofollow(clean_dest) == "" {
 					removed_copy = true
-					if in_inst {
-						base := filepath.base(clean_dest)
-						if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" {
-							_, _ = ledger_record_removal_internal(
-								fmt.tprintf("rule:global/%s", base),
-								.Prompt,
-								"user_direct",
-								fmt.tprintf("removed Deckhand copy on restore of %s", m.id),
-								fmt.tprintf("removed global/%s on adoption restore", base),
-							)
-							// If removing a harness override file while overrides.json has it set to replace/append,
-							// reset that harness back to "inherit" so it continues receiving Global AGENTS.md.
-							h_reset := ""
-							switch base {
-							case "pi.md":     h_reset = "pi"
-							case "CLAUDE.md": h_reset = "claude"
-							case "codex.md":  h_reset = "codex"
-							}
-							if h_reset != "" {
-								cur_mode := instruction_override_mode(h_reset)
-								if cur_mode == .Replace || cur_mode == .Append {
-									updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
-									updates[h_reset] = .Inherit
-									_, _ = instruction_write_overrides_locked(updates)
-								}
+					base := filepath.base(clean_dest)
+					if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" {
+						_, _ = ledger_record_removal_internal(
+							fmt.tprintf("rule:global/%s", base),
+							.Prompt,
+							"user_direct",
+							fmt.tprintf("removed Deckhand copy on restore of %s", m.id),
+							fmt.tprintf("removed global/%s on adoption restore", base),
+						)
+						// If removing a harness override file while overrides.json has it set to replace/append,
+						// reset that harness back to "inherit" so it continues receiving Global AGENTS.md.
+						h_reset := ""
+						switch base {
+						case "pi.md":     h_reset = "pi"
+						case "CLAUDE.md": h_reset = "claude"
+						case "codex.md":  h_reset = "codex"
+						}
+						if h_reset != "" {
+							cur_mode := instruction_override_mode(h_reset)
+							if cur_mode == .Replace || cur_mode == .Append {
+								updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
+								updates[h_reset] = .Inherit
+								_, _ = instruction_write_overrides_locked(updates)
 							}
 						}
 					}
+				}
+			} else if in_skills && !customization_path_has_dotdot(clean_dest) {
+				sync.lock(&skills_mu)
+				defer sync.unlock(&skills_mu)
+				if adoption_remove_recursive_nofollow(clean_dest) == "" {
+					removed_copy = true
+					slug := filepath.base(clean_dest)
+					if skill_name_ok(slug) {
+						_, _ = ledger_record_removal_internal(
+							fmt.tprintf("skill:%s", slug),
+							.Skill,
+							"user_direct",
+							fmt.tprintf("removed Deckhand skill copy on restore of %s", m.id),
+							fmt.tprintf("removed skills/%s on adoption restore", slug),
+						)
+					}
+					skills_snapshot_invalidate_locked()
+					memory_sync_trigger()
+					_, _ = skills_sync_harnesses_locked()
 				}
 			}
 		}

@@ -1,0 +1,567 @@
+package core
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:testing"
+import jg "../jsonguard"
+
+@(private = "file")
+p2b_parse_data :: proc(t: ^testing.T, r: Result) -> json.Object {
+	testing.expectf(t, r.ok, "expected ok result, got err=%q", r.error)
+	val, err := jg.parse_string(r.data, allocator = context.temp_allocator)
+	testing.expectf(t, err == nil, "invalid JSON data: %v (%s)", err, r.data)
+	o, ok := val.(json.Object)
+	testing.expect(t, ok, "expected JSON object data")
+	return o
+}
+
+@(private = "file")
+p2b_str :: proc(o: json.Object, key: string) -> string {
+	if s, ok := o[key].(json.String); ok do return s
+	return ""
+}
+
+@(private = "file")
+p2b_bool :: proc(o: json.Object, key: string) -> bool {
+	if b, ok := o[key].(json.Boolean); ok do return b
+	return false
+}
+
+@(private = "file")
+p2b_int :: proc(o: json.Object, key: string) -> int {
+	if v, ok := o[key].(json.Integer); ok do return int(v)
+	if v, ok := o[key].(json.Float); ok do return int(v)
+	return 0
+}
+
+@(test)
+test_phase2b_hardlink_rejection_and_manifest_preservation :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "p2b-hardlink-manifest")
+	defer ir_env_end(&env)
+
+	skill_dir := fmt.tprintf("%s/skills/hl-skill", env.notes)
+	os.make_directory_all(fmt.tprintf("%s/scripts", skill_dir))
+	valid_md := "---\nname: hl-skill\ndescription: Hardlink and manifest test\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# Hardlink test\n"
+	skill_md := fmt.tprintf("%s/SKILL.md", skill_dir)
+	_ = os.write_entire_file(skill_md, transmute([]u8)valid_md)
+	_ = os.write_entire_file(fmt.tprintf("%s/scripts/ok.sh", skill_dir), transmute([]u8)string("#!/bin/sh\necho ok\n"))
+
+	// Trust normal assets first.
+	msha, fcount, terr := skill_assets_trust_slug("hl-skill")
+	testing.expectf(t, terr == "", "trust failed: %s", terr)
+	testing.expect_value(t, fcount, 1)
+	testing.expect(t, msha != "", "manifest sha should be non-empty")
+
+	// 1. Mid-edit SKILL.md parse failure MUST NOT prune the trusted manifest!
+	_ = os.write_entire_file(skill_md, transmute([]u8)string("---\nname: [broken mid-edit\n"))
+	skills_snapshot_reset_for_test()
+	_, _ = skills_sync_harnesses()
+	{
+		sync.lock(&skills_mu)
+		manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+		sync.unlock(&skills_mu)
+		_, still_there := manifests["hl-skill"]
+		testing.expect(t, still_there, "mid-edit parse failure must NEVER prune trusted manifest")
+	}
+
+	// Restore valid SKILL.md, then delete SKILL.md -> manifest IS pruned.
+	_ = os.write_entire_file(skill_md, transmute([]u8)valid_md)
+	_ = os.remove(skill_md)
+	skills_snapshot_reset_for_test()
+	_, _ = skills_sync_harnesses()
+	{
+		sync.lock(&skills_mu)
+		manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+		sync.unlock(&skills_mu)
+		_, still_there := manifests["hl-skill"]
+		testing.expect(t, !still_there, "absent SKILL.md on disk should prune orphan manifest")
+	}
+
+	// 2. Hard-linked file inside skill folder MUST be rejected by skill_scan_assets and skill_copy_verified_asset_nofollow.
+	outside_secret := fmt.tprintf("%s/outside.txt", env.root)
+	_ = os.write_entire_file(outside_secret, transmute([]u8)string("sensitive data\n"))
+	hl_path := fmt.tprintf("%s/scripts/linked.txt", skill_dir)
+	lrc := posix.link(
+		strings.clone_to_cstring(outside_secret, context.temp_allocator),
+		strings.clone_to_cstring(hl_path, context.temp_allocator),
+	)
+	testing.expect_value(t, lrc, posix.result.OK)
+
+	_, serr := skill_scan_assets(skill_dir)
+	testing.expectf(t, strings.contains(serr, "hard-linked"), "expected hard-linked rejection, got: %q", serr)
+
+	copy_dst := fmt.tprintf("%s/copy-out.txt", env.root)
+	cok, cerr := skill_copy_verified_asset_nofollow(hl_path, copy_dst, customization_sha256_hex("sensitive data\n"), false)
+	testing.expect(t, !cok, "skill_copy_verified_asset_nofollow must reject hard-linked file")
+	testing.expectf(t, strings.contains(cerr, "hard-linked"), "expected hard-linked error, got: %q", cerr)
+}
+
+@(test)
+test_phase2b_codex_catalog_decoupled_from_atlas_learning :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "p2b-codex-catalog")
+	defer ir_env_end(&env)
+
+	prev_learns := state.settings.atlas_learns
+	state.settings.atlas_learns = false
+	defer { state.settings.atlas_learns = prev_learns }
+
+	skill_dir := fmt.tprintf("%s/skills/codex-helper", env.notes)
+	os.make_directory_all(skill_dir)
+	md := "---\nname: codex-helper\ndescription: Helps Codex run tests\nversion: 1\ncreated_by: user\nstatus: active\nscope_harnesses: codex\n---\n\n# Codex helper\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", skill_dir), transmute([]u8)md)
+	_, _ = skills_sync_harnesses()
+
+	ctl := Caller{kind = .UI}
+	testing.expect(t, memory_loaded_has_codex_skills(ctl, "codex"), "codex skills catalog must be available even with atlas_learns=false")
+	testing.expect(t, memory_loaded_has_context(ctl, "codex"), "memory_loaded_has_context must be true for codex when active codex skills exist")
+	testing.expect(t, !memory_loaded_has_codex_skills(ctl, "claude"), "claude must not report codex skills catalog")
+
+	res, _ := memory_loaded_apply(Memory_Loaded{harness = "codex"}, ctl)
+	obj := p2b_parse_data(t, res)
+	testing.expect(t, !p2b_bool(obj, "enabled"), "enabled stays false when atlas_learns=false")
+	testing.expect(t, p2b_bool(obj, "skills_catalog_available"), "skills_catalog_available must be true")
+	cat := p2b_str(obj, "skills_catalog")
+	testing.expect(t, strings.contains(cat, "<deckhand_skills>"), cat)
+	testing.expect(t, strings.contains(cat, "codex-helper"), cat)
+}
+
+@(test)
+test_phase2b_review_extract_all_exported_layouts :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dst := make([dynamic]string, 0, 8, context.temp_allocator)
+	sample := strings.join({
+		"/data/harness-skills/pi/global-pi/SKILL.md",
+		"/data/harness-skills/codex/global-codex/SKILL.md",
+		"/data/harness-skills/pi-projects/0123456789abcdef/proj-pi/SKILL.md",
+		"/data/harness-skills/claude-plugin/skills/global-claude/SKILL.md",
+		"/data/harness-skills/claude-projects/fedcba9876543210/skills/proj-claude/SKILL.md",
+	}, "\n", context.temp_allocator)
+	review_extract_skill_read_path(sample, &dst, context.temp_allocator)
+
+	has_slug :: proc(list: []string, want: string) -> bool {
+		for s in list do if s == want do return true
+		return false
+	}
+	testing.expect(t, has_slug(dst[:], "global-pi"), "missing global-pi")
+	testing.expect(t, has_slug(dst[:], "global-codex"), "missing global-codex")
+	testing.expect(t, has_slug(dst[:], "proj-pi"), "missing proj-pi")
+	testing.expect(t, has_slug(dst[:], "global-claude"), "missing global-claude")
+	testing.expect(t, has_slug(dst[:], "proj-claude"), "missing proj-claude")
+}
+
+@(test)
+test_phase2b_inventory_scope_trust_and_multi_file_adopt_restore :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "p2b-adopt-flow")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/fake-home", env.root)
+	os.make_directory_all(fake_home)
+	prev_home := customization_home_override
+	customization_home_override = fake_home
+	defer { customization_home_override = prev_home }
+
+	// Seed native multi-file skill in ~/.agents/skills/my-tool with native frontmatter + templates/ + executable bin/run.sh.
+	native_dir := fmt.tprintf("%s/.agents/skills/my-tool", fake_home)
+	os.make_directory_all(fmt.tprintf("%s/templates", native_dir))
+	os.make_directory_all(fmt.tprintf("%s/bin", native_dir))
+	native_md := "---\nname: my-tool\ndescription: >-\n  Multi-file helper\n  for deploys\ndisable-model-invocation: true\nallowed-tools: Bash, Read\n---\n\n# My Tool\nUse bin/run.sh\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", native_dir), transmute([]u8)native_md)
+	_ = os.write_entire_file(fmt.tprintf("%s/templates/out.txt", native_dir), transmute([]u8)string("hello template\n"))
+	bin_src := fmt.tprintf("%s/bin/run.sh", native_dir)
+	_ = os.write_entire_file(bin_src, transmute([]u8)string("#!/bin/sh\necho hi\n"))
+	_ = posix.chmod(strings.clone_to_cstring(bin_src, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+
+	// Seed read-only agy skill in ~/.gemini/antigravity/skills/agy-skill.
+	agy_dir := fmt.tprintf("%s/.gemini/antigravity/skills/agy-skill", fake_home)
+	os.make_directory_all(agy_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", agy_dir), transmute([]u8)string("---\nname: agy-skill\ndescription: Agy read-only\n---\nBody\n"))
+
+	// Seed a Deckhand skill with the same slug "my-tool" to verify shadow detection (pi_native_wins: true).
+	dh_existing := fmt.tprintf("%s/skills/shadowed-one", env.notes)
+	os.make_directory_all(dh_existing)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dh_existing), transmute([]u8)string("---\nname: shadowed-one\ndescription: Existing DH skill\nversion: 1\ncreated_by: user\nstatus: active\ndisable-model-invocation: true\n---\nBody\n"))
+	pi_shadow := fmt.tprintf("%s/.pi/agent/skills/shadowed-one", fake_home)
+	os.make_directory_all(pi_shadow)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", pi_shadow), transmute([]u8)string("---\nname: shadowed-one\ndescription: Native pi shadow\n---\nBody\n"))
+
+	ui := Caller{kind = .UI}
+
+	// 1. Skills_Inventory discovers native skills + reports pi_native_wins shadowing.
+	inv_res, _ := skills_inventory_apply(Skills_Inventory{}, ui)
+	inv_obj := p2b_parse_data(t, inv_res)
+	dh_arr := inv_obj["deckhand_skills"].(json.Array)
+	nat_arr := inv_obj["native_skills"].(json.Array)
+	testing.expect_value(t, len(dh_arr), 1)
+	testing.expect(t, len(nat_arr) >= 3, "should discover my-tool, agy-skill, and shadowed-one")
+
+	dh0 := dh_arr[0].(json.Object)
+	sh_arr := dh0["shadowed_by"].(json.Array)
+	testing.expect_value(t, len(sh_arr), 1)
+	testing.expect(t, p2b_bool(sh_arr[0].(json.Object), "pi_native_wins"), "pi native skill must report pi_native_wins=true")
+
+	// Verify my-tool reports file_count == 2 and agy-skill reports can_archive == false.
+	found_my_tool := false
+	found_agy := false
+	for nv in nat_arr {
+		no := nv.(json.Object)
+		if p2b_str(no, "name") == "my-tool" {
+			found_my_tool = true
+			testing.expect_value(t, p2b_int(no, "file_count"), 2)
+			testing.expect(t, p2b_bool(no, "can_archive"), "non-symlink ~/.agents skill should be archivable")
+		}
+		if p2b_str(no, "name") == "agy-skill" {
+			found_agy = true
+			testing.expect(t, !p2b_bool(no, "can_archive"), "agy skill must have can_archive=false")
+		}
+	}
+	testing.expect(t, found_my_tool, "my-tool not discovered")
+	testing.expect(t, found_agy, "agy-skill not discovered")
+
+	// 2. Skill_Set_Scope: CAS mismatch fails, valid update preserves extra_frontmatter & re-syncs.
+	bad_ver, _ := skill_set_scope_apply(Skill_Set_Scope{
+		name             = "shadowed-one",
+		harnesses        = "claude,codex",
+		expected_version = 99,
+	}, ui)
+	testing.expect(t, !bad_ver.ok, "CAS mismatch must fail")
+
+	ok_sc, _ := skill_set_scope_apply(Skill_Set_Scope{
+		name                = "shadowed-one",
+		harnesses           = "claude,codex",
+		allow_atlas_patches = true,
+		expected_version    = 1,
+	}, ui)
+	sc_obj := p2b_parse_data(t, ok_sc)
+	testing.expect_value(t, p2b_int(sc_obj, "version"), 2)
+	testing.expect(t, p2b_bool(sc_obj, "allow_atlas_patches"), "allow_atlas_patches should be true")
+
+	saved_md, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/SKILL.md", dh_existing), context.temp_allocator)
+	testing.expect(t, strings.contains(saved_md, "disable-model-invocation: true"), "extra_frontmatter must be preserved losslessly")
+
+	// 3. Skill_Adopt dry-run + execute with multi-file copy, executable bit preservation, auto-trust, and archive_source=true.
+	dry_res, _ := skill_adopt_apply(Skill_Adopt{
+		source_path    = fmt.tprintf("%s/SKILL.md", native_dir), // test SKILL.md path normalization!
+		archive_source = true,
+	}, ui)
+	dry_obj := p2b_parse_data(t, dry_res)
+	testing.expect(t, p2b_bool(dry_obj, "dry_run"), "expected dry_run=true")
+	testing.expect_value(t, p2b_str(dry_obj, "slug"), "my-tool")
+	testing.expect_value(t, p2b_int(dry_obj, "file_count"), 2)
+	digest := p2b_str(dry_obj, "digest")
+	testing.expect(t, digest != "", "expected non-empty digest")
+
+	exec_res, _ := skill_adopt_apply(Skill_Adopt{
+		source_path     = native_dir,
+		harnesses       = "pi,claude",
+		archive_source  = true,
+		expected_digest = digest,
+	}, ui)
+	exec_obj := p2b_parse_data(t, exec_res)
+	testing.expect(t, !p2b_bool(exec_obj, "dry_run"), "expected dry_run=false")
+	testing.expect(t, p2b_bool(exec_obj, "assets_trusted"), "expected assets_trusted=true")
+	testing.expect(t, p2b_bool(exec_obj, "archived"), "expected archived=true")
+	adopt_id := p2b_str(exec_obj, "adopt_id")
+	testing.expect(t, adopt_id != "", "expected adopt_id")
+	testing.expect(t, !os.exists(native_dir), "native skill dir should be moved aside when archive_source=true")
+
+	// Verify Deckhand copy preserved extra_frontmatter + 0700 on bin/run.sh + 0600 on templates/out.txt.
+	adopted_dir := fmt.tprintf("%s/skills/my-tool", env.notes)
+	adopted_md, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/SKILL.md", adopted_dir), context.temp_allocator)
+	testing.expect(t, strings.contains(adopted_md, "disable-model-invocation: true"), "adopted skill must preserve extra_frontmatter")
+	ameta, _, afm_ok, _ := skill_parse_frontmatter(adopted_md, context.temp_allocator)
+	testing.expect(t, afm_ok, "adopted SKILL.md frontmatter must parse cleanly")
+	testing.expect(t, !ameta.allow_atlas_patches, "adopted skill must default allow_atlas_patches=false")
+
+	st_bin: posix.stat_t
+	testing.expect_value(t, posix.lstat(strings.clone_to_cstring(fmt.tprintf("%s/bin/run.sh", adopted_dir), context.temp_allocator), &st_bin), posix.result.OK)
+	testing.expect(t, .IXUSR in st_bin.st_mode, "executable script must preserve 0700")
+
+	st_tpl: posix.stat_t
+	testing.expect_value(t, posix.lstat(strings.clone_to_cstring(fmt.tprintf("%s/templates/out.txt", adopted_dir), context.temp_allocator), &st_tpl), posix.result.OK)
+	testing.expect(t, !(.IXUSR in st_tpl.st_mode), "data file must remain 0600")
+
+	// Verify immediate export to harness-skills/pi and harness-skills/claude-plugin/skills!
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/my-tool/bin/run.sh", exp_root)), "trusted bin/run.sh should export immediately to pi")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/claude-plugin/skills/my-tool/templates/out.txt", exp_root)), "trusted template should export immediately to claude-plugin")
+
+	// 4. Skill_Trust_Assets after user edits a sibling script on disk.
+	_ = os.write_entire_file(fmt.tprintf("%s/templates/out.txt", adopted_dir), transmute([]u8)string("updated template\n"))
+	trust_res, _ := skill_trust_assets_apply(Skill_Trust_Assets{name = "my-tool"}, ui)
+	trust_obj := p2b_parse_data(t, trust_res)
+	testing.expect_value(t, p2b_int(trust_obj, "file_count"), 2)
+	exp_tpl, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/pi/my-tool/templates/out.txt", exp_root), context.temp_allocator)
+	testing.expect_value(t, exp_tpl, "updated template\n")
+
+	// 5. Adoption_Restore with remove_deckhand_copy=true restores entire multi-file dir AND cleans harness-skills!
+	rest_res, _ := adoption_restore_apply(Adoption_Restore{
+		id                   = adopt_id,
+		remove_deckhand_copy = true,
+	}, ui)
+	rest_obj := p2b_parse_data(t, rest_res)
+	testing.expect(t, p2b_bool(rest_obj, "restored"), "expected restored=true")
+	testing.expect(t, p2b_bool(rest_obj, "removed_deckhand_copy"), "expected removed_deckhand_copy=true")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/bin/run.sh", native_dir)), "multi-file native skill dir must be restored")
+	testing.expect(t, !os.exists(adopted_dir), "Deckhand skill copy should be removed")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/my-tool", exp_root)), "harness-skills/pi/my-tool should be cleaned up on restore")
+
+	// 6. Refusal checks: archiving agy skill is refused.
+	agy_dry, _ := skill_adopt_apply(Skill_Adopt{source_path = agy_dir}, ui)
+	agy_d := p2b_str(p2b_parse_data(t, agy_dry), "digest")
+	agy_arch, _ := skill_adopt_apply(Skill_Adopt{
+		source_path     = agy_dir,
+		archive_source  = true,
+		expected_digest = agy_d,
+	}, ui)
+	testing.expect(t, !agy_arch.ok, "archiving agy skill must be refused")
+}
+
+@(test)
+test_phase2b_review_inventory_budget_and_allow_atlas_patches :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "p2b-review-budget")
+	defer ir_env_end(&env)
+
+	// Create 25 user skills alphabetically before "zzz-agent-skill" so a shared budget would crowd it out.
+	for i in 0 ..< 25 {
+		slug := fmt.tprintf("aaa-user-skill-%02d", i)
+		sdir := fmt.tprintf("%s/skills/%s", env.notes, slug)
+		os.make_directory_all(sdir)
+		md := fmt.tprintf("---\nname: %s\ndescription: User adopted skill number %02d with a reasonably long description for budget testing\nversion: 1\ncreated_by: user\nstatus: active\nallow_atlas_patches: false\n---\n\n1. Do step.\n\n## Error Recovery\n- Fix it.\n", slug, i)
+		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", sdir), transmute([]u8)md)
+	}
+	agent_dir := fmt.tprintf("%s/skills/zzz-agent-skill", env.notes)
+	os.make_directory_all(agent_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", agent_dir), transmute([]u8)string("---\nname: zzz-agent-skill\ndescription: Atlas learned skill that must never be crowded out\nversion: 1\ncreated_by: agent\nstatus: active\n---\n\n1. Step.\n\n## Error Recovery\n- Recover.\n"))
+
+	inv := review_build_inventory(context.temp_allocator)
+	testing.expect(t, strings.contains(inv, "zzz-agent-skill"), "25 user skills must NEVER crowd Atlas-learned skill out of REVIEW_INVENTORY")
+	testing.expect(t, strings.contains(inv, "## User Skills"), "user skills should appear in their own bounded section")
+
+	// Verify skill_patches skips skills with allow_atlas_patches: false.
+	recs, _ := skills_list_records(context.temp_allocator)
+	user_hash := ""
+	for rec in recs {
+		if rec.meta.name == "aaa-user-skill-00" {
+			user_hash = rec.body_hash[:12]
+			break
+		}
+	}
+	testing.expect(t, user_hash != "", "expected user skill hash")
+
+	prev_learns := state.settings.atlas_learns
+	state.settings.atlas_learns = true
+	defer { state.settings.atlas_learns = prev_learns }
+
+	run_dir := fmt.tprintf("%s/review-run-p2b", env.root)
+	os.make_directory_all(run_dir)
+	raw_payload := fmt.tprintf(
+		`{{"lessons":[],"skills":[],"skill_patches":[{{"name":"aaa-user-skill-00","op":"append_step","text":"2. Extra step.","base_version":1,"base_hash_prefix":%q,"why":"test"}}]}}`,
+		user_hash,
+	)
+	run := Review_Async_Run{
+		run_dir         = run_dir,
+		meta_path       = fmt.tprintf("%s/meta.json", run_dir),
+		applied_path    = fmt.tprintf("%s/applied.json", run_dir),
+		stdout_raw      = raw_payload,
+		surfaced_skills = []string{"aaa-user-skill-00"},
+	}
+	review_apply_run_proposals(&run)
+	applied_json, _, _ := memory_read_text_nofollow(run.applied_path, context.temp_allocator)
+	testing.expect(t, strings.contains(applied_json, "does not allow automatic Atlas patches"), applied_json)
+}
+
+@(test)
+test_phase2b_watcher_integration :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "p2b-watchers")
+	defer ir_env_end(&env)
+
+	idir := fmt.tprintf("%s/instructions", env.notes)
+	os.make_directory_all(idir)
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	os.make_directory_all(fmt.tprintf("%s/pi", exp_root))
+	os.make_directory_all(fmt.tprintf("%s/claude-plugin/skills", exp_root))
+	os.make_directory_all(fmt.tprintf("%s/codex", exp_root))
+
+	proj_cwd := fmt.tprintf("%s/proj", env.root)
+	os.make_directory_all(proj_cwd)
+
+	// 1. reload_build (pi) watches ONLY pi-relevant instruction files (not CLAUDE.md/codex.md) and harness-skills/pi.
+	reload_build([]string{proj_cwd})
+	defer reload_build({})
+	real_pi := fs_real(fmt.tprintf("%s/pi", exp_root))
+	if real_pi == "" do real_pi = fmt.tprintf("%s/pi", exp_root)
+
+	found_pi_skills := false
+	for d in reload_watch_dirs() {
+		if d == real_pi do found_pi_skills = true
+	}
+	testing.expect(t, found_pi_skills, "reload_build must watch <data_dir>/harness-skills/pi")
+
+	// 2. claude_reload_build (Claude & Codex) watches ONLY harness-relevant instruction files & harness-skills.
+	claude_reload_build([]string{proj_cwd}, .Claude)
+	defer claude_reload_build({}, .Claude)
+	cl_srcs := claude_reload_sources_for_test(.Claude)
+	_, found_cl_agents := cl_srcs[fmt.tprintf("%s/AGENTS.md", idir)]
+	_, found_cl_md := cl_srcs[fmt.tprintf("%s/CLAUDE.md", idir)]
+	_, found_cl_ov := cl_srcs[fmt.tprintf("%s/overrides.json", idir)]
+	_, found_cl_pi_md := cl_srcs[fmt.tprintf("%s/pi.md", idir)]
+	_, found_cl_skills := cl_srcs[fmt.tprintf("%s/claude-plugin/skills/", exp_root)]
+	testing.expect(t, found_cl_agents && found_cl_md && found_cl_ov, "claude_reload_build(.Claude) must watch AGENTS.md, CLAUDE.md, overrides.json")
+	testing.expect(t, !found_cl_pi_md, "claude_reload_build(.Claude) must NOT watch pi.md")
+	testing.expect(t, found_cl_skills, "claude_reload_build(.Claude) must watch harness-skills/claude-plugin/skills")
+
+	claude_reload_build([]string{proj_cwd}, .Codex)
+	defer claude_reload_build({}, .Codex)
+	cx_srcs := claude_reload_sources_for_test(.Codex)
+	_, found_cx_agents := cx_srcs[fmt.tprintf("%s/AGENTS.md", idir)]
+	_, found_cx_md := cx_srcs[fmt.tprintf("%s/codex.md", idir)]
+	_, found_cx_ov := cx_srcs[fmt.tprintf("%s/overrides.json", idir)]
+	_, found_cx_cl_md := cx_srcs[fmt.tprintf("%s/CLAUDE.md", idir)]
+	_, found_cx_skills := cx_srcs[fmt.tprintf("%s/codex/", exp_root)]
+	testing.expect(t, found_cx_agents && found_cx_md && found_cx_ov, "claude_reload_build(.Codex) must watch AGENTS.md, codex.md, overrides.json")
+	testing.expect(t, !found_cx_cl_md, "claude_reload_build(.Codex) must NOT watch CLAUDE.md")
+	testing.expect(t, found_cx_skills, "claude_reload_build(.Codex) must watch harness-skills/codex")
+}
+
+@(test)
+test_phase2b_review_findings_regressions :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "p2b-regressions")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/fake-home", env.root)
+	os.make_directory_all(fake_home)
+	prev_home := customization_home_override
+	customization_home_override = fake_home
+	defer { customization_home_override = prev_home }
+
+	ui := Caller{kind = .UI}
+
+	// 1. skill_adopt refuses overwriting an existing Deckhand slug (while dry-run reports conflict=true).
+	existing_dir := fmt.tprintf("%s/skills/dup-slug", env.notes)
+	os.make_directory_all(existing_dir)
+	existing_md := "---\nname: dup-slug\ndescription: Pre-existing locked skill\nversion: 3\ncreated_by: user\nstatus: active\nlocked: true\n---\nOriginal body\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", existing_dir), transmute([]u8)existing_md)
+
+	nat_dup := fmt.tprintf("%s/.agents/skills/dup-slug", fake_home)
+	os.make_directory_all(nat_dup)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", nat_dup), transmute([]u8)string("---\nname: dup-slug\ndescription: Native version\n---\nNew body\n"))
+
+	dry_dup, _ := skill_adopt_apply(Skill_Adopt{source_path = nat_dup}, ui)
+	dry_dup_obj := p2b_parse_data(t, dry_dup)
+	testing.expect(t, p2b_bool(dry_dup_obj, "conflict"), "dry-run must report conflict=true")
+	exec_dup, _ := skill_adopt_apply(Skill_Adopt{source_path = nat_dup, expected_digest = p2b_str(dry_dup_obj, "digest")}, ui)
+	testing.expect(t, !exec_dup.ok, "skill_adopt execute must refuse existing Deckhand slug")
+	still_md, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/SKILL.md", existing_dir), context.temp_allocator)
+	testing.expect_value(t, still_md, existing_md)
+
+	// 2. skill_set_scope refuses partial update on invalid scope & rejects relative/root/flow project paths.
+	inv_dir := fmt.tprintf("%s/skills/invalid-scope-skill", env.notes)
+	os.make_directory_all(inv_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", inv_dir), transmute([]u8)string("---\nname: invalid-scope-skill\ndescription: Bad scope\nversion: 1\ncreated_by: user\nstatus: active\nscope_projects: not-an-abs-path\n---\nBody\n"))
+	skills_snapshot_reset_for_test()
+
+	part_res, _ := skill_set_scope_apply(Skill_Set_Scope{name = "invalid-scope-skill", harnesses = "pi", expected_version = 1}, ui)
+	testing.expect(t, !part_res.ok, "partial update on invalid scope must be refused")
+
+	for bad_proj in ([]string{"my-repo", "/", "[/repo]"}) {
+		bad_p, _ := skill_set_scope_apply(Skill_Set_Scope{name = "dup-slug", projects = bad_proj, expected_version = 3}, ui)
+		testing.expectf(t, !bad_p.ok, "bad project scope %q must be refused", bad_proj)
+	}
+
+	// 3. Skills_Inventory{project_id} with scope_harnesses set returns matches_project = true;
+	//    ~/.agents/skills shadowing a Codex-only skill reports harness="codex", pi_native_wins=false;
+	//    archived/draft skills emit zero shadows.
+	proj_dir := fmt.tprintf("%s/my-proj", env.root)
+	os.make_directory_all(proj_dir)
+	prev_projs := state.projects
+	test_proj := Project{id = 9991, cwd = proj_dir}
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, test_proj)
+	defer { state.projects = prev_projs }
+
+	cx_only_dir := fmt.tprintf("%s/skills/agents-shared", env.notes)
+	os.make_directory_all(cx_only_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", cx_only_dir), transmute([]u8)fmt.tprintf("---\nname: agents-shared\ndescription: Codex only\nversion: 1\ncreated_by: user\nstatus: active\nscope_harnesses: codex\nscope_projects: %s\n---\nBody\n", proj_dir))
+
+	draft_dir := fmt.tprintf("%s/skills/draft-shadow", env.notes)
+	os.make_directory_all(draft_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", draft_dir), transmute([]u8)string("---\nname: draft-shadow\ndescription: Draft skill\nversion: 1\ncreated_by: agent\nstatus: draft\n---\nBody\n"))
+
+	for nm in ([]string{"agents-shared", "draft-shadow"}) {
+		nd := fmt.tprintf("%s/.agents/skills/%s", fake_home, nm)
+		os.make_directory_all(nd)
+		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", nd), transmute([]u8)fmt.tprintf("---\nname: %s\ndescription: Native\n---\nBody\n", nm))
+	}
+	skills_snapshot_reset_for_test()
+
+	inv_r, _ := skills_inventory_apply(Skills_Inventory{project_id = 9991}, ui)
+	inv_o := p2b_parse_data(t, inv_r)
+	for dv in inv_o["deckhand_skills"].(json.Array) {
+		do_obj := dv.(json.Object)
+		nm := p2b_str(do_obj, "name")
+		if nm == "agents-shared" {
+			testing.expect(t, p2b_bool(do_obj, "matches_project"), "matches_project must be true even when scope_harnesses is set")
+			shs := do_obj["shadowed_by"].(json.Array)
+			testing.expect_value(t, len(shs), 1)
+			sh0 := shs[0].(json.Object)
+			testing.expect_value(t, p2b_str(sh0, "harness"), "codex")
+			testing.expect(t, !p2b_bool(sh0, "pi_native_wins"), "codex-only skill must report pi_native_wins=false")
+		}
+		if nm == "draft-shadow" {
+			shs := do_obj["shadowed_by"].(json.Array)
+			testing.expect_value(t, len(shs), 0)
+		}
+	}
+
+	// 4. skill_patch_approve refuses when allow_atlas_patches is false.
+	no_patch_dir := fmt.tprintf("%s/skills/no-patch-skill", env.notes)
+	os.make_directory_all(no_patch_dir)
+	np_body := "1. Step one.\n\n## Error Recovery\n- Recover.\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", no_patch_dir), transmute([]u8)fmt.tprintf("---\nname: no-patch-skill\ndescription: User skill\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n%s", np_body))
+	skills_snapshot_reset_for_test()
+
+	pa_res := skill_patch_approve("no-patch-skill", "append_step", "Step two.", skill_body_sha256(np_body, context.temp_allocator), "test")
+	testing.expect(t, !pa_res.ok, "skill_patch_approve must refuse when allow_atlas_patches is false")
+	testing.expect(t, strings.contains(pa_res.error, "does not allow automatic Atlas patches"), pa_res.error)
+
+	// 5. skill_export_dir_atomic skips rewrite (preserving inode & mtime) when content is unchanged.
+	_, _ = skills_sync_harnesses()
+	exp_md := fmt.tprintf("%s/pi/no-patch-skill/SKILL.md", skills_harness_export_root(context.temp_allocator))
+	st1: posix.stat_t
+	testing.expect_value(t, posix.lstat(strings.clone_to_cstring(exp_md, context.temp_allocator), &st1), posix.result.OK)
+	_, _ = skills_sync_harnesses()
+	st2: posix.stat_t
+	testing.expect_value(t, posix.lstat(strings.clone_to_cstring(exp_md, context.temp_allocator), &st2), posix.result.OK)
+	testing.expect_value(t, st1.st_ino, st2.st_ino)
+	testing.expect_value(t, st1.st_mtim.tv_sec, st2.st_mtim.tv_sec)
+	testing.expect_value(t, st1.st_mtim.tv_nsec, st2.st_mtim.tv_nsec)
+}

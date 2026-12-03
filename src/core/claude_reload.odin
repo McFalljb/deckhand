@@ -51,7 +51,18 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:time"
+
+// Set atomically when skills_sync_harnesses_locked creates/updates harness-skills/ so
+// cold-start Codex watchers pick up newly created harness-skills/codex/ on the next poll.
+@(private = "package")
+codex_skills_watcher_dirty: bool
+
+@(private = "package")
+claude_reload_mark_skills_dirty :: proc() {
+	sync.atomic_store(&codex_skills_watcher_dirty, true)
+}
 
 CLAUDE_RELOAD_FOLDER_MAX :: 256 // entries a watched folder's digest looks at
 CLAUDE_FIND_EVERY :: 10 * time.Second // claude looked for again (PATH may change)
@@ -1021,7 +1032,8 @@ claude_reload_poll :: proc(h: Harness) {
 	now := time.tick_now()
 	cwds := cwds_now(h)
 	key := strings.concatenate({strings.join(cwds, "\x00", context.temp_allocator), "\x01", strings.join(accounts_now(h), "\x00", context.temp_allocator)}, context.temp_allocator)
-	if key != w.key {
+	dirty := h == .Codex && sync.atomic_exchange(&codex_skills_watcher_dirty, false)
+	if key != w.key || dirty {
 		delete(w.key)
 		w.key = strings.clone(key)
 		claude_reload_build(cwds, h)
@@ -1102,6 +1114,22 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 			for f in PLUGIN_FILES do add(w, fmt.tprintf("%s/%s", plugin, f), "", .File, ids)
 			add(w, fmt.tprintf("%s/agents", plugin), "", .Folder, ids)
 		}
+		// Deckhand unified instructions (Claude-relevant files only; cold-start safe) & exported Claude skill plugin dirs.
+		if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
+			add(w, fmt.tprintf("%s/AGENTS.md", idir), "", .File, ids)
+			add(w, fmt.tprintf("%s/CLAUDE.md", idir), "", .File, ids)
+			add(w, fmt.tprintf("%s/overrides.json", idir), "", .File, ids)
+		}
+		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
+			add(w, fmt.tprintf("%s/claude-plugin/skills", exp_root), "", .Folder, ids)
+			for c in cwds {
+				if canon := skills_canonical_cwd(c, context.temp_allocator); canon != "" {
+					if h := skill_project_hash(canon, context.temp_allocator); h != "" {
+						add(w, fmt.tprintf("%s/claude-projects/%s/skills", exp_root, h), c, .Folder, ids)
+					}
+				}
+			}
+		}
 		for c in cwds {
 			// instructions: the cwd (watched for being made) and every folder above it
 			d, _ := filepath.clean(c, context.temp_allocator)
@@ -1148,6 +1176,16 @@ codex_sources :: proc(w: ^Watcher, cwds: []string) {
 		for d in CODEX_POLLED_FOLDERS do add(w, fmt.tprintf("%s/%s", home, d), sc, .Folder, ids)
 	}
 	for c in cwds do for d in codex_project_dirs(c) do for name in CODEX_PROJECT_FILES do add(w, fmt.tprintf("%s/%s", d == "/" ? "" : d, name), d, .File, ids)
+	// Deckhand unified instructions (Codex-relevant files only; cold-start safe) & exported Codex skills.
+	if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
+		add(w, fmt.tprintf("%s/AGENTS.md", idir), "", .File, ids)
+		add(w, fmt.tprintf("%s/codex.md", idir), "", .File, ids)
+		add(w, fmt.tprintf("%s/overrides.json", idir), "", .File, ids)
+	}
+	if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
+		cx_skills := fmt.tprintf("%s/codex", exp_root)
+		if path_kind(cx_skills) == .Dir do add(w, cx_skills, "", .Folder, ids)
+	}
 }
 
 // The folders whose AGENTS.md (AGENTS.override.md) a Codex at cwd reads: the cwd and each folder

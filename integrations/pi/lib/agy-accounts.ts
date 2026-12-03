@@ -673,6 +673,8 @@ export function prepareProfile(root: string, a: Account, home = os.homedir()): P
 		fs.chmodSync(d, 0o700);
 	}
 	writeSettings(p, a);
+	// Preserves <profile>/config/plugins/deckhand-skills (if linked by Deckhand core) since
+	// linkUserConfig only manages USER_CONFIG paths.
 	linkUserConfig(p.geminiHome, path.join(home, ".gemini"));
 	return p;
 }
@@ -757,6 +759,7 @@ export function agyEnvFor(a: Account, p: Profile, apiKey: string | undefined, ba
 		...(key && a.method === "agent-platform" ? { GOOGLE_API_KEY: key } : {}),
 		...(a.method === "oauth-personal" && !a.keyring ? { SSH_CONNECTION: base.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" } : {}),
 		...(a.keyring ? {} : { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" }),
+		DECKHAND_AGY_ACP: "1",
 		AGY_CLI_DISABLE_AUTO_UPDATE: "true",
 		PYTHONUNBUFFERED: "1",
 		ELECTRON_RUN_AS_NODE: "1",

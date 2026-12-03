@@ -35,6 +35,8 @@
 //   /compact without cutting pi's transcript. pi's branch summaries still use a local note.
 // - Replays (options.disableContinuation: pi's cache warming, which needs a model promptCache this
 //   provider never sets) are refused.
+import fs from "node:fs";
+import path from "node:path";
 import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger } from "./agy-ledger.ts";
@@ -526,6 +528,8 @@ export interface AntigravityOptions {
 	compactionThreshold?: (modelId: string, contextWindow: number) => number | undefined;
 	/** Where the record of agy's sessions lives (lib/agy-ledger.ts; the account profile's). Without it, no session is ever resumed from a transcript. */
 	ledgerDir?: string;
+	/** The account profile's geminiHome folder (where `config/plugins/deckhand-skills/skills` lives). */
+	profileDir?: string;
 	/**
 	 * How agy's requests are judged during a turn (lib/agy-approvals.ts), read for each request: the
 	 * tab's UI, its folder, read-only, the account's approvals mode. Default: no UI, the session's
@@ -1041,6 +1045,27 @@ export function createAntigravity(o: AntigravityOptions) {
 		return stream;
 	}
 
+	function readNativePluginSkills(): ReadonlySet<string> | undefined {
+		const profileDir = o.profileDir
+			?? (o.ledgerDir && path.basename(o.ledgerDir) === "deckhand-sessions"
+				? path.dirname(path.dirname(o.ledgerDir))
+				: undefined);
+		if (!profileDir) return undefined;
+		const skillsDir = path.join(profileDir, "config", "plugins", "deckhand-skills", "skills");
+		try {
+			const entries = fs.readdirSync(skillsDir);
+			const names = new Set<string>();
+			for (const entry of entries) {
+				if (!entry || entry.startsWith(".")) continue;
+				const md = path.join(skillsDir, entry, "SKILL.md");
+				if (fs.existsSync(md)) names.add(entry);
+			}
+			return names.size > 0 ? names : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
 	async function run(model: any, context: any, options: any, answer: Answer) {
 		const messages: any[] = Array.isArray(context?.messages) ? context.messages : [];
 		const signal: AbortSignal | undefined = options.signal;
@@ -1054,9 +1079,10 @@ export function createAntigravity(o: AntigravityOptions) {
 		let st = sessions.get(key);
 		if (!st) sessions.set(key, (st = { produced: [], busy: false, toolCallSeq: 0 }));
 
+		const nativePluginSkills = readNativePluginSkills();
 		const { bridgedTools, activeNames, deferredNames, droppedDeferred } = collectBridgedTools(context);
-		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools);
-		const piSystemSections = extractPiSystemPromptSections(context) ?? "";
+		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools, nativePluginSkills);
+		const piSystemSections = extractPiSystemPromptSections(context, nativePluginSkills) ?? "";
 		st.activeTools = activeNames;
 		st.deferredTools = deferredNames;
 		const warnDeferredCap =

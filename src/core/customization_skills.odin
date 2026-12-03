@@ -301,10 +301,10 @@ customization_discover_native_skills_raw :: proc(allocator := context.temp_alloc
 		}
 	}
 
-	// 4. agy (read-only discovery ONLY): ~/.gemini/antigravity/skills/<slug>/SKILL.md
+	// 4. agy: ~/.gemini/antigravity/skills/<slug>/SKILL.md
 	// NEVER reads <data_dir>/antigravity/profiles/!
 	if home != "" {
-		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", true, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
 	}
 
 	return raw
@@ -439,10 +439,10 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		if rec.meta.status == "active" && !rec.meta.scope.invalid {
 			for ns in raw_natives {
 				if ns.name != rec.meta.name do continue
-				if ns.harness == "agy" do continue
 				overlaps_pi := (ns.harness == "pi") && skill_scope_matches_harness(rec.meta.scope, "pi")
 				overlaps_claude := (ns.harness == "claude") && skill_scope_matches_harness(rec.meta.scope, "claude")
 				overlaps_codex := (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
+				overlaps_agy := (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy")
 				if ns.also_codex {
 					if overlaps_pi {
 						if scount > 0 do strings.write_byte(&b, ',')
@@ -458,9 +458,16 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 						strings.write_string(&b, `,"pi_native_wins":false}`)
 						scount += 1
 					}
+					if overlaps_agy {
+						if scount > 0 do strings.write_byte(&b, ',')
+						strings.write_string(&b, `{"harness":"agy","account":`); json_quote(&b, ns.account)
+						strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
+						strings.write_string(&b, `,"pi_native_wins":false}`)
+						scount += 1
+					}
 					continue
 				}
-				if !overlaps_pi && !overlaps_claude && !overlaps_codex do continue
+				if !overlaps_pi && !overlaps_claude && !overlaps_codex && !overlaps_agy do continue
 				if scount > 0 do strings.write_byte(&b, ',')
 				strings.write_string(&b, `{"harness":`); json_quote(&b, ns.harness)
 				strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
@@ -807,9 +814,7 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 
 	natives := customization_discover_native_skills(context.temp_allocator)
 	harness_lbl, account_lbl := skill_classify_native_source(src_dir, natives[:])
-	low_src := strings.to_lower(src_dir, context.temp_allocator)
-	is_agy_src := harness_lbl == "agy" || strings.contains(low_src, "/.gemini/")
-	can_archive := !any_sym && !is_agy_src
+	can_archive := !any_sym
 
 	sdir_raw := skills_store_dir(context.temp_allocator)
 	if sdir_raw == "" do return fail("skills directory is not configured"), false
@@ -854,9 +859,6 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 	if c.archive_source {
 		if any_sym {
 			return fail("cannot archive skill inside a symlinked path; copy-only adoption is allowed"), false
-		}
-		if is_agy_src {
-			return fail("cannot archive standalone agy skills; copy-only adoption is allowed"), false
 		}
 		_, ex2, reg2, err2 := customization_read_native_bounded(skill_md_path, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = true, allocator = context.temp_allocator)
 		if err2 != "" || !ex2 || !reg2 {
@@ -1270,9 +1272,7 @@ skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, 
 			continue
 		}
 
-		low_src := strings.to_lower(ns.source_path, context.temp_allocator)
-		is_agy_src := ns.harness == "agy" || strings.contains(low_src, "/.gemini/")
-		can_arch := !any_sym && !is_agy_src
+		can_arch := !any_sym
 
 		selected_by_slug[slug] = len(selected)
 		append(&selected, Bulk_Adopt_Plan_Item{

@@ -2166,8 +2166,13 @@ memory_loaded_has_instructions :: proc(caller: Caller, harness := "") -> bool {
 @(private = "package")
 memory_loaded_has_codex_skills :: proc(caller: Caller, harness := "") -> bool {
 	caller_scope := scope_resolve_caller(caller, 0, harness, "")
-	if caller_scope.harness != "codex" do return false
-	return skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator) != ""
+	if caller_scope.harness == "codex" {
+		return skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator) != ""
+	}
+	if caller_scope.harness == "agy" {
+		return skills_agy_project_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator) != ""
+	}
+	return false
 }
 
 @(private = "package")
@@ -2289,9 +2294,14 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 	inst_raw, inst_ctx, inst_trunc := rule_load_managed_instructions(caller_scope.harness)
 	inst_avail := inst_ctx != ""
 
-	// Active matching Codex skills catalog is also user customization, populated whenever
-	// harness == "codex" and matching active skills exist, independent of atlas_learning_active().
-	skills_cat := caller_scope.harness == "codex" ? skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator) : ""
+	// Active matching Codex skills catalog (or Antigravity project-scoped skills catalog) is also
+	// user customization, populated independent of atlas_learning_active().
+	skills_cat := ""
+	if caller_scope.harness == "codex" {
+		skills_cat = skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator)
+	} else if caller_scope.harness == "agy" {
+		skills_cat = skills_agy_project_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator)
+	}
 	skills_cat_avail := skills_cat != ""
 
 	user_md := ""

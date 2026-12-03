@@ -211,6 +211,7 @@ export default function antigravity(pi: ExtensionAPI) {
 			explain: (m) => explainError(m, a),
 			launch: (key) => launchOf(current(a.name), key),
 			ledgerDir: path.join(profileOf(root, a).acpDir, "deckhand-sessions"),
+			profileDir: profileOf(root, a).geminiHome,
 			onModels: (n, list, thinking) => noteModels(root, a.name, list, thinking, n),
 			onModelThinking: (modelId, levels) => noteModelThinking(root, a.name, modelId, levels),
 			initialModels: cachedModels(root, a.name),

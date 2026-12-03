@@ -505,7 +505,8 @@ test("GEMINI_API_KEY, GOOGLE_* and BROWSER in pi's environment never reach agy: 
 			assert.equal(profArg(s), path.join(a.root, "profiles", "default"));
 		}
 		const e = agyEnvFor({ name: "default", method: "oauth-personal" }, profileOf(a.root, { name: "default" }), undefined, { Gemini_Api_Key: "x", google_cloud_location: "y", PATH: "/bin", DECKHAND_TOKEN: "t" });
-		assert.deepEqual(Object.keys(e).filter((k) => /gemini_api|google|deckhand/i.test(k)), [], "case-insensitively");
+		assert.deepEqual(Object.keys(e).filter((k) => /gemini_api|google|deckhand/i.test(k)), ["DECKHAND_AGY_ACP"], "only DECKHAND_AGY_ACP=1 is set; all other DECKHAND_*/GEMINI_API/GOOGLE_* are stripped");
+		assert.equal(e.DECKHAND_AGY_ACP, "1");
 		assert.equal(e.PATH, "/bin");
 		// other services' secrets (pi's provider keys, cloud and forge tokens) never reach agy, whose shell tools run with them
 		const secrets = { ANTHROPIC_API_KEY: "a", OPENAI_API_KEY: "o", openai_org: "o", GITHUB_TOKEN: "g", GH_TOKEN: "g", AWS_ACCESS_KEY_ID: "k", AWS_PROFILE: "p", AZURE_OPENAI_ENDPOINT: "z", NPM_TOKEN: "n", STRIPE_SECRET: "s", DB_PASSWORD: "p", MY_SERVICE_KEY: "k", PI_KIT_NOTES_DIR: "/n", Groq_Api_Key: "g" };

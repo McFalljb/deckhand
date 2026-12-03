@@ -2789,3 +2789,124 @@ test_codex_session_start_skills_catalog :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(add_ctx, "MMMM"), "loaded memory fits in remaining layered budget")
 	testing.expect(t, js_length(add_ctx) < CONTEXT_MAX, "layered output must stay strictly under CONTEXT_MAX")
 }
+
+@(test)
+test_agy_hooks_session_start_and_post_tool_use :: proc(t: ^testing.T) {
+	// 1. DECKHAND_AGY_ACP=1 causes agy-session-start & agy-post-tool-use to immediately emit {} with zero socket calls.
+	env_acp := make(map[string]string, context.temp_allocator)
+	env_acp["DECKHAND_SOCKET"] = "/data/dh/run/sock"
+	env_acp["DECKHAND_CLAUDE_TOKEN"] = "tok"
+	env_acp["DECKHAND_AGY_ACP"] = "1"
+
+	f_acp: Fake
+	c_acp := test_ctx(&f_acp, stdin = `{"conversationId":"conv-1","modelName":"auto"}`, env = env_acp)
+	testing.expect_value(t, run(&c_acp, {"hook", "agy-session-start"}), 0)
+	testing.expect_value(t, strings.to_string(c_acp.out), "{}")
+	testing.expect_value(t, len(f_acp.sent), 0)
+
+	c_acp2 := test_ctx(&f_acp, stdin = `{"conversationId":"conv-1","toolCall":{"name":"read_file","args":{"Path":"/data/dh/harness-skills/agy-plugin/skills/my-skill/SKILL.md"}}}`, env = env_acp)
+	testing.expect_value(t, run(&c_acp2, {"hook", "agy-post-tool-use"}), 0)
+	testing.expect_value(t, strings.to_string(c_acp2.out), "{}")
+	testing.expect_value(t, len(f_acp.sent), 0)
+
+	// 2. Standalone agy-session-start calls memory_loaded(harness="agy") and emits Antigravity injectSteps JSON.
+	f_ss: Fake
+	f_ss.replies["memory_loaded"] = `{"ok":true,"data":{"enabled":true,"instructions_context":"Global + Agy rules","skills_catalog":"<deckhand_project_skills>\n- proj-sk: Desc (/data/dh/harness-skills/agy-projects/0123456789abcdef/skills/proj-sk/SKILL.md)\n</deckhand_project_skills>","context":"Loaded mem"}}`
+	c_ss := test_ctx(&f_ss, stdin = `{"conversationId":"conv-2","modelName":"gemini-3"}`)
+	testing.expect_value(t, run(&c_ss, {"hook", "agy-session-start"}), 0)
+	testing.expect_value(t, len(f_ss.sent), 1)
+	testing.expect(t, strings.contains(f_ss.sent[0], `"harness":"agy"`), "memory_loaded called with harness=agy")
+	root_ss, ok_ss := parse_obj(strings.to_string(c_ss.out))
+	testing.expect(t, ok_ss, "agy-session-start output parses as JSON")
+	steps := get_arr(root_ss, "injectSteps")
+	testing.expect_value(t, len(steps), 1)
+	step0, _ := steps[0].(json.Object)
+	sm := get_text(get_obj(step0, "systemMessage"), "systemMessage")
+	testing.expect(t, strings.contains(sm, "Global + Agy rules"), "instructions injected")
+	testing.expect(t, strings.contains(sm, "<deckhand_project_skills>"), "project skills catalog injected")
+	testing.expect(t, strings.contains(sm, "Loaded mem"), "loaded memory injected")
+
+	// 3. Standalone agy-post-tool-use records skill_record_use(harness="agy") for agy-plugin and agy-projects reads.
+	base_tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if base_tmp == "" do base_tmp = "/tmp"
+	tmp_dir := fmt.tprintf("%s/dh-agy-ptu-test-%d", base_tmp, posix.getpid())
+	os.make_directory_all(tmp_dir)
+	defer os.remove_all(tmp_dir)
+
+	env_sock := make(map[string]string, context.temp_allocator)
+	env_sock["DECKHAND_SOCKET"] = "/data/dh/run/sock"
+	env_sock["DECKHAND_CLAUDE_TOKEN"] = "tok"
+	env_sock["TMPDIR"] = tmp_dir
+
+	f_ptu: Fake
+	f_ptu.replies["skill_record_use"] = `{"ok":true,"data":{"skill":"my-agy-skill"}}`
+	c_ptu := test_ctx(
+		&f_ptu,
+		stdin = `{"conversationId":"conv-agy-ptu-1","toolCall":{"name":"view_file","args":{"AbsolutePath":"/data/dh/harness-skills/agy-plugin/skills/my-agy-skill/SKILL.md"}}}`,
+		env = env_sock,
+	)
+	testing.expect_value(t, run(&c_ptu, {"hook", "agy-post-tool-use"}), 0)
+	testing.expect_value(t, strings.to_string(c_ptu.out), "{}")
+	testing.expect_value(t, len(f_ptu.sent), 1)
+	testing.expect(t, strings.contains(f_ptu.sent[0], `"name":"my-agy-skill"`), "records agy-plugin skill slug")
+	testing.expect(t, strings.contains(f_ptu.sent[0], `"harness":"agy"`), "records harness=agy")
+
+	// Project-scoped agy-projects path also resolves cleanly.
+	f_ptu2: Fake
+	f_ptu2.replies["skill_record_use"] = `{"ok":true,"data":{"skill":"proj-agy-skill"}}`
+	c_ptu2 := test_ctx(
+		&f_ptu2,
+		stdin = `{"conversationId":"conv-agy-ptu-2","toolCall":{"name":"read_file","args":{"Path":"/data/dh/harness-skills/agy-projects/0123456789abcdef/skills/proj-agy-skill/SKILL.md"}}}`,
+		env = env_sock,
+	)
+	testing.expect_value(t, run(&c_ptu2, {"hook", "agy-post-tool-use"}), 0)
+	testing.expect_value(t, strings.to_string(c_ptu2.out), "{}")
+	testing.expect_value(t, len(f_ptu2.sent), 1)
+	testing.expect(t, strings.contains(f_ptu2.sent[0], `"name":"proj-agy-skill"`), "records agy-projects skill slug")
+
+	// 4. Real symlinked config/plugins/deckhand-skills path (and external symlink resolving into agy-plugin)
+	// attribute usage to harness="agy".
+	data_root := fmt.tprintf("%s/data-root", tmp_dir)
+	agy_skill_dir := fmt.tprintf("%s/harness-skills/agy-plugin/skills/sym-agy-skill", data_root)
+	os.make_directory_all(agy_skill_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", agy_skill_dir), transmute([]u8)string("# sym-agy-skill\n"))
+
+	prof_plugins := fmt.tprintf("%s/antigravity/profiles/default/config/plugins", data_root)
+	os.make_directory_all(prof_plugins)
+	prof_link := fmt.tprintf("%s/deckhand-skills", prof_plugins)
+	_ = posix.symlink(
+		strings.clone_to_cstring(fmt.tprintf("%s/harness-skills/agy-plugin", data_root), context.temp_allocator),
+		strings.clone_to_cstring(prof_link, context.temp_allocator),
+	)
+
+	ext_link := fmt.tprintf("%s/ext-plugin-link", tmp_dir)
+	_ = posix.symlink(
+		strings.clone_to_cstring(fmt.tprintf("%s/harness-skills/agy-plugin", data_root), context.temp_allocator),
+		strings.clone_to_cstring(ext_link, context.temp_allocator),
+	)
+
+	env_real := make(map[string]string, context.temp_allocator)
+	env_real["DECKHAND_SOCKET"] = fmt.tprintf("%s/run/sock", data_root)
+	env_real["DECKHAND_CLAUDE_TOKEN"] = "tok"
+	env_real["TMPDIR"] = tmp_dir
+
+	f_sym1: Fake
+	f_sym1.replies["skill_record_use"] = `{"ok":true,"data":{"skill":"sym-agy-skill"}}`
+	sym_stdin1 := fmt.tprintf(`{{"conversationId":"conv-agy-sym-1","toolCall":{{"name":"read_file","args":{{"Path":"%s/skills/sym-agy-skill/SKILL.md"}}}}}}`, prof_link)
+	c_sym1 := test_ctx(&f_sym1, stdin = sym_stdin1, env = env_real)
+	testing.expect_value(t, run(&c_sym1, {"hook", "agy-post-tool-use"}), 0)
+	testing.expect_value(t, strings.to_string(c_sym1.out), "{}")
+	testing.expect_value(t, len(f_sym1.sent), 1)
+	testing.expect(t, strings.contains(f_sym1.sent[0], `"name":"sym-agy-skill"`), "records symlinked profile plugin skill slug")
+	testing.expect(t, strings.contains(f_sym1.sent[0], `"harness":"agy"`), "records harness=agy for profile plugin path")
+
+	f_sym2: Fake
+	f_sym2.replies["skill_record_use"] = `{"ok":true,"data":{"skill":"sym-agy-skill"}}`
+	sym_stdin2 := fmt.tprintf(`{{"conversationId":"conv-agy-sym-2","toolCall":{{"name":"view_file","args":{{"AbsolutePath":"%s/skills/sym-agy-skill/SKILL.md"}}}}}}`, ext_link)
+	c_sym2 := test_ctx(&f_sym2, stdin = sym_stdin2, env = env_real)
+	testing.expect_value(t, run(&c_sym2, {"hook", "agy-post-tool-use"}), 0)
+	testing.expect_value(t, strings.to_string(c_sym2.out), "{}")
+	testing.expect_value(t, len(f_sym2.sent), 1)
+	testing.expect(t, strings.contains(f_sym2.sent[0], `"name":"sym-agy-skill"`), "realpath resolves symlink into agy-plugin")
+	testing.expect(t, strings.contains(f_sym2.sent[0], `"harness":"agy"`), "records harness=agy via realpath")
+}

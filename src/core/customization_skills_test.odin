@@ -228,7 +228,7 @@ test_phase2b_inventory_scope_trust_and_multi_file_adopt_restore :: proc(t: ^test
 		}
 		if p2b_str(no, "name") == "agy-skill" {
 			found_agy = true
-			testing.expect(t, !p2b_bool(no, "can_archive"), "agy skill must have can_archive=false")
+			testing.expect(t, p2b_bool(no, "can_archive"), "non-symlink ~/.gemini/antigravity/skills skill should be archivable")
 		}
 	}
 	testing.expect(t, found_my_tool, "my-tool not discovered")
@@ -322,7 +322,7 @@ test_phase2b_inventory_scope_trust_and_multi_file_adopt_restore :: proc(t: ^test
 	testing.expect(t, !os.exists(adopted_dir), "Deckhand skill copy should be removed")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/my-tool", exp_root)), "harness-skills/pi/my-tool should be cleaned up on restore")
 
-	// 6. Refusal checks: archiving agy skill is refused.
+	// 6. Archiving ~/.gemini/antigravity/skills/<slug> succeeds with full agy parity (reversible backup).
 	agy_dry, _ := skill_adopt_apply(Skill_Adopt{source_path = agy_dir}, ui)
 	agy_d := p2b_str(p2b_parse_data(t, agy_dry), "digest")
 	agy_arch, _ := skill_adopt_apply(Skill_Adopt{
@@ -330,7 +330,8 @@ test_phase2b_inventory_scope_trust_and_multi_file_adopt_restore :: proc(t: ^test
 		archive_source  = true,
 		expected_digest = agy_d,
 	}, ui)
-	testing.expect(t, !agy_arch.ok, "archiving agy skill must be refused")
+	testing.expect(t, agy_arch.ok, "archiving ~/.gemini/antigravity/skills agy skill should succeed")
+	testing.expect(t, !os.exists(agy_dir), "archived agy skill moved to backup")
 }
 
 @(test)

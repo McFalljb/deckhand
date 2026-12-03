@@ -10,9 +10,12 @@ package core
 //     Antigravity extension uses, so sign-in and conversations are shared with it) when this agy
 //     takes it (`agy --app_data_dir antigravity-acp help` exits 0), else without it, after a line
 //     saying so (a future agy that drops the flag still starts, on its default folder).
-//   - Deckhand adds no permission flag, setting, hook, plugin or MCP server: agy's own prompts
-//     are the only approvals, and its self-update is left on. No token goes into its environment:
-//     nothing it runs can reach Deckhand's socket.
+//   - Deckhand adds no permission flags, settings overrides, or MCP servers: agy's own prompts
+//     are the only approvals, and its self-update is left on. For managed account profiles (never
+//     ~/.gemini/), Deckhand links its managed `deckhand-skills` plugin (`config/plugins/deckhand-skills`)
+//     carrying shared skills and `SessionStart`/`PostToolUse` hooks (guarded to fail open outside
+//     Deckhand and under pi ACP), and passes DECKHAND_CLI/DECKHAND_SOCKET/DECKHAND_CLAUDE_TOKEN
+//     for those hooks.
 //   - Deckhand types nothing into it on its own (no held prompts, no comments, no one's send_text):
 //     there are no hooks to say its composer is empty yet. A file the user drops on it is typed
 //     into its prompt, never sent, as on Claude and Codex tabs (agy_drop_refusal).
@@ -30,6 +33,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sys/posix"
 import "core:time"
 
 AGY_APP_DATA_DIR :: "antigravity-acp" // pi's Antigravity extension's agy folder (decision: tabs share it)
@@ -181,9 +185,67 @@ agy_args :: proc(resume: string, user: []string) -> (args: []string, why: string
 
 // ---- the start ----
 
-// Starts agy in the tab's terminal (claude_start's .Agy). No token, no socket: Deckhand adds
-// nothing but the account's profile (--gemini_dir, --app_data_dir antigravity-acp) and file-mode
-// token storage for non-keyring accounts (agy_accounts.odin).
+// Creates/maintains `<profile_dir>/config/plugins/deckhand-skills` -> `<data_dir>/harness-skills/agy-plugin`
+// strictly inside Deckhand-managed profiles under `agy_profiles_root()` (NEVER inside `~/.gemini/`
+// or user `.Found`/`.Added` folders). Never clobbers an existing non-symlink file/dir.
+@(private = "package")
+agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
+	if profile_dir == "" || !filepath.is_abs(profile_dir) || strings.index_byte(profile_dir, 0) >= 0 {
+		return false
+	}
+	clean_prof, _ := filepath.clean(profile_dir, context.temp_allocator)
+	clean_prof = strings.trim_right(clean_prof, "/")
+	if clean_prof == "" || memory_is_symlink_path(clean_prof) do return false
+
+	// Defense-in-depth: strictly allow only direct/nested dirs inside agy_profiles_root().
+	proot := strings.trim_right(agy_profiles_root(), "/")
+	if proot == "" do return false
+	real_proot := strings.trim_right(fs_real(proot), "/")
+	real_prof := strings.trim_right(fs_real(clean_prof), "/")
+	in_managed := strings.has_prefix(clean_prof, fmt.tprintf("%s/", proot))
+	if !in_managed && real_proot != "" && real_prof != "" {
+		in_managed = strings.has_prefix(real_prof, fmt.tprintf("%s/", real_proot))
+	}
+	if !in_managed do return false
+
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	if exp_root == "" do return false
+	plugin_dir := fmt.tprintf("%s/agy-plugin", strings.trim_right(exp_root, "/"))
+	if !os.is_file(fmt.tprintf("%s/plugin.json", plugin_dir)) || !os.is_file(fmt.tprintf("%s/hooks.json", plugin_dir)) {
+		_, _ = skills_sync_harnesses()
+	}
+	if !os.is_dir(plugin_dir) || memory_is_symlink_path(plugin_dir) do return false
+	real_target := strings.trim_right(fs_real(plugin_dir), "/")
+	if real_target == "" do real_target = plugin_dir
+
+	cfg_dir := fmt.tprintf("%s/config", clean_prof)
+	if memory_is_symlink_path(cfg_dir) do return false
+	plugins_dir := fmt.tprintf("%s/plugins", cfg_dir)
+	if memory_is_symlink_path(plugins_dir) do return false
+	if os.make_directory_all(plugins_dir, {.Read_User, .Write_User, .Execute_User}) != nil && !os.is_dir(plugins_dir) {
+		return false
+	}
+	if memory_is_symlink_path(cfg_dir) || memory_is_symlink_path(plugins_dir) do return false
+
+	link_path := fmt.tprintf("%s/deckhand-skills", plugins_dir)
+	clink := strings.clone_to_cstring(link_path, context.temp_allocator)
+	sb: posix.stat_t
+	if posix.lstat(clink, &sb) == .OK {
+		if !posix.S_ISLNK(sb.st_mode) do return false // never clobber a real file or directory
+		buf: [4096]u8
+		n := posix.readlink(clink, raw_data(buf[:]), len(buf))
+		if n > 0 && string(buf[:n]) == real_target {
+			return true
+		}
+		if posix.unlink(clink) != .OK do return false
+	}
+	ctgt := strings.clone_to_cstring(real_target, context.temp_allocator)
+	return posix.symlink(ctgt, clink) == .OK
+}
+
+// Starts agy in the tab's terminal (claude_start's .Agy). Passes the account's profile
+// (--gemini_dir, --app_data_dir antigravity-acp), maintains the Deckhand skills/hooks plugin
+// symlink for managed profiles, and passes the scoped hook token when deckhand-cli is available.
 agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd: string, flags := true, defaults := false) -> (ok: bool, why: string) {
 	acct_dir := claude_account_dir(ct.account, .Agy)
 	acct, has_acct := agy_account_by_dir(acct_dir)
@@ -215,6 +277,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 		run_dir = acct.dir
 		if acct.source == .Default || acct.source == .Profile {
 			os.make_directory_all(acct.dir, {.Read_User, .Write_User, .Execute_User})
+			_ = agy_sync_profile_plugin_link(acct.dir)
 		}
 		if acct.method == "oauth-personal" && !acct.keyring && !agy_signed_in_file(acct.dir) && agy_keychain_exists() {
 			note = fmt.tprintf("Deckhand: %s has no sign-in file of its own yet; agy may use the system keychain's sign-in until you sign in here (/login) or with /antigravity login %s.", acct.label, acct.name)
@@ -222,8 +285,12 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 	}
 	argv := shell_script_argv(login_shell(), agy_tab_cmd(harness_path(.Agy), run_dir, note), "agy")
 	append(&argv, ..args)
-	socket_forget_tab(tab_id) // no token: nothing agy runs reaches Deckhand (an earlier run's dies too)
 	extra := make([dynamic]string, context.temp_allocator)
+	if cli := claude_cli_path(); cli != "" {
+		for e in socket_claude_env(tab_id, cli) do append(&extra, e)
+	} else {
+		socket_forget_tab(tab_id)
+	}
 	if has_acct {
 		// Keyring vs file token storage (agy_accounts.odin): at most one Google account holds the
 		// OS keychain; every other account runs in file mode so a sign-in never overwrites it.
@@ -232,8 +299,11 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 	}
 	env := pi_extra_env(extra[:])
 	agy_started_forget(tab_id)
-	if !term_start(t, argv[:], cwd, env_with_legacy(env), {kind = .Agy}) do return false, ""
-	claude_run_started(tab_id, t, ct) // its pid in tokens.json, as a plain Codex tab's: never a token
+	if !term_start(t, argv[:], cwd, env_with_legacy(env), {kind = .Agy}) {
+		socket_forget_tab(tab_id)
+		return false, ""
+	}
+	claude_run_started(tab_id, t, ct) // its pid in tokens.json
 	if agy_started == nil do agy_started = make(map[u64]time.Tick, runtime.heap_allocator())
 	agy_started[tab_id] = time.tick_now()
 	return true, ""

@@ -214,14 +214,14 @@ customization_is_agy_path :: proc(path: string) -> bool {
 }
 
 // Returns true iff `path` is strictly inside a known writable native harness directory
-// (pi, ~/.agents, claude, codex) and NEVER inside ~/.gemini/, antigravity/profiles/,
+// (pi, ~/.agents, claude, codex, ~/.gemini) and NEVER inside antigravity/profiles/,
 // credentials, or Deckhand-owned directories.
 @(private = "package")
 customization_is_writable_harness_path :: proc(path: string) -> bool {
 	if path == "" || !strings.has_prefix(path, "/") || strings.index_byte(path, 0) >= 0 || customization_path_has_dotdot(path) {
 		return false
 	}
-	if customization_is_agy_path(path) || customization_is_deckhand_owned_path(path) {
+	if customization_is_agy_profile_path(path) || customization_is_deckhand_owned_path(path) {
 		return false
 	}
 	if settings_credential_name(path) || settings_credential(path) {
@@ -239,7 +239,10 @@ customization_is_writable_harness_path :: proc(path: string) -> bool {
 	roots := make([dynamic]string, 0, 8, context.temp_allocator)
 	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
 	if pdir != "" do append(&roots, pdir)
-	if home != "" do append(&roots, fmt.tprintf("%s/.agents", home))
+	if home != "" {
+		append(&roots, fmt.tprintf("%s/.agents", home))
+		append(&roots, fmt.tprintf("%s/.gemini", home))
+	}
 	if customization_home_override != "" {
 		append(&roots, fmt.tprintf("%s/.claude", home))
 		append(&roots, fmt.tprintf("%s/.codex", home))
@@ -278,7 +281,7 @@ customization_prepare_alias_symlinks :: proc(
 	for lp in candidate_links {
 		clean_lp, _ := filepath.clean(lp, context.temp_allocator)
 		if clean_lp == "" do continue
-		if customization_is_agy_path(clean_lp) {
+		if customization_is_agy_profile_path(clean_lp) {
 			append(&kept, strings.clone(clean_lp, allocator))
 			continue
 		}
@@ -342,7 +345,7 @@ customization_recreate_alias_symlinks :: proc(removed: []Adoption_Removed_Symlin
 		if rs.link_path == "" || rs.target == "" do continue
 		if !strings.has_prefix(rs.link_path, "/") || customization_path_has_dotdot(rs.link_path) do continue
 		if !customization_is_writable_harness_path(rs.link_path) do continue
-		if customization_is_agy_path(rs.link_path) || customization_is_deckhand_owned_path(rs.link_path) do continue
+		if customization_is_agy_profile_path(rs.link_path) || customization_is_deckhand_owned_path(rs.link_path) do continue
 		if settings_credential_name(rs.link_path) || settings_credential(rs.link_path) do continue
 
 		parent := filepath.dir(rs.link_path)
@@ -533,7 +536,7 @@ instruction_write_overrides_locked :: proc(updates: map[string]Instruction_Overr
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')
 	wrote := 0
-	for h in ([3]string{"pi", "claude", "codex"}) {
+	for h in ([4]string{"pi", "claude", "codex", "agy"}) {
 		if m, found := merged[h]; found {
 			if wrote > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, h)
@@ -680,10 +683,10 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 		}
 	}
 
-	// 4. agy: ~/.gemini/AGENTS.md and ~/.gemini/GEMINI.md (read-only discovery ONLY — NEVER <data_dir>/antigravity/profiles/)
+	// 4. agy: ~/.gemini/AGENTS.md and ~/.gemini/GEMINI.md (NEVER <data_dir>/antigravity/profiles/)
 	if home != "" {
-		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/AGENTS.md", home), true, allocator)
-		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/GEMINI.md", home), true, allocator)
+		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/AGENTS.md", home), false, allocator)
+		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/GEMINI.md", home), false, allocator)
 	}
 
 	return customization_dedup_native_instructions(raw[:], allocator)
@@ -877,6 +880,8 @@ customization_target_to_file :: proc(target: string) -> (norm_target, fname: str
 		return "claude", "CLAUDE.md", true
 	case "codex":
 		return "codex", "codex.md", true
+	case "agy":
+		return "agy", "agy.md", true
 	}
 	return "", "", false
 }
@@ -924,7 +929,7 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 	json_quote(&b, global_hash)
 	fmt.sbprintf(&b, `,"estimated_tokens":%d}},"harnesses":{{`, (len(global_raw) + 3) / 4)
 
-	for h, hi in ([3]string{"pi", "claude", "codex"}) {
+	for h, hi in ([4]string{"pi", "claude", "codex", "agy"}) {
 		if hi > 0 do strings.write_byte(&b, ',')
 		json_quote(&b, h)
 		strings.write_string(&b, `:{`)
@@ -978,7 +983,7 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 		strings.write_string(&b, `]}`)
 	}
 
-	strings.write_string(&b, `},"agy":{"read_only":true,"note":"Standalone agy tabs are read-only discovery only; antigravity/* models in pi tabs receive full Deckhand instructions.","native_files":[`)
+	strings.write_string(&b, `},"agy":{"read_only":false,"note":"","native_files":[`)
 	ac := 0
 	for nf in natives {
 		if nf.harness != "agy" do continue
@@ -996,7 +1001,7 @@ instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, 
 	}
 	target, fname, tok := customization_target_to_file(c.target)
 	if !tok {
-		return fail("target must be global, pi, claude, or codex"), false
+		return fail("target must be global, pi, claude, codex, or agy"), false
 	}
 
 	mode_str := strings.trim_space(c.mode)
@@ -1004,7 +1009,7 @@ instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, 
 	has_mode := false
 	if mode_str != "" {
 		if target == "global" {
-			return fail("mode is only valid for harness targets (pi, claude, codex)"), false
+			return fail("mode is only valid for harness targets (pi, claude, codex, agy)"), false
 		}
 		mok: bool
 		new_mode, mok = instruction_parse_mode(mode_str)
@@ -1128,7 +1133,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	}
 	target, fname, tok := customization_target_to_file(c.target)
 	if !tok {
-		return fail("target must be global, pi, claude, or codex"), false
+		return fail("target must be global, pi, claude, codex, or agy"), false
 	}
 
 	mode_str := strings.trim_space(c.mode)
@@ -1136,7 +1141,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	has_mode := false
 	if mode_str != "" {
 		if target == "global" {
-			return fail("mode is only valid for harness targets (pi, claude, codex)"), false
+			return fail("mode is only valid for harness targets (pi, claude, codex, agy)"), false
 		}
 		mok: bool
 		new_mode, mok = instruction_parse_mode(mode_str)
@@ -1177,8 +1182,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 
 	natives := customization_discover_native_instructions(context.temp_allocator)
 	harness_lbl, account_lbl := customization_classify_source(src_path, natives[:])
-	is_agy_src := harness_lbl == "agy"
-	can_archive := !any_sym && !is_agy_src
+	can_archive := !any_sym
 
 	idir_raw := rule_instructions_dir(context.temp_allocator)
 	if idir_raw == "" do return fail("notes root is not configured"), false
@@ -1211,9 +1215,6 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	if c.archive_source {
 		if any_sym {
 			return fail("cannot archive source inside a symlinked path; copy-only adoption is allowed"), false
-		}
-		if is_agy_src {
-			return fail("cannot archive standalone agy instructions; copy-only adoption is allowed"), false
 		}
 		// Re-verify source with O_NOFOLLOW before archiving.
 		_, ex2, reg2, err2 := customization_read_native_bounded(src_path, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = true, allocator = context.temp_allocator)
@@ -1520,7 +1521,7 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 				if adoption_remove_recursive_nofollow(clean_dest) == "" {
 					removed_copy = true
 					base := filepath.base(clean_dest)
-					if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" {
+					if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" || base == "agy.md" {
 						_, _ = ledger_record_removal_internal(
 							fmt.tprintf("rule:global/%s", base),
 							.Prompt,
@@ -1535,6 +1536,7 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 						case "pi.md":     h_reset = "pi"
 						case "CLAUDE.md": h_reset = "claude"
 						case "codex.md":  h_reset = "codex"
+						case "agy.md":    h_reset = "agy"
 						}
 						if h_reset != "" {
 							cur_mode := instruction_override_mode(h_reset)

@@ -21,8 +21,8 @@ test("parseInstructionsData parses instructions_get payload and defaults safely 
   assert.equal(empty.harnesses.pi.mode, "inherit");
   assert.equal(empty.harnesses.claude.mode, "inherit");
   assert.equal(empty.harnesses.codex.mode, "inherit");
-  assert.equal(empty.agy.read_only, true);
-  assert.ok(empty.agy.note.includes("read-only"));
+  assert.equal(empty.harnesses.agy.mode, "inherit");
+  assert.equal(empty.agy.read_only, false);
 
   const parsed = parseInstructionsData({
     global: {

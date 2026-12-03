@@ -1094,7 +1094,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 		}
 		seg1 := after[:s1]
 		after_1 := after[s1 + 1:]
-		if seg1 == "pi" || seg1 == "claude" || seg1 == "codex" {
+		if seg1 == "pi" || seg1 == "claude" || seg1 == "codex" || seg1 == "agy" {
 			s2 := strings.index_byte(after_1, '/')
 			if s2 > 0 {
 				slug := after_1[:s2]
@@ -1116,7 +1116,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 					}
 				}
 			}
-		} else if seg1 == "claude-plugin" {
+		} else if seg1 == "claude-plugin" || seg1 == "agy-plugin" {
 			if strings.has_prefix(after_1, "skills/") {
 				after_2 := after_1[7:]
 				s3 := strings.index_byte(after_2, '/')
@@ -1128,7 +1128,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 					}
 				}
 			}
-		} else if seg1 == "claude-projects" {
+		} else if seg1 == "claude-projects" || seg1 == "agy-projects" {
 			s2 := strings.index_byte(after_1, '/')
 			if s2 == 16 && strings.has_prefix(after_1[s2 + 1:], "skills/") {
 				after_3 := after_1[s2 + 1 + 7:]
@@ -1143,6 +1143,34 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 			}
 		}
 		rest = after_1
+	}
+
+	// 3. Scan for Antigravity managed-profile plugin symlink paths:
+	//    "antigravity/profiles/<name>/config/plugins/deckhand-skills/skills/<slug>/SKILL.md"
+	rest = text
+	for len(rest) > 0 && len(dst^) < REVIEW_DIGEST_MAX_PER_CAT {
+		idx := strings.index(rest, "antigravity/profiles/")
+		if idx < 0 do break
+		after := rest[idx + len("antigravity/profiles/"):]
+		s1 := strings.index_byte(after, '/')
+		if s1 <= 0 {
+			rest = after
+			continue
+		}
+		after_prof := after[s1 + 1:]
+		prefix :: "config/plugins/deckhand-skills/skills/"
+		if strings.has_prefix(after_prof, prefix) {
+			after_sk := after_prof[len(prefix):]
+			s2 := strings.index_byte(after_sk, '/')
+			if s2 > 0 {
+				slug := after_sk[:s2]
+				tail := after_sk[s2 + 1:]
+				if len(tail) >= 8 && strings.equal_fold(tail[:8], "SKILL.md") && skill_name_ok(slug) {
+					review_append_unique(dst, strings.clone(slug, alloc))
+				}
+			}
+		}
+		rest = after_prof
 	}
 }
 
@@ -4341,6 +4369,8 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 		add_source(&sources, &seen_real, "~/.pi/agent/AGENTS.md", fmt.tprintf("%s/.pi/agent/AGENTS.md", h), false, false)
 		add_source(&sources, &seen_real, "~/.claude/CLAUDE.md", fmt.tprintf("%s/.claude/CLAUDE.md", h), false, false)
 		add_source(&sources, &seen_real, "~/.codex/AGENTS.md", fmt.tprintf("%s/.codex/AGENTS.md", h), false, false)
+		add_source(&sources, &seen_real, "~/.gemini/AGENTS.md", fmt.tprintf("%s/.gemini/AGENTS.md", h), false, false)
+		add_source(&sources, &seen_real, "~/.gemini/GEMINI.md", fmt.tprintf("%s/.gemini/GEMINI.md", h), false, false)
 	} else {
 		if pdir := strings.trim_right(pi_agent_dir(), "/"); pdir != "" {
 			add_source(&sources, &seen_real, "~/.pi/agent/AGENTS.md", fmt.tprintf("%s/AGENTS.md", pdir), false, false)
@@ -4348,6 +4378,8 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 		if home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"); home != "" {
 			add_source(&sources, &seen_real, "~/.claude/CLAUDE.md", fmt.tprintf("%s/.claude/CLAUDE.md", home), false, false)
 			add_source(&sources, &seen_real, "~/.codex/AGENTS.md", fmt.tprintf("%s/.codex/AGENTS.md", home), false, false)
+			add_source(&sources, &seen_real, "~/.gemini/AGENTS.md", fmt.tprintf("%s/.gemini/AGENTS.md", home), false, false)
+			add_source(&sources, &seen_real, "~/.gemini/GEMINI.md", fmt.tprintf("%s/.gemini/GEMINI.md", home), false, false)
 		}
 	}
 
@@ -4379,6 +4411,9 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 				}
 				if instruction_override_mode("codex") != .Inherit {
 					add_source(&sources, &seen_real, "instructions/codex.md", fmt.tprintf("%s/codex.md", d), true, false)
+				}
+				if instruction_override_mode("agy") != .Inherit {
+					add_source(&sources, &seen_real, "instructions/agy.md", fmt.tprintf("%s/agy.md", d), true, false)
 				}
 			}
 		}

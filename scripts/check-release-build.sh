@@ -46,13 +46,16 @@ DECKHAND_HOLDER_HOOKS"
 #     forever; tools/deckhand-cli/statusline.odin); it steers nothing else
 #   DECKHAND_STATUSLINE_USER: a Claude tab's own status line command (its user's settings) set at
 #     its start, which `deckhand statusline` runs only when Deckhand does not answer
+#   DECKHAND_AGY_ACP: set to 1 by pi's Antigravity ACP provider (integrations/pi/lib/agy-accounts.ts)
+#     so the shared agy-plugin hooks no-op instead of double-injecting alongside pi
 ALLOWED_SUFFIXES="SOCKET TOKEN CONTROL_TOKEN MOD_TOKEN CLAUDE_TOKEN CLAUDE_TAB CLAUDE_ACCOUNT CODEX_ACCOUNT CLI SHOTS_DIR APP JOB RUN RUN_DIR SCHEDULED_AT GUI_LAUNCH CEF_SHARED_TEXTURE"
 ALLOWED="DECKHAND_
 PI_DESK_
 DECKHAND_RESPONSIBLE
 DECKHAND_SUCCESSOR_SECRET
 DECKHAND_STATUSLINE_DEPTH
-DECKHAND_STATUSLINE_USER"
+DECKHAND_STATUSLINE_USER
+DECKHAND_AGY_ACP"
 for x in $ALLOWED_SUFFIXES; do ALLOWED="$ALLOWED
 DECKHAND_$x
 PI_DESK_$x"; done

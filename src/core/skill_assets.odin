@@ -1069,3 +1069,113 @@ skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CAT
 	strings.write_string(&b, CLOSE_TAG)
 	return strings.to_string(b)
 }
+
+// Builds a compact, UTF-16-bounded `<deckhand_project_skills>` catalog for Antigravity SessionStart,
+// covering active `cwd`-matching project-scoped `agy` skills (global `agy` skills are natively
+// discovered by `agy` via `<profile>/config/plugins/deckhand-skills/skills/`).
+skills_agy_project_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CATALOG_DEFAULT_UTF16, allocator := context.temp_allocator) -> string {
+	if max_utf16_chars <= 0 || cwd == "" do return ""
+
+	records, serr := skills_list_records(context.temp_allocator)
+	if serr != "" || len(records) == 0 do return ""
+
+	proj_root := skills_canonical_cwd(cwd, context.temp_allocator)
+	if proj_root == "" do return ""
+	phash := skill_project_hash(proj_root, context.temp_allocator)
+
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	real_exp := exp_root != "" ? strings.trim_right(fs_real(exp_root), "/") : ""
+	if real_exp == "" do real_exp = strings.trim_right(exp_root, "/")
+
+	Agy_Cat_Item :: struct {
+		name:   string,
+		desc:   string,
+		path:   string,
+		pinned: bool,
+		usage:  int,
+	}
+
+	items := make([dynamic]Agy_Cat_Item, 0, len(records), context.temp_allocator)
+	for rec in records {
+		if rec.effective_status != "active" do continue
+		if rec.meta.scope.invalid do continue
+		if len(rec.meta.scope.models) > 0 do continue
+		if len(rec.meta.scope.projects) == 0 do continue
+		if !scope_matches(rec.meta.scope, proj_root, "agy", "") do continue
+
+		skill_path := rec.abs_path
+		if real_exp != "" && phash != "" {
+			exp_md := fmt.tprintf("%s/agy-projects/%s/skills/%s/SKILL.md", real_exp, phash, rec.meta.name)
+			if os.is_file(exp_md) {
+				skill_path = exp_md
+			}
+		}
+		if skill_path == "" do continue
+
+		clean_desc := skills_sanitize_catalog_text(strings.trim_space(one_line(memory_redact(rec.meta.description, context.temp_allocator), context.temp_allocator)), context.temp_allocator)
+		clean_desc, _ = strings.replace_all(clean_desc, "</deckhand_project_skills>", "[tag]", context.temp_allocator)
+		clean_desc, _ = strings.replace_all(clean_desc, "<deckhand_project_skills>", "[tag]", context.temp_allocator)
+		desc := cut_utf8(clean_desc, 160)
+		clean_path := skills_sanitize_catalog_text(skill_path, context.temp_allocator)
+		append(&items, Agy_Cat_Item{
+			name   = rec.meta.name,
+			desc   = desc,
+			path   = clean_path,
+			pinned = rec.meta.pinned,
+			usage  = rec.meta.usage_count,
+		})
+	}
+	if len(items) == 0 do return ""
+
+	slice.sort_by(items[:], proc(a, b: Agy_Cat_Item) -> bool {
+		if a.pinned != b.pinned do return a.pinned
+		if a.usage != b.usage do return a.usage > b.usage
+		return a.name < b.name
+	})
+
+	OPEN_TAG :: "<deckhand_project_skills>\n"
+	CLOSE_TAG :: "</deckhand_project_skills>"
+	overhead := skills_utf16_len(OPEN_TAG) + skills_utf16_len(CLOSE_TAG)
+	if max_utf16_chars <= overhead do return ""
+
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, OPEN_TAG)
+	used := overhead
+	included := 0
+
+	for it, idx in items {
+		line := it.desc != "" ? fmt.tprintf("- %s: %s (%s)\n", it.name, it.desc, it.path) : fmt.tprintf("- %s (%s)\n", it.name, it.path)
+		line_u16 := skills_utf16_len(line)
+		rem_after := len(items) - idx - 1
+
+		reserve_u16 := 0
+		if rem_after > 0 {
+			note_after := fmt.tprintf("- ... (+%d more skills)\n", rem_after)
+			reserve_u16 = skills_utf16_len(note_after)
+		}
+
+		if used + line_u16 + reserve_u16 <= max_utf16_chars {
+			strings.write_string(&b, line)
+			used += line_u16
+			included += 1
+		} else {
+			if included > 0 {
+				omitted := len(items) - included
+				note := fmt.tprintf("- ... (+%d more skills)\n", omitted)
+				note_u16 := skills_utf16_len(note)
+				if used + note_u16 <= max_utf16_chars {
+					strings.write_string(&b, note)
+					used += note_u16
+				}
+			}
+			break
+		}
+	}
+
+	if included == 0 {
+		strings.builder_destroy(&b)
+		return ""
+	}
+	strings.write_string(&b, CLOSE_TAG)
+	return strings.to_string(b)
+}

@@ -993,9 +993,11 @@ exposure_log_promotion_stats :: proc(
 			pa.kind = ev.kind
 		}
 		day := ev.ts / 86400
-		if ev.is_open && ev.session_hash != "" {
-			// Deduplicate repeated memory_open calls for the same (entry_id, session_key) per UTC day.
-			sd_key := fmt.tprintf("%s|%d", ev.session_hash, day)
+		if ev.is_open {
+			// Deduplicate repeated memory_open calls for the same (entry_id, session_key) per UTC day
+			// (including anonymous UI/panel callers with empty session_hash).
+			sess_tag := ev.session_hash != "" ? ev.session_hash : "_anon"
+			sd_key := fmt.tprintf("%s|%d", sess_tag, day)
 			if sd_key in pa.open_sess_days {
 				if ev.ts > pa.last_ts do pa.last_ts = ev.ts
 				acc[ev.id] = pa

@@ -638,8 +638,9 @@ memory_tool_is_edit_write :: proc(tool_name: string) -> bool {
 }
 
 // Broadened secret-basename exclusion for deterministic L1 episode_summary:
-// wraps memory_tool_path_is_secret and also rejects secret/credential/token/key basenames
-// (e.g. secrets.yaml, token.txt, service-account.json, master.key.enc, *.p12, *.kdbx).
+// wraps memory_tool_path_is_secret and rejects secret/credential/token/key config & data basenames
+// (e.g. secrets.yaml, token.txt, service-account.json, master.key.enc, *.p12, *.kdbx) while
+// preserving ordinary source code files (e.g. tokenizer.odin, PasswordField.tsx, credentials_view.ts).
 @(private = "package")
 memory_basename_is_secret_for_summary :: proc(path, home, real_home: string) -> bool {
 	if memory_tool_path_is_secret(path, home, real_home) do return true
@@ -648,14 +649,37 @@ memory_basename_is_secret_for_summary :: proc(path, home, real_home: string) -> 
 	if base == "" || base == "." || base == ".." do return true
 	if memory_tool_path_is_secret(base, home, real_home) do return true
 	low := strings.to_lower(base, context.temp_allocator)
-	for kw in ([]string{
-		"secret", "secrets", "token", "credential", "passwd", "password",
-		"private_key", "service-account", "service_account", "master.key",
-	}) {
-		if strings.contains(low, kw) do return true
-	}
-	for ext in ([]string{".key", ".p12", ".pfx", ".jks", ".kdbx", ".netrc"}) {
+	for ext in ([]string{".key", ".p12", ".pfx", ".jks", ".kdbx", ".netrc", ".token"}) {
 		if strings.has_suffix(low, ext) do return true
+	}
+	// Ordinary source-code / doc files are not credential stores (already screened by memory_tool_path_is_secret).
+	for code_ext in ([]string{
+		".odin", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+		".py", ".go", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp",
+		".java", ".kt", ".swift", ".rb", ".cs", ".php", ".css", ".scss", ".html", ".md",
+	}) {
+		if strings.has_suffix(low, code_ext) do return false
+	}
+	// On config/data/extensionless files, match delimiter-separated secret tokens (not arbitrary substrings).
+	if strings.contains(low, "service-account") || strings.contains(low, "service_account") || strings.contains(low, "master.key") || strings.contains(low, "private_key") || strings.contains(low, "private-key") {
+		return true
+	}
+	i := 0
+	for i < len(low) {
+		for i < len(low) && !((low[i] >= 'a' && low[i] <= 'z') || (low[i] >= '0' && low[i] <= '9')) {
+			i += 1
+		}
+		start := i
+		for i < len(low) && ((low[i] >= 'a' && low[i] <= 'z') || (low[i] >= '0' && low[i] <= '9')) {
+			i += 1
+		}
+		if i > start {
+			tok := low[start:i]
+			switch tok {
+			case "secret", "secrets", "token", "tokens", "credential", "credentials", "passwd", "password", "passwords", "apikey", "keystore", "truststore":
+				return true
+			}
+		}
 	}
 	return false
 }

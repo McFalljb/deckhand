@@ -468,11 +468,12 @@ Curator_Promote_Candidate :: struct {
 }
 
 Curator_Loaded_Oldest_Entry :: struct {
-	id:       string,
-	version:  int,
-	kind:     string,
-	age_days: int,
-	preview:  string, // redacted <= 120B preview
+	id:          string,
+	version:     int,
+	kind:        string,
+	age_days:    int,
+	age_unknown: bool,
+	preview:     string, // redacted <= 120B preview
 }
 
 Curator_Loaded_File_Health :: struct {
@@ -1327,11 +1328,12 @@ curator_collect_loaded_health :: proc(
 				age_days := ref_ts > 0 ? int(max(now - ref_ts, 0) / 86400) : 0
 				append(&cands, Cand{
 					entry = Curator_Loaded_Oldest_Entry{
-						id       = e.id,
-						version  = e.version,
-						kind     = e.kind,
-						age_days = age_days,
-						preview  = cut_utf8(memory_redact(e.text, context.temp_allocator), 120),
+						id          = e.id,
+						version     = e.version,
+						kind        = e.kind,
+						age_days    = age_days,
+						age_unknown = ref_ts == 0,
+						preview     = cut_utf8(memory_redact(e.text, context.temp_allocator), 120),
 					},
 					ref_ts  = ref_ts,
 					line_ix = line_ix,
@@ -1347,11 +1349,12 @@ curator_collect_loaded_health :: proc(
 			lim := min(len(cands), CURATOR_LOADED_OLDEST_LIMIT)
 			for i in 0 ..< lim {
 				append(&fh.oldest_unlocked, Curator_Loaded_Oldest_Entry{
-					id       = strings.clone(cands[i].entry.id, allocator),
-					version  = cands[i].entry.version,
-					kind     = strings.clone(cands[i].entry.kind, allocator),
-					age_days = cands[i].entry.age_days,
-					preview  = strings.clone(cands[i].entry.preview, allocator),
+					id          = strings.clone(cands[i].entry.id, allocator),
+					version     = cands[i].entry.version,
+					kind        = strings.clone(cands[i].entry.kind, allocator),
+					age_days    = cands[i].entry.age_days,
+					age_unknown = cands[i].entry.age_unknown,
+					preview     = strings.clone(cands[i].entry.preview, allocator),
 				})
 			}
 		}
@@ -1814,8 +1817,13 @@ curator_build_report :: proc(
 			fh.file, fh.chars, fh.cap, fh.percent, fh.entry_count, fh.unlocked_count, warn_s)
 		if fh.at_warn {
 			for oe in fh.oldest_unlocked {
-				fmt.sbprintf(mb, "  - oldest unlocked for review: ^%s (v%d, %s, age=%dd): %s\n",
-					oe.id, oe.version, oe.kind, oe.age_days, oe.preview)
+				if oe.age_unknown {
+					fmt.sbprintf(mb, "  - oldest unlocked for review: ^%s (v%d, %s, age=legacy/unknown): %s\n",
+						oe.id, oe.version, oe.kind, oe.preview)
+				} else {
+					fmt.sbprintf(mb, "  - oldest unlocked for review: ^%s (v%d, %s, age=%dd): %s\n",
+						oe.id, oe.version, oe.kind, oe.age_days, oe.preview)
+				}
 			}
 		}
 	}
@@ -2125,7 +2133,11 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 			strings.write_string(b, `{"id":`); json_quote(b, oe.id)
 			fmt.sbprintf(b, `,"version":%d`, oe.version)
 			strings.write_string(b, `,"kind":`); json_quote(b, oe.kind)
-			fmt.sbprintf(b, `,"age_days":%d`, oe.age_days)
+			if oe.age_unknown {
+				strings.write_string(b, `,"age_unknown":true`)
+			} else {
+				fmt.sbprintf(b, `,"age_days":%d`, oe.age_days)
+			}
 			strings.write_string(b, `,"preview":`); json_quote(b, oe.preview)
 			strings.write_byte(b, '}')
 		}

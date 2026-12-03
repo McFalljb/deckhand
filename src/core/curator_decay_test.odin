@@ -1090,8 +1090,10 @@ curator_pr4_p1_open_isolation_and_per_entry_recall_chunking :: proc(t: ^testing.
 	r_oa_ctx := run_command(Memory_Open{id = chunk_a, after = 1}, ui)
 	testing.expect(t, r_oa_ctx.ok && strings.contains(r_oa_ctx.data, id_b), "memory_open after=1 must still reach adjacent entry B")
 
-	// Open A again (today) and record 1 earlier-day open -> 3 opens across 2 days for A ONLY.
+	// Open A again (today from UI — deduplicated with earlier anonymous UI opens on the same UTC day!)
+	// and record 2 distinct earlier-day opens -> 3 deduplicated opens across 3 days for A ONLY.
 	testing.expect(t, run_command(Memory_Open{id = chunk_a}, ui).ok)
+	testing.expect(t, exposure_log_record(id_a, "memory", "", "pi", "", "memory_open", now - 86400, session_key = "sess-day-yest"))
 	testing.expect(t, exposure_log_record(id_a, "memory", "", "pi", "", "memory_open", now - 2 * 86400, session_key = "sess-day-prev"))
 
 	// Check promote_to_l0: ONLY entry A must qualify — NEVER sibling B or C!

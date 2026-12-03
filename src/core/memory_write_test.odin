@@ -1446,4 +1446,25 @@ memory_pr4_p1_loaded_context_max_and_ref_overhead_cap :: proc(t: ^testing.T) {
 	testing.expectf(t, r_ovf_3.ok && strings.contains(r_ovf_3.data, `"routed_to_recall":true`), "overflow with 3 refs should reroute to recall: %s / %s", r_ovf_3.error, r_ovf_3.data)
 	pref_rec, _ := os.read_entire_file(fmt.tprintf("%s/memory/recall/preference.md", notes), context.temp_allocator)
 	testing.expect(t, strings.contains(string(pref_rec), fmt.tprintf("refs:%s]", three_refs)), string(pref_rec))
+
+	// 4. Round 2 P1: multi-byte CJK MEMORY.md (~3,900 runes = ~11,700 UTF-8 bytes) and worst-case
+	//    ASCII with full ref overhead + 5 Recent Sessions MUST keep tail entries and Recent Sessions intact.
+	cjk_line := fmt.tprintf("- [kind:fact v:1 src:user] %s <!-- ^mem_cjk00001 -->\n", strings.repeat("漢", 120, context.temp_allocator))
+	cjk_mem := strings.concatenate({strings.repeat(cjk_line, 24, context.temp_allocator), "- [kind:fact v:1 src:user] CJK_TAIL_SURVIVES <!-- ^mem_cjk00099 -->\n"}, context.temp_allocator)
+	five_sess := [5]Memory_Recent_Session{
+		{harness = "pi", title = "Session 1 title with realistic length", project = "deckhand", date = "2026-12-03", session_id = "sess_1111111111111111"},
+		{harness = "pi", title = "Session 2 title with realistic length", project = "deckhand", date = "2026-12-03", session_id = "sess_2222222222222222"},
+		{harness = "pi", title = "Session 3 title with realistic length", project = "deckhand", date = "2026-12-03", session_id = "sess_3333333333333333"},
+		{harness = "pi", title = "Session 4 title with realistic length", project = "deckhand", date = "2026-12-03", session_id = "sess_4444444444444444"},
+		{harness = "pi", title = "Session 5 tail must survive", project = "deckhand", date = "2026-12-03", session_id = "sess_5555555555555555"},
+	}
+	cjk_ctx := memory_build_loaded_context(strings.repeat("u", 1500, context.temp_allocator), cjk_mem, five_sess[:])
+	testing.expect(t, strings.contains(cjk_ctx, "CJK_TAIL_SURVIVES"), "CJK tail entry must survive rune-based context cap")
+	testing.expect(t, strings.contains(cjk_ctx, "Session 5 tail must survive"), "5th Recent Session must survive CJK loaded context")
+
+	max_ascii_u := strings.repeat("u", 2524, context.temp_allocator)
+	max_ascii_m := strings.concatenate({strings.repeat("m", 6020, context.temp_allocator), "\nASCII_TAIL_SURVIVES\n"}, context.temp_allocator)
+	ascii_ctx := memory_build_loaded_context(max_ascii_u, max_ascii_m, five_sess[:])
+	testing.expect(t, strings.contains(ascii_ctx, "ASCII_TAIL_SURVIVES"), "worst-case ASCII tail entry must survive")
+	testing.expect(t, strings.contains(ascii_ctx, "Session 5 tail must survive"), "5th Recent Session must survive worst-case ASCII + full refs")
 }

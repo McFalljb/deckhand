@@ -1112,11 +1112,8 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 	}
 
 	removed_copy := false
-	removed_skill_copy := false
 	if c.remove_deckhand_copy && m.dest_path != "" {
 		// Strictly verify dest_path is inside <notes_root>/instructions/ or <notes_root>/skills/.
-		sync.lock(&rules_mu)
-		defer sync.unlock(&rules_mu)
 		nroot := memory_notes_root_dir(context.temp_allocator)
 		if nroot != "" && !memory_is_symlink_path(m.dest_path) {
 			real_nroot := strings.trim_right(fs_real(nroot), "/")
@@ -1127,46 +1124,59 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 			raw_skill_prefix := fmt.tprintf("%s/skills/", nroot)
 			in_inst := (real_nroot != "" && strings.has_prefix(clean_dest, inst_prefix)) || strings.has_prefix(clean_dest, raw_inst_prefix)
 			in_skills := (real_nroot != "" && strings.has_prefix(clean_dest, skill_prefix)) || strings.has_prefix(clean_dest, raw_skill_prefix)
-			if (in_inst || in_skills) && !customization_path_has_dotdot(clean_dest) {
+			if in_inst && !customization_path_has_dotdot(clean_dest) {
+				sync.lock(&rules_mu)
+				defer sync.unlock(&rules_mu)
 				if adoption_remove_recursive_nofollow(clean_dest) == "" {
 					removed_copy = true
-					if in_skills {
-						removed_skill_copy = true
-					}
-					if in_inst {
-						base := filepath.base(clean_dest)
-						if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" {
-							_, _ = ledger_record_removal_internal(
-								fmt.tprintf("rule:global/%s", base),
-								.Prompt,
-								"user_direct",
-								fmt.tprintf("removed Deckhand copy on restore of %s", m.id),
-								fmt.tprintf("removed global/%s on adoption restore", base),
-							)
-							// If removing a harness override file while overrides.json has it set to replace/append,
-							// reset that harness back to "inherit" so it continues receiving Global AGENTS.md.
-							h_reset := ""
-							switch base {
-							case "pi.md":     h_reset = "pi"
-							case "CLAUDE.md": h_reset = "claude"
-							case "codex.md":  h_reset = "codex"
-							}
-							if h_reset != "" {
-								cur_mode := instruction_override_mode(h_reset)
-								if cur_mode == .Replace || cur_mode == .Append {
-									updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
-									updates[h_reset] = .Inherit
-									_, _ = instruction_write_overrides_locked(updates)
-								}
+					base := filepath.base(clean_dest)
+					if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" {
+						_, _ = ledger_record_removal_internal(
+							fmt.tprintf("rule:global/%s", base),
+							.Prompt,
+							"user_direct",
+							fmt.tprintf("removed Deckhand copy on restore of %s", m.id),
+							fmt.tprintf("removed global/%s on adoption restore", base),
+						)
+						// If removing a harness override file while overrides.json has it set to replace/append,
+						// reset that harness back to "inherit" so it continues receiving Global AGENTS.md.
+						h_reset := ""
+						switch base {
+						case "pi.md":     h_reset = "pi"
+						case "CLAUDE.md": h_reset = "claude"
+						case "codex.md":  h_reset = "codex"
+						}
+						if h_reset != "" {
+							cur_mode := instruction_override_mode(h_reset)
+							if cur_mode == .Replace || cur_mode == .Append {
+								updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
+								updates[h_reset] = .Inherit
+								_, _ = instruction_write_overrides_locked(updates)
 							}
 						}
 					}
 				}
+			} else if in_skills && !customization_path_has_dotdot(clean_dest) {
+				sync.lock(&skills_mu)
+				defer sync.unlock(&skills_mu)
+				if adoption_remove_recursive_nofollow(clean_dest) == "" {
+					removed_copy = true
+					slug := filepath.base(clean_dest)
+					if skill_name_ok(slug) {
+						_, _ = ledger_record_removal_internal(
+							fmt.tprintf("skill:%s", slug),
+							.Skill,
+							"user_direct",
+							fmt.tprintf("removed Deckhand skill copy on restore of %s", m.id),
+							fmt.tprintf("removed skills/%s on adoption restore", slug),
+						)
+					}
+					skills_snapshot_invalidate_locked()
+					memory_sync_trigger()
+					_, _ = skills_sync_harnesses_locked()
+				}
 			}
 		}
-	}
-	if removed_skill_copy {
-		_, _ = skills_sync_harnesses()
 	}
 
 	m.restored = true

@@ -2155,6 +2155,7 @@ hook_skill_use :: proc(t: ^testing.T) {
 		`{"session_id":"s-ign","tool_name":"Read","tool_input":{"file_path":"/vault/notes/harness-skills/unknown/good-slug/SKILL.md"}}`,
 		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"BadUpper"}}`,
 		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"-leading-dash"}}`,
+		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"other-plugin:deploy-check"}}`,
 		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":":missing-ns"}}`,
 		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"deckhand-skills:BadUpper"}}`,
 		`{"session_id":"s-ign","tool_name":"Skill","tool_input":{"skill":"a:b:c"}}`,

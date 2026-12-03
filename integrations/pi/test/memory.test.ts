@@ -951,12 +951,29 @@ test("memory extension: tool_result fires skill_record_use once per session for 
 		assert.deepEqual(recorded[4], { type: "skill_record_use", name: "cl-plugin-skill", trigger: "agent", harness: "pi" });
 		assert.deepEqual(recorded[5], { type: "skill_record_use", name: "cl-proj-skill", trigger: "agent", harness: "pi" });
 
-		// 6. New session_start clears per-session dedupe set
-		await pi.start();
-		await pi.fire("tool_result", { toolName: "read", input: { path: `${root}/skills/deploy-check/SKILL.md` }, isError: false });
-		await new Promise((r) => setImmediate(r));
-		assert.equal(recorded.length, 7);
-		assert.equal(recorded[6].name, "deploy-check");
+		// 6. New session_start clears per-session dedupe set, and DECKHAND_SOCKET-derived data_dir
+		//    matches claude-plugin, claude-projects, and pi-projects layouts via extractSkillSlugUnderRoot
+		const prevSock = process.env.DECKHAND_SOCKET;
+		process.env.DECKHAND_SOCKET = "/tmp/custom-dh-data/run/deckhand.sock";
+		try {
+			await pi.start();
+			await pi.fire("tool_result", { toolName: "read", input: { path: `${root}/skills/deploy-check/SKILL.md` }, isError: false });
+			await new Promise((r) => setImmediate(r));
+			await pi.fire("tool_result", { toolName: "read", input: { path: `/tmp/custom-dh-data/harness-skills/claude-plugin/skills/sock-cl-plugin/SKILL.md` }, isError: false });
+			await new Promise((r) => setImmediate(r));
+			await pi.fire("tool_result", { toolName: "read", input: { path: `/tmp/custom-dh-data/harness-skills/claude-projects/0123456789abcdef/skills/sock-cl-proj/SKILL.md` }, isError: false });
+			await new Promise((r) => setImmediate(r));
+			await pi.fire("tool_result", { toolName: "read", input: { path: `/tmp/custom-dh-data/harness-skills/pi-projects/fedcba9876543210/sock-pi-proj/SKILL.md` }, isError: false });
+			await new Promise((r) => setImmediate(r));
+			assert.equal(recorded.length, 10);
+			assert.equal(recorded[6].name, "deploy-check");
+			assert.equal(recorded[7].name, "sock-cl-plugin");
+			assert.equal(recorded[8].name, "sock-cl-proj");
+			assert.equal(recorded[9].name, "sock-pi-proj");
+		} finally {
+			if (prevSock === undefined) delete process.env.DECKHAND_SOCKET;
+			else process.env.DECKHAND_SOCKET = prevSock;
+		}
 	});
 });
 

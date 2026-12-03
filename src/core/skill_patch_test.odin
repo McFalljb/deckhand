@@ -216,7 +216,7 @@ test_skill_patch_golden_equality_and_approve_invariants :: proc(t: ^testing.T) {
 
 	ui := Caller{kind = .UI}
 
-	// 1. Create a user-owned active skill and verify golden equality for append_step + append_recovery.
+	// 1. Create a user-owned active skill (explicitly opted into allow_atlas_patches) and verify golden equality for append_step + append_recovery.
 	w1, _ := skill_write_apply(Skill_Write{
 		op          = "add",
 		name        = "user-deploy",
@@ -224,6 +224,14 @@ test_skill_patch_golden_equality_and_approve_invariants :: proc(t: ^testing.T) {
 		body        = SKILL_PATCH_SAMPLE_BODY,
 	}, ui)
 	if !testing.expectf(t, w1.ok, "add user-deploy failed: %s", w1.error) do return
+	{
+		sp := fmt.tprintf("%s/skills/user-deploy/SKILL.md", notes_d)
+		if raw, ok_r, _ := memory_read_text_nofollow(sp, context.temp_allocator); ok_r {
+			patched, _ := strings.replace_all(raw, "status: active\n", "status: active\nallow_atlas_patches: true\n", context.temp_allocator)
+			_ = os.write_entire_file(sp, transmute([]u8)patched)
+		}
+		skills_snapshot_reset_for_test()
+	}
 
 	base_hash1 := skill_body_sha256(SKILL_PATCH_SAMPLE_BODY, context.temp_allocator)
 	step_text := "Run `odin check src/core -no-entry-point` and verify exit 0."

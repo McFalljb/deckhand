@@ -1062,19 +1062,19 @@ reload_build :: proc(cwds: []string) {
 			add_dir(fmt.tprintf("%s/prompts", pd), "")
 			add_dir(fmt.tprintf("%s/rules", pd), "")
 		}
-		// Deckhand unified instructions & exported pi skills (customization.odin, skill_assets.odin).
-		if idir := rule_instructions_dir(context.temp_allocator); idir != "" && path_kind(idir) == .Dir {
-			add_dir(idir, "")
+		// Deckhand unified instructions (pi-relevant files only; cold-start safe) & exported pi skills.
+		if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
+			add_file(fmt.tprintf("%s/AGENTS.md", idir), "")
+			add_file(fmt.tprintf("%s/pi.md", idir), "")
+			add_file(fmt.tprintf("%s/overrides.json", idir), "")
 		}
 		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
-			pi_skills := fmt.tprintf("%s/pi", exp_root)
-			if path_kind(pi_skills) == .Dir do add_dir(pi_skills, "")
+			add_dir(fmt.tprintf("%s/pi", exp_root), "")
 			for c in cwds {
 				if c == RELOAD_SCOPE_ATLAS do continue
 				if canon := skills_canonical_cwd(c, context.temp_allocator); canon != "" {
 					if h := skill_project_hash(canon, context.temp_allocator); h != "" {
-						pdir := fmt.tprintf("%s/pi-projects/%s", exp_root, h)
-						if path_kind(pdir) == .Dir do add_dir(pdir, c)
+						add_dir(fmt.tprintf("%s/pi-projects/%s", exp_root, h), c)
 					}
 				}
 			}

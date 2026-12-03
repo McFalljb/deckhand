@@ -410,37 +410,158 @@ test_phase2b_watcher_integration :: proc(t: ^testing.T) {
 	proj_cwd := fmt.tprintf("%s/proj", env.root)
 	os.make_directory_all(proj_cwd)
 
-	// 1. reload_build (pi) watches <notes_root>/instructions and <data_dir>/harness-skills/pi.
+	// 1. reload_build (pi) watches ONLY pi-relevant instruction files (not CLAUDE.md/codex.md) and harness-skills/pi.
 	reload_build([]string{proj_cwd})
 	defer reload_build({})
-	real_idir := fs_real(idir)
-	if real_idir == "" do real_idir = idir
 	real_pi := fs_real(fmt.tprintf("%s/pi", exp_root))
 	if real_pi == "" do real_pi = fmt.tprintf("%s/pi", exp_root)
 
-	found_pi_inst := false
 	found_pi_skills := false
 	for d in reload_watch_dirs() {
-		if d == real_idir do found_pi_inst = true
 		if d == real_pi do found_pi_skills = true
 	}
-	testing.expect(t, found_pi_inst, "reload_build must watch <notes_root>/instructions")
 	testing.expect(t, found_pi_skills, "reload_build must watch <data_dir>/harness-skills/pi")
 
-	// 2. claude_reload_build (Claude & Codex) watches <notes_root>/instructions and harness-skills.
+	// 2. claude_reload_build (Claude & Codex) watches ONLY harness-relevant instruction files & harness-skills.
 	claude_reload_build([]string{proj_cwd}, .Claude)
 	defer claude_reload_build({}, .Claude)
 	cl_srcs := claude_reload_sources_for_test(.Claude)
-	_, found_cl_inst := cl_srcs[fmt.tprintf("%s/", idir)]
+	_, found_cl_agents := cl_srcs[fmt.tprintf("%s/AGENTS.md", idir)]
+	_, found_cl_md := cl_srcs[fmt.tprintf("%s/CLAUDE.md", idir)]
+	_, found_cl_ov := cl_srcs[fmt.tprintf("%s/overrides.json", idir)]
+	_, found_cl_pi_md := cl_srcs[fmt.tprintf("%s/pi.md", idir)]
 	_, found_cl_skills := cl_srcs[fmt.tprintf("%s/claude-plugin/skills/", exp_root)]
-	testing.expect(t, found_cl_inst, "claude_reload_build(.Claude) must watch <notes_root>/instructions")
+	testing.expect(t, found_cl_agents && found_cl_md && found_cl_ov, "claude_reload_build(.Claude) must watch AGENTS.md, CLAUDE.md, overrides.json")
+	testing.expect(t, !found_cl_pi_md, "claude_reload_build(.Claude) must NOT watch pi.md")
 	testing.expect(t, found_cl_skills, "claude_reload_build(.Claude) must watch harness-skills/claude-plugin/skills")
 
 	claude_reload_build([]string{proj_cwd}, .Codex)
 	defer claude_reload_build({}, .Codex)
 	cx_srcs := claude_reload_sources_for_test(.Codex)
-	_, found_cx_inst := cx_srcs[fmt.tprintf("%s/", idir)]
+	_, found_cx_agents := cx_srcs[fmt.tprintf("%s/AGENTS.md", idir)]
+	_, found_cx_md := cx_srcs[fmt.tprintf("%s/codex.md", idir)]
+	_, found_cx_ov := cx_srcs[fmt.tprintf("%s/overrides.json", idir)]
+	_, found_cx_cl_md := cx_srcs[fmt.tprintf("%s/CLAUDE.md", idir)]
 	_, found_cx_skills := cx_srcs[fmt.tprintf("%s/codex/", exp_root)]
-	testing.expect(t, found_cx_inst, "claude_reload_build(.Codex) must watch <notes_root>/instructions")
+	testing.expect(t, found_cx_agents && found_cx_md && found_cx_ov, "claude_reload_build(.Codex) must watch AGENTS.md, codex.md, overrides.json")
+	testing.expect(t, !found_cx_cl_md, "claude_reload_build(.Codex) must NOT watch CLAUDE.md")
 	testing.expect(t, found_cx_skills, "claude_reload_build(.Codex) must watch harness-skills/codex")
+}
+
+@(test)
+test_phase2b_review_findings_regressions :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "p2b-regressions")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/fake-home", env.root)
+	os.make_directory_all(fake_home)
+	prev_home := customization_home_override
+	customization_home_override = fake_home
+	defer { customization_home_override = prev_home }
+
+	ui := Caller{kind = .UI}
+
+	// 1. skill_adopt refuses overwriting an existing Deckhand slug (while dry-run reports conflict=true).
+	existing_dir := fmt.tprintf("%s/skills/dup-slug", env.notes)
+	os.make_directory_all(existing_dir)
+	existing_md := "---\nname: dup-slug\ndescription: Pre-existing locked skill\nversion: 3\ncreated_by: user\nstatus: active\nlocked: true\n---\nOriginal body\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", existing_dir), transmute([]u8)existing_md)
+
+	nat_dup := fmt.tprintf("%s/.agents/skills/dup-slug", fake_home)
+	os.make_directory_all(nat_dup)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", nat_dup), transmute([]u8)string("---\nname: dup-slug\ndescription: Native version\n---\nNew body\n"))
+
+	dry_dup, _ := skill_adopt_apply(Skill_Adopt{source_path = nat_dup}, ui)
+	dry_dup_obj := p2b_parse_data(t, dry_dup)
+	testing.expect(t, p2b_bool(dry_dup_obj, "conflict"), "dry-run must report conflict=true")
+	exec_dup, _ := skill_adopt_apply(Skill_Adopt{source_path = nat_dup, expected_digest = p2b_str(dry_dup_obj, "digest")}, ui)
+	testing.expect(t, !exec_dup.ok, "skill_adopt execute must refuse existing Deckhand slug")
+	still_md, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/SKILL.md", existing_dir), context.temp_allocator)
+	testing.expect_value(t, still_md, existing_md)
+
+	// 2. skill_set_scope refuses partial update on invalid scope & rejects relative/root/flow project paths.
+	inv_dir := fmt.tprintf("%s/skills/invalid-scope-skill", env.notes)
+	os.make_directory_all(inv_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", inv_dir), transmute([]u8)string("---\nname: invalid-scope-skill\ndescription: Bad scope\nversion: 1\ncreated_by: user\nstatus: active\nscope_projects: not-an-abs-path\n---\nBody\n"))
+	skills_snapshot_reset_for_test()
+
+	part_res, _ := skill_set_scope_apply(Skill_Set_Scope{name = "invalid-scope-skill", harnesses = "pi", expected_version = 1}, ui)
+	testing.expect(t, !part_res.ok, "partial update on invalid scope must be refused")
+
+	for bad_proj in ([]string{"my-repo", "/", "[/repo]"}) {
+		bad_p, _ := skill_set_scope_apply(Skill_Set_Scope{name = "dup-slug", projects = bad_proj, expected_version = 3}, ui)
+		testing.expectf(t, !bad_p.ok, "bad project scope %q must be refused", bad_proj)
+	}
+
+	// 3. Skills_Inventory{project_id} with scope_harnesses set returns matches_project = true;
+	//    ~/.agents/skills shadowing a Codex-only skill reports harness="codex", pi_native_wins=false;
+	//    archived/draft skills emit zero shadows.
+	proj_dir := fmt.tprintf("%s/my-proj", env.root)
+	os.make_directory_all(proj_dir)
+	prev_projs := state.projects
+	test_proj := Project{id = 9991, cwd = proj_dir}
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, test_proj)
+	defer { state.projects = prev_projs }
+
+	cx_only_dir := fmt.tprintf("%s/skills/agents-shared", env.notes)
+	os.make_directory_all(cx_only_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", cx_only_dir), transmute([]u8)fmt.tprintf("---\nname: agents-shared\ndescription: Codex only\nversion: 1\ncreated_by: user\nstatus: active\nscope_harnesses: codex\nscope_projects: %s\n---\nBody\n", proj_dir))
+
+	draft_dir := fmt.tprintf("%s/skills/draft-shadow", env.notes)
+	os.make_directory_all(draft_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", draft_dir), transmute([]u8)string("---\nname: draft-shadow\ndescription: Draft skill\nversion: 1\ncreated_by: agent\nstatus: draft\n---\nBody\n"))
+
+	for nm in ([]string{"agents-shared", "draft-shadow"}) {
+		nd := fmt.tprintf("%s/.agents/skills/%s", fake_home, nm)
+		os.make_directory_all(nd)
+		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", nd), transmute([]u8)fmt.tprintf("---\nname: %s\ndescription: Native\n---\nBody\n", nm))
+	}
+	skills_snapshot_reset_for_test()
+
+	inv_r, _ := skills_inventory_apply(Skills_Inventory{project_id = 9991}, ui)
+	inv_o := p2b_parse_data(t, inv_r)
+	for dv in inv_o["deckhand_skills"].(json.Array) {
+		do_obj := dv.(json.Object)
+		nm := p2b_str(do_obj, "name")
+		if nm == "agents-shared" {
+			testing.expect(t, p2b_bool(do_obj, "matches_project"), "matches_project must be true even when scope_harnesses is set")
+			shs := do_obj["shadowed_by"].(json.Array)
+			testing.expect_value(t, len(shs), 1)
+			sh0 := shs[0].(json.Object)
+			testing.expect_value(t, p2b_str(sh0, "harness"), "codex")
+			testing.expect(t, !p2b_bool(sh0, "pi_native_wins"), "codex-only skill must report pi_native_wins=false")
+		}
+		if nm == "draft-shadow" {
+			shs := do_obj["shadowed_by"].(json.Array)
+			testing.expect_value(t, len(shs), 0)
+		}
+	}
+
+	// 4. skill_patch_approve refuses when allow_atlas_patches is false.
+	no_patch_dir := fmt.tprintf("%s/skills/no-patch-skill", env.notes)
+	os.make_directory_all(no_patch_dir)
+	np_body := "1. Step one.\n\n## Error Recovery\n- Recover.\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", no_patch_dir), transmute([]u8)fmt.tprintf("---\nname: no-patch-skill\ndescription: User skill\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n%s", np_body))
+	skills_snapshot_reset_for_test()
+
+	pa_res := skill_patch_approve("no-patch-skill", "append_step", "Step two.", skill_body_sha256(np_body, context.temp_allocator), "test")
+	testing.expect(t, !pa_res.ok, "skill_patch_approve must refuse when allow_atlas_patches is false")
+	testing.expect(t, strings.contains(pa_res.error, "does not allow automatic Atlas patches"), pa_res.error)
+
+	// 5. skill_export_dir_atomic skips rewrite (preserving inode & mtime) when content is unchanged.
+	_, _ = skills_sync_harnesses()
+	exp_md := fmt.tprintf("%s/pi/no-patch-skill/SKILL.md", skills_harness_export_root(context.temp_allocator))
+	st1: posix.stat_t
+	testing.expect_value(t, posix.lstat(strings.clone_to_cstring(exp_md, context.temp_allocator), &st1), posix.result.OK)
+	_, _ = skills_sync_harnesses()
+	st2: posix.stat_t
+	testing.expect_value(t, posix.lstat(strings.clone_to_cstring(exp_md, context.temp_allocator), &st2), posix.result.OK)
+	testing.expect_value(t, st1.st_ino, st2.st_ino)
+	testing.expect_value(t, st1.st_mtim.tv_sec, st2.st_mtim.tv_sec)
+	testing.expect_value(t, st1.st_mtim.tv_nsec, st2.st_mtim.tv_nsec)
 }

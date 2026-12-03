@@ -637,7 +637,7 @@ scope_is_clear_token :: proc(raw: string) -> bool {
 	return s == "*" || s == "all"
 }
 
-@(private = "file")
+@(private = "package")
 scope_parse_axis_csv :: proc(axis, raw_val: string, allocator := context.temp_allocator) -> (items: []string, ok: bool, err: string) {
 	val := scope_unquote(raw_val)
 	if val == "" {

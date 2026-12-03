@@ -830,14 +830,14 @@ skill_proj_hash_ok :: proc(s: string) -> bool {
 }
 
 // Extracts a validated skill slug from a Claude Code Skill tool input, stripping
-// an optional "<plugin>:" namespace prefix (e.g. "deckhand-skills:<slug>" or
-// "deckhand-project-skills:<slug>").
+// ONLY Deckhand's own plugin namespace prefixes ("deckhand-skills:<slug>" or
+// "deckhand-project-skills:<slug>") before skill_slug_ok validation.
 skill_slug_from_tool_name :: proc(raw: string) -> string {
 	cand := strings.trim_space(raw)
 	if colon := strings.index_byte(cand, ':'); colon >= 0 {
 		ns := cand[:colon]
 		rest := cand[colon + 1:]
-		if !skill_slug_ok(ns) || !skill_slug_ok(rest) do return ""
+		if (ns != "deckhand-skills" && ns != "deckhand-project-skills") || !skill_slug_ok(rest) do return ""
 		return rest
 	}
 	return skill_slug_ok(cand) ? cand : ""

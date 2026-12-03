@@ -977,7 +977,7 @@ skills_snapshot_expire_recheck_for_test :: proc() {
 	skills_snapshot.last_check = {}
 }
 
-@(private = "file")
+@(private = "package")
 skills_snapshot_invalidate_locked :: proc() {
 	skills_snapshot.valid = false
 	skills_snapshot.last_check = {}
@@ -1475,8 +1475,14 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 			if first_err == "" do first_err = cperr
 		} else {
 			manifest_path := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cp)
-			if wok, werr := memory_write_atomic(real_export, manifest_path, CLAUDE_GLOBAL_PLUGIN_JSON); !wok {
-				if first_err == "" do first_err = werr
+			cur_m, cur_m_ok, _ := memory_read_text_nofollow(manifest_path, context.temp_allocator)
+			m_ok := true
+			m_err := ""
+			if !cur_m_ok || cur_m != CLAUDE_GLOBAL_PLUGIN_JSON {
+				m_ok, m_err = memory_write_atomic(real_export, manifest_path, CLAUDE_GLOBAL_PLUGIN_JSON)
+			}
+			if !m_ok {
+				if first_err == "" do first_err = m_err
 			} else if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cp), claude_global_set, manifests); cerr != "" && first_err == "" {
 				first_err = cerr
 			}
@@ -1530,8 +1536,14 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 						if first_err == "" do first_err = cderr
 					} else {
 						cmanifest := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cdir)
-						if wok, werr := memory_write_atomic(real_export, cmanifest, CLAUDE_PROJECT_PLUGIN_JSON); !wok {
-							if first_err == "" do first_err = werr
+						cur_cm, cur_cm_ok, _ := memory_read_text_nofollow(cmanifest, context.temp_allocator)
+						cm_ok := true
+						cm_err := ""
+						if !cur_cm_ok || cur_cm != CLAUDE_PROJECT_PLUGIN_JSON {
+							cm_ok, cm_err = memory_write_atomic(real_export, cmanifest, CLAUDE_PROJECT_PLUGIN_JSON)
+						}
+						if !cm_ok {
+							if first_err == "" do first_err = cm_err
 						} else if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cdir), cl_pset, manifests); cerr != "" && first_err == "" {
 							first_err = cerr
 						}
@@ -1550,6 +1562,7 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		skill_cleanup_stale_project_dirs(real_export, claude_projects_root, claude_proj_keep)
 	}
 
+	claude_reload_mark_skills_dirty()
 	return active_count, first_err
 }
 
@@ -1993,6 +2006,9 @@ skill_patch_approve :: proc(
 	}
 	if existing_meta.locked {
 		return fail(fmt.tprintf("skill %q is locked; unlock it before applying this edit", clean_name))
+	}
+	if !existing_meta.allow_atlas_patches {
+		return fail(fmt.tprintf("skill %q does not allow automatic Atlas patches", clean_name))
 	}
 	if existing_meta.scope.invalid {
 		return fail(fmt.tprintf("cannot patch skill %q with invalid scope_* frontmatter", clean_name))

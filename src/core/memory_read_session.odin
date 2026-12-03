@@ -480,12 +480,15 @@ Memory_Turn_Window_Result :: struct {
 @(private = "file")
 memory_compact_tool_args :: proc(v: json.Value, alloc: runtime.Allocator) -> string {
 	if v == nil do return ""
+	// Redact parsed, JSON-unescaped string values BEFORE marshaling so escaped quotes/newlines
+	// (e.g. \"Bearer ...\" or PEM \n blocks inside Codex JSON-encoded arguments) never evade regexes.
+	red_v := memory_redact_json_value(v, context.temp_allocator)
 	raw := ""
-	#partial switch x in v {
+	#partial switch x in red_v {
 	case json.String:
 		raw = string(x)
 	case:
-		if data, merr := json.marshal(v, allocator = context.temp_allocator); merr == nil {
+		if data, merr := json.marshal(red_v, allocator = context.temp_allocator); merr == nil {
 			raw = string(data)
 		}
 	}

@@ -150,6 +150,7 @@ Memory_Recall.trigger
 Memory_Search.account
 Memory_Search.harness
 Memory_Search.kind
+Memory_Search.role
 Memory_Search.since
 Memory_Search.until
 Memory_Sessions.account

@@ -153,7 +153,7 @@ function formatCoreSearch(data: R): string {
 			? `${h.line_or_turn_start}`
 			: `${h.line_or_turn_start}-${h.line_or_turn_end}`;
 		// Keep source-controlled title strictly inside the data fence, never in the top-level header.
-		const meta = [h.kind, h.harness, h.session_id, h.date, h.project, h.account, `#${range}`].filter(Boolean).join(" | ");
+		const meta = [h.kind, h.harness, h.role, h.session_id, h.date, h.project, h.account, `#${range}`].filter(Boolean).join(" | ");
 		lines.push(`[${h.id}] (${meta})\n${embedTitleInsideFence(h.title, h.excerpt)}`);
 	}
 	if (indexing) lines.push("(index still updating)");
@@ -563,13 +563,14 @@ export default function memory(pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "memory_search",
 			label: "Search shared memory",
-			description: `Search indexed Claude, pi, and Codex transcripts, shared memory notes, and skills with BM25 ranking (via Deckhand core when connected, falling back to local note search when standalone; max ${MAX_SEARCH_HITS} hits). Returns opaque IDs and redacted, data-fenced excerpts. Never reads credential files.`,
-			promptSnippet: "Search indexed transcripts, shared memory notes, and skills (BM25, date/kind/harness filters)",
+			description: `Search indexed Claude, pi, and Codex transcripts (prose and redacted tool errors/high-signal commands), shared memory notes, and skills with BM25 ranking (via Deckhand core when connected, falling back to local note search when standalone; max ${MAX_SEARCH_HITS} hits). Returns opaque IDs and redacted, data-fenced excerpts. Never reads credential files.`,
+			promptSnippet: "Search indexed transcripts, shared memory notes, and skills (BM25, date/kind/harness/role filters)",
 			parameters: Type.Object({
 				query: Type.Optional(Type.String({ description: "Search query string (preferred for BM25 ranking)" })),
 				terms: Type.Optional(Type.Array(Type.String(), { description: "Search terms (joined into query when query is omitted)" })),
 				kind: Type.Optional(Type.Union([Type.Literal("transcript"), Type.Literal("memory"), Type.Literal("skill")], { description: "Filter by source kind: transcript, memory, or skill" })),
 				harness: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi"), Type.Literal("codex")], { description: "Filter transcript hits by harness: claude, pi, or codex" })),
+				role: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("assistant"), Type.Literal("tool")], { description: "Filter transcript hits by role: user, assistant, or tool (isolated tool_fts)" })),
 				since: Type.Optional(Type.String({ description: "Start date YYYY-MM-DD" })),
 				until: Type.Optional(Type.String({ description: "End date YYYY-MM-DD" })),
 				folder: Type.Optional(Type.String({ description: "Local fallback only: subfolder under notes root (e.g. memory, sessions)" })),
@@ -591,6 +592,7 @@ export default function memory(pi: ExtensionAPI) {
 						...(typeof p.limit === "number" && p.limit > 0 ? { limit: p.limit } : {}),
 						...(typeof p.kind === "string" && p.kind ? { kind: p.kind } : {}),
 						...(typeof p.harness === "string" && p.harness ? { harness: p.harness } : {}),
+						...(typeof p.role === "string" && p.role ? { role: p.role } : {}),
 						...(typeof p.since === "string" && p.since ? { since: p.since } : {}),
 						...(typeof p.until === "string" && p.until ? { until: p.until } : {}),
 						...(typeof p.project_id === "number" && p.project_id > 0 ? { project_id: p.project_id } : {}),
@@ -605,11 +607,11 @@ export default function memory(pi: ExtensionAPI) {
 						if (msg === "Deckhand: cancelled") throw err;
 						const isTransport = msg.startsWith("Deckhand: ");
 						const root = notesRootFromEnv();
-						if (!isTransport || !root || p.kind === "transcript" || p.harness) throw err;
+						if (!isTransport || !root || p.kind === "transcript" || p.harness || p.role) throw err;
 					}
 				}
 
-				if (p.kind === "transcript" || p.harness) {
+				if (p.kind === "transcript" || p.harness || p.role) {
 					throw new Error("Transcript search requires a live Deckhand connection.");
 				}
 				const root = notesRootFromEnv();

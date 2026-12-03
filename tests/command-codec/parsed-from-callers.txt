@@ -430,6 +430,7 @@ Memory_Search.kind
 Memory_Search.limit
 Memory_Search.project_id
 Memory_Search.query
+Memory_Search.role
 Memory_Search.since
 Memory_Search.until
 Memory_Sessions.account
@@ -769,6 +770,7 @@ Set_Learning_Paused.paused
 Set_Left_Tab.tab
 Set_Machines_Reachable.confirm
 Set_Machines_Reachable.on
+Set_Memory_Fts_Retention.days
 Set_Mod_Allow_Hide_Rows.on
 Set_Mods_Enabled.on
 Set_Mods_Paused.paused

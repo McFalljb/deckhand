@@ -357,6 +357,7 @@ settings_defaults :: proc() {
 	state.settings.separate_core = separate_core_default_on
 	state.settings.remote_machines = remote_machines_default_on
 	state.settings.machines_reachable = machines_reachable_default_on
+	state.settings.memory_fts_retention_days, state.settings.memory_fts_retention_chosen = MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS, false
 }
 
 // Settings › Copy a control token: a new control token, as the shell exports `deckhand --ctl` reads,
@@ -867,6 +868,7 @@ Command :: union {
 	Memory_Sessions,
 	Memory_Read_Session,
 	Memory_Rebuild,
+	Set_Memory_Fts_Retention,
 	// Atlas A2 typed memory store, write scans & Loaded snapshot (memory_write.odin, memory_snapshot.odin, memory_curate.odin)
 	Memory_Write,
 	Remember,
@@ -1797,6 +1799,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return memory_read_session_apply(c, caller, request_id)
 	case Memory_Rebuild:
 		return memory_rebuild_apply(c, caller, request_id)
+	case Set_Memory_Fts_Retention:
+		return apply_set_memory_fts_retention(c)
 	case Memory_Write:
 		return memory_write_apply(c, caller)
 	case Remember:

@@ -302,7 +302,7 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 		sl := strings.last_index_byte(tok, '/')
 		base := strings.to_lower(sl >= 0 ? tok[sl + 1:] : tok, context.temp_allocator)
 		switch base {
-		case "sudo":
+		case "sudo", "doas":
 			i += 1
 			for i < len(toks) && strings.has_prefix(toks[i], "-") {
 				f := toks[i]
@@ -310,6 +310,22 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 				if (f == "-u" || f == "-g" || f == "-C" || f == "-p" || f == "-r" || f == "-t") && i < len(toks) {
 					i += 1
 				}
+			}
+			continue
+		case "nice":
+			i += 1
+			for i < len(toks) && strings.has_prefix(toks[i], "-") {
+				f := toks[i]
+				i += 1
+				if (f == "-n" || f == "--adjustment") && i < len(toks) do i += 1
+			}
+			continue
+		case "stdbuf":
+			i += 1
+			for i < len(toks) && strings.has_prefix(toks[i], "-") {
+				f := toks[i]
+				i += 1
+				if (f == "-i" || f == "-o" || f == "-e" || f == "--input" || f == "--output" || f == "--error") && i < len(toks) do i += 1
 			}
 			continue
 		case "command", "builtin", "nohup", "time", "exec", "xargs":
@@ -334,10 +350,15 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 }
 
 // Defensive fail-closed denylist for secret-dumping shell commands across pipes, chains,
-// subshells `$(...)` / `` `...` ``, wrappers (`sudo`, `command`, etc.), and `sh -c` scripts.
+// subshells `$(...)` / `` `...` ``, wrappers (`sudo`, `doas`, `nice`, `stdbuf`, `su`, `ssh`, `command`),
+// inline env dumps (`process.env`, `os.environ`, `ENV[`), and `sh`/`fish -c` scripts.
 @(private = "package")
 memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
-	if cmd == "" || depth > 4 do return false
+	if cmd == "" do return false
+	if depth > 4 do return true
+	if strings.contains(cmd, "process.env") || strings.contains(cmd, "os.environ") || strings.contains(cmd, "ENV[") {
+		return true
+	}
 	segs := make([dynamic]string, 0, 8, context.temp_allocator)
 	memory_shell_extract_segments(cmd, &segs)
 	for seg in segs {
@@ -350,7 +371,7 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
 		args := toks[fi + 1:]
 		switch base {
-		case "env", "printenv", "export":
+		case "env", "printenv", "export", "eval", "set", "declare", "typeset":
 			return true
 		case "security":
 			for a in args {
@@ -399,11 +420,32 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 					}
 				}
 			}
-		case "bash", "sh", "zsh", "dash":
+		case "bash", "sh", "zsh", "dash", "fish":
 			for a, ai in args {
-				if (a == "-c" || a == "-lc" || a == "-cl") && ai + 1 < len(args) {
+				if (a == "-c" || a == "-lc" || a == "-cl" || a == "--command") && ai + 1 < len(args) {
 					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
 				}
+			}
+		case "su":
+			for a, ai in args {
+				if (a == "-c" || a == "--command") && ai + 1 < len(args) {
+					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
+				}
+			}
+		case "ssh":
+			ai := 0
+			for ai < len(args) && strings.has_prefix(args[ai], "-") {
+				f := args[ai]
+				ai += 1
+				switch f {
+				case "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-B":
+					if ai < len(args) do ai += 1
+				}
+			}
+			if ai < len(args) do ai += 1 // destination host
+			if ai < len(args) {
+				remote := strings.join(args[ai:], " ", context.temp_allocator)
+				if memory_shell_cmd_is_secret_denied(remote, depth + 1) do return true
 			}
 		}
 	}
@@ -555,7 +597,8 @@ memory_shell_cmd_classify :: proc(cmd: string) -> (is_high_signal, is_sql, is_bu
 memory_tool_is_skipped_read :: proc(tool_name: string) -> bool {
 	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
 	switch tn {
-	case "read", "read_file", "view_file", "open_file", "cat", "glob", "find", "find_files", "ls", "list_dir":
+	case "read", "read_file", "view_file", "open_file", "cat", "glob", "find", "find_files", "ls", "list_dir",
+	     "bashoutput", "bash_output", "write_stdin":
 		return true
 	}
 	return false
@@ -842,19 +885,36 @@ memory_tool_prepare_call :: proc(tool_name: string, raw_inp: json.Value, home, r
 }
 
 @(private = "file")
+TOOL_OUT_REDACT_WINDOW :: 8192
+
+// Bounds multi-MB tool output to first 8 KiB + last 8 KiB on UTF-8 rune boundaries before running
+// regex redaction so stale memory_open refreshes never stall on huge stdout dumps.
+@(private = "file")
+memory_tool_bound_output :: proc(out_text: string) -> string {
+	if len(out_text) <= TOOL_OUT_REDACT_WINDOW * 2 do return out_text
+	head := cut_utf8(out_text, TOOL_OUT_REDACT_WINDOW)
+	tail_start := len(out_text) - TOOL_OUT_REDACT_WINDOW
+	for tail_start < len(out_text) && (out_text[tail_start] & 0xC0) == 0x80 {
+		tail_start += 1
+	}
+	tail := tail_start < len(out_text) ? out_text[tail_start:] : ""
+	return fmt.tprintf("%s\n%s", head, tail)
+}
+
+@(private = "file")
 memory_tool_extract_error_lines :: proc(red_out: string, max_bytes := TOOL_ERR_OUT_MAX_BYTES) -> string {
 	if red_out == "" do return ""
-	non_empty := make([dynamic]string, 0, 16, context.temp_allocator)
+	first_non_empty := ""
 	err_lines := make([dynamic]string, 0, 3, context.temp_allocator)
 	it := red_out
 	for raw in strings.split_lines_iterator(&it) {
 		t := strings.trim_space(raw)
 		if t == "" do continue
-		if len(non_empty) < 32 do append(&non_empty, t)
+		if first_non_empty == "" do first_non_empty = t
 		if len(err_lines) < 3 {
 			low := strings.to_lower(t, context.temp_allocator)
 			is_err_line := false
-			for kw in ([]string{"error", "failed", "fail", "fatal", "panic", "exception", "traceback", "denied", "cannot", "unable", "not found", "exit", "syntax", "undefined", "assertion", "conflict", "mismatch", "invalid", "refused", "timeout", "enoent", "eacces"}) {
+			for kw in ([]string{"error", "fatal", "panic", "exception", "traceback", "failed", "fail", "denied", "syntax", "errno", "exit code", "cannot", "unable", "not found", "undefined", "mismatch", "violation", "assert", "segfault", "oom", "timeout", "enoent", "eacces", "refused", "invalid", "conflict"}) {
 				if strings.contains(low, kw) {
 					is_err_line = true
 					break
@@ -863,17 +923,14 @@ memory_tool_extract_error_lines :: proc(red_out: string, max_bytes := TOOL_ERR_O
 			if is_err_line do append(&err_lines, t)
 		}
 	}
-	picked := make([dynamic]string, 0, 3, context.temp_allocator)
-	for l in err_lines do append(&picked, l)
-	for l in non_empty {
-		if len(picked) >= 3 do break
-		dup := false
-		for ex in picked do if ex == l { dup = true; break }
-		if !dup do append(&picked, l)
+	if len(err_lines) > 0 {
+		joined := strings.join(err_lines[:], " | ", context.temp_allocator)
+		return cut_utf8(joined, max_bytes)
 	}
-	if len(picked) == 0 do return ""
-	joined := strings.join(picked[:], " | ", context.temp_allocator)
-	return cut_utf8(joined, max_bytes)
+	if first_non_empty == "" do return ""
+	// Zero lines matched an error/diagnostic keyword: emit at most 1 short redacted line (<=120B)
+	// so noisy scripts cannot dump 360B of arbitrary stdout.
+	return cut_utf8(first_non_empty, min(max_bytes, 120))
 }
 
 @(private = "file")
@@ -953,8 +1010,13 @@ memory_tool_record_result :: proc(
 	err_now := is_err || stats_codex_output_looks_error(out_text)
 	if !err_now && !call.is_high_signal do return
 
-	// Redact parsed, JSON-unescaped output text BEFORE extracting error/summary lines.
-	red_out := memory_redact(out_text, context.temp_allocator)
+	// Skip output redaction entirely when nothing from output will be indexed (e.g. non-error git/edit),
+	// and bound multi-MB outputs to first 8 KiB + last 8 KiB before running regex redaction.
+	need_out := len(out_text) > 0 && (err_now || call.is_sql || call.is_build_test)
+	red_out := ""
+	if need_out {
+		red_out = memory_redact(memory_tool_bound_output(out_text), context.temp_allocator)
+	}
 	red_name := memory_redact(call.name, context.temp_allocator)
 
 	body := ""

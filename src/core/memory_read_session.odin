@@ -1586,6 +1586,16 @@ memory_read_session_wait :: proc() {
 
 // ---- memory_read_session command handler ----
 
+// Fast check for whether a caller can EVER access tool-call content (used to fail fast on
+// role="tool" and skip querying tool_fts on role="").
+@(private = "package")
+memory_caller_may_ever_include_tools :: proc(caller: Caller) -> bool {
+	if caller.kind == .Mod || caller_from_hub(caller) || caller_from_web(caller) do return false
+	if memory_is_local_user(caller) do return true
+	s, is_proj := memory_caller_project_session(caller)
+	return is_proj && s != nil
+}
+
 // Strict privilege gate for include_tools:
 // Refused for .Mod, remote hub, paired web, Control, Script, Home Panel, and cross-project tabs;
 // permitted ONLY for .User_Here (.Internal or local .UI) OR a local project tab whose canonical

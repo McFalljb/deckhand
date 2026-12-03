@@ -236,7 +236,7 @@ memory_pr2_tool_fts_indexing_and_denylists :: proc(t: ^testing.T) {
 		fmt.sbprintf(&cl_lines, `{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"tool_use","id":%q,"name":%q,"input":%s}}]}}}}`+"\n", proj, iso, sp.id, sp.name, sp.arg_json)
 		fmt.sbprintf(&cl_lines, `{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":%q,"is_error":true,"content":"Error: %s"}}]}}}`+"\n", proj, iso, sp.id, sp.err_tok)
 	}
-	// Tool 6: Denylisted shell commands (across pipes, &&, sudo, $(...)) — NEVER indexed even on error!
+	// Tool 6: Denylisted shell commands (across pipes, &&, sudo, doas, nice, stdbuf, su, ssh, fish -c, inline env, $(...)) — NEVER indexed even on error!
 	denied_cmds := [?]struct{ id, cmd, tok: string }{
 		{"dn1", "env | grep TOKEN", "denied_env_canary"},
 		{"dn2", "echo ok && printenv HOME", "denied_printenv_canary"},
@@ -247,11 +247,30 @@ memory_pr2_tool_fts_indexing_and_denylists :: proc(t: ^testing.T) {
 		{"dn7", "gh auth token", "denied_gh_canary"},
 		{"dn8", "aws sts get-caller-identity", "denied_aws_canary"},
 		{"dn9", "kubectl -n prod get secret db-creds -o yaml", "denied_k8s_canary"},
+		{"dn10", "eval \"e\"\"nv\"", "denied_eval_canary"},
+		{"dn11", "set", "denied_set_canary"},
+		{"dn12", "declare -p", "denied_declare_canary"},
+		{"dn13", "typeset -x", "denied_typeset_canary"},
+		{"dn14", "fish -c \"printenv\"", "denied_fish_canary"},
+		{"dn15", "nice -n 5 env", "denied_nice_canary"},
+		{"dn16", "stdbuf -oL printenv", "denied_stdbuf_canary"},
+		{"dn17", "doas -u root env", "denied_doas_canary"},
+		{"dn18", "su -c \"env\"", "denied_su_canary"},
+		{"dn19", "ssh -p 2222 deploy@prod \"printenv\"", "denied_ssh_canary"},
+		{"dn20", "node -e \"console.log(process.env)\"", "denied_node_env_canary"},
+		{"dn21", "python3 -c \"import os; print(os.environ)\"", "denied_py_env_canary"},
+		{"dn22", "ruby -e \"p ENV['SECRET']\"", "denied_rb_env_canary"},
 	}
 	for dn in denied_cmds {
 		fmt.sbprintf(&cl_lines, `{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"tool_use","id":%q,"name":"Bash","input":{{"command":%q}}}}]}}}}`+"\n", proj, iso, dn.id, dn.cmd)
 		fmt.sbprintf(&cl_lines, `{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":%q,"is_error":true,"content":"Error: %s"}}]}}}`+"\n", proj, iso, dn.id, dn.tok)
 	}
+	// Tool 7: Claude BashOutput skipped fail-closed even on error!
+	fmt.sbprintf(&cl_lines, `{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"tool_use","id":"bo1","name":"BashOutput","input":{{"bash_id":"bg1"}}}}]}}}}`+"\n", proj, iso)
+	fmt.sbprintf(&cl_lines, `{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"bo1","is_error":true,"content":"Error: skipped_bashoutput_canary"}}]}}}`+"\n", proj, iso)
+	// Tool 8: Failing command with ZERO diagnostic keywords emits at most 1 short line (<=120B), never lines 2..5!
+	fmt.sbprintf(&cl_lines, `{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"tool_use","id":"nd1","name":"Bash","input":{{"command":"./scripts/noisy_step.sh"}}}}]}}}}`+"\n", proj, iso)
+	fmt.sbprintf(&cl_lines, `{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"nd1","is_error":true,"content":"line1_first_noisy_canary\nline2_must_not_index_canary\nline3_must_not_index_canary"}}]}}}`+"\n", proj, iso)
 	testing.expect(t, pr2_write(cl_tr, strings.to_string(cl_lines)))
 
 	// 2. pi transcript: build/test runner + tool error
@@ -274,8 +293,10 @@ memory_pr2_tool_fts_indexing_and_denylists :: proc(t: ^testing.T) {
 		`{{"type":"response_item","timestamp":%q,"payload":{{"type":"function_call","call_id":"x1","name":"shell_command","arguments":"{{\"command\":\"git log --oneline -n 5 codex_git_canary\"}}"}}}}`+"\n"+
 		`{{"type":"response_item","timestamp":%q,"payload":{{"type":"function_call_output","call_id":"x1","output":"abc1234 feat: ship feature"}}}}`+"\n"+
 		`{{"type":"response_item","timestamp":%q,"payload":{{"type":"function_call","call_id":"x2","name":"shell_command","arguments":"{{\"command\":\"pytest tests/codex_suite.py --token codexSecretFlag999\"}}"}}}}`+"\n"+
-		`{{"type":"response_item","timestamp":%q,"payload":{{"type":"function_call_output","call_id":"x2","output":"{{\"exit_code\": 1, \"stderr\": \"AssertionError: codex_pytest_boom_canary\"}}"}}}}`+"\n",
-		iso, proj, iso, iso, iso, iso, iso,
+		`{{"type":"response_item","timestamp":%q,"payload":{{"type":"function_call_output","call_id":"x2","output":"{{\"exit_code\": 1, \"stderr\": \"AssertionError: codex_pytest_boom_canary\"}}"}}}}`+"\n"+
+		`{{"type":"response_item","timestamp":%q,"payload":{{"type":"function_call","call_id":"x3","name":"write_stdin","arguments":"{{\"session_id\":1,\"chars\":\"stdin_payload\"}}"}}}}`+"\n"+
+		`{{"type":"response_item","timestamp":%q,"payload":{{"type":"function_call_output","call_id":"x3","output":"{{\"exit_code\": 1, \"stderr\": \"Error: skipped_write_stdin_canary\"}}"}}}}`+"\n",
+		iso, proj, iso, iso, iso, iso, iso, iso, iso,
 	)
 	testing.expect(t, pr2_write(cx_tr, cx_body))
 
@@ -328,6 +349,23 @@ memory_pr2_tool_fts_indexing_and_denylists :: proc(t: ^testing.T) {
 		"denied_gh_canary",
 		"denied_aws_canary",
 		"denied_k8s_canary",
+		"denied_eval_canary",
+		"denied_set_canary",
+		"denied_declare_canary",
+		"denied_typeset_canary",
+		"denied_fish_canary",
+		"denied_nice_canary",
+		"denied_stdbuf_canary",
+		"denied_doas_canary",
+		"denied_su_canary",
+		"denied_ssh_canary",
+		"denied_node_env_canary",
+		"denied_py_env_canary",
+		"denied_rb_env_canary",
+		"skipped_bashoutput_canary",
+		"skipped_write_stdin_canary",
+		"line2_must_not_index_canary",
+		"line3_must_not_index_canary",
 	}) {
 		rs := run_command(Memory_Search{query = forbidden}, ui)
 		testing.expectf(t, rs.ok && strings.contains(rs.data, `"total":0`), "forbidden token %q must NOT be indexed: %s", forbidden, rs.data)
@@ -820,8 +858,10 @@ memory_pr2_retention_and_chunk_ceiling :: proc(t: ^testing.T) {
 	testing.expect_value(t, memory_fts_retention_days(), 0)
 	state.settings.home_dir = notes
 
-	// Full rebuild with retention = 0 indexes even the 400-day-old transcript (both prose and tool)!
-	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+	// Normal incremental background sync (NO manual full rebuild!) MUST automatically re-index
+	// previously excluded 400-day-old transcripts (both prose and tool) once retention is widened!
+	_ = memory_sync_kick_if_needed(memory_db_path())
+	memory_sync_wait()
 	r400_unlim := run_command(Memory_Search{query = "retention_400d_token"}, ui)
 	testing.expect(t, r400_unlim.ok && strings.contains(r400_unlim.data, "retention_400d_token"), r400_unlim.data)
 	r400_tool := run_command(Memory_Search{query = "retention_400d_tool_tok", role = "tool"}, ui)
@@ -889,4 +929,288 @@ memory_pr2_retention_and_chunk_ceiling :: proc(t: ^testing.T) {
 	testing.expectf(t, r_sess.ok && strings.contains(r_sess.data, old_sid), "pruned session must stay in memory_sessions: %s", r_sess.data)
 	r_read := run_command(Memory_Read_Session{session_id = old_sid, from_turn = 1, to_turn = 5}, ui)
 	testing.expectf(t, r_read.ok && strings.contains(r_read.data, "cap_oldest_prose"), "pruned session must still be readable from disk: %s", r_read.data)
+}
+
+@(test)
+memory_pr2_tool_fts_privilege_gate_and_open_isolation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := pr2_test_dir("priv-gate")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	pi_sess := fmt.tprintf("%s/sessions/proj1", pi_agent)
+	proj1 := fmt.tprintf("%s/proj1", root)
+	proj2 := fmt.tprintf("%s/proj2", root)
+	for d in ([]string{ddir, notes, pi_sess, fmt.tprintf("%s/.git", proj1), fmt.tprintf("%s/.git", proj2)}) {
+		os.make_directory_all(d)
+	}
+
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_cl, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_cx, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	memory_sync_reset()
+	defer {
+		memory_sync_reset()
+		state = old_state
+		home_root = old_home
+		memory_sync_cooldown = old_cooldown
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if had_cx do os.set_env("CODEX_HOME", old_cx)
+		else do os.unset_env("CODEX_HOME")
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-cl", root))
+	os.set_env("CODEX_HOME", fmt.tprintf("%s/no-cx", root))
+	home_root = ddir
+	memory_sync_cooldown = 0
+	state = {}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+
+	// Register two projects and three sessions: proj1 tab (11), proj2 tab (22), home panel tab (33).
+	append(&state.projects, Project{id = 1, cwd = proj1, label = "proj1"})
+	append(&state.projects, Project{id = 2, cwd = proj2, label = "proj2"})
+	s1 := Open_Session{id = 1, project_id = 1, cwd = proj1}
+	append(&s1.tabs, Tab{id = 11})
+	s2 := Open_Session{id = 2, project_id = 2, cwd = proj2}
+	append(&s2.tabs, Tab{id = 22})
+	sh := Open_Session{id = 3, project_id = 0, cwd = notes, home = true}
+	append(&sh.tabs, Tab{id = 33})
+	append(&state.open_sessions, s1, s2, sh)
+	defer {
+		for &osess in state.open_sessions do delete(osess.tabs)
+		delete(state.open_sessions)
+		delete(state.projects)
+	}
+
+	now_s := time.time_to_unix(time.now())
+	t_now := time.unix(now_s - 300, 0)
+	y, mo, d := time.date(t_now)
+	iso := fmt.tprintf("%04d-%02d-%02dT10:00:00Z", y, int(mo), d)
+
+	tr_path := fmt.tprintf("%s/priv-gate.jsonl", pi_sess)
+	testing.expect(t, pr2_write(tr_path, fmt.tprintf(
+		`{{"type":"session","id":"pg1","timestamp":%q,"cwd":%q}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Neutral session header"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Question about priv_gate_prose_tok"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"text","text":"Checking build output."}},{{"type":"toolCall","id":"t1","name":"bash","arguments":{{"command":"./build.sh test priv_gate_tool_tok"}}}}]}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"t1","toolName":"bash","isError":false,"content":"12 tests passed"}}}}`+"\n",
+		iso, proj1, iso, iso, iso, iso,
+	)))
+
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	scr := Caller{kind = .Script}
+	hub_ui := Caller{kind = .UI, hub = true}
+	web_ui := Caller{kind = .UI, web = true}
+	panel1 := Caller{kind = .Panel, tab_id = 11}
+	panel2 := Caller{kind = .Panel, tab_id = 22}
+	home_panel := Caller{kind = .Panel, tab_id = 33}
+	mod_all := Caller{kind = .Mod, mod_id = "testmod", mod_caps = MOD_CAPS_ALL}
+
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+
+	// Fetch chunk IDs as local UI
+	tool_id := ""
+	r_ui_tool := run_command(Memory_Search{query = "priv_gate_tool_tok", role = "tool"}, ui)
+	testing.expectf(t, r_ui_tool.ok && strings.contains(r_ui_tool.data, "priv_gate_tool_tok"), "UI must find tool chunk: %s", r_ui_tool.data)
+	if o, ok := pr2_parse_obj(t, r_ui_tool.data); ok {
+		hits := o["hits"].(json.Array)
+		if len(hits) > 0 do tool_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, tool_id != "", "expected tool chunk id")
+
+	prose_id := ""
+	r_ui_prose := run_command(Memory_Search{query = "priv_gate_prose_tok", role = "user"}, ui)
+	testing.expectf(t, r_ui_prose.ok && strings.contains(r_ui_prose.data, "priv_gate_prose_tok"), "UI must find prose chunk: %s", r_ui_prose.data)
+	if o, ok := pr2_parse_obj(t, r_ui_prose.data); ok {
+		hits := o["hits"].(json.Array)
+		if len(hits) > 0 do prose_id = string(hits[0].(json.Object)["id"].(json.String))
+	}
+	testing.expect(t, prose_id != "", "expected prose chunk id")
+
+	// 1. Disallowed callers MUST be refused role="tool", get ZERO tool hits on role="", and be refused memory_open on tool_id!
+	for denied in ([]Caller{mod_all, hub_ui, web_ui, ctl, scr, home_panel}) {
+		r_role := run_command(Memory_Search{query = "priv_gate_tool_tok", role = "tool"}, denied)
+		testing.expectf(t, !r_role.ok, "caller %v (hub=%v web=%v tab=%d) must be refused role=tool, got ok: %s", denied.kind, denied.hub, denied.web, denied.tab_id, r_role.data)
+
+		r_all := run_command(Memory_Search{query = "priv_gate_tool_tok"}, denied)
+		if r_all.ok {
+			testing.expectf(t, strings.contains(r_all.data, `"total":0`), "caller %v must get 0 tool hits on role='', got: %s", denied.kind, r_all.data)
+		}
+
+		r_open := run_command(Memory_Open{id = tool_id}, denied)
+		testing.expectf(t, !r_open.ok, "caller %v must be refused memory_open on tool chunk, got: %s", denied.kind, r_open.data)
+		if denied.kind != .Mod {
+			testing.expectf(t, strings.contains(r_open.error, "not found or out of scope"), "uniform error expected for %v, got: %s", denied.kind, r_open.error)
+		}
+	}
+
+	// Cross-project tab (panel2) must see 0 tool hits from proj1 and be refused memory_open on proj1's tool chunk.
+	r_p2_tool := run_command(Memory_Search{query = "priv_gate_tool_tok", role = "tool"}, panel2)
+	testing.expectf(t, r_p2_tool.ok && strings.contains(r_p2_tool.data, `"total":0`), "cross-project tab must get 0 tool hits: %s", r_p2_tool.data)
+	r_p2_all := run_command(Memory_Search{query = "priv_gate_tool_tok"}, panel2)
+	testing.expectf(t, r_p2_all.ok && strings.contains(r_p2_all.data, `"total":0`), "cross-project tab must get 0 hits on role='': %s", r_p2_all.data)
+	r_p2_open := run_command(Memory_Open{id = tool_id}, panel2)
+	testing.expectf(t, !r_p2_open.ok && strings.contains(r_p2_open.error, "not found or out of scope"), "cross-project tab must be refused tool open: %s", r_p2_open.error)
+
+	// 2. Prose memory_open with before/after MUST NEVER leak tool chunks into prose windows!
+	for c_prose in ([]Caller{ui, panel1, ctl, home_panel}) {
+		r_p := run_command(Memory_Open{id = prose_id, before = 2, after = 2}, c_prose)
+		testing.expectf(t, r_p.ok && strings.contains(r_p.data, "priv_gate_prose_tok"), "prose open failed for %v: %s", c_prose.kind, r_p.error)
+		testing.expectf(t, !strings.contains(r_p.data, "priv_gate_tool_tok"), "prose memory_open must NEVER mix tool chunks for %v: %s", c_prose.kind, r_p.data)
+	}
+
+	// 3. Owning local project tab (panel1) and local UI CAN search role="tool", role="", and open tool_id with neighbors!
+	for allowed in ([]Caller{ui, panel1}) {
+		rt := run_command(Memory_Search{query = "priv_gate_tool_tok", role = "tool"}, allowed)
+		testing.expectf(t, rt.ok && strings.contains(rt.data, "priv_gate_tool_tok"), "allowed caller %v must find role=tool: %s", allowed.kind, rt.data)
+		ra := run_command(Memory_Search{query = "priv_gate_tool_tok"}, allowed)
+		testing.expectf(t, ra.ok && strings.contains(ra.data, "priv_gate_tool_tok"), "allowed caller %v must find tool via role='': %s", allowed.kind, ra.data)
+		ro := run_command(Memory_Open{id = tool_id, before = 1, after = 1}, allowed)
+		testing.expectf(t, ro.ok && strings.contains(ro.data, "priv_gate_tool_tok") && strings.contains(ro.data, "priv_gate_prose_tok"), "allowed caller %v must open tool chunk with prose neighbors: %s", allowed.kind, ro.data)
+	}
+}
+
+@(test)
+memory_pr2_short_db_sql_cli_secret_redaction :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	testing.expect(t, redactions_all_valid(), "all REDACTIONS must compile cleanly")
+
+	// 1. Direct redact_secrets checks for short DB/SQL/CLI credentials
+	cases := [?]struct {
+		input:  string,
+		secret: string,
+	} {
+		{"PGPASSWORD=" + "hunter2" + " psql -h db.local -U app -c \"SELECT 1\"", "hunter2"},
+		{"MYSQL_PWD=" + "abc" + " mysql -u root -e \"SHOW TABLES\"", "abc"},
+		{"REDISCLI_AUTH=" + "r3d1s" + " redis-cli ping", "r3d1s"},
+		{"mysql -uroot -p" + "hunter2" + " -e \"SHOW TABLES\"", "hunter2"},
+		{"mariadb -u root -p " + "s3cr3t" + " -e \"SHOW TABLES\"", "s3cr3t"},
+		{"sshpass -p " + "shortpw" + " ssh deploy@host \"git status\"", "shortpw"},
+		{"redis-cli -a " + "radpass" + " ping", "radpass"},
+		{"curl -u " + "admin:pass123" + " https://api.example.com/v1", "pass123"},
+		{"curl --user=" + "admin:pass456" + " https://api.example.com/v1", "pass456"},
+		{"psql postgres://app:" + "hunter2" + "@db.internal/prod -c \"SELECT 1\"", "hunter2"},
+		{"sqlite3 app.db \"UPDATE users SET password='" + "Passw0rd!" + "' WHERE id=1\"", "Passw0rd!"},
+	}
+	for tc in cases {
+		out := redact_secrets(tc.input)
+		testing.expectf(t, !strings.contains(out, tc.secret), "short secret leaked in %q -> %q", tc.input, out)
+		testing.expectf(t, strings.contains(out, "[REDACTED]"), "missing [REDACTED] in %q -> %q", tc.input, out)
+		testing.expect_value(t, redact_secrets(out), out)
+	}
+
+	// Non-secret prose & flag-only mysql -p must NOT be over-redacted
+	testing.expect_value(t, redact_secrets("password = true"), "password = true")
+	testing.expect_value(t, redact_secrets(`mysql -p -e "SHOW TABLES"`), `mysql -p -e "SHOW TABLES"`)
+
+	// 2. End-to-end transcript indexing: none of the plain-text passwords may land in chunks or tool_fts!
+	root := pr2_test_dir("short-sec")
+	defer os.remove_all(root)
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	pi_sess := fmt.tprintf("%s/sessions/proj", pi_agent)
+	proj := fmt.tprintf("%s/proj", root)
+	for d in ([]string{ddir, notes, pi_sess, fmt.tprintf("%s/.git", proj)}) {
+		os.make_directory_all(d)
+	}
+
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_cl, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_cx, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	memory_sync_reset()
+	defer {
+		memory_sync_reset()
+		state = old_state
+		home_root = old_home
+		memory_sync_cooldown = old_cooldown
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if had_cx do os.set_env("CODEX_HOME", old_cx)
+		else do os.unset_env("CODEX_HOME")
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-cl", root))
+	os.set_env("CODEX_HOME", fmt.tprintf("%s/no-cx", root))
+	home_root = ddir
+	memory_sync_cooldown = 0
+	state = {}
+	state.settings.home_dir = notes
+
+	now_s := time.time_to_unix(time.now())
+	t_now := time.unix(now_s - 300, 0)
+	y, mo, d := time.date(t_now)
+	iso := fmt.tprintf("%04d-%02d-%02dT10:00:00Z", y, int(mo), d)
+
+	tr_path := fmt.tprintf("%s/short-sec.jsonl", pi_sess)
+	testing.expect(t, pr2_write(tr_path, fmt.tprintf(
+		`{{"type":"session","id":"ss1","timestamp":%q,"cwd":%q}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Check db tools"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[`+
+			`{{"type":"toolCall","id":"c1","name":"bash","arguments":{{"command":"PGPASSWORD=pgpw_leak1 psql -c \"SELECT 1\""}}}},`+
+			`{{"type":"toolCall","id":"c2","name":"bash","arguments":{{"command":"MYSQL_PWD=mypw_leak2 mysql -e \"SHOW TABLES\""}}}},`+
+			`{{"type":"toolCall","id":"c3","name":"bash","arguments":{{"command":"mysql -uroot -pmysql_leak3 -e \"SHOW TABLES\""}}}},`+
+			`{{"type":"toolCall","id":"c4","name":"bash","arguments":{{"command":"curl -u admin:curl_leak4 https://api.example.com/health"}}}},`+
+			`{{"type":"toolCall","id":"c5","name":"bash","arguments":{{"command":"psql postgres://app:uri_leak5@db/prod -c \"SELECT 1\""}}}},`+
+			`{{"type":"toolCall","id":"c6","name":"bash","arguments":{{"command":"sqlite3 app.db \"UPDATE users SET password='sql_leak6'\""}}}}`+
+		`]}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c1","toolName":"bash","isError":false,"content":"1 row"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c2","toolName":"bash","isError":false,"content":"tables"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c3","toolName":"bash","isError":false,"content":"tables"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c4","toolName":"bash","isError":true,"content":"Error: 401 unauthorized"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c5","toolName":"bash","isError":false,"content":"1 row"}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"c6","toolName":"bash","isError":false,"content":"1 row"}}}}`+"\n",
+		iso, proj, iso, iso, iso, iso, iso, iso, iso, iso,
+	)))
+
+	ui := Caller{kind = .UI}
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+
+	// Confirm the 6 tool chunks were indexed, yet NONE of the 6 passwords appear anywhere in chunks or tool_fts!
+	db, oerr := memory_query_db_get(memory_db_path(), create_if_missing = false)
+	testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr)
+	if db != nil {
+		if st, pe := sq.prepare(db, "SELECT count(*) FROM chunks WHERE role = 'tool'"); pe == "" && st != nil {
+			if sq.step(st) == sq.ROW do testing.expect_value(t, int(sq.column_int64(st, 0)), 6)
+			sq.finalize(st)
+		}
+		if st, pe := sq.prepare(db, "SELECT body FROM chunks"); pe == "" && st != nil {
+			for sq.step(st) == sq.ROW {
+				body := sq.column_text(st, 0)
+				for leaked in ([]string{"pgpw_leak1", "mypw_leak2", "mysql_leak3", "curl_leak4", "uri_leak5", "sql_leak6"}) {
+					testing.expectf(t, !strings.contains(body, leaked), "password %q leaked into chunks.body: %s", leaked, body)
+				}
+			}
+			sq.finalize(st)
+		}
+	}
+	for leaked in ([]string{"pgpw_leak1", "mypw_leak2", "mysql_leak3", "curl_leak4", "uri_leak5", "sql_leak6"}) {
+		rs := run_command(Memory_Search{query = leaked, role = "tool"}, ui)
+		testing.expectf(t, rs.ok && strings.contains(rs.data, `"total":0`), "password %q must not match tool_fts: %s", leaked, rs.data)
+	}
 }

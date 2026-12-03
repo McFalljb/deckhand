@@ -119,13 +119,37 @@ memory_fts_retention_days :: proc() -> int {
 	return MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS
 }
 
+@(private = "file")
+memory_reset_incomplete_transcript_stamps :: proc() {
+	db_path := memory_db_path()
+	if db_path == "" || !os.exists(db_path) do return
+	rw_db, err := sq.open_readwrite(db_path)
+	if err != "" || rw_db == nil do return
+	defer sq.close(rw_db)
+	sq.busy_timeout(rw_db, 150)
+	if sq.begin_immediate(rw_db) != "" do return
+	if sq.exec(rw_db, "UPDATE sources SET mtime_ns = 0, size = 0 WHERE kind = 'transcript' AND chunks_complete = 0;") == "" {
+		_ = sq.commit(rw_db)
+	} else {
+		sq.rollback(rw_db)
+	}
+}
+
 apply_set_memory_fts_retention :: proc(c: Set_Memory_Fts_Retention) -> (Result, bool) {
+	old_days := memory_fts_retention_days()
 	days := clamp(c.days, 0, MEMORY_TRANSCRIPT_FTS_RETENTION_MAX_DAYS)
 	if state.settings.memory_fts_retention_chosen && state.settings.memory_fts_retention_days == days {
 		return {ok = true}, false
 	}
 	state.settings.memory_fts_retention_days = days
 	state.settings.memory_fts_retention_chosen = true
+	widened := (days == 0 && old_days > 0) || (old_days > 0 && days > old_days)
+	if widened {
+		memory_reset_incomplete_transcript_stamps()
+		sync.lock(&memory_sync.mu)
+		memory_sync.reset_incomplete = true
+		sync.unlock(&memory_sync.mu)
+	}
 	memory_sync_mark_dirty()
 	return {ok = true}, true
 }
@@ -1957,6 +1981,7 @@ Memory_Sync_State :: struct {
 	running:                bool,
 	dirty:                  bool,
 	full_pending:           bool,
+	reset_incomplete:       bool,
 	shutdown:               bool,
 	last_done:              time.Tick,
 	last_done_ok:           bool,
@@ -2011,6 +2036,7 @@ memory_sync_shutdown :: proc() {
 	memory_sync.shutdown = true
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
+	memory_sync.reset_incomplete = false
 	memory_sync.pending_gen = 0
 	if memory_sync.pending_job != nil {
 		memory_sync_job_free(memory_sync.pending_job)
@@ -2063,6 +2089,7 @@ memory_sync_reset :: proc() {
 	memory_sync.shutdown = false
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
+	memory_sync.reset_incomplete = false
 	memory_sync.last_done = {}
 	memory_sync.last_done_ok = false
 	memory_sync.auto_started_at = {}
@@ -2320,6 +2347,23 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		sync.unlock(&memory_sync.mu)
 	}
 
+	need_reset_incomplete := false
+	sync.lock(&memory_sync.mu)
+	if memory_sync.reset_incomplete {
+		need_reset_incomplete = true
+		memory_sync.reset_incomplete = false
+	}
+	sync.unlock(&memory_sync.mu)
+	if need_reset_incomplete && !job.full {
+		if sq.begin_immediate(db) == "" {
+			if sq.exec(db, "UPDATE sources SET mtime_ns = 0, size = 0 WHERE kind = 'transcript' AND chunks_complete = 0;") == "" {
+				_ = sq.commit(db)
+			} else {
+				sq.rollback(db)
+			}
+		}
+	}
+
 	Prev :: struct {
 		mtime_ns:      i64,
 		size:          i64,
@@ -2380,12 +2424,15 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		ok_tx = true
 	}
 
+	pruned := 0
 	if len(to_index) > 0 && !memory_sync_stopping() {
 		scratch: virtual.Arena
 		_ = virtual.arena_init_growing(&scratch)
 		defer virtual.arena_destroy(&scratch)
 
 		now_s := time.time_to_unix(time.now())
+		batches_since_prune := 0
+		transcript_indexed_in_window := false
 		for start := 0; start < len(to_index); start += MEMORY_SYNC_BATCH_SIZE {
 			if memory_sync_stopping() do break
 			end := min(start + MEMORY_SYNC_BATCH_SIZE, len(to_index))
@@ -2401,15 +2448,23 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 				if memory_sync_stopping() do break
 				if memory_index_one(db, &stmts, s, now_s, &scratch, has_cred_snapshot = true, cred_ids = job.cred_ids[:], retention_days = job.retention_days, home = job.home, real_home = job.real_home) {
 					stats.indexed += 1
+					if s.kind == "transcript" do transcript_indexed_in_window = true
 				}
 			}
 
 			if cerr := sq.commit(db); cerr != "" do return stats, cerr
 			ok_tx = true
+			batches_since_prune += 1
+			// Bound peak DB size during large v7->v8 upgrades or retention=0 rebuilds.
+			if transcript_indexed_in_window && batches_since_prune >= 10 && !memory_sync_stopping() {
+				pruned_mid, cerr := memory_prune_transcript_chunk_ceiling(db)
+				if cerr == "" do pruned += pruned_mid
+				batches_since_prune = 0
+				transcript_indexed_in_window = false
+			}
 		}
 	}
 
-	pruned := 0
 	if !memory_sync_stopping() {
 		now_prune := time.time_to_unix(time.now())
 		pruned_n, perr := memory_prune_expired_transcript_chunks(db, now_prune, job.retention_days)
@@ -3673,6 +3728,11 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		return fail("role must be user, assistant, or tool"), false
 	}
 
+	may_tools := memory_caller_may_ever_include_tools(caller)
+	if c.role == "tool" && !may_tools {
+		return fail("role=tool is restricted to the local user or the session's own project tab"), false
+	}
+
 	sc, serr := memory_resolve_search_scope(caller, c)
 	if serr != "" do return fail(serr), false
 
@@ -3703,7 +3763,7 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		end_pos:       int,
 	}
 
-	run_table_query :: proc(db: ^sq.DB, fts_table, fts_expr: string, hl_tokens: []string, c: Memory_Search, sc: Memory_Scope, limit: int, out: ^[dynamic]Hit) -> string {
+	run_table_query :: proc(db: ^sq.DB, fts_table, fts_expr: string, hl_tokens: []string, c: Memory_Search, caller: Caller, sc: Memory_Scope, limit: int, out: ^[dynamic]Hit) -> string {
 		sb := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&sb, `
 			SELECT c.chunk_id, c.session_id, c.kind, c.harness, c.role, bm25(%s, 2.0, 1.0) AS score,
@@ -3801,15 +3861,22 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		}
 
 		for sq.step(stmt) == sq.ROW {
+			row_role := sq.column_text(stmt, 4)
 			raw_proj := sq.column_text(stmt, 7)
 			canon_proj := sq.column_text(stmt, 8)
+			if fts_table == "tool_fts" || row_role == "tool" {
+				eff_canon_proj := canon_proj != "" ? canon_proj : scope_canonical_project(raw_proj)
+				if !memory_caller_may_include_tools(caller, eff_canon_proj) {
+					continue
+				}
+			}
 			body := memory_excerpt_centered(sq.column_text(stmt, 11), hl_tokens, MEMORY_EXCERPT_MAX_BYTES)
 			append(out, Hit{
 				id            = sq.column_text(stmt, 0),
 				session_id    = sq.column_text(stmt, 1),
 				kind          = sq.column_text(stmt, 2),
 				harness       = sq.column_text(stmt, 3),
-				role          = sq.column_text(stmt, 4),
+				role          = row_role,
 				score         = sq.column_double(stmt, 5),
 				date          = sq.column_text(stmt, 6),
 				project       = memory_project_label(canon_proj != "" ? canon_proj : raw_proj),
@@ -3823,11 +3890,11 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		return ""
 	}
 
-	run_query :: proc(db: ^sq.DB, fts_expr: string, hl_tokens: []string, c: Memory_Search, sc: Memory_Scope, limit: int) -> ([]Hit, string) {
+	run_query :: proc(db: ^sq.DB, fts_expr: string, hl_tokens: []string, c: Memory_Search, caller: Caller, may_tools: bool, sc: Memory_Scope, limit: int) -> ([]Hit, string) {
 		allow_transcript := c.kind == "" || c.kind == "transcript"
 		use_curated := c.role == "" && c.kind != "transcript" && c.harness == ""
 		use_transcript := allow_transcript && (c.role == "" || c.role == "user" || c.role == "assistant")
-		use_tool := allow_transcript && (c.role == "" || c.role == "tool")
+		use_tool := allow_transcript && may_tools && (c.role == "" || c.role == "tool")
 
 		active_tables := (use_curated ? 1 : 0) + (use_transcript ? 1 : 0) + (use_tool ? 1 : 0)
 		if active_tables == 0 {
@@ -3837,19 +3904,19 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		if active_tables > 1 {
 			curated_hits := make([dynamic]Hit, context.temp_allocator)
 			if use_curated {
-				if err := run_table_query(db, "curated_fts", fts_expr, hl_tokens, c, sc, limit, &curated_hits); err != "" {
+				if err := run_table_query(db, "curated_fts", fts_expr, hl_tokens, c, caller, sc, limit, &curated_hits); err != "" {
 					return nil, err
 				}
 			}
 			transcript_hits := make([dynamic]Hit, context.temp_allocator)
 			if use_transcript {
-				if err := run_table_query(db, "transcript_fts", fts_expr, hl_tokens, c, sc, limit, &transcript_hits); err != "" {
+				if err := run_table_query(db, "transcript_fts", fts_expr, hl_tokens, c, caller, sc, limit, &transcript_hits); err != "" {
 					return nil, err
 				}
 			}
 			tool_hits := make([dynamic]Hit, context.temp_allocator)
 			if use_tool {
-				if err := run_table_query(db, "tool_fts", fts_expr, hl_tokens, c, sc, limit, &tool_hits); err != "" {
+				if err := run_table_query(db, "tool_fts", fts_expr, hl_tokens, c, caller, sc, limit, &tool_hits); err != "" {
 					return nil, err
 				}
 			}
@@ -3889,33 +3956,33 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 
 		hits := make([dynamic]Hit, context.temp_allocator)
 		if use_curated {
-			if err := run_table_query(db, "curated_fts", fts_expr, hl_tokens, c, sc, limit, &hits); err != "" {
+			if err := run_table_query(db, "curated_fts", fts_expr, hl_tokens, c, caller, sc, limit, &hits); err != "" {
 				return nil, err
 			}
 		} else if use_transcript {
-			if err := run_table_query(db, "transcript_fts", fts_expr, hl_tokens, c, sc, limit, &hits); err != "" {
+			if err := run_table_query(db, "transcript_fts", fts_expr, hl_tokens, c, caller, sc, limit, &hits); err != "" {
 				return nil, err
 			}
 		} else if use_tool {
-			if err := run_table_query(db, "tool_fts", fts_expr, hl_tokens, c, sc, limit, &hits); err != "" {
+			if err := run_table_query(db, "tool_fts", fts_expr, hl_tokens, c, caller, sc, limit, &hits); err != "" {
 				return nil, err
 			}
 		}
 		return hits[:], ""
 	}
 
-	hits, qerr := run_query(db, expr_and, hl_tokens, c, sc, limit)
+	hits, qerr := run_query(db, expr_and, hl_tokens, c, caller, may_tools, sc, limit)
 	if qerr != "" && memory_query_db_invalidate_on_err(db) {
 		if db2, e2 := memory_query_db_get(db_path); e2 == "" {
 			db = db2
-			hits, qerr = run_query(db, expr_and, hl_tokens, c, sc, limit)
+			hits, qerr = run_query(db, expr_and, hl_tokens, c, caller, may_tools, sc, limit)
 		}
 	}
 	if qerr != "" do return fail(qerr), false
 	if len(hits) == 0 && term_count > 1 {
 		expr_or, _, _ := memory_fts_parse(q, use_or = true)
 		if expr_or != "" {
-			hits, qerr = run_query(db, expr_or, hl_tokens, c, sc, limit)
+			hits, qerr = run_query(db, expr_or, hl_tokens, c, caller, may_tools, sc, limit)
 			if qerr != "" do return fail(qerr), false
 		}
 	}
@@ -3988,6 +4055,7 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		source_path:       string,
 		kind:              string,
 		harness:           string,
+		role:              string,
 		account_id:        string,
 		account_label:     string,
 		project_path:      string,
@@ -4004,7 +4072,7 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 
 	query_chunk :: proc(db: ^sq.DB, chunk_id: string) -> (row: Chunk_Row, found: bool, err: string) {
 		stmt, perr := sq.prepare(db, `
-			SELECT c.source_path, c.kind, c.harness, c.account_id, c.account_label, c.project_path,
+			SELECT c.source_path, c.kind, c.harness, c.role, c.account_id, c.account_label, c.project_path,
 			       c.canonical_project, c.date, c.title, c.start_pos, c.end_pos, c.body,
 			       s.mtime_ns, s.size, s.inode
 			FROM chunks c
@@ -4019,18 +4087,19 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 			source_path       = sq.column_text(stmt, 0),
 			kind              = sq.column_text(stmt, 1),
 			harness           = sq.column_text(stmt, 2),
-			account_id        = sq.column_text(stmt, 3),
-			account_label     = sq.column_text(stmt, 4),
-			project_path      = sq.column_text(stmt, 5),
-			canonical_project = sq.column_text(stmt, 6),
-			date              = sq.column_text(stmt, 7),
-			title             = sq.column_text(stmt, 8),
-			start_pos         = int(sq.column_int64(stmt, 9)),
-			end_pos           = int(sq.column_int64(stmt, 10)),
-			body              = sq.column_text(stmt, 11),
-			mtime_ns          = sq.column_int64(stmt, 12),
-			size              = sq.column_int64(stmt, 13),
-			inode             = u64(sq.column_int64(stmt, 14)),
+			role              = sq.column_text(stmt, 3),
+			account_id        = sq.column_text(stmt, 4),
+			account_label     = sq.column_text(stmt, 5),
+			project_path      = sq.column_text(stmt, 6),
+			canonical_project = sq.column_text(stmt, 7),
+			date              = sq.column_text(stmt, 8),
+			title             = sq.column_text(stmt, 9),
+			start_pos         = int(sq.column_int64(stmt, 10)),
+			end_pos           = int(sq.column_int64(stmt, 11)),
+			body              = sq.column_text(stmt, 12),
+			mtime_ns          = sq.column_int64(stmt, 13),
+			size              = sq.column_int64(stmt, 14),
+			inode             = u64(sq.column_int64(stmt, 15)),
 		}
 		return row, true, ""
 	}
@@ -4048,6 +4117,12 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	// Fail closed on out-of-scope access (uniform error, no existence oracle)
 	if !memory_scope_allows_row(caller, row.kind, row.harness, row.account_id, row.project_path, row.canonical_project) {
 		return open_fail(caller, t0)
+	}
+	if row.role == "tool" {
+		eff_canon_proj := row.canonical_project != "" ? row.canonical_project : scope_canonical_project(row.project_path)
+		if !memory_caller_may_include_tools(caller, eff_canon_proj) {
+			return open_fail(caller, t0)
+		}
 	}
 
 	// Verify source file still exists as a readable regular non-symlink file (O_RDONLY is 0;
@@ -4157,12 +4232,18 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		if !memory_scope_allows_row(caller, fresh.kind, fresh.harness, fresh.account_id, fresh.project_path, fresh.canonical_project) {
 			return open_fail(caller, t0)
 		}
+		if fresh.role == "tool" {
+			eff_canon_proj := fresh.canonical_project != "" ? fresh.canonical_project : scope_canonical_project(fresh.project_path)
+			if !memory_caller_may_include_tools(caller, eff_canon_proj) {
+				return open_fail(caller, t0)
+			}
+		}
 		row = fresh
 	}
 
 	before := clamp(c.before, 0, 50)
 	after := clamp(c.after, 0, 50)
-	min_pos := row.start_pos == 0 ? 0 : 1
+	min_pos := row.role == "tool" ? 0 : 1
 	lo := max(min_pos, row.start_pos - before)
 	hi := row.end_pos + after
 
@@ -4171,14 +4252,35 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	content := row.body
 
 	// Unified overlap neighbor query inside the same read snapshot, constrained by project_path,
-	// account_id, and harness so concurrent worker rewrites can never leak out-of-scope rows.
+	// account_id, harness, and role: prose opens never mix tool chunks into prose windows; tool
+	// opens (already privilege-checked above) allow turn-0 and surrounding prose/tool context.
 	if before > 0 || after > 0 {
-		q2, err2 := sq.prepare(db, `
+		neighbor_sql := `
 			SELECT start_pos, end_pos, body FROM chunks
 			WHERE source_path = ?1 AND end_pos >= ?2 AND start_pos <= ?3
 			  AND project_path = ?4 AND account_id = ?5 AND harness = ?6
 			ORDER BY start_pos ASC, rowid ASC
-		`)
+		`
+		if row.kind == "transcript" {
+			if row.role == "tool" {
+				neighbor_sql = `
+					SELECT start_pos, end_pos, body FROM chunks
+					WHERE source_path = ?1 AND end_pos >= ?2 AND start_pos <= ?3
+					  AND project_path = ?4 AND account_id = ?5 AND harness = ?6
+					  AND role IN ('user', 'assistant', 'tool')
+					ORDER BY start_pos ASC, rowid ASC
+				`
+			} else {
+				neighbor_sql = `
+					SELECT start_pos, end_pos, body FROM chunks
+					WHERE source_path = ?1 AND end_pos >= ?2 AND start_pos <= ?3
+					  AND project_path = ?4 AND account_id = ?5 AND harness = ?6
+					  AND role IN ('user', 'assistant')
+					ORDER BY start_pos ASC, rowid ASC
+				`
+			}
+		}
+		q2, err2 := sq.prepare(db, neighbor_sql)
 		if err2 == "" && q2 != nil {
 			defer sq.finalize(q2)
 			sq.bind_text(q2, 1, row.source_path)

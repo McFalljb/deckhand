@@ -1836,7 +1836,7 @@ synth_fetch_cluster_samples :: proc(
 		spath := sq.column_text(st, 2)
 		if spath == "" do continue
 		append(&out, Synth_Sample_File{
-			session_label = session_cluster_opaque_id(spath, allocator),
+			session_label = memory_session_id(spath, allocator),
 			title         = strings.clone(sq.column_text(st, 0), allocator),
 			date_ts       = sq.column_int64(st, 1),
 			source_path   = strings.clone(spath, allocator),

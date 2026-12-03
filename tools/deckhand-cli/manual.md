@@ -92,7 +92,7 @@ Pending page/app comments arrive automatically with the user's next message (wit
 
 ## Memory, skills, rules & curator
 
-`deckhand memory search|open|write|remember|loaded`; `deckhand skill list|write|lint|graduate|use|recall`; `deckhand papercut [--target skill|tool|deckhand --name N --tried ... --expected ... --actual ...|list]`; `deckhand review digest|run|status`; `deckhand curator report [--apply-archival]`; `deckhand rules list|propose|approve|reject|prune|lint`.
+`deckhand memory search|sessions|open|read-session|write|remember|loaded`; `deckhand skill list|write|lint|graduate|use|recall`; `deckhand papercut [--target skill|tool|deckhand --name N --tried ... --expected ... --actual ...|list]`; `deckhand review digest|run|status`; `deckhand curator report [--apply-archival]`; `deckhand rules list|propose|approve|reject|prune|lint`.
 
 ## API & Mods
 

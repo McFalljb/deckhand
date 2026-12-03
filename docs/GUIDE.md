@@ -2181,6 +2181,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   runs an OpenAI GPT model (your `~/.pi/agent/rules/gpt.md` overrides the bundled copy; steps back
   if another extension already set `gpt_rules`).
 - **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
+  `memory_sessions`, `memory_read_session`,
   `memory_write`, `remember`, `memory_read`, `memory_note`, `memory_update`, `skill_list`, and
   `skill_write` over
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, `MEMORY.md` 4,000-char Loaded cap,

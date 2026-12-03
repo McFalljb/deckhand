@@ -1077,8 +1077,8 @@ memory_index_round2_review_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(r_upem_open.data, "MIIEowIBAAKCAQEAunclosedsecretbody906"), "unclosed PEM body must not leak in open")
 	testing.expect(t, strings.contains(r_upem_open.data, "[REDACTED PRIVATE KEY]"))
 
-	// Verify (7): schema version bumped to 6 (split curated_fts + contentless-delete transcript_fts)
-	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "6")
+	// Verify (7): schema version bumped to 7 (unified session_id, canonical_project, prose turn metadata)
+	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "7")
 }
 
 @(test)

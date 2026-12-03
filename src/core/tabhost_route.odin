@@ -546,6 +546,7 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		if r.ok do return r, ch
 		if claude_wait_cancel(c.request_id, c.closed ? "the requester's connection closed" : "cancelled by the requester") do return {ok = true}, true
 		if memory_rebuild_cancel(c.request_id, c.closed ? "the requester's connection closed" : "cancelled by the requester") do return {ok = true}, true
+		if memory_read_session_cancel(c.request_id, c.closed ? "the requester's connection closed" : "cancelled by the requester") do return {ok = true}, true
 		return fail("no running request with that id"), false
 
 	// ---- the window's: records checked first, changed after ----

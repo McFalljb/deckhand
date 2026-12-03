@@ -142,6 +142,8 @@ Memory_List.tier
 Memory_Loaded.harness
 Memory_Loaded.model
 Memory_Open.id
+Memory_Read_Session.expect_hash
+Memory_Read_Session.session_id
 Memory_Recall.harness
 Memory_Recall.model
 Memory_Recall.trigger
@@ -150,6 +152,11 @@ Memory_Search.harness
 Memory_Search.kind
 Memory_Search.since
 Memory_Search.until
+Memory_Sessions.account
+Memory_Sessions.harness
+Memory_Sessions.model
+Memory_Sessions.since
+Memory_Sessions.until
 Memory_Write.id
 Memory_Write.kind
 Memory_Write.op

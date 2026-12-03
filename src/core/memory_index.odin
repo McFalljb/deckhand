@@ -36,6 +36,7 @@ import "core:sys/posix"
 import "core:text/regex"
 import "core:thread"
 import "core:time"
+import "core:unicode/utf8"
 import sq "../sqlite"
 
 // ---- commands ----
@@ -65,7 +66,8 @@ Memory_Rebuild :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "6"
+MEMORY_SCHEMA_VERSION :: "7"
+MEMORY_TURN_NUMBERING_VERSION :: "2"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
 MEMORY_DEFAULT_LIMIT :: 10
@@ -517,8 +519,8 @@ memory_query_db_get :: proc(path: string, create_if_missing := true) -> (db: ^sq
 		}
 	}
 
-	if !create_if_missing && !ok {
-		return nil, "memory index database does not exist"
+	if !create_if_missing {
+		return nil, ok ? "memory index database is not at current schema version" : "memory index database does not exist"
 	}
 
 	// Ensure DB exists and is migrated to MEMORY_SCHEMA_VERSION using a short RW open, then reopen RO.
@@ -590,7 +592,7 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 			return false, ""
 		}
 
-		if derr := memory_create_v6_schema(db, prev_ver); derr != "" do return false, derr
+		if derr := memory_create_v7_schema(db, prev_ver); derr != "" do return false, derr
 		if prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION {
 			if verr := sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('needs_vacuum', '1');"); verr != "" {
 				return false, verr
@@ -601,7 +603,7 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	} else {
 		prev_ver = memory_read_schema_version(db)
 		if prev_ver == MEMORY_SCHEMA_VERSION do return false, ""
-		if derr := memory_create_v6_schema(db, prev_ver); derr != "" do return false, derr
+		if derr := memory_create_v7_schema(db, prev_ver); derr != "" do return false, derr
 		if prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION {
 			if verr := sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('needs_vacuum', '1');"); verr != "" {
 				return false, verr
@@ -609,7 +611,7 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 		}
 	}
 
-	// On in-place schema upgrade (e.g. v5 -> v6), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
+	// On in-place schema upgrade (e.g. v6 -> v7), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
 	// outside the transaction. Because all tables were just dropped and recreated empty, VACUUM
 	// completes in milliseconds, safely reclaims disk space on the existing inode using SQLite's
 	// own locking, and activates incremental auto-vacuum. If busy, `needs_vacuum` retries on sync.
@@ -621,7 +623,7 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 }
 
 @(private = "file")
-memory_create_v6_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
+memory_create_v7_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 	if cerr := sq.exec(db, `
 		CREATE TABLE IF NOT EXISTS meta (
 			key TEXT PRIMARY KEY,
@@ -641,21 +643,31 @@ memory_create_v6_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 			account_id TEXT NOT NULL,
 			account_label TEXT NOT NULL,
 			project_path TEXT NOT NULL,
+			canonical_project TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
 			title TEXT NOT NULL,
+			turn_count INTEGER NOT NULL DEFAULT 0,
+			chunks_complete INTEGER NOT NULL DEFAULT 0,
+			skipped_oversized_lines INTEGER NOT NULL DEFAULT 0,
+			episode_summary TEXT NOT NULL DEFAULT '',
 			mtime_ns INTEGER NOT NULL,
 			size INTEGER NOT NULL,
 			inode INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL
 		);
+		CREATE INDEX IF NOT EXISTS idx_sources_session_id ON sources(session_id);
 		CREATE TABLE IF NOT EXISTS chunks (
 			rowid INTEGER PRIMARY KEY,
 			chunk_id TEXT UNIQUE NOT NULL,
 			source_path TEXT NOT NULL,
+			session_id TEXT NOT NULL DEFAULT '',
 			kind TEXT NOT NULL,
 			harness TEXT NOT NULL DEFAULT '',
 			account_id TEXT NOT NULL,
 			account_label TEXT NOT NULL,
 			project_path TEXT NOT NULL,
+			canonical_project TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT '',
 			date TEXT NOT NULL,
 			title TEXT NOT NULL,
 			start_pos INTEGER NOT NULL,
@@ -663,7 +675,8 @@ memory_create_v6_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 			body TEXT NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source_path, start_pos);
-		CREATE INDEX IF NOT EXISTS idx_chunks_scope ON chunks(kind, harness, account_id, project_path, date);
+		CREATE INDEX IF NOT EXISTS idx_chunks_session_pos ON chunks(session_id, start_pos);
+		CREATE INDEX IF NOT EXISTS idx_chunks_scope ON chunks(kind, harness, account_id, canonical_project, date);
 		CREATE VIRTUAL TABLE IF NOT EXISTS curated_fts USING fts5(
 			title,
 			body,
@@ -680,12 +693,14 @@ memory_create_v6_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 		);
 		CREATE TABLE IF NOT EXISTS session_stats (
 			source_path TEXT PRIMARY KEY,
+			session_id TEXT NOT NULL DEFAULT '',
 			harness TEXT NOT NULL DEFAULT '',
 			account_id TEXT NOT NULL DEFAULT '',
 			project_root TEXT NOT NULL DEFAULT '',
 			model TEXT NOT NULL DEFAULT '',
 			title TEXT NOT NULL DEFAULT '',
 			date_ts INTEGER NOT NULL DEFAULT 0,
+			turn_count INTEGER NOT NULL DEFAULT 0,
 			tool_calls INTEGER NOT NULL DEFAULT 0,
 			max_err_streak INTEGER NOT NULL DEFAULT 0,
 			max_identical_call_streak INTEGER NOT NULL DEFAULT 0,
@@ -694,9 +709,11 @@ memory_create_v6_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 			repeated_prompts INTEGER NOT NULL DEFAULT 0,
 			papercut_count INTEGER NOT NULL DEFAULT 0
 		);
+		CREATE INDEX IF NOT EXISTS idx_session_stats_session_id ON session_stats(session_id);
 		CREATE INDEX IF NOT EXISTS idx_session_stats_scope ON session_stats(harness, account_id, project_root, model, date_ts);
 		CREATE INDEX IF NOT EXISTS idx_session_stats_date_harness ON session_stats(date_ts, harness, project_root, model);
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '` + MEMORY_SCHEMA_VERSION + `');
+		INSERT OR REPLACE INTO meta(key, value) VALUES ('turn_numbering_version', '` + MEMORY_TURN_NUMBERING_VERSION + `');
 	`)
 }
 
@@ -709,7 +726,7 @@ memory_drop_tables :: proc(db: ^sq.DB) -> string {
 		DROP TABLE IF EXISTS chunks;
 		DROP TABLE IF EXISTS sources;
 		DROP TABLE IF EXISTS session_stats;
-		DELETE FROM meta WHERE key = 'schema_version';
+		DELETE FROM meta WHERE key IN ('schema_version', 'turn_numbering_version');
 	`)
 }
 
@@ -745,12 +762,12 @@ memory_metrics_append_to :: proc(path, json_line: string) {
 	}
 }
 
-@(private = "file")
+@(private = "package")
 memory_metrics_append :: proc(json_line: string) {
 	memory_metrics_append_to(memory_metrics_path(), json_line)
 }
 
-@(private = "file")
+@(private = "package")
 caller_kind_label :: proc(k: Caller_Kind) -> string {
 	switch k {
 	case .UI:       return "ui"
@@ -766,7 +783,30 @@ caller_kind_label :: proc(k: Caller_Kind) -> string {
 	return "unknown"
 }
 
-// ---- opaque chunk ID ----
+// ---- opaque chunk & session IDs ----
+
+// Unified opaque session identifier (sess_<16 lowercase hex chars of sha256(normalized_path)>).
+// Strips a trailing .zst suffix so Codex .jsonl -> .jsonl.zst compression preserves the exact same ID.
+@(private = "package")
+memory_session_id :: proc(source_path: string, allocator := context.temp_allocator) -> string {
+	norm := source_path
+	if len(norm) > 4 && strings.equal_fold(norm[len(norm) - 4:], ".zst") {
+		norm = norm[:len(norm) - 4]
+	}
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	sha2.update(&ctx, transmute([]u8)norm)
+	digest: [32]u8
+	sha2.final(&ctx, digest[:])
+	hex := "0123456789abcdef"
+	buf: [5 + 16]u8
+	copy(buf[0:5], "sess_")
+	for i in 0 ..< 8 {
+		buf[5 + i * 2] = hex[digest[i] >> 4]
+		buf[5 + i * 2 + 1] = hex[digest[i] & 0x0f]
+	}
+	return strings.clone(string(buf[:]), allocator)
+}
 
 @(private = "package")
 memory_chunk_id :: proc(kind, source_path: string, start_pos, end_pos, sub_idx: int, allocator := context.temp_allocator) -> string {
@@ -1348,6 +1388,7 @@ date_from_str :: proc(s: string) -> string {
 @(private = "package")
 Memory_Chunk :: struct {
 	chunk_id:  string,
+	role:      string, // "user", "assistant", or "" for markdown/skill
 	date:      string,
 	title:     string,
 	start_pos: int,
@@ -1460,11 +1501,11 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.del_chk, e3 = sq.prepare_any(db, "DELETE FROM chunks WHERE source_path = ?1")
 	s.del_src, e4 = sq.prepare_any(db, "DELETE FROM sources WHERE path = ?1")
 	s.del_stats, e5 = sq.prepare_any(db, "DELETE FROM session_stats WHERE source_path = ?1")
-	s.ins_src, e6 = sq.prepare_any(db, "INSERT OR REPLACE INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")
-	s.ins_chk, e7 = sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
+	s.ins_src, e6 = sq.prepare_any(db, "INSERT OR REPLACE INTO sources(path, kind, harness, account_id, account_label, project_path, canonical_project, session_id, title, turn_count, chunks_complete, skipped_oversized_lines, episode_summary, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)")
+	s.ins_chk, e7 = sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, session_id, kind, harness, account_id, account_label, project_path, canonical_project, role, date, title, start_pos, end_pos, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)")
 	s.ins_curated_fts, e8 = sq.prepare_any(db, "INSERT INTO curated_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
 	s.ins_transcript_fts, e9 = sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
-	s.ins_stats, e10 = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, harness, account_id, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)")
+	s.ins_stats, e10 = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, session_id, harness, account_id, project_root, model, title, date_ts, turn_count, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)")
 	for e in ([10]string{e1, e2, e3, e4, e5, e6, e7, e8, e9, e10}) {
 		if e != "" {
 			memory_finalize_write_stmts(&s)
@@ -1532,39 +1573,6 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 	}
 	if !read_ok do return false
 
-	sq.reset(stmts.ins_src); sq.clear_bindings(stmts.ins_src)
-	sq.bind_text(stmts.ins_src, 1, src.path)
-	sq.bind_text(stmts.ins_src, 2, src.kind)
-	sq.bind_text(stmts.ins_src, 3, src.harness)
-	sq.bind_text(stmts.ins_src, 4, src.account_id)
-	sq.bind_text(stmts.ins_src, 5, src.account_label)
-	sq.bind_text(stmts.ins_src, 6, proj_path)
-	sq.bind_text(stmts.ins_src, 7, title)
-	sq.bind_int64(stmts.ins_src, 8, read_stamp.mtime)
-	sq.bind_int64(stmts.ins_src, 9, read_stamp.size)
-	sq.bind_int64(stmts.ins_src, 10, i64(read_stamp.inode))
-	sq.bind_int64(stmts.ins_src, 11, now_s)
-	sq.step(stmts.ins_src)
-
-	if stats_row.valid {
-		sq.reset(stmts.ins_stats); sq.clear_bindings(stmts.ins_stats)
-		sq.bind_text(stmts.ins_stats, 1, src.path)
-		sq.bind_text(stmts.ins_stats, 2, stats_row.harness)
-		sq.bind_text(stmts.ins_stats, 3, src.account_id)
-		sq.bind_text(stmts.ins_stats, 4, stats_row.project_root)
-		sq.bind_text(stmts.ins_stats, 5, stats_row.model)
-		sq.bind_text(stmts.ins_stats, 6, stats_row.title)
-		sq.bind_int64(stmts.ins_stats, 7, stats_row.date_ts)
-		sq.bind_int64(stmts.ins_stats, 8, i64(stats_row.tool_calls))
-		sq.bind_int64(stmts.ins_stats, 9, i64(stats_row.max_err_streak))
-		sq.bind_int64(stmts.ins_stats, 10, i64(stats_row.max_identical_call_streak))
-		sq.bind_int64(stmts.ins_stats, 11, i64(stats_row.interrupts))
-		sq.bind_int64(stmts.ins_stats, 12, i64(stats_row.failed_then_succeeded))
-		sq.bind_int64(stmts.ins_stats, 13, i64(stats_row.repeated_prompts))
-		sq.bind_int64(stmts.ins_stats, 14, i64(stats_row.papercut_count))
-		sq.step(stmts.ins_stats)
-	}
-
 	// Transcript FTS age retention: transcripts older than MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS
 	// still populate session_stats (kept forever for clustering/metrics) and sources, but insert
 	// 0 chunks into chunks / transcript_fts.
@@ -1575,22 +1583,79 @@ memory_index_one :: proc(db: ^sq.DB, stmts: ^Memory_Write_Stmts, src: Memory_Sou
 		}
 	}
 
+	session_id := src.kind == "transcript" ? memory_session_id(src.path, scratch_alloc) : ""
+	canon_project := proj_path != "" ? scope_canonical_project(proj_path, scratch_alloc) : ""
+	turn_count := src.kind == "transcript" ? stats_row.turn_count : 0
+	skipped_oversized := src.kind == "transcript" ? stats_row.skipped_oversized_lines : 0
+	chunks_complete: i64 = 0
+	if src.kind == "transcript" {
+		if stats_row.valid && stats_row.chunks_complete && !skip_fts_chunks {
+			chunks_complete = 1
+		}
+	} else {
+		chunks_complete = 1
+	}
+
+	sq.reset(stmts.ins_src); sq.clear_bindings(stmts.ins_src)
+	sq.bind_text(stmts.ins_src, 1, src.path)
+	sq.bind_text(stmts.ins_src, 2, src.kind)
+	sq.bind_text(stmts.ins_src, 3, src.harness)
+	sq.bind_text(stmts.ins_src, 4, src.account_id)
+	sq.bind_text(stmts.ins_src, 5, src.account_label)
+	sq.bind_text(stmts.ins_src, 6, proj_path)
+	sq.bind_text(stmts.ins_src, 7, canon_project)
+	sq.bind_text(stmts.ins_src, 8, session_id)
+	sq.bind_text(stmts.ins_src, 9, title)
+	sq.bind_int64(stmts.ins_src, 10, i64(turn_count))
+	sq.bind_int64(stmts.ins_src, 11, chunks_complete)
+	sq.bind_int64(stmts.ins_src, 12, i64(skipped_oversized))
+	sq.bind_text(stmts.ins_src, 13, "")
+	sq.bind_int64(stmts.ins_src, 14, read_stamp.mtime)
+	sq.bind_int64(stmts.ins_src, 15, read_stamp.size)
+	sq.bind_int64(stmts.ins_src, 16, i64(read_stamp.inode))
+	sq.bind_int64(stmts.ins_src, 17, now_s)
+	sq.step(stmts.ins_src)
+
+	if stats_row.valid {
+		sq.reset(stmts.ins_stats); sq.clear_bindings(stmts.ins_stats)
+		sq.bind_text(stmts.ins_stats, 1, src.path)
+		sq.bind_text(stmts.ins_stats, 2, session_id)
+		sq.bind_text(stmts.ins_stats, 3, stats_row.harness)
+		sq.bind_text(stmts.ins_stats, 4, src.account_id)
+		sq.bind_text(stmts.ins_stats, 5, stats_row.project_root)
+		sq.bind_text(stmts.ins_stats, 6, stats_row.model)
+		sq.bind_text(stmts.ins_stats, 7, stats_row.title)
+		sq.bind_int64(stmts.ins_stats, 8, stats_row.date_ts)
+		sq.bind_int64(stmts.ins_stats, 9, i64(stats_row.turn_count))
+		sq.bind_int64(stmts.ins_stats, 10, i64(stats_row.tool_calls))
+		sq.bind_int64(stmts.ins_stats, 11, i64(stats_row.max_err_streak))
+		sq.bind_int64(stmts.ins_stats, 12, i64(stats_row.max_identical_call_streak))
+		sq.bind_int64(stmts.ins_stats, 13, i64(stats_row.interrupts))
+		sq.bind_int64(stmts.ins_stats, 14, i64(stats_row.failed_then_succeeded))
+		sq.bind_int64(stmts.ins_stats, 15, i64(stats_row.repeated_prompts))
+		sq.bind_int64(stmts.ins_stats, 16, i64(stats_row.papercut_count))
+		sq.step(stmts.ins_stats)
+	}
+
 	if !skip_fts_chunks {
 		fts_stmt := src.kind == "transcript" ? stmts.ins_transcript_fts : stmts.ins_curated_fts
 		for ch in chunks {
 			sq.reset(stmts.ins_chk); sq.clear_bindings(stmts.ins_chk)
 			sq.bind_text(stmts.ins_chk, 1, ch.chunk_id)
 			sq.bind_text(stmts.ins_chk, 2, src.path)
-			sq.bind_text(stmts.ins_chk, 3, src.kind)
-			sq.bind_text(stmts.ins_chk, 4, src.harness)
-			sq.bind_text(stmts.ins_chk, 5, src.account_id)
-			sq.bind_text(stmts.ins_chk, 6, src.account_label)
-			sq.bind_text(stmts.ins_chk, 7, proj_path)
-			sq.bind_text(stmts.ins_chk, 8, ch.date)
-			sq.bind_text(stmts.ins_chk, 9, ch.title)
-			sq.bind_int64(stmts.ins_chk, 10, i64(ch.start_pos))
-			sq.bind_int64(stmts.ins_chk, 11, i64(ch.end_pos))
-			sq.bind_text(stmts.ins_chk, 12, ch.body)
+			sq.bind_text(stmts.ins_chk, 3, session_id)
+			sq.bind_text(stmts.ins_chk, 4, src.kind)
+			sq.bind_text(stmts.ins_chk, 5, src.harness)
+			sq.bind_text(stmts.ins_chk, 6, src.account_id)
+			sq.bind_text(stmts.ins_chk, 7, src.account_label)
+			sq.bind_text(stmts.ins_chk, 8, proj_path)
+			sq.bind_text(stmts.ins_chk, 9, canon_project)
+			sq.bind_text(stmts.ins_chk, 10, ch.role)
+			sq.bind_text(stmts.ins_chk, 11, ch.date)
+			sq.bind_text(stmts.ins_chk, 12, ch.title)
+			sq.bind_int64(stmts.ins_chk, 13, i64(ch.start_pos))
+			sq.bind_int64(stmts.ins_chk, 14, i64(ch.end_pos))
+			sq.bind_text(stmts.ins_chk, 15, ch.body)
 			if sq.step(stmts.ins_chk) != sq.DONE do continue
 			rid := sq.last_insert_rowid(db)
 			sq.reset(fts_stmt); sq.clear_bindings(fts_stmt)
@@ -1819,7 +1884,7 @@ memory_sync_stopping :: proc() -> bool {
 	return memory_sync.shutdown
 }
 
-@(private = "file")
+@(private = "package")
 memory_sync_mark_dirty :: proc() {
 	sync.lock(&memory_sync.mu)
 	memory_sync.dirty = true
@@ -1878,6 +1943,7 @@ memory_sync_shutdown :: proc() {
 		}
 	}
 	delete(waiters)
+	memory_read_session_shutdown()
 	memory_query_db_close()
 	memory_project_label_cache_reset()
 	scope_canonical_project_cache_reset()
@@ -1976,6 +2042,19 @@ memory_prune_expired_transcript_chunks :: proc(db: ^sq.DB, now_unix: i64) -> (pr
 	sq.finalize(sel)
 
 	if len(rowids) > 0 {
+		if upd, e0 := sq.prepare_any(db, `
+			UPDATE sources SET chunks_complete = 0
+			WHERE path IN (
+				SELECT DISTINCT c.source_path
+				FROM chunks c
+				JOIN session_stats s ON s.source_path = c.source_path
+				WHERE c.kind = 'transcript' AND s.date_ts > 0 AND s.date_ts < ?1
+			)
+		`); e0 == "" && upd != nil {
+			defer sq.finalize(upd)
+			sq.bind_int64(upd, 1, cutoff)
+			sq.step(upd)
+		}
 		del_fts, e1 := sq.prepare_any(db, "DELETE FROM transcript_fts WHERE rowid = ?1")
 		if e1 != "" || del_fts == nil do return 0, e1
 		defer sq.finalize(del_fts)
@@ -2255,7 +2334,7 @@ memory_sync_worker :: proc() {
 
 // Non-blocking kick from memory_search_apply on the main thread. Returns true if the background
 // sync worker is currently running (either already running or just kicked).
-@(private = "file")
+@(private = "package")
 memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 	sync.lock(&memory_sync.mu)
 	if memory_sync.shutdown {
@@ -2550,6 +2629,8 @@ memory_sync_tick :: proc() {
 		synth_maybe_run_auto_sweep()
 	}
 
+	memory_read_session_tick()
+
 	if kick_periodic {
 		if db_path := memory_db_path(context.temp_allocator); db_path != "" {
 			_ = memory_sync_kick_if_needed(db_path)
@@ -2687,6 +2768,331 @@ memory_fts_expr :: proc(tokens: []string, use_or: bool) -> string {
 	return strings.to_string(b)
 }
 
+// Scoped FTS5 query parser strictly for memory_search_apply (does NOT alter memory_fts_tokens /
+// memory_fts_expr used by internal callers like memory_recall, review_loop, instruction_rules).
+// Supports double-quoted exact phrases ("prc_v2") and trailing prefix wildcards always emitted
+// quoted ("sqlite"*), enforcing >=3 alphanumeric chars on the final underscore-delimited segment
+// so unicode61 never errors or runs 1-char wildcard scans. Strips all other FTS5 metacharacters
+// (NOT, NEAR, AND, OR, ^, parens, unmatched quotes).
+@(private = "package")
+memory_fts_parse :: proc(raw: string, use_or: bool) -> (expr: string, tokens: []string, term_count: int) {
+	FTS_Term :: struct {
+		text:      string,
+		is_phrase: bool,
+		is_prefix: bool,
+	}
+	is_word_rune :: proc(r: rune) -> bool {
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r >= 0x80
+	}
+	is_alnum_rune :: proc(r: rune) -> bool {
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r >= 0x80
+	}
+	final_segment_alnum_ok :: proc(tok: string) -> bool {
+		seg := tok
+		if us := strings.last_index_byte(tok, '_'); us >= 0 {
+			seg = tok[us + 1:]
+		}
+		cnt := 0
+		for r in seg {
+			if is_alnum_rune(r) do cnt += 1
+		}
+		return cnt >= 3
+	}
+
+	terms := make([dynamic]FTS_Term, 0, 8, context.temp_allocator)
+	hl_toks := make([dynamic]string, 0, 8, context.temp_allocator)
+
+	i := 0
+	for i < len(raw) && len(terms) < 32 {
+		if raw[i] == '"' {
+			close_rel := strings.index_byte(raw[i + 1:], '"')
+			if close_rel >= 0 {
+				inner := raw[i + 1 : i + 1 + close_rel]
+				i = i + 1 + close_rel + 1
+				words := memory_fts_tokens(inner)
+				if len(words) > 0 {
+					joined := strings.join(words, " ", context.temp_allocator)
+					append(&terms, FTS_Term{text = joined, is_phrase = true, is_prefix = false})
+					if len(words) > 1 && len(hl_toks) < 32 {
+						append(&hl_toks, joined)
+					}
+					for w in words {
+						if len(hl_toks) < 32 do append(&hl_toks, w)
+					}
+				}
+				continue
+			}
+			// Unmatched quote: strip it and continue parsing remaining text normally.
+			i += 1
+			continue
+		}
+
+		r, sz := utf8.decode_rune_in_string(raw[i:])
+		if sz <= 0 {
+			i += 1
+			continue
+		}
+		if !is_word_rune(r) {
+			i += sz
+			continue
+		}
+
+		start := i
+		i += sz
+		for i < len(raw) {
+			r2, sz2 := utf8.decode_rune_in_string(raw[i:])
+			if sz2 <= 0 || !is_word_rune(r2) do break
+			i += sz2
+		}
+		tok := raw[start:i]
+
+		want_prefix := false
+		if i < len(raw) && raw[i] == '*' {
+			want_prefix = true
+			i += 1
+		}
+
+		if !want_prefix && (tok == "NOT" || tok == "NEAR" || tok == "AND" || tok == "OR") {
+			continue
+		}
+
+		allow_prefix := want_prefix && final_segment_alnum_ok(tok)
+		append(&terms, FTS_Term{text = tok, is_phrase = false, is_prefix = allow_prefix})
+		if len(hl_toks) < 32 {
+			append(&hl_toks, tok)
+		}
+	}
+
+	if len(terms) == 0 {
+		return "", nil, 0
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	write_term :: proc(b: ^strings.Builder, t: FTS_Term) {
+		strings.write_byte(b, '"')
+		for k in 0 ..< len(t.text) {
+			if t.text[k] == '"' do strings.write_string(b, `""`)
+			else do strings.write_byte(b, t.text[k])
+		}
+		strings.write_byte(b, '"')
+		if t.is_prefix do strings.write_byte(b, '*')
+	}
+
+	n := 0
+	for t in terms {
+		if use_or && len(terms) > 2 && !t.is_phrase && !t.is_prefix && memory_is_stopword(t.text) do continue
+		if n > 0 do strings.write_string(&b, use_or ? " OR " : " ")
+		write_term(&b, t)
+		n += 1
+	}
+	if n == 0 {
+		for t, idx in terms {
+			if idx > 0 do strings.write_string(&b, use_or ? " OR " : " ")
+			write_term(&b, t)
+		}
+	}
+
+	return strings.to_string(b), hl_toks[:], len(terms)
+}
+
+// Match-centered UTF-8-safe excerpt over redacted chunks.body (since transcript_fts is content='').
+// Locates the earliest/densest match of query tokens (case-insensitive substring, plus a >=4-char
+// word-start token-prefix fallback for Porter-stemmed hits like migrating -> migration), slices a
+// max_bytes window biased ~180 bytes before the anchor, snaps to whitespace/newline boundaries,
+// and adds "…" markers when clipped. Falls back to a prefix slice when no token matches.
+@(private = "package")
+memory_excerpt_centered :: proc(body: string, query_tokens: []string, max_bytes := MEMORY_EXCERPT_MAX_BYTES) -> string {
+	if len(body) <= max_bytes do return body
+	if max_bytes <= 0 do return ""
+
+	ELLIPSIS :: "…" // 3 UTF-8 bytes
+
+	ascii_lo :: proc(c: u8) -> u8 {
+		return (c >= 'A' && c <= 'Z') ? (c + 32) : c
+	}
+	is_word_byte :: proc(c: u8) -> bool {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 0x80
+	}
+	is_ws_byte :: proc(c: u8) -> bool {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+	}
+	find_ci :: proc(hay, needle: string, from: int, word_start_only: bool) -> int {
+		nlen := len(needle)
+		if nlen == 0 || from + nlen > len(hay) do return -1
+		n0 := ascii_lo(needle[0])
+		limit := len(hay) - nlen
+		for p := from; p <= limit; p += 1 {
+			if ascii_lo(hay[p]) != n0 do continue
+			if word_start_only && p > 0 && is_word_byte(hay[p - 1]) do continue
+			eq := true
+			for k in 1 ..< nlen {
+				if ascii_lo(hay[p + k]) != ascii_lo(needle[k]) {
+					eq = false
+					break
+				}
+			}
+			if eq do return p
+		}
+		return -1
+	}
+
+	// Build deduplicated needles; prefer non-stopwords when any exist.
+	needles := make([dynamic]string, 0, len(query_tokens), context.temp_allocator)
+	has_non_stop := false
+	for tok in query_tokens {
+		if len(tok) > 0 && !memory_is_stopword(tok) {
+			has_non_stop = true
+			break
+		}
+	}
+	for tok in query_tokens {
+		if len(tok) == 0 do continue
+		if has_non_stop && memory_is_stopword(tok) do continue
+		dup := false
+		for ex in needles {
+			if strings.equal_fold(ex, tok) {
+				dup = true
+				break
+			}
+		}
+		if !dup do append(&needles, tok)
+	}
+
+	Match :: struct {
+		pos:     int,
+		tok_idx: int,
+	}
+	matches := make([dynamic]Match, 0, 32, context.temp_allocator)
+	for needle, ti in needles {
+		found_exact := 0
+		p := 0
+		for found_exact < 16 && len(matches) < 128 {
+			idx := find_ci(body, needle, p, word_start_only = false)
+			if idx < 0 do break
+			append(&matches, Match{pos = idx, tok_idx = ti})
+			found_exact += 1
+			p = idx + max(1, len(needle))
+		}
+		// >=4-char prefix fallback for Porter-stemmed hits (e.g. "migrating" -> "migration").
+		if found_exact == 0 && len(needle) >= 4 && len(matches) < 128 {
+			pref := cut_utf8(needle, 4)
+			if len(pref) >= 4 {
+				found_pref := 0
+				p2 := 0
+				for found_pref < 16 && len(matches) < 128 {
+					idx := find_ci(body, pref, p2, word_start_only = true)
+					if idx < 0 do break
+					append(&matches, Match{pos = idx, tok_idx = ti})
+					found_pref += 1
+					p2 = idx + len(pref)
+				}
+			}
+		}
+	}
+
+	if len(matches) == 0 {
+		// Fallback to prefix slice snapped cleanly to a UTF-8 + whitespace boundary.
+		if max_bytes <= len(ELLIPSIS) do return cut_utf8(body, max_bytes)
+		raw := cut_utf8(body, max_bytes - len(ELLIPSIS))
+		end := len(raw)
+		if end < len(body) {
+			snap_min := max(1, end - 48)
+			for k := end; k >= snap_min; k -= 1 {
+				if is_ws_byte(body[k - 1]) {
+					end = k - 1
+					break
+				}
+			}
+		}
+		trimmed := strings.trim_right_space(body[:end])
+		if len(trimmed) == 0 do trimmed = raw
+		return fmt.tprintf("%s%s", trimmed, ELLIPSIS)
+	}
+
+	// Pick anchor maximizing distinct matched tokens (then total matches, then earliest pos).
+	best_pos := matches[0].pos
+	best_distinct := -1
+	best_total := -1
+	seen_tok := make([]bool, len(needles), context.temp_allocator)
+	for m in matches {
+		w_start := max(0, m.pos - 180)
+		w_end := min(len(body), w_start + max_bytes)
+		if w_end == len(body) && w_end - w_start < max_bytes {
+			w_start = max(0, w_end - max_bytes)
+		}
+		for &v in seen_tok do v = false
+		distinct_cnt := 0
+		total := 0
+		for m2 in matches {
+			if m2.pos >= w_start && m2.pos < w_end {
+				total += 1
+				if !seen_tok[m2.tok_idx] {
+					seen_tok[m2.tok_idx] = true
+					distinct_cnt += 1
+				}
+			}
+		}
+		if distinct_cnt > best_distinct ||
+		   (distinct_cnt == best_distinct && total > best_total) ||
+		   (distinct_cnt == best_distinct && total == best_total && m.pos < best_pos) {
+			best_distinct = distinct_cnt
+			best_total = total
+			best_pos = m.pos
+		}
+	}
+
+	// Slice UTF-8-safe window biased ~180 bytes before best_pos.
+	start := max(0, best_pos - 180)
+	if len(body) - start < max_bytes {
+		start = max(0, len(body) - max_bytes)
+	}
+	for start < len(body) && (body[start] & 0xC0) == 0x80 {
+		start += 1
+	}
+	if start > 0 {
+		snap_lim := min(best_pos, start + 48)
+		for k := start; k < snap_lim; k += 1 {
+			if is_ws_byte(body[k]) {
+				next := k + 1
+				for next < best_pos && is_ws_byte(body[next]) do next += 1
+				if next <= best_pos {
+					start = next
+				}
+				break
+			}
+		}
+	}
+
+	need_left := start > 0
+	avail := max_bytes - (need_left ? len(ELLIPSIS) : 0)
+	if avail <= 0 do return cut_utf8(body, max_bytes)
+	need_right := len(body) - start > avail
+	slice_budget := need_right ? max(0, avail - len(ELLIPSIS)) : avail
+	if slice_budget <= 0 do return cut_utf8(body, max_bytes)
+
+	raw_slice := cut_utf8(body[start:], slice_budget)
+	end := start + len(raw_slice)
+	if need_right && end < len(body) {
+		snap_min := max(best_pos + 1, end - 48)
+		if snap_min > start && snap_min < end {
+			for k := end; k >= snap_min; k -= 1 {
+				if is_ws_byte(body[k - 1]) {
+					end = k - 1
+					break
+				}
+			}
+		}
+	}
+
+	piece := strings.trim_space(body[start:end])
+	if len(piece) == 0 do piece = raw_slice
+	b := strings.builder_make(context.temp_allocator)
+	if need_left do strings.write_string(&b, ELLIPSIS)
+	strings.write_string(&b, piece)
+	if need_right do strings.write_string(&b, ELLIPSIS)
+	return strings.to_string(b)
+}
+
 // ---- caller scoping ----
 
 Memory_Scope :: struct {
@@ -2762,16 +3168,21 @@ memory_caller_project_session :: proc(caller: Caller) -> (s: ^Open_Session, is_p
 	return nil, false
 }
 
-// Checks caller_may for Memory_Search (called from caller_may in commands.odin).
-memory_caller_may_search :: proc(caller: Caller, c: Memory_Search) -> bool {
-	if c.all_accounts && !memory_is_local_user(caller) do return false
+// Checks caller_may for scoped memory queries (Memory_Search and Memory_Sessions).
+memory_caller_may_scoped_query :: proc(caller: Caller, project_id: u64, account: string, all_accounts: bool) -> bool {
+	if all_accounts && !memory_is_local_user(caller) do return false
 	s, is_proj := memory_caller_project_session(caller)
 	if is_proj {
 		if s == nil do return false
-		if c.account != "" do return false
-		if c.project_id != 0 && c.project_id != s.project_id do return false
+		if account != "" do return false
+		if project_id != 0 && project_id != s.project_id do return false
 	}
 	return true
+}
+
+// Checks caller_may for Memory_Search (called from caller_may in commands.odin).
+memory_caller_may_search :: proc(caller: Caller, c: Memory_Search) -> bool {
+	return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts)
 }
 
 // Resolves effective scope for a Memory_Search caller, returning an error if out of scope.
@@ -2789,8 +3200,12 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 			return sc, "project tabs can only search their own project"
 		}
 		sc.is_project_tab = true
-		real := fs_real(s.cwd)
-		sc.project_path = real != "" ? real : s.cwd
+		canon := scope_canonical_project(s.cwd)
+		if canon == "" {
+			real := fs_real(s.cwd)
+			canon = real != "" ? real : s.cwd
+		}
+		sc.project_path = canon
 		sc.claude_account = memory_tab_account_dir(caller.tab_id, .Claude)
 		sc.codex_account = memory_tab_account_dir(caller.tab_id, .Codex)
 		sc.allow_pi = true
@@ -2801,8 +3216,12 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 	if c.project_id != 0 {
 		p := find_project(c.project_id)
 		if p == nil do return sc, "no such project"
-		real := fs_real(p.cwd)
-		sc.project_path = real != "" ? real : p.cwd
+		canon := scope_canonical_project(p.cwd)
+		if canon == "" {
+			real := fs_real(p.cwd)
+			canon = real != "" ? real : p.cwd
+		}
+		sc.project_path = canon
 	}
 
 	// Account scoping: only local user may use all_accounts or select a non-default account.
@@ -2871,9 +3290,9 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 	return sc, ""
 }
 
-// Verifies whether caller may open a row with (kind, harness, account_id, project_path). Fail closed.
+// Verifies whether caller may open a row with (kind, harness, account_id, project_path, canonical_project). Fail closed.
 @(private = "package")
-memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, row_project_path: string) -> bool {
+memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, row_project_path: string, row_canonical_project := "") -> bool {
 	if kind == "memory" || kind == "skill" do return true
 	if kind != "transcript" do return false
 
@@ -2882,9 +3301,14 @@ memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, r
 	s, is_proj := memory_caller_project_session(caller)
 	if is_proj {
 		if s == nil do return false
-		own_proj := fs_real(s.cwd)
-		if own_proj == "" do own_proj = s.cwd
-		if own_proj == "" || row_project_path == "" || row_project_path != own_proj do return false
+		own_proj := scope_canonical_project(s.cwd)
+		if own_proj == "" {
+			real := fs_real(s.cwd)
+			own_proj = real != "" ? real : s.cwd
+		}
+		row_proj := row_canonical_project != "" ? row_canonical_project : scope_canonical_project(row_project_path)
+		if row_proj == "" do row_proj = row_project_path
+		if own_proj == "" || row_proj == "" || row_proj != own_proj do return false
 		switch harness {
 		case "pi":
 			return row_account_id == ""
@@ -3026,8 +3450,8 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 	if serr != "" do return fail(serr), false
 
 	limit := c.limit > 0 ? min(c.limit, MEMORY_MAX_LIMIT) : MEMORY_DEFAULT_LIMIT
-	tokens := memory_fts_tokens(q)
-	if len(tokens) == 0 do return fail("query has no searchable terms"), false
+	expr_and, hl_tokens, term_count := memory_fts_parse(q, use_or = false)
+	if term_count == 0 || expr_and == "" do return fail("query has no searchable terms"), false
 
 	db_path := memory_db_path()
 	db, oerr := memory_query_db_get(db_path)
@@ -3038,6 +3462,7 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 
 	Hit :: struct {
 		id:            string,
+		session_id:    string,
 		kind:          string,
 		harness:       string,
 		score:         f64,
@@ -3050,11 +3475,11 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		end_pos:       int,
 	}
 
-	run_table_query :: proc(db: ^sq.DB, fts_table, fts_expr: string, c: Memory_Search, sc: Memory_Scope, limit: int, out: ^[dynamic]Hit) -> string {
+	run_table_query :: proc(db: ^sq.DB, fts_table, fts_expr: string, hl_tokens: []string, c: Memory_Search, sc: Memory_Scope, limit: int, out: ^[dynamic]Hit) -> string {
 		sb := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&sb, `
-			SELECT c.chunk_id, c.kind, c.harness, bm25(%s, 2.0, 1.0) AS score,
-			       c.date, c.project_path, c.account_label, c.title, c.body,
+			SELECT c.chunk_id, c.session_id, c.kind, c.harness, bm25(%s, 2.0, 1.0) AS score,
+			       c.date, c.project_path, c.canonical_project, c.account_label, c.title, c.body,
 			       c.start_pos, c.end_pos
 			FROM %s
 			JOIN chunks c ON c.rowid = %s.rowid
@@ -3113,14 +3538,14 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 				strings.write_string(&sb, " AND c.kind != 'transcript'")
 			} else {
 				pidx := next_param(&binds, sc.project_path)
-				fmt.sbprintf(&sb, " AND (c.kind != 'transcript' OR (c.project_path = ?%d AND (", pidx)
+				fmt.sbprintf(&sb, " AND (c.kind != 'transcript' OR ((c.canonical_project = ?%d OR (c.canonical_project = '' AND c.project_path = ?%d)) AND (", pidx, pidx)
 				write_harness_scope(&sb, &binds, sc)
 				strings.write_string(&sb, ")))")
 			}
 		} else {
 			if sc.project_path != "" {
 				pidx := next_param(&binds, sc.project_path)
-				fmt.sbprintf(&sb, " AND c.project_path = ?%d", pidx)
+				fmt.sbprintf(&sb, " AND (c.canonical_project = ?%d OR (c.canonical_project = '' AND c.project_path = ?%d))", pidx, pidx)
 			}
 			if !sc.all_accounts {
 				strings.write_string(&sb, " AND (c.kind != 'transcript' OR (")
@@ -3140,37 +3565,37 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		}
 
 		for sq.step(stmt) == sq.ROW {
-			body := sq.column_text(stmt, 8)
-			if len(body) > MEMORY_EXCERPT_MAX_BYTES {
-				body = fmt.tprintf("%s…", cut_utf8(body, MEMORY_EXCERPT_MAX_BYTES))
-			}
+			raw_proj := sq.column_text(stmt, 6)
+			canon_proj := sq.column_text(stmt, 7)
+			body := memory_excerpt_centered(sq.column_text(stmt, 10), hl_tokens, MEMORY_EXCERPT_MAX_BYTES)
 			append(out, Hit{
 				id            = sq.column_text(stmt, 0),
-				kind          = sq.column_text(stmt, 1),
-				harness       = sq.column_text(stmt, 2),
-				score         = sq.column_double(stmt, 3),
-				date          = sq.column_text(stmt, 4),
-				project       = memory_project_label(sq.column_text(stmt, 5)),
-				account_label = sq.column_text(stmt, 6),
-				title         = memory_sanitize_title(sq.column_text(stmt, 7)),
+				session_id    = sq.column_text(stmt, 1),
+				kind          = sq.column_text(stmt, 2),
+				harness       = sq.column_text(stmt, 3),
+				score         = sq.column_double(stmt, 4),
+				date          = sq.column_text(stmt, 5),
+				project       = memory_project_label(canon_proj != "" ? canon_proj : raw_proj),
+				account_label = sq.column_text(stmt, 8),
+				title         = memory_sanitize_title(sq.column_text(stmt, 9)),
 				excerpt       = memory_fence(body),
-				start_pos     = int(sq.column_int64(stmt, 9)),
-				end_pos       = int(sq.column_int64(stmt, 10)),
+				start_pos     = int(sq.column_int64(stmt, 11)),
+				end_pos       = int(sq.column_int64(stmt, 12)),
 			})
 		}
 		return ""
 	}
 
-	run_query :: proc(db: ^sq.DB, fts_expr: string, c: Memory_Search, sc: Memory_Scope, limit: int) -> ([]Hit, string) {
+	run_query :: proc(db: ^sq.DB, fts_expr: string, hl_tokens: []string, c: Memory_Search, sc: Memory_Scope, limit: int) -> ([]Hit, string) {
 		use_curated := c.kind != "transcript" && c.harness == ""
 		use_transcript := c.kind == "" || c.kind == "transcript"
 		if use_curated && use_transcript {
 			curated_hits := make([dynamic]Hit, context.temp_allocator)
-			if err := run_table_query(db, "curated_fts", fts_expr, c, sc, limit, &curated_hits); err != "" {
+			if err := run_table_query(db, "curated_fts", fts_expr, hl_tokens, c, sc, limit, &curated_hits); err != "" {
 				return nil, err
 			}
 			transcript_hits := make([dynamic]Hit, context.temp_allocator)
-			if err := run_table_query(db, "transcript_fts", fts_expr, c, sc, limit, &transcript_hits); err != "" {
+			if err := run_table_query(db, "transcript_fts", fts_expr, hl_tokens, c, sc, limit, &transcript_hits); err != "" {
 				return nil, err
 			}
 			// Raw BM25 scores from two separate FTS5 tables with very different corpus sizes are
@@ -3206,31 +3631,32 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 
 		hits := make([dynamic]Hit, context.temp_allocator)
 		if use_curated {
-			if err := run_table_query(db, "curated_fts", fts_expr, c, sc, limit, &hits); err != "" {
+			if err := run_table_query(db, "curated_fts", fts_expr, hl_tokens, c, sc, limit, &hits); err != "" {
 				return nil, err
 			}
 		}
 		if use_transcript {
-			if err := run_table_query(db, "transcript_fts", fts_expr, c, sc, limit, &hits); err != "" {
+			if err := run_table_query(db, "transcript_fts", fts_expr, hl_tokens, c, sc, limit, &hits); err != "" {
 				return nil, err
 			}
 		}
 		return hits[:], ""
 	}
 
-	expr_and := memory_fts_expr(tokens, use_or = false)
-	hits, qerr := run_query(db, expr_and, c, sc, limit)
+	hits, qerr := run_query(db, expr_and, hl_tokens, c, sc, limit)
 	if qerr != "" && memory_query_db_invalidate_on_err(db) {
 		if db2, e2 := memory_query_db_get(db_path); e2 == "" {
 			db = db2
-			hits, qerr = run_query(db, expr_and, c, sc, limit)
+			hits, qerr = run_query(db, expr_and, hl_tokens, c, sc, limit)
 		}
 	}
 	if qerr != "" do return fail(qerr), false
-	if len(hits) == 0 && len(tokens) > 1 {
-		expr_or := memory_fts_expr(tokens, use_or = true)
-		hits, qerr = run_query(db, expr_or, c, sc, limit)
-		if qerr != "" do return fail(qerr), false
+	if len(hits) == 0 && term_count > 1 {
+		expr_or, _, _ := memory_fts_parse(q, use_or = true)
+		if expr_or != "" {
+			hits, qerr = run_query(db, expr_or, hl_tokens, c, sc, limit)
+			if qerr != "" do return fail(qerr), false
+		}
 	}
 
 	b := strings.builder_make(context.temp_allocator)
@@ -3244,6 +3670,9 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_byte(&b, '{')
 		strings.write_string(&b, `"id":`); json_quote(&b, h.id)
+		if h.kind == "transcript" && h.session_id != "" {
+			strings.write_string(&b, `,"session_id":`); json_quote(&b, h.session_id)
+		}
 		strings.write_string(&b, `,"kind":`); json_quote(&b, h.kind)
 		if h.harness != "" {
 			strings.write_string(&b, `,"harness":`); json_quote(&b, h.harness)
@@ -3292,26 +3721,27 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	}
 
 	Chunk_Row :: struct {
-		source_path:   string,
-		kind:          string,
-		harness:       string,
-		account_id:    string,
-		account_label: string,
-		project_path:  string,
-		date:          string,
-		title:         string,
-		start_pos:     int,
-		end_pos:       int,
-		body:          string,
-		mtime_ns:      i64,
-		size:          i64,
-		inode:         u64,
+		source_path:       string,
+		kind:              string,
+		harness:           string,
+		account_id:        string,
+		account_label:     string,
+		project_path:      string,
+		canonical_project: string,
+		date:              string,
+		title:             string,
+		start_pos:         int,
+		end_pos:           int,
+		body:              string,
+		mtime_ns:          i64,
+		size:              i64,
+		inode:             u64,
 	}
 
 	query_chunk :: proc(db: ^sq.DB, chunk_id: string) -> (row: Chunk_Row, found: bool, err: string) {
 		stmt, perr := sq.prepare(db, `
 			SELECT c.source_path, c.kind, c.harness, c.account_id, c.account_label, c.project_path,
-			       c.date, c.title, c.start_pos, c.end_pos, c.body,
+			       c.canonical_project, c.date, c.title, c.start_pos, c.end_pos, c.body,
 			       s.mtime_ns, s.size, s.inode
 			FROM chunks c
 			JOIN sources s ON s.path = c.source_path
@@ -3322,20 +3752,21 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		sq.bind_text(stmt, 1, chunk_id)
 		if sq.step(stmt) != sq.ROW do return {}, false, ""
 		row = Chunk_Row{
-			source_path   = sq.column_text(stmt, 0),
-			kind          = sq.column_text(stmt, 1),
-			harness       = sq.column_text(stmt, 2),
-			account_id    = sq.column_text(stmt, 3),
-			account_label = sq.column_text(stmt, 4),
-			project_path  = sq.column_text(stmt, 5),
-			date          = sq.column_text(stmt, 6),
-			title         = sq.column_text(stmt, 7),
-			start_pos     = int(sq.column_int64(stmt, 8)),
-			end_pos       = int(sq.column_int64(stmt, 9)),
-			body          = sq.column_text(stmt, 10),
-			mtime_ns      = sq.column_int64(stmt, 11),
-			size          = sq.column_int64(stmt, 12),
-			inode         = u64(sq.column_int64(stmt, 13)),
+			source_path       = sq.column_text(stmt, 0),
+			kind              = sq.column_text(stmt, 1),
+			harness           = sq.column_text(stmt, 2),
+			account_id        = sq.column_text(stmt, 3),
+			account_label     = sq.column_text(stmt, 4),
+			project_path      = sq.column_text(stmt, 5),
+			canonical_project = sq.column_text(stmt, 6),
+			date              = sq.column_text(stmt, 7),
+			title             = sq.column_text(stmt, 8),
+			start_pos         = int(sq.column_int64(stmt, 9)),
+			end_pos           = int(sq.column_int64(stmt, 10)),
+			body              = sq.column_text(stmt, 11),
+			mtime_ns          = sq.column_int64(stmt, 12),
+			size              = sq.column_int64(stmt, 13),
+			inode             = u64(sq.column_int64(stmt, 14)),
 		}
 		return row, true, ""
 	}
@@ -3351,7 +3782,7 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 	if !found do return open_fail(caller, t0)
 
 	// Fail closed on out-of-scope access (uniform error, no existence oracle)
-	if !memory_scope_allows_row(caller, row.kind, row.harness, row.account_id, row.project_path) {
+	if !memory_scope_allows_row(caller, row.kind, row.harness, row.account_id, row.project_path, row.canonical_project) {
 		return open_fail(caller, t0)
 	}
 
@@ -3456,7 +3887,7 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		fresh, found2, qerr2 := query_chunk(db, id)
 		if qerr2 != "" do return fail(qerr2), false
 		if !found2 do return open_fail(caller, t0)
-		if !memory_scope_allows_row(caller, fresh.kind, fresh.harness, fresh.account_id, fresh.project_path) {
+		if !memory_scope_allows_row(caller, fresh.kind, fresh.harness, fresh.account_id, fresh.project_path, fresh.canonical_project) {
 			return open_fail(caller, t0)
 		}
 		row = fresh
@@ -3519,7 +3950,7 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		strings.write_string(&b, `,"harness":`); json_quote(&b, row.harness)
 	}
 	strings.write_string(&b, `,"date":`); json_quote(&b, row.date)
-	if proj := memory_project_label(row.project_path); proj != "" {
+	if proj := memory_project_label(row.canonical_project != "" ? row.canonical_project : row.project_path); proj != "" {
 		strings.write_string(&b, `,"project":`); json_quote(&b, proj)
 	}
 	if row.account_label != "" {

@@ -864,6 +864,8 @@ Command :: union {
 	// Atlas A1 read-only SQLite FTS5 search (memory_index.odin)
 	Memory_Search,
 	Memory_Open,
+	Memory_Sessions,
+	Memory_Read_Session,
 	Memory_Rebuild,
 	// Atlas A2 typed memory store, write scans & Loaded snapshot (memory_write.odin, memory_snapshot.odin, memory_curate.odin)
 	Memory_Write,
@@ -1097,7 +1099,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, curator, rules, unified instructions & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, instruction_rules.odin, customization.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
+	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, curator, rules, unified instructions & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, instruction_rules.odin, customization.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1165,6 +1167,9 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	}
 	if ms, is_ms := cmd.(Memory_Search); is_ms {
 		return memory_caller_may_search(caller, ms)
+	}
+	if msess, is_msess := cmd.(Memory_Sessions); is_msess {
+		return memory_caller_may_sessions(caller, msess)
 	}
 	if _, is_np := cmd.(Notify_Post); is_np {
 		return caller.kind == .Internal || caller.kind == .Mod
@@ -1781,6 +1786,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return memory_search_apply(c, caller)
 	case Memory_Open:
 		return memory_open_apply(c, caller)
+	case Memory_Sessions:
+		return memory_sessions_apply(c, caller)
+	case Memory_Read_Session:
+		return memory_read_session_apply(c, caller, request_id)
 	case Memory_Rebuild:
 		return memory_rebuild_apply(c, caller, request_id)
 	case Memory_Write:

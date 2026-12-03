@@ -3580,10 +3580,11 @@ copilot_workspace_cwd :: proc(events_path, root_real: string, has_cred_snapshot:
 }
 
 // Whether a skill.invoked path names the Deckhand-managed SKILL.md of skill `name`: exactly
-// <notes>/skills/<name>/SKILL.md, <harness-skills>/<harness>/<name>/SKILL.md or
-// <harness-skills>/<plugin>/skills/<name>/SKILL.md. When the path resolves, its real path must
-// match too (a symlink out of the managed roots is refused), so a native Copilot skill that only
-// shares a managed skill's name is never counted.
+// <notes>/skills/<name>/SKILL.md, <harness-skills>/<harness>/<name>/SKILL.md,
+// <harness-skills>/<plugin>/skills/<name>/SKILL.md, or
+// <harness-skills>/copilot-projects/<hash>/skills/<name>/SKILL.md. When the path resolves, its
+// real path must match too (a symlink out of the managed roots is refused), so a native Copilot
+// skill that only shares a managed skill's name is never counted.
 @(private = "file")
 copilot_skill_path_managed :: proc(path, name: string, notes_roots, export_roots: []string) -> bool {
 	shape_ok :: proc(p, name: string, notes_roots, export_roots: []string) -> bool {
@@ -3596,6 +3597,7 @@ copilot_skill_path_managed :: proc(path, name: string, notes_roots, export_roots
 			parts := strings.split(p[len(r) + 1:], "/", context.temp_allocator)
 			if len(parts) == 3 && parts[0] != "" && parts[1] == name && parts[2] == "SKILL.md" do return true
 			if len(parts) == 4 && parts[0] != "" && parts[1] == "skills" && parts[2] == name && parts[3] == "SKILL.md" do return true
+			if len(parts) == 5 && parts[0] == "copilot-projects" && parts[1] != "" && parts[2] == "skills" && parts[3] == name && parts[4] == "SKILL.md" do return true
 		}
 		return false
 	}

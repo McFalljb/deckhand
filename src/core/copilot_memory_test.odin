@@ -614,6 +614,18 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	_, _, _, _, _, okc := memory_chunk_copilot_transcript(src_ok, context.temp_allocator)
 	testing.expect(t, okc)
 	testing.expect_value(t, lookup("cp-never-used"), 2)
+
+	// Project-scoped Copilot plugin export (<harness-skills>/copilot-projects/<hash>/skills/<slug>/SKILL.md) counts.
+	proj_exp_md := fmt.tprintf("%s/copilot-projects/deadbeef0123/skills/cp-never-used/SKILL.md", exp_root)
+	cpm_write(proj_exp_md, "# Exported project skill\n")
+	sid_proj :: "bbbbbbbb-0000-4000-8000-aaaaaaaaaaaa"
+	src_proj := write_session(ss, sid_proj, strings.concatenate({
+		cpm_event("session.start", "2026-12-02T15:00:00.000Z", `{"sessionId":"bbbbbbbb-0000-4000-8000-aaaaaaaaaaaa"}`),
+		cpm_event("skill.invoked", "2026-12-02T15:00:01.000Z", strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(proj_exp_md), `}`}, context.temp_allocator)),
+	}, context.temp_allocator))
+	_, _, _, _, _, okp := memory_chunk_copilot_transcript(src_proj, context.temp_allocator)
+	testing.expect(t, okp)
+	testing.expect_value(t, lookup("cp-never-used"), 3)
 }
 
 // memory_loaded recent_sessions: a Copilot claude_history record (id = the session-state <uuid>)

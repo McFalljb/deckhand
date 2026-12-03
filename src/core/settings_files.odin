@@ -163,13 +163,10 @@ secret_looking_name :: proc(name: string) -> bool {
 // After an open: the file open on fd is a credential, by its device and inode (credential_inode)
 // or by its real path now (fd_real_path, then the name rule): what a symlink swapped in between a
 // path's check and its open leads to. dev, inode: the open file's (fstat).
-credential_fd :: proc(fd: posix.FD, dev, inode: u64, ids: []Cred_Id = nil) -> bool {
-	if credential_inode(dev, inode, ids) do return true
+credential_fd :: proc(fd: posix.FD, dev, inode: u64) -> bool {
+	if credential_inode(dev, inode) do return true
 	rp := fd_real_path(fd)
-	if rp == "" do return false
-	if credential_path(rp) do return true
-	real_rp := fs_real(rp)
-	return real_rp != "" && real_rp != rp && credential_path(real_rp)
+	return rp != "" && (credential_path(rp) || credential_path(fs_real(rp)))
 }
 
 Cred_Id :: struct {

@@ -105,7 +105,7 @@ skill_is_ignored_metadata_name :: proc(name: string) -> bool {
 	return false
 }
 
-@(private = "package")
+@(private = "file")
 skill_asset_is_credential_name :: proc(name: string, is_dir: bool) -> bool {
 	low := strings.to_lower(name, context.temp_allocator)
 	if is_dir {
@@ -123,11 +123,31 @@ skill_asset_is_credential_name :: proc(name: string, is_dir: bool) -> bool {
 
 // ---- bounded, symlink-safe directory scanner ----
 
-@(private = "package")
-skill_asset_hash_count: int
+when ODIN_TEST {
+	@(private = "file")
+	skill_asset_hash_count: int
+
+	@(private = "file")
+	skill_asset_walk_count: int
+}
 
 @(private = "package")
-skill_asset_walk_count: int
+skill_asset_hash_count_for_test :: proc() -> int {
+	when ODIN_TEST {
+		return sync.atomic_load(&skill_asset_hash_count)
+	} else {
+		return 0
+	}
+}
+
+@(private = "package")
+skill_asset_walk_count_for_test :: proc() -> int {
+	when ODIN_TEST {
+		return sync.atomic_load(&skill_asset_walk_count)
+	} else {
+		return 0
+	}
+}
 
 @(private = "file")
 skill_scan_assets_walk :: proc(
@@ -204,21 +224,6 @@ skill_scan_assets_walk :: proc(
 			return fmt.tprintf("skill assets exceed maximum file count (%d)", SKILL_ASSETS_MAX_FILES)
 		}
 
-		if !compute_hashes {
-			if st.st_size < 0 || scan.total_bytes + i64(st.st_size) > SKILL_ASSETS_MAX_BYTES {
-				return fmt.tprintf("skill assets exceed maximum total size (%d bytes)", SKILL_ASSETS_MAX_BYTES)
-			}
-			exec := (.IXUSR in st.st_mode) || (.IXGRP in st.st_mode) || (.IXOTH in st.st_mode)
-			scan.total_bytes += i64(st.st_size)
-			append(&scan.files, Skill_Asset_Entry{
-				rel_path   = strings.clone(rel, allocator),
-				abs_path   = strings.clone(full, allocator),
-				size       = i64(st.st_size),
-				executable = exec,
-			})
-			continue
-		}
-
 		fd := posix.open(cfull, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 		if fd < 0 {
 			e := posix.errno()
@@ -239,7 +244,22 @@ skill_scan_assets_walk :: proc(
 			return fmt.tprintf("skill assets exceed maximum total size (%d bytes)", SKILL_ASSETS_MAX_BYTES)
 		}
 
-		sync.atomic_add(&skill_asset_hash_count, 1)
+		if !compute_hashes {
+			posix.close(fd)
+			exec := (.IXUSR in fst.st_mode) || (.IXGRP in fst.st_mode) || (.IXOTH in fst.st_mode)
+			scan.total_bytes += i64(fst.st_size)
+			append(&scan.files, Skill_Asset_Entry{
+				rel_path   = strings.clone(rel, allocator),
+				abs_path   = strings.clone(full, allocator),
+				size       = i64(fst.st_size),
+				executable = exec,
+			})
+			continue
+		}
+
+		when ODIN_TEST {
+			sync.atomic_add(&skill_asset_hash_count, 1)
+		}
 		ctx: sha2.Context_256
 		sha2.init_256(&ctx)
 		buf: [16384]u8
@@ -284,7 +304,6 @@ skill_scan_assets_walk :: proc(
 skill_scan_assets_impl :: proc(
 	skill_dir: string,
 	compute_hashes: bool,
-	root_checked := false,
 	allocator := context.temp_allocator,
 ) -> (scan: Skill_Asset_Scan, err: string) {
 	scan.files = make([dynamic]Skill_Asset_Entry, 0, 8, allocator)
@@ -293,13 +312,10 @@ skill_scan_assets_impl :: proc(
 	if !os.is_dir(skill_dir) do return scan, "skill directory does not exist"
 	real_root := strings.trim_right(fs_real(skill_dir), "/")
 	if real_root == "" do return scan, "cannot resolve skill directory"
-	if !compute_hashes && !root_checked {
-		if customization_is_agy_profile_path(real_root) || settings_credential_name(real_root) {
-			return scan, "refused protected skill directory"
-		}
-	}
 
-	sync.atomic_add(&skill_asset_walk_count, 1)
+	when ODIN_TEST {
+		sync.atomic_add(&skill_asset_walk_count, 1)
+	}
 	if werr := skill_scan_assets_walk(real_root, real_root, "", 0, &scan, compute_hashes, allocator); werr != "" {
 		return scan, werr
 	}
@@ -309,7 +325,9 @@ skill_scan_assets_impl :: proc(
 	})
 
 	if compute_hashes && len(scan.files) > 0 {
-		sync.atomic_add(&skill_asset_hash_count, 1)
+		when ODIN_TEST {
+			sync.atomic_add(&skill_asset_hash_count, 1)
+		}
 		mctx: sha2.Context_256
 		sha2.init_256(&mctx)
 		for f in scan.files {
@@ -328,13 +346,13 @@ skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator
 	return skill_scan_assets_impl(skill_dir, compute_hashes = true, allocator = allocator)
 }
 
-// Listing-only sibling asset walk for native skill inventory: enforces the same symlink,
-// credential, agy-profile, depth, file-count, hardlink, and total-byte caps as skill_scan_assets
+// Listing-only sibling asset walk for native skill inventory: enforces the same open/fstat,
+// symlink, credential, depth, file-count, hardlink, and total-byte rules as skill_scan_assets
 // without reading or SHA-256 hashing file contents.
 @(private = "package")
-skill_list_assets :: proc(skill_dir: string, allocator := context.temp_allocator, root_checked := false) -> (files: [dynamic]string, err: string) {
+skill_list_assets :: proc(skill_dir: string, allocator := context.temp_allocator) -> (files: [dynamic]string, err: string) {
 	files = make([dynamic]string, 0, 4, allocator)
-	scan, serr := skill_scan_assets_impl(skill_dir, compute_hashes = false, root_checked = root_checked, allocator = context.temp_allocator)
+	scan, serr := skill_scan_assets_impl(skill_dir, compute_hashes = false, allocator = context.temp_allocator)
 	if serr != "" do return files, serr
 	for f in scan.files {
 		append(&files, strings.clone(f.rel_path, allocator))

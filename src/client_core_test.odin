@@ -299,3 +299,275 @@ atlas_skills_pending_then_late_result :: proc(t: ^testing.T) {
 
 	client.sock = nil
 }
+
+@(private = "file")
+test_skills_reply_json :: proc(id: string, count: int) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[`, id)
+	for i in 0 ..< count {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `{{"name":"sk-%d","description":"Skill %d","status":"active","created_by":"user","version":1,"usage_count":0,"locked":false,"pinned":false,"allow_atlas_patches":true,"scope_harnesses":[],"scope_projects":[],"scope_models":[],"scope_invalid":false,"path":"/tmp/sk-%d/SKILL.md","assets":{{"file_count":0,"total_bytes":0,"has_assets":false,"trusted":true,"dirty":false}},"shadowed_by":[]}}`, i + 1, i + 1, i + 1)
+	}
+	strings.write_string(&b, `],"native_skills":[]}}}`)
+	return strings.to_string(b)
+}
+
+@(private = "file")
+test_read_cmd_ids_now :: proc(sock_core: ^cw.Sock_Transport, want_type: string) -> [dynamic]string {
+	out := make([dynamic]string, 0, 4, context.temp_allocator)
+	for _ in 0 ..< 32 {
+		cw.sock_wait(sock_core, 10)
+		f, err := cw.sock_recv(sock_core, context.temp_allocator)
+		if err != .None do break
+		text := string(f.payload)
+		if strings.contains(text, want_type) {
+			if idx := strings.index(text, `"id":"`); idx >= 0 {
+				rest := text[idx + 6:]
+				if end := strings.index_byte(rest, '"'); end > 0 {
+					append(&out, strings.clone(rest[:end], context.temp_allocator))
+				}
+			}
+		}
+	}
+	return out
+}
+
+@(test)
+atlas_skills_force_refresh_abandon_and_link_lost :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_atlas := atlas_page
+	saved_redraw := app.redraw
+	defer {
+		client = saved_client
+		atlas_page = saved_atlas
+		app.redraw = saved_redraw
+	}
+
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	defer {
+		if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
+		delete(atlas_page.skills_load.req_id, heap)
+		delete(atlas_page.skills_load.err, heap)
+	}
+
+	// (a) Refresh, then explicit force-refresh before reply 1 arrives.
+	atlas_skills_refresh()
+	id1 := test_read_cmd_id(&sock_core, `"skills_inventory"`)
+	testing.expect(t, id1 != "", "received first skills_inventory id")
+
+	atlas_skills_refresh(force = true)
+	id2 := test_read_cmd_id(&sock_core, `"skills_inventory"`)
+	testing.expect(t, id2 != "" && id2 != id1, "received distinct second skills_inventory id")
+	testing.expect(t, id1 in client.abandoned, "first id abandoned on explicit force-refresh")
+
+	// Send reply 1 (1 skill) then reply 2 (2 skills).
+	r1 := test_skills_reply_json(id1, 1)
+	r2 := test_skills_reply_json(id2, 2)
+	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)r1), cw.Send_Error.None)
+	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)r2), cw.Send_Error.None)
+	cw.sock_flush(&sock_core)
+
+	client_io(100)
+	_ = atlas_page_tick()
+	testing.expect(t, atlas_page.skills_loaded, "skills marked loaded from reply 2")
+	testing.expect(t, !atlas_page.skills_load.loading, "loading cleared")
+	testing.expect_value(t, len(atlas_page.skills), 2)
+	testing.expect(t, !(id1 in client.results), "id1 cleaned from client.results")
+	testing.expect(t, !(id2 in client.results), "id2 cleaned from client.results")
+	testing.expect(t, !(id1 in client.abandoned), "id1 cleaned from client.abandoned")
+	testing.expect(t, !(id2 in client.abandoned), "id2 cleaned from client.abandoned")
+
+	// (b) Link lost while a load is in flight -> err == LOST_NOTE and loading cleared.
+	atlas_skills_refresh()
+	testing.expect(t, atlas_page.skills_load.loading, "load in flight before disconnect")
+	_ = test_read_cmd_id(&sock_core, `"skills_inventory"`)
+	client.lost = true
+	_ = atlas_page_tick()
+	testing.expect_value(t, atlas_page.skills_load.err, LOST_NOTE)
+	testing.expect(t, !atlas_page.skills_load.loading, "loading cleared when client.lost is true")
+	testing.expect(t, !atlas_page.skills_load.dirty, "dirty cleared on link loss")
+
+	client.sock = nil
+}
+
+@(test)
+atlas_skills_coalesce_dirty_refreshes :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_atlas := atlas_page
+	saved_redraw := app.redraw
+	defer {
+		client = saved_client
+		atlas_page = saved_atlas
+		app.redraw = saved_redraw
+	}
+
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	defer {
+		if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
+		delete(atlas_page.skills_load.req_id, heap)
+		delete(atlas_page.skills_load.err, heap)
+	}
+
+	// Start 1 in-flight load, then issue 3 more non-forced refreshes while it is in flight.
+	atlas_skills_refresh()
+	atlas_skills_refresh()
+	atlas_skills_refresh()
+	atlas_skills_refresh()
+
+	ids1 := test_read_cmd_ids_now(&sock_core, `"skills_inventory"`)
+	testing.expect_value(t, len(ids1), 1)
+	testing.expect(t, atlas_page.skills_load.loading, "first load stays in flight")
+	testing.expect(t, atlas_page.skills_load.dirty, "section marked dirty while in flight")
+	testing.expect_value(t, len(client.abandoned), 0)
+
+	// Reply 1 arrives -> applies 1 skill and sends exactly ONE follow-up request.
+	r1 := test_skills_reply_json(ids1[0], 1)
+	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)r1), cw.Send_Error.None)
+	cw.sock_flush(&sock_core)
+	client_io(100)
+	_ = atlas_page_tick()
+
+	testing.expect_value(t, len(atlas_page.skills), 1)
+	testing.expect(t, atlas_page.skills_load.loading, "follow-up load is now in flight")
+	testing.expect(t, !atlas_page.skills_load.dirty, "dirty cleared once follow-up sent")
+
+	ids2 := test_read_cmd_ids_now(&sock_core, `"skills_inventory"`)
+	testing.expect_value(t, len(ids2), 1)
+	if len(ids2) == 1 {
+		testing.expect(t, ids2[0] != ids1[0], "follow-up has a fresh id")
+
+		// Reply 2 arrives -> applies 2 skills and sends NO further requests.
+		r2 := test_skills_reply_json(ids2[0], 2)
+		testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)r2), cw.Send_Error.None)
+		cw.sock_flush(&sock_core)
+		client_io(100)
+		_ = atlas_page_tick()
+
+		testing.expect_value(t, len(atlas_page.skills), 2)
+		testing.expect(t, !atlas_page.skills_load.loading, "loading cleared after follow-up reply")
+		testing.expect(t, !atlas_page.skills_load.dirty, "dirty remains false")
+		ids3 := test_read_cmd_ids_now(&sock_core, `"skills_inventory"`)
+		testing.expect_value(t, len(ids3), 0)
+	}
+
+	client.sock = nil
+}
+
+@(test)
+client_call_wait_abandons_on_timeout :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	defer client = saved_client
+
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	r, _ := client_call_wait(core.Instructions_Get{}, 20 * time.Millisecond)
+	testing.expect(t, !r.ok, "client_call_wait fails on timeout")
+
+	id := test_read_cmd_id(&sock_core, `"instructions_get"`)
+	testing.expect(t, id != "", "fake core received timed-out instructions_get")
+	testing.expect(t, id in client.abandoned, "timed-out id marked abandoned so late reply does not leak")
+
+	late := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{}}}}}}}}`, id)
+	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)late), cw.Send_Error.None)
+	cw.sock_flush(&sock_core)
+	client_io(100)
+
+	testing.expect(t, !(id in client.results), "late reply dropped instead of leaking in client.results")
+	testing.expect(t, !(id in client.abandoned), "abandoned entry cleaned up once late reply arrives")
+
+	client.sock = nil
+}

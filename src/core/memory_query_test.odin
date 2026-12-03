@@ -19,6 +19,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -89,6 +90,7 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	old_max_ops := memory_query_max_ops
 	old_timeout_ms := memory_query_timeout_ms
 	old_max_out := memory_query_max_output_bytes
+	old_cache_ttl := memory_query_cache_idle_ttl
 	old_events_cb := window.test_event
 	memory_sync_cooldown = 0
 	memory_sync_reset()
@@ -105,6 +107,8 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 		memory_query_max_ops = old_max_ops
 		memory_query_timeout_ms = old_timeout_ms
 		memory_query_max_output_bytes = old_max_out
+		memory_query_cache_idle_ttl = old_cache_ttl
+		memory_query_test_hold_mu = nil
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
 		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
@@ -144,9 +148,13 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	append(&sh.tabs, Tab{id = 301, kind = Pi_Tab{}})
 	append(&state.open_sessions, sh)
 
-	// Seed curated memory & skill files.
+	// Seed curated memory & skill files (including a >8 KiB single-line Markdown note to verify
+	// snapshot materialization truncates memories.body to <= LIMIT_LENGTH = 8192 bytes).
 	pr3_write(fmt.tprintf("%s/memory/MEMORY.md", notes),
 		"- [kind:fact v:1 src:user] Deckhand uses vendored SQLite 3.54.1 <!-- ^mem_11112222 -->\n",
+	)
+	pr3_write(fmt.tprintf("%s/memory/long-line.md", notes),
+		fmt.tprintf("long_note_marker_ %s\n", strings.repeat("z", 12 * 1024, context.temp_allocator)),
 	)
 	pr3_write(fmt.tprintf("%s/skills/sqlite-audit/SKILL.md", notes),
 		"---\nname: sqlite-audit\ndescription: Audit SQLite WAL mode\n---\n1. Run `sqlite3 --version`.\n",
@@ -248,14 +256,37 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 		{"bind variable rejected", "SELECT * FROM sessions WHERE harness = ?1"},
 		{"missing source_path column", "SELECT source_path FROM sessions"},
 		{"missing account_id column", "SELECT account_id FROM sessions"},
+		{"LIKE operator denied", "SELECT body LIKE '%foo%' FROM events"},
+		{"GLOB operator denied", "SELECT body GLOB '*?a*?a*' FROM events"},
+		{"like() function denied", "SELECT like('%a%', 'a')"},
+		{"glob() function denied", "SELECT glob('*a*', 'a')"},
 	}
 	for tc in denied_sqls {
 		r := run_command(Memory_Query{sql = tc.sql}, ui)
 		testing.expectf(t, !r.ok, "sandbox escape MUST be denied (%s): %s -> got data=%s", tc.label, tc.sql, r.data)
 	}
 
+	// P0 regression: super-polynomial LIKE backtracking must be rejected immediately (<50ms)
+	// by the authorizer, while linear-time instr(lower(body), ...) succeeds cleanly.
+	r_like_probe := run_command(Memory_Query{sql = "SELECT 'a' LIKE 'a'"}, ui)
+	testing.expect(t, !r_like_probe.ok, "LIKE must be denied by authorizer")
+	if !r_like_probe.ok {
+		t_like := time.tick_now()
+		like_bomb_sql := fmt.tprintf("SELECT '%s' LIKE '%%_a%%_a%%_a%%_ab'", strings.repeat("a", 1500, context.temp_allocator))
+		r_like_bomb := run_command(Memory_Query{sql = like_bomb_sql}, ui)
+		like_ms := time.duration_milliseconds(time.tick_since(t_like))
+		testing.expectf(t, !r_like_bomb.ok, "catastrophic LIKE backtracking MUST be denied, got data=%s", r_like_bomb.data)
+		testing.expectf(t, like_ms < 50, "catastrophic LIKE denial must fail fast (<50ms), took %.2fms", like_ms)
+	}
+	r_instr := run_command(Memory_Query{sql = "SELECT count(*) FROM events WHERE instr(lower(body), 'alpha') > 0"}, ui)
+	testing.expectf(t, r_instr.ok, "instr(lower(body), ...) must succeed: %s", r_instr.error)
+	if o, ok := pr3_parse_obj(t, r_instr.data); ok {
+		v, _ := pr3_int(o["rows"].(json.Array)[0].(json.Array)[0])
+		testing.expect(t, v > 0, "instr(lower(body), 'alpha') > 0 should match alpha events")
+	}
+
 	// ---- 2. Predicate-pushdown error oracle (MUST return 0 cleanly, proving out-of-scope rows do NOT exist) ----
-	oracle_sql := "SELECT count(*) AS hits FROM events WHERE CASE WHEN body LIKE '%secret_other_proj_canary_7744%' THEN abs(-9223372036854775807 - 1) ELSE 0 END"
+	oracle_sql := "SELECT count(*) AS hits FROM events WHERE CASE WHEN instr(body, 'secret_other_proj_canary_7744') > 0 THEN abs(-9223372036854775807 - 1) ELSE 0 END"
 	r_oracle := run_command(Memory_Query{sql = oracle_sql}, panel_a)
 	testing.expectf(t, r_oracle.ok, "predicate-pushdown oracle on out-of-scope project MUST return 0 with NO overflow error: %s", r_oracle.error)
 	if o, ok := pr3_parse_obj(t, r_oracle.data); ok {
@@ -266,7 +297,7 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	}
 
 	// Same oracle for cross-account isolation (panel_a / ctl cannot trigger overflow on work-account canary).
-	oracle_acct := "SELECT count(*) AS hits FROM events WHERE CASE WHEN body LIKE '%secret_work_account_canary_8855%' THEN abs(-9223372036854775807 - 1) ELSE 0 END"
+	oracle_acct := "SELECT count(*) AS hits FROM events WHERE CASE WHEN instr(body, 'secret_work_account_canary_8855') > 0 THEN abs(-9223372036854775807 - 1) ELSE 0 END"
 	r_oracle_acct := run_command(Memory_Query{sql = oracle_acct}, ctl)
 	testing.expectf(t, r_oracle_acct.ok, "predicate-pushdown oracle on out-of-scope account MUST return 0 cleanly: %s", r_oracle_acct.error)
 	if o, ok := pr3_parse_obj(t, r_oracle_acct.data); ok {
@@ -440,6 +471,21 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	testing.expect(t, r_mem.ok, r_mem.error)
 	testing.expect(t, strings.contains(r_mem.data, `"memory"`) && strings.contains(r_mem.data, `"skill"`), "memories table must expose curated memory and skill chunks")
 
+	// P2 regression: 12 KiB single-line Markdown note must be truncated to <= LIMIT_LENGTH (8192)
+	// during snapshot materialization so queries touching memories.body never fail with "string or blob too big".
+	r_long_mem := run_command(Memory_Query{sql = "SELECT kind, date, title, length(body), substr(body, 1, 200) FROM memories WHERE instr(body, 'long_note_marker_') > 0"}, ui)
+	testing.expectf(t, r_long_mem.ok, "querying 12 KiB single-line note in memories must succeed: %s", r_long_mem.error)
+	if r_long_mem.ok {
+		if o, ok := pr3_parse_obj(t, r_long_mem.data); ok {
+			rows := o["rows"].(json.Array)
+			testing.expect_value(t, len(rows), 1)
+			if len(rows) == 1 {
+				blen, _ := pr3_int(rows[0].(json.Array)[3])
+				testing.expectf(t, blen > 0 && blen <= MEMORY_QUERY_LIMIT_LENGTH, "memories.body must be capped to <= 8192 bytes, got %d", blen)
+			}
+		}
+	}
+
 	// ---- 6. memory_describe schemas, counts, tools_included, limits, examples ----
 	r_desc := run_command(Memory_Describe{}, ui)
 	testing.expect(t, r_desc.ok, r_desc.error)
@@ -487,15 +533,30 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	testing.expect_value(t, m3, 2)
 	testing.expect_value(t, n3, 1)
 
+	// P2 regression: idle cached :memory: snapshots must be swept in memory_query_tick() without waiting for another query.
+	memory_query_cache_idle_ttl = 15 * time.Millisecond
+	memory_query_cache_clear()
+	r_idle := run_command(Memory_Query{sql = "SELECT count(*) FROM sessions"}, ui)
+	testing.expect(t, r_idle.ok, r_idle.error)
+	_, _, n_before_sweep := memory_query_cache_stats()
+	testing.expect_value(t, n_before_sweep, 1)
+	time.sleep(25 * time.Millisecond)
+	memory_query_tick()
+	_, _, n_after_sweep := memory_query_cache_stats()
+	testing.expect_value(t, n_after_sweep, 0)
+	memory_query_cache_idle_ttl = old_cache_ttl
+
 	// ---- 8. Async execution (pending -> private Finished_Event), per-caller cap (1), cancellation ----
 	@(static) async_fin_count: int
 	@(static) async_got_ok: bool
 	@(static) async_got_cancel: bool
+	@(static) async_cancel_7702_count: int
 	@(static) async_all_private: bool
 	@(static) async_got_cmd_ev: bool
 	async_fin_count = 0
 	async_got_ok = false
 	async_got_cancel = false
+	async_cancel_7702_count = 0
 	async_all_private = true
 	async_got_cmd_ev = false
 
@@ -509,6 +570,7 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 			}
 			if e.request_id == 7702 && !e.result.ok && strings.contains(e.result.data, `"code":"cancelled"`) {
 				async_got_cancel = true
+				async_cancel_7702_count += 1
 			}
 		case Command_Event:
 			async_got_cmd_ev = true
@@ -523,21 +585,66 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	testing.expect(t, async_all_private, "all memory_query Finished_Events must have private = true")
 	testing.expect(t, !async_got_cmd_ev, "async memory_query must NEVER emit Command_Event")
 
-	// Per-caller concurrency cap (1) + cancellation while slow cross-join runs.
-	memory_query_max_ops = 50_000_000
-	memory_query_timeout_ms = 5_000
-	r_slow := run_command(Memory_Query{sql = "SELECT count(*) FROM events a, events b, events c"}, ui, request_id = 7702)
-	testing.expect(t, r_slow.ok && r_slow.pending, "slow async query must start pending")
+	// Per-caller concurrency cap (1, including cancelled jobs still draining) + deduplicated repeated cancellation.
+	hold_mu: sync.Mutex
+	sync.lock(&hold_mu)
+	memory_query_test_hold_mu = &hold_mu
+	r_slow := run_command(Memory_Query{sql = "SELECT count(*) FROM sessions"}, ui, request_id = 7702)
+	testing.expect(t, r_slow.ok && r_slow.pending, "async query must start pending")
 	// Second concurrent query from SAME caller must be rejected immediately!
 	r_dup := run_command(Memory_Query{sql = "SELECT 1"}, ui, request_id = 7703)
 	testing.expect(t, !r_dup.ok && strings.contains(r_dup.error, "already in flight"), "per-caller concurrency cap of 1 must reject second in-flight query")
-	// Cancel 7702 cleanly!
+	// Cancel 7702 cleanly, then call cancel a SECOND time while worker is still active!
 	cancelled := memory_query_cancel(7702, "cancelled by test")
-	testing.expect(t, cancelled, "memory_query_cancel must find and cancel active request 7702")
+	testing.expect(t, cancelled, "first memory_query_cancel must find and cancel active request 7702")
+	cancelled_again := memory_query_cancel(7702, "cancelled again")
+	testing.expect(t, !cancelled_again, "second memory_query_cancel on already-cancelled request must return false and not re-emit Finished_Event")
+	// P0 companion: even though 7702 is marked cancelled, it is still draining in active -> SAME caller must still be rejected!
+	r_drain := run_command(Memory_Query{sql = "SELECT 1"}, ui, request_id = 7704)
+	testing.expect(t, !r_drain.ok && strings.contains(r_drain.error, "already in flight"), "same caller must not bypass per-caller cap while cancelled job is still draining")
+	memory_query_test_hold_mu = nil
+	sync.unlock(&hold_mu)
 	memory_query_wait()
 	memory_sync_tick()
 	testing.expect(t, async_got_cancel, "cancelled memory_query must emit private cancelled Finished_Event")
+	testing.expect_value(t, async_cancel_7702_count, 1)
 	window.test_event = nil
+
+	// P2 regression: memory_describe events_count must align with memory_query's per-row eff_canon tool check for project tabs.
+	{
+		rw, rw_err := sq.open_readwrite(memory_db_path())
+		testing.expect_value(t, rw_err, "")
+		if rw != nil {
+			defer sq.close(rw)
+			// Verify memory_describe events_count matches memory_query for both normal project tabs
+			// and legacy rows with empty canonical_project.
+			ghost_proj := fmt.tprintf("%s/ghost-proj-gone", root)
+			append(&state.projects, Project{id = 30, cwd = ghost_proj, label = "ghost"})
+			sg := Open_Session{id = 400, project_id = 30, cwd = ghost_proj}
+			sg.tabs = make([dynamic]Tab, context.temp_allocator)
+			append(&sg.tabs, Tab{id = 401, kind = Pi_Tab{}})
+			append(&state.open_sessions, sg)
+			ins_err := sq.exec(rw, fmt.tprintf(
+				`INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, canonical_project, session_id, title, date, role, start_pos, end_pos, body) VALUES ('chk_ghost_user', '/fake/ghost.jsonl', 'transcript', 'pi', '', '', '%s', '', 'sess_aaaaaaaaaaaaaaaa', 'Ghost', '2026-12-02', 'user', 1, 1, 'hello ghost'), ('chk_ghost_tool', '/fake/ghost.jsonl', 'transcript', 'pi', '', '', '%s', '', 'sess_aaaaaaaaaaaaaaaa', 'Ghost', '2026-12-02', 'tool', 2, 2, 'ghost tool output')`,
+				ghost_proj, ghost_proj,
+			))
+			testing.expect_value(t, ins_err, "")
+			_ = memory_sync_bump_gen()
+			for tab_caller in ([]Caller{panel_a, Caller{kind = .Panel, tab_id = 401}}) {
+				rd_g := run_command(Memory_Describe{}, tab_caller)
+				rq_g := run_command(Memory_Query{sql = "SELECT count(*) FROM events"}, tab_caller)
+				testing.expect(t, rd_g.ok, rd_g.error)
+				testing.expect(t, rq_g.ok, rq_g.error)
+				if od, ok1 := pr3_parse_obj(t, rd_g.data); ok1 {
+					if oq, ok2 := pr3_parse_obj(t, rq_g.data); ok2 {
+						desc_ev, _ := pr3_int(od["events_count"])
+						query_ev, _ := pr3_int(oq["rows"].(json.Array)[0].(json.Array)[0])
+						testing.expect_value(t, desc_ev, query_ev)
+					}
+				}
+			}
+		}
+	}
 
 	// ---- 9. Hash collision fail-closed on session_id mode ----
 	{

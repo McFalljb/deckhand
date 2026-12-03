@@ -2225,8 +2225,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `session_stats` readable via `memory_sessions`/`memory_read_session`, plus physically isolated
   sandboxed read-only SQL analytics over scoped `:memory:` snapshots via `memory_describe` and
   `memory_query` — `sessions`, `events`, and `memories` tables only, zero raw paths or cross-tenant
-  rows, strict pure-function authorizer, 500k op / 200 ms abort, 100-row / 32 KiB cap, caller
-  scoping, secret/email redaction, and data fencing). Typed entries carry stable `^mem_...` IDs and compare-and-swap
+  rows, strict pure-function authorizer excluding `LIKE`/`GLOB` in favor of linear-time `instr()`,
+  500k op / 200 ms abort, 100-row / 32 KiB cap, caller scoping, secret/email redaction, and data
+  fencing). Typed entries carry stable `^mem_...` IDs and compare-and-swap
   `v:N` versions; Loaded-tier overflows and (in `balanced` mode) untrusted sources (`tool_output`,
   `web`, `job`, `pasted`) auto-route to Recall. Includes secret/PEM/invisible-Unicode/prompt-injection
   write scans, `FORGOTTEN.md` and `locked`-entry guards, a 20-changes/day agent write cap,

@@ -98,6 +98,8 @@ memory_query_max_events: int = MEMORY_QUERY_MAX_EVENTS
 memory_query_max_memories: int = MEMORY_QUERY_MAX_MEMORIES
 @(private = "package")
 memory_query_cache_idle_ttl: time.Duration = MEMORY_QUERY_CACHE_IDLE_TTL
+@(private = "package")
+memory_query_test_hold_mu: ^sync.Mutex
 
 // ---- caller_may gates ----
 
@@ -134,8 +136,11 @@ mq_cstr_eq_fold :: proc "c" (cs: cstring, lit: string) -> bool {
 mq_func_allowed :: proc "c" (name: cstring) -> bool {
 	if name == nil do return false
 	// Strict pure function allowlist (lowercase literals compared case-insensitively).
-	// Explicitly denies zeroblob, randomblob, printf, format, replace, char, hex, unhex,
-	// unicode, load_extension, sqlite_*, fts5*, bm25, changes, total_changes, last_insert_rowid, etc.
+	// Explicitly denies like and glob (SQLite's patternCompare can backtrack super-polynomially
+	// inside a single VM opcode without firing sqlite3_progress_handler; callers use linear-time
+	// instr(lower(...), '...') > 0 or substr(...)), plus zeroblob, randomblob, printf, format,
+	// replace, char, hex, unhex, unicode, load_extension, sqlite_*, fts5*, bm25, changes,
+	// total_changes, last_insert_rowid, etc.
 	if mq_cstr_eq_fold(name, "count") do return true
 	if mq_cstr_eq_fold(name, "sum") do return true
 	if mq_cstr_eq_fold(name, "avg") do return true
@@ -153,8 +158,6 @@ mq_func_allowed :: proc "c" (name: cstring) -> bool {
 	if mq_cstr_eq_fold(name, "trim") do return true
 	if mq_cstr_eq_fold(name, "ltrim") do return true
 	if mq_cstr_eq_fold(name, "rtrim") do return true
-	if mq_cstr_eq_fold(name, "like") do return true
-	if mq_cstr_eq_fold(name, "glob") do return true
 	if mq_cstr_eq_fold(name, "abs") do return true
 	if mq_cstr_eq_fold(name, "round") do return true
 	if mq_cstr_eq_fold(name, "typeof") do return true
@@ -363,11 +366,12 @@ Memory_Query_Cache_Entry :: struct {
 
 @(private = "file")
 Memory_Query_Cache :: struct {
-	mu:      sync.Mutex,
-	seq:     u64,
-	hits:    int,
-	misses:  int,
-	entries: [dynamic]Memory_Query_Cache_Entry, // heap
+	mu:              sync.Mutex,
+	seq:             u64,
+	hits:            int,
+	misses:          int,
+	last_sweep_tick: time.Tick,
+	entries:         [dynamic]Memory_Query_Cache_Entry, // heap
 }
 
 @(private = "file")
@@ -397,10 +401,65 @@ memory_query_cache_clear :: proc() {
 	memory_query_cache.seq = 0
 	memory_query_cache.hits = 0
 	memory_query_cache.misses = 0
+	memory_query_cache.last_sweep_tick = {}
 	sync.unlock(&memory_query_cache.mu)
 
 	for db in to_close do sq.close(db)
 	delete(to_close)
+}
+
+// Periodically evicts 60s-idle or stale-generation cached :memory: snapshots from memory_query_tick()
+// so idle memory is released even when no subsequent query arrives.
+@(private = "file")
+mq_cache_sweep_idle :: proc() {
+	heap := runtime.heap_allocator()
+	ttl := memory_query_cache_idle_ttl
+	to_close: [MEMORY_QUERY_CACHE_MAX]^sq.DB
+	n_close := 0
+	extra_close: [dynamic]^sq.DB
+
+	sync.lock(&memory_query_cache.mu)
+	if len(memory_query_cache.entries) == 0 {
+		sync.unlock(&memory_query_cache.mu)
+		return
+	}
+	now := time.tick_now()
+	sweep_interval := min(time.Second, ttl)
+	if sweep_interval > 0 && memory_query_cache.last_sweep_tick._nsec != 0 &&
+	   time.tick_diff(memory_query_cache.last_sweep_tick, now) < sweep_interval {
+		sync.unlock(&memory_query_cache.mu)
+		return
+	}
+	memory_query_cache.last_sweep_tick = now
+	cur_gen := memory_sync_completed_gen()
+
+	i := 0
+	for i < len(memory_query_cache.entries) {
+		e := &memory_query_cache.entries[i]
+		expired := ttl <= 0 || time.tick_diff(e.last_used_tick, now) >= ttl
+		stale := e.key.completed_gen != cur_gen
+		if expired || stale {
+			if e.db != nil {
+				if n_close < len(to_close) {
+					to_close[n_close] = e.db
+					n_close += 1
+				} else {
+					if extra_close.allocator.procedure == nil {
+						extra_close = make([dynamic]^sq.DB, 0, 4, context.temp_allocator)
+					}
+					append(&extra_close, e.db)
+				}
+			}
+			mq_cache_key_free(&e.key, heap)
+			ordered_remove(&memory_query_cache.entries, i)
+			continue
+		}
+		i += 1
+	}
+	sync.unlock(&memory_query_cache.mu)
+
+	for idx in 0 ..< n_close do sq.close(to_close[idx])
+	for db in extra_close do sq.close(db)
 }
 
 // Borrows (removes) a matching cached :memory: DB so no two threads ever touch the same ^sq.DB.
@@ -1012,7 +1071,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scop
 				break
 			}
 			title_s := memory_sanitize_title(sq.column_text(st, 6))
-			body_s := sq.column_text(st, 10)
+			body_s := cut_utf8(sq.column_text(st, 10), MEMORY_QUERY_LIMIT_LENGTH)
 			row_bytes := len(title_s) + len(body_s) + 96
 			if est_bytes + row_bytes > max_bytes {
 				scope_truncated = true
@@ -1064,7 +1123,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scop
 				break
 			}
 			title_s := memory_sanitize_title(sq.column_text(st, 2))
-			body_s := sq.column_text(st, 6)
+			body_s := cut_utf8(sq.column_text(st, 6), MEMORY_QUERY_LIMIT_LENGTH)
 			row_bytes := len(title_s) + len(body_s) + 64
 			if est_bytes + row_bytes > max_bytes {
 				scope_truncated = true
@@ -1160,6 +1219,7 @@ mq_execute_locked :: proc(
 	prev_expr := sq.limit(mem_db, sq.LIMIT_EXPR_DEPTH, MEMORY_QUERY_LIMIT_EXPR_DEPTH)
 	prev_comp := sq.limit(mem_db, sq.LIMIT_COMPOUND_SELECT, MEMORY_QUERY_LIMIT_COMPOUND_SELECT)
 	prev_var := sq.limit(mem_db, sq.LIMIT_VARIABLE_NUMBER, MEMORY_QUERY_LIMIT_VARIABLE_NUMBER)
+	prev_like := sq.limit(mem_db, sq.LIMIT_LIKE_PATTERN_LENGTH, 0)
 	sq.limit(mem_db, sq.LIMIT_ATTACHED, 0)
 	defer {
 		sq.limit(mem_db, sq.LIMIT_SQL_LENGTH, prev_sql_len)
@@ -1168,6 +1228,7 @@ mq_execute_locked :: proc(
 		sq.limit(mem_db, sq.LIMIT_EXPR_DEPTH, prev_expr)
 		sq.limit(mem_db, sq.LIMIT_COMPOUND_SELECT, prev_comp)
 		sq.limit(mem_db, sq.LIMIT_VARIABLE_NUMBER, prev_var)
+		sq.limit(mem_db, sq.LIMIT_LIKE_PATTERN_LENGTH, prev_like)
 		sq.limit(mem_db, sq.LIMIT_ATTACHED, 0)
 	}
 
@@ -1417,6 +1478,10 @@ memory_query_worker :: proc(raw_job: rawptr) {
 
 	data, err := mq_run_job(job, heap)
 	free_all(context.temp_allocator)
+	if hold_mu := memory_query_test_hold_mu; hold_mu != nil {
+		sync.lock(hold_mu)
+		sync.unlock(hold_mu)
+	}
 
 	sync.lock(&memory_query_state.mu)
 	for j, i in memory_query_state.active {
@@ -1452,6 +1517,8 @@ memory_query_worker :: proc(raw_job: rawptr) {
 // Drains completed async memory_query jobs on the core thread (called from memory_sync_tick).
 @(private = "package")
 memory_query_tick :: proc() {
+	mq_cache_sweep_idle()
+
 	heap := runtime.heap_allocator()
 	done_list: [dynamic]Memory_Query_Done
 
@@ -1497,16 +1564,20 @@ memory_query_cancel :: proc(request_id: u64, why: string) -> bool {
 	if request_id == 0 do return false
 	heap := runtime.heap_allocator()
 	found := false
+	matched_active := false
 
 	sync.lock(&memory_query_state.mu)
 	for j in memory_query_state.active {
 		if j.request_id == request_id {
-			sync.atomic_store(&j.cancelled, true)
-			found = true
+			matched_active = true
+			was_cancelled := sync.atomic_exchange(&j.cancelled, true)
+			if !was_cancelled {
+				found = true
+			}
 			break
 		}
 	}
-	if !found {
+	if !matched_active {
 		for d, i in memory_query_state.completed {
 			if d.request_id == request_id {
 				delete(d.data, heap)
@@ -1572,6 +1643,27 @@ memory_query_wait :: proc() {
 	sync.unlock(&memory_query_state.mu)
 }
 
+// ---- shared caller tool-chunk policy (used by memory_query and memory_describe) ----
+
+@(private = "file")
+mq_caller_tool_policy :: proc(caller: Caller) -> (may_tools_ever: bool, is_local: bool, own_canon_proj: string) {
+	may_tools_ever = memory_caller_may_ever_include_tools(caller)
+	is_local = memory_is_local_user(caller)
+	if may_tools_ever && !is_local {
+		if s, is_proj := memory_caller_project_session(caller); is_proj && s != nil {
+			own := scope_canonical_project(s.cwd)
+			if own == "" {
+				real := fs_real(s.cwd)
+				own = real != "" ? real : s.cwd
+			}
+			own_canon_proj = own
+		} else {
+			may_tools_ever = false
+		}
+	}
+	return may_tools_ever, is_local, own_canon_proj
+}
+
 // ---- memory_query command handler ----
 
 memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0) -> (r: Result, changed: bool) {
@@ -1600,21 +1692,7 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	db_path := memory_db_path()
 	if db_path == "" do return fail("data directory is not available"), false
 
-	may_tools_ever := memory_caller_may_ever_include_tools(caller)
-	is_local := memory_is_local_user(caller)
-	own_canon_proj := ""
-	if may_tools_ever && !is_local {
-		if s, is_proj := memory_caller_project_session(caller); is_proj && s != nil {
-			own := scope_canonical_project(s.cwd)
-			if own == "" {
-				real := fs_real(s.cwd)
-				own = real != "" ? real : s.cwd
-			}
-			own_canon_proj = own
-		} else {
-			may_tools_ever = false
-		}
-	}
+	may_tools_ever, is_local, own_canon_proj := mq_caller_tool_policy(caller)
 
 	scope_key := fmt.tprintf(
 		"pt=%v|p=%s|cl=%s|cx=%s|pi=%v|all=%v",
@@ -1674,8 +1752,10 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 		mq_job_free(job)
 		return fail("memory index is shutting down"), false
 	}
+	// Count ALL active jobs for the same caller (including cancelled ones still draining) so one
+	// caller can never start-cancel-restart to occupy both global worker slots.
 	for active_job in memory_query_state.active {
-		if active_job.caller_key == job.caller_key && !sync.atomic_load(&active_job.cancelled) {
+		if active_job.caller_key == job.caller_key {
 			sync.unlock(&memory_query_state.mu)
 			mq_job_free(job)
 			return fail("a memory_query request is already in flight for this caller"), false
@@ -1721,7 +1801,7 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 	})
 	if serr != "" do return fail(serr), false
 
-	tools_included := memory_caller_may_ever_include_tools(caller)
+	tools_included, is_local, own_canon_proj := mq_caller_tool_policy(caller)
 	sessions_count := 0
 	events_count := 0
 	memories_count := 0
@@ -1744,22 +1824,44 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 					sq.finalize(st)
 				}
 			}
-			// events_count
+			// events_count (matches mq_materialize_snapshot's per-row eff_canon tool check exactly)
 			{
 				wb := strings.builder_make(context.temp_allocator)
 				strings.write_string(&wb, " WHERE c.kind = 'transcript'")
 				binds := make([dynamic]string, context.temp_allocator)
 				mq_write_transcript_scope_where(&wb, &binds, "c", sc)
-				if tools_included {
-					strings.write_string(&wb, " AND c.role IN ('user', 'assistant', 'tool')")
+				scope_where := strings.to_string(wb)
+
+				if is_local || !tools_included {
+					role_clause := tools_included ? " AND c.role IN ('user', 'assistant', 'tool')" : " AND c.role IN ('user', 'assistant')"
+					csql := fmt.tprintf("SELECT COUNT(*) FROM chunks c%s%s", scope_where, role_clause)
+					if st, perr := sq.prepare(db, csql); perr == "" && st != nil {
+						for val, i in binds do sq.bind_text(st, i + 1, val)
+						if sq.step(st) == sq.ROW do events_count = int(sq.column_int64(st, 0))
+						sq.finalize(st)
+					}
 				} else {
-					strings.write_string(&wb, " AND c.role IN ('user', 'assistant')")
-				}
-				csql := fmt.tprintf("SELECT COUNT(*) FROM chunks c%s", strings.to_string(wb))
-				if st, perr := sq.prepare(db, csql); perr == "" && st != nil {
-					for val, i in binds do sq.bind_text(st, i + 1, val)
-					if sq.step(st) == sq.ROW do events_count = int(sq.column_int64(st, 0))
-					sq.finalize(st)
+					csql_prose := fmt.tprintf("SELECT COUNT(*) FROM chunks c%s AND c.role IN ('user', 'assistant')", scope_where)
+					if st, perr := sq.prepare(db, csql_prose); perr == "" && st != nil {
+						for val, i in binds do sq.bind_text(st, i + 1, val)
+						if sq.step(st) == sq.ROW do events_count = int(sq.column_int64(st, 0))
+						sq.finalize(st)
+					}
+					if own_canon_proj != "" {
+						csql_tools := fmt.tprintf("SELECT c.project_path, c.canonical_project FROM chunks c%s AND c.role = 'tool'", scope_where)
+						if st, perr := sq.prepare(db, csql_tools); perr == "" && st != nil {
+							for val, i in binds do sq.bind_text(st, i + 1, val)
+							for sq.step(st) == sq.ROW {
+								raw_proj := sq.column_text(st, 0)
+								canon_proj := sq.column_text(st, 1)
+								eff_canon := canon_proj != "" ? canon_proj : scope_canonical_project(raw_proj)
+								if eff_canon != "" && eff_canon == own_canon_proj {
+									events_count += 1
+								}
+							}
+							sq.finalize(st)
+						}
+					}
 				}
 			}
 			// memories_count
@@ -1838,6 +1940,7 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 		`{"description":"Session count and tool/error totals by harness","sql":"SELECT harness, count(*) AS sessions, sum(tool_calls) AS tools, max(max_err_streak) AS worst_streak FROM sessions GROUP BY harness ORDER BY sessions DESC"},` +
 		`{"description":"Recent high-friction sessions","sql":"SELECT session_id, date, harness, project, model, max_err_streak, interrupts, title FROM sessions WHERE max_err_streak >= 2 ORDER BY date DESC, max_err_streak DESC LIMIT 20"},` +
 		`{"description":"Inspect one session's events in order (pass session_id parameter)","sql":"SELECT seq, role, substr(body, 1, 200) AS snippet FROM events ORDER BY seq ASC LIMIT 50","session_id":"sess_0123456789abcdef"},` +
+		`{"description":"Case-insensitive substring match in events (LIKE/GLOB are disabled; use instr + lower)","sql":"SELECT session_id, date, role, substr(body, 1, 200) AS snippet FROM events WHERE instr(lower(body), 'timeout') > 0 ORDER BY date DESC LIMIT 20"},` +
 		`{"description":"List recent curated memories and skills","sql":"SELECT kind, date, title, substr(body, 1, 200) AS snippet FROM memories ORDER BY date DESC LIMIT 20"}` +
 		`]}`)
 

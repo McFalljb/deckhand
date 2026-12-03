@@ -6,19 +6,25 @@ import { assertTempData } from "./temp-home.ts";
 import "./typebox-stub.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync as fsRenameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { agyEnv } from "../lib/acp.ts";
 import {
+	AGY_DECKHAND_FIRST_RULES,
 	BRIDGE_EAGER_BUDGET_BYTES,
 	BRIDGE_GATEWAY_TOOL,
 	BRIDGE_MCP_SERVER,
 	BRIDGE_PRIORITY_TOOLS,
+	buildDeckhandFirstHookCommand,
+	buildDeckhandFirstHookEntry,
 	createPiToolBridge,
+	DECKHAND_AGY_FIRST_ENV,
+	DECKHAND_FIRST_HOOK_NAME,
 	DEFERRED_PROXY_TOOL,
+	deniedAgyBuiltins,
 	extractPiSystemPrompt,
 	extractPiSystemPromptSections,
 	extractPiTools,
@@ -30,6 +36,7 @@ import {
 	planBridgeTools,
 	type PiToolDef,
 } from "../lib/agy-mcp.ts";
+import { agyArgs, agyEnvFor, ensureDeckhandFirstHook, prepareProfile, profileOf, type Account } from "../lib/agy-accounts.ts";
 import { createAntigravity, planTurn, usageOf } from "../lib/antigravity.ts";
 
 const TMP_ROOT = realpathSync(mkdtempSync(path.join(os.tmpdir(), "deckhand-agy-mcp-")));
@@ -1770,4 +1777,662 @@ test("review-1 item 6: extractPiSystemPrompt omits deckhand_tool when all-direct
 	assert.ok(gwText);
 	assert.match(gwText, /If deckhand_tool is declared/);
 	assert.match(gwText, /just as much Deckhand tools/);
+});
+
+// ---- Deckhand-first PreToolUse hook & per-session deny list ----
+
+test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate reasons, prints exact {\"decision\":\"allow\"} on every non-deny path, exact-line matches, and drains large stdin", () => {
+	const dir = mkdtempSync(path.join(TMP_ROOT, "df-hook-sh-"));
+	const denyFile = path.join(dir, "deny-tools");
+	const missingFile = path.join(dir, "does-not-exist");
+	const emptyFile = path.join(dir, "empty");
+	const unreadableFile = path.join(dir, "unreadable");
+	const otherToolsFile = path.join(dir, "other");
+	const substringFile = path.join(dir, "substrings");
+	writeFileSync(emptyFile, "", { mode: 0o600 });
+	writeFileSync(unreadableFile, "invoke_subagent\ndefine_subagent\nswarm\n", { mode: 0o000 });
+	writeFileSync(otherToolsFile, "manage_subagents\nask_question\nsearch_web\nschedule\nrun_command\n", { mode: 0o600 });
+	writeFileSync(
+		substringFile,
+		"invoke_subagent_extra\nmy_invoke_subagent\ndefine_subagents\nswarm_helper\nmy_swarm\n",
+		{ mode: 0o600 },
+	);
+
+	const runHook = (command: string, envVal: string | undefined, stdinPayload = '{"tool":"x"}\n') => {
+		const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
+		if (envVal !== undefined) env[DECKHAND_AGY_FIRST_ENV] = envVal;
+		const res = spawnSync("/bin/sh", ["-c", command], { env, input: stdinPayload, encoding: "utf8", timeout: 5000 });
+		assert.equal(res.error, undefined, `hook sh error: ${res.error}`);
+		assert.equal(res.status, 0, `hook exited ${res.status}: stderr=${res.stderr}`);
+		const trimmed = res.stdout.trim();
+		assert.notEqual(trimmed, "{}", "PreToolUse hook must never print {} (agy 1.5.18 treats {} as deny with empty reason)");
+		const parsed = JSON.parse(trimmed);
+		assert.ok(parsed && typeof parsed === "object" && typeof parsed.decision === "string", `valid JSON with decision: ${res.stdout}`);
+		return { raw: trimmed, parsed: parsed as { decision: string; reason?: string } };
+	};
+	const assertExactAllow = (command: string, envVal: string | undefined, label: string) => {
+		const out = runHook(command, envVal);
+		assert.equal(out.raw, '{"decision":"allow"}', `${label}: must print exact {"decision":"allow"}`);
+		assert.equal(out.parsed.decision, "allow", label);
+	};
+
+	const entry = buildDeckhandFirstHookEntry();
+	assert.equal(entry.PreToolUse.length, AGY_DECKHAND_FIRST_RULES.length);
+	assert.deepEqual(
+		AGY_DECKHAND_FIRST_RULES.map((r) => [r.builtin, r.replacement]),
+		[
+			["invoke_subagent", "subagent"],
+			["define_subagent", "subagent"],
+			["swarm", "subagent"],
+		],
+	);
+
+	// Matcher regexes must match only the exact built-in name, not prefixes/suffixes/substrings.
+	for (let i = 0; i < AGY_DECKHAND_FIRST_RULES.length; i++) {
+		const rule = AGY_DECKHAND_FIRST_RULES[i];
+		const group = entry.PreToolUse[i];
+		const re = new RegExp(group.matcher);
+		assert.equal(re.test(rule.builtin), true, `matcher ${group.matcher} matches ${rule.builtin}`);
+		assert.equal(re.test(`${rule.builtin}_extra`), false, `matcher ${group.matcher} rejects suffix`);
+		assert.equal(re.test(`pre_${rule.builtin}`), false, `matcher ${group.matcher} rejects prefix`);
+		assert.equal(group.hooks.length, 1);
+		assert.equal(group.hooks[0].type, "command");
+		assert.equal(group.hooks[0].timeout, 5);
+	}
+
+	try {
+		const largeStdin = `{"tool":"invoke_subagent","blob":"${"A".repeat(512 * 1024)}"}\n`;
+		for (const rule of AGY_DECKHAND_FIRST_RULES) {
+			const cmd = buildDeckhandFirstHookCommand(rule);
+
+			// Listed -> deny with the exact expected reason (and drains a 512 KB stdin payload without hanging)
+			writeFileSync(denyFile, `${rule.builtin}\n`, { mode: 0o600 });
+			const denied = runHook(cmd, denyFile, largeStdin).parsed;
+			assert.equal(denied.decision, "deny", `${rule.builtin} denied when listed`);
+			assert.equal(denied.reason, rule.reason);
+			assert.match(denied.reason!, /mcp_deckhand-pi_subagent/);
+			assert.match(denied.reason!, /deckhand_tool/);
+			assert.match(denied.reason!, /deckhand\.worker/);
+			assert.match(denied.reason!, /deckhand\.reviewer/);
+
+			// Fail-open cases: every non-deny path prints exact {"decision":"allow"} (never {} or missing decision)
+			assertExactAllow(cmd, undefined, `${rule.builtin}: unset env allows`);
+			assertExactAllow(cmd, "", `${rule.builtin}: empty env allows`);
+			assertExactAllow(cmd, missingFile, `${rule.builtin}: missing file allows`);
+			assertExactAllow(cmd, unreadableFile, `${rule.builtin}: unreadable file allows`);
+			assertExactAllow(cmd, dir, `${rule.builtin}: directory path allows`);
+			assertExactAllow(cmd, emptyFile, `${rule.builtin}: empty file allows`);
+			assertExactAllow(cmd, otherToolsFile, `${rule.builtin}: other tools allow`);
+			assertExactAllow(cmd, substringFile, `${rule.builtin}: prefix/substring names do not match`);
+		}
+	} finally {
+		chmodSync(unreadableFile, 0o600);
+	}
+});
+
+test("deckhand-first hooks.json management: created, upgrades 4-matcher entry to 3, preserves enabled:false opt-out & other entries/order, idempotent, mode 0600, fail-open on bad JSON or symlinks, never touches inPlace", () => {
+	const root = mkdtempSync(path.join(TMP_ROOT, "df-hooks-root-"));
+	const fakeHome = mkdtempSync(path.join(TMP_ROOT, "df-hooks-home-"));
+	const acct: Account = { name: "default", method: "oauth-personal" };
+
+	// 1. Created when missing on a managed profile, mode 0600, real config/ dir
+	const prof = prepareProfile(root, acct, fakeHome);
+	assert.equal(prof.inPlace, false);
+	assert.equal(prof.deckhandFirstHook, true);
+	const cfgDir = path.join(prof.geminiHome, "config");
+	const hooksFile = path.join(cfgDir, "hooks.json");
+	assert.equal(lstatSync(cfgDir).isDirectory(), true);
+	assert.equal(lstatSync(cfgDir).isSymbolicLink(), false);
+	assert.equal(statSync(hooksFile).mode & 0o777, 0o600);
+	const parsed1 = JSON.parse(readFileSync(hooksFile, "utf8"));
+	assert.deepEqual(Object.keys(parsed1), [DECKHAND_FIRST_HOOK_NAME]);
+	assert.deepEqual(parsed1[DECKHAND_FIRST_HOOK_NAME], buildDeckhandFirstHookEntry());
+
+	// 2. Idempotent: identical content does not rewrite (mtime & inode unchanged)
+	const oldTime = new Date("2025-01-01T00:00:00Z");
+	utimesSync(hooksFile, oldTime, oldTime);
+	const beforeStat = statSync(hooksFile);
+	const prof2 = prepareProfile(root, acct, fakeHome);
+	assert.equal(prof2.deckhandFirstHook, true);
+	const afterStat = statSync(hooksFile);
+	assert.equal(afterStat.ino, beforeStat.ino, "idempotent call must not replace file");
+	assert.equal(afterStat.mtimeMs, beforeStat.mtimeMs, "idempotent call must not rewrite file");
+
+	// 3. Upgrades an existing 4-matcher entry (including old ^ask_question$) to the 3-matcher entry while preserving other entries & order
+	const customBefore = { PreToolUse: [{ matcher: "^custom_a$", hooks: [{ type: "command", command: "echo a", timeout: 3 }] }] };
+	const customAfter = { PostToolUse: [{ matcher: "^custom_b$", hooks: [{ type: "command", command: "echo b", timeout: 7 }] }] };
+	const oldFourEntry = {
+		PreToolUse: [
+			...buildDeckhandFirstHookEntry().PreToolUse,
+			{ matcher: "^ask_question$", hooks: [{ type: "command", command: "echo old-ask-question", timeout: 5 }] },
+		],
+	};
+	writeFileSync(
+		hooksFile,
+		`${JSON.stringify({ "custom-first": customBefore, [DECKHAND_FIRST_HOOK_NAME]: oldFourEntry, "custom-last": customAfter }, null, 2)}\n`,
+		{ mode: 0o644 },
+	);
+	assert.equal(ensureDeckhandFirstHook(prof.geminiHome), true);
+	assert.equal(statSync(hooksFile).mode & 0o777, 0o600, "rewritten hooks.json uses mode 0600");
+	const merged = JSON.parse(readFileSync(hooksFile, "utf8"));
+	assert.deepEqual(Object.keys(merged), ["custom-first", DECKHAND_FIRST_HOOK_NAME, "custom-last"]);
+	assert.deepEqual(merged["custom-first"], customBefore);
+	assert.deepEqual(merged["custom-last"], customAfter);
+	assert.deepEqual(merged[DECKHAND_FIRST_HOOK_NAME], buildDeckhandFirstHookEntry());
+	assert.equal(
+		merged[DECKHAND_FIRST_HOOK_NAME].PreToolUse.some((g: any) => g.matcher.includes("ask_question")),
+		false,
+		"old ask_question matcher removed on upgrade",
+	);
+
+	// 4. Opt-out ("enabled": false): preserved across refresh (even when upgrading stale PreToolUse), idempotent, returns false (treated as not installed)
+	writeFileSync(
+		hooksFile,
+		`${JSON.stringify({ "custom-first": customBefore, [DECKHAND_FIRST_HOOK_NAME]: { enabled: false, ...oldFourEntry } }, null, 2)}\n`,
+		{ mode: 0o600 },
+	);
+	const optOutProf = prepareProfile(root, acct, fakeHome);
+	assert.equal(optOutProf.deckhandFirstHook, false, "enabled:false opt-out treats hook as not installed");
+	const optOutParsed = JSON.parse(readFileSync(hooksFile, "utf8"));
+	assert.deepEqual(Object.keys(optOutParsed), ["custom-first", DECKHAND_FIRST_HOOK_NAME]);
+	assert.deepEqual(optOutParsed[DECKHAND_FIRST_HOOK_NAME], { enabled: false, ...buildDeckhandFirstHookEntry() });
+	utimesSync(hooksFile, oldTime, oldTime);
+	const optOutBefore = statSync(hooksFile);
+	assert.equal(ensureDeckhandFirstHook(prof.geminiHome), false);
+	assert.equal(statSync(hooksFile).ino, optOutBefore.ino, "enabled:false entry is idempotent after refresh");
+	assert.equal(statSync(hooksFile).mtimeMs, optOutBefore.mtimeMs);
+
+	// 5. Untouched (fail-open, returns false) when hooks.json is invalid JSON or not a JSON object
+	for (const bad of ["{not-json", "[]", '"hello"', "42", "null"]) {
+		const badDir = mkdtempSync(path.join(TMP_ROOT, "df-badjson-"));
+		mkdirSync(path.join(badDir, "config"), { mode: 0o700 });
+		const f = path.join(badDir, "config", "hooks.json");
+		writeFileSync(f, bad, { mode: 0o600 });
+		assert.equal(ensureDeckhandFirstHook(badDir), false, `rejects non-object hooks.json: ${bad}`);
+		assert.equal(readFileSync(f, "utf8"), bad, `leaves non-object hooks.json untouched: ${bad}`);
+	}
+
+	// 6. Untouched when config/hooks.json is a symlink
+	const symFileProf = mkdtempSync(path.join(TMP_ROOT, "df-symfile-"));
+	const symTarget = path.join(TMP_ROOT, "df-symfile-target.json");
+	writeFileSync(symTarget, '{"keep":true}\n', { mode: 0o600 });
+	mkdirSync(path.join(symFileProf, "config"), { mode: 0o700 });
+	const symHooks = path.join(symFileProf, "config", "hooks.json");
+	symlinkSync(symTarget, symHooks);
+	assert.equal(ensureDeckhandFirstHook(symFileProf), false);
+	assert.equal(lstatSync(symHooks).isSymbolicLink(), true);
+	assert.equal(readlinkSync(symHooks), symTarget);
+	assert.equal(readFileSync(symTarget, "utf8"), '{"keep":true}\n');
+
+	// 7. Untouched when config/ itself is a symlink
+	const symCfgProf = mkdtempSync(path.join(TMP_ROOT, "df-symcfg-"));
+	const symCfgTarget = mkdtempSync(path.join(TMP_ROOT, "df-symcfg-target-"));
+	symlinkSync(symCfgTarget, path.join(symCfgProf, "config"));
+	assert.equal(ensureDeckhandFirstHook(symCfgProf), false);
+	assert.equal(existsSync(path.join(symCfgTarget, "hooks.json")), false);
+
+	// 8. Never written for an inPlace profile
+	const inPlaceDir = mkdtempSync(path.join(TMP_ROOT, "df-inplace-"));
+	const inPlaceAcct: Account = { name: "own", method: "oauth-personal", dir: inPlaceDir };
+	const inPlaceProf = prepareProfile(root, inPlaceAcct, fakeHome);
+	assert.equal(inPlaceProf.inPlace, true);
+	assert.equal(inPlaceProf.deckhandFirstHook, false);
+	assert.equal(existsSync(path.join(inPlaceDir, "config")), false, "inPlace profile must never create config/");
+	assert.equal(existsSync(path.join(inPlaceDir, "config", "hooks.json")), false, "inPlace profile must never write config/hooks.json");
+});
+
+test("deckhand-first deny list tracks client reachability (empty without client, listed after tools/list, empty on disconnect, direct re-list vs gateway immediate, clear on removal, fail-open on write failure) and agyEnvFor", async () => {
+	const subagentTool: PiToolDef = { name: "subagent", description: "Run subagents.", parameters: { type: "object", properties: {} } };
+	const askUserTool: PiToolDef = { name: "ask_user", description: "Ask the user.", parameters: { type: "object", properties: {} } };
+	const todoTool: PiToolDef = { name: "todo", description: "Manage todos.", parameters: { type: "object", properties: {} } };
+
+	const connectClient = async (bridge: Awaited<ReturnType<typeof createPiToolBridge>>) => {
+		const cfg = JSON.parse(readFileSync(bridge.mcpServerSpec.args[1], "utf8"));
+		const sock = net.createConnection({ host: "127.0.0.1", port: cfg.port });
+		sock.setEncoding("utf8");
+		await new Promise<void>((resolve, reject) => {
+			sock.once("connect", resolve);
+			sock.once("error", reject);
+		});
+		let buf = "";
+		let nextId = 1;
+		const waiters = new Map<number, (v: any) => void>();
+		sock.on("data", (chunk: string) => {
+			buf += chunk;
+			for (;;) {
+				const nl = buf.indexOf("\n");
+				if (nl < 0) break;
+				const line = buf.slice(0, nl).trim();
+				buf = buf.slice(nl + 1);
+				if (!line) continue;
+				const parsed = JSON.parse(line);
+				if (typeof parsed.id === "number") {
+					const w = waiters.get(parsed.id);
+					if (w) {
+						waiters.delete(parsed.id);
+						w(parsed);
+					}
+				}
+			}
+		});
+		sock.write(`${JSON.stringify({ auth: cfg.token })}\n`);
+		const req = (method: string, params: any = {}) =>
+			new Promise<any>((resolve, reject) => {
+				const id = nextId++;
+				const t = setTimeout(() => (waiters.delete(id), reject(new Error(`timeout: ${method}`))), 2000);
+				t.unref?.();
+				waiters.set(id, (v) => (clearTimeout(t), resolve(v)));
+				sock.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+			});
+		const close = async () => {
+			if (!sock.destroyed) {
+				const closed = new Promise<void>((resolve) => sock.once("close", () => resolve()));
+				sock.destroy();
+				await closed;
+			}
+			await new Promise((r) => setTimeout(r, 20));
+		};
+		return { sock, req, close };
+	};
+
+	// 1. All-direct bridge: empty before any client connects/lists, 3 names after tools/list, empty on disconnect
+	const bridge = await createPiToolBridge(
+		[subagentTool, askUserTool, todoTool],
+		async () => ({ content: [{ type: "text", text: "ok" }] }),
+	);
+	const denyDir = path.dirname(bridge.denyListPath);
+	let c1: Awaited<ReturnType<typeof connectClient>> | undefined;
+	try {
+		assert.equal(statSync(denyDir).mode & 0o777, 0o700);
+		assert.equal(statSync(bridge.denyListPath).mode & 0o777, 0o600);
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), "", "no connected client -> empty deny list");
+		assert.deepEqual(
+			deniedAgyBuiltins((n) => bridge.hasTool(n)),
+			["invoke_subagent", "define_subagent", "swarm"],
+		);
+
+		c1 = await connectClient(bridge);
+		await c1.req("ping");
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), "", "authenticated client that has not called tools/list -> still empty");
+
+		const inoBeforeList = statSync(bridge.denyListPath).ino;
+		await c1.req("tools/list");
+		const inoAfterList = statSync(bridge.denyListPath).ino;
+		assert.notEqual(inoAfterList, inoBeforeList, "atomic rename replaces inode when tools/list populates deny list");
+		assert.equal(statSync(bridge.denyListPath).mode & 0o777, 0o600);
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), "invoke_subagent\ndefine_subagent\nswarm\n");
+		assert.equal(readdirSync(denyDir).some((f) => f.includes(".tmp-")), false, "no leftover temp files");
+
+		// Must NOT deny ask_question, manage_subagents, search_web, schedule, run_command, etc.
+		const lines = new Set(readFileSync(bridge.denyListPath, "utf8").trim().split("\n"));
+		for (const allowed of ["ask_question", "manage_subagents", "search_web", "schedule", "run_command", "read_file", "update_steps"]) {
+			assert.equal(lines.has(allowed), false, `${allowed} must not be on deny list`);
+		}
+
+		// Disconnecting the sole client clears the deny list immediately
+		await c1.close();
+		c1 = undefined;
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), "", "after last client disconnects -> empty deny list");
+
+		// 2. All-direct plan adding subagent via setTools: stays empty until client re-lists; removing clears at once
+		bridge.setTools([todoTool]);
+		c1 = await connectClient(bridge);
+		await c1.req("tools/list");
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), "");
+
+		bridge.setTools([todoTool, subagentTool]);
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), "", "adding subagent to all-direct plan does not deny until client re-lists");
+
+		await c1.req("tools/list");
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), "invoke_subagent\ndefine_subagent\nswarm\n", "denied after client re-lists");
+
+		bridge.setTools([todoTool]);
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), "", "removing subagent clears deny list immediately without waiting for re-list");
+
+		// 3. agyEnvFor sets DECKHAND_AGY_FIRST for managed profile and strips every other DECKHAND_*
+		const root = mkdtempSync(path.join(TMP_ROOT, "df-env-root-"));
+		const managed = profileOf(root, { name: "default" });
+		const env = agyEnvFor(
+			{ name: "default", method: "oauth-personal" },
+			managed,
+			undefined,
+			{ PATH: "/usr/bin:/bin", DECKHAND_TOKEN: "secret", DECKHAND_SOCKET: "/tmp/s", DECKHAND_AGY_FIRST: "/evil/path" },
+			managed.tmpDir,
+			{ denyListPath: bridge.denyListPath },
+		);
+		assert.deepEqual(
+			Object.keys(env).filter((k) => k.startsWith("DECKHAND_")).sort(),
+			["DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST"],
+		);
+		assert.equal(env.DECKHAND_AGY_ACP, "1");
+		assert.equal(env.DECKHAND_AGY_FIRST, bridge.denyListPath);
+
+		const envNoBridge = agyEnvFor(
+			{ name: "default", method: "oauth-personal" },
+			managed,
+			undefined,
+			{ PATH: "/usr/bin:/bin", DECKHAND_AGY_FIRST: "/evil/path", DECKHAND_TOKEN: "secret" },
+		);
+		assert.deepEqual(Object.keys(envNoBridge).filter((k) => k.startsWith("DECKHAND_")), ["DECKHAND_AGY_ACP"]);
+
+		const inPlaceProf = profileOf(root, { name: "own", dir: "/tmp/fake-inplace" });
+		const envInPlace = agyEnvFor(
+			{ name: "own", method: "oauth-personal", dir: "/tmp/fake-inplace" },
+			inPlaceProf,
+			undefined,
+			{ PATH: "/usr/bin:/bin" },
+			inPlaceProf.tmpDir,
+			{ denyListPath: bridge.denyListPath },
+		);
+		assert.equal(envInPlace.DECKHAND_AGY_FIRST, undefined);
+	} finally {
+		await c1?.close();
+		await bridge.close();
+	}
+	assert.equal(existsSync(denyDir), false, "deny list disappears with bridge dir on close()");
+
+	// 4. Gateway plan: adding subagent via setTools denies IMMEDIATELY (client already has deckhand_tool declared); removing clears immediately
+	const bigA: PiToolDef = { name: "gw_alpha", description: `Alpha ${"a".repeat(900)}`, parameters: { type: "object", properties: {} } };
+	const bigB: PiToolDef = { name: "gw_beta", description: `Beta ${"b".repeat(900)}`, parameters: { type: "object", properties: {} } };
+	const bigSubagent: PiToolDef = { name: "subagent", description: `Subagent ${"x".repeat(900)}`, parameters: { type: "object", properties: {} } };
+	const gwBridge = await createPiToolBridge(
+		[bigA, bigB, todoTool],
+		async () => ({ content: [{ type: "text", text: "ok" }] }),
+		{ budgetBytes: 1_100 },
+	);
+	let gc: Awaited<ReturnType<typeof connectClient>> | undefined;
+	try {
+		const initialPlan = planBridgeTools([bigA, bigB, todoTool], { budgetBytes: 1_100 });
+		assert.ok(initialPlan.gateway, "initial plan must declare deckhand_tool gateway");
+		gc = await connectClient(gwBridge);
+		await gc.req("tools/list");
+		assert.equal(readFileSync(gwBridge.denyListPath, "utf8"), "", "subagent not callable yet");
+
+		// Adding subagent when gateway was already declared to the connected client -> listed immediately without re-list
+		const addedPlan = planBridgeTools([bigA, bigB, todoTool, bigSubagent], { budgetBytes: 1_100 });
+		assert.ok(addedPlan.gatewayOnly.some((t) => t.name === "subagent"), "subagent is gateway-only under tight budget");
+		gwBridge.setTools([bigA, bigB, todoTool, bigSubagent]);
+		assert.equal(
+			readFileSync(gwBridge.denyListPath, "utf8"),
+			"invoke_subagent\ndefine_subagent\nswarm\n",
+			"gateway-declared client can reach newly added subagent at once",
+		);
+
+		// Removing subagent clears immediately
+		gwBridge.setTools([bigA, bigB, todoTool]);
+		assert.equal(readFileSync(gwBridge.denyListPath, "utf8"), "");
+	} finally {
+		await gc?.close();
+		await gwBridge.close();
+	}
+
+	// 5. Fail-open on failed deny-list write: removes stale deny file (and temp file) so stale denials never outlive the tool
+	let failMode: "none" | "after-tmp" | "before-tmp" = "none";
+	const failBridge = await createPiToolBridge(
+		[subagentTool, todoTool],
+		async () => ({ content: [{ type: "text", text: "ok" }] }),
+		{
+			writeDenyFile: (tmp, dest, content) => {
+				if (failMode === "before-tmp") throw new Error("EIO before tmp");
+				writeFileSync(tmp, content, { mode: 0o600 });
+				if (failMode === "after-tmp") throw new Error("ENOSPC on rename");
+				fsRenameSync(tmp, dest);
+			},
+		},
+	);
+	let fc: Awaited<ReturnType<typeof connectClient>> | undefined;
+	try {
+		fc = await connectClient(failBridge);
+		await fc.req("tools/list");
+		assert.equal(readFileSync(failBridge.denyListPath, "utf8"), "invoke_subagent\ndefine_subagent\nswarm\n");
+
+		// Inject failure on rename when removing subagent -> stale deny-tools MUST be removed (and tmp cleaned up)
+		failMode = "after-tmp";
+		failBridge.setTools([todoTool]);
+		assert.equal(existsSync(failBridge.denyListPath), false, "failed write removes stale deny-tools to fail open");
+		assert.equal(
+			readdirSync(path.dirname(failBridge.denyListPath)).some((f) => f.includes(".tmp-")),
+			false,
+			"failed write cleans up temp file",
+		);
+		const hookRes = spawnSync("/bin/sh", ["-c", buildDeckhandFirstHookCommand(AGY_DECKHAND_FIRST_RULES[0])], {
+			env: { PATH: "/usr/bin:/bin", [DECKHAND_AGY_FIRST_ENV]: failBridge.denyListPath },
+			input: "{}\n",
+			encoding: "utf8",
+			timeout: 5000,
+		});
+		assert.equal(hookRes.stdout.trim(), '{"decision":"allow"}', "hook fails open after stale deny-tools removal");
+
+		// Recovers cleanly when writes succeed again (denyListContent was reset on failure)
+		failMode = "none";
+		failBridge.setTools([subagentTool, todoTool]);
+		await fc.req("tools/list");
+		assert.equal(readFileSync(failBridge.denyListPath, "utf8"), "invoke_subagent\ndefine_subagent\nswarm\n");
+
+		// Also verify failure before tmp creation removes stale deny-tools
+		failMode = "before-tmp";
+		failBridge.setTools([todoTool]);
+		assert.equal(existsSync(failBridge.denyListPath), false);
+
+		// Unwritable directory: never throws even when both write and rmSync fail
+		failMode = "none";
+		const fDir = path.dirname(failBridge.denyListPath);
+		chmodSync(fDir, 0o500);
+		try {
+			assert.doesNotThrow(() => failBridge.setTools([subagentTool, todoTool]));
+		} finally {
+			chmodSync(fDir, 0o700);
+		}
+	} finally {
+		await fc?.close();
+		await failBridge.close();
+	}
+});
+
+test("deckhand-first end-to-end via fake-agy.mjs: env var and live deny-list updates reach agy; skip-MCP stays empty; opt-out and broken/inPlace omit env & sentence", async () => {
+	// Unit check on extractPiSystemPrompt first
+	const withoutHook = extractPiSystemPrompt({}, [{ name: "subagent" }], undefined, false, false)!;
+	const withHook = extractPiSystemPrompt({}, [{ name: "subagent" }], undefined, false, true)!;
+	assert.doesNotMatch(withoutHook, /invoke_subagent, define_subagent and swarm are blocked/);
+	assert.match(withHook, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this tab when the Deckhand subagent tool is available\./);
+	assert.doesNotMatch(withHook, /ask_question/, "ask_question must not be mentioned as blocked");
+
+	const runScenario = async (kind: "managed" | "inPlace" | "brokenHook" | "disabledHook" | "noBridge" | "skipMcp") => {
+		const root = mkdtempSync(path.join(TMP_ROOT, `df-e2e-${kind}-root-`));
+		const fakeHome = mkdtempSync(path.join(TMP_ROOT, `df-e2e-${kind}-home-`));
+		const cwd = mkdtempSync(path.join(TMP_ROOT, `df-e2e-${kind}-cwd-`));
+		const log = path.join(TMP_ROOT, `df-e2e-${kind}-${seq++}.jsonl`);
+		let acct: Account = { name: "default", method: "gemini-api-key" };
+		if (kind === "inPlace") {
+			const dir = mkdtempSync(path.join(TMP_ROOT, "df-e2e-inplace-dir-"));
+			acct = { name: "own", method: "gemini-api-key", dir };
+		} else if (kind === "brokenHook") {
+			const p0 = profileOf(root, acct);
+			mkdirSync(path.join(p0.geminiHome, "config"), { recursive: true, mode: 0o700 });
+			writeFileSync(path.join(p0.geminiHome, "config", "hooks.json"), "not-json", { mode: 0o600 });
+		} else if (kind === "disabledHook") {
+			const p0 = profileOf(root, acct);
+			mkdirSync(path.join(p0.geminiHome, "config"), { recursive: true, mode: 0o700 });
+			writeFileSync(
+				path.join(p0.geminiHome, "config", "hooks.json"),
+				`${JSON.stringify({ [DECKHAND_FIRST_HOOK_NAME]: { enabled: false } }, null, 2)}\n`,
+				{ mode: 0o600 },
+			);
+		}
+		const ag = createAntigravity({
+			agyPath: FAKE,
+			cwd: () => cwd,
+			keyAuth: true,
+			launch: (key, opts) => {
+				const p = prepareProfile(root, acct, fakeHome);
+				return {
+					args: agyArgs(p),
+					env: agyEnvFor(
+						acct,
+						p,
+						key,
+						{
+							PATH: process.env.PATH,
+							HOME: fakeHome,
+							FAKE_AGY_LOG: log,
+							DECKHAND_TOKEN: "must-not-leak",
+							...(kind === "skipMcp" ? { FAKE_AGY_SKIP_MCP: "1" } : {}),
+						},
+						p.tmpDir,
+						opts,
+					),
+					authMethod: acct.method,
+					deckhandFirstHook: p.deckhandFirstHook === true,
+				};
+			},
+			approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
+		});
+		const readLog = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+		try {
+			const tools: PiToolDef[] =
+				kind === "noBridge"
+					? []
+					: [
+							{ name: "subagent", description: "Run subagents" },
+							{ name: "ask_user", description: "Ask user" },
+						];
+			const msgs: any[] = [{ role: "system", content: "You are pi.", ...(tools.length ? { toolsAdded: tools } : {}) }, user("read-deny-list")];
+			const t1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: `s-${kind}`, apiKey: "fake-key" }));
+			assert.equal(t1.msg.stopReason, "stop", `${kind}: ${t1.msg.errorMessage}`);
+			const t1Text = textOf(t1.msg);
+			let t2Text: string | undefined;
+			if (kind === "managed") {
+				// Turn 2 removes subagent without restarting agy -> deny list clears live
+				msgs.push(t1.msg, { role: "system", content: "", toolsRemoved: [{ name: "subagent" }] }, user("read-deny-list"));
+				const t2 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: `s-${kind}`, apiKey: "fake-key" }));
+				assert.equal(t2.msg.stopReason, "stop", t2.msg.errorMessage);
+				t2Text = textOf(t2.msg);
+			}
+			return { entries: readLog(), t1Text, t2Text };
+		} finally {
+			await ag.closeAll();
+		}
+	};
+
+	// 1. Managed profile with bridge: DECKHAND_AGY_FIRST reaches agy, live updates work on same process, instructions include sentence
+	const managed = await runScenario("managed");
+	const managedStarts = managed.entries.filter((m) => m.argv);
+	assert.equal(managedStarts.length, 1, "both turns share one agy process");
+	assert.deepEqual([...managedStarts[0].deckhandEnv].sort(), ["DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST"]);
+	assert.ok(typeof managedStarts[0].deckhandFirst === "string" && managedStarts[0].deckhandFirst.endsWith("/deny-tools"));
+	assert.equal(existsSync(managedStarts[0].deckhandFirst), false, "deny-tools cleaned up on closeAll()");
+	const d1 = JSON.parse(managed.t1Text.replace(/^deny-list:/, ""));
+	assert.equal(d1.path, managedStarts[0].deckhandFirst);
+	assert.equal(d1.body, "invoke_subagent\ndefine_subagent\nswarm\n");
+	const d2 = JSON.parse(managed.t2Text!.replace(/^deny-list:/, ""));
+	assert.equal(d2.path, managedStarts[0].deckhandFirst);
+	assert.equal(d2.body, "");
+	const managedSys = managed.entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "";
+	const managedMcpInst = managed.entries.find((m) => m.mcpConnected)?.instructions ?? "";
+	assert.match(managedSys, /invoke_subagent, define_subagent and swarm are blocked/);
+	assert.match(managedMcpInst, /invoke_subagent, define_subagent and swarm are blocked/);
+
+	// 2. Managed profile when agy skips MCP (never connects to deckhand-pi): deny file stays empty!
+	const skipMcp = await runScenario("skipMcp");
+	const skipMcpStart = skipMcp.entries.find((m) => m.argv);
+	assert.deepEqual([...skipMcpStart.deckhandEnv].sort(), ["DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST"]);
+	const skipMcpDeny = JSON.parse(skipMcp.t1Text.replace(/^deny-list:/, ""));
+	assert.equal(skipMcpDeny.path, skipMcpStart.deckhandFirst);
+	assert.equal(skipMcpDeny.body, "", "deny list stays empty when agy never connects to MCP bridge");
+
+	// 3. Managed profile with NO bridge: DECKHAND_AGY_FIRST is absent
+	const noBridge = await runScenario("noBridge");
+	const noBridgeStart = noBridge.entries.find((m) => m.argv);
+	assert.deepEqual(noBridgeStart.deckhandEnv, ["DECKHAND_AGY_ACP"]);
+	assert.equal(noBridgeStart.deckhandFirst, undefined);
+	assert.equal(JSON.parse(noBridge.t1Text.replace(/^deny-list:/, "")).path, null);
+
+	// 4. inPlace profile: no DECKHAND_AGY_FIRST, no instructions sentence
+	const inPlace = await runScenario("inPlace");
+	const inPlaceStart = inPlace.entries.find((m) => m.argv);
+	assert.deepEqual(inPlaceStart.deckhandEnv, ["DECKHAND_AGY_ACP"]);
+	assert.equal(inPlaceStart.deckhandFirst, undefined);
+	assert.doesNotMatch(inPlace.entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "", /blocked in this tab/);
+	assert.doesNotMatch(inPlace.entries.find((m) => m.mcpConnected)?.instructions ?? "", /blocked in this tab/);
+
+	// 5. Managed profile where hooks.json could not be installed: no DECKHAND_AGY_FIRST, no instructions sentence
+	const broken = await runScenario("brokenHook");
+	const brokenStart = broken.entries.find((m) => m.argv);
+	assert.deepEqual(brokenStart.deckhandEnv, ["DECKHAND_AGY_ACP"]);
+	assert.equal(brokenStart.deckhandFirst, undefined);
+	assert.doesNotMatch(broken.entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "", /blocked in this tab/);
+	assert.doesNotMatch(broken.entries.find((m) => m.mcpConnected)?.instructions ?? "", /blocked in this tab/);
+
+	// 6. Managed profile where user opted out with "enabled": false: no DECKHAND_AGY_FIRST, no instructions sentence
+	const disabled = await runScenario("disabledHook");
+	const disabledStart = disabled.entries.find((m) => m.argv);
+	assert.deepEqual(disabledStart.deckhandEnv, ["DECKHAND_AGY_ACP"]);
+	assert.equal(disabledStart.deckhandFirst, undefined);
+	assert.doesNotMatch(disabled.entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "", /blocked in this tab/);
+	assert.doesNotMatch(disabled.entries.find((m) => m.mcpConnected)?.instructions ?? "", /blocked in this tab/);
+});
+
+test("deckhand-first extension wiring: extensions/antigravity/index.ts installs hooks.json, passes DECKHAND_AGY_FIRST, and emits instructions sentence", async () => {
+	const { default: antigravityExt } = await import("../extensions/antigravity/index.ts");
+	const { dataRoot } = await import("../lib/agy-accounts.ts");
+	const handlers = new Map<string, Function[]>();
+	let registeredProvider: any;
+	const pi: any = {
+		on: (ev: string, fn: Function) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]),
+		registerTool: () => {},
+		registerCommand: () => {},
+		registerProvider: (p: any) => (registeredProvider = p),
+		unregisterProvider: () => {},
+		getActiveTools: () => ["read", "subagent", "ask_user"],
+		getAllTools: () => [],
+	};
+	const cwd = mkdtempSync(path.join(TMP_ROOT, "ext-df-"));
+	const log = path.join(TMP_ROOT, `log-df-${seq++}.jsonl`);
+	const binDir = mkdtempSync(path.join(TMP_ROOT, "agybin-df-"));
+	chmodSync(FAKE, 0o755);
+	symlinkSync(FAKE, path.join(binDir, "agy"));
+	const prevPath = process.env.PATH;
+	const prevLog = process.env.FAKE_AGY_LOG;
+	const prevProbe = (globalThis as any)[Symbol.for("deckhand.antigravity.probe")];
+	process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+	process.env.FAKE_AGY_LOG = log;
+	(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = { off: true, delayMs: 0 };
+	assertTempData();
+	const root = dataRoot();
+	const defProf = path.join(root, "profiles", "default");
+	mkdirSync(path.join(defProf, "antigravity-acp"), { recursive: true });
+	writeFileSync(path.join(defProf, "antigravity-acp", "acp_token.json"), "{}");
+	const ctx: any = { cwd, hasUI: false, model: { provider: "antigravity", id: "default" }, modelRegistry: { refresh: async () => {}, registerProvider: () => {} } };
+	try {
+		antigravityExt(pi);
+		for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
+		assert.ok(registeredProvider?.streamSimple);
+		const sys = {
+			role: "system",
+			content: "You are pi.",
+			toolsAdded: [
+				{ name: "subagent", description: "Run subagents" },
+				{ name: "ask_user", description: "Ask user" },
+			],
+		};
+		const t1 = await drive(registeredProvider.streamSimple(MODEL, { messages: [sys, user("read-deny-list")] }, { sessionId: "ext-df-1" }));
+		assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+		const d = JSON.parse(textOf(t1.msg).replace(/^deny-list:/, ""));
+		assert.equal(d.body, "invoke_subagent\ndefine_subagent\nswarm\n");
+		const entries = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		const start = entries.find((m) => m.argv);
+		assert.deepEqual([...start.deckhandEnv].sort(), ["DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST"]);
+		assert.equal(start.deckhandFirst, d.path);
+		assert.match(entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "", /invoke_subagent, define_subagent and swarm are blocked/);
+		const hooksFile = path.join(defProf, "config", "hooks.json");
+		assert.equal(existsSync(hooksFile), true);
+		assert.equal(statSync(hooksFile).mode & 0o777, 0o600);
+		assert.deepEqual(JSON.parse(readFileSync(hooksFile, "utf8"))[DECKHAND_FIRST_HOOK_NAME], buildDeckhandFirstHookEntry());
+	} finally {
+		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+		process.env.PATH = prevPath;
+		if (prevLog === undefined) delete process.env.FAKE_AGY_LOG;
+		else process.env.FAKE_AGY_LOG = prevLog;
+		(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = prevProbe;
+	}
 });

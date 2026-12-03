@@ -132,14 +132,21 @@ export default function antigravity(pi: ExtensionAPI) {
 	 * same environment as the account's sessions, so it stores where they read: the keychain account
 	 * in the keychain, every other one in its profile (lib/agy-accounts.ts agyEnvFor).
 	 */
-	const launchOf = (a: Account, key: string | undefined, login = false) => {
+	const launchOf = (a: Account, key: string | undefined, login = false, opts?: { denyListPath?: string }) => {
 		// a Google account with no sign-in of its own would run as the keychain account's: refused
 		// (its own sign-in, `login`, is what fixes it)
 		const p = prepareProfile(root, a); // a folder used in place that is gone: said first
 		const rider = login ? undefined : riderReason(root, a);
 		if (rider) throw new Error(rider);
 		// the process's own TMPDIR is made only when agy starts (and removed when it ends)
-		return { args: agyArgs(p, login), env: agyEnvFor(a, p, key), makeRunDir: () => runDir(p), authMethod: a.method, signInHint: notSignedIn(a) };
+		return {
+			args: agyArgs(p, login),
+			env: agyEnvFor(a, p, key, undefined, p.tmpDir, opts),
+			makeRunDir: () => runDir(p),
+			authMethod: a.method,
+			signInHint: notSignedIn(a),
+			deckhandFirstHook: p.deckhandFirstHook === true,
+		};
 	};
 	/** The account as accounts.json has it now; one removed there (by Deckhand, another pi) is not made again. */
 	const current = (name: string) => {
@@ -209,7 +216,7 @@ export default function antigravity(pi: ExtensionAPI) {
 			account: a.name,
 			keyAuth: usesKey(a),
 			explain: (m) => explainError(m, a),
-			launch: (key) => launchOf(current(a.name), key),
+			launch: (key, opts) => launchOf(current(a.name), key, false, opts),
 			ledgerDir: path.join(profileOf(root, a).acpDir, "deckhand-sessions"),
 			profileDir: profileOf(root, a).geminiHome,
 			onModels: (n, list, thinking) => noteModels(root, a.name, list, thinking, n),

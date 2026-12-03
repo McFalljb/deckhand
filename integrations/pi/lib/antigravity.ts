@@ -41,9 +41,10 @@ import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger } from "./agy-ledger.ts";
 import { type ApprovalContext, type Decision, decide, readonlySession } from "./agy-approvals.ts";
-import { answerAgentRequest } from "./acp.ts";
+import { answerAgentRequest, scrubbedEnv } from "./acp.ts";
 import {
 	createPiToolBridge,
+	DECKHAND_AGY_FIRST_ENV,
 	EXCLUDED_TOOLS,
 	extractPiSystemPrompt,
 	extractPiSystemPromptSections,
@@ -515,7 +516,10 @@ export interface AntigravityOptions {
 	 * How agy starts for this account, given the key pi resolved (API-key accounts): its arguments
 	 * (the profile), environment, sign-in method and what a missing sign-in says.
 	 */
-	launch?: (apiKey: string | undefined) => { args?: string[]; env?: NodeJS.ProcessEnv; authMethod?: string; signInHint?: string; makeRunDir?: () => string };
+	launch?: (
+		apiKey: string | undefined,
+		opts?: { denyListPath?: string },
+	) => { args?: string[]; env?: NodeJS.ProcessEnv; authMethod?: string; signInHint?: string; makeRunDir?: () => string; deckhandFirstHook?: boolean };
 	/** agy's error made actionable (SUBSCRIPTION_REQUIRED and the like). */
 	explain?: (message: string) => string;
 	/** The credential is an API key in pi's credential store (`/login <provider>`), not agy's own sign-in. */
@@ -944,24 +948,27 @@ export function createAntigravity(o: AntigravityOptions) {
 		st: SessionState,
 		plan: Exclude<TurnPlan, { error: string }>,
 		apiKey: string | undefined,
-		systemPrompt?: string,
-	): Promise<{ agy: AgySession; lost: boolean }> {
+		buildSystemPrompt?: (deckhandFirstHook: boolean) => string | undefined,
+	): Promise<{ agy: AgySession; lost: boolean; systemPrompt?: string }> {
 		if (plan.mode === "continue" && st.agy?.conn.alive && (!st.bridge || st.bridgeMounted)) return { agy: st.agy, lost: false };
 		drop(st);
 		let resumeId = plan.mode === "resume" ? plan.resumeId : plan.mode === "continue" ? st.acpSessionId : undefined;
 		// a session another pi session took in the meantime is not picked up: a new one, caught up
 		const wanted = resumeId;
-		const how = o.launch?.(apiKey) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
+		const how = o.launch?.(apiKey, st.bridge ? { denyListPath: st.bridge.denyListPath } : undefined) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
+		const systemPrompt = buildSystemPrompt?.(how.deckhandFirstHook === true);
+		if (buildSystemPrompt) st.bridge?.setInstructions(systemPrompt);
 		if (resumeId && ledger && !ledger.claim(resumeId, st)) resumeId = undefined;
 		// claimed for this resume only (not st's own session): given up again if the resume does not happen
 		const claimedNow = !!resumeId && !!ledger && resumeId !== st.acpSessionId;
 		const unclaim = () => claimedNow && ledger!.release(resumeId!, st);
 		let agy: AgySession | undefined;
 		const mcpServers = st.bridge ? [st.bridge.mcpServerSpec] : [];
+		const env = how.env ?? (st.bridge ? { ...(o.env ?? scrubbedEnv()), [DECKHAND_AGY_FIRST_ENV]: st.bridge.denyListPath } : o.env);
 		const open = (rid: string | undefined) => AgySession.open({
 			agyPath: o.agyPath,
 			cwd: o.cwd(),
-			env: how.env ?? o.env,
+			env,
 			args: how.args,
 			makeRunDir: how.makeRunDir,
 			authMethod: how.authMethod,
@@ -1019,7 +1026,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		} else {
 			void setModels(agy.models, agy.thinkingLevels);
 		}
-		return { agy, lost: !!wanted && agy.sessionId !== wanted };
+		return { agy, lost: !!wanted && agy.sessionId !== wanted, systemPrompt };
 	}
 
 	function nextTimestamp(st: SessionState, ts: number): number {
@@ -1074,7 +1081,8 @@ export function createAntigravity(o: AntigravityOptions) {
 		const nativePluginSkills = readNativePluginSkills();
 		const { bridgedTools, activeNames, deferredNames } = collectBridgedTools(context);
 		const hasGateway = bridgedTools.length > 0 && planBridgeTools(bridgedTools, { deferredTools: deferredNames }).gateway !== undefined;
-		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway);
+		const buildSystemPrompt = (deckhandFirstHook: boolean) =>
+			extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway, deckhandFirstHook);
 		const piSystemSections = extractPiSystemPromptSections(context, nativePluginSkills) ?? "";
 		st.activeTools = activeNames;
 		st.deferredTools = deferredNames;
@@ -1267,7 +1275,7 @@ export function createAntigravity(o: AntigravityOptions) {
 							}
 							return Promise.resolve({ content: [{ type: "text", text: `Pi tool "${name}" is not currently callable` }], isError: true });
 						},
-						{ instructions: piSystemPrompt, deferredTools: deferredNames },
+						{ instructions: buildSystemPrompt(false), deferredTools: deferredNames },
 					);
 				} else {
 					const changed = st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
@@ -1311,10 +1319,12 @@ export function createAntigravity(o: AntigravityOptions) {
 
 			let agy: AgySession;
 			let gotLost = false;
+			let sessionSystemPrompt: string | undefined;
 			try {
-				const got = await ensureSession(st, plan, typeof options.apiKey === "string" ? options.apiKey : undefined, piSystemPrompt);
+				const got = await ensureSession(st, plan, typeof options.apiKey === "string" ? options.apiKey : undefined, buildSystemPrompt);
 				agy = got.agy;
 				gotLost = got.lost;
+				sessionSystemPrompt = got.systemPrompt;
 				o.onOpened?.();
 				// agy could not resume (it does not offer session/resume): its new session gets pi's transcript first
 				if (gotLost) plan = { mode: "new", blocks: [{ type: "text", text: catchUpText(plan.prior ?? []) }, ...plan.blocks] };
@@ -1333,7 +1343,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			// Compute sentKey from baseBlocks BEFORE prepending any dynamic section-delta note so
 			// retry detection stays stable if this turn fails and retries; advance st.lastSystemSections
 			// only once agy accepts the prompt (not before an abort or pre-dispatch failure).
-			const baseBlocks = piSystemPrompt && !agy.systemPromptApplied && (plan.mode === "new" || gotLost) ? [{ type: "text", text: piSystemPrompt }, ...plan.blocks] : plan.blocks;
+			const baseBlocks = sessionSystemPrompt && !agy.systemPromptApplied && (plan.mode === "new" || gotLost) ? [{ type: "text", text: sessionSystemPrompt }, ...plan.blocks] : plan.blocks;
 			let firstBlocks = baseBlocks;
 			let pendingSystemSections: string | undefined;
 			let shouldRecordSections = false;

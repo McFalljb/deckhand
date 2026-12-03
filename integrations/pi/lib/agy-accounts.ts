@@ -40,6 +40,7 @@ import { groupAlive, reapGroup, signalGroup } from "./acp.ts";
 import { alive, pruneLedger } from "./agy-ledger.ts";
 import { readLock, tryLock, unlock } from "./agy-lock.ts";
 import type { ApprovalMode } from "./agy-approvals.ts";
+import { buildDeckhandFirstHookEntry, DECKHAND_AGY_FIRST_ENV, DECKHAND_FIRST_HOOK_NAME } from "./agy-mcp.ts";
 
 export type Method = "oauth-personal" | "oauth-business" | "gemini-api-key" | "agent-platform";
 
@@ -485,6 +486,8 @@ export interface Profile {
 	tmpDir: string;
 	/** The user's own folder (the account's `dir`), used in place: only its antigravity-acp/ is Deckhand's. */
 	inPlace: boolean;
+	/** Set by `prepareProfile`: whether the `deckhand-first` PreToolUse hook is installed in `<geminiHome>/config/hooks.json`. */
+	deckhandFirstHook?: boolean;
 }
 
 /** An account's profile: its `dir` in place, else `<root>/profiles/<name>`. */
@@ -655,10 +658,74 @@ export const savedSignIn = (root: string, a: Account) => !!a.keyring || hasSaved
 export const signInHint = (root: string, a: Account): "file" | "keychain" | "none" => (hasSavedLogin(profileOf(root, a)) ? "file" : a.keyring ? "keychain" : "none");
 
 /**
- * Makes the profile: its folders (0700), the method in settings.json (no credential), and links to
- * the user's ~/.gemini skills and rules (t3code linkAntigravityUserConfig). Returns it. A folder
- * used in place is the user's own: only its antigravity-acp/ is made (0700; one already there is
- * left as it is), nothing is linked into it and its mode is never changed; it must exist.
+ * Ensures `<geminiHome>/config/hooks.json` in a Deckhand-managed profile contains the
+ * `deckhand-first` PreToolUse hook entry, preserving all other entries and their order.
+ * If the existing `deckhand-first` entry has `"enabled": false` (user opt-out), preserves that
+ * flag while still refreshing the entry and returns false (treated as not installed).
+ * Fails open (returns false without throwing or modifying anything) if `config` or `hooks.json`
+ * is a symlink, `hooks.json` is not a JSON object, or the filesystem cannot be updated.
+ * Skips rewriting when the content is already identical.
+ */
+export function ensureDeckhandFirstHook(geminiHome: string): boolean {
+	try {
+		const configDir = path.join(geminiHome, "config");
+		const cfgStat = fs.lstatSync(configDir, { throwIfNoEntry: false });
+		if (cfgStat) {
+			if (cfgStat.isSymbolicLink() || !cfgStat.isDirectory()) return false;
+		} else {
+			fs.mkdirSync(configDir, { mode: 0o700 });
+		}
+		const hooksFile = path.join(configDir, "hooks.json");
+		const fileStat = fs.lstatSync(hooksFile, { throwIfNoEntry: false });
+		let existingText: string | undefined;
+		let parsed: Record<string, unknown> = {};
+		if (fileStat) {
+			if (fileStat.isSymbolicLink() || !fileStat.isFile()) return false;
+			existingText = fs.readFileSync(hooksFile, "utf8");
+			let raw: unknown;
+			try {
+				raw = JSON.parse(existingText);
+			} catch {
+				return false;
+			}
+			if (!isObj(raw)) return false;
+			parsed = raw;
+		}
+		const existingEntry = parsed[DECKHAND_FIRST_HOOK_NAME];
+		const disabled = isObj(existingEntry) && existingEntry.enabled === false;
+		const baseEntry = buildDeckhandFirstHookEntry();
+		const entry = disabled ? { enabled: false, ...baseEntry } : baseEntry;
+		const next: Record<string, unknown> = {};
+		let replaced = false;
+		for (const [k, v] of Object.entries(parsed)) {
+			if (k === DECKHAND_FIRST_HOOK_NAME) {
+				next[k] = entry;
+				replaced = true;
+			} else {
+				next[k] = v;
+			}
+		}
+		if (!replaced) next[DECKHAND_FIRST_HOOK_NAME] = entry;
+		const nextText = `${JSON.stringify(next, null, 2)}\n`;
+		if (
+			existingText !== undefined &&
+			(nextText === existingText || (replaced && JSON.stringify(existingEntry) === JSON.stringify(entry)))
+		) {
+			return !disabled;
+		}
+		writeAtomic(hooksFile, nextText);
+		return !disabled;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Makes the profile: its folders (0700), the method in settings.json (no credential), links to
+ * the user's ~/.gemini skills and rules (t3code linkAntigravityUserConfig), and the `deckhand-first`
+ * PreToolUse hook in `config/hooks.json`. Returns it. A folder used in place is the user's own:
+ * only its antigravity-acp/ is made (0700; one already there is left as it is), nothing is linked
+ * into it, no hooks.json is written and its mode is never changed; it must exist.
  */
 export function prepareProfile(root: string, a: Account, home = os.homedir()): Profile {
 	const p = profileOf(root, a);
@@ -666,7 +733,7 @@ export function prepareProfile(root: string, a: Account, home = os.homedir()): P
 		if (!fs.statSync(p.geminiHome, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`The folder of the Antigravity account "${a.name}" is not there: ${p.geminiHome}`);
 		for (const d of [p.acpDir, p.tmpDir]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
 		writeSettings(p, a);
-		return p;
+		return { ...p, deckhandFirstHook: false };
 	}
 	for (const d of [root, path.dirname(p.geminiHome), p.geminiHome, p.acpDir, p.tmpDir]) {
 		fs.mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -676,7 +743,8 @@ export function prepareProfile(root: string, a: Account, home = os.homedir()): P
 	// Preserves <profile>/config/plugins/deckhand-skills (if linked by Deckhand core) since
 	// linkUserConfig only manages USER_CONFIG paths.
 	linkUserConfig(p.geminiHome, path.join(home, ".gemini"));
-	return p;
+	const deckhandFirstHook = ensureDeckhandFirstHook(p.geminiHome);
+	return { ...p, deckhandFirstHook };
 }
 
 /** The sign-in method (and GCP project) in the profile's antigravity-acp/settings.json: no credential. */
@@ -737,7 +805,14 @@ import { REMOVED_ENV, secretEnvName } from "./acp.ts";
  * itself when it has no sign-in. The keychain account gets neither (an SSH_CONNECTION pi has is
  * passed on as it is). Login and sessions get the same environment.
  */
-export function agyEnvFor(a: Account, p: Profile, apiKey: string | undefined, base: NodeJS.ProcessEnv = process.env, tmpDir = p.tmpDir): NodeJS.ProcessEnv { // env-read-ok: agy's environment is pi's, filtered (REMOVED_ENV)
+export function agyEnvFor(
+	a: Account,
+	p: Profile,
+	apiKey: string | undefined,
+	base: NodeJS.ProcessEnv = process.env, // env-read-ok: agy's environment is pi's, filtered (REMOVED_ENV)
+	tmpDir = p.tmpDir,
+	opts?: { denyListPath?: string },
+): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	// Application Default Credentials (gcloud's) are an Agent Platform account's own sign-in when it
 	// has a project and no key; every other account gets none of them. (t3code drops
@@ -753,6 +828,7 @@ export function agyEnvFor(a: Account, p: Profile, apiKey: string | undefined, ba
 		env[k] = v;
 	}
 	const key = apiKey?.trim();
+	const denyListPath = !p.inPlace && p.deckhandFirstHook !== false && opts?.denyListPath ? opts.denyListPath : undefined;
 	return {
 		...env,
 		...(key && a.method === "gemini-api-key" ? { GEMINI_API_KEY: key } : {}),
@@ -760,6 +836,7 @@ export function agyEnvFor(a: Account, p: Profile, apiKey: string | undefined, ba
 		...(a.method === "oauth-personal" && !a.keyring ? { SSH_CONNECTION: base.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" } : {}),
 		...(a.keyring ? {} : { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" }),
 		DECKHAND_AGY_ACP: "1",
+		...(denyListPath ? { [DECKHAND_AGY_FIRST_ENV]: denyListPath } : {}),
 		AGY_CLI_DISABLE_AUTO_UPDATE: "true",
 		PYTHONUNBUFFERED: "1",
 		ELECTRON_RUN_AS_NODE: "1",

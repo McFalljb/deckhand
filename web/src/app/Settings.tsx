@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp, wished, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
+import { requestAtlasTab } from "./AtlasPage.tsx";
 
 export interface WebSetItem {
   label: string;
@@ -260,8 +261,18 @@ function cardsOf(set: WebSet, id: string): { title: string; badge: string; list:
 }
 
 function Section({ set, id }: { set: WebSet; id: string }) {
+  const app = useApp();
   const sec = set.sections.find((s) => s.id === id) ?? set.sections[0];
   if (!sec) return null;
+  const openAtlasInstructions = () => {
+    requestAtlasTab("instructions");
+    if (app.phone) {
+      app.go({ screen: "home" });
+      app.setOverlay({ atlas: true });
+    } else {
+      void app.run({ type: "set_home", open: true });
+    }
+  };
   return (
     <>
       <Heading title={sec.name} why={WHY[sec.id]} />
@@ -271,6 +282,18 @@ function Section({ set, id }: { set: WebSet; id: string }) {
           {c.list.map((s) => (s.kind === "grid" ? <Grid s={s} /> : <SettingRows s={s} />))}
         </Card>
       ))}
+      {sec.id === "agents" ? (
+        <Card title="Deckhand Instructions & Skills">
+          <Row
+            label="Manage Deckhand Instructions & Skills"
+            hint="Global AGENTS.md, per-harness overrides, effective previews, and unified skills live in Atlas → Instructions & Skills."
+          >
+            <button type="button" class="btn small" onClick={openAtlasInstructions}>
+              Open in Atlas →
+            </button>
+          </Row>
+        </Card>
+      ) : null}
       {sec.id === "agents" || sec.id === "sessions" || sec.id === "atlas" ? <p class="muted small set-foot">Their files open in editor tabs in the Deckhand window.</p> : null}
     </>
   );

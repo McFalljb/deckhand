@@ -93,7 +93,6 @@ native_skill_first_desc_line :: proc(body: string, allocator := context.temp_all
 native_skill_scan_dir :: proc(
 	out: ^[dynamic]Native_Skill_Item,
 	seen: ^map[string]bool,
-	asset_cache: ^map[string][]string,
 	skills_root: string,
 	harness: string,
 	also_codex: bool,
@@ -168,8 +167,7 @@ native_skill_scan_dir :: proc(
 			slug = skill_name_ok(low_nm) ? low_nm : nm
 		}
 
-		// List bounded sibling assets (templates/, bin/, scripts/, etc.) safely without hashing;
-		// after all per-visit checks pass, reuse the asset list for a real directory within this call.
+		// Scan bounded sibling assets (templates/, bin/, scripts/, etc.) safely.
 		asset_files := make([dynamic]string, 0, 4, allocator)
 		scan_dir := sdir
 		if is_sym {
@@ -180,22 +178,10 @@ native_skill_scan_dir :: proc(
 				scan_dir = ""
 			}
 		}
-		if scan_dir != "" && !memory_is_symlink_path(scan_dir) && os.is_dir(scan_dir) {
-			real_scan := strings.trim_right(fs_real(scan_dir), "/")
-			if real_scan != "" {
-				if cached, ok := asset_cache^[real_scan]; ok {
-					for af in cached {
-						append(&asset_files, strings.clone(af, allocator))
-					}
-				} else {
-					if listed, lerr := skill_list_assets(scan_dir, context.temp_allocator); lerr == "" {
-						asset_cache^[real_scan] = listed[:]
-						for af in listed {
-							append(&asset_files, strings.clone(af, allocator))
-						}
-					} else {
-						asset_cache^[real_scan] = nil
-					}
+		if scan_dir != "" {
+			if scan, serr := skill_scan_assets(scan_dir, context.temp_allocator); serr == "" {
+				for af in scan.files {
+					append(&asset_files, strings.clone(af.rel_path, allocator))
 				}
 			}
 		}
@@ -282,58 +268,57 @@ customization_dedup_native_skills :: proc(
 customization_discover_native_skills_raw :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
 	raw := make([dynamic]Native_Skill_Item, 0, 16, allocator)
 	seen := make(map[string]bool, 32, context.temp_allocator)
-	asset_cache := make(map[string][]string, 32, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
 
 	// 1. pi: <pi_agent_dir>/skills/<slug>/SKILL.md + ~/.agents/skills/<slug>/SKILL.md (shared with codex)
 	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
 	if pdir != "" {
-		native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
 	}
 	if home != "" {
-		native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
 	}
 
 	// 2. claude: per-account <claude_dir>/skills/<slug>/SKILL.md
 	if customization_home_override != "" {
-		native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/.claude/skills", home), "claude", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.claude/skills", home), "claude", false, "default", false, allocator)
 	} else {
 		for acc in claude_accounts(.Claude) {
 			if acc.dir == "" do continue
 			label := acc.label != "" ? acc.label : "default"
-			native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "claude", false, label, false, allocator)
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "claude", false, label, false, allocator)
 		}
 	}
 
 	// 3. codex: per-account <codex_dir>/skills/<slug>/SKILL.md (shared ~/.agents/skills already scanned above with also_codex=true)
 	if customization_home_override != "" {
-		native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/.codex/skills", home), "codex", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.codex/skills", home), "codex", false, "default", false, allocator)
 	} else {
 		for acc in claude_accounts(.Codex) {
 			if acc.dir == "" do continue
 			label := acc.label != "" ? acc.label : "default"
-			native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "codex", false, label, false, allocator)
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "codex", false, label, false, allocator)
 		}
 	}
 
 	// 4. agy: ~/.gemini/antigravity/skills/<slug>/SKILL.md
 	// NEVER reads <data_dir>/antigravity/profiles/!
 	if home != "" {
-		native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
 	}
 
 	// 5. copilot: read-only discovery of $COPILOT_HOME/skills/<slug>/SKILL.md and
 	//    registered projects' .github/skills & .copilot/skills (NEVER writes to ~/.copilot/).
 	cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
 	if cdir != "" {
-		native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
 	}
 	for p in state.projects {
 		if p.machine != 0 || p.cwd == "" || show_slow_path(p.cwd) do continue
 		pr := strings.trim_right(p.cwd, "/")
 		plabel := p.name != "" ? p.name : filepath.base(pr)
-		native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/.github/skills", pr), "copilot", false, plabel, true, allocator)
-		native_skill_scan_dir(&raw, &seen, &asset_cache, fmt.tprintf("%s/.copilot/skills", pr), "copilot", false, plabel, true, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.github/skills", pr), "copilot", false, plabel, true, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.copilot/skills", pr), "copilot", false, plabel, true, allocator)
 	}
 
 	return raw

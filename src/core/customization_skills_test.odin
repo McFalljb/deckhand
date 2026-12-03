@@ -8,7 +8,6 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
-import "core:time"
 import jg "../jsonguard"
 
 @(private = "file")
@@ -641,7 +640,7 @@ skills_inventory_emits_scope_models_invalid_and_also_codex :: proc(t: ^testing.T
 }
 
 @(test)
-skills_inventory_native_dedup_byte_identical_no_hash :: proc(t: ^testing.T) {
+skills_inventory_native_dedup_json_pinned :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	sync.lock(&ir_test_mu)
 	defer sync.unlock(&ir_test_mu)
@@ -695,95 +694,15 @@ skills_inventory_native_dedup_byte_identical_no_hash :: proc(t: ^testing.T) {
 	)
 
 	skills_snapshot_reset_for_test()
-	hashes_before := skill_asset_hash_count_for_test()
-	walks_before := skill_asset_walk_count_for_test()
 	ui := Caller{kind = .UI}
 	r, _ := skills_inventory_apply(Skills_Inventory{}, ui)
-	hashes_delta := skill_asset_hash_count_for_test() - hashes_before
-	walks_delta := skill_asset_walk_count_for_test() - walks_before
 	testing.expectf(t, r.ok, "skills_inventory failed: %s", r.error)
 
-	// Byte-identical JSON captured from unmodified code before this optimization.
+	// The reply for one multi-file skill reached through three roots, plus two skills whose assets are refused
+	// (a credential-named asset, a symlinked asset): pinned so a change to discovery or dedup shows here.
 	expected_json := `{"deckhand_skills":[],"native_skills":[{"name":"bad-cred-sk","description":"Has secret","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-cred-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"bad-sym-sk","description":"Has symlink asset","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-sym-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"multi-tool","description":"Multi-file native skill","harness":"pi","also_codex":true,"account":"default","source_path":"<HOME>/.agents/skills/multi-tool","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":3,"asset_files":["references/notes.txt","scripts/run.sh","templates/prompt.md"],"linked_paths":["<HOME>/.pi/agent/skills/multi-tool","<HOME>/.claude/skills/multi-tool"],"already_in_deckhand":false}]}`
 	norm, _ := strings.replace_all(r.data, fake_home, "<HOME>", context.temp_allocator)
 	testing.expect_value(t, norm, expected_json)
-
-	// Native inventory must never invoke asset hashing and must walk each real skill directory once
-	// (3 unique real skill dirs: bad-cred-sk, bad-sym-sk, multi-tool; multi-tool reached via 3 roots).
-	testing.expect_value(t, hashes_delta, 0)
-	testing.expect_value(t, walks_delta, 3)
-
-	// Verify skill_scan_assets still hashes when called for trust/adopt decisions.
-	scan, serr := skill_scan_assets(ag_dir, context.temp_allocator)
-	testing.expect_value(t, serr, "")
-	testing.expect_value(t, len(scan.files), 3)
-	testing.expect(t, scan.manifest_sha256 != "", "skill_scan_assets still computes manifest_sha256")
-	testing.expect(t, skill_asset_hash_count_for_test() > hashes_before, "skill_scan_assets invokes hashing")
-}
-
-@(test)
-skills_inventory_multi_root_perf :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-
-	env := ir_env_begin(t, "inv-perf")
-	defer ir_env_end(&env)
-
-	fake_home := fmt.tprintf("%s/home", env.root)
-	ag_root := fmt.tprintf("%s/.agents/skills", fake_home)
-	pi_root := fmt.tprintf("%s/.pi/agent/skills", fake_home)
-	cl_root := fmt.tprintf("%s/.claude/skills", fake_home)
-	os.make_directory_all(ag_root)
-	os.make_directory_all(pi_root)
-	os.make_directory_all(cl_root)
-
-	old_home := customization_home_override
-	customization_home_override = fake_home
-	defer customization_home_override = old_home
-
-	// 40 multi-file skills in ~/.agents/skills, symlinked from ~/.pi/agent/skills and ~/.claude/skills (120 raw entries).
-	payload := strings.repeat("0123456789abcdef\n", 512, context.temp_allocator) // ~8.7 KB per asset
-	for i in 0 ..< 40 {
-		slug := fmt.tprintf("skill-%02d", i)
-		sdir := fmt.tprintf("%s/%s", ag_root, slug)
-		os.make_directory_all(fmt.tprintf("%s/scripts", sdir))
-		os.make_directory_all(fmt.tprintf("%s/templates", sdir))
-		os.make_directory_all(fmt.tprintf("%s/references", sdir))
-		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", sdir), transmute([]u8)fmt.tprintf("---\nname: %s\ndescription: Skill %02d description\n---\nBody for %s\n", slug, i, slug))
-		_ = os.write_entire_file(fmt.tprintf("%s/scripts/run.sh", sdir), transmute([]u8)payload)
-		_ = os.write_entire_file(fmt.tprintf("%s/templates/a.md", sdir), transmute([]u8)payload)
-		_ = os.write_entire_file(fmt.tprintf("%s/templates/b.md", sdir), transmute([]u8)payload)
-		_ = os.write_entire_file(fmt.tprintf("%s/references/spec.md", sdir), transmute([]u8)payload)
-		_ = posix.symlink(
-			strings.clone_to_cstring(sdir, context.temp_allocator),
-			strings.clone_to_cstring(fmt.tprintf("%s/%s", pi_root, slug), context.temp_allocator),
-		)
-		_ = posix.symlink(
-			strings.clone_to_cstring(sdir, context.temp_allocator),
-			strings.clone_to_cstring(fmt.tprintf("%s/%s", cl_root, slug), context.temp_allocator),
-		)
-	}
-
-	skills_snapshot_reset_for_test()
-	ui := Caller{kind = .UI}
-	best_cpu := time.Duration(1 << 62)
-	for _ in 0 ..< 5 {
-		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		hashes_before := skill_asset_hash_count_for_test()
-		walks_before := skill_asset_walk_count_for_test()
-		t_cpu := thread_cpu_now()
-		r, _ := skills_inventory_apply(Skills_Inventory{}, ui)
-		d_cpu := thread_cpu_since(t_cpu)
-		testing.expectf(t, r.ok && len(r.data) > 0, "skills_inventory failed: %s", r.error)
-		testing.expect_value(t, skill_asset_hash_count_for_test() - hashes_before, 0)
-		testing.expect_value(t, skill_asset_walk_count_for_test() - walks_before, 40)
-		best_cpu = min(best_cpu, d_cpu)
-	}
-	// Budget sized for unoptimized unit tests with full per-visit credential checks (~406 ms unopt, ~225 ms -o:speed).
-	on_ci := os.get_env("CI", context.temp_allocator) != ""
-	limit := on_ci ? 800 * time.Millisecond : 500 * time.Millisecond
-	perf_expect(t, "skills_inventory_multi_root_perf: 40 multi-file skills across 3 roots, best of 5", best_cpu, limit)
 }
 
 @(test)

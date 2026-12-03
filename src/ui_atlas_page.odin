@@ -3676,13 +3676,14 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 				}) {
 					rem := prev_s
 					line_n := 0
+					max_lines := p.kind == "customization" ? 4096 : 12
 					for ln in strings.split_lines_iterator(&rem) {
-						if line_n >= 12 do break
+						if line_n >= max_lines do break
 						line_n += 1
 						col := th.text_secondary
 						if strings.has_prefix(ln, "+ ") do col = th.done
 						else if strings.has_prefix(ln, "- ") do col = th.error
-						max_vis := strings.has_prefix(ln, "+ ") ? 8 : 4
+						max_vis := p.kind == "customization" ? 2000 : (strings.has_prefix(ln, "+ ") ? 8 : 4)
 						wrapped, _ := wrap_clip(ln, max(f32(60), inner_w - px(2 * SP_2)), max_vis, FONT_UI_SMALL)
 						clay.TextDynamic(wrapped, {textColor = cc(col), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 					}

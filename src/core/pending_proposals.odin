@@ -1175,27 +1175,9 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 					strings.write_string(&pb, "\n+ (empty)")
 				} else {
 					rem := trimmed
-					shown_bytes := 0
-					shown_lines := 0
-					truncated := false
 					for raw_line in strings.split_lines_iterator(&rem) {
-						if shown_lines >= 8 || shown_bytes >= 500 {
-							truncated = true
-							break
-						}
-						ln := raw_line
-						remain := 500 - shown_bytes
-						if len(ln) > remain {
-							ln = fmt.tprintf("%s…", cut_utf8(ln, max(0, remain - 3)))
-							truncated = true
-						}
 						strings.write_string(&pb, "\n+ ")
-						strings.write_string(&pb, ln)
-						shown_bytes += len(ln)
-						shown_lines += 1
-					}
-					if truncated {
-						strings.write_string(&pb, "\n… (truncated)")
+						strings.write_string(&pb, raw_line)
 					}
 				}
 			}
@@ -1248,9 +1230,7 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 			out.target_file = "skills/* (bulk adopt)"
 			dh_slugs := make(map[string]bool, len(skills_snap), context.temp_allocator)
 			for sr in skills_snap {
-				if sr.effective_status != "archived" && sr.meta.status != "archived" {
-					dh_slugs[sr.meta.name] = true
-				}
+				dh_slugs[sr.meta.name] = true
 			}
 			excluded := make(map[string]bool, 8, context.temp_allocator)
 			if ex_raw := strings.trim_space(cc.exclude_slugs); ex_raw != "" {

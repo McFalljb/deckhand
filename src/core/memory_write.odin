@@ -1634,16 +1634,16 @@ memory_build_loaded_context :: proc(user_md, memory_md: string, sessions: []Memo
 }
 
 @(private = "package")
-memory_loaded_has_instructions :: proc(caller: Caller) -> bool {
-	caller_scope := scope_resolve_caller(caller, 0, "", "")
+memory_loaded_has_instructions :: proc(caller: Caller, harness := "") -> bool {
+	caller_scope := scope_resolve_caller(caller, 0, harness, "")
 	return rule_has_managed_instructions(caller_scope.harness)
 }
 
 @(private = "package")
-memory_loaded_has_context :: proc(caller: Caller) -> bool {
+memory_loaded_has_context :: proc(caller: Caller, harness := "") -> bool {
 	// Managed global/per-harness instructions are user customization and are delivered
 	// independently of atlas_learning_active() (atlas_learns / learning_paused / circuit breaker).
-	if memory_loaded_has_instructions(caller) do return true
+	if memory_loaded_has_instructions(caller, harness) do return true
 	if !atlas_learning_active() do return false
 	mem_dir := memory_store_dir()
 	if mem_dir != "" {

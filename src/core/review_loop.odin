@@ -4302,9 +4302,15 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 				}
 			} else {
 				add_source(&sources, &seen_real, "instructions/AGENTS.md", fmt.tprintf("%s/AGENTS.md", d), true, false)
-				add_source(&sources, &seen_real, "instructions/CLAUDE.md", fmt.tprintf("%s/CLAUDE.md", d), true, false)
-				add_source(&sources, &seen_real, "instructions/pi.md", fmt.tprintf("%s/pi.md", d), true, false)
-				add_source(&sources, &seen_real, "instructions/codex.md", fmt.tprintf("%s/codex.md", d), true, false)
+				if instruction_override_mode("claude") != .Inherit {
+					add_source(&sources, &seen_real, "instructions/CLAUDE.md", fmt.tprintf("%s/CLAUDE.md", d), true, false)
+				}
+				if instruction_override_mode("pi") != .Inherit {
+					add_source(&sources, &seen_real, "instructions/pi.md", fmt.tprintf("%s/pi.md", d), true, false)
+				}
+				if instruction_override_mode("codex") != .Inherit {
+					add_source(&sources, &seen_real, "instructions/codex.md", fmt.tprintf("%s/codex.md", d), true, false)
+				}
 			}
 		}
 	}

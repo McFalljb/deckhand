@@ -192,8 +192,10 @@ trim_utf16_boundary :: proc(s: string, max_units: int) -> string {
 	}
 	if cut <= 0 do return ""
 	trimmed := s[:cut]
-	if nl := strings.last_index_byte(trimmed, '\n'); nl > 0 {
-		trimmed = trimmed[:nl]
+	if nl := strings.last_index_byte(trimmed, '\n'); nl >= len(trimmed) / 2 {
+		if cand := strings.trim_right_space(trimmed[:nl]); cand != "" {
+			return cand
+		}
 	}
 	return strings.trim_right_space(trimmed)
 }

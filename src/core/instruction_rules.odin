@@ -802,7 +802,7 @@ rule_apply_line_edits :: proc(
 	if before_count * 10 >= line_cap * 8 && len(clean_adds) > removed_count {
 		return "", before_count, after_count, removed_count, fmt.tprintf("instruction file is at %d/%d lines (>=80%% cap); net-zero growth requires removing at least %d line(s) when adding %d", before_count, line_cap, len(clean_adds), len(clean_adds))
 	}
-	if after_count > line_cap {
+	if after_count > line_cap && (after_count >= before_count && !(len(clean_adds) == 0 && allow_missing_removals)) {
 		return "", before_count, after_count, removed_count, fmt.tprintf("instruction file would exceed %d-line cap (%d lines); remove or move lines first", line_cap, after_count)
 	}
 
@@ -1495,6 +1495,15 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 		if real_idir := fs_real(idir); real_idir != "" {
 			real_idir = strings.trim_right(real_idir, "/")
 			for nm in ([4]string{"CLAUDE.md", "AGENTS.md", "pi.md", "codex.md"}) {
+				// Skip inactive per-harness override files when overrides.json sets that harness to "inherit".
+				switch nm {
+				case "pi.md":
+					if instruction_override_mode("pi") == .Inherit do continue
+				case "CLAUDE.md":
+					if instruction_override_mode("claude") == .Inherit do continue
+				case "codex.md":
+					if instruction_override_mode("codex") == .Inherit do continue
+				}
 				abs := fmt.tprintf("%s/%s", real_idir, nm)
 				append(&targets, Lint_Target{
 					label = fmt.tprintf("global/%s", nm),

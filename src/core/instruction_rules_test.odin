@@ -525,11 +525,26 @@ curator_weekly_report_stale_archival_and_prompt_protection :: proc(t: ^testing.T
 	d_m2 := ir_parse_data(t, r_m2)
 	_ = run_command(Ledger_Undo{change_id = u64(ir_int(d_m2, "change_id"))}, ui)
 
-	// Record user-authored edits and undo them -> must be excluded from Curator weekly stats and high_undo_areas
-	// (3 user prompt edits + 3 undos would be 3/3 = 100% >= 3 threshold if not excluded; 1 user memory write + undo would push memory to 3).
-	r_um := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "User fact excluded from curator"}, ui)
-	d_um := ir_parse_data(t, r_um)
-	_ = run_command(Ledger_Undo{change_id = u64(ir_int(d_um, "change_id"))}, ui)
+	// Seed AGENTS.md so rule_approve has a baseline snapshot and Ledger_Undo can revert it.
+	r_seed := run_command(Instructions_Set{target = "global", text = string("- Initial user baseline.\n")}, ui)
+	testing.expect(t, r_seed.ok, r_seed.error)
+
+	// Record an approved agent rule (who="user") and undo it -> MUST still be counted by Curator!
+	r_rp := run_command(Rule_Propose{
+		target_kind     = "global",
+		target_file     = "AGENTS.md",
+		add_lines       = {"- Approved agent rule counted by curator."},
+		evidence        = "seen in 3 sessions",
+		target_friction = "repeated retries",
+	}, agent)
+	d_rp := ir_parse_data(t, r_rp)
+	r_ra := run_command(Rule_Approve{proposal_id = ir_str(d_rp, "proposal_id")}, ui)
+	d_ra := ir_parse_data(t, r_ra)
+	r_ra_undo := run_command(Ledger_Undo{change_id = u64(ir_int(d_ra, "change_id"))}, ui)
+	testing.expect(t, r_ra_undo.ok, r_ra_undo.error)
+
+	// Record 3 direct user Instructions_Set edits and undo all 3 (who="user_direct") ->
+	// must be excluded from Curator weekly stats and never push prompt total to 4 / trip high_undo_areas.
 	for i in 0 ..< 3 {
 		r_up := run_command(Instructions_Set{target = "global", text = fmt.tprintf("- User prompt rule %d excluded from curator\n", i)}, ui)
 		d_up := ir_parse_data(t, r_up)
@@ -555,14 +570,15 @@ curator_weekly_report_stale_archival_and_prompt_protection :: proc(t: ^testing.T
 	testing.expect(t, !review_prompt_write_allowed(agent, cpath), "agents must not edit prompts/curator.md")
 	testing.expect(t, review_prompt_write_allowed(ui, cpath), "local user may edit prompts/curator.md")
 
-	// Check memory undo rate = 0.5 (1 of 2 agent writes undone; user memory & prompt edits/undos excluded).
+	// Check memory undo rate = 0.5 (1 of 2 agent writes undone), approved agent rule counts (1/1),
+	// and direct user Instructions_Set edits/undos (who="user_direct") are excluded so high_undo_areas stays empty.
 	led_obj, _ := d_first["ledger"].(json.Object)
 	mem_stat, _ := led_obj["memory"].(json.Object)
 	testing.expect_value(t, ir_int(mem_stat, "total"), 2)
 	testing.expect_value(t, ir_int(mem_stat, "reverted"), 1)
 	prompt_stat, _ := led_obj["prompt"].(json.Object)
-	testing.expect_value(t, ir_int(prompt_stat, "total"), 0)
-	testing.expect_value(t, ir_int(prompt_stat, "reverted"), 0)
+	testing.expect_value(t, ir_int(prompt_stat, "total"), 1)
+	testing.expect_value(t, ir_int(prompt_stat, "reverted"), 1)
 	fric_obj, _ := d_first["friction"].(json.Object)
 	high_undo, _ := fric_obj["high_undo_areas"].(json.Array)
 	testing.expect_value(t, len(high_undo), 0)

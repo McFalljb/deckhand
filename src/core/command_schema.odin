@@ -390,7 +390,7 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "claude_resume", created_id = true},
 	{type = "claude_prompt", data_schema = `{"type":"object","properties":{"held":{"type":"integer","minimum":0},"waits":{"type":"integer","minimum":0}}}`},
 	{type = "claude_wait_idle", data_schema = `{"type":"object","properties":{"background":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string"},"label":{"type":"string"}}}},"background_count":{"type":"integer","minimum":0}}}`},
-	{type = "claude.session", data_schema = `{"type":"object","properties":{"title":{"type":"string"},"memory_available":{"type":"boolean"}}}`},
+	{type = "claude.session", data_schema = `{"type":"object","properties":{"title":{"type":"string"},"memory_available":{"type":"boolean"},"instructions_available":{"type":"boolean"}}}`},
 	{type = "claude.turn", data_schema = `{"type":"object","properties":{"recall_available":{"type":"boolean"}}}`},
 	{type = "claude.comments", data_schema = `{"type":"object","properties":{"count":{"type":"integer","minimum":0},"attachment_id":{"type":"integer","minimum":0},"text":{"type":"string"},"images":{"type":"array","items":{"type":"object"}},"more":{"type":"integer","minimum":0}}}`},
 	{type = "browser_popup", created_id = true},

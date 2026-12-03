@@ -3048,9 +3048,22 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 	if state.shown_before == id do state.shown_before = 0
 	if state.current_session == id {
 		state.current_session = 0
-		#reverse for o in state.open_sessions do if !o.home && !(o.agent == .Files && len(o.tabs) == 0) { // never an empty Files session (its open on the way)
-			focus_session(o.id, caller) // an agent's close never starts the next one's Claude tabs
+		// Prefer focusing a non-peer open session first so closing a regular session doesn't dump
+		// the user into a background peer; if only peer sessions remain, focus_session adopts it.
+		focused_next := false
+		#reverse for &o in state.open_sessions {
+			if o.home || (o.agent == .Files && len(o.tabs) == 0) do continue
+			pt := session_pi_tab(&o)
+			if pt != nil && peer_pi_is_owned(pt.id) do continue
+			focus_session(o.id, caller)
+			focused_next = true
 			break
+		}
+		if !focused_next {
+			#reverse for o in state.open_sessions do if !o.home && !(o.agent == .Files && len(o.tabs) == 0) {
+				focus_session(o.id, caller) // an agent's close never starts the next one's Claude tabs
+				break
+			}
 		}
 	}
 	emit_session_closed(id, closed_project, closed_harness, closed_is_chat, reason)
@@ -3125,7 +3138,10 @@ focus_session :: proc(id: u64, caller: Caller) {
 	if id != state.current_session do if s := find_session(id); s != nil do for &p in s.panes do p.rect, p.frame = {}, {}
 	state.current_session = id
 	state.shown_before = 0 // a session on screen: the Deck view's is over (Show_No_Session)
-	if s := find_session(id); s != nil do s.shown_at = time.now()._nsec
+	if s := find_session(id); s != nil {
+		peer_pi_on_ui_interact(s, caller)
+		s.shown_at = time.now()._nsec
+	}
 	notify_seen(id) // its bell entries are read (notify.odin)
 	status_seen(find_session(id)) // its tab on screen is seen (agent_status.odin)
 	if s := find_session(id); s != nil do start_restored_tabs(s, claude = caller.kind != .Control && caller.kind != .Panel && caller.kind != .App)

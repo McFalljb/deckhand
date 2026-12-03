@@ -540,11 +540,11 @@ export interface AntigravityOptions {
 	initialModels?: { models: AgyModel[]; thinking: string[]; thinkingByModel?: Record<string, string[]> };
 	/** agy opened a session for this account (it authenticated): the account's sign-in is known to work. */
 	onOpened?: () => void;
-	/** Optional live active + deferred (`exposure: "deferred"`) pi tools from `pi.getAllTools()` / `pi.getActiveTools()`. */
-	getExtraPiTools?: () => { active: PiToolDef[]; deferred: PiToolDef[] };
+	/** Optional deferred (`exposure: "deferred"`) pi tools from `pi.getAllTools()` when the hidden proxy tool is active. */
+	getExtraPiTools?: () => { deferred: PiToolDef[] };
 	/** Hidden pi proxy tool name (`antigravity_deferred_tool`) used to execute deferred tools via `ctx.executeTool()`. */
 	deferredProxyTool?: string;
-	/** Max ms to wait at a turn boundary for `agy` to re-fetch `tools/list` after `notifications/tools/list_changed` (default 300). */
+	/** Max ms to wait at a turn boundary for `agy` to re-fetch `tools/list` after `notifications/tools/list_changed` (default 1500). */
 	listChangedWaitMs?: number;
 }
 
@@ -604,6 +604,8 @@ interface SessionState {
 	lastSystemSections?: string;
 	/** Whether we already emitted a thinking note that this agy cannot refresh stale tools via session/resume. */
 	staleToolsWarned?: boolean;
+	/** Whether we already emitted a one-time note about hitting MAX_DEFERRED_BRIDGED_TOOLS. */
+	deferredCapWarned?: boolean;
 	/** Active (possibly parked) agy turn for this pi session. */
 	activeTurn?: ActiveTurn;
 	/** Monotonic counter for synthetic pi toolCallIds emitted for bridged MCP calls. */
@@ -700,14 +702,12 @@ export function createAntigravity(o: AntigravityOptions) {
 	};
 
 	const collectBridgedTools = (context: any) => {
+		// Active visible tools come strictly from extractPiTools(context), which already respects
+		// pi's prepareLoadout hiddenDeclarations (e.g. codemode.mode: "only") and tracks dynamic
+		// mid-session additions/removals via context.tools / toolsAdded / toolsRemoved.
 		const activeMap = new Map<string, PiToolDef>();
 		for (const t of extractPiTools(context)) activeMap.set(t.name, t);
 		const extra = o.getExtraPiTools?.();
-		for (const t of extra?.active ?? []) {
-			if (typeof t?.name === "string" && t.name && !EXCLUDED_TOOLS.has(t.name) && !activeMap.has(t.name)) {
-				activeMap.set(t.name, t);
-			}
-		}
 		const deferredRaw: PiToolDef[] = [];
 		const seenDeferred = new Set<string>();
 		if (o.deferredProxyTool) {
@@ -720,15 +720,16 @@ export function createAntigravity(o: AntigravityOptions) {
 		}
 		deferredRaw.sort((a, b) => a.name.localeCompare(b.name));
 		const deferredList = deferredRaw.slice(0, MAX_DEFERRED_BRIDGED_TOOLS);
-		if (deferredRaw.length > MAX_DEFERRED_BRIDGED_TOOLS) {
-			const dropped = deferredRaw.slice(MAX_DEFERRED_BRIDGED_TOOLS).map((t) => t.name).join(", ");
-			process.stderr.write(`antigravity: deferred tool bridge cap (${MAX_DEFERRED_BRIDGED_TOOLS}) reached; omitted: ${dropped}\n`);
-		}
+		const droppedDeferred =
+			deferredRaw.length > MAX_DEFERRED_BRIDGED_TOOLS
+				? deferredRaw.slice(MAX_DEFERRED_BRIDGED_TOOLS).map((t) => t.name)
+				: [];
 		const activeList = [...activeMap.values()];
 		return {
 			bridgedTools: [...activeList, ...deferredList],
 			activeNames: new Set(activeList.map((t) => t.name)),
 			deferredNames: new Set(deferredList.map((t) => t.name)),
+			droppedDeferred,
 		};
 	};
 
@@ -1046,11 +1047,16 @@ export function createAntigravity(o: AntigravityOptions) {
 		let st = sessions.get(key);
 		if (!st) sessions.set(key, (st = { produced: [], busy: false, toolCallSeq: 0 }));
 
-		const { bridgedTools, activeNames, deferredNames } = collectBridgedTools(context);
+		const { bridgedTools, activeNames, deferredNames, droppedDeferred } = collectBridgedTools(context);
 		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools);
 		const piSystemSections = extractPiSystemPromptSections(context) ?? "";
 		st.activeTools = activeNames;
 		st.deferredTools = deferredNames;
+		let warnDeferredCap: string | undefined;
+		if (droppedDeferred.length > 0 && !st.deferredCapWarned) {
+			st.deferredCapWarned = true;
+			warnDeferredCap = `⚠ Antigravity deferred tool bridge cap (${MAX_DEFERRED_BRIDGED_TOOLS}) reached; omitted: ${droppedDeferred.join(", ")}`;
+		}
 
 		// If a prior turn is parked waiting for pi to execute bridged MCP tool(s):
 		if (st.activeTurn && !st.activeTurn.answer) {
@@ -1244,10 +1250,13 @@ export function createAntigravity(o: AntigravityOptions) {
 					);
 				} else {
 					const changed = st.bridge.setTools(bridgedTools);
-					if ((changed || st.bridge.isStale()) && st.agy?.conn.alive && st.bridgeMounted) {
+					if (changed) st.staleToolsWarned = false;
+					if ((changed || (st.bridge.isStale() && !st.staleToolsWarned)) && st.agy?.conn.alive && st.bridgeMounted) {
 						// Wait briefly at a turn boundary so agy's McpManager.handleToolListChanged finishes
-						// tools/list before session/prompt arrives.
-						await st.bridge.waitForRefresh(o.listChangedWaitMs ?? 300);
+						// tools/list before session/prompt arrives. Abortable via signal; skips re-waiting
+						// once this agy has already been warned as non-refreshing until tools change again.
+						await st.bridge.waitForRefresh(o.listChangedWaitMs ?? 1500, signal);
+						if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
 						if (st.bridge.isStale()) {
 							// Fallback: if this agy did not re-list tools on list_changed, re-mount via
 							// session/resume ONLY when resume is advertised and owned by this session.
@@ -1289,17 +1298,23 @@ export function createAntigravity(o: AntigravityOptions) {
 			}
 			if (activeTurn.answer) activeTurn.answer.msg.responseId = agy.sessionId;
 			if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
-			// pi's auto-retry sends a failed turn's message again; agy may have it already
-			let firstBlocks = piSystemPrompt && !agy.systemPromptApplied && (plan.mode === "new" || gotLost) ? [{ type: "text", text: piSystemPrompt }, ...plan.blocks] : plan.blocks;
-			if (plan.mode === "new" || gotLost) {
-				st.lastSystemSections = piSystemSections;
-			} else if (st.lastSystemSections === undefined) {
-				st.lastSystemSections = piSystemSections;
+			// pi's auto-retry sends a failed turn's message again; agy may have it already.
+			// Compute sentKey from baseBlocks BEFORE prepending any dynamic section-delta note so
+			// retry detection stays stable if this turn fails and retries; advance st.lastSystemSections
+			// only once agy accepts the prompt (not before an abort or pre-dispatch failure).
+			const baseBlocks = piSystemPrompt && !agy.systemPromptApplied && (plan.mode === "new" || gotLost) ? [{ type: "text", text: piSystemPrompt }, ...plan.blocks] : plan.blocks;
+			let firstBlocks = baseBlocks;
+			let pendingSystemSections: string | undefined;
+			let shouldRecordSections = false;
+			if (plan.mode === "new" || gotLost || st.lastSystemSections === undefined) {
+				pendingSystemSections = piSystemSections;
+				shouldRecordSections = true;
 			} else if (piSystemSections && piSystemSections !== st.lastSystemSections) {
-				firstBlocks = [{ type: "text", text: `[Deckhand pi session instructions updated]\n${piSystemSections}` }, ...firstBlocks];
-				st.lastSystemSections = piSystemSections;
+				firstBlocks = [{ type: "text", text: `[Deckhand pi session instructions updated]\n${piSystemSections}` }, ...baseBlocks];
+				pendingSystemSections = piSystemSections;
+				shouldRecordSections = true;
 			}
-			sentKey = JSON.stringify(firstBlocks);
+			sentKey = JSON.stringify(baseBlocks);
 			const retried = plan.mode !== "new" && st.failedSent === sentKey;
 			let payload: any = { sessionId: agy.sessionId, prompt: retried ? [{ type: "text", text: RETRY_NOTE }, ...firstBlocks] : firstBlocks };
 			const replaced = await options.onPayload?.(payload, model);
@@ -1307,6 +1322,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			// aborted before the prompt went out: nothing reached agy, so there is no turn to cancel
 			if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
 			activeTurn.answer?.start();
+			if (warnDeferredCap) activeTurn.answer?.note(warnDeferredCap);
 			if (warnStaleTools) {
 				activeTurn.answer?.note("⚠ Antigravity did not refresh deckhand-pi tools after tools/list_changed and does not advertise session/resume; newly activated pi tools may require starting a new session");
 			}
@@ -1453,6 +1469,10 @@ export function createAntigravity(o: AntigravityOptions) {
 				if (activeTurn.aborted) {
 					if (response === GONE) drop(st); // agy did not end the turn: its process goes
 					return finishCurrent("aborted", "Request was aborted", false);
+				}
+				if (!follow && shouldRecordSections) {
+					st.lastSystemSections = pendingSystemSections;
+					shouldRecordSections = false;
 				}
 				for (const k of Object.keys(usage) as (keyof typeof usage)[]) if (typeof response?.usage?.[k] === "number") usage[k] += response.usage[k];
 				endedTurn = response?.stopReason === "end_turn";

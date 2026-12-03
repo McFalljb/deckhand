@@ -41,11 +41,14 @@ export function peerCloseCommand(p: R): R {
 	return { type: "pi_tab_close", tab_id: requireTabId(p?.tabId) };
 }
 
-/** Extracts the slash command name from `/name args...`, or undefined if not a slash command. */
+/**
+ * Extracts the slash command name from `/name args...`, matching pi's own
+ * `_tryExecuteExtensionCommand` parsing (no leading whitespace trim, split on ASCII space only).
+ */
 export function slashCommandName(text: string): string | undefined {
-	const trimmed = text.trim();
-	if (!trimmed.startsWith("/")) return undefined;
-	const first = trimmed.slice(1).split(/\s+/, 1)[0] ?? "";
+	if (!text.startsWith("/")) return undefined;
+	const spaceIndex = text.indexOf(" ");
+	const first = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
 	return first || undefined;
 }
 

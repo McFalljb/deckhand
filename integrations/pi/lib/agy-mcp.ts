@@ -71,8 +71,8 @@ export interface PiToolBridge {
 	setTools(tools: PiToolDef[]): boolean;
 	/** Whether the tool list changed since the latest authenticated `tools/list` served to a client. */
 	isStale(): boolean;
-	/** Waits up to `timeoutMs` for an authenticated client to fetch `tools/list` at the latest tool version. */
-	waitForRefresh(timeoutMs?: number): Promise<boolean>;
+	/** Waits up to `timeoutMs` (or until `signal` aborts) for an authenticated client to fetch `tools/list` at the latest tool version. */
+	waitForRefresh(timeoutMs?: number, signal?: AbortSignal): Promise<boolean>;
 	/** Whether `name` is currently exposed by this bridge. */
 	hasTool(name: string): boolean;
 	/** Closes the TCP server and removes the temporary 0600 config file and 0700 folder. */
@@ -533,21 +533,26 @@ export async function createPiToolBridge(
 		isStale() {
 			return authed.size > 0 && listedVersion < toolsVersion;
 		},
-		waitForRefresh(timeoutMs = 300) {
+		waitForRefresh(timeoutMs = 1500, signal?: AbortSignal) {
 			const target = toolsVersion;
-			if (listedVersion >= target || authed.size === 0 || timeoutMs <= 0) {
+			if (listedVersion >= target || authed.size === 0 || timeoutMs <= 0 || signal?.aborted) {
 				return Promise.resolve(listedVersion >= target);
 			}
 			return new Promise<boolean>((resolve) => {
+				const finish = (ok: boolean) => {
+					clearTimeout(w.timer);
+					listWaiters.delete(w);
+					signal?.removeEventListener("abort", onAbort);
+					resolve(ok);
+				};
+				const onAbort = () => finish(listedVersion >= target);
 				const w = {
 					target,
-					resolve,
-					timer: setTimeout(() => {
-						listWaiters.delete(w);
-						resolve(listedVersion >= target);
-					}, timeoutMs),
+					resolve: finish,
+					timer: setTimeout(() => finish(listedVersion >= target), timeoutMs),
 				};
 				w.timer.unref?.();
+				signal?.addEventListener("abort", onAbort, { once: true });
 				listWaiters.add(w);
 			});
 		},

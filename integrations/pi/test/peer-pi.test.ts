@@ -40,11 +40,14 @@ test("peer-pi helpers: command builders, result formatting, slash validation, an
 	assert.equal(slashCommandName("/autoresearch go"), "autoresearch");
 	assert.equal(slashCommandName("/skill:perf-swarm"), "skill:perf-swarm");
 	assert.equal(slashCommandName("plain prompt"), undefined);
+	assert.equal(slashCommandName(" /autoresearch go"), undefined); // leading space is NOT a pi slash command
+	assert.equal(slashCommandName("/autoresearch\ngo"), "autoresearch\ngo"); // newline does not split like space
 
 	const cmds = [{ name: "autoresearch" }, { name: "skill:perf-swarm" }];
 	assert.equal(unknownSlashError("/autoresearch go", cmds), undefined);
 	assert.equal(unknownSlashError("/skill:perf-swarm", cmds), undefined);
 	assert.equal(unknownSlashError("hello", cmds), undefined);
+	assert.match(unknownSlashError("/autoresearch\ngo", cmds) ?? "", /unknown slash command/);
 	assert.match(unknownSlashError("/model opus", cmds) ?? "", /unknown slash command \/model/);
 	assert.match(unknownSlashError("/compact", cmds) ?? "", /unknown slash command \/compact/);
 

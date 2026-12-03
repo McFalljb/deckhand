@@ -255,6 +255,7 @@ socket_stop :: proc(pump: proc() = nil) {
 	clear(&srv.bridge_calls)
 	clear(&srv.origins)
 	clear(&srv.claude_pids)
+	clear(&srv.peer_tab_ids)
 	tokens_reset() // tokens.json stays as it was last written: the holder's processes keep their tokens
 	sync.unlock(&srv.mu)
 	if pump != nil {
@@ -509,7 +510,6 @@ socket_forget_tab :: proc(tab_id: u64) {
 		sync.unlock(&c.mu)
 	}
 	delete_key(&srv.claude_pids, tab_id)
-	delete_key(&srv.peer_tab_ids, tab_id)
 	tokens_forget_tab(tab_id)
 }
 

@@ -162,14 +162,15 @@ export default function antigravity(pi: ExtensionAPI) {
 		return Number.isSafeInteger(reserve) && reserve >= 0 ? window - reserve : undefined;
 	};
 
-	const readExtraPiTools = (): { active: PiToolDef[]; deferred: PiToolDef[] } => {
+	let proxyOn = false;
+	const readExtraPiTools = (): { deferred: PiToolDef[] } => {
 		const getAll = (pi as any).getAllTools;
-		if (typeof getAll !== "function") return { active: [], deferred: [] };
+		if (!proxyOn || typeof getAll !== "function") return { deferred: [] };
 		let all: any[] = [];
 		try {
 			all = getAll.call(pi) ?? [];
 		} catch {
-			return { active: [], deferred: [] };
+			return { deferred: [] };
 		}
 		const getActive = (pi as any).getActiveTools;
 		let activeSet = new Set<string>();
@@ -178,20 +179,23 @@ export default function antigravity(pi: ExtensionAPI) {
 				activeSet = new Set<string>(getActive.call(pi) ?? []);
 			} catch {}
 		}
-		const active: PiToolDef[] = [];
+		// Only bridge deferred tools when OUR hidden proxy tool is registered and currently active
+		// (respects --tools allowlists, setActiveTools overrides, and name collisions).
+		// Active visible tools come strictly from extractPiTools(context), which respects prepareLoadout
+		// hiddenDeclarations (such as codemode.mode: "only").
+		if (!activeSet.has(DEFERRED_PROXY_TOOL)) return { deferred: [] };
 		const deferred: PiToolDef[] = [];
 		for (const t of all) {
 			const name = typeof t?.name === "string" ? t.name : "";
-			if (!name || EXCLUDED_TOOLS.has(name)) continue;
-			const def: PiToolDef = {
+			if (!name || EXCLUDED_TOOLS.has(name) || activeSet.has(name)) continue;
+			if (t.exposure !== "deferred") continue;
+			deferred.push({
 				name,
 				...(typeof t.description === "string" ? { description: t.description } : {}),
 				...(t.parameters && typeof t.parameters === "object" ? { parameters: t.parameters } : {}),
-			};
-			if (activeSet.has(name)) active.push(def);
-			else if (t.exposure === "deferred") deferred.push(def);
+			});
 		}
-		return { active, deferred };
+		return { deferred };
 	};
 
 	const register = (a: Account) => {
@@ -421,7 +425,6 @@ export default function antigravity(pi: ExtensionAPI) {
 	 * - `EXCLUDED_TOOLS` hides it from `deckhand-pi` MCP (agy calls the deferred tools by their real names).
 	 * - `execute()` refuses unless the session's active model is an Antigravity provider.
 	 */
-	let proxyOn = false;
 	const offerDeferredProxy = () => {
 		if (proxyOn || !agyPath || typeof (pi as any).getAllTools !== "function" || loadedTools(pi as any, [DEFERRED_PROXY_TOOL]).size) return;
 		proxyOn = true;

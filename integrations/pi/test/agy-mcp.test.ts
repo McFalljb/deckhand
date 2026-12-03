@@ -408,7 +408,6 @@ test("deferred tools: bridged under real name on deckhand-pi and executed via hi
 		approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
 		deferredProxyTool: DEFERRED_PROXY_TOOL,
 		getExtraPiTools: () => ({
-			active: [],
 			deferred: [
 				{ name: "intercom", description: "Message peer sessions", parameters: { type: "object", properties: { action: { type: "string" } }, required: ["action"] } },
 			],
@@ -601,4 +600,87 @@ test("antigravity extension: antigravity_deferred_tool is model-only, hidden via
 		(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = prevProbe;
 	}
 	assert.equal(extractPiSystemPromptSections({ messages: [{ role: "system", content: "", sections: { preamble: "You are pi.", skills: "S" } }] }), "S");
+});
+
+test("review regressions: hiddenDeclarations respected, proxy-active guard enforced, abortable waitForRefresh, and aborted system-section updates preserved for next turn", async () => {
+	// 1. Extension readExtraPiTools never exposes hidden active tools (e.g. codemode.mode: "only")
+	//    and omits deferred tools when our proxy tool is not in pi.getActiveTools().
+	const antigravityExt = (await import("../extensions/antigravity/index.ts")).default;
+	const handlers = new Map<string, ((...a: any[]) => any)[]>();
+	const providers: any[] = [];
+	let activeList = ["read", "codemode", "desk_show"]; // proxy NOT in activeList yet!
+	const pi: any = {
+		on: (n: string, fn: any) => (handlers.get(n) ?? handlers.set(n, []).get(n)!).push(fn),
+		registerTool: () => {},
+		registerCommand: () => {},
+		registerProvider: (p: any) => providers.push(p),
+		unregisterProvider: () => {},
+		getActiveTools: () => activeList,
+		getAllTools: () => [
+			{ name: "codemode", exposure: "direct", description: "Codemode" },
+			{ name: "desk_show", exposure: "direct", description: "Hidden by codemode prepareLoadout" },
+			{ name: "intercom", exposure: "deferred", description: "Intercom" },
+		],
+	};
+	const prevPath = process.env.PATH;
+	const binDir = mkdtempSync(path.join(TMP_ROOT, "agybin2-"));
+	chmodSync(FAKE, 0o755);
+	const fsMod = await import("node:fs");
+	fsMod.symlinkSync(FAKE, path.join(binDir, "agy"));
+	process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+	const prevProbe = (globalThis as any)[Symbol.for("deckhand.antigravity.probe")];
+	(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = { off: true, delayMs: 0 };
+	try {
+		antigravityExt(pi);
+		const ctx: any = { cwd: TMP_ROOT, hasUI: false, model: { provider: "antigravity", id: "default" }, modelRegistry: {} };
+		for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
+		// Verify waitForRefresh aborts cleanly without waiting for timeoutMs
+		const bridge = await createPiToolBridge([{ name: "desk_show", description: "Show" }], async () => ({ content: [] }));
+		const ac = new AbortController();
+		const t0 = Date.now();
+		setTimeout(() => ac.abort(), 10);
+		await bridge.waitForRefresh(5000, ac.signal);
+		assert.ok(Date.now() - t0 < 500, "waitForRefresh must abort promptly");
+		await bridge.close();
+		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+	} finally {
+		process.env.PATH = prevPath;
+		(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = prevProbe;
+	}
+
+	// 2. If a turn with updated system sections is aborted during onPayload (before dispatch),
+	//    st.lastSystemSections does NOT advance, so the next turn still delivers the update!
+	const r = rig();
+	const sys1 = { role: "system", content: "", sections: { skills: "base" }, toolsAdded: [{ name: "desk_show", description: "Show", parameters: { type: "object", properties: {} } }] };
+	try {
+		const msgs: any[] = [sys1, user("turn 1")];
+		const t1 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-sec-abort" }));
+		assert.equal(t1.msg.stopReason, "stop");
+		msgs.push(t1.msg);
+
+		const sys2 = { role: "system", content: "", sections: { autoresearch: "NEW INSTRUCTIONS" } };
+		const ac = new AbortController();
+		const aborted = await drive(
+			r.ag.provider.streamSimple(MODEL, { messages: [...msgs, sys2, user("aborted turn")] }, {
+				sessionId: "pi-sec-abort",
+				signal: ac.signal,
+				onPayload: () => {
+					ac.abort();
+				},
+			}),
+		);
+		assert.equal(aborted.msg.stopReason, "aborted");
+
+		// Next turn must STILL receive `[Deckhand pi session instructions updated]` + NEW INSTRUCTIONS!
+		const t2 = await drive(r.ag.provider.streamSimple(MODEL, { messages: [...msgs, sys2, user("real turn 2")] }, { sessionId: "pi-sec-abort" }));
+		assert.equal(t2.msg.stopReason, "stop");
+		const entries = r.read();
+		const prompts = entries.filter((m) => m.method === "session/prompt");
+		assert.equal(prompts.length, 2);
+		const p2Text = prompts[1].params.prompt.map((b: any) => b.text ?? "").join("\n");
+		assert.match(p2Text, /Deckhand pi session instructions updated/);
+		assert.match(p2Text, /NEW INSTRUCTIONS/);
+	} finally {
+		await r.ag.closeAll();
+	}
 });

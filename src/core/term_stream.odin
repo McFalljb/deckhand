@@ -217,6 +217,11 @@ term_stream_frame :: proc(f: cw.Frame) {
 	t := s.t
 	switch cw.Kind(f.kind) {
 	case .Data: // the user's input, encoded by the window
+		if peer_pi_is_owned(s.tab_id) {
+			if os_, _, _ := find_tab(s.tab_id); os_ != nil {
+				peer_pi_on_ui_interact(os_, Caller{kind = .UI})
+			}
+		}
 		if t.running && pty_open(&t.pty) do pty_write(&t.pty, f.payload)
 	case .Credit:
 		if len(f.payload) >= 4 {

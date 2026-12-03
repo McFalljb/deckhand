@@ -34,6 +34,7 @@ PEER_PI_MODEL_MAX :: 160
 
 PEER_BOOT_WAIT :: 30 * time.Second
 PEER_START_WAIT :: 15 * time.Second
+PEER_OUTBOX_RETRY :: 500 * time.Millisecond
 
 // High-bit internal request ids for peer initial prompts and outbox wakeup deliveries so
 // Bridge_Done handles them internally without emitting external Finished_Event frames.
@@ -69,6 +70,7 @@ Peer_Tab_Entry :: struct {
 	pending_name:        string, // title awaiting pi.name on first idle
 	pending_prompt:      string, // initial prompt awaiting first idle
 	init_prompt_req:     u64, // internal request_id of in-flight initial prompt
+	inflight_send_req:   u64, // external request_id of in-flight pi_tab_send awaiting Bridge_Done
 	pending_send_req:    u64, // parked external pi_tab_send request_id
 	pending_send_text:   string, // parked pi_tab_send message
 	pending_send_dead:   time.Tick, // deadline for parked pi_tab_send
@@ -82,9 +84,16 @@ Peer_Tab_Entry :: struct {
 }
 
 @(private = "file")
+Peer_Outbox_Item :: struct {
+	body:                string, // JSON body after `"type":` for socket_bridge_send_raw
+	owner_pi_session_id: string, // owner's pi_session_id when queued (dropped on /new or /resume)
+}
+
+@(private = "file")
 Peer_Outbox_Queue :: struct {
-	items:       [dynamic]string, // JSON body after `"type":` for socket_bridge_send_raw
+	items:       [dynamic]Peer_Outbox_Item,
 	inflight_id: u64, // internal request_id of items[0] while awaiting Bridge_Done (0 = none)
+	retry_after: time.Tick, // backoff after failed Bridge_Done (cleared on Pi_Session_Update)
 }
 
 @(private = "file")
@@ -134,7 +143,10 @@ peer_pi_reset :: proc() {
 	delete(peer_tabs)
 	peer_tabs = {}
 	for _, &q in peer_outbox {
-		for item in q.items do delete(item)
+		for item in q.items {
+			delete(item.body)
+			delete(item.owner_pi_session_id)
+		}
 		delete(q.items)
 	}
 	delete(peer_outbox)
@@ -277,7 +289,7 @@ peer_resolve_cwd :: proc(raw_cwd: string, caller: Caller) -> (proj: ^Project, at
 
 // Verifies caller ownership/access for an active peer tab entry.
 // For .Panel callers: requires matching owner_tab AND owner_pi_session_id.
-// For .Control/.Script/.Mod: requires the tab to be a tracked peer tab (never user sessions).
+// For .Control/.Script/.Mod: requires an actively owned peer tab (refuses user-adopted/detached peers).
 // For .UI/.Internal: allowed on any tracked peer tab.
 @(private = "file")
 peer_target_check :: proc(tab_id: u64, caller: Caller) -> (s: ^Open_Session, tab: ^Tab, entry: ^Peer_Tab_Entry, err: string) {
@@ -287,9 +299,14 @@ peer_target_check :: proc(tab_id: u64, caller: Caller) -> (s: ^Open_Session, tab
 	if !tracked {
 		return nil, nil, nil, "not a peer pi tab"
 	}
+	if caller.kind != .UI && caller.kind != .Internal {
+		if e.owner_tab == 0 {
+			return nil, nil, nil, "this peer pi tab was adopted by the user or detached"
+		}
+	}
 	if caller.kind == .Panel {
 		if caller.claude do return nil, nil, nil, "Claude tabs cannot drive peer pi tabs"
-		if e.owner_tab == 0 || e.owner_tab != caller.tab_id {
+		if e.owner_tab != caller.tab_id {
 			return nil, nil, nil, "this peer pi tab is not owned by your tab (it may have been adopted by the user)"
 		}
 		own := caller_session(caller)
@@ -305,11 +322,12 @@ peer_target_check :: proc(tab_id: u64, caller: Caller) -> (s: ^Open_Session, tab
 // ---- Outbox-backed peer_event delivery (survives owner reconnect / hot reload) ----
 
 @(private = "file")
-peer_event_enqueue :: proc(owner_tab: u64, body: string) {
+peer_event_enqueue :: proc(owner_tab: u64, owner_pi_session_id: string, body: string) {
 	if owner_tab == 0 || body == "" do return
-	// Verify owner tab still exists.
-	_, ot := pi_tab(owner_tab)
-	if ot == nil do return
+	// Verify owner tab still exists and still runs the same conversation.
+	os_, ot := pi_tab(owner_tab)
+	if os_ == nil || ot == nil do return
+	if owner_pi_session_id != "" && os_.pi_session_id != "" && os_.pi_session_id != owner_pi_session_id do return
 
 	q := &peer_outbox[owner_tab]
 	if q == nil {
@@ -320,20 +338,47 @@ peer_event_enqueue :: proc(owner_tab: u64, body: string) {
 	for len(q.items) >= PEER_PI_OUTBOX_MAX {
 		drop_idx := q.inflight_id != 0 && len(q.items) > 1 ? 1 : 0
 		if drop_idx == 0 do q.inflight_id = 0
-		delete(q.items[drop_idx])
+		delete(q.items[drop_idx].body)
+		delete(q.items[drop_idx].owner_pi_session_id)
 		ordered_remove(&q.items, drop_idx)
 	}
-	append(&q.items, strings.clone(body))
+	append(&q.items, Peer_Outbox_Item{
+		body                = strings.clone(body),
+		owner_pi_session_id = owner_pi_session_id != "" ? strings.clone(owner_pi_session_id) : "",
+	})
 	peer_outbox_flush(owner_tab)
 }
 
 @(private = "file")
-peer_outbox_flush :: proc(owner_tab: u64) {
+peer_outbox_flush :: proc(owner_tab: u64, now := time.Tick{}, force := false) {
 	if owner_tab == 0 do return
 	q, ok := &peer_outbox[owner_tab]
-	if !ok || len(q.items) == 0 || q.inflight_id != 0 do return
+	if !ok || len(q.items) == 0 do return
+	os_, ot := pi_tab(owner_tab)
+	if os_ == nil || ot == nil do return
+	// Drop any stale items from an earlier conversation (/new or /resume).
+	for len(q.items) > 0 {
+		it := q.items[0]
+		if it.owner_pi_session_id != "" && os_.pi_session_id != "" && it.owner_pi_session_id != os_.pi_session_id {
+			q.inflight_id = 0
+			delete(it.body)
+			delete(it.owner_pi_session_id)
+			ordered_remove(&q.items, 0)
+			continue
+		}
+		break
+	}
+	if len(q.items) == 0 || q.inflight_id != 0 do return
+	if force {
+		q.retry_after = {}
+	} else if q.retry_after != {} {
+		n := now
+		if n == {} do n = time.tick_now()
+		if time.tick_diff(q.retry_after, n) < 0 do return
+		q.retry_after = {}
+	}
 	req_id := peer_next_internal_req()
-	if peer_bridge_send(owner_tab, req_id, q.items[0]) {
+	if peer_bridge_send(owner_tab, req_id, q.items[0].body) {
 		q.inflight_id = req_id
 	}
 }
@@ -341,6 +386,7 @@ peer_outbox_flush :: proc(owner_tab: u64) {
 @(private = "file")
 peer_emit_event :: proc(
 	owner_tab: u64,
+	owner_pi_session_id: string,
 	tab_id: u64,
 	session_id: u64,
 	title: string,
@@ -380,7 +426,7 @@ peer_emit_event :: proc(
 		}
 		strings.write_byte(&b, ']')
 	}
-	peer_event_enqueue(owner_tab, strings.to_string(b))
+	peer_event_enqueue(owner_tab, owner_pi_session_id, strings.to_string(b))
 }
 
 @(private = "file")
@@ -610,9 +656,9 @@ peer_pi_send_apply :: proc(c: Pi_Tab_Send, caller: Caller, request_id: u64) -> (
 	if tab.waiting do return fail("the peer tab is waiting on a user dialog"), false
 	if entry.pending_send_req != 0 do return fail("a message is already queued for this peer tab"), false
 
-	is_slash := strings.has_prefix(msg, "/")
+	is_slash := strings.has_prefix(c.message, "/")
 	booting := !peer_bridge_connected(tab.id) || tab.agent == .Unknown
-	starting_or_queued := entry.pending_prompt != "" || entry.init_prompt_req != 0 || entry.awaiting_start
+	starting_or_queued := entry.pending_prompt != "" || entry.init_prompt_req != 0 || entry.awaiting_start || entry.inflight_send_req != 0
 	working := tab.agent == .Working || peer_has_subagent_blocker(tab.blockers[:])
 
 	// Slash commands run immediately in pi and ignore deliverAs: refuse them while peer is busy.
@@ -641,7 +687,8 @@ peer_pi_send_apply :: proc(c: Pi_Tab_Send, caller: Caller, request_id: u64) -> (
 		return {ok = true, pending = true}, cleared
 	}
 
-	// Only set awaiting_start when peer was idle; when already working, mark followup_queued
+	entry.inflight_send_req = request_id
+	// Only set awaiting_start when peer was idle/error; when already working, mark followup_queued
 	// so we don't fire a duplicate idle/ran:false wakeup.
 	if tab.agent == .Working {
 		entry.followup_queued = true
@@ -671,6 +718,11 @@ peer_pi_close_apply :: proc(c: Pi_Tab_Close, caller: Caller) -> (Result, bool) {
 // Called from Pi_Status_Update AFTER tab.agent, tab.waiting, tab.question, tab.blockers are updated.
 peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State, prev_waiting: bool) {
 	if ps == nil || tab == nil do return
+	// If this tab is an owner with pending outbox events (e.g. after a reload race where
+	// Pi_Session_Update arrived before the old bridge socket closed), flush on status report too.
+	if _, has_q := peer_outbox[tab.id]; has_q {
+		peer_outbox_flush(tab.id)
+	}
 	entry, ok := &peer_tabs[tab.id]
 	if !ok do return
 
@@ -678,9 +730,9 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 		entry.ever_connected = true
 	}
 
-	// 1. First ready .Idle (or idle with queued work): send pending_name first, then at most one prompt.
-	if tab.agent == .Idle && !tab.waiting && peer_bridge_connected(tab.id) {
-		if entry.pending_name != "" {
+	// 1. First ready .Idle (or idle/error with queued work): send pending_name first, then at most one prompt.
+	if (tab.agent == .Idle || tab.agent == .Error) && !tab.waiting && peer_bridge_connected(tab.id) {
+		if tab.agent == .Idle && entry.pending_name != "" {
 			nb := strings.builder_make(context.temp_allocator)
 			strings.write_string(&nb, `"pi.name","name":`)
 			json_quote(&nb, entry.pending_name)
@@ -689,7 +741,7 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 				entry.pending_name = ""
 			}
 		}
-		if entry.pending_prompt != "" && entry.init_prompt_req == 0 && !entry.awaiting_start {
+		if entry.pending_prompt != "" && entry.init_prompt_req == 0 && entry.inflight_send_req == 0 && !entry.awaiting_start {
 			req_id := peer_next_internal_req()
 			if peer_bridge_send(tab.id, req_id, peer_prompt_wire_body(entry.pending_prompt)) {
 				delete(entry.pending_prompt)
@@ -700,13 +752,14 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 				return // do NOT run idle wakeup check in the same update!
 			}
 		}
-		if entry.pending_send_req != 0 && entry.pending_prompt == "" && entry.init_prompt_req == 0 && !entry.awaiting_start {
+		if entry.pending_send_req != 0 && entry.pending_prompt == "" && entry.init_prompt_req == 0 && entry.inflight_send_req == 0 && !entry.awaiting_start {
 			req_id := entry.pending_send_req
 			text := entry.pending_send_text
 			if peer_bridge_send(tab.id, req_id, peer_prompt_wire_body(text)) {
 				entry.pending_send_req = 0
 				delete(entry.pending_send_text)
 				entry.pending_send_text = ""
+				entry.inflight_send_req = req_id
 				entry.awaiting_start = true
 				entry.awaiting_deadline = time.tick_add(time.tick_now(), PEER_START_WAIT)
 				return // do NOT run idle wakeup check in the same update!
@@ -718,41 +771,42 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 	if tab.agent == .Working {
 		entry.awaiting_start = false
 		entry.was_busy = true
-		if entry.pending_send_req != 0 && !strings.has_prefix(strings.trim_space(entry.pending_send_text), "/") && peer_bridge_connected(tab.id) {
+		if entry.pending_send_req != 0 && entry.inflight_send_req == 0 && !strings.has_prefix(entry.pending_send_text, "/") && peer_bridge_connected(tab.id) {
 			req_id := entry.pending_send_req
 			text := entry.pending_send_text
 			if peer_bridge_send(tab.id, req_id, peer_prompt_wire_body(text)) {
 				entry.pending_send_req = 0
 				delete(entry.pending_send_text)
 				entry.pending_send_text = ""
+				entry.inflight_send_req = req_id
 				entry.followup_queued = true
 			}
 		}
 		if !prev_waiting && tab.waiting {
-			peer_emit_event(entry.owner_tab, tab.id, ps.id, entry.title, "working", agent = "working", waiting = true)
+			peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "working", agent = "working", waiting = true)
 		}
 		return
 	}
 
 	// 3. Peer opened a user dialog while idle/unknown.
 	if !prev_waiting && tab.waiting {
-		peer_emit_event(entry.owner_tab, tab.id, ps.id, entry.title, "working", agent = peer_agent_name(tab.agent), waiting = true)
+		peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "working", agent = peer_agent_name(tab.agent), waiting = true)
 		return
 	}
 
-	// 4. Peer transitioned from busy -> idle (requiring !awaiting_start and no active subagent blockers).
-	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && tab.agent == .Idle && !tab.waiting && !peer_has_subagent_blocker(tab.blockers[:]) {
+	// 4. Peer transitioned from busy -> idle (requiring !awaiting_start, no in-flight send, and no active subagent blockers).
+	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Idle && !tab.waiting && !peer_has_subagent_blocker(tab.blockers[:]) {
 		entry.was_busy = false
 		entry.followup_queued = false
-		peer_emit_event(entry.owner_tab, tab.id, ps.id, entry.title, "idle", agent = "idle", question = tab.question, blockers = tab.blockers[:])
+		peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = "idle", question = tab.question, blockers = tab.blockers[:])
 		return
 	}
 
 	// 5. Peer transitioned from busy -> error.
-	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && tab.agent == .Error {
+	if (entry.was_busy || entry.followup_queued) && !entry.awaiting_start && entry.inflight_send_req == 0 && tab.agent == .Error {
 		entry.was_busy = false
 		entry.followup_queued = false
-		peer_emit_event(entry.owner_tab, tab.id, ps.id, entry.title, "idle", agent = "error", question = tab.question, blockers = tab.blockers[:])
+		peer_emit_event(entry.owner_tab, entry.owner_pi_session_id, tab.id, ps.id, entry.title, "idle", agent = "error", question = tab.question, blockers = tab.blockers[:])
 		return
 	}
 
@@ -762,19 +816,48 @@ peer_pi_on_status :: proc(ps: ^Open_Session, tab: ^Tab, prev_agent: Agent_State,
 // Called from Bridge_Done. Returns true if c.request_id was an internal peer request
 // (initial prompt or outbox peer_event), so Bridge_Done suppresses Finished_Event.
 peer_pi_on_bridge_done :: proc(c: Bridge_Done) -> bool {
-	if (c.request_id & PEER_INTERNAL_REQ_BASE) == 0 do return false
+	if (c.request_id & PEER_INTERNAL_REQ_BASE) == 0 {
+		// External pi_tab_send completion: update peer wakeup state, then let Bridge_Done emit Finished_Event.
+		for tab_id, &e in peer_tabs {
+			if e.inflight_send_req != c.request_id do continue
+			e.inflight_send_req = 0
+			if !c.ok {
+				// Prompt was refused by the peer bridge (e.g. unknown slash command or open dialog):
+				// clear awaiting_start / followup_queued so we never deadlock or send a spurious ran:false wakeup.
+				e.awaiting_start = false
+				e.followup_queued = false
+			} else if e.followup_queued {
+				// If the peer's previous run already finished while this follow-up was in flight,
+				// pi starts a new run for the follow-up: switch to awaiting_start instead of firing
+				// an early idle wakeup from the old run.
+				_, tab := pi_tab(tab_id)
+				if tab != nil && (tab.agent == .Idle || tab.agent == .Error) {
+					e.followup_queued = false
+					e.was_busy = false
+					e.awaiting_start = true
+					e.awaiting_deadline = time.tick_add(time.tick_now(), PEER_START_WAIT)
+				}
+			}
+			break
+		}
+		return false
+	}
 
 	// 1. Check outbox deliveries for every owner.
 	for owner_tab, &q in peer_outbox {
 		if q.inflight_id != c.request_id do continue
 		q.inflight_id = 0
 		if c.ok && len(q.items) > 0 {
-			delete(q.items[0])
+			delete(q.items[0].body)
+			delete(q.items[0].owner_pi_session_id)
 			ordered_remove(&q.items, 0)
+			q.retry_after = {}
 			peer_outbox_flush(owner_tab)
+		} else if !c.ok && len(q.items) > 0 {
+			// Delivery failed (e.g. old bridge closed during pi_reload_all): keep items[0] at head
+			// and back off briefly so peer_pi_tick / Pi_Status_Update / Pi_Session_Update re-flushes.
+			q.retry_after = time.tick_add(time.tick_now(), PEER_OUTBOX_RETRY)
 		}
-		// On !c.ok (e.g. old bridge closed during pi_reload_all), keep items[0] at head;
-		// owner's next Pi_Session_Update will call peer_outbox_flush(owner_tab).
 		return true
 	}
 
@@ -785,7 +868,7 @@ peer_pi_on_bridge_done :: proc(c: Bridge_Done) -> bool {
 		if !c.ok {
 			e.awaiting_start = false
 			reason := c.error != "" ? fmt.tprintf("prompt refused: %s", c.error) : "prompt refused"
-			peer_emit_event(e.owner_tab, tab_id, e.session_id, e.title, "idle", err_msg = reason)
+			peer_emit_event(e.owner_tab, e.owner_pi_session_id, tab_id, e.session_id, e.title, "idle", err_msg = reason)
 		}
 		return true
 	}
@@ -805,7 +888,7 @@ peer_pi_on_cancel :: proc(request_id: u64) -> bool {
 	return false
 }
 
-// Called from Pi_Session_Update: flushes owner outbox and detaches peers if owner switched conversations.
+// Called from Pi_Session_Update: drops stale-conversation outbox items, detaches old peers, and flushes outbox.
 peer_pi_on_owner_session_update :: proc(s: ^Open_Session, tab: ^Tab) {
 	if s == nil || tab == nil do return
 	// If owner switched to a different pi session (/new or /resume), detach old peers.
@@ -816,7 +899,19 @@ peer_pi_on_owner_session_update :: proc(s: ^Open_Session, tab: ^Tab) {
 			e.owner_pi_session_id = ""
 		}
 	}
-	peer_outbox_flush(tab.id)
+	// Drop any queued/in-flight outbox wakeups belonging to an earlier conversation in this owner tab.
+	if q, ok := &peer_outbox[tab.id]; ok {
+		for i := len(q.items) - 1; i >= 0; i -= 1 {
+			it := q.items[i]
+			if it.owner_pi_session_id != "" && s.pi_session_id != "" && it.owner_pi_session_id != s.pi_session_id {
+				if i == 0 do q.inflight_id = 0
+				delete(it.body)
+				delete(it.owner_pi_session_id)
+				ordered_remove(&q.items, i)
+			}
+		}
+	}
+	peer_outbox_flush(tab.id, force = true)
 }
 
 // Called when local .UI focuses, prompts, or types into a session: adopts an owned peer session.
@@ -828,9 +923,11 @@ peer_pi_on_ui_interact :: proc(s: ^Open_Session, caller: Caller) {
 	if !ok || e.owner_tab == 0 do return
 
 	prev_owner := e.owner_tab
+	prev_owner_pi := strings.clone(e.owner_pi_session_id, context.temp_allocator)
 	e.owner_tab = 0
 	delete(e.owner_pi_session_id)
 	e.owner_pi_session_id = ""
+	socket_set_peer_tab(tab.id, false)
 	if e.pending_send_req != 0 {
 		rid := e.pending_send_req
 		e.pending_send_req = 0
@@ -842,7 +939,7 @@ peer_pi_on_ui_interact :: proc(s: ^Open_Session, caller: Caller) {
 	e.pending_prompt = ""
 	e.awaiting_start = false
 	e.followup_queued = false
-	peer_emit_event(prev_owner, tab.id, s.id, e.title, "adopted")
+	peer_emit_event(prev_owner, prev_owner_pi, tab.id, s.id, e.title, "adopted")
 }
 
 // Called from Tab_Exited when a peer tab exits (owner exits do NOT detach peers so pi_restart keeps them).
@@ -858,6 +955,7 @@ peer_pi_on_tab_exited :: proc(ts: ^Open_Session, tab: ^Tab, exit: Exit_Info) {
 		e.pending_send_text = ""
 		emit_event(Finished_Event{request_id = rid, result = fail("the peer tab exited before the prompt could be delivered")})
 	}
+	e.inflight_send_req = 0
 	e.awaiting_start = false
 	e.was_busy = false
 	e.followup_queued = false
@@ -870,7 +968,7 @@ peer_pi_on_tab_exited :: proc(ts: ^Open_Session, tab: ^Tab, exit: Exit_Info) {
 		} else if exit.known && exit.code != 0 {
 			err_msg = fmt.tprintf("exited with code %d", exit.code)
 		}
-		peer_emit_event(e.owner_tab, tab.id, ts.id, e.title, "stopped", err_msg = err_msg)
+		peer_emit_event(e.owner_tab, e.owner_pi_session_id, tab.id, ts.id, e.title, "stopped", err_msg = err_msg)
 	}
 }
 
@@ -884,6 +982,7 @@ peer_pi_on_session_closed :: proc(s: ^Open_Session, caller: Caller) {
 
 	// Case 1: The closed session IS a peer tab.
 	if e, ok := &peer_tabs[tab.id]; ok {
+		socket_set_peer_tab(tab.id, false)
 		if e.pending_send_req != 0 {
 			rid := e.pending_send_req
 			e.pending_send_req = 0
@@ -894,7 +993,7 @@ peer_pi_on_session_closed :: proc(s: ^Open_Session, caller: Caller) {
 		if !e.closing_by_owner {
 			peer_record_tombstone(tab.id, e^)
 			if e.owner_tab != 0 {
-				peer_emit_event(e.owner_tab, tab.id, s.id, e.title, "stopped", err_msg = "closed")
+				peer_emit_event(e.owner_tab, e.owner_pi_session_id, tab.id, s.id, e.title, "stopped", err_msg = "closed")
 			}
 		}
 		peer_entry_free(e)
@@ -903,15 +1002,19 @@ peer_pi_on_session_closed :: proc(s: ^Open_Session, caller: Caller) {
 
 	// Case 2: The closed session is an OWNER tab — detach its peers (they stay alive for the user)
 	// and free its outbox/counters.
-	for _, &pe in peer_tabs {
+	for peer_tid, &pe in peer_tabs {
 		if pe.owner_tab == tab.id {
 			pe.owner_tab = 0
 			delete(pe.owner_pi_session_id)
 			pe.owner_pi_session_id = ""
+			socket_set_peer_tab(peer_tid, false)
 		}
 	}
 	if q, ok := &peer_outbox[tab.id]; ok {
-		for item in q.items do delete(item)
+		for item in q.items {
+			delete(item.body)
+			delete(item.owner_pi_session_id)
+		}
 		delete(q.items)
 		delete_key(&peer_outbox, tab.id)
 	}
@@ -925,11 +1028,18 @@ peer_pi_on_session_closed :: proc(s: ^Open_Session, caller: Caller) {
 	}
 }
 
-// Periodic tick called from core_tick_body(): expires parked sends and awaiting_start no-run timeouts.
+// Periodic tick called from core_tick_body(): expires parked sends, awaiting_start no-run timeouts,
+// and retries any outbox wakeups backed off after a transient owner reload failure.
 peer_pi_tick :: proc(now := time.Tick{}) {
-	if len(peer_tabs) == 0 do return
+	if len(peer_tabs) == 0 && len(peer_outbox) == 0 do return
 	n := now
 	if n == {} do n = time.tick_now()
+
+	for owner_tab, &q in peer_outbox {
+		if len(q.items) > 0 && q.inflight_id == 0 {
+			peer_outbox_flush(owner_tab, n)
+		}
+	}
 
 	for tab_id, &e in peer_tabs {
 		// 1. Parked pi_tab_send deadline expired.
@@ -942,12 +1052,12 @@ peer_pi_tick :: proc(now := time.Tick{}) {
 		}
 
 		// 2. awaiting_start expired without peer transitioning to .Working (e.g. a slash command
-		// that only displayed status and started no LLM run).
-		if e.awaiting_start && time.tick_diff(e.awaiting_deadline, n) >= 0 {
+		// that only displayed status and started no LLM run, including when peer was in .Error).
+		if e.awaiting_start && e.inflight_send_req == 0 && time.tick_diff(e.awaiting_deadline, n) >= 0 {
 			s, tab := pi_tab(tab_id)
-			if s != nil && tab != nil && tab.status == .Running && tab.agent == .Idle && !tab.waiting && !peer_has_subagent_blocker(tab.blockers[:]) {
+			if s != nil && tab != nil && tab.status == .Running && (tab.agent == .Idle || tab.agent == .Error) && !tab.waiting && !peer_has_subagent_blocker(tab.blockers[:]) {
 				e.awaiting_start = false
-				peer_emit_event(e.owner_tab, tab_id, s.id, e.title, "idle", agent = "idle", ran_known = true, ran = false, blockers = tab.blockers[:])
+				peer_emit_event(e.owner_tab, e.owner_pi_session_id, tab_id, s.id, e.title, "idle", agent = peer_agent_name(tab.agent), ran_known = true, ran = false, blockers = tab.blockers[:])
 				// If a follow-up send was parked waiting on awaiting_start, flush it now.
 				if e.pending_send_req != 0 && peer_bridge_connected(tab_id) {
 					rid := e.pending_send_req
@@ -956,6 +1066,7 @@ peer_pi_tick :: proc(now := time.Tick{}) {
 						e.pending_send_req = 0
 						delete(e.pending_send_text)
 						e.pending_send_text = ""
+						e.inflight_send_req = rid
 						e.awaiting_start = true
 						e.awaiting_deadline = time.tick_add(n, PEER_START_WAIT)
 					}

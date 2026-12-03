@@ -2081,6 +2081,7 @@ memory_sync_shutdown :: proc() {
 	}
 	delete(waiters)
 	memory_read_session_shutdown()
+	memory_query_shutdown()
 	memory_query_db_close()
 	memory_project_label_cache_reset()
 	scope_canonical_project_cache_reset()
@@ -2927,6 +2928,7 @@ memory_sync_tick :: proc() {
 	}
 
 	memory_read_session_tick()
+	memory_query_tick()
 
 	if kick_periodic {
 		if db_path := memory_db_path(context.temp_allocator); db_path != "" {

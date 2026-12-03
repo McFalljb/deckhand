@@ -480,12 +480,15 @@ Memory_Turn_Window_Result :: struct {
 @(private = "file")
 memory_compact_tool_args :: proc(v: json.Value, alloc: runtime.Allocator) -> string {
 	if v == nil do return ""
+	// Redact parsed, JSON-unescaped string values BEFORE marshaling so escaped quotes/newlines
+	// (e.g. \"Bearer ...\" or PEM \n blocks inside Codex JSON-encoded arguments) never evade regexes.
+	red_v := memory_redact_json_value(v, context.temp_allocator)
 	raw := ""
-	#partial switch x in v {
+	#partial switch x in red_v {
 	case json.String:
 		raw = string(x)
 	case:
-		if data, merr := json.marshal(v, allocator = context.temp_allocator); merr == nil {
+		if data, merr := json.marshal(red_v, allocator = context.temp_allocator); merr == nil {
 			raw = string(data)
 		}
 	}
@@ -1582,6 +1585,16 @@ memory_read_session_wait :: proc() {
 }
 
 // ---- memory_read_session command handler ----
+
+// Fast check for whether a caller can EVER access tool-call content (used to fail fast on
+// role="tool" and skip querying tool_fts on role="").
+@(private = "package")
+memory_caller_may_ever_include_tools :: proc(caller: Caller) -> bool {
+	if caller.kind == .Mod || caller_from_hub(caller) || caller_from_web(caller) do return false
+	if memory_is_local_user(caller) do return true
+	s, is_proj := memory_caller_project_session(caller)
+	return is_proj && s != nil
+}
 
 // Strict privilege gate for include_tools:
 // Refused for .Mod, remote hub, paired web, Control, Script, Home Panel, and cross-project tabs;

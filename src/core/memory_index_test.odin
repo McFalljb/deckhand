@@ -1077,8 +1077,8 @@ memory_index_round2_review_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(r_upem_open.data, "MIIEowIBAAKCAQEAunclosedsecretbody906"), "unclosed PEM body must not leak in open")
 	testing.expect(t, strings.contains(r_upem_open.data, "[REDACTED PRIVATE KEY]"))
 
-	// Verify (7): schema version bumped to 7 (unified session_id, canonical_project, prose turn metadata)
-	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "7")
+	// Verify (7): schema version bumped to 8 (isolated tool_fts alongside curated_fts + transcript_fts)
+	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "8")
 }
 
 @(test)
@@ -2354,18 +2354,19 @@ memory_index_schema_v6_split_fts_retention_cap_and_compaction :: proc(t: ^testin
 			sq.bind_text(st, 1, name)
 			return sq.step(st) == sq.ROW
 		}
-		testing.expect(t, has_tbl(db, "curated_fts"), "v6 must create curated_fts")
-		testing.expect(t, has_tbl(db, "transcript_fts"), "v6 must create transcript_fts")
-		testing.expect(t, !has_tbl(db, "chunks_fts"), "v6 must NOT have legacy chunks_fts")
+		testing.expect(t, has_tbl(db, "curated_fts"), "schema must create curated_fts")
+		testing.expect(t, has_tbl(db, "transcript_fts"), "schema must create transcript_fts")
+		testing.expect(t, has_tbl(db, "tool_fts"), "schema must create tool_fts")
+		testing.expect(t, !has_tbl(db, "chunks_fts"), "schema must NOT have legacy chunks_fts")
 	}
 	v6_fi, v6_err := os.stat(db_path, context.temp_allocator)
-	testing.expect(t, v6_err == nil && v6_fi.size < v5_fi.size / 2, fmt.tprintf("expected v6 DB to shrink from %d, got %d", v5_fi.size, v6_fi.size))
+	testing.expect(t, v6_err == nil && v6_fi.size < v5_fi.size / 2, fmt.tprintf("expected v8 DB to shrink from %d, got %d", v5_fi.size, v6_fi.size))
 
 	// 2. Write:
 	//    (a) curated memory note
 	//    (b) recent transcript
-	//    (c) 91-day-old transcript (must populate session_stats with 0 FTS chunks!)
-	//    (d) 260-turn transcript (must cap at <= 200 FTS chunks, keeping all/recent user turns)
+	//    (c) >retention-day-old transcript (must populate session_stats with 0 FTS chunks!)
+	//    (d) >MEMORY_TRANSCRIPT_MAX_CHUNKS transcript (must cap at <= MEMORY_TRANSCRIPT_MAX_CHUNKS, keeping all/recent user turns)
 	note_path := fmt.tprintf("%s/v6-note.md", mem_dir)
 	testing.expect(t, mem_write(note_path, "# Curated V6\nUse cobalt_curated_token_v6 for fast recall.\n"))
 
@@ -2374,7 +2375,7 @@ memory_index_schema_v6_split_fts_retention_cap_and_compaction :: proc(t: ^testin
 	ry, rmo, rd := time.date(recent_t)
 	recent_iso := fmt.tprintf("%04d-%02d-%02dT12:00:00Z", ry, int(rmo), rd)
 
-	old_t := time.unix(now_s - 91 * 86400, 0)
+	old_t := time.unix(now_s - i64(MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS + 1) * 86400, 0)
 	oy, omo, od := time.date(old_t)
 	old_iso := fmt.tprintf("%04d-%02d-%02dT12:00:00Z", oy, int(omo), od)
 
@@ -2395,11 +2396,11 @@ memory_index_schema_v6_split_fts_retention_cap_and_compaction :: proc(t: ^testin
 		old_iso, repo, old_iso, old_iso,
 	)))
 
-	big_tr := fmt.tprintf("%s/big260.jsonl", pi_sess)
+	big_tr := fmt.tprintf("%s/big_cap.jsonl", pi_sess)
 	{
 		sb := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&sb, `{{"type":"session","id":"big260","timestamp":%q,"cwd":%q}}`+"\n", recent_iso, repo)
-		for i in 1 ..= 130 {
+		fmt.sbprintf(&sb, `{{"type":"session","id":"bigcap","timestamp":%q,"cwd":%q}}`+"\n", recent_iso, repo)
+		for i in 1 ..= MEMORY_TRANSCRIPT_MAX_CHUNKS / 2 + 30 {
 			fmt.sbprintf(&sb, `{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"User turn %d bigcap_user_token_%d"}}}}`+"\n", recent_iso, i, i)
 			fmt.sbprintf(&sb, `{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"text","text":"Assistant reply %d bigcap_asst_token_%d"}}]}}}`+"\n", recent_iso, i, i)
 		}
@@ -2665,7 +2666,7 @@ memory_index_review_round1_regressions :: proc(t: ^testing.T) {
 		defer sq.close(db)
 		st, pe := sq.prepare_any(db, "UPDATE session_stats SET date_ts = ?1 WHERE source_path = ?2")
 		if !testing.expectf(t, pe == "" && st != nil, "prepare age update: %s", pe) do return
-		sq.bind_int64(st, 1, now_s - 91 * 86400)
+		sq.bind_int64(st, 1, now_s - i64(MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS + 1) * 86400)
 		sq.bind_text(st, 2, real_target)
 		sq.step(st)
 		sq.finalize(st)

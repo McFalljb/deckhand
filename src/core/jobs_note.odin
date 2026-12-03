@@ -631,13 +631,25 @@ Redaction :: struct {
 @(private = "file")
 REDACTIONS := [?]Redaction {
 	{`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`, {}, 0, "[REDACTED PRIVATE KEY]"},
+	{"(Authorization\\s*:\\s*(?:Bearer|Basic|Token)\\s+[\"']?)([^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
 	{`\bAKIA[0-9A-Z]{16}\b`, {}, 0, "[REDACTED]"},
 	{`\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}\b`, {}, 0, "[REDACTED]"},
 	{`\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}`, {}, 0, "[REDACTED]"},
+	{`\b(?:sk_live|sk_test|rk_live)_[A-Za-z0-9]+`, {}, 0, "[REDACTED]"},
+	{`\bglpat-[A-Za-z0-9_\-]{20,}`, {}, 0, "[REDACTED]"},
+	{`\bhf_[A-Za-z0-9]{20,}`, {}, 0, "[REDACTED]"},
+	{`\bnpm_[A-Za-z0-9]{20,}`, {}, 0, "[REDACTED]"},
 	{`\bxox[abprs]-[A-Za-z0-9\-]{10,}`, {}, 0, "[REDACTED]"},
 	{`\bAIza[0-9A-Za-z_\-]{35}\b`, {}, 0, "[REDACTED]"},
 	{`\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`, {}, 0, "[REDACTED JWT]"},
-	{`(\b[a-z][a-z0-9+.\-]*://[^:/\s@]+:)([^@\s]+)(@)`, {}, 3, "[REDACTED]"},
+	{`(\bBearer\s+["']?)([A-Za-z0-9._\-+/=]{16,})`, {.Case_Insensitive}, 1, "[REDACTED]"},
+	{`(\b[a-z][a-z0-9+.\-]*://[^:@/\s"']+:)([^@\s"']+)(@)`, {.Case_Insensitive}, 3, "[REDACTED]"},
+	{"(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token|access[-_]?token|refresh[-_]?token)(?:\\s*=\\s*|[ \\t]+)[\"']?)([^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{"(\\b(?:mysql|mariadb|sshpass)\\b[^\\n;|&]*\\s-p[ \\t]*)('[^']*'|\"[^\"]*\"|[^\\s\\-\"'`,;][^\\s\"'`,;]*)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{"(\\bredis-cli\\b[^\\n;|&]*\\s-a[ \\t]+)('[^']*'|\"[^\"]*\"|[^\\s\\-\"'`,;][^\\s\"'`,;]*)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{"(\\bcurl\\b[^\\n;|&]*\\s(?:-u|--user)(?:\\s*=\\s*|[ \\t]+))('[^']*'|\"[^\"]*\"|[^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{"(\\b(?:PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH|DB_PASS(?:WORD)?|STRIPE_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|AWS_SECRET_ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET)\\s*=\\s*)('[^']*'|\"[^\"]*\"|[^\\s\"'`,;]+)", {.Case_Insensitive}, 1, "[REDACTED]"},
+	{"(\\b(?:password|passwd)\\s*=\\s*)('[^']+'|\"[^\"]+\")", {.Case_Insensitive}, 1, "[REDACTED]"},
 	{`((?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|auth)["']?\s*[:=]\s*["']?)([A-Za-z0-9_\-+/=.]{12,})`, {.Case_Insensitive}, 1, "[REDACTED]"},
 }
 
@@ -661,6 +673,15 @@ redactions_init :: proc() {
 			redactions_valid[i] = true
 		}
 	}
+}
+
+@(private = "package")
+redactions_all_valid :: proc() -> bool {
+	sync.once_do(&redactions_once, redactions_init)
+	for ok in redactions_valid {
+		if !ok do return false
+	}
+	return true
 }
 
 // s with secret-shaped strings replaced, as pi-kit's guardrails do for

@@ -1488,17 +1488,24 @@ memory_cli_search_open_rebuild :: proc(t: ^testing.T) {
 	f: Fake
 	f.replies["memory_search"] = `{"ok":true,"data":{"total":1,"fenced":true,"hits":[{"id":"mem_abcd1234","kind":"memory","score":-1.5,"date":"2026-11-28","excerpt":"<<<MEMORY_DATA_START>>>\nhello\n<<<MEMORY_DATA_END>>>","line_or_turn_start":1,"line_or_turn_end":2}]}}`
 	c := test_ctx(&f)
-	testing.expect_value(t, run(&c, {"memory", "search", "fts5", "bm25", "--limit", "5", "--kind", "transcript", "--harness", "pi", "--since", "2026-11-01"}), 0)
+	testing.expect_value(t, run(&c, {"memory", "search", "fts5", "bm25", "--limit", "5", "--kind", "transcript", "--harness", "pi", "--role", "tool", "--since", "2026-11-01"}), 0)
 	testing.expect_value(t, len(f.sent), 1)
 	testing.expect(t, strings.contains(f.sent[0], `"type":"memory_search"`))
 	testing.expect(t, strings.contains(f.sent[0], `"query":"fts5 bm25"`))
 	testing.expect(t, strings.contains(f.sent[0], `"limit":5`))
 	testing.expect(t, strings.contains(f.sent[0], `"kind":"transcript"`))
 	testing.expect(t, strings.contains(f.sent[0], `"harness":"pi"`))
+	testing.expect(t, strings.contains(f.sent[0], `"role":"tool"`))
 	testing.expect(t, strings.contains(f.sent[0], `"since":"2026-11-01"`))
 	out := strings.to_string(c.out)
 	testing.expect(t, strings.contains(out, `"ok":true`))
 	testing.expect(t, strings.contains(out, `"mem_abcd1234"`))
+
+	// Invalid --role returns exit code 2
+	f_bad_role: Fake
+	c_bad_role := test_ctx(&f_bad_role)
+	testing.expect_value(t, run(&c_bad_role, {"memory", "search", "fts5", "--role", "system"}), 2)
+	testing.expect(t, strings.contains(strings.to_string(c_bad_role.out), "--role must be user, assistant, or tool"))
 
 	// 2. memory open
 	f2: Fake

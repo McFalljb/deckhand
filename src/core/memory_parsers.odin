@@ -22,6 +22,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
 import "core:mem/virtual"
+import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -58,6 +59,1077 @@ Memory_Turn :: struct {
 	date: string,
 	role: string, // "user" or "assistant"
 	text: string,
+}
+
+@(private = "file")
+Memory_Tool_Turn :: struct {
+	turn_idx: int,    // prose-anchored turn index (0 if before turn 1)
+	date:     string,
+	body:     string, // redacted, bounded "Tool <name>: ..."
+	is_error: bool,
+}
+
+@(private = "file")
+Pending_Tool_Call :: struct {
+	name:           string,
+	arg_sig:        string, // redacted compact command/target signature (<= 240B)
+	suppressed:     bool,   // true for read/list tools, secret paths, or denied secret shell commands
+	is_high_signal: bool,
+	is_sql:         bool,
+	is_build_test:  bool,
+}
+
+@(private = "file")
+TOOL_ERR_ARG_MAX_BYTES :: 200
+@(private = "file")
+TOOL_ERR_OUT_MAX_BYTES :: 360
+@(private = "file")
+TOOL_SIG_MAX_BYTES :: 240
+@(private = "file")
+TOOL_SUMMARY_MAX_BYTES :: 200
+
+// Checks whether a token/path references a secret/credential file or directory.
+// Pure (reads NO core globals or env vars), safe on the background sync worker.
+@(private = "package")
+memory_tool_path_is_secret :: proc(raw_tok, home, real_home: string) -> bool {
+	check_one :: proc(raw, home, real_home: string) -> bool {
+		t := strings.trim(raw, " \t\r\n\"'`()[],;:")
+		if t == "" do return false
+
+		expanded := t
+		if home != "" && (t == "~" || strings.has_prefix(t, "~/")) {
+			ht := strings.trim_right(home, "/")
+			expanded = len(t) == 1 ? ht : strings.concatenate({ht, t[1:]}, context.temp_allocator)
+		}
+		if memory_is_secret_path_pure(expanded, home, real_home) do return true
+
+		norm, _ := strings.replace_all(expanded, "\\", "/", context.temp_allocator)
+		low := strings.to_lower(norm, context.temp_allocator)
+		if strings.contains(low, "/library/keychains/") do return true
+		if strings.has_suffix(low, "/.docker/config.json") || low == ".docker/config.json" do return true
+		if strings.has_suffix(low, "/.config/gh/hosts.yml") || low == ".config/gh/hosts.yml" do return true
+
+		for seg in strings.split(low, "/", context.temp_allocator) {
+			switch seg {
+			case ".ssh", ".aws", ".gnupg", ".kube":
+				return true
+			}
+		}
+
+		base := strings.to_lower(filepath.base(norm), context.temp_allocator)
+		switch base {
+		case ".env", ".envrc", ".netrc", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials", ".pgpass",
+		     "auth.json", "credentials.json", ".credentials.json", "tokens.json", "secrets.json",
+		     ".claude.json", "oauth_creds.json", "acp_token.json", "google_accounts.json", "mcp-auth.json":
+			return true
+		}
+		if strings.has_prefix(base, ".env.") || strings.has_prefix(base, ".claude.json.") do return true
+		for pre in ([]string{"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}) {
+			if strings.has_prefix(base, pre) do return true
+		}
+		for ext in ([]string{".env", ".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".keychain", ".keychain-db"}) {
+			if strings.has_suffix(base, ext) do return true
+		}
+		return false
+	}
+
+	if check_one(raw_tok, home, real_home) do return true
+	if eq := strings.index_byte(raw_tok, '='); eq >= 0 && eq + 1 < len(raw_tok) {
+		if check_one(raw_tok[eq + 1:], home, real_home) do return true
+	}
+	return false
+}
+
+// Splits a shell command quote-aware into top-level segments (on `;`, `&&`, `||`, `|`, `&`, `\n`)
+// and also extracts inner `$(...)` and backtick subshell commands (even inside double quotes).
+@(private = "file")
+memory_shell_extract_segments :: proc(cmd: string, out: ^[dynamic]string, depth := 0) {
+	if cmd == "" || depth > 4 do return
+	quote: u8 = 0
+	start := 0
+	i := 0
+	push_seg :: proc(out: ^[dynamic]string, s: string) {
+		t := strings.trim_space(s)
+		if t != "" do append(out, t)
+	}
+	for i < len(cmd) {
+		ch := cmd[i]
+		if quote == '\'' {
+			if ch == '\'' do quote = 0
+			i += 1
+			continue
+		}
+		if ch == '\\' && i + 1 < len(cmd) {
+			i += 2
+			continue
+		}
+		// Extract $(...) subshells both unquoted and inside double quotes.
+		if ch == '$' && i + 1 < len(cmd) && cmd[i + 1] == '(' {
+			j := i + 2
+			nest := 1
+			sq_in: u8 = 0
+			for j < len(cmd) && nest > 0 {
+				c2 := cmd[j]
+				if sq_in == '\'' {
+					if c2 == '\'' do sq_in = 0
+					j += 1
+					continue
+				}
+				if c2 == '\\' && j + 1 < len(cmd) { j += 2; continue }
+				if sq_in == '"' {
+					if c2 == '"' do sq_in = 0
+					j += 1
+					continue
+				}
+				if c2 == '\'' || c2 == '"' { sq_in = c2; j += 1; continue }
+				if c2 == '(' do nest += 1
+				else if c2 == ')' do nest -= 1
+				j += 1
+			}
+			end_inner := nest == 0 ? j - 1 : j
+			if end_inner > i + 2 {
+				memory_shell_extract_segments(cmd[i + 2:end_inner], out, depth + 1)
+			}
+			i = j
+			continue
+		}
+		// Extract `...` backtick subshells both unquoted and inside double quotes.
+		if ch == '`' {
+			j := i + 1
+			for j < len(cmd) {
+				if cmd[j] == '\\' && j + 1 < len(cmd) { j += 2; continue }
+				if cmd[j] == '`' do break
+				j += 1
+			}
+			if j > i + 1 {
+				memory_shell_extract_segments(cmd[i + 1:j], out, depth + 1)
+			}
+			i = j < len(cmd) ? j + 1 : j
+			continue
+		}
+		if quote == '"' {
+			if ch == '"' do quote = 0
+			i += 1
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			i += 1
+			continue
+		}
+		if ch == ';' || ch == '\n' {
+			push_seg(out, cmd[start:i])
+			i += 1
+			start = i
+			continue
+		}
+		if ch == '|' {
+			step := (i + 1 < len(cmd) && cmd[i + 1] == '|') ? 2 : 1
+			push_seg(out, cmd[start:i])
+			i += step
+			start = i
+			continue
+		}
+		if ch == '&' {
+			// Skip fd redirections like 2>&1 or >&2
+			if i > 0 && (cmd[i - 1] == '>' || cmd[i - 1] == '<') {
+				i += 1
+				continue
+			}
+			step := (i + 1 < len(cmd) && cmd[i + 1] == '&') ? 2 : 1
+			push_seg(out, cmd[start:i])
+			i += step
+			start = i
+			continue
+		}
+		i += 1
+	}
+	push_seg(out, cmd[start:])
+}
+
+// Quote-aware tokenizer for a single shell segment.
+@(private = "file")
+memory_shell_tokenize :: proc(seg: string) -> [dynamic]string {
+	toks := make([dynamic]string, 0, 8, context.temp_allocator)
+	cur := strings.builder_make(context.temp_allocator)
+	quote: u8 = 0
+	for i := 0; i < len(seg); i += 1 {
+		ch := seg[i]
+		if quote != 0 {
+			if ch == '\\' && quote == '"' && i + 1 < len(seg) {
+				strings.write_byte(&cur, seg[i + 1])
+				i += 1
+				continue
+			}
+			if ch == quote { quote = 0; continue }
+			strings.write_byte(&cur, ch)
+			continue
+		}
+		if ch == '\\' && i + 1 < len(seg) {
+			strings.write_byte(&cur, seg[i + 1])
+			i += 1
+			continue
+		}
+		if ch == '\'' || ch == '"' { quote = ch; continue }
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			if strings.builder_len(cur) > 0 {
+				append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
+				strings.builder_reset(&cur)
+			}
+			continue
+		}
+		strings.write_byte(&cur, ch)
+	}
+	if strings.builder_len(cur) > 0 {
+		append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
+	}
+	return toks
+}
+
+// Skips leading VAR=VAL env assignments and shell wrappers (sudo, command, builtin, nohup, time, exec, xargs, timeout)
+// to locate the effective command token index. Does NOT strip `env` so bare/wrapped `env` is always checked.
+@(private = "file")
+memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
+	i := 0
+	for i < len(toks) {
+		tok := toks[i]
+		if tok == "" { i += 1; continue }
+		// Skip leading VAR=VAL assignments
+		if eq := strings.index_byte(tok, '='); eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "/") && !strings.has_prefix(tok, ".") {
+			i += 1
+			continue
+		}
+		sl := strings.last_index_byte(tok, '/')
+		base := strings.to_lower(sl >= 0 ? tok[sl + 1:] : tok, context.temp_allocator)
+		switch base {
+		case "sudo", "doas":
+			i += 1
+			for i < len(toks) && strings.has_prefix(toks[i], "-") {
+				f := toks[i]
+				i += 1
+				if (f == "-u" || f == "-g" || f == "-C" || f == "-p" || f == "-r" || f == "-t") && i < len(toks) {
+					i += 1
+				}
+			}
+			continue
+		case "nice":
+			i += 1
+			for i < len(toks) && strings.has_prefix(toks[i], "-") {
+				f := toks[i]
+				i += 1
+				if (f == "-n" || f == "--adjustment") && i < len(toks) do i += 1
+			}
+			continue
+		case "stdbuf":
+			i += 1
+			for i < len(toks) && strings.has_prefix(toks[i], "-") {
+				f := toks[i]
+				i += 1
+				if (f == "-i" || f == "-o" || f == "-e" || f == "--input" || f == "--output" || f == "--error") && i < len(toks) do i += 1
+			}
+			continue
+		case "command", "builtin", "nohup", "time", "exec", "xargs":
+			i += 1
+			for i < len(toks) && strings.has_prefix(toks[i], "-") {
+				i += 1
+			}
+			continue
+		case "timeout":
+			i += 1
+			for i < len(toks) && strings.has_prefix(toks[i], "-") {
+				f := toks[i]
+				i += 1
+				if (f == "-k" || f == "-s") && i < len(toks) do i += 1
+			}
+			if i < len(toks) do i += 1 // duration
+			continue
+		}
+		break
+	}
+	return i
+}
+
+// Defensive fail-closed denylist for secret-dumping shell commands across pipes, chains,
+// subshells `$(...)` / `` `...` ``, wrappers (`sudo`, `doas`, `nice`, `stdbuf`, `su`, `ssh`, `command`),
+// inline env dumps (`process.env`, `os.environ`, `ENV[`), and `sh`/`fish -c` scripts.
+@(private = "package")
+memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
+	if cmd == "" do return false
+	if depth > 4 do return true
+	if strings.contains(cmd, "process.env") || strings.contains(cmd, "os.environ") || strings.contains(cmd, "ENV[") {
+		return true
+	}
+	segs := make([dynamic]string, 0, 8, context.temp_allocator)
+	memory_shell_extract_segments(cmd, &segs)
+	for seg in segs {
+		toks := memory_shell_tokenize(seg)
+		if len(toks) == 0 do continue
+		fi := memory_shell_cmd_start_idx(toks[:])
+		if fi >= len(toks) do continue
+		raw_exe := toks[fi]
+		sl := strings.last_index_byte(raw_exe, '/')
+		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+		args := toks[fi + 1:]
+		switch base {
+		case "env", "printenv", "export", "eval":
+			return true
+		case "set":
+			// Only bare `set` (no args) dumps all shell variables; allow `set -euo pipefail` / `set -e`.
+			if len(args) == 0 do return true
+		case "declare", "typeset":
+			// Bare `declare`/`typeset` or `-p`/`-x` (e.g. `declare -px`, `typeset -x`) dumps env vars.
+			if len(args) == 0 do return true
+			for a in args {
+				if a == "-p" || a == "-x" ||
+				   (len(a) >= 2 && a[0] == '-' && a[1] != '-' && (strings.index_byte(a[1:], 'p') >= 0 || strings.index_byte(a[1:], 'x') >= 0)) {
+					return true
+				}
+			}
+		case "security":
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if strings.has_prefix(la, "find-") || la == "dump-keychain" do return true
+			}
+		case "sops":
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "-d" || la == "--decrypt" || la == "decrypt" do return true
+				if len(la) >= 2 && la[0] == '-' && la[1] != '-' && strings.index_byte(la[1:], 'd') >= 0 do return true
+			}
+		case "op":
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "read" || la == "item" || la == "inject" || la == "signin" do return true
+			}
+		case "gh":
+			saw_auth := false
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "auth" do saw_auth = true
+				else if saw_auth && (la == "token" || la == "--show-token" || la == "-t") do return true
+			}
+		case "aws":
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "sts" || la == "secretsmanager" || la == "ssm" do return true
+			}
+		case "kubectl", "oc":
+			saw_get := false
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "get" || la == "describe" {
+					saw_get = true
+				} else if saw_get {
+					if la == "secret" || la == "secrets" ||
+					   strings.has_prefix(la, "secret/") || strings.has_prefix(la, "secrets/") ||
+					   strings.has_prefix(la, "secret.") || strings.has_prefix(la, "secrets.") {
+						return true
+					}
+					if strings.index_byte(la, ',') >= 0 {
+						for part in strings.split(la, ",", context.temp_allocator) {
+							if part == "secret" || part == "secrets" do return true
+						}
+					}
+				}
+			}
+		case "bash", "sh", "zsh", "dash", "fish":
+			for a, ai in args {
+				if (a == "-c" || a == "-lc" || a == "-cl" || a == "--command") && ai + 1 < len(args) {
+					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
+				}
+			}
+		case "su":
+			for a, ai in args {
+				if (a == "-c" || a == "--command") && ai + 1 < len(args) {
+					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
+				}
+			}
+		case "ssh":
+			ai := 0
+			for ai < len(args) && strings.has_prefix(args[ai], "-") {
+				f := args[ai]
+				ai += 1
+				switch f {
+				case "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-B":
+					if ai < len(args) do ai += 1
+				}
+			}
+			if ai < len(args) do ai += 1 // destination host
+			if ai < len(args) {
+				remote := strings.join(args[ai:], " ", context.temp_allocator)
+				if memory_shell_cmd_is_secret_denied(remote, depth + 1) do return true
+			}
+		}
+	}
+	return false
+}
+
+@(private = "file")
+memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string) -> bool {
+	if cmd == "" do return false
+	segs := make([dynamic]string, 0, 8, context.temp_allocator)
+	memory_shell_extract_segments(cmd, &segs)
+	for seg in segs {
+		for tok in memory_shell_tokenize(seg) {
+			if memory_tool_path_is_secret(tok, home, real_home) do return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+memory_shell_cmd_is_pure_reader :: proc(cmd: string) -> bool {
+	segs := make([dynamic]string, 0, 8, context.temp_allocator)
+	memory_shell_extract_segments(cmd, &segs)
+	if len(segs) == 0 do return false
+	first_is_reader := false
+	all_readers := true
+	for seg, idx in segs {
+		toks := memory_shell_tokenize(seg)
+		fi := memory_shell_cmd_start_idx(toks[:])
+		if fi >= len(toks) do continue
+		raw_exe := toks[fi]
+		sl := strings.last_index_byte(raw_exe, '/')
+		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+		is_reader := false
+		switch base {
+		case "cat", "ls", "find", "glob", "head", "tail", "less", "more", "bat", "nl", "tree":
+			is_reader = true
+		}
+		if idx == 0 do first_is_reader = is_reader
+		if !is_reader do all_readers = false
+	}
+	if all_readers do return true
+	if first_is_reader {
+		hi, _, _ := memory_shell_cmd_classify(cmd)
+		if !hi do return true
+	}
+	return false
+}
+
+@(private = "file")
+memory_shell_cmd_classify :: proc(cmd: string) -> (is_high_signal, is_sql, is_build_test: bool) {
+	if cmd == "" do return false, false, false
+	up := strings.to_upper(cmd, context.temp_allocator)
+	for kw in ([]string{"SELECT ", "CREATE TABLE", "ALTER TABLE", "DROP TABLE", "CREATE INDEX", "INSERT INTO", "PRAGMA ", ".SCHEMA"}) {
+		if strings.contains(up, kw) {
+			is_sql = true
+			is_high_signal = true
+			break
+		}
+	}
+
+	segs := make([dynamic]string, 0, 8, context.temp_allocator)
+	memory_shell_extract_segments(cmd, &segs)
+	for seg in segs {
+		toks := memory_shell_tokenize(seg)
+		fi := memory_shell_cmd_start_idx(toks[:])
+		if fi >= len(toks) do continue
+		raw_exe := toks[fi]
+		sl := strings.last_index_byte(raw_exe, '/')
+		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+		arg1 := fi + 1 < len(toks) ? strings.to_lower(toks[fi + 1], context.temp_allocator) : ""
+		arg2 := fi + 2 < len(toks) ? strings.to_lower(toks[fi + 2], context.temp_allocator) : ""
+
+		switch base {
+		case "sqlite3", "psql", "mysql", "mariadb", "duckdb", "clickhouse-client",
+		     "alembic", "prisma", "flyway", "liquibase", "goose", "sqlx", "drizzle-kit":
+			is_sql = true
+			is_high_signal = true
+		case "build.sh", "pytest", "jest", "vitest", "mocha", "rspec",
+		     "make", "cmake", "ninja", "bazel", "gradle", "gradlew", "mvn", "xcodebuild", "just":
+			is_build_test = true
+			is_high_signal = true
+		case "odin":
+			if arg1 == "test" || arg1 == "build" || arg1 == "check" || arg1 == "run" {
+				is_build_test = true
+				is_high_signal = true
+			}
+		case "npm", "pnpm", "yarn", "bun":
+			if arg1 == "run" || arg1 == "test" || arg1 == "build" || arg1 == "check" || arg1 == "lint" || arg1 == "typecheck" {
+				is_build_test = true
+				is_high_signal = true
+			}
+		case "npx":
+			if arg1 == "prisma" || arg1 == "drizzle-kit" || arg1 == "knex" {
+				is_sql = true
+				is_high_signal = true
+			} else if arg1 == "vitest" || arg1 == "jest" || arg1 == "tsc" || arg1 == "eslint" {
+				is_build_test = true
+				is_high_signal = true
+			}
+		case "node":
+			for a in toks[fi + 1:] {
+				if a == "--test" {
+					is_build_test = true
+					is_high_signal = true
+					break
+				}
+			}
+		case "python", "python3":
+			if arg1 == "-m" && (arg2 == "pytest" || arg2 == "unittest") {
+				is_build_test = true
+				is_high_signal = true
+			}
+		case "cargo":
+			if arg1 == "test" || arg1 == "build" || arg1 == "check" || arg1 == "clippy" || arg1 == "run" {
+				is_build_test = true
+				is_high_signal = true
+			}
+		case "go":
+			if arg1 == "test" || arg1 == "build" || arg1 == "vet" || arg1 == "run" {
+				is_build_test = true
+				is_high_signal = true
+			}
+		case "zig":
+			if arg1 == "build" || arg1 == "test" {
+				is_build_test = true
+				is_high_signal = true
+			}
+		case "swift":
+			if arg1 == "test" || arg1 == "build" {
+				is_build_test = true
+				is_high_signal = true
+			}
+		case "mix":
+			if arg1 == "test" || arg1 == "compile" {
+				is_build_test = true
+				is_high_signal = true
+			}
+		case "git":
+			if arg1 != "" {
+				is_high_signal = true
+			}
+		}
+	}
+	return is_high_signal, is_sql, is_build_test
+}
+
+@(private = "file")
+memory_tool_is_skipped_read :: proc(tool_name: string) -> bool {
+	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
+	switch tn {
+	case "read", "read_file", "view_file", "open_file", "cat", "glob", "find", "find_files", "ls", "list_dir",
+	     "bashoutput", "bash_output", "write_stdin":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+memory_tool_is_shell :: proc(tool_name: string) -> bool {
+	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
+	switch tn {
+	case "bash", "shell", "shell_command", "exec_command", "local_shell", "container.exec", "run_command":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+memory_tool_is_edit_write :: proc(tool_name: string) -> bool {
+	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
+	switch tn {
+	case "edit", "edit_file", "write", "write_file", "apply_patch", "str_replace", "str_replace_editor", "multi_edit", "notebookedit":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+memory_tool_json_has_secret_path :: proc(v: json.Value, home, real_home: string, depth := 0) -> bool {
+	if v == nil || depth > 8 do return false
+	#partial switch x in v {
+	case json.String:
+		s := string(x)
+		if memory_tool_path_is_secret(s, home, real_home) do return true
+		// Check whitespace tokens inside path/command strings (bounded to first 4 KiB).
+		scan := len(s) > 4096 ? s[:4096] : s
+		for tok in strings.fields(scan, context.temp_allocator) {
+			if memory_tool_path_is_secret(tok, home, real_home) do return true
+		}
+	case json.Array:
+		for el in x {
+			if memory_tool_json_has_secret_path(el, home, real_home, depth + 1) do return true
+		}
+	case json.Object:
+		for k, val in x {
+			lk := strings.to_lower(k, context.temp_allocator)
+			// Skip huge file body fields when checking paths (file body is never indexed anyway).
+			if lk == "content" || lk == "new_string" || lk == "old_string" || lk == "new_str" || lk == "old_str" || lk == "replacement" || lk == "target" {
+				continue
+			}
+			if memory_tool_json_has_secret_path(val, home, real_home, depth + 1) do return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+memory_tool_extract_shell_cmd :: proc(v: json.Value) -> string {
+	if v == nil do return ""
+	extract_from_obj :: proc(o: json.Object) -> string {
+		for k in ([3]string{"command", "cmd", "CommandLine"}) {
+			val, has := o[k]
+			if !has do continue
+			#partial switch x in val {
+			case json.String:
+				return strings.trim_space(string(x))
+			case json.Array:
+				if len(x) >= 3 {
+					s0, ok0 := x[0].(json.String)
+					s1, ok1 := x[1].(json.String)
+					s2, ok2 := x[2].(json.String)
+					if ok0 && ok1 && ok2 {
+						sl := strings.last_index_byte(string(s0), '/')
+						b0 := strings.to_lower(sl >= 0 ? string(s0)[sl + 1:] : string(s0), context.temp_allocator)
+						f1 := strings.trim_space(string(s1))
+						if (b0 == "bash" || b0 == "sh" || b0 == "zsh") && (f1 == "-c" || f1 == "-lc" || f1 == "-cl") {
+							return strings.trim_space(string(s2))
+						}
+					}
+				}
+				sb := strings.builder_make(context.temp_allocator)
+				for el in x {
+					if sv, sok := el.(json.String); sok {
+						t := strings.trim_space(string(sv))
+						if t == "" do continue
+						if strings.builder_len(sb) > 0 do strings.write_byte(&sb, ' ')
+						if strings.contains_any(t, " \t") {
+							strings.write_byte(&sb, '"')
+							strings.write_string(&sb, t)
+							strings.write_byte(&sb, '"')
+						} else {
+							strings.write_string(&sb, t)
+						}
+					}
+				}
+				return strings.trim_space(strings.to_string(sb))
+			}
+		}
+		return ""
+	}
+	#partial switch x in v {
+	case json.Object:
+		return extract_from_obj(x)
+	case json.String:
+		return strings.trim_space(string(x))
+	}
+	return ""
+}
+
+@(private = "file")
+memory_tool_extract_edit_paths :: proc(v: json.Value) -> (paths: [dynamic]string) {
+	paths = make([dynamic]string, 0, 4, context.temp_allocator)
+	add_p :: proc(paths: ^[dynamic]string, raw: string) {
+		t := strings.trim_space(raw)
+		if t == "" do return
+		for ex in paths^ do if ex == t do return
+		append(paths, t)
+	}
+	scan_patch :: proc(paths: ^[dynamic]string, patch: string) {
+		it := patch
+		for line in strings.split_lines_iterator(&it) {
+			t := strings.trim_space(line)
+			for pre in ([]string{"*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "}) {
+				if strings.has_prefix(t, pre) {
+					add_p(paths, t[len(pre):])
+					break
+				}
+			}
+		}
+	}
+	#partial switch x in v {
+	case json.Object:
+		for k in ([7]string{"path", "file_path", "filepath", "file", "target_file", "Path", "notebook_path"}) {
+			if sv, ok := x[k].(json.String); ok do add_p(&paths, string(sv))
+		}
+		for k in ([2]string{"patch", "input"}) {
+			if sv, ok := x[k].(json.String); ok do scan_patch(&paths, string(sv))
+		}
+	case json.String:
+		s := string(x)
+		if strings.contains(s, "*** Update File:") || strings.contains(s, "*** Add File:") || strings.contains(s, "*** Delete File:") {
+			scan_patch(&paths, s)
+		} else {
+			add_p(&paths, s)
+		}
+	}
+	return paths
+}
+
+// Formats a parsed, JSON-unescaped tool argument value into a compact redacted single-line signature.
+@(private = "file")
+memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string {
+	if v == nil do return ""
+	b := strings.builder_make(context.temp_allocator)
+	write_val :: proc(b: ^strings.Builder, v: json.Value, max_bytes: int, depth: int) {
+		if strings.builder_len(b^) >= max_bytes || depth > 4 do return
+		switch x in v {
+		case json.Null:
+			strings.write_string(b, "null")
+		case json.Boolean:
+			strings.write_string(b, x ? "true" : "false")
+		case json.Integer:
+			fmt.sbprintf(b, "%d", x)
+		case json.Float:
+			fmt.sbprintf(b, "%g", x)
+		case json.String:
+			// Redact the parsed, JSON-unescaped string FIRST so \"Bearer ...\" or \n PEM blocks are caught!
+			red := memory_redact(string(x), context.temp_allocator)
+			one := strings.trim_space(one_line(red, context.temp_allocator))
+			rem := max_bytes - strings.builder_len(b^)
+			if rem > 0 do strings.write_string(b, cut_utf8(one, rem))
+		case json.Array:
+			strings.write_byte(b, '[')
+			for el, i in x {
+				if strings.builder_len(b^) >= max_bytes do break
+				if i > 0 do strings.write_string(b, ", ")
+				write_val(b, el, max_bytes, depth + 1)
+			}
+			strings.write_byte(b, ']')
+		case json.Object:
+			keys := make([dynamic]string, 0, len(x), context.temp_allocator)
+			for k in x do append(&keys, k)
+			slice.sort(keys[:])
+			written := 0
+			for k in keys {
+				if strings.builder_len(b^) >= max_bytes do break
+				lk := strings.to_lower(k, context.temp_allocator)
+				if lk == "content" || lk == "new_string" || lk == "old_string" || lk == "new_str" || lk == "old_str" || lk == "replacement" || lk == "target" {
+					continue
+				}
+				if written > 0 do strings.write_string(b, ", ")
+				strings.write_string(b, k)
+				strings.write_byte(b, '=')
+				write_val(b, x[k], max_bytes, depth + 1)
+				written += 1
+			}
+		}
+	}
+	write_val(&b, v, max_bytes + 64, 0)
+	// Final redaction pass on the joined key=value string catches e.g. `password=shortsecret` across key+value.
+	final_red := memory_redact(strings.trim_space(one_line(strings.to_string(b), context.temp_allocator)), context.temp_allocator)
+	return cut_utf8(final_red, max_bytes)
+}
+
+@(private = "file")
+memory_tool_prepare_call :: proc(tool_name: string, raw_inp: json.Value, home, real_home: string, alloc: runtime.Allocator) -> Pending_Tool_Call {
+	clean_name := strings.trim_space(tool_name)
+	if clean_name == "" do clean_name = "tool"
+	low_name := strings.to_lower(clean_name, context.temp_allocator)
+
+	// Unwrap Codex JSON-encoded object strings into parsed json.Object so all strings are JSON-unescaped!
+	inp := raw_inp
+	if sv, is_str := raw_inp.(json.String); is_str {
+		trimmed := strings.trim_space(string(sv))
+		if len(trimmed) >= 2 && trimmed[0] == '{' {
+			if obj, ok := memory_parse_jsonl_object(trimmed, context.temp_allocator); ok {
+				inp = obj
+			}
+		}
+	}
+
+	// 1. NEVER index read/list tools (bulky source dumps or accidental .env reads).
+	if memory_tool_is_skipped_read(clean_name) {
+		return Pending_Tool_Call{name = strings.clone(clean_name, alloc), suppressed = true}
+	}
+
+	// 2. Shell tool classification & secret/read denylists.
+	if memory_tool_is_shell(clean_name) {
+		cmd_str := memory_tool_extract_shell_cmd(inp)
+		if cmd_str == "" ||
+		   memory_shell_cmd_is_secret_denied(cmd_str) ||
+		   memory_shell_cmd_has_secret_path(cmd_str, home, real_home) ||
+		   memory_shell_cmd_is_pure_reader(cmd_str) {
+			return Pending_Tool_Call{name = strings.clone(clean_name, alloc), suppressed = true}
+		}
+		hi, is_sql, is_bt := memory_shell_cmd_classify(cmd_str)
+		red_cmd := memory_redact(strings.trim_space(one_line(cmd_str, context.temp_allocator)), context.temp_allocator)
+		return Pending_Tool_Call{
+			name           = strings.clone(clean_name, alloc),
+			arg_sig        = strings.clone(cut_utf8(red_cmd, TOOL_SIG_MAX_BYTES), alloc),
+			suppressed     = false,
+			is_high_signal = hi,
+			is_sql         = is_sql,
+			is_build_test  = is_bt,
+		}
+	}
+
+	// 3. Edit / write tools: extract target file paths ONLY (never raw file contents!), check secret paths.
+	if memory_tool_is_edit_write(clean_name) {
+		paths := memory_tool_extract_edit_paths(inp)
+		if len(paths) == 0 {
+			return Pending_Tool_Call{name = strings.clone(clean_name, alloc), suppressed = true}
+		}
+		for p in paths {
+			if memory_tool_path_is_secret(p, home, real_home) {
+				return Pending_Tool_Call{name = strings.clone(clean_name, alloc), suppressed = true}
+			}
+		}
+		joined := strings.join(paths[:], ", ", context.temp_allocator)
+		red_p := memory_redact(strings.trim_space(one_line(joined, context.temp_allocator)), context.temp_allocator)
+		return Pending_Tool_Call{
+			name           = strings.clone(clean_name, alloc),
+			arg_sig        = strings.clone(cut_utf8(red_p, TOOL_SIG_MAX_BYTES), alloc),
+			suppressed     = false,
+			is_high_signal = true,
+			is_sql         = false,
+			is_build_test  = false,
+		}
+	}
+
+	// 4. Other tools: refuse any invocation referencing a secret path.
+	if memory_tool_json_has_secret_path(inp, home, real_home) {
+		return Pending_Tool_Call{name = strings.clone(clean_name, alloc), suppressed = true}
+	}
+
+	is_sql := strings.contains(low_name, "sql") || strings.contains(low_name, "migrat") || low_name == "query" || strings.has_prefix(low_name, "db_")
+	arg_sig := memory_tool_format_generic_args(inp, TOOL_SIG_MAX_BYTES)
+	return Pending_Tool_Call{
+		name           = strings.clone(clean_name, alloc),
+		arg_sig        = strings.clone(arg_sig, alloc),
+		suppressed     = false,
+		is_high_signal = is_sql,
+		is_sql         = is_sql,
+		is_build_test  = false,
+	}
+}
+
+@(private = "file")
+TOOL_OUT_REDACT_WINDOW :: 8192
+
+// Bounds multi-MB tool output to first 8 KiB + last 8 KiB on newline / UTF-8 boundaries before running
+// regex redaction so stale memory_open refreshes never stall on huge stdout dumps or slice a secret mid-line.
+@(private = "file")
+memory_tool_bound_output :: proc(out_text: string) -> string {
+	if len(out_text) <= TOOL_OUT_REDACT_WINDOW * 2 do return out_text
+	head := cut_utf8(out_text, TOOL_OUT_REDACT_WINDOW)
+	if nl := strings.last_index_byte(head, '\n'); nl >= 0 {
+		head = head[:nl]
+	}
+	tail_start := len(out_text) - TOOL_OUT_REDACT_WINDOW
+	for tail_start < len(out_text) && (out_text[tail_start] & 0xC0) == 0x80 {
+		tail_start += 1
+	}
+	tail := tail_start < len(out_text) ? out_text[tail_start:] : ""
+	if nl := strings.index_byte(tail, '\n'); nl >= 0 && nl + 1 < len(tail) {
+		tail = tail[nl + 1:]
+	}
+	return fmt.tprintf("%s\n%s", head, tail)
+}
+
+@(private = "file")
+memory_tool_extract_error_lines :: proc(red_out: string, max_bytes := TOOL_ERR_OUT_MAX_BYTES) -> string {
+	if red_out == "" do return ""
+	first_non_empty := ""
+	err_lines := make([dynamic]string, 0, 3, context.temp_allocator)
+	it := red_out
+	for raw in strings.split_lines_iterator(&it) {
+		t := strings.trim_space(raw)
+		if t == "" do continue
+		if first_non_empty == "" do first_non_empty = t
+		if len(err_lines) < 3 {
+			low := strings.to_lower(t, context.temp_allocator)
+			is_err_line := false
+			for kw in ([]string{"error", "fatal", "panic", "exception", "traceback", "failed", "fail", "denied", "syntax", "errno", "exit code", "cannot", "unable", "not found", "undefined", "mismatch", "violation", "assert", "segfault", "oom", "timeout", "enoent", "eacces", "refused", "invalid", "conflict"}) {
+				if strings.contains(low, kw) {
+					is_err_line = true
+					break
+				}
+			}
+			if is_err_line do append(&err_lines, t)
+		}
+	}
+	if len(err_lines) > 0 {
+		joined := strings.join(err_lines[:], " | ", context.temp_allocator)
+		return cut_utf8(joined, max_bytes)
+	}
+	if first_non_empty == "" do return ""
+	// Zero lines matched an error/diagnostic keyword: emit at most 1 short redacted line (<=120B)
+	// so noisy scripts cannot dump 360B of arbitrary stdout.
+	return cut_utf8(first_non_empty, min(max_bytes, 120))
+}
+
+@(private = "file")
+memory_tool_extract_summary_line :: proc(red_out: string, is_sql, is_build_test: bool, max_bytes := TOOL_SUMMARY_MAX_BYTES) -> string {
+	if red_out == "" || (!is_sql && !is_build_test) do return ""
+	if is_sql {
+		it := red_out
+		for raw in strings.split_lines_iterator(&it) {
+			t := strings.trim_space(raw)
+			if t == "" do continue
+			low := strings.to_lower(t, context.temp_allocator)
+			for kw in ([]string{"create table", "alter table", "create index", "schema", "migration", "migrated", "column", "table", "rows", "row", "|"}) {
+				if strings.contains(low, kw) {
+					return cut_utf8(t, max_bytes)
+				}
+			}
+		}
+		return ""
+	}
+	// Build / test summary: prefer the last matching line (test runners print summaries at the bottom).
+	best := ""
+	it := red_out
+	for raw in strings.split_lines_iterator(&it) {
+		t := strings.trim_space(raw)
+		if t == "" do continue
+		low := strings.to_lower(t, context.temp_allocator)
+		for kw in ([]string{"passed", "failed", "ok", "pass", "fail", "tests", "assertions", "suites", "built", "compiled", "succeeded", "finished", "errors", "warnings"}) {
+			if strings.contains(low, kw) {
+				best = t
+				break
+			}
+		}
+	}
+	return best != "" ? cut_utf8(best, max_bytes) : ""
+}
+
+@(private = "file")
+memory_tool_record_call :: proc(pending: ^map[string]Pending_Tool_Call, call_id, tool_name: string, inp: json.Value, home, real_home: string, alloc: runtime.Allocator) {
+	if call_id == "" do return
+	if len(pending^) >= STATS_CALL_MAP_CAP {
+		clear(pending)
+	}
+	pending^[strings.clone(call_id, alloc)] = memory_tool_prepare_call(tool_name, inp, home, real_home, alloc)
+}
+
+@(private = "file")
+memory_tool_record_result :: proc(
+	pending: ^map[string]Pending_Tool_Call,
+	out_turns: ^[dynamic]Memory_Tool_Turn,
+	call_id, fallback_tool_name: string,
+	is_err: bool,
+	out_text: string,
+	turn_idx: int,
+	ts_date: string,
+	alloc: runtime.Allocator,
+) {
+	call: Pending_Tool_Call
+	has_call := false
+	if call_id != "" {
+		if c, ok := pending^[call_id]; ok {
+			call = c
+			has_call = true
+			delete_key(pending, call_id)
+		}
+	}
+	if has_call {
+		if call.suppressed do return
+	} else {
+		// Unpaired tool_result without its tool_call: never index read/list tools, and fail closed
+		// for non-error unpaired results since we can't verify the command wasn't denylisted.
+		if fallback_tool_name == "" || memory_tool_is_skipped_read(fallback_tool_name) || memory_tool_is_shell(fallback_tool_name) {
+			return
+		}
+		call = Pending_Tool_Call{name = fallback_tool_name}
+	}
+
+	err_now := is_err || stats_codex_output_looks_error(out_text)
+	if !err_now && !call.is_high_signal do return
+
+	// Skip output redaction entirely when nothing from output will be indexed (e.g. non-error git/edit),
+	// and bound multi-MB outputs to first 8 KiB + last 8 KiB before running regex redaction.
+	need_out := len(out_text) > 0 && (err_now || call.is_sql || call.is_build_test)
+	red_out := ""
+	if need_out {
+		red_out = memory_redact(memory_tool_bound_output(out_text), context.temp_allocator)
+	}
+	red_name := memory_redact(call.name, context.temp_allocator)
+
+	body := ""
+	if err_now {
+		arg_part := cut_utf8(call.arg_sig, TOOL_ERR_ARG_MAX_BYTES)
+		err_part := memory_tool_extract_error_lines(red_out, TOOL_ERR_OUT_MAX_BYTES)
+		if arg_part != "" && err_part != "" {
+			body = fmt.aprintf("Tool %s: %s -> [error] %s", red_name, arg_part, err_part, allocator = alloc)
+		} else if arg_part != "" {
+			body = fmt.aprintf("Tool %s: %s -> [error]", red_name, arg_part, allocator = alloc)
+		} else if err_part != "" {
+			body = fmt.aprintf("Tool %s -> [error] %s", red_name, err_part, allocator = alloc)
+		} else {
+			body = fmt.aprintf("Tool %s -> [error]", red_name, allocator = alloc)
+		}
+	} else {
+		arg_part := cut_utf8(call.arg_sig, TOOL_SIG_MAX_BYTES)
+		if arg_part == "" do return
+		summary := memory_tool_extract_summary_line(red_out, call.is_sql, call.is_build_test, TOOL_SUMMARY_MAX_BYTES)
+		if summary != "" {
+			body = fmt.aprintf("Tool %s: %s -> %s", red_name, arg_part, summary, allocator = alloc)
+		} else {
+			body = fmt.aprintf("Tool %s: %s", red_name, arg_part, allocator = alloc)
+		}
+	}
+
+	append(out_turns, Memory_Tool_Turn{
+		turn_idx = turn_idx,
+		date     = ts_date,
+		body     = body,
+		is_error = err_now,
+	})
+}
+
+// Emits redacted, bounded `role = 'tool'` chunks with a separate MEMORY_TOOL_MAX_CHUNKS (200)
+// budget per session (prioritizing error tool turns first, then recent high-signal tool calls,
+// preserving chronological order). Anchors every tool chunk to its prose turn_idx with monotonic
+// sub_idx and domain-separated chunk_id ("transcript_tool") so prose chunks/turn numbers never shift.
+@(private = "file")
+memory_emit_tool_chunks :: proc(
+	src: Memory_Source,
+	title: string,
+	tool_turns: []Memory_Tool_Turn,
+	dst: ^[dynamic]Memory_Chunk,
+	alloc: runtime.Allocator,
+) {
+	if len(tool_turns) == 0 do return
+	Tagged_Tool :: struct {
+		chunk:    Memory_Chunk,
+		is_error: bool,
+	}
+	tagged := make([dynamic]Tagged_Tool, 0, len(tool_turns), alloc)
+	sub_by_turn := make(map[int]int, 16, context.temp_allocator)
+	for tt in tool_turns {
+		sub := sub_by_turn[tt.turn_idx]
+		sub_by_turn[tt.turn_idx] = sub + 1
+		body := cut_utf8(memory_redact(tt.body, alloc), MEMORY_CHUNK_MAX_BYTES)
+		append(&tagged, Tagged_Tool{
+			chunk = Memory_Chunk{
+				chunk_id  = memory_chunk_id("transcript_tool", src.path, tt.turn_idx, tt.turn_idx, sub, alloc),
+				role      = "tool",
+				date      = tt.date,
+				title     = title,
+				start_pos = tt.turn_idx,
+				end_pos   = tt.turn_idx,
+				body      = body,
+			},
+			is_error = tt.is_error,
+		})
+	}
+
+	if len(tagged) <= MEMORY_TOOL_MAX_CHUNKS {
+		for tc in tagged do append(dst, tc.chunk)
+		return
+	}
+
+	// Over budget: prioritize error tool turns first (most recent errors first), then fill remaining
+	// budget with most recent non-error high-signal tool calls, preserving chronological order.
+	keep := make([]bool, len(tagged), alloc)
+	budget := MEMORY_TOOL_MAX_CHUNKS
+	for i := len(tagged) - 1; i >= 0 && budget > 0; i -= 1 {
+		if tagged[i].is_error {
+			keep[i] = true
+			budget -= 1
+		}
+	}
+	for i := len(tagged) - 1; i >= 0 && budget > 0; i -= 1 {
+		if !tagged[i].is_error {
+			keep[i] = true
+			budget -= 1
+		}
+	}
+	for tc, i in tagged {
+		if keep[i] do append(dst, tc.chunk)
+	}
 }
 
 @(private = "file")
@@ -1090,9 +2162,13 @@ memory_chunk_claude_transcript :: proc(
 	alloc: runtime.Allocator,
 	has_cred_snapshot := false,
 	cred_ids: []Cred_Id = nil,
+	home := "",
+	real_home := "",
 ) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
 	Ctx :: struct {
 		alloc:                   runtime.Allocator,
+		home:                    string,
+		real_home:               string,
 		file_date:               string,
 		first_prompt:            string,
 		custom_title:            string,
@@ -1101,15 +2177,21 @@ memory_chunk_claude_transcript :: proc(
 		cwd:                     string,
 		prov:                    Claude_Session_Provenance,
 		turns:                   [dynamic]Memory_Turn,
+		tool_turns:              [dynamic]Memory_Tool_Turn,
+		pending_tools:           map[string]Pending_Tool_Call,
 		turn_idx:                int,
 		skipped_oversized_lines: int,
 		acc:                     Session_Stats_Acc,
 	}
 
 	ctx := Ctx{
-		alloc     = alloc,
-		file_date = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		turns     = make([dynamic]Memory_Turn, alloc),
+		alloc         = alloc,
+		home          = home,
+		real_home     = real_home,
+		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns         = make([dynamic]Memory_Turn, alloc),
+		tool_turns    = make([dynamic]Memory_Tool_Turn, alloc),
+		pending_tools = make(map[string]Pending_Tool_Call, 16, alloc),
 	}
 	stats_acc_init(&ctx.acc, alloc)
 
@@ -1167,6 +2249,11 @@ memory_chunk_claude_transcript :: proc(
 		role, _ := msg["role"].(json.String)
 		if role != "user" && role != "assistant" do return true
 
+		ts_date := c.file_date
+		if ts, tok := o["timestamp"].(json.String); tok {
+			if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
+		}
+
 		tb := strings.builder_make(line_alloc)
 		#partial switch content in msg["content"] {
 		case json.String:
@@ -1186,6 +2273,9 @@ memory_chunk_claude_transcript :: proc(
 					tid, _ := po["id"].(json.String)
 					tname, _ := po["name"].(json.String)
 					stats_record_tool_call(&c.acc, string(tid), string(tname), po["input"], c.alloc)
+					if collect_turns {
+						memory_tool_record_call(&c.pending_tools, string(tid), string(tname), po["input"], c.home, c.real_home, c.alloc)
+					}
 				case "tool_result":
 					tid, _ := po["tool_use_id"].(json.String)
 					is_err, _ := po["is_error"].(json.Boolean)
@@ -1198,7 +2288,7 @@ memory_chunk_claude_transcript :: proc(
 						for rp in rc {
 							if rpo, rpok := rp.(json.Object); rpok {
 								if rpt, rptok := rpo["text"].(json.String); rptok {
-									if strings.builder_len(rb) > 0 do strings.write_byte(&rb, ' ')
+									if strings.builder_len(rb) > 0 do strings.write_byte(&rb, '\n')
 									strings.write_string(&rb, string(rpt))
 								}
 							}
@@ -1206,6 +2296,9 @@ memory_chunk_claude_transcript :: proc(
 						out_txt = strings.to_string(rb)
 					}
 					stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc)
+					if collect_turns {
+						memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), "", bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
+					}
 				}
 			}
 		}
@@ -1224,10 +2317,6 @@ memory_chunk_claude_transcript :: proc(
 
 		c.turn_idx += 1
 		if collect_turns {
-			ts_date := c.file_date
-			if ts, tok := o["timestamp"].(json.String); tok {
-				if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
-			}
 			append(&c.turns, Memory_Turn{
 				idx  = c.turn_idx,
 				date = ts_date,
@@ -1258,7 +2347,11 @@ memory_chunk_claude_transcript :: proc(
 		for &tr in ctx.turns {
 			if tr.date == "" do tr.date = actual_file_date
 		}
+		for &tt in ctx.tool_turns {
+			if tt.date == "" do tt.date = actual_file_date
+		}
 		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+		memory_emit_tool_chunks(src, title, ctx.tool_turns[:], &chunks, alloc)
 	}
 	stats_row = stats_finalize(&ctx.acc, "claude", project_path, title, read_stamp.mtime, alloc)
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
@@ -1275,9 +2368,13 @@ memory_chunk_pi_transcript :: proc(
 	alloc: runtime.Allocator,
 	has_cred_snapshot := false,
 	cred_ids: []Cred_Id = nil,
+	home := "",
+	real_home := "",
 ) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
 	Ctx :: struct {
 		alloc:                   runtime.Allocator,
+		home:                    string,
+		real_home:               string,
 		file_date:               string,
 		header_date:             string,
 		session_name:            string,
@@ -1285,15 +2382,21 @@ memory_chunk_pi_transcript :: proc(
 		goal_title:              string,
 		cwd:                     string,
 		turns:                   [dynamic]Memory_Turn,
+		tool_turns:              [dynamic]Memory_Tool_Turn,
+		pending_tools:           map[string]Pending_Tool_Call,
 		turn_idx:                int,
 		skipped_oversized_lines: int,
 		acc:                     Session_Stats_Acc,
 	}
 
 	ctx := Ctx{
-		alloc     = alloc,
-		file_date = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		turns     = make([dynamic]Memory_Turn, alloc),
+		alloc         = alloc,
+		home          = home,
+		real_home     = real_home,
+		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns         = make([dynamic]Memory_Turn, alloc),
+		tool_turns    = make([dynamic]Memory_Tool_Turn, alloc),
+		pending_tools = make(map[string]Pending_Tool_Call, 16, alloc),
 	}
 	stats_acc_init(&ctx.acc, alloc)
 
@@ -1373,6 +2476,16 @@ memory_chunk_pi_transcript :: proc(
 				stats_record_ts_ms(&c.acc, ms)
 			}
 
+			ts_date := ""
+			if ts, tok := o["timestamp"].(json.String); tok {
+				if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
+			}
+			if ts_date == "" && ms > 0 {
+				ns := ms > 1_000_000_000_000 ? ms * 1_000_000 : ms * 1_000_000_000
+				if d := date_from_ns(ns); d != "" do ts_date = strings.clone(d, c.alloc)
+			}
+			if ts_date == "" do ts_date = c.header_date != "" ? c.header_date : c.file_date
+
 			role, _ := msg["role"].(json.String)
 			switch role {
 			case "user", "assistant":
@@ -1398,6 +2511,9 @@ memory_chunk_pi_transcript :: proc(
 								inp := po["arguments"]
 								if inp == nil do inp = po["input"]
 								stats_record_tool_call(&c.acc, string(tid), string(tname), inp, c.alloc)
+								if collect_turns {
+									memory_tool_record_call(&c.pending_tools, string(tid), string(tname), inp, c.home, c.real_home, c.alloc)
+								}
 							}
 						}
 					}
@@ -1419,16 +2535,6 @@ memory_chunk_pi_transcript :: proc(
 
 				c.turn_idx += 1
 				if collect_turns {
-					ts_date := ""
-					if ts, tok := o["timestamp"].(json.String); tok {
-						if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
-					}
-					if ts_date == "" && ms > 0 {
-						ns := ms > 1_000_000_000_000 ? ms * 1_000_000 : ms * 1_000_000_000
-						if d := date_from_ns(ns); d != "" do ts_date = strings.clone(d, c.alloc)
-					}
-					if ts_date == "" do ts_date = c.header_date != "" ? c.header_date : c.file_date
-
 					append(&c.turns, Memory_Turn{
 						idx  = c.turn_idx,
 						date = ts_date,
@@ -1450,7 +2556,7 @@ memory_chunk_pi_transcript :: proc(
 					for rp in rc {
 						if rpo, rpok := rp.(json.Object); rpok {
 							if rpt, rptok := rpo["text"].(json.String); rptok {
-								if strings.builder_len(rb) > 0 do strings.write_byte(&rb, ' ')
+								if strings.builder_len(rb) > 0 do strings.write_byte(&rb, '\n')
 								strings.write_string(&rb, string(rpt))
 							}
 						}
@@ -1458,6 +2564,9 @@ memory_chunk_pi_transcript :: proc(
 					out_txt = strings.to_string(rb)
 				}
 				stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc)
+				if collect_turns {
+					memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), string(tname), bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
+				}
 			}
 		}
 		return true
@@ -1476,7 +2585,12 @@ memory_chunk_pi_transcript :: proc(
 	project_path = memory_canonical_cwd(ctx.cwd, alloc)
 	chunks_truncated := false
 	if collect_turns {
+		actual_file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
+		for &tt in ctx.tool_turns {
+			if tt.date == "" do tt.date = actual_file_date
+		}
 		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+		memory_emit_tool_chunks(src, title, ctx.tool_turns[:], &chunks, alloc)
 	}
 	stats_row = stats_finalize(&ctx.acc, "pi", project_path, title, read_stamp.mtime, alloc)
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
@@ -1963,9 +3077,13 @@ memory_chunk_codex_transcript :: proc(
 	alloc: runtime.Allocator,
 	has_cred_snapshot := false,
 	cred_ids: []Cred_Id = nil,
+	home := "",
+	real_home := "",
 ) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
 	Ctx :: struct {
 		alloc:                   runtime.Allocator,
+		home:                    string,
+		real_home:               string,
 		file_date:               string,
 		header_date:             string,
 		session_id:              string,
@@ -1975,6 +3093,8 @@ memory_chunk_codex_transcript :: proc(
 		is_subagent:             bool,
 		abort_parse:             bool,
 		turns:                   [dynamic]Memory_Turn,
+		tool_turns:              [dynamic]Memory_Tool_Turn,
+		pending_tools:           map[string]Pending_Tool_Call,
 		turn_idx:                int,
 		skipped_oversized_lines: int,
 		last_role:               string,
@@ -1991,10 +3111,14 @@ memory_chunk_codex_transcript :: proc(
 
 	track_skills := atlas_learning_active()
 	ctx := Ctx{
-		alloc        = alloc,
-		file_date    = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		turns        = make([dynamic]Memory_Turn, alloc),
-		track_skills = track_skills,
+		alloc         = alloc,
+		home          = home,
+		real_home     = real_home,
+		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns         = make([dynamic]Memory_Turn, alloc),
+		tool_turns    = make([dynamic]Memory_Tool_Turn, alloc),
+		pending_tools = make(map[string]Pending_Tool_Call, 16, alloc),
+		track_skills  = track_skills,
 	}
 	stats_acc_init(&ctx.acc, alloc)
 	if track_skills {
@@ -2157,6 +3281,9 @@ memory_chunk_codex_transcript :: proc(
 				inp := pl["arguments"]
 				if inp == nil do inp = pl["input"]
 				stats_record_tool_call(&c.acc, string(cid), string(fname), inp, c.alloc)
+				if collect_turns {
+					memory_tool_record_call(&c.pending_tools, string(cid), string(fname), inp, c.home, c.real_home, c.alloc)
+				}
 				if c.track_skills && len(c.managed_roots) > 0 && cid != "" {
 					found := make([dynamic]string, 0, 2, c.alloc)
 					codex_extract_tool_skill_reads(string(fname), inp, c.managed_roots, &found, c.alloc)
@@ -2172,6 +3299,10 @@ memory_chunk_codex_transcript :: proc(
 				cid, _ := pl["call_id"].(json.String)
 				out_s, _ := pl["output"].(json.String)
 				stats_record_tool_result(&c.acc, string(cid), "", false, string(out_s), c.alloc, codex_mode = true)
+				if collect_turns {
+					ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
+					memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(cid), "", false, string(out_s), c.turn_idx, ts_date, c.alloc)
+				}
 				if c.track_skills && cid != "" {
 					if slugs, has := c.pending_skill_reads[string(cid)]; has {
 						if !stats_codex_output_looks_error(string(out_s)) {
@@ -2235,7 +3366,12 @@ memory_chunk_codex_transcript :: proc(
 	project_path = memory_canonical_cwd(ctx.cwd, alloc)
 	chunks_truncated := false
 	if collect_turns {
+		actual_file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
+		for &tt in ctx.tool_turns {
+			if tt.date == "" do tt.date = actual_file_date
+		}
 		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+		memory_emit_tool_chunks(src, title, ctx.tool_turns[:], &chunks, alloc)
 	}
 	stats_row = stats_finalize(&ctx.acc, "codex", project_path, title, read_stamp.mtime, alloc)
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx

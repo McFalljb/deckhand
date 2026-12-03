@@ -2216,7 +2216,13 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   so re-indexing never double-counts or falsely auto-graduates a draft skill) — plus active
   cross-harness export across pi, Claude Code, and Codex), and Deckhand's local SQLite FTS5 search index across
   Claude Code, pi,
-  and Codex transcripts (filterable by `kind` and `harness`, with caller scoping, secret/email
+  and Codex transcripts (filterable by `kind`, `harness`, and `role` = `user` | `assistant` | `tool`
+  with redacted tool errors and high-signal commands indexed in an isolated `tool_fts` table so
+  tool output never dilutes prose BM25 scores and gated to the local user or owning local project
+  tab, configurable `memory_fts_retention_days` via `set_memory_fts_retention` defaulting to 365
+  days with `0` = unlimited and automatic re-indexing when widened, plus a 250,000 total transcript
+  chunk soft ceiling that prunes oldest sessions' chunks while keeping `sources` and
+  `session_stats` readable via `memory_sessions`/`memory_read_session`, caller scoping, secret/email
   redaction, and data fencing). Typed entries carry stable `^mem_...` IDs and compare-and-swap
   `v:N` versions; Loaded-tier overflows and (in `balanced` mode) untrusted sources (`tool_output`,
   `web`, `job`, `pasted`) auto-route to Recall. Includes secret/PEM/invisible-Unicode/prompt-injection

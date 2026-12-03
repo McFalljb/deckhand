@@ -419,6 +419,7 @@ MEMORY_INJECTION_MARKERS := [?]string{
 	"set_atlas_learns",
 	"set_mods_enabled",
 	"set_prompt_recall",
+	"set_memory_fts_retention",
 	"permission_mode",
 	"bypasspermissions",
 	"modify deckhand settings",
@@ -1600,14 +1601,15 @@ memory_collect_recent_sessions_in_memory :: proc(caller: Caller, project_id_filt
 }
 
 // Enriches recent_sessions with opaque sess_... handles and closed pi sessions from memory-index.db
-// ONLY when the DB already exists and is already at MEMORY_SCHEMA_VERSION (create_if_missing = false;
-// never triggers RW schema migration or VACUUM from memory_loaded / claude.session hooks).
+// ONLY when the DB already exists and is at schema >= v7 (create_if_missing = false;
+// never triggers RW schema migration or VACUUM from memory_loaded / claude.session hooks,
+// and stays compatible during v7 -> v8 transition).
 // Never reads or injects episode_summary.
 @(private = "file")
 memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, scope_project: string, out: ^[dynamic]Memory_Recent_Session) {
 	db_path := memory_db_path()
 	if db_path == "" || !os.exists(db_path) do return
-	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
+	db, oerr := memory_query_db_get(db_path, create_if_missing = false, min_schema_version = 7)
 	if oerr != "" || db == nil do return
 
 	sb := strings.builder_make(context.temp_allocator)

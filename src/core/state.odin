@@ -377,6 +377,9 @@ Settings :: struct {
 	review_daily_token_budget: int,  // 0 = REVIEW_DAILY_TOKEN_BUDGET_DEFAULT (50_000)
 	// Atlas A4 prompt-time no-model recall switch (skills.odin; #192 A4)
 	prompt_recall_enabled:     bool, // prompt-time no-model recall switch (default false)
+	// Transcript FTS retention (memory_index.odin): default 365 days; 0 = unlimited when chosen
+	memory_fts_retention_days:   int,
+	memory_fts_retention_chosen: bool,
 	// Mod surfaces safety lever (mod_surfaces.odin; #191 item 10)
 	mod_allow_hide_rows:       bool, // allow mods to hide non-urgent sidebar/file rows (default false)
 }

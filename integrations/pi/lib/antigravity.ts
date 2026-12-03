@@ -53,6 +53,7 @@ import {
 	type McpCallResult,
 	type PiToolBridge,
 	type PiToolDef,
+	planBridgeTools,
 } from "./agy-mcp.ts";
 
 
@@ -1072,7 +1073,8 @@ export function createAntigravity(o: AntigravityOptions) {
 
 		const nativePluginSkills = readNativePluginSkills();
 		const { bridgedTools, activeNames, deferredNames } = collectBridgedTools(context);
-		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools, nativePluginSkills);
+		const hasGateway = bridgedTools.length > 0 && planBridgeTools(bridgedTools, { deferredTools: deferredNames }).gateway !== undefined;
+		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway);
 		const piSystemSections = extractPiSystemPromptSections(context, nativePluginSkills) ?? "";
 		st.activeTools = activeNames;
 		st.deferredTools = deferredNames;
@@ -1083,7 +1085,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			const matched = results.filter((r) => st!.activeTurn!.parked.has(r.toolCallId));
 			if (matched.length > 0) {
 				// Non-blocking: emit notifications/tools/list_changed without holding back the parked tool result.
-				if (st.bridge) st.bridge.setTools(bridgedTools);
+				if (st.bridge) st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
 				answer.msg.timestamp = nextTimestamp(st, answer.msg.timestamp);
 				if (st.acpSessionId) answer.msg.responseId = st.acpSessionId;
 				st.activeTurn.resume(answer, signal, matched, steerText);
@@ -1265,10 +1267,10 @@ export function createAntigravity(o: AntigravityOptions) {
 							}
 							return Promise.resolve({ content: [{ type: "text", text: `Pi tool "${name}" is not currently callable` }], isError: true });
 						},
-						{ instructions: piSystemPrompt },
+						{ instructions: piSystemPrompt, deferredTools: deferredNames },
 					);
 				} else {
-					const changed = st.bridge.setTools(bridgedTools);
+					const changed = st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
 					if (changed) {
 						st.staleToolsWarned = false;
 						st.bridgeRemountTried = false;
@@ -1304,7 +1306,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					}
 				}
 			} else if (st.bridge) {
-				st.bridge.setTools([]);
+				st.bridge.setTools([], { deferredTools: undefined });
 			}
 
 			let agy: AgySession;

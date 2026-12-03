@@ -63,14 +63,20 @@ export const BRIDGE_PRIORITY_TOOLS: readonly string[] = [
 	"remember",
 ];
 
+/** Maximum UTF-8 bytes for the comma-separated tool-name list in `deckhand_tool`'s description. */
+export const BRIDGE_GATEWAY_NAMES_MAX_BYTES = 4_000;
+
+/** Maximum UTF-8 bytes for the comma-separated tool-name list in `[Deckhand pi session]` instructions. */
+export const BRIDGE_INSTRUCTIONS_NAMES_MAX_BYTES = 4_000;
+
 /** Hidden internal proxy tool used to invoke pi's `exposure: "deferred"` tools via `ctx.executeTool()`. */
 export const DEFERRED_PROXY_TOOL = "antigravity_deferred_tool";
 
 /** Pi's built-in file/shell tools that agy already provides natively (avoid exposing duplicates). */
 export const PI_BUILTIN_TOOLS = new Set(["read", "write", "edit", "bash", "grep", "find", "ls"]);
 
-/** Tools excluded from the bridge: pi's built-ins, `antigravity` itself, and our internal deferred proxy. */
-export const EXCLUDED_TOOLS = new Set([...PI_BUILTIN_TOOLS, "antigravity", DEFERRED_PROXY_TOOL]);
+/** Tools excluded from the bridge: pi's built-ins, `antigravity` itself, our internal deferred proxy, and our bridge gateway name. */
+export const EXCLUDED_TOOLS = new Set([...PI_BUILTIN_TOOLS, "antigravity", DEFERRED_PROXY_TOOL, BRIDGE_GATEWAY_TOOL]);
 
 const STDIO_SHIM = path.join(path.dirname(fileURLToPath(import.meta.url)), "agy-mcp-stdio.mjs");
 
@@ -106,7 +112,7 @@ export interface PiToolBridge {
 	readonly serverName: string;
 	readonly mcpServerSpec: AcpMcpServerSpec;
 	/** Updates the exposed tool list and notifies connected MCP clients when it changed. Returns true if changed. */
-	setTools(tools: PiToolDef[]): boolean;
+	setTools(tools: PiToolDef[], opts?: { deferredTools?: ReadonlySet<string> }): boolean;
 	/** Whether at least one authenticated MCP client is currently connected to this bridge. */
 	hasClient(): boolean;
 	/** Whether no connected authenticated client has listed the latest tool version. */
@@ -292,15 +298,35 @@ export function extractPiSystemPromptSections(context: any, nativePluginSkills?:
  * Extracts pi's session-specific instructions (skills such as Atlas's `deckhand-desk`, appended
  * instructions, and custom extension sections) plus guidance about the bridged `deckhand-pi` MCP
  * tools. Returns undefined when there is nothing to add.
+ *
+ * When `hasGateway` is omitted, it is inferred by planning `bridgedTools`. The gateway sentence is
+ * included only when a gateway is planned, using conditional wording ("If deckhand_tool is
+ * declared...") so it stays accurate even if mid-session tool updates later flip the plan.
  */
-export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToolDef[], nativePluginSkills?: ReadonlySet<string>): string | undefined {
+export function extractPiSystemPrompt(
+	context: any,
+	bridgedTools: readonly PiToolDef[],
+	nativePluginSkills?: ReadonlySet<string>,
+	hasGateway?: boolean,
+): string | undefined {
 	const out: string[] = [];
 	const core = extractPiSystemPromptSections(context, nativePluginSkills);
 	if (core) out.push(core);
 
-	if (bridgedTools.length > 0) {
-		const toolSet = new Set(bridgedTools.map((t) => t.name));
-		const names = bridgedTools.map((t) => t.name).join(", ");
+	const effectiveTools = bridgedTools.filter((t) => t?.name && t.name !== BRIDGE_GATEWAY_TOOL);
+	if (effectiveTools.length > 0) {
+		const toolSet = new Set(effectiveTools.map((t) => t.name));
+		const gatewayActive = hasGateway ?? planBridgeTools(effectiveTools).gateway !== undefined;
+		const sortedNames = [...toolSet].sort(cmpName);
+		const names = formatBoundedToolNameList(
+			sortedNames,
+			sortedNames.length,
+			BRIDGE_INSTRUCTIONS_NAMES_MAX_BYTES,
+			(omitted) =>
+				gatewayActive
+					? `...and ${omitted} more; use ${BRIDGE_GATEWAY_TOOL} with action "search"`
+					: `...and ${omitted} more`,
+		);
 		const hints: string[] = [];
 		if (toolSet.has("bash_bg") || toolSet.has("monitor") || toolSet.has("wake_later")) {
 			hints.push(
@@ -322,8 +348,11 @@ export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToo
 				"Prefer Deckhand/pi MCP tools (browser_*, desk_show, app_*, todo, ask_user, web_search/fetch_content) over overlapping built-in equivalents so panels, browser tabs, and policies stay integrated with Deckhand.",
 			);
 		}
+		const gatewayNote = gatewayActive
+			? ` If ${BRIDGE_GATEWAY_TOOL} is declared, tools not declared directly are reached through it (call describe to inspect a tool's schema, then call to run it); they are just as much Deckhand tools as the directly declared ones.`
+			: "";
 		out.push(
-			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools. Tools not declared directly are reached through ${BRIDGE_GATEWAY_TOOL} (call describe to inspect a tool's schema, then call to run it); they are just as much Deckhand tools as the directly declared ones.${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
+			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
 		);
 	}
 
@@ -480,6 +509,8 @@ export interface BridgeToolPlan {
 
 const MAX_GATEWAY_SEARCH_RESULTS = 20;
 
+const GATEWAY_KNOWN_KEYS = new Set(["action", "name", "arguments", "query", "toolSummary"]);
+
 const GATEWAY_PARAMETERS: Record<string, unknown> = {
 	type: "object",
 	properties: {
@@ -529,38 +560,91 @@ export function measureToolBytes(tool: PiToolDef): number {
 	return measureWireToolBytes(toWireTool(tool));
 }
 
-function buildGatewayWireTool(gatewayOnlyNames: readonly string[]): WireToolDef {
+function formatBoundedToolNameList(
+	names: Iterable<string>,
+	totalCount: number,
+	maxBytes: number,
+	suffixFn: (omitted: number) => string,
+): string {
+	if (totalCount <= 0) return "";
+	const included: string[] = [];
+	const itemBytes: number[] = [];
+	let usedBytes = 0;
+	let overflowed = false;
+
+	for (const name of names) {
+		const sep = included.length === 0 ? 0 : 2;
+		const b = Buffer.byteLength(name, "utf8");
+		if (usedBytes + sep + b > maxBytes) {
+			overflowed = true;
+			break;
+		}
+		included.push(name);
+		itemBytes.push(b);
+		usedBytes += sep + b;
+	}
+
+	if (!overflowed) return included.join(", ");
+
+	while (included.length > 0) {
+		const omitted = totalCount - included.length;
+		const suffixBytes = Buffer.byteLength(`, ${suffixFn(omitted)}`, "utf8");
+		if (usedBytes + suffixBytes <= maxBytes) break;
+		const poppedBytes = itemBytes.pop()!;
+		included.pop();
+		usedBytes -= poppedBytes + (included.length > 0 ? 2 : 0);
+	}
+	const omitted = totalCount - included.length;
+	const suffix = suffixFn(omitted);
+	return included.length > 0 ? `${included.join(", ")}, ${suffix}` : suffix;
+}
+
+function buildGatewayWireTool(gatewayOnlyNames: Iterable<string>, totalCount: number): WireToolDef {
+	const nameList = formatBoundedToolNameList(
+		gatewayOnlyNames,
+		totalCount,
+		BRIDGE_GATEWAY_NAMES_MAX_BYTES,
+		(omitted) => `...and ${omitted} more; use action "search"`,
+	);
 	return {
 		name: BRIDGE_GATEWAY_TOOL,
 		description:
 			`Gateway to additional real Deckhand/pi tools in this session that are callable only through this tool. ` +
 			`Use action "describe" with name to inspect a tool's schema (or "search" with query to find tools), ` +
 			`then "call" with name and arguments to run it. ` +
-			`Available tools: ${gatewayOnlyNames.join(", ")}`,
+			`Available tools: ${nameList}`,
 		inputSchema: GATEWAY_PARAMETERS,
 	};
+}
+
+function* keysWithout(keys: Iterable<string>, exclude: string): Generator<string> {
+	for (const k of keys) {
+		if (k !== exclude) yield k;
+	}
 }
 
 /**
  * Deterministically plans which bridged tools are declared directly on MCP `tools/list` within
  * `budgetBytes` and which remain reachable through the `deckhand_tool` gateway.
  *
- * - When all tools fit within `budgetBytes`, every tool is declared directly (sorted by name) and
- *   no gateway tool is added.
+ * - When all tools (active + deferred) fit within `budgetBytes`, every tool is declared directly
+ *   (sorted by name) and no gateway tool is added.
  * - Otherwise, room is reserved for `deckhand_tool`, priority tools are taken in `priorityTools`
- *   order while they fit (skipping any that do not fit and still trying later ones), and remaining
- *   space is filled with non-priority tools smallest-first (ties broken by name).
+ *   order while they fit regardless of exposure (skipping any that do not fit and still trying
+ *   later ones), and remaining space is filled with active (non-deferred) non-priority tools
+ *   smallest-first (ties broken by name). All other deferred tools stay gateway-only.
  */
 export function planBridgeTools(
 	tools: readonly PiToolDef[],
-	opts: { budgetBytes?: number; priorityTools?: readonly string[] } = {},
+	opts: { budgetBytes?: number; priorityTools?: readonly string[]; deferredTools?: ReadonlySet<string> } = {},
 ): BridgeToolPlan {
 	const budgetBytes = opts.budgetBytes ?? BRIDGE_EAGER_BUDGET_BYTES;
 	const priorityTools = opts.priorityTools ?? BRIDGE_PRIORITY_TOOLS;
+	const deferredTools = opts.deferredTools;
 
 	const byName = new Map<string, { wire: WireToolDef; bytes: number }>();
 	for (const t of tools) {
-		if (!t?.name) continue;
+		if (!t?.name || t.name === BRIDGE_GATEWAY_TOOL) continue;
 		const wire = toWireTool(t);
 		byName.set(wire.name, { wire, bytes: measureWireToolBytes(wire) });
 	}
@@ -582,13 +666,13 @@ export function planBridgeTools(
 	const remaining = new Map(entries.map((e) => [e.wire.name, e]));
 	const direct: WireToolDef[] = [];
 	let directBytesOnly = 0;
+	const minGatewayBytes = measureWireToolBytes(buildGatewayWireTool([], 0));
 
 	const tryTake = (name: string): boolean => {
 		const entry = remaining.get(name);
 		if (!entry) return false;
-		const nextGatewayNames: string[] = [];
-		for (const k of remaining.keys()) if (k !== name) nextGatewayNames.push(k);
-		const gwBytes = measureWireToolBytes(buildGatewayWireTool(nextGatewayNames));
+		if (directBytesOnly + entry.bytes + minGatewayBytes > budgetBytes) return false;
+		const gwBytes = measureWireToolBytes(buildGatewayWireTool(keysWithout(remaining.keys(), name), remaining.size - 1));
 		if (directBytesOnly + entry.bytes + gwBytes <= budgetBytes) {
 			remaining.delete(name);
 			direct.push(entry.wire);
@@ -603,15 +687,16 @@ export function planBridgeTools(
 		tryTake(name);
 	}
 
-	const nonPriority = [...remaining.values()]
-		.filter((e) => !prioritySet.has(e.wire.name))
+	const nonPriorityActive = [...remaining.values()]
+		.filter((e) => !prioritySet.has(e.wire.name) && !deferredTools?.has(e.wire.name))
 		.sort((a, b) => a.bytes - b.bytes || cmpName(a.wire.name, b.wire.name));
-	for (const entry of nonPriority) {
+	for (const entry of nonPriorityActive) {
+		if (directBytesOnly + entry.bytes + minGatewayBytes > budgetBytes) break;
 		tryTake(entry.wire.name);
 	}
 
 	const gatewayOnly = [...remaining.values()].map((e) => e.wire);
-	const gateway = buildGatewayWireTool(gatewayOnly.map((t) => t.name));
+	const gateway = buildGatewayWireTool(remaining.keys(), remaining.size);
 	const gatewayBytes = measureWireToolBytes(gateway);
 
 	return {
@@ -701,11 +786,19 @@ function formatUnknownToolError(target: string, allCallableNames: readonly strin
 export async function createPiToolBridge(
 	initialTools: PiToolDef[],
 	onToolCall: (name: string, args: Record<string, unknown>) => Promise<McpCallResult>,
-	opts: { serverName?: string; instructions?: string; budgetBytes?: number; priorityTools?: readonly string[] } = {},
+	opts: {
+		serverName?: string;
+		instructions?: string;
+		budgetBytes?: number;
+		priorityTools?: readonly string[];
+		deferredTools?: ReadonlySet<string>;
+	} = {},
 ): Promise<PiToolBridge> {
 	const serverName = opts.serverName ?? BRIDGE_MCP_SERVER;
-	const planOpts = { budgetBytes: opts.budgetBytes, priorityTools: opts.priorityTools };
-	let plan = planBridgeTools(initialTools, planOpts);
+	let currentDeferredTools = opts.deferredTools;
+	const planWith = (list: readonly PiToolDef[], deferredTools = currentDeferredTools) =>
+		planBridgeTools(list, { budgetBytes: opts.budgetBytes, priorityTools: opts.priorityTools, deferredTools });
+	let plan = planWith(initialTools);
 	let directByName = new Map<string, WireToolDef>();
 	let gatewayOnlyByName = new Map<string, WireToolDef>();
 	let allByName = new Map<string, WireToolDef>();
@@ -769,9 +862,10 @@ export async function createPiToolBridge(
 			const rawQuery = typeof args.query === "string" ? args.query.trim() : "";
 			const q = rawQuery.toLowerCase();
 			const terms = q ? q.split(/\s+/).filter(Boolean) : [];
+			const searchPool = plan.gatewayOnly.length > 0 ? plan.gatewayOnly : plan.direct;
 			const nameMatches: WireToolDef[] = [];
 			const descMatches: WireToolDef[] = [];
-			for (const t of plan.gatewayOnly) {
+			for (const t of searchPool) {
 				if (terms.length === 0) {
 					nameMatches.push(t);
 					continue;
@@ -784,7 +878,7 @@ export async function createPiToolBridge(
 			}
 			const matches = [...nameMatches, ...descMatches];
 			if (matches.length === 0) {
-				const close = findCloseToolMatches(rawQuery, plan.gatewayOnly.map((t) => t.name));
+				const close = findCloseToolMatches(rawQuery, searchPool.map((t) => t.name));
 				const hint = close.length ? ` Close matches: ${close.join(", ")}.` : "";
 				return { content: [{ type: "text", text: `No gateway tools matched "${rawQuery}".${hint}` }] };
 			}
@@ -834,7 +928,44 @@ export async function createPiToolBridge(
 			if (target === BRIDGE_GATEWAY_TOOL || !allByName.has(target)) {
 				return { content: [{ type: "text", text: formatUnknownToolError(target, allCallableNames) }], isError: true };
 			}
-			const toolArgs = isRecord(args.arguments) ? args.arguments : {};
+			const strayKeys = Object.keys(args).filter((k) => !GATEWAY_KNOWN_KEYS.has(k)).sort(cmpName);
+			const expectedShape = `{"action":"call","name":"${target}","arguments":{...}}`;
+			const strayNote = strayKeys.length ? ` Unexpected top-level keys: ${strayKeys.join(", ")}.` : "";
+			const rawArgs = args.arguments;
+			let toolArgs: Record<string, unknown>;
+			if (isRecord(rawArgs)) {
+				toolArgs = rawArgs;
+			} else if (typeof rawArgs === "string") {
+				let parsed: unknown;
+				try {
+					parsed = JSON.parse(rawArgs);
+				} catch {
+					return {
+						content: [{ type: "text", text: `Invalid "arguments" string for "${target}" (must parse to a JSON object). Expected ${expectedShape}.${strayNote}` }],
+						isError: true,
+					};
+				}
+				if (!isRecord(parsed)) {
+					return {
+						content: [{ type: "text", text: `Invalid "arguments" for "${target}" (parsed JSON must be an object). Expected ${expectedShape}.${strayNote}` }],
+						isError: true,
+					};
+				}
+				toolArgs = parsed;
+			} else if (rawArgs === undefined) {
+				if (strayKeys.length > 0) {
+					return {
+						content: [{ type: "text", text: `Unexpected top-level keys (${strayKeys.join(", ")}) in ${BRIDGE_GATEWAY_TOOL} call for "${target}". Pass tool parameters inside "arguments": ${expectedShape}.` }],
+						isError: true,
+					};
+				}
+				toolArgs = {};
+			} else {
+				return {
+					content: [{ type: "text", text: `Invalid "arguments" for "${target}" (must be an object). Expected ${expectedShape}.${strayNote}` }],
+					isError: true,
+				};
+			}
 			return invokeTool(target, toolArgs);
 		}
 
@@ -875,7 +1006,7 @@ export async function createPiToolBridge(
 		if (method === "tools/call") {
 			const name = String(msg?.params?.name ?? "");
 			const args = isRecord(msg?.params?.arguments) ? msg.params.arguments : {};
-			if (name === BRIDGE_GATEWAY_TOOL && plan.gateway) {
+			if (name === BRIDGE_GATEWAY_TOOL && allByName.size > 0) {
 				const res = await handleGatewayCall(args);
 				return send(sock, { jsonrpc: "2.0", id, result: res });
 			}
@@ -965,8 +1096,9 @@ export async function createPiToolBridge(
 			args: [STDIO_SHIM, cfgPath],
 			env: [],
 		},
-		setTools(next: PiToolDef[]) {
-			const nextPlan = planBridgeTools(next, planOpts);
+		setTools(next: PiToolDef[], setOpts?: { deferredTools?: ReadonlySet<string> }) {
+			if (setOpts !== undefined) currentDeferredTools = setOpts.deferredTools;
+			const nextPlan = planWith(next);
 			applyPlan(nextPlan);
 			const nextKey = JSON.stringify(nextPlan.wireTools);
 			if (nextKey !== toolKey) {
@@ -1013,7 +1145,7 @@ export async function createPiToolBridge(
 			authed.clear();
 		},
 		hasTool(name: string) {
-			return allByName.has(name) || (plan.gateway !== undefined && name === BRIDGE_GATEWAY_TOOL);
+			return allByName.has(name) || (allByName.size > 0 && name === BRIDGE_GATEWAY_TOOL);
 		},
 		async close() {
 			for (const w of [...listWaiters]) {

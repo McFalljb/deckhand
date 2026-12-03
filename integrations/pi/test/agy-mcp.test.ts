@@ -145,7 +145,7 @@ test("extractPiSystemPrompt: forwards skills, addendum and custom sections, drop
 	assert.match(text, /Always write concise tests\./);
 	assert.match(text, /Custom extension guidance\./);
 	assert.match(text, /deckhand-pi/);
-	assert.match(text, /deckhand_tool/);
+	assert.doesNotMatch(text, /deckhand_tool/, "small all-direct set must not mention deckhand_tool");
 	assert.match(text, /prefer these Deckhand\/pi MCP tools over overlapping built-in tools/);
 });
 
@@ -1450,9 +1450,9 @@ test("setTools: emits notifications/tools/list_changed only when the wire list c
 		await new Promise((r) => setTimeout(r, 30));
 		assert.equal(listChangedCount, 1);
 
-		// 4. Shrinking back to a small set removes the gateway -> hasTool(deckhand_tool) becomes false
+		// 4. Shrinking back to a small set omits the gateway from tools/list, while hasTool(deckhand_tool) stays true until the bridge has no tools
 		assert.equal(bridge.setTools([baseTools[0]]), true);
-		assert.equal(bridge.hasTool(BRIDGE_GATEWAY_TOOL), false);
+		assert.equal(bridge.hasTool(BRIDGE_GATEWAY_TOOL), true);
 		assert.equal(bridge.hasTool("gw_alpha"), false);
 		assert.equal(bridge.hasTool("subagent"), true);
 		await new Promise((r) => setTimeout(r, 30));
@@ -1569,4 +1569,191 @@ test("end-to-end gateway correlation: deckhand_tool search/describe stay bridge-
 	} finally {
 		await ag.closeAll();
 	}
+});
+
+test("review-1 item 1: malformed gateway arguments return isError instead of {}, string JSON parses, and bare calls still pass {}", async () => {
+	const tools: PiToolDef[] = [
+		{ name: "subagent", description: "Core subagent.", parameters: { type: "object", properties: {} } },
+		{ name: "memory_write", description: `Write memory ${"x".repeat(900)}`, parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } } },
+	];
+	const calls: { name: string; args: Record<string, unknown> }[] = [];
+	const bridge = await createPiToolBridge(
+		tools,
+		async (name, args) => {
+			calls.push({ name, args });
+			return { content: [{ type: "text", text: `ok:${name}:${JSON.stringify(args)}` }] };
+		},
+		{ budgetBytes: 1_100 },
+	);
+	try {
+		const [strOk, strBadJson, strArray, numArg, nullArg, strayTopLevel, bareNoArgs, bareWithSummary] = await rpcOverBridge(bridge, [
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", arguments: '{"path":"a.md","n":2}' } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", arguments: "{not-json" } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", arguments: "[1,2]" } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", arguments: 42 } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", arguments: null } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", path: "a.md", content: "hi" } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write" } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "memory_write", toolSummary: "Write note" } } },
+		]);
+
+		assert.equal(strOk.result.isError, undefined);
+		assert.equal(strOk.result.content[0].text, 'ok:memory_write:{"path":"a.md","n":2}');
+
+		assert.equal(strBadJson.result.isError, true);
+		assert.equal(strArray.result.isError, true);
+		assert.equal(numArg.result.isError, true);
+		assert.equal(nullArg.result.isError, true);
+
+		assert.equal(strayTopLevel.result.isError, true);
+		assert.match(strayTopLevel.result.content[0].text, /\{"action":"call","name":"memory_write","arguments":\{\.\.\.\}\}/);
+		assert.match(strayTopLevel.result.content[0].text, /content/);
+		assert.match(strayTopLevel.result.content[0].text, /path/);
+
+		assert.equal(bareNoArgs.result.isError, undefined);
+		assert.equal(bareNoArgs.result.content[0].text, "ok:memory_write:{}");
+
+		assert.equal(bareWithSummary.result.isError, undefined);
+		assert.equal(bareWithSummary.result.content[0].text, "ok:memory_write:{}");
+
+		assert.deepEqual(calls, [
+			{ name: "memory_write", args: { path: "a.md", n: 2 } },
+			{ name: "memory_write", args: {} },
+			{ name: "memory_write", args: {} },
+		]);
+	} finally {
+		await bridge.close();
+	}
+});
+
+test("review-1 item 2: deferred tools skip non-priority direct fill while deferred priority tools remain direct and all-fits still includes deferred", () => {
+	const tinyDeferred = syntheticTool("tiny_deferred", 120);
+	const largerActive = syntheticTool("larger_active", 260);
+	const overflowActive = syntheticTool("overflow_active", 1_500);
+	const prioDeferred = syntheticTool("memory_note", 300);
+	const deferredSet = new Set(["tiny_deferred", "memory_note"]);
+
+	// Overflowing budget: memory_note (deferred priority) is direct, larger_active (active) beats tiny_deferred (deferred) for fill
+	const tools = [tinyDeferred, largerActive, overflowActive, prioDeferred];
+	const plan = planBridgeTools(tools, { budgetBytes: 1_500, deferredTools: deferredSet });
+	const directNames = new Set(plan.direct.map((t) => t.name));
+	const gwNames = new Set(plan.gatewayOnly.map((t) => t.name));
+	assert.ok(directNames.has("memory_note"), "deferred priority tool must still be taken in priority phase");
+	assert.ok(directNames.has("larger_active"), "active non-priority tool should fill remaining room");
+	assert.equal(directNames.has("tiny_deferred"), false, "non-priority deferred tool must not take a direct slot");
+	assert.ok(gwNames.has("tiny_deferred"), "non-priority deferred tool must land in gatewayOnly");
+
+	// Determinism with deferredTools on shuffled input
+	assert.deepEqual(
+		planBridgeTools([...tools].reverse(), { budgetBytes: 1_500, deferredTools: deferredSet }),
+		plan,
+	);
+
+	// All-fits shortcut still applies when ALL tools (active + deferred) fit
+	const smallPlan = planBridgeTools([tinyDeferred, largerActive, prioDeferred], { budgetBytes: 32_000, deferredTools: deferredSet });
+	assert.equal(smallPlan.gateway, undefined);
+	assert.deepEqual(smallPlan.direct.map((t) => t.name), ["larger_active", "memory_note", "tiny_deferred"]);
+});
+
+test("review-1 item 3: 3000 tools stay strictly within BRIDGE_EAGER_BUDGET_BYTES with bounded gateway and instructions tool-name lists", () => {
+	const many: PiToolDef[] = [
+		syntheticTool("subagent", 3369),
+		syntheticTool("todo", 3003),
+		...Array.from({ length: 3000 }, (_, i) => syntheticTool(`gen_tool_${String(i).padStart(4, "0")}`, 200)),
+	];
+	const plan = planBridgeTools(many);
+	assert.ok(plan.gateway, "gateway must be present for 3000+ tools");
+	assert.ok(
+		plan.directBytes <= BRIDGE_EAGER_BUDGET_BYTES,
+		`plan.directBytes (${plan.directBytes}) must stay within BRIDGE_EAGER_BUDGET_BYTES (${BRIDGE_EAGER_BUDGET_BYTES}) even for 3000+ tools`,
+	);
+	assert.match(plan.gateway.description, /\.\.\.and \d+ more; use action "search"/);
+	assert.ok(Buffer.byteLength(plan.gateway.description, "utf8") <= 5_000, "gateway description must stay bounded");
+
+	const prompt = extractPiSystemPrompt({}, many, undefined, true);
+	assert.ok(prompt);
+	assert.match(prompt, /\.\.\.and \d+ more/);
+	assert.ok(Buffer.byteLength(prompt, "utf8") < 8_000, `instructions text must stay bounded (got ${Buffer.byteLength(prompt, "utf8")} bytes)`);
+});
+
+test("review-1 item 4: a pi tool literally named deckhand_tool is excluded from extractPiTools and planBridgeTools", () => {
+	const colliding: PiToolDef[] = [
+		{ name: "desk_show", description: "Show" },
+		{ name: BRIDGE_GATEWAY_TOOL, description: "Colliding pi extension tool" },
+	];
+	const extracted = extractPiTools({ tools: colliding, messages: [] });
+	assert.deepEqual(extracted.map((t) => t.name), ["desk_show"]);
+
+	const smallPlan = planBridgeTools(colliding);
+	assert.deepEqual(smallPlan.wireTools.map((t) => t.name), ["desk_show"]);
+
+	const bigPlan = planBridgeTools([
+		...colliding,
+		syntheticTool("huge_a", 20_000),
+		syntheticTool("huge_b", 20_000),
+	]);
+	assert.equal(bigPlan.wireTools.filter((t) => t.name === BRIDGE_GATEWAY_TOOL).length, 1, "wireTools must never have duplicate deckhand_tool");
+	assert.equal(bigPlan.gatewayOnly.some((t) => t.name === BRIDGE_GATEWAY_TOOL), false);
+});
+
+test("review-1 item 5: gateway remains answerable and hasTool(deckhand_tool) stays true after setTools flips plan to all-direct", async () => {
+	const bigTools: PiToolDef[] = [
+		{ name: "subagent", description: "Run subagents.", parameters: { type: "object", properties: { task: { type: "string" } } } },
+		{ name: "gw_one", description: `Gateway tool ${"x".repeat(900)}`, parameters: { type: "object", properties: {} } },
+	];
+	const calls: { name: string; args: Record<string, unknown> }[] = [];
+	const bridge = await createPiToolBridge(
+		bigTools,
+		async (name, args) => {
+			calls.push({ name, args });
+			return { content: [{ type: "text", text: `ran:${name}:${JSON.stringify(args)}` }] };
+		},
+		{ budgetBytes: 1_100 },
+	);
+	try {
+		// Initially has gateway
+		const [list1] = await rpcOverBridge(bridge, [{ method: "tools/list" }]);
+		assert.ok(list1.result.tools.some((t: any) => t.name === BRIDGE_GATEWAY_TOOL));
+
+		// Flip to small all-direct set
+		assert.equal(bridge.setTools([bigTools[0]]), true);
+		const [list2] = await rpcOverBridge(bridge, [{ method: "tools/list" }]);
+		assert.equal(list2.result.tools.some((t: any) => t.name === BRIDGE_GATEWAY_TOOL), false, "tools/list omits gateway in all-direct mode");
+		assert.equal(bridge.hasTool(BRIDGE_GATEWAY_TOOL), true, "hasTool(deckhand_tool) stays true while bridge has any tool");
+
+		// Gateway search, describe, and call still work against the full current tool set!
+		const [searchRes, descRes, callRes] = await rpcOverBridge(bridge, [
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "search", query: "subagent" } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "describe", name: "subagent" } } },
+			{ method: "tools/call", params: { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "subagent", arguments: { task: "hi" } } } },
+		]);
+		assert.equal(searchRes.result.isError, undefined);
+		assert.match(searchRes.result.content[0].text, /subagent/);
+		assert.equal(descRes.result.isError, undefined);
+		assert.match(descRes.result.content[0].text, /mcp_deckhand-pi_subagent/);
+		assert.equal(callRes.result.isError, undefined);
+		assert.equal(callRes.result.content[0].text, 'ran:subagent:{"task":"hi"}');
+		assert.deepEqual(calls, [{ name: "subagent", args: { task: "hi" } }]);
+
+		// Empty tool set clears hasTool(deckhand_tool)
+		assert.equal(bridge.setTools([]), true);
+		assert.equal(bridge.hasTool(BRIDGE_GATEWAY_TOOL), false);
+	} finally {
+		await bridge.close();
+	}
+});
+
+test("review-1 item 6: extractPiSystemPrompt omits deckhand_tool when all-direct and uses safe conditional wording when gateway exists", () => {
+	const smallText = extractPiSystemPrompt({}, [{ name: "desk_show", description: "Show" }], undefined, false);
+	assert.ok(smallText);
+	assert.doesNotMatch(smallText, /deckhand_tool/, "all-direct prompt must not mention deckhand_tool");
+
+	const autoSmallText = extractPiSystemPrompt({}, [{ name: "desk_show", description: "Show" }]);
+	assert.ok(autoSmallText);
+	assert.doesNotMatch(autoSmallText, /deckhand_tool/, "small tool set inferred as all-direct must not mention deckhand_tool");
+
+	const gwText = extractPiSystemPrompt({}, [{ name: "desk_show", description: "Show" }], undefined, true);
+	assert.ok(gwText);
+	assert.match(gwText, /If deckhand_tool is declared/);
+	assert.match(gwText, /just as much Deckhand tools/);
 });

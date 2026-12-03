@@ -381,7 +381,9 @@ skill_parse_yaml_block_scalar :: proc(lines: []string, start_idx: int, folded: b
 @(private = "file")
 skill_write_description_yaml :: proc(b: ^strings.Builder, desc: string) {
 	if strings.index_byte(desc, '\n') >= 0 {
-		strings.write_string(b, "description: |-\n")
+		// Always emit explicit indentation indicator (|-2) so leading spaces on line 1
+		// round-trip losslessly and indented `---` lines cannot be misparsed.
+		strings.write_string(b, "description: |-2\n")
 		parts := strings.split(desc, "\n", context.temp_allocator)
 		for p in parts {
 			if p == "" {
@@ -405,7 +407,9 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 	lines := strings.split(rest, "\n", context.temp_allocator)
 	pos := 0
 	for l, idx in lines {
-		if strings.trim_space(l) == "---" {
+		// Closing delimiter MUST start at column 0 (never trim leading spaces!)
+		// so indented `  ---` inside multiline YAML block scalars cannot close frontmatter early.
+		if strings.trim_right(l, " \t\r") == "---" {
 			end_idx = idx
 			break
 		}
@@ -592,17 +596,20 @@ skill_format_markdown :: proc(meta: Skill_Meta, body: string, allocator := conte
 	return strings.to_string(b)
 }
 
-// Clean harness-facing export format: emits ONLY name, description, and preserved
-// harness-native extra_frontmatter + body, stripping all Deckhand-internal fields.
+// Clean harness-facing export format: emits ONLY name, description, and (for user-owned
+// skills) preserved harness-native extra_frontmatter + body, stripping all Deckhand-internal
+// fields. Agent-authored skills NEVER export extra_frontmatter (e.g. allowed-tools, hooks).
 skill_format_export_markdown :: proc(meta: Skill_Meta, body: string, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	strings.write_string(&b, "---\n")
 	fmt.sbprintf(&b, "name: %s\n", meta.name)
 	skill_write_description_yaml(&b, meta.description)
-	for ef in meta.extra_frontmatter {
-		if strings.trim_space(ef) == "" do continue
-		strings.write_string(&b, ef)
-		strings.write_byte(&b, '\n')
+	if meta.created_by == "user" {
+		for ef in meta.extra_frontmatter {
+			if strings.trim_space(ef) == "" do continue
+			strings.write_string(&b, ef)
+			strings.write_byte(&b, '\n')
+		}
 	}
 	strings.write_string(&b, "---\n\n")
 	trimmed_body := strings.trim_space(body)
@@ -1357,14 +1364,15 @@ skills_sync_skill_map_locked :: proc(
 
 	skill_cleanup_stale_exports(real_export, real_dir, skill_map)
 
+	first_err := ""
 	for name, rec in skill_map {
 		content := skill_format_export_markdown(rec.meta, rec.body, context.temp_allocator)
 		src_dir := filepath.dir(rec.abs_path)
 		if eok, eerr := skill_export_dir_atomic(real_export, real_dir, name, content, src_dir, rec.meta.created_by, manifests); !eok {
-			return eerr
+			if first_err == "" do first_err = eerr
 		}
 	}
-	return ""
+	return first_err
 }
 
 @(private = "package")
@@ -1375,10 +1383,15 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	records, serr := skills_scan_all_locked(context.temp_allocator)
 	if serr != "" do return 0, serr
 
-	// Split active, valid-scope, non-model-scoped skills into global vs project-scoped.
+	// Split active, valid-scope, non-model-scoped skills into global vs project-scoped,
+	// and track live non-archived user skills for orphan manifest pruning.
 	global_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
 	project_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
+	live_user_slugs := make(map[string]bool, len(records), context.temp_allocator)
 	for rec in records {
+		if rec.meta.created_by == "user" && rec.effective_status != "archived" {
+			live_user_slugs[rec.meta.name] = true
+		}
 		if rec.effective_status != "active" do continue
 		if rec.meta.scope.invalid do continue
 		if len(rec.meta.scope.models) > 0 do continue
@@ -1394,6 +1407,28 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	if rerr != "" do return active_count, rerr
 
 	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+	if len(manifests) > 0 {
+		stale_keys := make([dynamic]string, 0, 4, context.temp_allocator)
+		for slug in manifests {
+			if !live_user_slugs[slug] {
+				append(&stale_keys, slug)
+			}
+		}
+		if len(stale_keys) > 0 {
+			for slug in stale_keys {
+				delete_key(&manifests, slug)
+			}
+			_, _ = skills_asset_manifests_save_locked(manifests)
+		}
+	}
+
+	first_err := ""
+
+	// 0. Remove legacy pre-2a <export_root>/claude/ directory if present (symlink-safe).
+	legacy_claude := fmt.tprintf("%s/claude", real_export)
+	if os.is_dir(legacy_claude) && !memory_is_symlink_path(legacy_claude) {
+		skill_remove_tree_nofollow(real_export, legacy_claude)
+	}
 
 	// 1. Global pi & codex exports: <export_root>/{pi,codex}/<slug>/SKILL.md (+ trusted assets).
 	for harness in ([2]string{"pi", "codex"}) {
@@ -1404,8 +1439,8 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 				harness_set[rec.meta.name] = rec
 			}
 		}
-		if herr := skills_sync_skill_map_locked(real_export, hdir, harness_set, manifests); herr != "" {
-			return active_count, herr
+		if herr := skills_sync_skill_map_locked(real_export, hdir, harness_set, manifests); herr != "" && first_err == "" {
+			first_err = herr
 		}
 	}
 
@@ -1421,64 +1456,71 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	claude_plugin_dir := fmt.tprintf("%s/claude-plugin", real_export)
 	if len(claude_global_set) > 0 {
 		real_cp, cperr := memory_ensure_dir_nofollow(claude_plugin_dir)
-		if cperr != "" do return active_count, cperr
-		manifest_path := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cp)
-		if wok, werr := memory_write_atomic(real_export, manifest_path, CLAUDE_GLOBAL_PLUGIN_JSON); !wok {
-			return active_count, werr
-		}
-		if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cp), claude_global_set, manifests); cerr != "" {
-			return active_count, cerr
+		if cperr != "" {
+			if first_err == "" do first_err = cperr
+		} else {
+			manifest_path := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cp)
+			if wok, werr := memory_write_atomic(real_export, manifest_path, CLAUDE_GLOBAL_PLUGIN_JSON); !wok {
+				if first_err == "" do first_err = werr
+			} else if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cp), claude_global_set, manifests); cerr != "" && first_err == "" {
+				first_err = cerr
+			}
 		}
 	} else if os.is_dir(claude_plugin_dir) && !memory_is_symlink_path(claude_plugin_dir) {
 		skill_remove_tree_nofollow(real_export, claude_plugin_dir)
 	}
 
-	// 3. Project-scoped exports for registered projects (pi-projects/<hash>/ & claude-projects/<hash>/).
+	// 3. Project-scoped exports derived directly from active skills' scope.projects
+	//    (never reads unsynchronized state.projects, safe on background memory_sync_worker!).
 	pi_proj_keep := make(map[string]bool, 8, context.temp_allocator)
 	claude_proj_keep := make(map[string]bool, 8, context.temp_allocator)
 
-	if len(project_exportable) > 0 && len(state.projects) > 0 {
-		seen_proj_roots := make(map[string]bool, len(state.projects), context.temp_allocator)
-		for proj in state.projects {
-			canon := skills_canonical_cwd(proj.cwd, context.temp_allocator)
-			if canon == "" || seen_proj_roots[canon] do continue
-			seen_proj_roots[canon] = true
-			phash := skill_project_hash(canon, context.temp_allocator)
-			if phash == "" do continue
+	if len(project_exportable) > 0 {
+		seen_proj_roots := make(map[string]bool, len(project_exportable), context.temp_allocator)
+		for rec in project_exportable {
+			for raw_p in rec.meta.scope.projects {
+				canon := skills_canonical_cwd(raw_p, context.temp_allocator)
+				if canon == "" || seen_proj_roots[canon] do continue
+				seen_proj_roots[canon] = true
+				phash := skill_project_hash(canon, context.temp_allocator)
+				if phash == "" do continue
 
-			// pi-projects/<hash>/<slug>/SKILL.md
-			pi_pset := make(map[string]Skill_Record, len(project_exportable), context.temp_allocator)
-			for rec in project_exportable {
-				if scope_matches(rec.meta.scope, canon, "pi", "") {
-					pi_pset[rec.meta.name] = rec
+				// pi-projects/<hash>/<slug>/SKILL.md
+				pi_pset := make(map[string]Skill_Record, len(project_exportable), context.temp_allocator)
+				for cand in project_exportable {
+					if scope_matches(cand.meta.scope, canon, "pi", "") {
+						pi_pset[cand.meta.name] = cand
+					}
 				}
-			}
-			if len(pi_pset) > 0 {
-				pi_proj_keep[phash] = true
-				pdir := fmt.tprintf("%s/pi-projects/%s", real_export, phash)
-				if perr := skills_sync_skill_map_locked(real_export, pdir, pi_pset, manifests); perr != "" {
-					return active_count, perr
+				if len(pi_pset) > 0 {
+					pi_proj_keep[phash] = true
+					pdir := fmt.tprintf("%s/pi-projects/%s", real_export, phash)
+					if perr := skills_sync_skill_map_locked(real_export, pdir, pi_pset, manifests); perr != "" && first_err == "" {
+						first_err = perr
+					}
 				}
-			}
 
-			// claude-projects/<hash>/.claude-plugin/plugin.json + skills/<slug>/SKILL.md
-			cl_pset := make(map[string]Skill_Record, len(project_exportable), context.temp_allocator)
-			for rec in project_exportable {
-				if scope_matches(rec.meta.scope, canon, "claude", "") {
-					cl_pset[rec.meta.name] = rec
+				// claude-projects/<hash>/.claude-plugin/plugin.json + skills/<slug>/SKILL.md
+				cl_pset := make(map[string]Skill_Record, len(project_exportable), context.temp_allocator)
+				for cand in project_exportable {
+					if scope_matches(cand.meta.scope, canon, "claude", "") {
+						cl_pset[cand.meta.name] = cand
+					}
 				}
-			}
-			if len(cl_pset) > 0 {
-				claude_proj_keep[phash] = true
-				cdir := fmt.tprintf("%s/claude-projects/%s", real_export, phash)
-				real_cdir, cderr := memory_ensure_dir_nofollow(cdir)
-				if cderr != "" do return active_count, cderr
-				cmanifest := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cdir)
-				if wok, werr := memory_write_atomic(real_export, cmanifest, CLAUDE_PROJECT_PLUGIN_JSON); !wok {
-					return active_count, werr
-				}
-				if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cdir), cl_pset, manifests); cerr != "" {
-					return active_count, cerr
+				if len(cl_pset) > 0 {
+					claude_proj_keep[phash] = true
+					cdir := fmt.tprintf("%s/claude-projects/%s", real_export, phash)
+					real_cdir, cderr := memory_ensure_dir_nofollow(cdir)
+					if cderr != "" {
+						if first_err == "" do first_err = cderr
+					} else {
+						cmanifest := fmt.tprintf("%s/.claude-plugin/plugin.json", real_cdir)
+						if wok, werr := memory_write_atomic(real_export, cmanifest, CLAUDE_PROJECT_PLUGIN_JSON); !wok {
+							if first_err == "" do first_err = werr
+						} else if cerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_cdir), cl_pset, manifests); cerr != "" && first_err == "" {
+							first_err = cerr
+						}
+					}
 				}
 			}
 		}
@@ -1493,7 +1535,7 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		skill_cleanup_stale_project_dirs(real_export, claude_projects_root, claude_proj_keep)
 	}
 
-	return active_count, ""
+	return active_count, first_err
 }
 
 // ---- command handlers ----

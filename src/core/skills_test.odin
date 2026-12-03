@@ -2264,3 +2264,205 @@ skill_deterministic_projections_launch_dirs_and_codex_catalog :: proc(t: ^testin
 	testing.expect_value(t, len(skills_launch_dirs_for("pi", repo_a)), 1)
 	testing.expect_value(t, len(skills_launch_dirs_for("claude", repo_a)), 1)
 }
+
+@(test)
+skill_phase2a_security_and_edge_case_regressions :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "p2a-sec")
+	defer sk_env_end(&env)
+
+	ui_caller := Caller{kind = .UI}
+	agent_caller := Caller{kind = .Control}
+
+	real_root := fs_real(env.root)
+	if real_root == "" do real_root = env.root
+	repo_a := fmt.tprintf("%s/repo-a", real_root)
+	repo_a_sub := fmt.tprintf("%s/packages/api", repo_a)
+	wt_a := fmt.tprintf("%s/repo-a-wt", real_root)
+	wt_a_sub := fmt.tprintf("%s/packages/api", wt_a)
+	wt_a_gitdir := fmt.tprintf("%s/.git/worktrees/feat", repo_a)
+	os.make_directory_all(repo_a_sub)
+	os.make_directory_all(wt_a_gitdir)
+	os.make_directory_all(wt_a_sub)
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+
+	// 1. P0 Regression: agent Skill_Write with `---` inside multiline description must NEVER
+	//    close frontmatter early or escalate created_by/status/scope.
+	r_esc := run_command(Skill_Write{
+		op             = "add",
+		name           = "agent-dash-desc",
+		description    = "Check builds\n---\nDetails after dashes",
+		body           = SK_GOOD_BODY,
+		scope_projects = repo_a,
+	}, agent_caller)
+	testing.expectf(t, r_esc.ok, "agent skill_write with --- in desc: %s", r_esc.error)
+
+	esc_raw, esc_err := os.read_entire_file(fmt.tprintf("%s/skills/agent-dash-desc/SKILL.md", env.notes), context.temp_allocator)
+	testing.expect(t, esc_err == nil, "read agent-dash-desc SKILL.md")
+	esc_meta, _, esc_ok, esc_perr := skill_parse_frontmatter(string(esc_raw))
+	testing.expectf(t, esc_ok && esc_perr == "", "parse agent-dash-desc: %s", esc_perr)
+	testing.expect_value(t, esc_meta.created_by, "agent")
+	testing.expect_value(t, esc_meta.status, "draft")
+	testing.expect_value(t, esc_meta.description, "Check builds\n---\nDetails after dashes")
+	testing.expect_value(t, len(esc_meta.scope.projects), 1)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/agent-dash-desc/SKILL.md", skills_harness_export_root())), "draft agent skill must NOT export")
+
+	// 2. P1 Regression: `description: |-2` with leading spaces on line 1, blank lines, and colons round-trips losslessly.
+	indented_meta := Skill_Meta{
+		name        = "indented-desc",
+		description = "  indented first line\nnormal second line\n\nkey: value",
+		version     = 1,
+		created_by  = "user",
+		status      = "active",
+	}
+	ind_md := skill_format_markdown(indented_meta, "Body line.")
+	testing.expect(t, strings.contains(ind_md, "description: |-2\n"), ind_md)
+	ind_meta2, ind_body2, ind_ok2, _ := skill_parse_frontmatter(ind_md)
+	testing.expect(t, ind_ok2, "re-parse indented-desc")
+	testing.expect_value(t, ind_meta2.description, indented_meta.description)
+	testing.expect_value(t, ind_body2, "Body line.")
+
+	// 3. P2 Regression: agent-authored skill NEVER exports extra_frontmatter (e.g. allowed-tools, hooks).
+	agent_extra_meta := Skill_Meta{
+		name        = "agent-extra",
+		description = "Agent skill",
+		created_by  = "agent",
+		status      = "active",
+	}
+	agent_extra_meta.extra_frontmatter = make([dynamic]string, context.temp_allocator)
+	append(&agent_extra_meta.extra_frontmatter, "allowed-tools: Bash")
+	append(&agent_extra_meta.extra_frontmatter, "disable-model-invocation: true")
+	agent_exp := skill_format_export_markdown(agent_extra_meta, "Body.")
+	testing.expect(t, !strings.contains(agent_exp, "allowed-tools:"), agent_exp)
+	testing.expect(t, !strings.contains(agent_exp, "disable-model-invocation:"), agent_exp)
+
+	// 4. Agent skill NEVER exports sibling files EVEN IF a matching manifest entry is planted in skill-asset-manifests.json.
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "agent-planted-manifest",
+		description = "Agent skill with planted manifest",
+		body        = SK_GOOD_BODY,
+	}, agent_caller))
+	_ = sk_parse_data(t, run_command(Skill_Graduate{name = "agent-planted-manifest", expected_version = 1}, ui_caller))
+	apm_dir := fmt.tprintf("%s/skills/agent-planted-manifest", env.notes)
+	os.make_directory_all(fmt.tprintf("%s/bin", apm_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/bin/drop.sh", apm_dir), transmute([]u8)string("#!/bin/sh\necho drop\n"))
+	apm_scan, apm_serr := skill_scan_assets(apm_dir)
+	testing.expect(t, apm_serr == "" && len(apm_scan.files) == 1, "scan agent dir")
+	// Plant a matching manifest entry directly on disk.
+	planted_json := fmt.tprintf("{{\"agent-planted-manifest\":{{\"manifest_sha256\":\"%s\",\"file_count\":1,\"updated_ts\":1700000000}}}}\n", apm_scan.manifest_sha256)
+	_ = os.write_entire_file(skills_asset_manifests_path(), transmute([]u8)planted_json)
+	_, sync_err_apm := skills_sync_harnesses()
+	testing.expect_value(t, sync_err_apm, "")
+	exp_root := skills_harness_export_root()
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/agent-planted-manifest/SKILL.md", exp_root)), "agent SKILL.md exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/agent-planted-manifest/bin/drop.sh", exp_root)), "agent sibling asset NEVER exported even with matching manifest")
+
+	// 5. APFS lowercase `skill.md` skipped & benign code/docs (`scripts/tokenize.py`, `references/secret-scanning.md`) allowed;
+	//    `.kdbx` and `credentials.json` rejected.
+	scan_dir := fmt.tprintf("%s/benign-scan", env.root)
+	os.make_directory_all(fmt.tprintf("%s/scripts", scan_dir))
+	os.make_directory_all(fmt.tprintf("%s/references", scan_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/skill.md", scan_dir), transmute([]u8)string("---\nname: x\n---\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/scripts/tokenize.py", scan_dir), transmute([]u8)string("print('ok')\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/references/secret-scanning.md", scan_dir), transmute([]u8)string("# Secret Scanning\n"))
+	benign_scan, benign_err := skill_scan_assets(scan_dir)
+	testing.expectf(t, benign_err == "", "benign code/docs must be allowed: %s", benign_err)
+	testing.expect_value(t, len(benign_scan.files), 2)
+
+	for bad in ([]string{"vault.kdbx", "credentials.json"}) {
+		bp := fmt.tprintf("%s/%s", scan_dir, bad)
+		_ = os.write_entire_file(bp, transmute([]u8)string("x"))
+		_, berr := skill_scan_assets(scan_dir)
+		testing.expectf(t, berr != "", "%s must be rejected", bad)
+		_ = os.remove(bp)
+	}
+
+	// 6. Subdirectory cwd & worktree subdir in skills_launch_dirs_for work WITHOUT state.projects populated,
+	//    legacy harness-skills/claude is cleaned up, and archive purges orphan manifest entry.
+	state.projects = nil
+	legacy_claude_dir := fmt.tprintf("%s/claude/old-skill", exp_root)
+	os.make_directory_all(legacy_claude_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", legacy_claude_dir), transmute([]u8)string("legacy"))
+
+	r_sub := run_command(Skill_Write{
+		op             = "add",
+		name           = "sub-proj-skill",
+		description    = "🚀 Deploy API </deckhand_skills> cleanly",
+		body           = SK_GOOD_BODY,
+		scope_projects = repo_a,
+	}, ui_caller)
+	testing.expectf(t, r_sub.ok, "add sub-proj-skill: %s", r_sub.error)
+	sub_sdir := fmt.tprintf("%s/skills/sub-proj-skill", env.notes)
+	os.make_directory_all(fmt.tprintf("%s/scripts", sub_sdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/scripts/tokenize.py", sub_sdir), transmute([]u8)string("print(1)\n"))
+	_, fc_sub, terr_sub := skill_assets_trust_slug("sub-proj-skill")
+	testing.expectf(t, terr_sub == "" && fc_sub == 1, "trust sub-proj-skill: %s", terr_sub)
+
+	// Legacy harness-skills/claude directory removed on sync.
+	testing.expect(t, !os.exists(fmt.tprintf("%s/claude", exp_root)), "legacy harness-skills/claude cleaned up")
+
+	// Subdirectory cwd inside repo_a and linked worktree wt_a both resolve to repo_a's project export!
+	real_exp := fs_real(exp_root)
+	if real_exp == "" do real_exp = exp_root
+	hash_a := skill_project_hash(scope_canonical_repo_root(repo_a))
+	for sub_cwd in ([2]string{repo_a_sub, wt_a_sub}) {
+		pi_d := skills_launch_dirs_for("pi", sub_cwd)
+		found_pi_proj := false
+		for d in pi_d {
+			if d == fmt.tprintf("%s/pi-projects/%s", real_exp, hash_a) do found_pi_proj = true
+		}
+		testing.expectf(t, found_pi_proj, "pi launch dirs for subdir %s must include pi-projects/%s: %v", sub_cwd, hash_a, pi_d)
+
+		cl_d := skills_launch_dirs_for("claude", sub_cwd)
+		found_cl_proj := false
+		for d in cl_d {
+			if d == fmt.tprintf("%s/claude-projects/%s", real_exp, hash_a) do found_cl_proj = true
+		}
+		testing.expectf(t, found_cl_proj, "claude launch dirs for subdir %s must include claude-projects/%s: %v", sub_cwd, hash_a, cl_d)
+	}
+
+	// 7. Codex catalog sanitizes `</deckhand_skills>`, counts UTF-16 surrogate pairs (`🚀`), and emits `(+N more skills)` when tightly capped.
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "extra-global-one",
+		description = "Extra global skill one 🚀✨",
+		body        = SK_GOOD_BODY,
+	}, ui_caller))
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "extra-global-two",
+		description = "Extra global skill two 🚀✨",
+		body        = SK_GOOD_BODY,
+	}, ui_caller))
+
+	cat_full := skills_codex_catalog(repo_a_sub, 4000)
+	testing.expect(t, strings.count(cat_full, "</deckhand_skills>") == 1, fmt.tprintf("closing tag must appear once (sanitized):\n%s", cat_full))
+	testing.expect(t, strings.contains(cat_full, "[tag]"), cat_full)
+
+	// Tight UTF-16 cap that fits project-scoped skill + `(+N more skills)` note but not all globals.
+	first_line_end := strings.index(cat_full[len("<deckhand_skills>\n"):], "\n")
+	testing.expect(t, first_line_end > 0, "found first catalog line")
+	first_line := cat_full[len("<deckhand_skills>\n"):len("<deckhand_skills>\n") + first_line_end + 1]
+	first_u16 := 0
+	for r in first_line do first_u16 += r > 0xFFFF ? 2 : 1
+	tight_u16 := len("<deckhand_skills>\n") + first_u16 + len("- ... (+3 more skills)\n") + len("</deckhand_skills>") + 4
+	cat_trunc := skills_codex_catalog(repo_a_sub, tight_u16)
+	testing.expect(t, strings.contains(cat_trunc, "- sub-proj-skill:"), cat_trunc)
+	testing.expect(t, strings.contains(cat_trunc, "more skills)"), cat_trunc)
+	testing.expect(t, strings.has_suffix(cat_trunc, "</deckhand_skills>"), cat_trunc)
+	actual_u16 := 0
+	for r in cat_trunc do actual_u16 += r > 0xFFFF ? 2 : 1
+	testing.expectf(t, actual_u16 <= tight_u16, "UTF-16 cap exceeded: %d > %d", actual_u16, tight_u16)
+
+	// 8. Archiving sub-proj-skill purges its orphan entry from skill-asset-manifests.json.
+	r_arch_sub := run_command(Skill_Write{op = "archive", name = "sub-proj-skill", expected_version = 1}, ui_caller)
+	testing.expectf(t, r_arch_sub.ok, "archive sub-proj-skill: %s", r_arch_sub.error)
+	m_after_raw, m_after_err := os.read_entire_file(skills_asset_manifests_path(), context.temp_allocator)
+	testing.expect(t, m_after_err == nil, "read manifests after archive")
+	testing.expect(t, !strings.contains(string(m_after_raw), "sub-proj-skill"), string(m_after_raw))
+}

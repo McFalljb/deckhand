@@ -18,15 +18,16 @@ import "base:runtime"
 import "core:crypto"
 import "core:crypto/sha2"
 import "core:encoding/hex"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
-import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:time"
+import jg "../jsonguard"
 
 SKILL_ASSETS_MAX_FILES :: 64
 SKILL_ASSETS_MAX_BYTES :: 2 * 1024 * 1024
@@ -111,12 +112,11 @@ skill_asset_is_credential_name :: proc(name: string, is_dir: bool) -> bool {
 		return secret_folder(low)
 	}
 	if secret_looking_name(low) do return true
+	if strings.has_suffix(low, ".kdbx") do return true
 	switch low {
-	case "auth.json", "oauth.json", "mcp-auth.json", "models-store.json", ".credentials.json", ".claude.json":
+	case "auth.json", "oauth.json", "mcp-auth.json", "models-store.json",
+	     "credentials.json", ".credentials.json", ".claude.json", "acp_token.json":
 		return true
-	}
-	for kw in ([3]string{"token", "secret", "credential"}) {
-		if strings.contains(low, kw) do return true
 	}
 	return false
 }
@@ -130,7 +130,6 @@ skill_scan_assets_walk :: proc(
 	rel_prefix: string,
 	depth: int,
 	scan: ^Skill_Asset_Scan,
-	cred_ids: []Cred_Id,
 	allocator: runtime.Allocator,
 ) -> string {
 	if depth > SKILL_ASSETS_MAX_DEPTH {
@@ -157,7 +156,7 @@ skill_scan_assets_walk :: proc(
 		if ent == nil do break
 		nm := strings.clone_from_cstring(cstring(&ent.d_name[0]), context.temp_allocator)
 		if nm == "." || nm == ".." do continue
-		if depth == 0 && nm == "SKILL.md" do continue
+		if depth == 0 && strings.equal_fold(nm, "SKILL.md") do continue
 		if skill_is_ignored_metadata_name(nm) do continue
 		append(&names, nm)
 	}
@@ -166,10 +165,6 @@ skill_scan_assets_walk :: proc(
 	for nm in names {
 		full := fmt.tprintf("%s/%s", cur_dir, nm)
 		rel := rel_prefix == "" ? nm : fmt.tprintf("%s/%s", rel_prefix, nm)
-
-		if settings_credential(full, cred_ids) {
-			return fmt.tprintf("refused credential file in skill assets: %s", rel)
-		}
 
 		cfull := strings.clone_to_cstring(full, context.temp_allocator)
 		st: posix.stat_t
@@ -183,7 +178,7 @@ skill_scan_assets_walk :: proc(
 			if skill_asset_is_credential_name(nm, is_dir = true) {
 				return fmt.tprintf("refused credential directory in skill assets: %s", rel)
 			}
-			if werr := skill_scan_assets_walk(real_root, full, rel, depth + 1, scan, cred_ids, allocator); werr != "" {
+			if werr := skill_scan_assets_walk(real_root, full, rel, depth + 1, scan, allocator); werr != "" {
 				return werr
 			}
 			continue
@@ -209,10 +204,6 @@ skill_scan_assets_walk :: proc(
 		if posix.fstat(fd, &fst) != .OK || !posix.S_ISREG(fst.st_mode) {
 			posix.close(fd)
 			return fmt.tprintf("refused non-regular file in skill assets: %s", rel)
-		}
-		if credential_fd(fd, u64(fst.st_dev), u64(fst.st_ino)) {
-			posix.close(fd)
-			return fmt.tprintf("refused credential file in skill assets: %s", rel)
 		}
 		if fst.st_size < 0 || scan.total_bytes + i64(fst.st_size) > SKILL_ASSETS_MAX_BYTES {
 			posix.close(fd)
@@ -268,8 +259,7 @@ skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator
 	real_root := strings.trim_right(fs_real(skill_dir), "/")
 	if real_root == "" do return scan, "cannot resolve skill directory"
 
-	cred_ids := credential_ids()
-	if werr := skill_scan_assets_walk(real_root, real_root, "", 0, &scan, cred_ids, allocator); werr != "" {
+	if werr := skill_scan_assets_walk(real_root, real_root, "", 0, &scan, allocator); werr != "" {
 		return scan, werr
 	}
 
@@ -293,53 +283,6 @@ skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator
 
 // ---- trusted asset manifest store (<data_dir>/skill-asset-manifests.json) ----
 
-@(private = "file")
-skill_manifest_skip_ws :: proc(s: string, pos: ^int) {
-	for pos^ < len(s) {
-		c := s[pos^]
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-			pos^ += 1
-		} else {
-			break
-		}
-	}
-}
-
-@(private = "file")
-skill_manifest_read_str :: proc(s: string, pos: ^int) -> (val: string, ok: bool) {
-	skill_manifest_skip_ws(s, pos)
-	if pos^ >= len(s) || s[pos^] != '"' do return "", false
-	pos^ += 1
-	start := pos^
-	for pos^ < len(s) {
-		c := s[pos^]
-		if c == '\\' {
-			pos^ += 2
-			continue
-		}
-		if c == '"' {
-			val = s[start:pos^]
-			pos^ += 1
-			return val, true
-		}
-		pos^ += 1
-	}
-	return "", false
-}
-
-@(private = "file")
-skill_manifest_read_i64 :: proc(s: string, pos: ^int) -> (val: i64, ok: bool) {
-	skill_manifest_skip_ws(s, pos)
-	start := pos^
-	for pos^ < len(s) && s[pos^] >= '0' && s[pos^] <= '9' {
-		pos^ += 1
-	}
-	if pos^ == start do return 0, false
-	return strconv.parse_i64(s[start:pos^])
-}
-
-// Parses <data_dir>/skill-asset-manifests.json (strict flat schema written by
-// skills_asset_manifests_save_locked) without invoking a general JSON DOM parser.
 @(private = "package")
 skills_asset_manifests_load_locked :: proc(allocator := context.temp_allocator) -> map[string]Skill_Asset_Manifest {
 	out := make(map[string]Skill_Asset_Manifest, 16, allocator)
@@ -347,65 +290,30 @@ skills_asset_manifests_load_locked :: proc(allocator := context.temp_allocator) 
 	if p == "" do return out
 	raw, exists, rerr := memory_read_text_nofollow(p, context.temp_allocator)
 	if rerr != "" || !exists || strings.trim_space(raw) == "" do return out
-
-	pos := 0
-	skill_manifest_skip_ws(raw, &pos)
-	if pos >= len(raw) || raw[pos] != '{' do return out
-	pos += 1
-
-	for pos < len(raw) {
-		skill_manifest_skip_ws(raw, &pos)
-		if pos >= len(raw) || raw[pos] == '}' do break
-		if raw[pos] == ',' {
-			pos += 1
-			continue
-		}
-		slug, slug_ok := skill_manifest_read_str(raw, &pos)
-		if !slug_ok do break
-		skill_manifest_skip_ws(raw, &pos)
-		if pos >= len(raw) || raw[pos] != ':' do break
-		pos += 1
-		skill_manifest_skip_ws(raw, &pos)
-		if pos >= len(raw) || raw[pos] != '{' do break
-		pos += 1
-
+	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
+	if perr != nil do return out
+	root, ok := val.(json.Object)
+	if !ok do return out
+	for k, v in root {
+		if !skill_name_ok(k) do continue
+		o, is_obj := v.(json.Object)
+		if !is_obj do continue
 		m: Skill_Asset_Manifest
-		for pos < len(raw) {
-			skill_manifest_skip_ws(raw, &pos)
-			if pos >= len(raw) do break
-			if raw[pos] == '}' {
-				pos += 1
-				break
-			}
-			if raw[pos] == ',' {
-				pos += 1
-				continue
-			}
-			fk, fk_ok := skill_manifest_read_str(raw, &pos)
-			if !fk_ok do return out
-			skill_manifest_skip_ws(raw, &pos)
-			if pos >= len(raw) || raw[pos] != ':' do return out
-			pos += 1
-			switch fk {
-			case "manifest_sha256":
-				sv, sok := skill_manifest_read_str(raw, &pos)
-				if !sok do return out
-				m.manifest_sha256 = strings.clone(sv, allocator)
-			case "file_count":
-				iv, iok := skill_manifest_read_i64(raw, &pos)
-				if !iok || iv < 0 do return out
-				m.file_count = int(iv)
-			case "updated_ts":
-				iv, iok := skill_manifest_read_i64(raw, &pos)
-				if !iok || iv < 0 do return out
-				m.updated_ts = iv
-			case:
-				return out
-			}
+		if ms, mok := o["manifest_sha256"].(json.String); mok {
+			m.manifest_sha256 = strings.clone(string(ms), allocator)
 		}
-
-		if skill_name_ok(slug) && m.manifest_sha256 != "" && m.file_count > 0 {
-			out[strings.clone(slug, allocator)] = m
+		if fc, fok := o["file_count"].(json.Integer); fok && fc >= 0 {
+			m.file_count = int(fc)
+		} else if fcf, ffok := o["file_count"].(json.Float); ffok && fcf >= 0 {
+			m.file_count = int(fcf)
+		}
+		if ts, tok := o["updated_ts"].(json.Integer); tok && ts >= 0 {
+			m.updated_ts = i64(ts)
+		} else if tsf, tfok := o["updated_ts"].(json.Float); tfok && tsf >= 0 {
+			m.updated_ts = i64(tsf)
+		}
+		if m.manifest_sha256 != "" && m.file_count > 0 {
+			out[strings.clone(k, allocator)] = m
 		}
 	}
 	return out
@@ -478,7 +386,9 @@ skill_assets_trust_slug :: proc(slug: string, allocator := context.temp_allocato
 	if sok, swerr := skills_asset_manifests_save_locked(manifests); !sok {
 		return "", 0, swerr
 	}
-	_, _ = skills_sync_harnesses_locked()
+	if _, sync_err := skills_sync_harnesses_locked(); sync_err != "" {
+		return "", 0, sync_err
+	}
 	return strings.clone(scan.manifest_sha256, allocator), len(scan.files), ""
 }
 
@@ -640,9 +550,6 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 	}
 	if fst.st_size < 0 || i64(fst.st_size) > SKILL_ASSETS_MAX_BYTES {
 		return false, "source skill asset exceeds size cap"
-	}
-	if credential_fd(sfd, u64(fst.st_dev), u64(fst.st_ino)) {
-		return false, "refused credential file during export"
 	}
 
 	data := make([]u8, int(fst.st_size), context.temp_allocator)
@@ -912,11 +819,42 @@ skills_claude_plugin_ready :: proc(plugin_dir: string) -> bool {
 skills_canonical_cwd :: proc(cwd: string, allocator := context.temp_allocator) -> string {
 	trimmed := strings.trim_right(strings.trim_space(cwd), "/")
 	if trimmed == "" do return ""
-	canon := scope_canonical_project(trimmed, context.temp_allocator)
+	canon := scope_canonical_repo_root(trimmed, context.temp_allocator)
 	if canon != "" do return strings.clone(strings.trim_right(canon, "/"), allocator)
 	real := strings.trim_right(fs_real(trimmed), "/")
 	if real != "" do return strings.clone(real, allocator)
 	return strings.clone(trimmed, allocator)
+}
+
+@(private = "file")
+skills_find_project_export_dir :: proc(
+	projects_parent: string,
+	cwd: string,
+	check_fn: proc(string) -> bool,
+	allocator: runtime.Allocator,
+) -> string {
+	if cwd == "" || projects_parent == "" do return ""
+	canon := skills_canonical_cwd(cwd, context.temp_allocator)
+	if canon == "" do return ""
+
+	// Check canonical repo root first (handles git repos, subdirs inside git repos, and linked worktrees).
+	if h := skill_project_hash(canon, context.temp_allocator); h != "" {
+		cand := fmt.tprintf("%s/%s", projects_parent, h)
+		if check_fn(cand) do return strings.clone(cand, allocator)
+	}
+
+	// Fallback for subdirectories of non-git project roots: walk up ancestors (bounded).
+	cur := canon
+	for _ in 0 ..< 16 {
+		parent := strings.trim_right(filepath.dir(cur), "/")
+		if parent == "" || parent == cur || parent == "/" do break
+		cur = parent
+		if h := skill_project_hash(cur, context.temp_allocator); h != "" {
+			cand := fmt.tprintf("%s/%s", projects_parent, h)
+			if check_fn(cand) do return strings.clone(cand, allocator)
+		}
+	}
+	return ""
 }
 
 // Returns the deterministic harness-skills directories to pass at launch time for a
@@ -930,12 +868,6 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 	if real_exp == "" do real_exp = strings.trim_right(exp_root, "/")
 
 	out := make([dynamic]string, 0, 2, allocator)
-	proj_hash := ""
-	if cwd != "" {
-		if canon := skills_canonical_cwd(cwd, context.temp_allocator); canon != "" {
-			proj_hash = skill_project_hash(canon, context.temp_allocator)
-		}
-	}
 
 	switch h {
 	case "pi":
@@ -943,22 +875,16 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 		if skills_dir_has_exported_skills(gdir) {
 			append(&out, strings.clone(gdir, allocator))
 		}
-		if proj_hash != "" {
-			pdir := fmt.tprintf("%s/pi-projects/%s", real_exp, proj_hash)
-			if skills_dir_has_exported_skills(pdir) {
-				append(&out, strings.clone(pdir, allocator))
-			}
+		if pdir := skills_find_project_export_dir(fmt.tprintf("%s/pi-projects", real_exp), cwd, skills_dir_has_exported_skills, allocator); pdir != "" {
+			append(&out, pdir)
 		}
 	case "claude":
 		gdir := fmt.tprintf("%s/claude-plugin", real_exp)
 		if skills_claude_plugin_ready(gdir) {
 			append(&out, strings.clone(gdir, allocator))
 		}
-		if proj_hash != "" {
-			pdir := fmt.tprintf("%s/claude-projects/%s", real_exp, proj_hash)
-			if skills_claude_plugin_ready(pdir) {
-				append(&out, strings.clone(pdir, allocator))
-			}
+		if pdir := skills_find_project_export_dir(fmt.tprintf("%s/claude-projects", real_exp), cwd, skills_claude_plugin_ready, allocator); pdir != "" {
+			append(&out, pdir)
 		}
 	case "codex":
 		gdir := fmt.tprintf("%s/codex", real_exp)
@@ -976,6 +902,13 @@ skills_utf16_len :: proc(s: string) -> int {
 		n += r > 0xFFFF ? 2 : 1
 	}
 	return n
+}
+
+@(private = "file")
+skills_sanitize_catalog_text :: proc(s: string, allocator := context.temp_allocator) -> string {
+	out, _ := strings.replace_all(s, "</deckhand_skills>", "[tag]", allocator)
+	out, _ = strings.replace_all(out, "<deckhand_skills>", "[tag]", allocator)
+	return out
 }
 
 // Builds a compact, UTF-16-bounded `<deckhand_skills>` catalog for Codex SessionStart,
@@ -1018,11 +951,13 @@ skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CAT
 		}
 		if skill_path == "" do continue
 
-		desc := cut_utf8(strings.trim_space(one_line(memory_redact(rec.meta.description, context.temp_allocator), context.temp_allocator)), 160)
+		clean_desc := skills_sanitize_catalog_text(strings.trim_space(one_line(memory_redact(rec.meta.description, context.temp_allocator), context.temp_allocator)), context.temp_allocator)
+		desc := cut_utf8(clean_desc, 160)
+		clean_path := skills_sanitize_catalog_text(skill_path, context.temp_allocator)
 		append(&items, Codex_Cat_Item{
 			name       = rec.meta.name,
 			desc       = desc,
-			path       = skill_path,
+			path       = clean_path,
 			is_project = is_proj,
 			pinned     = rec.meta.pinned,
 			usage      = rec.meta.usage_count,
@@ -1050,15 +985,15 @@ skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CAT
 	for it, idx in items {
 		line := it.desc != "" ? fmt.tprintf("- %s: %s (%s)\n", it.name, it.desc, it.path) : fmt.tprintf("- %s (%s)\n", it.name, it.path)
 		line_u16 := skills_utf16_len(line)
-		remaining := len(items) - idx - 1
-		more_note := remaining > 0 ? fmt.tprintf("- ... (+%d more skills)\n", remaining) : ""
-		more_u16 := remaining > 0 ? skills_utf16_len(more_note) : 0
+		rem_after := len(items) - idx - 1
 
-		if used + line_u16 + more_u16 <= max_utf16_chars {
-			strings.write_string(&b, line)
-			used += line_u16
-			included += 1
-		} else if remaining == 0 && used + line_u16 <= max_utf16_chars {
+		reserve_u16 := 0
+		if rem_after > 0 {
+			note_after := fmt.tprintf("- ... (+%d more skills)\n", rem_after)
+			reserve_u16 = skills_utf16_len(note_after)
+		}
+
+		if used + line_u16 + reserve_u16 <= max_utf16_chars {
 			strings.write_string(&b, line)
 			used += line_u16
 			included += 1
@@ -1066,8 +1001,10 @@ skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CAT
 			if included > 0 {
 				omitted := len(items) - included
 				note := fmt.tprintf("- ... (+%d more skills)\n", omitted)
-				if used + skills_utf16_len(note) <= max_utf16_chars {
+				note_u16 := skills_utf16_len(note)
+				if used + note_u16 <= max_utf16_chars {
 					strings.write_string(&b, note)
+					used += note_u16
 				}
 			}
 			break

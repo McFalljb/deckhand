@@ -26,6 +26,7 @@ import "core:sync"
 import "core:sys/posix"
 import "core:time"
 import "core:unicode/utf8"
+import sq "../sqlite"
 
 // ---- commands ----
 
@@ -1502,11 +1503,12 @@ cut_runes :: proc(s: string, max_runes: int) -> string {
 
 @(private = "file")
 Memory_Recent_Session :: struct {
-	id:      string,
-	harness: string,
-	title:   string,
-	project: string,
-	date:    string,
+	id:         string,
+	session_id: string,
+	harness:    string,
+	title:      string,
+	project:    string,
+	date:       string,
 }
 
 @(private = "file")
@@ -1530,21 +1532,21 @@ memory_recent_account_allowed :: proc(caller: Caller, is_proj: bool, rec_harness
 }
 
 @(private = "file")
-memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -> [dynamic]Memory_Recent_Session {
-	out := make([dynamic]Memory_Recent_Session, context.temp_allocator)
+memory_collect_recent_sessions_in_memory :: proc(caller: Caller, project_id_filter: u64) -> (out: [dynamic]Memory_Recent_Session, scope_project: string, is_proj: bool, scope_ok: bool) {
+	out = make([dynamic]Memory_Recent_Session, context.temp_allocator)
 
 	// Scope: project tabs only see their own project & account; Atlas/UI/Control see default account (or all for local UI).
 	// Canonicalize project root via git common dir so worktree tabs see their parent repo's recent sessions.
-	scope_project := ""
-	s, is_proj := memory_caller_project_session(caller)
+	s: ^Open_Session
+	s, is_proj = memory_caller_project_session(caller)
 	if is_proj {
-		if s == nil do return out
+		if s == nil do return out, "", true, false
 		scope_project = scope_canonical_project(s.cwd)
 	} else if project_id_filter != 0 {
 		if p := find_project(project_id_filter); p != nil {
 			scope_project = scope_canonical_project(p.cwd)
 		} else {
-			return out
+			return out, "", false, false
 		}
 	}
 
@@ -1594,6 +1596,130 @@ memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -
 		})
 	}
 
+	return out, scope_project, is_proj, true
+}
+
+// Enriches recent_sessions with opaque sess_... handles and closed pi sessions from memory-index.db
+// ONLY when the DB already exists and is already at MEMORY_SCHEMA_VERSION (create_if_missing = false;
+// never triggers RW schema migration or VACUUM from memory_loaded / claude.session hooks).
+// Never reads or injects episode_summary.
+@(private = "file")
+memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, scope_project: string, out: ^[dynamic]Memory_Recent_Session) {
+	db_path := memory_db_path()
+	if db_path == "" || !os.exists(db_path) do return
+	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
+	if oerr != "" || db == nil do return
+
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `
+		SELECT s.path, s.session_id, s.harness, s.project_path, s.canonical_project, s.title,
+		       COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) AS eff_ts
+		FROM sources s
+		LEFT JOIN session_stats st ON st.source_path = s.path
+		WHERE s.kind = 'transcript' AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')
+	`)
+
+	binds := make([dynamic]string, context.temp_allocator)
+	next_param :: proc(binds: ^[dynamic]string, val: string) -> int {
+		append(binds, val)
+		return len(binds)
+	}
+
+	if scope_project != "" {
+		pidx := next_param(&binds, scope_project)
+		fmt.sbprintf(&sb, " AND (s.canonical_project = ?%d OR (s.canonical_project = '' AND s.project_path = ?%d))", pidx, pidx)
+	}
+	if !memory_is_local_user(caller) {
+		claude_acct := is_proj ? memory_tab_account_dir(caller.tab_id, .Claude) : memory_default_account_dir(.Claude)
+		codex_acct := is_proj ? memory_tab_account_dir(caller.tab_id, .Codex) : memory_default_account_dir(.Codex)
+		parts := make([dynamic]string, context.temp_allocator)
+		append(&parts, "(s.harness = 'pi' AND s.account_id = '')")
+		if claude_acct != "" {
+			ca := next_param(&binds, claude_acct)
+			append(&parts, fmt.tprintf("(s.harness = 'claude' AND s.account_id = ?%d)", ca))
+		}
+		if codex_acct != "" {
+			xa := next_param(&binds, codex_acct)
+			append(&parts, fmt.tprintf("(s.harness = 'codex' AND s.account_id = ?%d)", xa))
+		}
+		strings.write_string(&sb, " AND (")
+		for part, i in parts {
+			if i > 0 do strings.write_string(&sb, " OR ")
+			strings.write_string(&sb, part)
+		}
+		strings.write_byte(&sb, ')')
+	}
+	strings.write_string(&sb, " ORDER BY eff_ts DESC, s.session_id ASC LIMIT 32")
+
+	stmt, perr := sq.prepare(db, strings.to_string(sb))
+	if perr != "" || stmt == nil do return
+	defer sq.finalize(stmt)
+	for val, i in binds do sq.bind_text(stmt, i + 1, val)
+
+	DB_Row :: struct {
+		base_name:  string,
+		session_id: string,
+		harness:    string,
+		proj_canon: string,
+		title:      string,
+		date:       string,
+	}
+	db_rows := make([dynamic]DB_Row, 0, 16, context.temp_allocator)
+	for sq.step(stmt) == sq.ROW {
+		spath := sq.column_text(stmt, 0)
+		sid := sq.column_text(stmt, 1)
+		harness := sq.column_text(stmt, 2)
+		raw_proj := sq.column_text(stmt, 3)
+		canon_proj := sq.column_text(stmt, 4)
+		eff_proj := canon_proj != "" ? canon_proj : scope_canonical_project(raw_proj)
+		if scope_project != "" && eff_proj != scope_project do continue
+		title := sq.column_text(stmt, 5)
+		eff_ts := sq.column_int64(stmt, 6)
+		date_s := eff_ts > 0 ? date_from_ns(eff_ts * 1_000_000_000) : ""
+		append(&db_rows, DB_Row{
+			base_name  = filepath.base(spath),
+			session_id = sid,
+			harness    = harness,
+			proj_canon = eff_proj,
+			title      = title != "" ? memory_sanitize_title(title) : "(untitled)",
+			date       = date_s,
+		})
+	}
+
+	seen_sess := make(map[string]bool, 16, context.temp_allocator)
+	// Attach sess_... handles to existing in-memory recent_sessions items without changing their id.
+	for &item in out^ {
+		if item.id == "" do continue
+		for row in db_rows {
+			if row.harness == item.harness && strings.contains(row.base_name, item.id) {
+				item.session_id = row.session_id
+				seen_sess[row.session_id] = true
+				break
+			}
+		}
+	}
+
+	// Fill remaining slots (up to MEMORY_RECENT_SESSIONS_MAX) with closed pi sessions from SQLite.
+	for row in db_rows {
+		if len(out^) >= MEMORY_RECENT_SESSIONS_MAX do break
+		if row.harness != "pi" || row.session_id == "" || seen_sess[row.session_id] do continue
+		seen_sess[row.session_id] = true
+		append(out, Memory_Recent_Session{
+			id         = row.session_id,
+			session_id = row.session_id,
+			harness    = "pi",
+			title      = cut_utf8(row.title, 80),
+			project    = memory_project_label(row.proj_canon),
+			date       = row.date,
+		})
+	}
+}
+
+@(private = "file")
+memory_collect_recent_sessions :: proc(caller: Caller, project_id_filter: u64) -> [dynamic]Memory_Recent_Session {
+	out, scope_project, is_proj, scope_ok := memory_collect_recent_sessions_in_memory(caller, project_id_filter)
+	if !scope_ok do return out
+	memory_enrich_recent_sessions_from_db(caller, is_proj, scope_project, &out)
 	return out
 }
 
@@ -1616,11 +1742,17 @@ memory_build_loaded_context :: proc(user_md, memory_md: string, sessions: []Memo
 		strings.write_string(&b, "\n## Recent Sessions\n")
 		for s in sessions {
 			fmt.sbprintf(&b, "- [%s] %s", s.harness, s.title)
-			if s.project != "" do fmt.sbprintf(&b, " (%s", s.project)
-			if s.date != "" {
-				fmt.sbprintf(&b, "%s%s", s.project != "" ? ", " : " (", s.date)
+			meta_n := 0
+			write_meta :: proc(b: ^strings.Builder, meta_n: ^int, val: string) {
+				if val == "" do return
+				strings.write_string(b, meta_n^ == 0 ? " (" : ", ")
+				strings.write_string(b, val)
+				meta_n^ += 1
 			}
-			if s.project != "" || s.date != "" do strings.write_byte(&b, ')')
+			write_meta(&b, &meta_n, s.project)
+			write_meta(&b, &meta_n, s.date)
+			write_meta(&b, &meta_n, s.session_id)
+			if meta_n > 0 do strings.write_byte(&b, ')')
 			strings.write_byte(&b, '\n')
 		}
 	}
@@ -1650,7 +1782,11 @@ memory_loaded_has_context :: proc(caller: Caller, harness := "") -> bool {
 		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok && strings.trim_space(u) != "" do return true
 		if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok && strings.trim_space(m) != "" do return true
 	}
-	sessions := memory_collect_recent_sessions(caller, 0)
+	// Check in-memory claude_history and open_sessions BEFORE probing SQLite.
+	sessions, scope_project, is_proj, scope_ok := memory_collect_recent_sessions_in_memory(caller, 0)
+	if len(sessions) > 0 do return true
+	if !scope_ok do return false
+	memory_enrich_recent_sessions_from_db(caller, is_proj, scope_project, &sessions)
 	return len(sessions) > 0
 }
 
@@ -1746,6 +1882,9 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_byte(&b, '{')
 		strings.write_string(&b, `"id":`); json_quote(&b, s.id)
+		if s.session_id != "" {
+			strings.write_string(&b, `,"session_id":`); json_quote(&b, s.session_id)
+		}
 		strings.write_string(&b, `,"harness":`); json_quote(&b, s.harness)
 		strings.write_string(&b, `,"title":`); json_quote(&b, s.title)
 		strings.write_string(&b, `,"project":`); json_quote(&b, s.project)

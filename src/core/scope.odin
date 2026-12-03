@@ -206,6 +206,42 @@ scope_canonical_project :: proc(path: string, allocator := context.temp_allocato
 	return strings.clone(computed, allocator)
 }
 
+// Bidirectional linked-worktree verification:
+//   1) `cd_real` is an existing real directory (not a symlink).
+//   2) `gd_real` is a direct child `<cd_real>/worktrees/<name>`.
+//   3) `<gd_real>/gitdir` is a regular file whose first line resolves back to `dotgit_path` (`<cur>/.git`).
+@(private = "file")
+scope_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string) -> bool {
+	if dotgit_path == "" || gd_real == "" || cd_real == "" do return false
+	cd_st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(cd_real, context.temp_allocator), &cd_st) != .OK ||
+	   !posix.S_ISDIR(cd_st.st_mode) {
+		return false
+	}
+	wt_prefix := fmt.tprintf("%s/worktrees/", cd_real)
+	if !strings.has_prefix(gd_real, wt_prefix) do return false
+	wt_name := gd_real[len(wt_prefix):]
+	if wt_name == "" || strings.index_byte(wt_name, '/') >= 0 || wt_name == "." || wt_name == ".." {
+		return false
+	}
+	back_path := fmt.tprintf("%s/gitdir", gd_real)
+	back_st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(back_path, context.temp_allocator), &back_st) != .OK ||
+	   !posix.S_ISREG(back_st.st_mode) {
+		return false
+	}
+	bdata, bok := scope_read_small_file(back_path, context.temp_allocator)
+	if !bok do return false
+	back := scope_first_line(bdata)
+	if back == "" do return false
+	if !filepath.is_abs(back) {
+		back, _ = filepath.join({gd_real, back}, context.temp_allocator)
+	}
+	back_real := fs_real(back)
+	g_real := fs_real(dotgit_path)
+	return back_real != "" && g_real != "" && scope_trim_path(back_real) == scope_trim_path(g_real)
+}
+
 @(private = "file")
 scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_allocator) -> string {
 	base := fs_real(raw)
@@ -235,37 +271,36 @@ scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_
 								gd, _ = filepath.join({cur, gd}, context.temp_allocator)
 							}
 							gd_real := fs_real(gd)
-							if gd_real == "" {
-								gd_real, _ = filepath.clean(gd, context.temp_allocator)
-							}
-							gd_real = scope_trim_path(gd_real)
-
-							cpath := fmt.tprintf("%s/commondir", gd_real)
-							if cdata, cok := scope_read_small_file(cpath, context.temp_allocator); cok {
-								cd := scope_first_line(cdata)
-								if cd != "" {
-									if !filepath.is_abs(cd) {
-										cd, _ = filepath.join({gd_real, cd}, context.temp_allocator)
-									}
-									cd_real := fs_real(cd)
-									if cd_real == "" {
-										cd_real, _ = filepath.clean(cd, context.temp_allocator)
-									}
-									cd_real = scope_trim_path(cd_real)
-									main_root := filepath.base(cd_real) == ".git" ? scope_trim_path(filepath.dir(cd_real)) : cd_real
-									if base == cur {
-										return strings.clone(main_root, allocator)
-									}
-									if cur != "/" && strings.has_prefix(base, fmt.tprintf("%s/", cur)) {
-										rel := base[len(cur) + 1:]
-										if rel != "" {
-											return fmt.aprintf("%s/%s", main_root, rel, allocator = allocator)
+							if gd_real != "" {
+								gd_real = scope_trim_path(gd_real)
+								cpath := fmt.tprintf("%s/commondir", gd_real)
+								if cdata, cok := scope_read_small_file(cpath, context.temp_allocator); cok {
+									cd := scope_first_line(cdata)
+									if cd != "" {
+										if !filepath.is_abs(cd) {
+											cd, _ = filepath.join({gd_real, cd}, context.temp_allocator)
+										}
+										cd_real := fs_real(cd)
+										if cd_real != "" {
+											cd_real = scope_trim_path(cd_real)
+											if scope_verify_worktree_backlink(g, gd_real, cd_real) {
+												main_root := filepath.base(cd_real) == ".git" ? scope_trim_path(filepath.dir(cd_real)) : cd_real
+												if base == cur {
+													return strings.clone(main_root, allocator)
+												}
+												if cur != "/" && strings.has_prefix(base, fmt.tprintf("%s/", cur)) {
+													rel := base[len(cur) + 1:]
+													if rel != "" {
+														return fmt.aprintf("%s/%s", main_root, rel, allocator = allocator)
+													}
+												}
+												return strings.clone(main_root, allocator)
+											}
 										}
 									}
-									return strings.clone(main_root, allocator)
 								}
 							}
-							// Non-worktree .git file (e.g. submodule): preserve `base`.
+							// Non-worktree or unverified .git file (e.g. submodule or forged commondir): preserve `base`.
 							return strings.clone(base, allocator)
 						}
 					}
@@ -287,8 +322,8 @@ scope_canonical_project_uncached :: proc(raw: string, allocator := context.temp_
 //   1. Calls `scope_canonical_project(path)` (which resolves symlinks and linked worktrees with commondir).
 //   2. Walks upward for `.git`:
 //      - If `.git` is a directory, returns `canon` immediately (never rewrites standalone repos).
-//      - If `.git` is a regular file containing `gitdir: <dir>` with `/.git/worktrees/<name>`,
-//        returns `<main_root>` (preserving any relative subpath inside the worktree).
+//      - If `.git` is a regular file containing `gitdir: <dir>` with verified `<main>/.git/worktrees/<name>`
+//        and bidirectional `<gitdir>/gitdir` back-link, returns `<main_root>` (preserving any relative subpath).
 //   3. Fallback for deleted worktrees in history: if the path has a `<parent>/<repo>-worktrees/<slug>`
 //      segment (and either `<parent>/<repo>` exists on disk or `canon` no longer exists), normalizes
 //      it to `<parent>/<repo>` while preserving any trailing subpath after `<slug>/`.
@@ -322,22 +357,28 @@ scope_canonical_repo_root :: proc(path: string, allocator := context.temp_alloca
 								gd, _ = filepath.join({cur, gd}, context.temp_allocator)
 							}
 							gd_real := fs_real(gd)
-							if gd_real == "" {
-								gd_real, _ = filepath.clean(gd, context.temp_allocator)
-							}
-							gd_real = scope_trim_path(gd_real)
-							if wt_idx := strings.index(gd_real, "/.git/worktrees/"); wt_idx > 0 {
-								main_root := scope_trim_path(gd_real[:wt_idx])
-								if real := fs_real(main_root); real != "" {
-									main_root = scope_trim_path(real)
-								}
-								if canon != cur && cur != "/" && strings.has_prefix(canon, fmt.tprintf("%s/", cur)) {
-									rel := canon[len(cur) + 1:]
-									if rel != "" {
-										return fmt.aprintf("%s/%s", main_root, rel, allocator = allocator)
+							if gd_real != "" {
+								gd_real = scope_trim_path(gd_real)
+								if wt_idx := strings.index(gd_real, "/.git/worktrees/"); wt_idx > 0 {
+									cd_real := scope_trim_path(fmt.tprintf("%s/.git", gd_real[:wt_idx]))
+									if scope_verify_worktree_backlink(g, gd_real, cd_real) {
+										main_root := scope_trim_path(gd_real[:wt_idx])
+										if real := fs_real(main_root); real != "" {
+											main_root = scope_trim_path(real)
+										}
+										if canon != cur && cur != "/" && strings.has_prefix(canon, fmt.tprintf("%s/", cur)) {
+											rel := canon[len(cur) + 1:]
+											if rel != "" {
+												return fmt.aprintf("%s/%s", main_root, rel, allocator = allocator)
+											}
+										}
+										return strings.clone(main_root, allocator)
 									}
 								}
-								return strings.clone(main_root, allocator)
+							}
+							// Unverified `.git` file (e.g. forged gitdir or submodule): never rewrite or fall through.
+							if canon_exists {
+								return strings.clone(canon, allocator)
 							}
 						}
 					}

@@ -34,6 +34,11 @@ allowed-tools:
   - Bash(deckhand app input *)
   - Bash(deckhand app events *)
   - Bash(deckhand app list-declared *)
+  - Bash(deckhand memory search *)
+  - Bash(deckhand memory sessions)
+  - Bash(deckhand memory sessions *)
+  - Bash(deckhand memory open *)
+  - Bash(deckhand memory read-session *)
   - Bash(pi-desk --skill)
   - Bash(pi-desk tabs)
   - Bash(pi-desk comments)
@@ -66,6 +71,11 @@ allowed-tools:
   - Bash(pi-desk app input *)
   - Bash(pi-desk app events *)
   - Bash(pi-desk app list-declared *)
+  - Bash(pi-desk memory search *)
+  - Bash(pi-desk memory sessions)
+  - Bash(pi-desk memory sessions *)
+  - Bash(pi-desk memory open *)
+  - Bash(pi-desk memory read-session *)
 ---
 
 Run `deckhand --skill` first and follow the manual it prints (it matches the Deckhand app running

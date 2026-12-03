@@ -40,6 +40,9 @@ Session_Stats_Row :: struct {
 	model:                     string,
 	title:                     string,
 	date_ts:                   i64,
+	turn_count:                int,  // prose user+assistant turns; -1 when >64 MB partial scan ran
+	chunks_complete:           bool, // true iff collect_turns && !chunks_truncated && skipped_oversized_lines == 0
+	skipped_oversized_lines:   int,
 	tool_calls:                int,
 	max_err_streak:            int,
 	max_identical_call_streak: int,
@@ -125,7 +128,7 @@ stats_record_ts_ms :: proc(acc: ^Session_Stats_Acc, ms: i64) {
 
 // Structural harness interrupt markers ONLY — never generic substrings like "permission denied",
 // so normal user prompts mentioning errors stay searchable in FTS and titles.
-@(private = "file")
+@(private = "package")
 stats_is_interrupt_text :: proc(txt: string) -> bool {
 	return strings.has_prefix(txt, "[Request interrupted") || strings.has_prefix(txt, "<turn_aborted>")
 }
@@ -540,7 +543,7 @@ memory_stream_transcript_lines :: proc(
 	user_data: rawptr,
 	on_line: proc(user_data: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool,
 	on_overflow: proc(user_data: rawptr, is_gap: bool) = nil,
-) -> (read_stamp: Disk_Stamp, collect_turns: bool, ok: bool) {
+) -> (read_stamp: Disk_Stamp, collect_turns: bool, partial_scan: bool, ok: bool) {
 	fd, st, open_ok := memory_open_regular_fd(
 		src.path,
 		check_cred = true,
@@ -548,7 +551,7 @@ memory_stream_transcript_lines :: proc(
 		cred_ids = cred_ids,
 		expect_root_real = src.root_real,
 	)
-	if !open_ok do return {}, false, false
+	if !open_ok do return {}, false, false, false
 	defer posix.close(fd)
 
 	read_stamp = st
@@ -557,7 +560,7 @@ memory_stream_transcript_lines :: proc(
 	collect_turns = st.size <= max_fts
 	read_cap := collect_turns ? max_fts : max_stream
 
-	if st.size == 0 do return read_stamp, collect_turns, true
+	if st.size == 0 do return read_stamp, collect_turns, false, true
 
 	line_arena: virtual.Arena
 	_ = virtual.arena_init_growing(&line_arena)
@@ -602,10 +605,10 @@ memory_stream_transcript_lines :: proc(
 
 	if strings.has_suffix(strings.to_lower(src.path, context.temp_allocator), ".jsonl.zst") {
 		d := zstd.dctx_create()
-		if d == nil do return {}, false, false
+		if d == nil do return {}, false, false, false
 		defer zstd.dctx_free(d)
 		if zstd.is_error(zstd.dctx_set_parameter(d, zstd.D_WINDOW_LOG_MAX, CODEX_ZST_WINDOW_LOG_MAX)) != 0 {
-			return {}, false, false
+			return {}, false, false, false
 		}
 		in_buf: [CODEX_ZST_READ]u8
 		out_chunk: [32 * 1024]u8
@@ -627,7 +630,7 @@ memory_stream_transcript_lines :: proc(
 			n := posix.read(fd, raw_data(in_buf[:]), uint(want_in))
 			if n < 0 {
 				if posix.errno() == .EINTR do continue
-				return {}, false, false
+				return {}, false, false, false
 			}
 			if n == 0 do break
 			saw_any = true
@@ -638,7 +641,7 @@ memory_stream_transcript_lines :: proc(
 				output := zstd.Out_Buffer{raw_data(out_chunk[:]), len(out_chunk), 0}
 				before_in, before_out := input.pos, output.pos
 				r := zstd.decompress_stream(d, &output, &input)
-				if zstd.is_error(r) != 0 do return {}, false, false
+				if zstd.is_error(r) != 0 do return {}, false, false, false
 				last_r = r
 				if output.pos > 0 {
 					rem := max_stream - total_out
@@ -695,14 +698,14 @@ memory_stream_transcript_lines :: proc(
 						break
 					}
 				}
-				if input.pos == before_in && output.pos == before_out do return {}, false, false
+				if input.pos == before_in && output.pos == before_out do return {}, false, false, false
 			}
 		}
-		if !cap_reached && keep_going && saw_any && last_r != 0 do return {}, false, false
+		if !cap_reached && keep_going && saw_any && last_r != 0 do return {}, false, false, false
 		if !cap_reached && keep_going && (len(line_buf) > 0 || line_overflow) {
 			_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
 		}
-		return read_stamp, collect_turns, true
+		return read_stamp, collect_turns, cap_reached, true
 	}
 
 	if st.size <= max_stream {
@@ -711,7 +714,7 @@ memory_stream_transcript_lines :: proc(
 			n := posix.read(fd, raw_data(chunk[:]), uint(want))
 			if n < 0 {
 				if posix.errno() == .EINTR do continue
-				return {}, false, false
+				return {}, false, false, false
 			}
 			if n == 0 do break
 			total_read += i64(n)
@@ -754,13 +757,14 @@ memory_stream_transcript_lines :: proc(
 		if keep_going && (len(line_buf) > 0 || line_overflow) {
 			_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, collect_turns, user_data, on_line, on_overflow)
 		}
-		return read_stamp, collect_turns, true
+		return read_stamp, collect_turns, false, true
 	}
 
 	// Oversized transcript (> max_stream): never collect FTS chunks; stream a bounded leading header
 	// (complete lines only) for session metadata/cwd, reset streaks across the skipped middle,
 	// then seek and stream the recent tail aligned to a clean JSONL line boundary.
 	collect_turns = false
+	partial_scan = true
 	header_cap := min(i64(64 * 1024), max_stream)
 	header_read: i64 = 0
 	header_end: i64 = 0
@@ -769,7 +773,7 @@ memory_stream_transcript_lines :: proc(
 		n := posix.read(fd, raw_data(chunk[:]), uint(want))
 		if n < 0 {
 			if posix.errno() == .EINTR do continue
-			return {}, false, false
+			return {}, false, false, false
 		}
 		if n == 0 do break
 		chunk_start := header_read
@@ -812,10 +816,10 @@ memory_stream_transcript_lines :: proc(
 	}
 	clear(&line_buf)
 	line_overflow = false
-	if !keep_going do return read_stamp, false, true
+	if !keep_going do return read_stamp, false, partial_scan, true
 
 	tail_cap := min(max_stream, max_fts)
-	if tail_cap <= 0 do return read_stamp, false, true
+	if tail_cap <= 0 do return read_stamp, false, partial_scan, true
 	tail_offset := max(header_end, st.size - tail_cap)
 	skip_first_line := false
 	if tail_offset > header_end {
@@ -823,7 +827,7 @@ memory_stream_transcript_lines :: proc(
 		skip_first_line = true
 	}
 	if posix.lseek(fd, posix.off_t(tail_offset), .SET) < 0 {
-		return {}, false, false
+		return {}, false, false, false
 	}
 
 	tail_read: i64 = 0
@@ -832,7 +836,7 @@ memory_stream_transcript_lines :: proc(
 		n := posix.read(fd, raw_data(chunk[:]), uint(want))
 		if n < 0 {
 			if posix.errno() == .EINTR do continue
-			return {}, false, false
+			return {}, false, false, false
 		}
 		if n == 0 do break
 		tail_read += i64(n)
@@ -887,7 +891,7 @@ memory_stream_transcript_lines :: proc(
 	if keep_going && !skip_first_line && (len(line_buf) > 0 || line_overflow) {
 		_ = dispatch_line(&line_buf, &line_overflow, &line_arena, line_alloc, false, user_data, on_line, on_overflow)
 	}
-	return read_stamp, false, true
+	return read_stamp, false, partial_scan, true
 }
 
 // Emits redacted, bounded chunks for a parsed sequence of conversation turns, capped at
@@ -901,7 +905,7 @@ memory_emit_turn_chunks :: proc(
 	title: string,
 	turns: []Memory_Turn,
 	alloc: runtime.Allocator,
-) -> [dynamic]Memory_Chunk {
+) -> (chunks: [dynamic]Memory_Chunk, truncated: bool) {
 	Tagged_Chunk :: struct {
 		chunk:   Memory_Chunk,
 		is_user: bool,
@@ -909,12 +913,14 @@ memory_emit_turn_chunks :: proc(
 	tagged := make([dynamic]Tagged_Chunk, 0, min(len(turns), MEMORY_TRANSCRIPT_MAX_CHUNKS), alloc)
 	for tr in turns {
 		is_user := tr.role == "user"
+		role_str := is_user ? "user" : "assistant"
 		prefix := is_user ? "User: " : "Assistant: "
 		full := memory_redact(strings.concatenate({prefix, tr.text}, alloc), alloc)
 		if len(full) <= MEMORY_CHUNK_MAX_BYTES {
 			append(&tagged, Tagged_Chunk{
 				chunk = Memory_Chunk{
 					chunk_id  = memory_chunk_id(src.kind, src.path, tr.idx, tr.idx, 0, alloc),
+					role      = role_str,
 					date      = tr.date,
 					title     = title,
 					start_pos = tr.idx,
@@ -932,6 +938,7 @@ memory_emit_turn_chunks :: proc(
 				append(&tagged, Tagged_Chunk{
 					chunk = Memory_Chunk{
 						chunk_id  = memory_chunk_id(src.kind, src.path, tr.idx, tr.idx, sub, alloc),
+						role      = role_str,
 						date      = tr.date,
 						title     = title,
 						start_pos = tr.idx,
@@ -947,9 +954,9 @@ memory_emit_turn_chunks :: proc(
 	}
 
 	if len(tagged) <= MEMORY_TRANSCRIPT_MAX_CHUNKS {
-		chunks := make([dynamic]Memory_Chunk, 0, len(tagged), alloc)
+		chunks = make([dynamic]Memory_Chunk, 0, len(tagged), alloc)
 		for tc in tagged do append(&chunks, tc.chunk)
-		return chunks
+		return chunks, false
 	}
 
 	// Over cap: prioritize all/recent user turns first, then fill remaining budget with recent
@@ -969,11 +976,11 @@ memory_emit_turn_chunks :: proc(
 		}
 	}
 
-	chunks := make([dynamic]Memory_Chunk, 0, MEMORY_TRANSCRIPT_MAX_CHUNKS, alloc)
+	chunks = make([dynamic]Memory_Chunk, 0, MEMORY_TRANSCRIPT_MAX_CHUNKS, alloc)
 	for tc, i in tagged {
 		if keep[i] do append(&chunks, tc.chunk)
 	}
-	return chunks
+	return chunks, true
 }
 
 // Shared guarded JSON object parser for transcript JSONL lines (line cap + depth check first).
@@ -1085,17 +1092,18 @@ memory_chunk_claude_transcript :: proc(
 	cred_ids: []Cred_Id = nil,
 ) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
 	Ctx :: struct {
-		alloc:         runtime.Allocator,
-		file_date:     string,
-		first_prompt:  string,
-		custom_title:  string,
-		ai_title:      string,
-		summary_title: string,
-		cwd:           string,
-		prov:          Claude_Session_Provenance,
-		turns:         [dynamic]Memory_Turn,
-		turn_idx:      int,
-		acc:           Session_Stats_Acc,
+		alloc:                   runtime.Allocator,
+		file_date:               string,
+		first_prompt:            string,
+		custom_title:            string,
+		ai_title:                string,
+		summary_title:           string,
+		cwd:                     string,
+		prov:                    Claude_Session_Provenance,
+		turns:                   [dynamic]Memory_Turn,
+		turn_idx:                int,
+		skipped_oversized_lines: int,
+		acc:                     Session_Stats_Acc,
 	}
 
 	ctx := Ctx{
@@ -1111,6 +1119,8 @@ memory_chunk_claude_transcript :: proc(
 		if is_gap {
 			c.acc.cur_ident_streak = 0
 			c.acc.last_call_sig = ""
+		} else {
+			c.skipped_oversized_lines += 1
 		}
 	}
 
@@ -1212,12 +1222,12 @@ memory_chunk_claude_transcript :: proc(
 			if c.first_prompt == "" do c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 		}
 
+		c.turn_idx += 1
 		if collect_turns {
 			ts_date := c.file_date
 			if ts, tok := o["timestamp"].(json.String); tok {
 				if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
 			}
-			c.turn_idx += 1
 			append(&c.turns, Memory_Turn{
 				idx  = c.turn_idx,
 				date = ts_date,
@@ -1228,7 +1238,7 @@ memory_chunk_claude_transcript :: proc(
 		return true
 	}
 
-	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
+	st, collect_turns, partial_scan, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
 	if !ok do return nil, "", "", {}, {}, false
 	read_stamp = st
 
@@ -1242,14 +1252,18 @@ memory_chunk_claude_transcript :: proc(
 	if title == "" do title = "Claude session"
 
 	project_path = memory_canonical_cwd(ctx.cwd, alloc)
+	chunks_truncated := false
 	if collect_turns {
 		actual_file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
 		for &tr in ctx.turns {
 			if tr.date == "" do tr.date = actual_file_date
 		}
-		chunks = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
 	}
 	stats_row = stats_finalize(&ctx.acc, "claude", project_path, title, read_stamp.mtime, alloc)
+	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
+	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
+	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
 	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
@@ -1263,16 +1277,17 @@ memory_chunk_pi_transcript :: proc(
 	cred_ids: []Cred_Id = nil,
 ) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
 	Ctx :: struct {
-		alloc:        runtime.Allocator,
-		file_date:    string,
-		header_date:  string,
-		session_name: string,
-		first_prompt: string,
-		goal_title:   string,
-		cwd:          string,
-		turns:        [dynamic]Memory_Turn,
-		turn_idx:     int,
-		acc:          Session_Stats_Acc,
+		alloc:                   runtime.Allocator,
+		file_date:               string,
+		header_date:             string,
+		session_name:            string,
+		first_prompt:            string,
+		goal_title:              string,
+		cwd:                     string,
+		turns:                   [dynamic]Memory_Turn,
+		turn_idx:                int,
+		skipped_oversized_lines: int,
+		acc:                     Session_Stats_Acc,
 	}
 
 	ctx := Ctx{
@@ -1288,6 +1303,8 @@ memory_chunk_pi_transcript :: proc(
 		if is_gap {
 			c.acc.cur_ident_streak = 0
 			c.acc.last_call_sig = ""
+		} else {
+			c.skipped_oversized_lines += 1
 		}
 	}
 
@@ -1400,6 +1417,7 @@ memory_chunk_pi_transcript :: proc(
 					}
 				}
 
+				c.turn_idx += 1
 				if collect_turns {
 					ts_date := ""
 					if ts, tok := o["timestamp"].(json.String); tok {
@@ -1411,7 +1429,6 @@ memory_chunk_pi_transcript :: proc(
 					}
 					if ts_date == "" do ts_date = c.header_date != "" ? c.header_date : c.file_date
 
-					c.turn_idx += 1
 					append(&c.turns, Memory_Turn{
 						idx  = c.turn_idx,
 						date = ts_date,
@@ -1446,7 +1463,7 @@ memory_chunk_pi_transcript :: proc(
 		return true
 	}
 
-	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
+	st, collect_turns, partial_scan, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
 	if !ok do return nil, "", "", {}, {}, false
 	read_stamp = st
 
@@ -1457,10 +1474,14 @@ memory_chunk_pi_transcript :: proc(
 	if title == "" do title = "Pi session"
 
 	project_path = memory_canonical_cwd(ctx.cwd, alloc)
+	chunks_truncated := false
 	if collect_turns {
-		chunks = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
 	}
 	stats_row = stats_finalize(&ctx.acc, "pi", project_path, title, read_stamp.mtime, alloc)
+	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
+	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
+	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
 	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
@@ -1944,27 +1965,28 @@ memory_chunk_codex_transcript :: proc(
 	cred_ids: []Cred_Id = nil,
 ) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
 	Ctx :: struct {
-		alloc:               runtime.Allocator,
-		file_date:           string,
-		header_date:         string,
-		session_id:          string,
-		cwd:                 string,
-		first_prompt:        string,
-		saw_session_meta:    bool,
-		is_subagent:         bool,
-		abort_parse:         bool,
-		turns:               [dynamic]Memory_Turn,
-		turn_idx:            int,
-		last_role:           string,
-		last_text_hash:      u64,
-		last_text_len:       int,
-		last_from_event:     bool,
-		last_paired:         bool,
-		acc:                 Session_Stats_Acc,
-		track_skills:        bool,
-		managed_roots:       []string,
-		pending_skill_reads: map[string][dynamic]string,
-		used_skills:         [dynamic]string,
+		alloc:                   runtime.Allocator,
+		file_date:               string,
+		header_date:             string,
+		session_id:              string,
+		cwd:                     string,
+		first_prompt:            string,
+		saw_session_meta:        bool,
+		is_subagent:             bool,
+		abort_parse:             bool,
+		turns:                   [dynamic]Memory_Turn,
+		turn_idx:                int,
+		skipped_oversized_lines: int,
+		last_role:               string,
+		last_text_hash:          u64,
+		last_text_len:           int,
+		last_from_event:         bool,
+		last_paired:             bool,
+		acc:                     Session_Stats_Acc,
+		track_skills:            bool,
+		managed_roots:           []string,
+		pending_skill_reads:     map[string][dynamic]string,
+		used_skills:             [dynamic]string,
 	}
 
 	track_skills := atlas_learning_active()
@@ -1987,6 +2009,8 @@ memory_chunk_codex_transcript :: proc(
 		if is_gap {
 			c.acc.cur_ident_streak = 0
 			c.acc.last_call_sig = ""
+		} else {
+			c.skipped_oversized_lines += 1
 		}
 	}
 
@@ -2010,8 +2034,8 @@ memory_chunk_codex_transcript :: proc(
 		c.last_text_len = len(txt)
 		c.last_from_event = from_event
 		c.last_paired = false
+		c.turn_idx += 1
 		if collect_turns {
-			c.turn_idx += 1
 			append(&c.turns, Memory_Turn{
 				idx  = c.turn_idx,
 				date = ts_date,
@@ -2189,7 +2213,7 @@ memory_chunk_codex_transcript :: proc(
 		return true
 	}
 
-	st, collect_turns, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
+	st, collect_turns, partial_scan, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
 	if !ok do return nil, "", "", {}, {}, false
 	read_stamp = st
 
@@ -2200,7 +2224,7 @@ memory_chunk_codex_transcript :: proc(
 	if ctx.track_skills && len(ctx.used_skills) > 0 {
 		sid := ctx.session_id
 		if sid == "" {
-			sid = session_cluster_opaque_id(src.path, alloc)
+			sid = memory_session_id(src.path, alloc)
 		}
 		_ = skills_record_codex_session_uses(sid, ctx.used_skills[:])
 	}
@@ -2209,9 +2233,13 @@ memory_chunk_codex_transcript :: proc(
 	if title == "" do title = "Codex session"
 
 	project_path = memory_canonical_cwd(ctx.cwd, alloc)
+	chunks_truncated := false
 	if collect_turns {
-		chunks = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
 	}
 	stats_row = stats_finalize(&ctx.acc, "codex", project_path, title, read_stamp.mtime, alloc)
+	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
+	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
+	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
 	return chunks, title, project_path, read_stamp, stats_row, true
 }

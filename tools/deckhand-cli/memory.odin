@@ -17,7 +17,9 @@ import "core:strings"
 
 MEMORY_USAGE :: `Usage:
   deckhand memory search <query> [--limit N] [--kind transcript|memory|skill] [--harness claude|pi|codex] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+  deckhand memory sessions [--harness claude|pi|codex] [--project-id ID] [--account NAME] [--all-accounts] [--model NAME] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--min-errors N] [--limit N] [--offset N]
   deckhand memory open <id> [--before N] [--after N]
+  deckhand memory read-session <session_id> [--from N] [--to M] [--include-tools] [--expect-hash HASH]
   deckhand memory rebuild [--full]
   deckhand memory write --op add|update|supersede|archive [--tier loaded|recall] [--target user|memory|recall] [--id ID] [--version N] [--kind fact|preference|lesson|project] [--source SRC] [--project PROJ] [--why WHY] [--locked] [--unlock] [text...]
   deckhand memory remember [--target user|memory|recall] [--why WHY] <text...>
@@ -76,6 +78,56 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 		}
 		return name, jw_end(&w), ""
 
+	case "sessions":
+		name = "memory sessions"
+		f, ferr := parse_flags(rest, {"harness", "project-id", "account", "model", "since", "until", "min-errors", "limit", "offset"}, {"all-accounts"})
+		if ferr != "" do return name, "", ferr
+		if len(f.pos) > 0 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
+		jw_str(&w, "type", "memory_sessions")
+		if s, ok := f.vals["harness"]; ok {
+			if s != "claude" && s != "pi" && s != "codex" {
+				return name, "", "--harness must be claude, pi, or codex"
+			}
+			jw_str(&w, "harness", s)
+		}
+		if s, ok := f.vals["project-id"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n <= 0 do return name, "", "--project-id must be a positive project id"
+			jw_int(&w, "project_id", n)
+		}
+		if s, ok := f.vals["account"]; ok {
+			if strings.trim_space(s) == "" do return name, "", "--account cannot be empty"
+			jw_str(&w, "account", strings.trim_space(s))
+		}
+		if f.bools["all-accounts"] {
+			jw_bool(&w, "all_accounts", true)
+		}
+		if s, ok := f.vals["model"]; ok {
+			if strings.trim_space(s) != "" do jw_str(&w, "model", strings.trim_space(s))
+		}
+		if s, ok := f.vals["since"]; ok {
+			jw_str(&w, "since", strings.trim_space(s))
+		}
+		if s, ok := f.vals["until"]; ok {
+			jw_str(&w, "until", strings.trim_space(s))
+		}
+		if s, ok := f.vals["min-errors"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n < 0 || n > 100 do return name, "", "--min-errors must be a whole number between 0 and 100"
+			jw_int(&w, "min_errors", n)
+		}
+		if s, ok := f.vals["limit"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n < 1 || n > 100 do return name, "", "--limit must be a whole number between 1 and 100"
+			jw_int(&w, "limit", n)
+		}
+		if s, ok := f.vals["offset"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n < 0 do return name, "", "--offset must be a non-negative integer"
+			jw_int(&w, "offset", n)
+		}
+		return name, jw_end(&w), ""
+
 	case "open":
 		name = "memory open"
 		f, ferr := parse_flags(rest, {"before", "after"}, nil)
@@ -95,6 +147,34 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
 			if !pok || n < 0 || n > 50 do return name, "", "--after must be a whole number between 0 and 50"
 			jw_int(&w, "after", n)
+		}
+		return name, jw_end(&w), ""
+
+	case "read-session":
+		name = "memory read-session"
+		f, ferr := parse_flags(rest, {"from", "to", "expect-hash"}, {"include-tools"})
+		if ferr != "" do return name, "", ferr
+		if len(f.pos) < 1 || strings.trim_space(f.pos[0]) == "" {
+			return name, "", "SESSION_ID is required: `deckhand memory read-session <sess_id> [--from N] [--to M] [--include-tools]`"
+		}
+		if len(f.pos) > 1 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[1])
+		jw_str(&w, "type", "memory_read_session")
+		jw_str(&w, "session_id", strings.trim_space(f.pos[0]))
+		if s, ok := f.vals["from"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n < 1 do return name, "", "--from must be a positive integer"
+			jw_int(&w, "from_turn", n)
+		}
+		if s, ok := f.vals["to"]; ok {
+			n, pok := strconv.parse_i64_of_base(strings.trim_space(s), 10)
+			if !pok || n < 1 do return name, "", "--to must be a positive integer"
+			jw_int(&w, "to_turn", n)
+		}
+		if f.bools["include-tools"] {
+			jw_bool(&w, "include_tools", true)
+		}
+		if s, ok := f.vals["expect-hash"]; ok {
+			if strings.trim_space(s) != "" do jw_str(&w, "expect_hash", strings.trim_space(s))
 		}
 		return name, jw_end(&w), ""
 
@@ -225,7 +305,9 @@ run_memory :: proc(c: ^Ctx, args: []string) -> int {
 		println_out(c, local_error(name, terr))
 		return 1
 	}
-	timeout_ms := name == "memory rebuild" ? 300_000 : DEFAULT_TIMEOUT_MS
+	timeout_ms := DEFAULT_TIMEOUT_MS
+	if name == "memory rebuild" do timeout_ms = 300_000
+	else if name == "memory read-session" do timeout_ms = 60_000
 	result, err := t.call(t, cmd, timeout_ms)
 	if err != "" {
 		println_out(c, local_error(name, err))

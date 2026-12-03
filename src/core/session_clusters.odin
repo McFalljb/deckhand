@@ -72,21 +72,10 @@ SESSION_CLUSTER_CAUSES := [4]Session_Cluster_Cause_Spec{
 	{cause = "repeated_prompts", column = "repeated_prompts",          threshold = SESSION_CLUSTER_REPEATED_PROMPTS_MIN},
 }
 
-// Opaque hash-based session identifier for sample_sessions (never exposes raw transcript paths).
+// Opaque hash-based session identifier for sample_sessions (delegates to shared memory_session_id).
 @(private = "package")
 session_cluster_opaque_id :: proc(source_path: string, allocator := context.temp_allocator) -> string {
-	ctx: sha2.Context_256
-	sha2.init_256(&ctx)
-	sha2.update(&ctx, transmute([]u8)source_path)
-	digest: [32]u8
-	sha2.final(&ctx, digest[:])
-	hex := "0123456789abcdef"
-	buf: [16]u8
-	for i in 0 ..< 8 {
-		buf[i * 2] = hex[digest[i] >> 4]
-		buf[i * 2 + 1] = hex[digest[i] & 0x0f]
-	}
-	return fmt.aprintf("sess_%s", string(buf[:]), allocator = allocator)
+	return memory_session_id(source_path, allocator)
 }
 
 // Deterministic cluster signature for (cause, harness, project_root, model).
@@ -284,7 +273,7 @@ session_clusters_query :: proc(
 							append(&clusters[idx].sample_sessions, Session_Cluster_Sample{
 								title      = strings.clone(sq.column_text(sst, 4), allocator),
 								date_ts    = sq.column_int64(sst, 5),
-								session_id = session_cluster_opaque_id(sq.column_text(sst, 6), allocator),
+								session_id = memory_session_id(sq.column_text(sst, 6), allocator),
 							})
 						}
 					}

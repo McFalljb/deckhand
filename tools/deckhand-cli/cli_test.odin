@@ -2609,3 +2609,60 @@ hook_policy_guard_shadow_enforced_benign_and_fail_open :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found_policy_guard, "hooks.json PreToolUse must wire sync 3s Bash -> hook policy-guard")
 }
+
+@(test)
+memory_cli_sessions_and_read_session :: proc(t: ^testing.T) {
+	// 1. memory sessions parses all optional flags cleanly and validates bounds.
+	name1, cmd1, err1 := parse_memory_cli({"sessions", "--harness", "pi", "--model", "sonnet", "--since", "2026-12-01", "--until", "2026-12-03", "--min-errors", "2", "--limit", "25", "--offset", "5", "--all-accounts"})
+	testing.expect_value(t, name1, "memory sessions")
+	testing.expect_value(t, err1, "")
+	o1, ok1 := parse_obj(cmd1)
+	testing.expect(t, ok1, cmd1)
+	testing.expect_value(t, get_text(o1, "type"), "memory_sessions")
+	testing.expect_value(t, get_text(o1, "harness"), "pi")
+	testing.expect_value(t, get_text(o1, "model"), "sonnet")
+	testing.expect_value(t, get_text(o1, "since"), "2026-12-01")
+	testing.expect_value(t, get_text(o1, "until"), "2026-12-03")
+	testing.expect(t, is_true(o1, "all_accounts"))
+	if v, ok := get_int(o1, "min_errors"); ok do testing.expect_value(t, v, 2)
+	if v, ok := get_int(o1, "limit"); ok do testing.expect_value(t, v, 25)
+	if v, ok := get_int(o1, "offset"); ok do testing.expect_value(t, v, 5)
+
+	_, _, err_bad_lim := parse_memory_cli({"sessions", "--limit", "101"})
+	testing.expect(t, err_bad_lim != "", "sessions --limit > 100 must fail")
+
+	// 2. memory read-session parses session_id, --from, --to, --include-tools, --expect-hash.
+	name2, cmd2, err2 := parse_memory_cli({"read-session", "sess_0123456789abcdef", "--from", "5", "--to", "24", "--include-tools", "--expect-hash", "a1b2c3"})
+	testing.expect_value(t, name2, "memory read-session")
+	testing.expect_value(t, err2, "")
+	o2, ok2 := parse_obj(cmd2)
+	testing.expect(t, ok2, cmd2)
+	testing.expect_value(t, get_text(o2, "type"), "memory_read_session")
+	testing.expect_value(t, get_text(o2, "session_id"), "sess_0123456789abcdef")
+	if v, ok := get_int(o2, "from_turn"); ok do testing.expect_value(t, v, 5)
+	if v, ok := get_int(o2, "to_turn"); ok do testing.expect_value(t, v, 24)
+	testing.expect(t, is_true(o2, "include_tools"))
+	testing.expect_value(t, get_text(o2, "expect_hash"), "a1b2c3")
+
+	_, _, err_no_sid := parse_memory_cli({"read-session"})
+	testing.expect(t, err_no_sid != "", "read-session without session_id must fail")
+
+	// 3. Claude skill allowlist must permit only explicit read-only memory commands (never wildcard).
+	raw_skill, serr := os.read_entire_file("integrations/claude-code/skills/deckhand/SKILL.md", context.temp_allocator)
+	testing.expect(t, serr == nil, "read SKILL.md")
+	skill_txt := string(raw_skill)
+	testing.expect(t, !strings.contains(skill_txt, "Bash(deckhand memory *)"), "SKILL.md must NEVER allowlist wildcard deckhand memory *")
+	testing.expect(t, !strings.contains(skill_txt, "Bash(pi-desk memory *)"), "SKILL.md must NEVER allowlist wildcard pi-desk memory *")
+	for want in ([]string{
+		"Bash(deckhand memory search *)",
+		"Bash(deckhand memory sessions *)",
+		"Bash(deckhand memory open *)",
+		"Bash(deckhand memory read-session *)",
+		"Bash(pi-desk memory search *)",
+		"Bash(pi-desk memory sessions *)",
+		"Bash(pi-desk memory open *)",
+		"Bash(pi-desk memory read-session *)",
+	}) {
+		testing.expectf(t, strings.contains(skill_txt, want), "SKILL.md missing read-only entry %s", want)
+	}
+}

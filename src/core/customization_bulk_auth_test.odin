@@ -96,16 +96,18 @@ test_customization_symlink_dedup_cleanup_and_restore :: proc(t: ^testing.T) {
 	testing.expect(t, adopt_i_id != "", "adopt_id returned")
 	testing.expect(t, !os.exists(pi_agents), "canonical AGENTS.md archived")
 	testing.expect(t, !memory_is_symlink_path(claude_md), "writable claude symlink unlinked")
-	testing.expect(t, memory_is_symlink_path(gem_agents), "read-only ~/.gemini symlink must NEVER be touched")
-	kept_i := exec_i_obj["kept_symlinks"].(json.Array)
-	testing.expect_value(t, len(kept_i), 1)
+	testing.expect(t, !memory_is_symlink_path(gem_agents), "writable ~/.gemini symlink unlinked on cleanup_symlinks")
+	_, has_kept := exec_i_obj["kept_symlinks"]
+	testing.expect(t, !has_kept, "no kept_symlinks when ~/.gemini symlink is cleaned up")
 
-	// Restore should bring back AGENTS.md AND recreate ~/.claude/CLAUDE.md symlink.
+	// Restore should bring back AGENTS.md AND recreate ~/.claude/CLAUDE.md and ~/.gemini/AGENTS.md symlinks.
 	rest_i := run_command(Adoption_Restore{id = adopt_i_id}, ui)
 	testing.expect(t, rest_i.ok, rest_i.error)
 	testing.expect(t, os.exists(pi_agents), "canonical AGENTS.md restored")
 	testing.expect(t, memory_is_symlink_path(claude_md), "claude symlink recreated on restore")
 	testing.expect_value(t, fs_real(claude_md), fs_real(pi_agents))
+	testing.expect(t, memory_is_symlink_path(gem_agents), "gemini symlink recreated on restore")
+	testing.expect_value(t, fs_real(gem_agents), fs_real(pi_agents))
 
 	// 2. Native skills: symlink in ~/.pi/agent/skills/tdd (scanned FIRST) -> canonical ~/.agents/skills/tdd,
 	// plus read-only symlink in ~/.gemini/antigravity/skills/tdd.
@@ -145,13 +147,14 @@ test_customization_symlink_dedup_cleanup_and_restore :: proc(t: ^testing.T) {
 	adopt_s_id := cba_str(exec_s_obj, "adopt_id")
 	testing.expect(t, !os.exists(agents_tdd), "canonical skill dir archived")
 	testing.expect(t, !memory_is_symlink_path(pi_tdd), "pi symlink unlinked")
-	testing.expect(t, memory_is_symlink_path(gem_tdd), "agy ~/.gemini skill symlink untouched")
+	testing.expect(t, !memory_is_symlink_path(gem_tdd), "agy ~/.gemini skill symlink unlinked on cleanup_symlinks")
 
-	// Restore recreates skill dir and pi symlink.
+	// Restore recreates skill dir, pi symlink, and ~/.gemini skill symlink.
 	rest_s := run_command(Adoption_Restore{id = adopt_s_id}, ui)
 	testing.expect(t, rest_s.ok, rest_s.error)
 	testing.expect(t, os.is_dir(agents_tdd), "canonical skill dir restored")
 	testing.expect(t, memory_is_symlink_path(pi_tdd), "pi skill symlink recreated on restore")
+	testing.expect(t, memory_is_symlink_path(gem_tdd), "gemini skill symlink recreated on restore")
 }
 
 @(test)
@@ -226,7 +229,7 @@ test_skills_adopt_all_and_trust_all :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(exec_obj["failed"].(json.Array)), 0)
 	testing.expect(t, !os.exists(alpha_dir), "alpha archived")
 	testing.expect(t, !os.exists(beta_dir), "beta archived")
-	testing.expect(t, os.exists(gamma_dir), "agy gamma must remain untouched (copy-only)")
+	testing.expect(t, !os.exists(gamma_dir), "agy gamma archived with full agy parity")
 
 	// 4. Modify alpha's sibling asset AND create an agent-authored skill with an untrusted sibling file,
 	// then run Skills_Trust_All to trust both atomically.

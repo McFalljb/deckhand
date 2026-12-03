@@ -35,6 +35,8 @@
 //   /compact without cutting pi's transcript. pi's branch summaries still use a local note.
 // - Replays (options.disableContinuation: pi's cache warming, which needs a model promptCache this
 //   provider never sets) are refused.
+import fs from "node:fs";
+import path from "node:path";
 import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger } from "./agy-ledger.ts";
@@ -1041,6 +1043,23 @@ export function createAntigravity(o: AntigravityOptions) {
 		return stream;
 	}
 
+	function readNativePluginSkills(): ReadonlySet<string> | undefined {
+		if (!o.ledgerDir) return undefined;
+		const skillsDir = path.join(path.dirname(o.ledgerDir), "config", "plugins", "deckhand-skills", "skills");
+		try {
+			const entries = fs.readdirSync(skillsDir);
+			const names = new Set<string>();
+			for (const entry of entries) {
+				if (!entry || entry.startsWith(".")) continue;
+				const md = path.join(skillsDir, entry, "SKILL.md");
+				if (fs.existsSync(md)) names.add(entry);
+			}
+			return names.size > 0 ? names : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
 	async function run(model: any, context: any, options: any, answer: Answer) {
 		const messages: any[] = Array.isArray(context?.messages) ? context.messages : [];
 		const signal: AbortSignal | undefined = options.signal;
@@ -1054,9 +1073,10 @@ export function createAntigravity(o: AntigravityOptions) {
 		let st = sessions.get(key);
 		if (!st) sessions.set(key, (st = { produced: [], busy: false, toolCallSeq: 0 }));
 
+		const nativePluginSkills = readNativePluginSkills();
 		const { bridgedTools, activeNames, deferredNames, droppedDeferred } = collectBridgedTools(context);
-		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools);
-		const piSystemSections = extractPiSystemPromptSections(context) ?? "";
+		const piSystemPrompt = extractPiSystemPrompt(context, bridgedTools, nativePluginSkills);
+		const piSystemSections = extractPiSystemPromptSections(context, nativePluginSkills) ?? "";
 		st.activeTools = activeNames;
 		st.deferredTools = deferredNames;
 		const warnDeferredCap =

@@ -147,8 +147,8 @@ parse_skill_cli :: proc(c: ^Ctx, args: []string) -> (name, cmd, err: string) {
 			return name, "", "--trigger must be agent or user"
 		}
 		har := strings.trim_space(f.vals["harness"])
-		if har != "pi" && har != "claude" && har != "codex" {
-			return name, "", "--harness must be pi, claude, or codex"
+		if har != "pi" && har != "claude" && har != "codex" && har != "agy" {
+			return name, "", "--harness must be pi, claude, codex, or agy"
 		}
 		jw_str(&w, "type", "skill_record_use")
 		jw_str(&w, "name", strings.trim_space(f.pos[0]))

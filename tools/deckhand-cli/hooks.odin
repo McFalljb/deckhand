@@ -116,6 +116,10 @@ pre_tool_use_output :: proc(ctx: string) -> string {
 	return fmt.aprintf(`{{"hookSpecificOutput":{{"hookEventName":"PreToolUse","additionalContext":%s}}}}`, quoted(ctx))
 }
 
+agy_session_start_output :: proc(ctx: string) -> string {
+	return fmt.aprintf(`{{"injectSteps":[{{"systemMessage":{{"systemMessage":%s}}}}]}}`, quoted(ctx))
+}
+
 @(private = "file")
 hook_fail :: proc(c: ^Ctx, event, why: string) {
 	c.write_err(c, fmt.aprintf("deckhand hook %s: %s\n", event, why))
@@ -443,8 +447,15 @@ attach_comments :: proc(c: ^Ctx, event, head: string, recall_ctx := "", hello_ms
 }
 
 run_hook :: proc(c: ^Ctx, event: string) {
+	is_agy := event == "agy-session-start" || event == "agy-post-tool-use"
+	if is_agy && c.getenv != nil && strings.trim_space(c.getenv("DECKHAND_AGY_ACP")) == "1" {
+		if c.read_stdin != nil do c.read_stdin()
+		c.write_out(c, "{}")
+		return
+	}
 	if path, token := tab_env(c); path == "" || token == "" {
 		if c.read_stdin != nil do c.read_stdin() // drained; outside Deckhand a hook does nothing
+		if is_agy do c.write_out(c, "{}")
 		return
 	}
 	raw := c.read_stdin != nil ? c.read_stdin() : ""
@@ -651,6 +662,21 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		hook_call(c, event, turn_cmd("waiting"))
 	case "codex-stop":
 		hook_call(c, event, turn_cmd("idle", question = ends_with_question(get_text(input, "last_assistant_message"))))
+	case "agy-session-start":
+		// Antigravity SessionStart hook (agy-plugin/hooks.json): inject managed instructions,
+		// project-scoped skills catalog, and Loaded Memory. Fail-open: always emit valid JSON.
+		model := get_text(input, "modelName")
+		if len(model) > HOOK_MODEL_MAX do model = ""
+		if mem_ctx := fetch_memory_loaded_context(c, event, "agy", model, CODEX_HOOK_HELLO_MS, CODEX_HOOK_CALL_MS); mem_ctx != "" {
+			c.write_out(c, agy_session_start_output(mem_ctx))
+		} else {
+			c.write_out(c, "{}")
+		}
+	case "agy-post-tool-use":
+		// Antigravity PostToolUse hook on read_file|view_file: record Deckhand skill usage
+		// for agy-plugin / agy-projects SKILL.md reads, then always emit {}.
+		hook_agy_post_tool_use(c, event, input)
+		c.write_out(c, "{}")
 	case "notification":
 		kind, _ := get_str(input, "notification_type")
 		switch kind {
@@ -850,16 +876,16 @@ slug_from_managed_rel :: proc(rel: []string, allow_notes_subdir: bool) -> string
 	slug := rel[n - 2]
 	if !skill_slug_ok(slug) do return ""
 	if n == 3 && (rel[0] == "skills" || rel[0] == "harness-skills") do return slug
-	if n == 4 && rel[0] == "harness-skills" && (rel[1] == "pi" || rel[1] == "claude" || rel[1] == "codex") {
+	if n == 4 && rel[0] == "harness-skills" && (rel[1] == "pi" || rel[1] == "claude" || rel[1] == "codex" || rel[1] == "agy") {
 		return slug
 	}
-	if n == 5 && rel[0] == "harness-skills" && rel[1] == "claude-plugin" && rel[2] == "skills" {
+	if n == 5 && rel[0] == "harness-skills" && (rel[1] == "claude-plugin" || rel[1] == "agy-plugin") && rel[2] == "skills" {
 		return slug
 	}
 	if n == 5 && rel[0] == "harness-skills" && rel[1] == "pi-projects" && skill_proj_hash_ok(rel[2]) {
 		return slug
 	}
-	if n == 6 && rel[0] == "harness-skills" && rel[1] == "claude-projects" && skill_proj_hash_ok(rel[2]) && rel[3] == "skills" {
+	if n == 6 && rel[0] == "harness-skills" && (rel[1] == "claude-projects" || rel[1] == "agy-projects") && skill_proj_hash_ok(rel[2]) && rel[3] == "skills" {
 		return slug
 	}
 	if allow_notes_subdir && n == 4 && rel[0] == "notes" && rel[1] == "skills" do return slug
@@ -931,6 +957,38 @@ hook_skill_use :: proc(c: ^Ctx, event: string, input: json.Object) {
 	jw_str(&w, "name", slug)
 	jw_str(&w, "trigger", "agent")
 	jw_str(&w, "harness", "claude")
+	if _, ok := hook_call(c, event, jw_end(&w), HOOK_ASYNC_HELLO_MS, HOOK_ASYNC_CALL_MS); ok {
+		_ = hook_session_append(c, session_id, "skill", sh)
+	}
+}
+
+@(private = "file")
+hook_agy_post_tool_use :: proc(c: ^Ctx, event: string, input: json.Object) {
+	if get_text(input, "error") != "" || is_true(input, "is_error") do return
+	tc := get_obj(input, "toolCall")
+	args := get_obj(tc, "args")
+	read_path := get_text(args, "Path")
+	if read_path == "" do read_path = get_text(args, "AbsolutePath")
+	if read_path == "" do read_path = get_text(args, "file_path")
+	if read_path == "" do read_path = get_text(input, "Path")
+	if read_path == "" do read_path = get_text(input, "AbsolutePath")
+	if read_path == "" do read_path = get_text(input, "file_path")
+	if read_path == "" do return
+
+	slug := skill_slug_from_read_path(c, read_path)
+	if slug == "" do return
+
+	session_id := get_text(input, "conversationId")
+	if session_id == "" do session_id = get_text(input, "session_id")
+	st := hook_session_load(c, session_id)
+	sh := hook_sha256_prefix(slug, 16)
+	if st.unusable || st.skills[sh] || len(st.skills) >= SKILL_USE_MAX_PER_SESSION do return
+
+	w := jw_begin()
+	jw_str(&w, "type", "skill_record_use")
+	jw_str(&w, "name", slug)
+	jw_str(&w, "trigger", "agent")
+	jw_str(&w, "harness", "agy")
 	if _, ok := hook_call(c, event, jw_end(&w), HOOK_ASYNC_HELLO_MS, HOOK_ASYNC_CALL_MS); ok {
 		_ = hook_session_append(c, session_id, "skill", sh)
 	}

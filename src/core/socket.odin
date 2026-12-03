@@ -2145,6 +2145,7 @@ tokens_load :: proc(path: string, key: []u8) -> (ok: bool, why: string) {
 		case "pi":     st.kind = .Pi
 		case "claude": st.kind = .Claude
 		case "codex":  st.kind = .Codex
+		case "agy":    st.kind = .Agy
 		case:          return false, "bad kind"
 		}
 

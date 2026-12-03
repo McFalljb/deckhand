@@ -1351,6 +1351,8 @@ skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: str
 
 CLAUDE_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\",\"description\":\"Deckhand-managed shared skills\",\"version\":\"1.0.0\"}\n"
 CLAUDE_PROJECT_PLUGIN_JSON :: "{\"name\":\"deckhand-project-skills\",\"description\":\"Deckhand project-scoped skills\",\"version\":\"1.0.0\"}\n"
+AGY_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\"}\n"
+AGY_GLOBAL_HOOKS_JSON :: "{\"deckhand-memory\":{\"SessionStart\":[{\"type\":\"command\",\"command\":\"\\\"$DECKHAND_CLI\\\" hook agy-session-start\",\"timeout\":10}],\"PostToolUse\":[{\"matcher\":\"read_file|view_file\",\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$DECKHAND_CLI\\\" hook agy-post-tool-use\",\"timeout\":5}]}]}}\n"
 
 @(private = "file")
 skills_sync_skill_map_locked :: proc(
@@ -1491,10 +1493,51 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		skill_remove_tree_nofollow(real_export, claude_plugin_dir)
 	}
 
+	// 2b. Global Antigravity plugin export:
+	//     <export_root>/agy-plugin/plugin.json (name: "deckhand-skills")
+	//     <export_root>/agy-plugin/hooks.json  (SessionStart + PostToolUse hooks)
+	//     <export_root>/agy-plugin/skills/<slug>/SKILL.md (+ trusted assets)
+	//     ALWAYS write plugin.json & hooks.json (even when 0 agy skills exist) so standalone
+	//     agy tabs always receive Deckhand instructions and Loaded Memory via SessionStart.
+	agy_global_set := make(map[string]Skill_Record, len(global_exportable), context.temp_allocator)
+	for rec in global_exportable {
+		if scope_matches(rec.meta.scope, "", "agy", "") {
+			agy_global_set[rec.meta.name] = rec
+		}
+	}
+	agy_plugin_dir := fmt.tprintf("%s/agy-plugin", real_export)
+	real_ap, aperr := memory_ensure_dir_nofollow(agy_plugin_dir)
+	if aperr != "" {
+		if first_err == "" do first_err = aperr
+	} else {
+		ap_manifest := fmt.tprintf("%s/plugin.json", real_ap)
+		cur_am, cur_am_ok, _ := memory_read_text_nofollow(ap_manifest, context.temp_allocator)
+		am_ok := true
+		am_err := ""
+		if !cur_am_ok || cur_am != AGY_GLOBAL_PLUGIN_JSON {
+			am_ok, am_err = memory_write_atomic(real_export, ap_manifest, AGY_GLOBAL_PLUGIN_JSON)
+		}
+		if !am_ok && first_err == "" do first_err = am_err
+
+		ap_hooks := fmt.tprintf("%s/hooks.json", real_ap)
+		cur_ah, cur_ah_ok, _ := memory_read_text_nofollow(ap_hooks, context.temp_allocator)
+		ah_ok := true
+		ah_err := ""
+		if !cur_ah_ok || cur_ah != AGY_GLOBAL_HOOKS_JSON {
+			ah_ok, ah_err = memory_write_atomic(real_export, ap_hooks, AGY_GLOBAL_HOOKS_JSON)
+		}
+		if !ah_ok && first_err == "" do first_err = ah_err
+
+		if aerr := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/skills", real_ap), agy_global_set, manifests); aerr != "" && first_err == "" {
+			first_err = aerr
+		}
+	}
+
 	// 3. Project-scoped exports derived directly from active skills' scope.projects
 	//    (never reads unsynchronized state.projects, safe on background memory_sync_worker!).
 	pi_proj_keep := make(map[string]bool, 8, context.temp_allocator)
 	claude_proj_keep := make(map[string]bool, 8, context.temp_allocator)
+	agy_proj_keep := make(map[string]bool, 8, context.temp_allocator)
 
 	if len(project_exportable) > 0 {
 		seen_proj_roots := make(map[string]bool, len(project_exportable), context.temp_allocator)
@@ -1549,6 +1592,21 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 						}
 					}
 				}
+
+				// agy-projects/<hash>/skills/<slug>/SKILL.md
+				agy_pset := make(map[string]Skill_Record, len(project_exportable), context.temp_allocator)
+				for cand in project_exportable {
+					if scope_matches(cand.meta.scope, canon, "agy", "") {
+						agy_pset[cand.meta.name] = cand
+					}
+				}
+				if len(agy_pset) > 0 {
+					agy_proj_keep[phash] = true
+					adir := fmt.tprintf("%s/agy-projects/%s/skills", real_export, phash)
+					if aerr := skills_sync_skill_map_locked(real_export, adir, agy_pset, manifests); aerr != "" && first_err == "" {
+						first_err = aerr
+					}
+				}
 			}
 		}
 	}
@@ -1560,6 +1618,10 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	claude_projects_root := fmt.tprintf("%s/claude-projects", real_export)
 	if os.is_dir(claude_projects_root) && !memory_is_symlink_path(claude_projects_root) {
 		skill_cleanup_stale_project_dirs(real_export, claude_projects_root, claude_proj_keep)
+	}
+	agy_projects_root := fmt.tprintf("%s/agy-projects", real_export)
+	if os.is_dir(agy_projects_root) && !memory_is_symlink_path(agy_projects_root) {
+		skill_cleanup_stale_project_dirs(real_export, agy_projects_root, agy_proj_keep)
 	}
 
 	claude_reload_mark_skills_dirty()
@@ -2161,8 +2223,8 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 		return fail("non-local callers cannot set trigger=user"), false
 	}
 	harness := strings.to_lower(strings.trim_space(c.harness), context.temp_allocator)
-	if harness != "pi" && harness != "claude" && harness != "codex" {
-		return fail("harness must be pi, claude, or codex"), false
+	if harness != "pi" && harness != "claude" && harness != "codex" && harness != "agy" {
+		return fail("harness must be pi, claude, codex, or agy"), false
 	}
 	if math.is_nan(c.cost_delta_usd) || math.is_inf(c.cost_delta_usd, 0) || c.cost_delta_usd < 0 {
 		return fail("cost_delta_usd must be a non-negative finite number"), false

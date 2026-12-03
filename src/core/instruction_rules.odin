@@ -224,7 +224,7 @@ rule_store_path :: proc(allocator := context.temp_allocator) -> string {
 
 @(private = "package")
 rule_valid_global_file :: proc(name: string) -> bool {
-	return name == "CLAUDE.md" || name == "AGENTS.md" || name == "pi.md" || name == "codex.md"
+	return name == "CLAUDE.md" || name == "AGENTS.md" || name == "pi.md" || name == "codex.md" || name == "agy.md"
 }
 
 @(private = "package")
@@ -236,6 +236,8 @@ instruction_harness_filename :: proc(harness: string) -> string {
 		return "CLAUDE.md"
 	case "codex":
 		return "codex.md"
+	case "agy":
+		return "agy.md"
 	}
 	return ""
 }
@@ -274,7 +276,7 @@ instruction_read_overrides_map :: proc(allocator := context.temp_allocator) -> m
 	if perr != nil do return out
 	obj, ok := val.(json.Object)
 	if !ok do return out
-	for h in ([3]string{"pi", "claude", "codex"}) {
+	for h in ([4]string{"pi", "claude", "codex", "agy"}) {
 		if s, sok := obj[h].(json.String); sok {
 			if m, mok := instruction_parse_mode(s); mok {
 				out[h] = m
@@ -493,7 +495,7 @@ rule_resolve_target_path :: proc(
 	switch target_kind {
 	case "global":
 		if !rule_valid_global_file(tf) {
-			return "", "", "", 0, "global target_file must be CLAUDE.md, AGENTS.md, pi.md, or codex.md"
+			return "", "", "", 0, "global target_file must be CLAUDE.md, AGENTS.md, pi.md, codex.md, or agy.md"
 		}
 		idir_raw := rule_instructions_dir(context.temp_allocator)
 		if idir_raw == "" do return "", "", "", 0, "notes root is not configured"
@@ -1494,7 +1496,7 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 	if idir != "" && os.is_dir(idir) && !memory_is_symlink_path(idir) {
 		if real_idir := fs_real(idir); real_idir != "" {
 			real_idir = strings.trim_right(real_idir, "/")
-			for nm in ([4]string{"CLAUDE.md", "AGENTS.md", "pi.md", "codex.md"}) {
+			for nm in ([5]string{"CLAUDE.md", "AGENTS.md", "pi.md", "codex.md", "agy.md"}) {
 				// Skip inactive per-harness override files when overrides.json sets that harness to "inherit".
 				switch nm {
 				case "pi.md":
@@ -1503,6 +1505,8 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 					if instruction_override_mode("claude") == .Inherit do continue
 				case "codex.md":
 					if instruction_override_mode("codex") == .Inherit do continue
+				case "agy.md":
+					if instruction_override_mode("agy") == .Inherit do continue
 				}
 				abs := fmt.tprintf("%s/%s", real_idir, nm)
 				append(&targets, Lint_Target{
@@ -1577,7 +1581,8 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 	replace_pi := instruction_override_mode("pi") == .Replace
 	replace_claude := instruction_override_mode("claude") == .Replace
 	replace_codex := instruction_override_mode("codex") == .Replace
-	is_replaced_pair :: proc(fa, fb: string, rep_pi, rep_claude, rep_codex: bool) -> bool {
+	replace_agy := instruction_override_mode("agy") == .Replace
+	is_replaced_pair :: proc(fa, fb: string, rep_pi, rep_claude, rep_codex, rep_agy: bool) -> bool {
 		other := ""
 		if fa == "global/AGENTS.md" {
 			other = fb
@@ -1589,6 +1594,7 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 		if other == "global/pi.md" && rep_pi do return true
 		if other == "global/CLAUDE.md" && rep_claude do return true
 		if other == "global/codex.md" && rep_codex do return true
+		if other == "global/agy.md" && rep_agy do return true
 		return false
 	}
 
@@ -1597,7 +1603,7 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 		for j in i + 1 ..< len(bullets) {
 			b := bullets[j]
 			if a.file == b.file do continue
-			if is_replaced_pair(a.file, b.file, replace_pi, replace_claude, replace_codex) do continue
+			if is_replaced_pair(a.file, b.file, replace_pi, replace_claude, replace_codex, replace_agy) do continue
 
 			// Duplicate check: identical normalized text OR Jaccard >= 0.80 with >= 3 tokens.
 			is_dup := a.norm == b.norm

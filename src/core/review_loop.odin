@@ -1116,7 +1116,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 					}
 				}
 			}
-		} else if seg1 == "claude-plugin" {
+		} else if seg1 == "claude-plugin" || seg1 == "agy-plugin" {
 			if strings.has_prefix(after_1, "skills/") {
 				after_2 := after_1[7:]
 				s3 := strings.index_byte(after_2, '/')
@@ -1128,7 +1128,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 					}
 				}
 			}
-		} else if seg1 == "claude-projects" {
+		} else if seg1 == "claude-projects" || seg1 == "agy-projects" {
 			s2 := strings.index_byte(after_1, '/')
 			if s2 == 16 && strings.has_prefix(after_1[s2 + 1:], "skills/") {
 				after_3 := after_1[s2 + 1 + 7:]
@@ -4341,6 +4341,8 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 		add_source(&sources, &seen_real, "~/.pi/agent/AGENTS.md", fmt.tprintf("%s/.pi/agent/AGENTS.md", h), false, false)
 		add_source(&sources, &seen_real, "~/.claude/CLAUDE.md", fmt.tprintf("%s/.claude/CLAUDE.md", h), false, false)
 		add_source(&sources, &seen_real, "~/.codex/AGENTS.md", fmt.tprintf("%s/.codex/AGENTS.md", h), false, false)
+		add_source(&sources, &seen_real, "~/.gemini/AGENTS.md", fmt.tprintf("%s/.gemini/AGENTS.md", h), false, false)
+		add_source(&sources, &seen_real, "~/.gemini/GEMINI.md", fmt.tprintf("%s/.gemini/GEMINI.md", h), false, false)
 	} else {
 		if pdir := strings.trim_right(pi_agent_dir(), "/"); pdir != "" {
 			add_source(&sources, &seen_real, "~/.pi/agent/AGENTS.md", fmt.tprintf("%s/AGENTS.md", pdir), false, false)
@@ -4348,6 +4350,8 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 		if home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"); home != "" {
 			add_source(&sources, &seen_real, "~/.claude/CLAUDE.md", fmt.tprintf("%s/.claude/CLAUDE.md", home), false, false)
 			add_source(&sources, &seen_real, "~/.codex/AGENTS.md", fmt.tprintf("%s/.codex/AGENTS.md", home), false, false)
+			add_source(&sources, &seen_real, "~/.gemini/AGENTS.md", fmt.tprintf("%s/.gemini/AGENTS.md", home), false, false)
+			add_source(&sources, &seen_real, "~/.gemini/GEMINI.md", fmt.tprintf("%s/.gemini/GEMINI.md", home), false, false)
 		}
 	}
 
@@ -4379,6 +4383,9 @@ review_collect_existing_lines :: proc(project_root: string, allocator := context
 				}
 				if instruction_override_mode("codex") != .Inherit {
 					add_source(&sources, &seen_real, "instructions/codex.md", fmt.tprintf("%s/codex.md", d), true, false)
+				}
+				if instruction_override_mode("agy") != .Inherit {
+					add_source(&sources, &seen_real, "instructions/agy.md", fmt.tprintf("%s/agy.md", d), true, false)
 				}
 			}
 		}

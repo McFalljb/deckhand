@@ -914,3 +914,42 @@ test("bridge reconnect: agy that never connects deckhand-pi remounts at most onc
 		await r.ag.closeAll();
 	}
 });
+
+test("agyEnvFor always sets DECKHAND_AGY_ACP=1 and extractPiSystemPrompt deduplicates native plugin skills", async () => {
+	const { agyEnvFor, profileOf } = await import("../lib/agy-accounts.ts");
+	const p = profileOf("/tmp/dh-agy-root", { name: "default", method: "oauth-personal" });
+	const env = agyEnvFor({ name: "default", method: "oauth-personal" }, p, undefined, { PATH: "/bin", DECKHAND_TOKEN: "secret" });
+	assert.equal(env.DECKHAND_AGY_ACP, "1");
+	assert.equal(env.DECKHAND_TOKEN, undefined);
+
+	const skillsXml = `<available_skills>
+  <skill>
+    <name>shared-deploy</name>
+    <description>Already loaded by agy deckhand-skills plugin</description>
+    <location>/data/harness-skills/pi/shared-deploy/SKILL.md</location>
+  </skill>
+  <skill>
+    <name>pi-only-skill</name>
+    <description>Only in pi</description>
+    <location>/data/harness-skills/pi/pi-only-skill/SKILL.md</location>
+  </skill>
+</available_skills>`;
+
+	const nativeSet = new Set(["shared-deploy"]);
+	const deduped = extractPiSystemPrompt(
+		{ messages: [{ role: "system", content: "", sections: { skills: skillsXml, addendum: "Keep concise." } }] },
+		[],
+		nativeSet,
+	);
+	assert.ok(deduped);
+	assert.doesNotMatch(deduped, /shared-deploy/);
+	assert.match(deduped, /pi-only-skill/);
+	assert.match(deduped, /Keep concise\./);
+
+	// When ALL skills are already native plugin skills, drop the empty <available_skills> wrapper cleanly.
+	const allNative = extractPiSystemPromptSections(
+		{ messages: [{ role: "system", content: "", sections: { skills: skillsXml } }] },
+		new Set(["shared-deploy", "pi-only-skill"]),
+	);
+	assert.equal(allNative, undefined);
+});

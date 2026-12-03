@@ -938,12 +938,6 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                           );
                         })}
                       </div>
-                      <div class="muted small atlas-agy-note">
-                        <strong>agy (read-only):</strong> {instructions.agy.note}
-                        {instructions.agy.native_files.length > 0
-                          ? ` (${instructions.agy.native_files.length} native ${instructions.agy.native_files.length === 1 ? "file" : "files"} discovered)`
-                          : ""}
-                      </div>
                     </div>
 
                     <div class={"atlas-card" + (budget.level !== "ok" ? " warn" : "")}>
@@ -1023,32 +1017,6 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                                   {nf.has_symlink_ancestor ? <span class="atlas-tag">Symlink</span> : null}
                                   {activeH.duplicate_warning && nf.bytes > 0 ? <span class="atlas-tag warn">Duplicate</span> : null}
                                   {nf.read_only ? <span class="atlas-tag">Read-only</span> : null}
-                                  <span class="spacer" />
-                                  <span class="muted small">{formatBytes(nf.bytes)}</span>
-                                </div>
-                                <div class="muted small mono atlas-path-line">{nf.source_path}</div>
-                                {nf.linked_paths && nf.linked_paths.length > 0 ? (
-                                  <div class="muted small">
-                                    +{nf.linked_paths.length} {nf.linked_paths.length === 1 ? "symlink" : "symlinks"}
-                                  </div>
-                                ) : null}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      ) : null}
-
-                      {instructions.agy.native_files.length > 0 ? (
-                        <div class="atlas-prop-details">
-                          <div class="muted small">Discovered standalone agy files (read-only):</div>
-                          <div class="atlas-list">
-                            {instructions.agy.native_files.map((nf) => (
-                              <div key={`${nf.source_path}:${nf.account}`} class="atlas-subrow">
-                                <div class="atlas-card-row">
-                                  <strong class="small">{nf.filename}</strong>
-                                  <span class="atlas-tag">agy ({nf.account})</span>
-                                  <span class="atlas-tag">Read-only</span>
-                                  {nf.has_symlink_ancestor ? <span class="atlas-tag">Symlink</span> : null}
                                   <span class="spacer" />
                                   <span class="muted small">{formatBytes(nf.bytes)}</span>
                                 </div>

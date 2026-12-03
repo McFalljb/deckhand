@@ -55,8 +55,8 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 			jw_str(&w, "kind", s)
 		}
 		if s, ok := f.vals["harness"]; ok {
-			if s != "claude" && s != "pi" && s != "codex" {
-				return name, "", "--harness must be claude, pi, or codex"
+			if s != "claude" && s != "pi" && s != "codex" && s != "agy" {
+				return name, "", "--harness must be claude, pi, codex, or agy"
 			}
 			jw_str(&w, "harness", s)
 		}
@@ -93,8 +93,8 @@ parse_memory_cli :: proc(args: []string) -> (name, cmd, err: string) {
 		if len(f.pos) > 0 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
 		jw_str(&w, "type", "memory_sessions")
 		if s, ok := f.vals["harness"]; ok {
-			if s != "claude" && s != "pi" && s != "codex" {
-				return name, "", "--harness must be claude, pi, or codex"
+			if s != "claude" && s != "pi" && s != "codex" && s != "agy" {
+				return name, "", "--harness must be claude, pi, codex, or agy"
 			}
 			jw_str(&w, "harness", s)
 		}

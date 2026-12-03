@@ -129,12 +129,38 @@ export function extractPiTools(context: any): PiToolDef[] {
 const AGY_NATIVE_SECTIONS = new Set(["preamble", "tools", "rules", "docs", "cwd", "project_context"]);
 
 /**
+ * Filters out `<skill>` blocks inside `<available_skills>` whose `<name>` is already loaded
+ * natively by `agy`'s `deckhand-skills` plugin, preventing duplicate skill entries in pi tabs
+ * running `antigravity/*` models. Drops empty `<available_skills>` wrappers cleanly.
+ */
+export function filterAvailableSkills(text: string, nativePluginSkills?: ReadonlySet<string>): string {
+	if (!nativePluginSkills || nativePluginSkills.size === 0 || !text.includes("<available_skills>")) {
+		return text;
+	}
+	return text.replace(/<available_skills>([\s\S]*?)<\/available_skills>/g, (full, inner: string) => {
+		let keptCount = 0;
+		const filtered = inner.replace(/<skill>([\s\S]*?)<\/skill>\s*/g, (skillBlock: string, body: string) => {
+			const nameMatch = /<name>\s*([^<\s][^<]*?)\s*<\/name>/i.exec(body);
+			if (nameMatch && nativePluginSkills.has(nameMatch[1].trim())) {
+				return "";
+			}
+			keptCount += 1;
+			return skillBlock;
+		});
+		if (keptCount === 0 && !/<skill>/i.test(filtered)) {
+			return "";
+		}
+		return `<available_skills>${filtered}</available_skills>`;
+	}).replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
  * Extracts only pi's non-built-in system prompt sections (skills, addendum, custom extension
  * sections), excluding the bridged tool-name list. Used both by `extractPiSystemPrompt` and to
  * detect mid-session instruction changes (e.g. `/autoresearch`) without triggering spurious
  * resends when background MCP servers connect.
  */
-export function extractPiSystemPromptSections(context: any): string | undefined {
+export function extractPiSystemPromptSections(context: any, nativePluginSkills?: ReadonlySet<string>): string | undefined {
 	const sections = new Map<string, string>();
 	let sawSections = false;
 	const plainParts: string[] = [];
@@ -161,7 +187,7 @@ export function extractPiSystemPromptSections(context: any): string | undefined 
 		// Preserve pi's addendum, skills (e.g. Atlas's deckhand-desk), and every custom extension section
 		for (const [name, value] of sections) {
 			if (AGY_NATIVE_SECTIONS.has(name)) continue;
-			const trimmed = value.trim();
+			const trimmed = filterAvailableSkills(value.trim(), nativePluginSkills);
 			if (trimmed) out.push(trimmed);
 		}
 	} else if (plainParts.length) {
@@ -169,8 +195,10 @@ export function extractPiSystemPromptSections(context: any): string | undefined 
 		// skipping trivial test/default stubs like "You are pi."
 		const joined = plainParts.join("\n\n");
 		const skillsIdx = joined.indexOf("<available_skills>");
-		if (skillsIdx >= 0) out.push(joined.slice(skillsIdx).trim());
-		else if (joined.length > 40 && !/^You are pi\.?$/i.test(joined) && !/^You are an expert coding assistant/i.test(joined)) out.push(joined);
+		if (skillsIdx >= 0) {
+			const filtered = filterAvailableSkills(joined.slice(skillsIdx).trim(), nativePluginSkills);
+			if (filtered) out.push(filtered);
+		} else if (joined.length > 40 && !/^You are pi\.?$/i.test(joined) && !/^You are an expert coding assistant/i.test(joined)) out.push(joined);
 	}
 	const text = out.join("\n\n").trim();
 	return text || undefined;
@@ -181,9 +209,9 @@ export function extractPiSystemPromptSections(context: any): string | undefined 
  * instructions, and custom extension sections) plus guidance about the bridged `deckhand-pi` MCP
  * tools. Returns undefined when there is nothing to add.
  */
-export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToolDef[]): string | undefined {
+export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToolDef[], nativePluginSkills?: ReadonlySet<string>): string | undefined {
 	const out: string[] = [];
-	const core = extractPiSystemPromptSections(context);
+	const core = extractPiSystemPromptSections(context, nativePluginSkills);
 	if (core) out.push(core);
 
 	if (bridgedTools.length > 0) {

@@ -2,10 +2,10 @@
 // Atlas -> Instructions & Skills & Adoption History (web client parity).
 
 export type OverrideMode = "inherit" | "append" | "replace";
-export type SupportedHarness = "pi" | "claude" | "codex";
+export type SupportedHarness = "pi" | "claude" | "codex" | "agy";
 export type SkillFilter = "all" | "deckhand" | "native" | "atlas" | "shadowed";
 
-export const SUPPORTED_HARNESSES: readonly SupportedHarness[] = ["pi", "claude", "codex"];
+export const SUPPORTED_HARNESSES: readonly SupportedHarness[] = ["pi", "claude", "codex", "agy"];
 export const HOOK_WARN_BYTES = 6000;
 export const PI_WARN_BYTES = 16384;
 export const COMBINED_CONTEXT_WARN_BYTES = 8192;
@@ -224,13 +224,11 @@ export function parseInstructionsData(raw: unknown): InstructionsData {
       pi: parseHarnessInstructions(hs.pi),
       claude: parseHarnessInstructions(hs.claude),
       codex: parseHarnessInstructions(hs.codex),
+      agy: parseHarnessInstructions(hs.agy),
     },
     agy: {
-      read_only: agy.read_only === undefined ? true : asBool(agy.read_only),
-      note: asStr(
-        agy.note,
-        "Standalone agy tabs are read-only discovery only; antigravity/* models in pi tabs receive full Deckhand instructions.",
-      ),
+      read_only: asBool(agy.read_only),
+      note: asStr(agy.note),
       native_files: Array.isArray(agy.native_files) ? agy.native_files.map(parseNativeInstructionFile) : [],
     },
   };
@@ -334,7 +332,7 @@ export function harnessLabel(harness: string): string {
     case "codex":
       return "Codex";
     case "agy":
-      return "agy";
+      return "Antigravity";
     default:
       return harness || "unknown";
   }
@@ -349,7 +347,7 @@ export function harnessShortLabel(harness: string): string {
     case "codex":
       return "Codex";
     case "agy":
-      return "agy";
+      return "Antigravity";
     default:
       return harness || "unknown";
   }
@@ -363,6 +361,8 @@ export function harnessOverrideFilename(harness: SupportedHarness): string {
       return "CLAUDE.md";
     case "codex":
       return "codex.md";
+    case "agy":
+      return "agy.md";
   }
 }
 

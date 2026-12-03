@@ -55,13 +55,16 @@ import "core:sync"
 import "core:time"
 
 // Set atomically when skills_sync_harnesses_locked creates/updates harness-skills/ so
-// cold-start Codex watchers pick up newly created harness-skills/codex/ on the next poll.
+// cold-start Codex/Agy watchers pick up newly created harness-skills dirs on the next poll.
 @(private = "package")
 codex_skills_watcher_dirty: bool
+@(private = "package")
+agy_skills_watcher_dirty: bool
 
 @(private = "package")
 claude_reload_mark_skills_dirty :: proc() {
 	sync.atomic_store(&codex_skills_watcher_dirty, true)
+	sync.atomic_store(&agy_skills_watcher_dirty, true)
 }
 
 CLAUDE_RELOAD_FOLDER_MAX :: 256 // entries a watched folder's digest looks at
@@ -1032,7 +1035,8 @@ claude_reload_poll :: proc(h: Harness) {
 	now := time.tick_now()
 	cwds := cwds_now(h)
 	key := strings.concatenate({strings.join(cwds, "\x00", context.temp_allocator), "\x01", strings.join(accounts_now(h), "\x00", context.temp_allocator)}, context.temp_allocator)
-	dirty := h == .Codex && sync.atomic_exchange(&codex_skills_watcher_dirty, false)
+	dirty := (h == .Codex && sync.atomic_exchange(&codex_skills_watcher_dirty, false)) ||
+		(h == .Agy && sync.atomic_exchange(&agy_skills_watcher_dirty, false))
 	if key != w.key || dirty {
 		delete(w.key)
 		w.key = strings.clone(key)
@@ -1098,6 +1102,7 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 	old := w.srcs
 	w.srcs = {}
 	if len(cwds) > 0 && h == .Codex do codex_sources(w, cwds)
+	else if len(cwds) > 0 && h == .Agy do agy_sources(w, cwds)
 	else if len(cwds) > 0 {
 		ids := credential_ids() // the sign-in files' ids, once for every source
 		// each running tab's account's config folder (claude_accounts.odin), for its tabs only
@@ -1185,6 +1190,29 @@ codex_sources :: proc(w: ^Watcher, cwds: []string) {
 	if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
 		cx_skills := fmt.tprintf("%s/codex", exp_root)
 		if path_kind(cx_skills) == .Dir do add(w, cx_skills, "", .Folder, ids)
+	}
+}
+
+// What a running Antigravity tab reads at SessionStart / plugin load: Deckhand unified instructions
+// (AGENTS.md, agy.md, overrides.json) and exported agy-plugin / agy-projects skills.
+@(private = "file")
+agy_sources :: proc(w: ^Watcher, cwds: []string) {
+	ids := credential_ids()
+	if idir := rule_instructions_dir(context.temp_allocator); idir != "" {
+		add(w, fmt.tprintf("%s/AGENTS.md", idir), "", .File, ids)
+		add(w, fmt.tprintf("%s/agy.md", idir), "", .File, ids)
+		add(w, fmt.tprintf("%s/overrides.json", idir), "", .File, ids)
+	}
+	if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
+		add(w, fmt.tprintf("%s/agy-plugin/skills", exp_root), "", .Folder, ids)
+		add(w, fmt.tprintf("%s/agy-plugin/hooks.json", exp_root), "", .File, ids)
+		for c in cwds {
+			if canon := skills_canonical_cwd(c, context.temp_allocator); canon != "" {
+				if h := skill_project_hash(canon, context.temp_allocator); h != "" {
+					add(w, fmt.tprintf("%s/agy-projects/%s/skills", exp_root, h), c, .Folder, ids)
+				}
+			}
+		}
 	}
 }
 

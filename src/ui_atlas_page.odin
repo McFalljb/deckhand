@@ -472,9 +472,7 @@ Atlas_Instructions_Data :: struct {
 	global_bytes:     int,
 	global_lines:     int,
 	global_tokens:    int,
-	harnesses:        [3]Atlas_Harness_Inst, // 0=pi, 1=claude, 2=codex
-	agy_note:         string,
-	agy_native_files: []Atlas_Native_Inst_File,
+	harnesses:        [4]Atlas_Harness_Inst, // 0=pi, 1=claude, 2=codex, 3=agy
 	all_native_files: [dynamic]Atlas_Native_Inst_File,
 }
 
@@ -482,7 +480,7 @@ Atlas_Inst_Adopt_State :: struct {
 	active:               bool,
 	source_path:          string, // owned
 	dest_path:            string, // owned
-	target:               string, // owned ("global" | "pi" | "claude" | "codex")
+	target:               string, // owned ("global" | "pi" | "claude" | "codex" | "agy")
 	harness:              string, // owned
 	account:              string, // owned
 	digest:               string, // owned
@@ -2220,7 +2218,7 @@ atlas_instructions_refresh :: proc() {
 		}
 		return list[:]
 	}
-	harness_keys := [3]string{"pi", "claude", "codex"}
+	harness_keys := [4]string{"pi", "claude", "codex", "agy"}
 	if hs, hok := root["harnesses"].(json.Object); hok {
 		for hk, hi in harness_keys {
 			ho, ok := hs[hk].(json.Object)
@@ -2246,10 +2244,6 @@ atlas_instructions_refresh :: proc() {
 			}
 			if inst.harnesses[hi].mode == "" do inst.harnesses[hi].mode = "inherit"
 		}
-	}
-	if agy, aok := root["agy"].(json.Object); aok {
-		inst.agy_note = atlas_json_str(agy, "note", a)
-		inst.agy_native_files = parse_native_files(agy["native_files"], &inst.all_native_files, a)
 	}
 	atlas_page.instructions = inst
 	app.redraw = true
@@ -2541,25 +2535,25 @@ atlas_skill_has_harness :: proc(scope_harnesses, h: string) -> bool {
 }
 
 atlas_skill_toggle_harness :: proc(sk: Atlas_Skill_Row, code: int) {
-	// code: 0=All, 1=pi, 2=claude, 3=codex
+	// code: 0=All, 1=pi, 2=claude, 3=codex, 4=agy
 	next_h := ""
 	if code == 0 {
 		next_h = ""
 	} else {
-		names := [3]string{"pi", "claude", "codex"}
+		names := [4]string{"pi", "claude", "codex", "agy"}
 		target := names[code - 1]
 		is_all := strings.trim_space(sk.scope_harnesses) == ""
 		if is_all {
 			next_h = target
 		} else {
-			sel: [3]bool
+			sel: [4]bool
 			for nm, i in names {
 				sel[i] = atlas_skill_has_harness(sk.scope_harnesses, nm)
 			}
 			sel[code - 1] = !sel[code - 1]
 			cnt := 0
 			for b in sel do if b do cnt += 1
-			if cnt == 0 || cnt == 3 {
+			if cnt == 0 || cnt == 4 {
 				next_h = ""
 			} else {
 				sb := strings.builder_make(context.temp_allocator)
@@ -4353,10 +4347,11 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 			all_h := strings.trim_space(sk.scope_harnesses) == ""
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 				clay.Text("Harnesses:", txt(th.text_muted, FONT_UI_SMALL))
-				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * 4 + 0)), "All", {what = .Skill_Harness_Toggle, idx = i, uval = 0}, active = all_h)
-				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * 4 + 1)), "pi", {what = .Skill_Harness_Toggle, idx = i, uval = 1}, active = !all_h && atlas_skill_has_harness(sk.scope_harnesses, "pi"))
-				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * 4 + 2)), "Claude", {what = .Skill_Harness_Toggle, idx = i, uval = 2}, active = !all_h && atlas_skill_has_harness(sk.scope_harnesses, "claude"))
-				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * 4 + 3)), "Codex", {what = .Skill_Harness_Toggle, idx = i, uval = 3}, active = !all_h && atlas_skill_has_harness(sk.scope_harnesses, "codex"))
+				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * 5 + 0)), "All", {what = .Skill_Harness_Toggle, idx = i, uval = 0}, active = all_h)
+				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * 5 + 1)), "pi", {what = .Skill_Harness_Toggle, idx = i, uval = 1}, active = !all_h && atlas_skill_has_harness(sk.scope_harnesses, "pi"))
+				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * 5 + 2)), "Claude", {what = .Skill_Harness_Toggle, idx = i, uval = 2}, active = !all_h && atlas_skill_has_harness(sk.scope_harnesses, "claude"))
+				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * 5 + 3)), "Codex", {what = .Skill_Harness_Toggle, idx = i, uval = 3}, active = !all_h && atlas_skill_has_harness(sk.scope_harnesses, "codex"))
+				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * 5 + 4)), "Antigravity", {what = .Skill_Harness_Toggle, idx = i, uval = 4}, active = !all_h && atlas_skill_has_harness(sk.scope_harnesses, "agy"))
 				spacer()
 				is_global := strings.trim_space(sk.scope_projects) == ""
 				if !is_global || focused_proj != "" {
@@ -4479,12 +4474,12 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 		border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 	}) {
 		clay.Text("Per-Harness Overrides", txt(th.text, WEIGHT_BOLD))
-		h_labels := [3]string{"pi", "Claude Code", "Codex"}
-		h_files := [3]string{"pi.md", "CLAUDE.md", "codex.md"}
+		h_labels := [4]string{"pi", "Claude Code", "Codex", "Antigravity"}
+		h_files := [4]string{"pi.md", "CLAUDE.md", "codex.md", "agy.md"}
 		mode_keys := [3]string{"inherit", "append", "replace"}
 		mode_lbls := [3]string{"Inherit", "Append", "Replace"}
 
-		for hi in 0 ..< 3 {
+		for hi in 0 ..< 4 {
 			h := inst.harnesses[hi]
 			cur_mode := h.mode != "" ? h.mode : "inherit"
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
@@ -4510,24 +4505,11 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 				}
 			}
 		}
-
-		// Compact read-only Antigravity (agy) row
-		if clay.UI()({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {0, 0, pu(SP_1), 0}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
-			border = {color = cc(th.border), width = {top = pu(core.BORDER_W)}},
-		}) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-				clay.Text("Antigravity (agy)", txt(th.text_secondary, WEIGHT_BOLD))
-				atlas_badge("Read-only discovery", th.text_muted)
-			}
-			agy_txt, _ := wrap_clip("Standalone agy tabs load ~/.gemini/ natively (read-only discovery). Antigravity models in pi tabs use your Deckhand pi instructions & skills.", inner_w, 2, FONT_UI_SMALL)
-			clay.TextDynamic(agy_txt, {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
-		}
 	}
 
 	// Effective Preview panel (toggleable)
 	if atlas_page.inst_preview_open {
-		pi_idx := clamp(atlas_page.inst_preview_harness, 0, 2)
+		pi_idx := clamp(atlas_page.inst_preview_harness, 0, 3)
 		ph := inst.harnesses[pi_idx]
 		if clay.UI(clay.ID("atlas_inst_preview"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
@@ -4537,14 +4519,14 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 		}) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 				clay.Text("Effective Preview", txt(th.text, WEIGHT_BOLD))
-				p_lbls := [3]string{"pi", "Claude", "Codex"}
-				for hi in 0 ..< 3 {
+				p_lbls := [4]string{"pi", "Claude", "Codex", "Antigravity"}
+				for hi in 0 ..< 4 {
 					atlas_pill_btn(clay.ID("atlas_inst_prev_h", u32(hi)), p_lbls[hi], {what = .Inst_Preview_Harness, idx = hi}, active = pi_idx == hi)
 				}
 				spacer()
 				clay.TextDynamic(fmt.tprintf("%s · ~%s tokens", atlas_fmt_bytes(i64(ph.effective_bytes)), atlas_fmt_tokens(ph.estimated_tokens)), txt(ph.hook_cap_warning ? th.waiting : th.text_muted, FONT_UI_SMALL))
 			}
-			clay.Text("Applies: Next turn in pi · Next start/resume in Claude & Codex", txt(th.text_muted, FONT_UI_SMALL))
+			clay.Text("Applies: Next turn in pi · Next start/resume in Claude, Codex & Antigravity", txt(th.text_muted, FONT_UI_SMALL))
 			if ph.hook_cap_warning {
 				wmsg := ph.truncated ? "Effective instructions exceed the harness hook budget and will be trimmed at SessionStart." : "Effective instructions are nearing the harness hook budget — consider shortening."
 				clay.TextDynamic(wmsg, txt(th.waiting, FONT_UI_SMALL))
@@ -4629,7 +4611,7 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 				clay.Text("Target:", txt(th.text_muted, FONT_UI_SMALL))
 				atlas_pill_btn(clay.ID("atlas_inst_adopt_tgt", 0), "Global (AGENTS.md)", {what = .Inst_Adopt_Set_Target, idx = 0}, active = ia.target == "global")
-				if ia.harness == "pi" || ia.harness == "claude" || ia.harness == "codex" {
+				if ia.harness == "pi" || ia.harness == "claude" || ia.harness == "codex" || ia.harness == "agy" {
 					atlas_pill_btn(clay.ID("atlas_inst_adopt_tgt", 1), fmt.tprintf("%s override", ia.harness), {what = .Inst_Adopt_Set_Target, idx = 1}, active = ia.target == ia.harness)
 				}
 			}
@@ -4641,7 +4623,7 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 					arch_lbl := ia.archive_source ? "☑ Archive native copy (recommended)" : "☐ Archive native copy"
 					atlas_pill_btn(clay.ID("atlas_inst_adopt_arch"), arch_lbl, {what = .Inst_Adopt_Toggle_Archive}, active = ia.archive_source)
 				} else {
-					why := ia.has_symlink_ancestor ? "Archive disabled: inside a symlinked folder (copy-only)" : "Archive disabled: ~/.gemini is read-only (copy-only)"
+					why := ia.has_symlink_ancestor ? "Archive disabled: inside a symlinked folder (copy-only)" : "Archive disabled: source is read-only (copy-only)"
 					clay.TextDynamic(why, txt(th.text_muted, FONT_UI_SMALL))
 				}
 				spacer()
@@ -6153,17 +6135,17 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		inst := &atlas_page.instructions
 		atlas_inst_edit_target("global", inst.global_path, "AGENTS.md", inst.global_exists)
 	case .Inst_Edit_Harness:
-		if h.idx >= 0 && h.idx < 3 {
-			targets := [3]string{"pi", "claude", "codex"}
-			labels := [3]string{"pi.md", "CLAUDE.md", "codex.md"}
+		if h.idx >= 0 && h.idx < 4 {
+			targets := [4]string{"pi", "claude", "codex", "agy"}
+			labels := [4]string{"pi.md", "CLAUDE.md", "codex.md", "agy.md"}
 			hh := atlas_page.instructions.harnesses[h.idx]
 			atlas_inst_edit_target(targets[h.idx], hh.override_path, labels[h.idx], hh.override_exists)
 		}
 	case .Inst_Set_Mode:
 		hi := h.idx / 4
 		mi := h.idx % 4
-		if hi >= 0 && hi < 3 && mi >= 0 && mi < 3 {
-			targets := [3]string{"pi", "claude", "codex"}
+		if hi >= 0 && hi < 4 && mi >= 0 && mi < 3 {
+			targets := [4]string{"pi", "claude", "codex", "agy"}
 			modes := [3]string{"inherit", "append", "replace"}
 			r := client_run(core.Instructions_Set{target = targets[hi], mode = modes[mi]})
 			if r.ok {
@@ -6177,7 +6159,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_page.inst_preview_open = !atlas_page.inst_preview_open
 		app.redraw = true
 	case .Inst_Preview_Harness:
-		if h.idx >= 0 && h.idx < 3 {
+		if h.idx >= 0 && h.idx < 4 {
 			atlas_page.inst_preview_harness = h.idx
 			app.redraw = true
 		}
@@ -6195,7 +6177,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		if atlas_page.inst_adopt.active {
 			src := strings.clone(atlas_page.inst_adopt.source_path, context.temp_allocator)
 			tgt := h.idx == 0 ? "global" : strings.clone(atlas_page.inst_adopt.harness, context.temp_allocator)
-			if tgt == "global" || tgt == "pi" || tgt == "claude" || tgt == "codex" {
+			if tgt == "global" || tgt == "pi" || tgt == "claude" || tgt == "codex" || tgt == "agy" {
 				atlas_inst_adopt_preview(src, tgt)
 			}
 		}

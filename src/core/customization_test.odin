@@ -388,12 +388,16 @@ customization_symlink_ancestor_adopt_restore_and_security :: proc(t: ^testing.T)
 	testing.expect(t, !path_has_symlink_ancestor(claude_md, stop_at_home = true), "regular path under HOME has no symlink ancestor")
 	testing.expect(t, path_has_symlink_ancestor(pi_md, stop_at_home = true), "file under symlinked parent dir MUST be detected")
 
-	// 3. Instructions_Get discovers native files including read-only agy ~/.gemini/GEMINI.md, never agy profiles.
+	// 3. Instructions_Get discovers native files including agy ~/.gemini/GEMINI.md, never agy profiles.
 	r_get := run_command(Instructions_Get{}, ui)
 	d_get := cust_parse_data(t, r_get)
 	testing.expect(t, !strings.contains(r_get.data, "antigravity/profiles"), "Instructions_Get must never read antigravity/profiles")
+	hs_obj, _ := d_get["harnesses"].(json.Object)
+	agy_h_obj, _ := hs_obj["agy"].(json.Object)
+	agy_h_files, _ := agy_h_obj["native_files"].(json.Array)
+	testing.expect(t, len(agy_h_files) == 1, "discovered ~/.gemini/GEMINI.md under harnesses.agy")
 	agy_obj, _ := d_get["agy"].(json.Object)
-	testing.expect_value(t, cust_bool(agy_obj, "read_only"), true)
+	testing.expect_value(t, cust_bool(agy_obj, "read_only"), false)
 	agy_files, _ := agy_obj["native_files"].(json.Array)
 	testing.expect(t, len(agy_files) == 1, "discovered ~/.gemini/GEMINI.md")
 

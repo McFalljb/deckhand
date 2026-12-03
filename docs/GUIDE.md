@@ -1728,6 +1728,11 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
   `copilot-instructions.md`, `lsp-config.json`, and `instructions/`, `skills/`, `agents/` are
   readable in the editor, Files, or uploads; `mcp-config.json`, `config.json`, `providers.json`,
   `session-state/`, and all other files are denied by default.
+- **Transcript search**: Deckhand's own indexer reads `session-state/<uuid>/events.jsonl` (never
+  through the editor, Files, uploads or agents) into the local search index: your prompts,
+  Copilot's replies and high-signal tool calls, all redacted, with the project taken from the
+  session's `cwd`. Search them with `memory_search` and `harness` = `copilot`; Deckhand-managed
+  skills Copilot invokes (`skill.invoked`) count as skill uses once per session.
 - **Extra flags** (yours only): `--model`, `--effort`, `--reasoning-effort`, `--agent`,
   `--add-dir`, `--allow-all`, `--yolo`, `--allow-tool`, `--deny-tool`, `--allow-url`,
   `--deny-url`, `--sandbox`, `--no-sandbox`, and `--no-auto-update`. Session/plugin/MCP/print/ACP/remote
@@ -2257,7 +2262,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   so re-indexing never double-counts or falsely auto-graduates a draft skill) — plus active
   cross-harness export across pi, Claude Code, and Codex), and Deckhand's local SQLite FTS5 search index across
   Claude Code, pi,
-  and Codex transcripts (filterable by `kind`, `harness`, and `role` = `user` | `assistant` | `tool`
+  Codex and Copilot CLI transcripts (filterable by `kind`, `harness`, and `role` = `user` | `assistant` | `tool`
   with redacted tool errors and high-signal commands indexed in an isolated `tool_fts` table so
   tool output never dilutes prose BM25 scores and gated to the local user or owning local project
   tab, configurable `memory_fts_retention_days` via `set_memory_fts_retention` defaulting to 365

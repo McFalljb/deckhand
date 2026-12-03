@@ -16,7 +16,7 @@ import "core:strconv"
 import "core:strings"
 
 MEMORY_USAGE :: `Usage:
-  deckhand memory search <query> [--limit N] [--kind transcript|memory|skill] [--harness claude|pi|codex] [--role user|assistant|tool] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+  deckhand memory search <query> [--limit N] [--kind transcript|memory|skill] [--harness claude|pi|codex|copilot] [--role user|assistant|tool] [--project-id ID] [--account NAME] [--all-accounts] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
   deckhand memory sessions [--harness claude|pi|codex] [--project-id ID] [--account NAME] [--all-accounts] [--model NAME] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--min-errors N] [--limit N] [--offset N]
   deckhand memory open <id> [--before N] [--after N]
   deckhand memory read-session <session_id> [--from N] [--to M] [--include-tools] [--expect-hash HASH]

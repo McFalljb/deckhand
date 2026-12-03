@@ -4,6 +4,7 @@ package core
 //   - Claude Code:  <claude_dir>/projects/<slug>/*.jsonl
 //   - pi:           <pi_agent_dir>/sessions/<encoded-cwd>/<timestamp>_<id>.jsonl
 //   - Codex:        <codex_home>/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl
+//   - Copilot CLI:  <copilot_home>/session-state/<uuid>/events.jsonl
 //
 // All parsers run inside the per-source scratch arena (context.temp_allocator bound to scratch),
 // open regular non-symlink files via memory_open_regular_fd (O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
@@ -3522,6 +3523,319 @@ memory_chunk_codex_transcript :: proc(
 		memory_emit_tool_chunks(src, title, ctx.tool_turns[:], &chunks, alloc)
 	}
 	stats_row = stats_finalize(&ctx.acc, "codex", project_path, title, read_stamp.mtime, alloc)
+	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
+	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
+	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
+	stats_row.episode_summary = memory_build_episode_summary(ctx.first_prompt, title, ctx.acc.edited_files[:ctx.acc.edited_file_count], ctx.acc.tool_err_count, alloc)
+	return chunks, title, project_path, read_stamp, stats_row, true
+}
+
+// ---- Copilot CLI: <COPILOT_HOME>/session-state/<uuid>/events.jsonl ----
+//
+// One JSON event per line: {"type": "...", "data": {...}, "id", "timestamp", "parentId"}. Read only
+// by this indexer (copilot_credential keeps denying session-state/ to the editor, Files, uploads and
+// agents). Every line is parsed defensively: malformed, truncated, oversized or unknown events are
+// skipped without ending the file. Indexed: user.message, assistant.message (not a subagent's),
+// tool.execution_start / tool.execution_complete (the same tool_fts rules as Claude, Codex and pi),
+// and skill.invoked (skill usage, deduplicated per session and slug).
+
+COPILOT_WORKSPACE_MAX_BYTES :: 64 * 1024
+
+// Copilot's tool names mapped onto the names the shared tool rules know (view is a read, create
+// writes a file, read_bash/write_bash poll or type into a shell, powershell is a shell).
+@(private = "file")
+copilot_tool_name :: proc(name: string) -> string {
+	switch strings.to_lower(strings.trim_space(name), context.temp_allocator) {
+	case "view":       return "view_file"
+	case "create":     return "write_file"
+	case "read_bash":  return "bash_output"
+	case "write_bash": return "write_stdin"
+	case "powershell": return "shell"
+	}
+	return name
+}
+
+// The cwd in a Copilot session's workspace.yaml (a top-level `cwd:` line), read through the same
+// no-symlink, inside-session-state, credential-checked open as events.jsonl. "" = none.
+@(private = "file")
+copilot_workspace_cwd :: proc(events_path, root_real: string, has_cred_snapshot: bool, cred_ids: []Cred_Id, alloc: runtime.Allocator) -> string {
+	if events_path == "" || root_real == "" do return ""
+	ws := strings.concatenate({filepath.dir(events_path), "/workspace.yaml"}, context.temp_allocator)
+	data, _, ok := memory_read_regular_file(ws, COPILOT_WORKSPACE_MAX_BYTES, check_cred = true, has_cred_snapshot = has_cred_snapshot, cred_ids = cred_ids, expect_root_real = root_real, allocator = context.temp_allocator)
+	if !ok || len(data) == 0 do return ""
+	it := string(data)
+	for line in strings.split_lines_iterator(&it) {
+		if !strings.has_prefix(line, "cwd:") do continue
+		v := strings.trim_space(line[len("cwd:"):])
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v) - 1] == v[0] {
+			v = v[1:len(v) - 1]
+			if strings.contains_rune(v, '\\') do return "" // escaped YAML: not worth guessing
+		}
+		if !strings.has_prefix(v, "/") do return ""
+		for i in 0 ..< len(v) do if v[i] < 0x20 || v[i] == 0x7f do return ""
+		return strings.clone(v, alloc)
+	}
+	return ""
+}
+
+// Whether a skill.invoked path is a Deckhand-managed skill (the notes skills folder or anything
+// Deckhand exports under <data>/harness-skills), so a native Copilot skill that happens to share a
+// managed skill's name is never counted.
+@(private = "file")
+copilot_skill_path_managed :: proc(path: string, roots: []string) -> bool {
+	p := strings.trim_space(path)
+	if p == "" do return false
+	p, _ = filepath.clean(p, context.temp_allocator)
+	cands := [2]string{p, fs_real(p)}
+	for c in cands {
+		if c == "" do continue
+		for r in roots {
+			if r != "" && path_under(c, r) do return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+copilot_skill_managed_roots :: proc(alloc: runtime.Allocator) -> []string {
+	out := make([dynamic]string, 0, 8, alloc)
+	for r in skills_codex_managed_roots(alloc) do append(&out, r)
+	if exp := skills_harness_export_root(context.temp_allocator); exp != "" {
+		for c in ([2]string{strings.trim_right(exp, "/"), strings.trim_right(fs_real(exp), "/")}) {
+			if c != "" do append(&out, strings.clone(c, alloc))
+		}
+	}
+	return out[:]
+}
+
+@(private = "package")
+memory_chunk_copilot_transcript :: proc(
+	src: Memory_Source,
+	alloc: runtime.Allocator,
+	has_cred_snapshot := false,
+	cred_ids: []Cred_Id = nil,
+	home := "",
+	real_home := "",
+) -> (chunks: [dynamic]Memory_Chunk, title, project_path: string, read_stamp: Disk_Stamp, stats_row: Session_Stats_Row, read_ok: bool) {
+	Ctx :: struct {
+		alloc:                   runtime.Allocator,
+		home:                    string,
+		real_home:               string,
+		file_date:               string,
+		header_date:             string,
+		session_id:              string,
+		cwd:                     string,
+		first_prompt:            string,
+		turns:                   [dynamic]Memory_Turn,
+		tool_turns:              [dynamic]Memory_Tool_Turn,
+		pending_tools:           map[string]Pending_Tool_Call,
+		turn_idx:                int,
+		skipped_oversized_lines: int,
+		acc:                     Session_Stats_Acc,
+		track_skills:            bool,
+		managed_roots:           []string,
+		used_skills:             [dynamic]string,
+	}
+
+	track_skills := atlas_learning_active()
+	ctx := Ctx{
+		alloc         = alloc,
+		home          = home,
+		real_home     = real_home,
+		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns         = make([dynamic]Memory_Turn, alloc),
+		tool_turns    = make([dynamic]Memory_Tool_Turn, alloc),
+		pending_tools = make(map[string]Pending_Tool_Call, 16, alloc),
+		track_skills  = track_skills,
+	}
+	stats_acc_init(&ctx.acc, alloc)
+	if track_skills {
+		ctx.managed_roots = copilot_skill_managed_roots(alloc)
+		ctx.used_skills = make([dynamic]string, 0, 4, alloc)
+	}
+
+	on_overflow :: proc(ud: rawptr, is_gap: bool) {
+		c := (^Ctx)(ud)
+		c.acc.cur_err_streak = 0
+		if is_gap {
+			c.acc.cur_ident_streak = 0
+			c.acc.last_call_sig = ""
+		} else {
+			c.skipped_oversized_lines += 1
+		}
+	}
+
+	add_turn :: proc(c: ^Ctx, role, txt, ts_date: string, collect_turns: bool) {
+		if role == "user" {
+			stats_record_user_prompt(&c.acc, txt, c.alloc)
+			if c.first_prompt == "" {
+				c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
+			}
+		}
+		c.turn_idx += 1
+		if collect_turns {
+			append(&c.turns, Memory_Turn{
+				idx  = c.turn_idx,
+				date = ts_date,
+				role = role,
+				text = strings.clone(txt, c.alloc),
+			})
+		}
+	}
+
+	// A context's cwd: data.context.cwd, else data.cwd (absolute only).
+	event_cwd :: proc(data: json.Object) -> string {
+		if cx, ok := data["context"].(json.Object); ok {
+			if s, sok := cx["cwd"].(json.String); sok && strings.has_prefix(string(s), "/") do return string(s)
+		}
+		if s, sok := data["cwd"].(json.String); sok && strings.has_prefix(string(s), "/") do return string(s)
+		return ""
+	}
+
+	on_line :: proc(ud: rawptr, line: string, collect_turns: bool, line_alloc: runtime.Allocator) -> bool {
+		c := (^Ctx)(ud)
+		if len(strings.trim_space(line)) == 0 do return true
+		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
+		if !o_ok do return true // malformed / truncated / too deep: skip the line, keep the file
+		typ, _ := o["type"].(json.String)
+		data, data_ok := o["data"].(json.Object)
+		if typ == "" || !data_ok do return true
+
+		entry_date := ""
+		if ts, tok := o["timestamp"].(json.String); tok {
+			stats_record_ts_iso(&c.acc, string(ts))
+			if d := date_from_str(string(ts)); d != "" do entry_date = strings.clone(d, c.alloc)
+		}
+		ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
+
+		switch string(typ) {
+		case "session.start", "session.resume":
+			if typ == "session.start" && c.session_id == "" {
+				if sid, ok := data["sessionId"].(json.String); ok {
+					if t := strings.trim_space(string(sid)); t != "" do c.session_id = strings.clone(t, c.alloc)
+				}
+			}
+			if c.cwd == "" {
+				if cwd := event_cwd(data); cwd != "" do c.cwd = strings.clone(cwd, c.alloc)
+			}
+			if m, ok := data["selectedModel"].(json.String); ok && m != "" {
+				stats_record_model(&c.acc, string(m), c.alloc)
+			}
+			if c.header_date == "" {
+				if entry_date != "" {
+					c.header_date = entry_date
+				} else if st, ok := data["startTime"].(json.String); ok {
+					stats_record_ts_iso(&c.acc, string(st))
+					if d := date_from_str(string(st)); d != "" do c.header_date = strings.clone(d, c.alloc)
+				}
+			}
+
+		case "session.model_change":
+			if m, ok := data["newModel"].(json.String); ok && m != "" {
+				stats_record_model(&c.acc, string(m), c.alloc)
+			}
+
+		case "abort":
+			stats_record_interrupt(&c.acc)
+
+		case "user.message":
+			s, ok := data["content"].(json.String)
+			if !ok do return true
+			txt := strings.trim_space(string(s))
+			if txt == "" do return true
+			if stats_is_interrupt_text(txt) {
+				stats_record_interrupt(&c.acc)
+				return true
+			}
+			if transcript_is_automated_notice(txt) do return true
+			add_turn(c, "user", txt, ts_date, collect_turns)
+
+		case "assistant.message":
+			// A subagent's reply (inside a task tool call) is not this session's conversation.
+			if p, ok := data["parentToolCallId"].(json.String); ok && p != "" do return true
+			if m, ok := data["model"].(json.String); ok && m != "" {
+				stats_record_model(&c.acc, string(m), c.alloc)
+			}
+			s, ok := data["content"].(json.String)
+			if !ok do return true
+			txt := strings.trim_space(string(s))
+			if txt == "" do return true
+			add_turn(c, "assistant", txt, ts_date, collect_turns)
+
+		case "tool.execution_start":
+			cid, _ := data["toolCallId"].(json.String)
+			raw_name, _ := data["toolName"].(json.String)
+			if raw_name == "" do raw_name, _ = data["name"].(json.String)
+			name := copilot_tool_name(string(raw_name))
+			inp := data["arguments"]
+			stats_record_tool_call(&c.acc, string(cid), name, inp, c.alloc)
+			stats_record_edited_files(&c.acc, name, inp, c.home, c.real_home, c.alloc)
+			if collect_turns {
+				memory_tool_record_call(&c.pending_tools, string(cid), name, inp, c.home, c.real_home, c.alloc)
+			}
+
+		case "tool.execution_complete":
+			cid, _ := data["toolCallId"].(json.String)
+			is_err := false
+			if ok_v, has := data["success"].(json.Boolean); has do is_err = !bool(ok_v)
+			out := ""
+			if res, ok := data["result"].(json.Object); ok {
+				if s, sok := res["content"].(json.String); sok do out = string(s)
+			} else if s, sok := data["result"].(json.String); sok {
+				out = string(s)
+			}
+			if eo, ok := data["error"].(json.Object); ok {
+				is_err = true
+				if m, mok := eo["message"].(json.String); mok && m != "" do out = string(m)
+			} else if es, ok := data["error"].(json.String); ok && es != "" {
+				is_err = true
+				out = string(es)
+			}
+			stats_record_tool_result(&c.acc, string(cid), "", is_err, out, c.alloc, codex_mode = true)
+			if collect_turns {
+				memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(cid), "", is_err, out, c.turn_idx, ts_date, c.alloc)
+			}
+
+		case "skill.invoked":
+			if !c.track_skills do return true
+			name, ok := data["name"].(json.String)
+			if !ok do return true
+			// Fail closed on where the skill came from: with a path, it must be Deckhand's own.
+			if p, pok := data["path"].(json.String); pok && p != "" && !copilot_skill_path_managed(string(p), c.managed_roots) do return true
+			codex_append_unique_slug(&c.used_skills, strings.trim_space(string(name)), c.alloc)
+		}
+		return true
+	}
+
+	st, collect_turns, partial_scan, ok := memory_stream_transcript_lines(src, has_cred_snapshot, cred_ids, &ctx, on_line, on_overflow)
+	if !ok do return nil, "", "", {}, {}, false
+	read_stamp = st
+
+	if ctx.cwd == "" {
+		ctx.cwd = copilot_workspace_cwd(src.path, src.root_real, has_cred_snapshot, cred_ids, alloc)
+	}
+
+	if ctx.track_skills && len(ctx.used_skills) > 0 {
+		sid := ctx.session_id
+		if sid == "" do sid = memory_session_id(src.path, alloc)
+		// "copilot:" keeps Copilot's seen keys apart from Codex session ids.
+		_ = skills_record_codex_session_uses(fmt.tprintf("copilot:%s", sid), ctx.used_skills[:], harness = "copilot")
+	}
+
+	title = cut_utf8(memory_sanitize_title(ctx.first_prompt, alloc), CLAUDE_TITLE_MAX)
+	if title == "" do title = "Copilot session"
+
+	project_path = memory_canonical_cwd(ctx.cwd, alloc)
+	chunks_truncated := false
+	if collect_turns {
+		actual_file_date := strings.clone(date_from_ns(read_stamp.mtime), alloc)
+		for &tt in ctx.tool_turns {
+			if tt.date == "" do tt.date = actual_file_date
+		}
+		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
+		memory_emit_tool_chunks(src, title, ctx.tool_turns[:], &chunks, alloc)
+	}
+	stats_row = stats_finalize(&ctx.acc, "copilot", project_path, title, read_stamp.mtime, alloc)
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
 	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0

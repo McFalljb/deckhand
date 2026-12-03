@@ -613,7 +613,7 @@ export default function memory(pi: ExtensionAPI) {
 				query: Type.Optional(Type.String({ description: "Search query string (preferred for BM25 ranking)" })),
 				terms: Type.Optional(Type.Array(Type.String(), { description: "Search terms (joined into query when query is omitted)" })),
 				kind: Type.Optional(Type.Union([Type.Literal("transcript"), Type.Literal("memory"), Type.Literal("skill")], { description: "Filter by source kind: transcript, memory, or skill" })),
-				harness: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi"), Type.Literal("codex")], { description: "Filter transcript hits by harness: claude, pi, or codex" })),
+				harness: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi"), Type.Literal("codex"), Type.Literal("copilot")], { description: "Filter transcript hits by harness: claude, pi, codex, or copilot" })),
 				role: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("assistant"), Type.Literal("tool")], { description: "Filter transcript hits by role: user, assistant, or tool (isolated tool_fts)" })),
 				since: Type.Optional(Type.String({ description: "Start date YYYY-MM-DD" })),
 				until: Type.Optional(Type.String({ description: "End date YYYY-MM-DD" })),

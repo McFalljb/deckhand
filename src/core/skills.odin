@@ -2461,7 +2461,7 @@ skills_codex_managed_roots :: proc(allocator := context.temp_allocator) -> []str
 // falsely auto-graduates a draft skill. Only slugs with an existing, non-archived managed SKILL.md
 // under <notes_root>/skills/ are recorded.
 @(private = "package")
-skills_record_codex_session_uses :: proc(session_id: string, slugs: []string) -> (recorded: int) {
+skills_record_codex_session_uses :: proc(session_id: string, slugs: []string, harness := "codex") -> (recorded: int) {
 	if len(slugs) == 0 || !atlas_learning_active() do return 0
 	clean_sid := skills_sanitize_codex_session_id(session_id, context.temp_allocator)
 	if clean_sid == "" do return 0
@@ -2533,12 +2533,13 @@ skills_record_codex_session_uses :: proc(session_id: string, slugs: []string) ->
 		seen_set[key] = true
 		append(&seen_lines, key)
 
-		// Append privacy-safe usage event to skill-usage.jsonl (harness = "codex").
+		// Append privacy-safe usage event to skill-usage.jsonl (harness = "codex" or "copilot").
 		eb := strings.builder_make(context.temp_allocator)
 		strings.write_string(&eb, `{"ts":`); json_quote(&eb, now_stamp)
 		strings.write_string(&eb, `,"skill":`); json_quote(&eb, slug)
 		fmt.sbprintf(&eb, `,"version":%d`, max(1, meta.version))
-		strings.write_string(&eb, `,"trigger":"agent","harness":"codex","cost_delta_usd":0.000000}`)
+		strings.write_string(&eb, `,"trigger":"agent","harness":`); json_quote(&eb, harness)
+		strings.write_string(&eb, `,"cost_delta_usd":0.000000}`)
 		memory_metrics_append_to(log_path, strings.to_string(eb))
 
 		// Update dynamic usage stats in skill-stats.json (never modifies SKILL.md).

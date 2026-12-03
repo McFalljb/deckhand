@@ -206,6 +206,8 @@ peer_model_check :: proc(model: string) -> (clean, err: string) {
 	return m, ""
 }
 
+PEER_CWD_CREDENTIAL :: "cwd is a credential or account folder" // peer_resolve_cwd's refusal
+
 // Resolves and validates cwd for pi_tab_open, and chooses the owning Project to attach under.
 // For .Panel callers (any top-level pi tab, Atlas included): any local Deckhand project
 // (state.projects, group .Projects, this Mac) or a git worktree of one; never .git, never a
@@ -223,12 +225,16 @@ peer_resolve_cwd :: proc(raw_cwd: string, caller: Caller) -> (proj: ^Project, at
 		if abs == "" do return nil, "", "", "cwd is relative and the calling pi tab has no folder"
 
 		// A git worktree of any local project's repository (its top folder, outside every
-		// project folder or in an open session's folder that is no project).
+		// project folder or in an open session's folder that is no project). The project must be
+		// at its repository's top folder below HOME (wt_sibling_err: never a monorepo's top from a
+		// package, nor HOME from a folder in a dotfiles HOME); never inside .git or a credential place.
 		worktree_of :: proc(cand: string) -> (proj: ^Project, at: string, session_dir: string, err: string, ok: bool) {
 			if cand == "" || path_kind(cand) != .Dir do return nil, "", "", "", false
+			if fs_in_git(cand) do return nil, "", "", "not inside .git", true
 			for &p in state.projects {
 				if p.group != .Projects || p.machine != 0 do continue
-				if wt_checkout_err(p.cwd, cand, listed = false) != "" do continue
+				if wt_sibling_err(p.cwd, cand, listed = false) != "" do continue
+				if fs_credential_place(cand) do return nil, "", "", PEER_CWD_CREDENTIAL, true
 				if why := account_holding_why(cand); why != "" do return nil, "", "", why, true
 				sd := p.dir != "" ? p.dir : pi_store_dir(p.cwd)
 				return &p, cand, cand == fs_real(p.cwd) ? "" : sd, "", true
@@ -239,11 +245,14 @@ peer_resolve_cwd :: proc(raw_cwd: string, caller: Caller) -> (proj: ^Project, at
 		// project is no longer the boundary.
 		real, _, fserr := fs_check(abs, Caller{kind = .Control}, allow_root = true)
 		if fserr != "" {
+			// Only a path outside every project may be a worktree (never one fs_check refused
+			// inside a project, as inside .git).
+			if fserr != FS_NOT_IN_PROJECT do return nil, "", "", fserr
 			if wp, wat, wsd, werr, ok := worktree_of(fs_real(abs)); ok do return wp, wat, wsd, werr
-			if fserr == FS_NOT_IN_PROJECT do return nil, "", "", "cwd must be inside a Deckhand project or a git worktree of one"
-			return nil, "", "", fserr
+			return nil, "", "", "cwd must be inside a Deckhand project or a git worktree of one"
 		}
 		if path_kind(real) != .Dir do return nil, "", "", "cwd is not a folder"
+		if fs_credential_place(real) do return nil, "", "", PEER_CWD_CREDENTIAL
 		if why := account_holding_why(real); why != "" do return nil, "", "", why
 		// The most specific local project holding real (a project nested in another wins).
 		best: ^Project

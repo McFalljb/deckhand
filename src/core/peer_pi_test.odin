@@ -1,5 +1,6 @@
 package core
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -433,6 +434,19 @@ peer_git :: proc(dir: string, args: ..string) -> bool {
 // and never from a peer (depth 1).
 @(test)
 peer_pi_any_project_and_atlas :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+	old_home, had_home := os.lookup_env("HOME", heap)
+	old_nosys, had_nosys := os.lookup_env("GIT_CONFIG_NOSYSTEM", heap)
+	defer {
+		if had_home do os.set_env("HOME", old_home)
+		else do os.unset_env("HOME")
+		if had_nosys do os.set_env("GIT_CONFIG_NOSYSTEM", old_nosys)
+		else do os.unset_env("GIT_CONFIG_NOSYSTEM")
+		delete(old_home, heap)
+		delete(old_nosys, heap)
+	}
+	defer wt_refresh() // wt_where_forget (file-private): forgets the temp repositories' cached places
 	saved := state
 	state = {}
 	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
@@ -532,11 +546,10 @@ peer_pi_any_project_and_atlas :: proc(t: ^testing.T) {
 	testing.expect(t, !r_rel_atlas.ok, "Atlas's own folder is no project")
 
 	// A git worktree of a registered project's repository (outside every project folder).
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator), context.temp_allocator)
-	os.make_directory_all(fmt.tprintf("%s/home", base))
-	os.set_env("HOME", fmt.tprintf("%s/home", base))
+	home := fmt.tprintf("%s/home", base)
+	os.make_directory_all(home)
+	os.set_env("HOME", home)
 	os.set_env("GIT_CONFIG_NOSYSTEM", "1")
-	defer {os.set_env("HOME", old_home); os.unset_env("GIT_CONFIG_NOSYSTEM")}
 	repo := fmt.tprintf("%s/repo", base)
 	wt := fmt.tprintf("%s/repo-wt", base)
 	os.make_directory_all(repo)
@@ -553,4 +566,61 @@ peer_pi_any_project_and_atlas :: proc(t: ^testing.T) {
 	_ = run_command(Pi_Tab_Close{tab_id = r_wt.created_id}, atlas)
 	r_wt_git := run_command(Pi_Tab_Open{cwd = fmt.tprintf("%s/.git", repo)}, atlas)
 	testing.expect(t, !r_wt_git.ok, "a repository's .git is refused")
+
+	// A linked worktree inside .git (the project's own, or a .git folder outside every project).
+	in_git := fmt.tprintf("%s/.git/wt", repo)
+	outer_git := fmt.tprintf("%s/outer/.git/repo-wt", base)
+	os.make_directory_all(fmt.tprintf("%s/outer/.git", base))
+	if testing.expect(t, peer_git(repo, "worktree", "add", "-q", "-b", "in-git", in_git), "worktree in .git") &&
+	   testing.expect(t, peer_git(repo, "worktree", "add", "-q", "-b", "outer-git", outer_git), "worktree in an outer .git") {
+		for c in ([]Caller{atlas, owner}) do for bad in ([]string{in_git, outer_git}) {
+			r := run_command(Pi_Tab_Open{cwd = bad}, c)
+			if r.ok do _ = run_command(Pi_Tab_Close{tab_id = r.created_id}, c)
+			testing.expectf(t, !r.ok, "panel %d must not open a peer in a worktree inside .git: %s", c.tab_id, bad)
+		}
+	}
+
+	// A monorepo with only a package registered: its top folder is not the package's worktree.
+	mono := fmt.tprintf("%s/mono", base)
+	os.make_directory_all(fmt.tprintf("%s/pkg-a", mono))
+	if testing.expect(t, peer_git(mono, "init", "-q"), "git init mono") {
+		append(&state.projects, Project{id = new_id(), cwd = strings.clone(fmt.tprintf("%s/pkg-a", mono)), label = "pkg-a", group = .Projects})
+		r := run_command(Pi_Tab_Open{cwd = mono}, atlas)
+		if r.ok do _ = run_command(Pi_Tab_Close{tab_id = r.created_id}, atlas)
+		testing.expect(t, !r.ok, "a monorepo's top folder is refused when only a package is registered")
+	}
+
+	// Credential and account folders, inside a registered project, registered themselves, or
+	// inside a worktree of a project.
+	creds := fmt.tprintf("%s/creds", proj)
+	cjson := fmt.tprintf("%s/cjson", proj)
+	os.make_directory_all(creds)
+	os.make_directory_all(cjson)
+	_ = os.write_entire_file(fmt.tprintf("%s/.credentials.json", creds), transmute([]u8)string("{}"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", cjson), transmute([]u8)string("{}"))
+	claude_dir := fmt.tprintf("%s/.claude", home)
+	agent_dir := strings.clone(pi_agent_dir(), context.temp_allocator)
+	for d in ([]string{claude_dir, agent_dir}) {
+		os.make_directory_all(d)
+		append(&state.projects, Project{id = new_id(), cwd = strings.clone(d), label = "account", group = .Projects})
+	}
+	// a fresh worktree: claude_marked remembers a folder for a second
+	wt_cred := fmt.tprintf("%s/repo-wt-cred", base)
+	testing.expect(t, peer_git(repo, "worktree", "add", "-q", "-b", "cred", wt_cred), "worktree with a credential file")
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", wt_cred), transmute([]u8)string("{}"))
+	for c in ([]Caller{atlas, owner}) do for bad in ([]string{creds, cjson, claude_dir, agent_dir, wt_cred}) {
+		r := run_command(Pi_Tab_Open{cwd = bad}, c)
+		if r.ok do _ = run_command(Pi_Tab_Close{tab_id = r.created_id}, c)
+		testing.expectf(t, !r.ok, "panel %d must not open a peer in a credential folder %s", c.tab_id, bad)
+	}
+
+	// HOME itself, even as a (dotfiles) repository holding a registered project.
+	os.make_directory_all(fmt.tprintf("%s/code", home))
+	if testing.expect(t, peer_git(home, "init", "-q"), "git init HOME") {
+		wt_refresh() // HOME was looked up before it held .git
+		append(&state.projects, Project{id = new_id(), cwd = strings.clone(fmt.tprintf("%s/code", home)), label = "code", group = .Projects})
+		r := run_command(Pi_Tab_Open{cwd = home}, atlas)
+		if r.ok do _ = run_command(Pi_Tab_Close{tab_id = r.created_id}, atlas)
+		testing.expectf(t, !r.ok, "HOME is refused even as a repository holding a project (%s)", r.error)
+	}
 }

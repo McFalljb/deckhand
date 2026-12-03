@@ -613,6 +613,14 @@ Pi_Status_Update.question
 Pi_Status_Update.tab_id
 Pi_Status_Update.thinking
 Pi_Status_Update.waiting
+Pi_Tab_Close.tab_id
+Pi_Tab_Open.cwd
+Pi_Tab_Open.model
+Pi_Tab_Open.prompt
+Pi_Tab_Open.title
+Pi_Tab_Send.message
+Pi_Tab_Send.tab_id
+Pi_Tab_Status.tab_id
 Pi_Wait_Idle.tab_id
 Pi_Wait_Idle.timeout_ms
 Policy_Active.harness

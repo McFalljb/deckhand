@@ -973,6 +973,11 @@ Command :: union {
 	Agents_Md_Propose,
 	// Atlas Phase 3.1b: Skill verification (skill_verify.odin)
 	Skill_Verify,
+	// Peer Pi tab controls (peer_pi.odin)
+	Pi_Tab_Open,
+	Pi_Tab_Status,
+	Pi_Tab_Send,
+	Pi_Tab_Close,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1121,6 +1126,8 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case App_Socket, Fs_Changed: q3 = true // a separate core's window: an app's lines and tokens, the watcher's paths
 	// browser tabs' queries: their answers hold page content (the requester's only)
 	case Browser_Tabs, Browser_Console, Browser_Network, Browser_Comments: q3 = true
+	// peer pi tab status query: caller's only
+	case Pi_Tab_Status: q3 = true
 	}
 	_, q4 := cmd.(Editor_State)
 	_, q5 := cmd.(List_Dir)
@@ -1163,7 +1170,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	// a Claude tab (panel + claude): its own claude.* reports, never a pi bridge's; and only
 	// a Claude tab sends those (scripts too, for tests)
 	if spec.who == .Claude do return caller.kind != .Panel || (caller.claude && caller.tab_id == claude_command_tab(cmd))
-	if caller.kind == .Panel && caller.claude && (spec.who == .Report || spec.who == .Bridge) do return false
+	if caller.kind == .Panel && caller.claude && (spec.who == .Report || spec.who == .Bridge || strings.has_prefix(spec.type, "pi_tab_")) do return false
 	// a pi tab reports and publishes only for itself
 	if caller.kind == .Panel {
 		#partial switch c in cmd {
@@ -1379,6 +1386,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		s := find_session(c.session)
 		if s == nil do return fail("no such session"), false
 		if s.home do return fail(HOME_NOT_A_SESSION), false
+		peer_pi_on_ui_interact(s, caller)
 		focus_session(c.session, caller)
 		if c.reopen do restart_if_dead(s, caller.kind == .UI)
 		return {ok = true}, true
@@ -1475,6 +1483,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		s, tab, _ := find_tab(c.tab_id)
 		if tab == nil do return fail("no such tab"), false
 		if s.home do return fail(HOME_NOT_A_SESSION), false
+		peer_pi_on_ui_interact(s, caller)
 		session_show_tab(s, tab.id) // and its pane gets the keyboard
 		focus_session(s.id, caller)
 		return {ok = true}, true
@@ -1518,6 +1527,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		_, is_shell := tab.kind.(Shell_Tab)
 		submit := is_shell && caller.kind != .UI
 		if !guarded {
+			if s != nil && len(c.text) > 0 && memory_is_local_user(caller) {
+				peer_pi_on_ui_interact(s, caller)
+			}
 			if s != nil && len(c.text) > 0 && !memory_is_local_user(caller) {
 				s.agent_text_delivered = true
 			}
@@ -2210,6 +2222,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			else do claude_recheck()
 		}
 		if _, is_pi := tab.kind.(Pi_Tab); is_pi && c.exit.known && c.exit.code == 127 do pi_recheck()
+		peer_pi_on_tab_exited(ts, tab, c.exit)
 		emit_event(Tab_Exited_Event{
 			session_id    = ts.id,
 			tab_id        = tab.id,
@@ -2244,6 +2257,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		s.checked = {} // read the new file at once
 		refresh_listing(s)
 		comments_bridge_hello(s) // a new connection holds no comments: send them again
+		peer_pi_on_owner_session_update(s, tab)
 		return {ok = true}, true
 	case Pi_Status_Update:
 		ps, tab := pi_tab(c.tab_id)
@@ -2333,6 +2347,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 				ts         = time.now(),
 			})
 		}
+		peer_pi_on_status(ps, tab, was, was_waiting)
 		return {ok = true}, true
 	case Panel_Set:
 		_, tab := pi_tab(c.tab_id)
@@ -2392,6 +2407,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if tab.waiting do return fail("pi is waiting for the user"), false
 		if err := prompt_images_check(c.images); err != "" do return fail(err), false
 		if !pi_prompt_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
+		if s != nil && memory_is_local_user(caller) {
+			peer_pi_on_ui_interact(s, caller)
+		}
 		if s != nil && !memory_is_local_user(caller) {
 			s.agent_text_delivered = true
 		}
@@ -2416,6 +2434,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if !socket_bridge_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
 		return {ok = true, pending = true}, false
 	case Bridge_Done:
+		if peer_pi_on_bridge_done(c) do return {ok = true}, false
 		reload_bridge_done(c) // a reload of the hot-reload bar finished (reload.odin)
 		sent := comments_bridge_done(c.request_id, c.ok) // Send now's pi.prompt (comments.odin)
 		emit_event(Finished_Event{request_id = c.request_id, result = {ok = c.ok, error = c.error}})
@@ -2471,8 +2490,19 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return tab_host_apply(cmd, caller, request_id)
 	case Browser_Tabs, Browser_Read, Browser_Screenshot, Browser_Page_Wait, Browser_Console, Browser_Network, Browser_Comments, Browser_Agent_Stop:
 		return tab_host_apply(cmd, caller, request_id)
-	case Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over, Request_Cancel:
+	case Browser_Click, Browser_Type, Browser_Press, Browser_Scroll, Browser_Select, Browser_Hover, Browser_Upload, Browser_Upload_Answer, Browser_Agent_Take_Over:
 		return tab_host_apply(cmd, caller, request_id)
+	case Request_Cancel:
+		if peer_pi_on_cancel(c.request_id) do return {ok = true}, false
+		return tab_host_apply(cmd, caller, request_id)
+	case Pi_Tab_Open:
+		return peer_pi_open_apply(c, caller)
+	case Pi_Tab_Status:
+		return peer_pi_status_apply(c, caller)
+	case Pi_Tab_Send:
+		return peer_pi_send_apply(c, caller, request_id)
+	case Pi_Tab_Close:
+		return peer_pi_close_apply(c, caller)
 	case Notifications_List, Notifications_Mark_Read, Notifications_Clear, Notify_Post, Set_Bell:
 		return notify_apply(cmd, caller)
 	case Program_Status, Set_Unread:
@@ -2813,7 +2843,7 @@ summary_title :: proc(s: ^Open_Session) -> string {
 }
 
 // The open session and pi tab with this id, or nil.
-@(private = "file")
+@(private = "package")
 pi_tab :: proc(id: u64) -> (^Open_Session, ^Tab) {
 	s, tab, _ := find_tab(id)
 	if tab == nil do return nil, nil
@@ -2981,10 +3011,11 @@ files_session_close_if_empty :: proc(id: u64, caller: Caller) -> bool {
 
 // Stops an open session's tabs and removes it (and its pending
 // confirmations); the current session moves to the last other open one.
-@(private = "file")
+@(private = "package")
 close_session :: proc(id: u64, caller: Caller, reason := "") {
 	s := find_session(id)
 	if s == nil do return
+	peer_pi_on_session_closed(s, caller)
 	closed_project := s.project_id
 	closed_harness := event_session_harness(s)
 	closed_is_chat := open_session_is_chat(s)
@@ -3236,7 +3267,7 @@ find_session_file :: proc(p: Project, pi_session_id: string, session_dir := "") 
 // path = "" starts a new chat with `pi --session-id <id>`, so Deckhand knows
 // which file it will be; otherwise resumes the file.
 // extra: pi's flags for this start (the user's, harness_flags.odin), after Deckhand's.
-open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd := "", session_dir := "", fork := "", extra: []string = nil) -> (Result, bool) {
+open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd := "", session_dir := "", fork := "", extra: []string = nil, focus := true) -> (Result, bool) {
 	tab := Tab{id = new_id(), kind = Pi_Tab{}, title = "pi"}
 	// the bridge in this pi finds Deckhand with these (token = this tab, panel)
 	env := socket_pi_env({kind = .Panel, tab_id = tab.id})
@@ -3265,7 +3296,7 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 	session_panes_init(&s)
 	append(&state.open_sessions, s)
 	emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
-	focus_session(s.id, {kind = .Internal}) // a new session: nothing restored in it to start
+	if focus do focus_session(s.id, {kind = .Internal}) // a new session: nothing restored in it to start
 	return {ok = true, created_id = s.id}, true
 }
 

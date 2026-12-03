@@ -14,7 +14,9 @@ import { agyEnv } from "../lib/acp.ts";
 import {
 	BRIDGE_MCP_SERVER,
 	createPiToolBridge,
+	DEFERRED_PROXY_TOOL,
 	extractPiSystemPrompt,
+	extractPiSystemPromptSections,
 	extractPiTools,
 	extractTrailingToolResults,
 	flattenSchema,
@@ -394,4 +396,209 @@ test("context usage: without usage_update, a multi-round summed PromptResponse.u
 	} finally {
 		await r.ag.closeAll();
 	}
+});
+
+test("deferred tools: bridged under real name on deckhand-pi and executed via hidden antigravity_deferred_tool proxy (no codemode bloat)", async () => {
+	const cwd = mkdtempSync(path.join(TMP_ROOT, "def-"));
+	const log = path.join(TMP_ROOT, `log-${seq++}.jsonl`);
+	const ag = createAntigravity({
+		agyPath: FAKE,
+		cwd: () => cwd,
+		env: { ...agyEnv(), FAKE_AGY_LOG: log },
+		approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
+		deferredProxyTool: DEFERRED_PROXY_TOOL,
+		getExtraPiTools: () => ({
+			active: [],
+			deferred: [
+				{ name: "intercom", description: "Message peer sessions", parameters: { type: "object", properties: { action: { type: "string" } }, required: ["action"] } },
+			],
+		}),
+	});
+	const sys = { role: "system", content: "You are pi.", toolsAdded: [{ name: "desk_show", description: "Show", parameters: { type: "object", properties: {} } }] };
+	try {
+		const msgs: any[] = [sys, user('mcp-call: intercom {"action":"list"}')];
+		const leg1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-def-1" }));
+		assert.equal(leg1.msg.stopReason, "toolUse", leg1.msg.errorMessage);
+		const calls = toolCallsOf(leg1.msg);
+		assert.equal(calls.length, 1);
+		// Routed through hidden proxy tool so pi executes intercom via ctx.executeTool without mutating activeTools
+		assert.equal(calls[0].name, DEFERRED_PROXY_TOOL);
+		assert.deepEqual(calls[0].arguments, { name: "intercom", arguments: { action: "list" } });
+
+		const entries = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		const conn = entries.find((m) => m.mcpConnected === BRIDGE_MCP_SERVER);
+		assert.ok(conn);
+		// Exposed to agy under its real name, NEVER exposing the internal proxy name itself
+		assert.deepEqual(conn.tools, ["desk_show", "intercom"]);
+
+		msgs.push(leg1.msg, toolResult(calls[0].id, DEFERRED_PROXY_TOOL, [{ type: "text", text: "2 sessions online" }]));
+		const leg2 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-def-1" }));
+		assert.equal(leg2.msg.stopReason, "stop", leg2.msg.errorMessage);
+		assert.equal(textOf(leg2.msg), "mcp-results: intercom:2 sessions online");
+	} finally {
+		await ag.closeAll();
+	}
+});
+
+test("dynamic mid-session tools (fast path): notifications/tools/list_changed refreshes tools/list before next session/prompt without restarting agy", async () => {
+	const r = rig();
+	const sys1 = { role: "system", content: "", sections: { skills: "base skills" }, toolsAdded: [{ name: "desk_show", description: "Show", parameters: { type: "object", properties: {} } }] };
+	try {
+		const msgs: any[] = [sys1, user("hello")];
+		const t1 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-dyn-fast" }));
+		assert.equal(t1.msg.stopReason, "stop");
+		msgs.push(t1.msg);
+
+		// Mid-session /autoresearch activates init_experiment & run_experiment + updates system sections
+		msgs.push(
+			{
+				role: "system",
+				content: "",
+				sections: { autoresearch: "Autoresearch mode active: call init_experiment then run_experiment." },
+				toolsAdded: [
+					{ name: "init_experiment", description: "Init experiment", parameters: { type: "object", properties: { name: { type: "string" } } } },
+					{ name: "run_experiment", description: "Run experiment", parameters: { type: "object", properties: {} } },
+				],
+			},
+			user('mcp-call: init_experiment {"name":"perf"}'),
+		);
+		const t2leg1 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-dyn-fast" }));
+		assert.equal(t2leg1.msg.stopReason, "toolUse", t2leg1.msg.errorMessage);
+		const calls = toolCallsOf(t2leg1.msg);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].name, "init_experiment");
+
+		msgs.push(t2leg1.msg, toolResult(calls[0].id, "init_experiment", [{ type: "text", text: "initialized" }]));
+		const t2leg2 = await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-dyn-fast" }));
+		assert.equal(t2leg2.msg.stopReason, "stop", t2leg2.msg.errorMessage);
+		assert.equal(textOf(t2leg2.msg), "mcp-results: init_experiment:initialized");
+
+		const entries = r.read();
+		// Re-listed via notifications/tools/list_changed without needing session/resume
+		assert.equal(entries.filter((m) => m.method === "session/resume").length, 0);
+		const refreshed = entries.find((m) => m.mcpRefreshed === BRIDGE_MCP_SERVER);
+		assert.ok(refreshed, "fake-agy re-listed tools on notifications/tools/list_changed");
+		assert.deepEqual(refreshed.tools, ["desk_show", "init_experiment", "run_experiment"]);
+		// Mid-session system section update reached the continuing agy prompt
+		const prompts = entries.filter((m) => m.method === "session/prompt");
+		assert.equal(prompts.length, 2);
+		const p2Text = prompts[1].params.prompt.map((b: any) => b.text ?? "").join("\n");
+		assert.match(p2Text, /Deckhand pi session instructions updated/);
+		assert.match(p2Text, /Autoresearch mode active/);
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("dynamic mid-session tools (fallback): when agy ignores notifications/tools/list_changed, turn boundary cleanly re-mounts via session/resume", async () => {
+	const cwd = mkdtempSync(path.join(TMP_ROOT, "dyn-fb-"));
+	const log = path.join(TMP_ROOT, `log-${seq++}.jsonl`);
+	const ag = createAntigravity({
+		agyPath: FAKE,
+		cwd: () => cwd,
+		env: { ...agyEnv(), FAKE_AGY_LOG: log, FAKE_AGY_IGNORE_LIST_CHANGED: "1" },
+		approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
+		listChangedWaitMs: 60,
+	});
+	const sys1 = { role: "system", content: "", sections: { skills: "base skills" }, toolsAdded: [{ name: "desk_show", description: "Show", parameters: { type: "object", properties: {} } }] };
+	try {
+		const msgs: any[] = [sys1, user("turn 1")];
+		const t1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-dyn-fb" }));
+		assert.equal(t1.msg.stopReason, "stop");
+		msgs.push(t1.msg);
+
+		// Turn 2 adds a new tool WITHOUT changing system sections (verifying sections are NOT needlessly resent!)
+		msgs.push(
+			{ role: "system", content: "", toolsAdded: [{ name: "run_experiment", description: "Run", parameters: { type: "object", properties: {} } }] },
+			user('mcp-call: run_experiment {}'),
+		);
+		const t2leg1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-dyn-fb" }));
+		assert.equal(t2leg1.msg.stopReason, "toolUse", t2leg1.msg.errorMessage);
+		const calls = toolCallsOf(t2leg1.msg);
+		assert.equal(calls[0].name, "run_experiment");
+		msgs.push(t2leg1.msg, toolResult(calls[0].id, "run_experiment", [{ type: "text", text: "ok" }]));
+		const t2leg2 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "pi-dyn-fb" }));
+		assert.equal(t2leg2.msg.stopReason, "stop");
+
+		const entries = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		assert.equal(entries.filter((m) => m.method === "session/resume").length, 1, "re-mounted via session/resume when list_changed was ignored");
+		const connects = entries.filter((m) => m.mcpConnected === BRIDGE_MCP_SERVER);
+		assert.equal(connects.length, 2);
+		assert.deepEqual(connects[1].tools, ["desk_show", "run_experiment"]);
+		const prompts = entries.filter((m) => m.method === "session/prompt");
+		const p2Text = prompts[1].params.prompt.map((b: any) => b.text ?? "").join("\n");
+		assert.doesNotMatch(p2Text, /instructions updated/, "tool-only change must not resend unchanged system sections");
+	} finally {
+		await ag.closeAll();
+	}
+});
+
+test("antigravity extension: antigravity_deferred_tool is model-only, hidden via prepareLoadout, refuses non-Antigravity models, and executes deferred tools via ctx.executeTool", async () => {
+	const antigravityExt = (await import("../extensions/antigravity/index.ts")).default;
+	const handlers = new Map<string, ((...a: any[]) => any)[]>();
+	const tools = new Map<string, any>();
+	const pi: any = {
+		on: (n: string, fn: any) => (handlers.get(n) ?? handlers.set(n, []).get(n)!).push(fn),
+		registerTool: (t: any) => tools.set(t.name, t),
+		registerCommand: () => {},
+		registerProvider: () => {},
+		unregisterProvider: () => {},
+		getActiveTools: () => ["read", "desk_show"],
+		getAllTools: () => [
+			{ name: "read", exposure: "direct", description: "Read" },
+			{ name: "desk_show", exposure: "direct", description: "Show" },
+			{ name: "intercom", exposure: "deferred", description: "Intercom", parameters: { type: "object", properties: { action: { type: "string" } } } },
+			{ name: "mcp__blender__look", exposure: "codemode", description: "Blender" },
+			{ name: "init_experiment", exposure: "direct", description: "Inactive direct" },
+		],
+	};
+	// Make FAKE findable via PATH
+	const prevPath = process.env.PATH;
+	const binDir = mkdtempSync(path.join(TMP_ROOT, "agybin-"));
+	const fakeBin = path.join(binDir, "agy");
+	chmodSync(FAKE, 0o755);
+	const fsMod = await import("node:fs");
+	fsMod.symlinkSync(FAKE, fakeBin);
+	process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+	const prevProbe = (globalThis as any)[Symbol.for("deckhand.antigravity.probe")];
+	(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = { off: true, delayMs: 0 };
+	try {
+		antigravityExt(pi);
+		const ctx: any = { cwd: TMP_ROOT, hasUI: false, model: { provider: "antigravity", id: "default" }, modelRegistry: {} };
+		for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
+
+		const proxy = tools.get(DEFERRED_PROXY_TOOL);
+		assert.ok(proxy, "antigravity_deferred_tool registered at session_start");
+		assert.equal(proxy.exposure, "model-only");
+		assert.deepEqual(proxy.prepareLoadout(), { hiddenDeclarations: [DEFERRED_PROXY_TOOL] });
+
+		// Refuses when active model is NOT Antigravity
+		const nonAgy = await proxy.execute("t1", { name: "intercom", arguments: { action: "list" } }, undefined, undefined, { ...ctx, model: { provider: "anthropic", id: "claude-opus-4-6" } });
+		assert.equal(nonAgy.isError, true);
+
+		// Refuses non-deferred tools (codemode or inactive direct)
+		const badCodemode = await proxy.execute("t2", { name: "mcp__blender__look", arguments: {} }, undefined, undefined, { ...ctx, executeTool: async () => ({ result: { content: [] }, isError: false }) });
+		assert.equal(badCodemode.isError, true);
+		const badDirect = await proxy.execute("t3", { name: "init_experiment", arguments: {} }, undefined, undefined, { ...ctx, executeTool: async () => ({ result: { content: [] }, isError: false }) });
+		assert.equal(badDirect.isError, true);
+
+		// Executes genuine deferred tool via ctx.executeTool on Antigravity model
+		const called: any[] = [];
+		const okRes = await proxy.execute("t4", { name: "intercom", arguments: { action: "list" } }, undefined, undefined, {
+			...ctx,
+			executeTool: async (name: string, args: any) => {
+				called.push({ name, args });
+				return { result: { content: [{ type: "text", text: "peer-1 online" }], details: {} }, isError: false };
+			},
+		});
+		assert.equal(okRes.isError, undefined);
+		assert.deepEqual(called, [{ name: "intercom", args: { action: "list" } }]);
+		assert.equal(okRes.content[0].text, "peer-1 online");
+
+		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+	} finally {
+		process.env.PATH = prevPath;
+		(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = prevProbe;
+	}
+	assert.equal(extractPiSystemPromptSections({ messages: [{ role: "system", content: "", sections: { preamble: "You are pi.", skills: "S" } }] }), "S");
 });

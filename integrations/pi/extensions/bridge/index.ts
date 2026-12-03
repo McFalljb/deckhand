@@ -47,9 +47,11 @@
 
 import { randomUUID } from "node:crypto";
 import net from "node:net";
+import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Panel, type Run, type ShellRow, SUBAGENT_EVENTS } from "../../lib/rows.ts";
-import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deskSocket, deskToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
+import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deskSocket, deskToken, envToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
+import { peerCloseCommand, peerEventText, peerOpenCommand, peerOpenResult, peerSendCommand, peerStatusCommand, peerStatusResult, unknownSlashError } from "../../lib/peer-pi.ts";
 
 export { inDesk } from "../../lib/protocol.ts";
 
@@ -73,6 +75,8 @@ export default function (pi: ExtensionAPI) {
 	let sock: net.Socket | undefined;
 	let ready = false; // handshake done on the current connection
 	let panelsOn = false; // the current connection's Deckhand draws panels
+	let isPeerTab = false; // Deckhand says this tab was spawned via pi_tab_open (no nested peer tools)
+	let peerToolsRegistered = false;
 	let connected = false; // a handshake has succeeded in this runtime
 	let mode: boolean | undefined; // the last MODE_EVENT said, said again to producers that got ready later
 	let modeKnown: (() => void) | undefined; // ends session_start's wait for the first handshake
@@ -194,10 +198,30 @@ export default function (pi: ExtensionAPI) {
 			if (typeof images === "string") return answer(m.id, { ok: false, error: images });
 			const refused = promptRefusal({ dialogs, compacting });
 			if (refused) return answer(m.id, { ok: false, error: refused });
+			const expand = m.expand === true;
+			if (expand) {
+				const getCmds = (pi as unknown as { getCommands?: () => { name?: unknown }[] }).getCommands;
+				const badSlash = typeof getCmds === "function" ? unknownSlashError(m.text, getCmds.call(pi)) : undefined;
+				if (badSlash) return answer(m.id, { ok: false, error: badSlash });
+			}
 			const pt = promptTitleOf(m.text);
 			if (pt) pendingPromptTitle = pt;
-			pi.sendUserMessage(promptContent(m.text, images ?? []), ctx!.isIdle() ? undefined : { deliverAs: "followUp" });
+			if (expand) {
+				// Always pass deliverAs: "followUp" (pi ignores it while idle, and safely queues if a run is starting).
+				pi.sendUserMessage(promptContent(m.text, images ?? []), { expandPromptTemplates: true, deliverAs: "followUp" });
+			} else {
+				pi.sendUserMessage(promptContent(m.text, images ?? []), ctx!.isIdle() ? undefined : { deliverAs: "followUp" });
+			}
 			return answer(m.id, { ok: true });
+		}
+		if (m.type === "pi.peer_event") {
+			pi.events.emit("deckhand:peer_event", m);
+			try {
+				pi.sendMessage({ customType: "deckhand-peer", content: peerEventText(m), display: true, details: m }, { triggerTurn: true, deliverAs: "followUp" });
+				return answer(m.id, { ok: true });
+			} catch (e) {
+				return answer(m.id, { ok: false, error: e instanceof Error ? e.message : String(e) });
+			}
 		}
 		if (m.type === "pi.attach") {
 			const a = parseAttach(m);
@@ -273,6 +297,8 @@ export default function (pi: ExtensionAPI) {
 						if ("fail" in step) return void s.destroy(); // wrong token or version, or not our Deckhand: retried with backoff
 						const data = step.ok.data;
 						panelsOn = Array.isArray(data?.capabilities) && data.capabilities.includes("panels");
+						isPeerTab = data?.peer_tab === true;
+						if (!isPeerTab) registerPeerTools();
 						sayMode(panelsOn);
 						pi.events.emit(TAB_EVENT, data?.tab_id); // Home's desk extension never targets its own tab
 						ready = connected = true;
@@ -356,6 +382,108 @@ export default function (pi: ExtensionAPI) {
 		if (id) calls.cancel(id);
 	});
 
+	/** Private direct command over this bridge socket (for peer pi tools only; never via BROWSER_COMMANDS). */
+	function bridgeCommand(command: Record<string, unknown>, ms: number, signal?: AbortSignal): Promise<Record<string, any>> {
+		if (signal?.aborted) return Promise.reject(new Error("Deckhand: cancelled"));
+		if (!sock || !ready || sock.destroyed || closed) {
+			return Promise.reject(new Error("Deckhand: Not connected to Deckhand (it reconnects on its own; try again shortly)."));
+		}
+		const id = `b${++seq}`;
+		return new Promise((resolve, reject) => {
+			let done = false;
+			const finish = (o: CommandOutcome) => {
+				if (done) return;
+				done = true;
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", onAbort);
+				if ("error" in o) reject(new Error(`Deckhand: ${o.error}`));
+				else resolve(o.result ?? {});
+			};
+			const onAbort = () => calls.cancel(id, { error: "cancelled" });
+			const timer = setTimeout(() => calls.cancel(id, { error: `Deckhand did not answer within ${Math.round(ms / 1000)}s` }), ms);
+			signal?.addEventListener("abort", onAbort, { once: true });
+			calls.start(id, finish);
+			sock!.write(line({ id, type: "command", command }));
+		});
+	}
+
+	function registerPeerTools() {
+		if (peerToolsRegistered || isPeerTab || closed || !ctx || envToken("DECKHAND_CONTROL_TOKEN")) return;
+		peerToolsRegistered = true;
+
+		pi.registerTool({
+			name: "pi_tab_open",
+			label: "Open a peer Pi tab",
+			description:
+				"Open a fresh, isolated Deckhand Pi tab in cwd behind the user's view (zero shared history). cwd must be inside your project or a git worktree of your project. Returns {tabId, sessionId}. You receive a native wakeup message when the peer transitions to idle, waits on the user, errors, stops, or is adopted by the user.",
+			promptSnippet: "Open a fresh, isolated peer Deckhand Pi tab behind the user's view",
+			promptGuidelines: [
+				"Peer Pi tabs (pi_tab_open, pi_tab_status, pi_tab_send, pi_tab_close): use them when you need an isolated top-level Pi session (e.g. running /autoresearch or a separate agent arm with its own subagents). You receive a native wakeup message when a peer becomes idle, so do not poll pi_tab_status in a loop.",
+			],
+			parameters: Type.Object({
+				cwd: Type.String({ description: "Working directory (inside your project or one of its git worktrees)" }),
+				title: Type.Optional(Type.String({ description: "Optional short title for the peer tab (e.g. 'arm-a')" })),
+				model: Type.Optional(Type.String({ description: "Optional pi --model value (e.g. 'anthropic/claude-opus-4-6' or 'antigravity/gemini-4-neon')" })),
+				prompt: Type.Optional(Type.String({ description: "Optional initial prompt or slash command (e.g. '/autoresearch go') delivered once ready" })),
+			}),
+			async execute(_id, p, signal) {
+				const r = await bridgeCommand(peerOpenCommand(p), 15_000, signal);
+				if (!r.ok) throw new Error(`Deckhand: ${r.error ?? "could not open peer Pi tab"}`);
+				const out = peerOpenResult(r);
+				return { content: [{ type: "text" as const, text: out.text }], details: out.details };
+			},
+		});
+
+		pi.registerTool({
+			name: "pi_tab_status",
+			label: "Peer Pi tab status",
+			description:
+				'Check the status of a peer Pi tab you opened: returns {tabId, sessionId, state: "working" | "idle" | "stopped", agent, ready, waiting, question, blockers, model}. Peer transitions also push native wakeup messages automatically.',
+			promptSnippet: "Check the state of a peer Deckhand Pi tab you opened",
+			parameters: Type.Object({
+				tabId: Type.Number({ description: "The peer Pi tab id returned by pi_tab_open" }),
+			}),
+			async execute(_id, p, signal) {
+				const r = await bridgeCommand(peerStatusCommand(p), 10_000, signal);
+				if (!r.ok) throw new Error(`Deckhand: ${r.error ?? "could not read peer Pi tab status"}`);
+				const out = peerStatusResult(r);
+				return { content: [{ type: "text" as const, text: out.text }], details: out.details };
+			},
+		});
+
+		pi.registerTool({
+			name: "pi_tab_send",
+			label: "Send to a peer Pi tab",
+			description:
+				"Send a follow-up prompt or slash command (e.g. '/autoresearch go', '/skill:perf-swarm') to a peer Pi tab you opened. Parks automatically if the peer is still booting; slash commands require the peer to be idle.",
+			promptSnippet: "Send a prompt or slash command to a peer Deckhand Pi tab",
+			parameters: Type.Object({
+				tabId: Type.Number({ description: "The peer Pi tab id returned by pi_tab_open" }),
+				message: Type.String({ description: "Prompt text or slash command (extension command, /skill:<name>, or prompt template)" }),
+			}),
+			async execute(_id, p, signal) {
+				const r = await bridgeCommand(peerSendCommand(p), 45_000, signal);
+				if (!r.ok) throw new Error(`Deckhand: ${r.error ?? "could not send message to peer Pi tab"}`);
+				return { content: [{ type: "text" as const, text: `Delivered message to peer Pi tab ${p.tabId}.` }], details: { tabId: p.tabId, ok: true } };
+			},
+		});
+
+		pi.registerTool({
+			name: "pi_tab_close",
+			label: "Close a peer Pi tab",
+			description: "Close a peer Pi tab you opened once finished. Refused if the user adopted the tab or has pending comments in it.",
+			promptSnippet: "Close a peer Deckhand Pi tab you opened",
+			parameters: Type.Object({
+				tabId: Type.Number({ description: "The peer Pi tab id returned by pi_tab_open" }),
+			}),
+			async execute(_id, p, signal) {
+				const r = await bridgeCommand(peerCloseCommand(p), 10_000, signal);
+				if (!r.ok) throw new Error(`Deckhand: ${r.error ?? "could not close peer Pi tab"}`);
+				return { content: [{ type: "text" as const, text: `Closed peer Pi tab ${p.tabId}.` }], details: { tabId: p.tabId, ok: true } };
+			},
+		});
+	}
+
 	pi.registerCommand(RELOAD_COMMAND, {
 		description: "Reload pi for Deckhand (Deckhand's pi.reload uses it)",
 		handler: async (_args, c) => {
@@ -428,6 +556,7 @@ export default function (pi: ExtensionAPI) {
 		dialogs = Math.max(0, dialogs - 1);
 		update();
 	});
+	pi.on("before_agent_start", () => update());
 	pi.on("agent_start", () => {
 		error = question = false;
 		update();

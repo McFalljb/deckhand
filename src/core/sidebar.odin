@@ -899,11 +899,13 @@ open_session_title :: proc(s: ^Open_Session, refresh := true) -> string {
 	}
 	untitled := open_session_is_chat(s) ? "Untitled chat" : "Untitled session"
 	for l in state.sessions do if l.id == s.pi_session_id do return session_label(l)
+	if pt := peer_pi_title(s); pt != "" && s.session_file == "" do return pt
 	if s.session_file == "" do return untitled
 	if refresh && !web_view_computing do open_session_refresh(s) // at most once a second; a browser's view: never (web_view.odin)
 	// a copy for this frame: a later call may replace the cached one while
 	// earlier palette items still point at it
 	if s.title != "" do return strings.clone(s.title, context.temp_allocator)
+	if pt := peer_pi_title(s); pt != "" do return pt
 	// a file without a title yet: when it was created, from its name
 	if s.mtime != {} {
 		context.allocator = context.temp_allocator

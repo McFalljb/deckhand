@@ -149,6 +149,10 @@ MOD_DENIED_COMMANDS := [?]string {
 	"memory_describe",
 	"policy_active",
 	"policy_trigger_record",
+	"pi_tab_open",
+	"pi_tab_status",
+	"pi_tab_send",
+	"pi_tab_close",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.

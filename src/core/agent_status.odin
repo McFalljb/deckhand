@@ -598,7 +598,7 @@ status_bridge_report :: proc(s: ^Open_Session, tab: ^Tab, agent: Agent_State) {
 	tab.bridge_at = time.now()
 	if s == nil || s.home do return
 	if agent == .Working do tab.unseen = false
-	else if tab.agent == .Working && agent == .Idle && !status_on_screen(s, tab.id) do tab.unseen = true
+	else if tab.agent == .Working && agent == .Idle && !status_on_screen(s, tab.id) && !peer_pi_is_owned(tab.id) do tab.unseen = true
 }
 
 // ---- what a tab shows ----

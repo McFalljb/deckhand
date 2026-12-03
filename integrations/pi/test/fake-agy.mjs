@@ -180,6 +180,12 @@ function serve() {
 			const pending = new Map();
 			let nextMcpId = 1;
 			let listChangedCount = 0;
+			const req = (method, params) => new Promise((resolve, reject) => {
+				const rid = nextMcpId++;
+				pending.set(rid, resolve);
+				child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: rid, method, params })}\n`);
+				setTimeout(() => { if (pending.delete(rid)) reject(new Error(`mcp timeout: ${method}`)); }, 5000).unref?.();
+			});
 			const rlMcp = readline.createInterface({ input: child.stdout });
 			rlMcp.on("line", (line) => {
 				let m;
@@ -187,6 +193,14 @@ function serve() {
 				if (m.method === "notifications/tools/list_changed") {
 					listChangedCount++;
 					log({ mcpListChanged: srv.name, count: listChangedCount });
+					if (env.FAKE_AGY_IGNORE_LIST_CHANGED !== "1") {
+						void req("tools/list", {}).then((refreshed) => {
+							const tools = refreshed?.tools ?? [];
+							const entry = s.mcpClients.get(srv.name);
+							if (entry) entry.tools = tools;
+							log({ mcpRefreshed: srv.name, tools: tools.map((t) => t.name) });
+						}).catch(() => {});
+					}
 					return;
 				}
 				const r = pending.get(m.id);
@@ -194,12 +208,6 @@ function serve() {
 					pending.delete(m.id);
 					r(m.result ?? { error: m.error });
 				}
-			});
-			const req = (method, params) => new Promise((resolve, reject) => {
-				const rid = nextMcpId++;
-				pending.set(rid, resolve);
-				child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: rid, method, params })}\n`);
-				setTimeout(() => { if (pending.delete(rid)) reject(new Error(`mcp timeout: ${method}`)); }, 5000).unref?.();
 			});
 			const init = await req("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "fake-agy", version: "1.5.18" } });
 			child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);

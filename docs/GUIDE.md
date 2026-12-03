@@ -2327,6 +2327,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   post-restart session, never a resumed, existing-file, or forked/handed-off session, and never a
   remote-machine session), no non-local caller (`!memory_is_local_user`) ever delivered text or
   prompts into that session (`agent_text_delivered == false` across `send_text`, `pi_prompt`,
+  `pi_tab_open`, `pi_tab_send`,
   `claude_prompt`, and Claude held-text delivery — re-checked at harvest if the session is still
   open), the transcript confirms interactive human provenance (excluding Claude sidechains and
   non-`cli` entrypoints such as `sdk-ts`/`exec`/`print`, Codex subagent rollouts and `codex exec`,

@@ -143,6 +143,7 @@ Server :: struct {
 	origins:       map[u64]Origin, // request id -> the connection that sent it
 	bridge_calls: map[string]Bridge_Call, // our request id on a bridge -> the command waiting for it
 	tab_session:  map[u64]u64, // tab -> open session, kept from State (ids are never reused)
+	peer_tab_ids: map[u64]bool, // peer pi tabs (welcome_json sets peer_tab=true on reader thread)
 	ring:         [dynamic]Ring_Event, // bounded circular replay ring (event_ring_cap, event_ring_max_bytes)
 	ring_head:    int, // index of the oldest entry in ring
 	ring_count:   int, // number of live entries in ring
@@ -508,7 +509,36 @@ socket_forget_tab :: proc(tab_id: u64) {
 		sync.unlock(&c.mu)
 	}
 	delete_key(&srv.claude_pids, tab_id)
+	delete_key(&srv.peer_tab_ids, tab_id)
 	tokens_forget_tab(tab_id)
+}
+
+// Marks or clears a tab as a peer pi tab (srv.mu protected; read by welcome_json on reader thread).
+socket_set_peer_tab :: proc(tab_id: u64, on: bool) {
+	if tab_id == 0 do return
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	if on {
+		if srv.peer_tab_ids.allocator.procedure == nil {
+			srv.peer_tab_ids = make(map[u64]bool, 16, runtime.heap_allocator())
+		}
+		srv.peer_tab_ids[tab_id] = true
+	} else {
+		delete_key(&srv.peer_tab_ids, tab_id)
+	}
+}
+
+socket_is_peer_tab :: proc(tab_id: u64) -> bool {
+	if tab_id == 0 do return false
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	return srv.peer_tab_ids[tab_id]
+}
+
+socket_clear_peer_tabs :: proc() {
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	clear(&srv.peer_tab_ids)
 }
 
 // ---- events (main thread) ----
@@ -816,6 +846,9 @@ command_tab :: proc(cmd: Command) -> u64 {
 	case Pi_Reload:         return c.tab_id
 	case Pi_Restart:        return c.tab_id
 	case Pi_Wait_Idle:      return c.tab_id
+	case Pi_Tab_Status:     return c.tab_id
+	case Pi_Tab_Send:       return c.tab_id
+	case Pi_Tab_Close:      return c.tab_id
 	case Panel_Set:         return c.tab_id
 	case Panel_Remove:      return c.tab_id
 	case Pi_Attached:       return c.tab_id
@@ -882,6 +915,32 @@ socket_bridge_send :: proc(tab_id: u64, request_id: u64, cmd: Command) -> bool {
 	}
 	strings.write_byte(&b, '}')
 	if !conn_push(target, strings.to_string(b)) {
+		delete(id)
+		return false
+	}
+	srv.bridge_calls[id] = {request_id = request_id, conn = target.id}
+	return true
+}
+
+// Sends a raw bridge request body (starting after `"type":`) with tracked Bridge_Done completion.
+// Used for peer pi prompts (expand: true) and reliable peer_event outbox delivery.
+socket_bridge_send_raw :: proc(tab_id: u64, request_id: u64, body: string) -> bool {
+	if !srv.running do return false
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	target: ^Conn
+	for c in srv.conns {
+		if c.ref == 0 || c.caller.kind != .Panel || c.caller.claude || c.caller.tab_id != tab_id do continue
+		sync.lock(&c.mu)
+		closing := c.closing
+		sync.unlock(&c.mu)
+		if !closing do target = c
+	}
+	if target == nil do return false
+	srv.next_bridge += 1
+	id := fmt.aprintf("d%d", srv.next_bridge)
+	line := fmt.tprintf(`{{"id":"%s","v":%d,"type":%s}}`, id, PROTOCOL_VERSION, body)
+	if !conn_push(target, line) {
 		delete(id)
 		return false
 	}
@@ -1643,6 +1702,9 @@ welcome_json :: proc(caller: Caller, reconnect: string, reconnect_challenge := f
 			json_quote(&b, caller.mod_id)
 		}
 		fmt.sbprintf(&b, `,"mod_caps":%s`, caps)
+	}
+	if caller.kind == .Panel && !caller.claude && socket_is_peer_tab(caller.tab_id) {
+		strings.write_string(&b, `,"peer_tab":true`)
 	}
 	if reconnect != "" do fmt.sbprintf(&b, `,"reconnect_token":"%s"`, reconnect)
 	if reconnect != "" && reconnect_challenge do strings.write_string(&b, `,"reconnect_hello":"challenge"`)

@@ -227,6 +227,9 @@ Pi_Session_Update.session_file
 Pi_Status_Update.model
 Pi_Status_Update.provider
 Pi_Status_Update.thinking
+Pi_Tab_Open.cwd
+Pi_Tab_Open.model
+Pi_Tab_Open.title
 Policy_Active.harness
 Policy_Active.model
 Policy_Check.kind

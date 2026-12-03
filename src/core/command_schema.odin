@@ -37,6 +37,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if caller_from_web(caller) && !web_may_run(s.type, s.who) do return false
 	// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)
 	if caller.kind == .Panel && (s.who == .Claude) != caller.claude && (s.who == .Claude || s.who == .Report || s.who == .Bridge) do return false
+	if caller.kind == .Panel && caller.claude && strings.has_prefix(s.type, "pi_tab_") do return false
 	return true
 }
 
@@ -372,6 +373,8 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "app_call", data_schema = `{"type":"object"}`},
 	{type = "app_screenshot", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"w":{"type":"integer","minimum":0},"h":{"type":"integer","minimum":0},"bytes":{"type":"integer","minimum":0},"seq":{"type":"integer","minimum":0},"tick":{"type":"integer","minimum":0},"scale":{"type":"number"},"rect":{"type":"object"},"visible":{"type":"boolean"}}}`},
 	{type = "browser_open", created_id = true},
+	{type = "pi_tab_open", created_id = true, data_schema = `{"type":"object","properties":{"tab_id":{"type":"integer","minimum":1},"session_id":{"type":"integer","minimum":1},"pi_session_id":{"type":"string"},"cwd":{"type":"string"},"title":{"type":"string"}},"required":["tab_id","session_id","pi_session_id","cwd","title"]}`},
+	{type = "pi_tab_status", data_schema = `{"type":"object","properties":{"tab_id":{"type":"integer","minimum":1},"session_id":{"type":"integer","minimum":0},"pi_session_id":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string"},"state":{"type":"string","enum":["working","idle","stopped"]},"agent":{"type":"string"},"ready":{"type":"boolean"},"waiting":{"type":"boolean"},"question":{"type":"boolean"},"boot_timed_out":{"type":"boolean"},"closed":{"type":"boolean"},"model":{"type":"string"},"thinking":{"type":"string"},"blockers":{"type":"array","items":{"type":"string"}}},"required":["tab_id","state"]}`},
 	{type = "browser_tabs", data_schema = `{"type":"object","properties":{"tabs":{"type":"array","items":{"type":"object","properties":{"tab_id":{"type":"integer","minimum":0},"session":{"type":"integer","minimum":0},"title":{"type":"string"},"url":{"type":"string"},"loading":{"type":"boolean"},"page":{"type":"string"},"on_screen":{"type":"boolean"},"comments":{"type":"integer","minimum":0},"recording":{"type":"boolean"}},"required":["tab_id","session","title","url","loading","page","on_screen","comments"]}}},"required":["tabs"]}`},
 	{type = "browser_read", data_schema = `{"type":"object","properties":{"mode":{"type":"string"},"url":{"type":"string"},"title":{"type":"string"},"text":{"type":"string"},"chars":{"type":"integer","minimum":0},"truncated":{"type":"boolean"},"frames":{"type":"integer","minimum":0}}}`},
 	{type = "browser_screenshot", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"w":{"type":"integer","minimum":0},"h":{"type":"integer","minimum":0},"bytes":{"type":"integer","minimum":0},"scale":{"type":"number"},"rect":{"type":"object"},"on_screen":{"type":"boolean"}}}`},

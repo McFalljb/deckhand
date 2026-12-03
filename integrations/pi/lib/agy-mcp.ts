@@ -22,11 +22,17 @@ import { fileURLToPath } from "node:url";
 
 export const BRIDGE_MCP_SERVER = "deckhand-pi";
 
+/** Hidden internal proxy tool used to invoke pi's `exposure: "deferred"` tools via `ctx.executeTool()`. */
+export const DEFERRED_PROXY_TOOL = "antigravity_deferred_tool";
+
+/** Deterministic cap on deferred tools bridged alongside active tools (avoids bloating agy's tool list). */
+export const MAX_DEFERRED_BRIDGED_TOOLS = 32;
+
 /** Pi's built-in file/shell tools that agy already provides natively (avoid exposing duplicates). */
 export const PI_BUILTIN_TOOLS = new Set(["read", "write", "edit", "bash", "grep", "find", "ls"]);
 
-/** Tools excluded from the bridge: pi's built-ins plus `antigravity` itself (no self-delegation). */
-const EXCLUDED_TOOLS = new Set([...PI_BUILTIN_TOOLS, "antigravity"]);
+/** Tools excluded from the bridge: pi's built-ins, `antigravity` itself, and our internal deferred proxy. */
+export const EXCLUDED_TOOLS = new Set([...PI_BUILTIN_TOOLS, "antigravity", DEFERRED_PROXY_TOOL]);
 
 const STDIO_SHIM = path.join(path.dirname(fileURLToPath(import.meta.url)), "agy-mcp-stdio.mjs");
 
@@ -61,8 +67,12 @@ export interface AcpMcpServerSpec {
 export interface PiToolBridge {
 	readonly serverName: string;
 	readonly mcpServerSpec: AcpMcpServerSpec;
-	/** Updates the exposed tool list and notifies connected MCP clients when it changed. */
-	setTools(tools: PiToolDef[]): void;
+	/** Updates the exposed tool list and notifies connected MCP clients when it changed. Returns true if changed. */
+	setTools(tools: PiToolDef[]): boolean;
+	/** Whether the tool list changed since the latest authenticated `tools/list` served to a client. */
+	isStale(): boolean;
+	/** Waits up to `timeoutMs` for an authenticated client to fetch `tools/list` at the latest tool version. */
+	waitForRefresh(timeoutMs?: number): Promise<boolean>;
 	/** Whether `name` is currently exposed by this bridge. */
 	hasTool(name: string): boolean;
 	/** Closes the TCP server and removes the temporary 0600 config file and 0700 folder. */
@@ -97,7 +107,10 @@ export function extractPiTools(context: any): PiToolDef[] {
 		if (m?.role !== "system") continue;
 		if (Array.isArray(m.toolsRemoved)) {
 			sawSystemTools = true;
-			for (const t of m.toolsRemoved) if (typeof t?.name === "string") map.delete(t.name);
+			for (const t of m.toolsRemoved) {
+				const name = typeof t === "string" ? t : typeof t?.name === "string" ? t.name : "";
+				if (name) map.delete(name);
+			}
 		}
 		if (Array.isArray(m.toolsAdded)) {
 			sawSystemTools = true;
@@ -114,11 +127,12 @@ export function extractPiTools(context: any): PiToolDef[] {
 const AGY_NATIVE_SECTIONS = new Set(["preamble", "tools", "rules", "docs", "cwd", "project_context"]);
 
 /**
- * Extracts pi's session-specific instructions (skills such as Atlas's `deckhand-desk`, appended
- * instructions, and custom extension sections) plus guidance about the bridged `deckhand-pi` MCP
- * tools. Returns undefined when there is nothing to add.
+ * Extracts only pi's non-built-in system prompt sections (skills, addendum, custom extension
+ * sections), excluding the bridged tool-name list. Used both by `extractPiSystemPrompt` and to
+ * detect mid-session instruction changes (e.g. `/autoresearch`) without triggering spurious
+ * resends when background MCP servers connect.
  */
-export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToolDef[]): string | undefined {
+export function extractPiSystemPromptSections(context: any): string | undefined {
 	const sections = new Map<string, string>();
 	let sawSections = false;
 	const plainParts: string[] = [];
@@ -156,6 +170,19 @@ export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToo
 		if (skillsIdx >= 0) out.push(joined.slice(skillsIdx).trim());
 		else if (joined.length > 40 && !/^You are pi\.?$/i.test(joined) && !/^You are an expert coding assistant/i.test(joined)) out.push(joined);
 	}
+	const text = out.join("\n\n").trim();
+	return text || undefined;
+}
+
+/**
+ * Extracts pi's session-specific instructions (skills such as Atlas's `deckhand-desk`, appended
+ * instructions, and custom extension sections) plus guidance about the bridged `deckhand-pi` MCP
+ * tools. Returns undefined when there is nothing to add.
+ */
+export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToolDef[]): string | undefined {
+	const out: string[] = [];
+	const core = extractPiSystemPromptSections(context);
+	if (core) out.push(core);
 
 	if (bridgedTools.length > 0) {
 		const toolSet = new Set(bridgedTools.map((t) => t.name));
@@ -169,6 +196,11 @@ export function extractPiSystemPrompt(context: any, bridgedTools: readonly PiToo
 		if (toolSet.has("subagents_enable") || toolSet.has("subagent")) {
 			hints.push(
 				"For delegation, external web research, cross-provider adversarial reviews, and simplification, prefer pi's subagent tool (deckhand.worker, deckhand.reviewer, deckhand.researcher, deckhand.simplifier; call subagents_enable({}) first only if subagent is not yet listed) over built-in invoke_subagent.",
+			);
+		}
+		if (toolSet.has("pi_tab_open")) {
+			hints.push(
+				"For spawning fresh isolated peer Pi tabs (e.g. running /autoresearch or separate agent arms), use pi_tab_open / pi_tab_status / pi_tab_send / pi_tab_close; native wakeups arrive automatically when peers finish.",
 			);
 		}
 		if (toolSet.has("todo") || toolSet.has("browser_tabs") || toolSet.has("desk_show") || toolSet.has("web_search")) {
@@ -335,9 +367,22 @@ export async function createPiToolBridge(
 	let tools = [...initialTools];
 	let toolNames = new Set(tools.map((t) => t.name));
 	let toolKey = JSON.stringify(wireTools(tools));
+	let toolsVersion = 1;
+	let listedVersion = 0;
+	const listWaiters = new Set<{ target: number; resolve: (ok: boolean) => void; timer: NodeJS.Timeout }>();
 	const token = crypto.randomBytes(24).toString("hex");
 	const sockets = new Set<net.Socket>();
 	const authed = new Set<net.Socket>();
+
+	const notifyListWaiters = () => {
+		for (const w of [...listWaiters]) {
+			if (listedVersion >= w.target) {
+				clearTimeout(w.timer);
+				listWaiters.delete(w);
+				w.resolve(true);
+			}
+		}
+	};
 
 	const send = (sock: net.Socket, msg: unknown) => {
 		if (!sock.destroyed) sock.write(`${JSON.stringify(msg)}\n`);
@@ -361,7 +406,15 @@ export async function createPiToolBridge(
 			});
 		}
 		if (method === "ping") return send(sock, { jsonrpc: "2.0", id, result: {} });
-		if (method === "tools/list") return send(sock, { jsonrpc: "2.0", id, result: { tools: wireTools(tools) } });
+		if (method === "tools/list") {
+			const ver = toolsVersion;
+			send(sock, { jsonrpc: "2.0", id, result: { tools: wireTools(tools) } });
+			if (ver > listedVersion) {
+				listedVersion = ver;
+				notifyListWaiters();
+			}
+			return;
+		}
 		if (method === "tools/call") {
 			const name = String(msg?.params?.name ?? "");
 			const args = isRecord(msg?.params?.arguments) ? msg.params.arguments : {};
@@ -471,13 +524,42 @@ export async function createPiToolBridge(
 			const nextKey = JSON.stringify(wireTools(tools));
 			if (nextKey !== toolKey) {
 				toolKey = nextKey;
+				toolsVersion += 1;
 				for (const sock of authed) send(sock, { jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+				return true;
 			}
+			return false;
+		},
+		isStale() {
+			return authed.size > 0 && listedVersion < toolsVersion;
+		},
+		waitForRefresh(timeoutMs = 300) {
+			const target = toolsVersion;
+			if (listedVersion >= target || authed.size === 0 || timeoutMs <= 0) {
+				return Promise.resolve(listedVersion >= target);
+			}
+			return new Promise<boolean>((resolve) => {
+				const w = {
+					target,
+					resolve,
+					timer: setTimeout(() => {
+						listWaiters.delete(w);
+						resolve(listedVersion >= target);
+					}, timeoutMs),
+				};
+				w.timer.unref?.();
+				listWaiters.add(w);
+			});
 		},
 		hasTool(name: string) {
 			return toolNames.has(name);
 		},
 		async close() {
+			for (const w of [...listWaiters]) {
+				clearTimeout(w.timer);
+				listWaiters.delete(w);
+				w.resolve(false);
+			}
 			for (const sock of sockets) sock.destroy();
 			sockets.clear();
 			authed.clear();

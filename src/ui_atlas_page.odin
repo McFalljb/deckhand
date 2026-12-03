@@ -20,6 +20,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
@@ -139,6 +140,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Native_Skill_Open,
 	Native_Skill_Adopt_Start,
 	Native_Skill_Adopt_Toggle_Archive,
+	Native_Skill_Adopt_Rename,
 	Native_Skill_Adopt_Confirm,
 	Native_Skill_Adopt_Cancel,
 	Inst_Edit_Global,
@@ -154,6 +156,8 @@ Atlas_Hit_Kind :: enum u8 {
 	Inst_Adopt_Cancel,
 	Adoption_Restore_Keep,
 	Adoption_Restore_Remove,
+	Adoption_Restore_Confirm,
+	Adoption_Restore_Cancel,
 	Rule_Approve,
 	Rule_Reject,
 	Rule_Drift_Lint,
@@ -385,6 +389,7 @@ Atlas_Skill_Row :: struct {
 	scope_projects:      string,
 	scope_harnesses:     string,
 	scope_models:        string,
+	scope_invalid:       bool,
 	version:             int,
 	usage_count:         int,
 	locked:              bool,
@@ -403,6 +408,7 @@ Atlas_Native_Skill_Row :: struct {
 	name:                 string,
 	description:          string,
 	harness:              string,
+	also_codex:           bool,
 	account:              string,
 	source_path:          string,
 	is_symlink:           bool,
@@ -498,6 +504,15 @@ Atlas_Adoption_Row :: struct {
 	restored:    bool,
 	ts:          i64,
 	restored_ts: i64,
+}
+
+Atlas_Adoption_Confirm_State :: struct {
+	active:               bool,
+	id:                   string, // owned
+	source_path:          string, // owned
+	dest_path:            string, // owned
+	remove_deckhand_copy: bool,
+	force_overwrite:      bool,
 }
 
 Atlas_Rule_Proposal_Row :: struct {
@@ -688,6 +703,7 @@ Atlas_Page_State :: struct {
 	adopt_arena_init:     bool,
 	adopt_loaded:         bool,
 	adoptions:            [dynamic]Atlas_Adoption_Row,
+	adopt_confirm:        Atlas_Adoption_Confirm_State,
 	// Rules cache
 	rules_arena:          virtual.Arena,
 	rules_arena_init:     bool,
@@ -789,6 +805,9 @@ atlas_file_close :: proc(idx: int, force := false) -> bool {
 	} else if atlas_page.active_file > idx {
 		atlas_page.active_file -= 1
 	}
+	if atlas_page.active_file < 0 && atlas_page.tab == .Skills_Rules {
+		atlas_after_file_tab_change()
+	}
 	watch_sync()
 	app.redraw = true
 	return true
@@ -878,7 +897,11 @@ atlas_recompute_tab_scope_matches :: proc() {
 		p.matches_tab_scope = atlas_tab_scope_matches(p.scope_projects, p.scope_harnesses, p.scope_models)
 	}
 	for &sk in atlas_page.skills {
-		sk.matches_tab_scope = atlas_tab_scope_matches(sk.scope_projects, sk.scope_harnesses, sk.scope_models)
+		if sf.active && sk.scope_invalid {
+			sk.matches_tab_scope = false
+		} else {
+			sk.matches_tab_scope = atlas_tab_scope_matches(sk.scope_projects, sk.scope_harnesses, sk.scope_models)
+		}
 	}
 	for &tr in atlas_page.tracked_rules {
 		if sf.active && tr.target_kind == "project" {
@@ -1091,7 +1114,6 @@ atlas_inst_reset_arena :: proc() -> runtime.Allocator {
 	return a
 }
 
-@(private = "file")
 atlas_adopt_reset_arena :: proc() -> runtime.Allocator {
 	if atlas_page.adopt_arena_init do virtual.arena_destroy(&atlas_page.adopt_arena)
 	_ = virtual.arena_init_growing(&atlas_page.adopt_arena)
@@ -1101,7 +1123,6 @@ atlas_adopt_reset_arena :: proc() -> runtime.Allocator {
 	return a
 }
 
-@(private = "file")
 atlas_inst_adopt_clear :: proc() {
 	s := &atlas_page.inst_adopt
 	delete(s.source_path)
@@ -1113,7 +1134,6 @@ atlas_inst_adopt_clear :: proc() {
 	s^ = {}
 }
 
-@(private = "file")
 atlas_skill_adopt_clear :: proc() {
 	s := &atlas_page.skill_adopt
 	delete(s.source_path)
@@ -1124,6 +1144,50 @@ atlas_skill_adopt_clear :: proc() {
 	delete(s.digest)
 	delete(s.asset_files)
 	s^ = {}
+}
+
+atlas_adopt_confirm_clear :: proc() {
+	c := &atlas_page.adopt_confirm
+	delete(c.id)
+	delete(c.source_path)
+	delete(c.dest_path)
+	c^ = {}
+}
+
+@(private = "file")
+atlas_adopt_confirm_set :: proc(id, source_path, dest_path: string, remove_copy, force_overwrite: bool) {
+	id_c := strings.clone(id)
+	src_c := strings.clone(source_path)
+	dst_c := strings.clone(dest_path)
+	atlas_adopt_confirm_clear()
+	atlas_page.adopt_confirm = {
+		active               = true,
+		id                   = id_c,
+		source_path          = src_c,
+		dest_path            = dst_c,
+		remove_deckhand_copy = remove_copy,
+		force_overwrite      = force_overwrite,
+	}
+}
+
+@(private = "file")
+atlas_after_file_tab_change :: proc() {
+	atlas_inst_adopt_clear()
+	atlas_skill_adopt_clear()
+	if atlas_page.tab == .Skills_Rules || atlas_page.prev_tab == .Skills_Rules {
+		atlas_instructions_refresh()
+		atlas_skills_refresh()
+	}
+}
+
+@(private = "file")
+atlas_skill_alt_slug :: proc(slug: string, allocator := context.temp_allocator) -> string {
+	suffix := strings.has_suffix(slug, "-imported") ? "-2" : "-imported"
+	max_base := 64 - len(suffix)
+	base := len(slug) > max_base ? slug[:max_base] : slug
+	base = strings.trim_right(base, "-_")
+	if base == "" do base = "skill"
+	return fmt.aprintf("%s%s", base, suffix, allocator = allocator)
 }
 
 @(private = "file")
@@ -2234,10 +2298,11 @@ atlas_inst_adopt_preview :: proc(source_path, target: string) {
 	app.redraw = true
 }
 
-atlas_skill_adopt_preview :: proc(source_path: string) {
+atlas_skill_adopt_preview :: proc(source_path: string, target_name := "") {
 	if source_path == "" do return
 	r := client_run(core.Skill_Adopt{
 		source_path     = source_path,
+		name            = target_name,
 		archive_source  = false,
 		expected_digest = "",
 	})
@@ -2272,23 +2337,43 @@ atlas_skill_adopt_preview :: proc(source_path: string) {
 	app.redraw = true
 }
 
-@(private = "file")
 atlas_inst_edit_target :: proc(target, existing_path, label: string, exists: bool) {
 	path := existing_path
-	if !exists || path == "" {
-		r := client_run(core.Instructions_Set{target = target, text = ""})
-		if !r.ok {
-			toast_show(r.error != "" ? r.error : fmt.tprintf("Could not create %s", label), err = true)
-			return
-		}
+	now_exists := exists
+	if !now_exists || path == "" {
+		// Re-check disk via a fresh Instructions_Get AND os.exists(path) before creating
+		// a missing file so an externally-created file is never truncated to empty.
 		atlas_instructions_refresh()
 		if target == "global" {
 			path = atlas_page.instructions.global_path
+			now_exists = atlas_page.instructions.global_exists
 		} else {
 			for h in atlas_page.instructions.harnesses {
 				if h.harness == target {
 					path = h.override_path
+					now_exists = h.override_exists
 					break
+				}
+			}
+		}
+		if path != "" && os.exists(path) {
+			now_exists = true
+		}
+		if !now_exists {
+			r := client_run(core.Instructions_Set{target = target, text = ""})
+			if !r.ok {
+				toast_show(r.error != "" ? r.error : fmt.tprintf("Could not create %s", label), err = true)
+				return
+			}
+			atlas_instructions_refresh()
+			if target == "global" {
+				path = atlas_page.instructions.global_path
+			} else {
+				for h in atlas_page.instructions.harnesses {
+					if h.harness == target {
+						path = h.override_path
+						break
+					}
 				}
 			}
 		}
@@ -2321,7 +2406,6 @@ atlas_skill_has_harness :: proc(scope_harnesses, h: string) -> bool {
 	return false
 }
 
-@(private = "file")
 atlas_skill_toggle_harness :: proc(sk: Atlas_Skill_Row, code: int) {
 	// code: 0=All, 1=pi, 2=claude, 3=codex
 	next_h := ""
@@ -2414,6 +2498,7 @@ atlas_skills_refresh :: proc() {
 				scope_projects      = atlas_json_csv(o["scope_projects"], a),
 				scope_harnesses     = atlas_json_csv(o["scope_harnesses"], a),
 				scope_models        = atlas_json_csv(o["scope_models"], a),
+				scope_invalid       = atlas_json_bool(o, "scope_invalid"),
 				version             = atlas_json_int(o, "version"),
 				usage_count         = atlas_json_int(o, "usage_count"),
 				locked              = atlas_json_bool(o, "locked"),
@@ -2452,6 +2537,7 @@ atlas_skills_refresh :: proc() {
 				name                 = atlas_json_str(o, "name", a),
 				description          = atlas_json_str(o, "description", a),
 				harness              = atlas_json_str(o, "harness", a),
+				also_codex           = atlas_json_bool(o, "also_codex"),
 				account              = atlas_json_str(o, "account", a),
 				source_path          = atlas_json_str(o, "source_path", a),
 				is_symlink           = atlas_json_bool(o, "is_symlink"),
@@ -4580,19 +4666,24 @@ atlas_tab_skills_rules :: proc(w: f32) {
 				clay.TextDynamic(clip(fmt.tprintf("Sibling files: %s", sa.asset_files), inner_w, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
 			}
 			if sa.conflict {
-				clay.Text("A skill with this name already exists in Deckhand — archive the existing skill first before adopting.", txt(th.waiting, FONT_UI_SMALL))
-			}
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				if sa.can_archive {
-					arch_lbl := sa.archive_source ? "☑ Archive native copy (recommended)" : "☐ Archive native copy"
-					atlas_pill_btn(clay.ID("atlas_sk_adopt_arch"), arch_lbl, {what = .Native_Skill_Adopt_Toggle_Archive}, active = sa.archive_source)
-				} else {
-					why := sa.has_symlink_ancestor ? "Archive disabled: inside a symlinked folder (copy-only)" : "Archive disabled: ~/.gemini is read-only (copy-only)"
-					clay.TextDynamic(why, txt(th.text_muted, FONT_UI_SMALL))
+				alt := atlas_skill_alt_slug(sa.slug, context.temp_allocator)
+				clay.TextDynamic(fmt.tprintf("A Deckhand skill named “%s” already exists at skills/%s/. Adopt under a new name instead:", sa.slug, sa.slug), txt(th.waiting, FONT_UI_SMALL))
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					atlas_pill_btn(clay.ID("atlas_sk_adopt_rename"), fmt.tprintf("Adopt as %s", alt), {what = .Native_Skill_Adopt_Rename}, active = true)
+					spacer()
+					atlas_pill_btn(clay.ID("atlas_sk_adopt_no"), "Cancel", {what = .Native_Skill_Adopt_Cancel})
 				}
-				spacer()
-				atlas_pill_btn(clay.ID("atlas_sk_adopt_no"), "Cancel", {what = .Native_Skill_Adopt_Cancel})
-				if !sa.conflict {
+			} else {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					if sa.can_archive {
+						arch_lbl := sa.archive_source ? "☑ Archive native copy (recommended)" : "☐ Archive native copy"
+						atlas_pill_btn(clay.ID("atlas_sk_adopt_arch"), arch_lbl, {what = .Native_Skill_Adopt_Toggle_Archive}, active = sa.archive_source)
+					} else {
+						why := sa.has_symlink_ancestor ? "Archive disabled: inside a symlinked folder (copy-only)" : "Archive disabled: ~/.gemini is read-only (copy-only)"
+						clay.TextDynamic(why, txt(th.text_muted, FONT_UI_SMALL))
+					}
+					spacer()
+					atlas_pill_btn(clay.ID("atlas_sk_adopt_no"), "Cancel", {what = .Native_Skill_Adopt_Cancel})
 					atlas_pill_btn(clay.ID("atlas_sk_adopt_ok"), "Confirm Adopt", {what = .Native_Skill_Adopt_Confirm}, active = true)
 				}
 			}
@@ -4615,7 +4706,10 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	}
 	if show_native {
 		for ns, ni in atlas_page.native_skills {
-			if sf.active && sf.harness != "" && ns.harness != sf.harness do continue
+			if sf.active && sf.harness != "" {
+				matches_h := ns.harness == sf.harness || (sf.harness == "codex" && ns.also_codex)
+				if !matches_h do continue
+			}
 			if !atlas_search_matches(q, ns.name, ns.description, ns.harness, ns.account, ns.source_path) do continue
 			atlas_native_skill_card(ns, ni, w)
 			shown_sk += 1
@@ -4909,6 +5003,40 @@ atlas_tab_history_safety :: proc(w: f32) {
 			atlas_badge(fmt.tprintf("%d", len(atlas_page.adoptions)), th.text_muted)
 		}
 	}
+	if atlas_page.adopt_confirm.active {
+		ac := &atlas_page.adopt_confirm
+		c_inner := max(f32(80), w - px(2 * SP_2))
+		if clay.UI(clay.ID("atlas_ad_confirm_card"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+			backgroundColor = cc(with_alpha(th.waiting, 0.12)),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			border = {color = cc(with_alpha(th.waiting, 0.75)), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+		}) {
+			if ac.force_overwrite {
+				clay.Text("Overwrite Existing File on Disk?", txt(th.waiting, WEIGHT_BOLD))
+				w_msg, _ := wrap_clip(fmt.tprintf("%s already exists on disk — overwrite it with the archived backup?", ac.source_path), c_inner, 3, FONT_UI_SMALL)
+				clay.TextDynamic(w_msg, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+				if ac.remove_deckhand_copy && ac.dest_path != "" {
+					d_msg, _ := wrap_clip(fmt.tprintf("Will also permanently delete Deckhand copy: %s", ac.dest_path), c_inner, 2, FONT_UI_SMALL)
+					clay.TextDynamic(d_msg, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+				}
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					spacer()
+					atlas_pill_btn(clay.ID("atlas_ad_conf_no"), "Cancel", {what = .Adoption_Restore_Cancel})
+					atlas_pill_btn(clay.ID("atlas_ad_conf_ok"), "Overwrite & Restore", {what = .Adoption_Restore_Confirm}, active = true, warn = true)
+				}
+			} else {
+				clay.Text("Confirm Restore & Remove Deckhand Copy", txt(th.waiting, WEIGHT_BOLD))
+				d_msg, _ := wrap_clip(fmt.tprintf("Permanently delete %s and restore %s?", ac.dest_path, ac.source_path), c_inner, 3, FONT_UI_SMALL)
+				clay.TextDynamic(d_msg, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					spacer()
+					atlas_pill_btn(clay.ID("atlas_ad_conf_no"), "Cancel", {what = .Adoption_Restore_Cancel})
+					atlas_pill_btn(clay.ID("atlas_ad_conf_ok"), "Confirm Restore & Remove", {what = .Adoption_Restore_Confirm}, active = true, warn = true)
+				}
+			}
+		}
+	}
 	if len(atlas_page.adoptions) == 0 {
 		clay.Text("No archived native files or skills. Adopting with “Archive native copy” saves a reversible backup here.", txt(th.text_muted, FONT_UI_SMALL))
 	} else {
@@ -4929,6 +5057,9 @@ atlas_tab_history_safety :: proc(w: f32) {
 					if ad.ts > 0 do clay.TextDynamic(atlas_rel_ts(ad.ts), txt(th.text_muted, FONT_UI_SMALL))
 				}
 				clay.TextDynamic(clip(ad.source_path, max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text, FONT_UI_SMALL))
+				if ad.dest_path != "" {
+					clay.TextDynamic(clip(fmt.tprintf("→ %s", ad.dest_path), max(f32(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+				}
 				if ad.archived && !ad.restored {
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 						atlas_pill_btn(clay.ID("atlas_ad_rest_keep", u32(i)), "Restore original", {what = .Adoption_Restore_Keep, idx = i}, active = true)
@@ -5225,6 +5356,7 @@ atlas_page_hit :: proc() -> Hit {
 		}
 		if atlas_page.skill_adopt.active {
 			if clay.PointerOver(clay.ID("atlas_sk_adopt_arch")) do return Hit_Atlas{what = .Native_Skill_Adopt_Toggle_Archive}
+			if clay.PointerOver(clay.ID("atlas_sk_adopt_rename")) do return Hit_Atlas{what = .Native_Skill_Adopt_Rename}
 			if clay.PointerOver(clay.ID("atlas_sk_adopt_ok")) do return Hit_Atlas{what = .Native_Skill_Adopt_Confirm}
 			if clay.PointerOver(clay.ID("atlas_sk_adopt_no")) do return Hit_Atlas{what = .Native_Skill_Adopt_Cancel}
 		}
@@ -5268,6 +5400,10 @@ atlas_page_hit :: proc() -> Hit {
 				code := int(ar) * 4 + int(lv)
 				if clay.PointerOver(clay.ID("atlas_adial", u32(code))) do return Hit_Atlas{what = .Dial_Area, idx = code}
 			}
+		}
+		if atlas_page.adopt_confirm.active {
+			if clay.PointerOver(clay.ID("atlas_ad_conf_ok")) do return Hit_Atlas{what = .Adoption_Restore_Confirm}
+			if clay.PointerOver(clay.ID("atlas_ad_conf_no")) do return Hit_Atlas{what = .Adoption_Restore_Cancel}
 		}
 		for ad, i in atlas_page.adoptions {
 			if ad.archived && !ad.restored {
@@ -5378,6 +5514,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			} else {
 				ft.confirm_close = false
 				toast_show(fmt.tprintf("Saved %s", ft.label))
+				atlas_after_file_tab_change()
 			}
 		}
 	case .File_Open_Project:
@@ -5763,6 +5900,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			atlas_page.skill_adopt.archive_source = !atlas_page.skill_adopt.archive_source
 			app.redraw = true
 		}
+	case .Native_Skill_Adopt_Rename:
+		if atlas_page.skill_adopt.active {
+			src := strings.clone(atlas_page.skill_adopt.source_path, context.temp_allocator)
+			alt := atlas_skill_alt_slug(atlas_page.skill_adopt.slug, context.temp_allocator)
+			atlas_skill_adopt_preview(src, alt)
+		}
 	case .Native_Skill_Adopt_Confirm:
 		if atlas_page.skill_adopt.active {
 			sa := atlas_page.skill_adopt
@@ -5841,7 +5984,19 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Inst_Adopt_Confirm:
 		if atlas_page.inst_adopt.active {
 			ia := atlas_page.inst_adopt
-			mode_arg := ia.target != "global" ? "append" : ""
+			mode_arg := ""
+			if ia.target != "global" {
+				cur_mode := "inherit"
+				for hh in atlas_page.instructions.harnesses {
+					if hh.harness == ia.target && hh.mode != "" {
+						cur_mode = hh.mode
+						break
+					}
+				}
+				if cur_mode == "inherit" {
+					mode_arg = "append"
+				}
+			}
 			r := client_run(core.Instructions_Adopt{
 				source_path     = ia.source_path,
 				target          = ia.target,
@@ -5860,19 +6015,51 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Inst_Adopt_Cancel:
 		atlas_inst_adopt_clear()
 		app.redraw = true
-	case .Adoption_Restore_Keep, .Adoption_Restore_Remove:
+	case .Adoption_Restore_Keep:
 		if h.idx >= 0 && h.idx < len(atlas_page.adoptions) {
 			ad := atlas_page.adoptions[h.idx]
-			rm_copy := h.what == .Adoption_Restore_Remove
-			r := client_run(core.Adoption_Restore{id = ad.id, remove_deckhand_copy = rm_copy})
+			atlas_adopt_confirm_clear()
+			r := client_run(core.Adoption_Restore{id = ad.id, remove_deckhand_copy = false, force_overwrite = false})
 			if r.ok {
-				msg := rm_copy ? fmt.tprintf("Restored %s and removed Deckhand copy", filepath.base(ad.source_path)) : fmt.tprintf("Restored original %s", filepath.base(ad.source_path))
-				toast_show(msg)
+				toast_show(fmt.tprintf("Restored original %s", filepath.base(ad.source_path)))
 				atlas_refresh_all()
+			} else if strings.contains(r.error, "already exists at source_path") {
+				atlas_adopt_confirm_set(ad.id, ad.source_path, ad.dest_path, remove_copy = false, force_overwrite = true)
+				app.redraw = true
 			} else {
 				toast_show(r.error != "" ? r.error : "Could not restore adopted item", err = true)
 			}
 		}
+	case .Adoption_Restore_Remove:
+		if h.idx >= 0 && h.idx < len(atlas_page.adoptions) {
+			ad := atlas_page.adoptions[h.idx]
+			atlas_adopt_confirm_set(ad.id, ad.source_path, ad.dest_path, remove_copy = true, force_overwrite = false)
+			app.redraw = true
+		}
+	case .Adoption_Restore_Confirm:
+		if atlas_page.adopt_confirm.active {
+			ac := atlas_page.adopt_confirm
+			r := client_run(core.Adoption_Restore{
+				id                   = ac.id,
+				remove_deckhand_copy = ac.remove_deckhand_copy,
+				force_overwrite      = ac.force_overwrite,
+			})
+			if r.ok {
+				base := filepath.base(ac.source_path)
+				msg := ac.remove_deckhand_copy ? fmt.tprintf("Restored %s and removed Deckhand copy", base) : fmt.tprintf("Restored original %s", base)
+				atlas_adopt_confirm_clear()
+				toast_show(msg)
+				atlas_refresh_all()
+			} else if !ac.force_overwrite && strings.contains(r.error, "already exists at source_path") {
+				atlas_page.adopt_confirm.force_overwrite = true
+				app.redraw = true
+			} else {
+				toast_show(r.error != "" ? r.error : "Could not restore adopted item", err = true)
+			}
+		}
+	case .Adoption_Restore_Cancel:
+		atlas_adopt_confirm_clear()
+		app.redraw = true
 	case .Rule_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
 			p := atlas_page.rule_proposals[h.idx]
@@ -5935,6 +6122,17 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 
 	// Active in-Atlas file tab editor input (keys, ⌘S, mouse, scroll)
 	if ft := atlas_active_file(); ft != nil && ft.ed != nil && !over_overlay() {
+		if e.type == .KEY_DOWN && state.focus_widget == "" && (e.modifiers & sapp.MODIFIER_SUPER) != 0 && e.key_code == .S {
+			if err := editor_save(ft.ed); err != "" {
+				toast_show(err, err = true)
+			} else {
+				ft.confirm_close = false
+				toast_show(fmt.tprintf("Saved %s", ft.label))
+				atlas_after_file_tab_change()
+			}
+			app.redraw = true
+			return true
+		}
 		if editor_event_embedded(ft.ed, clay.ID("atlas_file_ed"), e) do return true
 		// Never leak unhandled non-Super keyboard input to a hidden project tab.
 		if (e.type == .KEY_DOWN || e.type == .KEY_UP || e.type == .CHAR) && (e.modifiers & sapp.MODIFIER_SUPER) == 0 {

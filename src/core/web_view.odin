@@ -133,6 +133,23 @@ web_watch_list :: proc(w: ^Web_Watched) {
 	}
 }
 
+// Refreshes cached titles in watched projects (e.g. right after pi_rename).
+web_watch_refresh_titles :: proc() {
+	for &w in web_watch {
+		changed := false
+		for &s in w.list {
+			if t := title_cached(s.path, context.temp_allocator); t != s.title {
+				s.title = strings.clone(t, virtual.arena_allocator(&w.arena))
+				changed = true
+			}
+		}
+		if changed {
+			w.digest = 0
+			web_watch_gen += 1
+		}
+	}
+}
+
 // A browser's own filter and quick filters (#196): set_filter from a browser sets these, never
 // the window's (state.sidebar), so a phone's filter box and chips leave the Mac's left column as
 // it was. Per paired browser, keyed by the sender's device (Caller.web_device: a command still

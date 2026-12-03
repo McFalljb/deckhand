@@ -8,8 +8,11 @@ package core
 // refuses while pi is busy, and a pi without setSessionName says to type /name instead.
 // Long-running: `pending`, then a `finished` event with pi's answer.
 
+import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:strings"
+import "core:time"
 import "core:unicode/utf8"
 
 PI_NAME_MAX :: 80 // characters, as a Claude row's title (CLAUDE_TITLE_MAX)
@@ -20,6 +23,16 @@ Pi_Rename :: struct {
 	pi_session_id: string,
 	name:          string `cmd:"red=bytes"`, // trimmed; one line
 }
+
+@(private = "file")
+Pi_Rename_Pending :: struct {
+	pi_session_id: string, // heap
+	name:          string, // heap (already validated/trimmed)
+	session_file:  string, // heap (snapshot at send time)
+}
+
+@(private = "file")
+pi_rename_pending: map[u64]Pi_Rename_Pending
 
 // The pi tab that can rename session id now: its open session on this Mac (not Home), its pi
 // running and its bridge reporting (nil = none).
@@ -57,5 +70,80 @@ pi_rename_apply :: proc(c: Pi_Rename, caller: Caller, request_id: u64) -> (r: Re
 	// as pi.reload: only while pi is idle with nothing open or running (the bridge checks again)
 	if tab.agent != .Idle || tab.waiting || len(tab.blockers) > 0 do return fail(PI_RENAME_BUSY), false
 	if !socket_bridge_send(tab.id, request_id, Pi_Rename{pi_session_id = c.pi_session_id, name = name}) do return fail("no bridge connected for this tab"), false
+	if request_id != 0 {
+		heap := runtime.heap_allocator()
+		if pi_rename_pending.allocator.procedure == nil do pi_rename_pending = make(map[u64]Pi_Rename_Pending, heap)
+		if old, had := pi_rename_pending[request_id]; had {
+			delete(old.pi_session_id, heap)
+			delete(old.name, heap)
+			delete(old.session_file, heap)
+		}
+		sf := ""
+		for &s in state.open_sessions {
+			if !s.home && s.machine == 0 && s.agent == .Pi && s.pi_session_id == c.pi_session_id && s.session_file != "" {
+				sf = s.session_file
+				break
+			}
+		}
+		pi_rename_pending[request_id] = {
+			pi_session_id = strings.clone(c.pi_session_id, heap),
+			name          = strings.clone(name, heap),
+			session_file  = strings.clone(sf, heap),
+		}
+	}
 	return {ok = true, pending = true}, false
+}
+
+// A bridge answered a Pi_Rename request (Bridge_Done): on success, immediately update
+// the in-memory title cache, session-titles.tsv, open sessions, and listed sessions so
+// the sidebar and web views show the new name without waiting for a background rescan.
+// Returns true if state changed.
+pi_rename_bridge_done :: proc(request_id: u64, ok: bool) -> bool {
+	if request_id == 0 do return false
+	p, had := pi_rename_pending[request_id]
+	if !had do return false
+	delete_key(&pi_rename_pending, request_id)
+	heap := runtime.heap_allocator()
+	defer {
+		delete(p.pi_session_id, heap)
+		delete(p.name, heap)
+		delete(p.session_file, heap)
+	}
+	if !ok do return false
+
+	clean := clean_title(p.name, context.temp_allocator)
+	if p.session_file != "" do titles_set_name(p.session_file, clean)
+
+	for &s in state.open_sessions {
+		if s.home || s.machine != 0 || s.agent != .Pi || s.pi_session_id != p.pi_session_id do continue
+		if s.session_file != "" && s.session_file != p.session_file do titles_set_name(s.session_file, clean)
+		delete(s.title)
+		s.title = strings.clone(clean, heap)
+		if s.session_file != "" {
+			if fi, err := os.stat(s.session_file, context.temp_allocator); err == nil {
+				s.title_size = fi.size
+				s.mtime = fi.modification_time
+				s.checked = time.tick_now()
+			}
+		}
+	}
+
+	if id_machine(state.selected_project) == 0 {
+		for &s in state.sessions {
+			if s.id == p.pi_session_id && s.path != "" && s.path != p.session_file do titles_set_name(s.path, clean)
+		}
+	}
+	for &s in state.chats {
+		if s.id == p.pi_session_id && s.path != "" && s.path != p.session_file do titles_set_name(s.path, clean)
+	}
+	for &w in web_watch {
+		for &s in w.list {
+			if s.id == p.pi_session_id && s.path != "" && s.path != p.session_file do titles_set_name(s.path, clean)
+		}
+	}
+
+	refresh_listed_titles()
+	web_watch_refresh_titles()
+	titles_save()
+	return true
 }

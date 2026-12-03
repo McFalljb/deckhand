@@ -332,3 +332,31 @@ data_dir_private :: proc(t: ^testing.T) {
 	fi, err = os.stat(loose, context.temp_allocator)
 	testing.expect(t, err == nil && fi.mode & {.Read_Group, .Write_Group, .Execute_Group, .Read_Other, .Write_Other, .Execute_Other} == {}, "tightened to 0700")
 }
+
+// Issue #321: titles_set_name updates the cache immediately without re-reading
+// a large file, and preserves the scan offset so later appends still scan incrementally.
+@(test)
+title_set_name_immediate_and_incremental :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	titles_clear()
+	defer titles_clear()
+	dir := tt_dir("set-name")
+	big := tt_noise_total(TITLE_INLINE + 100_000)
+	p := tt_write(dir, "big.jsonl", HEADER, tt_user("first"), big, tt_name("Old"))
+	_ = tt_title(p)
+	tt_wait()
+	testing.expect_value(t, title_cached(p, context.temp_allocator), "Old")
+
+	// Append a new session_info line (as pi's setSessionName does) and call titles_set_name.
+	tt_append(p, tt_name("Renamed"))
+	before := title_bytes_read
+	titles_set_name(p, "Renamed")
+	testing.expect_value(t, title_cached(p, context.temp_allocator), "Renamed")
+	testing.expect_value(t, tt_title(p), "Renamed")
+	testing.expect_value(t, title_bytes_read, before) // fast cache hit: 0 bytes read
+
+	// A later append (e.g. a user message or /name) still scans incrementally from the saved offset.
+	tt_append(p, tt_name("Later"))
+	testing.expect_value(t, tt_title(p), "Later")
+	testing.expect(t, title_bytes_read - before < 1024, "only scanned appended tail, not the >1 MiB file")
+}

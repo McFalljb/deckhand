@@ -574,6 +574,13 @@ export default function memory(pi: ExtensionAPI) {
 			if (yielded) return undefined;
 			const brief = await loadFrozenWorkerBrief(modelNameOf(ctx));
 			if (!brief) return undefined;
+			// Write into pi's structured sections when available and no earlier handler forced a flat
+			// prompt (which causes pi to ignore sections). Otherwise append via { systemPrompt }.
+			const opts = event?.systemPromptOptions;
+			if (opts?.sections && typeof opts.sections === "object" && opts.forceSystemPrompt === undefined) {
+				opts.sections.deckhand_memory = brief;
+				return undefined;
+			}
 			const base = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
 			return { systemPrompt: base ? `${base}\n\n${brief}` : brief };
 		});
@@ -1643,8 +1650,15 @@ export default function memory(pi: ExtensionAPI) {
 			message?: { customType: string; content: string; display: boolean; details: undefined };
 		} = {};
 		if (snap) {
-			const base = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
-			out.systemPrompt = base ? `${base}\n\n${snap}` : snap;
+			// Write into pi's structured sections when available and no earlier handler forced a flat
+			// prompt (which causes pi to ignore sections). Otherwise append via { systemPrompt }.
+			const opts = event?.systemPromptOptions;
+			if (opts?.sections && typeof opts.sections === "object" && opts.forceSystemPrompt === undefined) {
+				opts.sections.deckhand_memory = snap;
+			} else {
+				const base = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
+				out.systemPrompt = base ? `${base}\n\n${snap}` : snap;
+			}
 		}
 		if (recall) {
 			// Return dynamic per-turn recall as a user-role custom message so systemPrompt stays strictly frozen at session start.
@@ -1655,6 +1669,6 @@ export default function memory(pi: ExtensionAPI) {
 				details: undefined,
 			};
 		}
-		return out;
+		return out.systemPrompt !== undefined || out.message !== undefined ? out : undefined;
 	});
 }

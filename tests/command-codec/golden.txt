@@ -11483,32 +11483,32 @@ Skill_Set_Scope.c	clone	same
 Skill_Trust_Assets.zero	log	{"type":"skill_trust_assets","name":""}
 Skill_Trust_Assets.zero	red	{"type":"skill_trust_assets","name":"<redacted 0 bytes>"}
 Skill_Trust_Assets.zero	wire	=log
-Skill_Trust_Assets.zero	var	{"skill_trust_assets":{"name":""}}
-Skill_Trust_Assets.zero	dump	Skill_Trust_Assets{name=""}
+Skill_Trust_Assets.zero	var	{"skill_trust_assets":{"name":"","expected_manifest_sha256":""}}
+Skill_Trust_Assets.zero	dump	Skill_Trust_Assets{name="", expected_manifest_sha256=""}
 Skill_Trust_Assets.zero	p.wire	=dump
 Skill_Trust_Assets.zero	ui.wire	=p.wire
 Skill_Trust_Assets.zero	clone	same
-Skill_Trust_Assets.a	log	{"type":"skill_trust_assets","name":"s1074 \"q\\\" \n\t ✓"}
-Skill_Trust_Assets.a	red	{"type":"skill_trust_assets","name":"<redacted 17 bytes>"}
+Skill_Trust_Assets.a	log	{"type":"skill_trust_assets","name":"s1074 \"q\\\" \n\t ✓","expected_manifest_sha256":"s1075 \"q\\\" \n\t ✓"}
+Skill_Trust_Assets.a	red	{"type":"skill_trust_assets","name":"<redacted 17 bytes>","expected_manifest_sha256":"<redacted 17 bytes>"}
 Skill_Trust_Assets.a	wire	=log
-Skill_Trust_Assets.a	var	{"skill_trust_assets":{"name":"s1074 \"q\\\" \n\t ✓"}}
-Skill_Trust_Assets.a	dump	Skill_Trust_Assets{name="s1074 \"q\\\" \n\t ✓"}
+Skill_Trust_Assets.a	var	{"skill_trust_assets":{"name":"s1074 \"q\\\" \n\t ✓","expected_manifest_sha256":"s1075 \"q\\\" \n\t ✓"}}
+Skill_Trust_Assets.a	dump	Skill_Trust_Assets{name="s1074 \"q\\\" \n\t ✓", expected_manifest_sha256="s1075 \"q\\\" \n\t ✓"}
 Skill_Trust_Assets.a	p.wire	=dump
 Skill_Trust_Assets.a	ui.wire	=p.wire
 Skill_Trust_Assets.a	clone	same
-Skill_Trust_Assets.b	log	{"type":"skill_trust_assets","name":"user:pw@bare1074.example/x"}
-Skill_Trust_Assets.b	red	{"type":"skill_trust_assets","name":"<redacted 26 bytes>"}
+Skill_Trust_Assets.b	log	{"type":"skill_trust_assets","name":"user:pw@bare1074.example/x","expected_manifest_sha256":"shell sh1075: run it"}
+Skill_Trust_Assets.b	red	{"type":"skill_trust_assets","name":"<redacted 26 bytes>","expected_manifest_sha256":"<redacted 20 bytes>"}
 Skill_Trust_Assets.b	wire	=log
-Skill_Trust_Assets.b	var	{"skill_trust_assets":{"name":"user:pw@bare1074.example/x"}}
-Skill_Trust_Assets.b	dump	Skill_Trust_Assets{name="user:pw@bare1074.example/x"}
+Skill_Trust_Assets.b	var	{"skill_trust_assets":{"name":"user:pw@bare1074.example/x","expected_manifest_sha256":"shell sh1075: run it"}}
+Skill_Trust_Assets.b	dump	Skill_Trust_Assets{name="user:pw@bare1074.example/x", expected_manifest_sha256="shell sh1075: run it"}
 Skill_Trust_Assets.b	p.wire	=dump
 Skill_Trust_Assets.b	ui.wire	=p.wire
 Skill_Trust_Assets.b	clone	same
-Skill_Trust_Assets.c	log	{"type":"skill_trust_assets","name":"https://user:pass@host1074.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1074#frag"}
-Skill_Trust_Assets.c	red	{"type":"skill_trust_assets","name":"<redacted 119 bytes>"}
+Skill_Trust_Assets.c	log	{"type":"skill_trust_assets","name":"https://user:pass@host1074.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1074#frag","expected_manifest_sha256":"https://user:pass@host1075.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1075#frag"}
+Skill_Trust_Assets.c	red	{"type":"skill_trust_assets","name":"<redacted 119 bytes>","expected_manifest_sha256":"<redacted 119 bytes>"}
 Skill_Trust_Assets.c	wire	=log
-Skill_Trust_Assets.c	var	{"skill_trust_assets":{"name":"https://user:pass@host1074.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1074#frag"}}
-Skill_Trust_Assets.c	dump	Skill_Trust_Assets{name="https://user:pass@host1074.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1074#frag"}
+Skill_Trust_Assets.c	var	{"skill_trust_assets":{"name":"https://user:pass@host1074.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1074#frag","expected_manifest_sha256":"https://user:pass@host1075.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1075#frag"}}
+Skill_Trust_Assets.c	dump	Skill_Trust_Assets{name="https://user:pass@host1074.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1074#frag", expected_manifest_sha256="https://user:pass@host1075.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1075#frag"}
 Skill_Trust_Assets.c	p.wire	=dump
 Skill_Trust_Assets.c	ui.wire	=p.wire
 Skill_Trust_Assets.c	clone	same
@@ -11579,32 +11579,32 @@ Skills_Adopt_All.c	clone	same
 Skills_Trust_All.zero	log	{"type":"skills_trust_all"}
 Skills_Trust_All.zero	red	=log
 Skills_Trust_All.zero	wire	=log
-Skills_Trust_All.zero	var	{"skills_trust_all":{}}
-Skills_Trust_All.zero	dump	Skills_Trust_All{}
+Skills_Trust_All.zero	var	{"skills_trust_all":{"expected_digest":""}}
+Skills_Trust_All.zero	dump	Skills_Trust_All{expected_digest=""}
 Skills_Trust_All.zero	p.wire	=dump
 Skills_Trust_All.zero	ui.wire	=p.wire
 Skills_Trust_All.zero	clone	same
-Skills_Trust_All.a	log	{"type":"skills_trust_all"}
-Skills_Trust_All.a	red	=log
+Skills_Trust_All.a	log	{"type":"skills_trust_all","expected_digest":"s1083 \"q\\\" \n\t ✓"}
+Skills_Trust_All.a	red	{"type":"skills_trust_all","expected_digest":"<redacted 17 bytes>"}
 Skills_Trust_All.a	wire	=log
-Skills_Trust_All.a	var	{"skills_trust_all":{}}
-Skills_Trust_All.a	dump	Skills_Trust_All{}
+Skills_Trust_All.a	var	{"skills_trust_all":{"expected_digest":"s1083 \"q\\\" \n\t ✓"}}
+Skills_Trust_All.a	dump	Skills_Trust_All{expected_digest="s1083 \"q\\\" \n\t ✓"}
 Skills_Trust_All.a	p.wire	=dump
 Skills_Trust_All.a	ui.wire	=p.wire
 Skills_Trust_All.a	clone	same
-Skills_Trust_All.b	log	{"type":"skills_trust_all"}
-Skills_Trust_All.b	red	=log
+Skills_Trust_All.b	log	{"type":"skills_trust_all","expected_digest":"timer wk1083: wait"}
+Skills_Trust_All.b	red	{"type":"skills_trust_all","expected_digest":"<redacted 18 bytes>"}
 Skills_Trust_All.b	wire	=log
-Skills_Trust_All.b	var	{"skills_trust_all":{}}
-Skills_Trust_All.b	dump	Skills_Trust_All{}
+Skills_Trust_All.b	var	{"skills_trust_all":{"expected_digest":"timer wk1083: wait"}}
+Skills_Trust_All.b	dump	Skills_Trust_All{expected_digest="timer wk1083: wait"}
 Skills_Trust_All.b	p.wire	=dump
 Skills_Trust_All.b	ui.wire	=p.wire
 Skills_Trust_All.b	clone	same
-Skills_Trust_All.c	log	{"type":"skills_trust_all"}
-Skills_Trust_All.c	red	=log
+Skills_Trust_All.c	log	{"type":"skills_trust_all","expected_digest":"https://user:pass@host1083.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1083#frag"}
+Skills_Trust_All.c	red	{"type":"skills_trust_all","expected_digest":"<redacted 119 bytes>"}
 Skills_Trust_All.c	wire	=log
-Skills_Trust_All.c	var	{"skills_trust_all":{}}
-Skills_Trust_All.c	dump	Skills_Trust_All{}
+Skills_Trust_All.c	var	{"skills_trust_all":{"expected_digest":"https://user:pass@host1083.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1083#frag"}}
+Skills_Trust_All.c	dump	Skills_Trust_All{expected_digest="https://user:pass@host1083.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1083#frag"}
 Skills_Trust_All.c	p.wire	=dump
 Skills_Trust_All.c	ui.wire	=p.wire
 Skills_Trust_All.c	clone	same
@@ -13374,10 +13374,10 @@ adoption_list	parse.digest	618be6ca9bb0c6e4 11
 adoption_restore	parse.digest	20ca06f62d767c82 41
 skills_inventory	parse.digest	9b564391d93cd377 21
 skill_set_scope	parse.digest	35d2bffbf5c62614 61
-skill_trust_assets	parse.digest	5b6000c0640799d5 21
+skill_trust_assets	parse.digest	77dc00a51adddecb 31
 skill_adopt	parse.digest	ff47b0863b645ce2 81
 skills_adopt_all	parse.digest	27907177568192ca 61
-skills_trust_all	parse.digest	18a56c455ce25430 11
+skills_trust_all	parse.digest	a5a4b85ccb6353e0 21
 session_clusters	parse.digest	3393c2ceed80b92d 31
 rejection_list	parse.digest	e2ffa2d042df413b 11
 rejection_restore	parse.digest	3f6caa49349edf49 21

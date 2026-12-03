@@ -1035,7 +1035,16 @@ caller_from_web :: proc(c: Caller) -> bool {return c.web || (c.kind == .UI && wi
 // Sessions column's view, a machine's Take back).
 WEB_USER_HERE_OK := [?]string{"show_no_session", "set_sidebar_view", "machine_connect"}
 // The user's commands a browser may not send (they hand out or widen authority).
-WEB_REFUSED := [?]string{"copy_control_token"}
+WEB_REFUSED := [?]string{
+	"copy_control_token",
+	"instructions_set",
+	"instructions_adopt",
+	"skill_set_scope",
+	"skill_trust_assets",
+	"skill_adopt",
+	"skills_adopt_all",
+	"skills_trust_all",
+}
 
 // Whether a paired browser may send a command of this type and who (caller_may; web.hello's methods).
 web_may_run :: proc(type: string, who: Command_Who) -> bool {

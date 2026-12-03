@@ -53,6 +53,7 @@ Proposal_Dismiss :: struct {
 
 PENDING_PROPOSALS_MAX_ENTRIES :: 200
 PENDING_PROPOSALS_MAX_BYTES :: 2 * 1024 * 1024
+PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES :: 64 * 1024
 
 Pending_Proposal :: struct {
 	id:                   string,
@@ -518,6 +519,69 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 }
 
 @(private = "file")
+pending_proposal_serialize_one :: proc(b: ^strings.Builder, p: Pending_Proposal) {
+	strings.write_string(b, `{"id":`); json_quote(b, p.id)
+	strings.write_string(b, `,"kind":`); json_quote(b, p.kind)
+	strings.write_string(b, `,"signature":`); json_quote(b, p.signature)
+	strings.write_string(b, `,"scope_key":`); json_quote(b, p.scope_key)
+	strings.write_string(b, `,"scope_projects":`); json_quote(b, p.scope_projects)
+	strings.write_string(b, `,"scope_harnesses":`); json_quote(b, p.scope_harnesses)
+	strings.write_string(b, `,"scope_models":`); json_quote(b, p.scope_models)
+	strings.write_string(b, `,"session_id":`); json_quote(b, p.session_id)
+	strings.write_string(b, `,"project_tag":`); json_quote(b, p.project_tag)
+	strings.write_string(b, `,"summary":`); json_quote(b, p.summary)
+	strings.write_string(b, `,"why":`); json_quote(b, p.why)
+	strings.write_string(b, `,"mem_text":`); json_quote(b, p.mem_text)
+	strings.write_string(b, `,"mem_kind":`); json_quote(b, p.mem_kind)
+	mem_tgt := p.mem_target
+	if p.kind == "memory" && mem_tgt == "" do mem_tgt = "recall"
+	strings.write_string(b, `,"mem_target":`); json_quote(b, mem_tgt)
+	if p.mem_refs != "" {
+		clean_refs := memory_clean_refs_csv(p.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
+		if clean_refs != "" {
+			strings.write_string(b, `,"mem_refs":`); json_quote(b, clean_refs)
+		}
+	}
+	strings.write_string(b, `,"supersedes_id":`); json_quote(b, p.supersedes_id)
+	strings.write_string(b, `,"suggested_scope":`); json_quote(b, p.suggested_scope)
+	seen := p.seen_sessions > 0 ? p.seen_sessions : 1
+	fmt.sbprintf(b, `,"seen_sessions":%d`, seen)
+	seen_sids := p.seen_session_ids != "" ? p.seen_session_ids : p.session_id
+	strings.write_string(b, `,"seen_session_ids":`); json_quote(b, seen_sids)
+	strings.write_string(b, `,"similar_to":`); json_quote(b, p.similar_to)
+	strings.write_string(b, `,"conflict_note":`); json_quote(b, p.conflict_note)
+	strings.write_string(b, `,"skill_name":`); json_quote(b, p.skill_name)
+	strings.write_string(b, `,"skill_description":`); json_quote(b, p.skill_description)
+	strings.write_string(b, `,"skill_body":`); json_quote(b, p.skill_body)
+	strings.write_string(b, `,"skill_evidence":`); json_quote(b, p.skill_evidence)
+	if p.skill_op != "" {
+		strings.write_string(b, `,"skill_op":`); json_quote(b, p.skill_op)
+		strings.write_string(b, `,"skill_patch_text":`); json_quote(b, p.skill_patch_text)
+		fmt.sbprintf(b, `,"skill_base_version":%d`, p.skill_base_version)
+		strings.write_string(b, `,"skill_base_hash":`); json_quote(b, p.skill_base_hash)
+	}
+	strings.write_string(b, `,"policy_kind":`); json_quote(b, p.policy_kind)
+	if p.policy_rule != "" {
+		strings.write_string(b, `,"policy_rule":`); json_quote(b, p.policy_rule)
+	}
+	fmt.sbprintf(b, `,"policy_threshold":%d,"check_total_sessions":%d,"check_would_fire":%d,"check_enough_data":%v`, p.policy_threshold, p.check_total_sessions, p.check_would_fire, p.check_enough_data)
+	if p.policy_shadow_mode {
+		strings.write_string(b, `,"policy_shadow_mode":true`)
+	}
+	if p.policy_shadow_days > 0 {
+		fmt.sbprintf(b, `,"policy_shadow_days":%d`, p.policy_shadow_days)
+	}
+	strings.write_string(b, `,"check_summary":`); json_quote(b, p.check_summary)
+	if p.custom_cmd_type != "" {
+		strings.write_string(b, `,"custom_cmd_type":`); json_quote(b, p.custom_cmd_type)
+		strings.write_string(b, `,"custom_cmd_json":`); json_quote(b, p.custom_cmd_json)
+	}
+	fmt.sbprintf(b, `,"is_pattern":%v`, p.is_pattern)
+	strings.write_string(b, `,"cluster_sig":`); json_quote(b, p.cluster_sig)
+	fmt.sbprintf(b, `,"created_ts":%d}`, p.created_ts)
+}
+
+@(private = "file")
 pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool, err: string) {
 	path := pending_proposals_path(context.temp_allocator)
 	if path == "" do return false, "metrics directory unavailable"
@@ -525,82 +589,46 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 	real_dir, derr := memory_ensure_dir_nofollow(dir)
 	if derr != "" do return false, derr
 
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"version":1,"proposals":[`)
 	start := len(entries) > PENDING_PROPOSALS_MAX_ENTRIES ? len(entries) - PENDING_PROPOSALS_MAX_ENTRIES : 0
-	kept := 0
-	for i in start ..< len(entries) {
-		if i > start do strings.write_byte(&b, ',')
-		p := entries[i]
-		kept += 1
-		strings.write_string(&b, `{"id":`); json_quote(&b, p.id)
-		strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
-		strings.write_string(&b, `,"signature":`); json_quote(&b, p.signature)
-		strings.write_string(&b, `,"scope_key":`); json_quote(&b, p.scope_key)
-		strings.write_string(&b, `,"scope_projects":`); json_quote(&b, p.scope_projects)
-		strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, p.scope_harnesses)
-		strings.write_string(&b, `,"scope_models":`); json_quote(&b, p.scope_models)
-		strings.write_string(&b, `,"session_id":`); json_quote(&b, p.session_id)
-		strings.write_string(&b, `,"project_tag":`); json_quote(&b, p.project_tag)
-		strings.write_string(&b, `,"summary":`); json_quote(&b, p.summary)
-		strings.write_string(&b, `,"why":`); json_quote(&b, p.why)
-		strings.write_string(&b, `,"mem_text":`); json_quote(&b, p.mem_text)
-		strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)
-		mem_tgt := p.mem_target
-		if p.kind == "memory" && mem_tgt == "" do mem_tgt = "recall"
-		strings.write_string(&b, `,"mem_target":`); json_quote(&b, mem_tgt)
-		if p.mem_refs != "" {
-			clean_refs := memory_clean_refs_csv(p.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
-			if clean_refs != "" {
-				strings.write_string(&b, `,"mem_refs":`); json_quote(&b, clean_refs)
-			}
-		}
-		strings.write_string(&b, `,"supersedes_id":`); json_quote(&b, p.supersedes_id)
-		strings.write_string(&b, `,"suggested_scope":`); json_quote(&b, p.suggested_scope)
-		seen := p.seen_sessions > 0 ? p.seen_sessions : 1
-		fmt.sbprintf(&b, `,"seen_sessions":%d`, seen)
-		seen_sids := p.seen_session_ids != "" ? p.seen_session_ids : p.session_id
-		strings.write_string(&b, `,"seen_session_ids":`); json_quote(&b, seen_sids)
-		strings.write_string(&b, `,"similar_to":`); json_quote(&b, p.similar_to)
-		strings.write_string(&b, `,"conflict_note":`); json_quote(&b, p.conflict_note)
-		strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
-		strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
-		strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
-		strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
-		if p.skill_op != "" {
-			strings.write_string(&b, `,"skill_op":`); json_quote(&b, p.skill_op)
-			strings.write_string(&b, `,"skill_patch_text":`); json_quote(&b, p.skill_patch_text)
-			fmt.sbprintf(&b, `,"skill_base_version":%d`, p.skill_base_version)
-			strings.write_string(&b, `,"skill_base_hash":`); json_quote(&b, p.skill_base_hash)
-		}
-		strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)
-		if p.policy_rule != "" {
-			strings.write_string(&b, `,"policy_rule":`); json_quote(&b, p.policy_rule)
-		}
-		fmt.sbprintf(&b, `,"policy_threshold":%d,"check_total_sessions":%d,"check_would_fire":%d,"check_enough_data":%v`, p.policy_threshold, p.check_total_sessions, p.check_would_fire, p.check_enough_data)
-		if p.policy_shadow_mode {
-			strings.write_string(&b, `,"policy_shadow_mode":true`)
-		}
-		if p.policy_shadow_days > 0 {
-			fmt.sbprintf(&b, `,"policy_shadow_days":%d`, p.policy_shadow_days)
-		}
-		strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
-		if p.custom_cmd_type != "" {
-			strings.write_string(&b, `,"custom_cmd_type":`); json_quote(&b, p.custom_cmd_type)
-			strings.write_string(&b, `,"custom_cmd_json":`); json_quote(&b, p.custom_cmd_json)
-		}
-		fmt.sbprintf(&b, `,"is_pattern":%v`, p.is_pattern)
-		strings.write_string(&b, `,"cluster_sig":`); json_quote(&b, p.cluster_sig)
-		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
+	cand := entries[start:]
+	serialized := make([]string, len(cand), context.temp_allocator)
+	for p, i in cand {
+		eb := strings.builder_make(context.temp_allocator)
+		pending_proposal_serialize_one(&eb, p)
+		serialized[i] = strings.to_string(eb)
 	}
-	strings.write_string(&b, "]}\n")
+
+	// Enforce PENDING_PROPOSALS_MAX_BYTES by dropping oldest proposals first so
+	// pending-proposals.json can never exceed the load limit.
+	header :: `{"version":1,"proposals":[`
+	footer :: "]}\n"
+	total_bytes := len(header) + len(footer)
+	keep_rel := len(serialized)
+	for i := len(serialized) - 1; i >= 0; i -= 1 {
+		add := len(serialized[i]) + (keep_rel < len(serialized) ? 1 : 0)
+		if total_bytes + add > PENDING_PROPOSALS_MAX_BYTES {
+			break
+		}
+		total_bytes += add
+		keep_rel = i
+	}
+	keep_from := start + keep_rel
+	kept := len(entries) - keep_from
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, header)
+	for i in keep_rel ..< len(serialized) {
+		if i > keep_rel do strings.write_byte(&b, ',')
+		strings.write_string(&b, serialized[i])
+	}
+	strings.write_string(&b, footer)
 	dest := fmt.tprintf("%s/%s", real_dir, filepath.base(path))
 	wok, werr := memory_write_atomic(real_dir, dest, strings.to_string(b))
 	if wok {
 		pending_proposals_disk_writes += 1
 		pending_proposals_count_cached = kept
 		ex, _, mms, mmn, sz := pending_proposals_stat_sig(path)
-		pending_proposals_cache_store_locked(path, ex, mms, mmn, sz, entries[start:])
+		pending_proposals_cache_store_locked(path, ex, mms, mmn, sz, entries[keep_from:])
 	} else {
 		pending_proposals_cache.valid = false
 	}
@@ -646,6 +674,9 @@ pending_proposals_stage_one_locked :: proc(
 	}
 	if p.signature == "" {
 		return "", false, false, "proposal signature is required"
+	}
+	if len(p.custom_cmd_json) > PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES {
+		return "", false, false, fmt.tprintf("customization command payload exceeds %d-byte limit", PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES)
 	}
 
 	for &existing in entries^ {
@@ -729,6 +760,9 @@ pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_a
 	}
 	if p.signature == "" {
 		return "", false, "proposal signature is required"
+	}
+	if len(p.custom_cmd_json) > PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES {
+		return "", false, fmt.tprintf("customization command payload exceeds %d-byte limit", PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES)
 	}
 
 	sync.lock(&pending_proposals_mu)
@@ -1104,9 +1138,204 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 	case "customization":
 		out.target_file = p.custom_cmd_type != "" ? p.custom_cmd_type : "customization"
 		out.delivery = "If you turn this on: applies this agent-requested customization change on your Mac."
-		lbl := strings.trim_space(p.summary)
-		if lbl == "" do lbl = out.target_file
-		out.preview = fmt.tprintf("+ %s", lbl)
+		pb := strings.builder_make(context.temp_allocator)
+		short_hash :: proc(h: string) -> string {
+			t := strings.trim_space(h)
+			if len(t) > 12 do return t[:12]
+			return t
+		}
+		target_inst_file :: proc(t: string) -> string {
+			switch strings.to_lower(strings.trim_space(t), context.temp_allocator) {
+			case "global": return "instructions/AGENTS.md"
+			case "pi":     return "instructions/pi.md"
+			case "claude": return "instructions/CLAUDE.md"
+			case "codex":  return "instructions/codex.md"
+			}
+			return t != "" ? fmt.tprintf("instructions/%s", t) : "instructions"
+		}
+		parsed_cmd, perr := parse_command(p.custom_cmd_json, context.temp_allocator)
+		if perr != "" {
+			lbl := strings.trim_space(p.summary)
+			if lbl == "" do lbl = out.target_file
+			out.preview = fmt.tprintf("+ %s\n(payload parse error: %s)", lbl, perr)
+			break
+		}
+		#partial switch cc in parsed_cmd {
+		case Instructions_Set:
+			tf := target_inst_file(cc.target)
+			out.target_file = tf
+			fmt.sbprintf(&pb, "Target: %s", tf)
+			if m := strings.trim_space(cc.mode); m != "" {
+				fmt.sbprintf(&pb, "\nMode: %s", m)
+			}
+			if txt, has_txt := cc.text.?; has_txt {
+				fmt.sbprintf(&pb, "\nContent (%d bytes):", len(txt))
+				trimmed := strings.trim_space(txt)
+				if trimmed == "" {
+					strings.write_string(&pb, "\n+ (empty)")
+				} else {
+					rem := trimmed
+					shown_bytes := 0
+					shown_lines := 0
+					truncated := false
+					for raw_line in strings.split_lines_iterator(&rem) {
+						if shown_lines >= 8 || shown_bytes >= 500 {
+							truncated = true
+							break
+						}
+						ln := raw_line
+						remain := 500 - shown_bytes
+						if len(ln) > remain {
+							ln = fmt.tprintf("%s…", cut_utf8(ln, max(0, remain - 3)))
+							truncated = true
+						}
+						strings.write_string(&pb, "\n+ ")
+						strings.write_string(&pb, ln)
+						shown_bytes += len(ln)
+						shown_lines += 1
+					}
+					if truncated {
+						strings.write_string(&pb, "\n… (truncated)")
+					}
+				}
+			}
+		case Instructions_Adopt:
+			tf := target_inst_file(cc.target)
+			out.target_file = tf
+			fmt.sbprintf(&pb, "Source: %s\nTarget: %s", cc.source_path, tf)
+			if m := strings.trim_space(cc.mode); m != "" {
+				fmt.sbprintf(&pb, "\nMode: %s", m)
+			}
+			fmt.sbprintf(&pb, "\nArchive source: %v · Cleanup symlinks: %v", cc.archive_source, cc.cleanup_symlinks)
+		case Skill_Adopt:
+			slug := strings.trim_space(cc.name)
+			clean_src, _ := filepath.clean(strings.trim_space(cc.source_path), context.temp_allocator)
+			src_dir := strings.equal_fold(filepath.base(clean_src), "SKILL.md") ? filepath.dir(clean_src) : clean_src
+			if slug == "" && src_dir != "" {
+				slug = strings.to_lower(filepath.base(src_dir), context.temp_allocator)
+			}
+			out.target_file = slug != "" ? fmt.tprintf("skills/%s/SKILL.md", slug) : "skills/"
+			fmt.sbprintf(&pb, "Source: %s\nTarget skill: %s", cc.source_path, slug != "" ? slug : "(auto)")
+			if h := strings.trim_space(cc.harnesses); h != "" {
+				fmt.sbprintf(&pb, "\nHarnesses: %s", h)
+			}
+			if pr := strings.trim_space(cc.projects); pr != "" {
+				fmt.sbprintf(&pb, "\nProjects: %s", pr)
+			}
+			fmt.sbprintf(&pb, "\nArchive source: %v · Cleanup symlinks: %v", cc.archive_source, cc.cleanup_symlinks)
+			if src_dir != "" && strings.has_prefix(src_dir, "/") && !customization_path_has_dotdot(src_dir) &&
+			   !customization_is_agy_profile_path(src_dir) && !settings_credential_name(src_dir) && !settings_credential(src_dir) {
+				if real_s := strings.trim_right(fs_real(src_dir), "/"); real_s != "" &&
+				   !customization_is_agy_profile_path(real_s) && !settings_credential_name(real_s) && !settings_credential(real_s) {
+					if scan, serr := skill_scan_assets(real_s, context.temp_allocator); serr == "" {
+						fmt.sbprintf(&pb, "\nSibling files: %d", len(scan.files))
+						if len(scan.files) > 0 {
+							strings.write_string(&pb, " (")
+							lim := min(len(scan.files), 8)
+							for i in 0 ..< lim {
+								if i > 0 do strings.write_string(&pb, ", ")
+								strings.write_string(&pb, scan.files[i].rel_path)
+							}
+							if len(scan.files) > lim {
+								fmt.sbprintf(&pb, ", +%d more", len(scan.files) - lim)
+							}
+							strings.write_byte(&pb, ')')
+						}
+					}
+				}
+			}
+		case Skills_Adopt_All:
+			out.target_file = "skills/* (bulk adopt)"
+			dh_slugs := make(map[string]bool, len(skills_snap), context.temp_allocator)
+			for sr in skills_snap {
+				if sr.effective_status != "archived" && sr.meta.status != "archived" {
+					dh_slugs[sr.meta.name] = true
+				}
+			}
+			excluded := make(map[string]bool, 8, context.temp_allocator)
+			if ex_raw := strings.trim_space(cc.exclude_slugs); ex_raw != "" {
+				for tok in strings.split(ex_raw, ",", context.temp_allocator) {
+					t := strings.to_lower(strings.trim_space(tok), context.temp_allocator)
+					if t != "" do excluded[t] = true
+				}
+			}
+			natives := customization_discover_native_skills(context.temp_allocator)
+			slugs := make([dynamic]string, 0, len(natives), context.temp_allocator)
+			seen_sl := make(map[string]bool, len(natives), context.temp_allocator)
+			for ns in natives {
+				sl := strings.to_lower(strings.trim_space(ns.name), context.temp_allocator)
+				if !skill_name_ok(sl) || dh_slugs[sl] || excluded[sl] || seen_sl[sl] do continue
+				seen_sl[sl] = true
+				append(&slugs, sl)
+			}
+			slice.sort(slugs[:])
+			fmt.sbprintf(&pb, "Skills to adopt: %d", len(slugs))
+			fmt.sbprintf(&pb, "\nArchive source: %v · Cleanup symlinks: %v", cc.archive_source, cc.cleanup_symlinks)
+			if h := strings.trim_space(cc.harnesses); h != "" {
+				fmt.sbprintf(&pb, "\nHarnesses: %s", h)
+			}
+			if ex := strings.trim_space(cc.exclude_slugs); ex != "" {
+				fmt.sbprintf(&pb, "\nExclude: %s", ex)
+			}
+			if len(slugs) > 0 {
+				strings.write_string(&pb, "\nSlugs: ")
+				lim := min(len(slugs), 12)
+				for i in 0 ..< lim {
+					if i > 0 do strings.write_string(&pb, ", ")
+					strings.write_string(&pb, slugs[i])
+				}
+				if len(slugs) > lim {
+					fmt.sbprintf(&pb, ", +%d more", len(slugs) - lim)
+				}
+			}
+		case Skill_Set_Scope:
+			out.target_file = fmt.tprintf("skills/%s/SKILL.md", cc.name)
+			fmt.sbprintf(&pb, "Skill: %s", cc.name)
+			if hv, has_h := cc.harnesses.?; has_h {
+				fmt.sbprintf(&pb, "\nHarnesses: %s", strings.trim_space(hv) != "" ? hv : "all")
+			}
+			if pv, has_p := cc.projects.?; has_p {
+				fmt.sbprintf(&pb, "\nProjects: %s", strings.trim_space(pv) != "" ? pv : "global")
+			}
+			if av, has_a := cc.allow_atlas_patches.?; has_a {
+				fmt.sbprintf(&pb, "\nAllow Atlas patches: %v", av)
+			}
+		case Skill_Trust_Assets:
+			out.target_file = fmt.tprintf("skills/%s/", cc.name)
+			fmt.sbprintf(&pb, "Trust assets for skill: %s", cc.name)
+			if sh := short_hash(cc.expected_manifest_sha256); sh != "" {
+				fmt.sbprintf(&pb, "\nPinned manifest SHA-256: %s…", sh)
+			}
+		case Skills_Trust_All:
+			out.target_file = "skills/* (asset trust)"
+			sync.lock(&skills_mu)
+			manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+			cur_digest, dirty_items := skills_trust_all_compute_digest_locked(skills_snap, manifests, context.temp_allocator)
+			sync.unlock(&skills_mu)
+			fmt.sbprintf(&pb, "Trust assets for %d dirty skill(s)", len(dirty_items))
+			if sh := short_hash(cc.expected_digest); sh != "" {
+				fmt.sbprintf(&pb, "\nPinned batch digest: %s…", sh)
+				if cur_digest != strings.trim_space(cc.expected_digest) {
+					strings.write_string(&pb, " (CHANGED — approval will refuse)")
+				}
+			}
+			if len(dirty_items) > 0 {
+				strings.write_string(&pb, "\nSkills: ")
+				lim := min(len(dirty_items), 12)
+				for i in 0 ..< lim {
+					if i > 0 do strings.write_string(&pb, ", ")
+					fmt.sbprintf(&pb, "%s (%s…)", dirty_items[i].slug, short_hash(dirty_items[i].manifest_sha256))
+				}
+				if len(dirty_items) > lim {
+					fmt.sbprintf(&pb, ", +%d more", len(dirty_items) - lim)
+				}
+			}
+		case:
+			lbl := strings.trim_space(p.summary)
+			if lbl == "" do lbl = out.target_file
+			fmt.sbprintf(&pb, "+ %s", lbl)
+		}
+		out.preview = strings.to_string(pb)
 	}
 	return
 }
@@ -1122,16 +1351,17 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 	// Read USER.md / MEMORY.md ONCE under memory_write_mu for all proposals.
 	mem_snap := memory_loaded_snapshot_read(context.temp_allocator)
 
-	// Load skills snapshot ONCE (0 disk reads warm) only if any skill patch proposal is present.
+	// Load skills snapshot ONCE (0 disk reads warm) if any skill patch or bulk customization proposal is present.
 	skills_snap: []Skill_Record
-	has_skill_patch := false
+	need_skills_snap := false
 	for p in entries {
-		if p.kind == "skill" && p.skill_op != "" {
-			has_skill_patch = true
+		if (p.kind == "skill" && p.skill_op != "") ||
+		   (p.kind == "customization" && (p.custom_cmd_type == "skills_adopt_all" || p.custom_cmd_type == "skills_trust_all")) {
+			need_skills_snap = true
 			break
 		}
 	}
-	if has_skill_patch {
+	if need_skills_snap {
 		if recs, serr := skills_list_records(context.temp_allocator); serr == "" {
 			skills_snap = recs[:]
 		}

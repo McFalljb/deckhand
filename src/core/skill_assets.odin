@@ -353,7 +353,7 @@ skills_asset_manifests_save_locked :: proc(manifests: map[string]Skill_Asset_Man
 // <data_dir>/skill-asset-manifests.json and re-syncs harness exports.
 // Refuses agent-authored skills and any skill directory containing symlinks or credentials.
 @(private = "package")
-skill_assets_trust_slug :: proc(slug: string, allocator := context.temp_allocator) -> (manifest_sha256: string, file_count: int, err: string) {
+skill_assets_trust_slug :: proc(slug: string, allocator := context.temp_allocator, expected_manifest_sha256 := "") -> (manifest_sha256: string, file_count: int, err: string) {
 	if !skill_name_ok(slug) do return "", 0, "invalid skill name"
 
 	sync.lock(&skills_mu)
@@ -379,6 +379,9 @@ skill_assets_trust_slug :: proc(slug: string, allocator := context.temp_allocato
 
 	scan, serr := skill_scan_assets(skill_dir, context.temp_allocator)
 	if serr != "" do return "", 0, serr
+	if expected_manifest_sha256 != "" && scan.manifest_sha256 != expected_manifest_sha256 {
+		return "", 0, "skill assets changed since trust request (expected_manifest_sha256 mismatch)"
+	}
 
 	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
 	if len(scan.files) == 0 {

@@ -30,7 +30,8 @@ Skill_Set_Scope :: struct {
 }
 
 Skill_Trust_Assets :: struct {
-	name: string `cmd:"red=bytes"`,
+	name:                     string `cmd:"red=bytes"`,
+	expected_manifest_sha256: string `cmd:"omit,red=bytes"`,
 }
 
 Skill_Adopt :: struct {
@@ -51,7 +52,9 @@ Skills_Adopt_All :: struct {
 	exclude_slugs:    string `cmd:"omit,red=bytes"`,
 }
 
-Skills_Trust_All :: struct {}
+Skills_Trust_All :: struct {
+	expected_digest: string `cmd:"omit,red=bytes"`,
+}
 
 // ---- constants & data structures ----
 
@@ -262,8 +265,8 @@ customization_dedup_native_skills :: proc(
 }
 
 @(private = "package")
-customization_discover_native_skills :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
-	raw := make([dynamic]Native_Skill_Item, 0, 16, context.temp_allocator)
+customization_discover_native_skills_raw :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
+	raw := make([dynamic]Native_Skill_Item, 0, 16, allocator)
 	seen := make(map[string]bool, 32, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
 
@@ -304,6 +307,12 @@ customization_discover_native_skills :: proc(allocator := context.temp_allocator
 		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", true, allocator)
 	}
 
+	return raw
+}
+
+@(private = "package")
+customization_discover_native_skills :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
+	raw := customization_discover_native_skills_raw(context.temp_allocator)
 	return customization_dedup_native_skills(raw[:], allocator)
 }
 
@@ -355,7 +364,8 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		manifests = skills_asset_manifests_load_locked(context.temp_allocator)
 	}
 
-	natives := customization_discover_native_skills(context.temp_allocator)
+	raw_natives := customization_discover_native_skills_raw(context.temp_allocator)
+	natives := customization_dedup_native_skills(raw_natives[:], context.temp_allocator)
 
 	// Index non-archived Deckhand skill slugs for `already_in_deckhand`.
 	dh_slugs := make(map[string]bool, len(records), context.temp_allocator)
@@ -379,6 +389,10 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		if idx > 0 do strings.write_byte(&b, ',')
 		skill_dir := filepath.dir(rec.abs_path)
 		ast := skill_assets_status_locked(rec.meta.name, skill_dir, rec.meta.created_by, manifests, context.temp_allocator)
+		if rec.effective_status == "archived" || rec.meta.status == "archived" {
+			ast.dirty = false
+			ast.trusted = false
+		}
 
 		strings.write_string(&b, `{"name":`); json_quote(&b, rec.meta.name)
 		strings.write_string(&b, `,"description":`); json_quote(&b, rec.meta.description)
@@ -423,7 +437,7 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 
 		scount := 0
 		if rec.meta.status == "active" && !rec.meta.scope.invalid {
-			for ns in natives {
+			for ns in raw_natives {
 				if ns.name != rec.meta.name do continue
 				if ns.harness == "agy" do continue
 				overlaps_pi := (ns.harness == "pi") && skill_scope_matches_harness(rec.meta.scope, "pi")
@@ -574,8 +588,10 @@ skill_set_scope_apply :: proc(c: Skill_Set_Scope, caller: Caller) -> (Result, bo
 	meta.version += 1
 
 	next_raw := skill_format_markdown(meta, body, context.temp_allocator)
-	summary := fmt.tprintf("user updated scope for skill %s (v%d)", name, meta.version)
-	cid, cerr := skill_commit_ledger_and_sync(sdir, abs_path, name, next_raw, prev_raw, true, "user_direct", "user updated skill scope", summary)
+	who := customization_ledger_who(caller)
+	summary := fmt.tprintf("%s updated scope for skill %s (v%d)", who == "user_direct" ? "user" : "agent", name, meta.version)
+	why_txt := who == "user_direct" ? "user updated skill scope" : "agent updated skill scope"
+	cid, cerr := skill_commit_ledger_and_sync(sdir, abs_path, name, next_raw, prev_raw, true, who, why_txt, summary)
 	if cerr != "" do return fail(cerr), false
 
 	b := strings.builder_make(context.temp_allocator)
@@ -602,13 +618,49 @@ skill_trust_assets_apply :: proc(c: Skill_Trust_Assets, caller: Caller) -> (Resu
 	if !skill_name_ok(name) {
 		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
 	}
+	exp_sha := strings.trim_space(c.expected_manifest_sha256)
 	if !memory_is_local_user(caller) {
+		// Compute and pin current manifest SHA-256 before queueing so post-queue tampering is refused on approval.
+		cur_sha := ""
+		fcount := 0
+		{
+			sync.lock(&skills_mu)
+			defer sync.unlock(&skills_mu)
+			raw_dir := skills_store_dir(context.temp_allocator)
+			if raw_dir == "" do return fail("skills directory is not configured"), false
+			sdir, derr := memory_ensure_dir_nofollow(raw_dir)
+			if derr != "" do return fail(derr), false
+			skill_dir := fmt.tprintf("%s/%s", sdir, name)
+			if memory_is_symlink_path(skill_dir) do return fail("refused symlink skill directory"), false
+			skill_md := fmt.tprintf("%s/SKILL.md", skill_dir)
+			raw_md, exists, rerr := memory_read_text_nofollow(skill_md, context.temp_allocator)
+			if rerr != "" do return fail(rerr), false
+			if !exists do return fail(fmt.tprintf("skill %q not found", name)), false
+			meta, _, fm_ok, fm_err := skill_parse_frontmatter(raw_md, context.temp_allocator)
+			if !fm_ok do return fail(fm_err), false
+			if meta.created_by != "user" && meta.created_by != "agent" {
+				return fail("skill has unsupported created_by provenance"), false
+			}
+			scan, serr := skill_scan_assets(skill_dir, context.temp_allocator)
+			if serr != "" do return fail(serr), false
+			cur_sha = scan.manifest_sha256
+			fcount = len(scan.files)
+		}
+		if exp_sha != "" && cur_sha != exp_sha {
+			return fail("skill assets changed since trust request (expected_manifest_sha256 mismatch)"), false
+		}
+		if fcount == 0 && safety_dial_of(.Atlas_Skills) != .Free {
+			return fail("skill has no sibling assets to trust"), false
+		}
+		pinned := c
+		pinned.name = name
+		pinned.expected_manifest_sha256 = cur_sha
 		qsum := fmt.tprintf("Trust sibling assets for skill %s", name)
-		if qres, handled := customization_gate_or_queue(caller, c, qsum, ""); handled {
+		if qres, handled := customization_gate_or_queue(caller, pinned, qsum, ""); handled {
 			return qres, false
 		}
 	}
-	msha, fcount, err := skill_assets_trust_slug(name, context.temp_allocator)
+	msha, fcount, err := skill_assets_trust_slug(name, context.temp_allocator, expected_manifest_sha256 = exp_sha)
 	if err != "" do return fail(err), false
 
 	b := strings.builder_make(context.temp_allocator)
@@ -827,12 +879,20 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 		for ns in natives {
 			ns_real := strings.trim_right(fs_real(ns.source_path), "/")
 			if ns.source_path == src_dir || (ns_real != "" && ns_real == real_s) {
+				if ns.source_path != src_dir {
+					append(&cand_links, ns.source_path)
+				}
 				for lp in ns.linked_paths {
 					append(&cand_links, lp)
 				}
 			}
 		}
 		planned_symlinks, kept_symlinks = customization_prepare_alias_symlinks(real_s, cand_links[:], context.temp_allocator)
+	}
+
+	created_by := "user"
+	if !memory_is_local_user(caller) && !customization_is_writable_harness_path(src_dir) {
+		created_by = "agent"
 	}
 
 	out, exec_err := skill_adopt_commit_one(
@@ -851,6 +911,8 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 		c.cleanup_symlinks,
 		planned_symlinks[:],
 		sync_harnesses = true,
+		ledger_who = customization_ledger_who(caller),
+		created_by = created_by,
 	)
 	if exec_err != "" do return fail(exec_err), false
 
@@ -912,6 +974,8 @@ skill_adopt_commit_one :: proc(
 	cleanup_symlinks: bool,
 	planned_symlinks: []Adoption_Removed_Symlink,
 	sync_harnesses: bool,
+	ledger_who := "user_direct",
+	created_by := "user",
 ) -> (res: Skill_Adopt_Commit_Result, err: string) {
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
@@ -934,7 +998,7 @@ skill_adopt_commit_one :: proc(
 		name                    = slug,
 		description             = desc,
 		version                 = 1,
-		created_by              = "user",
+		created_by              = created_by != "" ? created_by : "user",
 		status                  = "active",
 		allow_atlas_patches     = false,
 		allow_atlas_patches_set = true,
@@ -1037,7 +1101,7 @@ skill_adopt_commit_one :: proc(
 		next_md,
 		"",
 		false,
-		"user_direct",
+		ledger_who != "" ? ledger_who : "user_direct",
 		fmt.tprintf("adopted skill from %s", src_dir),
 		summary,
 		sync_harnesses = sync_harnesses,
@@ -1312,6 +1376,10 @@ skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, 
 		if item_archive && c.cleanup_symlinks && len(it.ns.linked_paths) > 0 {
 			planned_syms, kept_syms = customization_prepare_alias_symlinks(it.real_s, it.ns.linked_paths[:], context.temp_allocator)
 		}
+		item_created_by := "user"
+		if !memory_is_local_user(caller) && !customization_is_writable_harness_path(it.ns.source_path) {
+			item_created_by = "agent"
+		}
 		out, cerr := skill_adopt_commit_one(
 			sdir_raw,
 			it.ns.source_path,
@@ -1328,6 +1396,8 @@ skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, 
 			c.cleanup_symlinks,
 			planned_syms[:],
 			sync_harnesses = false,
+			ledger_who = customization_ledger_who(caller),
+			created_by = item_created_by,
 		)
 		if cerr != "" {
 			append(&failed, Failed_Entry{slug = it.slug, source_path = it.ns.source_path, error = cerr})
@@ -1404,6 +1474,44 @@ skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, 
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
+@(private = "package")
+Skill_Dirty_Asset_Digest_Item :: struct {
+	slug:            string,
+	manifest_sha256: string,
+}
+
+// Computes a deterministic SHA-256 digest over sorted (slug, current_manifest_sha256)
+// of all currently dirty non-archived skills. Caller must hold skills_mu.
+@(private = "package")
+skills_trust_all_compute_digest_locked :: proc(
+	records: []Skill_Record,
+	manifests: map[string]Skill_Asset_Manifest,
+	allocator := context.temp_allocator,
+) -> (digest: string, items: [dynamic]Skill_Dirty_Asset_Digest_Item) {
+	items = make([dynamic]Skill_Dirty_Asset_Digest_Item, 0, 8, allocator)
+	for rec in records {
+		if rec.effective_status == "archived" || rec.meta.status == "archived" do continue
+		ast := skill_assets_status_locked(rec.meta.name, filepath.dir(rec.abs_path), rec.meta.created_by, manifests, context.temp_allocator)
+		if !ast.dirty do continue
+		append(&items, Skill_Dirty_Asset_Digest_Item{
+			slug            = strings.clone(rec.meta.name, allocator),
+			manifest_sha256 = strings.clone(ast.manifest_sha256, allocator),
+		})
+	}
+	slice.sort_by(items[:], proc(a, b: Skill_Dirty_Asset_Digest_Item) -> bool {
+		return a.slug < b.slug
+	})
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	for it in items {
+		line := fmt.tprintf("%s\x00%s\n", it.slug, it.manifest_sha256)
+		sha2.update(&ctx, transmute([]u8)line)
+	}
+	raw: [sha2.DIGEST_SIZE_256]u8
+	sha2.final(&ctx, raw[:])
+	return strings.clone(string(hex.encode(raw[:], context.temp_allocator)), allocator), items
+}
+
 skills_trust_all_apply :: proc(c: Skills_Trust_All, caller: Caller) -> (Result, bool) {
 	if !customization_caller_may_mutate(caller) {
 		return fail("only the local user or local agent can trust skill assets"), false
@@ -1412,19 +1520,21 @@ skills_trust_all_apply :: proc(c: Skills_Trust_All, caller: Caller) -> (Result, 
 	records, rerr := skills_list_records(context.temp_allocator)
 	if rerr != "" do return fail(rerr), false
 
-	// First check dirty count for agent safety-dial gating before taking the lock.
+	exp_digest := strings.trim_space(c.expected_digest)
+
+	// Compute deterministic dirty-asset digest for agent safety-dial gating before taking the lock.
 	if !memory_is_local_user(caller) {
-		dirty_n := 0
 		sync.lock(&skills_mu)
 		manifests := skills_asset_manifests_load_locked(context.temp_allocator)
-		for rec in records {
-			if rec.effective_status == "archived" || rec.meta.status == "archived" do continue
-			ast := skill_assets_status_locked(rec.meta.name, filepath.dir(rec.abs_path), rec.meta.created_by, manifests, context.temp_allocator)
-			if ast.dirty do dirty_n += 1
-		}
+		cur_digest, dirty_items := skills_trust_all_compute_digest_locked(records[:], manifests, context.temp_allocator)
 		sync.unlock(&skills_mu)
-		qsum := fmt.tprintf("Trust sibling assets for %d Deckhand skill(s)", dirty_n)
-		if qres, handled := customization_gate_or_queue(caller, c, qsum, ""); handled {
+		if exp_digest != "" && cur_digest != exp_digest {
+			return fail("dirty skill assets changed since trust request (expected_digest mismatch)"), false
+		}
+		pinned := c
+		pinned.expected_digest = cur_digest
+		qsum := fmt.tprintf("Trust sibling assets for %d Deckhand skill(s)", len(dirty_items))
+		if qres, handled := customization_gate_or_queue(caller, pinned, qsum, ""); handled {
 			return qres, false
 		}
 	}
@@ -1446,6 +1556,12 @@ skills_trust_all_apply :: proc(c: Skills_Trust_All, caller: Caller) -> (Result, 
 	defer sync.unlock(&skills_mu)
 
 	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+	if exp_digest != "" {
+		cur_digest, _ := skills_trust_all_compute_digest_locked(records[:], manifests, context.temp_allocator)
+		if cur_digest != exp_digest {
+			return fail("dirty skill assets changed since trust request (expected_digest mismatch)"), false
+		}
+	}
 	changed := false
 	now_ts := time.time_to_unix(time.now())
 

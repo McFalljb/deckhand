@@ -286,6 +286,10 @@ customization_prepare_alias_symlinks :: proc(
 			append(&kept, strings.clone(clean_lp, allocator))
 			continue
 		}
+		if path_has_symlink_ancestor(filepath.dir(clean_lp), stop_at_home = true) {
+			append(&kept, strings.clone(clean_lp, allocator))
+			continue
+		}
 		sb: posix.stat_t
 		clp := strings.clone_to_cstring(clean_lp, context.temp_allocator)
 		if posix.lstat(clp, &sb) != .OK || !posix.S_ISLNK(sb.st_mode) {
@@ -314,13 +318,15 @@ customization_unlink_alias_symlinks :: proc(
 ) -> [dynamic]Adoption_Removed_Symlink {
 	removed := make([dynamic]Adoption_Removed_Symlink, 0, len(planned), allocator)
 	for rs in planned {
-		if !customization_is_writable_harness_path(rs.link_path) do continue
-		clp := strings.clone_to_cstring(rs.link_path, context.temp_allocator)
+		clean_lp, _ := filepath.clean(rs.link_path, context.temp_allocator)
+		if !customization_is_writable_harness_path(clean_lp) do continue
+		if path_has_symlink_ancestor(filepath.dir(clean_lp), stop_at_home = true) do continue
+		clp := strings.clone_to_cstring(clean_lp, context.temp_allocator)
 		sb: posix.stat_t
 		if posix.lstat(clp, &sb) != .OK || !posix.S_ISLNK(sb.st_mode) do continue
 		if posix.unlink(clp) == .OK {
 			append(&removed, Adoption_Removed_Symlink{
-				link_path = strings.clone(rs.link_path, allocator),
+				link_path = strings.clone(clean_lp, allocator),
 				target    = strings.clone(rs.target, allocator),
 			})
 		}
@@ -335,6 +341,7 @@ customization_recreate_alias_symlinks :: proc(removed: []Adoption_Removed_Symlin
 	for rs in removed {
 		if rs.link_path == "" || rs.target == "" do continue
 		if !strings.has_prefix(rs.link_path, "/") || customization_path_has_dotdot(rs.link_path) do continue
+		if !customization_is_writable_harness_path(rs.link_path) do continue
 		if customization_is_agy_path(rs.link_path) || customization_is_deckhand_owned_path(rs.link_path) do continue
 		if settings_credential_name(rs.link_path) || settings_credential(rs.link_path) do continue
 
@@ -359,6 +366,11 @@ customization_recreate_alias_symlinks :: proc(removed: []Adoption_Removed_Symlin
 }
 
 // ---- Safety-dial-governed agent access control ----
+
+@(private = "package")
+customization_ledger_who :: proc(caller: Caller) -> string {
+	return memory_is_local_user(caller) ? "user_direct" : "agent_direct"
+}
 
 @(private = "package")
 customization_caller_may_mutate :: proc(caller: Caller) -> bool {
@@ -1048,8 +1060,10 @@ instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, 
 	final_exists := prev_exists
 	if has_text {
 		rel_key := fmt.tprintf("global/%s", fname)
-		summary := fmt.tprintf("user edited %s (%d bytes)", rel_key, len(new_text))
-		cid, cerr := rule_commit_file_and_ledger(real_dir, abs_path, rel_key, new_text, prev_raw, prev_exists, "user_direct", "user edited instruction", summary)
+		who := customization_ledger_who(caller)
+		summary := fmt.tprintf("%s edited %s (%d bytes)", who == "user_direct" ? "user" : "agent", rel_key, len(new_text))
+		why_txt := who == "user_direct" ? "user edited instruction" : "agent edited instruction"
+		cid, cerr := rule_commit_file_and_ledger(real_dir, abs_path, rel_key, new_text, prev_raw, prev_exists, who, why_txt, summary)
 		if cerr != "" do return fail(cerr), false
 		change_id = cid
 		final_raw = new_text
@@ -1237,6 +1251,9 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 		for nf in natives {
 			nf_real := strings.trim_right(fs_real(nf.source_path), "/")
 			if nf.source_path == src_path || (nf_real != "" && nf_real == real_src) {
+				if nf.source_path != src_path {
+					append(&cand_links, nf.source_path)
+				}
 				for lp in nf.linked_paths {
 					append(&cand_links, lp)
 				}
@@ -1306,7 +1323,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 
 	rel_key := fmt.tprintf("global/%s", fname)
 	summary := fmt.tprintf("adopted %s into %s", filepath.base(src_path), rel_key)
-	cid, cerr := rule_commit_file_and_ledger(real_dir, dest_path, rel_key, src_text, prev_raw, prev_exists, "user_direct", fmt.tprintf("adopted from %s", src_path), summary)
+	cid, cerr := rule_commit_file_and_ledger(real_dir, dest_path, rel_key, src_text, prev_raw, prev_exists, customization_ledger_who(caller), fmt.tprintf("adopted from %s", src_path), summary)
 	if cerr != "" {
 		if archived {
 			_ = adoption_move_path(backup_dst, src_path)

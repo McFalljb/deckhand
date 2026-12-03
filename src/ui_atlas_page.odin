@@ -2344,6 +2344,7 @@ atlas_skill_adopt_preview :: proc(source_path: string, target_name := "") {
 	root, rok := v.(json.Object)
 	if !rok do return
 	atlas_skill_adopt_clear()
+	atlas_skills_adopt_all_clear()
 	can_arch := atlas_json_bool(root, "can_archive")
 	atlas_page.skill_adopt = {
 		active               = true,
@@ -2390,6 +2391,7 @@ atlas_skills_adopt_all_preview :: proc() {
 		skipped_cnt = len(sk_arr)
 	}
 	atlas_skills_adopt_all_clear()
+	atlas_skill_adopt_clear()
 	atlas_page.skills_adopt_all = {
 		active         = true,
 		count          = cnt,
@@ -2398,6 +2400,75 @@ atlas_skills_adopt_all_preview :: proc() {
 		archive_source = true,
 	}
 	app.redraw = true
+}
+
+atlas_skills_adopt_all_confirm :: proc() {
+	if !atlas_page.skills_adopt_all.active do return
+	ba := atlas_page.skills_adopt_all
+	r := client_run(core.Skills_Adopt_All{
+		archive_source   = ba.archive_source,
+		cleanup_symlinks = ba.archive_source,
+		expected_digest  = ba.digest,
+	})
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Could not bulk adopt skills", err = true)
+		return
+	}
+	adopted_n := ba.count
+	failed_n := 0
+	if v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8); jerr == nil {
+		if root, rok := v.(json.Object); rok {
+			adopted_n = atlas_json_int(root, "adopted_count")
+			if fa, fok := root["failed"].(json.Array); fok {
+				failed_n = len(fa)
+			}
+		}
+	}
+	if failed_n > 0 {
+		if adopted_n > 0 {
+			toast_show(fmt.tprintf("Adopted %d native skill(s), %d failed", adopted_n, failed_n), err = true)
+		} else {
+			toast_show(fmt.tprintf("Failed to adopt %d native skill(s)", failed_n), err = true)
+		}
+	} else {
+		toast_show(fmt.tprintf("Adopted %d native skill(s) into Deckhand", adopted_n))
+	}
+	atlas_skills_adopt_all_clear()
+	atlas_refresh_all()
+}
+
+atlas_skills_trust_all_run :: proc() {
+	r := client_run(core.Skills_Trust_All{})
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Could not sync skill files", err = true)
+		return
+	}
+	trusted_n := 0
+	failed_n := 0
+	parsed := false
+	if v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8); jerr == nil {
+		if root, rok := v.(json.Object); rok {
+			trusted_n = atlas_json_int(root, "trusted_count")
+			if fa, fok := root["failed"].(json.Array); fok {
+				failed_n = len(fa)
+			}
+			parsed = true
+		}
+	}
+	if failed_n > 0 {
+		if trusted_n > 0 {
+			toast_show(fmt.tprintf("Synced %d skill(s), %d failed", trusted_n, failed_n), err = true)
+		} else {
+			toast_show(fmt.tprintf("Failed to sync %d skill(s)", failed_n), err = true)
+		}
+	} else if parsed && trusted_n == 0 {
+		toast_show("All skill files are already synced")
+	} else if parsed {
+		toast_show(fmt.tprintf("Synced updated files for %d skill(s)", trusted_n))
+	} else {
+		toast_show("Synced updated skill files")
+	}
+	atlas_skills_refresh()
 }
 
 atlas_inst_edit_target :: proc(target, existing_path, label: string, exists: bool) {
@@ -3553,6 +3624,8 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 				}
 			case "policy":
 				file_hdr = "Safety check added for pi:"
+			case "customization":
+				file_hdr = eff_file != "" ? fmt.tprintf("Customization change (%s):", eff_file) : "Customization change:"
 			}
 			if file_hdr != "" {
 				clay.TextDynamic(clip(file_hdr, inner_w, FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
@@ -4251,11 +4324,12 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 	origin_lbl := sk.created_by == "user" ? "User" : "Atlas"
 	origin_col := sk.created_by == "user" ? th.accent : th.text_muted
 	scope_txt := atlas_scope_label(sk.scope_projects, sk.scope_harnesses, sk.scope_models)
+	is_dirty := !is_archived && sk.assets_dirty
 	if clay.UI(clay.ID(fmt.tprintf("atlas_%s_sk", ns), u32(i)))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-		border = {color = cc(is_draft || len(sk.shadowed_by) > 0 || sk.assets_dirty ? with_alpha(th.waiting, 0.7) : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+		border = {color = cc(is_draft || len(sk.shadowed_by) > 0 || is_dirty ? with_alpha(th.waiting, 0.7) : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			clay.TextDynamic(clip(sk.name, max(f32(60), w - px(260)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
@@ -4263,7 +4337,7 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 			atlas_badge(sk.status != "" ? sk.status : "draft", scol)
 			if sk.assets_has_assets {
 				fc_lbl := sk.assets_file_count == 1 ? "1 file" : fmt.tprintf("%d files", sk.assets_file_count)
-				atlas_badge(fc_lbl, sk.assets_dirty ? th.waiting : th.text_muted)
+				atlas_badge(fc_lbl, is_dirty ? th.waiting : th.text_muted)
 			}
 			spacer()
 			clay.TextDynamic(fmt.tprintf("Used %d× · v%d", sk.usage_count, sk.version), txt(th.text_muted, FONT_UI_SMALL))
@@ -4314,7 +4388,7 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 			if is_draft {
 				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_grad", ns), u32(i)), "Turn on", {what = .Skill_Graduate, idx = i}, active = true)
 			}
-			if ns == "sr" && sk.assets_has_assets && sk.assets_dirty {
+			if ns == "sr" && sk.assets_has_assets && is_dirty {
 				atlas_pill_btn(clay.ID("atlas_sr_sk_trust", u32(i)), "Sync updated files", {what = .Skill_Trust_Assets, idx = i}, active = true, warn = true)
 			}
 			if sk.path != "" {
@@ -4711,13 +4785,23 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	}
 
 	// Section 2: Unified Skills Library (Deckhand + Native + Atlas learned + Shadowed)
+	dh_all_slugs := make(map[string]bool, len(atlas_page.skills), context.temp_allocator)
+	for sk in atlas_page.skills {
+		sl := strings.to_lower(strings.trim_space(sk.name), context.temp_allocator)
+		if sl != "" do dh_all_slugs[sl] = true
+	}
+	seen_adopt_slugs := make(map[string]bool, len(atlas_page.native_skills), context.temp_allocator)
 	adoptable_native_n := 0
 	for ns in atlas_page.native_skills {
-		if !ns.already_in_deckhand do adoptable_native_n += 1
+		if ns.already_in_deckhand do continue
+		sl := strings.to_lower(strings.trim_space(ns.name), context.temp_allocator)
+		if !core.skill_name_ok(sl) || dh_all_slugs[sl] || seen_adopt_slugs[sl] do continue
+		seen_adopt_slugs[sl] = true
+		adoptable_native_n += 1
 	}
 	dirty_assets_n := 0
 	for sk in atlas_page.skills {
-		if sk.assets_dirty do dirty_assets_n += 1
+		if sk.status != "archived" && sk.assets_dirty do dirty_assets_n += 1
 	}
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		clay.Text("Skills", txt(th.text, WEIGHT_BOLD))
@@ -6041,6 +6125,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			if r.ok {
 				toast_show(fmt.tprintf("Adopted skill %s into Deckhand", sa.slug))
 				atlas_skill_adopt_clear()
+				atlas_skills_adopt_all_clear()
 				atlas_refresh_all()
 			} else {
 				toast_show(r.error != "" ? r.error : "Could not adopt skill", err = true)
@@ -6057,32 +6142,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			app.redraw = true
 		}
 	case .Skills_Adopt_All_Confirm:
-		if atlas_page.skills_adopt_all.active {
-			ba := atlas_page.skills_adopt_all
-			r := client_run(core.Skills_Adopt_All{
-				archive_source   = ba.archive_source,
-				cleanup_symlinks = ba.archive_source,
-				expected_digest  = ba.digest,
-			})
-			if r.ok {
-				toast_show(fmt.tprintf("Adopted %d native skill(s) into Deckhand", ba.count))
-				atlas_skills_adopt_all_clear()
-				atlas_refresh_all()
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not bulk adopt skills", err = true)
-			}
-		}
+		atlas_skills_adopt_all_confirm()
 	case .Skills_Adopt_All_Cancel:
 		atlas_skills_adopt_all_clear()
 		app.redraw = true
 	case .Skills_Trust_All:
-		r := client_run(core.Skills_Trust_All{})
-		if r.ok {
-			toast_show("Synced updated skill files")
-			atlas_skills_refresh()
-		} else {
-			toast_show(r.error != "" ? r.error : "Could not sync skill files", err = true)
-		}
+		atlas_skills_trust_all_run()
 	case .Inst_Edit_Global:
 		inst := &atlas_page.instructions
 		atlas_inst_edit_target("global", inst.global_path, "AGENTS.md", inst.global_exists)

@@ -871,6 +871,7 @@ Skill_Set_Scope.expected_version
 Skill_Set_Scope.harnesses
 Skill_Set_Scope.name
 Skill_Set_Scope.projects
+Skill_Trust_Assets.expected_manifest_sha256
 Skill_Trust_Assets.name
 Skill_Verify.confirm_digest
 Skill_Verify.name
@@ -889,6 +890,7 @@ Skill_Write.scope_projects
 Skill_Write.unlock
 Skill_Write.why
 Skills_Inventory.project_id
+Skills_Trust_All.expected_digest
 Split_Pane.direction
 Split_Pane.no_focus
 Split_Pane.pane

@@ -233,18 +233,27 @@ def run_local(notes_dir: str | None, claude_dir: str | None, query: str, limit: 
 METRICS_MAX_FILE_BYTES = 4 * 1024 * 1024
 
 
-def default_metrics_path(platform: str | None = None, env: dict[str, str] | None = None) -> Path:
+def default_metrics_path(
+    platform: str | None = None,
+    env: dict[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
     env_map = os.environ if env is None else env
     plat = sys.platform if platform is None else platform
+    home_dir = Path.home() if home is None else home
     data_dir = env_map.get("DECKHAND_DATA_DIR", "").strip()
     if data_dir:
         return Path(data_dir).expanduser() / "memory-metrics.jsonl"
     if plat == "darwin":
-        return Path.home() / "Library" / "Application Support" / "Deckhand" / "memory-metrics.jsonl"
-    xdg = env_map.get("XDG_DATA_HOME", "").strip()
-    if xdg:
-        return Path(xdg).expanduser() / "deckhand" / "memory-metrics.jsonl"
-    return Path.home() / ".local" / "share" / "deckhand" / "memory-metrics.jsonl"
+        primary = home_dir / "Library" / "Application Support" / "Deckhand" / "memory-metrics.jsonl"
+        if primary.exists():
+            return primary
+        legacy = home_dir / "Library" / "Application Support" / "pi-desk" / "memory-metrics.jsonl"
+        if legacy.exists():
+            return legacy
+        return primary
+    # Matches src/core/platform.odin: always ~/.local/share/deckhand (never $XDG_DATA_HOME).
+    return home_dir / ".local" / "share" / "deckhand" / "memory-metrics.jsonl"
 
 
 def _parse_metric_ts(val: object) -> float | None:

@@ -51,23 +51,38 @@ class MemoryBenchMetricsReportTest(unittest.TestCase):
         self.assertGreaterEqual(payload["mrr"], 0.80)
 
     def test_default_metrics_path_resolution(self):
-        p_env = mb.default_metrics_path(platform="darwin", env={"DECKHAND_DATA_DIR": "/tmp/custom-dh"})
+        fake_home = self.tmp / "home"
+        fake_home.mkdir()
+
+        p_env = mb.default_metrics_path(platform="darwin", env={"DECKHAND_DATA_DIR": "/tmp/custom-dh"}, home=fake_home)
         self.assertEqual(p_env, Path("/tmp/custom-dh/memory-metrics.jsonl"))
 
-        p_mac = mb.default_metrics_path(platform="darwin", env={})
+        p_mac = mb.default_metrics_path(platform="darwin", env={}, home=fake_home)
         self.assertEqual(
             p_mac,
-            Path.home() / "Library" / "Application Support" / "Deckhand" / "memory-metrics.jsonl",
+            fake_home / "Library" / "Application Support" / "Deckhand" / "memory-metrics.jsonl",
         )
 
-        p_linux = mb.default_metrics_path(platform="linux", env={})
+        # Legacy macOS pi-desk fallback when Deckhand metrics file does not exist.
+        legacy = fake_home / "Library" / "Application Support" / "pi-desk" / "memory-metrics.jsonl"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("{}\n", encoding="utf-8")
+        p_mac_legacy = mb.default_metrics_path(platform="darwin", env={}, home=fake_home)
+        self.assertEqual(p_mac_legacy, legacy)
+
+        # Linux always uses ~/.local/share/deckhand and ignores $XDG_DATA_HOME (matching src/core/platform.odin).
+        p_linux = mb.default_metrics_path(platform="linux", env={}, home=fake_home)
         self.assertEqual(
             p_linux,
-            Path.home() / ".local" / "share" / "deckhand" / "memory-metrics.jsonl",
+            fake_home / ".local" / "share" / "deckhand" / "memory-metrics.jsonl",
         )
-
-        p_xdg = mb.default_metrics_path(platform="linux", env={"XDG_DATA_HOME": "/tmp/xdg-data"})
-        self.assertEqual(p_xdg, Path("/tmp/xdg-data/deckhand/memory-metrics.jsonl"))
+        p_xdg_ignored = mb.default_metrics_path(
+            platform="linux", env={"XDG_DATA_HOME": "/tmp/xdg-data"}, home=fake_home
+        )
+        self.assertEqual(
+            p_xdg_ignored,
+            fake_home / ".local" / "share" / "deckhand" / "memory-metrics.jsonl",
+        )
 
     def test_missing_file_exits_zero_gracefully(self):
         missing = self.tmp / "does-not-exist" / "memory-metrics.jsonl"

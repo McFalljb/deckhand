@@ -762,8 +762,19 @@ memory_eval_long_horizon_oversized_zst_and_refs :: proc(t: ^testing.T) {
 	// 6c. Credential-protected path (hard-linked to pi_agent/auth.json, included in credential_ids()) -> uniform "not found or out of scope".
 	auth_cred := fmt.tprintf("%s/auth.json", pi_agent)
 	testing.expect(t, eval_write(auth_cred, `{"access_token":"secret_cred_canary"}`+"\n"))
-	_ = os.remove(tr_cred)
 	c_auth := strings.clone_to_cstring(auth_cred, context.temp_allocator)
+	auth_st: posix.stat_t
+	testing.expect(t, posix.stat(c_auth, &auth_st) == .OK, "stat auth.json")
+	cids := credential_ids()
+	cred_listed := false
+	for cid in cids {
+		if cid.dev == u64(auth_st.st_dev) && cid.inode == u64(auth_st.st_ino) {
+			cred_listed = true
+			break
+		}
+	}
+	testing.expect(t, cred_listed, "credential_ids() must include pi_agent/auth.json (dev, ino)")
+	_ = os.remove(tr_cred)
 	c_cred := strings.clone_to_cstring(tr_cred, context.temp_allocator)
 	testing.expect(t, posix.link(c_auth, c_cred) == .OK, "hard-link to credential file setup failed")
 	r_cred := run_command(Memory_Read_Session{session_id = sid_cred}, ui)
@@ -888,6 +899,13 @@ memory_eval_no_broadcast_and_privilege_matrix :: proc(t: ^testing.T) {
 		}
 	}
 
+	// Positive control: verify the spy actually fires for a normal broadcasting command, then reset.
+	r_pos := run_command(Set_Memory_Fts_Retention{days = 180}, ui)
+	testing.expectf(t, r_pos.ok && eval_cmd_event_count > 0,
+		"positive control: broadcasting command must trigger window.test_event spy (got %d)", eval_cmd_event_count)
+	memory_sync_wait()
+	eval_cmd_event_count = 0
+
 	all_callers := [?]Caller{ui, panel_a, panel_b, home_panel, ctl, scr, hub_ui, web_ui, mod_all}
 	for c in all_callers {
 		r_ms := run_command(Memory_Sessions{limit = 10}, c)
@@ -959,12 +977,23 @@ memory_eval_no_broadcast_and_privilege_matrix :: proc(t: ^testing.T) {
 	testing.expect_value(t, eval_cmd_event_count, 0)
 	window.test_event = old_ev_cb
 
-	// Bounded memory / LRU cache sanity check: run 20 repeated queries across cache hits,
-	// multiple distinct scopes/session_ids (> MEMORY_QUERY_CACHE_MAX), and gen invalidations.
+	// Bounded memory / LRU cache sanity check: verify cache actually hits, reaches capacity,
+	// evicts cleanly across multiple distinct scopes/session_ids (> MEMORY_QUERY_CACHE_MAX), and
+	// invalidates on gen bumps without ever exceeding MEMORY_QUERY_CACHE_MAX.
+	// Drain any async sync kicked off by earlier Memory_Search/Memory_Sessions calls so
+	// completed_gen stays stable unless explicitly bumped below.
+	memory_sync_wait()
 	memory_query_cache_clear()
 	_, _, init_cached := memory_query_cache_stats()
 	testing.expect_value(t, init_cached, 0)
 
+	// Two consecutive identical queries must exercise a real cache hit.
+	testing.expect(t, run_command(Memory_Query{sql = "SELECT count(*) FROM sessions"}, ui).ok)
+	testing.expect(t, run_command(Memory_Query{sql = "SELECT count(*) FROM sessions"}, ui).ok)
+	hits_after_repeat, _, _ := memory_query_cache_stats()
+	testing.expectf(t, hits_after_repeat >= 1, "expected >= 1 LRU cache hit on repeated query, got %d", hits_after_repeat)
+
+	peak_cached := 0
 	for i in 0 ..< 20 {
 		r: Result
 		switch i % 4 {
@@ -982,9 +1011,16 @@ memory_eval_no_broadcast_and_privilege_matrix :: proc(t: ^testing.T) {
 			_ = memory_sync_bump_gen()
 		}
 		_, _, cached_now := memory_query_cache_stats()
+		if cached_now > peak_cached do peak_cached = cached_now
 		testing.expectf(t, cached_now <= MEMORY_QUERY_CACHE_MAX,
 			"query %d: cached snapshots %d exceeded MEMORY_QUERY_CACHE_MAX (%d)", i, cached_now, MEMORY_QUERY_CACHE_MAX)
 	}
+	total_hits, total_misses, _ := memory_query_cache_stats()
+	testing.expectf(t, peak_cached == MEMORY_QUERY_CACHE_MAX,
+		"LRU cache should reach full capacity (%d), got peak=%d", MEMORY_QUERY_CACHE_MAX, peak_cached)
+	testing.expectf(t, total_hits >= 1 && total_misses > MEMORY_QUERY_CACHE_MAX,
+		"expected real cache hits (>=1) and evictions (misses > %d), got hits=%d misses=%d",
+		MEMORY_QUERY_CACHE_MAX, total_hits, total_misses)
 
 	memory_query_shutdown()
 	_, _, post_shutdown := memory_query_cache_stats()

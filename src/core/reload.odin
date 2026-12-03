@@ -132,6 +132,7 @@ Reload_Info :: struct {
 	claude:            Claude_Reload_Info, // Claude Code's bars (claude_reload.odin)
 	codex:             Claude_Reload_Info, // Codex's settings bar (claude_reload.odin; no version, no update bar)
 	agy:               Claude_Reload_Info, // Antigravity's settings watcher state (claude_reload.odin; no version, no update bar)
+	copilot:           Claude_Reload_Info, // Copilot's settings bar (claude_reload.odin; no version, no update bar)
 }
 
 // pi_reload_all: reload every running pi tab (only_changed: those a watched
@@ -584,6 +585,8 @@ write_reload :: proc(b: ^strings.Builder, r: Reload_Info) {
 	write_claude_reload(b, r.codex)
 	strings.write_string(b, `,"agy":`)
 	write_claude_reload(b, r.agy)
+	strings.write_string(b, `,"copilot":`)
+	write_claude_reload(b, r.copilot)
 	strings.write_byte(b, '}')
 }
 

@@ -83,7 +83,7 @@ Caller_Runtime_Scope :: struct {
 scope_normalize_harness :: proc(raw: string) -> string {
 	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
 	switch s {
-	case "pi", "claude", "codex", "agy":
+	case "pi", "claude", "codex", "agy", "copilot":
 		return s
 	}
 	return ""

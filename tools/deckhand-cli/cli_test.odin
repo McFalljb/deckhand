@@ -2978,3 +2978,30 @@ test_agy_hooks_session_start_and_post_tool_use :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(f_sym2.sent[0], `"name":"sym-agy-skill"`), "realpath resolves symlink into agy-plugin")
 	testing.expect(t, strings.contains(f_sym2.sent[0], `"harness":"agy"`), "records harness=agy via realpath")
 }
+
+@(test)
+copilot_cli_harness_flags :: proc(t: ^testing.T) {
+	f1: Fake
+	f1.replies["skill_record_use"] = `{"ok":true,"data":{"skill":"my-skill"}}`
+	c1 := test_ctx(&f1)
+	testing.expect_value(t, run(&c1, {"skill", "use", "my-skill", "--trigger", "agent", "--harness", "copilot"}), 0)
+	testing.expect(t, len(f1.sent) == 1 && strings.contains(f1.sent[0], `"harness":"copilot"`), "skill use accepts copilot")
+
+	f2: Fake
+	f2.replies["memory_search"] = `{"ok":true,"data":{"total":0,"hits":[]}}`
+	c2 := test_ctx(&f2)
+	testing.expect_value(t, run(&c2, {"memory", "search", "hello", "--harness", "copilot"}), 0)
+	testing.expect(t, len(f2.sent) == 1 && strings.contains(f2.sent[0], `"harness":"copilot"`), "memory search accepts copilot")
+
+	f3: Fake
+	f3.replies["memory_sessions"] = `{"ok":true,"data":{"sessions":[]}}`
+	c3 := test_ctx(&f3)
+	testing.expect_value(t, run(&c3, {"memory", "sessions", "--harness", "copilot"}), 0)
+	testing.expect(t, len(f3.sent) == 1 && strings.contains(f3.sent[0], `"harness":"copilot"`), "memory sessions accepts copilot")
+
+	f4: Fake
+	f4.replies["review_run"] = `{"ok":true,"data":{"launched":false,"dry_run":true}}`
+	c4 := test_ctx(&f4)
+	testing.expect_value(t, run(&c4, {"review", "run", "--harness", "copilot", "--dry-run"}), 0)
+	testing.expect(t, len(f4.sent) == 1 && strings.contains(f4.sent[0], `"harness":"copilot"`), "review run accepts copilot")
+}

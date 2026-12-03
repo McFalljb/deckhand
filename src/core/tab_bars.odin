@@ -142,6 +142,14 @@ web_bars_json :: proc() -> string {
 		if can do act(&b, false, "Restart", "command", `{"type":"claude_restart_changed","harness":"codex"}`)
 		strings.write_string(&b, "]}")
 	}
+	// Copilot's settings bar (every Copilot tab's): Later and Restart, as Codex's
+	if claude_bar_shows(false, .Copilot) {
+		msg, can := claude_reload_message(false, .Copilot)
+		bar(&b, &n, 0, "copilot", "copilot_reload", "info", msg)
+		act(&b, true, "Later", "command", `{"type":"claude_reload_later","harness":"copilot"}`)
+		if can do act(&b, false, "Restart", "command", `{"type":"claude_restart_changed","harness":"copilot"}`)
+		strings.write_string(&b, "]}")
+	}
 	strings.write_byte(&b, ']')
 	return strings.to_string(b)
 }

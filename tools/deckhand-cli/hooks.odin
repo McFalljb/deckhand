@@ -918,16 +918,16 @@ slug_from_managed_rel :: proc(rel: []string, allow_notes_subdir: bool) -> string
 	slug := rel[n - 2]
 	if !skill_slug_ok(slug) do return ""
 	if n == 3 && (rel[0] == "skills" || rel[0] == "harness-skills") do return slug
-	if n == 4 && rel[0] == "harness-skills" && (rel[1] == "pi" || rel[1] == "claude" || rel[1] == "codex" || rel[1] == "agy") {
+	if n == 4 && rel[0] == "harness-skills" && (rel[1] == "pi" || rel[1] == "claude" || rel[1] == "codex" || rel[1] == "agy" || rel[1] == "copilot") {
 		return slug
 	}
-	if n == 5 && rel[0] == "harness-skills" && (rel[1] == "claude-plugin" || rel[1] == "agy-plugin") && rel[2] == "skills" {
+	if n == 5 && rel[0] == "harness-skills" && (rel[1] == "claude-plugin" || rel[1] == "agy-plugin" || rel[1] == "copilot-plugin") && rel[2] == "skills" {
 		return slug
 	}
 	if n == 5 && rel[0] == "harness-skills" && rel[1] == "pi-projects" && skill_proj_hash_ok(rel[2]) {
 		return slug
 	}
-	if n == 6 && rel[0] == "harness-skills" && (rel[1] == "claude-projects" || rel[1] == "agy-projects") && skill_proj_hash_ok(rel[2]) && rel[3] == "skills" {
+	if n == 6 && rel[0] == "harness-skills" && (rel[1] == "claude-projects" || rel[1] == "agy-projects" || rel[1] == "copilot-projects") && skill_proj_hash_ok(rel[2]) && rel[3] == "skills" {
 		return slug
 	}
 	if n == 9 && rel[0] == "antigravity" && rel[1] == "profiles" && rel[2] != "" && rel[3] == "config" && rel[4] == "plugins" && rel[5] == "deckhand-skills" && rel[6] == "skills" {

@@ -2,10 +2,10 @@
 // Atlas -> Instructions & Skills & Adoption History (web client parity).
 
 export type OverrideMode = "inherit" | "append" | "replace";
-export type SupportedHarness = "pi" | "claude" | "codex" | "agy";
+export type SupportedHarness = "pi" | "claude" | "codex" | "agy" | "copilot";
 export type SkillFilter = "all" | "deckhand" | "native" | "atlas" | "shadowed";
 
-export const SUPPORTED_HARNESSES: readonly SupportedHarness[] = ["pi", "claude", "codex", "agy"];
+export const SUPPORTED_HARNESSES: readonly SupportedHarness[] = ["pi", "claude", "codex", "agy", "copilot"];
 export const HOOK_WARN_BYTES = 6000;
 export const PI_WARN_BYTES = 16384;
 export const COMBINED_CONTEXT_WARN_BYTES = 8192;
@@ -225,6 +225,7 @@ export function parseInstructionsData(raw: unknown): InstructionsData {
       claude: parseHarnessInstructions(hs.claude),
       codex: parseHarnessInstructions(hs.codex),
       agy: parseHarnessInstructions(hs.agy),
+      copilot: parseHarnessInstructions(hs.copilot),
     },
     agy: {
       read_only: asBool(agy.read_only),
@@ -333,6 +334,8 @@ export function harnessLabel(harness: string): string {
       return "Codex";
     case "agy":
       return "Antigravity";
+    case "copilot":
+      return "Copilot";
     default:
       return harness || "unknown";
   }
@@ -348,6 +351,8 @@ export function harnessShortLabel(harness: string): string {
       return "Codex";
     case "agy":
       return "Antigravity";
+    case "copilot":
+      return "Copilot";
     default:
       return harness || "unknown";
   }
@@ -363,6 +368,8 @@ export function harnessOverrideFilename(harness: SupportedHarness): string {
       return "codex.md";
     case "agy":
       return "agy.md";
+    case "copilot":
+      return "copilot.md";
   }
 }
 

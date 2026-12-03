@@ -176,17 +176,25 @@ copilot_mcp_config :: proc(cli: string) -> string {
 	return strings.to_string(b)
 }
 
-// What follows `copilot` in a Copilot tab's argv (temp): Deckhand's plugin, MCP server, session
-// id, then the user's flags. Fails loudly if deckhand-cli or integrations/copilot is missing.
-copilot_args :: proc(cli, plugin, session_id: string, user: []string = nil) -> (args: []string, why: string) {
+// What follows `copilot` in a Copilot tab's argv (temp): Deckhand's plugin, optional Deckhand
+// skills plugin dirs, MCP server, session id, then the user's flags. Fails loudly if deckhand-cli
+// or integrations/copilot is missing.
+copilot_args :: proc(cli, plugin, session_id: string, user: []string = nil, extra_plugin_dirs: []string = nil) -> (args: []string, why: string) {
 	if cli == "" || !filepath.is_abs(cli) do return nil, "Deckhand's command (deckhand-cli) is missing from this build: rebuild Deckhand"
 	for i in 0 ..< len(cli) do if cli[i] < 0x20 || cli[i] == 0x7f do return nil, "the path of Deckhand's command has control characters"
 	if plugin == "" || !filepath.is_abs(plugin) do return nil, "Deckhand's Copilot plugin (integrations/copilot) is missing from this build: rebuild Deckhand"
 	for i in 0 ..< len(plugin) do if plugin[i] < 0x20 || plugin[i] == 0x7f do return nil, "the path of Deckhand's Copilot plugin has control characters"
+	for ep in extra_plugin_dirs {
+		if ep == "" || !filepath.is_abs(ep) do return nil, "an extra Copilot plugin directory is not an absolute path"
+		for i in 0 ..< len(ep) do if ep[i] < 0x20 || ep[i] == 0x7f do return nil, "an extra Copilot plugin directory has control characters"
+	}
 	if !copilot_id_ok(session_id) do return nil, "not a Copilot session id"
 	if e := copilot_args_check(user); e != "" do return nil, e
 	out := make([dynamic]string, context.temp_allocator)
 	append(&out, "--plugin-dir", plugin)
+	for ep in extra_plugin_dirs {
+		append(&out, "--plugin-dir", ep)
+	}
 	append(&out, "--additional-mcp-config", copilot_mcp_config(cli))
 	append(&out, "--session-id", session_id)
 	append(&out, ..user)
@@ -270,7 +278,8 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 		sid = new_uuid()
 		minted = true
 	}
-	args, awhy := copilot_args(cli, plugin, sid, user)
+	extra_plugins := skills_launch_dirs_for("copilot", cwd)
+	args, awhy := copilot_args(cli, plugin, sid, user, extra_plugins)
 	if awhy != "" {
 		if minted do delete(sid)
 		why = fmt.tprintf("Copilot can't start: %s.", awhy)
@@ -388,6 +397,29 @@ copilot_dirs :: proc() -> []string {
 		add(&out, strings.concatenate({home, "/.copilot"}, context.temp_allocator))
 	}
 	return out[:]
+}
+
+// Whether p (or its resolved realpath) is inside a Copilot home directory ($COPILOT_HOME,
+// $XDG_CONFIG_HOME/.copilot, or ~/.copilot; case-insensitive for APFS).
+copilot_path_in_home :: proc(p: string) -> bool {
+	if p == "" do return false
+	clean, _ := filepath.clean(p, context.temp_allocator)
+	lp := strings.to_lower(strings.trim_right(clean, "/"), context.temp_allocator)
+	rp := fs_real(clean)
+	lrp := rp != "" ? strings.to_lower(strings.trim_right(rp, "/"), context.temp_allocator) : ""
+	match :: proc(cand, base: string) -> bool {
+		if cand == "" || base == "" do return false
+		if cand == base do return true
+		return len(cand) > len(base) && strings.has_prefix(cand, base) && cand[len(base)] == '/'
+	}
+	for home in copilot_dirs() {
+		for c in ([2]string{home, fs_real(home)}) {
+			if c == "" do continue
+			lc := strings.to_lower(strings.trim_right(c, "/"), context.temp_allocator)
+			if match(lp, lc) || match(lrp, lc) do return true
+		}
+	}
+	return false
 }
 
 // Whether p (clean, absolute) is Copilot's credentials, secrets, or state rather than allowed

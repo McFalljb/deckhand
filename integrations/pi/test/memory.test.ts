@@ -1653,3 +1653,76 @@ test("memory extension: memory_write and remember forward optional refs to core"
 		assert.equal(remCmd.refs, "sess_a1b2c3d4e5f60708#5-7");
 	});
 });
+
+test("memory extension: injects into event.systemPromptOptions.sections.deckhand_memory without flattening structured pi sections", async () => {
+	const root = mkVault();
+	const extPath = path.resolve(import.meta.dirname, "../extensions/memory/index.ts");
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+
+	// 1. Main Atlas/control session: writes sections.deckhand_memory, returns undefined (no forceSystemPrompt),
+	//    and still returns { message } when per-turn recall is present.
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		let recallText = "";
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: { ok: true, data: { enabled: true, context: "## USER.md\n- Keep Atlas identity intact.\n" } },
+				});
+			} else if (req.command.type === "memory_recall") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: { ok: true, data: { context: recallText } },
+				});
+			} else if (req.command.type === "policy_active") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { result: { ok: true, data: { policies: [] } } });
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+
+		const sections1: Record<string, string> = { addendum: "You are Atlas, the built-in assistant of Deckhand." };
+		const [res1] = await pi.fire("before_agent_start", {
+			prompt: "who are you?",
+			systemPrompt: "BASE",
+			systemPromptOptions: { sections: sections1 },
+		});
+		assert.equal(res1, undefined, "main session must not return replacement systemPrompt when systemPromptOptions.sections is available");
+		assert.match(sections1.deckhand_memory ?? "", /Keep Atlas identity intact/);
+		assert.equal(sections1.addendum, "You are Atlas, the built-in assistant of Deckhand.");
+
+		recallText = "Recall note: prior context.";
+		const sections2: Record<string, string> = { addendum: "You are Atlas." };
+		const [res2] = await pi.fire("before_agent_start", {
+			prompt: "remember prior context",
+			systemPrompt: "BASE",
+			systemPromptOptions: { sections: sections2 },
+		});
+		assert.ok(res2?.message, "recall custom message still returned");
+		assert.equal("systemPrompt" in (res2 ?? {}), false, "must not return systemPrompt alongside recall message");
+		assert.match(sections2.deckhand_memory ?? "", /Keep Atlas identity intact/);
+	});
+
+	// 2. Subagent child worker: also writes sections.deckhand_memory without returning replacement systemPrompt.
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: { ok: true, data: { enabled: true, context: "## USER.md\n- Use git worktrees.\n" } },
+				});
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+
+		const childSections: Record<string, string> = { addendum: "Worker scope." };
+		const [res] = await pi.fire("before_agent_start", {
+			systemPrompt: "BASE_WORKER",
+			systemPromptOptions: { sections: childSections },
+		});
+		assert.equal(res, undefined, "subagent child must not return replacement systemPrompt when sections is available");
+		assert.match(childSections.deckhand_memory ?? "", /Use git worktrees/);
+	});
+});

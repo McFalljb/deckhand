@@ -155,6 +155,46 @@ export function filterAvailableSkills(text: string, nativePluginSkills?: Readonl
 }
 
 /**
+ * Extracts custom/addendum/skill instructions from a flattened plain pi system prompt (used when
+ * older pi or a third-party `before_agent_start` handler returns `{ systemPrompt }` and collapses
+ * structured `sections` into one string). Strips only pi's built-in header (`preamble`/`tools`/
+ * `rules`/`docs`) and `project_context` so `--append-system-prompt` content (e.g. `ATLAS.md`,
+ * `APPEND_SYSTEM.md`, Deckhand guide) before `<available_skills>` is preserved.
+ */
+function extractPlainPiSystemPrompt(joined: string, nativePluginSkills?: ReadonlySet<string>): string {
+	if (joined.length <= 40 || /^You are pi\.?$/i.test(joined)) return "";
+	let body = joined;
+	if (/^You are (?:a |an expert )?coding assistant\b/i.test(joined)) {
+		const headerEndMatchers = [
+			/(?:^|\n)Pi documentation\b[\s\S]*?following related cross-references\./,
+			/<\/rules>/,
+			/(?:^|\n)- Show file paths clearly when working with files\b/,
+		];
+		let cut = -1;
+		for (const re of headerEndMatchers) {
+			const m = re.exec(joined);
+			if (m) {
+				cut = m.index + m[0].length;
+				break;
+			}
+		}
+		if (cut >= 0) {
+			body = joined.slice(cut).trim();
+		} else {
+			const skillsIdx = joined.indexOf("<available_skills>");
+			if (skillsIdx < 0) return "";
+			body = joined.slice(skillsIdx).trim();
+		}
+		// Strip pi's project_context block (agy loads AGENTS.md / global rules natively).
+		body = body.replace(
+			/(?:^|\n{2,})Project-specific instructions and guidelines:\s*(?:<project_instructions\b[^>]*>[\s\S]*?<\/project_instructions>\s*)+/g,
+			"\n\n",
+		);
+	}
+	return filterAvailableSkills(body, nativePluginSkills).replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
  * Extracts only pi's non-built-in system prompt sections (skills, addendum, custom extension
  * sections), excluding the bridged tool-name list. Used both by `extractPiSystemPrompt` and to
  * detect mid-session instruction changes (e.g. `/autoresearch`) without triggering spurious
@@ -191,14 +231,8 @@ export function extractPiSystemPromptSections(context: any, nativePluginSkills?:
 			if (trimmed) out.push(trimmed);
 		}
 	} else if (plainParts.length) {
-		// Plain system prompt (older pi or custom caller): forward skills / custom instructions if present,
-		// skipping trivial test/default stubs like "You are pi."
-		const joined = plainParts.join("\n\n");
-		const skillsIdx = joined.indexOf("<available_skills>");
-		if (skillsIdx >= 0) {
-			const filtered = filterAvailableSkills(joined.slice(skillsIdx).trim(), nativePluginSkills);
-			if (filtered) out.push(filtered);
-		} else if (joined.length > 40 && !/^You are pi\.?$/i.test(joined) && !/^You are an expert coding assistant/i.test(joined)) out.push(joined);
+		const extracted = extractPlainPiSystemPrompt(plainParts.join("\n\n"), nativePluginSkills);
+		if (extracted) out.push(extracted);
 	}
 	const text = out.join("\n\n").trim();
 	return text || undefined;

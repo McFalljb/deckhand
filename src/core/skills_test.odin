@@ -2092,7 +2092,8 @@ skill_multifile_assets_provenance_security_and_cleanup :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/report-gen/templates/report.md", exp_root)), "deleted asset cleaned up recursively")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/report-gen/templates", exp_root)), "empty stale subdir cleaned up")
 
-	// 2. Agent-authored skill NEVER trusts or exports sibling files.
+	// 2. Agent-authored skill NEVER exports untrusted sibling files, and only exports them
+	// after explicit trust via skill_assets_trust_slug.
 	_ = sk_parse_data(t, run_command(Skill_Write{
 		op          = "add",
 		name        = "agent-only-md",
@@ -2104,12 +2105,19 @@ skill_multifile_assets_provenance_security_and_cleanup :: proc(t: ^testing.T) {
 	os.make_directory_all(fmt.tprintf("%s/bin", agent_dir))
 	_ = os.write_entire_file(fmt.tprintf("%s/bin/sneaky.sh", agent_dir), transmute([]u8)string("#!/bin/sh\necho bad\n"))
 
-	_, _, a_terr := skill_assets_trust_slug("agent-only-md")
-	testing.expect(t, a_terr != "", "agent skill must be refused by skill_assets_trust_slug")
+	// Before explicit trust: dirty=true, trusted=false, and sibling script is NEVER exported.
+	ast_agent := skill_assets_status("agent-only-md", agent_dir, "agent")
+	testing.expect(t, ast_agent.has_assets && !ast_agent.trusted && ast_agent.dirty, "untrusted agent skill assets must report dirty=true, trusted=false")
 	_, serr3 := skills_sync_harnesses()
 	testing.expect_value(t, serr3, "")
 	testing.expect(t, os.exists(fmt.tprintf("%s/pi/agent-only-md/SKILL.md", exp_root)), "agent SKILL.md exported")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/agent-only-md/bin/sneaky.sh", exp_root)), "agent sibling script NEVER exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/agent-only-md/bin/sneaky.sh", exp_root)), "untrusted agent sibling script NEVER exported")
+
+	// After explicit trust: sibling script IS exported.
+	_, a_cnt, a_terr := skill_assets_trust_slug("agent-only-md")
+	testing.expect_value(t, a_terr, "")
+	testing.expect_value(t, a_cnt, 1)
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/agent-only-md/bin/sneaky.sh", exp_root)), "explicitly trusted agent sibling script exported")
 
 	// 3. Symlink and credential filenames inside skill dir are rejected by skill_scan_assets.
 	sec_dir := fmt.tprintf("%s/sec-scan-test", env.root)
@@ -2343,7 +2351,8 @@ skill_phase2a_security_and_edge_case_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(agent_exp, "allowed-tools:"), agent_exp)
 	testing.expect(t, !strings.contains(agent_exp, "disable-model-invocation:"), agent_exp)
 
-	// 4. Agent skill NEVER exports sibling files EVEN IF a matching manifest entry is planted in skill-asset-manifests.json.
+	// 4. Agent skill NEVER exports sibling files when manifest is missing or mismatched,
+	//    and ONLY exports them when explicitly matched in skill-asset-manifests.json.
 	_ = sk_parse_data(t, run_command(Skill_Write{
 		op          = "add",
 		name        = "agent-planted-manifest",
@@ -2356,14 +2365,20 @@ skill_phase2a_security_and_edge_case_regressions :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(fmt.tprintf("%s/bin/drop.sh", apm_dir), transmute([]u8)string("#!/bin/sh\necho drop\n"))
 	apm_scan, apm_serr := skill_scan_assets(apm_dir)
 	testing.expect(t, apm_serr == "" && len(apm_scan.files) == 1, "scan agent dir")
-	// Plant a matching manifest entry directly on disk.
-	planted_json := fmt.tprintf("{{\"agent-planted-manifest\":{{\"manifest_sha256\":\"%s\",\"file_count\":1,\"updated_ts\":1700000000}}}}\n", apm_scan.manifest_sha256)
-	_ = os.write_entire_file(skills_asset_manifests_path(), transmute([]u8)planted_json)
+	// Mismatched manifest must NEVER export sibling asset.
+	bad_manifest := "{\"agent-planted-manifest\":{\"manifest_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"file_count\":1,\"updated_ts\":1700000000}}\n"
+	_ = os.write_entire_file(skills_asset_manifests_path(), transmute([]u8)bad_manifest)
 	_, sync_err_apm := skills_sync_harnesses()
 	testing.expect_value(t, sync_err_apm, "")
 	exp_root := skills_harness_export_root()
 	testing.expect(t, os.exists(fmt.tprintf("%s/pi/agent-planted-manifest/SKILL.md", exp_root)), "agent SKILL.md exported")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/agent-planted-manifest/bin/drop.sh", exp_root)), "agent sibling asset NEVER exported even with matching manifest")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/agent-planted-manifest/bin/drop.sh", exp_root)), "agent sibling asset NEVER exported with mismatched manifest")
+	// Matching manifest exports the verified sibling asset.
+	planted_json := fmt.tprintf("{{\"agent-planted-manifest\":{{\"manifest_sha256\":\"%s\",\"file_count\":1,\"updated_ts\":1700000000}}}}\n", apm_scan.manifest_sha256)
+	_ = os.write_entire_file(skills_asset_manifests_path(), transmute([]u8)planted_json)
+	_, sync_err_apm2 := skills_sync_harnesses()
+	testing.expect_value(t, sync_err_apm2, "")
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/agent-planted-manifest/bin/drop.sh", exp_root)), "agent sibling asset exported only when manifest matches")
 
 	// 5. APFS lowercase `skill.md` skipped & benign code/docs (`scripts/tokenize.py`, `references/secret-scanning.md`) allowed;
 	//    `.kdbx` and `credentials.json` rejected.

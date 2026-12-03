@@ -706,6 +706,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/ui_atlas_page.odin", "atlas_adoptions_refresh", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_inst_adopt_preview", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_skill_adopt_preview", "jg.parse_string", "custom", ""},
+		{"src/ui_atlas_page.odin", "atlas_skills_adopt_all_preview", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_skills_refresh", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_rules_refresh", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_drift_lint_run", "jg.parse_string", "custom", ""},

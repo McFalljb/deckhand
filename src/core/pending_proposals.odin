@@ -97,6 +97,9 @@ Pending_Proposal :: struct {
 	check_would_fire:     int,
 	check_enough_data:    bool,
 	check_summary:        string,
+	// kind == "customization" (safety-dial-gated agent customization request)
+	custom_cmd_type:      string,
+	custom_cmd_json:      string,
 	// pattern synthesis origin metadata (Atlas v2.2 Feature 3)
 	is_pattern:           bool,
 	cluster_sig:          string,
@@ -186,6 +189,8 @@ pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pen
 	out.policy_kind = strings.clone(p.policy_kind, a)
 	out.policy_rule = strings.clone(p.policy_rule, a)
 	out.check_summary = strings.clone(p.check_summary, a)
+	out.custom_cmd_type = strings.clone(p.custom_cmd_type, a)
+	out.custom_cmd_json = strings.clone(p.custom_cmd_json, a)
 	out.cluster_sig = strings.clone(p.cluster_sig, a)
 	return out
 }
@@ -500,6 +505,8 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			check_would_fire     = int_of(o, "check_would_fire"),
 			check_enough_data    = bool_of(o, "check_enough_data"),
 			check_summary        = str_of(o, "check_summary", allocator),
+			custom_cmd_type      = str_of(o, "custom_cmd_type", allocator),
+			custom_cmd_json      = str_of(o, "custom_cmd_json", allocator),
 			is_pattern           = bool_of(o, "is_pattern"),
 			cluster_sig          = str_of(o, "cluster_sig", allocator),
 			created_ts           = cts,
@@ -578,6 +585,10 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 			fmt.sbprintf(&b, `,"policy_shadow_days":%d`, p.policy_shadow_days)
 		}
 		strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
+		if p.custom_cmd_type != "" {
+			strings.write_string(&b, `,"custom_cmd_type":`); json_quote(&b, p.custom_cmd_type)
+			strings.write_string(&b, `,"custom_cmd_json":`); json_quote(&b, p.custom_cmd_json)
+		}
 		fmt.sbprintf(&b, `,"is_pattern":%v`, p.is_pattern)
 		strings.write_string(&b, `,"cluster_sig":`); json_quote(&b, p.cluster_sig)
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
@@ -630,7 +641,7 @@ pending_proposals_stage_one_locked :: proc(
 	p: Pending_Proposal,
 	allocator := context.temp_allocator,
 ) -> (staged_id: string, already_pending: bool, dirty: bool, err: string) {
-	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" {
+	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" && p.kind != "customization" {
 		return "", false, false, "invalid proposal kind"
 	}
 	if p.signature == "" {
@@ -713,7 +724,7 @@ pending_proposals_stage_one_locked :: proc(
 // Stages a review proposal into pending-proposals.json (deduping by signature + kind + scope_key).
 // Updates the in-memory cached count and syncs state.atlas_pending.
 pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_allocator) -> (staged_id: string, already_pending: bool, err: string) {
-	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" {
+	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" && p.kind != "customization" {
 		return "", false, "invalid proposal kind"
 	}
 	if p.signature == "" {
@@ -1089,6 +1100,13 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 				out.preview = fmt.tprintf("+ %s", lbl)
 			}
 		}
+
+	case "customization":
+		out.target_file = p.custom_cmd_type != "" ? p.custom_cmd_type : "customization"
+		out.delivery = "If you turn this on: applies this agent-requested customization change on your Mac."
+		lbl := strings.trim_space(p.summary)
+		if lbl == "" do lbl = out.target_file
+		out.preview = fmt.tprintf("+ %s", lbl)
 	}
 	return
 }
@@ -1211,6 +1229,8 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 				fmt.sbprintf(&b, `,"policy_shadow_days":%d`, p.policy_shadow_days)
 			}
 			strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
+		} else if p.kind == "customization" {
+			strings.write_string(&b, `,"custom_cmd_type":`); json_quote(&b, p.custom_cmd_type)
 		}
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
 	}
@@ -1409,6 +1429,43 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			apply_res = fail(perr)
 		} else {
 			apply_res = {ok = true, data = fmt.tprintf("enabled policy %s (%s, threshold=%d)", saved.id, saved.kind, saved.threshold)}
+		}
+	} else if p.kind == "customization" {
+		// Strictly allowlist only the 7 customization mutation commands.
+		switch p.custom_cmd_type {
+		case "instructions_set", "instructions_adopt", "skill_set_scope",
+		     "skill_trust_assets", "skill_adopt", "skills_adopt_all", "skills_trust_all":
+		case:
+			return fail("unsupported customization command in proposal"), false
+		}
+		if strings.trim_space(p.custom_cmd_json) == "" {
+			return fail("customization proposal is missing command payload"), false
+		}
+		parsed_cmd, perr := parse_command(p.custom_cmd_json, context.temp_allocator)
+		if perr != "" {
+			return fail(fmt.tprintf("invalid customization proposal payload: %s", perr)), false
+		}
+		if command_type(parsed_cmd) != p.custom_cmd_type {
+			return fail("customization proposal command type mismatch"), false
+		}
+		internal_caller := Caller{kind = .Internal}
+		#partial switch cc in parsed_cmd {
+		case Instructions_Set:
+			apply_res, _ = instructions_set_apply(cc, internal_caller)
+		case Instructions_Adopt:
+			apply_res, _ = instructions_adopt_apply(cc, internal_caller)
+		case Skill_Set_Scope:
+			apply_res, _ = skill_set_scope_apply(cc, internal_caller)
+		case Skill_Trust_Assets:
+			apply_res, _ = skill_trust_assets_apply(cc, internal_caller)
+		case Skill_Adopt:
+			apply_res, _ = skill_adopt_apply(cc, internal_caller)
+		case Skills_Adopt_All:
+			apply_res, _ = skills_adopt_all_apply(cc, internal_caller)
+		case Skills_Trust_All:
+			apply_res, _ = skills_trust_all_apply(cc, internal_caller)
+		case:
+			return fail("unsupported customization command in proposal"), false
 		}
 	} else {
 		return fail("unsupported proposal kind"), false

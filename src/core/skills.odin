@@ -1384,15 +1384,15 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	if serr != "" do return 0, serr
 
 	// Split active, valid-scope, non-model-scoped skills into global vs project-scoped,
-	// and track live non-archived user skills vs explicitly archived/non-user skills for
+	// and track live non-archived user/agent skills vs explicitly archived skills for
 	// orphan manifest pruning (never prune a manifest merely because SKILL.md failed to parse mid-edit).
 	global_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
 	project_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
-	live_user_slugs := make(map[string]bool, len(records), context.temp_allocator)
+	live_trustable_slugs := make(map[string]bool, len(records), context.temp_allocator)
 	prune_parsed_slugs := make(map[string]bool, len(records), context.temp_allocator)
 	for rec in records {
-		if rec.meta.created_by == "user" && rec.effective_status != "archived" && rec.meta.status != "archived" {
-			live_user_slugs[rec.meta.name] = true
+		if (rec.meta.created_by == "user" || rec.meta.created_by == "agent") && rec.effective_status != "archived" && rec.meta.status != "archived" {
+			live_trustable_slugs[rec.meta.name] = true
 		} else {
 			prune_parsed_slugs[rec.meta.name] = true
 		}
@@ -1415,7 +1415,7 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		sdir := skills_store_dir(context.temp_allocator)
 		stale_keys := make([dynamic]string, 0, 4, context.temp_allocator)
 		for slug in manifests {
-			if live_user_slugs[slug] do continue
+			if live_trustable_slugs[slug] do continue
 			if prune_parsed_slugs[slug] {
 				append(&stale_keys, slug)
 				continue
@@ -1656,7 +1656,7 @@ skill_lint_apply :: proc(c: Skill_Lint, caller: Caller) -> (Result, bool) {
 }
 
 @(private = "package")
-skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string) -> (cid: u64, err: string) {
+skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string, sync_harnesses := true) -> (cid: u64, err: string) {
 	lid := fmt.tprintf("skill:%s", name)
 
 	// Phase 0: baseline snapshot for pre-existing untracked files so one-click Undo works.
@@ -1698,7 +1698,9 @@ skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_
 	// Phase 3: invalidate in-memory skills snapshot, then trigger FTS5 index refresh and cross-harness active export.
 	skills_snapshot_invalidate_locked()
 	memory_sync_trigger()
-	_, _ = skills_sync_harnesses_locked()
+	if sync_harnesses {
+		_, _ = skills_sync_harnesses_locked()
+	}
 	return cid, ""
 }
 

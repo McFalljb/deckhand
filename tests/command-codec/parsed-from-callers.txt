@@ -295,6 +295,7 @@ Holder_Recover.stop
 Holder_Replace.stop
 Install_Agy.confirm
 Instructions_Adopt.archive_source
+Instructions_Adopt.cleanup_symlinks
 Instructions_Adopt.expected_digest
 Instructions_Adopt.mode
 Instructions_Adopt.source_path
@@ -843,11 +844,17 @@ Show_File.line
 Show_File.path
 Show_File.session
 Skill_Adopt.archive_source
+Skill_Adopt.cleanup_symlinks
 Skill_Adopt.expected_digest
 Skill_Adopt.harnesses
 Skill_Adopt.name
 Skill_Adopt.projects
 Skill_Adopt.source_path
+Skills_Adopt_All.archive_source
+Skills_Adopt_All.cleanup_symlinks
+Skills_Adopt_All.exclude_slugs
+Skills_Adopt_All.expected_digest
+Skills_Adopt_All.harnesses
 Skill_Graduate.expected_version
 Skill_Graduate.name
 Skill_Graduate.pinned

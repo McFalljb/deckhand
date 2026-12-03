@@ -34,13 +34,24 @@ Skill_Trust_Assets :: struct {
 }
 
 Skill_Adopt :: struct {
-	source_path:     string `cmd:"red=path"`,
-	name:            string `cmd:"omit,red=bytes"`,
-	harnesses:       string `cmd:"omit,red=bytes"`,
-	projects:        string `cmd:"omit,red=bytes"`,
-	archive_source:  bool   `cmd:"omit"`,
-	expected_digest: string `cmd:"omit,red=bytes"`, // "" = dry-run preview; non-empty = execute
+	source_path:      string `cmd:"red=path"`,
+	name:             string `cmd:"omit,red=bytes"`,
+	harnesses:        string `cmd:"omit,red=bytes"`,
+	projects:         string `cmd:"omit,red=bytes"`,
+	archive_source:   bool   `cmd:"omit"`,
+	expected_digest:  string `cmd:"omit,red=bytes"`, // "" = dry-run preview; non-empty = execute
+	cleanup_symlinks: bool   `cmd:"omit"`,
 }
+
+Skills_Adopt_All :: struct {
+	archive_source:   bool   `cmd:"omit"`,
+	cleanup_symlinks: bool   `cmd:"omit"`,
+	expected_digest:  string `cmd:"omit,red=bytes"`, // "" = dry-run preview; non-empty = execute
+	harnesses:        string `cmd:"omit,red=bytes"`,
+	exclude_slugs:    string `cmd:"omit,red=bytes"`,
+}
+
+Skills_Trust_All :: struct {}
 
 // ---- constants & data structures ----
 
@@ -59,6 +70,8 @@ Native_Skill_Item :: struct {
 	read_only:            bool,
 	file_count:           int,
 	asset_files:          [dynamic]string,
+	linked_paths:         [dynamic]string,
+	has_writable_link:    bool,
 }
 
 // ---- read-only native skill discovery ----
@@ -188,50 +201,110 @@ native_skill_scan_dir :: proc(
 	}
 }
 
+@(private = "file")
+customization_dedup_native_skills :: proc(
+	raw: []Native_Skill_Item,
+	allocator := context.temp_allocator,
+) -> [dynamic]Native_Skill_Item {
+	out := make([dynamic]Native_Skill_Item, 0, len(raw), allocator)
+	real_to_idx := make(map[string]int, len(raw), context.temp_allocator)
+
+	add_linked :: proc(dst: ^Native_Skill_Item, path: string, read_only: bool, alloc := context.temp_allocator) {
+		if path == "" || path == dst.source_path do return
+		for lp in dst.linked_paths {
+			if lp == path do return
+		}
+		if dst.linked_paths == nil {
+			dst.linked_paths = make([dynamic]string, 0, 2, alloc)
+		}
+		append(&dst.linked_paths, strings.clone(path, alloc))
+		if !read_only do dst.has_writable_link = true
+	}
+
+	for ns in raw {
+		rp := strings.trim_right(fs_real(ns.source_path), "/")
+		if rp == "" do rp = ns.source_path
+		if idx, found := real_to_idx[rp]; found {
+			ex := &out[idx]
+			ex.also_codex = ex.also_codex || ns.also_codex
+			prefer_new := false
+			if ex.has_symlink_ancestor && !ns.has_symlink_ancestor {
+				prefer_new = true
+			} else if ex.has_symlink_ancestor == ns.has_symlink_ancestor && ex.read_only && !ns.read_only {
+				prefer_new = true
+			}
+			if prefer_new {
+				old_path := ex.source_path
+				old_ro := ex.read_only
+				ex.name = ns.name
+				ex.description = ns.description
+				ex.harness = ns.harness
+				ex.account = ns.account
+				ex.source_path = ns.source_path
+				ex.is_symlink = ns.is_symlink
+				ex.has_symlink_ancestor = ns.has_symlink_ancestor
+				ex.can_archive = ns.can_archive
+				ex.read_only = ns.read_only
+				ex.file_count = ns.file_count
+				ex.asset_files = ns.asset_files
+				add_linked(ex, old_path, old_ro, allocator)
+			} else {
+				add_linked(ex, ns.source_path, ns.read_only, allocator)
+			}
+		} else {
+			item := ns
+			item.linked_paths = make([dynamic]string, 0, 0, allocator)
+			real_to_idx[rp] = len(out)
+			append(&out, item)
+		}
+	}
+	return out
+}
+
 @(private = "package")
 customization_discover_native_skills :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
-	out := make([dynamic]Native_Skill_Item, 0, 16, allocator)
+	raw := make([dynamic]Native_Skill_Item, 0, 16, context.temp_allocator)
 	seen := make(map[string]bool, 32, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
 
 	// 1. pi: <pi_agent_dir>/skills/<slug>/SKILL.md + ~/.agents/skills/<slug>/SKILL.md (shared with codex)
 	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
 	if pdir != "" {
-		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
 	}
 	if home != "" {
-		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
 	}
 
 	// 2. claude: per-account <claude_dir>/skills/<slug>/SKILL.md
 	if customization_home_override != "" {
-		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/.claude/skills", home), "claude", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.claude/skills", home), "claude", false, "default", false, allocator)
 	} else {
 		for acc in claude_accounts(.Claude) {
 			if acc.dir == "" do continue
 			label := acc.label != "" ? acc.label : "default"
-			native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "claude", false, label, false, allocator)
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "claude", false, label, false, allocator)
 		}
 	}
 
 	// 3. codex: per-account <codex_dir>/skills/<slug>/SKILL.md (shared ~/.agents/skills already scanned above with also_codex=true)
 	if customization_home_override != "" {
-		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/.codex/skills", home), "codex", false, "default", false, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.codex/skills", home), "codex", false, "default", false, allocator)
 	} else {
 		for acc in claude_accounts(.Codex) {
 			if acc.dir == "" do continue
 			label := acc.label != "" ? acc.label : "default"
-			native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "codex", false, label, false, allocator)
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", strings.trim_right(acc.dir, "/")), "codex", false, label, false, allocator)
 		}
 	}
 
 	// 4. agy (read-only discovery ONLY): ~/.gemini/antigravity/skills/<slug>/SKILL.md
 	// NEVER reads <data_dir>/antigravity/profiles/!
 	if home != "" {
-		native_skill_scan_dir(&out, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", true, allocator)
+		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", true, allocator)
 	}
 
-	return out
+	return customization_dedup_native_skills(raw[:], allocator)
 }
 
 // ---- scope overlap helpers ----
@@ -403,6 +476,11 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 			if ai > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, af)
 		}
+		strings.write_string(&b, `],"linked_paths":[`)
+		for lp, li in ns.linked_paths {
+			if li > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, lp)
+		}
 		fmt.sbprintf(&b, `],"already_in_deckhand":%s}}`, dh_slugs[ns.name] ? "true" : "false")
 	}
 	strings.write_string(&b, `]}`)
@@ -410,8 +488,8 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 }
 
 skill_set_scope_apply :: proc(c: Skill_Set_Scope, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can modify skill scope"), false
+	if !customization_caller_may_mutate(caller) {
+		return fail("only the local user or local agent can modify skill scope"), false
 	}
 	name := strings.trim_space(c.name)
 	if !skill_name_ok(name) {
@@ -436,6 +514,13 @@ skill_set_scope_apply :: proc(c: Skill_Set_Scope, caller: Caller) -> (Result, bo
 		perr: string
 		new_projects, perr = skill_parse_projects_csv(p_val, context.temp_allocator)
 		if perr != "" do return fail(perr), false
+	}
+
+	if !memory_is_local_user(caller) {
+		qsum := fmt.tprintf("Update scope for skill %s", name)
+		if qres, handled := customization_gate_or_queue(caller, c, qsum, ""); handled {
+			return qres, false
+		}
 	}
 
 	raw_dir := skills_store_dir(context.temp_allocator)
@@ -510,12 +595,18 @@ skill_set_scope_apply :: proc(c: Skill_Set_Scope, caller: Caller) -> (Result, bo
 }
 
 skill_trust_assets_apply :: proc(c: Skill_Trust_Assets, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can trust skill assets"), false
+	if !customization_caller_may_mutate(caller) {
+		return fail("only the local user or local agent can trust skill assets"), false
 	}
 	name := strings.trim_space(c.name)
 	if !skill_name_ok(name) {
 		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
+	}
+	if !memory_is_local_user(caller) {
+		qsum := fmt.tprintf("Trust sibling assets for skill %s", name)
+		if qres, handled := customization_gate_or_queue(caller, c, qsum, ""); handled {
+			return qres, false
+		}
 	}
 	msha, fcount, err := skill_assets_trust_slug(name, context.temp_allocator)
 	if err != "" do return fail(err), false
@@ -559,8 +650,8 @@ skill_adopt_combined_digest :: proc(skill_md_text, assets_manifest_sha: string, 
 }
 
 skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can adopt native skills"), false
+	if !customization_caller_may_mutate(caller) {
+		return fail("only the local user or local agent can adopt native skills"), false
 	}
 
 	raw_src := strings.trim_space(c.source_path)
@@ -721,22 +812,123 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 		}
 	}
 
+	if !memory_is_local_user(caller) {
+		qsum := fmt.tprintf("Adopt native skill %s (%s)%s", slug, harness_lbl, c.archive_source ? " (archive native copy)" : "")
+		if qres, handled := customization_gate_or_queue(caller, c, qsum, ""); handled {
+			return qres, false
+		}
+	}
+
+	// Collect alias symlinks BEFORE moving src_dir so realpath resolution succeeds.
+	planned_symlinks: [dynamic]Adoption_Removed_Symlink
+	kept_symlinks: [dynamic]string
+	if c.archive_source && c.cleanup_symlinks && real_s != "" {
+		cand_links := make([dynamic]string, 0, 4, context.temp_allocator)
+		for ns in natives {
+			ns_real := strings.trim_right(fs_real(ns.source_path), "/")
+			if ns.source_path == src_dir || (ns_real != "" && ns_real == real_s) {
+				for lp in ns.linked_paths {
+					append(&cand_links, lp)
+				}
+			}
+		}
+		planned_symlinks, kept_symlinks = customization_prepare_alias_symlinks(real_s, cand_links[:], context.temp_allocator)
+	}
+
+	out, exec_err := skill_adopt_commit_one(
+		sdir_raw,
+		src_dir,
+		slug,
+		desc,
+		body,
+		parsed_meta.extra_frontmatter,
+		parsed_harnesses,
+		parsed_projects,
+		harness_lbl,
+		account_lbl,
+		asset_scan,
+		c.archive_source,
+		c.cleanup_symlinks,
+		planned_symlinks[:],
+		sync_harnesses = true,
+	)
+	if exec_err != "" do return fail(exec_err), false
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"dry_run":false,"adopt_id":`); json_quote(&b, out.adopt_id)
+	strings.write_string(&b, `,"slug":`); json_quote(&b, slug)
+	strings.write_string(&b, `,"source_path":`); json_quote(&b, src_dir)
+	strings.write_string(&b, `,"dest_path":`); json_quote(&b, out.dest_dir)
+	strings.write_string(&b, `,"digest":`); json_quote(&b, digest)
+	fmt.sbprintf(&b, `,"file_count":%d,"assets_trusted":%s,"archived":%s,"change_id":%d`,
+		len(asset_scan.files),
+		out.assets_trusted ? "true" : "false",
+		out.archived ? "true" : "false",
+		out.change_id)
+	if len(out.removed_symlinks) > 0 {
+		strings.write_string(&b, `,"removed_symlinks":[`)
+		for rs, i in out.removed_symlinks {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, rs.link_path)
+		}
+		strings.write_byte(&b, ']')
+	}
+	if len(kept_symlinks) > 0 {
+		strings.write_string(&b, `,"kept_symlinks":[`)
+		for kp, i in kept_symlinks {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, kp)
+		}
+		strings.write_byte(&b, ']')
+	}
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+@(private = "file")
+Skill_Adopt_Commit_Result :: struct {
+	adopt_id:         string,
+	dest_dir:         string,
+	archived:         bool,
+	assets_trusted:   bool,
+	change_id:        u64,
+	removed_symlinks: [dynamic]Adoption_Removed_Symlink,
+}
+
+@(private = "file")
+skill_adopt_commit_one :: proc(
+	sdir_raw: string,
+	src_dir: string,
+	slug: string,
+	desc: string,
+	body: string,
+	extra_frontmatter: [dynamic]string,
+	parsed_harnesses: []string,
+	parsed_projects: []string,
+	harness_lbl: string,
+	account_lbl: string,
+	asset_scan: Skill_Asset_Scan,
+	archive_source: bool,
+	cleanup_symlinks: bool,
+	planned_symlinks: []Adoption_Removed_Symlink,
+	sync_harnesses: bool,
+) -> (res: Skill_Adopt_Commit_Result, err: string) {
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
 
 	real_sdir, derr := memory_ensure_dir_nofollow(sdir_raw)
-	if derr != "" do return fail(derr), false
+	if derr != "" do return res, derr
 
 	dest_skill_dir := fmt.tprintf("%s/%s", real_sdir, slug)
-	if memory_is_symlink_path(dest_skill_dir) do return fail("target skill directory is a symlink"), false
+	if memory_is_symlink_path(dest_skill_dir) do return res, "target skill directory is a symlink"
 	if os.exists(dest_skill_dir) {
-		return fail(fmt.tprintf("skill %q already exists in Deckhand; pass a different name or archive the existing skill first", slug)), false
+		return res, fmt.tprintf("skill %q already exists in Deckhand; pass a different name or archive the existing skill first", slug)
 	}
 	real_dest_dir, dderr := memory_ensure_dir_nofollow(dest_skill_dir)
-	if dderr != "" do return fail(dderr), false
+	if dderr != "" do return res, dderr
 
 	dest_md := fmt.tprintf("%s/SKILL.md", real_dest_dir)
-	if memory_is_symlink_path(dest_md) do return fail("target SKILL.md is a symlink"), false
+	if memory_is_symlink_path(dest_md) do return res, "target SKILL.md is a symlink"
 
 	adopted_meta := Skill_Meta{
 		name                    = slug,
@@ -750,12 +942,12 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 			harnesses = parsed_harnesses,
 			projects  = parsed_projects,
 		},
-		extra_frontmatter       = parsed_meta.extra_frontmatter,
+		extra_frontmatter       = extra_frontmatter,
 	}
 	next_md := skill_format_markdown(adopted_meta, body, context.temp_allocator)
 	if serr := memory_scan_write_text_opts(next_md, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
 		_ = adoption_remove_recursive_nofollow(real_dest_dir)
-		return fail(serr), false
+		return res, serr
 	}
 
 	// Copy all safe sibling assets first (O_NOFOLLOW, st_nlink == 1, verified SHA-256, 0700 exec / 0600 data).
@@ -764,13 +956,13 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 		if rel_dir != "" && rel_dir != "." {
 			if mok, merr := skill_mkdir_rel_nofollow(real_dest_dir, rel_dir); !mok {
 				_ = adoption_remove_recursive_nofollow(real_dest_dir)
-				return fail(merr), false
+				return res, merr
 			}
 		}
 		dst_asset := fmt.tprintf("%s/%s", real_dest_dir, asset.rel_path)
 		if cok, cerr := skill_copy_verified_asset_nofollow(asset.abs_path, dst_asset, asset.sha256, asset.executable); !cok {
 			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return fail(cerr), false
+			return res, cerr
 		}
 	}
 
@@ -779,16 +971,17 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 	archived := false
 	backup_entry_dir := ""
 	backup_dst := ""
-	if c.archive_source {
+	removed_symlinks: [dynamic]Adoption_Removed_Symlink
+	if archive_source {
 		backups_root := adoption_backups_root(context.temp_allocator)
 		if backups_root == "" {
 			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return fail("data directory is not available for adoption backup"), false
+			return res, "data directory is not available for adoption backup"
 		}
 		real_broot, berr := memory_ensure_dir_nofollow(backups_root)
 		if berr != "" {
 			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return fail(berr), false
+			return res, berr
 		}
 
 		adopt_id = rule_gen_id("adopt", context.temp_allocator)
@@ -796,27 +989,31 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 		payload_dir := fmt.tprintf("%s/payload", backup_entry_dir)
 		if _, perr2 := memory_ensure_dir_nofollow(payload_dir); perr2 != "" {
 			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return fail(perr2), false
+			return res, perr2
 		}
 		backup_dst = fmt.tprintf("%s/%s", payload_dir, slug)
 		if merr := adoption_move_path(src_dir, backup_dst); merr != "" {
 			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
 			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return fail(merr), false
+			return res, merr
+		}
+		if cleanup_symlinks && len(planned_symlinks) > 0 {
+			removed_symlinks = customization_unlink_alias_symlinks(planned_symlinks, context.temp_allocator)
 		}
 		now := time.now()._nsec / 1_000_000_000
 		manifest := Adoption_Manifest{
-			id          = adopt_id,
-			kind        = "skill",
-			harness     = harness_lbl,
-			account     = account_lbl,
-			source_path = src_dir,
-			dest_path   = real_dest_dir,
-			archived    = true,
-			backup_rel  = fmt.tprintf("payload/%s", slug),
-			ts          = now,
-			restored    = false,
-			restored_ts = 0,
+			id               = adopt_id,
+			kind             = "skill",
+			harness          = harness_lbl,
+			account          = account_lbl,
+			source_path      = src_dir,
+			dest_path        = real_dest_dir,
+			archived         = true,
+			backup_rel       = fmt.tprintf("payload/%s", slug),
+			ts               = now,
+			restored         = false,
+			restored_ts      = 0,
+			removed_symlinks = removed_symlinks[:],
 		}
 		mb := strings.builder_make(context.temp_allocator)
 		adoption_write_manifest_json(&mb, manifest)
@@ -824,9 +1021,10 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
 		if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
 			_ = adoption_move_path(backup_dst, src_dir)
+			_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
 			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
 			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return fail(merr2), false
+			return res, merr2
 		}
 		archived = true
 	}
@@ -842,18 +1040,20 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 		"user_direct",
 		fmt.tprintf("adopted skill from %s", src_dir),
 		summary,
+		sync_harnesses = sync_harnesses,
 	)
 	if cerr != "" {
 		if archived {
 			_ = adoption_move_path(backup_dst, src_dir)
+			_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
 			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
 		}
 		_ = adoption_remove_recursive_nofollow(real_dest_dir)
-		return fail(cerr), false
+		return res, cerr
 	}
 
 	// Save the asset trust manifest ONLY AFTER archive + commit succeed (never leaving an orphan
-	// manifest on failure), then re-sync harness-skills so trusted sibling assets export immediately.
+	// manifest on failure), then re-sync harness-skills if requested.
 	assets_trusted := false
 	if len(asset_scan.files) > 0 {
 		manifests := skills_asset_manifests_load_locked(context.temp_allocator)
@@ -863,22 +1063,447 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 			updated_ts      = time.time_to_unix(time.now()),
 		}
 		if sok, swerr := skills_asset_manifests_save_locked(manifests); !sok {
-			return fail(swerr), false
+			return res, swerr
 		}
-		_, _ = skills_sync_harnesses_locked()
+		if sync_harnesses {
+			_, _ = skills_sync_harnesses_locked()
+		}
 		assets_trusted = true
 	}
 
+	return Skill_Adopt_Commit_Result{
+		adopt_id         = adopt_id,
+		dest_dir         = real_dest_dir,
+		archived         = archived,
+		assets_trusted   = assets_trusted,
+		change_id        = cid,
+		removed_symlinks = removed_symlinks,
+	}, ""
+}
+
+// ---- bulk adoption & bulk asset trust ----
+
+@(private = "file")
+Bulk_Adopt_Plan_Item :: struct {
+	ns:                Native_Skill_Item,
+	slug:              string,
+	desc:              string,
+	body:              string,
+	extra_frontmatter: [dynamic]string,
+	real_s:            string,
+	asset_scan:        Skill_Asset_Scan,
+	digest:            string,
+	can_archive:       bool,
+}
+
+@(private = "file")
+Bulk_Adopt_Skip :: struct {
+	name:        string,
+	source_path: string,
+	harness:     string,
+	reason:      string,
+}
+
+skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, bool) {
+	if !customization_caller_may_mutate(caller) {
+		return fail("only the local user or local agent can bulk adopt native skills"), false
+	}
+
+	parsed_harnesses, herr := skill_parse_harnesses_csv(c.harnesses, context.temp_allocator)
+	if herr != "" do return fail(herr), false
+
+	excluded := make(map[string]bool, 8, context.temp_allocator)
+	if ex_raw := strings.trim_space(c.exclude_slugs); ex_raw != "" {
+		for tok in strings.split(ex_raw, ",", context.temp_allocator) {
+			t := strings.to_lower(strings.trim_space(tok), context.temp_allocator)
+			if t != "" do excluded[t] = true
+		}
+	}
+
+	records, rerr := skills_list_records(context.temp_allocator)
+	if rerr != "" do return fail(rerr), false
+	dh_slugs := make(map[string]bool, len(records), context.temp_allocator)
+	for rec in records {
+		if rec.effective_status != "archived" && rec.meta.status != "archived" {
+			dh_slugs[rec.meta.name] = true
+		}
+	}
+
+	sdir_raw := skills_store_dir(context.temp_allocator)
+	if sdir_raw == "" do return fail("skills directory is not configured"), false
+	if memory_is_symlink_path(sdir_raw) do return fail("skills directory is a symlink"), false
+
+	natives := customization_discover_native_skills(context.temp_allocator)
+
+	selected := make([dynamic]Bulk_Adopt_Plan_Item, 0, len(natives), context.temp_allocator)
+	selected_by_slug := make(map[string]int, len(natives), context.temp_allocator)
+	skipped := make([dynamic]Bulk_Adopt_Skip, 0, 8, context.temp_allocator)
+
+	for ns in natives {
+		slug := strings.to_lower(strings.trim_space(ns.name), context.temp_allocator)
+		if !skill_name_ok(slug) {
+			append(&skipped, Bulk_Adopt_Skip{name = ns.name, source_path = ns.source_path, harness = ns.harness, reason = "invalid_slug"})
+			continue
+		}
+		if dh_slugs[slug] || os.exists(fmt.tprintf("%s/%s", sdir_raw, slug)) {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = "already_in_deckhand"})
+			continue
+		}
+		if excluded[slug] {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = "excluded"})
+			continue
+		}
+		if customization_is_agy_profile_path(ns.source_path) || customization_is_deckhand_owned_path(ns.source_path) {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = "refused_path"})
+			continue
+		}
+
+		skill_md_path := fmt.tprintf("%s/SKILL.md", ns.source_path)
+		any_sym := ns.is_symlink || ns.has_symlink_ancestor
+		src_text, src_exists, src_is_reg, rderr := customization_read_native_bounded(
+			skill_md_path,
+			CUSTOMIZATION_INSTRUCTION_MAX_BYTES,
+			nofollow = !any_sym,
+			allocator = context.temp_allocator,
+		)
+		if rderr != "" || !src_exists || !src_is_reg {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = rderr != "" ? rderr : "unreadable"})
+			continue
+		}
+		if serr := customization_scan_user_text(src_text); serr != "" {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = serr})
+			continue
+		}
+		parsed_meta, parsed_body, fm_ok, _ := skill_parse_frontmatter(src_text, context.temp_allocator)
+		desc := fm_ok ? strings.trim_space(parsed_meta.description) : ""
+		if desc == "" do desc = native_skill_first_desc_line(fm_ok ? parsed_body : src_text, context.temp_allocator)
+		if desc == "" do desc = slug
+		body := fm_ok ? parsed_body : src_text
+		if serr := memory_scan_write_text_opts(desc, SKILL_DESC_MAX, allow_tabs = false); serr != "" {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = serr})
+			continue
+		}
+		if serr := memory_scan_write_text_opts(body, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = serr})
+			continue
+		}
+
+		real_s := strings.trim_right(fs_real(ns.source_path), "/")
+		if real_s == "" || customization_is_agy_profile_path(real_s) || settings_credential_name(real_s) || settings_credential(real_s) || customization_is_deckhand_owned_path(real_s) {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = "refused_realpath"})
+			continue
+		}
+		asset_scan, aserr := skill_scan_assets(real_s, context.temp_allocator)
+		if aserr != "" {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = aserr})
+			continue
+		}
+		item_digest := skill_adopt_combined_digest(src_text, asset_scan.manifest_sha256, context.temp_allocator)
+
+		if prev_idx, dup := selected_by_slug[slug]; dup {
+			reason := selected[prev_idx].digest == item_digest ? "duplicate_identical" : "duplicate_slug"
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = reason})
+			continue
+		}
+
+		low_src := strings.to_lower(ns.source_path, context.temp_allocator)
+		is_agy_src := ns.harness == "agy" || strings.contains(low_src, "/.gemini/")
+		can_arch := !any_sym && !is_agy_src
+
+		selected_by_slug[slug] = len(selected)
+		append(&selected, Bulk_Adopt_Plan_Item{
+			ns                = ns,
+			slug              = slug,
+			desc              = desc,
+			body              = body,
+			extra_frontmatter = parsed_meta.extra_frontmatter,
+			real_s            = real_s,
+			asset_scan        = asset_scan,
+			digest            = item_digest,
+			can_archive       = can_arch,
+		})
+	}
+
+	slice.sort_by(selected[:], proc(a, b: Bulk_Adopt_Plan_Item) -> bool {
+		if a.slug != b.slug do return a.slug < b.slug
+		return a.ns.source_path < b.ns.source_path
+	})
+
+	bctx: sha2.Context_256
+	sha2.init_256(&bctx)
+	for it in selected {
+		line := fmt.tprintf("%s\x00%s\x00%s\n", it.slug, it.ns.source_path, it.digest)
+		sha2.update(&bctx, transmute([]u8)line)
+	}
+	bdigest: [sha2.DIGEST_SIZE_256]u8
+	sha2.final(&bctx, bdigest[:])
+	batch_digest := string(hex.encode(bdigest[:], context.temp_allocator))
+
+	// Dry-run preview when expected_digest == "".
+	if strings.trim_space(c.expected_digest) == "" {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"dry_run":true,"digest":`); json_quote(&b, batch_digest)
+		fmt.sbprintf(&b, `,"count":%d,"items":[`, len(selected))
+		for it, i in selected {
+			if i > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"slug":`); json_quote(&b, it.slug)
+			strings.write_string(&b, `,"source_path":`); json_quote(&b, it.ns.source_path)
+			strings.write_string(&b, `,"harness":`); json_quote(&b, it.ns.harness)
+			strings.write_string(&b, `,"account":`); json_quote(&b, it.ns.account)
+			strings.write_string(&b, `,"digest":`); json_quote(&b, it.digest)
+			fmt.sbprintf(&b, `,"file_count":%d,"can_archive":%s,"linked_paths":[`,
+				len(it.asset_scan.files), it.can_archive ? "true" : "false")
+			for lp, li in it.ns.linked_paths {
+				if li > 0 do strings.write_byte(&b, ',')
+				json_quote(&b, lp)
+			}
+			strings.write_string(&b, `]}`)
+		}
+		strings.write_string(&b, `],"skipped":[`)
+		for sk, i in skipped {
+			if i > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"name":`); json_quote(&b, sk.name)
+			strings.write_string(&b, `,"source_path":`); json_quote(&b, sk.source_path)
+			strings.write_string(&b, `,"harness":`); json_quote(&b, sk.harness)
+			strings.write_string(&b, `,"reason":`); json_quote(&b, sk.reason)
+			strings.write_byte(&b, '}')
+		}
+		strings.write_string(&b, `]}`)
+		return {ok = true, data = strings.to_string(b)}, false
+	}
+
+	// Execute bulk adoption.
+	if strings.trim_space(c.expected_digest) != batch_digest {
+		return fail("native skills changed since preview (expected_digest mismatch)"), false
+	}
+
+	if !memory_is_local_user(caller) {
+		qsum := fmt.tprintf("Bulk adopt %d native skill(s)%s", len(selected), c.archive_source ? " (archive native copies)" : "")
+		if qres, handled := customization_gate_or_queue(caller, c, qsum, ""); handled {
+			return qres, false
+		}
+	}
+
+	Adopted_Entry :: struct {
+		slug:             string,
+		adopt_id:         string,
+		source_path:      string,
+		dest_path:        string,
+		archived:         bool,
+		assets_trusted:   bool,
+		file_count:       int,
+		removed_symlinks: []Adoption_Removed_Symlink,
+		kept_symlinks:    []string,
+	}
+	Failed_Entry :: struct {
+		slug:        string,
+		source_path: string,
+		error:       string,
+	}
+
+	adopted := make([dynamic]Adopted_Entry, 0, len(selected), context.temp_allocator)
+	failed := make([dynamic]Failed_Entry, 0, 4, context.temp_allocator)
+
+	for it in selected {
+		// Copy-only automatically for agy or symlinked items so they never fail the batch.
+		item_archive := c.archive_source && it.can_archive
+		planned_syms: [dynamic]Adoption_Removed_Symlink
+		kept_syms: [dynamic]string
+		if item_archive && c.cleanup_symlinks && len(it.ns.linked_paths) > 0 {
+			planned_syms, kept_syms = customization_prepare_alias_symlinks(it.real_s, it.ns.linked_paths[:], context.temp_allocator)
+		}
+		out, cerr := skill_adopt_commit_one(
+			sdir_raw,
+			it.ns.source_path,
+			it.slug,
+			it.desc,
+			it.body,
+			it.extra_frontmatter,
+			parsed_harnesses,
+			nil,
+			it.ns.harness,
+			it.ns.account,
+			it.asset_scan,
+			item_archive,
+			c.cleanup_symlinks,
+			planned_syms[:],
+			sync_harnesses = false,
+		)
+		if cerr != "" {
+			append(&failed, Failed_Entry{slug = it.slug, source_path = it.ns.source_path, error = cerr})
+			continue
+		}
+		append(&adopted, Adopted_Entry{
+			slug             = it.slug,
+			adopt_id         = out.adopt_id,
+			source_path      = it.ns.source_path,
+			dest_path        = out.dest_dir,
+			archived         = out.archived,
+			assets_trusted   = out.assets_trusted,
+			file_count       = len(it.asset_scan.files),
+			removed_symlinks = out.removed_symlinks[:],
+			kept_symlinks    = kept_syms[:],
+		})
+	}
+
+	if len(adopted) > 0 {
+		sync.lock(&skills_mu)
+		_, _ = skills_sync_harnesses_locked()
+		sync.unlock(&skills_mu)
+	}
+
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"dry_run":false,"adopt_id":`); json_quote(&b, adopt_id)
-	strings.write_string(&b, `,"slug":`); json_quote(&b, slug)
-	strings.write_string(&b, `,"source_path":`); json_quote(&b, src_dir)
-	strings.write_string(&b, `,"dest_path":`); json_quote(&b, real_dest_dir)
-	strings.write_string(&b, `,"digest":`); json_quote(&b, digest)
-	fmt.sbprintf(&b, `,"file_count":%d,"assets_trusted":%s,"archived":%s,"change_id":%d}}`,
-		len(asset_scan.files),
-		assets_trusted ? "true" : "false",
-		archived ? "true" : "false",
-		cid)
+	strings.write_string(&b, `{"dry_run":false,"digest":`); json_quote(&b, batch_digest)
+	fmt.sbprintf(&b, `,"adopted_count":%d,"adopted":[`, len(adopted))
+	for ad, i in adopted {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"slug":`); json_quote(&b, ad.slug)
+		strings.write_string(&b, `,"adopt_id":`); json_quote(&b, ad.adopt_id)
+		strings.write_string(&b, `,"source_path":`); json_quote(&b, ad.source_path)
+		strings.write_string(&b, `,"dest_path":`); json_quote(&b, ad.dest_path)
+		fmt.sbprintf(&b, `,"archived":%s,"assets_trusted":%s,"file_count":%d`,
+			ad.archived ? "true" : "false",
+			ad.assets_trusted ? "true" : "false",
+			ad.file_count)
+		if len(ad.removed_symlinks) > 0 {
+			strings.write_string(&b, `,"removed_symlinks":[`)
+			for rs, ri in ad.removed_symlinks {
+				if ri > 0 do strings.write_byte(&b, ',')
+				json_quote(&b, rs.link_path)
+			}
+			strings.write_byte(&b, ']')
+		}
+		if len(ad.kept_symlinks) > 0 {
+			strings.write_string(&b, `,"kept_symlinks":[`)
+			for kp, ki in ad.kept_symlinks {
+				if ki > 0 do strings.write_byte(&b, ',')
+				json_quote(&b, kp)
+			}
+			strings.write_byte(&b, ']')
+		}
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, `],"skipped":[`)
+	for sk, i in skipped {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"name":`); json_quote(&b, sk.name)
+		strings.write_string(&b, `,"source_path":`); json_quote(&b, sk.source_path)
+		strings.write_string(&b, `,"harness":`); json_quote(&b, sk.harness)
+		strings.write_string(&b, `,"reason":`); json_quote(&b, sk.reason)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, `],"failed":[`)
+	for fl, i in failed {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"slug":`); json_quote(&b, fl.slug)
+		strings.write_string(&b, `,"source_path":`); json_quote(&b, fl.source_path)
+		strings.write_string(&b, `,"error":`); json_quote(&b, fl.error)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, `]}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+skills_trust_all_apply :: proc(c: Skills_Trust_All, caller: Caller) -> (Result, bool) {
+	if !customization_caller_may_mutate(caller) {
+		return fail("only the local user or local agent can trust skill assets"), false
+	}
+
+	records, rerr := skills_list_records(context.temp_allocator)
+	if rerr != "" do return fail(rerr), false
+
+	// First check dirty count for agent safety-dial gating before taking the lock.
+	if !memory_is_local_user(caller) {
+		dirty_n := 0
+		sync.lock(&skills_mu)
+		manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+		for rec in records {
+			if rec.effective_status == "archived" || rec.meta.status == "archived" do continue
+			ast := skill_assets_status_locked(rec.meta.name, filepath.dir(rec.abs_path), rec.meta.created_by, manifests, context.temp_allocator)
+			if ast.dirty do dirty_n += 1
+		}
+		sync.unlock(&skills_mu)
+		qsum := fmt.tprintf("Trust sibling assets for %d Deckhand skill(s)", dirty_n)
+		if qres, handled := customization_gate_or_queue(caller, c, qsum, ""); handled {
+			return qres, false
+		}
+	}
+
+	Trusted_Entry :: struct {
+		name:            string,
+		manifest_sha256: string,
+		file_count:      int,
+	}
+	Failed_Entry :: struct {
+		name:  string,
+		error: string,
+	}
+
+	trusted := make([dynamic]Trusted_Entry, 0, 8, context.temp_allocator)
+	failed := make([dynamic]Failed_Entry, 0, 4, context.temp_allocator)
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+	changed := false
+	now_ts := time.time_to_unix(time.now())
+
+	for rec in records {
+		if rec.effective_status == "archived" || rec.meta.status == "archived" do continue
+		skill_dir := filepath.dir(rec.abs_path)
+		if !os.is_dir(skill_dir) do continue
+
+		scan, serr := skill_scan_assets(skill_dir, context.temp_allocator)
+		if serr != "" {
+			append(&failed, Failed_Entry{name = rec.meta.name, error = serr})
+			continue
+		}
+		if len(scan.files) == 0 do continue
+
+		if existing, has := manifests[rec.meta.name]; has {
+			if existing.manifest_sha256 == scan.manifest_sha256 && existing.file_count == len(scan.files) {
+				continue
+			}
+		}
+
+		manifests[rec.meta.name] = Skill_Asset_Manifest{
+			manifest_sha256 = scan.manifest_sha256,
+			file_count      = len(scan.files),
+			updated_ts      = now_ts,
+		}
+		changed = true
+		append(&trusted, Trusted_Entry{
+			name            = rec.meta.name,
+			manifest_sha256 = scan.manifest_sha256,
+			file_count      = len(scan.files),
+		})
+	}
+
+	if changed {
+		if sok, swerr := skills_asset_manifests_save_locked(manifests); !sok {
+			return fail(swerr), false
+		}
+		if _, sync_err := skills_sync_harnesses_locked(); sync_err != "" {
+			return fail(sync_err), false
+		}
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"trusted_count":%d,"trusted":[`, len(trusted))
+	for tr, i in trusted {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"name":`); json_quote(&b, tr.name)
+		strings.write_string(&b, `,"manifest_sha256":`); json_quote(&b, tr.manifest_sha256)
+		fmt.sbprintf(&b, `,"file_count":%d}}`, tr.file_count)
+	}
+	strings.write_string(&b, `],"failed":[`)
+	for fl, i in failed {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"name":`); json_quote(&b, fl.name)
+		strings.write_string(&b, `,"error":`); json_quote(&b, fl.error)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, `]}`)
 	return {ok = true, data = strings.to_string(b)}, false
 }

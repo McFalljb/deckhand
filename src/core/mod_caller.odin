@@ -153,6 +153,16 @@ MOD_DENIED_COMMANDS := [?]string {
 	"pi_tab_status",
 	"pi_tab_send",
 	"pi_tab_close",
+	"instructions_get",
+	"instructions_set",
+	"instructions_adopt",
+	"adoption_list",
+	"skills_inventory",
+	"skill_set_scope",
+	"skill_trust_assets",
+	"skill_adopt",
+	"skills_adopt_all",
+	"skills_trust_all",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.

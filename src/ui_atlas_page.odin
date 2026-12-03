@@ -143,6 +143,11 @@ Atlas_Hit_Kind :: enum u8 {
 	Native_Skill_Adopt_Rename,
 	Native_Skill_Adopt_Confirm,
 	Native_Skill_Adopt_Cancel,
+	Skills_Adopt_All_Start,
+	Skills_Adopt_All_Toggle_Archive,
+	Skills_Adopt_All_Confirm,
+	Skills_Adopt_All_Cancel,
+	Skills_Trust_All,
 	Inst_Edit_Global,
 	Inst_Edit_Harness,
 	Inst_Set_Mode,
@@ -297,6 +302,7 @@ Atlas_Proposal_Row :: struct {
 	check_would_fire:     int,
 	check_enough_data:    bool,
 	check_summary:        string,
+	custom_cmd_type:      string,
 	is_pattern:           bool,
 	cluster_sig:          string,
 	created_ts:           i64,
@@ -417,6 +423,7 @@ Atlas_Native_Skill_Row :: struct {
 	already_in_deckhand:  bool,
 	file_count:           int,
 	asset_files:          string,
+	linked_paths:         string,
 }
 
 Atlas_Native_Inst_File :: struct {
@@ -429,6 +436,15 @@ Atlas_Native_Inst_File :: struct {
 	has_symlink_ancestor: bool,
 	can_archive:          bool,
 	read_only:            bool,
+	linked_paths:         string,
+}
+
+Atlas_Skills_Adopt_All_State :: struct {
+	active:         bool,
+	count:          int,
+	skipped_count:  int,
+	digest:         string, // owned
+	archive_source: bool,
 }
 
 Atlas_Harness_Inst :: struct {
@@ -691,6 +707,7 @@ Atlas_Page_State :: struct {
 	native_skills:        [dynamic]Atlas_Native_Skill_Row,
 	skill_filter:         Atlas_Skill_Filter,
 	skill_adopt:          Atlas_Skill_Adopt_State,
+	skills_adopt_all:     Atlas_Skills_Adopt_All_State,
 	// Instructions cache (Instructions_Get)
 	inst_arena:           virtual.Arena,
 	inst_arena_init:      bool,
@@ -1146,6 +1163,12 @@ atlas_skill_adopt_clear :: proc() {
 	s^ = {}
 }
 
+atlas_skills_adopt_all_clear :: proc() {
+	s := &atlas_page.skills_adopt_all
+	delete(s.digest)
+	s^ = {}
+}
+
 atlas_adopt_confirm_clear :: proc() {
 	c := &atlas_page.adopt_confirm
 	delete(c.id)
@@ -1174,6 +1197,7 @@ atlas_adopt_confirm_set :: proc(id, source_path, dest_path: string, remove_copy,
 atlas_after_file_tab_change :: proc() {
 	atlas_inst_adopt_clear()
 	atlas_skill_adopt_clear()
+	atlas_skills_adopt_all_clear()
 	if atlas_page.tab == .Skills_Rules || atlas_page.prev_tab == .Skills_Rules {
 		atlas_instructions_refresh()
 		atlas_skills_refresh()
@@ -1503,6 +1527,7 @@ atlas_proposals_refresh :: proc() {
 			check_would_fire     = atlas_json_int(o, "check_would_fire"),
 			check_enough_data    = atlas_json_bool(o, "check_enough_data"),
 			check_summary        = atlas_json_str(o, "check_summary", a),
+			custom_cmd_type      = atlas_json_str(o, "custom_cmd_type", a),
 			is_pattern           = atlas_json_bool(o, "is_pattern"),
 			cluster_sig          = atlas_json_str(o, "cluster_sig", a),
 			created_ts           = atlas_json_i64(o, "created_ts"),
@@ -2188,6 +2213,7 @@ atlas_instructions_refresh :: proc() {
 				has_symlink_ancestor = atlas_json_bool(o, "has_symlink_ancestor"),
 				can_archive          = atlas_json_bool(o, "can_archive"),
 				read_only            = atlas_json_bool(o, "read_only"),
+				linked_paths         = atlas_json_csv(o["linked_paths"], a),
 			}
 			append(&list, nf)
 			append(all, nf)
@@ -2333,6 +2359,43 @@ atlas_skill_adopt_preview :: proc(source_path: string, target_name := "") {
 		has_symlink_ancestor = atlas_json_bool(root, "has_symlink_ancestor"),
 		can_archive          = can_arch,
 		archive_source       = can_arch,
+	}
+	app.redraw = true
+}
+
+atlas_skills_adopt_all_preview :: proc() {
+	r := client_run(core.Skills_Adopt_All{
+		archive_source   = false,
+		cleanup_symlinks = false,
+		expected_digest  = "",
+	})
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Could not preview bulk skill adoption", err = true)
+		return
+	}
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if jerr != nil {
+		toast_show("Could not parse bulk adoption preview", err = true)
+		return
+	}
+	root, rok := v.(json.Object)
+	if !rok do return
+	cnt := atlas_json_int(root, "count")
+	if cnt <= 0 {
+		toast_show("No adoptable native skills found")
+		return
+	}
+	skipped_cnt := 0
+	if sk_arr, sok := root["skipped"].(json.Array); sok {
+		skipped_cnt = len(sk_arr)
+	}
+	atlas_skills_adopt_all_clear()
+	atlas_page.skills_adopt_all = {
+		active         = true,
+		count          = cnt,
+		skipped_count  = skipped_cnt,
+		digest         = strings.clone(atlas_json_str(root, "digest", context.temp_allocator)),
+		archive_source = true,
 	}
 	app.redraw = true
 }
@@ -2546,6 +2609,7 @@ atlas_skills_refresh :: proc() {
 				already_in_deckhand  = atlas_json_bool(o, "already_in_deckhand"),
 				file_count           = atlas_json_int(o, "file_count"),
 				asset_files          = atlas_json_csv(o["asset_files"], a),
+				linked_paths         = atlas_json_csv(o["linked_paths"], a),
 			})
 		}
 	}
@@ -3380,6 +3444,10 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 		if title == "" do title = p.skill_name
 	case "memory":
 		if title == "" do title = p.mem_text
+	case "customization":
+		rare_pill = "CUSTOMIZATION"
+		rare_col = th.accent
+		if title == "" do title = p.custom_cmd_type != "" ? p.custom_cmd_type : "Customization change"
 	}
 	if title == "" do title = p.id
 
@@ -4288,6 +4356,9 @@ atlas_native_skill_card :: proc(ns: Atlas_Native_Skill_Row, i: int, w: f32) {
 			clay.TextDynamic(desc, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 		}
 		clay.TextDynamic(clip(ns.source_path, inner_w, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+		if ns.linked_paths != "" {
+			clay.TextDynamic(clip(fmt.tprintf("also symlinked at %s", ns.linked_paths), inner_w, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			atlas_pill_btn(clay.ID("atlas_nsk_open", u32(i)), "Open SKILL.md", {what = .Native_Skill_Open, idx = i})
 			atlas_pill_btn(clay.ID("atlas_nsk_adopt", u32(i)), "Adopt…", {what = .Native_Skill_Adopt_Start, idx = i}, active = !ns.already_in_deckhand)
@@ -4456,6 +4527,9 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 					clay.TextDynamic(atlas_fmt_bytes(i64(nf.bytes)), txt(th.text_muted, FONT_UI_SMALL))
 					atlas_pill_btn(clay.ID("atlas_inst_nat_open", u32(ni)), "Open", {what = .Inst_Native_Open, idx = ni})
 					atlas_pill_btn(clay.ID("atlas_inst_nat_adopt", u32(ni)), "Adopt…", {what = .Inst_Adopt_Start, idx = ni}, active = true)
+				}
+				if nf.linked_paths != "" {
+					clay.TextDynamic(clip(fmt.tprintf("also symlinked at %s", nf.linked_paths), inner_w, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
 				}
 			}
 		}
@@ -4637,11 +4711,51 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	}
 
 	// Section 2: Unified Skills Library (Deckhand + Native + Atlas learned + Shadowed)
+	adoptable_native_n := 0
+	for ns in atlas_page.native_skills {
+		if !ns.already_in_deckhand do adoptable_native_n += 1
+	}
+	dirty_assets_n := 0
+	for sk in atlas_page.skills {
+		if sk.assets_dirty do dirty_assets_n += 1
+	}
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		clay.Text("Skills", txt(th.text, WEIGHT_BOLD))
+		if adoptable_native_n > 0 {
+			atlas_pill_btn(clay.ID("atlas_sk_adopt_all"), fmt.tprintf("Adopt all native (%d)…", adoptable_native_n), {what = .Skills_Adopt_All_Start}, active = atlas_page.skills_adopt_all.active)
+		}
+		if dirty_assets_n > 0 {
+			atlas_pill_btn(clay.ID("atlas_sk_trust_all"), fmt.tprintf("Sync all updated files (%d)", dirty_assets_n), {what = .Skills_Trust_All}, active = true)
+		}
 		spacer()
 		for flt in Atlas_Skill_Filter {
 			atlas_pill_btn(clay.ID("atlas_sk_filter", u32(flt)), ATLAS_SKILL_FILTER_LABELS[flt], {what = .Skill_Filter, idx = int(flt)}, active = atlas_page.skill_filter == flt)
+		}
+	}
+
+	// Inline Bulk Adopt All confirmation banner
+	if atlas_page.skills_adopt_all.active {
+		ba := &atlas_page.skills_adopt_all
+		if clay.UI(clay.ID("atlas_sk_adopt_all_card"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+			backgroundColor = cc(with_alpha(th.accent, 0.08)),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			border = {color = cc(with_alpha(th.accent, 0.65)), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+		}) {
+			title := ba.count == 1 ? "Adopt 1 Native Skill into Deckhand" : fmt.tprintf("Adopt %d Native Skills into Deckhand", ba.count)
+			clay.TextDynamic(title, txt(th.text, WEIGHT_BOLD))
+			if ba.skipped_count > 0 {
+				clay.TextDynamic(fmt.tprintf("%d skipped (already in Deckhand or duplicate slug). Symlinked or ~/.gemini skills are copied safely without archiving.", ba.skipped_count), txt(th.text_secondary, FONT_UI_SMALL))
+			} else {
+				clay.Text("Symlinked or ~/.gemini skills are copied safely without archiving. Archived copies are reversible in History.", txt(th.text_secondary, FONT_UI_SMALL))
+			}
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				arch_lbl := ba.archive_source ? "☑ Archive native copies & clean symlinks" : "☐ Archive native copies & clean symlinks"
+				atlas_pill_btn(clay.ID("atlas_sk_adopt_all_arch"), arch_lbl, {what = .Skills_Adopt_All_Toggle_Archive}, active = ba.archive_source)
+				spacer()
+				atlas_pill_btn(clay.ID("atlas_sk_adopt_all_no"), "Cancel", {what = .Skills_Adopt_All_Cancel})
+				atlas_pill_btn(clay.ID("atlas_sk_adopt_all_ok"), "Confirm Adopt All", {what = .Skills_Adopt_All_Confirm}, active = true)
+			}
 		}
 	}
 
@@ -5350,9 +5464,16 @@ atlas_page_hit :: proc() -> Hit {
 			if clay.PointerOver(clay.ID("atlas_inst_adopt_ok")) do return Hit_Atlas{what = .Inst_Adopt_Confirm}
 			if clay.PointerOver(clay.ID("atlas_inst_adopt_no")) do return Hit_Atlas{what = .Inst_Adopt_Cancel}
 		}
-		// Unified Skills filter + native skills + inline skill adopt
+		// Unified Skills filter + bulk adopt/trust + native skills + inline skill adopt
+		if clay.PointerOver(clay.ID("atlas_sk_adopt_all")) do return Hit_Atlas{what = .Skills_Adopt_All_Start}
+		if clay.PointerOver(clay.ID("atlas_sk_trust_all")) do return Hit_Atlas{what = .Skills_Trust_All}
 		for flt in Atlas_Skill_Filter {
 			if clay.PointerOver(clay.ID("atlas_sk_filter", u32(flt))) do return Hit_Atlas{what = .Skill_Filter, idx = int(flt)}
+		}
+		if atlas_page.skills_adopt_all.active {
+			if clay.PointerOver(clay.ID("atlas_sk_adopt_all_arch")) do return Hit_Atlas{what = .Skills_Adopt_All_Toggle_Archive}
+			if clay.PointerOver(clay.ID("atlas_sk_adopt_all_ok")) do return Hit_Atlas{what = .Skills_Adopt_All_Confirm}
+			if clay.PointerOver(clay.ID("atlas_sk_adopt_all_no")) do return Hit_Atlas{what = .Skills_Adopt_All_Cancel}
 		}
 		if atlas_page.skill_adopt.active {
 			if clay.PointerOver(clay.ID("atlas_sk_adopt_arch")) do return Hit_Atlas{what = .Native_Skill_Adopt_Toggle_Archive}
@@ -5909,11 +6030,13 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Native_Skill_Adopt_Confirm:
 		if atlas_page.skill_adopt.active {
 			sa := atlas_page.skill_adopt
+			arch := sa.can_archive && sa.archive_source
 			r := client_run(core.Skill_Adopt{
-				source_path     = sa.source_path,
-				name            = sa.slug,
-				archive_source  = sa.can_archive && sa.archive_source,
-				expected_digest = sa.digest,
+				source_path      = sa.source_path,
+				name             = sa.slug,
+				archive_source   = arch,
+				cleanup_symlinks = arch,
+				expected_digest  = sa.digest,
 			})
 			if r.ok {
 				toast_show(fmt.tprintf("Adopted skill %s into Deckhand", sa.slug))
@@ -5926,6 +6049,40 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Native_Skill_Adopt_Cancel:
 		atlas_skill_adopt_clear()
 		app.redraw = true
+	case .Skills_Adopt_All_Start:
+		atlas_skills_adopt_all_preview()
+	case .Skills_Adopt_All_Toggle_Archive:
+		if atlas_page.skills_adopt_all.active {
+			atlas_page.skills_adopt_all.archive_source = !atlas_page.skills_adopt_all.archive_source
+			app.redraw = true
+		}
+	case .Skills_Adopt_All_Confirm:
+		if atlas_page.skills_adopt_all.active {
+			ba := atlas_page.skills_adopt_all
+			r := client_run(core.Skills_Adopt_All{
+				archive_source   = ba.archive_source,
+				cleanup_symlinks = ba.archive_source,
+				expected_digest  = ba.digest,
+			})
+			if r.ok {
+				toast_show(fmt.tprintf("Adopted %d native skill(s) into Deckhand", ba.count))
+				atlas_skills_adopt_all_clear()
+				atlas_refresh_all()
+			} else {
+				toast_show(r.error != "" ? r.error : "Could not bulk adopt skills", err = true)
+			}
+		}
+	case .Skills_Adopt_All_Cancel:
+		atlas_skills_adopt_all_clear()
+		app.redraw = true
+	case .Skills_Trust_All:
+		r := client_run(core.Skills_Trust_All{})
+		if r.ok {
+			toast_show("Synced updated skill files")
+			atlas_skills_refresh()
+		} else {
+			toast_show(r.error != "" ? r.error : "Could not sync skill files", err = true)
+		}
 	case .Inst_Edit_Global:
 		inst := &atlas_page.instructions
 		atlas_inst_edit_target("global", inst.global_path, "AGENTS.md", inst.global_exists)
@@ -5997,12 +6154,14 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 					mode_arg = "append"
 				}
 			}
+			arch := ia.can_archive && ia.archive_source
 			r := client_run(core.Instructions_Adopt{
-				source_path     = ia.source_path,
-				target          = ia.target,
-				mode            = mode_arg,
-				archive_source  = ia.can_archive && ia.archive_source,
-				expected_digest = ia.digest,
+				source_path      = ia.source_path,
+				target           = ia.target,
+				mode             = mode_arg,
+				archive_source   = arch,
+				cleanup_symlinks = arch,
+				expected_digest  = ia.digest,
 			})
 			if r.ok {
 				toast_show(fmt.tprintf("Adopted instructions into %s", ia.target))

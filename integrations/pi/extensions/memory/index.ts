@@ -1128,6 +1128,262 @@ export default function memory(pi: ExtensionAPI) {
 				return text(`skill_write ${p.op}: ${d.name} v${d.version} [${d.status}] (${d.path})`);
 			},
 		});
+
+		const formatQueuedOrJson = (d: R, directFormatter: (data: R) => string): string => {
+			if (d?.queued === true) {
+				const pid = typeof d.proposal_id === "string" ? d.proposal_id : "pending";
+				const sum = typeof d.summary === "string" && d.summary ? ` — ${d.summary}` : "";
+				return `Queued in Atlas Inbox for user approval (proposal_id: ${pid})${sum}`;
+			}
+			return directFormatter(d ?? {});
+		};
+
+		pi.registerTool({
+			name: "instructions_get",
+			label: "Get Deckhand instructions",
+			description: "Inspect Deckhand Global AGENTS.md, per-harness {pi,claude,codex} override modes/texts, and deduplicated native instruction files (including read-only agy ~/.gemini/*).",
+			promptSnippet: "Get Deckhand global/per-harness instructions and native instruction files",
+			parameters: Type.Object({}),
+			async execute(_id, _p, signal) {
+				if (!hasCoreConnection()) {
+					throw new Error("instructions_get requires a live Deckhand connection.");
+				}
+				const r = await callCore({ type: "instructions_get" }, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "instructions_get failed");
+				return text(JSON.stringify(r.data ?? {}, null, 2));
+			},
+		});
+
+		pi.registerTool({
+			name: "instructions_set",
+			label: "Edit Deckhand instructions",
+			description: "Edit Deckhand Global AGENTS.md or a per-harness override (pi, claude, codex) and/or update its override mode (inherit|append|replace). Executes directly under Atlas Skills Safety Dial Free, or queues an Inbox proposal under Balanced/Strict.",
+			promptSnippet: "Edit Deckhand global or per-harness instructions / override mode",
+			parameters: Type.Object({
+				target: Type.Union([Type.Literal("global"), Type.Literal("pi"), Type.Literal("claude"), Type.Literal("codex")], { description: "Target instruction file: global, pi, claude, or codex" }),
+				mode: Type.Optional(Type.Union([Type.Literal("inherit"), Type.Literal("append"), Type.Literal("replace")], { description: "Override mode (only for pi, claude, codex)" })),
+				text: Type.Optional(Type.String({ description: "Full markdown text to write" })),
+				expected_hash: Type.Optional(Type.String({ description: "Optional CAS SHA-256 hex of current file" })),
+			}),
+			async execute(_id, p, signal) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; instructions_set is not allowed.");
+				}
+				if (!hasCoreConnection()) {
+					throw new Error("instructions_set requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "instructions_set",
+					target: p.target,
+					...(typeof p.mode === "string" && p.mode ? { mode: p.mode } : {}),
+					...(typeof p.text === "string" ? { text: p.text } : {}),
+					...(typeof p.expected_hash === "string" && p.expected_hash ? { expected_hash: p.expected_hash } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "instructions_set failed");
+				return text(formatQueuedOrJson(r.data, (d) => `Updated ${d.target} instructions (${d.file}, ${d.bytes} bytes, mode=${d.mode || "global"}, change_id=${d.change_id})`));
+			},
+		});
+
+		pi.registerTool({
+			name: "instructions_adopt",
+			label: "Adopt native instructions",
+			description: "Dry-run preview (omit expected_digest) or adopt a native instruction file into Deckhand with optional reversible archiving and non-agy symlink cleanup. Executes directly under Free, or queues an Inbox proposal under Balanced/Strict.",
+			promptSnippet: "Preview or adopt a native instruction file into Deckhand",
+			parameters: Type.Object({
+				source_path: Type.String({ description: "Absolute path to the native instruction file" }),
+				target: Type.Union([Type.Literal("global"), Type.Literal("pi"), Type.Literal("claude"), Type.Literal("codex")], { description: "Target: global, pi, claude, or codex" }),
+				mode: Type.Optional(Type.Union([Type.Literal("inherit"), Type.Literal("append"), Type.Literal("replace")], { description: "Optional override mode for harness target" })),
+				archive_source: Type.Optional(Type.Boolean({ description: "Move native file into reversible adoption-backups/" })),
+				cleanup_symlinks: Type.Optional(Type.Boolean({ description: "When archiving, also unlink verified non-agy alias symlinks (recorded for restore)" })),
+				expected_digest: Type.Optional(Type.String({ description: "Omit for dry-run preview; pass preview digest to execute" })),
+			}),
+			async execute(_id, p, signal) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; instructions_adopt is not allowed.");
+				}
+				if (!hasCoreConnection()) {
+					throw new Error("instructions_adopt requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "instructions_adopt",
+					source_path: p.source_path,
+					target: p.target,
+					...(typeof p.mode === "string" && p.mode ? { mode: p.mode } : {}),
+					...(p.archive_source === true ? { archive_source: true } : {}),
+					...(p.cleanup_symlinks === true ? { cleanup_symlinks: true } : {}),
+					...(typeof p.expected_digest === "string" && p.expected_digest ? { expected_digest: p.expected_digest } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "instructions_adopt failed");
+				return text(formatQueuedOrJson(r.data, (d) => JSON.stringify(d, null, 2)));
+			},
+		});
+
+		pi.registerTool({
+			name: "skills_inventory",
+			label: "Inspect skills inventory",
+			description: "Return all Deckhand skills (with sibling asset trust/dirty status and shadow warnings) plus deduplicated native skills across pi, claude, codex, and agy.",
+			promptSnippet: "Inspect unified Deckhand and native skills inventory",
+			parameters: Type.Object({
+				project_id: Type.Optional(Type.Number({ description: "Optional project id to evaluate matches_project" })),
+			}),
+			async execute(_id, p, signal) {
+				if (!hasCoreConnection()) {
+					throw new Error("skills_inventory requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "skills_inventory",
+					...(typeof p.project_id === "number" && p.project_id > 0 ? { project_id: p.project_id } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "skills_inventory failed");
+				return text(JSON.stringify(r.data ?? {}, null, 2));
+			},
+		});
+
+		pi.registerTool({
+			name: "skill_set_scope",
+			label: "Update skill scope",
+			description: "Update a Deckhand skill's harness scope, project scope, and/or allow_atlas_patches flag. Executes directly under Free, or queues an Inbox proposal under Balanced/Strict.",
+			promptSnippet: "Update a Deckhand skill's harnesses, projects, or allow_atlas_patches",
+			parameters: Type.Object({
+				name: Type.String({ description: "Skill slug" }),
+				harnesses: Type.Optional(Type.String({ description: "Comma-separated harnesses (pi,claude,codex) or empty string for All" })),
+				projects: Type.Optional(Type.String({ description: "Comma-separated project paths or empty string for Global" })),
+				allow_atlas_patches: Type.Optional(Type.Boolean({ description: "Allow Atlas additive patches on this skill" })),
+				expected_version: Type.Optional(Type.Number({ description: "Optional CAS expected version" })),
+			}),
+			async execute(_id, p, signal) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; skill_set_scope is not allowed.");
+				}
+				if (!hasCoreConnection()) {
+					throw new Error("skill_set_scope requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "skill_set_scope",
+					name: p.name,
+					...(typeof p.harnesses === "string" ? { harnesses: p.harnesses } : {}),
+					...(typeof p.projects === "string" ? { projects: p.projects } : {}),
+					...(typeof p.allow_atlas_patches === "boolean" ? { allow_atlas_patches: p.allow_atlas_patches } : {}),
+					...(typeof p.expected_version === "number" && p.expected_version > 0 ? { expected_version: p.expected_version } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "skill_set_scope failed");
+				return text(formatQueuedOrJson(r.data, (d) => `Updated scope for ${d.name} (v${d.version}, change_id=${d.change_id})`));
+			},
+		});
+
+		pi.registerTool({
+			name: "skill_adopt",
+			label: "Adopt a native skill",
+			description: "Dry-run preview (omit expected_digest) or adopt a single native skill directory into Deckhand with sibling asset copy + trust and optional reversible archiving/symlink cleanup. Executes directly under Free, or queues an Inbox proposal under Balanced/Strict.",
+			promptSnippet: "Preview or adopt a native skill directory into Deckhand",
+			parameters: Type.Object({
+				source_path: Type.String({ description: "Absolute path to native skill directory or SKILL.md" }),
+				name: Type.Optional(Type.String({ description: "Optional target skill slug" })),
+				harnesses: Type.Optional(Type.String({ description: "Optional comma-separated harnesses" })),
+				projects: Type.Optional(Type.String({ description: "Optional comma-separated project paths" })),
+				archive_source: Type.Optional(Type.Boolean({ description: "Move native skill dir into reversible adoption-backups/" })),
+				cleanup_symlinks: Type.Optional(Type.Boolean({ description: "When archiving, also unlink verified non-agy alias symlinks (recorded for restore)" })),
+				expected_digest: Type.Optional(Type.String({ description: "Omit for dry-run preview; pass preview digest to execute" })),
+			}),
+			async execute(_id, p, signal) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; skill_adopt is not allowed.");
+				}
+				if (!hasCoreConnection()) {
+					throw new Error("skill_adopt requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "skill_adopt",
+					source_path: p.source_path,
+					...(typeof p.name === "string" && p.name ? { name: p.name } : {}),
+					...(typeof p.harnesses === "string" && p.harnesses ? { harnesses: p.harnesses } : {}),
+					...(typeof p.projects === "string" && p.projects ? { projects: p.projects } : {}),
+					...(p.archive_source === true ? { archive_source: true } : {}),
+					...(p.cleanup_symlinks === true ? { cleanup_symlinks: true } : {}),
+					...(typeof p.expected_digest === "string" && p.expected_digest ? { expected_digest: p.expected_digest } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "skill_adopt failed");
+				return text(formatQueuedOrJson(r.data, (d) => JSON.stringify(d, null, 2)));
+			},
+		});
+
+		pi.registerTool({
+			name: "skills_adopt_all",
+			label: "Bulk adopt native skills",
+			description: "Dry-run preview (omit expected_digest) or bulk adopt all deduplicated native skills not already in Deckhand. Executes directly under Free, or queues an Inbox proposal under Balanced/Strict.",
+			promptSnippet: "Preview or bulk adopt all native skills into Deckhand",
+			parameters: Type.Object({
+				archive_source: Type.Optional(Type.Boolean({ description: "Archive native copies into reversible adoption-backups/ (copy-only automatically for agy/symlinked items)" })),
+				cleanup_symlinks: Type.Optional(Type.Boolean({ description: "When archiving, unlink verified non-agy alias symlinks (recorded for restore)" })),
+				expected_digest: Type.Optional(Type.String({ description: "Omit for dry-run preview; pass batch digest to execute" })),
+				harnesses: Type.Optional(Type.String({ description: "Optional comma-separated harnesses for adopted skills" })),
+				exclude_slugs: Type.Optional(Type.String({ description: "Optional comma-separated skill slugs to skip" })),
+			}),
+			async execute(_id, p, signal) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; skills_adopt_all is not allowed.");
+				}
+				if (!hasCoreConnection()) {
+					throw new Error("skills_adopt_all requires a live Deckhand connection.");
+				}
+				const cmd: R = {
+					type: "skills_adopt_all",
+					...(p.archive_source === true ? { archive_source: true } : {}),
+					...(p.cleanup_symlinks === true ? { cleanup_symlinks: true } : {}),
+					...(typeof p.expected_digest === "string" && p.expected_digest ? { expected_digest: p.expected_digest } : {}),
+					...(typeof p.harnesses === "string" && p.harnesses ? { harnesses: p.harnesses } : {}),
+					...(typeof p.exclude_slugs === "string" && p.exclude_slugs ? { exclude_slugs: p.exclude_slugs } : {}),
+				};
+				const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "skills_adopt_all failed");
+				return text(formatQueuedOrJson(r.data, (d) => JSON.stringify(d, null, 2)));
+			},
+		});
+
+		pi.registerTool({
+			name: "skill_trust_assets",
+			label: "Trust skill sibling assets",
+			description: "Verify and trust the sibling assets of a multi-file Deckhand skill (user-owned or agent-authored) and re-sync harness exports. Executes directly under Free, or queues an Inbox proposal under Balanced/Strict.",
+			promptSnippet: "Trust sibling asset files for a Deckhand skill",
+			parameters: Type.Object({
+				name: Type.String({ description: "Skill slug" }),
+			}),
+			async execute(_id, p, signal) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; skill_trust_assets is not allowed.");
+				}
+				if (!hasCoreConnection()) {
+					throw new Error("skill_trust_assets requires a live Deckhand connection.");
+				}
+				const r = await callCore({ type: "skill_trust_assets", name: p.name }, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "skill_trust_assets failed");
+				return text(formatQueuedOrJson(r.data, (d) => `Trusted ${d.file_count} sibling asset(s) for ${d.name} (manifest ${d.manifest_sha256})`));
+			},
+		});
+
+		pi.registerTool({
+			name: "skills_trust_all",
+			label: "Trust all updated skill assets",
+			description: "Scan all non-archived Deckhand skills with untrusted or dirty sibling assets, verify each safely, update skill-asset-manifests.json atomically, and re-sync harness exports once. Executes directly under Free, or queues an Inbox proposal under Balanced/Strict.",
+			promptSnippet: "Trust and sync all updated sibling asset files across Deckhand skills",
+			parameters: Type.Object({}),
+			async execute(_id, _p, signal) {
+				if (process.env.PI_KIT_READONLY === "1") {
+					throw new Error("This is a read-only session; skills_trust_all is not allowed.");
+				}
+				if (!hasCoreConnection()) {
+					throw new Error("skills_trust_all requires a live Deckhand connection.");
+				}
+				const r = await callCore({ type: "skills_trust_all" }, CORE_MEMORY_TIMEOUT_MS, signal);
+				if (!r?.ok) throw new Error(r?.error || "skills_trust_all failed");
+				return text(formatQueuedOrJson(r.data, (d) => JSON.stringify(d, null, 2)));
+			},
+		});
 	};
 
 	const loadFrozenSnapshot = (model?: string): Promise<string | undefined> => {

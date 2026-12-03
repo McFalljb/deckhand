@@ -38,11 +38,12 @@ Instructions_Set :: struct {
 }
 
 Instructions_Adopt :: struct {
-	source_path:     string `cmd:"red=path"`,
-	target:          string `cmd:"red=bytes"`,      // "global" | "pi" | "claude" | "codex"
-	mode:            string `cmd:"omit,red=bytes"`, // optional mode for harness target
-	archive_source:  bool   `cmd:"omit"`,
-	expected_digest: string `cmd:"omit,red=bytes"`, // "" = dry-run preview; non-empty = execute
+	source_path:      string `cmd:"red=path"`,
+	target:           string `cmd:"red=bytes"`,      // "global" | "pi" | "claude" | "codex"
+	mode:             string `cmd:"omit,red=bytes"`, // optional mode for harness target
+	archive_source:   bool   `cmd:"omit"`,
+	expected_digest:  string `cmd:"omit,red=bytes"`, // "" = dry-run preview; non-empty = execute
+	cleanup_symlinks: bool   `cmd:"omit"`,
 }
 
 Adoption_List :: struct {}
@@ -77,20 +78,28 @@ Native_Instruction_File :: struct {
 	has_symlink_ancestor: bool,
 	can_archive:          bool,
 	read_only:            bool,
+	linked_paths:         [dynamic]string,
+	has_writable_link:    bool,
+}
+
+Adoption_Removed_Symlink :: struct {
+	link_path: string,
+	target:    string,
 }
 
 Adoption_Manifest :: struct {
-	id:          string,
-	kind:        string, // "instruction" | "skill"
-	harness:     string,
-	account:     string,
-	source_path: string,
-	dest_path:   string,
-	archived:    bool,
-	backup_rel:  string,
-	ts:          i64,
-	restored:    bool,
-	restored_ts: i64,
+	id:               string,
+	kind:             string, // "instruction" | "skill"
+	harness:          string,
+	account:          string,
+	source_path:      string,
+	dest_path:        string,
+	archived:         bool,
+	backup_rel:       string,
+	ts:               i64,
+	restored:         bool,
+	restored_ts:      i64,
+	removed_symlinks: []Adoption_Removed_Symlink,
 }
 
 // ---- path, hash, & security helpers ----
@@ -185,6 +194,235 @@ customization_is_agy_profile_path :: proc(path: string) -> bool {
 		if real != "" && (real == prof || strings.has_prefix(real, fmt.tprintf("%s/", prof))) do return true
 	}
 	return false
+}
+
+// Explicit guard: NEVER delete or modify symlinks inside ~/.gemini/ or <data_dir>/antigravity/profiles/.
+@(private = "package")
+customization_is_agy_path :: proc(path: string) -> bool {
+	if path == "" do return false
+	if customization_is_agy_profile_path(path) do return true
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	home := customization_home_dir(context.temp_allocator)
+	for base in ([2]string{home, strings.trim_right(fs_real(home), "/")}) {
+		if base == "" do continue
+		gem := fmt.tprintf("%s/.gemini", base)
+		if clean == gem || strings.has_prefix(clean, fmt.tprintf("%s/", gem)) do return true
+	}
+	low := strings.to_lower(clean, context.temp_allocator)
+	if strings.contains(low, "/.gemini/") || strings.has_suffix(low, "/.gemini") do return true
+	return false
+}
+
+// Returns true iff `path` is strictly inside a known writable native harness directory
+// (pi, ~/.agents, claude, codex) and NEVER inside ~/.gemini/, antigravity/profiles/,
+// credentials, or Deckhand-owned directories.
+@(private = "package")
+customization_is_writable_harness_path :: proc(path: string) -> bool {
+	if path == "" || !strings.has_prefix(path, "/") || strings.index_byte(path, 0) >= 0 || customization_path_has_dotdot(path) {
+		return false
+	}
+	if customization_is_agy_path(path) || customization_is_deckhand_owned_path(path) {
+		return false
+	}
+	if settings_credential_name(path) || settings_credential(path) {
+		return false
+	}
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	under_dir :: proc(p, root: string) -> bool {
+		if p == "" || root == "" do return false
+		r := strings.trim_right(root, "/")
+		if r == "" do return false
+		return strings.has_prefix(p, fmt.tprintf("%s/", r))
+	}
+
+	home := customization_home_dir(context.temp_allocator)
+	roots := make([dynamic]string, 0, 8, context.temp_allocator)
+	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
+	if pdir != "" do append(&roots, pdir)
+	if home != "" do append(&roots, fmt.tprintf("%s/.agents", home))
+	if customization_home_override != "" {
+		append(&roots, fmt.tprintf("%s/.claude", home))
+		append(&roots, fmt.tprintf("%s/.codex", home))
+	} else {
+		for acc in claude_accounts(.Claude) {
+			if acc.dir != "" do append(&roots, strings.trim_right(acc.dir, "/"))
+		}
+		for acc in claude_accounts(.Codex) {
+			if acc.dir != "" do append(&roots, strings.trim_right(acc.dir, "/"))
+		}
+	}
+
+	for root in roots {
+		if under_dir(clean, root) do return true
+		if rr := strings.trim_right(fs_real(root), "/"); rr != "" && under_dir(clean, rr) {
+			return true
+		}
+	}
+	return false
+}
+
+// Inspects candidate alias symlink paths for `archived_real_path` (BEFORE the source is moved).
+// Splits them into verified removable symlinks (inside writable native harness dirs) and
+// kept_symlinks (e.g. read-only agy ~/.gemini/* symlinks that must never be modified).
+@(private = "package")
+customization_prepare_alias_symlinks :: proc(
+	archived_real_path: string,
+	candidate_links: []string,
+	allocator := context.temp_allocator,
+) -> (removable: [dynamic]Adoption_Removed_Symlink, kept: [dynamic]string) {
+	removable = make([dynamic]Adoption_Removed_Symlink, 0, len(candidate_links), allocator)
+	kept = make([dynamic]string, 0, 2, allocator)
+	real_target := strings.trim_right(archived_real_path, "/")
+	if real_target == "" do return
+
+	for lp in candidate_links {
+		clean_lp, _ := filepath.clean(lp, context.temp_allocator)
+		if clean_lp == "" do continue
+		if customization_is_agy_path(clean_lp) {
+			append(&kept, strings.clone(clean_lp, allocator))
+			continue
+		}
+		if !customization_is_writable_harness_path(clean_lp) {
+			append(&kept, strings.clone(clean_lp, allocator))
+			continue
+		}
+		if path_has_symlink_ancestor(filepath.dir(clean_lp), stop_at_home = true) {
+			append(&kept, strings.clone(clean_lp, allocator))
+			continue
+		}
+		sb: posix.stat_t
+		clp := strings.clone_to_cstring(clean_lp, context.temp_allocator)
+		if posix.lstat(clp, &sb) != .OK || !posix.S_ISLNK(sb.st_mode) {
+			continue
+		}
+		if strings.trim_right(fs_real(clean_lp), "/") != real_target {
+			continue
+		}
+		buf: [4096]u8
+		n := posix.readlink(clp, raw_data(buf[:]), len(buf))
+		if n <= 0 || int(n) >= len(buf) do continue
+		raw_target := string(buf[:n])
+		append(&removable, Adoption_Removed_Symlink{
+			link_path = strings.clone(clean_lp, allocator),
+			target    = strings.clone(raw_target, allocator),
+		})
+	}
+	return
+}
+
+// Unlinks previously verified alias symlinks via lstat+unlink and returns the actually removed list.
+@(private = "package")
+customization_unlink_alias_symlinks :: proc(
+	planned: []Adoption_Removed_Symlink,
+	allocator := context.temp_allocator,
+) -> [dynamic]Adoption_Removed_Symlink {
+	removed := make([dynamic]Adoption_Removed_Symlink, 0, len(planned), allocator)
+	for rs in planned {
+		clean_lp, _ := filepath.clean(rs.link_path, context.temp_allocator)
+		if !customization_is_writable_harness_path(clean_lp) do continue
+		if path_has_symlink_ancestor(filepath.dir(clean_lp), stop_at_home = true) do continue
+		clp := strings.clone_to_cstring(clean_lp, context.temp_allocator)
+		sb: posix.stat_t
+		if posix.lstat(clp, &sb) != .OK || !posix.S_ISLNK(sb.st_mode) do continue
+		if posix.unlink(clp) == .OK {
+			append(&removed, Adoption_Removed_Symlink{
+				link_path = strings.clone(clean_lp, allocator),
+				target    = strings.clone(rs.target, allocator),
+			})
+		}
+	}
+	return removed
+}
+
+// Recreates removed symlinks safely without clobbering existing files/dirs.
+@(private = "package")
+customization_recreate_alias_symlinks :: proc(removed: []Adoption_Removed_Symlink, force_overwrite: bool) -> int {
+	restored := 0
+	for rs in removed {
+		if rs.link_path == "" || rs.target == "" do continue
+		if !strings.has_prefix(rs.link_path, "/") || customization_path_has_dotdot(rs.link_path) do continue
+		if !customization_is_writable_harness_path(rs.link_path) do continue
+		if customization_is_agy_path(rs.link_path) || customization_is_deckhand_owned_path(rs.link_path) do continue
+		if settings_credential_name(rs.link_path) || settings_credential(rs.link_path) do continue
+
+		parent := filepath.dir(rs.link_path)
+		if path_has_symlink_ancestor(parent, stop_at_home = true) do continue
+
+		clp := strings.clone_to_cstring(rs.link_path, context.temp_allocator)
+		sb: posix.stat_t
+		if posix.lstat(clp, &sb) == .OK {
+			if !force_overwrite do continue
+			// Even with force_overwrite, only replace an existing symlink, never clobber a real file/dir.
+			if !posix.S_ISLNK(sb.st_mode) do continue
+			if posix.unlink(clp) != .OK do continue
+		}
+		if _, perr := memory_ensure_dir_nofollow(parent); perr != "" do continue
+		ctgt := strings.clone_to_cstring(rs.target, context.temp_allocator)
+		if posix.symlink(ctgt, clp) == .OK {
+			restored += 1
+		}
+	}
+	return restored
+}
+
+// ---- Safety-dial-governed agent access control ----
+
+@(private = "package")
+customization_ledger_who :: proc(caller: Caller) -> string {
+	return memory_is_local_user(caller) ? "user_direct" : "agent_direct"
+}
+
+@(private = "package")
+customization_caller_may_mutate :: proc(caller: Caller) -> bool {
+	if caller.kind == .Mod || caller.kind == .App || caller.kind == .Tab_Host || caller.kind == .None {
+		return false
+	}
+	if caller_from_hub(caller) || caller_from_web(caller) {
+		return false
+	}
+	return true
+}
+
+@(private = "package")
+customization_gate_or_queue :: proc(
+	caller: Caller,
+	cmd: Command,
+	summary: string,
+	why: string,
+) -> (res: Result, handled: bool) {
+	if !customization_caller_may_mutate(caller) {
+		return fail("customization mutations are only allowed for the local user or local agent"), true
+	}
+	if memory_is_local_user(caller) {
+		return {}, false
+	}
+	dial := safety_dial_of(.Atlas_Skills)
+	if dial == .Free {
+		return {}, false
+	}
+	cmd_type := command_type(cmd)
+	cmd_json := command_wire_json(cmd)
+	sig := fmt.tprintf("cust_%s", proposal_hash_hex16({cmd_type, cmd_json}, context.temp_allocator))
+	eff_why := strings.trim_space(why)
+	if eff_why == "" {
+		eff_why = fmt.tprintf("Requested by local agent while Atlas Skills safety dial is %s", SAFETY_DIAL_NAMES[dial])
+	}
+	prop_id, _, serr := pending_proposals_stage(Pending_Proposal{
+		kind            = "customization",
+		signature       = sig,
+		summary         = summary,
+		why             = eff_why,
+		custom_cmd_type = cmd_type,
+		custom_cmd_json = cmd_json,
+	}, context.temp_allocator)
+	if serr != "" {
+		return fail(serr), true
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"queued":true,"proposal_id":`); json_quote(&b, prop_id)
+	strings.write_string(&b, `,"summary":`); json_quote(&b, summary)
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, true
 }
 
 @(private = "package")
@@ -348,50 +586,107 @@ customization_probe_native_file :: proc(
 	})
 }
 
+@(private = "file")
+customization_dedup_native_instructions :: proc(
+	raw: []Native_Instruction_File,
+	allocator := context.temp_allocator,
+) -> [dynamic]Native_Instruction_File {
+	out := make([dynamic]Native_Instruction_File, 0, len(raw), allocator)
+	real_to_idx := make(map[string]int, len(raw), context.temp_allocator)
+
+	add_linked :: proc(dst: ^Native_Instruction_File, path: string, read_only: bool, alloc := context.temp_allocator) {
+		if path == "" || path == dst.source_path do return
+		for lp in dst.linked_paths {
+			if lp == path do return
+		}
+		if dst.linked_paths == nil {
+			dst.linked_paths = make([dynamic]string, 0, 2, alloc)
+		}
+		append(&dst.linked_paths, strings.clone(path, alloc))
+		if !read_only do dst.has_writable_link = true
+	}
+
+	for nf in raw {
+		rp := strings.trim_right(fs_real(nf.source_path), "/")
+		if rp == "" do rp = nf.source_path
+		if idx, found := real_to_idx[rp]; found {
+			ex := &out[idx]
+			prefer_new := false
+			if ex.has_symlink_ancestor && !nf.has_symlink_ancestor {
+				prefer_new = true
+			} else if ex.has_symlink_ancestor == nf.has_symlink_ancestor && ex.read_only && !nf.read_only {
+				prefer_new = true
+			}
+			if prefer_new {
+				old_path := ex.source_path
+				old_ro := ex.read_only
+				ex.harness = nf.harness
+				ex.account = nf.account
+				ex.source_path = nf.source_path
+				ex.filename = nf.filename
+				ex.bytes = nf.bytes
+				ex.digest = nf.digest
+				ex.has_symlink_ancestor = nf.has_symlink_ancestor
+				ex.can_archive = nf.can_archive
+				ex.read_only = nf.read_only
+				add_linked(ex, old_path, old_ro, allocator)
+			} else {
+				add_linked(ex, nf.source_path, nf.read_only, allocator)
+			}
+		} else {
+			item := nf
+			item.linked_paths = make([dynamic]string, 0, 0, allocator)
+			real_to_idx[rp] = len(out)
+			append(&out, item)
+		}
+	}
+	return out
+}
+
 @(private = "package")
 customization_discover_native_instructions :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Instruction_File {
-	out := make([dynamic]Native_Instruction_File, 0, 8, allocator)
+	raw := make([dynamic]Native_Instruction_File, 0, 8, context.temp_allocator)
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
 
 	// 1. pi: <pi_agent_dir>/AGENTS.md
 	pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
 	if pdir != "" {
-		customization_probe_native_file(&out, &seen, "pi", "default", fmt.tprintf("%s/AGENTS.md", pdir), false, allocator)
+		customization_probe_native_file(&raw, &seen, "pi", "default", fmt.tprintf("%s/AGENTS.md", pdir), false, allocator)
 	}
 
 	// 2. claude: per-account <claude_dir>/CLAUDE.md
 	if customization_home_override != "" {
-		customization_probe_native_file(&out, &seen, "claude", "default", fmt.tprintf("%s/.claude/CLAUDE.md", home), false, allocator)
+		customization_probe_native_file(&raw, &seen, "claude", "default", fmt.tprintf("%s/.claude/CLAUDE.md", home), false, allocator)
 	} else {
 		for acc in claude_accounts(.Claude) {
 			if acc.dir == "" do continue
 			label := acc.label != "" ? acc.label : "default"
-			customization_probe_native_file(&out, &seen, "claude", label, fmt.tprintf("%s/CLAUDE.md", strings.trim_right(acc.dir, "/")), false, allocator)
+			customization_probe_native_file(&raw, &seen, "claude", label, fmt.tprintf("%s/CLAUDE.md", strings.trim_right(acc.dir, "/")), false, allocator)
 		}
 	}
 
 	// 3. codex: per-account <codex_dir>/AGENTS.md and AGENTS.override.md
 	if customization_home_override != "" {
-		customization_probe_native_file(&out, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.md", home), false, allocator)
-		customization_probe_native_file(&out, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.override.md", home), false, allocator)
+		customization_probe_native_file(&raw, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.md", home), false, allocator)
+		customization_probe_native_file(&raw, &seen, "codex", "default", fmt.tprintf("%s/.codex/AGENTS.override.md", home), false, allocator)
 	} else {
 		for acc in claude_accounts(.Codex) {
 			if acc.dir == "" do continue
 			label := acc.label != "" ? acc.label : "default"
 			d := strings.trim_right(acc.dir, "/")
-			customization_probe_native_file(&out, &seen, "codex", label, fmt.tprintf("%s/AGENTS.md", d), false, allocator)
-			customization_probe_native_file(&out, &seen, "codex", label, fmt.tprintf("%s/AGENTS.override.md", d), false, allocator)
+			customization_probe_native_file(&raw, &seen, "codex", label, fmt.tprintf("%s/AGENTS.md", d), false, allocator)
+			customization_probe_native_file(&raw, &seen, "codex", label, fmt.tprintf("%s/AGENTS.override.md", d), false, allocator)
 		}
 	}
 
 	// 4. agy: ~/.gemini/AGENTS.md and ~/.gemini/GEMINI.md (read-only discovery ONLY — NEVER <data_dir>/antigravity/profiles/)
 	if home != "" {
-		customization_probe_native_file(&out, &seen, "agy", "default", fmt.tprintf("%s/.gemini/AGENTS.md", home), true, allocator)
-		customization_probe_native_file(&out, &seen, "agy", "default", fmt.tprintf("%s/.gemini/GEMINI.md", home), true, allocator)
+		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/AGENTS.md", home), true, allocator)
+		customization_probe_native_file(&raw, &seen, "agy", "default", fmt.tprintf("%s/.gemini/GEMINI.md", home), true, allocator)
 	}
 
-	return out
+	return customization_dedup_native_instructions(raw[:], allocator)
 }
 
 // ---- adoption backup & restore helpers ----
@@ -424,7 +719,18 @@ adoption_write_manifest_json :: proc(b: ^strings.Builder, m: Adoption_Manifest) 
 	strings.write_string(b, `,"dest_path":`); json_quote(b, m.dest_path)
 	fmt.sbprintf(b, `,"archived":%s`, m.archived ? "true" : "false")
 	strings.write_string(b, `,"backup_rel":`); json_quote(b, m.backup_rel)
-	fmt.sbprintf(b, `,"ts":%d,"restored":%s,"restored_ts":%d}}`, m.ts, m.restored ? "true" : "false", m.restored_ts)
+	fmt.sbprintf(b, `,"ts":%d,"restored":%s,"restored_ts":%d`, m.ts, m.restored ? "true" : "false", m.restored_ts)
+	if len(m.removed_symlinks) > 0 {
+		strings.write_string(b, `,"removed_symlinks":[`)
+		for rs, i in m.removed_symlinks {
+			if i > 0 do strings.write_byte(b, ',')
+			strings.write_string(b, `{"link_path":`); json_quote(b, rs.link_path)
+			strings.write_string(b, `,"target":`); json_quote(b, rs.target)
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, ']')
+	}
+	strings.write_byte(b, '}')
 }
 
 @(private = "file")
@@ -458,6 +764,19 @@ adoption_parse_manifest :: proc(raw: string, allocator := context.temp_allocator
 	m.ts = get_i(o, "ts")
 	m.restored = get_b(o, "restored")
 	m.restored_ts = get_i(o, "restored_ts")
+	if arr, aok := o["removed_symlinks"].(json.Array); aok && len(arr) > 0 {
+		rs_list := make([dynamic]Adoption_Removed_Symlink, 0, len(arr), allocator)
+		for it in arr {
+			ro, rok := it.(json.Object)
+			if !rok do continue
+			lp := get_s(ro, "link_path", a = allocator)
+			tg := get_s(ro, "target", a = allocator)
+			if lp != "" && tg != "" {
+				append(&rs_list, Adoption_Removed_Symlink{link_path = lp, target = tg})
+			}
+		}
+		m.removed_symlinks = rs_list[:]
+	}
 	return m, true
 }
 
@@ -535,10 +854,15 @@ customization_write_native_file_json :: proc(b: ^strings.Builder, nf: Native_Ins
 	strings.write_string(b, `,"filename":`); json_quote(b, nf.filename)
 	fmt.sbprintf(b, `,"bytes":%d,"digest":`, nf.bytes)
 	json_quote(b, nf.digest)
-	fmt.sbprintf(b, `,"has_symlink_ancestor":%s,"can_archive":%s,"read_only":%s}}`,
+	fmt.sbprintf(b, `,"has_symlink_ancestor":%s,"can_archive":%s,"read_only":%s,"linked_paths":[`,
 		nf.has_symlink_ancestor ? "true" : "false",
 		nf.can_archive ? "true" : "false",
 		nf.read_only ? "true" : "false")
+	for lp, i in nf.linked_paths {
+		if i > 0 do strings.write_byte(b, ',')
+		json_quote(b, lp)
+	}
+	strings.write_string(b, `]}`)
 }
 
 @(private = "file")
@@ -667,8 +991,8 @@ instructions_get_apply :: proc(c: Instructions_Get, caller: Caller) -> (Result, 
 }
 
 instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can modify Deckhand instructions"), false
+	if !customization_caller_may_mutate(caller) {
+		return fail("only the local user or local agent can modify Deckhand instructions"), false
 	}
 	target, fname, tok := customization_target_to_file(c.target)
 	if !tok {
@@ -697,6 +1021,13 @@ instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, 
 	if has_text {
 		if serr := customization_scan_user_text(new_text); serr != "" {
 			return fail(serr), false
+		}
+	}
+
+	if !memory_is_local_user(caller) {
+		qsum := has_mode && has_text ? fmt.tprintf("Update %s instructions (%s, %d bytes)", target, mode_str, len(new_text)) : (has_mode ? fmt.tprintf("Set %s instructions mode to %s", target, mode_str) : fmt.tprintf("Update %s instructions (%d bytes)", target, len(new_text)))
+		if qres, handled := customization_gate_or_queue(caller, c, qsum, ""); handled {
+			return qres, false
 		}
 	}
 
@@ -729,8 +1060,10 @@ instructions_set_apply :: proc(c: Instructions_Set, caller: Caller) -> (Result, 
 	final_exists := prev_exists
 	if has_text {
 		rel_key := fmt.tprintf("global/%s", fname)
-		summary := fmt.tprintf("user edited %s (%d bytes)", rel_key, len(new_text))
-		cid, cerr := rule_commit_file_and_ledger(real_dir, abs_path, rel_key, new_text, prev_raw, prev_exists, "user_direct", "user edited instruction", summary)
+		who := customization_ledger_who(caller)
+		summary := fmt.tprintf("%s edited %s (%d bytes)", who == "user_direct" ? "user" : "agent", rel_key, len(new_text))
+		why_txt := who == "user_direct" ? "user edited instruction" : "agent edited instruction"
+		cid, cerr := rule_commit_file_and_ledger(real_dir, abs_path, rel_key, new_text, prev_raw, prev_exists, who, why_txt, summary)
 		if cerr != "" do return fail(cerr), false
 		change_id = cid
 		final_raw = new_text
@@ -790,8 +1123,8 @@ customization_is_deckhand_owned_path :: proc(path: string) -> bool {
 }
 
 instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Result, bool) {
-	if !memory_is_local_user(caller) {
-		return fail("only the local user can adopt native instructions"), false
+	if !customization_caller_may_mutate(caller) {
+		return fail("only the local user or local agent can adopt native instructions"), false
 	}
 	target, fname, tok := customization_target_to_file(c.target)
 	if !tok {
@@ -889,6 +1222,13 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 		}
 	}
 
+	if !memory_is_local_user(caller) {
+		qsum := fmt.tprintf("Adopt native %s (%s) into Deckhand %s%s", filepath.base(src_path), harness_lbl, target, c.archive_source ? " (archive native copy)" : "")
+		if qres, handled := customization_gate_or_queue(caller, c, qsum, ""); handled {
+			return qres, false
+		}
+	}
+
 	sync.lock(&rules_mu)
 	defer sync.unlock(&rules_mu)
 
@@ -902,6 +1242,26 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	prev_raw, prev_exists, perr := memory_read_text_nofollow(dest_path, context.temp_allocator)
 	if perr != "" do return fail(perr), false
 
+	// Collect alias symlinks BEFORE moving src_path so realpath resolution succeeds.
+	real_src := strings.trim_right(fs_real(src_path), "/")
+	planned_symlinks: [dynamic]Adoption_Removed_Symlink
+	kept_symlinks: [dynamic]string
+	if c.archive_source && c.cleanup_symlinks && real_src != "" {
+		cand_links := make([dynamic]string, 0, 4, context.temp_allocator)
+		for nf in natives {
+			nf_real := strings.trim_right(fs_real(nf.source_path), "/")
+			if nf.source_path == src_path || (nf_real != "" && nf_real == real_src) {
+				if nf.source_path != src_path {
+					append(&cand_links, nf.source_path)
+				}
+				for lp in nf.linked_paths {
+					append(&cand_links, lp)
+				}
+			}
+		}
+		planned_symlinks, kept_symlinks = customization_prepare_alias_symlinks(real_src, cand_links[:], context.temp_allocator)
+	}
+
 	// When archiving, move source into backup + write manifest BEFORE committing the
 	// Deckhand copy / overrides.json, so a failed archive never leaves partial state,
 	// and a failed Deckhand commit cleanly rolls back the archive.
@@ -909,6 +1269,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	archived := false
 	backup_entry_dir := ""
 	backup_dst := ""
+	removed_symlinks: [dynamic]Adoption_Removed_Symlink
 	if c.archive_source {
 		backups_root := adoption_backups_root(context.temp_allocator)
 		if backups_root == "" {
@@ -929,19 +1290,23 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
 			return fail(merr), false
 		}
+		if c.cleanup_symlinks && len(planned_symlinks) > 0 {
+			removed_symlinks = customization_unlink_alias_symlinks(planned_symlinks[:], context.temp_allocator)
+		}
 		now := time.now()._nsec / 1_000_000_000
 		manifest := Adoption_Manifest{
-			id          = adopt_id,
-			kind        = "instruction",
-			harness     = harness_lbl,
-			account     = account_lbl,
-			source_path = src_path,
-			dest_path   = dest_path,
-			archived    = true,
-			backup_rel  = fmt.tprintf("payload/%s", base),
-			ts          = now,
-			restored    = false,
-			restored_ts = 0,
+			id               = adopt_id,
+			kind             = "instruction",
+			harness          = harness_lbl,
+			account          = account_lbl,
+			source_path      = src_path,
+			dest_path        = dest_path,
+			archived         = true,
+			backup_rel       = fmt.tprintf("payload/%s", base),
+			ts               = now,
+			restored         = false,
+			restored_ts      = 0,
+			removed_symlinks = removed_symlinks[:],
 		}
 		mb := strings.builder_make(context.temp_allocator)
 		adoption_write_manifest_json(&mb, manifest)
@@ -949,6 +1314,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
 		if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
 			_ = adoption_move_path(backup_dst, src_path)
+			_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
 			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
 			return fail(merr2), false
 		}
@@ -957,10 +1323,11 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 
 	rel_key := fmt.tprintf("global/%s", fname)
 	summary := fmt.tprintf("adopted %s into %s", filepath.base(src_path), rel_key)
-	cid, cerr := rule_commit_file_and_ledger(real_dir, dest_path, rel_key, src_text, prev_raw, prev_exists, "user_direct", fmt.tprintf("adopted from %s", src_path), summary)
+	cid, cerr := rule_commit_file_and_ledger(real_dir, dest_path, rel_key, src_text, prev_raw, prev_exists, customization_ledger_who(caller), fmt.tprintf("adopted from %s", src_path), summary)
 	if cerr != "" {
 		if archived {
 			_ = adoption_move_path(backup_dst, src_path)
+			_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
 			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
 		}
 		return fail(cerr), false
@@ -973,6 +1340,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 			memory_restore_file(real_dir, dest_path, prev_raw, prev_exists)
 			if archived {
 				_ = adoption_move_path(backup_dst, src_path)
+				_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
 				_ = adoption_remove_recursive_nofollow(backup_entry_dir)
 			}
 			return fail(werr), false
@@ -987,7 +1355,24 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	strings.write_string(&b, `,"target":`); json_quote(&b, target)
 	strings.write_string(&b, `,"mode":`); json_quote(&b, eff_mode)
 	strings.write_string(&b, `,"digest":`); json_quote(&b, digest)
-	fmt.sbprintf(&b, `,"archived":%s,"change_id":%d}}`, archived ? "true" : "false", cid)
+	fmt.sbprintf(&b, `,"archived":%s,"change_id":%d`, archived ? "true" : "false", cid)
+	if len(removed_symlinks) > 0 {
+		strings.write_string(&b, `,"removed_symlinks":[`)
+		for rs, i in removed_symlinks {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, rs.link_path)
+		}
+		strings.write_byte(&b, ']')
+	}
+	if len(kept_symlinks) > 0 {
+		strings.write_string(&b, `,"kept_symlinks":[`)
+		for kp, i in kept_symlinks {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, kp)
+		}
+		strings.write_byte(&b, ']')
+	}
+	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
@@ -1111,6 +1496,11 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 		_ = adoption_remove_recursive_nofollow(prev_sibling)
 	}
 
+	restored_symlinks := 0
+	if len(m.removed_symlinks) > 0 {
+		restored_symlinks = customization_recreate_alias_symlinks(m.removed_symlinks, c.force_overwrite)
+	}
+
 	removed_copy := false
 	if c.remove_deckhand_copy && m.dest_path != "" {
 		// Strictly verify dest_path is inside <notes_root>/instructions/ or <notes_root>/skills/.
@@ -1192,6 +1582,6 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 	strings.write_string(&b, `{"id":`); json_quote(&b, m.id)
 	strings.write_string(&b, `,"source_path":`); json_quote(&b, m.source_path)
 	strings.write_string(&b, `,"dest_path":`); json_quote(&b, m.dest_path)
-	fmt.sbprintf(&b, `,"restored":true,"removed_deckhand_copy":%s}}`, removed_copy ? "true" : "false")
+	fmt.sbprintf(&b, `,"restored":true,"removed_deckhand_copy":%s,"restored_symlinks":%d}}`, removed_copy ? "true" : "false", restored_symlinks)
 	return {ok = true, data = strings.to_string(b)}, false
 }

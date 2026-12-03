@@ -5,9 +5,9 @@ package core
 //
 // Security invariants:
 //   - Sibling assets (templates/, bin/, scripts/, references/, etc.) are ONLY ever exported
-//     for `created_by == "user"` skills whose scanned SHA-256 manifest matches the trusted
-//     entry in <data_dir>/skill-asset-manifests.json.
-//   - Agent-authored skills (`created_by == "agent"`) NEVER export sibling files.
+//     when their scanned SHA-256 manifest matches the explicitly trusted entry in
+//     <data_dir>/skill-asset-manifests.json (for both user-owned and explicitly trusted
+//     agent-authored skills; untrusted sibling files are NEVER exported).
 //   - Every directory and file open uses O_NOFOLLOW; symlinks and non-regular files are refused.
 //   - Credential filenames/directories (.env, *token*, *secret*, *credential*, auth.json,
 //     oauth.json, settings_credential, credential_fd) are strictly refused.
@@ -353,7 +353,7 @@ skills_asset_manifests_save_locked :: proc(manifests: map[string]Skill_Asset_Man
 // <data_dir>/skill-asset-manifests.json and re-syncs harness exports.
 // Refuses agent-authored skills and any skill directory containing symlinks or credentials.
 @(private = "package")
-skill_assets_trust_slug :: proc(slug: string, allocator := context.temp_allocator) -> (manifest_sha256: string, file_count: int, err: string) {
+skill_assets_trust_slug :: proc(slug: string, allocator := context.temp_allocator, expected_manifest_sha256 := "") -> (manifest_sha256: string, file_count: int, err: string) {
 	if !skill_name_ok(slug) do return "", 0, "invalid skill name"
 
 	sync.lock(&skills_mu)
@@ -373,12 +373,15 @@ skill_assets_trust_slug :: proc(slug: string, allocator := context.temp_allocato
 
 	meta, _, fm_ok, fm_err := skill_parse_frontmatter(raw_md, context.temp_allocator)
 	if !fm_ok do return "", 0, fm_err
-	if meta.created_by != "user" {
-		return "", 0, "agent-authored skills cannot trust or export sibling assets"
+	if meta.created_by != "user" && meta.created_by != "agent" {
+		return "", 0, "skill has unsupported created_by provenance"
 	}
 
 	scan, serr := skill_scan_assets(skill_dir, context.temp_allocator)
 	if serr != "" do return "", 0, serr
+	if expected_manifest_sha256 != "" && scan.manifest_sha256 != expected_manifest_sha256 {
+		return "", 0, "skill assets changed since trust request (expected_manifest_sha256 mismatch)"
+	}
 
 	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
 	if len(scan.files) == 0 {
@@ -418,7 +421,7 @@ skill_assets_status_locked :: proc(
 	st.has_assets = len(scan.files) > 0
 	st.manifest_sha256 = strings.clone(scan.manifest_sha256, allocator)
 
-	if created_by != "user" {
+	if created_by != "user" && created_by != "agent" {
 		st.trusted = false
 		st.dirty = false
 		return st
@@ -678,7 +681,7 @@ skill_export_dir_atomic :: proc(
 	// Determine trusted sibling assets once so we can both short-circuit identical exports
 	// and copy verified files during staging without scanning twice.
 	desired_assets: []Skill_Asset_Entry
-	if created_by == "user" && src_skill_dir != "" {
+	if (created_by == "user" || created_by == "agent") && src_skill_dir != "" {
 		if trusted, has_trusted := manifests[slug]; has_trusted {
 			scan, serr := skill_scan_assets(src_skill_dir, context.temp_allocator)
 			if serr == "" && len(scan.files) > 0 &&

@@ -272,15 +272,25 @@ customization_set_cas_no_line_cap_and_permissions :: proc(t: ^testing.T) {
 	ui := Caller{kind = .UI}
 	ctl := Caller{kind = .Control}
 
-	// Non-local / untrusted callers refused.
-	r_denied := run_command(Instructions_Set{target = "global", text = string("nope\n")}, ctl)
-	testing.expect(t, !r_denied.ok, "non-local caller must be refused for Instructions_Set")
-	panel := Caller{kind = .Panel, tab_id = 7}
+	// Untrusted callers (.Mod, remote hub, paired web) must be refused for mutations,
+	// and .Mod must be refused even for read-only Instructions_Get / Adoption_List.
+	hub := Caller{kind = .UI, hub = true}
+	web := Caller{kind = .UI, web = true}
 	mod_all := Caller{kind = .Mod, mod_id = "test-mod", mod_caps = MOD_CAPS_ALL}
-	testing.expect(t, !run_command(Instructions_Get{}, panel).ok, "panel tab must be refused Instructions_Get")
-	testing.expect(t, !run_command(Adoption_List{}, panel).ok, "panel tab must be refused Adoption_List")
+	testing.expect(t, !run_command(Instructions_Set{target = "global", text = string("nope\n")}, hub).ok, "hub caller must be refused for Instructions_Set")
+	testing.expect(t, !run_command(Instructions_Set{target = "global", text = string("nope\n")}, web).ok, "web caller must be refused for Instructions_Set")
+	testing.expect(t, !run_command(Instructions_Set{target = "global", text = string("nope\n")}, mod_all).ok, "mod caller must be refused for Instructions_Set")
 	testing.expect(t, !run_command(Instructions_Get{}, mod_all).ok, "mod caller must be refused Instructions_Get")
 	testing.expect(t, !run_command(Adoption_List{}, mod_all).ok, "mod caller must be refused Adoption_List")
+	// Local agent (.Panel / .Control) may read Instructions_Get / Adoption_List, and under
+	// Balanced/Strict queues a customization Inbox proposal rather than writing directly.
+	panel := Caller{kind = .Panel, tab_id = 7}
+	testing.expect(t, run_command(Instructions_Get{}, panel).ok, "local panel tab may read Instructions_Get")
+	testing.expect(t, run_command(Adoption_List{}, panel).ok, "local panel tab may read Adoption_List")
+	r_ctl_q := run_command(Instructions_Set{target = "global", text = string("queued\n")}, ctl)
+	testing.expect(t, r_ctl_q.ok, "local control caller should queue proposal under default Strict/Balanced dial")
+	d_ctl_q := cust_parse_data(t, r_ctl_q)
+	testing.expect(t, cust_bool(d_ctl_q, "queued"), "local control Instructions_Set must queue under default dial")
 
 	// User can write >150 lines without hitting Atlas's RULE_GLOBAL_LINE_CAP.
 	big := strings.builder_make(context.temp_allocator)

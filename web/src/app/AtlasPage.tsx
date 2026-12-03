@@ -264,6 +264,7 @@ function policyWhatChanges(kind?: string, threshold = 3): string {
 function proposalRareBadge(p: ProposalItem): string {
   if (p.kind === "policy") return "pi policy";
   if (p.kind === "skill") return p.skill_op ? "Skill edit" : "Skill";
+  if (p.kind === "customization") return "CUSTOMIZATION";
   return "";
 }
 
@@ -274,6 +275,7 @@ function proposalIsLoaded(p: ProposalItem): boolean {
 function proposalTitle(p: ProposalItem): string {
   if (p.kind === "policy") return p.summary || policyTitle(p.policy_kind);
   if (p.kind === "skill") return p.summary || p.skill_name || p.id;
+  if (p.kind === "customization") return p.summary || p.target_file || "Customization change";
   return p.summary || p.mem_text || p.id;
 }
 
@@ -281,6 +283,7 @@ function proposalDeliveryFallback(p: ProposalItem): string {
   if (p.delivery) return p.delivery;
   if (p.kind === "policy") return policyWhatChanges(p.policy_kind, p.policy_threshold || 3);
   if (p.kind === "skill") return p.skill_description || p.summary || "";
+  if (p.kind === "customization") return "Applies this agent-requested customization change on your Mac.";
   return p.mem_text || p.summary || "";
 }
 
@@ -1024,6 +1027,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                                   <span class="muted small">{formatBytes(nf.bytes)}</span>
                                 </div>
                                 <div class="muted small mono atlas-path-line">{nf.source_path}</div>
+                                {nf.linked_paths && nf.linked_paths.length > 0 ? (
+                                  <div class="muted small">
+                                    +{nf.linked_paths.length} {nf.linked_paths.length === 1 ? "symlink" : "symlinks"}
+                                  </div>
+                                ) : null}
                               </div>
                             ))}
                           </div>
@@ -1045,6 +1053,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                                   <span class="muted small">{formatBytes(nf.bytes)}</span>
                                 </div>
                                 <div class="muted small mono atlas-path-line">{nf.source_path}</div>
+                                {nf.linked_paths && nf.linked_paths.length > 0 ? (
+                                  <div class="muted small">
+                                    +{nf.linked_paths.length} {nf.linked_paths.length === 1 ? "symlink" : "symlinks"}
+                                  </div>
+                                ) : null}
                               </div>
                             ))}
                           </div>
@@ -1180,6 +1193,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                           </div>
                           {ns.description ? <div class="small">{ns.description}</div> : null}
                           <div class="muted small mono atlas-path-line">{ns.source_path}</div>
+                          {ns.linked_paths && ns.linked_paths.length > 0 ? (
+                            <div class="muted small">
+                              +{ns.linked_paths.length} {ns.linked_paths.length === 1 ? "symlink" : "symlinks"}
+                            </div>
+                          ) : null}
                         </div>
                       ))}
                     </div>

@@ -20,6 +20,7 @@ export interface NativeInstructionFile {
   has_symlink_ancestor: boolean;
   can_archive: boolean;
   read_only: boolean;
+  linked_paths?: string[];
 }
 
 export interface HarnessInstructions {
@@ -103,6 +104,7 @@ export interface NativeSkillItem {
   can_archive: boolean;
   file_count: number;
   asset_files: string[];
+  linked_paths?: string[];
   already_in_deckhand: boolean;
 }
 
@@ -176,6 +178,7 @@ function parseNativeInstructionFile(raw: unknown): NativeInstructionFile {
     has_symlink_ancestor: asBool(o.has_symlink_ancestor),
     can_archive: asBool(o.can_archive),
     read_only: asBool(o.read_only),
+    linked_paths: asStrArray(o.linked_paths),
   };
 }
 
@@ -290,6 +293,7 @@ export function parseSkillsInventory(raw: unknown): SkillsInventoryData {
           can_archive: asBool(s.can_archive),
           file_count: Math.max(0, Math.floor(asNum(s.file_count))),
           asset_files: asStrArray(s.asset_files),
+          linked_paths: asStrArray(s.linked_paths),
           already_in_deckhand: asBool(s.already_in_deckhand),
         };
       })

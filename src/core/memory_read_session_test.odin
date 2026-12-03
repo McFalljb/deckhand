@@ -1044,8 +1044,10 @@ memory_pr1_review_p0_async_worker_error_free_and_p1_forged_gitdir_scope :: proc(
 	r_rb := run_command(Memory_Read_Session{session_id = sid_b, include_tools = true}, panel_a)
 	testing.expect(t, !r_rb.ok && r_rb.error == "not found or out of scope", "P1: forged .git must not read proj_b")
 
-	// P0: Unlink indexed transcript, then run async memory_read_session with include_tools=true
+	// P0: Wait for any background sync kicked by Memory_Search/Memory_Sessions above before mutating
+	// disk, then unlink the indexed transcript and run async memory_read_session with include_tools=true
 	// (so worker opens FD, hits !open_ok, and returns heap-allocated error freed by tick() & cancel()).
+	memory_sync_wait()
 	_ = os.remove(cl_unlinked)
 
 	heap := runtime.heap_allocator()

@@ -808,8 +808,12 @@ skills_inventory_native_refusals_and_unreadable_asset :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dir_2d), transmute([]u8)string("---\nname: refuse-2d\ndescription: 2d\n---\nBody\n"))
 	_ = os.write_entire_file(fmt.tprintf("%s/leak_2d.txt", dir_2d), transmute([]u8)string("secret\n"))
 	state.settings.claude_accounts = make([dynamic]Claude_Account_Setting, 0, 1, runtime.heap_allocator())
-	defer delete(state.settings.claude_accounts)
+	defer {
+		delete(state.settings.claude_accounts)
+		claude_accounts_gen += 1 // the cached account list is of this test's settings
+	}
 	append(&state.settings.claude_accounts, Claude_Account_Setting{label = "work", dir = dir_2d})
+	claude_accounts_gen += 1
 
 	// Symlink SKILL.md -> credential file
 	secret_box := fmt.tprintf("%s/secret-box", env.root)

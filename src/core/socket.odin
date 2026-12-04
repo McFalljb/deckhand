@@ -851,6 +851,8 @@ command_tab :: proc(cmd: Command) -> u64 {
 	case Pi_Tab_Close:      return c.tab_id
 	case Panel_Set:         return c.tab_id
 	case Panel_Remove:      return c.tab_id
+	case Action_Items_Set:  return c.tab_id
+	case Action_Item_Answer: return c.tab_id
 	case Pi_Attached:       return c.tab_id
 	case Browser_Open, Browser_Navigate, Browser_Back, Browser_Forward, Browser_Reload, Browser_Stop, Browser_Update, Browser_Popup_Open:
 		return browser_command_tab(cmd)
@@ -1437,7 +1439,7 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 			inbox_submit(Bridge_Done{request_id = call.request_id, ok = m.result.ok, error = m.result.error}, {kind = .Internal})
 		}
 		sync.unlock(&srv.mu)
-	case "command", "pi.session", "pi.status", "panel.set", "panel.remove", "pi.attached":
+	case "command", "pi.session", "pi.status", "panel.set", "panel.remove", "action_items.set", "pi.attached":
 		cmd := m.command
 		// a bridge reports for its own tab
 		#partial switch &x in cmd {
@@ -1445,6 +1447,7 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 		case Pi_Status_Update:  if x.tab_id == 0 do x.tab_id = c.caller.tab_id
 		case Panel_Set:         if x.tab_id == 0 do x.tab_id = c.caller.tab_id
 		case Panel_Remove:      if x.tab_id == 0 do x.tab_id = c.caller.tab_id
+		case Action_Items_Set:  if x.tab_id == 0 do x.tab_id = c.caller.tab_id
 		case Pi_Attached:       if x.tab_id == 0 do x.tab_id = c.caller.tab_id
 		case Claude_Session_Report: if x.tab_id == 0 do x.tab_id = c.caller.tab_id
 		case Claude_Turn_Report:    if x.tab_id == 0 do x.tab_id = c.caller.tab_id

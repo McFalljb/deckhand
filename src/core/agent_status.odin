@@ -847,7 +847,12 @@ status_explain :: proc(tab: Tab) -> string {
 	case .Waiting:  what = v.kind != .None ? fmt.tprintf("waiting for %s", PROG_KIND_NAMES[v.kind]) : "waiting for you"
 	case .Running:  what = "working"
 	case .Error:    what = "stopped with an error"
-	case .Question: what = "asked you a question"
+	case .Question:
+		if n := tab_open_action_items_count(tab); n > 0 {
+			what = n == 1 ? "1 open action item" : fmt.tprintf("%d open action items", n)
+		} else {
+			what = "asked you a question"
+		}
 	case .Unseen:   what = (v.source == .Osc7501 && v.state == .Done) || v.source == .Bridge ? "finished, not seen yet" : "unread"
 	case .Exited:   what = "exited"
 	case .None:
@@ -910,7 +915,7 @@ pi_tab_status :: proc(tab: Tab) -> Row_Status {
 	switch tab.agent {
 	case .Error:   return .Error
 	case .Working: return .Running
-	case .Idle:    return tab.question ? .Question : .None
+	case .Idle:    return (tab.question || tab_open_action_items_count(tab) > 0) ? .Question : .None
 	case .Unknown: return .None
 	}
 	return .None

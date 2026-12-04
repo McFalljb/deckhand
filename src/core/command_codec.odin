@@ -78,6 +78,7 @@ COMMAND_NAMES := [?]struct {
 	{Pi_Status_Update, "pi.status"},
 	{Panel_Set, "panel.set"},
 	{Panel_Remove, "panel.remove"},
+	{Action_Items_Set, "action_items.set"},
 	{Goto_Line, "goto"},
 	{Set_Bell, "set_notifications"},
 	{Markdown_Set_View, "markdown_view"},
@@ -173,6 +174,7 @@ Cmd_Sibling :: struct {
 
 CMD_CODECS := [?]Cmd_Codec {
 	{name = "act_target", write = true, read = true, type = Act_Target},
+	{name = "action_items", write = true, read = true, type = []Action_Item_In},
 	{name = "app_argv", write = true, redacts = true, type = []string, siblings = {{"command", string}}},
 	{name = "bell_macos", write = true, read = true, type = [Bell_Group]Maybe(Os_When)},
 	{name = "bell_sound", write = true, read = true, type = [Bell_Group]Maybe(Bell_Sound)},
@@ -189,6 +191,7 @@ CMD_CODECS := [?]Cmd_Codec {
 	{name = "harness_status_rules", write = true, read = true, type = []Harness_Status_Rule},
 	{name = "has", write = true, read = true, type = string, siblings = {{"has_*", bool}}},
 	{name = "images", write = true, read = true, type = []Prompt_Image},
+	{name = "int_list", write = true, read = true, type = []int},
 	{name = "inverse", write = true, read = true, type = bool},
 	{name = "job_finished", write = true, read = true, type = Job_Finished},
 	{name = "model_word", read = true, type = string},

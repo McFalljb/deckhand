@@ -119,6 +119,7 @@ pi_tab_restart :: proc(s: ^Open_Session, tab: ^Tab, pick_model: bool) -> Result 
 	forget_confirmations_for(tab.id)
 	socket_forget_tab(tab.id)
 	tab_clear_panels(tab)
+	tab_clear_action_items(tab)
 	if agent_picker.tab == tab.id do agent_picker = {}
 	picker_drop(tab.id)
 	tab.agent, tab.waiting, tab.question = .Unknown, false, false
@@ -289,6 +290,7 @@ claude_tab_restart :: proc(s: ^Open_Session, tab: ^Tab, flags: bool, pick_model 
 	forget_confirmations_for(tab.id)
 	socket_forget_tab(tab.id)
 	tab_clear_panels(tab)
+	tab_clear_action_items(tab)
 	claude_work_reset(tab.id)
 	prog_summary_free(&tab.prog)
 	old := term_of(tab.id)
@@ -324,6 +326,7 @@ stop_claude_tab :: proc(t: ^Tab) -> (pid: i32) {
 	forget_confirmations_for(t.id)
 	socket_forget_tab(t.id)
 	tab_clear_panels(t)
+	tab_clear_action_items(t)
 	claude_tab_gone(t)
 	prog_summary_free(&t.prog)
 	t.status, t.exit = .Exited, {}

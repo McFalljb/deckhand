@@ -320,6 +320,14 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 		case .Claude, .Pi:
 		}
 	case "images": write_prompt_images(w.b, (^[]Prompt_Image)(data)^)
+	case "int_list":
+		vals := (^[]int)(data)^
+		if len(vals) == 0 do return true
+		key(w, f.key)
+		write_int_list(w.b, vals)
+	case "action_items":
+		key(w, f.key)
+		write_action_items(w.b, (^[]Action_Item_In)(data)^)
 	case "rows":
 		key(w, f.key)
 		write_rows(w.b, (^[]Panel_Row)(data)^)
@@ -738,6 +746,50 @@ write_rows :: proc(b: ^strings.Builder, rows: []Panel_Row) {
 		kv_str(&o, "text", r.text)
 		if r.tone != .Normal do kv_str(&o, "tone", TONE_NAMES[r.tone])
 		if r.head do kv_bool(&o, "head", true)
+		obj_end(&o)
+	}
+	strings.write_byte(b, ']')
+}
+
+write_int_list :: proc(b: ^strings.Builder, vals: []int) {
+	strings.write_byte(b, '[')
+	for v, i in vals {
+		if i > 0 do strings.write_byte(b, ',')
+		strings.write_int(b, v)
+	}
+	strings.write_byte(b, ']')
+}
+
+write_action_items :: proc(b: ^strings.Builder, items: []Action_Item_In) {
+	strings.write_byte(b, '[')
+	for it, i in items {
+		if i > 0 do strings.write_byte(b, ',')
+		o := obj_begin(b)
+		kv_str(&o, "id", it.id)
+		if it.rev > 0 do kv_u64(&o, "rev", it.rev)
+		kv_str(&o, "title", it.title)
+		if it.body != "" do kv_str(&o, "context", it.body)
+		if it.mode != .Open do kv_str(&o, "mode", ACTION_ITEM_MODE_NAMES[it.mode])
+		if len(it.options) > 0 {
+			key(&o, "options")
+			strings.write_byte(b, '[')
+			for opt, oi in it.options {
+				if oi > 0 do strings.write_byte(b, ',')
+				oo := obj_begin(b)
+				kv_str(&oo, "label", opt.label)
+				if opt.description != "" do kv_str(&oo, "description", opt.description)
+				obj_end(&oo)
+			}
+			strings.write_byte(b, ']')
+		}
+		if it.allow_free_text do kv_bool(&o, "allow_free_text", true)
+		if it.default_plan != "" do kv_str(&o, "default_plan", it.default_plan)
+		if it.status != .Open do kv_str(&o, "status", ACTION_ITEM_STATUS_NAMES[it.status])
+		if len(it.answer_selected) > 0 {
+			key(&o, "answer_selected")
+			write_int_list(b, it.answer_selected)
+		}
+		if it.answer_text != "" do kv_str(&o, "answer_text", it.answer_text)
 		obj_end(&o)
 	}
 	strings.write_byte(b, ']')

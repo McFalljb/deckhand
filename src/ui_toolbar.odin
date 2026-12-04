@@ -86,7 +86,7 @@ button_click :: proc(b: Button) {
 	case .New_Chat, .Empty_New_Chat: // the harness picker under the button (harness.odin)
 		c := core.chats_project()
 		d := clay.GetElementData(clay.ID(BUTTONS[b].element))
-		if c == nil || !d.found || job_sheet_open() {
+		if c == nil || !d.found || job_sheet_open() || action_item_open() {
 			action_run(BUTTONS[b].action)
 			return
 		}
@@ -920,6 +920,10 @@ hit_tip :: proc(h: Hit) -> (label, keys: string) {
 		return setup_tip(x)
 	case Hit_Job_Sheet:
 		return job_sheet_tip(x)
+	case Hit_Action_Item:
+		return action_item_row_tip(x)
+	case Hit_Action_Item_UI:
+		return action_item_tip(x)
 	case Hit_Editor_Tool:
 		return editor_tool_tip(int(x))
 	case Hit_Files:

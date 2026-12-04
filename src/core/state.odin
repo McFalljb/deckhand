@@ -79,8 +79,9 @@ Tab :: struct {
 	agent:    Agent_State,
 	waiting:  bool, // a pi dialog is open (question tool, permission): prompts are refused
 	question: bool, // pi's last answer ended with a question (shown; does not block prompts)
-	blockers: [dynamic]string,
-	panels:   [dynamic]Panel, // published by the bridge (panel.set), in arrival order
+	blockers:     [dynamic]string,
+	panels:       [dynamic]Panel, // published by the bridge (panel.set), in arrival order
+	action_items: [dynamic]Action_Item, // published by the bridge (action_items.set), open & answered_pending
 	reload:   Tab_Reload, // pi tabs: hot reload's bookkeeping (reload.odin)
 	bridge_at: time.Time, // pi tabs: when the bridge last reported (the status tooltip)
 	nudge_notice: string, // transient runtime policy nudge notice (cleared on next prompt or tab close; not saved)

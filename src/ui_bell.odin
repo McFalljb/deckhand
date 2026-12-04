@@ -430,6 +430,7 @@ Overlay :: enum u8 {
 	Deck,
 	Settings_Page, // the Settings page in the centre (ui_settings_page.odin)
 	Job_Sheet,
+	Action_Item,
 }
 
 overlays_shown :: proc() -> bit_set[Overlay] {
@@ -445,6 +446,7 @@ overlays_shown :: proc() -> bit_set[Overlay] {
 	if deck_shown() do o += {.Deck}
 	if settings_page_shown() do o += {.Settings_Page}
 	if job_sheet_open() do o += {.Job_Sheet}
+	if action_item_open() do o += {.Action_Item}
 	return o
 }
 

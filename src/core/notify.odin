@@ -404,7 +404,7 @@ notify_pi_status :: proc(s: ^Open_Session, tab: ^Tab, agent: Agent_State, waitin
 	case waiting && !tab.waiting:                  notify_session(s, tab, .Waiting)
 	case agent == .Error && tab.agent != .Error:   notify_session(s, tab, .Error)
 	case agent == .Idle && tab.agent == .Working:
-		if question do notify_session(s, tab, .Waiting)
+		if question || tab_open_action_items_count(tab^) > 0 do notify_session(s, tab, .Waiting)
 		else if !peer_pi_is_owned(tab.id) do notify_session(s, tab, .Finished)
 	}
 }

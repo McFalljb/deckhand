@@ -241,7 +241,7 @@ peek_seen :: proc(s: ^core.Open_Session, tab: ^core.Tab) {
 peek_tick :: proc() {
 	if !peek_is_open() do return
 	s, tab, _ := find_tab(peek.tab)
-	if s == nil || s.id != peek.session || !peek_ok(s, tab) || job_sheet_open() || setup_open() {
+	if s == nil || s.id != peek.session || !peek_ok(s, tab) || job_sheet_open() || action_item_open() || setup_open() {
 		peek_close()
 		return
 	}

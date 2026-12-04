@@ -1173,9 +1173,9 @@ async function rpcOverBridge(bridge: Awaited<ReturnType<typeof createPiToolBridg
 	}
 }
 
-test("regression: 86-tool fixture fits within agy eager budget and keeps core tools direct + gateway for the rest", async () => {
+test("regression: 87-tool fixture fits within agy eager budget and keeps core tools direct + gateway for the rest", async () => {
 	const tools = buildFixtureTools();
-	assert.equal(tools.length, 86);
+	assert.equal(tools.length, 87);
 	const plan = planBridgeTools(tools);
 	assert.ok(plan.totalInputBytes > BRIDGE_EAGER_BUDGET_BYTES, "fixture must overflow budget before planning");
 	assert.ok(plan.directBytes <= BRIDGE_EAGER_BUDGET_BYTES, `plan.directBytes (${plan.directBytes}) exceeds budget`);
@@ -1189,6 +1189,7 @@ test("regression: 86-tool fixture fits within agy eager budget and keeps core to
 	assert.ok(directNames.has("subagent"), "subagent must be direct");
 	assert.ok(directNames.has("todo"), "todo must be direct");
 	assert.ok(directNames.has("ask_user"), "ask_user must be direct");
+	assert.ok(directNames.has("action_item"), "action_item must be direct");
 
 	// Every priority tool in the fixture is direct unless it genuinely cannot fit in the remaining headroom
 	const priorityInFixture = BRIDGE_PRIORITY_TOOLS.filter((name) => name in FIXTURE_SIZES);
@@ -1217,6 +1218,7 @@ test("regression: 86-tool fixture fits within agy eager budget and keeps core to
 		assert.ok(wireNames.has("subagent"), "subagent must be direct on wire");
 		assert.ok(wireNames.has("todo"), "todo must be direct on wire");
 		assert.ok(wireNames.has("ask_user"), "ask_user must be direct on wire");
+		assert.ok(wireNames.has("action_item"), "action_item must be direct on wire");
 		assert.ok(wireNames.has(BRIDGE_GATEWAY_TOOL), "deckhand_tool gateway must be present on wire");
 
 		const gwWire = wireTools.find((t) => t.name === BRIDGE_GATEWAY_TOOL);

@@ -129,6 +129,13 @@ Pending_Panels :: struct {
 }
 
 @(private = "file")
+Pending_Action_Items :: struct {
+	tab:   u64,
+	items: [dynamic]Action_Item,
+	gone:  bool,
+}
+
+@(private = "file")
 replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u64, a: runtime.Allocator) -> string {
 	assert(STATE_SECTIONS[SESSIONS_SECTION].name == "sessions")
 	ti := type_info_of(State)
@@ -137,12 +144,14 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 	tabs := make([dynamic]Pending_Tabs, context.temp_allocator)
 	panes := make([dynamic]Pending_Panes, context.temp_allocator)
 	panels := make([dynamic]Pending_Panels, context.temp_allocator)
+	action_items := make([dynamic]Pending_Action_Items, context.temp_allocator)
 	err := ""
 	defer if err != "" {
 		wire_free(&fixed, ti, a)
 		for &p in tabs do wire_free(&p.tabs, type_info_of(type_of(p.tabs)), a)
 		for &p in panes do wire_free(&p.os, type_info_of(Open_Session), a)
 		for &p in panels do wire_free(&p.panels, type_info_of(type_of(p.panels)), a)
+		for &p in action_items do wire_free(&p.items, type_info_of(type_of(p.items)), a)
 	}
 
 	// 1. decode every section
@@ -222,6 +231,13 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 				err = fmt.tprintf("%s%s", name, e)
 				return err
 			}
+		case SECTION_ACTION_ITEMS:
+			append(&action_items, Pending_Action_Items{tab = id, gone = null})
+			p := &action_items[len(action_items) - 1]
+			if !null do if e := wire_read(value, &p.items, type_info_of(type_of(p.items)), a); e != "" {
+				err = fmt.tprintf("%s%s", name, e)
+				return err
+			}
 		}
 	}
 	if full && !has_fixed[SESSIONS_SECTION] {
@@ -267,6 +283,13 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 			return err
 		}
 	}
+	for p in action_items {
+		if p.gone do continue
+		if !will_be[p.tab] {
+			err = fmt.tprintf("action_items:%d: no such tab", p.tab)
+			return err
+		}
+	}
 
 	// 3. commit (nothing below fails)
 	if full do replica_free(r, a)
@@ -289,7 +312,10 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 		}
 	}
 	for &p in tabs do if !p.gone do for &nt in p.tabs {
-		if old, has := old_tabs[nt.id]; has do nt.panels, old.panels = old.panels, {}
+		if old, has := old_tabs[nt.id]; has {
+			nt.panels, old.panels = old.panels, {}
+			nt.action_items, old.action_items = old.action_items, {}
+		}
 	}
 	wire_free(&fixed, ti, a) // what was replaced
 	// (checked above: every session and tab named here is in the replica now)
@@ -317,7 +343,7 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 		wire_free(&p.os, type_info_of(Open_Session), a)
 	}
 	tab_of := make(map[u64]^Tab, context.temp_allocator)
-	if len(panels) > 0 do for &os in r.open_sessions do for &t in os.tabs do tab_of[t.id] = &t
+	if len(panels) > 0 || len(action_items) > 0 do for &os in r.open_sessions do for &t in os.tabs do tab_of[t.id] = &t
 	for &p in panels {
 		if p.gone do continue
 		t := tab_of[p.tab]
@@ -327,6 +353,19 @@ replica_commit :: proc(r: ^State, sections: json.Object, full: bool, version: u6
 		}
 		wire_free(&t.panels, type_info_of(type_of(t.panels)), a)
 		t.panels, p.panels = p.panels, {}
+	}
+	for &p in action_items {
+		t := tab_of[p.tab]
+		if t == nil {
+			wire_free(&p.items, type_info_of(type_of(p.items)), a)
+			continue
+		}
+		wire_free(&t.action_items, type_info_of(type_of(t.action_items)), a)
+		if p.gone {
+			t.action_items = {}
+		} else {
+			t.action_items, p.items = p.items, {}
+		}
 	}
 	r.version = version
 	return ""
@@ -358,7 +397,7 @@ layout_problem :: proc(os: ^Open_Session) -> string {
 // "tabs:5" -> (SECTION_TABS, 5, true).
 @(private = "file")
 section_id :: proc(name: string) -> (prefix: string, id: u64, ok: bool) {
-	for p in ([]string{SECTION_TABS, SECTION_PANES, SECTION_PANELS}) {
+	for p in ([]string{SECTION_TABS, SECTION_PANES, SECTION_PANELS, SECTION_ACTION_ITEMS}) {
 		if !strings.has_prefix(name, p) do continue
 		n, nok := strconv.parse_u64_of_base(name[len(p):], 10)
 		if !nok do return "", 0, false

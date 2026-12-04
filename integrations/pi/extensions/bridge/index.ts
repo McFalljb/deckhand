@@ -52,6 +52,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { type Panel, type Run, type ShellRow, SUBAGENT_EVENTS } from "../../lib/rows.ts";
 import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deskSocket, deskToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
 import { peerCloseCommand, peerEventText, peerOpenCommand, peerOpenResult, peerSendCommand, peerStatusCommand, peerStatusResult, unknownSlashError } from "../../lib/peer-pi.ts";
+import { ACTION_ITEMS_ANSWER_EVENT, ACTION_ITEMS_EVENT, ACTION_ITEMS_SYNC_EVENT, BRIDGE_READY_EVENT, BRIDGE_READY_QUERY, type WireActionItem } from "../../lib/action-items.ts";
 
 export { inDesk } from "../../lib/protocol.ts";
 
@@ -99,6 +100,10 @@ export default function (pi: ExtensionAPI) {
 	const panels = new Map<string, Panel>(); // the latest of each panel, from any producer (PANELS_EVENT)
 	const panelSent = new Map<string, string>(); // panel -> the last panel.set/remove sent on this connection
 	let panelTimer: NodeJS.Timeout | undefined;
+	let actionItems: WireActionItem[] = [];
+	let actionItemsSent = ""; // last action_items.set JSON sent on this connection
+	let actionItemsReqId = ""; // line id of the latest in-flight action_items.set
+	let lastActionItemsErr = ""; // dedupe repeated refusal logs on one connection
 	let idleTimer: NodeJS.Timeout | undefined;
 	const waiters = new Map<unknown, NodeJS.Timeout | undefined>(); // pi.wait_idle id -> its timeout
 	const attach = new Attacher(); // Deckhand's pending comments (pi.attach), for the next typed message
@@ -179,6 +184,17 @@ export default function (pi: ExtensionAPI) {
 	}
 	const panelsChanged = () => void (ready && panelsOn && !closed && (panelTimer ??= setTimeout(flushPanels, PANEL_EVERY_MS)));
 
+	function flushActionItems() {
+		if (!ready || closed || !sock || sock.destroyed) return;
+		const msg = { type: "action_items.set", items: actionItems };
+		const key = JSON.stringify(msg);
+		if (actionItemsSent === key) return;
+		const id = `b${++seq}`;
+		actionItemsSent = key;
+		actionItemsReqId = id;
+		sock.write(line({ id, ...msg }));
+	}
+
 	function flushAcks() {
 		while (acks.length && ready && sock && !sock.destroyed) send({ type: "pi.attached", attachment_id: acks.shift() });
 	}
@@ -189,7 +205,24 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function handle(m: Record<string, any>) {
-		if (m.type === "result") return void calls.onResult(m); // our commands' (the rest: pi.session, pi.status…)
+		if (m.type === "result") {
+			if (actionItemsReqId && m.id === actionItemsReqId) {
+				actionItemsReqId = "";
+				const res = m.result as { ok?: unknown; error?: unknown } | undefined;
+				if (res?.ok === false) {
+					const err = typeof res.error === "string" && res.error ? res.error : "refused";
+					actionItemsSent = "";
+					if (lastActionItemsErr !== err) {
+						lastActionItemsErr = err;
+						console.error(`[deckhand-bridge] action_items.set refused: ${err}`);
+					}
+				} else {
+					lastActionItemsErr = "";
+				}
+				return;
+			}
+			return void calls.onResult(m); // our commands' (the rest: pi.session, pi.status…)
+		}
 		if (m.type === "event" && m.event === "finished") return void calls.onFinished(m);
 		if (m.id === undefined) return; // other events: none expected
 		if (m.type === "pi.prompt") {
@@ -222,6 +255,19 @@ export default function (pi: ExtensionAPI) {
 			} catch (e) {
 				return answer(m.id, { ok: false, error: e instanceof Error ? e.message : String(e) });
 			}
+		}
+		if (m.type === "pi.action_item_answer") {
+			const req = {
+				item_id: m.item_id,
+				selected: m.selected,
+				text: m.text,
+				rev: m.rev,
+				handled: false,
+				reply: (res: { ok: boolean; error?: string }) => answer(m.id, res),
+			};
+			pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, req);
+			if (!req.handled) return answer(m.id, { ok: false, error: "action items extension is not active in this pi tab" });
+			return;
 		}
 		if (m.type === "pi.attach") {
 			const a = parseAttach(m);
@@ -305,10 +351,16 @@ export default function (pi: ExtensionAPI) {
 						attempt = 0;
 						sent = "";
 						panelSent.clear();
+						actionItemsSent = "";
+						actionItemsReqId = "";
+						lastActionItemsErr = "";
 						flushAcks(); // before pi.session: Deckhand clears those comments before it sends the rest again
 						sendSession();
 						update();
 						flushPanels();
+						pi.events.emit(BRIDGE_READY_EVENT, true);
+						pi.events.emit(ACTION_ITEMS_SYNC_EVENT, undefined);
+						if (actionItems.length > 0) flushActionItems();
 					} else handle(m);
 				} catch {}
 			}
@@ -319,6 +371,7 @@ export default function (pi: ExtensionAPI) {
 			if (sock !== s) return;
 			sock = undefined;
 			ready = false;
+			pi.events.emit(BRIDGE_READY_EVENT, false);
 			for (const t of waiters.values()) clearTimeout(t); // their connection is gone
 			waiters.clear();
 			calls.failAll("the Deckhand connection closed before the result");
@@ -349,6 +402,10 @@ export default function (pi: ExtensionAPI) {
 	pi.events.on(PANELS_EVENT, (p) => {
 		mergePanels(panels, p);
 		panelsChanged();
+	});
+	pi.events.on(ACTION_ITEMS_EVENT, (items) => {
+		actionItems = Array.isArray(items) ? (items as WireActionItem[]) : [];
+		flushActionItems();
 	});
 	const shellSeen = { ours: false }; // pi-kit's shell's empty rows next to ours do not clear the blockers
 	pi.events.on(SHELL_ROWS_EVENT, (v) => {
@@ -529,8 +586,14 @@ export default function (pi: ExtensionAPI) {
 			answering = false;
 		}
 	};
-	pi.on("resources_discover", () => sayModeAgain());
+	pi.on("resources_discover", () => {
+		sayModeAgain();
+		if (ctx && !closed) pi.events.emit(BRIDGE_READY_EVENT, ready);
+	});
 	pi.events.on(MODE_QUERY, sayModeAgain);
+	pi.events.on(BRIDGE_READY_QUERY, () => {
+		if (ctx && !closed) pi.events.emit(BRIDGE_READY_EVENT, ready);
+	});
 	// The user's next typed message takes Deckhand's pending comments; pi.attached tells Deckhand to
 	// clear them (Attacher: at once if queued, else when the message starts).
 	pi.on("input", (e) => {

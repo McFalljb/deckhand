@@ -958,32 +958,6 @@ sheet_tab_order :: proc() -> []Sheet_Field {
 	return out[:]
 }
 
-// A multi-line field's cursor one line up or down, at the same column.
-@(private = "file")
-tf_line_move :: proc(f: ^Text_Field, d: int) {
-	s := tf_text(f)
-	start := strings.last_index_byte(s[:f.cursor], '\n') + 1
-	col := f.cursor - start
-	if d < 0 {
-		if start == 0 do f.cursor = 0
-		else {
-			prev := strings.last_index_byte(s[:start - 1], '\n') + 1
-			f.cursor = min(prev + col, start - 1)
-		}
-	} else {
-		nl := strings.index_byte(s[f.cursor:], '\n')
-		if nl < 0 do f.cursor = len(s)
-		else {
-			next := f.cursor + nl + 1
-			end := strings.index_byte(s[next:], '\n')
-			line_end := end < 0 ? len(s) : next + end
-			f.cursor = min(next + col, line_end)
-		}
-	}
-	for f.cursor > 0 && f.cursor < len(s) && (s[f.cursor] & 0xC0) == 0x80 do f.cursor -= 1
-	f.anchor = f.cursor
-}
-
 // Input while the sheet shows: it takes everything but ⌘Q.
 job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 	if menu.open {
@@ -1072,26 +1046,9 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 }
 
 
-// The focused field's caret, for the input method's candidate window: the
-// laid-out line (a Text render command: Clay's wrapped lines point into the
-// string the field drew) that holds the caret, and the width before it.
+// The focused field's caret, for the input method's candidate window.
 job_sheet_caret_rect :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> ([4]f32, bool) {
 	u := &job_sheet
 	if !u.open || u.caret_shown == "" do return {}, false
-	base := uintptr(raw_data(u.caret_shown))
-	for i in 0 ..< cmds.length {
-		c := &cmds.internalArray[i]
-		if c.commandType != .Text do continue
-		td := c.renderData.text
-		p := uintptr(td.stringContents.chars)
-		if p < base || p >= base + uintptr(len(u.caret_shown)) do continue
-		start := int(p - base)
-		n := int(td.stringContents.length)
-		if u.caret_at < start || u.caret_at >= start + n do continue
-		kind, bold := font_id_split(td.fontId)
-		b := c.boundingBox
-		x := b.x + text_width(u.caret_shown[start:u.caret_at], kind, bold)
-		return {x, b.y, px(CARET_W), b.height}, true
-	}
-	return {}, false
+	return multiline_caret_rect(cmds, u.caret_shown, u.caret_at)
 }

@@ -20,6 +20,7 @@ written to `~/.pi`, and pi outside Deckhand runs exactly as before. It needs pi 
 | `model-rules` | Optional, on by default. Adds `rules/gpt.md` (or `<agent-dir>/rules/gpt.md`) as `<gpt_rules>` on GPT models; steps back if `gpt_rules` is already set | GPT models |
 | `memory` | Optional, on by default. Shared Atlas memory (`memory_search`, `memory_open`, `memory_read`, `memory_note`, `memory_update`, `memory_write`, `remember`, `papercut_report`, `skill_list`, `skill_write`), frozen startup snapshot / prompt-time recall, top-level `tool_result` error-fix recall (capped at 3/session), and automatic `SKILL.md` usage tracking; in `pi-subagents` children, skips tools and policy nudges and injects only a core-gated, frozen, read-only worker brief (`<= 1,500` chars) when connected to core with Atlas learning enabled | `PI_KIT_NOTES_DIR` set or connected to core; core-gated brief only in `pi-subagents` children |
 | `notes` | Optional, off by default. pi-kit's notes reminder: past `PI_KIT_NOTES_REMIND_PERCENT` (75) of the context, one note to update the session note (in `PI_KIT_NOTES_DIR` when set) | not in pi-subagents children |
+| `action-items` | Optional, on by default. Non-blocking `action_item` tool for questions, choices, or clarifications persisted on the session branch and published via `action_items.set`; user answers (`pi.action_item_answer`) queue as `answered_pending` while working and deliver as one batched `followUp` custom message when the turn ends (or immediately when idle) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, interactive TUI, not in `PI_SUBAGENT_CHILD=1` or `PI_KIT_READONLY=1` |
 
 Optional ones are the user's switches under **Deckhand's pi extensions** (Settings › Coding agents ›
 pi; `extensions.json` `default` until chosen; only the user at this Mac changes them) and apply at
@@ -74,7 +75,7 @@ blocks edits, writes and mutating bash.
 
 ## Tests
 
-`node --test test/unit.test.ts test/deckhand.test.ts test/kit.test.ts test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts`
+`node --test test/unit.test.ts test/deckhand.test.ts test/kit.test.ts test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts test/memory.test.ts test/action-items.test.ts`
 (Node 22.18 or newer strips the types; no `node_modules`, no pi). `./build.sh test` runs them.
 They never start pi, or a real agy: `antigravity.test.ts` drives the ACP client, sign-in and provider
 against `test/fake-agy.mjs`, a stand-in agy, and `agy-approvals.test.ts` the approvals. `kit.test.ts` is pi-kit's tests of the guardrails and shell code;

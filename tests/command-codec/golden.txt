@@ -13016,6 +13016,71 @@ Pi_Tab_Close.c	dump	Pi_Tab_Close{tab_id=5000001215}
 Pi_Tab_Close.c	p.wire	=dump
 Pi_Tab_Close.c	ui.wire	=p.wire
 Pi_Tab_Close.c	clone	same
+Action_Items_Set.zero	log	{"type":"action_items.set","tab_id":0,"items":[]}
+Action_Items_Set.zero	red	{"type":"action_items.set","tab_id":0,"items":"<redacted 0 items>"}
+Action_Items_Set.zero	wire	=log
+Action_Items_Set.zero	var	{"action_items_set":{"tab_id":0,"items":[]}}
+Action_Items_Set.zero	dump	Action_Items_Set{tab_id=0, items=nil}
+Action_Items_Set.zero	p.wire	=dump
+Action_Items_Set.zero	ui.wire	=p.wire
+Action_Items_Set.zero	clone	same
+Action_Items_Set.a	log	{"type":"action_items.set","tab_id":19,"items":[{"id":"s1222 \"q\\\" \n\t ✓","rev":24,"title":"s1224 \"q\\\" \n\t ✓","context":"s1225 \"q\\\" \n\t ✓","mode":"single","options":[{"label":"s1231 \"q\\\" \n\t ✓","description":"s1232 \"q\\\" \n\t ✓"},{"label":"s1235 \"q\\\" \n\t ✓","description":"s1236 \"q\\\" \n\t ✓"}],"allow_free_text":true,"default_plan":"s1238 \"q\\\" \n\t ✓","status":"answered_pending","answer_selected":[43,44],"answer_text":"s1244 \"q\\\" \n\t ✓"},{"id":"s1247 \"q\\\" \n\t ✓","rev":49,"title":"s1249 \"q\\\" \n\t ✓","context":"s1250 \"q\\\" \n\t ✓","mode":"single","options":[{"label":"s1256 \"q\\\" \n\t ✓","description":"s1257 \"q\\\" \n\t ✓"},{"label":"s1260 \"q\\\" \n\t ✓","description":"s1261 \"q\\\" \n\t ✓"}],"allow_free_text":true,"default_plan":"s1263 \"q\\\" \n\t ✓","status":"answered_pending","answer_selected":[18,19],"answer_text":"s1269 \"q\\\" \n\t ✓"}]}
+Action_Items_Set.a	red	{"type":"action_items.set","tab_id":19,"items":"<redacted 2 items>"}
+Action_Items_Set.a	wire	=log
+Action_Items_Set.a	var	{"action_items_set":{"tab_id":19,"items":[{"id":"s1222 \"q\\\" \n\t ✓","rev":24,"title":"s1224 \"q\\\" \n\t ✓","body":"s1225 \"q\\\" \n\t ✓","mode":"single","options":[{"label":"s1231 \"q\\\" \n\t ✓","description":"s1232 \"q\\\" \n\t ✓"},{"label":"s1235 \"q\\\" \n\t ✓","description":"s1236 \"q\\\" \n\t ✓"}],"allow_free_text":true,"default_plan":"s1238 \"q\\\" \n\t ✓","status":"answered_pending","answer_selected":[43,44],"answer_text":"s1244 \"q\\\" \n\t ✓"},{"id":"s1247 \"q\\\" \n\t ✓","rev":49,"title":"s1249 \"q\\\" \n\t ✓","body":"s1250 \"q\\\" \n\t ✓","mode":"single","options":[{"label":"s1256 \"q\\\" \n\t ✓","description":"s1257 \"q\\\" \n\t ✓"},{"label":"s1260 \"q\\\" \n\t ✓","description":"s1261 \"q\\\" \n\t ✓"}],"allow_free_text":true,"default_plan":"s1263 \"q\\\" \n\t ✓","status":"answered_pending","answer_selected":[18,19],"answer_text":"s1269 \"q\\\" \n\t ✓"}]}}
+Action_Items_Set.a	dump	Action_Items_Set{tab_id=19, items=[Action_Item_In{id="s1222 \"q\\\" \n\t ✓", rev=24, title="s1224 \"q\\\" \n\t ✓", body="s1225 \"q\\\" \n\t ✓", mode=.Single, options=[Action_Item_Option_In{label="s1231 \"q\\\" \n\t ✓", description="s1232 \"q\\\" \n\t ✓"}, Action_Item_Option_In{label="s1235 \"q\\\" \n\t ✓", description="s1236 \"q\\\" \n\t ✓"}], allow_free_text=true, default_plan="s1238 \"q\\\" \n\t ✓", status=.Answered_Pending, answer_selected=[43, 44], answer_text="s1244 \"q\\\" \n\t ✓"}, Action_Item_In{id="s1247 \"q\\\" \n\t ✓", rev=49, title="s1249 \"q\\\" \n\t ✓", body="s1250 \"q\\\" \n\t ✓", mode=.Single, options=[Action_Item_Option_In{label="s1256 \"q\\\" \n\t ✓", description="s1257 \"q\\\" \n\t ✓"}, Action_Item_Option_In{label="s1260 \"q\\\" \n\t ✓", description="s1261 \"q\\\" \n\t ✓"}], allow_free_text=true, default_plan="s1263 \"q\\\" \n\t ✓", status=.Answered_Pending, answer_selected=[18, 19], answer_text="s1269 \"q\\\" \n\t ✓"}]}
+Action_Items_Set.a	p.wire	=dump
+Action_Items_Set.a	ui.wire	=p.wire
+Action_Items_Set.a	clone	same
+Action_Items_Set.b	log	{"type":"action_items.set","tab_id":5000001218,"items":[{"id":"subagent","rev":5000001223,"title":"user:pw@bare1224.example/x","context":"shell sh1225: run it","mode":"multi","options":[{"label":"https://user:pw@host1231.example/p?q=1#f","description":"subagent"}],"default_plan":"user:pw@bare1234.example/x","status":"answered_pending","answer_selected":[-3],"answer_text":"user:pw@bare1239.example/x"}]}
+Action_Items_Set.b	red	{"type":"action_items.set","tab_id":5000001218,"items":"<redacted 1 items>"}
+Action_Items_Set.b	wire	=log
+Action_Items_Set.b	var	{"action_items_set":{"tab_id":5000001218,"items":[{"id":"subagent","rev":5000001223,"title":"user:pw@bare1224.example/x","body":"shell sh1225: run it","mode":"multi","options":[{"label":"https://user:pw@host1231.example/p?q=1#f","description":"subagent"}],"allow_free_text":false,"default_plan":"user:pw@bare1234.example/x","status":"answered_pending","answer_selected":[-3],"answer_text":"user:pw@bare1239.example/x"}]}}
+Action_Items_Set.b	dump	Action_Items_Set{tab_id=5000001218, items=[Action_Item_In{id="subagent", rev=5000001223, title="user:pw@bare1224.example/x", body="shell sh1225: run it", mode=.Multi, options=[Action_Item_Option_In{label="https://user:pw@host1231.example/p?q=1#f", description="subagent"}], allow_free_text=false, default_plan="user:pw@bare1234.example/x", status=.Answered_Pending, answer_selected=[-3], answer_text="user:pw@bare1239.example/x"}]}
+Action_Items_Set.b	p.wire	=dump
+Action_Items_Set.b	ui.wire	=p.wire
+Action_Items_Set.b	clone	same
+Action_Items_Set.c	log	{"type":"action_items.set","tab_id":5000001218,"items":[{"id":"https://user:pass@host1222.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1222#frag","rev":5000001223,"title":"https://user:pass@host1224.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1224#frag","context":"https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag","mode":"multi","options":[{"label":"https://user:pass@host1231.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1231#frag","description":"https://user:pass@host1232.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1232#frag"}],"default_plan":"https://user:pass@host1234.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1234#frag","status":"answered_pending","answer_selected":[-3],"answer_text":"https://user:pass@host1239.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1239#frag"}]}
+Action_Items_Set.c	red	{"type":"action_items.set","tab_id":5000001218,"items":"<redacted 1 items>"}
+Action_Items_Set.c	wire	=log
+Action_Items_Set.c	var	{"action_items_set":{"tab_id":5000001218,"items":[{"id":"https://user:pass@host1222.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1222#frag","rev":5000001223,"title":"https://user:pass@host1224.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1224#frag","body":"https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag","mode":"multi","options":[{"label":"https://user:pass@host1231.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1231#frag","description":"https://user:pass@host1232.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1232#frag"}],"allow_free_text":false,"default_plan":"https://user:pass@host1234.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1234#frag","status":"answered_pending","answer_selected":[-3],"answer_text":"https://user:pass@host1239.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1239#frag"}]}}
+Action_Items_Set.c	dump	Action_Items_Set{tab_id=5000001218, items=[Action_Item_In{id="https://user:pass@host1222.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1222#frag", rev=5000001223, title="https://user:pass@host1224.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1224#frag", body="https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag", mode=.Multi, options=[Action_Item_Option_In{label="https://user:pass@host1231.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1231#frag", description="https://user:pass@host1232.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1232#frag"}], allow_free_text=false, default_plan="https://user:pass@host1234.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1234#frag", status=.Answered_Pending, answer_selected=[-3], answer_text="https://user:pass@host1239.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1239#frag"}]}
+Action_Items_Set.c	p.wire	=dump
+Action_Items_Set.c	ui.wire	=p.wire
+Action_Items_Set.c	clone	same
+Action_Item_Answer.zero	log	{"type":"action_item_answer","tab_id":0,"item_id":""}
+Action_Item_Answer.zero	red	=log
+Action_Item_Answer.zero	wire	=log
+Action_Item_Answer.zero	var	{"action_item_answer":{"tab_id":0,"item_id":"","selected":[],"text":"","rev":0}}
+Action_Item_Answer.zero	dump	Action_Item_Answer{tab_id=0, item_id="", selected=nil, text="", rev=0}
+Action_Item_Answer.zero	p.wire	=dump
+Action_Item_Answer.zero	ui.wire	=p.wire
+Action_Item_Answer.zero	clone	same
+Action_Item_Answer.a	log	{"type":"action_item_answer","tab_id":22,"item_id":"s1222 \"q\\\" \n\t ✓","selected":[25,26],"text":"s1226 \"q\\\" \n\t ✓","rev":28}
+Action_Item_Answer.a	red	{"type":"action_item_answer","tab_id":22,"item_id":"s1222 \"q\\\" \n\t ✓","selected":[25,26],"text":"<redacted 17 bytes>","rev":28}
+Action_Item_Answer.a	wire	=log
+Action_Item_Answer.a	var	{"action_item_answer":{"tab_id":22,"item_id":"s1222 \"q\\\" \n\t ✓","selected":[25,26],"text":"s1226 \"q\\\" \n\t ✓","rev":28}}
+Action_Item_Answer.a	dump	Action_Item_Answer{tab_id=22, item_id="s1222 \"q\\\" \n\t ✓", selected=[25, 26], text="s1226 \"q\\\" \n\t ✓", rev=28}
+Action_Item_Answer.a	p.wire	=dump
+Action_Item_Answer.a	ui.wire	=p.wire
+Action_Item_Answer.a	clone	same
+Action_Item_Answer.b	log	{"type":"action_item_answer","tab_id":5000001221,"item_id":"subagent","selected":[-3],"text":"shell sh1225: run it","rev":5000001226}
+Action_Item_Answer.b	red	{"type":"action_item_answer","tab_id":5000001221,"item_id":"subagent","selected":[-3],"text":"<redacted 20 bytes>","rev":5000001226}
+Action_Item_Answer.b	wire	=log
+Action_Item_Answer.b	var	{"action_item_answer":{"tab_id":5000001221,"item_id":"subagent","selected":[-3],"text":"shell sh1225: run it","rev":5000001226}}
+Action_Item_Answer.b	dump	Action_Item_Answer{tab_id=5000001221, item_id="subagent", selected=[-3], text="shell sh1225: run it", rev=5000001226}
+Action_Item_Answer.b	p.wire	=dump
+Action_Item_Answer.b	ui.wire	=p.wire
+Action_Item_Answer.b	clone	same
+Action_Item_Answer.c	log	{"type":"action_item_answer","tab_id":5000001221,"item_id":"https://user:pass@host1222.examp","selected":[-3],"text":"https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag","rev":5000001226}
+Action_Item_Answer.c	red	{"type":"action_item_answer","tab_id":5000001221,"item_id":"https://user:pass@host1222.examp","selected":[-3],"text":"<redacted 119 bytes>","rev":5000001226}
+Action_Item_Answer.c	wire	{"type":"action_item_answer","tab_id":5000001221,"item_id":"https://user:pass@host1222.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1222#frag","selected":[-3],"text":"https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag","rev":5000001226}
+Action_Item_Answer.c	var	{"action_item_answer":{"tab_id":5000001221,"item_id":"https://user:pass@host1222.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1222#frag","selected":[-3],"text":"https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag","rev":5000001226}}
+Action_Item_Answer.c	dump	Action_Item_Answer{tab_id=5000001221, item_id="https://user:pass@host1222.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1222#frag", selected=[-3], text="https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag", rev=5000001226}
+Action_Item_Answer.c	p.wire	=dump
+Action_Item_Answer.c	p.log	ok Action_Item_Answer{tab_id=5000001221, item_id="https://user:pass@host1222.examp", selected=[-3], text="https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag", rev=5000001226}
+Action_Item_Answer.c	ui.wire	=p.wire
+Action_Item_Answer.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -13134,6 +13199,8 @@ pi.session	parse.digest	c789e3bac9dadd53 51
 pi.status	parse.digest	63130d4ed47a8b03 101
 panel.set	parse.digest	32e44feb25e35132 51
 panel.remove	parse.digest	796051d36cd2b011 31
+action_items.set	parse.digest	c44bdb2510c88a79 31
+action_item_answer	parse.digest	e9c5e7aec67018e2 61
 pi.attached	parse.digest	86772bdb80afb707 31
 system_appearance	parse.digest	dad1efa115386515 21
 open_file	parse.digest	e137dd02184b84a4 61

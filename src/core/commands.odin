@@ -980,6 +980,9 @@ Command :: union {
 	Pi_Tab_Status,
 	Pi_Tab_Send,
 	Pi_Tab_Close,
+	// Action items (action_items.odin)
+	Action_Items_Set,
+	Action_Item_Answer,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1189,6 +1192,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 		case Pi_Status_Update:  return caller.tab_id == c.tab_id
 		case Panel_Set:         return caller.tab_id == c.tab_id
 		case Panel_Remove:      return caller.tab_id == c.tab_id
+		case Action_Items_Set:  return caller.tab_id == c.tab_id
 		case Pi_Attached:       return caller.tab_id == c.tab_id
 		}
 	}
@@ -1483,6 +1487,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		events_forget_tab(tab.id)
 		tab_clear_panels(tab)
 		delete(tab.panels)
+		tab_clear_action_items(tab)
+		delete(tab.action_items)
 		prog_summary_free(&tab.prog)
 		shown := session_tab_shown(s, c.tab_id)
 		pane_tab_gone(s, c.tab_id) // its pane's next tab takes over (panes.odin)
@@ -2226,6 +2232,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if agent_picker.tab == tab.id do agent_picker = {}
 		agent_pending_drop(tab.id) // Send to Atlas text waiting for it (session_info.odin)
 		tab_clear_panels(tab) // nobody publishes them any more
+		tab_clear_action_items(tab)
 		forget_confirmations_for(tab.id) // nothing left to confirm
 		// its token dies with the process; one that runs on in a lost holder keeps it (and what it
 		// was started as) for when that holder is back (holder_recover)
@@ -2322,7 +2329,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		pi_tab_model_set(tab, c) // its model, for the tab's tooltip
 		// unknown = the last bridge connection is gone: its panels go too
 		// (the bridge publishes them again after it reconnects)
-		if c.agent == .Unknown do tab_clear_panels(tab)
+		if c.agent == .Unknown {
+			tab_clear_panels(tab)
+			tab_clear_action_items(tab)
+		}
 		comments_bridge_status(ps, was, c.agent) // pending comments: the bridge went away, or is back
 		// Semantic events: prompt.submitted when a turn starts from idle (or carries an explicit
 		// prompt_title), never on bridge reconnect (.Unknown -> .Working) or error retry alone;
@@ -2399,6 +2409,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			return {ok = true}, true
 		}
 		return {ok = true}, false // already gone
+	case Action_Items_Set:
+		return action_items_set_apply(c, caller)
+	case Action_Item_Answer:
+		return action_item_answer_apply(c, caller, request_id)
 	case Set_Panel_Collapsed:
 		id := one_line(c.panel, context.temp_allocator)
 		if r, bad := check_panel_id(id); bad do return r, false
@@ -3047,6 +3061,8 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 		events_forget_tab(tab.id)
 		tab_clear_panels(&tab)
 		delete(tab.panels)
+		tab_clear_action_items(&tab)
+		delete(tab.action_items)
 		prog_summary_free(&tab.prog)
 	}
 	for i := len(state.pending_confirmations) - 1; i >= 0; i -= 1 {
@@ -3267,6 +3283,7 @@ stop_pi_tab :: proc(tab: ^Tab) -> (pid: i32) {
 	forget_confirmations_for(tab.id)
 	socket_forget_tab(tab.id)
 	tab_clear_panels(tab)
+	tab_clear_action_items(tab)
 	if agent_picker.tab == tab.id do agent_picker = {}
 	agent_pending_drop(tab.id)
 	tab.status, tab.agent, tab.waiting, tab.question = .Exited, .Unknown, false, false

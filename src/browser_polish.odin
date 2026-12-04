@@ -1280,7 +1280,7 @@ find_step :: proc(back: bool) {
 
 @(private = "file")
 over_overlay :: proc() -> bool {
-	return palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open()
+	return palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open()
 }
 
 @(private = "file")

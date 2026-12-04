@@ -42,6 +42,7 @@ export const BRIDGE_PRIORITY_TOOLS: readonly string[] = [
 	"subagent",
 	"todo",
 	"ask_user",
+	"action_item",
 	"bash_bg",
 	"monitor",
 	"bg_wait",

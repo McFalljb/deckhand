@@ -148,6 +148,8 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "pi.status", args = "tab_id?, agent, waiting, question?, blockers?, model?, provider?, thinking?, prompt_title?", does = "a pi tab reports its status (and its model)", who = .Report},
 	{type = "panel.set", args = "panel, title?, rows", does = "a pi tab publishes one of its panels", who = .Bridge},
 	{type = "panel.remove", args = "panel", does = "a pi tab removes one of its panels", who = .Bridge},
+	{type = "action_items.set", args = "tab_id?, items", does = "a pi tab publishes its open and pending-delivery action items", who = .Bridge},
+	{type = "action_item_answer", args = "tab_id, item_id, selected?, text?, rev?", does = "answer (or edit a queued answer for) an open action item on a pi tab; delivered to the agent when its current turn ends or immediately when idle. The local user's", who = .User_Here, long_running = true},
 	{type = "pi.attached", args = "attachment_id", does = "a pi tab's bridge: the user's message took that attachment of pending comments (pi.attach); they are cleared", who = .Bridge},
 	{type = "system_appearance", args = "light", does = "the OS switched between light and dark", who = .Internal},
 	{type = "open_file", args = "path, line?, col?, session?, preview?", does = "open a file in an editor tab of a session (default: the current one; a relative path is from its folder), or focus the tab that has it; line/col are 1-based; preview: a preview tab that replaces the session's clean preview tab; created_id = tab id; data.refused when it cannot be shown (binary, over 20 MB)", who = .Anyone},

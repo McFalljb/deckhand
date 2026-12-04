@@ -1,0 +1,54 @@
+# Action items right sidebar & overlay (run with tests/scripts/action-items.sh).
+wait 800
+waitfor fake action-items bridge 10000
+eventually
+assert_state layout.right_open true
+assert_state open_sessions.0.tabs.0.agent working
+# Fold and unfold the Action items header (proves the sidebar section rendered)
+clickid acthead
+eventually
+assert_state layout.collapsed.0 _deckhand_action_items
+clickid acthead
+eventually
+assert_state layout.collapsed.# 0
+# Click first open item (ai-1), pick option 2 via key '2', tab to note field, type note, submit with Cmd+Return
+clickid actitem 0
+eventually
+assert_state focus.id action_item
+key 2
+key tab
+type use ttl 5m
+key enter cmd
+eventually
+assert_state focus.kind terminal
+waitfor use ttl 5m 5000
+# Reopen queued ai-1 (now row 1 since open ai-2 sorts first), change option to 1, resubmit
+clickid actitem 1
+eventually
+assert_state focus.id action_item
+key 1
+key enter cmd
+eventually
+assert_state focus.kind terminal
+waitfor selected=[0] 5000
+# Open remaining open item (ai-2) via command palette action
+key k cmd
+eventually
+assert_state focus.id palette
+type Answer open action item
+wait 150
+key enter
+eventually
+assert_state focus.id action_item
+type release/v0.16
+key enter cmd
+eventually
+assert_state focus.kind terminal
+waitfor release/v0.16 5000
+# Simulate turn-end delivery in the fake bridge: both items clear from sidebar and agent becomes idle
+type deliver
+key enter
+waitfor delivered ai-1,ai-2 5000
+eventually
+assert_state open_sessions.0.tabs.0.agent idle
+quit

@@ -213,8 +213,10 @@ installed in pi; another extension that publishes those panels itself takes them
 `rpiv-todo` is loaded in a Deckhand pi tab, Deckhand also restates the session's open todos to the
 agent after compaction, after `/tree` or resume, and after a long stretch (40 assistant replies
 since the last full todo list) so open work survives compaction without the model having to
-remember. Each restatement is a visible one-line entry in the transcript (`Deckhand restated N open
-todos to the agent`) that you can expand to read the full list.
+remember. Each restatement is framed as a reference reminder (`[Deckhand reminder: this session's
+open todos, restated after <reason> for reference; the user's latest message takes priority. Keep
+them current with the todo tool.]`) and shown as a visible one-line entry in the transcript
+(`Deckhand restated N open todos to the agent`) that you can expand to read the full list.
 
 If you already have pi-kit installed, it works next to Deckhand's integration: its own
 Deckhand parts (`desk-bridge`, `desk`, `desk-browser`) stay inactive in Deckhand's tabs, and its

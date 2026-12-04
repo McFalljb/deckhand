@@ -41,7 +41,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { loadedCommands, loadedTools } from "../../lib/claims.ts";
 import { checkCommand, redact } from "../../lib/guardrails.ts";
 import { MODE_EVENT, OUR_SHELL_ROWS, SHELL_ROWS_EVENT } from "../../lib/protocol.ts";
@@ -195,7 +195,7 @@ export default function (pi: ExtensionAPI) {
 
 	// A notice is one line in the transcript (its first line and how many more there are); expanded,
 	// pi draws it in full as before. The agent always gets the whole notice (sendMessage's content).
-	registerOneLineMessageRenderer(pi as any, KEY, (content) => noticeSummary(content), truncateToWidth);
+	registerOneLineMessageRenderer(pi as any, KEY, (content) => noticeSummary(content), { truncate: truncateToWidth, width: visibleWidth });
 
 	function notify(text: string) {
 		if (closed) return;

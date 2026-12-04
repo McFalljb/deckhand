@@ -3325,7 +3325,7 @@ test("no-delegation deny file: an unchanged update rewrites a file that went mis
 
 test("todo restatement on Antigravity: parked tool results do not label it as [User steer], unparked toolResults are not dropped, and persisted restatement reaches agy", () => {
 	const todoText =
-		"[Deckhand: this session's open todos, restated after compaction. Keep them current with the todo tool.]\n- [in_progress] #1 Keep going";
+		"[Deckhand reminder: this session's open todos, restated after compaction for reference; the user's latest message takes priority. Keep them current with the todo tool.]\n- [in_progress] #1 Keep going";
 	const assistantToolCall = {
 		role: "assistant",
 		provider: "antigravity",
@@ -3442,8 +3442,8 @@ test("todo restatement on Antigravity: onCompacted fires when agy auto-compacts 
 		assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
 		assert.deepEqual(
 			emitted.filter(([e]) => e === AGY_COMPACTED_EVENT),
-			[[AGY_COMPACTED_EVENT, { sessionId: "ext-cmp-1" }]],
-			"auto-compact below threshold emits AGY_COMPACTED_EVENT",
+			[[AGY_COMPACTED_EVENT, { sessionId: "ext-cmp-1", deferred: false }]],
+			"auto-compact below threshold emits immediate AGY_COMPACTED_EVENT",
 		);
 		// Second turn with 90k occupancy (below 400k auto-compact threshold, above fake-agy's 35k post-compact usage) so manual /antigravity compact actually compacts
 		const t2 = await drive(registeredProvider.streamSimple(MODEL, { messages: [user("occupancy:410000"), t1.msg, user("occupancy:90000")] }, { sessionId: "ext-cmp-1" }));
@@ -3451,6 +3451,17 @@ test("todo restatement on Antigravity: onCompacted fires when agy auto-compacts 
 		branch.push({ type: "message", id: "m1", message: t1.msg }, { type: "message", id: "m2", message: t2.msg });
 		await commands.get("antigravity").handler("compact", ctx);
 		assert.equal(emitted.filter(([e]) => e === AGY_COMPACTED_EVENT).length, 2, "/antigravity compact emits AGY_COMPACTED_EVENT");
+
+		// Fix 5: when afterUsed (35k) stays above Deckhand's threshold (e.g. agy's smaller window gives threshold 20k while pi's model window is 1M),
+		// extensions/antigravity still emits a deferred AGY_COMPACTED_EVENT so panels can catch it at before_agent_start if pi does not emit session_compact.
+		pi.getSettings = () => ({ compaction: { enabled: true, reserveTokens: 980_000 } });
+		const t3 = await drive(registeredProvider.streamSimple(MODEL, { messages: [user("occupancy:410000")] }, { sessionId: "ext-cmp-2" }));
+		assert.equal(t3.msg.stopReason, "stop", t3.msg.errorMessage);
+		assert.deepEqual(
+			emitted.filter(([e]) => e === AGY_COMPACTED_EVENT).at(-1),
+			[AGY_COMPACTED_EVENT, { sessionId: "ext-cmp-2", deferred: true }],
+			"auto-compact where pi may emit session_compact emits deferred AGY_COMPACTED_EVENT",
+		);
 	} finally {
 		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
 		process.env.PATH = prevPath;

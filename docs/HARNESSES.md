@@ -91,7 +91,7 @@ does, in load order.
 | `bridge` | `extensions/desk-bridge` (+ `protocol.ts` → `lib/protocol.ts`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI |
 | `desk` | `extensions/desk` (+ `state.ts`, `commands.ts`, `app.ts` → `lib/`) | also `DECKHAND_CONTROL_TOKEN` (Atlas) |
 | `browser` | `extensions/desk-browser` (+ `browser.ts` → `lib/`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI |
-| `panels` | `extensions/sidebar` (its data side; `rows.ts` → `lib/`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI; also restates open `rpiv-todo` tasks as a `deckhand-todos` custom message after compaction, `/tree`/resume, or 40 assistant messages (inert without `todo`, read-only, or `PI_SUBAGENT_CHILD=1`; unaffected by `panels:todos` claims) |
+| `panels` | `extensions/sidebar` (its data side; `rows.ts` → `lib/`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI; also restates open `rpiv-todo` tasks as a `deckhand-todos` custom message after compaction, `/tree`/resume, or 40 assistant messages (inert without `todo`, read-only, or `PI_SUBAGENT_CHILD=1`; unaffected by `panels:todos` claims; under virtual-model compaction inside `prepareRequest`, the restatement arrives one model call late because the turn's messages have already been sent) |
 | `antigravity` | Deckhand's own (ACP client after t3code's; `acp.ts`, `agy.ts`, `agy-accounts.ts`, `agy-approvals.ts`, `agy-login.ts`, `antigravity.ts` in `lib/`) | an agy binary found (§3a); every mode |
 | `guardrails` (optional, on) | `extensions/guardrails` (`core.ts` → `lib/guardrails.ts`) | always (every mode); read-only with `PI_KIT_READONLY=1` |
 | `shell` (optional, on) | `extensions/shell` (`lines.ts` → `lib/shell.ts`) | always but read-only sessions |
@@ -534,7 +534,9 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   the threshold, another attempt waits for 20,000 tokens of growth unless usage first drops back
   to the threshold or below. `/antigravity compact` runs the same bounded command on the live idle
   branch without editing the transcript, and emits `deckhand:antigravity:compacted` (as does
-  auto-compaction that drops below threshold without firing pi's `session_compact`) so `panels`
+  auto-compaction, with `deferred: true` when pi may also emit `session_compact` so `panels` waits
+  for `session_compact` and catches up at `before_agent_start` if agy's smaller window kept usage
+  below pi's own threshold) so `panels`
   restates open todos as an ordinary persisted `deckhand-todos` custom message for the next turn.
   `extractTrailingToolResults` keeps `deckhand-todos` restatements separate from `[User steer: …]`
   on parked bridged MCP calls, and `planTurn` preserves unparked trailing tool results alongside

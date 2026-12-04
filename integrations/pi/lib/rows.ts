@@ -274,13 +274,16 @@ export const TODO_RESTATE_AFTER_MODEL_CALLS = 40;
 export const TODO_CONTEXT_MAX_LINES = 12;
 export const TODO_CONTEXT_MAX_CHARS = 1_200;
 export const TODO_CONTEXT_ITEM_MAX_CHARS = 120;
-export const TODO_RESTATE_PREFIX = "[Deckhand: this session's open todos";
+export const TODO_RESTATE_PREFIX = "[Deckhand reminder: this session's open todos";
 
 export type TodoRestateReason = "compaction" | "resume" | "a long stretch";
 
-/** Untrusted todo text as one safe line: escapes/control chars stripped, secrets redacted, whitespace collapsed. */
+/** Unicode bidi controls (U+202A..202E, U+2066..2069) and invisible format chars (U+200B..200F, U+2060, U+FEFF). */
+const BIDI_AND_INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
+
+/** Untrusted todo text as one safe line: bidi/invisible/escapes/control chars stripped, secrets redacted, whitespace collapsed. */
 const cleanTodoText = (s: unknown): string =>
-	clip(String(s ?? "").replace(/\r\n?|\n/g, " "))
+	clip(String(s ?? "").replace(BIDI_AND_INVISIBLE, "").replace(/\r\n?|\n/g, " "))
 		.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "")
 		.replace(/\s+/g, " ")
 		.trim();
@@ -346,7 +349,7 @@ export function formatOpenTodosBlock(
 	const openIds = new Set<number>();
 	for (const t of open) if (typeof t.id === "number") openIds.add(t.id);
 
-	const header = `[Deckhand: this session's open todos, restated after ${reason}. Keep them current with the todo tool.]`;
+	const header = `[Deckhand reminder: this session's open todos, restated after ${reason} for reference; the user's latest message takes priority. Keep them current with the todo tool.]`;
 	const formatted = open.map((t) => formatOpenTodoLine(t, openIds));
 	const shown: string[] = [];
 	const limit = Math.min(formatted.length, TODO_CONTEXT_MAX_LINES);
@@ -428,13 +431,12 @@ export interface TodoBranchAnalysis {
 	reason?: TodoRestateReason;
 	/** True when the last significant branch entry is already an identical `deckhand-todos` message with nothing in between. */
 	alreadyAtTail: boolean;
-	/** Role of the last message entry on the branch (e.g. "toolResult", "assistant", "user"), or undefined. */
-	lastMessageRole?: string;
 }
 
 /**
  * Inspects a session branch to decide whether open todos need restatement at run start:
  * - Never twice in a row with identical content and nothing significant in between (`alreadyAtTail`).
+ * - When `compacted` is true (e.g. an external provider compaction that did not append a pi compaction entry).
  * - After a compaction or `/tree` boundary with no subsequent full picture (`deckhand-todos` or unfiltered `todo list`).
  * - When `resumed` is true (reopened/reloaded session with pre-existing open todos and no full picture on the branch).
  * - When `TODO_RESTATE_AFTER_MODEL_CALLS` (40) or more assistant messages have elapsed since the last full picture
@@ -443,13 +445,12 @@ export interface TodoBranchAnalysis {
 export function analyzeTodoBranch(
 	entries: Iterable<unknown>,
 	currentBody: string,
-	opts: { treeBoundaryIdx?: number; resumed?: boolean } = {},
+	opts: { treeBoundaryIdx?: number; resumed?: boolean; compacted?: boolean } = {},
 ): TodoBranchAnalysis {
 	const list = Array.from(entries) as any[];
 	let lastCompactionIdx = -1;
 	let lastTreeSummaryIdx = -1;
 	let lastSignificant: any;
-	let lastMessageRole: string | undefined;
 
 	for (let i = 0; i < list.length; i++) {
 		const e = list[i];
@@ -462,16 +463,15 @@ export function analyzeTodoBranch(
 			lastSignificant = e;
 		} else if (e.type === "custom_message") {
 			lastSignificant = e;
-			lastMessageRole = "custom";
 		} else if (e.type === "message" && e.message && typeof e.message === "object") {
 			lastSignificant = e;
-			if (typeof e.message.role === "string") lastMessageRole = e.message.role;
 		}
 	}
 
 	const tailBody = restatementBodyOf(lastSignificant);
 	const alreadyAtTail = tailBody !== undefined && tailBody === currentBody;
-	if (alreadyAtTail) return { reason: undefined, alreadyAtTail: true, lastMessageRole };
+	if (alreadyAtTail) return { reason: undefined, alreadyAtTail: true };
+	if (opts.compacted) return { reason: "compaction", alreadyAtTail: false };
 
 	const treeIdx = typeof opts.treeBoundaryIdx === "number" && opts.treeBoundaryIdx >= 0 ? Math.min(opts.treeBoundaryIdx, list.length - 1) : -1;
 	const boundaryIdx = Math.max(lastCompactionIdx, lastTreeSummaryIdx, treeIdx);
@@ -506,11 +506,10 @@ export function analyzeTodoBranch(
 	};
 
 	if (boundaryKind) {
-		if (lastFullIdx < 0) return { reason: boundaryKind, alreadyAtTail: false, lastMessageRole };
+		if (lastFullIdx < 0) return { reason: boundaryKind, alreadyAtTail: false };
 		return {
 			reason: countAssistantAfter(lastFullIdx) >= TODO_RESTATE_AFTER_MODEL_CALLS ? "a long stretch" : undefined,
 			alreadyAtTail: false,
-			lastMessageRole,
 		};
 	}
 
@@ -518,15 +517,13 @@ export function analyzeTodoBranch(
 		return {
 			reason: countAssistantAfter(lastFullIdx) >= TODO_RESTATE_AFTER_MODEL_CALLS ? "a long stretch" : undefined,
 			alreadyAtTail: false,
-			lastMessageRole,
 		};
 	}
 
-	if (opts.resumed) return { reason: "resume", alreadyAtTail: false, lastMessageRole };
+	if (opts.resumed) return { reason: "resume", alreadyAtTail: false };
 	const sinceIdx = firstTodoIdx >= 0 ? firstTodoIdx : -1;
 	return {
 		reason: countAssistantAfter(sinceIdx) >= TODO_RESTATE_AFTER_MODEL_CALLS ? "a long stretch" : undefined,
 		alreadyAtTail: false,
-		lastMessageRole,
 	};
 }

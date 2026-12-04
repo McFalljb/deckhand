@@ -21,7 +21,7 @@ process.on("exit", () => rmSync(TMP_ROOT, { recursive: true, force: true }));
 
 const stubs: Record<string, string> = {
 	typebox: "export const Type = new Proxy({}, { get: () => (...a) => ({}) });",
-	"@earendil-works/pi-tui": "export const truncateToWidth = (s) => s;",
+	"@earendil-works/pi-tui": "export const truncateToWidth = (s) => s; export const visibleWidth = (s) => String(s).length;",
 	"@earendil-works/pi-coding-agent": 'export const getAgentDir = () => "/tmp";',
 };
 registerHooks({ resolve: (spec, ctx, next) => (spec in stubs ? { url: `data:text/javascript,${encodeURIComponent(stubs[spec])}`, shortCircuit: true } : next(spec, ctx)) });

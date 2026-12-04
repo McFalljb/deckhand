@@ -227,7 +227,7 @@ export default function antigravity(pi: ExtensionAPI) {
 			getExtraPiTools: readExtraPiTools,
 			deferredProxyTool: DEFERRED_PROXY_TOOL,
 			onCompacted: ({ sessionId, piWillEmitCompact }) => {
-				if (!stopped && !piWillEmitCompact) pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId });
+				if (!stopped) pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId, deferred: piWillEmitCompact });
 			},
 		});
 		ag.bind(registry);
@@ -871,7 +871,7 @@ export default function antigravity(pi: ExtensionAPI) {
 					const ag = activeProvider(ctx);
 					if (!ag) return ctx.ui.notify("Select an Antigravity model before compacting", "warning");
 					const { r } = await compactActive(ag, ctx, ctx.signal);
-					if (!stopped && r.status === "compacted") pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId: ctx.sessionManager.getSessionId?.() ?? "default" });
+					if (!stopped && r.status === "compacted") pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId: ctx.sessionManager.getSessionId?.() ?? "default", deferred: false });
 					return ctx.ui.notify(compactionNotice(r), r.status === "compacted" || r.status === "cancelled" ? "info" : "warning");
 				}
 				default:

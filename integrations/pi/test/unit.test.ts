@@ -34,7 +34,7 @@ import {
 	trackTodos,
 } from "../lib/rows.ts";
 
-import { clip, MATCH_CAP, MAX_LINE, redact } from "../lib/text.ts";
+import { clip, MATCH_CAP, MAX_LINE, redact, registerOneLineMessageRenderer } from "../lib/text.ts";
 
 // every temp folder this file makes goes in one of its own, removed when its tests end (they were
 // left in $TMPDIR)
@@ -2034,7 +2034,7 @@ test("formatOpenTodosBlock: orders in_progress before pending, marks open blocke
 	assert.ok(block);
 	assert.equal(block.count, 4);
 	assert.deepEqual(block.text.split("\n"), [
-		"[Deckhand: this session's open todos, restated after compaction. Keep them current with the todo tool.]",
+		"[Deckhand reminder: this session's open todos, restated after compaction for reference; the user's latest message takes priority. Keep them current with the todo tool.]",
 		"- [in_progress] #3 Implement feature (implementing feature)",
 		"- [in_progress] #6 Debug test",
 		"- [pending] #2 Write docs [blocked by #3]",
@@ -2047,7 +2047,10 @@ test("formatOpenTodosBlock: orders in_progress before pending, marks open blocke
 
 	const single = formatOpenTodosBlock([{ id: 1, subject: "Only one", status: "pending" }], "resume");
 	assert.ok(single);
-	assert.match(single.text, /^\[Deckhand: this session's open todos, restated after resume\. Keep them current with the todo tool\.\]\n- \[pending\] #1 Only one$/);
+	assert.match(
+		single.text,
+		/^\[Deckhand reminder: this session's open todos, restated after resume for reference; the user's latest message takes priority\. Keep them current with the todo tool\.\]\n- \[pending\] #1 Only one$/,
+	);
 	assert.equal(todoRestateSummary(single.text, { count: single.count }), "Deckhand restated 1 open todo to the agent");
 });
 
@@ -2084,18 +2087,94 @@ test("formatOpenTodosBlock: enforces 12-line cap, 1200-char cap, 120-char item c
 	}
 	assert.match(longLines[2], /\[blocked by #1\]$/, "blocked marker survives long subject clipping");
 
-	// Sanitisation: control chars, ANSI, newlines, secrets
+	// Sanitisation: control chars, ANSI, newlines, bidi/invisible format chars, secrets
+	const bidi = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\u200e\u200f\u2060\ufeff";
 	const dirty = formatOpenTodosBlock(
-		[{ id: 1, subject: "Fix\n\t\x1b[31mbug\x1b[0m\x00\x07 with " + GH + " and password=supersecretvalue123", status: "in_progress", activeForm: "fixing\r\nnow\x08" }],
+		[
+			{
+				id: 1,
+				subject: `Fix\n\t\x1b[31mbug\x1b[0m\x00\x07${bidi} with ${GH.slice(0, 6)}\u200b${GH.slice(6)} and password=supersecretvalue123`,
+				status: "in_progress",
+				activeForm: "fixing\r\nnow\x08\u202e",
+			},
+		],
 		"compaction",
 	);
 	assert.ok(dirty);
 	const itemLine = dirty.text.split("\n")[1];
 	assert.equal(dirty.text.split("\n").length, 2, "single line per todo");
 	assert.doesNotMatch(itemLine, /[\x00-\x1f\x7f-\x9f]/, "no control chars");
-	assert.doesNotMatch(itemLine, /ghp_|supersecretvalue123/, "secrets redacted");
+	assert.doesNotMatch(itemLine, /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/, "no bidi or invisible format chars");
+	assert.doesNotMatch(itemLine, /ghp_|supersecretvalue123/, "secrets redacted even across zero-width chars");
 	assert.match(itemLine, /\[REDACTED\]/);
 	assert.match(itemLine, /\(fixing now\)/);
+});
+
+test("registerOneLineMessageRenderer: never exceeds terminal width at any width (0, 1, 10, 20, 30, 80) with or without hint, pad, ANSI, or wide chars", () => {
+	const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, "");
+	const approxWidth = (s: string) => {
+		let w = 0;
+		for (const ch of stripAnsi(s)) {
+			const cp = ch.codePointAt(0)!;
+			w += ch === "\t" ? 3 : cp <= 0x7f || cp === 0x2026 ? 1 : 2;
+		}
+		return w;
+	};
+	const customTruncate = (s: string, max: number) => {
+		if (max <= 0) return "";
+		if (approxWidth(s) <= max) return s;
+		if (max <= 3) return ".".repeat(max);
+		let out = "";
+		let w = 0;
+		for (const ch of stripAnsi(s)) {
+			const cw = ch === "\t" ? 3 : ch.codePointAt(0)! <= 0x7f || ch === "…" ? 1 : 2;
+			if (w + cw > max - 3) break;
+			out += ch;
+			w += cw;
+		}
+		return `${out}...`;
+	};
+
+	const renderers = new Map<string, any>();
+	const pi = { registerMessageRenderer: (k: string, fn: any) => renderers.set(k, fn) };
+	// Default conservative fitter (used by panels)
+	registerOneLineMessageRenderer(pi, "todos", (c) => ({ head: c, expandable: true }));
+	// Custom pi-tui-like fitter (used by shell)
+	registerOneLineMessageRenderer(pi, "shell", (c) => ({ head: c, more: 12 }), {
+		truncate: customTruncate,
+		width: approxWidth,
+	} as any);
+
+	const theme = { fg: (_r: string, t: string) => `\x1b[2m${t}\x1b[0m` };
+	const widths = [0, 1, 10, 20, 30, 80];
+	const heads = [
+		"Deckhand restated 3 open todos to the agent",
+		"Background shell sh1 exited with code 0 after 2s: `make`",
+		"Wide 日本語 🚀 status line",
+	];
+
+	for (const key of ["todos", "shell"]) {
+		const r = renderers.get(key);
+		for (const head of heads) {
+			for (const withHint of [true, false]) {
+				for (const outputPad of [0, 1, 2]) {
+					const opts = {
+						expanded: false,
+						outputPad,
+						...(withHint ? { keyHint: () => "ctrl+o to expand" } : {}),
+					};
+					const comp = r({ content: head }, opts, theme);
+					assert.ok(comp);
+					for (const w of widths) {
+						const lines = comp.render(w);
+						assert.equal(lines.length, 1);
+						const gotW = approxWidth(lines[0]);
+						assert.ok(gotW <= w, `${key} (hint=${withHint}, pad=${outputPad}) width ${w}: got visible width ${gotW} for ${JSON.stringify(lines[0])}`);
+					}
+				}
+			}
+		}
+	}
 });
 
 test("analyzeTodoBranch: staleness window (40), compaction/tree boundaries, full-list reset, and consecutive dedup", () => {

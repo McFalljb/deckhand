@@ -19,9 +19,25 @@ const TMP_ROOT = mkdtempSync(path.join(os.tmpdir(), "deckhand-test-"));
 process.on("exit", () => rmSync(TMP_ROOT, { recursive: true, force: true }));
 
 // pi supplies these packages to extensions; here, stubs (only what the shell's code touches)
+const piTuiStub = [
+	"const ANSI = /\\x1b\\[[0-9;?]*[ -/]*[@-~]|\\x1b\\][^\\x07]*\\x07/g;",
+	"export const visibleWidth = (s) => { let w = 0; for (const ch of String(s).replace(ANSI, '')) w += ch === '\\t' ? 3 : ch.codePointAt(0) <= 0x7f || ch === '…' ? 1 : 2; return w; };",
+	"export const truncateToWidth = (s, max) => {",
+	"  if (max <= 0) return '';",
+	"  if (visibleWidth(s) <= max) return s;",
+	"  if (max <= 3) return '.'.repeat(max);",
+	"  let out = '', w = 0;",
+	"  for (const ch of String(s).replace(ANSI, '')) {",
+	"    const cw = ch === '\\t' ? 3 : ch.codePointAt(0) <= 0x7f || ch === '…' ? 1 : 2;",
+	"    if (w + cw > max - 3) break;",
+	"    out += ch; w += cw;",
+	"  }",
+	"  return out + '...';",
+	"};",
+].join("\n");
 const stubs: Record<string, string> = {
 	typebox: "export const Type = new Proxy({}, { get: () => (...a) => ({}) });",
-	"@earendil-works/pi-tui": "export const truncateToWidth = (s) => s;",
+	"@earendil-works/pi-tui": piTuiStub,
 };
 registerHooks({ resolve: (spec, ctx, next) => (spec in stubs ? { url: `data:text/javascript,${encodeURIComponent(stubs[spec])}`, shortCircuit: true } : next(spec, ctx)) });
 
@@ -309,9 +325,22 @@ test("shell: a notice is one line in the transcript, and the agent still gets al
 		assert.doesNotMatch(shown[0], /line-12|Output: /);
 		// expanded: pi's own rendering of the full text
 		assert.equal(render(notice, { ...opts, expanded: true }, theme), undefined);
-		// a one-line notice has no hint; a narrow terminal keeps the hint whole
+		// a one-line notice has no hint; a narrow terminal keeps the hint whole when it fits and never exceeds width
 		assert.deepEqual(render({ content: "Wake-up wk1 after 1m: check" }, opts, theme).render(100), [" Wake-up wk1 after 1m: check"]);
 		assert.match(render(notice, opts, theme).render(60)[0], /\(\+12 lines, ctrl\+o to expand\)$/);
+		const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, "");
+		const styledTheme = { fg: (_c: string, t: string) => `\x1b[2m${t}\x1b[0m` };
+		for (const msg of [notice, { content: "Wake-up wk1 after 1m: check" }]) {
+			for (const withKey of [true, false]) {
+				const o = { expanded: false, outputPad: 1, ...(withKey ? { keyHint: opts.keyHint } : {}) };
+				for (const w of [0, 1, 10, 20, 30, 80]) {
+					const lines = render(msg, o, styledTheme).render(w);
+					assert.equal(lines.length, 1);
+					const vis = stripAnsi(lines[0]).length;
+					assert.ok(vis <= w, `shell renderer at width ${w} (key=${withKey}): got visible width ${vis} for ${JSON.stringify(lines[0])}`);
+				}
+			}
+		}
 		await f.fire("session_shutdown");
 	});
 });

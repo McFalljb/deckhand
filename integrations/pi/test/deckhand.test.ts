@@ -347,7 +347,10 @@ test("panels todo restatement: session_compact sends once per compaction, uses s
 		assert.equal(f.sent.length, 1, "manual compaction restates open todos");
 		assert.equal(f.sent[0].message.customType, "deckhand-todos");
 		assert.equal(f.sent[0].message.display, true);
-		assert.match(f.sent[0].message.content, /^\[Deckhand: this session's open todos, restated after compaction\. Keep them current with the todo tool\.\]/);
+		assert.match(
+			f.sent[0].message.content,
+			/^\[Deckhand reminder: this session's open todos, restated after compaction for reference; the user's latest message takes priority\. Keep them current with the todo tool\.\]/,
+		);
 		assert.match(f.sent[0].message.content, /- \[in_progress\] #2 Finish tests \(writing tests\)/);
 		assert.match(f.sent[0].message.content, /- \[pending\] #3 Update docs \[blocked by #2\]/);
 		assert.doesNotMatch(f.sent[0].message.content, /Done/);
@@ -357,29 +360,91 @@ test("panels todo restatement: session_compact sends once per compaction, uses s
 		await f.fire("session_compact", { reason: "manual", willRetry: false, compactionEntry: { id: "cmp-1" } }, makeCtx());
 		assert.equal(f.sent.length, 1, "at most once per compaction");
 
-		// Simulate message appended to branch, then mid-run threshold compaction right after a toolResult
+		// 2. Mid-run compaction between turns (turn_end with toolResults, before turn_start/agent_end), nothing pending -> steer
 		branch.push({ type: "custom_message", customType: "deckhand-todos", content: f.sent[0].message.content, display: true, details: f.sent[0].message.details });
+		await f.fire("agent_start", {}, makeCtx());
+		await f.fire("turn_start", {}, makeCtx());
+		const tr = { role: "toolResult", toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "ok" }] };
 		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "read", arguments: {} }] } });
-		branch.push({ type: "message", message: { role: "toolResult", toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "ok" }] } });
+		branch.push({ type: "message", message: tr });
+		await f.fire("turn_end", { toolResults: [tr] }, makeCtx());
 		branch.push({ type: "compaction", id: "cmp-2", summary: "sum2", firstKeptEntryId: "e1", tokensBefore: 200 });
+		pendingMessages = false;
 		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-2" } }, makeCtx());
 		assert.equal(f.sent.length, 2, "mid-run threshold compaction restates");
-		assert.deepEqual(f.sent[1].options, { triggerTurn: true, deliverAs: "steer" }, "mid-run tool-loop compaction steers into the next LLM call");
+		assert.deepEqual(f.sent[1].options, { triggerTurn: true, deliverAs: "steer" }, "mid-run between turns with nothing pending steers into the next LLM call");
 
-		// Overflow recovery (willRetry: true) -> also delivers as steer into the retried call
+		// 3. Fix 2: Mid-run compaction between turns when a custom_message (e.g. notes reminder) was flushed at turn_end -> STILL steers!
+		await f.fire("turn_start", {}, makeCtx());
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "t2", name: "read", arguments: {} }] } });
+		branch.push({ type: "message", message: tr });
+		await f.fire("turn_end", { toolResults: [tr] }, makeCtx());
+		branch.push({ type: "custom_message", customType: "deckhand-notes", content: "session note reminder", display: true });
+		branch.push({ type: "compaction", id: "cmp-2b", summary: "sum2b", firstKeptEntryId: "e1b", tokensBefore: 210 });
+		pendingMessages = false;
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-2b" } }, makeCtx());
+		assert.equal(f.sent.length, 3, "mid-run compaction with custom_message last still restates");
+		assert.deepEqual(f.sent[2].options, { triggerTurn: true, deliverAs: "steer" }, "mid-run compaction with custom_message flushed at turn_end still steers");
+
+		// 4. Fix 1(c): Mid-run compaction between turns with pendingMessages=true (user steer/follow-up waiting) -> triggerTurn: false!
+		await f.fire("turn_start", {}, makeCtx());
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "t3", name: "read", arguments: {} }] } });
+		branch.push({ type: "message", message: tr });
+		await f.fire("turn_end", { toolResults: [tr] }, makeCtx());
+		branch.push({ type: "compaction", id: "cmp-2c", summary: "sum2c", firstKeptEntryId: "e1c", tokensBefore: 220 });
+		pendingMessages = true;
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-2c" } }, makeCtx());
+		assert.equal(f.sent.length, 4);
+		assert.deepEqual(f.sent[3].options, { triggerTurn: false }, "mid-run compaction with pending message must not steer");
+
+		// 5. Virtual-model prepareRequest compaction (after turn_start cleared betweenTurns) -> triggerTurn: false
+		pendingMessages = false;
+		await f.fire("turn_start", {}, makeCtx());
+		branch.push({ type: "compaction", id: "cmp-2d", summary: "sum2d", firstKeptEntryId: "e1d", tokensBefore: 230 });
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-2d" } }, makeCtx());
+		assert.equal(f.sent.length, 5);
+		assert.deepEqual(f.sent[4].options, { triggerTurn: false }, "compaction after turn_start uses triggerTurn: false");
+
+		// 6. Fix 1(b): Post-run compaction after agent_end whose last entry is a toolResult (terminating tool batch) -> triggerTurn: false!
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "t4", name: "terminate_tool", arguments: {} }] } });
+		branch.push({ type: "message", message: tr });
+		await f.fire("turn_end", { toolResults: [tr] }, makeCtx());
+		await f.fire("agent_end", {}, makeCtx());
+		branch.push({ type: "compaction", id: "cmp-2e", summary: "sum2e", firstKeptEntryId: "e1e", tokensBefore: 240 });
+		pendingMessages = false;
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-2e" } }, makeCtx());
+		assert.equal(f.sent.length, 6);
+		assert.deepEqual(f.sent[5].options, { triggerTurn: false }, "post-run compaction after terminating tool batch must not steer");
+
+		// 7. Fix 1(a): Post-run compaction after agent_end with pendingMessages=true (follow-up queued during compaction) -> triggerTurn: false!
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "all done for now" }] } });
+		await f.fire("turn_end", { toolResults: [] }, makeCtx());
+		await f.fire("agent_end", {}, makeCtx());
+		branch.push({ type: "compaction", id: "cmp-4a", summary: "sum4a", firstKeptEntryId: "e3a", tokensBefore: 350 });
+		pendingMessages = true;
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-4a" } }, makeCtx());
+		assert.equal(f.sent.length, 7);
+		assert.deepEqual(f.sent[6].options, { triggerTurn: false }, "post-run compaction with queued follow-up must not steer ahead of user message");
+
+		// 8. Overflow recovery after agent_end (willRetry: true) -> delivers as steer into the retried call
+		pendingMessages = false;
 		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "err" }] } });
+		await f.fire("turn_end", { toolResults: [] }, makeCtx());
+		await f.fire("agent_end", {}, makeCtx());
 		branch.push({ type: "compaction", id: "cmp-3", summary: "sum3", firstKeptEntryId: "e2", tokensBefore: 300 });
 		await f.fire("session_compact", { reason: "overflow", willRetry: true, compactionEntry: { id: "cmp-3" } }, makeCtx());
-		assert.equal(f.sent.length, 3);
-		assert.deepEqual(f.sent[2].options, { triggerTurn: true, deliverAs: "steer" });
+		assert.equal(f.sent.length, 8);
+		assert.deepEqual(f.sent[7].options, { triggerTurn: true, deliverAs: "steer" });
 
-		// Post-run threshold compaction after a final assistant message with no pending messages -> triggerTurn: false (no extra LLM call!)
+		// 9. Post-run threshold compaction after a final assistant message with no pending messages -> triggerTurn: false (no extra LLM call!)
 		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "all done for now" }] } });
+		await f.fire("turn_end", { toolResults: [] }, makeCtx());
+		await f.fire("agent_end", {}, makeCtx());
 		branch.push({ type: "compaction", id: "cmp-4", summary: "sum4", firstKeptEntryId: "e3", tokensBefore: 400 });
 		pendingMessages = false;
 		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-4" } }, makeCtx());
-		assert.equal(f.sent.length, 4);
-		assert.deepEqual(f.sent[3].options, { triggerTurn: false }, "post-run threshold compaction must not start an extra model call");
+		assert.equal(f.sent.length, 9);
+		assert.deepEqual(f.sent[8].options, { triggerTurn: false }, "post-run threshold compaction must not start an extra model call");
 
 		// Pre-prompt compaction followed immediately by before_agent_start (before _pendingCustomMessages flushes) -> no duplicate!
 		const basRes = await f.fire("before_agent_start", { messageType: "user", prompt: "go" }, makeCtx());
@@ -389,7 +454,7 @@ test("panels todo restatement: session_compact sends once per compaction, uses s
 		branch.push(stateEntry([{ id: 1, subject: "Done", status: "completed" }]));
 		branch.push({ type: "compaction", id: "cmp-5", summary: "sum5", firstKeptEntryId: "e4", tokensBefore: 500 });
 		await f.fire("session_compact", { reason: "manual", willRetry: false, compactionEntry: { id: "cmp-5" } }, makeCtx());
-		assert.equal(f.sent.length, 4, "no restatement when all todos are completed");
+		assert.equal(f.sent.length, 9, "no restatement when all todos are completed");
 
 		await f.fire("session_shutdown");
 	});
@@ -569,23 +634,57 @@ test("panels todo restatement: one-line message renderer collapses to summary an
 		assert.deepEqual(f.sent[0].options, { triggerTurn: false });
 
 		const msg = f.sent[0].message;
-		// Collapsed: one line
-		const collapsed = renderer(msg, { expanded: false, outputPad: 2, keyHint: () => "ctrl+o to expand" }, { fg: (_role: string, t: string) => t });
-		assert.ok(collapsed);
-		const lines = collapsed.render(80);
-		assert.equal(lines.length, 1);
-		assert.match(lines[0], /^  Deckhand restated 2 open todos to the agent \(ctrl\+o to expand\)$/);
-		// Narrow width clips cleanly without overflowing
-		const narrow = collapsed.render(28);
-		assert.equal(narrow.length, 1);
-		assert.ok(narrow[0].length <= 28 + " (ctrl+o to expand)".length);
+		// Collapsed: one line; never wider than width across 0, 1, 10, 20, 30, 80 (with or without hint)
+		for (const withHint of [true, false]) {
+			const collapsed = renderer(
+				msg,
+				{ expanded: false, outputPad: 2, ...(withHint ? { keyHint: () => "ctrl+o to expand" } : {}) },
+				{ fg: (_role: string, t: string) => t },
+			);
+			assert.ok(collapsed);
+			for (const w of [0, 1, 10, 20, 30, 80]) {
+				const lines = collapsed.render(w);
+				assert.equal(lines.length, 1);
+				assert.ok(lines[0].length <= w, `panels renderer (hint=${withHint}) at width ${w}: got length ${lines[0].length} (${JSON.stringify(lines[0])})`);
+			}
+			if (withHint) {
+				assert.match(collapsed.render(80)[0], /^  Deckhand restated 2 open todos to the agent \(ctrl\+o to expand\)$/);
+			}
+		}
 		// Expanded: returns undefined so pi draws the full message
 		assert.equal(renderer(msg, { expanded: true, outputPad: 0 }, { fg: (_r: string, t: string) => t }), undefined);
+
+		// Fix 5: deferred AGY_COMPACTED_EVENT (pi may emit session_compact) does not send immediately,
+		// catches up at before_agent_start if pi never emitted session_compact, and does not double up if pi did
+		branch.push({ type: "custom_message", customType: "deckhand-todos", content: msg.content, display: true, details: msg.details });
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "after compact" }] } });
+		await f.fire("turn_end", { toolResults: [] }, c);
+		await f.fire("agent_end", {}, c);
+		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s", deferred: true });
+		assert.equal(f.sent.length, 1, "deferred AGY_COMPACTED_EVENT waits for pi's session_compact instead of sending immediately");
+		const caughtUp = await f.fire("before_agent_start", { messageType: "user", prompt: "next" }, c);
+		const caughtMsg = caughtUp.find((r) => r?.message)?.message;
+		assert.ok(caughtMsg, "before_agent_start restates when pi did not emit session_compact after deferred agy compaction");
+		assert.match(caughtMsg.content, /restated after compaction/);
+
+		// When pi DOES emit session_compact after a deferred AGY_COMPACTED_EVENT, restate once (no double at before_agent_start)
+		branch.push({ type: "custom_message", customType: "deckhand-todos", content: caughtMsg.content, display: true, details: caughtMsg.details });
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "more work" }] } });
+		await f.fire("turn_end", { toolResults: [] }, c);
+		await f.fire("agent_end", {}, c);
+		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s", deferred: true });
+		assert.equal(f.sent.length, 1, "still deferred until session_compact");
+		branch.push({ type: "compaction", id: "c-agy-pi", summary: "agy compacted", firstKeptEntryId: "e0", tokensBefore: 400 });
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "c-agy-pi" } }, c);
+		assert.equal(f.sent.length, 2, "session_compact restates once");
+		branch.push({ type: "custom_message", customType: "deckhand-todos", content: f.sent[1].message.content, display: true, details: f.sent[1].message.details });
+		const noDouble = await f.fire("before_agent_start", { messageType: "user", prompt: "next 2" }, c);
+		assert.equal(noDouble.find((r) => r?.message), undefined, "before_agent_start does not double up after session_compact");
 
 		await f.fire("session_shutdown");
 		// After session_shutdown, neither AGY_COMPACTED_EVENT nor session_compact sends to a closed session
 		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s" });
 		await f.fire("session_compact", { reason: "manual", compactionEntry: { id: "c-after-shutdown" } }, c);
-		assert.equal(f.sent.length, 1, "no restatement is sent after session_shutdown");
+		assert.equal(f.sent.length, 2, "no restatement is sent after session_shutdown");
 	});
 });

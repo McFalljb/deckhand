@@ -1841,7 +1841,8 @@ test("memory extension + real bridge: skills_inventory flows through real browse
 
 		const invTool = tools.get("skills_inventory");
 		assert.ok(invTool, "skills_inventory tool must be registered in a project pi tab");
-		assert.match(invTool.description, /project tab.*active.*session/i, "skills_inventory description must document session scoping");
+		assert.match(invTool.description, /project tab.*session/i, "skills_inventory description must document session scoping");
+		assert.match(invTool.description, /model-scoped.*recall/i, "skills_inventory description must note model-scoped skills reach the session through recall only");
 		assert.match(invTool.description, /Atlas/i, "skills_inventory description must mention Atlas for the full catalogue");
 		const listTool = tools.get("skill_list");
 		assert.ok(listTool, "skill_list tool must be registered in a project pi tab");

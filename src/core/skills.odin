@@ -1719,13 +1719,41 @@ skill_draft_count :: proc() -> int {
 	return n
 }
 
-// Single definition of whether a Deckhand skill is active and delivered to a session
-// with (project_root, harness, model): effective_status == "active" and scope_matches
-// (fail-closed on invalid scope, canonical repo root / linked worktrees, harness, model).
+// Secondary execution harness for pi tabs running an Antigravity provider model
+// (`antigravity/*` or `antigravity-<name>/*`), which execute through agy's profile and
+// load Deckhand's agy plugin export. Empty when model is unknown or for other providers
+// (including claude-bridge*).
 @(private = "package")
-skill_active_for_session :: proc(rec: Skill_Record, project_root, harness, model: string) -> bool {
-	if rec.effective_status != "active" do return false
-	return scope_matches(rec.meta.scope, project_root, harness, model)
+skill_model_via_harness :: proc(harness, model: string) -> string {
+	if harness != "pi" do return ""
+	m := strings.trim_space(model)
+	slash := strings.index_byte(m, '/')
+	if slash <= 0 do return ""
+	prov := strings.to_lower(m[:slash], context.temp_allocator)
+	if prov == "antigravity" || strings.has_prefix(prov, "antigravity-") {
+		return "agy"
+	}
+	return ""
+}
+
+// Whether a skill's scope matches a session with (project_root, harness, via_harness, model).
+// When via_harness is non-empty (e.g. a pi tab running an antigravity/* model -> "agy"),
+// a skill matches if its scope matches either harness OR via_harness.
+@(private = "package")
+skill_scope_matches_session :: proc(scope: Artifact_Scope, project_root, harness, via_harness, model: string) -> bool {
+	if scope_matches(scope, project_root, harness, model) do return true
+	if via_harness != "" && via_harness != harness && scope_matches(scope, project_root, via_harness, model) do return true
+	return false
+}
+
+// Shared predicate for whether a Deckhand skill is in scope for a session and receivable
+// by it (via static harness export or prompt-time recall): any non-archived skill
+// (active, draft, stale) whose scope matches (project_root, harness[/via_harness], model).
+// Shared by memory_recall_apply's skill allow-list and scoped skills_inventory_apply.
+@(private = "package")
+skill_receivable_by_session :: proc(rec: Skill_Record, project_root, harness, model: string, via_harness := "") -> bool {
+	if rec.effective_status == "archived" || rec.meta.status == "archived" do return false
+	return skill_scope_matches_session(rec.meta.scope, project_root, harness, via_harness, model)
 }
 
 @(private = "package")
@@ -1734,6 +1762,7 @@ Skill_Session_Scope :: struct {
 	session:      ^Open_Session,
 	project_root: string, // canonical repo root (linked worktrees map to main repo)
 	harness:      string, // normalized harness word ("pi", "claude", "codex", "agy", "copilot")
+	via_harness:  string, // secondary harness when pi runs an antigravity/* model ("agy"), else ""
 	model:        string, // tab model when known in core, else ""
 }
 
@@ -1765,13 +1794,46 @@ skills_resolve_caller_scope :: proc(
 		}
 	}
 	proj_root := raw_cwd != "" ? skills_canonical_cwd(raw_cwd, allocator) : ""
+	harness := scope_normalize_harness(cs.harness)
 	return Skill_Session_Scope{
 		scoped       = true,
 		session      = s,
 		project_root = proj_root,
-		harness      = scope_normalize_harness(cs.harness),
+		harness      = harness,
+		via_harness  = skill_model_via_harness(harness, cs.model),
 		model        = cs.model,
 	}, ""
+}
+
+// Writes `,"scope_projects":[...]` (and `,"scope_projects_other":N` when scoped and entries
+// targeting other projects were withheld). Unscoped callers emit all entries unchanged.
+@(private = "package")
+skill_write_scope_projects_json :: proc(b: ^strings.Builder, projects: []string, sess_scope: Skill_Session_Scope) {
+	strings.write_string(b, `,"scope_projects":[`)
+	if !sess_scope.scoped {
+		for sp, si in projects {
+			if si > 0 do strings.write_byte(b, ',')
+			json_quote(b, sp)
+		}
+		strings.write_byte(b, ']')
+		return
+	}
+	actual_canon := scope_canonical_repo_root(sess_scope.project_root, context.temp_allocator)
+	emitted := 0
+	withheld := 0
+	for sp in projects {
+		if scope_project_entry_matches(sp, actual_canon) {
+			if emitted > 0 do strings.write_byte(b, ',')
+			json_quote(b, sp)
+			emitted += 1
+		} else {
+			withheld += 1
+		}
+	}
+	strings.write_byte(b, ']')
+	if withheld > 0 {
+		fmt.sbprintf(b, `,"scope_projects_other":%d`, withheld)
+	}
 }
 
 skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
@@ -1795,12 +1857,15 @@ skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
 	if sess_scope.scoped {
 		strings.write_string(&b, `"scope":"session","project":`); json_quote(&b, sess_scope.project_root)
 		strings.write_string(&b, `,"harness":`); json_quote(&b, sess_scope.harness)
+		if sess_scope.via_harness != "" {
+			strings.write_string(&b, `,"via":`); json_quote(&b, sess_scope.via_harness)
+		}
 		strings.write_byte(&b, ',')
 	}
 	strings.write_string(&b, `"skills":[`)
 	n := 0
 	for rec in records {
-		if sess_scope.scoped && !scope_matches(rec.meta.scope, sess_scope.project_root, sess_scope.harness, sess_scope.model) {
+		if sess_scope.scoped && !skill_scope_matches_session(rec.meta.scope, sess_scope.project_root, sess_scope.harness, sess_scope.via_harness, sess_scope.model) {
 			continue
 		}
 		if rec.effective_status == "active" do active_count += 1
@@ -1817,12 +1882,8 @@ skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
 			rec.always_listed, rec.meta.locked, rec.meta.pinned, rec.meta.usage_count, rec.meta.last_used_ts)
 		strings.write_string(&b, `,"evidence":`); json_quote(&b, memory_redact(rec.meta.evidence))
 		strings.write_string(&b, `,"path":`); json_quote(&b, rec.rel_path)
-		strings.write_string(&b, `,"scope_projects":[`)
-		for sp, si in rec.meta.scope.projects {
-			if si > 0 do strings.write_byte(&b, ',')
-			json_quote(&b, sp)
-		}
-		strings.write_string(&b, `],"scope_harnesses":[`)
+		skill_write_scope_projects_json(&b, rec.meta.scope.projects, sess_scope)
+		strings.write_string(&b, `,"scope_harnesses":[`)
 		for sh, si in rec.meta.scope.harnesses {
 			if si > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, sh)
@@ -3047,9 +3108,9 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	sync.lock(&skills_mu)
 	all_skills, _ := skills_scan_all_locked(context.temp_allocator)
 	sync.unlock(&skills_mu)
+	recall_via := skill_model_via_harness(caller_scope.harness, caller_scope.model)
 	for rec in all_skills {
-		if rec.effective_status == "archived" do continue
-		if !scope_matches(rec.meta.scope, caller_scope.project_root, caller_scope.harness, caller_scope.model) do continue
+		if !skill_receivable_by_session(rec, caller_scope.project_root, caller_scope.harness, caller_scope.model, recall_via) do continue
 		skill_infos[rec.meta.name] = Skill_Recall_Info{
 			desc             = rec.meta.description,
 			body             = rec.body,

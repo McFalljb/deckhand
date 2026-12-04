@@ -327,6 +327,7 @@ customization_discover_native_skills_raw :: proc(allocator := context.temp_alloc
 @(private = "file")
 customization_discover_native_skills_for_session :: proc(
 	harness: string,
+	via_harness: string,
 	session: ^Open_Session,
 	tab_id: u64,
 	allocator := context.temp_allocator,
@@ -382,6 +383,10 @@ customization_discover_native_skills_for_session :: proc(
 		}
 		if home != "" {
 			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
+			if via_harness == "agy" {
+				// pi tab on antigravity/* runs through agy's profile (never reads <data_dir>/antigravity/profiles/).
+				native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
+			}
 		}
 	case "claude":
 		scan_tab_account(&raw, &seen, home, tab_id, .Claude, "claude", ".claude", allocator)
@@ -405,14 +410,18 @@ customization_discover_native_skills_for_session :: proc(
 		}
 		proj_dir := ""
 		proj_label := ""
-		if session != nil {
+		if session != nil && session.machine == 0 {
 			if session.cwd != "" {
 				proj_dir = session.cwd
 			}
 			if session.project_id != 0 {
 				if p := find_project(session.project_id); p != nil {
-					if proj_dir == "" do proj_dir = p.cwd
-					proj_label = p.name
+					if p.machine != 0 {
+						proj_dir = ""
+					} else {
+						if proj_dir == "" do proj_dir = p.cwd
+						proj_label = p.name
+					}
 				}
 			}
 		}
@@ -493,13 +502,14 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 	if sess_scope.scoped {
 		filtered := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
 		for rec in records {
-			if skill_active_for_session(rec, sess_scope.project_root, sess_scope.harness, sess_scope.model) {
+			if skill_receivable_by_session(rec, sess_scope.project_root, sess_scope.harness, sess_scope.model, sess_scope.via_harness) {
 				append(&filtered, rec)
 			}
 		}
 		visible_records = filtered[:]
 		raw_natives = customization_discover_native_skills_for_session(
 			sess_scope.harness,
+			sess_scope.via_harness,
 			sess_scope.session,
 			caller.tab_id,
 			context.temp_allocator,
@@ -533,6 +543,9 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 	if sess_scope.scoped {
 		strings.write_string(&b, `"scope":"session","project":`); json_quote(&b, sess_scope.project_root)
 		strings.write_string(&b, `,"harness":`); json_quote(&b, sess_scope.harness)
+		if sess_scope.via_harness != "" {
+			strings.write_string(&b, `,"via":`); json_quote(&b, sess_scope.via_harness)
+		}
 		strings.write_byte(&b, ',')
 	}
 	strings.write_string(&b, `"deckhand_skills":[`)
@@ -568,12 +581,9 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 			if si > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, sh)
 		}
-		strings.write_string(&b, `],"scope_projects":[`)
-		for sp, si in rec.meta.scope.projects {
-			if si > 0 do strings.write_byte(&b, ',')
-			json_quote(&b, sp)
-		}
-		strings.write_string(&b, `],"scope_models":[`)
+		strings.write_byte(&b, ']')
+		skill_write_scope_projects_json(&b, rec.meta.scope.projects, sess_scope)
+		strings.write_string(&b, `,"scope_models":[`)
 		for sm, si in rec.meta.scope.models {
 			if si > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, sm)
@@ -589,23 +599,32 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 
 		scount := 0
 		if sess_scope.scoped {
-			for ns in raw_natives {
-				if ns.name != rec.meta.name do continue
-				overlaps := false
-				switch sess_scope.harness {
-				case "pi":      overlaps = ns.harness == "pi"
-				case "claude":  overlaps = ns.harness == "claude"
-				case "codex":   overlaps = ns.harness == "codex" || ns.also_codex
-				case "agy":     overlaps = ns.harness == "agy" || ns.also_codex
-				case "copilot": overlaps = ns.harness == "copilot" || ns.also_codex
+			if rec.effective_status == "active" && !rec.meta.scope.invalid {
+				emit_scoped_shadow :: proc(b: ^strings.Builder, scount: ^int, h: string, ns: Native_Skill_Item) {
+					if scount^ > 0 do strings.write_byte(b, ',')
+					strings.write_string(b, `{"harness":`); json_quote(b, h)
+					strings.write_string(b, `,"account":`); json_quote(b, ns.account)
+					strings.write_string(b, `,"source_path":`); json_quote(b, ns.source_path)
+					fmt.sbprintf(b, `,"pi_native_wins":%s}}`, h == "pi" ? "true" : "false")
+					scount^ += 1
 				}
-				if !overlaps do continue
-				if scount > 0 do strings.write_byte(&b, ',')
-				strings.write_string(&b, `{"harness":`); json_quote(&b, sess_scope.harness)
-				strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
-				strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
-				fmt.sbprintf(&b, `,"pi_native_wins":%s}}`, sess_scope.harness == "pi" ? "true" : "false")
-				scount += 1
+				for ns in raw_natives {
+					if ns.name != rec.meta.name do continue
+					overlaps_primary := false
+					switch sess_scope.harness {
+					case "pi":      overlaps_primary = ns.harness == "pi" && skill_scope_matches_harness(rec.meta.scope, "pi")
+					case "claude":  overlaps_primary = ns.harness == "claude" && skill_scope_matches_harness(rec.meta.scope, "claude")
+					case "codex":   overlaps_primary = (ns.harness == "codex" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "codex")
+					case "agy":     overlaps_primary = (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy")
+					case "copilot": overlaps_primary = (ns.harness == "copilot" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "copilot")
+					}
+					if overlaps_primary {
+						emit_scoped_shadow(&b, &scount, sess_scope.harness, ns)
+					}
+					if sess_scope.via_harness == "agy" && (ns.harness == "agy" || ns.also_codex) && skill_scope_matches_harness(rec.meta.scope, "agy") {
+						emit_scoped_shadow(&b, &scount, "agy", ns)
+					}
+				}
 			}
 		} else if rec.meta.status == "active" && !rec.meta.scope.invalid {
 			for ns in raw_natives {

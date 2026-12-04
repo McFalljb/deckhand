@@ -1719,11 +1719,69 @@ skill_draft_count :: proc() -> int {
 	return n
 }
 
+// Single definition of whether a Deckhand skill is active and delivered to a session
+// with (project_root, harness, model): effective_status == "active" and scope_matches
+// (fail-closed on invalid scope, canonical repo root / linked worktrees, harness, model).
+@(private = "package")
+skill_active_for_session :: proc(rec: Skill_Record, project_root, harness, model: string) -> bool {
+	if rec.effective_status != "active" do return false
+	return scope_matches(rec.meta.scope, project_root, harness, model)
+}
+
+@(private = "package")
+Skill_Session_Scope :: struct {
+	scoped:       bool,
+	session:      ^Open_Session,
+	project_root: string, // canonical repo root (linked worktrees map to main repo)
+	harness:      string, // normalized harness word ("pi", "claude", "codex", "agy", "copilot")
+	model:        string, // tab model when known in core, else ""
+}
+
+// Resolves project-tab caller scoping for skills_inventory and skill_list, reusing
+// memory_caller_project_session, scope_resolve_caller, and skills_canonical_cwd.
+// Non-project callers (.UI, .Control, .Internal, .Script, Home .Panel) return scoped = false.
+@(private = "package")
+skills_resolve_caller_scope :: proc(
+	caller: Caller,
+	req_project_id: u64,
+	other_project_err: string,
+	allocator := context.temp_allocator,
+) -> (sc: Skill_Session_Scope, err: string) {
+	s, is_proj := memory_caller_project_session(caller)
+	if !is_proj {
+		return {}, ""
+	}
+	if s == nil {
+		return {}, "calling tab has no session"
+	}
+	if req_project_id != 0 && req_project_id != s.project_id {
+		return {}, other_project_err
+	}
+	cs := scope_resolve_caller(caller, s.project_id, "", "")
+	raw_cwd := cs.project_root != "" ? cs.project_root : s.cwd
+	if raw_cwd == "" && s.project_id != 0 {
+		if p := find_project(s.project_id); p != nil {
+			raw_cwd = p.cwd
+		}
+	}
+	proj_root := raw_cwd != "" ? skills_canonical_cwd(raw_cwd, allocator) : ""
+	return Skill_Session_Scope{
+		scoped       = true,
+		session      = s,
+		project_root = proj_root,
+		harness      = scope_normalize_harness(cs.harness),
+		model        = cs.model,
+	}, ""
+}
+
 skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
 	status_filter := strings.to_lower(strings.trim_space(c.status), context.temp_allocator)
 	if status_filter != "" && !skill_status_ok(status_filter) {
 		return fail("status must be draft, active, stale, or archived"), false
 	}
+
+	sess_scope, sc_err := skills_resolve_caller_scope(caller, 0, "project tabs can only list skills for their own project", context.temp_allocator)
+	if sc_err != "" do return fail(sc_err), false
 
 	sync.lock(&skills_mu)
 	records, serr := skills_scan_all_locked(context.temp_allocator)
@@ -1733,9 +1791,18 @@ skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
 	active_count := 0
 	draft_count := 0
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"skills":[`)
+	strings.write_byte(&b, '{')
+	if sess_scope.scoped {
+		strings.write_string(&b, `"scope":"session","project":`); json_quote(&b, sess_scope.project_root)
+		strings.write_string(&b, `,"harness":`); json_quote(&b, sess_scope.harness)
+		strings.write_byte(&b, ',')
+	}
+	strings.write_string(&b, `"skills":[`)
 	n := 0
 	for rec in records {
+		if sess_scope.scoped && !scope_matches(rec.meta.scope, sess_scope.project_root, sess_scope.harness, sess_scope.model) {
+			continue
+		}
 		if rec.effective_status == "active" do active_count += 1
 		if rec.effective_status == "draft" do draft_count += 1
 		if status_filter != "" && rec.effective_status != status_filter do continue

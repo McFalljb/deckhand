@@ -1077,8 +1077,8 @@ export default function memory(pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "skill_list",
 			label: "List shared skills",
-			description: "List Deckhand-managed shared skills (<notes_root>/skills/) with status (draft/active/stale/archived), usage_count, created_by, locked, and pinned metadata.",
-			promptSnippet: "List Deckhand shared skills and their status/usage metadata",
+			description: "List Deckhand-managed shared skills (<notes_root>/skills/) with status (draft/active/stale/archived), usage_count, created_by, locked, and pinned metadata. In a project tab the result is limited to skills matching this session's project, harness, and model (drafts in scope stay visible; reply carries scope: \"session\", project, and harness); the full catalogue (no scope field) is managed in Atlas.",
+			promptSnippet: "List Deckhand shared skills (session-scoped in project tabs)",
 			parameters: Type.Object({
 				status: Type.Optional(Type.Union([Type.Literal("draft"), Type.Literal("active"), Type.Literal("stale"), Type.Literal("archived")], { description: "Optional status filter" })),
 			}),
@@ -1230,10 +1230,10 @@ export default function memory(pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "skills_inventory",
 			label: "Inspect skills inventory",
-			description: "Return all Deckhand skills (with sibling asset trust/dirty status and shadow warnings) plus deduplicated native skills across pi, claude, codex, and agy.",
-			promptSnippet: "Inspect unified Deckhand and native skills inventory",
+			description: "Return Deckhand skills (with sibling asset trust/dirty status and shadow warnings) plus deduplicated native skills. In a project tab the result is limited to the skills active for this session's project, harness, and model and this harness's native skill roots (reply carries scope: \"session\", project, and harness; passing another project_id is refused). The full machine-wide catalogue (no scope field) is managed in Atlas.",
+			promptSnippet: "Inspect skills inventory (active session skills in project tabs)",
 			parameters: Type.Object({
-				project_id: Type.Optional(Type.Number({ description: "Optional project id to evaluate matches_project" })),
+				project_id: Type.Optional(Type.Number({ description: "Optional project id to evaluate matches_project (in a project tab, omit or pass this tab's own project_id)" })),
 			}),
 			async execute(_id, p, signal) {
 				if (!hasCoreConnection()) {

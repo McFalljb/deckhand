@@ -324,6 +324,108 @@ customization_discover_native_skills_raw :: proc(allocator := context.temp_alloc
 	return raw
 }
 
+@(private = "file")
+customization_discover_native_skills_for_session :: proc(
+	harness: string,
+	session: ^Open_Session,
+	tab_id: u64,
+	allocator := context.temp_allocator,
+) -> [dynamic]Native_Skill_Item {
+	raw := make([dynamic]Native_Skill_Item, 0, 16, allocator)
+	if harness == "" do return raw
+	seen := make(map[string]bool, 16, context.temp_allocator)
+	home := customization_home_dir(context.temp_allocator)
+
+	scan_tab_account :: proc(
+		raw: ^[dynamic]Native_Skill_Item,
+		seen: ^map[string]bool,
+		home: string,
+		tab_id: u64,
+		h: Harness,
+		h_word: string,
+		default_rel: string,
+		alloc: runtime.Allocator,
+	) {
+		if customization_home_override != "" {
+			tab_acct := ""
+			if tab_id != 0 {
+				if _, tab, _ := find_tab(tab_id); tab != nil {
+					if ct, is_cl := tab.kind.(Claude_Tab); is_cl && claude_kind_harness(ct.harness) == h && ct.account != "" {
+						tab_acct = strings.trim_right(ct.account, "/")
+					}
+				}
+			}
+			if tab_acct != "" {
+				native_skill_scan_dir(raw, seen, fmt.tprintf("%s/skills", tab_acct), h_word, false, filepath.base(tab_acct), false, alloc)
+			} else if home != "" {
+				native_skill_scan_dir(raw, seen, fmt.tprintf("%s/%s/skills", home, default_rel), h_word, false, "default", false, alloc)
+			}
+			return
+		}
+		acct_dir := strings.trim_right(memory_tab_account_dir(tab_id, h), "/")
+		if acct_dir == "" do return
+		label := "default"
+		for acc in claude_accounts(h) {
+			if strings.trim_right(acc.dir, "/") == acct_dir {
+				if acc.label != "" do label = acc.label
+				break
+			}
+		}
+		native_skill_scan_dir(raw, seen, fmt.tprintf("%s/skills", acct_dir), h_word, false, label, false, alloc)
+	}
+
+	switch harness {
+	case "pi":
+		pdir := customization_home_override != "" ? fmt.tprintf("%s/.pi/agent", home) : strings.trim_right(pi_agent_dir(), "/")
+		if pdir != "" {
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", pdir), "pi", false, "default", false, allocator)
+		}
+		if home != "" {
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
+		}
+	case "claude":
+		scan_tab_account(&raw, &seen, home, tab_id, .Claude, "claude", ".claude", allocator)
+	case "codex":
+		if home != "" {
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
+		}
+		scan_tab_account(&raw, &seen, home, tab_id, .Codex, "codex", ".codex", allocator)
+	case "agy":
+		if home != "" {
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.gemini/antigravity/skills", home), "agy", false, "default", false, allocator)
+		}
+	case "copilot":
+		if home != "" {
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.agents/skills", home), "pi", true, "default", false, allocator)
+		}
+		cdir := customization_home_override != "" ? fmt.tprintf("%s/.copilot", home) : strings.trim_right(copilot_home(), "/")
+		if cdir != "" {
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
+		}
+		proj_dir := ""
+		proj_label := ""
+		if session != nil {
+			if session.cwd != "" {
+				proj_dir = session.cwd
+			}
+			if session.project_id != 0 {
+				if p := find_project(session.project_id); p != nil {
+					if proj_dir == "" do proj_dir = p.cwd
+					proj_label = p.name
+				}
+			}
+		}
+		if proj_dir != "" && !show_slow_path(proj_dir) {
+			pr := strings.trim_right(proj_dir, "/")
+			if proj_label == "" do proj_label = filepath.base(pr)
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.github/skills", pr), "copilot", false, proj_label, true, allocator)
+			native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.copilot/skills", pr), "copilot", false, proj_label, true, allocator)
+		}
+	}
+	return raw
+}
+
 @(private = "package")
 customization_discover_native_skills :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
 	raw := customization_discover_native_skills_raw(context.temp_allocator)
@@ -368,6 +470,14 @@ skill_parse_projects_csv :: proc(raw: string, allocator := context.temp_allocato
 // ---- command handlers ----
 
 skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, bool) {
+	sess_scope, sc_err := skills_resolve_caller_scope(
+		caller,
+		c.project_id,
+		"project tabs can only inspect skills for their own project",
+		context.temp_allocator,
+	)
+	if sc_err != "" do return fail(sc_err), false
+
 	records, rerr := skills_list_records(context.temp_allocator)
 	if rerr != "" do return fail(rerr), false
 
@@ -378,28 +488,56 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		manifests = skills_asset_manifests_load_locked(context.temp_allocator)
 	}
 
-	raw_natives := customization_discover_native_skills_raw(context.temp_allocator)
+	visible_records: []Skill_Record
+	raw_natives: [dynamic]Native_Skill_Item
+	if sess_scope.scoped {
+		filtered := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
+		for rec in records {
+			if skill_active_for_session(rec, sess_scope.project_root, sess_scope.harness, sess_scope.model) {
+				append(&filtered, rec)
+			}
+		}
+		visible_records = filtered[:]
+		raw_natives = customization_discover_native_skills_for_session(
+			sess_scope.harness,
+			sess_scope.session,
+			caller.tab_id,
+			context.temp_allocator,
+		)
+	} else {
+		visible_records = records[:]
+		raw_natives = customization_discover_native_skills_raw(context.temp_allocator)
+	}
 	natives := customization_dedup_native_skills(raw_natives[:], context.temp_allocator)
 
-	// Index non-archived Deckhand skill slugs for `already_in_deckhand`.
-	dh_slugs := make(map[string]bool, len(records), context.temp_allocator)
-	for rec in records {
+	// Index visible non-archived Deckhand skill slugs for `already_in_deckhand`
+	// (scoped callers only see slugs already visible to their session).
+	dh_slugs := make(map[string]bool, len(visible_records), context.temp_allocator)
+	for rec in visible_records {
 		if rec.effective_status != "archived" && rec.meta.status != "archived" {
 			dh_slugs[rec.meta.name] = true
 		}
 	}
 
 	proj_cwd := ""
-	if c.project_id != 0 {
+	if sess_scope.scoped {
+		proj_cwd = sess_scope.project_root
+	} else if c.project_id != 0 {
 		if p := find_project(c.project_id); p != nil {
 			proj_cwd = skills_canonical_cwd(p.cwd, context.temp_allocator)
 		}
 	}
 
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"deckhand_skills":[`)
+	strings.write_byte(&b, '{')
+	if sess_scope.scoped {
+		strings.write_string(&b, `"scope":"session","project":`); json_quote(&b, sess_scope.project_root)
+		strings.write_string(&b, `,"harness":`); json_quote(&b, sess_scope.harness)
+		strings.write_byte(&b, ',')
+	}
+	strings.write_string(&b, `"deckhand_skills":[`)
 
-	for rec, idx in records {
+	for rec, idx in visible_records {
 		if idx > 0 do strings.write_byte(&b, ',')
 		skill_dir := filepath.dir(rec.abs_path)
 		ast := skill_assets_status_locked(rec.meta.name, skill_dir, rec.meta.created_by, manifests, context.temp_allocator)
@@ -450,7 +588,26 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 			ast.dirty ? "true" : "false")
 
 		scount := 0
-		if rec.meta.status == "active" && !rec.meta.scope.invalid {
+		if sess_scope.scoped {
+			for ns in raw_natives {
+				if ns.name != rec.meta.name do continue
+				overlaps := false
+				switch sess_scope.harness {
+				case "pi":      overlaps = ns.harness == "pi"
+				case "claude":  overlaps = ns.harness == "claude"
+				case "codex":   overlaps = ns.harness == "codex" || ns.also_codex
+				case "agy":     overlaps = ns.harness == "agy" || ns.also_codex
+				case "copilot": overlaps = ns.harness == "copilot" || ns.also_codex
+				}
+				if !overlaps do continue
+				if scount > 0 do strings.write_byte(&b, ',')
+				strings.write_string(&b, `{"harness":`); json_quote(&b, sess_scope.harness)
+				strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
+				strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
+				fmt.sbprintf(&b, `,"pi_native_wins":%s}}`, sess_scope.harness == "pi" ? "true" : "false")
+				scount += 1
+			}
+		} else if rec.meta.status == "active" && !rec.meta.scope.invalid {
 			for ns in raw_natives {
 				if ns.name != rec.meta.name do continue
 				overlaps_pi := (ns.harness == "pi") && skill_scope_matches_harness(rec.meta.scope, "pi")

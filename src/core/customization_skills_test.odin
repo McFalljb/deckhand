@@ -909,3 +909,323 @@ skills_inventory_native_refusals_and_unreadable_asset :: proc(t: ^testing.T) {
 	testing.expect(t, saw_clean, "clean-control listed")
 	testing.expect(t, saw_unreadable, "unreadable-asset skill listed")
 }
+
+@(test)
+skills_inventory_and_skill_list_project_tab_session_scope :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+
+	env := ir_env_begin(t, "inv-sess-scope")
+	defer ir_env_end(&env)
+	defer scope_canonical_project_cache_reset()
+
+	fake_home := fmt.tprintf("%s/home", env.root)
+	os.make_directory_all(fake_home)
+	old_home := customization_home_override
+	customization_home_override = fake_home
+	defer customization_home_override = old_home
+
+	real_root := strings.trim_right(fs_real(env.root), "/")
+	if real_root == "" do real_root = strings.trim_right(env.root, "/")
+
+	// Projects A, B, and a linked git worktree of A.
+	repo_a := fmt.tprintf("%s/proj-a", real_root)
+	wt_a := fmt.tprintf("%s/proj-a-worktrees/feat-x", real_root)
+	wt_a_gitdir := fmt.tprintf("%s/.git/worktrees/feat-x", repo_a)
+	repo_b := fmt.tprintf("%s/proj-b-secret", real_root)
+
+	os.make_directory_all(wt_a_gitdir)
+	os.make_directory_all(wt_a)
+	os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt_a), transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_a_gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", wt_a_gitdir), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/gitdir", wt_a_gitdir), transmute([]u8)fmt.tprintf("%s/.git\n", wt_a))
+
+	canon_a := skills_canonical_cwd(repo_a, context.temp_allocator)
+
+	// Register projects A (101), B (102), and worktree of A (103).
+	clear(&state.projects)
+	append(&state.projects, Project{id = 101, name = "proj-a", cwd = repo_a})
+	append(&state.projects, Project{id = 102, name = "proj-b", cwd = repo_b})
+	append(&state.projects, Project{id = 103, name = "proj-a-wt", cwd = wt_a})
+
+	// Seed Deckhand skills covering every scope/status combination.
+	write_dh_skill :: proc(notes, slug, fm_extra: string) {
+		sdir := fmt.tprintf("%s/skills/%s", notes, slug)
+		os.make_directory_all(sdir)
+		raw := fmt.tprintf("---\nname: %s\ndescription: Skill %s\nversion: 1\n%s---\n\n1. Run `true` and verify exit 0.\n", slug, slug, fm_extra)
+		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", sdir), transmute([]u8)raw)
+	}
+	write_dh_skill(env.notes, "global-active", "created_by: user\nstatus: active\n")
+	write_dh_skill(env.notes, "a-only-active", fmt.tprintf("created_by: user\nstatus: active\nscope_projects: %s\n", repo_a))
+	write_dh_skill(env.notes, "b-only-active", fmt.tprintf("created_by: user\nstatus: active\nscope_projects: %s\n", repo_b))
+	write_dh_skill(env.notes, "a-only-draft", fmt.tprintf("created_by: agent\nstatus: draft\nscope_projects: %s\n", repo_a))
+	write_dh_skill(env.notes, "global-archived", "created_by: user\nstatus: archived\n")
+	write_dh_skill(env.notes, "claude-only-active", "created_by: user\nstatus: active\nscope_harnesses: claude\n")
+	write_dh_skill(env.notes, "invalid-scope-active", "created_by: user\nstatus: active\nscope_harnesses: bogus_harness\n")
+	write_dh_skill(env.notes, "haiku-only-active", "created_by: user\nstatus: active\nscope_models: haiku\n")
+
+	// Seed native skills across pi, ~/.agents/skills, claude, repo_a/.github/skills, repo_b/.github/skills.
+	write_native :: proc(root, slug: string) -> string {
+		sdir := fmt.tprintf("%s/%s", root, slug)
+		os.make_directory_all(sdir)
+		_ = os.write_entire_file(
+			fmt.tprintf("%s/SKILL.md", sdir),
+			transmute([]u8)fmt.tprintf("---\nname: %s\ndescription: Native %s\n---\nBody\n", slug, slug),
+		)
+		return sdir
+	}
+	pi_skills := fmt.tprintf("%s/.pi/agent/skills", fake_home)
+	agents_skills := fmt.tprintf("%s/.agents/skills", fake_home)
+	claude_skills := fmt.tprintf("%s/.claude/skills", fake_home)
+	b_gh_skills := fmt.tprintf("%s/.github/skills", repo_b)
+	a_gh_skills := fmt.tprintf("%s/.github/skills", repo_a)
+
+	_ = write_native(pi_skills, "pi-native")
+	// Native pi skill whose slug matches an out-of-scope B-only Deckhand skill (already_in_deckhand must not leak B).
+	_ = write_native(pi_skills, "b-only-active")
+	// Shared ~/.agents/skills item symlinked into both pi and claude (linked_paths must not leak .claude to pi).
+	shared_dir := write_native(agents_skills, "agents-shared")
+	os.make_directory_all(pi_skills)
+	os.make_directory_all(claude_skills)
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(shared_dir, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/agents-shared", pi_skills), context.temp_allocator),
+	) == .OK, "pi symlink to agents-shared")
+	testing.expect(t, posix.symlink(
+		strings.clone_to_cstring(shared_dir, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/agents-shared", claude_skills), context.temp_allocator),
+	) == .OK, "claude symlink to agents-shared")
+	// Native shadow of global-active in ~/.agents/skills and ~/.claude/skills.
+	_ = write_native(agents_skills, "global-active")
+	_ = write_native(claude_skills, "global-active")
+	// Out-of-scope native skills: claude-only and B/A copilot project skills.
+	_ = write_native(claude_skills, "claude-native")
+	_ = write_native(b_gh_skills, "b-copilot-native")
+	_ = write_native(a_gh_skills, "a-copilot-native")
+
+	// Set up Home session and project sessions/tabs.
+	home_tabs := make([dynamic]Tab, 0, 1, runtime.heap_allocator())
+	append(&home_tabs, Tab{id = 900, kind = Pi_Tab{}})
+	state.home = 90
+	defer delete(home_tabs)
+
+	tabs_a_pi := make([dynamic]Tab, 0, 3, runtime.heap_allocator())
+	append(&tabs_a_pi, Tab{id = 701, kind = Pi_Tab{model = "anthropic/claude-sonnet-4-5"}})
+	append(&tabs_a_pi, Tab{id = 702, kind = Pi_Tab{model = "anthropic/claude-haiku-4-5:medium"}})
+	append(&tabs_a_pi, Tab{id = 703, kind = Pi_Tab{model = ""}})
+	defer delete(tabs_a_pi)
+
+	tabs_wt_a := make([dynamic]Tab, 0, 1, runtime.heap_allocator())
+	append(&tabs_wt_a, Tab{id = 704, kind = Pi_Tab{model = "anthropic/claude-sonnet-4-5"}})
+	defer delete(tabs_wt_a)
+
+	tabs_a_cl := make([dynamic]Tab, 0, 2, runtime.heap_allocator())
+	append(&tabs_a_cl, Tab{id = 705, kind = Claude_Tab{harness = .Claude}})
+	append(&tabs_a_cl, Tab{id = 706, kind = Claude_Tab{harness = .Copilot}})
+	defer delete(tabs_a_cl)
+
+	state.open_sessions = make([dynamic]Open_Session, 0, 4, runtime.heap_allocator())
+	defer delete(state.open_sessions)
+	append(&state.open_sessions, Open_Session{id = 90, home = true, agent = .Pi, tabs = home_tabs})
+	append(&state.open_sessions, Open_Session{id = 201, project_id = 101, cwd = repo_a, agent = .Pi, tabs = tabs_a_pi})
+	append(&state.open_sessions, Open_Session{id = 202, project_id = 103, cwd = wt_a, agent = .Pi, tabs = tabs_wt_a})
+	append(&state.open_sessions, Open_Session{id = 203, project_id = 101, cwd = repo_a, agent = .Claude, tabs = tabs_a_cl})
+
+	skills_snapshot_reset_for_test()
+
+	// Helper: collect sorted names from a JSON array of objects with "name".
+	collect_names :: proc(arr: json.Array) -> [dynamic]string {
+		out := make([dynamic]string, 0, len(arr), context.temp_allocator)
+		for it in arr {
+			if o, ok := it.(json.Object); ok {
+				append(&out, p2b_str(o, "name"))
+			}
+		}
+		return out
+	}
+	has_name :: proc(list: []string, want: string) -> bool {
+		for s in list do if s == want do return true
+		return false
+	}
+
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control, tab_id = 900}
+	home_panel := Caller{kind = .Panel, tab_id = 900}
+	tab_a_sonnet := Caller{kind = .Panel, tab_id = 701}
+	tab_a_haiku := Caller{kind = .Panel, tab_id = 702}
+	tab_a_nomodel := Caller{kind = .Panel, tab_id = 703}
+	tab_wt_a := Caller{kind = .Panel, tab_id = 704}
+	tab_a_claude := Caller{kind = .Panel, tab_id = 705, claude = true}
+	tab_a_copilot := Caller{kind = .Panel, tab_id = 706, claude = true}
+
+	// ---- 1. Project A pi tab (sonnet): scoped skills_inventory ----
+	r_a, _ := skills_inventory_apply(Skills_Inventory{}, tab_a_sonnet)
+	o_a := p2b_parse_data(t, r_a)
+	testing.expect_value(t, p2b_str(o_a, "scope"), "session")
+	testing.expect_value(t, p2b_str(o_a, "project"), canon_a)
+	testing.expect_value(t, p2b_str(o_a, "harness"), "pi")
+
+	dh_a := o_a["deckhand_skills"].(json.Array)
+	dh_a_names := collect_names(dh_a)
+	testing.expect_value(t, len(dh_a_names), 2)
+	testing.expect(t, has_name(dh_a_names[:], "global-active"), "global-active in pi session inventory")
+	testing.expect(t, has_name(dh_a_names[:], "a-only-active"), "a-only-active in pi session inventory")
+	for dv in dh_a {
+		do_obj := dv.(json.Object)
+		testing.expect(t, p2b_bool(do_obj, "matches_project"), "matches_project must be emitted and true for every returned skill")
+		if p2b_str(do_obj, "name") == "global-active" {
+			shs := do_obj["shadowed_by"].(json.Array)
+			testing.expect_value(t, len(shs), 1)
+			if len(shs) == 1 {
+				sh0 := shs[0].(json.Object)
+				testing.expect_value(t, p2b_str(sh0, "harness"), "pi")
+				testing.expect(t, p2b_bool(sh0, "pi_native_wins"), "pi shadow must set pi_native_wins=true")
+				testing.expect(t, !strings.contains(p2b_str(sh0, "source_path"), ".claude"), "shadowed_by must not leak claude path")
+			}
+		}
+	}
+
+	nat_a := o_a["native_skills"].(json.Array)
+	nat_a_names := collect_names(nat_a)
+	testing.expect_value(t, len(nat_a_names), 4)
+	for want in ([?]string{"agents-shared", "b-only-active", "global-active", "pi-native"}) {
+		testing.expectf(t, has_name(nat_a_names[:], want), "expected pi/agents native skill %q", want)
+	}
+	for nv in nat_a {
+		no := nv.(json.Object)
+		nm := p2b_str(no, "name")
+		if nm == "agents-shared" {
+			lps := no["linked_paths"].(json.Array)
+			testing.expect_value(t, len(lps), 1)
+			if len(lps) == 1 {
+				lp0 := string(lps[0].(json.String))
+				testing.expect(t, strings.contains(lp0, ".pi/agent/skills/agents-shared"), lp0)
+				testing.expect(t, !strings.contains(lp0, ".claude"), "linked_paths must not leak .claude")
+			}
+		}
+		if nm == "b-only-active" {
+			testing.expect(t, !p2b_bool(no, "already_in_deckhand"), "already_in_deckhand must not leak out-of-scope B-only Deckhand skill")
+		}
+	}
+
+	// No string from project B's path, Claude's root, or filtered-out skills may appear anywhere in the reply.
+	for bad in ([?]string{
+		repo_b, ".claude", "claude-native", "claude-only-active",
+		"a-only-draft", "global-archived", "invalid-scope-active", "haiku-only-active",
+		"b-copilot-native", "a-copilot-native",
+	}) {
+		testing.expectf(t, !strings.contains(r_a.data, bad), "filtered-out string %q leaked into pi project-tab inventory reply", bad)
+	}
+
+	// ---- 2. Model scoping on pi tab: haiku includes haiku-only-active; empty model fails closed ----
+	r_haiku, _ := skills_inventory_apply(Skills_Inventory{}, tab_a_haiku)
+	dh_haiku := collect_names(p2b_parse_data(t, r_haiku)["deckhand_skills"].(json.Array))
+	testing.expect_value(t, len(dh_haiku), 3)
+	testing.expect(t, has_name(dh_haiku[:], "haiku-only-active"), "haiku tab must see haiku-only-active")
+
+	r_nomodel, _ := skills_inventory_apply(Skills_Inventory{}, tab_a_nomodel)
+	dh_nomodel := collect_names(p2b_parse_data(t, r_nomodel)["deckhand_skills"].(json.Array))
+	testing.expect_value(t, len(dh_nomodel), 2)
+	testing.expect(t, !has_name(dh_nomodel[:], "haiku-only-active"), "empty-model tab fails closed on model-scoped skill")
+
+	// ---- 3. Passing own project_id succeeds; passing B's project_id is refused ----
+	r_own, _ := skills_inventory_apply(Skills_Inventory{project_id = 101}, tab_a_sonnet)
+	testing.expectf(t, r_own.ok, "passing own project_id must succeed: %s", r_own.error)
+	testing.expect_value(t, r_own.data, r_a.data)
+
+	r_other, _ := skills_inventory_apply(Skills_Inventory{project_id = 102}, tab_a_sonnet)
+	testing.expect(t, !r_other.ok, "project tab passing another project's project_id must be refused")
+	testing.expect(t, strings.contains(r_other.error, "own project"), r_other.error)
+
+	// ---- 4. Linked git worktree of A is treated as A ----
+	r_wt, _ := skills_inventory_apply(Skills_Inventory{}, tab_wt_a)
+	o_wt := p2b_parse_data(t, r_wt)
+	testing.expect_value(t, p2b_str(o_wt, "scope"), "session")
+	testing.expect_value(t, p2b_str(o_wt, "project"), canon_a)
+	testing.expect_value(t, p2b_str(o_wt, "harness"), "pi")
+	dh_wt := collect_names(o_wt["deckhand_skills"].(json.Array))
+	testing.expect_value(t, len(dh_wt), 2)
+	testing.expect(t, has_name(dh_wt[:], "a-only-active"), "worktree of A must see A-only active skill")
+	testing.expect(t, has_name(dh_wt[:], "global-active"), "worktree of A must see global active skill")
+
+	// ---- 5. Non-pi project tabs (Claude and Copilot) get their own harness/project roots ----
+	r_cl, _ := skills_inventory_apply(Skills_Inventory{}, tab_a_claude)
+	o_cl := p2b_parse_data(t, r_cl)
+	testing.expect_value(t, p2b_str(o_cl, "scope"), "session")
+	testing.expect_value(t, p2b_str(o_cl, "harness"), "claude")
+	dh_cl := collect_names(o_cl["deckhand_skills"].(json.Array))
+	testing.expect_value(t, len(dh_cl), 3)
+	testing.expect(t, has_name(dh_cl[:], "claude-only-active"), "claude tab sees claude-only-active")
+	testing.expect(t, !strings.contains(r_cl.data, ".pi/agent"), "claude tab must not see pi native skills")
+	testing.expect(t, !strings.contains(r_cl.data, ".agents/skills"), "claude tab must not see ~/.agents/skills")
+	testing.expect(t, !strings.contains(r_cl.data, repo_b), "claude tab must not see repo_b")
+	testing.expect(t, strings.contains(r_cl.data, "claude-native"), "claude tab sees its own native skill")
+
+	r_cop, _ := skills_inventory_apply(Skills_Inventory{}, tab_a_copilot)
+	o_cop := p2b_parse_data(t, r_cop)
+	testing.expect_value(t, p2b_str(o_cop, "scope"), "session")
+	testing.expect_value(t, p2b_str(o_cop, "harness"), "copilot")
+	testing.expect(t, strings.contains(r_cop.data, "a-copilot-native"), "copilot tab in A sees A's .github/skills")
+	testing.expect(t, !strings.contains(r_cop.data, "b-copilot-native"), "copilot tab in A must not see B's .github/skills")
+	testing.expect(t, !strings.contains(r_cop.data, repo_b), "copilot tab in A must not leak repo_b")
+	testing.expect(t, !strings.contains(r_cop.data, ".claude"), "copilot tab must not see .claude")
+
+	// ---- 6. .UI, .Control, and Home .Panel get the full unscoped view with no scope field ----
+	r_ui, _ := skills_inventory_apply(Skills_Inventory{}, ui)
+	r_ctl, _ := skills_inventory_apply(Skills_Inventory{}, ctl)
+	r_home, _ := skills_inventory_apply(Skills_Inventory{}, home_panel)
+	testing.expect_value(t, r_ctl.data, r_ui.data)
+	testing.expect_value(t, r_home.data, r_ui.data)
+
+	o_ui := p2b_parse_data(t, r_ui)
+	_, has_scope_ui := o_ui["scope"]
+	testing.expect(t, !has_scope_ui, "unscoped .UI/.Control reply must omit top-level scope field")
+	testing.expect_value(t, len(o_ui["deckhand_skills"].(json.Array)), 8)
+	testing.expect(t, strings.contains(r_ui.data, "b-only-active"), "UI sees b-only-active")
+	testing.expect(t, strings.contains(r_ui.data, "claude-native"), "UI sees claude-native")
+	testing.expect(t, strings.contains(r_ui.data, "b-copilot-native"), "UI sees b-copilot-native")
+
+	// ---- 7. skill_list: session-scoped for project tabs (keeping drafts & status filter), full for .Control/.UI ----
+	r_ls_a, _ := skill_list_apply(Skill_List{}, tab_a_sonnet)
+	o_ls_a := p2b_parse_data(t, r_ls_a)
+	testing.expect_value(t, p2b_str(o_ls_a, "scope"), "session")
+	testing.expect_value(t, p2b_str(o_ls_a, "project"), canon_a)
+	testing.expect_value(t, p2b_str(o_ls_a, "harness"), "pi")
+	ls_a_names := collect_names(o_ls_a["skills"].(json.Array))
+	testing.expect_value(t, len(ls_a_names), 4)
+	for want in ([?]string{"global-active", "a-only-active", "a-only-draft", "global-archived"}) {
+		testing.expectf(t, has_name(ls_a_names[:], want), "skill_list in A should include %q", want)
+	}
+	for excl in ([?]string{"b-only-active", "claude-only-active", "invalid-scope-active", "haiku-only-active"}) {
+		testing.expectf(t, !has_name(ls_a_names[:], excl), "skill_list in A must exclude %q", excl)
+	}
+	testing.expect_value(t, p2b_int(o_ls_a, "active_count"), 2)
+	testing.expect_value(t, p2b_int(o_ls_a, "draft_count"), 1)
+	testing.expect_value(t, p2b_int(o_ls_a, "total"), 4)
+
+	// Draft filter in project tab A returns only a-only-draft.
+	r_ls_draft, _ := skill_list_apply(Skill_List{status = "draft"}, tab_a_sonnet)
+	o_ls_draft := p2b_parse_data(t, r_ls_draft)
+	ls_draft_names := collect_names(o_ls_draft["skills"].(json.Array))
+	testing.expect_value(t, len(ls_draft_names), 1)
+	testing.expect(t, has_name(ls_draft_names[:], "a-only-draft"), "skill_list(draft) in A returns a-only-draft")
+
+	// Worktree of A in skill_list sees A's draft and active skills.
+	r_ls_wt, _ := skill_list_apply(Skill_List{}, tab_wt_a)
+	o_ls_wt := p2b_parse_data(t, r_ls_wt)
+	testing.expect_value(t, p2b_str(o_ls_wt, "project"), canon_a)
+	ls_wt_names := collect_names(o_ls_wt["skills"].(json.Array))
+	testing.expect_value(t, len(ls_wt_names), 4)
+	testing.expect(t, has_name(ls_wt_names[:], "a-only-draft"), "worktree of A sees a-only-draft in skill_list")
+
+	// .Control and .UI see everything in skill_list with no scope field.
+	r_ls_ctl, _ := skill_list_apply(Skill_List{}, ctl)
+	r_ls_ui, _ := skill_list_apply(Skill_List{}, ui)
+	testing.expect_value(t, r_ls_ctl.data, r_ls_ui.data)
+	o_ls_ctl := p2b_parse_data(t, r_ls_ctl)
+	_, ls_has_scope := o_ls_ctl["scope"]
+	testing.expect(t, !ls_has_scope, "unscoped skill_list must omit scope field")
+	testing.expect_value(t, p2b_int(o_ls_ctl, "total"), 8)
+}

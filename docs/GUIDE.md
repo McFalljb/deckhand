@@ -210,22 +210,28 @@ then restart the tab.
 The Todos panel reads [rpiv-todo](https://www.npmjs.com/package/@juicesharp/rpiv-todo) and the
 Subagents panel [pi-subagents](https://www.npmjs.com/package/pi-subagents), when you have them
 installed in pi; another extension that publishes those panels itself takes them over. Each
-pi-subagents run (and each leaf step of a multi-step run) renders as a **Subagent card** showing
-the agent name, a two-line redacted task summary (recovered from the session's `subagent` tool
-calls across reloads and resumes, or the step's session name), a state badge (**Waiting on
-supervisor**, **Needs attention**, **Running**, **Queued**, **Paused**, **Done**, **Failed**, or
-**Stopped** — waiting and needs-attention cards get a warning accent border and sort to the top),
-a live local elapsed counter, and compact chips for model, thinking level, context usage
-(`42k/200k` or raw tokens when no limit is known), current tool while running, and `+N nested`
-for deeper children. Cards are ordered waiting/attention first, then running/queued/paused, then
-finished (newest first within each group), capped at 12 cards plus `+N more`; completed runs stay
-for 5 minutes and failed or stopped runs for 10 minutes. At this Mac (never from a paired browser
-or another machine, and disabled in read-only or child sessions), click a card to open the child's
-output file (falling back to its transcript or session file) in a tab, or right-click a card for
-**Copy id** and — while the run is live — **Interrupt** (for a running native pi child) or
-**Stop** (for a workflow, external CLI, queued, or paused run). Interrupt and Stop always ask in
-Deckhand's confirmation bar (`Run “Interrupt” on “<agent>” (Subagents, <session>)?`) before
-anything is sent; if the run finishes while the bar is up, Confirm sends nothing. When
+pi-subagents run (and each leaf step of a multi-step run, grouped under a `workflow · N agents`
+line with step names or numbers appended when siblings share an agent) renders as a **Subagent
+card** showing the agent name, a two-line redacted task summary (recovered from the session's
+`subagent` tool calls across reloads and resumes, or the step's session name), a state badge
+(**Waiting on supervisor**, **Needs attention**, **Running**, **Queued**, **Paused**, **Done**,
+**Partial**, **Failed**, **Rejected**, or **Stopped** — waiting and needs-attention cards get a
+warning accent border and sort to the top), a live local elapsed counter, and compact chips for
+model, thinking level, context usage (`42k/200k` or raw tokens when no limit is known), current
+tool while running, and `+N nested` for deeper children. Cards are ordered waiting/attention
+first, then running/queued/paused, then finished (newest first within each group), capped at 12
+cards plus `+N more` (including runs or children omitted by pi-subagents); completed runs stay
+for 5 minutes and other ended runs for 10 minutes. At this Mac (never from a paired browser or
+another machine, and disabled in read-only or child sessions), click a card to open the child's
+output file inside its run folder (falling back to its transcript or session file inside pi's
+sessions directory) in a tab, or right-click a card for **Copy id** and — when supported for the
+run's current state — **Interrupt** (pauses a running single-step native pi child), **Stop this
+step** (stops one running or queued leaf step of a multi-step run), or **Stop run** (stops a
+paused run, a queued single-step run, a single-card workflow, or an external CLI run; runners
+whose capabilities disallow stopping, such as external jobs, show no stop action). Control
+actions always ask in Deckhand's confirmation bar (`Run “<action>” on “<card>” (Subagents,
+<session>)?`) before anything is sent; if the run finishes or its state changes while the bar is
+up, Confirm sends nothing. When
 `rpiv-todo` is loaded in a Deckhand pi tab, Deckhand also restates the session's open todos to the
 agent after compaction, after `/tree` or resume, and after a long stretch (40 assistant replies
 since the last full todo list) so open work survives compaction without the model having to

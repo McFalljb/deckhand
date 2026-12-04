@@ -30,6 +30,7 @@ import { CAPS_CLAIM, CAPS_QUERY, loadedTools, PANEL_CAPS, parseClaim } from "../
 import { adoptEnv, AGY_COMPACTED_EVENT, COMMAND_EVENT, type CommandOutcome, EXT_STEER_EVENT, inDesk, MODE_EVENT, PANEL_ACTION_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
 import {
 	type AttentionKind,
+	pruneAttention,
 	resolveSubagentFile,
 	SUBAGENT_CONTROL_EVENT,
 	type SubagentCardTarget,
@@ -161,8 +162,9 @@ export default function (pi: ExtensionAPI) {
 			const now = Date.now();
 			const cardsOn = subagentCardsAllowed();
 			data.subagentCards = cardsOn;
-			subagentTargets = cardsOn && !yielded.has("subagents") ? subagentCardRows(data, now).targets : new Map();
-			const list: Panel[] = deskPanels(data, now).filter((p) => OURS.has(p.panel) && !yielded.has(p.panel));
+			const built = cardsOn && !yielded.has("subagents") ? subagentCardRows(data, now) : undefined;
+			subagentTargets = built?.targets ?? new Map();
+			const list: Panel[] = deskPanels(data, now, built?.rows).filter((p) => OURS.has(p.panel) && !yielded.has(p.panel));
 			if (!list.length) return;
 			own = list;
 			pi.events.emit(PANELS_EVENT, list);
@@ -230,19 +232,19 @@ export default function (pi: ExtensionAPI) {
 			off();
 			clearTimeout(timeout);
 			stopRead = undefined;
-			const r = reply as { success?: boolean; data?: { asyncSnapshot?: { runs?: unknown } } } | undefined;
+			const r = reply as { success?: boolean; data?: { asyncSnapshot?: { runs?: unknown; omitted?: { runs?: unknown; children?: unknown } } } } | undefined;
 			if (r?.success) {
-				data.runs = arr(r.data?.asyncSnapshot?.runs);
+				const snap = r.data?.asyncSnapshot;
+				data.runs = arr(snap?.runs);
+				const om = snap?.omitted;
+				const omRuns = typeof om?.runs === "number" && Number.isFinite(om.runs) && om.runs > 0 ? Math.floor(om.runs) : 0;
+				const omChildren = typeof om?.children === "number" && Number.isFinite(om.children) && om.children > 0 ? Math.floor(om.children) : 0;
+				data.omitted = omRuns > 0 || omChildren > 0 ? { runs: omRuns, children: omChildren } : undefined;
 				trackFinished(finishedAt, data.runs, Date.now());
 				const runIds = data.runs.map((run: Run) => run?.id).filter((id): id is string => typeof id === "string" && id.length > 0);
 				data.statuses = subagentCardsAllowed() ? statusCache.sync(runIds) : undefined;
-				// Clear attention for runs that disappeared or finished.
+				pruneAttention(attention, data.runs);
 				const liveIds = new Set(runIds);
-				const activeSet = new Set(data.runs.filter((run: Run) => run?.id && (run.state === "running" || run.state === "paused")).map((run: Run) => run.id!));
-				for (const key of attention.keys()) {
-					const base = key.includes(":") ? key.slice(0, key.indexOf(":")) : key;
-					if (!activeSet.has(base)) attention.delete(key);
-				}
 				// Forget tasks of runs gone from the snapshot (a minute's grace: a read may predate a launch).
 				for (const [id, at] of taskAt) if (!liveIds.has(id) && Date.now() - at > 60_000) tasks.delete(id), taskAt.delete(id);
 			}
@@ -262,14 +264,20 @@ export default function (pi: ExtensionAPI) {
 	for (const name of SUBAGENT_EVENTS) pi.events.on(name, subagentsChanged);
 	pi.events.on(SUBAGENT_CONTROL_EVENT, (raw: unknown) => {
 		if (!active || !subagentCardsAllowed()) return;
-		const ev = (raw as { event?: { type?: unknown; reason?: unknown; runId?: unknown; index?: unknown } } | undefined)?.event;
+		const ev = (raw as { event?: { type?: unknown; reason?: unknown; runId?: unknown; index?: unknown; workflowKey?: unknown } } | undefined)?.event;
 		if (!ev || typeof ev.runId !== "string" || !ev.runId) return;
-		const key = typeof ev.index === "number" && Number.isInteger(ev.index) && ev.index >= 0 ? `${ev.runId}:${ev.index}` : ev.runId;
+		const stepKey =
+			typeof ev.workflowKey === "string" && ev.workflowKey
+				? ev.workflowKey
+				: typeof ev.index === "number" && Number.isInteger(ev.index) && ev.index >= 0
+					? `step:${ev.index}`
+					: undefined;
+		const key = stepKey ? `${ev.runId}:${stepKey}` : ev.runId;
 		if (ev.type === "needs_attention") {
 			attention.set(key, ev.reason === "supervisor_request" ? "supervisor" : "attention");
 		} else {
 			attention.delete(key);
-			attention.delete(ev.runId);
+			if (!stepKey) attention.delete(ev.runId);
 		}
 		subagentsChanged();
 	});
@@ -287,7 +295,7 @@ export default function (pi: ExtensionAPI) {
 		if (!target) return req.reply({ ok: false, error: "Subagent is no longer listed" });
 
 		if (action === "default" || action === "open") {
-			const file = resolveSubagentFile(target);
+			const file = resolveSubagentFile(target, statusCache.root);
 			if (!file.path) return req.reply({ ok: false, error: file.error ?? "No output file available" });
 			const requestId = randomUUID();
 			let settled = false;

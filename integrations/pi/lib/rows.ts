@@ -68,7 +68,8 @@ export interface Data {
 	tasks?: ReadonlyMap<string, string[]>; // run id -> task line per step, from the parent's own subagent calls
 	finishedAt?: ReadonlyMap<string, number>; // run id -> when the sidebar first saw it finished (trackFinished)
 	statuses?: ReadonlyMap<string, StatusInfo>; // run id -> cached status.json view (SubagentStatusCache)
-	attention?: ReadonlyMap<string, AttentionKind>; // run id (or runId:stepIdx) -> live control-event attention
+	attention?: ReadonlyMap<string, AttentionKind>; // runId (or runId:stepId) -> live control-event attention
+	omitted?: { runs?: number; children?: number }; // snapshot-omitted runs/children from asyncSnapshot.omitted
 	subagentCards?: boolean; // false disables structured subagent cards (e.g. read-only sessions)
 }
 
@@ -306,12 +307,14 @@ export interface Panel {
 	rows: Line[]; // empty: the section has nothing to show
 }
 /** The same sections as Deckhand panels (its PROTOCOL.md §5), for the desk bridge to publish. */
-export function deskPanels(d: Data, now: number): Panel[] {
+export function deskPanels(d: Data, now: number, precomputedSubagents?: Line[]): Panel[] {
 	return [
 		{
 			panel: "subagents",
 			title: "Subagents",
-			rows: capPanelRows(section("subagents", () => (d.subagentCards === false ? runLines(d, now) : subagentCardRows(d, now).rows))),
+			rows: capPanelRows(
+				precomputedSubagents ?? section("subagents", () => (d.subagentCards === false ? runLines(d, now) : subagentCardRows(d, now).rows)),
+			),
 		},
 		{ panel: "shells", title: "Shells", rows: capPanelRows(section("shells", () => shellLines(d.shells, d.ourShells === true))) },
 		{ panel: "todos", title: "Todos", rows: capPanelRows(section("todos", () => todoLines(d.todos, d.hiddenTodos ?? new Set()))) },
@@ -396,7 +399,7 @@ export function hideCompleted(v: TodoView): void {
  * without a run id.
  */
 export function subagentTask(input: unknown, details: unknown, maxLines = 1): [string, string[]] | undefined {
-	type Item = { task?: unknown; parallel?: { task?: unknown }[] };
+	type Item = { task?: unknown; parallel?: { task?: unknown }[] | Record<string, unknown> };
 	const i = input as { action?: unknown; task?: unknown; tasks?: Item[]; chain?: Item[] } | undefined;
 	const d = details as { asyncId?: unknown; runId?: unknown } | undefined;
 	const id = d?.asyncId ?? d?.runId;
@@ -410,8 +413,26 @@ export function subagentTask(input: unknown, details: unknown, maxLines = 1): [s
 			.slice(0, maxLines);
 		return parts.join(" ");
 	};
-	const items = Array.isArray(i.tasks) ? i.tasks : Array.isArray(i.chain) ? i.chain : undefined;
-	const lines = items ? items.map((s) => take(s?.task ?? (Array.isArray(s?.parallel) ? s.parallel[0]?.task : undefined))) : [take(i.task)];
+	let lines: string[];
+	if (Array.isArray(i.tasks)) {
+		lines = i.tasks.map((s) => take(s?.task));
+	} else if (Array.isArray(i.chain)) {
+		lines = [];
+		for (const s of i.chain) {
+			if (s && typeof s === "object" && "parallel" in s && s.parallel !== undefined) {
+				if (Array.isArray(s.parallel)) {
+					for (const p of s.parallel) lines.push(take(p?.task));
+				} else {
+					// Dynamic fanout expands at runtime; stop here so later steps never get a shifted task.
+					break;
+				}
+			} else {
+				lines.push(take(s?.task));
+			}
+		}
+	} else {
+		lines = [take(i.task)];
+	}
 	return lines.some(Boolean) ? [id, lines] : undefined;
 }
 

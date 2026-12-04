@@ -4,18 +4,20 @@ package core
 //
 // Extracts compact, privacy-safe tool-call records across pi (top-level + nested subagents)
 // and Claude Code (Codex and Copilot extraction follow in a separate PR) into memory-index.db's
-// `tool_calls` and `tool_sig_samples` tables:
+// `tool_calls`, `tool_strings`, and `tool_sig_samples` tables:
 //   - Zero raw arguments or raw tool output stored in `tool_calls` (only canonical `tool_name`,
 //     command template `op_class`, 64-bit `arg_hash`, normalized `err_sig`, reliable duration,
 //     consecutive retry position `retry_pos`, and prose-anchored `turn_idx`).
-//   - At most one short redacted error sample line (<= 200B) per `(project_root, account_id,
-//     harness, tool_name, err_sig)` in `tool_sig_samples`.
-//   - Benign search misses (`rg`/`grep`/`egrep`/`fgrep`/`pgrep`/`git grep`/`git diff --quiet`
-//     exiting 1 with no real error) are marked `is_benign_err = 1, is_error = 0` so they do not
-//     inflate error counts or `session_stats.max_err_streak`.
-//   - Error normalization runs a strong general fallback first (stripping ANSI, XML tags, paths,
-//     UUIDs, hex hashes, task IDs, quoted payloads, numbers), backed by a small data-driven table
-//     of canonical families where the fallback would otherwise split one bug or merge distinct ones.
+//   - At most one short redacted error sample line (<= 200B, home-scrubbed) per `(project_root,
+//     account_id, harness, tool_name, err_sig)` in `tool_sig_samples`.
+//   - Benign exit-1 search/check misses (`rg`/`grep`/`egrep`/`fgrep`/`pgrep`/`git grep`/
+//     `git diff --quiet`/`git diff --exit-code`/`diff`/`cmp`/`which`/`command -v`/`test`/`[`
+//     exiting with numeric code 1 and no real error) are marked `is_benign_err = 1, is_error = 0`
+//     so they do not inflate error counts or `session_stats.max_err_streak`.
+//   - Error normalization scrubs ANSI escapes and home paths before redaction, picks the real
+//     diagnostic line (skipping wrapper exit trailers), matches canonical families on that line,
+//     and falls back to token-stripping (`<uuid>`, `<path>`, `<host>`, `<task>`, `<hex>`, `<n>`).
+//   - Note on `retry_pos`: resets on any non-failing call in between (including a read/inspect step).
 
 import "base:runtime"
 import "core:encoding/json"
@@ -56,21 +58,21 @@ tool_calls_max_rows := TOOL_CALLS_MAX_ROWS
 @(private = "package")
 Tool_Call_Row :: struct {
 	ts_ms:           i64,
-	call_id_hash:    i64,    // 64-bit SHA-256 prefix of tool_call_id (0 if empty)
+	call_id_hash:    i64,    // 64-bit FNV-1a + splitmix64 hash of tool_call_id (0 if empty)
 	is_bridge_id:    bool,   // len(tool_call_id) >= TOOL_CALL_BRIDGE_ID_MIN_LEN
 	model:           string, // normalized model at call time
-	tool_name:       string, // canonical lowercase (mcp__custom-tools__ stripped)
+	tool_name:       string, // canonical lowercase (`mcp__<server>__` stripped)
 	op_class:        string, // normalized command template (<= 96B)
-	arg_hash:        i64,    // 64-bit SHA-256 prefix of normalized args (0 if empty/suppressed)
+	arg_hash:        i64,    // 64-bit hash of normalized args (0 if empty/secret-path)
 	is_error:        bool,   // actionable error (false for benign search misses)
-	is_benign_err:   bool,   // true for rg/grep/pgrep/git-grep exit-1 no-match
+	is_benign_err:   bool,   // true for benign exit-1 search/check misses
 	err_sig:         string, // normalized error signature ("" when !is_error)
 	sample_line:     string, // redacted <= 200B error line ("" when !is_error or secret-suppressed)
 	duration_ms:     i64,    // -1 when unavailable
-	dur_reliable:    bool,   // true iff batch_size == 1 && 0 <= duration_ms <= 7_200_000
+	dur_reliable:    bool,   // true iff non-background && (explicit durationMs or batch==1) && 0..2h
 	retry_pos:       int,    // 1..N consecutive failing calls with same (tool_name, op_class, arg_hash)
 	turn_idx:        int,    // prose-anchored turn index
-	is_polling:      bool,   // true for sleep>=2 / while..sleep / until..sleep / tail -f
+	is_polling:      bool,   // true for sleep>=2s / loop..sleep / tail -f / gh run watch / wait
 	in_tail_section: bool,   // true when parsed after a >64MB partial-scan gap
 }
 
@@ -85,6 +87,7 @@ Pending_Call_Meta :: struct {
 	arg_hash:        i64,
 	is_polling:      bool,
 	is_search_cmd:   bool,
+	is_bg_launch:    bool,
 	secret_redacted: bool,
 	call_id_hash:    i64,
 	is_bridge_id:    bool,
@@ -99,7 +102,7 @@ Tool_Call_Tracker :: struct {
 	rows:             [dynamic]Tool_Call_Row,
 	has_bridge_tools: bool,
 	past_gap:         bool,
-	tail_min_ts_ms:   i64, // earliest ts_ms seen after a >64MB partial-scan gap
+	tail_min_ts_ms:   i64, // earliest ts_ms among KEPT rows after a >64MB partial-scan gap
 	last_fail_tool:   string,
 	last_fail_op:     string,
 	last_fail_arg:    i64,
@@ -134,9 +137,30 @@ tool_tracker_on_gap :: proc(tr: ^Tool_Call_Tracker, is_gap: bool) {
 	}
 }
 
-// ---- hashing & timestamp helpers ----
+// Marks earlier calls belonging to the same multi-line parallel assistant message (Claude Code
+// writes each parallel `tool_use` on its own JSONL line with the same `message.id`) as batch > 1.
+@(private = "package")
+tool_tracker_mark_batch_multi :: proc(tr: ^Tool_Call_Tracker, call_ids: []string) {
+	for cid in call_ids {
+		if cid == "" do continue
+		if m, ok := &tr.pending[cid]; ok {
+			if m.turn_batch_n < 2 do m.turn_batch_n = 2
+		}
+		h := tool_calls_hash64(cid)
+		if h != 0 {
+			for i := len(tr.rows) - 1; i >= 0; i -= 1 {
+				if tr.rows[i].call_id_hash == h {
+					tr.rows[i].dur_reliable = false
+					break
+				}
+			}
+		}
+	}
+}
 
-// Non-zero 64-bit FNV-1a + splitmix64 avalanche hash for compact integer storage/indexing of opaque IDs & normalized args.
+// ---- hashing & exact millisecond timestamp parsing ----
+
+// Non-zero 64-bit FNV-1a + splitmix64 avalanche hash for compact integer storage/indexing.
 @(private = "package")
 tool_calls_hash64 :: proc(s: string) -> i64 {
 	if s == "" do return 0
@@ -161,10 +185,10 @@ tc_parse_digits :: proc(s: string) -> (val: i64, ok: bool) {
 	return val, true
 }
 
-// Parses RFC3339 / ISO-8601 timestamp string into exact UTC epoch milliseconds (0 on parse failure).
+// Exact integer RFC3339 / ISO-8601 parser returning UTC epoch milliseconds (0 on parse failure).
+// Kept over `time.rfc3339_to_time_utc` because Odin's stdlib loses sub-10ms precision on fractional seconds.
 @(private = "package")
 tool_calls_parse_iso_ms :: proc(iso: string) -> i64 {
-	// Minimum form: "YYYY-MM-DDTHH:MM:SS" (19 bytes)
 	if len(iso) < 19 do return 0
 	if iso[4] != '-' || iso[7] != '-' || (iso[10] != 'T' && iso[10] != 't' && iso[10] != ' ') || iso[13] != ':' || iso[16] != ':' {
 		return 0
@@ -221,7 +245,6 @@ tool_calls_parse_iso_ms :: proc(iso: string) -> i64 {
 		}
 	}
 
-	// Civil date to UTC days since 1970-01-01.
 	y := yr - (mo <= 2 ? 1 : 0)
 	era := (y >= 0 ? y : y - 399) / 400
 	yoe := y - era * 400
@@ -245,7 +268,8 @@ tool_calls_norm_ts_ms :: proc(raw: i64) -> i64 {
 
 MCP_BRIDGE_PREFIX :: "mcp__custom-tools__"
 
-// Lowercases tool name and strips the `mcp__custom-tools__` bridge prefix.
+// Lowercases tool name and strips any `mcp__<server>__` prefix generically so MCP tools match across
+// pi and Claude Code (`mcp__fff__ffgrep` == `ffgrep`). Flags `is_bridge` specifically for `mcp__custom-tools__`.
 @(private = "package")
 tool_calls_canonical_name :: proc(raw_name: string, alloc := context.temp_allocator) -> (canon: string, is_bridge: bool) {
 	low := strings.to_lower(strings.trim_space(raw_name), context.temp_allocator)
@@ -253,15 +277,20 @@ tool_calls_canonical_name :: proc(raw_name: string, alloc := context.temp_alloca
 	if strings.has_prefix(low, MCP_BRIDGE_PREFIX) {
 		is_bridge = true
 		low = low[len(MCP_BRIDGE_PREFIX):]
-		if low == "" do low = "tool"
+	} else if strings.has_prefix(low, "mcp__") {
+		rest := low[len("mcp__"):]
+		if sep := strings.index(rest, "__"); sep > 0 && sep + 2 < len(rest) {
+			low = rest[sep + 2:]
+		}
 	}
+	if low == "" do low = "tool"
 	return strings.clone(low, alloc), is_bridge
 }
 
 @(private = "file")
 tc_is_shell_tool :: proc(canon_name: string) -> bool {
 	switch canon_name {
-	case "bash", "shell", "shell_command", "exec_command", "local_shell", "container.exec", "run_command":
+	case "bash", "shell", "run_command", "bash_bg":
 		return true
 	}
 	return false
@@ -294,70 +323,376 @@ tc_seg_is_setup :: proc(base: string) -> bool {
 	return false
 }
 
-// Checks whether a shell command contains polling (`sleep >= 2`, `while`/`until` + `sleep`, or `tail -f/-F/--follow`).
+// Strips heredoc bodies (`<<DELIM`, `<<'DELIM'`, `<<"DELIM"`, `<<-DELIM`, NOT `<<<` here-strings)
+// before segment splitting so embedded scripts/code inside heredocs are never parsed as shell commands.
 @(private = "file")
-tc_detect_polling :: proc(cmd: string, segs: []string) -> (is_polling: bool, op: string) {
-	has_loop := false
-	has_sleep := false
-	sleep_ge_2 := false
-	for seg in segs {
-		toks := memory_shell_tokenize(seg)
-		if len(toks) == 0 do continue
-		for t in toks {
-			lt := strings.to_lower(t, context.temp_allocator)
-			if lt == "while" || lt == "until" do has_loop = true
+tc_strip_heredocs :: proc(cmd: string) -> string {
+	if !strings.contains(cmd, "<<") do return cmd
+	b := strings.builder_make(context.temp_allocator)
+	delims := make([dynamic]string, 0, 2, context.temp_allocator)
+	strip_tabs := make([dynamic]bool, 0, 2, context.temp_allocator)
+	cur_idx := 0
+
+	it := cmd
+	first_out := true
+	for line in strings.split_lines_iterator(&it) {
+		if cur_idx < len(delims) {
+			chk := strip_tabs[cur_idx] ? strings.trim_left(line, "\t") : line
+			chk = strings.trim_right(chk, "\r")
+			if chk == delims[cur_idx] {
+				cur_idx += 1
+				if cur_idx == len(delims) {
+					clear(&delims)
+					clear(&strip_tabs)
+					cur_idx = 0
+				}
+			}
+			continue
 		}
-		fi := memory_shell_cmd_start_idx(toks[:])
-		if fi >= len(toks) do continue
-		// Handle `while ...; do sleep ...` where `do` precedes `sleep`
-		for fi < len(toks) {
-			lt := strings.to_lower(toks[fi], context.temp_allocator)
-			if lt == "do" || lt == "then" || lt == "else" {
-				fi += 1
+		if !first_out do strings.write_byte(&b, '\n')
+		strings.write_string(&b, line)
+		first_out = false
+
+		// Scan this command line (quote-aware) for `<<` / `<<-` heredoc openers.
+		q: u8 = 0
+		for i := 0; i < len(line); i += 1 {
+			c := line[i]
+			if q == '\'' {
+				if c == '\'' do q = 0
 				continue
 			}
-			break
-		}
-		if fi >= len(toks) do continue
-		raw_exe := toks[fi]
-		sl := strings.last_index_byte(raw_exe, '/')
-		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
-		args := toks[fi + 1:]
-		if base == "sleep" {
-			has_sleep = true
-			if len(args) > 0 {
-				num_s := strings.trim_right(args[0], "sSmMhHdD")
-				if v, ok := strconv.parse_f64(num_s); ok && v >= 2.0 {
-					sleep_ge_2 = true
-				}
+			if c == '\\' && i + 1 < len(line) { i += 1; continue }
+			if q == '"' {
+				if c == '"' do q = 0
+				continue
 			}
-		} else if base == "tail" {
-			for a in args {
-				if a == "--follow" || strings.has_prefix(a, "--follow=") || a == "-f" || a == "-F" {
-					return true, "bash:tail-f"
+			if c == '\'' || c == '"' { q = c; continue }
+			if c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t') do break
+			if c == '<' && i + 1 < len(line) && line[i + 1] == '<' {
+				if i + 2 < len(line) && line[i + 2] == '<' {
+					i += 2 // here-string `<<<`, not a heredoc
+					continue
 				}
-				if len(a) >= 2 && a[0] == '-' && a[1] != '-' {
-					if strings.index_byte(a[1:], 'f') >= 0 || strings.index_byte(a[1:], 'F') >= 0 {
-						return true, "bash:tail-f"
+				j := i + 2
+				st := false
+				if j < len(line) && line[j] == '-' {
+					st = true
+					j += 1
+				}
+				for j < len(line) && (line[j] == ' ' || line[j] == '\t') do j += 1
+				if j < len(line) {
+					db := strings.builder_make(context.temp_allocator)
+					dq: u8 = 0
+					for j < len(line) {
+						ch := line[j]
+						if dq != 0 {
+							if ch == dq { dq = 0; j += 1; continue }
+							strings.write_byte(&db, ch)
+							j += 1
+							continue
+						}
+						if ch == '\'' || ch == '"' { dq = ch; j += 1; continue }
+						if ch == '\\' && j + 1 < len(line) { strings.write_byte(&db, line[j + 1]); j += 2; continue }
+						if ch == ' ' || ch == '\t' || ch == '\r' || ch == ';' || ch == '&' || ch == '|' || ch == '>' || ch == '<' || ch == ')' {
+							break
+						}
+						strings.write_byte(&db, ch)
+						j += 1
+					}
+					d := strings.to_string(db)
+					if d != "" {
+						append(&delims, strings.clone(d, context.temp_allocator))
+						append(&strip_tabs, st)
 					}
 				}
+				i = j - 1
 			}
 		}
 	}
-	if sleep_ge_2 || (has_loop && has_sleep) {
-		return true, "bash:sleep/poll"
-	}
-	_ = cmd
-	return false, ""
+	return strings.to_string(b)
 }
 
-// Skips env assignments, `env` (for op_class normalization only; secret denylist runs separately),
-// `caffeinate`, and standard wrappers via memory_shell_cmd_start_idx.
+// Splits a heredoc-stripped shell command into TOP-LEVEL segments only (`;`, `\n`, `|`, `||`, `&`, `&&`).
+// Skips over `$(...)` and backtick substitutions intact so inner commands never win `op_class`.
+@(private = "file")
+tc_split_top_segments :: proc(cmd: string) -> [dynamic]string {
+	out := make([dynamic]string, 0, 8, context.temp_allocator)
+	push := proc(out: ^[dynamic]string, s: string) {
+		t := strings.trim_space(s)
+		if t != "" && t[0] != '#' do append(out, t)
+	}
+	start := 0
+	quote: u8 = 0
+	i := 0
+	for i < len(cmd) {
+		ch := cmd[i]
+		if quote == '\'' {
+			if ch == '\'' do quote = 0
+			i += 1
+			continue
+		}
+		if ch == '\\' && i + 1 < len(cmd) { i += 2; continue }
+		// Skip $(...) intact (both unquoted and inside double quotes).
+		if ch == '$' && i + 1 < len(cmd) && cmd[i + 1] == '(' {
+			j := i + 2
+			nest := 1
+			sq_in: u8 = 0
+			for j < len(cmd) && nest > 0 {
+				c2 := cmd[j]
+				if sq_in == '\'' {
+					if c2 == '\'' do sq_in = 0
+					j += 1
+					continue
+				}
+				if c2 == '\\' && j + 1 < len(cmd) { j += 2; continue }
+				if sq_in == '"' {
+					if c2 == '"' do sq_in = 0
+					j += 1
+					continue
+				}
+				if c2 == '\'' || c2 == '"' { sq_in = c2; j += 1; continue }
+				if c2 == '(' do nest += 1
+				else if c2 == ')' do nest -= 1
+				j += 1
+			}
+			i = j
+			continue
+		}
+		// Skip `...` backtick substitution intact.
+		if ch == '`' {
+			j := i + 1
+			for j < len(cmd) {
+				if cmd[j] == '\\' && j + 1 < len(cmd) { j += 2; continue }
+				if cmd[j] == '`' { j += 1; break }
+				j += 1
+			}
+			i = j
+			continue
+		}
+		if quote == '"' {
+			if ch == '"' do quote = 0
+			i += 1
+			continue
+		}
+		if ch == '\'' || ch == '"' { quote = ch; i += 1; continue }
+		if ch == ';' || ch == '\n' {
+			push(&out, cmd[start:i])
+			i += 1
+			start = i
+			continue
+		}
+		if ch == '|' {
+			step := (i + 1 < len(cmd) && cmd[i + 1] == '|') ? 2 : 1
+			push(&out, cmd[start:i])
+			i += step
+			start = i
+			continue
+		}
+		if ch == '&' {
+			if i > 0 && (cmd[i - 1] == '>' || cmd[i - 1] == '<') { i += 1; continue }
+			step := (i + 1 < len(cmd) && cmd[i + 1] == '&') ? 2 : 1
+			push(&out, cmd[start:i])
+			i += step
+			start = i
+			continue
+		}
+		i += 1
+	}
+	push(&out, cmd[start:])
+	return out
+}
+
+@(private = "file")
+Tc_Tok :: struct {
+	text:   string,
+	quoted: bool,
+}
+
+// Quote- and substitution-aware tokenizer for a single top-level segment: keeps `$(...)` and
+// `` `...` `` intact inside tokens (so `FOO=$(git rev-parse HEAD)` stays ONE VAR=VAL assignment)
+// and records whether each token was quoted (so `"while"` never triggers loop detection).
+@(private = "file")
+tc_tokenize_shell :: proc(seg: string) -> [dynamic]Tc_Tok {
+	toks := make([dynamic]Tc_Tok, 0, 8, context.temp_allocator)
+	cur := strings.builder_make(context.temp_allocator)
+	quote: u8 = 0
+	was_quoted := false
+	has_tok := false
+
+	flush := proc(toks: ^[dynamic]Tc_Tok, cur: ^strings.Builder, was_quoted, has_tok: ^bool) {
+		if has_tok^ {
+			append(toks, Tc_Tok{
+				text   = strings.clone(strings.to_string(cur^), context.temp_allocator),
+				quoted = was_quoted^,
+			})
+			strings.builder_reset(cur)
+			was_quoted^ = false
+			has_tok^ = false
+		}
+	}
+
+	i := 0
+	for i < len(seg) {
+		ch := seg[i]
+		if quote == '\'' {
+			if ch == '\'' { quote = 0; i += 1; continue }
+			strings.write_byte(&cur, ch)
+			has_tok = true
+			i += 1
+			continue
+		}
+		if ch == '$' && i + 1 < len(seg) && seg[i + 1] == '(' {
+			j := i + 2
+			nest := 1
+			sq_in: u8 = 0
+			for j < len(seg) && nest > 0 {
+				c2 := seg[j]
+				if sq_in == '\'' {
+					if c2 == '\'' do sq_in = 0
+					j += 1; continue
+				}
+				if c2 == '\\' && j + 1 < len(seg) { j += 2; continue }
+				if sq_in == '"' {
+					if c2 == '"' do sq_in = 0
+					j += 1; continue
+				}
+				if c2 == '\'' || c2 == '"' { sq_in = c2; j += 1; continue }
+				if c2 == '(' do nest += 1
+				else if c2 == ')' do nest -= 1
+				j += 1
+			}
+			strings.write_string(&cur, seg[i:j])
+			has_tok = true
+			i = j
+			continue
+		}
+		if ch == '`' {
+			j := i + 1
+			for j < len(seg) {
+				if seg[j] == '\\' && j + 1 < len(seg) { j += 2; continue }
+				if seg[j] == '`' { j += 1; break }
+				j += 1
+			}
+			strings.write_string(&cur, seg[i:j])
+			has_tok = true
+			i = j
+			continue
+		}
+		if quote == '"' {
+			if ch == '\\' && i + 1 < len(seg) {
+				strings.write_byte(&cur, seg[i + 1])
+				has_tok = true
+				i += 2
+				continue
+			}
+			if ch == '"' { quote = 0; i += 1; continue }
+			strings.write_byte(&cur, ch)
+			has_tok = true
+			i += 1
+			continue
+		}
+		if ch == '\\' && i + 1 < len(seg) {
+			strings.write_byte(&cur, seg[i + 1])
+			has_tok = true
+			i += 2
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			was_quoted = true
+			has_tok = true
+			i += 1
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			flush(&toks, &cur, &was_quoted, &has_tok)
+			i += 1
+			continue
+		}
+		// Stop at comment start when unquoted at token start
+		if ch == '#' && !has_tok do break
+		strings.write_byte(&cur, ch)
+		has_tok = true
+		i += 1
+	}
+	flush(&toks, &cur, &was_quoted, &has_tok)
+	return toks
+}
+
+@(private = "file")
+tc_tok_texts :: proc(toks: []Tc_Tok) -> []string {
+	out := make([]string, len(toks), context.temp_allocator)
+	for t, i in toks do out[i] = t.text
+	return out
+}
+
+// Single helper for git global-flag skipping (`-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`,
+// plus boolean global flags like `--no-pager`). Used for both search detection and subcommand extraction.
+@(private = "file")
+tc_git_subcmd_idx :: proc(args: []string) -> int {
+	ai := 0
+	for ai < len(args) && strings.has_prefix(args[ai], "-") {
+		f := args[ai]
+		ai += 1
+		if (f == "-C" || f == "-c" || f == "--git-dir" || f == "--work-tree" || f == "--namespace" || f == "--config-env") && ai < len(args) {
+			ai += 1
+		}
+	}
+	return ai
+}
+
+@(private = "file")
+tc_parse_sleep_seconds :: proc(arg: string) -> (secs: f64, ok: bool) {
+	if arg == "" do return 0, false
+	mult := 1.0
+	num_s := arg
+	last := arg[len(arg) - 1]
+	switch last {
+	case 's', 'S': mult = 1.0; num_s = arg[:len(arg) - 1]
+	case 'm', 'M': mult = 60.0; num_s = arg[:len(arg) - 1]
+	case 'h', 'H': mult = 3600.0; num_s = arg[:len(arg) - 1]
+	case 'd', 'D': mult = 86400.0; num_s = arg[:len(arg) - 1]
+	}
+	v, pok := strconv.parse_f64(num_s)
+	if !pok || v < 0 do return 0, false
+	return v * mult, true
+}
+
+@(private = "file")
+tc_is_known_runner :: proc(raw_exe: string) -> bool {
+	if raw_exe == "" || strings.has_prefix(raw_exe, "-") do return false
+	sl := strings.last_index_byte(raw_exe, '/')
+	base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+	if strings.has_suffix(base, ".sh") || strings.has_prefix(raw_exe, "./") || strings.has_prefix(raw_exe, "../") {
+		return true
+	}
+	switch base {
+	case "devbox", "uv", "npm", "pnpm", "yarn", "npx", "bun", "deno", "node",
+	     "bash", "sh", "zsh", "ssh", "env", "timeout", "nice", "time", "xargs", "sudo", "doas",
+	     "python", "python3", "pytest", "cargo", "go", "odin", "make", "just", "mix", "swift", "zig",
+	     "docker", "kubectl", "oc", "git", "gh", "brew", "pi":
+		return true
+	}
+	return false
+}
+
+// Skips leading VAR=VAL assignments, control-flow prefixes (`do`, `then`, `else`, `while`, `until`,
+// `if`, `elif`, `!`), `env`, `caffeinate`, and standard prefix wrappers (`sudo`, `nice`, `timeout`,
+// `time`, `xargs`, `nohup`, `exec`, `stdbuf`, `builtin`, `command` when not `-v`/`-V`).
 @(private = "file")
 tc_shell_effective_idx :: proc(toks: []string) -> int {
 	i := 0
 	for i < len(toks) {
 		prev := i
+		if i >= len(toks) do break
+		tok := toks[i]
+		if tok == "" { i += 1; continue }
+		// Preserve `command -v` / `command -V` so it is classified as a benign check rather than stripped.
+		sl0 := strings.last_index_byte(tok, '/')
+		base0 := strings.to_lower(sl0 >= 0 ? tok[sl0 + 1:] : tok, context.temp_allocator)
+		if base0 == "command" && i + 1 < len(toks) && (toks[i + 1] == "-v" || toks[i + 1] == "-V") {
+			break
+		}
 		i += memory_shell_cmd_start_idx(toks[i:])
 		if i >= len(toks) do break
 		sl := strings.last_index_byte(toks[i], '/')
@@ -385,7 +720,7 @@ tc_shell_effective_idx :: proc(toks: []string) -> int {
 				i += 1
 				if (f == "-t" || f == "-w") && i < len(toks) do i += 1
 			}
-		case "do", "then", "else", "!":
+		case "do", "then", "else", "while", "until", "if", "elif", "!":
 			i += 1
 		}
 		if i == prev do break
@@ -393,150 +728,402 @@ tc_shell_effective_idx :: proc(toks: []string) -> int {
 	return i
 }
 
-// Extracts normalized shell operation class (`bash:<exe>[ <subcmd>]`), polling flag, and search-command flag.
-// Strips all paths, flags with values, numbers, UUIDs, and arguments.
-@(private = "package")
-tool_calls_classify_shell :: proc(cmd: string, alloc := context.temp_allocator) -> (op_class: string, is_polling: bool, is_search_cmd: bool) {
-	if strings.trim_space(cmd) == "" do return strings.clone("bash", alloc), false, false
-
-	segs := make([dynamic]string, 0, 8, context.temp_allocator)
-	memory_shell_extract_segments(cmd, &segs)
-	if len(segs) == 0 do return strings.clone("bash", alloc), false, false
-
-	// Polling check runs across ALL segments first so `cd x && until ...; do sleep 5; done` is caught.
-	if poll, poll_op := tc_detect_polling(cmd, segs[:]); poll {
-		return strings.clone(poll_op, alloc), true, false
+// Extracts the remote command string/slice from `ssh [flags] <host> <remote...>`.
+@(private = "file")
+tc_ssh_remote_cmd :: proc(args: []string) -> string {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if !strings.has_prefix(a, "-") || a == "-" do break
+		i += 1
+		if a == "--" do break
+		// Single-letter flags that take a separate argument (when not attached like `-p22`).
+		if len(a) == 2 {
+			switch a[1] {
+			case 'B', 'b', 'c', 'D', 'E', 'e', 'F', 'I', 'i', 'J', 'L', 'l', 'm', 'O', 'o', 'P', 'p', 'Q', 'R', 'S', 'W', 'w':
+				if i < len(args) do i += 1
+			}
+		}
 	}
+	if i >= len(args) do return ""
+	i += 1 // skip <host>
+	if i >= len(args) do return ""
+	if i + 1 == len(args) do return args[i]
+	return strings.join(args[i:], " ", context.temp_allocator)
+}
 
-	// Pick the first non-setup segment for `op_class`, and inspect the final segment for search exit-1.
-	chosen_exe := ""
-	chosen_sub := ""
-	last_is_search := false
+// Extracts the inner command from `bash/sh/zsh [-...] -c <script>`.
+@(private = "file")
+tc_shell_dash_c_cmd :: proc(args: []string) -> string {
+	for i := 0; i < len(args); i += 1 {
+		a := args[i]
+		if a == "--" do break
+		if !strings.has_prefix(a, "-") do break
+		if a == "-c" || (len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.index_byte(a[1:], 'c') >= 0) {
+			if i + 1 < len(args) do return args[i + 1]
+			return ""
+		}
+		if a == "-o" && i + 1 < len(args) do i += 1
+	}
+	return ""
+}
 
-	for seg in segs {
-		toks := memory_shell_tokenize(seg)
-		if len(toks) == 0 do continue
-		fi := tc_shell_effective_idx(toks[:])
-		if fi >= len(toks) do continue
-		raw_exe := toks[fi]
-		sl := strings.last_index_byte(raw_exe, '/')
-		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
-		args := toks[fi + 1:]
+// Classifies a single unwrapped command token list (handles public runners `devbox run`, `uv run`,
+// `npx`, `npm/pnpm/yarn run`, `bash/sh/zsh -c`, `ssh`, plus ONE generic structural rule for local
+// wrapper scripts `*.sh` / `./script` wrapping another runner or script, bounded by depth <= 4).
+@(private = "file")
+tc_classify_tokens :: proc(
+	toks: []string,
+	depth: int,
+) -> (op_body: string, inner_polling: bool, inner_search: bool) {
+	if depth > 4 || len(toks) == 0 do return "", false, false
+	fi := tc_shell_effective_idx(toks)
+	if fi >= len(toks) do return "", false, false
 
-		// Determine if this segment is a search tool (used for benign exit-1 no-match filtering).
-		seg_search := false
-		switch base {
-		case "rg", "grep", "egrep", "fgrep", "pgrep":
-			seg_search = true
-		case "git":
-			ai := 0
-			for ai < len(args) && strings.has_prefix(args[ai], "-") {
-				f := args[ai]
+	raw_exe := toks[fi]
+	// Strip leading subshell paren `(cmd`
+	if len(raw_exe) > 1 && raw_exe[0] == '(' {
+		raw_exe = raw_exe[1:]
+	}
+	sl := strings.last_index_byte(raw_exe, '/')
+	base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+	args := toks[fi + 1:]
+
+	// 1. Public shell/runner wrappers: unwrap to the real command inside.
+	switch base {
+	case "bash", "sh", "zsh":
+		if inner := tc_shell_dash_c_cmd(args); inner != "" {
+			iop, ipoll, isrch := tc_classify_shell_inner(inner, depth + 1)
+			return strings.trim_prefix(iop, "bash:"), ipoll, isrch
+		}
+		// `bash ./script.sh arg` -> unwrap script
+		if len(args) > 0 && !strings.has_prefix(args[0], "-") && strings.has_suffix(strings.to_lower(args[0], context.temp_allocator), ".sh") {
+			return tc_classify_tokens(args, depth + 1)
+		}
+	case "ssh":
+		if remote := tc_ssh_remote_cmd(args); remote != "" {
+			iop, ipoll, isrch := tc_classify_shell_inner(remote, depth + 1)
+			inner_b := strings.trim_prefix(iop, "bash:")
+			if inner_b != "" && inner_b != "bash" {
+				return fmt.tprintf("ssh > %s", inner_b), ipoll, isrch
+			}
+			return "ssh", ipoll, isrch
+		}
+		return "ssh", false, false
+	case "devbox":
+		if len(args) >= 2 && strings.to_lower(args[0], context.temp_allocator) == "run" {
+			ai := 1
+			for ai < len(args) {
+				a := args[ai]
+				if a == "--" { ai += 1; break }
+				if !strings.has_prefix(a, "-") do break
 				ai += 1
-				if (f == "-C" || f == "-c" || f == "--git-dir" || f == "--work-tree") && ai < len(args) do ai += 1
+				if (a == "-c" || a == "--config" || a == "-e" || a == "--env") && ai < len(args) do ai += 1
 			}
 			if ai < len(args) {
-				sub := strings.to_lower(args[ai], context.temp_allocator)
-				if sub == "grep" {
-					seg_search = true
-				} else if sub == "diff" {
-					for a in args[ai + 1:] {
-						if a == "--quiet" || a == "-q" {
-							seg_search = true
-							break
-						}
-					}
+				rest := args[ai:]
+				if len(rest) == 1 && tc_is_simple_verb(rest[0]) && !tc_is_known_runner(rest[0]) {
+					return fmt.tprintf("devbox run %s", strings.to_lower(rest[0], context.temp_allocator)), false, false
 				}
+				return tc_classify_tokens(rest, depth + 1)
+			}
+			return "devbox run", false, false
+		}
+	case "uv":
+		if len(args) >= 2 && strings.to_lower(args[0], context.temp_allocator) == "run" {
+			ai := 1
+			for ai < len(args) {
+				a := args[ai]
+				if a == "--" { ai += 1; break }
+				if !strings.has_prefix(a, "-") do break
+				ai += 1
+				if (a == "-p" || a == "--python" || a == "--with" || a == "--project" || a == "--directory" || a == "--extra" || a == "--group" || a == "--env-file") && ai < len(args) {
+					ai += 1
+				}
+			}
+			if ai < len(args) {
+				return tc_classify_tokens(args[ai:], depth + 1)
+			}
+			return "uv run", false, false
+		}
+	case "npx":
+		ai := 0
+		for ai < len(args) {
+			a := args[ai]
+			if a == "--" { ai += 1; break }
+			if !strings.has_prefix(a, "-") do break
+			ai += 1
+			if (a == "-p" || a == "--package" || a == "-c" || a == "--call") && ai < len(args) do ai += 1
+		}
+		if ai < len(args) {
+			return tc_classify_tokens(args[ai:], depth + 1)
+		}
+		return "npx", false, false
+	case "npm", "pnpm", "yarn":
+		if len(args) >= 2 && strings.to_lower(args[0], context.temp_allocator) == "run" && tc_is_simple_verb(args[1]) {
+			return fmt.tprintf("%s run %s", base, strings.to_lower(args[1], context.temp_allocator)), false, false
+		}
+	}
+
+	// 2. ONE generic structural rule for local wrapper scripts (`*.sh` or `./script`) wrapping
+	//    another known runner or script: classify as `<script> > <inner>`.
+	is_local_script := strings.has_suffix(base, ".sh") || strings.has_prefix(raw_exe, "./") || strings.has_prefix(raw_exe, "../")
+	if is_local_script && len(args) > 0 && !strings.has_prefix(args[0], "-") && tc_is_known_runner(args[0]) {
+		inner_b, ipoll, isrch := tc_classify_tokens(args, depth + 1)
+		clean_script := memory_sanitize_title(base, context.temp_allocator)
+		if inner_b != "" {
+			return fmt.tprintf("%s > %s", clean_script, inner_b), ipoll, isrch
+		}
+	}
+
+	// 3. Subcommand extraction — a flag value NEVER becomes the subcommand (only taken when it does
+	//    not follow an unknown option; known global flags handled explicitly).
+	chosen_sub := ""
+	switch base {
+	case "git":
+		ai := tc_git_subcmd_idx(args)
+		if ai < len(args) && tc_is_simple_verb(args[ai]) {
+			chosen_sub = strings.to_lower(args[ai], context.temp_allocator)
+		}
+	case "python", "python3":
+		ai := 0
+		for ai < len(args) {
+			a := args[ai]
+			if a == "-m" && ai + 1 < len(args) && tc_is_simple_verb(args[ai + 1]) {
+				chosen_sub = fmt.tprintf("-m %s", strings.to_lower(args[ai + 1], context.temp_allocator))
+				break
+			}
+			// Only skip known boolean Python flags; never treat an unknown option's value as a verb.
+			if a == "-I" || a == "-u" || a == "-B" || a == "-O" || a == "-OO" || a == "-s" || a == "-S" || a == "-E" || a == "-q" || a == "-v" {
+				ai += 1
+				continue
+			}
+			break
+		}
+	case "sed":
+		// 1-line split: in-place editing (`sed -i`) vs viewing (`sed`).
+		for a in args {
+			if a == "-i" || strings.has_prefix(a, "-i") || a == "--in-place" || strings.has_prefix(a, "--in-place=") {
+				chosen_sub = "-i"
+				break
 			}
 		}
-		last_is_search = seg_search
-
-		if chosen_exe != "" || tc_seg_is_setup(base) do continue
-		chosen_exe = base
-
-		// Subcommand extraction for multi-verb CLIs & `.sh` runner scripts.
-		switch base {
-		case "git":
-			ai := 0
-			for ai < len(args) && strings.has_prefix(args[ai], "-") {
-				f := args[ai]
-				ai += 1
-				if (f == "-C" || f == "-c" || f == "--git-dir" || f == "--work-tree" || f == "--namespace") && ai < len(args) {
-					ai += 1
-				}
-			}
-			if ai < len(args) && tc_is_simple_verb(args[ai]) {
-				chosen_sub = strings.to_lower(args[ai], context.temp_allocator)
-			}
-		case "python", "python3":
-			ai := 0
-			for ai < len(args) {
-				if args[ai] == "-m" && ai + 1 < len(args) && tc_is_simple_verb(args[ai + 1]) {
-					chosen_sub = fmt.tprintf("-m %s", strings.to_lower(args[ai + 1], context.temp_allocator))
-					break
-				}
-				if strings.has_prefix(args[ai], "-") {
-					ai += 1
-					continue
-				}
-				break
-			}
-		case "odin", "cargo", "go", "npm", "pnpm", "yarn", "bun", "npx", "uv",
-		     "docker", "kubectl", "oc", "gh", "brew", "pi", "make", "just", "mix", "swift", "zig":
-			for a in args {
-				if strings.has_prefix(a, "-") do continue
-				if tc_is_simple_verb(a) {
-					chosen_sub = strings.to_lower(a, context.temp_allocator)
-				}
-				break
-			}
-		case:
-			if strings.has_suffix(base, ".sh") {
-				for a in args {
-					if strings.has_prefix(a, "-") do continue
-					if tc_is_simple_verb(a) {
-						chosen_sub = strings.to_lower(a, context.temp_allocator)
-					}
-					break
-				}
+	case "kubectl", "oc":
+		ai := 0
+		for ai < len(args) && strings.has_prefix(args[ai], "-") {
+			f := args[ai]
+			ai += 1
+			if (f == "-n" || f == "--namespace" || f == "--context" || f == "--kubeconfig") && ai < len(args) do ai += 1
+		}
+		if ai < len(args) && tc_is_simple_verb(args[ai]) {
+			chosen_sub = strings.to_lower(args[ai], context.temp_allocator)
+		}
+	case "docker":
+		ai := 0
+		for ai < len(args) && strings.has_prefix(args[ai], "-") {
+			f := args[ai]
+			ai += 1
+			if (f == "-H" || f == "--host" || f == "--context" || f == "--config") && ai < len(args) do ai += 1
+		}
+		if ai < len(args) && tc_is_simple_verb(args[ai]) {
+			chosen_sub = strings.to_lower(args[ai], context.temp_allocator)
+		}
+	case "odin", "cargo", "go", "npm", "pnpm", "yarn", "bun", "uv", "gh", "brew", "pi", "make", "just", "mix", "swift", "zig", "devbox":
+		// Subcommand ONLY when args[0] is not a flag (never grab a flag value as subcommand).
+		if len(args) > 0 && !strings.has_prefix(args[0], "-") && tc_is_simple_verb(args[0]) {
+			chosen_sub = strings.to_lower(args[0], context.temp_allocator)
+		}
+	case:
+		if strings.has_suffix(base, ".sh") {
+			// Subcommand ONLY when args[0] is not an option (`./x.sh --token abc123` -> `bash:x.sh`).
+			if len(args) > 0 && !strings.has_prefix(args[0], "-") && tc_is_simple_verb(args[0]) {
+				chosen_sub = strings.to_lower(args[0], context.temp_allocator)
 			}
 		}
 	}
 
-	if chosen_exe == "" do return strings.clone("bash", alloc), false, last_is_search
-	// Sanitize chosen_exe so arbitrary paths/tokens cannot bloat op_class.
-	clean_exe := memory_sanitize_title(chosen_exe, context.temp_allocator)
-	raw_op := chosen_sub != "" ? fmt.tprintf("bash:%s %s", clean_exe, chosen_sub) : fmt.tprintf("bash:%s", clean_exe)
-	return strings.clone(cut_utf8(raw_op, TOOL_OP_CLASS_MAX_BYTES), alloc), false, last_is_search
+	clean_exe := memory_sanitize_title(base, context.temp_allocator)
+	if chosen_sub != "" {
+		return fmt.tprintf("%s %s", clean_exe, chosen_sub), false, false
+	}
+	return clean_exe, false, false
+}
+
+// Checks whether a segment is a benign-exit-1 search/check command.
+@(private = "file")
+tc_seg_is_search_check :: proc(toks: []string) -> bool {
+	fi := tc_shell_effective_idx(toks)
+	if fi >= len(toks) do return false
+	raw_exe := toks[fi]
+	sl := strings.last_index_byte(raw_exe, '/')
+	base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+	args := toks[fi + 1:]
+	switch base {
+	case "rg", "grep", "egrep", "fgrep", "pgrep", "diff", "cmp", "which", "test", "[":
+		return true
+	case "command":
+		if len(args) > 0 && (args[0] == "-v" || args[0] == "-V") do return true
+	case "git":
+		ai := tc_git_subcmd_idx(args)
+		if ai < len(args) {
+			sub := strings.to_lower(args[ai], context.temp_allocator)
+			if sub == "grep" do return true
+			if sub == "diff" {
+				for a in args[ai + 1:] {
+					if a == "--quiet" || a == "-q" || a == "--exit-code" do return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Detects polling across already-tokenized top-level segments.
+@(private = "file")
+tc_detect_polling_toks :: proc(seg_toks: [][dynamic]Tc_Tok) -> bool {
+	has_loop := false
+	has_sleep := false
+	sleep_ge_2 := false
+	for toks in seg_toks {
+		if len(toks) == 0 do continue
+		for t in toks {
+			if !t.quoted {
+				lt := strings.to_lower(t.text, context.temp_allocator)
+				if lt == "while" || lt == "until" do has_loop = true
+			}
+		}
+		texts := tc_tok_texts(toks[:])
+		fi := tc_shell_effective_idx(texts)
+		if fi >= len(texts) do continue
+		raw_exe := texts[fi]
+		sl := strings.last_index_byte(raw_exe, '/')
+		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+		args := texts[fi + 1:]
+		switch base {
+		case "sleep":
+			has_sleep = true
+			if len(args) > 0 {
+				if secs, ok := tc_parse_sleep_seconds(args[0]); ok && secs >= 2.0 {
+					sleep_ge_2 = true
+				}
+			}
+		case "wait":
+			return true
+		case "tail":
+			for a in args {
+				if a == "--follow" || strings.has_prefix(a, "--follow=") || a == "-f" || a == "-F" {
+					return true
+				}
+				if len(a) >= 2 && a[0] == '-' && a[1] != '-' {
+					if strings.index_byte(a[1:], 'f') >= 0 || strings.index_byte(a[1:], 'F') >= 0 {
+						return true
+					}
+				}
+			}
+		case "gh":
+			if len(args) >= 2 && strings.to_lower(args[0], context.temp_allocator) == "run" && strings.to_lower(args[1], context.temp_allocator) == "watch" {
+				return true
+			}
+			if len(args) >= 2 && strings.to_lower(args[0], context.temp_allocator) == "pr" && strings.to_lower(args[1], context.temp_allocator) == "checks" {
+				for a in args[2:] {
+					if a == "--watch" || a == "-w" do return true
+				}
+			}
+		}
+	}
+	return sleep_ge_2 || (has_loop && has_sleep)
+}
+
+@(private = "file")
+tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, is_polling: bool, is_search_cmd: bool) {
+	if depth > 4 || strings.trim_space(cmd) == "" do return "bash", false, false
+
+	stripped := tc_strip_heredocs(cmd)
+	segs := tc_split_top_segments(stripped)
+	if len(segs) == 0 do return "bash", false, false
+
+	seg_toks := make([dynamic][dynamic]Tc_Tok, 0, len(segs), context.temp_allocator)
+	for seg in segs {
+		append(&seg_toks, tc_tokenize_shell(seg))
+	}
+
+	is_polling = tc_detect_polling_toks(seg_toks[:])
+
+	chosen_body := ""
+	fallback_body := "" // e.g. `sleep` if no real command follows it
+	last_is_search := false
+
+	for toks in seg_toks {
+		if len(toks) == 0 do continue
+		texts := tc_tok_texts(toks[:])
+
+		// Skip `for <var> in ...` header segments and closing `done`/`fi`/`esac` keywords.
+		if len(texts) > 0 {
+			lt0 := strings.to_lower(texts[0], context.temp_allocator)
+			if lt0 == "for" || lt0 == "done" || lt0 == "fi" || lt0 == "esac" || lt0 == "{" || lt0 == "}" {
+				continue
+			}
+		}
+
+		fi := tc_shell_effective_idx(texts)
+		if fi >= len(texts) do continue
+		raw_exe := texts[fi]
+		sl := strings.last_index_byte(raw_exe, '/')
+		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+
+		seg_search := tc_seg_is_search_check(texts)
+		// For wrapped commands (`bash -c`, `ssh`, `devbox run`, etc.), propagate inner polling & search.
+		body, ipoll, isrch := tc_classify_tokens(texts, depth)
+		if ipoll do is_polling = true
+		if isrch do seg_search = true
+		last_is_search = seg_search
+
+		if tc_seg_is_setup(base) do continue
+		if base == "sleep" {
+			if fallback_body == "" do fallback_body = "sleep"
+			continue
+		}
+		if chosen_body == "" && body != "" {
+			chosen_body = body
+		}
+	}
+
+	if chosen_body == "" do chosen_body = fallback_body
+	if chosen_body == "" do return "bash", is_polling, last_is_search
+	raw_op := fmt.tprintf("bash:%s", chosen_body)
+	return cut_utf8(raw_op, TOOL_OP_CLASS_MAX_BYTES), is_polling, last_is_search
+}
+
+// Extracts normalized shell operation class (`bash:<exe>[ <subcmd>]`), independent polling flag,
+// and benign-exit-1 search/check flag. Keeps the real `op_class` even when `is_polling` is true.
+@(private = "package")
+tool_calls_classify_shell :: proc(cmd: string, alloc := context.temp_allocator) -> (op_class: string, is_polling: bool, is_search_cmd: bool) {
+	op, poll, srch := tc_classify_shell_inner(cmd, 0)
+	return strings.clone(op, alloc), poll, srch
 }
 
 // Derives canonical `op_class` for any tool call (shell or non-shell).
+// True credential-file accesses collapse to `<secret_redacted>` (`arg_hash = 0`, no sample).
+// General secret-denylist hits (`export`, `env`, `eval`, `os.environ`) keep their real `op_class`,
+// `is_polling`, `is_search_cmd`, and redacted `arg_hash`, suppressing ONLY `sample_line`.
 @(private = "package")
 tool_calls_classify_op :: proc(
 	canon_name: string,
-	raw_inp: json.Value,
+	inp: json.Value,
 	home, real_home: string,
 	alloc := context.temp_allocator,
 ) -> (op_class: string, arg_hash: i64, is_polling: bool, is_search_cmd: bool, secret_redacted: bool) {
-	// Unwrap Codex JSON-encoded object strings into parsed json.Object.
-	inp := raw_inp
-	if sv, is_str := raw_inp.(json.String); is_str {
-		trimmed := strings.trim_space(string(sv))
-		if len(trimmed) >= 2 && trimmed[0] == '{' {
-			if obj, ok := memory_parse_jsonl_object(trimmed, context.temp_allocator); ok {
-				inp = obj
-			}
-		}
-	}
-
 	if tc_is_shell_tool(canon_name) {
 		cmd_str := memory_tool_extract_shell_cmd(inp)
-		if cmd_str != "" && (memory_shell_cmd_is_secret_denied(cmd_str) || memory_shell_cmd_has_secret_path(cmd_str, home, real_home)) {
+		if cmd_str != "" && memory_shell_cmd_has_secret_path(cmd_str, home, real_home) {
 			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
 		}
 		op, poll, srch := tool_calls_classify_shell(cmd_str, alloc)
 		ah := tool_calls_hash_normalized_args(canon_name, cmd_str, inp)
-		return op, ah, poll, srch, false
+		// Check secret denylist on heredoc-stripped command; suppress sample_line only!
+		stripped := cmd_str != "" ? tc_strip_heredocs(cmd_str) : ""
+		suppress_sample := stripped != "" && memory_shell_cmd_is_secret_denied(stripped)
+		return op, ah, poll, srch, suppress_sample
 	}
 
 	// Any non-shell tool touching a secret path is suppressed.
@@ -579,7 +1166,6 @@ tool_calls_hash_normalized_args :: proc(canon_name, shell_cmd: string, inp: json
 			if strings.builder_len(b) >= 512 do break
 		}
 	} else if inp != nil {
-		// For file tools (read/edit/write), hash target path(s) so repeated failures on the same file match.
 		if obj, ok := inp.(json.Object); ok {
 			got_path := false
 			for k in ([7]string{"path", "file_path", "filepath", "file", "target_file", "Path", "notebook_path"}) {
@@ -603,10 +1189,43 @@ tool_calls_hash_normalized_args :: proc(canon_name, shell_cmd: string, inp: json
 	return tool_calls_hash64(s)
 }
 
-// ---- benign search-miss detection ----
+// ---- benign search/check exit-1 detection ----
 
-// Returns true when a search tool (`rg`, `grep`, `egrep`, `fgrep`, `pgrep`, `git grep`,
-// `git diff --quiet`) failed purely with an exit-1 "no match" rather than a real error.
+// Extracts numeric exit code after exit-status phrases (`exit code N`, `exited with code N`,
+// `exited with status N`, `exit status N`). Returns `(code, true)` if found.
+@(private = "file")
+tc_extract_exit_code :: proc(low: string) -> (code: int, found: bool) {
+	prefixes := [?]string{
+		"exited with code ",
+		"exited with status ",
+		"exit code ",
+		"exit status ",
+	}
+	for pref in prefixes {
+		idx := 0
+		for idx < len(low) {
+			rel := strings.index(low[idx:], pref)
+			if rel < 0 do break
+			p := idx + rel + len(pref)
+			j := p
+			for j < len(low) && low[j] >= '0' && low[j] <= '9' do j += 1
+			if j > p {
+				if v, ok := strconv.parse_int(low[p:j]); ok {
+					// Record the last exit code seen (or return non-1 immediately if any non-1 appears).
+					if v != 1 do return v, true
+					code = v
+					found = true
+				}
+			}
+			idx = p
+		}
+	}
+	return code, found
+}
+
+// Returns true when a search/check tool (`rg`, `grep`, `egrep`, `fgrep`, `pgrep`, `git grep`,
+// `git diff --quiet`/`--exit-code`, `diff`, `cmp`, `which`, `command -v`, `test`, `[`) exited
+// with numeric code 1 ("no match" / "differs") rather than a real error or signal (130/137/141).
 @(private = "package")
 tool_calls_is_benign_search_miss :: proc(is_search_cmd: bool, out_text: string) -> bool {
 	if !is_search_cmd do return false
@@ -622,72 +1241,82 @@ tool_calls_is_benign_search_miss :: proc(is_search_cmd: bool, out_text: string) 
 		"unexpected argument", "regex", "fatal:", "usage:",
 		"timed out", "killed", "segfault", "command not found",
 		"error:", "panic:", "traceback",
-		"exit code 2", "status 2", "code 2",
-		"exit code 126", "status 126", "exit code 127", "status 127",
 	}) {
 		if strings.contains(low, bad) do return false
 	}
 
-	// Empty-output / exit-1 wrapper messages emitted by harnesses.
-	if strings.contains(low, "no match") ||
-	   strings.contains(low, "exit code 1") ||
-	   strings.contains(low, "exited with code 1") ||
-	   strings.contains(low, "exited with status 1") ||
-	   strings.contains(low, "(no output)") {
+	// Parse numeric exit code cleanly so 130/137/141/2/126/127 NEVER match "exit code 1".
+	if code, found := tc_extract_exit_code(low); found {
+		return code == 1
+	}
+
+	if strings.contains(low, "no match") || strings.contains(low, "(no output)") || trimmed == "0" {
 		return true
 	}
 	return false
 }
 
-// ---- error signature normalization (fallback-first + small data-driven family table) ----
+// ---- error signature normalization (privacy-first + line-scoped families + general fallback) ----
 
-// Data-driven canonical error families. Each entry exists ONLY where the general token-stripping
-// fallback would otherwise either split one root cause into many signatures ("anti-split") or
-// collapse distinct failures ("anti-merge"). Zero user-specific strings.
 @(private = "file")
 Err_Sig_Family :: struct {
-	name:      string, // canonical suffix after `<tool>:`
-	needles:   []string, // all needles must appear (case-insensitive) in diagnostic text
-	any_of:    []string, // if non-empty, at least one must appear (case-insensitive)
-	override_tool: string, // optional fixed prefix ("" = use call's tool_name)
-	rationale: string, // anti-split | anti-merge
+	name:          string,   // canonical suffix after `<tool>:`
+	needles:       []string, // all needles must appear (case-insensitive)
+	any_of:        []string, // if non-empty, at least one must appear (case-insensitive)
+	override_tool: string,   // optional fixed prefix ("" = use call's tool_name)
+	rationale:     string,   // anti-split | anti-merge
 }
 
 @(private = "package")
 ERR_SIG_FAMILIES := [?]Err_Sig_Family{
 	// anti-split: read-only guard wording may vary slightly across versions/extensions
 	{name = "read_only_blocked", needles = {"read-only session", "mutating commands"}, rationale = "anti-split"},
-	// anti-split: different utilities prefix ENOENT differently (`ls: <path>: No such file` vs `ENOENT: ..., access '<path>'`)
-	{name = "enoent", any_of = {"enoent", "no such file or directory"}, rationale = "anti-split"},
+	// anti-split: harness refusal of blocking sleep commands embeds the whole subsequent command/host
+	{name = "blocked_sleep", needles = {"blocked:", "sleep"}, rationale = "anti-split"},
+	// anti-split: different utilities & harnesses phrase ENOENT differently (`No such file` vs `File does not exist.`)
+	{name = "enoent", any_of = {"enoent", "no such file or directory", "file does not exist"}, rationale = "anti-split"},
 	// anti-split: wrong Python interpreter/venv fails with a different module name each time
 	{name = "python_import_error", any_of = {"modulenotfounderror:", "importerror:"}, rationale = "anti-split"},
 	// anti-split: timeout messages vary by elapsed duration and phrasing
 	{name = "timeout", any_of = {"command timed out", "timed out after"}, rationale = "anti-split"},
 	// anti-split: BSD sed -i syntax error includes varying line numbers, script text, and failing character code
 	{name = "sed_invalid_command", needles = {"sed:", "invalid command code"}, rationale = "anti-split"},
-	// anti-split: cwd deleted after worktree removal
-	{name = "cwd_missing", needles = {"working directory no longer exists"}, rationale = "anti-split"},
-	// anti-split: exact-match edit failure wording varies across harnesses (`Could not find the exact text` vs `old_string not found`)
-	{name = "text_not_found", any_of = {"could not find the exact text", "old_string not found", "exact match not found"}, override_tool = "edit", rationale = "anti-split"},
+	// anti-split: cwd deleted after worktree removal (pi: `Working directory no longer exists: /p`; Claude: `Working directory "/p" no longer exists`)
+	{name = "cwd_missing", needles = {"working directory", "no longer exists"}, rationale = "anti-split"},
+	// anti-split: exact-match edit failure wording varies across harnesses & edit versions
+	{name = "text_not_found", any_of = {"could not find the exact text", "old_string not found", "exact match not found", "string to replace not found", "could not find edits["}, override_tool = "edit", rationale = "anti-split"},
 	// anti-split: C/C++/ObjC compiler & linker errors vary by symbol/object filename
 	{name = "compiler_linker_error", any_of = {"clang: error:", "undefined symbols for architecture", "ld: symbol(s) not found"}, rationale = "anti-split"},
 }
 
+// Strips ANSI CSI escape sequences while preserving newlines (run BEFORE redaction so ANSI-split
+// secrets are caught cleanly by `memory_redact`).
 @(private = "file")
-tc_strip_ansi_and_xml :: proc(s: string) -> string {
+tc_strip_ansi :: proc(s: string) -> string {
+	if !strings.contains(s, "\x1b") do return s
 	b := strings.builder_make(context.temp_allocator)
 	i := 0
 	for i < len(s) {
-		// Strip ANSI CSI sequences: ESC [ ... final_byte
 		if s[i] == 0x1b && i + 1 < len(s) && s[i + 1] == '[' {
 			i += 2
 			for i < len(s) && !(s[i] >= 0x40 && s[i] <= 0x7e) do i += 1
 			if i < len(s) do i += 1
 			continue
 		}
-		// Strip known XML error wrapper tags (e.g. <tool_use_error>, </tool_use_error>)
-		if s[i] == '<' {
-			rest := s[i:]
+		strings.write_byte(&b, s[i])
+		i += 1
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+tc_strip_ansi_and_xml :: proc(s: string) -> string {
+	no_ansi := tc_strip_ansi(s)
+	b := strings.builder_make(context.temp_allocator)
+	i := 0
+	for i < len(no_ansi) {
+		if no_ansi[i] == '<' {
+			rest := no_ansi[i:]
 			if strings.has_prefix(rest, "<tool_use_error>") {
 				i += len("<tool_use_error>")
 				continue
@@ -697,69 +1326,140 @@ tc_strip_ansi_and_xml :: proc(s: string) -> string {
 				continue
 			}
 		}
-		strings.write_byte(&b, s[i])
+		strings.write_byte(&b, no_ansi[i])
 		i += 1
 	}
 	return strings.trim_space(strings.to_string(b))
 }
 
+// Replaces all occurrences of `real_home` and `home` with `~` EVERYWHERE (case-insensitive for
+// macOS APFS paths, regardless of surrounding delimiters like backticks, brackets, or hyphens).
+@(private = "file")
+tc_scrub_home :: proc(s, home, real_home: string) -> string {
+	if s == "" || (home == "" && real_home == "") do return s
+	replace_ci :: proc(in_s, needle, repl: string) -> string {
+		if needle == "" || len(needle) < 2 || len(in_s) < len(needle) do return in_s
+		low_s := strings.to_lower(in_s, context.temp_allocator)
+		low_n := strings.to_lower(needle, context.temp_allocator)
+		if !strings.contains(low_s, low_n) do return in_s
+		b := strings.builder_make(context.temp_allocator)
+		i := 0
+		for i < len(in_s) {
+			if i + len(low_n) <= len(low_s) && low_s[i:i + len(low_n)] == low_n {
+				strings.write_string(&b, repl)
+				i += len(low_n)
+			} else {
+				strings.write_byte(&b, in_s[i])
+				i += 1
+			}
+		}
+		return strings.to_string(b)
+	}
+	h1 := strings.trim_right(real_home, "/")
+	h2 := strings.trim_right(home, "/")
+	out := s
+	// Longest first so a symlinked real_home isn't partially matched by home.
+	if len(h1) >= len(h2) {
+		if h1 != "" do out = replace_ci(out, h1, "~")
+		if h2 != "" && h2 != h1 do out = replace_ci(out, h2, "~")
+	} else {
+		if h2 != "" do out = replace_ci(out, h2, "~")
+		if h1 != "" && h1 != h2 do out = replace_ci(out, h1, "~")
+	}
+	return out
+}
+
+// Returns true when a line only restates a child/wrapper exit status or `(no output)`.
+@(private = "file")
+tc_is_wrapper_exit_line :: proc(low: string) -> bool {
+	t := strings.trim(low, " \t.:;-")
+	if t == "" || t == "(no output)" do return true
+	if strings.has_prefix(t, "command exited with code ") ||
+	   strings.has_prefix(t, "command exited with status ") ||
+	   strings.has_prefix(t, "exited with code ") ||
+	   strings.has_prefix(t, "exited with status ") ||
+	   strings.has_prefix(t, "exit code ") ||
+	   strings.has_prefix(t, "exit status ") ||
+	   strings.has_prefix(t, "process exited with code ") ||
+	   strings.has_prefix(t, "command failed with exit code ") ||
+	   strings.has_prefix(t, "command failed with status ") {
+		return true
+	}
+	// Runner/wrapper closing lines: `Error: error running script "..." in Devbox: exit status 1`
+	if (strings.contains(t, "error running script") || strings.contains(t, "error running command")) &&
+	   (strings.contains(t, "exit status ") || strings.contains(t, "exit code ")) {
+		return true
+	}
+	return false
+}
+
 // Picks the single most diagnostic line from redacted tool error output.
-// For Python tracebacks, prefers the final exception line (e.g. `ModuleNotFoundError: ...`,
-// `SyntaxError: ...`, `ValueError: ...`).
+// Skips wrapper exit trailers whenever any real diagnostic/summary line precedes them, and
+// prefers the LAST strong diagnostic line (e.g., fatal/error/exception at the bottom of output).
 @(private = "package")
 tool_calls_pick_error_line :: proc(red_out: string) -> string {
 	if red_out == "" do return ""
 	saw_traceback := false
-	last_non_empty := ""
+	saw_wrapper_exit := false
 	first_non_empty := ""
-	best_diag := ""
+	first_non_wrapper := ""
+	last_non_wrapper := ""
+	best_strong_diag := ""
+	best_weak_diag := ""
 
 	it := red_out
 	for raw in strings.split_lines_iterator(&it) {
 		t := tc_strip_ansi_and_xml(raw)
 		if t == "" do continue
 		if first_non_empty == "" do first_non_empty = t
-		last_non_empty = t
 		low := strings.to_lower(t, context.temp_allocator)
+		if tc_is_wrapper_exit_line(low) {
+			saw_wrapper_exit = true
+			continue
+		}
+		if first_non_wrapper == "" do first_non_wrapper = t
+		last_non_wrapper = t
 		if strings.contains(low, "traceback (most recent call last)") {
 			saw_traceback = true
 			continue
 		}
-		if best_diag == "" {
+		// High-priority diagnostic lines (prefer the LAST one seen so incidental earlier lines lose).
+		matched_strong := false
+		for kw in ([]string{
+			"read-only session", "blocked:", "no such tool available",
+			"working directory", "could not find the exact text", "could not find edits[",
+			"string to replace not found", "old_string not found", "file does not exist",
+			"modulenotfounderror:", "importerror:", "syntaxerror:",
+			"invalid command code", "timed out", "no running task",
+			"fatal:", "error:", "clang: error:", "undefined symbols",
+			"panic:", "fail:", "failed:", "failed to ",
+		}) {
+			if strings.contains(low, kw) {
+				best_strong_diag = t
+				matched_strong = true
+				break
+			}
+		}
+		if !matched_strong {
 			for kw in ([]string{
-				"read-only session", "no such tool available", "working directory no longer exists",
-				"could not find the exact text", "old_string not found",
 				"enoent", "no such file or directory", "permission denied",
-				"modulenotfounderror", "importerror", "syntaxerror",
-				"invalid command code", "timed out", "no running task",
-				"fatal:", "error:", "clang: error:", "undefined symbols",
-				"panic:", "exception", "failed", "cannot ", "unable to", "not found", "invalid ",
+				"exception", "failed", "cannot ", "unable to", "not found", "invalid ",
 			}) {
 				if strings.contains(low, kw) {
-					best_diag = t
+					best_weak_diag = t
 					break
 				}
 			}
 		}
 	}
 
-	if saw_traceback && last_non_empty != "" {
-		// If the final line is just a harness exit-code trailer, prefer the prior exception line.
-		last_low := strings.to_lower(last_non_empty, context.temp_allocator)
-		if strings.has_prefix(last_low, "command exited with") || strings.has_prefix(last_low, "exit code") {
-			prev := ""
-			it2 := red_out
-			for raw in strings.split_lines_iterator(&it2) {
-				t := tc_strip_ansi_and_xml(raw)
-				if t == "" do continue
-				if t == last_non_empty do break
-				prev = t
-			}
-			if prev != "" do return prev
-		}
-		return last_non_empty
+	if saw_traceback && last_non_wrapper != "" {
+		return last_non_wrapper
 	}
-	if best_diag != "" do return best_diag
+	if best_strong_diag != "" do return best_strong_diag
+	if best_weak_diag != "" do return best_weak_diag
+	if saw_wrapper_exit && last_non_wrapper != "" do return last_non_wrapper
+	if first_non_wrapper != "" do return first_non_wrapper
 	return first_non_empty
 }
 
@@ -782,11 +1482,26 @@ tc_is_uuid_at :: proc(s: string, pos: int) -> bool {
 	return true
 }
 
-// Strong general token-stripping normalizer: replaces UUIDs, paths, long/path quoted payloads,
-// task IDs (`sh1`, `wk2`), hex literals/hashes, and numbers with canonical placeholders.
+@(private = "file")
+tc_is_user_host_char :: proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+}
+
+// Strong general token-stripping normalizer: replaces home paths, standalone home username,
+// `user@host`, UUIDs, paths, long/path quoted payloads, task IDs (`sh1`, `wk2`), hex hashes, and numbers.
 @(private = "package")
-tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string, alloc := context.temp_allocator) -> string {
-	clean := tc_strip_ansi_and_xml(diag_line)
+tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string, alloc := context.temp_allocator, home := "", real_home := "") -> string {
+	clean := tc_scrub_home(tc_strip_ansi_and_xml(diag_line), home, real_home)
+	// Extract home account basename (when >= 4 chars) so bare OS username tokens in `ls -la` or
+	// `git log` never leak into `err_sig`.
+	home_user_low := ""
+	h_ref := strings.trim_right(home != "" ? home : real_home, "/")
+	if sl := strings.last_index_byte(h_ref, '/'); sl >= 0 && sl + 1 < len(h_ref) {
+		cand := h_ref[sl + 1:]
+		if len(cand) >= 4 {
+			home_user_low = strings.to_lower(cand, context.temp_allocator)
+		}
+	}
 	b := strings.builder_make(context.temp_allocator)
 
 	i := 0
@@ -808,6 +1523,14 @@ tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string
 			continue
 		}
 
+		// `[REDACTED EMAIL]` -> `<host>` so emails/ssh targets normalize consistently
+		if c == '[' && i + len("[REDACTED EMAIL]") <= len(clean) &&
+		   strings.to_lower(clean[i:i + len("[REDACTED EMAIL]")], context.temp_allocator) == "[redacted email]" {
+			write_tok(&b, "<host>", &in_ws)
+			i += len("[REDACTED EMAIL]")
+			continue
+		}
+
 		// UUID: 8-4-4-4-12
 		if tc_is_uuid_at(clean, i) {
 			write_tok(&b, "<uuid>", &in_ws)
@@ -815,20 +1538,17 @@ tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string
 			continue
 		}
 
-		// Quoted strings: replace if >20 chars, contains '/', or is a UUID.
+		// Quoted strings: replace if >20 chars, contains '/', contains '@', or is a UUID.
 		if c == '"' || c == '\'' {
 			q := c
 			j := i + 1
 			for j < len(clean) && clean[j] != q {
-				if clean[j] == '\\' && j + 1 < len(clean) {
-					j += 2
-					continue
-				}
+				if clean[j] == '\\' && j + 1 < len(clean) { j += 2; continue }
 				j += 1
 			}
 			if j < len(clean) {
 				inner := clean[i + 1:j]
-				if len(inner) > 20 || strings.index_byte(inner, '/') >= 0 || strings.index_byte(inner, '\\') >= 0 || tc_is_uuid_at(inner, 0) {
+				if len(inner) > 20 || strings.index_byte(inner, '/') >= 0 || strings.index_byte(inner, '\\') >= 0 || strings.index_byte(inner, '@') >= 0 || tc_is_uuid_at(inner, 0) {
 					write_tok(&b, "<str>", &in_ws)
 					i = j + 1
 					continue
@@ -836,16 +1556,47 @@ tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string
 			}
 		}
 
-		// Filesystem paths starting with `/`, `~/`, `./`, `../`
-		at_boundary := i == 0 || clean[i - 1] == ' ' || clean[i - 1] == '\t' || clean[i - 1] == '\'' || clean[i - 1] == '"' || clean[i - 1] == '(' || clean[i - 1] == '=' || clean[i - 1] == ':'
-		if at_boundary && (c == '/' ||
-		   (c == '~' && i + 1 < len(clean) && clean[i + 1] == '/') ||
-		   (c == '.' && i + 1 < len(clean) && clean[i + 1] == '/') ||
-		   (c == '.' && i + 2 < len(clean) && clean[i + 1] == '.' && clean[i + 2] == '/')) {
+		at_boundary := i == 0 || clean[i - 1] == ' ' || clean[i - 1] == '\t' || clean[i - 1] == '\'' ||
+			clean[i - 1] == '"' || clean[i - 1] == '`' || clean[i - 1] == '(' || clean[i - 1] == '[' ||
+			clean[i - 1] == '=' || clean[i - 1] == ':' || clean[i - 1] == '-' || clean[i - 1] == ',' ||
+			clean[i - 1] == ';' || clean[i - 1] == '|'
+
+		// `user@host` (including single-label SSH hostnames like `alice@buildbox`) -> `<host>`
+		if at_boundary && tc_is_user_host_char(c) {
+			j := i
+			for j < len(clean) && tc_is_user_host_char(clean[j]) do j += 1
+			if j > i && j + 1 < len(clean) && clean[j] == '@' && tc_is_user_host_char(clean[j + 1]) {
+				k := j + 1
+				for k < len(clean) && tc_is_user_host_char(clean[k]) do k += 1
+				if k > j + 1 {
+					write_tok(&b, "<host>", &in_ws)
+					i = k
+					continue
+				}
+			}
+		}
+
+		// Standalone home username token (e.g. `ls -la` owner or `git log` author) -> `<user>`
+		if at_boundary && home_user_low != "" && i + len(home_user_low) <= len(clean) {
+			end_u := i + len(home_user_low)
+			word_end := end_u == len(clean) || !((clean[end_u] >= 'a' && clean[end_u] <= 'z') || (clean[end_u] >= 'A' && clean[end_u] <= 'Z') || (clean[end_u] >= '0' && clean[end_u] <= '9') || clean[end_u] == '_')
+			if word_end && strings.to_lower(clean[i:end_u], context.temp_allocator) == home_user_low {
+				write_tok(&b, "<user>", &in_ws)
+				i = end_u
+				continue
+			}
+		}
+
+		// Filesystem paths starting with `~/`, `/`, `./`, `../` (`~/` matched anywhere!).
+		is_tilde_path := c == '~' && i + 1 < len(clean) && clean[i + 1] == '/'
+		is_other_path := at_boundary && (c == '/' ||
+			(c == '.' && i + 1 < len(clean) && clean[i + 1] == '/') ||
+			(c == '.' && i + 2 < len(clean) && clean[i + 1] == '.' && clean[i + 2] == '/'))
+		if is_tilde_path || is_other_path {
 			j := i
 			for j < len(clean) {
 				ch := clean[j]
-				if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\'' || ch == '"' || ch == ')' || ch == ']' || ch == ',' || ch == ';' {
+				if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\'' || ch == '"' || ch == '`' || ch == ')' || ch == ']' || ch == ',' || ch == ';' {
 					break
 				}
 				if ch == ':' && (j + 1 >= len(clean) || clean[j + 1] == ' ' || (clean[j + 1] >= '0' && clean[j + 1] <= '9')) {
@@ -921,8 +1672,9 @@ tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string
 
 	norm := strings.trim(strings.to_string(b), " \t.:;-")
 
-	// Bare exit-code / empty messages keep `op_class` so distinct failing scripts/commands never merge!
+	// Bare exit-code / wrapper closing / `(no output)` messages keep `op_class` so distinct failing targets never merge!
 	is_bare_exit := norm == "" ||
+		norm == "(no output)" ||
 		norm == "command exited with code <n>" ||
 		norm == "command exited with status <n>" ||
 		norm == "exited with code <n>" ||
@@ -931,7 +1683,9 @@ tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string
 		norm == "exit status <n>" ||
 		norm == "process exited with code <n>" ||
 		strings.has_prefix(norm, "command failed with exit code <n>") ||
-		strings.has_prefix(norm, "command exited with code <n>")
+		strings.has_prefix(norm, "command exited with code <n>") ||
+		((strings.contains(norm, "error running script") || strings.contains(norm, "error running command")) &&
+		 (strings.contains(norm, "exit status <n>") || strings.contains(norm, "exit code <n>")))
 	if is_bare_exit {
 		prefix := op_class != "" ? op_class : tool_name
 		return strings.clone(cut_utf8(fmt.tprintf("%s:exit_nonzero", prefix), TOOL_ERR_SIG_MAX_BYTES), alloc)
@@ -946,31 +1700,18 @@ tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string
 		}
 	}
 
-	return strings.clone(cut_utf8(fmt.tprintf("%s:%s", tool_name, norm), TOOL_ERR_SIG_MAX_BYTES), alloc)
+	// Belt-and-suspenders redaction pass on the final signature too.
+	final_sig := memory_redact(fmt.tprintf("%s:%s", tool_name, norm), context.temp_allocator)
+	return strings.clone(cut_utf8(final_sig, TOOL_ERR_SIG_MAX_BYTES), alloc)
 }
 
-// Normalizes redacted tool error output into a stable `err_sig` and short redacted `sample_line`.
-@(private = "package")
-tool_calls_normalize_error :: proc(
-	tool_name, op_class, raw_out: string,
-	secret_redacted: bool,
-	alloc := context.temp_allocator,
-) -> (err_sig: string, sample_line: string) {
-	bounded := memory_tool_bound_output(raw_out)
-	red_out := bounded != "" ? memory_redact(bounded, context.temp_allocator) : ""
-	diag := tool_calls_pick_error_line(red_out)
-
-	if !secret_redacted && diag != "" {
-		sample_line = strings.clone(cut_utf8(memory_sanitize_title(diag, context.temp_allocator), TOOL_SAMPLE_MAX_BYTES), alloc)
-	}
-
-	// Check data-driven canonical families on the diagnostic line (and full bounded error text for multi-line matches).
-	low_diag := strings.to_lower(diag, context.temp_allocator)
-	low_full := red_out != "" ? strings.to_lower(cut_utf8(red_out, 2048), context.temp_allocator) : ""
+@(private = "file")
+tc_match_family :: proc(low_text, tool_name: string) -> (sig: string, ok: bool) {
+	if low_text == "" do return "", false
 	for fam in ERR_SIG_FAMILIES {
 		matched := true
 		for nd in fam.needles {
-			if !strings.contains(low_diag, nd) && !strings.contains(low_full, nd) {
+			if !strings.contains(low_text, nd) {
 				matched = false
 				break
 			}
@@ -978,7 +1719,7 @@ tool_calls_normalize_error :: proc(
 		if matched && len(fam.any_of) > 0 {
 			any_ok := false
 			for nd in fam.any_of {
-				if strings.contains(low_diag, nd) || strings.contains(low_full, nd) {
+				if strings.contains(low_text, nd) {
 					any_ok = true
 					break
 				}
@@ -987,12 +1728,46 @@ tool_calls_normalize_error :: proc(
 		}
 		if matched {
 			prefix := fam.override_tool != "" ? fam.override_tool : tool_name
-			err_sig = strings.clone(cut_utf8(fmt.tprintf("%s:%s", prefix, fam.name), TOOL_ERR_SIG_MAX_BYTES), alloc)
-			return err_sig, sample_line
+			return cut_utf8(fmt.tprintf("%s:%s", prefix, fam.name), TOOL_ERR_SIG_MAX_BYTES), true
+		}
+	}
+	return "", false
+}
+
+// Normalizes tool error output into a stable `err_sig` and short redacted, home-scrubbed `sample_line`.
+// Strips ANSI escapes and scrubs home paths BEFORE redaction; matches families on the chosen error
+// line first (full text only as fallback when the chosen line is generic/wrapper).
+@(private = "package")
+tool_calls_normalize_error :: proc(
+	tool_name, op_class, raw_out: string,
+	secret_redacted: bool,
+	alloc := context.temp_allocator,
+	home := "",
+	real_home := "",
+) -> (err_sig: string, sample_line: string) {
+	bounded := memory_tool_bound_output(raw_out)
+	no_ansi := bounded != "" ? tc_strip_ansi(bounded) : ""
+	scrubbed := no_ansi != "" ? tc_scrub_home(no_ansi, home, real_home) : ""
+	red_out := scrubbed != "" ? memory_redact(scrubbed, context.temp_allocator) : ""
+	diag := tool_calls_pick_error_line(red_out)
+
+	if !secret_redacted && diag != "" {
+		sample_line = strings.clone(cut_utf8(memory_sanitize_title(diag, context.temp_allocator), TOOL_SAMPLE_MAX_BYTES), alloc)
+	}
+
+	low_diag := strings.to_lower(diag, context.temp_allocator)
+	if fam_sig, matched := tc_match_family(low_diag, tool_name); matched {
+		return strings.clone(fam_sig, alloc), sample_line
+	}
+	// Only fall back to scanning full output for families when the chosen line itself is generic/empty.
+	if diag == "" || tc_is_wrapper_exit_line(low_diag) {
+		low_full := red_out != "" ? strings.to_lower(cut_utf8(red_out, 2048), context.temp_allocator) : ""
+		if fam_sig, matched := tc_match_family(low_full, tool_name); matched {
+			return strings.clone(fam_sig, alloc), sample_line
 		}
 	}
 
-	err_sig = tool_calls_normalize_err_fallback(tool_name, op_class, diag, alloc)
+	err_sig = tool_calls_normalize_err_fallback(tool_name, op_class, diag, alloc, home, real_home)
 	return err_sig, sample_line
 }
 
@@ -1016,6 +1791,15 @@ tool_tracker_record_call :: proc(
 		canon_name, inp, tr.home, tr.real_home, tr.alloc,
 	)
 
+	is_bg := canon_name == "bash_bg"
+	if !is_bg {
+		if obj, ok := inp.(json.Object); ok {
+			if bg, bok := obj["run_in_background"].(json.Boolean); bok && bool(bg) {
+				is_bg = true
+			}
+		}
+	}
+
 	if len(tr.pending) >= STATS_CALL_MAP_CAP {
 		clear(&tr.pending)
 	}
@@ -1029,6 +1813,7 @@ tool_tracker_record_call :: proc(
 		arg_hash        = arg_hash,
 		is_polling      = is_polling,
 		is_search_cmd   = is_search_cmd,
+		is_bg_launch    = is_bg,
 		secret_redacted = secret_redacted,
 		call_id_hash    = tool_calls_hash64(call_id),
 		is_bridge_id    = len(call_id) >= TOOL_CALL_BRIDGE_ID_MIN_LEN,
@@ -1037,6 +1822,8 @@ tool_tracker_record_call :: proc(
 
 // Records a tool result in `tr` and returns `(is_actionable_error, is_benign_miss)` so the caller's
 // `stats_record_tool_result` can exclude benign search misses from `session_stats.max_err_streak`.
+// When `explicit_dur_ms >= 0` (e.g. pi `toolResult.durationMs`), uses that direct measurement;
+// otherwise computes `result_ts_ms - call_ts_ms` (reliable only for single-tool non-background turns).
 @(private = "package")
 tool_tracker_record_result :: proc(
 	tr: ^Tool_Call_Tracker,
@@ -1046,7 +1833,7 @@ tool_tracker_record_result :: proc(
 	result_ts_ms: i64,
 	turn_idx: int,
 	fallback_model: string,
-	codex_mode := false,
+	explicit_dur_ms: i64 = -1,
 ) -> (is_actionable_err: bool, is_benign_miss: bool) {
 	meta: Pending_Call_Meta
 	has_meta := false
@@ -1065,12 +1852,13 @@ tool_tracker_record_result :: proc(
 			model        = fallback_model != "" ? strings.clone(fallback_model, tr.alloc) : "",
 			tool_name    = canon_name,
 			op_class     = canon_name,
+			is_bg_launch = canon_name == "bash_bg",
 			call_id_hash = tool_calls_hash64(call_id),
 			is_bridge_id = len(call_id) >= TOOL_CALL_BRIDGE_ID_MIN_LEN,
 		}
 	}
 
-	err_raw := raw_is_err || (codex_mode ? stats_codex_output_looks_error(out_text) : review_output_looks_error(out_text))
+	err_raw := raw_is_err || review_output_looks_error(out_text)
 	if err_raw && tool_calls_is_benign_search_miss(meta.is_search_cmd, out_text) {
 		is_benign_miss = true
 		is_actionable_err = false
@@ -1081,10 +1869,10 @@ tool_tracker_record_result :: proc(
 	err_sig := ""
 	sample_line := ""
 	if is_actionable_err {
-		err_sig, sample_line = tool_calls_normalize_error(meta.tool_name, meta.op_class, out_text, meta.secret_redacted, tr.alloc)
+		err_sig, sample_line = tool_calls_normalize_error(meta.tool_name, meta.op_class, out_text, meta.secret_redacted, tr.alloc, tr.home, tr.real_home)
 	}
 
-	// Consecutive identical-arg failing run (`retry_pos`).
+	// Consecutive identical-arg failing run (`retry_pos`). Resets on any non-error call in between.
 	retry_pos := 0
 	if is_actionable_err {
 		if meta.arg_hash != 0 &&
@@ -1107,24 +1895,24 @@ tool_tracker_record_result :: proc(
 		tr.last_fail_arg = 0
 	}
 
-	// Reliable wall-clock duration: single-tool turn only, 0..2h sanity bound.
+	// Duration: prefer direct tool measurement (`explicit_dur_ms`), else outer-timestamp delta.
+	// Background launches (`bash_bg`, `run_in_background`) never get `dur_reliable = true`.
 	dur_ms: i64 = -1
 	dur_rel := false
-	if has_meta && meta.call_ts_ms > 0 && result_ts_ms >= meta.call_ts_ms {
+	if explicit_dur_ms >= 0 {
+		dur_ms = explicit_dur_ms
+		if !meta.is_bg_launch && explicit_dur_ms <= TOOL_CALL_MAX_RELIABLE_DURATION_MS {
+			dur_rel = true
+		}
+	} else if has_meta && meta.call_ts_ms > 0 && result_ts_ms >= meta.call_ts_ms {
 		d := result_ts_ms - meta.call_ts_ms
 		dur_ms = d
-		if meta.turn_batch_n == 1 && d <= TOOL_CALL_MAX_RELIABLE_DURATION_MS {
+		if !meta.is_bg_launch && meta.turn_batch_n == 1 && d <= TOOL_CALL_MAX_RELIABLE_DURATION_MS {
 			dur_rel = true
 		}
 	}
 
 	eff_ts := result_ts_ms > 0 ? result_ts_ms : meta.call_ts_ms
-	if tr.past_gap && eff_ts > 0 {
-		if tr.tail_min_ts_ms == 0 || eff_ts < tr.tail_min_ts_ms {
-			tr.tail_min_ts_ms = eff_ts
-		}
-	}
-
 	eff_model := meta.model != "" ? meta.model : fallback_model
 	if eff_model != "" && meta.model == "" {
 		eff_model = strings.clone(eff_model, tr.alloc)
@@ -1160,7 +1948,9 @@ tool_tracker_record_result :: proc(
 	return is_actionable_err, is_benign_miss
 }
 
-// Finalizes per-parse cap (keeping most recent `tool_calls_max_per_parse` rows).
+// Finalizes per-parse cap (keeping most recent `tool_calls_max_per_parse` rows) and computes
+// `tail_min_ts_ms` strictly from the KEPT tail rows so earlier stored history is never deleted
+// when a >64 MB tail holds more calls than `tool_calls_max_per_parse`.
 @(private = "package")
 tool_tracker_finalize :: proc(tr: ^Tool_Call_Tracker) {
 	cap_n := tool_calls_max_per_parse
@@ -1168,6 +1958,14 @@ tool_tracker_finalize :: proc(tr: ^Tool_Call_Tracker) {
 		drop := len(tr.rows) - cap_n
 		copy(tr.rows[:], tr.rows[drop:])
 		resize(&tr.rows, cap_n)
+	}
+	tr.tail_min_ts_ms = 0
+	for r in tr.rows {
+		if r.in_tail_section && r.ts_ms > 0 {
+			if tr.tail_min_ts_ms == 0 || r.ts_ms < tr.tail_min_ts_ms {
+				tr.tail_min_ts_ms = r.ts_ms
+			}
+		}
 	}
 }
 
@@ -1192,7 +1990,7 @@ tool_tracker_record_asst_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, has_to
 	}
 	if stop_error {
 		tr.ended_in_error = true
-		sig, _ := tool_calls_normalize_error("session", "session", err_msg != "" ? err_msg : "session ended in error", false, tr.alloc)
+		sig, _ := tool_calls_normalize_error("session", "session", err_msg != "" ? err_msg : "session ended in error", false, tr.alloc, tr.home, tr.real_home)
 		tr.end_error_sig = sig
 	} else {
 		tr.ended_in_error = false

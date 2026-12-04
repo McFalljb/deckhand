@@ -1798,7 +1798,7 @@ memory_stream_transcript_lines :: proc(
 	read_stamp = st
 	max_fts := memory_max_transcript_bytes
 	max_stream := max(memory_max_stats_stream_bytes, max_fts)
-	collect_turns = !src.is_subagent && st.size <= max_fts
+	collect_turns = !src.is_subagent && !src.tc_only_backfill && st.size <= max_fts
 	read_cap := collect_turns ? max_fts : max_stream
 
 	if st.size == 0 do return read_stamp, collect_turns, false, true
@@ -2351,19 +2351,22 @@ memory_chunk_claude_transcript :: proc(
 		turn_idx:                int,
 		skipped_oversized_lines: int,
 		is_subagent:             bool,
+		cur_msg_id:              string,
+		cur_msg_call_ids:        [dynamic]string,
 		acc:                     Session_Stats_Acc,
 		tools:                   Tool_Call_Tracker,
 	}
 
 	ctx := Ctx{
-		alloc         = alloc,
-		home          = home,
-		real_home     = real_home,
-		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		turns         = make([dynamic]Memory_Turn, alloc),
-		tool_turns    = make([dynamic]Memory_Tool_Turn, alloc),
-		pending_tools = make(map[string]Pending_Tool_Call, 16, alloc),
-		is_subagent   = src.is_subagent,
+		alloc            = alloc,
+		home             = home,
+		real_home        = real_home,
+		file_date        = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns            = make([dynamic]Memory_Turn, alloc),
+		tool_turns       = make([dynamic]Memory_Tool_Turn, alloc),
+		pending_tools    = make(map[string]Pending_Tool_Call, 16, alloc),
+		is_subagent      = src.is_subagent,
+		cur_msg_call_ids = make([dynamic]string, 0, 8, alloc),
 	}
 	stats_acc_init(&ctx.acc, alloc)
 	tool_tracker_init(&ctx.tools, home, real_home, alloc)
@@ -2446,6 +2449,25 @@ memory_chunk_claude_transcript :: proc(
 			}
 		}
 
+		// Claude Code writes each parallel tool_use on its own JSONL line sharing `message.id`.
+		// Track calls per `message.id` so parallel calls never get `dur_reliable = true`.
+		eff_batch := tool_use_batch
+		msg_id := ""
+		if role == "assistant" {
+			if mid, mok := msg["id"].(json.String); mok do msg_id = string(mid)
+			if tool_use_batch > 0 && msg_id != "" {
+				if msg_id == c.cur_msg_id {
+					eff_batch = len(c.cur_msg_call_ids) + tool_use_batch
+					if eff_batch > 1 && len(c.cur_msg_call_ids) > 0 {
+						tool_tracker_mark_batch_multi(&c.tools, c.cur_msg_call_ids[:])
+					}
+				} else {
+					c.cur_msg_id = strings.clone(msg_id, c.alloc)
+					clear(&c.cur_msg_call_ids)
+				}
+			}
+		}
+
 		tb := strings.builder_make(line_alloc)
 		#partial switch content in msg["content"] {
 		case json.String:
@@ -2466,7 +2488,10 @@ memory_chunk_claude_transcript :: proc(
 					tname, _ := po["name"].(json.String)
 					stats_record_tool_call(&c.acc, string(tid), string(tname), po["input"], c.alloc)
 					stats_record_edited_files(&c.acc, string(tname), po["input"], c.home, c.real_home, c.alloc)
-					tool_tracker_record_call(&c.tools, string(tid), string(tname), po["input"], line_ts_ms, tool_use_batch, c.turn_idx, c.acc.model)
+					if role == "assistant" && msg_id != "" && string(tid) != "" {
+						append(&c.cur_msg_call_ids, strings.clone(string(tid), c.alloc))
+					}
+					tool_tracker_record_call(&c.tools, string(tid), string(tname), po["input"], line_ts_ms, eff_batch, c.turn_idx, c.acc.model)
 					if collect_turns {
 						memory_tool_record_call(&c.pending_tools, string(tid), string(tname), po["input"], c.home, c.real_home, c.alloc)
 					}
@@ -2592,19 +2617,22 @@ memory_chunk_pi_transcript :: proc(
 		turn_idx:                int,
 		skipped_oversized_lines: int,
 		is_subagent:             bool,
+		cur_msg_id:              string,
+		cur_msg_call_ids:        [dynamic]string,
 		acc:                     Session_Stats_Acc,
 		tools:                   Tool_Call_Tracker,
 	}
 
 	ctx := Ctx{
-		alloc         = alloc,
-		home          = home,
-		real_home     = real_home,
-		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		turns         = make([dynamic]Memory_Turn, alloc),
-		tool_turns    = make([dynamic]Memory_Tool_Turn, alloc),
-		pending_tools = make(map[string]Pending_Tool_Call, 16, alloc),
-		is_subagent   = src.is_subagent,
+		alloc            = alloc,
+		home             = home,
+		real_home        = real_home,
+		file_date        = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns            = make([dynamic]Memory_Turn, alloc),
+		tool_turns       = make([dynamic]Memory_Tool_Turn, alloc),
+		pending_tools    = make(map[string]Pending_Tool_Call, 16, alloc),
+		is_subagent      = src.is_subagent,
+		cur_msg_call_ids = make([dynamic]string, 0, 8, alloc),
 	}
 	stats_acc_init(&ctx.acc, alloc)
 	tool_tracker_init(&ctx.tools, home, real_home, alloc)
@@ -2696,7 +2724,10 @@ memory_chunk_pi_transcript :: proc(
 			if ms > 0 {
 				stats_record_ts_ms(&c.acc, ms)
 			}
-			msg_ts_ms := ms > 0 ? tool_calls_norm_ts_ms(ms) : outer_ts_ms
+			// For pi timing (tool durations & user_wait), prefer the entry's outer ISO timestamp
+			// (written when the entry finished/flushed), NOT `message.timestamp` (which is when
+			// model generation started and would include LLM thinking/generation time).
+			entry_ts_ms := outer_ts_ms > 0 ? outer_ts_ms : (ms > 0 ? tool_calls_norm_ts_ms(ms) : 0)
 
 			ts_date := ""
 			if ts, tok := o["timestamp"].(json.String); tok {
@@ -2746,7 +2777,7 @@ memory_chunk_pi_transcript :: proc(
 								if inp == nil do inp = po["input"]
 								stats_record_tool_call(&c.acc, string(tid), string(tname), inp, c.alloc)
 								stats_record_edited_files(&c.acc, string(tname), inp, c.home, c.real_home, c.alloc)
-								tool_tracker_record_call(&c.tools, string(tid), string(tname), inp, msg_ts_ms, call_batch, c.turn_idx, c.acc.model)
+								tool_tracker_record_call(&c.tools, string(tid), string(tname), inp, entry_ts_ms, call_batch, c.turn_idx, c.acc.model)
 								if collect_turns {
 									memory_tool_record_call(&c.pending_tools, string(tid), string(tname), inp, c.home, c.real_home, c.alloc)
 								}
@@ -2759,7 +2790,7 @@ memory_chunk_pi_transcript :: proc(
 					sr, _ := msg["stopReason"].(json.String)
 					err_msg, _ := msg["errorMessage"].(json.String)
 					stop_err := string(sr) == "error" || strings.trim_space(string(err_msg)) != ""
-					tool_tracker_record_asst_turn(&c.tools, msg_ts_ms, call_batch > 0, stop_err, string(err_msg))
+					tool_tracker_record_asst_turn(&c.tools, entry_ts_ms, call_batch > 0, stop_err, string(err_msg))
 				}
 				if txt == "" do return true
 
@@ -2770,7 +2801,7 @@ memory_chunk_pi_transcript :: proc(
 					}
 					if transcript_is_automated_notice(txt) do return true
 					stats_record_user_prompt(&c.acc, txt, c.alloc)
-					tool_tracker_record_user_turn(&c.tools, msg_ts_ms, c.is_subagent)
+					tool_tracker_record_user_turn(&c.tools, entry_ts_ms, c.is_subagent)
 					if c.first_prompt == "" {
 						c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 					}
@@ -2790,6 +2821,23 @@ memory_chunk_pi_transcript :: proc(
 				tid, _ := msg["toolCallId"].(json.String)
 				tname, _ := msg["toolName"].(json.String)
 				is_err, _ := msg["isError"].(json.Boolean)
+				explicit_dur_ms: i64 = -1
+				#partial switch dv in msg["durationMs"] {
+				case json.Integer:
+					if i64(dv) >= 0 do explicit_dur_ms = i64(dv)
+				case json.Float:
+					if dv >= 0 do explicit_dur_ms = i64(dv)
+				}
+				if explicit_dur_ms < 0 {
+					if det, dok := msg["details"].(json.Object); dok {
+						#partial switch dv in det["durationMs"] {
+						case json.Integer:
+							if i64(dv) >= 0 do explicit_dur_ms = i64(dv)
+						case json.Float:
+							if dv >= 0 do explicit_dur_ms = i64(dv)
+						}
+					}
+				}
 				out_txt := ""
 				#partial switch rc in msg["content"] {
 				case json.String:
@@ -2806,7 +2854,7 @@ memory_chunk_pi_transcript :: proc(
 					}
 					out_txt = strings.to_string(rb)
 				}
-				_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), string(tname), bool(is_err), out_txt, msg_ts_ms, c.turn_idx, c.acc.model)
+				_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), string(tname), bool(is_err), out_txt, entry_ts_ms, c.turn_idx, c.acc.model, explicit_dur_ms = explicit_dur_ms)
 				stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
 				if collect_turns {
 					memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), string(tname), bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc, benign_miss = benign_miss)

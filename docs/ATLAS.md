@@ -524,28 +524,45 @@ controlled by the local user from the Atlas Page and CLI.
   signature in `tool_sig_samples`) inside rebuildable `<data dir>/memory-index.db`.
   - **Coverage & deduplication:** indexes top-level `pi` and `Claude Code` transcripts plus nested
     `pi` subagent runs (`<pi_agent_dir>/sessions/<encoded-cwd>/<parent-stem>/<run-id>/run-N/session.jsonl`,
-    linked via `parent_session_id` and `subagent_run`). Subagent runs skip FTS chunking and are
-    excluded from legacy top-level views (`memory_sessions`, `memory_search`, `session_clusters`,
-    `pattern_synthesis`, `policy_check`, `routing_telemetry`, `curator`) while remaining readable on
-    demand via `memory_read_session`. `claude-bridge` shadow logs are recognized strictly by matching
+    linked via `parent_session_id` and `subagent_run`). Subagent discovery runs after all top-level
+    harnesses under its own visit budget and truncation flag (skipping >62d run folders by mtime
+    before descending) so an oversized subagent tree can never disable top-level deletions or starve
+    other harnesses. Subagent runs skip FTS chunking and are excluded from legacy top-level views
+    (`memory_sessions`, `memory_search`, `session_clusters`, `pattern_synthesis`, `policy_check`,
+    `routing_telemetry`, `curator`, and status `docs` counts) while remaining readable on demand via
+    `memory_read_session`. `claude-bridge` shadow logs are recognized strictly by matching
     `tool_call_id` against `pi` (order-independent self-healing; the `mcp__custom-tools__` prefix
-    alone never drops calls) so mirrored runs are never double-counted. Extraction for Codex/Copilot
-    and native Claude Code subagent directories (`subagents/agent-*.jsonl`) is deferred to follow-up
-    changes.
+    alone never drops calls; shadows un-hide automatically if their parent `pi` session is removed
+    or pruned). Extraction for Codex/Copilot and native Claude Code subagent directories
+    (`subagents/agent-*.jsonl`) is deferred to follow-up changes.
   - **Normalization & privacy:** stores no raw arguments or tool outputs in `tool_calls`—only
-    canonical tool names, shell command templates (`op_class`), 64-bit `arg_hash`, fallback-first
-    normalized error signatures (`err_sig`), reliable single-tool durations (`dur_reliable`),
-    consecutive retry position (`retry_pos`), polling flags (`is_polling`), and prose-anchored
-    `turn_idx`. Secret-path commands collapse to `<secret_redacted>` (`arg_hash = 0`, no sample
-    line), and all sample lines pass through `memory_redact` before storage. Benign search misses
-    (`rg`, `grep`, `egrep`, `fgrep`, `pgrep`, `git grep`, `git diff --quiet` exiting 1 with no real
-    error) are marked `is_benign_err = 1, is_error = 0` and excluded from `session_stats.max_err_streak`.
-  - **Migration, retention & bounds:** v9 → v10 migrates in place without dropping `chunks`/FTS,
-    backfilling transcripts modified within the 60-day retention window newest-first (pi before
-    Claude) in budgeted 5 s automatic background passes. Long-lived sessions crossing the 64 MB
-    partial header+tail scan preserve pre-tail `tool_calls` rows across sync passes (capped at 5,000
-    calls per parse, 50,000 accumulated calls per session, and 1,000,000 rows globally, oldest
-    dropped first).
+    canonical tool names (`mcp__<server>__` stripped generically), shell command templates
+    (`op_class`, unwrapping generic public runners and local script wrappers, ignoring heredoc bodies
+    and substitution subshells, never promoting option values to subcommands), 64-bit `arg_hash`,
+    home-scrubbed / ANSI-stripped / redacted error signatures (`err_sig`, matching families on the
+    chosen diagnostic line after skipping wrapper exit trailers), reliable durations (using `pi`'s
+    `toolResult.durationMs` or outer entry timestamps, never model-generation start times; counting
+    Claude Code parallel batches per `message.id`; excluding background launches), consecutive retry
+    position (`retry_pos`, which resets on any non-error call in between), independent polling flags
+    (`is_polling`), and prose-anchored `turn_idx`. Credential-file accesses collapse to
+    `<secret_redacted>` (`arg_hash = 0`, no sample); general secret-denylist hits suppress only
+    `sample_line` while preserving `op_class`, `is_polling`, and redacted `arg_hash`. Benign exit-1
+    search/check misses (`rg`, `grep`, `egrep`, `fgrep`, `pgrep`, `git grep`, `git diff --quiet` /
+    `--exit-code`, `diff`, `cmp`, `which`, `command -v`, `test`, `[` exiting with numeric code 1
+    and no real error) are marked `is_benign_err = 1, is_error = 0` and excluded from
+    `session_stats.max_err_streak`.
+  - **Migration, downgrade safety, retention & bounds:** v9 → v10 migrates in place without
+    dropping `chunks`/FTS, assigning explicit `VACUUM`-stable `sources.source_id` keys and a
+    matching `sources_gen` token in `meta` and `tool_calls_meta`. Switching back to an older core
+    ("Use previous core") rebuilds `memory-index.db` from scratch; reopening on v10 validates
+    `sources_gen` and cleanly drops/resets any stale tool tables so recycled IDs can never
+    misattribute rows. Backfill extracts tool calls only (skipping FTS re-chunking when
+    `chunks_complete = 1` and skipping Codex/Copilot) newest-first in byte- and count-capped
+    transactions within 5 s automatic background passes. Long-lived sessions crossing the 64 MB
+    partial header+tail scan preserve pre-tail `tool_calls` rows across sync passes and transient
+    read errors (capped at 5,000 calls per parse, 50,000 accumulated calls per session, and
+    1,000,000 rows globally, oldest dropped first, with 60-day expiry tracked via
+    `tool_calls_meta.min_ts_ms` and bounded `tool_strings` garbage collection).
   - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
     proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
     Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,

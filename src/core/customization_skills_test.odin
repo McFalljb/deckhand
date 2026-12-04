@@ -1507,5 +1507,6 @@ skills_inventory_session_scope_production_roots :: proc(t: ^testing.T) {
 
 	// 4. Remote Copilot session (machine != 0) must NOT scan local project .github/skills.
 	r_cop_rem, _ := skills_inventory_apply(Skills_Inventory{}, Caller{kind = .Panel, tab_id = 804, claude = true})
+	testing.expectf(t, r_cop_rem.ok, "remote Copilot session inventory failed: %s", r_cop_rem.error)
 	testing.expect(t, !strings.contains(r_cop_rem.data, "proj-a-cop-skill"), "remote Copilot session (machine != 0) must not scan local .github/skills")
 }

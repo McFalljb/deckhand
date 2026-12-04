@@ -117,12 +117,12 @@ test("summary counts what the sidebar would show", () => {
 	assert.equal(summary({ runs: [], todos: [], shells: [] }), undefined);
 });
 
-test("sidebarLines: a finished run is hidden 2 minutes after it completes, 10 after any other end", () => {
+test("sidebarLines: a finished run is hidden 5 minutes after it completes, 10 after any other end", () => {
 	const end = 1_000_000;
 	const rows = (runs: object[], now: number) => sidebarLines({ runs, todos: [], shells: [] }, now).map((l) => l.text);
 	const done = { id: "a", label: "w", state: "complete", startedAt: end - 5_000, endedAt: end };
-	assert.deepEqual(rows([done], end + 119_000), ["Subagents", "✓ w 5s"]);
-	assert.deepEqual(rows([done], end + 121_000), ["No subagents, todos or shells"], "the header goes with the last run");
+	assert.deepEqual(rows([done], end + 299_000), ["Subagents", "✓ w 5s"]);
+	assert.deepEqual(rows([done], end + 301_000), ["No subagents, todos or shells"], "the header goes with the last run");
 	const failed = { id: "b", label: "r", state: "failed", startedAt: end - 5_000, endedAt: end };
 	assert.deepEqual(rows([failed], end + 599_000), ["Subagents", "✗ r 5s failed"]);
 	assert.deepEqual(rows([failed], end + 601_000), ["No subagents, todos or shells"]);
@@ -131,7 +131,7 @@ test("sidebarLines: a finished run is hidden 2 minutes after it completes, 10 af
 	assert.equal(summary({ runs: [done, running], todos: [], shells: [] }), "1 subagent · /sidebar", "counts are unaffected");
 	// A paused run waits to be resumed or stopped: it stays listed.
 	assert.deepEqual(rows([{ id: "d", label: "p", state: "paused", startedAt: end, endedAt: end }], end + 3_600_000), ["Subagents", "‖ p 0s paused"]);
-	const panel = deskPanels({ runs: [done], todos: [], shells: [] }, end + 121_000)[0];
+	const panel = deskPanels({ runs: [done], todos: [], shells: [] }, end + 301_000)[0];
 	assert.deepEqual(panel.rows, [], "Deckhand's subagents panel empties too");
 });
 
@@ -145,7 +145,7 @@ test("sidebarLines: a multi-step run is hidden only when the whole run is finish
 	const stray = { ...live, state: "complete", endedAt: end };
 	assert.equal(sidebarLines({ runs: [stray], todos: [], shells: [] }, end + 3_600_000)[1].text, "✓ workflow · 2 agents 5s");
 	const over = { ...live, state: "complete", endedAt: end, children: [step(0, "complete"), step(1, "complete")] };
-	assert.deepEqual(sidebarLines({ runs: [over], todos: [], shells: [] }, end + 121_000), [{ text: "No subagents, todos or shells", tone: "muted" }]);
+	assert.deepEqual(sidebarLines({ runs: [over], todos: [], shells: [] }, end + 301_000), [{ text: "No subagents, todos or shells", tone: "muted" }]);
 	// A failed chain leaves its later steps pending: the run is still finished.
 	const failed = { ...live, state: "failed", endedAt: end, children: [step(0, "failed"), step(1, "pending")] };
 	assert.equal(sidebarLines({ runs: [failed], todos: [], shells: [] }, end + 599_000).length, 4);
@@ -162,10 +162,10 @@ test("trackFinished: without endedAt, a run is timed from when the sidebar first
 	trackFinished(seen, [done], 90_000); // a later read keeps the first sighting
 	assert.deepEqual([...seen], [["a", 50_000]]);
 	const d = { runs: [done], todos: [], shells: [], finishedAt: seen };
-	assert.deepEqual(sidebarLines(d, 169_000).map((l) => l.text), ["Subagents", "✓ w"]);
-	assert.deepEqual(sidebarLines(d, 171_000).map((l) => l.text), ["No subagents, todos or shells"]);
-	assert.equal(nextHide(d, 100_000), 170_000);
-	trackFinished(seen, [], 200_000); // gone from the snapshot: forgotten
+	assert.deepEqual(sidebarLines(d, 349_000).map((l) => l.text), ["Subagents", "✓ w"]);
+	assert.deepEqual(sidebarLines(d, 351_000).map((l) => l.text), ["No subagents, todos or shells"]);
+	assert.equal(nextHide(d, 100_000), 350_000);
+	trackFinished(seen, [], 400_000); // gone from the snapshot: forgotten
 	assert.equal(seen.size, 0);
 	// No endedAt and never seen (no id): kept, never scheduled.
 	assert.equal(sidebarLines({ runs: [{ label: "x", state: "failed" }], todos: [], shells: [] }, 1e12)[1].text, "✗ x failed");
@@ -176,10 +176,10 @@ test("nextHide: when the next finished run is due to disappear", () => {
 		{ id: "a", state: "running", startedAt: 0 },
 		{ id: "b", state: "failed", endedAt: 10_000 },
 		{ id: "c", state: "complete", endedAt: 20_000 },
-		{ id: "d", state: "complete", endedAt: 0 }, // already hidden at 130_000
+		{ id: "d", state: "complete", endedAt: 0 }, // already hidden at 310_000
 	];
-	assert.equal(nextHide({ runs, todos: [], shells: [] }, 130_000), 140_000);
-	assert.equal(nextHide({ runs, todos: [], shells: [] }, 140_000), 610_000);
+	assert.equal(nextHide({ runs, todos: [], shells: [] }, 310_000), 320_000);
+	assert.equal(nextHide({ runs, todos: [], shells: [] }, 320_000), 610_000);
 	assert.equal(nextHide({ runs, todos: [], shells: [] }, 610_000), undefined);
 	assert.equal(nextHide({ runs: [{ id: "a", state: "running" }], todos: [], shells: [] }, 0), undefined);
 	assert.equal(nextHide({ runs: [null as never], todos: [], shells: [] }, 0), undefined, "a bad record does not throw");

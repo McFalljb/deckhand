@@ -215,6 +215,7 @@ Menu_Panel_Row :: struct {
 	tab_id:   u64,
 	panel_id: string,
 	row_id:   string,
+	copy_id:  string,
 	valid:    bool,
 }
 
@@ -265,6 +266,7 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 		}
 		if p, r := panel_find_row(pr.tab_id, pr.panel_id, pr.row_id); p != nil && r != nil {
 			snap.valid = true
+			snap.copy_id = strings.clone(r.copy_id != "" ? r.copy_id : pr.row_id)
 			for a in r.actions {
 				append(&menu.panel_actions, Menu_Panel_Action{
 					id    = strings.clone(a.id, heap),
@@ -312,6 +314,7 @@ menu_close :: proc() {
 	if pr, ok := menu.target.(Menu_Panel_Row); ok {
 		delete(pr.panel_id)
 		delete(pr.row_id)
+		delete(pr.copy_id)
 	}
 	if w, ok := menu.target.(Menu_Worktree); ok {
 		delete(w.path)
@@ -539,7 +542,7 @@ menu_items :: proc() -> []core.Menu_Item {
 				append(&items, core.Menu_Item{label = a.label, cmd = core.Panel_Action{tab_id = t.tab_id, panel = t.panel_id, row = t.row_id, action = a.id}})
 			}
 			if len(menu.panel_actions) > 0 do sep(&items)
-			append(&items, core.Menu_Item{label = "Copy id", copy = t.row_id})
+			append(&items, core.Menu_Item{label = "Copy id", copy = t.copy_id != "" ? t.copy_id : t.row_id})
 		}
 	}
 	return items[:]

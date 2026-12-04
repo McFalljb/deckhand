@@ -67,7 +67,7 @@ ui_send_user_cmd :: proc(cmd: core.Command, wait: time.Duration) -> (r: core.Res
 }
 
 panel_row_is_card :: proc(r: core.Panel_Row) -> bool {
-	return r.subtitle != "" || r.badge != "" || len(r.chips) > 0 || r.started_ms > 0
+	return r.title != "" || r.subtitle != "" || r.badge != "" || len(r.chips) > 0 || r.started_ms > 0
 }
 
 panel_row_el_id :: proc(panel_idx, row_idx: int) -> clay.ElementId {
@@ -215,7 +215,8 @@ panel_section_draw :: proc(cs: ^core.Open_Session, pt: ^core.Tab, p: ^core.Panel
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 			}) {
 				title_col := (r.tone == .Warning || r.tone == .Error || r.tone == .Accent || r.tone == .Success) ? tone_color(r.tone) : th.text
-				clay.TextDynamic(clip(r.text, title_room, WEIGHT_BOLD), txt(title_col, WEIGHT_BOLD))
+				hdr := r.title != "" ? r.title : r.text
+				clay.TextDynamic(clip(hdr, title_room, WEIGHT_BOLD), txt(title_col, WEIGHT_BOLD))
 				if elapsed != "" || badge_txt != "" do spacer()
 				if elapsed != "" do clay.TextDynamic(elapsed, txt(th.text_muted, FONT_UI_SMALL))
 				if badge_txt != "" do clay.TextDynamic(badge_txt, txt(tone_color(r.tone), FONT_UI_SMALL))

@@ -27,7 +27,18 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, loadedTools, PANEL_CAPS, parseClaim } from "../../lib/claims.ts";
-import { adoptEnv, AGY_COMPACTED_EVENT, EXT_STEER_EVENT, inDesk, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
+import { adoptEnv, AGY_COMPACTED_EVENT, COMMAND_EVENT, type CommandOutcome, EXT_STEER_EVENT, inDesk, MODE_EVENT, PANEL_ACTION_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
+import {
+	type AttentionEntry,
+	pruneAttention,
+	resolveSubagentFile,
+	SUBAGENT_CONTROL_EVENT,
+	type SubagentCardTarget,
+	SubagentStatusCache,
+	subagentCardRows,
+	subagentCardTasks,
+	subagentCardTasksFromBranch,
+} from "../../lib/subagent-cards.ts";
 import { registerOneLineMessageRenderer } from "../../lib/text.ts";
 import {
 	analyzeTodoBranch,
@@ -57,10 +68,14 @@ const arr = (v: unknown) => (Array.isArray(v) ? v : []);
 
 export default function (pi: ExtensionAPI) {
 	adoptEnv(); // DECKHAND_* out of process.env: no child process inherits them (lib/protocol.ts)
-	const tasks = new Map<string, string[]>(); // run id -> task line per step, from this session's own subagent calls
+	const tasks = new Map<string, string[]>(); // run id -> task line per step (plain fallback)
+	const stepTasks = new Map<string, Map<string, string>>(); // run id -> stepKey -> 2-line task text (cards)
 	const taskAt = new Map<string, number>();
 	const finishedAt = new Map<string, number>(); // run id -> when first seen finished, for runs without endedAt
-	const data: Data = { runs: [], todos: [], shells: [], tasks, finishedAt };
+	const attention = new Map<string, AttentionEntry>(); // runId (or childRunId:key) -> live control-event attention
+	let statusCache = new SubagentStatusCache();
+	let subagentTargets = new Map<string, SubagentCardTarget>();
+	const data: Data = { runs: [], todos: [], shells: [], tasks, stepTasks, finishedAt, attention };
 	let view = todoView();
 	let active = false; // session_start in a Deckhand pi tab, until session_shutdown
 	let desk = false; // the bridge says Deckhand draws panels
@@ -84,6 +99,22 @@ export default function (pi: ExtensionAPI) {
 		head: todoRestateSummary(content, details),
 		expandable: true,
 	}));
+
+	function subagentCardsAllowed(): boolean {
+		return process.env.PI_SUBAGENT_CHILD !== "1" && process.env.PI_KIT_READONLY !== "1";
+	}
+
+	function seedTasksFromBranch(branch: unknown[]) {
+		try {
+			const now = Date.now();
+			for (const [id, map] of subagentCardTasksFromBranch(branch)) {
+				if (!stepTasks.has(id)) {
+					stepTasks.set(id, map);
+					taskAt.set(id, now);
+				}
+			}
+		} catch {}
+	}
 
 	function canRestateTodos(): boolean {
 		if (!active) return false;
@@ -130,7 +161,15 @@ export default function (pi: ExtensionAPI) {
 		if (!active || !desk) return;
 		try {
 			scheduleExpiry();
-			const list: Panel[] = deskPanels(data, Date.now()).filter((p) => OURS.has(p.panel) && !yielded.has(p.panel));
+			const now = Date.now();
+			const cardsOn = subagentCardsAllowed();
+			data.subagentCards = cardsOn;
+			let targets = new Map<string, SubagentCardTarget>();
+			// N7: build cards inside deskPanels' guarded section so an error never blocks shells or todos.
+			const list: Panel[] = deskPanels(data, now, (t) => {
+				if (!yielded.has("subagents")) targets = t;
+			}).filter((p) => OURS.has(p.panel) && !yielded.has(p.panel));
+			subagentTargets = targets;
 			if (!list.length) return;
 			own = list;
 			pi.events.emit(PANELS_EVENT, list);
@@ -200,11 +239,15 @@ export default function (pi: ExtensionAPI) {
 			stopRead = undefined;
 			const r = reply as { success?: boolean; data?: { asyncSnapshot?: { runs?: unknown } } } | undefined;
 			if (r?.success) {
+				const now = Date.now();
 				data.runs = arr(r.data?.asyncSnapshot?.runs);
-				trackFinished(finishedAt, data.runs, Date.now());
+				trackFinished(finishedAt, data.runs, now);
+				const runIds = data.runs.map((run: Run) => run?.id).filter((id): id is string => typeof id === "string" && id.length > 0);
+				data.statuses = subagentCardsAllowed() ? statusCache.sync(runIds) : undefined;
+				pruneAttention(attention, data.runs, data.statuses, now);
+				const liveIds = new Set(runIds);
 				// Forget tasks of runs gone from the snapshot (a minute's grace: a read may predate a launch).
-				const live = new Set(data.runs.map((run: Run) => run?.id));
-				for (const [id, at] of taskAt) if (!live.has(id) && Date.now() - at > 60_000) tasks.delete(id), taskAt.delete(id);
+				for (const [id, at] of taskAt) if (!liveIds.has(id) && now - at > 60_000) tasks.delete(id), stepTasks.delete(id), taskAt.delete(id);
 			}
 			publish();
 			if (again && active) {
@@ -220,6 +263,87 @@ export default function (pi: ExtensionAPI) {
 	// Events come in bursts: one status read per 250 ms.
 	const subagentsChanged = () => void (active && (subTimer ??= setTimeout(readSubagents, 250)));
 	for (const name of SUBAGENT_EVENTS) pi.events.on(name, subagentsChanged);
+	pi.events.on(SUBAGENT_CONTROL_EVENT, (raw: unknown) => {
+		if (!active || !subagentCardsAllowed()) return;
+		const ev = (raw as { event?: { type?: unknown; reason?: unknown; runId?: unknown; index?: unknown; workflowKey?: unknown } } | undefined)?.event;
+		if (!ev || typeof ev.runId !== "string" || !ev.runId) return;
+		const stepKey =
+			typeof ev.workflowKey === "string" && ev.workflowKey
+				? ev.workflowKey
+				: typeof ev.index === "number" && Number.isInteger(ev.index) && ev.index >= 0
+					? `step:${ev.index}`
+					: undefined;
+		const key = stepKey ? `${ev.runId}:${stepKey}` : ev.runId;
+		if (ev.type === "needs_attention") {
+			attention.set(key, { kind: ev.reason === "supervisor_request" ? "supervisor" : "attention", at: Date.now(), seen: false });
+		} else {
+			attention.delete(key);
+			if (!stepKey) attention.delete(ev.runId);
+		}
+		subagentsChanged();
+	});
+
+	pi.events.on(PANEL_ACTION_EVENT, (raw: unknown) => {
+		if (!active || yielded.has("subagents") || !subagentCardsAllowed()) return;
+		const req = raw as { panel?: unknown; row?: unknown; action?: unknown; handled?: boolean; reply?: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => void } | undefined;
+		if (!req || req.panel !== "subagents" || typeof req.reply !== "function") return;
+		req.handled = true;
+		const action = typeof req.action === "string" && req.action ? req.action : "default";
+		const rowId = typeof req.row === "string" ? req.row : "";
+		// Refresh target snapshot from current state so finished runs are never acted on stale data.
+		const fresh = subagentCardRows(data, Date.now()).targets;
+		const target = fresh.get(rowId) ?? subagentTargets.get(rowId);
+		if (!target) return req.reply({ ok: false, error: "Subagent is no longer listed" });
+
+		if (action === "default" || action === "open") {
+			const file = resolveSubagentFile(target, statusCache.root);
+			if (!file.path) return req.reply({ ok: false, error: file.error ?? "No output file available" });
+			const requestId = randomUUID();
+			let settled = false;
+			const finish = (o: CommandOutcome) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				offReply?.();
+				if ("error" in o) return req.reply!({ ok: false, error: o.error });
+				const res = o.result;
+				if (!res?.ok) return req.reply!({ ok: false, error: String(res?.error ?? "could not open subagent file") });
+				const tabId = typeof res.created_id === "number" && res.created_id > 0 ? res.created_id : undefined;
+				req.reply!({ ok: true, ...(tabId ? { data: { focus_tab_id: tabId } } : {}) });
+			};
+			const offReply = pi.events.on(`${COMMAND_EVENT}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
+			const timer = setTimeout(() => finish({ error: "timed out opening subagent file" }), 5000);
+			pi.events.emit(COMMAND_EVENT, { requestId, command: { type: "show_file", path: file.path }, timeoutMs: 5000 });
+			return;
+		}
+
+		if (action === "interrupt" || action === "stop-run") {
+			const liveTarget = fresh.get(rowId);
+			if (!liveTarget || !liveTarget.live) return req.reply({ ok: false, error: "Subagent already finished" });
+			if (liveTarget.controlAction !== action) return req.reply({ ok: false, error: `Action "${action}" is not supported for this subagent` });
+			const method = action === "interrupt" ? "interrupt" : "stop";
+			const requestId = randomUUID();
+			let settled = false;
+			const finish = (reply?: unknown) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				offRpc?.();
+				const r = reply as { success?: boolean; error?: { message?: string } } | undefined;
+				if (r?.success) {
+					subagentsChanged();
+					return req.reply!({ ok: true });
+				}
+				req.reply!({ ok: false, error: r?.error?.message || `Subagent ${method} failed` });
+			};
+			const offRpc = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, finish);
+			const timer = setTimeout(() => finish({ success: false, error: { message: `Timed out waiting for subagent ${method}` } }), 5000);
+			pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method, params: { id: liveTarget.runId } });
+			return;
+		}
+
+		req.reply({ ok: false, error: `Unsupported subagents panel action: ${action}` });
+	});
 
 	/**
 	 * New todos. A `reset` (new session, /tree) starts a fresh view: todos already completed count as
@@ -236,15 +360,20 @@ export default function (pi: ExtensionAPI) {
 		if (ctx.mode !== "tui" || !inDesk()) return;
 		active = true;
 		sessionCtx = ctx;
+		statusCache = new SubagentStatusCache();
+		attention.clear();
+		subagentTargets.clear();
 		treeBoundaryIdx = -1;
 		lastCompactedId = undefined;
 		pendingRestateBody = undefined;
 		betweenTurns = false;
 		extSteerQueued = false;
 		pendingAgyCompaction = false;
+		const startBranch = branchOf(ctx);
 		try {
-			setTodos(todosFromBranch(ctx.sessionManager.getBranch()), "start");
+			setTodos(todosFromBranch(startBranch), "start");
 		} catch {}
+		seedTasksFromBranch(startBranch);
 		resumedWithOpenTodos = openTodos(data.todos).length > 0;
 		pi.events.emit(CAPS_QUERY, { from: "deckhand", capabilities: Object.keys(PANEL_CAPS) });
 		subagentsChanged();
@@ -271,6 +400,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			setTodos(todosFromBranch(branch), "start");
 		} catch {}
+		seedTasksFromBranch(branch);
 		publish();
 	});
 	pi.on("session_compact", (e, ctx) => {
@@ -367,11 +497,13 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("tool_result", (e) => {
 		if (!active) return;
-		const t = e.toolName === "subagent" && !e.isError ? subagentTask(e.input, e.details) : undefined;
-		if (t) {
-			tasks.set(t[0], t[1]);
-			taskAt.set(t[0], Date.now());
-			subagentsChanged();
+		if (e.toolName === "subagent" && !e.isError) {
+			const now = Date.now();
+			const t = subagentTask(e.input, e.details);
+			const ct = subagentCardTasks(e.input, e.details);
+			if (t) tasks.set(t[0], t[1]), taskAt.set(t[0], now);
+			if (ct) stepTasks.set(ct[0], ct[1]), taskAt.set(ct[0], now);
+			if (t || ct) subagentsChanged();
 		}
 		const d = e.details as { action?: unknown; params?: { status?: unknown }; tasks?: unknown; nextId?: unknown } | undefined;
 		if (e.toolName !== "todo" || e.isError || !Array.isArray(d?.tasks)) return;
@@ -394,5 +526,8 @@ export default function (pi: ExtensionAPI) {
 		clearTimeout(subTimer);
 		clearTimeout(expiry);
 		stopRead?.();
+		statusCache.clear();
+		attention.clear();
+		subagentTargets.clear();
 	});
 }

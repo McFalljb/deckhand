@@ -166,6 +166,8 @@ Panel_Row :: struct {
 	tone:       Panel_Tone,
 	head:       bool, // a section title
 	id:         string,
+	copy_id:    string, // optional id for "Copy id" (falls back to id when empty)
+	title:      string, // optional card header (falls back to text when empty)
 	subtitle:   string,
 	badge:      string,
 	chips:      []Panel_Chip,
@@ -190,6 +192,7 @@ PANEL_TEXT_MAX :: 160 // bytes per row text (cut at a character boundary); rows 
 PANEL_ID_MAX :: 64
 PANEL_TITLE_MAX :: 128
 PANEL_ROW_ID_MAX :: 64
+PANEL_COPY_ID_MAX :: 160
 PANEL_SUBTITLE_MAX :: 240
 PANEL_BADGE_MAX :: 32
 PANEL_CHIPS_MAX :: 6
@@ -672,6 +675,8 @@ panel_collapsed :: proc(id: string) -> bool {
 panel_row_free :: proc(r: ^Panel_Row) {
 	delete(r.text)
 	delete(r.id)
+	delete(r.copy_id)
+	delete(r.title)
 	delete(r.subtitle)
 	delete(r.badge)
 	for c in r.chips do delete(c.label)

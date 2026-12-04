@@ -2733,13 +2733,19 @@ when ODIN_TEST {
 
 // Waits until any active background sync pass AND post-pass problem-state refresh finish (used by tests).
 @(private = "package")
-memory_sync_wait_refresh :: proc() {
+memory_sync_wait_refresh :: proc(timeout := 60 * time.Second) -> bool {
 	when ODIN_TEST {
+		deadline := time.tick_add(time.tick_now(), timeout)
 		sync.lock(&memory_sync.mu)
+		defer sync.unlock(&memory_sync.mu)
 		for memory_sync.running || memory_sync.refreshing || memory_sync.worker_alive {
-			sync.cond_wait(&memory_sync.cond, &memory_sync.mu)
+			left := time.tick_diff(time.tick_now(), deadline)
+			if left <= 0 do return false
+			sync.cond_wait_with_timeout(&memory_sync.cond, &memory_sync.mu, left)
 		}
-		sync.unlock(&memory_sync.mu)
+		return true
+	} else {
+		return true
 	}
 }
 
@@ -2761,7 +2767,7 @@ memory_sync_test_set_hold_in_pass :: proc(hold: bool) {
 }
 
 @(private = "package")
-memory_sync_test_wait_in_pass :: proc(timeout := 5 * time.Second) -> bool {
+memory_sync_test_wait_in_pass :: proc(timeout := 60 * time.Second) -> bool {
 	when ODIN_TEST {
 		deadline := time.tick_add(time.tick_now(), timeout)
 		sync.lock(&memory_sync_test_pass_mu)

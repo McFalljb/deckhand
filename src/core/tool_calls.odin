@@ -1529,6 +1529,8 @@ ERR_SIG_FAMILIES := [?]Err_Sig_Family{
 	{name = "text_not_found", any_of = {"could not find the exact text", "old_string not found", "exact match not found", "string to replace not found", "could not find edits["}, override_tool = "edit", rationale = "anti-split"},
 	// anti-split: C/C++/ObjC compiler & linker errors vary by symbol/object filename
 	{name = "compiler_linker_error", any_of = {"clang: error:", "undefined symbols for architecture", "ld: symbol(s) not found"}, rationale = "anti-split"},
+	// anti-split: quota and rate-limit errors vary in phrasing across harnesses and providers
+	{name = "rate_limit", any_of = {"rate_limit", "rate limit", "quota exceeded", "usage limit", "hit your limit", "too many requests", "http 429", "status 429"}, rationale = "anti-split"},
 }
 
 // Strips ANSI CSI escape sequences while preserving newlines (run BEFORE redaction so ANSI-split
@@ -1682,6 +1684,7 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 			"enoent", "no such file or directory", "permission denied",
 			"modulenotfounderror:", "importerror:", "syntaxerror:",
 			"invalid command code", "timed out", "no running task",
+			"rate_limit", "rate limit", "quota exceeded", "usage limit", "too many requests",
 			"fatal:", "error:", "clang: error:", "undefined symbols",
 			"panic:", "fail:", "failed:", "failed to ",
 		}) {

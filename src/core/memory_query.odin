@@ -1786,13 +1786,21 @@ async_job_pool_shutdown :: proc(pool: ^Async_Job_Pool) {
 }
 
 @(private = "package")
-async_job_pool_wait :: proc(pool: ^Async_Job_Pool) {
+async_job_pool_wait :: proc(pool: ^Async_Job_Pool, timeout := 60 * time.Second) -> bool {
+	deadline := time.tick_add(time.tick_now(), timeout)
+	done := true
 	sync.lock(&pool.mu)
 	for len(pool.active) > 0 {
-		sync.cond_wait(&pool.cond, &pool.mu)
+		left := time.tick_diff(time.tick_now(), deadline)
+		if left <= 0 {
+			done = false
+			break
+		}
+		sync.cond_wait_with_timeout(&pool.cond, &pool.mu, left)
 	}
 	sync.unlock(&pool.mu)
 	async_job_pool_join_finished(pool)
+	return done
 }
 
 // ---- async worker state for memory_query ----

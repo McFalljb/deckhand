@@ -600,35 +600,39 @@ controlled by the local user from the Atlas Page and CLI.
     | `polling_loop` | `prob_poll_<12hex>` on `op_class` (`top_ops: []`) | `is_polling=1`, `calls >= 3`, local `days >= 2` (no session min), and (`reliable_ms >= 120s` or `calls >= 6`) | `reliable_ms/60000 + unreliable_calls*0.25` |
     | `slow_step` (generic) | `prob_slow_<12hex>` on `(op_class, arg_hash)` (`arg_hash != 0`) for `bash`, `bash:sh`, `bash:zsh`, `bash:python`, `bash:python3`, `bash:node` (`top_ops: []`) | shell tools only (`bash`/`shell`/`run_command`/`bash_bg`), `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 3`, local `days >= 2` (no session min), `p50 >= 15s`, `total >= 5m` | `total_ms / 60000` |
     | `slow_step` (specific) | `prob_slow_<12hex>` on `op_class` (all other shell ops; `top_ops: []`) | shell tools only, `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 4`, local `days >= 2` (no session min), `p50 >= 20s`, `total >= 10m` | `total_ms / 60000` |
-    | `retry_loop` | `prob_retry_<12hex>` on `err_sig` only (`top_ops` is evidence; fallback `op_class` if empty) | `is_error=1`, `is_benign_err=0`, `retry_pos == 3` burst onsets (`>= 3` bursts, local `days >= 2`, no session min); `total_ms` sums reliable duration of `retry_pos >= 3` calls | `bursts * 1.5 + reliable_ms/60000` |
-    | `session_error_end` | `prob_enderr_<12hex>` on `end_error_sig` (`top_ops: []`) | `session_stats.ended_in_error=1`, top-level sessions only (`s.is_subagent=0`), scope-aware session mirror dedup, `sessions >= 3`, local `days >= 2`, trend vs total top-level sessions | `sessions * 2.0` |
+    | `session_error_end` | `prob_enderr_<12hex>` on `end_error_sig` (`top_ops: []`) | `session_stats.ended_in_error=1` (top-level sessions and subagent runs; user aborts/interrupts excluded at parse time; quota/rate-limit endings unified into `session:rate_limit`), inactive `>= 1h` vs job snapshot clock, scope-aware session mirror dedup, `runs >= 3`, local `days >= 2` (no session min; `sessions` collapses subagents to root sessions), trend vs total runs (stays `flat` when both windows have `< 5` runs) | `runs * 2.0` |
 
-    - **Relation between `retry_loop` and `recurring_failure`:** `recurring_failure` captures any
-      error recurring across sessions/days even at `retry_pos == 1` (one failure per session).
-      `retry_loop` fires **only** when the signature produces `>= 3` stuck identical-argument
-      bursts of `>= 3` consecutive failures (`retry_pos == 3` onset) across `>= 2` local days,
-      grouped by `err_sig` with `top_ops` as evidence so systemic guard/environment refusals do
-      not split across commands and plain 1–2x failures never double-report. `session_error_end`
-      excludes subagent runs (`is_subagent = 0`) because failed/cancelled subagents are routine
-      while the parent session succeeds.
+    - **Notes on `session_error_end`:** User interrupts (`stopReason == "aborted"` in pi, `[Request interrupted...]` / aborted turns in Claude Code) do not set `ended_in_error`. A bridged Claude session that died before its first tool call cannot be recognised as a mirror, so that ending can be counted on both sides.
     - **Occurrences (`atlas_problem_occurrences`) & pi tool (`atlas_problems`):** given one
       `prob_<tag>_<12hex>` ID, `atlas_problem_occurrences` runs asynchronously on the shared
       `atlas_problems` worker pool (`pending` then private `finished`, cancellable), re-running
-      that detector strictly within the caller's scope (never trusting `problem-state.json` for
-      scoped callers) and returning newest-first paginated occurrences (`limit` default 20 / max
-      100, `offset` max 10,000) with opaque `sess_<16hex>` handles (plus `parent_session_id` and
-      `subagent_run` for subagent runs), `turn_idx`, `ts`, `harness`, sanitized `project` label,
-      sanitized `op`, `duration_ms`, `retry_pos`, and zero transcript text or raw paths (callers
-      pass `session_id` to `memory_read_session`). Unknown or out-of-scope IDs return an error,
-      not an empty list. Allowed for the local user, Home/Atlas, and project tabs (own project
-      only); hub, web, and `.Mod` are refused fail-closed. Pi tabs expose a single gateway-only
-      tool `atlas_problems` (not in `BRIDGE_PRIORITY_TOOLS`) in the memory extension with an
-      optional `problem_id` that switches to occurrences and fences all returned telemetry data.
+      that detector and fetching the page inside one SQLite read transaction strictly within the
+      caller's scope (never trusting `problem-state.json`; takes the same `days` window, while
+      `include_resolved` is not applicable because resolved problems have no current-window
+      occurrences). Returns newest-first paginated occurrences (`limit` default 20 / max 100,
+      `offset` max 10,000) with opaque `sess_<16hex>` handles, `turn_idx`, `ts`, `harness`,
+      sanitized `project` label, sanitized `op`, `duration_ms`, `retry_pos`, and zero transcript
+      text or raw paths. Occurrences can point into subagent runs; `memory_read_session` reads them
+      under the same project and account scope (while `memory_sessions` still lists top-level
+      sessions only), and `parent_session_id` is emitted only when the parent session is also in the
+      caller's scope (omitted otherwise). Unknown, out-of-window, or out-of-scope IDs return the
+      same error (`problem not found in the last N days, or out of scope`), not an empty list.
+      Allowed for the local user, Home/Atlas, and local project tabs (own project only, even on a
+      hub-attached machine); callers arriving from a hub (or a `.UI` caller whose link is a hub),
+      web, and `.Mod` are refused fail-closed. In plain pi tabs the memory extension registers
+      `atlas_problems` as an ordinary tool (optional `problem_id` switches to occurrences and reuses
+      the last list call's `days` if omitted; all returned telemetry is fenced); on the Antigravity
+      bridge it is omitted from `BRIDGE_PRIORITY_TOOLS` so it is reached through the `deckhand_tool`
+      gateway when the eager schema budget is full.
 
-    - **Deferred detectors:** `user_wait` and `high_compaction` are intentionally deferred (their
-      `session_stats` columns remain populated untouched). `user_wait` 30s–2h gaps mostly reflect the
-      user reading or stepping away rather than an agent stall without an explicit approval/question
-      signal, and `high_compaction` conflates long productive sessions with bloated tool output.
+    - **Deferred detectors:** `retry_loop`, `user_wait`, and `high_compaction` are intentionally
+      deferred (their stored `retry_pos` and `session_stats` columns remain populated untouched).
+      `retry_loop` is deferred because in a 14-day audit of real transcripts only one burst reached
+      three consecutive identical-argument failures (agents rephrase refused commands), and a looser
+      rule would duplicate problems `recurring_failure` already ranks first. `user_wait` 30s–2h gaps
+      mostly reflect the user reading or stepping away rather than an agent stall without an
+      explicit approval/question signal, and `high_compaction` conflates long productive sessions
+      with bloated tool output.
     - **Single-writer state (no result cache):** `<data dir>/metrics/problem-state.json` (`0600`,
       `O_NOFOLLOW`, atomic rename, `version: 1`, cap 500 entries and 512 KiB; statuses `new` < 7d,
       `ongoing`, `resolved` after 7d absence, resolved entries older than `tool_calls` retention

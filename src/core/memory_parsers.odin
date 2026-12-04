@@ -2524,14 +2524,18 @@ memory_chunk_claude_transcript :: proc(
 			is_api_err, _ := o["isApiErrorMessage"].(json.Boolean)
 			err_s, _ := o["error"].(json.String)
 			stop_r, _ := msg["stop_reason"].(json.String)
-			stop_err := bool(is_api_err) || string(err_s) != "" || string(stop_r) == "error"
-			tool_tracker_record_asst_turn(&c.tools, line_ts_ms, tool_use_batch > 0, stop_err, string(err_s) != "" ? string(err_s) : txt)
+			err_detail := string(err_s) != "" ? string(err_s) : txt
+			is_abort := string(stop_r) == "aborted" || stats_is_interrupt_text(err_detail) || stats_err_has_interrupt_or_denial(err_detail)
+			stop_err := !is_abort && (bool(is_api_err) || string(err_s) != "" || string(stop_r) == "error")
+			tool_tracker_record_asst_turn(&c.tools, line_ts_ms, tool_use_batch > 0, stop_err, err_detail)
 		}
 		if txt == "" do return true
 
 		if role == "user" {
 			if stats_is_interrupt_text(txt) {
 				stats_record_interrupt(&c.acc)
+				c.tools.ended_in_error = false
+				c.tools.end_error_sig = ""
 				return true
 			}
 			if transcript_is_automated_notice(txt) do return true
@@ -2783,7 +2787,7 @@ memory_chunk_pi_transcript :: proc(
 				if role == "assistant" {
 					sr, _ := msg["stopReason"].(json.String)
 					err_msg, _ := msg["errorMessage"].(json.String)
-					stop_err := string(sr) == "error" || strings.trim_space(string(err_msg)) != ""
+					stop_err := string(sr) != "aborted" && (string(sr) == "error" || strings.trim_space(string(err_msg)) != "")
 					tool_tracker_record_asst_turn(&c.tools, entry_ts_ms, call_batch > 0, stop_err, string(err_msg))
 				}
 				if txt == "" do return true
@@ -2791,6 +2795,8 @@ memory_chunk_pi_transcript :: proc(
 				if role == "user" {
 					if stats_is_interrupt_text(txt) {
 						stats_record_interrupt(&c.acc)
+						c.tools.ended_in_error = false
+						c.tools.end_error_sig = ""
 						return true
 					}
 					if transcript_is_automated_notice(txt) do return true

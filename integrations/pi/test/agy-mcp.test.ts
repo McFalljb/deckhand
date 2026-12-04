@@ -1173,9 +1173,9 @@ async function rpcOverBridge(bridge: Awaited<ReturnType<typeof createPiToolBridg
 	}
 }
 
-test("regression: 87-tool fixture fits within agy eager budget and keeps core tools direct + gateway for the rest", async () => {
+test("regression: 88-tool fixture fits within agy eager budget and keeps core tools direct + gateway for the rest", async () => {
 	const tools = buildFixtureTools();
-	assert.equal(tools.length, 87);
+	assert.equal(tools.length, 88);
 	const plan = planBridgeTools(tools);
 	assert.ok(plan.totalInputBytes > BRIDGE_EAGER_BUDGET_BYTES, "fixture must overflow budget before planning");
 	assert.ok(plan.directBytes <= BRIDGE_EAGER_BUDGET_BYTES, `plan.directBytes (${plan.directBytes}) exceeds budget`);
@@ -1184,6 +1184,7 @@ test("regression: 87-tool fixture fits within agy eager budget and keeps core to
 	const directNames = new Set(plan.direct.map((t) => t.name));
 	const gatewayOnlyNames = new Set(plan.gatewayOnly.map((t) => t.name));
 	assert.equal(directNames.size + gatewayOnlyNames.size, tools.length, "every input tool is either direct or gateway-only");
+	assert.ok(gatewayOnlyNames.has("atlas_problems"), "atlas_problems stays gateway-only under agy eager budget");
 
 	// Core high-priority tools are always direct
 	assert.ok(directNames.has("subagent"), "subagent must be direct");

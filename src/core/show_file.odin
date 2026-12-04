@@ -144,6 +144,7 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 		// an agent moves only a tab it opened itself, and never the one the user looks at
 		// (.Mod has tab_id == 0, so guard against colliding with other tab_id == 0 callers)
 		moves := !agent || (caller.kind != .Mod && show_agent_tabs[tab.id] == caller.tab_id && tab.id in show_agent_tabs && !(s.id == state.current_session && tab_on_screen(tab.id)))
+		if caller.kind == .Panel do panel_action_record_show_file(caller.tab_id, s.id, tab.id)
 		if !moves {
 			return {ok = true, created_id = tab.id, data = data(kind, open_path, s.id, true)}, false
 		}
@@ -172,6 +173,7 @@ show_file_apply :: proc(c: Show_File, caller: Caller) -> (r: Result, changed: bo
 		for id in show_agent_tabs do if _, t, _ := find_tab(id); t == nil do delete_key(&show_agent_tabs, id)
 		show_agent_tabs[tab.id] = caller.tab_id
 	}
+	if caller.kind == .Panel do panel_action_record_show_file(caller.tab_id, s.id, tab.id)
 	if !agent do front(s, tab.id, caller)
 	window_state_changed()
 	return {ok = true, created_id = tab.id, data = data(kind, p, s.id, false)}, true

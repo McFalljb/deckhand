@@ -3,10 +3,28 @@
 import { ANSI, clip, duration } from "./text.ts";
 
 export type Tone = "accent" | "muted" | "dim" | "warning" | "success" | "error";
+export interface PanelChip {
+	label: string;
+	tone?: Tone;
+}
+export interface PanelRowAction {
+	id: string;
+	label: string;
+	tone?: Tone;
+	confirm?: boolean;
+}
 export interface Line {
 	text: string;
 	tone?: Tone;
 	head?: boolean; // a section title
+	id?: string;
+	subtitle?: string;
+	badge?: string;
+	chips?: PanelChip[];
+	started_ms?: number;
+	ended_ms?: number;
+	clickable?: boolean;
+	actions?: PanelRowAction[];
 }
 
 /** A run from pi-subagents' status reply (`data.asyncSnapshot.runs`); a parallel or chain run has its steps as children. */
@@ -140,8 +158,15 @@ function shellLines(rows: ShellRow[]): Line[] {
 	if (!rows.length) return [];
 	const out: Line[] = [{ text: "Shells", head: true }];
 	for (const r of rows) {
-		if (!r.id) out.push({ text: one(r.status), tone: "muted" });
-		else out.push({ text: `${one(r.id)} ${one(r.status)}`, tone: r.warn ? "warning" : "accent" }, { text: `  ${one(r.label)}`, tone: "muted" });
+		const id = one(r.id);
+		if (!id) out.push({ text: one(r.status), tone: "muted" });
+		else {
+			const isTask = !id.startsWith("wk");
+			out.push(
+				{ text: `${id} ${one(r.status)}`, tone: r.warn ? "warning" : "accent", id, ...(isTask ? { clickable: true } : {}) },
+				{ text: `  ${one(r.label)}`, tone: "muted" },
+			);
+		}
 	}
 	return out;
 }

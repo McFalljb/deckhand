@@ -78,6 +78,7 @@ COMMAND_NAMES := [?]struct {
 	{Pi_Status_Update, "pi.status"},
 	{Panel_Set, "panel.set"},
 	{Panel_Remove, "panel.remove"},
+	{Panel_Action, "panel.action"},
 	{Action_Items_Set, "action_items.set"},
 	{Goto_Line, "goto"},
 	{Set_Bell, "set_notifications"},

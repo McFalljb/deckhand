@@ -92,7 +92,7 @@ test("sidebarLines: subagents, shells, todos; untrusted text made safe", () => {
 		{ text: "✗ x failed", tone: "warning" },
 		{ text: "" },
 		{ text: "Shells", head: true },
-		{ text: "sh1 12s", tone: "accent" },
+		{ text: "sh1 12s", tone: "accent", id: "sh1", clickable: true },
 		{ text: "  echo password=[REDACTED]", tone: "muted" },
 		{ text: "+2 more · /shells", tone: "muted" },
 		{ text: "" },
@@ -430,7 +430,7 @@ test("deskPanels: one panel per sidebar section, empty rows when it has nothing"
 	const d = { runs: [{ id: "a1", label: "kit.worker", state: "running", startedAt: 0 }], todos: [], shells: [{ id: "sh1", status: "5s", label: "npm test" }] };
 	const p = deskPanels(d, 65_000);
 	assert.deepEqual(p.map((x) => [x.panel, x.title, x.rows.length > 0]), [["subagents", "Subagents", true], ["shells", "Shells", true], ["todos", "Todos", false]]);
-	assert.deepEqual(p[1].rows, [{ text: "Shells", head: true }, { text: "sh1 5s", tone: "accent" }, { text: "  npm test", tone: "muted" }]);
+	assert.deepEqual(p[1].rows, [{ text: "Shells", head: true }, { text: "sh1 5s", tone: "accent", id: "sh1", clickable: true }, { text: "  npm test", tone: "muted" }]);
 	assert.deepEqual(p[0].rows[0], { text: "Subagents · 1 running", head: true });
 });
 

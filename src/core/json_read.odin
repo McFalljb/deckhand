@@ -340,8 +340,9 @@ get_raw_list :: proc(r: ^Rd, k: string) -> []string {
 	return out
 }
 
-// Panel rows: [{text, tone?, head?, id?}] (pi-kit's Line). An unknown tone
-// reads as plain text (a newer bridge may send more); `id` is not used yet.
+// Panel rows: [{text, tone?, head?, id?, subtitle?, badge?, chips?, started_ms?, ended_ms?, clickable?, actions?}].
+// Unknown tones read as plain text. Any malformed optional structured field degrades that row
+// to its plain `text` instead of failing the whole panel.
 @(private = "file")
 get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 	v, ok := r.obj[k]
@@ -354,6 +355,32 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 		if r.err == "" do r.err = "rows must be a list"
 		return nil
 	}
+	parse_tone :: proc(o: json.Object) -> (Panel_Tone, bool) {
+		tv, has := o["tone"]
+		if !has do return .Normal, true
+		s, ok_s := tv.(json.String)
+		if !ok_s do return .Normal, false
+		for name, tn in TONE_NAMES do if name != "" && name == s do return tn, true
+		return .Normal, true
+	}
+	opt_str_ok :: proc(o: json.Object, key: string) -> (string, bool) {
+		val, has := o[key]
+		if !has do return "", true
+		s, ok_s := val.(json.String)
+		return s, ok_s
+	}
+	opt_i64_ok :: proc(o: json.Object, key: string) -> (i64, bool) {
+		val, has := o[key]
+		if !has do return 0, true
+		n, ok_n := val.(json.Integer)
+		return i64(n), ok_n
+	}
+	opt_bool_ok :: proc(o: json.Object, key: string) -> (bool, bool) {
+		val, has := o[key]
+		if !has do return false, true
+		b, ok_b := val.(json.Boolean)
+		return bool(b), ok_b
+	}
 	out := make([]Panel_Row, len(a), r.a)
 	for x, i in a {
 		o, oo := x.(json.Object)
@@ -365,6 +392,59 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 		out[i].text = strings.clone(text, r.a)
 		if tone, has := o["tone"].(json.String); has do for name, t in TONE_NAMES do if name != "" && name == tone do out[i].tone = t
 		if h, has := o["head"].(json.Boolean); has do out[i].head = bool(h)
+
+		id_s, ok1 := opt_str_ok(o, "id")
+		sub_s, ok2 := opt_str_ok(o, "subtitle")
+		badge_s, ok3 := opt_str_ok(o, "badge")
+		st_ms, ok4 := opt_i64_ok(o, "started_ms")
+		en_ms, ok5 := opt_i64_ok(o, "ended_ms")
+		click_b, ok6 := opt_bool_ok(o, "clickable")
+		if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6) do continue
+
+		tmp_chips: []Panel_Chip
+		if cv, has := o["chips"]; has {
+			arr, ok_a := cv.(json.Array)
+			if !ok_a || len(arr) > PANEL_CHIPS_MAX do continue
+			bad_c := false
+			tmp_chips = make([]Panel_Chip, len(arr), context.temp_allocator)
+			for cx, ci in arr {
+				co, ok_co := cx.(json.Object)
+				lbl, ok_l := co["label"].(json.String)
+				tn, ok_t := parse_tone(co)
+				if !ok_co || !ok_l || !ok_t { bad_c = true; break }
+				tmp_chips[ci] = {label = lbl, tone = tn}
+			}
+			if bad_c do continue
+		}
+		tmp_acts: []Panel_Row_Action
+		if av, has := o["actions"]; has {
+			arr, ok_a := av.(json.Array)
+			if !ok_a || len(arr) > PANEL_ACTIONS_MAX do continue
+			bad_a := false
+			tmp_acts = make([]Panel_Row_Action, len(arr), context.temp_allocator)
+			for ax, ai in arr {
+				ao, ok_ao := ax.(json.Object)
+				aid, ok_id := ao["id"].(json.String)
+				lbl, ok_l := ao["label"].(json.String)
+				tn, ok_t := parse_tone(ao)
+				conf, ok_c := opt_bool_ok(ao, "confirm")
+				if !ok_ao || !ok_id || !ok_l || !ok_t || !ok_c { bad_a = true; break }
+				tmp_acts[ai] = {id = aid, label = lbl, tone = tn, confirm = conf}
+			}
+			if bad_a do continue
+		}
+		if id_s != "" do out[i].id = strings.clone(id_s, r.a)
+		if sub_s != "" do out[i].subtitle = strings.clone(sub_s, r.a)
+		if badge_s != "" do out[i].badge = strings.clone(badge_s, r.a)
+		out[i].started_ms, out[i].ended_ms, out[i].clickable = st_ms, en_ms, click_b
+		if len(tmp_chips) > 0 {
+			out[i].chips = make([]Panel_Chip, len(tmp_chips), r.a)
+			for c, ci in tmp_chips do out[i].chips[ci] = {label = strings.clone(c.label, r.a), tone = c.tone}
+		}
+		if len(tmp_acts) > 0 {
+			out[i].actions = make([]Panel_Row_Action, len(tmp_acts), r.a)
+			for act, ai in tmp_acts do out[i].actions[ai] = {id = strings.clone(act.id, r.a), label = strings.clone(act.label, r.a), tone = act.tone, confirm = act.confirm}
+		}
 	}
 	return out
 }
@@ -1137,8 +1217,9 @@ Request_Msg :: struct {
 	tab_id:    u64, // subscribe filter: a tab id (0 = all)
 	since:     u64, // subscribe replay cursor: replay buffered events with seq > since
 	has_since: bool, // true when subscribe explicitly carried "since" (since: 0 replays from seq 1; omitted = live only)
-	result:    Result, // result (a bridge answering Deckhand): ok and error only
-	request_id: u64, // cancel: the request (one of this connection's) to end
+	result:       Result, // result (a bridge answering Deckhand): ok and error only
+	focus_tab_id: u64, // result.data.focus_tab_id (for panel.action -> show_file focus)
+	request_id:   u64, // cancel: the request (one of this connection's) to end
 }
 
 parse_request :: proc(line: string, allocator := context.allocator) -> (m: Request_Msg, err: string) {
@@ -1213,6 +1294,11 @@ parse_request :: proc(line: string, allocator := context.allocator) -> (m: Reque
 		m.result.ok = get_bool(&rr, "ok")
 		m.result.error = get_str(&rr, "error", optional = true)
 		if rr.err != "" do return m, rr.err
+		if data_obj, has_d := ro["data"].(json.Object); has_d {
+			if ft, ok_ft := data_obj["focus_tab_id"].(json.Integer); ok_ft && ft > 0 {
+				m.focus_tab_id = u64(ft)
+			}
+		}
 	case:
 		return m, "unknown request type"
 	}

@@ -853,6 +853,7 @@ command_tab :: proc(cmd: Command) -> u64 {
 	case Panel_Remove:      return c.tab_id
 	case Action_Items_Set:  return c.tab_id
 	case Action_Item_Answer: return c.tab_id
+	case Panel_Action:      return c.tab_id
 	case Pi_Attached:       return c.tab_id
 	case Browser_Open, Browser_Navigate, Browser_Back, Browser_Forward, Browser_Reload, Browser_Stop, Browser_Update, Browser_Popup_Open:
 		return browser_command_tab(cmd)
@@ -1436,7 +1437,7 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 		if call, ok := srv.bridge_calls[m.id]; ok && call.conn == c.id {
 			k, _ := delete_key(&srv.bridge_calls, m.id)
 			delete(k)
-			inbox_submit(Bridge_Done{request_id = call.request_id, ok = m.result.ok, error = m.result.error}, {kind = .Internal})
+			inbox_submit(Bridge_Done{request_id = call.request_id, ok = m.result.ok, error = m.result.error, focus_tab_id = m.focus_tab_id}, {kind = .Internal})
 		}
 		sync.unlock(&srv.mu)
 	case "command", "pi.session", "pi.status", "panel.set", "panel.remove", "action_items.set", "pi.attached":

@@ -924,6 +924,8 @@ hit_tip :: proc(h: Hit) -> (label, keys: string) {
 		return action_item_row_tip(x)
 	case Hit_Action_Item_UI:
 		return action_item_tip(x)
+	case Hit_Panel_Row:
+		return panel_row_tip(x)
 	case Hit_Editor_Tool:
 		return editor_tool_tip(int(x))
 	case Hit_Files:

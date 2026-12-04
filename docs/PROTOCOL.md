@@ -4,7 +4,7 @@ How programs talk to Deckhand's core: scripts and Atlas (control), the bridge in
 (`integrations/pi`, [HARNESSES.md](HARNESSES.md)), Claude tabs' plugin, app tabs
 ([TAB-PROTOCOL.md](TAB-PROTOCOL.md)) and Deckhand's own window (§5a). One envelope, one socket.
 Code: `src/core/socket.odin`, tests in `src/core_test.odin` and `src/socket_test.odin`. Not built
-yet: the fixed panel kinds and `panel.action` (§5).
+yet: the fixed panel kinds (§5).
 
 The core runs as its own process, `deckhand-core-serve` in `Deckhand Core.app`, unless the user
 turned Settings › Run sessions in a background core off; then it runs inside the window's process.
@@ -1353,7 +1353,7 @@ tab.
 | `pi.reload` | | `/reload` when idle; result after reload |
 | `pi.wait_idle` | `timeout_ms` | result when pi is truly idle (no agent turn, no queued messages, no background tasks that a reload would kill), or `{"ok": false, "error": "timeout"}` |
 | `pi.action_item_answer` | `item_id`, `selected`?, `text`?, `rev`? | records the user's answer (or edits a queued answer) on the session branch (`answered_pending`), refusing a mismatched `rev`, then delivers all pending answers as one batched `followUp` custom message once a turn ends normally (or immediately if idle; held until the next user prompt after an abort or `/tree`) |
-| `panel.action` | `panel`, `action`, `row`? | a button or row was clicked (also a Deckhand command, so it is logged and scriptable); not yet |
+| `panel.action` | `panel`, `row`, `action` | a local user click or menu action on a structured panel row (command `panel.action`, `who = .User_Here`: never hub, web, mod, control, script, or another tab; only actions the row declared, or `"default"` when `clickable`, are forwarded; actions with `confirm: true` ask in Deckhand's confirmation bar first). The bridge emits `kit:desk:panel_action` to the owning extension and replies `{"ok": true, "data": {"focus_tab_id"?: N}}` (a `focus_tab_id` is honored only when it names a Markdown/Editor tab opened or re-used by `show_file` during this exact request in the same session) |
 
 `agent_end` alone is not idle: `wait_idle` answers only when nothing is queued and background
 shells (the integration's `shell` extension, or pi-kit's; `kit:shell:rows`) and pi-subagents'
@@ -1385,10 +1385,17 @@ widths, fonts, colours from tones).
  "rows": [{"text": "Todos", "head": true}, {"text": "✓ write PROTOCOL.md", "tone": "success"}, {"text": "socket listener", "tone": "dim"}]}
 ```
 
-- `rows`: the same `Line` as the pi integration's `lib/rows.ts` (from pi-kit's sidebar): `{text, tone?, head?, id?}`,
-  `tone` one of `accent`, `muted`, `dim`, `warning`, `success`, `error` (an unknown tone shows as
-  plain text). `id` will make a row clickable (`panel.action` with `row`); it is accepted and
-  ignored for now. `rows: []` is a valid, empty panel; the bridge sends `panel.remove` instead.
+- `rows`: the same `Line` as the pi integration's `lib/rows.ts`: required `text` (plain-text fallback
+  for older windows) plus optional `tone` (`accent`, `muted`, `dim`, `warning`, `success`, `error`;
+  unknown tones show as plain text), `head`, and additive structured/interactive fields:
+  - `id`: 1–64 ASCII `[A-Za-z0-9_.:-]` (required when `clickable` or `actions` is set; enables right-click **Copy id**).
+  - `subtitle`: inert secondary text (max 240 bytes, rendered up to 2 wrapped lines with no links).
+  - `badge`: state label (max 32 bytes, colored by `tone`).
+  - `chips`: up to 6 `{label, tone?}` tags (each label max 48 bytes).
+  - `started_ms`, `ended_ms`: non-negative Unix epoch ms (`started_ms > 0` with `ended_ms == 0` ticks a local 1 Hz elapsed counter in the window only while visible and unfolded).
+  - `clickable`: bool (primary click dispatches `panel.action` with `action: "default"`).
+  - `actions`: up to 4 `{id, label, tone?, confirm?}` context-menu actions (`id` 1–32 ASCII `[A-Za-z0-9_-]`, unique per row, never `"default"`; `label` max 48 bytes, one line; `confirm: true` enforces Deckhand's confirmation bar before forwarding).
+  Every structured field is validated and sanitized in core (control, bidi, invisible characters stripped; invalid UTF-8 rejected). A row whose structured fields fail validation degrades to its plain `text` rather than refusing the panel. `rows: []` is a valid, empty panel; the bridge sends `panel.remove` instead.
 - **Ownership.** Panels belong to the pi tab whose bridge sent them; only that tab's own
   connections may set or remove them. They are cleared when the tab exits or closes and when its
   last bridge connection drops. A **Claude tab's** panels (`subagents`, `todos`) are built by

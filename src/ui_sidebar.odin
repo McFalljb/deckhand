@@ -203,6 +203,13 @@ Menu_Target :: union {
 	Menu_Review_Model, // Atlas Page -> History & Safety review model picker
 	Menu_Job_Model, // Job sheet -> Model dropdown picker (ui_job_sheet.odin)
 	Menu_Job_Owner, // Job sheet -> Project dropdown picker (ui_job_sheet.odin)
+	Menu_Panel_Row, // a right-sidebar panel row (right click: ui_panel.odin)
+}
+
+Menu_Panel_Row :: struct {
+	tab_id:   u64,
+	panel_id: string,
+	row_id:   string,
 }
 
 Menu_Review_Model :: struct {}
@@ -241,6 +248,7 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 		anchor  = l.anchor != "" ? strings.clone(l.anchor) : "",
 	}
 	if n, ok := target.(core.Menu_New_Session); ok do menu.target = core.Menu_New_Session{project_id = n.project_id, cwd = strings.clone(n.cwd), run = strings.clone(n.run), folder = strings.clone(n.folder), flags = n.flags}
+	if pr, ok := target.(Menu_Panel_Row); ok do menu.target = Menu_Panel_Row{tab_id = pr.tab_id, panel_id = strings.clone(pr.panel_id), row_id = strings.clone(pr.row_id)}
 	#partial switch _ in target {
 	case Menu_Job_Model, Menu_Review_Model:
 		heap := runtime.heap_allocator()
@@ -275,6 +283,10 @@ menu_close :: proc() {
 		delete(n.cwd)
 		delete(n.run)
 		delete(n.folder)
+	}
+	if pr, ok := menu.target.(Menu_Panel_Row); ok {
+		delete(pr.panel_id)
+		delete(pr.row_id)
 	}
 	if w, ok := menu.target.(Menu_Worktree); ok {
 		delete(w.path)
@@ -491,6 +503,15 @@ menu_items :: proc() -> []core.Menu_Item {
 		for by in core.Sort_By do append(&items, core.Menu_Item{label = SORT_LABELS[by], check = state.sidebar.sort[sec] == by, cmd = core.Set_Sort{section = sec, by = by}})
 		sep(&items)
 		append(&items, core.Menu_Item{label = "Show hidden", check = state.sidebar.show_hidden, cmd = core.Set_Filter{show_hidden = !state.sidebar.show_hidden}})
+	case Menu_Panel_Row:
+		p, r := panel_find_row(t.tab_id, t.panel_id, t.row_id)
+		if p != nil && r != nil {
+			for a in r.actions {
+				append(&items, core.Menu_Item{label = a.label, cmd = core.Panel_Action{tab_id = t.tab_id, panel = p.id, row = r.id, action = a.id}})
+			}
+			if len(r.actions) > 0 do sep(&items)
+			append(&items, core.Menu_Item{label = "Copy id", copy = r.id})
+		}
 	}
 	return items[:]
 }
@@ -564,6 +585,17 @@ menu_run :: proc(i: int) {
 		if _, is := it.cmd.(core.Pi_Handoff); is {
 			pi_handoff_run(i) // what row i showed (ui_handoff.odin)
 			menu_close()
+			return
+		}
+		if pa, is := it.cmd.(core.Panel_Action); is {
+			pa_copy := core.Panel_Action{
+				tab_id = pa.tab_id,
+				panel  = strings.clone(pa.panel, context.temp_allocator),
+				row    = strings.clone(pa.row, context.temp_allocator),
+				action = strings.clone(pa.action, context.temp_allocator),
+			}
+			menu_close()
+			panel_action_run(pa_copy)
 			return
 		}
 		// a tab's menu: Close tab is the user's own close (⇧⌘T reopens it: closed_tabs.odin)
@@ -1905,6 +1937,8 @@ sidebar_context :: proc(hit: Hit, at: [2]f32) -> bool {
 		s := core.find_session(id)
 		if s == nil do return false
 		menu_open(Menu_Session{project_id = s.project_id, pi_session_id = s.pi_session_id}, at)
+	case Hit_Panel_Row:
+		menu_open(Menu_Panel_Row{tab_id = h.tab_id, panel_id = h.panel_id, row_id = h.row_id}, at)
 	case:
 		return false
 	}

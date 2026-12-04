@@ -50,7 +50,7 @@ import net from "node:net";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Panel, type Run, type ShellRow, SUBAGENT_EVENTS } from "../../lib/rows.ts";
-import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deskSocket, deskToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
+import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deskSocket, deskToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANEL_ACTION_EVENT, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
 import { peerCloseCommand, peerEventText, peerOpenCommand, peerOpenResult, peerSendCommand, peerStatusCommand, peerStatusResult, unknownSlashError } from "../../lib/peer-pi.ts";
 import { ACTION_ITEMS_ANSWER_EVENT, ACTION_ITEMS_EVENT, ACTION_ITEMS_SYNC_EVENT, BRIDGE_READY_EVENT, BRIDGE_READY_QUERY, type WireActionItem } from "../../lib/action-items.ts";
 
@@ -122,7 +122,7 @@ export default function (pi: ExtensionAPI) {
 		modeKnown?.();
 		pi.events.emit(MODE_EVENT, on);
 	};
-	const answer = (id: unknown, result: { ok: boolean; error?: string }) => {
+	const answer = (id: unknown, result: { ok: boolean; error?: string; data?: Record<string, unknown> }) => {
 		if (sock && !sock.destroyed) sock.write(reply(id, result));
 	};
 
@@ -267,6 +267,18 @@ export default function (pi: ExtensionAPI) {
 			};
 			pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, req);
 			if (!req.handled) return answer(m.id, { ok: false, error: "action items extension is not active in this pi tab" });
+			return;
+		}
+		if (m.type === "panel.action") {
+			const req = {
+				panel: typeof m.panel === "string" ? m.panel : "",
+				row: typeof m.row === "string" ? m.row : "",
+				action: typeof m.action === "string" && m.action ? m.action : "default",
+				handled: false,
+				reply: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => answer(m.id, res),
+			};
+			pi.events.emit(PANEL_ACTION_EVENT, req);
+			if (!req.handled) return answer(m.id, { ok: false, error: `no panel action handler for ${req.panel || "panel"}` });
 			return;
 		}
 		if (m.type === "pi.attach") {

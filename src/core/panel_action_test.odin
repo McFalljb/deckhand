@@ -1,0 +1,370 @@
+package core
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:testing"
+import jg "../jsonguard"
+
+@(private = "file")
+pa_test_reset :: proc() {
+	for &os_s in state.open_sessions {
+		delete(os_s.pi_session_id)
+		delete(os_s.session_dir)
+		delete(os_s.session_file)
+		delete(os_s.cwd)
+		delete(os_s.title)
+		for &tb in os_s.tabs {
+			delete(tb.title)
+			delete(tb.cwd)
+			tab_clear_panels(&tb)
+			delete(tb.panels)
+			tab_clear_action_items(&tb)
+			delete(tb.action_items)
+			for bl in tb.blockers do delete(bl)
+			delete(tb.blockers)
+			prog_summary_free(&tb.prog)
+			tab_free_kind(&tb)
+		}
+		delete(os_s.tabs)
+		delete(os_s.panes)
+		delete(os_s.nodes)
+		delete(os_s.pane_mru)
+		delete(os_s.comments)
+	}
+	delete(state.open_sessions)
+	state.open_sessions = {}
+	state.current_session = 0
+	for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
+	clear(&show_agent_tabs)
+}
+
+@(private = "file")
+pa_make_pi_tab :: proc(sid, tid: u64, cwd := "/tmp/proj", status: Tab_Status = .Running) -> (^Open_Session, ^Tab) {
+	os_s := Open_Session {
+		id            = sid,
+		agent         = .Pi,
+		pi_session_id = strings.clone(fmt.tprintf("sess-%d", sid)),
+		cwd           = strings.clone(cwd),
+		active_tab    = tid,
+	}
+	append(&os_s.tabs, Tab{
+		id     = tid,
+		kind   = Pi_Tab{},
+		title  = strings.clone("pi"),
+		status = status,
+		agent  = .Idle,
+	})
+	append(&state.open_sessions, os_s)
+	s := &state.open_sessions[len(state.open_sessions) - 1]
+	return s, &s.tabs[0]
+}
+
+@(private = "file")
+pa_captured_tab: u64
+@(private = "file")
+pa_captured_req: u64
+@(private = "file")
+pa_captured_body: string
+@(private = "file")
+pa_stub_ok: bool
+
+@(private = "file")
+pa_bridge_stub :: proc(tab_id: u64, request_id: u64, body: string) -> bool {
+	pa_captured_tab = tab_id
+	pa_captured_req = request_id
+	delete(pa_captured_body)
+	pa_captured_body = strings.clone(body)
+	return pa_stub_ok
+}
+
+@(test)
+panel_set_structured_sanitizes_and_degrades_hostile_rows :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+
+	_, tab := pa_make_pi_tab(10, 101)
+	bridge := Caller{kind = .Panel, tab_id = 101}
+
+	// Hostile JSON: malformed structured field types must degrade only those rows, never refuse the panel.
+	raw_json := `{"type":"panel.set","panel":"subagents","title":"Subagents","rows":[` +
+		`{"text":"good","tone":"accent","id":"run-1:0","subtitle":"Fix\nbug\u202e\u200b now","badge":"Wait\ting","chips":[{"label":"sonnet","tone":"muted"},{"label":"42k\u2066"}],"started_ms":1700000000000,"clickable":true,"actions":[{"id":"stop","label":"Stop\nnow","tone":"error","confirm":true}]},` +
+		`{"text":"bad-chips-type","chips":"not-an-array","id":"r2","clickable":true},` +
+		`{"text":"bad-ts-type","started_ms":"nope","id":"r3","clickable":true},` +
+		`{"text":"bad-id-chars","id":"../escape","clickable":true,"subtitle":"should drop"},` +
+		`{"text":"clickable-no-id","clickable":true,"subtitle":"should drop"},` +
+		`{"text":"inverted-time","id":"r4","started_ms":2000,"ended_ms":1000},` +
+		`{"text":"dup-actions","id":"r5","actions":[{"id":"a","label":"A"},{"id":"a","label":"B"}]},` +
+		`{"text":"default-action","id":"r6","actions":[{"id":"default","label":"Bad"}]},` +
+		`{"text":"blank-action-lbl","id":"r7","actions":[{"id":"x","label":"\u200b\u202e   "}]},` +
+		`{"text":"too-many-chips","id":"r8","chips":[{"label":"1"},{"label":"2"},{"label":"3"},{"label":"4"},{"label":"5"},{"label":"6"},{"label":"7"}]}` +
+	`]}`
+	cmd, err := parse_command(raw_json, context.temp_allocator)
+	testing.expectf(t, err == "", "panel.set with hostile structured fields must parse: %s", err)
+	ps := cmd.(Panel_Set)
+	ps.tab_id = 101
+	r := run_command(ps, bridge)
+	testing.expectf(t, r.ok, "panel.set must succeed and degrade bad rows: %s", r.error)
+	testing.expect_value(t, len(tab.panels), 1)
+	rows := tab.panels[0].rows[:]
+	testing.expect_value(t, len(rows), 10)
+
+	// Row 0: valid structured row, control/bidi/invisible chars stripped.
+	g := rows[0]
+	testing.expect_value(t, g.id, "run-1:0")
+	testing.expect_value(t, g.subtitle, "Fix bug now")
+	testing.expect(t, !strings.contains(g.subtitle, "\u202e") && !strings.contains(g.subtitle, "\u200b"), "bidi/zw stripped")
+	testing.expect_value(t, g.badge, "Wait ing")
+	testing.expect_value(t, len(g.chips), 2)
+	testing.expect_value(t, g.chips[0].label, "sonnet")
+	testing.expect_value(t, g.chips[1].label, "42k")
+	testing.expect_value(t, g.started_ms, i64(1700000000000))
+	testing.expect(t, g.clickable, "row 0 clickable")
+	testing.expect_value(t, len(g.actions), 1)
+	testing.expect_value(t, g.actions[0].id, "stop")
+	testing.expect_value(t, g.actions[0].label, "Stop now")
+	testing.expect(t, g.actions[0].confirm, "confirm preserved")
+
+	// Rows 1..9: every hostile row degraded to plain text only!
+	for idx in 1 ..< len(rows) {
+		hr := rows[idx]
+		testing.expectf(t, hr.id == "" && hr.subtitle == "" && hr.badge == "" && len(hr.chips) == 0 && hr.started_ms == 0 && hr.ended_ms == 0 && !hr.clickable && len(hr.actions) == 0,
+			"hostile row %d (%s) must degrade to plain text", idx, hr.text)
+	}
+
+	// Invalid UTF-8 in a structured field also degrades that row to plain text.
+	bad_bytes := [4]u8{'a', 0xff, 0xfe, 'b'}
+	bad_utf8 := string(bad_bytes[:])
+	r2 := run_command(Panel_Set{
+		tab_id = 101,
+		panel  = "utf8",
+		rows   = []Panel_Row{
+			{text = "plain-ok", id = "r-utf", subtitle = bad_utf8, clickable = true},
+			{text = "sibling-ok", id = "r-good", subtitle = "clean", clickable = true},
+		},
+	}, bridge)
+	testing.expect(t, r2.ok, "invalid UTF-8 degrades row rather than failing panel")
+	testing.expect_value(t, tab.panels[1].rows[0].id, "")
+	testing.expect_value(t, tab.panels[1].rows[0].subtitle, "")
+	testing.expect_value(t, tab.panels[1].rows[1].id, "r-good")
+	testing.expect_value(t, tab.panels[1].rows[1].subtitle, "clean")
+}
+
+@(test)
+panel_action_authority_and_caller_matrix :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+	saved := panel_action_bridge_send
+	panel_action_bridge_send = pa_bridge_stub
+	pa_stub_ok = true
+	defer {
+		panel_action_bridge_send = saved
+		delete(pa_captured_body)
+		pa_captured_body = ""
+	}
+
+	_, tab := pa_make_pi_tab(10, 101)
+	// Also add a non-pi (Claude/Codex/Copilot/Agy) tab in another session to test target refusal.
+	for harness, hi in ([]Harness{.Claude, .Codex, .Copilot, .Agy}) {
+		s := Open_Session{id = u64(20 + hi), agent = .Claude, pi_session_id = strings.clone(fmt.tprintf("cl-%d", hi)), cwd = strings.clone("/tmp")}
+		append(&s.tabs, Tab{id = u64(200 + hi), kind = Claude_Tab{harness = harness}, title = strings.clone("agent"), status = .Running})
+		append(&state.open_sessions, s)
+	}
+
+	r_set := run_command(Panel_Set{
+		tab_id = 101,
+		panel  = "shells",
+		rows   = []Panel_Row{{text = "sh1 5s", id = "sh1", clickable = true}},
+	}, Caller{kind = .Panel, tab_id = 101})
+	testing.expect(t, r_set.ok, "panel.set")
+
+	act := Panel_Action{tab_id = 101, panel = "shells", row = "sh1"}
+	denied := [?]struct {
+		name:   string,
+		caller: Caller,
+	}{
+		{"hub UI", Caller{kind = .UI, hub = true}},
+		{"web UI", Caller{kind = .UI, web = true}},
+		{"mod all caps", Caller{kind = .Mod, mod_id = "m", mod_caps = ~Mod_Caps{}}},
+		{"control", Caller{kind = .Control}},
+		{"script", Caller{kind = .Script}},
+		{"own bridge", Caller{kind = .Panel, tab_id = 101}},
+		{"other bridge", Caller{kind = .Panel, tab_id = 999}},
+		{"claude bridge", Caller{kind = .Panel, tab_id = 101, claude = true}},
+		{"app", Caller{kind = .App, tab_id = 101}},
+	}
+	for d in denied {
+		res := run_command(act, d.caller, request_id = 10)
+		testing.expectf(t, !res.ok, "%s must be refused panel.action", d.name)
+	}
+
+	// Non-pi tabs (Claude/Codex/Copilot/Agy) refused even for local UI.
+	for hi in 0 ..< 4 {
+		res := run_command(Panel_Action{tab_id = u64(200 + hi), panel = "shells", row = "sh1"}, Caller{kind = .UI}, request_id = 20)
+		testing.expectf(t, !res.ok, "non-pi harness tab %d must be refused", hi)
+	}
+
+	// Local UI on running pi tab succeeds and forwards to bridge.
+	res := run_command(act, Caller{kind = .UI}, request_id = 42)
+	testing.expectf(t, res.ok && res.pending, "local UI panel.action should be pending: %s", res.error)
+	testing.expect_value(t, pa_captured_tab, tab.id)
+	testing.expect_value(t, pa_captured_req, u64(42))
+	testing.expect_value(t, pa_captured_body, `"panel.action","panel":"shells","row":"sh1","action":"default"`)
+}
+
+@(test)
+panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+	saved := panel_action_bridge_send
+	panel_action_bridge_send = pa_bridge_stub
+	pa_stub_ok = true
+	defer {
+		panel_action_bridge_send = saved
+		delete(pa_captured_body)
+		pa_captured_body = ""
+	}
+
+	_, _ = pa_make_pi_tab(10, 101)
+	r_set := run_command(Panel_Set{
+		tab_id = 101,
+		panel  = "subagents",
+		rows   = []Panel_Row{
+			{
+				text      = "worker",
+				id        = "run-1",
+				clickable = false,
+				actions   = []Panel_Row_Action{
+					{id = "open", label = "Open output"},
+					{id = "interrupt", label = "Interrupt", tone = .Warning, confirm = true},
+				},
+			},
+		},
+	}, Caller{kind = .Panel, tab_id = 101})
+	testing.expect(t, r_set.ok, "panel.set")
+
+	ui := Caller{kind = .UI}
+	// Row is not clickable: default action refused.
+	testing.expect(t, !run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1"}, ui).ok, "non-clickable rejects default")
+	// Undeclared action refused.
+	testing.expect(t, !run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "steer"}, ui).ok, "undeclared action refused")
+	// Declared non-confirm action forwards directly.
+	r_open := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "open"}, ui, request_id = 50)
+	testing.expect(t, r_open.ok && r_open.pending, "declared open forwards")
+	testing.expect_value(t, pa_captured_body, `"panel.action","panel":"subagents","row":"run-1","action":"open"`)
+
+	// Declared confirm action parks a confirmation with Deckhand wording (one line, no newline).
+	r_ask := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "interrupt"}, ui, request_id = 51)
+	testing.expect_value(t, r_ask.error, "needs_confirmation")
+	testing.expect(t, r_ask.confirm_token != "", "confirm token returned")
+	testing.expect(t, !strings.contains(r_ask.confirm_summary, "\n"), "confirm summary is one line")
+	testing.expect(t, strings.contains(r_ask.confirm_summary, "Interrupt") && strings.contains(r_ask.confirm_summary, "worker"), "confirm summary names action and row")
+
+	// Resending with token forwards to bridge.
+	r_go := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "interrupt", confirm = r_ask.confirm_token}, ui, request_id = 52)
+	testing.expectf(t, r_go.ok && r_go.pending, "confirmed action forwards: %s", r_go.error)
+	testing.expect_value(t, pa_captured_body, `"panel.action","panel":"subagents","row":"run-1","action":"interrupt"`)
+}
+
+@(test)
+panel_action_focus_tab_id_strictly_scoped :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+	saved := panel_action_bridge_send
+	panel_action_bridge_send = pa_bridge_stub
+	pa_stub_ok = true
+	defer {
+		panel_action_bridge_send = saved
+		delete(pa_captured_body)
+		pa_captured_body = ""
+	}
+
+	tmp_dir := fmt.tprintf("/tmp/dh-panel-act-test-%d", new_id())
+	os.make_directory(tmp_dir)
+	defer os.remove_all(tmp_dir)
+	log_path, _ := filepath.join({tmp_dir, "sh1.log"}, context.temp_allocator)
+	_ = os.write_entire_file(log_path, transmute([]u8)string("hello from shell\n"))
+
+	s1, t1 := pa_make_pi_tab(10, 101, cwd = tmp_dir)
+	// Add a pre-existing unrelated editor tab in s1 and a tab in another session s2.
+	append(&s1.tabs, Tab{id = 102, kind = Editor_Tab{path = strings.clone("/tmp/other.txt")}, title = strings.clone("other.txt"), status = .Running})
+	s2, t2 := pa_make_pi_tab(20, 201, cwd = tmp_dir)
+	state.current_session = s1.id
+	s1.active_tab = t1.id
+	s2.active_tab = t2.id
+
+	bridge := Caller{kind = .Panel, tab_id = t1.id}
+	ui := Caller{kind = .UI}
+	testing.expect(t, run_command(Panel_Set{tab_id = t1.id, panel = "shells", rows = []Panel_Row{{text = "sh1", id = "sh1", clickable = true}}}, bridge).ok)
+
+	// 1. Bridge tries to focus pre-existing tab 102 (NOT opened by show_file for this request): ignored!
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 70).pending)
+	run_command(Bridge_Done{request_id = 70, ok = true, focus_tab_id = 102}, Caller{kind = .Internal})
+	testing.expect_value(t, s1.active_tab, t1.id)
+
+	// 2. Bridge tries to focus another session's tab 201: ignored!
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 71).pending)
+	run_command(Bridge_Done{request_id = 71, ok = true, focus_tab_id = t2.id}, Caller{kind = .Internal})
+	testing.expect_value(t, state.current_session, s1.id)
+	testing.expect_value(t, s1.active_tab, t1.id)
+
+	// 3. Bridge calls show_file during request 72, then replies with focus_tab_id = created_id: focused!
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 72).pending)
+	r_sf := run_command(Show_File{path = log_path}, bridge)
+	testing.expectf(t, r_sf.ok && r_sf.created_id != 0, "show_file opened log: %s", r_sf.error)
+	testing.expect_value(t, s1.active_tab, t1.id) // show_file alone stays behind user's view
+	run_command(Bridge_Done{request_id = 72, ok = true, focus_tab_id = r_sf.created_id}, Caller{kind = .Internal})
+	testing.expect_value(t, s1.active_tab, r_sf.created_id)
+
+	// 4. Re-using the already-open tab on a new request 73 also focuses it; request 74 without show_file cannot.
+	s1.active_tab = t1.id
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 73).pending)
+	r_sf2 := run_command(Show_File{path = log_path}, bridge)
+	testing.expect_value(t, r_sf2.created_id, r_sf.created_id)
+	run_command(Bridge_Done{request_id = 73, ok = true, focus_tab_id = r_sf2.created_id}, Caller{kind = .Internal})
+	testing.expect_value(t, s1.active_tab, r_sf.created_id)
+
+	s1.active_tab = t1.id
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 74).pending)
+	run_command(Bridge_Done{request_id = 74, ok = true, focus_tab_id = r_sf.created_id}, Caller{kind = .Internal})
+	testing.expect_value(t, s1.active_tab, t1.id)
+}
+
+@(test)
+panel_wire_old_and_new_compatibility :: proc(t: ^testing.T) {
+	// Old pi sending plain rows: write_rows omits all structured fields.
+	plain_cmd := Panel_Set{
+		tab_id = 5,
+		panel  = "todos",
+		title  = "Todos",
+		rows   = []Panel_Row{{text = "Todos 1/2", head = true}, {text = "○ step", tone = .Dim}},
+	}
+	wire := command_wire_json(plain_cmd)
+	testing.expect(t, !strings.contains(wire, `"id":`) && !strings.contains(wire, `"subtitle":`) && !strings.contains(wire, `"chips":`) && !strings.contains(wire, `"clickable":`), "plain rows omit structured keys")
+
+	// New pi sending structured rows: an older window reading only {text, tone, head} sees valid text.
+	rich_cmd := Panel_Set{
+		tab_id = 5,
+		panel  = "subagents",
+		title  = "Subagents",
+		rows   = []Panel_Row{{
+			text       = "● worker 1m",
+			tone       = .Accent,
+			id         = "run-9",
+			subtitle   = "Fix build",
+			badge      = "Running",
+			chips      = []Panel_Chip{{label = "sonnet", tone = .Muted}},
+			started_ms = 1700000000000,
+			clickable  = true,
+		}},
+	}
+	rich_wire := command_wire_json(rich_cmd)
+	val, jerr := jg.parse_string(rich_wire, .JSON, true, context.temp_allocator)
+	testing.expect(t, jerr == nil, "rich wire is valid JSON")
+	rows_arr := val.(json.Object)["rows"].(json.Array)
+	row0 := rows_arr[0].(json.Object)
+	testing.expect_value(t, row0["text"].(json.String), "● worker 1m")
+	testing.expect_value(t, row0["tone"].(json.String), "accent")
+}

@@ -95,7 +95,7 @@ export interface Status {
 
 /** One NDJSON line: a request from the bridge, or a reply (`type: "result"`) to one from Deckhand. */
 export const line = (msg: Record<string, unknown>) => `${JSON.stringify({ v: V, ...msg })}\n`;
-export const reply = (id: unknown, result: { ok: boolean; error?: string }) => line({ id, type: "result", result });
+export const reply = (id: unknown, result: { ok: boolean; error?: string; data?: Record<string, unknown> }) => line({ id, type: "result", result });
 
 /** A received line as an object, or undefined (not JSON, not an object, wrong version). */
 export function parse(text: string): Record<string, any> | undefined {
@@ -349,6 +349,7 @@ export const RELOAD_COMMAND = "deckhand-reload";
  * session_start handler has run (resources_discover), and whenever MODE_QUERY is emitted.
  */
 export const PANELS_EVENT = "kit:desk:panels";
+export const PANEL_ACTION_EVENT = "kit:desk:panel_action";
 export const MODE_EVENT = "kit:desk:mode";
 export const MODE_QUERY = "kit:desk:mode?";
 /** Background shells and timers as rows (ShellRow[]), from a shell extension (the bundled optional

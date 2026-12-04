@@ -573,6 +573,11 @@ Open_File.preview
 Open_File.session
 Open_Session_Cmd.pi_session_id
 Open_Session_Cmd.project_id
+Panel_Action.action
+Panel_Action.confirm
+Panel_Action.panel
+Panel_Action.row
+Panel_Action.tab_id
 Panel_Remove.panel
 Panel_Remove.tab_id
 Panel_Set.panel

@@ -520,10 +520,11 @@ Restore_Session :: struct {
 	pi_held:       u32, // the pi tab's (Home's) session holder terminal (Restore_Tab.held)
 	no_file:       bool, // saved before pi wrote its session file (persist.odin "no_file"): not gone for that
 }
-Bridge_Done :: struct { 	// a bridge answered (or dropped) a Pi_Prompt/Pi_Reload/Pi_Wait_Idle
-	request_id: u64,
-	ok:         bool,
-	error:      string `cmd:"omit"`,
+Bridge_Done :: struct { 	// a bridge answered (or dropped) a Pi_Prompt/Pi_Reload/Pi_Wait_Idle/Panel_Action
+	request_id:   u64,
+	ok:           bool,
+	error:        string `cmd:"omit"`,
+	focus_tab_id: u64 `cmd:"omit"`,
 }
 
 // Internal only: the saved pins and hidden items back into State.
@@ -985,6 +986,7 @@ Command :: union {
 	Action_Item_Answer,
 	// Atlas Inbox Redesign Step 1b: deterministic cross-session problem detectors (atlas_problems.odin)
 	Atlas_Problems,
+	Panel_Action,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -2399,7 +2401,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if at < 0 && len(tab.panels) >= PANELS_MAX do return fail(fmt.tprintf("too many panels (max %d)", PANELS_MAX)), false
 		p := Panel{id = strings.clone(id), title = strings.clone(cut_utf8(one_line(c.title, context.temp_allocator), PANEL_TITLE_MAX))}
 		n := clamp(PANEL_ROWS_MAX - used, 0, len(c.rows))
-		for row in c.rows[:n] do append(&p.rows, Panel_Row{text = strings.clone(cut_utf8(one_line(row.text, context.temp_allocator), PANEL_TEXT_MAX)), tone = row.tone, head = row.head})
+		for row in c.rows[:n] do append(&p.rows, panel_row_sanitize(row))
 		if len(c.rows) > n do append(&p.rows, Panel_Row{text = fmt.aprintf("+%d more", len(c.rows) - n), tone = .Muted})
 		if at >= 0 {
 			panel_free(&tab.panels[at])
@@ -2422,6 +2424,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return action_items_set_apply(c, caller)
 	case Action_Item_Answer:
 		return action_item_answer_apply(c, caller, request_id)
+	case Panel_Action:
+		return panel_action_apply(c, caller, request_id)
 	case Set_Panel_Collapsed:
 		id := one_line(c.panel, context.temp_allocator)
 		if r, bad := check_panel_id(id); bad do return r, false
@@ -2477,8 +2481,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		reload_bridge_done(c) // a reload of the hot-reload bar finished (reload.odin)
 		sent := comments_bridge_done(c.request_id, c.ok) // Send now's pi.prompt (comments.odin)
 		renamed := pi_rename_bridge_done(c.request_id, c.ok) // pi_rename.odin: update title cache & lists now
+		panel_focused := panel_action_bridge_done(c) // panel_action.odin: focus show_file tab opened for this request
 		emit_event(Finished_Event{request_id = c.request_id, result = {ok = c.ok, error = c.error}})
-		return {ok = true}, sent || renamed
+		return {ok = true}, sent || renamed || panel_focused
 	case Open_File, Editor_State, Save_File, Goto_Line, Reload_File, Keep_Buffer, Diff_File, Set_Wrap, List_Dir, Create_File, Create_Dir, Rename_Path, Delete_Path, Reveal_In_Finder, Keep_Tab, Git_Head_Done, Git_Status_Done, File_List_Done, Fs_Copy, Fs_Copy_Done, Restore_Path, Find_Files:
 		return tab_host_apply(cmd, caller, request_id) // editor: the window hosts it (tabhost_route.odin)
 	case Set_Left_Tab, Files_Expand, Files_Collapse_All, Files_Reveal, Set_Files_Filter, Set_Files_Hide_Ignored:
@@ -2780,7 +2785,6 @@ pending_confirmation_remove :: proc(i: int) {
 	ordered_remove(&state.pending_confirmations, i)
 }
 
-@(private = "file")
 check_panel_id :: proc(id: string) -> (r: Result, bad: bool) {
 	if id == "" do return fail("panel is empty"), true
 	if len(id) > PANEL_ID_MAX do return fail(fmt.tprintf("panel id too long (max %d bytes)", PANEL_ID_MAX)), true
@@ -2906,6 +2910,9 @@ same_target :: proc(a, b: Command) -> bool {
 	case Close_Tab:
 		y, ok := b.(Close_Tab)
 		return ok && x.tab_id == y.tab_id
+	case Panel_Action:
+		y, ok := b.(Panel_Action)
+		return ok && x.tab_id == y.tab_id && x.panel == y.panel && x.row == y.row && x.action == y.action
 	case Pi_Reload:
 		y, ok := b.(Pi_Reload)
 		return ok && x.tab_id == y.tab_id

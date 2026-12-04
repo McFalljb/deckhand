@@ -148,7 +148,7 @@ mod_prompt_layout :: proc(w, h: f32) {
 	if clay.UI(clay.ID("mod_prompt_scrim"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(PALETTE_TOP), 0}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 95},
+		floating = {attachTo = .Root, zIndex = 10},
 	}) {
 		if clay.UI(clay.ID("mod_prompt_overlay"))({
 			layout = {

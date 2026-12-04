@@ -2526,7 +2526,12 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `git diff --quiet`) so they do not inflate error streaks (streaming >16 MB transcripts up to
   64 MB, scanning the 64 KiB header plus recent 16 MiB tail while preserving prior tool-call
   history for >64 MB transcripts, and re-normalising the last 60 days in the background whenever
-  the normaliser version bumps). `session_clusters` queries top-level sessions on demand.
+  the normaliser version bumps). `session_clusters` queries top-level sessions on demand, and
+  `atlas_problems` runs read-only cross-session detectors (`recurring_failure`, `polling_loop`,
+  `slow_step`) over `tool_calls` (default scope: active default accounts plus `pi` across projects;
+  collapsing subagents to their root session, using local calendar days and scope-aware bridge
+  deduplication, fencing sanitized normalized titles as untrusted data, and reading single-writer
+  lifecycle state from `<data_dir>/metrics/problem-state.json` for default-scope callers).
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
   via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —

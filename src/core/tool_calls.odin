@@ -323,11 +323,14 @@ tool_calls_canonical_name :: proc(raw_name: string, alloc := context.temp_alloca
 	return strings.clone(low, alloc), is_bridge
 }
 
-@(private = "file")
+// Canonical shell-execution tool names shared by normaliser and slow_step SQL detector.
+@(private = "package")
+TOOL_CALLS_SHELL_TOOLS := [?]string{"bash", "shell", "run_command", "bash_bg"}
+
+@(private = "package")
 tc_is_shell_tool :: proc(canon_name: string) -> bool {
-	switch canon_name {
-	case "bash", "shell", "run_command", "bash_bg":
-		return true
+	for t in TOOL_CALLS_SHELL_TOOLS {
+		if canon_name == t do return true
 	}
 	return false
 }

@@ -13081,6 +13081,38 @@ Action_Item_Answer.c	p.wire	=dump
 Action_Item_Answer.c	p.log	ok Action_Item_Answer{tab_id=5000001221, item_id="https://user:pass@host1222.examp", selected=[-3], text="https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag", rev=5000001226}
 Action_Item_Answer.c	ui.wire	=p.wire
 Action_Item_Answer.c	clone	same
+Atlas_Problems.zero	log	{"type":"atlas_problems"}
+Atlas_Problems.zero	red	=log
+Atlas_Problems.zero	wire	=log
+Atlas_Problems.zero	var	{"atlas_problems":{"days":0,"detector":"","project_id":0,"account":"","all_accounts":false,"include_resolved":false,"limit":0}}
+Atlas_Problems.zero	dump	Atlas_Problems{days=0, detector="", project_id=0, account="", all_accounts=false, include_resolved=false, limit=0}
+Atlas_Problems.zero	p.wire	=dump
+Atlas_Problems.zero	ui.wire	=p.wire
+Atlas_Problems.zero	clone	same
+Atlas_Problems.a	log	{"type":"atlas_problems","days":25,"detector":"s1225 \"q\\\" \n\t ✓","project_id":27,"account":"s1227 \"q\\\" \n\t ✓","all_accounts":true,"include_resolved":true,"limit":31}
+Atlas_Problems.a	red	=log
+Atlas_Problems.a	wire	=log
+Atlas_Problems.a	var	{"atlas_problems":{"days":25,"detector":"s1225 \"q\\\" \n\t ✓","project_id":27,"account":"s1227 \"q\\\" \n\t ✓","all_accounts":true,"include_resolved":true,"limit":31}}
+Atlas_Problems.a	dump	Atlas_Problems{days=25, detector="s1225 \"q\\\" \n\t ✓", project_id=27, account="s1227 \"q\\\" \n\t ✓", all_accounts=true, include_resolved=true, limit=31}
+Atlas_Problems.a	p.wire	=dump
+Atlas_Problems.a	ui.wire	=p.wire
+Atlas_Problems.a	clone	same
+Atlas_Problems.b	log	{"type":"atlas_problems","detector":"shell sh1225: run it","project_id":5000001226,"account":"subagent"}
+Atlas_Problems.b	red	=log
+Atlas_Problems.b	wire	=log
+Atlas_Problems.b	var	{"atlas_problems":{"days":-3,"detector":"shell sh1225: run it","project_id":5000001226,"account":"subagent","all_accounts":false,"include_resolved":false,"limit":-3}}
+Atlas_Problems.b	dump	Atlas_Problems{days=-3, detector="shell sh1225: run it", project_id=5000001226, account="subagent", all_accounts=false, include_resolved=false, limit=-3}
+Atlas_Problems.b	p.wire	ok Atlas_Problems{days=0, detector="shell sh1225: run it", project_id=5000001226, account="subagent", all_accounts=false, include_resolved=false, limit=0}
+Atlas_Problems.b	ui.wire	=p.wire
+Atlas_Problems.b	clone	same
+Atlas_Problems.c	log	{"type":"atlas_problems","detector":"https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag","project_id":5000001226,"account":"https://user:pass@host1227.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1227#frag"}
+Atlas_Problems.c	red	=log
+Atlas_Problems.c	wire	=log
+Atlas_Problems.c	var	{"atlas_problems":{"days":-3,"detector":"https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag","project_id":5000001226,"account":"https://user:pass@host1227.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1227#frag","all_accounts":false,"include_resolved":false,"limit":-3}}
+Atlas_Problems.c	dump	Atlas_Problems{days=-3, detector="https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag", project_id=5000001226, account="https://user:pass@host1227.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1227#frag", all_accounts=false, include_resolved=false, limit=-3}
+Atlas_Problems.c	p.wire	ok Atlas_Problems{days=0, detector="https://user:pass@host1225.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1225#frag", project_id=5000001226, account="https://user:pass@host1227.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1227#frag", all_accounts=false, include_resolved=false, limit=0}
+Atlas_Problems.c	ui.wire	=p.wire
+Atlas_Problems.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -13428,6 +13460,7 @@ set_review_enabled	parse.digest	cbefab9fd59128c9 21
 set_review_budget	parse.digest	33ce162b5a983e17 21
 set_review_model	parse.digest	8a77f1fc9b6032ec 21
 atlas_overview	parse.digest	168bf325e9ca02d4 11
+atlas_problems	parse.digest	95f0ddf2c81ade46 81
 curator_report	parse.digest	40d4a0c1e6b4d699 21
 rule_list	parse.digest	5b8821a1705b08e3 21
 rule_propose	parse.digest	cbe79d70eb9c5570 101

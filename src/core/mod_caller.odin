@@ -143,6 +143,7 @@ MOD_DENIED_COMMANDS := [?]string {
 	"mod_propose",
 	"harness_overlay_list",
 	"atlas_problems",
+	"atlas_problem_occurrences",
 	"session_clusters",
 	"memory_sessions",
 	"memory_read_session",

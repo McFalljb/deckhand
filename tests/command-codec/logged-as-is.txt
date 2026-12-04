@@ -13,6 +13,8 @@ Agy_Install_Done.version
 Agy_Install_Step.step
 App_Call.method
 App_Events.topic
+Atlas_Problem_Occurrences.account
+Atlas_Problem_Occurrences.problem_id
 Atlas_Problems.account
 Atlas_Problems.detector
 Bar_Remove.bar_id

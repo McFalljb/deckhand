@@ -582,7 +582,7 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 
 	r_async := run_command(Memory_Query{sql = "SELECT count(*) AS total FROM sessions"}, ui, request_id = 7701)
 	testing.expect(t, r_async.ok && r_async.pending, "async memory_query (request_id != 0) must return pending = true")
-	memory_query_wait()
+	if !testing.expect(t, memory_query_wait(), "memory_query_wait timed out (7701)") do return
 	memory_sync_tick()
 	testing.expect(t, async_got_ok, "async memory_query must emit private Finished_Event with result data")
 	testing.expect(t, async_all_private, "all memory_query Finished_Events must have private = true")
@@ -616,7 +616,7 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	testing.expect_value(t, r_drain.error, "a memory_query request is already in flight for this caller")
 	sync.atomic_store(&memory_query_test_hold_mu, nil)
 	sync.unlock(&hold_mu)
-	memory_query_wait()
+	if !testing.expect(t, memory_query_wait(), "memory_query_wait timed out (cancel)") do return
 	memory_sync_tick()
 	testing.expect(t, async_got_cancel, "cancelled memory_query must emit private cancelled Finished_Event")
 	testing.expect_value(t, async_cancel_7702_count, 1)
@@ -644,7 +644,7 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 		testing.expectf(t, r_cls.ok, "Close_Tab 102 failed: %s", r_cls.error)
 		sync.atomic_store(&memory_query_test_hold_mu, nil)
 		sync.unlock(&hold_mu)
-		memory_query_wait()
+		if !testing.expect(t, memory_query_wait(), "memory_query_wait timed out (Close_Tab)") do return
 		memory_sync_tick()
 		testing.expect_value(t, mq_tab_cancel_n, 1)
 		testing.expect(t, mq_tab_cancel_priv, "Close_Tab cancel of memory_query must emit private Finished_Event")
@@ -699,7 +699,7 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 		core_detach_window()
 		sync.atomic_store(&memory_query_test_hold_mu, nil)
 		sync.unlock(&hold_mu)
-		memory_query_wait()
+		if !testing.expect(t, memory_query_wait(), "memory_query_wait timed out (detach)") do return
 		memory_sync_tick()
 		testing.expect_value(t, mq_det_n, 1)
 		testing.expect(t, mq_det_priv, "detach cancel of memory_query must emit private Finished_Event")

@@ -240,6 +240,7 @@ tool_calls_error_signature_normalization :: proc(t: ^testing.T) {
 		{"bash", "bash:git status", "Error: Working directory no longer exists: /tmp/wt-1", "Working directory no longer exists", "bash:cwd_missing"},
 		{"edit", "edit", "Could not find the exact text in /tmp/a.odin", "Error: old_string not found in file", "edit:text_not_found"},
 		{"bash", "bash:clang", "clang: error: linker command failed with exit code 1", "Undefined symbols for architecture arm64:\n  \"_foo\"", "bash:compiler_linker_error"},
+		{"session", "session", "rate_limit", "Quota exceeded, resets later", "session:rate_limit"},
 	}
 	// Verify every entry in ERR_SIG_FAMILIES is covered above.
 	for fam in ERR_SIG_FAMILIES {
@@ -1657,6 +1658,7 @@ tool_calls_review_b_signatures_and_privacy :: proc(t: ^testing.T) {
 		{"cwd_missing", "bash", "bash:git status", "fatal: not a git repository (or any of the parent directories): .git"},
 		{"text_not_found", "edit", "edit", "Error: File has not been read yet. Read it first before writing."},
 		{"compiler_linker_error", "bash", "bash:odin check", "src/main.odin(12:4) Error: Undeclared name: foo"},
+		{"rate_limit", "session", "session", "Context length limit exceeded: maximum 200000 tokens"},
 	}
 	for fam in ERR_SIG_FAMILIES {
 		has_nm := false
@@ -1847,4 +1849,118 @@ tool_calls_viewer_prep_and_perl_wrapper :: proc(t: ^testing.T) {
 
 	_, _, _, srch_two_rg := tool_calls_classify_op("bash", make_cmd_inp("rg alpha src/; rg beta src/"), "", "")
 	testing.expect(t, tool_calls_is_benign_search_miss(srch_two_rg, "src/app.odin:12:alpha := 1\nsrc/app.odin:14:alpha_two := 2\nCommand exited with code 1"), "rg a; rg b with hits from first and miss on second IS benign")
+}
+
+// 15. PR 2b review 1 (D2): user aborts/interrupts do NOT set ended_in_error; quota/rate-limit endings unify to session:rate_limit.
+@(test)
+tool_calls_session_abort_and_rate_limit_family :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+
+	// Multiple quota / rate-limit wordings must normalize to ONE family signature; unrelated session errors must differ.
+	for msg in ([]string{
+		"rate_limit",
+		"Rate limit exceeded, please retry later",
+		"API quota exceeded: resets at 18:00 UTC",
+		"You've hit your usage limit",
+		"HTTP 429 Too Many Requests",
+		"status 429 rate_limit_error",
+	}) {
+		got := tool_calls_normalize_error("session", "session", msg)
+		testing.expectf(t, got == "session:rate_limit", "quota/rate-limit wording %q -> got %q want session:rate_limit", msg, got)
+	}
+	for msg in ([]string{
+		"Context length limit exceeded: 200000 tokens",
+		"Authentication failed: invalid API key",
+		"529 overloaded_error: server busy",
+	}) {
+		got := tool_calls_normalize_error("session", "session", msg)
+		testing.expectf(t, got != "session:rate_limit", "unrelated session error %q must NOT match session:rate_limit (got %q)", msg, got)
+	}
+
+	// PR 2b review 2 (item 1): rate_limit family is session-only; non-session tool errors naming rate_limit
+	// files or trailing rate-limit warnings must NEVER become <tool>:rate_limit or steal the error line.
+	rs_err := tool_calls_normalize_error("bash", "bash:cargo build", "error[E0425]: cannot find value `x`\n --> src/rate_limit.rs:12:5")
+	testing.expectf(t, rs_err != "bash:rate_limit" && strings.contains(rs_err, "cannot find value"), "cargo error in src/rate_limit.rs must not become bash:rate_limit (got %q)", rs_err)
+
+	ts_err := tool_calls_normalize_error("bash", "bash:tsc", "src/rate_limit.ts(3,5): error TS2304: Cannot find name 'foo'")
+	testing.expectf(t, ts_err != "bash:rate_limit" && strings.contains(ts_err, "error ts<n>") || (ts_err != "bash:rate_limit" && strings.contains(ts_err, "cannot find name")), "TS error in src/rate_limit.ts must not become bash:rate_limit (got %q)", ts_err)
+
+	warn_err := tool_calls_normalize_error("bash", "bash:pytest", "error: build failed\nwarning: rate limit config deprecated")
+	testing.expect_value(t, warn_err, "bash:error: build failed")
+
+	dir := fmt.tprintf("/tmp/dh-tc-abort-%d", time.time_to_unix_nano(time.now()))
+	os.make_directory_all(dir)
+	defer os.remove_all(dir)
+
+	parse_pi :: proc(t: ^testing.T, dir, name, body: string) -> Session_Stats_Row {
+		p := fmt.tprintf("%s/%s", dir, name)
+		_ = os.write_entire_file(p, transmute([]u8)body)
+		real_p := fs_real(p)
+		sb: posix.stat_t
+		ok := posix.lstat(strings.clone_to_cstring(real_p, context.temp_allocator), &sb) == .OK
+		testing.expect(t, ok, "stat pi fixture")
+		st := stamp_of_stat(&sb)
+		src := Memory_Source{path = real_p, root_real = fs_real(dir), kind = "transcript", harness = "pi", mtime_ns = st.mtime, size = st.size, inode = st.inode}
+		_, _, _, _, row, pok := memory_chunk_pi_transcript(src, context.temp_allocator)
+		testing.expect(t, pok, "parse pi fixture")
+		return row
+	}
+	parse_claude :: proc(t: ^testing.T, dir, name, body: string) -> Session_Stats_Row {
+		p := fmt.tprintf("%s/%s", dir, name)
+		_ = os.write_entire_file(p, transmute([]u8)body)
+		real_p := fs_real(p)
+		sb: posix.stat_t
+		ok := posix.lstat(strings.clone_to_cstring(real_p, context.temp_allocator), &sb) == .OK
+		testing.expect(t, ok, "stat claude fixture")
+		st := stamp_of_stat(&sb)
+		src := Memory_Source{path = real_p, root_real = fs_real(dir), kind = "transcript", harness = "claude", mtime_ns = st.mtime, size = st.size, inode = st.inode}
+		_, _, _, _, row, pok := memory_chunk_claude_transcript(src, context.temp_allocator)
+		testing.expect(t, pok, "parse claude fixture")
+		return row
+	}
+
+	// Pi ending with stopReason:"aborted" and non-empty errorMessage -> NOT ended_in_error!
+	pi_abort := parse_pi(t, dir, "pi_abort.jsonl", strings.concatenate({
+		`{"type":"session","id":"s1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:01Z","message":{"role":"user","content":"run build"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:02Z","message":{"role":"assistant","stopReason":"aborted","errorMessage":"Operation aborted","content":[]}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect(t, !pi_abort.ended_in_error, "pi stopReason=aborted must NOT set ended_in_error")
+	testing.expect_value(t, pi_abort.end_error_sig, "")
+
+	// Pi ending with quota error -> ended_in_error = true, end_error_sig = "session:rate_limit"
+	pi_quota := parse_pi(t, dir, "pi_quota.jsonl", strings.concatenate({
+		`{"type":"session","id":"s2","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:01Z","message":{"role":"user","content":"run build"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:02Z","message":{"role":"assistant","stopReason":"error","errorMessage":"API quota exceeded, resets at 18:00","content":[]}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect(t, pi_quota.ended_in_error, "pi quota error must set ended_in_error")
+	testing.expect_value(t, pi_quota.end_error_sig, "session:rate_limit")
+
+	// Claude ending on user interrupt after an error -> NOT ended_in_error!
+	cl_intr := parse_claude(t, dir, "cl_intr.jsonl", strings.concatenate({
+		`{"type":"user","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p","message":{"role":"user","content":"run tests"}}`, "\n",
+		`{"type":"assistant","timestamp":"2026-10-08T10:00:01Z","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","content":[{"type":"text","text":"Rate limit"}]}}`, "\n",
+		`{"type":"user","timestamp":"2026-10-08T10:00:02Z","message":{"role":"user","content":"[Request interrupted by user]"}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect(t, !cl_intr.ended_in_error, "Claude ending on user interrupt must NOT set ended_in_error")
+	testing.expect_value(t, cl_intr.end_error_sig, "")
+
+	// Claude assistant error message carrying user-interrupt text -> NOT ended_in_error!
+	cl_abort := parse_claude(t, dir, "cl_abort.jsonl", strings.concatenate({
+		`{"type":"user","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p","message":{"role":"user","content":"run tests"}}`, "\n",
+		`{"type":"assistant","timestamp":"2026-10-08T10:00:01Z","isApiErrorMessage":true,"message":{"role":"assistant","content":[{"type":"text","text":"Request interrupted by user"}]}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect(t, !cl_abort.ended_in_error, "Claude aborted assistant turn must NOT set ended_in_error")
+	testing.expect_value(t, cl_abort.end_error_sig, "")
+
+	// Claude ending in rate_limit -> ended_in_error = true, end_error_sig = "session:rate_limit"
+	cl_rl := parse_claude(t, dir, "cl_rl.jsonl", strings.concatenate({
+		`{"type":"user","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p","message":{"role":"user","content":"run tests"}}`, "\n",
+		`{"type":"assistant","timestamp":"2026-10-08T10:00:01Z","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","content":[{"type":"text","text":"Rate limit exceeded"}]}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect(t, cl_rl.ended_in_error, "Claude rate_limit must set ended_in_error")
+	testing.expect_value(t, cl_rl.end_error_sig, "session:rate_limit")
+	_ = heap
 }

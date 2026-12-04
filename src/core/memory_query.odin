@@ -248,14 +248,14 @@ memory_query_progress_cb :: proc "c" (userdata: rawptr) -> c.int {
 
 // ---- worker-safe project label snapshot ----
 
-@(private = "file")
+@(private = "package")
 Memory_Query_Project_Label :: struct {
 	cwd:      string, // heap
 	real_cwd: string, // heap
 	label:    string, // heap (already sanitized)
 }
 
-@(private = "file")
+@(private = "package")
 mq_snapshot_project_labels :: proc(alloc: runtime.Allocator) -> (labels: [dynamic]Memory_Query_Project_Label, sig: u64) {
 	labels = make([dynamic]Memory_Query_Project_Label, 0, len(state.projects), alloc)
 	h: u64 = 14695981039346656037
@@ -287,7 +287,7 @@ mq_snapshot_project_labels :: proc(alloc: runtime.Allocator) -> (labels: [dynami
 	return labels, h
 }
 
-@(private = "file")
+@(private = "package")
 mq_free_project_labels :: proc(labels: ^[dynamic]Memory_Query_Project_Label, alloc: runtime.Allocator) {
 	for p in labels^ {
 		delete(p.cwd, alloc)
@@ -298,7 +298,7 @@ mq_free_project_labels :: proc(labels: ^[dynamic]Memory_Query_Project_Label, all
 	labels^ = {}
 }
 
-@(private = "file")
+@(private = "package")
 mq_project_label_from_snap :: proc(project_path: string, labels: []Memory_Query_Project_Label) -> string {
 	if project_path == "" do return ""
 	for p in labels {
@@ -1785,14 +1785,22 @@ async_job_pool_shutdown :: proc(pool: ^Async_Job_Pool) {
 	delete(completed)
 }
 
-@(private = "package")
-async_job_pool_wait :: proc(pool: ^Async_Job_Pool) {
+@(private = "package", require_results)
+async_job_pool_wait :: proc(pool: ^Async_Job_Pool, timeout := 60 * time.Second) -> bool {
+	deadline := time.tick_add(time.tick_now(), timeout)
+	done := true
 	sync.lock(&pool.mu)
 	for len(pool.active) > 0 {
-		sync.cond_wait(&pool.cond, &pool.mu)
+		left := time.tick_diff(time.tick_now(), deadline)
+		if left <= 0 {
+			done = false
+			break
+		}
+		sync.cond_wait_with_timeout(&pool.cond, &pool.mu, left)
 	}
 	sync.unlock(&pool.mu)
 	async_job_pool_join_finished(pool)
+	return done
 }
 
 // ---- async worker state for memory_query ----
@@ -1919,9 +1927,9 @@ memory_query_shutdown :: proc() {
 }
 
 // Waits until all active memory_query workers finish and joins their threads (used in unit tests).
-@(private = "package")
-memory_query_wait :: proc() {
-	async_job_pool_wait(&memory_query_pool)
+@(private = "package", require_results)
+memory_query_wait :: proc(timeout := 60 * time.Second) -> bool {
+	return async_job_pool_wait(&memory_query_pool, timeout)
 }
 
 // ---- shared caller tool-chunk policy (used by memory_query and memory_describe) ----

@@ -2720,19 +2720,84 @@ memory_sync_wait :: proc() {
 	sync.unlock(&memory_sync.mu)
 }
 
+when ODIN_TEST {
+	@(private = "file")
+	memory_sync_test_pass_mu: sync.Mutex
+	@(private = "file")
+	memory_sync_test_pass_cond: sync.Cond
+	@(private = "file")
+	memory_sync_test_hold_in_pass: bool
+	@(private = "file")
+	memory_sync_test_in_pass: bool
+}
+
 // Waits until any active background sync pass AND post-pass problem-state refresh finish (used by tests).
-@(private = "package")
-memory_sync_wait_refresh :: proc() {
-	sync.lock(&memory_sync.mu)
-	for memory_sync.running || memory_sync.refreshing || memory_sync.worker_alive {
-		sync.cond_wait(&memory_sync.cond, &memory_sync.mu)
+@(private = "package", require_results)
+memory_sync_wait_refresh :: proc(timeout := 60 * time.Second) -> bool {
+	when ODIN_TEST {
+		deadline := time.tick_add(time.tick_now(), timeout)
+		sync.lock(&memory_sync.mu)
+		defer sync.unlock(&memory_sync.mu)
+		for memory_sync.running || memory_sync.refreshing || memory_sync.worker_alive {
+			left := time.tick_diff(time.tick_now(), deadline)
+			if left <= 0 do return false
+			sync.cond_wait_with_timeout(&memory_sync.cond, &memory_sync.mu, left)
+		}
+		return true
+	} else {
+		return true
 	}
-	sync.unlock(&memory_sync.mu)
 }
 
 @(private = "package")
 memory_sync_test_set_shutdown_atomic :: proc(v: bool) {
-	sync.atomic_store(&memory_sync.shutdown_atomic, v)
+	when ODIN_TEST {
+		sync.atomic_store(&memory_sync.shutdown_atomic, v)
+	}
+}
+
+@(private = "package")
+memory_sync_test_set_hold_in_pass :: proc(hold: bool) {
+	when ODIN_TEST {
+		sync.lock(&memory_sync_test_pass_mu)
+		memory_sync_test_hold_in_pass = hold
+		if !hold do sync.cond_broadcast(&memory_sync_test_pass_cond)
+		sync.unlock(&memory_sync_test_pass_mu)
+	}
+}
+
+@(private = "package")
+memory_sync_test_wait_in_pass :: proc(timeout := 60 * time.Second) -> bool {
+	when ODIN_TEST {
+		deadline := time.tick_add(time.tick_now(), timeout)
+		sync.lock(&memory_sync_test_pass_mu)
+		defer sync.unlock(&memory_sync_test_pass_mu)
+		for !memory_sync_test_in_pass {
+			left := time.tick_diff(time.tick_now(), deadline)
+			if left <= 0 do return false
+			sync.cond_wait_with_timeout(&memory_sync_test_pass_cond, &memory_sync_test_pass_mu, left)
+		}
+		return true
+	} else {
+		return false
+	}
+}
+
+@(private = "file")
+memory_sync_test_in_pass_gate :: proc() {
+	when ODIN_TEST {
+		sync.lock(&memory_sync_test_pass_mu)
+		if memory_sync_test_hold_in_pass {
+			memory_sync_test_in_pass = true
+			sync.cond_broadcast(&memory_sync_test_pass_cond)
+			for memory_sync_test_hold_in_pass {
+				sync.cond_wait(&memory_sync_test_pass_cond, &memory_sync_test_pass_mu)
+			}
+			memory_sync_test_in_pass = false
+			sync.cond_broadcast(&memory_sync_test_pass_cond)
+		}
+		sync.unlock(&memory_sync_test_pass_mu)
+	}
 }
 
 // Requests the background sync worker to stop cleanly and waits for it to exit.
@@ -3099,6 +3164,9 @@ memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: i
 
 @(private = "package")
 memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats, err: string) {
+	when ODIN_TEST {
+		memory_sync_test_in_pass_gate()
+	}
 	t0 := time.tick_now()
 	db, oerr := memory_open_db(job.db_path, from_worker = true)
 	if oerr != "" do return stats, oerr

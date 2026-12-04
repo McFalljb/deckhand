@@ -543,9 +543,13 @@ controlled by the local user from the Atlas Page and CLI.
     changes.
   - **Normalization & privacy:** stores no raw arguments, tool outputs, or sample lines in
     `tool_calls`—only canonical tool names (`mcp__<server>__` stripped generically), shell command
-    templates (`op_class`, skipping a closed list of trivial prep commands when a later command
-    exists, unwrapping generic public runners and `.sh` script wrappers, requiring `[a-z]{2,12}` for
-    `.sh` sub-commands, ignoring heredoc bodies and substitution subshells, never promoting option
+    templates (`op_class`, skipping a closed list of trivial prep commands—housekeeping plus
+    read-only viewers/searchers `sed` without `-i`/`-I`/`--in-place`, `grep`/`egrep`/`fgrep`,
+    `rg`, `head`, non-follow `tail`, `wc`, `awk` without `-i`/`--include`, and
+    `git diff`/`log`/`show`—when a later non-prep command exists, unwrapping subshell parens,
+    generic public runners, `timeout` and `perl -e 'alarm N; exec @ARGV' <cmd>` (plus
+    `alarm shift ... N <cmd>`) timeout wrappers, and `.sh` script wrappers, requiring `[a-z]{2,12}`
+    for `.sh` sub-commands, ignoring heredoc bodies and substitution subshells, never promoting option
     values to subcommands), 64-bit `arg_hash`, home-scrubbed / ANSI-stripped / host-scrubbed /
     redacted error signatures (`err_sig`, matching families on the chosen diagnostic line and
     returning `<op>:exit_nonzero` when only a wrapper exit trailer follows), reliable durations

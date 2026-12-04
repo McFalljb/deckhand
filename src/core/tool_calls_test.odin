@@ -1671,3 +1671,180 @@ tool_calls_review_b_signatures_and_privacy :: proc(t: ^testing.T) {
 		testing.expectf(t, has_nm, "ERR_SIG_FAMILIES entry %q must have a must-differ test row", fam.name)
 	}
 }
+
+// 14. Read-only viewer/search prep attribution in chains & pipelines, and perl alarm timeout wrapper.
+@(test)
+tool_calls_viewer_prep_and_perl_wrapper :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+
+	Case :: struct {
+		cmd:      string,
+		want_op:  string,
+		want_pol: bool,
+		want_src: bool,
+	}
+
+	cases := [?]Case{
+		// Leading read-only viewer/search followed by build/test -> build/test wins, NOT benign search.
+		{"sed -n '1,40p' src/app.odin && ./build.sh test", "bash:build.sh test", false, false},
+		{"grep -n needle src/app.odin; ./build.sh test", "bash:build.sh test", false, false},
+		{"grep -q needle src/app.odin && ./build.sh test", "bash:build.sh test", false, false},
+		{"egrep 'foo|bar' src/app.odin && ./build.sh test", "bash:build.sh test", false, false},
+		{"fgrep needle src/app.odin && ./build.sh test", "bash:build.sh test", false, false},
+		{"rg needle src/ | head -20; ./build.sh test", "bash:build.sh test", false, false},
+		{"head -n 20 README.md && ./build.sh test", "bash:build.sh test", false, false},
+		{"tail -n 20 out.log && ./build.sh test", "bash:build.sh test", false, false},
+		{"wc -l src/app.odin && ./build.sh test", "bash:build.sh test", false, false},
+		{"awk '{print $1}' data.txt && ./build.sh test", "bash:build.sh test", false, false},
+		{"git diff --stat && ./build.sh test", "bash:build.sh test", false, false},
+		{"git log -n 5 --oneline && ./build.sh test", "bash:build.sh test", false, false},
+		{"git show HEAD --stat && ./build.sh test", "bash:build.sh test", false, false},
+		// git branch is not on the prep list.
+		{"git branch --show-current && ./build.sh test", "bash:git branch", false, false},
+
+		// Subshell parens (both attached and standalone) classify the inner command.
+		{"(cd /tmp/worktree && ./build.sh test)", "bash:build.sh test", false, false},
+		{"( cd /tmp/worktree && ./build.sh test )", "bash:build.sh test", false, false},
+		{"( cd /tmp/worktree && ./build.sh test; )", "bash:build.sh test", false, false},
+		{"(./build.sh test)", "bash:build.sh test", false, false},
+
+		// Build followed by viewer/search via `;`, `&&`, and `|` -> build wins, NOT benign search.
+		{"./build.sh test; tail -n 20 out.log", "bash:build.sh test", false, false},
+		{"./build.sh test && head -n 20 out.log", "bash:build.sh test", false, false},
+		{"./build.sh test 2>&1 | tail -20", "bash:build.sh test", false, false},
+		{"./build.sh test | grep FAIL", "bash:build.sh test", false, false},
+		{"./build.sh test | rg ERR", "bash:build.sh test", false, false},
+		{"./build.sh test | sed -n '1,20p'", "bash:build.sh test", false, false},
+		{"./build.sh test | wc -l", "bash:build.sh test", false, false},
+		{"./build.sh test | awk '{print $1}'", "bash:build.sh test", false, false},
+
+		// Viewer/search only -> class from first (and search wins over leading cat), search flag preserved.
+		{"grep needle f.txt | head", "bash:grep", false, true},
+		{"rg needle src/ | head -20", "bash:rg", false, true},
+		{"sed -n '1,5p' f.txt", "bash:sed", false, false},
+		{"sed -n '1,5p' f.txt | head -5", "bash:sed", false, false},
+		{"head -n 20 f.txt", "bash:head", false, false},
+		{"tail -n 20 f.txt", "bash:tail", false, false},
+		{"wc -l f.txt", "bash:wc", false, false},
+		{"awk '{print $1}' f.txt", "bash:awk", false, false},
+		{"cat f.txt | grep needle", "bash:grep", false, true},
+		{"sed -n 1,5p f.txt | rg needle", "bash:rg", false, true},
+		{"git diff | grep needle", "bash:grep", false, true},
+		{"sleep 30; tail -5 out.log", "bash:sleep", true, false},
+		{"git diff --stat", "bash:git diff", false, false},
+		{"git diff --quiet HEAD", "bash:git diff", false, true},
+		{"git log -n 5", "bash:git log", false, false},
+		{"git show HEAD", "bash:git show", false, false},
+		{"git branch --show-current", "bash:git branch", false, false},
+
+		// tail -f / -F / --follow is still polling and NOT prep.
+		{"tail -f /tmp/out.log && ./build.sh test", "bash:tail", true, false},
+		{"tail -F /tmp/out.log | grep ERR", "bash:tail", true, false},
+		{"tail --follow=name /tmp/out.log", "bash:tail", true, false},
+
+		// sed -i / -I / --in-place unchanged (writing prep: skipped before build, never benign with rg).
+		{"sed -i '' 's/a/b/' src/a.txt", "bash:sed -i", false, false},
+		{"sed -I '' 's/a/b/' src/a.txt", "bash:sed -i", false, false},
+		{"sed --in-place 's/a/b/' src/a.txt", "bash:sed -i", false, false},
+		{"sed -i '' 's/a/b/' src/a.txt && ./build.sh test", "bash:build.sh test", false, false},
+		{"sed -i '' 's/a/b/' src/a.txt && rg needle src/", "bash:rg", false, false},
+		{"sed -I '' 's/a/b/' src/a.txt && rg needle src/", "bash:rg", false, false},
+
+		// awk -i inplace unchanged (mutating: NOT prep, never benign).
+		{"awk -i inplace '{gsub(/a/,\"b\")}1' src/a.txt", "bash:awk", false, false},
+		{"awk -i inplace '{gsub(/a/,\"b\")}1' src/a.txt && ./build.sh test", "bash:awk", false, false},
+		{"awk -i inplace '{gsub(/a/,\"b\")}1' src/a.txt && rg needle src/", "bash:awk", false, false},
+
+		// Mutating git branch forms stay non-prep and never benign.
+		{"git branch -D old-branch && ./build.sh test", "bash:git branch", false, false},
+		{"git branch new-branch && ./build.sh test", "bash:git branch", false, false},
+		{"git branch -d old-branch && rg needle src/", "bash:git branch", false, false},
+
+		// Benign-miss invariants preserved.
+		{`test -n "$X" && ./deploy.sh`, "bash:test", false, false},
+
+		// Perl alarm timeout wrapper: three quoting variants, with/without cd, script, devbox run.
+		{"perl -e 'alarm shift; exec @ARGV' 600 ./build.sh test", "bash:build.sh test", false, false},
+		{`perl -e "alarm shift; exec @ARGV" 600 ./build.sh test`, "bash:build.sh test", false, false},
+		{`perl -e'alarm(shift); exec(@ARGV)' 120 ./build.sh test`, "bash:build.sh test", false, false},
+		{`perl -e alarm\ shift\;\ exec\ @ARGV 600 ./build.sh test`, "bash:build.sh test", false, false},
+		{"cd /tmp/worktree && perl -e 'alarm shift; exec @ARGV' 600 ./build.sh test", "bash:build.sh test", false, false},
+		{"perl -e 'alarm shift; exec @ARGV' 600 ./scripts/runner.sh check", "bash:runner.sh check", false, false},
+		{"perl -e 'alarm shift; exec @ARGV' 600 devbox run -- ./build.sh test", "bash:build.sh test", false, false},
+		{"perl -e 'alarm shift; exec @ARGV' 600 devbox run check", "bash:devbox run check", false, false},
+		{"perl -e 'alarm 600; exec @ARGV' ./build.sh test", "bash:build.sh test", false, false},
+		{"perl -e 'alarm 600; exec @ARGV' -- ./build.sh test", "bash:build.sh test", false, false},
+		{"perl -e 'alarm(120); exec(@ARGV)' devbox run -- ./build.sh test", "bash:build.sh test", false, false},
+		{"perl -e 'alarm shift; exec @ARGV' 30 tail -f /tmp/out.log", "bash:tail", true, false},
+		{"perl -e 'alarm shift; exec @ARGV' 30 rg needle src/", "bash:rg", false, true},
+
+		// Non-wrapper perl commands stay unchanged.
+		{"perl -e 'print 1'", "bash:perl", false, false},
+		{"perl -pe s/a/b/ f.txt", "bash:perl", false, false},
+		{"perl -e 'alarm shift; exec @ARGV' notanum ./build.sh test", "bash:perl", false, false},
+		{"perl -e 'alarm shift; exec @ARGV' 600", "bash:perl", false, false},
+		{"perl -e 'alarm 600; exec @ARGV'", "bash:perl", false, false},
+		{"perl -e 'alarm 5; print 1' ./x.sh", "bash:perl", false, false},
+		{"perl -e 'alarm 10; print 1' 600 ./build.sh test", "bash:perl", false, false},
+	}
+
+	for tc in cases {
+		op, pol, srch := tool_calls_classify_shell(tc.cmd)
+		testing.expectf(t, op == tc.want_op, "cmd=%q: got op=%q want=%q", tc.cmd, op, tc.want_op)
+		testing.expectf(t, pol == tc.want_pol, "cmd=%q: got polling=%v want=%v", tc.cmd, pol, tc.want_pol)
+		testing.expectf(t, srch == tc.want_src, "cmd=%q: got search=%v want=%v", tc.cmd, srch, tc.want_src)
+	}
+
+	// Verify through tool_calls_classify_op and tool_calls_is_benign_search_miss too.
+	make_cmd_inp :: proc(cmd: string) -> json.Value {
+		obj := make(json.Object, 1, context.temp_allocator)
+		obj["command"] = json.String(cmd)
+		return obj
+	}
+
+	op_v, ah_v, _, srch_v := tool_calls_classify_op("bash", make_cmd_inp("grep -q needle f.txt && ./build.sh test"), "", "")
+	testing.expect_value(t, op_v, "bash:build.sh test")
+	testing.expect(t, ah_v != 0, "viewer-then-build keeps arg_hash")
+	testing.expect(t, !tool_calls_is_benign_search_miss(srch_v, "Command exited with code 1"), "grep -q && ./build.sh test failing is NOT benign")
+
+	op_gh, _, _, srch_gh := tool_calls_classify_op("bash", make_cmd_inp("grep needle f.txt | head"), "", "")
+	testing.expect_value(t, op_gh, "bash:grep")
+	testing.expect(t, tool_calls_is_benign_search_miss(srch_gh, "(no output)\nCommand exited with code 1"), "grep | head exit 1 with no output IS benign")
+
+	op_p, ah_p, _, _ := tool_calls_classify_op("bash", make_cmd_inp("cd /tmp/wt && perl -e 'alarm shift; exec @ARGV' 600 ./build.sh test"), "", "")
+	testing.expect_value(t, op_p, "bash:build.sh test")
+	testing.expect(t, ah_p != 0, "perl wrapper keeps arg_hash")
+
+	_, _, _, srch_dep := tool_calls_classify_op("bash", make_cmd_inp(`test -n "$X" && ./deploy.sh`), "", "")
+	testing.expect(t, !tool_calls_is_benign_search_miss(srch_dep, "Command exited with code 1"), "test && ./deploy.sh failing is NOT benign")
+
+	_, _, _, srch_sedi := tool_calls_classify_op("bash", make_cmd_inp("sed -i '' 's/a/b/' src/a.txt && rg needle src/"), "", "")
+	testing.expect(t, !tool_calls_is_benign_search_miss(srch_sedi, "Command exited with code 1"), "sed -i && rg failing is NOT benign")
+
+	// Viewer/search diagnostic lines with exit 1 must NOT be treated as benign misses (Rule 3).
+	Diag_Case :: struct {
+		cmd: string,
+		out: string,
+	}
+	diag_cases := [?]Diag_Case{
+		{"sed -n '/x/{p;q}' f.txt && rg y src/", "sed: 1: \"/x/{p;q}\": extra characters at the end of q command\nCommand exited with code 1"},
+		{"sed -n '/x/{p;q' f.txt && rg y src/", "sed: 1: \"/x/{p;q\": unexpected EOF (pending }'s)\nCommand exited with code 1"},
+		{"sed -n '0~2p' f.txt | grep y", "sed: 1: \"0~2p\": invalid command code ~\nCommand exited with code 1"},
+		{"head -n -5 f.txt; rg y src/", "head: illegal line count -- -5\nCommand exited with code 1"},
+		{"tail -n -x f.txt; rg y src/", "tail: illegal offset -- -x: Invalid argument\nCommand exited with code 1"},
+		{"awk '{print' f.txt | grep y", "awk: unexpected end of input at source line 1\nCommand exited with code 1"},
+		{"git diff badref | grep y", "fatal: ambiguous argument 'badref'\nCommand exited with code 1"},
+		{"git diff | grep y", "git: 'bad' is not a git command.\nCommand exited with code 1"},
+	}
+	for dc in diag_cases {
+		_, _, _, is_srch := tool_calls_classify_op("bash", make_cmd_inp(dc.cmd), "", "")
+		testing.expectf(t, !tool_calls_is_benign_search_miss(is_srch, dc.out), "diagnostic output must NOT be benign for cmd=%q out=%q", dc.cmd, dc.out)
+	}
+
+	// Pure read-only viewer+search exit 1 with no error diagnostic stays benign, including prior rg hits.
+	_, _, _, srch_sed_rg := tool_calls_classify_op("bash", make_cmd_inp("sed -n 1,5p f.txt | rg needle"), "", "")
+	testing.expect(t, tool_calls_is_benign_search_miss(srch_sed_rg, "(no output)\nCommand exited with code 1"), "sed | rg exit 1 with no output IS benign")
+
+	_, _, _, srch_two_rg := tool_calls_classify_op("bash", make_cmd_inp("rg alpha src/; rg beta src/"), "", "")
+	testing.expect(t, tool_calls_is_benign_search_miss(srch_two_rg, "src/app.odin:12:alpha := 1\nsrc/app.odin:14:alpha_two := 2\nCommand exited with code 1"), "rg a; rg b with hits from first and miss on second IS benign")
+}

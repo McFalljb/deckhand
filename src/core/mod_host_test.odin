@@ -923,6 +923,133 @@ deck.action({
 	testing.expect(t, saw_seen, "mod_subscribe MUST buffer replayed events arriving before id=='sub' reply")
 }
 
+// Regression test: an event arriving in the same read() chunk right after a synchronous command
+// reply (e.g. mod_register_action reply + mod.action event in one write) sits in userspace m.buf
+// and MUST be dispatched without waiting for another socket wake-up in poll().
+@(test)
+mod_host_drains_buffered_event_after_reply_without_wakeup :: proc(t: ^testing.T) {
+	bin := "build/deckhand-mod-host"
+	if !os.is_file(bin) do return
+
+	sock_dir := mod_test_tmp_dir("bufdrain")
+	defer os.remove_all(sock_dir)
+	fake_sock := fmt.tprintf("%s/fake.sock", sock_dir)
+	lfd, lok := sock_listen(fake_sock)
+	testing.expect(t, lok, "sock_listen failed")
+	defer {
+		posix.close(lfd)
+		_ = os.remove(fake_sock)
+	}
+
+	ka_pipe: [2]posix.FD
+	testing.expect(t, posix.pipe(&ka_pipe) == .OK)
+	defer { posix.close(ka_pipe[0]); posix.close(ka_pipe[1]) }
+	posix.fcntl(ka_pipe[1], .SETFD, posix.FD_CLOEXEC)
+	posix.fcntl(ka_pipe[0], .SETFD, 0)
+
+	lua_src := `deck.action({ id = "go", title = "Go", handler = function(ev) deck.call("mod.buf_mod.seen", { ok = true }) end })`
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"socket_path":`)
+	json_quote(&b, fake_sock)
+	fmt.sbprintf(&b, `,"keepalive_fd":%d,"mods":[{{"id":"buf_mod","source":`, int(ka_pipe[0]))
+	json_quote(&b, lua_src)
+	strings.write_string(&b, `,"token":"t","caps":["display","read_state"]}]}`)
+	cfg_fd, cok := mod_create_mem_file_fd(strings.to_string(b))
+	testing.expect(t, cok)
+	defer posix.close(cfg_fd)
+	posix.fcntl(cfg_fd, .SETFD, 0)
+
+	cbin := strings.clone_to_cstring(bin, context.temp_allocator)
+	cfg_arg := strings.clone_to_cstring(fmt.tprintf("%d", int(cfg_fd)), context.temp_allocator)
+	ka_arg := strings.clone_to_cstring(fmt.tprintf("%d", int(ka_pipe[0])), context.temp_allocator)
+	argv := [6]cstring{cbin, "--config-fd", cfg_arg, "--keepalive-fd", ka_arg, nil}
+
+	pid := posix.fork()
+	if pid == 0 {
+		posix.close(ka_pipe[1])
+		for fd := posix.FD(3); fd < posix.FD(1024); fd += 1 {
+			if fd == cfg_fd || fd == ka_pipe[0] do continue
+			posix.close(fd)
+		}
+		posix.execv(cbin, raw_data(argv[:]))
+		posix._exit(127)
+	}
+	testing.expect(t, pid > 0)
+	defer {
+		posix.kill(pid, .SIGKILL)
+		st: i32
+		_ = posix.waitpid(pid, &st, {})
+	}
+
+	cfd := posix.FD(-1)
+	acc_deadline := time.tick_add(time.tick_now(), 3 * time.Second)
+	for time.tick_diff(time.tick_now(), acc_deadline) > 0 {
+		if sock_wait_readable(lfd, 20) {
+			cfd = posix.accept(lfd, nil, nil)
+			if cfd >= 0 do break
+		}
+	}
+	testing.expect(t, cfd >= 0, "mod host did not connect to fake socket")
+	if cfd < 0 do return
+	defer posix.close(cfd)
+
+	read_line :: proc(fd: posix.FD, buf: ^[dynamic]u8, timeout_s := 3) -> string {
+		dl := time.tick_add(time.tick_now(), time.Duration(timeout_s) * time.Second)
+		for time.tick_diff(time.tick_now(), dl) > 0 {
+			if idx := strings.index_byte(string(buf[:]), '\n'); idx >= 0 {
+				line := strings.clone(string(buf[:idx]), context.temp_allocator)
+				remove_range(buf, 0, idx + 1)
+				return line
+			}
+			if sock_wait_readable(fd, 20) {
+				tmp: [2048]u8
+				n := sock_read(fd, tmp[:])
+				if n <= 0 do break
+				append(buf, ..tmp[:n])
+			}
+		}
+		return ""
+	}
+	rbuf := make([dynamic]u8, 0, 512, context.temp_allocator)
+
+	// 1. hello -> ok
+	hello_l := read_line(cfd, &rbuf)
+	testing.expect(t, strings.contains(hello_l, `"type":"hello"`))
+	sock_write_all(cfd, transmute([]u8)string(`{"id":"h","v":1,"type":"result","result":{"ok":true}}` + "\n"))
+
+	// 2. subscribe -> ok (no replayed events)
+	sub_l := read_line(cfd, &rbuf)
+	testing.expect(t, strings.contains(sub_l, `"type":"subscribe"`))
+	sock_write_all(cfd, transmute([]u8)string(`{"id":"sub","v":1,"type":"result","result":{"ok":true,"data":{"seq":5}}}` + "\n"))
+
+	// 3. mod registers its action; answer the reply AND deliver a following mod.action event in a
+	// SINGLE write, then stay silent so poll() receives no further wake-up.
+	reg_l := read_line(cfd, &rbuf)
+	testing.expect(t, strings.contains(reg_l, `"mod_register_action"`), reg_l)
+	reg_id := json_path(reg_l, "id")
+	combined := fmt.tprintf(
+		`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}` + "\n" +
+		`{{"type":"event","seq":6,"event":"mod.action","mod_id":"buf_mod","action_id":"go"}}` + "\n",
+		reg_id,
+	)
+	sock_write_all(cfd, transmute([]u8)combined)
+
+	// 4. The buffered mod.action MUST be dispatched immediately without another socket write.
+	saw_seen := false
+	for _ in 0 ..< 4 {
+		cmd_l := read_line(cfd, &rbuf, timeout_s = 2)
+		if cmd_l == "" do break
+		id_str := json_path(cmd_l, "id")
+		reply := fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}` + "\n", id_str)
+		sock_write_all(cfd, transmute([]u8)reply)
+		if strings.contains(cmd_l, `"mod.buf_mod.seen"`) {
+			saw_seen = true
+			break
+		}
+	}
+	testing.expect(t, saw_seen, "mod host left buffered mod.action line unprocessed after reply")
+}
+
 @(test)
 mod_held_with_pending_update_enable_vs_approve_and_utf8 :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

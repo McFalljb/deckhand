@@ -553,6 +553,16 @@ scope_model_matches :: proc(pattern, actual: string) -> bool {
 
 // ---- scope matching (fail-closed plain AND filter) ----
 
+// Whether a single `scope_projects` entry matches `actual_proj_canon` (already canonicalized
+// via `scope_canonical_repo_root`). Shared by `scope_matches` and scoped inventory/list
+// projection so project matching and path redaction can never drift.
+@(private = "package")
+scope_project_entry_matches :: proc(scope_entry, actual_proj_canon: string) -> bool {
+	if actual_proj_canon == "" do return false
+	canon_p := scope_canonical_repo_root(scope_entry, context.temp_allocator)
+	return canon_p != "" && (actual_proj_canon == canon_p || (canon_p != "/" && strings.has_prefix(actual_proj_canon, fmt.tprintf("%s/", canon_p))))
+}
+
 scope_matches :: proc(scope: Artifact_Scope, project_root, harness, model: string) -> bool {
 	// Fail closed: an invalid/unparseable scope NEVER falls back to global.
 	if scope.invalid do return false
@@ -562,8 +572,7 @@ scope_matches :: proc(scope: Artifact_Scope, project_root, harness, model: strin
 		if actual_proj == "" do return false
 		matched := false
 		for p in scope.projects {
-			canon_p := scope_canonical_repo_root(p, context.temp_allocator)
-			if canon_p != "" && (actual_proj == canon_p || (canon_p != "/" && strings.has_prefix(actual_proj, fmt.tprintf("%s/", canon_p)))) {
+			if scope_project_entry_matches(p, actual_proj) {
 				matched = true
 				break
 			}

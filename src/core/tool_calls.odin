@@ -4,12 +4,11 @@ package core
 //
 // Extracts compact, privacy-safe tool-call records across pi (top-level + nested subagents)
 // and Claude Code (Codex and Copilot extraction follow in a separate PR) into memory-index.db's
-// `tool_calls`, `tool_strings`, and `tool_sig_samples` tables:
-//   - Zero raw arguments or raw tool output stored in `tool_calls` (only canonical `tool_name`,
-//     command template `op_class`, 64-bit `arg_hash`, normalized `err_sig`, reliable duration,
-//     consecutive retry position `retry_pos`, and prose-anchored `turn_idx`).
-//   - At most one short redacted error sample line (<= 200B, home-scrubbed) per `(project_root,
-//     account_id, harness, tool_name, err_sig)` in `tool_sig_samples`.
+// `tool_calls` and `tool_strings` tables:
+//   - Zero raw arguments or raw tool output stored (only canonical `tool_name`, command template
+//     `op_class`, 64-bit `arg_hash`, normalized `err_sig`, reliable duration, consecutive retry
+//     position `retry_pos`, and prose-anchored `turn_idx`). Evidence is located by `source_id`
+//     and `turn_idx`; excerpts are read from transcripts on disk later.
 //   - Benign exit-1 search/check misses (`rg`/`grep`/`egrep`/`fgrep`/`pgrep`/`git grep`/
 //     `git diff --quiet`/`git diff --exit-code`/`diff`/`cmp`/`which`/`command -v`/`test`/`[`
 //     exiting with numeric code 1 and no real error) are marked `is_benign_err = 1, is_error = 0`
@@ -18,6 +17,22 @@ package core
 //     diagnostic line (skipping wrapper exit trailers), matches canonical families on that line,
 //     and falls back to token-stripping (`<uuid>`, `<path>`, `<host>`, `<task>`, `<hex>`, `<n>`).
 //   - Note on `retry_pos`: resets on any non-failing call in between (including a read/inspect step).
+//
+// Stopping rule for op_class / err_sig. These fields only RANK candidates; the investigating
+// model reads the transcripts. Change the normaliser only when:
+//  1. a stored field carries private data (home path, account name, host name, or a
+//     free-form or secret-shaped argument value); or
+//  2. on a real-data sample, the change moves which groups are in a detector's top 10,
+//     because one problem was SPLIT across groups or ATTRIBUTED to the wrong command; or
+//  3. it stops real failures being hidden (an actionable error marked benign).
+// A MERGE that keeps one real problem in one group (python3, a test-runner summary line,
+// a wrapper target) is not a defect. A new command shape, wrapper, wording or family is
+// not added because an example exists. It is added when a 1b detector's top 10 on real
+// data shows the need, with a TOOL_CALLS_SCHEMA_VER bump (the last 60 days are
+// re-normalised in the background; transcripts stay on disk).
+//
+// The shell tokenizer below stays separate from memory_shell_tokenize/memory_shell_extract_segments
+// so normaliser changes can never perturb secret-detection parsing.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -31,25 +46,39 @@ import "core:strings"
 TOOL_CALLS_SCHEMA_VER :: 1
 TOOL_CALLS_RETENTION_DAYS :: 60
 TOOL_CALLS_MAX_PER_PARSE :: 5_000
-TOOL_CALLS_MAX_PER_SESSION :: 50_000
 TOOL_CALLS_MAX_ROWS :: 1_000_000
 TOOL_CALL_MAX_RELIABLE_DURATION_MS :: i64(7_200_000) // 2 hours
 TOOL_CALL_BRIDGE_ID_MIN_LEN :: 12
 TOOL_OP_CLASS_MAX_BYTES :: 96
 TOOL_ERR_SIG_MAX_BYTES :: 160
-TOOL_SAMPLE_MAX_BYTES :: 200
 TOOL_USER_WAIT_MIN_MS :: i64(30_000)
 TOOL_USER_WAIT_MAX_MS :: i64(7_200_000)
 TOOL_COMPACTION_STUB_MAX_TOKENS :: i64(5_000_000)
 TOOL_SECRET_REDACTED_OP :: "<secret_redacted>"
 
-// Overridable in unit tests so retention & per-session cap pruning can be tested deterministically.
+// Read-time bridge deduplication predicate for 1b call-level detectors (expects `tool_calls tc`
+// joined to `sources s ON s.source_id = tc.source_id`). Uses the partial index on
+// `tool_calls(call_id_hash) WHERE is_bridge_id = 1` via the literal `is_bridge_id = 1`.
+TOOL_CALLS_DEDUP_PREDICATE_SQL :: `NOT (s.harness = 'claude' AND tc.is_bridge_id = 1 AND EXISTS (
+	SELECT 1 FROM tool_calls p JOIN sources ps ON ps.source_id = p.source_id
+	WHERE p.is_bridge_id = 1 AND p.call_id_hash = tc.call_id_hash AND ps.harness = 'pi'))`
+
+// Read-time bridge mirror predicate for 1b session-level detectors (expects `sources s`).
+// True when a Claude source has bridge rows and at least half have a matching pi twin.
+TOOL_CALLS_MIRROR_SESSION_PREDICATE_SQL :: `(s.harness = 'claude' AND EXISTS (
+	SELECT 1 FROM tool_calls tc
+	WHERE tc.source_id = s.source_id AND tc.is_bridge_id = 1
+	GROUP BY tc.source_id
+	HAVING SUM(CASE WHEN EXISTS (
+		SELECT 1 FROM tool_calls p JOIN sources ps ON ps.source_id = p.source_id
+		WHERE p.is_bridge_id = 1 AND p.call_id_hash = tc.call_id_hash AND ps.harness = 'pi'
+	) THEN 1 ELSE 0 END) * 2 >= COUNT(*)))`
+
+// Overridable in unit tests so retention & global cap pruning can be tested deterministically.
 @(private = "package")
 tool_calls_retention_days := TOOL_CALLS_RETENTION_DAYS
 @(private = "package")
 tool_calls_max_per_parse := TOOL_CALLS_MAX_PER_PARSE
-@(private = "package")
-tool_calls_max_per_session := TOOL_CALLS_MAX_PER_SESSION
 @(private = "package")
 tool_calls_max_rows := TOOL_CALLS_MAX_ROWS
 
@@ -67,7 +96,6 @@ Tool_Call_Row :: struct {
 	is_error:        bool,   // actionable error (false for benign search misses)
 	is_benign_err:   bool,   // true for benign exit-1 search/check misses
 	err_sig:         string, // normalized error signature ("" when !is_error)
-	sample_line:     string, // redacted <= 200B error line ("" when !is_error or secret-suppressed)
 	duration_ms:     i64,    // -1 when unavailable
 	dur_reliable:    bool,   // true iff non-background && (explicit durationMs or batch==1) && 0..2h
 	retry_pos:       int,    // 1..N consecutive failing calls with same (tool_name, op_class, arg_hash)
@@ -78,19 +106,18 @@ Tool_Call_Row :: struct {
 
 @(private = "file")
 Pending_Call_Meta :: struct {
-	call_ts_ms:      i64,
-	turn_batch_n:    int,
-	turn_idx:        int,
-	model:           string,
-	tool_name:       string,
-	op_class:        string,
-	arg_hash:        i64,
-	is_polling:      bool,
-	is_search_cmd:   bool,
-	is_bg_launch:    bool,
-	secret_redacted: bool,
-	call_id_hash:    i64,
-	is_bridge_id:    bool,
+	call_ts_ms:    i64,
+	turn_batch_n:  int,
+	turn_idx:      int,
+	model:         string,
+	tool_name:     string,
+	op_class:      string,
+	arg_hash:      i64,
+	is_polling:    bool,
+	is_search_cmd: bool,
+	is_bg_launch:  bool,
+	call_id_hash:  i64,
+	is_bridge_id:  bool,
 }
 
 @(private = "package")
@@ -314,10 +341,33 @@ tc_is_simple_verb :: proc(tok: string) -> bool {
 	return has_alpha
 }
 
+// Strict `[a-z]{2,12}` check for local `.sh` script sub-commands so argument values (hostnames,
+// branch slugs, tokens, case names with digits/hyphens/underscores) never become op_class values.
+@(private = "file")
+tc_is_script_subcmd :: proc(tok: string) -> bool {
+	if len(tok) < 2 || len(tok) > 12 do return false
+	for i in 0 ..< len(tok) {
+		if tok[i] < 'a' || tok[i] > 'z' do return false
+	}
+	return true
+}
+
 @(private = "file")
 tc_seg_is_setup :: proc(base: string) -> bool {
 	switch base {
 	case "cd", "pushd", "popd", "export", "unset", "set", "umask", "source", ".", "true":
+		return true
+	}
+	return false
+}
+
+// Closed list of trivial prep/housekeeping commands skipped when a later command exists in the
+// same shell call (falls back to the first such body if nothing else exists).
+@(private = "file")
+tc_body_is_prep :: proc(body: string) -> bool {
+	switch body {
+	case "echo", "printf", "mkdir", "rm", "cp", "mv", "touch", "chmod", "ln", "cat", "date", "uptime", "ls", "pwd",
+	     "sed -i", "git status", "git add", "git rev-parse", "git checkout", "git switch":
 		return true
 	}
 	return false
@@ -663,14 +713,14 @@ tc_is_known_runner :: proc(raw_exe: string) -> bool {
 	if raw_exe == "" || strings.has_prefix(raw_exe, "-") do return false
 	sl := strings.last_index_byte(raw_exe, '/')
 	base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
-	if strings.has_suffix(base, ".sh") || strings.has_prefix(raw_exe, "./") || strings.has_prefix(raw_exe, "../") {
+	if strings.has_suffix(base, ".sh") {
 		return true
 	}
 	switch base {
 	case "devbox", "uv", "npm", "pnpm", "yarn", "npx", "bun", "deno", "node",
 	     "bash", "sh", "zsh", "ssh", "env", "timeout", "nice", "time", "xargs", "sudo", "doas",
 	     "python", "python3", "pytest", "cargo", "go", "odin", "make", "just", "mix", "swift", "zig",
-	     "docker", "kubectl", "oc", "git", "gh", "brew", "pi":
+	     "docker", "kubectl", "oc", "git", "gh", "brew":
 		return true
 	}
 	return false
@@ -935,9 +985,10 @@ tc_classify_tokens :: proc(
 		}
 	case:
 		if strings.has_suffix(base, ".sh") {
-			// Subcommand ONLY when args[0] is not an option (`./x.sh --token abc123` -> `bash:x.sh`).
-			if len(args) > 0 && !strings.has_prefix(args[0], "-") && tc_is_simple_verb(args[0]) {
-				chosen_sub = strings.to_lower(args[0], context.temp_allocator)
+			// Subcommand ONLY when args[0] strictly matches `[a-z]{2,12}` so argument values
+			// (flags, hostnames, tokens, case names) never leak into op_class.
+			if len(args) > 0 && tc_is_script_subcmd(args[0]) {
+				chosen_sub = args[0]
 			}
 		}
 	}
@@ -1050,8 +1101,10 @@ tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, i
 	is_polling = tc_detect_polling_toks(seg_toks[:])
 
 	chosen_body := ""
-	fallback_body := "" // e.g. `sleep` if no real command follows it
-	last_is_search := false
+	chosen_search := false
+	prep_body := ""
+	prep_search := false
+	sleep_body := ""
 
 	for toks in seg_toks {
 		if len(toks) == 0 do continue
@@ -1076,22 +1129,41 @@ tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, i
 		body, ipoll, isrch := tc_classify_tokens(texts, depth)
 		if ipoll do is_polling = true
 		if isrch do seg_search = true
-		last_is_search = seg_search
 
 		if tc_seg_is_setup(base) do continue
 		if base == "sleep" {
-			if fallback_body == "" do fallback_body = "sleep"
+			if sleep_body == "" do sleep_body = "sleep"
 			continue
 		}
-		if chosen_body == "" && body != "" {
+		if body == "" do continue
+		if tc_body_is_prep(body) {
+			if prep_body == "" {
+				prep_body = body
+				prep_search = seg_search
+			}
+			continue
+		}
+		if chosen_body == "" {
 			chosen_body = body
+			chosen_search = seg_search
 		}
 	}
 
-	if chosen_body == "" do chosen_body = fallback_body
-	if chosen_body == "" do return "bash", is_polling, last_is_search
+	if chosen_body == "" {
+		if is_polling && sleep_body != "" {
+			chosen_body = sleep_body
+			chosen_search = false
+		} else if prep_body != "" {
+			chosen_body = prep_body
+			chosen_search = prep_search
+		} else if sleep_body != "" {
+			chosen_body = sleep_body
+			chosen_search = false
+		}
+	}
+	if chosen_body == "" do return "bash", is_polling, false
 	raw_op := fmt.tprintf("bash:%s", chosen_body)
-	return cut_utf8(raw_op, TOOL_OP_CLASS_MAX_BYTES), is_polling, last_is_search
+	return cut_utf8(raw_op, TOOL_OP_CLASS_MAX_BYTES), is_polling, chosen_search
 }
 
 // Extracts normalized shell operation class (`bash:<exe>[ <subcmd>]`), independent polling flag,
@@ -1103,32 +1175,27 @@ tool_calls_classify_shell :: proc(cmd: string, alloc := context.temp_allocator) 
 }
 
 // Derives canonical `op_class` for any tool call (shell or non-shell).
-// True credential-file accesses collapse to `<secret_redacted>` (`arg_hash = 0`, no sample).
-// General secret-denylist hits (`export`, `env`, `eval`, `os.environ`) keep their real `op_class`,
-// `is_polling`, `is_search_cmd`, and redacted `arg_hash`, suppressing ONLY `sample_line`.
+// Credential-file accesses collapse to `<secret_redacted>` (`arg_hash = 0`).
 @(private = "package")
 tool_calls_classify_op :: proc(
 	canon_name: string,
 	inp: json.Value,
 	home, real_home: string,
 	alloc := context.temp_allocator,
-) -> (op_class: string, arg_hash: i64, is_polling: bool, is_search_cmd: bool, secret_redacted: bool) {
+) -> (op_class: string, arg_hash: i64, is_polling: bool, is_search_cmd: bool) {
 	if tc_is_shell_tool(canon_name) {
 		cmd_str := memory_tool_extract_shell_cmd(inp)
 		if cmd_str != "" && memory_shell_cmd_has_secret_path(cmd_str, home, real_home) {
-			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
+			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false
 		}
 		op, poll, srch := tool_calls_classify_shell(cmd_str, alloc)
 		ah := tool_calls_hash_normalized_args(canon_name, cmd_str, inp)
-		// Check secret denylist on heredoc-stripped command; suppress sample_line only!
-		stripped := cmd_str != "" ? tc_strip_heredocs(cmd_str) : ""
-		suppress_sample := stripped != "" && memory_shell_cmd_is_secret_denied(stripped)
-		return op, ah, poll, srch, suppress_sample
+		return op, ah, poll, srch
 	}
 
 	// Any non-shell tool touching a secret path is suppressed.
 	if memory_tool_json_has_secret_path(inp, home, real_home) {
-		return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
+		return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false
 	}
 
 	// Non-shell tools with an `action` field (e.g. subagent, manage_task) include the verb.
@@ -1139,7 +1206,7 @@ tool_calls_classify_op :: proc(
 		}
 	}
 	ah := tool_calls_hash_normalized_args(canon_name, "", inp)
-	return strings.clone(cut_utf8(op_raw, TOOL_OP_CLASS_MAX_BYTES), alloc), ah, false, false, false
+	return strings.clone(cut_utf8(op_raw, TOOL_OP_CLASS_MAX_BYTES), alloc), ah, false, false
 }
 
 // Produces a 64-bit hash of normalized arguments for consecutive retry-loop detection.
@@ -1399,17 +1466,18 @@ tc_is_wrapper_exit_line :: proc(low: string) -> bool {
 @(private = "package")
 tool_calls_pick_error_line :: proc(red_out: string) -> string {
 	if red_out == "" do return ""
-	saw_traceback := false
+	in_traceback := false
+	traceback_exc := ""
 	saw_wrapper_exit := false
 	first_non_empty := ""
 	first_non_wrapper := ""
-	last_non_wrapper := ""
 	best_strong_diag := ""
 	best_weak_diag := ""
 
 	it := red_out
 	for raw in strings.split_lines_iterator(&it) {
-		t := tc_strip_ansi_and_xml(raw)
+		no_ansi := tc_strip_ansi(raw)
+		t := tc_strip_ansi_and_xml(no_ansi)
 		if t == "" do continue
 		if first_non_empty == "" do first_non_empty = t
 		low := strings.to_lower(t, context.temp_allocator)
@@ -1418,9 +1486,16 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 			continue
 		}
 		if first_non_wrapper == "" do first_non_wrapper = t
-		last_non_wrapper = t
 		if strings.contains(low, "traceback (most recent call last)") {
-			saw_traceback = true
+			in_traceback = true
+			continue
+		}
+		if in_traceback {
+			indented := len(no_ansi) > 0 && (no_ansi[0] == ' ' || no_ansi[0] == '\t')
+			if !indented && !strings.has_prefix(low, "file ") {
+				traceback_exc = t
+				in_traceback = false
+			}
 			continue
 		}
 		// High-priority diagnostic lines (prefer the LAST one seen so incidental earlier lines lose).
@@ -1429,6 +1504,7 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 			"read-only session", "blocked:", "no such tool available",
 			"working directory", "could not find the exact text", "could not find edits[",
 			"string to replace not found", "old_string not found", "file does not exist",
+			"enoent", "no such file or directory", "permission denied",
 			"modulenotfounderror:", "importerror:", "syntaxerror:",
 			"invalid command code", "timed out", "no running task",
 			"fatal:", "error:", "clang: error:", "undefined symbols",
@@ -1442,7 +1518,6 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 		}
 		if !matched_strong {
 			for kw in ([]string{
-				"enoent", "no such file or directory", "permission denied",
 				"exception", "failed", "cannot ", "unable to", "not found", "invalid ",
 			}) {
 				if strings.contains(low, kw) {
@@ -1453,12 +1528,10 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 		}
 	}
 
-	if saw_traceback && last_non_wrapper != "" {
-		return last_non_wrapper
-	}
+	if traceback_exc != "" do return traceback_exc
 	if best_strong_diag != "" do return best_strong_diag
 	if best_weak_diag != "" do return best_weak_diag
-	if saw_wrapper_exit && last_non_wrapper != "" do return last_non_wrapper
+	if saw_wrapper_exit do return ""
 	if first_non_wrapper != "" do return first_non_wrapper
 	return first_non_empty
 }
@@ -1576,6 +1649,58 @@ tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string
 			}
 		}
 
+		// Bare hostnames after `connection to`, `hostname`, or `host` -> `<host>` (privacy).
+		if at_boundary && (c == 'c' || c == 'C' || c == 'h' || c == 'H') {
+			matched_kw := ""
+			is_plain_host := false
+			if i + 13 <= len(clean) && strings.to_lower(clean[i:i + 13], context.temp_allocator) == "connection to" {
+				matched_kw = "connection to"
+			} else if i + 8 <= len(clean) && strings.to_lower(clean[i:i + 8], context.temp_allocator) == "hostname" {
+				matched_kw = "hostname"
+			} else if i + 4 <= len(clean) && strings.to_lower(clean[i:i + 4], context.temp_allocator) == "host" {
+				matched_kw = "host"
+				is_plain_host = true
+			}
+			if matched_kw != "" {
+				p := i + len(matched_kw)
+				has_colon := false
+				if p < len(clean) && clean[p] == ':' {
+					has_colon = true
+					p += 1
+				}
+				if p < len(clean) && (clean[p] == ' ' || clean[p] == '\t') {
+					for p < len(clean) && (clean[p] == ' ' || clean[p] == '\t') do p += 1
+					q: u8 = 0
+					if p < len(clean) && (clean[p] == '\'' || clean[p] == '"' || clean[p] == '`') {
+						q = clean[p]
+						p += 1
+					}
+					tok_start := p
+					for p < len(clean) && (tc_is_user_host_char(clean[p]) || clean[p] == '@') do p += 1
+					tok := clean[tok_start:p]
+					if q != 0 && p < len(clean) && clean[p] == q do p += 1
+					is_stop := false
+					if is_plain_host && tok != "" {
+						switch strings.to_lower(tok, context.temp_allocator) {
+						case "key", "is", "was", "are", "not", "unreachable", "down", "name",
+						     "closed", "refused", "failed", "timed", "does", "cannot", "unknown",
+						     "error", "denied", "already", "has", "may", "must", "should",
+						     "to", "for", "in", "on", "of", "with", "from", "by", "at", "or", "and", "the", "a", "an":
+							is_stop = true
+						}
+					}
+					if len(tok) > 0 && !is_stop {
+						write_tok(&b, matched_kw, &in_ws)
+						if has_colon do strings.write_byte(&b, ':')
+						strings.write_byte(&b, ' ')
+						write_tok(&b, "<host>", &in_ws)
+						i = p
+						continue
+					}
+				}
+			}
+		}
+
 		// Standalone home username token (e.g. `ls -la` owner or `git log` author) -> `<user>`
 		if at_boundary && home_user_low != "" && i + len(home_user_low) <= len(clean) {
 			end_u := i + len(home_user_low)
@@ -1671,9 +1796,18 @@ tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string
 	}
 
 	norm := strings.trim(strings.to_string(b), " \t.:;-")
+	has_alnum := false
+	for ci in 0 ..< len(norm) {
+		ch := norm[ci]
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+			has_alnum = true
+			break
+		}
+	}
 
-	// Bare exit-code / wrapper closing / `(no output)` messages keep `op_class` so distinct failing targets never merge!
-	is_bare_exit := norm == "" ||
+	// Bare exit-code / wrapper closing / punctuation-only / `(no output)` messages keep `op_class`
+	// so distinct failing targets never merge!
+	is_bare_exit := norm == "" || !has_alnum ||
 		norm == "(no output)" ||
 		norm == "command exited with code <n>" ||
 		norm == "command exited with status <n>" ||
@@ -1734,41 +1868,35 @@ tc_match_family :: proc(low_text, tool_name: string) -> (sig: string, ok: bool) 
 	return "", false
 }
 
-// Normalizes tool error output into a stable `err_sig` and short redacted, home-scrubbed `sample_line`.
+// Normalizes tool error output into a stable `err_sig`.
 // Strips ANSI escapes and scrubs home paths BEFORE redaction; matches families on the chosen error
 // line first (full text only as fallback when the chosen line is generic/wrapper).
 @(private = "package")
 tool_calls_normalize_error :: proc(
 	tool_name, op_class, raw_out: string,
-	secret_redacted: bool,
 	alloc := context.temp_allocator,
 	home := "",
 	real_home := "",
-) -> (err_sig: string, sample_line: string) {
+) -> string {
 	bounded := memory_tool_bound_output(raw_out)
 	no_ansi := bounded != "" ? tc_strip_ansi(bounded) : ""
 	scrubbed := no_ansi != "" ? tc_scrub_home(no_ansi, home, real_home) : ""
 	red_out := scrubbed != "" ? memory_redact(scrubbed, context.temp_allocator) : ""
 	diag := tool_calls_pick_error_line(red_out)
 
-	if !secret_redacted && diag != "" {
-		sample_line = strings.clone(cut_utf8(memory_sanitize_title(diag, context.temp_allocator), TOOL_SAMPLE_MAX_BYTES), alloc)
-	}
-
 	low_diag := strings.to_lower(diag, context.temp_allocator)
 	if fam_sig, matched := tc_match_family(low_diag, tool_name); matched {
-		return strings.clone(fam_sig, alloc), sample_line
+		return strings.clone(fam_sig, alloc)
 	}
 	// Only fall back to scanning full output for families when the chosen line itself is generic/empty.
 	if diag == "" || tc_is_wrapper_exit_line(low_diag) {
 		low_full := red_out != "" ? strings.to_lower(cut_utf8(red_out, 2048), context.temp_allocator) : ""
 		if fam_sig, matched := tc_match_family(low_full, tool_name); matched {
-			return strings.clone(fam_sig, alloc), sample_line
+			return strings.clone(fam_sig, alloc)
 		}
 	}
 
-	err_sig = tool_calls_normalize_err_fallback(tool_name, op_class, diag, alloc, home, real_home)
-	return err_sig, sample_line
+	return tool_calls_normalize_err_fallback(tool_name, op_class, diag, alloc, home, real_home)
 }
 
 // ---- tracker recording helpers called by transcript parsers ----
@@ -1787,7 +1915,7 @@ tool_tracker_record_call :: proc(
 	canon_name, is_bridge_prefix := tool_calls_canonical_name(raw_tool_name, tr.alloc)
 	if is_bridge_prefix do tr.has_bridge_tools = true
 
-	op_class, arg_hash, is_polling, is_search_cmd, secret_redacted := tool_calls_classify_op(
+	op_class, arg_hash, is_polling, is_search_cmd := tool_calls_classify_op(
 		canon_name, inp, tr.home, tr.real_home, tr.alloc,
 	)
 
@@ -1804,19 +1932,18 @@ tool_tracker_record_call :: proc(
 		clear(&tr.pending)
 	}
 	tr.pending[strings.clone(call_id, tr.alloc)] = Pending_Call_Meta{
-		call_ts_ms      = call_ts_ms,
-		turn_batch_n    = max(turn_batch_n, 1),
-		turn_idx        = turn_idx,
-		model           = model != "" ? strings.clone(model, tr.alloc) : "",
-		tool_name       = canon_name,
-		op_class        = op_class,
-		arg_hash        = arg_hash,
-		is_polling      = is_polling,
-		is_search_cmd   = is_search_cmd,
-		is_bg_launch    = is_bg,
-		secret_redacted = secret_redacted,
-		call_id_hash    = tool_calls_hash64(call_id),
-		is_bridge_id    = len(call_id) >= TOOL_CALL_BRIDGE_ID_MIN_LEN,
+		call_ts_ms    = call_ts_ms,
+		turn_batch_n  = max(turn_batch_n, 1),
+		turn_idx      = turn_idx,
+		model         = model != "" ? strings.clone(model, tr.alloc) : "",
+		tool_name     = canon_name,
+		op_class      = op_class,
+		arg_hash      = arg_hash,
+		is_polling    = is_polling,
+		is_search_cmd = is_search_cmd,
+		is_bg_launch  = is_bg,
+		call_id_hash  = tool_calls_hash64(call_id),
+		is_bridge_id  = len(call_id) >= TOOL_CALL_BRIDGE_ID_MIN_LEN,
 	}
 }
 
@@ -1867,9 +1994,8 @@ tool_tracker_record_result :: proc(
 	}
 
 	err_sig := ""
-	sample_line := ""
 	if is_actionable_err {
-		err_sig, sample_line = tool_calls_normalize_error(meta.tool_name, meta.op_class, out_text, meta.secret_redacted, tr.alloc, tr.home, tr.real_home)
+		err_sig = tool_calls_normalize_error(meta.tool_name, meta.op_class, out_text, tr.alloc, tr.home, tr.real_home)
 	}
 
 	// Consecutive identical-arg failing run (`retry_pos`). Resets on any non-error call in between.
@@ -1929,7 +2055,6 @@ tool_tracker_record_result :: proc(
 		is_error        = is_actionable_err,
 		is_benign_err   = is_benign_miss,
 		err_sig         = err_sig,
-		sample_line     = sample_line,
 		duration_ms     = dur_ms,
 		dur_reliable    = dur_rel,
 		retry_pos       = retry_pos,
@@ -1990,8 +2115,7 @@ tool_tracker_record_asst_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, has_to
 	}
 	if stop_error {
 		tr.ended_in_error = true
-		sig, _ := tool_calls_normalize_error("session", "session", err_msg != "" ? err_msg : "session ended in error", false, tr.alloc, tr.home, tr.real_home)
-		tr.end_error_sig = sig
+		tr.end_error_sig = tool_calls_normalize_error("session", "session", err_msg != "" ? err_msg : "session ended in error", tr.alloc, tr.home, tr.real_home)
 	} else {
 		tr.ended_in_error = false
 		tr.end_error_sig = ""

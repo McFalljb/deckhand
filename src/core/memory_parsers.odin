@@ -2617,22 +2617,19 @@ memory_chunk_pi_transcript :: proc(
 		turn_idx:                int,
 		skipped_oversized_lines: int,
 		is_subagent:             bool,
-		cur_msg_id:              string,
-		cur_msg_call_ids:        [dynamic]string,
 		acc:                     Session_Stats_Acc,
 		tools:                   Tool_Call_Tracker,
 	}
 
 	ctx := Ctx{
-		alloc            = alloc,
-		home             = home,
-		real_home        = real_home,
-		file_date        = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		turns            = make([dynamic]Memory_Turn, alloc),
-		tool_turns       = make([dynamic]Memory_Tool_Turn, alloc),
-		pending_tools    = make(map[string]Pending_Tool_Call, 16, alloc),
-		is_subagent      = src.is_subagent,
-		cur_msg_call_ids = make([dynamic]string, 0, 8, alloc),
+		alloc         = alloc,
+		home          = home,
+		real_home     = real_home,
+		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns         = make([dynamic]Memory_Turn, alloc),
+		tool_turns    = make([dynamic]Memory_Tool_Turn, alloc),
+		pending_tools = make(map[string]Pending_Tool_Call, 16, alloc),
+		is_subagent   = src.is_subagent,
 	}
 	stats_acc_init(&ctx.acc, alloc)
 	tool_tracker_init(&ctx.tools, home, real_home, alloc)

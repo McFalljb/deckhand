@@ -49,7 +49,6 @@ Tc_Test_Env :: struct {
 	old_ret_days:     int,
 	old_max_fts:      i64,
 	old_max_stream:   i64,
-	old_max_per_sess: int,
 	old_max_rows:     int,
 	old_data_env:     string,
 	old_claude_env:   string,
@@ -79,7 +78,6 @@ tc_env_setup :: proc(tag: string) -> Tc_Test_Env {
 	e.old_ret_days = tool_calls_retention_days
 	e.old_max_fts = memory_max_transcript_bytes
 	e.old_max_stream = memory_max_stats_stream_bytes
-	e.old_max_per_sess = tool_calls_max_per_session
 	e.old_max_rows = tool_calls_max_rows
 
 	memory_sync_cooldown = 0
@@ -111,7 +109,6 @@ tc_env_teardown :: proc(e: ^Tc_Test_Env) {
 	tool_calls_retention_days = e.old_ret_days
 	memory_max_transcript_bytes = e.old_max_fts
 	memory_max_stats_stream_bytes = e.old_max_stream
-	tool_calls_max_per_session = e.old_max_per_sess
 	tool_calls_max_rows = e.old_max_rows
 	memory_sync_reset()
 	for &osess in state.open_sessions do delete(osess.tabs)
@@ -256,39 +253,39 @@ tool_calls_error_signature_normalization :: proc(t: ^testing.T) {
 		testing.expectf(t, covered, "ERR_SIG_FAMILIES entry %q must have a test case", fam.name)
 	}
 	for fc in fam_cases {
-		sa, _ := tool_calls_normalize_error(fc.tool, fc.op, fc.a, false)
-		sb, _ := tool_calls_normalize_error(fc.tool, fc.op, fc.b, false)
+		sa := tool_calls_normalize_error(fc.tool, fc.op, fc.a)
+		sb := tool_calls_normalize_error(fc.tool, fc.op, fc.b)
 		testing.expectf(t, sa == fc.want_sig, "a=%q -> got %q want %q", fc.a, sa, fc.want_sig)
 		testing.expectf(t, sb == fc.want_sig, "b=%q -> got %q want %q", fc.b, sb, fc.want_sig)
 	}
 
 	// General fallback: merges same bug with different IDs/paths/UUIDs, keeps distinct bugs separate.
-	s_mon1, _ := tool_calls_normalize_error("monitor", "monitor", "No running task sh1", false)
-	s_mon2, _ := tool_calls_normalize_error("monitor", "monitor", "No running task sh42", false)
+	s_mon1 := tool_calls_normalize_error("monitor", "monitor", "No running task sh1")
+	s_mon2 := tool_calls_normalize_error("monitor", "monitor", "No running task sh42")
 	testing.expect_value(t, s_mon1, s_mon2)
 	testing.expect_value(t, s_mon1, "monitor:no running task <task>")
 
-	s_wf1, _ := tool_calls_normalize_error("subagent", "subagent:resume", "Workflow '11111111-2222-3333-4444-555555555555' has no live foreground child", false)
-	s_wf2, _ := tool_calls_normalize_error("subagent", "subagent:resume", "Workflow 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' has no live foreground child", false)
-	s_res, _ := tool_calls_normalize_error("subagent", "subagent:resume", "action='resume' reuses the persisted child model and does not accept a model override", false)
+	s_wf1 := tool_calls_normalize_error("subagent", "subagent:resume", "Workflow '11111111-2222-3333-4444-555555555555' has no live foreground child")
+	s_wf2 := tool_calls_normalize_error("subagent", "subagent:resume", "Workflow 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' has no live foreground child")
+	s_res := tool_calls_normalize_error("subagent", "subagent:resume", "action='resume' reuses the persisted child model and does not accept a model override")
 	testing.expect_value(t, s_wf1, s_wf2)
 	testing.expect(t, s_wf1 != s_res, "distinct subagent errors must NOT merge")
 
-	s_nst1, _ := tool_calls_normalize_error("bash", "bash", "<tool_use_error>Error: No such tool available: bash</tool_use_error>", false)
-	s_nst2, _ := tool_calls_normalize_error("foo", "foo", "<tool_use_error>Error: No such tool available: foo</tool_use_error>", false)
+	s_nst1 := tool_calls_normalize_error("bash", "bash", "<tool_use_error>Error: No such tool available: bash</tool_use_error>")
+	s_nst2 := tool_calls_normalize_error("foo", "foo", "<tool_use_error>Error: No such tool available: foo</tool_use_error>")
 	testing.expect_value(t, s_nst1, "tool_use_error:no_such_tool:bash")
 	testing.expect(t, s_nst1 != s_nst2, "distinct missing tools must NOT merge")
 
 	// Bare exit codes stay distinct by op_class!
-	s_b1, _ := tool_calls_normalize_error("bash", "bash:build.sh test", "Command exited with code 1", false)
-	s_b2, _ := tool_calls_normalize_error("bash", "bash:cargo test", "Command exited with code 2", false)
+	s_b1 := tool_calls_normalize_error("bash", "bash:build.sh test", "Command exited with code 1")
+	s_b2 := tool_calls_normalize_error("bash", "bash:cargo test", "Command exited with code 2")
 	testing.expect_value(t, s_b1, "bash:build.sh test:exit_nonzero")
 	testing.expect_value(t, s_b2, "bash:cargo test:exit_nonzero")
 	testing.expect(t, s_b1 != s_b2, "bare exit codes from different commands must NOT merge")
 
 	// Python runtime exceptions stay distinct by exception class!
-	s_py1, _ := tool_calls_normalize_error("bash", "bash:python3", "Traceback (most recent call last):\n  File \"a.py\", line 10\nValueError: invalid literal", false)
-	s_py2, _ := tool_calls_normalize_error("bash", "bash:python3", "Traceback (most recent call last):\n  File \"b.py\", line 2\nSyntaxError: invalid syntax", false)
+	s_py1 := tool_calls_normalize_error("bash", "bash:python3", "Traceback (most recent call last):\n  File \"a.py\", line 10\nValueError: invalid literal")
+	s_py2 := tool_calls_normalize_error("bash", "bash:python3", "Traceback (most recent call last):\n  File \"b.py\", line 2\nSyntaxError: invalid syntax")
 	testing.expect(t, s_py1 != s_py2, "ValueError and SyntaxError must NOT merge")
 }
 
@@ -420,7 +417,6 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1 AND tc.dur_reliable = 1", real_sub), i64(3))
 		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1 AND tc.dur_reliable = 0", real_sub), i64(2))
 		testing.expect_value(t, tc_q_int(db, "SELECT duration_ms FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1 AND tc.retry_pos = 1", real_sub), i64(420))
-		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_sig_samples WHERE err_sig = 'bash:sed_invalid_command'"), i64(1))
 	}
 
 	// Legacy isolation: memory_search, memory_sessions, session_clusters, curator North Star are completely unchanged by subagent runs!
@@ -442,9 +438,11 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	testing.expectf(t, r_read.ok && strings.contains(r_read.data, "secret_sub_canary_7711"), "memory_read_session on subagent: ok=%v err=%s data=%s", r_read.ok, r_read.error, r_read.data)
 }
 
-// 4. Bridge shadow deduplication & all 4 required edge cases (Supervisor #8).
+// 4. Read-time bridge deduplication predicates (call-level & session-level):
+//    twins counted once in either arrival order; Claude alone counted; pi deletion restores Claude
+//    count; Claude mirrors stay searchable; session-level mirror threshold >= 50%.
 @(test)
-tool_calls_claude_bridge_shadow_dedup_edges :: proc(t: ^testing.T) {
+tool_calls_read_time_bridge_dedup_predicates :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := tc_env_setup("bridge-dedup")
 	defer tc_env_teardown(&env)
@@ -453,8 +451,9 @@ tool_calls_claude_bridge_shadow_dedup_edges :: proc(t: ^testing.T) {
 	t0 := now_s - 300
 	ui := Caller{kind = .UI}
 
-	make_claude_jsonl :: proc(cwd, prompt, tool_name, id1, id2: string, t0: i64) -> string {
-		return fmt.tprintf(
+	make_claude_jsonl :: proc(cwd, prompt, tool_name, id1, id2: string, t0: i64, id3 := "") -> string {
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b,
 			`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":%q}}}}`+"\n"+
 			`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","model":"claude-sonnet-4-5","content":[{{"type":"tool_use","id":%q,"name":%q,"input":{{"command":"git status"}}}}]}}}}`+"\n"+
 			`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":%q,"is_error":false,"content":"clean"}}]}}`+`}}`+"\n"+
@@ -466,81 +465,110 @@ tool_calls_claude_bridge_shadow_dedup_edges :: proc(t: ^testing.T) {
 			cwd, tc_iso_at(t0 + 3), id2, tool_name,
 			cwd, tc_iso_at(t0 + 4), id2,
 		)
+		if id3 != "" {
+			fmt.sbprintf(&b,
+				`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","model":"claude-sonnet-4-5","content":[{{"type":"tool_use","id":%q,"name":%q,"input":{{"command":"ls"}}}}]}}}}`+"\n"+
+				`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":%q,"is_error":false,"content":"ok"}}]}}`+`}}`+"\n",
+				cwd, tc_iso_at(t0 + 5), id3, tool_name,
+				cwd, tc_iso_at(t0 + 6), id3,
+			)
+		}
+		return strings.to_string(b)
 	}
 	make_pi_jsonl :: proc(cwd, prompt, id1, id2: string, t0: i64) -> string {
-		return fmt.tprintf(
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b,
 			`{{"type":"session","version":3,"id":"p1","timestamp":%q,"cwd":%q}}`+"\n"+
 			`{{"type":"model_change","provider":"claude-bridge","modelId":"claude-sonnet-4-5"}}`+"\n"+
 			`{{"type":"message","timestamp":%q,"message":{{"role":"user","timestamp":%d,"content":%q}}}}`+"\n"+
 			`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":%q,"name":"bash","arguments":{{"command":"git status"}}}}]}}}}`+"\n"+
-			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","timestamp":%d,"toolCallId":%q,"toolName":"bash","isError":false,"content":"clean"}}}}`+"\n"+
-			`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":%q,"name":"bash","arguments":{{"command":"./build.sh test"}}}}]}}}}`+"\n"+
-			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","timestamp":%d,"toolCallId":%q,"toolName":"bash","isError":true,"content":"Command exited with code 1"}}}}`+"\n",
+			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","timestamp":%d,"toolCallId":%q,"toolName":"bash","isError":false,"content":"clean"}}}}`+"\n",
 			tc_iso_at(t0), cwd,
 			tc_iso_at(t0), t0 * 1000, prompt,
 			tc_iso_at(t0 + 1), (t0 + 1) * 1000, id1,
 			tc_iso_at(t0 + 2), (t0 + 2) * 1000, id1,
-			tc_iso_at(t0 + 3), (t0 + 3) * 1000, id2,
-			tc_iso_at(t0 + 4), (t0 + 4) * 1000, id2,
 		)
+		if id2 != "" {
+			fmt.sbprintf(&b,
+				`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":%q,"name":"bash","arguments":{{"command":"./build.sh test"}}}}]}}}}`+"\n"+
+				`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","timestamp":%d,"toolCallId":%q,"toolName":"bash","isError":true,"content":"Command exited with code 1"}}}}`+"\n",
+				tc_iso_at(t0 + 3), (t0 + 3) * 1000, id2,
+				tc_iso_at(t0 + 4), (t0 + 4) * 1000, id2,
+			)
+		}
+		return strings.to_string(b)
 	}
 
-	// Edge A: Real Claude Code session (no matching IDs) -> untouched
+	dedup_count_sql := fmt.tprintf("SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE %s", TOOL_CALLS_DEDUP_PREDICATE_SQL)
+	mirror_check_sql := fmt.tprintf("SELECT CASE WHEN %s THEN 1 ELSE 0 END FROM sources s WHERE s.path = ?1", TOOL_CALLS_MIRROR_SESSION_PREDICATE_SQL)
+
+	// Edge A: Real Claude Code session (no matching pi IDs) -> counted
 	cl_real := fmt.tprintf("%s/projects/alpha/real-claude.jsonl", env.claude_a)
 	testing.expect(t, tc_write_file(cl_real, make_claude_jsonl(env.proj, "real_claude_tok_01", "Bash", "toolu_real_claude_0001", "toolu_real_claude_0002", t0)))
 
-	// Edge B: Real Claude Code session using mcp__custom-tools__ prefix with NO matching pi IDs -> NOT dropped!
-	cl_mcp_prefix := fmt.tprintf("%s/projects/alpha/mcp-prefix-real.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(cl_mcp_prefix, make_claude_jsonl(env.proj, "mcp_prefix_real_tok_02", "mcp__custom-tools__bash", "toolu_mcp_unique_0001", "toolu_mcp_unique_0002", t0 + 10)))
+	// Edge B: Claude session with mcp__custom-tools__ prefix alone (no pi twin) -> counted
+	cl_mcp := fmt.tprintf("%s/projects/alpha/mcp-prefix-real.jsonl", env.claude_a)
+	testing.expect(t, tc_write_file(cl_mcp, make_claude_jsonl(env.proj, "mcp_prefix_real_tok_02", "mcp__custom-tools__bash", "toolu_mcp_unique_0001", "toolu_mcp_unique_0002", t0 + 10)))
 
-	// Edge C: Shadow indexed BEFORE its pi session arrives (reverse-order self-healing test!)
-	cl_rev_shadow := fmt.tprintf("%s/projects/alpha/reverse-shadow.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(cl_rev_shadow, make_claude_jsonl(env.proj, "rev_shadow_tok_03", "mcp__custom-tools__bash", "toolu_rev_shared_0001", "toolu_rev_shared_0002", t0 + 20)))
+	// Edge C: Claude bridge log arrives BEFORE pi (Claude-first arrival order)
+	cl_rev := fmt.tprintf("%s/projects/alpha/reverse-mirror.jsonl", env.claude_a)
+	testing.expect(t, tc_write_file(cl_rev, make_claude_jsonl(env.proj, "rev_mirror_tok_03", "mcp__custom-tools__bash", "toolu_rev_shared_0001", "toolu_rev_shared_0002", t0 + 20)))
 
-	// Edge D: Shadow alongside its pi session (pi-first normal path)
+	// Edge D: pi + Claude mirror arrive together (pi-first arrival order)
 	pi_fwd := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-01-00_fwd.jsonl", env.pi_agent)
-	cl_fwd_shadow := fmt.tprintf("%s/projects/alpha/fwd-shadow.jsonl", env.claude_a)
+	cl_fwd := fmt.tprintf("%s/projects/alpha/fwd-mirror.jsonl", env.claude_a)
 	testing.expect(t, tc_write_file(pi_fwd, make_pi_jsonl(env.proj, "fwd_shared_tok_04", "toolu_fwd_shared_0001", "toolu_fwd_shared_0002", t0 + 30)))
-	testing.expect(t, tc_write_file(cl_fwd_shadow, make_claude_jsonl(env.proj, "fwd_shared_tok_04", "mcp__custom-tools__bash", "toolu_fwd_shared_0001", "toolu_fwd_shared_0002", t0 + 30)))
+	testing.expect(t, tc_write_file(cl_fwd, make_claude_jsonl(env.proj, "fwd_shared_tok_04", "mcp__custom-tools__bash", "toolu_fwd_shared_0001", "toolu_fwd_shared_0002", t0 + 30)))
 
-	// Sync 1: pi_fwd + cl_fwd_shadow deduplicate immediately; cl_rev_shadow is kept once (pi not on disk yet = orphaned bridge case too!).
+	// Edge E: Partial overlap (1 of 3 Claude calls matches a pi call -> <50% -> NOT a mirror session, but the 1 twin is deduped)
+	pi_part := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-02-00_part.jsonl", env.pi_agent)
+	cl_part := fmt.tprintf("%s/projects/alpha/partial-claude.jsonl", env.claude_a)
+	testing.expect(t, tc_write_file(pi_part, make_pi_jsonl(env.proj, "part_tok_05", "toolu_part_shared_001", "", t0 + 40)))
+	testing.expect(t, tc_write_file(cl_part, make_claude_jsonl(env.proj, "part_tok_05", "mcp__custom-tools__bash", "toolu_part_shared_001", "toolu_part_only_00002", t0 + 40, "toolu_part_only_00003")))
+
 	r1 := run_command(Memory_Rebuild{full = true}, ui)
 	testing.expectf(t, r1.ok, "sync 1: %s", r1.error)
 
 	db, oerr := memory_query_db_get(memory_db_path(), create_if_missing = false)
 	testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr)
 	if db != nil {
-		testing.expect_value(t, tc_q_int(db, "SELECT is_shadow FROM sources WHERE path = ?1", fs_real(cl_real)), i64(0))
-		testing.expect_value(t, tc_q_int(db, "SELECT is_shadow FROM sources WHERE path = ?1", fs_real(cl_mcp_prefix)), i64(0))
-		testing.expect_value(t, tc_q_int(db, "SELECT is_shadow FROM sources WHERE path = ?1", fs_real(cl_rev_shadow)), i64(0)) // orphaned: kept once!
-		testing.expect_value(t, tc_q_int(db, "SELECT is_shadow FROM sources WHERE path = ?1", fs_real(cl_fwd_shadow)), i64(1)) // shadowed by pi_fwd!
-		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1", fs_real(cl_fwd_shadow)), i64(0))
-		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM chunks WHERE source_path = ?1", fs_real(cl_fwd_shadow)), i64(0))
-		// 4 active sources (cl_real, cl_mcp_prefix, cl_rev_shadow, pi_fwd) × 2 calls = 8 tool calls total
-		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(8))
+		// Stored rows: cl_real(2) + cl_mcp(2) + cl_rev(2) + pi_fwd(2) + cl_fwd(2) + pi_part(1) + cl_part(3) = 14
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(14))
+		// Deduplicated rows: 14 - cl_fwd(2) - cl_part_twin(1) = 11 unique calls
+		testing.expect_value(t, tc_q_int(db, dedup_count_sql), i64(11))
+		// Session-level mirror predicate
+		testing.expect_value(t, tc_q_int(db, mirror_check_sql, fs_real(cl_real)), i64(0))
+		testing.expect_value(t, tc_q_int(db, mirror_check_sql, fs_real(cl_mcp)), i64(0))
+		testing.expect_value(t, tc_q_int(db, mirror_check_sql, fs_real(cl_rev)), i64(0)) // pi_rev not on disk yet
+		testing.expect_value(t, tc_q_int(db, mirror_check_sql, fs_real(cl_fwd)), i64(1)) // 2/2 >= 50%
+		testing.expect_value(t, tc_q_int(db, mirror_check_sql, fs_real(cl_part)), i64(0)) // 1/3 < 50%
 	}
 
-	// memory_search for fwd_shared_tok_04 returns ONLY pi hits, never the Claude shadow duplicate!
+	// Claude mirrors stay searchable in memory_search (same as main)!
 	r_s := run_command(Memory_Search{query = "fwd_shared_tok_04"}, ui)
-	testing.expect(t, r_s.ok && strings.contains(r_s.data, `"harness":"pi"`) && !strings.contains(r_s.data, `"harness":"claude"`), r_s.data)
+	testing.expect(t, r_s.ok && strings.contains(r_s.data, `"harness":"pi"`) && strings.contains(r_s.data, `"harness":"claude"`), r_s.data)
 
-	// Now pi_rev arrives on disk AFTER cl_rev_shadow was already indexed -> must self-heal!
-	pi_rev := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-02-00_rev.jsonl", env.pi_agent)
-	testing.expect(t, tc_write_file(pi_rev, make_pi_jsonl(env.proj, "rev_shadow_tok_03", "toolu_rev_shared_0001", "toolu_rev_shared_0002", t0 + 20)))
+	// Arrival order 2: pi_rev arrives AFTER cl_rev -> twins still counted once and cl_rev becomes a mirror!
+	pi_rev := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-03-00_rev.jsonl", env.pi_agent)
+	testing.expect(t, tc_write_file(pi_rev, make_pi_jsonl(env.proj, "rev_mirror_tok_03", "toolu_rev_shared_0001", "toolu_rev_shared_0002", t0 + 20)))
+	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 
-	r2 := run_command(Memory_Rebuild{full = false}, ui)
-	testing.expectf(t, r2.ok, "sync 2 (self-heal): %s", r2.error)
-
-	db, oerr = memory_query_db_get(memory_db_path(), create_if_missing = false)
+	db, _ = memory_query_db_get(memory_db_path(), create_if_missing = false)
 	if db != nil {
-		testing.expect_value(t, tc_q_int(db, "SELECT is_shadow FROM sources WHERE path = ?1", fs_real(cl_rev_shadow)), i64(1))
-		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1", fs_real(cl_rev_shadow)), i64(0))
-		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM session_stats WHERE source_path = ?1", fs_real(cl_rev_shadow)), i64(0))
-		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM chunks WHERE source_path = ?1", fs_real(cl_rev_shadow)), i64(0))
-		// Real Claude + MCP-prefix real Claude are STILL untouched!
-		testing.expect_value(t, tc_q_int(db, "SELECT is_shadow FROM sources WHERE path = ?1", fs_real(cl_real)), i64(0))
-		testing.expect_value(t, tc_q_int(db, "SELECT is_shadow FROM sources WHERE path = ?1", fs_real(cl_mcp_prefix)), i64(0))
-		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(8)) // still 8 unique calls, zero duplicates!
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(16))
+		testing.expect_value(t, tc_q_int(db, dedup_count_sql), i64(11)) // STILL 11 unique calls!
+		testing.expect_value(t, tc_q_int(db, mirror_check_sql, fs_real(cl_rev)), i64(1))
+	}
+
+	// Delete pi_fwd -> Claude copy cl_fwd now counts in dedup query and is no longer a mirror!
+	_ = os.remove(pi_fwd)
+	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
+	db, _ = memory_query_db_get(memory_db_path(), create_if_missing = false)
+	if db != nil {
+		testing.expect_value(t, tc_q_int(db, dedup_count_sql), i64(11)) // cl_fwd's 2 calls take over seamlessly!
+		testing.expect_value(t, tc_q_int(db, mirror_check_sql, fs_real(cl_fwd)), i64(0))
+		cl_fwd_dedup := fmt.tprintf("SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1 AND %s", TOOL_CALLS_DEDUP_PREDICATE_SQL)
+		testing.expect_value(t, tc_q_int(db, cl_fwd_dedup, fs_real(cl_fwd)), i64(2))
 	}
 }
 
@@ -625,16 +653,6 @@ tool_calls_long_lived_growing_session_preserves_history :: proc(t: ^testing.T) {
 	testing.expect_value(t, rid4, rid1)
 	testing.expect_value(t, tc_q_int(db, fmt.tprintf("SELECT COUNT(*) FROM tool_calls WHERE source_id = %d", rid4)), i64(31))
 	testing.expect_value(t, tc_q_int(db, fmt.tprintf("SELECT COUNT(DISTINCT call_id_hash) FROM tool_calls WHERE source_id = %d", rid4)), i64(31))
-
-	// Verify accumulated per-session cap drops oldest excess calls cleanly.
-	tool_calls_max_per_session = 20
-	append_calls(&b, 32, 35, t0)
-	testing.expect(t, tc_write_file(pi_path, strings.to_string(b)))
-	tc_set_mtime(pi_path, now_s)
-	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
-	db, _ = memory_query_db_get(memory_db_path(), create_if_missing = false)
-	testing.expect_value(t, tc_q_int(db, fmt.tprintf("SELECT COUNT(*) FROM tool_calls WHERE source_id = %d", rid1)), i64(20))
-	testing.expect_value(t, tc_q_int(db, fmt.tprintf("SELECT MIN(ts_ms) FROM tool_calls WHERE source_id = %d", rid1)), (t0 + 16 * 10 + 1) * 1000)
 }
 
 // 6. Additive v9 -> v10 migration preserves existing chunks/FTS live, backfills recent transcripts, and honors pass budget (Supervisor #2).
@@ -767,33 +785,31 @@ tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 
 	db, _ := memory_query_db_get(memory_db_path(), create_if_missing = false)
 	// Secret-path command (`cat ~/.ssh/id_rsa`) collapses to `<secret_redacted>` + arg_hash=0;
-	// denylist-only command (`sops -d secrets.yaml`) keeps its template (`bash:sops`) while suppressing sample_line.
+	// denylist-only command (`sops -d secrets.yaml`) keeps its template (`bash:sops`).
 	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id WHERE op.val = '<secret_redacted>' AND tc.arg_hash = 0"), i64(1))
 	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id WHERE op.val = 'bash:sops'"), i64(1))
-	// Zero samples stored for secret-path or secret-denylist calls; 1 redacted sample for the curl error.
-	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_sig_samples"), i64(1))
 
-	// Check every stored string in tool_strings and tool_sig_samples for leaks!
+	// Check every stored string in tool_strings for leaks!
 	for leak in ([]string{"id_rsa", "secrets.yaml", "SECRET_SSH_CANARY_991", "SECRET_SOPS_CANARY_992", "sk-live-secret99999999999999", "alice@secret.example", "MIIEowPRIVKEYCANARY"}) {
 		testing.expectf(t, tc_q_int(db, fmt.tprintf("SELECT COUNT(*) FROM tool_strings WHERE instr(val, '%s') > 0", leak)) == 0, "tool_strings leaked %q", leak)
-		testing.expectf(t, tc_q_int(db, fmt.tprintf("SELECT COUNT(*) FROM tool_sig_samples WHERE instr(sample_line, '%s') > 0 OR instr(err_sig, '%s') > 0", leak, leak)) == 0, "tool_sig_samples leaked %q", leak)
 	}
-	testing.expect(t, tc_q_int(db, "SELECT MAX(length(sample_line)) FROM tool_sig_samples") <= TOOL_SAMPLE_MAX_BYTES, "sample_line must be capped <= 200B")
 
-	// Test 60-day retention pruning, ts_ms = 0 expiry, and bounded tool_strings GC via memory_prune_expired_tool_calls.
+	// Test daily-gated 60-day retention pruning + ts_ms = 0 expiry via memory_prune_expired_tool_calls.
 	rw, _ := sq.open_readwrite(memory_db_path())
 	if rw != nil {
 		old_ms := (now_s - 65 * 86400) * 1000
 		_ = sq.exec(rw, fmt.tprintf("UPDATE tool_calls SET ts_ms = %d WHERE id = (SELECT MIN(id) FROM tool_calls);", old_ms))
-		// Also insert an orphaned string in tool_strings + a legacy ts_ms=0 row + reset min_ts_ms to force age check.
-		_ = sq.exec(rw, "INSERT INTO tool_strings(val) VALUES ('orphaned_gc_canary');")
 		_ = sq.exec(rw, "INSERT INTO tool_calls(source_id, ts_ms, tool_id, op_id) VALUES (1, 0, 1, 1);")
-		_ = sq.exec(rw, "DELETE FROM tool_calls_meta WHERE key = 'min_ts_ms';")
-		pruned, perr := memory_prune_expired_tool_calls(rw, now_s)
+		// Same day: gated by meta.tool_calls_last_prune_s -> zero scans / zero pruned!
+		pruned_same, perr0 := memory_prune_expired_tool_calls(rw, now_s)
+		testing.expect_value(t, perr0, "")
+		testing.expect_value(t, pruned_same, 0)
+		testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls"), i64(4))
+		// Next day: prunes 1 old row + 1 ts_ms=0 row cleanly!
+		pruned, perr := memory_prune_expired_tool_calls(rw, now_s + 86400)
 		testing.expect_value(t, perr, "")
-		testing.expect_value(t, pruned, 2) // 1 old row + 1 ts_ms=0 row
+		testing.expect_value(t, pruned, 2)
 		testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls"), i64(2))
-		testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM tool_strings WHERE val = 'orphaned_gc_canary'"), i64(0))
 		sq.close(rw)
 	}
 }
@@ -893,14 +909,15 @@ tool_calls_perf_and_row_size_10000 :: proc(t: ^testing.T) {
 	testing.expectf(t, oerr == "" && rw != nil, "open db for size check: %s", oerr)
 	if rw != nil {
 		tc_count := tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls")
-		sh_count := tc_q_int(rw, "SELECT COUNT(*) FROM sources WHERE is_shadow = 1")
-		testing.expect_value(t, tc_count, i64(10_000))
-		testing.expect_value(t, sh_count, i64(50))
+		dedup_sql := fmt.tprintf("SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE %s", TOOL_CALLS_DEDUP_PREDICATE_SQL)
+		dedup_count := tc_q_int(rw, dedup_sql)
+		testing.expect_value(t, tc_count, i64(11_000)) // 500 subagents*20 + 50 Claude mirrors*20
+		testing.expect_value(t, dedup_count, i64(10_000)) // read-time dedup removes all 1,000 mirror rows
 
 		page_sz := tc_q_int(rw, "PRAGMA page_size")
 		used_with := tc_q_int(rw, "PRAGMA page_count") - tc_q_int(rw, "PRAGMA freelist_count")
 
-		testing.expect_value(t, sq.exec(rw, "DROP TABLE tool_calls; DROP TABLE tool_strings; DROP TABLE tool_calls_meta;"), "")
+		testing.expect_value(t, sq.exec(rw, "DROP TABLE tool_calls; DROP TABLE tool_strings;"), "")
 		used_without := tc_q_int(rw, "PRAGMA page_count") - tc_q_int(rw, "PRAGMA freelist_count")
 		sq.close(rw)
 
@@ -908,8 +925,8 @@ tool_calls_perf_and_row_size_10000 :: proc(t: ^testing.T) {
 		bpr := f64(tc_bytes) / f64(tc_count)
 		testing.expect(t, tc_bytes > 0, "tool_calls table+indexes size must be > 0")
 		fmt.printfln(
-			"METRIC tool_calls_10k: rows=%d shadows=%d indexed=%d cpu=%.1fms wall=%.1fms used_pages=%d->%d(sz=%d) tc_bytes=%d bytes_per_row=%.1f",
-			tc_count, sh_count, stats.indexed,
+			"METRIC tool_calls_10k: rows=%d dedup=%d indexed=%d cpu=%.1fms wall=%.1fms used_pages=%d->%d(sz=%d) tc_bytes=%d bytes_per_row=%.1f",
+			tc_count, dedup_count, stats.indexed,
 			f64(cpu_took) / f64(time.Millisecond),
 			f64(wall_took) / f64(time.Millisecond),
 			used_with, used_without, page_sz,
@@ -1052,11 +1069,24 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 
-	// Simulate downgrade to v9 core: run FROZEN_V9_DROP_SQL + FROZEN_V9_SCHEMA_SQL,
-	// inserting cl_r at rowid 1 (the rowid pi_p previously held!).
+	// Record deterministic source_id before downgrade and verify it stays identical across rebuilds!
 	db_path := memory_db_path()
-	memory_query_db_close()
+	real_pi := fs_real(pi_p)
 	real_cl := fs_real(cl_r)
+	sid_pi_before: i64 = 0
+	sid_cl_before: i64 = 0
+	{
+		ro0, _ := memory_query_db_get(db_path, create_if_missing = false)
+		sid_pi_before = tc_q_int(ro0, "SELECT source_id FROM sources WHERE path = ?1", real_pi)
+		sid_cl_before = tc_q_int(ro0, "SELECT source_id FROM sources WHERE path = ?1", real_cl)
+		testing.expect_value(t, sid_pi_before, memory_source_id_for_path(real_pi))
+		testing.expect_value(t, sid_cl_before, memory_source_id_for_path(real_cl))
+		testing.expect(t, sid_pi_before > 0 && sid_cl_before > 0 && sid_pi_before != sid_cl_before, "distinct positive hash ids")
+	}
+
+	// Simulate downgrade to v9 core: run FROZEN_V9_DROP_SQL + FROZEN_V9_SCHEMA_SQL,
+	// inserting cl_r at rowid 1.
+	memory_query_db_close()
 	cl_sb: posix.stat_t
 	_ = posix.lstat(strings.clone_to_cstring(real_cl, context.temp_allocator), &cl_sb)
 	cl_st := stamp_of_stat(&cl_sb)
@@ -1065,7 +1095,6 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 		testing.expect_value(t, oerr, "")
 		testing.expect_value(t, sq.exec(raw, FROZEN_V9_DROP_SQL), "")
 		testing.expect_value(t, sq.exec(raw, FROZEN_V9_SCHEMA_SQL), "")
-		// Insert real Claude session R at rowid 1 (colliding with pi_p's stale tool_calls.source_id=1!)
 		ins_sql := fmt.tprintf(
 			`INSERT INTO sources(rowid,path,kind,harness,account_id,account_label,project_path,canonical_project,session_id,title,turn_count,chunks_complete,skipped_oversized_lines,episode_summary,mtime_ns,size,inode,updated_at) VALUES (1,'%s','transcript','claude','','','%s','%s','%s','Old Real',1,1,0,'',%d,%d,%d,%d);
 			 INSERT INTO chunks(rowid,chunk_id,source_path,session_id,kind,harness,account_id,account_label,project_path,canonical_project,role,date,title,start_pos,end_pos,body) VALUES (77,'mem_0000000000000077','%s','%s','transcript','claude','','','%s','%s','user','2026-09-01','Old Real',1,1,'User: old_real_claude_canary');
@@ -1085,15 +1114,14 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 		sq.close(rw)
 	}
 
-	// Re-indexing pi_p must NOT misattribute or hide old real Claude session R!
-	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
+	// Full rebuild produces the EXACT same deterministic source_ids!
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 	ro, _ := memory_query_db_get(db_path, create_if_missing = false)
-	testing.expect_value(t, tc_q_int(ro, "SELECT is_shadow FROM sources WHERE path = ?1", real_cl), i64(0))
-	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM chunks WHERE source_path = ?1", real_cl), i64(1))
+	testing.expect_value(t, tc_q_int(ro, "SELECT source_id FROM sources WHERE path = ?1", real_pi), sid_pi_before)
+	testing.expect_value(t, tc_q_int(ro, "SELECT source_id FROM sources WHERE path = ?1", real_cl), sid_cl_before)
 
-	// A-backfill: verify tool-calls-only backfill does NOT rewrite existing chunks (chunk rowid stays 88!)
-	// and does NOT re-parse Codex sources that produce no tool_calls yet.
-	real_pi := fs_real(pi_p)
+	// Backfill: verify tool-calls-only backfill preserves existing search entries EVEN WHEN chunks_complete = 0
+	// (chunk rowid stays 88!) and skips Codex sources that produce no tool_calls yet.
 	pi_sb: posix.stat_t
 	_ = posix.lstat(strings.clone_to_cstring(real_pi, context.temp_allocator), &pi_sb)
 	pi_st := stamp_of_stat(&pi_sb)
@@ -1110,8 +1138,9 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 		raw, _ := sq.open_readwrite(db_path)
 		testing.expect_value(t, sq.exec(raw, FROZEN_V9_DROP_SQL), "")
 		testing.expect_value(t, sq.exec(raw, FROZEN_V9_SCHEMA_SQL), "")
+		// Note chunks_complete = 0 on real_pi (testing unchanged stamp keeps chunks without chunks_complete gate!)
 		seed := fmt.tprintf(
-			`INSERT INTO sources VALUES ('%s','transcript','pi','','','%s','%s','%s','Pi Backfill',1,1,0,'',%d,%d,%d,%d);
+			`INSERT INTO sources VALUES ('%s','transcript','pi','','','%s','%s','%s','Pi Backfill',1,0,0,'',%d,%d,%d,%d);
 			 INSERT INTO chunks(rowid,chunk_id,source_path,session_id,kind,harness,account_id,account_label,project_path,canonical_project,role,date,title,start_pos,end_pos,body) VALUES (88,'mem_0000000000000088','%s','%s','transcript','pi','','','%s','%s','user','2026-12-02','Pi Backfill',1,1,'User: preserved_v9_chunk_body');
 			 INSERT INTO transcript_fts(rowid,title,body) VALUES (88,'Pi Backfill','User: preserved_v9_chunk_body');
 			 INSERT INTO sources VALUES ('%s','transcript','codex','','','%s','%s','%s','Codex Keep',1,1,0,'',%d,%d,%d,%d);`,
@@ -1124,31 +1153,18 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 	ro, _ = memory_query_db_get(db_path, create_if_missing = false)
-	// Chunk rowid 88 MUST be untouched (no FTS re-chunking during tool-calls-only backfill!)
+	// Chunk rowid 88 and its FTS entry MUST be untouched even though chunks_complete = 0!
 	testing.expect_value(t, tc_q_int(ro, "SELECT rowid FROM chunks WHERE source_path = ?1", real_pi), i64(88))
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM transcript_fts WHERE transcript_fts MATCH '\"preserved_v9_chunk_body\"'"), i64(1))
+	testing.expect_value(t, tc_q_int(ro, "SELECT source_id FROM sources WHERE path = ?1", real_pi), sid_pi_before)
 	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_pi), i64(1))
-	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls"), i64(1))
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls WHERE source_id = ?1", fmt.tprintf("%d", sid_pi_before)), i64(1))
 	// Codex source must NOT be re-parsed during backfill (tool_calls_ver stays 0 until Codex PR lands!)
 	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_cx), i64(0))
-
-	// Verify mid-batch rollback atomicity: a rolled-back write transaction leaves sources/tool_calls untouched.
-	memory_query_db_close()
-	{
-		raw, oerr2 := sq.open_readwrite(db_path)
-		testing.expect_value(t, oerr2, "")
-		if raw != nil {
-			testing.expect_value(t, sq.begin_immediate(raw), "")
-			testing.expect_value(t, sq.exec(raw, "DELETE FROM tool_calls; UPDATE sources SET tool_calls_ver = 0;"), "")
-			sq.rollback(raw)
-			testing.expect_value(t, tc_q_int(raw, "SELECT COUNT(*) FROM tool_calls"), i64(1))
-			testing.expect_value(t, tc_q_int(raw, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_pi), i64(1))
-			sq.close(raw)
-		}
-	}
 }
 
-// 10. Review A2, A4 & A-notes: per-parse cap preserves tail history, subagent cap isolates truncation,
-//     cross-day shadow & shadow un-hide on pi removal, transient read error keeps history, status docs count, tool_strings GC.
+// 10. Integrity edges: per-parse cap preserves tail history, transient read error keeps history,
+//     refresh-path deterministic source_id, source_id collision skip, and subagent removal by lstat/age while truncated.
 @(test)
 tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -1156,9 +1172,11 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	defer tc_env_teardown(&env)
 	old_per_parse := tool_calls_max_per_parse
 	old_dir_max := memory_dir_max_entries
+	old_sub_max := memory_subagent_walk_max_entries
 	defer {
 		tool_calls_max_per_parse = old_per_parse
 		memory_dir_max_entries = old_dir_max
+		memory_subagent_walk_max_entries = old_sub_max
 	}
 
 	now_s := time.time_to_unix(time.now())
@@ -1218,64 +1236,95 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls"), i64(12))
 	_ = posix.chmod(strings.clone_to_cstring(pi_cap, context.temp_allocator), {.IRUSR, .IWUSR})
 
-	// A-tests & A-notes: shadow in a LATER day bucket than its pi session + un-hide shadow when pi session is deleted!
-	day1 := now_s - 3 * 86400
-	day2 := now_s - 1 * 86400
-	pi_d1 := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T08-00-00_d1.jsonl", env.pi_agent)
-	cl_d2 := fmt.tprintf("%s/projects/alpha/shadow-day2.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(pi_d1, fmt.tprintf(
-		`{{"type":"session","version":3,"id":"d1","timestamp":%q,"cwd":%q}}`+"\n"+
-		`{{"type":"message","timestamp":%q,"message":{{"role":"user","timestamp":%d,"content":"cross_day_shadow_canary"}}}}`+"\n"+
-		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"toolu_crossday_0001","name":"bash","arguments":{{"command":"git status"}}}}]}}}}`+"\n"+
-		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","timestamp":%d,"toolCallId":"toolu_crossday_0001","toolName":"bash","isError":false,"content":"ok"}}}}`+"\n",
-		tc_iso_at(day1), env.proj, tc_iso_at(day1), day1 * 1000,
-		tc_iso_at(day1 + 1), (day1 + 1) * 1000, tc_iso_at(day1 + 2), (day1 + 2) * 1000,
-	)))
-	testing.expect(t, tc_write_file(cl_d2, fmt.tprintf(
-		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"cross_day_shadow_canary"}}}}`+"\n"+
-		`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","id":"msg_d2","model":"claude-sonnet-4-5","content":[{{"type":"tool_use","id":"toolu_crossday_0001","name":"mcp__custom-tools__bash","input":{{"command":"git status"}}}}]}}}}`+"\n"+
-		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_crossday_0001","is_error":false,"content":"ok"}}]}}`+`}}`+"\n",
-		env.proj, tc_iso_at(day2), env.proj, tc_iso_at(day2 + 1), env.proj, tc_iso_at(day2 + 2),
-	)))
-	tc_set_mtime(pi_d1, day1)
-	tc_set_mtime(cl_d2, day2) // later day bucket -> indexed BEFORE pi_d1, then reverse-deduped when pi_d1 lands!
+	// Refresh-path source_id: modifying an indexed transcript and calling Memory_Open exercises the
+	// main-thread refresh path and assigns the deterministic path-hash source_id (never 1!).
+	ref_p := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T08-00-00_refresh.jsonl", env.pi_agent)
+	ref_v1 := fmt.tprintf(
+		`{{"type":"session","version":3,"id":"ref1","timestamp":%q,"cwd":%q}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","timestamp":%d,"content":"refresh_path_id_canary_v1"}}}}`+"\n",
+		tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1), (t0 + 1) * 1000,
+	)
+	testing.expect(t, tc_write_file(ref_p, ref_v1))
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
+	r_find := run_command(Memory_Search{query = "refresh_path_id_canary_v1"}, ui)
+	testing.expect(t, r_find.ok && strings.contains(r_find.data, `"id":"`), r_find.data)
+	chunk_id := ""
+	if id_pos := strings.index(r_find.data, `"id":"`); id_pos >= 0 {
+		rest := r_find.data[id_pos + len(`"id":"`):]
+		if q := strings.index_byte(rest, '"'); q > 0 do chunk_id = rest[:q]
+	}
+	testing.expect(t, chunk_id != "", "must locate transcript chunk id")
+	// Force source_id = 0 in DB and append to file so Memory_Open runs memory_index_one on the main thread!
+	real_ref := fs_real(ref_p)
+	{
+		memory_query_db_close()
+		rw, _ := sq.open_readwrite(memory_db_path())
+		_ = sq.exec(rw, fmt.tprintf("UPDATE sources SET source_id = 0 WHERE path = '%s';", real_ref))
+		sq.close(rw)
+	}
+	ref_v2 := fmt.tprintf(
+		"%s"+`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"text","text":"updated line"}}]}}`+`}}`+"\n",
+		ref_v1, tc_iso_at(t0 + 2), (t0 + 2) * 1000,
+	)
+	testing.expect(t, tc_write_file(ref_p, ref_v2))
+	tc_set_mtime(ref_p, now_s + 5)
+	r_open := run_command(Memory_Open{id = chunk_id}, ui)
+	testing.expectf(t, r_open.ok, "Memory_Open refresh failed: %s", r_open.error)
 	ro, _ = memory_query_db_get(memory_db_path(), create_if_missing = false)
-	testing.expect_value(t, tc_q_int(ro, "SELECT is_shadow FROM sources WHERE path = ?1", fs_real(cl_d2)), i64(1))
+	testing.expect_value(t, tc_q_int(ro, "SELECT source_id FROM sources WHERE path = ?1", real_ref), memory_source_id_for_path(real_ref))
 
-	// Now delete pi_d1 -> incremental sync MUST un-hide cl_d2 so cross_day_shadow_canary returns to search!
-	_ = os.remove(pi_d1)
-	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
-	ro, _ = memory_query_db_get(memory_db_path(), create_if_missing = false)
-	testing.expect_value(t, tc_q_int(ro, "SELECT is_shadow FROM sources WHERE path = ?1", fs_real(cl_d2)), i64(0))
-	r_unhid := run_command(Memory_Search{query = "cross_day_shadow_canary"}, ui)
-	testing.expectf(t, r_unhid.ok && strings.contains(r_unhid.data, `"harness":"claude"`), "un-hidden shadow must return to search: %s", r_unhid.data)
-
-	// A4: Subagent folder-cap truncation must NOT turn off to_remove or starve Claude discovery,
-	// and status docs count must exclude subagent/shadow rows!
+	// Subagent removal while the walk is truncated (2A-4):
+	// deleted or aged-out subagents ARE removed by lstat/age even when the subagent walk hits its cap,
+	// while surviving recent subagents outside the truncated walk are KEPT, and top-level deletions/Claude work.
 	del_pi := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T07-00-00_todel.jsonl", env.pi_agent)
 	testing.expect(t, tc_write_file(del_pi, fmt.tprintf(`{{"type":"session","version":3,"id":"td","timestamp":%q,"cwd":%q}}`+"\n"+`{{"type":"message","timestamp":%q,"message":{{"role":"user","timestamp":%d,"content":"delete_me_canary"}}}}`+"\n", tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1), (t0 + 1) * 1000)))
+	sub_paths: [8]string
 	for i in 0 ..< 8 {
 		sp := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T09-00-00_cap/run-%02d/run-1/session.jsonl", env.pi_agent, i)
+		sub_paths[i] = sp
 		testing.expect(t, tc_write_file(sp, fmt.tprintf(`{{"type":"session","version":3,"id":"s%d","timestamp":%q,"cwd":%q}}`+"\n"+`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"toolu_sub_%04d","name":"bash","arguments":{{"command":"ls"}}}}]}}}}`+"\n"+`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","timestamp":%d,"toolCallId":"toolu_sub_%04d","toolName":"bash","isError":false,"content":"ok"}}}}`+"\n", i, tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1), (t0 + 1) * 1000, i, tc_iso_at(t0 + 2), (t0 + 2) * 1000, i)))
 	}
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 
-	// Status docs count MUST exclude the 8 subagents (only pi_cap, cl_d2, del_pi = 3 top-level docs)!
+	// Status docs count MUST exclude the 8 subagents (pi_cap, note_p, del_pi = 3 top-level docs)!
 	_, docs_n, _, _ := memory_index_stats_read()
 	testing.expect_value(t, docs_n, 3)
 
-	// Now delete del_pi, add a new Claude session cl_new, and force subagent dir cap = 4 (smaller than 8 run dirs).
+	// Delete del_pi + sub_paths[6], age sub_paths[7] past 60d, add cl_new, and truncate the subagent walk!
+	sub_del_real := fs_real(sub_paths[6])
+	sub_old_real := fs_real(sub_paths[7])
+	sub_keep_real := fs_real(sub_paths[5])
 	_ = os.remove(del_pi)
+	_ = os.remove(sub_paths[6])
+	tc_set_mtime(sub_paths[7], now_s - 90 * 86400)
 	cl_new := fmt.tprintf("%s/projects/alpha/after-sub-cap.jsonl", env.claude_a)
 	testing.expect(t, tc_write_file(cl_new, fmt.tprintf(`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"claude_survives_subagent_cap"}}}}`+"\n", env.proj, tc_iso_at(now_s - 5))))
-	memory_dir_max_entries = 4
+	memory_subagent_walk_max_entries = 3 // truncates subagent walk before reaching runs 5..7!
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
-	memory_dir_max_entries = old_dir_max
+	memory_subagent_walk_max_entries = old_sub_max
 
 	ro, _ = memory_query_db_get(memory_db_path(), create_if_missing = false)
 	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM sources WHERE path = ?1", fs_real(del_pi)), i64(0))
 	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM sources WHERE path = ?1", fs_real(cl_new)), i64(1))
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM sources WHERE path = ?1", sub_del_real), i64(0))
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM sources WHERE path = ?1", sub_old_real), i64(0))
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM sources WHERE path = ?1", sub_keep_real), i64(1))
+
+	// Collision guard: if another live source already holds a new source's source_id, indexing skips the second path!
+	cl_col := fmt.tprintf("%s/projects/alpha/collision-second.jsonl", env.claude_a)
+	testing.expect(t, tc_write_file(cl_col, fmt.tprintf(`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"collision_canary"}}}}`+"\n", env.proj, tc_iso_at(now_s))))
+	real_col := fs_real(cl_col)
+	col_sid := memory_source_id_for_path(real_col)
+	{
+		memory_query_db_close()
+		rw, _ := sq.open_readwrite(memory_db_path())
+		_ = sq.exec(rw, fmt.tprintf("UPDATE sources SET source_id = %d WHERE path = '%s';", col_sid, real_ref))
+		sq.close(rw)
+	}
+	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
+	ro, _ = memory_query_db_get(memory_db_path(), create_if_missing = false)
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM sources WHERE path = ?1", real_col), i64(0))
+	testing.expect_value(t, tc_q_int(ro, "SELECT source_id FROM sources WHERE path = ?1", real_ref), col_sid)
 }
 
 // 11. Review B0 & B9 & B-nits (parser timing): pi durationMs + outer timestamp (not message.timestamp),
@@ -1369,23 +1418,22 @@ tool_calls_review_b_op_class_and_benign :: proc(t: ^testing.T) {
 	}
 
 	// Row 1 (B1): classify_op on `export K=v; ./build.sh test` and `FOO=1 env -u BAR ./build.sh test`
-	op1, ah1, _, _, red1 := tool_calls_classify_op("bash", make_cmd_inp("export K=v; ./build.sh test"), "/Users/fakeuser", "/Users/fakeuser")
+	op1, ah1, _, _ := tool_calls_classify_op("bash", make_cmd_inp("export K=v; ./build.sh test"), "/Users/fakeuser", "/Users/fakeuser")
 	testing.expect_value(t, op1, "bash:build.sh test")
 	testing.expect(t, ah1 != 0, "export must keep arg_hash for retry detection")
-	testing.expect(t, red1, "export still suppresses sample_line")
 
-	op1b, _, _, _, _ := tool_calls_classify_op("bash", make_cmd_inp("FOO=1 env -u BAR ./build.sh test"), "/Users/fakeuser", "/Users/fakeuser")
+	op1b, _, _, _ := tool_calls_classify_op("bash", make_cmd_inp("FOO=1 env -u BAR ./build.sh test"), "/Users/fakeuser", "/Users/fakeuser")
 	testing.expect_value(t, op1b, "bash:build.sh test")
 
 	// Row 2 (B2): substitution segments must NOT win op_class
-	op2, _, _, _, _ := tool_calls_classify_op("bash", make_cmd_inp("FOO=$(git rev-parse HEAD) ./build.sh test"), "", "")
+	op2, _, _, _ := tool_calls_classify_op("bash", make_cmd_inp("FOO=$(git rev-parse HEAD) ./build.sh test"), "", "")
 	testing.expect_value(t, op2, "bash:build.sh test")
-	op2b, _, _, _, _ := tool_calls_classify_op("bash", make_cmd_inp("for i in $(seq 5); do ./runner.sh check; done"), "", "")
+	op2b, _, _, _ := tool_calls_classify_op("bash", make_cmd_inp("for i in $(seq 5); do ./runner.sh check; done"), "", "")
 	testing.expect_value(t, op2b, "bash:runner.sh check")
 
 	// Row 3 (B3): heredoc writing a script containing `sleep 5` and `os.environ` -> NOT polling, class `bash:cat`
 	heredoc_cmd := "cat > /tmp/x.sh <<'EOF'\n#!/bin/sh\nsleep 5\npython3 -c 'import os; print(os.environ)'\nEOF"
-	op3, _, poll3, _, _ := tool_calls_classify_op("bash", make_cmd_inp(heredoc_cmd), "", "")
+	op3, _, poll3, _ := tool_calls_classify_op("bash", make_cmd_inp(heredoc_cmd), "", "")
 	testing.expect_value(t, op3, "bash:cat")
 	testing.expect(t, !poll3, "heredoc body containing sleep 5 must NOT mark polling")
 
@@ -1437,35 +1485,68 @@ tool_calls_review_b_op_class_and_benign :: proc(t: ^testing.T) {
 		_, _, is_s := tool_calls_classify_shell(scmd)
 		testing.expectf(t, is_s, "command %q must be classified as benign-exit-1 search/check", scmd)
 	}
+
+	// Prep segments skipped when a later command exists (2B-2) + polling with echo
+	op_prep1, _, _ := tool_calls_classify_shell("mkdir -p out && ./build.sh test")
+	testing.expect_value(t, op_prep1, "bash:build.sh test")
+	op_prep2, _, _ := tool_calls_classify_shell("sed -i '' 's/a/b/' src/a.txt && ./build.sh test")
+	testing.expect_value(t, op_prep2, "bash:build.sh test")
+	op_echo_poll, poll_echo, _ := tool_calls_classify_shell("echo waiting; sleep 5")
+	testing.expect_value(t, op_echo_poll, "bash:sleep")
+	testing.expect(t, poll_echo, "echo + sleep 5 is polling")
+	op_echo_gh, poll_gh2, _ := tool_calls_classify_shell("echo checking; sleep 5; gh pr checks")
+	testing.expect_value(t, op_echo_gh, "bash:gh pr")
+	testing.expect(t, poll_gh2, "echo + sleep 5 + gh pr checks is polling")
+
+	// Benign flag driven by chosen segment (2B-5): B05, B06, B12 not benign; `cat x | grep foo` benign
+	_, _, b05 := tool_calls_classify_shell("./build.sh test && test -f out.bin")
+	testing.expect(t, !b05, "B05: failing build followed by test -f must NOT be benign")
+	_, _, b06 := tool_calls_classify_shell("./gen.sh && diff a.txt b.txt")
+	testing.expect(t, !b06, "B06: failing gen.sh followed by diff must NOT be benign")
+	_, _, b12 := tool_calls_classify_shell("npm test; test $? -eq 0")
+	testing.expect(t, !b12, "B12: failing npm test followed by test $? must NOT be benign")
+	op_cat_grep, _, cat_grep_s := tool_calls_classify_shell("cat x | grep foo")
+	testing.expect_value(t, op_cat_grep, "bash:grep")
+	testing.expect(t, cat_grep_s, "cat x | grep foo must be benign search")
+
+	// Argument values must not leak into op_class (2B-3): P05, P08, P31, P40
+	p05, _, _ := tool_calls_classify_shell("./run.sh ./config.yaml")
+	testing.expect_value(t, p05, "bash:run.sh")
+	p08, _, _ := tool_calls_classify_shell("./ctl.sh prod-db-01 status")
+	testing.expect_value(t, p08, "bash:ctl.sh")
+	p31, _, _ := tool_calls_classify_shell("./x.sh ghp_abcd1234efgh")
+	testing.expect_value(t, p31, "bash:x.sh")
+	p40, _, _ := tool_calls_classify_shell("./deploy.sh pi")
+	testing.expect_value(t, p40, "bash:deploy.sh pi")
 }
 
 // 13. Review B5–B8: cross-harness equality, wrapper closing-line skipping, line-scoped families,
-//     privacy scrubbing in err_sig & sample_line, and must-differ checks for every family.
+//     privacy scrubbing in err_sig, and must-differ checks for every family.
 @(test)
 tool_calls_review_b_signatures_and_privacy :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 
 	// Row 6 (B7): pi `(no output)\n\nCommand exited with code 1` == Claude Code `Exit code 1`
-	s_pi_silent, _ := tool_calls_normalize_error("bash", "bash:build.sh test", "(no output)\n\nCommand exited with code 1", false)
-	s_cl_silent, _ := tool_calls_normalize_error("bash", "bash:build.sh test", "Exit code 1", false)
+	s_pi_silent := tool_calls_normalize_error("bash", "bash:build.sh test", "(no output)\n\nCommand exited with code 1")
+	s_cl_silent := tool_calls_normalize_error("bash", "bash:build.sh test", "Exit code 1")
 	testing.expect_value(t, s_pi_silent, "bash:build.sh test:exit_nonzero")
 	testing.expect_value(t, s_cl_silent, s_pi_silent)
 
 	// Row 7 (B7): cross-harness cwd_missing, text_not_found (all wordings), read:enoent, generic MCP stripping
-	s_cwd_pi, _ := tool_calls_normalize_error("bash", "bash:git status", "Working directory no longer exists: /tmp/wt", false)
-	s_cwd_cl, _ := tool_calls_normalize_error("bash", "bash:git status", `Working directory "/tmp/wt" no longer exists`, false)
+	s_cwd_pi := tool_calls_normalize_error("bash", "bash:git status", "Working directory no longer exists: /tmp/wt")
+	s_cwd_cl := tool_calls_normalize_error("bash", "bash:git status", `Working directory "/tmp/wt" no longer exists`)
 	testing.expect_value(t, s_cwd_pi, "bash:cwd_missing")
 	testing.expect_value(t, s_cwd_cl, s_cwd_pi)
 
-	s_ed1, _ := tool_calls_normalize_error("edit", "edit", "String to replace not found in file.", false)
-	s_ed2, _ := tool_calls_normalize_error("edit", "edit", "Could not find edits[0] in a.odin", false)
-	s_ed3, _ := tool_calls_normalize_error("edit", "edit", "Could not find the exact text in /tmp/a.odin", false)
+	s_ed1 := tool_calls_normalize_error("edit", "edit", "String to replace not found in file.")
+	s_ed2 := tool_calls_normalize_error("edit", "edit", "Could not find edits[0] in a.odin")
+	s_ed3 := tool_calls_normalize_error("edit", "edit", "Could not find the exact text in /tmp/a.odin")
 	testing.expect_value(t, s_ed1, "edit:text_not_found")
 	testing.expect_value(t, s_ed2, "edit:text_not_found")
 	testing.expect_value(t, s_ed3, "edit:text_not_found")
 
-	s_rd_pi, _ := tool_calls_normalize_error("read", "read", "ENOENT: no such file or directory, access '/tmp/x'", false)
-	s_rd_cl, _ := tool_calls_normalize_error("read", "read", "File does not exist.", false)
+	s_rd_pi := tool_calls_normalize_error("read", "read", "ENOENT: no such file or directory, access '/tmp/x'")
+	s_rd_cl := tool_calls_normalize_error("read", "read", "File does not exist.")
 	testing.expect_value(t, s_rd_pi, "read:enoent")
 	testing.expect_value(t, s_rd_cl, s_rd_pi)
 
@@ -1477,19 +1558,43 @@ tool_calls_review_b_signatures_and_privacy :: proc(t: ^testing.T) {
 	testing.expect(t, is_br2, "mcp__custom-tools__ is a bridge prefix")
 
 	// Row 8 (B6): earlier incidental ENOENT followed by `error: failed to push some refs` -> NOT enoent!
-	s_push, _ := tool_calls_normalize_error("bash", "bash:git push", "ls: x: No such file or directory\nerror: failed to push some refs to 'origin'", false)
+	s_push := tool_calls_normalize_error("bash", "bash:git push", "ls: x: No such file or directory\nerror: failed to push some refs to 'origin'")
 	testing.expectf(t, s_push != "bash:enoent", "real git push failure must NOT be labelled bash:enoent (got %q)", s_push)
 
 	// Row 9 (B5): test summary line followed by devbox closing line -> signature from summary; two bare-exit targets differ!
-	s_dv1, _ := tool_calls_normalize_error("bash", "bash:build.sh test", "FAIL: widget_test expected 1 got 2\nError: error running script \"./build.sh\" in Devbox: exit status 1", false)
+	s_dv1 := tool_calls_normalize_error("bash", "bash:build.sh test", "FAIL: widget_test expected 1 got 2\nError: error running script \"./build.sh\" in Devbox: exit status 1")
 	testing.expectf(t, !strings.contains(s_dv1, "error running script"), "devbox closing line must be skipped (got %q)", s_dv1)
 	testing.expectf(t, strings.contains(s_dv1, "widget_test"), "signature must come from test summary (got %q)", s_dv1)
 
-	s_dv_a, _ := tool_calls_normalize_error("bash", "bash:build.sh test", "Error: error running script \"./build.sh\" in Devbox: exit status 1", false)
-	s_dv_b, _ := tool_calls_normalize_error("bash", "bash:build.sh check", "Error: error running script \"./build.sh\" in Devbox: exit status 1", false)
+	s_dv_a := tool_calls_normalize_error("bash", "bash:build.sh test", "Error: error running script \"./build.sh\" in Devbox: exit status 1")
+	s_dv_b := tool_calls_normalize_error("bash", "bash:build.sh check", "Error: error running script \"./build.sh\" in Devbox: exit status 1")
 	testing.expectf(t, s_dv_a != s_dv_b, "bare devbox failures on different targets must differ (%q vs %q)", s_dv_a, s_dv_b)
 
-	// Row 10 (B8): privacy in err_sig & sample_line via Tool_Call_Tracker (with home="/Users/fakeacct")
+	// Error-line picker fixes (2B-1): E31 ENOENT beats earlier code match; trailer-only noise -> exit_nonzero
+	s_e31 := tool_calls_normalize_error("bash", "bash:rg", "src/a.go:42: return fmt.Errorf(\"error: bad\")\nrg: missing.txt: No such file or directory")
+	testing.expect_value(t, s_e31, "bash:enoent")
+	s_brace := tool_calls_normalize_error("bash", "bash:build.sh test", "func f() {\n}\nCommand exited with code 1")
+	testing.expect_value(t, s_brace, "bash:build.sh test:exit_nonzero")
+	s_brace_only := tool_calls_normalize_error("bash", "bash:build.sh test", "}")
+	testing.expect_value(t, s_brace_only, "bash:build.sh test:exit_nonzero")
+	s_time := tool_calls_normalize_error("bash", "bash:build.sh test", "real 0m1.2s\nuser 0m0.8s\nsys 0m0.1s\nCommand exited with code 1")
+	testing.expect_value(t, s_time, "bash:build.sh test:exit_nonzero")
+	s_quit := tool_calls_normalize_error("bash", "bash:python3", "Blender quit\nCommand exited with code 1")
+	testing.expect_value(t, s_quit, "bash:python3:exit_nonzero")
+	s_tb_quit := tool_calls_normalize_error("bash", "bash:python3", "Traceback (most recent call last):\n  File \"a.py\", line 10\nRuntimeError: bad mesh\nBlender quit\nCommand exited with code 1")
+	testing.expect_value(t, s_tb_quit, "bash:runtimeerror: bad mesh")
+
+	// Bare host scrubbing (2B-4): E16, E17, E33 + non-host guard
+	s_e16 := tool_calls_normalize_error("bash", "bash:ssh", "ssh: Could not resolve hostname buildbox-01: nodename nor servname provided")
+	testing.expectf(t, !strings.contains(s_e16, "buildbox") && strings.contains(s_e16, "hostname <host>"), "E16: %q", s_e16)
+	s_e17 := tool_calls_normalize_error("bash", "bash:ssh", "ssh: connect to host gpu-node.example.net port 22: Connection refused")
+	testing.expectf(t, !strings.contains(s_e17, "gpu-node") && !strings.contains(s_e17, "example.net") && strings.contains(s_e17, "host <host>"), "E17: %q", s_e17)
+	s_e33 := tool_calls_normalize_error("bash", "bash:ssh", "Connection to buildbox closed by remote host.")
+	testing.expectf(t, !strings.contains(s_e33, "buildbox") && strings.contains(s_e33, "connection to <host>"), "E33: %q", s_e33)
+	s_hk := tool_calls_normalize_error("bash", "bash:ssh", "Host key verification failed.")
+	testing.expect_value(t, s_hk, "bash:host key verification failed")
+
+	// Row 10 (B8): privacy in err_sig via Tool_Call_Tracker (with home="/Users/fakeacct")
 	tr: Tool_Call_Tracker
 	tool_tracker_init(&tr, "/Users/fakeacct", "/Users/fakeacct", context.temp_allocator)
 	tool_tracker_record_call(&tr, "c_priv1", "bash", nil, 1000, 1, 1, "m")
@@ -1503,12 +1608,10 @@ tool_calls_review_b_signatures_and_privacy :: proc(t: ^testing.T) {
 	if len(tr.rows) == 3 {
 		for r in tr.rows {
 			testing.expectf(t, !strings.contains(r.err_sig, "fakeacct"), "err_sig leaked home account: %q", r.err_sig)
-			testing.expectf(t, !strings.contains(r.sample_line, "fakeacct"), "sample_line leaked home account: %q", r.sample_line)
 			testing.expectf(t, !strings.contains(r.err_sig, "@"), "err_sig leaked user@host: %q", r.err_sig)
 			testing.expectf(t, !strings.contains(r.err_sig, "box.example"), "err_sig leaked hostname: %q", r.err_sig)
 			testing.expectf(t, !strings.contains(r.err_sig, "buildbox"), "err_sig leaked single-label ssh host: %q", r.err_sig)
 			testing.expectf(t, !strings.contains(r.err_sig, "secret99999999999999"), "err_sig leaked ANSI-split secret: %q", r.err_sig)
-			testing.expectf(t, !strings.contains(r.sample_line, "secret99999999999999"), "sample_line leaked ANSI-split secret: %q", r.sample_line)
 		}
 		testing.expect_value(t, tr.rows[1].err_sig, "bash:blocked_sleep")
 	}
@@ -1536,7 +1639,7 @@ tool_calls_review_b_signatures_and_privacy :: proc(t: ^testing.T) {
 		for nm in near_misses {
 			if nm.fam_name == fam.name {
 				has_nm = true
-				got, _ := tool_calls_normalize_error(nm.tool, nm.op, nm.out, false)
+				got := tool_calls_normalize_error(nm.tool, nm.op, nm.out)
 				testing.expectf(t, !strings.has_suffix(got, fmt.tprintf(":%s", fam.name)), "near-miss for %q must NOT match family (got %q)", fam.name, got)
 				break
 			}

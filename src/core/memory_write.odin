@@ -1961,7 +1961,7 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, sco
 		WHERE s.kind = 'transcript' AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')
 	`)
 	if memory_query_db_schema_ver() >= 10 {
-		strings.write_string(&sb, " AND s.is_subagent = 0 AND s.is_shadow = 0")
+		strings.write_string(&sb, " AND s.is_subagent = 0")
 	}
 
 	binds := make([dynamic]string, context.temp_allocator)

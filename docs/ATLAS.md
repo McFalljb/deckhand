@@ -1,7 +1,8 @@
 # Atlas: jobs, memory, and learning
 
 Single technical reference for Atlas storage layout (`memory-index.db` `session_stats`,
-`pending-proposals.json`, `rejected-proposals.json`, `runtime-policies.json`), Safety Dial matrix,
+`tool_calls`, `tool_strings`, `tool_sig_samples`, `pending-proposals.json`,
+`rejected-proposals.json`, `runtime-policies.json`), Safety Dial matrix,
 and guards. Status: built are jobs (§9, §5, §7.1) and the Self-Improving Harness v2 learning loop
 (§6a). Still design: job `workspace` access, protected paths, worktrees and action approval
 (§4.1–4.2), no-agent checks (§3.3), delivery polish and the sandbox (§4.7). The user-facing guide is
@@ -514,14 +515,41 @@ controlled by the local user from the Atlas Page and CLI.
   (`pi`, `claude`, `codex`), and `models` (provider-stripped matching). Unparseable scope
   frontmatter fails closed (matches nowhere). Enforced at `memory_loaded` (`SessionStart`),
   `memory_recall`, and pi runtime policies.
-- **`session_stats` index table, clustering, pending queue, and code-enforced rejections**
-  (`src/core/memory_index.odin`, `src/core/session_clusters.odin`, `src/core/pending_proposals.odin`,
-  `src/core/rejections.odin`): the background indexer records per-session streak and tool-call
-  counters (zero prompt/output text) into `session_stats` in rebuildable `<data dir>/memory-index.db`.
-  Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
-  proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
-  Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,
-  which Odin code enforces at stage/apply time (restorable from History & Safety → Dismissed).
+- **`session_stats`, `tool_calls`, clustering, pending queue, and code-enforced rejections**
+  (`src/core/memory_index.odin`, `src/core/tool_calls.odin`, `src/core/session_clusters.odin`,
+  `src/core/pending_proposals.odin`, `src/core/rejections.odin`): the background indexer (schema v10)
+  records per-session counters (zero prompt/output text) into `session_stats` and per-tool-call
+  telemetry into `tool_calls` (with integer `source_id` referencing `sources.rowid`, repeated
+  strings interned in `tool_strings`, and at most one redacted `<= 200 B` error sample per
+  signature in `tool_sig_samples`) inside rebuildable `<data dir>/memory-index.db`.
+  - **Coverage & deduplication:** indexes top-level `pi` and `Claude Code` transcripts plus nested
+    `pi` subagent runs (`<pi_agent_dir>/sessions/<encoded-cwd>/<parent-stem>/<run-id>/run-N/session.jsonl`,
+    linked via `parent_session_id` and `subagent_run`). Subagent runs skip FTS chunking and are
+    excluded from legacy top-level views (`memory_sessions`, `memory_search`, `session_clusters`,
+    `pattern_synthesis`, `policy_check`, `routing_telemetry`, `curator`) while remaining readable on
+    demand via `memory_read_session`. `claude-bridge` shadow logs are recognized strictly by matching
+    `tool_call_id` against `pi` (order-independent self-healing; the `mcp__custom-tools__` prefix
+    alone never drops calls) so mirrored runs are never double-counted. Extraction for Codex/Copilot
+    and native Claude Code subagent directories (`subagents/agent-*.jsonl`) is deferred to follow-up
+    changes.
+  - **Normalization & privacy:** stores no raw arguments or tool outputs in `tool_calls`—only
+    canonical tool names, shell command templates (`op_class`), 64-bit `arg_hash`, fallback-first
+    normalized error signatures (`err_sig`), reliable single-tool durations (`dur_reliable`),
+    consecutive retry position (`retry_pos`), polling flags (`is_polling`), and prose-anchored
+    `turn_idx`. Secret-path commands collapse to `<secret_redacted>` (`arg_hash = 0`, no sample
+    line), and all sample lines pass through `memory_redact` before storage. Benign search misses
+    (`rg`, `grep`, `egrep`, `fgrep`, `pgrep`, `git grep`, `git diff --quiet` exiting 1 with no real
+    error) are marked `is_benign_err = 1, is_error = 0` and excluded from `session_stats.max_err_streak`.
+  - **Migration, retention & bounds:** v9 → v10 migrates in place without dropping `chunks`/FTS,
+    backfilling transcripts modified within the 60-day retention window newest-first (pi before
+    Claude) in budgeted 5 s automatic background passes. Long-lived sessions crossing the 64 MB
+    partial header+tail scan preserve pre-tail `tool_calls` rows across sync passes (capped at 5,000
+    calls per parse, 50,000 accumulated calls per session, and 1,000,000 rows globally, oldest
+    dropped first).
+  - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
+    proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
+    Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,
+    which Odin code enforces at stage/apply time (restorable from History & Safety → Dismissed).
 - **Pi-only typed runtime policies & SQL past-session check** (`src/core/runtime_policies.odin`,
   `src/core/policy_check.odin`, `integrations/pi`): two deterministic loop-breakers for **pi only**—
   `error_streak_redirect` (`threshold` 2..10) and `exact_retry_blocker` (`threshold` 2..5)—stored in

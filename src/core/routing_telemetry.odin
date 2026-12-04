@@ -203,6 +203,7 @@ routing_query_insights :: proc(
 			COALESCE(SUM(tool_calls), 0) AS total_tool_calls
 		FROM session_stats
 		WHERE date_ts >= ?1
+		  AND is_subagent = 0
 		  AND project_root != ''
 		  AND harness != ''
 		  AND model != ''

@@ -123,7 +123,7 @@ policy_check_past_sessions_db :: proc(
 	sql_str := fmt.tprintf(
 		"SELECT harness, project_root, model, COUNT(*), SUM(CASE WHEN %s >= ?3 THEN 1 ELSE 0 END) " +
 		"FROM session_stats " +
-		"WHERE account_id = ?1 AND date_ts >= ?2 " +
+		"WHERE account_id = ?1 AND date_ts >= ?2 AND is_subagent = 0 " +
 		"GROUP BY harness, project_root, model",
 		col,
 	)
@@ -280,7 +280,7 @@ policy_suggest_from_clusters_db :: proc(
 		sql_str := fmt.tprintf(
 			"SELECT project_root, model, COUNT(*) AS cnt, MIN(%s) AS min_v, MAX(%s) AS max_v " +
 			"FROM session_stats " +
-			"WHERE harness = 'pi' AND account_id = '' AND project_root != '' AND date_ts >= ?1 AND %s >= ?2 " +
+			"WHERE harness = 'pi' AND account_id = '' AND is_subagent = 0 AND project_root != '' AND date_ts >= ?1 AND %s >= ?2 " +
 			"GROUP BY project_root, model " +
 			"HAVING cnt >= ?3 " +
 			"ORDER BY cnt DESC, max_v DESC " +
@@ -871,7 +871,7 @@ policy_suggest_prose_escalations :: proc(
 	recent := make([dynamic]Recent_Session_Row, 0, POLICY_PROSE_ESCALATION_MAX_SESSIONS, context.temp_allocator)
 	sql_str := fmt.tprintf(
 		"SELECT source_path, harness, account_id, project_root, model FROM session_stats " +
-		"WHERE date_ts >= ?1 ORDER BY date_ts DESC LIMIT %d",
+		"WHERE date_ts >= ?1 AND is_subagent = 0 ORDER BY date_ts DESC LIMIT %d",
 		POLICY_PROSE_ESCALATION_SQL_LIMIT,
 	)
 	if st, perr := sq.prepare(db, sql_str); perr == "" && st != nil {
@@ -942,7 +942,7 @@ policy_suggest_prose_escalations :: proc(
 
 		// Count total recent sessions in the 14d window matching this scope for check stats.
 		total_14d := 0
-		if cst, cerr := sq.prepare(db, "SELECT harness, project_root, model, COUNT(*) FROM session_stats WHERE date_ts >= ?1 GROUP BY harness, project_root, model"); cerr == "" && cst != nil {
+		if cst, cerr := sq.prepare(db, "SELECT harness, project_root, model, COUNT(*) FROM session_stats WHERE date_ts >= ?1 AND is_subagent = 0 GROUP BY harness, project_root, model"); cerr == "" && cst != nil {
 			sq.bind_int64(cst, 1, cutoff)
 			for sq.step(cst) == sq.ROW {
 				rh := scope_normalize_harness(sq.column_text(cst, 0))

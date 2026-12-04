@@ -2518,8 +2518,14 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   or applying future proposals. Meanwhile the background transcript indexer runs automatically on
   startup (or after first-run setup), on schema upgrades, and every 15 minutes, recording
   lightweight per-session counters (zero prompt/output text) into `memory-index.db`'s
-  `session_stats` table (streaming >16 MB transcripts up to 64 MB, and scanning the 64 KiB header
-  plus the recent 16 MiB tail for >64 MB transcripts), queried on demand by `session_clusters`.
+  `session_stats` table plus normalized per-tool-call telemetry (zero raw arguments or tool outputs,
+  with at most one short redacted sample line per error signature, kept for 60 days) into
+  `tool_calls` for pi (including nested subagent runs) and Claude Code transcripts—automatically
+  deduplicating Claude bridge shadow logs against the pi sessions they mirror, and excluding benign
+  no-match exits from search tools (`rg`, `grep`, `pgrep`, `git grep`, `git diff --quiet`) so they
+  do not inflate error streaks (streaming >16 MB transcripts up to 64 MB, and scanning the 64 KiB
+  header plus the recent 16 MiB tail while preserving prior tool-call history for >64 MB
+  transcripts). `session_clusters` queries top-level sessions on demand.
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
   via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —
@@ -2942,7 +2948,7 @@ Atlas learning is **optional and off by default** (`Atlas learns: OFF`). Turn it
 
 One four-step loop governs everything:
 
-1. **Watch (local only):** While you work in pi, Claude Code, and Codex, Deckhand indexes transcripts locally for search and counts directly observable error and retry streaks with zero extra model calls.
+1. **Watch (local only):** While you work in pi (including nested subagent runs), Claude Code, and Codex, Deckhand indexes transcripts locally for search and records directly observable error streaks, retry loops, and normalized tool-call telemetry with zero extra model calls (benign no-match exits from search tools like `rg` or `grep` are not counted as errors, and Claude bridge shadow logs mirroring pi sessions are deduplicated automatically).
 2. **Suggest:** After a session ends, Deckhand sends a secret-redacted summary to the `review_model` you chose on your own account (capped by your 24-hour token budget) to propose memory notes, skills, or rules. Deckhand also checks your local history for repeated error or retry streaks and proposes pi runtime loop-breakers when the same pattern recurs.
 3. **You decide:** Suggestions wait in **Atlas → Inbox** as calm, plain-English cards showing why the suggestion came up, how many sessions it appeared in, and what happens if you turn it on (with inline warnings for conflicts, duplicates, or replacements). Choose **Turn on** (`A`), **Dismiss** (`D`, clears and remembers in **History & Safety → Dismissed** so it is not re-suggested), or **Not now** (`X` or `Shift+D`, clears the card once without remembering it). Press `Enter` on any card for exact file/diff details, character budget, and **When agents see it** (`Every session` vs `Only when relevant`) and **Where** controls. Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac.
 4. **Keep checking:** Every approved change has one-click **Undo** in **History & Safety**, every pi runtime policy auto-pauses for the current tab after its per-session cap (default 3×), and either a >30% 7-day undo rate or a >=75% 7-day Inbox dismissal rate over >=8 memory/skill decisions automatically pauses learning (and >30% undo rate pauses mods).

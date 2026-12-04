@@ -163,7 +163,7 @@ session_clusters_query :: proc(
 		sql_str := fmt.tprintf(
 			"SELECT harness, project_root, model, COUNT(*) AS cnt, MAX(%s) AS max_v " +
 			"FROM session_stats " +
-			"WHERE date_ts >= ?1 AND %s >= ?2%s " +
+			"WHERE date_ts >= ?1 AND is_subagent = 0 AND %s >= ?2%s " +
 			"GROUP BY harness, project_root, model " +
 			"HAVING cnt >= ?3 " +
 			"ORDER BY cnt DESC, max_v DESC " +
@@ -242,7 +242,7 @@ session_clusters_query :: proc(
 				"SELECT '%s' AS cause, harness, project_root, model, title, date_ts, source_path, "+
 				"ROW_NUMBER() OVER (PARTITION BY harness, project_root, model ORDER BY date_ts DESC) AS rn "+
 				"FROM session_stats "+
-				"WHERE date_ts >= ?1 AND %s >= %d%s",
+				"WHERE date_ts >= ?1 AND is_subagent = 0 AND %s >= %d%s",
 				spec.cause, spec.column, spec.threshold, sample_scope_clause,
 			)
 			branch_n += 1

@@ -740,7 +740,7 @@ curator_query_session_outcomes_60d :: proc(now_ts: i64, allocator := context.tem
 	sql_str :: `
 		SELECT source_path, max_err_streak, interrupts
 		FROM session_stats
-		WHERE date_ts >= ?1
+		WHERE date_ts >= ?1 AND is_subagent = 0
 		ORDER BY date_ts DESC
 		LIMIT ?2
 	`
@@ -1140,7 +1140,7 @@ curator_query_north_star_sessions :: proc(now_ts: i64 = 0) -> (w7: North_Star_Wi
 			COALESCE(SUM(CASE WHEN date_ts >= ?2 AND max_identical_call_streak >= 3 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN date_ts >= ?2 THEN interrupts ELSE 0 END), 0)
 		FROM session_stats
-		WHERE date_ts >= ?1
+		WHERE date_ts >= ?1 AND is_subagent = 0
 	`
 
 	stmt, perr := sq.prepare(db, sql_str)

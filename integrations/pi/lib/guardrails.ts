@@ -31,6 +31,9 @@ import path from "node:path";
 // Type-only import, so the pure functions here load under plain node for test/unit.test.ts.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, commandPaths, GUARDRAILS_CAP, loadedCommands, parseClaim } from "./claims.ts";
+import { isMutatingCommand, mutatingReason } from "./shell-scanner.ts";
+
+export { isMutatingCommand, mutatingReason };
 
 // Opt-in presets: name -> [pattern, why], each matched against the whole bash command.
 // None is on unless the user's config enables it (e.g. "enable": {"force-push": "ask"}).
@@ -295,13 +298,7 @@ export function warnOnce(warnings: string[], ctx: Pick<ExtensionContext, "hasUI"
 	warned = new Set(warnings);
 }
 
-// Mutating commands blocked outright in read-only children (reviewers).
-const MUTATING: RegExp[] = [
-	/\bgit\b[^|;&]*\b(?:commit|push|merge|rebase|reset|checkout|switch|stash|apply|am|cherry-pick|revert|tag|branch\s+-[dDmM]|worktree\s+(?:add|remove))\b/,
-	/\b(?:rm|mv|cp|chmod|chown|touch|mkdir|tee)\b/,
-	/(?:^|[^<>&0-9=-])>{1,2}(?![>&])(?!\s*\/dev\/null)/,
-	/\bsed\s+[^|;&]*-i\b/,
-];
+// Read-only mutation checking lives in lib/shell-scanner.ts (mutatingReason / isMutatingCommand).
 
 /** Whether `p` (relative to `cwd`) is a background shell output file (extensions/shell). */
 export function isShellLog(p: string, cwd: string): boolean {
@@ -340,8 +337,13 @@ export const MAX_TESTED = 64 * 1024;
  * needs confirmation. Read-only sessions block mutating commands whatever the rules say.
  */
 export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = []): { block?: string; confirm: string[] } {
-	if (readonly && MUTATING.some((r) => r.test(cmd))) {
-		return { block: "Read-only session: mutating commands are not allowed.", confirm: [] };
+	if (readonly) {
+		const reason = mutatingReason(cmd);
+		if (reason) {
+			const clean = redact(reason, true).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+			const clipped = clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
+			return { block: `Read-only session: mutating commands are not allowed. (${clipped})`, confirm: [] };
+		}
 	}
 	// User regexes see at most the first MAX_TESTED chars, so a slow pattern cannot stall on a huge command.
 	const head = cmd.length > MAX_TESTED ? cmd.slice(0, MAX_TESTED) : cmd;

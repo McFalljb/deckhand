@@ -160,7 +160,7 @@ test("read-only sessions: edits, mutating commands and other tools rejected; rea
 	try {
 		const msg = await turn(`edit: ${p.cwd}/a.ts\nwrite: b.md\nrun: rm build.log\nrun: echo hi > out.txt\nmcp:\nrun: git status\nread: ${p.cwd}/README.md`);
 		assert.deepEqual(outcomes(msg).map(([, o]) => o.optionId), ["deny", "deny", "deny", "deny", "deny", "once", "once"]);
-		assert.equal((thinkingOf(msg).match(/✗ refused \(read-only session\)/g) ?? []).length, 5);
+		assert.equal((thinkingOf(msg).match(/✗ refused \(read-only session(?:; [^)]+)?\)/g) ?? []).length, 5);
 	} finally {
 		await ag.closeAll();
 	}
@@ -775,6 +775,32 @@ test("read-only: a request with a path Deckhand cannot read is refused", async (
 	assert.equal(d.allowed, false);
 	assert.match(d.note, /read-only session/);
 	assert.equal((await ask2({ toolCallId: "c", kind: "read", locations: [{ path: path.join(p.cwd, "a.ts") }] }, { cwd: p.cwd, readonly: true })).allowed, true);
+});
+
+test("read-only: Antigravity execute calls use the shell scanner (read-only allowed, mutating refused)", async () => {
+	const p = project();
+	const ok = await ask2(
+		{ toolCallId: "ro-ok", kind: "execute", rawInput: { CommandLine: "git diff origin/main..HEAD -- engine/app/reset.odin" } },
+		{ cwd: p.cwd, readonly: true },
+	);
+	assert.equal(ok.allowed, true, ok.note);
+	const ok2 = await ask2(
+		{ toolCallId: "ro-ok2", kind: "execute", rawInput: { CommandLine: "rg -n \"rm -rf\" docs" } },
+		{ cwd: p.cwd, readonly: true },
+	);
+	assert.equal(ok2.allowed, true, ok2.note);
+	const bad = await ask2(
+		{ toolCallId: "ro-bad", kind: "execute", rawInput: { CommandLine: "sed -ni 's/a/b/p' file.txt" } },
+		{ cwd: p.cwd, readonly: true },
+	);
+	assert.equal(bad.allowed, false);
+	assert.match(bad.note, /refused \(read-only session; sed -i\)/);
+	const badPipe = await ask2(
+		{ toolCallId: "ro-bad-pipe", kind: "execute", rawInput: { CommandLine: "echo hi | sh" } },
+		{ cwd: p.cwd, readonly: true },
+	);
+	assert.equal(badPipe.allowed, false);
+	assert.match(badPipe.note, /refused \(read-only session; pipes a script into a shell \(cannot be inspected\)\)/);
 });
 
 test("a follow-up prompt sets the chosen thinking level again (agy may have changed it during the turn)", async () => {

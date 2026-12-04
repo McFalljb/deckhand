@@ -2248,10 +2248,27 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
 
 - **Guardrails** (`guardrails`, on by default): your ask/block rules on shell commands (pi-kit's
   config files: `~/.pi/agent/extensions/guardrails/config.json`, a project's
-  `.pi/guardrails.json`; with no rules nothing asks), read-only jobs enforced, secret-looking
+  `.pi/guardrails.json`; with no rules nothing asks), read-only sessions enforced (blocks `edit`,
+  `write`, background shell tools, and mutating `bash` commands), secret-looking
   strings redacted from tool output, file reads included: the agent sees `[REDACTED]` where a key
   or token is. So that a file it read is never saved with the marker in place of the real value,
   a write or edit carrying `[REDACTED]` is refused once something was redacted in that session.
+  In a read-only session (`PI_KIT_READONLY=1`, read-only subagents and jobs), shell commands are
+  checked by an accident guard (not a sandbox), and every refusal names the reason in parentheses
+  (and fails closed on syntax the scanner cannot parse with confidence):
+  - **In scope:** output redirections to a file (other than `/dev/null`, `/dev/stdout`,
+    `/dev/stderr`, and fd duplications like `2>&1`); mutating command words (also behind
+    transparent wrappers); `git` subcommands per the read-only/mutating rules; in-place flags
+    (`sed -i`/`-I`, `perl -i`, `awk -i inplace`); `find -delete`/`-exec` and `fd -x`; dynamic
+    command words from `$(...)`, backticks or brace expansion; command text written literally and
+    run by `bash -c`, `eval`, `trap`, `ssh`, `watch`, `parallel`, `env -S`, `flock -c`, a heredoc
+    or here-string fed to a shell, or `find -exec`/`fd -x` (scanned as written); and piping
+    directly into a shell with no `-c` and no script operand (`coproc` is also refused).
+  - **Out of scope:** anything a tool does through its own options, config or mini-language
+    (sed/awk scripts, `git -c`, `git fetch` refspecs, `ssh -o`, `--output`, `curl -o`, `sort -o`,
+    `tar`, `make`, package managers, `docker`, `kubectl`, editors); input the guard cannot see
+    (script files, stdin into groups/compounds, `<` file or process-substitution stdin into a
+    shell, plain `$VAR` command words); and interpreters (`python3 -c`, `node -e`, `ruby -e`).
   `/guardrails` lists the rules.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a

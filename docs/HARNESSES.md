@@ -124,10 +124,18 @@ build, pi starts without it.
 
 **Read-only.** Read-only jobs (`access: read`) pass `--tools read,grep,find,ls --exclude-tools
 mcp__* --no-mcp`, which keeps every extension tool from the model. `PI_KIT_READONLY=1` also keeps
-`shell` from registering at all, and turns the optional `guardrails` read-only (blocks `edit`,
-`write` and mutating `bash`, plus secret redaction of what `read` returns). Chats are full pi (the
-former **Start chats read-only** is gone): what a chat's agent may do is the chats folder's
-`AGENTS.md`'s to say.
+`shell` from registering at all, and turns the optional `guardrails` read-only: it blocks `edit`,
+`write` and mutating `bash`, and redacts secrets in what `read` returns. Mutating `bash` commands
+are checked by `lib/shell-scanner.ts`, an accident guard rather than a sandbox; refusals name the
+reason and fail closed on syntax it cannot parse. In scope: output redirections to files, mutating
+command words and wrappers, `git` subcommand rules, in-place `sed`/`perl`/`awk`,
+`find -delete`/`-exec`, `fd -x`, dynamic `$(...)`/backtick/brace command words, literal nested
+command text scanned as written, and piping directly into a shell. Out of scope: tool options,
+config and mini-languages such as sed/awk scripts, `git -c`, `git fetch` refspecs, `--output` or
+`curl -o`; input the guard cannot see such as script files and plain `$VAR` command words; and
+interpreters. A finding is in scope only if it falls in an in-scope category or is a missing
+command word or wrapper. Chats are full pi (the former **Start chats read-only** is gone): what a
+chat's agent may do is the chats folder's `AGENTS.md`'s to say.
 
 ## 3a. Antigravity in pi tabs (preview)
 

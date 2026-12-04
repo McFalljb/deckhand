@@ -60,7 +60,7 @@ Client :: struct {
 	busy:      int, // inside frame() or event() (main.odin): the window may hold pointers into the replica
 	facts_sent: string, // window.facts as last sent (client_facts; heap)
 	tab_facts_sent: map[u64]string, // each tab's window.tab_facts as last sent (heap)
-	facting:   bool, // client_facts runs (it pumps the core, which may run a command)
+	facting:   bool, // client_facts is pumping the core (nested calls still send changed facts, without re-pumping)
 	// the link carries all but state: the core's requests, the tab host, the window's facts (the
 	// app's init until client_attach subscribes: client_connect; the window's unit tests:
 	// client_attach_host)
@@ -376,11 +376,11 @@ tab_facts_of :: proc(tab_id: u64) -> (f: core.Tab_Facts, ok: bool) {
 }
 
 // Sends the core what only the window knows, where it changed since it was last sent (window.facts,
-// window.tab_facts), and has the core read it. Main thread; a no-op without a link.
+// window.tab_facts), and has the core read it. Main thread; a no-op without a link. A nested call
+// while client_pump() is running (e.g. app_spawn inside a tab_host.call) still writes changed facts
+// onto the link so they precede any command that follows, without recursively re-pumping.
 client_facts :: proc() {
-	if !client_link_up() || client.facting || sync.current_thread_id() != client.main do return
-	client.facting = true
-	defer client.facting = false
+	if !client_link_up() || sync.current_thread_id() != client.main do return
 	heap := runtime.heap_allocator()
 	sent := false
 	f := core.Window_Facts{active = app.window_active, dpi = app.dpi, job_sheet_open = job_sheet_open(), unsaved = tab_views_unsaved_paths()}
@@ -411,7 +411,11 @@ client_facts :: proc() {
 		} else do client.tab_facts_sent[id] = strings.clone(text, heap)
 		sent = true
 	}
-	if sent do client_pump()
+	if sent && !client.facting {
+		client.facting = true
+		defer client.facting = false
+		client_pump()
+	}
 }
 
 // The tab closed (tab_view_drop): what was sent of it goes (the core drops its copy itself).

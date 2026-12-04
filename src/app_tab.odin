@@ -569,6 +569,10 @@ app_spawn :: proc(a: ^App_Proc, argv: []string, cwd: string) -> bool {
 		app_mint_ask(a, argv, cwd)
 		return true
 	}
+	// In-process: if app_spawn ran inside client_facts()'s pump (client.facting == true),
+	// client_facts() queued the new key on the memory link without re-pumping; drain it into
+	// the core before launching the child so hello sees it immediately.
+	if client_link_up() do core.window_link_pump()
 	return app_spawn_env(a, argv, cwd, app_env(a.tab_id, nil))
 }
 
@@ -598,6 +602,7 @@ app_spawn_env :: proc(a: ^App_Proc, argv: []string, cwd: string, env: []string) 
 	core.posix_spawn_file_actions_adddup2(&fa, i32(fds[1]), 2)
 	core.posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(cwd, context.temp_allocator))
 	pid: posix.pid_t
+	client_facts() // cheap second line of defence (deduped no-op when facts are already current)
 	// argv[0] on PATH; the child's environment is env
 	sync.rw_mutex_shared_lock(&core.fork_lock) // fork_lock, pty.odin
 	err := posix.posix_spawnp(&pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))

@@ -41,6 +41,8 @@ when ODIN_OS == .Darwin {
 	@(default_calling_convention = "c")
 	foreign pdframes {
 		dh_frames_serve_start :: proc(mtl_device: rawptr) -> c.int ---
+		dh_frames_test_serve_start :: proc() ---
+		dh_frames_test_serve_stop :: proc() ---
 		dh_frames_service :: proc() -> cstring ---
 		dh_frames_device_id :: proc() -> u64 ---
 		dh_frames_qlimit :: proc() -> c.int ---

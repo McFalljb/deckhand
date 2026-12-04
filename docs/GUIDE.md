@@ -209,7 +209,12 @@ then restart the tab.
 
 The Todos panel reads [rpiv-todo](https://www.npmjs.com/package/@juicesharp/rpiv-todo) and the
 Subagents panel [pi-subagents](https://www.npmjs.com/package/pi-subagents), when you have them
-installed in pi; another extension that publishes those panels itself takes them over.
+installed in pi; another extension that publishes those panels itself takes them over. When
+`rpiv-todo` is loaded in a Deckhand pi tab, Deckhand also restates the session's open todos to the
+agent after compaction, after `/tree` or resume, and after a long stretch (40 assistant replies
+since the last full todo list) so open work survives compaction without the model having to
+remember. Each restatement is a visible one-line entry in the transcript (`Deckhand restated N open
+todos to the agent`) that you can expand to read the full list.
 
 If you already have pi-kit installed, it works next to Deckhand's integration: its own
 Deckhand parts (`desk-bridge`, `desk`, `desk-browser`) stay inactive in Deckhand's tabs, and its
@@ -329,6 +334,8 @@ names the command to run.
   `deckhand-desk` skill), appended instructions and custom extension prompt sections are forwarded
   to new agy sessions as well.
 - agy keeps the conversation itself. When pi compacts, it keeps a short note instead of a summary.
+  When `rpiv-todo` is loaded and open todos exist, agy's own automatic or manual `/antigravity
+  compact` also restates them so they arrive on the next turn.
   Deckhand goes on in agy's session only when it holds exactly the conversation you see. If another
   model answered earlier, you went back in `/tree`, `/fork`ed or `/resume`d an older branch, or
   another pi session is using that agy session, Deckhand starts a new agy session and gives it the

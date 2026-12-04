@@ -26,9 +26,31 @@
 
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CAPS_CLAIM, CAPS_QUERY, PANEL_CAPS, parseClaim } from "../../lib/claims.ts";
-import { adoptEnv, inDesk, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
-import { type Data, deskPanels, hideCompleted, nextHide, type Panel, resumeTodos, type Run, SUBAGENT_EVENTS, subagentTask, type TodoState, todosFromBranch, todoView, trackFinished, trackTodos } from "../../lib/rows.ts";
+import { CAPS_CLAIM, CAPS_QUERY, loadedTools, PANEL_CAPS, parseClaim } from "../../lib/claims.ts";
+import { adoptEnv, AGY_COMPACTED_EVENT, inDesk, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
+import { registerOneLineMessageRenderer } from "../../lib/text.ts";
+import {
+	analyzeTodoBranch,
+	type Data,
+	deskPanels,
+	formatOpenTodosBlock,
+	hideCompleted,
+	nextHide,
+	openTodos,
+	type Panel,
+	resumeTodos,
+	type Run,
+	SUBAGENT_EVENTS,
+	subagentTask,
+	TODO_CONTEXT_TYPE,
+	type TodoRestateReason,
+	todoRestateSummary,
+	type TodoState,
+	todosFromBranch,
+	todoView,
+	trackFinished,
+	trackTodos,
+} from "../../lib/rows.ts";
 
 const OURS = new Set(Object.values(PANEL_CAPS)); // the panels this producer publishes
 const arr = (v: unknown) => (Array.isArray(v) ? v : []);
@@ -48,6 +70,57 @@ export default function (pi: ExtensionAPI) {
 	let stopRead: (() => void) | undefined;
 	let again = false;
 	let expiry: NodeJS.Timeout | undefined;
+	let sessionCtx: ExtensionContext | undefined;
+	let resumedWithOpenTodos = false;
+	let treeBoundaryIdx = -1;
+	let lastCompactedId: string | undefined;
+	let pendingRestateBody: string | undefined;
+
+	// One-line collapsed transcript rendering for `deckhand-todos`; expanded, pi draws the full list.
+	registerOneLineMessageRenderer(pi as any, TODO_CONTEXT_TYPE, (content, details) => ({
+		head: todoRestateSummary(content, details),
+		expandable: true,
+	}));
+
+	function canRestateTodos(): boolean {
+		if (!active) return false;
+		if (process.env.PI_SUBAGENT_CHILD === "1" || process.env.PI_KIT_READONLY === "1") return false;
+		return loadedTools(pi as any, ["todo"]).size > 0;
+	}
+
+	function branchOf(ctx?: ExtensionContext): unknown[] {
+		try {
+			const b = (ctx ?? sessionCtx)?.sessionManager?.getBranch?.();
+			return Array.isArray(b) ? b : b ? Array.from(b) : [];
+		} catch {
+			return [];
+		}
+	}
+
+	function makeRestateMessage(reason: TodoRestateReason, block: { text: string; body: string; count: number }) {
+		return {
+			customType: TODO_CONTEXT_TYPE,
+			content: block.text,
+			display: true,
+			details: { reason, count: block.count, body: block.body },
+		};
+	}
+
+	function restateViaSend(reason: TodoRestateReason, ctx?: ExtensionContext, steer = false) {
+		if (!canRestateTodos()) return;
+		try {
+			const branch = branchOf(ctx);
+			const fresh = todosFromBranch(branch);
+			if (fresh.tasks.length) setTodos(fresh);
+			const block = formatOpenTodosBlock(data.todos, reason);
+			if (!block) return;
+			const analysis = analyzeTodoBranch(branch, block.body);
+			if (analysis.alreadyAtTail) return;
+			pendingRestateBody = block.body;
+			resumedWithOpenTodos = false;
+			pi.sendMessage(makeRestateMessage(reason, block), steer ? { triggerTurn: true, deliverAs: "steer" } : { triggerTurn: false });
+		} catch {}
+	}
 
 	function publish() {
 		if (!active || !desk) return;
@@ -96,6 +169,10 @@ export default function (pi: ExtensionAPI) {
 		data.shells = rows;
 		publish();
 	});
+	pi.events.on(AGY_COMPACTED_EVENT, () => {
+		if (!active) return;
+		restateViaSend("compaction", sessionCtx, false);
+	});
 
 	function readSubagents() {
 		subTimer = undefined;
@@ -142,22 +219,104 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_e, ctx) => {
 		if (ctx.mode !== "tui" || !inDesk()) return;
 		active = true;
+		sessionCtx = ctx;
+		treeBoundaryIdx = -1;
+		lastCompactedId = undefined;
+		pendingRestateBody = undefined;
 		try {
 			setTodos(todosFromBranch(ctx.sessionManager.getBranch()), "start");
 		} catch {}
+		resumedWithOpenTodos = openTodos(data.todos).length > 0;
 		pi.events.emit(CAPS_QUERY, { from: "deckhand", capabilities: Object.keys(PANEL_CAPS) });
 		subagentsChanged();
 	});
 	const replayTodos = (reset?: "start" | "compact") => (_e: unknown, ctx: ExtensionContext) => {
 		if (!active) return;
+		sessionCtx = ctx;
 		try {
 			setTodos(todosFromBranch(ctx.sessionManager.getBranch()), reset);
 		} catch {}
 		publish();
 	};
-	pi.on("session_tree", replayTodos("start"));
-	pi.on("session_compact", replayTodos("compact"));
-	pi.on("turn_end", replayTodos()); // todo changes made through another tool (codemode) leave no todo tool_result
+	pi.on("session_tree", (e, ctx) => {
+		if (!active) return;
+		sessionCtx = ctx;
+		pendingRestateBody = undefined;
+		lastCompactedId = undefined;
+		resumedWithOpenTodos = false;
+		const branch = branchOf(ctx);
+		treeBoundaryIdx = branch.length - 1;
+		try {
+			setTodos(todosFromBranch(branch), "start");
+		} catch {}
+		publish();
+	});
+	pi.on("session_compact", (e, ctx) => {
+		if (!active) return;
+		sessionCtx = ctx;
+		const branch = branchOf(ctx);
+		try {
+			setTodos(todosFromBranch(branch), "compact");
+		} catch {}
+		publish();
+		if (!canRestateTodos()) return;
+		try {
+			const compactId = typeof (e as any)?.compactionEntry?.id === "string" ? (e as any).compactionEntry.id : undefined;
+			if (compactId && compactId === lastCompactedId) return;
+			const block = formatOpenTodosBlock(data.todos, "compaction");
+			if (!block) return;
+			const analysis = analyzeTodoBranch(branch, block.body);
+			if (analysis.alreadyAtTail) return;
+			lastCompactedId = compactId;
+			pendingRestateBody = block.body;
+			resumedWithOpenTodos = false;
+			// In pi's agent-session.js: manual /compact is idle (`triggerTurn: false` appends directly);
+			// overflow retry (`willRetry: true`), mid-run threshold compaction after tool results
+			// (`prepareNextTurn` -> `_compactBeforeNextAssistantResponse`), and threshold compaction with
+			// queued messages (`hasPendingMessages()`) continue immediately into the next LLM call, where
+			// `triggerTurn: false` would sit in `_pendingCustomMessages` until turn_end, so `deliverAs: "steer"`
+			// puts the restatement ahead of the continued LLM call without starting an extra turn.
+			const reason = (e as any)?.reason;
+			const willContinueNow =
+				reason !== "manual" &&
+				((e as any)?.willRetry === true || ctx.hasPendingMessages?.() === true || analysis.lastMessageRole === "toolResult");
+			pi.sendMessage(
+				makeRestateMessage("compaction", block),
+				willContinueNow ? { triggerTurn: true, deliverAs: "steer" } : { triggerTurn: false },
+			);
+		} catch {}
+	});
+	pi.on("before_agent_start", (_e, ctx) => {
+		if (!canRestateTodos()) return;
+		sessionCtx = ctx;
+		try {
+			const branch = branchOf(ctx);
+			const fresh = todosFromBranch(branch);
+			if (fresh.tasks.length) setTodos(fresh);
+			const probe = formatOpenTodosBlock(data.todos, "resume");
+			if (!probe) {
+				resumedWithOpenTodos = false;
+				return;
+			}
+			// Guard against pre-prompt compaction inside _prepareRun whose sendMessage(triggerTurn: false)
+			// is queued in _pendingCustomMessages and has not flushed to getBranch() yet.
+			if (pendingRestateBody === probe.body) return;
+			const analysis = analyzeTodoBranch(branch, probe.body, {
+				treeBoundaryIdx,
+				resumed: resumedWithOpenTodos,
+			});
+			if (!analysis.reason) return;
+			const block = formatOpenTodosBlock(data.todos, analysis.reason);
+			if (!block) return;
+			resumedWithOpenTodos = false;
+			treeBoundaryIdx = -1;
+			return { message: makeRestateMessage(analysis.reason, block) };
+		} catch {}
+	});
+	pi.on("turn_end", (e, ctx) => {
+		pendingRestateBody = undefined;
+		replayTodos()(e, ctx);
+	}); // todo changes made through another tool (codemode) leave no todo tool_result
 	pi.on("agent_start", () => {
 		if (!active) return;
 		hideCompleted(view); // todos completed in earlier runs stop being listed
@@ -180,6 +339,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		if (!active) return;
 		active = false;
+		sessionCtx = undefined;
+		resumedWithOpenTodos = false;
+		treeBoundaryIdx = -1;
+		lastCompactedId = undefined;
+		pendingRestateBody = undefined;
 		clearTimeout(subTimer);
 		clearTimeout(expiry);
 		stopRead?.();

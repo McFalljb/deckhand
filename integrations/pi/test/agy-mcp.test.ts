@@ -3322,3 +3322,164 @@ test("no-delegation deny file: an unchanged update rewrites a file that went mis
 		f.cleanupSync();
 	}
 });
+
+test("todo restatement on Antigravity: parked tool results do not label it as [User steer], unparked toolResults are not dropped, and persisted restatement reaches agy", () => {
+	const todoText =
+		"[Deckhand: this session's open todos, restated after compaction. Keep them current with the todo tool.]\n- [in_progress] #1 Keep going";
+	const assistantToolCall = {
+		role: "assistant",
+		provider: "antigravity",
+		responseId: "s1",
+		timestamp: 100,
+		content: [{ type: "toolCall", id: "c1", name: "desk_state", arguments: {} }],
+	};
+
+	// Hazard 1: parked bridged MCP tool results with a trailing Deckhand todo restatement (and a real steer)
+	const parkedMsgs = [
+		user("check"),
+		assistantToolCall,
+		toolResult("c1", "desk_state", [{ type: "text", text: "2 sessions" }]),
+		user(todoText),
+		user("also check logs"),
+	];
+	const extracted = extractTrailingToolResults(parkedMsgs) as any;
+	assert.equal(extracted.results.length, 1);
+	assert.equal(extracted.steerText, "also check logs", "Deckhand todo restatement is not put into steerText");
+	assert.equal(extracted.noteText, todoText, "Deckhand todo restatement is separated as noteText");
+
+	// Hazard 2: unparked trailing toolResults followed by a Deckhand todo restatement -> toolResults are preserved, not dropped!
+	const unparkedMsgs = [user("check"), assistantToolCall, toolResult("c1", "desk_state", [{ type: "text", text: "2 sessions" }]), user(todoText)];
+	const plan = planTurn(unparkedMsgs, undefined);
+	assert.ok(!("error" in plan));
+	assert.equal(plan.mode, "new");
+	const joined = plan.blocks.map((b: any) => b.text).join("\n");
+	assert.match(joined, /2 sessions/, "unparked toolResult must not be dropped when a trailing user/todo message exists");
+	assert.match(joined, /restated after compaction/, "todo restatement is carried alongside the unparked toolResult");
+
+	// Normal post-compaction turn: persisted custom message (role: "user" after convertToLlm) before user prompt reaches agy
+	const postCompactPlan = planTurn(
+		[
+			user("earlier"),
+			{ role: "assistant", provider: "antigravity", responseId: "s1", timestamp: 200, content: [{ type: "text", text: "done" }] },
+			user(todoText),
+			user("what next?"),
+		],
+		{ acpSessionId: "s1", produced: [{ ts: 200, ok: true }] },
+	);
+	assert.ok(!("error" in postCompactPlan));
+	assert.equal(postCompactPlan.mode, "continue");
+	assert.deepEqual(
+		postCompactPlan.blocks.map((b: any) => b.text),
+		[todoText, "what next?"],
+	);
+});
+
+test("todo restatement on Antigravity: onCompacted fires when agy auto-compacts below threshold (without pi session_compact) and extensions/antigravity emits AGY_COMPACTED_EVENT", async () => {
+	const cwd = mkdtempSync(path.join(TMP_ROOT, "proj-cmp-"));
+	const log = path.join(TMP_ROOT, `log-cmp-${seq++}.jsonl`);
+	const env = { ...agyEnv(), FAKE_AGY_LOG: log };
+	const events: { sessionId: string; piWillEmitCompact: boolean }[] = [];
+	const ag = createAntigravity({
+		agyPath: FAKE,
+		cwd: () => cwd,
+		env,
+		approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
+		compactionThreshold: () => 400_000,
+		onCompacted: (info) => events.push(info),
+	});
+	try {
+		// Fake-agy's `occupancy:410000` reports 410,000 before /compact and 35,000 after -> below 400k threshold, so pi's session_compact does NOT fire!
+		const res = await drive(ag.provider.streamSimple(MODEL, { messages: [user("occupancy:410000")] }, { sessionId: "agy-cmp-1" }));
+		assert.equal(res.msg.stopReason, "stop", res.msg.errorMessage);
+		assert.deepEqual(events, [{ sessionId: "agy-cmp-1", piWillEmitCompact: false }]);
+	} finally {
+		await ag.closeAll();
+	}
+
+	// Extension wiring: extensions/antigravity emits AGY_COMPACTED_EVENT on /antigravity compact and on auto-compact below threshold
+	const { default: antigravityExt } = await import("../extensions/antigravity/index.ts");
+	const { dataRoot } = await import("../lib/agy-accounts.ts");
+	const { AGY_COMPACTED_EVENT } = await import("../lib/protocol.ts");
+	const handlers = new Map<string, Function[]>();
+	const commands = new Map<string, any>();
+	const emitted: [string, any][] = [];
+	let registeredProvider: any;
+	const pi: any = {
+		on: (ev: string, fn: Function) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]),
+		registerTool: () => {},
+		registerCommand: (n: string, c: any) => commands.set(n, c),
+		registerProvider: (p: any) => (registeredProvider = p),
+		unregisterProvider: () => {},
+		getActiveTools: () => ["read"],
+		getAllTools: () => [],
+		getSettings: () => ({ compaction: { enabled: true, reserveTokens: 600_000 } }),
+		events: { emit: (ev: string, data: any) => emitted.push([ev, data]), on: () => () => {} },
+	};
+	const binDir = mkdtempSync(path.join(TMP_ROOT, "agybin-cmp-"));
+	chmodSync(FAKE, 0o755);
+	symlinkSync(FAKE, path.join(binDir, "agy"));
+	const prevPath = process.env.PATH;
+	const prevProbe = (globalThis as any)[Symbol.for("deckhand.antigravity.probe")];
+	process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+	(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = { off: true, delayMs: 0 };
+	assertTempData();
+	const defProf = path.join(dataRoot(), "profiles", "default");
+	mkdirSync(path.join(defProf, "antigravity-acp"), { recursive: true });
+	writeFileSync(path.join(defProf, "antigravity-acp", "acp_token.json"), "{}");
+	const branch: any[] = [];
+	const ctx: any = {
+		cwd,
+		hasUI: false,
+		ui: { notify: () => {} },
+		model: { provider: "antigravity", id: "default", contextWindow: 1_000_000 },
+		modelRegistry: { refresh: async () => {}, registerProvider: () => {} },
+		sessionManager: { getBranch: () => branch, getSessionId: () => "ext-cmp-1" },
+	};
+	try {
+		antigravityExt(pi);
+		for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
+		const t1 = await drive(registeredProvider.streamSimple(MODEL, { messages: [user("occupancy:410000")] }, { sessionId: "ext-cmp-1" }));
+		assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+		assert.deepEqual(
+			emitted.filter(([e]) => e === AGY_COMPACTED_EVENT),
+			[[AGY_COMPACTED_EVENT, { sessionId: "ext-cmp-1" }]],
+			"auto-compact below threshold emits AGY_COMPACTED_EVENT",
+		);
+		// Second turn with 90k occupancy (below 400k auto-compact threshold, above fake-agy's 35k post-compact usage) so manual /antigravity compact actually compacts
+		const t2 = await drive(registeredProvider.streamSimple(MODEL, { messages: [user("occupancy:410000"), t1.msg, user("occupancy:90000")] }, { sessionId: "ext-cmp-1" }));
+		assert.equal(t2.msg.stopReason, "stop", t2.msg.errorMessage);
+		branch.push({ type: "message", id: "m1", message: t1.msg }, { type: "message", id: "m2", message: t2.msg });
+		await commands.get("antigravity").handler("compact", ctx);
+		assert.equal(emitted.filter(([e]) => e === AGY_COMPACTED_EVENT).length, 2, "/antigravity compact emits AGY_COMPACTED_EVENT");
+	} finally {
+		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+		process.env.PATH = prevPath;
+		(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = prevProbe;
+	}
+});
+
+test("todo restatement on Antigravity: closing the session during auto-compaction suppresses onCompacted", async () => {
+	const cwd = mkdtempSync(path.join(TMP_ROOT, "proj-cmp-close-"));
+	const log = path.join(TMP_ROOT, `log-cmp-close-${seq++}.jsonl`);
+	const env = { ...agyEnv(), FAKE_AGY_LOG: log };
+	const events: { sessionId: string; piWillEmitCompact: boolean }[] = [];
+	let closeP: Promise<void> | undefined;
+	const ag = createAntigravity({
+		agyPath: FAKE,
+		cwd: () => cwd,
+		env,
+		approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
+		compactionThreshold: () => 400_000,
+		status: (t) => {
+			if (t === "Antigravity: compacting…" && !closeP) closeP = ag.closeAll();
+		},
+		onCompacted: (info) => events.push(info),
+	});
+	try {
+		await drive(ag.provider.streamSimple(MODEL, { messages: [user("occupancy:410000")] }, { sessionId: "agy-cmp-close-1" }));
+		await closeP;
+		assert.deepEqual(events, [], "onCompacted must not fire when the session was closed during compaction");
+	} finally {
+		await ag.closeAll();
+	}
+});

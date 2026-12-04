@@ -354,6 +354,8 @@ export const MODE_QUERY = "kit:desk:mode?";
 /** Background shells and timers as rows (ShellRow[]), from a shell extension (the bundled optional
  *  `shell`, or pi-kit's): the Shells panel (`panels`) and the bridge's blockers. pi-kit's contract. */
 export const SHELL_ROWS_EVENT = "kit:shell:rows";
+/** Emitted by `extensions/antigravity` when `agy` compacted on its own without triggering pi's `session_compact`. */
+export const AGY_COMPACTED_EVENT = "deckhand:antigravity:compacted";
 /** Marks the rows the bundled `shell` emits (an own property of the array: pi's event bus passes it on). */
 export const OUR_SHELL_ROWS = Symbol.for("deckhand.shell.rows");
 /**

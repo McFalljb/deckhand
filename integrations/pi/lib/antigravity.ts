@@ -313,8 +313,8 @@ export function planTurn(
 	const blocks = tail.filter((m) => m.role === "user").flatMap(userBlocks);
 	const trailingTools = tail.filter((m) => m.role === "toolResult");
 	if (blocks.length === 0 && trailingTools.length === 0) return { error: "Antigravity: there is no new message to send" };
-	if (blocks.length === 0 && trailingTools.length > 0) {
-		// Unparked tool results (e.g. after a restart or dropped session): carry them into a fresh session.
+	if (trailingTools.length > 0) {
+		// Unparked tool results (e.g. after a restart or dropped session): carry them (and any trailing user/Deckhand messages) into a fresh session.
 		const summary = trailingTools
 			.map((m) => `[Tool result for ${m.toolName || m.toolCallId || "tool"}${m.isError ? " (error)" : ""}]: ${textOf(m.content)}`)
 			.join("\n\n");
@@ -323,6 +323,7 @@ export function planTurn(
 			blocks: [
 				...(prior.length ? [{ type: "text", text: catchUpText(prior) }] : []),
 				{ type: "text", text: `${summary}\n\nContinue from these tool results.` },
+				...blocks,
 			],
 			mode: "new",
 		};
@@ -562,6 +563,8 @@ export interface AntigravityOptions {
 	writeDenyFile?: (tmp: string, dest: string, content: string) => void;
 	/** Optional bridge factory override for tests (e.g. holding a turn across closeAll). */
 	createBridge?: typeof createPiToolBridge;
+	/** Called when `agy` auto-compacts at `end_turn` (`piWillEmitCompact`: true when pi's post-turn threshold hook will also record a compaction). */
+	onCompacted?: (info: { sessionId: string; piWillEmitCompact: boolean }) => void;
 }
 
 interface ParkedCall {
@@ -589,7 +592,7 @@ interface ActiveTurn {
 	/** Aborts the turn: cancels agy, settles any parked MCP promises with error, wakes the turn loop. */
 	abort: (reason?: string) => void;
 	/** Attaches a new pi Answer leg and delivers matching toolResults to unpark agy. */
-	resume: (answer: Answer, signal: AbortSignal | undefined, results: { toolCallId: string; content: McpCallResult["content"]; isError?: boolean }[], steerText: string) => void;
+	resume: (answer: Answer, signal: AbortSignal | undefined, results: { toolCallId: string; content: McpCallResult["content"]; isError?: boolean }[], steerText: string, noteText?: string) => void;
 	/** Resolves once the background agy turn has completely cleaned up. */
 	done: Promise<void>;
 }
@@ -783,7 +786,7 @@ export function createAntigravity(o: AntigravityOptions) {
 	): Promise<CompactResult> {
 		const beforeUsed = agy.contextUsed && agy.contextUsed > 0 ? agy.contextUsed : beforeUsedHint ?? agy.contextUsed;
 		let summary = "", prompted = false, sawUsageUpdate = false, sawToolCall = false, unexpected = false;
-		if (signal?.aborted) return { status: "cancelled", beforeUsed, summary };
+		if (st.closed || signal?.aborted) return { status: "cancelled", beforeUsed, summary };
 		let interrupted: "cancelled" | "timeout" | "error" | undefined;
 		let wake!: () => void;
 		const interruption = new Promise<void>((resolve) => (wake = resolve));
@@ -877,7 +880,9 @@ export function createAntigravity(o: AntigravityOptions) {
 
 		let status: CompactResult["status"];
 		let afterUsed: number | undefined = rawAfter;
-		if (interrupted) {
+		if (st.closed) {
+			status = "cancelled";
+		} else if (interrupted) {
 			status = interrupted;
 		} else if (unexpected || response?.stopReason !== "end_turn") {
 			status = "error";
@@ -949,8 +954,9 @@ export function createAntigravity(o: AntigravityOptions) {
 						return { status: "no-session" } as const;
 					}
 					agy = got.agy;
-				} catch {
+				} catch (e) {
 					drop(st!);
+					if (e instanceof SessionClosedError || st!.closed) return { status: "cancelled", summary: "" } as const;
 					return { status: "error", summary: "" } as const;
 				}
 			}
@@ -1133,14 +1139,14 @@ export function createAntigravity(o: AntigravityOptions) {
 
 		// If a prior turn is parked waiting for pi to execute bridged MCP tool(s):
 		if (st.activeTurn && !st.activeTurn.answer) {
-			const { results, steerText } = extractTrailingToolResults(messages);
+			const { results, steerText, noteText } = extractTrailingToolResults(messages);
 			const matched = results.filter((r) => st!.activeTurn!.parked.has(r.toolCallId));
 			if (matched.length > 0) {
 				// Non-blocking: emit notifications/tools/list_changed without holding back the parked tool result.
 				if (st.bridge) st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
 				answer.msg.timestamp = nextTimestamp(st, answer.msg.timestamp);
 				if (st.acpSessionId) answer.msg.responseId = st.acpSessionId;
-				st.activeTurn.resume(answer, signal, matched, steerText);
+				st.activeTurn.resume(answer, signal, matched, steerText, noteText);
 				return;
 			}
 			// Pi sent a different turn (aborted during tool execution, compacted, branched): abort the abandoned parked turn first.
@@ -1219,8 +1225,8 @@ export function createAntigravity(o: AntigravityOptions) {
 				if (!activeTurn.compacting) st!.agy?.cancel(); // during maintenance the compact helper handles cancellation
 				resolveAbort(ABORT);
 			},
-			resume(nextAnswer, nextSignal, results, steerText) {
-				if (activeTurn.aborted) {
+			resume(nextAnswer, nextSignal, results, steerText, noteText) {
+				if (activeTurn.aborted || st!.closed) {
 					nextAnswer.finish("aborted", "Request was aborted");
 					return;
 				}
@@ -1233,7 +1239,10 @@ export function createAntigravity(o: AntigravityOptions) {
 					if (!c) continue;
 					activeTurn.parked.delete(r.toolCallId);
 					const content = [...r.content];
-					if (steerText && i === results.length - 1) content.push({ type: "text", text: `\n[User steer: ${steerText}]` });
+					if (i === results.length - 1) {
+						if (noteText) content.push({ type: "text", text: `\n${noteText}` });
+						if (steerText) content.push({ type: "text", text: `\n[User steer: ${steerText}]` });
+					}
 					c.resolve({ content, ...(r.isError ? { isError: true } : {}) });
 				}
 				if (activeTurn.queued.length > 0) scheduleFlush();
@@ -1635,17 +1644,18 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (reason === "end_turn") {
 				try {
 					const used = agy.contextUsed;
-					if (endedTurn && !waiting && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && sawTurnUsage && used !== undefined) {
+					if (endedTurn && !waiting && !st.closed && !activeTurn.aborted && !activeTurn.legSignal?.aborted && activeTurn.answer && !activeTurn.parked.size && sawTurnUsage && used !== undefined) {
 						const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
 						if (threshold !== undefined && used <= threshold) st.compactHighWater = undefined;
 						if (threshold !== undefined && used > threshold && (st.compactHighWater === undefined || used >= st.compactHighWater + COMPACT_RETRY_GROWTH)) {
 							activeTurn.compacting = true;
 							const r = await runAgyCompact(st, agy, { signal: turnSignal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId: model.id, contextWindow: model.contextWindow });
-							if (r.status === "compacted") {
+							if (!st.closed && r.status === "compacted") {
 								if (r.afterUsed !== undefined) u = turnUsage();
 								const notice = compactionNotice(r);
 								activeTurn.answer.note(`↻ ${notice}`);
-								if (r.afterUsed === undefined || r.afterUsed > threshold) {
+								const piWillEmitCompact = r.afterUsed === undefined || r.afterUsed > threshold;
+								if (piWillEmitCompact) {
 									st.pendingAutoCompaction = {
 										responseId: st.acpSessionId ?? agy.sessionId,
 										timestamp: activeTurn.answer.msg.timestamp,
@@ -1653,6 +1663,9 @@ export function createAntigravity(o: AntigravityOptions) {
 										beforeUsed: r.beforeUsed,
 									};
 								}
+								try {
+									o.onCompacted?.({ sessionId: key, piWillEmitCompact });
+								} catch {}
 							}
 						}
 					}

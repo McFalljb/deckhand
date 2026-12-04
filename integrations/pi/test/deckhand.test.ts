@@ -13,7 +13,7 @@ import * as claims from "../lib/claims.ts";
 import { CAPS_CLAIM, CAPS_QUERY, PANEL_CAPS, parseClaim } from "../lib/claims.ts";
 import { COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, deckhandEnv, deskSocket, deskToken, envToken, inDesk, mergePanels, MODE_EVENT, PANELS_EVENT, RELOAD_COMMAND, TAB_EVENT } from "../lib/protocol.ts";
 
-const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "PI_DESK_SOCKET", "PI_DESK_TOKEN", "PI_DESK_CONTROL_TOKEN", "PI_KIT_READONLY"] as const;
+const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "PI_DESK_SOCKET", "PI_DESK_TOKEN", "PI_DESK_CONTROL_TOKEN", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD"] as const;
 
 /** Runs `f` with exactly `env` set among ENV (the rest unset), then puts everything back. */
 async function withEnv<T>(env: Partial<Record<(typeof ENV)[number], string>>, f: () => T | Promise<T>): Promise<T> {
@@ -46,11 +46,15 @@ function fakePi(others: { name: string; path: string }[] = []) {
 	const handlers = new Map<string, any[]>();
 	const listeners = new Map<string, ((x: any) => void)[]>();
 	const emitted: [string, any][] = [];
+	const sent: { message: any; options: any }[] = [];
+	const renderers = new Map<string, any>();
 	const pi: any = {
 		registerTool: (t: any) => tools.set(t.name, t),
 		registerCommand: (n: string, c: any) => commands.set(n, c),
+		registerMessageRenderer: (type: string, fn: any) => renderers.set(type, fn),
 		getAllTools: () => [...others.map((o) => ({ name: o.name, sourceInfo: { path: o.path } })), ...[...tools.keys()].map((name) => ({ name, sourceInfo: { path: "/deckhand/pi" } }))],
 		on: (e: string, f: any) => handlers.set(e, [...(handlers.get(e) ?? []), f]),
+		sendMessage: (message: any, options?: any) => void sent.push({ message, options }),
 		sendUserMessage: () => {},
 		events: {
 			on: (e: string, f: any) => (listeners.set(e, [...(listeners.get(e) ?? []), f]), () => listeners.set(e, (listeners.get(e) ?? []).filter((g) => g !== f))),
@@ -62,9 +66,11 @@ function fakePi(others: { name: string; path: string }[] = []) {
 	};
 	const ctx = (over: Record<string, any> = {}) => ({ mode: "tui", cwd: "/w", isIdle: () => true, hasPendingMessages: () => false, sessionManager: { getBranch: () => [], getSessionId: () => "s", getSessionFile: () => "" }, ...over });
 	const fire = async (e: string, ev: any = {}, c: any = ctx()) => {
-		for (const f of handlers.get(e) ?? []) await f(ev, c);
+		const out: any[] = [];
+		for (const f of handlers.get(e) ?? []) out.push(await f(ev, c));
+		return out;
 	};
-	return { pi, tools, commands, handlers, listeners, emitted, fire, ctx, ready: mod };
+	return { pi, tools, commands, handlers, listeners, emitted, sent, renderers, fire, ctx, ready: mod };
 }
 
 test("namespace: the bundled copy reads DECKHAND_* only; pi-kit's PI_DESK_* bridge variables and token symbol mean nothing to it", async () => {
@@ -310,4 +316,276 @@ test("panels: a late claim clears what we published for that panel (one empty pa
 	f.pi.events.emit(CAPS_CLAIM, { capability: "panels:todos", owner: "my-todos" });
 	assert.equal(published().length, n, "claimed again: nothing more");
 	await f.fire("session_shutdown");
+});
+
+// ---- open todos restatement (panels extension) ----
+
+test("panels todo restatement: session_compact sends once per compaction, uses steer only when run continues mid-run, and omits when no open todos", async () => {
+	const openTasks = [
+		{ id: 1, subject: "Done", status: "completed" },
+		{ id: 2, subject: "Finish tests", status: "in_progress", activeForm: "writing tests" },
+		{ id: 3, subject: "Update docs", status: "pending", blockedBy: [1, 2] },
+	];
+	const stateEntry = (tasks = openTasks) => ({ type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 4 } });
+	const branch: any[] = [stateEntry()];
+	const f = fakePi([{ name: "todo", path: "/ext/rpiv-todo/index.ts" }]);
+	let pendingMessages = false;
+	const makeCtx = () =>
+		f.ctx({
+			hasPendingMessages: () => pendingMessages,
+			sessionManager: { getBranch: () => branch, getSessionId: () => "s1", getSessionFile: () => "" },
+		});
+
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+		const { default: panels } = await import("../extensions/panels/index.ts");
+		panels(f.pi);
+		await f.fire("session_start", { reason: "startup" }, makeCtx());
+
+		// 1. Manual /compact while idle -> sendMessage with triggerTurn: false
+		branch.push({ type: "compaction", id: "cmp-1", summary: "sum", firstKeptEntryId: "e0", tokensBefore: 100 });
+		await f.fire("session_compact", { reason: "manual", willRetry: false, compactionEntry: { id: "cmp-1" } }, makeCtx());
+		assert.equal(f.sent.length, 1, "manual compaction restates open todos");
+		assert.equal(f.sent[0].message.customType, "deckhand-todos");
+		assert.equal(f.sent[0].message.display, true);
+		assert.match(f.sent[0].message.content, /^\[Deckhand: this session's open todos, restated after compaction\. Keep them current with the todo tool\.\]/);
+		assert.match(f.sent[0].message.content, /- \[in_progress\] #2 Finish tests \(writing tests\)/);
+		assert.match(f.sent[0].message.content, /- \[pending\] #3 Update docs \[blocked by #2\]/);
+		assert.doesNotMatch(f.sent[0].message.content, /Done/);
+		assert.deepEqual(f.sent[0].options, { triggerTurn: false });
+
+		// Duplicate session_compact for same compaction id does not resend
+		await f.fire("session_compact", { reason: "manual", willRetry: false, compactionEntry: { id: "cmp-1" } }, makeCtx());
+		assert.equal(f.sent.length, 1, "at most once per compaction");
+
+		// Simulate message appended to branch, then mid-run threshold compaction right after a toolResult
+		branch.push({ type: "custom_message", customType: "deckhand-todos", content: f.sent[0].message.content, display: true, details: f.sent[0].message.details });
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "read", arguments: {} }] } });
+		branch.push({ type: "message", message: { role: "toolResult", toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "ok" }] } });
+		branch.push({ type: "compaction", id: "cmp-2", summary: "sum2", firstKeptEntryId: "e1", tokensBefore: 200 });
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-2" } }, makeCtx());
+		assert.equal(f.sent.length, 2, "mid-run threshold compaction restates");
+		assert.deepEqual(f.sent[1].options, { triggerTurn: true, deliverAs: "steer" }, "mid-run tool-loop compaction steers into the next LLM call");
+
+		// Overflow recovery (willRetry: true) -> also delivers as steer into the retried call
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "err" }] } });
+		branch.push({ type: "compaction", id: "cmp-3", summary: "sum3", firstKeptEntryId: "e2", tokensBefore: 300 });
+		await f.fire("session_compact", { reason: "overflow", willRetry: true, compactionEntry: { id: "cmp-3" } }, makeCtx());
+		assert.equal(f.sent.length, 3);
+		assert.deepEqual(f.sent[2].options, { triggerTurn: true, deliverAs: "steer" });
+
+		// Post-run threshold compaction after a final assistant message with no pending messages -> triggerTurn: false (no extra LLM call!)
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "all done for now" }] } });
+		branch.push({ type: "compaction", id: "cmp-4", summary: "sum4", firstKeptEntryId: "e3", tokensBefore: 400 });
+		pendingMessages = false;
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "cmp-4" } }, makeCtx());
+		assert.equal(f.sent.length, 4);
+		assert.deepEqual(f.sent[3].options, { triggerTurn: false }, "post-run threshold compaction must not start an extra model call");
+
+		// Pre-prompt compaction followed immediately by before_agent_start (before _pendingCustomMessages flushes) -> no duplicate!
+		const basRes = await f.fire("before_agent_start", { messageType: "user", prompt: "go" }, makeCtx());
+		assert.equal(basRes.find((r) => r?.message), undefined, "before_agent_start does not duplicate a compaction restatement still waiting to flush");
+
+		// No open todos -> sends nothing on compaction
+		branch.push(stateEntry([{ id: 1, subject: "Done", status: "completed" }]));
+		branch.push({ type: "compaction", id: "cmp-5", summary: "sum5", firstKeptEntryId: "e4", tokensBefore: 500 });
+		await f.fire("session_compact", { reason: "manual", willRetry: false, compactionEntry: { id: "cmp-5" } }, makeCtx());
+		assert.equal(f.sent.length, 4, "no restatement when all todos are completed");
+
+		await f.fire("session_shutdown");
+	});
+});
+
+test("panels todo restatement: before_agent_start handles 40-turn staleness, /tree, resume/reload, no per-turn spam, and no consecutive duplicates", async () => {
+	const tasks = [{ id: 1, subject: "Build feature", status: "in_progress" }];
+	const branch: any[] = [];
+	const f = fakePi([{ name: "todo", path: "/ext/rpiv-todo/index.ts" }]);
+	const makeCtx = () => f.ctx({ sessionManager: { getBranch: () => branch, getSessionId: () => "s2", getSessionFile: () => "" } });
+
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+		const { default: panels } = await import("../extensions/panels/index.ts");
+		panels(f.pi);
+		await f.fire("session_start", { reason: "startup" }, makeCtx());
+
+		// Turn 1: agent creates todo -> tool_result updates state
+		branch.push({ type: "message", message: { role: "user", content: "start" } });
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "todo", arguments: {} }] } });
+		branch.push({ type: "message", message: { role: "toolResult", toolName: "todo", isError: false, details: { action: "create", params: {}, tasks, nextId: 2 } } });
+		await f.fire("tool_result", { toolName: "todo", isError: false, details: { action: "create", params: {}, tasks, nextId: 2 } }, makeCtx());
+
+		// Turns 2..39: no per-turn restatement!
+		for (let i = 0; i < 39; i++) {
+			branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: `step ${i}` }] } });
+		}
+		let out = await f.fire("before_agent_start", { messageType: "user", prompt: "keep going" }, makeCtx());
+		assert.equal(out.find((r) => r?.message), undefined, "under 40 assistant messages: no restatement");
+
+		// Turn 40: staleness window reached -> restates once with "a long stretch"
+		branch.push({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "step 39" }] } });
+		out = await f.fire("before_agent_start", { messageType: "user", prompt: "keep going" }, makeCtx());
+		const msg = out.find((r) => r?.message)?.message;
+		assert.ok(msg, "40 assistant messages reached: restates");
+		assert.equal(msg.customType, "deckhand-todos");
+		assert.equal(msg.display, true);
+		assert.match(msg.content, /restated after a long stretch/);
+
+		// Persist it on branch -> next before_agent_start does not repeat
+		branch.push({ type: "custom_message", customType: "deckhand-todos", content: msg.content, display: true, details: msg.details });
+		out = await f.fire("before_agent_start", { messageType: "user", prompt: "next" }, makeCtx());
+		assert.equal(out.find((r) => r?.message), undefined, "not repeated immediately");
+
+		// /tree jump (even without branch_summary) -> next before_agent_start restates with "resume"
+		branch.splice(0, branch.length, { type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 2 } }, { type: "message", message: { role: "assistant", content: [{ type: "text", text: "old branch" }] } });
+		await f.fire("session_tree", {}, makeCtx());
+		out = await f.fire("before_agent_start", { messageType: "user", prompt: "from tree" }, makeCtx());
+		const treeMsg = out.find((r) => r?.message)?.message;
+		assert.ok(treeMsg, "restates after /tree");
+		assert.match(treeMsg.content, /restated after resume/);
+
+		// Persisted on branch -> another /tree to a node ending in the exact same deckhand-todos does not emit a consecutive duplicate
+		branch.push({ type: "custom_message", customType: "deckhand-todos", content: treeMsg.content, display: true, details: treeMsg.details });
+		await f.fire("session_tree", {}, makeCtx());
+		out = await f.fire("before_agent_start", { messageType: "user", prompt: "same tail" }, makeCtx());
+		assert.equal(out.find((r) => r?.message), undefined, "never twice in a row with identical content and nothing in between");
+
+		await f.fire("session_shutdown");
+	});
+
+	// Resume/restart into a session with pre-existing open todos (no deckhand-todos on branch) -> restates on first run
+	const resumeBranch: any[] = [
+		{ type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 2 } },
+		{ type: "message", message: { role: "user", content: "earlier" } },
+		{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "reply" }] } },
+	];
+	const f2 = fakePi([{ name: "todo", path: "/ext/rpiv-todo/index.ts" }]);
+	const ctx2 = () => f2.ctx({ sessionManager: { getBranch: () => resumeBranch, getSessionId: () => "s3", getSessionFile: () => "" } });
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+		const { default: panels } = await import("../extensions/panels/index.ts");
+		panels(f2.pi);
+		await f2.fire("session_start", { reason: "resume" }, ctx2());
+		const out = await f2.fire("before_agent_start", { messageType: "user", prompt: "continue" }, ctx2());
+		const msg = out.find((r) => r?.message)?.message;
+		assert.ok(msg, "resumed session with pre-existing open todos restates on first run");
+		assert.match(msg.content, /restated after resume/);
+		await f2.fire("session_shutdown");
+	});
+});
+
+test("panels todo restatement: inert without todo tool, outside Deckhand, non-TUI, PI_SUBAGENT_CHILD=1, PI_KIT_READONLY=1; still active when panels:todos is claimed", async () => {
+	const tasks = [{ id: 1, subject: "Work", status: "in_progress" }];
+	const branch: any[] = [
+		{ type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 2 } },
+		{ type: "compaction", id: "c1", summary: "s", firstKeptEntryId: "e0", tokensBefore: 100 },
+	];
+
+	// 1. todo tool not loaded
+	const noTool = fakePi([]);
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+		const { default: panels } = await import("../extensions/panels/index.ts");
+		panels(noTool.pi);
+		const c = noTool.ctx({ sessionManager: { getBranch: () => branch, getSessionId: () => "s", getSessionFile: () => "" } });
+		await noTool.fire("session_start", { reason: "startup" }, c);
+		await noTool.fire("session_compact", { reason: "manual", compactionEntry: { id: "c1" } }, c);
+		const out = await noTool.fire("before_agent_start", { messageType: "user", prompt: "hi" }, c);
+		assert.equal(noTool.sent.length, 0);
+		assert.equal(out.find((r) => r?.message), undefined);
+		await noTool.fire("session_shutdown");
+	});
+
+	// 2. outside Deckhand
+	const outside = fakePi([{ name: "todo", path: "/ext/todo.ts" }]);
+	await withEnv({}, async () => {
+		const { default: panels } = await import("../extensions/panels/index.ts");
+		panels(outside.pi);
+		const c = outside.ctx({ sessionManager: { getBranch: () => branch, getSessionId: () => "s", getSessionFile: () => "" } });
+		await outside.fire("session_start", { reason: "startup" }, c);
+		await outside.fire("session_compact", { reason: "manual", compactionEntry: { id: "c1" } }, c);
+		assert.equal(outside.sent.length, 0);
+	});
+
+	// 3. non-TUI mode (print / json / rpc)
+	for (const mode of ["print", "json", "rpc"]) {
+		const headless = fakePi([{ name: "todo", path: "/ext/todo.ts" }]);
+		await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+			const { default: panels } = await import("../extensions/panels/index.ts");
+			panels(headless.pi);
+			const c = headless.ctx({ mode, sessionManager: { getBranch: () => branch, getSessionId: () => "s", getSessionFile: () => "" } });
+			await headless.fire("session_start", { reason: "startup" }, c);
+			await headless.fire("session_compact", { reason: "manual", compactionEntry: { id: "c1" } }, c);
+			assert.equal(headless.sent.length, 0, `inert in ${mode} mode`);
+		});
+	}
+
+	// 4. PI_SUBAGENT_CHILD=1 and PI_KIT_READONLY=1
+	for (const extra of [{ PI_SUBAGENT_CHILD: "1" }, { PI_KIT_READONLY: "1" }] as const) {
+		const guarded = fakePi([{ name: "todo", path: "/ext/todo.ts" }]);
+		await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", ...extra }, async () => {
+			const { default: panels } = await import("../extensions/panels/index.ts");
+			panels(guarded.pi);
+			const c = guarded.ctx({ sessionManager: { getBranch: () => branch, getSessionId: () => "s", getSessionFile: () => "" } });
+			await guarded.fire("session_start", { reason: "startup" }, c);
+			await guarded.fire("session_compact", { reason: "manual", compactionEntry: { id: "c1" } }, c);
+			const out = await guarded.fire("before_agent_start", { messageType: "user", prompt: "hi" }, c);
+			assert.equal(guarded.sent.length, 0, JSON.stringify(extra));
+			assert.equal(out.find((r) => r?.message), undefined, JSON.stringify(extra));
+			await guarded.fire("session_shutdown");
+		});
+	}
+
+	// 5. Claiming panels:todos does NOT disable todo context restatement
+	const claimed = fakePi([{ name: "todo", path: "/ext/todo.ts" }]);
+	claimed.pi.events.on(CAPS_QUERY, () => claimed.pi.events.emit(CAPS_CLAIM, { capability: "panels:todos", owner: "other-ui", version: "1" }));
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+		const { default: panels } = await import("../extensions/panels/index.ts");
+		panels(claimed.pi);
+		const c = claimed.ctx({ sessionManager: { getBranch: () => branch, getSessionId: () => "s", getSessionFile: () => "" } });
+		await claimed.fire("session_start", { reason: "startup" }, c);
+		await claimed.fire("session_compact", { reason: "manual", compactionEntry: { id: "c1" } }, c);
+		assert.equal(claimed.sent.length, 1, "panel claim does not suppress model context restatement");
+		await claimed.fire("session_shutdown");
+	});
+});
+
+test("panels todo restatement: one-line message renderer collapses to summary and expands via pi default, and AGY_COMPACTED_EVENT triggers restatement", async () => {
+	const tasks = [
+		{ id: 1, subject: "First", status: "in_progress" },
+		{ id: 2, subject: "Second", status: "pending" },
+	];
+	const branch: any[] = [{ type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 3 } }];
+	const f = fakePi([{ name: "todo", path: "/ext/todo.ts" }]);
+	const c = f.ctx({ sessionManager: { getBranch: () => branch, getSessionId: () => "s", getSessionFile: () => "" } });
+
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+		const { default: panels } = await import("../extensions/panels/index.ts");
+		panels(f.pi);
+		await f.fire("session_start", { reason: "startup" }, c);
+
+		const renderer = f.renderers.get("deckhand-todos");
+		assert.equal(typeof renderer, "function", "registers deckhand-todos message renderer");
+
+		// Emit Antigravity compaction event -> restates with triggerTurn: false
+		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s" });
+		assert.equal(f.sent.length, 1, "Antigravity compaction event triggers restatement");
+		assert.equal(f.sent[0].message.customType, "deckhand-todos");
+		assert.deepEqual(f.sent[0].options, { triggerTurn: false });
+
+		const msg = f.sent[0].message;
+		// Collapsed: one line
+		const collapsed = renderer(msg, { expanded: false, outputPad: 2, keyHint: () => "ctrl+o to expand" }, { fg: (_role: string, t: string) => t });
+		assert.ok(collapsed);
+		const lines = collapsed.render(80);
+		assert.equal(lines.length, 1);
+		assert.match(lines[0], /^  Deckhand restated 2 open todos to the agent \(ctrl\+o to expand\)$/);
+		// Narrow width clips cleanly without overflowing
+		const narrow = collapsed.render(28);
+		assert.equal(narrow.length, 1);
+		assert.ok(narrow[0].length <= 28 + " (ctrl+o to expand)".length);
+		// Expanded: returns undefined so pi draws the full message
+		assert.equal(renderer(msg, { expanded: true, outputPad: 0 }, { fg: (_r: string, t: string) => t }), undefined);
+
+		await f.fire("session_shutdown");
+		// After session_shutdown, neither AGY_COMPACTED_EVENT nor session_compact sends to a closed session
+		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s" });
+		await f.fire("session_compact", { reason: "manual", compactionEntry: { id: "c-after-shutdown" } }, c);
+		assert.equal(f.sent.length, 1, "no restatement is sent after session_shutdown");
+	});
 });

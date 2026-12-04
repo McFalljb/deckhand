@@ -11,7 +11,28 @@ import { alreadyTrue, DATA_NOTE, errorText as deskErrorText, idleText, REMOTE_ER
 import { APP_IMAGE_MAX, appCallCommand, appEventsText, appInputEvents, appReplyText, shotFile, shotText } from "../lib/app.ts";
 import { commentsCommand, commentsText, errorText, fence, logCommand, logText, navigateCommand, openCommand, readCommand, readText, screenshotCommand, screenshotText, tabsCommand, tabsText, WEB_NOTE, waitCommand, waitText } from "../lib/browser.ts";
 import fs from "node:fs";
-import { deskPanels, hideCompleted, nextHide, resumeTodos, sidebarLines, subagentTask, summary, todosFromBranch, todoView, trackFinished, trackTodos } from "../lib/rows.ts";
+import {
+	analyzeTodoBranch,
+	deskPanels,
+	formatOpenTodosBlock,
+	hideCompleted,
+	isTodoRestatementText,
+	nextHide,
+	resumeTodos,
+	sidebarLines,
+	subagentTask,
+	summary,
+	TODO_CONTEXT_ITEM_MAX_CHARS,
+	TODO_CONTEXT_MAX_CHARS,
+	TODO_CONTEXT_MAX_LINES,
+	TODO_CONTEXT_TYPE,
+	TODO_RESTATE_AFTER_MODEL_CALLS,
+	todoRestateSummary,
+	todosFromBranch,
+	todoView,
+	trackFinished,
+	trackTodos,
+} from "../lib/rows.ts";
 
 import { clip, MATCH_CAP, MAX_LINE, redact } from "../lib/text.ts";
 
@@ -1983,4 +2004,150 @@ test("desk: aborting desk_wait before the pending ack arrives still cancels the 
 	} finally {
 		h.close();
 	}
+});
+
+// ---- open todos restatement (lib/rows.ts) ----
+
+test("formatOpenTodosBlock: orders in_progress before pending, marks open blockers only, excludes completed/deleted, absent with none", () => {
+	assert.equal(typeof formatOpenTodosBlock, "function", "formatOpenTodosBlock exported");
+	assert.equal(formatOpenTodosBlock([], "compaction"), undefined);
+	assert.equal(
+		formatOpenTodosBlock(
+			[
+				{ id: 1, subject: "Done", status: "completed" },
+				{ id: 2, subject: "Removed", status: "deleted" },
+			],
+			"compaction",
+		),
+		undefined,
+	);
+
+	const tasks = [
+		{ id: 1, subject: "Setup repo", status: "completed" },
+		{ id: 2, subject: "Write docs", status: "pending", blockedBy: [1, 3] },
+		{ id: 3, subject: "Implement feature", status: "in_progress", activeForm: "implementing feature" },
+		{ id: 4, subject: "Verify build", status: "pending", blockedBy: [1] },
+		{ id: 5, subject: "Removed task", status: "deleted" },
+		{ id: 6, subject: "Debug test", status: "in_progress", activeForm: "Debug test" },
+	];
+	const block = formatOpenTodosBlock(tasks, "compaction");
+	assert.ok(block);
+	assert.equal(block.count, 4);
+	assert.deepEqual(block.text.split("\n"), [
+		"[Deckhand: this session's open todos, restated after compaction. Keep them current with the todo tool.]",
+		"- [in_progress] #3 Implement feature (implementing feature)",
+		"- [in_progress] #6 Debug test",
+		"- [pending] #2 Write docs [blocked by #3]",
+		"- [pending] #4 Verify build",
+	]);
+	assert.equal(isTodoRestatementText(block.text), true);
+	assert.equal(isTodoRestatementText("Please continue with the work"), false);
+	assert.equal(todoRestateSummary(block.text, { count: block.count }), "Deckhand restated 4 open todos to the agent");
+	assert.equal(todoRestateSummary(block.text), "Deckhand restated 4 open todos to the agent");
+
+	const single = formatOpenTodosBlock([{ id: 1, subject: "Only one", status: "pending" }], "resume");
+	assert.ok(single);
+	assert.match(single.text, /^\[Deckhand: this session's open todos, restated after resume\. Keep them current with the todo tool\.\]\n- \[pending\] #1 Only one$/);
+	assert.equal(todoRestateSummary(single.text, { count: single.count }), "Deckhand restated 1 open todo to the agent");
+});
+
+test("formatOpenTodosBlock: enforces 12-line cap, 1200-char cap, 120-char item clip, and sanitises control chars, ANSI and secrets", () => {
+	assert.equal(TODO_CONTEXT_MAX_LINES, 12);
+	assert.equal(TODO_CONTEXT_MAX_CHARS, 1200);
+	assert.equal(TODO_CONTEXT_ITEM_MAX_CHARS, 120);
+
+	// 16 short open todos -> capped at 12 lines + (+4 more)
+	const many = Array.from({ length: 16 }, (_, i) => ({ id: i + 1, subject: `Task ${i + 1}`, status: "pending" }));
+	const manyBlock = formatOpenTodosBlock(many, "a long stretch");
+	assert.ok(manyBlock);
+	assert.equal(manyBlock.count, 16);
+	const manyLines = manyBlock.text.split("\n");
+	assert.equal(manyLines.length, 1 + 12 + 1);
+	assert.equal(manyLines.at(-1), "(+4 more)");
+	assert.ok(manyBlock.text.length <= 1200);
+	assert.equal(todoRestateSummary(manyBlock.text), "Deckhand restated 16 open todos to the agent");
+
+	// 12 long open todos -> each line <= 120 chars and total <= 1200 chars with (+N more)
+	const longOnes = Array.from({ length: 12 }, (_, i) => ({
+		id: i + 1,
+		subject: `Long task ${i + 1} ${"x".repeat(200)}`,
+		status: "pending",
+		...(i === 1 ? { blockedBy: [1] } : {}),
+	}));
+	const longBlock = formatOpenTodosBlock(longOnes, "compaction");
+	assert.ok(longBlock);
+	assert.ok(longBlock.text.length <= 1200, `length ${longBlock.text.length} <= 1200`);
+	const longLines = longBlock.text.split("\n");
+	assert.match(longLines.at(-1)!, /^\(\+\d+ more\)$/);
+	for (const line of longLines.slice(1, -1)) {
+		assert.ok(line.length <= 120, `item line clipped to 120 (got ${line.length}): ${line}`);
+	}
+	assert.match(longLines[2], /\[blocked by #1\]$/, "blocked marker survives long subject clipping");
+
+	// Sanitisation: control chars, ANSI, newlines, secrets
+	const dirty = formatOpenTodosBlock(
+		[{ id: 1, subject: "Fix\n\t\x1b[31mbug\x1b[0m\x00\x07 with " + GH + " and password=supersecretvalue123", status: "in_progress", activeForm: "fixing\r\nnow\x08" }],
+		"compaction",
+	);
+	assert.ok(dirty);
+	const itemLine = dirty.text.split("\n")[1];
+	assert.equal(dirty.text.split("\n").length, 2, "single line per todo");
+	assert.doesNotMatch(itemLine, /[\x00-\x1f\x7f-\x9f]/, "no control chars");
+	assert.doesNotMatch(itemLine, /ghp_|supersecretvalue123/, "secrets redacted");
+	assert.match(itemLine, /\[REDACTED\]/);
+	assert.match(itemLine, /\(fixing now\)/);
+});
+
+test("analyzeTodoBranch: staleness window (40), compaction/tree boundaries, full-list reset, and consecutive dedup", () => {
+	assert.equal(TODO_RESTATE_AFTER_MODEL_CALLS, 40);
+	const tasks = [{ id: 1, subject: "Ship it", status: "in_progress" }];
+	const block = formatOpenTodosBlock(tasks, "compaction");
+	const asst = () => ({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "ok" }] } });
+	const usr = () => ({ type: "message", message: { role: "user", content: "next" } });
+	const todoCreate = () => ({ type: "message", message: { role: "toolResult", toolName: "todo", isError: false, details: { action: "create", params: { subject: "Ship it" }, tasks, nextId: 2 } } });
+	const todoUpdate = () => ({ type: "message", message: { role: "toolResult", toolName: "todo", isError: false, details: { action: "update", params: { id: 1, status: "in_progress" }, tasks, nextId: 2 } } });
+	const todoList = (params: Record<string, unknown> = {}) => ({ type: "message", message: { role: "toolResult", toolName: "todo", isError: false, details: { action: "list", params, tasks, nextId: 2 } } });
+	const restated = (content = block.text) => ({ type: "custom_message", customType: TODO_CONTEXT_TYPE, content, display: true, details: { count: 1, body: block.body } });
+	const compact = (id = "c1") => ({ type: "compaction", id, summary: "s", firstKeptEntryId: "x", tokensBefore: 100 });
+	const treeSummary = () => ({ type: "branch_summary", id: "b1", fromId: "x", summary: "s" });
+
+	// Fresh session: 39 assistant turns after create -> no restatement; 40 -> "a long stretch"
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 39 }, asst)], block.body).reason, undefined);
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 40 }, asst)], block.body).reason, "a long stretch");
+
+	// `todo update` and filtered `todo list` do NOT reset the 40-turn staleness clock
+	assert.equal(
+		analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 20 }, asst), todoUpdate(), ...Array.from({ length: 20 }, asst)], block.body).reason,
+		"a long stretch",
+	);
+	assert.equal(
+		analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 20 }, asst), todoList({ status: "pending" }), ...Array.from({ length: 20 }, asst)], block.body).reason,
+		"a long stretch",
+	);
+	// Unfiltered `todo list` DOES reset the clock
+	assert.equal(
+		analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 20 }, asst), todoList(), ...Array.from({ length: 39 }, asst)], block.body).reason,
+		undefined,
+	);
+	assert.equal(
+		analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 20 }, asst), todoList(), ...Array.from({ length: 40 }, asst)], block.body).reason,
+		"a long stretch",
+	);
+
+	// Compaction with no full picture after it -> "compaction"
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), asst(), compact()], block.body).reason, "compaction");
+	// Compaction followed by deckhand-todos -> not stale until 40 assistant messages
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), compact(), restated(), ...Array.from({ length: 39 }, asst)], block.body).reason, undefined);
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), compact(), restated(), ...Array.from({ length: 40 }, asst)], block.body).reason, "a long stretch");
+
+	// Branch summary (/tree) with no full picture after it -> "resume"
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), asst(), treeSummary()], block.body).reason, "resume");
+
+	// Identical deckhand-todos at tail (ignoring custom/label entries) -> alreadyAtTail true
+	const tailSame = analyzeTodoBranch([usr(), compact(), restated(), { type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 2 } }], block.body);
+	assert.equal(tailSame.alreadyAtTail, true);
+	// Compaction AFTER identical deckhand-todos -> something happened in between, not alreadyAtTail
+	const afterSecondCompact = analyzeTodoBranch([usr(), compact("c1"), restated(), compact("c2")], block.body);
+	assert.equal(afterSecondCompact.alreadyAtTail, false);
+	assert.equal(afterSecondCompact.reason, "compaction");
 });

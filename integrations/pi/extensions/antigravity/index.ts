@@ -79,6 +79,7 @@ import {
 import { agyLogin } from "../../lib/agy-login.ts";
 import { DEFERRED_PROXY_TOOL, EXCLUDED_TOOLS, type PiToolDef } from "../../lib/agy-mcp.ts";
 import { compactionNotice, createAntigravity, modelList, type Registry, SUMMARY_TEXT } from "../../lib/antigravity.ts";
+import { AGY_COMPACTED_EVENT } from "../../lib/protocol.ts";
 
 /** What ends the agy processes when pi exits: one exit listener for the process, however often the extension loads. */
 const KILLERS: Set<() => void> = ((globalThis as any)[Symbol.for("deckhand.antigravity.killers")] ??= (() => {
@@ -225,6 +226,9 @@ export default function antigravity(pi: ExtensionAPI) {
 			approvals: () => ({ cwd, hasUI: !!uiCtx?.hasUI, ui: uiCtx?.hasUI ? (uiCtx.ui as any) : undefined, readonly: readonlySession(), mode: approvalsOf(root, a.name) }),
 			getExtraPiTools: readExtraPiTools,
 			deferredProxyTool: DEFERRED_PROXY_TOOL,
+			onCompacted: ({ sessionId, piWillEmitCompact }) => {
+				if (!stopped && !piWillEmitCompact) pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId });
+			},
 		});
 		ag.bind(registry);
 		const old = live.get(a.name);
@@ -867,6 +871,7 @@ export default function antigravity(pi: ExtensionAPI) {
 					const ag = activeProvider(ctx);
 					if (!ag) return ctx.ui.notify("Select an Antigravity model before compacting", "warning");
 					const { r } = await compactActive(ag, ctx, ctx.signal);
+					if (!stopped && r.status === "compacted") pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId: ctx.sessionManager.getSessionId?.() ?? "default" });
 					return ctx.ui.notify(compactionNotice(r), r.status === "compacted" || r.status === "cancelled" ? "info" : "warning");
 				}
 				default:

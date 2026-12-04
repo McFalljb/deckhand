@@ -619,6 +619,12 @@ controlled by the local user from the Atlas Page and CLI.
       with matching default accounts (otherwise ignored with `resolved_ignored: true`). A
       `TOOL_CALLS_SCHEMA_VER` bump preserves unchanged IDs and lets renamed IDs age out to
       `resolved` after 7 days while setting `reindexing: true` during backfill.
+    - **Core-thread cost (PR 1 vs PR 2):** In PR 1, `atlas_problems` and the background refresh run
+      synchronously on the core thread (measured ~310 ms combined at 700,000 `tool_calls` rows at
+      `-o:speed`; refresh attempts are throttled to at most once per 15 minutes even on failure, and
+      nothing calls `atlas_problems` routinely yet). PR 2 begins by moving `atlas_problems` onto the
+      existing asynchronous `memory_query` pending-result worker path and moving the periodic refresh
+      onto `memory_sync_worker` before any agent-facing tool is added.
   - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
     proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
     Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,

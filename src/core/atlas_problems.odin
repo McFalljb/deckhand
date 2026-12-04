@@ -41,6 +41,10 @@ import sq "../sqlite"
 
 // ---- command & constants ----
 
+// Note: currently runs synchronously on the core thread (~310 ms measured at 700,000 rows;
+// background refresh is throttled to at most once per 15 minutes; nothing calls it routinely yet).
+// PR 2 moves this command onto memory_query's async pending-result path and the refresh onto
+// memory_sync_worker before any agent-facing tool is added.
 Atlas_Problems :: struct {
 	days:             int    `cmd:"omit,nonneg,max=30"`,
 	detector:         string `cmd:"omit"`, // "", "recurring_failure", "polling_loop", "slow_step"
@@ -100,11 +104,13 @@ ATLAS_PROB_STATE_REFRESH_INTERVAL :: 15 * time.Minute // at most one background 
 atlas_problems_state_refresh_interval: time.Duration = ATLAS_PROB_STATE_REFRESH_INTERVAL
 @(private = "package")
 atlas_problems_test_tz_offset_s: Maybe(i64) = nil
+@(private = "package")
+atlas_problems_test_detect_runs: int
+@(private = "package")
+atlas_problems_test_op_names_sql: string
 
 @(private = "file")
-ATLAS_PROB_SHELL_TOOLS_SQL :: "('bash', 'shell', 'run_command', 'bash_bg')"
-@(private = "file")
-ATLAS_PROB_GENERIC_OPS_SQL :: "('bash', 'bash:sh', 'bash:zsh', 'bash:python', 'bash:python3', 'bash:node')"
+ATLAS_PROB_GENERIC_OPS := [?]string{"bash", "bash:sh", "bash:zsh", "bash:python", "bash:python3", "bash:node"}
 
 // ---- types & throttle ----
 
@@ -150,6 +156,8 @@ atlas_problems_reset_for_test :: proc() {
 	atlas_problems_has_refreshed = false
 	atlas_problems_state_refresh_interval = ATLAS_PROB_STATE_REFRESH_INTERVAL
 	atlas_problems_test_tz_offset_s = nil
+	atlas_problems_test_detect_runs = 0
+	atlas_problems_test_op_names_sql = ""
 }
 
 // ---- identity, local-day, sanitization, scoring & trend helpers ----
@@ -546,11 +554,20 @@ Slow_Candidate :: struct {
 }
 
 @(private = "file")
-atlas_prob_lookup_string_ids :: proc(db: ^sq.DB, in_list_sql: string) -> (csv: string, set: map[i64]struct{}, err: string) {
-	set = make(map[i64]struct{}, 8, context.temp_allocator)
-	st, perr := sq.prepare(db, fmt.tprintf("SELECT id FROM tool_strings WHERE val IN %s", in_list_sql))
+atlas_prob_lookup_string_ids :: proc(db: ^sq.DB, names: []string) -> (csv: string, set: map[i64]struct{}, err: string) {
+	set = make(map[i64]struct{}, len(names), context.temp_allocator)
+	if len(names) == 0 do return "", set, ""
+	qb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&qb, "SELECT id FROM tool_strings WHERE val IN (")
+	for _, i in names {
+		if i > 0 do strings.write_byte(&qb, ',')
+		fmt.sbprintf(&qb, "?%d", i + 1)
+	}
+	strings.write_byte(&qb, ')')
+	st, perr := sq.prepare(db, strings.to_string(qb))
 	if perr != "" || st == nil do return "", set, perr != "" ? perr : "failed to query tool_strings"
 	defer sq.finalize(st)
+	for name, i in names do sq.bind_text(st, i + 1, name)
 	b := strings.builder_make(context.temp_allocator)
 	rc := sq.step(st)
 	for rc == sq.ROW {
@@ -566,12 +583,12 @@ atlas_prob_lookup_string_ids :: proc(db: ^sq.DB, in_list_sql: string) -> (csv: s
 
 @(private = "file")
 atlas_detect_slow_step :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Problem, alloc: runtime.Allocator) -> string {
-	// Resolve shell tool IDs and generic op IDs once (<= 10 integers) so Pass 1 & 2 skip all tool_strings joins.
-	shell_csv, shell_set, serr := atlas_prob_lookup_string_ids(ctx.db, ATLAS_PROB_SHELL_TOOLS_SQL)
+	// Resolve shell tool IDs (shared TOOL_CALLS_SHELL_TOOLS) and generic op IDs once so Pass 1 & 2 skip tool_strings joins.
+	shell_csv, shell_set, serr := atlas_prob_lookup_string_ids(ctx.db, TOOL_CALLS_SHELL_TOOLS[:])
 	if serr != "" do return serr
 	if len(shell_set) == 0 do return ""
 
-	generic_csv, generic_set, gerr := atlas_prob_lookup_string_ids(ctx.db, ATLAS_PROB_GENERIC_OPS_SQL)
+	generic_csv, generic_set, gerr := atlas_prob_lookup_string_ids(ctx.db, ATLAS_PROB_GENERIC_OPS[:])
 	if gerr != "" do return gerr
 	if generic_csv == "" do generic_csv = "-1"
 
@@ -590,6 +607,7 @@ atlas_detect_slow_step :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Problem, allo
 
 	cands := make([dynamic]Slow_Candidate, 0, 16, context.temp_allocator)
 	cand_op_ids := make(map[i64]struct{}, 16, context.temp_allocator)
+	cand_arg_hashes := make(map[i64]struct{}, 16, context.temp_allocator)
 
 	rc := sq.step(st)
 	for rc == sq.ROW {
@@ -618,6 +636,7 @@ atlas_detect_slow_step :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Problem, allo
 			durs = make([dynamic]i64, 0, cur_calls, context.temp_allocator),
 		})
 		cand_op_ids[op_id] = {}
+		if is_generic do cand_arg_hashes[eff_arg] = {}
 	}
 	if rc != sq.DONE do return atlas_prob_step_err(ctx.db, "slow_step_agg")
 	if len(cands) == 0 do return ""
@@ -632,17 +651,33 @@ atlas_detect_slow_step :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Problem, allo
 	}
 	cand_csv := strings.to_string(in_b)
 	op_names := make(map[i64]string, len(cand_op_ids), context.temp_allocator)
-	if nst, nerr := sq.prepare(ctx.db, fmt.tprintf("SELECT id, val FROM tool_strings WHERE id IN (%s)", cand_csv)); nerr == "" && nst != nil {
-		defer sq.finalize(nst)
-		nrc := sq.step(nst)
-		for nrc == sq.ROW {
-			op_names[sq.column_int64(nst, 0)] = strings.clone(sq.column_text(nst, 1), context.temp_allocator)
-			nrc = sq.step(nst)
-		}
-		if nrc != sq.DONE do return atlas_prob_step_err(ctx.db, "slow_step_op_names")
+	op_names_sql := fmt.tprintf("SELECT id, val FROM tool_strings WHERE id IN (%s)", cand_csv)
+	when ODIN_TEST {
+		if atlas_problems_test_op_names_sql != "" do op_names_sql = atlas_problems_test_op_names_sql
 	}
+	nst, nerr := sq.prepare(ctx.db, op_names_sql)
+	if nerr != "" || nst == nil do return nerr != "" ? nerr : "failed to prepare slow_step op_names query"
+	defer sq.finalize(nst)
+	nrc := sq.step(nst)
+	for nrc == sq.ROW {
+		op_names[sq.column_int64(nst, 0)] = strings.clone(sq.column_text(nst, 1), context.temp_allocator)
+		nrc = sq.step(nst)
+	}
+	if nrc != sq.DONE do return atlas_prob_step_err(ctx.db, "slow_step_op_names")
 
-	// Pass 2: Fetch durations/timestamps/root-sessions ONLY for surviving candidate op_ids in one pass.
+	// Pass 2: Fetch durations/timestamps/root-sessions ONLY for surviving candidates (for generic ops,
+	// restrict to qualifying arg_hash values so sibling hashes are never scanned into Odin).
+	generic_filter := ""
+	if len(cand_arg_hashes) > 0 {
+		hb := strings.builder_make(context.temp_allocator)
+		first_h := true
+		for h in cand_arg_hashes {
+			if !first_h do strings.write_byte(&hb, ',')
+			first_h = false
+			strings.write_i64(&hb, h)
+		}
+		generic_filter = fmt.tprintf(" AND (tc.op_id NOT IN (%s) OR tc.arg_hash IN (%s))", generic_csv, strings.to_string(hb))
+	}
 	p2_scope, p2_binds := atlas_prob_scope_and_dedup(ctx.sc, 2)
 	p2_sql := fmt.tprintf(`
 		SELECT tc.op_id, tc.arg_hash, tc.duration_ms, tc.ts_ms,
@@ -650,9 +685,9 @@ atlas_detect_slow_step :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Problem, allo
 		FROM tool_calls tc
 		JOIN sources s ON s.source_id = tc.source_id
 		WHERE tc.dur_reliable = 1 AND tc.is_polling = 0 AND tc.duration_ms >= 0
-		  AND tc.tool_id IN (%s) AND tc.op_id IN (%s)
+		  AND tc.tool_id IN (%s) AND tc.op_id IN (%s)%s
 		  AND tc.ts_ms >= ?1 AND tc.ts_ms <= ?2 AND s.kind = 'transcript'%s
-	`, shell_csv, cand_csv, p2_scope)
+	`, shell_csv, cand_csv, generic_filter, p2_scope)
 	st2, perr2 := sq.prepare(ctx.db, p2_sql)
 	if perr2 != "" || st2 == nil do return perr2 != "" ? perr2 : "failed to prepare slow_step median query"
 	defer sq.finalize(st2)
@@ -708,6 +743,9 @@ atlas_problems_detect :: proc(
 	allocator := context.temp_allocator,
 ) -> (problems: [dynamic]Atlas_Problem, reindexing: bool, err: string) {
 	problems = make([dynamic]Atlas_Problem, 0, 16, allocator)
+	when ODIN_TEST {
+		atlas_problems_test_detect_runs += 1
+	}
 	if db == nil do return problems, false, "memory index database is unavailable"
 
 	d := days > 0 ? min(days, ATLAS_PROBLEMS_MAX_DAYS) : ATLAS_PROBLEMS_DEFAULT_DAYS
@@ -739,13 +777,13 @@ atlas_problems_detect :: proc(
 	}
 
 	ret_days := tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
-	if rst, rerr := sq.prepare(db, "SELECT 1 FROM sources WHERE kind = 'transcript' AND harness IN ('pi', 'claude') AND tool_calls_ver < ?1 AND mtime_ns >= ?2 LIMIT 1"); rerr == "" && rst != nil {
-		defer sq.finalize(rst)
-		sq.bind_int64(rst, 1, TOOL_CALLS_SCHEMA_VER)
-		sq.bind_int64(rst, 2, (now_s - i64(ret_days) * 86400) * 1_000_000_000)
-		if rrc := sq.step(rst); rrc == sq.ROW do reindexing = true
-		else if rrc != sq.DONE do return problems, false, atlas_prob_step_err(db, "reindexing_check")
-	}
+	rst, rerr := sq.prepare(db, "SELECT 1 FROM sources WHERE kind = 'transcript' AND harness IN ('pi', 'claude') AND tool_calls_ver < ?1 AND mtime_ns >= ?2 LIMIT 1")
+	if rerr != "" || rst == nil do return problems, false, rerr != "" ? rerr : "failed to prepare reindexing_check query"
+	defer sq.finalize(rst)
+	sq.bind_int64(rst, 1, TOOL_CALLS_SCHEMA_VER)
+	sq.bind_int64(rst, 2, (now_s - i64(ret_days) * 86400) * 1_000_000_000)
+	if rrc := sq.step(rst); rrc == sq.ROW do reindexing = true
+	else if rrc != sq.DONE do return problems, false, atlas_prob_step_err(db, "reindexing_check")
 
 	slice.sort_by(problems[:], proc(a, b: Atlas_Problem) -> bool {
 		if a.score != b.score do return a.score > b.score
@@ -942,6 +980,8 @@ atlas_problem_state_marshal_capped :: proc(st: Atlas_Problem_State, max_bytes :=
 }
 
 // Single-writer refresh called ONLY from memory_sync_tick after sync closes its write handle.
+// Checks state-file usability BEFORE running detection and records attempt time on every attempt
+// (success or failure) so unreadable/newer-version/write-failing runs never re-query within 15m.
 @(private = "package")
 atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 0, force := false, normaliser_ver := TOOL_CALLS_SCHEMA_VER) -> (updated: bool, err: string) {
 	sync.lock(&atlas_problems_state_mu)
@@ -952,12 +992,27 @@ atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 
 			return false, ""
 		}
 	}
+	atlas_problems_last_refresh_tick = time.tick_now()
+	atlas_problems_has_refreshed = true
 	sync.unlock(&atlas_problems_state_mu)
+
+	path := atlas_problem_state_path(context.temp_allocator)
+	if path == "" do return false, "metrics directory unavailable"
+
+	// Check newer-version and unusable-file (symlink/non-regular/unreadable) conditions BEFORE detection.
+	sync.lock(&atlas_problems_state_mu)
+	_, pre_exists, pre_newer, pre_lerr := atlas_problem_state_load(context.temp_allocator)
+	sync.unlock(&atlas_problems_state_mu)
+	if pre_newer do return false, "" // never overwrite a newer build's state file
+	if !pre_exists && pre_lerr != "" do return false, pre_lerr
 
 	db_path := memory_db_path(context.temp_allocator)
 	if db_path == "" do return false, ""
 	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
 	if oerr != "" || db == nil do return false, ""
+
+	real_dir, dir_err := memory_ensure_dir_nofollow(filepath.dir(path))
+	if dir_err != "" do return false, dir_err
 
 	sc, serr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{})
 	if serr != "" do return false, serr
@@ -972,20 +1027,15 @@ atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 
 
 	prev, exists, newer_ver, lerr := atlas_problem_state_load(context.temp_allocator)
 	if newer_ver do return false, "" // never overwrite a newer build's state file
-	if lerr != "" || (exists && prev.scope_accounts_hash != "" && prev.scope_accounts_hash != cur_acct_hash) {
+	if !exists && lerr != "" do return false, lerr
+	if lerr != "" || (exists && prev.scope_accounts_hash != cur_acct_hash) {
 		prev = Atlas_Problem_State{problems = make([dynamic]Atlas_Problem_State_Entry, 0, 0, context.temp_allocator)}
 	}
 	merged := atlas_problem_state_merge(prev, detected[:], now_s, normaliser_ver, cur_acct_hash, context.temp_allocator)
-	path := atlas_problem_state_path(context.temp_allocator)
-	if path == "" do return false, "metrics directory unavailable"
-	real_dir, dir_err := memory_ensure_dir_nofollow(filepath.dir(path))
-	if dir_err != "" do return false, dir_err
 	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), atlas_problem_state_marshal_capped(merged))
 	if !wok do return false, werr
 
 	atlas_problems_last_refreshed_gen = completed_gen
-	atlas_problems_last_refresh_tick = time.tick_now()
-	atlas_problems_has_refreshed = true
 	return true, ""
 }
 
@@ -1003,9 +1053,11 @@ atlas_caller_may_include_resolved :: proc(caller: Caller, sc: Memory_Scope, c: A
 		s := caller_session(caller)
 		return s != nil && s.home
 	}
+	// Sessionless .Control is treated as non-local (matching memory_sessions / memory_resolve_search_scope);
+	// only a .Control caller belonging to the Home/Atlas session receives resolved entries.
 	if caller.kind == .Control && !caller_from_hub(caller) && !caller_from_web(caller) {
 		s := caller_session(caller)
-		return s == nil || s.home
+		return s != nil && s.home
 	}
 	return false
 }
@@ -1074,6 +1126,8 @@ atlas_problems_marshal_json :: proc(generated_ts: i64, window_days: int, state_d
 }
 
 // Strictly read-only query command: never writes problem-state.json; scoped callers never read it.
+// Runs synchronously on the core thread in PR 1 (~310 ms at 700k rows; no routine callers yet);
+// PR 2 moves this command onto memory_query's async pending-result path before adding any agent tool.
 atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller) -> (r: Result, changed: bool) {
 	det := strings.trim_space(c.detector)
 	if !atlas_problem_detector_valid(det) do return fail("detector must be recurring_failure, polling_loop, or slow_step"), false

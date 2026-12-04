@@ -2452,11 +2452,6 @@ Memory_Sync_Job :: struct {
 	retention_days:         int,
 	full:                   bool,
 	budgeted:               bool,
-	problem_state_path:     string,
-	problem_scope:          Memory_Scope,
-	problem_tz_off_s:       i64,
-	problem_retention_days: int,
-	skip_problems_refresh:  bool,
 }
 
 @(private = "package")
@@ -2578,23 +2573,6 @@ memory_sync_job_make :: proc(full: bool, budgeted := false) -> ^Memory_Sync_Job 
 
 	job.full = full
 	job.budgeted = budgeted
-	job.problem_state_path = atlas_problem_state_path(heap)
-	if psc, pserr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{}); pserr == "" {
-		job.problem_scope = Memory_Scope{
-			is_project_tab  = psc.is_project_tab,
-			project_path    = strings.clone(psc.project_path, heap),
-			claude_account  = strings.clone(psc.claude_account, heap),
-			codex_account   = strings.clone(psc.codex_account, heap),
-			copilot_account = strings.clone(psc.copilot_account, heap),
-			allow_pi        = psc.allow_pi,
-			all_accounts    = psc.all_accounts,
-		}
-	} else {
-		job.skip_problems_refresh = true
-	}
-	job.problem_tz_off_s = atlas_prob_local_tz_offset_s(time.time_to_unix(time.now()))
-	job.problem_retention_days = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
-	if autotest_active do job.skip_problems_refresh = true
 	return job
 }
 
@@ -2649,11 +2627,6 @@ memory_sync_job_free :: proc(job: ^Memory_Sync_Job) {
 	delete(job.copilot_sensitive_files)
 	for s in job.copilot_sensitive_folders do delete(s, heap)
 	delete(job.copilot_sensitive_folders)
-	delete(job.problem_state_path, heap)
-	delete(job.problem_scope.project_path, heap)
-	delete(job.problem_scope.claude_account, heap)
-	delete(job.problem_scope.codex_account, heap)
-	delete(job.problem_scope.copilot_account, heap)
 	free(job, heap)
 }
 
@@ -2681,6 +2654,8 @@ Memory_Sync_State :: struct {
 	mu:                     sync.Mutex,
 	cond:                   sync.Cond,
 	running:                bool,
+	refreshing:             bool,
+	worker_alive:           bool,
 	dirty:                  bool,
 	full_pending:           bool,
 	reset_incomplete:       bool,
@@ -2698,6 +2673,8 @@ Memory_Sync_State :: struct {
 	last_err:               string, // heap
 	active_job:             ^Memory_Sync_Job,
 	pending_job:            ^Memory_Sync_Job,
+	problem_snap_valid:     bool,
+	problem_snap:           Atlas_Problems_Refresh_Snap, // heap strings, updated on core thread under mu
 	next_gen:               u64,
 	active_gen:             u64,
 	pending_gen:            u64,
@@ -2717,20 +2694,45 @@ memory_sync_stopping :: proc() -> bool {
 	return memory_sync.shutdown
 }
 
+@(private = "file")
+memory_sync_replace_problem_snap_locked :: proc(snap: Atlas_Problems_Refresh_Snap) {
+	heap := runtime.heap_allocator()
+	atlas_problems_refresh_snap_free(&memory_sync.problem_snap, heap)
+	memory_sync.problem_snap = snap
+	memory_sync.problem_snap_valid = true
+}
+
 @(private = "package")
 memory_sync_mark_dirty :: proc() {
+	snap := atlas_problems_refresh_snap_capture(runtime.heap_allocator())
 	sync.lock(&memory_sync.mu)
 	memory_sync.dirty = true
+	memory_sync_replace_problem_snap_locked(snap)
 	sync.unlock(&memory_sync.mu)
 }
 
-// Waits until any active background sync worker finishes (used by tests & shutdown).
+// Waits until any active background sync pass finishes (does NOT wait on post-pass problem refresh).
 memory_sync_wait :: proc() {
 	sync.lock(&memory_sync.mu)
 	for memory_sync.running {
 		sync.cond_wait(&memory_sync.cond, &memory_sync.mu)
 	}
 	sync.unlock(&memory_sync.mu)
+}
+
+// Waits until any active background sync pass AND post-pass problem-state refresh finish (used by tests).
+@(private = "package")
+memory_sync_wait_refresh :: proc() {
+	sync.lock(&memory_sync.mu)
+	for memory_sync.running || memory_sync.refreshing || memory_sync.worker_alive {
+		sync.cond_wait(&memory_sync.cond, &memory_sync.mu)
+	}
+	sync.unlock(&memory_sync.mu)
+}
+
+@(private = "package")
+memory_sync_test_set_shutdown_atomic :: proc(v: bool) {
+	sync.atomic_store(&memory_sync.shutdown_atomic, v)
 }
 
 // Requests the background sync worker to stop cleanly and waits for it to exit.
@@ -2750,7 +2752,7 @@ memory_sync_shutdown :: proc() {
 		memory_sync_job_free(memory_sync.pending_job)
 		memory_sync.pending_job = nil
 	}
-	for memory_sync.running {
+	for memory_sync.running || memory_sync.refreshing || memory_sync.worker_alive {
 		sync.cond_wait(&memory_sync.cond, &memory_sync.mu)
 	}
 	waiters := memory_sync.waiters
@@ -2826,6 +2828,8 @@ memory_sync_reset :: proc() {
 		memory_sync_job_free(memory_sync.pending_job)
 		memory_sync.pending_job = nil
 	}
+	atlas_problems_refresh_snap_free(&memory_sync.problem_snap, heap)
+	memory_sync.problem_snap_valid = false
 	sync.unlock(&memory_sync.mu)
 	atlas_problems_reset_for_test()
 }
@@ -3369,6 +3373,8 @@ memory_sync_worker :: proc() {
 			}
 			memory_sync.pending_gen = 0
 			memory_sync.running = false
+			memory_sync.refreshing = false
+			memory_sync.worker_alive = false
 			sync.cond_broadcast(&memory_sync.cond)
 			sync.unlock(&memory_sync.mu)
 			return
@@ -3385,12 +3391,6 @@ memory_sync_worker :: proc() {
 				`{{"ts":%q,"op":"sync","full":%v,"docs":%d,"chunks":%d,"build_ms":%d,"db_bytes":%d}}`,
 				log_stamp(time.now()), job.full, stats.docs, stats.chunks, stats.build_ms, stats.db_bytes,
 			))
-		}
-
-		// Refresh <data_dir>/metrics/problem-state.json on this worker thread after the write
-		// handle closed inside memory_sync_run_job (single writer, throttled to 1/15m, default scope).
-		if err == "" && !memory_sync_stopping() && !job.skip_problems_refresh {
-			_, _ = atlas_problems_refresh_state_from_worker(job, job_gen, &memory_sync.shutdown_atomic)
 		}
 
 		db_path_copy := strings.clone(job.db_path, heap)
@@ -3470,13 +3470,58 @@ memory_sync_worker :: proc() {
 			// next cooldown/periodic tick resumes the remaining backfill batches without spinning.
 			memory_sync.dirty = true
 		}
-		memory_sync_job_free(job)
 		if memory_sync.pending_job != nil {
 			memory_sync_job_free(memory_sync.pending_job)
 			memory_sync.pending_job = nil
 		}
 		memory_sync.pending_gen = 0
 		memory_sync.running = false
+
+		// Run the post-pass problem-state refresh AFTER the sync pass is reported finished
+		// (completed_gen updated, rebuild waiters queued, running cleared), still on this single
+		// indexer thread and interruptible via memory_sync.shutdown_atomic.
+		do_refresh := err_copy == "" &&
+			!memory_sync.shutdown &&
+			atlas_problems_worker_refresh_allowed() &&
+			memory_sync.problem_snap_valid &&
+			!memory_sync.problem_snap.skip
+		if do_refresh {
+			refresh_snap := atlas_problems_refresh_snap_clone(memory_sync.problem_snap, job.db_path, heap)
+			memory_sync.refreshing = true
+			sync.cond_broadcast(&memory_sync.cond)
+			sync.unlock(&memory_sync.mu)
+			if platform.wake != nil do platform.wake()
+
+			memory_sync_job_free(job)
+			_, _ = atlas_problems_refresh_state_from_worker(refresh_snap, job_gen, &memory_sync.shutdown_atomic)
+			atlas_problems_refresh_snap_free(&refresh_snap, heap)
+			free_all(context.temp_allocator)
+
+			sync.lock(&memory_sync.mu)
+			memory_sync.refreshing = false
+			if !memory_sync.shutdown && memory_sync.active_job != nil {
+				sync.cond_broadcast(&memory_sync.cond)
+				sync.unlock(&memory_sync.mu)
+				continue
+			}
+			if memory_sync.active_job != nil {
+				memory_sync_job_free(memory_sync.active_job)
+				memory_sync.active_job = nil
+			}
+			if memory_sync.pending_job != nil {
+				memory_sync_job_free(memory_sync.pending_job)
+				memory_sync.pending_job = nil
+			}
+			memory_sync.pending_gen = 0
+			memory_sync.running = false
+			memory_sync.worker_alive = false
+			sync.cond_broadcast(&memory_sync.cond)
+			sync.unlock(&memory_sync.mu)
+			return
+		}
+
+		memory_sync_job_free(job)
+		memory_sync.worker_alive = false
 		sync.cond_broadcast(&memory_sync.cond)
 		sync.unlock(&memory_sync.mu)
 		if platform.wake != nil do platform.wake()
@@ -3506,24 +3551,31 @@ memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 	if !need do return false
 
 	job := memory_sync_job_make(full = false, budgeted = true)
+	snap := atlas_problems_refresh_snap_capture(runtime.heap_allocator())
 	sync.lock(&memory_sync.mu)
 	if memory_sync.shutdown {
 		sync.unlock(&memory_sync.mu)
 		memory_sync_job_free(job)
+		atlas_problems_refresh_snap_free(&snap, runtime.heap_allocator())
 		return false
 	}
 	if memory_sync.running {
 		sync.unlock(&memory_sync.mu)
 		memory_sync_job_free(job)
+		atlas_problems_refresh_snap_free(&snap, runtime.heap_allocator())
 		return true
 	}
+	memory_sync_replace_problem_snap_locked(snap)
 	memory_sync.next_gen += 1
 	memory_sync.active_gen = memory_sync.next_gen
 	memory_sync.running = true
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
 	memory_sync.active_job = job
+	need_spawn := !memory_sync.worker_alive
+	if need_spawn do memory_sync.worker_alive = true
 	sync.unlock(&memory_sync.mu)
+	if !need_spawn do return true
 
 	context.allocator = runtime.heap_allocator()
 	// Pass nil init_context so Odin's _maybe_destroy_default_temp_allocator frees the worker's
@@ -3538,6 +3590,7 @@ memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 		delete(memory_sync.last_err, heap)
 		memory_sync.last_err = strings.clone("failed to start memory sync worker", heap)
 		memory_sync.running = false
+		memory_sync.worker_alive = false
 		sync.cond_broadcast(&memory_sync.cond)
 		sync.unlock(&memory_sync.mu)
 		return false
@@ -3552,12 +3605,15 @@ memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 memory_sync_enqueue_async :: proc(full: bool, caller_kind: Caller_Kind, request_id: u64, notify_toast: bool) -> string {
 	job := memory_sync_job_make(full = full)
 	heap := runtime.heap_allocator()
+	snap := atlas_problems_refresh_snap_capture(heap)
 	sync.lock(&memory_sync.mu)
 	if memory_sync.shutdown {
 		sync.unlock(&memory_sync.mu)
 		memory_sync_job_free(job)
+		atlas_problems_refresh_snap_free(&snap, heap)
 		return "memory index is shutting down"
 	}
+	memory_sync_replace_problem_snap_locked(snap)
 	if memory_sync.waiters.allocator.procedure == nil {
 		memory_sync.waiters = make([dynamic]Memory_Rebuild_Waiter, heap)
 	}
@@ -3607,7 +3663,10 @@ memory_sync_enqueue_async :: proc(full: bool, caller_kind: Caller_Kind, request_
 		notify_toast = notify_toast,
 		target_gen   = target_gen,
 	})
+	need_spawn := !memory_sync.worker_alive
+	if need_spawn do memory_sync.worker_alive = true
 	sync.unlock(&memory_sync.mu)
+	if !need_spawn do return ""
 
 	context.allocator = heap
 	// Pass nil init_context so Odin's _maybe_destroy_default_temp_allocator frees the worker's
@@ -3629,6 +3688,7 @@ memory_sync_enqueue_async :: proc(full: bool, caller_kind: Caller_Kind, request_
 		delete(memory_sync.last_err, heap)
 		memory_sync.last_err = strings.clone("failed to start memory sync worker", heap)
 		memory_sync.running = false
+		memory_sync.worker_alive = false
 		sync.cond_broadcast(&memory_sync.cond)
 		sync.unlock(&memory_sync.mu)
 		return "failed to start memory sync worker"
@@ -3817,12 +3877,16 @@ memory_rebuild_cancel :: proc(request_id: u64, why: string) -> bool {
 @(private = "file")
 memory_sync_run_blocking :: proc(full: bool) -> (stats: Memory_Sync_Stats, err: string) {
 	job := memory_sync_job_make(full = full)
+	heap := runtime.heap_allocator()
+	snap := atlas_problems_refresh_snap_capture(heap)
 	sync.lock(&memory_sync.mu)
 	if memory_sync.shutdown {
 		sync.unlock(&memory_sync.mu)
 		memory_sync_job_free(job)
+		atlas_problems_refresh_snap_free(&snap, heap)
 		return {}, "memory index is shutting down"
 	}
+	memory_sync_replace_problem_snap_locked(snap)
 	if memory_sync.running {
 		if memory_sync.pending_job != nil do memory_sync_job_free(memory_sync.pending_job)
 		memory_sync.pending_job = job
@@ -3839,19 +3903,22 @@ memory_sync_run_blocking :: proc(full: bool) -> (stats: Memory_Sync_Stats, err: 
 		memory_sync.dirty = false
 		memory_sync.full_pending = false
 		memory_sync.active_job = job
-		context.allocator = runtime.heap_allocator()
-		if t := thread.create_and_start(memory_sync_worker, nil, self_cleanup = true); t == nil {
-			heap := runtime.heap_allocator()
-			if memory_sync.active_job != nil {
-				memory_sync_job_free(memory_sync.active_job)
-				memory_sync.active_job = nil
+		if !memory_sync.worker_alive {
+			memory_sync.worker_alive = true
+			context.allocator = heap
+			if t := thread.create_and_start(memory_sync_worker, nil, self_cleanup = true); t == nil {
+				if memory_sync.active_job != nil {
+					memory_sync_job_free(memory_sync.active_job)
+					memory_sync.active_job = nil
+				}
+				delete(memory_sync.last_err, heap)
+				memory_sync.last_err = strings.clone("failed to start memory sync worker", heap)
+				memory_sync.running = false
+				memory_sync.worker_alive = false
+				sync.cond_broadcast(&memory_sync.cond)
+				sync.unlock(&memory_sync.mu)
+				return {}, "failed to start memory sync worker"
 			}
-			delete(memory_sync.last_err, heap)
-			memory_sync.last_err = strings.clone("failed to start memory sync worker", heap)
-			memory_sync.running = false
-			sync.cond_broadcast(&memory_sync.cond)
-			sync.unlock(&memory_sync.mu)
-			return {}, "failed to start memory sync worker"
 		}
 	}
 	for memory_sync.running {

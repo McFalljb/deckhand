@@ -610,8 +610,8 @@ controlled by the local user from the Atlas Page and CLI.
       `ongoing`, `resolved` after 7d absence, resolved entries older than `tool_calls` retention
       pruned at refresh; header records `scope_accounts_hash`) is written **only** by
       `atlas_problems_refresh_state_from_worker` on `memory_sync_worker` after a background sync pass
-      closes its write handle (when sync generation changed, throttled to at most once per 15 min,
-      in default-accounts + `pi` scope across projects). New entries record observed first/last
+      finishes and reports completion (when sync generation changed, throttled to at most once per
+      15 min, in default-accounts + `pi` scope across projects, interruptible on shutdown). New entries record observed first/last
       seen times (never clamped to refresh time), and a state file with a newer `version` is never
       overwritten. `atlas_problems` is strictly read-only, scoped callers (project tabs,
       `project_id`, `account`, `all_accounts`) never read the state file (`state_derived: true`),
@@ -623,7 +623,8 @@ controlled by the local user from the Atlas Page and CLI.
       then executes on the shared bounded `Async_Job_Pool` (dedicated read-only WAL SQLite handle,
       1 in flight per caller, 2 global, `pending` then private `finished`, cancellable on cancel,
       disconnect, or tab close), and the 15-minute state refresh runs on `memory_sync_worker` after
-      its write handle closes so the core thread runs no detector queries.
+      each sync pass finishes and reports completion so the core thread runs no detector queries and
+      rebuild waiters are not delayed.
   - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
     proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
     Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,

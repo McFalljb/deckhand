@@ -23,8 +23,10 @@ import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import cw "../corewire"
 import jg "../jsonguard"
 import sq "../sqlite"
+import trust "../trust"
 
 @(private = "file")
 pr3_test_dir :: proc(tag: string) -> string {
@@ -108,7 +110,8 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 		memory_query_timeout_ms = old_timeout_ms
 		memory_query_max_output_bytes = old_max_out
 		memory_query_cache_idle_ttl = old_cache_ttl
-		memory_query_test_hold_mu = nil
+		sync.atomic_store(&memory_query_test_hold_mu, nil)
+		core_detach_window()
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
 		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
@@ -585,15 +588,23 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	testing.expect(t, async_all_private, "all memory_query Finished_Events must have private = true")
 	testing.expect(t, !async_got_cmd_ev, "async memory_query must NEVER emit Command_Event")
 
-	// Per-caller concurrency cap (1, including cancelled jobs still draining) + deduplicated repeated cancellation.
+	// Per-caller concurrency cap (1, including cancelled jobs still draining), global cap (2),
+	// deduplicated repeated cancellation, tab close, and core_detach_window cancellation.
 	hold_mu: sync.Mutex
 	sync.lock(&hold_mu)
-	memory_query_test_hold_mu = &hold_mu
+	sync.atomic_store(&memory_query_test_hold_mu, &hold_mu)
 	r_slow := run_command(Memory_Query{sql = "SELECT count(*) FROM sessions"}, ui, request_id = 7702)
 	testing.expect(t, r_slow.ok && r_slow.pending, "async query must start pending")
-	// Second concurrent query from SAME caller must be rejected immediately!
+	// Second concurrent query from SAME caller must be rejected immediately with exact message!
 	r_dup := run_command(Memory_Query{sql = "SELECT 1"}, ui, request_id = 7703)
-	testing.expect(t, !r_dup.ok && strings.contains(r_dup.error, "already in flight"), "per-caller concurrency cap of 1 must reject second in-flight query")
+	testing.expect(t, !r_dup.ok, "per-caller concurrency cap of 1 must reject second in-flight query")
+	testing.expect_value(t, r_dup.error, "a memory_query request is already in flight for this caller")
+	// Global concurrency cap of 2: second distinct caller succeeds, third distinct caller is rejected with exact message!
+	r_g2 := run_command(Memory_Query{sql = "SELECT 1"}, Caller{kind = .Control}, request_id = 7705)
+	testing.expect(t, r_g2.ok && r_g2.pending, "second distinct caller fills memory_query global slot 2")
+	r_g3 := run_command(Memory_Query{sql = "SELECT 1"}, Caller{kind = .Script}, request_id = 7706)
+	testing.expect(t, !r_g3.ok && !r_g3.pending, "third distinct caller hits memory_query global cap of 2")
+	testing.expect_value(t, r_g3.error, "too many concurrent memory_query requests")
 	// Cancel 7702 cleanly, then call cancel a SECOND time while worker is still active!
 	cancelled := memory_query_cancel(7702, "cancelled by test")
 	testing.expect(t, cancelled, "first memory_query_cancel must find and cancel active request 7702")
@@ -601,13 +612,98 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	testing.expect(t, !cancelled_again, "second memory_query_cancel on already-cancelled request must return false and not re-emit Finished_Event")
 	// P0 companion: even though 7702 is marked cancelled, it is still draining in active -> SAME caller must still be rejected!
 	r_drain := run_command(Memory_Query{sql = "SELECT 1"}, ui, request_id = 7704)
-	testing.expect(t, !r_drain.ok && strings.contains(r_drain.error, "already in flight"), "same caller must not bypass per-caller cap while cancelled job is still draining")
-	memory_query_test_hold_mu = nil
+	testing.expect(t, !r_drain.ok, "same caller must not bypass per-caller cap while cancelled job is still draining")
+	testing.expect_value(t, r_drain.error, "a memory_query request is already in flight for this caller")
+	sync.atomic_store(&memory_query_test_hold_mu, nil)
 	sync.unlock(&hold_mu)
 	memory_query_wait()
 	memory_sync_tick()
 	testing.expect(t, async_got_cancel, "cancelled memory_query must emit private cancelled Finished_Event")
 	testing.expect_value(t, async_cancel_7702_count, 1)
+
+	// Close_Tab cancels an in-flight memory_query owned by that tab.
+	{
+		@(static) mq_tab_cancel_n: int
+		@(static) mq_tab_cancel_priv: bool
+		mq_tab_cancel_n = 0
+		mq_tab_cancel_priv = false
+		window.test_event = proc(ev: Event) {
+			if f, ok := ev.(Finished_Event); ok && f.request_id == 7710 {
+				if !f.result.ok && strings.contains(f.result.data, `"code":"cancelled"`) {
+					mq_tab_cancel_n += 1
+					mq_tab_cancel_priv = f.private
+				}
+			}
+		}
+		append(&state.open_sessions[0].tabs, Tab{id = 102, kind = Shell_Tab{}, status = .Exited})
+		sync.lock(&hold_mu)
+		sync.atomic_store(&memory_query_test_hold_mu, &hold_mu)
+		r_tab := run_command(Memory_Query{sql = "SELECT 1"}, Caller{kind = .Panel, tab_id = 102}, request_id = 7710)
+		testing.expect(t, r_tab.ok && r_tab.pending, "tab 102 memory_query starts pending")
+		r_cls := run_command(Close_Tab{tab_id = 102}, Caller{kind = .Internal})
+		testing.expectf(t, r_cls.ok, "Close_Tab 102 failed: %s", r_cls.error)
+		sync.atomic_store(&memory_query_test_hold_mu, nil)
+		sync.unlock(&hold_mu)
+		memory_query_wait()
+		memory_sync_tick()
+		testing.expect_value(t, mq_tab_cancel_n, 1)
+		testing.expect(t, mq_tab_cancel_priv, "Close_Tab cancel of memory_query must emit private Finished_Event")
+	}
+
+	// core_detach_window cancels a followed memory_query request.
+	{
+		@(static) mq_det_rid: u64
+		@(static) mq_det_n: int
+		@(static) mq_det_priv: bool
+		mq_det_rid = 0
+		mq_det_n = 0
+		mq_det_priv = false
+		window.test_event = proc(ev: Event) {
+			if f, ok := ev.(Finished_Event); ok && mq_det_rid != 0 && f.request_id == mq_det_rid {
+				if !f.result.ok && strings.contains(f.result.data, `"code":"cancelled"`) {
+					mq_det_n += 1
+					mq_det_priv = f.private
+				}
+			}
+		}
+		fds: [2]posix.FD
+		testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK, "socketpair for mq detach")
+		testing.expect(t, core_attach_window_sock(fds[0], nil, trust.peer_read(fds[0])), "attach window sock for mq detach")
+		win: cw.Sock_Transport
+		cw.sock_open(&win, fds[1])
+		defer cw.sock_destroy(&win)
+
+		sync.lock(&hold_mu)
+		sync.atomic_store(&memory_query_test_hold_mu, &hold_mu)
+		msg := window_msg_command(Memory_Query{sql = "SELECT 1"}, "mq-det-1")
+		cw.sock_send(&win, cw.JSON_CHANNEL, .Data, transmute([]u8)msg)
+		cw.sock_flush(&win)
+		window_link_pump()
+		inbox_drain()
+		for _ in 0 ..< 8 {
+			cw.sock_wait(&win, 50)
+			f, e := cw.sock_recv(&win, context.temp_allocator)
+			if e != .None do break
+			txt := string(f.payload)
+			if strings.contains(txt, `"id":"mq-det-1"`) {
+				v, jerr := json.parse_string(txt, .JSON, false, context.temp_allocator)
+				if jerr == .None {
+					if obj, ok := v.(json.Object); ok {
+						if rn, ok2 := obj["request_id"].(json.Float); ok2 do mq_det_rid = u64(rn)
+					}
+				}
+				break
+			}
+		}
+		testing.expect(t, mq_det_rid != 0, "mq detach test must receive pending request_id")
+		core_detach_window()
+		sync.atomic_store(&memory_query_test_hold_mu, nil)
+		sync.unlock(&hold_mu)
+		memory_query_wait()
+		memory_sync_tick()
+		testing.expect_value(t, mq_det_n, 1)
+		testing.expect(t, mq_det_priv, "detach cancel of memory_query must emit private Finished_Event")
+	}
 	window.test_event = nil
 
 	// P2 regression: memory_describe events_count must align with memory_query's per-row eff_canon tool check for project tabs.

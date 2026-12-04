@@ -1590,7 +1590,13 @@ async_job_pool_submit :: proc(
 			sync.unlock(&pool.mu)
 			if free_ctx != nil do free_ctx(ctx)
 			free(entry, heap)
-			return fail(fmt.tprintf("a %s request is already in flight for this caller", pool.label))
+			article := "a"
+			if len(pool.label) > 0 {
+				switch pool.label[0] {
+				case 'a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U': article = "an"
+				}
+			}
+			return fail(fmt.tprintf("%s %s request is already in flight for this caller", article, pool.label))
 		}
 	}
 	if len(pool.active) >= pool.max_workers {

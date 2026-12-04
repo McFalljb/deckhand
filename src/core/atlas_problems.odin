@@ -103,14 +103,30 @@ ATLAS_PROB_RESOLVE_DAYS :: 7 // absent from current window for 7d transitions to
 ATLAS_PROB_STATE_REFRESH_INTERVAL :: 15 * time.Minute // at most one background refresh per 15 min
 ATLAS_PROBLEMS_MAX_GLOBAL_WORKERS :: 2 // bounded concurrent worker threads for atlas_problems
 
-@(private = "package")
+@(private = "file")
 atlas_problems_state_refresh_interval: time.Duration = ATLAS_PROB_STATE_REFRESH_INTERVAL
-@(private = "package")
+@(private = "file")
+atlas_problems_test_mu: sync.Mutex
+@(private = "file")
+atlas_problems_test_cond: sync.Cond
+@(private = "file")
 atlas_problems_test_tz_offset_s: Maybe(i64) = nil
 @(private = "package")
 atlas_problems_test_detect_runs: int
 @(private = "package")
-atlas_problems_test_op_names_sql: string
+atlas_problems_test_progress_cb_calls: int
+@(private = "package")
+atlas_problems_test_enable_worker_refresh: bool = false
+@(private = "package")
+atlas_problems_test_now_s: i64 = 0
+@(private = "file")
+atlas_problems_test_op_names_sql: string // heap, guarded by atlas_problems_test_mu
+@(private = "file")
+atlas_problems_test_hold_before_detect: bool // guarded by atlas_problems_test_mu
+@(private = "file")
+atlas_problems_test_in_before_detect: bool // guarded by atlas_problems_test_mu
+@(private = "file")
+atlas_problems_test_last_detect_err: string // heap, guarded by atlas_problems_test_mu
 @(private = "package")
 atlas_problems_test_hold_mu: ^sync.Mutex = nil
 
@@ -155,15 +171,118 @@ atlas_problems_has_refreshed: bool
 @(private = "package")
 atlas_problems_reset_for_test :: proc() {
 	sync.lock(&atlas_problems_state_mu)
-	defer sync.unlock(&atlas_problems_state_mu)
 	atlas_problems_last_refreshed_gen = 0
 	atlas_problems_last_refresh_tick = {}
 	atlas_problems_has_refreshed = false
 	atlas_problems_state_refresh_interval = ATLAS_PROB_STATE_REFRESH_INTERVAL
+	sync.unlock(&atlas_problems_state_mu)
+
+	heap := runtime.heap_allocator()
+	sync.lock(&atlas_problems_test_mu)
 	atlas_problems_test_tz_offset_s = nil
-	sync.atomic_store(&atlas_problems_test_detect_runs, 0)
+	delete(atlas_problems_test_op_names_sql, heap)
 	atlas_problems_test_op_names_sql = ""
+	delete(atlas_problems_test_last_detect_err, heap)
+	atlas_problems_test_last_detect_err = ""
+	atlas_problems_test_hold_before_detect = false
+	atlas_problems_test_in_before_detect = false
+	sync.cond_broadcast(&atlas_problems_test_cond)
+	sync.unlock(&atlas_problems_test_mu)
+
+	sync.atomic_store(&atlas_problems_test_detect_runs, 0)
+	sync.atomic_store(&atlas_problems_test_progress_cb_calls, 0)
+	sync.atomic_store(&atlas_problems_test_enable_worker_refresh, false)
+	sync.atomic_store(&atlas_problems_test_now_s, 0)
 	sync.atomic_store(&atlas_problems_test_hold_mu, nil)
+}
+
+@(private = "package")
+atlas_problems_test_set_refresh_interval :: proc(d: time.Duration) {
+	sync.lock(&atlas_problems_state_mu)
+	atlas_problems_state_refresh_interval = d
+	sync.unlock(&atlas_problems_state_mu)
+}
+
+@(private = "package")
+atlas_problems_test_set_tz_offset_s :: proc(off: Maybe(i64)) {
+	sync.lock(&atlas_problems_test_mu)
+	atlas_problems_test_tz_offset_s = off
+	sync.unlock(&atlas_problems_test_mu)
+}
+
+@(private = "package")
+atlas_problems_test_get_tz_offset_s :: proc() -> Maybe(i64) {
+	sync.lock(&atlas_problems_test_mu)
+	defer sync.unlock(&atlas_problems_test_mu)
+	return atlas_problems_test_tz_offset_s
+}
+
+@(private = "package")
+atlas_problems_test_set_op_names_sql :: proc(sql: string) {
+	heap := runtime.heap_allocator()
+	sync.lock(&atlas_problems_test_mu)
+	delete(atlas_problems_test_op_names_sql, heap)
+	atlas_problems_test_op_names_sql = sql != "" ? strings.clone(sql, heap) : ""
+	sync.unlock(&atlas_problems_test_mu)
+}
+
+@(private = "file")
+atlas_problems_test_get_op_names_sql :: proc(alloc: runtime.Allocator) -> string {
+	sync.lock(&atlas_problems_test_mu)
+	defer sync.unlock(&atlas_problems_test_mu)
+	return atlas_problems_test_op_names_sql != "" ? strings.clone(atlas_problems_test_op_names_sql, alloc) : ""
+}
+
+@(private = "package")
+atlas_problems_test_set_hold_before_detect :: proc(hold: bool) {
+	sync.lock(&atlas_problems_test_mu)
+	atlas_problems_test_hold_before_detect = hold
+	if !hold do sync.cond_broadcast(&atlas_problems_test_cond)
+	sync.unlock(&atlas_problems_test_mu)
+}
+
+@(private = "package")
+atlas_problems_test_wait_before_detect :: proc() {
+	sync.lock(&atlas_problems_test_mu)
+	for !atlas_problems_test_in_before_detect {
+		sync.cond_wait(&atlas_problems_test_cond, &atlas_problems_test_mu)
+	}
+	sync.unlock(&atlas_problems_test_mu)
+}
+
+@(private = "file")
+atlas_problems_test_before_detect_gate :: proc() {
+	when ODIN_TEST {
+		sync.lock(&atlas_problems_test_mu)
+		if atlas_problems_test_hold_before_detect {
+			atlas_problems_test_in_before_detect = true
+			sync.cond_broadcast(&atlas_problems_test_cond)
+			for atlas_problems_test_hold_before_detect {
+				sync.cond_wait(&atlas_problems_test_cond, &atlas_problems_test_mu)
+			}
+			atlas_problems_test_in_before_detect = false
+			sync.cond_broadcast(&atlas_problems_test_cond)
+		}
+		sync.unlock(&atlas_problems_test_mu)
+	}
+}
+
+@(private = "file")
+atlas_problems_test_record_detect_err :: proc(err: string) {
+	when ODIN_TEST {
+		heap := runtime.heap_allocator()
+		sync.lock(&atlas_problems_test_mu)
+		delete(atlas_problems_test_last_detect_err, heap)
+		atlas_problems_test_last_detect_err = err != "" ? strings.clone(err, heap) : ""
+		sync.unlock(&atlas_problems_test_mu)
+	}
+}
+
+@(private = "package")
+atlas_problems_test_get_last_detect_err :: proc(alloc := context.temp_allocator) -> string {
+	sync.lock(&atlas_problems_test_mu)
+	defer sync.unlock(&atlas_problems_test_mu)
+	return atlas_problems_test_last_detect_err != "" ? strings.clone(atlas_problems_test_last_detect_err, alloc) : ""
 }
 
 // ---- identity, local-day, sanitization, scoring & trend helpers ----
@@ -217,7 +336,9 @@ atlas_problem_scope_accounts_hash :: proc(sc: Memory_Scope, allocator := context
 // Local UTC offset in seconds via libc localtime_r (same mechanism as jobs.odin / jobs_cron.odin).
 @(private = "package")
 atlas_prob_local_tz_offset_s :: proc(now_s: i64) -> i64 {
-	if off, ok := atlas_problems_test_tz_offset_s.?; ok do return off
+	when ODIN_TEST {
+		if off, ok := atlas_problems_test_get_tz_offset_s().?; ok do return off
+	}
 	tt := posix.time_t(now_s)
 	tm: posix.tm
 	posix.localtime_r(&tt, &tm)
@@ -659,7 +780,9 @@ atlas_detect_slow_step :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Problem, allo
 	op_names := make(map[i64]string, len(cand_op_ids), context.temp_allocator)
 	op_names_sql := fmt.tprintf("SELECT id, val FROM tool_strings WHERE id IN (%s)", cand_csv)
 	when ODIN_TEST {
-		if atlas_problems_test_op_names_sql != "" do op_names_sql = atlas_problems_test_op_names_sql
+		if custom_sql := atlas_problems_test_get_op_names_sql(context.temp_allocator); custom_sql != "" {
+			op_names_sql = custom_sql
+		}
 	}
 	nst, nerr := sq.prepare(ctx.db, op_names_sql)
 	if nerr != "" || nst == nil do return nerr != "" ? nerr : "failed to prepare slow_step op_names query"
@@ -1019,6 +1142,9 @@ Atlas_Prob_DB_Status :: enum {
 
 @(private = "file")
 atlas_prob_cancel_progress_cb :: proc "c" (userdata: rawptr) -> c.int {
+	when ODIN_TEST {
+		sync.atomic_add(&atlas_problems_test_progress_cb_calls, 1)
+	}
 	if userdata == nil do return 0
 	return sync.atomic_load((^bool)(userdata)) ? 1 : 0
 }
@@ -1055,15 +1181,80 @@ atlas_prob_open_ro_db :: proc(db_path: string) -> (db: ^sq.DB, status: Atlas_Pro
 	return ro, .Ready, ""
 }
 
-// ---- single-writer state refresh (runs on memory_sync_worker after write handle closes) ----
+// ---- single-writer state refresh (runs on memory_sync_worker after sync pass completes) ----
 
-@(private = "file")
+@(private = "package")
 Atlas_Problems_Refresh_Snap :: struct {
 	db_path:        string,
 	state_path:     string,
 	scope:          Memory_Scope,
 	tz_off_s:       i64,
 	retention_days: int,
+	skip:           bool,
+}
+
+@(private = "package")
+atlas_problems_worker_refresh_allowed :: proc() -> bool {
+	when ODIN_TEST {
+		return sync.atomic_load(&atlas_problems_test_enable_worker_refresh)
+	} else {
+		return true
+	}
+}
+
+@(private = "package")
+atlas_problems_refresh_snap_capture :: proc(alloc: runtime.Allocator) -> Atlas_Problems_Refresh_Snap {
+	snap := Atlas_Problems_Refresh_Snap{
+		state_path     = atlas_problem_state_path(alloc),
+		tz_off_s       = atlas_prob_local_tz_offset_s(time.time_to_unix(time.now())),
+		retention_days = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
+		skip           = autotest_active,
+	}
+	if psc, pserr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{}); pserr == "" {
+		snap.scope = Memory_Scope{
+			is_project_tab  = psc.is_project_tab,
+			project_path    = strings.clone(psc.project_path, alloc),
+			claude_account  = strings.clone(psc.claude_account, alloc),
+			codex_account   = strings.clone(psc.codex_account, alloc),
+			copilot_account = strings.clone(psc.copilot_account, alloc),
+			allow_pi        = psc.allow_pi,
+			all_accounts    = psc.all_accounts,
+		}
+	} else {
+		snap.skip = true
+	}
+	return snap
+}
+
+@(private = "package")
+atlas_problems_refresh_snap_clone :: proc(src: Atlas_Problems_Refresh_Snap, db_path: string, alloc: runtime.Allocator) -> Atlas_Problems_Refresh_Snap {
+	return Atlas_Problems_Refresh_Snap{
+		db_path        = strings.clone(db_path, alloc),
+		state_path     = strings.clone(src.state_path, alloc),
+		scope          = Memory_Scope{
+			is_project_tab  = src.scope.is_project_tab,
+			project_path    = strings.clone(src.scope.project_path, alloc),
+			claude_account  = strings.clone(src.scope.claude_account, alloc),
+			codex_account   = strings.clone(src.scope.codex_account, alloc),
+			copilot_account = strings.clone(src.scope.copilot_account, alloc),
+			allow_pi        = src.scope.allow_pi,
+			all_accounts    = src.scope.all_accounts,
+		},
+		tz_off_s       = src.tz_off_s,
+		retention_days = src.retention_days,
+		skip           = src.skip,
+	}
+}
+
+@(private = "package")
+atlas_problems_refresh_snap_free :: proc(snap: ^Atlas_Problems_Refresh_Snap, alloc: runtime.Allocator) {
+	delete(snap.db_path, alloc)
+	delete(snap.state_path, alloc)
+	delete(snap.scope.project_path, alloc)
+	delete(snap.scope.claude_account, alloc)
+	delete(snap.scope.codex_account, alloc)
+	delete(snap.scope.copilot_account, alloc)
+	snap^ = {}
 }
 
 // Single-writer refresh implementation using a snapshotted scope/paths and a dedicated read-only
@@ -1108,13 +1299,15 @@ atlas_problems_refresh_state_with_snap :: proc(
 	if cancel_flag != nil {
 		if sync.atomic_load(cancel_flag) do return false, ""
 		sq.progress_handler(ro_db, 10_000, atlas_prob_cancel_progress_cb, rawptr(cancel_flag))
-		defer sq.progress_handler(ro_db, 0, nil, nil)
 	}
+	defer if cancel_flag != nil do sq.progress_handler(ro_db, 0, nil, nil)
 
+	atlas_problems_test_before_detect_gate()
 	now_s := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 	detected, _, derr := atlas_problems_detect_ex(
 		ro_db, snap.scope, ATLAS_PROBLEMS_DEFAULT_DAYS, "", now_s, snap.tz_off_s, snap.retention_days, context.temp_allocator,
 	)
+	atlas_problems_test_record_detect_err(derr)
 	if cancel_flag != nil && sync.atomic_load(cancel_flag) do return false, ""
 	if derr != "" do return false, derr
 
@@ -1136,17 +1329,10 @@ atlas_problems_refresh_state_with_snap :: proc(
 	return true, ""
 }
 
-// Called on memory_sync_worker right after memory_sync_run_job closes its write handle.
+// Called on memory_sync_worker after the sync pass finishes and reports completion.
 @(private = "package")
-atlas_problems_refresh_state_from_worker :: proc(job: ^Memory_Sync_Job, completed_gen: u64, cancel_flag: ^bool) -> (updated: bool, err: string) {
-	if job == nil || job.skip_problems_refresh do return false, ""
-	snap := Atlas_Problems_Refresh_Snap{
-		db_path        = job.db_path,
-		state_path     = job.problem_state_path,
-		scope          = job.problem_scope,
-		tz_off_s       = job.problem_tz_off_s,
-		retention_days = job.problem_retention_days,
-	}
+atlas_problems_refresh_state_from_worker :: proc(snap: Atlas_Problems_Refresh_Snap, completed_gen: u64, cancel_flag: ^bool) -> (updated: bool, err: string) {
+	if snap.skip || snap.db_path == "" do return false, ""
 	return atlas_problems_refresh_state_with_snap(snap, completed_gen, 0, false, TOOL_CALLS_SCHEMA_VER, cancel_flag)
 }
 
@@ -1323,14 +1509,14 @@ atlas_problems_run_job :: proc(ctx: rawptr, cancelled: ^bool, allocator: runtime
 		problems = make([dynamic]Atlas_Problem, 0, 0, context.temp_allocator)
 	} else {
 		defer sq.close(ro_db)
-		if cancelled != nil {
-			sq.progress_handler(ro_db, 10_000, atlas_prob_cancel_progress_cb, rawptr(cancelled))
-			defer sq.progress_handler(ro_db, 0, nil, nil)
-		}
+		if cancelled != nil do sq.progress_handler(ro_db, 10_000, atlas_prob_cancel_progress_cb, rawptr(cancelled))
+		defer if cancelled != nil do sq.progress_handler(ro_db, 0, nil, nil)
+		atlas_problems_test_before_detect_gate()
 		qerr: string
 		problems, reindexing, qerr = atlas_problems_detect_ex(
 			ro_db, job.scope, job.days, job.detector, job.now_s, job.tz_off_s, job.retention_days, context.temp_allocator,
 		)
+		atlas_problems_test_record_detect_err(qerr)
 		if cancelled != nil && sync.atomic_load(cancelled) do return "", strings.clone("cancelled", allocator)
 		if qerr != "" do return "", strings.clone(qerr, allocator)
 	}
@@ -1387,6 +1573,9 @@ atlas_problems_wait :: proc() {
 // Strictly read-only query command: resolves scope/authority on the core thread, then runs detection
 // on the bounded Async_Job_Pool worker thread (`pending` -> private `finished`, cancellable;
 // synchronous when `request_id == 0`). Never writes problem-state.json; scoped callers never read it.
+// Note for future UI callers: a call with no request id (`request_id == 0`) runs synchronously on
+// the calling thread; an in-process window must call `atlas_problems` with a non-zero `request_id`
+// so detector queries never block the window thread (nothing calls it from the window today).
 atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller, request_id: u64 = 0) -> (r: Result, changed: bool) {
 	t0 := time.tick_now()
 	det := strings.trim_space(c.detector)
@@ -1402,6 +1591,11 @@ atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller, request_id: u64 
 	limit := c.limit > 0 ? min(c.limit, ATLAS_PROBLEMS_MAX_LIMIT) : ATLAS_PROBLEMS_DEFAULT_LIMIT
 	indexing := memory_sync_kick_if_needed(db_path)
 	now_s := time.time_to_unix(time.now())
+	when ODIN_TEST {
+		if override_now := sync.atomic_load(&atlas_problems_test_now_s); override_now > 0 {
+			now_s = override_now
+		}
+	}
 	tz_off_s := atlas_prob_local_tz_offset_s(now_s)
 	ret_days := tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
 	is_default_full := !sc.is_project_tab && sc.project_path == "" && !sc.all_accounts && c.account == ""

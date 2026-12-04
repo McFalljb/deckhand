@@ -236,19 +236,22 @@ files_finder_drop_copies_into_the_tree :: proc(t: ^testing.T) {
 	fx_write(dir, "src/main.go")
 	fx_write(dir, "photo.png")
 	projects := len(state.projects)
-	wait :: proc() {
-		for i := 0; i < 400 && files_drops_busy(); i += 1 {
+	wait :: proc(t: ^testing.T) {
+		for i := 0; i < 1000 && files_drops_busy(); i += 1 {
 			core.inbox_drain()
 			files_drops_tick()
 			time.sleep(5 * time.Millisecond)
 		}
+		core.inbox_drain()
+		files_drops_tick()
+		testing.expect(t, !files_drops_busy(), "drop copy did not finish in time")
 	}
 
 	// onto a folder row: into it (a file and a folder; the folder's .git left out and said)
 	x, y, ok := fx_row("/src")
 	if !testing.expect(t, ok, "row drawn") do return
 	sidebar_drop({fa, fd}, x, y)
-	wait()
+	wait(t)
 	testing.expect(t, os.exists(strings.concatenate({dir, "/src/photo.png"}, context.temp_allocator)), "photo copied into src/")
 	testing.expect(t, os.exists(strings.concatenate({dir, "/src/notes/one.md"}, context.temp_allocator)), "notes copied into src/")
 	testing.expect(t, !os.exists(strings.concatenate({dir, "/src/notes/.git"}, context.temp_allocator)), ".git left out")
@@ -260,7 +263,7 @@ files_finder_drop_copies_into_the_tree :: proc(t: ^testing.T) {
 	// onto a file row: its folder; a name taken: "name copy"
 	x, y, _ = fx_row("/photo.png")
 	sidebar_drop({fa}, x, y)
-	wait()
+	wait(t)
 	testing.expect(t, os.exists(strings.concatenate({dir, "/photo copy.png"}, context.temp_allocator)), "photo copy.png at the root")
 	testing.expect_value(t, toast.text, fmt.tprintf("Copied photo copy.png to %s/", filepath.base(dir)))
 
@@ -268,14 +271,16 @@ files_finder_drop_copies_into_the_tree :: proc(t: ^testing.T) {
 	fx_lay()
 	lb := clay.GetElementData(clay.ID("files_list")).boundingBox
 	sidebar_drop({fd}, lb.x + lb.width / 2, lb.y + lb.height - 8)
-	wait()
+	wait(t)
 	testing.expect(t, os.exists(strings.concatenate({dir, "/notes/one.md"}, context.temp_allocator)), "notes at the root")
 
-	// a credential refused (the rest copied); the toast names both
-	cred := fx_write(outside, ".credentials.json")
+	// a credential refused (the rest copied); the toast names both. Put the credential in its own
+	// subfolder so it does not mark `outside` as a Claude config folder (claude_marked), which
+	// would also refuse sibling keep.txt once the 1 s cache expires.
+	cred := fx_write(outside, "cred/.credentials.json")
 	fx_write(outside, "keep.txt")
 	sidebar_drop({cred, strings.concatenate({outside, "/keep.txt"}, context.temp_allocator)}, lb.x + lb.width / 2, lb.y + lb.height - 8)
-	wait()
+	wait(t)
 	testing.expect(t, !os.exists(strings.concatenate({dir, "/.credentials.json"}, context.temp_allocator)), "the credential is not copied")
 	testing.expect(t, os.exists(strings.concatenate({dir, "/keep.txt"}, context.temp_allocator)), "keep.txt copied")
 	testing.expect_value(t, toast.text, fmt.tprintf("Copied keep.txt to %s/; not copied: .credentials.json: it is a credential: not copied", filepath.base(dir)))

@@ -474,7 +474,13 @@ export async function decide(method: string, params: any, c: ApprovalContext): P
 		} as any;
 		const blocked = await (c.checkCommand ?? guardrailsCheck)(cmd, c.readonly, gateCtx);
 		if (blocked) {
-			const why = /^Read-only/.test(blocked) ? "refused (read-only session)" : /^Blocked by a guardrails rule/.test(blocked) ? "blocked by guardrails" : /^User declined/.test(blocked) ? "you declined" : /no UI/.test(blocked) ? "refused (guardrails asks, and no UI)" : "refused";
+			const roDetail = /^Read-only[^]*?\. \((.+)\)$/.exec(blocked)?.[1];
+			const why = /^Read-only/.test(blocked)
+				? roDetail ? `refused (read-only session; ${roDetail})` : "refused (read-only session)"
+				: /^Blocked by a guardrails rule/.test(blocked) ? "blocked by guardrails"
+				: /^User declined/.test(blocked) ? "you declined"
+				: /no UI/.test(blocked) ? "refused (guardrails asks, and no UI)"
+				: "refused";
 			return reject(why, shown);
 		}
 		if (asked) return allow(`you allowed: ${shown}`);

@@ -2254,27 +2254,23 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   or token is. So that a file it read is never saved with the marker in place of the real value,
   a write or edit carrying `[REDACTED]` is refused once something was redacted in that session.
   In a read-only session (`PI_KIT_READONLY=1`, read-only subagents and jobs), shell commands are
-  parsed per simple command and refused with the reason in parentheses for: mutating command words
-  (`rm`, `mv`, `cp`, `chmod`, `chown`, `touch`, `mkdir`, `rmdir`, `ln`, `truncate`, `install`,
-  `trash`, `sudo`, `doas`, plus `tee` to files, `dd` with `of=` other than `/dev/null`, and
-  non-dry-run `rsync`, including behind wrappers like `env`, `timeout`/`gtimeout`, `xargs`/`gxargs`,
-  `setsid`, `caffeinate`, `flock`, `busybox`/`toybox`, `bash -c`/`fish -c`, `eval`, `trap`, `ssh`,
-  and shells reading commands from stdin); mutating `git` subcommands and flags by rule (allowing
-  read-only subcommands like `merge-base`, `diff`, `log`, `fetch` without destination refspecs,
-  `--help`, and read-only forms of `stash`, `tag`, `branch`, `worktree`, `apply`, `config`,
-  `remote`, `submodule`, `bisect`, `reflog`, `notes`, `clean -n`, `replace -l`, `sparse-checkout`,
-  `rerere`, `lfs`, while refusing `git -c` hooks/pagers/aliases and `--output` file writes);
-  in-place `sed`/`perl`/`awk`, `sed` `w`/`e` commands, `awk` `system()`/`print >`/`|`/`getline`,
-  `find -delete` and mutating `find -exec` / `fd -x`; dynamic command words from `$(...)`,
-  backticks or brace expansion; and output redirections outside quotes (other than `/dev/null`,
-  `/dev/stdout`, `/dev/stderr`, and fd duplications like `2>&1`). Anything the scanner cannot parse
-  with confidence (unbalanced quotes, unterminated heredocs or substitutions, or non-literal
-  shell-wrapper strings) fails closed with a parse reason. This guard catches accidental mutation
-  by a well-behaved agent; it is not a sandbox. Known limits (allowed by design): interpreters
-  (`python3 -c`, `node -e`, `ruby -e`) and script files (`bash script.sh`), tools that write
-  through their own options or subcommands (`sort -o`, `curl -o`, `wget`, `tar`, `unzip`, `patch`,
-  `make`, package managers, `docker`, `kubectl`, editors), and a command word supplied by a plain
-  variable (`$CMD`).
+  checked by an accident guard (not a sandbox), and every refusal names the reason in parentheses
+  (and fails closed on syntax the scanner cannot parse with confidence):
+  - **In scope:** output redirections to a file (other than `/dev/null`, `/dev/stdout`,
+    `/dev/stderr`, and fd duplications like `2>&1`); mutating command words (also behind
+    transparent wrappers); `git` subcommands per the read-only/mutating rules; in-place flags
+    (`sed -i`/`-I`, `perl -i`, `awk -i inplace`); `find -delete`/`-exec` and `fd -x`; dynamic
+    command words from `$(...)`, backticks or brace expansion; command text written literally and
+    run by `bash -c`, `eval`, `trap`, `ssh`, `watch`, `parallel`, `env -S`, `flock -c`, a heredoc
+    or here-string fed to a shell, or `find -exec`/`fd -x` (scanned as written); and piping
+    directly into a shell with no `-c` and no script operand (`coproc` is also refused).
+  - **Out of scope:** anything a tool does through its own options, config or mini-language
+    (sed/awk scripts, `git -c`, `git fetch` refspecs, `ssh -o`, `--output`, `curl -o`, `sort -o`,
+    `tar`, `make`, package managers, `docker`, `kubectl`, editors); input the guard cannot see
+    (script files, stdin into groups/compounds, `<` file or process-substitution stdin into a
+    shell, plain `$VAR` command words); and interpreters (`python3 -c`, `node -e`, `ruby -e`).
+  A new finding is in scope only if it falls in one of the in-scope categories, or it is a
+  command word or wrapper missing from a list.
   `/guardrails` lists the rules.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a

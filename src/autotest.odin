@@ -585,7 +585,8 @@ autotest_step :: proc() {
 		got := core.json_path(script_state_json(), at.wait_state[0])
 		// a separate core: the delta that reached it came after this frame's layout, so one more
 		// frame lays it out (the panes' rects) before the next line reads it, as in process
-		if got == at.wait_state[1] && client_separate() && (at.wait_state_at == 0 || app.frames_drawn <= at.wait_state_at) {
+		// (skipped while hidden, minimised or frames off: MTKView may stop drawing frames then)
+		if got == at.wait_state[1] && client_separate() && !app_is_hidden() && !window_minimised() && !at.frames_off && (at.wait_state_at == 0 || app.frames_drawn <= at.wait_state_at) {
 			if at.wait_state_at == 0 do at.wait_state_at = app.frames_drawn
 			app.redraw = true
 			return

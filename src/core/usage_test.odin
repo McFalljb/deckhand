@@ -30,20 +30,32 @@ ut_dir :: proc(name: string) -> string {
 	return d
 }
 
+@(private = "file")
+ut_saved_home, ut_saved_codex_home: string
+
 // A fresh setup: a fake HOME, Codex "installed", no records; homes: Codex accounts added (the
 // default is HOME/.codex).
 @(private = "file")
 ut_reset :: proc(homes: ..string) -> (default_home: string) {
+	heap := runtime.heap_allocator()
+	delete(ut_saved_home, heap)
+	delete(ut_saved_codex_home, heap)
+	ut_saved_home = strings.clone(os.get_env("HOME", context.temp_allocator), heap)
+	ut_saved_codex_home = strings.clone(os.get_env("CODEX_HOME", context.temp_allocator), heap)
 	home := ut_dir("home")
 	os.set_env("HOME", home)
 	os.unset_env("CODEX_HOME")
 	os.make_directory_all(fmt.tprintf("%s/.codex", home))
 	harness_found[.Codex] = .Yes
 	harness_found[.Claude] = .No // Claude Code's rows: usage_claude_test.odin
+	if state.settings.codex_accounts.allocator.procedure == nil {
+		state.settings.codex_accounts = make([dynamic]Claude_Account_Setting, 0, len(homes), heap)
+	}
+	for a in state.settings.codex_accounts do delete(a.dir, heap)
 	clear(&state.settings.codex_accounts)
 	for h in homes {
 		os.make_directory_all(h)
-		append(&state.settings.codex_accounts, Claude_Account_Setting{dir = strings.clone(h, runtime.heap_allocator()), added = true})
+		append(&state.settings.codex_accounts, Claude_Account_Setting{dir = strings.clone(h, heap), added = true})
 	}
 	claude_accounts_gen += 1
 	usage_test_now = UT_NOW
@@ -53,12 +65,22 @@ ut_reset :: proc(homes: ..string) -> (default_home: string) {
 
 @(private = "file")
 ut_done :: proc() {
+	heap := runtime.heap_allocator()
 	harness_found[.Codex] = .Unknown
 	harness_found[.Claude] = .Unknown
-	clear(&state.settings.codex_accounts)
+	for a in state.settings.codex_accounts do delete(a.dir, heap)
+	delete(state.settings.codex_accounts)
+	state.settings.codex_accounts = {}
 	claude_accounts_gen += 1
 	usage_reset_for_test()
 	usage_test_now = 0
+	if ut_saved_home != "" do os.set_env("HOME", ut_saved_home)
+	else do os.unset_env("HOME")
+	if ut_saved_codex_home != "" do os.set_env("CODEX_HOME", ut_saved_codex_home)
+	else do os.unset_env("CODEX_HOME")
+	delete(ut_saved_home, heap)
+	delete(ut_saved_codex_home, heap)
+	ut_saved_home, ut_saved_codex_home = "", ""
 }
 
 @(private = "file")
@@ -398,6 +420,12 @@ usage_requests_and_script :: proc(t: ^testing.T) {
 usage_exchange_with_a_stand_in :: proc(t: ^testing.T) {
 	ut_reset()
 	defer ut_done()
+	old_shell := strings.clone(os.get_env("SHELL", context.temp_allocator))
+	defer {
+		if old_shell != "" do os.set_env("SHELL", old_shell)
+		else do os.unset_env("SHELL")
+		delete(old_shell)
+	}
 	os.set_env("SHELL", "/bin/sh")
 	home := "/h/.codex"
 	script := strings.concatenate({`read a; case "$a" in *'"initialize"'*) ;; *) exit 3;; esac; echo 'profile noise'; printf '%s\n' '{"id":1,"result":{"codexHome":"`, home, `"}}' '{"method":"account/rateLimits/updated","params":{}}'; read b; read c; case "$c" in *excludeResetCreditDetails*) ;; *) exit 4;; esac; printf '%s\n' '{"id":2,"result":{"rateLimits":{"planType":"plus","primary":{"usedPercent":61,"windowDurationMins":300}}}}'; cat >/dev/null`}, context.temp_allocator)
@@ -642,8 +670,16 @@ usage_saving_polish :: proc(t: ^testing.T) {
 usage_output_cap :: proc(t: ^testing.T) {
 	ut_reset()
 	defer ut_done()
+	old_shell := strings.clone(os.get_env("SHELL", context.temp_allocator))
+	defer {
+		if old_shell != "" do os.set_env("SHELL", old_shell)
+		else do os.unset_env("SHELL")
+		delete(old_shell)
+	}
 	os.set_env("SHELL", "/bin/sh")
-	flood := `read a; i=0; while [ $i -lt 6000 ]; do echo '{"method":"noise","params":{"pad":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}'; i=$((i+1)); done; exit 0`
+	// ~1 KB per line * 320 lines = ~328 KB > USAGE_REPLY_MAX (256 KB) in far fewer shell loops
+	pad := strings.repeat("x", 980, context.temp_allocator)
+	flood := fmt.tprintf(`read a; i=0; while [ $i -lt 320 ]; do echo '{{"method":"noise","params":{{"pad":"%s"}}}}'; i=$((i+1)); done; exit 0`, pad)
 	r := usage_codex_read(flood, "/h", default_home = true)
 	defer usage_read_free(r)
 	testing.expect_value(t, r.status, Usage_Status.Error)

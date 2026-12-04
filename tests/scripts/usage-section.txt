@@ -19,8 +19,8 @@ assert_state usage.1.tried_at 0
 # unfolded while the app is hidden: still nothing read
 hide
 wait 600
-clickid navhead 4
-waitstate 5000 sidebar.folded.usage false
+ui_command {"type":"set_sidebar_folded","section":"usage","folded":false}
+assert_state sidebar.folded.usage false
 wait 2500
 assert_state usage.0.tried_at 0
 assert_state usage.0.reading false

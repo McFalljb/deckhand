@@ -17,12 +17,25 @@ rescan_when_window_active :: proc(t: ^testing.T) {
 	when core.TEST_HOOKS {
 		context.allocator = runtime.heap_allocator()
 		base := fmt.tprintf("%s/pd-rescan-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
-		old_dir := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+		old_dir := strings.clone(os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator))
+		old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+		old_claude := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator))
+		old_codex := strings.clone(os.get_env("CODEX_HOME", context.temp_allocator))
 		os.set_env("PI_CODING_AGENT_DIR", base)
+		os.set_env("HOME", base)
+		os.unset_env("CLAUDE_CONFIG_DIR")
+		os.unset_env("CODEX_HOME")
 		saved_active := app.window_active
+		restore_env :: proc(k, v: string) {
+			if v == "" do os.unset_env(k)
+			else do os.set_env(k, v)
+			delete(v)
+		}
 		defer {
-			if old_dir == "" do os.unset_env("PI_CODING_AGENT_DIR")
-			else do os.set_env("PI_CODING_AGENT_DIR", old_dir)
+			restore_env("PI_CODING_AGENT_DIR", old_dir)
+			restore_env("HOME", old_home)
+			restore_env("CLAUDE_CONFIG_DIR", old_claude)
+			restore_env("CODEX_HOME", old_codex)
 			os.remove_all(base)
 			core.rescan_on_active_tests = false
 			app.window_active = saved_active
@@ -39,13 +52,13 @@ rescan_when_window_active :: proc(t: ^testing.T) {
 			return false
 		}
 		testing.expect(t, !listed(), "not listed before")
-		front :: proc() {
+		front :: proc(drain_after := true) {
 			app.window_active = false
 			client_test_facts()
 			core.inbox_drain()
 			app.window_active = true
 			client_test_facts()
-			core.inbox_drain()
+			if drain_after do core.inbox_drain()
 		}
 		// unit tests: not unless asked
 		core.rescan_at = long_ago
@@ -56,9 +69,10 @@ rescan_when_window_active :: proc(t: ^testing.T) {
 		core.rescan_at = time.tick_now()
 		front()
 		testing.expect(t, core.scan_thread == nil, "within RESCAN_ON_ACTIVE: none")
-		// later: the window to the front runs one
+		// later: the window to the front runs one (do not drain inbox yet so a fast worker's
+		// Rescan_Done cannot clear scan_thread before we observe it in flight)
 		core.rescan_at = long_ago
-		front()
+		front(drain_after = false)
 		testing.expect(t, core.scan_thread != nil, "a Rescan runs")
 		// never while one runs
 		started := core.rescan_at

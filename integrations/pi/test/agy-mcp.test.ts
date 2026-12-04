@@ -1802,6 +1802,11 @@ test("review-1 item 6: extractPiSystemPrompt omits deckhand_tool when all-direct
 
 // ---- Deckhand-first PreToolUse hook & per-session deny list ----
 
+// Generous subprocess deadline matching docs/TESTING.md (20 s): scripts/test-js.sh runs 13 files
+// in parallel, and the hook tests spawn /bin/sh + cat + grep dozens of times; under CPU/fork load
+// 5 s was too tight even when the hook finishes normally.
+const HOOK_SH_TIMEOUT_MS = 20_000;
+
 test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate reasons, prints exact {\"decision\":\"allow\"} on every non-deny path, exact-line matches, and drains large stdin", () => {
 	const dir = mkdtempSync(path.join(TMP_ROOT, "df-hook-sh-"));
 	const denyFile = path.join(dir, "deny-tools");
@@ -1822,7 +1827,7 @@ test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate 
 	const runHook = (command: string, envVal: string | undefined, stdinPayload = '{"tool":"x"}\n') => {
 		const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
 		if (envVal !== undefined) env[DECKHAND_AGY_FIRST_ENV] = envVal;
-		const res = spawnSync("/bin/sh", ["-c", command], { env, input: stdinPayload, encoding: "utf8", timeout: 5000 });
+		const res = spawnSync("/bin/sh", ["-c", command], { env, input: stdinPayload, encoding: "utf8", timeout: HOOK_SH_TIMEOUT_MS });
 		assert.equal(res.error, undefined, `hook sh error: ${res.error}`);
 		assert.equal(res.status, 0, `hook exited ${res.status}: stderr=${res.stderr}`);
 		const trimmed = res.stdout.trim();
@@ -2220,7 +2225,7 @@ test("deckhand-first deny list tracks client reachability (empty without client,
 			env: { PATH: "/usr/bin:/bin", [DECKHAND_AGY_FIRST_ENV]: failBridge.denyListPath },
 			input: "{}\n",
 			encoding: "utf8",
-			timeout: 5000,
+			timeout: HOOK_SH_TIMEOUT_MS,
 		});
 		assert.equal(hookRes.stdout.trim(), '{"decision":"allow"}', "hook fails open after stale deny-tools removal");
 
@@ -2496,7 +2501,7 @@ test("no-delegation hook command: /bin/sh -c denies nodelegate:<tool>, prefers D
 	const runHook = (command: string, envVal: string | undefined) => {
 		const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
 		if (envVal !== undefined) env[DECKHAND_AGY_FIRST_ENV] = envVal;
-		const res = spawnSync("/bin/sh", ["-c", command], { env, input: '{"tool":"x"}\n', encoding: "utf8", timeout: 5000 });
+		const res = spawnSync("/bin/sh", ["-c", command], { env, input: '{"tool":"x"}\n', encoding: "utf8", timeout: HOOK_SH_TIMEOUT_MS });
 		assert.equal(res.error, undefined, `hook sh error: ${res.error}`);
 		assert.equal(res.status, 0, `hook exited ${res.status}: stderr=${res.stderr}`);
 		const trimmed = res.stdout.trim();

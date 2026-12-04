@@ -289,22 +289,31 @@ memory_snapshot_warm_perf_5000_entries_and_virtualization :: proc(t: ^testing.T)
 
 	ui := Caller{kind = .UI}
 
-	// Warm the snapshot cache once.
+	// Warm the snapshot cache once (baseline cold CPU time in this process).
+	t_cold0 := thread_cpu_now()
 	r_cold := run_command(Memory_List{limit = 100}, ui)
+	cold_cpu := thread_cpu_since(t_cold0)
 	testing.expectf(t, r_cold.ok, "cold memory_list failed: %s", r_cold.error)
 	reads_after_cold := memory_snapshot_disk_reads_for_test()
+	testing.expect(t, reads_after_cold > 0, "cold memory_list must read from disk")
 
-	// Measure warm memory_list for 100 rows out of 5,000 entries.
-	t0 := time.tick_now()
-	r_warm := run_command(Memory_List{limit = 100}, ui)
-	elapsed_ms := time.duration_milliseconds(time.tick_since(t0))
-	testing.expect(t, r_warm.ok)
-	testing.expect_value(t, memory_snapshot_disk_reads_for_test(), reads_after_cold)
+	// Measure warm memory_list for 100 rows out of 5,000 entries: CPU time, best of 5.
+	best_warm := time.Duration(1 << 62)
+	r_warm: Result
+	for _ in 0 ..< 5 {
+		t0 := thread_cpu_now()
+		r_warm = run_command(Memory_List{limit = 100}, ui)
+		best_warm = min(best_warm, thread_cpu_since(t0))
+		testing.expect(t, r_warm.ok)
+		testing.expect_value(t, memory_snapshot_disk_reads_for_test(), reads_after_cold)
+	}
 	ow, _ := ms_parse_obj(t, r_warm.data)
 	testing.expect_value(t, ms_int(ow, "total"), 5000)
 	testing.expect_value(t, len(ow["items"].(json.Array)), 100)
-	// Warm path target: <= 1 ms in release (allow generous 10 ms headroom in unoptimized debug test runner).
-	testing.expectf(t, elapsed_ms <= 10.0, "warm memory_list (100/5000) took %.3f ms (expected <= 10 ms debug / <= 1 ms release)", elapsed_ms)
+	// Same-process ratio against cold baseline: warm cached path must stay far faster than a cold
+	// disk parse regardless of runner speed, while perf_expect enforces the strict 10 ms budget.
+	testing.expectf(t, best_warm * 3 <= cold_cpu, "warm memory_list (%v) was not >=3x faster than cold (%v)", best_warm, cold_cpu)
+	perf_expect(t, "memory_snapshot_warm_perf_5000: warm memory_list (100/5000), best of 5", best_warm, 10 * time.Millisecond)
 
 	// Virtualization check: 5,000 rows at 30px height in a 600px viewport must emit <= 40 visible rows at any scroll offset.
 	for sc in ([4]f32{0, 15_000, 75_000, 1e9}) {

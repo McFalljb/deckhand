@@ -13146,6 +13146,38 @@ Panel_Action.c	p.wire	=dump
 Panel_Action.c	p.log	ok Panel_Action{tab_id=5000001227, panel="https://user:pass@host1228.example.com/a/long/path/past/every/cu", row="https://user:pass@host1229.example.com/a/long/path/past/every/cu", action="https://user:pass@host1230.examp", confirm="https://user:pass@host1231.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1231#frag"}
 Panel_Action.c	ui.wire	=p.wire
 Panel_Action.c	clone	same
+Atlas_Problem_Occurrences.zero	log	{"type":"atlas_problem_occurrences","problem_id":""}
+Atlas_Problem_Occurrences.zero	red	=log
+Atlas_Problem_Occurrences.zero	wire	=log
+Atlas_Problem_Occurrences.zero	var	{"atlas_problem_occurrences":{"problem_id":"","days":0,"project_id":0,"account":"","all_accounts":false,"limit":0,"offset":0}}
+Atlas_Problem_Occurrences.zero	dump	Atlas_Problem_Occurrences{problem_id="", days=0, project_id=0, account="", all_accounts=false, limit=0, offset=0}
+Atlas_Problem_Occurrences.zero	p.wire	=dump
+Atlas_Problem_Occurrences.zero	ui.wire	=p.wire
+Atlas_Problem_Occurrences.zero	clone	same
+Atlas_Problem_Occurrences.a	log	{"type":"atlas_problem_occurrences","problem_id":"s1230 \"q\\\" \n\t ✓","days":32,"project_id":33,"account":"s1233 \"q\\\" \n\t ✓","all_accounts":true,"limit":36,"offset":37}
+Atlas_Problem_Occurrences.a	red	=log
+Atlas_Problem_Occurrences.a	wire	=log
+Atlas_Problem_Occurrences.a	var	{"atlas_problem_occurrences":{"problem_id":"s1230 \"q\\\" \n\t ✓","days":32,"project_id":33,"account":"s1233 \"q\\\" \n\t ✓","all_accounts":true,"limit":36,"offset":37}}
+Atlas_Problem_Occurrences.a	dump	Atlas_Problem_Occurrences{problem_id="s1230 \"q\\\" \n\t ✓", days=32, project_id=33, account="s1233 \"q\\\" \n\t ✓", all_accounts=true, limit=36, offset=37}
+Atlas_Problem_Occurrences.a	p.wire	ok Atlas_Problem_Occurrences{problem_id="s1230 \"q\\\" \n\t ✓", days=30, project_id=33, account="s1233 \"q\\\" \n\t ✓", all_accounts=true, limit=36, offset=37}
+Atlas_Problem_Occurrences.a	ui.wire	=p.wire
+Atlas_Problem_Occurrences.a	clone	same
+Atlas_Problem_Occurrences.b	log	{"type":"atlas_problem_occurrences","problem_id":"shell sh1230: run it","project_id":5000001232,"account":"timer wk1233: wait"}
+Atlas_Problem_Occurrences.b	red	=log
+Atlas_Problem_Occurrences.b	wire	=log
+Atlas_Problem_Occurrences.b	var	{"atlas_problem_occurrences":{"problem_id":"shell sh1230: run it","days":-3,"project_id":5000001232,"account":"timer wk1233: wait","all_accounts":false,"limit":-3,"offset":-3}}
+Atlas_Problem_Occurrences.b	dump	Atlas_Problem_Occurrences{problem_id="shell sh1230: run it", days=-3, project_id=5000001232, account="timer wk1233: wait", all_accounts=false, limit=-3, offset=-3}
+Atlas_Problem_Occurrences.b	p.wire	ok Atlas_Problem_Occurrences{problem_id="shell sh1230: run it", days=0, project_id=5000001232, account="timer wk1233: wait", all_accounts=false, limit=0, offset=0}
+Atlas_Problem_Occurrences.b	ui.wire	=p.wire
+Atlas_Problem_Occurrences.b	clone	same
+Atlas_Problem_Occurrences.c	log	{"type":"atlas_problem_occurrences","problem_id":"https://user:pass@host1230.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1230#frag","project_id":5000001232,"account":"https://user:pass@host1233.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1233#frag"}
+Atlas_Problem_Occurrences.c	red	=log
+Atlas_Problem_Occurrences.c	wire	=log
+Atlas_Problem_Occurrences.c	var	{"atlas_problem_occurrences":{"problem_id":"https://user:pass@host1230.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1230#frag","days":-3,"project_id":5000001232,"account":"https://user:pass@host1233.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1233#frag","all_accounts":false,"limit":-3,"offset":-3}}
+Atlas_Problem_Occurrences.c	dump	Atlas_Problem_Occurrences{problem_id="https://user:pass@host1230.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1230#frag", days=-3, project_id=5000001232, account="https://user:pass@host1233.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1233#frag", all_accounts=false, limit=-3, offset=-3}
+Atlas_Problem_Occurrences.c	p.wire	ok Atlas_Problem_Occurrences{problem_id="https://user:pass@host1230.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1230#frag", days=0, project_id=5000001232, account="https://user:pass@host1233.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1233#frag", all_accounts=false, limit=0, offset=0}
+Atlas_Problem_Occurrences.c	ui.wire	=p.wire
+Atlas_Problem_Occurrences.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	8b539a6ebf566125 21
@@ -13495,6 +13527,7 @@ set_review_budget	parse.digest	33ce162b5a983e17 21
 set_review_model	parse.digest	8a77f1fc9b6032ec 21
 atlas_overview	parse.digest	168bf325e9ca02d4 11
 atlas_problems	parse.digest	95f0ddf2c81ade46 81
+atlas_problem_occurrences	parse.digest	59e0c7dcbcdd94aa 81
 curator_report	parse.digest	40d4a0c1e6b4d699 21
 rule_list	parse.digest	5b8821a1705b08e3 21
 rule_propose	parse.digest	cbe79d70eb9c5570 101

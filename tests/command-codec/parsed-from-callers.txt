@@ -42,6 +42,13 @@ App_Inspect.tab_id
 App_Restart.tab_id
 App_Screenshot.rect
 App_Screenshot.tab_id
+Atlas_Problem_Occurrences.account
+Atlas_Problem_Occurrences.all_accounts
+Atlas_Problem_Occurrences.days
+Atlas_Problem_Occurrences.limit
+Atlas_Problem_Occurrences.offset
+Atlas_Problem_Occurrences.problem_id
+Atlas_Problem_Occurrences.project_id
 Atlas_Problems.account
 Atlas_Problems.all_accounts
 Atlas_Problems.days

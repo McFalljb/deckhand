@@ -248,14 +248,14 @@ memory_query_progress_cb :: proc "c" (userdata: rawptr) -> c.int {
 
 // ---- worker-safe project label snapshot ----
 
-@(private = "file")
+@(private = "package")
 Memory_Query_Project_Label :: struct {
 	cwd:      string, // heap
 	real_cwd: string, // heap
 	label:    string, // heap (already sanitized)
 }
 
-@(private = "file")
+@(private = "package")
 mq_snapshot_project_labels :: proc(alloc: runtime.Allocator) -> (labels: [dynamic]Memory_Query_Project_Label, sig: u64) {
 	labels = make([dynamic]Memory_Query_Project_Label, 0, len(state.projects), alloc)
 	h: u64 = 14695981039346656037
@@ -287,7 +287,7 @@ mq_snapshot_project_labels :: proc(alloc: runtime.Allocator) -> (labels: [dynami
 	return labels, h
 }
 
-@(private = "file")
+@(private = "package")
 mq_free_project_labels :: proc(labels: ^[dynamic]Memory_Query_Project_Label, alloc: runtime.Allocator) {
 	for p in labels^ {
 		delete(p.cwd, alloc)
@@ -298,7 +298,7 @@ mq_free_project_labels :: proc(labels: ^[dynamic]Memory_Query_Project_Label, all
 	labels^ = {}
 }
 
-@(private = "file")
+@(private = "package")
 mq_project_label_from_snap :: proc(project_path: string, labels: []Memory_Query_Project_Label) -> string {
 	if project_path == "" do return ""
 	for p in labels {

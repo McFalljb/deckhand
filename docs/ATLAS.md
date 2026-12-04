@@ -600,6 +600,30 @@ controlled by the local user from the Atlas Page and CLI.
     | `polling_loop` | `prob_poll_<12hex>` on `op_class` (`top_ops: []`) | `is_polling=1`, `calls >= 3`, local `days >= 2` (no session min), and (`reliable_ms >= 120s` or `calls >= 6`) | `reliable_ms/60000 + unreliable_calls*0.25` |
     | `slow_step` (generic) | `prob_slow_<12hex>` on `(op_class, arg_hash)` (`arg_hash != 0`) for `bash`, `bash:sh`, `bash:zsh`, `bash:python`, `bash:python3`, `bash:node` (`top_ops: []`) | shell tools only (`bash`/`shell`/`run_command`/`bash_bg`), `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 3`, local `days >= 2` (no session min), `p50 >= 15s`, `total >= 5m` | `total_ms / 60000` |
     | `slow_step` (specific) | `prob_slow_<12hex>` on `op_class` (all other shell ops; `top_ops: []`) | shell tools only, `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 4`, local `days >= 2` (no session min), `p50 >= 20s`, `total >= 10m` | `total_ms / 60000` |
+    | `retry_loop` | `prob_retry_<12hex>` on `err_sig` only (`top_ops` is evidence; fallback `op_class` if empty) | `is_error=1`, `is_benign_err=0`, `retry_pos == 3` burst onsets (`>= 3` bursts, local `days >= 2`, no session min); `total_ms` sums reliable duration of `retry_pos >= 3` calls | `bursts * 1.5 + reliable_ms/60000` |
+    | `session_error_end` | `prob_enderr_<12hex>` on `end_error_sig` (`top_ops: []`) | `session_stats.ended_in_error=1`, top-level sessions only (`s.is_subagent=0`), scope-aware session mirror dedup, `sessions >= 3`, local `days >= 2`, trend vs total top-level sessions | `sessions * 2.0` |
+
+    - **Relation between `retry_loop` and `recurring_failure`:** `recurring_failure` captures any
+      error recurring across sessions/days even at `retry_pos == 1` (one failure per session).
+      `retry_loop` fires **only** when the signature produces `>= 3` stuck identical-argument
+      bursts of `>= 3` consecutive failures (`retry_pos == 3` onset) across `>= 2` local days,
+      grouped by `err_sig` with `top_ops` as evidence so systemic guard/environment refusals do
+      not split across commands and plain 1–2x failures never double-report. `session_error_end`
+      excludes subagent runs (`is_subagent = 0`) because failed/cancelled subagents are routine
+      while the parent session succeeds.
+    - **Occurrences (`atlas_problem_occurrences`) & pi tool (`atlas_problems`):** given one
+      `prob_<tag>_<12hex>` ID, `atlas_problem_occurrences` runs asynchronously on the shared
+      `atlas_problems` worker pool (`pending` then private `finished`, cancellable), re-running
+      that detector strictly within the caller's scope (never trusting `problem-state.json` for
+      scoped callers) and returning newest-first paginated occurrences (`limit` default 20 / max
+      100, `offset` max 10,000) with opaque `sess_<16hex>` handles (plus `parent_session_id` and
+      `subagent_run` for subagent runs), `turn_idx`, `ts`, `harness`, sanitized `project` label,
+      sanitized `op`, `duration_ms`, `retry_pos`, and zero transcript text or raw paths (callers
+      pass `session_id` to `memory_read_session`). Unknown or out-of-scope IDs return an error,
+      not an empty list. Allowed for the local user, Home/Atlas, and project tabs (own project
+      only); hub, web, and `.Mod` are refused fail-closed. Pi tabs expose a single gateway-only
+      tool `atlas_problems` (not in `BRIDGE_PRIORITY_TOOLS`) in the memory extension with an
+      optional `problem_id` that switches to occurrences and fences all returned telemetry data.
 
     - **Deferred detectors:** `user_wait` and `high_compaction` are intentionally deferred (their
       `session_stats` columns remain populated untouched). `user_wait` 30s–2h gaps mostly reflect the
@@ -622,9 +646,11 @@ controlled by the local user from the Atlas Page and CLI.
     - **Async execution:** `atlas_problems` resolves caller authority and scope on the core thread,
       then executes on the shared bounded `Async_Job_Pool` (dedicated read-only WAL SQLite handle,
       1 in flight per caller, 2 global, `pending` then private `finished`, cancellable on cancel,
-      disconnect, or tab close), and the 15-minute state refresh runs on `memory_sync_worker` after
-      each sync pass finishes and reports completion so the core thread runs no detector queries and
-      rebuild waiters are not delayed.
+      disconnect, or tab close; a missing index file returns an empty `problems: []` reply with
+      `state_derived: true` without creating the DB). The 15-minute state refresh runs on
+      `memory_sync_worker` when a run of dirty sync passes ends (not after every pass in a dirty
+      chain), after the pass finishes and reports completion; a rebuild requested while a refresh
+      is in flight starts when the refresh ends (still interruptible on shutdown).
   - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
     proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
     Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,

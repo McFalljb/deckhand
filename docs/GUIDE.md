@@ -2531,13 +2531,21 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   history for >64 MB transcripts, and re-normalising the last 60 days in the background whenever
   the normaliser version bumps). `session_clusters` queries top-level sessions on demand, and
   `atlas_problems` runs read-only cross-session detectors (`recurring_failure`, `polling_loop`,
-  `slow_step`) over `tool_calls` asynchronously on a bounded worker thread—answering `pending` and
-  then a private `finished` event (two lines when called via `deckhand --ctl`, cancellable via
-  `cancel`, disconnect, or tab close; default scope: active default accounts plus `pi` across
-  projects; collapsing subagents to their root session, using local calendar days and scope-aware
-  bridge deduplication, fencing sanitized normalized titles as untrusted data, and reading
-  single-writer lifecycle state from `<data_dir>/metrics/problem-state.json` for default-scope
-  callers).
+  `slow_step`, `retry_loop`, `session_error_end`) over `tool_calls` and `session_stats`
+  asynchronously on a bounded worker thread—answering `pending` and then a private `finished` event
+  (two lines when called via `deckhand --ctl`, cancellable via `cancel`, disconnect, or tab close;
+  default scope: active default accounts plus `pi` across projects; collapsing subagents to their
+  root session for call detectors while excluding subagents from `session_error_end`, using local
+  calendar days and scope-aware bridge deduplication, fencing sanitized normalized titles as
+  untrusted data, and reading single-writer lifecycle state from
+  `<data_dir>/metrics/problem-state.json` for default-scope callers). `atlas_problem_occurrences`
+  returns newest-first paginated occurrences (`limit`, `offset`) for one `prob_<tag>_<12hex>` ID on
+  the same worker pool—returning opaque `sess_<16hex>` handles (plus `parent_session_id` for
+  subagents), `turn_idx`, timestamp, harness, project label, operation, duration, and retry
+  position with zero transcript text (pass `session_id` to `memory_read_session`), allowed for the
+  local user, Home/Atlas, and project tabs (own project only) and refused fail-closed for hub, web,
+  and `.Mod`. Pi tabs expose both via a single gateway-only `atlas_problems` tool in the memory
+  extension (optional `problem_id` switches to occurrences; output is fenced untrusted data).
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
   via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —

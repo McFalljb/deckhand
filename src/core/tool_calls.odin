@@ -127,7 +127,6 @@ Tool_Call_Tracker :: struct {
 	real_home:        string,
 	pending:          map[string]Pending_Call_Meta,
 	rows:             [dynamic]Tool_Call_Row,
-	has_bridge_tools: bool,
 	past_gap:         bool,
 	tail_min_ts_ms:   i64, // earliest ts_ms among KEPT rows after a >64MB partial-scan gap
 	last_fail_tool:   string,
@@ -368,6 +367,17 @@ tc_body_is_prep :: proc(body: string) -> bool {
 	switch body {
 	case "echo", "printf", "mkdir", "rm", "cp", "mv", "touch", "chmod", "ln", "cat", "date", "uptime", "ls", "pwd",
 	     "sed -i", "git status", "git add", "git rev-parse", "git checkout", "git switch":
+		return true
+	}
+	return false
+}
+
+// Read-only prep commands allowed alongside a search/check segment (e.g. `cat x | grep foo`)
+// without turning the chain into a mutating command for benign-miss suppression.
+@(private = "file")
+tc_body_is_readonly_prep :: proc(body: string) -> bool {
+	switch body {
+	case "echo", "printf", "cat", "ls", "pwd", "date", "uptime", "git status", "git rev-parse":
 		return true
 	}
 	return false
@@ -1101,10 +1111,10 @@ tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, i
 	is_polling = tc_detect_polling_toks(seg_toks[:])
 
 	chosen_body := ""
-	chosen_search := false
 	prep_body := ""
-	prep_search := false
 	sleep_body := ""
+	any_search := false
+	has_non_search_or_write := false
 
 	for toks in seg_toks {
 		if len(toks) == 0 do continue
@@ -1132,38 +1142,39 @@ tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, i
 
 		if tc_seg_is_setup(base) do continue
 		if base == "sleep" {
+			has_non_search_or_write = true
 			if sleep_body == "" do sleep_body = "sleep"
 			continue
 		}
 		if body == "" do continue
+		if seg_search {
+			any_search = true
+		} else if !tc_body_is_readonly_prep(body) {
+			has_non_search_or_write = true
+		}
 		if tc_body_is_prep(body) {
 			if prep_body == "" {
 				prep_body = body
-				prep_search = seg_search
 			}
 			continue
 		}
 		if chosen_body == "" {
 			chosen_body = body
-			chosen_search = seg_search
 		}
 	}
 
 	if chosen_body == "" {
 		if is_polling && sleep_body != "" {
 			chosen_body = sleep_body
-			chosen_search = false
 		} else if prep_body != "" {
 			chosen_body = prep_body
-			chosen_search = prep_search
 		} else if sleep_body != "" {
 			chosen_body = sleep_body
-			chosen_search = false
 		}
 	}
 	if chosen_body == "" do return "bash", is_polling, false
 	raw_op := fmt.tprintf("bash:%s", chosen_body)
-	return cut_utf8(raw_op, TOOL_OP_CLASS_MAX_BYTES), is_polling, chosen_search
+	return cut_utf8(raw_op, TOOL_OP_CLASS_MAX_BYTES), is_polling, any_search && !has_non_search_or_write
 }
 
 // Extracts normalized shell operation class (`bash:<exe>[ <subcmd>]`), independent polling flag,
@@ -1912,8 +1923,7 @@ tool_tracker_record_call :: proc(
 	model: string,
 ) {
 	if call_id == "" do return
-	canon_name, is_bridge_prefix := tool_calls_canonical_name(raw_tool_name, tr.alloc)
-	if is_bridge_prefix do tr.has_bridge_tools = true
+	canon_name, _ := tool_calls_canonical_name(raw_tool_name, tr.alloc)
 
 	op_class, arg_hash, is_polling, is_search_cmd := tool_calls_classify_op(
 		canon_name, inp, tr.home, tr.real_home, tr.alloc,
@@ -1972,8 +1982,7 @@ tool_tracker_record_result :: proc(
 		}
 	}
 	if !has_meta {
-		canon_name, is_bridge_prefix := tool_calls_canonical_name(fallback_tool_name, tr.alloc)
-		if is_bridge_prefix do tr.has_bridge_tools = true
+		canon_name, _ := tool_calls_canonical_name(fallback_tool_name, tr.alloc)
 		meta = Pending_Call_Meta{
 			turn_idx     = turn_idx,
 			model        = fallback_model != "" ? strings.clone(fallback_model, tr.alloc) : "",

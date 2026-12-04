@@ -60,7 +60,6 @@ Session_Stats_Row :: struct {
 	user_wait_ms:              i64,
 	user_wait_gaps:            int,
 	partial_scan:              bool,
-	has_bridge_tools:          bool,
 	tail_min_ts_ms:            i64,
 	tool_call_rows:            [dynamic]Tool_Call_Row,
 }
@@ -1063,7 +1062,6 @@ memory_tool_record_result :: proc(
 	turn_idx: int,
 	ts_date: string,
 	alloc: runtime.Allocator,
-	benign_miss := false,
 ) {
 	call: Pending_Tool_Call
 	has_call := false
@@ -1085,7 +1083,7 @@ memory_tool_record_result :: proc(
 		call = Pending_Tool_Call{name = fallback_tool_name}
 	}
 
-	err_now := !benign_miss && (is_err || stats_codex_output_looks_error(out_text))
+	err_now := is_err || stats_codex_output_looks_error(out_text)
 	if !err_now && !call.is_high_signal do return
 
 	// Skip output redaction entirely when nothing from output will be indexed (e.g. non-error git/edit),
@@ -1569,7 +1567,6 @@ stats_attach_tool_tracker :: proc(row: ^Session_Stats_Row, tr: ^Tool_Call_Tracke
 	row.user_wait_ms = tr.user_wait_ms
 	row.user_wait_gaps = tr.user_wait_gaps
 	row.partial_scan = partial_scan
-	row.has_bridge_tools = tr.has_bridge_tools
 	row.tail_min_ts_ms = tr.tail_min_ts_ms
 	row.tool_call_rows = tr.rows
 }
@@ -2517,7 +2514,7 @@ memory_chunk_claude_transcript :: proc(
 					_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), "", bool(is_err), out_txt, line_ts_ms, c.turn_idx, c.acc.model)
 					stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
 					if collect_turns {
-						memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), "", bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc, benign_miss = benign_miss)
+						memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), "", bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
 					}
 				}
 			}
@@ -2854,7 +2851,7 @@ memory_chunk_pi_transcript :: proc(
 				_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), string(tname), bool(is_err), out_txt, entry_ts_ms, c.turn_idx, c.acc.model, explicit_dur_ms = explicit_dur_ms)
 				stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
 				if collect_turns {
-					memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), string(tname), bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc, benign_miss = benign_miss)
+					memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), string(tname), bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
 				}
 			}
 		}

@@ -349,7 +349,11 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 		testing.expect_value(t, tc_q_int(db, "SELECT user_wait_gaps FROM session_stats WHERE source_path = ?1", real_parent), i64(1))
 		testing.expect_value(t, tc_q_int(db, "SELECT user_wait_ms FROM session_stats WHERE source_path = ?1", real_parent), i64(45_000))
 		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE is_benign_err = 1 AND is_error = 0"), i64(3))
+		// Review 3 #2: benign search misses MUST still produce tool chunks & stay searchable identically to main!
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM chunks WHERE source_path = ?1 AND role = 'tool' AND instr(body, 'nonexistent_aaa') > 0", real_parent), i64(1))
 	}
+	r_rg_tool := run_command(Memory_Search{query = "nonexistent_aaa", role = "tool"}, ui)
+	testing.expectf(t, r_rg_tool.ok && strings.contains(r_rg_tool.data, `"total":1`) && strings.contains(r_rg_tool.data, "nonexistent_aaa"), "exit-1 rg tool chunk must stay searchable: %s", r_rg_tool.data)
 
 	// Now add nested pi subagent run (3 consecutive identical failing calls -> retry_pos 1,2,3 +
 	// 1 multi-tool turn with dur_reliable=0 + ended_in_error=1), plus an artifact-only log and an old (>60d) subagent run!
@@ -1151,6 +1155,18 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 		testing.expect_value(t, sq.exec(raw, seed), "")
 		sq.close(raw)
 	}
+	// Review 3 #3: an unchanged v9 source made unreadable (chmod 000) during tool-calls-only backfill
+	// MUST keep its chunks/FTS and remain searchable; once readable again, its tool_calls are filled!
+	_ = posix.chmod(strings.clone_to_cstring(pi_p, context.temp_allocator), {})
+	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
+	ro, _ = memory_query_db_get(db_path, create_if_missing = false)
+	testing.expect_value(t, tc_q_int(ro, "SELECT rowid FROM chunks WHERE source_path = ?1", real_pi), i64(88))
+	r_unreadable := run_command(Memory_Search{query = "preserved_v9_chunk_body"}, ui)
+	testing.expectf(t, r_unreadable.ok && strings.contains(r_unreadable.data, `"total":1`), "unreadable unchanged backfill source must stay searchable: %s", r_unreadable.data)
+	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_pi), i64(0))
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls"), i64(0))
+
+	_ = posix.chmod(strings.clone_to_cstring(pi_p, context.temp_allocator), {.IRUSR, .IWUSR})
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 	ro, _ = memory_query_db_get(db_path, create_if_missing = false)
 	// Chunk rowid 88 and its FTS entry MUST be untouched even though chunks_complete = 0!
@@ -1498,16 +1514,24 @@ tool_calls_review_b_op_class_and_benign :: proc(t: ^testing.T) {
 	testing.expect_value(t, op_echo_gh, "bash:gh pr")
 	testing.expect(t, poll_gh2, "echo + sleep 5 + gh pr checks is polling")
 
-	// Benign flag driven by chosen segment (2B-5): B05, B06, B12 not benign; `cat x | grep foo` benign
+	// Benign flag (Review 3 #1): true ONLY when every non-setup segment is search/check or read-only prep!
 	_, _, b05 := tool_calls_classify_shell("./build.sh test && test -f out.bin")
 	testing.expect(t, !b05, "B05: failing build followed by test -f must NOT be benign")
 	_, _, b06 := tool_calls_classify_shell("./gen.sh && diff a.txt b.txt")
 	testing.expect(t, !b06, "B06: failing gen.sh followed by diff must NOT be benign")
+	_, _, b11 := tool_calls_classify_shell(`test -n "$X" && ./deploy.sh`)
+	testing.expect(t, !b11, "B11: guard test in front of ./deploy.sh must NOT be benign")
 	_, _, b12 := tool_calls_classify_shell("npm test; test $? -eq 0")
 	testing.expect(t, !b12, "B12: failing npm test followed by test $? must NOT be benign")
+	_, _, b_sed_rg := tool_calls_classify_shell("sed -i '' 's/a/b/' src/a.txt && rg x")
+	testing.expect(t, !b_sed_rg, "writing prep sed -i before rg must NOT be benign")
+	_, _, b_mkdir_rg := tool_calls_classify_shell("mkdir -p out && rg x src/")
+	testing.expect(t, !b_mkdir_rg, "writing prep mkdir before rg must NOT be benign")
 	op_cat_grep, _, cat_grep_s := tool_calls_classify_shell("cat x | grep foo")
 	testing.expect_value(t, op_cat_grep, "bash:grep")
 	testing.expect(t, cat_grep_s, "cat x | grep foo must be benign search")
+	_, _, bare_rg_s := tool_calls_classify_shell("rg x")
+	testing.expect(t, bare_rg_s, "bare rg x must be benign search")
 
 	// Argument values must not leak into op_class (2B-3): P05, P08, P31, P40
 	p05, _, _ := tool_calls_classify_shell("./run.sh ./config.yaml")

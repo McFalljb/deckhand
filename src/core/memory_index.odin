@@ -2164,6 +2164,9 @@ memory_index_one :: proc(
 		chunks, title, read_stamp, read_ok = memory_chunk_markdown(src, scratch_alloc, has_cred_snapshot, cred_ids)
 	}
 	if !read_ok {
+		// On a tool-calls-only backfill of an unchanged source, never drop existing search
+		// chunks, FTS entries, or stats; leave the source untouched to retry on a later pass.
+		if src.tc_only_backfill do return false
 		// If the file is gone, remove everything including tool_calls. If it still exists on disk
 		// (transient read/permission failure), clear stale FTS chunks & session_stats so superseded
 		// text is never served, while preserving sources.source_id and historical tool_calls rows.
@@ -3026,7 +3029,7 @@ memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: i
 	defer if !ok_tx do sq.rollback(db)
 
 	if cutoff_ms > 0 {
-		if d1, e1 := sq.prepare_any(db, "DELETE FROM tool_calls WHERE ts_ms <= 0 OR ts_ms < ?1"); e1 == "" && d1 != nil {
+		if d1, e1 := sq.prepare_any(db, "DELETE FROM tool_calls WHERE ts_ms < ?1"); e1 == "" && d1 != nil {
 			sq.bind_int64(d1, 1, cutoff_ms)
 			sq.step(d1)
 			pruned += int(sq.changes(db))

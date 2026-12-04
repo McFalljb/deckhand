@@ -556,8 +556,11 @@ controlled by the local user from the Atlas Page and CLI.
     accesses collapse to `<secret_redacted>` (`arg_hash = 0`). Benign exit-1 search/check misses
     (`rg`, `grep`, `egrep`, `fgrep`, `pgrep`, `git grep`, `git diff --quiet` / `--exit-code`,
     `diff`, `cmp`, `which`, `command -v`, `test`, `[` exiting with numeric code 1 and no real
-    error, evaluated on the chosen command segment) are marked `is_benign_err = 1, is_error = 0`
-    and excluded from `session_stats.max_err_streak`. Normaliser changes are rolled out by bumping
+    error, only when every non-setup segment is itself a search/check or a read-only prep command)
+    are marked `is_benign_err = 1, is_error = 0` and excluded from `session_stats.max_err_streak`.
+    The benign-miss rule applies to error-streak statistics for sessions indexed from now on (and
+    re-derived for the last 60 days), while older `session_stats` rows keep their previous counts;
+    memory search results are unaffected. Normaliser changes are rolled out by bumping
     `TOOL_CALLS_SCHEMA_VER`, which re-normalises the last 60 days in the background without
     re-chunking FTS (transcripts stay on disk).
   - **Migration, downgrade safety, retention & bounds:** v9 → v10 migrates in place without

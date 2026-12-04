@@ -55,6 +55,7 @@ import {
 	extractTrailingToolResults,
 	isBridgeMcpCall,
 	type McpCallResult,
+	NO_DELEGATE_DENY_WRITE_ERROR,
 	type PiToolBridge,
 	type PiToolDef,
 	planBridgeTools,
@@ -557,6 +558,10 @@ export interface AntigravityOptions {
 	deferredProxyTool?: string;
 	/** Max ms to wait at a turn boundary for `agy` to re-fetch `tools/list` after `notifications/tools/list_changed` (default 1500). */
 	listChangedWaitMs?: number;
+	/** Optional atomic deny-file writer override for tests. */
+	writeDenyFile?: (tmp: string, dest: string, content: string) => void;
+	/** Optional bridge factory override for tests (e.g. holding a turn across closeAll). */
+	createBridge?: typeof createPiToolBridge;
 }
 
 interface ParkedCall {
@@ -596,6 +601,8 @@ interface SessionState {
 	/** The running turn's handler for agy's session updates and its requests of the client. */
 	sink?: { update: (u: any) => void; answer: (method: string, params: any) => Promise<any> };
 	busy: boolean;
+	/** Set by `closeAll` / `killAll`: prevents any suspended turn from starting a new agy or creating new temp dirs. */
+	closed?: boolean;
 	waitingForQuestion?: boolean;
 	/** Occupancy high-water mark after a compaction that didn't verify a reduction. */
 	compactHighWater?: number;
@@ -653,6 +660,12 @@ export function compactionNotice(r: CompactResult | { status: "no-session" | "bu
 	}
 }
 
+class SessionClosedError extends Error {
+	constructor() {
+		super("Antigravity session closed");
+	}
+}
+
 /** The provider, its live model list and the agy sessions it holds. */
 export function createAntigravity(o: AntigravityOptions) {
 	const pid = o.providerId ?? PROVIDER_ID, account = o.account ?? "default";
@@ -707,8 +720,17 @@ export function createAntigravity(o: AntigravityOptions) {
 
 	const ensureNoDelegateDenyFile = (st: SessionState) => {
 		if (st.bridge || !noDelegationSession()) return;
-		st.denyFile ??= createDenyListFile({ noDelegate: true });
-		st.denyFile.update(deniedAgyBuiltins(() => false, { noDelegate: true }));
+		try {
+			st.denyFile ??= createDenyListFile({ noDelegate: true, writeDenyFile: o.writeDenyFile });
+		} catch {
+			throw new Error(NO_DELEGATE_DENY_WRITE_ERROR);
+		}
+		const ok = st.denyFile.update(deniedAgyBuiltins(() => false, { noDelegate: true }));
+		if (!ok && !st.denyFile.ready) {
+			st.denyFile.cleanupSync();
+			st.denyFile = undefined;
+			throw new Error(NO_DELEGATE_DENY_WRITE_ERROR);
+		}
 	};
 
 	const drop = (st: SessionState) => {
@@ -961,9 +983,11 @@ export function createAntigravity(o: AntigravityOptions) {
 		apiKey: string | undefined,
 		buildSystemPrompt?: (deckhandFirstHook: boolean) => string | undefined,
 	): Promise<{ agy: AgySession; lost: boolean; systemPrompt?: string }> {
+		if (st.closed) throw new SessionClosedError();
 		ensureNoDelegateDenyFile(st);
 		if (plan.mode === "continue" && st.agy?.conn.alive && (!st.bridge || st.bridgeMounted)) return { agy: st.agy, lost: false };
 		drop(st);
+		if (st.closed) throw new SessionClosedError();
 		let resumeId = plan.mode === "resume" ? plan.resumeId : plan.mode === "continue" ? st.acpSessionId : undefined;
 		// a session another pi session took in the meantime is not picked up: a new one, caught up
 		const wanted = resumeId;
@@ -1008,10 +1032,16 @@ export function createAntigravity(o: AntigravityOptions) {
 			agy = await open(resumeId);
 		} catch (e) {
 			unclaim();
+			if (st.closed) throw new SessionClosedError();
 			// a resumed session whose default mode cannot be confirmed: a new one, caught up (which
 			// is refused in turn if it cannot confirm it either), rather than failing every turn
 			if (!(resumeId && e instanceof ModeUnconfirmed)) throw e;
 			agy = await open(undefined);
+		}
+		if (st.closed) {
+			unclaim();
+			await agy.close().catch(() => {});
+			throw new SessionClosedError();
 		}
 		if (agy.sessionId !== resumeId) unclaim(); // agy started a new session instead
 		if (agy.sessionId !== st.acpSessionId || plan.mode === "new") {
@@ -1273,24 +1303,35 @@ export function createAntigravity(o: AntigravityOptions) {
 			let warnStaleTools = false;
 			if (bridgedTools.length > 0) {
 				if (!st.bridge) {
-					st.bridge = await createPiToolBridge(
-						bridgedTools,
-						(name, args) => {
-							const turn = st!.activeTurn;
-							if (!turn || turn.aborted || turn.compacting) return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
-							const id = `agy_mcp_${++st!.toolCallSeq}`;
-							if (st!.activeTools?.has(name)) {
-								return new Promise<McpCallResult>((resolve) => turn.enqueue({ id, name, args, resolve }));
-							}
-							if (st!.deferredTools?.has(name) && o.deferredProxyTool) {
-								return new Promise<McpCallResult>((resolve) =>
-									turn.enqueue({ id, name: o.deferredProxyTool!, args: { name, arguments: args }, resolve }),
-								);
-							}
-							return Promise.resolve({ content: [{ type: "text", text: `Pi tool "${name}" is not currently callable` }], isError: true });
-						},
-						{ instructions: buildSystemPrompt(false), deferredTools: deferredNames, noDelegate: noDelegation, denyFile: st.denyFile },
-					);
+					let createdBridge: PiToolBridge;
+					try {
+						createdBridge = await (o.createBridge ?? createPiToolBridge)(
+							bridgedTools,
+							(name, args) => {
+								const turn = st!.activeTurn;
+								if (!turn || turn.aborted || turn.compacting) return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
+								const id = `agy_mcp_${++st!.toolCallSeq}`;
+								if (st!.activeTools?.has(name)) {
+									return new Promise<McpCallResult>((resolve) => turn.enqueue({ id, name, args, resolve }));
+								}
+								if (st!.deferredTools?.has(name) && o.deferredProxyTool) {
+									return new Promise<McpCallResult>((resolve) =>
+										turn.enqueue({ id, name: o.deferredProxyTool!, args: { name, arguments: args }, resolve }),
+									);
+								}
+								return Promise.resolve({ content: [{ type: "text", text: `Pi tool "${name}" is not currently callable` }], isError: true });
+							},
+							{ instructions: buildSystemPrompt(false), deferredTools: deferredNames, noDelegate: noDelegation, denyFile: st.denyFile, writeDenyFile: o.writeDenyFile },
+						);
+					} catch (e) {
+						if (st.closed || activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
+						return finishCurrent("error", explain((e as Error).message), false);
+					}
+					if (st.closed || activeTurn.aborted || signal?.aborted) {
+						await createdBridge.close().catch(() => {});
+						return finishCurrent("aborted", "Request was aborted", false);
+					}
+					st.bridge = createdBridge;
 				} else {
 					const changed = st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
 					if (changed) {
@@ -1305,7 +1346,7 @@ export function createAntigravity(o: AntigravityOptions) {
 						// Abortable via signal; skips re-waiting once this agy has already been warned as
 						// non-refreshing until tools change again.
 						await st.bridge.waitForRefresh(o.listChangedWaitMs ?? 1500, signal);
-						if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
+						if (st.closed || activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
 						if (st.bridge.isStale()) {
 							// Fallback: if this agy did not re-list tools (or its MCP client disconnected / never
 							// listed), re-mount via session/resume ONCE when resume is advertised and owned by this
@@ -1349,10 +1390,13 @@ export function createAntigravity(o: AntigravityOptions) {
 				noteThinkingLevels(model.id, agy.thinkingLevels);
 				await agy.selectThinking(options.reasoning);
 			} catch (e) {
+				if (e instanceof SessionClosedError || st.closed || activeTurn.aborted || signal?.aborted) {
+					return finishCurrent("aborted", "Request was aborted", false);
+				}
 				return finishCurrent("error", explain((e as Error).message), false); // SignInRequired names the account's command
 			}
 			if (activeTurn.answer) activeTurn.answer.msg.responseId = agy.sessionId;
-			if (activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
+			if (st.closed || activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
 			// pi's auto-retry sends a failed turn's message again; agy may have it already.
 			// Compute sentKey from baseBlocks BEFORE prepending any dynamic section-delta note so
 			// retry detection stays stable if this turn fails and retries; advance st.lastSystemSections
@@ -1683,6 +1727,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		async closeAll() {
 			const all = [...sessions.values()];
 			sessions.clear();
+			for (const st of all) st.closed = true;
 			// each session's locks go only once its agy has ended
 			await Promise.all(
 				all.map(async (st) => {
@@ -1702,6 +1747,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		/** SIGTERM to every agy process, synchronously (pi's process exits). */
 		killAll() {
 			for (const st of sessions.values()) {
+				st.closed = true;
 				st.agy?.conn.killNow();
 				st.bridge?.cleanupSync();
 				st.denyFile?.cleanupSync();

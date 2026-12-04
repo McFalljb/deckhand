@@ -104,6 +104,9 @@ const SUBAGENT_DENY_REASON =
 export const NO_DELEGATE_DENY_REASON =
 	"Deckhand: this session may not start subagents (it is read-only or is itself a subagent). Do the work in this session, or report to the supervisor.";
 
+export const NO_DELEGATE_DENY_WRITE_ERROR =
+	"Deckhand could not write the Antigravity deny list; not starting agy in a read-only/subagent session";
+
 /**
  * agy built-in tools blocked by the `deckhand-first` PreToolUse hook while their Deckhand
  * replacement is callable and reachable by a connected agy MCP client (direct or via
@@ -216,8 +219,10 @@ export interface AcpMcpServerSpec {
 export interface DenyListFile {
 	/** Path to the 0600 per-session `deny-tools` file inside its 0700 directory. */
 	readonly path: string;
-	/** Atomically rewrites `deny-tools` when `lines` changed (or after a prior write failure). */
-	update(lines: readonly string[]): void;
+	/** Whether at least one write succeeded and the deny file currently exists on disk. */
+	readonly ready: boolean;
+	/** Atomically rewrites `deny-tools` when `lines` changed (or after a prior write failure). Returns true when written/up to date, false on write error. */
+	update(lines: readonly string[]): boolean;
 	/** Synchronous cleanup of the temp directory when owned by this holder. */
 	cleanupSync(): void;
 }
@@ -264,19 +269,25 @@ export function createDenyListFile(
 			process.stderr.write(`deckhand-agy: failed to write deny list (${target}): ${msg}\n`);
 		});
 	let lastContent: string | undefined;
+	let wroteOnce = false;
 	let writeSeq = 0;
 	let cleaned = false;
 
 	return {
 		path: dest,
-		update(lines: readonly string[]) {
-			if (cleaned) return;
+		get ready() {
+			return !cleaned && wroteOnce && fs.existsSync(dest);
+		},
+		update(lines: readonly string[]): boolean {
+			if (cleaned) return false;
 			const content = lines.length > 0 ? `${lines.join("\n")}\n` : "";
-			if (content === lastContent) return;
+			if (content === lastContent) return true;
 			const tmp = path.join(dir, `.deny-tools.tmp-${process.pid}-${++writeSeq}`);
 			try {
 				writeFile(tmp, dest, content);
 				lastContent = content;
+				wroteOnce = true;
+				return true;
 			} catch (err) {
 				lastContent = undefined;
 				try {
@@ -295,6 +306,7 @@ export function createDenyListFile(
 						fs.rmSync(dest, { force: true });
 					} catch {}
 				}
+				return false;
 			}
 		},
 		cleanupSync() {
@@ -1336,12 +1348,22 @@ export async function createPiToolBridge(
 		});
 	const denyListPath = denyFile.path;
 	let cleaned = false;
-	const writeDenyList = () => {
-		if (cleaned) return;
-		denyFile.update(deniedAgyBuiltins(isReplacementReachable, { noDelegate }));
+	const writeDenyList = (): boolean => {
+		if (cleaned) return false;
+		return denyFile.update(deniedAgyBuiltins(isReplacementReachable, { noDelegate }));
 	};
-	syncDenyList = writeDenyList;
-	writeDenyList();
+	syncDenyList = () => {
+		writeDenyList();
+	};
+	if (!writeDenyList() && noDelegate && !denyFile.ready) {
+		cleaned = true;
+		if (!externalDenyFile) denyFile.cleanupSync();
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {}
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		throw new Error(NO_DELEGATE_DENY_WRITE_ERROR);
+	}
 
 	const cleanupSync = () => {
 		if (cleaned) return;

@@ -315,7 +315,13 @@ names the command to run.
   tab (steering the model to Deckhand's `subagent` tool), and unconditionally for the whole session
   in read-only sessions and delegated subagent child sessions so an Antigravity model there cannot
   start agy's own subagents (if a child session has Deckhand's `subagent` tool available, it steers
-  to that tool instead). In-place user profile folders are not modified, and standalone Antigravity
+  to that tool instead). Likewise, the `antigravity` delegate tool is not offered in delegated
+  subagent child sessions (the `antigravity/*` model provider still works), and in non-child
+  read-only sessions it applies the same no-delegation hook block to every agy session it starts.
+  Note that in a writable child session this hook block is steering rather than a security
+  boundary (agy's own shell commands could alter the deny file); in read-only sessions mutating
+  commands are refused, and in every session any subagent's own edits and commands still go through
+  Deckhand's approvals. In-place user profile folders are not modified, and standalone Antigravity
   tabs do not set `DECKHAND_AGY_FIRST` (the hook answers `allow`, leaving agy's normal handling
   unchanged). To opt out for an account, set `"enabled": false` on the `"deckhand-first"` entry in
   that profile's `config/hooks.json` (Deckhand preserves it across updates; opting out also turns
@@ -345,8 +351,12 @@ The exceptions:
   bridged pi tools (which enforce read-only in pi) still run. On Deckhand-managed profiles with the
   `deckhand-first` hook enabled, agy's built-in subagent tools (`invoke_subagent`,
   `define_subagent`, `swarm`) are also blocked by the hook in read-only and delegated subagent
-  sessions (in-place profiles and profiles with `"enabled": false` are not covered by the hook,
-  though any edits or commands a subagent tries still go through these approvals).
+  sessions — including runs started by the `antigravity` delegate tool in non-child read-only
+  sessions (the delegate tool itself is not offered in delegated subagent child sessions). In a
+  writable child session this block is steering, not a security boundary (agy's own commands could
+  alter the deny file), whereas in read-only sessions mutating commands are refused; in-place
+  profiles and profiles with `"enabled": false` are not covered by the hook, and in every session
+  any edits or commands a subagent tries still go through these approvals.
 - **Credential files** are never read or changed: pi's sign-ins (`auth.json`, `oauth.json`,
   `mcp-auth.json`, `models-store.json`, `cursor-sdk*.json`, `intercom/`) and secret-named files
   inside its agent folder, Claude Code's `.credentials.json` and `.claude.json*`, Codex's

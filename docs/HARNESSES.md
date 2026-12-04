@@ -159,9 +159,14 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   requests answered by the approvals below with the calling tab's UI, folder and the account's
   mode, `default` mode confirmed before the prompt or nothing is sent), closed at the end; abort sends `session/cancel`. Tool calls, the plan and the answer
   so far stream as tool updates. Registered at `session_start` (never while loading), after a
-  sign-in in the session too, only when agy is found, an account can be used (any Google or Agent
+  sign-in in the session too, only when agy is found, the session is not a pi-subagents child
+  (`PI_SUBAGENT_CHILD=1`, where the `antigravity/*` provider still works but the `antigravity`
+  delegate tool is not offered), an account can be used (any Google or Agent
   Platform account, since only agy can tell a keychain sign-in; an API-key account with its key in
-  pi's store) and no other extension has the name.
+  pi's store) and no other extension has the name. In a non-child read-only session
+  (`PI_KIT_READONLY=1`), `delegate` stays available (its approvals apply `readonly`) and passes a
+  standalone `nodelegate:` deny file via `DECKHAND_AGY_FIRST` (failing closed if the initial write
+  fails, and removing its temp dir in `finally` on completion, error, or abort).
 - **Handshake** (`lib/agy.ts`): `initialize` as `deckhand-pi` (v2's fields and v1's
   `clientInfo`/`clientCapabilities`: agy 1.5.18 answers `protocolVersion: 1` in the v1 shape,
   `agentInfo.version` a bare `1.5.18`), no fs and no terminal capability; agy older than 1.5.1
@@ -374,9 +379,15 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
       `createDenyListFile` creates a standalone `0700` temp directory (`dh-agydeny-*`) holding the
       `0600` `deny-tools` file, passes it via `DECKHAND_AGY_FIRST`, and removes it on session close
       or process exit (if bridged tools are added later in the same session, `createPiToolBridge`
-      reuses that same `DenyListFile` so there is always one writer). On write failure for a
-      no-delegation deny file, the existing `deny-tools` file is preserved rather than deleted, one
-      line is logged to stderr, and the next update retries.
+      reuses that same `DenyListFile` so there is always one writer). If the initial deny-file
+      write fails at session start (standalone, bridge, or `antigravity` delegate tool), Deckhand
+      fails closed and refuses to start agy. On a later rewrite failure after one good write, the
+      existing `deny-tools` file is preserved rather than deleted, one line is logged to stderr, and
+      the next update retries. For the `antigravity` delegate tool (`lib/agy-delegate.ts`),
+      pi-subagents child sessions (`PI_SUBAGENT_CHILD=1`) do not register the tool at all (the
+      `antigravity/*` provider still works), while non-child read-only sessions keep the tool and
+      give each run a standalone `nodelegate:` deny file cleaned up in `finally` (including on
+      abort or error).
     Each hook command drains stdin, checks the plain `<tool>` line first and then
     `nodelegate:<tool>` (each with `grep -qxF --`) using only compile-time constants, and prints
     the matching deny reason; otherwise it prints `{"decision":"allow"}`. Live-verified agy 1.5.18
@@ -385,14 +396,18 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
     permission request in ACP either way — a subagent's own edits and commands still arrive as
     normal permission requests and are judged by `agy-approvals.ts`), `{}` is treated by agy as a
     deny with an empty reason (`tool call denied by pre-tool hook: `, so `PreToolUse` hooks must
-    never print `{}`), and empty stdout also proceeds normally. **Limits:** `inPlace` user profile
-    folders receive no hook and users who set `"enabled": false` on `deckhand-first` opt out of the
-    hook, so neither the Deckhand-first nor the no-delegation denial applies there; standalone
-    native Antigravity tabs are unaffected because they never set `DECKHAND_AGY_FIRST` (the hook
-    answers `allow`). When the hook is active, `[Deckhand pi session]` adds the Deckhand-first
-    sentence in ordinary sessions, or a no-delegation sentence ("Antigravity's built-in
-    invoke_subagent, define_subagent and swarm are blocked in this session.") in read-only/child
-    sessions (printing the Deckhand-first sentence alongside it only when `subagent` is bridged).
+    never print `{}`), and empty stdout also proceeds normally. **Limits and threat model:** in a
+    **writable** child session this hook block is steering, not a security boundary, because agy's
+    own shell commands could alter or delete the deny file; in read-only sessions mutating commands
+    are refused, and in every session any subagent's own edits and commands still go through
+    Deckhand's approvals (`agy-approvals.ts`). `inPlace` user profile folders receive no hook and
+    users who set `"enabled": false` on `deckhand-first` opt out of the hook, so neither the
+    Deckhand-first nor the no-delegation denial applies there; standalone native Antigravity tabs
+    are unaffected because they never set `DECKHAND_AGY_FIRST` (the hook answers `allow`). When the
+    hook is active, `[Deckhand pi session]` adds the Deckhand-first sentence in ordinary sessions,
+    or a no-delegation sentence ("Antigravity's built-in invoke_subagent, define_subagent and swarm
+    are blocked in this session.") in read-only/child sessions (printing the Deckhand-first
+    sentence alongside it only when `subagent` is bridged).
 - **Approvals** (`lib/agy-approvals.ts` `decide`, during a turn of a tab or of the tool; outside a
   turn, and in probes, everything is declined as before: `answerAgentRequest`). agy stays in its
   `default` mode (fail closed, as above), where it asks, and each request is answered once: agy's

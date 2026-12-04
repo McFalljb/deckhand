@@ -288,6 +288,7 @@ FILES_EXPANDED_MAX :: 256
 Pending_Confirmation :: struct {
 	token:   string,
 	summary: string,
+	key:     string, // optional invariant key (e.g. panel.action label + confirm flag); heap-allocated if non-empty
 	command: Command,
 	class:   Command_Class,
 	caller:  Caller,
@@ -690,9 +691,13 @@ panel_free :: proc(p: ^Panel) {
 	delete(p.rows)
 }
 
-tab_clear_panels :: proc(t: ^Tab) {
+tab_free_panels :: proc(t: ^Tab) {
 	for &p in t.panels do panel_free(&p)
 	clear(&t.panels)
+}
+
+tab_clear_panels :: proc(t: ^Tab) {
+	tab_free_panels(t)
 	panel_action_clear_tab(t.id)
 }
 

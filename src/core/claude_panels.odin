@@ -510,7 +510,7 @@ span :: proc(from, to: time.Tick) -> string {
 @(private = "file")
 render :: proc(tab: ^Tab, now := time.Tick{}) {
 	now := now == {} ? time.tick_now() : now
-	tab_clear_panels(tab)
+	tab_free_panels(tab)
 	w, has := &claude_work[tab.id]
 	if !has do return
 	w.drawn = now

@@ -268,35 +268,46 @@ panel_timer_tick_gating :: proc(t: ^testing.T) {
 		panel_ui.timer_sec = 0
 	}
 
-	// 1. Finished card only -> no timer tick.
+	// 1. Finished card only -> no timer tick (and N6: platform visibility check is NOT called).
+	@(static) hidden_calls: int
+	hidden_calls = 0
+	saved_hidden := panel_window_hidden
+	defer panel_window_hidden = saved_hidden
+	panel_window_hidden = proc() -> bool {
+		hidden_calls += 1
+		return false
+	}
 	state.layout.right_open = true
 	testing.expect(t, !panel_has_live_timer(), "finished card has no live timer")
+	testing.expect_value(t, hidden_calls, 0)
 	testing.expect(t, !panel_timer_tick(1_700_000_050_000), "no tick for finished card")
 	testing.expect(t, !panel_timer_tick(1_700_000_051_000), "still no tick")
+	testing.expect_value(t, hidden_calls, 0)
 
-	// 2. Make card running, but sidebar hidden -> no tick.
+	// 2. Make card running, but sidebar hidden -> no tick (and N6: platform check still not called).
 	state.open_sessions[0].tabs[0].panels[0].rows[1].ended_ms = 0
 	state.layout.right_open = false
 	testing.expect(t, !panel_has_live_timer(), "hidden sidebar has no live timer")
+	testing.expect_value(t, hidden_calls, 0)
 	testing.expect(t, !panel_timer_tick(1_700_000_052_000), "no tick when sidebar hidden")
 
-	// 3. Sidebar open, section folded -> no tick.
+	// 3. Sidebar open, section folded -> no tick (and N6: platform check still not called).
 	state.layout.right_open = true
 	append(&state.layout.collapsed, "subagents")
 	testing.expect(t, !panel_has_live_timer(), "folded panel has no live timer")
+	testing.expect_value(t, hidden_calls, 0)
 	testing.expect(t, !panel_timer_tick(1_700_000_053_000), "no tick when folded")
 
-	// 4. Unfolded + visible + running -> seeds on first call, ticks once per second change.
+	// 4. Unfolded + visible + running -> platform check runs; seeds on first call, ticks once per second change.
 	clear(&state.layout.collapsed)
 	testing.expect(t, panel_has_live_timer(), "visible unfolded running card has live timer")
+	testing.expect(t, hidden_calls > 0, "platform visibility check runs when a running visible card exists")
 	testing.expect(t, !panel_timer_tick(1_700_000_054_100), "initial seed does not double-redraw")
 	testing.expect(t, !panel_timer_tick(1_700_000_054_900), "same second does not redraw")
 	testing.expect(t, panel_timer_tick(1_700_000_055_050), "next second triggers one redraw")
 	testing.expect(t, !panel_timer_tick(1_700_000_055_800), "same second again does not redraw")
 
 	// 5. Window hidden / minimised / occluded -> no tick.
-	saved_hidden := panel_window_hidden
-	defer panel_window_hidden = saved_hidden
 	panel_window_hidden = proc() -> bool {return true}
 	testing.expect(t, !panel_has_live_timer(), "hidden/minimised window has no live timer")
 	testing.expect(t, !panel_timer_tick(1_700_000_056_100), "no tick when window hidden")
@@ -532,4 +543,47 @@ panel_cursor_tooltip_snapshot_and_shell_entry :: proc(t: ^testing.T) {
 	toast_clear()
 	menu_run(0)
 	testing.expect(t, toast.err && toast.text != "", "removed action fails cleanly with error toast")
+}
+
+// N9: no gap between a card head and its own continuation row (same id);
+// an unrelated plain row after a card still gets the SP_1 gap.
+@(test)
+panel_card_continuation_no_gap :: proc(t: ^testing.T) {
+	context.allocator = pu_reset()
+	if !testing.expect(t, pu_fonts(), "fonts") do return
+	s := core.Open_Session{id = core.new_id(), pi_session_id = "pi-n9", cwd = "/pd-test"}
+	pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running}
+	p := core.Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
+	append(&p.rows,
+		core.Panel_Row{text = strings.clone("Subagents"), head = true},
+		core.Panel_Row{text = strings.clone("worker-1"), id = strings.clone("run-1"), badge = strings.clone("Running"), clickable = true},
+		core.Panel_Row{text = strings.clone("  continuation line"), id = strings.clone("run-1"), clickable = true},
+		core.Panel_Row{text = strings.clone("worker-2"), id = strings.clone("run-2"), badge = strings.clone("Running"), clickable = true},
+		core.Panel_Row{text = strings.clone("unrelated plain row"), id = strings.clone("other")},
+	)
+	append(&pi.panels, p)
+	append(&s.tabs, pi)
+	s.active_tab = pi.id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+	state.layout.right_open = true
+	defer {
+		state.current_session = 0
+		clear(&state.open_sessions)
+	}
+
+	_ = ui_layout(1200, 860)
+	card1 := clay.GetElementData(panel_row_el_id(0, 0)).boundingBox
+	cont1 := clay.GetElementData(panel_row_el_id(0, 1)).boundingBox
+	card2 := clay.GetElementData(panel_row_el_id(0, 2)).boundingBox
+	other := clay.GetElementData(panel_row_el_id(0, 3)).boundingBox
+
+	// Card head -> its own continuation row: zero gap.
+	testing.expectf(t, abs(cont1.y - (card1.y + card1.height)) <= 0.5,
+		"N9: unexpected gap between card1 (bottom=%.2f) and its continuation (top=%.2f)",
+		card1.y + card1.height, cont1.y)
+	// Card head -> unrelated plain row: keeps SP_1 gap.
+	testing.expectf(t, other.y >= card2.y + card2.height + px(SP_1) - 0.5,
+		"unrelated plain row after card2 needs SP_1 gap (card2 bottom=%.2f, other top=%.2f)",
+		card2.y + card2.height, other.y)
 }

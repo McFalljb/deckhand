@@ -845,6 +845,7 @@ Destructive commands belong to a **class**; confirmation is decided per caller a
 | `delete` | `delete_path` (moves to the Trash); later: remove projects, sessions |
 | `fs_write` | `create_file`, `create_dir`, `rename_path`, `fs_copy` from a `control` caller outside its own project |
 | `open_link` | `markdown_link` to an `http`, `https` or `mailto` link (it opens the user's browser or mail) |
+| `panel_action` | `panel.action` for a panel row action declared with `confirm: true` (always asks in Deckhand's UI; a `set_confirm_policy` override for this class has no effect) |
 
 **Modes**, per caller kind (`script`, `control`, `panel`) and class, stored in
 `state.settings.confirm`:
@@ -953,7 +954,7 @@ is an ordinary shell.
  "layout": {"left_width": 300, "right_width": 320, "left_open": true, "right_open": true, "drawer_width": 420, "drawer_pinned": false, "panels": [], "collapsed": ["shells"], "left_tab": "sessions"},
  "files": {"filter": "", "expanded": [{"root": "/w/app", "dirs": ["src", "src/ui"]}]},
  "pending_confirmations": [{"summary": "…", "caller": "script", "class": "app_quit", "id": 31, "command": {"type": "quit"}}],
- "settings": {"confirm": {"script": {"tab_close": "ask", "session_restart": "ask", "settings_write": "ask", "app_quit": "ask", "delete": "ask", "fs_write": "ask", "open_link": "ask"},
+ "settings": {"confirm": {"script": {"tab_close": "ask", "session_restart": "ask", "settings_write": "ask", "app_quit": "ask", "delete": "ask", "fs_write": "ask", "open_link": "ask", "panel_action": "ask"},
                           "control": {…}, "panel": {…}},
               "confirm_close": {"pi": "auto", "shell": "auto"},
               "theme": "graphite", "reduce_motion": false, "dim_panes": true, "appearance": "system", "light": false, "text_size": "default",
@@ -1353,7 +1354,7 @@ tab.
 | `pi.reload` | | `/reload` when idle; result after reload |
 | `pi.wait_idle` | `timeout_ms` | result when pi is truly idle (no agent turn, no queued messages, no background tasks that a reload would kill), or `{"ok": false, "error": "timeout"}` |
 | `pi.action_item_answer` | `item_id`, `selected`?, `text`?, `rev`? | records the user's answer (or edits a queued answer) on the session branch (`answered_pending`), refusing a mismatched `rev`, then delivers all pending answers as one batched `followUp` custom message once a turn ends normally (or immediately if idle; held until the next user prompt after an abort or `/tree`) |
-| `panel.action` | `panel`, `row`, `action` | a local user click or menu action on a structured panel row (command `panel.action`, `who = .User_Here`: never hub, web, mod, control, script, or another tab; only actions the row declared, or `"default"` when `clickable`, are forwarded; actions with `confirm: true` ask in Deckhand's confirmation bar first). The bridge emits `kit:desk:panel_action` to the owning extension and replies `{"ok": true, "data": {"focus_tab_id"?: N}}` (a `focus_tab_id` is honored only when it names a Markdown/Editor tab opened or re-used by `show_file` during this exact request in the same session) |
+| `panel.action` | `panel`, `row`, `action` | a local user click or menu action on a structured panel row (command `panel.action`, `who = .User_Here`: never hub, web, mod, control, script, or another tab; only actions the row declared, or `"default"` when `clickable`, are forwarded; actions with `confirm: true` ask in Deckhand's confirmation bar first, always confirming in UI under class `panel_action` — Confirm checks that the action's label and `confirm` flag are still unchanged while ignoring live row text, elapsed time, panel title, and session title updates; a bridge disconnect, tab exit/close, or panel update removing the row clears the bar). The bridge emits `kit:desk:panel_action` to the owning extension and replies `{"ok": true, "data": {"focus_tab_id"?: N}}` (a `focus_tab_id` is honored only when it names a Markdown/Editor tab opened or re-used by `show_file` during this exact request in the session the user is viewing, including Home when the Atlas page is open) |
 
 `agent_end` alone is not idle: `wait_idle` answers only when nothing is queued and background
 shells (the integration's `shell` extension, or pi-kit's; `kit:shell:rows`) and pi-subagents'

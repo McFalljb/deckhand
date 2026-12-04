@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { COMMAND_EVENT, forgetDeckhandEnv, MODE_EVENT, OUR_SHELL_ROWS, PANEL_ACTION_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT } from "../lib/protocol.ts";
-import { deskPanels, type Line } from "../lib/rows.ts";
+import { capPanelRows, deskPanels, type Line } from "../lib/rows.ts";
 
 const stubs: Record<string, string> = {
 	typebox: "export const Type = new Proxy({}, { get: () => (...a) => ({}) });",
@@ -132,10 +132,68 @@ test("panels extension: shells from another extension are not clickable; OUR_SHE
 	}
 });
 
-test("bridge panel.set size cap: 200 maximal rows stay bounded well under 1 MiB socket line limit", async () => {
+test("capPanelRows N4: over-long row id degrades to plain text (two long-prefix ids never merge); over-long action id is omitted", () => {
+	const prefix = "run-" + "a".repeat(66);
+	const rows: Line[] = [
+		{
+			text: "first long",
+			tone: "accent",
+			id: `${prefix}-1`,
+			subtitle: "must drop",
+			badge: "Running",
+			clickable: true,
+			actions: [{ id: "open", label: "Open" }],
+		},
+		{
+			text: "second long",
+			tone: "accent",
+			id: `${prefix}-2`,
+			subtitle: "also drop",
+			clickable: true,
+		},
+		{
+			text: "valid row with mixed actions",
+			id: "run-ok",
+			clickable: true,
+			actions: [
+				{ id: "act_" + "z".repeat(40), label: "Too Long Id", confirm: true },
+				{ id: "open", label: "Open output" },
+			],
+		},
+	];
+	const capped = capPanelRows(rows);
+	assert.deepEqual(capped[0], { text: "first long", tone: "accent" });
+	assert.deepEqual(capped[1], { text: "second long", tone: "accent" });
+	assert.equal(capped[2].id, "run-ok");
+	assert.equal(capped[2].clickable, true);
+	assert.deepEqual(capped[2].actions, [{ id: "open", label: "Open output" }]);
+});
+
+test("bridge panel.set size cap and N3 +N more count (250 rows -> +50 more, deterministic wait)", async (t) => {
+	const realSetTimeout = globalThis.setTimeout;
+	t.mock.method(
+		globalThis,
+		"setTimeout",
+		((fn: (...a: any[]) => void, ms?: number, ...a: any[]) => realSetTimeout(fn, ms === 1000 ? 5 : ms, ...a)) as any,
+	);
+
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dh-pa-cap-"));
 	const sockPath = path.join(dir, "core.sock");
 	const receivedRaw: string[] = [];
+	const waiters: { pred: (raw: string) => boolean; resolve: (raw: string) => void }[] = [];
+	const waitForLine = (pred: (raw: string) => boolean, what: string) => {
+		const already = receivedRaw.find(pred);
+		if (already) return Promise.resolve(already);
+		return new Promise<string>((resolve, reject) => {
+			const entry = { pred, resolve };
+			waiters.push(entry);
+			realSetTimeout(() => {
+				const idx = waiters.indexOf(entry);
+				if (idx >= 0) waiters.splice(idx, 1);
+				reject(new Error(`timeout waiting for ${what}`));
+			}, 2000);
+		});
+	};
 	const srv = net.createServer((s) => {
 		s.setEncoding("utf8");
 		let buf = "";
@@ -146,6 +204,12 @@ test("bridge panel.set size cap: 200 maximal rows stay bounded well under 1 MiB 
 				const raw = buf.slice(0, nl);
 				buf = buf.slice(nl + 1);
 				receivedRaw.push(raw);
+				for (let i = waiters.length - 1; i >= 0; i--) {
+					if (waiters[i].pred(raw)) {
+						const w = waiters.splice(i, 1)[0];
+						w.resolve(raw);
+					}
+				}
 				const m = JSON.parse(raw);
 				if (m.type === "hello") {
 					s.write(JSON.stringify({ v: 1, id: m.id, type: "result", result: { ok: true, data: { tab_id: 9, capabilities: ["pi_tab", "panels"] } } }) + "\n");
@@ -165,27 +229,26 @@ test("bridge panel.set size cap: 200 maximal rows stay bounded well under 1 MiB 
 		const { default: bridge } = await import("../extensions/bridge/index.ts");
 		bridge(f.pi);
 		await f.fire("session_start", {}, f.ctx());
-		await new Promise((r) => setTimeout(r, 40));
+		await waitForLine((l) => l.includes(`"type":"hello"`), "hello");
 
-		// Build 200 maximal oversized rows (~1.5 MB raw JSON if uncapped).
+		// 1. Build 200 maximal oversized rows (~1.5 MB raw JSON if uncapped), valid ids.
 		const hugeRows: Line[] = Array.from({ length: 200 }, (_, i) => ({
 			text: `worker-${i} ` + "x".repeat(4000),
 			tone: "accent",
-			id: `run-${i}-` + "a".repeat(200),
+			id: `run-${i}`,
 			subtitle: "s".repeat(4000),
 			badge: "b".repeat(200),
 			chips: Array.from({ length: 10 }, (_, c) => ({ label: `chip-${c}-` + "c".repeat(200), tone: "muted" as const })),
 			started_ms: 1700000000000,
 			clickable: true,
-			actions: Array.from({ length: 8 }, (_, a) => ({ id: `act_${a}_` + "z".repeat(80), label: `Act ${a} ` + "l".repeat(200), confirm: true })),
+			actions: Array.from({ length: 8 }, (_, a) => ({ id: `act_${a}`, label: `Act ${a} ` + "l".repeat(200), confirm: true })),
 		}));
+		const hugeP = waitForLine((l) => l.includes(`"type":"panel.set"`) && l.includes(`"panel":"huge"`), "panel.set huge");
 		f.pi.events.emit(PANELS_EVENT, [{ panel: "huge", title: "Huge", rows: hugeRows }]);
-		await new Promise((r) => setTimeout(r, 1150));
+		const rawLine = await hugeP;
 
-		const rawLine = receivedRaw.find((l) => l.includes(`"type":"panel.set"`) && l.includes(`"panel":"huge"`));
-		assert.ok(rawLine, "panel.set sent");
-		assert.ok(Buffer.byteLength(rawLine!, "utf8") < 512 * 1024, `panel.set line too large: ${Buffer.byteLength(rawLine!, "utf8")} bytes`);
-		const parsed = JSON.parse(rawLine!);
+		assert.ok(Buffer.byteLength(rawLine, "utf8") < 512 * 1024, `panel.set line too large: ${Buffer.byteLength(rawLine, "utf8")} bytes`);
+		const parsed = JSON.parse(rawLine);
 		assert.ok(parsed.rows.length <= 201, "row count bounded");
 		for (const row of parsed.rows) {
 			assert.ok(Buffer.byteLength(row.text, "utf8") <= 240, "text <= 240 bytes");
@@ -204,6 +267,28 @@ test("bridge panel.set size cap: 200 maximal rows stay bounded well under 1 MiB 
 				}
 			}
 		}
+
+		// 2. N3: 250 rows built via deskPanels and sent through the bridge must report "+50 more" (not "+1 more").
+		const todos249 = Array.from({ length: 249 }, (_, i) => ({ id: i + 1, subject: `task ${i + 1}`, status: "pending" }));
+		// 1 header + 249 todos = 250 rows.
+		const ourPanels = deskPanels({ runs: [], todos: todos249, shells: [] }, 0).filter((p) => p.panel === "todos");
+		const todosP = waitForLine((l) => l.includes(`"type":"panel.set"`) && l.includes(`"panel":"todos"`), "panel.set todos");
+		f.pi.events.emit(PANELS_EVENT, ourPanels);
+		const todosParsed = JSON.parse(await todosP);
+		assert.equal(todosParsed.rows.length, 201);
+		assert.deepEqual(todosParsed.rows.at(-1), { text: "+50 more", tone: "muted" });
+
+		// 3. N3: third-party panel with 220 rows + existing "+30 more" adds to the trailing count -> "+50 more".
+		const extRows: Line[] = [
+			...Array.from({ length: 220 }, (_, i) => ({ text: `ext-${i}` })),
+			{ text: "+30 more", tone: "muted" },
+		];
+		const extP = waitForLine((l) => l.includes(`"type":"panel.set"`) && l.includes(`"panel":"ext250"`), "panel.set ext250");
+		f.pi.events.emit(PANELS_EVENT, [{ panel: "ext250", title: "Ext", rows: extRows }]);
+		const extParsed = JSON.parse(await extP);
+		assert.equal(extParsed.rows.length, 201);
+		assert.deepEqual(extParsed.rows.at(-1), { text: "+50 more", tone: "muted" });
+
 		await f.fire("session_shutdown");
 	} finally {
 		await f.fire("session_shutdown");
@@ -303,7 +388,7 @@ test("shell extension: panel.action opens running and finished task logs via sho
 	const res = await bashBg.execute("tc1", { command: "echo hi && sleep 0.25" }, undefined, undefined, f.ctx());
 	const outText: string = res?.content?.[0]?.text ?? "";
 	const id = /\b(sh\d+)\b/.exec(outText)?.[1] ?? "";
-	const outPath = /output:\s*(\S+)/i.exec(outText)?.[1] ?? "";
+	const outPath = (/output:\s*(.+)/i.exec(outText)?.[1] ?? "").trim();
 	assert.ok(id && outPath && fs.existsSync(outPath), `task started with log file (got: ${outText})`);
 
 	const dispatch = (row: string, action = "default") =>

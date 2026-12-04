@@ -206,13 +206,57 @@ panel_rows_sanitize :: proc(raw_rows: []Panel_Row, out: ^[dynamic]Panel_Row) {
 	}
 }
 
+// Recognises a plain muted "+N more" tail row so capping never drops or replaces
+// an existing hidden-row count.
+panel_more_count :: proc(r: Panel_Row) -> (count: int, ok: bool) {
+	if r.head || r.tone != .Muted || r.id != "" || r.clickable || !panel_row_is_plain_struct(r) do return 0, false
+	if !strings.has_prefix(r.text, "+") || !strings.has_suffix(r.text, " more") do return 0, false
+	mid := r.text[1 : len(r.text) - len(" more")]
+	if len(mid) == 0 || len(mid) > 9 do return 0, false
+	n := 0
+	for i in 0 ..< len(mid) {
+		c := mid[i]
+		if c < '0' || c > '9' do return 0, false
+		n = n * 10 + int(c - '0')
+	}
+	return n, n > 0
+}
+
+// Removes ONLY parked Panel_Action confirmations and in-flight requests for tab_id.
+// Never drops unrelated confirmations (Close_Tab, Pi_Reload, etc.).
 panel_action_clear_tab :: proc(tab_id: u64) {
 	if tab_id == 0 do return
-	forget_confirmations_for(tab_id)
+	dropped := false
+	for i := len(state.pending_confirmations) - 1; i >= 0; i -= 1 {
+		if pc, is := state.pending_confirmations[i].command.(Panel_Action); is && pc.tab_id == tab_id {
+			pending_confirmation_remove(i)
+			dropped = true
+		}
+	}
+	if dropped do window_state_changed()
 	for i := len(panel_actions_pending) - 1; i >= 0; i -= 1 {
 		if panel_actions_pending[i].tab_id != tab_id do continue
 		delete(panel_actions_pending[i].shown_tabs)
 		ordered_remove(&panel_actions_pending, i)
+	}
+}
+
+// Clears parked Panel_Action confirmations for (tab_id, panel_id) whose row is no
+// longer present after Panel_Set or Panel_Remove. Leaves confirmations for rows
+// that still exist untouched.
+panel_action_prune_panel :: proc(tab_id: u64, panel_id: string, rows: []Panel_Row) {
+	if tab_id == 0 do return
+	for i := len(state.pending_confirmations) - 1; i >= 0; i -= 1 {
+		pc, is := state.pending_confirmations[i].command.(Panel_Action)
+		if !is || pc.tab_id != tab_id || pc.panel != panel_id do continue
+		found := false
+		for r in rows {
+			if r.id == pc.row {
+				found = true
+				break
+			}
+		}
+		if !found do pending_confirmation_remove(i)
 	}
 }
 
@@ -250,7 +294,8 @@ panel_action_bridge_done :: proc(c: Bridge_Done) -> bool {
 	defer delete(p.shown_tabs)
 
 	if !c.ok || c.focus_tab_id == 0 do return false
-	if state.current_session != p.session_id do return false
+	viewing := state.home_open ? (p.session_id == state.home) : (state.current_session == p.session_id)
+	if !viewing do return false
 	allowed := false
 	for id in p.shown_tabs do if id == c.focus_tab_id {
 		allowed = true
@@ -291,14 +336,36 @@ panel_drop_confirm :: proc(token: string, c: Panel_Action) -> bool {
 }
 
 @(private = "file")
+panel_drop_target_confirms :: proc(c: Panel_Action) -> bool {
+	dropped := false
+	for i := len(state.pending_confirmations) - 1; i >= 0; i -= 1 {
+		if pc, is := state.pending_confirmations[i].command.(Panel_Action); is && pc.tab_id == c.tab_id && pc.panel == c.panel && pc.row == c.row && pc.action == c.action {
+			pending_confirmation_remove(i)
+			dropped = true
+		}
+	}
+	return dropped
+}
+
+@(private = "file")
+panel_strip_quotes :: proc(s: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	for r in s {
+		if r == '"' || r == '“' || r == '”' do continue
+		strings.write_rune(&b, r)
+	}
+	return strings.trim_space(strings.to_string(b))
+}
+
+@(private = "file")
 panel_confirm_what :: proc(sess: ^Open_Session, p: ^Panel, r: ^Panel_Row, act_label: string) -> string {
 	row_raw := r.text != "" ? r.text : r.id
-	row_lbl, ok_r := panel_clean_text(row_raw, 64, context.temp_allocator)
+	row_lbl, ok_r := panel_clean_text(panel_strip_quotes(row_raw), 64, context.temp_allocator)
 	if !ok_r || row_lbl == "" do row_lbl = r.id
-	clean_act, ok_a := panel_clean_text(act_label, PANEL_ACTION_LABEL_MAX, context.temp_allocator)
+	clean_act, ok_a := panel_clean_text(panel_strip_quotes(act_label), PANEL_ACTION_LABEL_MAX, context.temp_allocator)
 	if !ok_a || clean_act == "" do clean_act = "action"
 	panel_raw := p.title != "" ? p.title : p.id
-	clean_panel, ok_p := panel_clean_text(panel_raw, 48, context.temp_allocator)
+	clean_panel, ok_p := panel_clean_text(panel_strip_quotes(panel_raw), 48, context.temp_allocator)
 	if !ok_p || clean_panel == "" do clean_panel = p.id
 	return fmt.tprintf("Run “%s” on “%s” (%s, %s)?", clean_act, row_lbl, clean_panel, session_where(sess))
 }
@@ -381,11 +448,16 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 	}
 
 	confirm_ch := false
+	// Fresh click while an older bar for this row+action is up: replace it with a
+	// fresh bar/token (or drop the stale bar if confirm is no longer required).
+	if c.confirm == "" && panel_drop_target_confirms(norm) do confirm_ch = true
+
 	if needs_confirm || c.confirm != "" {
 		what := panel_confirm_what(sess, p_ptr, r_ptr, act_label)
+		confirm_key := fmt.tprintf("%t:%s", needs_confirm, act_label)
 		if c.confirm != "" {
 			if idx := panel_find_confirm(c.confirm, norm); idx >= 0 {
-				if !needs_confirm || state.pending_confirmations[idx].summary != asked_by(caller, what) {
+				if !needs_confirm || state.pending_confirmations[idx].key != confirm_key {
 					pending_confirmation_remove(idx)
 					window_state_changed()
 					return fail("That row changed; nothing was sent."), true
@@ -393,8 +465,19 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 			}
 		}
 		r, proceed, ch := confirm_gate(norm, .Panel_Action, caller, c.confirm, what, force_ask = true)
-		if !proceed do return r, ch
-		confirm_ch = ch
+		if !proceed {
+			if r.error == "needs_confirmation" && r.confirm_id != 0 {
+				for &pc in state.pending_confirmations {
+					if pc.id == r.confirm_id {
+						if pc.key != "" do delete(pc.key, runtime.heap_allocator())
+						pc.key = strings.clone(confirm_key, runtime.heap_allocator())
+						break
+					}
+				}
+			}
+			return r, ch || confirm_ch
+		}
+		confirm_ch = confirm_ch || ch
 	}
 
 	in_flight := 0

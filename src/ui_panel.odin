@@ -157,20 +157,24 @@ panel_section_draw :: proc(cs: ^core.Open_Session, pt: ^core.Tab, p: ^core.Panel
 	room := width - px(2 * SP_2)
 	prev_card := false
 	prev_blank := false
+	prev_id := ""
 
 	for r, row_idx in rows {
 		if r.text == "" && !panel_row_is_card(r) {
 			gap(SP_1)
 			prev_card = false
 			prev_blank = true
+			prev_id = ""
 			continue
 		}
 		if !panel_row_is_card(r) {
-			if prev_card do gap(SP_1)
+			same_entry := r.id != "" && r.id == prev_id
+			if prev_card && !same_entry do gap(SP_1)
 			rid := panel_row_el_id(panel_idx, row_idx)
 			panel_plain_row_draw(r, room, rid, r.id != "", local && r.clickable, panel_row_hovered(local, tab_id, p.id, r))
 			prev_card = false
 			prev_blank = false
+			prev_id = r.id
 			continue
 		}
 
@@ -249,6 +253,7 @@ panel_section_draw :: proc(cs: ^core.Open_Session, pt: ^core.Tab, p: ^core.Panel
 		}
 		prev_card = true
 		prev_blank = false
+		prev_id = r.id
 	}
 }
 
@@ -337,20 +342,26 @@ panel_action_on_event :: proc(ev: core.Event) {
 // by Deck view, Settings, or Usage), and an unfolded panel shows a running card
 // (started_ms > 0 && ended_ms == 0).
 panel_has_live_timer :: proc() -> bool {
-	if panel_window_hidden != nil && panel_window_hidden() do return false
 	if !right_column_shown() do return false
 	if deck_shown() || settings_page_shown() || usage_page_shown() do return false
 	right_cs := atlas_page_shown() ? core.home_session() : core.cur_view()
 	pt := core.right_panels_tab(right_cs)
 	if pt == nil do return false
+	has_running := false
 	for p in pt.panels {
 		if !panel_has_body(p) || core.panel_collapsed(p.id) do continue
 		_, rows := panel_parts(p)
 		for r in rows {
-			if r.started_ms > 0 && r.ended_ms == 0 do return true
+			if r.started_ms > 0 && r.ended_ms == 0 {
+				has_running = true
+				break
+			}
 		}
+		if has_running do break
 	}
-	return false
+	if !has_running do return false
+	if panel_window_hidden != nil && panel_window_hidden() do return false
+	return true
 }
 
 // Called from frame() (main.odin): drains async panel.action error toasts and

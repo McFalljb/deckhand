@@ -2400,13 +2400,22 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		if at < 0 && len(tab.panels) >= PANELS_MAX do return fail(fmt.tprintf("too many panels (max %d)", PANELS_MAX)), false
 		p := Panel{id = strings.clone(id), title = strings.clone(cut_utf8(one_line(c.title, context.temp_allocator), PANEL_TITLE_MAX))}
-		n := clamp(PANEL_ROWS_MAX - used, 0, len(c.rows))
-		panel_rows_sanitize(c.rows[:n], &p.rows)
-		if len(c.rows) > n do append(&p.rows, Panel_Row{text = fmt.aprintf("+%d more", len(c.rows) - n), tone = .Muted})
+		base := c.rows
+		prior_more := 0
+		if len(base) > 0 {
+			if m, ok := panel_more_count(base[len(base) - 1]); ok {
+				prior_more = m
+				base = base[:len(base) - 1]
+			}
+		}
+		n := clamp(PANEL_ROWS_MAX - used, 0, len(base))
+		panel_rows_sanitize(base[:n], &p.rows)
+		if more := prior_more + (len(base) - n); more > 0 do append(&p.rows, Panel_Row{text = fmt.aprintf("+%d more", more), tone = .Muted})
 		if at >= 0 {
 			panel_free(&tab.panels[at])
 			tab.panels[at] = p
 		} else do append(&tab.panels, p)
+		panel_action_prune_panel(tab.id, id, p.rows[:])
 		return {ok = true}, true
 	case Panel_Remove:
 		_, tab := pi_tab(c.tab_id)
@@ -2417,8 +2426,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			if p.id != id do continue
 			panel_free(&p)
 			ordered_remove(&tab.panels, i)
+			panel_action_prune_panel(tab.id, id, nil)
 			return {ok = true}, true
 		}
+		panel_action_prune_panel(tab.id, id, nil)
 		return {ok = true}, false // already gone
 	case Action_Items_Set:
 		return action_items_set_apply(c, caller)
@@ -2782,6 +2793,7 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 pending_confirmation_remove :: proc(i: int) {
 	p := state.pending_confirmations[i]
 	if p.caller.mod_id != "" do delete(p.caller.mod_id, runtime.heap_allocator())
+	if p.key != "" do delete(p.key, runtime.heap_allocator())
 	ordered_remove(&state.pending_confirmations, i)
 }
 

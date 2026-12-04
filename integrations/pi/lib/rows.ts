@@ -77,6 +77,7 @@ export const PANEL_ACTIONS_MAX = 4;
 export const PANEL_ACTION_ID_MAX = 32;
 export const PANEL_ACTION_LABEL_MAX = 48;
 export const PANEL_WIRE_MAX_BYTES = 256 * 1024;
+export const PANEL_ROWS_CAPPED = Symbol.for("deckhand:panel-rows-capped");
 
 function cutUtf8Bytes(s: string, maxBytes: number): string {
 	if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
@@ -95,7 +96,11 @@ function capLine(r: Line): Line {
 	const out: Line = { text: cutUtf8Bytes(String(r.text ?? ""), PANEL_TEXT_MAX) };
 	if (r.tone) out.tone = r.tone;
 	if (r.head) out.head = true;
-	if (typeof r.id === "string" && r.id) out.id = cutUtf8Bytes(r.id, PANEL_ROW_ID_MAX);
+	// Never truncate ids: an over-long row id degrades the row to plain text so two ids sharing a prefix never merge.
+	if (typeof r.id === "string" && r.id) {
+		if (Buffer.byteLength(r.id, "utf8") > PANEL_ROW_ID_MAX) return out;
+		out.id = r.id;
+	}
 	if (typeof r.subtitle === "string" && r.subtitle) out.subtitle = cutUtf8Bytes(r.subtitle, PANEL_SUBTITLE_MAX);
 	if (typeof r.badge === "string" && r.badge) out.badge = cutUtf8Bytes(r.badge, PANEL_BADGE_MAX);
 	if (Array.isArray(r.chips) && r.chips.length) {
@@ -108,33 +113,49 @@ function capLine(r: Line): Line {
 	if (typeof r.ended_ms === "number" && Number.isFinite(r.ended_ms)) out.ended_ms = Math.trunc(r.ended_ms);
 	if (r.clickable) out.clickable = true;
 	if (Array.isArray(r.actions) && r.actions.length) {
-		out.actions = r.actions.slice(0, PANEL_ACTIONS_MAX).map((a) => ({
-			id: cutUtf8Bytes(String(a?.id ?? ""), PANEL_ACTION_ID_MAX),
-			label: cutUtf8Bytes(String(a?.label ?? ""), PANEL_ACTION_LABEL_MAX),
-			...(a?.tone ? { tone: a.tone } : {}),
-			...(a?.confirm ? { confirm: true } : {}),
-		}));
+		// Never truncate action ids: omit any action whose id is empty or over the limit.
+		const valid = r.actions
+			.filter((a) => typeof a?.id === "string" && a.id.length > 0 && Buffer.byteLength(a.id, "utf8") <= PANEL_ACTION_ID_MAX)
+			.slice(0, PANEL_ACTIONS_MAX)
+			.map((a) => ({
+				id: a.id,
+				label: cutUtf8Bytes(String(a.label ?? ""), PANEL_ACTION_LABEL_MAX),
+				...(a.tone ? { tone: a.tone } : {}),
+				...(a.confirm ? { confirm: true } : {}),
+			}));
+		if (valid.length) out.actions = valid;
 	}
 	return out;
+}
+
+function trailingMoreCount(r: Line | undefined): number {
+	if (!r || r.tone !== "muted" || r.head || r.id || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms) return 0;
+	const m = /^\+(\d+) more$/.exec(String(r.text ?? ""));
+	if (!m) return 0;
+	const n = Number(m[1]);
+	return Number.isSafeInteger(n) && n > 0 ? n : 0;
 }
 
 /** Bounds a panel's rows to core's field/count limits and a total JSON byte budget well under 1 MiB. */
 export function capPanelRows(rows: readonly Line[], maxBytes = PANEL_WIRE_MAX_BYTES): Line[] {
 	if (!rows.length) return [];
+	const priorMore = trailingMoreCount(rows[rows.length - 1]);
+	const base = priorMore > 0 ? rows.slice(0, -1) : rows;
 	const out: Line[] = [];
 	// Reserve overhead for envelope + optional "+N more" tail row.
 	const budget = Math.max(1024, maxBytes - 512);
 	let used = 2; // "[]"
-	const limit = Math.min(rows.length, PANEL_ROWS_MAX);
+	const limit = Math.min(base.length, PANEL_ROWS_MAX);
 	for (let i = 0; i < limit; i++) {
-		const c = capLine(rows[i]);
+		const c = capLine(base[i]);
 		const sz = Buffer.byteLength(JSON.stringify(c), "utf8") + (out.length ? 1 : 0);
 		if (out.length > 0 && used + sz > budget) break;
 		out.push(c);
 		used += sz;
 	}
-	const omitted = rows.length - out.length;
+	const omitted = priorMore + (base.length - out.length);
 	if (omitted > 0) out.push({ text: `+${omitted} more`, tone: "muted" });
+	Object.defineProperty(out, PANEL_ROWS_CAPPED, { value: true });
 	return out;
 }
 

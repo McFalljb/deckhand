@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs";
 import { checkCommand, commandVerdict, configPaths, describeRules, isMutatingCommand, isShellLog, loadRules, mergeLayers, mutatingReason, parseConfig, PRESETS, redact, warnOnce } from "../lib/guardrails.ts";
-import { checkinText, clip, compilePattern, evictable, footerText, groupAlive, groupGone, groupSize, KEY_REDACTED, keyFilter, lastLines, lineMatcher, MATCH_CAP, MAX_LINE, panelRows, short, splitLines } from "../lib/shell.ts";
+import { checkinText, clip, collapseNotice, combineNotices, compilePattern, evictable, footerText, groupAlive, groupGone, groupSize, KEY_REDACTED, keyFilter, lastLines, lineMatcher, MATCH_CAP, MAX_COMBINED_CHARS, MAX_FULL_NOTICES, MAX_LINE, noticeSummary, panelRows, short, splitLines } from "../lib/shell.ts";
 
 // every temp folder this file makes goes in one of its own, removed when its tests end (they were
 // left in $TMPDIR)
@@ -1027,5 +1027,72 @@ test("footerText counts each kind", () => {
 	assert.equal(footerText({ shells: 2, monitors: 1, timers: 1, leftovers: 0 }), "2 shells · 1 monitor · 1 timer · /shells");
 	assert.equal(footerText({ shells: 0, monitors: 0, timers: 0, leftovers: 1 }), "1 leftover · /shells");
 	assert.equal(footerText({ shells: 0, monitors: 0, timers: 0, leftovers: 0 }), undefined);
+});
+
+test("collapseNotice and combineNotices: single notice unchanged, multiple ordered and bounded with summary header", () => {
+	const mkExit = (id: string, cmd: string, body = "line-1\nline-2") =>
+		`Background shell ${id} exited with code 0 after 2s: \`${cmd}\`\nOutput: /tmp/pi-shell-x/${id}.log\nLast lines:\n${body}`;
+
+	// Single notice: verbatim (agent-facing content unchanged)
+	const one = mkExit("sh1", "make");
+	assert.equal(combineNotices([one]), one);
+	assert.equal(combineNotices([]), "");
+
+	// Collapse: status line + Output path for exit notices, first line for single-line notices
+	assert.equal(
+		collapseNotice(one),
+		"Background shell sh1 exited with code 0 after 2s: `make`\nOutput: /tmp/pi-shell-x/sh1.log",
+	);
+	assert.equal(collapseNotice("Wake-up wk1 after 1m00s: check deploy"), "Wake-up wk1 after 1m00s: check deploy");
+
+	// Three shell exits: header summarizes IDs, all 3 listed in order, noticeSummary uses header
+	const three = combineNotices([mkExit("sh12", "a"), mkExit("sh13", "b"), mkExit("sh14", "c")]);
+	assert.match(three, /^3 background shells finished: sh12, sh13, sh14\n\n/);
+	assert.ok(three.indexOf("sh12 exited") < three.indexOf("sh13 exited"));
+	assert.ok(three.indexOf("sh13 exited") < three.indexOf("sh14 exited"));
+	const sum3 = noticeSummary(three);
+	assert.equal(sum3.head, "3 background shells finished: sh12, sh13, sh14");
+	assert.ok(sum3.more > 0);
+
+	// Mixed notices: exit + monitor + wake-up
+	const mixed = combineNotices([
+		mkExit("sh12", "build"),
+		"Monitor sh3: 1 new matching line from `tail -f app.log`\nREADY",
+		"Wake-up wk4 after 1m00s: check status",
+	]);
+	assert.match(mixed, /^3 background shell notices: sh12, sh3, wk4\n\n/);
+	assert.ok(mixed.indexOf("sh12 exited") < mixed.indexOf("Monitor sh3:"));
+	assert.ok(mixed.indexOf("Monitor sh3:") < mixed.indexOf("Wake-up wk4"));
+
+	// Bounded by MAX_FULL_NOTICES: older collapse to status + Output, newest MAX_FULL_NOTICES stay full
+	assert.ok(MAX_FULL_NOTICES >= 3 && MAX_FULL_NOTICES <= 10);
+	const many = Array.from({ length: MAX_FULL_NOTICES + 3 }, (_, i) => mkExit(`sh${i + 1}`, `cmd-${i + 1}`, `out-${i + 1}`));
+	const combinedMany = combineNotices(many);
+	assert.match(combinedMany, new RegExp(`^${MAX_FULL_NOTICES + 3} background shells finished:`));
+	// Oldest 3 collapsed: status + Output present, Last lines dropped
+	for (let i = 1; i <= 3; i++) {
+		assert.match(combinedMany, new RegExp(`Background shell sh${i} exited`));
+		assert.match(combinedMany, new RegExp(`Output: /tmp/pi-shell-x/sh${i}\\.log`));
+		assert.ok(!combinedMany.includes(`out-${i}\n`) && !combinedMany.endsWith(`out-${i}`), `sh${i} body should be collapsed`);
+	}
+	// Newest MAX_FULL_NOTICES kept in full
+	for (let i = 4; i <= MAX_FULL_NOTICES + 3; i++) {
+		assert.ok(combinedMany.includes(`out-${i}`), `sh${i} body should be kept in full`);
+	}
+
+	// Bounded by MAX_COMBINED_CHARS: huge notices collapse older first to fit within cap
+	assert.ok(MAX_COMBINED_CHARS >= 4000 && MAX_COMBINED_CHARS <= 16000);
+	const huge = Array.from({ length: 4 }, (_, i) => mkExit(`sh${i + 1}`, `big-${i + 1}`, "x".repeat(3000)));
+	const bounded = combineNotices(huge);
+	assert.ok(bounded.length <= MAX_COMBINED_CHARS, `got ${bounded.length} > ${MAX_COMBINED_CHARS}`);
+	assert.match(bounded, /Background shell sh1 exited/);
+	assert.match(bounded, /Background shell sh4 exited/);
+
+	// Extreme count: even when all collapsed exceed cap, still strictly <= maxChars with omitted note
+	const flood = Array.from({ length: 80 }, (_, i) => mkExit(`sh${i + 1}`, `cmd-${"a".repeat(60)}-${i + 1}`));
+	const boundedFlood = combineNotices(flood, { maxChars: 1500 });
+	assert.ok(boundedFlood.length <= 1500, `got ${boundedFlood.length} > 1500`);
+	assert.match(boundedFlood, /earlier notices omitted/);
+	assert.match(boundedFlood, /Background shell sh80 exited/);
 });
 

@@ -170,6 +170,9 @@ test("extractPiSystemPrompt: forwards skills, addendum and custom sections, drop
 	assert.match(text, /deckhand-pi/);
 	assert.doesNotMatch(text, /deckhand_tool/, "small all-direct set must not mention deckhand_tool");
 	assert.match(text, /prefer these Deckhand\/pi MCP tools over overlapping built-in tools/);
+	const bgText = extractPiSystemPrompt({ messages: [] }, [{ name: "bash_bg" }]);
+	assert.ok(bgText);
+	assert.match(bgText, /quick.*synchronously/i);
 });
 
 test("isBridgeMcpCall: matches our deckhand-pi server by ServerName/ToolName and prefixed names, ignores foreign MCP servers", () => {

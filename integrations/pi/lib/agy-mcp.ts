@@ -552,7 +552,7 @@ export function extractPiSystemPrompt(
 		const hints: string[] = [];
 		if (toolSet.has("bash_bg") || toolSet.has("monitor") || toolSet.has("wake_later")) {
 			hints.push(
-				"For long-running commands, watchers, builds, test suites, or timers, always prefer bash_bg / monitor / wake_later over built-in background run_command or schedule: built-in background tasks keep the pi turn blocked in Working..., whereas bash_bg releases the turn immediately and appears in Deckhand's Shells panel.",
+				"For long commands (>a few seconds: servers, watchers, builds, test suites) or timers, prefer bash_bg / monitor / wake_later over built-in background run_command or schedule (run quick searches/listings synchronously): built-in background tasks block the pi turn, while bash_bg releases it and shows in Shells.",
 			);
 		}
 		if (toolSet.has("subagents_enable") || toolSet.has("subagent")) {

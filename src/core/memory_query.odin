@@ -520,9 +520,9 @@ mq_cache_return :: proc(key: Memory_Query_Cache_Key, db: ^sq.DB, scope_truncated
 	to_close := make([dynamic]^sq.DB, 0, MEMORY_QUERY_CACHE_MAX, context.temp_allocator)
 	keep := true
 
-	sync.lock(&memory_query_state.mu)
-	if memory_query_state.shutdown do keep = false
-	sync.unlock(&memory_query_state.mu)
+	sync.lock(&memory_query_pool.mu)
+	if memory_query_pool.shutdown do keep = false
+	sync.unlock(&memory_query_pool.mu)
 
 	if !keep {
 		sq.close(db)
@@ -729,7 +729,7 @@ mq_lstat_regular :: proc(path: string) -> (exists: bool, regular_nofollow: bool)
 // Materializes a brand-new physically isolated `:memory:` SQLite DB containing ONLY the caller's
 // in-scope rows and safe columns, closes `memory-index.db` completely, and enables query_only=ON.
 @(private = "file")
-mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scope_truncated: bool, err: string) {
+mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (mem_db: ^sq.DB, scope_truncated: bool, err: string) {
 	oerr: string
 	mem_db, oerr = sq.open_memory()
 	if oerr != "" || mem_db == nil {
@@ -964,7 +964,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scop
 
 		sess_count := 0
 		for sq.step(st) == sq.ROW {
-			if (sess_count & 0x3f) == 0 && mq_is_cancelled(&job.cancelled) {
+			if (sess_count & 0x3f) == 0 && mq_is_cancelled(cancelled) {
 				return nil, false, "cancelled"
 			}
 			if sess_count >= max_sessions {
@@ -1056,7 +1056,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scop
 
 		ev_count := 0
 		for sq.step(st) == sq.ROW {
-			if (ev_count & 0x3f) == 0 && mq_is_cancelled(&job.cancelled) {
+			if (ev_count & 0x3f) == 0 && mq_is_cancelled(cancelled) {
 				return nil, false, "cancelled"
 			}
 			role := sq.column_text(st, 7)
@@ -1121,7 +1121,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scop
 
 		mem_count := 0
 		for sq.step(st) == sq.ROW {
-			if (mem_count & 0x3f) == 0 && mq_is_cancelled(&job.cancelled) {
+			if (mem_count & 0x3f) == 0 && mq_is_cancelled(cancelled) {
 				return nil, false, "cancelled"
 			}
 			if mem_count >= max_memories {
@@ -1430,17 +1430,371 @@ mq_execute_locked :: proc(
 	return strings.clone(strings.to_string(out), allocator), "", true
 }
 
+// ---- shared bounded async job pool (used by memory_query and atlas_problems) ----
+
+@(private = "package")
+Async_Job_Runner :: #type proc(ctx: rawptr, cancelled: ^bool, allocator: runtime.Allocator) -> (data: string, err: string)
+@(private = "package")
+Async_Job_Freer :: #type proc(ctx: rawptr)
+@(private = "package")
+Async_Job_Metric :: #type proc(caller_kind: Caller_Kind, ok: bool, async: bool, started_at: time.Tick)
+
+@(private = "file")
+Async_Job_Entry :: struct {
+	pool:        ^Async_Job_Pool,
+	request_id:  u64,
+	caller_key:  Memory_Read_Caller_Key,
+	caller_kind: Caller_Kind,
+	started_at:  time.Tick,
+	cancelled:   bool,
+	ctx:         rawptr,
+	run:         Async_Job_Runner,
+	free_ctx:    Async_Job_Freer,
+}
+
+@(private = "file")
+Async_Job_Done :: struct {
+	request_id:  u64,
+	tab_id:      u64,
+	caller_kind: Caller_Kind,
+	started_at:  time.Tick,
+	ok:          bool,
+	data:        string, // heap
+	err:         string, // heap
+}
+
+@(private = "package")
+Async_Job_Pool :: struct {
+	label:            string,
+	max_workers:      int,
+	mu:               sync.Mutex,
+	cond:             sync.Cond,
+	shutdown:         bool,
+	active:           [dynamic]^Async_Job_Entry, // heap
+	completed:        [dynamic]Async_Job_Done,   // heap
+	finished_threads: [dynamic]^thread.Thread,   // heap (joined in tick/wait/shutdown)
+	on_metric:        Async_Job_Metric,
+	test_hold_mu:     ^^sync.Mutex,
+}
+
+@(private = "file")
+async_job_worker :: proc(t: ^thread.Thread) {
+	entry := (^Async_Job_Entry)(t.data)
+	pool := entry.pool
+	heap := runtime.heap_allocator()
+
+	data, err := entry.run(entry.ctx, &entry.cancelled, heap)
+	free_all(context.temp_allocator)
+	if pool.test_hold_mu != nil {
+		if hold_mu := sync.atomic_load(pool.test_hold_mu); hold_mu != nil {
+			sync.lock(hold_mu)
+			sync.unlock(hold_mu)
+		}
+	}
+	if entry.free_ctx != nil do entry.free_ctx(entry.ctx)
+
+	sync.lock(&pool.mu)
+	for j, i in pool.active {
+		if j == entry {
+			ordered_remove(&pool.active, i)
+			break
+		}
+	}
+	if pool.finished_threads.allocator.procedure == nil {
+		pool.finished_threads = make([dynamic]^thread.Thread, heap)
+	}
+	append(&pool.finished_threads, t)
+	was_cancelled := sync.atomic_load(&entry.cancelled)
+	if !pool.shutdown && !was_cancelled && entry.request_id != 0 {
+		if pool.completed.allocator.procedure == nil {
+			pool.completed = make([dynamic]Async_Job_Done, heap)
+		}
+		append(&pool.completed, Async_Job_Done{
+			request_id  = entry.request_id,
+			tab_id      = entry.caller_key.tab_id,
+			caller_kind = entry.caller_kind,
+			started_at  = entry.started_at,
+			ok          = err == "",
+			data        = data,
+			err         = err,
+		})
+	} else {
+		delete(data, heap)
+		delete(err, heap)
+	}
+	free(entry, heap)
+	sync.cond_broadcast(&pool.cond)
+	sync.unlock(&pool.mu)
+
+	if platform.wake != nil do platform.wake()
+}
+
+@(private = "file")
+async_job_pool_join_finished :: proc(pool: ^Async_Job_Pool) {
+	to_join: [dynamic]^thread.Thread
+	sync.lock(&pool.mu)
+	if len(pool.finished_threads) > 0 {
+		to_join = pool.finished_threads
+		pool.finished_threads = {}
+	}
+	sync.unlock(&pool.mu)
+	if len(to_join) == 0 do return
+	defer delete(to_join)
+	for th in to_join {
+		thread.join(th)
+		thread.destroy(th)
+	}
+}
+
+@(private = "package")
+async_job_pool_submit :: proc(
+	pool: ^Async_Job_Pool,
+	request_id: u64,
+	caller: Caller,
+	started_at: time.Tick,
+	ctx: rawptr,
+	run: Async_Job_Runner,
+	free_ctx: Async_Job_Freer,
+) -> Result {
+	// Direct unit-test / synchronous call (request_id == 0): run using the exact same job runner.
+	if request_id == 0 {
+		defer if free_ctx != nil do free_ctx(ctx)
+		cancelled := false
+		data, err := run(ctx, &cancelled, context.temp_allocator)
+		if pool.on_metric != nil do pool.on_metric(caller.kind, err == "", false, started_at)
+		if err != "" do return fail(err)
+		return {ok = true, data = data}
+	}
+
+	heap := runtime.heap_allocator()
+	entry := new(Async_Job_Entry, heap)
+	entry.pool = pool
+	entry.request_id = request_id
+	entry.caller_key = memory_read_caller_key(caller)
+	entry.caller_kind = caller.kind
+	entry.started_at = started_at
+	entry.ctx = ctx
+	entry.run = run
+	entry.free_ctx = free_ctx
+
+	// Enforce per-caller cap of 1 (including cancelled jobs still draining) + global worker cap.
+	sync.lock(&pool.mu)
+	if pool.shutdown {
+		sync.unlock(&pool.mu)
+		if free_ctx != nil do free_ctx(ctx)
+		free(entry, heap)
+		return fail("memory index is shutting down")
+	}
+	for active_job in pool.active {
+		if active_job.caller_key == entry.caller_key {
+			sync.unlock(&pool.mu)
+			if free_ctx != nil do free_ctx(ctx)
+			free(entry, heap)
+			return fail(fmt.tprintf("a %s request is already in flight for this caller", pool.label))
+		}
+	}
+	if len(pool.active) >= pool.max_workers {
+		sync.unlock(&pool.mu)
+		if free_ctx != nil do free_ctx(ctx)
+		free(entry, heap)
+		return fail(fmt.tprintf("too many concurrent %s requests", pool.label))
+	}
+	prev_alloc := context.allocator
+	context.allocator = heap
+	t := thread.create(async_job_worker)
+	context.allocator = prev_alloc
+	if t == nil {
+		sync.unlock(&pool.mu)
+		if free_ctx != nil do free_ctx(ctx)
+		free(entry, heap)
+		return fail(fmt.tprintf("failed to start %s worker", pool.label))
+	}
+	t.data = rawptr(entry) // t.init_context stays nil so Odin frees the worker's temp arena on exit
+	if pool.active.allocator.procedure == nil {
+		pool.active = make([dynamic]^Async_Job_Entry, 0, pool.max_workers, heap)
+	}
+	append(&pool.active, entry)
+	sync.unlock(&pool.mu)
+
+	thread.start(t)
+	return {ok = true, pending = true}
+}
+
+@(private = "package")
+async_job_pool_tick :: proc(pool: ^Async_Job_Pool) {
+	async_job_pool_join_finished(pool)
+
+	heap := runtime.heap_allocator()
+	done_list: [dynamic]Async_Job_Done
+	sync.lock(&pool.mu)
+	if len(pool.completed) > 0 {
+		done_list = pool.completed
+		pool.completed = {}
+	}
+	sync.unlock(&pool.mu)
+
+	if len(done_list) == 0 do return
+	defer delete(done_list)
+
+	for d in done_list {
+		defer {
+			delete(d.data, heap)
+			delete(d.err, heap)
+		}
+		if pool.on_metric != nil do pool.on_metric(d.caller_kind, d.ok, true, d.started_at)
+		if d.ok {
+			emit_event(Finished_Event{
+				request_id = d.request_id,
+				result     = {ok = true, data = strings.clone(d.data, context.temp_allocator)},
+				private    = true,
+			})
+		} else {
+			emit_event(Finished_Event{
+				request_id = d.request_id,
+				result     = fail(strings.clone(d.err != "" ? d.err : "query failed", context.temp_allocator)),
+				private    = true,
+			})
+		}
+	}
+}
+
+@(private = "package")
+async_job_pool_cancel :: proc(pool: ^Async_Job_Pool, request_id: u64, why: string) -> bool {
+	if request_id == 0 do return false
+	heap := runtime.heap_allocator()
+	found := false
+	matched_active := false
+
+	sync.lock(&pool.mu)
+	for j in pool.active {
+		if j.request_id == request_id {
+			matched_active = true
+			if !sync.atomic_exchange(&j.cancelled, true) do found = true
+			break
+		}
+	}
+	if !matched_active {
+		for d, i in pool.completed {
+			if d.request_id == request_id {
+				delete(d.data, heap)
+				delete(d.err, heap)
+				ordered_remove(&pool.completed, i)
+				found = true
+				break
+			}
+		}
+	}
+	sync.unlock(&pool.mu)
+
+	if !found do return false
+	emit_event(Finished_Event{
+		request_id = request_id,
+		result     = {error = why, data = `{"code":"cancelled"}`},
+		private    = true,
+	})
+	return true
+}
+
+@(private = "package")
+async_job_pool_cancel_tab :: proc(pool: ^Async_Job_Pool, tab_id: u64, why: string) {
+	if tab_id == 0 do return
+	heap := runtime.heap_allocator()
+	cancelled_rids := make([dynamic]u64, 0, 4, context.temp_allocator)
+
+	sync.lock(&pool.mu)
+	for j in pool.active {
+		if j.caller_key.tab_id == tab_id && !sync.atomic_exchange(&j.cancelled, true) && j.request_id != 0 {
+			append(&cancelled_rids, j.request_id)
+		}
+	}
+	for i := 0; i < len(pool.completed); {
+		d := pool.completed[i]
+		if d.tab_id == tab_id {
+			if d.request_id != 0 do append(&cancelled_rids, d.request_id)
+			delete(d.data, heap)
+			delete(d.err, heap)
+			ordered_remove(&pool.completed, i)
+		} else {
+			i += 1
+		}
+	}
+	sync.unlock(&pool.mu)
+
+	for rid in cancelled_rids {
+		emit_event(Finished_Event{
+			request_id = rid,
+			result     = {error = why, data = `{"code":"cancelled"}`},
+			private    = true,
+		})
+	}
+}
+
+@(private = "package")
+async_job_pool_shutdown :: proc(pool: ^Async_Job_Pool) {
+	heap := runtime.heap_allocator()
+	active_rids := make([dynamic]u64, 0, 4, context.temp_allocator)
+	sync.lock(&pool.mu)
+	pool.shutdown = true
+	for j in pool.active {
+		if !sync.atomic_exchange(&j.cancelled, true) && j.request_id != 0 {
+			append(&active_rids, j.request_id)
+		}
+	}
+	for len(pool.active) > 0 {
+		sync.cond_wait(&pool.cond, &pool.mu)
+	}
+	completed := pool.completed
+	pool.completed = {}
+	delete(pool.active)
+	pool.active = {}
+	to_join := pool.finished_threads
+	pool.finished_threads = {}
+	pool.shutdown = false
+	sync.unlock(&pool.mu)
+
+	for th in to_join {
+		thread.join(th)
+		thread.destroy(th)
+	}
+	delete(to_join)
+
+	for rid in active_rids {
+		emit_event(Finished_Event{
+			request_id = rid,
+			result     = fail("memory index is shutting down"),
+			private    = true,
+		})
+	}
+	for d in completed {
+		if d.request_id != 0 {
+			emit_event(Finished_Event{
+				request_id = d.request_id,
+				result     = fail("memory index is shutting down"),
+				private    = true,
+			})
+		}
+		delete(d.data, heap)
+		delete(d.err, heap)
+	}
+	delete(completed)
+}
+
+@(private = "package")
+async_job_pool_wait :: proc(pool: ^Async_Job_Pool) {
+	sync.lock(&pool.mu)
+	for len(pool.active) > 0 {
+		sync.cond_wait(&pool.cond, &pool.mu)
+	}
+	sync.unlock(&pool.mu)
+	async_job_pool_join_finished(pool)
+}
+
 // ---- async worker state for memory_query ----
 
 @(private = "file")
 Memory_Query_Job :: struct {
-	request_id:             u64,
-	caller_key:             Memory_Read_Caller_Key,
-	caller_kind:            Caller_Kind,
-	started_at:             time.Tick,
-	cancelled:              bool,
-	sql:                    string, // heap
 	session_id:             string, // heap
+	sql:                    string, // heap
 	limit:                  int,
 	db_path:                string, // heap
 	scope:                  Memory_Scope, // heap strings
@@ -1454,26 +1808,21 @@ Memory_Query_Job :: struct {
 }
 
 @(private = "file")
-Memory_Query_Done :: struct {
-	request_id:  u64,
-	caller_kind: Caller_Kind,
-	started_at:  time.Tick,
-	ok:          bool,
-	data:        string, // heap
-	err:         string, // heap
+mq_record_metric :: proc(caller_kind: Caller_Kind, ok: bool, async: bool, started_at: time.Tick) {
+	lat_ms := i64(time.duration_milliseconds(time.tick_since(started_at)))
+	memory_metrics_append(fmt.tprintf(
+		`{{"ts":%q,"op":"query","caller":%q,"ok":%v,"async":%v,"latency_ms":%d}}`,
+		log_stamp(time.now()), caller_kind_label(caller_kind), ok, async, lat_ms,
+	))
 }
 
 @(private = "file")
-Memory_Query_State :: struct {
-	mu:        sync.Mutex,
-	cond:      sync.Cond,
-	shutdown:  bool,
-	active:    [dynamic]^Memory_Query_Job, // heap
-	completed: [dynamic]Memory_Query_Done, // heap
+memory_query_pool := Async_Job_Pool{
+	label        = "memory_query",
+	max_workers  = MEMORY_QUERY_MAX_GLOBAL_WORKERS,
+	on_metric    = mq_record_metric,
+	test_hold_mu = &memory_query_test_hold_mu,
 }
-
-@(private = "file")
-memory_query_state: Memory_Query_State
 
 @(private = "file")
 mq_job_free :: proc(job: ^Memory_Query_Job) {
@@ -1493,7 +1842,17 @@ mq_job_free :: proc(job: ^Memory_Query_Job) {
 }
 
 @(private = "file")
-mq_run_job :: proc(job: ^Memory_Query_Job, allocator := context.temp_allocator) -> (data: string, err: string) {
+mq_job_free_raw :: proc(ctx: rawptr) {
+	mq_job_free((^Memory_Query_Job)(ctx))
+}
+
+@(private = "file")
+mq_run_job_raw :: proc(ctx: rawptr, cancelled: ^bool, allocator: runtime.Allocator) -> (data: string, err: string) {
+	return mq_run_job((^Memory_Query_Job)(ctx), cancelled, allocator)
+}
+
+@(private = "file")
+mq_run_job :: proc(job: ^Memory_Query_Job, cancelled: ^bool, allocator := context.temp_allocator) -> (data: string, err: string) {
 	scratch: virtual.Arena
 	_ = virtual.arena_init_growing(&scratch)
 	defer virtual.arena_destroy(&scratch)
@@ -1516,187 +1875,47 @@ mq_run_job :: proc(job: ^Memory_Query_Job, allocator := context.temp_allocator) 
 	mem_db, scope_truncated, hit := mq_cache_checkout(cache_key)
 	if !hit {
 		merr: string
-		mem_db, scope_truncated, merr = mq_materialize_snapshot(job)
+		mem_db, scope_truncated, merr = mq_materialize_snapshot(job, cancelled)
 		if merr != "" || mem_db == nil {
 			return "", strings.clone(merr != "" ? merr : "failed to materialize query snapshot", allocator)
 		}
 	}
 
-	out, qerr, healthy := mq_execute_locked(mem_db, job.sql, job.limit, scope_truncated, &job.cancelled, allocator)
+	out, qerr, healthy := mq_execute_locked(mem_db, job.sql, job.limit, scope_truncated, cancelled, allocator)
 	mq_cache_return(cache_key, mem_db, scope_truncated, healthy)
 	return out, qerr
-}
-
-@(private = "file")
-memory_query_worker :: proc(raw_job: rawptr) {
-	job := (^Memory_Query_Job)(raw_job)
-	heap := runtime.heap_allocator()
-
-	data, err := mq_run_job(job, heap)
-	free_all(context.temp_allocator)
-	if hold_mu := memory_query_test_hold_mu; hold_mu != nil {
-		sync.lock(hold_mu)
-		sync.unlock(hold_mu)
-	}
-
-	sync.lock(&memory_query_state.mu)
-	for j, i in memory_query_state.active {
-		if j == job {
-			ordered_remove(&memory_query_state.active, i)
-			break
-		}
-	}
-	was_cancelled := sync.atomic_load(&job.cancelled)
-	if !memory_query_state.shutdown && !was_cancelled && job.request_id != 0 {
-		if memory_query_state.completed.allocator.procedure == nil {
-			memory_query_state.completed = make([dynamic]Memory_Query_Done, heap)
-		}
-		append(&memory_query_state.completed, Memory_Query_Done{
-			request_id  = job.request_id,
-			caller_kind = job.caller_kind,
-			started_at  = job.started_at,
-			ok          = err == "",
-			data        = data,
-			err         = err,
-		})
-	} else {
-		delete(data, heap)
-		delete(err, heap)
-	}
-	sync.cond_broadcast(&memory_query_state.cond)
-	sync.unlock(&memory_query_state.mu)
-
-	mq_job_free(job)
-	if platform.wake != nil do platform.wake()
 }
 
 // Drains completed async memory_query jobs on the core thread (called from memory_sync_tick).
 @(private = "package")
 memory_query_tick :: proc() {
 	mq_cache_sweep_idle()
-
-	heap := runtime.heap_allocator()
-	done_list: [dynamic]Memory_Query_Done
-
-	sync.lock(&memory_query_state.mu)
-	if len(memory_query_state.completed) > 0 {
-		done_list = memory_query_state.completed
-		memory_query_state.completed = {}
-	}
-	sync.unlock(&memory_query_state.mu)
-
-	if len(done_list) == 0 do return
-	defer delete(done_list)
-
-	for d in done_list {
-		defer {
-			delete(d.data, heap)
-			delete(d.err, heap)
-		}
-		lat_ms := i64(time.duration_milliseconds(time.tick_since(d.started_at)))
-		memory_metrics_append(fmt.tprintf(
-			`{{"ts":%q,"op":"query","caller":%q,"ok":%v,"async":true,"latency_ms":%d}}`,
-			log_stamp(time.now()), caller_kind_label(d.caller_kind), d.ok, lat_ms,
-		))
-		if d.ok {
-			emit_event(Finished_Event{
-				request_id = d.request_id,
-				result     = {ok = true, data = strings.clone(d.data, context.temp_allocator)},
-				private    = true,
-			})
-		} else {
-			emit_event(Finished_Event{
-				request_id = d.request_id,
-				result     = fail(strings.clone(d.err != "" ? d.err : "query failed", context.temp_allocator)),
-				private    = true,
-			})
-		}
-	}
+	async_job_pool_tick(&memory_query_pool)
 }
 
 // Cancels an in-flight memory_query request when the requester cancels or disconnects.
 @(private = "package")
 memory_query_cancel :: proc(request_id: u64, why: string) -> bool {
-	if request_id == 0 do return false
-	heap := runtime.heap_allocator()
-	found := false
-	matched_active := false
+	return async_job_pool_cancel(&memory_query_pool, request_id, why)
+}
 
-	sync.lock(&memory_query_state.mu)
-	for j in memory_query_state.active {
-		if j.request_id == request_id {
-			matched_active = true
-			was_cancelled := sync.atomic_exchange(&j.cancelled, true)
-			if !was_cancelled {
-				found = true
-			}
-			break
-		}
-	}
-	if !matched_active {
-		for d, i in memory_query_state.completed {
-			if d.request_id == request_id {
-				delete(d.data, heap)
-				delete(d.err, heap)
-				ordered_remove(&memory_query_state.completed, i)
-				found = true
-				break
-			}
-		}
-	}
-	sync.unlock(&memory_query_state.mu)
-
-	if !found do return false
-	emit_event(Finished_Event{
-		request_id = request_id,
-		result     = {error = why, data = `{"code":"cancelled"}`},
-		private    = true,
-	})
-	return true
+// Cancels any in-flight memory_query requests owned by a closed/exited tab.
+@(private = "package")
+memory_query_cancel_tab :: proc(tab_id: u64, why: string) {
+	async_job_pool_cancel_tab(&memory_query_pool, tab_id, why)
 }
 
 // Cancels and waits for all active memory_query workers, drains queues, and closes cached :memory: DBs.
 @(private = "package")
 memory_query_shutdown :: proc() {
-	heap := runtime.heap_allocator()
-	sync.lock(&memory_query_state.mu)
-	memory_query_state.shutdown = true
-	for j in memory_query_state.active {
-		sync.atomic_store(&j.cancelled, true)
-	}
-	for len(memory_query_state.active) > 0 {
-		sync.cond_wait(&memory_query_state.cond, &memory_query_state.mu)
-	}
-	completed := memory_query_state.completed
-	memory_query_state.completed = {}
-	delete(memory_query_state.active)
-	memory_query_state.active = {}
-	memory_query_state.shutdown = false
-	sync.unlock(&memory_query_state.mu)
-
-	for d in completed {
-		if d.request_id != 0 {
-			emit_event(Finished_Event{
-				request_id = d.request_id,
-				result     = fail("memory index is shutting down"),
-				private    = true,
-			})
-		}
-		delete(d.data, heap)
-		delete(d.err, heap)
-	}
-	delete(completed)
+	async_job_pool_shutdown(&memory_query_pool)
 	memory_query_cache_clear()
 }
 
-// Waits until all active memory_query workers finish (used in unit tests).
+// Waits until all active memory_query workers finish and joins their threads (used in unit tests).
 @(private = "package")
 memory_query_wait :: proc() {
-	sync.lock(&memory_query_state.mu)
-	for len(memory_query_state.active) > 0 {
-		sync.cond_wait(&memory_query_state.cond, &memory_query_state.mu)
-	}
-	sync.unlock(&memory_query_state.mu)
+	async_job_pool_wait(&memory_query_pool)
 }
 
 // ---- shared caller tool-chunk policy (used by memory_query and memory_describe) ----
@@ -1765,22 +1984,18 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	proj_labels, proj_sig := mq_snapshot_project_labels(heap)
 
 	job := new(Memory_Query_Job, heap)
-	job.request_id = request_id
-	job.caller_key = memory_read_caller_key(caller)
-	job.caller_kind = caller.kind
-	job.started_at = t0
 	job.sql = strings.clone(sql, heap)
 	job.session_id = strings.clone(sid, heap)
 	job.limit = limit
 	job.db_path = strings.clone(db_path, heap)
 	job.scope = Memory_Scope{
-		is_project_tab = sc.is_project_tab,
-		project_path   = strings.clone(sc.project_path, heap),
-		claude_account = strings.clone(sc.claude_account, heap),
-		codex_account  = strings.clone(sc.codex_account, heap),
+		is_project_tab  = sc.is_project_tab,
+		project_path    = strings.clone(sc.project_path, heap),
+		claude_account  = strings.clone(sc.claude_account, heap),
+		codex_account   = strings.clone(sc.codex_account, heap),
 		copilot_account = strings.clone(sc.copilot_account, heap),
-		allow_pi       = sc.allow_pi,
-		all_accounts   = sc.all_accounts,
+		allow_pi        = sc.allow_pi,
+		all_accounts    = sc.all_accounts,
 	}
 	job.scope_key = strings.clone(scope_key, heap)
 	job.may_include_tools_ever = may_tools_ever
@@ -1790,63 +2005,7 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	job.projects_sig = proj_sig
 	job.project_labels = proj_labels
 
-	// Direct unit-test / synchronous call (request_id == 0): run using the exact same job runner.
-	if request_id == 0 {
-		defer mq_job_free(job)
-		data, err := mq_run_job(job, context.temp_allocator)
-		lat_ms := i64(time.duration_milliseconds(time.tick_since(t0)))
-		memory_metrics_append(fmt.tprintf(
-			`{{"ts":%q,"op":"query","caller":%q,"ok":%v,"async":false,"latency_ms":%d}}`,
-			log_stamp(time.now()), caller_kind_label(caller.kind), err == "", lat_ms,
-		))
-		if err != "" do return fail(err), false
-		return {ok = true, data = data}, false
-	}
-
-	// Async path (request_id != 0): enforce per-caller cap of 1 in-flight query + global cap of 2.
-	sync.lock(&memory_query_state.mu)
-	if memory_query_state.shutdown {
-		sync.unlock(&memory_query_state.mu)
-		mq_job_free(job)
-		return fail("memory index is shutting down"), false
-	}
-	// Count ALL active jobs for the same caller (including cancelled ones still draining) so one
-	// caller can never start-cancel-restart to occupy both global worker slots.
-	for active_job in memory_query_state.active {
-		if active_job.caller_key == job.caller_key {
-			sync.unlock(&memory_query_state.mu)
-			mq_job_free(job)
-			return fail("a memory_query request is already in flight for this caller"), false
-		}
-	}
-	if len(memory_query_state.active) >= MEMORY_QUERY_MAX_GLOBAL_WORKERS {
-		sync.unlock(&memory_query_state.mu)
-		mq_job_free(job)
-		return fail("too many concurrent memory_query requests"), false
-	}
-	if memory_query_state.active.allocator.procedure == nil {
-		memory_query_state.active = make([dynamic]^Memory_Query_Job, 0, MEMORY_QUERY_MAX_GLOBAL_WORKERS, heap)
-	}
-	append(&memory_query_state.active, job)
-	sync.unlock(&memory_query_state.mu)
-
-	context.allocator = heap
-	// Pass nil init_context so Odin frees the worker thread's temp arena on exit.
-	if t := thread.create_and_start_with_data(rawptr(job), memory_query_worker, nil, self_cleanup = true); t == nil {
-		sync.lock(&memory_query_state.mu)
-		for j, i in memory_query_state.active {
-			if j == job {
-				ordered_remove(&memory_query_state.active, i)
-				break
-			}
-		}
-		sync.cond_broadcast(&memory_query_state.cond)
-		sync.unlock(&memory_query_state.mu)
-		mq_job_free(job)
-		return fail("failed to start memory_query worker"), false
-	}
-
-	return {ok = true, pending = true}, false
+	return async_job_pool_submit(&memory_query_pool, request_id, caller, t0, rawptr(job), mq_run_job_raw, mq_job_free_raw), false
 }
 
 // ---- memory_describe command handler ----

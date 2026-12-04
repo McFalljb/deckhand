@@ -2452,6 +2452,11 @@ Memory_Sync_Job :: struct {
 	retention_days:         int,
 	full:                   bool,
 	budgeted:               bool,
+	problem_state_path:     string,
+	problem_scope:          Memory_Scope,
+	problem_tz_off_s:       i64,
+	problem_retention_days: int,
+	skip_problems_refresh:  bool,
 }
 
 @(private = "package")
@@ -2573,6 +2578,23 @@ memory_sync_job_make :: proc(full: bool, budgeted := false) -> ^Memory_Sync_Job 
 
 	job.full = full
 	job.budgeted = budgeted
+	job.problem_state_path = atlas_problem_state_path(heap)
+	if psc, pserr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{}); pserr == "" {
+		job.problem_scope = Memory_Scope{
+			is_project_tab  = psc.is_project_tab,
+			project_path    = strings.clone(psc.project_path, heap),
+			claude_account  = strings.clone(psc.claude_account, heap),
+			codex_account   = strings.clone(psc.codex_account, heap),
+			copilot_account = strings.clone(psc.copilot_account, heap),
+			allow_pi        = psc.allow_pi,
+			all_accounts    = psc.all_accounts,
+		}
+	} else {
+		job.skip_problems_refresh = true
+	}
+	job.problem_tz_off_s = atlas_prob_local_tz_offset_s(time.time_to_unix(time.now()))
+	job.problem_retention_days = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
+	if autotest_active do job.skip_problems_refresh = true
 	return job
 }
 
@@ -2627,6 +2649,11 @@ memory_sync_job_free :: proc(job: ^Memory_Sync_Job) {
 	delete(job.copilot_sensitive_files)
 	for s in job.copilot_sensitive_folders do delete(s, heap)
 	delete(job.copilot_sensitive_folders)
+	delete(job.problem_state_path, heap)
+	delete(job.problem_scope.project_path, heap)
+	delete(job.problem_scope.claude_account, heap)
+	delete(job.problem_scope.codex_account, heap)
+	delete(job.problem_scope.copilot_account, heap)
 	free(job, heap)
 }
 
@@ -2660,12 +2687,12 @@ Memory_Sync_State :: struct {
 	has_retention_override: bool,
 	retention_override:     int,
 	shutdown:               bool,
+	shutdown_atomic:        bool,
 	last_done:              time.Tick,
 	last_done_ok:           bool,
 	auto_started_at:        time.Tick,
 	last_auto_kick:         time.Tick,
-	policy_suggest_pending:   bool,
-	problems_refresh_pending: bool,
+	policy_suggest_pending: bool,
 	last_db_path:           string, // heap
 	last_stats:             Memory_Sync_Stats,
 	last_err:               string, // heap
@@ -2712,6 +2739,7 @@ memory_sync_shutdown :: proc() {
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync.shutdown = true
+	sync.atomic_store(&memory_sync.shutdown_atomic, true)
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
 	memory_sync.reset_incomplete = false
@@ -2754,6 +2782,7 @@ memory_sync_shutdown :: proc() {
 	delete(waiters)
 	memory_read_session_shutdown()
 	memory_query_shutdown()
+	atlas_problems_shutdown()
 	memory_query_db_close()
 	memory_project_label_cache_reset()
 	scope_canonical_project_cache_reset()
@@ -2768,6 +2797,7 @@ memory_sync_reset :: proc() {
 	memory_sync_auto_enabled = false
 	memory_auto_sync_interval = MEMORY_AUTO_SYNC_INTERVAL
 	memory_sync.shutdown = false
+	sync.atomic_store(&memory_sync.shutdown_atomic, false)
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
 	memory_sync.reset_incomplete = false
@@ -2778,7 +2808,6 @@ memory_sync_reset :: proc() {
 	memory_sync.auto_started_at = {}
 	memory_sync.last_auto_kick = {}
 	memory_sync.policy_suggest_pending = false
-	memory_sync.problems_refresh_pending = false
 	memory_sync.next_gen = 0
 	memory_sync.active_gen = 0
 	memory_sync.pending_gen = 0
@@ -3358,6 +3387,12 @@ memory_sync_worker :: proc() {
 			))
 		}
 
+		// Refresh <data_dir>/metrics/problem-state.json on this worker thread after the write
+		// handle closed inside memory_sync_run_job (single writer, throttled to 1/15m, default scope).
+		if err == "" && !memory_sync_stopping() && !job.skip_problems_refresh {
+			_, _ = atlas_problems_refresh_state_from_worker(job, job_gen, &memory_sync.shutdown_atomic)
+		}
+
 		db_path_copy := strings.clone(job.db_path, heap)
 		err_copy := err != "" ? strings.clone(err, heap) : ""
 		free_all(context.temp_allocator)
@@ -3373,11 +3408,8 @@ memory_sync_worker :: proc() {
 		if err_copy == "" {
 			memory_sync.last_done = time.tick_now()
 			memory_sync.last_done_ok = true
-			if !memory_sync.shutdown {
-				memory_sync.problems_refresh_pending = true
-				if stats.indexed > 0 {
-					memory_sync.policy_suggest_pending = true
-				}
+			if !memory_sync.shutdown && stats.indexed > 0 {
+				memory_sync.policy_suggest_pending = true
 			}
 		}
 
@@ -3689,8 +3721,6 @@ memory_sync_tick :: proc() {
 	heap := runtime.heap_allocator()
 	done_list: [dynamic]Memory_Rebuild_Done
 	run_policy_suggest := false
-	run_problems_refresh := false
-	problems_gen: u64 = 0
 	kick_periodic := false
 
 	sync.lock(&memory_sync.mu)
@@ -3701,11 +3731,6 @@ memory_sync_tick :: proc() {
 	if memory_sync.policy_suggest_pending {
 		memory_sync.policy_suggest_pending = false
 		run_policy_suggest = true
-	}
-	if memory_sync.problems_refresh_pending {
-		memory_sync.problems_refresh_pending = false
-		run_problems_refresh = true
-		problems_gen = memory_sync.completed_gen
 	}
 	if memory_sync_auto_enabled && !autotest_active && !memory_sync.shutdown && !memory_sync.running {
 		last_ref := memory_sync.auto_started_at
@@ -3758,12 +3783,10 @@ memory_sync_tick :: proc() {
 		_, _ = policy_suggest_from_clusters()
 		synth_maybe_run_auto_sweep()
 	}
-	if run_problems_refresh && !autotest_active {
-		_, _ = atlas_problems_refresh_state_if_due(problems_gen)
-	}
 
 	memory_read_session_tick()
 	memory_query_tick()
+	atlas_problems_tick()
 
 	if kick_periodic {
 		if db_path := memory_db_path(context.temp_allocator); db_path != "" {

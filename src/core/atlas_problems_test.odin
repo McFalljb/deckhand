@@ -5,6 +5,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -564,8 +565,11 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 
 	db_path := memory_db_path(context.temp_allocator)
 	// Complete one empty sync first so subsequent read commands stay within cooldown and do not prune synthetic rows.
+	// Remove the empty state written by that scaffolding sync so we test the pre-refresh (absent state) path below.
 	_ = memory_sync_kick_if_needed(db_path)
 	memory_sync_wait()
+	_ = os.remove(atlas_problem_state_path(context.temp_allocator))
+	atlas_problems_reset_for_test()
 
 	db, oerr := memory_open_db(db_path, from_worker = true)
 	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
@@ -801,6 +805,8 @@ atlas_problems_explain_query_plan_uses_indexes :: proc(t: ^testing.T) {
 
 @(test)
 atlas_problems_perf_700k_rows :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
 	// Only run the full 700k build when requested (or in explicit perf runs) to keep normal
 	// debug `odin test` fast; when DECKHAND_PROBLEMS_PERF_700K=1 is unset, run a 10k smoke pass
 	// so the benchmark code stays compiled & exercised on every CI run.
@@ -808,14 +814,57 @@ atlas_problems_perf_700k_rows :: proc(t: ^testing.T) {
 	total_rows := full_700k ? 700_000 : 10_000
 
 	dir := ap_test_dir("perf700k")
-	defer { os.remove_all(dir); delete(dir, runtime.heap_allocator()) }
+	defer { os.remove_all(dir); delete(dir, heap) }
 
-	db_path := fmt.tprintf("%s/memory-index.db", dir)
-	db, oerr := memory_open_db(db_path)
+	empty_env := fmt.tprintf("%s/empty", dir)
+	os.make_directory_all(empty_env)
+	old_data_env := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), heap)
+	old_claude_env := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator), heap)
+	old_pi_env := strings.clone(os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator), heap)
+	old_codex_env := strings.clone(os.get_env("CODEX_HOME", context.temp_allocator), heap)
+	old_copilot_env := strings.clone(os.get_env("COPILOT_HOME", context.temp_allocator), heap)
+	old_home_root := home_root
+	old_cooldown := memory_sync_cooldown
+	old_test_ev := window.test_event
+	defer {
+		window.test_event = old_test_ev
+		memory_sync_reset()
+		memory_sync_cooldown = old_cooldown
+		home_root = old_home_root
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		if old_copilot_env != "" do os.set_env("COPILOT_HOME", old_copilot_env)
+		else do os.unset_env("COPILOT_HOME")
+		delete(old_data_env, heap)
+		delete(old_claude_env, heap)
+		delete(old_pi_env, heap)
+		delete(old_codex_env, heap)
+		delete(old_copilot_env, heap)
+	}
+	memory_sync_reset()
+	memory_sync_cooldown = 1 * time.Hour
+	os.set_env("DECKHAND_DATA_DIR", dir)
+	os.set_env("CLAUDE_CONFIG_DIR", empty_env)
+	os.set_env("PI_CODING_AGENT_DIR", empty_env)
+	os.set_env("CODEX_HOME", empty_env)
+	os.set_env("COPILOT_HOME", empty_env)
+	home_root = dir
+
+	db_path := memory_db_path(context.temp_allocator)
+	_ = memory_sync_kick_if_needed(db_path)
+	memory_sync_wait()
+
+	db, oerr := memory_open_db(db_path, from_worker = true)
 	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
 	defer sq.close(db)
 
-	now_s: i64 = 1_760_000_000
+	now_s := time.time_to_unix(time.now())
 	now_ms := now_s * 1000
 	span_ms: i64 = 60 * 86_400_000
 
@@ -921,10 +970,29 @@ atlas_problems_perf_700k_rows :: proc(t: ^testing.T) {
 	ms_all := time.duration_milliseconds(time.tick_since(t_all))
 	testing.expectf(t, e_all == "" && len(p_all) > 0, "combined perf: %s (n=%d)", e_all, len(p_all))
 
+	// Measure async command dispatch: core-thread apply must return immediately while worker runs the query.
+	@(static) perf_got_fin: bool
+	perf_got_fin = false
+	window.test_event = proc(ev: Event) {
+		if f, ok := ev.(Finished_Event); ok && f.request_id == 99001 && f.private && f.result.ok && strings.contains(f.result.data, `"detector":"recurring_failure"`) {
+			perf_got_fin = true
+		}
+	}
+
+	t_async := time.tick_now()
+	r_async := run_command(Atlas_Problems{all_accounts = true}, Caller{kind = .UI}, request_id = 99001)
+	core_apply_ms := time.duration_milliseconds(time.tick_since(t_async))
+	testing.expectf(t, r_async.ok && r_async.pending, "async perf apply must return pending (ok=%v pending=%v err=%q)", r_async.ok, r_async.pending, r_async.error)
+	atlas_problems_wait()
+	worker_ms := time.duration_milliseconds(time.tick_since(t_async))
+	memory_sync_tick()
+	testing.expect(t, perf_got_fin, "async perf query must deliver private Finished_Event with detected problems")
+	testing.expectf(t, core_apply_ms < 25.0, "core-thread apply must not block (took %.2fms)", core_apply_ms)
+
 	if full_700k {
 		fmt.printf(
-			"PERF 700K (%d rows, insert=%.1fms): recurring_failure=%.2fms (%d), polling_loop=%.2fms (%d), slow_step=%.2fms (%d), combined_all=%.2fms (%d)\n",
-			total_rows, ins_ms, ms_err, len(p_err), ms_poll, len(p_poll), ms_slow, len(p_slow), ms_all, len(p_all),
+			"PERF 700K (%d rows, insert=%.1fms): recurring_failure=%.2fms (%d), polling_loop=%.2fms (%d), slow_step=%.2fms (%d), combined_all=%.2fms (%d), async_core_apply=%.2fms, async_worker_total=%.2fms\n",
+			total_rows, ins_ms, ms_err, len(p_err), ms_poll, len(p_poll), ms_slow, len(p_slow), ms_all, len(p_all), core_apply_ms, worker_ms,
 		)
 	}
 }
@@ -1199,6 +1267,8 @@ atlas_problems_review_a_scope_isolation_state_lifecycle_and_failures :: proc(t: 
 	db_path := memory_db_path(context.temp_allocator)
 	_ = memory_sync_kick_if_needed(db_path)
 	memory_sync_wait()
+	_ = os.remove(atlas_problem_state_path(context.temp_allocator))
+	atlas_problems_reset_for_test()
 
 	db, oerr := memory_open_db(db_path, from_worker = true)
 	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
@@ -1513,6 +1583,8 @@ atlas_problems_review2_failed_refresh_throttle_and_op_names_err :: proc(t: ^test
 	db_path := memory_db_path(context.temp_allocator)
 	_ = memory_sync_kick_if_needed(db_path)
 	memory_sync_wait()
+	_ = os.remove(atlas_problem_state_path(context.temp_allocator))
+	atlas_problems_reset_for_test()
 
 	db, oerr := memory_open_db(db_path, from_worker = true)
 	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
@@ -1650,6 +1722,8 @@ atlas_problems_review2_include_resolved_and_account_hash :: proc(t: ^testing.T) 
 	db_path := memory_db_path(context.temp_allocator)
 	_ = memory_sync_kick_if_needed(db_path)
 	memory_sync_wait()
+	_ = os.remove(atlas_problem_state_path(context.temp_allocator))
+	atlas_problems_reset_for_test()
 
 	db, oerr := memory_open_db(db_path, from_worker = true)
 	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
@@ -1836,5 +1910,308 @@ atlas_problems_review2_same_proj_twins_trends_and_generic_p2 :: proc(t: ^testing
 	p_sh, _, e_sh := atlas_problems_detect(db, Memory_Scope{project_path = "/tmp/proj-shells", allow_pi = true}, 14, "slow_step", now_s, context.temp_allocator)
 	testing.expectf(t, e_sh == "" && len(p_sh) == len(TOOL_CALLS_SHELL_TOOLS), "every TOOL_CALLS_SHELL_TOOLS entry must fire slow_step (err=%q got=%d want=%d)", e_sh, len(p_sh), len(TOOL_CALLS_SHELL_TOOLS))
 }
+
+// ---- 9. PR 2a: Async command dispatch, concurrency caps, cancellation, shutdown & worker-thread refresh ----
+
+@(test)
+atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+
+	dir := ap_test_dir("pr2a-async")
+	defer { os.remove_all(dir); delete(dir, heap) }
+
+	ddir := fmt.tprintf("%s/data", dir)
+	notes_dir := fmt.tprintf("%s/notes", dir)
+	pi_dir := fmt.tprintf("%s/pi-agent", dir)
+	codex_dir := fmt.tprintf("%s/codex", dir)
+	copilot_dir := fmt.tprintf("%s/copilot", dir)
+	proj_a := fmt.tprintf("%s/repo-alpha", dir)
+	proj_b := fmt.tprintf("%s/repo-beta", dir)
+	acct_a := fmt.tprintf("%s/claude-acct-a", dir)
+	for d in ([]string{ddir, notes_dir, pi_dir, codex_dir, copilot_dir, proj_a, proj_b, acct_a}) {
+		os.make_directory_all(d)
+	}
+
+	old_state := state
+	old_home_root := home_root
+	old_cooldown := memory_sync_cooldown
+	old_test_ev := window.test_event
+	old_data_env := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), heap)
+	old_claude_env := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator), heap)
+	old_pi_env := strings.clone(os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator), heap)
+	old_codex_env := strings.clone(os.get_env("CODEX_HOME", context.temp_allocator), heap)
+	old_copilot_env := strings.clone(os.get_env("COPILOT_HOME", context.temp_allocator), heap)
+	defer {
+		window.test_event = old_test_ev
+		memory_sync_reset()
+		memory_sync_cooldown = old_cooldown
+		home_root = old_home_root
+		state = old_state
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		if old_copilot_env != "" do os.set_env("COPILOT_HOME", old_copilot_env)
+		else do os.unset_env("COPILOT_HOME")
+		delete(old_data_env, heap)
+		delete(old_claude_env, heap)
+		delete(old_pi_env, heap)
+		delete(old_codex_env, heap)
+		delete(old_copilot_env, heap)
+	}
+
+	memory_sync_reset()
+	memory_sync_cooldown = 1 * time.Hour
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_dir)
+	os.set_env("CODEX_HOME", codex_dir)
+	os.set_env("COPILOT_HOME", copilot_dir)
+
+	home_root = ddir
+	state = State{}
+	state.settings.home_dir = notes_dir
+	append(&state.projects, Project{id = 10, name = "Alpha", cwd = proj_a})
+	append(&state.projects, Project{id = 20, name = "Beta", cwd = proj_b})
+	home_sess := Open_Session{id = 1, home = true, cwd = dir}
+	append(&home_sess.tabs, Tab{id = 101})
+	alpha_sess := Open_Session{id = 2, project_id = 10, cwd = proj_a}
+	append(&alpha_sess.tabs, Tab{id = 201})
+	append(&alpha_sess.tabs, Tab{id = 202, kind = Claude_Tab{}})
+	append(&alpha_sess.tabs, Tab{id = 203, kind = Shell_Tab{}, status = .Exited})
+	append(&state.open_sessions, home_sess)
+	append(&state.open_sessions, alpha_sess)
+	defer {
+		for &osess in state.open_sessions do delete(osess.tabs)
+		delete(state.open_sessions)
+		delete(state.projects)
+	}
+
+	// 1. Worker-thread refresh: sync pass writes problem-state.json on memory_sync_worker; core tick does NOT run detection!
+	db_path := memory_db_path(context.temp_allocator)
+	st_path := atlas_problem_state_path(context.temp_allocator)
+	atlas_problems_reset_for_test()
+	_ = memory_sync_kick_if_needed(db_path)
+	memory_sync_wait()
+
+	testing.expect(t, os.exists(st_path), "PR 2a: memory_sync_worker must write problem-state.json after sync pass")
+	runs_after_worker := sync.atomic_load(&atlas_problems_test_detect_runs)
+	testing.expect_value(t, runs_after_worker, 1)
+	memory_sync_tick()
+	testing.expect_value(t, sync.atomic_load(&atlas_problems_test_detect_runs), runs_after_worker)
+
+	// Populate v10 rows for async command tests.
+	db, oerr := memory_open_db(db_path, from_worker = true)
+	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
+	now_s := time.time_to_unix(time.now())
+	d1 := (now_s - 1 * 86400) * 1000
+	d2 := (now_s - 3 * 86400) * 1000
+	pa1 := ap_insert_source(db, {path = fmt.tprintf("%s/a1.jsonl", dir), harness = "pi", project_path = proj_a, mtime_s = now_s})
+	pa2 := ap_insert_source(db, {path = fmt.tprintf("%s/a2.jsonl", dir), harness = "pi", project_path = proj_a, mtime_s = now_s})
+	pb1 := ap_insert_source(db, {path = fmt.tprintf("%s/b1.jsonl", dir), harness = "pi", project_path = proj_b, mtime_s = now_s})
+	pb2 := ap_insert_source(db, {path = fmt.tprintf("%s/b2.jsonl", dir), harness = "pi", project_path = proj_b, mtime_s = now_s})
+	ca1 := ap_insert_source(db, {path = fmt.tprintf("%s/ca1.jsonl", dir), harness = "claude", account_id = acct_a, project_path = proj_a, mtime_s = now_s})
+	ca2 := ap_insert_source(db, {path = fmt.tprintf("%s/ca2.jsonl", dir), harness = "claude", account_id = acct_a, project_path = proj_a, mtime_s = now_s})
+	for s_pair in ([][2]i64{{pa1, pa2}, {pb1, pb2}, {ca1, ca2}}) {
+		sig := s_pair[0] == pa1 ? "err:alpha_async" : s_pair[0] == pb1 ? "err:beta_async" : "err:claude_async"
+		ap_insert_call(db, {source_id = s_pair[0], ts_ms = d1, op_class = "bash:git", is_error = true, err_sig = sig})
+		ap_insert_call(db, {source_id = s_pair[0], ts_ms = d1 + 1000, op_class = "bash:git", is_error = true, err_sig = sig})
+		ap_insert_call(db, {source_id = s_pair[1], ts_ms = d2, op_class = "bash:git", is_error = true, err_sig = sig})
+	}
+	sq.close(db)
+
+	// Refresh state once so default-scope callers exercise the real state-file read path too.
+	upd_st, err_st := atlas_problems_refresh_state_if_due(2, now_s, force = true)
+	testing.expectf(t, upd_st && err_st == "", "seed problem-state.json: %s", err_st)
+
+	// Event collector for async Finished_Event verification (always private, never Command_Event).
+	Ap_Fin_Rec :: struct {
+		request_id: u64,
+		private:    bool,
+		ok:         bool,
+		data:       string,
+		err:        string,
+	}
+	@(static) ap_fins: [dynamic]Ap_Fin_Rec
+	@(static) ap_got_cmd_ev: bool
+	ap_fins = make([dynamic]Ap_Fin_Rec, heap)
+	ap_got_cmd_ev = false
+	defer {
+		for f in ap_fins {
+			delete(f.data, heap)
+			delete(f.err, heap)
+		}
+		delete(ap_fins)
+	}
+	window.test_event = proc(ev: Event) {
+		h := runtime.heap_allocator()
+		#partial switch e in ev {
+		case Finished_Event:
+			append(&ap_fins, Ap_Fin_Rec{
+				request_id = e.request_id,
+				private    = e.private,
+				ok         = e.result.ok,
+				data       = strings.clone(e.result.data, h),
+				err        = strings.clone(e.result.error, h),
+			})
+		case Command_Event:
+			ap_got_cmd_ev = true
+		}
+	}
+
+	ap_strip_generated_ts :: proc(s: string) -> string {
+		prefix := `{"generated_ts":`
+		if !strings.has_prefix(s, prefix) do return s
+		if comma := strings.index_byte(s, ','); comma >= 0 do return s[comma:]
+		return s
+	}
+	ap_find_fin :: proc(recs: []Ap_Fin_Rec, rid: u64) -> (Ap_Fin_Rec, int) {
+		found: Ap_Fin_Rec
+		n := 0
+		for r in recs {
+			if r.request_id == rid {
+				found = r
+				n += 1
+			}
+		}
+		return found, n
+	}
+
+	// 2. Async dispatch through real run_command for EVERY allowed caller class -> private Finished_Event with byte-identical payload!
+	allowed_callers := []Caller{
+		{kind = .Internal},
+		{kind = .UI},
+		{kind = .UI, hub = true},
+		{kind = .UI, web = true},
+		{kind = .Control},
+		{kind = .Script},
+		{kind = .Panel, tab_id = 101},
+		{kind = .Panel, tab_id = 201},
+		{kind = .Panel, tab_id = 202, claude = true},
+	}
+	for caller, idx in allowed_callers {
+		rid := u64(8101 + idx)
+		r_sync := run_command(Atlas_Problems{}, caller)
+		if !testing.expectf(t, r_sync.ok && !r_sync.pending, "sync call %d failed: %s", idx, r_sync.error) do continue
+		sync_data := strings.clone(r_sync.data, context.temp_allocator)
+
+		r_async := run_command(Atlas_Problems{}, caller, request_id = rid)
+		testing.expectf(t, r_async.ok && r_async.pending, "PR 2a: caller %d async must return pending=true (ok=%v pending=%v err=%q)", idx, r_async.ok, r_async.pending, r_async.error)
+		atlas_problems_wait()
+		memory_sync_tick()
+
+		rec, n := ap_find_fin(ap_fins[:], rid)
+		testing.expectf(t, n == 1 && rec.private && rec.ok, "caller %d expected 1 private ok Finished_Event (n=%d priv=%v ok=%v err=%q)", idx, n, rec.private, rec.ok, rec.err)
+		testing.expectf(t, rec.data == sync_data || ap_strip_generated_ts(rec.data) == ap_strip_generated_ts(sync_data), "caller %d async payload must match sync payload:\n  sync:  %s\n  async: %s", idx, sync_data, rec.data)
+	}
+	testing.expect(t, !ap_got_cmd_ev, "async atlas_problems must NEVER emit Command_Event")
+
+	// 3. Authority is decided BEFORE hand-off: refused callers fail immediately (pending=false) and NEVER start a worker!
+	runs_before_deny := sync.atomic_load(&atlas_problems_test_detect_runs)
+	denied_cases := []struct { cmd: Atlas_Problems, caller: Caller }{
+		{Atlas_Problems{}, Caller{kind = .Mod, mod_id = "m", mod_caps = MOD_CAPS_ALL}},
+		{Atlas_Problems{}, Caller{kind = .None}},
+		{Atlas_Problems{}, Caller{kind = .App}},
+		{Atlas_Problems{}, Caller{kind = .Tab_Host}},
+		{Atlas_Problems{all_accounts = true}, Caller{kind = .UI, hub = true}},
+		{Atlas_Problems{all_accounts = true}, Caller{kind = .UI, web = true}},
+		{Atlas_Problems{project_id = 20}, Caller{kind = .Panel, tab_id = 201}},
+		{Atlas_Problems{}, Caller{kind = .Panel, tab_id = 99999}},
+	}
+	for dc, i in denied_cases {
+		rd := run_command(dc.cmd, dc.caller, request_id = u64(8201 + i))
+		testing.expectf(t, !rd.ok && !rd.pending, "denied case %d must fail before hand-off (ok=%v pending=%v)", i, rd.ok, rd.pending)
+	}
+	atlas_problems_wait()
+	testing.expect_value(t, sync.atomic_load(&atlas_problems_test_detect_runs), runs_before_deny)
+
+	// 4. Per-caller cap (1, including draining cancelled jobs), global cap (2), and idempotent Request_Cancel!
+	hold_mu: sync.Mutex
+	sync.lock(&hold_mu)
+	sync.atomic_store(&atlas_problems_test_hold_mu, &hold_mu)
+
+	r_c1 := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8301)
+	testing.expect(t, r_c1.ok && r_c1.pending, "first UI job starts pending")
+	r_c1_dup := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8302)
+	testing.expectf(t, !r_c1_dup.ok && !r_c1_dup.pending && strings.contains(r_c1_dup.error, "already in flight"), "per-caller cap of 1: %q", r_c1_dup.error)
+
+	r_c2 := run_command(Atlas_Problems{}, Caller{kind = .Control}, request_id = 8303)
+	testing.expect(t, r_c2.ok && r_c2.pending, "second distinct caller fills global slot 2")
+	r_c3 := run_command(Atlas_Problems{}, Caller{kind = .Script}, request_id = 8304)
+	testing.expectf(t, !r_c3.ok && !r_c3.pending && strings.contains(r_c3.error, "too many concurrent"), "global cap of 2: %q", r_c3.error)
+
+	rc_ok := run_command(Request_Cancel{request_id = 8301}, Caller{kind = .Internal})
+	testing.expect(t, rc_ok.ok, "Request_Cancel must cancel active atlas_problems request")
+	rc_dup := run_command(Request_Cancel{request_id = 8301}, Caller{kind = .Internal})
+	testing.expect(t, !rc_dup.ok, "duplicate Request_Cancel must not double-emit")
+	r_c1_drain := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8305)
+	testing.expectf(t, !r_c1_drain.ok && strings.contains(r_c1_drain.error, "already in flight"), "draining cancelled job still holds per-caller slot: %q", r_c1_drain.error)
+
+	sync.atomic_store(&atlas_problems_test_hold_mu, nil)
+	sync.unlock(&hold_mu)
+	atlas_problems_wait()
+	memory_sync_tick()
+
+	fin_8301, n_8301 := ap_find_fin(ap_fins[:], 8301)
+	testing.expectf(t, n_8301 == 1 && fin_8301.private && !fin_8301.ok && strings.contains(fin_8301.data, `"code":"cancelled"`), "8301 cancelled once privately (n=%d data=%s)", n_8301, fin_8301.data)
+	fin_8303, n_8303 := ap_find_fin(ap_fins[:], 8303)
+	testing.expectf(t, n_8303 == 1 && fin_8303.private && fin_8303.ok, "8303 completed privately (n=%d ok=%v)", n_8303, fin_8303.ok)
+
+	// 5. Cancellation on tab close (Close_Tab on tab 203 while its job is in flight)!
+	sync.lock(&hold_mu)
+	sync.atomic_store(&atlas_problems_test_hold_mu, &hold_mu)
+	r_tab := run_command(Atlas_Problems{}, Caller{kind = .Panel, tab_id = 203}, request_id = 8401)
+	testing.expect(t, r_tab.ok && r_tab.pending, "tab 203 job starts pending")
+	r_close := run_command(Close_Tab{tab_id = 203}, Caller{kind = .Internal})
+	testing.expectf(t, r_close.ok, "Close_Tab 203 failed: %s", r_close.error)
+	sync.atomic_store(&atlas_problems_test_hold_mu, nil)
+	sync.unlock(&hold_mu)
+	atlas_problems_wait()
+	memory_sync_tick()
+
+	fin_8401, n_8401 := ap_find_fin(ap_fins[:], 8401)
+	testing.expectf(t, n_8401 == 1 && fin_8401.private && !fin_8401.ok && strings.contains(fin_8401.data, `"code":"cancelled"`), "Close_Tab must cancel tab's in-flight atlas_problems (n=%d data=%s err=%q)", n_8401, fin_8401.data, fin_8401.err)
+
+	// 6. Error inside the worker (injected SQL prepare error) -> pending=true then private Finished_Event{ok=false, error!=""}!
+	db2, oerr2 := memory_open_db(db_path, from_worker = true)
+	if testing.expectf(t, oerr2 == "" && db2 != nil, "reopen db: %s", oerr2) {
+		for i in 0 ..< 4 {
+			ap_insert_call(db2, {source_id = pa1, ts_ms = (i < 2 ? d1 : d2) + i64(i) * 1000, tool_name = "bash", op_class = "bash:err_worker_target", duration_ms = 200_000, dur_reliable = true})
+		}
+		sq.close(db2)
+	}
+	atlas_problems_test_op_names_sql = "SELECT id, val FROM nonexistent_worker_error_table"
+	r_werr := run_command(Atlas_Problems{detector = "slow_step"}, Caller{kind = .UI}, request_id = 8501)
+	testing.expect(t, r_werr.ok && r_werr.pending, "worker-error job starts pending")
+	atlas_problems_wait()
+	atlas_problems_test_op_names_sql = ""
+	memory_sync_tick()
+	fin_8501, n_8501 := ap_find_fin(ap_fins[:], 8501)
+	testing.expectf(t, n_8501 == 1 && fin_8501.private && !fin_8501.ok && fin_8501.err != "", "worker error must arrive via private Finished_Event (n=%d ok=%v err=%q)", n_8501, fin_8501.ok, fin_8501.err)
+
+	// 7. Clean shutdown with a job pending (both queued-completed before tick AND actively running)!
+	sync.lock(&hold_mu)
+	sync.atomic_store(&atlas_problems_test_hold_mu, &hold_mu)
+	r_sh := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8601)
+	testing.expect(t, r_sh.ok && r_sh.pending, "shutdown test job 1 starts pending")
+	sync.atomic_store(&atlas_problems_test_hold_mu, nil)
+	sync.unlock(&hold_mu)
+	atlas_problems_wait() // worker finished -> entry sits in pool.completed (not yet ticked!)
+	atlas_problems_shutdown()
+	fin_8601, n_8601 := ap_find_fin(ap_fins[:], 8601)
+	testing.expectf(t, n_8601 == 1 && fin_8601.private && !fin_8601.ok && strings.contains(fin_8601.err, "shutting down"), "shutdown with queued completed job emits shutdown error (n=%d ok=%v err=%q)", n_8601, fin_8601.ok, fin_8601.err)
+
+	r_sh2 := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8602)
+	testing.expect(t, r_sh2.ok && r_sh2.pending, "shutdown test job 2 starts pending")
+	atlas_problems_shutdown() // cancels, waits, and joins active worker thread cleanly
+	fin_8602, n_8602 := ap_find_fin(ap_fins[:], 8602)
+	testing.expectf(t, n_8602 == 1 && fin_8602.private && !fin_8602.ok && strings.contains(fin_8602.err, "shutting down"), "shutdown with active worker emits shutdown error and joins thread (n=%d ok=%v err=%q)", n_8602, fin_8602.ok, fin_8602.err)
+}
+
 
 

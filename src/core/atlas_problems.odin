@@ -15,10 +15,11 @@ package core
 // - Read-only WAL SQL (`BEGIN DEFERRED`/`ROLLBACK`), checking `rc == sq.DONE` on every cursor so
 //   mid-query errors fail cleanly and never persist partial state.
 // - Single writer for `<data_dir>/metrics/problem-state.json` (`0600`, `O_NOFOLLOW`, atomic rename,
-//   `jsonguard`, capped at 500 entries and 512 KiB): ONLY `atlas_problems_refresh_state_if_due`
-//   (from `memory_sync_tick` after sync closes its write handle, gated by gen change + 15m throttle,
-//   default-accounts + pi scope across projects). `atlas_problems` never writes state, and scoped
-//   queries never read it.
+//   `jsonguard`, capped at 500 entries and 512 KiB): ONLY `atlas_problems_refresh_state_from_worker`
+//   on `memory_sync_worker` after a successful sync pass closes its write handle (gated by gen change
+//   + 15m throttle, default-accounts + pi scope across projects). `atlas_problems` runs on the shared
+//   bounded `Async_Job_Pool` (dedicated read-only WAL SQLite handle, `pending` -> private `finished`,
+//   cancellable), never writes state, and scoped queries never read it.
 // - Scoped read-time bridge dedup suppresses a Claude bridge twin only when its pi twin is visible
 //   in the same caller scope. Subagents collapse to their root session; days use local calendar days.
 // - `atlas_problems` (`who = .Query`, `q3 = true`, denied to `.Mod`) reuses `memory_caller_may_scoped_query`,
@@ -26,12 +27,15 @@ package core
 //   data-fenced untrusted telemetry.
 
 import "base:runtime"
+import "core:c"
 import "core:crypto/sha2"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -41,10 +45,8 @@ import sq "../sqlite"
 
 // ---- command & constants ----
 
-// Note: currently runs synchronously on the core thread (~310 ms measured at 700,000 rows;
-// background refresh is throttled to at most once per 15 minutes; nothing calls it routinely yet).
-// PR 2 moves this command onto memory_query's async pending-result path and the refresh onto
-// memory_sync_worker before any agent-facing tool is added.
+// Runs asynchronously on the shared bounded Async_Job_Pool (`pending` then private `finished`,
+// cancellable; dedicated read-only WAL SQLite handle; synchronous when `request_id == 0`).
 Atlas_Problems :: struct {
 	days:             int    `cmd:"omit,nonneg,max=30"`,
 	detector:         string `cmd:"omit"`, // "", "recurring_failure", "polling_loop", "slow_step"
@@ -99,6 +101,7 @@ ATLAS_PROBLEM_STATE_MAX_BYTES :: 512 * 1024
 ATLAS_PROB_NEW_WINDOW_SECS :: i64(7 * 86400) // first seen within 7d reports status "new"
 ATLAS_PROB_RESOLVE_DAYS :: 7 // absent from current window for 7d transitions to "resolved"
 ATLAS_PROB_STATE_REFRESH_INTERVAL :: 15 * time.Minute // at most one background refresh per 15 min
+ATLAS_PROBLEMS_MAX_GLOBAL_WORKERS :: 2 // bounded concurrent worker threads for atlas_problems
 
 @(private = "package")
 atlas_problems_state_refresh_interval: time.Duration = ATLAS_PROB_STATE_REFRESH_INTERVAL
@@ -108,6 +111,8 @@ atlas_problems_test_tz_offset_s: Maybe(i64) = nil
 atlas_problems_test_detect_runs: int
 @(private = "package")
 atlas_problems_test_op_names_sql: string
+@(private = "package")
+atlas_problems_test_hold_mu: ^sync.Mutex = nil
 
 @(private = "file")
 ATLAS_PROB_GENERIC_OPS := [?]string{"bash", "bash:sh", "bash:zsh", "bash:python", "bash:python3", "bash:node"}
@@ -156,8 +161,9 @@ atlas_problems_reset_for_test :: proc() {
 	atlas_problems_has_refreshed = false
 	atlas_problems_state_refresh_interval = ATLAS_PROB_STATE_REFRESH_INTERVAL
 	atlas_problems_test_tz_offset_s = nil
-	atlas_problems_test_detect_runs = 0
+	sync.atomic_store(&atlas_problems_test_detect_runs, 0)
 	atlas_problems_test_op_names_sql = ""
+	sync.atomic_store(&atlas_problems_test_hold_mu, nil)
 }
 
 // ---- identity, local-day, sanitization, scoring & trend helpers ----
@@ -733,30 +739,31 @@ atlas_detect_slow_step :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Problem, allo
 	return ""
 }
 
-@(private = "package")
-atlas_problems_detect :: proc(
+@(private = "file")
+atlas_problems_detect_ex :: proc(
 	db: ^sq.DB,
 	sc: Memory_Scope,
 	days: int,
-	detector := "",
-	now_unix: i64 = 0,
+	detector: string,
+	now_s: i64,
+	tz_off_s: i64,
+	retention_days: int,
 	allocator := context.temp_allocator,
 ) -> (problems: [dynamic]Atlas_Problem, reindexing: bool, err: string) {
 	problems = make([dynamic]Atlas_Problem, 0, 16, allocator)
 	when ODIN_TEST {
-		atlas_problems_test_detect_runs += 1
+		sync.atomic_add(&atlas_problems_test_detect_runs, 1)
 	}
 	if db == nil do return problems, false, "memory index database is unavailable"
 
 	d := days > 0 ? min(days, ATLAS_PROBLEMS_MAX_DAYS) : ATLAS_PROBLEMS_DEFAULT_DAYS
-	now_s := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 	ctx := Prob_Ctx{
 		db            = db,
 		sc            = sc,
 		win_start_ms  = (now_s - i64(d) * 86400) * 1000,
 		prev_start_ms = (now_s - i64(d * 2) * 86400) * 1000,
 		now_ms        = now_s * 1000,
-		tz_off_ms     = atlas_prob_local_tz_offset_s(now_s) * 1000,
+		tz_off_ms     = tz_off_s * 1000,
 	}
 
 	if berr := sq.exec(db, "BEGIN DEFERRED"); berr != "" do return problems, false, berr
@@ -776,7 +783,7 @@ atlas_problems_detect :: proc(
 		if e := atlas_detect_slow_step(ctx, &problems, allocator); e != "" do return problems, false, e
 	}
 
-	ret_days := tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
+	ret_days := retention_days > 0 ? retention_days : TOOL_CALLS_RETENTION_DAYS
 	rst, rerr := sq.prepare(db, "SELECT 1 FROM sources WHERE kind = 'transcript' AND harness IN ('pi', 'claude') AND tool_calls_ver < ?1 AND mtime_ns >= ?2 LIMIT 1")
 	if rerr != "" || rst == nil do return problems, false, rerr != "" ? rerr : "failed to prepare reindexing_check query"
 	defer sq.finalize(rst)
@@ -791,6 +798,21 @@ atlas_problems_detect :: proc(
 		return a.id < b.id
 	})
 	return problems, reindexing, ""
+}
+
+@(private = "package")
+atlas_problems_detect :: proc(
+	db: ^sq.DB,
+	sc: Memory_Scope,
+	days: int,
+	detector := "",
+	now_unix: i64 = 0,
+	allocator := context.temp_allocator,
+) -> (problems: [dynamic]Atlas_Problem, reindexing: bool, err: string) {
+	now_s := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
+	tz_off_s := atlas_prob_local_tz_offset_s(now_s)
+	ret_days := tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
+	return atlas_problems_detect_ex(db, sc, days, detector, now_s, tz_off_s, ret_days, allocator)
 }
 
 // ---- state file (<data_dir>/metrics/problem-state.json) — single writer ----
@@ -816,12 +838,12 @@ ap_json_str :: proc(o: json.Object, k: string, alloc: runtime.Allocator) -> stri
 	return ""
 }
 
-// Read-only load. Returns newer_ver=true when version > ATLAS_PROBLEM_STATE_VERSION so refresh
-// never rewrites a newer build's state file and the reader falls back to derived statuses.
-@(private = "package")
-atlas_problem_state_load :: proc(allocator := context.temp_allocator) -> (st: Atlas_Problem_State, exists, newer_ver: bool, err: string) {
+// Read-only load from an explicit path (safe from worker threads; never reads home_root/env).
+// Returns newer_ver=true when version > ATLAS_PROBLEM_STATE_VERSION so refresh never rewrites
+// a newer build's state file and the reader falls back to derived statuses.
+@(private = "file")
+atlas_problem_state_load_path :: proc(path: string, allocator := context.temp_allocator) -> (st: Atlas_Problem_State, exists, newer_ver: bool, err: string) {
 	st.problems = make([dynamic]Atlas_Problem_State_Entry, 0, 0, allocator)
-	path := atlas_problem_state_path(context.temp_allocator)
 	if path == "" do return st, false, false, ""
 
 	raw, file_exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
@@ -862,6 +884,11 @@ atlas_problem_state_load :: proc(allocator := context.temp_allocator) -> (st: At
 	return st, true, false, ""
 }
 
+@(private = "package")
+atlas_problem_state_load :: proc(allocator := context.temp_allocator) -> (st: Atlas_Problem_State, exists, newer_ver: bool, err: string) {
+	return atlas_problem_state_load_path(atlas_problem_state_path(context.temp_allocator), allocator)
+}
+
 // Pure merge preserving observed first/last seen (no clamp to now) and pruning resolved entries past retention.
 @(private = "package")
 atlas_problem_state_merge :: proc(
@@ -871,6 +898,7 @@ atlas_problem_state_merge :: proc(
 	normaliser_ver := TOOL_CALLS_SCHEMA_VER,
 	scope_accounts_hash := "",
 	allocator := context.temp_allocator,
+	retention_days := 0,
 ) -> Atlas_Problem_State {
 	next := Atlas_Problem_State{
 		version = ATLAS_PROBLEM_STATE_VERSION, normaliser_ver = normaliser_ver, last_run_ts = now_unix,
@@ -915,7 +943,7 @@ atlas_problem_state_merge :: proc(
 	}
 
 	resolve_cutoff := now_unix - i64(ATLAS_PROB_RESOLVE_DAYS) * 86400
-	ret_days := tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
+	ret_days := retention_days > 0 ? retention_days : (tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS)
 	prune_cutoff := now_unix - i64(ret_days) * 86400
 	kept := make([dynamic]Atlas_Problem_State_Entry, 0, len(next.problems), allocator)
 	for e in next.problems {
@@ -979,11 +1007,77 @@ atlas_problem_state_marshal_capped :: proc(st: Atlas_Problem_State, max_bytes :=
 	return allocator == context.temp_allocator ? out : strings.clone(out, allocator)
 }
 
-// Single-writer refresh called ONLY from memory_sync_tick after sync closes its write handle.
-// Checks state-file usability BEFORE running detection and records attempt time on every attempt
-// (success or failure) so unreadable/newer-version/write-failing runs never re-query within 15m.
-@(private = "package")
-atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 0, force := false, normaliser_ver := TOOL_CALLS_SCHEMA_VER) -> (updated: bool, err: string) {
+// ---- dedicated worker read-only SQLite open & cancellation hook ----
+
+@(private = "file")
+Atlas_Prob_DB_Status :: enum {
+	Ready,
+	Missing,
+	Old_Schema,
+	Invalid,
+}
+
+@(private = "file")
+atlas_prob_cancel_progress_cb :: proc "c" (userdata: rawptr) -> c.int {
+	if userdata == nil do return 0
+	return sync.atomic_load((^bool)(userdata)) ? 1 : 0
+}
+
+// Opens a dedicated read-only WAL SQLite handle for a worker thread (never shares the core-thread
+// persistent handle). Refuses symlinks/non-regular files and verifies schema version.
+@(private = "file")
+atlas_prob_open_ro_db :: proc(db_path: string) -> (db: ^sq.DB, status: Atlas_Prob_DB_Status, err: string) {
+	if db_path == "" do return nil, .Invalid, "data directory is not available"
+	sb: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(db_path, context.temp_allocator), &sb) != .OK {
+		return nil, .Missing, ""
+	}
+	if posix.S_ISLNK(sb.st_mode) || !posix.S_ISREG(sb.st_mode) {
+		return nil, .Invalid, "refused to open memory index database (symlink or inaccessible)"
+	}
+	ro, rerr := sq.open_readonly_wal(db_path, busy_ms = 250)
+	if rerr != "" || ro == nil {
+		return nil, .Invalid, rerr != "" ? rerr : "failed to open memory index database"
+	}
+	ver_n := 0
+	if vst, verr := sq.prepare(ro, "SELECT value FROM meta WHERE key = 'schema_version'"); verr == "" && vst != nil {
+		if sq.step(vst) == sq.ROW do ver_n, _ = strconv.parse_int(sq.column_text(vst, 0))
+		sq.finalize(vst)
+	}
+	if ver_n < MEMORY_SCHEMA_VERSION_NUM {
+		sq.close(ro)
+		return nil, .Old_Schema, ""
+	}
+	if ver_n > MEMORY_SCHEMA_VERSION_NUM {
+		sq.close(ro)
+		return nil, .Invalid, "memory index database has unsupported schema version"
+	}
+	return ro, .Ready, ""
+}
+
+// ---- single-writer state refresh (runs on memory_sync_worker after write handle closes) ----
+
+@(private = "file")
+Atlas_Problems_Refresh_Snap :: struct {
+	db_path:        string,
+	state_path:     string,
+	scope:          Memory_Scope,
+	tz_off_s:       i64,
+	retention_days: int,
+}
+
+// Single-writer refresh implementation using a snapshotted scope/paths and a dedicated read-only
+// WAL SQLite handle. Never holds atlas_problems_state_mu across SQLite queries; checks state-file
+// usability BEFORE detection and records attempt time on every attempt (success or failure).
+@(private = "file")
+atlas_problems_refresh_state_with_snap :: proc(
+	snap: Atlas_Problems_Refresh_Snap,
+	completed_gen: u64,
+	now_unix: i64 = 0,
+	force := false,
+	normaliser_ver := TOOL_CALLS_SCHEMA_VER,
+	cancel_flag: ^bool = nil,
+) -> (updated: bool, err: string) {
 	sync.lock(&atlas_problems_state_mu)
 	if !force {
 		if completed_gen == 0 || completed_gen == atlas_problems_last_refreshed_gen ||
@@ -996,47 +1090,80 @@ atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 
 	atlas_problems_has_refreshed = true
 	sync.unlock(&atlas_problems_state_mu)
 
-	path := atlas_problem_state_path(context.temp_allocator)
-	if path == "" do return false, "metrics directory unavailable"
+	if snap.state_path == "" do return false, "metrics directory unavailable"
 
 	// Check newer-version and unusable-file (symlink/non-regular/unreadable) conditions BEFORE detection.
-	sync.lock(&atlas_problems_state_mu)
-	_, pre_exists, pre_newer, pre_lerr := atlas_problem_state_load(context.temp_allocator)
-	sync.unlock(&atlas_problems_state_mu)
+	_, pre_exists, pre_newer, pre_lerr := atlas_problem_state_load_path(snap.state_path, context.temp_allocator)
 	if pre_newer do return false, "" // never overwrite a newer build's state file
 	if !pre_exists && pre_lerr != "" do return false, pre_lerr
 
-	db_path := memory_db_path(context.temp_allocator)
-	if db_path == "" do return false, ""
-	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
-	if oerr != "" || db == nil do return false, ""
+	ro_db, db_status, oerr := atlas_prob_open_ro_db(snap.db_path)
+	if db_status == .Missing || db_status == .Old_Schema do return false, ""
+	if db_status != .Ready || ro_db == nil do return false, oerr
+	defer sq.close(ro_db)
 
-	real_dir, dir_err := memory_ensure_dir_nofollow(filepath.dir(path))
+	real_dir, dir_err := memory_ensure_dir_nofollow(filepath.dir(snap.state_path))
 	if dir_err != "" do return false, dir_err
 
-	sc, serr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{})
-	if serr != "" do return false, serr
+	if cancel_flag != nil {
+		if sync.atomic_load(cancel_flag) do return false, ""
+		sq.progress_handler(ro_db, 10_000, atlas_prob_cancel_progress_cb, rawptr(cancel_flag))
+		defer sq.progress_handler(ro_db, 0, nil, nil)
+	}
 
 	now_s := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
-	detected, _, derr := atlas_problems_detect(db, sc, ATLAS_PROBLEMS_DEFAULT_DAYS, "", now_s, context.temp_allocator)
+	detected, _, derr := atlas_problems_detect_ex(
+		ro_db, snap.scope, ATLAS_PROBLEMS_DEFAULT_DAYS, "", now_s, snap.tz_off_s, snap.retention_days, context.temp_allocator,
+	)
+	if cancel_flag != nil && sync.atomic_load(cancel_flag) do return false, ""
 	if derr != "" do return false, derr
 
-	cur_acct_hash := atlas_problem_scope_accounts_hash(sc, context.temp_allocator)
+	cur_acct_hash := atlas_problem_scope_accounts_hash(snap.scope, context.temp_allocator)
 	sync.lock(&atlas_problems_state_mu)
 	defer sync.unlock(&atlas_problems_state_mu)
 
-	prev, exists, newer_ver, lerr := atlas_problem_state_load(context.temp_allocator)
+	prev, exists, newer_ver, lerr := atlas_problem_state_load_path(snap.state_path, context.temp_allocator)
 	if newer_ver do return false, "" // never overwrite a newer build's state file
 	if !exists && lerr != "" do return false, lerr
 	if lerr != "" || (exists && prev.scope_accounts_hash != cur_acct_hash) {
 		prev = Atlas_Problem_State{problems = make([dynamic]Atlas_Problem_State_Entry, 0, 0, context.temp_allocator)}
 	}
-	merged := atlas_problem_state_merge(prev, detected[:], now_s, normaliser_ver, cur_acct_hash, context.temp_allocator)
-	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), atlas_problem_state_marshal_capped(merged))
+	merged := atlas_problem_state_merge(prev, detected[:], now_s, normaliser_ver, cur_acct_hash, context.temp_allocator, snap.retention_days)
+	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(snap.state_path)), atlas_problem_state_marshal_capped(merged))
 	if !wok do return false, werr
 
 	atlas_problems_last_refreshed_gen = completed_gen
 	return true, ""
+}
+
+// Called on memory_sync_worker right after memory_sync_run_job closes its write handle.
+@(private = "package")
+atlas_problems_refresh_state_from_worker :: proc(job: ^Memory_Sync_Job, completed_gen: u64, cancel_flag: ^bool) -> (updated: bool, err: string) {
+	if job == nil || job.skip_problems_refresh do return false, ""
+	snap := Atlas_Problems_Refresh_Snap{
+		db_path        = job.db_path,
+		state_path     = job.problem_state_path,
+		scope          = job.problem_scope,
+		tz_off_s       = job.problem_tz_off_s,
+		retention_days = job.problem_retention_days,
+	}
+	return atlas_problems_refresh_state_with_snap(snap, completed_gen, 0, false, TOOL_CALLS_SCHEMA_VER, cancel_flag)
+}
+
+// Direct single-writer refresh helper (used by unit tests to drive refresh with explicit gen/clock).
+@(private = "package")
+atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 0, force := false, normaliser_ver := TOOL_CALLS_SCHEMA_VER) -> (updated: bool, err: string) {
+	sc, serr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{})
+	if serr != "" do return false, serr
+	now_s := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
+	snap := Atlas_Problems_Refresh_Snap{
+		db_path        = memory_db_path(context.temp_allocator),
+		state_path     = atlas_problem_state_path(context.temp_allocator),
+		scope          = sc,
+		tz_off_s       = atlas_prob_local_tz_offset_s(now_s),
+		retention_days = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
+	}
+	return atlas_problems_refresh_state_with_snap(snap, completed_gen, now_s, force, normaliser_ver, nil)
 }
 
 // ---- authority gate & read-only command handler ----
@@ -1125,49 +1252,187 @@ atlas_problems_marshal_json :: proc(generated_ts: i64, window_days: int, state_d
 	return strings.to_string(b)
 }
 
-// Strictly read-only query command: never writes problem-state.json; scoped callers never read it.
-// Runs synchronously on the core thread in PR 1 (~310 ms at 700k rows; no routine callers yet);
-// PR 2 moves this command onto memory_query's async pending-result path before adding any agent tool.
-atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller) -> (r: Result, changed: bool) {
+// ---- async worker job & command handler (reuses Async_Job_Pool from memory_query.odin) ----
+
+@(private = "file")
+Atlas_Problems_Job :: struct {
+	db_path:              string, // heap
+	state_path:           string, // heap
+	scope:                Memory_Scope, // heap strings
+	detector:             string, // heap
+	cur_acct_hash:        string, // heap
+	days:                 int,
+	limit:                int,
+	now_s:                i64,
+	tz_off_s:             i64,
+	retention_days:       int,
+	indexing:             bool,
+	is_default_full:      bool,
+	include_resolved:     bool,
+	may_include_resolved: bool,
+}
+
+@(private = "file")
+atlas_problems_pool := Async_Job_Pool{
+	label        = "atlas_problems",
+	max_workers  = ATLAS_PROBLEMS_MAX_GLOBAL_WORKERS,
+	test_hold_mu = &atlas_problems_test_hold_mu,
+}
+
+@(private = "file")
+atlas_problems_job_free :: proc(ctx: rawptr) {
+	job := (^Atlas_Problems_Job)(ctx)
+	if job == nil do return
+	heap := runtime.heap_allocator()
+	delete(job.db_path, heap)
+	delete(job.state_path, heap)
+	delete(job.scope.project_path, heap)
+	delete(job.scope.claude_account, heap)
+	delete(job.scope.codex_account, heap)
+	delete(job.scope.copilot_account, heap)
+	delete(job.detector, heap)
+	delete(job.cur_acct_hash, heap)
+	free(job, heap)
+}
+
+@(private = "file")
+atlas_problems_run_job :: proc(ctx: rawptr, cancelled: ^bool, allocator: runtime.Allocator) -> (data: string, err: string) {
+	job := (^Atlas_Problems_Job)(ctx)
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	scratch_alloc := virtual.arena_allocator(&scratch)
+
+	prev_temp := context.temp_allocator
+	context.temp_allocator = scratch_alloc
+	defer context.temp_allocator = prev_temp
+
+	if cancelled != nil && sync.atomic_load(cancelled) do return "", strings.clone("cancelled", allocator)
+
+	ro_db, db_status, oerr := atlas_prob_open_ro_db(job.db_path)
+	if db_status == .Invalid {
+		return "", strings.clone(oerr != "" ? oerr : "failed to open memory index database", allocator)
+	}
+
+	problems: [dynamic]Atlas_Problem
+	reindexing := false
+	if db_status == .Old_Schema {
+		reindexing = true
+		problems = make([dynamic]Atlas_Problem, 0, 0, context.temp_allocator)
+	} else if db_status == .Missing {
+		problems = make([dynamic]Atlas_Problem, 0, 0, context.temp_allocator)
+	} else {
+		defer sq.close(ro_db)
+		if cancelled != nil {
+			sq.progress_handler(ro_db, 10_000, atlas_prob_cancel_progress_cb, rawptr(cancelled))
+			defer sq.progress_handler(ro_db, 0, nil, nil)
+		}
+		qerr: string
+		problems, reindexing, qerr = atlas_problems_detect_ex(
+			ro_db, job.scope, job.days, job.detector, job.now_s, job.tz_off_s, job.retention_days, context.temp_allocator,
+		)
+		if cancelled != nil && sync.atomic_load(cancelled) do return "", strings.clone("cancelled", allocator)
+		if qerr != "" do return "", strings.clone(qerr, allocator)
+	}
+
+	// Scoped callers (project tab, project_id, account, all_accounts) never read problem-state.json.
+	// Safe without locking against the writer because memory_write_atomic writes a temp file + fsync +
+	// atomic POSIX rename, so open(O_NOFOLLOW) always reads either the complete old or complete new inode.
+	st: Atlas_Problem_State
+	use_state := false
+	if job.is_default_full {
+		loaded, file_exists, newer_ver, lerr := atlas_problem_state_load_path(job.state_path, context.temp_allocator)
+		if file_exists && !newer_ver && lerr == "" && loaded.scope_accounts_hash != "" && loaded.scope_accounts_hash == job.cur_acct_hash {
+			st = loaded
+			use_state = true
+		}
+	}
+
+	can_resolve := use_state && job.may_include_resolved
+	atlas_problems_apply_status(&problems, st, use_state, job.include_resolved && can_resolve, job.detector, job.now_s, context.temp_allocator)
+	out := atlas_problems_marshal_json(job.now_s, job.days, !use_state, job.include_resolved && !can_resolve, job.indexing, reindexing, problems[:], job.limit)
+	return strings.clone(out, allocator), ""
+}
+
+// Drains completed async atlas_problems jobs on the core thread (called from memory_sync_tick).
+@(private = "package")
+atlas_problems_tick :: proc() {
+	async_job_pool_tick(&atlas_problems_pool)
+}
+
+// Cancels an in-flight atlas_problems request when the requester cancels or disconnects.
+@(private = "package")
+atlas_problems_cancel :: proc(request_id: u64, why: string) -> bool {
+	return async_job_pool_cancel(&atlas_problems_pool, request_id, why)
+}
+
+// Cancels any in-flight atlas_problems requests owned by a closed/exited tab.
+@(private = "package")
+atlas_problems_cancel_tab :: proc(tab_id: u64, why: string) {
+	async_job_pool_cancel_tab(&atlas_problems_pool, tab_id, why)
+}
+
+// Cancels and waits for all active atlas_problems workers and joins their threads at core shutdown.
+@(private = "package")
+atlas_problems_shutdown :: proc() {
+	async_job_pool_shutdown(&atlas_problems_pool)
+}
+
+// Waits until all active atlas_problems workers finish and joins their threads (used in unit tests).
+@(private = "package")
+atlas_problems_wait :: proc() {
+	async_job_pool_wait(&atlas_problems_pool)
+}
+
+// Strictly read-only query command: resolves scope/authority on the core thread, then runs detection
+// on the bounded Async_Job_Pool worker thread (`pending` -> private `finished`, cancellable;
+// synchronous when `request_id == 0`). Never writes problem-state.json; scoped callers never read it.
+atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller, request_id: u64 = 0) -> (r: Result, changed: bool) {
+	t0 := time.tick_now()
 	det := strings.trim_space(c.detector)
 	if !atlas_problem_detector_valid(det) do return fail("detector must be recurring_failure, polling_loop, or slow_step"), false
 
 	sc, serr := memory_resolve_search_scope(caller, Memory_Search{project_id = c.project_id, account = c.account, all_accounts = c.all_accounts})
 	if serr != "" do return fail(serr), false
 
+	db_path := memory_db_path(context.temp_allocator)
+	if db_path == "" do return fail("data directory is not available"), false
+
 	days := c.days > 0 ? min(c.days, ATLAS_PROBLEMS_MAX_DAYS) : ATLAS_PROBLEMS_DEFAULT_DAYS
 	limit := c.limit > 0 ? min(c.limit, ATLAS_PROBLEMS_MAX_LIMIT) : ATLAS_PROBLEMS_DEFAULT_LIMIT
-	db_path := memory_db_path(context.temp_allocator)
-	db, oerr := memory_query_db_get(db_path)
-	if oerr != "" do return fail(oerr), false
-
 	indexing := memory_sync_kick_if_needed(db_path)
 	now_s := time.time_to_unix(time.now())
-	problems, reindexing, qerr := atlas_problems_detect(db, sc, days, det, now_s, context.temp_allocator)
-	if qerr != "" && memory_query_db_invalidate_on_err(db) {
-		if db2, e2 := memory_query_db_get(db_path); e2 == "" {
-			db = db2
-			problems, reindexing, qerr = atlas_problems_detect(db, sc, days, det, now_s, context.temp_allocator)
-		}
-	}
-	if qerr != "" do return fail(qerr), false
-
-	// Scoped callers (project tab, project_id, account, all_accounts) never read problem-state.json.
+	tz_off_s := atlas_prob_local_tz_offset_s(now_s)
+	ret_days := tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
 	is_default_full := !sc.is_project_tab && sc.project_path == "" && !sc.all_accounts && c.account == ""
-	st: Atlas_Problem_State
-	use_state := false
-	if is_default_full {
-		sync.lock(&atlas_problems_state_mu)
-		loaded, file_exists, newer_ver, lerr := atlas_problem_state_load(context.temp_allocator)
-		sync.unlock(&atlas_problems_state_mu)
-		cur_acct_hash := atlas_problem_scope_accounts_hash(sc, context.temp_allocator)
-		if file_exists && !newer_ver && lerr == "" && loaded.scope_accounts_hash != "" && loaded.scope_accounts_hash == cur_acct_hash {
-			st = loaded
-			use_state = true
-		}
-	}
+	cur_acct_hash := is_default_full ? atlas_problem_scope_accounts_hash(sc, context.temp_allocator) : ""
+	may_include_resolved := atlas_caller_may_include_resolved(caller, sc, c)
+	state_path := is_default_full ? atlas_problem_state_path(context.temp_allocator) : ""
 
-	can_resolve := use_state && atlas_caller_may_include_resolved(caller, sc, c)
-	atlas_problems_apply_status(&problems, st, use_state, c.include_resolved && can_resolve, det, now_s, context.temp_allocator)
-	return {ok = true, data = atlas_problems_marshal_json(now_s, days, !use_state, c.include_resolved && !can_resolve, indexing, reindexing, problems[:], limit)}, false
+	heap := runtime.heap_allocator()
+	job := new(Atlas_Problems_Job, heap)
+	job.db_path = strings.clone(db_path, heap)
+	job.state_path = strings.clone(state_path, heap)
+	job.scope = Memory_Scope{
+		is_project_tab  = sc.is_project_tab,
+		project_path    = strings.clone(sc.project_path, heap),
+		claude_account  = strings.clone(sc.claude_account, heap),
+		codex_account   = strings.clone(sc.codex_account, heap),
+		copilot_account = strings.clone(sc.copilot_account, heap),
+		allow_pi        = sc.allow_pi,
+		all_accounts    = sc.all_accounts,
+	}
+	job.detector = strings.clone(det, heap)
+	job.cur_acct_hash = strings.clone(cur_acct_hash, heap)
+	job.days = days
+	job.limit = limit
+	job.now_s = now_s
+	job.tz_off_s = tz_off_s
+	job.retention_days = ret_days
+	job.indexing = indexing
+	job.is_default_full = is_default_full
+	job.include_resolved = c.include_resolved
+	job.may_include_resolved = may_include_resolved
+
+	return async_job_pool_submit(&atlas_problems_pool, request_id, caller, t0, rawptr(job), atlas_problems_run_job, atlas_problems_job_free), false
 }

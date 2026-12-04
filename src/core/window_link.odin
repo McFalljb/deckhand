@@ -240,6 +240,8 @@ core_detach_window :: proc(keep_transport := false) {
 	cw.backlog_destroy(&link.backlog)
 	link_facts_free()
 	delete(link.asking)
+	gone_following := make([dynamic]u64, 0, len(link.following), context.temp_allocator)
+	for req_id in link.following do append(&gone_following, req_id)
 	delete(link.following)
 	state_sent_free(&link.sent)
 	if link.sock != nil {
@@ -259,6 +261,10 @@ core_detach_window :: proc(keep_transport := false) {
 	delete(link.web_name, heap)
 	free(link, heap)
 	link = nil
+	for req_id in gone_following {
+		atlas_problems_cancel(req_id, "the requester's connection closed")
+		memory_query_cancel(req_id, "the requester's connection closed")
+	}
 	tab_host_detached() // what the window owed ends: no_window (tabhost_route.odin)
 }
 

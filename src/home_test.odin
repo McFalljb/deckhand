@@ -318,7 +318,8 @@ list_commands_per_caller :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(ctl["get_state"], "<missing>|<missing>|<missing>|"), ctl["get_state"])
 	// a pi tab: queries, its own reports, peer pi tab controls, and its own session's browser tabs (browser_nav.odin)
 	pan := types({kind = .Panel, tab_id = 7})
-	testing.expect_value(t, len(pan), 88)
+	testing.expect_value(t, len(pan), 89)
+	testing.expect(t, "action_items.set" in pan && !("action_item_answer" in pan), "panel lists action_items.set, not action_item_answer")
 	for want in ([]string{"pi_tab_open", "pi_tab_status", "pi_tab_send", "pi_tab_close"}) do testing.expectf(t, want in pan, "panel lists %s", want)
 	testing.expect(t, "show_file" in pan, "panel lists show_file (shows the user a file in its own session)")
 	testing.expect(t, "memory_search" in pan && "memory_open" in pan && "memory_sessions" in pan && "memory_read_session" in pan && "memory_query" in pan && "memory_describe" in pan, "panel lists memory_search, memory_open, memory_sessions, memory_read_session, memory_query, and memory_describe")
@@ -331,17 +332,17 @@ list_commands_per_caller :: proc(t: ^testing.T) {
 	for not in ([]string{"claude.session", "claude.turn", "claude.comments", "claude.attached", "claude.todos", "claude.task", "claude.subagent", "claude.background", "claude_restart", "new_claude_tab", "claude_prompt", "memory_rebuild", "set_memory_fts_retention", "ledger_list", "ledger_check", "ledger_record", "set_safety_dial", "set_atlas_learns", "set_mods_enabled", "set_learning_paused", "set_mods_paused", "review_digest", "review_run", "set_review_enabled", "set_review_budget", "set_review_model", "skill_graduate", "skill_verify", "set_prompt_recall", "atlas_overview", "curator_report", "rule_list", "rule_approve", "rule_prune", "rule_drift_lint", "adoption_restore", "agents_md_propose", "rejection_list", "rejection_restore", "proposal_list", "proposal_approve", "proposal_dismiss", "policy_list", "policy_set", "policy_check", "policy_suggest"}) do testing.expectf(t, !(not in pan), "a pi tab does not list %s", not)
 	// a Claude tab: what a pi tab may, minus the pi bridge's reports and peer pi controls, plus its own claude.* reports
 	cl := types({kind = .Panel, tab_id = 7, claude = true})
-	testing.expect_value(t, len(cl), 88 - 9 + 11) // + claude.model, claude.readonly_ack, claude.background, claude.usage, policy_trigger_record
+	testing.expect_value(t, len(cl), 89 - 10 + 11) // + claude.model, claude.readonly_ack, claude.background, claude.usage, policy_trigger_record
 	for want in ([]string{"claude.session", "claude.turn", "claude.comments", "claude.attached", "claude.todos", "claude.task", "claude.subagent", "claude.background", "claude.readonly_ack", "claude.usage", "browser_read", "app_call", "get_state", "show_file"}) do testing.expectf(t, want in cl, "a Claude tab lists %s", want)
-	for not in ([]string{"pi.session", "pi.status", "panel.set", "panel.remove", "pi.attached", "pi_tab_open", "pi_tab_status", "pi_tab_send", "pi_tab_close", "new_claude_tab", "claude_prompt", "claude_restart", "send_text", "pi_prompt", "close_tab"}) do testing.expectf(t, !(not in cl), "a Claude tab does not list %s", not)
+	for not in ([]string{"pi.session", "pi.status", "panel.set", "panel.remove", "action_items.set", "action_item_answer", "pi.attached", "pi_tab_open", "pi_tab_status", "pi_tab_send", "pi_tab_close", "new_claude_tab", "claude_prompt", "claude_restart", "send_text", "pi_prompt", "close_tab"}) do testing.expectf(t, !(not in cl), "a Claude tab does not list %s", not)
 	for want in ([]string{"get_state", "list_commands", "list_worktrees", "job_list", "job_runs", "pi.session", "pi.status", "panel.set", "panel.remove", "pi.attached", "browser_open", "browser_navigate", "browser_back", "browser_forward", "browser_reload", "browser_stop", "browser_tabs", "browser_read", "browser_screenshot", "browser_wait", "browser_console", "browser_network", "browser_comments", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_select", "browser_hover", "browser_upload"}) do testing.expectf(t, want in pan, "panel lists %s", want)
 	testing.expect(t, !("browser_agent_stop" in pan), "Stop is the user's")
 	testing.expect(t, !("browser_agent_take_over" in pan) && !("browser_upload_answer" in pan), "Take over and the upload bar are the user's")
 	// the user: user-only settings, not bridge-only or internal ones
 	ui := types(H_UI)
-	testing.expect(t, "set_confirm_policy" in ui && "set_close_confirm" in ui && !("panel.set" in ui) && !("tab_exited" in ui))
+	testing.expect(t, "set_confirm_policy" in ui && "set_close_confirm" in ui && "action_item_answer" in ui && !("panel.set" in ui) && !("action_items.set" in ui) && !("tab_exited" in ui))
 	scr := types(H_SCRIPT)
-	testing.expect(t, "pi.status" in scr && !("set_confirm_policy" in scr) && !("panel.set" in scr))
+	testing.expect(t, "pi.status" in scr && !("set_confirm_policy" in scr) && !("panel.set" in scr) && !("action_items.set" in scr) && !("action_item_answer" in scr))
 	// one table: every command type has exactly one row, and parses by that name
 	testing.expect_value(t, len(core.COMMAND_SPECS), len(type_info_of(core.Command).variant.(runtime.Type_Info_Named).base.variant.(runtime.Type_Info_Union).variants))
 	seen := make(map[string]bool, context.temp_allocator)

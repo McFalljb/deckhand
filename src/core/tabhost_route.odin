@@ -849,6 +849,8 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 			socket_forget_tab(old.id)
 			tab_clear_panels(old)
 			delete(old.panels)
+			tab_clear_action_items(old)
+			delete(old.action_items)
 			if et, is := old.kind.(Editor_Tab); is do delete(et.path)
 			delete(old.title)
 			tab.pane = old.pane // in its place: its pane, and shown where it was shown

@@ -370,6 +370,125 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 }
 
 @(private = "file")
+get_int_list :: proc(r: ^Rd, k: string) -> []int {
+	v, ok := r.obj[k]
+	if !ok do return nil
+	a, is := v.(json.Array)
+	if !is {
+		if r.err == "" do r.err = fmt.tprintf("%s must be a list", k)
+		return nil
+	}
+	if len(a) > ACTION_ITEM_OPTIONS_MAX {
+		if r.err == "" do r.err = fmt.tprintf("too many entries in %s (max %d)", k, ACTION_ITEM_OPTIONS_MAX)
+		return nil
+	}
+	if len(a) == 0 do return nil
+	out := make([]int, len(a), r.a)
+	for x, i in a {
+		iv, iok := x.(json.Integer)
+		if !iok {
+			if r.err == "" do r.err = fmt.tprintf("%s entries must be integers", k)
+			return out
+		}
+		out[i] = int(iv)
+	}
+	return out
+}
+
+@(private = "file")
+get_action_items :: proc(r: ^Rd, k: string) -> []Action_Item_In {
+	v, ok := r.obj[k]
+	if !ok {
+		if r.err == "" do r.err = "missing field items"
+		return nil
+	}
+	a, is := v.(json.Array)
+	if !is {
+		if r.err == "" do r.err = "items must be a list"
+		return nil
+	}
+	if len(a) > ACTION_ITEMS_MAX {
+		if r.err == "" do r.err = fmt.tprintf("too many action items (max %d)", ACTION_ITEMS_MAX)
+		return nil
+	}
+	if len(a) == 0 do return nil
+	out := make([]Action_Item_In, len(a), r.a)
+	for x, i in a {
+		o, oo := x.(json.Object)
+		if !oo {
+			if r.err == "" do r.err = "each action item must be an object"
+			return out
+		}
+		id, id_ok := o["id"].(json.String)
+		title, title_ok := o["title"].(json.String)
+		if !id_ok || !title_ok {
+			if r.err == "" do r.err = "each action item needs id and title strings"
+			return out
+		}
+		it := &out[i]
+		it.id = strings.clone(string(id), r.a)
+		it.title = strings.clone(string(title), r.a)
+		if ctx_s, has := o["context"].(json.String); has do it.body = strings.clone(string(ctx_s), r.a)
+		if mode_s, has := o["mode"].(json.String); has {
+			for name, m in ACTION_ITEM_MODE_NAMES do if name == string(mode_s) do it.mode = m
+		}
+		if opt_v, has := o["options"]; has {
+			oa, ois := opt_v.(json.Array)
+			if !ois {
+				if r.err == "" do r.err = "action item options must be a list"
+				return out
+			}
+			if len(oa) > ACTION_ITEM_OPTIONS_MAX {
+				if r.err == "" do r.err = fmt.tprintf("too many options (max %d)", ACTION_ITEM_OPTIONS_MAX)
+				return out
+			}
+			if len(oa) > 0 {
+				it.options = make([]Action_Item_Option_In, len(oa), r.a)
+				for ox, oi in oa {
+					oo2, o2ok := ox.(json.Object)
+					lbl, lok := oo2["label"].(json.String)
+					if !o2ok || !lok {
+						if r.err == "" do r.err = "each option needs a label string"
+						return out
+					}
+					it.options[oi].label = strings.clone(string(lbl), r.a)
+					if desc, dok := oo2["description"].(json.String); dok do it.options[oi].description = strings.clone(string(desc), r.a)
+				}
+			}
+		}
+		if aft, has := o["allow_free_text"].(json.Boolean); has do it.allow_free_text = bool(aft)
+		if dp, has := o["default_plan"].(json.String); has do it.default_plan = strings.clone(string(dp), r.a)
+		if st_s, has := o["status"].(json.String); has {
+			for name, st in ACTION_ITEM_STATUS_NAMES do if name == string(st_s) do it.status = st
+		}
+		if sel_v, has := o["answer_selected"]; has {
+			sa, sis := sel_v.(json.Array)
+			if !sis {
+				if r.err == "" do r.err = "answer_selected must be a list"
+				return out
+			}
+			if len(sa) > ACTION_ITEM_OPTIONS_MAX {
+				if r.err == "" do r.err = fmt.tprintf("too many entries in answer_selected (max %d)", ACTION_ITEM_OPTIONS_MAX)
+				return out
+			}
+			if len(sa) > 0 {
+				it.answer_selected = make([]int, len(sa), r.a)
+				for sx, si in sa {
+					iv, iok := sx.(json.Integer)
+					if !iok {
+						if r.err == "" do r.err = "answer_selected entries must be integers"
+						return out
+					}
+					it.answer_selected[si] = int(iv)
+				}
+			}
+		}
+		if at, has := o["answer_text"].(json.String); has do it.answer_text = strings.clone(string(at), r.a)
+	}
+	return out
+}
+
+@(private = "file")
 get_harness_status_rules :: proc(r: ^Rd, k: string) -> []Harness_Status_Rule {
 	v, ok := r.obj[k]
 	if !ok do return nil
@@ -937,6 +1056,8 @@ cmd_read_codec :: proc(r: ^Rd, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cmd
 	case "bg_tasks":    put(data, get_bg_tasks(r, k))
 	case "bg_crons":    put(data, get_bg_crons(r, k))
 	case "images":      put(data, get_images(r, k))
+	case "int_list":    if has do put(data, get_int_list(r, k))
+	case "action_items": put(data, get_action_items(r, k))
 	case "rows":        put(data, get_rows(r, k))
 	case "job_finished":      if has do put(data, get_job_finished(r, k))
 	case "mod_panel_columns": if has do put(data, get_mod_panel_columns(r, k))
@@ -1063,7 +1184,7 @@ parse_request :: proc(line: string, allocator := context.allocator) -> (m: Reque
 			}
 		}
 		return m, err
-	case "pi.session", "pi.status", "panel.set", "panel.remove", "pi.attached":
+	case "pi.session", "pi.status", "panel.set", "panel.remove", "action_items.set", "pi.attached":
 		// the envelope is the command: {"id","v","type":"pi.status","agent",...}
 		m.command, err = command_from_value(v, allocator)
 		return m, err

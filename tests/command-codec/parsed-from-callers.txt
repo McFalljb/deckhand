@@ -1,3 +1,9 @@
+Action_Item_Answer.item_id
+Action_Item_Answer.selected
+Action_Item_Answer.tab_id
+Action_Item_Answer.text
+Action_Items_Set.items
+Action_Items_Set.tab_id
 Add_Antigravity_Account.dir
 Add_Antigravity_Account.gcp_location
 Add_Antigravity_Account.gcp_project

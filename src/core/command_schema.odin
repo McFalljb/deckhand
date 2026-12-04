@@ -188,6 +188,13 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 		strings.write_string(b, `{"type":"number"}`)
 		schema_prop_begin(b, n_props, "y")
 		strings.write_string(b, `{"type":"number"}`)
+	case "action_items":
+		append(required, f.key)
+		schema_prop_begin(b, n_props, f.key)
+		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"id":{{"type":"string"}},"title":{{"type":"string"}},"context":{{"type":"string"}},"mode":{{"type":"string","enum":["open","single","multi"]}},"options":{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"label":{{"type":"string"}},"description":{{"type":"string"}}}},"required":["label"],"additionalProperties":false}}}},"allow_free_text":{{"type":"boolean"}},"default_plan":{{"type":"string"}},"status":{{"type":"string","enum":["open","answered_pending"]}},"answer_selected":{{"type":"array","items":{{"type":"integer","minimum":0}}}},"answer_text":{{"type":"string"}}}},"required":["id","title"],"additionalProperties":false}}}}`, ACTION_ITEMS_MAX, ACTION_ITEM_OPTIONS_MAX)
+	case "int_list":
+		schema_prop_begin(b, n_props, f.key)
+		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"integer","minimum":0}}}}`, ACTION_ITEM_OPTIONS_MAX)
 	case "bell_macos":
 		schema_prop_begin(b, n_props, f.key)
 		strings.write_string(b, `{"type":"object","properties":{`)
@@ -303,9 +310,9 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 // Whether a read codec name is known to schema_write_codec (verified by command_schema_test.odin).
 schema_has_read_codec :: proc(name: string) -> bool {
 	switch name {
-	case "act_target", "bell_macos", "bell_sound", "bg_crons", "bg_tasks",
+	case "act_target", "action_items", "bell_macos", "bell_sound", "bg_crons", "bg_tasks",
 	     "comments", "enum_of", "harness_ct", "harness_key", "harness_status_rules", "has",
-	     "images", "inverse", "job_finished", "model_word", "mod_panel_buttons",
+	     "images", "int_list", "inverse", "job_finished", "model_word", "mod_panel_buttons",
 	     "mod_panel_columns", "mod_panel_rows", "mods", "pane_dir", "raw", "raw_list", "rect",
 	     "rows", "signed_int", "todos", "web_ids":
 		return true
@@ -710,6 +717,10 @@ example_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field) -> bool {
 		strings.write_byte(b, ',')
 		json_quote(b, f.key)
 		strings.write_string(b, `:[{"text":"Ready","tone":"success"}]`)
+	case "action_items":
+		strings.write_byte(b, ',')
+		json_quote(b, f.key)
+		strings.write_string(b, `:[{"id":"ai-1","title":"Choose strategy","mode":"open","allow_free_text":true,"status":"open"}]`)
 	case "todos":
 		strings.write_byte(b, ',')
 		json_quote(b, f.key)
@@ -719,7 +730,7 @@ example_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field) -> bool {
 		json_quote(b, f.key)
 		strings.write_string(b, `:[1]`)
 	case "act_target", "bell_macos", "bell_sound", "bg_crons", "bg_tasks",
-	     "comments", "harness_ct", "harness_status_rules", "has", "images", "inverse", "model_word",
+	     "comments", "harness_ct", "harness_status_rules", "has", "images", "int_list", "inverse", "model_word",
 	     "mods", "raw", "rect":
 		// Optional codecs: omitted unless an override specifies them.
 		return true

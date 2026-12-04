@@ -2291,6 +2291,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
 - **GPT model rules** (`model-rules`, on by default): adds short GPT-specific rules when a pi tab
   runs an OpenAI GPT model (your `~/.pi/agent/rules/gpt.md` overrides the bundled copy; steps back
   if another extension already set `gpt_rules`).
+- **Action items** (`action-items`, on by default): lets pi agents file non-blocking questions,
+  choices or clarifications (`action_item` tool; `action_items.set` / `action_item_answer`) without
+  pausing their current turn. Answers queue until the agent's turn ends (or start a turn when idle);
+  delivered batches collapse to one line in the transcript (expand to read the full answers).
 - **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
   `memory_sessions`, `memory_read_session`, `memory_query`, `memory_describe`,
   `memory_write`, `remember`, `memory_read`, `memory_note`, `memory_update`, `papercut_report`,

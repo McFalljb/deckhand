@@ -409,6 +409,8 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `pi_tab_close` | `tab_id` | closes an owned peer pi tab without confirmation (refused for non-peer targets, adopted peers, or when the user has pending comments in the peer session). Local UI focus, prompt, or typing adopts a peer session and notifies the former owner via `pi.peer_event` (`state: "adopted"`) |
 | `pi.session`, `pi.status` | as in §4, plus `tab_id` | bridge reports; also accepted as commands (with `tab_id`) from scripts, for tests |
 | `panel.set`, `panel.remove` | as in §5, plus `tab_id` | only from the tab's own bridge (caller `panel`): control, scripts and the user get `not allowed for this caller` |
+| `action_items.set` | `tab_id`?, `items` | only from the tab's own non-Claude pi bridge (caller `panel`): replaces the tab's runtime list of open and pending-delivery action items (max 20 items, 12 options each; untrusted text sanitized and bounded; redacted as item count in logs/events; cleared on tab exit, close, or last bridge disconnect). Streamed to the window via per-tab section `action_items:<tab_id>` |
+| `action_item_answer` | `tab_id`, `item_id`, `selected`?, `text`? | **this Mac's user only** (`User_Here`, **long-running**): submits or edits an answer for an `open` or `answered_pending` action item on a running pi tab, forwarding `pi.action_item_answer` to its bridge (answer text is redacted to byte length in logs/events) |
 | `set_confirm_policy` | `caller`, `class`, `mode` | **user only**; see §3 confirmation |
 | `set_close_confirm` | `tab_kind` (`pi`\|`shell`\|`editor`\|`changes`\|`markdown`\|`browser`\|`app`\|`claude`), `rule` (`auto`\|`always`\|`never`) | **user only** |
 | `set_terminal_text_size` | `pt` | the terminals' and the editor's text size in points, 9–28; `0` = the look's (14). The View menu's Bigger text (⌘+), Smaller text (⌘−) and Actual text size (⌘0) send it. State: `settings.terminal_text_size` |
@@ -1305,6 +1307,7 @@ From the bridge (requests, caller `panel` or `control`):
 | `pi.status` | `agent`: `idle`\|`working`\|`error`, `waiting`: bool, `question`: bool, `blockers`: [string], `model`?, `provider`?, `thinking`?: string | sent on change (a model or thinking switch too); `model`, `provider`, `thinking`: pi's model id, its provider and thinking level when the bridge knows them (absent from an older bridge: the tab shows no model; each kept only when it is a short word of letters, digits and `-_.:/@[]`, checked where the message is read, so the state, events and log all see the cleaned value); `waiting` = a pi dialog is open (question tool, permission prompt): `pi_prompt` is refused while it is; `question` = pi's last answer ended with a question (shown, does not block prompts; absent = false); drives status dots and the close rule |
 | `panel.set` | `panel`, `title`?, `rows` | publishes or replaces one of the tab's panels (§5) |
 | `panel.remove` | `panel` | removes it (no change if it is not there) |
+| `action_items.set` | `items` | replaces the tab's open and pending-delivery action items (`[{id, title, context?, mode?, options?, allow_free_text?, default_plan?, status?, answer_selected?, answer_text?}]`); sent immediately on change |
 | `pi.attached` | `attachment_id` | the user's message took that `pi.attach`: its comments are cleared (those edited since stay); an id Deckhand does not know changes nothing |
 
 These are top-level request types (`{"id","v","type":"pi.status","agent":…}`) and get a normal
@@ -1348,6 +1351,7 @@ tab.
 | `pi.attach_clear` | | the bridge forgets what `pi.attach` gave it |
 | `pi.reload` | | `/reload` when idle; result after reload |
 | `pi.wait_idle` | `timeout_ms` | result when pi is truly idle (no agent turn, no queued messages, no background tasks that a reload would kill), or `{"ok": false, "error": "timeout"}` |
+| `pi.action_item_answer` | `item_id`, `selected`?, `text`? | records the user's answer (or edits a queued answer) on the session branch (`answered_pending`), then delivers all pending answers as one batched `followUp` custom message once idle (or immediately if already idle) |
 | `panel.action` | `panel`, `action`, `row`? | a button or row was clicked (also a Deckhand command, so it is logged and scriptable); not yet |
 
 `agent_end` alone is not idle: `wait_idle` answers only when nothing is queued and background

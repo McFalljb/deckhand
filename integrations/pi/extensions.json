@@ -11,6 +11,7 @@
     {"name": "notes", "required": false, "default": false, "does": "reminds the session to update its session note before pi compacts; for people who keep notes"},
     {"name": "agents", "required": false, "default": true, "does": "worker, reviewer, researcher and simplifier subagents (for pi-subagents) with workflow skills and prompts"},
     {"name": "model-rules", "required": false, "default": true, "does": "short GPT-specific rules when a pi tab runs an OpenAI GPT model (your ~/.pi/agent/rules/gpt.md wins)"},
-    {"name": "memory", "required": false, "default": true, "does": "shared Atlas memory (USER.md, MEMORY.md, daily notes) via memory_* tools; snapshot for Atlas and jobs"}
+    {"name": "memory", "required": false, "default": true, "does": "shared Atlas memory (USER.md, MEMORY.md, daily notes) via memory_* tools; snapshot for Atlas and jobs"},
+    {"name": "action-items", "required": false, "default": true, "does": "non-blocking action items the agent leaves for you to answer from the right sidebar (action_item tool)"}
   ]
 }

@@ -82,6 +82,7 @@ STATE_WIRE_SKIPS := [?]Wire_Skip {
 	{"Open_Session", "pane_mru", .Section, "panes:<session id>"},
 	{"Open_Session", "zoomed_pane", .Section, "panes:<session id>"},
 	{"Tab", "panels", .Section, "panels:<tab id>"},
+	{"Tab", "action_items", .Section, "action_items:<tab id>"},
 }
 
 // The fixed sections, in order, and the State fields each one carries.
@@ -109,10 +110,11 @@ STATE_SECTIONS := [?]State_Section {
 // Sections named in §5.8 that are not State (nothing sends them yet).
 STATE_SECTIONS_RESERVED := [?]string{"update"}
 
-// The per-session and per-tab sections: "tabs:5", "panes:5", "panels:12".
+// The per-session and per-tab sections: "tabs:5", "panes:5", "panels:12", "action_items:12".
 SECTION_TABS :: "tabs:"
 SECTION_PANES :: "panes:"
 SECTION_PANELS :: "panels:"
+SECTION_ACTION_ITEMS :: "action_items:"
 
 // An open session's fields in its panes:<id> section (an object of them).
 SESSION_PANE_FIELDS := [?]string{"panes", "nodes", "root", "focused_pane", "pane_mru", "zoomed_pane"}
@@ -188,6 +190,11 @@ state_sections :: proc(s: ^State) -> [dynamic][2]string {
 		b := strings.builder_make(context.temp_allocator)
 		wire_write(&b, &t.panels, type_info_of(type_of(t.panels)))
 		append(&out, [2]string{section_name(SECTION_PANELS, t.id), strings.to_string(b)})
+		if len(t.action_items) > 0 {
+			ab := strings.builder_make(context.temp_allocator)
+			wire_write(&ab, &t.action_items, type_info_of(type_of(t.action_items)))
+			append(&out, [2]string{section_name(SECTION_ACTION_ITEMS, t.id), strings.to_string(ab)})
+		}
 	}
 	// a browser's views, computed from State (web_view.odin): only a web link gets them
 	if s == &state && window_link_web() {

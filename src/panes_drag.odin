@@ -287,7 +287,7 @@ tab_drag_cancel :: proc() {
 tab_drag_event :: proc(e: ^sapp.Event) -> bool {
 	if tab_drag.tab == 0 do return false
 	// the release went to something else (a menu, the job sheet): no press is held any more
-	if menu.open || job_sheet_open() || (e.type == .MOUSE_MOVE && e.modifiers & sapp.MODIFIER_LMB == 0) {
+	if menu.open || job_sheet_open() || action_item_open() || (e.type == .MOUSE_MOVE && e.modifiers & sapp.MODIFIER_LMB == 0) {
 		tab_drag_cancel()
 		return false
 	}
@@ -374,7 +374,7 @@ tab_drop_input :: proc(s: ^core.Open_Session, tab_id: u64) -> Tab_Drop_Input {
 // The drop indicator and the tab's ghost under the pointer, above the panes' tabs ("tab_drop"
 // and "tab_ghost" are drawn after them: main.odin frame()).
 tab_drag_layout :: proc() {
-	if tab_drag.tab != 0 && (core.pane_of_tab(core.cur(), tab_drag.tab) == nil || menu.open || job_sheet_open()) do tab_drag_cancel() // its tab closed, or something took over
+	if tab_drag.tab != 0 && (core.pane_of_tab(core.cur(), tab_drag.tab) == nil || menu.open || job_sheet_open() || action_item_open()) do tab_drag_cancel() // its tab closed, or something took over
 	if !tab_dragging() do return
 	th := theme()
 	d := tab_drag.drop

@@ -366,7 +366,7 @@ window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
 		state_changed = proc() {app.redraw = true},
 		test_step = autotest_step,
-		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin)
+		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)
 	}
 }
@@ -711,10 +711,10 @@ event :: proc(e: ^sapp.Event) {
 	// a key's repeats after an overlay or sheet opened or closed go nowhere: the key that opened
 	// or closed it (Esc, Enter, ⌘W), one held in the terminal under it (ui_bell.odin)
 	if popover_repeat_event(e) do return
-	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin) take all input, the
+	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin, ui_action_item.odin) take all input, the
 	// global ⌘ shortcuts too (they would move the keyboard from under them),
 	// and files dropped on them go nowhere; ⌘Q still quits
-	if job_sheet_open() || mod_prompt_open() {
+	if job_sheet_open() || mod_prompt_open() || action_item_open() {
 		#partial switch e.type {
 		case .KEY_DOWN, .KEY_UP, .CHAR, .MOUSE_DOWN, .MOUSE_UP, .MOUSE_MOVE, .MOUSE_SCROLL, .CLIPBOARD_PASTED, .FILES_DROPPED:
 			if e.type == .KEY_DOWN {
@@ -722,7 +722,13 @@ event :: proc(e: ^sapp.Event) {
 				app.key_taken = false
 			}
 			if (e.type == .CHAR || e.type == .KEY_UP) && app.key_taken do return
-			if e.type == .FILES_DROPPED || (job_sheet_open() ? job_sheet_event(e) : mod_prompt_event(e)) do return
+			handled := e.type == .FILES_DROPPED
+			if !handled {
+				if job_sheet_open() do handled = job_sheet_event(e)
+				else if mod_prompt_open() do handled = mod_prompt_event(e)
+				else do handled = action_item_event(e)
+			}
+			if handled do return
 		}
 	}
 	// a peek (ui_peek.odin) is for looking: like the bell's popover it takes the keys and clicks
@@ -1000,6 +1006,7 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Confirm:   if bar_click_ok(string(hit)) do confirm_pending(string(hit))
 		case Hit_Cancel:    if bar_click_ok(string(hit)) do cancel_pending(string(hit))
 		case Hit_Panel_Head: ui_do(core.Set_Panel_Collapsed{panel = string(hit), collapsed = !core.panel_collapsed(string(hit))})
+		case Hit_Action_Item: action_item_open_for(hit.tab_id, hit.item_id)
 		case Hit_Mod_Panel_Btn:
 			for p in state.mod_panels {
 				if p.mod_id != hit.mod_id || p.panel_id != hit.panel_id || p.session_id != hit.session_id do continue
@@ -1047,7 +1054,7 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Peek: // peek_event takes the panel's clicks first
 		case Hit_Deck_Card, Hit_Deck_More: deck_click(hit, app.pointer) // the Deck view's cards (ui_deck.odin)
 		case Hit_Spage:     settings_page_click(int(hit)) // the Settings page (ui_settings_page.odin)
-		case Hit_Menu_Row, Hit_Divider, Hit_Pop, Hit_Sheet_Close, Hit_Setup, Hit_Job_Sheet, Hit_Editor_Tool, Hit_Bell, Hit_Changes: // menu_event, the divider, the popover, the sheet and the editor take these first
+		case Hit_Menu_Row, Hit_Divider, Hit_Pop, Hit_Sheet_Close, Hit_Setup, Hit_Job_Sheet, Hit_Action_Item_UI, Hit_Editor_Tool, Hit_Bell, Hit_Changes: // menu_event, the divider, the popover, the sheet and the editor take these first
 		}
 		clay.SetPointerState(app.pointer, false)
 		app.redraw = true
@@ -1187,6 +1194,7 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	case Hit_Confirm: delete(string(x))
 	case Hit_Cancel:  delete(string(x))
 	case Hit_Panel_Head: delete(string(x))
+	case Hit_Action_Item: delete(x.item_id)
 	case Hit_More_Session: delete(string(x))
 	case Hit_Info_Session: delete(string(x))
 	case Hit_Mod_Panel_Btn:
@@ -1207,6 +1215,7 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	case Hit_Confirm: ui_hover = Hit_Confirm(strings.clone(string(x)))
 	case Hit_Cancel:  ui_hover = Hit_Cancel(strings.clone(string(x)))
 	case Hit_Panel_Head: ui_hover = Hit_Panel_Head(strings.clone(string(x)))
+	case Hit_Action_Item: ui_hover = Hit_Action_Item{tab_id = x.tab_id, item_id = strings.clone(x.item_id)}
 	case Hit_More_Session: ui_hover = Hit_More_Session(strings.clone(string(x)))
 	case Hit_Info_Session: ui_hover = Hit_Info_Session(strings.clone(string(x)))
 	case Hit_Mod_Panel_Btn:
@@ -1487,6 +1496,7 @@ ime_commit :: proc(text: string) {
 		tf_insert(f, text)
 		if state.focus_widget == "palette" do palette_edited()
 		if state.focus_widget == "sidebar_filter" do attention_keyed = false // typed in: Space is a space again (ui_peek.odin)
+	} else if action_item_open() { // modal overlay with non-text focus: never leak IME text to terminal behind scrim
 	} else if atlas_page_shown() {
 		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
 			editor_ime_commit(ft.ed, text)
@@ -1507,7 +1517,7 @@ ime_commit :: proc(text: string) {
 
 ime_set_marked :: proc(text: string, caret: int) {
 	if !autotest_allows_input() do return
-	if text != "" && peek_is_open() { 	// a peek takes no text: no composition, here or in the platform (ui_peek.odin)
+	if text != "" && (peek_is_open() || (action_item_open() && action_item_ui.focus != .Field)) { 	// takes no text: no composition, here or in the platform
 		ime_os_cancel()
 		return
 	}

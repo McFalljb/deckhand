@@ -250,3 +250,28 @@ tf_columns :: proc(f: ^Text_Field) -> (cursor, sel_lo, sel_hi: int) {
 	lo, hi := tf_selection(f)
 	return strings.rune_count(string(f.buf[:f.cursor])), strings.rune_count(string(f.buf[:lo])), strings.rune_count(string(f.buf[:hi]))
 }
+
+// A multi-line field's cursor one line up (d < 0) or down (d > 0), at the same column.
+tf_line_move :: proc(f: ^Text_Field, d: int) {
+	s := tf_text(f)
+	start := strings.last_index_byte(s[:f.cursor], '\n') + 1
+	col := f.cursor - start
+	if d < 0 {
+		if start == 0 do f.cursor = 0
+		else {
+			prev := strings.last_index_byte(s[:start - 1], '\n') + 1
+			f.cursor = min(prev + col, start - 1)
+		}
+	} else {
+		nl := strings.index_byte(s[f.cursor:], '\n')
+		if nl < 0 do f.cursor = len(s)
+		else {
+			next := f.cursor + nl + 1
+			end := strings.index_byte(s[next:], '\n')
+			line_end := end < 0 ? len(s) : next + end
+			f.cursor = min(next + col, line_end)
+		}
+	}
+	for f.cursor > 0 && f.cursor < len(s) && (s[f.cursor] & 0xC0) == 0x80 do f.cursor -= 1
+	f.anchor = f.cursor
+}

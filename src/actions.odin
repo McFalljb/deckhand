@@ -463,6 +463,11 @@ ACTIONS := [?]Action {
 	{id = "toggle_right", label = "Toggle right panels", keys = "⌥⌘B", make = proc() -> (core.Command, bool) {
 		return core.Set_Layout{right_open = !state.layout.right_open}, true
 	}},
+	{id = "answer_action_item", label = "Answer open action item", make = proc() -> (core.Command, bool) {
+		pt := action_item_active_tab()
+		if pt == nil || len(pt.action_items) == 0 do return nil, false
+		return core.Focus_Take{widget = "action_item"}, true
+	}, ui = proc() {action_item_open_first()}, detail = action_item_palette_detail},
 	// the Settings page in the centre (ui_settings_page.odin): the user's only, as its focus widget
 	{id = "settings", label = "Settings…", keys = "⌘,", make = proc() -> (core.Command, bool) {
 		return core.Set_Focus{"settings_page"}, true
@@ -992,7 +997,7 @@ action_run :: proc(id: string, menu := "") {
 	defer client.busy -= 1
 	a := action_by_id(id)
 	if a == nil do return
-	if id != "quit" && job_sheet_open() do return // modal: nothing behind it takes over (menubar.odin greys these)
+	if id != "quit" && (job_sheet_open() || action_item_open()) do return // modal: nothing behind it takes over (menubar.odin greys these)
 	if peek_action(id) do return // a peek's own (⌥⌘A, Close tab: the peek's); any other closes it first (ui_peek.odin)
 	if a.pick_folder {
 		for &b, i in ACTIONS do if &b == a do palette.pick_for = i + 1

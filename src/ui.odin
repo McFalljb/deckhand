@@ -653,6 +653,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		shortcuts_layout(w, h)
 		setup_layout(w, h) // the first-run sheet (ui_setup.odin)
 		job_sheet_layout(w, h) // the job sheet (ui_job_sheet.odin)
+		action_item_layout(w, h) // action item answer overlay (ui_action_item.odin)
 		peek_layout(w, h) // a peeked tab over the centre (ui_peek.odin)
 		if palette_is_open() do palette_layout(w, h)
 		if mod_prompt_open() do mod_prompt_layout(w, h)
@@ -682,6 +683,7 @@ field_text :: proc(id: clay.ElementId, f: ^Text_Field, placeholder: string) {
 // The focused text field, its text element and its box (for clicks).
 focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	if job_sheet_open() do return &job_sheet.fields[job_sheet.focus], clay.ID("jstext"), clay.ID("jsfield", u32(job_sheet.focus))
+	if action_item_open() do return action_item_focused_field()
 	if setup_open() && setup_ui.edit != SETUP_EDIT_NONE do return &setup_ui.field, clay.ID("setup_field_text"), clay.ID("setup_field_box") // the setup sheet's accounts step
 	switch state.focus_widget {
 	case "rename_project", "rename_session": return &rename_field, clay.ID("rename_text"), clay.ID("rename_field")
@@ -1401,12 +1403,17 @@ right_column :: proc(cs: ^core.Open_Session, h: f32) {
 				gap(SP_2)
 			}
 			mod_panel_n := mod_panels_for_session_count(cs)
-			if (pt == nil || len(pt.panels) == 0) && mod_panel_n == 0 {
+			has_action_items := pt != nil && len(pt.action_items) > 0
+			if (pt == nil || (len(pt.panels) == 0 && !has_action_items)) && mod_panel_n == 0 {
 				if atlas_page_shown() do empty_state("Nothing running", "Atlas subagents, shells and todos show here", inner_w)
 				else if from_claude do empty_state("Nothing running", "Todos and subagents from Claude", inner_w)
 				else do empty_state("Nothing running", RIGHT_EMPTY_HINT, inner_w)
 			} else {
 				if pt != nil {
+					if has_action_items {
+						action_item_section(pt, inner_w)
+						if len(pt.panels) > 0 || mod_panel_n > 0 do gap(SP_2)
+					}
 					for &p, i in pt.panels {
 						if i > 0 do gap(SP_2)
 						panel_section(&p, i, inner_w)
@@ -1552,6 +1559,8 @@ Hit :: union {
 	Hit_Sheet_Close,
 	Hit_Setup, // the first-run sheet (ui_setup.odin)
 	Hit_Job_Sheet, // the job sheet (ui_job_sheet.odin)
+	Hit_Action_Item, // right sidebar action item row (ui_action_item.odin)
+	Hit_Action_Item_UI, // action item overlay controls (ui_action_item.odin)
 	Hit_Editor_Tool, // the editor's toolbar (editor_view.odin)
 	Hit_Files, // the left column's tab switch and the Files tab (ui_files.odin)
 	Hit_Reload, // the hot-reload bars' buttons (ui_reload.odin)
@@ -1631,6 +1640,7 @@ ui_hit :: proc() -> Hit {
 	if setup_open() do return setup_hit() // and the first-run sheet (ui_setup.odin)
 	if menu.open && job_sheet_open() do return menu_hit() // dropdown opened from the job sheet
 	if job_sheet_open() do return job_sheet_hit() // and the job sheet (ui_job_sheet.odin)
+	if action_item_open() do return action_item_hit() // and the action item overlay (ui_action_item.odin)
 	if settings_open() do return settings_hit() // and the settings popover
 	if bell_open() do return bell_hit() // and the bell's
 	if menu.open do return menu_hit() // the menu covers everything too
@@ -1673,6 +1683,7 @@ ui_hit :: proc() -> Hit {
 		if h := mod_panels_hit(); h != nil do return h
 		right_cs := atlas_page_shown() ? core.home_session() : core.cur()
 		if pt := core.right_panels_tab(right_cs); pt != nil {
+			if h := action_item_sidebar_hit(pt); h != nil do return h
 			for p, i in pt.panels do if panel_has_body(p) && clay.PointerOver(clay.ID("panelhead", u32(i))) do return Hit_Panel_Head(p.id)
 		}
 	}
@@ -1683,6 +1694,27 @@ ui_hit :: proc() -> Hit {
 	return nil
 }
 
+// The caret rect of a multi-line Clay text element (shared by ui_job_sheet.odin and ui_action_item.odin).
+multiline_caret_rect :: proc(cmds: clay.ClayArray(clay.RenderCommand), shown: string, caret_at: int) -> ([4]f32, bool) {
+	if shown == "" do return {}, false
+	base := uintptr(raw_data(shown))
+	for i in 0 ..< cmds.length {
+		c := &cmds.internalArray[i]
+		if c.commandType != .Text do continue
+		td := c.renderData.text
+		p := uintptr(td.stringContents.chars)
+		if p < base || p >= base + uintptr(len(shown)) do continue
+		start := int(p - base)
+		n := int(td.stringContents.length)
+		if caret_at < start || caret_at >= start + n do continue
+		kind, bold := font_id_split(td.fontId)
+		b := c.boundingBox
+		x := b.x + text_width(shown[start:caret_at], kind, bold)
+		return {x, b.y, px(CARET_W), b.height}, true
+	}
+	return {}, false
+}
+
 // Caret, selection and composition underline of the focused field (after
 // ui_draw). Also remembers the caret for the input method's candidate window.
 ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
@@ -1690,10 +1722,14 @@ ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 	if f == nil do return
 	d := clay.GetElementData(text_id)
 	if !d.found do return
-	if job_sheet_open() {
-		// the sheet draws its own caret and composition (multi-line fields);
+	if job_sheet_open() || action_item_open() {
+		// multi-line sheets draw their own caret and composition;
 		// the input method's candidate window goes under that caret
-		if r, ok := job_sheet_caret_rect(cmds); ok {
+		r: [4]f32
+		ok: bool
+		if job_sheet_open() do r, ok = job_sheet_caret_rect(cmds)
+		else do r, ok = action_item_caret_rect(cmds)
+		if ok {
 			ime.caret_rect = r
 			return
 		}

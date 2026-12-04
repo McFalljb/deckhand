@@ -50,8 +50,8 @@ From left to right:
 - **The centre**: the tabs of the session you are looking at, and the tab itself (pi, a shell, a
   file or the session's changes). **Settings** (⌘,) is a page here too: see
   [The Settings page](#the-settings-page).
-- **The right column** (⌥⌘B): panels that the session's pi publishes, such as its todo list,
-  background shells and subagents. Click a panel's heading to fold it.
+- **The right column** (⌥⌘B): open **Action items** and panels that the session's pi publishes,
+  such as its todo list, background shells and subagents. Click a section's heading to fold it.
 - **Atlas Control Center** (⌘J): opens a full-width Atlas workspace from the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs` (which shows an amber pending badge when mod/rule approvals wait or a pause is active), with full-width tabs for **Chat**, **Inbox**, **Memory**, **Instructions & Skills**, **Mods**, **Jobs**, and **History & Safety**, paired with Deckhand's right sidebar bound to Atlas's own Health card, Subagents, Shells, Todos, and Usage.
 
 The top bar holds, from left to right: show/hide the left column (⌘B), New chat (⌘N), the
@@ -694,7 +694,7 @@ own shape as well as its colour, so you can tell them apart without the colour:
 | a turning arc (blue-green) | working; it holds still with **Reduce motion** |
 | a pie (blue-green) | working, and it said how far along it is: filled that far |
 | a shield (amber) | it wants a yes or no: permission to run a tool or make an edit |
-| **?** (amber) | it asked you something (faint amber: its last answer ended with a question) |
+| **?** (amber) | it asked you something (faint amber: its last answer ended with a question, or an idle pi tab has open action items in the right sidebar) |
 | a lock (amber) | it wants you to log in |
 | a solid disc (amber) | it waits for you, for something it did not name (a pi dialog) |
 | a check (blue, the accent: terracotta in Warm) | it finished while you were not looking (or you marked it unread); looking at the tab clears it |
@@ -963,6 +963,25 @@ do is up to the chats folder's own instructions, which you write: its `AGENTS.md
   there, and that folder becomes an ordinary project. **Chats folder: back to the default**
   undoes it (the main folder's `chats/`, or `~/Chats` without a main folder). The same as
   Settings › Folders' chats row (see [Your folders](#your-folders)).
+
+### Action items
+
+A pi agent can leave non-blocking questions, choices, or clarifications for you using its
+`action_item` tool without pausing its current turn. Open items appear at the top of the session's
+right sidebar (regular sessions, Chats, and Atlas Control Center) under **Action items**:
+
+- **Answering:** click any item in the right sidebar — or run **Answer open action item** from the
+  command palette (⌘K) — to open its overlay with its title, Markdown context (rendered strictly as
+  data), optional fallback plan, choices, and multi-line answer box.
+- **Keyboard controls:** press **1**–**9** to pick or toggle choices (while the answer box is not
+  focused), **Tab** / **⇧Tab** to move between choices, the answer box, Cancel, and Submit,
+  **⌘↩** to submit, and **Esc** to close.
+- **Delivery and editing:** answers submitted while the agent is working queue as **queued** and
+  arrive together as one follow-up message when the turn ends (or start a turn immediately if the
+  agent is idle). Click a queued item before the turn ends to edit your answer.
+- **Attention:** while the agent works, its status stays working; once it becomes idle with open
+  action items still unanswered, the session shows a **?** mark.
+- **Turning it off:** toggle **Action items** (`action-items`) in Settings › Coding agents › pi.
 
 ### Usage
 
@@ -4023,6 +4042,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Badge the Dock icon |  | the number of sessions that need you on the Dock icon |
 | Toggle left column | ⌘B | |
 | Toggle right panels | ⌥⌘B | |
+| Answer open action item |  | open the first open action item for the current session |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text |
 | Next tab, Previous tab | ⇧⌘], ⇧⌘[ | |
 | Next session, Previous session | ⌥⌘↓, ⌥⌘↑ | |

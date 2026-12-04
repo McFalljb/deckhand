@@ -263,7 +263,7 @@ menubar_state :: proc(tag: int) -> (enabled, checked: bool) {
 	if it.action != "" do enabled = action_ok(it.action)
 	// the job sheet is modal: the menu's actions wait (Quit asks it first;
 	// the Edit menu's keys go to its fields)
-	if enabled && it.action != "" && it.action != "quit" && job_sheet_open() do enabled = false
+	if enabled && it.action != "" && it.action != "quit" && (job_sheet_open() || action_item_open()) do enabled = false
 	if enabled && it.ok != nil do enabled = it.ok()
 	checked = it.check != nil && it.check()
 	return

@@ -41,7 +41,7 @@ Pane_Drop_Target :: struct {
 // where no pane is laid out (never the focused pane instead).
 files_pane_target :: proc(x, y: f32) -> Pane_Drop_Target {
 	if over_sidebar(x) do return {}
-	if palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || peek_is_open() || bell_open() do return {}
+	if palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open() || peek_is_open() || bell_open() do return {}
 	if atlas_page_shown() && inside(clay.ID("atlas_page"), x, y) do return {}
 	s := core.cur()
 	if s == nil do return {}

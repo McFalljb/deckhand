@@ -1361,6 +1361,8 @@ hit_inert :: proc(h: Hit) -> bool {
 			_, forced := row_state(p.cwd)
 			return forced
 		}
+	case Hit_Action_Item_UI:
+		return x.what == .Scrim || x.what == .Field
 	}
 	return false
 }
@@ -1962,7 +1964,7 @@ add_project_dialog :: proc() {
 // the current tab's terminal the paths are pasted shell-quoted,
 // as other terminals do. Anywhere else: nothing.
 sidebar_drop :: proc(paths: []string, x, y: f32) {
-	if job_sheet_open() do return // the job sheet is modal: nothing behind it takes files
+	if job_sheet_open() || action_item_open() do return // modal sheets: nothing behind them takes files
 	if over_sidebar(x) {
 		if files_finder_drop(paths, x, y) do return
 		for p in paths do if os.is_dir(p) do ui_do(core.Add_Project{cwd = p})

@@ -1400,7 +1400,7 @@ app_focus_tick :: proc() {
 // keyboard, the job sheet is shut, no peek shows (it takes the keys: a key held in the app is let
 // go, #113) and the window is in front.
 app_wants_keys :: proc(a: ^App_Proc) -> bool {
-	return core.tab_focused(a.tab_id) && a.pid != 0 && state.focus_widget == "" && !job_sheet_open() && !peek_is_open() && app.window_active
+	return core.tab_focused(a.tab_id) && a.pid != 0 && state.focus_widget == "" && !job_sheet_open() && !action_item_open() && !peek_is_open() && app.window_active
 }
 
 @(private = "file")
@@ -1418,7 +1418,7 @@ app_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	r := pane_rect(p)
 	if e.type == .MOUSE_DOWN && app_bar_click(a, e.mouse_x, e.mouse_y) do return true
 	if a.pid == 0 do return false
-	overlay := palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || bell_open()
+	overlay := palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open() || bell_open()
 	covered := overlay || atlas_page_shown()
 	o := app_snap(r) // the frame's origin (app_draw)
 	x, y := (e.mouse_x - o.x) / app.dpi, (e.mouse_y - o.y) / app.dpi
@@ -1454,7 +1454,7 @@ app_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	}
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .KEY_UP:
-		if state.focus_widget != "" || job_sheet_open() do return false
+		if state.focus_widget != "" || job_sheet_open() || action_item_open() do return false
 		if e.modifiers & sapp.MODIFIER_SUPER != 0 do return false // Deckhand's shortcuts
 	case .MOUSE_DOWN, .MOUSE_SCROLL:
 		if covered do return false

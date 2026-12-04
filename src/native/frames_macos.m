@@ -465,6 +465,21 @@ int dh_frames_serve_start(void* mtl_device) {
     return 1;
 }
 
+// Unit tests: enables the channel table and a synthetic service name without Mach
+// bootstrap_check_in or a Metal GPU, so tests work in sandboxes and stop cleanly. Never in a
+// process that called dh_frames_serve_start: they share g_started and g_service.
+void dh_frames_test_serve_start(void) {
+    if (!g_q) g_q = dispatch_queue_create("dev.deckhand.frames", DISPATCH_QUEUE_SERIAL);
+    snprintf(g_service, sizeof g_service, "dev.deckhand.frames.test.%d", getpid());
+    g_started = 1;
+}
+
+void dh_frames_test_serve_stop(void) {
+    if (g_q) dispatch_sync(g_q, ^{});
+    g_service[0] = '\0';
+    g_started = 0;
+}
+
 const char* dh_frames_service(void) { return g_service; }
 uint64_t dh_frames_device_id(void) { return g_device ? g_device.registryID : 0; }
 int dh_frames_qlimit(void) {

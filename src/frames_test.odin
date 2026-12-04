@@ -10,10 +10,15 @@ import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:strings"
+import "core:sync"
+import "core:sys/posix"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "core"
+import cw "corewire"
 import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
@@ -422,4 +427,209 @@ browser_ring_due_rules :: proc(t: ^testing.T) {
 	testing.expect(t, !browser_ring_due(1792, 1792, 1200, 1640, at(t0, 4950), t0, at(t0, 5000)), "shrinking: not yet")
 	testing.expect(t, browser_ring_due(1792, 1792, 1200, 1640, at(t0, 4850), t0, at(t0, 5000)), "shrunk and settled")
 	testing.expect(t, !browser_ring_due(1792, 1792, 0, 0, t0, t0, at(t0, 5000)), "nothing painted")
+}
+
+// Separate-core regression test: app_spawn must open the Mach frame channel and push window.facts
+// (frames_service) + window.tab_facts (frames_key) on core.sock BEFORE asking the core to mint the
+// app's socket token, so the core always has the service + key before the child process can say
+// hello. Also verifies a refused mint disarms and wipes the opened channel (no leak on close).
+// Helper for app_spawn separate-core ordering tests: runs app_spawn over a real core.sock
+// socketpair (with or without client.facting already true) using the sandbox-safe test frame
+// channel server, and returns the exact JSON frames written to core.sock in FIFO order.
+@(private = "file")
+app_spawn_check_separate_order :: proc(t: ^testing.T, while_facting: bool, check_refused_cleanup: bool) {
+	when ODIN_OS == .Darwin {
+		context.allocator = runtime.heap_allocator()
+		heap := runtime.heap_allocator()
+		fds: [2]posix.FD
+		testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+
+		saved_client := client
+		saved_frames_ok := frames_ok
+		saved_root := core.home_root
+		tmp_root := fmt.aprintf("%s/dh-appspawn-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid(), time.now()._nsec % 1_000_000_000)
+		os.make_directory_all(tmp_root)
+		core.home_root = tmp_root
+
+		dh_frames_test_serve_start()
+		frames_ok = 1
+
+		client = {}
+		client.attached = true
+		client.main = sync.current_thread_id()
+		client.facting = while_facting
+		client.results = make(map[string]core.Result, heap)
+		client.abandoned = make(map[string]bool, heap)
+		client.tab_facts_sent = make(map[u64]string, heap)
+
+		sock_win: cw.Sock_Transport
+		sock_core: cw.Sock_Transport
+		cw.sock_open(&sock_win, fds[0])
+		cw.sock_open(&sock_core, fds[1])
+		client.sock = &sock_win
+
+		TAB :: u64(0x7E57_0000_0077)
+		a := new(App_Proc)
+		a.tab_id = TAB
+		a.ring.shown_slot = -1
+		apps[TAB] = a
+
+		defer {
+			if TAB in apps do app_drop(TAB)
+			dh_frames_test_serve_stop()
+			client.sock = nil
+			cw.sock_destroy(&sock_win)
+			cw.sock_destroy(&sock_core)
+			for k, r in client.results {
+				delete(k, heap)
+				core.result_free(r)
+			}
+			delete(client.results)
+			for k in client.abandoned do delete(k, heap)
+			delete(client.abandoned)
+			for _, v in client.tab_facts_sent do delete(v, heap)
+			delete(client.tab_facts_sent)
+			delete(client.facts_sent, heap)
+			client = saved_client
+			frames_ok = saved_frames_ok
+			core.home_root = saved_root
+			os.remove_all(tmp_root)
+			delete(tmp_root)
+		}
+
+		testing.expect(t, app_spawn(a, {"/usr/bin/true"}, "/"), "app_spawn failed")
+		if while_facting {
+			testing.expect(t, client.facting, "nested client_facts must preserve outer client.facting guard")
+		}
+
+		// Read every message written to core.sock in exact FIFO order.
+		msgs := make([dynamic]string, context.temp_allocator)
+		for _ in 0 ..< 16 {
+			if !cw.sock_wait(&sock_core, 50) do break
+			f, err := cw.sock_recv(&sock_core, context.temp_allocator)
+			if err != .None do break
+			append(&msgs, strings.clone(string(f.payload), context.temp_allocator))
+		}
+
+		expected_key, key_ok := frames_chan_key(TAB)
+		testing.expect(t, key_ok && len(expected_key) == 64, "expected 64-hex channel key")
+		key_needle := fmt.tprintf(`"frames_key":"%s"`, expected_key)
+
+		facts_idx, tab_facts_idx, mint_idx := -1, -1, -1
+		for m, i in msgs {
+			if facts_idx < 0 && strings.contains(m, `"type":"window.facts"`) && strings.contains(m, `"frames_service":"dev.deckhand.frames.test.`) {
+				facts_idx = i
+			}
+			if tab_facts_idx < 0 && strings.contains(m, `"type":"window.tab_facts"`) && strings.contains(m, key_needle) {
+				tab_facts_idx = i
+			}
+			if mint_idx < 0 && strings.contains(m, `"op":"mint"`) {
+				mint_idx = i
+			}
+		}
+		testing.expectf(t, facts_idx >= 0, "expected window.facts with frames_service on core.sock (got %d msgs)", len(msgs))
+		testing.expectf(t, tab_facts_idx >= 0, "expected window.tab_facts with tab's frames_key on core.sock (got %d msgs)", len(msgs))
+		testing.expectf(t, mint_idx >= 0, "expected App_Socket mint request on core.sock (got %d msgs)", len(msgs))
+		testing.expectf(t, facts_idx >= 0 && facts_idx < mint_idx, "window.facts (%d) must precede mint (%d)", facts_idx, mint_idx)
+		testing.expectf(t, tab_facts_idx >= 0 && tab_facts_idx < mint_idx, "window.tab_facts (%d) must precede mint (%d)", tab_facts_idx, mint_idx)
+
+		// Channel key is non-zero while waiting for mint.
+		key_before: [32]u8
+		zero_key: [32]u8
+		testing.expect(t, dh_frames_chan_key(TAB, &key_before[0]) == 1 && key_before != zero_key, "channel key should be active before mint resolves")
+
+		if check_refused_cleanup {
+			// Failure path: mint refused -> channel is disarmed and its key wiped (and close frees the slot).
+			mint_id := strings.clone(a.mint_id, heap)
+			client.results[mint_id] = {ok = false, error = strings.clone("refused", heap)}
+			// Reply ok to the App_Update tab_host.event so tab_host_report_now returns immediately.
+			responder := thread.create_and_start_with_poly_data(&sock_core, proc(sc: ^cw.Sock_Transport) {
+				if !cw.sock_wait(sc, 2000) do return
+				f, err := cw.sock_recv(sc, context.temp_allocator)
+				if err != .None do return
+				text := string(f.payload)
+				if idx := strings.index(text, `"id":"`); idx >= 0 {
+					rest := text[idx + 6:]
+					if end := strings.index_byte(rest, '"'); end > 0 {
+						reply := fmt.tprintf(`{{"v":1,"type":"result","id":"%s","result":{{"ok":true}}}}`, rest[:end])
+						cw.sock_send(sc, cw.JSON_CHANNEL, .Data, transmute([]u8)reply)
+					}
+				}
+			})
+			_ = app_frames_tick()
+			thread.join(responder)
+			thread.destroy(responder)
+			key_after: [32]u8
+			_ = dh_frames_chan_key(TAB, &key_after[0])
+			testing.expect(t, key_after == zero_key, "refused mint must wipe and stop the opened frame channel")
+
+			app_drop(TAB)
+			testing.expect_value(t, dh_frames_chan_key(TAB, &key_after[0]), c.int(0))
+		}
+	}
+}
+
+@(test)
+app_spawn_sends_frame_facts_before_mint :: proc(t: ^testing.T) {
+	app_spawn_check_separate_order(t, while_facting = false, check_refused_cleanup = true)
+}
+
+// Regression test (PR #353 review): when app_spawn is entered from a tab_host.call handled
+// inside client_facts()'s client_pump() (client.facting == true), window.facts and
+// window.tab_facts with this tab's fresh key must still go out before App_Socket{.Mint}.
+@(test)
+app_spawn_sends_frame_facts_before_mint_while_facting :: proc(t: ^testing.T) {
+	app_spawn_check_separate_order(t, while_facting = true, check_refused_cleanup = false)
+}
+
+// In-process configuration (memory link, client.sock == nil): app_spawn delivers window.facts and
+// window.tab_facts into the core before spawning the child, both normally and while client.facting
+// is true.
+@(test)
+app_spawn_in_process_delivers_frame_facts_before_launch :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin {
+		context.allocator = runtime.heap_allocator()
+		saved_frames_ok := frames_ok
+		saved_root := core.home_root
+		tmp_root := fmt.aprintf("%s/dh-appspawn-inproc-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid(), time.now()._nsec % 1_000_000_000)
+		os.make_directory_all(tmp_root)
+		core.home_root = tmp_root
+
+		dh_frames_test_serve_start()
+		frames_ok = 1
+		was_attached := client.attached
+		saved_main := client.main
+		if !was_attached do client_attach()
+		client.main = sync.current_thread_id()
+		defer {
+			client.main = saved_main
+			if !was_attached && client.attached do core.core_detach_window()
+			dh_frames_test_serve_stop()
+			frames_ok = saved_frames_ok
+			core.home_root = saved_root
+			os.remove_all(tmp_root)
+			delete(tmp_root)
+		}
+		if !testing.expect(t, client.attached && !client_separate(), "attached in-process") do return
+
+		for while_facting in ([2]bool{false, true}) {
+			TAB := while_facting ? u64(0x7E57_0000_0089) : u64(0x7E57_0000_0088)
+			a := new(App_Proc)
+			a.tab_id = TAB
+			a.ring.shown_slot = -1
+			apps[TAB] = a
+			saved_facting := client.facting
+			client.facting = while_facting
+			ok := app_spawn(a, {"/usr/bin/true"}, "/")
+			client.facting = saved_facting
+			testing.expectf(t, ok, "in-process app_spawn failed (facting=%v)", while_facting)
+			want_key, key_ok := frames_chan_key(TAB)
+			testing.expect(t, key_ok && len(want_key) == 64, "channel key open")
+			svc, got_key, _, _, _, known := core.window_app_hello(TAB)
+			testing.expectf(t, known, "core must know window facts before launch (facting=%v)", while_facting)
+			testing.expectf(t, strings.has_prefix(svc, "dev.deckhand.frames.test."), "expected test service, got %q (facting=%v)", svc, while_facting)
+			testing.expectf(t, got_key == want_key, "core hello key mismatch: got %q, want %q (facting=%v)", got_key, want_key, while_facting)
+			app_drop(TAB)
+		}
+	}
 }

@@ -470,6 +470,7 @@ app_mint_tick :: proc(a: ^App_Proc) {
 		if time.tick_since(a.mint_at) < APP_CALL_TIMEOUT && !client.lost do return
 		app_log_line(a, "[Deckhand] Deckhand's background core gave no token for the app: not started")
 		app_mint_drop(a)
+		if frames_ok == 1 do dh_frames_chan_stop(a.tab_id)
 		tab_host_report_now(core.App_Update{tab_id = a.tab_id, status = .Exited, exit_code = 127})
 		return
 	}
@@ -482,7 +483,10 @@ app_mint_tick :: proc(a: ^App_Proc) {
 	started := len(sock) > 0 && app_spawn_env(a, a.mint_argv, a.mint_cwd, app_env(a.tab_id, sock[:]))
 	if !r.ok do app_log_line(a, fmt.tprintf("[Deckhand] no token from Deckhand's background core: %s", r.error))
 	app_mint_drop(a, taken = true)
-	if !started do tab_host_report_now(core.App_Update{tab_id = a.tab_id, status = .Exited, exit_code = 127})
+	if !started {
+		if frames_ok == 1 do dh_frames_chan_stop(a.tab_id)
+		tab_host_report_now(core.App_Update{tab_id = a.tab_id, status = .Exited, exit_code = 127})
+	}
 }
 
 // The app's connection is the core's socket's: in process the window calls it; with a separate
@@ -551,28 +555,40 @@ app_spawn :: proc(a: ^App_Proc, argv: []string, cwd: string) -> bool {
 		a.out.log_fd = posix.open(strings.clone_to_cstring(a.log_path, context.temp_allocator), {.WRONLY, .CREAT, .APPEND, .CLOEXEC}, {.IRUSR, .IWUSR})
 	}
 	app_log_line(a, fmt.tprintf("[Deckhand] starting: %s", strings.join(argv, " ", context.temp_allocator)))
+	// Open the frame channel and push its service + key to the core BEFORE asking a separate
+	// core to mint the app's socket token: window.facts, window.tab_facts and App_Socket{.Mint}
+	// travel in FIFO order on core.sock, so by the time the Mint reply arrives in app_mint_tick
+	// (or synchronously in-process), the core already holds service + key before the child can say
+	// hello. The child's pgid/sid is set once spawned (app_spawn_env).
+	key: [32]u8
+	crypto.rand_bytes(key[:])
+	if frames_ok == 1 do dh_frames_chan_open(a.tab_id, &key[0], 0, 0)
+	crypto.zero_explicit(&key, size_of(key))
+	client_facts()
 	if client_separate() {
 		app_mint_ask(a, argv, cwd)
 		return true
 	}
+	// In-process: if app_spawn ran inside client_facts()'s pump (client.facting == true),
+	// client_facts() queued the new key on the memory link without re-pumping; drain it into
+	// the core before launching the child so hello sees it immediately (past the pump's cap too).
+	if client_link_up() do for core.window_link_pump() {}
 	return app_spawn_env(a, argv, cwd, app_env(a.tab_id, nil))
 }
 
-// The rest of app_spawn, with the app's environment.
+// The rest of app_spawn, with the app's environment (channel already opened in app_spawn).
 @(private = "file")
 app_spawn_env :: proc(a: ^App_Proc, argv: []string, cwd: string, env: []string) -> bool {
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for x, i in argv do c_argv[i] = strings.clone_to_cstring(x, context.temp_allocator)
 	c_env := make([]cstring, len(env) + 1, context.temp_allocator)
 	for e, i in env do c_env[i] = strings.clone_to_cstring(e, context.temp_allocator)
-	// the channel first: the hello reply carries its key; the process is set once spawned
-	key: [32]u8
-	crypto.rand_bytes(key[:])
-	if frames_ok == 1 do dh_frames_chan_open(a.tab_id, &key[0], 0, 0)
-	crypto.zero_explicit(&key, size_of(key))
-	client_facts() // its key reaches the core before the program can say hello (client.odin)
 	fds: [2]posix.FD
-	if posix.pipe(&fds) != .OK do return false
+	if posix.pipe(&fds) != .OK {
+		if frames_ok == 1 do dh_frames_chan_stop(a.tab_id)
+		app_sock_forget(a.tab_id)
+		return false
+	}
 	posix.fcntl(fds[0], .SETFD, i32(posix.FD_CLOEXEC))
 	posix.fcntl(fds[1], .SETFD, i32(posix.FD_CLOEXEC)) // other spawns meanwhile must not inherit it (dup2 into 1 and 2 clears it there)
 	attr, fa: [512]u8
@@ -586,6 +602,9 @@ app_spawn_env :: proc(a: ^App_Proc, argv: []string, cwd: string, env: []string) 
 	core.posix_spawn_file_actions_adddup2(&fa, i32(fds[1]), 2)
 	core.posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(cwd, context.temp_allocator))
 	pid: posix.pid_t
+	// No client_facts() here: app_spawn sent this tab's facts before the mint request (or pumped
+	// them into the core in-process), and a pump between pipe() and the launch could run window
+	// code that drops this tab.
 	// argv[0] on PATH; the child's environment is env
 	sync.rw_mutex_shared_lock(&core.fork_lock) // fork_lock, pty.odin
 	err := posix.posix_spawnp(&pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))
@@ -594,6 +613,7 @@ app_spawn_env :: proc(a: ^App_Proc, argv: []string, cwd: string, env: []string) 
 	if err != .NONE {
 		posix.close(fds[0])
 		app_log_line(a, fmt.tprintf("[Deckhand] could not start %s (%v)", argv[0], err))
+		if frames_ok == 1 do dh_frames_chan_stop(a.tab_id)
 		app_sock_forget(a.tab_id)
 		return false
 	}

@@ -125,12 +125,14 @@ build, pi starts without it.
 **Read-only.** Read-only jobs (`access: read`) pass `--tools read,grep,find,ls --exclude-tools
 mcp__* --no-mcp`, which keeps every extension tool from the model. `PI_KIT_READONLY=1` also keeps
 `shell` from registering at all, and turns the optional `guardrails` read-only (blocks `edit`,
-`write` and mutating `bash` — judged per simple command by command word, `git` subcommand rules,
-in-place `sed`/`perl`/`awk`/`find`, and output redirections outside quotes, failing closed on
-unparseable syntax; catches accidental mutation rather than acting as a sandbox — plus secret
-redaction of what `read` returns). Chats are full pi (the
-former **Start chats read-only** is gone): what a chat's agent may do is the chats folder's
-`AGENTS.md`'s to say.
+`write` and mutating `bash` via `lib/shell-scanner.ts` — judged per simple command by command word,
+wrappers, `git` subcommand rules, in-place `sed`/`perl`/`awk`, `find -delete` and mutating
+`find -exec`/`fd -x`, shells reading stdin, and output redirections outside quotes; refusals name
+the reason and fail closed on unparseable syntax; catches accidental mutation rather than acting as
+a sandbox, so interpreters, script files, tools with write flags like `curl -o`/`make`/`docker`,
+and plain `$VAR` command words remain allowed — plus secret redaction of what `read` returns).
+Chats are full pi (the former **Start chats read-only** is gone): what a chat's agent may do is the
+chats folder's `AGENTS.md`'s to say.
 
 ## 3a. Antigravity in pi tabs (preview)
 

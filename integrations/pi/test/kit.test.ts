@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs";
-import { checkCommand, commandVerdict, configPaths, describeRules, isShellLog, loadRules, mergeLayers, parseConfig, PRESETS, redact, warnOnce } from "../lib/guardrails.ts";
+import { checkCommand, commandVerdict, configPaths, describeRules, isMutatingCommand, isShellLog, loadRules, mergeLayers, mutatingReason, parseConfig, PRESETS, redact, warnOnce } from "../lib/guardrails.ts";
 import { checkinText, clip, compilePattern, evictable, footerText, groupAlive, groupGone, groupSize, KEY_REDACTED, keyFilter, lastLines, lineMatcher, MATCH_CAP, MAX_LINE, panelRows, short, splitLines } from "../lib/shell.ts";
 
 // every temp folder this file makes goes in one of its own, removed when its tests end (they were
@@ -299,207 +299,406 @@ test("read-only blocks mutation with no config at all", () => {
 	for (const c of ["git commit -m x", "rm x", "echo x > f", "sed -i s/a/b/ f", "git worktree remove ../wt"]) assert.match(commandVerdict(c, true).block!, /Read-only/, c);
 });
 
-const READONLY_BLOCK = "Read-only session: mutating commands are not allowed.";
+const READONLY_PREFIX = "Read-only session: mutating commands are not allowed.";
 
-test("read-only scanner: allows read-only commands that previously false-positived", () => {
-	const allowed = [
-		// Real examples from production false positives
-		"git merge-base origin/main HEAD",
-		"git diff origin/main..HEAD -- engine/app/reset.odin",
-		"git diff origin/main..HEAD -- src/checkout.odin src/stash.odin src/tag.odin src/apply.odin src/am.odin src/switch.odin src/revert.odin",
-		"awk 'length > 200' file",
-		"python3 -c 'if x > 0: print(x)'",
-		'rg -n "a > b" src',
-		"jq '.[] | select(.n > 3)'",
-		"python3 - <<'EOF'\nif a > b:\n    print(a)\nEOF",
-		'rg -n "rm -rf" docs',
-		"grep -c cp file",
-		"ls build/tee-output",
-		'git log --grep="mv "',
-		"cat docs/mkdir.md",
-		"sed -n '1,5p' f && grep -i foo bar",
-		"sed -n '1,5p' f\ngrep -i foo bar",
-		"sed 's/-i/x/' f",
-		"git stash list",
-		"git stash show -p",
-		"git tag -l",
-		"git tag",
-		"git worktree list",
-		"git apply --check x.patch",
-		// Additional allowed cases
-		"git -C ../x merge-base a b",
-		"git --no-pager log --grep=reset",
-		"git diff -- 'src/checkout.ts'",
-		"git show HEAD:path/with/stash/in/it",
-		"git log --oneline | head -5",
-		"ls -la > /dev/null",
-		"cmd 2>&1 | tail -3",
-		"cmd 2>/dev/null",
-		'echo "a > b"',
-		`printf '%s\\n' "x >> y"`,
-		"[[ $a > $b ]]",
-		"rg 'rm|mv|cp' -n src",
-		"cat <<'EOF'\na > b\nrm -rf /\nEOF",
-		"python3 - <<'PY'\nopen('x','w').write('hi')\nPY",
-		"sed -n '1,5p' f",
-		"sed -e 's/-i/x/' f",
-		"find . -name '*.rm'",
-		"env FOO=1 git status",
-		"timeout 30 git log -1",
-		"xargs -n1 git show < ids.txt",
-		"git tag -l 'v*'",
-		"git branch -a --contains HEAD",
-		"git apply --check p.patch",
-		"git config --get user.name",
-		"git fetch origin",
-		// Extra read-only git, wrapper, and shell forms
-		"git config --list",
-		"git config -l",
-		"git remote -v",
-		"git remote show origin",
-		"git reflog",
-		"git submodule status",
-		"git submodule summary",
-		"git bisect log",
-		"git bisect view",
-		"git notes list",
-		"git notes show HEAD",
-		"git branch",
-		"git branch --show-current",
-		"git branch -vv",
-		"git tag -n 5",
-		"git tag --sort=-v:refname --format='%(refname:short)'",
-		"git tag -v v1.0",
-		"git apply --stat p.patch",
-		"git apply --numstat p.patch",
-		"git apply --summary p.patch",
-		"command -v rm",
-		"diff <(git show HEAD~1:a) <(git show HEAD:a)",
-		'cat <<< "a > b"',
-		"git status # rm -rf /",
-		"bash -c 'git status'",
-		"eval 'git log -1'",
-		"find . -exec grep -n foo {} +",
-		"if git diff --quiet; then echo clean; else echo dirty; fi",
-		"for f in src/*.ts; do wc -l \"$f\"; done",
-		"case \"$x\" in a|b) echo \"a > b\" ;; esac",
-		"echo $((1 > 0))",
-		"cat <<-EOF\n\ta > b\n\tEOF",
-		"cat <<'EOF'\n$(rm x)\nEOF",
-		"cat <<\\EOF\n$(rm x)\nEOF",
-	];
-	for (const c of allowed) {
-		assert.deepEqual(commandVerdict(c, true), { confirm: [] }, `should allow: ${c}`);
-	}
-});
+interface ScannerCase {
+	group: string;
+	cmd: string;
+	expect: "allow" | "refuse";
+	/** Substring expected in mutatingReason(cmd) and in commandVerdict(cmd, true).block when refused. */
+	reason?: string;
+}
 
-test("read-only scanner: refuses mutating commands, wrappers, redirections, and unparseable syntax", () => {
-	const refused = [
-		"rm x",
-		"/bin/rm -rf x",
-		"env X=1 rm x",
-		"git commit -m x",
-		"git -C ../x push",
-		"git -c a=b checkout main",
-		"git stash",
-		"git stash pop",
-		"git tag v1",
-		"git branch -D x",
-		"git worktree add ../y",
-		"git apply p.patch",
-		"git pull",
-		"git add -A",
-		"git clean -fd",
-		"echo x > f",
-		"echo x >> f",
-		"cmd &> out.log",
-		"cmd 2> err.log",
-		"cat > f <<'EOF'\nhello\nEOF",
-		"tee f < g",
-		"cmd | tee -a log",
-		"sed -i '' 's/a/b/' f",
-		"sed -ni 's/a/b/p' f",
-		"perl -pi -e 's/a/b/' f",
-		"find . -name '*.o' -delete",
-		"find . -exec rm {} +",
-		"xargs rm < list",
-		"ls | xargs -I{} mv {} d/",
-		"bash -c 'rm x'",
-		'sh -c "git commit -m x"',
-		'eval "$cmd"',
-		"echo $(rm x)",
-		"echo `touch f`",
-		"(cd d && mkdir e)",
-		"true && cp a b",
-		"a; mv b c",
-		"sudo ls",
-		"mkdir -p d",
-		"touch f",
-		"ln -s a b",
-		"truncate -s 0 f",
-		"dd if=a of=b",
-		"echo 'unterminated",
-		"cat <<EOF\nhello",
-		// Extra mutating coverage
-		"doas ls",
-		"rmdir d",
-		"install -m 755 a b",
-		"rsync -a a/ b/",
-		"trash foo",
-		"awk -i inplace '{print}' f",
-		"sed -i.bak 's/a/b/' f",
-		"sed --in-place 's/a/b/' f",
-		"git restore file",
-		"git gc",
-		"git prune",
-		"git init",
-		"git clone https://example.com/repo.git",
-		"git branch new-branch",
-		"git branch -a -D x",
-		"git tag -d v1",
-		"git tag -l -d v1",
-		"git submodule update",
-		"git bisect start",
-		"git reflog expire --all",
-		"git reflog delete HEAD@{0}",
-		"git notes add -m hi",
-		"git config user.name Foo",
-		"git config --unset user.name",
-		"git remote add upstream url",
-		"git remote set-url origin url",
-		"cat <<EOF\n$(rm x)\nEOF",
-		"zsh -c 'touch f'",
-		'bash -c "$cmd"',
-		"echo $(ls",
-		"echo \"unterminated",
-		"echo `ls",
-		"[[ $a > $b",
-		"timeout 30 rm x",
-		"nohup mv a b",
-		"stdbuf -oL tee f",
-		"nice -n 10 rm x",
-		"command rm x",
-		"builtin eval \"$cmd\"",
-		"time rm x",
-		"echo hi >| f",
-		"cmd <> f",
-		"cmd >& out.log",
-		"find . -execdir mv {} {}.bak \\;",
-		"find . -ok rm {} \\;",
-		"{ echo a; } > f",
-		"[[ $a > $b ]] > f",
-		"[[ $(rm x) == y ]]",
-		"cat <<< $(rm x)",
-		"diff <(rm x) <(ls)",
-		"bash -c -e 'rm x'",
-		"git apply -- --check",
-		"cat <<EOF\n'$(rm x)'\nEOF",
-		"env -S 'rm x'",
-		"ssh -p 2222 box 'rm -rf /tmp/x'",
-	];
-	for (const c of refused) {
-		assert.equal(commandVerdict(c, true).block, READONLY_BLOCK, `should refuse: ${c}`);
+const SCANNER_CASES: ScannerCase[] = [
+	// ---- git: allowed ----
+	{ group: "git", cmd: "git merge-base origin/main HEAD", expect: "allow" },
+	{ group: "git", cmd: "git diff origin/main..HEAD -- engine/app/reset.odin", expect: "allow" },
+	{ group: "git", cmd: "git diff origin/main..HEAD -- src/checkout.odin src/stash.odin src/tag.odin src/apply.odin src/am.odin src/switch.odin src/revert.odin", expect: "allow" },
+	{ group: "git", cmd: 'git log --grep="mv "', expect: "allow" },
+	{ group: "git", cmd: "git stash list", expect: "allow" },
+	{ group: "git", cmd: "git stash show -p", expect: "allow" },
+	{ group: "git", cmd: "git tag -l", expect: "allow" },
+	{ group: "git", cmd: "git tag", expect: "allow" },
+	{ group: "git", cmd: "git tag -l 'v*'", expect: "allow" },
+	{ group: "git", cmd: "git tag -n 5", expect: "allow" },
+	{ group: "git", cmd: "git tag --sort=-v:refname --format='%(refname:short)'", expect: "allow" },
+	{ group: "git", cmd: "git tag -v v1.0", expect: "allow" },
+	{ group: "git", cmd: "git tag --color=never", expect: "allow" },
+	{ group: "git", cmd: "git worktree list", expect: "allow" },
+	{ group: "git", cmd: "git apply --check x.patch", expect: "allow" },
+	{ group: "git", cmd: "git apply --stat p.patch", expect: "allow" },
+	{ group: "git", cmd: "git apply --numstat p.patch", expect: "allow" },
+	{ group: "git", cmd: "git apply --summary p.patch", expect: "allow" },
+	{ group: "git", cmd: "git -C ../x merge-base a b", expect: "allow" },
+	{ group: "git", cmd: "git --no-pager log --grep=reset", expect: "allow" },
+	{ group: "git", cmd: "git diff -- 'src/checkout.ts'", expect: "allow" },
+	{ group: "git", cmd: "git show HEAD:path/with/stash/in/it", expect: "allow" },
+	{ group: "git", cmd: "git log --oneline | head -5", expect: "allow" },
+	{ group: "git", cmd: "git branch", expect: "allow" },
+	{ group: "git", cmd: "git branch -a --contains HEAD", expect: "allow" },
+	{ group: "git", cmd: "git branch --show-current", expect: "allow" },
+	{ group: "git", cmd: "git branch -vv", expect: "allow" },
+	{ group: "git", cmd: "git branch --no-color", expect: "allow" },
+	{ group: "git", cmd: "git branch --abbrev=10", expect: "allow" },
+	{ group: "git", cmd: "git config --get user.name", expect: "allow" },
+	{ group: "git", cmd: "git config --list", expect: "allow" },
+	{ group: "git", cmd: "git config -l", expect: "allow" },
+	{ group: "git", cmd: "git config user.name", expect: "allow" },
+	{ group: "git", cmd: "git config remote.origin.url", expect: "allow" },
+	{ group: "git", cmd: "git config --bool core.bare", expect: "allow" },
+	{ group: "git", cmd: "git config get user.name", expect: "allow" },
+	{ group: "git", cmd: "git config list", expect: "allow" },
+	{ group: "git", cmd: "git fetch origin", expect: "allow" },
+	{ group: "git", cmd: "git fetch origin main", expect: "allow" },
+	{ group: "git", cmd: "git fetch git@github.com:org/repo.git main", expect: "allow" },
+	{ group: "git", cmd: "git remote -v", expect: "allow" },
+	{ group: "git", cmd: "git remote show origin", expect: "allow" },
+	{ group: "git", cmd: "git reflog", expect: "allow" },
+	{ group: "git", cmd: "git submodule", expect: "allow" },
+	{ group: "git", cmd: "git submodule status", expect: "allow" },
+	{ group: "git", cmd: "git submodule summary", expect: "allow" },
+	{ group: "git", cmd: "git bisect log", expect: "allow" },
+	{ group: "git", cmd: "git bisect view", expect: "allow" },
+	{ group: "git", cmd: "git bisect visualize", expect: "allow" },
+	{ group: "git", cmd: "git notes", expect: "allow" },
+	{ group: "git", cmd: "git notes list", expect: "allow" },
+	{ group: "git", cmd: "git notes show HEAD", expect: "allow" },
+	{ group: "git", cmd: "git notes get-ref", expect: "allow" },
+	{ group: "git", cmd: "git clean -nd", expect: "allow" },
+	{ group: "git", cmd: "git clean --dry-run -d", expect: "allow" },
+	{ group: "git", cmd: "git replace", expect: "allow" },
+	{ group: "git", cmd: "git replace -l", expect: "allow" },
+	{ group: "git", cmd: "git commit --help", expect: "allow" },
+	{ group: "git", cmd: "git branch --help", expect: "allow" },
+	{ group: "git", cmd: "git rm -h", expect: "allow" },
+	{ group: "git", cmd: "git merge-file -p a b c", expect: "allow" },
+	{ group: "git", cmd: "git sparse-checkout list", expect: "allow" },
+	{ group: "git", cmd: "git symbolic-ref HEAD", expect: "allow" },
+	{ group: "git", cmd: "git hash-object README.md", expect: "allow" },
+	{ group: "git", cmd: "git rerere status", expect: "allow" },
+	{ group: "git", cmd: "git rerere diff", expect: "allow" },
+	{ group: "git", cmd: "git lfs ls-files", expect: "allow" },
+	{ group: "git", cmd: "git lfs status", expect: "allow" },
+	{ group: "git", cmd: "git lfs env", expect: "allow" },
+	{ group: "git", cmd: "git format-patch --stdout -1", expect: "allow" },
+	{ group: "git", cmd: "git archive HEAD", expect: "allow" },
+	{ group: "git", cmd: "git bundle verify x.bundle", expect: "allow" },
+	{ group: "git", cmd: "git -c color.ui=never diff", expect: "allow" },
+
+	// ---- git: refused ----
+	{ group: "git", cmd: "git commit -m x", expect: "refuse", reason: "git commit" },
+	{ group: "git", cmd: "git -C ../x push", expect: "refuse", reason: "git push" },
+	{ group: "git", cmd: "git -c a=b checkout main", expect: "refuse", reason: "git checkout" },
+	{ group: "git", cmd: "git stash", expect: "refuse", reason: "git stash" },
+	{ group: "git", cmd: "git stash pop", expect: "refuse", reason: "git stash" },
+	{ group: "git", cmd: "git tag v1", expect: "refuse", reason: "git tag" },
+	{ group: "git", cmd: "git tag -d v1", expect: "refuse", reason: "git tag" },
+	{ group: "git", cmd: "git tag -l -d v1", expect: "refuse", reason: "git tag" },
+	{ group: "git", cmd: "git tag --sort=x newtag", expect: "refuse", reason: "git tag" },
+	{ group: "git", cmd: "git tag --format=x newtag", expect: "refuse", reason: "git tag" },
+	{ group: "git", cmd: "git branch -D x", expect: "refuse", reason: "git branch" },
+	{ group: "git", cmd: "git branch new-branch", expect: "refuse", reason: "git branch" },
+	{ group: "git", cmd: "git branch -a -D x", expect: "refuse", reason: "git branch" },
+	{ group: "git", cmd: "git branch --sort=x newbranch", expect: "refuse", reason: "git branch" },
+	{ group: "git", cmd: "git branch --format=x newbranch", expect: "refuse", reason: "git branch" },
+	{ group: "git", cmd: "git worktree add ../y", expect: "refuse", reason: "git worktree" },
+	{ group: "git", cmd: "git apply p.patch", expect: "refuse", reason: "git apply" },
+	{ group: "git", cmd: "git apply -- --check", expect: "refuse", reason: "git apply" },
+	{ group: "git", cmd: "git pull", expect: "refuse", reason: "git pull" },
+	{ group: "git", cmd: "git add -A", expect: "refuse", reason: "git add" },
+	{ group: "git", cmd: "git clean -fd", expect: "refuse", reason: "git clean" },
+	{ group: "git", cmd: "git restore file", expect: "refuse", reason: "git restore" },
+	{ group: "git", cmd: "git gc", expect: "refuse", reason: "git gc" },
+	{ group: "git", cmd: "git prune", expect: "refuse", reason: "git prune" },
+	{ group: "git", cmd: "git init", expect: "refuse", reason: "git init" },
+	{ group: "git", cmd: "git clone https://example.com/repo.git", expect: "refuse", reason: "git clone" },
+	{ group: "git", cmd: "git submodule update", expect: "refuse", reason: "git submodule" },
+	{ group: "git", cmd: "git bisect start", expect: "refuse", reason: "git bisect" },
+	{ group: "git", cmd: "git reflog expire --all", expect: "refuse", reason: "git reflog" },
+	{ group: "git", cmd: "git reflog delete HEAD@{0}", expect: "refuse", reason: "git reflog" },
+	{ group: "git", cmd: "git notes add -m hi", expect: "refuse", reason: "git notes" },
+	{ group: "git", cmd: "git config user.name Foo", expect: "refuse", reason: "git config" },
+	{ group: "git", cmd: "git config --unset user.name", expect: "refuse", reason: "git config" },
+	{ group: "git", cmd: "git config set user.name Foo", expect: "refuse", reason: "git config" },
+	{ group: "git", cmd: "git remote add upstream url", expect: "refuse", reason: "git remote" },
+	{ group: "git", cmd: "git remote set-url origin url", expect: "refuse", reason: "git remote" },
+	{ group: "git", cmd: "git checkout-index -a -f", expect: "refuse", reason: "git checkout-index" },
+	{ group: "git", cmd: "git merge-file a b c", expect: "refuse", reason: "git merge-file" },
+	{ group: "git", cmd: "git sparse-checkout set x", expect: "refuse", reason: "git sparse-checkout" },
+	{ group: "git", cmd: "git merge-tree --write-tree a b", expect: "refuse", reason: "git merge-tree" },
+	{ group: "git", cmd: "git stage f", expect: "refuse", reason: "git stage" },
+	{ group: "git", cmd: "git symbolic-ref HEAD refs/heads/x", expect: "refuse", reason: "git symbolic-ref" },
+	{ group: "git", cmd: "git symbolic-ref -d HEAD", expect: "refuse", reason: "git symbolic-ref" },
+	{ group: "git", cmd: "git read-tree HEAD", expect: "refuse", reason: "git read-tree" },
+	{ group: "git", cmd: "git hash-object -w f", expect: "refuse", reason: "git hash-object" },
+	{ group: "git", cmd: "git pack-refs --all", expect: "refuse", reason: "git pack-refs" },
+	{ group: "git", cmd: "git repack -ad", expect: "refuse", reason: "git repack" },
+	{ group: "git", cmd: "git maintenance run", expect: "refuse", reason: "git maintenance" },
+	{ group: "git", cmd: "git rerere clear", expect: "refuse", reason: "git rerere" },
+	{ group: "git", cmd: "git lfs pull", expect: "refuse", reason: "git lfs" },
+	{ group: "git", cmd: "git subtree add --prefix=x u main", expect: "refuse", reason: "git subtree" },
+	{ group: "git", cmd: "git replace HEAD HEAD~1", expect: "refuse", reason: "git replace" },
+	{ group: "git", cmd: "git -c alias.x='!rm f' x", expect: "refuse", reason: "git -c" },
+	{ group: "git", cmd: "git -c core.pager='rm x' log", expect: "refuse", reason: "git -c" },
+	{ group: "git", cmd: "git -c core.sshCommand='rm x' fetch", expect: "refuse", reason: "git -c" },
+	{ group: "git", cmd: "git -c diff.external='rm x' diff", expect: "refuse", reason: "git -c" },
+	{ group: "git", cmd: "git -c diff.foo.textconv='rm x' diff", expect: "refuse", reason: "git -c" },
+	{ group: "git", cmd: "git -c credential.helper='rm x' fetch", expect: "refuse", reason: "git -c" },
+	{ group: "git", cmd: "git fetch o main:main", expect: "refuse", reason: "git fetch" },
+	{ group: "git", cmd: "git fetch --update-head-ok o x:main", expect: "refuse", reason: "git fetch" },
+	{ group: "git", cmd: "git archive -o f HEAD", expect: "refuse", reason: "git archive" },
+	{ group: "git", cmd: "git format-patch -o d -1", expect: "refuse", reason: "git format-patch" },
+	{ group: "git", cmd: "git format-patch -1", expect: "refuse", reason: "git format-patch" },
+	{ group: "git", cmd: "git diff --output=f", expect: "refuse", reason: "git diff" },
+	{ group: "git", cmd: "git log --output=f", expect: "refuse", reason: "git log" },
+	{ group: "git", cmd: "git show --output=f HEAD", expect: "refuse", reason: "git show" },
+	{ group: "git", cmd: "git bundle create b HEAD", expect: "refuse", reason: "git bundle" },
+
+	// ---- redirections: allowed & refused ----
+	{ group: "redirections", cmd: "ls -la > /dev/null", expect: "allow" },
+	{ group: "redirections", cmd: "cmd 2>&1 | tail -3", expect: "allow" },
+	{ group: "redirections", cmd: "cmd 2>/dev/null", expect: "allow" },
+	{ group: "redirections", cmd: "echo err >/dev/stderr", expect: "allow" },
+	{ group: "redirections", cmd: "echo ok >/dev/stdout", expect: "allow" },
+	{ group: "redirections", cmd: 'echo "a > b"', expect: "allow" },
+	{ group: "redirections", cmd: `printf '%s\\n' "x >> y"`, expect: "allow" },
+	{ group: "redirections", cmd: 'cat <<< "a > b"', expect: "allow" },
+	{ group: "redirections", cmd: "while IFS= read -r line; do echo \"$line\"; done < <(git log --oneline -5)", expect: "allow" },
+	{ group: "redirections", cmd: "read -r sha msg < <(git log -1 --format='%H %s')", expect: "allow" },
+	{ group: "redirections", cmd: "echo x > f", expect: "refuse", reason: "redirects output" },
+	{ group: "redirections", cmd: "echo x >> f", expect: "refuse", reason: "redirects output" },
+	{ group: "redirections", cmd: "cmd &> out.log", expect: "refuse", reason: "out.log" },
+	{ group: "redirections", cmd: "cmd 2> err.log", expect: "refuse", reason: "err.log" },
+	{ group: "redirections", cmd: "cat > f <<'EOF'\nhello\nEOF", expect: "refuse", reason: "redirects output" },
+	{ group: "redirections", cmd: "echo hi >| f", expect: "refuse", reason: "redirects output" },
+	{ group: "redirections", cmd: "cmd <> f", expect: "refuse", reason: "redirects" },
+	{ group: "redirections", cmd: "cmd >& out.log", expect: "refuse", reason: "out.log" },
+	{ group: "redirections", cmd: "{ echo a; } > f", expect: "refuse", reason: "redirects output" },
+	{ group: "redirections", cmd: "[[ $a > $b ]] > f", expect: "refuse", reason: "redirects output" },
+
+	// ---- tools (sed, perl, awk, find, fd, dd, rsync, tee, trap, coreutils): allowed & refused ----
+	{ group: "tools", cmd: "awk 'length > 200' file", expect: "allow" },
+	{ group: "tools", cmd: "awk '{ if ($1 > 10) print $2 }' file", expect: "allow" },
+	{ group: "tools", cmd: "awk '{ print ($1 > 10) }' file", expect: "allow" },
+	{ group: "tools", cmd: "awk '{ print \"a > b\" }' file", expect: "allow" },
+	{ group: "tools", cmd: "awk 'BEGIN { print 1 }' file", expect: "allow" },
+	{ group: "tools", cmd: "python3 -c 'if x > 0: print(x)'", expect: "allow" },
+	{ group: "tools", cmd: 'rg -n "a > b" src', expect: "allow" },
+	{ group: "tools", cmd: "jq '.[] | select(.n > 3)'", expect: "allow" },
+	{ group: "tools", cmd: 'rg -n "rm -rf" docs', expect: "allow" },
+	{ group: "tools", cmd: "rg 'rm|mv|cp' -n src", expect: "allow" },
+	{ group: "tools", cmd: "grep -c cp file", expect: "allow" },
+	{ group: "tools", cmd: "ls build/tee-output", expect: "allow" },
+	{ group: "tools", cmd: "cat docs/mkdir.md", expect: "allow" },
+	{ group: "tools", cmd: "sed -n '1,5p' f && grep -i foo bar", expect: "allow" },
+	{ group: "tools", cmd: "sed -n '1,5p' f\ngrep -i foo bar", expect: "allow" },
+	{ group: "tools", cmd: "sed 's/-i/x/' f", expect: "allow" },
+	{ group: "tools", cmd: "sed -n '1,5p' f", expect: "allow" },
+	{ group: "tools", cmd: "sed -e 's/-i/x/' f", expect: "allow" },
+	{ group: "tools", cmd: "sed -n '/w/p' f", expect: "allow" },
+	{ group: "tools", cmd: "sed 's/w/x/' f", expect: "allow" },
+	{ group: "tools", cmd: "find . -name '*.rm'", expect: "allow" },
+	{ group: "tools", cmd: "find . -exec grep -n foo {} +", expect: "allow" },
+	{ group: "tools", cmd: "fd -x wc -l", expect: "allow" },
+	{ group: "tools", cmd: "dd if=README.md bs=16 count=1 2>/dev/null", expect: "allow" },
+	{ group: "tools", cmd: "dd if=README.md of=/dev/null status=none", expect: "allow" },
+	{ group: "tools", cmd: "rsync --dry-run -av src/ dst/", expect: "allow" },
+	{ group: "tools", cmd: "rsync -nav src/ dst/", expect: "allow" },
+	{ group: "tools", cmd: "perl -V:installprefix", expect: "allow" },
+	{ group: "tools", cmd: `perl -e 'print "@ARGV"' foo -i`, expect: "allow" },
+	{ group: "tools", cmd: "echo hi | tee /dev/null", expect: "allow" },
+	{ group: "tools", cmd: "trap - EXIT", expect: "allow" },
+	{ group: "tools", cmd: "trap -p", expect: "allow" },
+	{ group: "tools", cmd: "trap 'echo done' EXIT", expect: "allow" },
+	{ group: "tools", cmd: "rm x", expect: "refuse", reason: "rm" },
+	{ group: "tools", cmd: "/bin/rm -rf x", expect: "refuse", reason: "rm" },
+	{ group: "tools", cmd: "tee f < g", expect: "refuse", reason: "tee" },
+	{ group: "tools", cmd: "cmd | tee -a log", expect: "refuse", reason: "tee" },
+	{ group: "tools", cmd: "sed -i '' 's/a/b/' f", expect: "refuse", reason: "sed" },
+	{ group: "tools", cmd: "sed -ni 's/a/b/p' f", expect: "refuse", reason: "sed" },
+	{ group: "tools", cmd: "sed -i.bak 's/a/b/' f", expect: "refuse", reason: "sed" },
+	{ group: "tools", cmd: "sed --in-place 's/a/b/' f", expect: "refuse", reason: "sed" },
+	{ group: "tools", cmd: "sed -I '' -e s f", expect: "refuse", reason: "sed" },
+	{ group: "tools", cmd: "sed -nI '' s f", expect: "refuse", reason: "sed" },
+	{ group: "tools", cmd: "sed '1e rm x' f", expect: "refuse", reason: "sed" },
+	{ group: "tools", cmd: "sed 'w out' f", expect: "refuse", reason: "sed" },
+	{ group: "tools", cmd: "sed -n 's/a/b/w out' f", expect: "refuse", reason: "sed" },
+	{ group: "tools", cmd: "perl -pi -e 's/a/b/' f", expect: "refuse", reason: "perl" },
+	{ group: "tools", cmd: "perl -0pi -e s f", expect: "refuse", reason: "perl" },
+	{ group: "tools", cmd: "perl -0777pi -e s f", expect: "refuse", reason: "perl" },
+	{ group: "tools", cmd: "perl -00pi -e s f", expect: "refuse", reason: "perl" },
+	{ group: "tools", cmd: "perl -lpi -e s f", expect: "refuse", reason: "perl" },
+	{ group: "tools", cmd: "perl -lne x -i f", expect: "refuse", reason: "perl" },
+	{ group: "tools", cmd: "perl -0pe s -i f", expect: "refuse", reason: "perl" },
+	{ group: "tools", cmd: "perl -Mutf8 -0pi -e s f", expect: "refuse", reason: "perl" },
+	{ group: "tools", cmd: "awk -i inplace '{print}' f", expect: "refuse", reason: "awk" },
+	{ group: "tools", cmd: `awk '{print > "o"}' f`, expect: "refuse", reason: "awk" },
+	{ group: "tools", cmd: `awk 'BEGIN{system("rm x")}'`, expect: "refuse", reason: "awk" },
+	{ group: "tools", cmd: `awk 'BEGIN{"rm x" | getline}'`, expect: "refuse", reason: "awk" },
+	{ group: "tools", cmd: `awk '{printf "%s\n", $0 | "sh"}' f`, expect: "refuse", reason: "awk" },
+	{ group: "tools", cmd: "find . -name '*.o' -delete", expect: "refuse", reason: "find" },
+	{ group: "tools", cmd: "find . -exec rm {} +", expect: "refuse", reason: "rm" },
+	{ group: "tools", cmd: "find . -execdir mv {} {}.bak \\;", expect: "refuse", reason: "mv" },
+	{ group: "tools", cmd: "find . -ok rm {} \\;", expect: "refuse", reason: "rm" },
+	{ group: "tools", cmd: "fd -x rm", expect: "refuse", reason: "rm" },
+	{ group: "tools", cmd: "fd . -X rm", expect: "refuse", reason: "rm" },
+	{ group: "tools", cmd: "fd --exec rm", expect: "refuse", reason: "rm" },
+	{ group: "tools", cmd: "sudo ls", expect: "refuse", reason: "sudo" },
+	{ group: "tools", cmd: "doas ls", expect: "refuse", reason: "doas" },
+	{ group: "tools", cmd: "mkdir -p d", expect: "refuse", reason: "mkdir" },
+	{ group: "tools", cmd: "touch f", expect: "refuse", reason: "touch" },
+	{ group: "tools", cmd: "ln -s a b", expect: "refuse", reason: "ln" },
+	{ group: "tools", cmd: "truncate -s 0 f", expect: "refuse", reason: "truncate" },
+	{ group: "tools", cmd: "dd if=a of=b", expect: "refuse", reason: "dd" },
+	{ group: "tools", cmd: "rmdir d", expect: "refuse", reason: "rmdir" },
+	{ group: "tools", cmd: "install -m 755 a b", expect: "refuse", reason: "install" },
+	{ group: "tools", cmd: "rsync -a a/ b/", expect: "refuse", reason: "rsync" },
+	{ group: "tools", cmd: "trash foo", expect: "refuse", reason: "trash" },
+	{ group: "tools", cmd: "trap 'rm x' EXIT", expect: "refuse", reason: "rm" },
+
+	// ---- wrappers & shells: allowed & refused ----
+	{ group: "wrappers", cmd: "env FOO=1 git status", expect: "allow" },
+	{ group: "wrappers", cmd: "timeout 30 git log -1", expect: "allow" },
+	{ group: "wrappers", cmd: "xargs -n1 git show < ids.txt", expect: "allow" },
+	{ group: "wrappers", cmd: "command -v rm", expect: "allow" },
+	{ group: "wrappers", cmd: "bash -c 'git status'", expect: "allow" },
+	{ group: "wrappers", cmd: "eval 'git log -1'", expect: "allow" },
+	{ group: "wrappers", cmd: "bash <<'EOF'\ngit status\nEOF", expect: "allow" },
+	{ group: "wrappers", cmd: "bash <<< 'git status'", expect: "allow" },
+	{ group: "wrappers", cmd: "env X=1 rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "env -S 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "xargs rm < list", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "ls | xargs -I{} mv {} d/", expect: "refuse", reason: "mv" },
+	{ group: "wrappers", cmd: "gtimeout 5 rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "gxargs rm", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "setsid rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "flock f rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "noglob rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "nocorrect rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "caffeinate rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "chrt 1 rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "ionice -c3 rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "taskset 1 rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "busybox rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "toybox rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "busybox sh -c 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "fish -c 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "timeout 30 rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "nohup mv a b", expect: "refuse", reason: "mv" },
+	{ group: "wrappers", cmd: "stdbuf -oL tee f", expect: "refuse", reason: "tee" },
+	{ group: "wrappers", cmd: "nice -n 10 rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "command rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: 'builtin eval "$cmd"', expect: "refuse", reason: "expansion" },
+	{ group: "wrappers", cmd: "time rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "time { rm x; }", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "time -p { rm x; }", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "! time { rm x; }", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "time while rm x; do :; done", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "time if rm x; then :; fi", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "coproc X { rm x; }", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "bash -c 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "bash -c -e 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "bash -O extglob -c 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "bash +O extglob -c 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: 'sh -c "git commit -m x"', expect: "refuse", reason: "git commit" },
+	{ group: "wrappers", cmd: "zsh -c 'touch f'", expect: "refuse", reason: "touch" },
+	{ group: "wrappers", cmd: 'eval "$cmd"', expect: "refuse", reason: "expansion" },
+	{ group: "wrappers", cmd: 'bash -c "$cmd"', expect: "refuse", reason: "expansion" },
+	{ group: "wrappers", cmd: 'bash -c "echo $HOME"', expect: "refuse", reason: "expansion" },
+	{ group: "wrappers", cmd: 'ssh box "journalctl -u $SVC --since -1h"', expect: "refuse", reason: "expansion" },
+	{ group: "wrappers", cmd: "ssh -p 2222 box 'rm -rf /tmp/x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "ssh h -t rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "ssh h -- rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "bash <<'EOF'\nrm x\nEOF", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "sh <<EOF\nrm x\nEOF", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "cat <<'EOF' | sh\nrm x\nEOF", expect: "refuse", reason: "stdin" },
+	{ group: "wrappers", cmd: "bash <<< 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "bash <(echo 'rm x')", expect: "refuse", reason: "process substitution" },
+	{ group: "wrappers", cmd: "echo 'rm x' | sh", expect: "refuse", reason: "stdin" },
+	{ group: "wrappers", cmd: "sh < script.sh", expect: "refuse", reason: "stdin" },
+
+	// ---- shell syntax & compound commands: allowed & refused ----
+	{ group: "syntax", cmd: "[[ $a > $b ]]", expect: "allow" },
+	{ group: "syntax", cmd: "[[ $x =~ [[:space:]] && $y > $z ]]", expect: "allow" },
+	{ group: "syntax", cmd: "[[ ( $x =~ [[:digit:]] ) ]]", expect: "allow" },
+	{ group: "syntax", cmd: "time [[ $a > $b ]]", expect: "allow" },
+	{ group: "syntax", cmd: "((cd src && git status) | head -5)", expect: "allow" },
+	{ group: "syntax", cmd: "echo $((cd src && git status) | head -1)", expect: "allow" },
+	{ group: "syntax", cmd: "echo $((1 > 0))", expect: "allow" },
+	{ group: "syntax", cmd: "echo ${x//$'\\''/ }", expect: "allow" },
+	{ group: "syntax", cmd: 'echo "${x//{/}"', expect: "allow" },
+	{ group: "syntax", cmd: `echo "\${x:-don't}"`, expect: "allow" },
+	{ group: "syntax", cmd: "cat <<'EOF'\r\nhello\r\nEOF\r\n", expect: "allow" },
+	{ group: "syntax", cmd: "(cat <<'EOF')\nhello\nEOF", expect: "allow" },
+	{ group: "syntax", cmd: "cat <<'EOF'\na > b\nrm -rf /\nEOF", expect: "allow" },
+	{ group: "syntax", cmd: "cat <<'EOF'\n$(rm x)\nEOF", expect: "allow" },
+	{ group: "syntax", cmd: "cat <<\\EOF\n$(rm x)\nEOF", expect: "allow" },
+	{ group: "syntax", cmd: "cat <<-EOF\n\ta > b\n\tEOF", expect: "allow" },
+	{ group: "syntax", cmd: "python3 - <<'EOF'\nif a > b:\n    print(a)\nEOF", expect: "allow" },
+	{ group: "syntax", cmd: "python3 - <<'PY'\nopen('x','w').write('hi')\nPY", expect: "allow" },
+	{ group: "syntax", cmd: "diff <(git show HEAD~1:a) <(git show HEAD:a)", expect: "allow" },
+	{ group: "syntax", cmd: "git status # rm -rf /", expect: "allow" },
+	{ group: "syntax", cmd: "if git diff --quiet; then echo clean; else echo dirty; fi", expect: "allow" },
+	{ group: "syntax", cmd: 'for f in src/*.ts; do wc -l "$f"; done', expect: "allow" },
+	{ group: "syntax", cmd: 'case "$x" in a|b) echo "a > b" ;; esac', expect: "allow" },
+	{ group: "syntax", cmd: "echo $(rm x)", expect: "refuse", reason: "rm" },
+	{ group: "syntax", cmd: "echo `touch f`", expect: "refuse", reason: "touch" },
+	{ group: "syntax", cmd: "(cd d && mkdir e)", expect: "refuse", reason: "mkdir" },
+	{ group: "syntax", cmd: "true && cp a b", expect: "refuse", reason: "cp" },
+	{ group: "syntax", cmd: "a; mv b c", expect: "refuse", reason: "mv" },
+	{ group: "syntax", cmd: "cat <<EOF\n$(rm x)\nEOF", expect: "refuse", reason: "rm" },
+	{ group: "syntax", cmd: "cat <<EOF\n'$(rm x)'\nEOF", expect: "refuse", reason: "rm" },
+	{ group: "syntax", cmd: "[[ $(rm x) == y ]]", expect: "refuse", reason: "rm" },
+	{ group: "syntax", cmd: "cat <<< $(rm x)", expect: "refuse", reason: "rm" },
+	{ group: "syntax", cmd: "diff <(rm x) <(ls)", expect: "refuse", reason: "rm" },
+	{ group: "syntax", cmd: "cat <(echo)#x; rm y", expect: "refuse", reason: "rm" },
+	{ group: "syntax", cmd: "diff <(ls) <(ls)# ; rm y", expect: "refuse", reason: "rm" },
+	{ group: "syntax", cmd: "$(echo rm) x", expect: "refuse", reason: "dynamic command" },
+	{ group: "syntax", cmd: "{rm,x} y", expect: "refuse", reason: "dynamic command" },
+	{ group: "syntax", cmd: "{rm,-f} x", expect: "refuse", reason: "dynamic command" },
+	{ group: "syntax", cmd: "((rm x) | head -1)", expect: "refuse", reason: "rm" },
+	{ group: "syntax", cmd: "echo $((rm x) | head -1)", expect: "refuse", reason: "rm" },
+
+	// ---- fail-closed on unparseable syntax ----
+	{ group: "fail-closed", cmd: "echo 'unterminated", expect: "refuse", reason: "could not parse" },
+	{ group: "fail-closed", cmd: 'echo "unterminated', expect: "refuse", reason: "could not parse" },
+	{ group: "fail-closed", cmd: "cat <<EOF\nhello", expect: "refuse", reason: "could not parse" },
+	{ group: "fail-closed", cmd: "echo $(ls", expect: "refuse", reason: "could not parse" },
+	{ group: "fail-closed", cmd: "echo `ls", expect: "refuse", reason: "could not parse" },
+	{ group: "fail-closed", cmd: "[[ $a > $b", expect: "refuse", reason: "could not parse" },
+];
+
+test("read-only scanner: table-driven allowed and refused cases with reasons", () => {
+	for (const tc of SCANNER_CASES) {
+		const verdict = commandVerdict(tc.cmd, true);
+		const reason = mutatingReason(tc.cmd);
+		if (tc.expect === "allow") {
+			assert.equal(reason, undefined, `[${tc.group}] expected allow, got reason "${reason}": ${tc.cmd}`);
+			assert.equal(isMutatingCommand(tc.cmd), false, `[${tc.group}] isMutatingCommand: ${tc.cmd}`);
+			assert.deepEqual(verdict, { confirm: [] }, `[${tc.group}] verdict: ${tc.cmd}`);
+		} else {
+			assert.ok(reason, `[${tc.group}] expected refuse: ${tc.cmd}`);
+			assert.equal(isMutatingCommand(tc.cmd), true, `[${tc.group}] isMutatingCommand: ${tc.cmd}`);
+			assert.ok(verdict.block?.startsWith(READONLY_PREFIX), `[${tc.group}] prefix (${verdict.block}): ${tc.cmd}`);
+			if (tc.reason) {
+				assert.ok(
+					reason.toLowerCase().includes(tc.reason.toLowerCase()),
+					`[${tc.group}] reason "${reason}" missing "${tc.reason}" for: ${tc.cmd}`,
+				);
+				assert.ok(
+					verdict.block!.toLowerCase().includes(tc.reason.toLowerCase()),
+					`[${tc.group}] block "${verdict.block}" missing "${tc.reason}" for: ${tc.cmd}`,
+				);
+			}
+		}
 	}
+	// Secrets inside refusal reasons (e.g. a token in a redirection target) are redacted and clipped.
+	const secretBlock = commandVerdict("echo hi > ghp_abcdefghijklmnopqrstuvwxyz0123456789AB", true).block!;
+	assert.ok(secretBlock.startsWith(READONLY_PREFIX), secretBlock);
+	assert.ok(!secretBlock.includes("ghp_"), secretBlock);
+	assert.ok(secretBlock.includes("[REDACTED]"), secretBlock);
+	const longBlock = commandVerdict(`echo hi > ${"x".repeat(200)}`, true).block!;
+	assert.ok(longBlock.length < READONLY_PREFIX.length + 100, longBlock);
 });
 
 test("read-only scanner: wrapper preservation properties", () => {
@@ -513,7 +712,15 @@ test("read-only scanner: wrapper preservation properties", () => {
 		"env FOO=1 git status",
 	];
 	for (const c of allowedSample) {
-		for (const wrapped of [`cd dir && ${c}`, `${c} | head`, `${c} 2>&1`]) {
+		for (const wrapped of [
+			`cd dir && ${c}`,
+			`${c} | head`,
+			`${c} 2>&1`,
+			`echo $(${c})`,
+			`(${c})`,
+			`while read -r l; do :; done < <(${c})`,
+			`timeout 30 ${c}`,
+		]) {
 			assert.deepEqual(commandVerdict(wrapped, true), { confirm: [] }, `allowed wrapped: ${wrapped}`);
 		}
 	}
@@ -528,7 +735,8 @@ test("read-only scanner: wrapper preservation properties", () => {
 	];
 	for (const c of refusedSample) {
 		for (const wrapped of [`cd dir && ${c}`, `${c} | head`, `${c} 2>&1`, `echo $(${c})`]) {
-			assert.equal(commandVerdict(wrapped, true).block, READONLY_BLOCK, `refused wrapped: ${wrapped}`);
+			const block = commandVerdict(wrapped, true).block;
+			assert.ok(block?.startsWith(READONLY_PREFIX), `refused wrapped (${block}): ${wrapped}`);
 		}
 	}
 });
@@ -541,15 +749,17 @@ test("checkCommand with readonly=true allows read-only false-positive cases and 
 		const ctx = { cwd: dir, hasUI: false, ui: { confirm: async () => true, notify: () => {} } as never };
 		assert.equal(await checkCommand("git diff origin/main..HEAD -- engine/app/reset.odin", true, ctx), undefined);
 		assert.equal(await checkCommand("git merge-base origin/main HEAD", true, ctx), undefined);
-		assert.equal(await checkCommand("git commit -m x", true, ctx), READONLY_BLOCK);
-		assert.equal(await checkCommand("echo x > f", true, ctx), READONLY_BLOCK);
+		const b1 = await checkCommand("git commit -m x", true, ctx);
+		assert.ok(b1?.startsWith(READONLY_PREFIX) && b1.includes("git commit"), b1);
+		const b2 = await checkCommand("echo x > f", true, ctx);
+		assert.ok(b2?.startsWith(READONLY_PREFIX) && b2.includes("f"), b2);
 	} finally {
 		if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = saved;
 	}
 });
 
-test("read-only scanner: 100 KB nested quotes and $( inputs finish well under 1s", () => {
+test("read-only scanner: 100 KB nested quotes, $(, repeated =, and deep array literals finish well under 1s", () => {
 	const cases = [
 		"$(".repeat(50_000),
 		"(".repeat(50_000) + ")".repeat(50_000),
@@ -557,15 +767,19 @@ test("read-only scanner: 100 KB nested quotes and $( inputs finish well under 1s
 		`echo ${"'a'".repeat(34_000)}`,
 		`echo "${'\\"'.repeat(50_000)}"`,
 		"a | ".repeat(25_000) + "b",
+		`echo ${"a".repeat(50_000)}-${"=".repeat(50_000)}`,
+		"a=(".repeat(200_000),
 	];
 	const t0 = performance.now();
 	for (const c of cases) commandVerdict(c, true);
 	const elapsed = performance.now() - t0;
 	assert.ok(elapsed < 500, `100 KB scan took ${elapsed.toFixed(1)}ms (expected < 500ms)`);
-	// Deeply nested $( fails closed
-	assert.equal(commandVerdict("$(".repeat(50_000), true).block, READONLY_BLOCK);
-	// Balanced 100 KB quoted echo is allowed
+	// Deeply nested $( and array literals fail closed without throwing
+	assert.ok(commandVerdict("$(".repeat(50_000), true).block?.startsWith(READONLY_PREFIX));
+	assert.ok(commandVerdict("a=(".repeat(200_000), true).block?.startsWith(READONLY_PREFIX));
+	// Balanced 100 KB quoted echo and 100 KB repeated-= word are allowed
 	assert.deepEqual(commandVerdict(`echo "${"'".repeat(100_000)}"`, true), { confirm: [] });
+	assert.deepEqual(commandVerdict(`echo ${"a".repeat(50_000)}-${"=".repeat(50_000)}`, true), { confirm: [] });
 });
 
 test("redact", () => {

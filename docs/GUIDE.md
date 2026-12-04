@@ -2254,17 +2254,27 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   or token is. So that a file it read is never saved with the marker in place of the real value,
   a write or edit carrying `[REDACTED]` is refused once something was redacted in that session.
   In a read-only session (`PI_KIT_READONLY=1`, read-only subagents and jobs), shell commands are
-  parsed per simple command and refused for mutating command words (`rm`, `mv`, `cp`, `chmod`,
-  `chown`, `touch`, `mkdir`, `tee`, `rmdir`, `ln`, `truncate`, `dd`, `install`, `rsync`, `trash`,
-  `sudo`, `doas`, including behind wrappers like `env`, `timeout`, `xargs`, `bash -c`, `eval`, and
-  `ssh`), mutating `git` subcommands by rule (allowing read-only subcommands like `merge-base`,
-  `diff`, `log`, `fetch` and read-only forms of `stash`, `tag`, `branch`, `worktree`, `apply`,
-  `config`, `remote`, `submodule`, `bisect`, `reflog`, `notes`), in-place `sed`/`perl`/`awk` and
-  `find -delete`/`-exec`, and output redirections outside quotes (other than `/dev/null` and fd
-  duplications like `2>&1`). Anything the scanner cannot parse with confidence (unbalanced quotes,
-  unterminated heredocs or substitutions, or non-literal shell-wrapper strings) fails closed and is
-  refused. This guard catches accidental mutation by a well-behaved agent; it is not a sandbox
-  (interpreters such as `python3 -c` or `node -e` and script files remain allowed).
+  parsed per simple command and refused with the reason in parentheses for: mutating command words
+  (`rm`, `mv`, `cp`, `chmod`, `chown`, `touch`, `mkdir`, `rmdir`, `ln`, `truncate`, `install`,
+  `trash`, `sudo`, `doas`, plus `tee` to files, `dd` with `of=` other than `/dev/null`, and
+  non-dry-run `rsync`, including behind wrappers like `env`, `timeout`/`gtimeout`, `xargs`/`gxargs`,
+  `setsid`, `caffeinate`, `flock`, `busybox`/`toybox`, `bash -c`/`fish -c`, `eval`, `trap`, `ssh`,
+  and shells reading commands from stdin); mutating `git` subcommands and flags by rule (allowing
+  read-only subcommands like `merge-base`, `diff`, `log`, `fetch` without destination refspecs,
+  `--help`, and read-only forms of `stash`, `tag`, `branch`, `worktree`, `apply`, `config`,
+  `remote`, `submodule`, `bisect`, `reflog`, `notes`, `clean -n`, `replace -l`, `sparse-checkout`,
+  `rerere`, `lfs`, while refusing `git -c` hooks/pagers/aliases and `--output` file writes);
+  in-place `sed`/`perl`/`awk`, `sed` `w`/`e` commands, `awk` `system()`/`print >`/`|`/`getline`,
+  `find -delete` and mutating `find -exec` / `fd -x`; dynamic command words from `$(...)`,
+  backticks or brace expansion; and output redirections outside quotes (other than `/dev/null`,
+  `/dev/stdout`, `/dev/stderr`, and fd duplications like `2>&1`). Anything the scanner cannot parse
+  with confidence (unbalanced quotes, unterminated heredocs or substitutions, or non-literal
+  shell-wrapper strings) fails closed with a parse reason. This guard catches accidental mutation
+  by a well-behaved agent; it is not a sandbox. Known limits (allowed by design): interpreters
+  (`python3 -c`, `node -e`, `ruby -e`) and script files (`bash script.sh`), tools that write
+  through their own options or subcommands (`sort -o`, `curl -o`, `wget`, `tar`, `unzip`, `patch`,
+  `make`, package managers, `docker`, `kubectl`, editors), and a command word supplied by a plain
+  variable (`$CMD`).
   `/guardrails` lists the rules.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a

@@ -179,9 +179,12 @@ atlas_problems_recurring_failure_thresholds_grouping_and_benign :: proc(t: ^test
 	ap_insert_call(db, {source_id = s1, ts_ms = d1, op_class = "bash:git diff", is_error = true, err_sig = sig_exact, duration_ms = 200, dur_reliable = true})
 	ap_insert_call(db, {source_id = s1, ts_ms = d1 + 1000, op_class = "bash:git diff", is_error = true, err_sig = sig_exact, duration_ms = 300, dur_reliable = true})
 	ap_insert_call(db, {source_id = s2, ts_ms = d2, op_class = "bash:rg", is_error = true, err_sig = sig_exact, duration_ms = 100, dur_reliable = true})
-	// Prior window baseline (2 calls => cur=3 vs prev=2 => ratio 1.5 => "up")
+	// Prior window baseline: 2 errors + 14 normal calls (16 total, matching current window's 16 calls => rate 2/16 -> 3/16 = 1.5x => "up")
 	ap_insert_call(db, {source_id = s1, ts_ms = prev_d, op_class = "bash:git diff", is_error = true, err_sig = sig_exact})
 	ap_insert_call(db, {source_id = s2, ts_ms = prev_d + day_ms, op_class = "bash:rg", is_error = true, err_sig = sig_exact})
+	for i in 0 ..< 14 {
+		ap_insert_call(db, {source_id = s1, ts_ms = prev_d + i64(i) * 1000, op_class = "bash:ls"})
+	}
 
 	// Case B: Just below min calls (calls=2, sessions=2, days=2) -> MUST NOT FIRE
 	ap_insert_call(db, {source_id = s1, ts_ms = d1, op_class = "bash:ls", is_error = true, err_sig = "err:below_calls"})
@@ -254,17 +257,18 @@ atlas_problems_polling_loop_thresholds :: proc(t: ^testing.T) {
 		ap_insert_call(db, {source_id = sid, ts_ms = d1 + i64(i) * 1000, op_class = "bash:curl", is_polling = true, duration_ms = dur, dur_reliable = true})
 	}
 
-	// Exact fallback calls threshold (6 unreliable polling calls across 2 sessions) -> FIRES
+	// Exact fallback calls threshold (6 unreliable polling calls across 2 days) -> FIRES
 	for i in 0 ..< 6 {
 		sid := i < 3 ? s1 : s2
-		ap_insert_call(db, {source_id = sid, ts_ms = d1 + i64(i) * 1000, op_class = "bash:gh run", is_polling = true, duration_ms = -1, dur_reliable = false})
+		ts := i < 3 ? d1 + i64(i) * 1000 : d2 + i64(i) * 1000
+		ap_insert_call(db, {source_id = sid, ts_ms = ts, op_class = "bash:gh run", is_polling = true, duration_ms = -1, dur_reliable = false})
 	}
 
-	// Below min calls (2 calls, 200_000 ms) -> MUST NOT FIRE
+	// Below min calls (2 calls, 200_000 ms, 2 days) -> MUST NOT FIRE
 	ap_insert_call(db, {source_id = s1, ts_ms = d1, op_class = "bash:tail", is_polling = true, duration_ms = 100_000, dur_reliable = true})
 	ap_insert_call(db, {source_id = s2, ts_ms = d2, op_class = "bash:tail", is_polling = true, duration_ms = 100_000, dur_reliable = true})
 
-	// Below min sessions (4 calls, 1 session, 200_000 ms) -> MUST NOT FIRE
+	// Below min local days (4 calls, 1 day, 200_000 ms) -> MUST NOT FIRE
 	for i in 0 ..< 4 {
 		ap_insert_call(db, {source_id = s1, ts_ms = d1 + i64(i) * 1000, op_class = "bash:watch", is_polling = true, duration_ms = 50_000, dur_reliable = true})
 	}
@@ -455,7 +459,6 @@ atlas_problems_bridge_dedup_both_orders_and_root_session_collapse :: proc(t: ^te
 				mtime_s      = now_s,
 			})
 			ap_insert_call(db, {source_id = sub_src, ts_ms = r % 2 == 0 ? d2 : d1, op_class = "bash:make", is_error = true, err_sig = "err:single_root_fanout"})
-			ap_insert_call(db, {source_id = sub_src, ts_ms = r % 2 == 0 ? d2 : d1, op_class = "bash:sleep", is_polling = true, duration_ms = 60_000, dur_reliable = true})
 		}
 
 		probs, _, derr := atlas_problems_detect(db, sc, 14, "", now_s, context.temp_allocator)
@@ -618,24 +621,9 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r1.data, "err:beta_secret_failure"), "full scope includes Beta")
 	testing.expect(t, !strings.contains(r1.data, "err:alt_account_only"), "default account excludes alt Claude account")
 
-	// B. Single-entry cache: second full-scope call hits cache; bump_gen invalidates; filtered call bypasses.
-	h0, m0 := atlas_problems_cache_stats_for_test()
-	testing.expect_value(t, h0, 0)
-	testing.expect_value(t, m0, 1)
-	r1_cached := run_command(Atlas_Problems{limit = 5}, Caller{kind = .UI})
-	testing.expectf(t, r1_cached.ok, "cached UI call: %s", r1_cached.error)
-	h1, m1 := atlas_problems_cache_stats_for_test()
-	testing.expect_value(t, h1, 1)
-	testing.expect_value(t, m1, 1)
-	_ = run_command(Atlas_Problems{detector = "recurring_failure"}, Caller{kind = .UI})
-	h2, m2 := atlas_problems_cache_stats_for_test()
-	testing.expect_value(t, h2, 1) // filtered call bypassed cache
-	testing.expect_value(t, m2, 1)
-	_ = memory_sync_bump_gen()
-	_ = run_command(Atlas_Problems{}, Caller{kind = .UI})
-	h3, m3 := atlas_problems_cache_stats_for_test()
-	testing.expect_value(t, h3, 1)
-	testing.expect_value(t, m3, 2) // gen bump invalidated single-entry cache
+	// B. Repeat calls remain fresh & stateless (result cache removed per review A5).
+	r1_repeat := run_command(Atlas_Problems{limit = 5}, Caller{kind = .UI})
+	testing.expectf(t, r1_repeat.ok, "repeat UI call: %s", r1_repeat.error)
 
 	// C. Authority matrix across ALL caller classes.
 	mod_all := Caller{kind = .Mod, mod_id = "test-mod", mod_caps = MOD_CAPS_ALL}
@@ -699,9 +687,10 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 	testing.expectf(t, r_after.ok && strings.contains(r_after.data, `"state_derived":false`), "state_derived=false after refresh")
 
 	// Pure state-transition & normaliser_ver bump tests via atlas_problem_state_merge.
-	st0, ex0, le0 := atlas_problem_state_load(context.temp_allocator)
-	if !testing.expectf(t, ex0 && le0 == "" && len(st0.problems) == 2, "loaded 2 problems from state (got %d, r1=%s): %s", len(st0.problems), r1.data, le0) do return
+	st0, ex0, nv0, le0 := atlas_problem_state_load(context.temp_allocator)
+	if !testing.expectf(t, ex0 && !nv0 && le0 == "" && len(st0.problems) == 2, "loaded 2 problems from state (got %d, r1=%s): %s", len(st0.problems), r1.data, le0) do return
 	testing.expect_value(t, st0.version, ATLAS_PROBLEM_STATE_VERSION)
+	testing.expect(t, st0.scope_accounts_hash != "", "state header records scope_accounts_hash")
 	testing.expect_value(t, st0.problems[0].status, "new")
 
 	// +8 days, both still detected (with normaliser_ver bumped 1 -> 2, one ID unchanged, one removed)
@@ -716,7 +705,7 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 		first_seen_ts = now_s,
 		last_seen_ts  = now_s + 8 * 86400,
 	}
-	st1 := atlas_problem_state_merge(st0, []Atlas_Problem{p_keep}, now_s + 8 * 86400, normaliser_ver = TOOL_CALLS_SCHEMA_VER + 1, allocator = context.temp_allocator)
+	st1 := atlas_problem_state_merge(st0, []Atlas_Problem{p_keep}, now_s + 8 * 86400, normaliser_ver = TOOL_CALLS_SCHEMA_VER + 1, scope_accounts_hash = st0.scope_accounts_hash, allocator = context.temp_allocator)
 	testing.expect_value(t, st1.normaliser_ver, TOOL_CALLS_SCHEMA_VER + 1)
 	found_keep, found_resolved := false, false
 	for e in st1.problems {
@@ -743,7 +732,7 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 		score        = 8.0,
 		last_seen_ts = now_s + 10 * 86400,
 	}
-	st2 := atlas_problem_state_merge(st1, []Atlas_Problem{p_keep, p_reappear}, now_s + 10 * 86400, normaliser_ver = TOOL_CALLS_SCHEMA_VER + 1, allocator = context.temp_allocator)
+	st2 := atlas_problem_state_merge(st1, []Atlas_Problem{p_keep, p_reappear}, now_s + 10 * 86400, normaliser_ver = TOOL_CALLS_SCHEMA_VER + 1, scope_accounts_hash = st0.scope_accounts_hash, allocator = context.temp_allocator)
 	for e in st2.problems {
 		if e.id == st0.problems[1].id {
 			testing.expect_value(t, e.status, "ongoing")
@@ -765,7 +754,7 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 			status        = "resolved",
 		})
 	}
-	capped := atlas_problem_state_merge(big_prev, []Atlas_Problem{p_keep}, now_s, TOOL_CALLS_SCHEMA_VER, context.temp_allocator)
+	capped := atlas_problem_state_merge(big_prev, []Atlas_Problem{p_keep}, now_s, TOOL_CALLS_SCHEMA_VER, st0.scope_accounts_hash, context.temp_allocator)
 	testing.expect_value(t, len(capped.problems), ATLAS_PROBLEM_STATE_MAX_ENTRIES)
 	has_active := false
 	for e in capped.problems {
@@ -797,10 +786,11 @@ atlas_problems_explain_query_plan_uses_indexes :: proc(t: ^testing.T) {
 		return strings.to_string(b)
 	}
 
-	p_err := plan_text(db, atlas_problems_recurring_failure_sql(""))
+	dedup_clause := " AND " + TOOL_CALLS_DEDUP_PREDICATE_SQL
+	p_err := plan_text(db, atlas_problems_recurring_failure_sql(dedup_clause))
 	testing.expectf(t, strings.contains(p_err, "idx_tool_calls_err"), "recurring_failure must use idx_tool_calls_err, got:\n%s", p_err)
 
-	p_slow := plan_text(db, atlas_problems_slow_step_sql(""))
+	p_slow := plan_text(db, atlas_problems_slow_step_sql(dedup_clause))
 	testing.expectf(t, strings.contains(p_slow, "idx_tool_calls_dur"), "slow_step must use idx_tool_calls_dur, got:\n%s", p_slow)
 
 	// Confirm bridge dedup subquery uses the partial bridge index.
@@ -871,8 +861,11 @@ atlas_problems_perf_700k_rows :: proc(t: ^testing.T) {
 		is_poll := i64(m >= 8 && m < 11 ? 1 : 0) // 1.5%
 		retry_pos := i64(m < 4 ? 3 : 0) // 2.0%
 		dur_rel := i64(m < 140 ? 1 : 0) // 70% reliable
-		dur_ms := i64(m < 40 ? 25_000 + (i % 60) * 1000 : 120 + (i % 500)) // 20% reliable > 10s
 		op_idx := is_poll == 1 ? (4 + ((i / 11) % 3)) : ((i / 3) % 10)
+		// Realistic duration profile: ops 2 & 5 (odin test, build.sh test) are genuinely slow (p50 ~45s),
+		// while the other 8 ops are fast (120-620ms) with ~10% slow outliers -> ~20% reliable > 10s overall.
+		is_slow_op := (op_idx == 2 || op_idx == 5)
+		dur_ms := i64((is_slow_op || m < 16) ? 25_000 + (i % 60) * 1000 : 120 + (i % 500))
 		err_id := is_err == 1 ? errs[(i / 13) % 8] : 0
 		src_id := src_ids[(i / 7) % n_sources]
 		ts_ms := now_ms - (i64(i) * span_ms) / i64(total_rows)
@@ -923,10 +916,532 @@ atlas_problems_perf_700k_rows :: proc(t: ^testing.T) {
 	ms_slow := time.duration_milliseconds(time.tick_since(t_slow))
 	testing.expectf(t, e3 == "" && len(p_slow) > 0, "slow_step perf: %s (n=%d)", e3, len(p_slow))
 
+	t_all := time.tick_now()
+	p_all, _, e_all := atlas_problems_detect(ro, sc, 14, "", now_s, context.temp_allocator)
+	ms_all := time.duration_milliseconds(time.tick_since(t_all))
+	testing.expectf(t, e_all == "" && len(p_all) > 0, "combined perf: %s (n=%d)", e_all, len(p_all))
+
 	if full_700k {
 		fmt.printf(
-			"PERF 700K (%d rows, insert=%.1fms): recurring_failure=%.2fms (%d), polling_loop=%.2fms (%d), slow_step=%.2fms (%d), total=%.2fms\n",
-			total_rows, ins_ms, ms_err, len(p_err), ms_poll, len(p_poll), ms_slow, len(p_slow), ms_err + ms_poll + ms_slow,
+			"PERF 700K (%d rows, insert=%.1fms): recurring_failure=%.2fms (%d), polling_loop=%.2fms (%d), slow_step=%.2fms (%d), combined_all=%.2fms (%d)\n",
+			total_rows, ins_ms, ms_err, len(p_err), ms_poll, len(p_poll), ms_slow, len(p_slow), ms_all, len(p_all),
 		)
 	}
 }
+
+// ---- 6. Review round 1 failing-first regression tests (B1-B6, A1-A7, test gaps) ----
+
+@(test)
+atlas_problems_review_b_slow_step_p50_all_calls_shell_only_and_boundaries :: proc(t: ^testing.T) {
+	dir := ap_test_dir("revb-slow")
+	defer { os.remove_all(dir); delete(dir, runtime.heap_allocator()) }
+
+	db, oerr := memory_open_db(fmt.tprintf("%s/memory-index.db", dir))
+	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
+	defer sq.close(db)
+
+	now_s: i64 = 1_760_000_000
+	now_ms := now_s * 1000
+	win_start_ms := (now_s - 14 * 86400) * 1000
+	prev_start_ms := (now_s - 28 * 86400) * 1000
+	d1 := (now_s - 1 * 86400) * 1000
+	d2 := (now_s - 3 * 86400) * 1000
+
+	s1 := ap_insert_source(db, {path = "/tmp/rb1.jsonl", harness = "pi", project_path = "/tmp/repo-a", mtime_s = now_s})
+	s2 := ap_insert_source(db, {path = "/tmp/rb2.jsonl", harness = "pi", project_path = "/tmp/repo-a", mtime_s = now_s})
+
+	// B1: 1,000 fast calls at 1s + 12 slow calls at 60s across 2 sessions & 2 days -> overall median is 1s, MUST NOT FIRE!
+	_ = sq.begin_immediate(db)
+	for i in 0 ..< 1000 {
+		ap_insert_call(db, {source_id = i % 2 == 0 ? s1 : s2, ts_ms = (i % 2 == 0 ? d1 : d2) + i64(i), tool_name = "bash", op_class = "bash:grep", duration_ms = 1_000, dur_reliable = true})
+	}
+	for i in 0 ..< 12 {
+		ap_insert_call(db, {source_id = i % 2 == 0 ? s1 : s2, ts_ms = (i % 2 == 0 ? d1 : d2) + i64(i) * 1000, tool_name = "bash", op_class = "bash:grep", duration_ms = 60_000, dur_reliable = true})
+	}
+
+	// B2: Wait tools (ask_user, contact_supervisor, subagent_supervisor, intercom) across 2 sessions & 2 days MUST NOT FIRE!
+	for tool in ([]string{"ask_user", "contact_supervisor", "subagent_supervisor", "intercom"}) {
+		for i in 0 ..< 6 {
+			ap_insert_call(db, {source_id = i % 2 == 0 ? s1 : s2, ts_ms = (i % 2 == 0 ? d1 : d2) + i64(i) * 1000, tool_name = tool, op_class = tool, duration_ms = 180_000, dur_reliable = true})
+		}
+	}
+
+	// B2 + B5: Shell tools (bash, shell, run_command, bash_bg) in a SINGLE root session across 2 days MUST FIRE!
+	for i in 0 ..< 4 {
+		ap_insert_call(db, {source_id = s1, ts_ms = (i < 2 ? d1 : d2) + i64(i) * 1000, tool_name = "run_command", op_class = "bash:build_one_root", duration_ms = 160_000, dur_reliable = true})
+	}
+	// Generic rule (i) in a SINGLE root session across 2 days MUST FIRE!
+	for i in 0 ..< 3 {
+		ap_insert_call(db, {source_id = s1, ts_ms = (i < 2 ? d1 : d2) + i64(i) * 1000, tool_name = "shell", op_class = "bash:python3", arg_hash = 0x5555, duration_ms = 110_000, dur_reliable = true})
+	}
+
+	// Boundary checks just below each threshold:
+	// Rule (i) just below calls (2 calls, 2 days, p50=200s, total=400s) -> MUST NOT FIRE
+	ap_insert_call(db, {source_id = s1, ts_ms = d1, tool_name = "bash", op_class = "bash:python3", arg_hash = 0x6001, duration_ms = 200_000, dur_reliable = true})
+	ap_insert_call(db, {source_id = s1, ts_ms = d2, tool_name = "bash", op_class = "bash:python3", arg_hash = 0x6001, duration_ms = 200_000, dur_reliable = true})
+	// Rule (i) just below days (3 calls, 1 day, p50=120s, total=360s) -> MUST NOT FIRE
+	for i in 0 ..< 3 {
+		ap_insert_call(db, {source_id = s1, ts_ms = d1 + i64(i) * 1000, tool_name = "bash", op_class = "bash:python3", arg_hash = 0x6002, duration_ms = 120_000, dur_reliable = true})
+	}
+	// Rule (ii) just below days (4 calls, 1 day, p50=200s, total=800s) -> MUST NOT FIRE
+	for i in 0 ..< 4 {
+		ap_insert_call(db, {source_id = s1, ts_ms = d1 + i64(i) * 1000, tool_name = "bash", op_class = "bash:one_day_build", duration_ms = 200_000, dur_reliable = true})
+	}
+	// Rule (ii) just below p50 (4 calls: 15s, 19.999s, 20s, 600s -> median=19.999s < 20s, total=654.999s) -> MUST NOT FIRE
+	ap_insert_call(db, {source_id = s1, ts_ms = d1, tool_name = "bash", op_class = "bash:low_p50_build", duration_ms = 15_000, dur_reliable = true})
+	ap_insert_call(db, {source_id = s1, ts_ms = d1 + 1000, tool_name = "bash", op_class = "bash:low_p50_build", duration_ms = 19_999, dur_reliable = true})
+	ap_insert_call(db, {source_id = s1, ts_ms = d2, tool_name = "bash", op_class = "bash:low_p50_build", duration_ms = 20_000, dur_reliable = true})
+	ap_insert_call(db, {source_id = s1, ts_ms = d2 + 1000, tool_name = "bash", op_class = "bash:low_p50_build", duration_ms = 600_000, dur_reliable = true})
+
+	// Window boundary check: row at exact win_start_ms counts in current window; row at prev_start_ms - 1 is excluded!
+	ap_insert_call(db, {source_id = s1, ts_ms = win_start_ms, tool_name = "bash", op_class = "bash:win_edge", duration_ms = 150_000, dur_reliable = true})
+	ap_insert_call(db, {source_id = s1, ts_ms = d1, tool_name = "bash", op_class = "bash:win_edge", duration_ms = 150_000, dur_reliable = true})
+	ap_insert_call(db, {source_id = s1, ts_ms = d1 + 1000, tool_name = "bash", op_class = "bash:win_edge", duration_ms = 150_000, dur_reliable = true})
+	ap_insert_call(db, {source_id = s1, ts_ms = d1 + 2000, tool_name = "bash", op_class = "bash:win_edge", duration_ms = 150_000, dur_reliable = true})
+	ap_insert_call(db, {source_id = s1, ts_ms = prev_start_ms - 1, tool_name = "bash", op_class = "bash:win_edge", duration_ms = 150_000, dur_reliable = true})
+	_ = sq.commit(db)
+	_ = now_ms
+
+	sc := Memory_Scope{all_accounts = true, allow_pi = true}
+	probs, _, derr := atlas_problems_detect(db, sc, 14, "slow_step", now_s, context.temp_allocator)
+	if !testing.expectf(t, derr == "", "detect slow_step: %s", derr) do return
+
+	_, has_grep := ap_find_problem(probs[:], "slow_step", "bash:grep")
+	testing.expect(t, !has_grep, "B1: 1000 fast + 12 slow bash:grep calls must NOT fire slow_step")
+
+	for tool in ([]string{"ask_user", "contact_supervisor", "subagent_supervisor", "intercom"}) {
+		_, has_wait := ap_find_problem(probs[:], "slow_step", tool)
+		testing.expectf(t, !has_wait, "B2: non-shell wait tool %s must NOT fire slow_step", tool)
+	}
+
+	p_one, has_one := ap_find_problem(probs[:], "slow_step", "bash:build_one_root")
+	testing.expect(t, has_one, "B2+B5: single-root run_command slow_step across 2 days must fire")
+	if has_one {
+		testing.expect_value(t, len(p_one.top_ops), 0) // top_ops only for recurring_failure
+	}
+	_, has_py := ap_find_problem(probs[:], "slow_step", "bash:python3")
+	testing.expect(t, has_py, "B5: single-root generic slow_step across 2 days must fire")
+
+	p_edge, has_edge := ap_find_problem(probs[:], "slow_step", "bash:win_edge")
+	testing.expect(t, has_edge, "window boundary row at exact win_start_ms counts in current window")
+	if has_edge {
+		testing.expect_value(t, p_edge.count, 4)
+		testing.expect_value(t, p_edge.prev_count, 0) // prev_start_ms - 1 excluded
+	}
+
+	testing.expectf(t, len(probs) == 3, "expected exactly 3 slow_step problems, got %d", len(probs))
+}
+
+@(test)
+atlas_problems_review_b_scoped_dedup_polling_days_and_rate_trend :: proc(t: ^testing.T) {
+	dir := ap_test_dir("revb-dedup-trend")
+	defer { os.remove_all(dir); delete(dir, runtime.heap_allocator()) }
+
+	db, oerr := memory_open_db(fmt.tprintf("%s/memory-index.db", dir))
+	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
+	defer sq.close(db)
+
+	now_s: i64 = 1_760_000_000
+	d1 := (now_s - 1 * 86400) * 1000
+	d2 := (now_s - 3 * 86400) * 1000
+	pd1 := (now_s - 16 * 86400) * 1000
+	pd2 := (now_s - 18 * 86400) * 1000
+
+	// B3: Bridged pair where pi is in Project B (or default pi) and Claude is in acct_b + Project A.
+	pi_b1 := ap_insert_source(db, {path = "/tmp/pi-b1.jsonl", harness = "pi", project_path = "/tmp/proj-b", mtime_s = now_s})
+	pi_b2 := ap_insert_source(db, {path = "/tmp/pi-b2.jsonl", harness = "pi", project_path = "/tmp/proj-b", mtime_s = now_s})
+	cl_a1 := ap_insert_source(db, {path = "/tmp/cl-a1.jsonl", harness = "claude", account_id = "/tmp/acct-b", project_path = "/tmp/proj-a", mtime_s = now_s})
+	cl_a2 := ap_insert_source(db, {path = "/tmp/cl-a2.jsonl", harness = "claude", account_id = "/tmp/acct-b", project_path = "/tmp/proj-a", mtime_s = now_s})
+
+	for k in 0 ..< 4 {
+		h := i64(9000 + k)
+		ts := k < 2 ? d1 + i64(k) * 1000 : d2 + i64(k) * 1000
+		ps := k < 2 ? pi_b1 : pi_b2
+		cs := k < 2 ? cl_a1 : cl_a2
+		ap_insert_call(db, {source_id = ps, ts_ms = ts, call_id_hash = h, is_bridge_id = true, op_class = "bash:git", is_error = true, err_sig = "err:cross_scope_twin"})
+		ap_insert_call(db, {source_id = cs, ts_ms = ts, call_id_hash = h, is_bridge_id = true, op_class = "bash:git", is_error = true, err_sig = "err:cross_scope_twin"})
+	}
+
+	// B3 (1): Full scope (all_accounts + pi) counts the bridged pair ONCE (count=4, NOT 8).
+	p_full, _, e_full := atlas_problems_detect(db, Memory_Scope{all_accounts = true, allow_pi = true}, 14, "recurring_failure", now_s, context.temp_allocator)
+	if testing.expectf(t, e_full == "" && len(p_full) == 1, "full scope dedup: err=%q len=%d", e_full, len(p_full)) {
+		testing.expect_value(t, p_full[0].count, 4)
+	}
+
+	// B3 (2): Account-scoped query (claude=/tmp/acct-b, allow_pi=false) MUST count Claude's bridged calls ONCE (count=4, NOT 0!).
+	p_acct, _, e_acct := atlas_problems_detect(db, Memory_Scope{claude_account = "/tmp/acct-b", allow_pi = false}, 14, "recurring_failure", now_s, context.temp_allocator)
+	if testing.expectf(t, e_acct == "" && len(p_acct) == 1, "B3: account-scoped query must see bridged Claude calls (err=%q len=%d)", e_acct, len(p_acct)) {
+		testing.expect_value(t, p_acct[0].count, 4)
+	}
+
+	// B3 (3): Project-scoped query (proj-a, allow_pi=true) whose pi twin sits in proj-b MUST count Claude's calls ONCE (count=4, NOT 0!).
+	p_proj, _, e_proj := atlas_problems_detect(db, Memory_Scope{project_path = "/tmp/proj-a", claude_account = "/tmp/acct-b", allow_pi = true}, 14, "recurring_failure", now_s, context.temp_allocator)
+	if testing.expectf(t, e_proj == "" && len(p_proj) == 1, "B3: project-scoped query whose pi twin sits in another project must count Claude calls (err=%q len=%d)", e_proj, len(p_proj)) {
+		testing.expect_value(t, p_proj[0].count, 4)
+	}
+
+	// B5: polling_loop in a SINGLE root session across 2 days FIRES; single-day does NOT fire.
+	poll_src := ap_insert_source(db, {path = "/tmp/poll-one.jsonl", harness = "pi", project_path = "/tmp/proj-poll", mtime_s = now_s})
+	ap_insert_call(db, {source_id = poll_src, ts_ms = d1, op_class = "bash:sleep", is_polling = true, duration_ms = 60_000, dur_reliable = true})
+	ap_insert_call(db, {source_id = poll_src, ts_ms = d1 + 60_000, op_class = "bash:sleep", is_polling = true, duration_ms = 60_000, dur_reliable = true})
+	ap_insert_call(db, {source_id = poll_src, ts_ms = d2, op_class = "bash:sleep", is_polling = true, duration_ms = 60_000, dur_reliable = true})
+	// Single-day polling (3 calls, 180s, 1 day) -> MUST NOT FIRE!
+	for i in 0 ..< 3 {
+		ap_insert_call(db, {source_id = poll_src, ts_ms = d1 + i64(i) * 1000, op_class = "bash:tail", is_polling = true, duration_ms = 60_000, dur_reliable = true})
+	}
+	p_poll, _, e_poll := atlas_problems_detect(db, Memory_Scope{project_path = "/tmp/proj-poll", allow_pi = true}, 14, "polling_loop", now_s, context.temp_allocator)
+	testing.expectf(t, e_poll == "" && len(p_poll) == 1 && p_poll[0].group_key == "bash:sleep", "B5: single-root 2-day polling fires, 1-day does not (got %d)", len(p_poll))
+
+	// B6: Rate-based trend: steady error rate (5%) with doubled activity (100 -> 200 total calls, 5 -> 10 errors) MUST be "flat"!
+	tr1 := ap_insert_source(db, {path = "/tmp/tr1.jsonl", harness = "pi", project_path = "/tmp/proj-trend", mtime_s = now_s})
+	tr2 := ap_insert_source(db, {path = "/tmp/tr2.jsonl", harness = "pi", project_path = "/tmp/proj-trend", mtime_s = now_s})
+	_ = sq.begin_immediate(db)
+	// Previous window: 5 errors + 95 ok = 100 calls (5% rate)
+	for i in 0 ..< 5 {
+		ap_insert_call(db, {source_id = i < 3 ? tr1 : tr2, ts_ms = (i < 3 ? pd1 : pd2) + i64(i) * 1000, op_class = "bash:make", is_error = true, err_sig = "err:steady_rate"})
+	}
+	for i in 0 ..< 95 {
+		ap_insert_call(db, {source_id = tr1, ts_ms = pd1 + i64(i) * 100, op_class = "bash:ls"})
+	}
+	// Current window: 10 errors + 190 ok = 200 calls (5% rate, doubled raw count!)
+	for i in 0 ..< 10 {
+		ap_insert_call(db, {source_id = i < 5 ? tr1 : tr2, ts_ms = (i < 5 ? d1 : d2) + i64(i) * 1000, op_class = "bash:make", is_error = true, err_sig = "err:steady_rate"})
+	}
+	for i in 0 ..< 190 {
+		ap_insert_call(db, {source_id = tr1, ts_ms = d1 + i64(i) * 100, op_class = "bash:ls"})
+	}
+	_ = sq.commit(db)
+	p_tr, _, e_tr := atlas_problems_detect(db, Memory_Scope{project_path = "/tmp/proj-trend", allow_pi = true}, 14, "recurring_failure", now_s, context.temp_allocator)
+	if testing.expectf(t, e_tr == "" && len(p_tr) == 1, "B6 trend detect: err=%q len=%d", e_tr, len(p_tr)) {
+		testing.expect_value(t, p_tr[0].count, 10)
+		testing.expect_value(t, p_tr[0].prev_count, 5)
+		testing.expect_value(t, p_tr[0].trend, "flat")
+	}
+}
+
+@(test)
+atlas_problems_review_a_scope_isolation_state_lifecycle_and_failures :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+
+	dir := ap_test_dir("reva-state-auth")
+	defer { os.remove_all(dir); delete(dir, heap) }
+
+	ddir := fmt.tprintf("%s/data", dir)
+	notes_dir := fmt.tprintf("%s/notes", dir)
+	pi_dir := fmt.tprintf("%s/pi-agent", dir)
+	codex_dir := fmt.tprintf("%s/codex", dir)
+	copilot_dir := fmt.tprintf("%s/copilot", dir)
+	proj_a := fmt.tprintf("%s/repo-alpha", dir)
+	proj_b := fmt.tprintf("%s/repo-beta", dir)
+	acct_a := fmt.tprintf("%s/claude-acct-a", dir)
+	acct_b := fmt.tprintf("%s/claude-acct-b", dir)
+	for d in ([]string{ddir, notes_dir, pi_dir, codex_dir, copilot_dir, proj_a, proj_b, acct_a, acct_b}) {
+		os.make_directory_all(d)
+	}
+
+	old_state := state
+	old_home_root := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data_env := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), heap)
+	old_claude_env := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator), heap)
+	old_pi_env := strings.clone(os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator), heap)
+	old_codex_env := strings.clone(os.get_env("CODEX_HOME", context.temp_allocator), heap)
+	old_copilot_env := strings.clone(os.get_env("COPILOT_HOME", context.temp_allocator), heap)
+	defer {
+		memory_sync_reset()
+		memory_sync_cooldown = old_cooldown
+		home_root = old_home_root
+		state = old_state
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		if old_copilot_env != "" do os.set_env("COPILOT_HOME", old_copilot_env)
+		else do os.unset_env("COPILOT_HOME")
+		delete(old_data_env, heap)
+		delete(old_claude_env, heap)
+		delete(old_pi_env, heap)
+		delete(old_codex_env, heap)
+		delete(old_copilot_env, heap)
+	}
+
+	memory_sync_reset()
+	memory_sync_cooldown = 1 * time.Hour
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_dir)
+	os.set_env("CODEX_HOME", codex_dir)
+	os.set_env("COPILOT_HOME", copilot_dir)
+
+	home_root = ddir
+	state = State{}
+	state.settings.home_dir = notes_dir
+	append(&state.projects, Project{id = 10, name = "Alpha", cwd = proj_a})
+	append(&state.projects, Project{id = 20, name = "Beta", cwd = proj_b})
+	home_sess := Open_Session{id = 1, home = true, cwd = dir}
+	append(&home_sess.tabs, Tab{id = 101})
+	alpha_sess := Open_Session{id = 2, project_id = 10, cwd = proj_a}
+	append(&alpha_sess.tabs, Tab{id = 201})
+	append(&alpha_sess.tabs, Tab{id = 202, kind = Claude_Tab{}})
+	append(&state.open_sessions, home_sess)
+	append(&state.open_sessions, alpha_sess)
+	defer {
+		for &osess in state.open_sessions do delete(osess.tabs)
+		delete(state.open_sessions)
+		delete(state.projects)
+	}
+
+	db_path := memory_db_path(context.temp_allocator)
+	_ = memory_sync_kick_if_needed(db_path)
+	memory_sync_wait()
+
+	db, oerr := memory_open_db(db_path, from_worker = true)
+	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
+
+	now_s := time.time_to_unix(time.now())
+	t_12d := (now_s - 12 * 86400) * 1000
+	t_5d := (now_s - 5 * 86400) * 1000
+	t_1d := (now_s - 1 * 86400) * 1000
+
+	// Shared signature: Alpha last hit 5d ago (first hit 12d ago); Beta hits 1d ago!
+	a1 := ap_insert_source(db, {path = fmt.tprintf("%s/a1.jsonl", dir), harness = "pi", project_path = proj_a, mtime_s = now_s})
+	a2 := ap_insert_source(db, {path = fmt.tprintf("%s/a2.jsonl", dir), harness = "pi", project_path = proj_a, mtime_s = now_s})
+	b1 := ap_insert_source(db, {path = fmt.tprintf("%s/b1.jsonl", dir), harness = "pi", project_path = proj_b, mtime_s = now_s})
+	// Claude account A error in Alpha
+	ca1 := ap_insert_source(db, {path = fmt.tprintf("%s/ca1.jsonl", dir), harness = "claude", account_id = acct_a, project_path = proj_a, mtime_s = now_s})
+	ca2 := ap_insert_source(db, {path = fmt.tprintf("%s/ca2.jsonl", dir), harness = "claude", account_id = acct_a, project_path = proj_a, mtime_s = now_s})
+
+	ap_insert_call(db, {source_id = a1, ts_ms = t_12d, op_class = "bash:git", is_error = true, err_sig = "err:shared_sig"})
+	ap_insert_call(db, {source_id = a1, ts_ms = t_5d - 1000, op_class = "bash:git", is_error = true, err_sig = "err:shared_sig"})
+	ap_insert_call(db, {source_id = a2, ts_ms = t_5d, op_class = "bash:git", is_error = true, err_sig = "err:shared_sig"})
+	// Beta hits shared_sig 1 day ago (later than Alpha's 5d ago)
+	ap_insert_call(db, {source_id = b1, ts_ms = t_1d, op_class = "bash:git", is_error = true, err_sig = "err:shared_sig"})
+
+	// Account-A-only error (for testing Claude tab + default-account switch)
+	ap_insert_call(db, {source_id = ca1, ts_ms = t_12d, op_class = "bash:deploy", is_error = true, err_sig = "err:acct_a_only"})
+	ap_insert_call(db, {source_id = ca1, ts_ms = t_5d, op_class = "bash:deploy", is_error = true, err_sig = "err:acct_a_only"})
+	ap_insert_call(db, {source_id = ca2, ts_ms = t_1d, op_class = "bash:deploy", is_error = true, err_sig = "err:acct_a_only"})
+	sq.close(db)
+
+	// A3: Before first refresh, 12-day-old err:shared_sig is "ongoing" with observed first_seen_ts (~t_12d/1000).
+	r_pre := run_command(Atlas_Problems{}, Caller{kind = .Internal})
+	testing.expectf(t, r_pre.ok && strings.contains(r_pre.data, `"status":"ongoing"`), "A3: 12d problem must be ongoing before refresh: %s", r_pre.data)
+	testing.expectf(t, strings.contains(r_pre.data, fmt.tprintf(`"first_seen_ts":%d`, t_12d / 1000)), "A3: observed first_seen_ts before refresh: %s", r_pre.data)
+
+	// Run single-writer refresh!
+	upd, uerr := atlas_problems_refresh_state_if_due(1, now_s, force = true)
+	testing.expectf(t, upd && uerr == "", "refresh failed: %s", uerr)
+
+	// A3: After first refresh, 12-day-old err:shared_sig MUST STILL be "ongoing" with observed first_seen_ts (NOT reset to now/"new"!).
+	r_post := run_command(Atlas_Problems{}, Caller{kind = .Internal})
+	testing.expectf(t, r_post.ok && strings.contains(r_post.data, `"status":"ongoing"`), "A3: 12d problem must STAY ongoing after first refresh: %s", r_post.data)
+	testing.expectf(t, strings.contains(r_post.data, fmt.tprintf(`"first_seen_ts":%d`, t_12d / 1000)), "A3: observed first_seen_ts preserved after refresh: %s", r_post.data)
+
+	// A1: Alpha project tab MUST NOT see Beta's t_1d last_seen_ts for err:shared_sig (must stay t_5d/1000 and state_derived=true)!
+	alpha_panel := Caller{kind = .Panel, tab_id = 201}
+	r_alpha := run_command(Atlas_Problems{detector = "recurring_failure"}, alpha_panel)
+	testing.expectf(t, r_alpha.ok && strings.contains(r_alpha.data, `"state_derived":true`), "A1: project tab must derive state in memory: %s", r_alpha.data)
+	testing.expectf(t, strings.contains(r_alpha.data, fmt.tprintf(`"last_seen_ts":%d`, t_5d / 1000)), "A1: Alpha tab must NOT leak Beta's t_1d timestamp: %s", r_alpha.data)
+	testing.expectf(t, !strings.contains(r_alpha.data, fmt.tprintf(`"last_seen_ts":%d`, t_1d / 1000)) || strings.contains(r_alpha.data, "err:acct_a_only"), "A1: shared_sig must not inherit Beta's timestamp")
+
+	// Claude tab caller in project Alpha (tab_id = 202, claude = true) works and sees Alpha's acct_a error.
+	claude_panel := Caller{kind = .Panel, tab_id = 202, claude = true}
+	r_cl := run_command(Atlas_Problems{}, claude_panel)
+	testing.expectf(t, r_cl.ok && strings.contains(r_cl.data, "err:acct_a_only"), "Claude tab in Alpha sees Alpha acct_a error: %s", r_cl.data)
+
+	// Closed / unknown panel tab MUST be refused through run_command dispatch!
+	r_closed := run_command(Atlas_Problems{}, Caller{kind = .Panel, tab_id = 99999})
+	testing.expect(t, !r_closed.ok, "closed/unknown panel tab must be refused via run_command")
+
+	// Authority denials via run_command for every denied caller class!
+	testing.expect(t, !run_command(Atlas_Problems{}, Caller{kind = .Mod, mod_id = "m", mod_caps = MOD_CAPS_ALL}).ok, ".Mod denied via run_command")
+	testing.expect(t, !run_command(Atlas_Problems{}, Caller{kind = .None}).ok, ".None denied via run_command")
+	testing.expect(t, !run_command(Atlas_Problems{}, Caller{kind = .App}).ok, ".App denied via run_command")
+	testing.expect(t, !run_command(Atlas_Problems{}, Caller{kind = .Tab_Host}).ok, ".Tab_Host denied via run_command")
+	testing.expect(t, !run_command(Atlas_Problems{all_accounts = true}, Caller{kind = .UI, hub = true}).ok, "hub all_accounts denied via run_command")
+	testing.expect(t, !run_command(Atlas_Problems{all_accounts = true}, Caller{kind = .UI, web = true}).ok, "web all_accounts denied via run_command")
+	testing.expect(t, !run_command(Atlas_Problems{project_id = 20}, alpha_panel).ok, "project tab cross-project denied via run_command")
+
+	// A2: Plant a resolved entry from account A in state, then switch default Claude account to acct_b!
+	// Hub caller with include_resolved=true MUST NOT receive acct_a's resolved title (and gets resolved_ignored=true)!
+	st_path := atlas_problem_state_path(context.temp_allocator)
+	old_resolved_json := fmt.tprintf(
+		`{{"version":1,"normaliser_ver":%d,"last_run_ts":%d,"problems":[{{"id":"prob_err_aaaaaaaaaaaa","detector":"recurring_failure","group_key":"err:old_acct_a_secret","title":"Recurring error: err:old_acct_a_secret","normaliser_ver":%d,"first_seen_ts":%d,"last_seen_ts":%d,"peak_score":9.0,"peak_count":5,"status":"resolved"}}]}}` + "\n",
+		TOOL_CALLS_SCHEMA_VER, now_s, TOOL_CALLS_SCHEMA_VER, now_s - 20 * 86400, now_s - 10 * 86400,
+	)
+	_ = os.write_entire_file(st_path, transmute([]u8)old_resolved_json)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_b)
+
+	r_hub_res := run_command(Atlas_Problems{include_resolved = true}, Caller{kind = .UI, hub = true})
+	testing.expectf(t, r_hub_res.ok && !strings.contains(r_hub_res.data, "err:old_acct_a_secret"), "A2: hub must not get resolved entries from previous account: %s", r_hub_res.data)
+	testing.expectf(t, strings.contains(r_hub_res.data, `"resolved_ignored":true`), "A2: hub include_resolved must report resolved_ignored=true: %s", r_hub_res.data)
+
+	r_proj_res := run_command(Atlas_Problems{include_resolved = true}, alpha_panel)
+	testing.expectf(t, r_proj_res.ok && strings.contains(r_proj_res.data, `"resolved_ignored":true`), "A2: project tab include_resolved must report resolved_ignored=true: %s", r_proj_res.data)
+
+	// A2 retention pruning: resolved entry older than 60d retention is pruned on merge.
+	stale_st := Atlas_Problem_State{
+		version        = 1,
+		normaliser_ver = TOOL_CALLS_SCHEMA_VER,
+		problems       = make([dynamic]Atlas_Problem_State_Entry, 0, 2, context.temp_allocator),
+	}
+	append(&stale_st.problems, Atlas_Problem_State_Entry{
+		id = "prob_err_000000000001", detector = "recurring_failure",
+		first_seen_ts = now_s - 90 * 86400, last_seen_ts = now_s - 65 * 86400, status = "resolved",
+	})
+	append(&stale_st.problems, Atlas_Problem_State_Entry{
+		id = "prob_err_000000000002", detector = "recurring_failure",
+		first_seen_ts = now_s - 30 * 86400, last_seen_ts = now_s - 10 * 86400, status = "resolved",
+	})
+	pruned_st := atlas_problem_state_merge(stale_st, nil, now_s, TOOL_CALLS_SCHEMA_VER, "", context.temp_allocator)
+	testing.expect_value(t, len(pruned_st.problems), 1)
+	if len(pruned_st.problems) == 1 {
+		testing.expect_value(t, pruned_st.problems[0].id, "prob_err_000000000002")
+	}
+
+	// A4: Newer state version (version: 99) is NEVER rewritten by refresh, and reader falls back to state_derived=true!
+	v99_raw := `{"version":99,"normaliser_ver":1,"last_run_ts":100,"problems":[{"id":"prob_err_999999999999","status":"dismissed"}]}` + "\n"
+	_ = os.write_entire_file(st_path, transmute([]u8)v99_raw)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	r_v99 := run_command(Atlas_Problems{}, Caller{kind = .Internal})
+	testing.expectf(t, r_v99.ok && strings.contains(r_v99.data, `"state_derived":true`), "A4: newer state version falls back to state_derived=true: %s", r_v99.data)
+	upd_v99, _ := atlas_problems_refresh_state_if_due(5, now_s, force = true)
+	testing.expect(t, !upd_v99, "A4: refresh must NOT rewrite newer state file")
+	after_v99, read_ok := os.read_entire_file(st_path, context.temp_allocator)
+	testing.expect(t, read_ok == nil && string(after_v99) == v99_raw, "A4: newer state file bytes must be preserved verbatim")
+
+	// Corrupt state file -> reader falls back to state_derived=true; refresh rebuilds cleanly keeping 12d problem "ongoing" (A3)!
+	_ = os.write_entire_file(st_path, string("{not valid json"))
+	r_corrupt := run_command(Atlas_Problems{}, Caller{kind = .Internal})
+	testing.expectf(t, r_corrupt.ok && strings.contains(r_corrupt.data, `"state_derived":true`), "corrupt state falls back to state_derived=true")
+	upd_reb, err_reb := atlas_problems_refresh_state_if_due(6, now_s, force = true)
+	testing.expectf(t, upd_reb && err_reb == "", "refresh rebuilds after corrupt state: %s", err_reb)
+	r_reb := run_command(Atlas_Problems{}, Caller{kind = .Internal})
+	testing.expectf(t, r_reb.ok && strings.contains(r_reb.data, `"state_derived":false`) && strings.contains(r_reb.data, `"status":"ongoing"`), "A3: rebuild after corrupt state keeps 12d problem ongoing: %s", r_reb.data)
+
+	// Oversized state file (> 512 KiB) -> reader falls back cleanly without crashing.
+	oversized := strings.repeat(" ", ATLAS_PROBLEM_STATE_MAX_BYTES + 64, context.temp_allocator)
+	_ = os.write_entire_file(st_path, transmute([]u8)oversized)
+	r_over := run_command(Atlas_Problems{}, Caller{kind = .Internal})
+	testing.expectf(t, r_over.ok && strings.contains(r_over.data, `"state_derived":true`), "oversized state falls back to state_derived=true")
+
+	// Symlink state file -> refused by both reader and writer (never follows symlink!).
+	target_file := fmt.tprintf("%s/symlink-target.json", dir)
+	_ = os.write_entire_file(target_file, string("sentinel"))
+	_ = os.remove(st_path)
+	_ = posix.symlink(strings.clone_to_cstring(target_file, context.temp_allocator), strings.clone_to_cstring(st_path, context.temp_allocator))
+	r_sym := run_command(Atlas_Problems{}, Caller{kind = .Internal})
+	testing.expectf(t, r_sym.ok && strings.contains(r_sym.data, `"state_derived":true`), "symlink state file refused by reader")
+	upd_sym, _ := atlas_problems_refresh_state_if_due(7, now_s, force = true)
+	testing.expect(t, !upd_sym, "symlink state file refused by writer")
+	tgt_after, _ := os.read_entire_file(target_file, context.temp_allocator)
+	testing.expect_value(t, string(tgt_after), "sentinel")
+	_ = os.remove(st_path)
+
+	// Schema-9 database: refresh returns quietly without error (no tool_calls table).
+	db9_dir := ap_test_dir("schema9")
+	defer { os.remove_all(db9_dir); delete(db9_dir, heap) }
+	os.set_env("DECKHAND_DATA_DIR", db9_dir)
+	memory_query_db_close()
+	db9_path := memory_db_path(context.temp_allocator)
+	raw9, e9 := sq.open_readwrite(db9_path)
+	if testing.expectf(t, e9 == "" && raw9 != nil, "open schema9 db: %s", e9) {
+		_ = sq.exec(raw9, "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('schema_version','9');")
+		sq.close(raw9)
+	}
+	upd9, err9 := atlas_problems_refresh_state_if_due(8, now_s, force = true)
+	testing.expectf(t, !upd9 && err9 == "", "schema-9 db refresh returns quietly (upd=%v err=%q)", upd9, err9)
+
+	// A7: Writer enforces 512 KiB size cap by dropping oldest resolved then lowest-peak entries.
+	huge_st := Atlas_Problem_State{
+		version = ATLAS_PROBLEM_STATE_VERSION, normaliser_ver = TOOL_CALLS_SCHEMA_VER, last_run_ts = now_s,
+		scope_accounts_hash = "0123456789abcdef",
+		problems = make([dynamic]Atlas_Problem_State_Entry, 0, 500, context.temp_allocator),
+	}
+	long_txt := strings.repeat(`a"b`, 500, context.temp_allocator) // quotes double in JSON -> >2 KiB per entry
+	for i in 0 ..< 400 {
+		append(&huge_st.problems, Atlas_Problem_State_Entry{
+			id = fmt.tprintf("prob_err_%012x", i), detector = "recurring_failure",
+			group_key = long_txt, title = long_txt, normaliser_ver = 1,
+			first_seen_ts = now_s - 10 * 86400, last_seen_ts = now_s - i64(i) * 100,
+			peak_score = f64(400 - i), peak_count = 10, status = i < 200 ? "ongoing" : "resolved",
+		})
+	}
+	capped_json := atlas_problem_state_marshal_capped(huge_st, ATLAS_PROBLEM_STATE_MAX_BYTES, context.temp_allocator)
+	testing.expectf(t, len(capped_json) <= ATLAS_PROBLEM_STATE_MAX_BYTES, "A7: marshaled state %d bytes must be <= %d", len(capped_json), ATLAS_PROBLEM_STATE_MAX_BYTES)
+	testing.expect(t, strings.contains(capped_json, "prob_err_000000000000"), "A7: highest-peak active entry preserved")
+}
+
+// ---- 7. B4: Local calendar day bucketing (UTC-5 straddling UTC midnight) ----
+
+@(test)
+atlas_problems_local_day_bucketing_utc_minus_5 :: proc(t: ^testing.T) {
+	dir := ap_test_dir("local-day")
+	defer { os.remove_all(dir); delete(dir, runtime.heap_allocator()) }
+
+	db, oerr := memory_open_db(fmt.tprintf("%s/memory-index.db", dir))
+	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
+	defer sq.close(db)
+
+	old_tz := atlas_problems_test_tz_offset_s
+	defer { atlas_problems_test_tz_offset_s = old_tz }
+	atlas_problems_test_tz_offset_s = i64(-5 * 3600) // UTC-5 (e.g. EST): UTC midnight is 19:00 local
+
+	// Anchor at 2025-10-10 12:00:00 UTC (unix 1_760_097_600).
+	// UTC midnight between Oct 9 and Oct 10 is 1_760_054_400 (19:00 local Oct 9 in UTC-5).
+	now_s: i64 = 1_760_097_600
+	utc_midnight_s: i64 = 1_760_054_400
+	t_1830_local := (utc_midnight_s - 1800) * 1000 // 23:30 UTC Oct 9 = 18:30 local Oct 9
+	t_1930_local := (utc_midnight_s + 1800) * 1000 // 00:30 UTC Oct 10 = 19:30 local Oct 9 (SAME local day!)
+	// Local midnight in UTC-5 is 05:00 UTC Oct 10 (utc_midnight_s + 5*3600).
+	t_2330_local := (utc_midnight_s + 5 * 3600 - 1800) * 1000 // 04:30 UTC Oct 10 = 23:30 local Oct 9
+	t_0030_local := (utc_midnight_s + 5 * 3600 + 1800) * 1000 // 05:30 UTC Oct 10 = 00:30 local Oct 10 (NEXT local day!)
+
+	s1 := ap_insert_source(db, {path = "/tmp/tz1.jsonl", harness = "pi", project_path = "/tmp/repo-tz", mtime_s = now_s})
+	s2 := ap_insert_source(db, {path = "/tmp/tz2.jsonl", harness = "pi", project_path = "/tmp/repo-tz", mtime_s = now_s})
+
+	// Straddles UTC midnight (18:30 and 19:30 local) -> 1 local day -> MUST NOT fire any detector!
+	ap_insert_call(db, {source_id = s1, ts_ms = t_1830_local, op_class = "bash:git", is_error = true, err_sig = "err:utc_mid_same_local"})
+	ap_insert_call(db, {source_id = s1, ts_ms = t_1830_local + 1000, op_class = "bash:git", is_error = true, err_sig = "err:utc_mid_same_local"})
+	ap_insert_call(db, {source_id = s2, ts_ms = t_1930_local, op_class = "bash:git", is_error = true, err_sig = "err:utc_mid_same_local"})
+
+	for i in 0 ..< 4 {
+		ts := i < 2 ? t_1830_local + i64(i) * 1000 : t_1930_local + i64(i) * 1000
+		ap_insert_call(db, {source_id = s1, ts_ms = ts, tool_name = "bash", op_class = "bash:slow_utc_mid", duration_ms = 200_000, dur_reliable = true})
+		ap_insert_call(db, {source_id = s1, ts_ms = ts, tool_name = "bash", op_class = "bash:poll_utc_mid", is_polling = true, duration_ms = 60_000, dur_reliable = true})
+	}
+
+	// Straddles LOCAL midnight (23:30 local and 00:30 local) -> 2 local days -> MUST fire all 3 detectors!
+	ap_insert_call(db, {source_id = s1, ts_ms = t_2330_local, op_class = "bash:git", is_error = true, err_sig = "err:local_mid_two_days"})
+	ap_insert_call(db, {source_id = s1, ts_ms = t_2330_local + 1000, op_class = "bash:git", is_error = true, err_sig = "err:local_mid_two_days"})
+	ap_insert_call(db, {source_id = s2, ts_ms = t_0030_local, op_class = "bash:git", is_error = true, err_sig = "err:local_mid_two_days"})
+
+	for i in 0 ..< 4 {
+		ts := i < 2 ? t_2330_local + i64(i) * 1000 : t_0030_local + i64(i) * 1000
+		ap_insert_call(db, {source_id = s1, ts_ms = ts, tool_name = "bash", op_class = "bash:slow_local_mid", duration_ms = 200_000, dur_reliable = true})
+		ap_insert_call(db, {source_id = s1, ts_ms = ts, tool_name = "bash", op_class = "bash:poll_local_mid", is_polling = true, duration_ms = 60_000, dur_reliable = true})
+	}
+
+	sc := Memory_Scope{all_accounts = true, allow_pi = true}
+	probs, _, derr := atlas_problems_detect(db, sc, 14, "", now_s, context.temp_allocator)
+	if !testing.expectf(t, derr == "", "local-day detect: %s", derr) do return
+
+	_, has_utc_err := ap_find_problem(probs[:], "recurring_failure", "err:utc_mid_same_local")
+	_, has_utc_slow := ap_find_problem(probs[:], "slow_step", "bash:slow_utc_mid")
+	_, has_utc_poll := ap_find_problem(probs[:], "polling_loop", "bash:poll_utc_mid")
+	testing.expect(t, !has_utc_err && !has_utc_slow && !has_utc_poll, "B4: calls straddling UTC midnight in UTC-5 are 1 local day and must not fire")
+
+	p_loc_err, ok1 := ap_find_problem(probs[:], "recurring_failure", "err:local_mid_two_days")
+	p_loc_slow, ok2 := ap_find_problem(probs[:], "slow_step", "bash:slow_local_mid")
+	p_loc_poll, ok3 := ap_find_problem(probs[:], "polling_loop", "bash:poll_local_mid")
+	testing.expect(t, ok1 && ok2 && ok3, "B4: calls straddling local midnight are 2 local days and fire all 3 detectors")
+	if ok1 do testing.expect_value(t, p_loc_err.days, 2)
+	if ok2 do testing.expect_value(t, p_loc_slow.days, 2)
+	if ok3 do testing.expect_value(t, p_loc_poll.days, 2)
+}
+

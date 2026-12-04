@@ -582,35 +582,42 @@ controlled by the local user from the Atlas Page and CLI.
     dropped first; expired rows older than 60 days are pruned at most once a day via
     `meta.tool_calls_last_prune_s`).
   - **Cross-session problem detectors (`src/core/atlas_problems.odin`, `atlas_problems`):** read-only
-    deterministic SQL + Odin detectors over `tool_calls` (applying `TOOL_CALLS_DEDUP_PREDICATE_SQL`,
-    including subagent runs while collapsing parent + subagent `source_id`s to their root session
-    `COALESCE(NULLIF(s.parent_session_id, ''), s.session_id)` for all `sessions >= N` thresholds).
-    Default window is 14 days (clamp 1..30), compared against the immediately preceding window of the
-    same length (`trend`: `new` | `up` >= 1.25x | `down` <= 0.75x | `flat`). Scores are in comparable
-    friction-minutes `base_min * (1 + 0.25*ln(sessions) + 0.25*ln(days))`, and each returned item
-    exposes its score inputs (`count`, `sessions`, `days`, `total_ms`, `p50_ms`) plus sanitized,
-    data-fenced titles (`fenced: true`) derived solely from stored normalized strings (treated as
-    untrusted data, never instructions).
+    deterministic SQL + Odin detectors over `tool_calls`. Default scope is the **active default
+    accounts plus `pi` across all projects** (not every account; `all_accounts` is local-user
+    only). Read-time bridge dedup is scope-aware (a Claude bridge twin is suppressed only when its
+    `pi` twin is visible in the same scope). Subagent runs are included and collapsed to their root
+    session (`COALESCE(NULLIF(s.parent_session_id, ''), s.session_id)`); day counts use local
+    calendar days (`localtime_r` / `tm_gmtoff`). Default window is 14 days (clamp 1..30), with
+    **rate-based** `trend` comparing `count / total_calls` against the prior window (`new` | `up`
+    >= 1.25x | `down` <= 0.75x | `flat`). Scores are in comparable friction-minutes
+    `base_min * (1 + 0.25*ln(sessions) + 0.25*ln(days))`, exposing `count`, `sessions`, `days`,
+    `total_ms`, and `p50_ms` plus sanitized, data-fenced titles (`fenced: true`) derived solely
+    from stored normalized strings (untrusted data, never instructions).
 
     | Detector | Tag & identity key | Thresholds (named constants) | Base friction-minutes |
     |---|---|---|---|
-    | `recurring_failure` | `prob_err_<12hex>` on `err_sig` only (`top_ops` is evidence) | `is_error=1`, `is_benign_err=0`, `calls >= 3`, `sessions >= 2`, `days >= 2` | `calls * 0.5` |
-    | `polling_loop` | `prob_poll_<12hex>` on `op_class` | `is_polling=1`, `calls >= 3`, `sessions >= 2`, and (`reliable_ms >= 120s` or `calls >= 6`) | `reliable_ms/60000 + unreliable_calls*0.25` |
-    | `slow_step` (generic) | `prob_slow_<12hex>` on `(op_class, arg_hash)` (`arg_hash != 0`) for `bash`, `bash:sh`, `bash:zsh`, `bash:python`, `bash:python3`, `bash:node` | `dur_reliable=1`, `is_polling=0`, call `>= 10s`, `calls >= 3`, `sessions >= 2`, `days >= 2`, `p50 >= 15s`, `total >= 5m` | `total_ms / 60000` |
-    | `slow_step` (specific) | `prob_slow_<12hex>` on `op_class` (all other ops) | `dur_reliable=1`, `is_polling=0`, call `>= 10s`, `calls >= 4`, `sessions >= 2`, `days >= 2`, `p50 >= 20s`, `total >= 10m` | `total_ms / 60000` |
+    | `recurring_failure` | `prob_err_<12hex>` on `err_sig` only (`top_ops` is evidence) | `is_error=1`, `is_benign_err=0`, `calls >= 3`, `sessions >= 2`, local `days >= 2` | `calls * 0.5` |
+    | `polling_loop` | `prob_poll_<12hex>` on `op_class` (`top_ops: []`) | `is_polling=1`, `calls >= 3`, local `days >= 2` (no session min), and (`reliable_ms >= 120s` or `calls >= 6`) | `reliable_ms/60000 + unreliable_calls*0.25` |
+    | `slow_step` (generic) | `prob_slow_<12hex>` on `(op_class, arg_hash)` (`arg_hash != 0`) for `bash`, `bash:sh`, `bash:zsh`, `bash:python`, `bash:python3`, `bash:node` (`top_ops: []`) | shell tools only (`bash`/`shell`/`run_command`/`bash_bg`), `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 3`, local `days >= 2` (no session min), `p50 >= 15s`, `total >= 5m` | `total_ms / 60000` |
+    | `slow_step` (specific) | `prob_slow_<12hex>` on `op_class` (all other shell ops; `top_ops: []`) | shell tools only, `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 4`, local `days >= 2` (no session min), `p50 >= 20s`, `total >= 10m` | `total_ms / 60000` |
 
     - **Deferred detectors:** `user_wait` and `high_compaction` are intentionally deferred (their
       `session_stats` columns remain populated untouched). `user_wait` 30s–2h gaps mostly reflect the
       user reading or stepping away rather than an agent stall without an explicit approval/question
       signal, and `high_compaction` conflates long productive sessions with bloated tool output.
-    - **Single-writer state & one-entry cache:** `<data dir>/metrics/problem-state.json` (`0600`,
-      `O_NOFOLLOW`, atomic rename, `version: 1`, cap 500 entries; statuses `new` < 7d, `ongoing`,
-      `resolved` after 7d absence) is written **only** by `atlas_problems_refresh_state_if_due` from
-      `memory_sync_tick` after a background sync pass closes its write handle (when sync generation
-      changed, throttled to at most once per 15 min, full scope only). `atlas_problems` is strictly
-      read-only (never writes state; derives statuses in memory with `state_derived: true` until the
-      first refresh) and caches only the single unfiltered full-scope result per `(window, sync gen)`.
-      A `TOOL_CALLS_SCHEMA_VER` bump preserves unchanged IDs and lets renamed IDs age out to
+    - **Single-writer state (no result cache):** `<data dir>/metrics/problem-state.json` (`0600`,
+      `O_NOFOLLOW`, atomic rename, `version: 1`, cap 500 entries and 512 KiB; statuses `new` < 7d,
+      `ongoing`, `resolved` after 7d absence, resolved entries older than `tool_calls` retention
+      pruned at refresh; header records `scope_accounts_hash`) is written **only** by
+      `atlas_problems_refresh_state_if_due` from `memory_sync_tick` after a background sync pass
+      closes its write handle (when sync generation changed, throttled to at most once per 15 min,
+      in default-accounts + `pi` scope across projects). New entries record observed first/last
+      seen times (never clamped to refresh time), and a state file with a newer `version` is never
+      overwritten. `atlas_problems` is strictly read-only, scoped callers (project tabs,
+      `project_id`, `account`, `all_accounts`) never read the state file (`state_derived: true`),
+      and `include_resolved` is honoured only for the local user and Home/Atlas in default scope
+      with matching default accounts (otherwise ignored with `resolved_ignored: true`). A
+      `TOOL_CALLS_SCHEMA_VER` bump preserves unchanged IDs and lets renamed IDs age out to
       `resolved` after 7 days while setting `reindexing: true` during backfill.
   - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
     proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).

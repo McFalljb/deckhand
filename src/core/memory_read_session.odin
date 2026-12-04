@@ -106,6 +106,65 @@ memory_turn_hash6 :: proc(redacted_body: string, allocator := context.temp_alloc
 	return strings.clone(string(buf[:]), allocator)
 }
 
+// Appends the canonical project + account/harness WHERE predicates for `sources` alias `s`
+// (reused by memory_sessions and atlas_problems so there is one SQL scoping implementation).
+// Returns the 1-based parameter index bound for `sc.project_path` (0 if none).
+@(private = "package")
+memory_append_sources_scope_where :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, sc: Memory_Scope) -> (project_param_idx: int) {
+	next_param :: proc(binds: ^[dynamic]string, val: string) -> int {
+		append(binds, val)
+		return len(binds)
+	}
+	write_harness_scope :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, sc: Memory_Scope) {
+		parts := make([dynamic]string, context.temp_allocator)
+		if sc.claude_account != "" {
+			ca := next_param(binds, sc.claude_account)
+			append(&parts, fmt.tprintf("(s.harness = 'claude' AND s.account_id = ?%d)", ca))
+		}
+		if sc.codex_account != "" {
+			xa := next_param(binds, sc.codex_account)
+			append(&parts, fmt.tprintf("(s.harness = 'codex' AND s.account_id = ?%d)", xa))
+		}
+		if sc.copilot_account != "" {
+			pa := next_param(binds, sc.copilot_account)
+			append(&parts, fmt.tprintf("(s.harness = 'copilot' AND s.account_id = ?%d)", pa))
+		}
+		if sc.allow_pi {
+			append(&parts, "(s.harness = 'pi' AND s.account_id = '')")
+		}
+		if len(parts) == 0 {
+			strings.write_string(sb, "0")
+			return
+		}
+		for part, i in parts {
+			if i > 0 do strings.write_string(sb, " OR ")
+			strings.write_string(sb, part)
+		}
+	}
+
+	if sc.is_project_tab {
+		if sc.project_path == "" {
+			strings.write_string(sb, " AND 0")
+			return 0
+		}
+		pidx := next_param(binds, sc.project_path)
+		fmt.sbprintf(sb, " AND (s.canonical_project = ?%d OR (s.canonical_project = '' AND s.project_path = ?%d)) AND (", pidx, pidx)
+		write_harness_scope(sb, binds, sc)
+		strings.write_byte(sb, ')')
+		return pidx
+	}
+	if sc.project_path != "" {
+		project_param_idx = next_param(binds, sc.project_path)
+		fmt.sbprintf(sb, " AND (s.canonical_project = ?%d OR (s.canonical_project = '' AND s.project_path = ?%d))", project_param_idx, project_param_idx)
+	}
+	if !sc.all_accounts {
+		strings.write_string(sb, " AND (")
+		write_harness_scope(sb, binds, sc)
+		strings.write_byte(sb, ')')
+	}
+	return project_param_idx
+}
+
 // ---- memory_sessions ----
 
 memory_caller_may_sessions :: proc(caller: Caller, c: Memory_Sessions) -> bool {
@@ -186,53 +245,7 @@ memory_sessions_apply :: proc(c: Memory_Sessions, caller: Caller) -> (r: Result,
 			fmt.sbprintf(&where_b, " AND COALESCE(st.max_err_streak, 0) >= %d", c.min_errors)
 		}
 
-		write_harness_scope :: proc(sb: ^strings.Builder, binds: ^[dynamic]string, sc: Memory_Scope) {
-			parts := make([dynamic]string, context.temp_allocator)
-			if sc.claude_account != "" {
-				ca := next_param(binds, sc.claude_account)
-				append(&parts, fmt.tprintf("(s.harness = 'claude' AND s.account_id = ?%d)", ca))
-			}
-			if sc.codex_account != "" {
-				xa := next_param(binds, sc.codex_account)
-				append(&parts, fmt.tprintf("(s.harness = 'codex' AND s.account_id = ?%d)", xa))
-			}
-			if sc.copilot_account != "" {
-				pa := next_param(binds, sc.copilot_account)
-				append(&parts, fmt.tprintf("(s.harness = 'copilot' AND s.account_id = ?%d)", pa))
-			}
-			if sc.allow_pi {
-				append(&parts, "(s.harness = 'pi' AND s.account_id = '')")
-			}
-			if len(parts) == 0 {
-				strings.write_string(sb, "0")
-				return
-			}
-			for part, i in parts {
-				if i > 0 do strings.write_string(sb, " OR ")
-				strings.write_string(sb, part)
-			}
-		}
-
-		if sc.is_project_tab {
-			if sc.project_path == "" {
-				strings.write_string(&where_b, " AND 0")
-			} else {
-				pidx := next_param(&binds, sc.project_path)
-				fmt.sbprintf(&where_b, " AND (s.canonical_project = ?%d OR (s.canonical_project = '' AND s.project_path = ?%d)) AND (", pidx, pidx)
-				write_harness_scope(&where_b, &binds, sc)
-				strings.write_byte(&where_b, ')')
-			}
-		} else {
-			if sc.project_path != "" {
-				pidx := next_param(&binds, sc.project_path)
-				fmt.sbprintf(&where_b, " AND (s.canonical_project = ?%d OR (s.canonical_project = '' AND s.project_path = ?%d))", pidx, pidx)
-			}
-			if !sc.all_accounts {
-				strings.write_string(&where_b, " AND (")
-				write_harness_scope(&where_b, &binds, sc)
-				strings.write_byte(&where_b, ')')
-			}
-		}
+		_ = memory_append_sources_scope_where(&where_b, &binds, sc)
 
 		where_sql := strings.to_string(where_b)
 

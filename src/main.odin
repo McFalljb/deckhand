@@ -494,7 +494,8 @@ ui_do_menu :: proc(cmd: core.Command, label: string) {
 FRAME_OVERLAY_NAMES := [?]string{
 	"tab_drop", "tab_ghost", "palette_scrim", "wt_menu_shadow", "wt_menu", "menu_shadow", "menu",
 	"settings_shadow", "settings_pop", "bell_shadow", "bell_pop", "sheet_scrim", "setup_scrim",
-	"jobsheet_scrim", "act_scrim", "peek_scrim", "linktip", "toast", "tooltip",
+	"jobsheet_scrim", "act_scrim", "peek_scrim", "files_pane_drop", "files_drag", "linktip", "toast",
+	"tooltip", "pg_tooltip", "mod_prompt_scrim",
 }
 
 frame_overlay_start :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> i32 {

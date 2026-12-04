@@ -147,10 +147,16 @@ files_drop_onto_the_pane_under_the_pointer :: proc(t: ^testing.T) {
 	fx_ev(.MOUSE_MOVE, x, y + 12, sapp.MODIFIER_LMB)
 	fx_lay()
 	fx_ev(.MOUSE_MOVE, b.x, b.y, sapp.MODIFIER_LMB)
-	fx_lay()
+	cmds := ui_layout(FX_W, FX_H)
+	ui_pane_rects(core.cur())
 	ring := clay.GetElementData(clay.ID("files_pane_drop"))
 	testing.expect(t, ring.found && ring.boundingBox.x > a.x, "B is ringed")
 	testing.expect_value(t, files_pane_drop_label(), "Paste path")
+	drop_idx := ui_overlay_start(cmds, "files_pane_drop")
+	drag_idx := ui_overlay_start(cmds, "files_drag")
+	ov_idx := frame_overlay_start(cmds)
+	testing.expect(t, drop_idx < cmds.length && drag_idx < cmds.length, "files drop ring and drag ghost present")
+	testing.expectf(t, ov_idx <= drop_idx && ov_idx <= drag_idx, "overlay split (%d) must be <= files_pane_drop (%d) and files_drag (%d) so they draw above panes", ov_idx, drop_idx, drag_idx)
 	// Esc cancels: nothing anywhere
 	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
 	event(&esc)

@@ -546,3 +546,35 @@ popup_report_line_redacted :: proc(t: ^testing.T) {
 	testing.expectf(t, !strings.contains(line, "user:pass"), "%s", line)
 	testing.expect(t, strings.contains(line, "https://popup.example/x (2 blocked)"), line)
 }
+
+// A browser page's title tooltip (pg_tooltip) must sit in the post-pane overlay pass so the page
+// does not paint over it.
+@(test)
+browser_page_tooltip_draw_order :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	a, _ := bp_reset()
+	r := core.run_command(core.Browser_Open{session = a, url = "https://a.example"}, {kind = .UI})
+	ta := r.created_id
+	br := new(Browser)
+	br.tab_id = ta
+	br.cef = 1
+	browsers[ta] = br
+	defer {
+		br.cef = 0
+		page_pointer_in = false
+		page_pointer_tab = 0
+		for id, _ in browsers do browser_drop(id)
+	}
+	p := page_extra(ta)
+	p.tooltip = strings.clone("Button title")
+	page_pointer_in = true
+	page_pointer_tab = ta
+	page_pointer = {400, 300}
+
+	cmds := ui_layout(1280, 820)
+	tip_idx := ui_overlay_start(cmds, "pg_tooltip")
+	ov_idx := frame_overlay_start(cmds)
+	testing.expect(t, tip_idx < cmds.length, "pg_tooltip present in render commands")
+	testing.expectf(t, ov_idx <= tip_idx, "overlay split (%d) must be <= pg_tooltip index (%d) so page tooltip draws above browser page", ov_idx, tip_idx)
+}

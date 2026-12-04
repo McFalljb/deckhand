@@ -1236,6 +1236,27 @@ holder_upgrade_answered_by_a_drop :: proc(t: ^testing.T) {
 	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "not attached")
 }
 
+// Deterministic regression test for the race between upgrade_finish_locked (setting up_done) and
+// upgrade_release (flushing pending frames and clearing hc.upgrading): even if the reader thread is
+// preempted between the two, holder_upgrade must not return while holder_upgrading() is still true.
+@(test)
+holder_upgrade_waits_for_release :: proc(t: ^testing.T) {
+	when ODIN_TEST {
+		context.allocator = runtime.heap_allocator()
+		f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, upgrade_drops = true}
+		core.fake_holder_start(t, &f)
+		defer core.fake_holder_stop(&f)
+		if !testing.expect(t, core.holder_wanted(), "attached") do return
+		core.holder_test_before_upgrade_release = proc() {time.sleep(150 * time.Millisecond)}
+		defer core.holder_test_before_upgrade_release = nil
+		r := core.holder_upgrade("/fake/deckhand-core")
+		defer delete(r.error)
+		testing.expectf(t, !r.ok && strings.contains(r.error, "nothing was upgraded"), "ok %v %q", r.ok, r.error)
+		testing.expect(t, !core.holder_upgrading(), "holder_upgrade returned before upgrade_release cleared upgrading")
+		testing.expect(t, core.holder_wanted(), "holder_wanted refused a new tab right after holder_upgrade returned")
+	}
+}
+
 // Review #117, 3: a tab closed while the holder is dropping this core: its RELEASE sat unread when
 // the holder closed the connection. After the reattach the holder still lists that terminal, so
 // its RELEASE goes again; a terminal this core still holds is not released.

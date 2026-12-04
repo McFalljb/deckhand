@@ -3299,3 +3299,26 @@ test("r1-item4: zero-bridge to bridged-tool handoff keeps one deny file with nod
 		assert.equal(existsSync(path.dirname(denyPath)), false, "killAll must remove standalone temp dir");
 	});
 });
+
+test("no-delegation deny file: an unchanged update rewrites a file that went missing, and fails when its folder is gone (review round 2)", () => {
+	const lines = deniedAgyBuiltins(() => false, { noDelegate: true });
+	const errors: string[] = [];
+	const f = createDenyListFile({ noDelegate: true, onWriteError: (e: unknown) => void errors.push(String((e as Error)?.message ?? e)) });
+	try {
+		assert.equal(f.update(lines), true);
+		const want = readFileSync(f.path, "utf8");
+		assert.match(want, /^nodelegate:invoke_subagent\n/);
+		// the file is removed behind our back (a temp-folder purge): the same lines must be written again
+		rmSync(f.path);
+		assert.equal(f.update(lines), true);
+		assert.equal(readFileSync(f.path, "utf8"), want);
+		assert.equal(f.ready, true);
+		// its folder is gone: the update fails and says so, so the caller does not start agy
+		rmSync(path.dirname(f.path), { recursive: true, force: true });
+		assert.equal(f.update(lines), false);
+		assert.equal(f.ready, false);
+		assert.equal(errors.length, 1);
+	} finally {
+		f.cleanupSync();
+	}
+});

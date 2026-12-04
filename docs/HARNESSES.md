@@ -381,7 +381,9 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
       or process exit (if bridged tools are added later in the same session, `createPiToolBridge`
       reuses that same `DenyListFile` so there is always one writer). If the initial deny-file
       write fails at session start (standalone, bridge, or `antigravity` delegate tool), Deckhand
-      fails closed and refuses to start agy. On a later rewrite failure after one good write, the
+      fails closed and refuses to start agy (also on a user-owned or opted-out profile, where no
+      hook reads the file: the check does not depend on the profile). A file that went missing is
+      written again on the next launch. On a later rewrite failure after one good write, the
       existing `deny-tools` file is preserved rather than deleted, one line is logged to stderr, and
       the next update retries. For the `antigravity` delegate tool (`lib/agy-delegate.ts`),
       pi-subagents child sessions (`PI_SUBAGENT_CHILD=1`) do not register the tool at all (the

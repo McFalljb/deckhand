@@ -281,7 +281,9 @@ export function createDenyListFile(
 		update(lines: readonly string[]): boolean {
 			if (cleaned) return false;
 			const content = lines.length > 0 ? `${lines.join("\n")}\n` : "";
-			if (content === lastContent) return true;
+			// Unchanged, and still on disk: a file removed behind our back (a temp-folder purge) is written again,
+			// and if its folder is gone the write fails, so a no-delegation session does not start agy without it.
+			if (content === lastContent && fs.existsSync(dest)) return true;
 			const tmp = path.join(dir, `.deny-tools.tmp-${process.pid}-${++writeSeq}`);
 			try {
 				writeFile(tmp, dest, content);

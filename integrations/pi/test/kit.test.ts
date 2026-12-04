@@ -299,6 +299,275 @@ test("read-only blocks mutation with no config at all", () => {
 	for (const c of ["git commit -m x", "rm x", "echo x > f", "sed -i s/a/b/ f", "git worktree remove ../wt"]) assert.match(commandVerdict(c, true).block!, /Read-only/, c);
 });
 
+const READONLY_BLOCK = "Read-only session: mutating commands are not allowed.";
+
+test("read-only scanner: allows read-only commands that previously false-positived", () => {
+	const allowed = [
+		// Real examples from production false positives
+		"git merge-base origin/main HEAD",
+		"git diff origin/main..HEAD -- engine/app/reset.odin",
+		"git diff origin/main..HEAD -- src/checkout.odin src/stash.odin src/tag.odin src/apply.odin src/am.odin src/switch.odin src/revert.odin",
+		"awk 'length > 200' file",
+		"python3 -c 'if x > 0: print(x)'",
+		'rg -n "a > b" src',
+		"jq '.[] | select(.n > 3)'",
+		"python3 - <<'EOF'\nif a > b:\n    print(a)\nEOF",
+		'rg -n "rm -rf" docs',
+		"grep -c cp file",
+		"ls build/tee-output",
+		'git log --grep="mv "',
+		"cat docs/mkdir.md",
+		"sed -n '1,5p' f && grep -i foo bar",
+		"sed -n '1,5p' f\ngrep -i foo bar",
+		"sed 's/-i/x/' f",
+		"git stash list",
+		"git stash show -p",
+		"git tag -l",
+		"git tag",
+		"git worktree list",
+		"git apply --check x.patch",
+		// Additional allowed cases
+		"git -C ../x merge-base a b",
+		"git --no-pager log --grep=reset",
+		"git diff -- 'src/checkout.ts'",
+		"git show HEAD:path/with/stash/in/it",
+		"git log --oneline | head -5",
+		"ls -la > /dev/null",
+		"cmd 2>&1 | tail -3",
+		"cmd 2>/dev/null",
+		'echo "a > b"',
+		`printf '%s\\n' "x >> y"`,
+		"[[ $a > $b ]]",
+		"rg 'rm|mv|cp' -n src",
+		"cat <<'EOF'\na > b\nrm -rf /\nEOF",
+		"python3 - <<'PY'\nopen('x','w').write('hi')\nPY",
+		"sed -n '1,5p' f",
+		"sed -e 's/-i/x/' f",
+		"find . -name '*.rm'",
+		"env FOO=1 git status",
+		"timeout 30 git log -1",
+		"xargs -n1 git show < ids.txt",
+		"git tag -l 'v*'",
+		"git branch -a --contains HEAD",
+		"git apply --check p.patch",
+		"git config --get user.name",
+		"git fetch origin",
+		// Extra read-only git, wrapper, and shell forms
+		"git config --list",
+		"git config -l",
+		"git remote -v",
+		"git remote show origin",
+		"git reflog",
+		"git submodule status",
+		"git submodule summary",
+		"git bisect log",
+		"git bisect view",
+		"git notes list",
+		"git notes show HEAD",
+		"git branch",
+		"git branch --show-current",
+		"git branch -vv",
+		"git tag -n 5",
+		"git tag --sort=-v:refname --format='%(refname:short)'",
+		"git tag -v v1.0",
+		"git apply --stat p.patch",
+		"git apply --numstat p.patch",
+		"git apply --summary p.patch",
+		"command -v rm",
+		"diff <(git show HEAD~1:a) <(git show HEAD:a)",
+		'cat <<< "a > b"',
+		"git status # rm -rf /",
+		"bash -c 'git status'",
+		"eval 'git log -1'",
+		"find . -exec grep -n foo {} +",
+		"if git diff --quiet; then echo clean; else echo dirty; fi",
+		"for f in src/*.ts; do wc -l \"$f\"; done",
+		"case \"$x\" in a|b) echo \"a > b\" ;; esac",
+		"echo $((1 > 0))",
+		"cat <<-EOF\n\ta > b\n\tEOF",
+		"cat <<'EOF'\n$(rm x)\nEOF",
+		"cat <<\\EOF\n$(rm x)\nEOF",
+	];
+	for (const c of allowed) {
+		assert.deepEqual(commandVerdict(c, true), { confirm: [] }, `should allow: ${c}`);
+	}
+});
+
+test("read-only scanner: refuses mutating commands, wrappers, redirections, and unparseable syntax", () => {
+	const refused = [
+		"rm x",
+		"/bin/rm -rf x",
+		"env X=1 rm x",
+		"git commit -m x",
+		"git -C ../x push",
+		"git -c a=b checkout main",
+		"git stash",
+		"git stash pop",
+		"git tag v1",
+		"git branch -D x",
+		"git worktree add ../y",
+		"git apply p.patch",
+		"git pull",
+		"git add -A",
+		"git clean -fd",
+		"echo x > f",
+		"echo x >> f",
+		"cmd &> out.log",
+		"cmd 2> err.log",
+		"cat > f <<'EOF'\nhello\nEOF",
+		"tee f < g",
+		"cmd | tee -a log",
+		"sed -i '' 's/a/b/' f",
+		"sed -ni 's/a/b/p' f",
+		"perl -pi -e 's/a/b/' f",
+		"find . -name '*.o' -delete",
+		"find . -exec rm {} +",
+		"xargs rm < list",
+		"ls | xargs -I{} mv {} d/",
+		"bash -c 'rm x'",
+		'sh -c "git commit -m x"',
+		'eval "$cmd"',
+		"echo $(rm x)",
+		"echo `touch f`",
+		"(cd d && mkdir e)",
+		"true && cp a b",
+		"a; mv b c",
+		"sudo ls",
+		"mkdir -p d",
+		"touch f",
+		"ln -s a b",
+		"truncate -s 0 f",
+		"dd if=a of=b",
+		"echo 'unterminated",
+		"cat <<EOF\nhello",
+		// Extra mutating coverage
+		"doas ls",
+		"rmdir d",
+		"install -m 755 a b",
+		"rsync -a a/ b/",
+		"trash foo",
+		"awk -i inplace '{print}' f",
+		"sed -i.bak 's/a/b/' f",
+		"sed --in-place 's/a/b/' f",
+		"git restore file",
+		"git gc",
+		"git prune",
+		"git init",
+		"git clone https://example.com/repo.git",
+		"git branch new-branch",
+		"git branch -a -D x",
+		"git tag -d v1",
+		"git tag -l -d v1",
+		"git submodule update",
+		"git bisect start",
+		"git reflog expire --all",
+		"git reflog delete HEAD@{0}",
+		"git notes add -m hi",
+		"git config user.name Foo",
+		"git config --unset user.name",
+		"git remote add upstream url",
+		"git remote set-url origin url",
+		"cat <<EOF\n$(rm x)\nEOF",
+		"zsh -c 'touch f'",
+		'bash -c "$cmd"',
+		"echo $(ls",
+		"echo \"unterminated",
+		"echo `ls",
+		"[[ $a > $b",
+		"timeout 30 rm x",
+		"nohup mv a b",
+		"stdbuf -oL tee f",
+		"nice -n 10 rm x",
+		"command rm x",
+		"builtin eval \"$cmd\"",
+		"time rm x",
+		"echo hi >| f",
+		"cmd <> f",
+		"cmd >& out.log",
+		"find . -execdir mv {} {}.bak \\;",
+		"find . -ok rm {} \\;",
+		"{ echo a; } > f",
+		"[[ $a > $b ]] > f",
+		"[[ $(rm x) == y ]]",
+		"cat <<< $(rm x)",
+		"diff <(rm x) <(ls)",
+		"bash -c -e 'rm x'",
+		"git apply -- --check",
+		"cat <<EOF\n'$(rm x)'\nEOF",
+		"env -S 'rm x'",
+		"ssh -p 2222 box 'rm -rf /tmp/x'",
+	];
+	for (const c of refused) {
+		assert.equal(commandVerdict(c, true).block, READONLY_BLOCK, `should refuse: ${c}`);
+	}
+});
+
+test("read-only scanner: wrapper preservation properties", () => {
+	const allowedSample = [
+		"git merge-base origin/main HEAD",
+		"git diff origin/main..HEAD -- engine/app/reset.odin",
+		"awk 'length > 200' file",
+		'rg -n "rm -rf" docs',
+		"git stash list",
+		"git tag -l 'v*'",
+		"env FOO=1 git status",
+	];
+	for (const c of allowedSample) {
+		for (const wrapped of [`cd dir && ${c}`, `${c} | head`, `${c} 2>&1`]) {
+			assert.deepEqual(commandVerdict(wrapped, true), { confirm: [] }, `allowed wrapped: ${wrapped}`);
+		}
+	}
+	const refusedSample = [
+		"rm x",
+		"git commit -m x",
+		"echo x > f",
+		"sed -ni 's/a/b/p' f",
+		"find . -name '*.o' -delete",
+		"sudo ls",
+		"bash -c 'rm x'",
+	];
+	for (const c of refusedSample) {
+		for (const wrapped of [`cd dir && ${c}`, `${c} | head`, `${c} 2>&1`, `echo $(${c})`]) {
+			assert.equal(commandVerdict(wrapped, true).block, READONLY_BLOCK, `refused wrapped: ${wrapped}`);
+		}
+	}
+});
+
+test("checkCommand with readonly=true allows read-only false-positive cases and refuses mutating ones", async () => {
+	const dir = mkdtempSync(path.join(TMP_ROOT, "deckhand-ro-"));
+	const saved = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = path.join(dir, "agent");
+	try {
+		const ctx = { cwd: dir, hasUI: false, ui: { confirm: async () => true, notify: () => {} } as never };
+		assert.equal(await checkCommand("git diff origin/main..HEAD -- engine/app/reset.odin", true, ctx), undefined);
+		assert.equal(await checkCommand("git merge-base origin/main HEAD", true, ctx), undefined);
+		assert.equal(await checkCommand("git commit -m x", true, ctx), READONLY_BLOCK);
+		assert.equal(await checkCommand("echo x > f", true, ctx), READONLY_BLOCK);
+	} finally {
+		if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = saved;
+	}
+});
+
+test("read-only scanner: 100 KB nested quotes and $( inputs finish well under 1s", () => {
+	const cases = [
+		"$(".repeat(50_000),
+		"(".repeat(50_000) + ")".repeat(50_000),
+		`echo "${"'".repeat(100_000)}"`,
+		`echo ${"'a'".repeat(34_000)}`,
+		`echo "${'\\"'.repeat(50_000)}"`,
+		"a | ".repeat(25_000) + "b",
+	];
+	const t0 = performance.now();
+	for (const c of cases) commandVerdict(c, true);
+	const elapsed = performance.now() - t0;
+	assert.ok(elapsed < 500, `100 KB scan took ${elapsed.toFixed(1)}ms (expected < 500ms)`);
+	// Deeply nested $( fails closed
+	assert.equal(commandVerdict("$(".repeat(50_000), true).block, READONLY_BLOCK);
+	// Balanced 100 KB quoted echo is allowed
+	assert.deepEqual(commandVerdict(`echo "${"'".repeat(100_000)}"`, true), { confirm: [] });
+});
+
 test("redact", () => {
 	assert.equal(redact("t ghp_abcdefghijklmnopqrstuvwxyz0123456789AB", false), "t [REDACTED]");
 	assert.equal(redact("password=supersecretvalue123", true), "password=[REDACTED]");

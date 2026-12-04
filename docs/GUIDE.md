@@ -2248,10 +2248,23 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
 
 - **Guardrails** (`guardrails`, on by default): your ask/block rules on shell commands (pi-kit's
   config files: `~/.pi/agent/extensions/guardrails/config.json`, a project's
-  `.pi/guardrails.json`; with no rules nothing asks), read-only jobs enforced, secret-looking
+  `.pi/guardrails.json`; with no rules nothing asks), read-only sessions enforced (blocks `edit`,
+  `write`, background shell tools, and mutating `bash` commands), secret-looking
   strings redacted from tool output, file reads included: the agent sees `[REDACTED]` where a key
   or token is. So that a file it read is never saved with the marker in place of the real value,
   a write or edit carrying `[REDACTED]` is refused once something was redacted in that session.
+  In a read-only session (`PI_KIT_READONLY=1`, read-only subagents and jobs), shell commands are
+  parsed per simple command and refused for mutating command words (`rm`, `mv`, `cp`, `chmod`,
+  `chown`, `touch`, `mkdir`, `tee`, `rmdir`, `ln`, `truncate`, `dd`, `install`, `rsync`, `trash`,
+  `sudo`, `doas`, including behind wrappers like `env`, `timeout`, `xargs`, `bash -c`, `eval`, and
+  `ssh`), mutating `git` subcommands by rule (allowing read-only subcommands like `merge-base`,
+  `diff`, `log`, `fetch` and read-only forms of `stash`, `tag`, `branch`, `worktree`, `apply`,
+  `config`, `remote`, `submodule`, `bisect`, `reflog`, `notes`), in-place `sed`/`perl`/`awk` and
+  `find -delete`/`-exec`, and output redirections outside quotes (other than `/dev/null` and fd
+  duplications like `2>&1`). Anything the scanner cannot parse with confidence (unbalanced quotes,
+  unterminated heredocs or substitutions, or non-literal shell-wrapper strings) fails closed and is
+  refused. This guard catches accidental mutation by a well-behaved agent; it is not a sandbox
+  (interpreters such as `python3 -c` or `node -e` and script files remain allowed).
   `/guardrails` lists the rules.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a

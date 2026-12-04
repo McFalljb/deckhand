@@ -1,6 +1,7 @@
-# Tab polish, review round 1 (tests/scripts/browser.sh; docs/BROWSER.md "Step 3 results"): the
-# drawer over the bars, the bars' click guard, the bars' wording, a prompt's field per tab, a
-# camera request dropped by a navigation, downloads without the user's click, popup floods.
+# Tab polish, review round 1 (tests/scripts/browser.sh; docs/BROWSER.md "Step 3 results"): an
+# overlay over the bars, Atlas replacing the centre, the bars' click guard, the bars' wording, a
+# prompt's field per tab, a camera request dropped by a navigation, downloads without the user's
+# click, popup floods.
 # Page coordinates: tests/web/polish.html.
 wait 1500
 command {"type":"browser_open","url":"deckhand-test://web/polish.html"}
@@ -15,14 +16,29 @@ wait 300
 assert_state open_sessions.0.tabs.1.permission.what notifications
 # the permission bar's text: the asking origin, then always what it wants
 assert_drawn deckhand-test://web wants to show notifications
-# Atlas's drawer over the bar: a click on Allow under it never reaches the bar
-key j cmd
-wait 800
+# an overlay over the bar (the palette): a click on Allow under it never reaches the bar
+wait 600
+key k cmd
+eventually
+assert_state focus.id palette
 clickid pg_perm_allow
+wait 300
+assert_state focus.id <missing>
+assert_state open_sessions.0.tabs.1.permission.what notifications
+# Atlas replaces the centre: the bar is not laid out while shown, and the permission stays pending
+key j cmd
+eventually
+assert_state home.open true
+assert_not_drawn deckhand-test://web wants to show notifications
+assert_state open_sessions.0.tabs.1.permission.what notifications
 wait 300
 assert_state open_sessions.0.tabs.1.permission.what notifications
 key j cmd
-wait 800
+eventually
+assert_state home.open false
+assert_drawn deckhand-test://web wants to show notifications
+assert_state open_sessions.0.tabs.1.permission.what notifications
+wait 600
 clickid pg_perm_block
 web_title perm=denied 5000
 assert_state open_sessions.0.tabs.1.permission <missing>

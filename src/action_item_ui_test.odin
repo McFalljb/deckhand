@@ -16,7 +16,26 @@ import sapp "../vendor/sokol-odin/sokol/app"
 @(private = "file")
 ai_ui_test_reset :: proc() -> runtime.Allocator {
 	context.allocator = runtime.heap_allocator()
-	if action_item_open() do action_item_close()
+	if action_item_open() do action_item_close(save_draft = false)
+	// Clear any pending state and drafts between tests.
+	heap := runtime.heap_allocator()
+	for d in action_item_ui.drafts {
+		delete(d.item_id, heap)
+		delete(d.text, heap)
+	}
+	clear(&action_item_ui.drafts)
+	action_item_ui.pending_req = 0
+	action_item_ui.pending_tab_id = 0
+	action_item_ui.done_ready = false
+	action_item_ui.submitting = false
+	delete(action_item_ui.pending_item_id, heap)
+	action_item_ui.pending_item_id = ""
+	delete(action_item_ui.done_err, heap)
+	action_item_ui.done_err = ""
+	delete(action_item_ui.prev_focus, heap)
+	action_item_ui.prev_focus = ""
+	toast = {}
+	core.inbox_drain()
 	for &os_s in state.open_sessions {
 		delete(os_s.pi_session_id)
 		delete(os_s.cwd)
@@ -163,13 +182,13 @@ action_item_sidebar_ordering_folding_and_clipping :: proc(t: ^testing.T) {
 	h1, ok1 := ui_hit().(Hit_Action_Item)
 	testing.expect(t, ok1 && h1.tab_id == 101 && h1.item_id == "ai-1", "row 1 hits queued item ai-1")
 
-	// Header hits Hit_Panel_Head("action_items") and folding hides rows.
+	// Header hits Hit_Panel_Head(ACTION_ITEMS_FOLD_ID) and folding hides rows.
 	dh := clay.GetElementData(clay.ID("acthead"))
 	testing.expect(t, dh.found, "action items header laid out")
 	clay.SetPointerState({dh.boundingBox.x + dh.boundingBox.width / 2, dh.boundingBox.y + dh.boundingBox.height / 2}, false)
-	testing.expect(t, ui_hit() == Hit(Hit_Panel_Head("action_items")), "header folds action_items section")
+	testing.expect(t, ui_hit() == Hit(Hit_Panel_Head(ACTION_ITEMS_FOLD_ID)), "header folds action_items section")
 
-	append(&state.layout.collapsed, strings.clone("action_items"))
+	append(&state.layout.collapsed, strings.clone(ACTION_ITEMS_FOLD_ID))
 	_ = ui_layout(1400, 860)
 	testing.expect(t, !clay.GetElementData(clay.ID("actitem", 0)).found, "folded section hides rows")
 }
@@ -219,6 +238,7 @@ action_item_overlay_interactions_and_error_retention :: proc(t: ^testing.T) {
 	// Palette action opens the first open item (ai-2) and takes modal focus.
 	testing.expect(t, action_ok("answer_action_item"), "palette action available")
 	action_run("answer_action_item")
+	core.inbox_drain()
 	testing.expect(t, action_item_open(), "overlay opened")
 	testing.expect_value(t, action_item_ui.item_id, "ai-2")
 	testing.expect_value(t, state.focus_widget, "action_item")
@@ -227,7 +247,8 @@ action_item_overlay_interactions_and_error_retention :: proc(t: ^testing.T) {
 		cmds := ui_layout(1280, 820)
 		texts := ai_ui_texts(cmds)
 		joined := strings.join(texts[:], " ", context.temp_allocator)
-		testing.expect(t, strings.contains(joined, "Staging only"), "default_plan shown inside overlay")
+		testing.expect(t, strings.contains(joined, "Agent's plan if you don't answer: Staging only"), "default_plan labelled as agent plan inside overlay")
+		testing.expect(t, strings.contains(joined, "From pi in pi"), "source attribution shown in overlay")
 	}
 
 	// Submitting empty shows inline validation error without closing.
@@ -266,20 +287,25 @@ action_item_overlay_interactions_and_error_retention :: proc(t: ^testing.T) {
 	testing.expect_value(t, tf_text(&action_item_ui.field), "1\nx")
 	testing.expect(t, action_item_ui.selected[1], "selection retained after sync error")
 
-	// Async refusal (Finished_Event ok=false): keeps overlay open AND preserves user text & selection!
+	// Async refusal (Finished_Event ok=false): recorded in on_event and applied on next frame tick!
 	ai_ui_stub_ok = true
 	_ = action_item_event(&ksub)
 	testing.expect(t, action_item_ui.submitting && action_item_ui.pending_req != 0, "waiting for async bridge result")
 	action_item_on_event(core.Finished_Event{request_id = action_item_ui.pending_req, result = {ok = false, error = "bridge rejected"}})
+	testing.expect(t, action_item_ui.submitting && action_item_ui.done_ready, "on_event defers completion to frame tick")
+	testing.expect(t, action_item_tick(), "tick processes deferred completion")
 	testing.expect(t, action_item_open() && !action_item_ui.submitting, "overlay stays open on async failure")
 	testing.expect_value(t, action_item_ui.err, "bridge rejected")
 	testing.expect_value(t, tf_text(&action_item_ui.field), "1\nx")
 	testing.expect(t, action_item_ui.selected[1], "selection retained after async error")
 
-	// Async success closes overlay and releases focus.
+	// Async success closes overlay on next frame tick and releases focus.
 	_ = action_item_event(&ksub)
 	req := action_item_ui.pending_req
 	action_item_on_event(core.Finished_Event{request_id = req, result = {ok = true}})
+	testing.expect(t, action_item_open(), "not closed inside core drain")
+	testing.expect(t, action_item_tick(), "tick finishes success")
+	core.inbox_drain()
 	testing.expect(t, !action_item_open(), "overlay closes on success")
 	testing.expect_value(t, state.focus_widget, "")
 
@@ -318,10 +344,12 @@ action_item_markdown_context_is_inert_data :: proc(t: ^testing.T) {
 		"",
 		"Inline raw HTML: <script>alert(1)</script><b>raw</b>",
 		"",
+		"Entity hidden chars: safe&#x202E;text&zwj;here&shy;end",
+		"",
 		"<iframe src=\"https://evil.example/embed\"></iframe>",
 	}, "\n", context.temp_allocator)
 
-	blocks := action_item_markdown_blocks(hostile_md)
+	blocks := ai_cached_md_blocks(hostile_md)
 	testing.expect(t, len(blocks) >= 3, "parsed markdown blocks")
 	joined := strings.builder_make(context.temp_allocator)
 	for b in blocks {
@@ -334,6 +362,10 @@ action_item_markdown_context_is_inert_data :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(flat, "pixel.png"), "image URL not exposed as active image")
 	testing.expect(t, strings.contains(flat, "<script>alert(1)</script>"), "inline HTML kept as literal inert text")
 	testing.expect(t, strings.contains(flat, "<iframe"), "HTML block kept as literal inert text")
+	testing.expect(t, strings.contains(flat, "safetext"+"hereend"), "decoded HTML entity bidi/zwj/shy runes stripped")
+	for r in flat {
+		testing.expect(t, !core.rune_hidden(r), "no hidden/bidi rune survives markdown entity decoding")
+	}
 
 	// Lay out the overlay and verify zero clickable hit targets exist anywhere in the context box.
 	_ = ai_ui_make_session(3, 301)
@@ -409,4 +441,193 @@ action_item_overlay_layout_long_content_keeps_footer_visible :: proc(t: ^testing
 	testing.expect(t, foot.boundingBox.y + foot.boundingBox.height <= box.boundingBox.y + box.boundingBox.height + 1, "footer stays inside card")
 	testing.expect(t, box.boundingBox.y + box.boundingBox.height <= win_h + 1, "card stays within window height")
 	testing.expect(t, submit_b.boundingBox.y + submit_b.boundingBox.height <= win_h + 1, "submit button stays visible")
+}
+
+@(test)
+action_item_draw_order_and_over_overlay :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	defer ai_ui_test_reset()
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+
+	_ = ai_ui_make_session(5, 501)
+	bridge := core.Caller{kind = .Panel, tab_id = 501}
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 501,
+		items  = []core.Action_Item_In{{id = "ai-1", rev = 1, title = "Visible above terminal", mode = .Open, status = .Open}},
+	}, bridge).ok)
+
+	testing.expect(t, action_item_open_for(501, "ai-1"), "open overlay")
+	testing.expect(t, over_overlay(), "drawer/global over_overlay() is true while action item overlay is open")
+
+	cmds := ui_layout(1280, 820)
+	act_idx := ui_overlay_start(cmds, "act_scrim")
+	overlay_idx := frame_overlay_start(cmds)
+	testing.expect(t, act_idx < cmds.length, "act_scrim present in render commands")
+	testing.expectf(t, overlay_idx <= act_idx, "overlay split (%d) must be <= act_scrim index (%d) so card draws above terminals", overlay_idx, act_idx)
+}
+
+@(test)
+action_item_stale_question_clears_ticks_keeps_text_and_notifies :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	old_send := core.action_item_bridge_send
+	core.action_item_bridge_send = ai_ui_bridge_stub
+	defer {
+		core.action_item_bridge_send = old_send
+		delete(ai_ui_stub_body, runtime.heap_allocator())
+		ai_ui_stub_body = ""
+		ai_ui_test_reset()
+	}
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+
+	_ = ai_ui_make_session(6, 601)
+	bridge := core.Caller{kind = .Panel, tab_id = 601}
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 601,
+		items  = []core.Action_Item_In{{
+			id              = "ai-1",
+			rev             = 1,
+			title           = "Choose DB",
+			mode            = .Single,
+			options         = []core.Action_Item_Option_In{{label = "Postgres"}, {label = "SQLite"}},
+			allow_free_text = true,
+			status          = .Open,
+		}},
+	}, bridge).ok)
+
+	testing.expect(t, action_item_open_for(601, "ai-1"), "open item")
+	// User ticks option 0 (Postgres) and types a note.
+	k1 := sapp.Event{type = .KEY_DOWN, key_code = ._1}
+	_ = action_item_event(&k1)
+	tf_set(&action_item_ui.field, "prefer pg")
+	testing.expect(t, action_item_ui.selected[0], "option 0 ticked")
+
+	// Agent updates the item to Open mode with rev=2 (options removed).
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 601,
+		items  = []core.Action_Item_In{{
+			id              = "ai-1",
+			rev             = 2,
+			title           = "Choose DB (updated)",
+			mode            = .Open,
+			allow_free_text = true,
+			status          = .Open,
+		}},
+	}, bridge).ok)
+
+	// Layout detects revision change: stale tick cleared, typed text kept, visible notice shown!
+	cmds := ui_layout(1280, 820)
+	testing.expect(t, !action_item_ui.selected[0], "stale option tick cleared when question changed")
+	testing.expect_value(t, tf_text(&action_item_ui.field), "prefer pg")
+	testing.expect(t, action_item_ui.changed_notice, "changed notice armed")
+	testing.expect(t, clay.GetElementData(clay.ID("act_changed")).found, "changed-question banner laid out")
+	texts := ai_ui_texts(cmds)
+	testing.expect(t, ai_ui_has_text(texts[:], "The agent changed this question"), "banner text drawn")
+
+	// Submitting now sends NO stale selection and echoes rev=2, succeeding cleanly.
+	ai_ui_stub_ok = true
+	action_item_submit()
+	testing.expect(t, action_item_ui.submitting && action_item_ui.pending_req != 0, "submit succeeded without stale tick")
+	testing.expect(t, strings.contains(ai_ui_stub_body, `"selected":[]`), "no stale selection sent")
+	testing.expect(t, strings.contains(ai_ui_stub_body, `"rev":2`), "echoed updated rev 2")
+}
+
+@(test)
+action_item_outside_click_drafts_esc_while_sending_and_long_unbroken :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	old_send := core.action_item_bridge_send
+	core.action_item_bridge_send = ai_ui_bridge_stub
+	defer {
+		core.action_item_bridge_send = old_send
+		delete(ai_ui_stub_body, runtime.heap_allocator())
+		ai_ui_stub_body = ""
+		ai_ui_test_reset()
+	}
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+
+	_ = ai_ui_make_session(7, 701)
+	bridge := core.Caller{kind = .Panel, tab_id = 701}
+
+	long_title := strings.repeat("T", 120, context.temp_allocator)
+	long_url := fmt.tprintf("See [spec](https://example.com/%s)", strings.repeat("segment", 30, context.temp_allocator))
+	opts: [core.ACTION_ITEM_OPTIONS_MAX]core.Action_Item_Option_In
+	for i in 0 ..< core.ACTION_ITEM_OPTIONS_MAX {
+		opts[i] = {label = fmt.tprintf("Choice_%02d", i + 1)}
+	}
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 701,
+		items  = []core.Action_Item_In{{
+			id              = "ai-1",
+			rev             = 1,
+			title           = long_title,
+			body            = long_url,
+			mode            = .Multi,
+			options         = opts[:],
+			allow_free_text = true,
+			status          = .Open,
+		}},
+	}, bridge).ok)
+
+	// Focus was on sidebar_filter before opening -> must be restored on close.
+	state.focus_widget = strings.clone("sidebar_filter")
+	testing.expect(t, action_item_open_for(701, "ai-1"), "open item")
+	core.inbox_drain()
+	testing.expect_value(t, state.focus_widget, "action_item")
+
+	// W4: 120-byte unbroken title + long URL keep close button strictly inside card.
+	_ = ui_layout(1024, 680)
+	box := clay.GetElementData(clay.ID("act_box"))
+	close_b := clay.GetElementData(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Close)))
+	ctx_b := clay.GetElementData(clay.ID("act_context"))
+	testing.expect(t, box.found && close_b.found && ctx_b.found, "box, close, context laid out")
+	testing.expect(t, close_b.boundingBox.x + close_b.boundingBox.width <= box.boundingBox.x + box.boundingBox.width + 1, "close button stays inside card with 120B unbroken title")
+	testing.expect(t, ctx_b.boundingBox.x + ctx_b.boundingBox.width <= box.boundingBox.x + box.boundingBox.width + 1, "context stays inside card with long URL")
+
+	// W2: clicking outside card (scrim) does NOT close the overlay.
+	clay.SetPointerState({4, 4}, false)
+	md := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = 4, mouse_y = 4}
+	_ = action_item_event(&md)
+	testing.expect(t, action_item_open(), "click outside card does nothing")
+
+	// Choices past 9: navigate with UP from index 0 wraps to index 11 (12th option), Space selects it.
+	kup := sapp.Event{type = .KEY_DOWN, key_code = .UP}
+	kspace := sapp.Event{type = .KEY_DOWN, key_code = .SPACE}
+	_ = action_item_event(&kup)
+	testing.expect_value(t, action_item_ui.opt_cursor, 11)
+	_ = action_item_event(&kspace)
+	testing.expect(t, action_item_ui.selected[11], "12th choice selectable via arrow + Space")
+
+	// Field byte cap (4096 bytes) clamps oversized input cleanly.
+	action_item_ui.focus = .Field
+	oversized := strings.repeat("a", core.ACTION_ITEM_ANSWER_TEXT_MAX + 500, context.temp_allocator)
+	ai_field_insert(&action_item_ui.field, oversized)
+	testing.expect_value(t, len(action_item_ui.field.buf), core.ACTION_ITEM_ANSWER_TEXT_MAX)
+
+	// W2 + focus restore: Esc saves draft and restores previous focus ("sidebar_filter").
+	tf_set(&action_item_ui.field, "draft text")
+	kesc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	_ = action_item_event(&kesc)
+	core.inbox_drain()
+	testing.expect(t, !action_item_open(), "Esc closes overlay")
+	testing.expect_value(t, state.focus_widget, "sidebar_filter")
+
+	// Reopening restores both option 11 and "draft text".
+	testing.expect(t, action_item_open_for(701, "ai-1"), "reopen item")
+	testing.expect(t, action_item_ui.selected[11], "draft selection restored")
+	testing.expect_value(t, tf_text(&action_item_ui.field), "draft text")
+
+	// W3: Esc while "Sending answer..." is in flight -> late failure still surfaces a toast!
+	ai_ui_stub_ok = true
+	action_item_submit()
+	req := action_item_ui.pending_req
+	testing.expect(t, action_item_ui.submitting && req != 0, "submission in flight")
+	_ = action_item_event(&kesc)
+	testing.expect(t, !action_item_open(), "Esc allowed while sending")
+	action_item_on_event(core.Finished_Event{request_id = req, result = {ok = false, error = "bridge dropped"}})
+	testing.expect(t, action_item_tick(), "tick processes late failure after Esc")
+	testing.expect(t, toast.err && strings.contains(toast.text, "bridge dropped"), "late failure surfaced via error toast")
+
+	// Remote machine session (machine != 0): palette & sidebar do not offer answering.
+	state.open_sessions[0].machine = 42
+	testing.expect(t, action_item_active_tab() == nil, "remote session not offered to palette")
+	testing.expect(t, !action_item_open_for(701, "ai-1"), "remote session cannot open answer overlay")
 }

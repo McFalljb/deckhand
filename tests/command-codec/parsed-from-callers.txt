@@ -1,4 +1,5 @@
 Action_Item_Answer.item_id
+Action_Item_Answer.rev
 Action_Item_Answer.selected
 Action_Item_Answer.tab_id
 Action_Item_Answer.text

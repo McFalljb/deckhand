@@ -766,6 +766,7 @@ write_action_items :: proc(b: ^strings.Builder, items: []Action_Item_In) {
 		if i > 0 do strings.write_byte(b, ',')
 		o := obj_begin(b)
 		kv_str(&o, "id", it.id)
+		if it.rev > 0 do kv_u64(&o, "rev", it.rev)
 		kv_str(&o, "title", it.title)
 		if it.body != "" do kv_str(&o, "context", it.body)
 		if it.mode != .Open do kv_str(&o, "mode", ACTION_ITEM_MODE_NAMES[it.mode])

@@ -102,6 +102,10 @@ export default function (pi: ExtensionAPI) {
 	let panelTimer: NodeJS.Timeout | undefined;
 	let actionItems: WireActionItem[] = [];
 	let actionItemsSent = ""; // last action_items.set JSON sent on this connection
+	let actionItemsReqId = ""; // line id of the latest in-flight action_items.set
+	let actionItemsReqKey = ""; // payload JSON of actionItemsReqId
+	let actionItemsRefusedKey = ""; // payload JSON already resynced once after refusal (prevents loops)
+	let lastActionItemsErr = ""; // dedupe repeated refusal logs on one connection
 	let idleTimer: NodeJS.Timeout | undefined;
 	const waiters = new Map<unknown, NodeJS.Timeout | undefined>(); // pi.wait_idle id -> its timeout
 	const attach = new Attacher(); // Deckhand's pending comments (pi.attach), for the next typed message
@@ -183,12 +187,15 @@ export default function (pi: ExtensionAPI) {
 	const panelsChanged = () => void (ready && panelsOn && !closed && (panelTimer ??= setTimeout(flushPanels, PANEL_EVERY_MS)));
 
 	function flushActionItems() {
-		if (!ready || closed) return;
+		if (!ready || closed || !sock || sock.destroyed) return;
 		const msg = { type: "action_items.set", items: actionItems };
 		const key = JSON.stringify(msg);
 		if (actionItemsSent === key) return;
+		const id = `b${++seq}`;
 		actionItemsSent = key;
-		send(msg);
+		actionItemsReqId = id;
+		actionItemsReqKey = key;
+		sock.write(line({ id, ...msg }));
 	}
 
 	function flushAcks() {
@@ -201,7 +208,35 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function handle(m: Record<string, any>) {
-		if (m.type === "result") return void calls.onResult(m); // our commands' (the rest: pi.session, pi.status…)
+		if (m.type === "result") {
+			if (actionItemsReqId && m.id === actionItemsReqId) {
+				const sentKey = actionItemsReqKey;
+				actionItemsReqId = "";
+				actionItemsReqKey = "";
+				const res = m.result as { ok?: unknown; error?: unknown } | undefined;
+				if (res?.ok === false) {
+					const err = typeof res.error === "string" && res.error ? res.error : "refused";
+					actionItemsSent = "";
+					if (lastActionItemsErr !== err) {
+						lastActionItemsErr = err;
+						console.error(`[deckhand-bridge] action_items.set refused: ${err}`);
+					}
+					pi.events.emit("deckhand:action_items:sync_error", { error: err });
+					if (JSON.stringify({ type: "action_items.set", items: actionItems }) !== sentKey) {
+						flushActionItems();
+					} else if (actionItemsRefusedKey !== sentKey) {
+						// One resync attempt per refused payload so a permanent refusal cannot spin-loop.
+						actionItemsRefusedKey = sentKey;
+						pi.events.emit(ACTION_ITEMS_SYNC_EVENT, undefined);
+					}
+				} else {
+					actionItemsRefusedKey = "";
+					lastActionItemsErr = "";
+				}
+				return;
+			}
+			return void calls.onResult(m); // our commands' (the rest: pi.session, pi.status…)
+		}
 		if (m.type === "event" && m.event === "finished") return void calls.onFinished(m);
 		if (m.id === undefined) return; // other events: none expected
 		if (m.type === "pi.prompt") {
@@ -240,6 +275,7 @@ export default function (pi: ExtensionAPI) {
 				item_id: m.item_id,
 				selected: m.selected,
 				text: m.text,
+				rev: m.rev,
 				handled: false,
 				reply: (res: { ok: boolean; error?: string }) => answer(m.id, res),
 			};
@@ -330,6 +366,10 @@ export default function (pi: ExtensionAPI) {
 						sent = "";
 						panelSent.clear();
 						actionItemsSent = "";
+						actionItemsReqId = "";
+						actionItemsReqKey = "";
+						actionItemsRefusedKey = "";
+						lastActionItemsErr = "";
 						flushAcks(); // before pi.session: Deckhand clears those comments before it sends the rest again
 						sendSession();
 						update();

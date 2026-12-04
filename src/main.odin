@@ -490,6 +490,19 @@ ui_do_menu :: proc(cmd: core.Command, label: string) {
 	client_send(cmd, menu = label)
 }
 
+// First Clay render-command index drawn AFTER the terminals, editors, browser pages and Atlas page.
+FRAME_OVERLAY_NAMES := [?]string{
+	"tab_drop", "tab_ghost", "palette_scrim", "wt_menu_shadow", "wt_menu", "menu_shadow", "menu",
+	"settings_shadow", "settings_pop", "bell_shadow", "bell_pop", "sheet_scrim", "setup_scrim",
+	"jobsheet_scrim", "act_scrim", "peek_scrim", "linktip", "toast", "tooltip",
+}
+
+frame_overlay_start :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> i32 {
+	overlay := cmds.length
+	for name in FRAME_OVERLAY_NAMES do overlay = min(overlay, ui_overlay_start(cmds, name))
+	return overlay
+}
+
 frame :: proc "c" () {
 	context = core.app_context
 	defer free_all(context.temp_allocator)
@@ -531,6 +544,7 @@ frame :: proc "c" () {
 	if files_drag_tick() do app.redraw = true // a Files drag: a held folder opens, edge scroll (ui_files.odin)
 	if files_copy_tick() do app.redraw = true // a Files paste's copy finished: the next one (ui_files_clip.odin)
 	if files_drops_tick() do app.redraw = true // a Finder drop's next copy, a Finder drag's hover (ui_files_drops.odin)
+	if action_item_tick() do app.redraw = true // an action item answer finished (ui_action_item.odin)
 	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_page.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
 	if app_frames_tick() do app.redraw = true // app tabs: a frame arrived, an exit, a stall (app_tab.odin)
@@ -594,8 +608,7 @@ frame :: proc "c" () {
 	annot_frame_begin() // and comment badges where this frame draws them (browser_annotate.odin)
 	draw_begin(w, h)
 	// chrome, the current tab (or Atlas Page), then a tab drag's drop indicator and ghost, the palette, menus, popover, sheet, tooltip
-	overlay := cmds.length
-	for name in ([]string{"tab_drop", "tab_ghost", "palette_scrim", "wt_menu_shadow", "wt_menu", "menu_shadow", "menu", "settings_shadow", "settings_pop", "bell_shadow", "bell_pop", "sheet_scrim", "setup_scrim", "jobsheet_scrim", "peek_scrim", "linktip", "toast", "tooltip"}) do overlay = min(overlay, ui_overlay_start(cmds, name))
+	overlay := frame_overlay_start(cmds)
 	ui_draw(cmds, 0, overlay)
 	typing := state.focus_widget == "" // no text field has the keyboard
 	if !atlas_page_shown() {
@@ -1182,6 +1195,7 @@ chrome_hit :: proc(p: [2]f32) -> Hit {
 // Hover state for the chrome: redraw only when it changes; pointer shape follows.
 set_hover :: proc(h: Hit, over_terminal: bool) {
 	cursor := over_terminal ? sapp.Mouse_Cursor.IBEAM : (h != nil && !hit_inert(h) ? .POINTING_HAND : .DEFAULT)
+	if a, is := h.(Hit_Action_Item_UI); is && a.what == .Field do cursor = .IBEAM
 	if _, is := h.(Hit_Divider); is do cursor = .RESIZE_EW
 	if d, is := h.(Hit_Pane_Divider); is do cursor = pane_divider_across(u64(d)) ? .RESIZE_EW : .RESIZE_NS
 	if sapp.get_mouse_cursor() != cursor do sapp.set_mouse_cursor(cursor)
@@ -1494,6 +1508,7 @@ ime_commit :: proc(text: string) {
 	if peek_is_open() { 	// a peek is for looking: the text goes nowhere (ui_peek.odin)
 	} else if f, _, _ := focused_field(); f != nil {
 		tf_insert(f, text)
+		if action_item_open() do action_item_on_ime_commit()
 		if state.focus_widget == "palette" do palette_edited()
 		if state.focus_widget == "sidebar_filter" do attention_keyed = false // typed in: Space is a space again (ui_peek.odin)
 	} else if action_item_open() { // modal overlay with non-text focus: never leak IME text to terminal behind scrim

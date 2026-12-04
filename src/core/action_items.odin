@@ -58,8 +58,9 @@ Action_Item_Option :: struct {
 
 Action_Item :: struct {
 	id:              string,
+	rev:             u64,
 	title:           string,
-	body:            string, // Markdown context (wire key "context")
+	body:            string `json:"context"`, // Markdown context (wire key "context")
 	mode:            Action_Item_Mode,
 	options:         [dynamic]Action_Item_Option,
 	allow_free_text: bool,
@@ -76,6 +77,7 @@ Action_Item_Option_In :: struct {
 
 Action_Item_In :: struct {
 	id:              string,
+	rev:             u64,
 	title:           string,
 	body:            string,
 	mode:            Action_Item_Mode,
@@ -99,6 +101,7 @@ Action_Item_Answer :: struct {
 	item_id:  string `cmd:"log=cut:32,full"`,
 	selected: []int `cmd:"omit,codec=int_list"`,
 	text:     string `cmd:"omit,red=bytes"`,
+	rev:      u64 `cmd:"omit"`,
 }
 
 // Bridge send hook (replaced by unit tests).
@@ -190,7 +193,7 @@ action_items_equal :: proc(a, b: []Action_Item) -> bool {
 	if len(a) != len(b) do return false
 	for i in 0 ..< len(a) {
 		x, y := a[i], b[i]
-		if x.id != y.id || x.title != y.title || x.body != y.body || x.mode != y.mode ||
+		if x.id != y.id || x.rev != y.rev || x.title != y.title || x.body != y.body || x.mode != y.mode ||
 		   x.allow_free_text != y.allow_free_text || x.default_plan != y.default_plan ||
 		   x.status != y.status || x.answer_text != y.answer_text {
 			return false
@@ -233,6 +236,7 @@ action_items_set_apply :: proc(c: Action_Items_Set, caller: Caller) -> (Result, 
 
 		it := Action_Item {
 			id              = strings.clone(raw.id),
+			rev             = raw.rev > 0 ? raw.rev : 1,
 			title           = strings.clone(cut_utf8(title, ACTION_ITEM_TITLE_MAX)),
 			body            = action_item_multiline(raw.body, ACTION_ITEM_CONTEXT_MAX),
 			mode            = raw.mode,
@@ -297,6 +301,9 @@ action_item_answer_apply :: proc(c: Action_Item_Answer, caller: Caller, request_
 	if item.status != .Open && item.status != .Answered_Pending {
 		return fail("action item cannot be answered in its current status"), false
 	}
+	if c.rev > 0 && item.rev > 0 && c.rev != item.rev {
+		return fail("The agent changed this question. Review it and answer again."), false
+	}
 
 	sel := make([dynamic]int, 0, len(c.selected), context.temp_allocator)
 	seen := make(map[int]bool, len(c.selected), context.temp_allocator)
@@ -331,6 +338,10 @@ action_item_answer_apply :: proc(c: Action_Item_Answer, caller: Caller, request_
 	}
 	strings.write_string(&b, `],"text":`)
 	json_quote(&b, clean_text)
+	if c.rev > 0 {
+		strings.write_string(&b, `,"rev":`)
+		strings.write_u64(&b, c.rev)
+	}
 	if !action_item_bridge_send(tab.id, request_id, strings.to_string(b)) {
 		return fail("no bridge connected for this tab"), false
 	}

@@ -10,7 +10,7 @@ export const BRIDGE_READY_EVENT = "deckhand:bridge:ready";
 export const BRIDGE_READY_QUERY = "deckhand:bridge:ready?";
 
 export const ACTION_ITEMS_OPEN_MAX = 20;
-export const ACTION_ITEMS_HISTORY_MAX = 50;
+export const ACTION_ITEMS_HISTORY_MAX = 30;
 export const ACTION_ITEM_OPTIONS_MAX = 12;
 export const ACTION_ITEM_TITLE_MAX = 120;
 export const ACTION_ITEM_CONTEXT_MAX = 8192;
@@ -36,6 +36,7 @@ export interface ActionItemAnswerData {
 
 export interface ActionItemRecord {
 	id: string;
+	rev: number;
 	title: string;
 	context: string;
 	mode: ActionItemMode;
@@ -57,6 +58,7 @@ export interface ActionItemsState {
 
 export interface WireActionItem {
 	id: string;
+	rev: number;
 	title: string;
 	context: string;
 	mode: ActionItemMode;
@@ -93,8 +95,11 @@ export const ACTION_ITEM_PROMPT_GUIDELINES = [
 	"Do not poll action_item(action: 'list') waiting for answers or re-file the same question; answers arrive automatically after your turn ends. When you finish all work that does not depend on open items, note what is waiting and stop.",
 ];
 
-// Strip bidi overrides/isolates and invisible format controls matching core's rune_hidden.
-const BIDI_HIDDEN_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00AD]/g;
+// Strip bidi overrides/isolates and invisible format controls matching core's rune_hidden
+// (src/core/commands.odin): bidi controls, zero-width/format chars, soft hyphen, Hangul fillers,
+// variation selectors, BOM, interlinear annotations, and Unicode tag characters.
+const BIDI_HIDDEN_RE =
+	/[\u00AD\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
 
 /** Cut UTF-8 string to at most `maxBytes` bytes without splitting a surrogate pair / code point. */
 export function cutUtf8(s: string, maxBytes: number): string {
@@ -145,6 +150,34 @@ export function cloneState(s: ActionItemsState): ActionItemsState {
 	};
 }
 
+/**
+ * Compact snapshot for `pi.appendEntry`: strips context, default_plan, and answer text from
+ * resolved (`answered` / `withdrawn`) items so session branch entries stay small while preserving
+ * `answerRev` for idempotent delivery reconciliation and titles/statuses for `list(all)`.
+ */
+export function snapshotState(s: ActionItemsState): ActionItemsState {
+	return {
+		version: 1,
+		nextId: s.nextId,
+		items: s.items.map((it) => {
+			if (it.status === "open" || it.status === "answered_pending") {
+				return {
+					...it,
+					options: it.options.map((o) => ({ ...o })),
+					...(it.answer ? { answer: { ...it.answer, selected: [...it.answer.selected] } } : {}),
+				};
+			}
+			return {
+				...it,
+				context: "",
+				default_plan: "",
+				options: it.options.map((o) => ({ label: o.label })),
+				...(it.answer ? { answer: { ...it.answer, selected: [...it.answer.selected], text: "" } } : {}),
+			};
+		}),
+	};
+}
+
 function normalizeOptions(raw: unknown): { options: ActionItemOption[]; error?: string } {
 	if (raw === undefined || raw === null) return { options: [] };
 	if (!Array.isArray(raw)) return { options: [], error: "options must be an array" };
@@ -184,10 +217,14 @@ export function createItem(
 	s: ActionItemsState,
 	input: CreateInput,
 	now = Date.now(),
+	minRev = 1,
 ): { item?: ActionItemRecord; error?: string } {
-	const openCount = s.items.filter((it) => it.status === "open").length;
-	if (openCount >= ACTION_ITEMS_OPEN_MAX) {
-		return { error: `at most ${ACTION_ITEMS_OPEN_MAX} open action items per session; resolve or withdraw existing items first` };
+	// Match core's cap: both open and queued (answered_pending) items ride on action_items.set.
+	const activeCount = s.items.filter((it) => it.status === "open" || it.status === "answered_pending").length;
+	if (activeCount >= ACTION_ITEMS_OPEN_MAX) {
+		return {
+			error: `at most ${ACTION_ITEMS_OPEN_MAX} active (open + queued) action items per session; wait for queued answers to deliver or withdraw existing items first`,
+		};
 	}
 	const title = cleanOneLine(input.title, ACTION_ITEM_TITLE_MAX);
 	if (!title) return { error: "title is required" };
@@ -212,8 +249,10 @@ export function createItem(
 	const defaultPlan = input.default_plan !== undefined ? cleanOneLine(input.default_plan, ACTION_ITEM_PLAN_MAX) : "";
 
 	const id = `ai-${s.nextId++}`;
+	const rev = Number.isInteger(minRev) && minRev >= 1 ? minRev : 1;
 	const item: ActionItemRecord = {
 		id,
+		rev,
 		title,
 		context,
 		mode,
@@ -267,12 +306,27 @@ export function updateItem(
 		return { error: `mode "${mode}" requires at least one option` };
 	}
 
+	const nextContext = input.context !== undefined ? cleanMultiLine(input.context, ACTION_ITEM_CONTEXT_MAX) : item.context;
+	const nextDefaultPlan = input.default_plan !== undefined ? cleanOneLine(input.default_plan, ACTION_ITEM_PLAN_MAX) : item.default_plan;
+	const nextAllowFree = mode === "open" ? true : input.allow_free_text !== undefined ? Boolean(input.allow_free_text) : item.allow_free_text;
+	const optsChanged =
+		options.length !== item.options.length ||
+		options.some((o, i) => o.label !== item.options[i]?.label || (o.description ?? "") !== (item.options[i]?.description ?? ""));
+	const contentChanged =
+		title !== item.title ||
+		nextContext !== item.context ||
+		mode !== item.mode ||
+		optsChanged ||
+		nextAllowFree !== item.allow_free_text ||
+		nextDefaultPlan !== item.default_plan;
+
 	item.title = title;
 	item.mode = mode;
 	item.options = options;
-	if (input.context !== undefined) item.context = cleanMultiLine(input.context, ACTION_ITEM_CONTEXT_MAX);
-	if (input.default_plan !== undefined) item.default_plan = cleanOneLine(input.default_plan, ACTION_ITEM_PLAN_MAX);
-	item.allow_free_text = mode === "open" ? true : input.allow_free_text !== undefined ? Boolean(input.allow_free_text) : item.allow_free_text;
+	item.context = nextContext;
+	item.default_plan = nextDefaultPlan;
+	item.allow_free_text = nextAllowFree;
+	if (contentChanged) item.rev = Math.max(1, item.rev || 1) + 1;
 	item.updatedAt = now;
 	return { item };
 }
@@ -298,7 +352,7 @@ export function withdrawItem(
 
 export function recordUserAnswer(
 	s: ActionItemsState,
-	input: { item_id?: unknown; selected?: unknown; text?: unknown },
+	input: { item_id?: unknown; selected?: unknown; text?: unknown; rev?: unknown },
 	now = Date.now(),
 ): { item?: ActionItemRecord; error?: string } {
 	const id = typeof input.item_id === "string" ? input.item_id.trim() : "";
@@ -307,6 +361,11 @@ export function recordUserAnswer(
 	if (!item) return { error: `no action item with id ${id}` };
 	if (item.status !== "open" && item.status !== "answered_pending") {
 		return { error: `action item ${id} is already ${item.status}` };
+	}
+	if (input.rev !== undefined && input.rev !== null) {
+		if (typeof input.rev !== "number" || !Number.isInteger(input.rev) || input.rev < 1 || input.rev !== item.rev) {
+			return { error: "The agent changed this question. Review it and answer again." };
+		}
 	}
 
 	const selected: number[] = [];
@@ -375,6 +434,7 @@ export function wireItems(s: ActionItemsState): WireActionItem[] {
 		if (it.status !== "open" && it.status !== "answered_pending") continue;
 		out.push({
 			id: it.id,
+			rev: it.rev,
 			title: it.title,
 			context: it.context,
 			mode: it.mode,
@@ -399,12 +459,13 @@ export function formatAnswersMessage(items: readonly ActionItemRecord[]): string
 	for (const it of items) {
 		const ans = it.answer;
 		if (!ans) continue;
-		lines.push(`- ${it.id}: ${it.title}`);
+		const revised = ans.answerRev > 1 ? " (revised answer)" : "";
+		lines.push(`- ${it.id}: ${JSON.stringify(it.title)}${revised}`);
 		const labels = ans.selected
 			.map((idx) => it.options[idx]?.label)
 			.filter((l): l is string => typeof l === "string" && l.length > 0);
 		if (labels.length > 0) {
-			lines.push(`  Selected: ${labels.join(", ")}`);
+			lines.push(`  Selected: ${labels.map((l) => JSON.stringify(l)).join(", ")}`);
 		}
 		const note = ans.text.trim();
 		if (note) {
@@ -486,6 +547,7 @@ function parseSnapshot(data: unknown): ActionItemsState | undefined {
 		if ((mode === "single" || mode === "multi") && opts.length === 0) continue;
 		const rec: ActionItemRecord = {
 			id: x.id,
+			rev: typeof x.rev === "number" && Number.isInteger(x.rev) && x.rev >= 1 ? x.rev : 1,
 			title: cleanOneLine(x.title, ACTION_ITEM_TITLE_MAX),
 			context: cleanMultiLine(x.context ?? "", ACTION_ITEM_CONTEXT_MAX),
 			mode,
@@ -511,7 +573,12 @@ function parseSnapshot(data: unknown): ActionItemsState | undefined {
 		}
 		items.push(rec);
 	}
-	return { version: 1, nextId: Math.max(nextId, items.length + 1), items };
+	let maxSuffix = 0;
+	for (const it of items) {
+		const m = it.id.match(/^ai-(\d+)$/);
+		if (m) maxSuffix = Math.max(maxSuffix, Number(m[1]));
+	}
+	return { version: 1, nextId: Math.max(nextId, maxSuffix + 1), items };
 }
 
 export function formatListResult(items: readonly ActionItemRecord[], filter: "open" | "all"): string {
@@ -528,82 +595,10 @@ export function formatListResult(items: readonly ActionItemRecord[], filter: "op
 		.join("\n");
 }
 
-const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
-
-function stripAnsi(s: string): string {
-	return s.replace(ANSI_RE, "");
-}
-
-function codePointWidth(cp: number): number {
-	if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) return 0;
-	// Combining marks and zero-width joiners/variation selectors
-	if (
-		(cp >= 0x0300 && cp <= 0x036f) ||
-		(cp >= 0x1ab0 && cp <= 0x1aff) ||
-		(cp >= 0x1dc0 && cp <= 0x1dff) ||
-		(cp >= 0x200b && cp <= 0x200f) ||
-		(cp >= 0x20d0 && cp <= 0x20ff) ||
-		(cp >= 0xfe00 && cp <= 0xfe0f) ||
-		(cp >= 0xfe20 && cp <= 0xfe2f)
-	) {
-		return 0;
-	}
-	// East Asian Wide / Fullwidth and common emoji blocks
-	if (
-		cp >= 0x1100 &&
-		(cp <= 0x115f ||
-			cp === 0x2329 ||
-			cp === 0x232a ||
-			(cp >= 0x2e80 && cp <= 0x3247 && cp !== 0x303f) ||
-			(cp >= 0x3250 && cp <= 0x4dbf) ||
-			(cp >= 0x4e00 && cp <= 0xa4c6) ||
-			(cp >= 0xa960 && cp <= 0xa97c) ||
-			(cp >= 0xac00 && cp <= 0xd7a3) ||
-			(cp >= 0xf900 && cp <= 0xfaff) ||
-			(cp >= 0xfe10 && cp <= 0xfe19) ||
-			(cp >= 0xfe30 && cp <= 0xfe6b) ||
-			(cp >= 0xff01 && cp <= 0xff60) ||
-			(cp >= 0xffe0 && cp <= 0xffe6) ||
-			(cp >= 0x1f300 && cp <= 0x1faff) ||
-			(cp >= 0x20000 && cp <= 0x3fffd))
-	) {
-		return 2;
-	}
-	return 1;
-}
-
-/** Terminal column width of `s`, ignoring ANSI SGR/OSC escape sequences. */
-export function visibleTextWidth(s: string): number {
-	let cols = 0;
-	for (const ch of stripAnsi(s)) {
-		const cp = ch.codePointAt(0);
-		if (cp !== undefined) cols += codePointWidth(cp);
-	}
-	return cols;
-}
-
-function clampSingleLine(s: string, maxCols: number): string {
-	if (maxCols <= 0) return "";
-	const clean = stripAnsi(s).replace(/[\r\n]+/g, " ");
-	if (visibleTextWidth(clean) <= maxCols) return clean;
-	if (maxCols === 1) return "…";
-	const limit = maxCols - 1; // reserve 1 column for "…"
-	let out = "";
-	let used = 0;
-	for (const ch of clean) {
-		const cp = ch.codePointAt(0);
-		if (cp === undefined) continue;
-		const w = codePointWidth(cp);
-		if (used + w > limit) break;
-		out += ch;
-		used += w;
-	}
-	return `${out}…`;
-}
-
 /**
- * Collapsed one-line summary for a `deckhand-action-items-answer` custom message in the transcript.
- * The agent always receives the full `content`.
+ * Collapsed one-line summary for a `deckhand-action-items-answer` custom message in the transcript
+ * (passed to `registerOneLineMessageRenderer` in `lib/text.ts`). The agent always receives the
+ * full `content`.
  */
 export function answerNoticeSummary(message: { content?: unknown; details?: unknown } | null | undefined): {
 	head: string;
@@ -640,44 +635,4 @@ export function answerNoticeSummary(message: { content?: unknown; details?: unkn
 		return { head: "Deckhand delivered action item answers", more };
 	}
 	return { head: "", more: 0 };
-}
-
-/**
- * Render a single collapsed transcript line that never exceeds `width` visible columns.
- * Keeps `hint` whole when it fits alongside `head` (falling back to `shortHint` if provided),
- * and drops the hint completely and clamps `head` when the pane is narrower.
- */
-export function renderCollapsedNoticeLine(opts: {
-	head: string;
-	hint?: string;
-	shortHint?: string;
-	width: number;
-	outputPad?: number;
-	dim?: (text: string) => string;
-}): string {
-	const width = Math.max(0, Math.floor(Number(opts.width) || 0));
-	if (width === 0) return "";
-	const rawPad = Math.max(0, Math.floor(Number(opts.outputPad) || 0));
-	const padLen = rawPad < width ? rawPad : 0;
-	const avail = width - padLen;
-	const pad = " ".repeat(padLen);
-
-	const head = stripAnsi(opts.head).replace(/[\r\n]+/g, " ");
-	const headW = visibleTextWidth(head);
-	const dim = opts.dim ?? ((t: string) => t);
-
-	for (const candidate of [opts.hint ?? "", opts.shortHint ?? ""]) {
-		const hint = stripAnsi(candidate).replace(/[\r\n]+/g, " ");
-		if (!hint) continue;
-		const hintW = visibleTextWidth(hint);
-		if (hintW > 0 && headW + hintW <= avail) {
-			const styled = dim(hint);
-			if (visibleTextWidth(styled) === hintW) {
-				return pad + head + styled;
-			}
-			return pad + head + hint;
-		}
-	}
-
-	return pad + clampSingleLine(head, avail);
 }

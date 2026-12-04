@@ -427,6 +427,14 @@ get_action_items :: proc(r: ^Rd, k: string) -> []Action_Item_In {
 		}
 		it := &out[i]
 		it.id = strings.clone(string(id), r.a)
+		if rv, has := o["rev"]; has {
+			ri, rok := rv.(json.Integer)
+			if !rok || ri < 1 {
+				if r.err == "" do r.err = "action item rev must be a positive integer"
+				return out
+			}
+			it.rev = u64(ri)
+		}
 		it.title = strings.clone(string(title), r.a)
 		if ctx_s, has := o["context"].(json.String); has do it.body = strings.clone(string(ctx_s), r.a)
 		if mode_s, has := o["mode"].(json.String); has {

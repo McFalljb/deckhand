@@ -39,6 +39,7 @@ def send(msg):
 items = [
     {
         "id": "ai-1",
+        "rev": 1,
         "title": "Choose cache strategy",
         "context": "## Context\n\nPick the cache backend for [docs](file:///etc/passwd).\n\n- Redis is shared\n- SQLite is local",
         "mode": "single",
@@ -54,6 +55,7 @@ items = [
     },
     {
         "id": "ai-2",
+        "rev": 1,
         "title": "Target release branch?",
         "context": "Which branch should this PR target?",
         "mode": "open",

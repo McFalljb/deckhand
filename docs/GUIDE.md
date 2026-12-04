@@ -968,17 +968,28 @@ do is up to the chats folder's own instructions, which you write: its `AGENTS.md
 
 A pi agent can leave non-blocking questions, choices, or clarifications for you using its
 `action_item` tool without pausing its current turn. Open items appear at the top of the session's
-right sidebar (regular sessions, Chats, and Atlas Control Center) under **Action items**:
+right sidebar (regular sessions, Chats, and Atlas Control Center) in the native macOS window under
+**Action items** (the web/phone client does not show action items yet):
 
 - **Answering:** click any item in the right sidebar — or run **Answer open action item** from the
-  command palette (⌘K) — to open its overlay with its title, Markdown context (rendered strictly as
-  data), optional fallback plan, choices, and multi-line answer box.
-- **Keyboard controls:** press **1**–**9** to pick or toggle choices (while the answer box is not
-  focused), **Tab** / **⇧Tab** to move between choices, the answer box, Cancel, and Submit,
-  **⌘↩** to submit, and **Esc** to close.
+  command palette (⌘K) — to open its overlay with the asking tab/session, title, framed Markdown
+  context (rendered strictly as data), optional fallback plan ("Agent's plan if you don't answer"),
+  choices, and multi-line answer box (capped at 4,096 bytes). Clicking outside the card does
+  nothing.
+- **Drafts and edited questions:** closing with **Esc**, **×**, or **Cancel** keeps a draft of your
+  choices and typed text in memory until you submit or the item disappears. If the agent edits an
+  open question while you have it open (or while a draft is saved), Deckhand clears any stale
+  option ticks, keeps your typed text, and shows *"The agent changed this question. Review it and
+  answer again."*
+- **Keyboard controls:** press **1**–**9** to pick or toggle the first nine choices while the
+  answer box is not focused (options 10–12 have no digit shortcut), **↑** / **↓** to move through
+  choices and **Space** or **Return** to pick/toggle the highlighted choice, **Tab** / **⇧Tab** to
+  move between choices, the answer box, Cancel, and Submit, **⌘↩** to submit, and **Esc** to close.
 - **Delivery and editing:** answers submitted while the agent is working queue as **queued** and
-  arrive together as one follow-up message when the turn ends (or start a turn immediately if the
-  agent is idle). Click a queued item before the turn ends to edit your answer.
+  arrive together as one follow-up message when the turn finishes normally (or start a turn
+  immediately if the agent is idle). If you stop the agent with **Esc** or navigate with `/tree`,
+  queued answers are held instead of restarting the agent and arrive with your next prompt. Click a
+  queued item before delivery to edit your answer.
 - **Attention:** while the agent works, its status stays working; once it becomes idle with open
   action items still unanswered, the session shows a **?** mark.
 - **Turning it off:** toggle **Action items** (`action-items`) in Settings › Coding agents › pi.

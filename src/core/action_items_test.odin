@@ -317,6 +317,8 @@ action_items_state_wire_and_attention :: proc(t: ^testing.T) {
 	sent: State_Sent
 	defer state_sent_free(&sent)
 	full := state_full_json(&state, &sent)
+	testing.expect(t, strings.contains(full, `"context":"Details **here**"`), "state wire uses context key, not body")
+	testing.expect(t, !strings.contains(full, `"body":"Details **here**"`), "state wire must not use body key")
 	replica: State
 	defer replica_free(&replica)
 	err := replica_apply(&replica, full)
@@ -325,6 +327,8 @@ action_items_state_wire_and_attention :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(replica.open_sessions[0].tabs[0].action_items), 1)
 	rep_it := replica.open_sessions[0].tabs[0].action_items[0]
 	testing.expect_value(t, rep_it.id, "ai-1")
+	testing.expect_value(t, rep_it.rev, u64(1))
+	testing.expect_value(t, rep_it.body, "Details **here**")
 	testing.expect_value(t, rep_it.status, Action_Item_Status.Answered_Pending)
 	testing.expect_value(t, len(rep_it.answer_selected), 1)
 	testing.expect_value(t, rep_it.answer_selected[0], 0)
@@ -338,4 +342,80 @@ action_items_state_wire_and_attention :: proc(t: ^testing.T) {
 	err2 := replica_apply(&replica, delta)
 	testing.expectf(t, err2 == "", "replica state.delta failed: %s", err2)
 	testing.expect_value(t, len(replica.open_sessions[0].tabs[0].action_items), 0)
+}
+
+@(test)
+action_item_answer_rev_mismatch_and_web_caller_refused :: proc(t: ^testing.T) {
+	ai_test_reset()
+	defer ai_test_reset()
+
+	prev_send := action_item_bridge_send
+	action_item_bridge_send = ai_bridge_stub
+	defer {
+		action_item_bridge_send = prev_send
+		delete(ai_captured_body)
+		ai_captured_body = ""
+	}
+	ai_stub_ok = true
+
+	_ = ai_make_pi_tab(13, 401, .Working)
+	own_bridge := Caller{kind = .Panel, tab_id = 401}
+
+	r := run_command(Action_Items_Set{
+		tab_id = 401,
+		items  = []Action_Item_In{{
+			id      = "ai-1",
+			rev     = 1,
+			title   = "API compatibility",
+			mode    = .Single,
+			options = []Action_Item_Option_In{{label = "Keep v1"}, {label = "Drop v1"}},
+		}},
+	}, own_bridge)
+	testing.expect(t, r.ok, "initial rev 1 set ok")
+
+	// Agent updates the item (reorders options) and bumps rev -> 2.
+	r_upd := run_command(Action_Items_Set{
+		tab_id = 401,
+		items  = []Action_Item_In{{
+			id      = "ai-1",
+			rev     = 2,
+			title   = "API compatibility",
+			mode    = .Single,
+			options = []Action_Item_Option_In{{label = "Drop v1"}, {label = "Keep v1"}},
+		}},
+	}, own_bridge)
+	testing.expect(t, r_upd.ok, "updated rev 2 set ok")
+
+	// Stale answer echoing rev 1 is refused in core before reaching the bridge.
+	ai_captured_req = 0
+	r_stale := run_command(Action_Item_Answer{
+		tab_id   = 401,
+		item_id  = "ai-1",
+		selected = []int{0},
+		rev      = 1,
+	}, {kind = .UI}, request_id = 88)
+	testing.expect(t, !r_stale.ok, "stale rev must be refused")
+	testing.expect(t, strings.contains(r_stale.error, "The agent changed this question"), "clear stale-question error")
+	testing.expect_value(t, ai_captured_req, u64(0))
+
+	// Web caller (Caller{kind=.UI, web=true}) is refused action_item_answer (User_Here only).
+	r_web := run_command(Action_Item_Answer{
+		tab_id   = 401,
+		item_id  = "ai-1",
+		selected = []int{1},
+		rev      = 2,
+	}, {kind = .UI, web = true}, request_id = 89)
+	testing.expect(t, !r_web.ok, "web UI caller must be refused action_item_answer")
+	testing.expect_value(t, ai_captured_req, u64(0))
+
+	// Matching rev 2 from local UI succeeds and forwards rev to the bridge.
+	r_ok := run_command(Action_Item_Answer{
+		tab_id   = 401,
+		item_id  = "ai-1",
+		selected = []int{1},
+		rev      = 2,
+	}, {kind = .UI}, request_id = 90)
+	testing.expect(t, r_ok.ok && r_ok.pending, "matching rev accepted and pending")
+	testing.expect_value(t, ai_captured_req, u64(90))
+	testing.expect(t, strings.contains(ai_captured_body, `"rev":2`), "bridge payload includes rev")
 }

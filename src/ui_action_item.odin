@@ -5,13 +5,15 @@ package main
 //
 // Reuses ui_job_sheet.odin's modal pattern (Focus_Take/Focus_Release "action_item",
 // multi-line Text_Field, IME, paste, chrome scroll, theming). Markdown context is parsed
-// with md_parse and rendered strictly as inert text data (never opens links, loads images,
-// or interprets HTML).
+// with md_parse, sanitized again after entity decoding, and rendered strictly as inert text
+// data (never opens links, loads images, or interprets HTML).
 
 import "base:runtime"
 import "core:fmt"
+import "core:hash"
 import "core:strings"
 import "core:time"
+import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
@@ -68,29 +70,52 @@ Action_Item_Finished :: struct {
 	error:      string,
 }
 
+@(private = "file")
+Action_Item_Draft :: struct {
+	tab_id:   u64,
+	item_id:  string, // heap
+	item_rev: u64,
+	item_sig: u64,
+	selected: [core.ACTION_ITEM_OPTIONS_MAX]bool,
+	text:     string, // heap
+}
+
 Action_Item_UI :: struct {
-	open:        bool,
-	tab_id:      u64,
-	item_id:     string, // heap
-	selected:    [core.ACTION_ITEM_OPTIONS_MAX]bool,
-	opt_cursor:  int,
-	field:       Text_Field,
-	focus:       Action_Item_Focus,
-	submitting:  bool,
-	calling:     bool,
-	pending_req: u64,
-	finished:    [dynamic]Action_Item_Finished,
-	err:         string, // heap
-	caret_shown: string, // temp allocator; "" when field not drawn as focused
-	caret_at:    int,
-	md_src:      string, // heap copy of last parsed Markdown context
-	md_doc:      ^Md_Doc,
+	open:            bool,
+	tab_id:          u64,
+	item_id:         string, // heap
+	item_rev:        u64,
+	item_sig:        u64,
+	changed_notice:  bool,
+	prev_focus:      string, // heap; widget that held focus before overlay opened
+	selected:        [core.ACTION_ITEM_OPTIONS_MAX]bool,
+	opt_cursor:      int,
+	field:           Text_Field,
+	focus:           Action_Item_Focus,
+	submitting:      bool,
+	calling:         bool,
+	pending_req:     u64,
+	pending_tab_id:  u64,
+	pending_item_id: string, // heap; survives Esc while sending so late failure surfaces
+	pending_working: bool,
+	done_ready:      bool,
+	done_ok:         bool,
+	done_err:        string, // heap
+	finished:        [dynamic]Action_Item_Finished,
+	drafts:          [dynamic]Action_Item_Draft,
+	err:             string, // heap
+	caret_shown:     string, // temp allocator; "" when field not drawn as focused
+	caret_at:        int,
+	md_src:          string, // heap copy of last parsed Markdown context
+	md_doc:          ^Md_Doc,
 }
 
 action_item_ui: Action_Item_UI
 
+ACTION_ITEMS_FOLD_ID :: "_deckhand_action_items"
 ACTION_ITEM_ANSWER_WAIT :: 5 * time.Second
 ACTION_ITEM_CARD_MAX_W :: 680
+ACTION_ITEM_COUNT_HINT_AT :: (core.ACTION_ITEM_ANSWER_TEXT_MAX * 3) / 4
 
 action_item_open :: proc() -> bool {return action_item_ui.open}
 
@@ -117,21 +142,147 @@ ai_free_md :: proc() {
 	action_item_ui.md_src = ""
 }
 
-// Active right-sidebar tab for the current view (regular session, Chat, or Atlas Control Center).
-action_item_active_tab :: proc() -> ^core.Tab {
+// Content fingerprint of an item's question (independent of status/answer) so edits or
+// id reuse are detected even across a pi restart.
+@(private = "file")
+ai_item_signature :: proc(it: ^core.Action_Item) -> u64 {
+	if it == nil do return 0
+	h: u64 = 0xcbf29ce484222325
+	feed_s :: proc(h: ^u64, s: string) {
+		h^ = hash.fnv64a(transmute([]u8)s, h^)
+		sep := [1]u8{0xff}
+		h^ = hash.fnv64a(sep[:], h^)
+	}
+	feed_s(&h, it.title)
+	feed_s(&h, it.body)
+	mode_b := [2]u8{u8(it.mode), it.allow_free_text ? 1 : 0}
+	h = hash.fnv64a(mode_b[:], h)
+	feed_s(&h, it.default_plan)
+	for o in it.options {
+		feed_s(&h, o.label)
+		feed_s(&h, o.description)
+	}
+	return h
+}
+
+// ---- per-item in-memory drafts ----
+
+@(private = "file")
+ai_draft_find :: proc(tab_id: u64, item_id: string) -> int {
+	for d, i in action_item_ui.drafts {
+		if d.tab_id == tab_id && d.item_id == item_id do return i
+	}
+	return -1
+}
+
+@(private = "file")
+ai_draft_delete :: proc(tab_id: u64, item_id: string) {
+	idx := ai_draft_find(tab_id, item_id)
+	if idx < 0 do return
+	heap := runtime.heap_allocator()
+	delete(action_item_ui.drafts[idx].item_id, heap)
+	delete(action_item_ui.drafts[idx].text, heap)
+	ordered_remove(&action_item_ui.drafts, idx)
+}
+
+@(private = "file")
+ai_draft_save :: proc(tab_id: u64, item_id: string, rev: u64, sig: u64, selected: [core.ACTION_ITEM_OPTIONS_MAX]bool, text: string) {
+	if tab_id == 0 || item_id == "" do return
+	heap := runtime.heap_allocator()
+	if idx := ai_draft_find(tab_id, item_id); idx >= 0 {
+		d := &action_item_ui.drafts[idx]
+		d.item_rev = rev
+		d.item_sig = sig
+		d.selected = selected
+		ai_set_s(&d.text, text)
+		return
+	}
+	if len(action_item_ui.drafts) >= core.ACTION_ITEMS_MAX * 2 {
+		delete(action_item_ui.drafts[0].item_id, heap)
+		delete(action_item_ui.drafts[0].text, heap)
+		ordered_remove(&action_item_ui.drafts, 0)
+	}
+	append(&action_item_ui.drafts, Action_Item_Draft{
+		tab_id   = tab_id,
+		item_id  = strings.clone(item_id, heap),
+		item_rev = rev,
+		item_sig = sig,
+		selected = selected,
+		text     = strings.clone(text, heap),
+	})
+}
+
+@(private = "file")
+ai_drafts_prune :: proc() {
+	heap := runtime.heap_allocator()
+	for i := len(action_item_ui.drafts) - 1; i >= 0; i -= 1 {
+		d := action_item_ui.drafts[i]
+		_, tab, _ := find_tab(d.tab_id)
+		keep := false
+		if tab != nil {
+			for it in tab.action_items {
+				if it.id == d.item_id {
+					keep = true
+					break
+				}
+			}
+		}
+		if !keep {
+			delete(d.item_id, heap)
+			delete(d.text, heap)
+			ordered_remove(&action_item_ui.drafts, i)
+		}
+	}
+}
+
+// Active local session shown by the right sidebar (Atlas Control Center or current local view).
+// Returns nil for another machine's session (where core refuses local User_Here answers).
+action_item_active_session :: proc() -> ^core.Open_Session {
 	cs := atlas_page_shown() ? core.home_session() : core.cur_view()
+	if cs == nil || cs.machine != 0 do return nil
+	return cs
+}
+
+// Active answerable right-sidebar tab (local Mac sessions only; matches sidebar & palette).
+action_item_active_tab :: proc() -> ^core.Tab {
+	cs := action_item_active_session()
+	if cs == nil do return nil
 	return core.right_panels_tab(cs)
 }
 
 // Finds the currently open item in state (nil if delivered, withdrawn, or its tab closed).
-action_item_current :: proc() -> (^core.Tab, ^core.Action_Item) {
-	if !action_item_ui.open do return nil, nil
-	_, tab, _ := find_tab(action_item_ui.tab_id)
-	if tab == nil do return nil, nil
+action_item_current :: proc() -> (^core.Open_Session, ^core.Tab, ^core.Action_Item) {
+	if !action_item_ui.open do return nil, nil, nil
+	sess, tab, _ := find_tab(action_item_ui.tab_id)
+	if tab == nil do return sess, nil, nil
 	for &it in tab.action_items {
-		if it.id == action_item_ui.item_id do return tab, &it
+		if it.id == action_item_ui.item_id do return sess, tab, &it
 	}
-	return tab, nil
+	return sess, tab, nil
+}
+
+// Detects if the agent updated the currently open item (revision or content changed).
+// Clears stale option ticks while keeping the user's typed text and shows a visible notice.
+@(private = "file")
+ai_sync_item_revision :: proc(it: ^core.Action_Item) -> bool {
+	if it == nil || !action_item_ui.open do return false
+	u := &action_item_ui
+	cur_rev := it.rev > 0 ? it.rev : 1
+	cur_sig := ai_item_signature(it)
+	if cur_rev == u.item_rev && cur_sig == u.item_sig do return false
+	u.item_rev = cur_rev
+	u.item_sig = cur_sig
+	u.selected = {}
+	u.changed_notice = true
+	ai_free_md()
+	if u.focus == .Options && !ai_has_options(it) {
+		u.focus = ai_has_field(it) ? .Field : .Cancel
+	}
+	if len(it.options) == 0 || u.opt_cursor >= len(it.options) {
+		u.opt_cursor = 0
+	}
+	app.redraw = true
+	return true
 }
 
 // Ordered indices of a tab's action items: open items first, then answered_pending.
@@ -143,10 +294,11 @@ action_item_order :: proc(pt: ^core.Tab, allocator := context.temp_allocator) ->
 	return out[:]
 }
 
-// Opens the overlay for (tab_id, item_id). Pre-fills prior selections/text when reopening a queued answer.
+// Opens the overlay for (tab_id, item_id). Refuses remote-machine tabs (core rejects User_Here).
+// Restores any unsent per-item draft, else pre-fills prior queued answer selections/text.
 action_item_open_for :: proc(tab_id: u64, item_id: string) -> bool {
-	_, tab, _ := find_tab(tab_id)
-	if tab == nil do return false
+	sess, tab, _ := find_tab(tab_id)
+	if sess == nil || sess.machine != 0 || tab == nil do return false
 	item: ^core.Action_Item
 	for &it in tab.action_items {
 		if it.id == item_id {
@@ -155,45 +307,67 @@ action_item_open_for :: proc(tab_id: u64, item_id: string) -> bool {
 		}
 	}
 	if item == nil do return false
+	ai_drafts_prune()
+
+	u := &action_item_ui
+	was_open := u.open
+	// Capture the previous focus widget before closing palette or taking "action_item".
+	if !was_open {
+		prev := state.focus_widget
+		if prev == "action_item" || prev == "palette" do prev = ""
+		ai_set_s(&u.prev_focus, prev)
+	}
 	if palette_is_open() do ui_do(core.Set_Focus{""})
 	if menu.open do menu_close()
-	u := &action_item_ui
+
+	cur_rev := item.rev > 0 ? item.rev : 1
+	cur_sig := ai_item_signature(item)
+
 	u.tab_id = tab_id
 	ai_set_s(&u.item_id, item.id)
+	u.item_rev = cur_rev
+	u.item_sig = cur_sig
+	u.changed_notice = false
 	u.selected = {}
 	u.opt_cursor = 0
-	for idx in item.answer_selected {
-		if idx >= 0 && idx < len(item.options) && idx < core.ACTION_ITEM_OPTIONS_MAX {
-			u.selected[idx] = true
-		}
-	}
 	u.field.multiline = true
-	tf_set(&u.field, item.answer_text)
+
+	if di := ai_draft_find(tab_id, item.id); di >= 0 {
+		d := &u.drafts[di]
+		tf_set(&u.field, core.cut_utf8(d.text, core.ACTION_ITEM_ANSWER_TEXT_MAX))
+		if d.item_rev == cur_rev && d.item_sig == cur_sig {
+			for i in 0 ..< min(len(item.options), core.ACTION_ITEM_OPTIONS_MAX) {
+				u.selected[i] = d.selected[i]
+			}
+		} else {
+			// Question changed while closed: keep typed draft text, drop stale option ticks.
+			u.changed_notice = true
+		}
+	} else {
+		for idx in item.answer_selected {
+			if idx >= 0 && idx < len(item.options) && idx < core.ACTION_ITEM_OPTIONS_MAX {
+				u.selected[idx] = true
+			}
+		}
+		tf_set(&u.field, core.cut_utf8(item.answer_text, core.ACTION_ITEM_ANSWER_TEXT_MAX))
+	}
 	u.field.anchor = u.field.cursor // caret at end, no selection so typing appends
 	u.focus = (item.mode != .Open && len(item.options) > 0) ? .Options : .Field
-	u.submitting = false
+	u.submitting = u.pending_req != 0 && u.pending_tab_id == tab_id && u.pending_item_id == item.id
 	u.calling = false
-	u.pending_req = 0
-	ai_clear_finished()
 	ai_set_s(&u.err, "")
 	u.caret_shown = ""
 	u.caret_at = 0
-	was_open := u.open
 	u.open = true
 	if d := clay.GetScrollContainerData(clay.ID("act_body")); d.found do d.scrollPosition^ = {}
 	if !was_open {
-		if !client.attached {
-			core.inbox_drain()
-			client_call(core.Focus_Take{widget = "action_item"}, .Internal)
-		} else {
-			client_internal(core.Focus_Take{widget = "action_item"})
-		}
+		client_internal(core.Focus_Take{widget = "action_item"})
 	}
 	app.redraw = true
 	return true
 }
 
-// Opens the first open action item (or first queued item if none open) on the active right-sidebar tab.
+// Opens the first open action item (or first queued item if none open) on the active local tab.
 action_item_open_first :: proc() -> bool {
 	pt := action_item_active_tab()
 	if pt == nil || len(pt.action_items) == 0 do return false
@@ -213,24 +387,30 @@ action_item_palette_detail :: proc() -> string {
 	return fmt.tprintf("%d queued · %s", len(pt.action_items), first.title)
 }
 
-action_item_close :: proc() {
+action_item_close :: proc(save_draft := true) {
 	u := &action_item_ui
 	if !u.open do return
+	if save_draft {
+		_, _, it := action_item_current()
+		if it != nil {
+			ai_draft_save(u.tab_id, u.item_id, u.item_rev, u.item_sig, u.selected, tf_text(&u.field))
+		}
+	}
+	prev := strings.clone(u.prev_focus, context.temp_allocator)
+	ai_set_s(&u.prev_focus, "")
 	u.open = false
 	u.submitting = false
-	u.calling = false
-	u.pending_req = 0
+	u.changed_notice = false
 	u.caret_shown = ""
 	u.caret_at = 0
-	ai_clear_finished()
 	ai_set_s(&u.err, "")
 	ai_free_md()
 	ime_cancel()
-	if !client.attached {
-		core.inbox_drain()
-		client_call(core.Focus_Release{widget = "action_item"}, .Internal)
-	} else {
-		client_internal(core.Focus_Release{widget = "action_item"})
+	// Always release "action_item" via client_internal in both transports (no inbox_drain workaround),
+	// then restore whichever widget held focus before the overlay opened.
+	client_internal(core.Focus_Release{widget = "action_item"})
+	if prev != "" {
+		ui_do(core.Set_Focus{prev})
 	}
 	app.redraw = true
 }
@@ -248,7 +428,47 @@ action_item_caret_rect :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> ([4]
 	return multiline_caret_rect(cmds, u.caret_shown, u.caret_at)
 }
 
+// Caps field contents at core.ACTION_ITEM_ANSWER_TEXT_MAX bytes on a valid UTF-8 boundary.
+@(private = "file")
+ai_field_clamp :: proc(f: ^Text_Field) {
+	if len(f.buf) <= core.ACTION_ITEM_ANSWER_TEXT_MAX do return
+	cut := core.cut_utf8(string(f.buf[:]), core.ACTION_ITEM_ANSWER_TEXT_MAX)
+	resize(&f.buf, len(cut))
+	f.cursor = min(f.cursor, len(f.buf))
+	f.anchor = min(f.anchor, len(f.buf))
+}
+
+ai_field_insert :: proc(f: ^Text_Field, s: string) {
+	if s == "" do return
+	lo, hi := tf_selection(f)
+	room := core.ACTION_ITEM_ANSWER_TEXT_MAX - (len(f.buf) - (hi - lo))
+	if room <= 0 {
+		// Still allow replacing a non-empty selection if room > 0; otherwise stay at cap.
+		return
+	}
+	trimmed := core.cut_utf8(s, room)
+	if trimmed == "" do return
+	tf_insert(f, trimmed)
+	ai_field_clamp(f)
+}
+
+// Called from main.odin's ime_commit when the action item field received committed text.
+action_item_on_ime_commit :: proc() {
+	u := &action_item_ui
+	if !u.open || u.focus != .Field do return
+	ai_field_clamp(&u.field)
+	ai_set_s(&u.err, "")
+	u.changed_notice = false
+}
+
 // ---- inert Markdown rendering (strictly data: no clickable links, no images, no HTML) ----
+
+// Re-runs the core hidden/bidi character filter after md_parse decodes HTML entities
+// (such as &#x202E;, &zwj;, &shy;, &rlm;) so escapes cannot re-introduce hidden runes.
+@(private = "file")
+ai_clean_md_text :: proc(s: string, allocator := context.temp_allocator) -> string {
+	return core.action_item_multiline(s, core.ACTION_ITEM_CONTEXT_MAX, allocator)
+}
 
 @(private = "file")
 ai_inlines_text :: proc(b: ^strings.Builder, node: ^Md_Inline) {
@@ -302,10 +522,10 @@ ai_inlines_text :: proc(b: ^strings.Builder, node: ^Md_Inline) {
 
 @(private = "file")
 ai_inline_root :: proc(inl: ^Md_Inline, fallback: string, allocator := context.temp_allocator) -> string {
-	if inl == nil do return strings.clone(fallback, allocator)
-	b := strings.builder_make(allocator)
+	if inl == nil do return ai_clean_md_text(fallback, allocator)
+	b := strings.builder_make(context.temp_allocator)
 	ai_inlines_text(&b, inl.first)
-	return strings.to_string(b)
+	return ai_clean_md_text(strings.to_string(b), allocator)
 }
 
 @(private = "file")
@@ -362,20 +582,20 @@ ai_collect_blocks :: proc(out: ^[dynamic]Action_Item_Md_Block, blk: ^Md_Block, i
 		append(out, Action_Item_Md_Block{
 			kind   = .Code,
 			indent = indent,
-			text   = strings.trim_right(blk.text, "\n"),
+			text   = ai_clean_md_text(strings.trim_right(blk.text, "\n"), allocator),
 		})
 	case .Html_Block:
 		append(out, Action_Item_Md_Block{
 			kind   = .Raw_Html,
 			indent = indent,
-			text   = strings.trim_right(blk.text, "\n"),
+			text   = ai_clean_md_text(strings.trim_right(blk.text, "\n"), allocator),
 		})
 	case .Thematic_Break:
 		append(out, Action_Item_Md_Block{kind = .Rule, indent = indent})
 	case .Table:
 		for row in blk.children {
 			if row.kind != .Table_Row do continue
-			rb := strings.builder_make(allocator)
+			rb := strings.builder_make(context.temp_allocator)
 			for cell, ci in row.children {
 				if ci > 0 do strings.write_string(&rb, "  |  ")
 				strings.write_string(&rb, ai_inline_root(cell.inl, cell.text, context.temp_allocator))
@@ -384,24 +604,14 @@ ai_collect_blocks :: proc(out: ^[dynamic]Action_Item_Md_Block, blk: ^Md_Block, i
 				kind   = .Table_Row,
 				level  = row.header ? 1 : 0,
 				indent = indent,
-				text   = strings.to_string(rb),
+				text   = ai_clean_md_text(strings.to_string(rb), allocator),
 			})
 		}
 	case .Table_Row, .Table_Cell:
 	}
 }
 
-// Parses Markdown context into inert visual blocks (no link targets, no image loads, no HTML execution).
-action_item_markdown_blocks :: proc(md: string, allocator := context.temp_allocator) -> []Action_Item_Md_Block {
-	if strings.trim_space(md) == "" do return nil
-	doc := md_parse(md)
-	defer md_free(doc)
-	out := make([dynamic]Action_Item_Md_Block, 0, 8, allocator)
-	ai_collect_blocks(&out, doc.root, 0, false, allocator)
-	return out[:]
-}
-
-@(private = "file")
+// Parses Markdown context into inert, hidden-char-stripped blocks (cached on action_item_ui).
 ai_cached_md_blocks :: proc(md: string) -> []Action_Item_Md_Block {
 	if strings.trim_space(md) == "" do return nil
 	u := &action_item_ui
@@ -415,65 +625,121 @@ ai_cached_md_blocks :: proc(md: string) -> []Action_Item_Md_Block {
 	return out[:]
 }
 
+// Inserts line breaks into unbroken runs (e.g., long URLs or 120-char identifiers without spaces)
+// so Clay's word-wrapper keeps text inside `max_w` instead of spilling horizontally past the card.
+@(private = "file")
+ai_wrap_long_words :: proc(s: string, max_w: f32, font_id: u16 = FONT_UI) -> string {
+	if s == "" || max_w <= px(32) do return s
+	limit := max(max_w - px(8), px(32))
+	if text_w(s, font_id) <= limit do return s
+	b := strings.builder_make(0, len(s) + 16, context.temp_allocator)
+	i := 0
+	for i < len(s) {
+		if s[i] == ' ' || s[i] == '\n' || s[i] == '\t' {
+			strings.write_byte(&b, s[i])
+			i += 1
+			continue
+		}
+		start := i
+		for i < len(s) && s[i] != ' ' && s[i] != '\n' && s[i] != '\t' do i += 1
+		word := s[start:i]
+		if text_w(word, font_id) <= limit {
+			strings.write_string(&b, word)
+			continue
+		}
+		// Break this single over-wide token into chunks that each fit within limit.
+		rem := word
+		for len(rem) > 0 {
+			if text_w(rem, font_id) <= limit {
+				strings.write_string(&b, rem)
+				break
+			}
+			// Binary search for the longest UTF-8 prefix of rem that fits in limit.
+			lo, hi := 0, len(rem)
+			best := 0
+			for lo <= hi {
+				mid := (lo + hi) / 2
+				for mid > 0 && mid < len(rem) && (rem[mid] & 0xc0) == 0x80 do mid -= 1
+				if mid == 0 {
+					_, sz := utf8.decode_rune_in_string(rem)
+					best = max(1, sz)
+					break
+				}
+				if text_w(rem[:mid], font_id) <= limit {
+					best = mid
+					lo = mid + 1
+				} else {
+					hi = mid - 1
+				}
+			}
+			if best <= 0 {
+				_, sz := utf8.decode_rune_in_string(rem)
+				best = max(1, sz)
+			}
+			strings.write_string(&b, rem[:best])
+			rem = rem[best:]
+			if len(rem) > 0 do strings.write_byte(&b, '\n')
+		}
+	}
+	return strings.to_string(b)
+}
+
 // ---- right sidebar section ----
 
 // Draws the Action items section at the top of the right sidebar when pt has items.
 // Clips titles with ellipsis and never displays default_plan in sidebar rows.
-action_item_section :: proc(pt: ^core.Tab, width: f32) {
+// For remote-machine sessions (cs.machine != 0), renders rows read-only (core refuses User_Here).
+action_item_section :: proc(cs: ^core.Open_Session, pt: ^core.Tab, width: f32) {
 	if pt == nil || len(pt.action_items) == 0 do return
 	th := theme()
+	local := cs != nil && cs.machine == 0
 	open_n := core.tab_open_action_items_count(pt^)
 	title := open_n > 0 ? fmt.tprintf("Action items · %d", open_n) : fmt.tprintf("Action items · %d queued", len(pt.action_items))
-	folded := core.panel_collapsed("action_items")
-	hid := clay.ID("acthead")
-	bg, em := overlay(hid, false, ui_hover == Hit(Hit_Panel_Head("action_items")))
-	chevron := folded ? "▸" : "▾"
-	if clay.UI(hid)({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = bg,
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-	}) {
-		col := mix(th.text_muted, th.text_secondary, em)
-		room := width - px(3 * SP_2) - text_w(chevron)
-		clay.TextDynamic(chevron, txt(col))
-		clay.TextDynamic(clip(title, room, WEIGHT_HEADER), txt(col, WEIGHT_HEADER))
-	}
+	folded := core.panel_collapsed(ACTION_ITEMS_FOLD_ID)
+	right_section_header(clay.ID("acthead"), ACTION_ITEMS_FOLD_ID, title, width, true, folded)
 	if folded do return
 	order := action_item_order(pt)
 	for item_idx, row_idx in order {
 		it := pt.action_items[item_idx]
 		rid := clay.ID("actitem", u32(row_idx))
 		hov := false
-		if h, is := ui_hover.(Hit_Action_Item); is && h.tab_id == pt.id && h.item_id == it.id do hov = true
-		active := action_item_ui.open && action_item_ui.tab_id == pt.id && action_item_ui.item_id == it.id
+		if local {
+			if h, is := ui_hover.(Hit_Action_Item); is && h.tab_id == pt.id && h.item_id == it.id do hov = true
+		}
+		active := local && action_item_ui.open && action_item_ui.tab_id == pt.id && action_item_ui.item_id == it.id
 		rbg, rem := overlay(rid, active, hov)
 		queued := it.status == .Answered_Pending
 		badge := queued ? "✓" : "●"
 		badge_col := queued ? th.done : th.waiting
-		suffix := queued ? " · queued" : ""
+		suffix := queued ? " · queued" : (!local ? " · remote" : "")
 		badge_w := text_w(badge) + px(SP_2)
 		suffix_w := suffix != "" ? text_w(suffix, FONT_UI_SMALL) + px(SP_1) : 0
 		room := max(width - px(2 * SP_2) - badge_w - suffix_w, px(36))
 		if clay.UI(rid)({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(PANEL_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-			backgroundColor = rbg,
+			backgroundColor = local ? rbg : clay.Color{},
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		}) {
 			clay.TextDynamic(badge, txt(badge_col))
-			tcol := queued ? mix(th.text_secondary, th.text, rem) : th.text
+			tcol := (!local || queued) ? mix(th.text_secondary, th.text, rem) : th.text
 			clay.TextDynamic(clip(it.title, room), txt(tcol))
-			if suffix != "" {
+			if queued {
 				spacer()
 				clay.TextDynamic("queued", txt(th.text_muted, FONT_UI_SMALL))
+			} else if !local {
+				spacer()
+				clay.TextDynamic("remote", txt(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 	}
 }
 
-action_item_sidebar_hit :: proc(pt: ^core.Tab) -> Hit {
+action_item_sidebar_hit :: proc(cs: ^core.Open_Session, pt: ^core.Tab) -> Hit {
 	if pt == nil || len(pt.action_items) == 0 do return nil
-	if clay.PointerOver(clay.ID("acthead")) do return Hit_Panel_Head("action_items")
-	if core.panel_collapsed("action_items") do return nil
+	if clay.PointerOver(clay.ID("acthead")) do return Hit_Panel_Head(ACTION_ITEMS_FOLD_ID)
+	if core.panel_collapsed(ACTION_ITEMS_FOLD_ID) do return nil
+	// Another machine's session cannot be answered from this Mac (core refuses User_Here).
+	if cs == nil || cs.machine != 0 do return nil
 	order := action_item_order(pt)
 	for item_idx, row_idx in order {
 		if clay.PointerOver(clay.ID("actitem", u32(row_idx))) {
@@ -516,22 +782,36 @@ ai_focus_ring :: proc(focused: bool) -> clay.BorderElementConfig {
 }
 
 @(private = "file")
-ai_draw_md_blocks :: proc(blocks: []Action_Item_Md_Block) {
+ai_source_label :: proc(sess: ^core.Open_Session, tab: ^core.Tab) -> string {
+	name := ""
+	if tab != nil && tab.title != "" do name = tab.title
+	else if sess != nil && sess.title != "" do name = sess.title
+	else if sess != nil && sess.home do name = core.agent_name()
+	if name == "" do return "From pi"
+	return fmt.tprintf("From pi in %s", name)
+}
+
+@(private = "file")
+ai_draw_md_blocks :: proc(blocks: []Action_Item_Md_Block, inner_w: f32) {
 	th := theme()
 	for b in blocks {
+		indent_px := px(f32(b.indent * SP_3))
 		pad_l := pu(f32(b.indent * SP_3))
+		avail := max(inner_w - indent_px, px(80))
 		switch b.kind {
 		case .Heading:
-			cfg := txt(th.text, WEIGHT_BOLD)
+			// Agent headings use small secondary bold text inside the framed agent box,
+			// visually distinct from Deckhand's own card title.
+			cfg := txt(th.text_secondary, FONT_UI_SMALL)
 			cfg.wrapMode = .Words
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pad_l, 0, pu(SP_1), 0}}}) {
-				clay.TextDynamic(b.text, cfg)
+				clay.TextDynamic(ai_wrap_long_words(b.text, avail, FONT_UI_SMALL), cfg)
 			}
 		case .Paragraph:
 			cfg := txt(th.text, FONT_UI)
 			cfg.wrapMode = .Words
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pad_l, 0, 0, 0}}}) {
-				clay.TextDynamic(b.text, cfg)
+				clay.TextDynamic(ai_wrap_long_words(b.text, avail, FONT_UI), cfg)
 			}
 		case .Quote:
 			cfg := txt(th.text_secondary, FONT_UI)
@@ -540,7 +820,7 @@ ai_draw_md_blocks :: proc(blocks: []Action_Item_Md_Block) {
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
 				border = {color = cc(th.border), width = {left = pu(2)}},
 			}) {
-				clay.TextDynamic(b.text, cfg)
+				clay.TextDynamic(ai_wrap_long_words(b.text, max(avail - px(2 * SP_2), px(64)), FONT_UI), cfg)
 			}
 		case .List_Item:
 			cfg := txt(th.text, FONT_UI)
@@ -548,7 +828,7 @@ ai_draw_md_blocks :: proc(blocks: []Action_Item_Md_Block) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pad_l, 0, 0, 0}, childGap = pu(SP_2)}}) {
 				clay.TextDynamic(b.prefix, txt(th.text_muted, FONT_UI))
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
-					clay.TextDynamic(b.text, cfg)
+					clay.TextDynamic(ai_wrap_long_words(b.text, max(avail - px(24), px(64)), FONT_UI), cfg)
 				}
 			}
 		case .Code, .Raw_Html:
@@ -560,15 +840,16 @@ ai_draw_md_blocks :: proc(blocks: []Action_Item_Md_Block) {
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 				border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 			}) {
-				clay.TextDynamic(b.text, cfg)
+				clay.TextDynamic(ai_wrap_long_words(b.text, max(avail - px(2 * SP_2), px(64)), FONT_MONO), cfg)
 			}
 		case .Rule:
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(1))}}, backgroundColor = cc(th.border)}) {}
 		case .Table_Row:
-			cfg := txt(b.level > 0 ? th.text : th.text_secondary, b.level > 0 ? WEIGHT_BOLD : FONT_MONO)
+			font_id: u16 = b.level > 0 ? WEIGHT_BOLD : FONT_MONO
+			cfg := txt(b.level > 0 ? th.text : th.text_secondary, font_id)
 			cfg.wrapMode = .Words
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pad_l, 0, 0, 0}}}) {
-				clay.TextDynamic(b.text, cfg)
+				clay.TextDynamic(ai_wrap_long_words(b.text, avail, font_id), cfg)
 			}
 		}
 	}
@@ -579,10 +860,12 @@ action_item_layout :: proc(w, h: f32) {
 	if !action_item_open() do return
 	th := theme()
 	u := &action_item_ui
-	_, it := action_item_current()
+	sess, tab, it := action_item_current()
+	ai_sync_item_revision(it)
 
 	box_w := min(px(ACTION_ITEM_CARD_MAX_W), max(w - px(2 * SP_4), px(320)))
 	max_h := max(min(h - px(SHEET_TOP / 2 + SP_4), h * 0.85), px(280))
+	body_inner_w := max(box_w - px(2 * SP_3 + SP_1), px(180))
 
 	if clay.UI(clay.ID("act_scrim"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {pu(SP_4), pu(SP_4), pu(SHEET_TOP / 2), pu(SP_4)}, childAlignment = {x = .Center, y = .Center}},
@@ -600,18 +883,27 @@ action_item_layout :: proc(w, h: f32) {
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 			border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 		}) {
-			// ---- header ----
+			// ---- header (Deckhand chrome: source attribution + clipped title + pill + close) ----
 			if clay.UI(clay.ID("act_head"))({
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(HEADER_H)})}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 			}) {
+				pill_text := it != nil ? (it.status == .Answered_Pending ? "Queued" : "Open") : ""
+				right_w := px(BUTTON_H + SP_2)
+				if it != nil {
+					right_w += text_w(pill_text, FONT_UI_SMALL) + px(2 * SP_2 + SP_2) + text_w(it.id, FONT_UI_SMALL) + px(SP_2)
+				}
+				title_room := max(box_w - px(2 * SP_3) - right_w, px(80))
 				title_str := it != nil ? it.title : "Action item unavailable"
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
-					tcfg := txt(th.text, WEIGHT_BOLD)
-					tcfg.wrapMode = .Words
-					clay.TextDynamic(title_str, tcfg)
+				source_str := ai_source_label(sess, tab)
+
+				if clay.UI()({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(2)},
+					clip = {horizontal = true},
+				}) {
+					clay.TextDynamic(clip(source_str, title_room, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(clip(title_str, title_room, WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
 				}
 				if it != nil {
-					pill_text := it.status == .Answered_Pending ? "Queued" : "Open"
 					pill_col := it.status == .Answered_Pending ? th.done : th.waiting
 					if clay.UI()({
 						layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_SMALL_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
@@ -633,7 +925,7 @@ action_item_layout :: proc(w, h: f32) {
 				}
 			}
 
-			// ---- scrollable body ----
+			// ---- scrollable body (clipped both horizontally and vertically) ----
 			if clay.UI(clay.ID("act_body"))({
 				layout = {
 					sizing = {clay.SizingGrow(), clay.SizingGrow()},
@@ -641,36 +933,65 @@ action_item_layout :: proc(w, h: f32) {
 					padding = {0, pu(SP_1), pu(SP_1), pu(SP_1)},
 					childGap = pu(SP_2),
 				},
-				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+				clip = {horizontal = true, vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
 				if it == nil {
 					cfg := txt(th.text_secondary, FONT_UI)
 					cfg.wrapMode = .Words
 					clay.TextDynamic("This action item was delivered, withdrawn, or its tab closed.", cfg)
 				} else {
-					if blocks := ai_cached_md_blocks(it.body); len(blocks) > 0 {
-						if clay.UI(clay.ID("act_context"))({
-							layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_2)},
+					if u.changed_notice {
+						ncfg := txt(th.waiting, FONT_UI_SMALL)
+						ncfg.wrapMode = .Words
+						if clay.UI(clay.ID("act_changed"))({
+							layout = {sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
+							backgroundColor = cc(th.bg_panel),
+							cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+							border = {color = cc(th.waiting), width = clay.BorderOutside(pu(core.BORDER_W))},
 						}) {
-							ai_draw_md_blocks(blocks)
+							clay.TextDynamic("The agent changed this question. Review it and answer again.", ncfg)
+						}
+					}
+
+					if blocks := ai_cached_md_blocks(it.body); len(blocks) > 0 {
+						ctx_inner_w := max(body_inner_w - px(2 * SP_2), px(120))
+						if clay.UI(clay.ID("act_context"))({
+							layout = {
+								sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit()},
+								layoutDirection = .TopToBottom,
+								padding = clay.PaddingAll(pu(SP_2)),
+								childGap = pu(SP_2),
+							},
+							backgroundColor = cc(th.bg_panel),
+							cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+							border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+							clip = {horizontal = true},
+						}) {
+							clay.TextDynamic("Agent context", txt(th.text_muted, FONT_UI_SMALL))
+							ai_draw_md_blocks(blocks, ctx_inner_w)
 						}
 					}
 
 					if it.default_plan != "" {
-						cfg := txt(th.text_muted, FONT_UI_SMALL)
+						cfg := txt(th.text, FONT_UI)
 						cfg.wrapMode = .Words
+						plan_w := max(body_inner_w - px(2 * SP_2), px(120))
+						plan_line := fmt.tprintf("Agent's plan if you don't answer: %s", it.default_plan)
 						if clay.UI(clay.ID("act_plan"))({
-							layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
+							layout = {sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_2), pu(SP_2)}},
 							backgroundColor = cc(th.bg_panel),
 							cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+							border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+							clip = {horizontal = true},
 						}) {
-							clay.TextDynamic(fmt.tprintf("Default / in the meantime: %s", it.default_plan), cfg)
+							clay.TextDynamic(ai_wrap_long_words(plan_line, plan_w, FONT_UI), cfg)
 						}
 					}
 
 					if ai_has_options(it) {
-						hint := it.mode == .Multi ? "Choose one or more (keys 1–9)" : "Choose one (keys 1–9)"
+						hint := len(it.options) > 9 ? (it.mode == .Multi ? "Choose one or more (keys 1–9, ↑/↓, Space)" : "Choose one (keys 1–9, ↑/↓, Space)") : (it.mode == .Multi ? "Choose one or more (keys 1–9)" : "Choose one (keys 1–9)")
 						clay.TextDynamic(hint, txt(th.text_secondary, FONT_UI_SMALL))
+						opt_text_w := max(body_inner_w - px(2 * SP_2 + 44), px(100))
 						for opt, i in it.options {
 							oid := clay.ID("actopt", u32(i))
 							sel := i < core.ACTION_ITEM_OPTIONS_MAX && u.selected[i]
@@ -682,7 +1003,7 @@ action_item_layout :: proc(w, h: f32) {
 							mark := it.mode == .Multi ? (sel ? "☑" : "☐") : (sel ? "●" : "○")
 							if clay.UI(oid)({
 								layout = {
-									sizing = {clay.SizingGrow(), clay.SizingFit({min = px(ROW_H + SP_1)})},
+									sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit({min = px(ROW_H + SP_1)})},
 									padding = {pu(SP_2), pu(SP_2), pu(SP_2), pu(SP_2)},
 									childGap = pu(SP_2),
 									childAlignment = {y = .Top},
@@ -692,14 +1013,15 @@ action_item_layout :: proc(w, h: f32) {
 								border = {color = cc(border_col), width = clay.BorderOutside(pu(border_w))},
 							}) {
 								clay.TextDynamic(mark, txt(sel ? th.accent : th.text_muted))
-								if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
-									lcfg := txt(th.text, sel ? WEIGHT_BOLD : WEIGHT_REGULAR)
+								if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}, clip = {horizontal = true}}) {
+									lfont: u16 = sel ? WEIGHT_BOLD : WEIGHT_REGULAR
+									lcfg := txt(th.text, lfont)
 									lcfg.wrapMode = .Words
-									clay.TextDynamic(opt.label, lcfg)
+									clay.TextDynamic(ai_wrap_long_words(opt.label, opt_text_w, lfont), lcfg)
 									if opt.description != "" {
 										dcfg := txt(th.text_secondary, FONT_UI_SMALL)
 										dcfg.wrapMode = .Words
-										clay.TextDynamic(opt.description, dcfg)
+										clay.TextDynamic(ai_wrap_long_words(opt.description, opt_text_w, FONT_UI_SMALL), dcfg)
 									}
 								}
 								if i < 9 {
@@ -711,18 +1033,27 @@ action_item_layout :: proc(w, h: f32) {
 
 					if ai_has_field(it) {
 						flabel := it.mode == .Open ? "Your answer" : "Additional note (optional)"
-						clay.TextDynamic(flabel, txt(th.text_secondary, FONT_UI_SMALL))
+						n_bytes := len(u.field.buf)
+						if clay.UI()({layout = {sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit()}, childAlignment = {y = .Center}}}) {
+							clay.TextDynamic(flabel, txt(th.text_secondary, FONT_UI_SMALL))
+							if n_bytes >= ACTION_ITEM_COUNT_HINT_AT {
+								spacer()
+								cnt_col := n_bytes >= core.ACTION_ITEM_ANSWER_TEXT_MAX ? th.error : th.text_muted
+								clay.TextDynamic(fmt.tprintf("%d / %d bytes", n_bytes, core.ACTION_ITEM_ANSWER_TEXT_MAX), txt(cnt_col, FONT_UI_SMALL))
+							}
+						}
 						focused := u.focus == .Field
 						hov := ui_hover == Hit(Hit_Action_Item_UI{what = .Field})
 						if clay.UI(clay.ID("actfield"))({
 							layout = {
-								sizing = {clay.SizingGrow(), clay.SizingFit({min = px(4 * SHEET_ROW_H)})},
+								sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit({min = px(4 * SHEET_ROW_H)})},
 								padding = {pu(SP_2), pu(SP_2), pu(SP_2), pu(SP_2)},
 								childAlignment = {y = .Top},
 							},
 							backgroundColor = cc(th.bg_field),
 							cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 							border = {color = cc(focused ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
+							clip = {horizontal = true},
 						}) {
 							s := tf_text(&u.field)
 							if s == "" && !focused {
@@ -795,7 +1126,7 @@ action_item_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("actbtn", u32(k))) do return Hit_Action_Item_UI{what = k}
 	}
 	if clay.PointerOver(clay.ID("actfield")) do return Hit_Action_Item_UI{what = .Field}
-	_, it := action_item_current()
+	_, _, it := action_item_current()
 	if it != nil {
 		for i in 0 ..< len(it.options) {
 			if clay.PointerOver(clay.ID("actopt", u32(i))) do return Hit_Action_Item_UI{what = .Option, index = i}
@@ -808,7 +1139,7 @@ action_item_hit :: proc() -> Hit {
 
 action_item_tip :: proc(h: Hit_Action_Item_UI) -> (string, string) {
 	switch h.what {
-	case .Close, .Cancel: return "Close without submitting", "Esc"
+	case .Close, .Cancel: return "Close without submitting (draft kept)", "Esc"
 	case .Submit:         return "Submit answer", "⌘↩"
 	case .Option:         return "Select or toggle option", h.index < 9 ? fmt.tprintf("%d", h.index + 1) : ""
 	case .Field, .Scrim:  return "", ""
@@ -816,7 +1147,7 @@ action_item_tip :: proc(h: Hit_Action_Item_UI) -> (string, string) {
 	return "", ""
 }
 
-// ---- submission & async completion ----
+// ---- submission & deferred frame-tick completion ----
 
 @(private = "file")
 action_item_send_answer :: proc(cmd: core.Action_Item_Answer) -> (r: core.Result, request_id: u64) {
@@ -838,30 +1169,64 @@ action_item_send_answer :: proc(cmd: core.Action_Item_Answer) -> (r: core.Result
 	return client_take_result(id), request_id
 }
 
-@(private = "file")
-action_item_finish :: proc(ok: bool, err: string) {
+// Runs from frame() (main.odin): finishes any completed answer outside core's emit_event drain,
+// including failures that arrived after the user closed the overlay with Esc.
+action_item_tick :: proc() -> bool {
 	u := &action_item_ui
+	ai_drafts_prune()
+	if !u.done_ready do return false
+
+	ok := u.done_ok
+	err := strings.clone(u.done_err, context.temp_allocator)
+	tab_id := u.pending_tab_id
+	item_id := strings.clone(u.pending_item_id, context.temp_allocator)
+	working := u.pending_working
+
+	u.done_ready = false
+	u.done_ok = false
+	ai_set_s(&u.done_err, "")
 	u.submitting = false
 	u.pending_req = 0
+	u.pending_tab_id = 0
+	ai_set_s(&u.pending_item_id, "")
+	u.pending_working = false
+
+	same_open := u.open && u.tab_id == tab_id && u.item_id == item_id
 	if !ok {
-		ai_set_s(&u.err, err != "" ? err : "could not submit answer")
+		msg := err != "" ? err : "could not submit answer"
+		if same_open {
+			ai_set_s(&u.err, msg)
+			_, _, it := action_item_current()
+			ai_sync_item_revision(it)
+		} else {
+			// User closed the overlay via Esc while "Sending answer…" was in flight: still surface failure.
+			toast_show(fmt.tprintf("Action item answer failed: %s", msg), true)
+		}
 		app.redraw = true
-		return
+		return true
 	}
-	tab, _ := action_item_current()
-	working := tab != nil && tab.agent == .Working
-	action_item_close()
+
+	ai_draft_delete(tab_id, item_id)
+	if same_open {
+		action_item_close(save_draft = false)
+	}
 	toast_show(working ? "Answer queued for end of turn" : "Answer sent", false)
+	app.redraw = true
+	return true
 }
 
-// Handles Finished_Event for a pending Action_Item_Answer (hooked in main.odin's test_event).
+// Records Finished_Event for a pending Action_Item_Answer (hooked in main.odin's test_event).
+// Never closes the overlay, moves focus, drains core, or shows a toast here: this runs inside
+// core's emit_event drain, so action_item_tick() finishes on the next frame (as files_copy_tick does).
 action_item_on_event :: proc(ev: core.Event) {
 	f, ok := ev.(core.Finished_Event)
 	if !ok do return
 	u := &action_item_ui
-	if !u.open do return
-	if u.submitting && u.pending_req != 0 && f.request_id == u.pending_req {
-		action_item_finish(f.result.ok, f.result.error)
+	if u.pending_req != 0 && f.request_id == u.pending_req {
+		u.done_ready = true
+		u.done_ok = f.result.ok
+		ai_set_s(&u.done_err, f.result.error)
+		app.redraw = true
 		return
 	}
 	if !u.calling || len(u.finished) >= 16 do return
@@ -872,10 +1237,15 @@ action_item_on_event :: proc(ev: core.Event) {
 action_item_submit :: proc() {
 	u := &action_item_ui
 	if !u.open || u.submitting do return
-	_, it := action_item_current()
+	_, tab, it := action_item_current()
 	if it == nil {
 		ai_set_s(&u.err, "This action item is no longer open")
 		app.redraw = true
+		return
+	}
+	// If the agent edited the question before this click, clear stale ticks and ask the user to review.
+	if ai_sync_item_revision(it) {
+		ai_set_s(&u.err, "The agent changed this question. Review it and answer again.")
 		return
 	}
 	sel := make([dynamic]int, 0, len(it.options), context.temp_allocator)
@@ -897,17 +1267,26 @@ action_item_submit :: proc() {
 		item_id  = u.item_id,
 		selected = sel[:],
 		text     = text,
+		rev      = u.item_rev,
 	})
 	u.calling = false
 	if !r.ok {
 		ai_clear_finished()
 		ai_set_s(&u.err, r.error != "" ? r.error : "could not submit answer")
+		_, _, latest := action_item_current()
+		ai_sync_item_revision(latest)
 		app.redraw = true
 		return
 	}
+	u.pending_tab_id = u.tab_id
+	ai_set_s(&u.pending_item_id, u.item_id)
+	u.pending_working = tab != nil && tab.agent == .Working
 	if !r.pending || rid == 0 {
 		ai_clear_finished()
-		action_item_finish(true, "")
+		u.done_ready = true
+		u.done_ok = true
+		ai_set_s(&u.done_err, "")
+		action_item_tick()
 		return
 	}
 	u.submitting = true
@@ -915,12 +1294,13 @@ action_item_submit :: proc() {
 	// Fast path: Finished_Event may have arrived while action_item_send_answer was pumping.
 	for f, i in u.finished {
 		if f.request_id == rid {
-			ok_f := f.ok
-			err_f := strings.clone(f.error, context.temp_allocator)
+			u.done_ready = true
+			u.done_ok = f.ok
+			ai_set_s(&u.done_err, f.error)
 			ordered_remove(&u.finished, i)
 			delete(f.error, runtime.heap_allocator())
 			ai_clear_finished()
-			action_item_finish(ok_f, err_f)
+			action_item_tick()
 			return
 		}
 	}
@@ -933,7 +1313,7 @@ action_item_submit :: proc() {
 @(private = "file")
 ai_toggle_option :: proc(idx: int) {
 	u := &action_item_ui
-	_, it := action_item_current()
+	_, _, it := action_item_current()
 	if !ai_has_options(it) || idx < 0 || idx >= len(it.options) || idx >= core.ACTION_ITEM_OPTIONS_MAX do return
 	u.opt_cursor = idx
 	if it.mode == .Single {
@@ -942,6 +1322,7 @@ ai_toggle_option :: proc(idx: int) {
 	} else {
 		u.selected[idx] = !u.selected[idx]
 	}
+	u.changed_notice = false
 	ai_set_s(&u.err, "")
 	app.redraw = true
 }
@@ -960,8 +1341,10 @@ ai_tab_order :: proc(it: ^core.Action_Item) -> []Action_Item_Focus {
 ai_click :: proc(h: Hit_Action_Item_UI) {
 	u := &action_item_ui
 	switch h.what {
-	case .Scrim, .Close, .Cancel:
-		action_item_close()
+	case .Scrim:
+		// Modal sheet: clicks outside the card do nothing (prevents accidental loss and double-click-close).
+	case .Close, .Cancel:
+		action_item_close(save_draft = true)
 	case .Option:
 		u.focus = .Options
 		ai_toggle_option(h.index)
@@ -994,7 +1377,8 @@ ai_digit_index :: proc(k: sapp.Keycode) -> int {
 action_item_event :: proc(e: ^sapp.Event) -> bool {
 	if !action_item_open() do return false
 	u := &action_item_ui
-	_, it := action_item_current()
+	_, _, it := action_item_current()
+	ai_sync_item_revision(it)
 	f := &u.field
 	cmd := e.modifiers & sapp.MODIFIER_SUPER != 0
 	alt := e.modifiers & sapp.MODIFIER_ALT != 0
@@ -1025,7 +1409,7 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 			return true
 		}
 
-		// Digits 1–9 select/toggle options whenever the text box is NOT focused.
+		// Digits 1–9 select/toggle options whenever the text box is NOT focused (options 10–12 use arrows/Space).
 		if u.focus != .Field && !alt && !ctrl && !shift && ai_has_options(it) {
 			if di := ai_digit_index(e.key_code); di >= 0 && di < len(it.options) {
 				app.key_taken = true
@@ -1038,7 +1422,7 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 		#partial switch e.key_code {
 		case .ESCAPE:
 			app.key_taken = true
-			action_item_close()
+			action_item_close(save_draft = true)
 			return true
 		case .TAB:
 			app.key_taken = true
@@ -1060,7 +1444,7 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 			case .ENTER, .KP_ENTER, .BACKSPACE, .DELETE: app.key_taken = true
 			}
 			#partial switch e.key_code {
-			case .ENTER, .KP_ENTER: tf_insert(f, "\n")
+			case .ENTER, .KP_ENTER: ai_field_insert(f, "\n")
 			case .BACKSPACE: if alt do tf_delete_word_left(f); else do tf_backspace(f)
 			case .DELETE:    tf_delete(f)
 			case .LEFT:      if alt do tf_word_left(f, shift); else do tf_move(f, -1, shift)
@@ -1085,7 +1469,7 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 				}
 			}
 		case .Cancel:
-			if e.key_code == .ENTER || e.key_code == .KP_ENTER || e.key_code == .SPACE do action_item_close()
+			if e.key_code == .ENTER || e.key_code == .KP_ENTER || e.key_code == .SPACE do action_item_close(save_draft = true)
 		case .Submit:
 			if e.key_code == .ENTER || e.key_code == .KP_ENTER || e.key_code == .SPACE do action_item_submit()
 		case .Field:
@@ -1095,8 +1479,9 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 	case .CHAR:
 		if u.focus == .Field && !cmd && e.char_code >= 0x20 && e.char_code != 0x7f {
 			if r, ok := utf16_unit(&app_surrogate, e.char_code); ok {
-				tf_insert(f, utf8_string(r))
+				ai_field_insert(f, utf8_string(r))
 				ai_set_s(&u.err, "")
+				u.changed_notice = false
 			}
 		}
 		app.redraw = true
@@ -1104,8 +1489,9 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 
 	case .CLIPBOARD_PASTED:
 		if u.focus == .Field {
-			tf_insert(f, clipboard_text())
+			ai_field_insert(f, clipboard_text())
 			ai_set_s(&u.err, "")
+			u.changed_notice = false
 		}
 		app.redraw = true
 		return true

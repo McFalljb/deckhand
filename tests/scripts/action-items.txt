@@ -7,7 +7,7 @@ assert_state open_sessions.0.tabs.0.agent working
 # Fold and unfold the Action items header (proves the sidebar section rendered)
 clickid acthead
 eventually
-assert_state layout.collapsed.0 action_items
+assert_state layout.collapsed.0 _deckhand_action_items
 clickid acthead
 eventually
 assert_state layout.collapsed.# 0

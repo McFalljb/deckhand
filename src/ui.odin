@@ -1411,7 +1411,7 @@ right_column :: proc(cs: ^core.Open_Session, h: f32) {
 			} else {
 				if pt != nil {
 					if has_action_items {
-						action_item_section(pt, inner_w)
+						action_item_section(cs, pt, inner_w)
 						if len(pt.panels) > 0 || mod_panel_n > 0 do gap(SP_2)
 					}
 					for &p, i in pt.panels {
@@ -1447,17 +1447,10 @@ panel_has_body :: proc(p: core.Panel) -> bool {
 	return false
 }
 
-// One panel: a header that folds it, then its rows. With no rows under the
-// header (pi-kit's "Todos 3/3" with the done items hidden): the header
-// alone, no fold arrow, not a toggle.
-@(private = "file")
-panel_section :: proc(p: ^core.Panel, i: int, width: f32) {
+// Foldable section header shared by pi panels and Action items in the right sidebar.
+right_section_header :: proc(id: clay.ElementId, fold_id: string, title: string, width: f32, body: bool, folded: bool) {
 	th := theme()
-	title, rows := panel_parts(p^)
-	body := panel_has_body(p^)
-	folded := body && core.panel_collapsed(p.id)
-	id := clay.ID("panelhead", u32(i))
-	bg, em := overlay(id, false, body && ui_hover == Hit(Hit_Panel_Head(p.id)))
+	bg, em := overlay(id, false, body && ui_hover == Hit(Hit_Panel_Head(fold_id)))
 	chevron := !body ? "" : folded ? "▸" : "▾"
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
@@ -1469,6 +1462,18 @@ panel_section :: proc(p: ^core.Panel, i: int, width: f32) {
 		if chevron != "" do clay.TextDynamic(chevron, txt(col))
 		clay.TextDynamic(clip(title, room, WEIGHT_HEADER), txt(col, WEIGHT_HEADER))
 	}
+}
+
+// One panel: a header that folds it, then its rows. With no rows under the
+// header (pi-kit's "Todos 3/3" with the done items hidden): the header
+// alone, no fold arrow, not a toggle.
+@(private = "file")
+panel_section :: proc(p: ^core.Panel, i: int, width: f32) {
+	th := theme()
+	title, rows := panel_parts(p^)
+	body := panel_has_body(p^)
+	folded := body && core.panel_collapsed(p.id)
+	right_section_header(clay.ID("panelhead", u32(i)), p.id, title, width, body, folded)
 	if folded || !body do return
 	room := width - px(2 * SP_2)
 	for r in rows {
@@ -1681,9 +1686,9 @@ ui_hit :: proc() -> Hit {
 	if state.layout.right_open {
 		if h := usage_hit(); h != nil do return h
 		if h := mod_panels_hit(); h != nil do return h
-		right_cs := atlas_page_shown() ? core.home_session() : core.cur()
+		right_cs := atlas_page_shown() ? core.home_session() : core.cur_view()
 		if pt := core.right_panels_tab(right_cs); pt != nil {
-			if h := action_item_sidebar_hit(pt); h != nil do return h
+			if h := action_item_sidebar_hit(right_cs, pt); h != nil do return h
 			for p, i in pt.panels do if panel_has_body(p) && clay.PointerOver(clay.ID("panelhead", u32(i))) do return Hit_Panel_Head(p.id)
 		}
 	}

@@ -82,6 +82,14 @@ function fakePi() {
 		},
 	};
 	const notices: string[] = [];
+	let streaming = false;
+	let settling = false;
+	let idleOverride: boolean | undefined;
+	const deferredSettled: (() => void)[] = [];
+	const recordSend = (m: any, o: any, deferredFromSettle = false) => {
+		sent.push({ ...m, options: o, ...(deferredFromSettle ? { deferredFromSettle: true } : {}) });
+		branch.push({ type: "custom_message", customType: m.customType });
+	};
 	const api = (owner: string, file = `/${owner}/extension.ts`): any => ({
 		registerTool: (t: any) => void (tools.has(t.name) || tools.set(t.name, { owner, tool: t, file })),
 		getAllTools: () => [...tools].map(([name, t]) => ({ name, sourceInfo: { path: t.file } })),
@@ -97,7 +105,15 @@ function fakePi() {
 		},
 		on: (e: string, f: any) => handlers.set(e, [...(handlers.get(e) ?? []), f]),
 		events,
-		sendMessage: (m: any, o: any) => void (sent.push({ ...m, options: o }), branch.push({ type: "custom_message", customType: m.customType })),
+		sendMessage: (m: any, o: any) => {
+			// Model pi 1.8.0's _emitAgentSettled: triggering sends inside agent_settled defer into a new run,
+			// while triggerTurn:false appends synchronously (agent-session.js:757-776, 2006-2029).
+			if (settling && o?.triggerTurn) {
+				deferredSettled.push(() => recordSend(m, o, true));
+				return;
+			}
+			recordSend(m, o);
+		},
 		sendUserMessage: () => {},
 		registerMessageRenderer: (type: string, r: any) => void renderers.set(type, r),
 	});
@@ -109,13 +125,56 @@ function fakePi() {
 		setStatus: (k: string, v: unknown) => void statuses.set(k, v),
 		select: async () => undefined,
 	};
-	const ctx: any = { mode: "tui", cwd: os.tmpdir(), hasUI: true, ui, isIdle: () => true, hasPendingMessages: () => false, getContextUsage: () => ({ percent }), sessionManager: { getBranch: () => branch } };
+	const ctx: any = {
+		mode: "tui",
+		cwd: os.tmpdir(),
+		hasUI: true,
+		ui,
+		isIdle: () => (idleOverride !== undefined ? idleOverride : !streaming),
+		hasPendingMessages: () => false,
+		getContextUsage: () => ({ percent }),
+		sessionManager: { getBranch: () => branch },
+	};
 	const fire = async (e: string, ev: any = {}) => {
+		if (e === "agent_start") streaming = true;
+		if (e === "agent_settled") {
+			streaming = false;
+			settling = true;
+		}
+		if (e === "session_shutdown") {
+			streaming = false;
+			settling = false;
+			deferredSettled.length = 0;
+		}
 		const out: any[] = [];
-		for (const f of handlers.get(e) ?? []) out.push(await f(ev, ctx));
+		try {
+			for (const f of handlers.get(e) ?? []) out.push(await f(ev, ctx));
+		} finally {
+			if (e === "agent_settled") {
+				settling = false;
+				for (const action of deferredSettled.splice(0)) action();
+			}
+		}
 		return out;
 	};
-	return { api, notices, tools, commands, emitted, sent, asked, widgets, statuses, branch, renderers, events, fire, ctx, setPercent: (p: number) => void (percent = p) };
+	return {
+		api,
+		notices,
+		tools,
+		commands,
+		emitted,
+		sent,
+		asked,
+		widgets,
+		statuses,
+		branch,
+		renderers,
+		events,
+		fire,
+		ctx,
+		setPercent: (p: number) => void (percent = p),
+		setIdle: (v: boolean | undefined) => void (idleOverride = v),
+	};
 }
 
 /** Runs `f` with these environment variables set (undefined: unset), then puts them back. */
@@ -275,16 +334,50 @@ test("commandPaths: the source file of each copy of a command (pi's name, name:1
 
 // ---- shell ----
 
-async function shellIn(f: ReturnType<typeof fakePi>, owner = "deckhand") {
+async function shellIn(f: ReturnType<typeof fakePi>, owner = "deckhand", opts?: any) {
 	const { default: load } = await import(`../extensions/shell/index.ts?${Math.random()}`);
-	load(f.api(owner));
+	load(f.api(owner), opts);
+}
+
+function fakeTimers() {
+	let nextId = 1;
+	const entries: { id: number; fn: () => void; ms: number; cleared: boolean; fired: boolean }[] = [];
+	const setTimer = ((fn: () => void, ms: number) => {
+		const e = { id: nextId++, fn, ms, cleared: false, fired: false };
+		entries.push(e);
+		return { id: e.id, unref() { return this; } } as unknown as NodeJS.Timeout;
+	}) as unknown as typeof setTimeout;
+	const clearTimer = ((t: any) => {
+		const e = entries.find((x) => x.id === t?.id);
+		if (e) e.cleared = true;
+	}) as unknown as typeof clearTimeout;
+	const pending = () => entries.filter((e) => !e.cleared && !e.fired);
+	const fireAll = () => {
+		for (const e of pending()) {
+			e.fired = true;
+			e.fn();
+		}
+	};
+	const fireMatching = (ms: number) => {
+		for (const e of pending().filter((x) => x.ms === ms)) {
+			e.fired = true;
+			e.fn();
+		}
+	};
+	return { entries, setTimer, clearTimer, pending, fireAll, fireMatching };
+}
+
+async function waitFor(pred: () => boolean, timeoutMs = 5000, msg = "condition") {
+	const until = Date.now() + timeoutMs;
+	while (!pred() && Date.now() < until) await new Promise((r) => setTimeout(r, 15));
+	assert.ok(pred(), `timed out waiting for ${msg}`);
 }
 
 test("shell: rows on kit:shell:rows become the Shells panel and the bridge's blockers; its widget steps aside while Deckhand draws panels", async () => {
 	const f = fakePi();
 	await withEnv({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() }, async () => {
 		(await import("../extensions/panels/index.ts")).default(f.api("deckhand"));
-		await shellIn(f);
+		await shellIn(f, "deckhand", { fastExitMs: 0 });
 		await f.fire("session_start");
 		const exec = f.tools.get("bash_bg")!.tool.execute;
 		await exec("1", { command: "sleep 5" }, undefined, undefined, f.ctx);
@@ -310,7 +403,7 @@ test("shell: a notice is one line in the transcript, and the agent still gets al
 
 	const f = fakePi();
 	await withEnv({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() }, async () => {
-		await shellIn(f);
+		await shellIn(f, "deckhand", { fastExitMs: 0 });
 		await f.fire("session_start");
 		const render = f.renderers.get("deckhand-shell");
 		assert.equal(typeof render, "function", "the shell registers a renderer for its notices");
@@ -369,6 +462,393 @@ test("shell: not registered in read-only sessions", async () => {
 	await withEnv({ PI_KIT_READONLY: "1" }, async () => {
 		await shellIn(f);
 		assert.equal(f.tools.size, 0);
+	});
+});
+
+test("shell: fast-finishing bash_bg returns inline with no notice (exit 0, non-zero, signal, leftover, shell_list, monitor, eviction, slow, abort)", async () => {
+	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
+	await withEnv(env, async () => {
+		const f = fakePi();
+		const ft = fakeTimers();
+		await shellIn(f, "deckhand", { setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		await f.fire("session_start");
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+		const list = f.tools.get("shell_list")!.tool.execute;
+		const mon = f.tools.get("monitor")!.tool.execute;
+		const stop = f.tools.get("shell_stop")!.tool.execute;
+
+		// 1. Fast exit 0: answered inline with status, duration, output path, last lines, redaction, and no-notice sentence
+		const r1 = await bg("c1", { command: "echo alpha && echo password=supersecretvalue123" }, undefined, undefined, f.ctx);
+		const t1 = r1.content[0].text;
+		assert.match(t1, /^Background shell sh1 exited with code 0 after /);
+		assert.match(t1, /\nOutput: .*sh1\.log/);
+		assert.match(t1, /\nLast lines:\nalpha\npassword=\[REDACTED\]/);
+		assert.ok(!t1.includes("supersecretvalue123"), "inline result redacts secrets");
+		assert.match(t1, /already finished.*no .*notice/i);
+		assert.equal(f.sent.length, 0, "no follow-up notice for fast-finishing command");
+		// shell_list still sees it, monitor rejects it, SHELL_ROWS_EVENT removed it
+		assert.match((await list("l1", {}, undefined, undefined, f.ctx)).content[0].text, /sh1\s+exit 0/);
+		await assert.rejects(() => mon("m1", { id: "sh1" }, undefined, undefined, f.ctx), /No running task sh1/);
+		assert.deepEqual([...f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1]], []);
+
+		// 2. Non-zero exit code during fast wait
+		const r2 = await bg("c2", { command: "echo oops; exit 7" }, undefined, undefined, f.ctx);
+		assert.match(r2.content[0].text, /^Background shell sh2 exited with code 7 after /);
+		assert.match(r2.content[0].text, /oops/);
+		assert.equal(f.sent.length, 0);
+
+		// 3. Killed by signal during fast wait
+		const r3 = await bg("c3", { command: "kill -TERM $$" }, undefined, undefined, f.ctx);
+		assert.match(r3.content[0].text, /^Background shell sh3 killed by SIGTERM after /);
+		assert.equal(f.sent.length, 0);
+
+		// 4. Leftover process group warning during fast wait + sidebar row + shell_stop cleanup
+		const r4 = await bg("c4", { command: "sleep 30 &" }, undefined, undefined, f.ctx);
+		assert.match(r4.content[0].text, /^Background shell sh4 exited with code 0 after /);
+		assert.match(r4.content[0].text, /still running in its group; shell_stop sh4 kills them\./);
+		assert.equal(f.sent.length, 0);
+		const rows4 = f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1];
+		assert.ok(rows4.some((r: any) => r.id === "sh4" && r.warn === true), "leftover warning row stays in sidebar");
+		await stop("s4", { id: "sh4" }, undefined, undefined, f.ctx);
+
+		// 5. Slow command: waits FAST_EXIT_MS (1000 ms via fake timer), then returns "Started ..." and sends notice on exit
+		const p5 = bg("c5", { command: "sleep 0.15 && echo slow-done" }, undefined, undefined, f.ctx);
+		await waitFor(() => ft.pending().some((t) => t.ms === 1000), 1000, "1000ms fast-exit timer");
+		ft.fireMatching(1000);
+		const r5 = await p5;
+		assert.match(r5.content[0].text, /^Started sh5 \(pid \d+\)/);
+		assert.match(r5.content[0].text, /A notice arrives when it exits\./);
+		await waitFor(() => f.sent.some((m) => m.customType === "deckhand-shell" && /sh5/.test(m.content)), 5000, "slow exit notice");
+		assert.match(f.sent.at(-1).content, /slow-done/);
+
+		// 6. Abort signal during fast-exit wait returns promptly without killing the task; notice arrives on exit
+		const ac = new AbortController();
+		const p6 = bg("c6", { command: "sleep 0.15 && echo after-abort" }, ac.signal, undefined, f.ctx);
+		await waitFor(() => ft.pending().some((t) => t.ms === 1000), 1000, "fast-exit timer before abort");
+		ac.abort();
+		const r6 = await p6;
+		assert.match(r6.content[0].text, /^Started sh6 \(pid \d+\)/);
+		await waitFor(() => f.sent.some((m) => m.customType === "deckhand-shell" && /sh6/.test(m.content)), 5000, "notice after abort");
+		assert.match(f.sent.at(-1).content, /after-abort/);
+
+		// 7. Eviction of finished tasks beyond KEEP_FINISHED (20) still works for inline-finished tasks
+		for (let i = 0; i < 22; i++) {
+			await bg(`ev-${i}`, { command: "true" }, undefined, undefined, f.ctx);
+		}
+		const listed = (await list("l2", {}, undefined, undefined, f.ctx)).content[0].text;
+		assert.doesNotMatch(listed, /\bsh1\b/, "oldest finished task evicted past KEEP_FINISHED");
+		assert.match(listed, /\bsh28\b/, "newest finished task kept");
+
+		await f.fire("session_shutdown");
+	});
+});
+
+test("shell: notices during a run coalesce into one combined message on agent_end, in order, with one-line summary", async () => {
+	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
+	await withEnv(env, async () => {
+		const f = fakePi();
+		await shellIn(f, "deckhand", { fastExitMs: 0 });
+		await f.fire("session_start");
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+		const list = f.tools.get("shell_list")!.tool.execute;
+
+		await f.fire("agent_start");
+		await bg("1", { command: "echo first" }, undefined, undefined, f.ctx);
+		await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh1 exit");
+		await bg("2", { command: "echo second" }, undefined, undefined, f.ctx);
+		await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh2 exit");
+		await bg("3", { command: "echo third" }, undefined, undefined, f.ctx);
+		await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh3 exit");
+		// Sanity: all 3 finished while run is active
+		const listed = (await list("l", {}, undefined, undefined, f.ctx)).content[0].text;
+		assert.match(listed, /sh1\s+exit 0/);
+		assert.match(listed, /sh2\s+exit 0/);
+		assert.match(listed, /sh3\s+exit 0/);
+		assert.equal(f.sent.length, 0, "notices are held during an active run");
+
+		await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+		assert.equal(f.sent.length, 1, "all 3 notices delivered as ONE combined message");
+		const msg = f.sent[0];
+		assert.equal(msg.customType, "deckhand-shell");
+		assert.deepEqual(msg.options, { triggerTurn: true, deliverAs: "followUp" });
+		assert.match(msg.content, /^3 background shells finished: sh1, sh2, sh3\n\n/);
+		assert.ok(msg.content.indexOf("first") < msg.content.indexOf("second"));
+		assert.ok(msg.content.indexOf("second") < msg.content.indexOf("third"));
+
+		// One-line renderer shows the combined summary and never exceeds width
+		const render = f.renderers.get("deckhand-shell");
+		const theme = { fg: (_c: string, t: string) => t };
+		const opts = { expanded: false, outputPad: 1, keyHint: (_a: string, d: string) => `ctrl+o ${d}` };
+		const shown = render(msg, opts, theme).render(100);
+		assert.equal(shown.length, 1);
+		assert.match(shown[0], /^ 3 background shells finished: sh1, sh2, sh3 \(\+\d+ lines, ctrl\+o to expand\)$/);
+		const { visibleWidth } = await import("@earendil-works/pi-tui");
+		for (const w of [0, 1, 10, 20, 40, 80]) {
+			const lines = render(msg, opts, theme).render(w);
+			assert.equal(lines.length, 1);
+			assert.ok(visibleWidth(lines[0]) <= w, `combined summary overflowed width ${w}`);
+		}
+		await f.fire("session_shutdown");
+	});
+});
+
+test("shell: idle merge window merges rapid notices into one and never delays beyond mergeWindowMs", async () => {
+	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
+	await withEnv(env, async () => {
+		const f = fakePi();
+		const ft = fakeTimers();
+		await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		await f.fire("session_start");
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+
+		// Keep a 3rd task running so busy() > 0 when sh1 and sh2 exit
+		await bg("0", { command: "sleep 30" }, undefined, undefined, f.ctx);
+		await bg("1", { command: "echo one" }, undefined, undefined, f.ctx);
+		await waitFor(() => ft.pending().some((t) => t.ms === 250), 5000, "250ms merge timer after sh2 exit");
+		assert.equal(f.sent.length, 0, "waiting inside short merge window");
+
+		// Second exit arrives before the 250ms merge timer fires
+		await bg("2", { command: "echo two" }, undefined, undefined, f.ctx);
+		await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 1, 5000, "sh3 exit");
+		assert.equal(f.sent.length, 0);
+
+		// Merge timer fires at 250ms -> ONE combined message with both sh2 and sh3
+		ft.fireMatching(250);
+		assert.equal(f.sent.length, 1);
+		assert.match(f.sent[0].content, /^2 background shells finished: sh2, sh3/);
+		assert.ok(f.sent[0].content.indexOf("one") < f.sent[0].content.indexOf("two"));
+
+		await f.fire("session_shutdown");
+	});
+});
+
+test("shell: invariants — shutdown/reload, /tree, /compact, abort (never starts a run), between agent_end and settle, and async send rejection", async () => {
+	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
+	await withEnv(env, async () => {
+		// 1. session_shutdown / reload flushes held notices with triggerTurn: false
+		{
+			const f = fakePi();
+			const ft = fakeTimers();
+			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			await bg("0", { command: "sleep 30" }, undefined, undefined, f.ctx);
+			await bg("1", { command: "echo before-shutdown" }, undefined, undefined, f.ctx);
+			await waitFor(() => ft.pending().some((t) => t.ms === 250), 5000, "held notice before shutdown");
+			assert.equal(f.sent.length, 0);
+			await f.fire("session_shutdown", { reason: "reload" });
+			assert.equal(f.sent.length, 1, "held notice flushed on reload/shutdown");
+			assert.equal(f.sent[0].options.triggerTurn, false, "shutdown flush must not trigger a new LLM turn");
+			assert.match(f.sent[0].content, /before-shutdown/);
+		}
+
+		// 2. /tree and /compact: held while isIdle() is false; delivered on session_tree or poll once idle again
+		{
+			const f = fakePi();
+			const ft = fakeTimers();
+			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			f.setIdle(false);
+			await f.fire("session_before_tree");
+			await bg("1", { command: "echo during-tree" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during tree");
+			assert.equal(f.sent.length, 0, "held while /tree is in progress");
+			f.setIdle(true);
+			await f.fire("session_tree");
+			assert.equal(f.sent.length, 1, "delivered on session_tree");
+			assert.equal(f.sent[0].options.triggerTurn, true);
+			assert.match(f.sent[0].content, /during-tree/);
+
+			// Manual /compact: isIdle() is still false during session_compact; poll delivers once idle returns
+			f.setIdle(false);
+			await bg("2", { command: "echo during-compact" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during compact");
+			await f.fire("session_compact");
+			assert.equal(f.sent.length, 1, "still held while compaction holds isIdle false");
+			f.setIdle(true);
+			ft.fireAll();
+			assert.equal(f.sent.length, 2, "poll delivers once manual compaction finishes and session is idle");
+			assert.equal(f.sent[1].options.triggerTurn, true);
+			assert.match(f.sent[1].content, /during-compact/);
+			await f.fire("session_shutdown");
+		}
+
+		// 3a. Aborted run: flushed on agent_settled with triggerTurn: false (no new run inside abort/Esc/quit)
+		{
+			const f = fakePi();
+			const ft = fakeTimers();
+			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			await f.fire("agent_start");
+			assert.equal(f.ctx.isIdle(), false, "fakePi models isIdle() false during run");
+			await bg("1", { command: "echo during-abort" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during aborted run");
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+			assert.equal(f.sent.length, 0, "not sent inside aborted agent_end");
+			assert.equal(f.ctx.isIdle(), false, "still busy between agent_end and agent_settled");
+			await f.fire("agent_settled", { aborted: true });
+			assert.equal(f.sent.length, 1, "flushed once run settles");
+			assert.equal(f.sent[0].options.triggerTurn, false, "aborted run must flush without starting a new run");
+			assert.equal(f.sent[0].deferredFromSettle, undefined, "appended immediately during settle, not deferred");
+			assert.match(f.sent[0].content, /during-abort/);
+			await f.fire("session_shutdown");
+		}
+
+		// 3b. Notice arriving between aborted agent_end and agent_settled (both settle and poll-before-settle paths)
+		{
+			const f = fakePi();
+			const ft = fakeTimers();
+			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			await f.fire("agent_start");
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+			// Notice arrives between agent_end and agent_settled (isIdle still false)
+			await bg("1", { command: "echo between-aborted" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit between aborted end and settle");
+			assert.equal(f.sent.length, 0, "held while still settling");
+			await f.fire("agent_settled", { aborted: true });
+			assert.equal(f.sent.length, 1);
+			assert.equal(f.sent[0].options.triggerTurn, false, "between-aborted-end notice also uses triggerTurn: false");
+			assert.match(f.sent[0].content, /between-aborted/);
+
+			// Poll firing after _isAgentRunActive flips false while another extension's agent_settled awaits
+			await f.fire("agent_start");
+			await bg("2", { command: "echo poll-aborted" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during 2nd aborted run");
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+			f.setIdle(true); // _isAgentRunActive just turned false before our agent_settled handler runs
+			ft.fireAll();
+			assert.equal(f.sent.length, 2, "poll flushed after run went inactive");
+			assert.equal(f.sent[1].options.triggerTurn, false, "poll path after abort must also use triggerTurn: false");
+			assert.match(f.sent[1].content, /poll-aborted/);
+			f.setIdle(undefined);
+			await f.fire("agent_settled", { aborted: true });
+			await f.fire("session_shutdown");
+		}
+
+		// 3c. Notice arriving between NORMAL agent_end and agent_settled still wakes the agent (deferred settle run)
+		{
+			const f = fakePi();
+			const ft = fakeTimers();
+			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			await f.fire("agent_start");
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+			assert.equal(f.ctx.isIdle(), false, "busy between normal agent_end and agent_settled");
+			await bg("1", { command: "echo between-normal" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit between normal end and settle");
+			assert.equal(f.sent.length, 0);
+			await f.fire("agent_settled", { aborted: false });
+			assert.equal(f.sent.length, 1);
+			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
+			assert.equal(f.sent[0].deferredFromSettle, true, "wakes via deferred agent_settled run");
+			assert.match(f.sent[0].content, /between-normal/);
+			await f.fire("session_shutdown");
+		}
+
+		// 4. Async rejection from sendMessage puts the batch back once and keeps sent consistent for the next flush
+		{
+			const f = fakePi();
+			let shouldReject = true;
+			const origApi = f.api("deckhand");
+			const wrappedApi = {
+				...origApi,
+				sendMessage: (m: any, o: any) => {
+					if (shouldReject) return Promise.reject(new Error("async send failure"));
+					return origApi.sendMessage(m, o);
+				},
+			};
+			const { default: load } = await import(`../extensions/shell/index.ts?${Math.random()}`);
+			load(wrappedApi, { fastExitMs: 0 });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+
+			await bg("1", { command: "echo first-reject" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh1 exit");
+			await new Promise((r) => setTimeout(r, 10)); // let rejected promise settle
+			assert.equal(f.sent.length, 0);
+
+			shouldReject = false;
+			await bg("2", { command: "echo second-ok" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.sent.length === 1, 5000, "combined delivery after async rejection");
+			assert.match(f.sent[0].content, /^2 background shells finished: sh1, sh2/);
+			assert.ok(f.sent[0].content.indexOf("first-reject") < f.sent[0].content.indexOf("second-ok"));
+			await f.fire("session_shutdown");
+		}
+	});
+});
+
+test("shell: headless wake (subagent child), monitor cadence, and wake_later timer stay intact", async () => {
+	const env = { PI_KIT_READONLY: undefined, PI_SUBAGENT_CHILD: "1", DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
+	await withEnv(env, async () => {
+		// 1. Headless / subagent child: agent_end waits via wake and unblocks immediately when last task exits
+		const f = fakePi();
+		f.ctx.hasUI = false;
+		f.ctx.mode = "print";
+		await shellIn(f, "deckhand", { fastExitMs: 0 });
+		await f.fire("session_start");
+		assert.ok(f.tools.has("bash_bg"), "registered in subagent child");
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+		await f.fire("agent_start");
+		await bg("1", { command: "sleep 0.12 && echo headless-done" }, undefined, undefined, f.ctx);
+		const t0 = Date.now();
+		await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+		assert.ok(Date.now() - t0 < 2000, "headless agent_end unblocked promptly via wake");
+		assert.equal(f.sent.length, 1);
+		assert.match(f.sent[0].content, /headless-done/);
+
+		// 2. monitor keeps its ~1s batch cadence and includes Output: <path> as its last line
+		const mon = f.tools.get("monitor")!.tool.execute;
+		const stop = f.tools.get("shell_stop")!.tool.execute;
+		await f.fire("agent_settled", { aborted: false });
+		f.ctx.hasUI = true;
+		await mon("m1", { command: "echo HIT-1; echo HIT-2; sleep 5", pattern: "HIT-" }, undefined, undefined, f.ctx);
+		const mt0 = Date.now();
+		await waitFor(() => f.sent.length >= 2, 4000, "monitor batch notice");
+		const elapsed = Date.now() - mt0;
+		assert.ok(elapsed >= 700 && elapsed < 3000, `monitor batch cadence ~1s (got ${elapsed}ms)`);
+		assert.match(f.sent[1].content, /Monitor sh2: 2 new matching lines/);
+		assert.match(f.sent[1].content, /\nOutput: .*sh2\.log$/);
+		await stop("st", { id: "sh2" }, undefined, undefined, f.ctx);
+
+		// 3. wake_later fires on time and delivers immediately when idle with no other tasks
+		const ft = fakeTimers();
+		const g = fakePi();
+		await shellIn(g, "deckhand", { setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		await g.fire("session_start");
+		const wl = g.tools.get("wake_later")!.tool.execute;
+		await wl("w1", { seconds: 60, prompt: "check build" }, undefined, undefined, g.ctx);
+		const wakeTimer = ft.pending().find((t) => t.ms === 60_000);
+		assert.ok(wakeTimer, "wake_later schedules exact 60s timer");
+		ft.fireMatching(60_000);
+		assert.equal(g.sent.length, 1, "wake_later delivers immediately when it fires");
+		assert.match(g.sent[0].content, /^Wake-up wk1 after 1m00s: check build$/);
+
+		await f.fire("session_shutdown");
+		await g.fire("session_shutdown");
+	});
+});
+
+test("shell: bash_bg tool copy steers quick commands to bash and notes notices need no reply", async () => {
+	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
+	await withEnv(env, async () => {
+		const f = fakePi();
+		await shellIn(f);
+		await f.fire("session_start");
+		const tool = f.tools.get("bash_bg")!.tool;
+		assert.match(tool.description, /longer than a few seconds|more than a few seconds/i);
+		assert.match(tool.description, /quick/i);
+		assert.match(tool.description, /normal shell tool/i);
+		assert.doesNotMatch(tool.description, /\bbash\b/i, "description must not name bash (Antigravity does not have it)");
+		assert.match(tool.description, /no reply/i);
+		assert.match(tool.promptSnippet, /quick/i);
+		assert.ok(Array.isArray(tool.promptGuidelines) && tool.promptGuidelines.some((g: string) => /quick/i.test(g)));
+		assert.ok(tool.promptGuidelines.some((g: string) => /no reply/i.test(g)));
+		await f.fire("session_shutdown");
 	});
 });
 
@@ -550,7 +1030,7 @@ test("shell: pi-kit's empty kit:shell:rows does not empty our Shells panel", asy
 	const f = fakePi();
 	await withEnv({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() }, async () => {
 		(await import(`../extensions/panels/index.ts?${Math.random()}`)).default(f.api("deckhand"));
-		await shellIn(f);
+		await shellIn(f, "deckhand", { fastExitMs: 0 });
 		await f.fire("session_start");
 		f.events.emit(MODE_EVENT, true);
 		await f.tools.get("bash_bg")!.tool.execute("1", { command: "sleep 5" }, undefined, undefined, f.ctx);

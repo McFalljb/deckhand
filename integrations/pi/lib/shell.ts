@@ -53,6 +53,113 @@ export function noticeSummary(content: string): { head: string; more: number } {
 	return { head: lines[0] ?? "", more: Math.max(0, lines.length - 1) };
 }
 
+export const MAX_FULL_NOTICES = 5;
+export const MAX_COMBINED_CHARS = 8000;
+
+function isWakeNotice(content: string): boolean {
+	return /^Wake-up wk\d+\b/.test(content);
+}
+
+function noticeId(content: string): string | undefined {
+	const first = content.split(/\r?\n/, 1)[0] ?? "";
+	return /^(?:Background shell|Monitor) (sh\d+)\b|^Wake-up (wk\d+)\b/.exec(first)?.slice(1).find(Boolean);
+}
+
+/** Collapse one notice to its status line plus its `Output:` line; `Wake-up` prompts are never collapsed. */
+export function collapseNotice(content: string): string {
+	const trimmed = content.replace(/\s+$/, "");
+	if (isWakeNotice(trimmed)) return trimmed;
+	const lines = trimmed.split(/\r?\n/);
+	const head = lines[0] ?? "";
+	const out = lines.find((l) => l.startsWith("Output: "));
+	return out ? `${head}\n${out}` : head;
+}
+
+function combinedNoticeHeader(notices: readonly string[]): string {
+	let allExit = true;
+	let allMonitor = true;
+	let allWake = true;
+	const ids: string[] = [];
+	const seen = new Set<string>();
+	for (const n of notices) {
+		const first = n.split(/\r?\n/, 1)[0] ?? "";
+		const ex = /^Background shell (sh\d+)\b/.exec(first);
+		const mon = /^Monitor (sh\d+)\b/.exec(first);
+		const wk = /^Wake-up (wk\d+)\b/.exec(first);
+		if (!ex) allExit = false;
+		if (!mon) allMonitor = false;
+		if (!wk) allWake = false;
+		const id = ex?.[1] ?? mon?.[1] ?? wk?.[1];
+		if (id && !seen.has(id)) {
+			seen.add(id);
+			ids.push(id);
+		}
+	}
+	const idPart = ids.length
+		? `: ${ids.length > 6 ? `${ids.slice(0, 6).join(", ")} (+${ids.length - 6} more)` : ids.join(", ")}`
+		: "";
+	if (allExit) return `${notices.length} background shells finished${idPart}`;
+	if (allMonitor) return `${notices.length} monitor notices${idPart}`;
+	if (allWake) return `${notices.length} wake-up timers fired${idPart}`;
+	return `${notices.length} background shell notices${idPart}`;
+}
+
+/**
+ * Combine multiple notices in chronological order into one bounded message whose first line
+ * summarizes the batch (used directly by `noticeSummary`). A single notice is returned unchanged.
+ * Older non-wake notices beyond `maxFull` (or whenever total length exceeds `maxChars`) collapse to
+ * their status line plus output path; `Wake-up` prompts are never collapsed. When entries must be
+ * omitted to stay within `maxChars`, every omitted id is listed in the omission note.
+ */
+export function combineNotices(
+	notices: readonly string[],
+	opts: { maxFull?: number; maxChars?: number } = {},
+): string {
+	if (notices.length === 0) return "";
+	if (notices.length === 1) return notices[0];
+	const maxFull = Math.max(0, opts.maxFull ?? MAX_FULL_NOTICES);
+	const maxChars = Math.max(1, opts.maxChars ?? MAX_COMBINED_CHARS);
+	const header = combinedNoticeHeader(notices);
+	const firstFull = Math.max(0, notices.length - maxFull);
+	const collapsed = notices.map((n, i) => i < firstFull && !isWakeNotice(n));
+	const items = notices.map((n, i) => (collapsed[i] ? collapseNotice(n) : n));
+	const render = (list: string[]) => `${header}\n\n${list.join("\n\n")}`;
+
+	let out = render(items);
+	for (let i = 0; i < items.length && out.length > maxChars; i++) {
+		if (!collapsed[i] && !isWakeNotice(notices[i])) {
+			collapsed[i] = true;
+			items[i] = collapseNotice(notices[i]);
+			out = render(items);
+		}
+	}
+	if (out.length <= maxChars) return out;
+
+	const keptIndices = items.map((_, i) => i);
+	const omittedIds: string[] = [];
+	const omittedSeen = new Set<string>();
+	let omitted = 0;
+	const renderOmitted = () => {
+		const idList = omittedIds.length ? `: ${omittedIds.join(", ")}` : "";
+		const note = `(${omitted} earlier notice${omitted === 1 ? "" : "s"} omitted${idList}; shell_list shows running tasks and up to 20 recent finished tasks with their output paths)`;
+		const tail = keptIndices.map((i) => items[i]);
+		return tail.length ? `${header}\n\n${note}\n\n${tail.join("\n\n")}` : `${header}\n\n${note}`;
+	};
+	while (keptIndices.length > 0 && out.length > maxChars) {
+		const pos = keptIndices.findIndex((i) => !isWakeNotice(notices[i]));
+		const dropAt = pos >= 0 ? pos : 0;
+		const [droppedIdx] = keptIndices.splice(dropAt, 1);
+		omitted++;
+		const id = noticeId(notices[droppedIdx]);
+		if (id && !omittedSeen.has(id)) {
+			omittedSeen.add(id);
+			omittedIds.push(id);
+		}
+		out = renderOmitted();
+	}
+	return out.length <= maxChars ? out : out.slice(0, maxChars);
+}
+
 /**
  * The last `n` non-empty lines of the end of an output file, clipped and redacted. `fromStart` says
  * whether `text` starts at the start of the file; if not, its first (partial) line is dropped, and

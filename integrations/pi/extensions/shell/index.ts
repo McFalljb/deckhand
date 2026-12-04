@@ -50,6 +50,7 @@ import {
 	afterOpenKey,
 	checkinText,
 	clip,
+	combineNotices,
 	compilePattern,
 	duration,
 	evictable,
@@ -81,7 +82,17 @@ const TAIL_BYTES = 64 << 10; // bytes of the end of the output read for the exit
 const LOG_CAP = Number(process.env.PI_KIT_SHELL_LOG_CAP) || 1 << 30;
 const WAKE_MIN = 60;
 const WAKE_MAX = 3600;
+export const FAST_EXIT_MS = 1000; // bash_bg waits this long to return fast commands inline without a notice
+export const MERGE_WINDOW_MS = 250; // idle notices landing within this window combine into one message
+const BUSY_POLL_MS = 100; // fallback poll when held outside a run (e.g. /compact, /tree, settle)
 const KEY = "deckhand-shell"; // the widget, footer status and notice type (pi-kit's copy uses "shell" and "kit-shell")
+
+export interface ShellOptions {
+	fastExitMs?: number;
+	mergeWindowMs?: number;
+	setTimer?: typeof setTimeout;
+	clearTimer?: typeof clearTimeout;
+}
 
 interface Watch {
 	re?: RegExp;
@@ -122,6 +133,7 @@ interface Task {
 	reap?: NodeJS.Timeout; // after exit, until the processes left in the group are gone
 	gone?: boolean; // the process group is known to be empty: never signal it again (its id may be reused)
 	watch?: Watch;
+	inlineResolve?: (outcome: string | undefined) => void; // set during bash_bg's short fast-exit wait
 }
 
 /** Its tools, in the order it registers them. */
@@ -134,8 +146,13 @@ interface Wake {
 	timer: NodeJS.Timeout;
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	if (process.env.PI_KIT_READONLY === "1") return;
+
+	const fastExitMs = opts.fastExitMs ?? FAST_EXIT_MS;
+	const mergeWindowMs = opts.mergeWindowMs ?? MERGE_WINDOW_MS;
+	const setTimer = opts.setTimer ?? setTimeout;
+	const clearTimer = opts.clearTimer ?? clearTimeout;
 
 	const tasks = new Map<string, Task>();
 	const wakes = new Map<string, Wake>();
@@ -143,6 +160,7 @@ export default function (pi: ExtensionAPI) {
 	let dir: string | undefined;
 	let ui: ExtensionContext["ui"] | undefined;
 	let mode: ExtensionContext["mode"] | undefined;
+	let lastCtx: ExtensionContext | undefined;
 	let tui: { requestRender(): void } | undefined; // set while the widget is shown
 	let tick: NodeJS.Timeout | undefined;
 	let rows: ReturnType<typeof panelRows> = [];
@@ -156,6 +174,12 @@ export default function (pi: ExtensionAPI) {
 	let sent = 0;
 	let delivered = 0;
 	let wake: (() => void) | undefined; // resolves the headless wait
+	let inRun = false; // true between agent_start and agent_end
+	let runAborted = false; // set on aborted agent_end, cleared on agent_start / settle / poll flush
+	let headlessWaiting = false; // true while headless agent_end is awaiting tasks/timers
+	const held: string[] = []; // notices waiting to be sent as one combined message
+	let mergeTimer: NodeJS.Timeout | undefined;
+	let pollTimer: NodeJS.Timeout | undefined;
 
 	const running = () => [...tasks.values()].filter((t) => t.ended === undefined);
 	const busy = () => running().length + wakes.size;
@@ -197,15 +221,100 @@ export default function (pi: ExtensionAPI) {
 	// pi draws it in full as before. The agent always gets the whole notice (sendMessage's content).
 	registerOneLineMessageRenderer(pi as any, KEY, (content) => noticeSummary(content), { truncate: truncateToWidth, width: visibleWidth });
 
+	function clearMergeTimer() {
+		if (!mergeTimer) return;
+		clearTimer(mergeTimer);
+		mergeTimer = undefined;
+	}
+
+	function clearPollTimer() {
+		if (!pollTimer) return;
+		clearTimer(pollTimer);
+		pollTimer = undefined;
+	}
+
+	function isIdleNow(): boolean {
+		if (headlessWaiting) return true;
+		if (inRun) return false;
+		try {
+			return lastCtx?.isIdle ? lastCtx.isIdle() : true;
+		} catch {
+			return true;
+		}
+	}
+
+	function wasAborted(e: unknown): boolean {
+		const msgs = Array.isArray((e as { messages?: unknown })?.messages) ? ((e as { messages: any[] }).messages) : [];
+		for (let i = msgs.length - 1; i >= 0; i--) {
+			if (msgs[i]?.role === "assistant") return msgs[i].stopReason === "aborted";
+		}
+		return false;
+	}
+
+	function schedulePoll(delayMs = BUSY_POLL_MS) {
+		if (closed || pollTimer || !held.length) return;
+		pollTimer = setTimer(() => {
+			pollTimer = undefined;
+			if (closed || !held.length) return;
+			if (!isIdleNow()) {
+				if (!inRun) schedulePoll();
+				return;
+			}
+			const aborted = runAborted;
+			runAborted = false;
+			flushHeld({ triggerTurn: !aborted });
+		}, delayMs);
+		pollTimer.unref?.();
+	}
+
+	function flushHeld(sendOpts: { triggerTurn?: boolean } = {}): void {
+		clearMergeTimer();
+		clearPollTimer();
+		if (!held.length) return;
+		const batch = held.splice(0);
+		const combined = combineNotices(batch);
+		const triggerTurn = sendOpts.triggerTurn ?? true;
+		if (triggerTurn) sent++;
+		const rollback = () => {
+			if (triggerTurn) sent = Math.max(0, sent - 1);
+			if (!closed) held.unshift(...batch);
+		};
+		try {
+			const res = pi.sendMessage(
+				{ customType: KEY, content: redact(combined, true), display: true, details: undefined },
+				triggerTurn ? { triggerTurn: true, deliverAs: "followUp" } : { triggerTurn: false },
+			) as unknown;
+			if (res && typeof (res as PromiseLike<unknown>).then === "function") {
+				Promise.resolve(res).catch(rollback);
+			}
+			wake?.();
+		} catch {
+			rollback();
+		}
+	}
+
 	function notify(text: string) {
 		if (closed) return;
-		sent++;
-		try {
-			pi.sendMessage({ customType: KEY, content: redact(text, true), display: true, details: undefined }, { triggerTurn: true, deliverAs: "followUp" });
-		} catch {
-			sent--;
+		held.push(text);
+		if (!isIdleNow()) {
+			if (!inRun) schedulePoll();
+			return;
 		}
-		wake?.();
+		if (mergeWindowMs <= 0 || busy() === 0) {
+			flushHeld();
+			return;
+		}
+		if (!mergeTimer) {
+			mergeTimer = setTimer(() => {
+				mergeTimer = undefined;
+				if (closed || !held.length) return;
+				if (!isIdleNow()) {
+					if (!inRun) schedulePoll();
+					return;
+				}
+				flushHeld();
+			}, mergeWindowMs);
+		}
 	}
 
 	function killGroup(t: Task, sig: NodeJS.Signals) {
@@ -306,7 +415,8 @@ export default function (pi: ExtensionAPI) {
 		const capped = w.notices >= MAX_NOTICES;
 		notify(
 			`Monitor ${t.id}: ${n} new ${w.re ? "matching " : ""}line${n === 1 ? "" : "s"} from \`${clip(t.command)}\`\n${lines.join("\n")}` +
-				(capped ? `\n\nNotice cap (${MAX_NOTICES}) reached: watch ended, the task keeps running. Output: ${t.out}` : ""),
+				(capped ? `\n\nNotice cap (${MAX_NOTICES}) reached: watch ended, the task keeps running.` : "") +
+				`\nOutput: ${t.out}`,
 		);
 		if (capped) endWatch(t);
 	}
@@ -371,9 +481,34 @@ export default function (pi: ExtensionAPI) {
 				if (ownsTask) return stop(t, `monitor timed out after ${timeoutSec}s`);
 				readNew(t, w, true);
 				const left = endWatch(t);
-				notify(`Monitor ${t.id} timed out after ${timeoutSec}s (${w.matches} lines matched); the task keeps running.${left.length ? `\n${left.join("\n")}` : ""}`);
+				notify(`Monitor ${t.id} timed out after ${timeoutSec}s (${w.matches} lines matched); the task keeps running.${left.length ? `\n${left.join("\n")}` : ""}\nOutput: ${t.out}`);
 			}, timeoutSec * 1000);
 		}
+	}
+
+	function formatExitOutcome(t: Task, leftover: boolean, failed?: string, left: string[] = [], matched?: number): string {
+		const status = t.reason ? `${t.reason} (${t.signal ?? `code ${t.code}`})` : t.signal ? `killed by ${t.signal}` : `exited with code ${t.code}`;
+		let text = `Background shell ${t.id} ${status} after ${duration(t.ended! - t.started)}: \`${clip(t.command)}\`\nOutput: ${t.out}`;
+		if (leftover && !t.reason) {
+			const n = groupSize(t.pid); // 0: emptied since the check; undefined: no pgrep
+			if (n !== 0) text += `\n${n ? `${n} process${n === 1 ? " is" : "es are"}` : "Processes are"} still running in its group; shell_stop ${t.id} kills them.`;
+		}
+		if (failed) text += `\nMonitor ended early: ${failed}.`;
+		if (left.length) text += `\nUndelivered monitor lines:\n${left.join("\n")}`;
+		if (matched !== undefined) text += `\nMonitor total: ${matched} matching line${matched === 1 ? "" : "s"}.`;
+		else {
+			let tail = "";
+			try {
+				const size = fs.statSync(t.out).size;
+				const fd = fs.openSync(t.out, "r");
+				const buf = Buffer.alloc(Math.min(size, TAIL_BYTES));
+				fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+				fs.closeSync(fd);
+				tail = lastLines(buf.toString("utf8"), 10, buf.length === size).join("\n");
+			} catch {}
+			text += tail ? `\nLast lines:\n${tail}` : "\n(no output)";
+		}
+		return text;
 	}
 
 	function onExit(t: Task, code: number | null, signal: NodeJS.Signals | null) {
@@ -403,32 +538,27 @@ export default function (pi: ExtensionAPI) {
 		} else clearInterval(t.cap);
 		refresh();
 		for (const old of evictable([...tasks.values()], KEEP_FINISHED)) tasks.delete(old.id);
-		if (t.quiet) return wake?.();
-		const status = t.reason ? `${t.reason} (${signal ?? `code ${code}`})` : signal ? `killed by ${signal}` : `exited with code ${code}`;
-		let text = `Background shell ${t.id} ${status} after ${duration(t.ended - t.started)}: \`${clip(t.command)}\`\nOutput: ${t.out}`;
-		if (leftover && !t.reason) {
-			const n = groupSize(t.pid); // 0: emptied since the check; undefined: no pgrep
-			if (n !== 0) text += `\n${n ? `${n} process${n === 1 ? " is" : "es are"}` : "Processes are"} still running in its group; shell_stop ${t.id} kills them.`;
+		if (t.quiet) {
+			if (t.inlineResolve) {
+				const resolve = t.inlineResolve;
+				t.inlineResolve = undefined;
+				resolve(undefined);
+			}
+			return wake?.();
 		}
-		if (failed) text += `\nMonitor ended early: ${failed}.`;
-		if (left.length) text += `\nUndelivered monitor lines:\n${left.join("\n")}`;
-		if (matched !== undefined) text += `\nMonitor total: ${matched} matching line${matched === 1 ? "" : "s"}.`;
-		else {
-			let tail = "";
-			try {
-				const size = fs.statSync(t.out).size;
-				const fd = fs.openSync(t.out, "r");
-				const buf = Buffer.alloc(Math.min(size, TAIL_BYTES));
-				fs.readSync(fd, buf, 0, buf.length, size - buf.length);
-				fs.closeSync(fd);
-				tail = lastLines(buf.toString("utf8"), 10, buf.length === size).join("\n");
-			} catch {}
-			text += tail ? `\nLast lines:\n${tail}` : "\n(no output)";
+		const outcome = formatExitOutcome(t, leftover, failed, left, matched);
+		if (t.inlineResolve) {
+			const resolve = t.inlineResolve;
+			t.inlineResolve = undefined;
+			resolve(outcome);
+			wake?.();
+			return;
 		}
-		notify(text);
+		notify(outcome);
 	}
 
 	async function start(command: string, cwdParam: string | undefined, timeoutSec: number | undefined, ctx: ExtensionContext): Promise<Task> {
+		lastCtx = ctx;
 		ui = ctx.ui;
 		mode = ctx.mode;
 		const blocked = await checkCommand(command, false, ctx);
@@ -477,7 +607,7 @@ export default function (pi: ExtensionAPI) {
 	async function stopTask(id: string, watchOnly?: boolean): Promise<string> {
 		const wk = wakes.get(id);
 		if (wk) {
-			clearTimeout(wk.timer);
+			clearTimer(wk.timer);
 			wakes.delete(id);
 			refresh();
 			return `Cancelled timer ${id}.`;
@@ -523,12 +653,40 @@ export default function (pi: ExtensionAPI) {
 			name: "bash_bg",
 			label: "Background shell",
 			description:
-				"Run a shell command in the background (dev servers, long builds, test suites). Returns at once with an id and an output file. When the command exits, a notice with its exit code, last lines and output path arrives on its own: do not sleep, poll or re-read the file in a loop. Stop it with shell_stop when you no longer need it. In a subagent child the task dies when your turn ends and no notice reaches you, so there run anything whose result you need with bash.",
-			promptSnippet: "Run a long command in the background; a notice arrives when it exits",
-			promptGuidelines: ["Run dev servers, watchers and long builds or test runs with bash_bg, not bash."],
+				"Run a command expected to take more than a few seconds in the background (dev servers, watchers, long builds, test suites). Use the normal shell tool for quick commands (searches, listings). Returns inline if it finishes right away; else a notice arrives on exit (do not sleep or poll; no reply needed if nothing to act on). Stop with shell_stop. In a subagent child tasks die when your turn ends, so run work whose result you need synchronously.",
+			promptSnippet: "Run a long command (>a few seconds) in the background; use bash for quick commands",
+			promptGuidelines: [
+				"Use bash_bg only for commands expected to run longer than a few seconds (servers, watchers, long builds, test suites); run quick commands (searches, file listings) with bash.",
+				"A background-shell notice needs no reply when there is nothing to act on.",
+			],
 			parameters: Type.Object({ command: Type.String({ description: "Bash command" }), cwd, timeout }),
-			async execute(_id, p, _signal, _onUpdate, ctx) {
+			async execute(_id, p, signal, _onUpdate, ctx) {
 				const t = await start(p.command, p.cwd, p.timeout, ctx);
+				if (fastExitMs > 0 && !signal?.aborted && t.ended === undefined) {
+					const outcome = await new Promise<string | undefined>((resolve) => {
+						let done = false;
+						let timer: NodeJS.Timeout | undefined;
+						const finish = (res: string | undefined) => {
+							if (done) return;
+							done = true;
+							t.inlineResolve = undefined;
+							clearTimer(timer);
+							signal?.removeEventListener("abort", onAbort);
+							resolve(res);
+						};
+						const onAbort = () => finish(undefined);
+						t.inlineResolve = (out) => finish(out);
+						signal?.addEventListener("abort", onAbort, { once: true });
+						timer = setTimer(() => finish(undefined), fastExitMs);
+					});
+					if (outcome !== undefined) {
+						return text(redact(`${outcome}\nThis command already finished; no follow-up notice will arrive.`, true));
+					}
+					if (t.ended !== undefined) {
+						const st = t.reason ?? (t.signal ? `killed by ${t.signal}` : `code ${t.code}`);
+						return text(redact(`${t.id} already finished (${st}).\nOutput: ${t.out}\nNo follow-up notice will arrive.`, true));
+					}
+				}
 				return text(`Started ${t.id} (pid ${t.pid}) in ${t.cwd}.\nOutput: ${t.out}\nA notice arrives when it exits.`);
 			},
 		});
@@ -574,11 +732,12 @@ export default function (pi: ExtensionAPI) {
 				prompt: Type.String({ description: "What to do when it fires; written for your future self" }),
 			}),
 			async execute(_id, p, _signal, _onUpdate, ctx) {
+				lastCtx = ctx;
 				ui = ctx.ui;
 				mode = ctx.mode;
 				const sec = Math.min(WAKE_MAX, Math.max(WAKE_MIN, Math.round(p.seconds)));
 				const id = `wk${++seq}`;
-				const timer = setTimeout(() => {
+				const timer = setTimer(() => {
 					wakes.delete(id);
 					refresh();
 					notify(`Wake-up ${id} after ${duration(sec * 1000)}: ${p.prompt}`);
@@ -635,6 +794,9 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_e, ctx) => {
+		lastCtx = ctx;
+		inRun = false;
+		runAborted = false;
 		ui = ctx.ui;
 		mode = ctx.mode;
 		if (registered || off) return;
@@ -679,25 +841,78 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 	};
-	pi.on("agent_end", async (_e, ctx) => {
-		if (ctx.hasUI || pending(ctx) || busy() === 0) return;
+	pi.on("agent_start", (_e, ctx) => {
+		lastCtx = ctx;
+		inRun = true;
+		runAborted = false;
+		clearMergeTimer();
+		clearPollTimer();
+	});
+	pi.on("agent_settled", (e, ctx) => {
+		lastCtx = ctx;
+		inRun = false;
+		const aborted = runAborted || (e as { aborted?: boolean })?.aborted === true;
+		runAborted = false;
+		clearMergeTimer();
+		clearPollTimer();
+		if (held.length) flushHeld({ triggerTurn: !aborted });
+	});
+	pi.on("session_before_tree", (_e, ctx) => {
+		lastCtx = ctx;
+		clearMergeTimer();
+		if (held.length) schedulePoll();
+	});
+	pi.on("session_tree", (_e, ctx) => {
+		lastCtx = ctx;
+		inRun = false;
+		runAborted = false;
+		clearMergeTimer();
+		clearPollTimer();
+		if (held.length) flushHeld();
+	});
+	pi.on("agent_end", async (e, ctx) => {
+		lastCtx = ctx;
+		inRun = false;
+		clearMergeTimer();
+		clearPollTimer();
+		if (wasAborted(e)) {
+			// In pi 1.8.0 _agentRunAbortRequested skips agent.continue() after an aborted agent_end,
+			// and flushing with triggerTurn:true on agent_settled would start a new run inside abort();
+			// remember the abort so agent_settled (or the poll fallback) appends with triggerTurn:false.
+			runAborted = true;
+			if (held.length) schedulePoll();
+			return;
+		}
+		runAborted = false;
+		if (held.length) flushHeld();
+		if (ctx.hasUI || pending(ctx) || (busy() === 0 && held.length === 0)) return;
 		let since = Date.now();
-		while (!closed && busy() > 0 && !pending(ctx)) {
-			const left = since + HEADLESS_CHECKIN_MS - Date.now();
-			if (left <= 0) {
-				const now = Date.now();
-				if (!running().length) {
-					since = now;
-					continue;
+		headlessWaiting = true;
+		try {
+			while (!closed && (busy() > 0 || held.length > 0) && !pending(ctx)) {
+				if (busy() === 0 && held.length > 0) {
+					flushHeld();
+					break;
 				}
-				notify(checkinText(running().map((t) => ({ ...t, lastOutput: lastOutput(t) })), [...wakes.values()], now - since, now, HEADLESS_CHECKIN_MS));
-				break;
+				const left = since + HEADLESS_CHECKIN_MS - Date.now();
+				if (left <= 0) {
+					const now = Date.now();
+					if (!running().length) {
+						since = now;
+						continue;
+					}
+					notify(checkinText(running().map((t) => ({ ...t, lastOutput: lastOutput(t) })), [...wakes.values()], now - since, now, HEADLESS_CHECKIN_MS));
+					flushHeld();
+					break;
+				}
+				await new Promise<void>((resolve) => {
+					wake = resolve;
+					setTimeout(resolve, Math.min(1000, left)).unref();
+				});
+				wake = undefined;
 			}
-			await new Promise<void>((resolve) => {
-				wake = resolve;
-				setTimeout(resolve, Math.min(1000, left)).unref();
-			});
-			wake = undefined;
+		} finally {
+			headlessWaiting = false;
 		}
 	});
 
@@ -708,10 +923,19 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", async () => {
 		if (closed) return;
+		clearMergeTimer();
+		clearPollTimer();
+		if (held.length) flushHeld({ triggerTurn: false });
 		closed = true;
-		for (const w of wakes.values()) clearTimeout(w.timer);
+		wake?.();
+		for (const w of wakes.values()) clearTimer(w.timer);
 		wakes.clear();
 		for (const t of tasks.values()) {
+			if (t.inlineResolve) {
+				const resolve = t.inlineResolve;
+				t.inlineResolve = undefined;
+				resolve(undefined);
+			}
 			endWatch(t);
 			clearTimeout(t.timer);
 			clearInterval(t.cap);

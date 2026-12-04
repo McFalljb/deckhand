@@ -158,7 +158,7 @@ memory_sessions_apply :: proc(c: Memory_Sessions, caller: Caller) -> (r: Result,
 		defer sq.rollback(db)
 
 		where_b := strings.builder_make(context.temp_allocator)
-		strings.write_string(&where_b, " WHERE s.kind = 'transcript' AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')")
+		strings.write_string(&where_b, " WHERE s.kind = 'transcript' AND s.is_subagent = 0 AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')")
 
 		binds := make([dynamic]string, context.temp_allocator)
 		next_param :: proc(binds: ^[dynamic]string, val: string) -> int {

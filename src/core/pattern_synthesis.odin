@@ -1820,7 +1820,7 @@ synth_fetch_cluster_samples :: proc(
 
 	sql_str := fmt.tprintf(
 		"SELECT title, date_ts, source_path FROM session_stats "+
-		"WHERE date_ts >= ?1 AND %s >= ?2 AND harness = ?3 AND project_root = ?4 AND model = ?5 "+
+		"WHERE date_ts >= ?1 AND is_subagent = 0 AND %s >= ?2 AND harness = ?3 AND project_root = ?4 AND model = ?5 "+
 		"ORDER BY date_ts DESC LIMIT %d",
 		col, SYNTH_MAX_SESSIONS_PER_CLUSTER,
 	)

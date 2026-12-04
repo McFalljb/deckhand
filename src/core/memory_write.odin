@@ -1960,6 +1960,9 @@ memory_enrich_recent_sessions_from_db :: proc(caller: Caller, is_proj: bool, sco
 		LEFT JOIN session_stats st ON st.source_path = s.path
 		WHERE s.kind = 'transcript' AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')
 	`)
+	if memory_query_db_schema_ver() >= 10 {
+		strings.write_string(&sb, " AND s.is_subagent = 0")
+	}
 
 	binds := make([dynamic]string, context.temp_allocator)
 	next_param :: proc(binds: ^[dynamic]string, val: string) -> int {

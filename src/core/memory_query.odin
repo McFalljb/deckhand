@@ -937,7 +937,7 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job) -> (mem_db: ^sq.DB, scop
 		est_bytes += len(title_s) + len(ep_s) + 128
 	} else {
 		wb := strings.builder_make(context.temp_allocator)
-		strings.write_string(&wb, " WHERE s.kind = 'transcript' AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')")
+		strings.write_string(&wb, " WHERE s.kind = 'transcript' AND s.is_subagent = 0 AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')")
 		binds := make([dynamic]string, context.temp_allocator)
 		mq_write_transcript_scope_where(&wb, &binds, "s", job.scope)
 
@@ -1872,7 +1872,7 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 			// sessions_count
 			{
 				wb := strings.builder_make(context.temp_allocator)
-				strings.write_string(&wb, " WHERE s.kind = 'transcript' AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')")
+				strings.write_string(&wb, " WHERE s.kind = 'transcript' AND s.is_subagent = 0 AND s.session_id != '' AND (st.source_path IS NOT NULL OR s.title != '')")
 				binds := make([dynamic]string, context.temp_allocator)
 				mq_write_transcript_scope_where(&wb, &binds, "s", sc)
 				csql := fmt.tprintf("SELECT COUNT(*) FROM sources s LEFT JOIN session_stats st ON st.source_path = s.path%s", strings.to_string(wb))

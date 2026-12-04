@@ -54,6 +54,14 @@ Session_Stats_Row :: struct {
 	repeated_prompts:          int,
 	papercut_count:            int,
 	episode_summary:           string, // deterministic $0 1-line summary (<= 200B, redacted, non-secret basenames only)
+	ended_in_error:            bool,
+	end_error_sig:             string,
+	compaction_count:          int,
+	user_wait_ms:              i64,
+	user_wait_gaps:            int,
+	partial_scan:              bool,
+	tail_min_ts_ms:            i64,
+	tool_call_rows:            [dynamic]Tool_Call_Row,
 }
 
 @(private = "file")
@@ -145,7 +153,7 @@ memory_tool_path_is_secret :: proc(raw_tok, home, real_home: string) -> bool {
 
 // Splits a shell command quote-aware into top-level segments (on `;`, `&&`, `||`, `|`, `&`, `\n`)
 // and also extracts inner `$(...)` and backtick subshell commands (even inside double quotes).
-@(private = "file")
+@(private = "package")
 memory_shell_extract_segments :: proc(cmd: string, out: ^[dynamic]string, depth := 0) {
 	if cmd == "" || depth > 4 do return
 	quote: u8 = 0
@@ -251,7 +259,7 @@ memory_shell_extract_segments :: proc(cmd: string, out: ^[dynamic]string, depth 
 }
 
 // Quote-aware tokenizer for a single shell segment.
-@(private = "file")
+@(private = "package")
 memory_shell_tokenize :: proc(seg: string) -> [dynamic]string {
 	toks := make([dynamic]string, 0, 8, context.temp_allocator)
 	cur := strings.builder_make(context.temp_allocator)
@@ -291,7 +299,7 @@ memory_shell_tokenize :: proc(seg: string) -> [dynamic]string {
 
 // Skips leading VAR=VAL env assignments and shell wrappers (sudo, command, builtin, nohup, time, exec, xargs, timeout)
 // to locate the effective command token index. Does NOT strip `env` so bare/wrapped `env` is always checked.
-@(private = "file")
+@(private = "package")
 memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 	i := 0
 	for i < len(toks) {
@@ -467,7 +475,7 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string) -> bool {
 	if cmd == "" do return false
 	segs := make([dynamic]string, 0, 8, context.temp_allocator)
@@ -686,7 +694,7 @@ memory_basename_is_secret_for_summary :: proc(path, home, real_home: string) -> 
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_tool_json_has_secret_path :: proc(v: json.Value, home, real_home: string, depth := 0) -> bool {
 	if v == nil || depth > 8 do return false
 	#partial switch x in v {
@@ -715,7 +723,7 @@ memory_tool_json_has_secret_path :: proc(v: json.Value, home, real_home: string,
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_tool_extract_shell_cmd :: proc(v: json.Value) -> string {
 	if v == nil do return ""
 	extract_from_obj :: proc(o: json.Object) -> string {
@@ -809,7 +817,7 @@ memory_tool_extract_edit_paths :: proc(v: json.Value) -> (paths: [dynamic]string
 }
 
 // Formats a parsed, JSON-unescaped tool argument value into a compact redacted single-line signature.
-@(private = "file")
+@(private = "package")
 memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string {
 	if v == nil do return ""
 	b := strings.builder_make(context.temp_allocator)
@@ -951,7 +959,7 @@ TOOL_OUT_REDACT_WINDOW :: 8192
 
 // Bounds multi-MB tool output to first 8 KiB + last 8 KiB on newline / UTF-8 boundaries before running
 // regex redaction so stale memory_open refreshes never stall on huge stdout dumps or slice a secret mid-line.
-@(private = "file")
+@(private = "package")
 memory_tool_bound_output :: proc(out_text: string) -> string {
 	if len(out_text) <= TOOL_OUT_REDACT_WINDOW * 2 do return out_text
 	head := cut_utf8(out_text, TOOL_OUT_REDACT_WINDOW)
@@ -1182,7 +1190,7 @@ memory_emit_tool_chunks :: proc(
 	}
 }
 
-@(private = "file")
+@(private = "package")
 STATS_CALL_MAP_CAP :: 1024
 @(private = "file")
 STATS_FAILED_MAP_CAP :: 512
@@ -1520,8 +1528,8 @@ memory_build_episode_summary :: proc(
 }
 
 @(private = "file")
-stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator, codex_mode := false) {
-	err_now := is_err || (codex_mode ? stats_codex_output_looks_error(out_text) : review_output_looks_error(out_text))
+stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator, codex_mode := false, benign_miss := false) {
+	err_now := !benign_miss && (is_err || (codex_mode ? stats_codex_output_looks_error(out_text) : review_output_looks_error(out_text)))
 	key := ""
 	if call_id != "" {
 		key = acc.call_sig_by_id[call_id]
@@ -1548,6 +1556,19 @@ stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool
 			acc.failed_then_succeeded += 1
 		}
 	}
+}
+
+@(private = "file")
+stats_attach_tool_tracker :: proc(row: ^Session_Stats_Row, tr: ^Tool_Call_Tracker, partial_scan: bool) {
+	tool_tracker_finalize(tr)
+	row.ended_in_error = tr.ended_in_error
+	row.end_error_sig = tr.end_error_sig
+	row.compaction_count = tr.compaction_count
+	row.user_wait_ms = tr.user_wait_ms
+	row.user_wait_gaps = tr.user_wait_gaps
+	row.partial_scan = partial_scan
+	row.tail_min_ts_ms = tr.tail_min_ts_ms
+	row.tool_call_rows = tr.rows
 }
 
 @(private = "file")
@@ -1774,7 +1795,7 @@ memory_stream_transcript_lines :: proc(
 	read_stamp = st
 	max_fts := memory_max_transcript_bytes
 	max_stream := max(memory_max_stats_stream_bytes, max_fts)
-	collect_turns = st.size <= max_fts
+	collect_turns = !src.is_subagent && !src.tc_only_backfill && st.size <= max_fts
 	read_cap := collect_turns ? max_fts : max_stream
 
 	if st.size == 0 do return read_stamp, collect_turns, false, true
@@ -2326,23 +2347,31 @@ memory_chunk_claude_transcript :: proc(
 		pending_tools:           map[string]Pending_Tool_Call,
 		turn_idx:                int,
 		skipped_oversized_lines: int,
+		is_subagent:             bool,
+		cur_msg_id:              string,
+		cur_msg_call_ids:        [dynamic]string,
 		acc:                     Session_Stats_Acc,
+		tools:                   Tool_Call_Tracker,
 	}
 
 	ctx := Ctx{
-		alloc         = alloc,
-		home          = home,
-		real_home     = real_home,
-		file_date     = strings.clone(date_from_ns(src.mtime_ns), alloc),
-		turns         = make([dynamic]Memory_Turn, alloc),
-		tool_turns    = make([dynamic]Memory_Tool_Turn, alloc),
-		pending_tools = make(map[string]Pending_Tool_Call, 16, alloc),
+		alloc            = alloc,
+		home             = home,
+		real_home        = real_home,
+		file_date        = strings.clone(date_from_ns(src.mtime_ns), alloc),
+		turns            = make([dynamic]Memory_Turn, alloc),
+		tool_turns       = make([dynamic]Memory_Tool_Turn, alloc),
+		pending_tools    = make(map[string]Pending_Tool_Call, 16, alloc),
+		is_subagent      = src.is_subagent,
+		cur_msg_call_ids = make([dynamic]string, 0, 8, alloc),
 	}
 	stats_acc_init(&ctx.acc, alloc)
+	tool_tracker_init(&ctx.tools, home, real_home, alloc)
 
 	on_overflow :: proc(ud: rawptr, is_gap: bool) {
 		c := (^Ctx)(ud)
 		c.acc.cur_err_streak = 0
+		tool_tracker_on_gap(&c.tools, is_gap)
 		if is_gap {
 			c.acc.cur_ident_streak = 0
 			c.acc.last_call_sig = ""
@@ -2363,8 +2392,10 @@ memory_chunk_claude_transcript :: proc(
 		if stop_sess do return false
 		if skip_ln do return true
 
+		line_ts_ms: i64 = 0
 		if ts, tok := o["timestamp"].(json.String); tok {
 			stats_record_ts_iso(&c.acc, string(ts))
+			line_ts_ms = tool_calls_parse_iso_ms(string(ts))
 		}
 		if m, mok := o["model"].(json.String); mok && m != "" {
 			stats_record_model(&c.acc, string(m), c.alloc)
@@ -2380,6 +2411,11 @@ memory_chunk_claude_transcript :: proc(
 			return true
 		case "summary":
 			if t, tok := o["summary"].(json.String); tok do c.summary_title = strings.clone(string(t), c.alloc)
+			return true
+		case "system":
+			if sub, sok := o["subtype"].(json.String); sok && sub == "compact_boundary" {
+				tool_tracker_record_compaction(&c.tools, 0, "")
+			}
 			return true
 		}
 		if typ != "user" && typ != "assistant" do return true
@@ -2397,6 +2433,36 @@ memory_chunk_claude_transcript :: proc(
 		ts_date := c.file_date
 		if ts, tok := o["timestamp"].(json.String); tok {
 			if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
+		}
+
+		tool_use_batch := 0
+		if arr, aok := msg["content"].(json.Array); aok {
+			for part in arr {
+				if po, pok := part.(json.Object); pok {
+					if pt, _ := po["type"].(json.String); pt == "tool_use" {
+						tool_use_batch += 1
+					}
+				}
+			}
+		}
+
+		// Claude Code writes each parallel tool_use on its own JSONL line sharing `message.id`.
+		// Track calls per `message.id` so parallel calls never get `dur_reliable = true`.
+		eff_batch := tool_use_batch
+		msg_id := ""
+		if role == "assistant" {
+			if mid, mok := msg["id"].(json.String); mok do msg_id = string(mid)
+			if tool_use_batch > 0 && msg_id != "" {
+				if msg_id == c.cur_msg_id {
+					eff_batch = len(c.cur_msg_call_ids) + tool_use_batch
+					if eff_batch > 1 && len(c.cur_msg_call_ids) > 0 {
+						tool_tracker_mark_batch_multi(&c.tools, c.cur_msg_call_ids[:])
+					}
+				} else {
+					c.cur_msg_id = strings.clone(msg_id, c.alloc)
+					clear(&c.cur_msg_call_ids)
+				}
+			}
 		}
 
 		tb := strings.builder_make(line_alloc)
@@ -2419,6 +2485,10 @@ memory_chunk_claude_transcript :: proc(
 					tname, _ := po["name"].(json.String)
 					stats_record_tool_call(&c.acc, string(tid), string(tname), po["input"], c.alloc)
 					stats_record_edited_files(&c.acc, string(tname), po["input"], c.home, c.real_home, c.alloc)
+					if role == "assistant" && msg_id != "" && string(tid) != "" {
+						append(&c.cur_msg_call_ids, strings.clone(string(tid), c.alloc))
+					}
+					tool_tracker_record_call(&c.tools, string(tid), string(tname), po["input"], line_ts_ms, eff_batch, c.turn_idx, c.acc.model)
 					if collect_turns {
 						memory_tool_record_call(&c.pending_tools, string(tid), string(tname), po["input"], c.home, c.real_home, c.alloc)
 					}
@@ -2441,7 +2511,8 @@ memory_chunk_claude_transcript :: proc(
 						}
 						out_txt = strings.to_string(rb)
 					}
-					stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc)
+					_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), "", bool(is_err), out_txt, line_ts_ms, c.turn_idx, c.acc.model)
+					stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
 					if collect_turns {
 						memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), "", bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
 					}
@@ -2449,6 +2520,13 @@ memory_chunk_claude_transcript :: proc(
 			}
 		}
 		txt := strings.trim_space(strings.to_string(tb))
+		if role == "assistant" {
+			is_api_err, _ := o["isApiErrorMessage"].(json.Boolean)
+			err_s, _ := o["error"].(json.String)
+			stop_r, _ := msg["stop_reason"].(json.String)
+			stop_err := bool(is_api_err) || string(err_s) != "" || string(stop_r) == "error"
+			tool_tracker_record_asst_turn(&c.tools, line_ts_ms, tool_use_batch > 0, stop_err, string(err_s) != "" ? string(err_s) : txt)
+		}
 		if txt == "" do return true
 
 		if role == "user" {
@@ -2458,6 +2536,7 @@ memory_chunk_claude_transcript :: proc(
 			}
 			if transcript_is_automated_notice(txt) do return true
 			stats_record_user_prompt(&c.acc, txt, c.alloc)
+			tool_tracker_record_user_turn(&c.tools, line_ts_ms, c.is_subagent)
 			if c.first_prompt == "" do c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 		}
 
@@ -2504,6 +2583,7 @@ memory_chunk_claude_transcript :: proc(
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
 	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
 	stats_row.episode_summary = memory_build_episode_summary(ctx.first_prompt, title, ctx.acc.edited_files[:ctx.acc.edited_file_count], ctx.acc.tool_err_count, alloc)
+	stats_attach_tool_tracker(&stats_row, &ctx.tools, partial_scan)
 	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
@@ -2533,7 +2613,9 @@ memory_chunk_pi_transcript :: proc(
 		pending_tools:           map[string]Pending_Tool_Call,
 		turn_idx:                int,
 		skipped_oversized_lines: int,
+		is_subagent:             bool,
 		acc:                     Session_Stats_Acc,
+		tools:                   Tool_Call_Tracker,
 	}
 
 	ctx := Ctx{
@@ -2544,12 +2626,15 @@ memory_chunk_pi_transcript :: proc(
 		turns         = make([dynamic]Memory_Turn, alloc),
 		tool_turns    = make([dynamic]Memory_Tool_Turn, alloc),
 		pending_tools = make(map[string]Pending_Tool_Call, 16, alloc),
+		is_subagent   = src.is_subagent,
 	}
 	stats_acc_init(&ctx.acc, alloc)
+	tool_tracker_init(&ctx.tools, home, real_home, alloc)
 
 	on_overflow :: proc(ud: rawptr, is_gap: bool) {
 		c := (^Ctx)(ud)
 		c.acc.cur_err_streak = 0
+		tool_tracker_on_gap(&c.tools, is_gap)
 		if is_gap {
 			c.acc.cur_ident_streak = 0
 			c.acc.last_call_sig = ""
@@ -2563,8 +2648,10 @@ memory_chunk_pi_transcript :: proc(
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
 		if !o_ok do return true
 
+		outer_ts_ms: i64 = 0
 		if ts, tok := o["timestamp"].(json.String); tok {
 			stats_record_ts_iso(&c.acc, string(ts))
+			outer_ts_ms = tool_calls_parse_iso_ms(string(ts))
 		}
 
 		typ, _ := o["type"].(json.String)
@@ -2576,6 +2663,15 @@ memory_chunk_pi_transcript :: proc(
 			if ts, tok := o["timestamp"].(json.String); tok && c.header_date == "" {
 				if d := date_from_str(string(ts)); d != "" do c.header_date = strings.clone(d, c.alloc)
 			}
+			return true
+		case "compaction":
+			tok_before: i64 = 0
+			#partial switch tbv in o["tokensBefore"] {
+			case json.Integer: tok_before = i64(tbv)
+			case json.Float:   tok_before = i64(tbv)
+			}
+			sum_s, _ := o["summary"].(json.String)
+			tool_tracker_record_compaction(&c.tools, tok_before, string(sum_s))
 			return true
 		case "model_change":
 			mid, _ := o["modelId"].(json.String)
@@ -2622,6 +2718,10 @@ memory_chunk_pi_transcript :: proc(
 			if ms > 0 {
 				stats_record_ts_ms(&c.acc, ms)
 			}
+			// For pi timing (tool durations & user_wait), prefer the entry's outer ISO timestamp
+			// (written when the entry finished/flushed), NOT `message.timestamp` (which is when
+			// model generation started and would include LLM thinking/generation time).
+			entry_ts_ms := outer_ts_ms > 0 ? outer_ts_ms : (ms > 0 ? tool_calls_norm_ts_ms(ms) : 0)
 
 			ts_date := ""
 			if ts, tok := o["timestamp"].(json.String); tok {
@@ -2636,6 +2736,18 @@ memory_chunk_pi_transcript :: proc(
 			role, _ := msg["role"].(json.String)
 			switch role {
 			case "user", "assistant":
+				call_batch := 0
+				if role == "assistant" {
+					if arr, aok := msg["content"].(json.Array); aok {
+						for part in arr {
+							if po, pok := part.(json.Object); pok {
+								if pt, _ := po["type"].(json.String); pt == "toolCall" || pt == "tool_use" {
+									call_batch += 1
+								}
+							}
+						}
+					}
+				}
 				tb := strings.builder_make(line_alloc)
 				#partial switch content in msg["content"] {
 				case json.String:
@@ -2659,6 +2771,7 @@ memory_chunk_pi_transcript :: proc(
 								if inp == nil do inp = po["input"]
 								stats_record_tool_call(&c.acc, string(tid), string(tname), inp, c.alloc)
 								stats_record_edited_files(&c.acc, string(tname), inp, c.home, c.real_home, c.alloc)
+								tool_tracker_record_call(&c.tools, string(tid), string(tname), inp, entry_ts_ms, call_batch, c.turn_idx, c.acc.model)
 								if collect_turns {
 									memory_tool_record_call(&c.pending_tools, string(tid), string(tname), inp, c.home, c.real_home, c.alloc)
 								}
@@ -2667,6 +2780,12 @@ memory_chunk_pi_transcript :: proc(
 					}
 				}
 				txt := strings.trim_space(strings.to_string(tb))
+				if role == "assistant" {
+					sr, _ := msg["stopReason"].(json.String)
+					err_msg, _ := msg["errorMessage"].(json.String)
+					stop_err := string(sr) == "error" || strings.trim_space(string(err_msg)) != ""
+					tool_tracker_record_asst_turn(&c.tools, entry_ts_ms, call_batch > 0, stop_err, string(err_msg))
+				}
 				if txt == "" do return true
 
 				if role == "user" {
@@ -2676,6 +2795,7 @@ memory_chunk_pi_transcript :: proc(
 					}
 					if transcript_is_automated_notice(txt) do return true
 					stats_record_user_prompt(&c.acc, txt, c.alloc)
+					tool_tracker_record_user_turn(&c.tools, entry_ts_ms, c.is_subagent)
 					if c.first_prompt == "" {
 						c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 					}
@@ -2695,6 +2815,23 @@ memory_chunk_pi_transcript :: proc(
 				tid, _ := msg["toolCallId"].(json.String)
 				tname, _ := msg["toolName"].(json.String)
 				is_err, _ := msg["isError"].(json.Boolean)
+				explicit_dur_ms: i64 = -1
+				#partial switch dv in msg["durationMs"] {
+				case json.Integer:
+					if i64(dv) >= 0 do explicit_dur_ms = i64(dv)
+				case json.Float:
+					if dv >= 0 do explicit_dur_ms = i64(dv)
+				}
+				if explicit_dur_ms < 0 {
+					if det, dok := msg["details"].(json.Object); dok {
+						#partial switch dv in det["durationMs"] {
+						case json.Integer:
+							if i64(dv) >= 0 do explicit_dur_ms = i64(dv)
+						case json.Float:
+							if dv >= 0 do explicit_dur_ms = i64(dv)
+						}
+					}
+				}
 				out_txt := ""
 				#partial switch rc in msg["content"] {
 				case json.String:
@@ -2711,7 +2848,8 @@ memory_chunk_pi_transcript :: proc(
 					}
 					out_txt = strings.to_string(rb)
 				}
-				stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc)
+				_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), string(tname), bool(is_err), out_txt, entry_ts_ms, c.turn_idx, c.acc.model, explicit_dur_ms = explicit_dur_ms)
+				stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
 				if collect_turns {
 					memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), string(tname), bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
 				}
@@ -2745,6 +2883,7 @@ memory_chunk_pi_transcript :: proc(
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
 	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
 	stats_row.episode_summary = memory_build_episode_summary(ctx.first_prompt, title, ctx.acc.edited_files[:ctx.acc.edited_file_count], ctx.acc.tool_err_count, alloc)
+	stats_attach_tool_tracker(&stats_row, &ctx.tools, partial_scan)
 	return chunks, title, project_path, read_stamp, stats_row, true
 }
 

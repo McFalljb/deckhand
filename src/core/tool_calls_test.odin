@@ -1699,10 +1699,14 @@ tool_calls_viewer_prep_and_perl_wrapper :: proc(t: ^testing.T) {
 		{"git diff --stat && ./build.sh test", "bash:build.sh test", false, false},
 		{"git log -n 5 --oneline && ./build.sh test", "bash:build.sh test", false, false},
 		{"git show HEAD --stat && ./build.sh test", "bash:build.sh test", false, false},
-		{"git branch && ./build.sh test", "bash:build.sh test", false, false},
-		{"git branch --show-current && ./build.sh test", "bash:build.sh test", false, false},
-		{"git branch -a && ./build.sh test", "bash:build.sh test", false, false},
-		{"git -C /tmp/repo branch --list 'fix/*' && ./build.sh test", "bash:build.sh test", false, false},
+		// git branch is not on the prep list.
+		{"git branch --show-current && ./build.sh test", "bash:git branch", false, false},
+
+		// Subshell parens (both attached and standalone) classify the inner command.
+		{"(cd /tmp/worktree && ./build.sh test)", "bash:build.sh test", false, false},
+		{"( cd /tmp/worktree && ./build.sh test )", "bash:build.sh test", false, false},
+		{"( cd /tmp/worktree && ./build.sh test; )", "bash:build.sh test", false, false},
+		{"(./build.sh test)", "bash:build.sh test", false, false},
 
 		// Build followed by viewer/search via `;`, `&&`, and `|` -> build wins, NOT benign search.
 		{"./build.sh test; tail -n 20 out.log", "bash:build.sh test", false, false},
@@ -1724,6 +1728,9 @@ tool_calls_viewer_prep_and_perl_wrapper :: proc(t: ^testing.T) {
 		{"wc -l f.txt", "bash:wc", false, false},
 		{"awk '{print $1}' f.txt", "bash:awk", false, false},
 		{"cat f.txt | grep needle", "bash:grep", false, true},
+		{"sed -n 1,5p f.txt | rg needle", "bash:rg", false, true},
+		{"git diff | grep needle", "bash:grep", false, true},
+		{"sleep 30; tail -5 out.log", "bash:sleep", true, false},
 		{"git diff --stat", "bash:git diff", false, false},
 		{"git diff --quiet HEAD", "bash:git diff", false, true},
 		{"git log -n 5", "bash:git log", false, false},
@@ -1777,6 +1784,7 @@ tool_calls_viewer_prep_and_perl_wrapper :: proc(t: ^testing.T) {
 		{"perl -e 'alarm shift; exec @ARGV' notanum ./build.sh test", "bash:perl", false, false},
 		{"perl -e 'alarm shift; exec @ARGV' 600", "bash:perl", false, false},
 		{"perl -e 'alarm 600; exec @ARGV'", "bash:perl", false, false},
+		{"perl -e 'alarm 5; print 1' ./x.sh", "bash:perl", false, false},
 		{"perl -e 'alarm 10; print 1' 600 ./build.sh test", "bash:perl", false, false},
 	}
 
@@ -1812,4 +1820,31 @@ tool_calls_viewer_prep_and_perl_wrapper :: proc(t: ^testing.T) {
 
 	_, _, _, srch_sedi := tool_calls_classify_op("bash", make_cmd_inp("sed -i '' 's/a/b/' src/a.txt && rg needle src/"), "", "")
 	testing.expect(t, !tool_calls_is_benign_search_miss(srch_sedi, "Command exited with code 1"), "sed -i && rg failing is NOT benign")
+
+	// Viewer/search diagnostic lines with exit 1 must NOT be treated as benign misses (Rule 3).
+	Diag_Case :: struct {
+		cmd: string,
+		out: string,
+	}
+	diag_cases := [?]Diag_Case{
+		{"sed -n '/x/{p;q}' f.txt && rg y src/", "sed: 1: \"/x/{p;q}\": extra characters at the end of q command\nCommand exited with code 1"},
+		{"sed -n '/x/{p;q' f.txt && rg y src/", "sed: 1: \"/x/{p;q\": unexpected EOF (pending }'s)\nCommand exited with code 1"},
+		{"sed -n '0~2p' f.txt | grep y", "sed: 1: \"0~2p\": invalid command code ~\nCommand exited with code 1"},
+		{"head -n -5 f.txt; rg y src/", "head: illegal line count -- -5\nCommand exited with code 1"},
+		{"tail -n -x f.txt; rg y src/", "tail: illegal offset -- -x: Invalid argument\nCommand exited with code 1"},
+		{"awk '{print' f.txt | grep y", "awk: unexpected end of input at source line 1\nCommand exited with code 1"},
+		{"git diff badref | grep y", "fatal: ambiguous argument 'badref'\nCommand exited with code 1"},
+		{"git diff | grep y", "git: 'bad' is not a git command.\nCommand exited with code 1"},
+	}
+	for dc in diag_cases {
+		_, _, _, is_srch := tool_calls_classify_op("bash", make_cmd_inp(dc.cmd), "", "")
+		testing.expectf(t, !tool_calls_is_benign_search_miss(is_srch, dc.out), "diagnostic output must NOT be benign for cmd=%q out=%q", dc.cmd, dc.out)
+	}
+
+	// Pure read-only viewer+search exit 1 with no error diagnostic stays benign, including prior rg hits.
+	_, _, _, srch_sed_rg := tool_calls_classify_op("bash", make_cmd_inp("sed -n 1,5p f.txt | rg needle"), "", "")
+	testing.expect(t, tool_calls_is_benign_search_miss(srch_sed_rg, "(no output)\nCommand exited with code 1"), "sed | rg exit 1 with no output IS benign")
+
+	_, _, _, srch_two_rg := tool_calls_classify_op("bash", make_cmd_inp("rg alpha src/; rg beta src/"), "", "")
+	testing.expect(t, tool_calls_is_benign_search_miss(srch_two_rg, "src/app.odin:12:alpha := 1\nsrc/app.odin:14:alpha_two := 2\nCommand exited with code 1"), "rg a; rg b with hits from first and miss on second IS benign")
 }

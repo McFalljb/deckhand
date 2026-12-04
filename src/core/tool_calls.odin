@@ -14,13 +14,15 @@ package core
 //     `chmod`/`ln`/`cat`/`date`/`uptime`/`ls`/`pwd`, `sed -i`, `git status|add|rev-parse|
 //     checkout|switch`) plus read-only viewers/searchers (`sed` without `-i`/`-I`/`--in-place`,
 //     `grep`/`egrep`/`fgrep`, `rg`, `head`, `tail` without `-f`/`-F`/`--follow`, `wc`, `awk`
-//     without `-i inplace`, `git diff|log|show`, and read-only `git branch` listings). Timeout
-//     wrappers include `timeout N cmd` and the macOS `perl -e '<alarm+exec>' N cmd` idiom.
+//     without `-i`/`--include`, and `git diff|log|show`). Timeout wrappers include `timeout N cmd`
+//     and the macOS perl idiom `perl -e 'alarm N; exec @ARGV' [--] cmd` (plus the `alarm shift`
+//     form `perl -e 'alarm shift; exec @ARGV' N cmd`).
 //   - Benign exit-1 search/check misses (`rg`/`grep`/`egrep`/`fgrep`/`pgrep`/`git grep`/
 //     `git diff --quiet`/`git diff --exit-code`/`diff`/`cmp`/`which`/`command -v`/`test`/`[`
-//     exiting with numeric code 1 and no real error, only when every non-setup segment is a
-//     search/check or read-only prep) are marked `is_benign_err = 1, is_error = 0` so they do
-//     not inflate error counts or `session_stats.max_err_streak`.
+//     exiting with numeric code 1 and no real error or tool diagnostic line, only when every
+//     non-setup segment is a search/check or read-only prep) are marked
+//     `is_benign_err = 1, is_error = 0` so they do not inflate error counts or
+//     `session_stats.max_err_streak`.
 //   - Error normalization scrubs ANSI escapes and home paths before redaction, picks the real
 //     diagnostic line (skipping wrapper exit trailers), matches canonical families on that line,
 //     and falls back to token-stripping (`<uuid>`, `<path>`, `<host>`, `<task>`, `<hex>`, `<n>`).
@@ -404,88 +406,6 @@ tc_tail_is_follow :: proc(args: []string) -> bool {
 	return false
 }
 
-@(private = "file")
-tc_awk_is_inplace :: proc(args: []string) -> bool {
-	for i := 0; i < len(args); i += 1 {
-		a := args[i]
-		if a == "--" do break
-		if (a == "-i" || a == "--include") && i + 1 < len(args) {
-			nxt := strings.to_lower(args[i + 1], context.temp_allocator)
-			if nxt == "inplace" || strings.has_prefix(nxt, "inplace.") do return true
-			i += 1
-			continue
-		}
-		if len(a) > 2 && strings.has_prefix(a, "-i") {
-			rest := strings.to_lower(a[2:], context.temp_allocator)
-			if rest == "inplace" || strings.has_prefix(rest, "inplace.") do return true
-		}
-		if strings.has_prefix(a, "--include=") {
-			rest := strings.to_lower(a[len("--include="):], context.temp_allocator)
-			if rest == "inplace" || strings.has_prefix(rest, "inplace.") do return true
-		}
-	}
-	return false
-}
-
-// Fail-closed check for read-only `git branch` listing forms (no delete/move/copy/force/upstream/create).
-@(private = "file")
-tc_git_branch_is_listing :: proc(sub_args: []string) -> bool {
-	list_mode := false
-	i := 0
-	for i < len(sub_args) {
-		a := sub_args[i]
-		if a == "--" {
-			return list_mode || i + 1 >= len(sub_args)
-		}
-		if strings.has_prefix(a, "--") {
-			if a == "--list" {
-				list_mode = true
-				i += 1
-				continue
-			}
-			if a == "--contains" || a == "--no-contains" || a == "--merged" || a == "--no-merged" ||
-			   a == "--points-at" || a == "--sort" || a == "--format" || a == "--color" ||
-			   a == "--column" || a == "--abbrev" {
-				i += 1
-				if i < len(sub_args) && !strings.has_prefix(sub_args[i], "-") {
-					i += 1
-				}
-				continue
-			}
-			if a == "--show-current" || a == "--all" || a == "--remotes" || a == "--verbose" ||
-			   a == "--quiet" || a == "--no-color" || a == "--no-column" || a == "--no-abbrev" ||
-			   a == "--ignore-case" ||
-			   strings.has_prefix(a, "--contains=") || strings.has_prefix(a, "--no-contains=") ||
-			   strings.has_prefix(a, "--merged=") || strings.has_prefix(a, "--no-merged=") ||
-			   strings.has_prefix(a, "--points-at=") || strings.has_prefix(a, "--sort=") ||
-			   strings.has_prefix(a, "--format=") || strings.has_prefix(a, "--color=") ||
-			   strings.has_prefix(a, "--column=") || strings.has_prefix(a, "--abbrev=") {
-				i += 1
-				continue
-			}
-			return false
-		}
-		if len(a) >= 2 && a[0] == '-' {
-			for j in 1 ..< len(a) {
-				switch a[j] {
-				case 'a', 'r', 'v', 'q', 'i':
-					// read-only listing flags
-				case 'l':
-					list_mode = true
-				case:
-					return false
-				}
-			}
-			i += 1
-			continue
-		}
-		// Positional arg without `--list`/`-l` creates a branch.
-		if !list_mode do return false
-		i += 1
-	}
-	return true
-}
-
 // Read-only prep/viewer/search commands allowed alongside a search/check segment (e.g.
 // `cat x | grep foo`, `grep x f | head`) without turning the chain into a mutating command for
 // benign-miss suppression, and skipped when a later non-prep command exists in the same shell call.
@@ -499,14 +419,12 @@ tc_body_is_readonly_prep :: proc(body, base: string, args: []string) -> bool {
 	case "tail":
 		return base == "tail" && !tc_tail_is_follow(args)
 	case "awk":
-		return base == "awk" && !tc_awk_is_inplace(args)
-	case "git branch":
-		if base != "git" do return false
-		ai := tc_git_subcmd_idx(args)
-		if ai < len(args) && strings.to_lower(args[ai], context.temp_allocator) == "branch" {
-			return tc_git_branch_is_listing(args[ai + 1:])
+		if base != "awk" do return false
+		for a in args {
+			if a == "--" do break
+			if a == "-i" || strings.has_prefix(a, "-i") || a == "--include" || strings.has_prefix(a, "--include=") do return false
 		}
-		return false
+		return true
 	}
 	return false
 }
@@ -820,10 +738,33 @@ tc_tokenize_shell :: proc(seg: string) -> [dynamic]Tc_Tok {
 	return toks
 }
 
+// Extracts token texts, stripping unquoted subshell grouping parens (leading bare `(` or attached
+// `(cmd`, and trailing bare `)` or unbalanced trailing `)` on the final token).
 @(private = "file")
 tc_tok_texts :: proc(toks: []Tc_Tok) -> []string {
-	out := make([]string, len(toks), context.temp_allocator)
-	for t, i in toks do out[i] = t.text
+	start := 0
+	for start < len(toks) && !toks[start].quoted && toks[start].text == "(" {
+		start += 1
+	}
+	end := len(toks)
+	for end > start && !toks[end - 1].quoted && toks[end - 1].text == ")" {
+		end -= 1
+	}
+	out := make([]string, end - start, context.temp_allocator)
+	for i in start ..< end do out[i - start] = toks[i].text
+	if len(out) > 0 && !toks[start].quoted {
+		first := strings.trim_left(out[0], "(")
+		if first == "" do out = out[1:]
+		else do out[0] = first
+	}
+	if len(out) > 0 && !toks[end - 1].quoted {
+		last := out[len(out) - 1]
+		for len(last) > 0 && last[len(last) - 1] == ')' && strings.count(last, ")") > strings.count(last, "(") {
+			last = last[:len(last) - 1]
+		}
+		if last == "" do out = out[:len(out) - 1]
+		else do out[len(out) - 1] = last
+	}
 	return out
 }
 
@@ -903,9 +844,9 @@ tc_script_has_alarm_num :: proc(low_script: string) -> bool {
 	return false
 }
 
-// Recognises the macOS timeout wrapper `perl -e <script> [--] <number> [--] <command...>` (and the
-// inline-number variant `perl -e 'alarm N; exec @ARGV' [--] <command...>`) where <script> contains
-// both `alarm` and `exec`. Returns tokens to skip, or 0 for any other perl call.
+// Recognises the macOS timeout wrapper `perl -e 'alarm N; exec @ARGV' [--] <command...>` (the
+// main inline-timeout form) and `perl -e 'alarm shift; exec @ARGV' [--] <number> [--] <command...>`
+// where <script> contains both `alarm` and `exec`. Returns tokens to skip, or 0 otherwise.
 @(private = "file")
 tc_perl_alarm_skip :: proc(toks: []string) -> int {
 	if len(toks) < 3 do return 0
@@ -938,9 +879,9 @@ tc_perl_alarm_skip :: proc(toks: []string) -> int {
 }
 
 // Skips leading VAR=VAL assignments, control-flow prefixes (`do`, `then`, `else`, `while`, `until`,
-// `if`, `elif`, `!`), `env`, `caffeinate`, the `perl -e '<alarm+exec>' N` timeout wrapper, and
-// standard prefix wrappers (`sudo`, `nice`, `timeout`, `time`, `xargs`, `nohup`, `exec`, `stdbuf`,
-// `builtin`, `command` when not `-v`/`-V`).
+// `if`, `elif`, `!`, `(`), `env`, `caffeinate`, the `perl -e 'alarm N; exec @ARGV'` /
+// `alarm shift ... N` timeout wrapper, and standard prefix wrappers (`sudo`, `nice`, `timeout`,
+// `time`, `xargs`, `nohup`, `exec`, `stdbuf`, `builtin`, `command` when not `-v`/`-V`).
 @(private = "file")
 tc_shell_effective_idx :: proc(toks: []string) -> int {
 	i := 0
@@ -990,7 +931,7 @@ tc_shell_effective_idx :: proc(toks: []string) -> int {
 					perl_wraps += 1
 				}
 			}
-		case "do", "then", "else", "while", "until", "if", "elif", "!":
+		case "do", "then", "else", "while", "until", "if", "elif", "!", "(":
 			i += 1
 		}
 		if i == prev do break
@@ -1332,9 +1273,6 @@ tc_classify_shell_inner :: proc(cmd: string, depth: int) -> (op_class: string, i
 		fi := tc_shell_effective_idx(texts)
 		if fi >= len(texts) do continue
 		raw_exe := texts[fi]
-		if len(raw_exe) > 1 && raw_exe[0] == '(' {
-			raw_exe = raw_exe[1:]
-		}
 		sl := strings.last_index_byte(raw_exe, '/')
 		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
 		args := texts[fi + 1:]
@@ -1531,6 +1469,19 @@ tool_calls_is_benign_search_miss :: proc(is_search_cmd: bool, out_text: string) 
 		"error:", "panic:", "traceback",
 	}) {
 		if strings.contains(low, bad) do return false
+	}
+
+	// Refuse tool diagnostics on any line (`sed: `, `awk: `, `head: `, `tail: `, `wc: `,
+	// `grep: `, `rg: `, `git: `, `fatal: `, `usage: `) without matching search hits (`file:line:`).
+	it := low
+	for line in strings.split_lines_iterator(&it) {
+		lt := strings.trim_space(line)
+		for pref in ([]string{
+			"sed: ", "awk: ", "head: ", "tail: ", "wc: ",
+			"grep: ", "rg: ", "git: ", "fatal: ", "usage: ",
+		}) {
+			if strings.has_prefix(lt, pref) do return false
+		}
 	}
 
 	// Parse numeric exit code cleanly so 130/137/141/2/126/127 NEVER match "exit code 1".

@@ -9,6 +9,8 @@ import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:testing"
+import "core:time"
+import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
@@ -630,4 +632,256 @@ action_item_outside_click_drafts_esc_while_sending_and_long_unbroken :: proc(t: 
 	state.open_sessions[0].machine = 42
 	testing.expect(t, action_item_active_tab() == nil, "remote session not offered to palette")
 	testing.expect(t, !action_item_open_for(701, "ai-1"), "remote session cannot open answer overlay")
+}
+
+@(test)
+action_item_one_pending_submit_ime_cap_footer_and_draft_grace :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	old_send := core.action_item_bridge_send
+	core.action_item_bridge_send = ai_ui_bridge_stub
+	defer {
+		core.action_item_bridge_send = old_send
+		delete(ai_ui_stub_body, runtime.heap_allocator())
+		ai_ui_stub_body = ""
+		ai_ui_test_reset()
+	}
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+
+	tab := ai_ui_make_session(8, 801)
+	bridge := core.Caller{kind = .Panel, tab_id = 801}
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 801,
+		items  = []core.Action_Item_In{
+			{id = "ai-1", rev = 1, title = "First item", mode = .Open, status = .Open},
+			{id = "ai-2", rev = 1, title = "Second item", mode = .Open, status = .Open},
+		},
+	}, bridge).ok)
+
+	// N4: submit A, press Esc while sending, open B -> second submit refused ("Sending the previous answer...")
+	// and A's pending request is preserved so A's failure still surfaces via toast!
+	ai_ui_stub_ok = true
+	testing.expect(t, action_item_open_for(801, "ai-1"), "open ai-1")
+	tf_set(&action_item_ui.field, "answer A")
+	action_item_submit()
+	req_a := action_item_ui.pending_req
+	testing.expect(t, action_item_ui.submitting && req_a != 0, "A submit in flight")
+
+	kesc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	_ = action_item_event(&kesc)
+	testing.expect(t, !action_item_open(), "Esc closes A while sending")
+
+	testing.expect(t, action_item_open_for(801, "ai-2"), "open ai-2 while A is still in flight")
+	tf_set(&action_item_ui.field, "answer B")
+	{
+		cmds := ui_layout(1280, 820)
+		texts := ai_ui_texts(cmds)
+		testing.expect(t, ai_ui_has_text(texts[:], "Sending the previous answer..."), "footer notes previous submit is in flight")
+	}
+	prev_stub_req := ai_ui_stub_req
+	action_item_submit()
+	testing.expect_value(t, action_item_ui.pending_req, req_a)
+	testing.expect_value(t, ai_ui_stub_req, prev_stub_req)
+	testing.expect_value(t, action_item_ui.err, "Sending the previous answer...")
+
+	// Now A's failure arrives -> NOT dropped, surfaced via error toast, and pending_req clears so B can submit!
+	action_item_on_event(core.Finished_Event{request_id = req_a, result = {ok = false, error = "A failed on bridge"}})
+	testing.expect(t, action_item_tick(), "tick processes A's failure")
+	testing.expect(t, toast.err && strings.contains(toast.text, "A failed on bridge"), "A's failure surfaced via error toast")
+	testing.expect_value(t, action_item_ui.pending_req, u64(0))
+	testing.expect_value(t, action_item_ui.err, "")
+
+	// N5: IME commit with multi-byte text at the cap and caret at the start never cuts earlier typed text.
+	action_item_ui.focus = .Field
+	prefix := strings.repeat("a", core.ACTION_ITEM_ANSWER_TEXT_MAX - 9, context.temp_allocator)
+	initial := strings.concatenate({prefix, "XYZ"}, context.temp_allocator) // 4090 bytes, 6 bytes room
+	tf_set(&action_item_ui.field, initial)
+	action_item_ui.field.cursor = 0
+	action_item_ui.field.anchor = 0
+	ime_commit("日本語") // 9 UTF-8 bytes; only 6 bytes fit -> inserts "日本", preserves trailing "XYZ"
+	after_ime := tf_text(&action_item_ui.field)
+	testing.expect_value(t, len(after_ime), core.ACTION_ITEM_ANSWER_TEXT_MAX)
+	testing.expect(t, utf8.valid_string(after_ime), "IME insert at cap keeps valid UTF-8")
+	testing.expect(t, strings.has_prefix(after_ime, "日本"), "fitted multi-byte prefix inserted at caret")
+	testing.expect(t, strings.has_suffix(after_ime, "XYZ"), "earlier typed suffix at end of buffer must not be cut")
+	testing.expect_value(t, action_item_ui.field.cursor, len("日本"))
+
+	// Committing another multi-byte rune at the cap does not overwrite or truncate existing text.
+	action_item_ui.field.cursor = 0
+	action_item_ui.field.anchor = 0
+	ime_commit("漢")
+	testing.expect_value(t, tf_text(&action_item_ui.field), after_ime)
+
+	// N6: footer must not say "or now if idle" while answers are held (answered_pending while agent idle).
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 801,
+		items  = []core.Action_Item_In{
+			{id = "ai-1", rev = 1, title = "Held item", mode = .Open, status = .Answered_Pending, answer_text = "held"},
+			{id = "ai-2", rev = 1, title = "Open item", mode = .Open, status = .Open},
+		},
+	}, bridge).ok)
+	tab.agent = .Idle
+	{
+		cmds := ui_layout(1280, 820)
+		texts := ai_ui_texts(cmds)
+		joined := strings.join(texts[:], " ", context.temp_allocator)
+		testing.expect(t, !strings.contains(joined, "or now if idle"), "footer must not say 'or now if idle' while answers are held")
+		testing.expect(t, strings.contains(joined, "next run"), "footer explains held answers go with next run")
+	}
+
+	// N7: drafts survive a transient empty item list (e.g. pi /reload bridge drop) and return intact.
+	tf_set(&action_item_ui.field, "survives reload")
+	action_item_close(save_draft = true)
+	t0 := time.now()
+	testing.expect(t, core.run_command(core.Action_Items_Set{tab_id = 801, items = nil}, bridge).ok)
+	ai_drafts_prune(t0)
+	ai_drafts_prune(time.time_add(t0, ACTION_ITEM_DRAFT_GRACE - time.Second))
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 801,
+		items  = []core.Action_Item_In{
+			{id = "ai-2", rev = 1, title = "Open item", mode = .Open, status = .Open},
+		},
+	}, bridge).ok)
+	testing.expect(t, action_item_open_for(801, "ai-2"), "reopen after transient empty list")
+	testing.expect_value(t, tf_text(&action_item_ui.field), "survives reload")
+
+	// N7 grace expiry: if list stays empty past ACTION_ITEM_DRAFT_GRACE, draft is pruned.
+	action_item_close(save_draft = true)
+	testing.expect(t, core.run_command(core.Action_Items_Set{tab_id = 801, items = nil}, bridge).ok)
+	ai_drafts_prune(t0)
+	ai_drafts_prune(time.time_add(t0, ACTION_ITEM_DRAFT_GRACE + time.Second))
+	testing.expect_value(t, len(action_item_ui.drafts), 0)
+
+	// N7 explicit removal in a non-empty list prunes immediately.
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 801,
+		items  = []core.Action_Item_In{
+			{id = "ai-2", rev = 1, title = "Open item", mode = .Open, status = .Open},
+			{id = "ai-3", rev = 1, title = "Other item", mode = .Open, status = .Open},
+		},
+	}, bridge).ok)
+	testing.expect(t, action_item_open_for(801, "ai-2"), "open ai-2")
+	tf_set(&action_item_ui.field, "dropped on withdraw")
+	action_item_close(save_draft = true)
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 801,
+		items  = []core.Action_Item_In{
+			{id = "ai-3", rev = 1, title = "Other item", mode = .Open, status = .Open},
+		},
+	}, bridge).ok)
+	ai_drafts_prune(t0)
+	testing.expect_value(t, len(action_item_ui.drafts), 0)
+}
+
+@(test)
+action_item_window_submit_before_new_state_refused_then_resyncs :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	tl_host_off()
+	defer tl_host_on()
+
+	saved_state, saved_client := state, client
+	old_send := core.action_item_bridge_send
+	core.action_item_bridge_send = ai_ui_bridge_stub
+	core.state = core.State{
+		layout = {
+			left_width  = core.LEFT_WIDTH_DEFAULT,
+			right_width = core.RIGHT_WIDTH_DEFAULT,
+			left_open   = true,
+			right_open  = true,
+		},
+	}
+	client = {}
+	client_attach()
+	defer {
+		if action_item_open() do action_item_close(save_draft = false)
+		core.action_item_bridge_send = old_send
+		delete(ai_ui_stub_body, runtime.heap_allocator())
+		ai_ui_stub_body = ""
+		if client.attached do core.core_detach_window()
+		core.replica_free(&client.replica, deferred_allocator(&client.deferred))
+		deferred_release(&client.deferred)
+		deferred_release(&client.deferred)
+		for r in client.deferred.retired do delete(r)
+		delete(client.results)
+		delete(client.tab_facts_sent)
+		client, state = saved_client, saved_state
+		core.state = core.State{}
+		ai_ui_test_reset()
+	}
+	if !testing.expect(t, client.attached, "attached to core via window link") do return
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+
+	// Seed session + pi tab + rev=1 item in core.state and sync to the window's replica.
+	s := core.Open_Session{
+		id            = 9,
+		agent         = .Pi,
+		pi_session_id = strings.clone("pi-ai-9"),
+		cwd           = strings.clone("/tmp/ai-race"),
+		active_tab    = 901,
+	}
+	append(&s.tabs, core.Tab{
+		id     = 901,
+		kind   = core.Pi_Tab{},
+		title  = strings.clone("pi"),
+		status = .Running,
+		agent  = .Idle,
+	})
+	append(&core.state.open_sessions, s)
+	core.state.current_session = 9
+	bridge := core.Caller{kind = .Panel, tab_id = 901}
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 901,
+		items  = []core.Action_Item_In{{
+			id              = "ai-1",
+			rev             = 1,
+			title           = "Choose DB",
+			mode            = .Single,
+			options         = []core.Action_Item_Option_In{{label = "Postgres"}, {label = "SQLite"}},
+			allow_free_text = true,
+			status          = .Open,
+		}},
+	}, bridge).ok)
+	core.inbox_drain()
+	for core.window_link_pump() {}
+	client_drain()
+
+	// Window opens rev=1, ticks option 0, and types a note.
+	testing.expect(t, action_item_open_for(901, "ai-1"), "open rev=1 item in window")
+	k1 := sapp.Event{type = .KEY_DOWN, key_code = ._1}
+	_ = action_item_event(&k1)
+	tf_set(&action_item_ui.field, "keep my note")
+	testing.expect(t, action_item_ui.selected[0], "option 0 ticked")
+
+	// Core receives rev=2 BEFORE the window has pumped the delta (window replica still sees rev=1!).
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 901,
+		items  = []core.Action_Item_In{{
+			id              = "ai-1",
+			rev             = 2,
+			title           = "Choose DB (reordered)",
+			mode            = .Single,
+			options         = []core.Action_Item_Option_In{{label = "SQLite"}, {label = "Postgres"}},
+			allow_free_text = true,
+			status          = .Open,
+		}},
+	}, bridge).ok)
+	_, _, win_before := action_item_current()
+	testing.expect(t, win_before != nil && win_before.rev == 1, "window still has stale rev=1 before submit")
+
+	// Window submits rev=1 -> core refuses -> next frame drains state delta & resyncs -> notice shown!
+	ai_ui_stub_ok = true
+	action_item_submit()
+	testing.expect(t, action_item_open(), "overlay stays open after core refusal")
+	testing.expect(t, strings.contains(action_item_ui.err, "The agent changed this question"), "core refusal shown")
+	testing.expect(t, !action_item_ui.submitting && action_item_ui.pending_req == 0, "no pending request after refusal")
+
+	// Next frame receives the state update and resyncs the overlay: ticks cleared, typed text kept, notice drawn.
+	for core.window_link_pump() {}
+	client_drain()
+	cmds := ui_layout(1280, 820)
+	testing.expect_value(t, action_item_ui.item_rev, u64(2))
+	testing.expect(t, !action_item_ui.selected[0], "stale tick cleared after resync")
+	testing.expect_value(t, tf_text(&action_item_ui.field), "keep my note")
+	testing.expect(t, action_item_ui.changed_notice, "changed notice armed")
+	testing.expect(t, clay.GetElementData(clay.ID("act_changed")).found, "act_changed banner drawn")
+	testing.expect(t, ai_ui_has_text(ai_ui_texts(cmds)[:], "The agent changed this question"), "notice text rendered")
 }

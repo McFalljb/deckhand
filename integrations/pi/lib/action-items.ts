@@ -54,6 +54,7 @@ export interface ActionItemsState {
 	version: 1;
 	nextId: number;
 	items: ActionItemRecord[];
+	held?: boolean;
 }
 
 export interface WireActionItem {
@@ -147,6 +148,7 @@ export function cloneState(s: ActionItemsState): ActionItemsState {
 			options: it.options.map((o) => ({ ...o })),
 			...(it.answer ? { answer: { ...it.answer, selected: [...it.answer.selected] } } : {}),
 		})),
+		...(s.held ? { held: true } : {}),
 	};
 }
 
@@ -175,6 +177,7 @@ export function snapshotState(s: ActionItemsState): ActionItemsState {
 				...(it.answer ? { answer: { ...it.answer, selected: [...it.answer.selected], text: "" } } : {}),
 			};
 		}),
+		...(s.held ? { held: true } : {}),
 	};
 }
 
@@ -276,6 +279,7 @@ export function updateItem(
 	s: ActionItemsState,
 	input: UpdateInput,
 	now = Date.now(),
+	minRev = 1,
 ): { item?: ActionItemRecord; error?: string } {
 	const id = typeof input.id === "string" ? input.id.trim() : "";
 	if (!id) return { error: "id is required for update" };
@@ -326,7 +330,10 @@ export function updateItem(
 	item.context = nextContext;
 	item.default_plan = nextDefaultPlan;
 	item.allow_free_text = nextAllowFree;
-	if (contentChanged) item.rev = Math.max(1, item.rev || 1) + 1;
+	if (contentChanged) {
+		const floor = Number.isInteger(minRev) && minRev >= 1 ? minRev : 1;
+		item.rev = Math.max(Math.max(1, item.rev || 1) + 1, floor);
+	}
 	item.updatedAt = now;
 	return { item };
 }
@@ -423,7 +430,10 @@ export function markDelivered(s: ActionItemsState, refs: readonly DeliveredRef[]
 			count++;
 		}
 	}
-	if (count > 0) pruneResolved(s);
+	if (count > 0) {
+		pruneResolved(s);
+		if (pendingAnswers(s).length === 0) delete s.held;
+	}
 	return count;
 }
 
@@ -533,9 +543,10 @@ export function stateFromBranch(entries: Iterable<unknown>): ActionItemsState {
 
 function parseSnapshot(data: unknown): ActionItemsState | undefined {
 	if (!data || typeof data !== "object") return undefined;
-	const d = data as { version?: unknown; nextId?: unknown; items?: unknown };
+	const d = data as { version?: unknown; nextId?: unknown; items?: unknown; held?: unknown };
 	if (!Array.isArray(d.items)) return undefined;
 	const nextId = typeof d.nextId === "number" && Number.isInteger(d.nextId) && d.nextId >= 1 ? d.nextId : 1;
+	const held = d.held === true;
 	const items: ActionItemRecord[] = [];
 	for (const raw of d.items) {
 		const x = raw as Record<string, unknown> | null | undefined;
@@ -578,7 +589,7 @@ function parseSnapshot(data: unknown): ActionItemsState | undefined {
 		const m = it.id.match(/^ai-(\d+)$/);
 		if (m) maxSuffix = Math.max(maxSuffix, Number(m[1]));
 	}
-	return { version: 1, nextId: Math.max(nextId, maxSuffix + 1), items };
+	return { version: 1, nextId: Math.max(nextId, maxSuffix + 1), items, ...(held ? { held: true } : {}) };
 }
 
 export function formatListResult(items: readonly ActionItemRecord[], filter: "open" | "all"): string {

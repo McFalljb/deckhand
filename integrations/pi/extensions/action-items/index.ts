@@ -84,7 +84,6 @@ export default function (pi: ExtensionAPI) {
 	let bridgeReady = false;
 	let dialogs = 0;
 	let compacting = false;
-	let holdAutoFlush = false;
 	let state: ActionItemsState = emptyState();
 	let sessionId = "";
 	const highestRevById = new Map<string, number>();
@@ -125,7 +124,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function scheduleFlush() {
-		if (!active || holdAutoFlush || flushTimer) return;
+		if (!active || state.held || flushTimer) return;
 		flushTimer = setTimeout(() => {
 			flushTimer = undefined;
 			maybeFlush();
@@ -153,8 +152,10 @@ export default function (pi: ExtensionAPI) {
 		if (reconciled > 0) publish();
 	}
 
-	function buildPendingBatch(curSessionId: string) {
-		const pending = pendingAnswers(state);
+	function buildPendingBatch(curSessionId: string, exclude?: ReadonlyMap<string, number>) {
+		const pending = pendingAnswers(state).filter(
+			(it) => !exclude || (exclude.get(it.id) ?? 0) < it.answer!.answerRev,
+		);
 		if (pending.length === 0) return undefined;
 		const batchId = randomUUID();
 		const delivered = pending.map((it) => ({ id: it.id, answerRev: it.answer!.answerRev }));
@@ -167,7 +168,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function maybeFlush() {
-		if (!active || !ctx || !bridgeReady || compacting || dialogs > 0 || inFlight || holdAutoFlush) return;
+		if (!active || !ctx || !bridgeReady || compacting || dialogs > 0 || inFlight || state.held) return;
 		try {
 			if (!ctx.isIdle()) return;
 			const curSessionId = ctx.sessionManager.getSessionId();
@@ -177,17 +178,8 @@ export default function (pi: ExtensionAPI) {
 			const batch = buildPendingBatch(curSessionId);
 			if (!batch) return;
 
-			const { batchId } = batch.inFlight;
 			inFlight = batch.inFlight;
-			const maybePromise = (pi.sendMessage as (m: unknown, o: unknown) => unknown)(
-				batch.message,
-				{ triggerTurn: true, deliverAs: "followUp" },
-			);
-			if (maybePromise && typeof (maybePromise as PromiseLike<unknown>).then === "function") {
-				Promise.resolve(maybePromise).catch(() => {
-					if (inFlight?.batchId === batchId) inFlight = undefined;
-				});
-			}
+			pi.sendMessage(batch.message, { triggerTurn: true, deliverAs: "followUp" });
 		} catch {
 			inFlight = undefined;
 		}
@@ -249,7 +241,9 @@ export default function (pi: ExtensionAPI) {
 					};
 				}
 				if (op === "update") {
-					const { item, error } = updateItem(state, params);
+					const id = typeof params?.id === "string" ? params.id.trim() : "";
+					const minRev = id ? (highestRevById.get(id) ?? 0) + 1 : 1;
+					const { item, error } = updateItem(state, params, Date.now(), minRev);
 					if (error || !item) throw new Error(error ?? "could not update action item");
 					rememberRevs([item]);
 					persist();
@@ -307,19 +301,22 @@ export default function (pi: ExtensionAPI) {
 			req.reply({ ok: false, error: error ?? "could not record answer" });
 			return;
 		}
+		let idle = false;
+		try {
+			idle = ctx.isIdle();
+		} catch {}
+		if (idle && state.held) {
+			// Answering while idle lifts any Esc / /tree hold so held + new answers go together.
+			delete state.held;
+		}
 		// Persist answered_pending on the session branch BEFORE acknowledging the core.
 		persist();
 		publish();
 		req.reply({ ok: true });
-		try {
-			if (ctx.isIdle()) {
-				// Answering while idle starts a turn right away (even if earlier answers were held
-				// after Esc or /tree) and clears any stale inFlight left by a rejected _prepareRun.
-				inFlight = undefined;
-				holdAutoFlush = false;
-				scheduleFlush();
-			}
-		} catch {}
+		if (idle) {
+			// Do not clear inFlight here: an earlier batch may still be queued in pi waiting to start.
+			scheduleFlush();
+		}
 	});
 
 	pi.on("session_start", (_e, c) => {
@@ -330,7 +327,6 @@ export default function (pi: ExtensionAPI) {
 		active = true;
 		dialogs = 0;
 		compacting = false;
-		holdAutoFlush = false;
 		registerTool();
 		replayFromCtx(c);
 		pi.events.emit(BRIDGE_READY_QUERY, undefined);
@@ -347,8 +343,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_tree", (_e, c) => {
 		if (!active) return;
 		replayFromCtx(c);
-		// Navigating /tree must not auto-start a turn; hold pending answers for the next prompt.
-		holdAutoFlush = true;
+		// Navigating /tree must not auto-start a turn; hold pending answers for the next run.
+		if (pendingAnswers(state).length > 0 && !state.held) {
+			state.held = true;
+			persist();
+		}
 	});
 
 	pi.on("session_before_compact", (e) => {
@@ -373,25 +372,35 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", (e, c) => {
 		if (!active) return;
 		ctx = c;
-		const ev = e as { messageType?: unknown; message?: { customType?: unknown; details?: { batchId?: unknown } } } | undefined;
-		// When this run was triggered by our own maybeFlush() custom message, do not duplicate it.
-		if (
-			ev?.messageType === "custom" &&
-			ev?.message?.customType === ACTION_ITEMS_ANSWER_MSG_TYPE &&
-			inFlight &&
-			ev?.message?.details?.batchId === inFlight.batchId
-		) {
+		const ev = e as {
+			messageType?: unknown;
+			message?: { customType?: unknown; details?: { batchId?: unknown; delivered?: unknown } };
+		} | undefined;
+		// Whenever the run's trigger is our own answer message, return nothing regardless of inFlight
+		// (e.g., if session_compact cleared inFlight between sendMessage and before_agent_start).
+		if (ev?.message?.customType === ACTION_ITEMS_ANSWER_MSG_TYPE) {
 			return;
 		}
 		try {
 			const curSessionId = c.sessionManager.getSessionId();
 			if (sessionId && curSessionId !== sessionId) return;
+			const exclude = new Map<string, number>();
+			const trigDelivered = ev?.message?.details?.delivered;
+			if (Array.isArray(trigDelivered)) {
+				for (const d of trigDelivered) {
+					const rec = d as { id?: unknown; answerRev?: unknown } | null | undefined;
+					if (typeof rec?.id === "string" && typeof rec?.answerRev === "number") {
+						const prev = exclude.get(rec.id) ?? 0;
+						if (rec.answerRev > prev) exclude.set(rec.id, rec.answerRev);
+					}
+				}
+			}
 			// A new run is starting: clear any stale unacknowledged inFlight and carry held answers
 			// into this run's first model call (persisted once at message_end by pi).
 			inFlight = undefined;
-			holdAutoFlush = false;
+			delete state.held;
 			reconcileBranch(c);
-			const batch = buildPendingBatch(curSessionId);
+			const batch = buildPendingBatch(curSessionId, exclude.size > 0 ? exclude : undefined);
 			if (!batch) return;
 			inFlight = batch.inFlight;
 			return { message: batch.message };
@@ -432,8 +441,11 @@ export default function (pi: ExtensionAPI) {
 		// never stalls until reload.
 		inFlight = undefined;
 		if ((e as { aborted?: unknown })?.aborted === true) {
-			// User stopped the agent (Esc): hold pending answers until the user starts the next run.
-			holdAutoFlush = true;
+			// User stopped the agent (Esc): hold pending answers across reload/restart until the next run.
+			if (pendingAnswers(state).length > 0 && !state.held) {
+				state.held = true;
+				persist();
+			}
 			return;
 		}
 		scheduleFlush();
@@ -442,7 +454,6 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		if (!active) return;
 		active = false;
-		holdAutoFlush = false;
 		clearTimeout(flushTimer);
 		flushTimer = undefined;
 		inFlight = undefined;

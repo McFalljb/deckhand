@@ -72,12 +72,13 @@ Action_Item_Finished :: struct {
 
 @(private = "file")
 Action_Item_Draft :: struct {
-	tab_id:   u64,
-	item_id:  string, // heap
-	item_rev: u64,
-	item_sig: u64,
-	selected: [core.ACTION_ITEM_OPTIONS_MAX]bool,
-	text:     string, // heap
+	tab_id:        u64,
+	item_id:       string, // heap
+	item_rev:      u64,
+	item_sig:      u64,
+	selected:      [core.ACTION_ITEM_OPTIONS_MAX]bool,
+	text:          string, // heap
+	missing_since: time.Time,
 }
 
 Action_Item_UI :: struct {
@@ -114,8 +115,10 @@ action_item_ui: Action_Item_UI
 
 ACTION_ITEMS_FOLD_ID :: "_deckhand_action_items"
 ACTION_ITEM_ANSWER_WAIT :: 5 * time.Second
+ACTION_ITEM_DRAFT_GRACE :: 15 * time.Second
 ACTION_ITEM_CARD_MAX_W :: 680
 ACTION_ITEM_COUNT_HINT_AT :: (core.ACTION_ITEM_ANSWER_TEXT_MAX * 3) / 4
+ACTION_ITEM_PREV_PENDING_MSG :: "Sending the previous answer..."
 
 action_item_open :: proc() -> bool {return action_item_ui.open}
 
@@ -194,6 +197,7 @@ ai_draft_save :: proc(tab_id: u64, item_id: string, rev: u64, sig: u64, selected
 		d.item_rev = rev
 		d.item_sig = sig
 		d.selected = selected
+		d.missing_since = {}
 		ai_set_s(&d.text, text)
 		return
 	}
@@ -212,22 +216,40 @@ ai_draft_save :: proc(tab_id: u64, item_id: string, rev: u64, sig: u64, selected
 	})
 }
 
-@(private = "file")
-ai_drafts_prune :: proc() {
+ai_drafts_prune :: proc(now: time.Time = {}) {
+	ts := now._nsec != 0 ? now : time.now()
 	heap := runtime.heap_allocator()
 	for i := len(action_item_ui.drafts) - 1; i >= 0; i -= 1 {
-		d := action_item_ui.drafts[i]
+		d := &action_item_ui.drafts[i]
 		_, tab, _ := find_tab(d.tab_id)
-		keep := false
-		if tab != nil {
-			for it in tab.action_items {
-				if it.id == d.item_id {
-					keep = true
-					break
-				}
+		if tab == nil {
+			delete(d.item_id, heap)
+			delete(d.text, heap)
+			ordered_remove(&action_item_ui.drafts, i)
+			continue
+		}
+		found := false
+		for it in tab.action_items {
+			if it.id == d.item_id {
+				found = true
+				break
 			}
 		}
-		if !keep {
+		if found {
+			d.missing_since = {}
+			continue
+		}
+		// Non-empty list without this item means it was explicitly withdrawn or delivered;
+		// an empty list may be a brief pi /reload bridge drop, so wait a short grace period.
+		prune := len(tab.action_items) > 0
+		if !prune {
+			if d.missing_since._nsec == 0 {
+				d.missing_since = ts
+			} else if time.diff(d.missing_since, ts) >= ACTION_ITEM_DRAFT_GRACE {
+				prune = true
+			}
+		}
+		if prune {
 			delete(d.item_id, heap)
 			delete(d.text, heap)
 			ordered_remove(&action_item_ui.drafts, i)
@@ -755,6 +777,9 @@ action_item_row_tip :: proc(h: Hit_Action_Item) -> (string, string) {
 	for it in tab.action_items {
 		if it.id != h.item_id do continue
 		if it.status == .Answered_Pending {
+			if tab.agent != .Working {
+				return fmt.tprintf("%s\nAnswer held for next run — click to edit", it.title), ""
+			}
 			return fmt.tprintf("%s\nAnswer queued for end of turn — click to edit", it.title), ""
 		}
 		return fmt.tprintf("%s\nClick to answer", it.title), ""
@@ -1089,8 +1114,32 @@ action_item_layout :: proc(w, h: f32) {
 				border = {color = cc(th.border), width = {top = pu(core.BORDER_W)}},
 			}) {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
+					has_held := false
+					if tab != nil && tab.agent != .Working {
+						for x in tab.action_items {
+							if x.status == .Answered_Pending {
+								has_held = true
+								break
+							}
+						}
+					}
 					foot_err := u.err != "" || it == nil
-					foot_msg := u.err != "" ? u.err : (it == nil ? "Item is no longer open" : (u.submitting ? "Sending answer…" : "Delivered when the agent's turn ends (or now if idle)"))
+					foot_msg: string
+					if u.err != "" {
+						foot_msg = u.err
+					} else if it == nil {
+						foot_msg = "Item is no longer open"
+					} else if u.submitting {
+						foot_msg = "Sending answer…"
+					} else if u.pending_req != 0 {
+						foot_msg = ACTION_ITEM_PREV_PENDING_MSG
+					} else if has_held {
+						foot_msg = "Held for the agent's next run (submitting while idle sends all queued answers)"
+					} else if tab != nil && tab.agent == .Working {
+						foot_msg = "Delivered when the agent's turn ends"
+					} else {
+						foot_msg = "Delivered when the agent's turn ends (or starts a turn if idle)"
+					}
 					fcfg := txt(foot_err ? th.error : th.text_muted, FONT_UI_SMALL)
 					fcfg.wrapMode = .Words
 					clay.TextDynamic(foot_msg, fcfg)
@@ -1099,7 +1148,7 @@ action_item_layout :: proc(w, h: f32) {
 					button(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Cancel)), "Cancel", false, ui_hover == Hit(Hit_Action_Item_UI{what = .Cancel}), "Esc")
 				}
 				submit_label := (it != nil && it.status == .Answered_Pending) ? "Update answer" : "Submit"
-				can_submit := it != nil && !u.submitting
+				can_submit := it != nil && !u.submitting && u.pending_req == 0
 				if can_submit {
 					if clay.UI()({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}, border = ai_focus_ring(u.focus == .Submit), cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))}) {
 						button(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Submit)), submit_label, true, ui_hover == Hit(Hit_Action_Item_UI{what = .Submit}), "⌘↩")
@@ -1192,6 +1241,9 @@ action_item_tick :: proc() -> bool {
 	u.pending_working = false
 
 	same_open := u.open && u.tab_id == tab_id && u.item_id == item_id
+	if u.open && !same_open && u.err == ACTION_ITEM_PREV_PENDING_MSG {
+		ai_set_s(&u.err, "")
+	}
 	if !ok {
 		msg := err != "" ? err : "could not submit answer"
 		if same_open {
@@ -1237,6 +1289,11 @@ action_item_on_event :: proc(ev: core.Event) {
 action_item_submit :: proc() {
 	u := &action_item_ui
 	if !u.open || u.submitting do return
+	if u.pending_req != 0 {
+		ai_set_s(&u.err, ACTION_ITEM_PREV_PENDING_MSG)
+		app.redraw = true
+		return
+	}
 	_, tab, it := action_item_current()
 	if it == nil {
 		ai_set_s(&u.err, "This action item is no longer open")

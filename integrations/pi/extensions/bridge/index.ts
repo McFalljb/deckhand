@@ -103,8 +103,6 @@ export default function (pi: ExtensionAPI) {
 	let actionItems: WireActionItem[] = [];
 	let actionItemsSent = ""; // last action_items.set JSON sent on this connection
 	let actionItemsReqId = ""; // line id of the latest in-flight action_items.set
-	let actionItemsReqKey = ""; // payload JSON of actionItemsReqId
-	let actionItemsRefusedKey = ""; // payload JSON already resynced once after refusal (prevents loops)
 	let lastActionItemsErr = ""; // dedupe repeated refusal logs on one connection
 	let idleTimer: NodeJS.Timeout | undefined;
 	const waiters = new Map<unknown, NodeJS.Timeout | undefined>(); // pi.wait_idle id -> its timeout
@@ -194,7 +192,6 @@ export default function (pi: ExtensionAPI) {
 		const id = `b${++seq}`;
 		actionItemsSent = key;
 		actionItemsReqId = id;
-		actionItemsReqKey = key;
 		sock.write(line({ id, ...msg }));
 	}
 
@@ -210,9 +207,7 @@ export default function (pi: ExtensionAPI) {
 	function handle(m: Record<string, any>) {
 		if (m.type === "result") {
 			if (actionItemsReqId && m.id === actionItemsReqId) {
-				const sentKey = actionItemsReqKey;
 				actionItemsReqId = "";
-				actionItemsReqKey = "";
 				const res = m.result as { ok?: unknown; error?: unknown } | undefined;
 				if (res?.ok === false) {
 					const err = typeof res.error === "string" && res.error ? res.error : "refused";
@@ -221,16 +216,7 @@ export default function (pi: ExtensionAPI) {
 						lastActionItemsErr = err;
 						console.error(`[deckhand-bridge] action_items.set refused: ${err}`);
 					}
-					pi.events.emit("deckhand:action_items:sync_error", { error: err });
-					if (JSON.stringify({ type: "action_items.set", items: actionItems }) !== sentKey) {
-						flushActionItems();
-					} else if (actionItemsRefusedKey !== sentKey) {
-						// One resync attempt per refused payload so a permanent refusal cannot spin-loop.
-						actionItemsRefusedKey = sentKey;
-						pi.events.emit(ACTION_ITEMS_SYNC_EVENT, undefined);
-					}
 				} else {
-					actionItemsRefusedKey = "";
 					lastActionItemsErr = "";
 				}
 				return;
@@ -367,8 +353,6 @@ export default function (pi: ExtensionAPI) {
 						panelSent.clear();
 						actionItemsSent = "";
 						actionItemsReqId = "";
-						actionItemsReqKey = "";
-						actionItemsRefusedKey = "";
 						lastActionItemsErr = "";
 						flushAcks(); // before pi.session: Deckhand clears those comments before it sends the rest again
 						sendSession();

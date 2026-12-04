@@ -679,40 +679,37 @@ test("A2: agent_settled{aborted:true} and session_tree hold pending answers unti
 	});
 });
 
-test("A5 + compaction: rejected sendMessage does not stall delivery, and compaction preserves pending answers", async () => {
+test("A5 + compaction: stalled sendMessage recovers on agent_settled or before_agent_start, and compaction preserves pending answers", async () => {
 	const mod = (await import("../extensions/action-items/index.ts")).default;
 
 	await withEnv({ DECKHAND_SOCKET: "/tmp/s.sock", DECKHAND_TOKEN: "tok" }, async () => {
 		const f = makeFakePi({ idle: false });
 		f.pi.events.on(BRIDGE_READY_QUERY, () => f.pi.events.emit(BRIDGE_READY_EVENT, true));
-		let failFirst = true;
-		const origSend = f.pi.sendMessage;
-		f.pi.sendMessage = (msg: any, opts: any) => {
-			if (failFirst) {
-				failFirst = false;
-				return Promise.reject(new Error("simulated _prepareRun rejection"));
-			}
-			return origSend(msg, opts);
-		};
 		mod(f.pi);
 		await f.emitHook("session_start");
 
 		await f.tools.get("action_item").execute("tc1", { action: "create", title: "Retry test" });
 		f.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-1", rev: 1, text: "Don't stall", reply: () => {} });
 
-		// First flush rejects asynchronously -> inFlight must clear so subsequent flush succeeds
+		// Real pi's sendMessage returns undefined (void). Simulate a stalled batch where message_start never arrives:
 		f.setIdle(true);
 		await f.emitHook("agent_settled", { aborted: false });
 		await new Promise((r) => setTimeout(r, 15));
-		assert.equal(f.sentMessages.length, 0, "rejected send did not deliver");
+		assert.equal(f.sentMessages.length, 1, "initial flush sent");
 
-		// Next settle (or retry) delivers cleanly without needing reload
+		// Recovery path 1: next agent_settled clears stalled inFlight and re-flushes cleanly
 		await f.emitHook("agent_settled", { aborted: false });
 		await new Promise((r) => setTimeout(r, 15));
-		assert.equal(f.sentMessages.length, 1, "delivery recovered after rejected send");
-		await f.deliverStarted(f.sentMessages[0].msg);
+		assert.equal(f.sentMessages.length, 2, "agent_settled recovers a stalled batch");
 
-		// Compaction replay with an item still pending
+		// Recovery path 2: stalled batch also recovers when the user starts a new run via before_agent_start
+		const res = await f.emitHook("before_agent_start", { messageType: "user", prompt: "Continue anyway" });
+		const injected = res.find((r: any) => r?.message)?.message;
+		assert.ok(injected, "before_agent_start clears stalled inFlight and carries pending answer");
+		assert.match(injected.content, /Don't stall/);
+		await f.deliverStarted(injected);
+
+		// Compaction pause & replay with an item still pending
 		await f.tools.get("action_item").execute("tc2", { action: "create", title: "Survives compaction" });
 		f.setIdle(false);
 		f.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-2", rev: 1, text: "After compact", reply: () => {} });
@@ -721,12 +718,155 @@ test("A5 + compaction: rejected sendMessage does not stall delivery, and compact
 		// While manual compaction is active, flush waits
 		await f.emitHook("agent_settled", { aborted: false });
 		await new Promise((r) => setTimeout(r, 15));
-		assert.equal(f.sentMessages.length, 1, "does not flush during manual compaction");
+		assert.equal(f.sentMessages.length, 2, "does not flush during manual compaction");
 		// Compaction finishes -> replays pending item from branch and delivers once
 		await f.emitHook("session_compact");
 		await new Promise((r) => setTimeout(r, 15));
-		assert.equal(f.sentMessages.length, 2, "pending answer delivered after compaction finishes");
-		assert.match(f.sentMessages[1].msg.content, /After compact/);
+		assert.equal(f.sentMessages.length, 3, "pending answer delivered after compaction finishes");
+		assert.match(f.sentMessages[2].msg.content, /After compact/);
+	});
+});
+
+test("N1: no double delivery across compaction during start, idle answer after abort, or queued batch while idle", async () => {
+	const mod = (await import("../extensions/action-items/index.ts")).default;
+
+	await withEnv({ DECKHAND_SOCKET: "/tmp/s.sock", DECKHAND_TOKEN: "tok" }, async () => {
+		// Case 1: maybeFlush sends B1 -> pi runs session_compact (clears inFlight) -> before_agent_start fires with B1 as trigger
+		const f1 = makeFakePi({ idle: false });
+		f1.pi.events.on(BRIDGE_READY_QUERY, () => f1.pi.events.emit(BRIDGE_READY_EVENT, true));
+		mod(f1.pi);
+		await f1.emitHook("session_start");
+		await f1.tools.get("action_item").execute("tc1", { action: "create", title: "Deploy?" });
+		f1.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-1", rev: 1, text: "Ship it", reply: () => {} });
+
+		f1.setIdle(true);
+		await f1.emitHook("agent_settled", { aborted: false });
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(f1.sentMessages.length, 1, "B1 sent");
+		const b1 = f1.sentMessages[0].msg;
+
+		// Compaction runs while starting B1's run, then before_agent_start fires with B1 as trigger
+		f1.setIdle(false);
+		await f1.emitHook("session_compact");
+		const startRes = await f1.emitHook("before_agent_start", { messageType: "custom", message: b1 });
+		assert.equal(
+			startRes.find((r: any) => r?.message),
+			undefined,
+			"before_agent_start must return no message when triggered by our own answer message even after session_compact",
+		);
+		await f1.deliverStarted(b1);
+		assert.equal(f1.sentMessages.length, 1, "delivered exactly once");
+
+		// Robustness: even on a non-answer-type trigger carrying details.delivered, already-listed (id, answerRev) is excluded
+		await f1.tools.get("action_item").execute("tc2", { action: "create", title: "Item A" });
+		await f1.tools.get("action_item").execute("tc3", { action: "create", title: "Item B" });
+		f1.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-2", rev: 1, text: "Ans A", reply: () => {} });
+		f1.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-3", rev: 1, text: "Ans B", reply: () => {} });
+		const exclRes = await f1.emitHook("before_agent_start", {
+			messageType: "user",
+			message: { customType: "other", details: { delivered: [{ id: "ai-2", answerRev: 1 }] } },
+		});
+		const exclMsg = exclRes.find((r: any) => r?.message)?.message;
+		assert.ok(exclMsg, "unlisted item B still included");
+		assert.ok(!exclMsg.content.includes("Ans A"), "item already in trigger details.delivered excluded");
+		assert.ok(exclMsg.content.includes("Ans B"), "other pending item included");
+
+		// Case 2: answer while idle after an abort delivers everything held + new answer exactly once
+		const f2 = makeFakePi({ idle: false });
+		f2.pi.events.on(BRIDGE_READY_QUERY, () => f2.pi.events.emit(BRIDGE_READY_EVENT, true));
+		mod(f2.pi);
+		await f2.emitHook("session_start");
+		await f2.tools.get("action_item").execute("tc1", { action: "create", title: "Held Q" });
+		await f2.tools.get("action_item").execute("tc2", { action: "create", title: "Idle Q" });
+		await f2.tools.get("action_item").execute("tc3", { action: "create", title: "Later Q" });
+		f2.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-1", rev: 1, text: "Held ans", reply: () => {} });
+		f2.setIdle(true);
+		await f2.emitHook("agent_settled", { aborted: true });
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(f2.sentMessages.length, 0, "held after abort");
+
+		// Answer ai-2 while idle -> sends ONE batch with both ai-1 and ai-2
+		f2.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-2", rev: 1, text: "Idle ans", reply: () => {} });
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(f2.sentMessages.length, 1, "idle answer sends held + new in one batch");
+		const batch = f2.sentMessages[0].msg;
+		assert.ok(batch.content.includes("Held ans") && batch.content.includes("Idle ans"));
+
+		// Answering ai-3 while batch is still queued in pi (ctx.isIdle() still true, message_start not yet fired)
+		// must NOT clear inFlight or fire a second sendMessage overlapping batch!
+		f2.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-3", rev: 1, text: "Third ans", reply: () => {} });
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(f2.sentMessages.length, 1, "must not clear inFlight while earlier batch is still queued");
+
+		// Trigger fires for batch -> no duplicate injection; delivering batch + settling delivers ai-3 once
+		const batchStart = await f2.emitHook("before_agent_start", { messageType: "custom", message: batch });
+		assert.equal(batchStart.find((r: any) => r?.message), undefined);
+		await f2.deliverStarted(batch);
+		await f2.emitHook("agent_settled", { aborted: false });
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(f2.sentMessages.length, 2, "ai-3 delivered after first batch settles");
+		assert.ok(f2.sentMessages[1].msg.content.includes("Third ans"));
+		assert.ok(!f2.sentMessages[1].msg.content.includes("Held ans"));
+	});
+});
+
+test("N2: hold survives /reload and restart after Esc, and still delivers on next run", async () => {
+	const mod = (await import("../extensions/action-items/index.ts")).default;
+
+	await withEnv({ DECKHAND_SOCKET: "/tmp/s.sock", DECKHAND_TOKEN: "tok" }, async () => {
+		const f1 = makeFakePi({ idle: false });
+		f1.pi.events.on(BRIDGE_READY_QUERY, () => f1.pi.events.emit(BRIDGE_READY_EVENT, true));
+		mod(f1.pi);
+		await f1.emitHook("session_start");
+		await f1.tools.get("action_item").execute("tc1", { action: "create", title: "Held across reload" });
+		f1.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-1", rev: 1, text: "Wait for me", reply: () => {} });
+
+		// User presses Esc -> aborted
+		f1.setIdle(true);
+		await f1.emitHook("agent_settled", { aborted: true });
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(f1.sentMessages.length, 0);
+
+		// Simulate /reload or restart on the same branch while idle + bridge ready
+		const savedBranch = JSON.parse(JSON.stringify(f1.branch));
+		const f2 = makeFakePi({ idle: true, branch: savedBranch });
+		f2.pi.events.on(BRIDGE_READY_QUERY, () => f2.pi.events.emit(BRIDGE_READY_EVENT, true));
+		mod(f2.pi);
+		await f2.emitHook("session_start");
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(f2.sentMessages.length, 0, "persisted hold prevents auto-trigger after /reload or restart");
+
+		// Next run carries the held answer via before_agent_start
+		const res = await f2.emitHook("before_agent_start", { messageType: "user", prompt: "Resume" });
+		const injected = res.find((r: any) => r?.message)?.message;
+		assert.ok(injected, "held answer still delivered with next run after reload");
+		assert.match(injected.content, /Wait for me/);
+	});
+});
+
+test("N3: /tree back and update differently never reuses a revision number", async () => {
+	const mod = (await import("../extensions/action-items/index.ts")).default;
+
+	await withEnv({ DECKHAND_SOCKET: "/tmp/s.sock", DECKHAND_TOKEN: "tok" }, async () => {
+		const f = makeFakePi({ idle: false });
+		f.pi.events.on(BRIDGE_READY_QUERY, () => f.pi.events.emit(BRIDGE_READY_EVENT, true));
+		mod(f.pi);
+		await f.emitHook("session_start");
+
+		// Create ai-1 (rev 1), then update to Variant A (rev 2)
+		await f.tools.get("action_item").execute("tc1", { action: "create", title: "Original" });
+		const afterCreate = f.branch.slice();
+		await f.tools.get("action_item").execute("tc2", { action: "update", id: "ai-1", title: "Variant A" });
+		const revA = f.published.at(-1)!.find((x: any) => x.id === "ai-1").rev;
+		assert.equal(revA, 2);
+
+		// /tree back to afterCreate (rev 1), then update differently to Variant B
+		f.branch.length = 0;
+		f.branch.push(...afterCreate);
+		await f.emitHook("session_tree");
+		await f.tools.get("action_item").execute("tc3", { action: "update", id: "ai-1", title: "Variant B" });
+		const revB = f.published.at(-1)!.find((x: any) => x.id === "ai-1").rev;
+		assert.ok(revB > revA, `Variant B must get a fresh rev > ${revA}, got ${revB}`);
 	});
 });
 
@@ -770,9 +910,11 @@ test("A3: end-to-end bridge test (pi.action_item_answer -> action_items.set befo
 	});
 	await new Promise<void>((resolve) => server.listen(sockPath, resolve));
 
-	const syncErrors: any[] = [];
+	const loggedErrors: string[] = [];
 	const origConsoleError = console.error;
-	console.error = () => {};
+	console.error = (...args: unknown[]) => {
+		loggedErrors.push(args.map(String).join(" "));
+	};
 	try {
 		await withEnv({ DECKHAND_SOCKET: sockPath, DECKHAND_TOKEN: "tok-e2e" }, async () => {
 			const f = makeFakePi({ idle: false });
@@ -780,7 +922,6 @@ test("A3: end-to-end bridge test (pi.action_item_answer -> action_items.set befo
 			f.pi.sendUserMessage = () => {};
 			f.ctx.hasPendingMessages = () => false;
 			f.ctx.sessionManager.getSessionFile = () => "/tmp/s.jsonl";
-			f.pi.events.on("deckhand:action_items:sync_error", (e: any) => syncErrors.push(e));
 
 			bridgeMod(f.pi);
 			itemsMod(f.pi);
@@ -809,11 +950,18 @@ test("A3: end-to-end bridge test (pi.action_item_answer -> action_items.set befo
 				const replyIdx = after.findIndex((m) => m.id === "ans-1" && m.result?.ok === true);
 				assert.ok(setIdx >= 0 && replyIdx >= 0 && setIdx < replyIdx, "action_items.set sent before pi.action_item_answer reply");
 
-				// Refused action_items.set surfaces sync_error and does not permanently cache the refused payload
+				// Refused action_items.set logs once and does NOT auto-resync the refused payload
+				const setsBeforeRefusal = received.filter((m) => m.type === "action_items.set").length;
 				refuseNextSet = true;
 				await f.tools.get("action_item").execute("tc2", { action: "create", title: "Second item" });
-				await waitFor(() => syncErrors.length >= 1, "sync_error on refusal");
-				assert.match(syncErrors[0].error, /too many action items/);
+				await waitFor(() => loggedErrors.length >= 1, "refusal logged once");
+				assert.match(loggedErrors[0], /action_items\.set refused: too many action items/);
+				await new Promise((r) => setTimeout(r, 30));
+				assert.equal(
+					received.filter((m) => m.type === "action_items.set").length,
+					setsBeforeRefusal + 1,
+					"does not re-send a refused payload",
+				);
 
 				// Drop socket -> bridge reconnects and resyncs canonical items
 				const beforeReconnect = received.length;

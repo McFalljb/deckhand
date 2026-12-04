@@ -988,8 +988,10 @@ right sidebar (regular sessions, Chats, and Atlas Control Center) in the native 
 - **Delivery and editing:** answers submitted while the agent is working queue as **queued** and
   arrive together as one follow-up message when the turn finishes normally (or start a turn
   immediately if the agent is idle). If you stop the agent with **Esc** or navigate with `/tree`,
-  queued answers are held instead of restarting the agent and arrive with your next prompt. Click a
-  queued item before delivery to edit your answer.
+  queued answers are held (including across `/reload` or restart) instead of restarting the agent:
+  they go with the agent's next run (normally your next prompt, or any run another extension
+  starts), and answering or editing an item while the agent is idle sends all held answers
+  together right away. Click a queued item before delivery to edit your answer.
 - **Attention:** while the agent works, its status stays working; once it becomes idle with open
   action items still unanswered, the session shows a **?** mark.
 - **Turning it off:** toggle **Action items** (`action-items`) in Settings › Coding agents › pi.

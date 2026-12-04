@@ -1507,8 +1507,12 @@ ime_commit :: proc(text: string) {
 	ime_set_marked("", 0)
 	if peek_is_open() { 	// a peek is for looking: the text goes nowhere (ui_peek.odin)
 	} else if f, _, _ := focused_field(); f != nil {
-		tf_insert(f, text)
-		if action_item_open() do action_item_on_ime_commit()
+		if action_item_open() && f == &action_item_ui.field {
+			ai_field_insert(f, text)
+			action_item_on_ime_commit()
+		} else {
+			tf_insert(f, text)
+		}
 		if state.focus_widget == "palette" do palette_edited()
 		if state.focus_widget == "sidebar_filter" do attention_keyed = false // typed in: Space is a space again (ui_peek.odin)
 	} else if action_item_open() { // modal overlay with non-text focus: never leak IME text to terminal behind scrim

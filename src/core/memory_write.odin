@@ -83,8 +83,24 @@ memory_daily_agent_cap := MEMORY_DAILY_AGENT_WRITE_CAP
 memory_write_mu: sync.Mutex
 
 // Test hook: if non-nil, called right before memory_write_atomic writes a file.
-@(private)
+@(private = "file")
+memory_write_fail_hook_mu: sync.Mutex
+@(private = "file")
 memory_write_fail_hook: proc(path: string) -> bool
+
+@(private = "package")
+memory_write_set_fail_hook :: proc(hook: proc(path: string) -> bool) {
+	sync.lock(&memory_write_fail_hook_mu)
+	memory_write_fail_hook = hook
+	sync.unlock(&memory_write_fail_hook_mu)
+}
+
+@(private = "package")
+memory_write_get_fail_hook :: proc() -> proc(path: string) -> bool {
+	sync.lock(&memory_write_fail_hook_mu)
+	defer sync.unlock(&memory_write_fail_hook_mu)
+	return memory_write_fail_hook
+}
 
 // ---- entry model & formatting ----
 
@@ -617,7 +633,7 @@ memory_path_has_dotdot :: proc(path: string) -> bool {
 
 @(private = "package")
 memory_write_atomic :: proc(mem_dir, path, body: string) -> (ok: bool, err: string) {
-	if memory_write_fail_hook != nil && memory_write_fail_hook(path) {
+	if hook := memory_write_get_fail_hook(); hook != nil && hook(path) {
 		return false, "injected memory write failure"
 	}
 	if mem_dir == "" || path == "" do return false, "invalid path"

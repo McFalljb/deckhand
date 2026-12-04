@@ -609,9 +609,9 @@ controlled by the local user from the Atlas Page and CLI.
       `O_NOFOLLOW`, atomic rename, `version: 1`, cap 500 entries and 512 KiB; statuses `new` < 7d,
       `ongoing`, `resolved` after 7d absence, resolved entries older than `tool_calls` retention
       pruned at refresh; header records `scope_accounts_hash`) is written **only** by
-      `atlas_problems_refresh_state_if_due` from `memory_sync_tick` after a background sync pass
-      closes its write handle (when sync generation changed, throttled to at most once per 15 min,
-      in default-accounts + `pi` scope across projects). New entries record observed first/last
+      `atlas_problems_refresh_state_from_worker` on `memory_sync_worker` after a background sync pass
+      finishes and reports completion (when sync generation changed, throttled to at most once per
+      15 min, in default-accounts + `pi` scope across projects, interruptible on shutdown). New entries record observed first/last
       seen times (never clamped to refresh time), and a state file with a newer `version` is never
       overwritten. `atlas_problems` is strictly read-only, scoped callers (project tabs,
       `project_id`, `account`, `all_accounts`) never read the state file (`state_derived: true`),
@@ -619,12 +619,12 @@ controlled by the local user from the Atlas Page and CLI.
       with matching default accounts (otherwise ignored with `resolved_ignored: true`). A
       `TOOL_CALLS_SCHEMA_VER` bump preserves unchanged IDs and lets renamed IDs age out to
       `resolved` after 7 days while setting `reindexing: true` during backfill.
-    - **Core-thread cost (PR 1 vs PR 2):** In PR 1, `atlas_problems` and the background refresh run
-      synchronously on the core thread (measured ~310 ms combined at 700,000 `tool_calls` rows at
-      `-o:speed`; refresh attempts are throttled to at most once per 15 minutes even on failure, and
-      nothing calls `atlas_problems` routinely yet). PR 2 begins by moving `atlas_problems` onto the
-      existing asynchronous `memory_query` pending-result worker path and moving the periodic refresh
-      onto `memory_sync_worker` before any agent-facing tool is added.
+    - **Async execution:** `atlas_problems` resolves caller authority and scope on the core thread,
+      then executes on the shared bounded `Async_Job_Pool` (dedicated read-only WAL SQLite handle,
+      1 in flight per caller, 2 global, `pending` then private `finished`, cancellable on cancel,
+      disconnect, or tab close), and the 15-minute state refresh runs on `memory_sync_worker` after
+      each sync pass finishes and reports completion so the core thread runs no detector queries and
+      rebuild waiters are not delayed.
   - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
     proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
     Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,

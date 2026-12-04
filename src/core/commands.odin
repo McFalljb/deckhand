@@ -1915,9 +1915,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Atlas_Overview:
 		return atlas_overview_apply(c, caller)
 	case Atlas_Problems:
-		// Runs on the core thread in PR 1 (~310 ms at 700k rows; refresh throttled to 1/15m; no routine callers yet);
-		// PR 2 moves this onto memory_query's async pending-result path before adding any agent-facing tool.
-		return atlas_problems_apply(c, caller)
+		// Runs asynchronously on the shared bounded Async_Job_Pool (`pending` -> private `finished`, cancellable).
+		return atlas_problems_apply(c, caller, request_id)
 	case Curator_Report:
 		return curator_report_apply(c, caller)
 	case Rule_List:

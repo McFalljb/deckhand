@@ -598,7 +598,7 @@ memory_write_round2_simplifier_regressions :: proc(t: ^testing.T) {
 	memory_sync_reset()
 	ledger_reset(ddir)
 	defer {
-		memory_write_fail_hook = nil
+		memory_write_set_fail_hook(nil)
 		ledger_write_fail_hook = nil
 		memory_sync_reset()
 		ledger_reset()
@@ -687,11 +687,11 @@ memory_write_round2_simplifier_regressions :: proc(t: ^testing.T) {
 	testing.expect_value(t, ledger_count_recent_changes(.Memory, 86400, exclude_user = true), cap_before)
 
 	// 2b. Mid-Phase-1 write failure (ARCHIVE.md succeeds, lesson.md write fails): ARCHIVE.md restored to exact pre-op bytes.
-	memory_write_fail_hook = proc(path: string) -> bool {
+	memory_write_set_fail_hook(proc(path: string) -> bool {
 		return strings.has_suffix(path, "/recall/lesson.md")
-	}
+	})
 	r_disk_fail := run_command(Memory_Write{op = "archive", id = rb_id, version = 1}, ctl)
-	memory_write_fail_hook = nil
+	memory_write_set_fail_hook(nil)
 	testing.expect(t, !r_disk_fail.ok, "archive with disk write failure on 2nd file must fail")
 	lesson_now, _ = os.read_entire_file(lesson_path, context.temp_allocator)
 	arch_now, _ = os.read_entire_file(arch_path, context.temp_allocator)

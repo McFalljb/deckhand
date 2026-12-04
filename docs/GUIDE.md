@@ -2886,7 +2886,7 @@ One four-step loop governs everything:
 3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Dismiss**) to clear it and remember the dismissal — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **History & Safety → Dismissed Suggestions**. Just want to clear a card for now without remembering it? Press `X` or `Shift+D` (**Not now**). Changed your mind after turning something on? Click **Undo** in **History & Safety → Change Log** (or on the policy card itself).
 
 ### The Atlas tabs
-Every Atlas tab loads its sections from a separate core without blocking the window, showing **Loading…** while waiting for a reply and a short error (keeping any rows already loaded) with **Refresh** (or **Search** / clicking a hit in Memory Search) to retry if a load fails or times out.
+Every Atlas tab loads its sections from a separate core without blocking the window, showing **Loading…** while waiting for a reply and a short error (keeping any rows already loaded) with **Refresh** (or **Search** / clicking a hit in Memory Search) to retry if a load fails or times out. After you change a row (approve, dismiss, restore, turn on or off, undo), its buttons show **Updating…** and take no further clicks until the refreshed data arrives.
 
 #### Chat tab
 Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
@@ -2907,7 +2907,7 @@ Single **Search** box over everything applied (plus a live **Applied to** filter
 Strictly **Lua mods** only: **Reload all**, **Refresh**, **Restart without mods**, per-mod status, capabilities, error counts, **View init.lua** (in-Atlas file tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Also covers **Harness-Rule Overlays** and **Mod UI Surfaces** (`Mod hide rows: OFF` by default; see [ATLAS.md](ATLAS.md#6a-self-improvement-loop-shipped) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
 
 #### Jobs tab
-Atlas's scheduled jobs with **Run Now**, **Open**, and **New job…**, highlighting `atlas-weekly-curator` with **Open latest report** (opened as an in-Atlas file tab).
+Atlas's scheduled jobs with **Run Now**, **Open**, **New job…**, and **Refresh**, highlighting `atlas-weekly-curator` with **Open latest report** (opened as an in-Atlas file tab).
 
 #### History & Safety tab
 The single home for master switches (**Atlas learns**, **Mods**, **Only-when-relevant notes**, **Mod hide rows**), per-area **Safety Dials** (**Mods**, **Atlas Memory**, **Atlas Skills**: Strict | Balanced | Free), **Review model…** (`set_review_model`), 24-hour Review Token Budget meter, 7-day Undo Rate vs. 30% auto-pause breaker, emergency pauses (**Pause Learning** / **Pause Mods** — paired web/phone clients can pause and undo, while resuming and changing dials remain local-Mac-only), **Adopted Native Files & Skills** (`adoption_list` / `adoption_restore`, showing both source and destination paths, with **Restore original**, an inline-confirmed **Restore & remove Deckhand copy**, and an inline **Overwrite & Restore** prompt if a file was recreated at the original path), **Dismissed Suggestions** (with **Restore**), and the unified **Change Log** with one-click **Undo** (`ledger_undo`) and **Check Integrity** (`ledger_check`).

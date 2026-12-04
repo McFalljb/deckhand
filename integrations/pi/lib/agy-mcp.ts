@@ -84,34 +84,50 @@ export const DECKHAND_AGY_FIRST_ENV = "DECKHAND_AGY_FIRST";
 /** Entry key written into a managed agy profile's `<geminiHome>/config/hooks.json`. */
 export const DECKHAND_FIRST_HOOK_NAME = "deckhand-first";
 
+/** Prefix in the per-session `deny-tools` file marking a no-delegation denial (read-only or child session). */
+export const NO_DELEGATE_PREFIX = "nodelegate:";
+
 export interface AgyBuiltinReplacement {
 	/** agy built-in tool name blocked while `replacement` is callable through the bridge. */
 	readonly builtin: string;
 	/** Deckhand/pi tool name that replaces `builtin`. */
 	readonly replacement: string;
-	/** Deny reason returned to the model by the PreToolUse hook. */
+	/** Deny reason returned to the model by the PreToolUse hook when replaced by a Deckhand tool. */
 	readonly reason: string;
+	/** Deny reason returned when delegation is forbidden in this session and no Deckhand replacement is reachable. */
+	readonly noDelegateReason?: string;
 }
 
 const SUBAGENT_DENY_REASON =
 	"Deckhand: use the Deckhand subagent tool instead (mcp_deckhand-pi_subagent, or call subagent through deckhand_tool if not declared directly; agents such as deckhand.worker and deckhand.reviewer) so the run is tracked in Deckhand's Subagents panel.";
 
+export const NO_DELEGATE_DENY_REASON =
+	"Deckhand: this session may not start subagents (it is read-only or is itself a subagent). Do the work in this session, or report to the supervisor.";
+
+export const NO_DELEGATE_DENY_WRITE_ERROR =
+	"Deckhand could not write the Antigravity deny list; not starting agy in a read-only/subagent session";
+
 /**
  * agy built-in tools blocked by the `deckhand-first` PreToolUse hook while their Deckhand
  * replacement is callable and reachable by a connected agy MCP client (direct or via
- * `deckhand_tool`).
+ * `deckhand_tool`), or unconditionally via `nodelegate:<tool>` in read-only and pi-subagents child
+ * sessions.
  */
 export const AGY_DECKHAND_FIRST_RULES: readonly AgyBuiltinReplacement[] = [
-	{ builtin: "invoke_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON },
-	{ builtin: "define_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON },
-	{ builtin: "swarm", replacement: "subagent", reason: SUBAGENT_DENY_REASON },
+	{ builtin: "invoke_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON, noDelegateReason: NO_DELEGATE_DENY_REASON },
+	{ builtin: "define_subagent", replacement: "subagent", reason: SUBAGENT_DENY_REASON, noDelegateReason: NO_DELEGATE_DENY_REASON },
+	{ builtin: "swarm", replacement: "subagent", reason: SUBAGENT_DENY_REASON, noDelegateReason: NO_DELEGATE_DENY_REASON },
 ];
 
-/** Returns the agy built-in tool names whose Deckhand replacement is currently callable via `hasTool`. */
-export function deniedAgyBuiltins(hasTool: (name: string) => boolean): string[] {
+/**
+ * Returns the `deny-tools` lines for the current session: plain `<tool>` when its Deckhand
+ * replacement is reachable via `hasTool`, else `nodelegate:<tool>` when `opts.noDelegate` is true.
+ */
+export function deniedAgyBuiltins(hasTool: (name: string) => boolean, opts?: { noDelegate?: boolean }): string[] {
 	const out: string[] = [];
 	for (const rule of AGY_DECKHAND_FIRST_RULES) {
 		if (hasTool(rule.replacement)) out.push(rule.builtin);
+		else if (opts?.noDelegate && rule.noDelegateReason) out.push(`${NO_DELEGATE_PREFIX}${rule.builtin}`);
 	}
 	return out;
 }
@@ -122,6 +138,10 @@ function shSingleQuote(value: string): string {
 
 /**
  * Builds the POSIX `sh` PreToolUse hook command for one `AGY_DECKHAND_FIRST_RULES` entry.
+ *
+ * Checks the plain `<tool>` line first (Deckhand-first replacement), then `nodelegate:<tool>`
+ * (read-only / pi-subagents child session), each with `grep -qxF --`; otherwise prints
+ * `{"decision":"allow"}`. Only compile-time constants are embedded in the command.
  *
  * Live-verified agy 1.5.18 PreToolUse command hook semantics:
  * - stdout `{"decision":"allow"}`: proceeds to agy's normal policy (not an auto-approve;
@@ -135,10 +155,17 @@ function shSingleQuote(value: string): string {
 export function buildDeckhandFirstHookCommand(rule: AgyBuiltinReplacement): string {
 	const denyJson = JSON.stringify({ decision: "deny", reason: rule.reason });
 	const allowJson = JSON.stringify({ decision: "allow" });
+	const readable = `[ -n "\${${DECKHAND_AGY_FIRST_ENV}:-}" ] && [ -f "$${DECKHAND_AGY_FIRST_ENV}" ] && [ -r "$${DECKHAND_AGY_FIRST_ENV}" ]`;
+	const noDelBranch = rule.noDelegateReason
+		? `elif grep -qxF -- ${shSingleQuote(`${NO_DELEGATE_PREFIX}${rule.builtin}`)} "$${DECKHAND_AGY_FIRST_ENV}" 2>/dev/null; then printf '%s\\n' ${shSingleQuote(JSON.stringify({ decision: "deny", reason: rule.noDelegateReason }))}; `
+		: "";
 	return (
 		`cat >/dev/null 2>&1; ` +
-		`if [ -n "\${${DECKHAND_AGY_FIRST_ENV}:-}" ] && [ -f "$${DECKHAND_AGY_FIRST_ENV}" ] && [ -r "$${DECKHAND_AGY_FIRST_ENV}" ] && grep -qxF -- ${shSingleQuote(rule.builtin)} "$${DECKHAND_AGY_FIRST_ENV}" 2>/dev/null; ` +
+		`if ${readable}; then ` +
+		`if grep -qxF -- ${shSingleQuote(rule.builtin)} "$${DECKHAND_AGY_FIRST_ENV}" 2>/dev/null; ` +
 		`then printf '%s\\n' ${shSingleQuote(denyJson)}; ` +
+		`${noDelBranch}` +
+		`else printf '%s\\n' ${shSingleQuote(allowJson)}; fi; ` +
 		`else printf '%s\\n' ${shSingleQuote(allowJson)}; fi`
 	);
 }
@@ -187,6 +214,113 @@ export interface AcpMcpServerSpec {
 	command: string;
 	args: string[];
 	env: { name: string; value: string }[];
+}
+
+export interface DenyListFile {
+	/** Path to the 0600 per-session `deny-tools` file inside its 0700 directory. */
+	readonly path: string;
+	/** Whether at least one write succeeded and the deny file currently exists on disk. */
+	readonly ready: boolean;
+	/** Atomically rewrites `deny-tools` when `lines` changed (or after a prior write failure). Returns true when written/up to date, false on write error. */
+	update(lines: readonly string[]): boolean;
+	/** Synchronous cleanup of the temp directory when owned by this holder. */
+	cleanupSync(): void;
+}
+
+/**
+ * Manages the per-session 0600 `deny-tools` file read by the `deckhand-first` PreToolUse hook.
+ * When `dir` is omitted, creates and owns a dedicated 0700 temp dir (`dh-agydeny-*`) for sessions
+ * that have no MCP tool bridge; otherwise writes inside the caller's existing 0700 temp dir.
+ *
+ * On write failure:
+ * - Ordinary sessions (`noDelegate` false) fail open by removing any stale `deny-tools` file.
+ * - No-delegation sessions (`noDelegate` true, or `lines` containing a `nodelegate:` entry) keep
+ *   any existing `deny-tools` file in place so the denial is not silently dropped, log one line
+ *   to stderr, and retry on the next `update()` call.
+ */
+export function createDenyListFile(
+	opts: {
+		dir?: string;
+		noDelegate?: boolean;
+		writeDenyFile?: (tmp: string, dest: string, content: string) => void;
+		onWriteError?: (err: unknown, dest: string) => void;
+	} = {},
+): DenyListFile {
+	const ownDir = !opts.dir;
+	const dir =
+		opts.dir ??
+		(() => {
+			const d = fs.mkdtempSync(path.join(os.tmpdir(), "dh-agydeny-"));
+			fs.chmodSync(d, 0o700);
+			return d;
+		})();
+	const dest = path.join(dir, "deny-tools");
+	const noDelegate = opts.noDelegate === true;
+	const writeFile =
+		opts.writeDenyFile ??
+		((tmp: string, target: string, content: string) => {
+			fs.writeFileSync(tmp, content, { mode: 0o600 });
+			fs.renameSync(tmp, target);
+		});
+	const onWriteError =
+		opts.onWriteError ??
+		((err: unknown, target: string) => {
+			const msg = String((err as Error)?.message ?? err).replace(/[\r\n]+/g, " ");
+			process.stderr.write(`deckhand-agy: failed to write deny list (${target}): ${msg}\n`);
+		});
+	let lastContent: string | undefined;
+	let wroteOnce = false;
+	let writeSeq = 0;
+	let cleaned = false;
+
+	return {
+		path: dest,
+		get ready() {
+			return !cleaned && wroteOnce && fs.existsSync(dest);
+		},
+		update(lines: readonly string[]): boolean {
+			if (cleaned) return false;
+			const content = lines.length > 0 ? `${lines.join("\n")}\n` : "";
+			// Unchanged, and still on disk: a file removed behind our back (a temp-folder purge) is written again,
+			// and if its folder is gone the write fails, so a no-delegation session does not start agy without it.
+			if (content === lastContent && fs.existsSync(dest)) return true;
+			const tmp = path.join(dir, `.deny-tools.tmp-${process.pid}-${++writeSeq}`);
+			try {
+				writeFile(tmp, dest, content);
+				lastContent = content;
+				wroteOnce = true;
+				return true;
+			} catch (err) {
+				lastContent = undefined;
+				try {
+					fs.rmSync(tmp, { force: true });
+				} catch {}
+				if (noDelegate || lines.some((l) => l.startsWith(NO_DELEGATE_PREFIX))) {
+					// Preserve any existing deny file so a failed rewrite never silently drops a
+					// session's no-delegation block; the next update retries.
+					try {
+						onWriteError(err, dest);
+					} catch {}
+				} else {
+					// Fail open for Deckhand-first lines: remove any stale deny list so denials
+					// cannot outlive a removed tool.
+					try {
+						fs.rmSync(dest, { force: true });
+					} catch {}
+				}
+				return false;
+			}
+		},
+		cleanupSync() {
+			if (cleaned) return;
+			cleaned = true;
+			if (ownDir) {
+				try {
+					fs.rmSync(dir, { recursive: true, force: true });
+				} catch {}
+			}
+		},
+	};
 }
 
 export interface PiToolBridge {
@@ -394,6 +528,7 @@ export function extractPiSystemPrompt(
 	nativePluginSkills?: ReadonlySet<string>,
 	hasGateway?: boolean,
 	deckhandFirstHook?: boolean,
+	noDelegation?: boolean,
 ): string | undefined {
 	const out: string[] = [];
 	const core = extractPiSystemPromptSections(context, nativePluginSkills);
@@ -437,11 +572,21 @@ export function extractPiSystemPrompt(
 		const gatewayNote = gatewayActive
 			? ` If ${BRIDGE_GATEWAY_TOOL} is declared, tools not declared directly are reached through it (call describe to inspect a tool's schema, then call to run it); they are just as much Deckhand tools as the directly declared ones.`
 			: "";
-		const deckhandFirstNote = deckhandFirstHook
-			? " Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this tab when the Deckhand subagent tool is available."
-			: "";
+		const showDeckhandFirstNote = deckhandFirstHook && (!noDelegation || toolSet.has("subagent"));
+		const showNoDelegationNote = deckhandFirstHook && noDelegation;
+		const deckhandFirstNote =
+			(showDeckhandFirstNote
+				? " Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this tab when the Deckhand subagent tool is available."
+				: "") +
+			(showNoDelegationNote
+				? " Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session."
+				: "");
 		out.push(
 			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${deckhandFirstNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
+		);
+	} else if (deckhandFirstHook && noDelegation) {
+		out.push(
+			"[Deckhand pi session]\nYou are running inside a Deckhand pi tab. Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session.",
 		);
 	}
 
@@ -882,8 +1027,14 @@ export async function createPiToolBridge(
 		budgetBytes?: number;
 		priorityTools?: readonly string[];
 		deferredTools?: ReadonlySet<string>;
+		/** Block agy's built-in subagent tools via `nodelegate:<tool>` whenever no Deckhand replacement is reachable. */
+		noDelegate?: boolean;
+		/** Optional existing per-session deny-list holder (reused when a no-delegation session started without a bridge). */
+		denyFile?: DenyListFile;
 		/** Optional atomic write override for tests (defaults to writeFileSync 0600 + renameSync). */
 		writeDenyFile?: (tmp: string, dest: string, content: string) => void;
+		/** Optional error callback for tests when writing a no-delegation deny file fails. */
+		onDenyWriteError?: (err: unknown, dest: string) => void;
 	} = {},
 ): Promise<PiToolBridge> {
 	const serverName = opts.serverName ?? BRIDGE_MCP_SERVER;
@@ -1187,42 +1338,39 @@ export async function createPiToolBridge(
 		return false;
 	};
 
-	const denyListPath = path.join(dir, "deny-tools");
-	const writeDenyFile =
-		opts.writeDenyFile ??
-		((tmp: string, dest: string, content: string) => {
-			fs.writeFileSync(tmp, content, { mode: 0o600 });
-			fs.renameSync(tmp, dest);
+	const noDelegate = opts.noDelegate === true;
+	const externalDenyFile = opts.denyFile;
+	const denyFile =
+		externalDenyFile ??
+		createDenyListFile({
+			dir,
+			noDelegate,
+			writeDenyFile: opts.writeDenyFile,
+			onWriteError: opts.onDenyWriteError,
 		});
-	let denyListContent: string | undefined;
-	let denyWriteSeq = 0;
+	const denyListPath = denyFile.path;
 	let cleaned = false;
-	const writeDenyList = () => {
-		if (cleaned) return;
-		const denied = deniedAgyBuiltins(isReplacementReachable);
-		const content = denied.length > 0 ? `${denied.join("\n")}\n` : "";
-		if (content === denyListContent) return;
-		const tmp = path.join(dir, `.deny-tools.tmp-${process.pid}-${++denyWriteSeq}`);
-		try {
-			writeDenyFile(tmp, denyListPath, content);
-			denyListContent = content;
-		} catch {
-			denyListContent = undefined;
-			try {
-				fs.rmSync(tmp, { force: true });
-			} catch {}
-			// Fail open: remove any stale deny list so denials cannot outlive a removed tool.
-			try {
-				fs.rmSync(denyListPath, { force: true });
-			} catch {}
-		}
+	const writeDenyList = (): boolean => {
+		if (cleaned) return false;
+		return denyFile.update(deniedAgyBuiltins(isReplacementReachable, { noDelegate }));
 	};
-	syncDenyList = writeDenyList;
-	writeDenyList();
+	syncDenyList = () => {
+		writeDenyList();
+	};
+	if (!writeDenyList() && noDelegate && !denyFile.ready) {
+		cleaned = true;
+		if (!externalDenyFile) denyFile.cleanupSync();
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {}
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		throw new Error(NO_DELEGATE_DENY_WRITE_ERROR);
+	}
 
 	const cleanupSync = () => {
 		if (cleaned) return;
 		cleaned = true;
+		if (!externalDenyFile) denyFile.cleanupSync();
 		try {
 			fs.rmSync(dir, { recursive: true, force: true });
 		} catch {}

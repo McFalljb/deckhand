@@ -4,6 +4,14 @@
 // Never starts a real agy, pi or model.
 import { assertTempData } from "./temp-home.ts";
 import "./typebox-stub.ts";
+// Keep this test file hermetic even when launched from a read-only or pi-subagents child shell,
+// and restore both variables in the after() hook.
+const SAVED_SESSION_ENV = {
+	PI_KIT_READONLY: process.env.PI_KIT_READONLY,
+	PI_SUBAGENT_CHILD: process.env.PI_SUBAGENT_CHILD,
+};
+delete process.env.PI_KIT_READONLY;
+delete process.env.PI_SUBAGENT_CHILD;
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync as fsRenameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -20,6 +28,7 @@ import {
 	BRIDGE_PRIORITY_TOOLS,
 	buildDeckhandFirstHookCommand,
 	buildDeckhandFirstHookEntry,
+	createDenyListFile,
 	createPiToolBridge,
 	DECKHAND_AGY_FIRST_ENV,
 	DECKHAND_FIRST_HOOK_NAME,
@@ -37,6 +46,7 @@ import {
 	type PiToolDef,
 } from "../lib/agy-mcp.ts";
 import { agyArgs, agyEnvFor, ensureDeckhandFirstHook, prepareProfile, profileOf, type Account } from "../lib/agy-accounts.ts";
+import { delegate } from "../lib/agy-delegate.ts";
 import { createAntigravity, planTurn, usageOf } from "../lib/antigravity.ts";
 
 const TMP_ROOT = realpathSync(mkdtempSync(path.join(os.tmpdir(), "deckhand-agy-mcp-")));
@@ -91,7 +101,13 @@ const DECKHAND_TOOLS: PiToolDef[] = [
 	{ name: "todo", description: "Manage session todos", parameters: { type: "object", properties: { action: { type: "string" } }, required: ["action"] } },
 ];
 
-after(() => assertTempData());
+after(() => {
+	for (const [k, v] of Object.entries(SAVED_SESSION_ENV)) {
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
+	assertTempData();
+});
 
 test("extractPiTools: replays pi 1.5 system-message deltas and context.tools, excludes built-ins and antigravity", () => {
 	const fromDeltas = extractPiTools({
@@ -2434,5 +2450,875 @@ test("deckhand-first extension wiring: extensions/antigravity/index.ts installs 
 		if (prevLog === undefined) delete process.env.FAKE_AGY_LOG;
 		else process.env.FAKE_AGY_LOG = prevLog;
 		(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = prevProbe;
+	}
+});
+
+// ---- No-delegation denial class (read-only & pi-subagents child sessions) ----
+
+async function withSessionEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T> | T): Promise<T> {
+	const prev = new Map<string, string | undefined>();
+	for (const [k, v] of Object.entries(vars)) {
+		prev.set(k, process.env[k]);
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
+	try {
+		return await fn();
+	} finally {
+		for (const [k, v] of prev) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	}
+}
+
+test("no-delegation hook command: /bin/sh -c denies nodelegate:<tool>, prefers Deckhand-first when both listed, ignores other tools and prefix/suffix lines, never prints {}", () => {
+	const dir = mkdtempSync(path.join(TMP_ROOT, "nd-hook-sh-"));
+	const denyFile = path.join(dir, "deny-tools");
+	const missingFile = path.join(dir, "does-not-exist");
+	const emptyFile = path.join(dir, "empty");
+	const badPrefixSuffixFile = path.join(dir, "bad-lines");
+	writeFileSync(emptyFile, "", { mode: 0o600 });
+	writeFileSync(
+		badPrefixSuffixFile,
+		"nodelegate:invoke_subagent_extra\nxnodelegate:invoke_subagent\nnodelegate:define_subagents\nxnodelegate:define_subagent\nnodelegate:swarm_extra\nxnodelegate:swarm\n",
+		{ mode: 0o600 },
+	);
+
+	const EXPECTED_NO_DELEGATE_REASON =
+		"Deckhand: this session may not start subagents (it is read-only or is itself a subagent). Do the work in this session, or report to the supervisor.";
+
+	const runHook = (command: string, envVal: string | undefined) => {
+		const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
+		if (envVal !== undefined) env[DECKHAND_AGY_FIRST_ENV] = envVal;
+		const res = spawnSync("/bin/sh", ["-c", command], { env, input: '{"tool":"x"}\n', encoding: "utf8", timeout: 5000 });
+		assert.equal(res.error, undefined, `hook sh error: ${res.error}`);
+		assert.equal(res.status, 0, `hook exited ${res.status}: stderr=${res.stderr}`);
+		const trimmed = res.stdout.trim();
+		assert.notEqual(trimmed, "{}", "PreToolUse hook must never print {}");
+		return { raw: trimmed, parsed: JSON.parse(trimmed) as { decision: string; reason?: string } };
+	};
+
+	for (let i = 0; i < AGY_DECKHAND_FIRST_RULES.length; i++) {
+		const rule = AGY_DECKHAND_FIRST_RULES[i];
+		const otherRule = AGY_DECKHAND_FIRST_RULES[(i + 1) % AGY_DECKHAND_FIRST_RULES.length];
+		const cmd = buildDeckhandFirstHookCommand(rule);
+
+		// 1. nodelegate:<tool> listed -> deny with no-delegation reason
+		writeFileSync(denyFile, `nodelegate:${rule.builtin}\n`, { mode: 0o600 });
+		const nd = runHook(cmd, denyFile).parsed;
+		assert.equal(nd.decision, "deny", `${rule.builtin}: nodelegate line must deny`);
+		assert.equal(nd.reason, EXPECTED_NO_DELEGATE_REASON);
+
+		// 2. plain <tool> listed -> deny with Deckhand-first reason
+		writeFileSync(denyFile, `${rule.builtin}\n`, { mode: 0o600 });
+		const df = runHook(cmd, denyFile).parsed;
+		assert.equal(df.decision, "deny");
+		assert.equal(df.reason, rule.reason);
+
+		// 3. both plain and nodelegate:<tool> listed (either order) -> Deckhand-first reason wins
+		for (const both of [`nodelegate:${rule.builtin}\n${rule.builtin}\n`, `${rule.builtin}\nnodelegate:${rule.builtin}\n`]) {
+			writeFileSync(denyFile, both, { mode: 0o600 });
+			const res = runHook(cmd, denyFile).parsed;
+			assert.equal(res.decision, "deny");
+			assert.equal(res.reason, rule.reason, `${rule.builtin}: plain line must win over nodelegate line`);
+		}
+
+		// 4. nodelegate for another tool -> exact {"decision":"allow"}
+		writeFileSync(denyFile, `nodelegate:${otherRule.builtin}\n`, { mode: 0o600 });
+		assert.equal(runHook(cmd, denyFile).raw, '{"decision":"allow"}');
+
+		// 5. empty file, unset var, missing file, prefix/suffix mismatches -> exact {"decision":"allow"}
+		assert.equal(runHook(cmd, emptyFile).raw, '{"decision":"allow"}');
+		assert.equal(runHook(cmd, undefined).raw, '{"decision":"allow"}');
+		assert.equal(runHook(cmd, missingFile).raw, '{"decision":"allow"}');
+		assert.equal(runHook(cmd, badPrefixSuffixFile).raw, '{"decision":"allow"}');
+	}
+});
+
+test("no-delegation deny file contents: bridge writes nodelegate: lines from creation, switches to plain when subagent becomes reachable and back on removal/disconnect, keeps denial on write error", async () => {
+	const subagentTool: PiToolDef = { name: "subagent", description: "Run subagents.", parameters: { type: "object", properties: {} } };
+	const todoTool: PiToolDef = { name: "todo", description: "Manage todos.", parameters: { type: "object", properties: {} } };
+	const NO_DEL_BODY = "nodelegate:invoke_subagent\nnodelegate:define_subagent\nnodelegate:swarm\n";
+	const PLAIN_BODY = "invoke_subagent\ndefine_subagent\nswarm\n";
+
+	const connectClient = async (bridge: Awaited<ReturnType<typeof createPiToolBridge>>) => {
+		const cfg = JSON.parse(readFileSync(bridge.mcpServerSpec.args[1], "utf8"));
+		const sock = net.createConnection({ host: "127.0.0.1", port: cfg.port });
+		sock.setEncoding("utf8");
+		await new Promise<void>((resolve, reject) => {
+			sock.once("connect", resolve);
+			sock.once("error", reject);
+		});
+		let buf = "";
+		let nextId = 1;
+		const waiters = new Map<number, (v: any) => void>();
+		sock.on("data", (chunk: string) => {
+			buf += chunk;
+			for (;;) {
+				const nl = buf.indexOf("\n");
+				if (nl < 0) break;
+				const line = buf.slice(0, nl).trim();
+				buf = buf.slice(nl + 1);
+				if (!line) continue;
+				const parsed = JSON.parse(line);
+				if (typeof parsed.id === "number") {
+					const w = waiters.get(parsed.id);
+					if (w) {
+						waiters.delete(parsed.id);
+						w(parsed);
+					}
+				}
+			}
+		});
+		sock.write(`${JSON.stringify({ auth: cfg.token })}\n`);
+		const req = (method: string, params: any = {}) =>
+			new Promise<any>((resolve, reject) => {
+				const id = nextId++;
+				const t = setTimeout(() => (waiters.delete(id), reject(new Error(`timeout: ${method}`))), 2000);
+				t.unref?.();
+				waiters.set(id, (v) => (clearTimeout(t), resolve(v)));
+				sock.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+			});
+		const close = async () => {
+			if (!sock.destroyed) {
+				const closed = new Promise<void>((resolve) => sock.once("close", () => resolve()));
+				sock.destroy();
+				await closed;
+			}
+			await new Promise((r) => setTimeout(r, 20));
+		};
+		return { sock, req, close };
+	};
+
+	// 1. noDelegate bridge with no client: three nodelegate: lines from creation, switches to plain when subagent becomes reachable and back when removed/disconnected
+	const bridge = await createPiToolBridge(
+		[todoTool],
+		async () => ({ content: [{ type: "text", text: "ok" }] }),
+		{ noDelegate: true },
+	);
+	let c: Awaited<ReturnType<typeof connectClient>> | undefined;
+	try {
+		assert.equal(statSync(path.dirname(bridge.denyListPath)).mode & 0o777, 0o700);
+		assert.equal(statSync(bridge.denyListPath).mode & 0o777, 0o600);
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), NO_DEL_BODY, "nodelegate lines present from creation before any client connects");
+		assert.equal(readFileSync(bridge.denyListPath, "utf8").includes("manage_subagents"), false);
+
+		c = await connectClient(bridge);
+		await c.req("tools/list");
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), NO_DEL_BODY, "still nodelegate when subagent is not callable");
+
+		// Adding subagent to direct plan waits for client re-list before switching from nodelegate: to plain
+		bridge.setTools([todoTool, subagentTool]);
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), NO_DEL_BODY);
+
+		await c.req("tools/list");
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), PLAIN_BODY, "switches to plain lines once subagent is reachable");
+
+		// Removing subagent switches immediately back to nodelegate: lines
+		bridge.setTools([todoTool]);
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), NO_DEL_BODY, "switches back to nodelegate lines when subagent is removed");
+
+		// Re-adding and re-listing switches to plain, then disconnecting client switches back to nodelegate:
+		bridge.setTools([todoTool, subagentTool]);
+		await c.req("tools/list");
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), PLAIN_BODY);
+		await c.close();
+		c = undefined;
+		assert.equal(readFileSync(bridge.denyListPath, "utf8"), NO_DEL_BODY, "switches back to nodelegate lines when last client disconnects");
+	} finally {
+		await c?.close();
+		await bridge.close();
+	}
+
+	// 2. Failed write on a noDelegate bridge must NOT delete the existing deny file, logs one line, and retries on next event
+	let failWrites = false;
+	const loggedErrors: string[] = [];
+	const failBridge = await createPiToolBridge(
+		[todoTool, subagentTool],
+		async () => ({ content: [{ type: "text", text: "ok" }] }),
+		{
+			noDelegate: true,
+			writeDenyFile: (tmp: string, dest: string, content: string) => {
+				writeFileSync(tmp, content, { mode: 0o600 });
+				if (failWrites) throw new Error("ENOSPC simulated");
+				fsRenameSync(tmp, dest);
+			},
+			onDenyWriteError: (err: unknown) => {
+				loggedErrors.push(String((err as Error)?.message ?? err));
+			},
+		},
+	);
+	let fc: Awaited<ReturnType<typeof connectClient>> | undefined;
+	try {
+		assert.equal(readFileSync(failBridge.denyListPath, "utf8"), NO_DEL_BODY);
+		fc = await connectClient(failBridge);
+		await fc.req("tools/list");
+		assert.equal(readFileSync(failBridge.denyListPath, "utf8"), PLAIN_BODY);
+
+		// Failing when removing subagent (transitioning plain -> nodelegate:) keeps deny file in place and logs once
+		failWrites = true;
+		failBridge.setTools([todoTool]);
+		assert.equal(existsSync(failBridge.denyListPath), true, "failed write in noDelegate session must not remove deny file");
+		assert.equal(readFileSync(failBridge.denyListPath, "utf8"), PLAIN_BODY, "prior denial stays intact until retry succeeds");
+		assert.equal(readdirSync(path.dirname(failBridge.denyListPath)).some((f) => f.includes(".tmp-")), false, "temp file cleaned up");
+		assert.equal(loggedErrors.length, 1);
+		assert.match(loggedErrors[0], /ENOSPC simulated/);
+
+		// Next event retries once writes succeed again
+		failWrites = false;
+		failBridge.setTools([todoTool]);
+		assert.equal(readFileSync(failBridge.denyListPath, "utf8"), NO_DEL_BODY, "retry succeeds on next event");
+	} finally {
+		await fc?.close();
+		await failBridge.close();
+	}
+});
+
+test("no-delegation end-to-end via fake-agy.mjs: read-only & PI_SUBAGENT_CHILD sessions (with bridge, zero bridged tools, skip-MCP, reachable subagent, and opt-out/inPlace)", async () => {
+	const NO_DEL_BODY = "nodelegate:invoke_subagent\nnodelegate:define_subagent\nnodelegate:swarm\n";
+	const PLAIN_BODY = "invoke_subagent\ndefine_subagent\nswarm\n";
+
+	const runCase = async (opts: {
+		label: string;
+		env?: Record<string, string | undefined>;
+		tools: PiToolDef[];
+		skipMcp?: boolean;
+		inPlace?: boolean;
+		disabledHook?: boolean;
+		readonlyOverride?: boolean;
+		removeSubagentOnTurn2?: boolean;
+	}) => {
+		const root = mkdtempSync(path.join(TMP_ROOT, `nd-e2e-${opts.label}-root-`));
+		const fakeHome = mkdtempSync(path.join(TMP_ROOT, `nd-e2e-${opts.label}-home-`));
+		const cwd = mkdtempSync(path.join(TMP_ROOT, `nd-e2e-${opts.label}-cwd-`));
+		const log = path.join(TMP_ROOT, `nd-e2e-${opts.label}-${seq++}.jsonl`);
+		let acct: Account = { name: "default", method: "gemini-api-key" };
+		if (opts.inPlace) {
+			const dir = mkdtempSync(path.join(TMP_ROOT, `nd-e2e-${opts.label}-inplace-`));
+			acct = { name: "own", method: "gemini-api-key", dir };
+		} else if (opts.disabledHook) {
+			const p0 = profileOf(root, acct);
+			mkdirSync(path.join(p0.geminiHome, "config"), { recursive: true, mode: 0o700 });
+			writeFileSync(
+				path.join(p0.geminiHome, "config", "hooks.json"),
+				`${JSON.stringify({ [DECKHAND_FIRST_HOOK_NAME]: { enabled: false } }, null, 2)}\n`,
+				{ mode: 0o600 },
+			);
+		}
+
+		return await withSessionEnv(opts.env ?? {}, async () => {
+			const ag = createAntigravity({
+				agyPath: FAKE,
+				cwd: () => cwd,
+				keyAuth: true,
+				launch: (key, launchOpts) => {
+					const p = prepareProfile(root, acct, fakeHome);
+					return {
+						args: agyArgs(p),
+						env: agyEnvFor(
+							acct,
+							p,
+							key,
+							{
+								PATH: process.env.PATH,
+								HOME: fakeHome,
+								FAKE_AGY_LOG: log,
+								...(opts.skipMcp ? { FAKE_AGY_SKIP_MCP: "1" } : {}),
+							},
+							p.tmpDir,
+							launchOpts,
+						),
+						authMethod: acct.method,
+						deckhandFirstHook: p.deckhandFirstHook === true,
+					};
+				},
+				...(opts.readonlyOverride !== undefined
+					? { approvals: () => ({ cwd, hasUI: false, readonly: opts.readonlyOverride!, mode: "allow" as const }) }
+					: {}),
+			});
+			const readLog = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+			let denyPathWhileOpen: string | undefined;
+			let denyDirModeWhileOpen: number | undefined;
+			let denyFileModeWhileOpen: number | undefined;
+			try {
+				const msgs: any[] = [{ role: "system", content: "You are pi.", ...(opts.tools.length ? { toolsAdded: opts.tools } : {}) }, user("read-deny-list")];
+				const t1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: `nd-${opts.label}`, apiKey: "fake-key" }));
+				assert.equal(t1.msg.stopReason, "stop", `${opts.label}: ${t1.msg.errorMessage}`);
+				const d1 = JSON.parse(textOf(t1.msg).replace(/^deny-list:/, ""));
+				if (typeof d1.path === "string" && existsSync(d1.path)) {
+					denyPathWhileOpen = d1.path;
+					denyDirModeWhileOpen = statSync(path.dirname(d1.path)).mode & 0o777;
+					denyFileModeWhileOpen = statSync(d1.path).mode & 0o777;
+				}
+				let d2: any;
+				if (opts.removeSubagentOnTurn2) {
+					msgs.push(t1.msg, { role: "system", content: "", toolsRemoved: [{ name: "subagent" }] }, user("read-deny-list"));
+					const t2 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: `nd-${opts.label}`, apiKey: "fake-key" }));
+					assert.equal(t2.msg.stopReason, "stop", `${opts.label} turn2: ${t2.msg.errorMessage}`);
+					d2 = JSON.parse(textOf(t2.msg).replace(/^deny-list:/, ""));
+				}
+				return { entries: readLog(), d1, d2, denyPathWhileOpen, denyDirModeWhileOpen, denyFileModeWhileOpen };
+			} finally {
+				await ag.closeAll();
+			}
+		});
+	};
+
+	// 1. Read-only session (PI_KIT_READONLY=1) with bridge and NO subagent tool
+	const ro = await runCase({
+		label: "ro-bridge",
+		env: { PI_KIT_READONLY: "1" },
+		tools: [{ name: "ask_user", description: "Ask" }],
+	});
+	const roStart = ro.entries.find((m) => m.argv);
+	assert.deepEqual([...roStart.deckhandEnv].sort(), ["DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST"]);
+	assert.equal(ro.d1.path, roStart.deckhandFirst);
+	assert.equal(ro.d1.body, NO_DEL_BODY);
+	assert.equal(existsSync(roStart.deckhandFirst), false, "deny file removed after closeAll()");
+	const roSys = ro.entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "";
+	assert.match(roSys, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
+	assert.doesNotMatch(roSys, /when the Deckhand subagent tool is available/);
+
+	// 2. Read-only session when agy skips MCP (no client connects) STILL has nodelegate: lines
+	const roSkip = await runCase({
+		label: "ro-skipmcp",
+		env: { PI_KIT_READONLY: "1" },
+		tools: [{ name: "ask_user", description: "Ask" }],
+		skipMcp: true,
+	});
+	assert.equal(roSkip.d1.body, NO_DEL_BODY);
+
+	// 3. Read-only session with ZERO bridged tools STILL gets a 0600 deny file in a 0700 dir, DECKHAND_AGY_FIRST passed, cleaned up at end
+	const roZero = await runCase({
+		label: "ro-zero",
+		env: { PI_KIT_READONLY: "1" },
+		tools: [],
+	});
+	const roZeroStart = roZero.entries.find((m) => m.argv);
+	assert.deepEqual([...roZeroStart.deckhandEnv].sort(), ["DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST"]);
+	assert.ok(typeof roZeroStart.deckhandFirst === "string" && roZeroStart.deckhandFirst.endsWith("/deny-tools"));
+	assert.equal(roZero.denyDirModeWhileOpen, 0o700);
+	assert.equal(roZero.denyFileModeWhileOpen, 0o600);
+	assert.equal(roZero.d1.path, roZeroStart.deckhandFirst);
+	assert.equal(roZero.d1.body, NO_DEL_BODY);
+	assert.equal(existsSync(roZeroStart.deckhandFirst), false, "standalone deny file removed after closeAll()");
+	assert.equal(existsSync(path.dirname(roZeroStart.deckhandFirst)), false, "standalone deny temp dir removed after closeAll()");
+	const roZeroSys = roZero.entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "";
+	assert.match(roZeroSys, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
+	assert.doesNotMatch(roZeroSys, /when the Deckhand subagent tool is available/);
+
+	// 4. Child session (PI_SUBAGENT_CHILD=1) with ZERO bridged tools likewise
+	const childZero = await runCase({
+		label: "child-zero",
+		env: { PI_SUBAGENT_CHILD: "1" },
+		tools: [],
+	});
+	const childZeroStart = childZero.entries.find((m) => m.argv);
+	assert.deepEqual([...childZeroStart.deckhandEnv].sort(), ["DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST"]);
+	assert.equal(childZero.d1.path, childZeroStart.deckhandFirst);
+	assert.equal(childZero.d1.body, NO_DEL_BODY);
+	assert.equal(existsSync(path.dirname(childZeroStart.deckhandFirst)), false);
+
+	// 5. Child session WITH subagent tool reachable -> plain lines on turn 1, switches back to nodelegate: when removed on turn 2
+	const childSub = await runCase({
+		label: "child-subagent",
+		env: { PI_SUBAGENT_CHILD: "1" },
+		tools: [{ name: "subagent", description: "Run subagents" }, { name: "ask_user", description: "Ask" }],
+		removeSubagentOnTurn2: true,
+	});
+	assert.equal(childSub.d1.body, PLAIN_BODY, "child with reachable subagent gets plain Deckhand-first lines");
+	assert.equal(childSub.d2.body, NO_DEL_BODY, "removing subagent in child switches back to nodelegate: lines");
+	const childSubSys = childSub.entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "";
+	assert.match(childSubSys, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
+	assert.match(childSubSys, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this tab when the Deckhand subagent tool is available\./);
+
+	// 6. Read-only with inPlace or enabled:false -> no DECKHAND_AGY_FIRST and no instructions sentence
+	for (const kind of ["inPlace", "disabledHook"] as const) {
+		const res = await runCase({
+			label: `ro-${kind}`,
+			env: { PI_KIT_READONLY: "1" },
+			tools: [{ name: "ask_user", description: "Ask" }],
+			[kind]: true,
+		});
+		const st = res.entries.find((m) => m.argv);
+		assert.deepEqual(st.deckhandEnv, ["DECKHAND_AGY_ACP"]);
+		assert.equal(st.deckhandFirst, undefined);
+		assert.doesNotMatch(
+			res.entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "",
+			/invoke_subagent, define_subagent and swarm are blocked/,
+		);
+	}
+});
+
+test("no-delegation hooks.json upgrade: #331 3-matcher entry is upgraded to nodelegate-aware command, enabled:false preserved, inPlace untouched", () => {
+	const root = mkdtempSync(path.join(TMP_ROOT, "nd-upgrade-root-"));
+	const fakeHome = mkdtempSync(path.join(TMP_ROOT, "nd-upgrade-home-"));
+	const acct: Account = { name: "default", method: "oauth-personal" };
+	const prof = prepareProfile(root, acct, fakeHome);
+	const hooksFile = path.join(prof.geminiHome, "config", "hooks.json");
+
+	// Exact #331 entry (3 matchers, old command without nodelegate:)
+	const shQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+	const old331Entry = {
+		PreToolUse: AGY_DECKHAND_FIRST_RULES.map((rule) => ({
+			matcher: `^${rule.builtin}$`,
+			hooks: [
+				{
+					type: "command",
+					command:
+						`cat >/dev/null 2>&1; ` +
+						`if [ -n "\${${DECKHAND_AGY_FIRST_ENV}:-}" ] && [ -f "$${DECKHAND_AGY_FIRST_ENV}" ] && [ -r "$${DECKHAND_AGY_FIRST_ENV}" ] && grep -qxF -- ${shQuote(rule.builtin)} "$${DECKHAND_AGY_FIRST_ENV}" 2>/dev/null; ` +
+						`then printf '%s\\n' ${shQuote(JSON.stringify({ decision: "deny", reason: rule.reason }))}; ` +
+						`else printf '%s\\n' '{"decision":"allow"}'; fi`,
+					timeout: 5,
+				},
+			],
+		})),
+	};
+	const custom = { PreToolUse: [{ matcher: "^other$", hooks: [{ type: "command", command: "echo hi", timeout: 2 }] }] };
+	writeFileSync(
+		hooksFile,
+		`${JSON.stringify({ custom, [DECKHAND_FIRST_HOOK_NAME]: old331Entry }, null, 2)}\n`,
+		{ mode: 0o600 },
+	);
+
+	assert.equal(ensureDeckhandFirstHook(prof.geminiHome), true);
+	const upgraded = JSON.parse(readFileSync(hooksFile, "utf8"));
+	assert.deepEqual(Object.keys(upgraded), ["custom", DECKHAND_FIRST_HOOK_NAME]);
+	assert.deepEqual(upgraded.custom, custom);
+	assert.deepEqual(upgraded[DECKHAND_FIRST_HOOK_NAME], buildDeckhandFirstHookEntry());
+	for (const group of upgraded[DECKHAND_FIRST_HOOK_NAME].PreToolUse) {
+		assert.match(group.hooks[0].command, /nodelegate:/, "upgraded command must check nodelegate:<tool>");
+	}
+
+	// enabled:false opt-out still preserved during #331 -> nodelegate upgrade
+	writeFileSync(
+		hooksFile,
+		`${JSON.stringify({ [DECKHAND_FIRST_HOOK_NAME]: { enabled: false, ...old331Entry } }, null, 2)}\n`,
+		{ mode: 0o600 },
+	);
+	const optedOut = prepareProfile(root, acct, fakeHome);
+	assert.equal(optedOut.deckhandFirstHook, false);
+	const optOutParsed = JSON.parse(readFileSync(hooksFile, "utf8"));
+	assert.deepEqual(optOutParsed[DECKHAND_FIRST_HOOK_NAME], { enabled: false, ...buildDeckhandFirstHookEntry() });
+
+	// inPlace profile untouched
+	const inPlaceDir = mkdtempSync(path.join(TMP_ROOT, "nd-upgrade-inplace-"));
+	const inPlaceProf = prepareProfile(root, { name: "own", method: "oauth-personal", dir: inPlaceDir }, fakeHome);
+	assert.equal(inPlaceProf.deckhandFirstHook, false);
+	assert.equal(existsSync(path.join(inPlaceDir, "config", "hooks.json")), false);
+});
+
+test("no-delegation instructions sentence: present only in no-delegation sessions with hook installed; Deckhand-first sentence omitted unless subagent is bridged", () => {
+	const fn = extractPiSystemPrompt as (
+		ctx: any,
+		tools: readonly PiToolDef[],
+		skills?: ReadonlySet<string>,
+		hasGateway?: boolean,
+		deckhandFirstHook?: boolean,
+		noDelegation?: boolean,
+	) => string | undefined;
+
+	// 1. noDelegation + hook + bridged tools WITHOUT subagent -> ONLY no-delegation sentence
+	const ndNoSub = fn({}, [{ name: "desk_show" }], undefined, false, true, true)!;
+	assert.match(ndNoSub, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
+	assert.doesNotMatch(ndNoSub, /when the Deckhand subagent tool is available/);
+
+	// 2. noDelegation + hook + bridged tools WITH subagent -> BOTH sentences
+	const ndWithSub = fn({}, [{ name: "desk_show" }, { name: "subagent" }], undefined, false, true, true)!;
+	assert.match(ndWithSub, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
+	assert.match(ndWithSub, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this tab when the Deckhand subagent tool is available\./);
+
+	// 3. noDelegation + hook + ZERO bridged tools -> [Deckhand pi session] with ONLY no-delegation sentence
+	const ndZero = fn({}, [], undefined, false, true, true)!;
+	assert.ok(ndZero, "zero bridged tools in no-delegation session with hook must still emit instructions");
+	assert.match(ndZero, /^\[Deckhand pi session\]/);
+	assert.match(ndZero, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
+	assert.doesNotMatch(ndZero, /when the Deckhand subagent tool is available/);
+	assert.doesNotMatch(ndZero, /deckhand-pi/);
+
+	// 4. noDelegation + NO hook -> neither sentence (and undefined with zero tools)
+	const ndNoHook = fn({}, [{ name: "desk_show" }], undefined, false, false, true)!;
+	assert.doesNotMatch(ndNoHook, /invoke_subagent, define_subagent and swarm are blocked/);
+	assert.equal(fn({}, [], undefined, false, false, true), undefined);
+
+	// 5. ordinary session + hook -> ONLY Deckhand-first sentence (unchanged from #331)
+	const ord = fn({}, [{ name: "desk_show" }], undefined, false, true, false)!;
+	assert.match(ord, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this tab when the Deckhand subagent tool is available\./);
+	assert.doesNotMatch(ord, /blocked in this session\./);
+	assert.equal(fn({}, [], undefined, false, true, false), undefined);
+});
+
+// ---- Review round 1 follow-up tests ----
+
+test("r1-item1: antigravity delegate tool is omitted in PI_SUBAGENT_CHILD=1 (provider works), gets standalone nodelegate deny file in read-only sessions (cleaned up on finish and abort), unchanged in ordinary sessions", async () => {
+	const { default: antigravityExt } = await import("../extensions/antigravity/index.ts");
+	const { dataRoot } = await import("../lib/agy-accounts.ts");
+	const NO_DEL_BODY = "nodelegate:invoke_subagent\nnodelegate:define_subagent\nnodelegate:swarm\n";
+
+	const runExt = async (envVars: Record<string, string | undefined>, fn: (h: { tools: Map<string, any>; provider: any; ctx: any; readLog: () => any[] }) => Promise<void>) => {
+		const handlers = new Map<string, Function[]>();
+		const tools = new Map<string, any>();
+		let provider: any;
+		const pi: any = {
+			on: (ev: string, f: Function) => handlers.set(ev, [...(handlers.get(ev) ?? []), f]),
+			registerTool: (t: any) => tools.set(t.name, t),
+			registerCommand: () => {},
+			registerProvider: (p: any) => (provider = p),
+			unregisterProvider: () => {},
+			getActiveTools: () => ["read"],
+			getAllTools: () => [],
+		};
+		const cwd = mkdtempSync(path.join(TMP_ROOT, "r1-del-cwd-"));
+		const log = path.join(TMP_ROOT, `r1-del-${seq++}.jsonl`);
+		const binDir = mkdtempSync(path.join(TMP_ROOT, "r1-del-bin-"));
+		chmodSync(FAKE, 0o755);
+		symlinkSync(FAKE, path.join(binDir, "agy"));
+		const prevProbe = (globalThis as any)[Symbol.for("deckhand.antigravity.probe")];
+		(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = { off: true, delayMs: 0 };
+		assertTempData();
+		const root = dataRoot();
+		const defProf = path.join(root, "profiles", "default");
+		mkdirSync(path.join(defProf, "antigravity-acp"), { recursive: true });
+		writeFileSync(path.join(defProf, "antigravity-acp", "acp_token.json"), "{}");
+		const ctx: any = { cwd, hasUI: false, model: { provider: "antigravity", id: "default" }, modelRegistry: { refresh: async () => {}, registerProvider: () => {} } };
+		const readLog = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+		try {
+			await withSessionEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}`, FAKE_AGY_LOG: log, ...envVars }, async () => {
+				antigravityExt(pi);
+				for (const f of handlers.get("session_start") ?? []) await f({}, ctx);
+				try {
+					await fn({ tools, provider, ctx, readLog });
+				} finally {
+					for (const f of handlers.get("session_shutdown") ?? []) await f({}, ctx);
+				}
+			});
+		} finally {
+			(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = prevProbe;
+		}
+	};
+
+	// 1. Child session (PI_SUBAGENT_CHILD=1): antigravity tool NOT offered, provider still works
+	await runExt({ PI_SUBAGENT_CHILD: "1", PI_KIT_READONLY: undefined }, async ({ tools, provider }) => {
+		assert.equal(tools.has("antigravity"), false, "antigravity delegate tool must not be registered in a child session");
+		assert.ok(provider?.streamSimple, "antigravity provider must still be registered in a child session");
+		const t = await drive(provider.streamSimple(MODEL, { messages: [user("read-deny-list")] }, { sessionId: "r1-child-prov" }));
+		assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
+		const d = JSON.parse(textOf(t.msg).replace(/^deny-list:/, ""));
+		assert.equal(d.body, NO_DEL_BODY);
+	});
+
+	// 2. Read-only session (PI_KIT_READONLY=1, not a child): tool IS offered, gets standalone nodelegate deny file, cleaned up on finish and abort
+	await runExt({ PI_KIT_READONLY: "1", PI_SUBAGENT_CHILD: undefined }, async ({ tools, ctx, readLog }) => {
+		const tool = tools.get("antigravity");
+		assert.ok(tool, "antigravity delegate tool stays available in non-child read-only sessions");
+
+		const res = await tool.execute("c1", { task: "read-deny-list" }, undefined, undefined, ctx);
+		const d = JSON.parse(res.content[0].text.replace(/^deny-list:/, ""));
+		const start1 = readLog().find((m) => m.argv);
+		assert.deepEqual([...start1.deckhandEnv].sort(), ["DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST"]);
+		assert.equal(d.path, start1.deckhandFirst);
+		assert.equal(d.body, NO_DEL_BODY);
+		assert.equal(existsSync(d.path), false, "standalone deny file removed after delegate run finishes");
+		assert.equal(existsSync(path.dirname(d.path)), false, "standalone deny dir removed after delegate run finishes");
+
+		// Abort mid-run -> deny file still created before agy started and removed on abort
+		const ac = new AbortController();
+		let abortedPath: string | undefined;
+		await assert.rejects(
+			() =>
+				tool.execute(
+					"c2",
+					{ task: "slow" },
+					ac.signal,
+					() => {
+						if (!ac.signal.aborted) {
+							const starts = readLog().filter((m) => m.argv);
+							abortedPath = starts.at(-1)?.deckhandFirst;
+							if (abortedPath) {
+								assert.equal(readFileSync(abortedPath, "utf8"), NO_DEL_BODY);
+								ac.abort();
+							}
+						}
+					},
+					ctx,
+				),
+			/cancelled/i,
+		);
+		const starts = readLog().filter((m) => m.argv);
+		abortedPath ??= starts.at(-1)?.deckhandFirst;
+		assert.ok(abortedPath, "aborted delegate run received DECKHAND_AGY_FIRST");
+		assert.equal(existsSync(abortedPath), false, "deny file removed after aborted delegate run");
+		assert.equal(existsSync(path.dirname(abortedPath)), false, "deny dir removed after aborted delegate run");
+	});
+
+	// 3. Ordinary session: tool offered, no DECKHAND_AGY_FIRST (unchanged)
+	await runExt({ PI_KIT_READONLY: undefined, PI_SUBAGENT_CHILD: undefined }, async ({ tools, ctx, readLog }) => {
+		const tool = tools.get("antigravity");
+		assert.ok(tool);
+		const res = await tool.execute("c3", { task: "read-deny-list" }, undefined, undefined, ctx);
+		const d = JSON.parse(res.content[0].text.replace(/^deny-list:/, ""));
+		const start = readLog().find((m) => m.argv);
+		assert.deepEqual(start.deckhandEnv, ["DECKHAND_AGY_ACP"]);
+		assert.equal(start.deckhandFirst, undefined);
+		assert.equal(d.path, null);
+	});
+});
+
+test("r1-item2: fail closed when first deny-file write throws in no-delegation sessions (standalone, bridge, delegate tool); agy never spawned; ordinary sessions stay fail-open", async () => {
+	const alwaysThrow = () => {
+		throw new Error("EIO simulated");
+	};
+
+	const runFailWrite = async (label: string, envVars: Record<string, string | undefined>, tools: PiToolDef[]) => {
+		const cwd = mkdtempSync(path.join(TMP_ROOT, `r1-fw-${label}-`));
+		const log = path.join(TMP_ROOT, `r1-fw-${label}-${seq++}.jsonl`);
+		return await withSessionEnv(envVars, async () => {
+			const ag = createAntigravity({
+				agyPath: FAKE,
+				cwd: () => cwd,
+				env: { ...agyEnv(), FAKE_AGY_LOG: log },
+				writeDenyFile: alwaysThrow,
+			});
+			try {
+				const msgs: any[] = [{ role: "system", content: "You are pi.", ...(tools.length ? { toolsAdded: tools } : {}) }, user("hello")];
+				const res = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: `fw-${label}` }));
+				return { msg: res.msg, spawned: existsSync(log) && readFileSync(log, "utf8").trim().length > 0 };
+			} finally {
+				await ag.closeAll();
+			}
+		});
+	};
+
+	// 1. Standalone (zero bridged tools) in read-only session -> fails closed, agy never spawned
+	const roZero = await runFailWrite("ro-zero", { PI_KIT_READONLY: "1" }, []);
+	assert.equal(roZero.msg.stopReason, "error", "standalone no-delegation must fail closed when first deny write throws");
+	assert.match(roZero.msg.errorMessage ?? "", /deny list/i);
+	assert.equal(roZero.spawned, false, "agy must never be spawned when first deny write fails");
+
+	// 2. With bridged tools in child session -> bridge's first write fails closed, agy never spawned
+	const childBridge = await runFailWrite("child-bridge", { PI_SUBAGENT_CHILD: "1" }, [{ name: "ask_user", description: "Ask" }]);
+	assert.equal(childBridge.msg.stopReason, "error", "bridge no-delegation must fail closed when first deny write throws");
+	assert.match(childBridge.msg.errorMessage ?? "", /deny list/i);
+	assert.equal(childBridge.spawned, false, "agy must never be spawned when bridge first deny write fails");
+
+	// 3. Delegate tool in read-only session -> fails closed, open() never called
+	let delegateOpened = false;
+	await withSessionEnv({ PI_KIT_READONLY: "1" }, async () => {
+		await assert.rejects(
+			() =>
+				delegate({
+					task: "hello",
+					approvals: () => ({ cwd: TMP_ROOT, hasUI: false, readonly: true, mode: "allow" }),
+					writeDenyFile: alwaysThrow,
+					open: async () => {
+						delegateOpened = true;
+						throw new Error("should not open");
+					},
+				}),
+			/deny list/i,
+		);
+	});
+	assert.equal(delegateOpened, false, "delegate must not open agy when first deny write fails");
+
+	// 4. Ordinary session with bridged tools -> stays fail-open and completes normally
+	const ord = await runFailWrite("ordinary", { PI_KIT_READONLY: undefined, PI_SUBAGENT_CHILD: undefined }, [{ name: "ask_user", description: "Ask" }]);
+	assert.equal(ord.msg.stopReason, "stop", ord.msg.errorMessage);
+	assert.equal(ord.spawned, true);
+});
+
+test("r1-item3: closeAll racing a turn suspended at bridge creation (or waitForRefresh) aborts the turn, spawns no agy, and leaves no temp dir", async () => {
+	// 1. Suspended at await createPiToolBridge(...) while closeAll runs
+	await withSessionEnv({ PI_KIT_READONLY: "1" }, async () => {
+		const cwd = mkdtempSync(path.join(TMP_ROOT, "r1-race-bridge-"));
+		const log = path.join(TMP_ROOT, `r1-race-bridge-${seq++}.jsonl`);
+		let releaseBridge!: () => void;
+		const bridgeGate = new Promise<void>((r) => (releaseBridge = r));
+		let markEntered!: () => void;
+		const entered = new Promise<void>((r) => (markEntered = r));
+		let createdBridgeDir: string | undefined;
+
+		const ag = createAntigravity({
+			agyPath: FAKE,
+			cwd: () => cwd,
+			env: { ...agyEnv(), FAKE_AGY_LOG: log },
+			createBridge: async (tools, onCall, opts) => {
+				const b = await createPiToolBridge(tools, onCall, opts);
+				createdBridgeDir = path.dirname(b.denyListPath);
+				markEntered();
+				await bridgeGate;
+				return b;
+			},
+		});
+
+		const sys = { role: "system", content: "You are pi.", toolsAdded: [{ name: "ask_user", description: "Ask" }] };
+		const turnPromise = drive(ag.provider.streamSimple(MODEL, { messages: [sys, user("hello")] }, { sessionId: "race-1" }));
+		try {
+			await Promise.race([
+				entered,
+				new Promise((_, rej) => setTimeout(() => rej(new Error("createBridge hook was not invoked")), 1000)),
+			]);
+			assert.ok(createdBridgeDir && existsSync(createdBridgeDir));
+
+			// closeAll runs while the turn is suspended awaiting createPiToolBridge
+			await ag.closeAll();
+		} finally {
+			releaseBridge();
+		}
+
+		const res = await turnPromise;
+		assert.equal(res.msg.stopReason, "aborted", "turn suspended at bridge creation must abort after closeAll");
+		assert.equal(existsSync(log), false, "agy must never be spawned after closeAll");
+		assert.equal(existsSync(createdBridgeDir!), false, "bridge temp dir must be cleaned up when closeAll races bridge creation");
+	});
+
+	// 2. Suspended at await waitForRefresh(...) while closeAll runs (no orphaned agy spawned on resume)
+	await withSessionEnv({ PI_KIT_READONLY: "1" }, async () => {
+		const cwd = mkdtempSync(path.join(TMP_ROOT, "r1-race-refresh-"));
+		const log = path.join(TMP_ROOT, `r1-race-refresh-${seq++}.jsonl`);
+		const ag = createAntigravity({
+			agyPath: FAKE,
+			cwd: () => cwd,
+			env: { ...agyEnv(), FAKE_AGY_LOG: log, FAKE_AGY_IGNORE_LIST_CHANGED: "1" },
+			listChangedWaitMs: 300,
+		});
+		const sys1 = { role: "system", content: "You are pi.", toolsAdded: [{ name: "ask_user", description: "Ask" }] };
+		const t1 = await drive(ag.provider.streamSimple(MODEL, { messages: [sys1, user("turn 1")] }, { sessionId: "race-2" }));
+		assert.equal(t1.msg.stopReason, "stop");
+		const startsBefore = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((m) => m.argv).length;
+		assert.equal(startsBefore, 1);
+
+		const msgs2 = [sys1, user("turn 1"), t1.msg, { role: "system", content: "", toolsAdded: [{ name: "todo", description: "Todo" }] }, user("turn 2")];
+		const t2Promise = drive(ag.provider.streamSimple(MODEL, { messages: msgs2 }, { sessionId: "race-2" }));
+		await new Promise((r) => setTimeout(r, 30));
+		await ag.closeAll();
+		const t2 = await t2Promise;
+		assert.equal(t2.msg.stopReason, "aborted", "turn suspended at waitForRefresh must abort after closeAll");
+		const startsAfter = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((m) => m.argv).length;
+		assert.equal(startsAfter, 1, "no new agy process may be spawned after closeAll");
+	});
+});
+
+test("r1-item4: zero-bridge to bridged-tool handoff keeps one deny file with nodelegate: lines throughout (never empty), bridge cleanupSync preserves external deny file, and killAll removes standalone dir", async () => {
+	const NO_DEL_BODY = "nodelegate:invoke_subagent\nnodelegate:define_subagent\nnodelegate:swarm\n";
+
+	// 1. Unit check: bridge reusing external DenyListFile never writes empty and cleanupSync does not delete external file
+	const writtenBodies: string[] = [];
+	const extDeny = createDenyListFile({
+		noDelegate: true,
+		writeDenyFile: (tmp, dest, content) => {
+			writtenBodies.push(content);
+			writeFileSync(tmp, content, { mode: 0o600 });
+			fsRenameSync(tmp, dest);
+		},
+	});
+	extDeny.update(deniedAgyBuiltins(() => false, { noDelegate: true }));
+	assert.equal(readFileSync(extDeny.path, "utf8"), NO_DEL_BODY);
+	const extDir = path.dirname(extDeny.path);
+
+	const bridge = await createPiToolBridge(
+		[{ name: "ask_user", description: "Ask" }],
+		async () => ({ content: [{ type: "text", text: "ok" }] }),
+		{ noDelegate: true, denyFile: extDeny },
+	);
+	assert.equal(bridge.denyListPath, extDeny.path);
+	assert.equal(readFileSync(extDeny.path, "utf8"), NO_DEL_BODY);
+	assert.equal(writtenBodies.includes(""), false, "deny file must never be emptied during handoff");
+
+	// Bridge cleanupSync / close must NOT remove the external deny file it does not own
+	bridge.cleanupSync();
+	await bridge.close();
+	assert.equal(existsSync(extDeny.path), true, "bridge cleanupSync must not remove external deny file");
+	assert.equal(readFileSync(extDeny.path, "utf8"), NO_DEL_BODY);
+
+	// Owner's cleanupSync removes the standalone file and dir
+	extDeny.cleanupSync();
+	assert.equal(existsSync(extDeny.path), false);
+	assert.equal(existsSync(extDir), false);
+
+	// 2. End-to-end handoff: turn 1 with zero bridged tools -> turn 2 gains a bridged tool -> same path, nodelegate: throughout, removed on closeAll
+	const e2eWrites: string[] = [];
+	await withSessionEnv({ PI_KIT_READONLY: "1" }, async () => {
+		const cwd = mkdtempSync(path.join(TMP_ROOT, "r1-handoff-"));
+		const log = path.join(TMP_ROOT, `r1-handoff-${seq++}.jsonl`);
+		const ag = createAntigravity({
+			agyPath: FAKE,
+			cwd: () => cwd,
+			env: { ...agyEnv(), FAKE_AGY_LOG: log },
+			writeDenyFile: (tmp, dest, content) => {
+				e2eWrites.push(content);
+				writeFileSync(tmp, content, { mode: 0o600 });
+				fsRenameSync(tmp, dest);
+			},
+		});
+		let p1 = "";
+		try {
+			const msgs: any[] = [{ role: "system", content: "You are pi." }, user("read-deny-list")];
+			const t1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "handoff-1" }));
+			assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+			const d1 = JSON.parse(textOf(t1.msg).replace(/^deny-list:/, ""));
+			p1 = d1.path;
+			assert.ok(p1.endsWith("/deny-tools"));
+			assert.equal(d1.body, NO_DEL_BODY);
+
+			// Turn 2 adds a bridged tool -> bridge takes over the SAME deny file
+			msgs.push(t1.msg, { role: "system", content: "", toolsAdded: [{ name: "ask_user", description: "Ask" }] }, user("read-deny-list"));
+			const t2 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "handoff-1" }));
+			assert.equal(t2.msg.stopReason, "stop", t2.msg.errorMessage);
+			const d2 = JSON.parse(textOf(t2.msg).replace(/^deny-list:/, ""));
+			assert.equal(d2.path, p1, "handoff must keep the exact same deny file path");
+			assert.equal(d2.body, NO_DEL_BODY, "deny file must retain nodelegate: lines across handoff");
+			assert.equal(e2eWrites.includes(""), false, "deny file must never be written empty during handoff");
+		} finally {
+			await ag.closeAll();
+		}
+		assert.equal(existsSync(p1), false, "final closeAll removes handed-off deny file");
+		assert.equal(existsSync(path.dirname(p1)), false, "final closeAll removes standalone dir");
+	});
+
+	// 3. killAll removes standalone dir synchronously
+	await withSessionEnv({ PI_SUBAGENT_CHILD: "1" }, async () => {
+		const cwd = mkdtempSync(path.join(TMP_ROOT, "r1-killall-"));
+		const log = path.join(TMP_ROOT, `r1-killall-${seq++}.jsonl`);
+		const ag = createAntigravity({
+			agyPath: FAKE,
+			cwd: () => cwd,
+			env: { ...agyEnv(), FAKE_AGY_LOG: log },
+		});
+		let denyPath = "";
+		try {
+			const t1 = await drive(ag.provider.streamSimple(MODEL, { messages: [user("read-deny-list")] }, { sessionId: "kill-1" }));
+			assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
+			denyPath = JSON.parse(textOf(t1.msg).replace(/^deny-list:/, "")).path;
+			assert.equal(existsSync(denyPath), true);
+		} finally {
+			ag.killAll();
+		}
+		assert.equal(existsSync(denyPath), false, "killAll must remove standalone deny file");
+		assert.equal(existsSync(path.dirname(denyPath)), false, "killAll must remove standalone temp dir");
+	});
+});
+
+test("no-delegation deny file: an unchanged update rewrites a file that went missing, and fails when its folder is gone (review round 2)", () => {
+	const lines = deniedAgyBuiltins(() => false, { noDelegate: true });
+	const errors: string[] = [];
+	const f = createDenyListFile({ noDelegate: true, onWriteError: (e: unknown) => void errors.push(String((e as Error)?.message ?? e)) });
+	try {
+		assert.equal(f.update(lines), true);
+		const want = readFileSync(f.path, "utf8");
+		assert.match(want, /^nodelegate:invoke_subagent\n/);
+		// the file is removed behind our back (a temp-folder purge): the same lines must be written again
+		rmSync(f.path);
+		assert.equal(f.update(lines), true);
+		assert.equal(readFileSync(f.path, "utf8"), want);
+		assert.equal(f.ready, true);
+		// its folder is gone: the update fails and says so, so the caller does not start agy
+		rmSync(path.dirname(f.path), { recursive: true, force: true });
+		assert.equal(f.update(lines), false);
+		assert.equal(f.ready, false);
+		assert.equal(errors.length, 1);
+	} finally {
+		f.cleanupSync();
 	}
 });

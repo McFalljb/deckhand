@@ -39,7 +39,7 @@ import { spawn } from "node:child_process";
 import { findAgy, NOT_FOUND, SignInRequired, signalGroup, usableAgyPath } from "../../lib/acp.ts";
 import { Type } from "typebox";
 import { AgySession, agyLogout, agyVersion, probeModels } from "../../lib/agy.ts";
-import { APPROVAL_MODES, type ApprovalMode, isApprovalMode, readonlySession } from "../../lib/agy-approvals.ts";
+import { APPROVAL_MODES, type ApprovalMode, isApprovalMode, readonlySession, subagentChildSession } from "../../lib/agy-approvals.ts";
 import { DELEGATE_DESCRIPTION, DELEGATE_TOOL, delegate } from "../../lib/agy-delegate.ts";
 import { loadedTools } from "../../lib/claims.ts";
 import {
@@ -476,10 +476,10 @@ export default function antigravity(pi: ExtensionAPI) {
 		} as any);
 	};
 
-	/** Registers the `antigravity` tool once: agy found, an account signed in, the name free. */
+	/** Registers the `antigravity` tool once: agy found, not a pi-subagents child, an account signed in, the name free. */
 	let toolOn = false;
 	const offerTool = async (ctx: ExtensionContext) => {
-		if (toolOn || !agyPath || loadedTools(pi as any, [DELEGATE_TOOL]).size) return;
+		if (toolOn || !agyPath || subagentChildSession() || loadedTools(pi as any, [DELEGATE_TOOL]).size) return;
 		const accounts = await signedIn(ctx);
 		if (!accounts.length || toolOn) return;
 		toolOn = true;
@@ -494,6 +494,7 @@ export default function antigravity(pi: ExtensionAPI) {
 				model: Type.Optional(Type.String({ description: "An Antigravity model id (as in /model, without the provider); its default if omitted" })),
 			}),
 			async execute(_id: string, p: { task: string; account?: string; model?: string }, signal: AbortSignal | undefined, onUpdate: any, c: ExtensionContext) {
+				if (subagentChildSession()) throw new Error("The antigravity tool is not available in subagent child sessions");
 				const now = await signedIn(c);
 				const def = defaultNameOf(root);
 				const a = p.account ? now.find((x) => x.name === p.account) : (now.find((x) => x.name === def) ?? now[0]);
@@ -508,8 +509,8 @@ export default function antigravity(pi: ExtensionAPI) {
 					signal,
 					progress: (t) => onUpdate?.({ content: [{ type: "text", text: t }], details: undefined }),
 					approvals: () => ({ cwd: c.cwd || cwd, hasUI: !!c.hasUI, ui: c.hasUI ? (c.ui as any) : undefined, readonly: readonlySession(), mode: approvalsOf(root, a.name) }),
-					open: async (onU, answer) => {
-						const s = await AgySession.open({ agyPath: agyPath!, cwd: c.cwd || cwd, ...launchOf(a, key), onUpdate: onU, answer });
+					open: async (onU, answer, opts) => {
+						const s = await AgySession.open({ agyPath: agyPath!, cwd: c.cwd || cwd, ...launchOf(a, key, false, opts), onUpdate: onU, answer });
 						return s;
 					},
 				});

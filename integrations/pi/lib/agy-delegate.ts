@@ -6,7 +6,8 @@
 // subagent, means what would be asked is refused), agy's `default` mode set and confirmed before
 // the prompt goes out (fail closed), abort sends session/cancel. One session per call, closed at
 // the end: nothing is resumed or kept.
-import { type ApprovalContext, decide } from "./agy-approvals.ts";
+import { type ApprovalContext, decide, noDelegationSession } from "./agy-approvals.ts";
+import { createDenyListFile, deniedAgyBuiltins, type DenyListFile, NO_DELEGATE_DENY_WRITE_ERROR } from "./agy-mcp.ts";
 import { type AgySession, ModeUnconfirmed } from "./agy.ts";
 
 export const DELEGATE_TOOL = "antigravity";
@@ -22,7 +23,11 @@ const clip1 = (s: unknown, n = 80) => {
 
 export interface DelegateRun {
 	/** Opens the session (AgySession.open with the account's launch), routing its updates and agy's requests (to answer) here. */
-	open: (onUpdate: (params: any) => void, answer: (method: string, params: any) => Promise<any>) => Promise<AgySession>;
+	open: (
+		onUpdate: (params: any) => void,
+		answer: (method: string, params: any) => Promise<any>,
+		opts?: { denyListPath?: string },
+	) => Promise<AgySession>;
 	/** How agy's requests are judged (the calling tab's; lib/agy-approvals.ts). */
 	approvals: () => Omit<ApprovalContext, "signal">;
 	task: string;
@@ -30,6 +35,8 @@ export interface DelegateRun {
 	signal?: AbortSignal;
 	/** The progress so far (tool calls, plan, the answer's tail). */
 	progress?: (text: string) => void;
+	/** Optional atomic write override for tests of fail-closed deny-file creation. */
+	writeDenyFile?: (tmp: string, dest: string, content: string) => void;
 }
 
 /** Runs the task; resolves with agy's final text (and what was refused). Throws on a failure or an abort. */
@@ -74,14 +81,26 @@ export async function delegate(o: DelegateRun): Promise<string> {
 		}
 		return d.answer;
 	};
-	agy = await o.open(onUpdate, answer);
+	let denyFile: DenyListFile | undefined;
+	if (noDelegationSession() || o.approvals().readonly) {
+		try {
+			denyFile = createDenyListFile({ noDelegate: true, writeDenyFile: o.writeDenyFile });
+		} catch {
+			throw new Error(NO_DELEGATE_DENY_WRITE_ERROR);
+		}
+		if (!denyFile.update(deniedAgyBuiltins(() => false, { noDelegate: true })) && !denyFile.ready) {
+			denyFile.cleanupSync();
+			throw new Error(NO_DELEGATE_DENY_WRITE_ERROR);
+		}
+	}
 	let cancelled = false;
 	const onAbort = () => {
 		cancelled = true;
-		agy!.cancel();
-		setTimeout(() => void agy!.close(), CANCEL_WAIT_MS).unref?.();
+		agy?.cancel();
+		setTimeout(() => void agy?.close(), CANCEL_WAIT_MS).unref?.();
 	};
 	try {
+		agy = await o.open(onUpdate, answer, denyFile ? { denyListPath: denyFile.path } : undefined);
 		try {
 			await agy.setMode("default");
 		} catch (e) {
@@ -103,6 +122,7 @@ export async function delegate(o: DelegateRun): Promise<string> {
 		throw e;
 	} finally {
 		o.signal?.removeEventListener("abort", onAbort);
-		await agy.close();
+		await agy?.close();
+		denyFile?.cleanupSync();
 	}
 }

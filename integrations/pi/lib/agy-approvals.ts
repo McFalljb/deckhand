@@ -11,7 +11,12 @@
 //     it, rejected without a UI; a read-only session rejects mutating commands.
 //   - read-only sessions (PI_KIT_READONLY=1) reject every edit, delete and move, every command
 //     Deckhand cannot read, and every call of a kind that is not a read, search, fetch or think
-//     (MCP tools, subagents: they may write).
+//     (external MCP tools, etc.: they may write). Note: agy does not send a permission request
+//     before starting a subagent (`invoke_subagent`, `define_subagent`, `swarm`), so the
+//     `deckhand-first` PreToolUse hook (lib/agy-mcp.ts, lib/agy-accounts.ts) is what blocks those
+//     spawns in read-only and pi-subagents child sessions (on managed profiles when enabled); a
+//     subagent's own edits and commands still arrive here as permission requests and are judged
+//     like the main agent's.
 //   - a read or edit of a protected credential file (lib/credential-paths.ts credentialPath: the
 //     core's rule), or a command naming one, is rejected, with a note and no dialog; so is a search
 //     in (or a folder read of) a folder that holds credentials (credentialFolder). Every readable
@@ -90,6 +95,8 @@ export interface Decision {
 }
 
 export const readonlySession = () => process.env.PI_KIT_READONLY === "1";
+export const subagentChildSession = () => process.env.PI_SUBAGENT_CHILD === "1";
+export const noDelegationSession = () => readonlySession() || subagentChildSession();
 
 const ELICITATION = new Set(["session/elicitation", "_session/elicitation", "elicitation/create"]);
 export const READ_KINDS = new Set(["read", "search", "think", "fetch"]);

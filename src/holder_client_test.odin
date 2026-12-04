@@ -1288,6 +1288,335 @@ holder_upgrade_lost_clears_upgrading :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 9), 0)
 }
 
+@(private = "file")
+Upgrade_Race_Sync :: struct {
+	reader_at_drop:      sync.Sema,
+	release_reader:      sync.Sema,
+	upgrade_after_send:  sync.Sema,
+	release_upgrade:     sync.Sema,
+	rejoin_fd_closed:    sync.Sema,
+	release_rejoin_conn: sync.Sema,
+	pause_reader:        bool,
+	pause_upgrade_fail:  bool,
+	pause_connect_close: bool,
+	both_seen:           bool, // atomic: upgrading && rejoining ever observed simultaneously
+	reattached:          bool, // atomic: holder_reattach ran before upgrade_release
+}
+
+@(private = "file")
+race_sync: Upgrade_Race_Sync
+
+@(private = "file")
+race_check_mutex_invariant :: proc() {
+	if sync.atomic_load(&core.hc.upgrading) && sync.atomic_load(&core.hc.rejoining) {
+		sync.atomic_store(&race_sync.both_seen, true)
+	}
+}
+
+@(private = "file")
+race_hooks_clear :: proc() {
+	when ODIN_TEST {
+		core.holder_test_after_reader_drop = nil
+		core.holder_test_after_upgrade_send = nil
+		core.holder_test_after_connect_close = nil
+		core.holder_test_before_upgrade_release = nil
+	}
+}
+
+@(private = "file")
+race_upgrade_worker :: proc(res: ^core.Holder_Upgrade_Result) {
+	context.allocator = runtime.heap_allocator()
+	res^ = core.holder_upgrade("/fake/deckhand-core")
+}
+
+// Mode A: an upgrade racing holder_reader's drop handling must never lose a live holder.
+// Tests both interleavings with semaphore barriers (no sleeps):
+// (1) upgrade starts after reader saw EOF and before reader's wmu decision (write gets EPIPE and
+//     settles "cannot send UPGRADE" while reader rejoins and keeps terminal 3);
+// (2) reader marks rejoining first and upgrade is refused as "reattaching: try again".
+@(test)
+holder_upgrade_racing_reader_drop_keeps_holder :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	// Interleaving 1: upgrade runs while reader is between seeing EOF and taking wmu.
+	{
+		race_sync = {pause_reader = true, pause_upgrade_fail = true}
+		defer race_hooks_clear()
+		when ODIN_TEST {
+			core.holder_test_after_reader_drop = proc() {
+				race_check_mutex_invariant()
+				if sync.atomic_load(&race_sync.pause_reader) {
+					sync.atomic_store(&race_sync.pause_reader, false)
+					sync.sema_post(&race_sync.reader_at_drop)
+					sync.sema_wait(&race_sync.release_reader)
+				}
+				race_check_mutex_invariant()
+			}
+			core.holder_test_after_upgrade_send = proc(sent: bool) {
+				race_check_mutex_invariant()
+				if !sent && sync.atomic_load(&race_sync.pause_upgrade_fail) {
+					sync.atomic_store(&race_sync.pause_upgrade_fail, false)
+					sync.sema_post(&race_sync.upgrade_after_send)
+					sync.sema_wait(&race_sync.release_upgrade)
+				}
+				race_check_mutex_invariant()
+			}
+			core.holder_test_after_connect_close = proc() {
+				race_check_mutex_invariant()
+			}
+		}
+
+		f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}}
+		core.fake_holder_start(t, &f)
+		defer core.fake_holder_stop(&f)
+		if !testing.expect(t, core.holder_wanted(), "attached") do return
+
+		sync.atomic_store(&f.drop, true)
+		if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.reader_at_drop, 3 * time.Second), "reader did not see drop") do return
+
+		res: core.Holder_Upgrade_Result
+		th := thread.create_and_start_with_poly_data(&res, race_upgrade_worker)
+		if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.upgrade_after_send, 3 * time.Second), "upgrade did not hit EPIPE send fail") {
+			sync.sema_post(&race_sync.release_reader)
+			sync.sema_post(&race_sync.release_upgrade)
+			thread.join(th)
+			thread.destroy(th)
+			delete(res.error)
+			return
+		}
+		// Wake reader while upgrade is still mid-cleanup (on unfixed main, reader sees !upgrading==false
+		// at :637 after having passed :629 and spuriously calls holder_lose).
+		sync.sema_post(&race_sync.release_reader)
+		sync.sema_post(&race_sync.release_upgrade)
+		thread.join(th)
+		thread.destroy(th)
+		defer delete(res.error)
+
+		testing.expect(t, core.wait_until(3000, proc() -> bool {return !sync.atomic_load(&core.hc.rejoining) && (core.hc.on || sync.atomic_load(&core.hc.lost))}), "rejoin did not settle")
+		testing.expectf(t, !res.ok && !res.lost && strings.contains(res.error, "cannot send UPGRADE"), "expected cannot send UPGRADE, got ok=%v lost=%v err=%q", res.ok, res.lost, res.error)
+		testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "holder was spuriously lost")
+		testing.expect(t, !core.holder_upgrading(), "left upgrading")
+		testing.expect(t, !sync.atomic_load(&core.hc.rejoining), "left rejoining")
+		testing.expect(t, !sync.atomic_load(&race_sync.both_seen), "upgrading and rejoining observed together")
+		testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
+		sync.lock(&core.hc.mu)
+		h := core.hc.held[3]
+		testing.expect(t, h != nil && !h.lost && !h.eof, "kept terminal 3 lost")
+		sync.unlock(&core.hc.mu)
+	}
+
+	// Interleaving 2: reader wins wmu and marks rejoining first; upgrade is refused as reattaching.
+	{
+		race_sync = {pause_connect_close = true}
+		defer race_hooks_clear()
+		when ODIN_TEST {
+			core.holder_test_after_connect_close = proc() {
+				race_check_mutex_invariant()
+				if sync.atomic_load(&race_sync.pause_connect_close) {
+					sync.atomic_store(&race_sync.pause_connect_close, false)
+					sync.sema_post(&race_sync.rejoin_fd_closed)
+					sync.sema_wait(&race_sync.release_rejoin_conn)
+				}
+				race_check_mutex_invariant()
+			}
+		}
+
+		f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}}
+		core.fake_holder_start(t, &f)
+		defer core.fake_holder_stop(&f)
+		if !testing.expect(t, core.holder_wanted(), "attached (2)") do return
+
+		sync.atomic_store(&f.drop, true)
+		if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.rejoin_fd_closed, 3 * time.Second), "reader did not enter rejoin") do return
+
+		r2 := core.holder_upgrade("/fake/deckhand-core")
+		defer delete(r2.error)
+		race_check_mutex_invariant()
+		sync.sema_post(&race_sync.release_rejoin_conn)
+
+		testing.expectf(t, !r2.ok && !r2.lost && strings.contains(r2.error, "reattaching"), "expected reattaching refusal, got ok=%v lost=%v err=%q", r2.ok, r2.lost, r2.error)
+		testing.expect(t, !core.holder_upgrading(), "left upgrading (2)")
+		testing.expect(t, core.wait_until(3000, proc() -> bool {return !sync.atomic_load(&core.hc.rejoining) && core.hc.on}), "rejoin did not finish (2)")
+		testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "holder lost (2)")
+		testing.expect(t, !sync.atomic_load(&race_sync.both_seen), "upgrading and rejoining observed together (2)")
+		sync.lock(&core.hc.mu)
+		h := core.hc.held[3]
+		testing.expect(t, h != nil && !h.lost && !h.eof, "kept terminal 3 lost (2)")
+		sync.unlock(&core.hc.mu)
+	}
+}
+
+// Mode B: a failed UPGRADE write (!sent) racing holder_rejoin must settle and clear hc.upgrading
+// before unlocking hc.wmu so upgrade_release never runs while hc.rejoining is true (which would
+// drop hc.pending while hc.fd == -1 or write frames ahead of HELLO on the new connection).
+@(test)
+holder_upgrade_failed_write_does_not_corrupt_rejoin_pending :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	race_sync = {pause_reader = true, pause_upgrade_fail = true, pause_connect_close = true}
+	defer race_hooks_clear()
+	when ODIN_TEST {
+		core.holder_test_after_reader_drop = proc() {
+			race_check_mutex_invariant()
+			if sync.atomic_load(&race_sync.pause_reader) {
+				sync.atomic_store(&race_sync.pause_reader, false)
+				sync.sema_post(&race_sync.reader_at_drop)
+				sync.sema_wait(&race_sync.release_reader)
+			}
+			race_check_mutex_invariant()
+		}
+		core.holder_test_after_upgrade_send = proc(sent: bool) {
+			race_check_mutex_invariant()
+			if !sent && sync.atomic_load(&race_sync.pause_upgrade_fail) {
+				sync.atomic_store(&race_sync.pause_upgrade_fail, false)
+				sync.sema_post(&race_sync.upgrade_after_send)
+				sync.sema_wait(&race_sync.release_upgrade)
+			}
+			race_check_mutex_invariant()
+		}
+		core.holder_test_after_connect_close = proc() {
+			race_check_mutex_invariant()
+			if sync.atomic_load(&race_sync.pause_connect_close) {
+				sync.atomic_store(&race_sync.pause_connect_close, false)
+				sync.sema_post(&race_sync.rejoin_fd_closed)
+				sync.sema_wait(&race_sync.release_rejoin_conn)
+			}
+			race_check_mutex_invariant()
+		}
+	}
+
+	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}}
+	core.fake_holder_start(t, &f)
+	defer core.fake_holder_stop(&f)
+	if !testing.expect(t, core.holder_wanted(), "attached") do return
+
+	sync.atomic_store(&f.drop, true)
+	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.reader_at_drop, 3 * time.Second), "reader did not see drop") do return
+
+	res: core.Holder_Upgrade_Result
+	th := thread.create_and_start_with_poly_data(&res, race_upgrade_worker)
+	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.upgrade_after_send, 3 * time.Second), "upgrade did not hit EPIPE") {
+		sync.sema_post(&race_sync.release_reader)
+		sync.sema_post(&race_sync.release_upgrade)
+		sync.sema_post(&race_sync.release_rejoin_conn)
+		thread.join(th)
+		thread.destroy(th)
+		delete(res.error)
+		return
+	}
+
+	// Wake the reader while upgrade still holds wmu after !sent. On the fixed code the reader
+	// cannot enter rejoin until upgrade finishes upgrade_release_locked() and unlocks wmu; on the
+	// old code upgrade unlocked wmu early, so reader enters rejoin immediately and upgrade_release
+	// would flush/wipe hc.pending while hc.rejoining == true && hc.fd == -1.
+	sync.sema_post(&race_sync.release_reader)
+	entered_early := sync.sema_wait_with_timeout(&race_sync.rejoin_fd_closed, 30 * time.Millisecond)
+	if entered_early {
+		// Unfixed race path: queue input while fd == -1, then let upgrade_release run while rejoining.
+		core.holder_input(3, transmute([]u8)string("queued-during-rejoin"))
+		sync.sema_post(&race_sync.release_upgrade)
+		thread.join(th)
+		thread.destroy(th)
+		sync.sema_post(&race_sync.release_rejoin_conn)
+	} else {
+		// Fixed path: reader waited on wmu; release upgrade so it finishes and unlocks wmu, then
+		// reader enters rejoin and pauses with hc.fd == -1 && hc.rejoining == true.
+		sync.sema_post(&race_sync.release_upgrade)
+		thread.join(th)
+		thread.destroy(th)
+		if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.rejoin_fd_closed, 3 * time.Second), "reader did not reach rejoin close") {
+			sync.sema_post(&race_sync.release_rejoin_conn)
+			delete(res.error)
+			return
+		}
+		core.holder_input(3, transmute([]u8)string("queued-during-rejoin"))
+		sync.sema_post(&race_sync.release_rejoin_conn)
+	}
+	defer delete(res.error)
+
+	testing.expect(t, !entered_early, "reader entered rejoin before failed upgrade finished releasing wmu")
+	testing.expect(t, !sync.atomic_load(&race_sync.both_seen), "upgrading and rejoining observed together")
+	testing.expect(t, core.wait_until(3000, proc() -> bool {return !sync.atomic_load(&core.hc.rejoining) && core.hc.on}), "rejoin did not complete")
+	testing.expect(t, !sync.atomic_load(&core.hc.lost) && !core.holder_upgrading(), "lost or left upgrading")
+
+	// Queued frame must arrive on connection 2 AFTER conn 2's HELLO (never dropped, never ahead of HELLO).
+	fp := &f
+	got_input := false
+	for _ in 0 ..< 200 {
+		for g in core.fake_holder_got(fp) do if g.kind == .Input && g.terminal == 3 && g.conn == 2 && strings.contains(g.payload, "queued-during-rejoin") do got_input = true
+		if got_input do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, got_input, "input queued during rejoin never arrived on connection 2 after HELLO")
+	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
+}
+
+// Mode C / invariant: when the reader saw EOF and a racing holder_upgrade's write succeeded
+// (simulated via peer half-close shutdown(SHUT_WR)), the reader's atomic wmu decision sees
+// hc.upgrading == true and takes holder_reattach (never holder_rejoin), settling the upgrade
+// cleanly without wedging hc.upgrading or ever observing upgrading && rejoining.
+@(test)
+holder_upgrade_reattach_on_drop_and_mutual_exclusion :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	race_sync = {pause_reader = true}
+	defer race_hooks_clear()
+	when ODIN_TEST {
+		core.holder_test_after_reader_drop = proc() {
+			race_check_mutex_invariant()
+			if sync.atomic_load(&race_sync.pause_reader) {
+				sync.atomic_store(&race_sync.pause_reader, false)
+				sync.sema_post(&race_sync.reader_at_drop)
+				sync.sema_wait(&race_sync.release_reader)
+			}
+			race_check_mutex_invariant()
+		}
+		core.holder_test_after_upgrade_send = proc(sent: bool) {
+			race_check_mutex_invariant()
+			if sent do sync.sema_post(&race_sync.upgrade_after_send)
+		}
+		core.holder_test_after_connect_close = proc() {
+			race_check_mutex_invariant()
+		}
+		core.holder_test_before_upgrade_release = proc() {
+			race_check_mutex_invariant()
+			sync.atomic_store(&race_sync.reattached, true)
+		}
+	}
+
+	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, drop_half_close = true}
+	core.fake_holder_start(t, &f)
+	defer core.fake_holder_stop(&f)
+	if !testing.expect(t, core.holder_wanted(), "attached") do return
+
+	sync.atomic_store(&f.drop, true)
+	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.reader_at_drop, 3 * time.Second), "reader did not see EOF") do return
+
+	res: core.Holder_Upgrade_Result
+	th := thread.create_and_start_with_poly_data(&res, race_upgrade_worker)
+	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.upgrade_after_send, 3 * time.Second), "upgrade write did not succeed on half-closed socket") {
+		sync.sema_post(&race_sync.release_reader)
+		thread.join(th)
+		thread.destroy(th)
+		delete(res.error)
+		return
+	}
+	// Now sent == true && hc.upgrading == true; wake the reader to make its decision.
+	sync.sema_post(&race_sync.release_reader)
+	thread.join(th)
+	thread.destroy(th)
+	defer delete(res.error)
+
+	testing.expect(t, sync.atomic_load(&race_sync.reattached), "reader did not take holder_reattach when upgrading was set")
+	testing.expect(t, !sync.atomic_load(&race_sync.both_seen), "upgrading and rejoining observed together")
+	testing.expectf(t, !res.ok && !res.lost && !res.timed_out && strings.contains(res.error, "nothing was upgraded"), "expected nothing was upgraded, got ok=%v lost=%v timed_out=%v err=%q", res.ok, res.lost, res.timed_out, res.error)
+	testing.expect(t, !core.holder_upgrading(), "left upgrading after reattach")
+	testing.expect(t, !sync.atomic_load(&core.hc.rejoining), "left rejoining")
+	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "holder not attached after reattach")
+	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
+	sync.lock(&core.hc.mu)
+	h := core.hc.held[3]
+	testing.expect(t, h != nil && !h.lost && !h.eof, "kept terminal 3 lost")
+	sync.unlock(&core.hc.mu)
+}
+
 // Review #117, 3: a tab closed while the holder is dropping this core: its RELEASE sat unread when
 // the holder closed the connection. After the reattach the holder still lists that terminal, so
 // its RELEASE goes again; a terminal this core still holds is not released.

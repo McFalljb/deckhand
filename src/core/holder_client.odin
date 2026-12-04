@@ -624,19 +624,40 @@ holder_reader :: proc() {
 			ended = d == .No_Peer
 		}
 		if why != "" {
-			// mid-upgrade, the old image's connection closes at its exec: the new image (or the
-			// keeper) serves the same socket
-			if sync.atomic_load(&hc.upgrading) && holder_reattach() {
-				// frames that came behind the new image's TAILs are in hc.rx already (a quiet
-				// session sends nothing more), as after a first attach
-				if !holder_frames() do return
-				continue
+			// Check liveness before taking wmu so wmu is never held across kill(0) or /proc reads.
+			can_rejoin := ended && !sync.atomic_load(&hc.stuck) && !sync.atomic_load(&hc.handed) && holder_alive()
+			when ODIN_TEST do if holder_test_after_reader_drop != nil do holder_test_after_reader_drop()
+			// One atomic decision under wmu (the same lock holder_upgrade holds when checking
+			// hc.rejoining and setting hc.upgrading): upgrading and rejoining are mutually exclusive,
+			// so an upgrade cannot slip in between checking !upgrading and marking rejoining.
+			Drop_Action :: enum {Lose, Reattach, Rejoin}
+			action := Drop_Action.Lose
+			sync.lock(&hc.wmu)
+			if hc.upgrading {
+				action = .Reattach
+			} else if can_rejoin && !sync.atomic_load(&hc.stuck) && !sync.atomic_load(&hc.handed) {
+				hc.rejoining = true
+				action = .Rejoin
 			}
-			// the holder ended the connection itself but still runs: it dropped this core (its
-			// pong timeout: the core was stopped, or the Mac slept). Attach to it again (#108).
-			if ended && !sync.atomic_load(&hc.upgrading) && !sync.atomic_load(&hc.stuck) && !sync.atomic_load(&hc.handed) && holder_alive() && holder_rejoin(why) {
-				if !holder_frames() do return
-				continue
+			sync.unlock(&hc.wmu)
+			switch action {
+			case .Reattach:
+				// mid-upgrade, the old image's connection closes at its exec: the new image (or
+				// the keeper) serves the same socket
+				if holder_reattach() {
+					// frames that came behind the new image's TAILs are in hc.rx already (a quiet
+					// session sends nothing more), as after a first attach
+					if !holder_frames() do return
+					continue
+				}
+			case .Rejoin:
+				// the holder ended the connection itself but still runs: it dropped this core (its
+				// pong timeout: the core was stopped, or the Mac slept). Attach to it again (#108).
+				if holder_rejoin(why) {
+					if !holder_frames() do return
+					continue
+				}
+			case .Lose:
 			}
 			holder_lose(why)
 			return
@@ -1220,9 +1241,15 @@ HOLDER_UPGRADE_WAIT :: 13 * time.Second + HOLDER_REATTACH_WAIT + 2 * time.Second
 holder_quit_upgrade_wait := 10 * time.Second
 
 when ODIN_TEST {
-	// Test hook invoked right between upgrade_finish_locked unlocking hc.mu and upgrade_release(),
-	// to deterministically test the preemption window between the two.
+	// Test hooks for deterministic concurrency tests (holder_client_test.odin):
+	// - before_upgrade_release: between upgrade_finish_locked unlocking hc.mu and upgrade_release() (no lock)
+	// - after_reader_drop: in holder_reader after seeing why != "" and holder_alive(), before the wmu decision (no lock)
+	// - after_upgrade_send: in holder_upgrade right after sock_write_all; when sent==false wmu is still held, when sent==true no lock is held
+	// - after_connect_close: in holder_connect_again right after hc.fd is closed and set to -1 (no lock)
 	holder_test_before_upgrade_release: proc()
+	holder_test_after_reader_drop:      proc()
+	holder_test_after_upgrade_send:     proc(sent: bool)
+	holder_test_after_connect_close:    proc()
 }
 
 // Whether the attached holder should and can be upgraded to the one this app bundles:
@@ -1280,12 +1307,18 @@ holder_upgrade :: proc(path: string) -> Holder_Upgrade_Result {
 	hc.upgrading, hc.up_done, hc.upgrade_told = true, false, false
 	sync.unlock(&hc.mu)
 	sent := sock_write_all(hc.fd, out[:])
-	sync.unlock(&hc.wmu)
 	if !sent {
+		when ODIN_TEST do if holder_test_after_upgrade_send != nil do holder_test_after_upgrade_send(false)
+		// Settle and clear upgrading inside the same wmu hold that did the failed write (wmu -> mu),
+		// so hc.upgrading is never left set across a wmu unlock to race a concurrent holder_rejoin.
 		sync.lock(&hc.mu)
 		if !hc.up_done do upgrade_finish_locked({error = strings.clone("cannot send UPGRADE")})
 		sync.unlock(&hc.mu)
-		upgrade_release()
+		upgrade_release_locked()
+		sync.unlock(&hc.wmu)
+	} else {
+		sync.unlock(&hc.wmu)
+		when ODIN_TEST do if holder_test_after_upgrade_send != nil do holder_test_after_upgrade_send(true)
 	}
 	upgrade_wait(HOLDER_UPGRADE_WAIT)
 	sync.lock(&hc.mu)
@@ -1323,6 +1356,13 @@ upgrade_finish_locked :: proc(r: Holder_Upgrade_Result) {
 upgrade_release :: proc() {
 	sync.lock(&hc.wmu)
 	defer sync.unlock(&hc.wmu)
+	upgrade_release_locked()
+}
+
+// Same, with hc.wmu already held (upgrade_release and holder_upgrade's !sent path).
+// Preserves the clear-then-flush order inside the caller's single wmu hold (wmu -> mu).
+@(private = "file")
+upgrade_release_locked :: proc() {
 	sync.lock(&hc.mu)
 	if !hc.upgrading || !hc.up_done {
 		sync.unlock(&hc.mu)
@@ -1396,11 +1436,10 @@ HOLDER_REJOIN_WAIT :: HOLDER_WAIT
 // answers as for any core, then the same instance and key): its terminals go on from their
 // TAILs and no tab ends. Frames sent meanwhile wait (holder_write) and go out after. False:
 // lost (another core attached first, another holder answers, or none within HOLDER_REJOIN_WAIT).
+// Caller (holder_reader) already set hc.rejoining under hc.wmu atomically with !hc.upgrading;
+// hc.rejoining is cleared here under hc.wmu on every exit path.
 @(private = "file")
 holder_rejoin :: proc(why: string) -> bool {
-	sync.lock(&hc.wmu)
-	hc.rejoining = true
-	sync.unlock(&hc.wmu)
 	log_fln("Deckhand: session holder: the connection ended (%s) but the holder still runs: attaching to it again", why)
 	err, done := holder_connect_again(HOLDER_REJOIN_WAIT)
 	sync.lock(&hc.wmu)
@@ -1461,6 +1500,7 @@ holder_connect_again :: proc(d: time.Duration) -> (why: string, done: bool) {
 	if hc.fd >= 0 do sock_close(hc.fd)
 	hc.fd = -1
 	sync.unlock(&hc.wmu)
+	when ODIN_TEST do if holder_test_after_connect_close != nil do holder_test_after_connect_close()
 	deadline := time.tick_add(time.tick_now(), d)
 	for time.tick_diff(time.tick_now(), deadline) > 0 {
 		fd, ok := sock_connect(hc.path)

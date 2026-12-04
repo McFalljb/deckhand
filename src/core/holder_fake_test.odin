@@ -58,6 +58,7 @@ Fake_Holder :: struct {
 	// rejoin_instance in place of instance when set: a different holder run), the TAILs, then
 	// rejoin_output as OUTPUT of the first terminal.
 	drop:            bool,
+	drop_half_close: bool, // on drop, shutdown(SHUT_WR) and drain until client closes (so client sees EOF while a racing write can still succeed)
 	rejoin_instance: string,
 	rejoin_output:   []u8,
 	rejoin_delay:    time.Duration, // the second WELCOME waits this long (the core is reattaching meanwhile)
@@ -207,7 +208,16 @@ fake_serve :: proc(f: ^Fake_Holder) {
 	defer delete(buf)
 	hello := false
 	for !sync.atomic_load(&f.stop) {
-		if hello && sync.atomic_load(&f.hellos) == 1 && sync.atomic_load(&f.drop) do return // the holder's conn_drop: closed, nothing more
+		if hello && sync.atomic_load(&f.hellos) == 1 && sync.atomic_load(&f.drop) {
+			if f.drop_half_close {
+				posix.shutdown(posix.FD(f.cfd), .WR)
+				for !sync.atomic_load(&f.stop) {
+					if !sock_wait_readable(f.cfd, 50) do continue
+					if sock_read(f.cfd, buf) <= 0 do break
+				}
+			}
+			return // the holder's conn_drop: closed, nothing more
+		}
 		if hello && sync.atomic_load(&f.hellos) == 1 && sync.atomic_load(&f.deaf) {
 			time.sleep(10 * time.Millisecond)
 			continue

@@ -45,6 +45,15 @@ export function afterOpenKey(lines: string[]): number {
 }
 
 /**
+ * What a notice shows in the transcript while collapsed: its first line and how many more lines
+ * the agent got (the command's output path, its last lines). The agent's copy is never shortened.
+ */
+export function noticeSummary(content: string): { head: string; more: number } {
+	const lines = content.replace(/\s+$/, "").split(/\r?\n/);
+	return { head: lines[0] ?? "", more: Math.max(0, lines.length - 1) };
+}
+
+/**
  * The last `n` non-empty lines of the end of an output file, clipped and redacted. `fromStart` says
  * whether `text` starts at the start of the file; if not, its first (partial) line is dropped, and
  * so is everything before an END marker whose BEGIN lies before the window.

@@ -42,6 +42,13 @@ App_Inspect.tab_id
 App_Restart.tab_id
 App_Screenshot.rect
 App_Screenshot.tab_id
+Atlas_Problems.account
+Atlas_Problems.all_accounts
+Atlas_Problems.days
+Atlas_Problems.detector
+Atlas_Problems.include_resolved
+Atlas_Problems.limit
+Atlas_Problems.project_id
 Bar_Remove.bar_id
 Bar_Remove.session_id
 Bar_Set.action_id

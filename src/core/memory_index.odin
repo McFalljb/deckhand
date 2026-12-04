@@ -2664,7 +2664,8 @@ Memory_Sync_State :: struct {
 	last_done_ok:           bool,
 	auto_started_at:        time.Tick,
 	last_auto_kick:         time.Tick,
-	policy_suggest_pending: bool,
+	policy_suggest_pending:   bool,
+	problems_refresh_pending: bool,
 	last_db_path:           string, // heap
 	last_stats:             Memory_Sync_Stats,
 	last_err:               string, // heap
@@ -2777,6 +2778,7 @@ memory_sync_reset :: proc() {
 	memory_sync.auto_started_at = {}
 	memory_sync.last_auto_kick = {}
 	memory_sync.policy_suggest_pending = false
+	memory_sync.problems_refresh_pending = false
 	memory_sync.next_gen = 0
 	memory_sync.active_gen = 0
 	memory_sync.pending_gen = 0
@@ -2796,6 +2798,7 @@ memory_sync_reset :: proc() {
 		memory_sync.pending_job = nil
 	}
 	sync.unlock(&memory_sync.mu)
+	atlas_problems_reset_for_test()
 }
 
 // Enables automatic startup, migration, and periodic background incremental sync.
@@ -3370,8 +3373,11 @@ memory_sync_worker :: proc() {
 		if err_copy == "" {
 			memory_sync.last_done = time.tick_now()
 			memory_sync.last_done_ok = true
-			if !memory_sync.shutdown && stats.indexed > 0 {
-				memory_sync.policy_suggest_pending = true
+			if !memory_sync.shutdown {
+				memory_sync.problems_refresh_pending = true
+				if stats.indexed > 0 {
+					memory_sync.policy_suggest_pending = true
+				}
 			}
 		}
 
@@ -3683,6 +3689,8 @@ memory_sync_tick :: proc() {
 	heap := runtime.heap_allocator()
 	done_list: [dynamic]Memory_Rebuild_Done
 	run_policy_suggest := false
+	run_problems_refresh := false
+	problems_gen: u64 = 0
 	kick_periodic := false
 
 	sync.lock(&memory_sync.mu)
@@ -3693,6 +3701,11 @@ memory_sync_tick :: proc() {
 	if memory_sync.policy_suggest_pending {
 		memory_sync.policy_suggest_pending = false
 		run_policy_suggest = true
+	}
+	if memory_sync.problems_refresh_pending {
+		memory_sync.problems_refresh_pending = false
+		run_problems_refresh = true
+		problems_gen = memory_sync.completed_gen
 	}
 	if memory_sync_auto_enabled && !autotest_active && !memory_sync.shutdown && !memory_sync.running {
 		last_ref := memory_sync.auto_started_at
@@ -3744,6 +3757,9 @@ memory_sync_tick :: proc() {
 	if run_policy_suggest && memory_sync_auto_enabled && state.settings.atlas_learns && !state.settings.learning_paused {
 		_, _ = policy_suggest_from_clusters()
 		synth_maybe_run_auto_sweep()
+	}
+	if run_problems_refresh && !autotest_active {
+		_, _ = atlas_problems_refresh_state_if_due(problems_gen)
 	}
 
 	memory_read_session_tick()

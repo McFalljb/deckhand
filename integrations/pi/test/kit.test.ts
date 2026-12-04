@@ -1038,12 +1038,18 @@ test("collapseNotice and combineNotices: single notice unchanged, multiple order
 	assert.equal(combineNotices([one]), one);
 	assert.equal(combineNotices([]), "");
 
-	// Collapse: status line + Output path for exit notices, first line for single-line notices
+	// Collapse: status line + Output path for exit and monitor notices; Wake-up prompts are never collapsed
 	assert.equal(
 		collapseNotice(one),
 		"Background shell sh1 exited with code 0 after 2s: `make`\nOutput: /tmp/pi-shell-x/sh1.log",
 	);
-	assert.equal(collapseNotice("Wake-up wk1 after 1m00s: check deploy"), "Wake-up wk1 after 1m00s: check deploy");
+	const mon = "Monitor sh3: 2 new matching lines from `tail -f app.log`\nERR 1\nERR 2\nOutput: /tmp/pi-shell-x/sh3.log";
+	assert.equal(
+		collapseNotice(mon),
+		"Monitor sh3: 2 new matching lines from `tail -f app.log`\nOutput: /tmp/pi-shell-x/sh3.log",
+	);
+	const multiWake = "Wake-up wk1 after 1m00s: check deploy\nstep 2: verify logs\nstep 3: report";
+	assert.equal(collapseNotice(multiWake), multiWake, "multi-line Wake-up prompt must never be collapsed");
 
 	// Three shell exits: header summarizes IDs, all 3 listed in order, noticeSummary uses header
 	const three = combineNotices([mkExit("sh12", "a"), mkExit("sh13", "b"), mkExit("sh14", "c")]);
@@ -1088,11 +1094,41 @@ test("collapseNotice and combineNotices: single notice unchanged, multiple order
 	assert.match(bounded, /Background shell sh1 exited/);
 	assert.match(bounded, /Background shell sh4 exited/);
 
-	// Extreme count: even when all collapsed exceed cap, still strictly <= maxChars with omitted note
-	const flood = Array.from({ length: 80 }, (_, i) => mkExit(`sh${i + 1}`, `cmd-${"a".repeat(60)}-${i + 1}`));
+	// Wake-up multi-line prompt survives in full even when older than MAX_FULL_NOTICES and under a flood
+	const floodWithWake = [
+		mkExit("sh1", "cmd-1", "body-1"),
+		multiWake,
+		...Array.from({ length: MAX_FULL_NOTICES + 2 }, (_, i) => mkExit(`sh${i + 2}`, `cmd-${i + 2}`, `body-${i + 2}`)),
+	];
+	const combinedWithWake = combineNotices(floodWithWake);
+	assert.ok(combinedWithWake.includes(multiWake), "Wake-up prompt stays verbatim in combined notice");
+	assert.ok(!combinedWithWake.includes("body-1"), "older shell exit still collapses");
+
+	// Monitor notice retains its Output path when collapsed in a combined batch
+	const monFlood = [
+		mon,
+		...Array.from({ length: MAX_FULL_NOTICES + 1 }, (_, i) => mkExit(`sh${i + 10}`, `c-${i}`, `b-${i}`)),
+	];
+	const combinedMon = combineNotices(monFlood);
+	assert.match(combinedMon, /Monitor sh3: 2 new matching lines[^\n]*\nOutput: \/tmp\/pi-shell-x\/sh3\.log/);
+	assert.ok(!combinedMon.includes("ERR 1"), "collapsed monitor drops matched lines while keeping Output path");
+
+	// Extreme count: strictly <= maxChars, Wake-up survives omission, EVERY omitted id is listed,
+	// shell_list description is accurate, and no id omitted from the body is hidden by the header cap
+	const flood = [
+		...Array.from({ length: 12 }, (_, i) => mkExit(`sh${i + 1}`, `cmd-${"a".repeat(60)}-${i + 1}`)),
+		multiWake,
+		...Array.from({ length: 12 }, (_, i) => mkExit(`sh${i + 13}`, `cmd-${"a".repeat(60)}-${i + 13}`)),
+	];
 	const boundedFlood = combineNotices(flood, { maxChars: 1500 });
 	assert.ok(boundedFlood.length <= 1500, `got ${boundedFlood.length} > 1500`);
 	assert.match(boundedFlood, /earlier notices omitted/);
-	assert.match(boundedFlood, /Background shell sh80 exited/);
+	assert.doesNotMatch(boundedFlood, /for full history/, "must not claim shell_list has full history");
+	assert.match(boundedFlood, /shell_list shows running tasks and up to 20 recent finished tasks/);
+	assert.ok(boundedFlood.includes(multiWake), "Wake-up survives non-wake omission");
+	for (let i = 1; i <= 24; i++) {
+		assert.match(boundedFlood, new RegExp(`\\bsh${i}\\b`), `id sh${i} must not be lost when omitted from body`);
+	}
+	assert.match(boundedFlood, /Background shell sh24 exited/);
 });
 

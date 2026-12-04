@@ -84,8 +84,7 @@ const WAKE_MIN = 60;
 const WAKE_MAX = 3600;
 export const FAST_EXIT_MS = 1000; // bash_bg waits this long to return fast commands inline without a notice
 export const MERGE_WINDOW_MS = 250; // idle notices landing within this window combine into one message
-const BUSY_POLL_MS = 100; // fallback poll when held outside a run (e.g. /compact, /tree, send retry)
-const MAX_SEND_RETRIES = 5;
+const BUSY_POLL_MS = 100; // fallback poll when held outside a run (e.g. /compact, /tree, settle)
 const KEY = "deckhand-shell"; // the widget, footer status and notice type (pi-kit's copy uses "shell" and "kit-shell")
 
 export interface ShellOptions {
@@ -176,11 +175,11 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	let delivered = 0;
 	let wake: (() => void) | undefined; // resolves the headless wait
 	let inRun = false; // true between agent_start and agent_end
+	let runAborted = false; // set on aborted agent_end, cleared on agent_start / settle / poll flush
 	let headlessWaiting = false; // true while headless agent_end is awaiting tasks/timers
 	const held: string[] = []; // notices waiting to be sent as one combined message
 	let mergeTimer: NodeJS.Timeout | undefined;
 	let pollTimer: NodeJS.Timeout | undefined;
-	let sendFailures = 0;
 
 	const running = () => [...tasks.values()].filter((t) => t.ended === undefined);
 	const busy = () => running().length + wakes.size;
@@ -261,41 +260,42 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 				if (!inRun) schedulePoll();
 				return;
 			}
-			flushHeld();
+			const aborted = runAborted;
+			runAborted = false;
+			flushHeld({ triggerTurn: !aborted });
 		}, delayMs);
 		pollTimer.unref?.();
 	}
 
-	function flushHeld(sendOpts: { triggerTurn?: boolean } = {}): boolean {
+	function flushHeld(sendOpts: { triggerTurn?: boolean } = {}): void {
 		clearMergeTimer();
 		clearPollTimer();
-		if (!held.length) return true;
+		if (!held.length) return;
 		const batch = held.splice(0);
 		const combined = combineNotices(batch);
 		const triggerTurn = sendOpts.triggerTurn ?? true;
 		if (triggerTurn) sent++;
+		const rollback = () => {
+			if (triggerTurn) sent = Math.max(0, sent - 1);
+			if (!closed) held.unshift(...batch);
+		};
 		try {
-			pi.sendMessage(
+			const res = pi.sendMessage(
 				{ customType: KEY, content: redact(combined, true), display: true, details: undefined },
 				triggerTurn ? { triggerTurn: true, deliverAs: "followUp" } : { triggerTurn: false },
-			);
-			sendFailures = 0;
-			wake?.();
-			return true;
-		} catch {
-			if (triggerTurn) sent--;
-			held.unshift(...batch);
-			if (!closed && triggerTurn && ++sendFailures <= MAX_SEND_RETRIES) {
-				schedulePoll(Math.min(5000, BUSY_POLL_MS * sendFailures));
+			) as unknown;
+			if (res && typeof (res as PromiseLike<unknown>).then === "function") {
+				Promise.resolve(res).catch(rollback);
 			}
-			return false;
+			wake?.();
+		} catch {
+			rollback();
 		}
 	}
 
 	function notify(text: string) {
 		if (closed) return;
 		held.push(text);
-		sendFailures = 0;
 		if (!isIdleNow()) {
 			if (!inRun) schedulePoll();
 			return;
@@ -415,7 +415,8 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		const capped = w.notices >= MAX_NOTICES;
 		notify(
 			`Monitor ${t.id}: ${n} new ${w.re ? "matching " : ""}line${n === 1 ? "" : "s"} from \`${clip(t.command)}\`\n${lines.join("\n")}` +
-				(capped ? `\n\nNotice cap (${MAX_NOTICES}) reached: watch ended, the task keeps running. Output: ${t.out}` : ""),
+				(capped ? `\n\nNotice cap (${MAX_NOTICES}) reached: watch ended, the task keeps running.` : "") +
+				`\nOutput: ${t.out}`,
 		);
 		if (capped) endWatch(t);
 	}
@@ -480,7 +481,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 				if (ownsTask) return stop(t, `monitor timed out after ${timeoutSec}s`);
 				readNew(t, w, true);
 				const left = endWatch(t);
-				notify(`Monitor ${t.id} timed out after ${timeoutSec}s (${w.matches} lines matched); the task keeps running.${left.length ? `\n${left.join("\n")}` : ""}`);
+				notify(`Monitor ${t.id} timed out after ${timeoutSec}s (${w.matches} lines matched); the task keeps running.${left.length ? `\n${left.join("\n")}` : ""}\nOutput: ${t.out}`);
 			}, timeoutSec * 1000);
 		}
 	}
@@ -652,7 +653,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			name: "bash_bg",
 			label: "Background shell",
 			description:
-				"Run a command expected to take more than a few seconds in the background (dev servers, watchers, long builds, test suites). Use bash for quick commands like searches and file listings. Returns inline if it finishes right away; otherwise a notice arrives on exit (do not sleep or poll; no reply is needed if there is nothing to act on). Stop with shell_stop. In a subagent child tasks die when your turn ends, so run work whose result you need with bash.",
+				"Run a command expected to take more than a few seconds in the background (dev servers, watchers, long builds, test suites). Use the normal shell tool for quick commands (searches, listings). Returns inline if it finishes right away; else a notice arrives on exit (do not sleep or poll; no reply needed if nothing to act on). Stop with shell_stop. In a subagent child tasks die when your turn ends, so run work whose result you need synchronously.",
 			promptSnippet: "Run a long command (>a few seconds) in the background; use bash for quick commands",
 			promptGuidelines: [
 				"Use bash_bg only for commands expected to run longer than a few seconds (servers, watchers, long builds, test suites); run quick commands (searches, file listings) with bash.",
@@ -795,6 +796,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	pi.on("session_start", (_e, ctx) => {
 		lastCtx = ctx;
 		inRun = false;
+		runAborted = false;
 		ui = ctx.ui;
 		mode = ctx.mode;
 		if (registered || off) return;
@@ -842,15 +844,18 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	pi.on("agent_start", (_e, ctx) => {
 		lastCtx = ctx;
 		inRun = true;
+		runAborted = false;
 		clearMergeTimer();
 		clearPollTimer();
 	});
-	pi.on("agent_settled", (_e, ctx) => {
+	pi.on("agent_settled", (e, ctx) => {
 		lastCtx = ctx;
 		inRun = false;
+		const aborted = runAborted || (e as { aborted?: boolean })?.aborted === true;
+		runAborted = false;
 		clearMergeTimer();
 		clearPollTimer();
-		if (held.length) flushHeld();
+		if (held.length) flushHeld({ triggerTurn: !aborted });
 	});
 	pi.on("session_before_tree", (_e, ctx) => {
 		lastCtx = ctx;
@@ -860,20 +865,11 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	pi.on("session_tree", (_e, ctx) => {
 		lastCtx = ctx;
 		inRun = false;
+		runAborted = false;
 		clearMergeTimer();
 		clearPollTimer();
 		if (held.length) flushHeld();
 	});
-	const onCompactEnd = (_e: unknown, ctx: ExtensionContext) => {
-		lastCtx = ctx;
-		if (!inRun && isIdleNow() && held.length) {
-			clearMergeTimer();
-			clearPollTimer();
-			flushHeld();
-		}
-	};
-	pi.on("session_compact", onCompactEnd);
-	pi.on("session_compact_failed", onCompactEnd);
 	pi.on("agent_end", async (e, ctx) => {
 		lastCtx = ctx;
 		inRun = false;
@@ -881,10 +877,13 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		clearPollTimer();
 		if (wasAborted(e)) {
 			// In pi 1.8.0 _agentRunAbortRequested skips agent.continue() after an aborted agent_end,
-			// so queueing a follow-up here would strand it; agent_settled (or busy-poll fallback) flushes it.
+			// and flushing with triggerTurn:true on agent_settled would start a new run inside abort();
+			// remember the abort so agent_settled (or the poll fallback) appends with triggerTurn:false.
+			runAborted = true;
 			if (held.length) schedulePoll();
 			return;
 		}
+		runAborted = false;
 		if (held.length) flushHeld();
 		if (ctx.hasUI || pending(ctx) || (busy() === 0 && held.length === 0)) return;
 		let since = Date.now();
@@ -892,8 +891,8 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		try {
 			while (!closed && (busy() > 0 || held.length > 0) && !pending(ctx)) {
 				if (busy() === 0 && held.length > 0) {
-					if (!flushHeld()) break;
-					if (pending(ctx) || held.length === 0) break;
+					flushHeld();
+					break;
 				}
 				const left = since + HEADLESS_CHECKIN_MS - Date.now();
 				if (left <= 0) {

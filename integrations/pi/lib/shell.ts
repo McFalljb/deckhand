@@ -56,9 +56,20 @@ export function noticeSummary(content: string): { head: string; more: number } {
 export const MAX_FULL_NOTICES = 5;
 export const MAX_COMBINED_CHARS = 8000;
 
-/** Collapse one notice to its status line plus its `Output:` line when present. */
+function isWakeNotice(content: string): boolean {
+	return /^Wake-up wk\d+\b/.test(content);
+}
+
+function noticeId(content: string): string | undefined {
+	const first = content.split(/\r?\n/, 1)[0] ?? "";
+	return /^(?:Background shell|Monitor) (sh\d+)\b|^Wake-up (wk\d+)\b/.exec(first)?.slice(1).find(Boolean);
+}
+
+/** Collapse one notice to its status line plus its `Output:` line; `Wake-up` prompts are never collapsed. */
 export function collapseNotice(content: string): string {
-	const lines = content.replace(/\s+$/, "").split(/\r?\n/);
+	const trimmed = content.replace(/\s+$/, "");
+	if (isWakeNotice(trimmed)) return trimmed;
+	const lines = trimmed.split(/\r?\n/);
 	const head = lines[0] ?? "";
 	const out = lines.find((l) => l.startsWith("Output: "));
 	return out ? `${head}\n${out}` : head;
@@ -96,8 +107,9 @@ function combinedNoticeHeader(notices: readonly string[]): string {
 /**
  * Combine multiple notices in chronological order into one bounded message whose first line
  * summarizes the batch (used directly by `noticeSummary`). A single notice is returned unchanged.
- * Older notices beyond `maxFull` (or whenever total length exceeds `maxChars`) collapse to
- * their status line plus output path.
+ * Older non-wake notices beyond `maxFull` (or whenever total length exceeds `maxChars`) collapse to
+ * their status line plus output path; `Wake-up` prompts are never collapsed. When entries must be
+ * omitted to stay within `maxChars`, every omitted id is listed in the omission note.
  */
 export function combineNotices(
 	notices: readonly string[],
@@ -109,13 +121,13 @@ export function combineNotices(
 	const maxChars = Math.max(1, opts.maxChars ?? MAX_COMBINED_CHARS);
 	const header = combinedNoticeHeader(notices);
 	const firstFull = Math.max(0, notices.length - maxFull);
-	const collapsed = notices.map((_, i) => i < firstFull);
+	const collapsed = notices.map((n, i) => i < firstFull && !isWakeNotice(n));
 	const items = notices.map((n, i) => (collapsed[i] ? collapseNotice(n) : n));
 	const render = (list: string[]) => `${header}\n\n${list.join("\n\n")}`;
 
 	let out = render(items);
 	for (let i = 0; i < items.length && out.length > maxChars; i++) {
-		if (!collapsed[i]) {
+		if (!collapsed[i] && !isWakeNotice(notices[i])) {
 			collapsed[i] = true;
 			items[i] = collapseNotice(notices[i]);
 			out = render(items);
@@ -123,20 +135,29 @@ export function combineNotices(
 	}
 	if (out.length <= maxChars) return out;
 
+	const keptIndices = items.map((_, i) => i);
+	const omittedIds: string[] = [];
+	const omittedSeen = new Set<string>();
 	let omitted = 0;
-	let start = 0;
 	const renderOmitted = () => {
-		const note = `(${omitted} earlier notice${omitted === 1 ? "" : "s"} omitted; run shell_list for full history)`;
-		const tail = items.slice(start);
+		const idList = omittedIds.length ? `: ${omittedIds.join(", ")}` : "";
+		const note = `(${omitted} earlier notice${omitted === 1 ? "" : "s"} omitted${idList}; shell_list shows running tasks and up to 20 recent finished tasks with their output paths)`;
+		const tail = keptIndices.map((i) => items[i]);
 		return tail.length ? `${header}\n\n${note}\n\n${tail.join("\n\n")}` : `${header}\n\n${note}`;
 	};
-	while (start < items.length) {
+	while (keptIndices.length > 0 && out.length > maxChars) {
+		const pos = keptIndices.findIndex((i) => !isWakeNotice(notices[i]));
+		const dropAt = pos >= 0 ? pos : 0;
+		const [droppedIdx] = keptIndices.splice(dropAt, 1);
 		omitted++;
-		start++;
+		const id = noticeId(notices[droppedIdx]);
+		if (id && !omittedSeen.has(id)) {
+			omittedSeen.add(id);
+			omittedIds.push(id);
+		}
 		out = renderOmitted();
-		if (out.length <= maxChars) return out;
 	}
-	return out.slice(0, maxChars);
+	return out.length <= maxChars ? out : out.slice(0, maxChars);
 }
 
 /**

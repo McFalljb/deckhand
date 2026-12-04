@@ -82,6 +82,14 @@ function fakePi() {
 		},
 	};
 	const notices: string[] = [];
+	let streaming = false;
+	let settling = false;
+	let idleOverride: boolean | undefined;
+	const deferredSettled: (() => void)[] = [];
+	const recordSend = (m: any, o: any, deferredFromSettle = false) => {
+		sent.push({ ...m, options: o, ...(deferredFromSettle ? { deferredFromSettle: true } : {}) });
+		branch.push({ type: "custom_message", customType: m.customType });
+	};
 	const api = (owner: string, file = `/${owner}/extension.ts`): any => ({
 		registerTool: (t: any) => void (tools.has(t.name) || tools.set(t.name, { owner, tool: t, file })),
 		getAllTools: () => [...tools].map(([name, t]) => ({ name, sourceInfo: { path: t.file } })),
@@ -97,7 +105,15 @@ function fakePi() {
 		},
 		on: (e: string, f: any) => handlers.set(e, [...(handlers.get(e) ?? []), f]),
 		events,
-		sendMessage: (m: any, o: any) => void (sent.push({ ...m, options: o }), branch.push({ type: "custom_message", customType: m.customType })),
+		sendMessage: (m: any, o: any) => {
+			// Model pi 1.8.0's _emitAgentSettled: triggering sends inside agent_settled defer into a new run,
+			// while triggerTurn:false appends synchronously (agent-session.js:757-776, 2006-2029).
+			if (settling && o?.triggerTurn) {
+				deferredSettled.push(() => recordSend(m, o, true));
+				return;
+			}
+			recordSend(m, o);
+		},
 		sendUserMessage: () => {},
 		registerMessageRenderer: (type: string, r: any) => void renderers.set(type, r),
 	});
@@ -109,13 +125,56 @@ function fakePi() {
 		setStatus: (k: string, v: unknown) => void statuses.set(k, v),
 		select: async () => undefined,
 	};
-	const ctx: any = { mode: "tui", cwd: os.tmpdir(), hasUI: true, ui, isIdle: () => true, hasPendingMessages: () => false, getContextUsage: () => ({ percent }), sessionManager: { getBranch: () => branch } };
+	const ctx: any = {
+		mode: "tui",
+		cwd: os.tmpdir(),
+		hasUI: true,
+		ui,
+		isIdle: () => (idleOverride !== undefined ? idleOverride : !streaming),
+		hasPendingMessages: () => false,
+		getContextUsage: () => ({ percent }),
+		sessionManager: { getBranch: () => branch },
+	};
 	const fire = async (e: string, ev: any = {}) => {
+		if (e === "agent_start") streaming = true;
+		if (e === "agent_settled") {
+			streaming = false;
+			settling = true;
+		}
+		if (e === "session_shutdown") {
+			streaming = false;
+			settling = false;
+			deferredSettled.length = 0;
+		}
 		const out: any[] = [];
-		for (const f of handlers.get(e) ?? []) out.push(await f(ev, ctx));
+		try {
+			for (const f of handlers.get(e) ?? []) out.push(await f(ev, ctx));
+		} finally {
+			if (e === "agent_settled") {
+				settling = false;
+				for (const action of deferredSettled.splice(0)) action();
+			}
+		}
 		return out;
 	};
-	return { api, notices, tools, commands, emitted, sent, asked, widgets, statuses, branch, renderers, events, fire, ctx, setPercent: (p: number) => void (percent = p) };
+	return {
+		api,
+		notices,
+		tools,
+		commands,
+		emitted,
+		sent,
+		asked,
+		widgets,
+		statuses,
+		branch,
+		renderers,
+		events,
+		fire,
+		ctx,
+		setPercent: (p: number) => void (percent = p),
+		setIdle: (v: boolean | undefined) => void (idleOverride = v),
+	};
 }
 
 /** Runs `f` with these environment variables set (undefined: unset), then puts them back. */
@@ -563,7 +622,7 @@ test("shell: idle merge window merges rapid notices into one and never delays be
 	});
 });
 
-test("shell: invariants — no notice lost on session_shutdown/reload, /tree, aborted run, or sendMessage throw", async () => {
+test("shell: invariants — shutdown/reload, /tree, /compact, abort (never starts a run), between agent_end and settle, and async send rejection", async () => {
 	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
 	await withEnv(env, async () => {
 		// 1. session_shutdown / reload flushes held notices with triggerTurn: false
@@ -583,86 +642,141 @@ test("shell: invariants — no notice lost on session_shutdown/reload, /tree, ab
 			assert.match(f.sent[0].content, /before-shutdown/);
 		}
 
-		// 2. /tree: notice held during branch navigation (isIdle false) is delivered on session_tree
+		// 2. /tree and /compact: held while isIdle() is false; delivered on session_tree or poll once idle again
 		{
 			const f = fakePi();
-			let idle = true;
-			f.ctx.isIdle = () => idle;
 			const ft = fakeTimers();
 			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
 			await f.fire("session_start");
 			const bg = f.tools.get("bash_bg")!.tool.execute;
-			idle = false;
+			f.setIdle(false);
 			await f.fire("session_before_tree");
 			await bg("1", { command: "echo during-tree" }, undefined, undefined, f.ctx);
 			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during tree");
 			assert.equal(f.sent.length, 0, "held while /tree is in progress");
-			idle = true;
+			f.setIdle(true);
 			await f.fire("session_tree");
 			assert.equal(f.sent.length, 1, "delivered on session_tree");
+			assert.equal(f.sent[0].options.triggerTurn, true);
 			assert.match(f.sent[0].content, /during-tree/);
+
+			// Manual /compact: isIdle() is still false during session_compact; poll delivers once idle returns
+			f.setIdle(false);
+			await bg("2", { command: "echo during-compact" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during compact");
+			await f.fire("session_compact");
+			assert.equal(f.sent.length, 1, "still held while compaction holds isIdle false");
+			f.setIdle(true);
+			ft.fireAll();
+			assert.equal(f.sent.length, 2, "poll delivers once manual compaction finishes and session is idle");
+			assert.equal(f.sent[1].options.triggerTurn, true);
+			assert.match(f.sent[1].content, /during-compact/);
 			await f.fire("session_shutdown");
 		}
 
-		// 3. Aborted run: not flushed during aborted agent_end (would strand in followUpQueue); flushed on agent_settled
+		// 3a. Aborted run: flushed on agent_settled with triggerTurn: false (no new run inside abort/Esc/quit)
 		{
 			const f = fakePi();
-			let idle = false;
-			f.ctx.isIdle = () => idle;
 			const ft = fakeTimers();
 			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
 			await f.fire("session_start");
 			const bg = f.tools.get("bash_bg")!.tool.execute;
 			await f.fire("agent_start");
+			assert.equal(f.ctx.isIdle(), false, "fakePi models isIdle() false during run");
 			await bg("1", { command: "echo during-abort" }, undefined, undefined, f.ctx);
 			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during aborted run");
 			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
 			assert.equal(f.sent.length, 0, "not sent inside aborted agent_end");
-			idle = true;
+			assert.equal(f.ctx.isIdle(), false, "still busy between agent_end and agent_settled");
 			await f.fire("agent_settled", { aborted: true });
 			assert.equal(f.sent.length, 1, "flushed once run settles");
+			assert.equal(f.sent[0].options.triggerTurn, false, "aborted run must flush without starting a new run");
+			assert.equal(f.sent[0].deferredFromSettle, undefined, "appended immediately during settle, not deferred");
 			assert.match(f.sent[0].content, /during-abort/);
 			await f.fire("session_shutdown");
 		}
 
-		// 4. sendMessage throws: notices are preserved in order and delivered once sendMessage succeeds
+		// 3b. Notice arriving between aborted agent_end and agent_settled (both settle and poll-before-settle paths)
 		{
 			const f = fakePi();
 			const ft = fakeTimers();
-			let shouldThrow = true;
+			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			await f.fire("agent_start");
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+			// Notice arrives between agent_end and agent_settled (isIdle still false)
+			await bg("1", { command: "echo between-aborted" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit between aborted end and settle");
+			assert.equal(f.sent.length, 0, "held while still settling");
+			await f.fire("agent_settled", { aborted: true });
+			assert.equal(f.sent.length, 1);
+			assert.equal(f.sent[0].options.triggerTurn, false, "between-aborted-end notice also uses triggerTurn: false");
+			assert.match(f.sent[0].content, /between-aborted/);
+
+			// Poll firing after _isAgentRunActive flips false while another extension's agent_settled awaits
+			await f.fire("agent_start");
+			await bg("2", { command: "echo poll-aborted" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during 2nd aborted run");
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+			f.setIdle(true); // _isAgentRunActive just turned false before our agent_settled handler runs
+			ft.fireAll();
+			assert.equal(f.sent.length, 2, "poll flushed after run went inactive");
+			assert.equal(f.sent[1].options.triggerTurn, false, "poll path after abort must also use triggerTurn: false");
+			assert.match(f.sent[1].content, /poll-aborted/);
+			f.setIdle(undefined);
+			await f.fire("agent_settled", { aborted: true });
+			await f.fire("session_shutdown");
+		}
+
+		// 3c. Notice arriving between NORMAL agent_end and agent_settled still wakes the agent (deferred settle run)
+		{
+			const f = fakePi();
+			const ft = fakeTimers();
+			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			await f.fire("agent_start");
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+			assert.equal(f.ctx.isIdle(), false, "busy between normal agent_end and agent_settled");
+			await bg("1", { command: "echo between-normal" }, undefined, undefined, f.ctx);
+			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit between normal end and settle");
+			assert.equal(f.sent.length, 0);
+			await f.fire("agent_settled", { aborted: false });
+			assert.equal(f.sent.length, 1);
+			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
+			assert.equal(f.sent[0].deferredFromSettle, true, "wakes via deferred agent_settled run");
+			assert.match(f.sent[0].content, /between-normal/);
+			await f.fire("session_shutdown");
+		}
+
+		// 4. Async rejection from sendMessage puts the batch back once and keeps sent consistent for the next flush
+		{
+			const f = fakePi();
+			let shouldReject = true;
 			const origApi = f.api("deckhand");
 			const wrappedApi = {
 				...origApi,
 				sendMessage: (m: any, o: any) => {
-					if (shouldThrow) throw new Error("transient send failure");
+					if (shouldReject) return Promise.reject(new Error("async send failure"));
 					return origApi.sendMessage(m, o);
 				},
 			};
 			const { default: load } = await import(`../extensions/shell/index.ts?${Math.random()}`);
-			load(wrappedApi, { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+			load(wrappedApi, { fastExitMs: 0 });
 			await f.fire("session_start");
 			const bg = f.tools.get("bash_bg")!.tool.execute;
 
-			await bg("1", { command: "echo first-throw" }, undefined, undefined, f.ctx);
+			await bg("1", { command: "echo first-reject" }, undefined, undefined, f.ctx);
 			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh1 exit");
-			// sendMessage threw -> nothing sent yet, retry timer scheduled
+			await new Promise((r) => setTimeout(r, 10)); // let rejected promise settle
 			assert.equal(f.sent.length, 0);
 
-			shouldThrow = false;
+			shouldReject = false;
 			await bg("2", { command: "echo second-ok" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.sent.length === 1, 5000, "combined delivery after throw recovery");
+			await waitFor(() => f.sent.length === 1, 5000, "combined delivery after async rejection");
 			assert.match(f.sent[0].content, /^2 background shells finished: sh1, sh2/);
-			assert.ok(f.sent[0].content.indexOf("first-throw") < f.sent[0].content.indexOf("second-ok"));
-
-			// Single transient throw with no later notice recovers on retry timer
-			shouldThrow = true;
-			await bg("3", { command: "echo retry-solo" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh3 exit");
-			assert.equal(f.sent.length, 1);
-			shouldThrow = false;
-			ft.fireAll();
-			assert.equal(f.sent.length, 2, "retry timer delivers held notice with no second event");
-			assert.match(f.sent[1].content, /retry-solo/);
+			assert.ok(f.sent[0].content.indexOf("first-reject") < f.sent[0].content.indexOf("second-ok"));
 			await f.fire("session_shutdown");
 		}
 	});
@@ -675,7 +789,6 @@ test("shell: headless wake (subagent child), monitor cadence, and wake_later tim
 		const f = fakePi();
 		f.ctx.hasUI = false;
 		f.ctx.mode = "print";
-		f.ctx.isIdle = () => false; // during agent_end in pi, isIdle() is still false!
 		await shellIn(f, "deckhand", { fastExitMs: 0 });
 		await f.fire("session_start");
 		assert.ok(f.tools.has("bash_bg"), "registered in subagent child");
@@ -688,17 +801,18 @@ test("shell: headless wake (subagent child), monitor cadence, and wake_later tim
 		assert.equal(f.sent.length, 1);
 		assert.match(f.sent[0].content, /headless-done/);
 
-		// 2. monitor keeps its ~1s batch cadence
+		// 2. monitor keeps its ~1s batch cadence and includes Output: <path> as its last line
 		const mon = f.tools.get("monitor")!.tool.execute;
 		const stop = f.tools.get("shell_stop")!.tool.execute;
+		await f.fire("agent_settled", { aborted: false });
 		f.ctx.hasUI = true;
-		f.ctx.isIdle = () => true;
 		await mon("m1", { command: "echo HIT-1; echo HIT-2; sleep 5", pattern: "HIT-" }, undefined, undefined, f.ctx);
 		const mt0 = Date.now();
 		await waitFor(() => f.sent.length >= 2, 4000, "monitor batch notice");
 		const elapsed = Date.now() - mt0;
 		assert.ok(elapsed >= 700 && elapsed < 3000, `monitor batch cadence ~1s (got ${elapsed}ms)`);
 		assert.match(f.sent[1].content, /Monitor sh2: 2 new matching lines/);
+		assert.match(f.sent[1].content, /\nOutput: .*sh2\.log$/);
 		await stop("st", { id: "sh2" }, undefined, undefined, f.ctx);
 
 		// 3. wake_later fires on time and delivers immediately when idle with no other tasks
@@ -728,6 +842,8 @@ test("shell: bash_bg tool copy steers quick commands to bash and notes notices n
 		const tool = f.tools.get("bash_bg")!.tool;
 		assert.match(tool.description, /longer than a few seconds|more than a few seconds/i);
 		assert.match(tool.description, /quick/i);
+		assert.match(tool.description, /normal shell tool/i);
+		assert.doesNotMatch(tool.description, /\bbash\b/i, "description must not name bash (Antigravity does not have it)");
 		assert.match(tool.description, /no reply/i);
 		assert.match(tool.promptSnippet, /quick/i);
 		assert.ok(Array.isArray(tool.promptGuidelines) && tool.promptGuidelines.some((g: string) => /quick/i.test(g)));

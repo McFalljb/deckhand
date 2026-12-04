@@ -87,7 +87,7 @@ Holder_Upgrade_Result :: struct {
 	adopted:    bool, // the new image did not take over (it crashed, failed verification or never
 	                  // connected): the upgrade's keeper serves the sessions, degraded
 	lost:       bool, // the holder is gone (its sessions end as "the session holder stopped")
-	timed_out:  bool, // no outcome within HOLDER_UPGRADE_WAIT: it may still succeed or be adopted
+	timed_out:  bool, // no outcome (and upgrading cleared) within HOLDER_UPGRADE_WAIT: it may still succeed or be adopted
 	error:      string, // why not ok (UPGRADE_FAILED's error, or the keeper's); heap
 	holder_rev: i64, // what answered after it
 	pid:        i32,
@@ -128,7 +128,7 @@ Holder_Client :: struct {
 	path:      string, // the socket connected to (an upgrade reconnects to it)
 	listed:    map[u32]bool, // the last reattach's WELCOME terminals (release_again)
 	holder_rev: i64, // WELCOME.holder_rev
-	upgrading: bool, // UPGRADE sent, no outcome yet: frames wait in pending (wmu)
+	upgrading: bool, // UPGRADE sent, until upgrade_release clears it: frames wait in pending (wmu)
 	rejoining: bool, // the holder dropped us and the reader attaches again: frames wait in pending (wmu)
 	released:  map[u32]bool, // terminals this core RELEASEd (or gave up spawning): sent again to a holder that still lists them after a reattach (mu)
 	epoch:     u64, // bumped at each reattach (hc.mu): an answer awaited on the old connection never comes
@@ -1255,17 +1255,17 @@ holder_rev_bundled :: proc() -> i64 {
 	return HOLDER_REV
 }
 
-// An upgrade is in flight (UPGRADE sent, no outcome yet).
+// An upgrade is in flight (UPGRADE sent, until upgrade_release clears the flag).
 holder_upgrading :: proc() -> bool {
-	return sync.atomic_load(&hc.upgrading) // cleared once what waited has gone out (upgrade_release)
+	return sync.atomic_load(&hc.upgrading) // cleared in upgrade_release under wmu before pending frames flush
 }
 
 // UPGRADE{path}: the holder re-execs into the binary at path (an absolute path to an installed,
 // verified deckhand-core: holder_install's result), keeping every session, its pid and its
 // terminal id, and its instance id (held tabs saved with it still adopt). Blocks until the
-// outcome (≤ HOLDER_UPGRADE_WAIT; any thread but the holder reader). Meanwhile frames for the
-// holder (input, resizes, spawns, releases) wait and go to the new image whole, in order.
-// result.error is heap (the caller deletes it).
+// outcome and upgrading is cleared (≤ HOLDER_UPGRADE_WAIT; any thread but the holder reader).
+// Meanwhile frames for the holder (input, resizes, spawns, releases) wait and go to the new image
+// whole, in order. result.error is heap (the caller deletes it).
 holder_upgrade :: proc(path: string) -> Holder_Upgrade_Result {
 	out := make([dynamic]u8, context.temp_allocator)
 	hw.encode(&out, .Upgrade, 0, hw.Upgrade{path = path})
@@ -1290,13 +1290,13 @@ holder_upgrade :: proc(path: string) -> Holder_Upgrade_Result {
 	upgrade_wait(HOLDER_UPGRADE_WAIT)
 	sync.lock(&hc.mu)
 	defer sync.unlock(&hc.mu)
-	if !hc.up_done || hc.upgrading do return {timed_out = true, error = strings.clone("the holder did not finish the upgrade in time")} // the reader still settles it
+	if !hc.up_done || hc.upgrading do return {timed_out = true, error = strings.clone("the holder did not finish the upgrade in time")} // the reader still settles and releases it
 	r := hc.up_result
 	hc.up_result = {}
 	return r
 }
 
-// Waits (≤ d) for an upgrade in flight to finish and release (pending frames sent, upgrading cleared).
+// Waits (≤ d) for an upgrade in flight to finish and clear hc.upgrading.
 @(private = "file")
 upgrade_wait :: proc(d: time.Duration) {
 	sync.lock(&hc.mu)
@@ -1309,7 +1309,7 @@ upgrade_wait :: proc(d: time.Duration) {
 	}
 }
 
-// The outcome (hc.mu held); upgrade_release then sends what waited and clears hc.upgrading.
+// The outcome (hc.mu held); upgrade_release then clears hc.upgrading and sends what waited.
 @(private = "file")
 upgrade_finish_locked :: proc(r: Holder_Upgrade_Result) {
 	delete(hc.up_result.error)
@@ -1317,20 +1317,21 @@ upgrade_finish_locked :: proc(r: Holder_Upgrade_Result) {
 	sync.cond_broadcast(&hc.cond)
 }
 
-// Once there is an outcome: the frames held back go out (unless the holder is lost), then upgrading
-// clears and upgrade_wait wakes. Takes wmu, then mu (holder_upgrade's order).
+// Once there is an outcome: upgrading clears (waking upgrade_wait) and the frames held back go out
+// (unless the holder is lost), all inside one wmu hold so later writers cannot overtake the queue.
+// Takes wmu, then mu (holder_upgrade's order).
 upgrade_release :: proc() {
 	sync.lock(&hc.wmu)
 	defer sync.unlock(&hc.wmu)
 	sync.lock(&hc.mu)
-	done := hc.up_done
-	sync.unlock(&hc.mu)
-	if !hc.upgrading || !done do return
-	pending_send_locked()
-	sync.lock(&hc.mu)
+	if !hc.upgrading || !hc.up_done {
+		sync.unlock(&hc.mu)
+		return
+	}
 	sync.atomic_store(&hc.upgrading, false)
 	sync.cond_broadcast(&hc.cond)
 	sync.unlock(&hc.mu)
+	pending_send_locked()
 }
 
 // Right after a send to the holder failed: one that blocked SO_SNDTIMEO (EAGAIN) is a holder that

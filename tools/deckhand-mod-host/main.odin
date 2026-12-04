@@ -398,6 +398,30 @@ mod_dispatch_event_line :: proc(m: ^Mod_Entry, line: string) {
 	}
 }
 
+// Dispatches every event already queued in m.pending_events and every complete newline-terminated
+// line already buffered in m.buf (e.g. events read into m.buf behind a synchronous reply in
+// sock_next_line) in FIFO order before blocking in poll().
+@(private = "file")
+mod_drain_queued :: proc(m: ^Mod_Entry, a: runtime.Allocator) {
+	for {
+		progressed := false
+		for len(m.pending_events) > 0 {
+			ev := m.pending_events[0]
+			ordered_remove(&m.pending_events, 0)
+			mod_dispatch_event_line(m, ev)
+			delete(ev, a)
+			progressed = true
+		}
+		if idx := strings.index_byte(string(m.buf[:]), '\n'); idx >= 0 {
+			line := strings.clone(strings.trim_right(string(m.buf[:idx]), "\r"), context.temp_allocator)
+			remove_range(&m.buf, 0, idx + 1)
+			mod_dispatch_event_line(m, line)
+			progressed = true
+		}
+		if !progressed do break
+	}
+}
+
 @(private = "file")
 keepalive_closed :: proc(ka_fd: posix.FD) -> bool {
 	if ka_fd < 0 do return false
@@ -564,14 +588,10 @@ main :: proc() {
 		free_all(context.temp_allocator)
 		if keepalive_closed(keepalive_fd) do break
 
-		// Drain any events queued during synchronous deck.call replies
+		// Drain events queued during synchronous deck.call replies and any complete lines already
+		// buffered in m.buf before blocking in poll().
 		for m in mods {
-			for len(m.pending_events) > 0 {
-				ev := m.pending_events[0]
-				ordered_remove(&m.pending_events, 0)
-				mod_dispatch_event_line(m, ev)
-				delete(ev, a)
-			}
+			mod_drain_queued(m, a)
 		}
 
 		pfds := make([dynamic]posix.pollfd, 0, len(mods) + 1, context.temp_allocator)
@@ -609,21 +629,7 @@ main :: proc() {
 				n := posix.read(m.fd, raw_data(chunk[:]), len(chunk))
 				if n > 0 {
 					append(&m.buf, ..chunk[:n])
-					for {
-						idx := strings.index_byte(string(m.buf[:]), '\n')
-						if idx < 0 do break
-						line := strings.clone(strings.trim_right(string(m.buf[:idx]), "\r"), context.temp_allocator)
-						remove_range(&m.buf, 0, idx + 1)
-						mod_dispatch_event_line(m, line)
-						// Drain any replayed events queued during a dropped resubscribe BEFORE
-						// dispatching newer lines still buffered in m.buf.
-						for len(m.pending_events) > 0 {
-							ev := m.pending_events[0]
-							ordered_remove(&m.pending_events, 0)
-							mod_dispatch_event_line(m, ev)
-							delete(ev, a)
-						}
-					}
+					mod_drain_queued(m, a)
 				} else if n == 0 || (n < 0 && posix.errno() != .EAGAIN && posix.errno() != .EWOULDBLOCK && posix.errno() != .EINTR) {
 					// Disconnected: try reconnecting once with since=<last_seq>; if token revoked, drop mod.
 					if keepalive_closed(keepalive_fd) {

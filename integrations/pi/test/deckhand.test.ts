@@ -688,3 +688,103 @@ test("panels todo restatement: one-line message renderer collapses to summary an
 		assert.equal(f.sent.length, 2, "no restatement is sent after session_shutdown");
 	});
 });
+
+test("panels todo restatement (N1): extension steer event suppresses between-turns steer, clears on turn_start without leaking, and leaves willRetry unchanged", async () => {
+	const tasks = [{ id: 1, subject: "Finish feature", status: "in_progress" }];
+	const branch: any[] = [{ type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 2 } }];
+	const f = fakePi([{ name: "todo", path: "/ext/todo.ts" }]);
+	const tr = { role: "toolResult", toolCallId: "t1", toolName: "bash", content: [{ type: "text", text: "ok" }] };
+	const makeCtx = () =>
+		f.ctx({
+			hasPendingMessages: () => false,
+			sessionManager: { getBranch: () => branch, getSessionId: () => "s-n1", getSessionFile: () => "" },
+		});
+
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+		const { default: panels } = await import("../extensions/panels/index.ts");
+		panels(f.pi);
+		await f.fire("session_start", { reason: "startup" }, makeCtx());
+
+		// Turn 1: tool_result -> extension announces a steer (e.g. memory nudge) -> turn_end -> session_compact => triggerTurn: false
+		await f.fire("agent_start", {}, makeCtx());
+		await f.fire("turn_start", {}, makeCtx());
+		await f.fire("tool_result", { toolName: "bash", isError: true, input: { command: "test" }, content: [{ type: "text", text: "err" }] }, makeCtx());
+		f.pi.events.emit("deckhand:extension:steer", { source: "memory" });
+		branch.push({ type: "message", message: tr });
+		await f.fire("turn_end", { toolResults: [tr] }, makeCtx());
+		branch.push({ type: "compaction", id: "n1-cmp-1", summary: "s1", firstKeptEntryId: "e0", tokensBefore: 100 });
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "n1-cmp-1" } }, makeCtx());
+		assert.equal(f.sent.length, 1);
+		assert.deepEqual(f.sent[0].options, { triggerTurn: false }, "extension steer event suppresses between-turns steer");
+
+		// Turn 2: turn_start clears the flag -> no steer event -> turn_end -> session_compact => steers (flag did not leak)
+		await f.fire("turn_start", {}, makeCtx());
+		branch.push({ type: "message", message: tr });
+		await f.fire("turn_end", { toolResults: [tr] }, makeCtx());
+		branch.push({ type: "compaction", id: "n1-cmp-2", summary: "s2", firstKeptEntryId: "e1", tokensBefore: 200 });
+		await f.fire("session_compact", { reason: "threshold", willRetry: false, compactionEntry: { id: "n1-cmp-2" } }, makeCtx());
+		assert.equal(f.sent.length, 2);
+		assert.deepEqual(f.sent[1].options, { triggerTurn: true, deliverAs: "steer" }, "without steer event on next turn, between-turns compaction still steers");
+
+		// Overflow recovery (willRetry: true) stays a steer even if an extension steer was announced earlier
+		await f.fire("turn_start", {}, makeCtx());
+		f.pi.events.emit("deckhand:extension:steer", { source: "memory" });
+		await f.fire("turn_end", { toolResults: [] }, makeCtx());
+		await f.fire("agent_end", {}, makeCtx());
+		branch.push({ type: "compaction", id: "n1-cmp-3", summary: "s3", firstKeptEntryId: "e2", tokensBefore: 300 });
+		await f.fire("session_compact", { reason: "overflow", willRetry: true, compactionEntry: { id: "n1-cmp-3" } }, makeCtx());
+		assert.equal(f.sent.length, 3);
+		assert.deepEqual(f.sent[2].options, { triggerTurn: true, deliverAs: "steer" }, "willRetry remains a steer");
+
+		await f.fire("session_shutdown");
+	});
+});
+
+test("panels todo restatement (N3): deferred Antigravity flag is cleared by unfiltered todo list and reset by /tree, session_start, and session_shutdown", async () => {
+	const tasks = [{ id: 1, subject: "Keep tracking", status: "in_progress" }];
+	const makeBranch = () => [
+		{ type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 2 } },
+		{ type: "message", message: { role: "toolResult", toolName: "todo", isError: false, details: { action: "list", params: {}, tasks, nextId: 2 } } },
+		{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "working" }] } },
+	];
+	const f = fakePi([{ name: "todo", path: "/ext/todo.ts" }]);
+	let branch: any[] = makeBranch();
+	const makeCtx = () => f.ctx({ sessionManager: { getBranch: () => branch, getSessionId: () => "s-n3", getSessionFile: () => "" } });
+
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
+		const { default: panels } = await import("../extensions/panels/index.ts");
+		panels(f.pi);
+		await f.fire("session_start", { reason: "startup" }, makeCtx());
+
+		// 1. Filtered todo list does NOT clear deferred agy flag; unfiltered todo list DOES clear it
+		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s-n3", deferred: true });
+		await f.fire("tool_result", { toolName: "todo", isError: false, details: { action: "list", params: { status: "pending" }, tasks, nextId: 2 } }, makeCtx());
+		const afterFiltered = await f.fire("before_agent_start", { messageType: "user", prompt: "go" }, makeCtx());
+		assert.match(afterFiltered.find((r) => r?.message)?.message?.content ?? "", /restated after compaction/, "filtered todo list does not clear deferred agy flag");
+
+		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s-n3", deferred: true });
+		await f.fire("tool_result", { toolName: "todo", isError: false, details: { action: "list", params: {}, tasks, nextId: 2 } }, makeCtx());
+		const afterUnfiltered = await f.fire("before_agent_start", { messageType: "user", prompt: "go" }, makeCtx());
+		assert.equal(afterUnfiltered.find((r) => r?.message), undefined, "unfiltered todo list clears deferred agy flag");
+
+		// 2. /tree resets deferred agy flag (new branch gets resume reason, not compaction, and no compaction carry-over when cleared)
+		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s-n3", deferred: true });
+		branch = [{ type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 2 } }];
+		await f.fire("session_tree", {}, makeCtx());
+		const afterTree = await f.fire("before_agent_start", { messageType: "user", prompt: "on branch" }, makeCtx());
+		assert.match(afterTree.find((r) => r?.message)?.message?.content ?? "", /restated after resume/, "/tree resets deferred agy compaction flag");
+
+		// 3. session_start resets deferred agy flag (fresh session with already-listed todos does not restate)
+		branch = makeBranch();
+		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s-n3", deferred: true });
+		await f.fire("session_start", { reason: "resume" }, makeCtx());
+		const afterRestart = await f.fire("before_agent_start", { messageType: "user", prompt: "restarted" }, makeCtx());
+		assert.equal(afterRestart.find((r) => r?.message), undefined, "session_start resets deferred agy flag");
+
+		// 4. session_shutdown resets deferred agy flag and blocks restatement afterwards
+		f.pi.events.emit("deckhand:antigravity:compacted", { sessionId: "s-n3", deferred: true });
+		await f.fire("session_shutdown");
+		const afterShutdown = await f.fire("before_agent_start", { messageType: "user", prompt: "after shutdown" }, makeCtx());
+		assert.equal(afterShutdown.find((r) => r?.message), undefined, "session_shutdown resets deferred agy flag");
+	});
+});

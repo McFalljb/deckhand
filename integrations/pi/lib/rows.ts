@@ -1,6 +1,6 @@
 // Pure helpers for the sidebar (unit-tested in test/unit.test.ts): plain-text rows, no styling.
 
-import { clip, duration } from "./text.ts";
+import { ANSI, clip, duration } from "./text.ts";
 
 export type Tone = "accent" | "muted" | "dim" | "warning" | "success" | "error";
 export interface Line {
@@ -278,13 +278,17 @@ export const TODO_RESTATE_PREFIX = "[Deckhand reminder: this session's open todo
 
 export type TodoRestateReason = "compaction" | "resume" | "a long stretch";
 
-/** Unicode bidi controls (U+202A..202E, U+2066..2069) and invisible format chars (U+200B..200F, U+2060, U+FEFF). */
-const BIDI_AND_INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
+/** Control chars, Unicode bidi controls (U+061C, U+202A..202E, U+2066..2069), invisible format chars (U+200B..200F, U+2060, U+FEFF), and Unicode tag block (U+E0000..E007F). */
+const CONTROL_AND_INVISIBLE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{E0000}-\u{E007F}]/gu;
 
-/** Untrusted todo text as one safe line: bidi/invisible/escapes/control chars stripped, secrets redacted, whitespace collapsed. */
+/** Untrusted todo text as one safe line: escapes, control chars and bidi/invisible/tag chars stripped BEFORE redaction, secrets redacted, whitespace collapsed. */
 const cleanTodoText = (s: unknown): string =>
-	clip(String(s ?? "").replace(BIDI_AND_INVISIBLE, "").replace(/\r\n?|\n/g, " "))
-		.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "")
+	clip(
+		String(s ?? "")
+			.replace(/\r\n?|\n/g, " ")
+			.replace(ANSI, "")
+			.replace(CONTROL_AND_INVISIBLE, ""),
+	)
 		.replace(/\s+/g, " ")
 		.trim();
 

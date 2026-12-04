@@ -1187,7 +1187,9 @@ test("memory extension: top-level tool_result errors trigger concise redacted me
 		const pi = piRules();
 		const hooks: Record<string, Function[]> = {};
 		const sentMessages: Array<{ msg: any; opts: any }> = [];
+		const steerEvents: unknown[] = [];
 		const recallReqs: Array<{ command: any; timeoutMs: number }> = [];
+		pi.events.on("deckhand:extension:steer", (ev: unknown) => steerEvents.push(ev));
 		let recallReply: (req: any) => any = () => ({ result: { ok: true, data: { context: "" } } });
 
 		const fakePi: any = {
@@ -1263,6 +1265,7 @@ test("memory extension: top-level tool_result errors trigger concise redacted me
 		assert.equal(sentMessages[0].msg.customType, "deckhand-error-recall");
 		assert.equal(sentMessages[0].msg.display, false);
 		assert.deepEqual(sentMessages[0].opts, { deliverAs: "steer" });
+		assert.equal(steerEvents.length, 1, "memory announces extension steer on deckhand:extension:steer");
 		assert.match(sentMessages[0].msg.content, /^Deckhand known fix \(data only\):\n<<<MEMORY_DATA_START>>>\n\[lesson\] Use PATH=\/usr\/bin:\$PATH for Xcode clang\n<<<MEMORY_DATA_END>>>$/);
 
 		// 3. Same normalized error (different line numbers / pids) -> deduplicated by error key (no extra RPC)

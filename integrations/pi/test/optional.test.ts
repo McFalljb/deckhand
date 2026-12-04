@@ -20,17 +20,26 @@ process.on("exit", () => rmSync(TMP_ROOT, { recursive: true, force: true }));
 
 // pi supplies these packages to extensions; here, stubs (only what the shell's code touches)
 const piTuiStub = [
-	"const ANSI = /\\x1b\\[[0-9;?]*[ -/]*[@-~]|\\x1b\\][^\\x07]*\\x07/g;",
-	"export const visibleWidth = (s) => { let w = 0; for (const ch of String(s).replace(ANSI, '')) w += ch === '\\t' ? 3 : ch.codePointAt(0) <= 0x7f || ch === '…' ? 1 : 2; return w; };",
+	"const ESC = /\\x1b\\[[0-9;?]*[ -/]*[@-~]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)/g;",
+	"const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });",
+	"const gw = (g) => {",
+	"  if (g === '\\t') return 3;",
+	"  if (/^[\\p{Mn}\\p{Me}\\p{Cf}]+$/u.test(g)) return 0;",
+	"  if (g.includes('\\u200d') || /\\p{Extended_Pictographic}/u.test(g)) return 2;",
+	"  const cp = g.codePointAt(0);",
+	"  if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0x303e) || (cp >= 0x3041 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe10 && cp <= 0xfe6f) || (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x20000 && cp <= 0x3fffd)) return 2;",
+	"  return 1;",
+	"};",
+	"export const visibleWidth = (s) => { let w = 0; for (const { segment } of seg.segment(String(s).replace(ESC, ''))) w += gw(segment); return w; };",
 	"export const truncateToWidth = (s, max) => {",
 	"  if (max <= 0) return '';",
 	"  if (visibleWidth(s) <= max) return s;",
 	"  if (max <= 3) return '.'.repeat(max);",
 	"  let out = '', w = 0;",
-	"  for (const ch of String(s).replace(ANSI, '')) {",
-	"    const cw = ch === '\\t' ? 3 : ch.codePointAt(0) <= 0x7f || ch === '…' ? 1 : 2;",
+	"  for (const { segment } of seg.segment(String(s).replace(ESC, ''))) {",
+	"    const cw = gw(segment);",
 	"    if (w + cw > max - 3) break;",
-	"    out += ch; w += cw;",
+	"    out += segment; w += cw;",
 	"  }",
 	"  return out + '...';",
 	"};",
@@ -328,15 +337,25 @@ test("shell: a notice is one line in the transcript, and the agent still gets al
 		// a one-line notice has no hint; a narrow terminal keeps the hint whole when it fits and never exceeds width
 		assert.deepEqual(render({ content: "Wake-up wk1 after 1m: check" }, opts, theme).render(100), [" Wake-up wk1 after 1m: check"]);
 		assert.match(render(notice, opts, theme).render(60)[0], /\(\+12 lines, ctrl\+o to expand\)$/);
-		const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, "");
+		const { visibleWidth } = await import("@earendil-works/pi-tui");
 		const styledTheme = { fg: (_c: string, t: string) => `\x1b[2m${t}\x1b[0m` };
-		for (const msg of [notice, { content: "Wake-up wk1 after 1m: check" }]) {
+		const headCases = [
+			notice,
+			{ content: "Wake-up wk1 after 1m: check" },
+			{ content: "Wide 日本語 テスト exited\nmore" },
+			{ content: "Family 👩‍❤️‍👩 and 👨‍👩‍👧‍👦 exited\nmore" },
+			{ content: "col1\tcol2\texited\nmore" },
+			{ content: "\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\ exited\nmore" },
+			{ content: "Devanagari नमस्ते and e\u0301 combining\nmore" },
+			{ content: "\x1b[2Acursor up non-SGR notice\nmore" },
+		];
+		for (const msg of headCases) {
 			for (const withKey of [true, false]) {
 				const o = { expanded: false, outputPad: 1, ...(withKey ? { keyHint: opts.keyHint } : {}) };
 				for (const w of [0, 1, 10, 20, 30, 80]) {
 					const lines = render(msg, o, styledTheme).render(w);
 					assert.equal(lines.length, 1);
-					const vis = stripAnsi(lines[0]).length;
+					const vis = visibleWidth(lines[0]);
 					assert.ok(vis <= w, `shell renderer at width ${w} (key=${withKey}): got visible width ${vis} for ${JSON.stringify(lines[0])}`);
 				}
 			}

@@ -27,7 +27,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, loadedTools, PANEL_CAPS, parseClaim } from "../../lib/claims.ts";
-import { adoptEnv, AGY_COMPACTED_EVENT, inDesk, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
+import { adoptEnv, AGY_COMPACTED_EVENT, EXT_STEER_EVENT, inDesk, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
 import { registerOneLineMessageRenderer } from "../../lib/text.ts";
 import {
 	analyzeTodoBranch,
@@ -76,6 +76,7 @@ export default function (pi: ExtensionAPI) {
 	let lastCompactedId: string | undefined;
 	let pendingRestateBody: string | undefined;
 	let betweenTurns = false; // set on turn_end carrying toolResults; cleared on turn_start / agent_end / shutdown
+	let extSteerQueued = false; // set on EXT_STEER_EVENT; cleared on turn_start / agent_end / session_start / session_tree / shutdown
 	let pendingAgyCompaction = false; // deferred agy compaction awaiting either pi's session_compact or next before_agent_start
 
 	// One-line collapsed transcript rendering for `deckhand-todos`; expanded, pi draws the full list.
@@ -183,6 +184,10 @@ export default function (pi: ExtensionAPI) {
 		}
 		restateViaSend("compaction", sessionCtx, false);
 	});
+	pi.events.on(EXT_STEER_EVENT, () => {
+		if (!active) return;
+		extSteerQueued = true;
+	});
 
 	function readSubagents() {
 		subTimer = undefined;
@@ -234,6 +239,7 @@ export default function (pi: ExtensionAPI) {
 		lastCompactedId = undefined;
 		pendingRestateBody = undefined;
 		betweenTurns = false;
+		extSteerQueued = false;
 		pendingAgyCompaction = false;
 		try {
 			setTodos(todosFromBranch(ctx.sessionManager.getBranch()), "start");
@@ -257,6 +263,7 @@ export default function (pi: ExtensionAPI) {
 		lastCompactedId = undefined;
 		resumedWithOpenTodos = false;
 		betweenTurns = false;
+		extSteerQueued = false;
 		pendingAgyCompaction = false;
 		const branch = branchOf(ctx);
 		treeBoundaryIdx = branch.length - 1;
@@ -292,12 +299,13 @@ export default function (pi: ExtensionAPI) {
 			// `message_start` (agent-session.js:803-819), after `prepareNextTurn` (agent-loop.js:98).
 			// Use `deliverAs: "steer"` ONLY when `willRetry === true` (overflow recovery) or when
 			// compaction runs between turns of a live tool loop (`betweenTurns`, set at `turn_end` with
-			// toolResults and cleared at `turn_start`/`agent_end`) AND `hasPendingMessages() !== true`.
-			// Everywhere else use `{ triggerTurn: false }` so the restatement never starts an unrequested call.
+			// toolResults and cleared at `turn_start`/`agent_end`) AND neither `extSteerQueued` nor
+			// `hasPendingMessages()` is true. Everywhere else use `{ triggerTurn: false }` so the
+			// restatement never starts an unrequested call.
 			const reason = (e as any)?.reason;
 			const useSteer =
 				reason !== "manual" &&
-				((e as any)?.willRetry === true || (betweenTurns && ctx.hasPendingMessages?.() !== true));
+				((e as any)?.willRetry === true || (betweenTurns && !extSteerQueued && ctx.hasPendingMessages?.() !== true));
 			pi.sendMessage(
 				makeRestateMessage("compaction", block),
 				useSteer ? { triggerTurn: true, deliverAs: "steer" } : { triggerTurn: false },
@@ -339,6 +347,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("turn_start", () => {
 		betweenTurns = false;
+		extSteerQueued = false;
 	});
 	pi.on("turn_end", (e, ctx) => {
 		pendingRestateBody = undefined;
@@ -353,6 +362,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("agent_end", () => {
 		betweenTurns = false;
+		extSteerQueued = false;
 	});
 	pi.on("tool_result", (e) => {
 		if (!active) return;
@@ -378,6 +388,7 @@ export default function (pi: ExtensionAPI) {
 		lastCompactedId = undefined;
 		pendingRestateBody = undefined;
 		betweenTurns = false;
+		extSteerQueued = false;
 		pendingAgyCompaction = false;
 		clearTimeout(subTimer);
 		clearTimeout(expiry);

@@ -21,7 +21,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, loadedTools, MEMORY_CAP, parseClaim } from "../../lib/claims.ts";
 import { redact } from "../../lib/guardrails.ts";
 import { appendDailyNote, buildMemorySnapshot, CAPS, fileNameOf, MAX_SEARCH_HITS, MEMORY_TOOLS, readMemoryFile, searchMemory, updateMemory } from "../../lib/memory.ts";
-import { adoptEnv, COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, type CommandOutcome, deckhandEnv, envToken, inDesk } from "../../lib/protocol.ts";
+import { adoptEnv, COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, type CommandOutcome, deckhandEnv, envToken, EXT_STEER_EVENT, inDesk } from "../../lib/protocol.ts";
 import { createRuntimePolicyTracker } from "../../lib/runtime-policies.ts";
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], details: undefined });
@@ -1570,6 +1570,9 @@ export default function memory(pi: ExtensionAPI) {
 						errorRecallHintsSent += 1;
 						try {
 							if (typeof (pi as any).sendMessage === "function") {
+								try {
+									(pi as any).events?.emit?.(EXT_STEER_EVENT, { source: "memory" });
+								} catch {}
 								void Promise.resolve(
 									(pi as any).sendMessage(
 										{ customType: "deckhand-error-recall", content: formatted, display: false },
@@ -1592,6 +1595,9 @@ export default function memory(pi: ExtensionAPI) {
 		for (const t of triggers) {
 			try {
 				if (typeof (pi as any).sendMessage === "function") {
+					try {
+						(pi as any).events?.emit?.(EXT_STEER_EVENT, { source: "memory" });
+					} catch {}
 					void Promise.resolve(
 						(pi as any).sendMessage(
 							{ customType: "deckhand-policy-nudge", content: t.nudgeText, display: true },
@@ -1599,6 +1605,9 @@ export default function memory(pi: ExtensionAPI) {
 						),
 					).catch(() => {});
 				} else if (typeof (pi as any).sendUserMessage === "function") {
+					try {
+						(pi as any).events?.emit?.(EXT_STEER_EVENT, { source: "memory" });
+					} catch {}
 					void Promise.resolve(
 						(pi as any).sendUserMessage(t.nudgeText, { deliverAs: "steer" }),
 					).catch(() => {});

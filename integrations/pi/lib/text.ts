@@ -9,7 +9,7 @@ export { redact };
 export const MAX_LINE = 300; // characters kept per line
 export const MATCH_CAP = 4096; // chars of a line that are matched and redacted (bounds their cost)
 
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
+export const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
 /**
  * Strip terminal escapes and carriage-return redraws, redact secrets, then cap the length.

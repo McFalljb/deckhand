@@ -356,6 +356,8 @@ export const MODE_QUERY = "kit:desk:mode?";
 export const SHELL_ROWS_EVENT = "kit:shell:rows";
 /** Emitted by `extensions/antigravity` when `agy` compacted on its own without triggering pi's `session_compact`. */
 export const AGY_COMPACTED_EVENT = "deckhand:antigravity:compacted";
+/** Emitted by Deckhand extensions when queuing a `deliverAs: "steer"` message (invisible to `hasPendingMessages()`). */
+export const EXT_STEER_EVENT = "deckhand:extension:steer";
 /** Marks the rows the bundled `shell` emits (an own property of the array: pi's event bus passes it on). */
 export const OUR_SHELL_ROWS = Symbol.for("deckhand.shell.rows");
 /**

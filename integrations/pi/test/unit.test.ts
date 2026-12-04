@@ -2087,15 +2087,15 @@ test("formatOpenTodosBlock: enforces 12-line cap, 1200-char cap, 120-char item c
 	}
 	assert.match(longLines[2], /\[blocked by #1\]$/, "blocked marker survives long subject clipping");
 
-	// Sanitisation: control chars, ANSI, newlines, bidi/invisible format chars, secrets
-	const bidi = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\u200e\u200f\u2060\ufeff";
+	// Sanitisation: control chars (before redaction!), ANSI, newlines, bidi/invisible/tag chars, secrets
+	const bidi = "\u061c\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u{E0000}\u{E0041}\u{E007F}";
 	const dirty = formatOpenTodosBlock(
 		[
 			{
 				id: 1,
-				subject: `Fix\n\t\x1b[31mbug\x1b[0m\x00\x07${bidi} with ${GH.slice(0, 6)}\u200b${GH.slice(6)} and password=supersecretvalue123`,
+				subject: `Fix\n\t\x1b[31mbug\x1b[0m\x00\x07${bidi} with ${GH.slice(0, 6)}\x01${GH.slice(6)} and ${GH.slice(0, 6)}\u200b${GH.slice(6)} and password=supersecretvalue123`,
 				status: "in_progress",
-				activeForm: "fixing\r\nnow\x08\u202e",
+				activeForm: "fixing\r\nnow\x08\u202e\u061c\u{E0020}",
 			},
 		],
 		"compaction",
@@ -2104,32 +2104,50 @@ test("formatOpenTodosBlock: enforces 12-line cap, 1200-char cap, 120-char item c
 	const itemLine = dirty.text.split("\n")[1];
 	assert.equal(dirty.text.split("\n").length, 2, "single line per todo");
 	assert.doesNotMatch(itemLine, /[\x00-\x1f\x7f-\x9f]/, "no control chars");
-	assert.doesNotMatch(itemLine, /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/, "no bidi or invisible format chars");
-	assert.doesNotMatch(itemLine, /ghp_|supersecretvalue123/, "secrets redacted even across zero-width chars");
+	assert.doesNotMatch(itemLine, /[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{E0000}-\u{E007F}]/u, "no bidi, invisible format, or Unicode tag chars");
+	assert.doesNotMatch(itemLine, /ghp_|supersecretvalue123/, "secrets redacted even across control or zero-width chars");
 	assert.match(itemLine, /\[REDACTED\]/);
 	assert.match(itemLine, /\(fixing now\)/);
 });
 
-test("registerOneLineMessageRenderer: never exceeds terminal width at any width (0, 1, 10, 20, 30, 80) with or without hint, pad, ANSI, or wide chars", () => {
-	const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, "");
-	const approxWidth = (s: string) => {
-		let w = 0;
-		for (const ch of stripAnsi(s)) {
-			const cp = ch.codePointAt(0)!;
-			w += ch === "\t" ? 3 : cp <= 0x7f || cp === 0x2026 ? 1 : 2;
+test("registerOneLineMessageRenderer: never exceeds terminal width at any width (0..40, 80) with or without hint, pad, ANSI/OSC8, combining marks, tabs, or wide/ZWJ emoji", () => {
+	const stripEsc = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+	const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+	const segWidth = (g: string) => {
+		if (g === "\t") return 3;
+		if (/^[\p{Mn}\p{Me}\p{Cf}]+$/u.test(g)) return 0;
+		if (g.includes("\u200d") || /\p{Extended_Pictographic}/u.test(g)) return 2;
+		const cp = g.codePointAt(0)!;
+		if (
+			(cp >= 0x1100 && cp <= 0x115f) ||
+			(cp >= 0x2e80 && cp <= 0x303e) ||
+			(cp >= 0x3041 && cp <= 0xa4cf) ||
+			(cp >= 0xac00 && cp <= 0xd7a3) ||
+			(cp >= 0xf900 && cp <= 0xfaff) ||
+			(cp >= 0xfe10 && cp <= 0xfe6f) ||
+			(cp >= 0xff01 && cp <= 0xff60) ||
+			(cp >= 0xffe0 && cp <= 0xffe6) ||
+			(cp >= 0x20000 && cp <= 0x3fffd)
+		) {
+			return 2;
 		}
+		return 1;
+	};
+	const realisticWidth = (s: string) => {
+		let w = 0;
+		for (const { segment } of seg.segment(stripEsc(s))) w += segWidth(segment);
 		return w;
 	};
 	const customTruncate = (s: string, max: number) => {
 		if (max <= 0) return "";
-		if (approxWidth(s) <= max) return s;
+		if (realisticWidth(s) <= max) return s;
 		if (max <= 3) return ".".repeat(max);
 		let out = "";
 		let w = 0;
-		for (const ch of stripAnsi(s)) {
-			const cw = ch === "\t" ? 3 : ch.codePointAt(0)! <= 0x7f || ch === "…" ? 1 : 2;
+		for (const { segment } of seg.segment(stripEsc(s))) {
+			const cw = segWidth(segment);
 			if (w + cw > max - 3) break;
-			out += ch;
+			out += segment;
 			w += cw;
 		}
 		return `${out}...`;
@@ -2142,15 +2160,20 @@ test("registerOneLineMessageRenderer: never exceeds terminal width at any width 
 	// Custom pi-tui-like fitter (used by shell)
 	registerOneLineMessageRenderer(pi, "shell", (c) => ({ head: c, more: 12 }), {
 		truncate: customTruncate,
-		width: approxWidth,
+		width: realisticWidth,
 	} as any);
 
 	const theme = { fg: (_r: string, t: string) => `\x1b[2m${t}\x1b[0m` };
-	const widths = [0, 1, 10, 20, 30, 80];
+	const widths = [...Array.from({ length: 41 }, (_, i) => i), 80];
 	const heads = [
 		"Deckhand restated 3 open todos to the agent",
 		"Background shell sh1 exited with code 0 after 2s: `make`",
-		"Wide 日本語 🚀 status line",
+		"Wide 日本語 テスト status line",
+		"Family 👩‍❤️‍👩 and 👨‍👩‍👧‍👦 status",
+		"col1\tcol2\tstatus line",
+		"\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\ exited with code 0",
+		"Devanagari नमस्ते and e\u0301 combining marks",
+		"\x1b[2Acursor up non-SGR notice",
 	];
 
 	for (const key of ["todos", "shell"]) {
@@ -2168,7 +2191,7 @@ test("registerOneLineMessageRenderer: never exceeds terminal width at any width 
 					for (const w of widths) {
 						const lines = comp.render(w);
 						assert.equal(lines.length, 1);
-						const gotW = approxWidth(lines[0]);
+						const gotW = realisticWidth(lines[0]);
 						assert.ok(gotW <= w, `${key} (hint=${withHint}, pad=${outputPad}) width ${w}: got visible width ${gotW} for ${JSON.stringify(lines[0])}`);
 					}
 				}

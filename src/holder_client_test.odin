@@ -1236,6 +1236,58 @@ holder_upgrade_answered_by_a_drop :: proc(t: ^testing.T) {
 	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "not attached")
 }
 
+// Deterministic regression test for the race between upgrade_finish_locked (setting up_done) and
+// upgrade_release (clearing hc.upgrading and flushing pending frames): even if the reader thread is
+// preempted between the two, holder_upgrade must not return while holder_upgrading() is still true,
+// and an immediate second holder_upgrade call must not be refused as "already running".
+@(test)
+holder_upgrade_waits_for_release :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, upgrade_drops = true}
+	core.fake_holder_start(t, &f)
+	defer core.fake_holder_stop(&f)
+	if !testing.expect(t, core.holder_wanted(), "attached") do return
+	when ODIN_TEST do core.holder_test_before_upgrade_release = proc() {time.sleep(150 * time.Millisecond)}
+	defer when ODIN_TEST do core.holder_test_before_upgrade_release = nil
+	r := core.holder_upgrade("/fake/deckhand-core")
+	defer delete(r.error)
+	testing.expectf(t, !r.ok && strings.contains(r.error, "nothing was upgraded"), "ok %v %q", r.ok, r.error)
+	testing.expect(t, !core.holder_upgrading(), "holder_upgrade returned before upgrade_release cleared upgrading")
+	testing.expect(t, core.holder_wanted(), "holder_wanted refused a new tab right after holder_upgrade returned")
+	// A second upgrade right after the first must not be refused as "already running".
+	r2 := core.holder_upgrade("/fake/deckhand-core")
+	defer delete(r2.error)
+	testing.expectf(t, !r2.ok && strings.contains(r2.error, "nothing was upgraded"), "second upgrade refused or unexpected: ok %v %q", r2.ok, r2.error)
+	testing.expect(t, !core.holder_upgrading(), "second holder_upgrade left upgrading set")
+	testing.expect_value(t, core.fake_holder_count(&f, .Upgrade), 2)
+}
+
+// Losing the holder during an upgrade (a different holder answers the reattach, so holder_lose
+// runs) must report lost, clear hc.upgrading, and drop any queued pending frames without sending them.
+@(test)
+holder_upgrade_lost_clears_upgrading :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, upgrade_drops = true, rejoin_instance = "another-holder-run"}
+	core.fake_holder_start(t, &f)
+	defer core.fake_holder_stop(&f)
+	if !testing.expect(t, core.holder_wanted(), "attached") do return
+	// Seed a pending frame so the test proves upgrade_release clears the queue on loss.
+	rel := make([dynamic]u8, context.temp_allocator)
+	hw.encode(&rel, .Release, 9, hw.Empty{})
+	sync.lock(&core.hc.wmu)
+	append(&core.hc.pending, ..rel[:])
+	sync.unlock(&core.hc.wmu)
+	r := core.holder_upgrade("/fake/deckhand-core")
+	defer delete(r.error)
+	testing.expectf(t, r.lost && !r.ok, "expected lost result, got ok=%v lost=%v err=%q", r.ok, r.lost, r.error)
+	testing.expect(t, !core.holder_upgrading(), "left upgrading after holder loss")
+	sync.lock(&core.hc.wmu)
+	pending_len := len(core.hc.pending)
+	sync.unlock(&core.hc.wmu)
+	testing.expect_value(t, pending_len, 0)
+	testing.expect_value(t, core.fake_holder_count(&f, .Release, 9), 0)
+}
+
 // Review #117, 3: a tab closed while the holder is dropping this core: its RELEASE sat unread when
 // the holder closed the connection. After the reattach the holder still lists that terminal, so
 // its RELEASE goes again; a terminal this core still holds is not released.

@@ -2269,8 +2269,6 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
     `tar`, `make`, package managers, `docker`, `kubectl`, editors); input the guard cannot see
     (script files, stdin into groups/compounds, `<` file or process-substitution stdin into a
     shell, plain `$VAR` command words); and interpreters (`python3 -c`, `node -e`, `ruby -e`).
-  A new finding is in scope only if it falls in one of the in-scope categories, or it is a
-  command word or wrapper missing from a list.
   `/guardrails` lists the rules.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a

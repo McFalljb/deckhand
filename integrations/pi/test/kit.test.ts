@@ -338,6 +338,7 @@ const SCANNER_CASES: ScannerCase[] = [
 	{ group: "git", cmd: "git branch -a --contains HEAD", expect: "allow" },
 	{ group: "git", cmd: "git branch --show-current", expect: "allow" },
 	{ group: "git", cmd: "git branch -vv", expect: "allow" },
+	{ group: "git", cmd: "git branch -v", expect: "allow" },
 	{ group: "git", cmd: "git branch --no-color", expect: "allow" },
 	{ group: "git", cmd: "git branch --abbrev=10", expect: "allow" },
 	{ group: "git", cmd: "git config --get user.name", expect: "allow" },
@@ -392,13 +393,16 @@ const SCANNER_CASES: ScannerCase[] = [
 
 	// ---- git: refused ----
 	{ group: "git", cmd: "git commit -m x", expect: "refuse", reason: "git commit" },
+	{ group: "git", cmd: "git commit -m -h", expect: "refuse", reason: "git commit" },
 	{ group: "git", cmd: 'git commit -m"chore: tidy"', expect: "refuse", reason: "git commit" },
 	{ group: "git", cmd: 'git commit -am"wip: hotfix"', expect: "refuse", reason: "git commit" },
 	{ group: "git", cmd: "git -C ../x push", expect: "refuse", reason: "git push" },
 	{ group: "git", cmd: "git -c a=b checkout main", expect: "refuse", reason: "git checkout" },
 	{ group: "git", cmd: "git checkout -bhotfix", expect: "refuse", reason: "git checkout" },
 	{ group: "git", cmd: "git rebase -Xtheirs main", expect: "refuse", reason: "git rebase" },
-	{ group: "git", cmd: "git stash", expect: "refuse", reason: "git stash" },
+	{ group: "git", cmd: "git stash", expect: "refuse", reason: "git stash (push)" },
+	{ group: "git", cmd: "git stash -- list", expect: "refuse", reason: "git stash (push)" },
+	{ group: "git", cmd: "git stash -q -- src/file.ts", expect: "refuse", reason: "git stash (push)" },
 	{ group: "git", cmd: "git stash pop", expect: "refuse", reason: "git stash" },
 	{ group: "git", cmd: 'git stash push -m"wip on the thing"', expect: "refuse", reason: "git stash" },
 	{ group: "git", cmd: "git tag v1", expect: "refuse", reason: "git tag" },
@@ -410,6 +414,8 @@ const SCANNER_CASES: ScannerCase[] = [
 	{ group: "git", cmd: "git branch -D x", expect: "refuse", reason: "git branch" },
 	{ group: "git", cmd: "git branch new-branch", expect: "refuse", reason: "git branch" },
 	{ group: "git", cmd: "git branch --color newname", expect: "refuse", reason: "git branch" },
+	{ group: "git", cmd: "git branch -v newname", expect: "refuse", reason: "git branch" },
+	{ group: "git", cmd: "git branch --verbose newname", expect: "refuse", reason: "git branch" },
 	{ group: "git", cmd: "git branch -a -D x", expect: "refuse", reason: "git branch" },
 	{ group: "git", cmd: "git branch --sort=x newbranch", expect: "refuse", reason: "git branch" },
 	{ group: "git", cmd: "git branch --format=x newbranch", expect: "refuse", reason: "git branch" },
@@ -559,6 +565,7 @@ const SCANNER_CASES: ScannerCase[] = [
 	{ group: "tools", cmd: "rsync -a a/ b/", expect: "refuse", reason: "rsync" },
 	{ group: "tools", cmd: 'rsync -avz -e"ssh -o StrictHostKeyChecking=no" a/ h:b/', expect: "refuse", reason: "rsync" },
 	{ group: "tools", cmd: "trash foo", expect: "refuse", reason: "trash" },
+	{ group: "tools", cmd: "scp a.txt host:/tmp/", expect: "refuse", reason: "scp" },
 	{ group: "tools", cmd: "trap 'rm x' EXIT", expect: "refuse", reason: "rm" },
 	{ group: "tools", cmd: 'trap "rm $F" EXIT', expect: "refuse", reason: "rm" },
 	{ group: "tools", cmd: 'trap "echo hi > $OUT" EXIT', expect: "refuse", reason: "redirects output" },
@@ -567,12 +574,18 @@ const SCANNER_CASES: ScannerCase[] = [
 	{ group: "wrappers", cmd: "env FOO=1 git status", expect: "allow" },
 	{ group: "wrappers", cmd: "timeout 30 git log -1", expect: "allow" },
 	{ group: "wrappers", cmd: "xargs -n1 git show < ids.txt", expect: "allow" },
+	{ group: "wrappers", cmd: "ls *.sh | xargs -n1 bash -n", expect: "allow" },
+	{ group: "wrappers", cmd: "ls *.sh | parallel bash -n", expect: "allow" },
+	{ group: "wrappers", cmd: '/usr/bin/time -f "%e s" ls', expect: "allow" },
+	{ group: "wrappers", cmd: "/usr/bin/time -o /dev/null ls", expect: "allow" },
 	{ group: "wrappers", cmd: "command -v rm", expect: "allow" },
 	{ group: "wrappers", cmd: "bash -c 'git status'", expect: "allow" },
+	{ group: "wrappers", cmd: "bash -euo pipefail -c 'ls'", expect: "allow" },
 	{ group: "wrappers", cmd: 'sh -c "grep -c x $F"', expect: "allow" },
 	{ group: "wrappers", cmd: 'bash -c "echo $HOME"', expect: "allow" },
 	{ group: "wrappers", cmd: 'ssh box "ls $HOME"', expect: "allow" },
-	{ group: "wrappers", cmd: 'ssh box "journalctl -u $SVC --since -1h"', expect: "allow" },
+	{ group: "wrappers", cmd: "ssh box \"journalctl -u $SVC --since -1h\"", expect: "allow" },
+	{ group: "wrappers", cmd: "ssh h bash -s <<'EOF'\ngit status\nEOF", expect: "allow" },
 	{ group: "wrappers", cmd: "eval 'git log -1'", expect: "allow" },
 	{ group: "wrappers", cmd: 'eval "$B test"', expect: "allow" },
 	{ group: "wrappers", cmd: "watch -n1 git status", expect: "allow" },
@@ -618,11 +631,18 @@ const SCANNER_CASES: ScannerCase[] = [
 	{ group: "wrappers", cmd: "! time { rm x; }", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "time while rm x; do :; done", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "time if rm x; then :; fi", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: '/usr/bin/time -f "%e" rm x', expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "/usr/bin/time -o /dev/null rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "/usr/bin/time -o out.txt ls", expect: "refuse", reason: "time" },
+	{ group: "wrappers", cmd: "/usr/bin/time --output=out.txt ls", expect: "refuse", reason: "time" },
+	{ group: "wrappers", cmd: "/usr/bin/time -p -v -a -- rm x", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "coproc X { rm x; }", expect: "refuse", reason: "coproc" },
 	{ group: "wrappers", cmd: "coproc { git status; }", expect: "refuse", reason: "coproc" },
 	{ group: "wrappers", cmd: "bash -c 'rm x'", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "bash -c -e 'rm x'", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "bash -euo pipefail -c 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "bash -oc pipefail 'rm x'", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "bash -Oc extglob 'rm x'", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "bash -eo pipefail -c 'rm x'", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "bash -euo pipefail <<'EOF'\nrm x\nEOF", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "bash -O extglob -c 'rm x'", expect: "refuse", reason: "rm" },
@@ -638,6 +658,9 @@ const SCANNER_CASES: ScannerCase[] = [
 	{ group: "wrappers", cmd: "ssh -p 2222 box 'rm -rf /tmp/x'", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "ssh h -t rm x", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "ssh h -- rm x", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "ssh h bash -s <<'EOF'\nrm x\nEOF", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: "ssh h <<'EOF'\nrm x\nEOF", expect: "refuse", reason: "rm" },
+	{ group: "wrappers", cmd: 'ssh h "bash -s" <<< "rm x"', expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "bash <<'EOF'\nrm x\nEOF", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "sh <<EOF\nrm x\nEOF", expect: "refuse", reason: "rm" },
 	{ group: "wrappers", cmd: "sh - <<EOF\nrm x\nEOF", expect: "refuse", reason: "rm" },
@@ -815,6 +838,8 @@ test("read-only scanner: 100 KB nested quotes, $(, repeated =, deep arrays, and 
 	let nestedTime = "echo";
 	for (let k = 0; k < 25; k++) nestedTime = `time X=$(${nestedTime}) echo`;
 	const nestedCoproc = `coproc X ${"$(coproc X ".repeat(25)}echo${")".repeat(25)}`;
+	const envChain = `${"env ".repeat(25_000)}x`;
+	const nohupChain = `${"nohup ".repeat(17_000)}x`;
 	const cases = [
 		"$(".repeat(50_000),
 		"(".repeat(50_000) + ")".repeat(50_000),
@@ -826,15 +851,19 @@ test("read-only scanner: 100 KB nested quotes, $(, repeated =, deep arrays, and 
 		"a=(".repeat(200_000),
 		nestedTime,
 		nestedCoproc,
+		envChain,
+		nohupChain,
 	];
 	const t0 = performance.now();
 	for (const c of cases) commandVerdict(c, true);
 	const elapsed = performance.now() - t0;
 	assert.ok(elapsed < 500, `100 KB scan took ${elapsed.toFixed(1)}ms (expected < 500ms)`);
-	// Deeply nested $(, array literals, and coproc fail closed without throwing
+	// Deeply nested $(, array literals, coproc, and long wrapper chains fail closed without throwing
 	assert.ok(commandVerdict("$(".repeat(50_000), true).block?.startsWith(READONLY_PREFIX));
 	assert.ok(commandVerdict("a=(".repeat(200_000), true).block?.startsWith(READONLY_PREFIX));
 	assert.ok(commandVerdict(nestedCoproc, true).block?.includes("coproc"));
+	assert.ok(commandVerdict(envChain, true).block?.includes("could not parse: too many wrappers"));
+	assert.ok(commandVerdict(nohupChain, true).block?.includes("could not parse: too many wrappers"));
 	// Balanced 100 KB quoted echo, 100 KB repeated-= word, and nested time are allowed
 	assert.deepEqual(commandVerdict(`echo "${"'".repeat(100_000)}"`, true), { confirm: [] });
 	assert.deepEqual(commandVerdict(`echo ${"a".repeat(50_000)}-${"=".repeat(50_000)}`, true), { confirm: [] });

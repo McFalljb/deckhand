@@ -29,8 +29,9 @@
 
 const MAX_SCAN_DEPTH = 32;
 const MAX_BACKTRACKS = 64;
+const MAX_WRAPPERS = 64;
 const MUTATING_COMMANDS = new Set([
-	"sudo", "doas", "rm", "mv", "cp", "chmod", "chown", "touch", "mkdir", "rmdir", "ln", "truncate", "install", "trash",
+	"sudo", "doas", "rm", "mv", "cp", "scp", "chmod", "chown", "touch", "mkdir", "rmdir", "ln", "truncate", "install", "trash",
 ]);
 const SAFE_OUTPUT_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
 
@@ -56,10 +57,11 @@ const scanNested = (text: string, depth: number) => scanShell(text, depth + 1);
 
 // ---- Single shared option tokenizer ----
 
-// val: takes attached rest of group else next arg; optVal: attached rest only (perl -i.bak);
-// digits: optional attached digits only (`0` also skips x+hex) then continues group (perl -0777pi, -lpi).
+// val: attached rest of group else next arg; nextVal: always next arg and keeps reading group (bash -oc pipefail);
+// optVal: attached rest only (perl -i.bak); digits: optional attached digits then continues group (perl -0777pi, -lpi).
 interface OptSpec {
 	val?: string;
+	nextVal?: string;
 	optVal?: string;
 	digits?: string;
 	longVal?: string[];
@@ -70,27 +72,33 @@ interface OptSpec {
 interface ParsedOpts {
 	flags: Set<string>;
 	operands: Word[];
+	sawDoubleDash: boolean;
 	has(name: string): boolean;
 	value(name: string): Word | undefined;
 	allValues(name: string): Word[];
 }
 
-function parseOpts(args: Word[], spec: OptSpec): ParsedOpts {
-	const flags = new Set<string>(), values = new Map<string, Word[]>(), operands: Word[] = [];
+function parseOpts(args: Word[], spec: OptSpec, start = 0): ParsedOpts {
+	const flags = new Set<string>(), values = new Map<string, Word[]>();
+	let operands: Word[] = [], sawDoubleDash = false;
 	const longVal = spec.longVal ? new Set(spec.longVal) : undefined;
 	const addVal = (k: string, w: Word) => { const list = values.get(k); list ? list.push(w) : values.set(k, [w]); };
+	const appendRest = (from: number) => {
+		if (operands.length === 0) operands = args.slice(from);
+		else for (let k = from; k < args.length; k++) operands.push(args[k]);
+	};
 
-	for (let i = 0; i < args.length; i++) {
+	for (let i = start; i < args.length; i++) {
 		const w = args[i], a = w.text;
-		if (a === "--") { operands.push(...args.slice(i + 1)); break; }
+		if (a === "--") { sawDoubleDash = true; appendRest(i + 1); break; }
 		if (a === "-") {
 			if (spec.loneDashFlag) { flags.add("-"); continue; }
-			if (!spec.interleave) { operands.push(...args.slice(i)); break; }
+			if (!spec.interleave) { appendRest(i); break; }
 			operands.push(w); continue;
 		}
 		const isPlus = spec.plus && a.startsWith("+") && a.length > 1;
 		if (!a.startsWith("-") && !isPlus) {
-			if (!spec.interleave) { operands.push(...args.slice(i)); break; }
+			if (!spec.interleave) { appendRest(i); break; }
 			operands.push(w); continue;
 		}
 		if (a.startsWith("--")) {
@@ -109,6 +117,10 @@ function parseOpts(args: Word[], spec: OptSpec): ParsedOpts {
 				else if (i + 1 < args.length) addVal(flag, args[++i]);
 				break;
 			}
+			if (spec.nextVal?.includes(c)) {
+				if (i + 1 < args.length) addVal(flag, args[++i]);
+				continue;
+			}
 			if (spec.optVal?.includes(c)) {
 				if (j < a.length - 1) addVal(flag, { ...w, text: a.slice(j + 1) });
 				break;
@@ -120,7 +132,7 @@ function parseOpts(args: Word[], spec: OptSpec): ParsedOpts {
 		}
 	}
 	return {
-		flags, operands,
+		flags, operands, sawDoubleDash,
 		has: (n) => flags.has(n),
 		value: (n) => { const v = values.get(n); return v?.[v.length - 1]; },
 		allValues: (n) => values.get(n) ?? [],
@@ -138,7 +150,16 @@ const XARGS_OPTS: OptSpec = { val: "adEIJLnPRSs", longVal: ["--arg-file", "--del
 const TIMEOUT_OPTS: OptSpec = { val: "ks", longVal: ["--kill-after", "--signal"] };
 
 const WRAPPERS: Record<string, WrapperEntry> = {
-	builtin: {}, nohup: {}, setsid: {}, noglob: {}, nocorrect: {}, busybox: {}, toybox: {}, unbuffer: {}, time: {},
+	builtin: {}, nohup: {}, setsid: {}, noglob: {}, nocorrect: {}, busybox: {}, toybox: {}, unbuffer: {},
+	time: {
+		opts: { val: "fo", longVal: ["--format", "--output"] },
+		hook: (p) => {
+			for (const out of [...p.allValues("-o"), ...p.allValues("--output")]) {
+				if (out.hasExpansion || !SAFE_OUTPUT_TARGETS.has(out.text)) return `time writes "${out.text}"`;
+			}
+			return { next: p.operands };
+		},
+	},
 	arch: { opts: { val: "de" } },
 	caffeinate: { opts: { val: "tw" } },
 	nice: { opts: { val: "n", longVal: ["--adjustment"] } },
@@ -158,7 +179,7 @@ const WRAPPERS: Record<string, WrapperEntry> = {
 			for (const v of [...p.allValues("-S"), ...p.allValues("--split-string")]) { const bad = scanNested(v.text, d); if (bad) return bad; }
 			let k = 0;
 			while (k < p.operands.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(p.operands[k].text)) k++;
-			return { next: p.operands.slice(k) };
+			return { next: k === 0 ? p.operands : p.operands.slice(k) };
 		},
 	},
 	flock: {
@@ -195,8 +216,8 @@ const GIT_ALWAYS_MUTATING = new Set([
 	"am", "cherry-pick", "revert", "gc", "prune", "add", "stage", "rm", "mv", "init", "clone",
 	"update-ref", "update-index", "write-tree", "commit-tree", "read-tree", "filter-branch", "pack-refs", "repack", "maintenance", "subtree",
 ]);
-const GIT_ALLOW_SUB: Record<string, { allow: Set<string>; bareOk?: boolean; opts?: OptSpec }> = {
-	stash: { allow: new Set(["list", "show"]) },
+const GIT_ALLOW_SUB: Record<string, { allow: Set<string>; bareOk?: boolean; bareReason?: string; noLeadingOpts?: boolean; opts?: OptSpec }> = {
+	stash: { allow: new Set(["list", "show"]), bareReason: "git stash (push)", noLeadingOpts: true },
 	worktree: { allow: new Set(["list"]) },
 	submodule: { allow: new Set(["status", "summary"]), bareOk: true },
 	bisect: { allow: new Set(["log", "view", "visualize"]) },
@@ -233,7 +254,7 @@ const GIT_RULES: Record<string, (args: Word[]) => string | undefined> = {
 	branch: (a) => checkGitListOrCreate("branch", a,
 		{ val: "u", interleave: true, longVal: ["--sort", "--format", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--set-upstream-to"] },
 		["-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force", "-u", "--set-upstream-to", "--unset-upstream", "--edit-description", "-t", "--track", "--no-track", "--create-reflog"],
-		["-a", "--all", "-r", "--remotes", "-l", "--list", "-v", "--verbose", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"]),
+		["-a", "--all", "-r", "--remotes", "-l", "--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"]),
 	config: (a) => {
 		const first = a[0]?.text;
 		if (first === "get" || first === "list") return undefined;
@@ -256,11 +277,13 @@ function checkGit(words: Word[]): string | undefined {
 	const top = parseOpts(words, GIT_GLOBAL_OPTS);
 	if (top.operands.length === 0) return undefined;
 	const sub = top.operands[0].text, subArgs = top.operands.slice(1);
-	for (const w of subArgs) { if (w.text === "--") break; if (w.text === "-h" || w.text === "--help") return undefined; }
+	if (subArgs[0]?.text === "-h" || subArgs[0]?.text === "--help") return undefined;
 	if (GIT_ALWAYS_MUTATING.has(sub)) return `git ${sub}`;
 	if (Object.hasOwn(GIT_ALLOW_SUB, sub)) {
-		const spec = GIT_ALLOW_SUB[sub], first = parseOpts(subArgs, spec.opts ?? {}).operands[0]?.text;
-		return first === undefined ? (spec.bareOk ? undefined : `git ${sub}`) : spec.allow.has(first) ? undefined : `git ${sub} ${first}`;
+		const spec = GIT_ALLOW_SUB[sub], p = parseOpts(subArgs, spec.opts ?? {});
+		const first = p.operands[0]?.text;
+		if (p.sawDoubleDash || (spec.noLeadingOpts && p.flags.size > 0)) return spec.bareReason ?? `git ${sub}`;
+		return first === undefined ? (spec.bareOk ? undefined : spec.bareReason ?? `git ${sub}`) : spec.allow.has(first) ? undefined : `git ${sub} ${first}`;
 	}
 	return Object.hasOwn(GIT_RULES, sub) ? GIT_RULES[sub](subArgs) : undefined;
 }
@@ -275,19 +298,34 @@ const RSYNC_OPTS: OptSpec = {
 	longVal: ["--rsh", "--exclude", "--include", "--filter", "--files-from", "--exclude-from", "--include-from", "--compare-dest", "--copy-dest", "--link-dest", "--backup-dir", "--suffix", "--bwlimit", "--chmod", "--chown", "--log-file", "--out-format", "--temp-dir", "--partial-dir", "--port", "--address", "--password-file", "--timeout", "--contimeout", "--max-size", "--min-size", "--modify-window", "--block-size", "--checksum-choice", "--compress-level", "--iconv", "--info", "--debug", "--usermap", "--groupmap", "--remote-option", "--rsync-path"],
 };
 const SSH_OPTS: OptSpec = { val: "BbcDEeFIiJLlmOopPQRSWw" };
-const SHELL_OPTS: OptSpec = { val: "oO", longVal: ["--rcfile", "--init-file"], plus: true };
+const SHELL_OPTS: OptSpec = { nextVal: "oO", longVal: ["--rcfile", "--init-file"], plus: true };
+const SHELL_NAMES = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
 
 const checkExecWords = (sub: Word[], label: string, depth: number) =>
 	sub.length === 0 ? `${label} missing command` : depth + 1 > MAX_SCAN_DEPTH ? "could not parse: nesting too deep" : checkSimpleCommand(sub, depth + 1, EMPTY_STDIN);
+
+const shellReadsStdin = (p: ParsedOpts) => !p.has("-c") && !p.has("--command") && (p.has("-s") || p.operands.length === 0 || p.operands[0].text === "-");
+
+function scanShellStdin(stdin: StdinInfo, depth: number): string | undefined {
+	for (const hs of stdin.hereStrings) { const bad = scanNested(hs.text, depth); if (bad) return bad; }
+	for (const hd of stdin.heredocs) hd.execAsShell = true;
+}
+
+function isRemoteShellStdin(remoteCmd: string): boolean {
+	const parts = remoteCmd.split(/\s+/);
+	if (!SHELL_NAMES.has(baseName(parts[0]))) return false;
+	const args: Word[] = parts.slice(1).map((text) => ({ text, hasExpansion: false, hasCmdSubst: false, hasUnquotedBrace: false, isProcSub: false, quoted: false, isAssignment: false }));
+	return shellReadsStdin(parseOpts(args, SHELL_OPTS));
+}
 
 function makeShellChecker(name: string): ToolChecker {
 	return (args, depth, stdin) => {
 		const p = parseOpts(args, SHELL_OPTS), longCmd = p.value("--command");
 		if (longCmd) return scanNested(longCmd.text, depth);
 		if (p.has("-c") || p.has("--command")) return p.operands[0] ? scanNested(p.operands[0].text, depth) : `${name} -c missing command`;
-		if (!p.has("-s") && p.operands.length > 0 && p.operands[0].text !== "-") return undefined;
-		for (const hs of stdin.hereStrings) { const bad = scanNested(hs.text, depth); if (bad) return bad; }
-		for (const hd of stdin.heredocs) hd.execAsShell = true;
+		if (!shellReadsStdin(p)) return undefined;
+		const bad = scanShellStdin(stdin, depth);
+		if (bad) return bad;
 		if (stdin.piped) return "pipes a script into a shell (cannot be inspected)";
 	};
 }
@@ -346,12 +384,14 @@ const TOOL_CHECKERS: Record<string, ToolChecker> = {
 		return !act || act.text === "" || act.text === "-" ? undefined : scanNested(act.text, d);
 	},
 	eval: (a, d) => { const r = a[0]?.text === "--" ? a.slice(1) : a; return r.length === 0 ? undefined : scanNested(r.map((w) => w.text).join(" "), d); },
-	ssh: (a, d) => {
+	ssh: (a, d, stdin) => {
 		const p1 = parseOpts(a, SSH_OPTS);
-		if (p1.operands.length <= 1) return undefined;
-		const endedAtDash = a.some((w, idx) => w.text === "--" && idx < a.length - p1.operands.length);
-		const afterHost = p1.operands.slice(1), remote = endedAtDash ? afterHost : parseOpts(afterHost, SSH_OPTS).operands;
-		return remote.length === 0 ? undefined : scanNested(remote.map((w) => w.text).join(" "), d);
+		if (p1.operands.length === 0) return undefined;
+		const afterHost = p1.operands.slice(1);
+		const remote = afterHost.length === 0 ? [] : p1.sawDoubleDash ? afterHost : parseOpts(afterHost, SSH_OPTS).operands;
+		const remoteCmd = remote.map((w) => w.text).join(" ").trim();
+		if (remoteCmd) { const bad = scanNested(remoteCmd, d); if (bad) return bad; }
+		if (!remoteCmd || isRemoteShellStdin(remoteCmd)) return scanShellStdin(stdin, d);
 	},
 	bash: makeShellChecker("bash"), sh: makeShellChecker("sh"), zsh: makeShellChecker("zsh"),
 	dash: makeShellChecker("dash"), ksh: makeShellChecker("ksh"), fish: makeShellChecker("fish"),
@@ -360,23 +400,27 @@ const TOOL_CHECKERS: Record<string, ToolChecker> = {
 function checkSimpleCommand(words: Word[], depth: number, stdin: StdinInfo): string | undefined {
 	let k = 0;
 	while (k < words.length && words[k].isAssignment) k++;
-	let cur = words.slice(k);
-	while (cur.length > 0) {
-		const w = cur[0];
+	let cur = words, start = k, curStdin = stdin, steps = 0;
+	while (start < cur.length) {
+		const w = cur[start];
 		if (w.hasCmdSubst) return "dynamic command word (command substitution)";
 		if (w.hasUnquotedBrace) return "dynamic command word (brace expansion)";
 		const cmd = baseName(w.text);
 		if (Object.hasOwn(WRAPPERS, cmd)) {
-			const spec = WRAPPERS[cmd], p = parseOpts(cur.slice(1), spec.opts ?? {});
+			if (++steps > MAX_WRAPPERS) return "could not parse: too many wrappers";
+			const spec = WRAPPERS[cmd], p = parseOpts(cur, spec.opts ?? {}, start + 1);
+			if (cmd === "xargs" || cmd === "gxargs" || cmd === "parallel") curStdin = EMPTY_STDIN;
 			if (spec.hook) {
 				const res = spec.hook(p, depth);
 				if (typeof res === "string" || res === undefined) return res;
-				cur = res.next;
-			} else cur = p.operands.slice(spec.skipPositional ?? 0);
+				cur = res.next; start = 0;
+			} else {
+				cur = p.operands; start = spec.skipPositional ?? 0;
+			}
 			continue;
 		}
 		if (MUTATING_COMMANDS.has(cmd)) return cmd;
-		return Object.hasOwn(TOOL_CHECKERS, cmd) ? TOOL_CHECKERS[cmd](cur.slice(1), depth, stdin) : undefined;
+		return Object.hasOwn(TOOL_CHECKERS, cmd) ? TOOL_CHECKERS[cmd](cur.slice(start + 1), depth, curStdin) : undefined;
 	}
 }
 

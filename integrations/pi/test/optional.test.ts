@@ -48,6 +48,7 @@ function fakePi() {
 	const widgets = new Map<string, unknown>();
 	const statuses = new Map<string, unknown>();
 	const branch: any[] = [];
+	const renderers = new Map<string, any>();
 	const events = {
 		on: (e: string, f: any) => (listeners.set(e, [...(listeners.get(e) ?? []), f]), () => listeners.set(e, (listeners.get(e) ?? []).filter((g) => g !== f))),
 		emit: (e: string, x: any) => {
@@ -73,6 +74,7 @@ function fakePi() {
 		events,
 		sendMessage: (m: any, o: any) => void (sent.push({ ...m, options: o }), branch.push({ type: "custom_message", customType: m.customType })),
 		sendUserMessage: () => {},
+		registerMessageRenderer: (type: string, r: any) => void renderers.set(type, r),
 	});
 	let percent = 0;
 	const ui = {
@@ -88,7 +90,7 @@ function fakePi() {
 		for (const f of handlers.get(e) ?? []) out.push(await f(ev, ctx));
 		return out;
 	};
-	return { api, notices, tools, commands, emitted, sent, asked, widgets, statuses, branch, events, fire, ctx, setPercent: (p: number) => void (percent = p) };
+	return { api, notices, tools, commands, emitted, sent, asked, widgets, statuses, branch, renderers, events, fire, ctx, setPercent: (p: number) => void (percent = p) };
 }
 
 /** Runs `f` with these environment variables set (undefined: unset), then puts them back. */
@@ -271,6 +273,45 @@ test("shell: rows on kit:shell:rows become the Shells panel and the bridge's blo
 		const shells = f.emitted.filter(([e]) => e === PANELS_EVENT).at(-1)![1].find((p: any) => p.panel === "shells");
 		assert.equal(shells.rows[0].text, "Shells");
 		assert.match(shells.rows[1].text, /^sh1 /);
+		await f.fire("session_shutdown");
+	});
+});
+
+test("shell: a notice is one line in the transcript, and the agent still gets all of it", async () => {
+	const { noticeSummary } = await import("../lib/shell.ts");
+	assert.deepEqual(noticeSummary("Background shell sh1 exited with code 0 after 2s: `make`\nOutput: /tmp/x/sh1.log\nLast lines:\na\nb\n"), { head: "Background shell sh1 exited with code 0 after 2s: `make`", more: 4 });
+	assert.deepEqual(noticeSummary("Wake-up wk1 after 1m: check the build"), { head: "Wake-up wk1 after 1m: check the build", more: 0 });
+	assert.deepEqual(noticeSummary(""), { head: "", more: 0 });
+
+	const f = fakePi();
+	await withEnv({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() }, async () => {
+		await shellIn(f);
+		await f.fire("session_start");
+		const render = f.renderers.get("deckhand-shell");
+		assert.equal(typeof render, "function", "the shell registers a renderer for its notices");
+		const exec = f.tools.get("bash_bg")!.tool.execute;
+		await exec("c1", { command: "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo line-$i; done" }, undefined, undefined, f.ctx);
+		const until = Date.now() + 10_000;
+		while (!f.sent.some((m) => m.customType === "deckhand-shell") && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+		const notice = f.sent.find((m) => m.customType === "deckhand-shell");
+		assert.ok(notice, "the exit notice was sent");
+		// the agent's copy: the whole notice, with the output path and the last lines
+		assert.match(notice.content, /^Background shell sh1 exited with code 0/);
+		assert.match(notice.content, /\nOutput: /);
+		assert.match(notice.content, /\nLast lines:\n(.*\n)*line-12/);
+		// the transcript: one line, the first, and how many more there are
+		const theme = { fg: (_c: string, t: string) => t };
+		const opts = { expanded: false, outputPad: 1, keyHint: (_a: string, d: string) => `ctrl+o ${d}` };
+		const shown = render(notice, opts, theme).render(100);
+		assert.equal(shown.length, 1);
+		assert.match(shown[0], /^ Background shell sh1 exited with code 0 after /);
+		assert.match(shown[0], /\(\+12 lines, ctrl\+o to expand\)$/);
+		assert.doesNotMatch(shown[0], /line-12|Output: /);
+		// expanded: pi's own rendering of the full text
+		assert.equal(render(notice, { ...opts, expanded: true }, theme), undefined);
+		// a one-line notice has no hint; a narrow terminal keeps the hint whole
+		assert.deepEqual(render({ content: "Wake-up wk1 after 1m: check" }, opts, theme).render(100), [" Wake-up wk1 after 1m: check"]);
+		assert.match(render(notice, opts, theme).render(60)[0], /\(\+12 lines, ctrl\+o to expand\)$/);
 		await f.fire("session_shutdown");
 	});
 });

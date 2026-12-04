@@ -2229,7 +2229,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `/guardrails` lists the rules.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a
-  **Shells** panel. A reload or restart waits until they end.
+  **Shells** panel. A reload or restart waits until they end. A notice (a shell that ended, a
+  monitor's lines, a timer) is one line in the transcript, with how many more lines it has; expand
+  it to read the rest. The agent always gets the whole notice.
 - **Bundled subagents** (`agents`, on by default): registers Deckhand's four subagents with
   `pi-subagents` — `deckhand.worker` (isolated worktree implementation), `deckhand.reviewer`
   (read-only adversarial review), `deckhand.researcher` (read-only external web, docs, papers and

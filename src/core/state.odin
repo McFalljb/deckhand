@@ -166,6 +166,7 @@ Panel_Row :: struct {
 	tone:       Panel_Tone,
 	head:       bool, // a section title
 	id:         string,
+	title:      string, // optional card header (falls back to text when empty)
 	subtitle:   string,
 	badge:      string,
 	chips:      []Panel_Chip,
@@ -672,6 +673,7 @@ panel_collapsed :: proc(id: string) -> bool {
 panel_row_free :: proc(r: ^Panel_Row) {
 	delete(r.text)
 	delete(r.id)
+	delete(r.title)
 	delete(r.subtitle)
 	delete(r.badge)
 	for c in r.chips do delete(c.label)

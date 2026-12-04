@@ -399,12 +399,13 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 		if h, has := o["head"].(json.Boolean); has do out[i].head = bool(h)
 
 		id_s, ok1 := opt_str_ok(o, "id")
+		title_s, ok_t := opt_str_ok(o, "title")
 		sub_s, ok2 := opt_str_ok(o, "subtitle")
 		badge_s, ok3 := opt_str_ok(o, "badge")
 		st_ms, ok4 := opt_i64_ok(o, "started_ms")
 		en_ms, ok5 := opt_i64_ok(o, "ended_ms")
 		click_b, ok6 := opt_bool_ok(o, "clickable")
-		if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6) do continue
+		if !(ok1 && ok_t && ok2 && ok3 && ok4 && ok5 && ok6) do continue
 
 		tmp_chips: []Panel_Chip
 		if cv, has := o["chips"]; has {
@@ -439,6 +440,7 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 			if bad_a do continue
 		}
 		if id_s != "" do out[i].id = strings.clone(id_s, r.a)
+		if title_s != "" do out[i].title = strings.clone(title_s, r.a)
 		if sub_s != "" do out[i].subtitle = strings.clone(sub_s, r.a)
 		if badge_s != "" do out[i].badge = strings.clone(badge_s, r.a)
 		out[i].started_ms, out[i].ended_ms, out[i].clickable = st_ms, en_ms, click_b

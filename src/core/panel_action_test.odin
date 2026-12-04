@@ -919,3 +919,81 @@ panel_wire_old_and_new_compatibility :: proc(t: ^testing.T) {
 	testing.expect_value(t, row0["text"].(json.String), "● worker 1m")
 	testing.expect_value(t, row0["tone"].(json.String), "accent")
 }
+
+@(test)
+panel_subagent_card_title_and_confirm_lifecycle :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+	saved := panel_action_bridge_send
+	panel_action_bridge_send = pa_bridge_stub
+	pa_stub_ok = true
+	defer {
+		panel_action_bridge_send = saved
+		delete(pa_captured_body)
+		pa_captured_body = ""
+	}
+
+	ui := Caller{kind = .UI}
+	bridge := Caller{kind = .Panel, tab_id = 101}
+	_, tab := pa_make_pi_tab(10, 101)
+
+	// 1. Structured card with separate `title` (agent name) and `text` (plain fallback) parses and sanitizes cleanly.
+	raw := `{"type":"panel.set","panel":"subagents","title":"Subagents","rows":[` +
+		`{"text":"Subagents · 1 running","head":true},` +
+		`{"text":"● deckhand.worker 12s · bash","tone":"accent","id":"run-1","title":"deckhand.worker\u202e","subtitle":"Implement cards","badge":"Running","chips":[{"label":"sonnet","tone":"muted"}],"started_ms":1700000000000,"clickable":true,"actions":[{"id":"interrupt","label":"Interrupt","tone":"warning","confirm":true}]}` +
+	`]}`
+	cmd, err := parse_command(raw, context.temp_allocator)
+	testing.expectf(t, err == "", "parse subagent card with title: %s", err)
+	ps := cmd.(Panel_Set)
+	ps.tab_id = 101
+	testing.expect(t, run_command(ps, bridge).ok)
+	card := tab.panels[0].rows[1]
+	testing.expect_value(t, card.title, "deckhand.worker")
+	testing.expect_value(t, card.text, "● deckhand.worker 12s · bash")
+
+	// Confirm bar uses clean `title` (agent name) instead of the noisy plain fallback text.
+	r_ask := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "interrupt"}, ui, request_id = 1)
+	testing.expect_value(t, r_ask.error, "needs_confirmation")
+	testing.expectf(t, strings.has_prefix(r_ask.confirm_summary, "Run “Interrupt” on “deckhand.worker” (Subagents, "),
+		"confirm bar should name card title: %s", r_ask.confirm_summary)
+	tok1 := strings.clone(r_ask.confirm_token, context.temp_allocator)
+
+	// Card's elapsed text, current tool chip, and badge change while the confirm bar is up: Confirm still forwards ONCE.
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{
+			{text = "Subagents · 1 running", head = true},
+			{
+				text = "! deckhand.worker 25s waiting", tone = .Warning, id = "run-1", title = "deckhand.worker",
+				subtitle = "Implement cards", badge = "Waiting on supervisor",
+				chips = []Panel_Chip{{label = "sonnet", tone = .Muted}, {label = "42k/200k", tone = .Dim}},
+				started_ms = 1700000000000, clickable = true,
+				actions = []Panel_Row_Action{{id = "interrupt", label = "Interrupt", tone = .Warning, confirm = true}},
+			},
+		},
+	}, bridge).ok)
+	pa_captured_req = 0
+	r_go := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "interrupt", confirm = tok1}, ui, request_id = 2)
+	testing.expectf(t, r_go.ok && r_go.pending && pa_captured_req == 2, "confirm forwards once despite live card updates: %s", r_go.error)
+
+	// Run ends while the confirm bar is up (action disappears): Confirm sends NOTHING and clears bar.
+	r_ask2 := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "interrupt"}, ui, request_id = 3)
+	testing.expect_value(t, r_ask2.error, "needs_confirmation")
+	tok2 := strings.clone(r_ask2.confirm_token, context.temp_allocator)
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{
+			{text = "Subagents", head = true},
+			{
+				text = "✓ deckhand.worker 30s", tone = .Success, id = "run-1", title = "deckhand.worker",
+				subtitle = "Implement cards", badge = "Done",
+				started_ms = 1700000000000, ended_ms = 1700000030000, clickable = true,
+			},
+		},
+	}, bridge).ok)
+	pa_captured_req = 0
+	r_ended := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "interrupt", confirm = tok2}, ui, request_id = 4)
+	testing.expect(t, !r_ended.ok && r_ended.error == "That row changed; nothing was sent.", "ended run refuses confirm")
+	testing.expect_value(t, pa_captured_req, u64(0))
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+}

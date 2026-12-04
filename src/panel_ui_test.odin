@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "core"
 import clay "../build/clay-odin"
 
@@ -586,4 +587,80 @@ panel_card_continuation_no_gap :: proc(t: ^testing.T) {
 	testing.expectf(t, other.y >= card2.y + card2.height + px(SP_1) - 0.5,
 		"unrelated plain row after card2 needs SP_1 gap (card2 bottom=%.2f, other top=%.2f)",
 		card2.y + card2.height, other.y)
+}
+
+// PR 2 window layout test: subagent cards with `title` (separate from plain `text` fallback),
+// long task summary, 6 chips in a 200 px narrow column, and 20 cards must never overflow.
+@(test)
+panel_subagent_cards_six_chips_long_summary_and_title :: proc(t: ^testing.T) {
+	context.allocator = pu_reset()
+	if !testing.expect(t, pu_fonts(), "fonts") do return
+	s := core.Open_Session{id = core.new_id(), pi_session_id = "pi-subcards", cwd = "/pd-test"}
+	pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running}
+	p := core.Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
+	append(&p.rows, core.Panel_Row{text = strings.clone("Subagents · 20 running"), head = true})
+	long_summary := strings.repeat("Investigate flaky build regression in core panel layout and confirm token lifecycle ", 3)
+	now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+	for i in 0 ..< 20 {
+		chips := make([]core.Panel_Chip, 6)
+		chips[0] = core.Panel_Chip{label = strings.clone("claude-sonnet-4-5"), tone = .Muted}
+		chips[1] = core.Panel_Chip{label = strings.clone("high"), tone = .Dim}
+		chips[2] = core.Panel_Chip{label = strings.clone("142k/200k"), tone = .Dim}
+		chips[3] = core.Panel_Chip{label = strings.clone("run_command"), tone = .Accent}
+		chips[4] = core.Panel_Chip{label = strings.clone("+3 nested"), tone = .Muted}
+		chips[5] = core.Panel_Chip{label = strings.clone("extra-chip-label"), tone = .Dim}
+		append(&p.rows, core.Panel_Row{
+			text       = fmt.aprintf("● deckhand.worker 1m05s · run_command #%d", i),
+			title      = fmt.aprintf("deckhand.worker-%d", i),
+			tone       = i == 0 ? .Warning : .Accent,
+			id         = fmt.aprintf("sub-run-%d", i),
+			subtitle   = strings.clone(long_summary),
+			badge      = strings.clone(i == 0 ? "Waiting on supervisor" : "Running"),
+			chips      = chips,
+			started_ms = now_ms - 65_000,
+			clickable  = true,
+		})
+	}
+	append(&pi.panels, p)
+	append(&s.tabs, pi)
+	s.active_tab = pi.id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+	state.layout.right_open = true
+	state.layout.right_width = 200 // narrow column with 6 chips and long summary
+	defer {
+		state.current_session = 0
+		clear(&state.open_sessions)
+		state.layout.right_width = 0
+	}
+
+	for w in ([2]f32{200, core.RIGHT_WIDTH_DEFAULT}) {
+		state.layout.right_width = w
+		cmds := ui_layout(1000, 860)
+		col := clay.GetElementData(clay.ID("panels"))
+		testing.expect(t, col.found, "panels container found")
+		col_right := col.boundingBox.x + col.boundingBox.width + 1.0
+
+		found_title0 := false
+		found_fallback_prefix := false
+		for i in 0 ..< 20 {
+			d := clay.GetElementData(panel_row_el_id(0, i))
+			testing.expectf(t, d.found, "width %.0f: card %d laid out", w, i)
+			testing.expectf(t, d.boundingBox.x + d.boundingBox.width <= col_right, "width %.0f: card %d fits column", w, i)
+		}
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			if c.commandType != .Text do continue
+			b := c.boundingBox
+			if b.x >= col.boundingBox.x - 1 && b.y >= col.boundingBox.y - 1 && b.y < col.boundingBox.y + col.boundingBox.height {
+				testing.expectf(t, b.x + b.width <= col_right, "width %.0f: text overflowed column: x=%.1f w=%.1f right=%.1f", w, b.x, b.width, col_right)
+				td := c.renderData.text
+				ts := string(td.stringContents.chars[:td.stringContents.length])
+				if strings.has_prefix(ts, "deckhand.") || strings.has_prefix(ts, "dec") do found_title0 = true
+				if strings.has_prefix(ts, "● deckhand.worker") do found_fallback_prefix = true
+			}
+		}
+		testing.expectf(t, found_title0, "width %.0f: card draws clean `title` in header", w)
+		testing.expectf(t, !found_fallback_prefix, "width %.0f: card header does not draw plain `text` fallback when `title` is set", w)
+	}
 }

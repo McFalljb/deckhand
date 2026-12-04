@@ -1,6 +1,7 @@
 // Pure helpers for the sidebar (unit-tested in test/unit.test.ts): plain-text rows, no styling.
 
 import { ANSI, clip, duration } from "./text.ts";
+import { type AttentionKind, type StatusInfo, subagentCardRows } from "./subagent-cards.ts";
 
 export type Tone = "accent" | "muted" | "dim" | "warning" | "success" | "error";
 export interface PanelChip {
@@ -18,6 +19,7 @@ export interface Line {
 	tone?: Tone;
 	head?: boolean; // a section title
 	id?: string;
+	title?: string; // optional card header (falls back to text in older windows/web)
 	subtitle?: string;
 	badge?: string;
 	chips?: PanelChip[];
@@ -30,14 +32,17 @@ export interface Line {
 /** A run from pi-subagents' status reply (`data.asyncSnapshot.runs`); a parallel or chain run has its steps as children. */
 export interface Run {
 	id?: string; // a run: its async id; a step: "step:<index>", or its workflow key (then also its label)
-	kind?: string; // "subagent", "workflow", ...
+	kind?: string; // "subagent", "workflow", "step", "host-step", ...
 	label?: string;
 	agent?: string; // steps
+	model?: string;
+	thinking?: string;
 	children?: Run[];
 	state?: string;
 	startedAt?: number;
+	updatedAt?: number;
 	endedAt?: number;
-	activity?: { currentTool?: string };
+	activity?: { state?: string; currentTool?: string; lastActivityAt?: number; turnCount?: number; toolCount?: number };
 }
 /** An rpiv-todo task. */
 export interface Todo {
@@ -62,6 +67,9 @@ export interface Data {
 	hiddenTodos?: ReadonlySet<number>; // completed todo ids no longer listed (TodoView.hidden)
 	tasks?: ReadonlyMap<string, string[]>; // run id -> task line per step, from the parent's own subagent calls
 	finishedAt?: ReadonlyMap<string, number>; // run id -> when the sidebar first saw it finished (trackFinished)
+	statuses?: ReadonlyMap<string, StatusInfo>; // run id -> cached status.json view (SubagentStatusCache)
+	attention?: ReadonlyMap<string, AttentionKind>; // run id (or runId:stepIdx) -> live control-event attention
+	subagentCards?: boolean; // false disables structured subagent cards (e.g. read-only sessions)
 }
 
 // Per-row and per-panel wire caps matching src/core/state.odin, plus a total JSON budget well
@@ -69,6 +77,7 @@ export interface Data {
 export const PANEL_ROWS_MAX = 200;
 export const PANEL_TEXT_MAX = 240;
 export const PANEL_ROW_ID_MAX = 64;
+export const PANEL_TITLE_MAX = 128;
 export const PANEL_SUBTITLE_MAX = 240;
 export const PANEL_BADGE_MAX = 32;
 export const PANEL_CHIPS_MAX = 6;
@@ -79,7 +88,7 @@ export const PANEL_ACTION_LABEL_MAX = 48;
 export const PANEL_WIRE_MAX_BYTES = 256 * 1024;
 export const PANEL_ROWS_CAPPED = Symbol.for("deckhand:panel-rows-capped");
 
-function cutUtf8Bytes(s: string, maxBytes: number): string {
+export function cutUtf8Bytes(s: string, maxBytes: number): string {
 	if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
 	let out = "";
 	let used = 0;
@@ -101,6 +110,7 @@ function capLine(r: Line): Line {
 		if (Buffer.byteLength(r.id, "utf8") > PANEL_ROW_ID_MAX) return out;
 		out.id = r.id;
 	}
+	if (typeof r.title === "string" && r.title) out.title = cutUtf8Bytes(r.title, PANEL_TITLE_MAX);
 	if (typeof r.subtitle === "string" && r.subtitle) out.subtitle = cutUtf8Bytes(r.subtitle, PANEL_SUBTITLE_MAX);
 	if (typeof r.badge === "string" && r.badge) out.badge = cutUtf8Bytes(r.badge, PANEL_BADGE_MAX);
 	if (Array.isArray(r.chips) && r.chips.length) {
@@ -129,7 +139,7 @@ function capLine(r: Line): Line {
 }
 
 function trailingMoreCount(r: Line | undefined): number {
-	if (!r || r.tone !== "muted" || r.head || r.id || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms) return 0;
+	if (!r || r.tone !== "muted" || r.head || r.id || r.title || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms) return 0;
 	const m = /^\+(\d+) more$/.exec(String(r.text ?? ""));
 	if (!m) return 0;
 	const n = Number(m[1]);
@@ -169,14 +179,14 @@ const RUN_ICON: Record<string, [string, Tone]> = { queued: ["…", "muted"], run
 const MAX_STEPS = 6; // steps listed per run, then "+N more"
 // Not finished: a paused run waits to be resumed or stopped (pi-subagents counts it as non-terminal), so it stays listed.
 const LIVE = new Set([...RUNNING, "pending", "paused"]);
-const KEEP_COMPLETE_MS = 2 * 60_000; // a complete run stays listed this long after it ended
-const KEEP_ENDED_MS = 10 * 60_000; // a failed, stopped or otherwise ended run
+export const KEEP_COMPLETE_MS = 5 * 60_000; // a complete run stays listed this long after it ended
+export const KEEP_ENDED_MS = 10 * 60_000; // a failed, stopped or otherwise ended run
 
 /** Steps listed under a run: only when there are several (a single step is the run itself). */
 const steps = (r: Run) => (Array.isArray(r.children) && r.children.length > 1 ? r.children : []);
 /** Running agents, counted like pi-subagents' own "N active agents": each running step, else the run. */
 export const runningLeaves = (r: Run): number => (steps(r).length ? steps(r).reduce((n, c) => n + runningLeaves(c), 0) : RUNNING.has(r?.state ?? "") ? 1 : 0);
-const runningCount = (d: Data) => d.runs.reduce((n, r) => n + runningLeaves(r), 0);
+export const runningCount = (d: Data) => d.runs.reduce((n, r) => n + runningLeaves(r), 0);
 
 /** A step is still going (a failed chain leaves its later steps pending, so pending does not count). */
 const going = (r: Run): boolean => RUNNING.has(r?.state ?? "") || (Array.isArray(r?.children) && r.children.some(going));
@@ -196,7 +206,8 @@ function hideAt(r: Run, seen?: ReadonlyMap<string, number>): number | undefined 
 	const end = typeof r.endedAt === "number" ? r.endedAt : r.id ? seen?.get(r.id) : undefined;
 	return end === undefined ? undefined : end + (r.state === "complete" ? KEEP_COMPLETE_MS : KEEP_ENDED_MS);
 }
-const listed = (d: Data, now: number) => d.runs.filter((r) => (hideAt(r, d.finishedAt) ?? Infinity) > now);
+export const listedRuns = (d: Data, now: number) => d.runs.filter((r) => (hideAt(r, d.finishedAt) ?? Infinity) > now);
+const listed = listedRuns;
 
 /** When the next listed run is due to leave the sidebar (to redraw then), or undefined. */
 export function nextHide(d: Data, now: number): number | undefined {
@@ -297,7 +308,11 @@ export interface Panel {
 /** The same sections as Deckhand panels (its PROTOCOL.md §5), for the desk bridge to publish. */
 export function deskPanels(d: Data, now: number): Panel[] {
 	return [
-		{ panel: "subagents", title: "Subagents", rows: capPanelRows(section("subagents", () => runLines(d, now))) },
+		{
+			panel: "subagents",
+			title: "Subagents",
+			rows: capPanelRows(section("subagents", () => (d.subagentCards === false ? runLines(d, now) : subagentCardRows(d, now).rows))),
+		},
 		{ panel: "shells", title: "Shells", rows: capPanelRows(section("shells", () => shellLines(d.shells, d.ourShells === true))) },
 		{ panel: "todos", title: "Todos", rows: capPanelRows(section("todos", () => todoLines(d.todos, d.hiddenTodos ?? new Set()))) },
 	];
@@ -380,15 +395,23 @@ export function hideCompleted(v: TodoView): void {
  * pi-subagents' public status leaves without task text. Undefined for management calls and results
  * without a run id.
  */
-export function subagentTask(input: unknown, details: unknown): [string, string[]] | undefined {
+export function subagentTask(input: unknown, details: unknown, maxLines = 1): [string, string[]] | undefined {
 	type Item = { task?: unknown; parallel?: { task?: unknown }[] };
 	const i = input as { action?: unknown; task?: unknown; tasks?: Item[]; chain?: Item[] } | undefined;
 	const d = details as { asyncId?: unknown; runId?: unknown } | undefined;
 	const id = d?.asyncId ?? d?.runId;
 	if (!i || i.action !== undefined || typeof id !== "string" || !id) return undefined;
-	const first = (t: unknown) => (typeof t === "string" ? t.trim().split("\n")[0].trim() : "");
+	const take = (t: unknown) => {
+		if (typeof t !== "string") return "";
+		const parts = t
+			.split(/\r?\n/)
+			.map((s) => s.trim())
+			.filter(Boolean)
+			.slice(0, maxLines);
+		return parts.join(" ");
+	};
 	const items = Array.isArray(i.tasks) ? i.tasks : Array.isArray(i.chain) ? i.chain : undefined;
-	const lines = items ? items.map((s) => first(s?.task ?? (Array.isArray(s?.parallel) ? s.parallel[0]?.task : undefined))) : [first(i.task)];
+	const lines = items ? items.map((s) => take(s?.task ?? (Array.isArray(s?.parallel) ? s.parallel[0]?.task : undefined))) : [take(i.task)];
 	return lines.some(Boolean) ? [id, lines] : undefined;
 }
 

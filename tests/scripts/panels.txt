@@ -23,6 +23,11 @@ waitfor new-1 10000
 eventually
 assert_state open_sessions.3.tabs.0.agent working
 assert_state open_sessions.3.tabs.0.panels.# 3
+assert_state open_sessions.3.tabs.0.panels.0.panel subagents
+assert_state open_sessions.3.tabs.0.panels.0.rows.1.id run-wait
+assert_state open_sessions.3.tabs.0.panels.0.rows.1.title deckhand.worker
+assert_state open_sessions.3.tabs.0.panels.0.rows.1.badge Waiting on supervisor
+assert_state open_sessions.3.tabs.0.panels.0.rows.1.clickable true
 assert_state open_sessions.3.tabs.0.panels.2.panel todos
 # only the tab's own bridge publishes panels: not a script
 command {"type":"panel.set","tab_id":$pitab,"panel":"x","rows":[]}

@@ -366,7 +366,7 @@ window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
 		state_changed = proc() {app.redraw = true},
 		test_step = autotest_step,
-		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin)
+		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); panel_action_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), a panel action's (ui_panel.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)
 	}
 }
@@ -546,6 +546,7 @@ frame :: proc "c" () {
 	if files_copy_tick() do app.redraw = true // a Files paste's copy finished: the next one (ui_files_clip.odin)
 	if files_drops_tick() do app.redraw = true // a Finder drop's next copy, a Finder drag's hover (ui_files_drops.odin)
 	if action_item_tick() do app.redraw = true // an action item answer finished (ui_action_item.odin)
+	if panel_timer_tick() do app.redraw = true // structured panel 1 Hz timer or async error toast (ui_panel.odin)
 	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_page.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
 	if app_frames_tick() do app.redraw = true // app tabs: a frame arrived, an exit, a stall (app_tab.odin)
@@ -1020,6 +1021,7 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Confirm:   if bar_click_ok(string(hit)) do confirm_pending(string(hit))
 		case Hit_Cancel:    if bar_click_ok(string(hit)) do cancel_pending(string(hit))
 		case Hit_Panel_Head: ui_do(core.Set_Panel_Collapsed{panel = string(hit), collapsed = !core.panel_collapsed(string(hit))})
+		case Hit_Panel_Row: panel_row_click(hit)
 		case Hit_Action_Item: action_item_open_for(hit.tab_id, hit.item_id)
 		case Hit_Mod_Panel_Btn:
 			for p in state.mod_panels {
@@ -1209,6 +1211,9 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	case Hit_Confirm: delete(string(x))
 	case Hit_Cancel:  delete(string(x))
 	case Hit_Panel_Head: delete(string(x))
+	case Hit_Panel_Row:
+		delete(x.panel_id)
+		delete(x.row_id)
 	case Hit_Action_Item: delete(x.item_id)
 	case Hit_More_Session: delete(string(x))
 	case Hit_Info_Session: delete(string(x))
@@ -1230,6 +1235,7 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	case Hit_Confirm: ui_hover = Hit_Confirm(strings.clone(string(x)))
 	case Hit_Cancel:  ui_hover = Hit_Cancel(strings.clone(string(x)))
 	case Hit_Panel_Head: ui_hover = Hit_Panel_Head(strings.clone(string(x)))
+	case Hit_Panel_Row: ui_hover = Hit_Panel_Row{tab_id = x.tab_id, panel_id = strings.clone(x.panel_id), row_id = strings.clone(x.row_id)}
 	case Hit_Action_Item: ui_hover = Hit_Action_Item{tab_id = x.tab_id, item_id = strings.clone(x.item_id)}
 	case Hit_More_Session: ui_hover = Hit_More_Session(strings.clone(string(x)))
 	case Hit_Info_Session: ui_hover = Hit_Info_Session(strings.clone(string(x)))
@@ -1291,6 +1297,16 @@ confirm_pending :: proc(token: string) {
 		case core.Set_Machines_Reachable: cmd = core.Set_Machines_Reachable{on = c.on, confirm = token}
 		case core.Set_Web_Access: cmd = core.Set_Web_Access{on = c.on, confirm = token}
 		case core.Install_Agy: cmd = core.Install_Agy{confirm = token}
+		case core.Panel_Action:
+			pa := core.Panel_Action{
+				tab_id  = c.tab_id,
+				panel   = strings.clone(c.panel, context.temp_allocator),
+				row     = strings.clone(c.row, context.temp_allocator),
+				action  = strings.clone(c.action, context.temp_allocator),
+				confirm = token,
+			}
+			panel_action_run(pa)
+			return
 		}
 		if p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, true) // the user's own close: ⇧⌘T (closed_tabs.odin)
 		ui_do(cmd)

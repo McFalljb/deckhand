@@ -4,7 +4,7 @@ How programs talk to Deckhand's core: scripts and Atlas (control), the bridge in
 (`integrations/pi`, [HARNESSES.md](HARNESSES.md)), Claude tabs' plugin, app tabs
 ([TAB-PROTOCOL.md](TAB-PROTOCOL.md)) and Deckhand's own window (§5a). One envelope, one socket.
 Code: `src/core/socket.odin`, tests in `src/core_test.odin` and `src/socket_test.odin`. Not built
-yet: the fixed panel kinds and `panel.action` (§5).
+yet: the fixed panel kinds (§5).
 
 The core runs as its own process, `deckhand-core-serve` in `Deckhand Core.app`, unless the user
 turned Settings › Run sessions in a background core off; then it runs inside the window's process.
@@ -845,6 +845,7 @@ Destructive commands belong to a **class**; confirmation is decided per caller a
 | `delete` | `delete_path` (moves to the Trash); later: remove projects, sessions |
 | `fs_write` | `create_file`, `create_dir`, `rename_path`, `fs_copy` from a `control` caller outside its own project |
 | `open_link` | `markdown_link` to an `http`, `https` or `mailto` link (it opens the user's browser or mail) |
+| `panel_action` | `panel.action` for a panel row action declared with `confirm: true` (always asks in Deckhand's UI; a `set_confirm_policy` override for this class has no effect) |
 
 **Modes**, per caller kind (`script`, `control`, `panel`) and class, stored in
 `state.settings.confirm`:
@@ -953,7 +954,7 @@ is an ordinary shell.
  "layout": {"left_width": 300, "right_width": 320, "left_open": true, "right_open": true, "drawer_width": 420, "drawer_pinned": false, "panels": [], "collapsed": ["shells"], "left_tab": "sessions"},
  "files": {"filter": "", "expanded": [{"root": "/w/app", "dirs": ["src", "src/ui"]}]},
  "pending_confirmations": [{"summary": "…", "caller": "script", "class": "app_quit", "id": 31, "command": {"type": "quit"}}],
- "settings": {"confirm": {"script": {"tab_close": "ask", "session_restart": "ask", "settings_write": "ask", "app_quit": "ask", "delete": "ask", "fs_write": "ask", "open_link": "ask"},
+ "settings": {"confirm": {"script": {"tab_close": "ask", "session_restart": "ask", "settings_write": "ask", "app_quit": "ask", "delete": "ask", "fs_write": "ask", "open_link": "ask", "panel_action": "ask"},
                           "control": {…}, "panel": {…}},
               "confirm_close": {"pi": "auto", "shell": "auto"},
               "theme": "graphite", "reduce_motion": false, "dim_panes": true, "appearance": "system", "light": false, "text_size": "default",
@@ -1353,7 +1354,7 @@ tab.
 | `pi.reload` | | `/reload` when idle; result after reload |
 | `pi.wait_idle` | `timeout_ms` | result when pi is truly idle (no agent turn, no queued messages, no background tasks that a reload would kill), or `{"ok": false, "error": "timeout"}` |
 | `pi.action_item_answer` | `item_id`, `selected`?, `text`?, `rev`? | records the user's answer (or edits a queued answer) on the session branch (`answered_pending`), refusing a mismatched `rev`, then delivers all pending answers as one batched `followUp` custom message once a turn ends normally (or immediately if idle; held until the next user prompt after an abort or `/tree`) |
-| `panel.action` | `panel`, `action`, `row`? | a button or row was clicked (also a Deckhand command, so it is logged and scriptable); not yet |
+| `panel.action` | `panel`, `row`, `action` | a local user click or menu action on a structured panel row (command `panel.action`, `who = .User_Here`: never hub, web, mod, control, script, or another tab; only actions the row declared, or `"default"` when `clickable`, are forwarded; actions with `confirm: true` ask in Deckhand's confirmation bar first, always confirming in UI under class `panel_action` — Confirm checks that the action's label and `confirm` flag are still unchanged while ignoring live row text, elapsed time, panel title, and session title updates; a bridge disconnect, tab exit/close, or panel update removing the row clears the bar). The bridge emits `kit:desk:panel_action` to the owning extension and replies `{"ok": true, "data": {"focus_tab_id"?: N}}` (a `focus_tab_id` is honored only when it names a Markdown/Editor tab opened or re-used by `show_file` during this exact request in the session the user is viewing, including Home when the Atlas page is open) |
 
 `agent_end` alone is not idle: `wait_idle` answers only when nothing is queued and background
 shells (the integration's `shell` extension, or pi-kit's; `kit:shell:rows`) and pi-subagents'
@@ -1385,10 +1386,17 @@ widths, fonts, colours from tones).
  "rows": [{"text": "Todos", "head": true}, {"text": "✓ write PROTOCOL.md", "tone": "success"}, {"text": "socket listener", "tone": "dim"}]}
 ```
 
-- `rows`: the same `Line` as the pi integration's `lib/rows.ts` (from pi-kit's sidebar): `{text, tone?, head?, id?}`,
-  `tone` one of `accent`, `muted`, `dim`, `warning`, `success`, `error` (an unknown tone shows as
-  plain text). `id` will make a row clickable (`panel.action` with `row`); it is accepted and
-  ignored for now. `rows: []` is a valid, empty panel; the bridge sends `panel.remove` instead.
+- `rows`: the same `Line` as the pi integration's `lib/rows.ts`: required `text` (plain-text fallback
+  for older windows) plus optional `tone` (`accent`, `muted`, `dim`, `warning`, `success`, `error`;
+  unknown tones show as plain text), `head`, and additive structured/interactive fields:
+  - `id`: 1–64 ASCII `[A-Za-z0-9_.:-]` (required when `clickable` or `actions` is set; enables right-click **Copy id**). Consecutive rows sharing an `id` form one entry whose first row is the head and whose immediately following rows must be plain continuations (no card fields or `actions`, inheriting the head's `clickable`). Any continuation carrying card fields or `actions`, or any non-adjacent duplicate `id` within the panel, degrades to plain text.
+  - `subtitle`: inert secondary text (max 240 bytes, rendered up to 2 wrapped lines with no links).
+  - `badge`: state label (max 32 bytes, colored by `tone`).
+  - `chips`: up to 6 `{label, tone?}` tags (each label max 48 bytes).
+  - `started_ms`, `ended_ms`: non-negative integer milliseconds (Unix epoch ms; whole-number floats are accepted, fractional values degrade the row; `started_ms > 0` with `ended_ms == 0` ticks a local 1 Hz elapsed counter in the window only while visible and unfolded).
+  - `clickable`: bool (primary click dispatches `panel.action` with `action: "default"`).
+  - `actions`: up to 4 `{id, label, tone?, confirm?}` context-menu actions (`id` 1–32 ASCII `[A-Za-z0-9_-]`, unique per row, never `"default"`; `label` max 48 bytes, one line; `confirm: true` enforces Deckhand's confirmation bar before forwarding).
+  Every structured field is validated and sanitized in core (control, bidi, invisible characters stripped; invalid UTF-8 rejected). A row whose structured fields fail validation degrades to its plain `text` rather than refusing the panel. `rows: []` is a valid, empty panel; the bridge sends `panel.remove` instead.
 - **Ownership.** Panels belong to the pi tab whose bridge sent them; only that tab's own
   connections may set or remove them. They are cleared when the tab exits or closes and when its
   last bridge connection drops. A **Claude tab's** panels (`subagents`, `todos`) are built by

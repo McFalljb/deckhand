@@ -151,10 +151,28 @@ Panel_Tone :: enum {
 	Success,
 	Error,
 }
+Panel_Chip :: struct {
+	label: string,
+	tone:  Panel_Tone,
+}
+Panel_Row_Action :: struct {
+	id:      string,
+	label:   string,
+	tone:    Panel_Tone,
+	confirm: bool,
+}
 Panel_Row :: struct {
-	text: string,
-	tone: Panel_Tone,
-	head: bool, // a section title
+	text:       string,
+	tone:       Panel_Tone,
+	head:       bool, // a section title
+	id:         string,
+	subtitle:   string,
+	badge:      string,
+	chips:      []Panel_Chip,
+	started_ms: i64,
+	ended_ms:   i64,
+	clickable:  bool,
+	actions:    []Panel_Row_Action,
 }
 Panel :: struct {
 	id:    string, // "subagents", "shells", "todos", ...
@@ -171,6 +189,14 @@ PANEL_ROWS_MAX :: 200
 PANEL_TEXT_MAX :: 160 // bytes per row text (cut at a character boundary); rows show ~40 characters
 PANEL_ID_MAX :: 64
 PANEL_TITLE_MAX :: 128
+PANEL_ROW_ID_MAX :: 64
+PANEL_SUBTITLE_MAX :: 240
+PANEL_BADGE_MAX :: 32
+PANEL_CHIPS_MAX :: 6
+PANEL_CHIP_MAX :: 48
+PANEL_ACTIONS_MAX :: 4
+PANEL_ACTION_ID_MAX :: 32
+PANEL_ACTION_LABEL_MAX :: 48
 COLLAPSED_MAX :: 64
 
 // What runs in an open session's main tab (its first): pi, or Claude Code (a Claude-only session).
@@ -262,6 +288,7 @@ FILES_EXPANDED_MAX :: 256
 Pending_Confirmation :: struct {
 	token:   string,
 	summary: string,
+	key:     string, // optional invariant key (e.g. panel.action label + confirm flag); heap-allocated if non-empty
 	command: Command,
 	class:   Command_Class,
 	caller:  Caller,
@@ -277,6 +304,7 @@ Command_Class :: enum {
 	Delete, // delete_path (to the Trash); later: remove projects, sessions
 	Fs_Write, // a bound control caller creating or renaming outside its own project
 	Open_Link, // a Markdown tab's web or mail link followed by a caller other than the user
+	Panel_Action, // a structured panel row's confirmed action (panel.action)
 }
 
 // How a caller's destructive commands of one class are confirmed.
@@ -641,16 +669,36 @@ panel_collapsed :: proc(id: string) -> bool {
 	return false
 }
 
+panel_row_free :: proc(r: ^Panel_Row) {
+	delete(r.text)
+	delete(r.id)
+	delete(r.subtitle)
+	delete(r.badge)
+	for c in r.chips do delete(c.label)
+	delete(r.chips)
+	for a in r.actions {
+		delete(a.id)
+		delete(a.label)
+	}
+	delete(r.actions)
+	r^ = {}
+}
+
 panel_free :: proc(p: ^Panel) {
 	delete(p.id)
 	delete(p.title)
-	for r in p.rows do delete(r.text)
+	for &r in p.rows do panel_row_free(&r)
 	delete(p.rows)
 }
 
-tab_clear_panels :: proc(t: ^Tab) {
+tab_free_panels :: proc(t: ^Tab) {
 	for &p in t.panels do panel_free(&p)
 	clear(&t.panels)
+}
+
+tab_clear_panels :: proc(t: ^Tab) {
+	tab_free_panels(t)
+	panel_action_clear_tab(t.id)
 }
 
 // The names settings.json, commands and get_state use for the window's look and editor tabs' views.

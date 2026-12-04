@@ -3,10 +3,28 @@
 import { ANSI, clip, duration } from "./text.ts";
 
 export type Tone = "accent" | "muted" | "dim" | "warning" | "success" | "error";
+export interface PanelChip {
+	label: string;
+	tone?: Tone;
+}
+export interface PanelRowAction {
+	id: string;
+	label: string;
+	tone?: Tone;
+	confirm?: boolean;
+}
 export interface Line {
 	text: string;
 	tone?: Tone;
 	head?: boolean; // a section title
+	id?: string;
+	subtitle?: string;
+	badge?: string;
+	chips?: PanelChip[];
+	started_ms?: number;
+	ended_ms?: number;
+	clickable?: boolean;
+	actions?: PanelRowAction[];
 }
 
 /** A run from pi-subagents' status reply (`data.asyncSnapshot.runs`); a parallel or chain run has its steps as children. */
@@ -40,9 +58,105 @@ export interface Data {
 	runs: Run[];
 	todos: Todo[];
 	shells: ShellRow[];
+	ourShells?: boolean; // true only when shells came from Deckhand's bundled shell extension (OUR_SHELL_ROWS)
 	hiddenTodos?: ReadonlySet<number>; // completed todo ids no longer listed (TodoView.hidden)
 	tasks?: ReadonlyMap<string, string[]>; // run id -> task line per step, from the parent's own subagent calls
 	finishedAt?: ReadonlyMap<string, number>; // run id -> when the sidebar first saw it finished (trackFinished)
+}
+
+// Per-row and per-panel wire caps matching src/core/state.odin, plus a total JSON budget well
+// under core's 1 MiB socket_line_max so a large panel can never close the bridge connection.
+export const PANEL_ROWS_MAX = 200;
+export const PANEL_TEXT_MAX = 240;
+export const PANEL_ROW_ID_MAX = 64;
+export const PANEL_SUBTITLE_MAX = 240;
+export const PANEL_BADGE_MAX = 32;
+export const PANEL_CHIPS_MAX = 6;
+export const PANEL_CHIP_MAX = 48;
+export const PANEL_ACTIONS_MAX = 4;
+export const PANEL_ACTION_ID_MAX = 32;
+export const PANEL_ACTION_LABEL_MAX = 48;
+export const PANEL_WIRE_MAX_BYTES = 256 * 1024;
+export const PANEL_ROWS_CAPPED = Symbol.for("deckhand:panel-rows-capped");
+
+function cutUtf8Bytes(s: string, maxBytes: number): string {
+	if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
+	let out = "";
+	let used = 0;
+	for (const ch of s) {
+		const b = Buffer.byteLength(ch, "utf8");
+		if (used + b > maxBytes) break;
+		out += ch;
+		used += b;
+	}
+	return out;
+}
+
+function capLine(r: Line): Line {
+	const out: Line = { text: cutUtf8Bytes(String(r.text ?? ""), PANEL_TEXT_MAX) };
+	if (r.tone) out.tone = r.tone;
+	if (r.head) out.head = true;
+	// Never truncate ids: an over-long row id degrades the row to plain text so two ids sharing a prefix never merge.
+	if (typeof r.id === "string" && r.id) {
+		if (Buffer.byteLength(r.id, "utf8") > PANEL_ROW_ID_MAX) return out;
+		out.id = r.id;
+	}
+	if (typeof r.subtitle === "string" && r.subtitle) out.subtitle = cutUtf8Bytes(r.subtitle, PANEL_SUBTITLE_MAX);
+	if (typeof r.badge === "string" && r.badge) out.badge = cutUtf8Bytes(r.badge, PANEL_BADGE_MAX);
+	if (Array.isArray(r.chips) && r.chips.length) {
+		out.chips = r.chips.slice(0, PANEL_CHIPS_MAX).map((c) => ({
+			label: cutUtf8Bytes(String(c?.label ?? ""), PANEL_CHIP_MAX),
+			...(c?.tone ? { tone: c.tone } : {}),
+		}));
+	}
+	if (typeof r.started_ms === "number" && Number.isFinite(r.started_ms)) out.started_ms = Math.trunc(r.started_ms);
+	if (typeof r.ended_ms === "number" && Number.isFinite(r.ended_ms)) out.ended_ms = Math.trunc(r.ended_ms);
+	if (r.clickable) out.clickable = true;
+	if (Array.isArray(r.actions) && r.actions.length) {
+		// Never truncate action ids: omit any action whose id is empty or over the limit.
+		const valid = r.actions
+			.filter((a) => typeof a?.id === "string" && a.id.length > 0 && Buffer.byteLength(a.id, "utf8") <= PANEL_ACTION_ID_MAX)
+			.slice(0, PANEL_ACTIONS_MAX)
+			.map((a) => ({
+				id: a.id,
+				label: cutUtf8Bytes(String(a.label ?? ""), PANEL_ACTION_LABEL_MAX),
+				...(a.tone ? { tone: a.tone } : {}),
+				...(a.confirm ? { confirm: true } : {}),
+			}));
+		if (valid.length) out.actions = valid;
+	}
+	return out;
+}
+
+function trailingMoreCount(r: Line | undefined): number {
+	if (!r || r.tone !== "muted" || r.head || r.id || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms) return 0;
+	const m = /^\+(\d+) more$/.exec(String(r.text ?? ""));
+	if (!m) return 0;
+	const n = Number(m[1]);
+	return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
+
+/** Bounds a panel's rows to core's field/count limits and a total JSON byte budget well under 1 MiB. */
+export function capPanelRows(rows: readonly Line[], maxBytes = PANEL_WIRE_MAX_BYTES): Line[] {
+	if (!rows.length) return [];
+	const priorMore = trailingMoreCount(rows[rows.length - 1]);
+	const base = priorMore > 0 ? rows.slice(0, -1) : rows;
+	const out: Line[] = [];
+	// Reserve overhead for envelope + optional "+N more" tail row.
+	const budget = Math.max(1024, maxBytes - 512);
+	let used = 2; // "[]"
+	const limit = Math.min(base.length, PANEL_ROWS_MAX);
+	for (let i = 0; i < limit; i++) {
+		const c = capLine(base[i]);
+		const sz = Buffer.byteLength(JSON.stringify(c), "utf8") + (out.length ? 1 : 0);
+		if (out.length > 0 && used + sz > budget) break;
+		out.push(c);
+		used += sz;
+	}
+	const omitted = priorMore + (base.length - out.length);
+	if (omitted > 0) out.push({ text: `+${omitted} more`, tone: "muted" });
+	Object.defineProperty(out, PANEL_ROWS_CAPPED, { value: true });
+	return out;
 }
 
 /** pi-subagents' events that mean its status may have changed (re-read it with the status RPC). */
@@ -136,12 +250,25 @@ function todoLines(todos: Todo[], hidden: ReadonlySet<number>): Line[] {
 	return out;
 }
 
-function shellLines(rows: ShellRow[]): Line[] {
+function shellLines(rows: ShellRow[], interactive = false): Line[] {
 	if (!rows.length) return [];
 	const out: Line[] = [{ text: "Shells", head: true }];
 	for (const r of rows) {
-		if (!r.id) out.push({ text: one(r.status), tone: "muted" });
-		else out.push({ text: `${one(r.id)} ${one(r.status)}`, tone: r.warn ? "warning" : "accent" }, { text: `  ${one(r.label)}`, tone: "muted" });
+		const id = one(r.id);
+		if (!id) out.push({ text: one(r.status), tone: "muted" });
+		else if (interactive) {
+			const isTask = !id.startsWith("wk");
+			const meta = isTask ? { id, clickable: true } : { id };
+			out.push(
+				{ text: `${id} ${one(r.status)}`, tone: r.warn ? "warning" : "accent", ...meta },
+				{ text: `  ${one(r.label)}`, tone: "muted", ...meta },
+			);
+		} else {
+			out.push(
+				{ text: `${id} ${one(r.status)}`, tone: r.warn ? "warning" : "accent" },
+				{ text: `  ${one(r.label)}`, tone: "muted" },
+			);
+		}
 	}
 	return out;
 }
@@ -170,9 +297,9 @@ export interface Panel {
 /** The same sections as Deckhand panels (its PROTOCOL.md §5), for the desk bridge to publish. */
 export function deskPanels(d: Data, now: number): Panel[] {
 	return [
-		{ panel: "subagents", title: "Subagents", rows: section("subagents", () => runLines(d, now)) },
-		{ panel: "shells", title: "Shells", rows: section("shells", () => shellLines(d.shells)) },
-		{ panel: "todos", title: "Todos", rows: section("todos", () => todoLines(d.todos, d.hiddenTodos ?? new Set())) },
+		{ panel: "subagents", title: "Subagents", rows: capPanelRows(section("subagents", () => runLines(d, now))) },
+		{ panel: "shells", title: "Shells", rows: capPanelRows(section("shells", () => shellLines(d.shells, d.ourShells === true))) },
+		{ panel: "todos", title: "Todos", rows: capPanelRows(section("todos", () => todoLines(d.todos, d.hiddenTodos ?? new Set()))) },
 	];
 }
 

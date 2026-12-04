@@ -89,6 +89,7 @@ CLASS_NAMES := [Command_Class]string {
 	.Delete          = "delete",
 	.Fs_Write        = "fs_write",
 	.Open_Link       = "open_link",
+	.Panel_Action    = "panel_action",
 }
 MODE_NAMES := [Confirm_Mode]string {
 	.Ask     = "ask",
@@ -737,7 +738,7 @@ missed_event_json :: proc(from, to: u64) -> string {
 	return fmt.tprintf(`{{"v":%d,"type":"event","event":"missed","from":%d,"to":%d}}`, PROTOCOL_VERSION, from, to)
 }
 
-// Panel rows as pi-kit's Line: {text, tone?, head?}.
+// Panel rows: {text, tone?, head?, id?, subtitle?, badge?, chips?, started_ms?, ended_ms?, clickable?, actions?}.
 write_rows :: proc(b: ^strings.Builder, rows: []Panel_Row) {
 	strings.write_byte(b, '[')
 	for r, i in rows {
@@ -746,6 +747,38 @@ write_rows :: proc(b: ^strings.Builder, rows: []Panel_Row) {
 		kv_str(&o, "text", r.text)
 		if r.tone != .Normal do kv_str(&o, "tone", TONE_NAMES[r.tone])
 		if r.head do kv_bool(&o, "head", true)
+		if r.id != "" do kv_str(&o, "id", r.id)
+		if r.subtitle != "" do kv_str(&o, "subtitle", r.subtitle)
+		if r.badge != "" do kv_str(&o, "badge", r.badge)
+		if len(r.chips) > 0 {
+			key(&o, "chips")
+			strings.write_byte(b, '[')
+			for c, ci in r.chips {
+				if ci > 0 do strings.write_byte(b, ',')
+				co := obj_begin(b)
+				kv_str(&co, "label", c.label)
+				if c.tone != .Normal do kv_str(&co, "tone", TONE_NAMES[c.tone])
+				obj_end(&co)
+			}
+			strings.write_byte(b, ']')
+		}
+		if r.started_ms != 0 do kv_i64(&o, "started_ms", r.started_ms)
+		if r.ended_ms != 0 do kv_i64(&o, "ended_ms", r.ended_ms)
+		if r.clickable do kv_bool(&o, "clickable", true)
+		if len(r.actions) > 0 {
+			key(&o, "actions")
+			strings.write_byte(b, '[')
+			for a, ai in r.actions {
+				if ai > 0 do strings.write_byte(b, ',')
+				ao := obj_begin(b)
+				kv_str(&ao, "id", a.id)
+				kv_str(&ao, "label", a.label)
+				if a.tone != .Normal do kv_str(&ao, "tone", TONE_NAMES[a.tone])
+				if a.confirm do kv_bool(&ao, "confirm", true)
+				obj_end(&ao)
+			}
+			strings.write_byte(b, ']')
+		}
 		obj_end(&o)
 	}
 	strings.write_byte(b, ']')

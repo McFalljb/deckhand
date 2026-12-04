@@ -35,6 +35,7 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,7 +45,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { loadedCommands, loadedTools } from "../../lib/claims.ts";
 import { checkCommand, redact } from "../../lib/guardrails.ts";
-import { MODE_EVENT, OUR_SHELL_ROWS, SHELL_ROWS_EVENT } from "../../lib/protocol.ts";
+import { COMMAND_EVENT, type CommandOutcome, MODE_EVENT, OUR_SHELL_ROWS, PANEL_ACTION_EVENT, SHELL_ROWS_EVENT } from "../../lib/protocol.ts";
 import { registerOneLineMessageRenderer } from "../../lib/text.ts";
 import {
 	afterOpenKey,
@@ -220,6 +221,38 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	// A notice is one line in the transcript (its first line and how many more there are); expanded,
 	// pi draws it in full as before. The agent always gets the whole notice (sendMessage's content).
 	registerOneLineMessageRenderer(pi as any, KEY, (content) => noticeSummary(content), { truncate: truncateToWidth, width: visibleWidth });
+
+	pi.events.on(PANEL_ACTION_EVENT, (raw: unknown) => {
+		if (closed || off || !registered) return;
+		const req = raw as { panel?: unknown; row?: unknown; action?: unknown; handled?: boolean; reply?: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => void } | undefined;
+		if (!req || req.panel !== "shells" || typeof req.reply !== "function") return;
+		req.handled = true;
+		const action = typeof req.action === "string" && req.action ? req.action : "default";
+		if (action !== "default") return req.reply({ ok: false, error: `unsupported shells panel action: ${action}` });
+		const rowId = typeof req.row === "string" ? req.row : "";
+		const t = tasks.get(rowId);
+		if (!t || !t.out) return req.reply({ ok: false, error: `Shell task ${rowId || "(unknown)"} is no longer available` });
+		if (!fs.existsSync(t.out)) return req.reply({ ok: false, error: `Output log for ${t.id} is gone` });
+		const requestId = randomUUID();
+		let settled = false;
+		const finish = (o: CommandOutcome) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			offReply?.();
+			if ("error" in o) return req.reply!({ ok: false, error: o.error });
+			const res = o.result;
+			if (!res?.ok) return req.reply!({ ok: false, error: String(res?.error ?? "could not open shell output log") });
+			const tabId = typeof res.created_id === "number" && res.created_id > 0 ? res.created_id : 0;
+			req.reply!({ ok: true, ...(tabId ? { data: { focus_tab_id: tabId } } : {}) });
+		};
+		const offReply = pi.events.on(`${COMMAND_EVENT}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
+		const timer = setTimeout(() => {
+			pi.events.emit(`${COMMAND_EVENT}:cancel`, { requestId });
+			finish({ error: "timed out opening shell output log" });
+		}, 10_000);
+		pi.events.emit(COMMAND_EVENT, { requestId, command: { type: "show_file", path: t.out }, timeoutMs: 10_000 });
+	});
 
 	function clearMergeTimer() {
 		if (!mergeTimer) return;

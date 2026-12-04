@@ -138,7 +138,9 @@ window_minimised :: proc() -> bool {return intrinsics.objc_send(bool, window(), 
 // other and behind the desk running them).
 window_occluded :: proc() -> bool {
 	if core.test_mode() do return false
-	return intrinsics.objc_send(uint, window(), "occlusionState") & (1 << 1) == 0
+	w := window()
+	if w == nil do return false
+	return intrinsics.objc_send(uint, w, "occlusionState") & (1 << 1) == 0
 }
 app_deactivate :: proc() {intrinsics.objc_send(nil, NS.Application_sharedApplication(), "deactivate")}
 app_hide :: proc() {intrinsics.objc_send(nil, NS.Application_sharedApplication(), "hide:", rawptr(nil))}

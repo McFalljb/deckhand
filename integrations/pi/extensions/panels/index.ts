@@ -171,6 +171,7 @@ export default function (pi: ExtensionAPI) {
 		const rows = shellRows(shellSeen, v);
 		if (!rows) return;
 		data.shells = rows;
+		data.ourShells = shellSeen.ours;
 		publish();
 	});
 	pi.events.on(AGY_COMPACTED_EVENT, (ev: any) => {

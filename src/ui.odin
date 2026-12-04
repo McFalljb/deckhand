@@ -1416,7 +1416,7 @@ right_column :: proc(cs: ^core.Open_Session, h: f32) {
 					}
 					for &p, i in pt.panels {
 						if i > 0 do gap(SP_2)
-						panel_section(&p, i, inner_w)
+						panel_section_draw(cs, pt, &p, i, inner_w)
 					}
 					if len(pt.panels) > 0 && mod_panel_n > 0 do gap(SP_2)
 				}
@@ -1443,7 +1443,7 @@ panel_parts :: proc(p: core.Panel) -> (title: string, rows: []core.Panel_Row) {
 // panel without is just its header, not a fold.
 panel_has_body :: proc(p: core.Panel) -> bool {
 	_, rows := panel_parts(p)
-	for r in rows do if r.text != "" do return true
+	for r in rows do if r.text != "" || panel_row_is_card(r) do return true
 	return false
 }
 
@@ -1464,34 +1464,7 @@ right_section_header :: proc(id: clay.ElementId, fold_id: string, title: string,
 	}
 }
 
-// One panel: a header that folds it, then its rows. With no rows under the
-// header (pi-kit's "Todos 3/3" with the done items hidden): the header
-// alone, no fold arrow, not a toggle.
-@(private = "file")
-panel_section :: proc(p: ^core.Panel, i: int, width: f32) {
-	th := theme()
-	title, rows := panel_parts(p^)
-	body := panel_has_body(p^)
-	folded := body && core.panel_collapsed(p.id)
-	right_section_header(clay.ID("panelhead", u32(i)), p.id, title, width, body, folded)
-	if folded || !body do return
-	room := width - px(2 * SP_2)
-	for r in rows {
-		if r.text == "" {
-			gap(SP_1)
-			continue
-		}
-		weight: u16 = r.head ? WEIGHT_BOLD : WEIGHT_REGULAR
-		if clay.UI()({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(PANEL_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-		}) {
-			clay.TextDynamic(clip(r.text, room, weight), txt(r.head ? th.text_secondary : tone_color(r.tone), weight))
-		}
-	}
-}
-
 // Panel tones onto the look's text and status colours.
-@(private = "file")
 tone_color :: proc(t: core.Panel_Tone) -> core.Rgba {
 	th := theme()
 	switch t {
@@ -1520,6 +1493,7 @@ Hit :: union {
 	Hit_Confirm,
 	Hit_Cancel,
 	Hit_Panel_Head,
+	Hit_Panel_Row,
 	Hit_Mod_Panel_Btn,
 	Hit_Mod_Bar,
 	Hit_Palette_Row,
@@ -1690,6 +1664,7 @@ ui_hit :: proc() -> Hit {
 		if pt := core.right_panels_tab(right_cs); pt != nil {
 			if h := action_item_sidebar_hit(right_cs, pt); h != nil do return h
 			for p, i in pt.panels do if panel_has_body(p) && clay.PointerOver(clay.ID("panelhead", u32(i))) do return Hit_Panel_Head(p.id)
+			if h := panel_sidebar_hit(right_cs, pt); h != nil do return h
 		}
 	}
 	if cs := core.cur(); cs != nil {

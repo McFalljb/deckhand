@@ -40,11 +40,14 @@ import path from "node:path";
 import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger } from "./agy-ledger.ts";
-import { type ApprovalContext, type Decision, decide, readonlySession } from "./agy-approvals.ts";
+import { type ApprovalContext, type Decision, decide, noDelegationSession, readonlySession } from "./agy-approvals.ts";
 import { answerAgentRequest, scrubbedEnv } from "./acp.ts";
 import {
+	createDenyListFile,
 	createPiToolBridge,
 	DECKHAND_AGY_FIRST_ENV,
+	deniedAgyBuiltins,
+	type DenyListFile,
 	EXCLUDED_TOOLS,
 	extractPiSystemPrompt,
 	extractPiSystemPromptSections,
@@ -602,6 +605,8 @@ interface SessionState {
 	failedSent?: string;
 	/** Local MCP bridge exposing pi's active extension tools to agy. */
 	bridge?: PiToolBridge;
+	/** Standalone per-session `deny-tools` holder used in no-delegation sessions when no bridge exists. */
+	denyFile?: DenyListFile;
 	/** Whether the live `st.agy` session was opened with `st.bridge` mounted in `mcpServers`. */
 	bridgeMounted?: boolean;
 	/** Names of currently active pi tools bridged directly as native pi toolCalls. */
@@ -698,6 +703,12 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (JSON.stringify(next) === JSON.stringify(models)) return;
 		models = next;
 		void registry?.refresh({ providers: [pid], allowNetwork: false }).catch(() => {});
+	};
+
+	const ensureNoDelegateDenyFile = (st: SessionState) => {
+		if (st.bridge || !noDelegationSession()) return;
+		st.denyFile ??= createDenyListFile({ noDelegate: true });
+		st.denyFile.update(deniedAgyBuiltins(() => false, { noDelegate: true }));
 	};
 
 	const drop = (st: SessionState) => {
@@ -950,12 +961,14 @@ export function createAntigravity(o: AntigravityOptions) {
 		apiKey: string | undefined,
 		buildSystemPrompt?: (deckhandFirstHook: boolean) => string | undefined,
 	): Promise<{ agy: AgySession; lost: boolean; systemPrompt?: string }> {
+		ensureNoDelegateDenyFile(st);
 		if (plan.mode === "continue" && st.agy?.conn.alive && (!st.bridge || st.bridgeMounted)) return { agy: st.agy, lost: false };
 		drop(st);
 		let resumeId = plan.mode === "resume" ? plan.resumeId : plan.mode === "continue" ? st.acpSessionId : undefined;
 		// a session another pi session took in the meantime is not picked up: a new one, caught up
 		const wanted = resumeId;
-		const how = o.launch?.(apiKey, st.bridge ? { denyListPath: st.bridge.denyListPath } : undefined) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
+		const denyListPath = st.bridge?.denyListPath ?? st.denyFile?.path;
+		const how = o.launch?.(apiKey, denyListPath ? { denyListPath } : undefined) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
 		const systemPrompt = buildSystemPrompt?.(how.deckhandFirstHook === true);
 		if (buildSystemPrompt) st.bridge?.setInstructions(systemPrompt);
 		if (resumeId && ledger && !ledger.claim(resumeId, st)) resumeId = undefined;
@@ -964,7 +977,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		const unclaim = () => claimedNow && ledger!.release(resumeId!, st);
 		let agy: AgySession | undefined;
 		const mcpServers = st.bridge ? [st.bridge.mcpServerSpec] : [];
-		const env = how.env ?? (st.bridge ? { ...(o.env ?? scrubbedEnv()), [DECKHAND_AGY_FIRST_ENV]: st.bridge.denyListPath } : o.env);
+		const env = how.env ?? (denyListPath ? { ...(o.env ?? scrubbedEnv()), [DECKHAND_AGY_FIRST_ENV]: denyListPath } : o.env);
 		const open = (rid: string | undefined) => AgySession.open({
 			agyPath: o.agyPath,
 			cwd: o.cwd(),
@@ -1079,10 +1092,11 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (!st) sessions.set(key, (st = { produced: [], busy: false, toolCallSeq: 0 }));
 
 		const nativePluginSkills = readNativePluginSkills();
+		const noDelegation = noDelegationSession();
 		const { bridgedTools, activeNames, deferredNames } = collectBridgedTools(context);
 		const hasGateway = bridgedTools.length > 0 && planBridgeTools(bridgedTools, { deferredTools: deferredNames }).gateway !== undefined;
 		const buildSystemPrompt = (deckhandFirstHook: boolean) =>
-			extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway, deckhandFirstHook);
+			extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway, deckhandFirstHook, noDelegation);
 		const piSystemSections = extractPiSystemPromptSections(context, nativePluginSkills) ?? "";
 		st.activeTools = activeNames;
 		st.deferredTools = deferredNames;
@@ -1275,7 +1289,7 @@ export function createAntigravity(o: AntigravityOptions) {
 							}
 							return Promise.resolve({ content: [{ type: "text", text: `Pi tool "${name}" is not currently callable` }], isError: true });
 						},
-						{ instructions: buildSystemPrompt(false), deferredTools: deferredNames },
+						{ instructions: buildSystemPrompt(false), deferredTools: deferredNames, noDelegate: noDelegation, denyFile: st.denyFile },
 					);
 				} else {
 					const changed = st.bridge.setTools(bridgedTools, { deferredTools: deferredNames });
@@ -1679,6 +1693,8 @@ export function createAntigravity(o: AntigravityOptions) {
 					}
 					await st.agy?.close().catch(() => {});
 					await st.bridge?.close().catch(() => {});
+					st.denyFile?.cleanupSync();
+					st.denyFile = undefined;
 					ledger?.releaseAll(st);
 				}),
 			);
@@ -1688,6 +1704,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			for (const st of sessions.values()) {
 				st.agy?.conn.killNow();
 				st.bridge?.cleanupSync();
+				st.denyFile?.cleanupSync();
 			}
 		},
 	};

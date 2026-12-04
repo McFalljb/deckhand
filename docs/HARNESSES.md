@@ -346,34 +346,53 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   appended instructions and custom extension sections are forwarded via `session/new`
   `_meta.antigravity.systemPrompt.append` when advertised (else prepended on a new session's first
   prompt).
-  - **Deckhand-first PreToolUse hook** (`AGY_DECKHAND_FIRST_RULES`, `ensureDeckhandFirstHook`): on
-    Deckhand-managed profiles (`prepareProfile`, never for `inPlace` user folders), Deckhand
-    maintains a `deckhand-first` entry in `<profile>/config/hooks.json` (mode `0600`, atomic
-    temp+rename, preserving all other entries and their order, skipped without throwing if `config`
-    or `hooks.json` is a symlink or not a JSON object) with anchored `PreToolUse` rules for agy's
-    overlapping built-ins `invoke_subagent`, `define_subagent`, and `swarm` (replaced by
-    `subagent`). If the user's `deckhand-first` entry has `"enabled": false`, Deckhand preserves
+  - **Deckhand-first & no-delegation PreToolUse hook** (`AGY_DECKHAND_FIRST_RULES`,
+    `ensureDeckhandFirstHook`, `createDenyListFile`): on Deckhand-managed profiles
+    (`prepareProfile`, never for `inPlace` user folders), Deckhand maintains a `deckhand-first`
+    entry in `<profile>/config/hooks.json` (mode `0600`, atomic temp+rename, preserving all other
+    entries and their order, skipped without throwing if `config` or `hooks.json` is a symlink or
+    not a JSON object) with anchored `PreToolUse` rules for agy's built-in delegation tools
+    `invoke_subagent`, `define_subagent`, and `swarm` (replaced by `subagent`; `manage_subagents`
+    stays allowed). If the user's `deckhand-first` entry has `"enabled": false`, Deckhand preserves
     that flag when refreshing the entry and treats the hook as not installed (omitting
-    `DECKHAND_AGY_FIRST` and the instructions sentence). `createPiToolBridge` writes a `0600`
-    per-session `deny-tools` file (one built-in name per line) inside its `0700` temp directory and
-    rewrites it atomically whenever reachability changes (removing `deny-tools` on write failure so
-    stale denials fail open); a built-in is listed only while `subagent` is callable AND an
-    authenticated MCP client has listed tools at a version that can reach it (empty when no client
-    is connected or after the last client disconnects; immediate when `deckhand_tool` was already
-    declared to that client; cleared immediately when `subagent` stops being callable). Its path is
-    passed to agy in `DECKHAND_AGY_FIRST` (`agyEnvFor`). Each hook command drains stdin and denies
-    only when `DECKHAND_AGY_FIRST` names a readable file containing that tool as a whole line,
-    naming the Deckhand replacement (direct or through `deckhand_tool`); otherwise it prints
-    `{"decision":"allow"}`. Live-verified agy 1.5.18 `PreToolUse` semantics: `{"decision":"allow"}`
-    proceeds to agy's normal policy (not an auto-approve; permission requests still fire as normal,
-    and `invoke_subagent` does not trigger a permission request in ACP either way), `{}` is treated
-    by agy as a deny with an empty reason (`tool call denied by pre-tool hook: `, so `PreToolUse`
-    hooks must never print `{}`), and empty stdout also proceeds normally. For any session without
-    `DECKHAND_AGY_FIRST` (including standalone Antigravity tabs sharing these managed profiles),
-    the hook answers `allow`, which leaves agy's normal handling of the call unchanged (checked
-    against agy 1.5.18). When the hook is active, `[Deckhand pi session]` adds one conditional
-    sentence noting those three built-ins are blocked when the Deckhand `subagent` tool is
-    available.
+    `DECKHAND_AGY_FIRST` and the instructions sentence). A single per-session `0600` `deny-tools`
+    file is passed to agy in `DECKHAND_AGY_FIRST` (`agyEnvFor`) and supports two denial classes:
+    - **Deckhand-first** (plain line `<tool>`): written by `createPiToolBridge` inside its `0700`
+      temp directory (`dh-agymcp-*`) only while `subagent` is callable AND an authenticated MCP
+      client has listed tools at a version that can reach it (empty when no client is connected or
+      after the last client disconnects; immediate when `deckhand_tool` was already declared to that
+      client; cleared immediately when `subagent` stops being callable; fails open by removing
+      `deny-tools` on write failure in ordinary sessions).
+    - **No-delegation** (prefixed line `nodelegate:<tool>`): in read-only sessions
+      (`PI_KIT_READONLY=1`, `readonlySession()`) or pi-subagents child sessions
+      (`PI_SUBAGENT_CHILD=1`, `subagentChildSession()`), `invoke_subagent`, `define_subagent`, and
+      `swarm` are denied for the whole session from before agy starts until the session ends,
+      regardless of MCP client connection or reachability (if `subagent` IS reachable in such a
+      session, e.g. a child explicitly allowed to nest, those entries switch to plain `<tool>` so
+      the Deckhand-first reason applies instead, and switch back to `nodelegate:<tool>` if
+      `subagent` is removed or disconnected). When a no-delegation session has zero bridged tools,
+      `createDenyListFile` creates a standalone `0700` temp directory (`dh-agydeny-*`) holding the
+      `0600` `deny-tools` file, passes it via `DECKHAND_AGY_FIRST`, and removes it on session close
+      or process exit (if bridged tools are added later in the same session, `createPiToolBridge`
+      reuses that same `DenyListFile` so there is always one writer). On write failure for a
+      no-delegation deny file, the existing `deny-tools` file is preserved rather than deleted, one
+      line is logged to stderr, and the next update retries.
+    Each hook command drains stdin, checks the plain `<tool>` line first and then
+    `nodelegate:<tool>` (each with `grep -qxF --`) using only compile-time constants, and prints
+    the matching deny reason; otherwise it prints `{"decision":"allow"}`. Live-verified agy 1.5.18
+    `PreToolUse` semantics: `{"decision":"allow"}` proceeds to agy's normal policy (not an
+    auto-approve; permission requests still fire as normal, and `invoke_subagent` does not trigger a
+    permission request in ACP either way — a subagent's own edits and commands still arrive as
+    normal permission requests and are judged by `agy-approvals.ts`), `{}` is treated by agy as a
+    deny with an empty reason (`tool call denied by pre-tool hook: `, so `PreToolUse` hooks must
+    never print `{}`), and empty stdout also proceeds normally. **Limits:** `inPlace` user profile
+    folders receive no hook and users who set `"enabled": false` on `deckhand-first` opt out of the
+    hook, so neither the Deckhand-first nor the no-delegation denial applies there; standalone
+    native Antigravity tabs are unaffected because they never set `DECKHAND_AGY_FIRST` (the hook
+    answers `allow`). When the hook is active, `[Deckhand pi session]` adds the Deckhand-first
+    sentence in ordinary sessions, or a no-delegation sentence ("Antigravity's built-in
+    invoke_subagent, define_subagent and swarm are blocked in this session.") in read-only/child
+    sessions (printing the Deckhand-first sentence alongside it only when `subagent` is bridged).
 - **Approvals** (`lib/agy-approvals.ts` `decide`, during a turn of a tab or of the tool; outside a
   turn, and in probes, everything is declined as before: `answerAgentRequest`). agy stays in its
   `default` mode (fail closed, as above), where it asks, and each request is answered once: agy's

@@ -310,13 +310,16 @@ names the command to run.
   so nothing is silently dropped. When agy calls any of those tools (directly or through
   `deckhand_tool`), pi itself runs it under pi's own policies, Deckhand tokens, TUI rendering and
   panels, and returns the result (including screenshots) to agy. On Deckhand-managed profiles,
-  agy's overlapping built-in subagent tools (`invoke_subagent`, `define_subagent`, and `swarm`) are
-  blocked by a profile `PreToolUse` hook whenever Deckhand's `subagent` tool is available and
-  reachable in the tab, steering the model to Deckhand's `subagent` tool (in-place user folders are
-  not modified, and for sessions without `DECKHAND_AGY_FIRST` — such as standalone Antigravity tabs
-  — the hook answers `allow`, which leaves agy's normal handling of the call unchanged). To opt out
-  for an account, set `"enabled": false` on the `"deckhand-first"` entry in that profile's
-  `config/hooks.json` (Deckhand preserves it across updates). pi's skills (such as Atlas's
+  agy's built-in subagent tools (`invoke_subagent`, `define_subagent`, and `swarm`) are blocked by
+  a profile `PreToolUse` hook whenever Deckhand's `subagent` tool is available and reachable in the
+  tab (steering the model to Deckhand's `subagent` tool), and unconditionally for the whole session
+  in read-only sessions and delegated subagent child sessions so an Antigravity model there cannot
+  start agy's own subagents (if a child session has Deckhand's `subagent` tool available, it steers
+  to that tool instead). In-place user profile folders are not modified, and standalone Antigravity
+  tabs do not set `DECKHAND_AGY_FIRST` (the hook answers `allow`, leaving agy's normal handling
+  unchanged). To opt out for an account, set `"enabled": false` on the `"deckhand-first"` entry in
+  that profile's `config/hooks.json` (Deckhand preserves it across updates; opting out also turns
+  off the read-only/subagent hook block for that profile). pi's skills (such as Atlas's
   `deckhand-desk` skill), appended instructions and custom extension prompt sections are forwarded
   to new agy sessions as well.
 - agy keeps the conversation itself. When pi compacts, it keeps a short note instead of a summary.
@@ -337,9 +340,13 @@ The exceptions:
   shell commands, from pi's guardrails config and the project's `.pi/guardrails.json`): a `block`
   rule refuses the command, an `ask` rule asks you first. Your rules apply even with the optional
   guardrails extension off.
-- **A read-only session** (a read-only job) refuses every edit, every command that changes
-  something, and agy's other tools (external MCP tools, subagents); reads, searches and bridged pi
-  tools (which enforce read-only in pi) still run.
+- **A read-only session** (a read-only job or read-only subagent) refuses every edit, every command
+  that changes something, and agy's other non-read tools (external MCP tools); reads, searches and
+  bridged pi tools (which enforce read-only in pi) still run. On Deckhand-managed profiles with the
+  `deckhand-first` hook enabled, agy's built-in subagent tools (`invoke_subagent`,
+  `define_subagent`, `swarm`) are also blocked by the hook in read-only and delegated subagent
+  sessions (in-place profiles and profiles with `"enabled": false` are not covered by the hook,
+  though any edits or commands a subagent tries still go through these approvals).
 - **Credential files** are never read or changed: pi's sign-ins (`auth.json`, `oauth.json`,
   `mcp-auth.json`, `models-store.json`, `cursor-sdk*.json`, `intercom/`) and secret-named files
   inside its agent folder, Claude Code's `.credentials.json` and `.claude.json*`, Codex's

@@ -1878,6 +1878,17 @@ tool_calls_session_abort_and_rate_limit_family :: proc(t: ^testing.T) {
 		testing.expectf(t, got != "session:rate_limit", "unrelated session error %q must NOT match session:rate_limit (got %q)", msg, got)
 	}
 
+	// PR 2b review 2 (item 1): rate_limit family is session-only; non-session tool errors naming rate_limit
+	// files or trailing rate-limit warnings must NEVER become <tool>:rate_limit or steal the error line.
+	rs_err := tool_calls_normalize_error("bash", "bash:cargo build", "error[E0425]: cannot find value `x`\n --> src/rate_limit.rs:12:5")
+	testing.expectf(t, rs_err != "bash:rate_limit" && strings.contains(rs_err, "cannot find value"), "cargo error in src/rate_limit.rs must not become bash:rate_limit (got %q)", rs_err)
+
+	ts_err := tool_calls_normalize_error("bash", "bash:tsc", "src/rate_limit.ts(3,5): error TS2304: Cannot find name 'foo'")
+	testing.expectf(t, ts_err != "bash:rate_limit" && strings.contains(ts_err, "error ts<n>") || (ts_err != "bash:rate_limit" && strings.contains(ts_err, "cannot find name")), "TS error in src/rate_limit.ts must not become bash:rate_limit (got %q)", ts_err)
+
+	warn_err := tool_calls_normalize_error("bash", "bash:pytest", "error: build failed\nwarning: rate limit config deprecated")
+	testing.expect_value(t, warn_err, "bash:error: build failed")
+
 	dir := fmt.tprintf("/tmp/dh-tc-abort-%d", time.time_to_unix_nano(time.now()))
 	os.make_directory_all(dir)
 	defer os.remove_all(dir)
@@ -1936,10 +1947,10 @@ tool_calls_session_abort_and_rate_limit_family :: proc(t: ^testing.T) {
 	testing.expect(t, !cl_intr.ended_in_error, "Claude ending on user interrupt must NOT set ended_in_error")
 	testing.expect_value(t, cl_intr.end_error_sig, "")
 
-	// Claude assistant message marked aborted/interrupted -> NOT ended_in_error!
+	// Claude assistant error message carrying user-interrupt text -> NOT ended_in_error!
 	cl_abort := parse_claude(t, dir, "cl_abort.jsonl", strings.concatenate({
 		`{"type":"user","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p","message":{"role":"user","content":"run tests"}}`, "\n",
-		`{"type":"assistant","timestamp":"2026-10-08T10:00:01Z","isApiErrorMessage":true,"message":{"role":"assistant","stop_reason":"aborted","content":[{"type":"text","text":"Request interrupted by user"}]}}`, "\n",
+		`{"type":"assistant","timestamp":"2026-10-08T10:00:01Z","isApiErrorMessage":true,"message":{"role":"assistant","content":[{"type":"text","text":"Request interrupted by user"}]}}`, "\n",
 	}, context.temp_allocator))
 	testing.expect(t, !cl_abort.ended_in_error, "Claude aborted assistant turn must NOT set ended_in_error")
 	testing.expect_value(t, cl_abort.end_error_sig, "")

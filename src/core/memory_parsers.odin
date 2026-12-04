@@ -2525,7 +2525,9 @@ memory_chunk_claude_transcript :: proc(
 			err_s, _ := o["error"].(json.String)
 			stop_r, _ := msg["stop_reason"].(json.String)
 			err_detail := string(err_s) != "" ? string(err_s) : txt
-			is_abort := string(stop_r) == "aborted" || stats_is_interrupt_text(err_detail) || stats_err_has_interrupt_or_denial(err_detail)
+			// Known Claude Code interrupt shapes: `[Request interrupted...]` user lines (below) and
+			// assistant error/interrupted messages carrying interrupt/abort text (Claude's API has no stop_reason:"aborted").
+			is_abort := stats_is_interrupt_text(err_detail) || stats_err_has_interrupt_or_denial(err_detail)
 			stop_err := !is_abort && (bool(is_api_err) || string(err_s) != "" || string(stop_r) == "error")
 			tool_tracker_record_asst_turn(&c.tools, line_ts_ms, tool_use_batch > 0, stop_err, err_detail)
 		}

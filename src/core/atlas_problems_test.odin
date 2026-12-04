@@ -994,7 +994,7 @@ atlas_problems_perf_700k_rows :: proc(t: ^testing.T) {
 	r_async := run_command(Atlas_Problems{all_accounts = true}, Caller{kind = .UI}, request_id = 99001)
 	core_apply_ms := time.duration_milliseconds(time.tick_since(t_async))
 	testing.expectf(t, r_async.ok && r_async.pending, "async perf apply must return pending (ok=%v pending=%v err=%q)", r_async.ok, r_async.pending, r_async.error)
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "perf atlas_problems_wait timed out") do return
 	worker_ms := time.duration_milliseconds(time.tick_since(t_async))
 	memory_sync_tick()
 	testing.expect(t, perf_got_fin, "async perf query must deliver private Finished_Event with detected problems")
@@ -2014,7 +2014,7 @@ atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
 	memory_sync_cooldown = 1 * time.Hour
 	sync.atomic_store(&atlas_problems_test_enable_worker_refresh, true)
 	_ = memory_sync_kick_if_needed(db_path)
-	memory_sync_wait_refresh()
+	if !testing.expect(t, memory_sync_wait_refresh(), "PR 2a: memory_sync_wait_refresh timed out") do return
 
 	testing.expect(t, os.exists(st_path), "PR 2a: memory_sync_worker must write problem-state.json after sync pass when enabled")
 	runs_after_worker := sync.atomic_load(&atlas_problems_test_detect_runs)
@@ -2132,7 +2132,7 @@ atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
 
 		r_lit_async := run_command(Atlas_Problems{project_id = 30}, Caller{kind = .UI}, request_id = 8099)
 		testing.expectf(t, r_lit_async.ok && r_lit_async.pending, "literal async failed: %s", r_lit_async.error)
-		atlas_problems_wait()
+		if !testing.expect(t, atlas_problems_wait(), "literal async atlas_problems_wait timed out") do return
 		memory_sync_tick()
 		rec_lit, n_lit := ap_find_fin(ap_fins[:], 8099)
 		testing.expectf(t, n_lit == 1 && rec_lit.private && rec_lit.ok, "literal async fin (n=%d priv=%v ok=%v err=%q)", n_lit, rec_lit.private, rec_lit.ok, rec_lit.err)
@@ -2151,7 +2151,7 @@ atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
 
 		r_def_async := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8098)
 		testing.expectf(t, r_def_async.ok && r_def_async.pending, "default literal async failed: %s", r_def_async.error)
-		atlas_problems_wait()
+		if !testing.expect(t, atlas_problems_wait(), "default literal async atlas_problems_wait timed out") do return
 		memory_sync_tick()
 		rec_def, n_def := ap_find_fin(ap_fins[:], 8098)
 		testing.expectf(t, n_def == 1 && rec_def.private && rec_def.ok, "default literal async fin (n=%d priv=%v ok=%v err=%q)", n_def, rec_def.private, rec_def.ok, rec_def.err)
@@ -2177,7 +2177,7 @@ atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
 		rid := u64(8101 + idx)
 		r_async := run_command(Atlas_Problems{}, caller, request_id = rid)
 		testing.expectf(t, r_async.ok && r_async.pending, "PR 2a: caller %d async must return pending=true (ok=%v pending=%v err=%q)", idx, r_async.ok, r_async.pending, r_async.error)
-		atlas_problems_wait()
+		if !testing.expect(t, atlas_problems_wait(), "allowed caller atlas_problems_wait timed out") do return
 		memory_sync_tick()
 
 		rec, n := ap_find_fin(ap_fins[:], rid)
@@ -2202,7 +2202,7 @@ atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
 		rd := run_command(dc.cmd, dc.caller, request_id = u64(8201 + i))
 		testing.expectf(t, !rd.ok && !rd.pending, "denied case %d must fail before hand-off (ok=%v pending=%v)", i, rd.ok, rd.pending)
 	}
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "denied cases atlas_problems_wait timed out") do return
 	testing.expect_value(t, sync.atomic_load(&atlas_problems_test_detect_runs), runs_before_deny)
 
 	// 4. Per-caller cap (1, including draining cancelled jobs), global cap (2), and idempotent Request_Cancel!
@@ -2231,7 +2231,7 @@ atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
 
 	sync.atomic_store(&atlas_problems_test_hold_mu, nil)
 	sync.unlock(&hold_mu)
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "cap/cancel atlas_problems_wait timed out") do return
 	memory_sync_tick()
 
 	fin_8301, n_8301 := ap_find_fin(ap_fins[:], 8301)
@@ -2248,7 +2248,7 @@ atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
 	testing.expectf(t, r_close.ok, "Close_Tab 203 failed: %s", r_close.error)
 	sync.atomic_store(&atlas_problems_test_hold_mu, nil)
 	sync.unlock(&hold_mu)
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "Close_Tab atlas_problems_wait timed out") do return
 	memory_sync_tick()
 
 	fin_8401, n_8401 := ap_find_fin(ap_fins[:], 8401)
@@ -2265,7 +2265,10 @@ atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
 	atlas_problems_test_set_op_names_sql("SELECT id, val FROM nonexistent_worker_error_table")
 	r_werr := run_command(Atlas_Problems{detector = "slow_step"}, Caller{kind = .UI}, request_id = 8501)
 	testing.expect(t, r_werr.ok && r_werr.pending, "worker-error job starts pending")
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "worker-error atlas_problems_wait timed out") {
+		atlas_problems_test_set_op_names_sql("")
+		return
+	}
 	atlas_problems_test_set_op_names_sql("")
 	memory_sync_tick()
 	fin_8501, n_8501 := ap_find_fin(ap_fins[:], 8501)
@@ -2278,7 +2281,7 @@ atlas_problems_pr2a_async_and_worker_refresh :: proc(t: ^testing.T) {
 	testing.expect(t, r_sh.ok && r_sh.pending, "shutdown test job 1 starts pending")
 	sync.atomic_store(&atlas_problems_test_hold_mu, nil)
 	sync.unlock(&hold_mu)
-	atlas_problems_wait() // worker finished -> entry sits in pool.completed (not yet ticked!)
+	if !testing.expect(t, atlas_problems_wait(), "shutdown pre-tick atlas_problems_wait timed out") do return // worker finished -> entry sits in pool.completed (not yet ticked!)
 	atlas_problems_shutdown()
 	fin_8601, n_8601 := ap_find_fin(ap_fins[:], 8601)
 	testing.expectf(t, n_8601 == 1 && fin_8601.private && !fin_8601.ok && strings.contains(fin_8601.err, "shutting down"), "shutdown with queued completed job emits shutdown error (n=%d ok=%v err=%q)", n_8601, fin_8601.ok, fin_8601.err)
@@ -2475,7 +2478,7 @@ atlas_problems_pr2a_review_fixes :: proc(t: ^testing.T) {
 	sync.atomic_store(&atlas_problems_test_progress_cb_calls, 0)
 	r_norm := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8700)
 	testing.expect(t, r_norm.ok && r_norm.pending, "1a: normal async run starts pending")
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "1a: atlas_problems_wait timed out") do return
 	memory_sync_tick()
 	fin_8700, n_8700 := find_fin(rev_fins[:], 8700)
 	testing.expectf(t, n_8700 == 1 && fin_8700.ok && fin_8700.private, "1a: normal async run succeeded (n=%d ok=%v err=%q)", n_8700, fin_8700.ok, fin_8700.err)
@@ -2494,7 +2497,7 @@ atlas_problems_pr2a_review_fixes :: proc(t: ^testing.T) {
 	rc_int := run_command(Request_Cancel{request_id = 8701}, Caller{kind = .Internal})
 	testing.expect(t, rc_int.ok, "1b: Request_Cancel succeeded")
 	atlas_problems_test_set_hold_before_detect(false)
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "1b: cancel atlas_problems_wait timed out") do return
 	memory_sync_tick()
 
 	cb_int := sync.atomic_load(&atlas_problems_test_progress_cb_calls)
@@ -2504,7 +2507,7 @@ atlas_problems_pr2a_review_fixes :: proc(t: ^testing.T) {
 	// Caller's slot must be free immediately afterwards!
 	r_after := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8702)
 	testing.expectf(t, r_after.ok && r_after.pending, "Item 1b: caller slot must be free right after interrupted job finishes (err=%q)", r_after.error)
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "1b: follow-up atlas_problems_wait timed out") do return
 	memory_sync_tick()
 	fin_8702, n_8702 := find_fin(rev_fins[:], 8702)
 	testing.expectf(t, n_8702 == 1 && fin_8702.ok, "1b: follow-up request succeeded (n=%d ok=%v err=%q)", n_8702, fin_8702.ok, fin_8702.err)
@@ -2523,7 +2526,7 @@ atlas_problems_pr2a_review_fixes :: proc(t: ^testing.T) {
 	}
 	memory_sync_test_set_shutdown_atomic(true)
 	atlas_problems_test_set_hold_before_detect(false)
-	memory_sync_wait_refresh()
+	if !testing.expect(t, memory_sync_wait_refresh(), "1c: memory_sync_wait_refresh timed out") do return
 
 	cb_ref := sync.atomic_load(&atlas_problems_test_progress_cb_calls)
 	last_err_ref := atlas_problems_test_get_last_detect_err(context.temp_allocator)
@@ -2553,7 +2556,7 @@ atlas_problems_pr2a_review_fixes :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(st_path), "Item 2: problem-state.json must not be written yet while refresh is held")
 
 	atlas_problems_test_set_hold_before_detect(false)
-	memory_sync_wait_refresh()
+	if !testing.expect(t, memory_sync_wait_refresh(), "Item 2: memory_sync_wait_refresh timed out") do return
 	testing.expect(t, os.exists(st_path), "Item 2: problem-state.json must exist after memory_sync_wait_refresh")
 	testing.expect_value(t, sync.atomic_load(&atlas_problems_test_detect_runs), 1)
 
@@ -2573,7 +2576,7 @@ atlas_problems_pr2a_review_fixes :: proc(t: ^testing.T) {
 	os.set_env("CLAUDE_CONFIG_DIR", acct_b)
 	memory_sync_mark_dirty()
 	memory_sync_test_set_hold_in_pass(false)
-	memory_sync_wait_refresh()
+	if !testing.expect(t, memory_sync_wait_refresh(), "Item 3: memory_sync_wait_refresh timed out") do return
 	testing.expectf(t, memory_sync_completed_gen() >= gen_before_p1 + 2, "Item 3: dirty loop must run pass P2 reusing job (before=%d after=%d)", gen_before_p1, memory_sync_completed_gen())
 	st_after_b, ex_b, _, lerr_b := atlas_problem_state_load(context.temp_allocator)
 	testing.expectf(t, ex_b && lerr_b == "", "Item 3: load updated state: %s", lerr_b)
@@ -2634,8 +2637,8 @@ atlas_problems_pr2a_review_fixes :: proc(t: ^testing.T) {
 		sync.atomic_store(&atlas_problems_test_hold_mu, nil)
 		sync.atomic_store(&memory_query_test_hold_mu, nil)
 		sync.unlock(&hold_both)
-		atlas_problems_wait()
-		memory_query_wait()
+		if !testing.expect(t, atlas_problems_wait(), "Item 7a: atlas_problems_wait timed out") do return
+		if !testing.expect(t, memory_query_wait(), "Item 7a: memory_query_wait timed out") do return
 		memory_sync_tick()
 
 		fin_ap, n_ap := find_fin(rev_fins[:], ap_rid)
@@ -2656,7 +2659,7 @@ atlas_problems_pr2a_review_fixes :: proc(t: ^testing.T) {
 
 		r_ma := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8901)
 		testing.expect(t, r_ma.ok && r_ma.pending, "missing index async pending")
-		atlas_problems_wait()
+		if !testing.expect(t, atlas_problems_wait(), "Item 7b missing index atlas_problems_wait timed out") do return
 		memory_sync_tick()
 		fin_m, nm := find_fin(rev_fins[:], 8901)
 		testing.expectf(t, nm == 1 && fin_m.ok && strings.contains(fin_m.data, `"problems":[]`) && !strings.contains(fin_m.data, `"reindexing":true`), "missing index async data: %s", fin_m.data)
@@ -2676,7 +2679,7 @@ atlas_problems_pr2a_review_fixes :: proc(t: ^testing.T) {
 
 		r_9a := run_command(Atlas_Problems{}, Caller{kind = .UI}, request_id = 8902)
 		testing.expect(t, r_9a.ok && r_9a.pending, "schema-9 async pending")
-		atlas_problems_wait()
+		if !testing.expect(t, atlas_problems_wait(), "Item 7b schema-9 atlas_problems_wait timed out") do return
 		memory_sync_tick()
 		fin_9, n9 := find_fin(rev_fins[:], 8902)
 		testing.expectf(t, n9 == 1 && fin_9.ok && strings.contains(fin_9.data, `"problems":[]`) && strings.contains(fin_9.data, `"reindexing":true`), "schema-9 async data: %s", fin_9.data)
@@ -3080,7 +3083,7 @@ atlas_problems_pr2b_occurrences_and_authority :: proc(t: ^testing.T) {
 
 	r_async := run_command(Atlas_Problem_Occurrences{problem_id = id_alpha_err, limit = 2}, Caller{kind = .UI}, request_id = 9201)
 	testing.expect(t, r_async.ok && r_async.pending, "async occurrences returns pending=true")
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "occurrences async atlas_problems_wait timed out") do return
 	memory_sync_tick()
 	testing.expect(t, !occ_got_cmd, "occurrences must NEVER emit Command_Event")
 	got_9201 := false
@@ -3107,7 +3110,7 @@ atlas_problems_pr2b_occurrences_and_authority :: proc(t: ^testing.T) {
 	testing.expect(t, rc.ok, "Request_Cancel cancels in-flight occurrences")
 	sync.atomic_store(&atlas_problems_test_hold_mu, nil)
 	sync.unlock(&hold_mu)
-	atlas_problems_wait()
+	if !testing.expect(t, atlas_problems_wait(), "occurrences cancel atlas_problems_wait timed out") do return
 	memory_sync_tick()
 	got_9204 := false
 	for f in occ_fins {
@@ -3209,9 +3212,6 @@ atlas_problems_pr2b_review1_fixes :: proc(t: ^testing.T) {
 	}
 
 	// ---- Part 1 (D2 end-to-end): Real pi + Claude transcripts indexed by memory_sync -> session_error_end ----
-	// Anchor fixed clock on 2026-10-10T12:00:00Z (= 1791633600) so ISO timestamps are deterministic!
-	// Wait: use time.now() rounded or exact ISO timestamps relative to a fixed now_s that matches recent files
-	// (within 60d retention of real time.now(), since memory_sync_run_job uses real time.now() for retention).
 	now_t := time.now()
 	now_s := time.time_to_unix(now_t)
 	sync.atomic_store(&atlas_problems_test_now_s, now_s)
@@ -3232,11 +3232,21 @@ atlas_problems_pr2b_review1_fixes :: proc(t: ^testing.T) {
 	os.make_directory_all(pi_sdir)
 	os.make_directory_all(cl_sdir)
 
-	// 1) Pi run ending in abort (day 1) -> NOT counted
-	_ = os.write_entire_file(fmt.tprintf("%s/p_abort.jsonl", pi_sdir), transmute([]u8)strings.concatenate({
-		`{"type":"session","id":"pa","timestamp":"`, day1_ts, `","cwd":"`, proj_a, `"}`, "\n",
-		`{"type":"message","timestamp":"`, day1_ts, `","message":{"role":"user","content":"check status"}}`, "\n",
-		`{"type":"message","timestamp":"`, day1_ts, `","message":{"role":"assistant","stopReason":"aborted","errorMessage":"Operation aborted","content":[]}}`, "\n",
+	// 1) Pi runs ending in abort (3 runs across 2 days) -> MUST NOT count or produce any session:*abort* group!
+	for i in 0 ..< 3 {
+		ts := i < 2 ? day1_ts : day2_ts
+		_ = os.write_entire_file(fmt.tprintf("%s/p_abort_%d.jsonl", pi_sdir, i), transmute([]u8)strings.concatenate({
+			`{"type":"session","id":"pa`, fmt.tprintf("%d", i), `","timestamp":"`, ts, `","cwd":"`, proj_a, `"}`, "\n",
+			`{"type":"message","timestamp":"`, ts, `","message":{"role":"user","content":"check status"}}`, "\n",
+			`{"type":"message","timestamp":"`, ts, `","message":{"role":"assistant","stopReason":"aborted","errorMessage":"Operation aborted","content":[]}}`, "\n",
+		}, context.temp_allocator))
+	}
+
+	// 1b) SDK-only Claude transcript (entrypoint:"sdk-ts", zero tool calls) ending in rate_limit ->
+	//     claude_session_is_non_human skips session_stats, so it MUST NOT inflate session:rate_limit!
+	_ = os.write_entire_file(fmt.tprintf("%s/c_sdk_rl.jsonl", cl_sdir), transmute([]u8)strings.concatenate({
+		`{"type":"user","entrypoint":"sdk-ts","timestamp":"`, day1_ts, `","cwd":"`, proj_a, `","message":{"role":"user","content":"sdk mirror prompt"}}`, "\n",
+		`{"type":"assistant","entrypoint":"sdk-ts","timestamp":"`, day1_ts, `","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","content":[{"type":"text","text":"Rate limit exceeded"}]}}`, "\n",
 	}, context.temp_allocator))
 
 	// 2) Pi run ending in quota error (day 1) -> COUNTED (run 1, root 1, day 1)
@@ -3334,9 +3344,10 @@ atlas_problems_pr2b_review1_fixes :: proc(t: ^testing.T) {
 		testing.expectf(t, derr == "", "e2e session_error_end err: %s", derr)
 		found_rl := false
 		for p in e2e_probs {
+			testing.expectf(t, !strings.contains(strings.to_lower(p.group_key, context.temp_allocator), "abort"), "aborted pi runs must NEVER produce an abort problem group (got %q)", p.group_key)
 			if p.group_key == "session:rate_limit" {
 				found_rl = true
-				// 4 runs: p_quota + c_rl + sub1 + sub2 (abort & live 1m-ago excluded!)
+				// 4 runs: p_quota + c_rl + sub1 + sub2 (aborts, sdk-ts zero-tool-call mirror, & live 1m-ago excluded!)
 				testing.expect_value(t, p.count, 4)
 				// 3 distinct roots: p_quota + c_rl + p_parent (sub1 & sub2 collapse to p_parent!)
 				testing.expect_value(t, p.sessions, 3)

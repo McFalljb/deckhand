@@ -1785,7 +1785,7 @@ async_job_pool_shutdown :: proc(pool: ^Async_Job_Pool) {
 	delete(completed)
 }
 
-@(private = "package")
+@(private = "package", require_results)
 async_job_pool_wait :: proc(pool: ^Async_Job_Pool, timeout := 60 * time.Second) -> bool {
 	deadline := time.tick_add(time.tick_now(), timeout)
 	done := true
@@ -1927,9 +1927,9 @@ memory_query_shutdown :: proc() {
 }
 
 // Waits until all active memory_query workers finish and joins their threads (used in unit tests).
-@(private = "package")
-memory_query_wait :: proc() {
-	async_job_pool_wait(&memory_query_pool)
+@(private = "package", require_results)
+memory_query_wait :: proc(timeout := 60 * time.Second) -> bool {
+	return async_job_pool_wait(&memory_query_pool, timeout)
 }
 
 // ---- shared caller tool-chunk policy (used by memory_query and memory_describe) ----

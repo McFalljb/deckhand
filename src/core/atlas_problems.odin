@@ -1785,7 +1785,7 @@ atlas_problems_shutdown :: proc() {
 }
 
 // Waits until all active atlas_problems workers finish and joins their threads (used in unit tests).
-@(private = "package")
+@(private = "package", require_results)
 atlas_problems_wait :: proc(timeout := 60 * time.Second) -> bool {
 	return async_job_pool_wait(&atlas_problems_pool, timeout)
 }

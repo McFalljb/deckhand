@@ -2732,7 +2732,7 @@ when ODIN_TEST {
 }
 
 // Waits until any active background sync pass AND post-pass problem-state refresh finish (used by tests).
-@(private = "package")
+@(private = "package", require_results)
 memory_sync_wait_refresh :: proc(timeout := 60 * time.Second) -> bool {
 	when ODIN_TEST {
 		deadline := time.tick_add(time.tick_now(), timeout)

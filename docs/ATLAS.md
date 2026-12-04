@@ -602,7 +602,13 @@ controlled by the local user from the Atlas Page and CLI.
     | `slow_step` (specific) | `prob_slow_<12hex>` on `op_class` (all other shell ops; `top_ops: []`) | shell tools only, `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 4`, local `days >= 2` (no session min), `p50 >= 20s`, `total >= 10m` | `total_ms / 60000` |
     | `session_error_end` | `prob_enderr_<12hex>` on `end_error_sig` (`top_ops: []`) | `session_stats.ended_in_error=1` (top-level sessions and subagent runs; user aborts/interrupts excluded at parse time; quota/rate-limit endings unified into `session:rate_limit`), inactive `>= 1h` vs job snapshot clock, scope-aware session mirror dedup, `runs >= 3`, local `days >= 2` (no session min; `sessions` collapses subagents to root sessions), trend vs total runs (stays `flat` when both windows have `< 5` runs) | `runs * 2.0` |
 
-    - **Notes on `session_error_end`:** User interrupts (`stopReason == "aborted"` in pi, `[Request interrupted...]` / aborted turns in Claude Code) do not set `ended_in_error`. A bridged Claude session that died before its first tool call cannot be recognised as a mirror, so that ending can be counted on both sides.
+    - **Notes on `session_error_end`:** User interrupts (`stopReason == "aborted"` in pi,
+      `[Request interrupted...]` / interrupted assistant errors in Claude Code) do not set
+      `ended_in_error`. Claude transcripts whose conversation lines are all `entrypoint: "sdk-ts"`
+      are already skipped from `session_stats` (`claude_session_is_non_human`), so SDK-only bridge
+      mirrors with zero tool calls are not counted; however, a bridged Claude session with a
+      non-SDK or missing entrypoint that died before its first tool call cannot be recognised as a
+      mirror and can be counted on both sides (adding 2 to a shared `session:rate_limit` group).
     - **Occurrences (`atlas_problem_occurrences`) & pi tool (`atlas_problems`):** given one
       `prob_<tag>_<12hex>` ID, `atlas_problem_occurrences` runs asynchronously on the shared
       `atlas_problems` worker pool (`pending` then private `finished`, cancellable), re-running

@@ -1390,6 +1390,7 @@ widths, fonts, colours from tones).
   for older windows) plus optional `tone` (`accent`, `muted`, `dim`, `warning`, `success`, `error`;
   unknown tones show as plain text), `head`, and additive structured/interactive fields:
   - `id`: 1–64 ASCII `[A-Za-z0-9_.:-]` (required when `clickable` or `actions` is set; enables right-click **Copy id**). Consecutive rows sharing an `id` form one entry whose first row is the head and whose immediately following rows must be plain continuations (no card fields or `actions`, inheriting the head's `clickable`). Any continuation carrying card fields or `actions`, or any non-adjacent duplicate `id` within the panel, degrades to plain text.
+  - `copy_id`: optional string (max 160 bytes, one line) copied by right-click **Copy id** instead of `id` when present (e.g. a real subagent run id when `id` is a compound step id or hash).
   - `title`: optional card header title (max 128 bytes, one line; falls back to `text` when omitted, letting `text` carry a richer plain-text fallback for older windows and the web client).
   - `subtitle`: inert secondary text (max 240 bytes, rendered up to 2 wrapped lines with no links).
   - `badge`: state label (max 32 bytes, colored by `tone`).

@@ -1,7 +1,7 @@
 // Pure helpers for the sidebar (unit-tested in test/unit.test.ts): plain-text rows, no styling.
 
 import { ANSI, clip, duration } from "./text.ts";
-import { type AttentionKind, type StatusInfo, subagentCardRows } from "./subagent-cards.ts";
+import { type AttentionEntry, type StatusInfo, type SubagentCardTarget, subagentCardRows } from "./subagent-cards.ts";
 
 export type Tone = "accent" | "muted" | "dim" | "warning" | "success" | "error";
 export interface PanelChip {
@@ -19,6 +19,7 @@ export interface Line {
 	tone?: Tone;
 	head?: boolean; // a section title
 	id?: string;
+	copy_id?: string; // optional id copied by "Copy id" (defaults to id when empty)
 	title?: string; // optional card header (falls back to text in older windows/web)
 	subtitle?: string;
 	badge?: string;
@@ -65,11 +66,11 @@ export interface Data {
 	shells: ShellRow[];
 	ourShells?: boolean; // true only when shells came from Deckhand's bundled shell extension (OUR_SHELL_ROWS)
 	hiddenTodos?: ReadonlySet<number>; // completed todo ids no longer listed (TodoView.hidden)
-	tasks?: ReadonlyMap<string, string[]>; // run id -> task line per step, from the parent's own subagent calls
+	tasks?: ReadonlyMap<string, string[]>; // run id -> task line per step, from the parent's own subagent calls (plain fallback)
+	stepTasks?: ReadonlyMap<string, ReadonlyMap<string, string>>; // run id -> stepKey -> 2-line task text for subagent cards
 	finishedAt?: ReadonlyMap<string, number>; // run id -> when the sidebar first saw it finished (trackFinished)
 	statuses?: ReadonlyMap<string, StatusInfo>; // run id -> cached status.json view (SubagentStatusCache)
-	attention?: ReadonlyMap<string, AttentionKind>; // runId (or runId:stepId) -> live control-event attention
-	omitted?: { runs?: number; children?: number }; // snapshot-omitted runs/children from asyncSnapshot.omitted
+	attention?: ReadonlyMap<string, AttentionEntry>; // runId (or childRunId:key) -> live control-event attention
 	subagentCards?: boolean; // false disables structured subagent cards (e.g. read-only sessions)
 }
 
@@ -78,6 +79,7 @@ export interface Data {
 export const PANEL_ROWS_MAX = 200;
 export const PANEL_TEXT_MAX = 240;
 export const PANEL_ROW_ID_MAX = 64;
+export const PANEL_COPY_ID_MAX = 160;
 export const PANEL_TITLE_MAX = 128;
 export const PANEL_SUBTITLE_MAX = 240;
 export const PANEL_BADGE_MAX = 32;
@@ -111,6 +113,7 @@ function capLine(r: Line): Line {
 		if (Buffer.byteLength(r.id, "utf8") > PANEL_ROW_ID_MAX) return out;
 		out.id = r.id;
 	}
+	if (typeof r.copy_id === "string" && r.copy_id) out.copy_id = cutUtf8Bytes(r.copy_id, PANEL_COPY_ID_MAX);
 	if (typeof r.title === "string" && r.title) out.title = cutUtf8Bytes(r.title, PANEL_TITLE_MAX);
 	if (typeof r.subtitle === "string" && r.subtitle) out.subtitle = cutUtf8Bytes(r.subtitle, PANEL_SUBTITLE_MAX);
 	if (typeof r.badge === "string" && r.badge) out.badge = cutUtf8Bytes(r.badge, PANEL_BADGE_MAX);
@@ -140,7 +143,7 @@ function capLine(r: Line): Line {
 }
 
 function trailingMoreCount(r: Line | undefined): number {
-	if (!r || r.tone !== "muted" || r.head || r.id || r.title || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms) return 0;
+	if (!r || r.tone !== "muted" || r.head || r.id || r.copy_id || r.title || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms) return 0;
 	const m = /^\+(\d+) more$/.exec(String(r.text ?? ""));
 	if (!m) return 0;
 	const n = Number(m[1]);
@@ -307,13 +310,21 @@ export interface Panel {
 	rows: Line[]; // empty: the section has nothing to show
 }
 /** The same sections as Deckhand panels (its PROTOCOL.md §5), for the desk bridge to publish. */
-export function deskPanels(d: Data, now: number, precomputedSubagents?: Line[]): Panel[] {
+export function deskPanels(d: Data, now: number, onSubagentTargets?: (targets: Map<string, SubagentCardTarget>) => void): Panel[] {
 	return [
 		{
 			panel: "subagents",
 			title: "Subagents",
 			rows: capPanelRows(
-				precomputedSubagents ?? section("subagents", () => (d.subagentCards === false ? runLines(d, now) : subagentCardRows(d, now).rows)),
+				section("subagents", () => {
+					if (d.subagentCards === false) {
+						onSubagentTargets?.(new Map());
+						return runLines(d, now);
+					}
+					const built = subagentCardRows(d, now);
+					onSubagentTargets?.(built.targets);
+					return built.rows;
+				}),
 			),
 		},
 		{ panel: "shells", title: "Shells", rows: capPanelRows(section("shells", () => shellLines(d.shells, d.ourShells === true))) },
@@ -398,41 +409,15 @@ export function hideCompleted(v: TodoView): void {
  * pi-subagents' public status leaves without task text. Undefined for management calls and results
  * without a run id.
  */
-export function subagentTask(input: unknown, details: unknown, maxLines = 1): [string, string[]] | undefined {
-	type Item = { task?: unknown; parallel?: { task?: unknown }[] | Record<string, unknown> };
+export function subagentTask(input: unknown, details: unknown): [string, string[]] | undefined {
+	type Item = { task?: unknown; parallel?: { task?: unknown }[] };
 	const i = input as { action?: unknown; task?: unknown; tasks?: Item[]; chain?: Item[] } | undefined;
 	const d = details as { asyncId?: unknown; runId?: unknown } | undefined;
 	const id = d?.asyncId ?? d?.runId;
 	if (!i || i.action !== undefined || typeof id !== "string" || !id) return undefined;
-	const take = (t: unknown) => {
-		if (typeof t !== "string") return "";
-		const parts = t
-			.split(/\r?\n/)
-			.map((s) => s.trim())
-			.filter(Boolean)
-			.slice(0, maxLines);
-		return parts.join(" ");
-	};
-	let lines: string[];
-	if (Array.isArray(i.tasks)) {
-		lines = i.tasks.map((s) => take(s?.task));
-	} else if (Array.isArray(i.chain)) {
-		lines = [];
-		for (const s of i.chain) {
-			if (s && typeof s === "object" && "parallel" in s && s.parallel !== undefined) {
-				if (Array.isArray(s.parallel)) {
-					for (const p of s.parallel) lines.push(take(p?.task));
-				} else {
-					// Dynamic fanout expands at runtime; stop here so later steps never get a shifted task.
-					break;
-				}
-			} else {
-				lines.push(take(s?.task));
-			}
-		}
-	} else {
-		lines = [take(i.task)];
-	}
+	const first = (t: unknown) => (typeof t === "string" ? t.split(/\r?\n/).map((s) => s.trim()).find(Boolean) ?? "" : "");
+	const items = Array.isArray(i.tasks) ? i.tasks : Array.isArray(i.chain) ? i.chain : undefined;
+	const lines = items ? items.map((s) => first(s?.task ?? (Array.isArray(s?.parallel) ? s.parallel[0]?.task : undefined))) : [first(i.task)];
 	return lines.some(Boolean) ? [id, lines] : undefined;
 }
 

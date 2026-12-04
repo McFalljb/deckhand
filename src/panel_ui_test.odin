@@ -375,6 +375,13 @@ panel_context_menu_and_async_error_toast :: proc(t: ^testing.T) {
 	testing.expect_value(t, act_items[2].label, "Copy id")
 	testing.expect_value(t, act_items[2].copy, "run-1")
 
+	// N4: row carrying copy_id copies the real run id instead of internal row_id.
+	state.open_sessions[0].tabs[0].panels[0].rows[2].copy_id = strings.clone("real-workflow-run-uuid")
+	menu_open(Menu_Panel_Row{tab_id = pi.id, panel_id = "shells", row_id = "run-1"}, {100, 100})
+	cp_items := menu_items()
+	testing.expect_value(t, cp_items[2].label, "Copy id")
+	testing.expect_value(t, cp_items[2].copy, "real-workflow-run-uuid")
+
 	// Async Finished_Event failure produces an error toast on tick.
 	append(&panel_ui.pending_reqs, 9001)
 	panel_action_on_event(core.Finished_Event{request_id = 9001, result = {ok = false, error = "Output log for sh1 is gone"}})

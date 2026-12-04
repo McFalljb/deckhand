@@ -738,7 +738,7 @@ missed_event_json :: proc(from, to: u64) -> string {
 	return fmt.tprintf(`{{"v":%d,"type":"event","event":"missed","from":%d,"to":%d}}`, PROTOCOL_VERSION, from, to)
 }
 
-// Panel rows: {text, tone?, head?, id?, title?, subtitle?, badge?, chips?, started_ms?, ended_ms?, clickable?, actions?}.
+// Panel rows: {text, tone?, head?, id?, copy_id?, title?, subtitle?, badge?, chips?, started_ms?, ended_ms?, clickable?, actions?}.
 write_rows :: proc(b: ^strings.Builder, rows: []Panel_Row) {
 	strings.write_byte(b, '[')
 	for r, i in rows {
@@ -748,6 +748,7 @@ write_rows :: proc(b: ^strings.Builder, rows: []Panel_Row) {
 		if r.tone != .Normal do kv_str(&o, "tone", TONE_NAMES[r.tone])
 		if r.head do kv_bool(&o, "head", true)
 		if r.id != "" do kv_str(&o, "id", r.id)
+		if r.copy_id != "" do kv_str(&o, "copy_id", r.copy_id)
 		if r.title != "" do kv_str(&o, "title", r.title)
 		if r.subtitle != "" do kv_str(&o, "subtitle", r.subtitle)
 		if r.badge != "" do kv_str(&o, "badge", r.badge)

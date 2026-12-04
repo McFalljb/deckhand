@@ -22,11 +22,11 @@ import {
 	listedRuns,
 	one,
 	runningCount,
-	subagentTask,
 } from "./rows.ts";
 
 export const SUBAGENT_CARDS_MAX = 12;
 export const SUBAGENT_CONTROL_EVENT = "subagent:control-event";
+export const ATTENTION_GRACE_MS = 5_000; // grace window when a control event arrives before the snapshot shows needs_attention
 
 const STATUS_MAX_BYTES = 256 * 1024;
 const ROW_ID_RE = /^[A-Za-z0-9_.:-]+$/;
@@ -35,13 +35,14 @@ const INVISIBLE_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u206
 const LIVE_STATES = new Set(["running", "queued", "pending", "paused"]);
 
 export type AttentionKind = "supervisor" | "attention";
-export type ControlActionId = "interrupt" | "stop";
-export interface ControlSpec { id: ControlActionId; label: string; tone: Tone; wholeRun: boolean }
+export interface AttentionEntry { kind: AttentionKind; at: number; seen: boolean }
+export type ControlActionId = "interrupt" | "stop-run";
+export interface ControlSpec { id: ControlActionId; label: string; tone: Tone }
 export interface StatusTokens { window?: number; windowPeak?: number; total?: number }
 export interface StatusStepInfo {
-	index?: number; childId?: string; workflowKey?: string; runId?: string; agent?: string;
-	sessionName?: string; model?: string; thinking?: string; contextLimit?: number;
-	tokens?: StatusTokens; outputFile?: string; transcriptPath?: string; sessionFile?: string;
+	workflowKey?: string; runId?: string; agent?: string; sessionName?: string;
+	model?: string; thinking?: string; contextLimit?: number; tokens?: StatusTokens;
+	outputFile?: string; transcriptPath?: string; sessionFile?: string;
 	runnerType?: string; runnerStop?: boolean; currentTool?: string;
 }
 export interface StatusInfo {
@@ -49,17 +50,13 @@ export interface StatusInfo {
 	totalTokens?: StatusTokens; steps?: StatusStepInfo[];
 }
 export interface SubagentCardTarget {
-	rowId: string; runId: string; stepId?: string; childId?: string; isMultiStep: boolean;
-	live: boolean; controlAction?: ControlActionId; outputFile?: string; transcriptPath?: string; sessionFile?: string;
+	rowId: string; runId: string; isMultiStep: boolean; live: boolean;
+	controlAction?: ControlActionId; outputFile?: string; transcriptPath?: string; sessionFile?: string;
 }
 
 const posInt = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined);
 const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const stepIndexFromId = (id: unknown): number | undefined => {
-	const m = typeof id === "string" ? /^step:(\d+)$/.exec(id) : null;
-	return m ? Number(m[1]) : undefined;
-};
 
 function parseTokens(raw: unknown): StatusTokens | undefined {
 	if (!isObj(raw)) return undefined;
@@ -84,8 +81,6 @@ function parseStatusJson(raw: unknown): StatusInfo | undefined {
 			const runner = isObj(sr.runner) ? sr.runner : undefined;
 			const caps = runner && isObj(runner.capabilities) ? runner.capabilities : undefined;
 			steps.push({
-				index: posInt(sr.index) ?? i,
-				childId: optStr(sr.childId),
 				workflowKey: optStr(sr.workflowKey),
 				runId: optStr(sr.runId),
 				agent: optStr(sr.agent),
@@ -182,10 +177,9 @@ export class SubagentStatusCache {
 	clear(): void { this.entries.clear(); }
 }
 
-/** Deterministic, valid panel row id derived from runId + optional step's own id (never array position). */
+/** Deterministic, valid panel row id derived from runId + optional step key (never array position). */
 export function subagentRowId(runId: string, stepId?: string): string {
-	const m = stepId !== undefined ? /^step:(\d+)$/.exec(stepId) : null;
-	const direct = stepId !== undefined ? `${runId}:${m ? m[1] : stepId}` : runId;
+	const direct = stepId !== undefined ? `${runId}:${stepId}` : runId;
 	if (direct.length > 0 && Buffer.byteLength(direct, "utf8") <= PANEL_ROW_ID_MAX && ROW_ID_RE.test(direct)) return direct;
 	const seed = stepId !== undefined ? `${runId}\0${stepId}` : runId;
 	return `sub-${createHash("sha256").update(seed).digest("hex").slice(0, 16)}`;
@@ -202,10 +196,49 @@ export function cleanSubtitle(raw: unknown): string | undefined {
 	return cutUtf8Bytes(safe, PANEL_SUBTITLE_MAX);
 }
 
-/** Recovers runId -> task summaries (up to 2 lines) from a pi session branch across reload/resume. */
-export function subagentTasksFromBranch(entries: Iterable<unknown>): Map<string, string[]> {
+const takeTwoLines = (t: unknown): string =>
+	typeof t === "string" ? t.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 2).join(" ") : "";
+
+/**
+ * Extracts `[runId, Map<stepKey, taskText>]` from a `subagent` tool call and result using
+ * pi-subagents 0.84.0's generated workflow keys: `""` for single runs, `task-<1..N>` for `tasks`,
+ * `step-<N>` and `step-<N>-<M>` for `chain` steps and parallel groups.
+ */
+export function subagentCardTasks(input: unknown, details: unknown): [string, Map<string, string>] | undefined {
+	type Item = { task?: unknown; parallel?: { task?: unknown }[] };
+	const i = input as { action?: unknown; task?: unknown; tasks?: Item[]; chain?: Item[] } | undefined;
+	const d = details as { asyncId?: unknown; runId?: unknown } | undefined;
+	const id = d?.asyncId ?? d?.runId;
+	if (!i || i.action !== undefined || typeof id !== "string" || !id) return undefined;
+	const map = new Map<string, string>();
+	if (Array.isArray(i.tasks)) {
+		i.tasks.forEach((item, idx) => {
+			const txt = takeTwoLines(item?.task);
+			if (txt) map.set(`task-${idx + 1}`, txt);
+		});
+	} else if (Array.isArray(i.chain)) {
+		i.chain.forEach((step, idx) => {
+			if (step && typeof step === "object" && "parallel" in step && Array.isArray(step.parallel)) {
+				step.parallel.forEach((p, pIdx) => {
+					const txt = takeTwoLines(p?.task);
+					if (txt) map.set(`step-${idx + 1}-${pIdx + 1}`, txt);
+				});
+			} else if (step && typeof step === "object" && !("parallel" in step)) {
+				const txt = takeTwoLines(step.task);
+				if (txt) map.set(`step-${idx + 1}`, txt);
+			}
+		});
+	} else {
+		const txt = takeTwoLines(i.task);
+		if (txt) map.set("", txt);
+	}
+	return map.size > 0 ? [id, map] : undefined;
+}
+
+/** Recovers `runId -> Map<stepKey, taskText>` from a pi session branch across reload/resume. */
+export function subagentCardTasksFromBranch(entries: Iterable<unknown>): Map<string, Map<string, string>> {
 	const calls = new Map<string, unknown>();
-	const out = new Map<string, string[]>();
+	const out = new Map<string, Map<string, string>>();
 	for (const raw of entries) {
 		const e = raw as { type?: string; message?: { role?: string; content?: unknown; toolCallId?: unknown; toolName?: unknown; isError?: unknown; details?: unknown } } | undefined;
 		if (e?.type !== "message" || !e.message) continue;
@@ -214,7 +247,7 @@ export function subagentTasksFromBranch(entries: Iterable<unknown>): Map<string,
 			for (const b of m.content) if (isObj(b) && b.type === "toolCall" && b.name === "subagent" && typeof b.id === "string") calls.set(b.id, b.arguments);
 		} else if (m.role === "toolResult" && m.toolName === "subagent" && !m.isError && typeof m.toolCallId === "string") {
 			const args = calls.get(m.toolCallId);
-			const parsed = args ? subagentTask(args, m.details, 2) : undefined;
+			const parsed = args ? subagentCardTasks(args, m.details) : undefined;
 			if (parsed) out.set(parsed[0], parsed[1]);
 		}
 	}
@@ -234,47 +267,70 @@ function runAttachedNested(run: Run): number {
 	return run.children.reduce((n, ch) => (!ch || ch.kind === "step" || ch.kind === "host-step" ? n : n + 1 + countNested(ch)), 0);
 }
 
-function matchStepInfo(status: StatusInfo | undefined, stepNode: Run | undefined, stepIdx: number | undefined): StatusStepInfo | undefined {
+function matchStepInfo(status: StatusInfo | undefined, stepNode: Run | undefined, isSingle: boolean, claimed?: Set<StatusStepInfo>): StatusStepInfo | undefined {
 	const steps = status?.steps;
 	if (!steps?.length) return undefined;
+	const avail = (s: StatusStepInfo) => !claimed || !claimed.has(s);
 	if (stepNode?.id) {
-		const byKey = steps.find((s) => s.workflowKey === stepNode.id || s.runId === stepNode.id || s.childId === stepNode.id);
-		if (byKey) return byKey;
-		if (stepIdx === undefined) return undefined;
+		const byKey = steps.find((s) => avail(s) && (s.workflowKey === stepNode.id || s.runId === stepNode.id));
+		if (byKey) { claimed?.add(byKey); return byKey; }
 	}
-	if (stepIdx !== undefined) return steps.find((s) => s.index === stepIdx) ?? steps[stepIdx];
+	if (isSingle && avail(steps[0])) { claimed?.add(steps[0]); return steps[0]; }
 	return undefined;
 }
 
-/** Drops any attention map entry whose node is no longer running with snapshot `activity.state === "needs_attention"`. */
-export function pruneAttention(attention: Map<string, AttentionKind>, runs: readonly Run[]): void {
+function attentionKeysFor(runId: string, stepNode: Run | undefined, stepInfo: StatusStepInfo | undefined, isMultiStep: boolean): string[] {
+	const keys: string[] = [];
+	const childRunId = stepInfo?.runId;
+	const stepId = optStr(stepNode?.id);
+	const wfKey = stepInfo?.workflowKey ?? (stepId && !stepId.startsWith("step:") ? stepId : undefined);
+	if (childRunId) {
+		if (wfKey) keys.push(`${childRunId}:${wfKey}`);
+		keys.push(`${childRunId}:step:0`, childRunId);
+	}
+	if (stepId) keys.push(`${runId}:${stepId}`);
+	if (!isMultiStep) keys.push(`${runId}:step:0`, runId);
+	else keys.push(runId);
+	return keys;
+}
+
+/**
+ * Updates `seen` on attention entries whose node is currently running with snapshot
+ * `activity.state === "needs_attention"`, and drops entries once seen-then-cleared or past grace.
+ */
+export function pruneAttention(
+	attention: Map<string, AttentionEntry>,
+	runs: readonly Run[],
+	statuses?: ReadonlyMap<string, StatusInfo>,
+	now = Date.now(),
+): void {
 	if (!attention.size) return;
-	const keep = new Set<string>();
+	const activeKeys = new Set<string>();
 	for (const r of runs) {
 		if (!r?.id || r.state === "paused") continue;
+		const status = statuses?.get(r.id);
 		const stepKids = Array.isArray(r.children) ? r.children.filter((c) => c && c.kind === "step") : [];
 		if (stepKids.length > 1) {
+			const claimed = new Set<StatusStepInfo>();
 			for (const ch of stepKids) {
-				const idx = stepIndexFromId(ch.id);
+				const info = matchStepInfo(status, ch, false, claimed);
 				const st = String(ch.state ?? r.state ?? "");
-				if (st === "running" && optStr(ch.activity?.state) === "needs_attention") {
-					if (typeof ch.id === "string" && ch.id) keep.add(`${r.id}:${ch.id}`);
-					if (idx !== undefined) keep.add(`${r.id}:step:${idx}`);
-					keep.add(r.id);
-				}
+				if (st !== "running" || optStr(ch.activity?.state) !== "needs_attention") continue;
+				for (const k of attentionKeysFor(r.id, ch, info, true)) activeKeys.add(k);
 			}
 		} else {
 			const ch = stepKids[0];
+			const info = matchStepInfo(status, ch, true);
 			const st = String(ch?.state ?? r.state ?? "");
 			const act = optStr(ch?.activity?.state) ?? optStr(r.activity?.state);
-			if (st === "running" && act === "needs_attention") {
-				keep.add(r.id);
-				keep.add(`${r.id}:step:0`);
-				if (typeof ch?.id === "string" && ch.id) keep.add(`${r.id}:${ch.id}`);
-			}
+			if (st !== "running" || act !== "needs_attention") continue;
+			for (const k of attentionKeysFor(r.id, ch, info, false)) activeKeys.add(k);
 		}
 	}
-	for (const key of attention.keys()) if (!keep.has(key)) attention.delete(key);
+	for (const [key, entry] of attention) {
+		if (activeKeys.has(key)) entry.seen = true;
+		else if (entry.seen || now - entry.at >= ATTENTION_GRACE_MS) attention.delete(key);
+	}
 }
 
 function classifyCard(rawState: string, activityState: string | undefined, attn: AttentionKind | undefined): { group: 0 | 1 | 2; badge: string; tone: Tone; icon: string; live: boolean } {
@@ -292,55 +348,68 @@ function classifyCard(rawState: string, activityState: string | undefined, attn:
 	return { group: 2, badge: "Failed", tone: "error", icon: "✗", live: false };
 }
 
+/** Whole-run control actions only: Interrupt for running single native pi; Stop run / Stop whole run for other live runs. */
 export function controlActionFor(opts: {
 	runKind?: string; runState: string; stepState: string; isMultiStep: boolean;
 	runnerType?: string; runnerStop?: boolean; statusMode?: string;
 }): ControlSpec | undefined {
 	if (opts.runnerStop === false || opts.runnerType === "external-job") return undefined;
-	if (opts.runState === "paused" || opts.stepState === "paused") return { id: "stop", label: "Stop run", tone: "error", wholeRun: true };
-	if (!LIVE_STATES.has(opts.stepState)) return undefined;
-	if (opts.isMultiStep) return { id: "stop", label: "Stop this step", tone: "error", wholeRun: false };
-	if (opts.runKind === "workflow" || opts.statusMode === "workflow" || opts.runnerType === "external-cli" || opts.stepState !== "running") {
-		return { id: "stop", label: "Stop run", tone: "error", wholeRun: true };
+	if (!LIVE_STATES.has(opts.runState)) return undefined;
+	const isWorkflow = opts.runKind === "workflow" || opts.statusMode === "workflow";
+	if (!opts.isMultiStep && !isWorkflow && opts.runnerType !== "external-cli" && opts.runState === "running" && opts.stepState === "running") {
+		return { id: "interrupt", label: "Interrupt", tone: "warning" };
 	}
-	return { id: "interrupt", label: "Interrupt", tone: "warning", wholeRun: true };
+	return { id: "stop-run", label: opts.isMultiStep ? "Stop whole run" : "Stop run", tone: "error" };
 }
 
 interface CardItem { group: 0 | 1 | 2; sortTs: number; row: Line; target: SubagentCardTarget }
 interface RunGroup { group: 0 | 1 | 2; sortTs: number; tieId: string; header?: Line; cards: CardItem[] }
 
-function disambiguatedTitle(agentName: string, child: Run, stepIdx: number | undefined, pos: number, duplicate: boolean): string {
+function disambiguatedTitle(agentName: string, child: Run, duplicate: boolean): string {
 	if (!duplicate) return agentName;
 	const lbl = one(child.label);
 	if (lbl && lbl !== agentName) return `${agentName} · ${lbl}`;
 	const cid = optStr(child.id);
-	if (cid && !/^step:\d+$/.test(cid) && cid !== agentName) return `${agentName} · ${one(cid)}`;
-	return `${agentName} #${(stepIdx ?? pos) + 1}`;
+	if (cid && cid !== agentName) return `${agentName} · ${one(cid)}`;
+	return agentName;
 }
 
-function buildCard(run: Run, stepNode: Run | undefined, stepId: string | undefined, stepIdx: number | undefined, title: string, isMultiStep: boolean, d: Data, now: number): CardItem {
+function buildCard(
+	run: Run,
+	stepNode: Run | undefined,
+	stepInfo: StatusStepInfo | undefined,
+	uniqueStepId: string | undefined,
+	title: string,
+	isMultiStep: boolean,
+	d: Data,
+	now: number,
+): CardItem {
 	const runId = typeof run.id === "string" && run.id ? run.id : "subagent";
 	const status = d.statuses?.get(runId);
-	const stepInfo = matchStepInfo(status, stepNode, isMultiStep ? stepIdx : 0);
 	const runState = String(run.state ?? "");
 	const rawState = !isMultiStep && runState === "paused" ? "paused" : String(stepNode?.state ?? runState);
 	const act = stepNode?.activity ?? (!isMultiStep ? run.activity : undefined);
 	const currentTool = optStr(act?.currentTool) ?? stepInfo?.currentTool;
 	// Snapshot's activity.state is the truth; never let a stale status.json keep attention stuck.
 	const activityState = optStr(stepNode?.activity?.state) ?? (!isMultiStep ? optStr(run.activity?.state) : undefined);
-	const attn =
-		(stepNode?.id ? d.attention?.get(`${runId}:${stepNode.id}`) : undefined) ??
-		(stepIdx !== undefined ? d.attention?.get(`${runId}:step:${stepIdx}`) : undefined) ??
-		(!isMultiStep ? d.attention?.get(`${runId}:step:0`) ?? d.attention?.get(runId) : d.attention?.get(runId));
+	let attn: AttentionKind | undefined;
+	if (d.attention?.size) {
+		for (const k of attentionKeysFor(runId, stepNode, stepInfo, isMultiStep)) {
+			const e = d.attention.get(k);
+			if (e) { attn = e.kind; break; }
+		}
+	}
 
 	const cls = classifyCard(rawState, activityState, attn);
-	const rowId = subagentRowId(runId, isMultiStep ? stepId : undefined);
+	const rowId = subagentRowId(runId, isMultiStep ? uniqueStepId : undefined);
 	const startedAt = posInt(stepNode?.startedAt) ?? posInt(run.startedAt);
 	const rawEnded = !cls.live ? (posInt(stepNode?.endedAt) ?? posInt(run.endedAt)) : undefined;
 	const endedAt = rawEnded !== undefined && (startedAt === undefined || rawEnded >= startedAt) ? rawEnded : undefined;
 
-	const taskList = d.tasks?.get(runId);
-	const rawTask = isMultiStep ? (stepIdx !== undefined ? taskList?.[stepIdx] : undefined) : taskList?.[0];
+	const wfKey = stepInfo?.workflowKey ?? optStr(stepNode?.id);
+	const rawTask = isMultiStep
+		? (wfKey ? d.stepTasks?.get(runId)?.get(wfKey) : undefined)
+		: (d.stepTasks?.get(runId)?.get("") ?? d.tasks?.get(runId)?.[0]);
 	const subtitle = cleanSubtitle(rawTask) ?? cleanSubtitle(stepInfo?.sessionName);
 
 	const took = startedAt !== undefined ? ` ${duration(Math.max(0, (endedAt ?? now) - startedAt))}` : "";
@@ -376,6 +445,7 @@ function buildCard(run: Run, stepNode: Run | undefined, stepId: string | undefin
 		text,
 		tone: cls.tone,
 		id: rowId,
+		copy_id: runId,
 		title,
 		...(subtitle ? { subtitle } : {}),
 		badge: cls.badge,
@@ -388,10 +458,8 @@ function buildCard(run: Run, stepNode: Run | undefined, stepId: string | undefin
 	const target: SubagentCardTarget = {
 		rowId,
 		runId,
-		...(isMultiStep && stepId ? { stepId } : {}),
-		childId: isMultiStep && ctrl && !ctrl.wholeRun ? (stepInfo?.childId ?? stepNode?.id) : undefined,
 		isMultiStep,
-		live: cls.live || runState === "paused",
+		live: LIVE_STATES.has(runState),
 		controlAction: ctrl?.id,
 		outputFile: stepInfo?.outputFile ?? (!isMultiStep ? status?.outputFile : undefined),
 		transcriptPath: stepInfo?.transcriptPath,
@@ -409,7 +477,7 @@ function multiStepHeader(r: Run, count: number, now: number): Line {
 	return { text: cutUtf8Bytes(`${cls.icon} ${one(r.kind) || "run"} · ${count} agents${took}${extra}`, PANEL_TEXT_MAX), tone: cls.tone };
 }
 
-/** Builds structured subagent card rows (ordered, capped at 12 + "+N more" incl. snapshot omitted) and their action lookup map. */
+/** Builds structured subagent card rows (ordered, capped at 12 + "+N more" for truncated cards) and their action lookup map. */
 export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets: Map<string, SubagentCardTarget> } {
 	const runs = listedRuns(d, now);
 	const targets = new Map<string, SubagentCardTarget>();
@@ -425,19 +493,27 @@ export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets:
 		const status = d.statuses?.get(runId);
 		const stepKids = Array.isArray(r.children) ? r.children.filter((c) => c && c.kind === "step") : [];
 		if (stepKids.length > 1) {
+			const claimed = new Set<StatusStepInfo>();
+			const stepInfos = stepKids.map((ch) => matchStepInfo(status, ch, false, claimed));
 			const agentCounts = new Map<string, number>();
-			const baseNames = stepKids.map((ch) => {
-				const idx = stepIndexFromId(ch.id);
-				const info = matchStepInfo(status, ch, idx);
-				const name = one(ch.agent ?? info?.agent ?? ch.label ?? r.label) || "subagent";
+			const keyCounts = new Map<string, number>();
+			const baseNames = stepKids.map((ch, i) => {
+				const name = one(ch.agent ?? stepInfos[i]?.agent ?? ch.label ?? r.label) || "subagent";
 				agentCounts.set(name, (agentCounts.get(name) ?? 0) + 1);
+				const sid = optStr(ch.id) ?? `child-${i}`;
+				keyCounts.set(sid, (keyCounts.get(sid) ?? 0) + 1);
 				return name;
 			});
+			const seenKeys = new Map<string, number>();
 			const cards = stepKids.map((ch, i) => {
-				const idx = stepIndexFromId(ch.id);
-				const sid = optStr(ch.id) ?? `step:${i}`;
-				const title = disambiguatedTitle(baseNames[i], ch, idx, i, (agentCounts.get(baseNames[i]) ?? 0) > 1);
-				return buildCard(r, ch, sid, idx, title, true, d, now);
+				const info = stepInfos[i];
+				const baseKey = optStr(ch.id) ?? `child-${i}`;
+				const occ = seenKeys.get(baseKey) ?? 0;
+				seenKeys.set(baseKey, occ + 1);
+				// N5: duplicate workflow keys must not collide; disambiguate using step's own runId.
+				const uniqueStepId = (keyCounts.get(baseKey) ?? 0) > 1 ? `${baseKey}:${info?.runId ?? occ}` : baseKey;
+				const title = disambiguatedTitle(baseNames[i], ch, (agentCounts.get(baseNames[i]) ?? 0) > 1);
+				return buildCard(r, ch, info, uniqueStepId, title, true, d, now);
 			});
 			cards.sort((a, b) => a.group - b.group || b.sortTs - a.sortTs || a.target.rowId.localeCompare(b.target.rowId));
 			totalCards += cards.length;
@@ -450,9 +526,9 @@ export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets:
 			});
 		} else {
 			const ch = stepKids[0];
-			const info = matchStepInfo(status, ch, 0);
+			const info = matchStepInfo(status, ch, true);
 			const title = one(ch?.agent ?? info?.agent ?? ch?.label ?? r.label) || "subagent";
-			const card = buildCard(r, ch, undefined, ch ? 0 : undefined, title, false, d, now);
+			const card = buildCard(r, ch, info, undefined, title, false, d, now);
 			totalCards += 1;
 			groups.push({ group: card.group, sortTs: card.sortTs, tieId: card.target.rowId, cards: [card] });
 		}
@@ -473,9 +549,7 @@ export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets:
 			emitted += 1;
 		}
 	}
-	const snapOmitted = (posInt(d.omitted?.runs) ?? 0) + (posInt(d.omitted?.children) ?? 0);
-	const hidden = Math.max(0, totalCards - emitted) + snapOmitted;
-	if (hidden > 0) rows.push({ text: `+${hidden} more`, tone: "muted" });
+	if (totalCards > emitted) rows.push({ text: `+${totalCards - emitted} more`, tone: "muted" });
 	return { rows, targets };
 }
 
@@ -493,24 +567,37 @@ function realDirOrParent(dir: string): string | undefined {
 	return undefined;
 }
 
-function checkContainedFile(candidate: string, allowedRoot: string): { status: "ok"; path: string } | { status: "missing" } | { status: "outside" } {
+type ContainResult = { status: "ok"; path: string } | { status: "missing" } | { status: "outside" } | { status: "error"; message: string };
+
+function fsErrResult(e: unknown): ContainResult {
+	const code = (e as { code?: unknown } | undefined)?.code;
+	if (code === "ENOENT" || code === "ENOTDIR") return { status: "missing" };
+	if (code === "EACCES" || code === "EPERM") return { status: "error", message: "Permission denied opening subagent file" };
+	if (code === "ELOOP") return { status: "error", message: "Too many symbolic links opening subagent file" };
+	return { status: "error", message: "Could not read subagent file" };
+}
+
+function checkContainedFile(candidate: string, allowedRoot: string, requireRealDir = false): ContainResult {
 	if (!path.isAbsolute(candidate)) return { status: "outside" };
 	const resolvedRoot = path.resolve(allowedRoot);
+	if (requireRealDir) {
+		let rst: fs.Stats;
+		try { rst = fs.lstatSync(resolvedRoot); } catch (e) { return fsErrResult(e); }
+		if (!rst.isDirectory()) return { status: "outside" }; // N2: refuse symlinked run folder
+	}
 	const realRoot = realDirOrParent(resolvedRoot);
 	const resolved = path.resolve(candidate);
 	// Lexical gate before any fs syscall on candidate: paths outside allowed roots never touch disk.
 	if (!isWithin(resolved, resolvedRoot) && !(realRoot && isWithin(resolved, realRoot))) return { status: "outside" };
 	let real: string;
-	try { real = fs.realpathSync(resolved); } catch (e: any) {
-		return e?.code === "ENOENT" || e?.code === "ENOTDIR" ? { status: "missing" } : { status: "outside" };
-	}
+	try { real = fs.realpathSync(resolved); } catch (e) { return fsErrResult(e); }
 	const rootForReal = realRoot ?? resolvedRoot;
 	if (!isWithin(real, rootForReal) && !isWithin(real, resolvedRoot)) return { status: "outside" };
 	return { status: "ok", path: real };
 }
 
 /**
- * Resolves the best allowed file to open for a subagent card: outputFile (inside that run's folder)
+ * Resolves the best allowed file to open for a subagent card: outputFile (inside that real run folder)
  * -> transcriptPath (inside pi's sessions dir) -> sessionFile (inside pi's sessions dir).
  * Refuses paths outside those roots without touching the filesystem on them.
  */
@@ -520,21 +607,24 @@ export function resolveSubagentFile(
 	sessionsDir = defaultPiSessionsDir(),
 ): { path?: string; error?: string } {
 	const runDir = safeSegment(target.runId) ? path.join(path.resolve(asyncRoot), target.runId) : undefined;
-	const checks: [string | undefined, string | undefined][] = [
-		[target.outputFile, runDir],
-		[target.transcriptPath, sessionsDir],
-		[target.sessionFile, sessionsDir],
+	const checks: [string | undefined, string | undefined, boolean][] = [
+		[target.outputFile, runDir, true],
+		[target.transcriptPath, sessionsDir, false],
+		[target.sessionFile, sessionsDir, false],
 	];
 	let sawOutside = false;
 	let sawMissing = false;
-	for (const [candidate, root] of checks) {
+	let lastErr: string | undefined;
+	for (const [candidate, root, realDir] of checks) {
 		if (typeof candidate !== "string" || !candidate) continue;
 		if (!root) { sawOutside = true; continue; }
-		const r = checkContainedFile(candidate, root);
+		const r = checkContainedFile(candidate, root, realDir);
 		if (r.status === "ok") return { path: r.path };
-		if (r.status === "outside") sawOutside = true;
+		if (r.status === "error") lastErr = r.message;
+		else if (r.status === "outside") sawOutside = true;
 		else sawMissing = true;
 	}
+	if (lastErr) return { error: lastErr };
 	if (sawOutside) return { error: "Subagent file path is outside the allowed directory" };
 	if (sawMissing) return { error: "Subagent output file is no longer on disk" };
 	return { error: "No output or transcript file available yet for this subagent" };

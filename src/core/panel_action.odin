@@ -82,7 +82,7 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 		tone = raw.tone,
 		head = raw.head,
 	}
-	has_struct := raw.id != "" || raw.title != "" || raw.subtitle != "" || raw.badge != "" || len(raw.chips) > 0 || raw.started_ms != 0 || raw.ended_ms != 0 || raw.clickable || len(raw.actions) > 0
+	has_struct := raw.id != "" || raw.copy_id != "" || raw.title != "" || raw.subtitle != "" || raw.badge != "" || len(raw.chips) > 0 || raw.started_ms != 0 || raw.ended_ms != 0 || raw.clickable || len(raw.actions) > 0
 	if !has_struct do return plain
 
 	// Validate everything onto temp_allocator first; any failure returns plain with zero cleanup.
@@ -92,7 +92,12 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 	if raw.started_ms > 0 && raw.ended_ms > 0 && raw.ended_ms < raw.started_ms do return plain
 	if len(raw.chips) > PANEL_CHIPS_MAX || len(raw.actions) > PANEL_ACTIONS_MAX do return plain
 
-	title, sub, badge: string
+	copy_id, title, sub, badge: string
+	if raw.copy_id != "" {
+		ok: bool
+		copy_id, ok = panel_clean_text(raw.copy_id, PANEL_COPY_ID_MAX, context.temp_allocator)
+		if !ok do return plain
+	}
 	if raw.title != "" {
 		ok: bool
 		title, ok = panel_clean_text(raw.title, PANEL_TITLE_MAX, context.temp_allocator)
@@ -128,6 +133,7 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 
 	out := plain
 	if raw.id != "" do out.id = strings.clone(raw.id)
+	if copy_id != "" do out.copy_id = strings.clone(copy_id)
 	if title != "" do out.title = strings.clone(title)
 	if sub != "" do out.subtitle = strings.clone(sub)
 	if badge != "" do out.badge = strings.clone(badge)
@@ -147,12 +153,13 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 
 @(private = "file")
 panel_row_is_plain_struct :: proc(r: Panel_Row) -> bool {
-	return r.title == "" && r.subtitle == "" && r.badge == "" && len(r.chips) == 0 && r.started_ms == 0 && r.ended_ms == 0 && len(r.actions) == 0
+	return r.copy_id == "" && r.title == "" && r.subtitle == "" && r.badge == "" && len(r.chips) == 0 && r.started_ms == 0 && r.ended_ms == 0 && len(r.actions) == 0
 }
 
 @(private = "file")
 panel_row_strip_struct :: proc(r: ^Panel_Row) {
 	delete(r.id)
+	delete(r.copy_id)
 	delete(r.title)
 	delete(r.subtitle)
 	delete(r.badge)
@@ -163,7 +170,7 @@ panel_row_strip_struct :: proc(r: ^Panel_Row) {
 		delete(a.label)
 	}
 	delete(r.actions)
-	r.id, r.title, r.subtitle, r.badge = "", "", "", ""
+	r.id, r.copy_id, r.title, r.subtitle, r.badge = "", "", "", "", ""
 	r.chips = nil
 	r.actions = nil
 	r.started_ms, r.ended_ms = 0, 0

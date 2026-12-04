@@ -372,8 +372,13 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 	opt_i64_ok :: proc(o: json.Object, key: string) -> (i64, bool) {
 		val, has := o[key]
 		if !has do return 0, true
-		n, ok_n := val.(json.Integer)
-		return i64(n), ok_n
+		#partial switch n in val {
+		case json.Integer:
+			return i64(n), true
+		case json.Float:
+			if n >= 0 && n < 9223372036854775808.0 && n == f64(i64(n)) do return i64(n), true
+		}
+		return 0, false
 	}
 	opt_bool_ok :: proc(o: json.Object, key: string) -> (bool, bool) {
 		val, has := o[key]

@@ -40,6 +40,32 @@ panel_ui: Panel_UI_State
 PANEL_ACTION_WAIT :: 5 * time.Second
 PANEL_PENDING_MAX :: 32
 
+// Window-visibility hook for the 1 Hz elapsed timer (swappable in tests).
+panel_window_hidden := proc() -> bool {
+	return app_is_hidden() || window_minimised() || window_occluded()
+}
+
+// Sends a local-user command synchronously across both transports (in-process
+// inbox and separate-core socket/pipe) and returns its Result + request_id.
+ui_send_user_cmd :: proc(cmd: core.Command, wait: time.Duration) -> (r: core.Result, request_id: u64) {
+	if !client.attached {
+		reply: core.Reply
+		request_id = core.inbox_submit(cmd, {kind = .UI}, &reply)
+		core.inbox_drain()
+		r = core.result_clone(reply.result, context.temp_allocator)
+		core.result_free(reply.result)
+		return
+	}
+	if client.sock != nil do return client_call_wait(cmd, wait)
+	client_facts()
+	id := client_next_id()
+	client_send_raw(core.window_msg_command(cmd, id))
+	for core.window_link_pump() {}
+	core.inbox_drain()
+	request_id = client.pending[id] or_else 0
+	return client_take_result(id), request_id
+}
+
 panel_row_is_card :: proc(r: core.Panel_Row) -> bool {
 	return r.subtitle != "" || r.badge != "" || len(r.chips) > 0 || r.started_ms > 0
 }
@@ -87,6 +113,34 @@ panel_wrap_two_lines :: proc(s: string, max_w: f32, font_id: u16 = FONT_UI_SMALL
 	return line1, clip(rest, max_w, font_id)
 }
 
+@(private = "file")
+panel_row_hovered :: proc(local: bool, tab_id: u64, panel_id: string, r: core.Panel_Row) -> bool {
+	if !local || !r.clickable || r.id == "" do return false
+	h, is := ui_hover.(Hit_Panel_Row)
+	return is && h.tab_id == tab_id && h.panel_id == panel_id && h.row_id == r.id
+}
+
+@(private = "file")
+panel_plain_row_draw :: proc(r: core.Panel_Row, room: f32, rid: clay.ElementId, has_id: bool, interactive: bool, hov: bool) {
+	th := theme()
+	weight: u16 = r.head ? WEIGHT_BOLD : WEIGHT_REGULAR
+	col := r.head ? th.text_secondary : tone_color(r.tone)
+	cfg := clay.ElementDeclaration {
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(PANEL_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+	}
+	draw_text :: proc(text: string, room: f32, weight: u16, col: core.Rgba) {
+		clay.TextDynamic(clip(text, room, weight), txt(col, weight))
+	}
+	if !has_id {
+		if clay.UI()(cfg) do draw_text(r.text, room, weight, col)
+		return
+	}
+	rbg, _ := overlay(rid, false, interactive && hov)
+	cfg.backgroundColor = interactive ? rbg : clay.Color{}
+	cfg.cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM))
+	if clay.UI(rid)(cfg) do draw_text(r.text, room, weight, col)
+}
+
 // Draws one panel section (header + rows/cards). Plain panels with no structured
 // fields execute the exact original single-line layout.
 panel_section_draw :: proc(cs: ^core.Open_Session, pt: ^core.Tab, p: ^core.Panel, panel_idx: int, width: f32) {
@@ -101,46 +155,29 @@ panel_section_draw :: proc(cs: ^core.Open_Session, pt: ^core.Tab, p: ^core.Panel
 	tab_id := pt != nil ? pt.id : 0
 	now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
 	room := width - px(2 * SP_2)
+	prev_card := false
+	prev_blank := false
 
 	for r, row_idx in rows {
 		if r.text == "" && !panel_row_is_card(r) {
 			gap(SP_1)
+			prev_card = false
+			prev_blank = true
 			continue
 		}
 		if !panel_row_is_card(r) {
-			weight: u16 = r.head ? WEIGHT_BOLD : WEIGHT_REGULAR
-			if r.id == "" {
-				// Exact original plain-row path (byte-identical layout to main).
-				if clay.UI()({
-					layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(PANEL_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-				}) {
-					clay.TextDynamic(clip(r.text, room, weight), txt(r.head ? th.text_secondary : tone_color(r.tone), weight))
-				}
-			} else {
-				rid := panel_row_el_id(panel_idx, row_idx)
-				hov := false
-				if local && r.clickable {
-					if h, is := ui_hover.(Hit_Panel_Row); is && h.tab_id == tab_id && h.panel_id == p.id && h.row_id == r.id do hov = true
-				}
-				rbg, _ := overlay(rid, false, hov)
-				if clay.UI(rid)({
-					layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(PANEL_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-					backgroundColor = (local && r.clickable) ? rbg : clay.Color{},
-					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-				}) {
-					clay.TextDynamic(clip(r.text, room, weight), txt(r.head ? th.text_secondary : tone_color(r.tone), weight))
-				}
-			}
+			if prev_card do gap(SP_1)
+			rid := panel_row_el_id(panel_idx, row_idx)
+			panel_plain_row_draw(r, room, rid, r.id != "", local && r.clickable, panel_row_hovered(local, tab_id, p.id, r))
+			prev_card = false
+			prev_blank = false
 			continue
 		}
 
 		// Structured card row.
-		if row_idx > 0 do gap(SP_1)
+		if row_idx > 0 && !prev_blank do gap(SP_1)
 		rid := panel_row_el_id(panel_idx, row_idx)
-		hov := false
-		if local && r.clickable && r.id != "" {
-			if h, is := ui_hover.(Hit_Panel_Row); is && h.tab_id == tab_id && h.panel_id == p.id && h.row_id == r.id do hov = true
-		}
+		hov := panel_row_hovered(local, tab_id, p.id, r)
 		_, em := overlay(rid, false, hov)
 		card_bg := (local && r.clickable) ? mix(th.bg_elevated, th.text, 0.05 * em) : th.bg_elevated
 		accent_left := r.tone == .Warning || r.tone == .Error
@@ -160,20 +197,24 @@ panel_section_draw :: proc(cs: ^core.Open_Session, pt: ^core.Tab, p: ^core.Panel
 			cornerRadius    = clay.CornerRadiusAll(px(RADIUS_SM)),
 			border          = {color = cc(bcol), width = {lw, bw, bw, bw, 0}},
 		}) {
-			// Header: title + optional elapsed + optional badge.
+			// Header: title + optional elapsed + optional badge (counting the spacer's gap).
 			elapsed := panel_elapsed_text(r.started_ms, r.ended_ms, now_ms)
-			right_w: f32 = 0
-			if elapsed != "" do right_w += text_w(elapsed, FONT_UI_SMALL) + px(SP_2)
-			if r.badge != "" do right_w += text_w(r.badge, FONT_UI_SMALL) + px(SP_2)
-			title_room := max(inner_w - right_w, px(32))
+			elapsed_w := elapsed != "" ? text_w(elapsed, FONT_UI_SMALL) : 0
+			gaps := f32(0)
+			if elapsed != "" && r.badge != "" do gaps = px(3 * SP_2)
+			else if elapsed != "" || r.badge != "" do gaps = px(2 * SP_2)
+			badge_room := max(min(inner_w * 0.45, inner_w - px(32) - elapsed_w - gaps), px(24))
+			badge_txt := r.badge != "" ? clip(r.badge, badge_room, FONT_UI_SMALL) : ""
+			badge_w := badge_txt != "" ? text_w(badge_txt, FONT_UI_SMALL) : 0
+			title_room := max(inner_w - elapsed_w - badge_w - gaps, px(24))
 			if clay.UI()({
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 			}) {
 				title_col := (r.tone == .Warning || r.tone == .Error || r.tone == .Accent || r.tone == .Success) ? tone_color(r.tone) : th.text
 				clay.TextDynamic(clip(r.text, title_room, WEIGHT_BOLD), txt(title_col, WEIGHT_BOLD))
-				if elapsed != "" || r.badge != "" do spacer()
+				if elapsed != "" || badge_txt != "" do spacer()
 				if elapsed != "" do clay.TextDynamic(elapsed, txt(th.text_muted, FONT_UI_SMALL))
-				if r.badge != "" do clay.TextDynamic(clip(r.badge, max(inner_w * 0.45, px(36)), FONT_UI_SMALL), txt(tone_color(r.tone), FONT_UI_SMALL))
+				if badge_txt != "" do clay.TextDynamic(badge_txt, txt(tone_color(r.tone), FONT_UI_SMALL))
 			}
 
 			// Subtitle: up to 2 wrapped inert lines.
@@ -206,6 +247,8 @@ panel_section_draw :: proc(cs: ^core.Open_Session, pt: ^core.Tab, p: ^core.Panel
 				}
 			}
 		}
+		prev_card = true
+		prev_blank = false
 	}
 }
 
@@ -240,7 +283,11 @@ panel_find_row :: proc(tab_id: u64, panel_id, row_id: string) -> (^core.Panel, ^
 panel_row_tip :: proc(h: Hit_Panel_Row) -> (string, string) {
 	_, r := panel_find_row(h.tab_id, h.panel_id, h.row_id)
 	if r == nil do return "", ""
-	if r.clickable do return "Click to open · right-click for actions", ""
+	if r.clickable {
+		if len(r.actions) > 0 do return "Click to open · right-click for actions", ""
+		return "Click to open · right-click to copy id", ""
+	}
+	if len(r.actions) > 0 do return "Right-click for actions", ""
 	return "Right-click to copy id", ""
 }
 
@@ -251,25 +298,7 @@ panel_row_click :: proc(h: Hit_Panel_Row) {
 }
 
 panel_action_run :: proc(cmd: core.Panel_Action) {
-	r: core.Result
-	rid: u64
-	if !client.attached {
-		reply: core.Reply
-		rid = core.inbox_submit(cmd, {kind = .UI}, &reply)
-		core.inbox_drain()
-		r = core.result_clone(reply.result, context.temp_allocator)
-		core.result_free(reply.result)
-	} else if client.sock != nil {
-		r, rid = client_call_wait(cmd, PANEL_ACTION_WAIT)
-	} else {
-		client_facts()
-		id := client_next_id()
-		client_send_raw(core.window_msg_command(cmd, id))
-		for core.window_link_pump() {}
-		core.inbox_drain()
-		rid = client.pending[id] or_else 0
-		r = client_take_result(id)
-	}
+	r, rid := ui_send_user_cmd(cmd, PANEL_ACTION_WAIT)
 	if r.error == "needs_confirmation" {
 		app.redraw = true
 		return
@@ -304,10 +333,13 @@ panel_action_on_event :: proc(ev: core.Event) {
 	}
 }
 
-// True only when the right sidebar is open and shows at least one unfolded panel
-// containing a running structured row (started_ms > 0 && ended_ms == 0).
+// True only when the window is visible, the right sidebar is open (not covered
+// by Deck view, Settings, or Usage), and an unfolded panel shows a running card
+// (started_ms > 0 && ended_ms == 0).
 panel_has_live_timer :: proc() -> bool {
-	if !state.layout.right_open do return false
+	if panel_window_hidden != nil && panel_window_hidden() do return false
+	if !right_column_shown() do return false
+	if deck_shown() || settings_page_shown() || usage_page_shown() do return false
 	right_cs := atlas_page_shown() ? core.home_session() : core.cur_view()
 	pt := core.right_panels_tab(right_cs)
 	if pt == nil do return false

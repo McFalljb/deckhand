@@ -89,6 +89,7 @@ CLASS_NAMES := [Command_Class]string {
 	.Delete          = "delete",
 	.Fs_Write        = "fs_write",
 	.Open_Link       = "open_link",
+	.Panel_Action    = "panel_action",
 }
 MODE_NAMES := [Confirm_Mode]string {
 	.Ask     = "ask",

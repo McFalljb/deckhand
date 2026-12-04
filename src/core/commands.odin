@@ -2401,7 +2401,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if at < 0 && len(tab.panels) >= PANELS_MAX do return fail(fmt.tprintf("too many panels (max %d)", PANELS_MAX)), false
 		p := Panel{id = strings.clone(id), title = strings.clone(cut_utf8(one_line(c.title, context.temp_allocator), PANEL_TITLE_MAX))}
 		n := clamp(PANEL_ROWS_MAX - used, 0, len(c.rows))
-		for row in c.rows[:n] do append(&p.rows, panel_row_sanitize(row))
+		panel_rows_sanitize(c.rows[:n], &p.rows)
 		if len(c.rows) > n do append(&p.rows, Panel_Row{text = fmt.aprintf("+%d more", len(c.rows) - n), tone = .Muted})
 		if at >= 0 {
 			panel_free(&tab.panels[at])
@@ -3129,6 +3129,7 @@ forget_confirmations_for :: proc(tab_id: u64) {
 		case Restart_Session: target = c.tab_id
 		case Reload_File: target = c.tab_id
 		case Markdown_Follow: target = c.tab_id
+		case Panel_Action: target = c.tab_id
 		}
 		// its target, or its requester (a pi tab, Home) is gone
 		if target == tab_id || p.caller.tab_id == tab_id do pending_confirmation_remove(i)

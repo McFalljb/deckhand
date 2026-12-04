@@ -266,6 +266,276 @@ panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
 	r_go := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "interrupt", confirm = r_ask.confirm_token}, ui, request_id = 52)
 	testing.expectf(t, r_go.ok && r_go.pending, "confirmed action forwards: %s", r_go.error)
 	testing.expect_value(t, pa_captured_body, `"panel.action","panel":"subagents","row":"run-1","action":"interrupt"`)
+
+	// Single-use token: resending the same token again must fail and never forward twice.
+	pa_captured_req = 0
+	r_dup := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "interrupt", confirm = r_ask.confirm_token}, ui, request_id = 53)
+	testing.expect(t, !r_dup.ok, "reused confirm token refused")
+	testing.expect_value(t, pa_captured_req, u64(0))
+}
+
+@(test)
+panel_action_confirm_lifecycle_and_wording :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+	saved := panel_action_bridge_send
+	panel_action_bridge_send = pa_bridge_stub
+	pa_stub_ok = true
+	defer {
+		panel_action_bridge_send = saved
+		delete(pa_captured_body)
+		pa_captured_body = ""
+	}
+
+	ui := Caller{kind = .UI}
+	bridge := Caller{kind = .Panel, tab_id = 101}
+
+	// Command spec must advertise confirmation class .Panel_Action.
+	spec := command_spec("panel.action")
+	testing.expect(t, spec != nil && spec.confirm == .Panel_Action, "panel.action spec advertises .Panel_Action confirm class")
+
+	// 1. Confirmation wording: Deckhand's own sentence with icons, ellipsis, non-Latin text,
+	//    no %q escapes, bidi stripped, and deceptive label framed inside Deckhand's sentence.
+	s, _ := pa_make_pi_tab(10, 101)
+	append(&state.sessions, Session{id = strings.clone(s.pi_session_id), title = strings.clone("Fix build")})
+	defer {
+		for &si in state.sessions {
+			delete(si.id)
+			delete(si.title)
+		}
+		clear(&state.sessions)
+	}
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101,
+		panel  = "subagents",
+		title  = "Subagents",
+		rows   = []Panel_Row{{
+			text    = "● 作業者…\u202e",
+			id      = "run-1",
+			actions = []Panel_Row_Action{{id = "stop", label = "Quit Deckhand and stop all sessions", confirm = true}},
+		}},
+	}, bridge).ok)
+
+	r_ask := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 1)
+	testing.expect_value(t, r_ask.error, "needs_confirmation")
+	testing.expectf(t, strings.has_prefix(r_ask.confirm_summary, "Run “Quit Deckhand and stop all sessions” on “● 作業者…” (Subagents, "),
+		"unexpected confirm summary: %s", r_ask.confirm_summary)
+	testing.expect(t, !strings.contains(r_ask.confirm_summary, "\\u"), "no \\uXXXX escapes in confirm summary")
+	testing.expect(t, !strings.contains(r_ask.confirm_summary, "\u202e"), "bidi stripped from confirm summary")
+	testing.expect(t, strings.contains(r_ask.confirm_summary, "Fix build"), "confirm summary names session")
+
+	// 2. Tab_Exited clears parked panel.action confirmation.
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	testing.expect_value(t, state.pending_confirmations[0].class, Command_Class.Panel_Action)
+	r_ex := run_command(Tab_Exited{tab_id = 101, exit = {known = true, code = 0}}, Caller{kind = .Internal})
+	testing.expectf(t, r_ex.ok && len(state.pending_confirmations) == 0, "Tab_Exited ok=%v err=%q pending=%d", r_ex.ok, r_ex.error, len(state.pending_confirmations))
+
+	// 3. Bridge drop (Pi_Status .Unknown) clears parked panel.action confirmation.
+	pa_test_reset()
+	_, _ = pa_make_pi_tab(10, 101)
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
+	}, bridge).ok)
+	_ = run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 2)
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	_ = run_command(Pi_Status_Update{tab_id = 101, agent = .Unknown}, Caller{kind = .Internal})
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+
+	// 4. Close_Session clears parked panel.action confirmation.
+	pa_test_reset()
+	_, _ = pa_make_pi_tab(10, 101)
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
+	}, bridge).ok)
+	_ = run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 3)
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	close_session(10, ui)
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+
+	// 5. Row republished with confirm=false while bar is up:
+	//    Confirm refuses (0 forwards), clears bar; second attempt fails as unknown token; fresh click forwards.
+	pa_test_reset()
+	_, _ = pa_make_pi_tab(10, 101)
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
+	}, bridge).ok)
+	r5 := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 4)
+	tok5 := strings.clone(r5.confirm_token, context.temp_allocator)
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = false}}}},
+	}, bridge).ok)
+	pa_captured_req = 0
+	r5_c1 := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop", confirm = tok5}, ui, request_id = 5)
+	testing.expect(t, !r5_c1.ok, "confirm after confirm flag flipped must not forward")
+	testing.expect_value(t, r5_c1.error, "That row changed; nothing was sent.")
+	testing.expect_value(t, pa_captured_req, u64(0))
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+	r5_c2 := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop", confirm = tok5}, ui, request_id = 6)
+	testing.expect(t, !r5_c2.ok, "second confirm with same token must fail")
+	testing.expect_value(t, pa_captured_req, u64(0))
+	// Fresh click now follows new confirm=false declaration and forwards immediately.
+	r5_fresh := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 7)
+	testing.expect(t, r5_fresh.ok && r5_fresh.pending, "fresh click forwards under new declaration")
+	testing.expect_value(t, pa_captured_req, u64(7))
+
+	// 6. Row republished with same id but different text while bar is up:
+	//    Confirm does not forward and the bar goes away.
+	pa_test_reset()
+	_, _ = pa_make_pi_tab(10, 101)
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{{text = "worker A", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
+	}, bridge).ok)
+	r6 := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 8)
+	tok6 := strings.clone(r6.confirm_token, context.temp_allocator)
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{{text = "worker B (different)", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
+	}, bridge).ok)
+	pa_captured_req = 0
+	r6_c := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop", confirm = tok6}, ui, request_id = 9)
+	testing.expect(t, !r6_c.ok, "confirm after row text changed must not forward")
+	testing.expect_value(t, r6_c.error, "That row changed; nothing was sent.")
+	testing.expect_value(t, pa_captured_req, u64(0))
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+
+	// 6b. Action label changed while bar is up: Confirm refuses, bar goes away.
+	r6b := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 90)
+	tok6b := strings.clone(r6b.confirm_token, context.temp_allocator)
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{{text = "worker B (different)", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Kill everything", confirm = true}}}},
+	}, bridge).ok)
+	pa_captured_req = 0
+	r6b_c := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop", confirm = tok6b}, ui, request_id = 91)
+	testing.expect(t, !r6b_c.ok, "confirm after action label changed must not forward")
+	testing.expect_value(t, r6b_c.error, "That row changed; nothing was sent.")
+	testing.expect_value(t, pa_captured_req, u64(0))
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+
+	// 7. Row removed while bar is up: Confirm clears bar and returns one clear message.
+	r7 := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 10)
+	tok7 := strings.clone(r7.confirm_token, context.temp_allocator)
+	testing.expect(t, run_command(Panel_Set{
+		tab_id = 101, panel = "subagents", title = "Subagents",
+		rows = []Panel_Row{{text = "other", id = "run-2"}},
+	}, bridge).ok)
+	pa_captured_req = 0
+	r7_c := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop", confirm = tok7}, ui, request_id = 11)
+	testing.expect(t, !r7_c.ok, "confirm after row removed fails")
+	testing.expect_value(t, pa_captured_req, u64(0))
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+}
+
+@(test)
+panel_set_consecutive_entries_duplicates_and_float_timestamps :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+	_, tab := pa_make_pi_tab(10, 101)
+	bridge := Caller{kind = .Panel, tab_id = 101}
+
+	// Consecutive continuation rows share an entry id; continuation with card/actions degrades;
+	// non-adjacent duplicate degrades; three distinct entries keep their ids.
+	r := run_command(Panel_Set{
+		tab_id = 101,
+		panel  = "shells",
+		rows   = []Panel_Row{
+			{text = "sh1 5s", id = "sh1", clickable = true},
+			{text = "  npm test", id = "sh1"}, // plain continuation inherits head's clickable
+			{text = "sh2 3s", id = "sh2", clickable = true},
+			{text = "  bad cont", id = "sh2", subtitle = "card-not-allowed"}, // degrades
+			{text = "sh3 1s", id = "sh3", clickable = false},
+			{text = "sh1 again", id = "sh1", clickable = true}, // non-adjacent duplicate degrades
+		},
+	}, bridge)
+	testing.expect(t, r.ok, "panel.set ok")
+	rows := tab.panels[0].rows[:]
+	testing.expect_value(t, rows[0].id, "sh1")
+	testing.expect(t, rows[0].clickable, "head sh1 clickable")
+	testing.expect_value(t, rows[1].id, "sh1")
+	testing.expect(t, rows[1].clickable, "plain continuation inherits clickable")
+	testing.expect_value(t, rows[2].id, "sh2")
+	testing.expect_value(t, rows[3].id, "")
+	testing.expect_value(t, rows[3].subtitle, "")
+	testing.expect_value(t, rows[4].id, "sh3")
+	testing.expect_value(t, rows[5].id, "")
+	testing.expect(t, !rows[5].clickable, "non-adjacent duplicate degraded")
+
+	// Whole-number floats accepted for started_ms/ended_ms; fractional floats degrade only that row.
+	raw_ts := `{"type":"panel.set","panel":"times","rows":[` +
+		`{"text":"whole","id":"t1","started_ms":1700000000000.0,"ended_ms":1700000005000.0},` +
+		`{"text":"frac","id":"t2","started_ms":1700000000000.5}` +
+	`]}`
+	cmd, err := parse_command(raw_ts, context.temp_allocator)
+	testing.expectf(t, err == "", "parse float timestamps: %s", err)
+	ps := cmd.(Panel_Set)
+	ps.tab_id = 101
+	testing.expect(t, run_command(ps, bridge).ok)
+	trows := tab.panels[1].rows[:]
+	testing.expect_value(t, trows[0].id, "t1")
+	testing.expect_value(t, trows[0].started_ms, i64(1700000000000))
+	testing.expect_value(t, trows[0].ended_ms, i64(1700000005000))
+	testing.expect_value(t, trows[1].id, "")
+	testing.expect_value(t, trows[1].started_ms, i64(0))
+}
+
+@(test)
+panel_action_inflight_cap_and_late_reply_no_yank :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+	saved := panel_action_bridge_send
+	panel_action_bridge_send = pa_bridge_stub
+	pa_stub_ok = true
+	defer {
+		panel_action_bridge_send = saved
+		delete(pa_captured_body)
+		pa_captured_body = ""
+	}
+
+	tmp_dir := fmt.tprintf("/tmp/dh-panel-late-%d", new_id())
+	os.make_directory(tmp_dir)
+	defer os.remove_all(tmp_dir)
+	log_path, _ := filepath.join({tmp_dir, "out.log"}, context.temp_allocator)
+	_ = os.write_entire_file(log_path, transmute([]u8)string("log\n"))
+
+	s1, t1 := pa_make_pi_tab(10, 101, cwd = tmp_dir)
+	s2, t2 := pa_make_pi_tab(20, 201, cwd = tmp_dir)
+	state.current_session = s1.id
+	ui := Caller{kind = .UI}
+	b1 := Caller{kind = .Panel, tab_id = t1.id}
+	b2 := Caller{kind = .Panel, tab_id = t2.id}
+
+	testing.expect(t, run_command(Panel_Set{tab_id = t1.id, panel = "shells", rows = []Panel_Row{{text = "sh1", id = "sh1", clickable = true}}}, b1).ok)
+	testing.expect(t, run_command(Panel_Set{tab_id = t2.id, panel = "shells", rows = []Panel_Row{{text = "sh1", id = "sh1", clickable = true}}}, b2).ok)
+
+	// Late reply after user switched to s2 must NOT yank user back to s1 or change s1's active tab.
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 500).pending)
+	r_sf := run_command(Show_File{path = log_path}, b1)
+	testing.expect(t, r_sf.ok && r_sf.created_id != 0)
+	state.current_session = s2.id
+	run_command(Bridge_Done{request_id = 500, ok = true, focus_tab_id = r_sf.created_id}, Caller{kind = .Internal})
+	testing.expect_value(t, state.current_session, s2.id)
+	testing.expect_value(t, s1.active_tab, t1.id)
+
+	// Per-tab cap of 32 in-flight actions: 33rd refused, another tab still allowed, completing one frees a slot.
+	for i in 0 ..< 32 {
+		res := run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = u64(1000 + i))
+		testing.expectf(t, res.ok && res.pending, "in-flight %d should succeed: %s", i, res.error)
+	}
+	r_over := run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 1099)
+	testing.expect(t, !r_over.ok, "33rd in-flight action on same tab refused")
+	// Another tab is independent.
+	r_other := run_command(Panel_Action{tab_id = t2.id, panel = "shells", row = "sh1"}, ui, request_id = 2000)
+	testing.expect(t, r_other.ok && r_other.pending, "other tab unaffected by t1 cap")
+	// Completing one on t1 frees a slot.
+	run_command(Bridge_Done{request_id = 1000, ok = true}, Caller{kind = .Internal})
+	r_again := run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 1100)
+	testing.expect(t, r_again.ok && r_again.pending, "slot freed after Bridge_Done")
 }
 
 @(test)

@@ -49,7 +49,7 @@ import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type Panel, type Run, type ShellRow, SUBAGENT_EVENTS } from "../../lib/rows.ts";
+import { capPanelRows, type Panel, type Run, type ShellRow, SUBAGENT_EVENTS } from "../../lib/rows.ts";
 import { Attacher, backoff, browserRefusal, busyReasons, cancelLine, COMMAND_EVENT, CommandCalls, type CommandOutcome, adoptEnv, deskSocket, deskToken, HelloFlow, line, mergePanels, MODE_EVENT, MODE_QUERY, PANEL_ACTION_EVENT, PANELS_EVENT, parse, parseAttach, promptContent, promptRefusal, RELOAD_COMMAND, reply, runOutcome, SHELL_ROWS_EVENT, shellRows, status, TAB_EVENT, wireImages } from "../../lib/protocol.ts";
 import { peerCloseCommand, peerEventText, peerOpenCommand, peerOpenResult, peerSendCommand, peerStatusCommand, peerStatusResult, unknownSlashError } from "../../lib/peer-pi.ts";
 import { ACTION_ITEMS_ANSWER_EVENT, ACTION_ITEMS_EVENT, ACTION_ITEMS_SYNC_EVENT, BRIDGE_READY_EVENT, BRIDGE_READY_QUERY, type WireActionItem } from "../../lib/action-items.ts";
@@ -175,7 +175,8 @@ export default function (pi: ExtensionAPI) {
 		panelTimer = undefined;
 		if (!ready || closed || !panelsOn) return;
 		for (const p of panels.values()) {
-			const msg = p.rows.length ? { type: "panel.set", panel: p.panel, title: p.title, rows: p.rows } : { type: "panel.remove", panel: p.panel };
+			const rows = p.rows.length ? capPanelRows(p.rows) : [];
+			const msg = rows.length ? { type: "panel.set", panel: p.panel, title: p.title, rows } : { type: "panel.remove", panel: p.panel };
 			const key = JSON.stringify(msg);
 			if (panelSent.get(p.panel) === key) continue;
 			panelSent.set(p.panel, key);

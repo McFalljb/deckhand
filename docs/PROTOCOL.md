@@ -1388,11 +1388,11 @@ widths, fonts, colours from tones).
 - `rows`: the same `Line` as the pi integration's `lib/rows.ts`: required `text` (plain-text fallback
   for older windows) plus optional `tone` (`accent`, `muted`, `dim`, `warning`, `success`, `error`;
   unknown tones show as plain text), `head`, and additive structured/interactive fields:
-  - `id`: 1–64 ASCII `[A-Za-z0-9_.:-]` (required when `clickable` or `actions` is set; enables right-click **Copy id**).
+  - `id`: 1–64 ASCII `[A-Za-z0-9_.:-]` (required when `clickable` or `actions` is set; enables right-click **Copy id**). Consecutive rows sharing an `id` form one entry whose first row is the head and whose immediately following rows must be plain continuations (no card fields or `actions`, inheriting the head's `clickable`). Any continuation carrying card fields or `actions`, or any non-adjacent duplicate `id` within the panel, degrades to plain text.
   - `subtitle`: inert secondary text (max 240 bytes, rendered up to 2 wrapped lines with no links).
   - `badge`: state label (max 32 bytes, colored by `tone`).
   - `chips`: up to 6 `{label, tone?}` tags (each label max 48 bytes).
-  - `started_ms`, `ended_ms`: non-negative Unix epoch ms (`started_ms > 0` with `ended_ms == 0` ticks a local 1 Hz elapsed counter in the window only while visible and unfolded).
+  - `started_ms`, `ended_ms`: non-negative integer milliseconds (Unix epoch ms; whole-number floats are accepted, fractional values degrade the row; `started_ms > 0` with `ended_ms == 0` ticks a local 1 Hz elapsed counter in the window only while visible and unfolded).
   - `clickable`: bool (primary click dispatches `panel.action` with `action: "default"`).
   - `actions`: up to 4 `{id, label, tone?, confirm?}` context-menu actions (`id` 1–32 ASCII `[A-Za-z0-9_-]`, unique per row, never `"default"`; `label` max 48 bytes, one line; `confirm: true` enforces Deckhand's confirmation bar before forwarding).
   Every structured field is validated and sanitized in core (control, bidi, invisible characters stripped; invalid UTF-8 rejected). A row whose structured fields fail validation degrades to its plain `text` rather than refusing the panel. `rows: []` is a valid, empty panel; the bridge sends `panel.remove` instead.

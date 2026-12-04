@@ -2304,9 +2304,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `/guardrails` lists the rules.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a
-  **Shells** panel. Click a shell row in the right sidebar (local Mac sessions) to open its output
-  log in an editor tab (running or finished; if the log is gone, a toast says so), or right-click
-  any shell or timer row for **Copy id**. A reload or restart waits until they end. A `bash_bg` command that finishes
+  **Shells** panel. When Deckhand's bundled `shell` extension is active (local Mac sessions), click
+  either line of a shell entry in the right sidebar to open its output log in an editor tab (running
+  or finished; if the log is gone, a toast says so), or right-click any shell or timer entry for
+  **Copy id**. A reload or restart waits until they end. A `bash_bg` command that finishes
   within a second returns its exit status, output path and last lines inline in the tool result
   with no follow-up notice. Notices that pile up while the agent is running (or land within 250 ms
   while idle) are combined into one bounded follow-up message (older entries collapse to their

@@ -303,6 +303,7 @@ Command_Class :: enum {
 	Delete, // delete_path (to the Trash); later: remove projects, sessions
 	Fs_Write, // a bound control caller creating or renaming outside its own project
 	Open_Link, // a Markdown tab's web or mail link followed by a caller other than the user
+	Panel_Action, // a structured panel row's confirmed action (panel.action)
 }
 
 // How a caller's destructive commands of one class are confirmed.

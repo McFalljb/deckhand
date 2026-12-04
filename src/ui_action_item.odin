@@ -1200,22 +1200,7 @@ action_item_tip :: proc(h: Hit_Action_Item_UI) -> (string, string) {
 
 @(private = "file")
 action_item_send_answer :: proc(cmd: core.Action_Item_Answer) -> (r: core.Result, request_id: u64) {
-	if !client.attached {
-		reply: core.Reply
-		request_id = core.inbox_submit(cmd, {kind = .UI}, &reply)
-		core.inbox_drain()
-		r = core.result_clone(reply.result, context.temp_allocator)
-		core.result_free(reply.result)
-		return
-	}
-	if client.sock != nil do return client_call_wait(cmd, ACTION_ITEM_ANSWER_WAIT)
-	client_facts()
-	id := client_next_id()
-	client_send_raw(core.window_msg_command(cmd, id))
-	for core.window_link_pump() {}
-	core.inbox_drain()
-	request_id = client.pending[id] or_else 0
-	return client_take_result(id), request_id
+	return ui_send_user_cmd(cmd, ACTION_ITEM_ANSWER_WAIT)
 }
 
 // Runs from frame() (main.odin): finishes any completed answer outside core's emit_event drain,

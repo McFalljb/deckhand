@@ -206,10 +206,16 @@ Menu_Target :: union {
 	Menu_Panel_Row, // a right-sidebar panel row (right click: ui_panel.odin)
 }
 
+Menu_Panel_Action :: struct {
+	id:    string,
+	label: string,
+}
+
 Menu_Panel_Row :: struct {
 	tab_id:   u64,
 	panel_id: string,
 	row_id:   string,
+	valid:    bool,
 }
 
 Menu_Review_Model :: struct {}
@@ -225,6 +231,7 @@ Menu :: struct {
 	selected:      int, // keyboard selection, -1 = none
 	models:        [dynamic]core.Pi_Model_Entry, // heap snapshot taken once in menu_open
 	default_model: string, // heap snapshot of pi_default_model() taken once in menu_open
+	panel_actions: [dynamic]Menu_Panel_Action, // heap snapshot of Menu_Panel_Row actions taken once in menu_open
 }
 menu: Menu
 
@@ -248,7 +255,25 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 		anchor  = l.anchor != "" ? strings.clone(l.anchor) : "",
 	}
 	if n, ok := target.(core.Menu_New_Session); ok do menu.target = core.Menu_New_Session{project_id = n.project_id, cwd = strings.clone(n.cwd), run = strings.clone(n.run), folder = strings.clone(n.folder), flags = n.flags}
-	if pr, ok := target.(Menu_Panel_Row); ok do menu.target = Menu_Panel_Row{tab_id = pr.tab_id, panel_id = strings.clone(pr.panel_id), row_id = strings.clone(pr.row_id)}
+	if pr, ok := target.(Menu_Panel_Row); ok {
+		heap := runtime.heap_allocator()
+		if menu.panel_actions.allocator.procedure == nil do menu.panel_actions = make([dynamic]Menu_Panel_Action, heap)
+		snap := Menu_Panel_Row{
+			tab_id   = pr.tab_id,
+			panel_id = strings.clone(pr.panel_id),
+			row_id   = strings.clone(pr.row_id),
+		}
+		if p, r := panel_find_row(pr.tab_id, pr.panel_id, pr.row_id); p != nil && r != nil {
+			snap.valid = true
+			for a in r.actions {
+				append(&menu.panel_actions, Menu_Panel_Action{
+					id    = strings.clone(a.id, heap),
+					label = strings.clone(a.label, heap),
+				})
+			}
+		}
+		menu.target = snap
+	}
 	#partial switch _ in target {
 	case Menu_Job_Model, Menu_Review_Model:
 		heap := runtime.heap_allocator()
@@ -295,6 +320,11 @@ menu_close :: proc() {
 	heap := runtime.heap_allocator()
 	for m in menu.models do delete(m.id, heap)
 	clear(&menu.models)
+	for a in menu.panel_actions {
+		delete(a.id, heap)
+		delete(a.label, heap)
+	}
+	clear(&menu.panel_actions)
 	delete(menu.default_model, heap)
 	menu.default_model = ""
 	menu.target = nil
@@ -504,13 +534,12 @@ menu_items :: proc() -> []core.Menu_Item {
 		sep(&items)
 		append(&items, core.Menu_Item{label = "Show hidden", check = state.sidebar.show_hidden, cmd = core.Set_Filter{show_hidden = !state.sidebar.show_hidden}})
 	case Menu_Panel_Row:
-		p, r := panel_find_row(t.tab_id, t.panel_id, t.row_id)
-		if p != nil && r != nil {
-			for a in r.actions {
-				append(&items, core.Menu_Item{label = a.label, cmd = core.Panel_Action{tab_id = t.tab_id, panel = p.id, row = r.id, action = a.id}})
+		if t.valid {
+			for a in menu.panel_actions {
+				append(&items, core.Menu_Item{label = a.label, cmd = core.Panel_Action{tab_id = t.tab_id, panel = t.panel_id, row = t.row_id, action = a.id}})
 			}
-			if len(r.actions) > 0 do sep(&items)
-			append(&items, core.Menu_Item{label = "Copy id", copy = r.id})
+			if len(menu.panel_actions) > 0 do sep(&items)
+			append(&items, core.Menu_Item{label = "Copy id", copy = t.row_id})
 		}
 	}
 	return items[:]
@@ -1395,6 +1424,9 @@ hit_inert :: proc(h: Hit) -> bool {
 		}
 	case Hit_Action_Item_UI:
 		return x.what == .Scrim || x.what == .Field
+	case Hit_Panel_Row:
+		_, r := panel_find_row(x.tab_id, x.panel_id, x.row_id)
+		return r == nil || !r.clickable
 	}
 	return false
 }

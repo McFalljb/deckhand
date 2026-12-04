@@ -3292,19 +3292,19 @@ Set_Confirm_Policy.a	dump	Set_Confirm_Policy{caller=.Internal, class=.Session_Re
 Set_Confirm_Policy.a	p.wire	=dump
 Set_Confirm_Policy.a	ui.wire	=p.wire
 Set_Confirm_Policy.a	clone	same
-Set_Confirm_Policy.b	log	{"type":"set_confirm_policy","caller":"mod","class":"open_link","mode":"auto"}
+Set_Confirm_Policy.b	log	{"type":"set_confirm_policy","caller":"mod","class":"panel_action","mode":"auto"}
 Set_Confirm_Policy.b	red	=log
 Set_Confirm_Policy.b	wire	=log
-Set_Confirm_Policy.b	var	{"set_confirm_policy":{"caller":"mod","class":"open_link","mode":"auto"}}
-Set_Confirm_Policy.b	dump	Set_Confirm_Policy{caller=.Mod, class=.Open_Link, mode=.Auto}
+Set_Confirm_Policy.b	var	{"set_confirm_policy":{"caller":"mod","class":"panel_action","mode":"auto"}}
+Set_Confirm_Policy.b	dump	Set_Confirm_Policy{caller=.Mod, class=.Panel_Action, mode=.Auto}
 Set_Confirm_Policy.b	p.wire	=dump
 Set_Confirm_Policy.b	ui.wire	=p.wire
 Set_Confirm_Policy.b	clone	same
-Set_Confirm_Policy.c	log	{"type":"set_confirm_policy","caller":"mod","class":"open_link","mode":"auto"}
+Set_Confirm_Policy.c	log	{"type":"set_confirm_policy","caller":"mod","class":"panel_action","mode":"auto"}
 Set_Confirm_Policy.c	red	=log
 Set_Confirm_Policy.c	wire	=log
-Set_Confirm_Policy.c	var	{"set_confirm_policy":{"caller":"mod","class":"open_link","mode":"auto"}}
-Set_Confirm_Policy.c	dump	Set_Confirm_Policy{caller=.Mod, class=.Open_Link, mode=.Auto}
+Set_Confirm_Policy.c	var	{"set_confirm_policy":{"caller":"mod","class":"panel_action","mode":"auto"}}
+Set_Confirm_Policy.c	dump	Set_Confirm_Policy{caller=.Mod, class=.Panel_Action, mode=.Auto}
 Set_Confirm_Policy.c	p.wire	=dump
 Set_Confirm_Policy.c	ui.wire	=p.wire
 Set_Confirm_Policy.c	clone	same

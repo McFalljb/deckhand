@@ -41,6 +41,8 @@ panel_actions_pending: [dynamic]Panel_Action_Pending
 // Bridge send hook (swapped by unit tests).
 panel_action_bridge_send := socket_bridge_send_raw
 
+PANEL_ACTIONS_IN_FLIGHT_MAX :: 32
+
 panel_row_id_ok :: proc(id: string) -> bool {
 	if len(id) == 0 || len(id) > PANEL_ROW_ID_MAX do return false
 	for i in 0 ..< len(id) {
@@ -137,8 +139,76 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 	return out
 }
 
+@(private = "file")
+panel_row_is_plain_struct :: proc(r: Panel_Row) -> bool {
+	return r.subtitle == "" && r.badge == "" && len(r.chips) == 0 && r.started_ms == 0 && r.ended_ms == 0 && len(r.actions) == 0
+}
+
+@(private = "file")
+panel_row_strip_struct :: proc(r: ^Panel_Row) {
+	delete(r.id)
+	delete(r.subtitle)
+	delete(r.badge)
+	for ch in r.chips do delete(ch.label)
+	delete(r.chips)
+	for a in r.actions {
+		delete(a.id)
+		delete(a.label)
+	}
+	delete(r.actions)
+	r.id, r.subtitle, r.badge = "", "", ""
+	r.chips = nil
+	r.actions = nil
+	r.started_ms, r.ended_ms = 0, 0
+	r.clickable = false
+}
+
+// Sanitizes a panel's rows in order, enforcing the consecutive-entry rule:
+// consecutive rows sharing an id form one entry whose first row is the head;
+// immediately following rows with the same id must be plain (no card fields,
+// no actions) and take the head's `clickable`. A continuation carrying card
+// fields or actions, or any non-adjacent duplicate id, degrades to plain text.
+panel_rows_sanitize :: proc(raw_rows: []Panel_Row, out: ^[dynamic]Panel_Row) {
+	seen := make(map[string]bool, len(raw_rows), context.temp_allocator)
+	run_id := ""
+	run_clickable := false
+	for raw in raw_rows {
+		row := panel_row_sanitize(raw)
+		if row.id == "" {
+			run_id = ""
+			run_clickable = false
+			append(out, row)
+			continue
+		}
+		if row.id == run_id {
+			if !panel_row_is_plain_struct(row) {
+				panel_row_strip_struct(&row)
+				run_id = ""
+				run_clickable = false
+			} else {
+				row.clickable = run_clickable
+			}
+			append(out, row)
+			continue
+		}
+		if seen[row.id] {
+			panel_row_strip_struct(&row)
+			run_id = ""
+			run_clickable = false
+			append(out, row)
+			continue
+		}
+		key := strings.clone(row.id, context.temp_allocator)
+		seen[key] = true
+		run_id = key
+		run_clickable = row.clickable
+		append(out, row)
+	}
+}
+
 panel_action_clear_tab :: proc(tab_id: u64) {
 	if tab_id == 0 do return
+	forget_confirmations_for(tab_id)
 	for i := len(panel_actions_pending) - 1; i >= 0; i -= 1 {
 		if panel_actions_pending[i].tab_id != tab_id do continue
 		delete(panel_actions_pending[i].shown_tabs)
@@ -164,7 +234,8 @@ panel_action_record_show_file :: proc(caller_tab_id, session_id, shown_tab_id: u
 
 // Handles Bridge_Done for an in-flight panel.action. Focuses `focus_tab_id`
 // ONLY if it was opened/re-used by `show_file` during this exact request, is in
-// the same session, and is a file-viewing tab (Markdown or Editor).
+// the same session, the user is still viewing that session, and it is a
+// file-viewing tab (Markdown or Editor).
 panel_action_bridge_done :: proc(c: Bridge_Done) -> bool {
 	idx := -1
 	for p, i in panel_actions_pending {
@@ -179,6 +250,7 @@ panel_action_bridge_done :: proc(c: Bridge_Done) -> bool {
 	defer delete(p.shown_tabs)
 
 	if !c.ok || c.focus_tab_id == 0 do return false
+	if state.current_session != p.session_id do return false
 	allowed := false
 	for id in p.shown_tabs do if id == c.focus_tab_id {
 		allowed = true
@@ -195,22 +267,71 @@ panel_action_bridge_done :: proc(c: Bridge_Done) -> bool {
 		return false
 	}
 	session_show_tab(sess, tab.id)
-	focus_session(sess.id, {kind = .UI})
 	window_state_changed()
 	return true
 }
 
+@(private = "file")
+panel_find_confirm :: proc(token: string, c: Panel_Action) -> int {
+	if token == "" do return -1
+	for p, i in state.pending_confirmations {
+		if p.token != token do continue
+		if pc, is := p.command.(Panel_Action); is && pc.tab_id == c.tab_id && pc.panel == c.panel && pc.row == c.row && pc.action == c.action do return i
+	}
+	return -1
+}
+
+@(private = "file")
+panel_drop_confirm :: proc(token: string, c: Panel_Action) -> bool {
+	idx := panel_find_confirm(token, c)
+	if idx < 0 do return false
+	pending_confirmation_remove(idx)
+	window_state_changed()
+	return true
+}
+
+@(private = "file")
+panel_confirm_what :: proc(sess: ^Open_Session, p: ^Panel, r: ^Panel_Row, act_label: string) -> string {
+	row_raw := r.text != "" ? r.text : r.id
+	row_lbl, ok_r := panel_clean_text(row_raw, 64, context.temp_allocator)
+	if !ok_r || row_lbl == "" do row_lbl = r.id
+	clean_act, ok_a := panel_clean_text(act_label, PANEL_ACTION_LABEL_MAX, context.temp_allocator)
+	if !ok_a || clean_act == "" do clean_act = "action"
+	panel_raw := p.title != "" ? p.title : p.id
+	clean_panel, ok_p := panel_clean_text(panel_raw, 48, context.temp_allocator)
+	if !ok_p || clean_panel == "" do clean_panel = p.id
+	return fmt.tprintf("Run “%s” on “%s” (%s, %s)?", clean_act, row_lbl, clean_panel, session_where(sess))
+}
+
 panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> (Result, bool) {
+	action := c.action == "" ? "default" : c.action
+	norm := Panel_Action{tab_id = c.tab_id, panel = c.panel, row = c.row, action = action, confirm = c.confirm}
+
 	sess, tab := pi_tab(c.tab_id)
-	if sess == nil || tab == nil do return fail("no such pi tab"), false
-	if tab.status != .Running do return fail("the tab's process has exited"), false
-	if !panel_row_id_ok(c.row) do return fail("invalid panel row id"), false
+	if sess == nil || tab == nil {
+		ch := panel_drop_confirm(c.confirm, norm)
+		return fail("no such pi tab"), ch
+	}
+	if tab.status != .Running {
+		ch := panel_drop_confirm(c.confirm, norm)
+		return fail("the tab's process has exited"), ch
+	}
+	if !panel_row_id_ok(c.row) {
+		ch := panel_drop_confirm(c.confirm, norm)
+		return fail("invalid panel row id"), ch
+	}
 
 	panel_id := one_line(c.panel, context.temp_allocator)
-	if r, bad := check_panel_id(panel_id); bad do return r, false
+	if r, bad := check_panel_id(panel_id); bad {
+		ch := panel_drop_confirm(c.confirm, norm)
+		return r, ch
+	}
+	norm.panel = panel_id
 
-	action := c.action == "" ? "default" : c.action
-	if action != "default" && !panel_action_id_ok(action) do return fail("invalid panel action id"), false
+	if action != "default" && !panel_action_id_ok(action) {
+		ch := panel_drop_confirm(c.confirm, norm)
+		return fail("invalid panel action id"), ch
+	}
 
 	p_ptr: ^Panel
 	for &p in tab.panels {
@@ -219,7 +340,10 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 			break
 		}
 	}
-	if p_ptr == nil do return fail("no such panel"), false
+	if p_ptr == nil {
+		if panel_drop_confirm(c.confirm, norm) do return fail("That row changed; nothing was sent."), true
+		return fail("no such panel"), false
+	}
 
 	r_ptr: ^Panel_Row
 	for &r in p_ptr.rows {
@@ -228,12 +352,18 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 			break
 		}
 	}
-	if r_ptr == nil do return fail("no such panel row"), false
+	if r_ptr == nil {
+		if panel_drop_confirm(c.confirm, norm) do return fail("That row changed; nothing was sent."), true
+		return fail("no such panel row"), false
+	}
 
 	needs_confirm := false
 	act_label := ""
 	if action == "default" {
-		if !r_ptr.clickable do return fail("panel row is not clickable"), false
+		if !r_ptr.clickable {
+			if panel_drop_confirm(c.confirm, norm) do return fail("That row changed; nothing was sent."), true
+			return fail("panel row is not clickable"), false
+		}
 	} else {
 		found := false
 		for a in r_ptr.actions {
@@ -244,16 +374,35 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 				break
 			}
 		}
-		if !found do return fail("unknown panel action"), false
+		if !found {
+			if panel_drop_confirm(c.confirm, norm) do return fail("That row changed; nothing was sent."), true
+			return fail("unknown panel action"), false
+		}
 	}
 
-	if needs_confirm {
-		row_lbl := cut_utf8(strings.trim_space(one_line(r_ptr.text, context.temp_allocator)), 64)
-		if row_lbl == "" do row_lbl = r_ptr.id
-		clean_act := cut_utf8(strings.trim_space(one_line(act_label, context.temp_allocator)), PANEL_ACTION_LABEL_MAX)
-		what := fmt.tprintf("%s on %q?", clean_act, row_lbl)
-		r, proceed, ch := confirm_gate(c, .Tab_Close, caller, c.confirm, what, force_ask = true)
+	confirm_ch := false
+	if needs_confirm || c.confirm != "" {
+		what := panel_confirm_what(sess, p_ptr, r_ptr, act_label)
+		if c.confirm != "" {
+			if idx := panel_find_confirm(c.confirm, norm); idx >= 0 {
+				if !needs_confirm || state.pending_confirmations[idx].summary != asked_by(caller, what) {
+					pending_confirmation_remove(idx)
+					window_state_changed()
+					return fail("That row changed; nothing was sent."), true
+				}
+			}
+		}
+		r, proceed, ch := confirm_gate(norm, .Panel_Action, caller, c.confirm, what, force_ask = true)
 		if !proceed do return r, ch
+		confirm_ch = ch
+	}
+
+	in_flight := 0
+	for p in panel_actions_pending {
+		if p.tab_id == tab.id do in_flight += 1
+	}
+	if in_flight >= PANEL_ACTIONS_IN_FLIGHT_MAX {
+		return fail("too many panel actions in flight for this tab"), confirm_ch
 	}
 
 	b := strings.builder_make(context.temp_allocator)
@@ -265,7 +414,7 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 	json_quote(&b, action)
 
 	if !panel_action_bridge_send(tab.id, request_id, strings.to_string(b)) {
-		return fail("no bridge connected for this tab"), false
+		return fail("no bridge connected for this tab"), confirm_ch
 	}
 	if request_id != 0 {
 		heap := runtime.heap_allocator()
@@ -277,5 +426,5 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 			shown_tabs = make([dynamic]u64, 0, 2, heap),
 		})
 	}
-	return {ok = true, pending = true}, false
+	return {ok = true, pending = true}, confirm_ch
 }

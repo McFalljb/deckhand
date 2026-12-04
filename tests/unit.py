@@ -41,6 +41,7 @@ TIMING = [
     "markdown_parse_1mb",
     "markdown_layout_pathological",
     "markdown_html_pathological",
+    "memory_snapshot_warm_perf_5000_entries_and_virtualization",
     "reload_burst",
     "editor_perf_50k",
     "syntax_large_parse",

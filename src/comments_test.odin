@@ -619,10 +619,12 @@ comments_app_box_crop_at_click :: proc(t: ^testing.T) {
 	append(&c_sess(a).tabs, app_tab)
 	box := core.App_Box{id = "e:3:1", label = "coin", rect = {300, 200, 16, 16}}
 	crop := c_crop(32)
+	crop_path := strings.clone(crop, context.temp_allocator) // comments_draft_box takes ownership and comments_draft_end frees crop
+	testing.expect(t, os.exists(crop_path), "crop exists before cancel")
 	comments_draft_box(app_tab.id, box, crop)
-	testing.expect_value(t, comments_ui.draft.crop, crop)
+	testing.expect_value(t, comments_ui.draft.crop, crop_path)
 	comments_draft_end()
-	testing.expect(t, !os.exists(crop), "Cancel removes the crop")
+	testing.expect(t, !os.exists(crop_path), "Cancel removes the crop")
 	// Add: the comment keeps the crop taken at the click
 	crop = c_crop(32)
 	id, err := app_comment_add(app_tab.id, box.id, box.label, box.rect, "collect it", crop)

@@ -40,8 +40,12 @@ perf_verdict :: proc(took, budget: time.Duration, gate: int, strict: bool) -> (o
 	return true, took > limit
 }
 
+perf_strict :: proc() -> bool {
+	return os.get_env("DECKHAND_PERF_STRICT", context.temp_allocator) == "1"
+}
+
 perf_expect :: proc(t: ^testing.T, label: string, took, budget: time.Duration, gate := PERF_GATE, loc := #caller_location) -> bool {
-	strict := os.get_env("DECKHAND_PERF_STRICT", context.temp_allocator) == "1"
+	strict := perf_strict()
 	ms :: proc(d: time.Duration) -> f64 {return f64(d) / f64(time.Millisecond)}
 	over, fails := perf_verdict(took, budget, gate, strict)
 	if !over {

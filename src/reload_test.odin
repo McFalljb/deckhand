@@ -394,18 +394,28 @@ reload_burst :: proc(t: ^testing.T) {
 	paths := make([dynamic]string, context.temp_allocator)
 	for i in 0 ..< 20_000 do append(&paths, fmt.tprintf("%s/extensions/pkg/src/f%d.ts", ad, i))
 	for i in 0 ..< 1000 do append(&paths, fmt.tprintf("%s/extensions/pkg/node_modules/x/f%d.js", ad, i))
-	// CPU time (this thread's), the best of 5 (each from a fresh watcher): a busy machine does not
-	// fail it. The test build is unoptimized and about 1 µs a path: 19.5-25 ms a run on an M-series
-	// Mac at load 12, 28-50 ms on CI's shared runners (#116), so 20 ms of a single run was over on
-	// nearly every run; release builds take about half. Same for reload_flush: a single flush on a
-	// loaded CI runner (load 19) can spike past 50 ms even though it normally takes <1 ms.
-	took_events := time.Duration(1 << 62)
-	took_flush := time.Duration(1 << 62)
+	// Same-process baseline of RELOAD_CHANGED_MAX + 4 paths (pays the capped first-N credential/
+	// dedup cost once) so we verify the 20,000-path tail stays cheap regardless of runner speed.
+	small_n := core.RELOAD_CHANGED_MAX + 4
+	small_paths := make([dynamic]string, context.temp_allocator)
+	for i in 0 ..< small_n do append(&small_paths, paths[i])
+	for i in 0 ..< 10 do append(&small_paths, paths[20_000 + i])
+	took_small := time.Duration(1 << 62)
 	for round in 0 ..< 5 {
 		if round > 0 {
 			r_reset("alpha", "beta")
 			core.reload_build({"/tmp/alpha"})
 		}
+		t0 := core.thread_cpu_now()
+		for p in small_paths do core.reload_fs_event(p)
+		took_small = min(took_small, core.thread_cpu_since(t0))
+		testing.expect(t, core.reload_flush(time.tick_add(time.tick_now(), 2 * time.Second)))
+	}
+	took_events := time.Duration(1 << 62)
+	took_flush := time.Duration(1 << 62)
+	for _ in 0 ..< 5 {
+		r_reset("alpha", "beta")
+		core.reload_build({"/tmp/alpha"})
 		t0 := core.thread_cpu_now()
 		for p in paths do core.reload_fs_event(p)
 		took_events = min(took_events, core.thread_cpu_since(t0))
@@ -413,12 +423,27 @@ reload_burst :: proc(t: ^testing.T) {
 		testing.expect(t, core.reload_flush(time.tick_add(time.tick_now(), 2 * time.Second)))
 		took_flush = min(took_flush, core.thread_cpu_since(t1))
 	}
-	// hosted CI runners are shared and slower: a looser limit there (CI is set by GitHub Actions)
+	// Past RELOAD_CHANGED_MAX, each path skips settings_credential and dedup: 20k paths stays
+	// within a small multiple of the capped baseline (typically ~1.1-2x; running credential checks
+	// or quadratic dedup on all 20k paths jumps >100x). Flush stays O(RELOAD_CHANGED_MAX).
+	testing.expectf(t, took_events <= max(took_small * 5, 20 * time.Millisecond),
+		"reload_burst: 20k paths (%v) exceeded 5x the %d-path baseline (%v)", took_events, small_n, took_small)
+	testing.expectf(t, took_flush <= max(took_small * 2, 5 * time.Millisecond),
+		"reload_burst: flush (%v) exceeded 2x the %d-path baseline (%v)", took_flush, small_n, took_small)
+	// Absolute ms budgets stay gated under DECKHAND_PERF_STRICT=1 (quiet perf runs); default runs
+	// report the measured numbers without noisy false-alarm warnings on busy machines.
 	on_ci := os.get_env("CI", context.temp_allocator) != ""
 	limit := on_ci ? 40 * time.Millisecond : 25 * time.Millisecond
 	flush_limit := on_ci ? 10 * time.Millisecond : 5 * time.Millisecond
-	core.perf_expect(t, "reload_burst: 20k FSEvents paths, best of 5 (release builds: about half)", took_events, limit)
-	core.perf_expect(t, "reload_burst: the report, best of 5", took_flush, flush_limit)
+	if core.perf_strict() {
+		core.perf_expect(t, "reload_burst: 20k FSEvents paths, best of 5 (release builds: about half)", took_events, limit)
+		core.perf_expect(t, "reload_burst: the report, best of 5", took_flush, flush_limit)
+	} else {
+		ms :: proc(d: time.Duration) -> f64 {return f64(d) / f64(time.Millisecond)}
+		fmt.printfln("PERF reload_burst: 20k FSEvents paths, best of 5: took %.2f ms (%d-path baseline %.2f ms, ratio %.1fx)",
+			ms(took_events), small_n, ms(took_small), took_small > 0 ? f64(took_events) / f64(took_small) : 0)
+		fmt.printfln("PERF reload_burst: the report, best of 5: took %.2f ms", ms(took_flush))
+	}
 	log.infof("20k FSEvents paths: %v; the report: %v", took_events, took_flush)
 	testing.expect_value(t, len(state.reload.changed), core.RELOAD_CHANGED_MAX)
 	testing.expect_value(t, state.reload.changed_more, 20_000 - core.RELOAD_CHANGED_MAX)

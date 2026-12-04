@@ -19,6 +19,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isTodoRestatementText } from "./rows.ts";
 
 export const BRIDGE_MCP_SERVER = "deckhand-pi";
 
@@ -609,11 +610,13 @@ export function toolResultToMcpContent(content: unknown): McpContentBlock[] {
 
 /**
  * Walks backward from the end of `messages` until the nearest assistant message, collecting
- * trailing `toolResult` messages (and any user steer text injected between them).
+ * trailing `toolResult` messages, any user steer text injected between them, and any Deckhand
+ * todo restatements (kept separate so they are not mislabeled as user steer).
  */
-export function extractTrailingToolResults(messages: readonly any[]): { results: ExtractedToolResult[]; steerText: string } {
+export function extractTrailingToolResults(messages: readonly any[]): { results: ExtractedToolResult[]; steerText: string; noteText: string } {
 	const results: ExtractedToolResult[] = [];
 	const steers: string[] = [];
+	const notes: string[] = [];
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i];
 		if (m?.role === "toolResult" && typeof m.toolCallId === "string" && m.toolCallId) {
@@ -622,10 +625,12 @@ export function extractTrailingToolResults(messages: readonly any[]): { results:
 			break;
 		} else if (m?.role === "user") {
 			const t = textOf(m.content).trim();
-			if (t) steers.unshift(t);
+			if (!t) continue;
+			if (isTodoRestatementText(t)) notes.unshift(t);
+			else steers.unshift(t);
 		}
 	}
-	return { results, steerText: steers.join("\n") };
+	return { results, steerText: steers.join("\n"), noteText: notes.join("\n") };
 }
 
 // ---- JSON Schema flattening (for MCP tool definitions) ----

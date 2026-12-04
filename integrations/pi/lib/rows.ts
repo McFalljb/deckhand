@@ -1,6 +1,6 @@
 // Pure helpers for the sidebar (unit-tested in test/unit.test.ts): plain-text rows, no styling.
 
-import { clip, duration } from "./text.ts";
+import { ANSI, clip, duration } from "./text.ts";
 
 export type Tone = "accent" | "muted" | "dim" | "warning" | "success" | "error";
 export interface Line {
@@ -27,6 +27,7 @@ export interface Todo {
 	subject: string;
 	status: string;
 	activeForm?: string;
+	blockedBy?: number[];
 }
 /** A row from the kit shell extension's panelRows(); id "" is its "+N more" row. */
 export interface ShellRow {
@@ -262,4 +263,271 @@ export function subagentTask(input: unknown, details: unknown): [string, string[
 	const items = Array.isArray(i.tasks) ? i.tasks : Array.isArray(i.chain) ? i.chain : undefined;
 	const lines = items ? items.map((s) => first(s?.task ?? (Array.isArray(s?.parallel) ? s.parallel[0]?.task : undefined))) : [first(i.task)];
 	return lines.some(Boolean) ? [id, lines] : undefined;
+}
+
+// ---- open todos restatement for model context (panels extension) ----
+
+/** Custom message type for persisted open-todo restatements. */
+export const TODO_CONTEXT_TYPE = "deckhand-todos";
+/** Restate open todos at run start once this many assistant responses have passed since the last full picture. */
+export const TODO_RESTATE_AFTER_MODEL_CALLS = 40;
+export const TODO_CONTEXT_MAX_LINES = 12;
+export const TODO_CONTEXT_MAX_CHARS = 1_200;
+export const TODO_CONTEXT_ITEM_MAX_CHARS = 120;
+export const TODO_RESTATE_PREFIX = "[Deckhand reminder: this session's open todos";
+
+export type TodoRestateReason = "compaction" | "resume" | "a long stretch";
+
+/** Control chars, Unicode bidi controls (U+061C, U+202A..202E, U+2066..2069), invisible format chars (U+200B..200F, U+2060, U+FEFF), and Unicode tag block (U+E0000..E007F). */
+const CONTROL_AND_INVISIBLE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{E0000}-\u{E007F}]/gu;
+
+/** Untrusted todo text as one safe line: escapes, control chars and bidi/invisible/tag chars stripped BEFORE redaction, secrets redacted, whitespace collapsed. */
+const cleanTodoText = (s: unknown): string =>
+	clip(
+		String(s ?? "")
+			.replace(/\r\n?|\n/g, " ")
+			.replace(ANSI, "")
+			.replace(CONTROL_AND_INVISIBLE, ""),
+	)
+		.replace(/\s+/g, " ")
+		.trim();
+
+const clipText = (s: string, max: number): string => (s.length <= max ? s : max <= 1 ? "…" : `${s.slice(0, max - 1)}…`);
+
+/** Open todos (`in_progress` first, then `pending`), preserving order within each status. */
+export function openTodos(todos: readonly Todo[]): Todo[] {
+	const inProgress: Todo[] = [];
+	const pending: Todo[] = [];
+	for (const t of Array.isArray(todos) ? todos : []) {
+		if (!t || typeof t !== "object") continue;
+		if (t.status === "in_progress") inProgress.push(t);
+		else if (t.status === "pending") pending.push(t);
+	}
+	return [...inProgress, ...pending];
+}
+
+/** Numeric blocker ids on `t` that correspond to tasks still open (`in_progress` or `pending`). */
+function openBlockers(t: Todo, openIds: ReadonlySet<number>): number[] {
+	if (!Array.isArray(t.blockedBy) || !t.blockedBy.length) return [];
+	const seen = new Set<number>();
+	const out: number[] = [];
+	for (const id of t.blockedBy) {
+		if (typeof id === "number" && openIds.has(id) && !seen.has(id)) {
+			seen.add(id);
+			out.push(id);
+		}
+	}
+	return out;
+}
+
+/** One formatted open-todo line, clipped to `TODO_CONTEXT_ITEM_MAX_CHARS` while preserving `[blocked by ...]` when possible. */
+function formatOpenTodoLine(t: Todo, openIds: ReadonlySet<number>): string {
+	const status = t.status === "in_progress" ? "in_progress" : "pending";
+	const idPart = typeof t.id === "number" ? ` #${t.id}` : "";
+	const prefix = `- [${status}]${idPart} `;
+	const subject = cleanTodoText(t.subject) || "(untitled)";
+	const activeForm = t.status === "in_progress" && t.activeForm ? cleanTodoText(t.activeForm) : "";
+	const formPart = activeForm && activeForm !== subject ? ` (${activeForm})` : "";
+	const blockers = openBlockers(t, openIds);
+	const blockPart = blockers.length ? ` [blocked by ${blockers.map((id) => `#${id}`).join(", ")}]` : "";
+	const full = `${prefix}${subject}${formPart}${blockPart}`;
+	if (full.length <= TODO_CONTEXT_ITEM_MAX_CHARS) return full;
+	// Preserve the `[blocked by ...]` suffix when there is room for at least a short subject.
+	const availWithBlock = TODO_CONTEXT_ITEM_MAX_CHARS - prefix.length - blockPart.length;
+	if (blockPart && availWithBlock >= 12) {
+		return `${prefix}${clipText(`${subject}${formPart}`, availWithBlock)}${blockPart}`;
+	}
+	return clipText(full, TODO_CONTEXT_ITEM_MAX_CHARS);
+}
+
+/**
+ * Formats the current open todos for injection into model context, or undefined when none are open.
+ * `body` is the item list without the reason-bearing header (used for consecutive-duplicate checks).
+ */
+export function formatOpenTodosBlock(
+	todos: readonly Todo[],
+	reason: TodoRestateReason,
+): { text: string; body: string; count: number } | undefined {
+	const open = openTodos(todos);
+	if (!open.length) return undefined;
+	const openIds = new Set<number>();
+	for (const t of open) if (typeof t.id === "number") openIds.add(t.id);
+
+	const header = `[Deckhand reminder: this session's open todos, restated after ${reason} for reference; the user's latest message takes priority. Keep them current with the todo tool.]`;
+	const formatted = open.map((t) => formatOpenTodoLine(t, openIds));
+	const shown: string[] = [];
+	const limit = Math.min(formatted.length, TODO_CONTEXT_MAX_LINES);
+	let used = header.length;
+
+	for (let i = 0; i < limit; i++) {
+		const line = formatted[i];
+		const remainingAfter = formatted.length - (i + 1);
+		const suffixLen = remainingAfter > 0 ? `\n(+${remainingAfter} more)`.length : 0;
+		if (used + 1 + line.length + suffixLen > TODO_CONTEXT_MAX_CHARS) break;
+		shown.push(line);
+		used += 1 + line.length;
+	}
+	// Guarantee at least one clipped item if header + first line somehow exceeded the cap.
+	if (!shown.length && formatted.length) {
+		const suffix = formatted.length > 1 ? `\n(+${formatted.length - 1} more)` : "";
+		const room = Math.max(8, TODO_CONTEXT_MAX_CHARS - header.length - 1 - suffix.length);
+		shown.push(clipText(formatted[0], room));
+	}
+	const omitted = formatted.length - shown.length;
+	const bodyLines = omitted > 0 ? [...shown, `(+${omitted} more)`] : shown;
+	const body = bodyLines.join("\n");
+	return { text: `${header}\n${body}`, body, count: open.length };
+}
+
+/** Whether text is a Deckhand open-todo restatement (not a user prompt or steer). */
+export function isTodoRestatementText(text: string): boolean {
+	return text.trimStart().startsWith(TODO_RESTATE_PREFIX);
+}
+
+/** One-line transcript summary for the `deckhand-todos` message renderer. */
+export function todoRestateSummary(content: string, details?: unknown): string {
+	const d = details as { count?: unknown } | undefined;
+	let count = typeof d?.count === "number" && Number.isSafeInteger(d.count) && d.count > 0 ? d.count : 0;
+	if (!count && typeof content === "string") {
+		const lines = content.split("\n");
+		let items = 0;
+		let more = 0;
+		for (const line of lines) {
+			if (/^- \[(?:in_progress|pending)\]/.test(line)) items++;
+			else {
+				const m = /^\(\+(\d+) more\)$/.exec(line.trim());
+				if (m) more = Number(m[1]) || 0;
+			}
+		}
+		count = items + more;
+	}
+	return count > 0 ? `Deckhand restated ${count} open todo${count === 1 ? "" : "s"} to the agent` : "Deckhand restated open todos to the agent";
+}
+
+function contentText(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.filter((b: any) => b?.type === "text" && typeof b.text === "string")
+		.map((b: any) => b.text)
+		.join("\n");
+}
+
+function restatementBodyOf(entry: any): string | undefined {
+	const isCustomMsg = entry?.type === "custom_message" && entry.customType === TODO_CONTEXT_TYPE;
+	const isWrappedMsg = entry?.type === "message" && entry.message?.role === "custom" && entry.message.customType === TODO_CONTEXT_TYPE;
+	if (!isCustomMsg && !isWrappedMsg) return undefined;
+	const src = isCustomMsg ? entry : entry.message;
+	if (typeof src?.details?.body === "string") return src.details.body;
+	const txt = contentText(src?.content);
+	const nl = txt.indexOf("\n");
+	return nl >= 0 ? txt.slice(nl + 1) : txt;
+}
+
+function isUnfilteredTodoListResult(entry: any): boolean {
+	if (entry?.type !== "message" || entry.message?.role !== "toolResult" || entry.message.toolName !== "todo" || entry.message.isError) return false;
+	const d = entry.message.details as { action?: unknown; params?: { status?: unknown }; tasks?: unknown } | undefined;
+	return d?.action === "list" && !d?.params?.status && Array.isArray(d?.tasks);
+}
+
+export interface TodoBranchAnalysis {
+	/** Why open todos should be restated at the next run start, or undefined if fresh / already at tail. */
+	reason?: TodoRestateReason;
+	/** True when the last significant branch entry is already an identical `deckhand-todos` message with nothing in between. */
+	alreadyAtTail: boolean;
+}
+
+/**
+ * Inspects a session branch to decide whether open todos need restatement at run start:
+ * - Never twice in a row with identical content and nothing significant in between (`alreadyAtTail`).
+ * - When `compacted` is true (e.g. an external provider compaction that did not append a pi compaction entry).
+ * - After a compaction or `/tree` boundary with no subsequent full picture (`deckhand-todos` or unfiltered `todo list`).
+ * - When `resumed` is true (reopened/reloaded session with pre-existing open todos and no full picture on the branch).
+ * - When `TODO_RESTATE_AFTER_MODEL_CALLS` (40) or more assistant messages have elapsed since the last full picture
+ *   (or since initial todo activity on a fresh uncompacted branch).
+ */
+export function analyzeTodoBranch(
+	entries: Iterable<unknown>,
+	currentBody: string,
+	opts: { treeBoundaryIdx?: number; resumed?: boolean; compacted?: boolean } = {},
+): TodoBranchAnalysis {
+	const list = Array.from(entries) as any[];
+	let lastCompactionIdx = -1;
+	let lastTreeSummaryIdx = -1;
+	let lastSignificant: any;
+
+	for (let i = 0; i < list.length; i++) {
+		const e = list[i];
+		if (!e || typeof e !== "object") continue;
+		if (e.type === "compaction") {
+			lastCompactionIdx = i;
+			lastSignificant = e;
+		} else if (e.type === "branch_summary") {
+			lastTreeSummaryIdx = i;
+			lastSignificant = e;
+		} else if (e.type === "custom_message") {
+			lastSignificant = e;
+		} else if (e.type === "message" && e.message && typeof e.message === "object") {
+			lastSignificant = e;
+		}
+	}
+
+	const tailBody = restatementBodyOf(lastSignificant);
+	const alreadyAtTail = tailBody !== undefined && tailBody === currentBody;
+	if (alreadyAtTail) return { reason: undefined, alreadyAtTail: true };
+	if (opts.compacted) return { reason: "compaction", alreadyAtTail: false };
+
+	const treeIdx = typeof opts.treeBoundaryIdx === "number" && opts.treeBoundaryIdx >= 0 ? Math.min(opts.treeBoundaryIdx, list.length - 1) : -1;
+	const boundaryIdx = Math.max(lastCompactionIdx, lastTreeSummaryIdx, treeIdx);
+	let boundaryKind: TodoRestateReason | undefined;
+	if (boundaryIdx >= 0) {
+		if (treeIdx >= 0 && treeIdx >= lastCompactionIdx && treeIdx >= lastTreeSummaryIdx) boundaryKind = "resume";
+		else if (lastCompactionIdx >= lastTreeSummaryIdx) boundaryKind = "compaction";
+		else boundaryKind = "resume";
+	}
+
+	let lastFullIdx = -1;
+	let firstTodoIdx = -1;
+	for (let i = boundaryIdx + 1; i < list.length; i++) {
+		const e = list[i];
+		if (!e || typeof e !== "object") continue;
+		if (restatementBodyOf(e) !== undefined || isUnfilteredTodoListResult(e)) {
+			lastFullIdx = i;
+		}
+		if (firstTodoIdx < 0) {
+			if (e.type === "custom" && e.customType === "rpiv-todo-state") firstTodoIdx = i;
+			else if (e.type === "message" && e.message?.role === "toolResult" && e.message.toolName === "todo" && !e.message.isError) firstTodoIdx = i;
+		}
+	}
+
+	const countAssistantAfter = (startIdx: number): number => {
+		let n = 0;
+		for (let i = startIdx + 1; i < list.length; i++) {
+			const e = list[i];
+			if (e?.type === "message" && e.message?.role === "assistant") n++;
+		}
+		return n;
+	};
+
+	if (boundaryKind) {
+		if (lastFullIdx < 0) return { reason: boundaryKind, alreadyAtTail: false };
+		return {
+			reason: countAssistantAfter(lastFullIdx) >= TODO_RESTATE_AFTER_MODEL_CALLS ? "a long stretch" : undefined,
+			alreadyAtTail: false,
+		};
+	}
+
+	if (lastFullIdx >= 0) {
+		return {
+			reason: countAssistantAfter(lastFullIdx) >= TODO_RESTATE_AFTER_MODEL_CALLS ? "a long stretch" : undefined,
+			alreadyAtTail: false,
+		};
+	}
+
+	if (opts.resumed) return { reason: "resume", alreadyAtTail: false };
+	const sinceIdx = firstTodoIdx >= 0 ? firstTodoIdx : -1;
+	return {
+		reason: countAssistantAfter(sinceIdx) >= TODO_RESTATE_AFTER_MODEL_CALLS ? "a long stretch" : undefined,
+		alreadyAtTail: false,
+	};
 }

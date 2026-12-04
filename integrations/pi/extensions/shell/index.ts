@@ -41,10 +41,11 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { loadedCommands, loadedTools } from "../../lib/claims.ts";
 import { checkCommand, redact } from "../../lib/guardrails.ts";
 import { MODE_EVENT, OUR_SHELL_ROWS, SHELL_ROWS_EVENT } from "../../lib/protocol.ts";
+import { registerOneLineMessageRenderer } from "../../lib/text.ts";
 import {
 	afterOpenKey,
 	checkinText,
@@ -194,36 +195,7 @@ export default function (pi: ExtensionAPI) {
 
 	// A notice is one line in the transcript (its first line and how many more there are); expanded,
 	// pi draws it in full as before. The agent always gets the whole notice (sendMessage's content).
-	try {
-		(pi as any).registerMessageRenderer?.(KEY, (message: any, options: any, theme: any) => {
-			if (options?.expanded) return undefined; // pi's own rendering of the full text
-			const c = message?.content;
-			const content = typeof c === "string" ? c : Array.isArray(c) ? c.map((b: any) => (b?.type === "text" && typeof b.text === "string" ? b.text : "")).join("\n") : "";
-			const { head, more } = noticeSummary(content);
-			if (!head) return undefined;
-			let hint = "";
-			if (more) {
-				let key = "";
-				try {
-					key = typeof options?.keyHint === "function" ? String(options.keyHint("app.tools.expand", "to expand") ?? "") : "";
-				} catch {}
-				hint = ` (+${more} line${more === 1 ? "" : "s"}${key ? `, ${key}` : ""})`;
-			}
-			const pad = " ".repeat(Math.max(0, Number(options?.outputPad) || 0));
-			const dim = (t: string) => {
-				try {
-					return typeof theme?.fg === "function" ? theme.fg("dim", t) : t;
-				} catch {
-					return t;
-				}
-			};
-			return {
-				// the hint stays whole: the first line gives way to it
-				render: (width: number) => [pad + truncateToWidth(head, Math.max(8, width - pad.length - hint.length)) + dim(hint)],
-				invalidate() {},
-			};
-		});
-	} catch {}
+	registerOneLineMessageRenderer(pi as any, KEY, (content) => noticeSummary(content), { truncate: truncateToWidth, width: visibleWidth });
 
 	function notify(text: string) {
 		if (closed) return;

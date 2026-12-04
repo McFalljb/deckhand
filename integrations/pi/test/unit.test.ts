@@ -11,9 +11,30 @@ import { alreadyTrue, DATA_NOTE, errorText as deskErrorText, idleText, REMOTE_ER
 import { APP_IMAGE_MAX, appCallCommand, appEventsText, appInputEvents, appReplyText, shotFile, shotText } from "../lib/app.ts";
 import { commentsCommand, commentsText, errorText, fence, logCommand, logText, navigateCommand, openCommand, readCommand, readText, screenshotCommand, screenshotText, tabsCommand, tabsText, WEB_NOTE, waitCommand, waitText } from "../lib/browser.ts";
 import fs from "node:fs";
-import { deskPanels, hideCompleted, nextHide, resumeTodos, sidebarLines, subagentTask, summary, todosFromBranch, todoView, trackFinished, trackTodos } from "../lib/rows.ts";
+import {
+	analyzeTodoBranch,
+	deskPanels,
+	formatOpenTodosBlock,
+	hideCompleted,
+	isTodoRestatementText,
+	nextHide,
+	resumeTodos,
+	sidebarLines,
+	subagentTask,
+	summary,
+	TODO_CONTEXT_ITEM_MAX_CHARS,
+	TODO_CONTEXT_MAX_CHARS,
+	TODO_CONTEXT_MAX_LINES,
+	TODO_CONTEXT_TYPE,
+	TODO_RESTATE_AFTER_MODEL_CALLS,
+	todoRestateSummary,
+	todosFromBranch,
+	todoView,
+	trackFinished,
+	trackTodos,
+} from "../lib/rows.ts";
 
-import { clip, MATCH_CAP, MAX_LINE, redact } from "../lib/text.ts";
+import { clip, MATCH_CAP, MAX_LINE, redact, registerOneLineMessageRenderer } from "../lib/text.ts";
 
 // every temp folder this file makes goes in one of its own, removed when its tests end (they were
 // left in $TMPDIR)
@@ -1983,4 +2004,252 @@ test("desk: aborting desk_wait before the pending ack arrives still cancels the 
 	} finally {
 		h.close();
 	}
+});
+
+// ---- open todos restatement (lib/rows.ts) ----
+
+test("formatOpenTodosBlock: orders in_progress before pending, marks open blockers only, excludes completed/deleted, absent with none", () => {
+	assert.equal(typeof formatOpenTodosBlock, "function", "formatOpenTodosBlock exported");
+	assert.equal(formatOpenTodosBlock([], "compaction"), undefined);
+	assert.equal(
+		formatOpenTodosBlock(
+			[
+				{ id: 1, subject: "Done", status: "completed" },
+				{ id: 2, subject: "Removed", status: "deleted" },
+			],
+			"compaction",
+		),
+		undefined,
+	);
+
+	const tasks = [
+		{ id: 1, subject: "Setup repo", status: "completed" },
+		{ id: 2, subject: "Write docs", status: "pending", blockedBy: [1, 3] },
+		{ id: 3, subject: "Implement feature", status: "in_progress", activeForm: "implementing feature" },
+		{ id: 4, subject: "Verify build", status: "pending", blockedBy: [1] },
+		{ id: 5, subject: "Removed task", status: "deleted" },
+		{ id: 6, subject: "Debug test", status: "in_progress", activeForm: "Debug test" },
+	];
+	const block = formatOpenTodosBlock(tasks, "compaction");
+	assert.ok(block);
+	assert.equal(block.count, 4);
+	assert.deepEqual(block.text.split("\n"), [
+		"[Deckhand reminder: this session's open todos, restated after compaction for reference; the user's latest message takes priority. Keep them current with the todo tool.]",
+		"- [in_progress] #3 Implement feature (implementing feature)",
+		"- [in_progress] #6 Debug test",
+		"- [pending] #2 Write docs [blocked by #3]",
+		"- [pending] #4 Verify build",
+	]);
+	assert.equal(isTodoRestatementText(block.text), true);
+	assert.equal(isTodoRestatementText("Please continue with the work"), false);
+	assert.equal(todoRestateSummary(block.text, { count: block.count }), "Deckhand restated 4 open todos to the agent");
+	assert.equal(todoRestateSummary(block.text), "Deckhand restated 4 open todos to the agent");
+
+	const single = formatOpenTodosBlock([{ id: 1, subject: "Only one", status: "pending" }], "resume");
+	assert.ok(single);
+	assert.match(
+		single.text,
+		/^\[Deckhand reminder: this session's open todos, restated after resume for reference; the user's latest message takes priority\. Keep them current with the todo tool\.\]\n- \[pending\] #1 Only one$/,
+	);
+	assert.equal(todoRestateSummary(single.text, { count: single.count }), "Deckhand restated 1 open todo to the agent");
+});
+
+test("formatOpenTodosBlock: enforces 12-line cap, 1200-char cap, 120-char item clip, and sanitises control chars, ANSI and secrets", () => {
+	assert.equal(TODO_CONTEXT_MAX_LINES, 12);
+	assert.equal(TODO_CONTEXT_MAX_CHARS, 1200);
+	assert.equal(TODO_CONTEXT_ITEM_MAX_CHARS, 120);
+
+	// 16 short open todos -> capped at 12 lines + (+4 more)
+	const many = Array.from({ length: 16 }, (_, i) => ({ id: i + 1, subject: `Task ${i + 1}`, status: "pending" }));
+	const manyBlock = formatOpenTodosBlock(many, "a long stretch");
+	assert.ok(manyBlock);
+	assert.equal(manyBlock.count, 16);
+	const manyLines = manyBlock.text.split("\n");
+	assert.equal(manyLines.length, 1 + 12 + 1);
+	assert.equal(manyLines.at(-1), "(+4 more)");
+	assert.ok(manyBlock.text.length <= 1200);
+	assert.equal(todoRestateSummary(manyBlock.text), "Deckhand restated 16 open todos to the agent");
+
+	// 12 long open todos -> each line <= 120 chars and total <= 1200 chars with (+N more)
+	const longOnes = Array.from({ length: 12 }, (_, i) => ({
+		id: i + 1,
+		subject: `Long task ${i + 1} ${"x".repeat(200)}`,
+		status: "pending",
+		...(i === 1 ? { blockedBy: [1] } : {}),
+	}));
+	const longBlock = formatOpenTodosBlock(longOnes, "compaction");
+	assert.ok(longBlock);
+	assert.ok(longBlock.text.length <= 1200, `length ${longBlock.text.length} <= 1200`);
+	const longLines = longBlock.text.split("\n");
+	assert.match(longLines.at(-1)!, /^\(\+\d+ more\)$/);
+	for (const line of longLines.slice(1, -1)) {
+		assert.ok(line.length <= 120, `item line clipped to 120 (got ${line.length}): ${line}`);
+	}
+	assert.match(longLines[2], /\[blocked by #1\]$/, "blocked marker survives long subject clipping");
+
+	// Sanitisation: control chars (before redaction!), ANSI, newlines, bidi/invisible/tag chars, secrets
+	const bidi = "\u061c\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u{E0000}\u{E0041}\u{E007F}";
+	const dirty = formatOpenTodosBlock(
+		[
+			{
+				id: 1,
+				subject: `Fix\n\t\x1b[31mbug\x1b[0m\x00\x07${bidi} with ${GH.slice(0, 6)}\x01${GH.slice(6)} and ${GH.slice(0, 6)}\u200b${GH.slice(6)} and password=supersecretvalue123`,
+				status: "in_progress",
+				activeForm: "fixing\r\nnow\x08\u202e\u061c\u{E0020}",
+			},
+		],
+		"compaction",
+	);
+	assert.ok(dirty);
+	const itemLine = dirty.text.split("\n")[1];
+	assert.equal(dirty.text.split("\n").length, 2, "single line per todo");
+	assert.doesNotMatch(itemLine, /[\x00-\x1f\x7f-\x9f]/, "no control chars");
+	assert.doesNotMatch(itemLine, /[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{E0000}-\u{E007F}]/u, "no bidi, invisible format, or Unicode tag chars");
+	assert.doesNotMatch(itemLine, /ghp_|supersecretvalue123/, "secrets redacted even across control or zero-width chars");
+	assert.match(itemLine, /\[REDACTED\]/);
+	assert.match(itemLine, /\(fixing now\)/);
+});
+
+test("registerOneLineMessageRenderer: never exceeds terminal width at any width (0..40, 80) with or without hint, pad, ANSI/OSC8, combining marks, tabs, or wide/ZWJ emoji", () => {
+	const stripEsc = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+	const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+	const segWidth = (g: string) => {
+		if (g === "\t") return 3;
+		if (/^[\p{Mn}\p{Me}\p{Cf}]+$/u.test(g)) return 0;
+		if (g.includes("\u200d") || /\p{Extended_Pictographic}/u.test(g)) return 2;
+		const cp = g.codePointAt(0)!;
+		if (
+			(cp >= 0x1100 && cp <= 0x115f) ||
+			(cp >= 0x2e80 && cp <= 0x303e) ||
+			(cp >= 0x3041 && cp <= 0xa4cf) ||
+			(cp >= 0xac00 && cp <= 0xd7a3) ||
+			(cp >= 0xf900 && cp <= 0xfaff) ||
+			(cp >= 0xfe10 && cp <= 0xfe6f) ||
+			(cp >= 0xff01 && cp <= 0xff60) ||
+			(cp >= 0xffe0 && cp <= 0xffe6) ||
+			(cp >= 0x20000 && cp <= 0x3fffd)
+		) {
+			return 2;
+		}
+		return 1;
+	};
+	const realisticWidth = (s: string) => {
+		let w = 0;
+		for (const { segment } of seg.segment(stripEsc(s))) w += segWidth(segment);
+		return w;
+	};
+	const customTruncate = (s: string, max: number) => {
+		if (max <= 0) return "";
+		if (realisticWidth(s) <= max) return s;
+		if (max <= 3) return ".".repeat(max);
+		let out = "";
+		let w = 0;
+		for (const { segment } of seg.segment(stripEsc(s))) {
+			const cw = segWidth(segment);
+			if (w + cw > max - 3) break;
+			out += segment;
+			w += cw;
+		}
+		return `${out}...`;
+	};
+
+	const renderers = new Map<string, any>();
+	const pi = { registerMessageRenderer: (k: string, fn: any) => renderers.set(k, fn) };
+	// Default conservative fitter (used by panels)
+	registerOneLineMessageRenderer(pi, "todos", (c) => ({ head: c, expandable: true }));
+	// Custom pi-tui-like fitter (used by shell)
+	registerOneLineMessageRenderer(pi, "shell", (c) => ({ head: c, more: 12 }), {
+		truncate: customTruncate,
+		width: realisticWidth,
+	} as any);
+
+	const theme = { fg: (_r: string, t: string) => `\x1b[2m${t}\x1b[0m` };
+	const widths = [...Array.from({ length: 41 }, (_, i) => i), 80];
+	const heads = [
+		"Deckhand restated 3 open todos to the agent",
+		"Background shell sh1 exited with code 0 after 2s: `make`",
+		"Wide 日本語 テスト status line",
+		"Family 👩‍❤️‍👩 and 👨‍👩‍👧‍👦 status",
+		"col1\tcol2\tstatus line",
+		"\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\ exited with code 0",
+		"Devanagari नमस्ते and e\u0301 combining marks",
+		"\x1b[2Acursor up non-SGR notice",
+	];
+
+	for (const key of ["todos", "shell"]) {
+		const r = renderers.get(key);
+		for (const head of heads) {
+			for (const withHint of [true, false]) {
+				for (const outputPad of [0, 1, 2]) {
+					const opts = {
+						expanded: false,
+						outputPad,
+						...(withHint ? { keyHint: () => "ctrl+o to expand" } : {}),
+					};
+					const comp = r({ content: head }, opts, theme);
+					assert.ok(comp);
+					for (const w of widths) {
+						const lines = comp.render(w);
+						assert.equal(lines.length, 1);
+						const gotW = realisticWidth(lines[0]);
+						assert.ok(gotW <= w, `${key} (hint=${withHint}, pad=${outputPad}) width ${w}: got visible width ${gotW} for ${JSON.stringify(lines[0])}`);
+					}
+				}
+			}
+		}
+	}
+});
+
+test("analyzeTodoBranch: staleness window (40), compaction/tree boundaries, full-list reset, and consecutive dedup", () => {
+	assert.equal(TODO_RESTATE_AFTER_MODEL_CALLS, 40);
+	const tasks = [{ id: 1, subject: "Ship it", status: "in_progress" }];
+	const block = formatOpenTodosBlock(tasks, "compaction");
+	const asst = () => ({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "ok" }] } });
+	const usr = () => ({ type: "message", message: { role: "user", content: "next" } });
+	const todoCreate = () => ({ type: "message", message: { role: "toolResult", toolName: "todo", isError: false, details: { action: "create", params: { subject: "Ship it" }, tasks, nextId: 2 } } });
+	const todoUpdate = () => ({ type: "message", message: { role: "toolResult", toolName: "todo", isError: false, details: { action: "update", params: { id: 1, status: "in_progress" }, tasks, nextId: 2 } } });
+	const todoList = (params: Record<string, unknown> = {}) => ({ type: "message", message: { role: "toolResult", toolName: "todo", isError: false, details: { action: "list", params, tasks, nextId: 2 } } });
+	const restated = (content = block.text) => ({ type: "custom_message", customType: TODO_CONTEXT_TYPE, content, display: true, details: { count: 1, body: block.body } });
+	const compact = (id = "c1") => ({ type: "compaction", id, summary: "s", firstKeptEntryId: "x", tokensBefore: 100 });
+	const treeSummary = () => ({ type: "branch_summary", id: "b1", fromId: "x", summary: "s" });
+
+	// Fresh session: 39 assistant turns after create -> no restatement; 40 -> "a long stretch"
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 39 }, asst)], block.body).reason, undefined);
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 40 }, asst)], block.body).reason, "a long stretch");
+
+	// `todo update` and filtered `todo list` do NOT reset the 40-turn staleness clock
+	assert.equal(
+		analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 20 }, asst), todoUpdate(), ...Array.from({ length: 20 }, asst)], block.body).reason,
+		"a long stretch",
+	);
+	assert.equal(
+		analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 20 }, asst), todoList({ status: "pending" }), ...Array.from({ length: 20 }, asst)], block.body).reason,
+		"a long stretch",
+	);
+	// Unfiltered `todo list` DOES reset the clock
+	assert.equal(
+		analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 20 }, asst), todoList(), ...Array.from({ length: 39 }, asst)], block.body).reason,
+		undefined,
+	);
+	assert.equal(
+		analyzeTodoBranch([usr(), todoCreate(), ...Array.from({ length: 20 }, asst), todoList(), ...Array.from({ length: 40 }, asst)], block.body).reason,
+		"a long stretch",
+	);
+
+	// Compaction with no full picture after it -> "compaction"
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), asst(), compact()], block.body).reason, "compaction");
+	// Compaction followed by deckhand-todos -> not stale until 40 assistant messages
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), compact(), restated(), ...Array.from({ length: 39 }, asst)], block.body).reason, undefined);
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), compact(), restated(), ...Array.from({ length: 40 }, asst)], block.body).reason, "a long stretch");
+
+	// Branch summary (/tree) with no full picture after it -> "resume"
+	assert.equal(analyzeTodoBranch([usr(), todoCreate(), asst(), treeSummary()], block.body).reason, "resume");
+
+	// Identical deckhand-todos at tail (ignoring custom/label entries) -> alreadyAtTail true
+	const tailSame = analyzeTodoBranch([usr(), compact(), restated(), { type: "custom", customType: "rpiv-todo-state", data: { tasks, nextId: 2 } }], block.body);
+	assert.equal(tailSame.alreadyAtTail, true);
+	// Compaction AFTER identical deckhand-todos -> something happened in between, not alreadyAtTail
+	const afterSecondCompact = analyzeTodoBranch([usr(), compact("c1"), restated(), compact("c2")], block.body);
+	assert.equal(afterSecondCompact.alreadyAtTail, false);
+	assert.equal(afterSecondCompact.reason, "compaction");
 });

@@ -26,9 +26,31 @@
 
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CAPS_CLAIM, CAPS_QUERY, PANEL_CAPS, parseClaim } from "../../lib/claims.ts";
-import { adoptEnv, inDesk, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
-import { type Data, deskPanels, hideCompleted, nextHide, type Panel, resumeTodos, type Run, SUBAGENT_EVENTS, subagentTask, type TodoState, todosFromBranch, todoView, trackFinished, trackTodos } from "../../lib/rows.ts";
+import { CAPS_CLAIM, CAPS_QUERY, loadedTools, PANEL_CAPS, parseClaim } from "../../lib/claims.ts";
+import { adoptEnv, AGY_COMPACTED_EVENT, EXT_STEER_EVENT, inDesk, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
+import { registerOneLineMessageRenderer } from "../../lib/text.ts";
+import {
+	analyzeTodoBranch,
+	type Data,
+	deskPanels,
+	formatOpenTodosBlock,
+	hideCompleted,
+	nextHide,
+	openTodos,
+	type Panel,
+	resumeTodos,
+	type Run,
+	SUBAGENT_EVENTS,
+	subagentTask,
+	TODO_CONTEXT_TYPE,
+	type TodoRestateReason,
+	todoRestateSummary,
+	type TodoState,
+	todosFromBranch,
+	todoView,
+	trackFinished,
+	trackTodos,
+} from "../../lib/rows.ts";
 
 const OURS = new Set(Object.values(PANEL_CAPS)); // the panels this producer publishes
 const arr = (v: unknown) => (Array.isArray(v) ? v : []);
@@ -48,6 +70,61 @@ export default function (pi: ExtensionAPI) {
 	let stopRead: (() => void) | undefined;
 	let again = false;
 	let expiry: NodeJS.Timeout | undefined;
+	let sessionCtx: ExtensionContext | undefined;
+	let resumedWithOpenTodos = false;
+	let treeBoundaryIdx = -1;
+	let lastCompactedId: string | undefined;
+	let pendingRestateBody: string | undefined;
+	let betweenTurns = false; // set on turn_end carrying toolResults; cleared on turn_start / agent_end / shutdown
+	let extSteerQueued = false; // set on EXT_STEER_EVENT; cleared on turn_start / agent_end / session_start / session_tree / shutdown
+	let pendingAgyCompaction = false; // deferred agy compaction awaiting either pi's session_compact or next before_agent_start
+
+	// One-line collapsed transcript rendering for `deckhand-todos`; expanded, pi draws the full list.
+	registerOneLineMessageRenderer(pi as any, TODO_CONTEXT_TYPE, (content, details) => ({
+		head: todoRestateSummary(content, details),
+		expandable: true,
+	}));
+
+	function canRestateTodos(): boolean {
+		if (!active) return false;
+		if (process.env.PI_SUBAGENT_CHILD === "1" || process.env.PI_KIT_READONLY === "1") return false;
+		return loadedTools(pi as any, ["todo"]).size > 0;
+	}
+
+	function branchOf(ctx?: ExtensionContext): unknown[] {
+		try {
+			const b = (ctx ?? sessionCtx)?.sessionManager?.getBranch?.();
+			return Array.isArray(b) ? b : b ? Array.from(b) : [];
+		} catch {
+			return [];
+		}
+	}
+
+	function makeRestateMessage(reason: TodoRestateReason, block: { text: string; body: string; count: number }) {
+		return {
+			customType: TODO_CONTEXT_TYPE,
+			content: block.text,
+			display: true,
+			details: { reason, count: block.count, body: block.body },
+		};
+	}
+
+	function restateViaSend(reason: TodoRestateReason, ctx?: ExtensionContext, steer = false) {
+		if (!canRestateTodos()) return;
+		try {
+			const branch = branchOf(ctx);
+			const fresh = todosFromBranch(branch);
+			if (fresh.tasks.length) setTodos(fresh);
+			const block = formatOpenTodosBlock(data.todos, reason);
+			if (!block) return;
+			const analysis = analyzeTodoBranch(branch, block.body);
+			if (analysis.alreadyAtTail) return;
+			pendingRestateBody = block.body;
+			resumedWithOpenTodos = false;
+			pendingAgyCompaction = false;
+			pi.sendMessage(makeRestateMessage(reason, block), steer ? { triggerTurn: true, deliverAs: "steer" } : { triggerTurn: false });
+		} catch {}
+	}
 
 	function publish() {
 		if (!active || !desk) return;
@@ -96,6 +173,21 @@ export default function (pi: ExtensionAPI) {
 		data.shells = rows;
 		publish();
 	});
+	pi.events.on(AGY_COMPACTED_EVENT, (ev: any) => {
+		if (!active) return;
+		if (ev?.deferred === true) {
+			// pi may emit session_compact right after this turn; defer to before_agent_start so we
+			// never double up when pi compacts, and still catch up if agy's smaller context window
+			// kept usage below pi's own threshold.
+			pendingAgyCompaction = true;
+			return;
+		}
+		restateViaSend("compaction", sessionCtx, false);
+	});
+	pi.events.on(EXT_STEER_EVENT, () => {
+		if (!active) return;
+		extSteerQueued = true;
+	});
 
 	function readSubagents() {
 		subTimer = undefined;
@@ -142,26 +234,135 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_e, ctx) => {
 		if (ctx.mode !== "tui" || !inDesk()) return;
 		active = true;
+		sessionCtx = ctx;
+		treeBoundaryIdx = -1;
+		lastCompactedId = undefined;
+		pendingRestateBody = undefined;
+		betweenTurns = false;
+		extSteerQueued = false;
+		pendingAgyCompaction = false;
 		try {
 			setTodos(todosFromBranch(ctx.sessionManager.getBranch()), "start");
 		} catch {}
+		resumedWithOpenTodos = openTodos(data.todos).length > 0;
 		pi.events.emit(CAPS_QUERY, { from: "deckhand", capabilities: Object.keys(PANEL_CAPS) });
 		subagentsChanged();
 	});
 	const replayTodos = (reset?: "start" | "compact") => (_e: unknown, ctx: ExtensionContext) => {
 		if (!active) return;
+		sessionCtx = ctx;
 		try {
 			setTodos(todosFromBranch(ctx.sessionManager.getBranch()), reset);
 		} catch {}
 		publish();
 	};
-	pi.on("session_tree", replayTodos("start"));
-	pi.on("session_compact", replayTodos("compact"));
-	pi.on("turn_end", replayTodos()); // todo changes made through another tool (codemode) leave no todo tool_result
+	pi.on("session_tree", (e, ctx) => {
+		if (!active) return;
+		sessionCtx = ctx;
+		pendingRestateBody = undefined;
+		lastCompactedId = undefined;
+		resumedWithOpenTodos = false;
+		betweenTurns = false;
+		extSteerQueued = false;
+		pendingAgyCompaction = false;
+		const branch = branchOf(ctx);
+		treeBoundaryIdx = branch.length - 1;
+		try {
+			setTodos(todosFromBranch(branch), "start");
+		} catch {}
+		publish();
+	});
+	pi.on("session_compact", (e, ctx) => {
+		if (!active) return;
+		sessionCtx = ctx;
+		pendingAgyCompaction = false;
+		const branch = branchOf(ctx);
+		try {
+			setTodos(todosFromBranch(branch), "compact");
+		} catch {}
+		publish();
+		if (!canRestateTodos()) return;
+		try {
+			const compactId = typeof (e as any)?.compactionEntry?.id === "string" ? (e as any).compactionEntry.id : undefined;
+			if (compactId && compactId === lastCompactedId) return;
+			const block = formatOpenTodosBlock(data.todos, "compaction");
+			if (!block) return;
+			const analysis = analyzeTodoBranch(branch, block.body);
+			if (analysis.alreadyAtTail) return;
+			lastCompactedId = compactId;
+			pendingRestateBody = block.body;
+			resumedWithOpenTodos = false;
+			// In pi 1.8.0: `ctx.hasPendingMessages()` is `pendingMessageCount > 0`
+			// (`_steeringMessages.length + _followUpMessages.length`, agent-session.js:2095-2097, 2966),
+			// counting queued user steering and follow-up messages (not `_pendingCustomMessages` or
+			// extension custom-message steers sent via `agent.steer`). User steers stay counted until
+			// `message_start` (agent-session.js:803-819), after `prepareNextTurn` (agent-loop.js:98).
+			// Use `deliverAs: "steer"` ONLY when `willRetry === true` (overflow recovery) or when
+			// compaction runs between turns of a live tool loop (`betweenTurns`, set at `turn_end` with
+			// toolResults and cleared at `turn_start`/`agent_end`) AND neither `extSteerQueued` nor
+			// `hasPendingMessages()` is true. Everywhere else use `{ triggerTurn: false }` so the
+			// restatement never starts an unrequested call.
+			const reason = (e as any)?.reason;
+			const useSteer =
+				reason !== "manual" &&
+				((e as any)?.willRetry === true || (betweenTurns && !extSteerQueued && ctx.hasPendingMessages?.() !== true));
+			pi.sendMessage(
+				makeRestateMessage("compaction", block),
+				useSteer ? { triggerTurn: true, deliverAs: "steer" } : { triggerTurn: false },
+			);
+		} catch {}
+	});
+	pi.on("before_agent_start", (_e, ctx) => {
+		if (!canRestateTodos()) return;
+		sessionCtx = ctx;
+		try {
+			const branch = branchOf(ctx);
+			const fresh = todosFromBranch(branch);
+			if (fresh.tasks.length) setTodos(fresh);
+			const probe = formatOpenTodosBlock(data.todos, "resume");
+			if (!probe) {
+				resumedWithOpenTodos = false;
+				pendingAgyCompaction = false;
+				return;
+			}
+			// Guard against pre-prompt compaction inside _prepareRun whose sendMessage(triggerTurn: false)
+			// is queued in _pendingCustomMessages and has not flushed to getBranch() yet.
+			if (pendingRestateBody === probe.body) {
+				pendingAgyCompaction = false;
+				return;
+			}
+			const analysis = analyzeTodoBranch(branch, probe.body, {
+				treeBoundaryIdx,
+				resumed: resumedWithOpenTodos,
+				compacted: pendingAgyCompaction,
+			});
+			pendingAgyCompaction = false;
+			if (!analysis.reason) return;
+			const block = formatOpenTodosBlock(data.todos, analysis.reason);
+			if (!block) return;
+			resumedWithOpenTodos = false;
+			treeBoundaryIdx = -1;
+			return { message: makeRestateMessage(analysis.reason, block) };
+		} catch {}
+	});
+	pi.on("turn_start", () => {
+		betweenTurns = false;
+		extSteerQueued = false;
+	});
+	pi.on("turn_end", (e, ctx) => {
+		pendingRestateBody = undefined;
+		betweenTurns = active && Array.isArray((e as any)?.toolResults) && (e as any).toolResults.length > 0;
+		replayTodos()(e, ctx);
+	}); // todo changes made through another tool (codemode) leave no todo tool_result
 	pi.on("agent_start", () => {
 		if (!active) return;
+		betweenTurns = false;
 		hideCompleted(view); // todos completed in earlier runs stop being listed
 		publish();
+	});
+	pi.on("agent_end", () => {
+		betweenTurns = false;
+		extSteerQueued = false;
 	});
 	pi.on("tool_result", (e) => {
 		if (!active) return;
@@ -171,8 +372,9 @@ export default function (pi: ExtensionAPI) {
 			taskAt.set(t[0], Date.now());
 			subagentsChanged();
 		}
-		const d = e.details as { tasks?: unknown; nextId?: unknown } | undefined;
+		const d = e.details as { action?: unknown; params?: { status?: unknown }; tasks?: unknown; nextId?: unknown } | undefined;
 		if (e.toolName !== "todo" || e.isError || !Array.isArray(d?.tasks)) return;
+		if (d.action === "list" && !d.params?.status) pendingAgyCompaction = false;
 		setTodos({ tasks: d.tasks, nextId: typeof d.nextId === "number" ? d.nextId : undefined });
 		publish();
 	});
@@ -180,6 +382,14 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		if (!active) return;
 		active = false;
+		sessionCtx = undefined;
+		resumedWithOpenTodos = false;
+		treeBoundaryIdx = -1;
+		lastCompactedId = undefined;
+		pendingRestateBody = undefined;
+		betweenTurns = false;
+		extSteerQueued = false;
+		pendingAgyCompaction = false;
 		clearTimeout(subTimer);
 		clearTimeout(expiry);
 		stopRead?.();

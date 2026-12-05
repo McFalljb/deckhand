@@ -78,6 +78,7 @@ Fake_Holder :: struct {
 	path:      string,
 	lfd, cfd:  Sock_Fd,
 	th:        ^thread.Thread,
+	wake:      Wake_Pipe,
 	mu:        sync.Mutex,
 	got:       [dynamic]Fake_Got,
 	stop:      bool,
@@ -108,7 +109,10 @@ fake_holder_start :: proc(t: ^testing.T, f: ^Fake_Holder, keep := true) {
 	ok: bool
 	f.lfd, ok = sock_listen(f.path)
 	testing.expect(t, ok, "fake holder listens")
+	f.stop = false
+	_ = wake_pipe_open(&f.wake)
 	f.th = thread.create_and_start_with_data(f, fake_holder_main)
+	if f.th == nil do wake_pipe_close(&f.wake)
 }
 
 fake_holder_stop :: proc(f: ^Fake_Holder) {
@@ -117,14 +121,18 @@ fake_holder_stop :: proc(f: ^Fake_Holder) {
 	holder_test_allowed = false
 	when TEST_HOOKS do holder_peer_ids = trust.CORE_IDS
 	sync.atomic_store(&f.stop, true)
+	wake_pipe_signal(&f.wake)
 	if f.cfd >= 0 do sock_shutdown(f.cfd)
 	if f.th != nil {
 		thread.join(f.th)
 		thread.destroy(f.th)
+		f.th = nil
 	}
+	wake_pipe_close(&f.wake)
 	if f.lfd >= 0 {
 		sock_close(f.lfd)
 		sock_unlink(f.path)
+		f.lfd = -1
 	}
 	socket_tokens_disable(false)
 	home_root = f.saved_root
@@ -132,7 +140,9 @@ fake_holder_stop :: proc(f: ^Fake_Holder) {
 	state.settings.keep_sessions = false
 	for g in f.got do delete(g.payload, runtime.heap_allocator())
 	delete(f.got)
+	f.got = nil
 	delete(f.fg_owed)
+	f.fg_owed = nil
 }
 
 // The frames the app sent so far (after HELLO), copied.
@@ -176,7 +186,8 @@ fake_holder_main :: proc(data: rawptr) {
 	f := (^Fake_Holder)(data)
 	context.allocator = runtime.heap_allocator()
 	for !sync.atomic_load(&f.stop) {
-		fd, ok := sock_accept(f.lfd, 50)
+		if !wake_poll_readable(f.lfd, &f.wake, 50) do continue
+		fd, ok := sock_accept(f.lfd, 0)
 		if !ok do continue
 		if f.mode == .Hangup {
 			sock_close(f.lfd)
@@ -193,8 +204,9 @@ fake_holder_main :: proc(data: rawptr) {
 		if f.relisten_delay > 0 && sync.atomic_load(&f.drop) && sync.atomic_load(&f.hellos) == 1 {
 			sock_close(f.lfd)
 			sock_unlink(f.path)
-			time.sleep(f.relisten_delay)
-			f.lfd, _ = sock_listen(f.path)
+			f.lfd = -1
+			wake_pipe_wait(&f.wake, max(int(time.duration_milliseconds(f.relisten_delay)), 1))
+			if !sync.atomic_load(&f.stop) do f.lfd, _ = sock_listen(f.path)
 		}
 		free_all(context.temp_allocator)
 	}
@@ -212,25 +224,25 @@ fake_serve :: proc(f: ^Fake_Holder) {
 			if f.drop_half_close {
 				posix.shutdown(posix.FD(f.cfd), .WR)
 				for !sync.atomic_load(&f.stop) {
-					if !sock_wait_readable(f.cfd, 50) do continue
+					if !wake_poll_readable(f.cfd, &f.wake, 50) do continue
 					if sock_read(f.cfd, buf) <= 0 do break
 				}
 			}
 			return // the holder's conn_drop: closed, nothing more
 		}
 		if hello && sync.atomic_load(&f.hellos) == 1 && sync.atomic_load(&f.deaf) {
-			time.sleep(10 * time.Millisecond)
+			wake_pipe_wait(&f.wake, 10)
 			continue
 		}
 		if hello && f.no_read {
-			time.sleep(10 * time.Millisecond)
+			wake_pipe_wait(&f.wake, 10)
 			continue
 		}
 		if len(f.fg_owed) > 0 && sync.atomic_load(&f.fg_pgid) != 0 {
 			for id in f.fg_owed do fake_send(f, .Foreground_Is, id, hw.Foreground_Is{pgid = i64(posix.getpid())}) // late, and old
 			clear(&f.fg_owed)
 		}
-		if !sock_wait_readable(f.cfd, 50) do continue
+		if !wake_poll_readable(f.cfd, &f.wake, 50) do continue
 		n := sock_read(f.cfd, buf)
 		if n <= 0 do return
 		hw.stream_feed(&rx, buf[:n])
@@ -250,13 +262,16 @@ fake_serve :: proc(f: ^Fake_Holder) {
 					// before it acts on the REFUSED (a closed peer can't be read)
 					for _ in 0 ..< 100 {
 						if sync.atomic_load(&f.stop) do break
-						if sock_wait_readable(f.cfd, 10) && sock_read(f.cfd, buf) <= 0 do break
+						if wake_poll_readable(f.cfd, &f.wake, 10) && sock_read(f.cfd, buf) <= 0 do break
 					}
 					return
 				case .Silent, .Hangup:
 				case .Welcome:
 					rejoin := sync.atomic_load(&f.hellos) > 1
-					if rejoin && f.rejoin_delay > 0 do time.sleep(f.rejoin_delay)
+					if rejoin && f.rejoin_delay > 0 {
+						wake_pipe_wait(&f.wake, max(int(time.duration_milliseconds(f.rejoin_delay)), 1))
+						if sync.atomic_load(&f.stop) do return
+					}
 					w := hw.Welcome{wire = hw.WIRE, instance = rejoin && f.rejoin_instance != "" ? f.rejoin_instance : f.instance, pid = i64(posix.getpid()), holder_rev = max(f.holder_rev, 1), previous = f.upgraded ? "upgrade" : rejoin ? "crash" : f.previous, hmac_key = string(hex.encode(f.key[:], context.temp_allocator)), terminals = f.terms}
 					out := make([dynamic]u8, context.temp_allocator)
 					hw.encode(&out, .Welcome, 0, w)

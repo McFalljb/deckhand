@@ -17,6 +17,7 @@ package core
 // pi_prompt / pi_reload / pi_wait_idle are sent to the target tab's bridge
 // connection; its result line comes back as Bridge_Done -> `finished`.
 
+import "core:c"
 import "core:crypto"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -137,6 +138,7 @@ Server :: struct {
 	path:         string,
 	listen_fd:    Sock_Fd,
 	accept:       ^thread.Thread,
+	wake:         Wake_Pipe,
 	conns:         [dynamic]^Conn,
 	tokens:        map[string]Token_Entry,
 	conn_mod_live: map[u64]Mod_Caps, // as_mod-derived connection mod_token_id -> live caps (heap)
@@ -215,9 +217,11 @@ socket_start :: proc(dir := "") -> bool {
 	srv.listen_fd = fd
 	srv.stopping = false
 	srv.running = true
+	_ = wake_pipe_open(&srv.wake)
 	srv.accept = thread.create_and_start(accept_loop)
 	if srv.accept == nil {
 		log_ln("Deckhand: control socket: cannot start the accept thread")
+		wake_pipe_close(&srv.wake)
 		sock_close(fd)
 		sock_unlink(path)
 		delete(path)
@@ -236,11 +240,13 @@ socket_path :: proc() -> string {return srv.path}
 socket_stop :: proc(pump: proc() = nil) {
 	if !srv.running do return
 	sync.atomic_store(&srv.stopping, true)
+	wake_pipe_signal(&srv.wake)
 	if srv.accept != nil {
 		thread.join(srv.accept)
 		thread.destroy(srv.accept)
 		srv.accept = nil
 	}
+	wake_pipe_close(&srv.wake)
 	sock_close(srv.listen_fd)
 	sock_unlink(srv.path)
 	sync.lock(&srv.mu)
@@ -1062,12 +1068,135 @@ app_conn_line :: proc(c: ^Conn, line: string) {
 	}
 }
 
+// ---- wakeup self-pipe (package-internal) ----
+
+// Self-pipe for waking a worker thread blocked in poll() without waiting out its timeout.
+// Zero value is closed (open == false), so zero-initialized structs never touch fd 0 (stdin);
+// once opened or closed, fds holds [0]=read, [1]=write or {-1, -1}.
+// Lifecycle invariant: wake_pipe_open before thread start; worker reads fds[0] only;
+// stopper sets stop atomic -> wake_pipe_signal -> thread.join -> wake_pipe_close.
+@(private)
+Wake_Pipe :: struct {
+	fds:  [2]posix.FD,
+	open: bool,
+}
+
+@(private)
+wake_pipe_open :: proc(p: ^Wake_Pipe) -> bool {
+	if p.open {
+		wake_pipe_drain(p)
+		return true
+	}
+	p.fds = {-1, -1}
+	fds: [2]posix.FD
+	sync.rw_mutex_lock(&fork_lock) // no child inherits either end before FD_CLOEXEC is set (pty.odin)
+	ok := posix.pipe(&fds) == .OK
+	if ok {
+		for x in fds {
+			if posix.fcntl(x, .SETFD, i32(posix.FD_CLOEXEC)) < 0 do ok = false
+		}
+		if !ok {
+			posix.close(fds[0])
+			posix.close(fds[1])
+		}
+	}
+	sync.rw_mutex_unlock(&fork_lock)
+	if !ok do return false
+	for x in fds {
+		fl := posix.fcntl(x, .GETFL)
+		if fl < 0 || posix.fcntl(x, .SETFL, fl | posix.O_NONBLOCK) < 0 {
+			posix.close(fds[0])
+			posix.close(fds[1])
+			return false
+		}
+	}
+	p.fds = fds
+	p.open = true
+	return true
+}
+
+@(private)
+wake_pipe_signal :: proc(p: ^Wake_Pipe) {
+	if !p.open || p.fds[1] < 0 do return
+	b: [1]u8 = {1}
+	for {
+		n := posix.write(p.fds[1], &b[0], 1)
+		if n < 0 && posix.errno() == .EINTR do continue
+		break // OK, EAGAIN/EWOULDBLOCK (already readable), or EPIPE
+	}
+}
+
+@(private)
+wake_pipe_drain :: proc(p: ^Wake_Pipe) {
+	if !p.open || p.fds[0] < 0 do return
+	buf: [64]u8
+	for {
+		n := posix.read(p.fds[0], &buf[0], len(buf))
+		if n > 0 do continue
+		if n < 0 && posix.errno() == .EINTR do continue
+		break
+	}
+}
+
+@(private)
+wake_pipe_close :: proc(p: ^Wake_Pipe) {
+	if !p.open {
+		p.fds = {-1, -1}
+		return
+	}
+	p.open = false
+	w, r := p.fds[1], p.fds[0]
+	p.fds = {-1, -1}
+	if w >= 0 do posix.close(w)
+	if r >= 0 do posix.close(r)
+}
+
+// Polls fd for readability up to timeout_ms, waking early if p is signalled.
+// Returns true only when fd has events and p was not signalled; drains p when signalled.
+// Falls back to polling fd alone if p is not open.
+@(private)
+wake_poll_readable :: proc(fd: posix.FD, p: ^Wake_Pipe, timeout_ms: int) -> bool {
+	if p == nil || !p.open || p.fds[0] < 0 {
+		pfd := posix.pollfd{fd = fd, events = {.IN}}
+		return posix.poll(&pfd, 1, c.int(timeout_ms)) > 0
+	}
+	pfds := [2]posix.pollfd{
+		{fd = fd, events = {.IN}},
+		{fd = p.fds[0], events = {.IN}},
+	}
+	r := posix.poll(&pfds[0], 2, c.int(timeout_ms))
+	if r <= 0 do return false
+	if pfds[1].revents != {} {
+		wake_pipe_drain(p)
+		return false
+	}
+	return pfds[0].revents != {}
+}
+
+// Waits up to timeout_ms, returning early (true) if p is signalled.
+// Falls back to time.sleep when p is not open.
+@(private)
+wake_pipe_wait :: proc(p: ^Wake_Pipe, timeout_ms: int) -> bool {
+	if timeout_ms <= 0 do return false
+	if p == nil || !p.open || p.fds[0] < 0 {
+		time.sleep(time.Duration(timeout_ms) * time.Millisecond)
+		return false
+	}
+	pfd := posix.pollfd{fd = p.fds[0], events = {.IN}}
+	if posix.poll(&pfd, 1, c.int(timeout_ms)) > 0 {
+		wake_pipe_drain(p)
+		return true
+	}
+	return false
+}
+
 // ---- connections ----
 
 @(private = "file")
 accept_loop :: proc() {
 	for !sync.atomic_load(&srv.stopping) {
-		fd, ok := sock_accept(srv.listen_fd, 100)
+		if !wake_poll_readable(srv.listen_fd, &srv.wake, 100) do continue
+		fd, ok := sock_accept(srv.listen_fd, 0)
 		if !ok do continue
 		sync.lock(&srv.mu)
 		full := len(srv.conns) >= socket_max_conns

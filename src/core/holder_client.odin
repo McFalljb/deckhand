@@ -112,6 +112,7 @@ Holder_Client :: struct {
 	next_id:   u32,
 	rx:        hw.Stream,
 	reader:    ^thread.Thread,
+	wake:      Wake_Pipe,
 	stop:      bool,
 	acked:     bool,
 	ack:       map[u32]u64, // GOODBYE_ACK: id -> offset
@@ -548,7 +549,9 @@ holder_connect :: proc(path: string, secret: string) -> Connect_Result {
 		}
 		window_toast(holder_kept_text(len(w.terminals)), err = true)
 	}
+	_ = wake_pipe_open(&hc.wake)
 	hc.reader = thread.create_and_start(holder_reader)
+	if hc.reader == nil do wake_pipe_close(&hc.wake)
 	holder_supervise_me()
 	if autotest_active do fmt.printfln("[autotest] holder attached: previous %s, %d terminals%s", hc.previous, len(w.terminals), secret != "" ? ", as the named successor" : "")
 	return .Welcomed
@@ -573,7 +576,7 @@ handshake_frame :: proc(deadline: time.Tick) -> (f: hw.Frame, ok: bool) {
 		if err == .None do return fr, true
 		if err == .Too_Large do return {}, false
 		left := time.tick_diff(time.tick_now(), deadline)
-		if left <= 0 || !sock_wait_readable(hc.fd, max(int(time.duration_milliseconds(left)), 1)) do return {}, false
+		if left <= 0 || !wake_poll_readable(hc.fd, &hc.wake, max(int(time.duration_milliseconds(left)), 1)) do return {}, false
 		n := sock_read(hc.fd, buf[:])
 		if n <= 0 do return {}, false
 		handshake_got += n
@@ -609,10 +612,10 @@ holder_reader :: proc() {
 		for _, h in hc.held do backlog = max(backlog, len(h.buf))
 		sync.unlock(&hc.mu)
 		if backlog > INBOX_CAP {
-			time.sleep(time.Millisecond)
+			wake_pipe_wait(&hc.wake, 1)
 			continue
 		}
-		if !sock_wait_readable(hc.fd, 100) do continue
+		if !wake_poll_readable(hc.fd, &hc.wake, 100) do continue
 		n := sock_read(hc.fd, buf)
 		why := ""
 		ended := n <= 0 // the connection ended (or failed): not a peer that changed
@@ -1504,9 +1507,10 @@ holder_connect_again :: proc(d: time.Duration) -> (why: string, done: bool) {
 	when ODIN_TEST do if holder_test_after_connect_close != nil do holder_test_after_connect_close()
 	deadline := time.tick_add(time.tick_now(), d)
 	for time.tick_diff(time.tick_now(), deadline) > 0 {
+		if sync.atomic_load(&hc.stop) do return "stopped", false
 		fd, ok := sock_connect(hc.path)
 		if !ok {
-			time.sleep(20 * time.Millisecond)
+			wake_pipe_wait(&hc.wake, 20)
 			continue
 		}
 		w, done := holder_reattach_on(fd, deadline)
@@ -1516,7 +1520,8 @@ holder_connect_again :: proc(d: time.Duration) -> (why: string, done: bool) {
 		}
 		if !strings.has_prefix(w, "retry") do return w, false
 		why = w
-		time.sleep(20 * time.Millisecond)
+		if sync.atomic_load(&hc.stop) do return "stopped", false
+		wake_pipe_wait(&hc.wake, 20)
 	}
 	return why, false
 }
@@ -1641,10 +1646,12 @@ holder_term_degraded :: proc(id: u32) -> bool {
 holder_client_stop :: proc() {
 	if hc.reader != nil {
 		sync.atomic_store(&hc.stop, true)
+		wake_pipe_signal(&hc.wake)
 		thread.join(hc.reader)
 		thread.destroy(hc.reader)
 		hc.reader = nil
 	}
+	wake_pipe_close(&hc.wake)
 	if hc.fd >= 0 do sock_close(hc.fd)
 	hc.fd = -1
 	hc.on = false

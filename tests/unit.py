@@ -192,6 +192,34 @@ def kill_process_group(p, grace=KILL_GRACE):
     kill_process_groups([p], grace=grace)
 
 
+def group_alive(pgid):
+    """True when at least one process still belongs to process group pgid."""
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def list_group_procs(pgid):
+    """Returns [(pid, cmd)] for processes currently in process group pgid."""
+    try:
+        p = subprocess.run(
+            ["ps", "-eo", "pid=,pgid=,command="],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    out = []
+    for ln in p.stdout.splitlines():
+        parts = ln.strip().split(None, 2)
+        if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        if int(parts[1]) == pgid:
+            out.append((int(parts[0]), parts[2] if len(parts) > 2 else "?"))
+    return out
+
+
 def cleanup_live_procs(grace=KILL_GRACE):
     """Idempotently terminate and reap every live child process group."""
     global _shutting_down, _in_cleanup
@@ -218,7 +246,7 @@ def log_mentions_test(text, test_names):
 
 
 def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
-    """Runs tests (names) in one process; returns (name, ok, ran, secs, log, timed_out, sample_log)."""
+    """Runs tests (names) in one process; returns (name, ok, ran, secs, log, timed_out, sample_log, leaked)."""
     # a short folder: the control socket's path in it must fit in sun_path (104 bytes)
     tmp = os.path.join(tmp_root, "c%d" % index)
     os.makedirs(tmp)
@@ -227,12 +255,13 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
     t0 = time.monotonic()
     timed_out = False
     sample_log = ""
+    leaked = ""
     rc = -1
     p = None
     with open(log, "w") as fh:
         with _live_lock:
             if _shutting_down:
-                return name, False, 0, 0.0, log, False, ""
+                return name, False, 0, 0.0, log, False, "", ""
             p = subprocess.Popen(
                 [os.path.join(ROOT, binary), "-tests:" + ",".join(tests)],
                 cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT,
@@ -246,28 +275,38 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
         try:
             rc = p.wait(timeout=timeout)
             secs = time.monotonic() - t0
+            if not _shutting_down and group_alive(p.pid):
+                deadline = time.monotonic() + 0.2
+                while group_alive(p.pid) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                if not _shutting_down and group_alive(p.pid):
+                    left = list_group_procs(p.pid)
+                    if left or group_alive(p.pid):
+                        leaked = ", ".join(f"{pid} ({cmd})" for pid, cmd in left) or f"pgid {p.pid}"
+                        print(f"unit: LEAK: {name}: {leaked}", flush=True)
+                        kill_process_group(p)
         except subprocess.TimeoutExpired:
             secs = time.monotonic() - t0
             if _shutting_down:
-                return name, False, 0, secs, log, False, ""
+                return name, False, 0, secs, log, False, "", ""
             timed_out = True
             sample_log = capture_sample(p.pid, log)
             kill_process_group(p)
             print(f"unit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}", flush=True)
         finally:
-            if p is not None and p.poll() is not None:
+            if p is not None and p.poll() is not None and not group_alive(p.pid):
                 with _live_lock:
                     _live_procs.discard(p)
     if _shutting_down:
-        return name, False, 0, secs, log, False, ""
+        return name, False, 0, secs, log, False, "", ""
     with open(log, errors="replace") as fh:
         text = fh.read()
     m = re.search(r"Finished (\d+) tests? in", text)
     ran = int(m.group(1)) if m else 0
-    ok = (not timed_out) and rc == 0 and ran == len(tests)
+    ok = (not timed_out) and (not leaked) and rc == 0 and ran == len(tests)
     if ok:
         shutil.rmtree(tmp, ignore_errors=True)
-    return name, ok, ran, secs, log, timed_out, sample_log
+    return name, ok, ran, secs, log, timed_out, sample_log, leaked
 
 
 def main():
@@ -416,7 +455,7 @@ def main():
     ran = sum(r[2] for r in results)
     failed = [r for r in results if not r[1]]
     times = dict(last)
-    for name, ok, _, secs, _, timed_out, _ in results:
+    for name, ok, _, secs, _, timed_out, _, _ in results:
         if not timed_out:
             times[name] = round(secs, 2)
     try:
@@ -424,7 +463,7 @@ def main():
             json.dump(times, fh, indent=0, sort_keys=True)
     except OSError:
         pass
-    for name, ok, n, secs, log, timed_out, sample_log in failed:
+    for name, ok, n, secs, log, timed_out, sample_log, leaked in failed:
         names_ = chunk_tests.get(name, timing)
         with open(log, errors="replace") as fh:
             text = fh.read()
@@ -437,13 +476,19 @@ def main():
             if not log_mentions_test(text, names_):
                 print("note: log does not identify which test hung; rerun tests individually with --only NAME")
             print(f"tests ({len(names_)}): {', '.join(names_)}")
+        elif leaked:
+            print(f"\nunit: LEAK: {name}: {leaked} log: {log}")
+            bad = [ln for ln in lines if "[ERROR]" in ln or "[FATAL]" in ln or "failed" in ln.lower()]
+            if bad or n != len(names_):
+                print(f"--- {name}: FAILED ({n}/{len(names_)} tests ran)")
+                print("\n".join((bad or lines)[-40:]))
         else:
             print(f"\n--- {name}: FAILED ({n}/{len(names_)} tests ran) log: {log}")
             bad = [ln for ln in lines if "[ERROR]" in ln or "[FATAL]" in ln or "failed" in ln.lower()]
             print("\n".join((bad or lines)[-40:]))
         print(f"rerun: {bin_of.get(names_[0], '?') if names_ else '?'} -tests:{','.join(names_)}   (or tests/unit.py --only NAME)")
     over = []
-    for _, _, _, _, log, _, _ in results:
+    for _, _, _, _, log, _, _, _ in results:
         with open(log, errors="replace") as fh:
             over += [ln.strip() for ln in fh if ln.startswith("PERF OVER BUDGET")]
     if over:
@@ -458,7 +503,10 @@ def main():
     print(f"unit: {ran}/{expected} tests ran in {len(results)} processes, {jobs} at a time: "
           f"{par_secs:.1f} s, then the timing tests {timing_secs:.1f} s; {time.monotonic() - t_start:.1f} s in all")
     if failed:
-        labels = [f"{r[0]} (TIMEOUT)" if r[5] else r[0] for r in failed]
+        labels = [
+            f"{r[0]} (TIMEOUT)" if r[5] else (f"{r[0]} (LEAK)" if r[7] else r[0])
+            for r in failed
+        ]
         sys.exit(f"unit: FAILED: {', '.join(labels)}")
     if ran != expected:
         sys.exit(f"unit: FAILED: {ran} tests ran, {expected} expected")

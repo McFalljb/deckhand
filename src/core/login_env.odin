@@ -205,7 +205,8 @@ when ODIN_OS == .Darwin {
 // SIGTERM). ok: the shell exited in time (any status: an rc file's last
 // command may fail; the markers tell whether the answer came), not by a signal (killed at quit:
 // login_env_kill_probe) unless its answer was complete.
-login_env_run :: proc(argv: []string, timeout: time.Duration, env: []string = nil) -> (out: string, ok: bool) {
+login_env_run :: proc(argv: []string, timeout: time.Duration, env: []string = nil, loc := #caller_location) -> (out: string, ok: bool) {
+	when ODIN_TEST do test_guard_argv("login_env_run", argv, loc)
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 	envp := posix.environ

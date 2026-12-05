@@ -27,7 +27,14 @@ peer_mock_connected: map[u64]bool
 peer_mock_events: [dynamic]Finished_Event
 
 @(private = "file")
+peer_saved_shell: string
+@(private = "file")
+peer_had_shell: bool
+
+@(private = "file")
 peer_test_reset :: proc() {
+	peer_saved_shell, peer_had_shell = os.lookup_env("SHELL", runtime.heap_allocator())
+	os.set_env("SHELL", "/bin/sh")
 	peer_pi_reset()
 	for c in peer_mock_calls do delete(c.body)
 	delete(peer_mock_calls)
@@ -79,6 +86,10 @@ peer_test_restore :: proc() {
 	peer_mock_connected = {}
 	delete(peer_mock_events)
 	peer_mock_events = {}
+	if peer_had_shell do os.set_env("SHELL", peer_saved_shell)
+	else do os.unset_env("SHELL")
+	delete(peer_saved_shell, runtime.heap_allocator())
+	peer_saved_shell, peer_had_shell = "", false
 }
 
 @(private = "file")

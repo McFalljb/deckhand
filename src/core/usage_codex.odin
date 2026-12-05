@@ -117,8 +117,9 @@ Usage_Step :: struct {
 // read to the end, so none of its group still holds it), else its group is stopped (SIGTERM after
 // 0.5 s, SIGKILL after the grace). At most USAGE_READ_TIMEOUT and USAGE_REPLY_MAX of output for
 // the whole run. "" = done; else why not.
-usage_exchange :: proc(script: string, names: Usage_Prog, first: string, data: rawptr, step: proc(data: rawptr, line: string) -> Usage_Step) -> (why: string) {
+usage_exchange :: proc(script: string, names: Usage_Prog, first: string, data: rawptr, step: proc(data: rawptr, line: string) -> Usage_Step, loc := #caller_location) -> (why: string) {
 	argv := shell_script_argv(login_shell(), script, names.prog)
+	when ODIN_TEST do test_guard_argv("usage_exchange", argv[:], loc)
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 	no_start := fmt.tprintf("could not start %s", names.prog)

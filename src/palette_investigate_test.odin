@@ -44,8 +44,14 @@ palette_investigate_async_list_refusals_and_completion :: proc(t: ^testing.T) {
 	testing.expect(t, s != nil && s.section == .Atlas && s.command == "set_investigator_model", "investigator_model registered in Settings > Atlas")
 	testing.expect(t, !core.web_may_run("set_investigator_model", .User_Here), "investigator_model refused on web")
 	has_inv_action := false
-	for a in ACTIONS do if a.id == "investigate_problem" { has_inv_action = true; break }
+	inv_detail := ""
+	for a in ACTIONS do if a.id == "investigate_problem" {
+		has_inv_action = true
+		if a.detail != nil do inv_detail = a.detail()
+		break
+	}
 	testing.expect(t, has_inv_action, "Investigate a problem… action registered")
+	testing.expect(t, strings.contains(inv_detail, "transcript") && strings.contains(inv_detail, "tool-output") && strings.contains(inv_detail, "investigator model"), fmt.tprintf("palette hint must disclose sent excerpts: %q", inv_detail))
 
 	// 2. Loading state transitions to cleaned rows on Finished_Event.
 	palette_reset()

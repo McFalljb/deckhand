@@ -78,7 +78,7 @@ export function peerOpenResult(r: R): { text: string; details: R } {
 		...(typeof d.title === "string" ? { title: d.title } : {}),
 	};
 	return {
-		text: `Opened peer Pi tab ${tabId} (session ${sessionId}) behind the user's view. You will receive a wakeup message when it transitions to idle, waits on the user, errors, stops, or is adopted.\n${JSON.stringify(out)}`,
+		text: `Opened peer Pi tab ${tabId} (session ${sessionId}) behind the user's view. You will receive a wakeup message when it transitions to idle, waits on the user, errors, or stops.\n${JSON.stringify(out)}`,
 		details: out,
 	};
 }

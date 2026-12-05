@@ -485,7 +485,7 @@ export default function (pi: ExtensionAPI) {
 			name: "pi_tab_open",
 			label: "Open a peer Pi tab",
 			description:
-				"Open a fresh, isolated Deckhand Pi tab in cwd behind the user's view (zero shared history). cwd must be inside any Deckhand project or a git worktree of one. Returns {tabId, sessionId}. You receive a native wakeup message when the peer transitions to idle, waits on the user, errors, stops, or is adopted by the user.",
+				"Open a fresh, isolated Deckhand Pi tab in cwd behind the user's view (zero shared history). cwd must be inside any Deckhand project or a git worktree of one. Returns {tabId, sessionId}. You receive a native wakeup message when the peer transitions to idle, waits on the user, errors, or stops.",
 			promptSnippet: "Open a fresh, isolated peer Deckhand Pi tab behind the user's view",
 			promptGuidelines: [
 				"Peer Pi tabs (pi_tab_open, pi_tab_status, pi_tab_send, pi_tab_close): use them when you need an isolated top-level Pi session (e.g. running /autoresearch or a separate agent arm with its own subagents). You receive a native wakeup message when a peer becomes idle, so do not poll pi_tab_status in a loop.",
@@ -541,7 +541,7 @@ export default function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "pi_tab_close",
 			label: "Close a peer Pi tab",
-			description: "Close a peer Pi tab you opened once finished. Refused if the user adopted the tab or has pending comments in it.",
+			description: "Close a peer Pi tab you opened once finished. Refused if the user typed or prompted in the tab, or has pending comments in it.",
 			promptSnippet: "Close a peer Deckhand Pi tab you opened",
 			parameters: Type.Object({
 				tabId: Type.Number({ description: "The peer Pi tab id returned by pi_tab_open" }),

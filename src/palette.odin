@@ -493,6 +493,7 @@ investigate_apply_locked :: proc(is_list: bool, res: core.Result) {
 	Resp :: struct { problems: []struct { id, detector, title, trend: string, count, sessions: int } }
 	parsed: Resp
 	if jg.unmarshal_string(res.data, &parsed, .JSON, context.temp_allocator) != nil { investigate_ui.list_err = strings.clone("could not read problem list", h); return }
+	if investigate_ui.list_rows.allocator.procedure == nil do investigate_ui.list_rows.allocator = h
 	for p in parsed.problems {
 		if p.id == "" do continue
 		t := palette_clean_problem_title(p.title, h); if t == "" do t = strings.clone(p.id, h)
@@ -501,12 +502,25 @@ investigate_apply_locked :: proc(is_list: bool, res: core.Result) {
 	}
 }
 
+@(private = "package")
+investigate_drain_early_locked :: proc() {
+	for e in investigate_ui.early {
+		if investigate_ui.list_req != 0 && e.request_id == investigate_ui.list_req {
+			investigate_ui.list_req = 0; investigate_apply_locked(true, e.result); app.redraw = true
+		} else if investigate_ui.run_req != 0 && e.request_id == investigate_ui.run_req {
+			investigate_ui.run_req = 0; investigate_apply_locked(false, e.result); app.redraw = true
+		}
+		core.result_free(e.result)
+	}
+	clear(&investigate_ui.early)
+}
+
 @(private = "file")
 investigate_send :: proc(cmd: core.Command, is_list: bool) -> core.Result {
 	sync.lock(&investigate_ui.mu)
 	if is_list { investigate_apply_locked(true, core.Result{ok = true, data = `{"problems":[]}`}); investigate_ui.list_loading = true; investigate_ui.list_req = 0 }
+	investigate_drain_early_locked()
 	investigate_ui.calling = true
-	for e in investigate_ui.early do core.result_free(e.result); clear(&investigate_ui.early)
 	sync.unlock(&investigate_ui.mu)
 	r, req_id := ui_send_user_cmd(cmd, PANEL_ACTION_WAIT)
 	sync.lock(&investigate_ui.mu)
@@ -516,9 +530,8 @@ investigate_send :: proc(cmd: core.Command, is_list: bool) -> core.Result {
 	} else {
 		slot := is_list ? &investigate_ui.list_req : &investigate_ui.run_req
 		slot^ = req_id
-		for e in investigate_ui.early do if e.request_id == req_id { slot^ = 0; investigate_apply_locked(is_list, e.result); break }
 	}
-	for e in investigate_ui.early do core.result_free(e.result); clear(&investigate_ui.early)
+	investigate_drain_early_locked()
 	sync.unlock(&investigate_ui.mu)
 	return r
 }
@@ -553,18 +566,33 @@ problem_palette_results :: proc(query: string) -> []Palette_Item {
 		}
 		append(&out, Palette_Item{kind = .Problem, key = fmt.tprintf("problem:%s", row.id), title = strings.clone(row.title, context.temp_allocator), detail = strings.clone(row.detail, context.temp_allocator), session = strings.clone(row.id, context.temp_allocator), score = score, matched = mask, order = len(out)})
 	}
+	if query != "" {
+		for i in 1 ..< len(out) {
+			x := out[i]
+			j := i
+			for j > 0 && (x.score > out[j - 1].score || (x.score == out[j - 1].score && x.order < out[j - 1].order)) {
+				out[j] = out[j - 1]
+				j -= 1
+			}
+			out[j] = x
+		}
+	}
 	return out[:]
 }
 
 investigate_on_event :: proc(ev: core.Event) {
 	f, ok := ev.(core.Finished_Event); if !ok do return
 	sync.lock(&investigate_ui.mu); defer sync.unlock(&investigate_ui.mu)
-	if investigate_ui.calling {
-		if len(investigate_ui.early) < 8 do append(&investigate_ui.early, core.Finished_Event{request_id = f.request_id, result = core.result_clone(f.result, runtime.heap_allocator()), private = f.private})
-		return
+	if investigate_ui.list_req != 0 && f.request_id == investigate_ui.list_req {
+		investigate_ui.list_req = 0; investigate_apply_locked(true, f.result); app.redraw = true; return
 	}
-	if investigate_ui.list_req != 0 && f.request_id == investigate_ui.list_req { investigate_ui.list_req = 0; investigate_apply_locked(true, f.result); app.redraw = true }
-	else if investigate_ui.run_req != 0 && f.request_id == investigate_ui.run_req { investigate_ui.run_req = 0; investigate_apply_locked(false, f.result); app.redraw = true }
+	if investigate_ui.run_req != 0 && f.request_id == investigate_ui.run_req {
+		investigate_ui.run_req = 0; investigate_apply_locked(false, f.result); app.redraw = true; return
+	}
+	if investigate_ui.calling && len(investigate_ui.early) < 8 {
+		if investigate_ui.early.allocator.procedure == nil do investigate_ui.early.allocator = runtime.heap_allocator()
+		append(&investigate_ui.early, core.Finished_Event{request_id = f.request_id, result = core.result_clone(f.result, runtime.heap_allocator()), private = f.private})
+	}
 }
 
 investigate_tick :: proc() -> bool {
@@ -576,7 +604,13 @@ investigate_tick :: proc() -> bool {
 	sync.unlock(&investigate_ui.mu)
 	defer { delete(data, h); delete(err, h) }
 	if !ok { toast_show(err != "" ? err : "Investigation failed", err = true); return true }
-	if fmd := core.json_path(data, "finding_md_path"); fmd != "" && fmd[0] == '/' do ui_do(core.Markdown_Open{path = fmd})
-	toast_show(fmt.tprintf("Investigation (%s · %s tokens)", core.json_path(data, "finding.verdict"), core.json_path(data, "tokens")))
+	verdict, tokens := core.json_path(data, "finding.verdict"), core.json_path(data, "tokens")
+	if fmd := core.json_path(data, "finding_md_path"); fmd != "" && fmd[0] == '/' {
+		if r := ui_run(core.Markdown_Open{path = fmd}); !r.ok {
+			toast_show(fmt.tprintf("Investigation (%s · %s tokens) — could not open finding.md: %s", verdict, tokens, r.error != "" ? r.error : "open failed"), err = true)
+			return true
+		}
+	}
+	toast_show(fmt.tprintf("Investigation (%s · %s tokens)", verdict, tokens))
 	return true
 }

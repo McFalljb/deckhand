@@ -105,7 +105,6 @@ wait 300
 shot jobs/row-dark
 # Last report opens the summary and marks it read
 clickid jobbtn 3
-wait 500
 waitstate 3000 jobs.8.unread 0
 jobs_ui -
 # ---- schedules: late tick → one skipped line (asleep)
@@ -234,15 +233,13 @@ assert_drawn zz sheet job
 # Quit with a changed sheet asks "Discard your changes?" first
 ui_command {"type":"quit"}
 assert_result ok false
-wait 200
+eventually
 assert_state focus.id job_sheet
 assert_drawn Discard your changes?
 clickid jsowner_btn
-wait 200
 clickid menurow 0
-wait 200
 clickid jspreset 3
-wait 300
+wait 200
 # the preset's own field has the keyboard
 key backspace
 key backspace
@@ -257,7 +254,7 @@ type Check the build.
 key enter
 type Report failures only.
 clickid jspreview 0
-wait 300
+eventually
 assert_drawn schedule: "15 8 * * *"
 assert_drawn for_project: ~/proj
 shot jobs/sheet-filled-dark
@@ -281,7 +278,6 @@ assert_file $notesdir/jobs/zz-sheet-job.md Report failures only.
 assert_file $notesdir/jobs/zz-sheet-job.md enabled: true
 # Edit (its menu): the same sheet, filled from the note; Save rewrites it
 rclickid jobrow 2
-wait 300
 clickid menurow 4
 eventually
 assert_state focus.id job_sheet
@@ -289,63 +285,62 @@ assert_drawn Edit job
 clickid jsfield 4
 type  Now.
 clickid jsbtn 6
-wait 300
+eventually
 assert_drawn ## Recent runs
 clickid jsbtn 6
-wait 300
+eventually
+assert_drawn Edit as note
 # the note changes on disk meanwhile (a run, another editor): Save is refused
 # and the sheet keeps what was typed; Reload (after a confirm) reads the new note
 replace_in_file $notesdir/jobs/zz-sheet-job.md schedule: "15 8 * * *"|schedule: "45 9 * * *"
 clickid jsbtn 9
-wait 500
+eventually
 assert_state focus.id job_sheet
 assert_drawn This job's note changed on disk since you opened it.
 assert_drawn Report failures only. Now.
 assert_not_file $notesdir/jobs/zz-sheet-job.md Report failures only. Now.
 assert_file $notesdir/jobs/zz-sheet-job.md schedule: "45 9 * * *"
 clickid jsbtn 10
-wait 300
+eventually
 assert_drawn Discard your changes and load the new version?
 assert_drawn Report failures only. Now.
 clickid jsbtn 10
-wait 300
+eventually
+assert_not_drawn This job's note changed on disk
 clickid jspreview 0
-wait 300
+eventually
 assert_drawn schedule: "45 9 * * *"
 assert_not_drawn Report failures only. Now.
 assert_not_drawn This job's note changed on disk
 clickid jsfield 4
 type  Now.
 clickid jsbtn 9
-wait 500
+eventually
 assert_state focus.kind terminal
 assert_file $notesdir/jobs/zz-sheet-job.md Report failures only. Now.
 assert_file $notesdir/jobs/zz-sheet-job.md ## Recent runs
 assert_file $notesdir/jobs/zz-sheet-job.md schedule: "45 9 * * *"
 # Cancel changes nothing
 rclickid jobrow 2
-wait 300
 clickid menurow 4
-wait 300
 clickid jsfield 0
 type  CHANGED
 # a changed sheet asks first: Cancel (or Esc) again discards
 clickid jsbtn 8
-wait 300
+eventually
 assert_state focus.id job_sheet
 assert_drawn Discard your changes?
 key escape
-wait 300
+eventually
 assert_state focus.kind terminal
 assert_not_file $notesdir/jobs/zz-sheet-job.md CHANGED
 # the group's "+": the sheet with that project chosen; Esc closes it
 hover jobgroup 0
-wait 300
 clickid jobgroupnew 0
-wait 300
+eventually
 assert_state focus.id job_sheet
 clickid jspreview 0
-wait 200
+eventually
 assert_drawn for_project: ~/proj
 # files dropped while the sheet is open go nowhere (no new project)
 assert_state projects.# 2
@@ -368,20 +363,23 @@ clickmenu New job for this project…
 eventually
 assert_state focus.id job_sheet
 clickid jspreview 0
-wait 200
+eventually
 assert_drawn for_project: ~/proj
 key escape
-wait 300
+eventually
+assert_state focus.kind terminal
 clickid newjob
 eventually
 assert_state focus.id job_sheet
 clickid jspreview 0
-wait 200
+eventually
 assert_drawn for_project: ~/proj
 key escape
-wait 300
+eventually
+assert_state focus.kind terminal
 clickid lefttab 3
-wait 300
+eventually
+assert_state layout.left_tab jobs
 # ---- pause all from the header, resume from the banner; the limits
 clickid jobstool 1
 eventually
@@ -393,7 +391,6 @@ clickid jobs_resume_all
 eventually
 assert_state settings.jobs_paused false
 clickid jobstool 2
-wait 300
 clickid joblimit 3
 eventually
 assert_state settings.job_limits.day 1
@@ -414,13 +411,13 @@ shot jobs/list-light
 jobs_ui -
 # ---- the Settings page's Atlas & jobs: the notes folder and the job notes
 key comma cmd
-wait 300
 clickid spi @Atlas
 wait 500
 assert_not_drawn sk-ant-api03
 shot jobs/settings-light
 key escape
-wait 300
+eventually
+assert_state focus.kind terminal
 ui_command {"type":"set_appearance","mode":"dark"}
 clickid lefttab 3
 wait 500
@@ -429,10 +426,10 @@ assert_not_drawn sk-ant-api03
 # made due or changed shows before the window (when the window met the first real 30 s check it
 # drew that change); then one inside the window, where nothing changed, and the 2 s note scans
 jobs_clock 0
-wait 3000
+wait 2000
 cpu_begin
-wait 5000
+wait 3000
 jobs_clock 0
-wait 5000
+wait 3000
 cpu_end jobs idle
 quit

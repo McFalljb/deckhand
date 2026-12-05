@@ -127,16 +127,88 @@ def changed_files(base):
 
 CASE_RE = re.compile(r"^\s*case\s+([^:]+):")
 PROC_RE = re.compile(r"^\s*(\w+)\s*::\s*(?:proc|struct|enum|union)\b")
+# Overly generic single-word stems that appear across unrelated core edits (e.g. `file_path`,
+# `frame`, `title`, `pane` in main.odin/ui.odin); scenes using these files are still selected
+# directly whenever those files change, just not via incidental mentions in @core diffs.
+GENERIC_STEMS = frozenset({
+    "file", "home", "frame", "frames", "change", "pane", "title", "action",
+    "actions", "term", "socket", "state", "toast", "tab", "row", "text",
+    "view", "line", "path", "dir", "name", "list", "menu", "mode", "open",
+    "close", "copy", "drop", "edit", "save", "load", "send", "read", "run",
+    "wait", "time", "size", "type", "kind", "info", "data", "core",
+    "main", "app", "ui", "log", "err", "cmd", "key", "pos", "box",
+    "bar", "win",
+})
 
 
-def enclosing_names(lines, lineno):
+def strip_comment(line):
+    """Strip a `//` line comment outside double-quoted or backtick strings."""
+    out, i, n, q = [], 0, len(line), None
+    while i < n:
+        c = line[i]
+        if q:
+            out.append(c)
+            if c == "\\" and q != "`" and i + 1 < n:
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if c == q:
+                q = None
+            i += 1
+        elif c in ('"', "`"):
+            q = c
+            out.append(c)
+            i += 1
+        elif c == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _narrow_pair(old, new, seps=";?"):
+    """For a 1-line edit, keep only the clause(s) around the changed span so adding one item to
+    a one-line dispatch/ternary does not mention unrelated siblings on the same line."""
+    i, n = 0, min(len(old), len(new))
+    while i < n and old[i] == new[i]:
+        i += 1
+    j = 0
+    while j < n - i and old[len(old) - 1 - j] == new[len(new) - 1 - j]:
+        j += 1
+
+    def slice_clause(s, lo, hi):
+        while lo > 0 and s[lo - 1] not in seps:
+            lo -= 1
+        while hi < len(s) and s[hi] not in seps:
+            hi += 1
+        return s[lo:hi]
+
+    a, b = slice_clause(old, i, len(old) - j), slice_clause(new, i, len(new) - j)
+    if not re.search(r"[A-Za-z_][A-Za-z0-9_]*", a + " " + b):
+        return old, new
+    return a, b
+
+
+def enclosing_names(lines, lineno, skip_self_case=False):
     """The case labels and the proc (or type) around line lineno (1-based) of a file's lines,
-    lower-case: an edit in a command's body names its command (case Worktree_Remove:)."""
-    names, case_seen = [], False
-    for ln in reversed(lines[:max(0, lineno)]):
+    lower-case: an edit in a command's body names its command (case Worktree_Remove:).
+    Stops at top-level `}` and skips `case` labels inside already-closed nested blocks."""
+    names, case_seen, closed_indent = [], False, None
+    for i, ln in enumerate(reversed(lines[:max(0, lineno)])):
+        s = ln.lstrip()
+        if not s or s.startswith("//"):
+            continue
+        indent = len(ln) - len(s)
+        if i > 0 and s.startswith("}"):
+            if indent == 0:
+                break
+            closed_indent = indent if closed_indent is None else min(closed_indent, indent)
+            continue
         m = CASE_RE.match(ln)
-        if m and not case_seen:
-            names += [w.strip().lower() for w in m.group(1).split(",") if w.strip()]
+        if m and not case_seen and (closed_indent is None or indent < closed_indent):
+            if not (i == 0 and skip_self_case):
+                names += [w.strip().lower() for w in m.group(1).split(",") if w.strip()]
             case_seen = True
             continue
         m = PROC_RE.match(ln)
@@ -147,8 +219,8 @@ def enclosing_names(lines, lineno):
 
 
 def core_changes(base, files):
-    """The changed lines (added or removed, lower-case) of these files since base, with the names of
-    the cases and procs they are in, and the number of changed lines."""
+    """The changed lines (added or removed, lower-case, comments stripped) of these files since
+    base, with the names of the cases and procs they are in, and the number of changed lines."""
     out, n = [], 0
     for f in files:
         try:
@@ -162,13 +234,41 @@ def core_changes(base, files):
             lines = []
         if not diff.strip() and lines:  # untracked: all of it
             diff = "\n".join("+" + ln for ln in lines)
+        dels, adds, hline = [], [], None
+
+        def flush_hunk():
+            if not dels and not adds and hline is None:
+                return
+            case_label_edit = False
+            if len(dels) == 1 and len(adds) == 1:
+                md, ma = CASE_RE.match(dels[0]), CASE_RE.match(adds[0])
+                if md and ma and dels[0][md.end():] == adds[0][ma.end():]:
+                    case_label_edit = True
+                    a, b = _narrow_pair(dels[0], adds[0], seps=",;:{}")
+                else:
+                    a, b = _narrow_pair(dels[0], adds[0])
+                out.append(a.lower())
+                out.append(b.lower())
+            else:
+                for x in dels + adds:
+                    out.append(x.lower())
+            if hline is not None:
+                out.extend(enclosing_names(lines, hline, skip_self_case=case_label_edit))
+            dels.clear()
+            adds.clear()
+
         for ln in diff.splitlines():
             m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", ln)
             if m:
-                out += enclosing_names(lines, int(m.group(1)))
-            elif ln[:1] in "+-" and not ln.startswith(("+++", "---")):
-                out.append(ln[1:].lower())
+                flush_hunk()
+                hline = int(m.group(1))
+            elif ln.startswith("-") and not ln.startswith("---"):
+                dels.append(strip_comment(ln[1:]))
                 n += 1
+            elif ln.startswith("+") and not ln.startswith("+++"):
+                adds.append(strip_comment(ln[1:]))
+                n += 1
+        flush_hunk()
     return "\n".join(out), n
 
 
@@ -179,7 +279,7 @@ def core_pick(s, text):
 
 def area_stems(s):
     """What a scene's src/ areas are called in code: src/browser*.odin -> browser, src/app_tab.odin
-    -> app_tab; generic ones (ui_*, short names) left out."""
+    -> app_tab; generic/short single-word stems left out."""
     stems = []
     for g in s.areas:
         if not g.startswith("src/") or g.startswith("src/native/"):
@@ -187,16 +287,24 @@ def area_stems(s):
         b = os.path.basename(g).split(".")[0].rstrip("*_")
         if b.startswith("ui_"):
             b = b[3:]
-        if len(b) >= 4 and "*" not in b and b not in stems:
+        if len(b) < 4 or "*" in b:
+            continue
+        if b in GENERIC_STEMS:
+            continue
+        if b not in stems:
             stems.append(b)
     return stems
 
 
 def mentions(text, stem):
-    """stem starts an identifier or a word of text (claude in new_claude_session, Claude_Wait),
-    singular or plural (worktree_remove for worktrees)."""
-    forms = {stem, stem[:-1]} if stem.endswith("s") and len(stem) > 4 else {stem}
-    return any(re.search(r"(?<![a-z0-9])" + re.escape(f), text) for f in forms)
+    """stem matches a whole identifier or an underscore-delimited identifier token (`stem`,
+    `stem_...`, `..._stem`, e.g. claude in new_claude_session, worktree in worktree_remove),
+    singular or plural (unless the singular is a generic stem), never a bare substring (pane
+    does not match panel_action)."""
+    forms = {stem}
+    if stem.endswith("s") and len(stem) > 4 and stem[:-1] not in GENERIC_STEMS:
+        forms.add(stem[:-1])
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(f) + r"(?![a-z0-9])", text) for f in forms)
 
 
 def select(a, scenes, special):
@@ -463,9 +571,10 @@ def last_step(name):
 
 class Runner:
     def __init__(self, scenes, jobs, cef_jobs, retries, timeout, mem_budget=0, fail_fast=True, last=None, budget=0.0,
-                 core_env=""):
+                 core_env="", fresh_checked=False):
         self.pending = list(scenes)
         self.core_env = core_env  # DECKHAND_SEPARATE_CORE per attempt ("": the app's default, separate)
+        self.fresh_checked = fresh_checked  # runner already checked/built build/deckhand once
         self.separate = core_env != "0"  # core_sweep after each attempt
         self.budget, self.t0 = budget, time.monotonic()  # seconds for the whole run (0: none)
         self.jobs, self.cef_jobs, self.retries, self.timeout = jobs, cef_jobs, retries, timeout
@@ -522,6 +631,10 @@ class Runner:
             if not os.environ.get("DECKHAND_RUNTIME_DIR"):
                 rt_dir = tempfile.mkdtemp(prefix="dks-", dir="/tmp")
             env = dict(os.environ, DECKHAND_SCRIPT_STEP=step, DECKHAND_SCRIPT_FAIL_FAST="1" if self.fail_fast else "0")
+            if self.fresh_checked:
+                env["DECKHAND_FRESH_CHECKED"] = "1"
+            else:
+                env.pop("DECKHAND_FRESH_CHECKED", None)
             if rt_dir:
                 env["DECKHAND_RUNTIME_DIR"] = rt_dir
             if self.core_env:
@@ -722,7 +835,8 @@ def main():
           f"{a.mem_gb:g} GB), load {load0:.1f}", flush=True)
     t0 = time.monotonic()
     r = Runner(chosen, jobs, a.cef_jobs, a.retries, a.timeout, int(a.mem_gb * 2**30), not a.no_fail_fast, last,
-               a.max_minutes * 60, "1" if a.separate_core else "0" if a.in_process else "")
+               a.max_minutes * 60, "1" if a.separate_core else "0" if a.in_process else "",
+               fresh_checked=not a.no_build)
     r.run()
     wall = time.monotonic() - t0
     if not a.in_process and core_sweep():

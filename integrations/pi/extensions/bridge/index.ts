@@ -58,9 +58,9 @@ export { inDesk } from "../../lib/protocol.ts";
 
 const HELLO_TIMEOUT_MS = 5000;
 const IDLE_SETTLE_MS = 250; // wait_idle needs idle to hold this long (a shell's exit notice starts a run just after its rows clear)
-const PANEL_EVERY_MS = 1000; // panel updates are coalesced to one per this
+export const PANEL_EVERY_MS = 1000; // panel updates are coalesced to one per this
 const COMMAND_TIMEOUT_MS = 60_000; // a deckhand:command without timeoutMs
-const MODE_WAIT_MS = 1000; // session_start waits this long at most for the first handshake (the mode)
+export const MODE_WAIT_MS = 1000; // session_start waits this long at most for the first handshake (the mode)
 const NAME_MAX = 200; // pi.name: Deckhand sends at most 80 characters
 const PROMPT_TITLE_MAX = 80; // first-line preview carried once on pi.status (Deckhand redacts and caps it further)
 const arr = (v: unknown) => (Array.isArray(v) ? v : []);
@@ -70,7 +70,14 @@ const promptTitleOf = (text: unknown): string => {
 	return !first || first.startsWith("/") ? "" : first.slice(0, PROMPT_TITLE_MAX);
 };
 
-export default function (pi: ExtensionAPI) {
+export interface BridgeOptions {
+	modeWaitMs?: number;
+	panelEveryMs?: number;
+}
+
+export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
+	const modeWaitMs = opts.modeWaitMs ?? MODE_WAIT_MS;
+	const panelEveryMs = opts.panelEveryMs ?? PANEL_EVERY_MS;
 	adoptEnv(); // DECKHAND_* out of process.env: no child process inherits them (lib/protocol.ts)
 	let ctx: ExtensionContext | undefined; // set while active
 	let sock: net.Socket | undefined;
@@ -183,7 +190,7 @@ export default function (pi: ExtensionAPI) {
 			send(msg);
 		}
 	}
-	const panelsChanged = () => void (ready && panelsOn && !closed && (panelTimer ??= setTimeout(flushPanels, PANEL_EVERY_MS)));
+	const panelsChanged = () => void (ready && panelsOn && !closed && (panelTimer ??= setTimeout(flushPanels, panelEveryMs)));
 
 	function flushActionItems() {
 		if (!ready || closed || !sock || sock.destroyed) return;
@@ -578,7 +585,7 @@ export default function (pi: ExtensionAPI) {
 		// The extensions after us start once the first handshake says the mode (or it fails, or
 		// MODE_WAIT_MS): the repeat on resources_discover then reaches a sidebar among them.
 		const known = new Promise<void>((r) => (modeKnown = r));
-		const wait = setTimeout(() => modeKnown?.(), MODE_WAIT_MS);
+		const wait = setTimeout(() => modeKnown?.(), modeWaitMs);
 		connect();
 		subagentsChanged();
 		await known;

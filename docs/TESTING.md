@@ -32,17 +32,22 @@ merge, so don't run the whole suite locally to stand in for CI.
 
 **What `--changed` selects** (`--list` prints it with a reason per scene): the scenes whose areas
 hold a changed file, plus the smoke set. A change to an `@core` file (the main loop, commands,
-state, the terminal and its stream, the socket, persistence) adds the required scenes and every
-scene whose name its changed lines (or the `case` and proc around them) mention: an edit in
-`commands.odin`'s `case Worktree_Remove:` runs `worktrees`. A core change over 300 lines, or any
-`@all` file, runs everything. `tests/scenes_test.py` checks the selection.
+state, the terminal and its stream, the socket, persistence — area-specific files like `theme.odin`,
+`font.odin`, `icons.odin`, `login_env.odin`, `harness.odin`, and `pi_integration.odin` map directly
+to their own scenes) adds the required scenes and every scene whose non-generic area identifier its
+changed lines (comments stripped, whole/underscore-bounded identifier tokens, and the enclosing
+`case` and proc) mention: an edit in `commands.odin`'s `case Worktree_Remove:` runs `worktrees`. A
+core change over 300 lines, or any `@all` file, runs everything. `tests/scenes_test.py` checks the
+selection.
 
 **`./build.sh scenes`** builds first when needed (`./build.sh`, `./build.sh fake-app`; each only
 when an input is newer than its output or the input list changed: `build/<output>.inputs`;
-`--build` forces it), then runs `tests/scenes.py` with the same arguments. Selections: scene names,
-`--area src/native` (scenes covering a path), `--required`, `--changed`, `--all`, `--list`.
-`--no-build` skips the build, but each scene still refuses a stale `build/deckhand`
-(`tests/scripts/fresh-build.sh`).
+`--build` forces it), exports `DECKHAND_FRESH_CHECKED=1` so scenes skip repeating the `vendor/`
+freshness walk per script, and runs `tests/scenes.py` with the same arguments. Selections: scene
+names, `--area src/native` (scenes covering a path), `--required`, `--changed`, `--all`, `--list`.
+`--no-build` skips the build (and does not set `DECKHAND_FRESH_CHECKED=1`), so each scene still
+refuses a stale `build/deckhand` (`tests/scripts/fresh-build.sh`), as do standalone
+`tests/scripts/<scene>.sh` invocations.
 
 **Core mode.** Scenes run with the app's default, a separate core (`deckhand-core-serve`).
 `--in-process` runs them with the core in the window's process (`DECKHAND_SEPARATE_CORE=0`, the
@@ -287,6 +292,8 @@ and `release.sh` run `--timing-only --perf-strict` as a report.
 | `markdown_parse_1mb` | CPU time, best of 5 | 50 ms (150 on CI); gate 3× |
 | `markdown_layout_pathological` | CPU time | 50 ms per 16 KB case, 1 s per 200 KB |
 | `markdown_html_pathological`, `markdown_pathological` | CPU time | 1 s; 2 s per case |
+| `memory_snapshot_warm_perf_5000_entries_and_virtualization` | CPU time, best of 5 | 10 ms (100/5000 warm `memory_list`) |
+| `tool_calls_perf_and_row_size_10000` | CPU time | 4.5 s (10k calls across 500 subagents + 50 shadows) |
 | `reload_burst` | CPU time, best of 5 | 25 ms (20k events; 40 on CI), 5 ms (the report) |
 | `editor_perf_50k` | CPU time | 2 s open, 50 ms a key; gate 3× |
 | `syntax_large_parse` | CPU time | 50 ms reparse |

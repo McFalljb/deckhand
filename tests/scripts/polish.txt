@@ -2,7 +2,7 @@
 # Fake pi store and fake pi (fake-bridge.sh): no real pi, no network.
 wait 1000
 waitfor new-1 10000
-wait 800
+wait 200
 # ---- title bar: lights centred in the top bar over the left column; the
 # top bar is ours (tabs click, empty parts drag the window)
 lights
@@ -29,7 +29,8 @@ assert_state focus.kind terminal
 shot polish/titlebar-warm
 # recent first: the warm look leads an empty palette now
 key k cmd
-wait 200
+eventually
+assert_state focus.id palette
 assert_palette 0 action:look_warm
 key escape
 # sessions: title + project; ⌘1 runs the first visible result
@@ -44,7 +45,8 @@ assert_state open_sessions.# 2
 assert_state open_sessions.1.pi_session_id bbbb-2
 # Esc closes; ⌘K toggles
 key k cmd
-wait 100
+eventually
+assert_state focus.id palette
 key escape
 eventually
 assert_state focus.kind terminal
@@ -132,14 +134,15 @@ assert_state projects.2.name ~/code/pi-deskeé日本AB，e한
 # emoji picker / character viewer: insertText outside a key press
 # ---- terminal: shell tab, IME composition at the cursor, word/line selection
 command {"type":"new_shell_tab","session":$session}
-wait 800
+waitfor pi-desk $ 5000
 command {"type":"send_text","tab_id":$tab,"text":"clear; echo 'hello-world foo.bar (baz) /tmp/x_y'\n"}
-wait 600
+waitfor /tmp/x_y 5000
+eventually
+assert_not_screen clear; echo
 ime_mark にほんご
 wait 200
 shot polish/ime-terminal
 ime_commit 日本語
-wait 300
 waitfor 日本語 3000
 assert_screen pi-desk $ 日本語
 key escape
@@ -172,13 +175,17 @@ eventually
 assert_screen 한: command not found
 # ---- idle CPU: palette open, then closed
 key k cmd
-wait 2000
+eventually
+assert_state focus.id palette
+wait 1000
 cpu_begin
-wait 10000
+wait 3000
 cpu_end idle palette open
 key escape
-wait 2000
+eventually
+assert_state focus.kind terminal
+wait 1000
 cpu_begin
-wait 10000
+wait 3000
 cpu_end idle
 quit

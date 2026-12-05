@@ -2,12 +2,11 @@
 # bridges report idle; pi's package.json at 1.4.0.
 wait 800
 command {"type":"select_project","project_id":$project}
-wait 300
 command {"type":"open_session","project_id":$project,"pi_session_id":"aaaa-1"}
 waitfor aaaa-1 10000
 command {"type":"open_session","project_id":$project,"pi_session_id":"bbbb-2"}
 waitfor bbbb-2 10000
-wait 2500
+eventually
 assert_state open_sessions.0.tabs.0.agent idle
 assert_state open_sessions.1.tabs.0.agent idle
 assert_state reload.pi_version 1.4.0
@@ -20,7 +19,9 @@ eventually
 assert_state open_sessions.1.tabs.0.agent working
 # ---- a shell tab edits pi's settings.json (stat poll, then the 1 s debounce)
 command {"type":"new_shell_tab","session":$session}
-wait 1000
+eventually
+assert_state open_sessions.1.tabs.# 2
+wait 200
 command {"type":"send_text","tab_id":$last,"text":"sh ~/edit-settings.sh\n"}
 eventually
 assert_state reload.changed.0 $homedir/.pi/agent/settings.json
@@ -46,7 +47,7 @@ ui_command {"type":"set_appearance","mode":"dark"}
 clickid reload_details
 # Reload: the idle tab now, the working one waits
 clickid reload_go
-wait 1000
+eventually
 assert_state open_sessions.0.tabs.0.reload.note reloaded
 assert_state open_sessions.0.tabs.0.reload.stale false
 assert_state open_sessions.1.tabs.0.reload.queued reload
@@ -54,7 +55,7 @@ assert_state open_sessions.1.tabs.0.reload.stale true
 shot reload/queued
 # bbbb-2 goes idle: its reload goes then
 command {"type":"pi_prompt","tab_id":$pitab,"text":"idle"}
-wait 1000
+eventually
 assert_state open_sessions.1.tabs.0.reload.note reloaded
 assert_state open_sessions.1.tabs.0.reload.stale false
 assert_not_drawn pi settings changed
@@ -110,7 +111,7 @@ cpu_begin
 wait 3000
 cpu_end restart-bar-idle
 clickid restart_go
-wait 2500
+eventually
 assert_state open_sessions.0.tabs.0.reload.version 1.5.0
 assert_state open_sessions.1.tabs.0.reload.version 1.5.0
 assert_state open_sessions.0.tabs.0.reload.note restarted on pi 1.5.0
@@ -119,7 +120,6 @@ assert_state open_sessions.1.tabs.0.agent idle
 assert_not_drawn pi updated
 # ---- the gear's Reload all pi tabs, then Later
 clickid settings
-wait 300
 hover pop 25
 eventually
 assert_tip Reload every idle pi tab now (/reload); busy ones once idle
@@ -133,9 +133,10 @@ command {"type":"send_text","tab_id":$last,"text":"sh ~/pi-writes.sh\n"}
 wait 4000
 assert_not_drawn pi settings changed
 command {"type":"send_text","tab_id":$last,"text":"sh ~/edit-ext.sh\n"}
-wait 2500
+eventually
+assert_drawn pi settings changed
 clickid reload_later
-wait 300
+eventually
 assert_state reload.dismissed true
 assert_not_drawn pi settings changed
 shot reload/later

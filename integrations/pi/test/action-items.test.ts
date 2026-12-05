@@ -79,6 +79,8 @@ registerHooks({
 });
 
 const ENV_KEYS = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "PI_SUBAGENT_CHILD", "PI_KIT_READONLY"] as const;
+/** Runs after any already-scheduled `setTimeout(..., 0)` from `scheduleFlush()` in action-items. */
+const flushTick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 async function withEnv<T>(env: Partial<Record<(typeof ENV_KEYS)[number], string>>, fn: () => T | Promise<T>): Promise<T> {
 	const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -417,13 +419,13 @@ test("extension: queues while working, allows editing pending answer, batches in
 		});
 		assert.deepEqual(replies, [{ ok: true }, { ok: true }, { ok: true }]);
 
-		await new Promise((r) => setTimeout(r, 10));
+		await flushTick();
 		assert.equal(f.sentMessages.length, 0, "must not interrupt agent while working");
 
 		// Turn ends normally -> agent settles idle -> ONE batched followUp delivered with edited ai-1 + ai-2
 		f.setIdle(true);
 		await f.emitHook("agent_settled", { aborted: false });
-		await new Promise((r) => setTimeout(r, 10));
+		await flushTick();
 
 		assert.equal(f.sentMessages.length, 1, "multiple answers batched into one message");
 		const sent = f.sentMessages[0];
@@ -438,7 +440,7 @@ test("extension: queues while working, allows editing pending answer, batches in
 
 		// A duplicate idle event (resources_discover) before message_start must not double-send
 		await f.emitHook("resources_discover");
-		await new Promise((r) => setTimeout(r, 10));
+		await flushTick();
 		assert.equal(f.sentMessages.length, 1, "inFlight guard prevents duplicate send");
 
 		// message_start marks items delivered and clears live wire list
@@ -461,7 +463,7 @@ test("extension: idle submit starts turn immediately, and restart delivers undel
 		let ack: any;
 		f1.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-1", text: "Yes!", reply: (r: any) => (ack = r) });
 		assert.deepEqual(ack, { ok: true });
-		await new Promise((r) => setTimeout(r, 10));
+		await flushTick();
 		assert.equal(f1.sentMessages.length, 1, "idle submit triggers turn immediately");
 
 		// Part 2: simulate restart where branch has an undelivered answered_pending entry
@@ -469,12 +471,12 @@ test("extension: idle submit starts turn immediately, and restart delivers undel
 		const f2 = makeFakePi({ idle: true, branch: savedBranch });
 		mod(f2.pi);
 		await f2.emitHook("session_start");
-		await new Promise((r) => setTimeout(r, 10));
+		await flushTick();
 		assert.equal(f2.sentMessages.length, 0, "waits for bridge connection before flushing on resume");
 
 		// Bridge connects -> flushes once
 		f2.pi.events.emit(BRIDGE_READY_EVENT, true);
-		await new Promise((r) => setTimeout(r, 10));
+		await flushTick();
 		assert.equal(f2.sentMessages.length, 1, "undelivered answer flushed once bridge connects and session is idle");
 		await f2.deliverStarted(f2.sentMessages[0].msg);
 
@@ -483,7 +485,7 @@ test("extension: idle submit starts turn immediately, and restart delivers undel
 		f3.pi.events.on(BRIDGE_READY_QUERY, () => f3.pi.events.emit(BRIDGE_READY_EVENT, true));
 		mod(f3.pi);
 		await f3.emitHook("session_start");
-		await new Promise((r) => setTimeout(r, 10));
+		await flushTick();
 		assert.equal(f3.sentMessages.length, 0, "already-delivered answer is never sent twice after restart");
 	});
 });
@@ -534,7 +536,7 @@ test("action-items: delivered answer renders as one clamped line in the transcri
 		});
 		f.setIdle(true);
 		await f.emitHook("agent_settled", { aborted: false });
-		await new Promise((r) => setTimeout(r, 10));
+		await flushTick();
 		assert.equal(f.sentMessages.length, 1);
 		const deliveredMsg = f.sentMessages[0].msg;
 
@@ -637,7 +639,7 @@ test("A2: agent_settled{aborted:true} and session_tree hold pending answers unti
 		// User presses Esc mid-turn -> agent_settled{aborted: true} MUST NOT start a turn
 		f.setIdle(true);
 		await f.emitHook("agent_settled", { aborted: true });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f.sentMessages.length, 0, "aborted run must not trigger a new turn");
 
 		// Next run the user starts carries the held batch via before_agent_start exactly once
@@ -658,7 +660,7 @@ test("A2: agent_settled{aborted:true} and session_tree hold pending answers unti
 		f.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-2", rev: 1, text: "Branch answer", reply: () => {} });
 		f.setIdle(true);
 		await f.emitHook("session_tree");
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f.sentMessages.length, 0, "session_tree must not start a turn");
 
 		// Next user prompt after /tree carries the pending answer via before_agent_start
@@ -694,12 +696,12 @@ test("A5 + compaction: stalled sendMessage recovers on agent_settled or before_a
 		// Real pi's sendMessage returns undefined (void). Simulate a stalled batch where message_start never arrives:
 		f.setIdle(true);
 		await f.emitHook("agent_settled", { aborted: false });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f.sentMessages.length, 1, "initial flush sent");
 
 		// Recovery path 1: next agent_settled clears stalled inFlight and re-flushes cleanly
 		await f.emitHook("agent_settled", { aborted: false });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f.sentMessages.length, 2, "agent_settled recovers a stalled batch");
 
 		// Recovery path 2: stalled batch also recovers when the user starts a new run via before_agent_start
@@ -717,11 +719,11 @@ test("A5 + compaction: stalled sendMessage recovers on agent_settled or before_a
 		f.setIdle(true);
 		// While manual compaction is active, flush waits
 		await f.emitHook("agent_settled", { aborted: false });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f.sentMessages.length, 2, "does not flush during manual compaction");
 		// Compaction finishes -> replays pending item from branch and delivers once
 		await f.emitHook("session_compact");
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f.sentMessages.length, 3, "pending answer delivered after compaction finishes");
 		assert.match(f.sentMessages[2].msg.content, /After compact/);
 	});
@@ -741,7 +743,7 @@ test("N1: no double delivery across compaction during start, idle answer after a
 
 		f1.setIdle(true);
 		await f1.emitHook("agent_settled", { aborted: false });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f1.sentMessages.length, 1, "B1 sent");
 		const b1 = f1.sentMessages[0].msg;
 
@@ -782,12 +784,12 @@ test("N1: no double delivery across compaction during start, idle answer after a
 		f2.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-1", rev: 1, text: "Held ans", reply: () => {} });
 		f2.setIdle(true);
 		await f2.emitHook("agent_settled", { aborted: true });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f2.sentMessages.length, 0, "held after abort");
 
 		// Answer ai-2 while idle -> sends ONE batch with both ai-1 and ai-2
 		f2.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-2", rev: 1, text: "Idle ans", reply: () => {} });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f2.sentMessages.length, 1, "idle answer sends held + new in one batch");
 		const batch = f2.sentMessages[0].msg;
 		assert.ok(batch.content.includes("Held ans") && batch.content.includes("Idle ans"));
@@ -795,7 +797,7 @@ test("N1: no double delivery across compaction during start, idle answer after a
 		// Answering ai-3 while batch is still queued in pi (ctx.isIdle() still true, message_start not yet fired)
 		// must NOT clear inFlight or fire a second sendMessage overlapping batch!
 		f2.pi.events.emit(ACTION_ITEMS_ANSWER_EVENT, { item_id: "ai-3", rev: 1, text: "Third ans", reply: () => {} });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f2.sentMessages.length, 1, "must not clear inFlight while earlier batch is still queued");
 
 		// Trigger fires for batch -> no duplicate injection; delivering batch + settling delivers ai-3 once
@@ -803,7 +805,7 @@ test("N1: no double delivery across compaction during start, idle answer after a
 		assert.equal(batchStart.find((r: any) => r?.message), undefined);
 		await f2.deliverStarted(batch);
 		await f2.emitHook("agent_settled", { aborted: false });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f2.sentMessages.length, 2, "ai-3 delivered after first batch settles");
 		assert.ok(f2.sentMessages[1].msg.content.includes("Third ans"));
 		assert.ok(!f2.sentMessages[1].msg.content.includes("Held ans"));
@@ -824,7 +826,7 @@ test("N2: hold survives /reload and restart after Esc, and still delivers on nex
 		// User presses Esc -> aborted
 		f1.setIdle(true);
 		await f1.emitHook("agent_settled", { aborted: true });
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f1.sentMessages.length, 0);
 
 		// Simulate /reload or restart on the same branch while idle + bridge ready
@@ -833,7 +835,7 @@ test("N2: hold survives /reload and restart after Esc, and still delivers on nex
 		f2.pi.events.on(BRIDGE_READY_QUERY, () => f2.pi.events.emit(BRIDGE_READY_EVENT, true));
 		mod(f2.pi);
 		await f2.emitHook("session_start");
-		await new Promise((r) => setTimeout(r, 15));
+		await flushTick();
 		assert.equal(f2.sentMessages.length, 0, "persisted hold prevents auto-trigger after /reload or restart");
 
 		// Next run carries the held answer via before_agent_start

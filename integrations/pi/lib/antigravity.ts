@@ -41,7 +41,7 @@ import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger } from "./agy-ledger.ts";
 import { type ApprovalContext, type Decision, decide, noDelegationSession, readonlySession } from "./agy-approvals.ts";
-import { answerAgentRequest, scrubbedEnv } from "./acp.ts";
+import { answerAgentRequest, type CloseTimes, scrubbedEnv } from "./acp.ts";
 import {
 	createDenyListFile,
 	createPiToolBridge,
@@ -534,6 +534,8 @@ export interface AntigravityOptions {
 	spawnImpl?: Parameters<typeof AgySession.open>[0]["spawnImpl"];
 	cancelWaitMs?: number;
 	compactTimeoutMs?: number;
+	/** Override agy shutdown wait/grace durations (tests); defaults to CLOSE_STDIN_WAIT_MS / CLOSE_TERM_GRACE_MS. */
+	closeTimes?: CloseTimes;
 	compactionThreshold?: (modelId: string, contextWindow: number) => number | undefined;
 	/** Where the record of agy's sessions lives (lib/agy-ledger.ts; the account profile's). Without it, no session is ever resumed from a transcript. */
 	ledgerDir?: string;
@@ -1020,6 +1022,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			mcpServers,
 			systemPrompt: rid ? undefined : systemPrompt,
 			spawnImpl: o.spawnImpl,
+			closeTimes: o.closeTimes,
 			// only while a turn runs (st.sink), and only this session's: an update after the turn
 			// ended (agy's background work) has nowhere to go in pi and is dropped
 			onUpdate: (p) => {

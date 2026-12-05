@@ -802,16 +802,20 @@ tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 	// Test daily-gated 60-day retention pruning + ts_ms = 0 expiry via memory_prune_expired_tool_calls.
 	rw, _ := sq.open_readwrite(memory_db_path())
 	if rw != nil {
-		old_ms := (now_s - 65 * 86400) * 1000
+		// Pin the prune clock to meta.tool_calls_last_prune_s recorded by Memory_Rebuild above,
+		// rather than pre-rebuild now_s (a 1 s wall-clock tick during rebuild makes now_s < last_s).
+		last_prune_s := tc_q_int(rw, "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'tool_calls_last_prune_s'")
+		testing.expect(t, last_prune_s > 0, "Memory_Rebuild must record meta.tool_calls_last_prune_s")
+		old_ms := (last_prune_s - 65 * 86400) * 1000
 		_ = sq.exec(rw, fmt.tprintf("UPDATE tool_calls SET ts_ms = %d WHERE id = (SELECT MIN(id) FROM tool_calls);", old_ms))
 		_ = sq.exec(rw, "INSERT INTO tool_calls(source_id, ts_ms, tool_id, op_id) VALUES (1, 0, 1, 1);")
 		// Same day: gated by meta.tool_calls_last_prune_s -> zero scans / zero pruned!
-		pruned_same, perr0 := memory_prune_expired_tool_calls(rw, now_s)
+		pruned_same, perr0 := memory_prune_expired_tool_calls(rw, last_prune_s)
 		testing.expect_value(t, perr0, "")
 		testing.expect_value(t, pruned_same, 0)
 		testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls"), i64(4))
 		// Next day: prunes 1 old row + 1 ts_ms=0 row cleanly!
-		pruned, perr := memory_prune_expired_tool_calls(rw, now_s + 86400)
+		pruned, perr := memory_prune_expired_tool_calls(rw, last_prune_s + 86400)
 		testing.expect_value(t, perr, "")
 		testing.expect_value(t, pruned, 2)
 		testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls"), i64(2))

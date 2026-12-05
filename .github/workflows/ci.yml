@@ -48,9 +48,16 @@ jobs:
           native=true web=true pi=false cef=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             native=false web=false pi=false cef=false
-            # Use the merge commit actually under test; no rename detection so both paths
-            # of a move are considered. If its base is unavailable, run everything.
-            if git diff --name-only -z --no-renames "$BASE" HEAD > "$RUNNER_TEMP/paths" && [[ -s "$RUNNER_TEMP/paths" ]]; then
+            # GitHub's pull_request checkout is a synthetic merge commit (HEAD^1 = base, HEAD^2 = PR head),
+            # so HEAD^1 is always present at fetch-depth: 2 even when main advances past event.base.sha.
+            # No rename detection so both paths of a move are considered.
+            diff_base=""
+            if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+              diff_base="HEAD^1"
+            elif git rev-parse --verify "${BASE}^{commit}" >/dev/null 2>&1 || git fetch --no-tags --depth=1 origin "$BASE" >/dev/null 2>&1; then
+              diff_base="$BASE"
+            fi
+            if [[ -n "$diff_base" ]] && git diff --name-only -z --no-renames "$diff_base" HEAD > "$RUNNER_TEMP/paths" && [[ -s "$RUNNER_TEMP/paths" ]]; then
               while IFS= read -r -d '' path; do
                 case "$path" in
                   src/browser*|src/core/browser*|src/native/cef*|src/native/browser_*|vendor/cef*|tests/web/*|tests/scripts/browser*|scripts/bundle-app.sh|scripts/fetch-cef.sh|scripts/sign.sh|scripts/entitlements/*|build.sh|.github/*) cef=true ;;
@@ -63,9 +70,10 @@ jobs:
                   *) native=true ;;
                 esac
               done < "$RUNNER_TEMP/paths"
-              # Native tests also cover pi; native changes can alter the web protocol.
-              if [[ "$native" == true ]]; then web=true; pi=false; fi
+              # Native changes can alter the web protocol; pi/JS tests run in the ubuntu pi job.
+              if [[ "$native" == true ]]; then web=true; fi
             else
+              echo "::warning::paths: could not compute PR diff (diff_base=${diff_base:-none}); falling back to all lanes"
               native=true web=true cef=true
             fi
           fi
@@ -117,7 +125,7 @@ jobs:
 
   pi:
     needs: paths
-    if: needs.paths.outputs.pi == 'true'
+    if: needs.paths.outputs.native == 'true' || needs.paths.outputs.pi == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -125,8 +133,15 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: "22.18" }
-      - name: Bundled pi integration tests
-        run: scripts/test-js.sh pi
+      - name: JavaScript and bundled pi integration tests
+        env:
+          NATIVE: ${{ needs.paths.outputs.native }}
+        run: |
+          if [ "$NATIVE" = true ]; then
+            scripts/test-js.sh
+          else
+            scripts/test-js.sh pi
+          fi
 
   unit:
     needs: paths
@@ -141,6 +156,7 @@ jobs:
     env:
       TEST_JOBS: "3"
       UNIT_JOBS: "3"
+      DECKHAND_CI_MAC_UNIT: "1"
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive, persist-credentials: false }
@@ -168,13 +184,13 @@ jobs:
           scripts/build-zstd.sh # the zstd decoder the core links (src/zstd)
           scripts/build-sqlite.sh # SQLite the core links, read only (src/sqlite)
           scripts/build-lua.sh # Lua 5.4.7 for `deckhand do` (src/lua_sandbox)
-          opt=-o:speed
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then opt=-o:none; fi
-          odin build src/coremain -out:build/deckhand-core-serve "$opt"
-          odin build src/holder -out:build/deckhand-core "$opt"
+          # Release -o:speed binaries are built and verified by release-linux.yml; -o:none keeps this lane fast.
+          odin build src/coremain -out:build/deckhand-core-serve -o:none
+          odin build src/holder -out:build/deckhand-core -o:none
           odin build src/holder -out:build/deckhand-core-hooks -define:DECKHAND_TEST_HOOKS=true
-          odin build tools/deckhand-cli -out:build/deckhand-cli "$opt"
-          odin build tools/deckhand-mod-host -out:build/deckhand-mod-host "$opt"
+          odin build tools/deckhand-cli -out:build/deckhand-cli -o:none
+          odin build tools/deckhand-mod-host -out:build/deckhand-mod-host -o:none
+          odin check src/coremain -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
       - name: Wire, trust and lua_sandbox tests
         run: |
           odin test src/holderwire -out:build/holderwire-tests
@@ -183,8 +199,77 @@ jobs:
           odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
       - name: The session holder's tests (spawn, offsets, tails, re-exec under load, the keeper)
         run: TMPDIR="$RUNNER_TEMP" odin test src/holder -out:build/holder-tests
-      - name: The core's unit tests
-        run: TMPDIR="$RUNNER_TEMP" odin test src/core -out:build/deckhand-core-unit-tests -define:ODIN_TEST_THREADS=1 -define:DECKHAND_UPDATE_TEST=true
+      - name: The core's unit tests (parallel per-file processes)
+        run: |
+          odin build src/core -build-mode:test -out:build/deckhand-core-unit-tests -define:ODIN_TEST_THREADS=1 -define:DECKHAND_UPDATE_TEST=true
+          python3 - <<'PY'
+          import concurrent.futures as cf, glob, os, re, shutil, subprocess, sys, tempfile, time
+
+          TIMING = {"memory_snapshot_warm_perf_5000_entries_and_virtualization"}
+          chunks, timing = {}, []
+          for f in sorted(glob.glob("src/core/*.odin")):
+              if f.endswith("_darwin.odin") or f.endswith("_windows.odin"):
+                  continue
+              lines = open(f, encoding="utf-8").read().splitlines()
+              if lines and lines[0].startswith("#+build") and "linux" not in lines[0]:
+                  continue
+              stem = os.path.basename(f)[:-5]
+              for i, line in enumerate(lines):
+                  if re.match(r"\s*@\(test\)", line):
+                      m = re.search(r"(\w+)\s*::\s*proc", line) or re.match(r"\s*(\w+)\s*::\s*proc", lines[i + 1])
+                      if not m:
+                          sys.exit(f"linux-core-tests: cannot read test name after {f}:{i + 1}")
+                      name = m.group(1)
+                      if name in TIMING:
+                          timing.append(name)
+                      else:
+                          chunks.setdefault(stem, []).append(name)
+
+          expected = sum(len(v) for v in chunks.values()) + len(timing)
+          binary = os.path.abspath("build/deckhand-core-unit-tests")
+          tmp_root = tempfile.mkdtemp(prefix="dku-", dir="/tmp")
+          t0 = time.monotonic()
+
+          def run_chunk(idx, name, tests):
+              tmp = os.path.join(tmp_root, f"c{idx}")
+              os.makedirs(tmp)
+              env = dict(os.environ, TMPDIR=tmp + "/")
+              c0 = time.monotonic()
+              p = subprocess.run([binary, "-tests:" + ",".join(tests)], env=env, capture_output=True, text=True, timeout=600)
+              secs = time.monotonic() - c0
+              out = (p.stdout or "") + (p.stderr or "")
+              m = re.search(r"Finished (\d+) tests? in", out)
+              ran = int(m.group(1)) if m else 0
+              ok = (p.returncode == 0 and ran == len(tests))
+              if ok:
+                  shutil.rmtree(tmp, ignore_errors=True)
+              return name, ok, ran, len(tests), secs, out
+
+          order = sorted(chunks, key=lambda c: (-len(chunks[c]), c))
+          jobs = min(4, os.cpu_count() or 2)
+          results = []
+          with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
+              futs = [ex.submit(run_chunk, i, c, chunks[c]) for i, c in enumerate(order)]
+              for fut in cf.as_completed(futs):
+                  results.append(fut.result())
+          if timing:
+              results.append(run_chunk(len(order), "timing", timing))
+
+          failed = [r for r in results if not r[1]]
+          if not failed:
+              shutil.rmtree(tmp_root, ignore_errors=True)
+          for name, ok, ran, want, secs, out in failed:
+              print(f"\n--- core/{name}: FAILED ({ran}/{want} tests ran, {secs:.1f}s) ---")
+              print("\n".join(out.splitlines()[-60:]))
+          total_ran = sum(r[2] for r in results)
+          slow = sorted(results, key=lambda r: -r[4])[:5]
+          print("core unit slowest: " + ", ".join(f"{r[0]} {r[4]:.1f}s" for r in slow))
+          print(f"core unit: {total_ran}/{expected} tests in {len(results)} processes ({jobs} parallel), {time.monotonic() - t0:.1f}s")
+          if failed:
+              sys.exit("core unit FAILED: " + ", ".join(r[0] for r in failed))
+          if total_ran != expected:
+              sys.exit(f"core unit FAILED: {total_ran} tests ran, {expected} expected")
+          PY
       - name: The core serves
         run: python3 tests/linux-core-smoke.py build/deckhand-core-serve
       - name: The core serves from the default dirs (~/.local/state/deckhand/run)
@@ -239,37 +324,34 @@ jobs:
             build/**/*.log
           if-no-files-found: ignore
 
-  # Pushes to main and manual runs keep the full required set in 4 balanced shards with the signed CEF app.
+  # Pushes to main and manual runs run all required scenes in 1 job with the debug CEF app
+  # (-o:speed is verified nightly in scenes-full.yml and by release.sh).
   scenes-main:
     needs: paths
     if: github.event_name != 'pull_request' && needs.paths.outputs.native == 'true'
     runs-on: macos-15
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    name: scenes (${{ matrix.shard }}/4)
+    name: scenes (required)
     env:
       SCENE_JOBS: "2"
       SCENE_TIMEOUT_X: "5"
-      SCENE_MAX_MINUTES: "10"
+      SCENE_MAX_MINUTES: "14"
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive, persist-credentials: false }
       - uses: ./.github/actions/setup
         with: { cef: "true", web: "true" }
-      - name: Build (with CEF) and scene stand-in
-        run: ./build.sh && ./build.sh fake-app
+      - name: Build (debug with CEF) and scene stand-in
+        run: ./build.sh debug && ./build.sh fake-app
       - name: Which scenes
-        run: python3 tests/scenes.py --required --ci --shard ${{ matrix.shard }}/4 --list
+        run: python3 tests/scenes.py --required --ci --list
       - name: Scenes
-        run: python3 tests/scenes.py --required --ci --shard ${{ matrix.shard }}/4 --no-build
+        run: python3 tests/scenes.py --required --ci --no-build
       - name: Upload screenshots and logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: scene-output-${{ matrix.shard }}
+          name: scene-output-main
           path: |
             build/scenes
             build/shots

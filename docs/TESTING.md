@@ -50,26 +50,26 @@ setting's opt-out). `--separate-core` forces a separate core and leaves out scen
 (those that test the window process's own core loop, such as `hidden-window`).
 
 **CI.** `ci.yml` runs path-aware lanes on pull requests (pure `web/`, `integrations/pi/`, and non-embedded docs changes skip unrelated macOS/Linux builds) and the full set on pushes to `main` and manual runs:
-- `paths`: classifies changed files (`native`, `web`, `pi`, `cef`) on pull requests;
+- `paths`: classifies changed files (`native`, `web`, `pi`, `cef`) on pull requests (diffing `HEAD^1` on the synthetic merge commit so moving `main` cannot break path filtering);
 - `holder-rev`: the holder's code changed only with a `HOLDER_REV` bump;
 - `core-boundary`: the core and holder link no window code, plus the scoped-kills guard;
 - `web`: the browser client's `npm run check` in `web/` (typecheck, unit tests, build; Node 22.18);
-- `pi`: `scripts/test-js.sh pi` for `integrations/pi/`-only pull requests;
-- `unit (1/2, 2/2)`: `./build.sh test 1/2` and `./build.sh test 2/2` (parallel compiler/test jobs + sharded `tests/unit.py`, with cached vendor archives and `web/dist`);
-- `linux`: the core and the session holder built on Ubuntu (`-o:none` on PRs, `-o:speed` on `main`), their wire, trust, holder and core unit
+- `pi`: `scripts/test-js.sh` on Ubuntu for every native PR and `main` push (browser fake-DOM + bundled `integrations/pi` tests), or `scripts/test-js.sh pi` for `integrations/pi/`-only pull requests;
+- `unit (1/2, 2/2)`: `./build.sh test 1/2` and `./build.sh test 2/2` with `DECKHAND_CI_MAC_UNIT=1` (sliding worker pool + sharded `tests/unit.py`, with cached vendor archives and `web/dist`; skips checks already covered by `core-boundary`, `linux`, `pi`, and `scenes`; local `./build.sh test` still runs everything);
+- `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`), the no-test-hooks core check, their wire, trust, `lua_sandbox`, holder and parallelized `src/core` unit
   tests, then `tests/linux-core-smoke.py` (also `--default-dirs`), `tests/linux-holder-smoke.py`
   (also `--systemd`) and `tests/linux-systemd-check.sh --real`
   ([the Linux core](DEVELOPING.md#building-the-linux-core));
 - `scenes` (PRs): one fast separate-core `--pr-smoke` job (`menu`, `restore`, `term-links`, `panes`, `no-window`) built without CEF unless browser/packaging files changed (when `cef` is true, builds with CEF and also runs `tests/scripts/browser.sh browser`);
-- `scenes-main` (`main` and manual runs): the full `--required` scenes, separate core, in four balanced shards with the signed CEF app.
+- `scenes-main` (`main` and manual runs): the full `--required` scenes, separate core, in one job with `./build.sh debug` (with CEF).
 
-`release-linux.yml` builds the Linux release tarball and installs it once
-(`tests/linux-release-check.sh`).
+`release-linux.yml` builds the Linux release tarball (`-o:speed`, reusing the cached `web/dist` bundle when up to date) and installs it once
+(`tests/linux-release-check.sh`) on `v*` tags, manual runs, and pull requests touching Linux-shipped paths (excluding `*_test.odin`).
 
 `scenes-full.yml` (nightly and on demand, **Actions › Scenes (full) › Run workflow**): required +
-full in four shards, where a scene that fails again on its retry fails the run, full tier included
+full in four shards with `./build.sh` (`-o:speed`), where a scene that fails again on its retry fails the run, full tier included
 (one that passes on the retry is reported FLAKY); the required scenes
-`--in-process` in two shards (also on every push to main); and the strict time budgets as a report.
+`--in-process` in one job with `./build.sh debug` (also on every push to `main`); and the strict time budgets as a report.
 Neither runs paid scenes, manual tools, or scenes tagged `noci`. A scene moves to the required
 tier once it has passed in the nightly run a few times.
 

@@ -28,7 +28,6 @@ cd "$ROOT"
 # code signing (DECKHAND_SIGN_IDENTITY, default the self-signed "Deckhand Self-Signed"; ad hoc with a
 # warning when it is not in the keychain): scripts/sign.sh, docs/DEVELOPING.md "Code signing"
 . scripts/sign.sh
-. scripts/cache-archive.sh
 MODE=${1:-release}
 # the scenes: tests/scenes.py builds (./build.sh, ./build.sh fake-app) and runs them
 if [ "$MODE" = scenes ]; then shift; exec python3 tests/scenes.py "$@"; fi
@@ -38,8 +37,8 @@ MACOS_MIN=14.0
 export MACOSX_DEPLOYMENT_TARGET=$MACOS_MIN
 
 case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64)  GHOSTTY_TARGET=aarch64-macos; SOKOL_ARCH=arm64 ;;
-  Darwin-x86_64) GHOSTTY_TARGET=x86_64-macos;  SOKOL_ARCH=x64 ;;
+  Darwin-arm64)  GHOSTTY_TARGET=aarch64-macos ;;
+  Darwin-x86_64) GHOSTTY_TARGET=x86_64-macos ;;
   *) echo "Deckhand: only macOS is wired up so far"; exit 1 ;;
 esac
 
@@ -108,45 +107,8 @@ scripts/build-zstd.sh
 scripts/build-sqlite.sh
 # Lua 5.4.7 (vendor/lua/*.c) for `deckhand do` (src/lua_sandbox), for MACOS_MIN: build/lua/liblua.a
 scripts/build-lua.sh
-
-# The Sokol bindings look for the archives in the submodule. Cache each one separately.
-SDIR=vendor/sokol-odin/sokol
-arch=$SOKOL_ARCH; [ "$arch" = x64 ] && arch=x86_64
-build_sokol() {
-  clang -c -O2 -x objective-c -arch "$arch" -DNDEBUG -DIMPL -DSOKOL_METAL \
-    "$SDIR/c/$src.c" -o "$2/$src.o"
-  ar rcs "$1" "$2/$src.o"
-}
-for m in log:sokol_log gfx:sokol_gfx app:sokol_app glue:sokol_glue gl:sokol_gl time:sokol_time; do
-  dir=${m%%:*}; src=${m##*:}
-  cached_archive "$SDIR/$dir/${src}_macos_${SOKOL_ARCH}_metal_release.a" clang build_sokol \
-    scripts/cache-archive.sh build.sh "$SDIR/c/$src.c" "$SDIR"/c/*.h
-done
-
-# clay (the layout library): built from the pinned vendor/clay/clay.h for MACOS_MIN into
-# build/clay-odin/, next to a copy of the submodule's Odin bindings whose macOS foreign
-# import points at it (the submodule's prebuilt macOS clay.a targets macOS 15). src/ imports
-# build/clay-odin; the other OSes' paths point back into the submodule's prebuilt libraries.
-CLAY=vendor/clay
-CLAY_BIND=$CLAY/bindings/odin/clay-odin
-build_clay() {
-  clang -c -x c -O3 -fPIC -arch "$arch" -mmacosx-version-min=$MACOS_MIN -DCLAY_IMPLEMENTATION "$CLAY/clay.h" -o "$2/clay.o"
-  ar rcs "$1" "$2/clay.o"
-}
-cached_archive build/clay-odin/clay.a clang build_clay scripts/cache-archive.sh build.sh "$CLAY/clay.h"
-if [ ! -f build/clay-odin/clay.odin ] || [ $CLAY_BIND/clay.odin -nt build/clay-odin/clay.odin ] || [ build.sh -nt build/clay-odin/clay.odin ]; then
-  sed -e 's|foreign import Clay "macos-arm64/clay.a"|foreign import Clay "clay.a"|' \
-      -e 's|foreign import Clay "macos/clay.a"|foreign import Clay "clay.a"|' \
-      -e 's|foreign import Clay "\([a-z]*/clay\.[a-z]*\)"|foreign import Clay "../../'"$CLAY_BIND"'/\1"|' \
-      $CLAY_BIND/clay.odin > build/clay-odin/clay.odin.tmp
-  # the bindings' import block changed upstream: update the rewrite above
-  if [ "$(grep -c '^[[:space:]]*foreign import Clay "clay.a"$' build/clay-odin/clay.odin.tmp)" != 2 ] ||
-     [ "$(grep -c '^[[:space:]]*foreign import Clay ' build/clay-odin/clay.odin.tmp)" != 5 ]; then
-    echo "build.sh: $CLAY_BIND/clay.odin's foreign imports are not the expected five; update the clay step"
-    exit 1
-  fi
-  mv build/clay-odin/clay.odin.tmp build/clay-odin/clay.odin
-fi
+# macOS vendored static archives (Sokol, Clay, Tree-sitter, stb_truetype), cached separately from build.sh
+scripts/build-vendor.sh
 
 # text backend (macOS: CoreText + CoreGraphics), rebuilt when its source changes
 if [ ! -f build/dh_text.a ] || [ src/native/text_coretext.c -nt build/dh_text.a ]; then
@@ -179,47 +141,6 @@ fi
 
 build_frames
 
-# Tree-sitter and the editor's grammars (vendor/tree-sitter, src/editor_syntax.odin).
-TS=vendor/tree-sitter
-build_ts() {
-  archive=$1 objs=$2
-  ts_cc() { clang -c -O2 -w "$@"; }
-  ts_wait() {
-    status=0
-    for pid in $pids; do wait "$pid" || status=1; done
-    pids= n_jobs=0
-    return "$status"
-  }
-  ts_start() {
-    ts_cc "$@" &
-    pids="$pids $!"; n_jobs=$((n_jobs + 1))
-    if [ "$n_jobs" -ge "$ts_jobs" ]; then ts_wait; fi
-  }
-  ts_jobs=6
-  if [ "$(sysctl -n hw.logicalcpu)" -lt 6 ]; then ts_jobs=3; fi
-  pids= n_jobs=0
-  ts_start -I"$TS/lib/include" -I"$TS/lib/src" "$TS/lib/src/lib.c" -o "$objs/lib.o"
-  for g in "$TS"/grammars/*/; do
-    n=$(basename "$g"); [ "$n" = common ] && continue
-    ts_start -I"$g/src" "$g/src/parser.c" -o "$objs/$n-parser.o"
-    if [ -f "$g/src/scanner.c" ]; then ts_start -I"$g/src" "$g/src/scanner.c" -o "$objs/$n-scanner.o"; fi
-  done
-  ts_wait
-  ar rcs "$archive" "$objs"/*.o
-}
-# Vendored paths are fixed and have no whitespace. The sorted file list makes deletions invalidate too.
-# shellcheck disable=SC2046
-cached_archive build/ts.a clang build_ts scripts/cache-archive.sh build.sh \
-  $(find "$TS" -type f \( -name '*.c' -o -name '*.h' \) | LC_ALL=C sort)
-
-# stb_truetype (the text backend on other OSes; src/text_stb.odin).
-STB=$(odin root)/vendor/stb/src
-build_stb() {
-  clang -c -O2 "$STB/stb_truetype.c" -o "$2/stb_truetype.o"
-  ar rcs "$1" "$2/stb_truetype.o"
-}
-cached_archive build/stb_truetype.a clang build_stb scripts/cache-archive.sh build.sh "$STB/stb_truetype.c" "$STB/stb_truetype.h"
-
 # CEF (docs/BROWSER.md §1.5, §1.6): the pinned distribution (scripts/fetch-cef.sh),
 # the shim (src/native/cef_macos.m) and the helper (src/native/cef_helper.c),
 # against CEF's C API headers only: no C++ wrapper, no CMake.
@@ -233,7 +154,7 @@ if [ "${DECKHAND_NO_CEF:-0}" != 1 ] && [ "$MODE" != test ]; then
 fi
 OUT=build/deckhand
 OPT=-o:speed
-if [ "$MODE" = debug ]; then OPT=-o:none; fi
+if [ "$MODE" = debug ] || [ "$MODE" = test ]; then OPT=-o:none; fi
 DEFINES=""
 if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
   [ "$MODE" = test ] && { echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"; exit 1; }
@@ -266,6 +187,11 @@ if [ $WITH_CEF = 1 ]; then
 fi
 # supervised sandboxed Lua mod host (src/core/mod_host.odin): built for both app builds and `./build.sh test`
 build_mod_host() {
+  if [ "$MODE" = test ] && [ -x build/deckhand-mod-host ] \
+     && [ ! build/lua/liblua.a -nt build/deckhand-mod-host ] \
+     && [ -z "$(find tools/deckhand-mod-host src/lua_sandbox src/jsonguard -type f -newer build/deckhand-mod-host 2>/dev/null)" ]; then
+    return 0
+  fi
   rm -f build/.deckhand-mod-host.new
   odin build tools/deckhand-mod-host -out:build/.deckhand-mod-host.new $OPT -minimum-os-version:$MACOS_MIN
   mv -f build/.deckhand-mod-host.new build/deckhand-mod-host
@@ -330,36 +256,75 @@ build_core_hooks() {
 
 # The test jobs have separate logs and outputs. Within a job, dependencies stay serial (ABI
 # fixture before binding tests, signed hooks before holder tests, guard tests after their guards).
+# Sliding worker pool of size TEST_JOBS: as soon as any job finishes, the next starts.
 # On failure print the job's log immediately, drain the already running siblings, start no more.
-test_start() {
-  name=$1; shift
-  log="build/test/$name.log"
-  (
-    trap 'status=$?; if [ "$status" -ne 0 ]; then printf "\n=== %s FAILED (%s) ===\n" "$name" "$log" >&3; cat "$log" >&3; fi' EXIT
-    "$@"
-  ) 3>&2 >"$log" 2>&1 &
-  test_pids="$test_pids $!:$name"
-  test_count=$((test_count + 1))
-  if [ "$test_count" -ge "$TEST_JOBS" ]; then test_wait; fi
-}
-test_wait() {
-  result=0
-  for job in $test_pids; do
-    name=${job#*:}
-    if wait "${job%%:*}"; then
-      printf '\n=== %s (build/test/%s.log) ===\n' "$name" "$name"
-      cat "build/test/$name.log"
+test_reap() {
+  _reap_active=
+  _reap_count=0
+  _reap_any=0
+  for _reap_job in $test_active; do
+    _reap_pid=${_reap_job%%:*}
+    _reap_name=${_reap_job#*:}
+    if [ -f "build/test/$_reap_name.done" ] || ! kill -0 "$_reap_pid" 2>/dev/null; then
+      if wait "$_reap_pid"; then
+        test_ok="$test_ok $_reap_name"
+      else
+        test_failed=1
+      fi
+      _reap_any=1
     else
-      result=1
+      _reap_active="$_reap_active $_reap_job"
+      _reap_count=$((_reap_count + 1))
     fi
   done
-  test_count=0 test_pids=
+  test_active=$_reap_active
+  test_active_count=$_reap_count
+  [ "$_reap_any" -ne 0 ]
+}
+test_start() {
+  _job_name=$1; shift
+  if [ "$test_failed" -ne 0 ]; then return 0; fi
+  _job_log="build/test/$_job_name.log"
+  _job_done="build/test/$_job_name.done"
+  rm -f "$_job_done" "$_job_done.tmp"
+  while [ "$test_active_count" -ge "$TEST_JOBS" ]; do
+    if ! test_reap; then sleep 0.1; fi
+    if [ "$test_failed" -ne 0 ]; then return 0; fi
+  done
+  (
+    trap 'status=$?; if [ "$status" -ne 0 ]; then printf "\n=== %s FAILED (%s) ===\n" "'"$_job_name"'" "'"$_job_log"'" >&3; cat "'"$_job_log"'" >&3; fi; printf "%s\n" "$status" > "'"$_job_done"'.tmp" && mv -f "'"$_job_done"'.tmp" "'"$_job_done"'"; exit "$status"' EXIT
+    "$@"
+  ) 3>&2 >"$_job_log" 2>&1 &
+  test_active="$test_active $!:$_job_name"
+  test_active_count=$((test_active_count + 1))
+  test_order="$test_order $_job_name"
+}
+test_wait() {
+  for _wait_job in $test_active; do
+    _wait_pid=${_wait_job%%:*}
+    _wait_name=${_wait_job#*:}
+    if wait "$_wait_pid"; then
+      test_ok="$test_ok $_wait_name"
+    else
+      test_failed=1
+    fi
+  done
+  test_active= test_active_count=0
+  for _wait_name in $test_order; do
+    case " $test_ok " in
+      *" $_wait_name "*)
+        printf '\n=== %s (build/test/%s.log) ===\n' "$_wait_name" "$_wait_name"
+        cat "build/test/$_wait_name.log" ;;
+    esac
+  done
+  result=$test_failed
+  test_ok= test_order= test_failed=0
   return "$result"
 }
 test_stop() {
   code=$1
   trap - INT TERM HUP
-  for job in $test_pids; do
+  for job in $test_active; do
     pid=${job%%:*}
     pkill -TERM -P "$pid" 2>/dev/null || true
     kill -TERM "$pid" 2>/dev/null || true
@@ -391,28 +356,32 @@ test_wires() {
   odin test src/holder -out:build/holder-tests
 }
 test_targets() {
-  # the core and the holder on Linux (docs/plans/background-core.md §10.4 M6-L1, L3): type-checked here, built and
-  # unit-tested by CI's linux job (docs/DEVELOPING.md "Building the Linux core"); about a second
-  odin check src/coremain -target:linux_amd64
-  for p in core trust corewire holderwire lua_sandbox; do odin check src/$p -no-entry-point -target:linux_amd64; done
-  odin check src/holder -target:linux_amd64
-  odin check tools/deckhand-mod-host -target:linux_amd64
+  if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
+    # the core and the holder on Linux (docs/plans/background-core.md §10.4 M6-L1, L3): type-checked here, built and
+    # unit-tested by CI's linux job (docs/DEVELOPING.md "Building the Linux core"); about a second
+    odin check src/coremain -target:linux_amd64
+    for p in core trust corewire holderwire lua_sandbox; do odin check src/$p -no-entry-point -target:linux_amd64; done
+    odin check src/holder -target:linux_amd64
+    odin check tools/deckhand-mod-host -target:linux_amd64
+    odin check src/coremain -target:linux_amd64 -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
+  fi
   # the release builds compile (no test hooks: a test that uses a hook-only helper must be behind
-  # `when TEST_HOOKS`, as odin build compiles _test files too): the Mac's and the Linux tarball's
+  # `when TEST_HOOKS`, as odin build compiles _test files too): the Mac's
   odin check src/coremain -define:DECKHAND_TEST_HOOKS=false
-  odin check src/coremain -target:linux_amd64 -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
   # and the app itself (release.sh's DECKHAND_RELEASE=1 build): a window test using a hook-only helper
   # stopped the 0.3.0 release build after every other check had passed
   odin check src -define:DECKHAND_TEST_HOOKS=false
 }
 test_guards() {
-  # the core and the holder link no window code (docs/plans/background-core.md §10.2): the check,
-  # then its test (each forbidden import planted in a temporary tree)
-  scripts/check-core-boundary.sh
-  sh tests/check-core-boundary-test.sh
-  # the M2-B move's verifier refuses a dropped `state^`, a kept `&state` and a declaration
-  # moved out of its `when` block (a temporary repository; no odin)
-  sh tests/core-move-verify-test.sh
+  if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
+    # the core and the holder link no window code (docs/plans/background-core.md §10.2): the check,
+    # then its test (each forbidden import planted in a temporary tree); CI runs these in core-boundary
+    scripts/check-core-boundary.sh
+    sh tests/check-core-boundary-test.sh
+    # the M2-B move's verifier refuses a dropped `state^`, a kept `&state` and a declaration
+    # moved out of its `when` block (a temporary repository; no odin)
+    sh tests/core-move-verify-test.sh
+  fi
   # scripts/install.sh's checks before any download (fake uname, sysctl, pgrep; no network)
   sh tests/scripts/install-test.sh
   # scripts/bundle-app.sh's Info.plist generator: valid XML and required TCC usage strings
@@ -426,9 +395,12 @@ test_guards() {
   # every environment read names a known variable (test knobs go through hook_env)
   python3 -I scripts/check-env-reads.py
   sh tests/check-env-reads-test.sh
-  # a test stops only what it started: no unscoped pkill or killall in tests/ (and the check's test)
-  python3 -I scripts/check-scoped-kills.py
-  sh tests/check-scoped-kills-test.sh
+  if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
+    # a test stops only what it started: no unscoped pkill or killall in tests/ (and the check's test);
+    # CI runs these in core-boundary
+    python3 -I scripts/check-scoped-kills.py
+    sh tests/check-scoped-kills-test.sh
+  fi
 }
 case "$MODE" in
   test) ;;
@@ -447,25 +419,32 @@ case "$MODE" in
     trap 'test_stop 143' TERM
     trap 'test_stop 129' HUP
     mkdir -p build/test
-    test_count=0 test_pids=
+    test_active= test_active_count=0 test_ok= test_order= test_failed=0
     # The test-mode unit binaries need a fresh build/deckhand-mod-host, not the shipping core/CLI or plugin copies.
     # Keep the timing group and ordinary test processes away from the concurrent build jobs.
+    # Start slowest jobs first so shorter checks pack cleanly into the sliding pool.
     shard=${2:-1/1}
     case "$shard" in 1/1|1/2|2/2) ;; *) echo "build.sh test: expected shard 1/2 or 2/2" >&2; exit 2 ;; esac
     test_start unit-build python3 tests/unit.py --build-only
+    if [ "$shard" != 2/2 ]; then
+      test_start wires test_wires
+    fi
     test_start mod-host build_mod_host
     if [ "$shard" != 2/2 ]; then
-      test_start javascript scripts/test-js.sh
-      test_start guards test_guards
-      test_start link-check check_link_minos src
-      test_start wires test_wires
       test_start targets test_targets
+      test_start link-check check_link_minos src
       test_start bindings test_bindings
-      test_start fake-app build_fake_app
       # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
       test_start cli odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false
-      # sandboxed Lua 5.4 runtime (`deckhand do`)
-      test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
+      test_start guards test_guards
+      # DECKHAND_CI_MAC_UNIT=1 (set only by ci.yml's macOS unit job) skips checks already covered by
+      # dedicated Ubuntu jobs (pi, core-boundary, linux) and scenes (fake-app). Local runs stay 100% full.
+      if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
+        test_start javascript scripts/test-js.sh
+        test_start fake-app build_fake_app
+        # sandboxed Lua 5.4 runtime (`deckhand do`)
+        test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
+      fi
     fi
     test_wait
     trap - INT TERM HUP

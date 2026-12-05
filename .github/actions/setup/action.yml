@@ -53,7 +53,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/deckhand-build
-        key: vendor-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.vendor.outputs.toolchain }}-${{ env.ODIN_VERSION }}-${{ hashFiles('build.sh', 'scripts/cache-archive.sh', 'scripts/build-zstd.sh', 'scripts/build-sqlite.sh', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/clay/clay.h', 'vendor/sokol-odin/sokol/c/**') }}
+        key: vendor-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.vendor.outputs.toolchain }}-${{ env.ODIN_VERSION }}-${{ hashFiles('scripts/cache-archive.sh', 'scripts/build-vendor.sh', 'scripts/build-zstd.sh', 'scripts/build-sqlite.sh', 'scripts/build-lua.sh', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/lua/**', 'vendor/clay/clay.h', 'vendor/sokol-odin/sokol/c/**') }}
 
     - name: Set up Node for the embedded web client and integration tests
       if: inputs.web == 'true'

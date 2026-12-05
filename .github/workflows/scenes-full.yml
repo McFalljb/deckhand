@@ -87,35 +87,33 @@ jobs:
           if-no-files-found: ignore
 
   # The required scenes with the core in the window's process (DECKHAND_SEPARATE_CORE=0, still a
-  # setting): after the merge, so pull requests wait only for the default's run (ci.yml)
+  # setting): after the merge, so pull requests wait only for the default's run (ci.yml).
+  # Uses ./build.sh debug in 1 job to avoid 2x -o:speed CEF builds on every main push
+  # (nightly `scenes` above verifies the full -o:speed build).
   scenes-in-process:
     runs-on: macos-15
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    name: scenes in-process (${{ matrix.shard }}/2)
+    name: scenes in-process
     env:
       SCENE_JOBS: "2"
       SCENE_TIMEOUT_X: "5"
-      SCENE_MAX_MINUTES: "14"
+      SCENE_MAX_MINUTES: "16"
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive, persist-credentials: false }
       - uses: ./.github/actions/setup
         with: { web: "true" }
-      - name: Build (with CEF) and the fake app
-        run: ./build.sh && ./build.sh fake-app
+      - name: Build (debug with CEF) and the fake app
+        run: ./build.sh debug && ./build.sh fake-app
       - name: Which scenes
-        run: python3 tests/scenes.py --required --ci --in-process --shard ${{ matrix.shard }}/2 --list
+        run: python3 tests/scenes.py --required --ci --in-process --list
       - name: Scenes
-        run: python3 tests/scenes.py --required --ci --in-process --shard ${{ matrix.shard }}/2 --no-build
+        run: python3 tests/scenes.py --required --ci --in-process --no-build
       - name: Upload screenshots and logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: scene-output-in-process-${{ matrix.shard }}
+          name: scene-output-in-process
           path: |
             build/scenes
             build/shots

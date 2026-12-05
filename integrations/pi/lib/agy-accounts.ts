@@ -36,7 +36,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { groupAlive, reapGroup, signalGroup } from "./acp.ts";
+import { AGY_NO_TOOLS_FLAGS_MIN_VERSION, agyTooOld, groupAlive, parseAgyVersion, reapGroup, signalGroup } from "./acp.ts";
 import { alive, pruneLedger } from "./agy-ledger.ts";
 import { readLock, tryLock, unlock } from "./agy-lock.ts";
 import type { ApprovalMode } from "./agy-approvals.ts";
@@ -305,6 +305,29 @@ export function noteAgySeen(root: string, agyPath: string, version: string) {
 }
 
 /**
+ * Reads `<root>/agy-seen.json` and returns the recorded version only when `path`, `size`, and
+ * `mtime` (in whole seconds) match the current binary at `agyPath`; otherwise undefined.
+ */
+export function seenAgyVersion(root: string, agyPath: string): string | undefined {
+	if (!path.isAbsolute(agyPath)) return undefined;
+	try {
+		const st = fs.statSync(agyPath);
+		if (!st.isFile()) return undefined;
+		const raw = JSON.parse(fs.readFileSync(path.join(root, "agy-seen.json"), "utf8"));
+		if (!isObj(raw)) return undefined;
+		if (raw.path !== agyPath || raw.size !== st.size || raw.mtime !== Math.floor(st.mtimeMs / 1000)) return undefined;
+		return typeof raw.version === "string" && raw.version.trim() ? raw.version.trim() : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Whether `version` is a parseable agy version that supports `--include-default-customizations=false` and `--agent`. */
+export function supportsNoToolsFlags(version: string | undefined): boolean {
+	return !!parseAgyVersion(version) && !agyTooOld(version, AGY_NO_TOOLS_FLAGS_MIN_VERSION);
+}
+
+/**
  * Records an account's model count (agy's models, without the `default` placeholder) in
  * `agy-models.json` {<name>: {count, at (s)}} beside accounts.json, for Deckhand's Settings, which
  * only reads it. A cache: no lock, last writer wins, other names kept; written only when the count
@@ -488,6 +511,8 @@ export interface Profile {
 	inPlace: boolean;
 	/** Set by `prepareProfile`: whether the `deckhand-first` PreToolUse hook is installed in `<geminiHome>/config/hooks.json`. */
 	deckhandFirstHook?: boolean;
+	/** Set by `prepareProfile` when `{ noTools: true }`: whether `<geminiHome>/config/agents/deckhand-notools.md` is installed. */
+	noToolsAgent?: boolean;
 }
 
 /** An account's profile: its `dir` in place, else `<root>/profiles/<name>`. */
@@ -634,8 +659,28 @@ export function runDir(p: Profile): string {
 	return fs.mkdtempSync(path.join(p.tmpDir, `${process.pid}-`));
 }
 
+/** Name of the tool-less agent written to managed profiles for Atlas `DECKHAND_NO_TOOLS=1` runs. */
+export const DECKHAND_NOTOOLS_AGENT_NAME = "deckhand-notools";
+
+const DECKHAND_NOTOOLS_AGENT_CONTENT =
+	"---\n" +
+	`name: ${DECKHAND_NOTOOLS_AGENT_NAME}\n` +
+	"description: Tool-less analysis agent used by Deckhand for isolated text-only runs\n" +
+	"tools: []\n" +
+	"---\n" +
+	"You are running in a tool-less analysis session. Answer directly in text without attempting to call any tools.\n";
+
 /** agy's arguments for a profile (t3code buildAntigravityAcpSpawnInput); `--login` for the code sign-in. */
-export const agyArgs = (p: Profile, login = false) => ["acp", "--gemini-dir", p.geminiHome, "--app-data-dir", "antigravity-acp", ...(login ? ["--login"] : [])];
+export const agyArgs = (p: Profile, login = false, opts?: { noTools?: boolean; noToolsAgent?: boolean }) => [
+	"acp",
+	"--gemini-dir",
+	p.geminiHome,
+	"--app-data-dir",
+	"antigravity-acp",
+	...(login ? ["--login"] : []),
+	...(!login && opts?.noTools ? ["--include-default-customizations=false"] : []),
+	...(!login && opts?.noTools && opts?.noToolsAgent ? ["--agent", DECKHAND_NOTOOLS_AGENT_NAME] : []),
+];
 
 /** Whether agy keeps a saved Google sign-in in the profile (its file storage: the file is only stat'ed, never read). A display hint only: agy also reads the keychain. */
 /** A saved sign-in: a regular file (a link to one too), as the core's agy_signed_in_file. */
@@ -721,19 +766,56 @@ export function ensureDeckhandFirstHook(geminiHome: string): boolean {
 }
 
 /**
- * Makes the profile: its folders (0700), the method in settings.json (no credential), links to
- * the user's ~/.gemini skills and rules (t3code linkAntigravityUserConfig), and the `deckhand-first`
- * PreToolUse hook in `config/hooks.json`. Returns it. A folder used in place is the user's own:
- * only its antigravity-acp/ is made (0700; one already there is left as it is), nothing is linked
- * into it, no hooks.json is written and its mode is never changed; it must exist.
+ * Ensures `<geminiHome>/config/agents/deckhand-notools.md` exists in a Deckhand-managed profile
+ * with `tools: []` so Atlas `DECKHAND_NO_TOOLS=1` runs suppress all built-in tools natively.
+ * Mirrors `ensureDeckhandFirstHook`'s security invariants: refuses symlinks on `config/`, `agents/`,
+ * or `deckhand-notools.md`, creates `0700` dirs, skips rewrite if identical, writes atomically
+ * with `0600`, and fails open returning `false` on any filesystem error.
  */
-export function prepareProfile(root: string, a: Account, home = os.homedir()): Profile {
+export function ensureNoToolsAgent(geminiHome: string): boolean {
+	try {
+		const configDir = path.join(geminiHome, "config");
+		const cfgStat = fs.lstatSync(configDir, { throwIfNoEntry: false });
+		if (cfgStat) {
+			if (cfgStat.isSymbolicLink() || !cfgStat.isDirectory()) return false;
+		} else {
+			fs.mkdirSync(configDir, { mode: 0o700 });
+		}
+		const agentsDir = path.join(configDir, "agents");
+		const agentsStat = fs.lstatSync(agentsDir, { throwIfNoEntry: false });
+		if (agentsStat) {
+			if (agentsStat.isSymbolicLink() || !agentsStat.isDirectory()) return false;
+		} else {
+			fs.mkdirSync(agentsDir, { mode: 0o700 });
+		}
+		const agentFile = path.join(agentsDir, `${DECKHAND_NOTOOLS_AGENT_NAME}.md`);
+		const fileStat = fs.lstatSync(agentFile, { throwIfNoEntry: false });
+		if (fileStat) {
+			if (fileStat.isSymbolicLink() || !fileStat.isFile()) return false;
+			if (fs.readFileSync(agentFile, "utf8") === DECKHAND_NOTOOLS_AGENT_CONTENT) return true;
+		}
+		writeAtomic(agentFile, DECKHAND_NOTOOLS_AGENT_CONTENT);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Makes the profile: its folders (0700), the method in settings.json (no credential), links to
+ * the user's ~/.gemini skills and rules (t3code linkAntigravityUserConfig), the `deckhand-first`
+ * PreToolUse hook in `config/hooks.json`, and (when `opts.noTools`) the `deckhand-notools` agent.
+ * Returns it. A folder used in place is the user's own: only its antigravity-acp/ is made (0700;
+ * one already there is left as it is), nothing is linked into it, no hooks.json or agents file is
+ * written and its mode is never changed; it must exist.
+ */
+export function prepareProfile(root: string, a: Account, home = os.homedir(), opts?: { noTools?: boolean }): Profile {
 	const p = profileOf(root, a);
 	if (p.inPlace) {
 		if (!fs.statSync(p.geminiHome, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`The folder of the Antigravity account "${a.name}" is not there: ${p.geminiHome}`);
 		for (const d of [p.acpDir, p.tmpDir]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
 		writeSettings(p, a);
-		return { ...p, deckhandFirstHook: false };
+		return { ...p, deckhandFirstHook: false, noToolsAgent: false };
 	}
 	for (const d of [root, path.dirname(p.geminiHome), p.geminiHome, p.acpDir, p.tmpDir]) {
 		fs.mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -744,7 +826,8 @@ export function prepareProfile(root: string, a: Account, home = os.homedir()): P
 	// linkUserConfig only manages USER_CONFIG paths.
 	linkUserConfig(p.geminiHome, path.join(home, ".gemini"));
 	const deckhandFirstHook = ensureDeckhandFirstHook(p.geminiHome);
-	return { ...p, deckhandFirstHook };
+	const noToolsAgent = opts?.noTools === true ? ensureNoToolsAgent(p.geminiHome) : false;
+	return { ...p, deckhandFirstHook, noToolsAgent };
 }
 
 /** The sign-in method (and GCP project) in the profile's antigravity-acp/settings.json: no credential. */

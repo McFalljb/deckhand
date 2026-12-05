@@ -139,14 +139,18 @@ function shSingleQuote(value: string): string {
 }
 
 /**
- * Builds the POSIX `sh` PreToolUse hook command for one `AGY_DECKHAND_FIRST_RULES` entry.
+ * Builds the pure-POSIX `sh` PreToolUse hook command for one `AGY_DECKHAND_FIRST_RULES` entry.
  *
- * Checks the plain `<tool>` line first (Deckhand-first replacement), then `nodelegate:<tool>`
- * (read-only / pi-subagents child session), each with `grep -qxF --`; otherwise prints
- * `{"decision":"allow"}`. Only compile-time constants are embedded in the command.
+ * Uses only POSIX `sh` built-ins (no external `cat` or `grep`, so it works even with an empty
+ * `PATH`): drains stdin, scans `$DECKHAND_AGY_FIRST` line-by-line, and always exits `0` on every
+ * branch. Plain `<tool>` (Deckhand-first replacement) always takes precedence over
+ * `nodelegate:<tool>` (read-only / pi-subagents child session) regardless of line order; otherwise
+ * prints `{"decision":"allow"}`. Only compile-time constants are embedded in the command.
  *
- * Live-verified agy 1.5.18 PreToolUse command hook semantics:
- * - stdout `{"decision":"allow"}`: proceeds to agy's normal policy (not an auto-approve;
+ * Live-verified agy 1.5.25 PreToolUse command hook semantics:
+ * - Fail-open on errors, missing binaries, non-zero exit codes, or timeouts: every branch must
+ *   explicitly print valid JSON and `exit 0` so safety denials cannot be bypassed.
+ * - stdout `{"decision":"allow"}` + exit 0: proceeds to agy's normal policy (not an auto-approve;
  *   permission requests still fire for tools that need one, and `invoke_subagent` behaves
  *   identically with and without the hook).
  * - stdout `{}`: agy DENIES the call with an empty reason (`tool call denied by pre-tool hook: `).
@@ -157,18 +161,26 @@ function shSingleQuote(value: string): string {
 export function buildDeckhandFirstHookCommand(rule: AgyBuiltinReplacement): string {
 	const denyJson = JSON.stringify({ decision: "deny", reason: rule.reason });
 	const allowJson = JSON.stringify({ decision: "allow" });
-	const readable = `[ -n "\${${DECKHAND_AGY_FIRST_ENV}:-}" ] && [ -f "$${DECKHAND_AGY_FIRST_ENV}" ] && [ -r "$${DECKHAND_AGY_FIRST_ENV}" ]`;
-	const noDelBranch = rule.noDelegateReason
-		? `elif grep -qxF -- ${shSingleQuote(`${NO_DELEGATE_PREFIX}${rule.builtin}`)} "$${DECKHAND_AGY_FIRST_ENV}" 2>/dev/null; then printf '%s\\n' ${shSingleQuote(JSON.stringify({ decision: "deny", reason: rule.noDelegateReason }))}; `
+	const noDelCase = rule.noDelegateReason
+		? `${shSingleQuote(`${NO_DELEGATE_PREFIX}${rule.builtin}`)}) m=1 ;; `
+		: "";
+	const noDelAfter = rule.noDelegateReason
+		? `if [ "$m" -eq 1 ]; then printf '%s\\n' ${shSingleQuote(JSON.stringify({ decision: "deny", reason: rule.noDelegateReason }))}; exit 0; fi; `
 		: "";
 	return (
-		`cat >/dev/null 2>&1; ` +
-		`if ${readable}; then ` +
-		`if grep -qxF -- ${shSingleQuote(rule.builtin)} "$${DECKHAND_AGY_FIRST_ENV}" 2>/dev/null; ` +
-		`then printf '%s\\n' ${shSingleQuote(denyJson)}; ` +
-		`${noDelBranch}` +
-		`else printf '%s\\n' ${shSingleQuote(allowJson)}; fi; ` +
-		`else printf '%s\\n' ${shSingleQuote(allowJson)}; fi`
+		`while IFS= read -r _; do :; done; ` +
+		`f="\${${DECKHAND_AGY_FIRST_ENV}:-}"; ` +
+		`if [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ]; then ` +
+		`${rule.noDelegateReason ? "m=0; " : ""}` +
+		`while IFS= read -r l || [ -n "$l" ]; do ` +
+		`case "$l" in ` +
+		`${shSingleQuote(rule.builtin)}) printf '%s\\n' ${shSingleQuote(denyJson)}; exit 0 ;; ` +
+		`${noDelCase}` +
+		`esac; ` +
+		`done < "$f" 2>/dev/null; ` +
+		`${noDelAfter}` +
+		`fi; ` +
+		`printf '%s\\n' ${shSingleQuote(allowJson)}; exit 0`
 	);
 }
 

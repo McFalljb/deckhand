@@ -838,16 +838,16 @@ harness_antigravity_row :: proc(t: ^testing.T) {
 	items := core.harness_checklist(f)
 	it := item_of(items, "antigravity")
 	testing.expectf(t, it.state == .Missing && it.action == .None && it.command == "" && !it.runnable, "missing: %v", it)
-	testing.expect_value(t, core.harness_item_text(it), "Not installed: install agy 1.5.18+ from https://antigravity.google/docs/getting-started")
+	testing.expect_value(t, core.harness_item_text(it), "Not installed: install agy 1.5.25+ from https://antigravity.google/docs/getting-started")
 	// found, version as agy last reported it
-	f.agy_bin, f.agy_version = "/u/.local/bin/agy", "1.5.18"
+	f.agy_bin, f.agy_version = "/u/.local/bin/agy", "1.5.25"
 	it = item_of(core.harness_checklist(f), "antigravity")
-	testing.expectf(t, it.state == .Ok && it.version == "1.5.18" && it.where_ == "/u/.local/bin/agy" && it.action == .None, "found: %v", it)
+	testing.expectf(t, it.state == .Ok && it.version == "1.5.25" && it.where_ == "/u/.local/bin/agy" && it.action == .None, "found: %v", it)
 	f.agy_version = ""
 	testing.expect_value(t, core.harness_item_text(item_of(core.harness_checklist(f), "antigravity")), "version unknown")
 	f.agy_version = "1.5.0"
 	it = item_of(core.harness_checklist(f), "antigravity")
-	testing.expectf(t, it.state == .Too_Old && it.action == .None && strings.contains(it.note, "1.5.18"), "too old: %v", it)
+	testing.expectf(t, it.state == .Too_Old && it.action == .None && strings.contains(it.note, "1.5.25"), "too old: %v", it)
 	// pi missing: needs pi first
 	f.installed = {}
 	f.bin = {}

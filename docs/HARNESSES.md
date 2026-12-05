@@ -150,7 +150,7 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   (only that name, as t3code: `antigravity` may be the Antigravity IDE's launcher; another name
   needs `/antigravity path`); a few stats at load. No environment variable picks the binary (what Deckhand ships reads
   only the variables `scripts/check-env-reads.py` lists). Not found: the extension registers
-  only `/antigravity`, which says where to get agy (1.5.18 or newer) and offers `/antigravity path`
+  only `/antigravity`, which says where to get agy (1.5.25 or newer) and offers `/antigravity path`
 (on a Mac, Settings › Coding agents can install it: **Install agy…**, §6);
   no provider, hook, status line or output. Found (at load, or when `/antigravity path` sets a path
   later in the session): the accounts' providers and hooks for
@@ -179,8 +179,10 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   `clientInfo`/`clientCapabilities`: agy 1.5.18 answers `protocolVersion: 1` in the v1 shape,
   `agentInfo.version` a bare `1.5.18`), no fs and no terminal capability; agy older than 1.5.1
   is refused; prompt blocks go only in the kinds `promptCapabilities` names (1.5.18: images and
-  embedded resources, no audio; another becomes a short note); `session/new`
-  (or `session/resume`), agy's `default` mode, then the model and thinking by config option
+  embedded resources, no audio; another becomes a short note); `session/new`, `session/resume`, or
+  `session/fork` (agy 1.5.23+ advertises `sessionCapabilities.fork`, validated to return a distinct
+  `sessionId` and honoring `_meta.antigravity.systemPrompt.append`), agy's `default` mode, then the
+  model and thinking by config option
   (`session/set_config_option`, `model` and the `thought_level` category). `authenticate` with
   the account's method always comes before `session/new`, as in t3code (agy picks its credential
   source from it). A sign-in link on agy's output, auth_required (-32000) or "No browser is
@@ -398,15 +400,19 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
       `antigravity/*` provider still works), while non-child read-only sessions keep the tool and
       give each run a standalone `nodelegate:` deny file cleaned up in `finally` (including on
       abort or error).
-    Each hook command drains stdin, checks the plain `<tool>` line first and then
-    `nodelegate:<tool>` (each with `grep -qxF --`) using only compile-time constants, and prints
-    the matching deny reason; otherwise it prints `{"decision":"allow"}`. Live-verified agy 1.5.18
-    `PreToolUse` semantics: `{"decision":"allow"}` proceeds to agy's normal policy (not an
-    auto-approve; permission requests still fire as normal, and `invoke_subagent` does not trigger a
-    permission request in ACP either way — a subagent's own edits and commands still arrive as
-    normal permission requests and are judged by `agy-approvals.ts`), `{}` is treated by agy as a
-    deny with an empty reason (`tool call denied by pre-tool hook: `, so `PreToolUse` hooks must
-    never print `{}`), and empty stdout also proceeds normally. **Limits and threat model:** in a
+    Each hook command uses pure POSIX `sh` built-ins with zero external binaries (no `cat` or
+    `grep`, so it works even with `PATH=""`), drains stdin, scans `$DECKHAND_AGY_FIRST`
+    line-by-line (plain `<tool>` always takes precedence over `nodelegate:<tool>` regardless of
+    line order) using only compile-time constants, prints the matching deny reason or
+    `{"decision":"allow"}`, and explicitly exits `0` on every branch. Live-verified agy 1.5.25
+    `PreToolUse` semantics: hooks fail open on errors, missing binaries, non-zero exit codes, or
+    timeouts (hence pure built-ins and explicit `exit 0` on every branch); `{"decision":"allow"}`
+    proceeds to agy's normal policy (not an auto-approve; permission requests still fire as normal,
+    and `invoke_subagent` does not trigger a permission request in ACP either way — a subagent's
+    own edits and commands still arrive as normal permission requests and are judged by
+    `agy-approvals.ts`), `{}` is treated by agy as a deny with an empty reason (`tool call denied
+    by pre-tool hook: `, so `PreToolUse` hooks must never print `{}`), and empty stdout also
+    proceeds normally. **Limits and threat model:** in a
     **writable** child session this hook block is steering, not a security boundary, because agy's
     own shell commands could alter or delete the deny file; in read-only sessions mutating commands
     are refused, and in every session any subagent's own edits and commands still go through
@@ -418,6 +424,16 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
     or a no-delegation sentence ("Antigravity's built-in invoke_subagent, define_subagent and swarm
     are blocked in this session.") in read-only/child sessions (printing the Deckhand-first
     sentence alongside it only when `subagent` is bridged).
+  - **Atlas tool-less runs (`DECKHAND_NO_TOOLS=1`)**: on `agy 1.5.25+` (once the binary version is
+    known via `agy-seen.json` or an ACP `initialize` handshake), session launches pass
+    `--include-default-customizations=false` and, on Deckhand-managed profiles (`prepareProfile`
+    with `noTools: true`, never `inPlace`), `ensureNoToolsAgent` writes
+    `<profile>/config/agents/deckhand-notools.md` (`tools: []`, `0600` atomic write, refusing
+    symlinks on `config/`, `agents/`, and the file, skipping identical rewrites) and `agyArgs`
+    adds `--agent deckhand-notools` (never on `--login` or non-session probes/version/logout).
+    This strips built-in tools down to `agy`'s always-present `manage_task` and persists across
+    `session/resume`, while `agy-approvals.ts` `noToolsSession()` always enforces fail-closed
+    refusal underneath on every `agy` version and in-place profile.
 - **Approvals** (`lib/agy-approvals.ts` `decide`, during a turn of a tab or of the tool; outside a
   turn, and in probes, everything is declined as before: `answerAgentRequest`). agy stays in its
   `default` mode (fail closed, as above), where it asks, and each request is answered once: agy's
@@ -505,13 +521,25 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
 - **Turns** (`lib/antigravity.ts`): one agy process and session per pi session and account
   (`options.sessionId`); its id is each answer's `responseId`, also on an answer that failed before
   its prompt. Only the user messages after the last answer are sent. An agy session is picked up
-  again (`session/resume`, after a restart, crash, `/resume` or `/fork`) only when
+  again (`session/resume`, after a restart, crash, idle close, `/resume` or `/fork`) when
   `lib/agy-ledger.ts` says it ends at the transcript's last answer and no other pi session holds
   it: per profile, `antigravity-acp/deckhand-sessions/` keeps each session's answers ({ts, ok},
   written temp then rename) and a lock (O_EXCL, with the holder's pid; a dead holder's is taken
-  over). Otherwise (another provider answered, `/tree` or `/fork` to an older answer, a session
-  another pi holds, an agy without `session/resume`, no record) a new agy session gets the
-  transcript as text first. A turn that reached agy (`session/prompt` went out) and then failed
+  over). When the session ends at the last answer (`endsAt`) but another live pi session holds its
+  lock (e.g. `/fork` while the parent tab stays open and idle), Deckhand calls `session/fork`
+  (agy 1.5.23+) to fork a distinct child session with full history and its own MCP bridge without
+  disturbing the parent's lock, seeding the new session's ledger record immediately. When the
+  parent session is mid-turn (tracked in-process and cross-process via `busyPid`/`rev` in the
+  ledger) or races during fork, when a `resume` claim races with another tab, when `session/resume`
+  or `session/fork` is unsupported, returns ACP `-32002` (`RESOURCE_NOT_FOUND`), cannot confirm
+  `default` mode, or returns the parent's own session id, or when history diverged (another
+  provider answered, `/tree` or `/fork` to an older answer, no record), Deckhand falls back cleanly
+  to a new agy session with the transcript as text first. Idle
+  `agy` processes (not busy, no active turn, not waiting for an answer, and advertising
+  `sessionCapabilities.resume` or having no produced turns yet) are closed automatically after 15
+  minutes (`DEFAULT_IDLE_TIMEOUT_MS`) to reclaim RAM while keeping the session id and ledger claim
+  intact; the next prompt awaits any in-flight idle close and transparently resumes via
+  `session/resume` with the MCP bridge remounted. A turn that reached agy (`session/prompt` went out) and then failed
   or was aborted stays in agy's session, though pi may drop it from its transcript; a message pi
   sends again after it (its auto-retry) gets a note first that agy may already have it; Deckhand's own error texts do
   not match pi's retry patterns. Text streams as text, thoughts as thinking, and plan, failures,
@@ -701,11 +729,11 @@ Install agy… is its own code, below); `update` per install layout (§7) or
 | `pi-ask-user` | pi | third-party | recommended | — | `npm:pi-ask-user…` in `packages` | `pi install npm:pi-ask-user@0.17.0` | npmjs.com/package/pi-ask-user; pin: a version in daily use; no advisories (edlsh/pi-ask-user) |
 | `pi-web-access` | pi | third-party | recommended | 0.24.1 (GHSA-8phw-6qw6-xhq6) | `npm:pi-web-access…` in `packages` | `pi install npm:pi-web-access@0.47.0` | npmjs.com/package/pi-web-access; pin: npm's latest on 2026-11-09; minimum: the GHSA-8phw-6qw6-xhq6 fix (nicobailon/pi-web-access advisory, ≤ 0.24.0) |
 | `rpiv-btw` | pi | third-party | recommended | — | `npm:@juicesharp/rpiv-btw…` in `packages` | `pi install npm:@juicesharp/rpiv-btw@2.15.0` | npmjs.com/package/@juicesharp/rpiv-btw; pin: a version in daily use; no advisories (juicesharp/rpiv-mono) |
-| `antigravity` | pi | third-party | recommended | 1.5.1 (`AGY_MIN_VERSION`) | the path `/antigravity path` saved in `<data dir>/antigravity/accounts.json` when it is an executable file, else `agy` on the tabs' PATH (`agy_detect`, as `lib/acp.ts` `findAgy`); version from `agy-seen.json`, which the extension writes when agy reports it, trusted only while the binary's size and mtime match. Never run | macOS, in Settings only: **Install agy…** when missing (nothing at `~/.local/bin/agy`), **Update agy…** when the agy found is `~/.local/bin/agy` and below `AGY_RECOMMENDED_VERSION`; `install_agy` (below the table); else "install agy 1.5.18+" and Google's link | antigravity.google/docs/getting-started, antigravity.google/cli/install.sh |
+| `antigravity` | pi | third-party | recommended | 1.5.1 (`AGY_MIN_VERSION`) | the path `/antigravity path` saved in `<data dir>/antigravity/accounts.json` when it is an executable file, else `agy` on the tabs' PATH (`agy_detect`, as `lib/acp.ts` `findAgy`); version from `agy-seen.json`, which the extension writes when agy reports it, trusted only while the binary's size and mtime match. Never run | macOS, in Settings only: **Install agy…** when missing (nothing at `~/.local/bin/agy`), **Update agy…** when the agy found is `~/.local/bin/agy` and below `AGY_RECOMMENDED_VERSION`; `install_agy` (below the table); else "install agy 1.5.25+" and Google's link | antigravity.google/docs/getting-started, antigravity.google/cli/install.sh |
 | `claude` | Claude Code | harness | required | 2.1.295 (`CLAUDE_MIN_VERSION`) | `claude` on the tabs' PATH or in `~/.local/bin`, `~/.claude/local`, else the login shell's `command -v claude`; version from where it links (`claude_version_of`) | `curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh \| bash` | code.claude.com/docs/en/setup, "Native Install (Recommended)" |
 | `claude-plugin` | Claude Code | built in | required | (Claude 2.1.295) | `integrations/claude-code` in the build | — | §5 |
 | `codex` | Codex | harness | required | 0.163.0 (`CODEX_MIN_VERSION`) | `codex` on the tabs' PATH, else the login shell's `command -v codex`; version from where it links (the npm package's `package.json`, Homebrew's `Caskroom/codex/<v>/`, Codex's installer's `releases/<v>-<target>/`), else `codex --version` under a throwaway `CODEX_HOME` (`codex_version_of`); signed in: `codex login status` per Codex home (exit 1 = signed out, a note), run on a worker | `npm install -g @openai/codex@latest` | github.com/openai/codex README |
-| `agy` | Antigravity | harness | required | 1.5.1 (`AGY_MIN_VERSION`) | `agy` via `agy_detect` (configured `agyPath`, tabs' PATH), `~/.local/bin/agy`, else the login shell's `command -v agy`; version from `agy-seen.json` (`agy_seen_version`). Never run | macOS, in Settings only: **Install agy…** / **Update agy…** (`agy_install.odin`, shared with `antigravity`); else "install agy 1.5.18+" and Google's link | antigravity.google/docs/getting-started, antigravity.google/cli/install.sh |
+| `agy` | Antigravity | harness | required | 1.5.1 (`AGY_MIN_VERSION`) | `agy` via `agy_detect` (configured `agyPath`, tabs' PATH), `~/.local/bin/agy`, else the login shell's `command -v agy`; version from `agy-seen.json` (`agy_seen_version`). Never run | macOS, in Settings only: **Install agy…** / **Update agy…** (`agy_install.odin`, shared with `antigravity`); else "install agy 1.5.25+" and Google's link | antigravity.google/docs/getting-started, antigravity.google/cli/install.sh |
 | `copilot` | Copilot | harness | required | 1.0.119 (`COPILOT_MIN_VERSION`) | `copilot` on the tabs' PATH or `~/.local/bin/copilot`, else the login shell's `command -v copilot`; version from Homebrew Caskroom/Cellar or npm `@github/copilot` `package.json` (`copilot_version_of`). Never run | `brew install --cask copilot-cli` (updates via Homebrew or npm/bun/pnpm) | github.com/github/copilot-cli |
 
 Why these: pi-subagents and rpiv-todo feed the bundled `panels` extension's Subagents and Todos

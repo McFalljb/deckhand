@@ -81,6 +81,19 @@ if (args[0] !== "acp") {
 	process.stderr.write("usage: agy acp [--login]\n");
 	process.exit(2);
 }
+if (env.FAKE_AGY_STRICT_FLAGS === "1") {
+	for (let i = 1; i < args.length; i++) {
+		const a = args[i];
+		if (a === "--gemini-dir" || a === "--app-data-dir") {
+			i++;
+		} else if (a === "--login") {
+			// supported by all agy versions
+		} else {
+			process.stderr.write(`flag provided but not defined: ${a}\n`);
+			process.exit(2);
+		}
+	}
+}
 
 if (args.includes("--login")) {
 	// agy 1.5.18's own lines
@@ -119,9 +132,33 @@ if (args.includes("--login")) {
 function serve() {
 	let authed = env.FAKE_AGY_AUTH_ONCE !== "1" && env.FAKE_AGY_SIGNED_OUT !== "1";
 	let nextReq = 1000;
+	let seq = 0;
 	const waiting = new Map(); // our requests to the client, by id
 	const sessions = new Map();
 	let active; // the running prompt: { sessionId, id, cancelled, timer, stubborn }
+	const sessionStore = acpDir ? `${acpDir}/fake-sessions.json` : env.FAKE_AGY_LOG ? `${env.FAKE_AGY_LOG}.sessions.json` : undefined;
+	const readStore = () => {
+		if (!sessionStore) return {};
+		try {
+			return JSON.parse(fs.readFileSync(sessionStore, "utf8")) || {};
+		} catch {
+			return {};
+		}
+	};
+	const persistSession = (s) => {
+		if (!sessionStore) return;
+		try {
+			const all = readStore();
+			all[s.id] = {
+				model: s.model,
+				thinking: s.thinking,
+				turns: s.turns,
+				...(s.used !== undefined ? { used: s.used } : {}),
+				...(s.size !== undefined ? { size: s.size } : {}),
+			};
+			fs.writeFileSync(sessionStore, JSON.stringify(all));
+		} catch {}
+	};
 
 	const ask = (method, params) =>
 		new Promise((resolve) => {
@@ -167,9 +204,19 @@ function serve() {
 		}]),
 		{ id: "thinking_level", name: "Thinking level", category: "thought_level", type: "select", currentValue: s.thinking, options: thinkingOptionsFor(s.model) },
 	];
-	const newSession = (id) => {
-		const s = { id, mode: "auto", model: "gemini-3.8-pro", thinking: "high", turns: 0, mcpClients: new Map() };
+	const newSession = (id, seed) => {
+		const s = {
+			id,
+			mode: "auto",
+			model: seed?.model ?? "gemini-3.8-pro",
+			thinking: seed?.thinking ?? "high",
+			turns: seed?.turns ?? 0,
+			...(seed?.used !== undefined ? { used: seed.used } : {}),
+			...(seed?.size !== undefined ? { size: seed.size } : {}),
+			mcpClients: new Map(),
+		};
 		sessions.set(id, s);
+		persistSession(s);
 		return s;
 	};
 	const closeMcp = (s) => {
@@ -244,7 +291,7 @@ function serve() {
 
 	async function prompt(id, p) {
 		const s = sessions.get(p.sessionId);
-		if (!s) return send({ id, error: { code: -32602, message: "unknown session" } });
+		if (!s) return send({ id, error: { code: -32002, message: "Session not found" } });
 		const text = (p.prompt ?? []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
 		// what the prompt does depends on its last text block (the user's message; catch-up text comes first)
 		const said = (p.prompt ?? []).filter((b) => b.type === "text").at(-1)?.text ?? "";
@@ -336,6 +383,7 @@ function serve() {
 			update(s.id, { sessionUpdate: "usage_update", used: s.used, size: s.size });
 		}
 		s.turns++;
+		persistSession(s);
 		const turn = { sessionId: s.id, id, cancelled: false, stubborn: /stubborn/.test(said) };
 		active = turn;
 		// agy changing its own mode or model: FAKE_AGY_DRIFT_DURING=mode|thinking (in turn 1, before its
@@ -584,8 +632,15 @@ function serve() {
 		}
 		switch (method) {
 			case "initialize": {
-				const sessionCaps = { ...(env.FAKE_AGY_NO_RESUME === "1" ? {} : { resume: {} }), close: {}, load: {}, list: {}, additionalDirectories: {} };
-				// as agy 1.5.18 answers it (a no-login handshake against the real binary)
+				const sessionCaps = {
+					...(env.FAKE_AGY_NO_RESUME === "1" ? {} : { resume: {} }),
+					...(env.FAKE_AGY_NO_FORK === "1" ? {} : { fork: {} }),
+					close: {},
+					load: {},
+					list: {},
+					additionalDirectories: {},
+				};
+				// as agy 1.5.25 answers it
 				return send({
 					id,
 					result: {
@@ -599,7 +654,7 @@ function serve() {
 							auth: { logout: {} },
 							_meta: { antigravity: { tier: true, ...(env.FAKE_AGY_NO_SYSPROMPT === "1" ? {} : { systemPrompt: { append: true } }) } },
 						},
-						agentInfo: { name: "Antigravity ACP Server", version: env.FAKE_AGY_VERSION ?? "1.5.18" },
+						agentInfo: { name: "Antigravity ACP Server", version: env.FAKE_AGY_VERSION ?? "1.5.25" },
 						authMethods: [
 							{ id: "oauth-personal", name: "Log in with Google", description: "Log in with your Google account" },
 							{ id: "oauth-business", name: "Log in with Gemini Enterprise", description: "Log in with your Gemini Enterprise account" },
@@ -634,7 +689,7 @@ function serve() {
 			case "session/new": {
 				if (!authed) return send({ id, error: { code: -32000, message: "Authentication required" } });
 				if (env.FAKE_AGY_SUBSCRIPTION === "1") return send({ id, error: { code: -32603, message: "Request failed: SUBSCRIPTION_REQUIRED for this account" } });
-				const s = newSession(`sess-${process.pid}-${sessions.size + 1}`);
+				const s = newSession(`sess-${process.pid}-${++seq}`);
 				return void connectMcp(s, params?.mcpServers).then(
 					() => send({ id, result: setup(s) }),
 					(e) => send({ id, error: { code: -32603, message: String(e?.message ?? e) } }),
@@ -643,7 +698,9 @@ function serve() {
 			case "session/resume": {
 				if (!authed) return send({ id, error: { code: -32000, message: "Authentication required" } });
 				if (env.FAKE_AGY_RESUME_FAIL === "1") return send({ id, error: { code: -32603, message: "Session not found" } });
-				const s = sessions.get(params.sessionId) ?? newSession(params.sessionId);
+				if (env.FAKE_AGY_RESUME_NOT_FOUND === "1" || !params?.sessionId) return send({ id, error: { code: -32002, message: "Session not found" } });
+				const persisted = readStore()[params.sessionId];
+				const s = sessions.get(params.sessionId) ?? newSession(params.sessionId, persisted);
 				s.resumed = true;
 				const { sessionId: _, ...rest } = setup(s);
 				return void connectMcp(s, params?.mcpServers).then(
@@ -657,13 +714,29 @@ function serve() {
 					(e) => send({ id, error: { code: -32603, message: String(e?.message ?? e) } }),
 				);
 			}
+			case "session/fork": {
+				if (!authed) return send({ id, error: { code: -32000, message: "Authentication required" } });
+				if (env.FAKE_AGY_NO_FORK === "1") return send({ id, error: { code: -32601, message: "Method not found: session/fork" } });
+				if (env.FAKE_AGY_FORK_NOT_FOUND === "1" || env.FAKE_AGY_RESUME_NOT_FOUND === "1")
+					return send({ id, error: { code: -32002, message: "Session not found" } });
+				const src = sessions.get(params?.sessionId) ?? (params?.sessionId ? readStore()[params.sessionId] : undefined);
+				if (!src) return send({ id, error: { code: -32002, message: "Session not found" } });
+				const forkedId = env.FAKE_AGY_FORK_SAME_ID === "1" ? params.sessionId : `sess-${process.pid}-${++seq}-fork`;
+				const s = newSession(forkedId, src);
+				s.forkedFrom = params.sessionId;
+				return void connectMcp(s, params?.mcpServers).then(
+					() => send({ id, result: setup(s) }),
+					(e) => send({ id, error: { code: -32603, message: String(e?.message ?? e) } }),
+				);
+			}
 			case "session/set_config_option": {
 				const s = sessions.get(params.sessionId);
-				if (!s) return send({ id, error: { code: -32602, message: "unknown session" } });
+				if (!s) return send({ id, error: { code: -32002, message: "Session not found" } });
 				if (params.configId === "mode") s.mode = env.FAKE_AGY_MODE_STUCK === "1" || (s.drifted && env.FAKE_AGY_DRIFT_STICKY === "1") ? s.mode : params.value;
 				else if (params.configId === "model") s.model = params.value;
 				else if (params.configId === "thinking_level") s.thinking = params.value;
 				else return send({ id, error: { code: -32602, message: `unknown option ${params.configId}` } });
+				persistSession(s);
 				return send({ id, result: { configOptions: configOptions(s) } });
 			}
 			case "session/set_mode": {
@@ -681,10 +754,18 @@ function serve() {
 					t.end?.("cancelled");
 				}
 				return;
-			case "session/close":
-				closeMcp(sessions.get(params.sessionId));
-				sessions.delete(params.sessionId);
-				return send({ id, result: {} });
+			case "session/close": {
+				const delay = Number(env.FAKE_AGY_CLOSE_DELAY_MS) || 0;
+				const finishClose = () => {
+					closeMcp(sessions.get(params.sessionId));
+					sessions.delete(params.sessionId);
+					log({ event: "session_closed", sessionId: params.sessionId, t: Date.now() });
+					send({ id, result: {} });
+				};
+				if (delay > 0) setTimeout(finishClose, delay);
+				else finishClose();
+				return;
+			}
 			default:
 				if (id !== undefined) send({ id, error: { code: -32601, message: `Method not found: ${method}` } });
 		}

@@ -248,7 +248,7 @@ sidebar hands its sections to Deckhand's right column.
 #### Google Antigravity in pi tabs (preview)
 
 With Google's Antigravity CLI installed (`agy` on your `PATH`, or another path set with
-`/antigravity path`; version 1.5.1 or newer, 1.5.18 recommended), a pi tab can use your Antigravity models. Without it, only
+`/antigravity path`; version 1.5.1 or newer, 1.5.25 recommended), a pi tab can use your Antigravity models. Without it, only
 **`/antigravity`** is there: it links to Google's download page for agy and offers to set agy's
 path (Settings › Coding agents can also install it for you: **Install agy…**, see
 [Coding agents](#coding-agents)); once it is set, the rest turns on in the same tab. Deckhand runs your own agy for each pi session (`agy acp`) and agy does the whole
@@ -361,11 +361,14 @@ names the command to run.
 - agy keeps the conversation itself. When pi compacts, it keeps a short note instead of a summary.
   When `rpiv-todo` is loaded and open todos exist, agy's own automatic or manual `/antigravity
   compact` also restates them so they arrive on the next turn.
-  Deckhand goes on in agy's session only when it holds exactly the conversation you see. If another
-  model answered earlier, you went back in `/tree`, `/fork`ed or `/resume`d an older branch, or
-  another pi session is using that agy session, Deckhand starts a new agy session and gives it the
-  conversation so far as text. If pi retries a message that had already reached agy, agy is told
-  so.
+  Deckhand goes on in agy's session only when it holds exactly the conversation you see. If you
+  `/fork` from the latest answer while another pi session still holds that agy session, Deckhand
+  forks the agy session natively (`session/fork` on agy 1.5.23+) so the new branch keeps full
+  history without affecting the original tab. If another model answered earlier, you went back in
+  `/tree`, `/fork`ed or `/resume`d an older branch, or agy cannot resume or fork that session,
+  Deckhand starts a new agy session and gives it the conversation so far as text. Idle agy
+  processes are closed automatically after 15 minutes to reclaim memory and resume transparently on
+  the next message. If pi retries a message that had already reached agy, agy is told so.
 
 **Approvals.** agy runs in its `default` mode, where it asks before it edits a file or runs a
 command, and Deckhand answers each time, the way a pi tab treats pi's own tools: the action just
@@ -2273,7 +2276,7 @@ Deckhand finds it the way pi does: the path set with `/antigravity path`, else `
 `PATH` (or `~/.local/bin`), and shows the version agy last reported. It never runs agy to look.
 
 On a Mac the row offers **Install agy…** when agy is missing, and **Update agy…** when the agy
-it found is `~/.local/bin/agy` (where Google's installer puts it) and older than 1.5.18; an agy
+it found is `~/.local/bin/agy` (where Google's installer puts it) and older than 1.5.25; an agy
 installed anywhere else is yours to update the way you installed it. Nothing happens until you
 confirm: the bar says what Deckhand fetches and from where (Google's release list at
 `antigravity-cli-auto-updater-974169037036.us-central1.run.app`, then the `.tar.gz` it names under
@@ -2287,7 +2290,7 @@ clicked). Any failed check stops it with the reason on the row and nothing insta
 never runs agy, nor Google's `agy install` (which edits your shell profiles), and never uses
 `sudo`. Afterwards the row shows the new version. When `~/.local/bin` is not on your tabs'
 `PATH`, the row says so: set agy's path with `/antigravity path` in a pi tab. (The command is
-`install_agy`; only you, at this Mac.) Without the button, install agy 1.5.18 or newer from
+`install_agy`; only you, at this Mac.) Without the button, install agy 1.5.25 or newer from
 Google's getting-started page.
 
 **pi.** Its files: `settings.json` (model, theme, packages…), `models.json` (may hold API keys),

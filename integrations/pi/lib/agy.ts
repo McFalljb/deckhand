@@ -48,9 +48,11 @@ export interface AgySessionOptions {
 	cwd: string;
 	/** Resume this agy session id instead of starting a new one (session/resume, when advertised). */
 	resumeId?: string;
-	/** MCP servers mounted into the session (`session/new` and `session/resume`). */
+	/** Fork this agy session id into a new session (session/fork, when advertised). */
+	forkId?: string;
+	/** MCP servers mounted into the session (`session/new`, `session/resume`, and `session/fork`). */
 	mcpServers?: unknown[];
-	/** Extra system instructions appended on `session/new` when agy advertises `_meta.antigravity.systemPrompt.append`. */
+	/** Extra system instructions appended on `session/new` / `session/fork` when agy advertises `_meta.antigravity.systemPrompt.append`. */
 	systemPrompt?: string;
 	/** agy's arguments (the account's profile: agyArgs); `acp` alone by default. */
 	args?: string[];
@@ -85,8 +87,10 @@ export class AgySession {
 	modes: any;
 	models: AgyModel[] = [];
 	agentVersion = "";
-	/** Whether `systemPrompt` was delivered via `session/new` `_meta.antigravity.systemPrompt.append`. */
+	/** Whether `systemPrompt` was delivered via `session/new` or `session/fork` `_meta.antigravity.systemPrompt.append`. */
 	systemPromptApplied = false;
+	/** Whether this session was opened via ACP `session/fork`. */
+	forked = false;
 	/** Latest context-window occupancy and capacity from ACP `usage_update` notifications. */
 	contextUsed?: number;
 	contextSize?: number;
@@ -169,14 +173,19 @@ export class AgySession {
 			throw signedOut(e) ? new SignInRequired(this.hint) : e;
 		}
 		let created: any;
+		let via: "resume" | "fork" | "new" = "new";
 		try {
 			const caps = this.initialize?.agentCapabilities ?? {};
 			const mcpServers = Array.isArray(o.mcpServers) ? o.mcpServers : [];
 			const canAppendSys = caps?._meta?.antigravity?.systemPrompt?.append === true;
 			const sysMeta = o.systemPrompt && canAppendSys ? { _meta: { antigravity: { systemPrompt: { append: o.systemPrompt } } } } : {};
 			if (o.resumeId && caps?.sessionCapabilities?.resume != null) {
+				via = "resume";
 				const r = await this.untilSignIn(this.conn.request("session/resume", { sessionId: o.resumeId, cwd: o.cwd, mcpServers }, STARTUP_TIMEOUT_MS));
 				created = { ...r, sessionId: o.resumeId };
+			} else if (o.forkId && caps?.sessionCapabilities?.fork != null) {
+				via = "fork";
+				created = await this.untilSignIn(this.conn.request("session/fork", { sessionId: o.forkId, cwd: o.cwd, mcpServers, ...sysMeta }, STARTUP_TIMEOUT_MS));
 			} else {
 				created = await this.untilSignIn(this.conn.request("session/new", { cwd: o.cwd, mcpServers, ...sysMeta }, STARTUP_TIMEOUT_MS));
 				if (o.systemPrompt && canAppendSys) this.systemPromptApplied = true;
@@ -184,7 +193,16 @@ export class AgySession {
 		} catch (e) {
 			throw signedOut(e) ? new SignInRequired(this.hint) : e;
 		}
-		if (typeof created?.sessionId !== "string" || !created.sessionId) throw new AcpError("Antigravity: session/new returned no session id");
+		if (typeof created?.sessionId !== "string" || !created.sessionId)
+			throw new AcpError(`Antigravity: session/${via} returned no session id`);
+		if (via === "fork") {
+			if (created.sessionId === o.forkId)
+				throw new AcpError(`Antigravity: session/fork returned same session id (${created.sessionId})`);
+			this.forked = true;
+			if (o.systemPrompt && this.initialize?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true) {
+				this.systemPromptApplied = true;
+			}
+		}
 		this.sessionId = created.sessionId;
 		this.configOptions = Array.isArray(created.configOptions) ? created.configOptions : [];
 		this.modes = created.modes;
@@ -289,7 +307,7 @@ export class AgySession {
 }
 
 /** The models of a throwaway session (closed again), for /model. */
-export async function probeModels(o: Omit<AgySessionOptions, "resumeId">): Promise<{ models: AgyModel[]; thinking: string[]; version: string }> {
+export async function probeModels(o: Omit<AgySessionOptions, "resumeId" | "forkId">): Promise<{ models: AgyModel[]; thinking: string[]; version: string }> {
 	const s = await AgySession.open(o);
 	try {
 		return { models: s.models, thinking: s.thinkingLevels, version: s.agentVersion };

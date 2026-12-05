@@ -14,7 +14,7 @@ import "core:path/filepath"
 import "core:strings"
 
 AGY_MIN_VERSION :: "1.5.1" // lib/acp.ts AGY_MIN_VERSION
-AGY_RECOMMENDED_VERSION :: "1.5.18" // lib/acp.ts AGY_RECOMMENDED_VERSION
+AGY_RECOMMENDED_VERSION :: "1.5.25" // lib/acp.ts AGY_RECOMMENDED_VERSION
 AGY_INSTALL_URL :: "https://antigravity.google/docs/getting-started"
 AGY_MISSING_TEXT :: "Not installed: install agy " + AGY_RECOMMENDED_VERSION + "+ from " + AGY_INSTALL_URL
 @(private = "file")

@@ -41,7 +41,7 @@ import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger } from "./agy-ledger.ts";
 import { type ApprovalContext, type Decision, decide, noDelegationSession, readonlySession } from "./agy-approvals.ts";
-import { answerAgentRequest, type CloseTimes, scrubbedEnv } from "./acp.ts";
+import { AcpError, answerAgentRequest, type CloseTimes, RESOURCE_NOT_FOUND, scrubbedEnv, SignInRequired } from "./acp.ts";
 import {
 	createDenyListFile,
 	createPiToolBridge,
@@ -74,6 +74,8 @@ const COMPACT_TIMEOUT_MS = 90_000;
 const COMPACT_RETRY_GROWTH = 20_000;
 /** Coalescing window so parallel bridged MCP tool calls land in one pi toolUse batch. */
 const FLUSH_COALESCE_MS = 50;
+/** Default idle duration before closing an idle agy process to reclaim RAM (0 disables). */
+export const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
 
 /** How often one user turn asks agy to carry on after a refused action. */
 export const AUTO_CONTINUES = 3;
@@ -281,7 +283,7 @@ export interface Produced {
 }
 
 /** `prior`: the transcript up to the last answer, for catch-up text if agy cannot pick its session up. */
-export type TurnPlan = { error: string } | { blocks: any[]; mode: "continue" | "resume" | "new"; resumeId?: string; prior?: any[] };
+export type TurnPlan = { error: string } | { blocks: any[]; mode: "continue" | "resume" | "fork" | "new"; resumeId?: string; forkId?: string; prior?: any[] };
 
 /** Whether an agy session whose answers are `produced` holds exactly the turns up to the answer `ts` (only failed ones after it, which pi drops before a retry). */
 export function endsAt(produced: Produced[] | undefined, ts: number): boolean {
@@ -293,14 +295,16 @@ export function endsAt(produced: Produced[] | undefined, ts: number): boolean {
  * How a turn reaches agy. `continue`: agy's session is pi's transcript (endsAt its last answer).
  * `resume`: the last answer came from an agy session not open here (a restart, /resume, /fork),
  * and `resumable` says that session ends at that answer and nobody else holds it (lib/agy-ledger.ts;
- * without it, never). `new`: the first turn, or the transcript is not agy's, or is not where its
- * session stands (then with catchUpText first).
+ * without it, never). `fork`: the session ends at that answer but another live pi session holds it,
+ * so agy forks a new session natively (session/fork). `new`: the first turn, or the transcript is
+ * not agy's, or is not where its session stands (then with catchUpText first).
  */
 export function planTurn(
 	messages: any[],
 	state: { acpSessionId?: string; produced: Produced[] } | undefined,
 	provider = PROVIDER_ID,
 	resumable?: (sessionId: string, ts: number) => boolean,
+	forkable?: (sessionId: string, ts: number) => boolean,
 ): TurnPlan {
 	const convo = messages.filter((m) => m?.role !== "system");
 	let last = -1;
@@ -335,6 +339,7 @@ export function planTurn(
 		if (state?.acpSessionId === answer.responseId) {
 			if (endsAt(state.produced, answer.timestamp)) return { blocks, mode: "continue", prior };
 		} else if (resumable?.(answer.responseId, answer.timestamp)) return { blocks, mode: "resume", resumeId: answer.responseId, prior };
+		else if (forkable?.(answer.responseId, answer.timestamp)) return { blocks, mode: "fork", forkId: answer.responseId, prior };
 	}
 	return { blocks: [{ type: "text", text: catchUpText(convo.slice(0, last + 1)) }, ...blocks], mode: "new" };
 }
@@ -536,6 +541,8 @@ export interface AntigravityOptions {
 	compactTimeoutMs?: number;
 	/** Override agy shutdown wait/grace durations (tests); defaults to CLOSE_STDIN_WAIT_MS / CLOSE_TERM_GRACE_MS. */
 	closeTimes?: CloseTimes;
+	/** Idle duration in ms before closing an idle agy process to reclaim RAM (defaults to DEFAULT_IDLE_TIMEOUT_MS; 0 disables). */
+	idleTimeoutMs?: number;
 	compactionThreshold?: (modelId: string, contextWindow: number) => number | undefined;
 	/** Where the record of agy's sessions lives (lib/agy-ledger.ts; the account profile's). Without it, no session is ever resumed from a transcript. */
 	ledgerDir?: string;
@@ -633,6 +640,10 @@ interface SessionState {
 	bridgeRemountTried?: boolean;
 	/** Active (possibly parked) agy turn for this pi session. */
 	activeTurn?: ActiveTurn;
+	/** Idle reaper timer closing an idle agy process while keeping acpSessionId/ledger intact for transparent resume. */
+	idleTimer?: ReturnType<typeof setTimeout>;
+	/** In-flight idle close promise awaited before re-opening/resuming or releasing locks on closeAll. */
+	closingAgy?: Promise<void>;
 	/** Monotonic counter for synthetic pi toolCallIds emitted for bridged MCP calls. */
 	toolCallSeq: number;
 }
@@ -685,6 +696,7 @@ export function createAntigravity(o: AntigravityOptions) {
 	let registry: Registry | undefined;
 	const sessions = new Map<string, SessionState>();
 	const ledger: Ledger | undefined = o.ledgerDir ? fileLedger(o.ledgerDir) : undefined;
+	const idleTimeoutMs = o.idleTimeoutMs === undefined ? DEFAULT_IDLE_TIMEOUT_MS : o.idleTimeoutMs;
 	const auth = { type: "api_key" as const, source: `agy (${o.agyPath})` };
 
 	const setModels = async (list: AgyModel[], thinking: string[]) => {
@@ -738,7 +750,38 @@ export function createAntigravity(o: AntigravityOptions) {
 		}
 	};
 
+	const clearIdleClose = (st: SessionState) => {
+		if (st.idleTimer) {
+			clearTimeout(st.idleTimer);
+			st.idleTimer = undefined;
+		}
+	};
+
+	const reapIdle = (st: SessionState) => {
+		st.idleTimer = undefined;
+		if (st.closed || st.busy || st.activeTurn || st.waitingForQuestion || !st.agy?.conn.alive) return;
+		if (st.agy.initialize?.agentCapabilities?.sessionCapabilities?.resume == null && st.produced.length > 0) return;
+		const agy = st.agy;
+		st.agy = undefined;
+		st.bridgeMounted = false;
+		st.bridge?.disconnectClients();
+		const closing = agy.close().catch(() => {});
+		st.closingAgy = closing;
+		void closing.finally(() => {
+			if (st.closingAgy === closing) st.closingAgy = undefined;
+		});
+	};
+
+	const scheduleIdleClose = (st: SessionState) => {
+		clearIdleClose(st);
+		if (!(idleTimeoutMs > 0)) return;
+		if (st.closed || st.busy || st.activeTurn || st.waitingForQuestion || !st.agy?.conn.alive) return;
+		st.idleTimer = setTimeout(() => reapIdle(st), idleTimeoutMs);
+		st.idleTimer.unref?.();
+	};
+
 	const drop = (st: SessionState) => {
+		clearIdleClose(st);
 		const a = st.agy;
 		st.agy = undefined;
 		st.bridgeMounted = false;
@@ -946,12 +989,13 @@ export function createAntigravity(o: AntigravityOptions) {
 			resumed = true;
 		}
 		st!.busy = true;
+		clearIdleClose(st!);
 		try {
 			if (resumed) {
 				try {
 					o.status?.("Antigravity: resuming to compact…");
 					const got = await ensureSession(st!, { mode: "resume", resumeId: lastAnswer.responseId, blocks: [] }, opts?.apiKey);
-					if (got.lost) {
+					if (got.lost || got.agy.sessionId !== lastAnswer.responseId) {
 						drop(st!);
 						return { status: "no-session" } as const;
 					}
@@ -967,6 +1011,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			return await runAgyCompact(st!, agy!, { signal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId, contextWindow: opts?.contextWindow, beforeUsedHint });
 		} finally {
 			st!.busy = false;
+			scheduleIdleClose(st!);
 			o.status?.(undefined);
 		}
 	}
@@ -984,7 +1029,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		return { summary: pending.summary, beforeUsed: pending.beforeUsed };
 	}
 
-	/** The turn's agy session; `lost`: it was to resume a session and agy started a new one instead (no session/resume). */
+	/** The turn's agy session; `lost`: it was to resume or fork a session and agy started a new one instead. */
 	async function ensureSession(
 		st: SessionState,
 		plan: Exclude<TurnPlan, { error: string }>,
@@ -995,22 +1040,32 @@ export function createAntigravity(o: AntigravityOptions) {
 		ensureNoDelegateDenyFile(st);
 		if (plan.mode === "continue" && st.agy?.conn.alive && (!st.bridge || st.bridgeMounted)) return { agy: st.agy, lost: false };
 		drop(st);
+		if (st.closingAgy) await st.closingAgy;
 		if (st.closed) throw new SessionClosedError();
 		let resumeId = plan.mode === "resume" ? plan.resumeId : plan.mode === "continue" ? st.acpSessionId : undefined;
-		// a session another pi session took in the meantime is not picked up: a new one, caught up
-		const wanted = resumeId;
+		let forkId = plan.mode === "fork" ? plan.forkId : undefined;
 		const denyListPath = st.bridge?.denyListPath ?? st.denyFile?.path;
 		const how = o.launch?.(apiKey, denyListPath ? { denyListPath } : undefined) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
 		const systemPrompt = buildSystemPrompt?.(how.deckhandFirstHook === true);
 		if (buildSystemPrompt) st.bridge?.setInstructions(systemPrompt);
-		if (resumeId && ledger && !ledger.claim(resumeId, st)) resumeId = undefined;
+		let wantedResume = resumeId;
+		let wantedFork = forkId;
+		if (resumeId && ledger && !ledger.claim(resumeId, st)) {
+			// Raced with another tab claiming this session: downgrade resume to fork (or fall back to fresh new on continue).
+			if (plan.mode === "resume") {
+				forkId = resumeId;
+				wantedFork = resumeId;
+				wantedResume = undefined;
+			}
+			resumeId = undefined;
+		}
 		// claimed for this resume only (not st's own session): given up again if the resume does not happen
 		const claimedNow = !!resumeId && !!ledger && resumeId !== st.acpSessionId;
 		const unclaim = () => claimedNow && ledger!.release(resumeId!, st);
 		let agy: AgySession | undefined;
 		const mcpServers = st.bridge ? [st.bridge.mcpServerSpec] : [];
 		const env = how.env ?? (denyListPath ? { ...(o.env ?? scrubbedEnv()), [DECKHAND_AGY_FIRST_ENV]: denyListPath } : o.env);
-		const open = (rid: string | undefined) => AgySession.open({
+		const open = (rid: string | undefined, fid: string | undefined) => AgySession.open({
 			agyPath: o.agyPath,
 			cwd: o.cwd(),
 			env,
@@ -1019,6 +1074,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			authMethod: how.authMethod,
 			signInHint: how.signInHint,
 			resumeId: rid,
+			forkId: fid,
 			mcpServers,
 			systemPrompt: rid ? undefined : systemPrompt,
 			spawnImpl: o.spawnImpl,
@@ -1032,20 +1088,28 @@ export function createAntigravity(o: AntigravityOptions) {
 			answer: (m, p) => (agy && st.agy === agy && st.sink ? st.sink.answer(m, p) : answerAgentRequest(m, p)),
 			onExit: () => {
 				if (agy && st.agy === agy) {
+					clearIdleClose(st);
 					st.agy = undefined;
 					st.bridgeMounted = false;
 				}
 			},
 		});
 		try {
-			agy = await open(resumeId);
+			agy = await open(resumeId, forkId);
 		} catch (e) {
 			unclaim();
 			if (st.closed) throw new SessionClosedError();
-			// a resumed session whose default mode cannot be confirmed: a new one, caught up (which
-			// is refused in turn if it cannot confirm it either), rather than failing every turn
-			if (!(resumeId && e instanceof ModeUnconfirmed)) throw e;
-			agy = await open(undefined);
+			// Recoverable resume/fork failure (mode unconfirmed, unknown session -32002, unsupported fork -32601,
+			// or buggy fork returning the parent's session id): fall back to a fresh session/new with catch-up text.
+			const recoverable =
+				(!!resumeId || !!forkId) &&
+				(e instanceof ModeUnconfirmed ||
+					(e instanceof AcpError &&
+						!(e instanceof SignInRequired) &&
+						(e.code === RESOURCE_NOT_FOUND ||
+							(!!forkId && (e.code === -32601 || /returned same session id/i.test(e.message))))));
+			if (!recoverable) throw e;
+			agy = await open(undefined, undefined);
 		}
 		if (st.closed) {
 			unclaim();
@@ -1064,13 +1128,18 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (agy.sessionId !== st.acpSessionId) {
 			if (st.acpSessionId) ledger?.release(st.acpSessionId, st);
 			ledger?.claim(agy.sessionId, st);
-			// resumed from the record (another process, or before a restart): its answers so far
-			st.produced = plan.mode === "resume" && agy.sessionId === resumeId ? ledger?.read(agy.sessionId) ?? [] : [];
+			if (agy.forked && wantedFork) {
+				st.produced = [...(ledger?.read(wantedFork) ?? [])];
+				ledger?.write(agy.sessionId, st.produced);
+			} else {
+				// resumed from the record (another process, or before a restart): its answers so far
+				st.produced = plan.mode === "resume" && agy.sessionId === resumeId ? ledger?.read(agy.sessionId) ?? [] : [];
+			}
 		} else if (plan.mode === "new") st.produced = [];
 		st.agy = agy;
 		st.bridgeMounted = !!st.bridge;
 		st.acpSessionId = agy.sessionId;
-		const resumedSession = !!resumeId && agy.sessionId === resumeId;
+		const resumedSession = (!!resumeId && agy.sessionId === resumeId) || agy.forked;
 		const resumedNonDefault = resumedSession && agy.currentModel && agy.currentModel !== DEFAULT_MODEL_ID && lastThinking.length > 0;
 		if (resumedNonDefault) {
 			noteThinkingLevels(agy.currentModel, agy.thinkingLevels);
@@ -1078,7 +1147,8 @@ export function createAntigravity(o: AntigravityOptions) {
 		} else {
 			void setModels(agy.models, agy.thinkingLevels);
 		}
-		return { agy, lost: !!wanted && agy.sessionId !== wanted, systemPrompt };
+		const lost = wantedResume ? agy.sessionId !== wantedResume : wantedFork ? !agy.forked : false;
+		return { agy, lost, systemPrompt };
 	}
 
 	function nextTimestamp(st: SessionState, ts: number): number {
@@ -1179,12 +1249,19 @@ export function createAntigravity(o: AntigravityOptions) {
 		};
 		if (st.acpSessionId) answer.msg.responseId = st.acpSessionId;
 		const owner = st;
-		let plan = planTurn(messages, st, pid, (id, ts) => !!ledger && ledger.free(id, owner) && endsAt(ledger.read(id), ts));
+		let plan = planTurn(
+			messages,
+			st,
+			pid,
+			(id, ts) => !!ledger && ledger.free(id, owner) && endsAt(ledger.read(id), ts),
+			(id, ts) => !!ledger && endsAt(ledger.read(id), ts),
+		);
 		if ("error" in plan) {
 			recordAnswer(answer, false);
 			return answer.finish("error", plan.error);
 		}
 		st.busy = true;
+		clearIdleClose(st);
 		st.pendingAutoCompaction = undefined;
 		const titles = new Map<string, string>();
 		const refusedCallIds = new Set<string>();
@@ -1697,6 +1774,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			st.sink = undefined;
 			if (st.activeTurn === activeTurn) st.activeTurn = undefined;
 			st.busy = false;
+			scheduleIdleClose(st);
 			o.status?.(waiting ? WAITING_STATUS : undefined);
 			resolveDone();
 		}
@@ -1747,12 +1825,14 @@ export function createAntigravity(o: AntigravityOptions) {
 			// each session's locks go only once its agy has ended
 			await Promise.all(
 				all.map(async (st) => {
+					clearIdleClose(st);
 					if (st.activeTurn) {
 						for (const c of st.activeTurn.parked.values()) c.resolve({ content: [{ type: "text", text: "Session closed" }], isError: true });
 						st.activeTurn.parked.clear();
 						st.activeTurn.queued.length = 0;
 					}
 					await st.agy?.close().catch(() => {});
+					if (st.closingAgy) await st.closingAgy;
 					await st.bridge?.close().catch(() => {});
 					st.denyFile?.cleanupSync();
 					st.denyFile = undefined;
@@ -1764,6 +1844,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		killAll() {
 			for (const st of sessions.values()) {
 				st.closed = true;
+				clearIdleClose(st);
 				st.agy?.conn.killNow();
 				st.bridge?.cleanupSync();
 				st.denyFile?.cleanupSync();

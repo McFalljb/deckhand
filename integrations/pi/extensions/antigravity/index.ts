@@ -39,7 +39,7 @@ import { spawn } from "node:child_process";
 import { findAgy, NOT_FOUND, SignInRequired, signalGroup, usableAgyPath } from "../../lib/acp.ts";
 import { Type } from "typebox";
 import { AgySession, agyLogout, agyVersion, probeModels } from "../../lib/agy.ts";
-import { APPROVAL_MODES, type ApprovalMode, isApprovalMode, readonlySession, subagentChildSession } from "../../lib/agy-approvals.ts";
+import { APPROVAL_MODES, type ApprovalMode, isApprovalMode, noToolsSession, readonlySession, subagentChildSession } from "../../lib/agy-approvals.ts";
 import { DELEGATE_DESCRIPTION, DELEGATE_TOOL, delegate } from "../../lib/agy-delegate.ts";
 import { loadedTools } from "../../lib/claims.ts";
 import {
@@ -136,12 +136,13 @@ export default function antigravity(pi: ExtensionAPI) {
 	const launchOf = (a: Account, key: string | undefined, login = false, opts?: { denyListPath?: string }) => {
 		// a Google account with no sign-in of its own would run as the keychain account's: refused
 		// (its own sign-in, `login`, is what fixes it)
-		const p = prepareProfile(root, a); // a folder used in place that is gone: said first
+		const noTools = !login && noToolsSession();
+		const p = prepareProfile(root, a, undefined, { noTools }); // a folder used in place that is gone: said first
 		const rider = login ? undefined : riderReason(root, a);
 		if (rider) throw new Error(rider);
 		// the process's own TMPDIR is made only when agy starts (and removed when it ends)
 		return {
-			args: agyArgs(p, login),
+			args: agyArgs(p, login, { noTools, noToolsAgent: p.noToolsAgent }),
 			env: agyEnvFor(a, p, key, undefined, p.tmpDir, opts),
 			makeRunDir: () => runDir(p),
 			authMethod: a.method,

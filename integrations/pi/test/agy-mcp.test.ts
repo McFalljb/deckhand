@@ -45,7 +45,7 @@ import {
 	planBridgeTools,
 	type PiToolDef,
 } from "../lib/agy-mcp.ts";
-import { agyArgs, agyEnvFor, ensureDeckhandFirstHook, prepareProfile, profileOf, type Account } from "../lib/agy-accounts.ts";
+import { agyArgs, agyEnvFor, DECKHAND_NOTOOLS_AGENT_NAME, ensureDeckhandFirstHook, ensureNoToolsAgent, prepareProfile, profileOf, type Account } from "../lib/agy-accounts.ts";
 import { delegate } from "../lib/agy-delegate.ts";
 import { createAntigravity, planTurn, usageOf } from "../lib/antigravity.ts";
 
@@ -3551,4 +3551,157 @@ test("todo restatement on Antigravity: closing the session during auto-compactio
 	} finally {
 		await ag.closeAll();
 	}
+});
+
+test("agy 1.5.25 pure-POSIX deckhand-first hook: runs under /bin/sh with empty PATH (zero external binaries), preserves plain > nodelegate precedence, handles missing trailing newline and multi-line JSON stdin, always exits 0", async () => {
+	const dir = mkdtempSync(path.join(TMP_ROOT, "df-posix-empty-path-"));
+	const denyFile = path.join(dir, "deny-tools");
+	const missingFile = path.join(dir, "does-not-exist");
+	const emptyFile = path.join(dir, "empty");
+	const unreadableFile = path.join(dir, "unreadable");
+	writeFileSync(emptyFile, "", { mode: 0o600 });
+	writeFileSync(unreadableFile, "invoke_subagent\ndefine_subagent\nswarm\n", { mode: 0o000 });
+
+	const runEmptyPath = async (command: string, envVal: string | undefined, stdinPayload: string) => {
+		const env: NodeJS.ProcessEnv = { PATH: "" };
+		if (envVal !== undefined) env[DECKHAND_AGY_FIRST_ENV] = envVal;
+		const res = await runHookSh(command, env, stdinPayload);
+		assert.equal(res.error, undefined, `hook sh error: ${res.error}`);
+		assert.equal(res.status, 0, `hook must exit 0 on every branch (got ${res.status}): stderr=${res.stderr}`);
+		const trimmed = res.stdout.trim();
+		assert.notEqual(trimmed, "{}", "PreToolUse hook must never print {}");
+		return { raw: trimmed, parsed: JSON.parse(trimmed) as { decision: string; reason?: string } };
+	};
+
+	const multiLineStdin = '{\n  "tool": "invoke_subagent",\n  "args": {\n    "prompt": "line 1\\nline 2"\n  }\n}';
+	const multiLineWithNl = `${multiLineStdin}\n`;
+
+	try {
+		for (const rule of AGY_DECKHAND_FIRST_RULES) {
+			const cmd = buildDeckhandFirstHookCommand(rule);
+			assert.doesNotMatch(cmd, /\b(cat|grep)\b/, "hook command must not invoke external cat/grep binaries");
+			assert.match(cmd, /exit 0/, "hook command must explicitly exit 0");
+
+			// 1. Plain deny under empty PATH with multi-line JSON stdin (no trailing newline & with newline)
+			writeFileSync(denyFile, `${rule.builtin}\n`, { mode: 0o600 });
+			for (const payload of [multiLineStdin, multiLineWithNl]) {
+				const out = await runEmptyPath(cmd, denyFile, payload);
+				assert.equal(out.parsed.decision, "deny");
+				assert.equal(out.parsed.reason, rule.reason);
+			}
+
+			// 2. nodelegate: deny under empty PATH
+			writeFileSync(denyFile, `nodelegate:${rule.builtin}\n`, { mode: 0o600 });
+			const nd = await runEmptyPath(cmd, denyFile, multiLineStdin);
+			assert.equal(nd.parsed.decision, "deny");
+			assert.equal(nd.parsed.reason, rule.noDelegateReason);
+
+			// 3. nodelegate: listed BEFORE plain deny -> plain reason ALWAYS wins
+			writeFileSync(denyFile, `nodelegate:${rule.builtin}\nother_tool\n${rule.builtin}\n`, { mode: 0o600 });
+			const ndBeforePlain = await runEmptyPath(cmd, denyFile, multiLineWithNl);
+			assert.equal(ndBeforePlain.parsed.decision, "deny");
+			assert.equal(ndBeforePlain.parsed.reason, rule.reason, "plain tool line must beat earlier nodelegate: line");
+
+			// 4. File without trailing newline (both plain and nodelegate:, and nodelegate before plain without trailing newline)
+			writeFileSync(denyFile, `${rule.builtin}`, { mode: 0o600 });
+			assert.equal((await runEmptyPath(cmd, denyFile, multiLineStdin)).parsed.reason, rule.reason, "plain without trailing newline");
+			writeFileSync(denyFile, `nodelegate:${rule.builtin}`, { mode: 0o600 });
+			assert.equal((await runEmptyPath(cmd, denyFile, multiLineStdin)).parsed.reason, rule.noDelegateReason, "nodelegate without trailing newline");
+			writeFileSync(denyFile, `nodelegate:${rule.builtin}\n${rule.builtin}`, { mode: 0o600 });
+			assert.equal((await runEmptyPath(cmd, denyFile, multiLineStdin)).parsed.reason, rule.reason, "plain wins without trailing newline");
+
+			// 5. Missing, unreadable, empty, directory, unset env -> allow + exit 0
+			for (const [label, envVal] of [
+				["missing", missingFile],
+				["unreadable", unreadableFile],
+				["empty", emptyFile],
+				["directory", dir],
+				["unset", undefined],
+				["empty-env", ""],
+			] as const) {
+				const out = await runEmptyPath(cmd, envVal, multiLineStdin);
+				assert.equal(out.raw, '{"decision":"allow"}', `${rule.builtin} ${label}: must allow with PATH=""`);
+			}
+		}
+	} finally {
+		chmodSync(unreadableFile, 0o600);
+	}
+});
+
+test("Atlas DECKHAND_NO_TOOLS=1 agent file & agyArgs: creates 0600 deckhand-notools.md idempotently, refuses symlinks, never touches inPlace, emits flags only on non-login noTools runs", () => {
+	const root = mkdtempSync(path.join(TMP_ROOT, "notools-root-"));
+	const fakeHome = mkdtempSync(path.join(TMP_ROOT, "notools-home-"));
+	const acct: Account = { name: "default", method: "oauth-personal" };
+
+	// 1. Normal prepareProfile (noTools omitted) does NOT write deckhand-notools.md
+	const normalProf = prepareProfile(root, acct, fakeHome);
+	assert.equal(normalProf.noToolsAgent, false);
+	const agentFile = path.join(normalProf.geminiHome, "config", "agents", `${DECKHAND_NOTOOLS_AGENT_NAME}.md`);
+	assert.equal(existsSync(agentFile), false, "normal profile preparation must not create deckhand-notools.md");
+
+	// 2. prepareProfile with { noTools: true } creates 0600 deckhand-notools.md inside 0700 config/agents/
+	const noToolsProf = prepareProfile(root, acct, fakeHome, { noTools: true });
+	assert.equal(noToolsProf.noToolsAgent, true);
+	assert.equal(lstatSync(path.join(noToolsProf.geminiHome, "config", "agents")).isDirectory(), true);
+	assert.equal(statSync(agentFile).mode & 0o777, 0o600);
+	const body = readFileSync(agentFile, "utf8");
+	assert.match(body, /^---\nname: deckhand-notools\n/);
+	assert.match(body, /\ntools: \[\]\n---/);
+
+	// 3. Idempotent: identical content does not rewrite (mtime & inode unchanged)
+	const oldTime = new Date("2025-01-01T00:00:00Z");
+	utimesSync(agentFile, oldTime, oldTime);
+	const before = statSync(agentFile);
+	assert.equal(ensureNoToolsAgent(noToolsProf.geminiHome), true);
+	const after = statSync(agentFile);
+	assert.equal(after.ino, before.ino, "idempotent ensureNoToolsAgent must not replace file");
+	assert.equal(after.mtimeMs, before.mtimeMs, "idempotent ensureNoToolsAgent must not rewrite file");
+
+	// 4. Refuses symlinks on config/, config/agents/, and deckhand-notools.md
+	const symCfgProf = mkdtempSync(path.join(TMP_ROOT, "nt-symcfg-"));
+	const symCfgTarget = mkdtempSync(path.join(TMP_ROOT, "nt-symcfg-t-"));
+	symlinkSync(symCfgTarget, path.join(symCfgProf, "config"));
+	assert.equal(ensureNoToolsAgent(symCfgProf), false);
+	assert.equal(existsSync(path.join(symCfgTarget, "agents")), false);
+
+	const symAgentsProf = mkdtempSync(path.join(TMP_ROOT, "nt-symagents-"));
+	const symAgentsTarget = mkdtempSync(path.join(TMP_ROOT, "nt-symagents-t-"));
+	mkdirSync(path.join(symAgentsProf, "config"), { mode: 0o700 });
+	symlinkSync(symAgentsTarget, path.join(symAgentsProf, "config", "agents"));
+	assert.equal(ensureNoToolsAgent(symAgentsProf), false);
+	assert.equal(existsSync(path.join(symAgentsTarget, `${DECKHAND_NOTOOLS_AGENT_NAME}.md`)), false);
+
+	const symFileProf = mkdtempSync(path.join(TMP_ROOT, "nt-symfile-"));
+	const symFileTarget = path.join(TMP_ROOT, "nt-symfile-t.md");
+	writeFileSync(symFileTarget, "keep-me\n", { mode: 0o600 });
+	mkdirSync(path.join(symFileProf, "config", "agents"), { recursive: true, mode: 0o700 });
+	symlinkSync(symFileTarget, path.join(symFileProf, "config", "agents", `${DECKHAND_NOTOOLS_AGENT_NAME}.md`));
+	assert.equal(ensureNoToolsAgent(symFileProf), false);
+	assert.equal(readFileSync(symFileTarget, "utf8"), "keep-me\n");
+
+	// 5. Never written for an inPlace profile
+	const inPlaceDir = mkdtempSync(path.join(TMP_ROOT, "nt-inplace-"));
+	const inPlaceProf = prepareProfile(root, { name: "own", method: "oauth-personal", dir: inPlaceDir }, fakeHome, { noTools: true });
+	assert.equal(inPlaceProf.inPlace, true);
+	assert.equal(inPlaceProf.noToolsAgent, false);
+	assert.equal(existsSync(path.join(inPlaceDir, "config")), false, "inPlace profile must never create config/");
+
+	// 6. agyArgs flags matrix
+	const base = ["acp", "--gemini-dir", noToolsProf.geminiHome, "--app-data-dir", "antigravity-acp"];
+	assert.deepEqual(agyArgs(noToolsProf), base, "normal session omits noTools flags");
+	assert.deepEqual(
+		agyArgs(noToolsProf, false, { noTools: true, noToolsAgent: true }),
+		[...base, "--include-default-customizations=false", "--agent", DECKHAND_NOTOOLS_AGENT_NAME],
+		"managed noTools session passes both flags",
+	);
+	assert.deepEqual(
+		agyArgs(inPlaceProf, false, { noTools: true, noToolsAgent: inPlaceProf.noToolsAgent }),
+		["acp", "--gemini-dir", inPlaceProf.geminiHome, "--app-data-dir", "antigravity-acp", "--include-default-customizations=false"],
+		"inPlace noTools session omits --agent",
+	);
+	assert.deepEqual(
+		agyArgs(noToolsProf, true, { noTools: true, noToolsAgent: true }),
+		[...base, "--login"],
+		"login omits both noTools flags",
+	);
 });

@@ -484,9 +484,11 @@ agy_offer_rules :: proc(t: ^testing.T) {
 	// ours, older than recommended: Update; current or unknown: nothing
 	o, _ = agy_install_offer({row = row, state = .Ok, version = "1.5.10", where_ = target})
 	testing.expect_value(t, o, Agy_Offer.Update)
+	o, _ = agy_install_offer({row = row, state = .Ok, version = "1.5.18", where_ = target})
+	testing.expect_value(t, o, Agy_Offer.Update)
 	o, _ = agy_install_offer({row = row, state = .Too_Old, version = "1.5.0", where_ = target})
 	testing.expect_value(t, o, Agy_Offer.Update)
-	o, _ = agy_install_offer({row = row, state = .Ok, version = "1.5.18", where_ = target})
+	o, _ = agy_install_offer({row = row, state = .Ok, version = AGY_RECOMMENDED_VERSION, where_ = target})
 	testing.expect_value(t, o, Agy_Offer.None)
 	o, _ = agy_install_offer({row = row, state = .Ok, version = "", where_ = target})
 	testing.expect_value(t, o, Agy_Offer.None)

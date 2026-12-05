@@ -187,14 +187,18 @@ if [ $WITH_CEF = 1 ]; then
 fi
 # supervised sandboxed Lua mod host (src/core/mod_host.odin): built for both app builds and `./build.sh test`
 build_mod_host() {
+  _mh_stamp="$(odin version 2>/dev/null || true)|$MODE"
   if [ "$MODE" = test ] && [ -x build/deckhand-mod-host ] \
+     && [ "$(cat build/deckhand-mod-host.stamp 2>/dev/null || :)" = "$_mh_stamp" ] \
      && [ ! build/lua/liblua.a -nt build/deckhand-mod-host ] \
-     && [ -z "$(find tools/deckhand-mod-host src/lua_sandbox src/jsonguard -type f -newer build/deckhand-mod-host 2>/dev/null)" ]; then
+     && [ -z "$(find tools/deckhand-mod-host src/lua_sandbox src/jsonguard -newer build/deckhand-mod-host 2>/dev/null)" ]; then
     return 0
   fi
-  rm -f build/.deckhand-mod-host.new
+  rm -f build/.deckhand-mod-host.new build/.deckhand-mod-host.stamp.new
   odin build tools/deckhand-mod-host -out:build/.deckhand-mod-host.new $OPT -minimum-os-version:$MACOS_MIN
   mv -f build/.deckhand-mod-host.new build/deckhand-mod-host
+  printf '%s\n' "$_mh_stamp" > build/.deckhand-mod-host.stamp.new
+  mv -f build/.deckhand-mod-host.stamp.new build/deckhand-mod-host.stamp
 }
 # Claude Code tabs (src/core/claude.odin, docs/CLAUDE-TABS.md): the deckhand CLI the plugin's bin/deckhand
 # (and its alias bin/pi-desk) runs (tools/deckhand-cli; from src/ only src/jsonguard, which imports only core), and the plugin itself next to the binary

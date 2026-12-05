@@ -63,7 +63,7 @@ setting's opt-out). `--separate-core` forces a separate core and leaves out scen
 - `scenes` (PRs): one fast separate-core `--pr-smoke` job (`menu`, `restore`, `term-links`, `panes`, `no-window`) built without CEF unless browser/packaging files changed (when `cef` is true, builds with CEF and also runs `tests/scripts/browser.sh browser`);
 - `scenes-main` (`main` and manual runs): the full `--required` scenes, separate core, in one job with `./build.sh debug` (with CEF).
 
-`release-linux.yml` builds the Linux release tarball (`-o:speed`, reusing the cached `web/dist` bundle when up to date) and installs it once
+`release-linux.yml` builds the Linux release tarball (`-o:speed`, reusing the cached `web/dist` bundle on pull requests while tag and manual releases build `web/dist` fresh from source) and installs it once
 (`tests/linux-release-check.sh`) on `v*` tags, manual runs, and pull requests touching Linux-shipped paths (excluding `*_test.odin`).
 
 `scenes-full.yml` (nightly and on demand, **Actions › Scenes (full) › Run workflow**): required +

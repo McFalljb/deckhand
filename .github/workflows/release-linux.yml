@@ -29,6 +29,9 @@ on:
       - "tools/deckhand-mod-host/**"
       - "web/**"
       - "integrations/**"
+      - "docs/GUIDE.md"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
       - "vendor/zstd/**"
       - "vendor/sqlite/**"
       - "vendor/lua/**"
@@ -70,9 +73,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
-      # setup installs Node 22.18.0 and restores the cached web/dist bundle (scripts/build-web.sh)
+      # PRs reuse the cached web/dist bundle via setup; tag and manual release builds always build web/dist fresh from source.
       - uses: ./.github/actions/setup
-        with: { cef: "false", web: "true" }
+        with: { cef: "false", web: "${{ github.event_name == 'pull_request' }}" }
+      - name: Set up Node (fresh web build for tag and manual releases)
+        if: github.event_name != 'pull_request'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: "22.18.0" }
       - name: The version (the tag's, else the input)
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then

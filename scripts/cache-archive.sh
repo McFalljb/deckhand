@@ -40,9 +40,9 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
     case "$arg" in
       @tree:*)
         dir=${arg#@tree:}
-        if tree=$(git rev-parse --verify "HEAD:$dir" 2>/dev/null) \
-           && [ "$(git cat-file -t "$tree" 2>/dev/null || :)" = tree ] \
-           && status=$(git status --porcelain --untracked-files=all -- "$dir" 2>/dev/null) \
+        if tree=$(git --no-optional-locks rev-parse --verify "HEAD:./$dir" 2>/dev/null) \
+           && [ "$(git --no-optional-locks cat-file -t "$tree" 2>/dev/null || :)" = tree ] \
+           && status=$(git --no-optional-locks status --porcelain --ignored=matching --untracked-files=all -- "$dir" 2>/dev/null) \
            && [ -z "$status" ]; then
           printf 'git-tree %s %s\n' "$tree" "$dir" >> "$tmp/inputs"
         else

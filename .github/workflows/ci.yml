@@ -203,20 +203,47 @@ jobs:
         run: |
           odin build src/core -build-mode:test -out:build/deckhand-core-unit-tests -define:ODIN_TEST_THREADS=1 -define:DECKHAND_UPDATE_TEST=true
           python3 - <<'PY'
-          import concurrent.futures as cf, glob, os, re, shutil, subprocess, sys, tempfile, time
+          import concurrent.futures as cf, glob, os, re, shutil, signal, subprocess, sys, tempfile, time
 
           TIMING = {"memory_snapshot_warm_perf_5000_entries_and_virtualization"}
+          OTHER_TARGETS = {
+              "darwin", "windows", "freebsd", "openbsd", "netbsd", "haiku",
+              "wasi", "js", "orca", "essence", "freestanding",
+              "arm64", "arm32", "386", "wasm32", "wasm64p32", "riscv64",
+          }
+
+          def included_on_linux(lines):
+              def eval_tag(tok):
+                  if tok.startswith("!"):
+                      return not eval_tag(tok[1:])
+                  return tok not in OTHER_TARGETS
+
+              for line in lines:
+                  s = line.strip()
+                  if s.startswith("package "):
+                      break
+                  if s.startswith("#+build"):
+                      expr = s[len("#+build"):].strip()
+                      if expr and not any(
+                          all(eval_tag(t) for t in clause.split())
+                          for clause in expr.split(",")
+                          if clause.strip()
+                      ):
+                          return False
+              return True
+
           chunks, timing = {}, []
           for f in sorted(glob.glob("src/core/*.odin")):
-              if f.endswith("_darwin.odin") or f.endswith("_windows.odin"):
+              if f.endswith(("_darwin.odin", "_windows.odin")):
                   continue
               lines = open(f, encoding="utf-8").read().splitlines()
-              if lines and lines[0].startswith("#+build") and "linux" not in lines[0]:
+              if not included_on_linux(lines):
                   continue
               stem = os.path.basename(f)[:-5]
               for i, line in enumerate(lines):
-                  if re.match(r"\s*@\(test\)", line):
-                      m = re.search(r"(\w+)\s*::\s*proc", line) or re.match(r"\s*(\w+)\s*::\s*proc", lines[i + 1])
+                  if re.match(r"^\s*@\(\s*test\b", line):
+                      nxt = lines[i + 1] if i + 1 < len(lines) else ""
+                      m = re.search(r"(\w+)\s*::\s*proc", line) or re.match(r"\s*(\w+)\s*::\s*proc", nxt)
                       if not m:
                           sys.exit(f"linux-core-tests: cannot read test name after {f}:{i + 1}")
                       name = m.group(1)
@@ -227,6 +254,9 @@ jobs:
 
           expected = sum(len(v) for v in chunks.values()) + len(timing)
           binary = os.path.abspath("build/deckhand-core-unit-tests")
+          logs_dir = "build/unit"
+          shutil.rmtree(logs_dir, ignore_errors=True)
+          os.makedirs(logs_dir)
           tmp_root = tempfile.mkdtemp(prefix="dku-", dir="/tmp")
           t0 = time.monotonic()
 
@@ -234,16 +264,40 @@ jobs:
               tmp = os.path.join(tmp_root, f"c{idx}")
               os.makedirs(tmp)
               env = dict(os.environ, TMPDIR=tmp + "/")
+              log_path = os.path.join(logs_dir, f"{name}.log")
               c0 = time.monotonic()
-              p = subprocess.run([binary, "-tests:" + ",".join(tests)], env=env, capture_output=True, text=True, timeout=600)
+              timed_out = False
+              rc = -1
+              p = None
+              with open(log_path, "w", encoding="utf-8") as fh:
+                  try:
+                      p = subprocess.Popen(
+                          [binary, "-tests:" + ",".join(tests)],
+                          env=env,
+                          stdout=fh,
+                          stderr=subprocess.STDOUT,
+                          start_new_session=True,
+                      )
+                      rc = p.wait(timeout=600)
+                  except subprocess.TimeoutExpired:
+                      timed_out = True
+                  finally:
+                      if p is not None:
+                          try:
+                              os.killpg(p.pid, signal.SIGKILL)
+                          except ProcessLookupError:
+                              pass
+                          if p.poll() is None:
+                              p.wait()
               secs = time.monotonic() - c0
-              out = (p.stdout or "") + (p.stderr or "")
+              with open(log_path, encoding="utf-8", errors="replace") as rfh:
+                  out = rfh.read()
               m = re.search(r"Finished (\d+) tests? in", out)
               ran = int(m.group(1)) if m else 0
-              ok = (p.returncode == 0 and ran == len(tests))
+              ok = (not timed_out) and rc == 0 and ran == len(tests)
               if ok:
                   shutil.rmtree(tmp, ignore_errors=True)
-              return name, ok, ran, len(tests), secs, out
+              return name, ok, ran, len(tests), secs, out, timed_out
 
           order = sorted(chunks, key=lambda c: (-len(chunks[c]), c))
           jobs = min(4, os.cpu_count() or 2)
@@ -258,8 +312,9 @@ jobs:
           failed = [r for r in results if not r[1]]
           if not failed:
               shutil.rmtree(tmp_root, ignore_errors=True)
-          for name, ok, ran, want, secs, out in failed:
-              print(f"\n--- core/{name}: FAILED ({ran}/{want} tests ran, {secs:.1f}s) ---")
+          for name, ok, ran, want, secs, out, timed_out in failed:
+              label = "TIMEOUT" if timed_out else "FAILED"
+              print(f"\n--- core/{name}: {label} ({ran}/{want} tests ran, {secs:.1f}s) ---")
               print("\n".join(out.splitlines()[-60:]))
           total_ran = sum(r[2] for r in results)
           slow = sorted(results, key=lambda r: -r[4])[:5]

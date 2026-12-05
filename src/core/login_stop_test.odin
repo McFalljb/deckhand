@@ -24,7 +24,7 @@ ls_orphan :: proc(t: ^testing.T) -> i32 {
 		if g == 0 {
 			posix.close(fds[0])
 			posix.close(fds[1])
-			argv := []cstring{"/bin/sh", "-c", "trap '' TERM; while :; do sleep 1; done", nil}
+			argv := []cstring{"/bin/sh", "-c", "trap '' TERM; exec /bin/sleep 60", nil}
 			posix.execv("/bin/sh", raw_data(argv))
 			posix._exit(127)
 		}
@@ -47,11 +47,21 @@ ls_orphan :: proc(t: ^testing.T) -> i32 {
 	return pid
 }
 
+@(private = "file")
+ls_kill_wait :: proc(pid: i32) {
+	if pid <= 0 do return
+	posix.kill(posix.pid_t(pid), .SIGKILL)
+	for _ in 0 ..< 200 {
+		if posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK do return
+		time.sleep(10 * time.Millisecond)
+	}
+}
+
 @(test)
 login_stop_pid_by_start_time :: proc(t: ^testing.T) {
 	pid := ls_orphan(t)
 	if !testing.expect(t, pid > 0, "the test process") do return
-	defer posix.kill(posix.pid_t(pid), .SIGKILL)
+	defer ls_kill_wait(pid)
 	h, ok := lock_proc_ident(pid)
 	if !testing.expect(t, ok && h.start != 0) do return
 	// another start time: the process we meant is gone (its pid reused), so it counts as stopped
@@ -87,7 +97,7 @@ holder_replace_other_login_keeps_a_live_socket :: proc(t: ^testing.T) {
 	sock := fmt.tprintf("%s/holder-0123abcd.sock", d)
 	pid := ls_orphan(t)
 	if !testing.expect(t, pid > 0) do return
-	defer posix.kill(posix.pid_t(pid), .SIGKILL)
+	defer ls_kill_wait(pid)
 
 	h, hok := lock_proc_ident(pid)
 	if !testing.expect(t, hok && h.start != 0) do return

@@ -75,7 +75,7 @@ awkward_floats :: proc(data: rawptr, ti: ^runtime.Type_Info, round: int) {
 
 @(test)
 command_wire_ui_round_trip :: proc(t: ^testing.T) {
-	start := time.tick_now()
+	start := thread_cpu_now()
 	u := runtime.type_info_base(type_info_of(Command)).variant.(runtime.Type_Info_Union)
 	checked := 0
 	for vt, i in u.variants {
@@ -100,8 +100,8 @@ command_wire_ui_round_trip :: proc(t: ^testing.T) {
 		checked += 1
 	}
 	testing.expectf(t, checked > 100, "%d ui commands checked", checked)
-	elapsed := time.tick_since(start)
-	testing.expectf(t, elapsed < time.Second, "took %v (budget 1 s)", elapsed)
+	elapsed := thread_cpu_since(start)
+	perf_expect(t, "command_wire_ui_round_trip", elapsed, time.Second)
 	fmt.printf("command_wire_ui_round_trip: %d ui commands in %v\n", checked, elapsed)
 }
 

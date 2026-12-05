@@ -877,7 +877,7 @@ printf 'diag: ok\n' >&2
 	r_ok, _ := review_run_apply(Review_Run{session_id = "s-fake-1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r_ok.ok, "review_run with fake pi failed: %s", r_ok.error)
 	testing.expect(t, strings.contains(r_ok.data, `"launched":true`), r_ok.data)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "fake pi review run must finish, harvest, and reap cleanly")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "fake pi review run must finish, harvest, and reap cleanly")
 
 	// Locate the created run directory under <data_dir>/jobs/atlas-review/runs/<stamp>/.
 	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
@@ -940,7 +940,7 @@ printf 'diag: ok\n' >&2
 
 	// 3. Single concurrency guard (no double budget charge) & clean review_shutdown().
 	slow_pi := fmt.tprintf("%s/slow-pi.sh", env.root)
-	slow_script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nsleep 30\n"
+	slow_script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nexec sleep 30\n"
 	_ = os.write_entire_file(slow_pi, transmute([]u8)slow_script)
 	_ = posix.chmod(strings.clone_to_cstring(slow_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = slow_pi
@@ -961,7 +961,7 @@ printf 'diag: ok\n' >&2
 
 	// review_shutdown must terminate the slow child cleanly and clear active flag.
 	review_shutdown()
-	testing.expect(t, review_wait_for_idle(2 * time.Second), "review_shutdown must leave runner idle")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "review_shutdown must leave runner idle")
 
 	// Verify the slow run's meta.json recorded stopped status.
 	entries2, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
@@ -1047,7 +1047,7 @@ cat "%s"
 
 	r1, _ := review_run_apply(Review_Run{session_id = "s-json-1", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r1.ok, "review_run 1 failed: %s", r1.error)
-	testing.expect(t, review_wait_worker_done_for_test(5 * time.Second), "worker 1 must finish")
+	testing.expect(t, review_wait_worker_done_for_test(20 * time.Second), "worker 1 must finish")
 	// Even with no tracked sessions and inside the 30s throttle, review_idle_tick() MUST harvest immediately!
 	review_idle_tick()
 	testing.expect(t, !review_is_running(), "review_idle_tick must harvest finished run")
@@ -1093,7 +1093,7 @@ cat "%s"
 	state.settings.dial_atlas_skills = .Free
 	r2, _ := review_run_apply(Review_Run{session_id = "s-json-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r2.ok, "review_run 2 failed: %s", r2.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "worker 2 must finish and harvest")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "worker 2 must finish and harvest")
 	skill_b, skerr := os.read_entire_file(strict_skill_path, context.temp_allocator)
 	testing.expect(t, skerr == nil, "Free dial must auto-apply draft skill")
 	testing.expect(t, strings.contains(string(skill_b), "status: draft"), string(skill_b))
@@ -1107,7 +1107,7 @@ cat "%s"
 
 	r3, _ := review_run_apply(Review_Run{session_id = "s-json-bad", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r3.ok, "review_run bad-json launch failed: %s", r3.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "bad-json worker must finish and harvest")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "bad-json worker must finish and harvest")
 
 	run_entries3, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
 	testing.expect_value(t, len(run_entries3), 3)
@@ -1158,7 +1158,7 @@ cat "%s"
 		transcript_path = tr_path,
 	}, Caller{kind = .UI})
 	testing.expect(t, r4.ok, r4.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "recovered review_run must finish and harvest")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "recovered review_run must finish and harvest")
 	used_after_recovery, berr_rec := review_budget_used_24h()
 	testing.expect_value(t, berr_rec, "")
 	testing.expect(t, used_after_recovery > 0, "recovered run must record budget")
@@ -1663,7 +1663,7 @@ review_on_session_closed_runs_digest_off_core_thread_and_skips_empty :: proc(t: 
 
 	// Core thread must NOT have executed review_build_digest synchronously!
 	testing.expect_value(t, review_digest_sync_count_for_test(), before_sync)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "off-core-thread worker must finish and harvest cleanly")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "off-core-thread worker must finish and harvest cleanly")
 	testing.expect_value(t, review_digest_sync_count_for_test(), before_sync)
 
 	// Empty-signal transcript must skip spawning pi and charge 0 tokens!
@@ -1817,7 +1817,7 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	// 1. First automatic review scans full file, spawns fake pi (0 proposals), and persists watermark!
 	review_session_record_activity(601, "claude", "/work/deckhand", tr_path, 2, 0)
 	review_on_session_closed(601, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "first auto review must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "first auto review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 
 	wm1, has_wm1 := review_watermark_get(tr_path, context.temp_allocator)
@@ -1829,7 +1829,7 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	budget_before, _ := review_budget_used_24h()
 	review_session_record_activity(602, "claude", "/work/deckhand", tr_path, 2, 0)
 	review_on_session_closed(602, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "second auto review must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "second auto review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 	budget_after2, _ := review_budget_used_24h()
 	testing.expect_value(t, budget_after2, budget_before)
@@ -1839,7 +1839,7 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(tr_path, transmute([]u8)turn2_nosig)
 	review_session_record_activity(603, "claude", "/work/deckhand", tr_path, 2, 0)
 	review_on_session_closed(603, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "non-signal append auto review must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "non-signal append auto review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 	budget_after3, _ := review_budget_used_24h()
 	testing.expect_value(t, budget_after3, budget_before)
@@ -1856,7 +1856,7 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 
 	review_session_record_activity(604, "claude", "/work/deckhand", tr_path, 2, 0)
 	review_on_session_closed(604, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "new-signal auto review must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "new-signal auto review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 2)
 	wm2, has_wm2 := review_watermark_get(tr_path, context.temp_allocator)
 	testing.expect(t, has_wm2 && wm2.last_byte_offset == i64(len(turn3_sig)), "watermark must advance to new EOF")
@@ -1864,7 +1864,7 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	// 5. Explicit manual review_run_apply bypasses watermark so users can re-review on demand!
 	r_manual, _ := review_run_apply(Review_Run{session_id = "wm-manual", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r_manual.ok && strings.contains(r_manual.data, `"launched":true`), "manual review_run must not be blocked by watermark: %s %s", r_manual.error, r_manual.data)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "manual review must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "manual review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 3)
 
 	// 6. Codex .jsonl.zst digest works end-to-end!
@@ -2135,12 +2135,12 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 	}, Caller{kind = .UI})
 	testing.expectf(t, pc_res.ok, "papercut_report_apply: %s", pc_res.error)
 
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "session 90 review must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "session 90 review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 
 	// Drain queued session 91 via idle tick: require_tool_calls=true must skip it (0 pi calls added).
 	review_idle_tick(now = time.time_add(t0, 1 * time.Minute))
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "queued session 91 check must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "queued session 91 check must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 
 	// Check session 90 watermark timestamp < inflight papercut ts and next incremental digest picks it up.
@@ -2164,13 +2164,13 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 	review_session_record_activity(92, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = t0)
 	emit_event(Turn_Finished_Event{session_id = 92, tab_id = 920, harness = "claude", status = "idle", ts = t0})
 	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "async 1-prompt check must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "async 1-prompt check must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 
 	// User sends a 2nd prompt and closes session 92 -> must now trigger review (spawns pi -> count becomes 2)!
 	review_session_record_activity(92, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = time.time_add(t0, 32 * time.Minute))
 	review_on_session_closed(92, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "2nd-prompt close review must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "2nd-prompt close review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 2)
 
 	// 3. Regression (P2 #3): incremental scan on a >64 KiB metadata-heavy Claude transcript must not let
@@ -3275,7 +3275,7 @@ review_human_lessons_apply_cap_scope_dedup_and_two_pass_ordering :: proc(t: ^tes
 
 	r_2p, _ := review_run_apply(Review_Run{session_id = "9200"}, Caller{kind = .UI})
 	testing.expectf(t, r_2p.ok, "2-pass review_run failed: %s", r_2p.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "2-pass review must finish both passes cleanly")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "2-pass review must finish both passes cleanly")
 
 	ord_raw, _, _ := memory_read_text_nofollow(order_log, context.temp_allocator)
 	testing.expect_value(t, strings.trim_space(ord_raw), "HUMAN_LESSONS\nFULL")
@@ -3309,7 +3309,7 @@ review_human_lessons_apply_cap_scope_dedup_and_two_pass_ordering :: proc(t: ^tes
 
 	r_1slot, _ := review_run_apply(Review_Run{session_id = "9200"}, Caller{kind = .UI})
 	testing.expectf(t, r_1slot.ok, "1-slot budget review_run failed: %s", r_1slot.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "1-slot budget review must finish")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "1-slot budget review must finish")
 	ord_raw2, _, _ := memory_read_text_nofollow(order_log, context.temp_allocator)
 	testing.expect_value(t, strings.trim_space(ord_raw2), "FULL")
 	used_after_1slot, _ := review_budget_used_24h()

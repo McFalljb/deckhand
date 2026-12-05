@@ -2507,7 +2507,7 @@ memory_project_label_cache_and_persistent_query_db :: proc(t: ^testing.T) {
 	}
 	state.projects = projs
 
-	t0 := time.tick_now()
+	t0 := thread_cpu_now()
 	for i in 0 ..< 1000 {
 		got := memory_project_label(fmt.tprintf("/virtual/workspace/proj-%04d", i))
 		want := fmt.tprintf("Project %04d", i)
@@ -2516,8 +2516,7 @@ memory_project_label_cache_and_persistent_query_db :: proc(t: ^testing.T) {
 			break
 		}
 	}
-	elapsed_ms := time.duration_milliseconds(time.tick_since(t0))
-	testing.expectf(t, elapsed_ms < 2000, "1000 memory_project_label lookups took too long: %.1f ms", elapsed_ms)
+	perf_expect(t, "memory_project_label_1000", thread_cpu_since(t0), 2 * time.Second)
 
 	// Rename project #500 -> cache signature changes and immediately reflects new name
 	state.projects[500].name = "Renamed Halfway"

@@ -387,6 +387,13 @@ claude_disk_wait :: proc() {
 	claude_disk_tick()
 }
 
+// Tests: resets the worker's publish-throttle clock so an earlier test's timestamp does not carry over.
+claude_disk_reset_publish :: proc() {
+	sync.lock(&found_cache.mu)
+	found_cache.published = {}
+	sync.unlock(&found_cache.mu)
+}
+
 // ---- where a project's transcripts are ----
 
 @(private = "file")

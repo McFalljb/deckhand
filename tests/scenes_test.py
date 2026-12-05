@@ -177,6 +177,49 @@ class RunnerLimits(unittest.TestCase):
         self.assertEqual(r.results["a"]["result"], "FAIL")
         self.assertEqual(r.results["b"]["result"], "NOT RUN")
 
+    def test_default_short_tmp_runtime_dir_and_cleanup(self):
+        import io, contextlib, shlex
+        out = os.path.join(self.tmp, "rt.txt")
+        old = os.environ.pop("DECKHAND_RUNTIME_DIR", None)
+        try:
+            cmd = (f"python3 -c 'import os,sys; d=os.environ[\"DECKHAND_RUNTIME_DIR\"]; "
+                   f"open(sys.argv[1],\"w\").write(f\"{{d}}\\n{{os.stat(d).st_mode & 0o777:o}}\\n\")' {shlex.quote(out)}")
+            r = scenes.Runner([self.scene("rt", cmd)], 1, 1, 0, 10, core_env="0")
+            with contextlib.redirect_stdout(io.StringIO()):
+                r.run()
+        finally:
+            if old is not None:
+                os.environ["DECKHAND_RUNTIME_DIR"] = old
+        self.assertEqual(r.results["rt"]["result"], "pass")
+        with open(out) as fh:
+            rt_dir, mode = fh.read().splitlines()
+        self.assertTrue(rt_dir.startswith("/tmp/dks-"), rt_dir)
+        self.assertLessEqual(len(rt_dir), 40, rt_dir)
+        self.assertEqual(mode, "700")
+        self.assertFalse(os.path.exists(rt_dir), "short runtime dir must be cleaned up after attempt")
+
+    def test_explicit_runtime_dir_is_preserved(self):
+        import io, contextlib, shlex
+        explicit = os.path.join(self.tmp, "custom-rt")
+        os.makedirs(explicit, mode=0o700)
+        out = os.path.join(self.tmp, "rt-explicit.txt")
+        old = os.environ.get("DECKHAND_RUNTIME_DIR")
+        os.environ["DECKHAND_RUNTIME_DIR"] = explicit
+        try:
+            cmd = f"printf '%s' \"$DECKHAND_RUNTIME_DIR\" > {shlex.quote(out)}"
+            r = scenes.Runner([self.scene("rt-exp", cmd)], 1, 1, 0, 10, core_env="0")
+            with contextlib.redirect_stdout(io.StringIO()):
+                r.run()
+        finally:
+            if old is None:
+                os.environ.pop("DECKHAND_RUNTIME_DIR", None)
+            else:
+                os.environ["DECKHAND_RUNTIME_DIR"] = old
+        self.assertEqual(r.results["rt-exp"]["result"], "pass")
+        with open(out) as fh:
+            self.assertEqual(fh.read(), explicit)
+        self.assertTrue(os.path.isdir(explicit), "caller-provided DECKHAND_RUNTIME_DIR must not be deleted")
+
 
 if __name__ == "__main__":
     unittest.main()

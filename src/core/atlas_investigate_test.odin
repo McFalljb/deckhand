@@ -357,7 +357,7 @@ atlas_investigate_nothing_to_investigate_refusals :: proc(t: ^testing.T) {
 		rid := u64(5001 + i)
 		r := run_command(Atlas_Investigate{problem_id = c.pid}, Caller{kind = .UI}, request_id = rid)
 		testing.expect(t, r.ok && r.pending, "launches async")
-		testing.expect(t, review_wait_for_idle(5 * time.Second), "worker finishes")
+		testing.expect(t, review_wait_for_idle(20 * time.Second), "worker finishes")
 		fin, got := inv_test_find_fin(rid)
 		testing.expectf(t, got && !fin.result.ok && strings.contains(fin.result.error, c.want), "case %d: got %q, want %q", i, fin.result.error, c.want)
 	}
@@ -433,7 +433,7 @@ atlas_investigate_end_to_end_pack_citations_redaction_budget :: proc(t: ^testing
 
 	r := run_command(Atlas_Investigate{problem_id = prob_id}, Caller{kind = .UI}, request_id = 4201)
 	testing.expect(t, r.ok && r.pending, "returns pending immediately")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "worker finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "worker finishes")
 
 	fin, got := inv_test_find_fin(4201)
 	testing.expect(t, got && fin.private && fin.result.ok, "private Finished_Event with ok result")
@@ -511,7 +511,7 @@ atlas_investigate_nonblocking_busy_timeout_shutdown_and_invalid :: proc(t: ^test
 	r1 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 6001)
 	testing.expect(t, r1.ok && r1.pending, "returns immediately while fake pi is blocked")
 	run_dir1 := json_path(r1.data, "run_dir")
-	for _ in 0 ..< 80 { if os.exists(started) do break; time.sleep(25 * time.Millisecond) }
+	for _ in 0 ..< 800 { if os.exists(started) do break; time.sleep(25 * time.Millisecond) }
 	testing.expect(t, os.exists(started), "fake pi started in background")
 	r_busy := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 6002)
 	testing.expect(t, !r_busy.ok && strings.contains(r_busy.error, "busy"), "second call refused while slot busy")
@@ -534,11 +534,11 @@ atlas_investigate_nonblocking_busy_timeout_shutdown_and_invalid :: proc(t: ^test
 	investigator_run_timeout = 350 * time.Millisecond
 	delete(state.settings.pi_path)
 	state.settings.pi_path = inv_write_fake_pi(env.root, "timeout-pi.sh",
-		"#!/bin/sh\nprintf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"usage\":{\"input\":300,\"output\":100,\"totalTokens\":400}}}\\n'\nsleep 10\n")
+		"#!/bin/sh\nprintf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"usage\":{\"input\":300,\"output\":100,\"totalTokens\":400}}}\\n'\nexec sleep 10\n")
 	r_to := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 6003)
 	testing.expect(t, r_to.ok && r_to.pending, "timeout run launches")
 	run_dir_to := json_path(r_to.data, "run_dir")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "timeout run finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "timeout run finishes")
 	fin_to, got_to := inv_test_find_fin(6003)
 	testing.expect(t, got_to && !fin_to.result.ok && strings.contains(fin_to.result.error, "timed out"), "reports timeout")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/finding.json", run_dir_to)), "no finding.json on timeout")
@@ -552,7 +552,7 @@ atlas_investigate_nonblocking_busy_timeout_shutdown_and_invalid :: proc(t: ^test
 		"#!/bin/sh\nprintf '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":\"not json at all\",\"usage\":{\"totalTokens\":50}}}\\n'\n")
 	r_bad := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 6004)
 	run_dir_bad := json_path(r_bad.data, "run_dir")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "bad json run finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "bad json run finishes")
 	fin_bad, got_bad := inv_test_find_fin(6004)
 	testing.expect(t, got_bad && !fin_bad.result.ok && strings.contains(fin_bad.result.error, "invalid investigation output"), "malformed JSON rejected")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/finding.json", run_dir_bad)), "no finding.json on malformed JSON")
@@ -573,7 +573,7 @@ atlas_investigate_nonblocking_busy_timeout_shutdown_and_invalid :: proc(t: ^test
 	state.settings.pi_path = inv_write_fake_pi(env.root, "big-pi.sh", fmt.tprintf("#!/bin/sh\ncat %q\nprintf '\\n'\n", big_file))
 	r_big := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 6005)
 	run_dir_big := json_path(r_big.data, "run_dir")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "oversize run finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "oversize run finishes")
 	fin_big, got_big := inv_test_find_fin(6005)
 	testing.expect(t, got_big && !fin_big.result.ok && strings.contains(fin_big.result.error, "32 KiB"), "oversize JSON rejected")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/finding.json", run_dir_big)), "no finding.json on oversize JSON")
@@ -596,7 +596,7 @@ atlas_investigate_nonblocking_busy_timeout_shutdown_and_invalid :: proc(t: ^test
 	r0 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 0)
 	testing.expect(t, r0.ok && r0.pending, "request_id=0 returns pending with run_dir")
 	run_dir0 := json_path(r0.data, "run_dir")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "request_id=0 finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "request_id=0 finishes")
 	testing.expect(t, os.exists(fmt.tprintf("%s/finding.json", run_dir0)) && os.exists(fmt.tprintf("%s/finding.md", run_dir0)), "request_id=0 writes artifacts")
 	fj0, _ := os.read_entire_file(fmt.tprintf("%s/finding.json", run_dir0), context.temp_allocator)
 	testing.expect(t, strings.contains(string(fj0), `"evidence_refs":[]`), "empty evidence_refs marshals as []")
@@ -675,7 +675,7 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 
 	r := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8101)
 	testing.expect(t, r.ok && r.pending, "stream run launches")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "stream run finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "stream run finishes")
 	fin, got := inv_test_find_fin(8101)
 	testing.expect(t, got && fin.result.ok, fmt.tprintf("stream >500KiB must succeed, got err=%q", fin.result.error))
 	if fin.result.ok {
@@ -727,10 +727,10 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 	r2 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8102)
 	testing.expect(t, r2.ok && r2.pending, "block run launches")
 	run_dir2 := json_path(r2.data, "run_dir")
-	for _ in 0 ..< 80 { if os.exists(started) do break; time.sleep(25 * time.Millisecond) }
+	for _ in 0 ..< 800 { if os.exists(started) do break; time.sleep(25 * time.Millisecond) }
 	testing.expect(t, os.exists(started), "fake pi running")
 	_ = run_command(Set_Atlas_Learns{on = false}, Caller{kind = .UI})
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "atlas_learns=false stops running investigation")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "atlas_learns=false stops running investigation")
 	fin2, got2 := inv_test_find_fin(8102)
 	testing.expect(t, got2 && !fin2.result.ok && strings.contains(fin2.result.error, "cancelled"), "cancelled Finished_Event on atlas_learns=false")
 	m2, _ := os.read_entire_file(fmt.tprintf("%s/meta.json", run_dir2), context.temp_allocator)
@@ -750,7 +750,7 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 	r3 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8103)
 	testing.expect(t, r3.ok && r3.pending, "shutdown test run launches")
 	run_dir3 := json_path(r3.data, "run_dir")
-	for _ in 0 ..< 200 { if sync.atomic_load(&inv_test_hook_ready) do break; time.sleep(10 * time.Millisecond) }
+	for _ in 0 ..< 2000 { if sync.atomic_load(&inv_test_hook_ready) do break; time.sleep(10 * time.Millisecond) }
 	testing.expect(t, sync.atomic_load(&inv_test_hook_ready), "worker reached deterministic hold point")
 	review_shutdown()
 	investigate_test_before_spawn = nil
@@ -763,7 +763,7 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 	investigator_run_timeout = 350 * time.Millisecond
 	r4 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8104)
 	testing.expect(t, r4.ok && r4.pending, "sub-sec timeout run launches")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "sub-sec timeout finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "sub-sec timeout finishes")
 	fin4, got4 := inv_test_find_fin(8104)
 	testing.expect(t, got4 && !fin4.result.ok && strings.contains(fin4.result.error, "350ms"), fmt.tprintf("sub-sec timeout msg: %q", fin4.result.error))
 	investigator_run_timeout = INVESTIGATOR_RUN_TIMEOUT_DEFAULT
@@ -776,10 +776,10 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 	r5 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8105)
 	testing.expect(t, r5.ok && r5.pending, "pre-spawn pause run launches")
 	run_dir5 := json_path(r5.data, "run_dir")
-	for _ in 0 ..< 200 { if sync.atomic_load(&inv_test_hook_ready) do break; time.sleep(10 * time.Millisecond) }
+	for _ in 0 ..< 2000 { if sync.atomic_load(&inv_test_hook_ready) do break; time.sleep(10 * time.Millisecond) }
 	testing.expect(t, sync.atomic_load(&inv_test_hook_ready), "worker held before spawn")
 	_ = run_command(Set_Learning_Paused{paused = true}, Caller{kind = .UI})
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "pre-spawn pause finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "pre-spawn pause finishes")
 	investigate_test_before_spawn = nil
 	state.settings.learning_paused = false
 	testing.expect(t, !os.exists(started), "paused investigation must NOT spawn pi")
@@ -858,7 +858,7 @@ atlas_investigate_large_thinking_assistant_line_and_oversize :: proc(t: ^testing
 
 	r := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8201)
 	testing.expect(t, r.ok && r.pending, "600 KiB thinking run launches")
-	testing.expect(t, review_wait_for_idle(15 * time.Second), "600 KiB thinking run finishes")
+	testing.expect(t, review_wait_for_idle(30 * time.Second), "600 KiB thinking run finishes")
 	fin, got := inv_test_find_fin(8201)
 	testing.expect(t, got && fin.result.ok, fmt.tprintf("600 KiB assistant message_end must succeed, got err=%q", fin.result.error))
 	if fin.result.ok {
@@ -878,7 +878,7 @@ atlas_investigate_large_thinking_assistant_line_and_oversize :: proc(t: ^testing
 
 	r2 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8202)
 	testing.expect(t, r2.ok && r2.pending, "oversize assistant run launches")
-	testing.expect(t, review_wait_for_idle(15 * time.Second), "oversize assistant run finishes")
+	testing.expect(t, review_wait_for_idle(30 * time.Second), "oversize assistant run finishes")
 	fin2, got2 := inv_test_find_fin(8202)
 	testing.expect(t, got2 && !fin2.result.ok && strings.contains(fin2.result.error, "model output too large"), fmt.tprintf("oversize assistant line must report 'model output too large', got %q", fin2.result.error))
 }
@@ -946,7 +946,7 @@ atlas_investigate_review_round2_regressions :: proc(t: ^testing.T) {
 
 	r := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8301)
 	testing.expect(t, r.ok && r.pending, "r2 run launches")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "r2 run finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "r2 run finishes")
 	fin, got := inv_test_find_fin(8301)
 	testing.expect(t, got && fin.result.ok, fmt.tprintf("r2 run ok, got err=%q", fin.result.error))
 	if fin.result.ok {

@@ -42,6 +42,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -342,16 +343,17 @@ def core_procs():
     return found
 
 
-def core_sweep(scene=None):
+def core_sweep(scene=None, rt_dir=None):
     """Kills the cores and holders a scene left (its data under build/<name>, or build/test-data
-    for a scene that holds that lock, one at a time; or a runtime dir the scene removed), or, with
-    no scene, all of them; returns how many. A core runs on after its window quits (as with the
-    user's)."""
+    for a scene that holds that lock, one at a time; or a runtime dir the scene removed or this
+    attempt's short rt_dir), or, with no scene, all of them; returns how many. A core runs on
+    after its window quits (as with the user's)."""
     n = 0
     dirs = [scene.name] + (["test-data"] if "test-data" in scene.tags else []) if scene else []
     mine = [os.path.join(ROOT, "build", d) for d in dirs]
+    rt_dirs = {rt_dir, os.path.realpath(rt_dir)} if rt_dir else set()
     for pid, (run, data) in core_procs().items():
-        if scene and os.path.isdir(run) and not any(data == d or data.startswith(d + "/") for d in mine):
+        if scene and os.path.isdir(run) and run not in rt_dirs and not any(data == d or data.startswith(d + "/") for d in mine):
             continue
         try:
             os.kill(pid, signal.SIGKILL)
@@ -472,6 +474,7 @@ class Runner:
         self.results = {}  # name -> dict
         self.cv = threading.Condition()
         self.order = []
+        self.rt_seq = 0
 
     def can_start(self, s):
         # idle scenes (an idle period is what they test: browser-rlz, browser-netpolicy) sleep most
@@ -513,34 +516,49 @@ class Runner:
             os.remove(step)
         except FileNotFoundError:
             pass
+        rt_dir = None
+        if not os.environ.get("DECKHAND_RUNTIME_DIR"):
+            with self.cv:
+                self.rt_seq += 1
+                seq = self.rt_seq
+            rt_dir = f"/tmp/dks-{os.getpid()}-{seq}"
+            shutil.rmtree(rt_dir, ignore_errors=True)
+            os.makedirs(rt_dir, mode=0o700)
+            os.chmod(rt_dir, 0o700)
         env = dict(os.environ, DECKHAND_SCRIPT_STEP=step, DECKHAND_SCRIPT_FAIL_FAST="1" if self.fail_fast else "0")
+        if rt_dir:
+            env["DECKHAND_RUNTIME_DIR"] = rt_dir
         if self.core_env:
             env.update(DECKHAND_SEPARATE_CORE=self.core_env)
-        if self.separate:
-            core_sweep(s)  # an earlier attempt's
-        with open(log, "w") as fh:
-            fh.write(f"# {s.name}: {s.command}   (started {time.strftime('%H:%M:%S')}, load {os.getloadavg()[0]:.1f}, "
-                     f"timeout {timeout:.0f} s)\n")
-            fh.flush()
-            # in the runner's process group: whatever stops or limits the runner (a CI timeout,
-            # a memory guard) reaches the scenes too
-            p = subprocess.Popen(["/bin/sh", "-c", "exec " + s.command], cwd=ROOT, stdout=fh,
-                                 stderr=subprocess.STDOUT, env=env)
-            try:
-                rc = p.wait(timeout)
-            except subprocess.TimeoutExpired:
-                kill_tree(p.pid)
-                p.wait()
-                rc = 124
-                fh.write(f"\n# scenes.py: killed after {timeout:.0f} s ("
-                         f"{'the run budget (--max-minutes)' if self.budget and timeout < own else '--timeout' if self.timeout else f'{TIMEOUT_X:g}x its typical time, at least {TIMEOUT_MIN} s'})\n"
-                         f"# last script step: {last_step(s.name) or '(none: before the app ran a script line)'}\n")
-            secs = time.monotonic() - t0
-            if self.separate and core_sweep(s):
-                fh.write("\n# scenes.py: killed the background cores and holders it left running\n")
-            if rc != 0 and rc != 124 and last_step(s.name):
-                fh.write(f"\n# last script step: {last_step(s.name)}\n")
-            fh.write(f"\n# {s.name}: exit {rc} after {secs:.1f} s (load {os.getloadavg()[0]:.1f})\n")
+        try:
+            if self.separate:
+                core_sweep(s)  # an earlier attempt's
+            with open(log, "w") as fh:
+                fh.write(f"# {s.name}: {s.command}   (started {time.strftime('%H:%M:%S')}, load {os.getloadavg()[0]:.1f}, "
+                         f"timeout {timeout:.0f} s)\n")
+                fh.flush()
+                # in the runner's process group: whatever stops or limits the runner (a CI timeout,
+                # a memory guard) reaches the scenes too
+                p = subprocess.Popen(["/bin/sh", "-c", "exec " + s.command], cwd=ROOT, stdout=fh,
+                                     stderr=subprocess.STDOUT, env=env)
+                try:
+                    rc = p.wait(timeout)
+                except subprocess.TimeoutExpired:
+                    kill_tree(p.pid)
+                    p.wait()
+                    rc = 124
+                    fh.write(f"\n# scenes.py: killed after {timeout:.0f} s ("
+                             f"{'the run budget (--max-minutes)' if self.budget and timeout < own else '--timeout' if self.timeout else f'{TIMEOUT_X:g}x its typical time, at least {TIMEOUT_MIN} s'})\n"
+                             f"# last script step: {last_step(s.name) or '(none: before the app ran a script line)'}\n")
+                secs = time.monotonic() - t0
+                if self.separate and core_sweep(s, rt_dir):
+                    fh.write("\n# scenes.py: killed the background cores and holders it left running\n")
+                if rc != 0 and rc != 124 and last_step(s.name):
+                    fh.write(f"\n# last script step: {last_step(s.name)}\n")
+                fh.write(f"\n# {s.name}: exit {rc} after {secs:.1f} s (load {os.getloadavg()[0]:.1f})\n")
+        finally:
+            if rt_dir:
+                shutil.rmtree(rt_dir, ignore_errors=True)
         return rc, secs
 
     def run_one(self, s):

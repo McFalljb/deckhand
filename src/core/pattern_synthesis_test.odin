@@ -233,8 +233,7 @@ pattern_synthesis_tail_only_bounded_reader_3x1mb :: proc(t: ^testing.T) {
 		testing.expect(t, len(d.repeated_failing_cmds) >= 1, "repeated failing command must be captured")
 		append(&digests, d)
 	}
-	elapsed_ms := time.duration_milliseconds(time.tick_since(t_start))
-	testing.expectf(t, elapsed_ms < 5000, "3x1MB tail-only digest took too long: %.1f ms", elapsed_ms)
+	perf_expect(t, "synth_3x1mb_tail_digest", time.tick_since(t_start), 5 * time.Second)
 
 	// Step 1 detector should find the recurring correction across all 3 transcripts.
 	rec := synth_detect_recurring_corrections(digests[:], context.allocator)

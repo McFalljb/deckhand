@@ -101,8 +101,10 @@ ca_reset :: proc(env: ^Ca_Env) -> runtime.Allocator {
 	os.set_env("HOME", env.home)
 	core.home_root = env.root
 	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; env > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, env.argf, env.argf, env.argf, env.envf, env.envf, env.envf))
+	core.claude_disk_wait()
 	core.claude_accounts_refresh()
 	core.rescan_now()
+	core.claude_disk_reset_publish()
 	return runtime.heap_allocator()
 }
 
@@ -1284,23 +1286,24 @@ claude_disk_rescans_bounded :: proc(t: ^testing.T) {
 	text := strings.join({ca_user(proj, "hello"), strings.join(body[:], "\n", context.temp_allocator), ""}, "\n", context.temp_allocator)
 	for i in 0 ..< 120 do ca_write(fmt.tprintf("%s/%08x-0000-4000-8000-000000000009.jsonl", dir, i), text)
 	before := core.claude_disk_rescans
+	start := time.tick_now()
 	pid := core.run_command(core.Add_Project{cwd = proj}, CA_UI).created_id
 	core.run_command(core.Select_Project{project_id = pid}, CA_UI)
-	start := time.tick_now()
 	// frames while the worker drains
 	for _ in 0 ..< 20_000 {
 		core.claude_disk_tick()
 		if !core.claude_disk_busy() do break
 		time.sleep(500 * time.Microsecond)
 	}
-	took := time.tick_since(start)
 	core.claude_disk_wait()
+	took := max(time.tick_since(start), time.Duration(0))
 	rescans := core.claude_disk_rescans - before
 	titled := 0
 	for f in state.claude_disk do if f.listed && f.title == "hello" do titled += 1
 	testing.expect_value(t, titled, 120)
 	fmt.eprintfln("claude_disk_rescans_bounded: %d rescans while draining 120 transcripts in %v", rescans, took)
-	testing.expectf(t, rescans <= 4 + int(took / (250 * time.Millisecond)), "%d rescans in %v", rescans, took) // the first and the last, one per 250 ms, and slack (Codex's pass)
+	max_rescans := 4 + int((took + core.FOUND_PUBLISH_EVERY - 1) / core.FOUND_PUBLISH_EVERY)
+	testing.expectf(t, rescans <= max_rescans, "%d rescans in %v (max %d)", rescans, took, max_rescans) // the first and the last, ceil(took / FOUND_PUBLISH_EVERY), and slack (Codex's pass)
 }
 
 // Saving a config file of an account no Claude tab runs under shows no restart bar.

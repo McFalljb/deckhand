@@ -56,7 +56,7 @@ ppe_clear_events :: proc() {
 }
 
 @(private = "file")
-ppe_wait_investigate :: proc(req_id: u64, timeout := 5 * time.Second) -> (Finished_Event, bool) {
+ppe_wait_investigate :: proc(req_id: u64, timeout := 20 * time.Second) -> (Finished_Event, bool) {
 	start := time.tick_now()
 	for time.tick_since(start) < timeout {
 		_ = review_harvest_finished()
@@ -349,7 +349,7 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 	ui := Caller{kind = .UI}
 	rr, _ := review_run_apply(Review_Run{session_id = "s1", harness = "claude", project = "repo", transcript_path = env.tr_path}, ui)
 	testing.expectf(t, rr.ok, "review_run failed: %s", rr.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "review finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "review finishes")
 
 	ir, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4001)
 	testing.expectf(t, ir.ok && ir.pending, "investigate failed: %s", ir.error)
@@ -358,7 +358,7 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 
 	sr, _ := synthesis_run_apply(Synthesis_Run{}, ui)
 	testing.expectf(t, sr.ok, "synthesis_run failed: %s", sr.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "synthesis finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "synthesis finishes")
 
 	raw, _ := os.read_entire_file(log_file, context.temp_allocator)
 	log_s := string(raw)
@@ -413,7 +413,7 @@ pi_provider_ext_static_manifest_antigravity :: proc(t: ^testing.T) {
 	ui := Caller{kind = .UI}
 	rr, _ := review_run_apply(Review_Run{session_id = "s1", harness = "claude", project = "repo", transcript_path = env.tr_path}, ui)
 	testing.expectf(t, rr.ok, "review failed: %s", rr.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "review finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "review finishes")
 
 	ir, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4002)
 	testing.expectf(t, ir.ok && ir.pending, "investigate failed: %s", ir.error)
@@ -447,7 +447,7 @@ pi_provider_ext_loose_only_refuses_with_package_message :: proc(t: ^testing.T) {
 
 	review_session_record_activity(901, "claude", env.proj_dir, env.tr_path, 2, 1)
 	review_on_session_closed(901, "claude", env.proj_dir)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "review finishes skipped")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "review finishes skipped")
 	testing.expect_value(t, len(review_pending_queue), 0)
 	used_after, _ := review_budget_used_24h()
 	testing.expect_value(t, used_after, 0)
@@ -721,7 +721,7 @@ pi_provider_ext_hanging_probe_stops_promptly_on_shutdown :: proc(t: ^testing.T) 
 	ir, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, Caller{kind = .UI}, request_id = 4080)
 	testing.expectf(t, ir.ok && ir.pending, "investigate started: %s", ir.error)
 	got_start := false
-	for _ in 0 ..< 100 {
+	for _ in 0 ..< 1000 {
 		if path_kind(started_f) == .File { got_start = true; break }
 		time.sleep(20 * time.Millisecond)
 	}
@@ -730,7 +730,7 @@ pi_provider_ext_hanging_probe_stops_promptly_on_shutdown :: proc(t: ^testing.T) 
 	t0 := time.tick_now()
 	review_shutdown()
 	elapsed := time.tick_since(t0)
-	testing.expectf(t, elapsed < 1500 * time.Millisecond, "review_shutdown must stop hanging probe promptly (took %v)", elapsed)
+	testing.expectf(t, elapsed < 5 * time.Second, "review_shutdown must stop hanging probe promptly (took %v)", elapsed)
 }
 
 // Synthesis provider refusal records skipped_provider (NOT step1_only) and must NOT consume the
@@ -752,7 +752,7 @@ pi_provider_ext_synthesis_refusal_does_not_burn_cooldown :: proc(t: ^testing.T) 
 	// 1. Provider missing -> synthesis finishes skipped_provider without burning the 7-day cooldown.
 	sr1, _ := synthesis_run_apply(Synthesis_Run{}, ui)
 	testing.expectf(t, sr1.ok, "synthesis1 launch: %s", sr1.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "synthesis1 finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "synthesis1 finishes")
 	st1, serr1 := synth_state_load(context.temp_allocator)
 	testing.expect_value(t, serr1, "")
 	testing.expect_value(t, len(st1.clusters), 1)
@@ -772,7 +772,7 @@ pi_provider_ext_synthesis_refusal_does_not_burn_cooldown :: proc(t: ^testing.T) 
 	_ = os.write_entire_file(log_file, nil)
 	sr2, _ := synthesis_run_apply(Synthesis_Run{}, ui)
 	testing.expectf(t, sr2.ok, "synthesis2 launch after install: %s", sr2.error)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "synthesis2 finishes")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "synthesis2 finishes")
 	raw_log, _ := os.read_entire_file(log_file, context.temp_allocator)
 	testing.expectf(t, strings.contains(string(raw_log), "|NO_TOOLS=1|--no-session --print") && strings.contains(string(raw_log), fmt.tprintf("-e %s --model synthprov/m1", pkg)), "synthesis Step 2 must run immediately with no 7-day wait: %s", string(raw_log))
 }

@@ -82,6 +82,7 @@ Sp_Edit_Kind :: enum u8 {
 	Rename_Account,
 	Web_Listen, // web access's listen address
 	Review_Model, // Atlas end-of-session review runner model
+	Investigator_Model, // Atlas on-demand problem investigator model
 	Harness_Flags, // a harness's Default flags (target: its HARNESS_KEYS; ui_flags.odin)
 	// a file row's menu (right click; settings_page_context): as the old Settings tab's name field
 	New_File, // target: the folder
@@ -261,6 +262,8 @@ sp_edit_commit :: proc() {
 		r = ui_run(core.Set_Web_Listen{address = name})
 	case .Review_Model: // "" = not set (reviews paused)
 		r = ui_run(core.Set_Review_Model{model = name})
+	case .Investigator_Model: // "" = unset
+		r = ui_run(core.Set_Investigator_Model{model = name})
 	case .Harness_Flags: // "" = none; the core says why it refuses
 		if h, ok := flags_edit_harness(spage.edit.target); ok do r = ui_run(core.Set_Harness_Flags{harness = h, flags = name})
 	case .Rename_Account:
@@ -732,6 +735,7 @@ sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, pr
 		if sp_card("") {
 			sp_setting(core.setting_by_id("atlas_model"), rows)
 			sp_setting(core.setting_by_id("review_model"), rows)
+			sp_setting(core.setting_by_id("investigator_model"), rows)
 			sp_files(rows, .Atlas, "")
 		}
 		if sp_card("Jobs") {
@@ -990,6 +994,7 @@ sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	case "chats_dir":          return "Change…", action_detail("chats_dir")
 	case "atlas_model":        return "Change…", action_detail("agent_model")
 	case "review_model":       return "Change…", state.settings.review_model != "" ? state.settings.review_model : "Not set (reviews paused)"
+	case "investigator_model": return "Change…", state.settings.investigator_model != "" ? state.settings.investigator_model : "Not set"
 	case "machine_add":        return "Add…", s.hint
 	case "web_listen":         return "Change…", fmt.tprintf("%s · %s", core.web_listen_address(), s.hint)
 	case "claude_default_flags": return "Change…", flags_default_hint(.Claude)
@@ -1076,7 +1081,7 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 		}
 		btn, hint := sp_button_text(s)
 		k := s.id == "machine_add" || strings.has_prefix(s.id, "web_") ? sp_item({do_ = .Row, path = s.row}) : sp_item({do_ = .Action, action = s.action})
-		if sp_row(label, hint, strings.has_prefix(s.id, "web_") || strings.has_suffix(s.id, "_default_flags") || s.id == "review_model" ? nil : sp_badges(s), mono_hint = s.id == "chats_dir") { // web access's rows, Default flags, and Review model: no room for badge beside Change…
+		if sp_row(label, hint, strings.has_prefix(s.id, "web_") || strings.has_suffix(s.id, "_default_flags") || s.id == "review_model" || s.id == "investigator_model" ? nil : sp_badges(s), mono_hint = s.id == "chats_dir") { // web access's rows, Default flags, and Atlas model rows: no room for badge beside Change…
 			sp_button(k, btn)
 			if s.id == "chats_dir" && action_ok("chats_dir_default") do sp_button(sp_item({do_ = .Action, action = "chats_dir_default"}), "Default")
 			if s.id == "update_checks" do sp_button(sp_item({do_ = .Action, action = "check_updates"}), "Check now")
@@ -1084,6 +1089,7 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 		if s.id == "machine_add" && spage.edit.kind == .Add_Machine do sp_edit_row("Add a machine", "user@host or an ~/.ssh/config name")
 		if s.id == "web_listen" && spage.edit.kind == .Web_Listen do sp_edit_row("Listen address", core.WEB_LISTEN_DEFAULT)
 		if s.id == "review_model" && spage.edit.kind == .Review_Model do sp_edit_row("Review model (any pi provider/id, empty = reviews paused)", "anthropic/claude-haiku-4-5")
+		if s.id == "investigator_model" && spage.edit.kind == .Investigator_Model do sp_edit_row("Investigator model (any pi provider/id, empty = unset)", "anthropic/claude-opus-4-1")
 		if strings.has_suffix(s.id, "_default_flags") && spage.edit.kind == .Harness_Flags && strings.has_prefix(s.id, strings.concatenate({spage.edit.target, "_"}, context.temp_allocator)) do sp_edit_row("Default flags", "--model opus")
 		if s.id == "web_pair" && web_pair_open() do if sp_row(fmt.tprintf("Code: %s", web_pair.code), fmt.tprintf("Open http://%s/ in the browser and type it. It works once, for 2 minutes.", web_pair_address())) {}
 	case .Status:
@@ -1458,4 +1464,9 @@ settings_page_web_listen_edit :: proc() {
 settings_page_review_model_edit :: proc() {
 	settings_page_open(.Atlas)
 	sp_edit_begin(.Review_Model, "", state.settings.review_model)
+}
+
+settings_page_investigator_model_edit :: proc() {
+	settings_page_open(.Atlas)
+	sp_edit_begin(.Investigator_Model, "", state.settings.investigator_model)
 }

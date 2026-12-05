@@ -118,9 +118,11 @@ cx_paste_mode :: proc(id: u64) {
 
 @(private = "file")
 cx_read_after :: proc(path: string, ms: int) -> string {
+	half := max(ms / 2, 1)
 	core.claude_tick()
-	if ms > 0 do time.sleep(time.Duration(ms) * time.Millisecond)
+	if ms > 0 do time.sleep(time.Duration(half) * time.Millisecond)
 	core.claude_tick()
+	if ms > 0 do time.sleep(time.Duration(ms - half) * time.Millisecond)
 	data, _ := os.read_entire_file(path, context.temp_allocator)
 	return string(data)
 }
@@ -608,7 +610,7 @@ codex_delayed_enter_rechecked :: proc(t: ^testing.T) {
 	cx_osc(tab, .Working)
 	time.sleep(core.CLAUDE_ENTER_DELAY + 20 * time.Millisecond)
 	core.claude_tick()
-	testing.expect_value(t, enters(cx_read_after(got, 25)), 0)
+	testing.expect_value(t, enters(cx_read_after(got, 100)), 0)
 	// 2. a submission between the paste and its Enter: cancelled
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "idle"}, CX_SCRIPT)
 	cx_osc(tab, .Idle)
@@ -618,7 +620,7 @@ codex_delayed_enter_rechecked :: proc(t: ^testing.T) {
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "submitted"}, CX_SCRIPT)
 	time.sleep(core.CLAUDE_ENTER_DELAY + 20 * time.Millisecond)
 	core.claude_tick()
-	testing.expect_value(t, enters(cx_read_after(got, 25)), 0)
+	testing.expect_value(t, enters(cx_read_after(got, 100)), 0)
 	// 3. nothing changed: the Enter goes
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "idle"}, CX_SCRIPT)
 	testing.expect(t, core.run_command(core.Claude_Prompt{tab_id = tab, text = "third"}, CX_CONTROL).ok)
@@ -626,6 +628,7 @@ codex_delayed_enter_rechecked :: proc(t: ^testing.T) {
 	time.sleep(core.CLAUDE_ENTER_DELAY + 20 * time.Millisecond)
 	core.claude_tick()
 	testing.expect_value(t, enters(cx_wait_contains(got, "\r")), 1)
+	testing.expect_value(t, enters(cx_read_after(got, 100)), 1)
 }
 
 // Resume from its row: `codex resume <id>` in a Codex-only session of its project; flags and
@@ -685,11 +688,11 @@ codex_held_prompts :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, core.run_command(core.Claude_Prompt{tab_id = tab, text = "hello codex"}, CX_CONTROL).ok)
 	// no OSC 7501 yet (a login or trust dialog): it waits, Send now too
-	testing.expect_value(t, cx_read_after(got, 20), "")
+	testing.expect_value(t, cx_read_after(got, 100), "")
 	testing.expect_value(t, core.run_command(core.Claude_Held_Op{tab_id = tab, op = "send"}, CX_UI).error, "Codex is starting (or a dialog of its own is open)")
 	// working: Enter would steer the turn
 	cx_osc(tab, .Working)
-	testing.expect_value(t, cx_read_after(got, 20), "")
+	testing.expect_value(t, cx_read_after(got, 100), "")
 	testing.expect_value(t, core.run_command(core.Claude_Held_Op{tab_id = tab, op = "send"}, CX_UI).error, "Codex is working")
 	// a permission dialog
 	cx_osc(tab, .Blocked, .Permission)
@@ -2003,7 +2006,7 @@ codex_reload_bar_and_restart :: proc(t: ^testing.T) {
 	defer cx_reload_done()
 	argd := cx_dir("rflow-argv")
 	argf := fmt.tprintf("%s/argv", argd)
-	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; exec sleep 30`, argf))
+	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; exec cat`, argf))
 	dir, _, tab := cx_codex_session(t, "rflow")
 	testing.expect(t, tab != 0)
 	sid := "01a1d0d6-5353-7ff3-9308-ff91070ad531"
@@ -2062,7 +2065,7 @@ codex_reload_bar_and_restart :: proc(t: ^testing.T) {
 	for time.tick_diff(time.tick_now(), deadline) > 0 {
 		core.pump_all()
 		core.pty_reap()
-		core.dead_tab_tick(time.tick_add(time.tick_now(), core.RESTART_EXIT_WAIT + time.Second))
+		core.dead_tab_tick()
 		if _, x, _ := core.find_tab(tab); x != nil && x.status == .Running && !core.restart_waiting(tab) {
 			again = true
 			break

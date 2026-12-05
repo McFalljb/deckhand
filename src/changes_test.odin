@@ -558,6 +558,7 @@ changes_refresh_is_debounced :: proc(t: ^testing.T) {
 	core.changes_tick()
 	testing.expect_value(t, r.runs, runs) // not yet: the debounce
 	// past the debounce, still inside CHANGES_GAP: held back
+	r.started = time.tick_now()
 	r.changed_at = time.tick_add(r.changed_at, -(core.CHANGES_DEBOUNCE + time.Millisecond))
 	core.changes_ask(r)
 	core.changes_tick()

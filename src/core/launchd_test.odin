@@ -288,6 +288,30 @@ lt_kill_wait :: proc(pid: i32) {
 	}
 }
 
+@(private = "file")
+lt_dir_newer :: proc(dir: string, cutoff: i64) -> bool {
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return true
+	for e in entries {
+		if e.type == .Directory {
+			if lt_dir_newer(e.fullpath, cutoff) do return true
+			continue
+		}
+		if e.modification_time._nsec > cutoff do return true
+	}
+	return false
+}
+
+@(private = "file")
+lt_holder_fresh :: proc(bin: string) -> bool {
+	bfi, berr := os.stat(bin, context.temp_allocator)
+	if berr != nil do return false
+	for dir in ([]string{"src/holder", "src/holderwire", "src/trust"}) {
+		if lt_dir_newer(dir, bfi.modification_time._nsec) do return false
+	}
+	return true
+}
+
 @(test)
 launchd_launch_real :: proc(t: ^testing.T) {
 	d := lt_dir("ld")
@@ -299,10 +323,10 @@ launchd_launch_real :: proc(t: ^testing.T) {
 	domain := fmt.tprintf("gui/%d", posix.getuid())
 
 	// the holder: reuse build/deckhand-core-hooks (already built & signed by `./build.sh test`)
-	// or build/deckhand-core when present, falling back to building src/holder from scratch
+	// or build/deckhand-core when fresher than holder sources, else build src/holder from scratch
 	bin := ""
 	for cand in ([]string{"build/deckhand-core-hooks", "build/deckhand-core"}) {
-		if os.exists(cand) {
+		if lt_holder_fresh(cand) {
 			bin = launchd_realpath(cand)
 			break
 		}
@@ -406,9 +430,12 @@ launchd_launch_real :: proc(t: ^testing.T) {
 	// the same holder signed with another identifier: the launcher refuses it before the
 	// environment (P8: its code, by the token from accept), and the launch fails
 	swapped := ""
-	if os.exists("build/deckhand-core-swapped") {
-		swapped = launchd_realpath("build/deckhand-core-swapped")
-	} else {
+	if sfi, serr := os.stat("build/deckhand-core-swapped", context.temp_allocator); serr == nil {
+		if bfi, berr := os.stat(bin, context.temp_allocator); berr == nil && sfi.modification_time._nsec >= bfi.modification_time._nsec {
+			swapped = launchd_realpath("build/deckhand-core-swapped")
+		}
+	}
+	if swapped == "" {
 		swapped = fmt.tprintf("%s/swapped/deckhand-core", d)
 		os.make_directory_all(fmt.tprintf("%s/swapped", d))
 		sb, _ := os.read_entire_file(bin, context.temp_allocator)
@@ -418,7 +445,7 @@ launchd_launch_real :: proc(t: ^testing.T) {
 		if !testing.expectf(t, sst == .Ok, "codesign: %s", so) do return
 	}
 	saved := holder_ready_timeout
-	holder_ready_timeout = clamp(elapsed * 4, 400 * time.Millisecond, 3 * time.Second)
+	holder_ready_timeout = clamp(elapsed * 4, 800 * time.Millisecond, 3 * time.Second)
 	defer holder_ready_timeout = saved
 	spid, slabel, sok, swhy := launchd_launch(swapped, run, data, {"LT_MARK=yes", "PATH=/usr/bin:/bin"}, TEST_LABEL_PREFIX)
 	defer if slabel != "" do launchd_bootout(domain, slabel)

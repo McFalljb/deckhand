@@ -659,7 +659,7 @@ holder_unclaimed_kept :: proc(t: ^testing.T) {
 		if core.fake_holder_count(&f, .Release, 7) >= 1 do break
 		time.sleep(5 * time.Millisecond)
 	}
-	time.sleep(25 * time.Millisecond)
+	time.sleep(80 * time.Millisecond)
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 0)
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 7), 1) // it ended: nothing to lose
 	testing.expect(t, strings.contains(toast.text, "1 kept session wasn't restored"), toast.text)
@@ -688,7 +688,7 @@ holder_unclaimed_released_when_known :: proc(t: ^testing.T) {
 		if core.fake_holder_count(&f, .Release, 3) >= 1 do break
 		time.sleep(5 * time.Millisecond)
 	}
-	time.sleep(25 * time.Millisecond)
+	time.sleep(80 * time.Millisecond)
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 1)
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 8), 0)
 }
@@ -738,7 +738,7 @@ holder_adopt_needs_same_instance :: proc(t: ^testing.T) {
 	adopt_run(t, &f, text, binds)
 	s := &state.open_sessions[len(state.open_sessions) - 1]
 	testing.expect_value(t, s.tabs[1].status, core.Tab_Status.Not_Started)
-	core.wait_until(30, proc() -> bool {return false})
+	core.wait_until(80, proc() -> bool {return false})
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 0) // not this workspace's: kept
 	// and the instance is saved with the held ids
 	x := core.new_term(9201)
@@ -1876,7 +1876,7 @@ holder_goodbye_during_upgrade_leaves :: proc(t: ^testing.T) {
 	testing.expectf(t, took < 2 * time.Second, "quit waited %v", took)
 	testing.expect(t, core.hc.handed && core.hc.handover, "not left crash-style (holder_leave)")
 	testing.expect(t, pumped > 0, "output was not pulled while it waited")
-	core.wait_until(30, proc() -> bool {return false})
+	core.wait_until(80, proc() -> bool {return false})
 	testing.expect_value(t, core.fake_holder_count(&f, .Goodbye), 0)
 	sync.lock(&core.hc.wmu)
 	core.hc.upgrading = false
@@ -1903,7 +1903,7 @@ holder_goodbye_after_pending :: proc(t: ^testing.T) {
 	core.hc.up_done = true // the reattach set the outcome; upgrade_release has not run yet
 	sync.unlock(&core.hc.mu)
 	th := thread.create_and_start(proc() {
-		time.sleep(30 * time.Millisecond)
+		time.sleep(80 * time.Millisecond)
 		core.upgrade_release()
 	})
 	defer thread.destroy(th)

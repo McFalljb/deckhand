@@ -290,9 +290,9 @@ usage_keys_and_merge :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.usage[0].status, Usage_Status.Unknown)
 	testing.expect_value(t, state.usage[1].key, fmt.tprintf("codex:%s", a))
 	// a and b read the same account: one entry, the newer read's, naming the other home
-	usage_apply_for_test(a, ut_ok(hash = "h1", p5 = 10))
+	usage_apply_for_test(a, ut_ok(hash = "acct_hash_sentinel_1", p5 = 10))
 	usage_test_now = UT_NOW + 60
-	usage_apply_for_test(b, ut_ok(hash = "h1", p5 = 20))
+	usage_apply_for_test(b, ut_ok(hash = "acct_hash_sentinel_1", p5 = 20))
 	testing.expect_value(t, len(state.usage), 2)
 	testing.expect_value(t, state.usage[1].home, a) // the first account's row
 	testing.expect_value(t, state.usage[1].windows[0].used_percent, 20.0) // b's newer numbers
@@ -300,7 +300,7 @@ usage_keys_and_merge :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.usage[1].also[0], b)
 	testing.expect(t, strings.contains(usage_tip(state.usage[1], usage_now()), "+"), "the hover names both homes")
 	// another account: apart again
-	usage_apply_for_test(a, ut_ok(hash = "h2"))
+	usage_apply_for_test(a, ut_ok(hash = "acct_hash_sentinel_2"))
 	testing.expect_value(t, len(state.usage), 3)
 	// a failure after a good read keeps the numbers and says why
 	usage_apply_for_test(a, Usage_Read{status = .Error, error = "codex app-server did not answer in time"})
@@ -314,7 +314,8 @@ usage_keys_and_merge :: proc(t: ^testing.T) {
 	// the snapshot never carries the hash
 	b2 := strings.builder_make(context.temp_allocator)
 	usage_snapshot_json(&b2, state.usage)
-	testing.expect(t, !strings.contains(strings.to_string(b2), "h1"), "no account hash in get_state")
+	testing.expect(t, !strings.contains(strings.to_string(b2), "acct_hash_sentinel_1"), "no account hash in get_state")
+	testing.expect(t, !strings.contains(strings.to_string(b2), "acct_hash_sentinel_2"), "no account hash in get_state")
 	// Codex not installed: no entries
 	harness_found[.Codex] = .No
 	usage_test_now += 1

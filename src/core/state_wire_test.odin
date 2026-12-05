@@ -726,7 +726,7 @@ state_wire_decode_is_bounded :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(rb.open_sessions[0].tabs), n)
 		return d
 	}
-	small := min(took(t, 500), took(t, 500), took(t, 500))
-	large := min(took(t, 5_000), took(t, 5_000), took(t, 5_000))
-	testing.expectf(t, large < 40 * max(small, time.Millisecond), "10x the tabs took %v / %v = %.0fx (linear is ~10x)", large, small, f64(large) / f64(max(small, 1)))
+	small := min(took(t, 1_000), took(t, 1_000), took(t, 1_000))
+	large := min(took(t, 10_000), took(t, 10_000), took(t, 10_000))
+	testing.expectf(t, large < 40 * max(small, 250 * time.Microsecond), "10x the tabs took %v / %v = %.0fx (linear is ~10x)", large, small, f64(large) / f64(max(small, 1)))
 }

@@ -62,7 +62,21 @@ if any(n.startswith("hang_") for n in names):
     time.sleep(60)
     sys.exit(0)
 
-if any(n.startswith("leak_setsid_") for n in names):
+if any(n.startswith("slow_") for n in names):
+    time.sleep(2.5)
+
+if any(n.startswith("leak_setsid_short_") for n in names):
+    gc = subprocess.Popen(
+        [sys.executable, "-c", "import os, time; os.setsid(); print(os.getpid(), flush=True); time.sleep(1.5)"],
+        stdout=subprocess.PIPE, text=True,
+    )
+    gc_pid = int(gc.stdout.readline().strip())
+    gc.stdout.close()
+    pids_tmp = os.path.join(repo, "pids.tmp")
+    with open(pids_tmp, "w") as fh:
+        fh.write(f"{{os.getpid()}} {{gc_pid}}\\n")
+    os.replace(pids_tmp, os.path.join(repo, "pids.txt"))
+elif any(n.startswith("leak_setsid_") for n in names):
     gc = subprocess.Popen(
         [sys.executable, "-c", "import os, time; os.setsid(); print(os.getpid(), flush=True); time.sleep(60)"],
         stdout=subprocess.PIPE, text=True,
@@ -461,10 +475,10 @@ unit.TIMING = []
 unit.ALONE = []
 calls = []
 orig = unit.find_all_chunk_leaks
-def counted(chunks_meta):
+def counted(chunks_meta, pgid_sid_meta=None):
     meta = list(chunks_meta)
     calls.append(len(meta))
-    return orig(meta)
+    return orig(meta, pgid_sid_meta=pgid_sid_meta)
 unit.find_all_chunk_leaks = counted
 sys.argv = ["tests/unit.py", "--no-build", "-j", "2"]
 try:
@@ -478,7 +492,97 @@ finally:
             capture_output=True, text=True, env=env, timeout=15,
         )
         self.assertEqual(p.returncode, 0, f"clean batch failed:\n{p.stdout}\n{p.stderr}")
-        self.assertIn("SWEEP_CALLS=[5]", p.stdout, f"expected single batch sweep of 5 chunks:\n{p.stdout}")
+        if sys.platform == "darwin":
+            self.assertIn("SWEEP_CALLS=[5]", p.stdout, f"expected single batch sweep of 5 chunks:\n{p.stdout}")
+
+    def test_periodic_sweep_catches_short_lived_setsid_leak(self):
+        # Fast chunk exits immediately leaving a 1.5 s setsid orphan while a 2.5 s chunk runs.
+        # Periodic sweeping (0.4 s interval) must catch and kill the short-lived orphan before the
+        # slow chunk finishes (a final-only sweep after 2.5 s would miss it).
+        self.write_test_file("a_fast_leak_test.odin", ["leak_setsid_short_one"])
+        self.write_test_file("b_slow_test.odin", ["slow_one", "slow_two"])
+        sweep_driver = """
+import sys
+tests_dir, repo = sys.argv[1:3]
+sys.path.insert(0, tests_dir)
+import unit
+unit.ROOT = repo
+unit.PACKAGES = [("src", "build/fake-test-bin", "")]
+unit.TIMING = []
+unit.ALONE = []
+unit.SWEEP_INTERVAL_S = 0.4
+sys.argv = ["tests/unit.py", "--no-build", "-j", "2"]
+unit.main()
+"""
+        env = dict(os.environ, UNIT_TIMEOUT="10")
+        p = subprocess.run(
+            [sys.executable, "-B", "-c", sweep_driver, TESTS_DIR, self.tmp],
+            capture_output=True, text=True, env=env, timeout=15,
+        )
+        out = p.stdout + p.stderr
+        self._record_pids_for_cleanup()
+        self.assertNotEqual(p.returncode, 0, f"expected periodic sweep to catch short-lived setsid leak:\n{out}")
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        self.assertTrue(os.path.exists(pids_path), f"leaking chunk never wrote pids:\n{out}")
+        with open(pids_path) as fh:
+            _child_pid, leaked_pid = map(int, fh.read().split())
+        self.assertIn("unit: LEAK: a_fast_leak_test", out)
+        self.assertIn(str(leaked_pid), out)
+        self.assertIn("unit: FAILED: a_fast_leak_test (LEAK)", out)
+        self.assertNotIn("b_slow_test (LEAK)", out)
+        deadline = time.monotonic() + 2.0
+        while pid_alive(leaked_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(leaked_pid), f"leaked short-lived setsid pid {leaked_pid} still alive")
+
+    def test_batch_sweep_matches_token_only(self):
+        sys.path.insert(0, TESTS_DIR)
+        import unit
+        # Spawn a session leader that forks a child (same pgid/sid, NO matching token) and exits,
+        # so leader_pid is dead (not reused) while the child still carries pgid == sid == leader_pid.
+        env_clean = {k: v for k, v in os.environ.items() if k != "DECKHAND_UNIT_CHUNK"}
+        launcher = subprocess.Popen(
+            [
+                sys.executable, "-c",
+                "import os, subprocess; p = subprocess.Popen(['sleep', '30']); print(os.getpid(), p.pid, flush=True)",
+            ],
+            env=env_clean, stdout=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        line = launcher.stdout.readline().strip()
+        launcher.stdout.close()
+        launcher.wait(timeout=5)
+        dead_leader_pid, pgid_child_pid = map(int, line.split())
+        self.pids_to_clean.append(pgid_child_pid)
+        token = f"unit-test-tok-{os.getpid()}-{time.monotonic_ns()}"
+        # Use Python (not SIP-protected /bin/sleep) so ps -E exposes DECKHAND_UNIT_CHUNK on macOS.
+        p_tagged = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            env=dict(env_clean, DECKHAND_UNIT_CHUNK=token),
+            start_new_session=True,
+        )
+        self.pids_to_clean.append(p_tagged.pid)
+        try:
+            # Token-only batch sweep (pgid_sid_meta=None, as used for retired older chunks):
+            # MUST NOT match pgid_child_pid by pgid/sid.
+            got_batch = unit.find_all_chunk_leaks(
+                [("reused_pid_chunk", dead_leader_pid, "nonexistent-token-xyz")],
+            )
+            self.assertEqual(got_batch, {}, f"token-only batch sweep matched by pgid/sid: {got_batch}")
+            # Fresh/immediate scan (pgid_sid_meta set): DOES catch pgid_child_pid.
+            imm = [("imm_chunk", dead_leader_pid, "nonexistent-token-xyz")]
+            got_imm = unit.find_all_chunk_leaks(imm, pgid_sid_meta=imm)
+            self.assertIn(pgid_child_pid, [pid for pid, _ in got_imm.get("imm_chunk", [])])
+            # Token-only batch sweep with tagged token: matches ONLY p_tagged under tagged_chunk.
+            got_tagged = unit.find_all_chunk_leaks(
+                [("other_chunk", dead_leader_pid, "nonexistent-token-xyz"), ("tagged_chunk", 99999999, token)],
+            )
+            self.assertIn("tagged_chunk", got_tagged)
+            self.assertNotIn("other_chunk", got_tagged)
+            self.assertIn(p_tagged.pid, [pid for pid, _ in got_tagged["tagged_chunk"]])
+        finally:
+            kill_pid(pgid_child_pid)
+            p_tagged.kill()
+            p_tagged.wait()
 
     def test_batch_sweep_attributes_setsid_leak_to_exact_chunk(self):
         self.write_test_file("a_clean_test.odin", ["clean_a"])

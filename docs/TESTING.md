@@ -116,6 +116,9 @@ child's process group (`SIGTERM`, then `SIGKILL` after 2 s), logs
 command, then continues with the remaining files and exits non-zero. Because Odin's test runner
 normally prints only a header before its final summary, a hung process's log may not name which
 test stalled; narrow it down by rerunning individual tests from the printed list with `--only NAME`.
+If the runner itself receives `SIGINT`, `SIGTERM`, or `SIGHUP` (or exits on an error), it sends
+`SIGTERM` then `SIGKILL` to every live child process group before exiting `128+signo`; `SIGKILL` of
+the runner itself cannot be caught, so child test groups may outlive a hard-killed runner.
 `--only NAME,…` runs named tests (`python3 tests/unit.py --only docs_cover_actions_and_commands`:
 the docs check, after one `./build.sh`); `--no-build` skips the test build.
 

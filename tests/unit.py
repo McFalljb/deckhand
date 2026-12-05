@@ -21,6 +21,7 @@ Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--shard I
 Logs: build/unit/<chunk>.log. Never runs a real pi or claude (the tests use stand-ins).
 """
 import argparse
+import atexit
 import concurrent.futures as cf
 import glob
 import json
@@ -32,6 +33,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +43,34 @@ TIMES = "build/unit-times.json"
 # (home_test, ~55-100 s on a loaded machine), well under CI's 20 min unit job limit.
 DEFAULT_TIMEOUT = 600
 KILL_GRACE = 2.0
+
+_live_lock = threading.Lock()
+_live_procs = set()
+_shutting_down = False
+_in_cleanup = False
+_stop_signal = 0
+
+
+class _Interrupted(BaseException):
+    def __init__(self, signo):
+        super().__init__(signo)
+        self.signo = signo
+
+
+def _ignore_stop_signals():
+    for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, signal.SIG_IGN)
+
+
+def _handle_signal(signo, _frame):
+    global _stop_signal
+    if not _stop_signal:
+        _stop_signal = signo
+    if _in_cleanup:
+        return
+    raise _Interrupted(signo)
 # Tests with time budgets (perf_expect: reported, gating only at 10x): run last, alone, so their
 # numbers mean something (see docs/TESTING.md, "Timing tests")
 TIMING = [
@@ -119,37 +149,67 @@ def capture_sample(pid, log):
     return sample_log if os.path.exists(sample_log) and os.path.getsize(sample_log) > 0 else ""
 
 
-def kill_process_group(p, grace=KILL_GRACE):
-    """SIGTERM the process group (leader p.pid), wait up to grace, then SIGKILL any survivors."""
-    try:
-        os.killpg(p.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+def kill_process_groups(procs, grace=KILL_GRACE):
+    """SIGTERM every process group in procs, wait up to grace, then SIGKILL any survivors."""
+    if not procs:
+        return
+    for p in procs:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
     deadline = time.monotonic() + grace
     while True:
-        if p.poll() is not None:
+        alive = []
+        for p in procs:
+            if p.poll() is None:
+                alive.append(p)
+                continue
             try:
                 os.killpg(p.pid, 0)
+                alive.append(p)
             except (ProcessLookupError, PermissionError):
-                return
+                pass
+        if not alive:
+            return
         rem = deadline - time.monotonic()
         if rem <= 0:
             break
-        if p.poll() is None:
-            try:
-                p.wait(timeout=min(0.05, rem))
-            except subprocess.TimeoutExpired:
-                pass
-        else:
-            time.sleep(min(0.05, rem))
+        time.sleep(min(0.05, rem))
+    for p in procs:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    for p in procs:
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def kill_process_group(p, grace=KILL_GRACE):
+    kill_process_groups([p], grace=grace)
+
+
+def cleanup_live_procs(grace=KILL_GRACE):
+    """Idempotently terminate and reap every live child process group."""
+    global _shutting_down, _in_cleanup
+    prev = _in_cleanup
+    _in_cleanup = True
     try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    try:
-        p.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
+        while True:
+            with _live_lock:
+                _shutting_down = True
+                procs = list(_live_procs)
+            if not procs:
+                return
+            kill_process_groups(procs, grace=grace)
+            with _live_lock:
+                for p in procs:
+                    _live_procs.discard(p)
+    finally:
+        _in_cleanup = prev
 
 
 def log_mentions_test(text, test_names):
@@ -168,21 +228,38 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
     timed_out = False
     sample_log = ""
     rc = -1
+    p = None
     with open(log, "w") as fh:
-        p = subprocess.Popen(
-            [os.path.join(ROOT, binary), "-tests:" + ",".join(tests)],
-            cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        with _live_lock:
+            if _shutting_down:
+                return name, False, 0, 0.0, log, False, ""
+            p = subprocess.Popen(
+                [os.path.join(ROOT, binary), "-tests:" + ",".join(tests)],
+                cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            try:
+                _live_procs.add(p)
+            except BaseException:
+                kill_process_group(p)
+                raise
         try:
             rc = p.wait(timeout=timeout)
             secs = time.monotonic() - t0
         except subprocess.TimeoutExpired:
             secs = time.monotonic() - t0
+            if _shutting_down:
+                return name, False, 0, secs, log, False, ""
             timed_out = True
             sample_log = capture_sample(p.pid, log)
             kill_process_group(p)
             print(f"unit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}", flush=True)
+        finally:
+            if p is not None and p.poll() is not None:
+                with _live_lock:
+                    _live_procs.discard(p)
+    if _shutting_down:
+        return name, False, 0, secs, log, False, ""
     with open(log, errors="replace") as fh:
         text = fh.read()
     m = re.search(r"Finished (\d+) tests? in", text)
@@ -283,6 +360,12 @@ def main():
         last = {}
     order = sorted(chunks, key=lambda c: -last.get(c, len(chunks[c]) * 0.2))
 
+    atexit.register(cleanup_live_procs)
+    for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, _handle_signal)
+
     shutil.rmtree(LOGS, ignore_errors=True)
     os.makedirs(LOGS)
     # /tmp, not $TMPDIR (/var/folders/...): tests nest folders in TMPDIR and put a socket there
@@ -290,19 +373,35 @@ def main():
     chunk_tests = dict(chunks)
     results = []
     p0 = time.monotonic()
-    with cf.ThreadPoolExecutor(jobs) as ex:
+    ex = cf.ThreadPoolExecutor(jobs)
+    try:
         futs = [ex.submit(run_chunk, c, chunks[c], tmp_root, i, bin_of[chunks[c][0]], timeout) for i, c in enumerate(order)]
         for f in cf.as_completed(futs):
             results.append(f.result())
-    par_secs = time.monotonic() - p0
-    t0 = time.monotonic()
-    # the timing tests, one process per package they are in, one after the other
-    for k, binary in enumerate(sorted({bin_of[n] for n in timing})):
-        group = [n for n in timing if bin_of[n] == binary]
-        name = "timing" if k == 0 else "timing-%d" % k
-        chunk_tests[name] = group
-        results.append(run_chunk(name, group, tmp_root, len(order) + k, binary, timeout))
-    timing_secs = time.monotonic() - t0
+        par_secs = time.monotonic() - p0
+        t0 = time.monotonic()
+        # the timing tests, one process per package they are in, one after the other
+        for k, binary in enumerate(sorted({bin_of[n] for n in timing})):
+            group = [n for n in timing if bin_of[n] == binary]
+            name = "timing" if k == 0 else "timing-%d" % k
+            chunk_tests[name] = group
+            results.append(run_chunk(name, group, tmp_root, len(order) + k, binary, timeout))
+        timing_secs = time.monotonic() - t0
+    except _Interrupted as exc:
+        _ignore_stop_signals()
+        cleanup_live_procs()
+        ex.shutdown(wait=False, cancel_futures=True)
+        signo = _stop_signal or exc.signo
+        print(f"unit: interrupted by signal {signo}; stopped child test processes", file=sys.stderr, flush=True)
+        sys.exit(128 + signo)
+    except BaseException:
+        cleanup_live_procs()
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        ex.shutdown(wait=True)
+    finally:
+        cleanup_live_procs()
 
     if not any(not r[1] for r in results):
         shutil.rmtree(tmp_root, ignore_errors=True)

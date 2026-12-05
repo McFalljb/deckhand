@@ -217,6 +217,71 @@ class UnitRunnerTimeout(unittest.TestCase):
             rc, out, _ = self.run_runner(extra_args=args, env_extra=extra_env, outer_timeout=10)
             self.assertNotEqual(rc, 0, f"expected error for env={env_val!r} args={args!r}:\n{out}")
 
+    def _assert_signal_cleans_up(self, sig, test_name):
+        self.write_test_file("a_hang_test.odin", [test_name])
+        env = dict(os.environ, UNIT_JOBS="1", UNIT_TIMEOUT="30")
+        cmd = [
+            sys.executable, "-B", "-c", DRIVER,
+            TESTS_DIR, self.tmp, "[]", "[]",
+        ]
+        p = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, env=env, start_new_session=True,
+        )
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        try:
+            deadline = time.monotonic() + 5.0
+            while not os.path.exists(pids_path) and time.monotonic() < deadline:
+                if p.poll() is not None:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(pids_path), "fake hung test never started")
+            with open(pids_path) as fh:
+                child_pid, grandchild_pid = map(int, fh.read().split())
+            self.pids_to_clean.extend([child_pid, grandchild_pid])
+            self.assertTrue(pid_alive(child_pid), "child should be alive before signal")
+            self.assertTrue(pid_alive(grandchild_pid), "grandchild should be alive before signal")
+
+            # Signal ONLY the runner PID (not its process group): the runner must clean up its
+            # detached start_new_session child groups itself.
+            t0 = time.monotonic()
+            os.kill(p.pid, sig)
+            if "stubborn" in test_name:
+                # A second signal during the SIGTERM->SIGKILL grace period must not skip SIGKILL.
+                time.sleep(0.3)
+                try:
+                    os.kill(p.pid, sig)
+                except ProcessLookupError:
+                    pass
+            try:
+                out, _ = p.communicate(timeout=8)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                out, _ = p.communicate()
+                self.fail(f"runner did not exit promptly after {sig.name}:\n{out}")
+            secs = time.monotonic() - t0
+            self.assertEqual(p.returncode, 128 + int(sig), f"expected exit {128 + int(sig)} on {sig.name}:\n{out}")
+            self.assertLess(secs, 8, f"runner cleanup after {sig.name} took {secs:.1f}s:\n{out}")
+
+            wait_dead = time.monotonic() + 2.0
+            while (pid_alive(child_pid) or pid_alive(grandchild_pid)) and time.monotonic() < wait_dead:
+                time.sleep(0.05)
+            self.assertFalse(pid_alive(child_pid), f"child pid {child_pid} survived runner {sig.name}")
+            self.assertFalse(pid_alive(grandchild_pid), f"grandchild pid {grandchild_pid} survived runner {sig.name}")
+        finally:
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+
+    def test_sigterm_to_runner_cleans_up_children(self):
+        self._assert_signal_cleans_up(signal.SIGTERM, "hang_stubborn_term")
+
+    def test_sigint_to_runner_cleans_up_children(self):
+        self._assert_signal_cleans_up(signal.SIGINT, "hang_int")
+
 
 if __name__ == "__main__":
     unittest.main()

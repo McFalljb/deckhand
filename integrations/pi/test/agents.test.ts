@@ -288,8 +288,8 @@ test("model-rules adds gpt_rules only for GPT models, expands ~ in PI_CODING_AGE
 	}
 });
 
-test("extractPiSystemPrompt prefers Deckhand/pi tools (bash_bg, subagent, browser/todo) over built-ins when bridged", () => {
-	const prompt = extractPiSystemPrompt({}, [{ name: "subagents_enable" }, { name: "bash_bg" }, { name: "browser_tabs" }]);
+test("extractPiSystemPrompt prefers Deckhand/pi tools (bash_bg, subagent, action_item, browser/todo) over built-ins when bridged", () => {
+	const prompt = extractPiSystemPrompt({}, [{ name: "subagents_enable" }, { name: "bash_bg" }, { name: "action_item" }, { name: "browser_tabs" }]);
 	assert.ok(prompt);
 	assert.match(prompt, /deckhand\.reviewer/);
 	assert.match(prompt, /deckhand\.researcher/);
@@ -297,10 +297,13 @@ test("extractPiSystemPrompt prefers Deckhand/pi tools (bash_bg, subagent, browse
 	assert.match(prompt, /deckhand\.worker/);
 	assert.match(prompt, /prefer bash_bg \/ monitor \/ wake_later/);
 	assert.match(prompt, /over built-in invoke_subagent/);
+	assert.match(prompt, /right-sidebar action item with action_item/);
+	assert.match(prompt, /keep ask_user for blocking questions/);
 	assert.match(prompt, /Prefer Deckhand\/pi MCP tools/);
 
 	const withoutSubagentsOrShell = extractPiSystemPrompt({}, [{ name: "browser_open" }]);
 	assert.ok(withoutSubagentsOrShell);
 	assert.doesNotMatch(withoutSubagentsOrShell, /deckhand\.reviewer/);
 	assert.doesNotMatch(withoutSubagentsOrShell, /bash_bg/);
+	assert.doesNotMatch(withoutSubagentsOrShell, /action_item/);
 });

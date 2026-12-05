@@ -566,6 +566,11 @@ export function extractPiSystemPrompt(
 				"For spawning fresh isolated peer Pi tabs (e.g. running /autoresearch or separate agent arms), use pi_tab_open / pi_tab_status / pi_tab_send / pi_tab_close; native wakeups arrive automatically when peers finish.",
 			);
 		}
+		if (toolSet.has("action_item")) {
+			hints.push(
+				"For non-blocking questions, choices, or clarifications while you still have independent work to do, file a right-sidebar action item with action_item (answers arrive automatically when your turn ends or when idle — never poll list); keep ask_user for blocking questions where you cannot proceed.",
+			);
+		}
 		if (toolSet.has("todo") || toolSet.has("browser_tabs") || toolSet.has("desk_show") || toolSet.has("web_search")) {
 			hints.push(
 				"Prefer Deckhand/pi MCP tools (browser_*, desk_show, app_*, todo, ask_user, web_search/fetch_content) over overlapping built-in equivalents so panels, browser tabs, and policies stay integrated with Deckhand.",

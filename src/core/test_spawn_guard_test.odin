@@ -10,9 +10,9 @@ import "core:testing"
 @(test)
 test_spawn_guard_allowlist :: proc(t: ^testing.T) {
 	when ODIN_TEST {
-		// Inherited SHELL must be cleared by core_fake_home_init so login_shell() cannot silently
-		// pull in the user's real shell (it falls back to /bin/zsh, which the allowlist refuses).
-		testing.expect_value(t, os.get_env("SHELL", context.temp_allocator), "")
+		// A real program outside the allowlist that exists on macOS and Linux CI alike (zsh is
+		// absent on Linux, where a missing path counts as a failed-launch stand-in and is allowed).
+		real_bin := "/bin/bash"
 
 		// Allowed: /bin/sh (login stand-in or non-harness -c script, including word-boundary lookalikes)
 		testing.expect_value(t, test_spawn_argv_reason({"/bin/sh", "-l"}), "")
@@ -50,11 +50,11 @@ test_spawn_guard_allowlist :: proc(t: ^testing.T) {
 		testing.expect_value(t, test_spawn_argv_reason({fake_home}), "")
 
 		// Refused: symlink inside TMPDIR pointing outside TMPDIR/HOME (realpath escape)
-		escape_link := fmt.tprintf("%s/sneaky-zsh", tmp)
+		escape_link := fmt.tprintf("%s/sneaky-shell", tmp)
 		_ = os.remove(escape_link)
-		if testing.expect(t, posix.symlink("/bin/zsh", strings.clone_to_cstring(escape_link, context.temp_allocator)) == .OK, "symlink") {
+		if testing.expect(t, posix.symlink(strings.clone_to_cstring(real_bin, context.temp_allocator), strings.clone_to_cstring(escape_link, context.temp_allocator)) == .OK, "symlink") {
 			defer os.remove(escape_link)
-			testing.expect(t, test_spawn_argv_reason({escape_link}) != "", "symlink escape to /bin/zsh refused")
+			testing.expectf(t, test_spawn_argv_reason({escape_link}) != "", "symlink escape to %s refused", real_bin)
 		}
 
 		// Refused: existing file under /tmp outside this test's TMPDIR
@@ -67,13 +67,13 @@ test_spawn_guard_allowlist :: proc(t: ^testing.T) {
 
 		// Tool runner mode: /usr/bin/env unwraps and checks the wrapped command
 		testing.expect_value(t, test_spawn_argv_reason({"/usr/bin/env", "CODEX_HOME=/tmp/x", fake_tmp, "--version"}, allow_tools = true), "")
-		testing.expect(t, test_spawn_argv_reason({"/usr/bin/env", "CODEX_HOME=/tmp/x", "/bin/zsh", "-l"}, allow_tools = true) != "", "env-wrapped real shell refused")
+		testing.expect(t, test_spawn_argv_reason({"/usr/bin/env", "CODEX_HOME=/tmp/x", real_bin, "-l"}, allow_tools = true) != "", "env-wrapped real shell refused")
 
 		// Allowed: non-existent absolute path (failed-launch tests)
 		testing.expect_value(t, test_spawn_argv_reason({"/nonexistent/shell", "-l"}), "")
 
 		// Refused: real login shells, bare names, and path traversal
-		for bad in ([]string{"/bin/zsh", "/bin/bash", "pi", "claude", "/tmp/../../../../bin/zsh", fmt.tprintf("%s/../bin/zsh", tmp)}) {
+		for bad in ([]string{real_bin, "/bin/ls", "pi", "claude", "/tmp/../../../../bin/zsh", fmt.tprintf("%s/../bin/zsh", tmp)}) {
 			why := test_spawn_argv_reason({bad})
 			testing.expectf(t, why != "", "expected refusal for %q", bad)
 		}

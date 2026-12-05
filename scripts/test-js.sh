@@ -14,7 +14,7 @@ if [ "${1:-}" != pi ]; then
 fi
 mkdir -p build
 log=build/pi-integration-tests.log
-if ! (cd integrations/pi && node --test test/unit.test.ts test/deckhand.test.ts test/kit.test.ts \
+if ! (cd integrations/pi && node --test --test-timeout=120000 test/unit.test.ts test/deckhand.test.ts test/kit.test.ts \
   test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts \
   test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts test/memory.test.ts test/action-items.test.ts test/panel-action.test.ts test/subagent-cards.test.ts) > "$log" 2>&1; then
   grep -n -A 12 -E '^not ok |^  ✖' "$log" | head -80 || true

@@ -405,6 +405,8 @@ test_guards() {
   python3 -B tests/scenes_test.py -q
   # the memory benchmark & local telemetry report utility
   python3 -B tests/memory_bench_test.py -q
+  # the unit test runner's per-process timeout and process-group kill
+  python3 -B tests/unit_test.py -q
   # every environment read names a known variable (test knobs go through hook_env)
   python3 -I scripts/check-env-reads.py
   sh tests/check-env-reads-test.sh

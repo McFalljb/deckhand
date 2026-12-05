@@ -180,7 +180,7 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   `agentInfo.version` a bare `1.5.18`), no fs and no terminal capability; agy older than 1.5.1
   is refused; prompt blocks go only in the kinds `promptCapabilities` names (1.5.18: images and
   embedded resources, no audio; another becomes a short note); `session/new`, `session/resume`, or
-  `session/fork` (agy 1.5.25+ advertises `sessionCapabilities.fork`, validated to return a distinct
+  `session/fork` (agy 1.5.23+ advertises `sessionCapabilities.fork`, validated to return a distinct
   `sessionId` and honoring `_meta.antigravity.systemPrompt.append`), agy's `default` mode, then the
   model and thinking by config option
   (`session/set_config_option`, `model` and the `thought_level` category). `authenticate` with
@@ -424,13 +424,16 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
     or a no-delegation sentence ("Antigravity's built-in invoke_subagent, define_subagent and swarm
     are blocked in this session.") in read-only/child sessions (printing the Deckhand-first
     sentence alongside it only when `subagent` is bridged).
-  - **Atlas tool-less runs (`DECKHAND_NO_TOOLS=1`)**: on managed profiles (`prepareProfile` with
-    `noTools: true`, never `inPlace`), `ensureNoToolsAgent` writes
+  - **Atlas tool-less runs (`DECKHAND_NO_TOOLS=1`)**: on `agy 1.5.25+` (once the binary version is
+    known via `agy-seen.json` or an ACP `initialize` handshake), session launches pass
+    `--include-default-customizations=false` and, on Deckhand-managed profiles (`prepareProfile`
+    with `noTools: true`, never `inPlace`), `ensureNoToolsAgent` writes
     `<profile>/config/agents/deckhand-notools.md` (`tools: []`, `0600` atomic write, refusing
     symlinks on `config/`, `agents/`, and the file, skipping identical rewrites) and `agyArgs`
-    passes `--include-default-customizations=false` (plus `--agent deckhand-notools` when the agent
-    file is installed; never on `--login`), suppressing built-in tools and default customizations
-    natively while `agy-approvals.ts` `noToolsSession()` remains fail-closed defense-in-depth.
+    adds `--agent deckhand-notools` (never on `--login` or non-session probes/version/logout).
+    This strips built-in tools down to `agy`'s always-present `manage_task` and persists across
+    `session/resume`, while `agy-approvals.ts` `noToolsSession()` always enforces fail-closed
+    refusal underneath on every `agy` version and in-place profile.
 - **Approvals** (`lib/agy-approvals.ts` `decide`, during a turn of a tab or of the tool; outside a
   turn, and in probes, everything is declined as before: `answerAgentRequest`). agy stays in its
   `default` mode (fail closed, as above), where it asks, and each request is answered once: agy's
@@ -523,13 +526,15 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   it: per profile, `antigravity-acp/deckhand-sessions/` keeps each session's answers ({ts, ok},
   written temp then rename) and a lock (O_EXCL, with the holder's pid; a dead holder's is taken
   over). When the session ends at the last answer (`endsAt`) but another live pi session holds its
-  lock (e.g. `/fork` while the parent tab stays open, or a claim race on `resume`), Deckhand calls
-  `session/fork` (agy 1.5.25+) to fork a distinct child session with full history and its own MCP
-  bridge without disturbing the parent's lock, seeding the new session's ledger record immediately.
-  When `session/resume` or `session/fork` is unsupported, returns ACP `-32002`
-  (`RESOURCE_NOT_FOUND`), cannot confirm `default` mode, or returns the parent's own session id, or
-  when history diverged (another provider answered, `/tree` or `/fork` to an older answer, no
-  record), Deckhand falls back cleanly to a new agy session with the transcript as text first. Idle
+  lock (e.g. `/fork` while the parent tab stays open and idle), Deckhand calls `session/fork`
+  (agy 1.5.23+) to fork a distinct child session with full history and its own MCP bridge without
+  disturbing the parent's lock, seeding the new session's ledger record immediately. When the
+  parent session is mid-turn (tracked in-process and cross-process via `busyPid`/`rev` in the
+  ledger) or races during fork, when a `resume` claim races with another tab, when `session/resume`
+  or `session/fork` is unsupported, returns ACP `-32002` (`RESOURCE_NOT_FOUND`), cannot confirm
+  `default` mode, or returns the parent's own session id, or when history diverged (another
+  provider answered, `/tree` or `/fork` to an older answer, no record), Deckhand falls back cleanly
+  to a new agy session with the transcript as text first. Idle
   `agy` processes (not busy, no active turn, not waiting for an answer, and advertising
   `sessionCapabilities.resume` or having no produced turns yet) are closed automatically after 15
   minutes (`DEFAULT_IDLE_TIMEOUT_MS`) to reclaim RAM while keeping the session id and ledger claim

@@ -363,7 +363,7 @@ names the command to run.
   compact` also restates them so they arrive on the next turn.
   Deckhand goes on in agy's session only when it holds exactly the conversation you see. If you
   `/fork` from the latest answer while another pi session still holds that agy session, Deckhand
-  forks the agy session natively (`session/fork` on agy 1.5.25+) so the new branch keeps full
+  forks the agy session natively (`session/fork` on agy 1.5.23+) so the new branch keeps full
   history without affecting the original tab. If another model answered earlier, you went back in
   `/tree`, `/fork`ed or `/resume`d an older branch, or agy cannot resume or fork that session,
   Deckhand starts a new agy session and gives it the conversation so far as text. Idle agy

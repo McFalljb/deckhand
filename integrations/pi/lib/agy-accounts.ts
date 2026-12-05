@@ -36,7 +36,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { groupAlive, reapGroup, signalGroup } from "./acp.ts";
+import { AGY_NO_TOOLS_FLAGS_MIN_VERSION, agyTooOld, groupAlive, parseAgyVersion, reapGroup, signalGroup } from "./acp.ts";
 import { alive, pruneLedger } from "./agy-ledger.ts";
 import { readLock, tryLock, unlock } from "./agy-lock.ts";
 import type { ApprovalMode } from "./agy-approvals.ts";
@@ -302,6 +302,29 @@ export function noteAgySeen(root: string, agyPath: string, version: string) {
 		fs.mkdirSync(root, { recursive: true, mode: 0o700 });
 		writeAtomic(file, `${body}\n`);
 	} catch {}
+}
+
+/**
+ * Reads `<root>/agy-seen.json` and returns the recorded version only when `path`, `size`, and
+ * `mtime` (in whole seconds) match the current binary at `agyPath`; otherwise undefined.
+ */
+export function seenAgyVersion(root: string, agyPath: string): string | undefined {
+	if (!path.isAbsolute(agyPath)) return undefined;
+	try {
+		const st = fs.statSync(agyPath);
+		if (!st.isFile()) return undefined;
+		const raw = JSON.parse(fs.readFileSync(path.join(root, "agy-seen.json"), "utf8"));
+		if (!isObj(raw)) return undefined;
+		if (raw.path !== agyPath || raw.size !== st.size || raw.mtime !== Math.floor(st.mtimeMs / 1000)) return undefined;
+		return typeof raw.version === "string" && raw.version.trim() ? raw.version.trim() : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Whether `version` is a parseable agy version that supports `--include-default-customizations=false` and `--agent`. */
+export function supportsNoToolsFlags(version: string | undefined): boolean {
+	return !!parseAgyVersion(version) && !agyTooOld(version, AGY_NO_TOOLS_FLAGS_MIN_VERSION);
 }
 
 /**

@@ -11,7 +11,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { AcpConnection, agyEnv, agyTooOld, answerAgentRequest, CLIENT_INFO, CLOSE_STDIN_WAIT_MS, CLOSE_TERM_GRACE_MS, findAgy, initializeParams, NOT_FOUND, parseAgyVersion, RESOURCE_NOT_FOUND, SignInRequired, signInLink } from "../lib/acp.ts";
 import { AgySession, agyVersion, modelsOf, probeModels, SIGN_IN_HINT } from "../lib/agy.ts";
-import { agyEnvFor, cachedModels, claimListing, dataRoot, DECKHAND_NOTOOLS_AGENT_NAME, linkUserConfig, loadAccounts, noteModels, noteModelThinking, PLANS_URL, profileOf, riderReason, storedAccounts, sweepRunDirs, updateAccounts } from "../lib/agy-accounts.ts";
+import { agyEnvFor, cachedModels, claimListing, dataRoot, DECKHAND_NOTOOLS_AGENT_NAME, linkUserConfig, loadAccounts, noteAgySeen, noteModels, noteModelThinking, PLANS_URL, profileOf, riderReason, seenAgyVersion, storedAccounts, supportsNoToolsFlags, sweepRunDirs, updateAccounts } from "../lib/agy-accounts.ts";
 import { fileLedger } from "../lib/agy-ledger.ts";
 import { agyLogin, CODE_REDIRECT_URI, linkInLine, loginAnswer, parseSignInLink } from "../lib/agy-login.ts";
 import { compactionNotice, createAntigravity, DEFAULT_IDLE_TIMEOUT_MS, modelList, planTurn, RETRY_NOTE, SUMMARY_TEXT, thinkingLevelMapOf } from "../lib/antigravity.ts";
@@ -3327,7 +3327,7 @@ test("agy 1.5.25 session/fork & -32002 fallbacks: FAKE_AGY_NO_FORK, -32002 on re
 	const u = (t: string) => ({ role: "user", content: t, timestamp: 1 });
 	const a = (ts: number) => ({ role: "assistant", provider: "antigravity", responseId: "S", timestamp: ts, content: [{ type: "text", text: "ok" }] });
 	const { prior: _p, ...fp } = planTurn([u("x"), a(5), u("y")], undefined, "antigravity", () => false, () => true) as any;
-	assert.deepEqual(fp, { blocks: [{ type: "text", text: "y" }], mode: "fork", forkId: "S" });
+	assert.deepEqual(fp, { blocks: [{ type: "text", text: "y" }], mode: "fork", forkId: "S", forkTs: 5 });
 	// Same session id with endsAt false (/tree jump-back) never forks even if forkable returns true
 	const tb = planTurn([u("x"), a(5), u("y")], { acpSessionId: "S", produced: [{ ts: 5, ok: true }, { ts: 6, ok: true }] }, "antigravity", () => false, () => true) as any;
 	assert.equal(tb.mode, "new");
@@ -3511,31 +3511,338 @@ test("agy 1.5.25 idle session reaper: closes idle agy after idleTimeoutMs, trans
 	}
 });
 
-test("Atlas DECKHAND_NO_TOOLS=1 extension launch creates deckhand-notools.md and passes --include-default-customizations=false --agent deckhand-notools", async () => {
-	const f = fake();
-	const a = signedInAccountsEnv({ FAKE_AGY_LOG: f.log });
+test("Fix 1: session/fork guards against busy parent (in-process, cross-process busyPid, dead busyPid), removes resume-to-fork claim-race downgrade, and rejects post-fork TOCTOU races", async () => {
+	const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+	const waitUntil = async (fn: () => boolean, maxMs = 2000) => {
+		const end = Date.now() + maxMs;
+		while (!fn() && Date.now() < end) await wait(15);
+		assert.ok(fn(), "condition met before timeout");
+	};
+	const ledgerFileFor = (dir: string, id: string) => path.join(dir, `${createHash("sha256").update(id).digest("hex").slice(0, 32)}.json`);
+
+	// 1. Same-process parent mid-turn (busy): child refuses session/fork and falls back to session/new + catchUpText
+	{
+		const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "fork-busy-inproc-"));
+		const r = rig({}, { ledgerDir });
+		try {
+			const a1 = (await r.turn("one")).msg;
+			const parentId = a1.responseId;
+			const ledger = fileLedger(ledgerDir);
+			const ac = new AbortController();
+			const slowP = drive(r.ag.provider.streamSimple(MODEL, { messages: [...r.messages, user("slow")] }, { sessionId: "pi-1", signal: ac.signal }));
+			await waitUntil(() => ledger.busy(parentId, {}));
+			const child = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [...r.messages, user("child during busy")] }, { sessionId: "pi-child" }))).msg;
+			assert.equal(child.stopReason, "stop", child.errorMessage);
+			assert.notEqual(child.responseId, parentId);
+			assert.ok(!r.f.read().some((m) => m.method === "session/fork"), "must not call session/fork while parent is busy in-process");
+			const childPrompt = r.f.read().filter((m) => m.method === "session/prompt" && m.params.sessionId === child.responseId)[0].params.prompt;
+			assert.match(childPrompt[0].text, /^\[The conversation so far[\s\S]*User: one/);
+			assert.deepEqual(childPrompt[1], { type: "text", text: "child during busy" });
+			ac.abort();
+			await slowP;
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+
+	// 2. Cross-process busyPid: live busyPid blocks session/fork; dead busyPid allows session/fork
+	{
+		const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "fork-busy-xproc-"));
+		const r = rig({}, { ledgerDir });
+		const sleeper = spawn("sleep", ["30"]);
+		try {
+			const a1 = (await r.turn("seed")).msg;
+			const parentId = a1.responseId;
+			const recPath = ledgerFileFor(ledgerDir, parentId);
+			const rec = JSON.parse(readFileSync(recPath, "utf8"));
+			writeFileSync(recPath, JSON.stringify({ ...rec, busyPid: sleeper.pid }), { mode: 0o600 });
+			const blocked = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [...r.messages, user("blocked xproc")] }, { sessionId: "pi-xproc-1" }))).msg;
+			assert.equal(blocked.stopReason, "stop", blocked.errorMessage);
+			assert.ok(!r.f.read().some((m) => m.method === "session/fork"), "live cross-process busyPid must block session/fork");
+			const blockedPrompt = r.f.read().filter((m) => m.method === "session/prompt" && m.params.sessionId === blocked.responseId)[0].params.prompt;
+			assert.match(blockedPrompt[0].text, /^\[The conversation so far[\s\S]*User: seed/);
+
+			// Kill sleeper so busyPid is dead -> session/fork is now allowed
+			sleeper.kill("SIGKILL");
+			await new Promise((res) => sleeper.once("exit", res));
+			const allowed = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [...r.messages, user("allowed dead pid")] }, { sessionId: "pi-xproc-2" }))).msg;
+			assert.equal(allowed.stopReason, "stop", allowed.errorMessage);
+			assert.notEqual(allowed.responseId, parentId);
+			assert.ok(r.f.read().some((m) => m.method === "session/fork"), "dead busyPid must allow session/fork");
+			const allowedPrompt = r.f.read().filter((m) => m.method === "session/prompt" && m.params.sessionId === allowed.responseId)[0].params.prompt;
+			assert.deepEqual(allowedPrompt, [{ type: "text", text: "allowed dead pid" }]);
+		} finally {
+			try { sleeper.kill("SIGKILL"); } catch {}
+			await r.ag.closeAll();
+		}
+	}
+
+	// 3. Resume claim race (!ledger.claim): falls back to session/new + catchUpText instead of downgrading to session/fork
+	{
+		const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "resume-claim-race-"));
+		const r1 = rig({}, { ledgerDir });
+		const a1 = (await r1.turn("initial")).msg;
+		const sid = a1.responseId;
+		await r1.ag.closeAll();
+		const ledger = fileLedger(ledgerDir);
+		const racer = {};
+		let racedOnce = false;
+		const r2 = rig({}, {
+			ledgerDir,
+			launch: () => {
+				if (!racedOnce) {
+					racedOnce = true;
+					assert.equal(ledger.claim(sid, racer), true, "racer claims session between planTurn and ledger.claim");
+				}
+				return {};
+			},
+		});
+		try {
+			const res = (await drive(r2.ag.provider.streamSimple(MODEL, { messages: [...r1.messages, user("after race")] }, { sessionId: "pi-2" }))).msg;
+			assert.equal(res.stopReason, "stop", res.errorMessage);
+			assert.notEqual(res.responseId, sid);
+			assert.ok(!r2.f.read().some((m) => m.method === "session/fork"), "claim race on resume must NOT downgrade to session/fork");
+			assert.ok(!r2.f.read().some((m) => m.method === "session/resume"), "claim race must not call session/resume");
+			const sent = r2.prompts().at(-1)!;
+			assert.match(sent[0].text, /^\[The conversation so far[\s\S]*User: initial/);
+			assert.deepEqual(sent[1], { type: "text", text: "after race" });
+		} finally {
+			ledger.release(sid, racer);
+			await r2.ag.closeAll();
+		}
+	}
+
+	// 4. Post-fork TOCTOU race: parent becomes busy while session/fork is in flight -> raced fork is closed and falls back to session/new + catchUpText
+	{
+		const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "fork-toctou-"));
+		const r = rig({}, { ledgerDir });
+		const ledger = fileLedger(ledgerDir);
+		const racingParent = {};
+		let raced = false;
+		const rChild = createAntigravity({
+			agyPath: FAKE,
+			cwd: () => r.f.cwd,
+			env: r.f.env,
+			ledgerDir,
+			spawnImpl: ((cmd: string, args: string[], opts: any) => {
+				const child = spawn(cmd, args, opts);
+				if (!raced) {
+					raced = true;
+					// Mutate parent's busy/rev while session/fork is in flight
+					ledger.setBusy(r.messages[2].responseId, racingParent, true);
+				}
+				return child;
+			}) as typeof spawn,
+		});
+		try {
+			const a1 = (await r.turn("parent base")).msg;
+			const parentId = a1.responseId;
+			const res = (await drive(rChild.provider.streamSimple(MODEL, { messages: [...r.messages, user("toctou child")] }, { sessionId: "pi-toctou" }))).msg;
+			assert.equal(res.stopReason, "stop", res.errorMessage);
+			assert.notEqual(res.responseId, parentId);
+			const log = r.f.read();
+			assert.ok(log.some((m) => m.method === "session/fork"), "session/fork was attempted");
+			assert.ok(log.some((m) => m.method === "session/close"), "raced fork was closed");
+			const prompt = log.filter((m) => m.method === "session/prompt" && m.params.sessionId === res.responseId)[0].params.prompt;
+			assert.match(prompt[0].text, /^\[The conversation so far[\s\S]*User: parent base/);
+			assert.deepEqual(prompt[1], { type: "text", text: "toctou child" });
+		} finally {
+			ledger.releaseAll(racingParent);
+			await rChild.closeAll();
+			await r.ag.closeAll();
+		}
+	}
+});
+
+test("Fix 2: killAll() synchronously kills agy processes currently mid-close in reapIdle", async () => {
+	const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+	const waitUntil = async (fn: () => boolean, maxMs = 2000) => {
+		const end = Date.now() + maxMs;
+		while (!fn() && Date.now() < end) await wait(15);
+		assert.ok(fn(), "condition met before timeout");
+	};
+	const r = rig({ FAKE_AGY_CLOSE_DELAY_MS: "5000" }, { idleTimeoutMs: 40 });
+	try {
+		await r.turn("delayed close");
+		const st = r.ag.sessions.get("pi-1")!;
+		await waitUntil(() => !st.agy && !!st.closingAgy && (st.closingAgys?.size ?? 0) === 1);
+		r.ag.killAll();
+		await waitUntil(() => r.f.read().some((m) => m.event === "sigterm") && (st.closingAgys?.size ?? 0) === 0);
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("Fix 3: switching to a new sessionId clears st.failedSent so a retried fork does not receive a spurious RETRY_NOTE", async () => {
+	const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "fork-retry-note-"));
+	const r = rig({}, { ledgerDir });
+	try {
+		const a1 = (await r.turn("parent")).msg;
+		const parentId = a1.responseId;
+		// First fork attempt dispatches "refuse" and fails -> sets st.failedSent on fork1
+		const attempt1 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [...r.messages, user("refuse")] }, { sessionId: "pi-fork" }))).msg;
+		assert.equal(attempt1.stopReason, "error");
+		const fork1 = attempt1.responseId;
+		assert.notEqual(fork1, parentId);
+		// Pi drops the failed attempt and retries against parent's a1 -> forks a fresh fork2
+		const attempt2 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [...r.messages, user("refuse")] }, { sessionId: "pi-fork" }))).msg;
+		assert.equal(attempt2.stopReason, "error");
+		const fork2 = attempt2.responseId;
+		assert.notEqual(fork2, fork1, "retried fork opened a distinct session");
+		assert.notEqual(fork2, parentId);
+		const fork2Prompt = r.f.read().filter((m) => m.method === "session/prompt" && m.params.sessionId === fork2)[0].params.prompt;
+		assert.deepEqual(fork2Prompt, [{ type: "text", text: "refuse" }], "new fork must not receive RETRY_NOTE from failed fork1");
+		assert.ok(!JSON.stringify(fork2Prompt).includes(RETRY_NOTE));
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("Fix 4: seenAgyVersion & supportsNoToolsFlags version-gate Atlas DECKHAND_NO_TOOLS=1 flags to agy >= 1.5.25 and session launches only", async () => {
+	// 1. Unit checks for seenAgyVersion and supportsNoToolsFlags
+	{
+		const root = mkdtempSync(path.join(TMP_ROOT, "seen-ver-"));
+		const bin = path.join(root, "agy");
+		writeFileSync(bin, "#!/bin/sh\necho hi\n", { mode: 0o755 });
+		assert.equal(seenAgyVersion(root, bin), undefined, "missing agy-seen.json");
+		assert.equal(seenAgyVersion(root, "relative/agy"), undefined, "relative path rejected");
+		noteAgySeen(root, bin, "1.5.25");
+		assert.equal(seenAgyVersion(root, bin), "1.5.25");
+		assert.equal(seenAgyVersion(root, path.join(root, "other")), undefined, "different path rejected");
+		// mtime mismatch
+		const oldTime = new Date("2024-01-01T00:00:00Z");
+		utimesSync(bin, oldTime, oldTime);
+		assert.equal(seenAgyVersion(root, bin), undefined, "mtime mismatch rejected");
+		noteAgySeen(root, bin, "1.5.25");
+		assert.equal(seenAgyVersion(root, bin), "1.5.25");
+		// size mismatch
+		writeFileSync(bin, "#!/bin/sh\necho changed-size\n", { mode: 0o755 });
+		assert.equal(seenAgyVersion(root, bin), undefined, "size mismatch rejected");
+		// corrupt JSON
+		writeFileSync(path.join(root, "agy-seen.json"), "{bad-json", { mode: 0o600 });
+		assert.equal(seenAgyVersion(root, bin), undefined, "corrupt agy-seen.json rejected");
+
+		assert.equal(supportsNoToolsFlags(undefined), false);
+		assert.equal(supportsNoToolsFlags(""), false);
+		assert.equal(supportsNoToolsFlags("dev"), false);
+		assert.equal(supportsNoToolsFlags("1.5.1"), false);
+		assert.equal(supportsNoToolsFlags("1.5.24"), false);
+		assert.equal(supportsNoToolsFlags("1.5.25"), true);
+		assert.equal(supportsNoToolsFlags("agy_acp_server_1.5.25"), true);
+		assert.equal(supportsNoToolsFlags("1.6.0"), true);
+	}
+
 	const prevNoTools = process.env.DECKHAND_NO_TOOLS;
 	process.env.DECKHAND_NO_TOOLS = "1";
 	adoptEnv();
 	try {
-		await withEnv(a.env, async () => {
-			const pi = await loadExtension();
-			await pi.start();
+		// 2. Under DECKHAND_NO_TOOLS=1 + FAKE_AGY_STRICT_FLAGS=1 with agy 1.5.24: status, models, session turn (with approvals rejecting tools), and logout all succeed without noTools flags
+		{
+			const f = fake();
+			const a = signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_STRICT_FLAGS: "1", FAKE_AGY_VERSION: "1.5.24" });
+			noteAgySeen(a.root, AGY, "1.5.24");
+			await withEnv(a.env, async () => {
+				const pi = await loadExtension();
+				await pi.start();
+				try {
+					const { ctx, notes } = cmdCtx(pi);
+					await run(pi, "antigravity", "status", ctx);
+					assert.match(notes.at(-1)!, /\(1\.5\.24\)/);
+					await run(pi, "antigravity", "models", ctx);
+					assert.match(notes.at(-1)!, /2 models/);
+					const { turn } = extensionConversation(pi);
+					const msg = await turn(`read: ${f.cwd}/README.md`);
+					assert.equal(msg.stopReason, "stop", msg.errorMessage);
+					assert.match(textOfMsg(msg), /read:\{"outcome":\{"outcome":"selected","optionId":"deny"\}\}/, "agy-approvals still rejects tools on agy 1.5.24");
+					await run(pi, "antigravity", "logout", ctx);
+					assert.match(notes.at(-1)!, /Signed out/);
+					const starts = f.read().filter((m) => Array.isArray(m.argv));
+					assert.ok(starts.length >= 4);
+					for (const s of starts) {
+						assert.ok(!s.argv.includes("--include-default-customizations=false"), `1.5.24 must not get noTools flag: ${JSON.stringify(s.argv)}`);
+						assert.ok(!s.argv.includes("--agent"), `1.5.24 must not get --agent: ${JSON.stringify(s.argv)}`);
+					}
+				} finally {
+					await pi.fire("session_shutdown");
+				}
+			});
+		}
+
+		// 3. Unseen agy 1.5.25 with FAKE_AGY_STRICT_FLAGS=1: first turn omits flags, learns 1.5.25 via onVersion and writes agy-seen.json
+		{
+			const f = fake();
+			const a = signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_STRICT_FLAGS: "1", FAKE_AGY_VERSION: "1.5.25" });
+			await withEnv(a.env, async () => {
+				const pi = await loadExtension();
+				await pi.start();
+				try {
+					const { turn } = extensionConversation(pi);
+					const msg = await turn("first unseen turn");
+					assert.equal(msg.stopReason, "stop", msg.errorMessage);
+					assert.equal(seenAgyVersion(a.root, AGY), "1.5.25", "onVersion recorded agy-seen.json");
+					const start = f.read().find((m) => Array.isArray(m.argv));
+					assert.ok(!start.argv.includes("--include-default-customizations=false"), "unseen first launch omitted flags safely");
+				} finally {
+					await pi.fire("session_shutdown");
+				}
+			});
+		}
+
+		// 4. Known agy 1.5.25 in agy-seen.json under DECKHAND_NO_TOOLS=1: session launches pass both flags & create deckhand-notools.md,
+		//    whereas status (agyVersion), models (probeModels), refreshModels, and logout (agyLogout) do NOT pass them.
+		{
+			const f = fake();
+			const a = signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_VERSION: "1.5.25" });
+			noteAgySeen(a.root, AGY, "1.5.25");
+			const probe = (globalThis as any)[Symbol.for("deckhand.antigravity.probe")];
+			const savedProbe = { ...probe };
+			probe.off = false;
+			probe.delayMs = 0;
+			probe.jitterMs = 0;
+			probe.last = undefined;
 			try {
-				const { turn } = extensionConversation(pi);
-				const msg = await turn("text only analysis");
-				assert.equal(msg.stopReason, "stop", msg.errorMessage);
-				const start = f.read().find((m) => Array.isArray(m.argv));
-				assert.ok(start, "recorded agy argv");
-				assert.ok(start.argv.includes("--include-default-customizations=false"), `argv: ${JSON.stringify(start.argv)}`);
-				const idx = start.argv.indexOf("--agent");
-				assert.ok(idx >= 0 && start.argv[idx + 1] === DECKHAND_NOTOOLS_AGENT_NAME, `argv: ${JSON.stringify(start.argv)}`);
-				const agentMd = path.join(a.root, "profiles", "default", "config", "agents", `${DECKHAND_NOTOOLS_AGENT_NAME}.md`);
-				assert.equal(existsSync(agentMd), true, "deckhand-notools.md written in managed profile");
+				await withEnv(a.env, async () => {
+					const pi = await loadExtension();
+					await pi.start();
+					try {
+						// Wait for background refreshModels to finish
+						for (let i = 0; i < 40 && !probe.last; i++) await new Promise((r) => setTimeout(r, 15));
+						if (probe.last) await probe.last;
+						const { ctx } = cmdCtx(pi);
+						await run(pi, "antigravity", "status", ctx);
+						await run(pi, "antigravity", "models", ctx);
+						const beforeSession = f.read().filter((m) => Array.isArray(m.argv));
+						assert.ok(beforeSession.length >= 2, `expected non-session probes, got ${beforeSession.length}`);
+						for (const s of beforeSession) {
+							assert.ok(!s.argv.includes("--include-default-customizations=false"), `non-session launch must not pass noTools flag: ${JSON.stringify(s.argv)}`);
+							assert.ok(!s.argv.includes("--agent"), `non-session launch must not pass --agent: ${JSON.stringify(s.argv)}`);
+						}
+
+						// Session prompt turn DOES pass both flags and writes deckhand-notools.md
+						const { turn } = extensionConversation(pi);
+						const msg = await turn("text only analysis");
+						assert.equal(msg.stopReason, "stop", msg.errorMessage);
+						const afterSession = f.read().filter((m) => Array.isArray(m.argv));
+						const sessionStart = afterSession.at(-1)!;
+						assert.ok(sessionStart.argv.includes("--include-default-customizations=false"), `session argv: ${JSON.stringify(sessionStart.argv)}`);
+						const idx = sessionStart.argv.indexOf("--agent");
+						assert.ok(idx >= 0 && sessionStart.argv[idx + 1] === DECKHAND_NOTOOLS_AGENT_NAME, `session argv: ${JSON.stringify(sessionStart.argv)}`);
+						const agentMd = path.join(a.root, "profiles", "default", "config", "agents", `${DECKHAND_NOTOOLS_AGENT_NAME}.md`);
+						assert.equal(existsSync(agentMd), true, "deckhand-notools.md written in managed profile");
+
+						// Logout does NOT pass noTools flags
+						await run(pi, "antigravity", "logout", ctx);
+						const logoutStart = f.read().filter((m) => Array.isArray(m.argv)).at(-1)!;
+						assert.ok(!logoutStart.argv.includes("--include-default-customizations=false"), `logout argv: ${JSON.stringify(logoutStart.argv)}`);
+						assert.ok(!logoutStart.argv.includes("--agent"), `logout argv: ${JSON.stringify(logoutStart.argv)}`);
+					} finally {
+						await pi.fire("session_shutdown");
+					}
+				});
 			} finally {
-				await pi.fire("session_shutdown");
+				Object.assign(probe, savedProbe);
 			}
-		});
+		}
 	} finally {
 		forgetDeckhandEnv(["DECKHAND_NO_TOOLS"]);
 		if (prevNoTools === undefined) delete process.env.DECKHAND_NO_TOOLS;

@@ -81,6 +81,19 @@ if (args[0] !== "acp") {
 	process.stderr.write("usage: agy acp [--login]\n");
 	process.exit(2);
 }
+if (env.FAKE_AGY_STRICT_FLAGS === "1") {
+	for (let i = 1; i < args.length; i++) {
+		const a = args[i];
+		if (a === "--gemini-dir" || a === "--app-data-dir") {
+			i++;
+		} else if (a === "--login") {
+			// supported by all agy versions
+		} else {
+			process.stderr.write(`flag provided but not defined: ${a}\n`);
+			process.exit(2);
+		}
+	}
+}
 
 if (args.includes("--login")) {
 	// agy 1.5.18's own lines

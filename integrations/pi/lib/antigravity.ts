@@ -283,7 +283,7 @@ export interface Produced {
 }
 
 /** `prior`: the transcript up to the last answer, for catch-up text if agy cannot pick its session up. */
-export type TurnPlan = { error: string } | { blocks: any[]; mode: "continue" | "resume" | "fork" | "new"; resumeId?: string; forkId?: string; prior?: any[] };
+export type TurnPlan = { error: string } | { blocks: any[]; mode: "continue" | "resume" | "fork" | "new"; resumeId?: string; forkId?: string; forkTs?: number; prior?: any[] };
 
 /** Whether an agy session whose answers are `produced` holds exactly the turns up to the answer `ts` (only failed ones after it, which pi drops before a retry). */
 export function endsAt(produced: Produced[] | undefined, ts: number): boolean {
@@ -339,7 +339,7 @@ export function planTurn(
 		if (state?.acpSessionId === answer.responseId) {
 			if (endsAt(state.produced, answer.timestamp)) return { blocks, mode: "continue", prior };
 		} else if (resumable?.(answer.responseId, answer.timestamp)) return { blocks, mode: "resume", resumeId: answer.responseId, prior };
-		else if (forkable?.(answer.responseId, answer.timestamp)) return { blocks, mode: "fork", forkId: answer.responseId, prior };
+		else if (forkable?.(answer.responseId, answer.timestamp)) return { blocks, mode: "fork", forkId: answer.responseId, forkTs: answer.timestamp, prior };
 	}
 	return { blocks: [{ type: "text", text: catchUpText(convo.slice(0, last + 1)) }, ...blocks], mode: "new" };
 }
@@ -562,6 +562,8 @@ export interface AntigravityOptions {
 	initialModels?: { models: AgyModel[]; thinking: string[]; thinkingByModel?: Record<string, string[]> };
 	/** agy opened a session for this account (it authenticated): the account's sign-in is known to work. */
 	onOpened?: () => void;
+	/** Told agy's reported version (`initialize`'s `agentInfo.version`) whenever a session opens. */
+	onVersion?: (version: string) => void;
 	/** Optional deferred (`exposure: "deferred"`) pi tools from `pi.getAllTools()` when the hidden proxy tool is active. */
 	getExtraPiTools?: () => { deferred: PiToolDef[] };
 	/** Hidden pi proxy tool name (`antigravity_deferred_tool`) used to execute deferred tools via `ctx.executeTool()`. */
@@ -642,8 +644,10 @@ interface SessionState {
 	activeTurn?: ActiveTurn;
 	/** Idle reaper timer closing an idle agy process while keeping acpSessionId/ledger intact for transparent resume. */
 	idleTimer?: ReturnType<typeof setTimeout>;
-	/** In-flight idle close promise awaited before re-opening/resuming or releasing locks on closeAll. */
+	/** In-flight idle/drop close promise awaited before re-opening/resuming or releasing locks on closeAll. */
 	closingAgy?: Promise<void>;
+	/** All agy sessions currently being closed asynchronously (reapIdle / drop) so killAll() can SIGTERM them too. */
+	closingAgys?: Set<AgySession>;
 	/** Monotonic counter for synthetic pi toolCallIds emitted for bridged MCP calls. */
 	toolCallSeq: number;
 }
@@ -757,6 +761,19 @@ export function createAntigravity(o: AntigravityOptions) {
 		}
 	};
 
+	const trackClose = (st: SessionState, agy: AgySession) => {
+		const set = (st.closingAgys ??= new Set());
+		set.add(agy);
+		const prev = st.closingAgy;
+		const one = agy.close().catch(() => {}).finally(() => {
+			set.delete(agy);
+		});
+		const chain = (prev ? prev.then(() => one) : one).finally(() => {
+			if (st.closingAgy === chain) st.closingAgy = undefined;
+		});
+		st.closingAgy = chain;
+	};
+
 	const reapIdle = (st: SessionState) => {
 		st.idleTimer = undefined;
 		if (st.closed || st.busy || st.activeTurn || st.waitingForQuestion || !st.agy?.conn.alive) return;
@@ -765,11 +782,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		st.agy = undefined;
 		st.bridgeMounted = false;
 		st.bridge?.disconnectClients();
-		const closing = agy.close().catch(() => {});
-		st.closingAgy = closing;
-		void closing.finally(() => {
-			if (st.closingAgy === closing) st.closingAgy = undefined;
-		});
+		trackClose(st, agy);
 	};
 
 	const scheduleIdleClose = (st: SessionState) => {
@@ -788,7 +801,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		st.staleToolsWarned = false;
 		st.pendingAutoCompaction = undefined;
 		st.bridge?.disconnectClients();
-		if (a) void a.close().catch(() => {});
+		if (a) trackClose(st, a);
 	};
 
 	const collectBridgedTools = (context: any) => {
@@ -990,6 +1003,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		}
 		st!.busy = true;
 		clearIdleClose(st!);
+		let busyLedgerId: string | undefined;
 		try {
 			if (resumed) {
 				try {
@@ -1008,8 +1022,11 @@ export function createAntigravity(o: AntigravityOptions) {
 			}
 			const beforeUsedHint = resumed && typeof lastAnswer.usage?.totalTokens === "number" && lastAnswer.usage.totalTokens > 0 ? lastAnswer.usage.totalTokens : undefined;
 			st!.pendingAutoCompaction = undefined;
+			busyLedgerId = agy!.sessionId;
+			ledger?.setBusy(busyLedgerId, st!, true);
 			return await runAgyCompact(st!, agy!, { signal, timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS, modelId, contextWindow: opts?.contextWindow, beforeUsedHint });
 		} finally {
+			if (busyLedgerId) ledger?.setBusy(busyLedgerId, st!, false);
 			st!.busy = false;
 			scheduleIdleClose(st!);
 			o.status?.(undefined);
@@ -1048,16 +1065,20 @@ export function createAntigravity(o: AntigravityOptions) {
 		const how = o.launch?.(apiKey, denyListPath ? { denyListPath } : undefined) ?? {}; // before the claim: a launch that throws (a folder gone) holds nothing
 		const systemPrompt = buildSystemPrompt?.(how.deckhandFirstHook === true);
 		if (buildSystemPrompt) st.bridge?.setInstructions(systemPrompt);
-		let wantedResume = resumeId;
-		let wantedFork = forkId;
+		const wantedResume = resumeId;
+		const wantedFork = forkId;
 		if (resumeId && ledger && !ledger.claim(resumeId, st)) {
-			// Raced with another tab claiming this session: downgrade resume to fork (or fall back to fresh new on continue).
-			if (plan.mode === "resume") {
-				forkId = resumeId;
-				wantedFork = resumeId;
-				wantedResume = undefined;
-			}
+			// Another tab claimed this session in the meantime: fall back cleanly to a fresh session/new with catch-up text.
 			resumeId = undefined;
+		}
+		// Pre-fork guard: do not fork a parent session that is currently mid-turn or has already advanced past forkTs.
+		let forkBeforeRev: number | undefined;
+		if (forkId && ledger) {
+			if (ledger.busy(forkId, st) || (plan.forkTs !== undefined && !endsAt(ledger.read(forkId), plan.forkTs))) {
+				forkId = undefined;
+			} else {
+				forkBeforeRev = ledger.rev(forkId);
+			}
 		}
 		// claimed for this resume only (not st's own session): given up again if the resume does not happen
 		const claimedNow = !!resumeId && !!ledger && resumeId !== st.acpSessionId;
@@ -1076,6 +1097,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			resumeId: rid,
 			forkId: fid,
 			mcpServers,
+			// agy 1.5.25 persists _meta.antigravity.systemPrompt.append across session/resume (re-sending duplicates it)
 			systemPrompt: rid ? undefined : systemPrompt,
 			spawnImpl: o.spawnImpl,
 			closeTimes: o.closeTimes,
@@ -1116,10 +1138,28 @@ export function createAntigravity(o: AntigravityOptions) {
 			await agy.close().catch(() => {});
 			throw new SessionClosedError();
 		}
+		// Post-fork TOCTOU guard: if the parent started a turn or advanced while session/fork was in flight,
+		// discard the raced fork and fall back cleanly to a fresh session/new with catch-up text.
+		if (agy.forked && wantedFork && ledger) {
+			const raced =
+				ledger.busy(wantedFork, st) ||
+				(forkBeforeRev !== undefined && ledger.rev(wantedFork) !== forkBeforeRev) ||
+				(plan.forkTs !== undefined && !endsAt(ledger.read(wantedFork), plan.forkTs));
+			if (raced) {
+				await agy.close().catch(() => {});
+				if (st.closed) throw new SessionClosedError();
+				agy = await open(undefined, undefined);
+				if (st.closed) {
+					await agy.close().catch(() => {});
+					throw new SessionClosedError();
+				}
+			}
+		}
 		if (agy.sessionId !== resumeId) unclaim(); // agy started a new session instead
 		if (agy.sessionId !== st.acpSessionId || plan.mode === "new") {
 			st.compactHighWater = undefined;
 			st.waitingForQuestion = false;
+			st.failedSent = undefined;
 		}
 		if (plan.mode === "new") {
 			st.bridgeRemountTried = false;
@@ -1139,6 +1179,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		st.agy = agy;
 		st.bridgeMounted = !!st.bridge;
 		st.acpSessionId = agy.sessionId;
+		if (agy.agentVersion) o.onVersion?.(agy.agentVersion);
 		const resumedSession = (!!resumeId && agy.sessionId === resumeId) || agy.forked;
 		const resumedNonDefault = resumedSession && agy.currentModel && agy.currentModel !== DEFAULT_MODEL_ID && lastThinking.length > 0;
 		if (resumedNonDefault) {
@@ -1254,7 +1295,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			st,
 			pid,
 			(id, ts) => !!ledger && ledger.free(id, owner) && endsAt(ledger.read(id), ts),
-			(id, ts) => !!ledger && endsAt(ledger.read(id), ts),
+			(id, ts) => !!ledger && !ledger.busy(id, owner) && endsAt(ledger.read(id), ts),
 		);
 		if ("error" in plan) {
 			recordAnswer(answer, false);
@@ -1262,6 +1303,7 @@ export function createAntigravity(o: AntigravityOptions) {
 		}
 		st.busy = true;
 		clearIdleClose(st);
+		let busyLedgerId: string | undefined;
 		st.pendingAutoCompaction = undefined;
 		const titles = new Map<string, string>();
 		const refusedCallIds = new Set<string>();
@@ -1645,6 +1687,10 @@ export function createAntigravity(o: AntigravityOptions) {
 					}
 				}
 				try {
+					if (!busyLedgerId) {
+						busyLedgerId = agy.sessionId;
+						ledger?.setBusy(busyLedgerId, st, true);
+					}
 					dispatched = true;
 					st.waitingForQuestion = false;
 					const turn = agy.prompt(blocks);
@@ -1769,6 +1815,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			activeTurn.parked.clear();
 			activeTurn.queued.length = 0;
 			if (activeTurn.answer) recordAnswer(activeTurn.answer, false);
+			if (busyLedgerId) ledger?.setBusy(busyLedgerId, st, false);
 			turnAc.abort(); // a dialog still open for this turn closes with it
 			detachLegSignal();
 			st.sink = undefined;
@@ -1846,6 +1893,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				st.closed = true;
 				clearIdleClose(st);
 				st.agy?.conn.killNow();
+				for (const a of st.closingAgys ?? []) a.conn.killNow();
 				st.bridge?.cleanupSync();
 				st.denyFile?.cleanupSync();
 			}

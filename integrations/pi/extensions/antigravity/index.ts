@@ -68,7 +68,9 @@ import {
 	providerIdOf,
 	runDir,
 	riderReason,
+	seenAgyVersion,
 	signInHint,
+	supportsNoToolsFlags,
 	updateAccounts,
 	signInCommand,
 	storedAgyPath,
@@ -133,10 +135,11 @@ export default function antigravity(pi: ExtensionAPI) {
 	 * same environment as the account's sessions, so it stores where they read: the keychain account
 	 * in the keychain, every other one in its profile (lib/agy-accounts.ts agyEnvFor).
 	 */
-	const launchOf = (a: Account, key: string | undefined, login = false, opts?: { denyListPath?: string }) => {
+	const launchOf = (a: Account, key: string | undefined, login = false, opts?: { denyListPath?: string; session?: boolean }) => {
 		// a Google account with no sign-in of its own would run as the keychain account's: refused
 		// (its own sign-in, `login`, is what fixes it)
-		const noTools = !login && noToolsSession();
+		const knownVersion = version || (agyPath ? seenAgyVersion(root, agyPath) : undefined);
+		const noTools = !login && opts?.session === true && noToolsSession() && supportsNoToolsFlags(knownVersion);
 		const p = prepareProfile(root, a, undefined, { noTools }); // a folder used in place that is gone: said first
 		const rider = login ? undefined : riderReason(root, a);
 		if (rider) throw new Error(rider);
@@ -218,11 +221,15 @@ export default function antigravity(pi: ExtensionAPI) {
 			account: a.name,
 			keyAuth: usesKey(a),
 			explain: (m) => explainError(m, a),
-			launch: (key, opts) => launchOf(current(a.name), key, false, opts),
+			launch: (key, opts) => launchOf(current(a.name), key, false, { ...opts, session: true }),
 			ledgerDir: path.join(profileOf(root, a).acpDir, "deckhand-sessions"),
 			profileDir: profileOf(root, a).geminiHome,
 			onModels: (n, list, thinking) => noteModels(root, a.name, list, thinking, n),
 			onModelThinking: (modelId, levels) => noteModelThinking(root, a.name, modelId, levels),
+			onVersion: (v) => {
+				version = v || version;
+				if (agyPath && version) noteAgySeen(root, agyPath, version);
+			},
 			initialModels: cachedModels(root, a.name),
 			approvals: () => ({ cwd, hasUI: !!uiCtx?.hasUI, ui: uiCtx?.hasUI ? (uiCtx.ui as any) : undefined, readonly: readonlySession(), mode: approvalsOf(root, a.name) }),
 			getExtraPiTools: readExtraPiTools,
@@ -406,6 +413,7 @@ export default function antigravity(pi: ExtensionAPI) {
 				const r = { models: s.models, thinking: s.thinkingLevels, version: s.agentVersion };
 				if (stopped) return;
 				version = r.version || version;
+				if (r.version) noteAgySeen(root, agyPath!, r.version);
 				// setModels tells onModels (noteModels: the list, its count, no longer signed out)
 				await (live.get(a.name)?.ag ?? ag).setModels(r.models, r.thinking);
 			} catch (e) {
@@ -515,7 +523,11 @@ export default function antigravity(pi: ExtensionAPI) {
 					progress: (t) => onUpdate?.({ content: [{ type: "text", text: t }], details: undefined }),
 					approvals: () => ({ cwd: c.cwd || cwd, hasUI: !!c.hasUI, ui: c.hasUI ? (c.ui as any) : undefined, readonly: readonlySession(), mode: approvalsOf(root, a.name) }),
 					open: async (onU, answer, opts) => {
-						const s = await AgySession.open({ agyPath: agyPath!, cwd: c.cwd || cwd, ...launchOf(a, key, false, opts), onUpdate: onU, answer });
+						const s = await AgySession.open({ agyPath: agyPath!, cwd: c.cwd || cwd, ...launchOf(a, key, false, { ...opts, session: true }), onUpdate: onU, answer });
+						if (s.agentVersion) {
+							version = s.agentVersion;
+							noteAgySeen(root, agyPath!, version);
+						}
 						return s;
 					},
 				});

@@ -27,6 +27,8 @@ import path from "node:path";
 export const CLIENT_INFO = { name: "deckhand-pi", title: "Deckhand (pi)", version: "0.1.0" } as const;
 export const AGY_MIN_VERSION = "1.5.1";
 export const AGY_RECOMMENDED_VERSION = "1.5.25";
+/** First agy version known to accept `--include-default-customizations=false` and `--agent`. */
+export const AGY_NO_TOOLS_FLAGS_MIN_VERSION = "1.5.25";
 /** What /antigravity says when no agy is found (extensions/antigravity). */
 export const NOT_FOUND = `Antigravity CLI (agy) not found. Install it from https://antigravity.google/docs/getting-started (${AGY_RECOMMENDED_VERSION} or newer), or set its path with /antigravity path <abs path>`;
 /** Overrides the PATH lookup with an absolute path to agy (or a stand-in, in tests). */

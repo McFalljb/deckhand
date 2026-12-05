@@ -762,3 +762,88 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !r_busy.ok && strings.contains(r_busy.error, "busy"), "busy check refuses immediately")
 	testing.expect_value(t, len(after_ents), len(before_ents))
 }
+
+@(test)
+atlas_investigate_large_thinking_assistant_line_and_oversize :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("bigthink")
+	defer inv_test_teardown(&env)
+	now_s := i64(1_770_000_000)
+	sync.atomic_store(&atlas_problems_test_now_s, now_s)
+
+	db, _ := memory_open_db(env.db_path)
+	defer sq.close(db)
+	p1, p2 := fmt.tprintf("%s/s1.jsonl", env.proj_a), fmt.tprintf("%s/s2.jsonl", env.proj_a)
+	inv_write_pi_transcript(p1, "u1", "w", "err1"); inv_write_pi_transcript(p2, "u2", "w", "err2")
+	s1, sid1 := inv_insert_src(db, p1, env.proj_a, "", "", now_s - 86400)
+	s2, sid2 := inv_insert_src(db, p2, env.proj_a, "", "", now_s - 2 * 86400)
+	defer { delete(sid1); delete(sid2) }
+	inv_insert_tc(db, s1, (now_s - 86400) * 1000, "bash:think_err", "bash:w", 2)
+	inv_insert_tc(db, s1, (now_s - 86400 + 60) * 1000, "bash:think_err", "bash:w", 2)
+	inv_insert_tc(db, s2, (now_s - 2 * 86400) * 1000, "bash:think_err", "bash:w", 2)
+	pid := atlas_problem_id("recurring_failure", "bash:think_err", context.temp_allocator)
+
+	// 1. ~600 KiB assistant message_end (long thinking block + JSON answer) must succeed and record tokens.
+	thinking_pad := strings.repeat("R", 600 * 1024, context.temp_allocator)
+	answer_json := fmt.tprintf(
+		"```json\n{{\"schema_version\":1,\"problem_id\":%q,\"verdict\":\"real_problem\",\"summary\":\"Deep thought answer\",\"cause\":\"Root cause\",\"confidence\":\"high\",\"evidence_refs\":[{{\"session_id\":%q,\"from_turn\":1,\"to_turn\":3,\"why\":\"Observed\"}}],\"fix\":{{\"kind\":\"nothing_to_do\",\"target\":\"\",\"draft\":\"\"}},\"prediction\":\"p\",\"falsifier\":\"f\"}}\n```",
+		pid, sid1)
+	asst_600k, _ := json.marshal(struct {
+		type: string `json:"type"`,
+		message: struct {
+			role: string `json:"role"`,
+			content: []struct {
+				type: string `json:"type"`,
+				thinking: string `json:"thinking,omitempty"`,
+				text: string `json:"text,omitempty"`,
+			} `json:"content"`,
+			usage: struct {
+				input: int `json:"input"`,
+				output: int `json:"output"`,
+				totalTokens: int `json:"totalTokens"`,
+				cost: struct { total: f64 `json:"total"` } `json:"cost"`,
+			} `json:"usage"`,
+		} `json:"message"`,
+	}{
+		type = "message_end",
+		message = {
+			role = "assistant",
+			content = {
+				{type = "thinking", thinking = thinking_pad},
+				{type = "text", text = answer_json},
+			},
+			usage = {input = 5000, output = 1800, totalTokens = 6800, cost = {total = 0.089}},
+		},
+	}, allocator = runtime.heap_allocator())
+	defer delete(asst_600k)
+	testing.expect(t, len(asst_600k) > 600 * 1024, "assistant message_end must exceed 600 KiB")
+	f600 := fmt.tprintf("%s/think600k.jsonl", env.root)
+	_ = os.write_entire_file(f600, asst_600k)
+	state.settings.pi_path = inv_write_fake_pi(env.root, "think600k-pi.sh", fmt.tprintf("#!/bin/sh\ncat %q\nprintf '\\n'\n", f600))
+
+	r := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8201)
+	testing.expect(t, r.ok && r.pending, "600 KiB thinking run launches")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "600 KiB thinking run finishes")
+	fin, got := inv_test_find_fin(8201)
+	testing.expect(t, got && fin.result.ok, fmt.tprintf("600 KiB assistant message_end must succeed, got err=%q", fin.result.error))
+	if fin.result.ok {
+		testing.expect_value(t, json_path(fin.result.data, "tokens"), "6800")
+		testing.expect_value(t, json_path(fin.result.data, "finding.summary"), "Deep thought answer")
+	}
+
+	// 2. Assistant message_end exceeding the 4 MiB line cap fails with "model output too large" (not "missing JSON object").
+	huge_pad := strings.repeat("H", 4 * 1024 * 1024 + 4096, runtime.heap_allocator())
+	defer delete(huge_pad)
+	huge_line := fmt.aprintf(`{{"type":"message_end","message":{{"role":"assistant","content":"%s"}}}}` + "\n", huge_pad, allocator = runtime.heap_allocator())
+	defer delete(huge_line)
+	fhuge := fmt.tprintf("%s/huge5m.jsonl", env.root)
+	_ = os.write_entire_file(fhuge, transmute([]u8)huge_line)
+	delete(state.settings.pi_path)
+	state.settings.pi_path = inv_write_fake_pi(env.root, "huge5m-pi.sh", fmt.tprintf("#!/bin/sh\ncat %q\n", fhuge))
+
+	r2 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8202)
+	testing.expect(t, r2.ok && r2.pending, "oversize assistant run launches")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "oversize assistant run finishes")
+	fin2, got2 := inv_test_find_fin(8202)
+	testing.expect(t, got2 && !fin2.result.ok && strings.contains(fin2.result.error, "model output too large"), fmt.tprintf("oversize assistant line must report 'model output too large', got %q", fin2.result.error))
+}

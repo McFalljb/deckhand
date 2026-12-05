@@ -29,6 +29,8 @@ INVESTIGATE_TOTAL_WINDOWS_BYTES :: 50 * 1024
 INVESTIGATE_INVENTORY_MAX_BYTES :: 16 * 1024
 INVESTIGATE_PROMPT_MAX_BYTES :: 88 * 1024
 INVESTIGATE_FINDING_MAX_BYTES :: 32 * 1024
+INVESTIGATE_NDJSON_LINE_CAP :: 4 * 1024 * 1024 // assistant message_end carries full thinking blocks + JSON answer
+INVESTIGATE_STDOUT_CAP :: 4 * 1024 * 1024      // kept filtered NDJSON lines for one investigate run
 INVESTIGATE_RUNS_KEEP :: 20
 INVESTIGATE_EVIDENCE_START :: "<<<INVESTIGATOR_EVIDENCE_START>>>"
 INVESTIGATE_EVIDENCE_END :: "<<<INVESTIGATOR_EVIDENCE_END>>>"
@@ -53,8 +55,9 @@ Investigate_Async_Context :: struct {
 	exclusions:      Review_Path_Exclusions,
 	inv_snap:        Review_Inventory_Snapshot,
 	sent_windows:    [dynamic]Investigate_Sent_Window,
-	now_s, tz_off_s: i64,
-	retention_days:  int,
+	now_s, tz_off_s:  i64,
+	retention_days:   int,
+	oversize_dropped: bool,
 }
 
 Investigate_Evidence_Ref :: struct {
@@ -352,6 +355,30 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	return true
 }
 
+// Drops clearly non-matching NDJSON lines early while streaming (pi writes {"type":... first)
+// so large user echoes, message_update chunks, and agent_end lines never accumulate past ~512 B.
+@(private = "package")
+investigate_ndjson_prefix_drop :: proc(prefix: string) -> bool {
+	t := strings.trim_left_space(prefix)
+	if t == "" do return len(prefix) >= 512
+	if t[0] != '{' do return true
+	extract_str :: proc(s, key: string) -> (string, bool) {
+		idx := strings.index(s, key); if idx < 0 do return "", false
+		rest := strings.trim_left_space(s[idx + len(key):])
+		if len(rest) == 0 || rest[0] != '"' do return "", false
+		end := strings.index_byte(rest[1:], '"'); if end < 0 do return "", false
+		return rest[1:1 + end], true
+	}
+	if ev, ok := extract_str(t, `"type":`); ok {
+		if ev != "message_end" && ev != "error" do return true
+		if ev == "message_end" {
+			if role, rok := extract_str(t, `"role":`); rok && role != "assistant" do return true
+		}
+		return false
+	}
+	return len(prefix) >= 512 && !strings.contains(t, `"message_end"`) && !strings.contains(t, `"error"`)
+}
+
 @(private = "package")
 investigate_keep_ndjson_line :: proc(line: string) -> bool {
 	t := strings.trim_space(line)
@@ -506,6 +533,12 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) {
 		msg := r.final_status == "stopped" ? "investigation cancelled" : (r.final_status == "timeout" ? to_msg : (ctx.err_msg != "" ? ctx.err_msg : (pi_err != "" ? pi_err : "investigator process failed")))
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, r.final_status != "ok" ? r.final_status : "failed", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
 		emit_fin(ctx.request_id, fail(redact_secrets(msg)))
+		return
+	}
+	if ctx.oversize_dropped && strings.trim_space(final_text) == "" {
+		msg := "model output too large"
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, "failed", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
+		emit_fin(ctx.request_id, fail(msg))
 		return
 	}
 	f, verr := investigate_parse_and_validate(final_text, ctx.problem_id, ctx.sent_windows[:], context.temp_allocator)

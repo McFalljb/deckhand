@@ -3648,21 +3648,23 @@ review_drain_fd :: proc(fd: posix.FD, dst: ^[dynamic]u8, cap_bytes: int) -> (clo
 }
 
 @(private = "file")
-investigate_flush_ndjson_line :: proc(line_buf, dst: ^[dynamic]u8, cap_bytes: int, drop_line: ^bool) {
+investigate_flush_ndjson_line :: proc(line_buf, dst: ^[dynamic]u8, dst_cap: int, drop_line, oversize_dropped: ^bool) {
 	if !drop_line^ && len(line_buf^) > 0 && investigate_keep_ndjson_line(string(line_buf^[:])) {
-		if len(dst^) + len(line_buf^) + 1 <= cap_bytes {
+		if len(dst^) + len(line_buf^) + 1 <= dst_cap {
 			append(dst, ..line_buf^[:]); append(dst, '\n')
+		} else {
+			oversize_dropped^ = true
 		}
 	}
 	clear(line_buf)
 	drop_line^ = false
 }
 
-// Streaming NDJSON line filter for investigate runs: filters lines BEFORE the stdout cap
-// so large user prompt echoes and streamed message_update chunks never crowd out the
-// final assistant message_end. Handles lines split across read() boundaries.
+// Streaming NDJSON line filter for investigate runs: drops non-matching lines early from
+// their prefix and applies investigate's own per-line / kept-output caps so high-thinking
+// assistant message_end lines survive while dropped lines never accumulate.
 @(private = "file")
-investigate_drain_ndjson_fd :: proc(fd: posix.FD, line_buf, dst: ^[dynamic]u8, cap_bytes: int, drop_line: ^bool) -> (closed: bool) {
+investigate_drain_ndjson_fd :: proc(fd: posix.FD, line_buf, dst: ^[dynamic]u8, line_cap, dst_cap: int, drop_line, oversize_dropped: ^bool) -> (closed: bool) {
 	buf: [8192]u8
 	for {
 		n := posix.read(fd, raw_data(buf[:]), len(buf))
@@ -3672,12 +3674,21 @@ investigate_drain_ndjson_fd :: proc(fd: posix.FD, line_buf, dst: ^[dynamic]u8, c
 				nl := -1
 				for b, i in chunk do if b == '\n' { nl = i; break }
 				part := nl >= 0 ? chunk[:nl] : chunk
-				if !drop_line^ {
-					if len(line_buf^) + len(part) > cap_bytes { clear(line_buf); drop_line^ = true }
-					else if len(part) > 0 { append(line_buf, ..part) }
+				if !drop_line^ && len(part) > 0 {
+					if len(line_buf^) + len(part) > line_cap {
+						if !investigate_ndjson_prefix_drop(string(line_buf^[:min(len(line_buf^), 512)])) {
+							oversize_dropped^ = true
+						}
+						clear(line_buf); drop_line^ = true
+					} else {
+						append(line_buf, ..part)
+						if nl < 0 && len(line_buf^) >= 64 && investigate_ndjson_prefix_drop(string(line_buf^[:min(len(line_buf^), 512)])) {
+							clear(line_buf); drop_line^ = true
+						}
+					}
 				}
 				if nl >= 0 {
-					investigate_flush_ndjson_line(line_buf, dst, cap_bytes, drop_line)
+					investigate_flush_ndjson_line(line_buf, dst, dst_cap, drop_line, oversize_dropped)
 					chunk = chunk[nl + 1:]
 				} else {
 					break
@@ -3686,13 +3697,13 @@ investigate_drain_ndjson_fd :: proc(fd: posix.FD, line_buf, dst: ^[dynamic]u8, c
 			continue
 		}
 		if n == 0 {
-			investigate_flush_ndjson_line(line_buf, dst, cap_bytes, drop_line)
+			investigate_flush_ndjson_line(line_buf, dst, dst_cap, drop_line, oversize_dropped)
 			return true
 		}
 		err := posix.errno()
 		if err == .EINTR do continue
 		if err == .EAGAIN || err == .EWOULDBLOCK do return false
-		investigate_flush_ndjson_line(line_buf, dst, cap_bytes, drop_line)
+		investigate_flush_ndjson_line(line_buf, dst, dst_cap, drop_line, oversize_dropped)
 		return true
 	}
 }
@@ -4052,7 +4063,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 		}
 		if pr == 0 do continue
 		if out_idx >= 0 && (.IN in pfds[out_idx].revents || .HUP in pfds[out_idx].revents || .ERR in pfds[out_idx].revents) {
-			done_out := r.investigate_ctx != nil ? investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, REVIEW_RUN_STDOUT_CAP, &drop_line) : review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
+			done_out := r.investigate_ctx != nil ? investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped) : review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
 			if done_out do out_open = false
 		}
 		if err_idx >= 0 && (.IN in pfds[err_idx].revents || .HUP in pfds[err_idx].revents || .ERR in pfds[err_idx].revents) {
@@ -4064,10 +4075,10 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 
 	if r.out_fd >= 0 {
 		if out_open {
-			if r.investigate_ctx != nil do _ = investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, REVIEW_RUN_STDOUT_CAP, &drop_line)
+			if r.investigate_ctx != nil do _ = investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped)
 			else do _ = review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
 		}
-		if r.investigate_ctx != nil do investigate_flush_ndjson_line(&line_buf, &stdout_buf, REVIEW_RUN_STDOUT_CAP, &drop_line)
+		if r.investigate_ctx != nil do investigate_flush_ndjson_line(&line_buf, &stdout_buf, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped)
 		posix.close(r.out_fd)
 		r.out_fd = -1
 	}

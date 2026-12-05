@@ -13,7 +13,7 @@ const SAVED_SESSION_ENV = {
 delete process.env.PI_KIT_READONLY;
 delete process.env.PI_SUBAGENT_CHILD;
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync as fsRenameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -997,7 +997,8 @@ test("agyEnvFor always sets DECKHAND_AGY_ACP=1 and extractPiSystemPrompt dedupli
 	const ssHook = `if [ "\${DECKHAND_AGY_ACP:-}" = "1" ] || [ -z "\${DECKHAND_CLI:-}" ] || [ ! -x "$DECKHAND_CLI" ]; then cat >/dev/null 2>&1; printf '{}'; else exec "$DECKHAND_CLI" hook agy-session-start; fi`;
 	const ptuHook = `if [ "\${DECKHAND_AGY_ACP:-}" = "1" ] || [ -z "\${DECKHAND_CLI:-}" ] || [ ! -x "$DECKHAND_CLI" ]; then cat >/dev/null 2>&1; printf '{}'; else exec "$DECKHAND_CLI" hook agy-post-tool-use; fi`;
 	for (const cmd of [ssHook, ptuHook]) {
-		const res = spawnSync("/bin/sh", ["-c", cmd], { env, input: '{"cwd":"/tmp"}\n', encoding: "utf8" });
+		const res = await runHookSh(cmd, env, '{"cwd":"/tmp"}\n');
+		assert.equal(res.error, undefined, `hook sh error: ${res.error}`);
 		assert.equal(res.status, 0);
 		assert.equal(res.stdout, "{}");
 	}
@@ -1803,12 +1804,56 @@ test("review-1 item 6: extractPiSystemPrompt omits deckhand_tool when all-direct
 
 // ---- Deckhand-first PreToolUse hook & per-session deny list ----
 
-// Generous subprocess deadline matching docs/TESTING.md (20 s): scripts/test-js.sh runs 13 files
-// in parallel, and the hook tests spawn /bin/sh + cat + grep dozens of times; under CPU/fork load
-// 5 s was too tight even when the hook finishes normally.
-const HOOK_SH_TIMEOUT_MS = 20_000;
+// Subprocess deadline for /bin/sh hook commands (measured max 241 ms under 12-way 512 KB
+// stdin stress and heavy fork load).
+//
+// Run hooks with async spawn() + stdin.end() rather than spawnSync(..., { input }): Node's
+// SyncProcessStdioPipe uses uv_shutdown (shutdown(SHUT_WR)) on a libuv AF_UNIX SOCK_STREAM
+// socketpair while keeping the parent fd open until the child exits. On macOS, a large write
+// (~512 KB) followed by shutdown(SHUT_WR) without close() intermittently loses the EOF wakeup,
+// leaving `cat` blocked in read(0) until the timeout fires with ETIMEDOUT. Async spawn's
+// stdin.end() closes the write fd via uv_close/close(), delivering EOF reliably while still
+// exercising a real pipe (so omitting `cat >/dev/null 2>&1` fails with EPIPE on large stdin).
+const HOOK_SH_TIMEOUT_MS = 5_000;
 
-test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate reasons, prints exact {\"decision\":\"allow\"} on every non-deny path, exact-line matches, and drains large stdin", () => {
+function runHookSh(
+	command: string,
+	env: NodeJS.ProcessEnv,
+	stdinPayload = '{"tool":"x"}\n',
+): Promise<{ stdout: string; stderr: string; status: number | null; signal: NodeJS.Signals | null; error?: Error }> {
+	return new Promise((resolve) => {
+		const child = spawn("/bin/sh", ["-c", command], { env, stdio: ["pipe", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		let firstErr: Error | undefined;
+		let settled = false;
+		const finish = (status: number | null, signal: NodeJS.Signals | null, error?: Error) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve({ stdout, stderr, status, signal, error: error ?? firstErr });
+		};
+		const timer = setTimeout(() => {
+			const err = Object.assign(new Error(`spawn /bin/sh ETIMEDOUT after ${HOOK_SH_TIMEOUT_MS}ms`), { code: "ETIMEDOUT" });
+			if (!firstErr) firstErr = err;
+			child.kill("SIGTERM");
+			const killTimer = setTimeout(() => child.kill("SIGKILL"), 1_000);
+			killTimer.unref();
+		}, HOOK_SH_TIMEOUT_MS);
+		child.stdout.setEncoding("utf8");
+		child.stderr.setEncoding("utf8");
+		child.stdout.on("data", (chunk: string) => { stdout += chunk; });
+		child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+		child.stdin.on("error", (err: Error) => {
+			if (!firstErr) firstErr = err;
+		});
+		child.on("error", (err: Error) => finish(null, null, err));
+		child.on("close", (code, signal) => finish(code, signal));
+		child.stdin.end(stdinPayload);
+	});
+}
+
+test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate reasons, prints exact {\"decision\":\"allow\"} on every non-deny path, exact-line matches, and drains large stdin", async () => {
 	const dir = mkdtempSync(path.join(TMP_ROOT, "df-hook-sh-"));
 	const denyFile = path.join(dir, "deny-tools");
 	const missingFile = path.join(dir, "does-not-exist");
@@ -1825,10 +1870,10 @@ test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate 
 		{ mode: 0o600 },
 	);
 
-	const runHook = (command: string, envVal: string | undefined, stdinPayload = '{"tool":"x"}\n') => {
+	const runHook = async (command: string, envVal: string | undefined, stdinPayload = '{"tool":"x"}\n') => {
 		const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
 		if (envVal !== undefined) env[DECKHAND_AGY_FIRST_ENV] = envVal;
-		const res = spawnSync("/bin/sh", ["-c", command], { env, input: stdinPayload, encoding: "utf8", timeout: HOOK_SH_TIMEOUT_MS });
+		const res = await runHookSh(command, env, stdinPayload);
 		assert.equal(res.error, undefined, `hook sh error: ${res.error}`);
 		assert.equal(res.status, 0, `hook exited ${res.status}: stderr=${res.stderr}`);
 		const trimmed = res.stdout.trim();
@@ -1837,8 +1882,8 @@ test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate 
 		assert.ok(parsed && typeof parsed === "object" && typeof parsed.decision === "string", `valid JSON with decision: ${res.stdout}`);
 		return { raw: trimmed, parsed: parsed as { decision: string; reason?: string } };
 	};
-	const assertExactAllow = (command: string, envVal: string | undefined, label: string) => {
-		const out = runHook(command, envVal);
+	const assertExactAllow = async (command: string, envVal: string | undefined, label: string) => {
+		const out = await runHook(command, envVal);
 		assert.equal(out.raw, '{"decision":"allow"}', `${label}: must print exact {"decision":"allow"}`);
 		assert.equal(out.parsed.decision, "allow", label);
 	};
@@ -1874,7 +1919,7 @@ test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate 
 
 			// Listed -> deny with the exact expected reason (and drains a 512 KB stdin payload without hanging)
 			writeFileSync(denyFile, `${rule.builtin}\n`, { mode: 0o600 });
-			const denied = runHook(cmd, denyFile, largeStdin).parsed;
+			const denied = (await runHook(cmd, denyFile, largeStdin)).parsed;
 			assert.equal(denied.decision, "deny", `${rule.builtin} denied when listed`);
 			assert.equal(denied.reason, rule.reason);
 			assert.match(denied.reason!, /mcp_deckhand-pi_subagent/);
@@ -1883,14 +1928,14 @@ test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate 
 			assert.match(denied.reason!, /deckhand\.reviewer/);
 
 			// Fail-open cases: every non-deny path prints exact {"decision":"allow"} (never {} or missing decision)
-			assertExactAllow(cmd, undefined, `${rule.builtin}: unset env allows`);
-			assertExactAllow(cmd, "", `${rule.builtin}: empty env allows`);
-			assertExactAllow(cmd, missingFile, `${rule.builtin}: missing file allows`);
-			assertExactAllow(cmd, unreadableFile, `${rule.builtin}: unreadable file allows`);
-			assertExactAllow(cmd, dir, `${rule.builtin}: directory path allows`);
-			assertExactAllow(cmd, emptyFile, `${rule.builtin}: empty file allows`);
-			assertExactAllow(cmd, otherToolsFile, `${rule.builtin}: other tools allow`);
-			assertExactAllow(cmd, substringFile, `${rule.builtin}: prefix/substring names do not match`);
+			await assertExactAllow(cmd, undefined, `${rule.builtin}: unset env allows`);
+			await assertExactAllow(cmd, "", `${rule.builtin}: empty env allows`);
+			await assertExactAllow(cmd, missingFile, `${rule.builtin}: missing file allows`);
+			await assertExactAllow(cmd, unreadableFile, `${rule.builtin}: unreadable file allows`);
+			await assertExactAllow(cmd, dir, `${rule.builtin}: directory path allows`);
+			await assertExactAllow(cmd, emptyFile, `${rule.builtin}: empty file allows`);
+			await assertExactAllow(cmd, otherToolsFile, `${rule.builtin}: other tools allow`);
+			await assertExactAllow(cmd, substringFile, `${rule.builtin}: prefix/substring names do not match`);
 		}
 	} finally {
 		chmodSync(unreadableFile, 0o600);
@@ -2222,12 +2267,13 @@ test("deckhand-first deny list tracks client reachability (empty without client,
 			false,
 			"failed write cleans up temp file",
 		);
-		const hookRes = spawnSync("/bin/sh", ["-c", buildDeckhandFirstHookCommand(AGY_DECKHAND_FIRST_RULES[0])], {
-			env: { PATH: "/usr/bin:/bin", [DECKHAND_AGY_FIRST_ENV]: failBridge.denyListPath },
-			input: "{}\n",
-			encoding: "utf8",
-			timeout: HOOK_SH_TIMEOUT_MS,
-		});
+		const hookRes = await runHookSh(
+			buildDeckhandFirstHookCommand(AGY_DECKHAND_FIRST_RULES[0]),
+			{ PATH: "/usr/bin:/bin", [DECKHAND_AGY_FIRST_ENV]: failBridge.denyListPath },
+			"{}\n",
+		);
+		assert.equal(hookRes.error, undefined, `hook sh error: ${hookRes.error}`);
+		assert.equal(hookRes.status, 0, `hook exited ${hookRes.status}: stderr=${hookRes.stderr}`);
 		assert.equal(hookRes.stdout.trim(), '{"decision":"allow"}', "hook fails open after stale deny-tools removal");
 
 		// Recovers cleanly when writes succeed again (denyListContent was reset on failure)
@@ -2483,7 +2529,7 @@ async function withSessionEnv<T>(vars: Record<string, string | undefined>, fn: (
 	}
 }
 
-test("no-delegation hook command: /bin/sh -c denies nodelegate:<tool>, prefers Deckhand-first when both listed, ignores other tools and prefix/suffix lines, never prints {}", () => {
+test("no-delegation hook command: /bin/sh -c denies nodelegate:<tool>, prefers Deckhand-first when both listed, ignores other tools and prefix/suffix lines, never prints {}", async () => {
 	const dir = mkdtempSync(path.join(TMP_ROOT, "nd-hook-sh-"));
 	const denyFile = path.join(dir, "deny-tools");
 	const missingFile = path.join(dir, "does-not-exist");
@@ -2499,10 +2545,10 @@ test("no-delegation hook command: /bin/sh -c denies nodelegate:<tool>, prefers D
 	const EXPECTED_NO_DELEGATE_REASON =
 		"Deckhand: this session may not start subagents (it is read-only or is itself a subagent). Do the work in this session, or report to the supervisor.";
 
-	const runHook = (command: string, envVal: string | undefined) => {
+	const runHook = async (command: string, envVal: string | undefined) => {
 		const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin" };
 		if (envVal !== undefined) env[DECKHAND_AGY_FIRST_ENV] = envVal;
-		const res = spawnSync("/bin/sh", ["-c", command], { env, input: '{"tool":"x"}\n', encoding: "utf8", timeout: HOOK_SH_TIMEOUT_MS });
+		const res = await runHookSh(command, env, '{"tool":"x"}\n');
 		assert.equal(res.error, undefined, `hook sh error: ${res.error}`);
 		assert.equal(res.status, 0, `hook exited ${res.status}: stderr=${res.stderr}`);
 		const trimmed = res.stdout.trim();
@@ -2517,33 +2563,33 @@ test("no-delegation hook command: /bin/sh -c denies nodelegate:<tool>, prefers D
 
 		// 1. nodelegate:<tool> listed -> deny with no-delegation reason
 		writeFileSync(denyFile, `nodelegate:${rule.builtin}\n`, { mode: 0o600 });
-		const nd = runHook(cmd, denyFile).parsed;
+		const nd = (await runHook(cmd, denyFile)).parsed;
 		assert.equal(nd.decision, "deny", `${rule.builtin}: nodelegate line must deny`);
 		assert.equal(nd.reason, EXPECTED_NO_DELEGATE_REASON);
 
 		// 2. plain <tool> listed -> deny with Deckhand-first reason
 		writeFileSync(denyFile, `${rule.builtin}\n`, { mode: 0o600 });
-		const df = runHook(cmd, denyFile).parsed;
+		const df = (await runHook(cmd, denyFile)).parsed;
 		assert.equal(df.decision, "deny");
 		assert.equal(df.reason, rule.reason);
 
 		// 3. both plain and nodelegate:<tool> listed (either order) -> Deckhand-first reason wins
 		for (const both of [`nodelegate:${rule.builtin}\n${rule.builtin}\n`, `${rule.builtin}\nnodelegate:${rule.builtin}\n`]) {
 			writeFileSync(denyFile, both, { mode: 0o600 });
-			const res = runHook(cmd, denyFile).parsed;
+			const res = (await runHook(cmd, denyFile)).parsed;
 			assert.equal(res.decision, "deny");
 			assert.equal(res.reason, rule.reason, `${rule.builtin}: plain line must win over nodelegate line`);
 		}
 
 		// 4. nodelegate for another tool -> exact {"decision":"allow"}
 		writeFileSync(denyFile, `nodelegate:${otherRule.builtin}\n`, { mode: 0o600 });
-		assert.equal(runHook(cmd, denyFile).raw, '{"decision":"allow"}');
+		assert.equal((await runHook(cmd, denyFile)).raw, '{"decision":"allow"}');
 
 		// 5. empty file, unset var, missing file, prefix/suffix mismatches -> exact {"decision":"allow"}
-		assert.equal(runHook(cmd, emptyFile).raw, '{"decision":"allow"}');
-		assert.equal(runHook(cmd, undefined).raw, '{"decision":"allow"}');
-		assert.equal(runHook(cmd, missingFile).raw, '{"decision":"allow"}');
-		assert.equal(runHook(cmd, badPrefixSuffixFile).raw, '{"decision":"allow"}');
+		assert.equal((await runHook(cmd, emptyFile)).raw, '{"decision":"allow"}');
+		assert.equal((await runHook(cmd, undefined)).raw, '{"decision":"allow"}');
+		assert.equal((await runHook(cmd, missingFile)).raw, '{"decision":"allow"}');
+		assert.equal((await runHook(cmd, badPrefixSuffixFile)).raw, '{"decision":"allow"}');
 	}
 });
 

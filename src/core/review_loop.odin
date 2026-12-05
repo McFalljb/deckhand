@@ -5913,7 +5913,6 @@ review_harvest_finished :: proc() -> bool {
 // Terminates any in-flight review run cleanly, joins its worker thread without
 // applying unharvested proposals, and clears the pending queue.
 review_shutdown :: proc() {
-	pi_provider_stop_warmup()
 	sync.lock(&review_runner_mu)
 	r := review_current_run
 	review_current_run = nil
@@ -5930,7 +5929,6 @@ review_shutdown :: proc() {
 	}
 	sync.atomic_store(&review_run_active, false)
 	review_pending_clear()
-	pi_provider_shutdown()
 }
 
 @(private = "package")

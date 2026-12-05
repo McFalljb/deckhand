@@ -673,7 +673,7 @@ controlled by the local user from the Atlas Page and CLI.
     core-snapshotted `Review_Path_Exclusions`, plus single-project-isolated inventory filtered on
     the worker from one core-snapshotted `Review_Inventory_Snapshot`), spawns
     `pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes [-e <provider_ext>] --model <investigator_model>`
-    with the stripped review env (`PI_OFFLINE=1`, `DECKHAND_NO_TOOLS=1` which also disables agy's own tools on Antigravity models, no `DECKHAND_SOCKET`, calling built-in providers directly with no `-e` and refusing on probe failure, timeout, conflict, or extension filter), streams and filters NDJSON lines before
+    with the stripped review env (`PI_OFFLINE=1`, `DECKHAND_NO_TOOLS=1` which also disables agy's own tools on Antigravity models, no `DECKHAND_SOCKET`; resolves providers fresh on the worker from Deckhand's bundled extensions, pi's built-ins/`models.json` with no `-e`, or exactly one user pi package from `pi list`, ignoring overrides elsewhere, refusing on missing/ambiguous/filtered/unscannable packages or probe failures/timeouts, and retrying fresh on the next run so any pause ends automatically once fixed), streams and filters NDJSON lines before
     the stdout cap (keeping assistant `message_end` and top-level `error` events so large prompt
     echoes and `message_update` chunks cannot crowd out the answer), parses exact `usage.totalTokens` /
     input/output/cost, validates strict JSON (`verdict` in `real_problem` | `benign` |

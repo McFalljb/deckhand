@@ -1917,29 +1917,19 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Review_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
-		same := model == state.settings.review_model
-		if same && model == "" do return {ok = true}, false
-		if !same {
-			delete(state.settings.review_model)
-			state.settings.review_model = strings.clone(model)
-		}
-		if same do pi_provider_invalidate_cache()
+		if model == state.settings.review_model do return {ok = true}, false
+		delete(state.settings.review_model)
+		state.settings.review_model = strings.clone(model)
 		pi_provider_clear_review_error()
 		atlas_live_state_sync()
-		if model != "" do pi_provider_warmup_startup()
-		return {ok = true}, !same
+		return {ok = true}, true
 	case Set_Investigator_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
-		same := model == state.settings.investigator_model
-		if same && model == "" do return {ok = true}, false
-		if !same {
-			delete(state.settings.investigator_model)
-			state.settings.investigator_model = strings.clone(model)
-		}
-		if same do pi_provider_invalidate_cache()
-		if model != "" do pi_provider_warmup_startup()
-		return {ok = true}, !same
+		if model == state.settings.investigator_model do return {ok = true}, false
+		delete(state.settings.investigator_model)
+		state.settings.investigator_model = strings.clone(model)
+		return {ok = true}, true
 	case Atlas_Overview:
 		return atlas_overview_apply(c, caller)
 	case Atlas_Problems:

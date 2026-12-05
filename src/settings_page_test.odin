@@ -229,7 +229,12 @@ settings_page_layout_audit :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	sp_test_setup()
+	frames0 := core.app_frames_called
+	core.app_frames_called = max(frames0, 1) // cache sp_rows across layout-only audit frames
+	sp_rows.built = false // never reuse cached rows from an earlier test's HOME
 	defer {
+		core.app_frames_called = frames0
+		sp_rows.built = false
 		state.settings.text_size = .Default
 		fonts_apply(theme_font_config(theme()), 1)
 		sp_test_setup()

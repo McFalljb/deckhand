@@ -321,12 +321,16 @@ files_big_folder :: proc(t: ^testing.T) {
 	testing.expect_value(t, rows[1].name, "f0.txt")
 	testing.expect_value(t, rows[3].name, "f2.txt") // natural order
 	testing.expect_value(t, rows[10_000].name, "f9999.txt")
-	// rows are cached: asking again is free
+	// rows are cached: asking again returns the cached slice without relisting or rebuilding
+	relists0 := core.fs_stats.relists
+	builds0 := core.tree_view().builds
 	t1 := time.tick_now()
-	core.files_rows(dir)
+	rows2 := core.files_rows(dir)
 	again := time.duration_milliseconds(time.tick_since(t1))
 	fmt.printf("files_big_folder: 10k entries listed and laid out flat in %.1f ms, cached %.3f ms\n", ms, again)
-	testing.expect(t, again < 5)
+	testing.expect_value(t, core.fs_stats.relists, relists0)
+	testing.expect_value(t, core.tree_view().builds, builds0)
+	testing.expect(t, len(rows2) == len(rows) && raw_data(rows2) == raw_data(rows), "cached rows slice reused")
 }
 
 @(test)
@@ -793,8 +797,14 @@ files_hide_ignored_more_count :: proc(t: ^testing.T) {
 	dir := fsetup()
 	if _, ok := core.git_run(dir, "init", "-q"); !ok do return
 	defer state.files.hide_ignored = false
+	dir_max := core.FILES_DIR_MAX
+	when core.TEST_HOOKS {
+		core.test_files_dir_max = 50
+		defer core.test_files_dir_max = 0
+		dir_max = 50
+	}
 	fwrite(dir, ".gitignore", "*.log\n")
-	for i in 0 ..< core.FILES_DIR_MAX + 5 do fwrite(dir, fmt.tprintf("big/f%05d.txt", i), "")
+	for i in 0 ..< dir_max + 5 do fwrite(dir, fmt.tprintf("big/f%05d.txt", i), "")
 	for i in 0 ..< 7 do fwrite(dir, fmt.tprintf("big/z%d.log", i), "")
 	testing.expect(t, core.run_command(core.Files_Expand{path = "big", expanded = true}, {kind = .UI}).ok)
 	more :: proc(rows: []core.Files_Row) -> int {

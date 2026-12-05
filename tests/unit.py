@@ -43,9 +43,14 @@ TIMES = "build/unit-times.json"
 # (home_test, ~55-100 s on a loaded machine), well under CI's 20 min unit job limit.
 DEFAULT_TIMEOUT = 600
 KILL_GRACE = 2.0
+# On macOS, run a token-only batch ps -E sweep at most once per SWEEP_INTERVAL_S while parallel
+# chunks are running (plus once at phase end) to catch short-lived setsid/setpgrp orphans promptly
+# without paying ps -E on every chunk exit.
+SWEEP_INTERVAL_S = 2.0
 
 _live_lock = threading.Lock()
 _live_procs = set()
+_finished_chunks = []
 _shutting_down = False
 _in_cleanup = False
 _stop_signal = 0
@@ -75,9 +80,11 @@ def _handle_signal(signo, _frame):
 # numbers mean something (see docs/TESTING.md, "Timing tests")
 TIMING = [
     "markdown_parse_1mb",
+    "markdown_pathological",
     "markdown_layout_pathological",
     "markdown_html_pathological",
     "memory_snapshot_warm_perf_5000_entries_and_virtualization",
+    "tool_calls_perf_and_row_size_10000",
     "reload_burst",
     "editor_perf_50k",
     "syntax_large_parse",
@@ -85,6 +92,49 @@ TIMING = [
 ]
 # Slow tests that get a process of their own (their file's other tests run in another)
 ALONE = ["layout_no_overlap_1", "layout_no_overlap_2", "layout_no_overlap_3", "layout_no_overlap_4"]
+# Static serial duration weights (seconds) for chunks > ~2 s. Used for deterministic
+# duration-balanced --shard assignment across CI workers (which have no shared unit-times.json)
+# and as the LPT scheduling fallback when build/unit-times.json is absent.
+CHUNK_WEIGHTS = {
+    "holder_client_test": 17.3,
+    "changes_test": 15.4,
+    "socket_test": 14.1,
+    "codex_test": 12.8,
+    "core/customization_bulk_auth_test": 8.3,
+    "files_test": 8.0,
+    "worktrees_test": 8.0,
+    "claude_test": 6.1,
+    "home_test": 6.1,
+    "core/launchd_test": 6.0,
+    "core/machine_page_test": 5.7,
+    "agent_test": 5.3,
+    "core/skill_verify_test": 4.5,
+    "claude_accounts_test": 4.5,
+    "dead_tab_test": 4.4,
+    "core/review_loop_test": 4.3,
+    "claude_extras_test": 4.3,
+    "term_view_stream_test": 3.8,
+    "layout_audit_test": 3.6,
+    "settings_files_test": 3.6,
+    "editor_test": 3.4,
+    "files_copy_confirm_test": 3.4,
+    "core/atlas_investigate_test": 3.4,
+    "core/state_wire_test": 3.4,
+    "palette_test": 3.3,
+    "core/memory_index_test": 3.3,
+    "core/agy_install_test": 3.2,
+    "claude_feeds_test": 3.1,
+    "core/peer_pi_test": 2.9,
+    "core/login_env_test": 2.8,
+    "reload_test": 2.8,
+    "harness_test": 2.6,
+    "claude_sessions_test": 2.5,
+    "settings_page_test": 2.2,
+}
+# Serial-equivalent weight of the TIMING group (runs sequentially on shard 1: ~5.1 s locally
+# after adding tool_calls_perf_and_row_size_10000 and markdown_pathological, ~10-12 s on CI;
+# weighted ~2x to offset sequential execution beside parallel workers on shard 1).
+TIMING_WEIGHT = 11.0
 # The test packages: (source folder, test binary, chunk name prefix). src/core is the core
 # (docs/plans/background-core.md §10.2, M2-B); before the move everything is in src.
 PACKAGES = [("src", "build/deckhand-core-tests", ""), ("src/core", "build/deckhand-core-unit-tests", "core/")]
@@ -192,6 +242,36 @@ def kill_process_group(p, grace=KILL_GRACE):
     kill_process_groups([p], grace=grace)
 
 
+def chunk_weight(name, test_names):
+    return CHUNK_WEIGHTS.get(name, len(test_names) * 0.2)
+
+
+def assign_shards(chunks, shards, timing_weight=0.0):
+    """Deterministically LPT-assign chunks to `shards` bins by static weight.
+    All workers must agree on shard membership: never consults local build/unit-times.json.
+    `timing_weight` accounts for sequential TIMING tests that run on shard 1."""
+    bins = [[] for _ in range(shards)]
+    weights = [0.0] * shards
+    if timing_weight > 0.0:
+        weights[0] = timing_weight
+    for name in sorted(chunks, key=lambda c: (-chunk_weight(c, chunks[c]), -len(chunks[c]), c)):
+        i = min(range(shards), key=lambda idx: (weights[idx], len(bins[idx]), idx))
+        bins[i].append(name)
+        weights[i] += chunk_weight(name, chunks[name])
+    return bins
+
+
+def pgroup_alive(pgid):
+    """Fast non-blocking check for any surviving process in process group `pgid`."""
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def pid_alive(pid):
     try:
         os.kill(pid, 0)
@@ -235,62 +315,99 @@ def cmd_for_pid(pid):
     return "?"
 
 
-def find_chunk_leaks(leader_pid, token):
-    """Returns [(pid, cmd)] for surviving children of a finished chunk.
+_CHUNK_ENV_RE = re.compile(r"(?:^|\s)DECKHAND_UNIT_CHUNK=(\S+)(?:\s|$)")
 
-    Catches (a) processes still in leader_pid's process group or session (plain spawns and
-    POSIX_SPAWN_SETPGROUP; skipped if leader_pid was already reused after wait()), and
-    (b) processes in a new session (forkpty / POSIX_SPAWN_SETSID) carrying DECKHAND_UNIT_CHUNK=<token>.
+
+def find_all_chunk_leaks(chunks_meta, pgid_sid_meta=None):
+    """Returns {chunk_name: [(pid, cmd)]} for surviving children of any chunk in chunks_meta.
+
+    chunks_meta is an iterable of (name, leader_pid, token) matched strictly by
+    DECKHAND_UNIT_CHUNK=<token> (safe across long runs with zero PID-reuse risk).
+    pgid_sid_meta is an optional subset of freshly finished chunks (or a single chunk on immediate
+    exit/timeout) that are also matched by pgid/sid while leader_pid is dead and not yet reused
+    (needed on macOS where SIP strips ps -E env vars from /bin/* children launched with setpgrp).
     """
+    chunks_list = list(chunks_meta)
+    pgid_list = list(pgid_sid_meta) if pgid_sid_meta else []
+    if not chunks_list and not pgid_list:
+        return {}
     me = os.getpid()
-    marker = f"DECKHAND_UNIT_CHUNK={token}"
-    marker_pat = re.compile(r"(?:^|\s)" + re.escape(marker) + r"(?:\s|$)")
-    leader_reused = pid_alive(leader_pid)
-    matched = []
+    token_to_name = {token: name for name, _, token in chunks_list if token}
+    for name, _, token in pgid_list:
+        if token and token not in token_to_name:
+            token_to_name[token] = name
+    unreused_leaders = {
+        leader_pid: name
+        for name, leader_pid, _ in pgid_list
+        if leader_pid > 0 and not pid_alive(leader_pid)
+    }
+    if not token_to_name and not unreused_leaders:
+        return {}
+    matched = {}
     seen = set()
     if sys.platform == "darwin":
         try:
             p = subprocess.run(
-                ["ps", "-E", "-ww", "-eo", "pid=,pgid=,command="],
+                ["ps", "-E", "-ww", "-U", str(os.getuid()), "-o", "pid=,pgid=,command="],
                 capture_output=True, text=True, timeout=5,
             )
         except (OSError, subprocess.TimeoutExpired):
-            return []
+            return {}
         for ln in p.stdout.splitlines():
             parts = ln.strip().split(None, 2)
             if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
                 continue
             pid, pgid = int(parts[0]), int(parts[1])
-            if pid == me or pid == leader_pid or pid in seen:
+            if pid == me or pid in seen:
                 continue
             rest = parts[2] if len(parts) > 2 else ""
-            hit = bool(marker_pat.search(rest))
-            if not hit and not leader_reused:
-                hit = (pgid == leader_pid) or (safe_getsid(pid) == leader_pid)
-            if hit:
+            hit_name = None
+            if token_to_name and "DECKHAND_UNIT_CHUNK=" in rest:
+                for m in _CHUNK_ENV_RE.finditer(rest):
+                    hit_name = token_to_name.get(m.group(1))
+                    if hit_name is not None:
+                        break
+            if hit_name is None and unreused_leaders:
+                hit_name = unreused_leaders.get(pgid)
+                if hit_name is None:
+                    hit_name = unreused_leaders.get(safe_getsid(pid))
+            if hit_name is not None:
                 seen.add(pid)
-                matched.append((pid, cmd_for_pid(pid)))
+                matched.setdefault(hit_name, []).append((pid, cmd_for_pid(pid)))
     elif os.path.isdir("/proc"):
-        marker_b = marker.encode("utf-8")
+        prefix = b"DECKHAND_UNIT_CHUNK="
+        token_to_name_b = {token.encode("utf-8"): name for token, name in token_to_name.items()}
         for ent in os.listdir("/proc"):
             if not ent.isdigit():
                 continue
             pid = int(ent)
-            if pid == me or pid == leader_pid or pid in seen:
+            if pid == me or pid in seen:
                 continue
-            hit = False
-            try:
-                with open(f"/proc/{pid}/environ", "rb") as fh:
-                    if marker_b in fh.read().split(b"\x00"):
-                        hit = True
-            except OSError:
-                pass
-            if not hit and not leader_reused:
-                hit = (safe_getpgid(pid) == leader_pid) or (safe_getsid(pid) == leader_pid)
-            if hit:
+            hit_name = None
+            if token_to_name_b:
+                try:
+                    with open(f"/proc/{pid}/environ", "rb") as fh:
+                        for item in fh.read().split(b"\x00"):
+                            if item.startswith(prefix):
+                                hit_name = token_to_name_b.get(item[len(prefix):])
+                                if hit_name is not None:
+                                    break
+                except OSError:
+                    pass
+            if hit_name is None and unreused_leaders:
+                hit_name = unreused_leaders.get(safe_getpgid(pid))
+                if hit_name is None:
+                    hit_name = unreused_leaders.get(safe_getsid(pid))
+            if hit_name is not None:
                 seen.add(pid)
-                matched.append((pid, cmd_for_pid(pid)))
+                matched.setdefault(hit_name, []).append((pid, cmd_for_pid(pid)))
     return matched
+
+
+def find_chunk_leaks(leader_pid, token):
+    """Returns [(pid, cmd)] for surviving children of one finished chunk (immediate scan)."""
+    one = [("_", leader_pid, token)]
+    return find_all_chunk_leaks(one, pgid_sid_meta=one).get("_", [])
 
 
 def kill_pids(pids, grace=KILL_GRACE):
@@ -321,29 +438,75 @@ def kill_pids(pids, grace=KILL_GRACE):
         time.sleep(0.02)
 
 
-def reap_chunk_leaks(name, leader_pid, token, wait_grace=0.0, kill_grace=KILL_GRACE, max_passes=3):
-    """Scan-then-kill leaked children (up to max_passes) and return a summary of all leaked pids."""
-    left = find_chunk_leaks(leader_pid, token)
+def sweep_chunk_leaks(chunks_meta, wait_grace=0.0, kill_grace=KILL_GRACE, max_passes=3, pgid_sid_meta=None):
+    """Single-sweep scan-then-kill for all chunks in chunks_meta; returns {name: summary}."""
+    chunks_list = list(chunks_meta)
+    pgid_list = list(pgid_sid_meta) if pgid_sid_meta else []
+    if not chunks_list and not pgid_list:
+        return {}
+    left = find_all_chunk_leaks(chunks_list, pgid_sid_meta=pgid_list)
     if left and wait_grace > 0:
         deadline = time.monotonic() + wait_grace
         while left and time.monotonic() < deadline:
             time.sleep(0.05)
-            left = find_chunk_leaks(leader_pid, token)
+            left = find_all_chunk_leaks(chunks_list, pgid_sid_meta=pgid_list)
     if not left:
-        return ""
+        return {}
     reported = {}
     for _ in range(max_passes):
-        new_items = [(pid, cmd) for pid, cmd in left if pid not in reported]
-        for pid, cmd in new_items:
-            reported[pid] = cmd
-        if new_items:
-            desc = ", ".join(f"{pid} ({cmd})" for pid, cmd in new_items)
-            print(f"unit: LEAK: {name}: {desc}", flush=True)
-        kill_pids([pid for pid, _ in left], grace=kill_grace)
-        left = find_chunk_leaks(leader_pid, token)
+        all_pids = []
+        for name, items in sorted(left.items()):
+            seen_for_chunk = reported.setdefault(name, {})
+            new_items = [(pid, cmd) for pid, cmd in items if pid not in seen_for_chunk]
+            for pid, cmd in new_items:
+                seen_for_chunk[pid] = cmd
+            if new_items:
+                desc = ", ".join(f"{pid} ({cmd})" for pid, cmd in new_items)
+                print(f"unit: LEAK: {name}: {desc}", flush=True)
+            all_pids.extend(pid for pid, _ in items)
+        kill_pids(all_pids, grace=kill_grace)
+        left = find_all_chunk_leaks(chunks_list, pgid_sid_meta=pgid_list)
         if not left:
             break
-    return ", ".join(f"{pid} ({cmd})" for pid, cmd in reported.items())
+    return {
+        name: ", ".join(f"{pid} ({cmd})" for pid, cmd in pids.items())
+        for name, pids in reported.items()
+        if pids
+    }
+
+
+def reap_chunk_leaks(name, leader_pid, token, wait_grace=0.0, kill_grace=KILL_GRACE, max_passes=3):
+    """Immediate single-chunk scan-then-kill (token + pgid/sid) returning a summary."""
+    one = [(name, leader_pid, token)]
+    return sweep_chunk_leaks(
+        one,
+        wait_grace=wait_grace,
+        kill_grace=kill_grace,
+        max_passes=max_passes,
+        pgid_sid_meta=one,
+    ).get(name, "")
+
+
+def _accum_leaks(acc, new_leaks):
+    """Merge newly discovered {chunk_name: summary} leaks into `acc`."""
+    for name, summary in new_leaks.items():
+        if not summary:
+            continue
+        acc[name] = f"{acc[name]}, {summary}" if name in acc else summary
+
+
+def _merge_sweep_leaks(results, sweep_leaks):
+    """Attribute leaks found in batch sweeps back to their exact chunk results."""
+    if not sweep_leaks:
+        return results
+    merged = []
+    for name, ok, ran, secs, log, timed_out, sample_log, leaked in results:
+        extra = sweep_leaks.get(name, "")
+        if extra:
+            leaked = f"{leaked}, {extra}" if leaked else extra
+            ok = False
+        merged.append((name, ok, ran, secs, log, timed_out, sample_log, leaked))
+    return merged
 
 
 def cleanup_live_procs(grace=KILL_GRACE):
@@ -356,13 +519,19 @@ def cleanup_live_procs(grace=KILL_GRACE):
             with _live_lock:
                 _shutting_down = True
                 procs = list(_live_procs)
-            if not procs:
+                finished = list(_finished_chunks)
+                _finished_chunks.clear()
+            if not procs and not finished:
                 return
-            kill_process_groups(procs, grace=grace)
+            if procs:
+                kill_process_groups(procs, grace=grace)
+            live_meta = []
             for p in procs:
                 tok = getattr(p, "_dh_token", "")
                 if tok:
-                    reap_chunk_leaks(getattr(p, "_dh_chunk", str(p.pid)), p.pid, tok, kill_grace=grace)
+                    live_meta.append((getattr(p, "_dh_chunk", str(p.pid)), p.pid, tok))
+            if live_meta or finished:
+                sweep_chunk_leaks(live_meta + finished, kill_grace=grace, pgid_sid_meta=live_meta)
             with _live_lock:
                 for p in procs:
                     _live_procs.discard(p)
@@ -375,7 +544,7 @@ def log_mentions_test(text, test_names):
     return any(re.search(r"(?<![A-Za-z0-9_])" + re.escape(t) + r"(?![A-Za-z0-9_])", text) for t in test_names)
 
 
-def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
+def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT, finished_out=None):
     """Runs tests (names) in one process; returns (name, ok, ran, secs, log, timed_out, sample_log, leaked)."""
     # a short folder: the control socket's path in it must fit in sun_path (104 bytes)
     tmp = os.path.join(tmp_root, "c%d" % index)
@@ -409,7 +578,19 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
             rc = p.wait(timeout=timeout)
             secs = time.monotonic() - t0
             if not _shutting_down:
-                leaked = reap_chunk_leaks(name, p.pid, token, wait_grace=0.2)
+                if finished_out is None or sys.platform != "darwin":
+                    # Linux /proc scans are cheap, and standalone run_chunk calls have no batch sweep.
+                    leaked = reap_chunk_leaks(name, p.pid, token, wait_grace=0.2)
+                else:
+                    # macOS fast path (~0.01 ms): only run ps -E immediately if the chunk's process
+                    # group still has a live member; setsid/setpgrp orphans are caught in periodic
+                    # and end-of-phase token-only batch sweeps.
+                    if pgroup_alive(p.pid):
+                        leaked = reap_chunk_leaks(name, p.pid, token, wait_grace=0.2)
+                    meta = (name, p.pid, token)
+                    with _live_lock:
+                        finished_out.append(meta)
+                        _finished_chunks.append(meta)
         except subprocess.TimeoutExpired:
             secs = time.monotonic() - t0
             if _shutting_down:
@@ -418,6 +599,11 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
             sample_log = capture_sample(p.pid, log)
             kill_process_group(p)
             leaked = reap_chunk_leaks(name, p.pid, token)
+            if finished_out is not None:
+                meta = (name, p.pid, token)
+                with _live_lock:
+                    finished_out.append(meta)
+                    _finished_chunks.append(meta)
             print(f"unit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}", flush=True)
         finally:
             if p is not None and p.poll() is not None:
@@ -515,23 +701,19 @@ def main():
     timing = [n for _, n, _ in tests if n in TIMING]
     if sum(map(len, chunks.values())) + len(timing) != len(tests):
         sys.exit("unit: FAILED: not every discovered test was scheduled")
+    timing_weight = TIMING_WEIGHT if timing else 0.0
     if shard != 1:
         timing = []
     if shards > 1:
-        # All workers must agree on shard membership: don't use their local timing history.
-        bins = [[] for _ in range(shards)]
-        weights = [0] * shards
-        for name in sorted(chunks, key=lambda c: (-len(chunks[c]), c)):
-            i = min(range(shards), key=weights.__getitem__)
-            bins[i].append(name)
-            weights[i] += len(chunks[name])
+        # All workers must agree on shard membership: use static weights, never local timing history.
+        bins = assign_shards(chunks, shards, timing_weight=timing_weight)
         chunks = {name: chunks[name] for name in bins[shard - 1]}
     expected = sum(map(len, chunks.values())) + len(timing)
     try:
         last = json.load(open(TIMES))
     except (OSError, ValueError):
         last = {}
-    order = sorted(chunks, key=lambda c: -last.get(c, len(chunks[c]) * 0.2))
+    order = sorted(chunks, key=lambda c: (-last.get(c, chunk_weight(c, chunks[c])), c))
 
     atexit.register(cleanup_live_procs)
     for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
@@ -545,12 +727,50 @@ def main():
     tmp_root = tempfile.mkdtemp(prefix="dku-", dir="/tmp")
     chunk_tests = dict(chunks)
     results = []
+    par_finished = []
+    timing_finished = []
+    with _live_lock:
+        _finished_chunks.clear()
     p0 = time.monotonic()
     ex = cf.ThreadPoolExecutor(jobs)
     try:
-        futs = [ex.submit(run_chunk, c, chunks[c], tmp_root, i, bin_of[chunks[c][0]], timeout) for i, c in enumerate(order)]
-        for f in cf.as_completed(futs):
-            results.append(f.result())
+        pending = {
+            ex.submit(run_chunk, c, chunks[c], tmp_root, i, bin_of[chunks[c][0]], timeout, par_finished)
+            for i, c in enumerate(order)
+        }
+        par_leaks = {}
+        swept_count = 0
+        last_sweep = time.monotonic()
+        while pending:
+            wait_timeout = None
+            if sys.platform == "darwin" and SWEEP_INTERVAL_S > 0:
+                with _live_lock:
+                    has_finished = bool(par_finished)
+                if has_finished:
+                    wait_timeout = max(0.0, SWEEP_INTERVAL_S - (time.monotonic() - last_sweep))
+            done, pending = cf.wait(pending, timeout=wait_timeout, return_when=cf.FIRST_COMPLETED)
+            for f in done:
+                results.append(f.result())
+            if sys.platform == "darwin" and SWEEP_INTERVAL_S > 0:
+                now = time.monotonic()
+                if now - last_sweep >= SWEEP_INTERVAL_S:
+                    with _live_lock:
+                        snapshot = list(par_finished)
+                    if snapshot:
+                        fresh = snapshot[swept_count:]
+                        swept_count = len(snapshot)
+                        _accum_leaks(par_leaks, sweep_chunk_leaks(snapshot, wait_grace=0.2, pgid_sid_meta=fresh))
+                        last_sweep = time.monotonic()
+        # Final batch sweep after all parallel chunks finish (macOS): checks newly finished chunks
+        # once by pgid/sid (for SIP /bin/* setpgrp leaks) and all finished chunks by token only.
+        if sys.platform == "darwin":
+            with _live_lock:
+                snapshot = list(par_finished)
+            fresh = snapshot[swept_count:]
+            _accum_leaks(par_leaks, sweep_chunk_leaks(snapshot, wait_grace=0.2, pgid_sid_meta=fresh))
+            results = _merge_sweep_leaks(results, par_leaks)
+            with _live_lock:
+                _finished_chunks.clear()
         par_secs = time.monotonic() - p0
         t0 = time.monotonic()
         # the timing tests, one process per package they are in, one after the other
@@ -558,7 +778,12 @@ def main():
             group = [n for n in timing if bin_of[n] == binary]
             name = "timing" if k == 0 else "timing-%d" % k
             chunk_tests[name] = group
-            results.append(run_chunk(name, group, tmp_root, len(order) + k, binary, timeout))
+            results.append(run_chunk(name, group, tmp_root, len(order) + k, binary, timeout, timing_finished))
+        if sys.platform == "darwin" and timing_finished:
+            timing_leaks = sweep_chunk_leaks(timing_finished, wait_grace=0.2, pgid_sid_meta=timing_finished)
+            results = _merge_sweep_leaks(results, timing_leaks)
+            with _live_lock:
+                _finished_chunks.clear()
         timing_secs = time.monotonic() - t0
     except _Interrupted as exc:
         _ignore_stop_signals()

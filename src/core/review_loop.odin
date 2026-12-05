@@ -4378,7 +4378,7 @@ review_format_inventory_from_snapshot :: proc(
 				if len(rec.scope_projects) > 0 {
 					if global_only do continue
 					if project_root != "" {
-						proj_only := Artifact_Scope{projects = rec.scope_projects[:]}
+						proj_only := Artifact_Scope{projects = rec.scope_projects[:], invalid = rec.scope_invalid}
 						if !scope_matches(proj_only, project_root, "", "") do continue
 					}
 				}
@@ -6023,6 +6023,7 @@ review_launch_preflight :: proc() -> string {
 review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec, json_mode := false) -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
 	if json_mode {
+		// Extension scoping (--no-extensions + single provider -e) lands in the follow-up PR.
 		append(&argv, pi, "--no-session", "--mode", "json", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes")
 	} else {
 		append(&argv, pi, "--no-session", "--print", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*")

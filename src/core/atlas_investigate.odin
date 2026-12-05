@@ -258,7 +258,9 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 			if older, _, oerr2 := atlas_problems_detect_ex(ro_db, ctx.scope, ctx.retention_days, ctx.detector, ctx.now_s, ctx.tz_off_s, ctx.retention_days, context.temp_allocator, manage_txn = false); oerr2 == "" {
 				for p in older do if p.id == ctx.problem_id do return fail_prep(r, ctx, "problem is outside the 14-day window")
 			}
+			if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
 		}
+		if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
 		return fail_prep(r, ctx, "unknown problem_id (not found in the last 14 days)")
 	}
 
@@ -297,34 +299,38 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 		}
 		wres := memory_read_transcript_turn_window(fd, stamp, occ.harness, occ.source_path, from_t, to_t, include_tools = true, cancel_flag = &r.stop_requested, alloc = context.temp_allocator)
 		posix.close(fd)
+		if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
 		if !wres.ok || len(wres.turns) == 0 do continue
 
+		rem := INVESTIGATE_TOTAL_WINDOWS_BYTES - strings.builder_len(ev_b)
+		if rem < 128 do break
+		win_lim := min(INVESTIGATE_WINDOW_BYTES, rem)
 		win_b := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&win_b, "### Occurrence: session=%s turns=%d..%d target_turn=%d harness=%s project=%s", occ.session_id, from_t, to_t, occ.turn_idx, investigate_neutralize_text(occ.harness, 32), investigate_neutralize_text(occ.project, 64))
 		if occ.subagent_run != "" do fmt.sbprintf(&win_b, " subagent=%s", investigate_neutralize_text(occ.subagent_run, 64))
 		if occ.op != "" do fmt.sbprintf(&win_b, " op=%s", investigate_neutralize_text(occ.op, 64))
 		if occ.duration_ms > 0 do fmt.sbprintf(&win_b, " duration_ms=%d", occ.duration_ms)
 		strings.write_byte(&win_b, '\n')
-		af, at := from_t, to_t
-		for tn, ti in wres.turns {
-			if ti == 0 do af = tn.turn_idx
-			at = tn.turn_idx
-			if strings.builder_len(win_b) >= INVESTIGATE_WINDOW_BYTES do break
+		af, at := 0, 0
+		for tn in wres.turns {
+			if strings.builder_len(win_b) >= win_lim do break
 			fmt.sbprintf(&win_b, "[turn %d] %s\n", tn.turn_idx, investigate_neutralize_text(tn.prose_body, 2048))
+			if af == 0 do af = tn.turn_idx
+			at = tn.turn_idx
 			for note in tn.tool_notes {
-				if strings.builder_len(win_b) >= INVESTIGATE_WINDOW_BYTES do break
+				if strings.builder_len(win_b) >= win_lim do break
 				fmt.sbprintf(&win_b, "  [tool] %s\n", investigate_neutralize_text(note, 2048))
 			}
 		}
-		rem := INVESTIGATE_TOTAL_WINDOWS_BYTES - strings.builder_len(ev_b)
-		if rem < 128 do break
-		strings.write_string(&ev_b, cut_utf8(cut_utf8(strings.to_string(win_b), INVESTIGATE_WINDOW_BYTES), rem)); strings.write_byte(&ev_b, '\n')
-		append(&ctx.sent_windows, Investigate_Sent_Window{strings.clone(occ.session_id, runtime.heap_allocator()), min(from_t, af), max(to_t, at)})
+		if af == 0 do continue
+		strings.write_string(&ev_b, cut_utf8(strings.to_string(win_b), win_lim)); strings.write_byte(&ev_b, '\n')
+		append(&ctx.sent_windows, Investigate_Sent_Window{strings.clone(occ.session_id, runtime.heap_allocator()), af, at})
 		pkey := occ.canon_proj != "" ? occ.canon_proj : scope_canonical_repo_root(occ.project_path, context.temp_allocator)
 		if pkey == "" do multi_proj = true
 		else if single_proj == "" do single_proj = pkey
 		else if single_proj != pkey do multi_proj = true
 	}
+	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
 	if len(ctx.sent_windows) == 0 do return fail_prep(r, ctx, "no readable transcript occurrences available for this problem")
 
 	inv := review_format_inventory_from_snapshot(

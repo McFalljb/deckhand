@@ -35,6 +35,19 @@ inv_test_fin_events: [dynamic]Finished_Event
 inv_test_fin_mu: sync.Mutex
 
 @(private = "file")
+inv_test_hook_ready: bool // atomic: worker reached before_spawn hook
+@(private = "file")
+inv_test_hook_release: bool // atomic: test thread releases worker
+
+@(private = "file")
+inv_test_hold_before_spawn :: proc(r: ^Review_Async_Run) {
+	sync.atomic_store(&inv_test_hook_ready, true)
+	for !sync.atomic_load(&inv_test_hook_release) && !sync.atomic_load(&r.stop_requested) {
+		time.sleep(5 * time.Millisecond)
+	}
+}
+
+@(private = "file")
 inv_test_capture_event :: proc(ev: Event) {
 	if f, ok := ev.(Finished_Event); ok {
 		sync.lock(&inv_test_fin_mu)
@@ -714,13 +727,23 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(string(m2), `"kind":"investigate"`) && strings.contains(string(m2), `"status":"stopped"`), fmt.tprintf("honest meta.json on stop: %s", string(m2)))
 	state.settings.atlas_learns = true
 
-	// Item 11: review_shutdown answers pending Finished_Event and preserves honest meta.json.
+	// Item 11: review_shutdown answers pending Finished_Event and preserves honest meta.json (held deterministically via before-spawn hook).
 	_ = os.remove(started)
+	sync.atomic_store(&inv_test_hook_ready, false)
+	sync.atomic_store(&inv_test_hook_release, false)
+	investigate_test_before_spawn = inv_test_hold_before_spawn
+	defer {
+		sync.atomic_store(&inv_test_hook_release, true)
+		investigate_test_before_spawn = nil
+		state.settings.learning_paused = false
+	}
 	r3 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8103)
 	testing.expect(t, r3.ok && r3.pending, "shutdown test run launches")
 	run_dir3 := json_path(r3.data, "run_dir")
-	for _ in 0 ..< 80 { if os.exists(started) do break; time.sleep(25 * time.Millisecond) }
+	for _ in 0 ..< 200 { if sync.atomic_load(&inv_test_hook_ready) do break; time.sleep(10 * time.Millisecond) }
+	testing.expect(t, sync.atomic_load(&inv_test_hook_ready), "worker reached deterministic hold point")
 	review_shutdown()
+	investigate_test_before_spawn = nil
 	fin3, got3 := inv_test_find_fin(8103)
 	testing.expect(t, got3 && !fin3.result.ok && strings.contains(fin3.result.error, "cancelled"), "review_shutdown answers pending investigate Finished_Event")
 	m3, _ := os.read_entire_file(fmt.tprintf("%s/meta.json", run_dir3), context.temp_allocator)
@@ -735,15 +758,17 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, got4 && !fin4.result.ok && strings.contains(fin4.result.error, "350ms"), fmt.tprintf("sub-sec timeout msg: %q", fin4.result.error))
 	investigator_run_timeout = INVESTIGATOR_RUN_TIMEOUT_DEFAULT
 
-	// Item 5 + 7 (pre-spawn pause): pausing learning during prepare stops BEFORE spawning pi and writes honest meta.json.
+	// Item 5 + 7 (pre-spawn pause): test thread pauses learning while worker is held before spawn -> never spawns pi, honest meta.json.
 	_ = os.remove(started)
-	investigate_test_before_spawn = proc(r: ^Review_Async_Run) {
-		_ = run_command(Set_Learning_Paused{paused = true}, Caller{kind = .UI})
-	}
-	defer { investigate_test_before_spawn = nil; state.settings.learning_paused = false }
+	sync.atomic_store(&inv_test_hook_ready, false)
+	sync.atomic_store(&inv_test_hook_release, false)
+	investigate_test_before_spawn = inv_test_hold_before_spawn
 	r5 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8105)
 	testing.expect(t, r5.ok && r5.pending, "pre-spawn pause run launches")
 	run_dir5 := json_path(r5.data, "run_dir")
+	for _ in 0 ..< 200 { if sync.atomic_load(&inv_test_hook_ready) do break; time.sleep(10 * time.Millisecond) }
+	testing.expect(t, sync.atomic_load(&inv_test_hook_ready), "worker held before spawn")
+	_ = run_command(Set_Learning_Paused{paused = true}, Caller{kind = .UI})
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "pre-spawn pause finishes")
 	investigate_test_before_spawn = nil
 	state.settings.learning_paused = false
@@ -846,4 +871,79 @@ atlas_investigate_large_thinking_assistant_line_and_oversize :: proc(t: ^testing
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "oversize assistant run finishes")
 	fin2, got2 := inv_test_find_fin(8202)
 	testing.expect(t, got2 && !fin2.result.ok && strings.contains(fin2.result.error, "model output too large"), fmt.tprintf("oversize assistant line must report 'model output too large', got %q", fin2.result.error))
+}
+
+@(test)
+atlas_investigate_review_round2_regressions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("r2")
+	defer inv_test_teardown(&env)
+	now_s := i64(1_770_000_000)
+	sync.atomic_store(&atlas_problems_test_now_s, now_s)
+
+	// 1. Shipped review inventory must fail closed on skills with an invalid scope (carrying scope_invalid).
+	os.make_directory_all(fmt.tprintf("%s/skills/valid-alpha-skill", env.notes_dir))
+	os.make_directory_all(fmt.tprintf("%s/skills/bad-scope-skill", env.notes_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/skills/valid-alpha-skill/SKILL.md", env.notes_dir), transmute([]u8)fmt.tprintf(
+		"---\nname: valid-alpha-skill\ndescription: Valid alpha skill\nstatus: active\nscope_projects: %s\n---\nBody\n", env.proj_a))
+	_ = os.write_entire_file(fmt.tprintf("%s/skills/bad-scope-skill/SKILL.md", env.notes_dir), transmute([]u8)fmt.tprintf(
+		"---\nname: bad-scope-skill\ndescription: Invalid scope skill\nstatus: active\nscope_projects: %s\nscope_projects: %s\n---\nBody\n", env.proj_a, env.proj_a))
+	inv := review_build_inventory(context.temp_allocator, nil, env.proj_a)
+	testing.expect(t, strings.contains(inv, "valid-alpha-skill"), fmt.tprintf("valid scoped skill must appear: %s", inv))
+	testing.expect(t, !strings.contains(inv, "bad-scope-skill"), fmt.tprintf("invalid-scope skill must be excluded: %s", inv))
+
+	// 2. Citations of turns cut off by INVESTIGATE_WINDOW_BYTES must be marked unverified.
+	db, _ := memory_open_db(env.db_path)
+	defer sq.close(db)
+	p1, p2 := fmt.tprintf("%s/s1.jsonl", env.proj_a), fmt.tprintf("%s/s2.jsonl", env.proj_a)
+	big_chunk := strings.repeat("Z", 1900, context.temp_allocator)
+	// Turn 1 fills > 10 KiB via 6 tool results so turns 2..4 cannot fit in INVESTIGATE_WINDOW_BYTES.
+	tb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&tb, `{"type":"session","id":"s1"}` + "\n")
+	strings.write_string(&tb, `{"type":"message","message":{"role":"user","content":[{"type":"text","text":"turn1 user"}]}}` + "\n")
+	strings.write_string(&tb, `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"turn1 assistant"}]}}` + "\n")
+	for i in 0 ..< 6 {
+		fmt.sbprintf(&tb, `{{"type":"message","message":{{"role":"toolResult","toolCallId":"c%d","toolName":"bash","isError":true,"content":[{{"type":"text","text":"%s"}}]}}}` + "\n", i, big_chunk)
+	}
+	strings.write_string(&tb, `{"type":"message","message":{"role":"user","content":[{"type":"text","text":"turn2 user"}]}}` + "\n")
+	strings.write_string(&tb, `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"turn2 assistant"}]}}` + "\n")
+	strings.write_string(&tb, `{"type":"message","message":{"role":"user","content":[{"type":"text","text":"turn3 user"}]}}` + "\n")
+	strings.write_string(&tb, `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"turn3 assistant"}]}}` + "\n")
+	_ = os.write_entire_file(p1, transmute([]u8)strings.to_string(tb))
+	inv_write_pi_transcript(p2, "u2", "w", "err2")
+	s1, sid1 := inv_insert_src(db, p1, env.proj_a, "", "", now_s - 86400)
+	s2, sid2 := inv_insert_src(db, p2, env.proj_a, "", "", now_s - 2 * 86400)
+	defer { delete(sid1); delete(sid2) }
+	inv_insert_tc(db, s1, (now_s - 86400) * 1000, "bash:r2_err", "bash:w", 2)
+	inv_insert_tc(db, s1, (now_s - 86400 + 60) * 1000, "bash:r2_err", "bash:w", 2)
+	inv_insert_tc(db, s2, (now_s - 2 * 86400) * 1000, "bash:r2_err", "bash:w", 2)
+	pid := atlas_problem_id("recurring_failure", "bash:r2_err", context.temp_allocator)
+
+	fjson := fmt.tprintf(
+		"```json\n{{\"schema_version\":1,\"problem_id\":%q,\"verdict\":\"real_problem\",\"summary\":\"Truncated window\",\"cause\":\"c\",\"confidence\":\"medium\",\"evidence_refs\":[{{\"session_id\":%q,\"from_turn\":1,\"to_turn\":1,\"why\":\"Actually sent\"}},{{\"session_id\":%q,\"from_turn\":2,\"to_turn\":3,\"why\":\"Unsent due to byte cap\"}}],\"fix\":{{\"kind\":\"nothing_to_do\",\"target\":\"\",\"draft\":\"\"}},\"prediction\":\"p\",\"falsifier\":\"f\"}}\n```",
+		pid, sid1, sid1)
+	asst_end, _ := json.marshal(struct {
+		type: string `json:"type"`,
+		message: struct {
+			role: string `json:"role"`,
+			content: string `json:"content"`,
+			usage: struct { totalTokens: int `json:"totalTokens"` } `json:"usage"`,
+		} `json:"message"`,
+	}{type = "message_end", message = {role = "assistant", content = fjson, usage = {100}}}, allocator = context.temp_allocator)
+	f_ev := fmt.tprintf("%s/r2-ev.jsonl", env.root)
+	_ = os.write_entire_file(f_ev, asst_end)
+	state.settings.pi_path = inv_write_fake_pi(env.root, "r2-pi.sh", fmt.tprintf("#!/bin/sh\ncat %q\nprintf '\\n'\n", f_ev))
+
+	r := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8301)
+	testing.expect(t, r.ok && r.pending, "r2 run launches")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "r2 run finishes")
+	fin, got := inv_test_find_fin(8301)
+	testing.expect(t, got && fin.result.ok, fmt.tprintf("r2 run ok, got err=%q", fin.result.error))
+	if fin.result.ok {
+		run_dir := json_path(fin.result.data, "run_dir")
+		pb, _ := os.read_entire_file(fmt.tprintf("%s/prompt.md", run_dir), context.temp_allocator)
+		testing.expect(t, !strings.contains(string(pb), "turn2 user"), "turn 2 must actually be omitted by byte cap")
+		testing.expect_value(t, json_path(fin.result.data, "verified_citations"), "1")
+		testing.expect_value(t, json_path(fin.result.data, "total_citations"), "2")
+	}
 }

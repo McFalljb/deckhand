@@ -172,7 +172,7 @@ export function PhoneSession({ id }: { id: number }) {
 // A terminal tab on the phone: the terminal, its key bar, and Show keyboard (or the compose box).
 // Typing goes straight into the terminal through its own hidden field (termfield.ts): a tap on the
 // terminal or Show keyboard focuses it, in the tap's own handler, so iOS raises its keyboard.
-function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | null }; inDrawer?: boolean; compose?: boolean; setCompose?: (on: boolean) => void }) {
+export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | null }; inDrawer?: boolean; compose?: boolean; setCompose?: (on: boolean) => void }) {
   const app = useApp();
   const { tab, term } = props;
   const [mods, setMods] = useState({ ctrl: false, alt: false });

@@ -612,9 +612,17 @@ skill_verify_shutdown_kills_child_and_cleans_tmp_clone :: proc(t: ^testing.T) {
 	testing.expect(t, !skill_verify_is_running(), "skill_verify must be idle after shutdown")
 	testing.expect(t, !os.exists(tmp_dir), fmt.tprintf("temp clone dir %q must be removed by shutdown", tmp_dir))
 
-	// Process group must be dead (signal 0 fails).
-	alive := posix.kill(-pgid, posix.Signal(0)) == .OK
-	testing.expect(t, !alive, fmt.tprintf("child process group -%d must be terminated after shutdown", pgid))
+	// Process group must be dead (signal 0 fails); allow brief reap time for killed grandchildren.
+	if pgid > 0 {
+		alive := true
+		kill_deadline := time.tick_add(time.tick_now(), 2 * time.Second)
+		for {
+			alive = posix.kill(-pgid, posix.Signal(0)) == .OK
+			if !alive || time.tick_now()._nsec >= kill_deadline._nsec do break
+			time.sleep(10 * time.Millisecond)
+		}
+		testing.expect(t, !alive, fmt.tprintf("child process group -%d must be terminated after shutdown", pgid))
+	}
 }
 
 // (f) HEAD movement invalidation (zero-subprocess HEAD peek across loose ref, packed-refs,

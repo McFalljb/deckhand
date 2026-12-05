@@ -35,7 +35,7 @@ web_key() {
   } | shasum -a 256
 }
 key=../build/web-dist.key
-if [ "$need" != 1 ] && [ -f dist/index.html ] && [ -f "$key" ] && [ "$(web_key)" = "$(cat "$key")" ]; then
+if [ -f dist/index.html ] && [ -f "$key" ] && [ "$(web_key)" = "$(cat "$key")" ]; then
   echo "build-web: bundle up to date"
   exit 0
 fi

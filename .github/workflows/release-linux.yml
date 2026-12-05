@@ -8,19 +8,46 @@ name: Linux release tarball
 on:
   push:
     tags: ["v*"]
-  # a pull request that changes how the tarball is made, or what goes in it (src/), builds one
-  # (version 0.0.0)
+  # a pull request that changes how the tarball is made, or what goes into the Linux core/CLI/mod-host,
+  # builds one (version 0.0.0); macOS UI-only and test-only PRs skip this job.
   pull_request:
     paths:
-      - "src/**"
-      - .github/workflows/release-linux.yml
-      - scripts/pack-linux.sh
-      - scripts/build-zstd.sh
-      - vendor/zstd/**
-      - scripts/build-sqlite.sh
-      - vendor/sqlite/**
-      - scripts/check-release-build.sh
-      - tests/linux-release-check.sh
+      - "src/core/**"
+      - "src/coremain/**"
+      - "src/holder/**"
+      - "src/holderwire/**"
+      - "src/corewire/**"
+      - "src/ghostty/**"
+      - "src/trust/**"
+      - "src/jsonguard/**"
+      - "src/zstd/**"
+      - "src/sqlite/**"
+      - "src/lua_sandbox/**"
+      - "src/updatesig/**"
+      - "src/theme.odin"
+      - "tools/deckhand-cli/**"
+      - "tools/deckhand-mod-host/**"
+      - "web/**"
+      - "integrations/**"
+      - "docs/GUIDE.md"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+      - "vendor/zstd/**"
+      - "vendor/sqlite/**"
+      - "vendor/lua/**"
+      - "vendor/libghostty-vt/x86_64-linux-gnu/**"
+      - "scripts/pack-linux.sh"
+      - "scripts/build-zstd.sh"
+      - "scripts/build-sqlite.sh"
+      - "scripts/build-lua.sh"
+      - "scripts/build-web.sh"
+      - "scripts/cache-archive.sh"
+      - "scripts/check-release-build.sh"
+      - "tests/linux-release-check.sh"
+      - ".github/workflows/release-linux.yml"
+      - ".github/actions/setup/**"
+      - "!src/**/*_test.odin"
+      - "!tools/**/*_test.odin"
   # (GitHub runs it by hand only once this file is on main)
   workflow_dispatch:
     inputs:
@@ -46,11 +73,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
+      # PRs reuse the cached web/dist bundle via setup; tag and manual release builds always build web/dist fresh from source.
       - uses: ./.github/actions/setup
-        with: { cef: "false" }
-      # the browser client is built into the core (scripts/build-web.sh: Node 22.18 or later)
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with: { node-version: "22.18" }
+        with: { cef: "false", web: "${{ github.event_name == 'pull_request' }}" }
+      - name: Set up Node (fresh web build for tag and manual releases)
+        if: github.event_name != 'pull_request'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: "22.18.0" }
       - name: The version (the tag's, else the input)
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then

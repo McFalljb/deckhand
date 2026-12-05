@@ -27,10 +27,42 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
   tmp=$(mktemp -d "$(dirname "$out")/.archive.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
   # Recipes pass the exact files they use, including vendored transitive headers.
+  # A `@tree:<dir>` argument hashes a clean git-tracked directory via its tree OID (~40ms)
+  # instead of re-reading hundreds of MB, falling back to exact .c/.h hashing if dirty or outside git.
   case "$machine" in
-    Darwin*) shasum -a 256 "$@" > "$tmp/inputs" ;;
-    *) sha256sum "$@" > "$tmp/inputs" ;;
+    Darwin*) hash_files() { shasum -a 256 "$@"; } ;;
+    *) hash_files() { sha256sum "$@"; } ;;
   esac
+  : > "$tmp/inputs"
+  n=$#
+  while [ "$n" -gt 0 ]; do
+    arg=$1; shift; n=$((n - 1))
+    case "$arg" in
+      @tree:*)
+        dir=${arg#@tree:}
+        if tree=$(git --no-optional-locks rev-parse --verify "HEAD:./$dir" 2>/dev/null) \
+           && [ "$(git --no-optional-locks cat-file -t "$tree" 2>/dev/null || :)" = tree ] \
+           && status=$(git --no-optional-locks status --porcelain --ignored=matching --untracked-files=all -- "$dir" 2>/dev/null) \
+           && [ -z "$status" ]; then
+          printf 'git-tree %s %s\n' "$tree" "$dir" >> "$tmp/inputs"
+        else
+          find "$dir" -type f \( -name '*.c' -o -name '*.h' \) | LC_ALL=C sort > "$tmp/tree-files"
+          if [ ! -s "$tmp/tree-files" ]; then
+            echo "cached_archive: no .c/.h inputs under $dir" >&2
+            exit 1
+          fi
+          case "$machine" in
+            Darwin*) tr '\n' '\0' < "$tmp/tree-files" | xargs -0 shasum -a 256 >> "$tmp/inputs" ;;
+            *) tr '\n' '\0' < "$tmp/tree-files" | xargs -0 sha256sum >> "$tmp/inputs" ;;
+          esac
+        fi ;;
+      *)
+        set -- "$@" "$arg" ;;
+    esac
+  done
+  if [ $# -gt 0 ]; then
+    hash_files "$@" >> "$tmp/inputs"
+  fi
   key=$({
     printf '%s\n' "$out" "$machine" "$cc" "$compiler" "$sdk" "$sdk_version" "${MACOSX_DEPLOYMENT_TARGET:-14.0}"
     cat "$tmp/inputs"

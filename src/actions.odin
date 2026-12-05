@@ -326,6 +326,17 @@ ACTIONS := [?]Action {
 		m := state.settings.review_model
 		return m != "" ? m : "Not set (reviews paused)"
 	}},
+	{id = "investigator_model", title = proc() -> string {return core.setting_title("investigator_model")}, make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = settings_page_investigator_model_edit, detail = proc() -> string {
+		m := state.settings.investigator_model
+		return m != "" ? m : "Not set"
+	}},
+	{id = "investigate_problem", label = "Investigate a problem…", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return core.Set_Focus{"palette"}, true
+	}, prepare = palette_open_problems, detail = proc() -> string {return "Sends redacted transcript & tool-output excerpts to investigator model"}},
 	// Atlas's prompt file (<data dir>/atlas/ATLAS.md), in an editor tab
 	{id = "agent_prompt", label = "Atlas: edit prompt", title = proc() -> string {return fmt.tprintf("%s: edit prompt", core.agent_name())}, make = proc() -> (core.Command, bool) {
 		if core.cur() == nil || core.home_root == "" do return nil, false

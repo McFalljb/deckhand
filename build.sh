@@ -356,6 +356,16 @@ test_wait() {
   test_count=0 test_pids=
   return "$result"
 }
+test_stop() {
+  code=$1
+  trap - INT TERM HUP
+  for job in $test_pids; do
+    pid=${job%%:*}
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  exit "$code"
+}
 
 test_bindings() {
   clang -Ivendor/libghostty-vt/include tests/abi_sizes.c -o build/abi_sizes
@@ -411,6 +421,8 @@ test_guards() {
   python3 -B tests/scenes_test.py -q
   # the memory benchmark & local telemetry report utility
   python3 -B tests/memory_bench_test.py -q
+  # the unit test runner's per-process timeout and process-group kill
+  python3 -B tests/unit_test.py -q
   # every environment read names a known variable (test knobs go through hook_env)
   python3 -I scripts/check-env-reads.py
   sh tests/check-env-reads-test.sh
@@ -431,6 +443,9 @@ case "$MODE" in
     default_jobs=3; if [ "$cpus" -ge 8 ]; then default_jobs=6; fi
     TEST_JOBS=${TEST_JOBS:-$default_jobs}
     case "$TEST_JOBS" in ''|0*|*[!0-9]*) echo "TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
+    trap 'test_stop 130' INT
+    trap 'test_stop 143' TERM
+    trap 'test_stop 129' HUP
     mkdir -p build/test
     test_count=0 test_pids=
     # The test-mode unit binaries need a fresh build/deckhand-mod-host, not the shipping core/CLI or plugin copies.
@@ -453,7 +468,8 @@ case "$MODE" in
       test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
     fi
     test_wait
-    python3 tests/unit.py --no-build --shard "$shard" ;;
+    trap - INT TERM HUP
+    exec python3 tests/unit.py --no-build --shard "$shard" ;;
   release|run) odin build src -out:$OUT -o:speed -minimum-os-version:$MACOS_MIN $DEFINES; build_claude; build_core ;;
   *) echo "usage: ./build.sh [release|debug|run|test|fake-app|scenes ARGS]"; exit 1 ;;
 esac

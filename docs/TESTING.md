@@ -89,7 +89,7 @@ All of these run in `./build.sh test`.
 | `odin check … -target:linux_amd64`, `odin check … -define:DECKHAND_TEST_HOOKS=false` | the Linux core and holder type-check; the release builds (Mac app and core, Linux core) compile without test hooks | ~1 s each |
 | `tests/scripts/install-test.sh` | `scripts/install.sh`'s checks before any download (fake `uname`, `sysctl`, `pgrep`; no network) | ~1 s |
 | `src/*_test.odin`, `src/core/*_test.odin` (`tests/unit.py`) | the command layer: every command, callers, confirmations, persistence (`persist_golden_test`: saved workspaces from released versions read back, `tests/persist/`), the socket, the replica, quit routes, the window's reconnect retries and `run/window.log` (`quit_route_test`, `window_log_test`), the file watcher under a 256-descriptor limit (`watch_fd_test`), idle exit, Claude and pi launches, jobs, the editor, the layout audit, the docs listing every action and command; other machines (`machines*_test`, `machine_install_test`, `machine_page_test`, `machine_route_test`, `machine_mirror_test`, `remote_view_test`, `machine_rows_test`, `machine_header_test`); what needs you and the views over it (`needing_you_test`, `attention_view_test`, `fleet_test`, `deck_view_test`, `deck_modal_test`, `peek_test`, `status_marks_test`, `flash_test`); `keyboard_pack_test`, `pane_motion_test`, `border_draw_test`, `handoff_test`; Codex tabs (`codex_test`), Continue on another machine (`pi_handoff_test`), the Settings page and registry (`settings_page_test`, `settings_registry_test`, `settings_user_here_test`), the Linux unit (`systemd_unit_test`) | ~30–40 s on 6 processes |
-| `tests/scenes_test.py`, `tests/memory_bench_test.py`, `scripts/check-env-reads.py` and its test | the `--changed` selection; the memory retrieval benchmark & `--metrics-report` telemetry summary; every environment read names a known variable (a literal or a same-file constant; an alias of `process.env` or NSProcessInfo's environment by anything but a literal key refused) | <1 s |
+| `tests/scenes_test.py`, `tests/memory_bench_test.py`, `tests/unit_test.py`, `scripts/check-env-reads.py` and its test | the `--changed` selection; the memory retrieval benchmark & `--metrics-report` telemetry summary; `tests/unit.py`'s per-process timeout and process-group kill; every environment read names a known variable (a literal or a same-file constant; an alias of `process.env` or NSProcessInfo's environment by anything but a literal key refused) | <10 s |
 | `scripts/check-scoped-kills.py` and its test | a test or scene stops only the processes it started: every `pkill` names its own runtime or work dir, a test-only program or a parent pid it holds, and no `killall` (a bare pattern would also stop the Deckhand you are using, its core and machine connections) | <1 s |
 | `tools/deckhand-cli` tests | the `deckhand` CLI: arguments, hooks, the MCP server | <1 s |
 | the fake app (`tests/fake-app`) | builds the app-tab stand-in the scenes need | ~5 s |
@@ -108,6 +108,17 @@ process per source file, at most half the CPUs (max 6; `UNIT_JOBS=1` for one at 
 its own short `TMPDIR`. It fails when a test fails, and when the number of tests that ran differs
 from the number of `@(test)` procs, so a test can't silently drop out. Logs: `build/unit/`. Every
 test process makes and removes its own temp folder (`src/core/tmpdir_test.odin`).
+Each process (including the timing-tests phase) has a wall-clock limit of **600 s** (10 minutes;
+override with `UNIT_TIMEOUT` or `--timeout SECONDS`). On expiry the runner captures a 2 s stack
+sample on macOS (`build/unit/<chunk>.sample.txt`, when `sample` is available), terminates the
+child's process group (`SIGTERM`, then `SIGKILL` after 2 s), logs
+`unit: TIMEOUT: <chunk> after <N> s` with the log tail, the chunk's `-tests:` list, and a rerun
+command, then continues with the remaining files and exits non-zero. Because Odin's test runner
+normally prints only a header before its final summary, a hung process's log may not name which
+test stalled; narrow it down by rerunning individual tests from the printed list with `--only NAME`.
+If the runner itself receives `SIGINT`, `SIGTERM`, or `SIGHUP` (or exits on an error), it sends
+`SIGTERM` then `SIGKILL` to every live child process group before exiting `128+signo`; `SIGKILL` of
+the runner itself cannot be caught, so child test groups may outlive a hard-killed runner.
 `--only NAME,…` runs named tests (`python3 tests/unit.py --only docs_cover_actions_and_commands`:
 the docs check, after one `./build.sh`); `--no-build` skips the test build.
 

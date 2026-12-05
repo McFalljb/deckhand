@@ -17,24 +17,60 @@ it is 10x over (an accidentally quadratic change); over the budget it is a warni
 Fails if a test fails, or if the number of tests that ran is not the number of @(test) procs
 found in src/*.odin and src/core/*.odin (a test that silently stopped running is a failure too).
 
-Usage: tests/unit.py [-j N] [--no-build | --build-only] [--shard I/N] [--only NAME,...] [--timing-only] [--perf-strict]
+Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--shard I/N] [--only NAME,...] [--timing-only] [--perf-strict]
 Logs: build/unit/<chunk>.log. Never runs a real pi or claude (the tests use stand-ins).
 """
 import argparse
+import atexit
 import concurrent.futures as cf
 import glob
 import json
+import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOGS = "build/unit"
 TIMES = "build/unit-times.json"
+# Per-process wall-clock limit (seconds; UNIT_TIMEOUT / --timeout): ~6-10x the slowest chunk
+# (home_test, ~55-100 s on a loaded machine), well under CI's 20 min unit job limit.
+DEFAULT_TIMEOUT = 600
+KILL_GRACE = 2.0
+
+_live_lock = threading.Lock()
+_live_procs = set()
+_shutting_down = False
+_in_cleanup = False
+_stop_signal = 0
+
+
+class _Interrupted(BaseException):
+    def __init__(self, signo):
+        super().__init__(signo)
+        self.signo = signo
+
+
+def _ignore_stop_signals():
+    for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, signal.SIG_IGN)
+
+
+def _handle_signal(signo, _frame):
+    global _stop_signal
+    if not _stop_signal:
+        _stop_signal = signo
+    if _in_cleanup:
+        return
+    raise _Interrupted(signo)
 # Tests with time budgets (perf_expect: reported, gating only at 10x): run last, alone, so their
 # numbers mean something (see docs/TESTING.md, "Timing tests")
 TIMING = [
@@ -88,31 +124,158 @@ def find_tests_in(pkg, binary, prefix):
     return out
 
 
-def run_chunk(name, tests, tmp_root, index, binary):
-    """Runs tests (names) in one process; returns (name, ok, ran, seconds, log path)."""
+def parse_timeout(raw):
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) and val > 0 else None
+
+
+def capture_sample(pid, log):
+    """On macOS, capture a 2 s stack sample before killing a timed-out test process."""
+    if sys.platform != "darwin" or not shutil.which("sample"):
+        return ""
+    sample_log = os.path.splitext(log)[0] + ".sample.txt"
+    try:
+        subprocess.run(
+            ["sample", str(pid), "2", "-file", sample_log],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return sample_log if os.path.exists(sample_log) and os.path.getsize(sample_log) > 0 else ""
+
+
+def kill_process_groups(procs, grace=KILL_GRACE):
+    """SIGTERM every process group in procs, wait up to grace, then SIGKILL any survivors."""
+    if not procs:
+        return
+    for p in procs:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + grace
+    while True:
+        alive = []
+        for p in procs:
+            if p.poll() is None:
+                alive.append(p)
+                continue
+            try:
+                os.killpg(p.pid, 0)
+                alive.append(p)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if not alive:
+            return
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            break
+        time.sleep(min(0.05, rem))
+    for p in procs:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    for p in procs:
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def kill_process_group(p, grace=KILL_GRACE):
+    kill_process_groups([p], grace=grace)
+
+
+def cleanup_live_procs(grace=KILL_GRACE):
+    """Idempotently terminate and reap every live child process group."""
+    global _shutting_down, _in_cleanup
+    prev = _in_cleanup
+    _in_cleanup = True
+    try:
+        while True:
+            with _live_lock:
+                _shutting_down = True
+                procs = list(_live_procs)
+            if not procs:
+                return
+            kill_process_groups(procs, grace=grace)
+            with _live_lock:
+                for p in procs:
+                    _live_procs.discard(p)
+    finally:
+        _in_cleanup = prev
+
+
+def log_mentions_test(text, test_names):
+    """True when the log mentions at least one test name from the chunk."""
+    return any(re.search(r"(?<![A-Za-z0-9_])" + re.escape(t) + r"(?![A-Za-z0-9_])", text) for t in test_names)
+
+
+def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
+    """Runs tests (names) in one process; returns (name, ok, ran, secs, log, timed_out, sample_log)."""
     # a short folder: the control socket's path in it must fit in sun_path (104 bytes)
     tmp = os.path.join(tmp_root, "c%d" % index)
     os.makedirs(tmp)
     env = dict(os.environ, TMPDIR=tmp + "/")
     log = os.path.join(LOGS, name.replace("/", "-") + ".log")
     t0 = time.monotonic()
+    timed_out = False
+    sample_log = ""
+    rc = -1
+    p = None
     with open(log, "w") as fh:
-        p = subprocess.run([os.path.join(ROOT, binary), "-tests:" + ",".join(tests)], cwd=ROOT, env=env,
-                           stdout=fh, stderr=subprocess.STDOUT)
-    secs = time.monotonic() - t0
-    text = open(log, errors="replace").read()
+        with _live_lock:
+            if _shutting_down:
+                return name, False, 0, 0.0, log, False, ""
+            p = subprocess.Popen(
+                [os.path.join(ROOT, binary), "-tests:" + ",".join(tests)],
+                cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            try:
+                _live_procs.add(p)
+            except BaseException:
+                kill_process_group(p)
+                raise
+        try:
+            rc = p.wait(timeout=timeout)
+            secs = time.monotonic() - t0
+        except subprocess.TimeoutExpired:
+            secs = time.monotonic() - t0
+            if _shutting_down:
+                return name, False, 0, secs, log, False, ""
+            timed_out = True
+            sample_log = capture_sample(p.pid, log)
+            kill_process_group(p)
+            print(f"unit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}", flush=True)
+        finally:
+            if p is not None and p.poll() is not None:
+                with _live_lock:
+                    _live_procs.discard(p)
+    if _shutting_down:
+        return name, False, 0, secs, log, False, ""
+    with open(log, errors="replace") as fh:
+        text = fh.read()
     m = re.search(r"Finished (\d+) tests? in", text)
     ran = int(m.group(1)) if m else 0
-    ok = p.returncode == 0 and ran == len(tests)
+    ok = (not timed_out) and rc == 0 and ran == len(tests)
     if ok:
         shutil.rmtree(tmp, ignore_errors=True)
-    return name, ok, ran, secs, log
+    return name, ok, ran, secs, log, timed_out, sample_log
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-j", type=int, default=int(os.environ.get("UNIT_JOBS", "0")) or None,
                     help="parallel processes (default: half the CPUs, at most 6; UNIT_JOBS)")
+    ap.add_argument("--timeout", default=os.environ.get("UNIT_TIMEOUT", str(DEFAULT_TIMEOUT)),
+                    help=f"per-process wall-clock limit in seconds (default: {DEFAULT_TIMEOUT}; UNIT_TIMEOUT)")
     build = ap.add_mutually_exclusive_group()
     build.add_argument("--no-build", action="store_true", help="use the existing test binaries")
     build.add_argument("--build-only", action="store_true", help="compile only (vendor archives already prepared by build.sh)")
@@ -122,6 +285,9 @@ def main():
     ap.add_argument("--perf-strict", action="store_true",
                     help="a time budget over its limit fails the run (DECKHAND_PERF_STRICT=1; a quiet machine only)")
     a = ap.parse_args()
+    timeout = parse_timeout(a.timeout)
+    if timeout is None:
+        ap.error(f"--timeout / UNIT_TIMEOUT must be a positive number of seconds (got {a.timeout!r})")
     try:
         shard, shards = map(int, a.shard.split("/"))
         if not 1 <= shard <= shards:
@@ -202,46 +368,84 @@ def main():
         last = {}
     order = sorted(chunks, key=lambda c: -last.get(c, len(chunks[c]) * 0.2))
 
+    atexit.register(cleanup_live_procs)
+    for sig_name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, _handle_signal)
+
     shutil.rmtree(LOGS, ignore_errors=True)
     os.makedirs(LOGS)
     # /tmp, not $TMPDIR (/var/folders/...): tests nest folders in TMPDIR and put a socket there
     tmp_root = tempfile.mkdtemp(prefix="dku-", dir="/tmp")
+    chunk_tests = dict(chunks)
     results = []
     p0 = time.monotonic()
-    with cf.ThreadPoolExecutor(jobs) as ex:
-        futs = [ex.submit(run_chunk, c, chunks[c], tmp_root, i, bin_of[chunks[c][0]]) for i, c in enumerate(order)]
+    ex = cf.ThreadPoolExecutor(jobs)
+    try:
+        futs = [ex.submit(run_chunk, c, chunks[c], tmp_root, i, bin_of[chunks[c][0]], timeout) for i, c in enumerate(order)]
         for f in cf.as_completed(futs):
             results.append(f.result())
-    par_secs = time.monotonic() - p0
-    t0 = time.monotonic()
-    # the timing tests, one process per package they are in, one after the other
-    for k, binary in enumerate(sorted({bin_of[n] for n in timing})):
-        group = [n for n in timing if bin_of[n] == binary]
-        name = "timing" if k == 0 else "timing-%d" % k
-        results.append(run_chunk(name, group, tmp_root, len(order) + k, binary))
-    timing_secs = time.monotonic() - t0
+        par_secs = time.monotonic() - p0
+        t0 = time.monotonic()
+        # the timing tests, one process per package they are in, one after the other
+        for k, binary in enumerate(sorted({bin_of[n] for n in timing})):
+            group = [n for n in timing if bin_of[n] == binary]
+            name = "timing" if k == 0 else "timing-%d" % k
+            chunk_tests[name] = group
+            results.append(run_chunk(name, group, tmp_root, len(order) + k, binary, timeout))
+        timing_secs = time.monotonic() - t0
+    except _Interrupted as exc:
+        _ignore_stop_signals()
+        cleanup_live_procs()
+        ex.shutdown(wait=False, cancel_futures=True)
+        signo = _stop_signal or exc.signo
+        print(f"unit: interrupted by signal {signo}; stopped child test processes", file=sys.stderr, flush=True)
+        sys.exit(128 + signo)
+    except BaseException:
+        cleanup_live_procs()
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        ex.shutdown(wait=True)
+    finally:
+        cleanup_live_procs()
 
     if not any(not r[1] for r in results):
         shutil.rmtree(tmp_root, ignore_errors=True)
     ran = sum(r[2] for r in results)
     failed = [r for r in results if not r[1]]
     times = dict(last)
-    for name, ok, _, secs, _ in results:
-        times[name] = round(secs, 2)
+    for name, ok, _, secs, _, timed_out, _ in results:
+        if not timed_out:
+            times[name] = round(secs, 2)
     try:
-        json.dump(times, open(TIMES, "w"), indent=0, sort_keys=True)
+        with open(TIMES, "w") as fh:
+            json.dump(times, fh, indent=0, sort_keys=True)
     except OSError:
         pass
-    for name, ok, n, secs, log in failed:
-        print(f"\n--- {name}: FAILED ({n}/{len(chunks.get(name, timing))} tests ran) log: {log}")
-        lines = open(log, errors="replace").read().splitlines()
-        bad = [ln for ln in lines if "[ERROR]" in ln or "[FATAL]" in ln or "failed" in ln.lower()]
-        print("\n".join((bad or lines)[-40:]))
-        names_ = chunks.get(name, timing)
+    for name, ok, n, secs, log, timed_out, sample_log in failed:
+        names_ = chunk_tests.get(name, timing)
+        with open(log, errors="replace") as fh:
+            text = fh.read()
+        lines = text.splitlines()
+        if timed_out:
+            print(f"\nunit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}")
+            if sample_log:
+                print(f"sample: {sample_log}")
+            print("\n".join(lines[-40:]) if lines else "(log is empty)")
+            if not log_mentions_test(text, names_):
+                print("note: log does not identify which test hung; rerun tests individually with --only NAME")
+            print(f"tests ({len(names_)}): {', '.join(names_)}")
+        else:
+            print(f"\n--- {name}: FAILED ({n}/{len(names_)} tests ran) log: {log}")
+            bad = [ln for ln in lines if "[ERROR]" in ln or "[FATAL]" in ln or "failed" in ln.lower()]
+            print("\n".join((bad or lines)[-40:]))
         print(f"rerun: {bin_of.get(names_[0], '?') if names_ else '?'} -tests:{','.join(names_)}   (or tests/unit.py --only NAME)")
     over = []
-    for _, _, _, _, log in results:
-        over += [ln.strip() for ln in open(log, errors="replace") if ln.startswith("PERF OVER BUDGET")]
+    for _, _, _, _, log, _, _ in results:
+        with open(log, errors="replace") as fh:
+            over += [ln.strip() for ln in fh if ln.startswith("PERF OVER BUDGET")]
     if over:
         print(f"unit: perf: {len(over)} over budget (a warning, not a failure: busy machine? "
               f"load {os.getloadavg()[0]:.1f}; rerun with --only NAME --perf-strict on a quiet one):")
@@ -254,7 +458,8 @@ def main():
     print(f"unit: {ran}/{expected} tests ran in {len(results)} processes, {jobs} at a time: "
           f"{par_secs:.1f} s, then the timing tests {timing_secs:.1f} s; {time.monotonic() - t_start:.1f} s in all")
     if failed:
-        sys.exit(f"unit: FAILED: {', '.join(r[0] for r in failed)}")
+        labels = [f"{r[0]} (TIMEOUT)" if r[5] else r[0] for r in failed]
+        sys.exit(f"unit: FAILED: {', '.join(labels)}")
     if ran != expected:
         sys.exit(f"unit: FAILED: {ran} tests ran, {expected} expected")
     print("unit: all passed")

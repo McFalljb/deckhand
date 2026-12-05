@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Tests for tests/unit.py: per-process timeout, process-group kill, and normal fast path
+(./build.sh test runs it; no odin). Run with python3 -B (no __pycache__ in tests/)."""
+import json
+import os
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Executable stand-in for an Odin test binary:
+# - Chunks with "hang" in -tests: print only a runner header (no test name), spawn a grandchild
+#   (optionally ignoring SIGTERM when "stubborn" is in -tests:), record both PIDs, and sleep.
+# - Other chunks record a marker file and exit 0 with Odin's "Finished N tests in ..." summary.
+FAKE_BIN = f"""#!{sys.executable}
+import os, signal, subprocess, sys, time
+
+repo = os.getcwd()
+tests_arg = ""
+for a in sys.argv[1:]:
+    if a.startswith("-tests:"):
+        tests_arg = a[len("-tests:"):]
+names = [t for t in tests_arg.split(",") if t]
+
+if any(n.startswith("hang_") for n in names):
+    print("[INFO ] --- Starting test runner with 1 thread.", flush=True)
+    if any("stubborn" in n for n in names):
+        gc_code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    else:
+        gc_code = "import time; time.sleep(60)"
+    gc = subprocess.Popen([sys.executable, "-c", gc_code])
+    pids_tmp = os.path.join(repo, "pids.tmp")
+    with open(pids_tmp, "w") as fh:
+        fh.write(f"{{os.getpid()}} {{gc.pid}}\\n")
+    os.replace(pids_tmp, os.path.join(repo, "pids.txt"))
+    time.sleep(60)
+    sys.exit(0)
+
+with open(os.path.join(repo, "ran.txt"), "a") as fh:
+    fh.write(",".join(names) + "\\n")
+n = len(names)
+print(f"Finished {{n}} {{'test' if n == 1 else 'tests'}} in 1.0ms. All tests were successful.")
+"""
+
+DRIVER = """
+import json, sys
+tests_dir, repo, timing_json, alone_json = sys.argv[1:5]
+extra = sys.argv[5:]
+sys.path.insert(0, tests_dir)
+import unit
+unit.ROOT = repo
+unit.PACKAGES = [("src", "build/fake-test-bin", "")]
+unit.TIMING = json.loads(timing_json)
+unit.ALONE = json.loads(alone_json)
+sys.argv = ["tests/unit.py", "--no-build"] + extra
+unit.main()
+"""
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def kill_pid(pid):
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+class UnitRunnerTimeout(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="unit-test-", dir="/tmp")
+        os.makedirs(os.path.join(self.tmp, "src"))
+        os.makedirs(os.path.join(self.tmp, "build"))
+        fake = os.path.join(self.tmp, "build", "fake-test-bin")
+        with open(fake, "w") as fh:
+            fh.write(FAKE_BIN)
+        os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        self.pids_to_clean = []
+
+    def tearDown(self):
+        for pid in self.pids_to_clean:
+            kill_pid(pid)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_test_file(self, filename, test_names):
+        body = ["package main\n"]
+        for name in test_names:
+            body.append(f"@(test)\n{name} :: proc(t: ^testing.T) {{}}\n")
+        with open(os.path.join(self.tmp, "src", filename), "w") as fh:
+            fh.write("\n".join(body))
+
+    def run_runner(self, timing=(), alone=(), extra_args=(), env_extra=None, outer_timeout=12):
+        env = dict(os.environ, UNIT_JOBS="1")
+        env.pop("UNIT_TIMEOUT", None)
+        if env_extra:
+            env.update(env_extra)
+        cmd = [
+            sys.executable, "-B", "-c", DRIVER,
+            TESTS_DIR, self.tmp, json.dumps(list(timing)), json.dumps(list(alone)),
+            *extra_args,
+        ]
+        p = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, env=env, start_new_session=True,
+        )
+        t0 = time.monotonic()
+        try:
+            out, _ = p.communicate(timeout=outer_timeout)
+            return p.returncode, out, time.monotonic() - t0
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            out, _ = p.communicate()
+            self._record_pids_for_cleanup()
+            self.fail(f"unit.py hung past outer_timeout={outer_timeout}s; output:\n{out}")
+
+    def _record_pids_for_cleanup(self):
+        pfile = os.path.join(self.tmp, "pids.txt")
+        if os.path.exists(pfile):
+            with open(pfile) as fh:
+                for tok in fh.read().split():
+                    if tok.isdigit():
+                        self.pids_to_clean.append(int(tok))
+
+    def test_timeout_kills_process_group_and_continues(self):
+        # 2 tests in a_hang_test vs 1 in b_fast_test ensures a_hang_test is scheduled first.
+        self.write_test_file("a_hang_test.odin", ["hang_stubborn_one", "hang_stubborn_two"])
+        self.write_test_file("b_fast_test.odin", ["fast_followup"])
+        rc, out, secs = self.run_runner(env_extra={"UNIT_TIMEOUT": "1"}, outer_timeout=12)
+        self._record_pids_for_cleanup()
+
+        self.assertNotEqual(rc, 0, f"expected non-zero exit on timeout:\n{out}")
+        self.assertLess(secs, 12, f"timeout took too long ({secs:.1f}s):\n{out}")
+        self.assertIn("unit: TIMEOUT: a_hang_test after ", out)
+        self.assertIn("hang_stubborn_one", out)
+        self.assertIn("hang_stubborn_two", out)
+        self.assertIn("rerun:", out)
+        self.assertIn("does not identify which test hung", out)
+
+        # Child AND grandchild (which ignored SIGTERM) must both be dead.
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        self.assertTrue(os.path.exists(pids_path), f"hung fake binary never recorded pids:\n{out}")
+        with open(pids_path) as fh:
+            child_pid, grandchild_pid = map(int, fh.read().split())
+        # Brief wait for OS process reaping after SIGKILL.
+        deadline = time.monotonic() + 2.0
+        while (pid_alive(child_pid) or pid_alive(grandchild_pid)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(child_pid), f"child pid {child_pid} still alive after timeout")
+        self.assertFalse(pid_alive(grandchild_pid), f"grandchild pid {grandchild_pid} still alive after timeout")
+
+        # On macOS with sample available, a non-empty stack sample should be captured.
+        if sys.platform == "darwin" and shutil.which("sample"):
+            sample_path = os.path.join(self.tmp, "build", "unit", "a_hang_test.sample.txt")
+            self.assertTrue(os.path.exists(sample_path) and os.path.getsize(sample_path) > 0,
+                            f"expected non-empty macOS sample at {sample_path}:\n{out}")
+            self.assertIn("sample: build/unit/a_hang_test.sample.txt", out)
+
+        # Runner must have continued and run b_fast_test.
+        ran_path = os.path.join(self.tmp, "ran.txt")
+        self.assertTrue(os.path.exists(ran_path), f"next file did not run after timeout:\n{out}")
+        with open(ran_path) as fh:
+            self.assertIn("fast_followup", fh.read())
+        self.assertIn("1/3 tests ran", out)
+
+    def test_fast_process_unaffected(self):
+        self.write_test_file("fast_test.odin", ["fast_one", "fast_two"])
+        rc, out, secs = self.run_runner(env_extra={"UNIT_TIMEOUT": "5"}, outer_timeout=12)
+        self.assertEqual(rc, 0, f"fast test failed:\n{out}")
+        self.assertLess(secs, 5)
+        self.assertIn("unit: all passed", out)
+        self.assertNotIn("TIMEOUT", out)
+
+    def test_timing_phase_enforces_timeout(self):
+        self.write_test_file("fast_test.odin", ["fast_one"])
+        self.write_test_file("perf_test.odin", ["hang_timing_one"])
+        rc, out, secs = self.run_runner(
+            timing=["hang_timing_one"],
+            env_extra={"UNIT_TIMEOUT": "1"},
+            outer_timeout=12,
+        )
+        self._record_pids_for_cleanup()
+        self.assertNotEqual(rc, 0, f"expected non-zero exit on timing timeout:\n{out}")
+        self.assertLess(secs, 12)
+        self.assertIn("unit: TIMEOUT: timing after ", out)
+        self.assertIn("hang_timing_one", out)
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        self.assertTrue(os.path.exists(pids_path))
+        with open(pids_path) as fh:
+            child_pid, grandchild_pid = map(int, fh.read().split())
+        deadline = time.monotonic() + 2.0
+        while (pid_alive(child_pid) or pid_alive(grandchild_pid)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(child_pid))
+        self.assertFalse(pid_alive(grandchild_pid))
+
+    def test_invalid_timeout_rejected(self):
+        self.write_test_file("fast_test.odin", ["fast_one"])
+        for env_val, args in (("0", ()), ("-5", ()), ("bogus", ()), (None, ("--timeout", "0"))):
+            extra_env = {"UNIT_TIMEOUT": env_val} if env_val is not None else None
+            rc, out, _ = self.run_runner(extra_args=args, env_extra=extra_env, outer_timeout=10)
+            self.assertNotEqual(rc, 0, f"expected error for env={env_val!r} args={args!r}:\n{out}")
+
+    def _assert_signal_cleans_up(self, sig, test_name):
+        self.write_test_file("a_hang_test.odin", [test_name])
+        env = dict(os.environ, UNIT_JOBS="1", UNIT_TIMEOUT="30")
+        cmd = [
+            sys.executable, "-B", "-c", DRIVER,
+            TESTS_DIR, self.tmp, "[]", "[]",
+        ]
+        p = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, env=env, start_new_session=True,
+        )
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        try:
+            deadline = time.monotonic() + 5.0
+            while not os.path.exists(pids_path) and time.monotonic() < deadline:
+                if p.poll() is not None:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(pids_path), "fake hung test never started")
+            with open(pids_path) as fh:
+                child_pid, grandchild_pid = map(int, fh.read().split())
+            self.pids_to_clean.extend([child_pid, grandchild_pid])
+            self.assertTrue(pid_alive(child_pid), "child should be alive before signal")
+            self.assertTrue(pid_alive(grandchild_pid), "grandchild should be alive before signal")
+
+            # Signal ONLY the runner PID (not its process group): the runner must clean up its
+            # detached start_new_session child groups itself.
+            t0 = time.monotonic()
+            os.kill(p.pid, sig)
+            if "stubborn" in test_name:
+                # A second signal during the SIGTERM->SIGKILL grace period must not skip SIGKILL.
+                time.sleep(0.3)
+                try:
+                    os.kill(p.pid, sig)
+                except ProcessLookupError:
+                    pass
+            try:
+                out, _ = p.communicate(timeout=8)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                out, _ = p.communicate()
+                self.fail(f"runner did not exit promptly after {sig.name}:\n{out}")
+            secs = time.monotonic() - t0
+            self.assertEqual(p.returncode, 128 + int(sig), f"expected exit {128 + int(sig)} on {sig.name}:\n{out}")
+            self.assertLess(secs, 8, f"runner cleanup after {sig.name} took {secs:.1f}s:\n{out}")
+
+            wait_dead = time.monotonic() + 2.0
+            while (pid_alive(child_pid) or pid_alive(grandchild_pid)) and time.monotonic() < wait_dead:
+                time.sleep(0.05)
+            self.assertFalse(pid_alive(child_pid), f"child pid {child_pid} survived runner {sig.name}")
+            self.assertFalse(pid_alive(grandchild_pid), f"grandchild pid {grandchild_pid} survived runner {sig.name}")
+        finally:
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+
+    def test_sigterm_to_runner_cleans_up_children(self):
+        self._assert_signal_cleans_up(signal.SIGTERM, "hang_stubborn_term")
+
+    def test_sigint_to_runner_cleans_up_children(self):
+        self._assert_signal_cleans_up(signal.SIGINT, "hang_int")
+
+
+if __name__ == "__main__":
+    unittest.main()

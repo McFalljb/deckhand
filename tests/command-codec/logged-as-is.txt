@@ -13,6 +13,7 @@ Agy_Install_Done.version
 Agy_Install_Step.step
 App_Call.method
 App_Events.topic
+Atlas_Investigate.problem_id
 Atlas_Problem_Occurrences.account
 Atlas_Problem_Occurrences.problem_id
 Atlas_Problems.account
@@ -298,6 +299,7 @@ Set_Folder.path
 Set_Hidden.cwd
 Set_Hidden.pi_session_id
 Set_Home_Dir.path
+Set_Investigator_Model.model
 Set_Panel.panel
 Set_Panel_Collapsed.panel
 Set_Pi_Extension.name

@@ -1501,6 +1501,7 @@ state_from_json :: proc(text: string, allocator := context.allocator) -> (s: Sta
 		s.settings.agent_name = get_str(&sr, "agent_name", optional = true)
 		s.settings.agent_model = get_str(&sr, "agent_model", optional = true)
 		s.settings.review_model = get_str(&sr, "review_model", optional = true)
+		s.settings.investigator_model = get_str(&sr, "investigator_model", optional = true)
 		s.settings.notify_off = !(opt_bool(&sr, "notify").? or_else true)
 		s.settings.tidy_off = !(opt_bool(&sr, "tidy_projects").? or_else true)
 		s.settings.keep_sessions = opt_bool(&sr, "keep_sessions").? or_else false

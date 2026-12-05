@@ -2574,6 +2574,13 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `atlas_problems` tool in the memory extension (optional `problem_id` switches to occurrences and
   reuses the last list's `days` if omitted; output is fenced untrusted data), while on Antigravity
   it is reached through the `deckhand_tool` gateway when the eager schema budget is full.
+  On-demand problem investigation (`atlas_investigate`, configured via `set_investigator_model` with
+  no silent fallback; local user only, requiring `Atlas learns` on and learning not paused) runs
+  one tool-less model call over up to five recent root sessions' redacted transcript windows,
+  marks citations verified or unverified, writes inert `finding.md` and `finding.json` artifacts
+  under the run directory (with no apply path), and records exact tokens in `review-budget.json`
+  under `kind = "investigate"` excluded from review totals (its window UI entry point arrives in a
+  follow-up change).
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
   via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —

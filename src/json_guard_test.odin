@@ -737,6 +737,8 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/pending_proposals.odin", "pending_proposals_load_locked", "jg.parse_string", "", ""}, // local metrics/pending-proposals.json (0600, PENDING_PROPOSALS_MAX_BYTES)
 		{"src/core/synth_state.odin", "synth_state_load_locked", "jg.parse_string", "", ""}, // local metrics/synth-state.json (0600, size-capped)
 		{"src/core/atlas_problems.odin", "atlas_problem_state_load_path", "jg.parse_string", "", ""}, // local metrics/problem-state.json (0600, O_NOFOLLOW, ATLAS_PROBLEM_STATE_MAX_BYTES)
+		{"src/core/atlas_investigate.odin", "investigate_parse_pi_events", "jg.parse_string", "", ""}, // investigator pi --mode json NDJSON lines (REVIEW_RUN_STDOUT_CAP)
+		{"src/core/atlas_investigate.odin", "investigate_parse_and_validate", "jg.unmarshal_string", "", ""}, // investigator finding JSON (INVESTIGATE_FINDING_MAX_BYTES)
 		{"src/core/pattern_synthesis.odin", "synth_parse_llm_payload", "jg.parse_string", "", ""}, // synthesis runner stdout payload (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/runtime_policies.odin", "runtime_policies_load_locked", "jg.parse_string", "", ""}, // local <data_dir>/runtime-policies.json (0600, RUNTIME_POLICIES_MAX_BYTES)
 		{"src/core/runtime_policies.odin", "runtime_policy_parse_snapshot_json", "jg.parse_string", "", ""}, // per-policy ledger backup snapshot (0600, LEDGER_BACKUP_MAX)

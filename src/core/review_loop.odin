@@ -3045,7 +3045,7 @@ Review_Budget_Entry :: struct {
 	ts:         i64,
 	tokens:     int,
 	session_id: string,
-	kind:       string, // "" / "review" | "synthesis"
+	kind:       string, // "" / "review" | "synthesis" | "investigate"
 }
 
 @(private = "file")
@@ -3143,7 +3143,10 @@ review_budget_used_24h :: proc() -> (used: int, err: string) {
 	now := time.now()._nsec / 1_000_000_000
 	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
 	if lerr != "" do return 0, lerr
-	for e in entries do used += e.tokens
+	for e in entries {
+		if e.kind == "investigate" do continue
+		used += e.tokens
+	}
 	return used, ""
 }
 
@@ -3155,11 +3158,29 @@ review_budget_sessions_24h :: proc() -> int {
 	if lerr != "" do return 0
 	seen := make(map[string]struct{}, len(entries), context.temp_allocator)
 	for e in entries {
+		if e.kind == "investigate" do continue
 		sid := strings.trim_space(e.session_id)
 		if sid == "" do continue
 		seen[sid] = {}
 	}
 	return len(seen)
+}
+
+@(private = "package")
+review_budget_record_kind_path :: proc(path: string, tokens: int, session_id, kind: string) -> (ok: bool, err: string) {
+	if tokens <= 0 do return true, ""
+	sync.lock(&review_budget_mu)
+	defer sync.unlock(&review_budget_mu)
+	now := time.now()._nsec / 1_000_000_000
+	entries, lerr := review_budget_load(path, now, context.temp_allocator)
+	if lerr != "" do return false, lerr
+	append(&entries, Review_Budget_Entry{
+		ts         = now,
+		tokens     = tokens,
+		session_id = papercut_sanitize_name(session_id),
+		kind       = kind,
+	})
+	return review_budget_save(path, entries[:])
 }
 
 review_budget_record :: proc(tokens: int, session_id: string) -> (ok: bool, err: string) {
@@ -3197,7 +3218,10 @@ review_budget_try_reserve_path :: proc(path: string, daily_budget, tokens: int, 
 	entries, lerr := review_budget_load(path, now, context.temp_allocator)
 	if lerr != "" do return false, lerr
 	used := 0
-	for e in entries do used += e.tokens
+	for e in entries {
+		if e.kind == "investigate" do continue
+		used += e.tokens
+	}
 	if used >= daily_budget || used + tokens > daily_budget {
 		return false, fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, daily_budget)
 	}
@@ -3224,7 +3248,10 @@ review_budget_try_reserve_with_headroom :: proc(
 	entries, lerr := review_budget_load(path, now, context.temp_allocator)
 	if lerr != "" do return false, lerr
 	used := 0
-	for e in entries do used += e.tokens
+	for e in entries {
+		if e.kind == "investigate" do continue
+		used += e.tokens
+	}
 	if used >= daily_budget || used + tokens + max(0, headroom_tokens) > daily_budget {
 		return false, fmt.tprintf("insufficient daily review budget for both passes (%d/%d tokens used in last 24h)", used, daily_budget)
 	}
@@ -3266,6 +3293,7 @@ review_budget_synthesis_has_room :: proc(estimated_tokens: int) -> (ok: bool, sy
 	sync.unlock(&review_budget_mu)
 	if lerr != "" do return false, 0, synth_cap, 0, total_budget, lerr
 	for e in entries {
+		if e.kind == "investigate" do continue
 		total_used += e.tokens
 		if e.kind == "synthesis" do synth_used += e.tokens
 	}
@@ -3290,6 +3318,7 @@ review_budget_try_reserve_synthesis_path :: proc(path: string, daily_budget, tok
 	total_used := 0
 	synth_used := 0
 	for e in entries {
+		if e.kind == "investigate" do continue
 		total_used += e.tokens
 		if e.kind == "synthesis" do synth_used += e.tokens
 	}
@@ -3476,6 +3505,9 @@ Review_Async_Run :: struct {
 	timed_out:        bool,
 	// Non-nil when this review slot is running cluster-backed pattern synthesis (lowest priority).
 	synth_ctx:        ^Synth_Async_Context,
+	// Non-nil when this review slot is running a user-requested problem investigation.
+	investigate_ctx:  ^Investigate_Async_Context,
+	timeout_override: time.Duration, // 0 = use review_run_timeout
 }
 
 @(private = "file")
@@ -3521,6 +3553,10 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	if r.synth_ctx != nil {
 		synth_async_context_free(r.synth_ctx)
 		r.synth_ctx = nil
+	}
+	if r.investigate_ctx != nil {
+		investigate_async_context_free(r.investigate_ctx)
+		r.investigate_ctx = nil
 	}
 	delete(r.run_dir, alloc)
 	delete(r.prompt_path, alloc)
@@ -3615,11 +3651,12 @@ review_drain_fd :: proc(fd: posix.FD, dst: ^[dynamic]u8, cap_bytes: int) -> (clo
 review_spawn_pi_process :: proc(
 	pi_path, model, run_dir, prompt_path: string,
 	env_vars: []string,
+	json_mode := false,
 ) -> (pid: posix.pid_t, out_fd, err_fd: posix.FD, err: string) {
 	out_fd = -1
 	err_fd = -1
 
-	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model})
+	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model}, json_mode = json_mode)
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 
@@ -3681,7 +3718,11 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	defer free_all(context.temp_allocator)
 	defer sync.atomic_store(&r.done, true)
 
-	if r.synth_ctx != nil {
+	if r.investigate_ctx != nil {
+		if !investigate_worker_prepare(r) {
+			return
+		}
+	} else if r.synth_ctx != nil {
 		if !synth_worker_prepare(r) {
 			return
 		}
@@ -3909,7 +3950,8 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	for out_open || err_open {
 		if !killed {
 			want_stop := sync.atomic_load(&r.stop_requested)
-			over_time := review_run_timeout > 0 && time.tick_since(started_tick) >= review_run_timeout
+			run_timeout := r.timeout_override > 0 ? r.timeout_override : review_run_timeout
+			over_time := run_timeout > 0 && time.tick_since(started_tick) >= run_timeout
 			if want_stop || over_time {
 				stopped = want_stop
 				timed_out = over_time && !want_stop
@@ -4059,11 +4101,12 @@ review_format_surfaced_skills_from_snaps :: proc(
 }
 
 @(private = "file")
-review_recall_line_matches_project :: proc(raw_line, project_root: string) -> bool {
-	if project_root == "" do return true
+review_recall_line_matches_project :: proc(raw_line, project_root: string, global_only := false) -> bool {
+	if !global_only && project_root == "" do return true
 	if sc, has_scope := scope_parse_inline_tag(raw_line); has_scope {
 		if sc.invalid do return false
 		if len(sc.projects) > 0 {
+			if global_only do return false
 			// Check ONLY sc.projects (ignore sc.harnesses / sc.models so pre-PR entries
 			// stamped with harnesses=...; models=... still match the project).
 			proj_only := sc
@@ -4082,6 +4125,7 @@ review_build_inventory_impl :: proc(
 	project_root := "",
 	include_skills := true,
 	strict_human_sources := false,
+	global_only := false,
 ) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, REVIEW_INVENTORY_FENCE_START)
@@ -4114,11 +4158,12 @@ review_build_inventory_impl :: proc(
 
 	// Bounded redacted ^id one-liners and legacy plain bullets from Deckhand-owned USER.md & MEMORY.md ONLY.
 	loaded_b := strings.builder_make(context.temp_allocator)
-	append_loaded_section :: proc(dst: ^strings.Builder, heading, raw: string, strict_human: bool) {
+	append_loaded_section :: proc(dst: ^strings.Builder, heading, raw: string, strict_human: bool, proj_root: string, global_only: bool) {
 		if raw == "" || strings.builder_len(dst^) >= REVIEW_INVENTORY_LOADED_MAX_BYTES do return
 		wrote_hdr := false
 		for line in strings.split_lines(raw, context.temp_allocator) {
 			if memory_line_is_superseded(line) do continue
+			if (global_only || proj_root != "") && !review_recall_line_matches_project(line, proj_root, global_only) do continue
 			row := ""
 			if e, ok := memory_parse_entry_line(line); ok {
 				// Defense in depth: never feed untrusted-source bullets (including atlas_auto, job, web, pasted, tool_output) into the review prompt.
@@ -4150,8 +4195,8 @@ review_build_inventory_impl :: proc(
 			strings.write_string(dst, row)
 		}
 	}
-	append_loaded_section(&loaded_b, "USER.md Entries", user_raw, strict_human_sources)
-	append_loaded_section(&loaded_b, "MEMORY.md Entries", mem_raw, strict_human_sources)
+	append_loaded_section(&loaded_b, "USER.md Entries", user_raw, strict_human_sources, project_root, global_only)
+	append_loaded_section(&loaded_b, "MEMORY.md Entries", mem_raw, strict_human_sources, project_root, global_only)
 	if strings.builder_len(loaded_b) > 0 {
 		strings.write_string(&b, strings.to_string(loaded_b))
 	}
@@ -4183,7 +4228,7 @@ review_build_inventory_impl :: proc(
 				} else {
 					if strict_human_sources do continue
 				}
-				if !review_recall_line_matches_project(t, project_root) do continue
+				if !review_recall_line_matches_project(t, project_root, global_only) do continue
 				san := review_inventory_sanitize(text, REVIEW_INVENTORY_ITEM_MAX)
 				if san == "" do continue
 				row := fmt.tprintf("- [%s]: %s\n", rkind, san)
@@ -4214,6 +4259,15 @@ review_build_inventory_impl :: proc(
 			wrote_user_hdr := false
 			for rec in recs {
 				if rec.effective_status != "active" do continue
+				if len(rec.meta.scope.projects) > 0 {
+					if global_only do continue
+					if project_root != "" {
+						proj_only := rec.meta.scope
+						proj_only.harnesses = nil
+						proj_only.models = nil
+						if !scope_matches(proj_only, project_root, "", "") do continue
+					}
+				}
 				slug := review_inventory_sanitize(rec.meta.name, 64)
 				st := review_inventory_sanitize(rec.effective_status, 16)
 				desc := review_inventory_sanitize(rec.meta.description, 100)
@@ -4269,8 +4323,8 @@ review_build_inventory_impl :: proc(
 }
 
 @(private = "package")
-review_build_inventory :: proc(allocator := context.temp_allocator, surfaced_skills: []string = nil, project_root := "") -> string {
-	return review_build_inventory_impl(allocator, surfaced_skills, project_root, include_skills = true, strict_human_sources = false)
+review_build_inventory :: proc(allocator := context.temp_allocator, surfaced_skills: []string = nil, project_root := "", global_only := false) -> string {
+	return review_build_inventory_impl(allocator, surfaced_skills, project_root, include_skills = true, strict_human_sources = false, global_only = global_only)
 }
 
 // Trusted-only inventory for the Human_Lessons pass:
@@ -5642,9 +5696,11 @@ review_harvest_finished :: proc() -> bool {
 		r.th = nil
 	}
 
-	was_human_pass := r.synth_ctx == nil && r.kind == .Human_Lessons
+	was_human_pass := r.synth_ctx == nil && r.investigate_ctx == nil && r.kind == .Human_Lessons
 
-	if r.synth_ctx != nil {
+	if r.investigate_ctx != nil {
+		investigate_harvest_run(r)
+	} else if r.synth_ctx != nil {
 		synth_harvest_run(r)
 	} else if r.final_status == "ok" {
 		review_apply_run_proposals(r)
@@ -5748,6 +5804,19 @@ review_slot_launch_synthesis :: proc(r: ^Review_Async_Run) -> (ok: bool, busy: b
 	return true, false
 }
 
+@(private = "package")
+review_slot_launch_investigate :: proc(r: ^Review_Async_Run) -> (ok: bool, busy: bool) {
+	_ = review_harvest_finished()
+	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
+		return false, true
+	}
+	sync.lock(&review_runner_mu)
+	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
+	review_current_run = r
+	sync.unlock(&review_runner_mu)
+	return true, false
+}
+
 // Sets review_run_active directly for deterministic busy-path unit tests.
 @(private = "package")
 review_set_active_for_test :: proc(active: bool) {
@@ -5808,9 +5877,13 @@ review_launch_preflight :: proc() -> string {
 // Builds pure text-in, JSON-out pi CLI arguments for an end-of-session review run (temp allocator).
 // Child pi runs with --no-tools --no-mcp --exclude-tools mcp__* and zero extensions or socket env.
 @(private = "package")
-review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec) -> []string {
+review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec, json_mode := false) -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
-	append(&argv, pi, "--no-session", "--print", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*")
+	if json_mode {
+		append(&argv, pi, "--no-session", "--mode", "json", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*")
+	} else {
+		append(&argv, pi, "--no-session", "--print", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*")
+	}
 	if spec.model != "" {
 		append(&argv, "--model", spec.model)
 	}

@@ -12,7 +12,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
-import { TermPane } from "./Term.tsx";
+import { TermPane, type TermHandle } from "./Term.tsx";
+import { PhoneTerminal } from "./Phone.tsx";
 import { agentName, toggleAtlas } from "./Bars.tsx";
 import { ATLAS_START, atlasNeedsStart } from "./phone.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
@@ -327,6 +328,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     return p || "chat";
   });
   const [starting, setStarting] = useState(false);
+  const atlasTerm = useRef<TermHandle | null>(null);
 
   useEffect(() => {
     const onReq = (next: AtlasTab) => {
@@ -698,7 +700,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
         {tab === "chat" ? (
           <div class="atlas-chat-pane">
             {homeTab && !atlasNeedsStart(homeTab.status) ? (
-              <TermPane tabId={homeTab.id} attachable focused keyboard={!phone} inDrawer />
+              phone ? (
+                <PhoneTerminal tab={homeTab} term={atlasTerm} inDrawer />
+              ) : (
+                <TermPane tabId={homeTab.id} attachable focused keyboard inDrawer />
+              )
             ) : (
               <div class="empty atlas-start">
                 <Icon name="file-agent" size={28} />

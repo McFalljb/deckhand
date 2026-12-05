@@ -795,3 +795,152 @@ peer_pi_any_project_and_atlas :: proc(t: ^testing.T) {
 		testing.expectf(t, !r.ok, "HOME is refused even as a repository holding a project (%s)", r.error)
 	}
 }
+
+@(test)
+peer_pi_review_round1_fixes :: proc(t: ^testing.T) {
+	saved := state
+	state = {}
+	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
+	os.set_env("DECKHAND_CMD", "sleep 60")
+	peer_test_reset()
+	defer {
+		term_streams_window_gone()
+		close_all()
+		peer_test_restore()
+		if saved_cmd == "" do os.unset_env("DECKHAND_CMD")
+		else do os.set_env("DECKHAND_CMD", saved_cmd)
+		state = saved
+	}
+
+	root, err := os.make_directory_temp("", "dh-peer-r1-*", context.temp_allocator)
+	testing.expect(t, err == nil, "temp dir")
+	defer os.remove_all(root)
+
+	_, owner_sess, owner_tab := peer_test_setup_owner(root)
+	owner := Caller{kind = .Panel, tab_id = owner_tab}
+
+	attach_stream :: proc(tab_id: u64, req: string) -> u32 {
+		obj := make(json.Object, context.temp_allocator)
+		obj["tab_id"] = json.Integer(tab_id)
+		term_stream_message("term.attach", obj, req)
+		for st in term_streams() do if st.tab_id == tab_id do return st.channel
+		return 0
+	}
+
+	// 1. P1: SGR, X10, urxvt mouse reports and coalesced focus+mouse over .Data do NOT mark user_interacted.
+	r_m1 := run_command(Pi_Tab_Open{cwd = root, title = "mouse-only"}, owner)
+	testing.expectf(t, r_m1.ok, "open mouse-only peer: %s", r_m1.error)
+	peer_m1 := r_m1.created_id
+	ch_m1 := attach_stream(peer_m1, "r1-m1")
+	testing.expect(t, ch_m1 != 0, "attached stream for mouse-only peer")
+
+	non_input_payloads := [?]string{
+		"\x1b[<0;12;34M", // SGR left press
+		"\x1b[<0;12;34m", // SGR left release
+		"\x1b[<64;10;20M", // SGR wheel up
+		"\x1b[<65;10;20M", // SGR wheel down
+		"\x1b[<32;12;34m", // SGR drag
+		"\x1b[M !\"", // X10 normal mouse (6 bytes)
+		"\x1b[32;10;20M", // urxvt press
+		"\x1b[96;5;12M", // urxvt wheel
+		"\x1b[I\x1b[<0;12;34M\x1b[M !\"\x1b[32;10;20M\x1b[O", // coalesced focus + all mouse kinds
+	}
+	for payload in non_input_payloads {
+		term_stream_frame(cw.Frame{channel = ch_m1, kind = u8(cw.Kind.Data), payload = transmute([]u8)payload})
+	}
+	r_close_m1 := run_command(Pi_Tab_Close{tab_id = peer_m1}, owner)
+	testing.expectf(t, r_close_m1.ok, "mouse/focus reports must not block owner pi_tab_close: %s", r_close_m1.error)
+
+	// Real keystrokes (arrow key, non-urxvt CSI \x1b[1M, mouse + trailing char) DO mark user_interacted.
+	real_input_payloads := [?]string{
+		"\x1b[A", // arrow up
+		"\x1b[1M", // CSI 1 M (not 3-part urxvt mouse)
+		"\x1b[<0;12;34Mx", // SGR mouse followed by keystroke 'x'
+	}
+	for payload, idx in real_input_payloads {
+		r_mk := run_command(Pi_Tab_Open{cwd = root, title = fmt.tprintf("key-%d", idx)}, owner)
+		testing.expectf(t, r_mk.ok, "open key peer %d: %s", idx, r_mk.error)
+		peer_mk := r_mk.created_id
+		ch_mk := attach_stream(peer_mk, fmt.tprintf("r1-mk-%d", idx))
+		testing.expect(t, ch_mk != 0, "attached stream for key peer")
+		term_stream_frame(cw.Frame{channel = ch_mk, kind = u8(cw.Kind.Data), payload = transmute([]u8)payload})
+		r_cl_owner := run_command(Pi_Tab_Close{tab_id = peer_mk}, owner)
+		testing.expectf(t, !r_cl_owner.ok && strings.contains(r_cl_owner.error, "user typed or prompted"), "real input %q must protect pi_tab_close (got ok=%v err=%q)", payload, r_cl_owner.ok, r_cl_owner.error)
+		testing.expect(t, run_command(Pi_Tab_Close{tab_id = peer_mk}, Caller{kind = .UI}).ok, "UI close key peer")
+	}
+
+	// 2. P2: Bell & unseen dot stay suppressed on background peers (even after focus/mouse scroll),
+	//    and are restored once the user actually types/prompts in the peer tab.
+	r_n := run_command(Pi_Tab_Open{cwd = root, title = "notify-peer"}, owner)
+	testing.expectf(t, r_n.ok, "open notify peer: %s", r_n.error)
+	peer_n := r_n.created_id
+	peer_n_s, peer_n_t := pi_tab(peer_n)
+	peer_mock_connected[peer_n] = true
+	_ = run_command(Pi_Status_Update{tab_id = peer_n, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_n})
+
+	// Focus + mouse scroll, then return to owner so peer is off-screen.
+	_ = run_command(Focus_Session{session = peer_n_s.id}, Caller{kind = .UI})
+	ch_n := attach_stream(peer_n, "r1-n")
+	term_stream_frame(cw.Frame{channel = ch_n, kind = u8(cw.Kind.Data), payload = transmute([]u8)string("\x1b[<64;10;20M")})
+	_ = run_command(Focus_Session{session = owner_sess}, Caller{kind = .UI})
+	testing.expect(t, peer_pi_suppress_notify(peer_n), "peer_pi_suppress_notify must stay true before real user input")
+
+	notices_before_bg := len(state.notices.items)
+	_ = run_command(Pi_Status_Update{tab_id = peer_n, agent = .Working}, Caller{kind = .Panel, tab_id = peer_n})
+	_ = run_command(Pi_Status_Update{tab_id = peer_n, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_n})
+	testing.expect_value(t, len(state.notices.items), notices_before_bg)
+	testing.expect(t, !peer_n_t.unseen, "background peer unseen dot stays suppressed before real user input")
+	if len(peer_mock_calls) > 0 {
+		_ = run_command(Bridge_Done{request_id = peer_mock_calls[len(peer_mock_calls) - 1].request_id, ok = true}, Caller{kind = .Internal})
+	}
+
+	// Real user input -> now off-screen Finished bell AND unseen dot are restored!
+	term_stream_frame(cw.Frame{channel = ch_n, kind = u8(cw.Kind.Data), payload = transmute([]u8)string("hi\r")})
+	testing.expect(t, !peer_pi_suppress_notify(peer_n), "peer_pi_suppress_notify must become false after real user input")
+	notices_before_ui := len(state.notices.items)
+	_ = run_command(Pi_Status_Update{tab_id = peer_n, agent = .Working}, Caller{kind = .Panel, tab_id = peer_n})
+	_ = run_command(Pi_Status_Update{tab_id = peer_n, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_n})
+	testing.expect(t, len(state.notices.items) == notices_before_ui + 1, "Finished bell restored after user input")
+	testing.expect(t, peer_n_t.unseen, "unseen dot restored after user input")
+	if len(peer_mock_calls) > 0 {
+		_ = run_command(Bridge_Done{request_id = peer_mock_calls[len(peer_mock_calls) - 1].request_id, ok = true}, Caller{kind = .Internal})
+	}
+	testing.expect(t, run_command(Pi_Tab_Close{tab_id = peer_n}, Caller{kind = .UI}).ok, "UI close notify peer")
+
+	// 3. P2: Peer tab switching sessions via /resume or /new (Pi_Session_Update with new pi_session_id)
+	//    detaches from coordinator, clears socket_is_peer_tab and agent_text_delivered, notifies owner,
+	//    and refuses subsequent pi_tab_status / pi_tab_send / pi_tab_close.
+	r_sw := run_command(Pi_Tab_Open{cwd = root, title = "switch-peer"}, owner)
+	testing.expectf(t, r_sw.ok, "open switch peer: %s", r_sw.error)
+	peer_sw := r_sw.created_id
+	peer_sw_s, _ := pi_tab(peer_sw)
+	peer_mock_connected[peer_sw] = true
+	_ = run_command(Pi_Status_Update{tab_id = peer_sw, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_sw})
+	testing.expect(t, peer_sw_s.agent_text_delivered, "peer starts tainted")
+
+	// Same pi_session_id update (normal boot/reload) does NOT detach.
+	r_same := run_command(Pi_Session_Update{tab_id = peer_sw, pi_session_id = peer_sw_s.pi_session_id, session_file = ""}, Caller{kind = .Panel, tab_id = peer_sw})
+	testing.expect(t, r_same.ok)
+	testing.expect(t, socket_is_peer_tab(peer_sw), "same pi_session_id must keep peer attached")
+	testing.expect(t, peer_pi_is_owned(peer_sw), "same pi_session_id keeps ownership")
+
+	// Different pi_session_id (/resume or /new) detaches immediately.
+	calls_before_sw := len(peer_mock_calls)
+	r_diff := run_command(Pi_Session_Update{tab_id = peer_sw, pi_session_id = "resumed-personal-conv-99", session_file = ""}, Caller{kind = .Panel, tab_id = peer_sw})
+	testing.expectf(t, r_diff.ok, "peer Pi_Session_Update failed: %s", r_diff.error)
+	testing.expect(t, !socket_is_peer_tab(peer_sw), "switched peer must clear socket_is_peer_tab")
+	testing.expect(t, !peer_pi_is_owned(peer_sw) && !peer_pi_is_tracked(peer_sw), "switched peer must detach from peer_tabs")
+	testing.expect(t, !peer_sw_s.agent_text_delivered, "switched peer must clear agent_text_delivered")
+
+	adopted_sent := false
+	for i := calls_before_sw; i < len(peer_mock_calls); i += 1 {
+		c := peer_mock_calls[i]
+		if c.tab_id == owner_tab && strings.contains(c.body, `"pi.peer_event"`) && strings.contains(c.body, `"state":"adopted"`) {
+			adopted_sent = true
+		}
+	}
+	testing.expect(t, adopted_sent, "owner must receive adopted wakeup when peer switches sessions")
+	testing.expect(t, !run_command(Pi_Tab_Status{tab_id = peer_sw}, owner).ok, "pi_tab_status must fail after peer switched sessions")
+	testing.expect(t, !run_command(Pi_Tab_Send{tab_id = peer_sw, message = "hi"}, owner, request_id = 1201).ok, "pi_tab_send must fail after peer switched sessions")
+	testing.expect(t, !run_command(Pi_Tab_Close{tab_id = peer_sw}, owner).ok, "pi_tab_close must fail after peer switched sessions")
+}

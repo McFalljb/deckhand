@@ -241,15 +241,68 @@ term_stream_frame :: proc(f: cw.Frame) {
 // ---- inside ----
 
 // True if a terminal DATA payload contains real user input rather than empty bytes or
-// bare terminal focus-reporting sequences (CSI I / CSI O, mode 1004).
+// bare terminal focus-reporting (CSI I / CSI O, mode 1004) or mouse-tracking reports
+// (SGR CSI < ... M|m, X10 CSI M + 3 bytes, urxvt CSI digits;digits;digits M).
 @(private = "file")
 term_data_is_user_input :: proc(payload: []u8) -> bool {
 	if len(payload) == 0 do return false
 	rem := string(payload)
 	for len(rem) > 0 {
+		// Focus report (mode 1004): CSI I / CSI O
 		if strings.has_prefix(rem, "\x1b[I") || strings.has_prefix(rem, "\x1b[O") {
 			rem = rem[3:]
 			continue
+		}
+		// SGR mouse report (mode 1006): CSI < digits/semicolons M|m (at least one digit)
+		if strings.has_prefix(rem, "\x1b[<") {
+			i := 3
+			has_digit := false
+			for i < len(rem) {
+				c := rem[i]
+				if c >= '0' && c <= '9' {
+					has_digit = true
+					i += 1
+				} else if c == ';' {
+					i += 1
+				} else {
+					break
+				}
+			}
+			if has_digit && i < len(rem) && (rem[i] == 'M' || rem[i] == 'm') {
+				rem = rem[i + 1:]
+				continue
+			}
+		}
+		// X10 / normal mouse report: CSI M + 3 raw bytes (total 6 bytes)
+		if len(rem) >= 6 && strings.has_prefix(rem, "\x1b[M") {
+			rem = rem[6:]
+			continue
+		}
+		// urxvt mouse report (mode 1015): CSI digits;digits;digits M (exactly 3 decimal integers)
+		if strings.has_prefix(rem, "\x1b[") {
+			i := 2
+			parts := 0
+			ok := true
+			for parts < 3 {
+				start := i
+				for i < len(rem) && rem[i] >= '0' && rem[i] <= '9' do i += 1
+				if i == start {
+					ok = false
+					break
+				}
+				parts += 1
+				if parts < 3 {
+					if i >= len(rem) || rem[i] != ';' {
+						ok = false
+						break
+					}
+					i += 1
+				}
+			}
+			if ok && i < len(rem) && rem[i] == 'M' {
+				rem = rem[i + 1:]
+				continue
+			}
 		}
 		return true
 	}

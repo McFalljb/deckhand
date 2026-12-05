@@ -67,6 +67,7 @@ Pi_Tab_Close :: struct {
 Peer_Tab_Entry :: struct {
 	owner_tab:           u64, // 0 if opened by a non-tab caller (.Control/.Script/.UI)
 	owner_pi_session_id: string, // owner's pi_session_id when opened
+	peer_pi_session_id:  string, // peer's own pi_session_id when opened (detach if peer switches via /resume or /new)
 	session_id:          u64, // peer Open_Session.id
 	title:               string, // requested display title (kept across Pi_Session_Update)
 	pending_name:        string, // title awaiting pi.name on first idle
@@ -133,6 +134,7 @@ peer_next_internal_req :: proc() -> u64 {
 @(private = "file")
 peer_entry_free :: proc(e: ^Peer_Tab_Entry) {
 	delete(e.owner_pi_session_id)
+	delete(e.peer_pi_session_id)
 	delete(e.title)
 	delete(e.pending_name)
 	delete(e.pending_prompt)
@@ -166,10 +168,17 @@ peer_pi_reset :: proc() {
 	socket_clear_peer_tabs()
 }
 
-// Whether tab_id is currently an actively owned peer tab (used to suppress routine idle bells).
+// Whether tab_id is currently an actively owned peer tab.
 peer_pi_is_owned :: proc(tab_id: u64) -> bool {
 	e, ok := peer_tabs[tab_id]
 	return ok && e.owner_tab != 0
+}
+
+// Whether tab_id is currently a background owned peer whose routine idle bells/unseen marks
+// should stay suppressed (restored once the user types or prompts in it).
+peer_pi_suppress_notify :: proc(tab_id: u64) -> bool {
+	e, ok := peer_tabs[tab_id]
+	return ok && e.owner_tab != 0 && !e.user_interacted
 }
 
 // Whether tab_id is currently a tracked peer tab (including tab_id=0 Control/Script peers).
@@ -575,6 +584,7 @@ peer_pi_open_apply :: proc(c: Pi_Tab_Open, caller: Caller) -> (Result, bool) {
 	peer_tabs[tab.id] = Peer_Tab_Entry{
 		owner_tab           = caller.tab_id,
 		owner_pi_session_id = owner_pi_id,
+		peer_pi_session_id  = s.pi_session_id != "" ? strings.clone(s.pi_session_id) : "",
 		session_id          = s.id,
 		title               = title != "" ? strings.clone(title) : "",
 		pending_name        = title != "" ? strings.clone(title) : "",
@@ -974,9 +984,27 @@ peer_detach_entry :: proc(tab_id: u64, reason: string) {
 	delete_key(&peer_tabs, tab_id)
 }
 
-// Called from Pi_Session_Update: drops stale-conversation outbox items, detaches old peers, and flushes outbox.
+// Called from Pi_Session_Update: detaches a peer that switched conversations (/resume or /new),
+// drops stale-conversation outbox items, detaches old peers of a switched owner, and flushes outbox.
 peer_pi_on_owner_session_update :: proc(s: ^Open_Session, tab: ^Tab) {
 	if s == nil || tab == nil do return
+	// If this tab itself is a peer and switched to a different conversation (/resume or /new),
+	// detach it from the coordinator, clear agent_text_delivered taint, and notify its owner.
+	if pe, is_peer := &peer_tabs[tab.id]; is_peer {
+		if pe.peer_pi_session_id == "" && s.pi_session_id != "" {
+			pe.peer_pi_session_id = strings.clone(s.pi_session_id)
+		} else if pe.peer_pi_session_id != "" && s.pi_session_id != "" && pe.peer_pi_session_id != s.pi_session_id {
+			prev_owner := pe.owner_tab
+			prev_owner_pi := strings.clone(pe.owner_pi_session_id, context.temp_allocator)
+			title := strings.clone(pe.title, context.temp_allocator)
+			peer_detach_entry(tab.id, "peer tab switched to a different conversation")
+			s.agent_text_delivered = false
+			if prev_owner != 0 {
+				peer_emit_event(prev_owner, prev_owner_pi, tab.id, s.id, title, "adopted")
+			}
+			return
+		}
+	}
 	// If owner switched to a different pi session (/new or /resume), detach old peers.
 	detach_ids := make([dynamic]u64, context.temp_allocator)
 	for peer_tid, &e in peer_tabs {

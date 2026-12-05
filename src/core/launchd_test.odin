@@ -306,7 +306,7 @@ lt_dir_newer :: proc(dir: string, cutoff: i64) -> bool {
 lt_holder_fresh :: proc(bin: string) -> bool {
 	bfi, berr := os.stat(bin, context.temp_allocator)
 	if berr != nil do return false
-	for dir in ([]string{"src/holder", "src/holderwire", "src/trust"}) {
+	for dir in ([]string{"src/holder", "src/holderwire", "src/trust", "src/jsonguard"}) {
 		if lt_dir_newer(dir, bfi.modification_time._nsec) do return false
 	}
 	return true

@@ -192,8 +192,162 @@ def kill_process_group(p, grace=KILL_GRACE):
     kill_process_groups([p], grace=grace)
 
 
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def safe_getsid(pid):
+    try:
+        return os.getsid(pid)
+    except OSError:
+        return -1
+
+
+def safe_getpgid(pid):
+    try:
+        return os.getpgid(pid)
+    except OSError:
+        return -1
+
+
+def cmd_for_pid(pid):
+    if sys.platform != "darwin" and os.path.isdir("/proc"):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+            if cmd:
+                return cmd
+        except OSError:
+            pass
+    try:
+        p = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+        cmd = p.stdout.strip()
+        if cmd:
+            return cmd
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return "?"
+
+
+def find_chunk_leaks(leader_pid, token):
+    """Returns [(pid, cmd)] for surviving children of a finished chunk.
+
+    Catches (a) processes still in leader_pid's process group or session (plain spawns and
+    POSIX_SPAWN_SETPGROUP; skipped if leader_pid was already reused after wait()), and
+    (b) processes in a new session (forkpty / POSIX_SPAWN_SETSID) carrying DECKHAND_UNIT_CHUNK=<token>.
+    """
+    me = os.getpid()
+    marker = f"DECKHAND_UNIT_CHUNK={token}"
+    marker_pat = re.compile(r"(?:^|\s)" + re.escape(marker) + r"(?:\s|$)")
+    leader_reused = pid_alive(leader_pid)
+    matched = []
+    seen = set()
+    if sys.platform == "darwin":
+        try:
+            p = subprocess.run(
+                ["ps", "-E", "-ww", "-eo", "pid=,pgid=,command="],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        for ln in p.stdout.splitlines():
+            parts = ln.strip().split(None, 2)
+            if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+                continue
+            pid, pgid = int(parts[0]), int(parts[1])
+            if pid == me or pid == leader_pid or pid in seen:
+                continue
+            rest = parts[2] if len(parts) > 2 else ""
+            hit = bool(marker_pat.search(rest))
+            if not hit and not leader_reused:
+                hit = (pgid == leader_pid) or (safe_getsid(pid) == leader_pid)
+            if hit:
+                seen.add(pid)
+                matched.append((pid, cmd_for_pid(pid)))
+    elif os.path.isdir("/proc"):
+        marker_b = marker.encode("utf-8")
+        for ent in os.listdir("/proc"):
+            if not ent.isdigit():
+                continue
+            pid = int(ent)
+            if pid == me or pid == leader_pid or pid in seen:
+                continue
+            hit = False
+            try:
+                with open(f"/proc/{pid}/environ", "rb") as fh:
+                    if marker_b in fh.read().split(b"\x00"):
+                        hit = True
+            except OSError:
+                pass
+            if not hit and not leader_reused:
+                hit = (safe_getpgid(pid) == leader_pid) or (safe_getsid(pid) == leader_pid)
+            if hit:
+                seen.add(pid)
+                matched.append((pid, cmd_for_pid(pid)))
+    return matched
+
+
+def kill_pids(pids, grace=KILL_GRACE):
+    """SIGTERM matched pids only (never a whole group id), wait up to grace, then SIGKILL survivors."""
+    if not pids:
+        return
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    deadline = time.monotonic() + grace
+    while True:
+        alive = [pid for pid in pids if pid_alive(pid)]
+        if not alive:
+            return
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            break
+        time.sleep(min(0.05, rem))
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    wait_end = time.monotonic() + 0.5
+    while any(pid_alive(pid) for pid in pids) and time.monotonic() < wait_end:
+        time.sleep(0.02)
+
+
+def reap_chunk_leaks(name, leader_pid, token, wait_grace=0.0, kill_grace=KILL_GRACE, max_passes=3):
+    """Scan-then-kill leaked children (up to max_passes) and return a summary of all leaked pids."""
+    left = find_chunk_leaks(leader_pid, token)
+    if left and wait_grace > 0:
+        deadline = time.monotonic() + wait_grace
+        while left and time.monotonic() < deadline:
+            time.sleep(0.05)
+            left = find_chunk_leaks(leader_pid, token)
+    if not left:
+        return ""
+    reported = {}
+    for _ in range(max_passes):
+        new_items = [(pid, cmd) for pid, cmd in left if pid not in reported]
+        for pid, cmd in new_items:
+            reported[pid] = cmd
+        if new_items:
+            desc = ", ".join(f"{pid} ({cmd})" for pid, cmd in new_items)
+            print(f"unit: LEAK: {name}: {desc}", flush=True)
+        kill_pids([pid for pid, _ in left], grace=kill_grace)
+        left = find_chunk_leaks(leader_pid, token)
+        if not left:
+            break
+    return ", ".join(f"{pid} ({cmd})" for pid, cmd in reported.items())
+
+
 def cleanup_live_procs(grace=KILL_GRACE):
-    """Idempotently terminate and reap every live child process group."""
+    """Idempotently terminate and reap every live child process group and any detached children."""
     global _shutting_down, _in_cleanup
     prev = _in_cleanup
     _in_cleanup = True
@@ -205,6 +359,10 @@ def cleanup_live_procs(grace=KILL_GRACE):
             if not procs:
                 return
             kill_process_groups(procs, grace=grace)
+            for p in procs:
+                tok = getattr(p, "_dh_token", "")
+                if tok:
+                    reap_chunk_leaks(getattr(p, "_dh_chunk", str(p.pid)), p.pid, tok, kill_grace=grace)
             with _live_lock:
                 for p in procs:
                     _live_procs.discard(p)
@@ -218,26 +376,30 @@ def log_mentions_test(text, test_names):
 
 
 def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
-    """Runs tests (names) in one process; returns (name, ok, ran, secs, log, timed_out, sample_log)."""
+    """Runs tests (names) in one process; returns (name, ok, ran, secs, log, timed_out, sample_log, leaked)."""
     # a short folder: the control socket's path in it must fit in sun_path (104 bytes)
     tmp = os.path.join(tmp_root, "c%d" % index)
     os.makedirs(tmp)
-    env = dict(os.environ, TMPDIR=tmp + "/")
+    token = f"{os.path.basename(tmp_root)}-c{index}"
+    env = dict(os.environ, TMPDIR=tmp + "/", DECKHAND_UNIT_CHUNK=token)
     log = os.path.join(LOGS, name.replace("/", "-") + ".log")
     t0 = time.monotonic()
     timed_out = False
     sample_log = ""
+    leaked = ""
     rc = -1
     p = None
     with open(log, "w") as fh:
         with _live_lock:
             if _shutting_down:
-                return name, False, 0, 0.0, log, False, ""
+                return name, False, 0, 0.0, log, False, "", ""
             p = subprocess.Popen(
                 [os.path.join(ROOT, binary), "-tests:" + ",".join(tests)],
                 cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+            p._dh_token = token
+            p._dh_chunk = name
             try:
                 _live_procs.add(p)
             except BaseException:
@@ -246,28 +408,31 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
         try:
             rc = p.wait(timeout=timeout)
             secs = time.monotonic() - t0
+            if not _shutting_down:
+                leaked = reap_chunk_leaks(name, p.pid, token, wait_grace=0.2)
         except subprocess.TimeoutExpired:
             secs = time.monotonic() - t0
             if _shutting_down:
-                return name, False, 0, secs, log, False, ""
+                return name, False, 0, secs, log, False, "", ""
             timed_out = True
             sample_log = capture_sample(p.pid, log)
             kill_process_group(p)
+            leaked = reap_chunk_leaks(name, p.pid, token)
             print(f"unit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}", flush=True)
         finally:
             if p is not None and p.poll() is not None:
                 with _live_lock:
                     _live_procs.discard(p)
     if _shutting_down:
-        return name, False, 0, secs, log, False, ""
+        return name, False, 0, secs, log, False, "", ""
     with open(log, errors="replace") as fh:
         text = fh.read()
     m = re.search(r"Finished (\d+) tests? in", text)
     ran = int(m.group(1)) if m else 0
-    ok = (not timed_out) and rc == 0 and ran == len(tests)
+    ok = (not timed_out) and (not leaked) and rc == 0 and ran == len(tests)
     if ok:
         shutil.rmtree(tmp, ignore_errors=True)
-    return name, ok, ran, secs, log, timed_out, sample_log
+    return name, ok, ran, secs, log, timed_out, sample_log, leaked
 
 
 def main():
@@ -416,7 +581,7 @@ def main():
     ran = sum(r[2] for r in results)
     failed = [r for r in results if not r[1]]
     times = dict(last)
-    for name, ok, _, secs, _, timed_out, _ in results:
+    for name, ok, _, secs, _, timed_out, _, _ in results:
         if not timed_out:
             times[name] = round(secs, 2)
     try:
@@ -424,26 +589,39 @@ def main():
             json.dump(times, fh, indent=0, sort_keys=True)
     except OSError:
         pass
-    for name, ok, n, secs, log, timed_out, sample_log in failed:
+    for name, ok, n, secs, log, timed_out, sample_log, leaked in failed:
         names_ = chunk_tests.get(name, timing)
         with open(log, errors="replace") as fh:
             text = fh.read()
         lines = text.splitlines()
         if timed_out:
             print(f"\nunit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}")
+            if leaked:
+                print(f"unit: LEAK: {name}: {leaked}")
             if sample_log:
                 print(f"sample: {sample_log}")
             print("\n".join(lines[-40:]) if lines else "(log is empty)")
             if not log_mentions_test(text, names_):
                 print("note: log does not identify which test hung; rerun tests individually with --only NAME")
             print(f"tests ({len(names_)}): {', '.join(names_)}")
+        elif leaked:
+            print(f"\nunit: LEAK: {name}: {leaked} log: {log}")
+            bad = [ln for ln in lines if "[ERROR]" in ln or "[FATAL]" in ln or "failed" in ln.lower()]
+            if bad or n != len(names_):
+                print(f"--- {name}: FAILED ({n}/{len(names_)} tests ran)")
+                print("\n".join((bad or lines)[-40:]))
         else:
             print(f"\n--- {name}: FAILED ({n}/{len(names_)} tests ran) log: {log}")
             bad = [ln for ln in lines if "[ERROR]" in ln or "[FATAL]" in ln or "failed" in ln.lower()]
             print("\n".join((bad or lines)[-40:]))
+        if "unit-test spawn guard" in text:
+            print(
+                f"note: unit-test spawn guard names the spawning function, not the test; "
+                f"rerun one at a time: for t in {' '.join(names_)}; do python3 tests/unit.py --no-build --only \"$t\" || break; done"
+            )
         print(f"rerun: {bin_of.get(names_[0], '?') if names_ else '?'} -tests:{','.join(names_)}   (or tests/unit.py --only NAME)")
     over = []
-    for _, _, _, _, log, _, _ in results:
+    for _, _, _, _, log, _, _, _ in results:
         with open(log, errors="replace") as fh:
             over += [ln.strip() for ln in fh if ln.startswith("PERF OVER BUDGET")]
     if over:
@@ -458,7 +636,10 @@ def main():
     print(f"unit: {ran}/{expected} tests ran in {len(results)} processes, {jobs} at a time: "
           f"{par_secs:.1f} s, then the timing tests {timing_secs:.1f} s; {time.monotonic() - t_start:.1f} s in all")
     if failed:
-        labels = [f"{r[0]} (TIMEOUT)" if r[5] else r[0] for r in failed]
+        labels = [
+            f"{r[0]} (TIMEOUT)" if r[5] else (f"{r[0]} (LEAK)" if r[7] else r[0])
+            for r in failed
+        ]
         sys.exit(f"unit: FAILED: {', '.join(labels)}")
     if ran != expected:
         sys.exit(f"unit: FAILED: {ran} tests ran, {expected} expected")

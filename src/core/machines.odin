@@ -1045,7 +1045,8 @@ mlink_start :: proc(l: ^Mach_Link) {
 // socketpair (fd, ours: nonblocking), stderr a pipe (efd, ours: nonblocking). Nothing else of
 // ours reaches it.
 @(private = "file")
-machine_spawn :: proc(argv: []string) -> (pid: posix.pid_t, fd, efd: posix.FD, ok: bool) {
+machine_spawn :: proc(argv: []string, loc := #caller_location) -> (pid: posix.pid_t, fd, efd: posix.FD, ok: bool) {
+	when ODIN_TEST do test_guard_argv("machine_spawn", argv, loc)
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 	sp: [2]posix.FD

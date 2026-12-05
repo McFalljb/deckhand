@@ -251,7 +251,8 @@ term_readopt_reset :: proc(t: ^Term) {
 
 // Starts argv on a fresh terminal (old child hung up, screen reset).
 // False if the process could not be started.
-term_start :: proc(t: ^Term, argv: []string, cwd: string, extra_env: []string = nil, start: Held_Start = {}) -> bool {
+term_start :: proc(t: ^Term, argv: []string, cwd: string, extra_env: []string = nil, start: Held_Start = {}, loc := #caller_location) -> bool {
+	when ODIN_TEST do test_guard_term_start(argv, start, loc)
 	reader_stop_and_close(t)
 	// a new terminal per process: clean modes, scrollback and kitty flags
 	gh.terminal_free(t.gt)

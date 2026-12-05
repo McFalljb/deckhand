@@ -62,7 +62,8 @@ when ODIN_OS == .Linux {
 dying: [dynamic]i32
 
 // argv[0] must be an absolute path (no PATH search). env entries are "K=V".
-pty_spawn :: proc(argv: []string, cwd: string, env: []string, cols, rows: u16) -> (p: Pty, ok: bool) {
+pty_spawn :: proc(argv: []string, cwd: string, env: []string, cols, rows: u16, loc := #caller_location) -> (p: Pty, ok: bool) {
+	when ODIN_TEST do test_guard_argv("pty_spawn", argv, loc)
 	// Everything the child needs is prepared before fork: after fork only
 	// async-signal-safe calls (chdir, execve, _exit) are allowed.
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)

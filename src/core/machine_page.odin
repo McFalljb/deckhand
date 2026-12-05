@@ -504,7 +504,8 @@ page_pick_port :: proc() -> int {
 // Spawns argv (looked up on PATH) in its own process group: stdin /dev/null, stdout and stderr one
 // pipe (fd, ours: non-blocking). Nothing else of ours reaches it.
 @(private = "file")
-page_spawn :: proc(argv: []string) -> (pid: posix.pid_t, fd: posix.FD, ok: bool) {
+page_spawn :: proc(argv: []string, loc := #caller_location) -> (pid: posix.pid_t, fd: posix.FD, ok: bool) {
+	when ODIN_TEST do test_guard_argv("page_spawn", argv, loc)
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 	p: [2]posix.FD

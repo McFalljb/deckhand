@@ -894,7 +894,8 @@ HELD_AWAY_TEXT :: "This session still runs in the session holder, which isn't an
 
 // SPAWN through the holder; waits up to HOLDER_WAIT for SPAWNED. The terminal id is picked
 // here (max + 1, never reused within this connection).
-holder_spawn :: proc(argv: []string, cwd: string, env: []string, cols, rows: u16, xpixel, ypixel: u32) -> (p: Pty, ok: bool) {
+holder_spawn :: proc(argv: []string, cwd: string, env: []string, cols, rows: u16, xpixel, ypixel: u32, loc := #caller_location) -> (p: Pty, ok: bool) {
+	when ODIN_TEST do test_guard_argv("holder_spawn", argv, loc)
 	sync.lock(&hc.mu)
 	if !hc.on || hc.next_id == 0 {
 		sync.unlock(&hc.mu)

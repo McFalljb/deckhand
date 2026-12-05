@@ -119,7 +119,8 @@ RUN_KILL_AFTER :: 5 * time.Second
 // Starts pi for a run. argv[0] absolute; env "K=V". The child joins its own
 // process group, reads /dev/null, writes stdout to a pipe and stderr to
 // stderr_path, and keeps lock_fd (so the run lock lives as long as it).
-run_spawn :: proc(r: ^Job_Run, argv, env: []string, cwd, stderr_path: string) -> bool {
+run_spawn :: proc(r: ^Job_Run, argv, env: []string, cwd, stderr_path: string, loc := #caller_location) -> bool {
+	when ODIN_TEST do test_guard_argv("run_spawn", argv, loc)
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 	c_env := make([]cstring, len(env) + 1, context.temp_allocator)

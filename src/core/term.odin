@@ -12,6 +12,7 @@ import "core:c"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:thread"
 import "core:time"
 import gh "../ghostty"
@@ -353,6 +354,7 @@ Reader :: struct {
 	eof:    bool,
 	stop:   bool,
 	thread: ^thread.Thread,
+	wake:   Wake_Pipe,
 }
 
 INBOX_CAP :: 16 * 1024 * 1024 // stop reading (child blocks) past this backlog
@@ -366,10 +368,10 @@ reader_main :: proc(t: ^Term) {
 		backlog := len(r.inbox)
 		sync.unlock(&r.mu)
 		if backlog > INBOX_CAP {
-			time.sleep(time.Millisecond)
+			wake_pipe_wait(&r.wake, 1)
 			continue
 		}
-		if !pty_wait_readable(&t.pty, 100) do continue
+		if !wake_poll_readable(posix.FD(t.pty.fd), &r.wake, 100) do continue
 		n := pty_read(&t.pty, buf)
 		if n == 0 do continue
 		sync.lock(&r.mu)
@@ -385,7 +387,9 @@ reader_main :: proc(t: ^Term) {
 reader_start :: proc(t: ^Term) {
 	t.reader.stop = false
 	t.reader.eof = false
+	_ = wake_pipe_open(&t.reader.wake)
 	t.reader.thread = thread.create_and_start_with_poly_data(t, reader_main)
+	if t.reader.thread == nil do wake_pipe_close(&t.reader.wake)
 }
 
 // A separate core (deckhand-core serve) has no frames: its loop sleeps until woken or its timer
@@ -415,10 +419,12 @@ output_backlog :: proc() -> bool {
 reader_stop_and_close :: proc(t: ^Term) {
 	if t.reader.thread != nil {
 		sync.atomic_store(&t.reader.stop, true)
-		thread.join(t.reader.thread) // returns within the 100 ms poll timeout
+		wake_pipe_signal(&t.reader.wake)
+		thread.join(t.reader.thread)
 		thread.destroy(t.reader.thread)
 		t.reader.thread = nil
 	}
+	wake_pipe_close(&t.reader.wake)
 	if pty_open(&t.pty) do pty_close(&t.pty)
 	clear(&t.reader.inbox)
 }

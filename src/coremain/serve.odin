@@ -46,6 +46,20 @@ loop: struct {
 
 SERVE_USAGE :: "usage: deckhand-core-serve serve --run DIR --data DIR [--ready PATH] [--secret-stdin]"
 
+SERVE_FD_SOFT_MAX :: 10240
+
+// launchd starts a job with a soft RLIMIT_NOFILE of 256; raise it to the hard limit (capped at
+// SERVE_FD_SOFT_MAX, OPEN_MAX on macOS), matching src/fd_limit.odin and src/holder.
+@(private = "file")
+serve_fd_limit_raise :: proc() {
+	rl: posix.rlimit
+	if posix.getrlimit(.NOFILE, &rl) != .OK do return
+	want := min(u64(rl.rlim_max), SERVE_FD_SOFT_MAX)
+	if u64(rl.rlim_cur) >= want do return
+	rl.rlim_cur = type_of(rl.rlim_cur)(want)
+	if posix.setrlimit(.NOFILE, &rl) != .OK do fmt.eprintln("deckhand-core serve: cannot raise the open-file limit to", want)
+}
+
 serve_main :: proc(args: []string) -> int {
 	run, data, ready: string
 	secret_stdin := false
@@ -72,6 +86,7 @@ serve_main :: proc(args: []string) -> int {
 		fmt.eprintln(SERVE_USAGE)
 		return 2
 	}
+	serve_fd_limit_raise()
 	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
 	// SIGTERM, SIGINT: a clean stop (the handover keeps the held sessions), as Quit does
 	posix.signal(.SIGTERM, serve_on_signal)

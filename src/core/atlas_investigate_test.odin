@@ -586,3 +586,179 @@ atlas_investigate_nonblocking_busy_timeout_shutdown_and_invalid :: proc(t: ^test
 	sync.unlock(&inv_test_fin_mu)
 	testing.expect_value(t, n_ev, 0)
 }
+
+@(test)
+atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("r1")
+	defer inv_test_teardown(&env)
+	now_s := i64(1_770_000_000)
+	sync.atomic_store(&atlas_problems_test_now_s, now_s)
+
+	db, _ := memory_open_db(env.db_path)
+	defer sq.close(db)
+	p1, p2 := fmt.tprintf("%s/s1.jsonl", env.proj_a), fmt.tprintf("%s/s2.jsonl", env.proj_a)
+	inv_write_pi_transcript(p1, "u1", "w", "err-out"); inv_write_pi_transcript(p2, "u2", "w", "err-out")
+	s1, sid1 := inv_insert_src(db, p1, env.proj_a, "", "", now_s - 86400)
+	s2, sid2 := inv_insert_src(db, p2, env.proj_a, "", "", now_s - 2 * 86400)
+	defer { delete(sid1); delete(sid2) }
+	inv_insert_tc(db, s1, (now_s - 86400) * 1000, "bash:r1_err", "bash:w", 2)
+	inv_insert_tc(db, s1, (now_s - 86400 + 60) * 1000, "bash:r1_err", "bash:w", 2)
+	inv_insert_tc(db, s2, (now_s - 2 * 86400) * 1000, "bash:r1_err", "bash:w", 2)
+	pid := atlas_problem_id("recurring_failure", "bash:r1_err", context.temp_allocator)
+
+	// 1. Streaming NDJSON > 500 KiB: ~200 KiB user echo + ~300 KiB message_update + real assistant message_end + ~120 KiB agent_end.
+	//    Also verifies item 4 (argv isolation flags), item 6 (strict citation bounds: 1..999999 -> unverified),
+	//    item 8 (runs outside jobs/ namespace + retention capped at 20, filtered events.jsonl), and item 10 (try_reserve budget exclusion).
+	runs_base := fmt.tprintf("%s/atlas-investigate/runs", env.root)
+	os.make_directory_all(runs_base)
+	for i in 1 ..= 23 {
+		os.make_directory_all(fmt.tprintf("%s/20260101T000000Z-%06d", runs_base, i))
+	}
+
+	user_pad := strings.repeat("U", 98_000, context.temp_allocator)
+	upd_pad := strings.repeat("T", 1_500, context.temp_allocator)
+	finding_json := fmt.tprintf(
+		"```json\n{{\"schema_version\":1,\"problem_id\":%q,\"verdict\":\"real_problem\",\"summary\":\"Streamed answer\",\"cause\":\"Root cause\",\"confidence\":\"high\",\"evidence_refs\":[{{\"session_id\":%q,\"from_turn\":1,\"to_turn\":3,\"why\":\"Inside window\"}},{{\"session_id\":%q,\"from_turn\":1,\"to_turn\":999999,\"why\":\"Exceeds window\"}}],\"fix\":{{\"kind\":\"nothing_to_do\",\"target\":\"\",\"draft\":\"\"}},\"prediction\":\"p\",\"falsifier\":\"f\"}}\n```",
+		pid, sid1, sid1)
+	asst_end, _ := json.marshal(struct {
+		type: string `json:"type"`,
+		message: struct {
+			role: string `json:"role"`,
+			content: string `json:"content"`,
+			usage: struct {
+				input: int `json:"input"`,
+				output: int `json:"output"`,
+				totalTokens: int `json:"totalTokens"`,
+				cost: struct { total: f64 `json:"total"` } `json:"cost"`,
+			} `json:"usage"`,
+		} `json:"message"`,
+	}{
+		type = "message_end",
+		message = {role = "assistant", content = finding_json, usage = {input = 2400, output = 600, totalTokens = 3000, cost = {total = 0.045}}},
+	}, allocator = context.temp_allocator)
+	stream_b := strings.builder_make(runtime.heap_allocator())
+	defer strings.builder_destroy(&stream_b)
+	fmt.sbprintf(&stream_b, `{{"type":"message_start","message":{{"role":"user","content":"%s"}}}}`+"\n", user_pad)
+	fmt.sbprintf(&stream_b, `{{"type":"message_end","message":{{"role":"user","content":"%s"}}}}`+"\n", user_pad)
+	for i in 0 ..< 200 {
+		fmt.sbprintf(&stream_b, `{{"type":"message_update","index":%d,"message":{{"role":"assistant","content":"%s"}}}}`+"\n", i, upd_pad)
+	}
+	strings.write_string(&stream_b, string(asst_end))
+	strings.write_byte(&stream_b, '\n')
+	fmt.sbprintf(&stream_b, `{{"type":"agent_end","messages":[{{"role":"user","content":"%s"}}]}}`+"\n", strings.repeat("A", 120_000, context.temp_allocator))
+	stream_file := fmt.tprintf("%s/stream.jsonl", env.root)
+	_ = os.write_entire_file(stream_file, transmute([]u8)strings.to_string(stream_b))
+
+	argv_log := fmt.tprintf("%s/r1-argv.txt", env.root)
+	state.settings.pi_path = inv_write_fake_pi(env.root, "stream-pi.sh", fmt.tprintf(
+		"#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\ncat %q\n", argv_log, stream_file))
+
+	r := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8101)
+	testing.expect(t, r.ok && r.pending, "stream run launches")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "stream run finishes")
+	fin, got := inv_test_find_fin(8101)
+	testing.expect(t, got && fin.result.ok, fmt.tprintf("stream >500KiB must succeed, got err=%q", fin.result.error))
+	if fin.result.ok {
+		testing.expect_value(t, json_path(fin.result.data, "tokens"), "3000")
+		testing.expect_value(t, json_path(fin.result.data, "verified_citations"), "1")
+		testing.expect_value(t, json_path(fin.result.data, "total_citations"), "2")
+		run_dir := json_path(fin.result.data, "run_dir")
+		testing.expect(t, strings.contains(run_dir, "/atlas-investigate/runs/") && !strings.contains(run_dir, "/jobs/atlas-investigate/"), fmt.tprintf("runs must live outside jobs/: %s", run_dir))
+		ev_b, _ := os.read_entire_file(fmt.tprintf("%s/events.jsonl", run_dir), context.temp_allocator)
+		testing.expect(t, !strings.contains(string(ev_b), "message_update") && !strings.contains(string(ev_b), user_pad[:64]), "events.jsonl stores only kept lines")
+	}
+
+	// Item 4: isolate user skills/context-files/prompt-templates/themes on investigate argv only.
+	argv_b, _ := os.read_entire_file(argv_log, context.temp_allocator)
+	argv_s := string(argv_b)
+	for flag in ([]string{"--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes"}) {
+		testing.expectf(t, strings.contains(argv_s, flag), "investigate argv missing %q: %s", flag, argv_s)
+	}
+	text_argv := review_build_pi_argv("pi", Review_Job_Spec{model = "a/b"}, json_mode = false)
+	for a in text_argv do testing.expect(t, a != "--no-skills" && a != "--no-context-files", "text-mode review argv must stay unchanged")
+
+	// Item 8: retention keeps at most 20 dirs (oldest removed, newest kept).
+	ents, _ := os.read_all_directory_by_path(runs_base, context.temp_allocator)
+	dir_cnt := 0
+	for e in ents do if e.type == .Directory do dir_cnt += 1
+	testing.expect_value(t, dir_cnt, 20)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/20260101T000000Z-000001", runs_base)), "oldest run dir pruned")
+
+	// Item 10: all 3 review_budget_try_reserve* exclude kind="investigate".
+	bpath := review_budget_path(context.temp_allocator)
+	_, _ = review_budget_record_kind_path(bpath, 900_000, pid, "investigate")
+	ok1, err1 := review_budget_try_reserve_path(bpath, 50_000, 1_000, "sess-rev-1")
+	testing.expect(t, ok1, fmt.tprintf("try_reserve_path excludes investigate: %s", err1))
+	ok2, err2 := review_budget_try_reserve_with_headroom(bpath, 50_000, 500, 1_000, "sess-rev-2", "human_lessons")
+	testing.expect(t, ok2, fmt.tprintf("try_reserve_with_headroom excludes investigate: %s", err2))
+	ok3, err3 := review_budget_try_reserve_synthesis_path(bpath, 50_000, 1_000, "cluster-1")
+	testing.expect(t, ok3, fmt.tprintf("try_reserve_synthesis_path excludes investigate: %s", err3))
+
+	// Item 5 + 7 + 11: atlas_learns off kills running pi, writes honest meta.json (kind=investigate, status=stopped), answers Finished_Event.
+	started := fmt.tprintf("%s/r1-started", env.root)
+	gate := fmt.tprintf("%s/r1-gate", env.root)
+	delete(state.settings.pi_path)
+	state.settings.pi_path = inv_write_fake_pi(env.root, "r1-block.sh", fmt.tprintf(
+		"#!/bin/sh\ntouch %q\nwhile [ ! -f %q ]; do sleep 0.05; done\n", started, gate))
+	r2 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8102)
+	testing.expect(t, r2.ok && r2.pending, "block run launches")
+	run_dir2 := json_path(r2.data, "run_dir")
+	for _ in 0 ..< 80 { if os.exists(started) do break; time.sleep(25 * time.Millisecond) }
+	testing.expect(t, os.exists(started), "fake pi running")
+	_ = run_command(Set_Atlas_Learns{on = false}, Caller{kind = .UI})
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "atlas_learns=false stops running investigation")
+	fin2, got2 := inv_test_find_fin(8102)
+	testing.expect(t, got2 && !fin2.result.ok && strings.contains(fin2.result.error, "cancelled"), "cancelled Finished_Event on atlas_learns=false")
+	m2, _ := os.read_entire_file(fmt.tprintf("%s/meta.json", run_dir2), context.temp_allocator)
+	testing.expect(t, strings.contains(string(m2), `"kind":"investigate"`) && strings.contains(string(m2), `"status":"stopped"`), fmt.tprintf("honest meta.json on stop: %s", string(m2)))
+	state.settings.atlas_learns = true
+
+	// Item 11: review_shutdown answers pending Finished_Event and preserves honest meta.json.
+	_ = os.remove(started)
+	r3 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8103)
+	testing.expect(t, r3.ok && r3.pending, "shutdown test run launches")
+	run_dir3 := json_path(r3.data, "run_dir")
+	for _ in 0 ..< 80 { if os.exists(started) do break; time.sleep(25 * time.Millisecond) }
+	review_shutdown()
+	fin3, got3 := inv_test_find_fin(8103)
+	testing.expect(t, got3 && !fin3.result.ok && strings.contains(fin3.result.error, "cancelled"), "review_shutdown answers pending investigate Finished_Event")
+	m3, _ := os.read_entire_file(fmt.tprintf("%s/meta.json", run_dir3), context.temp_allocator)
+	testing.expect(t, strings.contains(string(m3), `"kind":"investigate"`) && strings.contains(string(m3), `"status":"stopped"`), fmt.tprintf("honest meta.json on shutdown: %s", string(m3)))
+
+	// Item 10: sub-second timeout reports ms instead of "0s".
+	investigator_run_timeout = 350 * time.Millisecond
+	r4 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8104)
+	testing.expect(t, r4.ok && r4.pending, "sub-sec timeout run launches")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "sub-sec timeout finishes")
+	fin4, got4 := inv_test_find_fin(8104)
+	testing.expect(t, got4 && !fin4.result.ok && strings.contains(fin4.result.error, "350ms"), fmt.tprintf("sub-sec timeout msg: %q", fin4.result.error))
+	investigator_run_timeout = INVESTIGATOR_RUN_TIMEOUT_DEFAULT
+
+	// Item 5 + 7 (pre-spawn pause): pausing learning during prepare stops BEFORE spawning pi and writes honest meta.json.
+	_ = os.remove(started)
+	investigate_test_before_spawn = proc(r: ^Review_Async_Run) {
+		_ = run_command(Set_Learning_Paused{paused = true}, Caller{kind = .UI})
+	}
+	defer { investigate_test_before_spawn = nil; state.settings.learning_paused = false }
+	r5 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8105)
+	testing.expect(t, r5.ok && r5.pending, "pre-spawn pause run launches")
+	run_dir5 := json_path(r5.data, "run_dir")
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "pre-spawn pause finishes")
+	investigate_test_before_spawn = nil
+	state.settings.learning_paused = false
+	testing.expect(t, !os.exists(started), "paused investigation must NOT spawn pi")
+	fin5, got5 := inv_test_find_fin(8105)
+	testing.expect(t, got5 && !fin5.result.ok && strings.contains(fin5.result.error, "cancelled"), "pre-spawn pause emits cancelled Finished_Event")
+	m5, _ := os.read_entire_file(fmt.tprintf("%s/meta.json", run_dir5), context.temp_allocator)
+	testing.expect(t, strings.contains(string(m5), `"kind":"investigate"`) && strings.contains(string(m5), `"status":"stopped"`), fmt.tprintf("honest meta.json on pre-spawn stop: %s", string(m5)))
+
+	// Item 3: busy check rejects BEFORE creating any run directory.
+	before_ents, _ := os.read_all_directory_by_path(runs_base, context.temp_allocator)
+	review_set_active_for_test(true)
+	r_busy := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8106)
+	review_set_active_for_test(false)
+	after_ents, _ := os.read_all_directory_by_path(runs_base, context.temp_allocator)
+	testing.expect(t, !r_busy.ok && strings.contains(r_busy.error, "busy"), "busy check refuses immediately")
+	testing.expect_value(t, len(after_ents), len(before_ents))
+}

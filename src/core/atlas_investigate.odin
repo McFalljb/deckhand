@@ -11,6 +11,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -28,30 +29,32 @@ INVESTIGATE_TOTAL_WINDOWS_BYTES :: 50 * 1024
 INVESTIGATE_INVENTORY_MAX_BYTES :: 16 * 1024
 INVESTIGATE_PROMPT_MAX_BYTES :: 88 * 1024
 INVESTIGATE_FINDING_MAX_BYTES :: 32 * 1024
+INVESTIGATE_RUNS_KEEP :: 20
 INVESTIGATE_EVIDENCE_START :: "<<<INVESTIGATOR_EVIDENCE_START>>>"
 INVESTIGATE_EVIDENCE_END :: "<<<INVESTIGATOR_EVIDENCE_END>>>"
 
 @(private = "package")
 investigator_run_timeout: time.Duration = INVESTIGATOR_RUN_TIMEOUT_DEFAULT
+@(private = "package")
+investigate_test_before_spawn: proc(^Review_Async_Run)
 @(private = "file")
 investigate_run_seq: int // atomic
 
 @(private = "package")
 Investigate_Sent_Window :: struct { session_id: string, from_turn, to_turn: int }
-@(private = "package")
-Investigate_Proj_Inv :: struct { root, inventory: string }
 
 @(private = "package")
 Investigate_Async_Context :: struct {
-	request_id:     u64,
-	problem_id, detector, db_path, state_path, global_inv, err_msg: string,
-	scope:          Memory_Scope,
-	project_labels: [dynamic]Memory_Query_Project_Label,
-	cred_ids:       [dynamic]Cred_Id,
-	proj_invs:      [dynamic]Investigate_Proj_Inv,
-	sent_windows:   [dynamic]Investigate_Sent_Window,
+	request_id:      u64,
+	problem_id, detector, db_path, state_path, err_msg: string,
+	scope:           Memory_Scope,
+	project_labels:  [dynamic]Memory_Query_Project_Label,
+	cred_ids:        [dynamic]Cred_Id,
+	exclusions:      Review_Path_Exclusions,
+	inv_snap:        Review_Inventory_Snapshot,
+	sent_windows:    [dynamic]Investigate_Sent_Window,
 	now_s, tz_off_s: i64,
-	retention_days: int,
+	retention_days:  int,
 }
 
 Investigate_Evidence_Ref :: struct {
@@ -94,11 +97,11 @@ investigator_effective_model :: proc() -> string { return strings.trim_space(sta
 investigate_async_context_free :: proc(ctx: ^Investigate_Async_Context) {
 	if ctx == nil do return
 	h := runtime.heap_allocator()
-	for s in ([]string{ctx.problem_id, ctx.detector, ctx.db_path, ctx.state_path, ctx.global_inv, ctx.err_msg, ctx.scope.project_path, ctx.scope.claude_account, ctx.scope.codex_account, ctx.scope.copilot_account}) do delete(s, h)
+	for s in ([]string{ctx.problem_id, ctx.detector, ctx.db_path, ctx.state_path, ctx.err_msg, ctx.scope.project_path, ctx.scope.claude_account, ctx.scope.codex_account, ctx.scope.copilot_account}) do delete(s, h)
 	mq_free_project_labels(&ctx.project_labels, h)
 	delete(ctx.cred_ids)
-	for pi in ctx.proj_invs { delete(pi.root, h); delete(pi.inventory, h) }
-	delete(ctx.proj_invs)
+	review_path_exclusions_free(&ctx.exclusions, h)
+	review_inventory_snapshot_free(&ctx.inv_snap, h)
 	for sw in ctx.sent_windows do delete(sw.session_id, h)
 	delete(ctx.sent_windows)
 	free(ctx, h)
@@ -128,22 +131,36 @@ investigate_preflight :: proc() -> string {
 	return ""
 }
 
+@(private = "file")
+investigate_prune_runs :: proc(runs_base, active_name: string, keep := INVESTIGATE_RUNS_KEEP) {
+	if runs_base == "" || keep <= 0 do return
+	ents, err := os.read_all_directory_by_path(runs_base, context.temp_allocator)
+	if err != nil do return
+	dirs := make([dynamic]os.File_Info, 0, len(ents), context.temp_allocator)
+	for e in ents do if e.type == .Directory && e.name != active_name do append(&dirs, e)
+	if len(dirs) <= keep - 1 do return
+	slice.sort_by(dirs[:], proc(a, b: os.File_Info) -> bool { return a.name > b.name }) // newest UTC stamp first
+	for d in dirs[keep - 1:] do _ = os.remove_all(d.fullpath)
+}
+
 atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id: u64 = 0) -> (Result, bool) {
 	pid := strings.trim_space(c.problem_id)
 	det, pid_ok := atlas_problem_id_parse(pid)
 	if !pid_ok do return fail("invalid problem_id (expected prob_<tag>_<12hex>)"), false
 	if perr := investigate_preflight(); perr != "" do return fail(perr), false
+	if review_slot_is_busy() do return fail("Atlas review slot is busy; try again when the current run finishes"), false
 	db_path := memory_db_path(context.temp_allocator)
 	if db_path == "" do return fail("data directory is not available"), false
 	sc, serr := memory_resolve_search_scope(caller, Memory_Search{})
 	if serr != "" do return fail(serr), false
 
-	runs_base := fmt.tprintf("%s/jobs/atlas-investigate/runs", strings.trim_suffix(review_runs_base_dir(context.temp_allocator), "/jobs/atlas-review/runs"))
+	runs_base := fmt.tprintf("%s/atlas-investigate/runs", strings.trim_suffix(review_runs_base_dir(context.temp_allocator), "/jobs/atlas-review/runs"))
 	now := time.now()._nsec / 1_000_000_000
 	y, mo, d := time.date(time.unix(now, 0)); h, mi, s := time.clock(time.unix(now, 0))
-	stamp := fmt.tprintf("%04d%02d%02dT%02d%02d%02dZ-%d", y, int(mo), d, h, mi, s, sync.atomic_add(&investigate_run_seq, 1) + 1)
+	stamp := fmt.tprintf("%04d%02d%02dT%02d%02d%02dZ-%06d", y, int(mo), d, h, mi, s, sync.atomic_add(&investigate_run_seq, 1) + 1)
 	run_dir, derr := memory_ensure_dir_nofollow(fmt.tprintf("%s/%s", runs_base, stamp))
 	if derr != "" do return fail(fmt.tprintf("cannot create investigator run directory: %s", derr)), false
+	investigate_prune_runs(runs_base, stamp, INVESTIGATE_RUNS_KEEP)
 
 	alloc := runtime.heap_allocator()
 	now_s := now
@@ -152,7 +169,8 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 	ctx^ = {
 		request_id = request_id, problem_id = strings.clone(pid, alloc), detector = strings.clone(det, alloc),
 		db_path = strings.clone(db_path, alloc), state_path = strings.clone(atlas_problem_state_path(context.temp_allocator), alloc),
-		scope = sc, global_inv = review_build_inventory(alloc, nil, "", global_only = true),
+		scope = sc, exclusions = review_snapshot_path_exclusions(alloc),
+		inv_snap = review_snapshot_inventory_sources(alloc, include_skills = true),
 		now_s = now_s, tz_off_s = atlas_prob_local_tz_offset_s(now_s),
 		retention_days = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
 	}
@@ -162,15 +180,6 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 	ctx.scope.project_path = strings.clone(sc.project_path, alloc); ctx.scope.claude_account = strings.clone(sc.claude_account, alloc)
 	ctx.scope.codex_account = strings.clone(sc.codex_account, alloc); ctx.scope.copilot_account = strings.clone(sc.copilot_account, alloc)
 	ctx.project_labels, _ = mq_snapshot_project_labels(alloc)
-	ctx.proj_invs = make([dynamic]Investigate_Proj_Inv, 0, len(state.projects), alloc)
-	seen_p := make(map[string]bool, len(state.projects), context.temp_allocator)
-	for p in state.projects {
-		if p.cwd == "" || review_path_excluded_default(p.cwd, "") do continue
-		canon := scope_canonical_repo_root(p.cwd, context.temp_allocator)
-		if canon == "" || seen_p[canon] do continue
-		seen_p[canon] = true
-		append(&ctx.proj_invs, Investigate_Proj_Inv{strings.clone(canon, alloc), review_build_inventory(alloc, nil, canon, global_only = false)})
-	}
 
 	r := new(Review_Async_Run, alloc)
 	r^ = {
@@ -212,7 +221,13 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 		r.final_status, r.exit_code, r.finished_ts = "failed", -1, ended
 		return false
 	}
-	if sync.atomic_load(&r.stop_requested) { r.final_status, r.finished_ts = "stopped", time.now()._nsec / 1_000_000_000; return false }
+	stop_prep :: proc(r: ^Review_Async_Run, ctx: ^Investigate_Async_Context) -> bool {
+		ended := time.now()._nsec / 1_000_000_000
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, "stopped", ended, -1, 0, 0, 0, false, 0, "", 0, 0, "investigation cancelled"))
+		r.final_status, r.exit_code, r.finished_ts = "stopped", -1, ended
+		return false
+	}
+	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
 
 	scratch: virtual.Arena; _ = virtual.arena_init_growing(&scratch); defer virtual.arena_destroy(&scratch)
 	prev_temp := context.temp_allocator; context.temp_allocator = virtual.arena_allocator(&scratch); defer context.temp_allocator = prev_temp
@@ -226,6 +241,7 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	defer sq.rollback(ro_db)
 
 	probs, _, derr := atlas_problems_detect_ex(ro_db, ctx.scope, INVESTIGATE_WINDOW_DAYS, ctx.detector, ctx.now_s, ctx.tz_off_s, ctx.retention_days, context.temp_allocator, manage_txn = false)
+	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
 	if derr != "" do return fail_prep(r, ctx, derr)
 	matched: Atlas_Problem; found := false
 	for p in probs do if p.id == ctx.problem_id { matched, found = p, true; break }
@@ -245,6 +261,7 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 
 	occ_job := Atlas_Problem_Occurrences_Job{scope = ctx.scope, project_labels = ctx.project_labels, days = INVESTIGATE_WINDOW_DAYS, limit = 200, now_s = ctx.now_s, tz_off_s = ctx.tz_off_s, retention_days = ctx.retention_days}
 	raw_occs, total_occ, last_3d, qerr := atlas_prob_occ_query(ro_db, &occ_job, matched)
+	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
 	if qerr != "" do return fail_prep(r, ctx, qerr)
 	prior_11d := max(0, total_occ - last_3d)
 
@@ -252,7 +269,7 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	seen_roots := make(map[string]bool, INVESTIGATE_MAX_SESSIONS, context.temp_allocator)
 	excluded_n := 0
 	for o in raw_occs {
-		if review_path_excluded_default(o.project_path, o.source_path) { excluded_n += 1; continue }
+		if review_path_matches_exclusions(o.project_path, o.source_path, ctx.exclusions) { excluded_n += 1; continue }
 		if len(picked) >= INVESTIGATE_MAX_SESSIONS do continue
 		root := o.parent_session_id != "" ? o.parent_session_id : o.session_id
 		if seen_roots[root] do continue
@@ -307,8 +324,11 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	}
 	if len(ctx.sent_windows) == 0 do return fail_prep(r, ctx, "no readable transcript occurrences available for this problem")
 
-	inv := ctx.global_inv
-	if !multi_proj && single_proj != "" do for pi in ctx.proj_invs do if pi.root == single_proj { inv = pi.inventory; break }
+	inv := review_format_inventory_from_snapshot(
+		ctx.inv_snap, context.temp_allocator, nil,
+		multi_proj ? "" : single_proj, include_skills = true, strict_human_sources = false,
+		global_only = multi_proj || single_proj == "",
+	)
 	pb := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&pb, "%s\n\n## Problem Summary\n- id: %s\n- detector: %s\n- title: %s\n- window_days: %d\n- count: %d (last 3 days: %d, prior 11 days: %d)\n- sessions: %d\n- days: %d\n- trend: %s\n- p50_ms: %d\n- total_ms: %d\n- score: %.2f\n",
 		INVESTIGATE_PROMPT_HEADER, matched.id, matched.detector, investigate_neutralize_text(matched.title, 180),
@@ -324,11 +344,28 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	if wok, werr := memory_write_atomic(r.run_dir, r.prompt_path, cut_utf8(strings.to_string(pb), INVESTIGATE_PROMPT_MAX_BYTES)); !wok {
 		return fail_prep(r, ctx, fmt.tprintf("cannot write prompt.md: %s", werr))
 	}
-	if sync.atomic_load(&r.stop_requested) { r.final_status, r.finished_ts = "stopped", time.now()._nsec / 1_000_000_000; return false }
+	when ODIN_TEST { if investigate_test_before_spawn != nil do investigate_test_before_spawn(r) }
+	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
 	pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, json_mode = true)
 	if serr != "" do return fail_prep(r, ctx, serr)
 	r.pid, r.out_fd, r.err_fd = pid, out_fd, err_fd
 	return true
+}
+
+@(private = "package")
+investigate_keep_ndjson_line :: proc(line: string) -> bool {
+	t := strings.trim_space(line)
+	if t == "" || t[0] != '{' do return false
+	if !strings.contains(t, `"message_end"`) && !strings.contains(t, `"error"`) do return false
+	v, perr := jg.parse_string(t, .JSON, false, context.temp_allocator)
+	if perr != nil do return false
+	o, ok := v.(json.Object); if !ok do return false
+	ev, _ := o["type"].(json.String)
+	if ev == "error" do return true
+	if ev != "message_end" do return false
+	m, mok := o["message"].(json.Object); if !mok do return false
+	role, _ := m["role"].(json.String)
+	return role == "assistant"
 }
 
 @(private = "package")
@@ -341,7 +378,15 @@ investigate_parse_pi_events :: proc(ndjson: string, allocator := context.temp_al
 		v, perr := jg.parse_string(t, .JSON, false, context.temp_allocator)
 		if perr != nil do continue
 		o, ok := v.(json.Object); if !ok do continue
-		if ev, _ := o["type"].(json.String); ev != "message_end" do continue
+		ev, _ := o["type"].(json.String)
+		if ev == "error" {
+			emsg, _ := o["errorMessage"].(json.String)
+			if emsg == "" do emsg, _ = o["message"].(json.String)
+			if emsg == "" do emsg, _ = o["error"].(json.String)
+			err_text = strings.clone(emsg != "" ? string(emsg) : "investigator model error", allocator)
+			continue
+		}
+		if ev != "message_end" do continue
 		m, mok := o["message"].(json.Object); if !mok do continue
 		if role, _ := m["role"].(json.String); role != "assistant" do continue
 		if u, uok := m["usage"].(json.Object); uok {
@@ -381,7 +426,7 @@ investigate_parse_and_validate :: proc(raw_text, expect_pid: string, sent: []Inv
 		sid := strings.trim_space(rr.session_id)
 		ver := false
 		if rr.from_turn >= 1 && rr.to_turn >= rr.from_turn && memory_session_id_valid(sid) {
-			for sw in sent do if sw.session_id == sid && rr.from_turn <= sw.to_turn && rr.to_turn >= sw.from_turn { ver = true; break }
+			for sw in sent do if sw.session_id == sid && sw.from_turn <= rr.from_turn && rr.to_turn <= sw.to_turn { ver = true; break }
 		}
 		refs[i] = {clean(sid, allocator), rr.from_turn, rr.to_turn, clean(rr.why, allocator), ver}
 	}
@@ -435,7 +480,7 @@ investigate_format_finding_md :: proc(f: Investigate_Finding, model: string, tok
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private = "package")
 investigate_meta_json :: proc(pid, model, status: string, ts: i64, ec, ti, to, tt: int, has_cost: bool, cost: f64, verdict: string, vn, tn: int, err_msg: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"kind":"investigate","problem_id":`); json_quote(&b, pid); strings.write_string(&b, `,"model":`); json_quote(&b, model)
@@ -457,7 +502,8 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) {
 	emit_fin :: proc(req_id: u64, res: Result) { if req_id != 0 do emit_event(Finished_Event{request_id = req_id, result = res, private = true}) }
 
 	if r.final_status == "stopped" || r.final_status == "timeout" || r.final_status != "ok" || ctx.err_msg != "" || pi_err != "" {
-		msg := r.final_status == "stopped" ? "investigation cancelled" : (r.final_status == "timeout" ? fmt.tprintf("investigation timed out after %ds", int(r.timeout_override / time.Second)) : (ctx.err_msg != "" ? ctx.err_msg : (pi_err != "" ? pi_err : "investigator process failed")))
+		to_msg := r.timeout_override < time.Second ? fmt.tprintf("investigation timed out after %dms", int(r.timeout_override / time.Millisecond)) : fmt.tprintf("investigation timed out after %ds", int(r.timeout_override / time.Second))
+		msg := r.final_status == "stopped" ? "investigation cancelled" : (r.final_status == "timeout" ? to_msg : (ctx.err_msg != "" ? ctx.err_msg : (pi_err != "" ? pi_err : "investigator process failed")))
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, r.final_status != "ok" ? r.final_status : "failed", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
 		emit_fin(ctx.request_id, fail(redact_secrets(msg)))
 		return

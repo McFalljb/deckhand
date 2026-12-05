@@ -670,17 +670,22 @@ controlled by the local user from the Atlas Page and CLI.
     secret-redacted, bidi-stripped, fence-neutralised evidence pack (problem stats, 3-day vs.
     11-day counts, newest occurrence from up to 5 recent distinct root sessions with 4-turn
     `include_tools` windows via `memory_read_transcript_turn_window`, skipping Chats/Home via
-    `review_path_excluded_default`, plus single-project-isolated `review_build_inventory`), spawns
-    `pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__* --model <investigator_model>`
-    with the stripped review env (no `DECKHAND_SOCKET`), parses exact `usage.totalTokens` /
-    input/output/cost from NDJSON `message_end`, validates strict JSON (`verdict` in
-    `real_problem` | `benign` | `detector_noise` | `cannot_tell`), marks citations `verified`
-    against the sent windows (without dropping unverified ones), writes `0600` `O_NOFOLLOW`
-    artifacts (`prompt.md`, `events.jsonl`, `finding.json`, inert `finding.md` where all model
+    core-snapshotted `Review_Path_Exclusions`, plus single-project-isolated inventory filtered on
+    the worker from one core-snapshotted `Review_Inventory_Snapshot`), spawns
+    `pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__* --no-skills --no-context-files --no-prompt-templates --no-themes --model <investigator_model>`
+    with the stripped review env (no `DECKHAND_SOCKET`), streams and filters NDJSON lines before
+    the stdout cap (keeping assistant `message_end` and top-level `error` events so large prompt
+    echoes and `message_update` chunks cannot crowd out the answer), parses exact `usage.totalTokens` /
+    input/output/cost, validates strict JSON (`verdict` in `real_problem` | `benign` |
+    `detector_noise` | `cannot_tell`), marks citations `verified` only when fully inside a sent
+    window (without dropping unverified ones), writes `0600` `O_NOFOLLOW` artifacts under
+    `<data_dir>/atlas-investigate/runs/` (outside `jobs/`, keeping the newest 20 run dirs:
+    `prompt.md`, filtered `events.jsonl`, `finding.json`, inert `finding.md` where all model
     fields sit inside dynamically fenced plain-text blocks so no image, link, autolink, HTML, or
     heading can become live, and `meta.json`), and records exact tokens in `review-budget.json`
-    under `kind = "investigate"` (excluded from review and synthesis totals). Nothing can be staged
-    or applied from an investigation finding.
+    under `kind = "investigate"` (excluded from review and synthesis totals). Pausing learning or
+    turning `atlas_learns` off stops an active investigation before or after spawn. Nothing can be
+    staged or applied from an investigation finding.
   - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
     proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
     Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,

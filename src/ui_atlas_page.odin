@@ -600,7 +600,6 @@ Atlas_Overview_Data :: struct {
 	rev_dismiss_dismissed: int,
 	rev_dismiss_rate_pct:  f64,
 	rev_reason:            string,
-	rev_provider_err:      string,
 	mod_tripped:          bool,
 	mod_undo_rate:        f64,
 	mod_total:            int,
@@ -1633,7 +1632,6 @@ atlas_overview_apply :: proc(r: core.Result) {
 	ov.synthesis_last_ts = atlas_json_i64(root, "synthesis_last_ts")
 	ov.synthesis_eligible = atlas_json_int(root, "synthesis_eligible_clusters")
 	ov.synthesis_active = atlas_json_bool(root, "synthesis_active")
-	ov.rev_provider_err = atlas_json_str(root, "review_provider_error", a)
 	if wl_arr, ok := root["weekly_learned"].(json.Array); ok && len(wl_arr) > 0 {
 		rows := make([dynamic]Atlas_Weekly_Learned_Row, 0, len(wl_arr), a)
 		for item in wl_arr {
@@ -4101,7 +4099,6 @@ atlas_meter_bar :: proc(pct: f32, col: core.Rgba) {
 
 atlas_review_provider_err :: proc() -> string {
 	if state.settings.review_model == "" do return ""
-	if atlas_page.overview.rev_provider_err != "" do return atlas_page.overview.rev_provider_err
 	return state.review_provider_error
 }
 

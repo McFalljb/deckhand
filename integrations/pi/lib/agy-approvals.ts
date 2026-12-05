@@ -96,7 +96,8 @@ export interface Decision {
 
 export const readonlySession = () => process.env.PI_KIT_READONLY === "1";
 export const subagentChildSession = () => process.env.PI_SUBAGENT_CHILD === "1";
-export const noDelegationSession = () => readonlySession() || subagentChildSession();
+export const atlasJobSession = (env?: NodeJS.ProcessEnv) => (env ? env.DECKHAND_JOB : process.env.DECKHAND_JOB)?.startsWith("atlas-") ?? false;
+export const noDelegationSession = () => readonlySession() || subagentChildSession() || atlasJobSession();
 
 const ELICITATION = new Set(["session/elicitation", "_session/elicitation", "elicitation/create"]);
 export const READ_KINDS = new Set(["read", "search", "think", "fetch"]);
@@ -398,6 +399,12 @@ export async function decide(method: string, params: any, c: ApprovalContext): P
 		if (ELICITATION.has(method)) return { answer: { result: { action: "cancel" } }, note: "✗ stopped: a question", allowed: false };
 		if (method !== "session/request_permission") return { answer: answerAgentRequest(method, params), note: `✗ stopped: ${clip(method, 60)}`, allowed: false };
 		return { answer: CANCELLED, note: `✗ stopped: ${clip(params?.toolCall?.title || params?.toolCall?.kind || "an action")}`, allowed: false };
+	}
+	// Atlas runs (reviews, synthesis, investigations) are strictly tool-less: refuse every agy action.
+	if (atlasJobSession(c.env)) {
+		if (ELICITATION.has(method)) return { answer: { result: { action: "cancel" } }, note: "✗ refused (Atlas runs allow no tools): a question", allowed: false, refusedBy: "deckhand" };
+		if (method !== "session/request_permission") return { answer: answerAgentRequest(method, params), note: `✗ refused (Atlas runs allow no tools): ${clip(method, 60)}`, allowed: false, refusedBy: "deckhand" };
+		return { answer: rejectOnce(params), note: `✗ refused (Atlas runs allow no tools): ${clip(params?.toolCall?.title || params?.toolCall?.kind || "an action")}`, allowed: false, refusedBy: "deckhand" };
 	}
 	if (ELICITATION.has(method)) return answerElicitation(params, c);
 	if (method !== "session/request_permission") return { answer: answerAgentRequest(method, params), note: `✗ refused: ${clip(method, 60)} (Deckhand offers agy no ${method.split("/")[0]} access)`, allowed: false };

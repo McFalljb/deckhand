@@ -5913,6 +5913,7 @@ review_harvest_finished :: proc() -> bool {
 // Terminates any in-flight review run cleanly, joins its worker thread without
 // applying unharvested proposals, and clears the pending queue.
 review_shutdown :: proc() {
+	pi_provider_stop_warmup()
 	sync.lock(&review_runner_mu)
 	r := review_current_run
 	review_current_run = nil
@@ -7015,14 +7016,6 @@ review_dispatch_internal :: proc(
 		out.skip_reason = REVIEW_NO_MODEL_MSG
 		out.err = REVIEW_NO_MODEL_MSG
 		return out
-	}
-	if !dry_run && auto_trigger {
-		if perr := pi_provider_review_error_cached(); perr != "" {
-			out.skipped = true
-			out.skip_reason = perr
-			out.err = perr
-			return out
-		}
 	}
 
 	out.circuit = review_check_circuit_breaker(apply_pause = true)

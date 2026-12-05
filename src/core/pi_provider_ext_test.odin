@@ -24,6 +24,8 @@ Ppe_Test_Env :: struct {
 	prev_events:      proc(Event),
 	prev_test_now:    i64,
 	prev_probe_to:    time.Duration,
+	prev_ref_cap:     time.Duration,
+	prev_neg_ttl:     i64,
 }
 
 @(private = "file")
@@ -151,6 +153,8 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 		prev_events         = window.test_event,
 		prev_test_now       = sync.atomic_load(&atlas_problems_test_now_s),
 		prev_probe_to       = pi_provider_probe_timeout,
+		prev_ref_cap        = pi_provider_refresh_cap,
+		prev_neg_ttl        = pi_provider_neg_ttl_s,
 	}
 	if v, ok := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator); ok {
 		env.prev_pi_env = strings.clone(v, heap)
@@ -237,6 +241,8 @@ ppe_teardown :: proc(env: Ppe_Test_Env) {
 	heap := runtime.heap_allocator()
 	review_loop_reset("")
 	pi_provider_probe_timeout = env.prev_probe_to
+	pi_provider_refresh_cap = env.prev_ref_cap
+	pi_provider_neg_ttl_s = env.prev_neg_ttl
 	ppe_clear_events()
 	window.test_event = env.prev_events
 	sync.atomic_store(&atlas_problems_test_now_s, env.prev_test_now)
@@ -621,4 +627,345 @@ pi_provider_ext_probe_timeout_kills_process_group :: proc(t: ^testing.T) {
 			testing.expectf(t, dead, "grandchild pid %d must be dead after probe timeout", gc_pid)
 		}
 	}
+}
+
+// Item 1 (C1): No latched pause — fail, install provider, close next session -> review launches & clears error;
+// plus re-choosing the same review_model triggers a fresh resolve.
+@(test)
+pi_provider_ext_no_latched_pause_and_recovery :: proc(t: ^testing.T) {
+	env := ppe_setup(t, "recover")
+	defer ppe_teardown(env)
+
+	list_f := fmt.tprintf("%s/dyn.list.txt", env.root)
+	rules_f := fmt.tprintf("%s/dyn.rules.sh", env.root)
+	log_file := fmt.tprintf("%s/calls.log", env.root)
+	_ = os.write_entire_file(list_f, transmute([]u8)string("No packages installed.\n"))
+	_ = os.write_entire_file(rules_f, transmute([]u8)string(""))
+	fake_pi := ppe_write_fake_pi(env.root, "dyn-pi.sh", log_file, env.prob_id, "No packages installed.", "anthropic claude-haiku-4-5 200K 64K yes yes", fmt.tprintf(". %q", rules_f))
+	list_f = fmt.tprintf("%s/dyn-pi.sh.list.txt", env.root)
+
+	state.settings.pi_path = strings.clone(fake_pi, runtime.heap_allocator())
+	state.settings.review_model = strings.clone("recov/m1", runtime.heap_allocator())
+
+	// 1. First session close fails closed (provider missing) and surfaces error.
+	review_session_record_activity(101, "claude", env.proj_dir, env.tr_path, 2, 1)
+	review_on_session_closed(101, "claude", env.proj_dir)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "first review finishes skipped")
+	atlas_live_state_sync()
+	testing.expectf(t, strings.contains(state.review_provider_error, "no pi extension provides 'recov'"), "expected missing error: %s", state.review_provider_error)
+
+	// 2. "Install" the provider (pkg + settings.json + pi list output) without restarting or changing model.
+	pkg := fmt.tprintf("%s/npm/node_modules/recov-pkg", env.agent_dir)
+	os.make_directory_all(pkg)
+	_ = os.write_entire_file(fmt.tprintf("%s/package.json", pkg), transmute([]u8)string(`{"name":"recov-pkg","version":"1.0.0"}`))
+	_ = os.write_entire_file(fmt.tprintf("%s/index.js", pkg), transmute([]u8)string(`export default function(pi) { pi.registerProvider("recov", {}); }`))
+	_ = os.write_entire_file(fmt.tprintf("%s/settings.json", env.agent_dir), transmute([]u8)string(`{"packages":["npm:recov-pkg"]}`))
+	_ = os.write_entire_file(list_f, transmute([]u8)fmt.tprintf("User packages:\n  npm:recov-pkg\n    %s\n", pkg))
+	_ = os.write_entire_file(rules_f, transmute([]u8)fmt.tprintf(`if [ "$ext" = %q ]; then printf 'recov m1 128K 16K yes no\n'; fi` + "\n", pkg))
+
+	// 3. Close next session -> automatic review MUST launch (no latched pause!) and clear error.
+	_ = os.write_entire_file(log_file, nil)
+	tr2 := fmt.tprintf("%s/projects/repo/s1.jsonl", env.claude_dir)
+	review_session_record_activity(102, "claude", env.proj_dir, tr2, 2, 1)
+	review_on_session_closed(102, "claude", env.proj_dir)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "second review finishes")
+	atlas_live_state_sync()
+	testing.expect_value(t, state.review_provider_error, "")
+	raw_log, _ := os.read_entire_file(log_file, context.temp_allocator)
+	testing.expectf(t, strings.contains(string(raw_log), fmt.tprintf("-e %s --model recov/m1", pkg)), "review must launch after install: %s", string(raw_log))
+
+	// 4. Re-choosing the same review_model triggers a fresh resolve (re-probes even when cache is warm).
+	_ = os.write_entire_file(log_file, nil)
+	res_same := run_command(Set_Review_Model{model = "recov/m1"}, Caller{kind = .UI})
+	testing.expect(t, res_same.ok, "re-choosing same model ok")
+	saw_refresh := false
+	for _ in 0 ..< 150 {
+		if raw_same, rerr := os.read_entire_file(log_file, context.temp_allocator); rerr == nil && strings.contains(string(raw_same), "--list-models") {
+			saw_refresh = true
+			break
+		}
+		time.sleep(20 * time.Millisecond)
+	}
+	pi_provider_shutdown()
+	testing.expect(t, saw_refresh, "re-choosing same review_model must trigger fresh resolve")
+
+	// 5. Negative "nobody provides X" cache expires after pi_provider_neg_ttl_s and re-probes even without settings.json change.
+	pi_provider_neg_ttl_s = 0
+	state.settings.investigator_model = strings.clone("ttlprov/m1", runtime.heap_allocator())
+	ir_m1, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, Caller{kind = .UI}, request_id = 4035)
+	testing.expect(t, ir_m1.ok && ir_m1.pending, ir_m1.error)
+	fin_m1, got_m1 := ppe_wait_investigate(4035)
+	testing.expectf(t, got_m1 && !fin_m1.result.ok && strings.contains(fin_m1.result.error, "no pi extension provides 'ttlprov'"), "initial miss: %s", fin_m1.result.error)
+	_ = os.write_entire_file(rules_f, transmute([]u8)fmt.tprintf(`if [ "$ext" = %q ]; then printf 'ttlprov m1 128K 16K yes no\n'; fi` + "\n", pkg))
+	ir_m2, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, Caller{kind = .UI}, request_id = 4036)
+	testing.expect(t, ir_m2.ok && ir_m2.pending, ir_m2.error)
+	fin_m2, got_m2 := ppe_wait_investigate(4036)
+	testing.expectf(t, got_m2 && fin_m2.result.ok, "expired negative TTL must re-probe and succeed: %s", fin_m2.result.error)
+}
+
+// Item 2 (C2): Quit/shutdown while a fake probe hangs (warm-up holding probe_mu + worker waiting) returns in ~1s.
+@(test)
+pi_provider_ext_shutdown_does_not_wait_on_hanging_probe :: proc(t: ^testing.T) {
+	env := ppe_setup(t, "shut")
+	defer ppe_teardown(env)
+	pi_provider_probe_timeout = 15 * time.Second
+
+	started_f := fmt.tprintf("%s/probe-started", env.root)
+	hang_pi := fmt.tprintf("%s/hang-shut.sh", env.root)
+	_ = os.write_entire_file(hang_pi, transmute([]u8)fmt.tprintf("#!/bin/sh\necho 1 > %q\nexec sleep 60\n", started_f))
+	ppe_chmod_x(hang_pi)
+
+	state.settings.pi_path = strings.clone(hang_pi, runtime.heap_allocator())
+	state.settings.review_model = strings.clone("anthropic/claude-haiku-4-5", runtime.heap_allocator())
+	state.settings.investigator_model = strings.clone("anthropic/claude-haiku-4-5", runtime.heap_allocator())
+
+	pi_provider_warmup_startup()
+	// Wait until warm-up has actually spawned the hanging probe and holds probe_mu.
+	got_start := false
+	for _ in 0 ..< 100 {
+		if path_kind(started_f) == .File { got_start = true; break }
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect(t, got_start, "warm-up probe started")
+
+	// Start an investigation worker that will wait on probe_mu.
+	ir, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, Caller{kind = .UI}, request_id = 4040)
+	testing.expectf(t, ir.ok && ir.pending, "investigate started: %s", ir.error)
+	time.sleep(50 * time.Millisecond)
+
+	t0 := time.tick_now()
+	review_shutdown()
+	elapsed := time.tick_since(t0)
+	testing.expectf(t, elapsed < 1500 * time.Millisecond, "review_shutdown must not wait on hanging probe (took %v)", elapsed)
+}
+
+// Item 4 (I2 + C5): Unambiguous or refuse (failing candidate / stderr load error / cap hit refuses even when
+// another matches, naming the failing candidate; successful candidates are cached per-candidate on retry).
+@(test)
+pi_provider_ext_unambiguous_refusal_and_per_candidate_cache :: proc(t: ^testing.T) {
+	env := ppe_setup(t, "unamb")
+	defer ppe_teardown(env)
+	ui := Caller{kind = .UI}
+
+	good := fmt.tprintf("%s/extensions/a-good.js", env.agent_dir)
+	bad := fmt.tprintf("%s/extensions/b-bad.js", env.agent_dir)
+	_ = os.write_entire_file(good, transmute([]u8)string(`export default function(pi) { pi.registerProvider("acme", {}); }`))
+	_ = os.write_entire_file(bad, transmute([]u8)string(`export default function(pi) { pi.registerProvider("other", {}); }`))
+
+	mode_f := fmt.tprintf("%s/bad.mode", env.root)
+	log_file := fmt.tprintf("%s/calls.log", env.root)
+	_ = os.write_entire_file(mode_f, transmute([]u8)string("exit1"))
+
+	rules := fmt.tprintf(
+		`if [ "$ext" = %q ]; then printf 'acme m1 128K 16K yes no\n'; fi
+if [ "$ext" = %q ]; then
+  m=$(cat %q)
+  if [ "$m" = "exit1" ]; then exit 1; fi
+  if [ "$m" = "stderr" ]; then echo "Failed to load extension: boom" >&2; fi
+  if [ "$m" = "slow" ]; then sleep 0.25; fi
+fi`, good, bad, mode_f)
+	fake_pi := ppe_write_fake_pi(env.root, "unamb-pi.sh", log_file, env.prob_id, "No packages installed.", "anthropic claude-haiku-4-5 200K 64K yes yes", rules)
+	state.settings.pi_path = strings.clone(fake_pi, runtime.heap_allocator())
+	state.settings.investigator_model = strings.clone("acme/m1", runtime.heap_allocator())
+
+	// 1. bad.js exits 1 while good.js matches acme -> MUST refuse naming bad.js.
+	ir1, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4050)
+	testing.expect(t, ir1.ok && ir1.pending, ir1.error)
+	fin1, got1 := ppe_wait_investigate(4050)
+	testing.expectf(t, got1 && !fin1.result.ok && strings.contains(fin1.result.error, "b-bad.js"), "must refuse naming failing candidate: %s", fin1.result.error)
+
+	// 2. bad.js exits 0 with "Failed to load extension" on stderr -> MUST still refuse naming bad.js,
+	//    AND good.js must be reused from per-candidate cache (not re-probed)!
+	_ = os.write_entire_file(mode_f, transmute([]u8)string("stderr"))
+	_ = os.write_entire_file(log_file, nil)
+	ir2, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4051)
+	testing.expect(t, ir2.ok && ir2.pending, ir2.error)
+	fin2, got2 := ppe_wait_investigate(4051)
+	testing.expectf(t, got2 && !fin2.result.ok && strings.contains(fin2.result.error, "b-bad.js"), "stderr load error must refuse naming bad.js: %s", fin2.result.error)
+	raw2, _ := os.read_entire_file(log_file, context.temp_allocator)
+	testing.expectf(t, !strings.contains(string(raw2), "a-good.js") && strings.contains(string(raw2), "b-bad.js"), "per-candidate cache must reuse good.js and retry only bad.js: %s", string(raw2))
+
+	// 3. bad.js now succeeds cleanly -> good.js still not re-probed, only bad.js retried, and run succeeds!
+	_ = os.write_entire_file(mode_f, transmute([]u8)string("ok"))
+	_ = os.write_entire_file(log_file, nil)
+	ir3, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4052)
+	testing.expect(t, ir3.ok && ir3.pending, ir3.error)
+	fin3, got3 := ppe_wait_investigate(4052)
+	testing.expectf(t, got3 && fin3.result.ok, "succeeds once bad.js recovers: %s", fin3.result.error)
+	raw3, _ := os.read_entire_file(log_file, context.temp_allocator)
+	testing.expectf(t, !strings.contains(string(raw3), fmt.tprintf("-e %s --list-models", good)), "good.js must not be re-probed: %s", string(raw3))
+
+	// 4. Refresh cap hit before probing a new candidate -> MUST refuse naming the unprobed candidate even though good.js matches acme!
+	_ = os.write_entire_file(mode_f, transmute([]u8)string("slow"))
+	_ = os.write_entire_file(bad, transmute([]u8)string(`export default function(pi) { pi.registerProvider("other-slow", {}); }`))
+	unprobed := fmt.tprintf("%s/extensions/c-unprobed.js", env.agent_dir)
+	_ = os.write_entire_file(unprobed, transmute([]u8)string(`export default function(pi) { pi.registerProvider("other2", {}); }`))
+	pi_provider_refresh_cap = 200 * time.Millisecond
+	ir4, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4053)
+	testing.expect(t, ir4.ok && ir4.pending, ir4.error)
+	fin4, got4 := ppe_wait_investigate(4053)
+	cap_ok := (strings.contains(fin4.result.error, "b-bad.js") && strings.contains(fin4.result.error, "timed out")) ||
+		(strings.contains(fin4.result.error, "c-unprobed.js") && strings.contains(fin4.result.error, "refresh limit"))
+	testing.expectf(t, got4 && !fin4.result.ok && cap_ok, "timeout/refresh cap hit must refuse naming offending candidate: %s", fin4.result.error)
+}
+
+// Items 5 (I3) & 7 (I6): Real Mac setup (bridge + pi-subagents with prompts-only object + -builtin:mcp),
+// -/! excludes, local include, top-level symlink realpath, real extension filter refusal, unsupported syntax refusal.
+@(test)
+pi_provider_ext_settings_filters_includes_symlinks_and_real_setup :: proc(t: ^testing.T) {
+	env := ppe_setup(t, "settings")
+	defer ppe_teardown(env)
+	ui := Caller{kind = .UI}
+
+	bridge_pkg := fmt.tprintf("%s/npm/node_modules/claude-bridge-pkg", env.agent_dir)
+	sub_pkg := fmt.tprintf("%s/npm/node_modules/pi-subagents", env.agent_dir)
+	os.make_directory_all(bridge_pkg)
+	os.make_directory_all(sub_pkg)
+	_ = os.write_entire_file(fmt.tprintf("%s/package.json", bridge_pkg), transmute([]u8)string(`{"name":"claude-bridge-pkg","version":"1.0.0"}`))
+	_ = os.write_entire_file(fmt.tprintf("%s/index.js", bridge_pkg), transmute([]u8)string(`export default function(pi) { pi.registerProvider("claude-bridge", {}); }`))
+	_ = os.write_entire_file(fmt.tprintf("%s/package.json", sub_pkg), transmute([]u8)string(`{"name":"pi-subagents","version":"1.0.0"}`))
+	_ = os.write_entire_file(fmt.tprintf("%s/index.js", sub_pkg), transmute([]u8)string(`// registerProvider mention in helper`))
+
+	// Excluded candidates that would otherwise conflict with claude-bridge.
+	dis_ext := fmt.tprintf("%s/extensions/disabled.js", env.agent_dir)
+	skip_ext := fmt.tprintf("%s/extensions/skip-dup.js", env.agent_dir)
+	_ = os.write_entire_file(dis_ext, transmute([]u8)string(`export default function(pi) { pi.registerProvider("claude-bridge", {}); }`))
+	_ = os.write_entire_file(skip_ext, transmute([]u8)string(`export default function(pi) { pi.registerProvider("claude-bridge", {}); }`))
+
+	// Top-level symlink in <agent_dir>/extensions/ -> external file.
+	sym_target := fmt.tprintf("%s/ext-outside/sym-prov.js", env.root)
+	os.make_directory_all(fmt.tprintf("%s/ext-outside", env.root))
+	_ = os.write_entire_file(sym_target, transmute([]u8)string(`export default function(pi) { pi.registerProvider("symprov", {}); }`))
+	_ = posix.symlink(strings.clone_to_cstring(sym_target, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/extensions/sym-link.js", env.agent_dir), context.temp_allocator))
+
+	// Local include outside <agent_dir>/extensions/.
+	inc_ext := fmt.tprintf("%s/ext-outside/local-inc.js", env.root)
+	_ = os.write_entire_file(inc_ext, transmute([]u8)string(`export default function(pi) { pi.registerProvider("incprov", {}); }`))
+
+	settings_path := fmt.tprintf("%s/settings.json", env.agent_dir)
+	settings_json := fmt.tprintf(
+		`{{"packages":["npm:claude-bridge-pkg",{{"source":"npm:pi-subagents","prompts":["-prompts/x.md"]}}],"extensions":["-builtin:mcp","-extensions/disabled.js","!skip-*.js",%q]}}`,
+		inc_ext,
+	)
+	_ = os.write_entire_file(settings_path, transmute([]u8)settings_json)
+
+	list_out := fmt.tprintf("User packages:\n  npm:claude-bridge-pkg\n    %s\n  npm:pi-subagents (filtered)\n    %s", bridge_pkg, sub_pkg)
+	rules := fmt.tprintf(
+		`if [ "$ext" = %q ]; then printf 'claude-bridge m1 128K 16K yes no\nclaude-bridge-work m2 128K 16K yes no\n'; fi
+if [ "$ext" = %q ] || [ "$ext" = %q ]; then printf 'claude-bridge m1 128K 16K yes no\n'; fi
+if [ "$ext" = %q ]; then printf 'symprov m1 128K 16K yes no\n'; fi
+if [ "$ext" = %q ]; then printf 'incprov m1 128K 16K yes no\n'; fi`,
+		bridge_pkg, dis_ext, skip_ext, sym_target, inc_ext,
+	)
+	log_file := fmt.tprintf("%s/calls.log", env.root)
+	fake_pi := ppe_write_fake_pi(env.root, "real-pi.sh", log_file, env.prob_id, list_out, "anthropic claude-haiku-4-5 200K 64K yes yes", rules)
+	state.settings.pi_path = strings.clone(fake_pi, runtime.heap_allocator())
+
+	// 1. Real Mac setup resolves claude-bridge-work to bridge_pkg (pi-subagents prompts-only ok, -builtin:mcp ok, excludes skipped).
+	state.settings.investigator_model = strings.clone("claude-bridge-work/m2", runtime.heap_allocator())
+	ir1, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4060)
+	testing.expect(t, ir1.ok && ir1.pending, ir1.error)
+	fin1, got1 := ppe_wait_investigate(4060)
+	testing.expectf(t, got1 && fin1.result.ok, "real setup must resolve cleanly: %s", fin1.result.error)
+	raw1, _ := os.read_entire_file(log_file, context.temp_allocator)
+	testing.expectf(t, strings.contains(string(raw1), fmt.tprintf("-e %s --model claude-bridge-work/m2", bridge_pkg)), "must use bridge_pkg: %s", string(raw1))
+	testing.expectf(t, !strings.contains(string(raw1), "disabled.js") && !strings.contains(string(raw1), "skip-dup.js"), "excluded extensions must never be probed: %s", string(raw1))
+
+	// 2. Top-level symlink resolves via realpath.
+	state.settings.investigator_model = strings.clone("symprov/m1", runtime.heap_allocator())
+	ir2, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4061)
+	testing.expect(t, ir2.ok && ir2.pending, ir2.error)
+	fin2, got2 := ppe_wait_investigate(4061)
+	testing.expectf(t, got2 && fin2.result.ok, "symlink extension must resolve: %s", fin2.result.error)
+
+	// 3. Local include entry resolves.
+	state.settings.investigator_model = strings.clone("incprov/m1", runtime.heap_allocator())
+	ir3, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4062)
+	testing.expect(t, ir3.ok && ir3.pending, ir3.error)
+	fin3, got3 := ppe_wait_investigate(4062)
+	testing.expectf(t, got3 && fin3.result.ok, "local include extension must resolve: %s", fin3.result.error)
+
+	// 4. Package with actual `extensions` filter key in settings.json refuses with extension filter message.
+	_ = os.write_entire_file(settings_path, transmute([]u8)string(`{"packages":[{"source":"npm:pi-subagents","extensions":["index.js"]}]}`))
+	_ = os.write_entire_file(fmt.tprintf("%s/index.js", sub_pkg), transmute([]u8)string(`export default function(pi) { pi.registerProvider("subfilt", {}); }`))
+	rules_sub := fmt.tprintf(`if [ "$ext" = %q ]; then printf 'subfilt m1 128K 16K yes no\n'; fi`, sub_pkg)
+	fake_sub := ppe_write_fake_pi(env.root, "subfilt-pi.sh", log_file, env.prob_id, list_out, "anthropic claude-haiku-4-5 200K 64K yes yes", rules_sub)
+	state.settings.pi_path = strings.clone(fake_sub, runtime.heap_allocator())
+	state.settings.investigator_model = strings.clone("subfilt/m1", runtime.heap_allocator())
+	ir_sf, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4064)
+	testing.expect(t, ir_sf.ok && ir_sf.pending, ir_sf.error)
+	fin_sf, got_sf := ppe_wait_investigate(4064)
+	testing.expectf(t, got_sf && !fin_sf.result.ok && strings.contains(fin_sf.result.error, "extension filter"), "real extensions key must refuse: %s", fin_sf.result.error)
+
+	// 5. Unsupported syntax in settings.json extensions refuses naming the entry.
+	state.settings.pi_path = strings.clone(fake_pi, runtime.heap_allocator())
+	_ = os.write_entire_file(settings_path, transmute([]u8)string(`{"extensions":["!**/nested.js"]}`))
+	state.settings.investigator_model = strings.clone("claude-bridge/m1", runtime.heap_allocator())
+	ir4, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4063)
+	testing.expect(t, ir4.ok && ir4.pending, ir4.error)
+	fin4, got4 := ppe_wait_investigate(4063)
+	testing.expectf(t, got4 && !fin4.result.ok && strings.contains(fin4.result.error, "!**/nested.js"), "unsupported syntax must refuse naming entry: %s", fin4.result.error)
+}
+
+// Items 6 (C3/I4) & 8 (C4): package.json rewrite invalidates cache, pre-spawn check catches removed registerProvider,
+// and normal exit (code 0) still kills surviving background children in probe's process group.
+@(test)
+pi_provider_ext_pkg_json_invalidation_and_normal_exit_pgroup :: proc(t: ^testing.T) {
+	env := ppe_setup(t, "inval")
+	defer ppe_teardown(env)
+	ui := Caller{kind = .UI}
+
+	pkg := fmt.tprintf("%s/npm/node_modules/upd-pkg", env.agent_dir)
+	os.make_directory_all(pkg)
+	pkg_json := fmt.tprintf("%s/package.json", pkg)
+	pkg_js := fmt.tprintf("%s/index.js", pkg)
+	_ = os.write_entire_file(pkg_json, transmute([]u8)string(`{"name":"upd-pkg","version":"1.0.0"}`))
+	_ = os.write_entire_file(pkg_js, transmute([]u8)string(`export default function(pi) { pi.registerProvider("updprov", {}); }`))
+	_ = os.write_entire_file(fmt.tprintf("%s/settings.json", env.agent_dir), transmute([]u8)string(`{"packages":["npm:upd-pkg"]}`))
+
+	gc_file := fmt.tprintf("%s/norm-gc.pid", env.root)
+	log_file := fmt.tprintf("%s/calls.log", env.root)
+	list_out := fmt.tprintf("User packages:\n  npm:upd-pkg\n    %s", pkg)
+	rules := fmt.tprintf(
+		`if [ "$ext" = %q ]; then
+  sleep 60 </dev/null >/dev/null 2>&1 &
+  echo $! > %q
+  printf 'updprov m1 128K 16K yes no\n'
+fi`, pkg, gc_file)
+	fake_pi := ppe_write_fake_pi(env.root, "upd-pi.sh", log_file, env.prob_id, list_out, "anthropic claude-haiku-4-5 200K 64K yes yes", rules)
+	state.settings.pi_path = strings.clone(fake_pi, runtime.heap_allocator())
+	state.settings.investigator_model = strings.clone("updprov/m1", runtime.heap_allocator())
+
+	// 1. Run 1 resolves and kills grandchild even on normal exit 0 (C4).
+	ir1, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4070)
+	testing.expect(t, ir1.ok && ir1.pending, ir1.error)
+	fin1, got1 := ppe_wait_investigate(4070)
+	testing.expectf(t, got1 && fin1.result.ok, "run1 ok: %s", fin1.result.error)
+	if gc_raw, gerr := os.read_entire_file(gc_file, context.temp_allocator); gerr == nil {
+		if gc_pid, pok := strconv.parse_int(strings.trim_space(string(gc_raw))); pok && gc_pid > 1 {
+			dead := false
+			for _ in 0 ..< 20 {
+				if posix.kill(posix.pid_t(gc_pid), posix.Signal(0)) != .OK && posix.errno() == .ESRCH { dead = true; break }
+				time.sleep(25 * time.Millisecond)
+			}
+			testing.expectf(t, dead, "grandchild pid %d must be dead after normal probe exit", gc_pid)
+		}
+	}
+
+	// 2. Rewrite package.json (simulating `pi update`, changing size) without touching settings.json -> invalidates cache!
+	_ = os.write_entire_file(pkg_json, transmute([]u8)string(`{"name":"upd-pkg","version":"1.0.1-updated"}`))
+	_ = os.write_entire_file(log_file, nil)
+	ir2, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4071)
+	testing.expect(t, ir2.ok && ir2.pending, ir2.error)
+	fin2, got2 := ppe_wait_investigate(4071)
+	testing.expectf(t, got2 && fin2.result.ok, "run2 ok: %s", fin2.result.error)
+	raw2, _ := os.read_entire_file(log_file, context.temp_allocator)
+	testing.expectf(t, strings.contains(string(raw2), "--list-models"), "rewriting package.json must invalidate cache: %s", string(raw2))
+
+	// 3. Remove registerProvider from index.js without touching package.json -> pre-spawn check fails and re-resolves!
+	_ = os.write_entire_file(pkg_js, transmute([]u8)string(`export default function() {}`))
+	ir3, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4072)
+	testing.expect(t, ir3.ok && ir3.pending, ir3.error)
+	fin3, got3 := ppe_wait_investigate(4072)
+	testing.expectf(t, got3 && !fin3.result.ok && strings.contains(fin3.result.error, "no pi extension provides 'updprov'"), "pre-spawn check must catch removed registerProvider: %s", fin3.result.error)
 }

@@ -223,7 +223,7 @@ run_bounded :: proc(dir: string, cmd: []string, timeout: time.Duration, input :=
 // whatever the code.
 // posix_spawn, never a plain fork: a fork child runs the atfork handlers (CEF's, in the window)
 // and one that hangs there keeps our flocks (core.lock, instance.lock) after we quit (#78).
-run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, input := "", env_vars: []string = nil, pgroup := false, stop: ^bool = nil) -> (out: string, code: int, ran: bool) {
+run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, input := "", env_vars: []string = nil, pgroup := false, stop: ^bool = nil, merge_stderr := false) -> (out: string, code: int, ran: bool) {
 	if len(cmd) == 0 do return "", 0, false
 	tmpdir := os.get_env("TMPDIR", context.temp_allocator)
 	if tmpdir == "" do tmpdir = "/tmp"
@@ -268,7 +268,8 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 	defer posix_spawn_file_actions_destroy(&fa)
 	posix_spawn_file_actions_adddup2(&fa, i32(in_fd), 0)
 	posix_spawn_file_actions_adddup2(&fa, i32(out_fd), 1)
-	posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", i32(posix.O_WRONLY), 0)
+	if merge_stderr do posix_spawn_file_actions_adddup2(&fa, i32(out_fd), 2)
+	else do posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", i32(posix.O_WRONLY), 0)
 	if dir != "" do posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(dir, context.temp_allocator))
 	pid: posix.pid_t
 	sync.rw_mutex_shared_lock(&fork_lock) // fork_lock, pty.odin
@@ -279,7 +280,10 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 	wstatus: i32
 	for {
 		r := posix.waitpid(pid, &wstatus, {.NOHANG})
-		if r == pid do break
+		if r == pid {
+			if pgroup do posix.kill(-pid, .SIGKILL) // reap surviving children in probe's own process group
+			break
+		}
 		if r < 0 && posix.errno() != .EINTR do return "", 0, false
 		if (stop != nil && sync.atomic_load(stop)) || time.tick_diff(time.tick_now(), deadline) <= 0 {
 			if pgroup do review_kill_tree(pid, .SIGKILL)

@@ -459,14 +459,14 @@ settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	_, h_err := sp_button_text(s)
 	testing.expectf(t, strings.contains(h_err, "missing-prov/m1") && strings.contains(h_err, "Reviews paused: no pi extension provides 'missing-prov'"), "Settings hint must surface pause reason: %q", h_err)
 
-	// Atlas overview JSON parses review_provider_error and surfaces it via atlas_review_provider_err().
-	ov_json := `{"pending_mods":0,"pending_rules":0,"pending_proposals":0,"draft_skills":0,"total_pending":0,"review_budget":{"used_24h":0,"daily_limit":50000,"remaining":50000,"sessions_24h":0},"review_circuit":{"tripped":false,"undo_rate":0,"total_agent_changes":0,"reverted_changes":0},"review_provider_error":"Reviews paused: two extensions provide 'dup': /a.js, /b.js","mod_circuit":{"tripped":false,"undo_rate":0,"total_changes":0,"reverted_changes":0},"memory":{"indexing":false,"docs":0,"chunks":0,"db_bytes":0},"paths":{"user_md":"","memory_md":"","forgotten_md":"","review_prompt_md":"","curator_report_md":"","mods_dir":""}}`
+	// Atlas page reads ONLY live state.review_provider_error (never a stale overview snapshot).
+	ov_json := `{"pending_mods":0,"pending_rules":0,"pending_proposals":0,"draft_skills":0,"total_pending":0,"review_budget":{"used_24h":0,"daily_limit":50000,"remaining":50000,"sessions_24h":0},"review_circuit":{"tripped":false,"undo_rate":0,"total_agent_changes":0,"reverted_changes":0},"review_provider_error":"Reviews paused: stale snapshot error","mod_circuit":{"tripped":false,"undo_rate":0,"total_changes":0,"reverted_changes":0},"memory":{"indexing":false,"docs":0,"chunks":0,"db_bytes":0},"paths":{"user_md":"","memory_md":"","forgotten_md":"","review_prompt_md":"","curator_report_md":"","mods_dir":""}}`
 	atlas_overview_apply(core.Result{ok = true, data = ov_json})
-	testing.expect_value(t, atlas_page.overview.rev_provider_err, "Reviews paused: two extensions provide 'dup': /a.js, /b.js")
-	testing.expect_value(t, atlas_review_provider_err(), "Reviews paused: two extensions provide 'dup': /a.js, /b.js")
+	testing.expect_value(t, atlas_review_provider_err(), "Reviews paused: no pi extension provides 'missing-prov'")
 
-	// Clearing review_provider_error reverts Settings hint to plain model name.
+	// Clearing review_provider_error reverts BOTH Settings hint and Atlas page immediately (even with stale overview JSON).
 	delete(state.review_provider_error); state.review_provider_error = ""
 	_, h_ok := sp_button_text(s)
 	testing.expect_value(t, h_ok, "missing-prov/m1")
+	testing.expect_value(t, atlas_review_provider_err(), "")
 }

@@ -847,3 +847,59 @@ test("quiet thinking stream: auto-allowed reads and bridged pi tools are quiet; 
 		await ag.closeAll();
 	}
 });
+
+test("Atlas runs (DECKHAND_JOB=atlas-*) refuse every agy action even in allow mode with no UI", async () => {
+	const p = project();
+	const opts = [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }];
+	for (const job of ["atlas-review", "atlas-synthesis", "atlas-investigate"]) {
+		const ctx = {
+			cwd: p.cwd,
+			hasUI: false,
+			readonly: false,
+			mode: "allow" as const,
+			env: { ...process.env, DECKHAND_JOB: job },
+			bridgeMcp: { server: "deckhand-pi", hasTool: () => true },
+		};
+		for (const tc of [
+			{ toolCallId: "r", kind: "read", title: "Read file", locations: [{ path: path.join(p.cwd, "README.md") }] },
+			{ toolCallId: "e", kind: "edit", title: "Edit file", locations: [{ path: path.join(p.cwd, "README.md") }] },
+			{ toolCallId: "x", kind: "execute", rawInput: { CommandLine: "ls" } },
+			{ toolCallId: "m", kind: "other", title: "MCP Tool deploy?" },
+			{ toolCallId: "b", kind: "other", title: "MCP Tool browser_tabs?", rawInput: { ServerName: "deckhand-pi", ToolName: "browser_tabs" } },
+		]) {
+			const d = await decide("session/request_permission", { toolCall: tc, options: opts }, ctx);
+			assert.equal(d.allowed, false, `${job} must refuse ${tc.kind}`);
+			assert.equal(d.refusedBy, "deckhand");
+			assert.deepEqual(d.answer, { result: { outcome: { outcome: "selected", optionId: "deny" } } });
+			assert.match(d.note, /Atlas runs allow no tools/);
+		}
+		const elic = await decide("session/elicitation", { message: "Need input", requestedSchema: { properties: { a: { type: "string" } } } }, ctx);
+		assert.equal(elic.allowed, false, `${job} must refuse elicitation`);
+		assert.deepEqual(elic.answer, { result: { action: "cancel" } });
+	}
+	// Non-atlas scheduled job still follows normal approvals.
+	const nonAtlas = await decide(
+		"session/request_permission",
+		{ toolCall: { toolCallId: "ok", kind: "read", title: "Read file", locations: [{ path: path.join(p.cwd, "README.md") }] }, options: opts },
+		{ cwd: p.cwd, hasUI: false, readonly: false, mode: "allow", env: { ...process.env, DECKHAND_JOB: "morning" } },
+	);
+	assert.equal(nonAtlas.allowed, true, "non-atlas job keeps normal approvals");
+
+	// Full turn against fake-agy with process.env.DECKHAND_JOB=atlas-review refuses every tool call.
+	const prevJob = process.env.DECKHAND_JOB;
+	process.env.DECKHAND_JOB = "atlas-review";
+	const { ag, turn } = tab(p);
+	try {
+		const msg = await turn(`run: ls\nedit: ${p.cwd}/src/a.ts\nread: ${p.cwd}/README.md\nmcp:`);
+		assert.deepEqual(outcomes(msg), [
+			["run", { outcome: "selected", optionId: "deny" }],
+			["edit", { outcome: "selected", optionId: "deny" }],
+			["read", { outcome: "selected", optionId: "deny" }],
+			["mcp", { outcome: "selected", optionId: "deny" }],
+		]);
+	} finally {
+		if (prevJob === undefined) delete process.env.DECKHAND_JOB;
+		else process.env.DECKHAND_JOB = prevJob;
+		await ag.closeAll();
+	}
+});

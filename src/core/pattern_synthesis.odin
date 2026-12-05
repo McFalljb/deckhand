@@ -2003,7 +2003,7 @@ synth_worker_prepare :: proc(r: ^Review_Async_Run) -> (spawned_pi: bool) {
 
 	provider_ext := ""
 	if synth_llm_test_hook == nil {
-		pe, perr := pi_provider_resolve_on_worker(r.model, r.provider_env, true, &r.stop_requested, alloc)
+		pe, perr := pi_provider_resolve_on_worker(r.model, r.provider_env, true, &r.stop_requested, context.temp_allocator)
 		if sync.atomic_load(&r.stop_requested) {
 			ended := time.now()._nsec / 1_000_000_000
 			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
@@ -2018,7 +2018,7 @@ synth_worker_prepare :: proc(r: ^Review_Async_Run) -> (spawned_pi: bool) {
 			r.final_status, r.exit_code, r.finished_ts = "step1_only", 0, ended
 			return false
 		}
-		provider_ext = pe
+		provider_ext = strings.clone(pe, alloc)
 	}
 	defer delete(provider_ext, alloc)
 
@@ -2175,7 +2175,6 @@ synth_llm_allowed_now :: proc() -> (allowed: bool, pi_path: string) {
 	if review_check_circuit_breaker(apply_pause = false).tripped do return false, ""
 	if review_effective_model() == "" do return false, ""
 	if synth_llm_test_hook != nil do return true, ""
-	if pi_provider_review_error_cached() != "" do return false, ""
 	if review_launch_preflight() != "" do return false, ""
 	return true, job_pi_path()
 }

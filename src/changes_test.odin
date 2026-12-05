@@ -10,6 +10,7 @@ package main
 // have), and commit running the user's hooks while reads never do.
 
 import "base:runtime"
+import "core:c"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
@@ -18,6 +19,70 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "core"
+
+when ODIN_OS == .Darwin {
+	foreign import ch_sys "system:System"
+	@(default_calling_convention = "c")
+	foreign ch_sys {
+		@(link_name = "clonefile")
+		ch_darwin_clonefile :: proc(src, dst: cstring, flags: u32) -> c.int ---
+	}
+}
+
+@(private = "file")
+ch_tmpl_repo: string
+
+@(private = "file")
+ch_clone_dir :: proc(src, dst: string) -> bool {
+	when ODIN_OS == .Darwin {
+		if ch_darwin_clonefile(strings.clone_to_cstring(src, context.temp_allocator), strings.clone_to_cstring(dst, context.temp_allocator), 0) == 0 do return true
+		_, ok := core.run_bounded("", {"/bin/cp", "-pR", src, dst}, core.GIT_TIMEOUT)
+		return ok
+	} else {
+		_, ok := core.run_bounded("", {"cp", "-a", src, dst}, core.GIT_TIMEOUT)
+		return ok
+	}
+}
+
+@(private = "file")
+ch_ensure_template :: proc(tmp: string) -> bool {
+	if ch_tmpl_repo != "" && os.is_dir(ch_tmpl_repo) do return true
+	tdir := fmt.tprintf("%s/deckhand-changes-tmpl-%d-%d", strings.trim_right(tmp, "/"), posix.getpid(), time.now()._nsec)
+	os.make_directory_all(tdir)
+	r := fmt.aprintf("%s/proj", tdir)
+	os.make_directory_all(r)
+	if !git_ok(r, "init", "-q") do return false
+	put(fmt.tprintf("%s/a.txt", r), "one\ntwo\nthree\n")
+	put(fmt.tprintf("%s/b.txt", r), "b\n")
+	put(fmt.tprintf("%s/gone.txt", r), "gone\n")
+	put(fmt.tprintf("%s/old.txt", r), "rename me\nkeep these lines\nso git sees a rename\n")
+	put(fmt.tprintf("%s/bin.dat", r), "\x00\x01\x02binary")
+	git_ok(r, "add", ".")
+	git_ok(r, "commit", "-qm", "init")
+	git_ok(r, "branch", "-M", "main")
+	// the branch: one commit ahead of main
+	git_ok(r, "checkout", "-q", "-b", "feature")
+	put(fmt.tprintf("%s/f.txt", r), "feature\n")
+	put(fmt.tprintf("%s/a.txt", r), "one\ntwo\nthree\nfour\n")
+	git_ok(r, "add", ".")
+	git_ok(r, "commit", "-qm", "feature work")
+	// uncommitted: modified, staged, deleted, renamed, added, untracked, a credential, binary, a long file
+	put(fmt.tprintf("%s/a.txt", r), "one\nTWO\nthree\nfour\n")
+	put(fmt.tprintf("%s/b.txt", r), "b changed\n")
+	git_ok(r, "add", "b.txt")
+	os.remove(fmt.tprintf("%s/gone.txt", r))
+	git_ok(r, "mv", "old.txt", "new.txt")
+	put(fmt.tprintf("%s/added.txt", r), "added\n")
+	git_ok(r, "add", "added.txt")
+	put(fmt.tprintf("%s/untracked.txt", r), "u1\nu2\n")
+	put(fmt.tprintf("%s/.env", r), "TOKEN=not-a-real-secret-value\n")
+	put(fmt.tprintf("%s/bin.dat", r), "\x00\x01\x02binary changed")
+	big := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 12000 do fmt.sbprintf(&big, "line %d\n", i)
+	put(fmt.tprintf("%s/big.txt", r), strings.to_string(big))
+	ch_tmpl_repo = r
+	return true
+}
 
 @(private = "file")
 Ch_Fixture :: struct {
@@ -78,37 +143,7 @@ ch_setup :: proc() -> (f: Ch_Fixture, ok: bool) {
 		return os.rename(path, fmt.tprintf("%s/%d-%s", fixture_trash, time.now()._nsec, strings.trim_prefix(path[strings.last_index_byte(path, '/') + 1:], "."))) == nil
 	}
 	f.repo = fmt.aprintf("%s/proj", f.root)
-	os.make_directory_all(f.repo)
-	if !git_ok(f.repo, "init", "-q") do return f, false
-	r := f.repo
-	put(fmt.tprintf("%s/a.txt", r), "one\ntwo\nthree\n")
-	put(fmt.tprintf("%s/b.txt", r), "b\n")
-	put(fmt.tprintf("%s/gone.txt", r), "gone\n")
-	put(fmt.tprintf("%s/old.txt", r), "rename me\nkeep these lines\nso git sees a rename\n")
-	put(fmt.tprintf("%s/bin.dat", r), "\x00\x01\x02binary")
-	git_ok(r, "add", ".")
-	git_ok(r, "commit", "-qm", "init")
-	git_ok(r, "branch", "-M", "main")
-	// the branch: one commit ahead of main
-	git_ok(r, "checkout", "-q", "-b", "feature")
-	put(fmt.tprintf("%s/f.txt", r), "feature\n")
-	put(fmt.tprintf("%s/a.txt", r), "one\ntwo\nthree\nfour\n")
-	git_ok(r, "add", ".")
-	git_ok(r, "commit", "-qm", "feature work")
-	// uncommitted: modified, staged, deleted, renamed, added, untracked, a credential, binary, a long file
-	put(fmt.tprintf("%s/a.txt", r), "one\nTWO\nthree\nfour\n")
-	put(fmt.tprintf("%s/b.txt", r), "b changed\n")
-	git_ok(r, "add", "b.txt")
-	os.remove(fmt.tprintf("%s/gone.txt", r))
-	git_ok(r, "mv", "old.txt", "new.txt")
-	put(fmt.tprintf("%s/added.txt", r), "added\n")
-	git_ok(r, "add", "added.txt")
-	put(fmt.tprintf("%s/untracked.txt", r), "u1\nu2\n")
-	put(fmt.tprintf("%s/.env", r), "TOKEN=not-a-real-secret-value\n")
-	put(fmt.tprintf("%s/bin.dat", r), "\x00\x01\x02binary changed")
-	big := strings.builder_make(context.temp_allocator)
-	for i in 0 ..< 12000 do fmt.sbprintf(&big, "line %d\n", i)
-	put(fmt.tprintf("%s/big.txt", r), strings.to_string(big))
+	if !ch_ensure_template(tmp) || !ch_clone_dir(ch_tmpl_repo, f.repo) do return f, false
 	append(&state.projects, core.Project{id = core.new_id(), cwd = strings.clone(f.repo), label = "proj"})
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("c-1"), project_id = state.projects[0].id, cwd = strings.clone(f.repo)}
 	append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Exited})
@@ -522,7 +557,14 @@ changes_refresh_is_debounced :: proc(t: ^testing.T) {
 	core.changes_path_changed(fmt.tprintf("%s/.git/objects/ab/cdef", f.repo)) // not a status change… but the path test only looks at index/HEAD/refs
 	core.changes_tick()
 	testing.expect_value(t, r.runs, runs) // not yet: the debounce
-	time.sleep(core.CHANGES_DEBOUNCE + core.CHANGES_GAP)
+	// past the debounce, still inside CHANGES_GAP: held back
+	r.started = time.tick_now()
+	r.changed_at = time.tick_add(r.changed_at, -(core.CHANGES_DEBOUNCE + time.Millisecond))
+	core.changes_ask(r)
+	core.changes_tick()
+	testing.expect_value(t, r.runs, runs)
+	// past CHANGES_GAP too: runs once
+	r.started = time.tick_add(r.started, -(core.CHANGES_GAP + time.Millisecond))
 	core.changes_ask(r)
 	core.changes_tick()
 	testing.expect_value(t, r.runs, runs + 1)
@@ -532,7 +574,8 @@ changes_refresh_is_debounced :: proc(t: ^testing.T) {
 	// nobody looks: no scan however much changes
 	r.asked = {}
 	core.changes_path_changed(fmt.tprintf("%s/a.txt", f.repo))
-	time.sleep(core.CHANGES_DEBOUNCE)
+	r.changed_at = time.tick_add(r.changed_at, -(core.CHANGES_DEBOUNCE + time.Millisecond))
+	r.started = time.tick_add(r.started, -(core.CHANGES_GAP + time.Millisecond))
 	core.changes_tick()
 	testing.expect_value(t, r.runs, runs + 1)
 }
@@ -656,14 +699,16 @@ changes_commit_timeout_stops_the_group :: proc(t: ^testing.T) {
 	put(hook, fmt.tprintf(`#!/bin/sh
 trap '' TERM
 echo $$ > '%s/hook.pid'
-( trap '' TERM; while :; do sleep 0.05; done ) &
+( trap '' TERM; exec sleep 30 ) &
 echo $! > '%s/child.pid'
-while :; do touch "$GIT_INDEX_FILE.lock" "$(git rev-parse --git-dir)/index.lock" 2>/dev/null; sleep 0.05; done
-`, f.root, f.root))
-	_, _ = core.run_bounded("", {"chmod", "+x", hook}, core.GIT_TIMEOUT)
+while :; do touch "$GIT_INDEX_FILE.lock" '%s/.git/index.lock' 2>/dev/null; sleep 0.05; done
+`, f.root, f.root, f.repo))
+	posix.chmod(strings.clone_to_cstring(hook, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	// non-POSIX SHELL makes shell_script_argv use `/bin/sh -c` (skipping macOS /etc/profile
+	// path_helper startup lag; login-shell PATH is already tested in the test above)
+	os.set_env("SHELL", "/nonexistent/fish")
 	old_timeout, old_grace := core.changes_commit_timeout, core.changes_kill_grace
-	// 4 s: git must reach the hook before the timeout, which takes over 1.5 s on a busy CI runner
-	core.changes_commit_timeout, core.changes_kill_grace = 4 * time.Second, 300 * time.Millisecond
+	core.changes_commit_timeout, core.changes_kill_grace = 600 * time.Millisecond, 100 * time.Millisecond
 	defer core.changes_commit_timeout, core.changes_kill_grace = old_timeout, old_grace
 	start := time.tick_now()
 	r := core.run_command(core.Changes_Commit{tab_id = f.tab, message = "slow"}, {kind = .UI})
@@ -674,11 +719,20 @@ while :; do touch "$GIT_INDEX_FILE.lock" "$(git rev-parse --git-dir)/index.lock"
 	lock := fmt.tprintf("%s/.git/index.lock", f.repo)
 	testing.expect(t, os.exists(lock), "the lock stays (never removed for the user)")
 	testing.expect(t, strings.contains(v.notice, "index.lock") && strings.contains(v.notice, "remove it only if none is"), v.notice)
-	time.sleep(300 * time.Millisecond)
 	for name in ([]string{"hook.pid", "child.pid"}) {
 		data, _ := os.read_entire_file(fmt.tprintf("%s/%s", f.root, name), context.temp_allocator)
 		pid, pok := strconv.parse_int(strings.trim_space(string(data)))
-		testing.expectf(t, pok && posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK, "%s (%d) stopped with the group", name, pid)
+		gone := false
+		if pok {
+			for _ in 0 ..< 200 {
+				if posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK {
+					gone = true
+					break
+				}
+				time.sleep(5 * time.Millisecond)
+			}
+		}
+		testing.expectf(t, pok && gone, "%s (%d) stopped with the group", name, pid)
 	}
 	os.remove(lock)
 }

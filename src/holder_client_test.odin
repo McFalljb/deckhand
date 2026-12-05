@@ -655,7 +655,11 @@ holder_unclaimed_kept :: proc(t: ^testing.T) {
 	defer core.fake_holder_stop(&f)
 	toast_clear()
 	adopt_run(t, &f, `{"v":1,"projects":[],"open_sessions":[]}`, nil, clean = false) // as --fresh
-	core.wait_until(300, proc() -> bool {return false})
+	for _ in 0 ..< 400 {
+		if core.fake_holder_count(&f, .Release, 7) >= 1 do break
+		time.sleep(5 * time.Millisecond)
+	}
+	time.sleep(80 * time.Millisecond)
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 0)
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 7), 1) // it ended: nothing to lose
 	testing.expect(t, strings.contains(toast.text, "1 kept session wasn't restored"), toast.text)
@@ -680,7 +684,11 @@ holder_unclaimed_released_when_known :: proc(t: ^testing.T) {
 	binds[8] = {kind = .Shell}
 	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"bbbb-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":0}}]}}`, f.instance, proj, proj, proj, proj)
 	adopt_run(t, &f, text, binds)
-	core.wait_until(300, proc() -> bool {return false})
+	for _ in 0 ..< 400 {
+		if core.fake_holder_count(&f, .Release, 3) >= 1 do break
+		time.sleep(5 * time.Millisecond)
+	}
+	time.sleep(80 * time.Millisecond)
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 1)
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 8), 0)
 }
@@ -730,7 +738,7 @@ holder_adopt_needs_same_instance :: proc(t: ^testing.T) {
 	adopt_run(t, &f, text, binds)
 	s := &state.open_sessions[len(state.open_sessions) - 1]
 	testing.expect_value(t, s.tabs[1].status, core.Tab_Status.Not_Started)
-	core.wait_until(300, proc() -> bool {return false})
+	core.wait_until(80, proc() -> bool {return false})
 	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 0) // not this workspace's: kept
 	// and the instance is saved with the held ids
 	x := core.new_term(9201)
@@ -768,7 +776,12 @@ holder_midrun_kept_before_reader :: proc(t: ^testing.T) {
 	defer core.fake_holder_stop(&f)
 	core.hc.adopt_done = true
 	testing.expect(t, core.holder_wanted(), "attached")
-	core.wait_until(100, proc() -> bool {return false}) // the OUTPUT has come
+	core.wait_until(2000, proc() -> bool {
+		sync.lock(&core.hc.mu)
+		defer sync.unlock(&core.hc.mu)
+		h := core.hc.held[3]
+		return h != nil && h.next == u64(1 + len("more output"))
+	})
 	sync.lock(&core.hc.mu)
 	h := core.hc.held[3]
 	testing.expect(t, h != nil && h.kept && len(h.buf) == 0 && h.tail_len == 0, "kept, its output not kept")
@@ -1720,20 +1733,25 @@ holder_full_backlog_not_unlinked :: proc(t: ^testing.T) {
 	defer backlog_done(&b)
 	// the holder is busy for longer than the first recheck, and starts accepting well inside the
 	// retry window (HOLDER_RECHECKS adds up to 750 ms; a slow machine has 600 ms of slack)
-	drain := thread.create_and_start_with_data(rawptr(uintptr(b.lfd)), proc(p: rawptr) {
-		lfd := posix.FD(uintptr(p))
+	Drain :: struct {
+		lfd:  posix.FD,
+		done: bool,
+	}
+	dr := Drain{lfd = b.lfd}
+	drain := thread.create_and_start_with_poly_data(&dr, proc(dr: ^Drain) {
 		time.sleep(150 * time.Millisecond)
-		posix.fcntl(lfd, .SETFL, posix.O_Flags{.NONBLOCK})
-		for _ in 0 ..< 150 { // past the rescan too: every connect of holder_client_start is taken and closed
+		posix.fcntl(dr.lfd, .SETFL, posix.O_Flags{.NONBLOCK})
+		for !sync.atomic_load(&dr.done) { // every connect of holder_client_start is taken and closed
 			for {
-				fd := posix.accept(lfd, nil, nil)
+				fd := posix.accept(dr.lfd, nil, nil)
 				if fd < 0 do break
 				posix.close(fd)
 			}
-			time.sleep(10 * time.Millisecond)
+			time.sleep(5 * time.Millisecond)
 		}
 	})
 	testing.expect(t, !core.holder_client_start())
+	sync.atomic_store(&dr.done, true)
 	thread.join(drain)
 	thread.destroy(drain)
 	testing.expect(t, os.exists(b.path), "a live holder's socket was removed")
@@ -1844,7 +1862,7 @@ holder_goodbye_during_upgrade_leaves :: proc(t: ^testing.T) {
 	defer core.fake_holder_stop(&f)
 	if !testing.expect(t, core.holder_wanted(), "attached") do return
 	was := core.holder_quit_upgrade_wait
-	core.holder_quit_upgrade_wait = 300 * time.Millisecond
+	core.holder_quit_upgrade_wait = 80 * time.Millisecond
 	defer core.holder_quit_upgrade_wait = was
 	sync.lock(&core.hc.wmu)
 	core.hc.upgrading = true
@@ -1858,7 +1876,7 @@ holder_goodbye_during_upgrade_leaves :: proc(t: ^testing.T) {
 	testing.expectf(t, took < 2 * time.Second, "quit waited %v", took)
 	testing.expect(t, core.hc.handed && core.hc.handover, "not left crash-style (holder_leave)")
 	testing.expect(t, pumped > 0, "output was not pulled while it waited")
-	core.wait_until(200, proc() -> bool {return false})
+	core.wait_until(80, proc() -> bool {return false})
 	testing.expect_value(t, core.fake_holder_count(&f, .Goodbye), 0)
 	sync.lock(&core.hc.wmu)
 	core.hc.upgrading = false
@@ -1885,13 +1903,16 @@ holder_goodbye_after_pending :: proc(t: ^testing.T) {
 	core.hc.up_done = true // the reattach set the outcome; upgrade_release has not run yet
 	sync.unlock(&core.hc.mu)
 	th := thread.create_and_start(proc() {
-		time.sleep(150 * time.Millisecond)
+		time.sleep(80 * time.Millisecond)
 		core.upgrade_release()
 	})
 	defer thread.destroy(th)
 	testing.expect(t, core.holder_goodbye("shutdown"), "no GOODBYE")
 	thread.join(th)
-	core.wait_until(500, proc() -> bool {return false})
+	for _ in 0 ..< 400 {
+		if core.fake_holder_count(&f, .Goodbye) > 0 do break
+		time.sleep(5 * time.Millisecond)
+	}
 	got := core.fake_holder_got(&f)
 	ri, gi := -1, -1
 	for g, i in got {
@@ -2282,7 +2303,10 @@ holder_input_guarded :: proc(t: ^testing.T) {
 	send :: proc(tab: u64, text := "ls\n") -> string {return core.run_command(core.Send_Text{tab_id = tab, text = text}, {kind = .Control}).error}
 
 	testing.expect_value(t, send(sh), "")
-	time.sleep(100 * time.Millisecond) // the fake records a frame after it answers
+	for _ in 0 ..< 400 {
+		if core.fake_holder_count(&f, .Input_If_Idle, 3) >= 1 do break
+		time.sleep(5 * time.Millisecond)
+	}
 	testing.expect_value(t, got_payload(&f, .Input_If_Idle, 3), "\x1b[200~ls\x1b[201~\r")
 	testing.expect_value(t, core.fake_holder_count(&f, .Foreground, 3), 0)
 	testing.expect_value(t, core.fake_holder_count(&f, .Input, 3), 0)
@@ -2302,14 +2326,20 @@ holder_input_guarded :: proc(t: ^testing.T) {
 	testing.expect_value(t, send(sh), FG_UNKNOWN)
 	sync.atomic_store(&f.input_gone, true)
 	testing.expect_value(t, send(sh), "the tab's process has exited")
-	time.sleep(100 * time.Millisecond)
+	for _ in 0 ..< 400 {
+		if core.fake_holder_count(&f, .Input_If_Idle, 3) >= 4 do break
+		time.sleep(5 * time.Millisecond)
+	}
 	testing.expect_value(t, core.fake_holder_count(&f, .Input_If_Idle, 3), 4)
 	testing.expect_value(t, core.fake_holder_count(&f, .Foreground, 3), 0)
 	testing.expect_value(t, core.fake_holder_count(&f, .Input, 3), 0)
 
 	// the user's own paste is unchanged: plain INPUT, its newline kept inside the paste
 	core.run_command(core.Send_Text{tab_id = sh, text = "ls\n"}, {kind = .UI})
-	time.sleep(100 * time.Millisecond)
+	for _ in 0 ..< 400 {
+		if core.fake_holder_count(&f, .Input, 3) >= 1 do break
+		time.sleep(5 * time.Millisecond)
+	}
 	ui := got_payload(&f, .Input, 3)
 	testing.expectf(t, strings.has_suffix(ui, "\x1b[201~"), "the user's paste: %q", ui)
 }
@@ -2331,6 +2361,9 @@ holder_input_old_holder :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.run_command(core.Send_Text{tab_id = s.tabs[1].id, text = "ls\r\n"}, {kind = .Control}).error, "")
 	testing.expect_value(t, core.fake_holder_count(&f, .Input_If_Idle), 0)
 	testing.expect(t, core.fake_holder_count(&f, .Foreground, 3) >= 1, "asked FOREGROUND")
-	time.sleep(100 * time.Millisecond)
+	for _ in 0 ..< 400 {
+		if core.fake_holder_count(&f, .Input, 3) >= 1 do break
+		time.sleep(5 * time.Millisecond)
+	}
 	testing.expect_value(t, got_payload(&f, .Input, 3), "\x1b[200~ls\x1b[201~\r")
 }

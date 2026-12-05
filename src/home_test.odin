@@ -134,11 +134,11 @@ h_open_home :: proc(t: ^testing.T) -> (tab: u64, panel_tok, control_tok: string)
 	testing.expect(t, r.ok, r.error)
 	tab = r.created_id
 	testing.expect_value(t, tab, core.home_tab().id)
-	for _ in 0 ..< 200 {
+	for _ in 0 ..< 800 {
 		p, e1 := os.read_entire_file(fmt.tprintf("%s/ptok", h_dir), context.temp_allocator)
 		c, e2 := os.read_entire_file(fmt.tprintf("%s/ctok", h_dir), context.temp_allocator)
 		if e1 == nil && e2 == nil && len(c) == 64 do return tab, strings.clone(string(p)), strings.clone(string(c))
-		time.sleep(20 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
 	testing.fail_now(t, "no tokens from Home's pi")
 }
@@ -259,8 +259,11 @@ home_self_protection :: proc(t: ^testing.T) {
 		if l == "" do break
 		if core.json_path(l, "event") != "command" do continue
 		id := core.json_path(l, "command.tab_id")
-		if id == fmt.tprint(pitab) do got_other = true
 		if id == fmt.tprint(tab) do got_own = true
+		if id == fmt.tprint(pitab) {
+			got_other = true
+			break // emitted after Home's own two updates, so any own event would have arrived first
+		}
 	}
 	for l in c.lines do if core.json_path(l, "command.tab_id") == fmt.tprint(tab) do got_own = true
 	testing.expect(t, got_other, "an event about another tab")
@@ -473,11 +476,10 @@ close_session_and_home_persist :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.run_command(core.Focus_Session{session = hs.id}, H_UI).error, core.HOME_NOT_A_SESSION)
 	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > %s/args.tmp; mv %s/args.tmp %s/args; exec sleep 30`, h_dir, h_dir, h_dir))
 	testing.expect(t, core.run_command(core.Set_Home{open = true}, H_UI).ok)
-	for _ in 0 ..< 200 {
+	for _ in 0 ..< 800 {
 		if os.exists(fmt.tprintf("%s/args", h_dir)) do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
-	time.sleep(50 * time.Millisecond)
 	args, _ := os.read_entire_file(fmt.tprintf("%s/args", h_dir), context.temp_allocator)
 	testing.expect(t, strings.contains(string(args), fmt.tprintf("--session-id\n%s", hid)), string(args))
 	// set_home false hides the pane; Home keeps running
@@ -704,9 +706,9 @@ confirmation_titles_are_cut :: proc(t: ^testing.T) {
 @(private = "file")
 h_pi_cwd :: proc(t: ^testing.T) -> string {
 	f := fmt.tprintf("%s/pwd", h_dir)
-	for _ in 0 ..< 750 { 	// up to 15 s: the unit runner runs 6 processes at once
+	for _ in 0 ..< 3000 { 	// up to 15 s: the unit runner runs 6 processes at once
 		if os.exists(f) do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
 	testing.expect(t, os.exists(f), "the stand-in pi started")
 	b, _ := os.read_entire_file(f, context.temp_allocator)

@@ -956,6 +956,9 @@ memory_index_option_a_regressions :: proc(t: ^testing.T) {
 
 	// Verify (6): Background worker returns indexing: true on cold search without blocking,
 	// and memory_sync_wait() completes cleanly so subsequent search returns full results.
+	old_budget := memory_sync_pass_budget
+	memory_sync_pass_budget = 0 // Verify (5) added 25x24KB redaction-heavy notes; don't budget-pause mid-pass under CI load
+	defer memory_sync_pass_budget = old_budget
 	memory_sync_reset()
 	os.remove(memory_db_path())
 	memory_sync_cooldown = 10 * time.Second

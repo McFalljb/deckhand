@@ -2071,13 +2071,15 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 		review_launch_hook = nil
 	}
 
-	// Fake pi that records each invocation and sleeps 2s on the first call (to keep slot busy
-	// for both pending-queue and in-flight papercut tests).
+	// Fake pi that records each invocation and holds the first call open via a gate file
+	// (deterministic synchronization for both pending-queue and in-flight papercut tests).
 	count_file := fmt.tprintf("%s/pi-r2-calls.txt", env.root)
+	started_file := fmt.tprintf("%s/pi-r2-started", env.root)
+	gate_file := fmt.tprintf("%s/pi-r2-gate", env.root)
 	fake_pi := fmt.tprintf("%s/fake-pi-r2.sh", env.root)
 	fake_pi_src := fmt.tprintf(
-		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nif [ ! -f %q ]; then\n  sleep 2\nfi\necho 1 >> %q\nprintf '{{\"lessons\":[],\"skills\":[]}}\\n'\n",
-		count_file, count_file,
+		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nif [ ! -f %q ]; then\n  touch %q.tmp && mv %q.tmp %q\n  i=0; while [ ! -f %q ] && [ \"$i\" -lt 500 ]; do sleep 0.02; i=$((i+1)); done\nfi\necho 1 >> %q\nprintf '{{\"lessons\":[],\"skills\":[]}}\\n'\n",
+		count_file, started_file, started_file, started_file, gate_file, count_file,
 	)
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_pi_src)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
@@ -2114,14 +2116,23 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 	t0 := time.now()
 	review_session_record_activity(90, "claude", "/work/deckhand", inflight_tr, 2, 1, now = t0)
 	review_on_session_closed(90, "claude", "/work/deckhand")
+	for _ in 0 ..< 1000 {
+		if os.exists(started_file) do break
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, os.exists(started_file), "session 90 fake pi must start before queueing session 91")
+	started_sec := time.now()._nsec / 1_000_000_000
 
 	// Enqueue 1-prompt 0-tool session 91 while session 90 is in flight.
 	review_session_record_activity(91, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = t0)
 	emit_event(Turn_Finished_Event{session_id = 91, tab_id = 910, harness = "claude", status = "idle", ts = t0})
 	review_on_session_closed(91, "claude", "/work/deckhand")
 
-	// Sleep 1.1s while session 90 is still in flight, then file a papercut for session 90.
-	time.sleep(1100 * time.Millisecond)
+	// Wait just until the wall-clock second ticks past started_sec (>= digest_started_ts), then
+	// file a papercut while session 90 is still held open on gate_file.
+	for time.now()._nsec / 1_000_000_000 <= started_sec {
+		time.sleep(10 * time.Millisecond)
+	}
 	pc_ts := time.now()._nsec / 1_000_000_000
 	pc_res, _ := papercut_report_apply(Papercut_Report{
 		target_kind = "tool",
@@ -2134,6 +2145,7 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 		actual      = "Filed during review",
 	}, Caller{kind = .UI})
 	testing.expectf(t, pc_res.ok, "papercut_report_apply: %s", pc_res.error)
+	_ = os.write_entire_file(gate_file, transmute([]u8)string("go\n"))
 
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "session 90 review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)

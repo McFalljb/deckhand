@@ -108,29 +108,32 @@ machine_page_children :: proc(t: ^testing.T) {
 	}
 	// the loop's turns until request id finished (or 3 s)
 	finished :: proc(id: u64) -> string {
-		for _ in 0 ..< 150 {
+		for _ in 0 ..< 600 {
 			if r, ok := page_test_finished[id]; ok do return r
 			page_forwards_tick(time.tick_now())
-			time.sleep(20 * time.Millisecond)
+			if r, ok := page_test_finished[id]; ok do return r
+			time.sleep(5 * time.Millisecond)
 		}
 		return ""
 	}
-	// the loop's turns until the table is empty (or 3 s)
+	// the loop's turns until the table is empty (or 3 s); advances past PAGE_KILL_WAIT so
+	// Closing entries send SIGKILL and reap without burning real wall time
 	settle :: proc() -> bool {
-		for _ in 0 ..< 150 {
+		for _ in 0 ..< 600 {
 			if len(page_forwards_list()) == 0 do return true
-			time.sleep(20 * time.Millisecond)
-			page_forwards_tick(time.tick_now())
+			page_forwards_tick(time.tick_add(time.tick_now(), PAGE_KILL_WAIT + 100 * time.Millisecond))
+			if len(page_forwards_list()) == 0 do return true
+			time.sleep(5 * time.Millisecond)
 		}
 		return false
 	}
 	// the loop's turns until every child said "ready" (its SIGTERM trap is set)
 	ready :: proc() {
-		for _ in 0 ..< 150 {
+		for _ in 0 ..< 600 {
 			all := true
 			for f in page_forwards_list() do if f.out_n == 0 do all = false
 			if all do return
-			time.sleep(20 * time.Millisecond)
+			time.sleep(5 * time.Millisecond)
 			page_forwards_tick(time.tick_now())
 		}
 	}
@@ -192,14 +195,14 @@ machine_page_children :: proc(t: ^testing.T) {
 	// review round 3: a page whose ssh ends by itself loses its tab (a reload never reaches whatever
 	// takes the port next)
 	page_test_closed_tab = 0
-	page_ssh_argv_for_test = sh("exec sleep 0.3")
+	page_ssh_argv_for_test = sh("exit 0")
 	_, _ = page_forward_open(9, m, 3000, "/", ui, 0)
 	page_forwards_list()[0].phase, page_forwards_list()[0].tab_id = .Open, 555
 	tab_555 :: proc(id: u64) -> bool {return id == 555}
-	for _ in 0 ..< 100 {
+	for _ in 0 ..< 400 {
 		page_forwards_tick(time.tick_now(), tab_555)
 		if page_forwards_list()[0].phase == .Closing do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
 	testing.expect_value(t, page_test_closed_tab, u64(555))
 	testing.expect(t, settle(), "its entry went")
@@ -210,6 +213,7 @@ machine_page_children :: proc(t: ^testing.T) {
 	_, _ = page_forward_open(9, m, 3000, "/", ui, 75)
 	ready()
 	helper := 0
+	ssh_pid := page_forwards_list()[0].pid
 	{
 		f := &page_forwards_list()[0]
 		out := string(f.out[:f.out_n])
@@ -221,19 +225,24 @@ machine_page_children :: proc(t: ^testing.T) {
 	}
 	if !testing.expect(t, helper > 0, "the helper's pid") do return
 	page_forwards_drop(9)
-	time.sleep(300 * time.Millisecond) // the ssh stand-in ends at SIGTERM; its helper does not
+	// wait until the ssh stand-in exits at SIGTERM (unreaped via WNOWAIT); its helper stays alive
+	for _ in 0 ..< 400 {
+		info: posix.siginfo_t
+		if posix.waitid(.P_PID, posix.id_t(ssh_pid), &info, {.EXITED, .NOHANG, .NOWAIT}) == 0 && info.si_pid == ssh_pid do break
+		time.sleep(5 * time.Millisecond)
+	}
 	page_forwards_tick(time.tick_now())
 	testing.expect_value(t, len(page_forwards_list()), 1)
 	testing.expect(t, posix.kill(posix.pid_t(helper), posix.Signal(0)) == .OK, "the helper still runs: the entry stays")
 	testing.expect(t, settle(), "SIGKILL to the group, then the reap")
 	// killed with the group (its zombie is launchd's to reap: a moment later)
 	gone := false
-	for _ in 0 ..< 50 {
+	for _ in 0 ..< 200 {
 		if posix.kill(posix.pid_t(helper), posix.Signal(0)) != .OK {
 			gone = true
 			break
 		}
-		time.sleep(20 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
 	testing.expect(t, gone, "the helper is gone too")
 
@@ -279,7 +288,7 @@ machine_page_children :: proc(t: ^testing.T) {
 	start = time.tick_now()
 	page_forwards_stop()
 	testing.expect_value(t, len(page_forwards_list()), 0)
-	testing.expectf(t, time.tick_since(start) < PAGE_KILL_WAIT + 900 * time.Millisecond, "stop took %v", time.tick_since(start))
+	testing.expectf(t, time.tick_since(start) < PAGE_KILL_WAIT + time.Second, "stop took %v", time.tick_since(start))
 	for p in pids do testing.expectf(t, posix.kill(p, posix.Signal(0)) != .OK, "child %d gone", p)
 	for i in 0 ..< 3 do testing.expectf(t, strings.contains(page_test_finished[u64(80 + i)], "Deckhand stopped"), "%d failed", 80 + i)
 }

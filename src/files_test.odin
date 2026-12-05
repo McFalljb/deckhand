@@ -57,13 +57,19 @@ tree :: proc() -> string {return core.files_rows_text(core.files_rows(core.files
 
 @(private = "file")
 wait_git :: proc() {
-	for _ in 0 ..< 500 {
+	for _ in 0 ..< 1000 {
 		core.inbox_drain()
 		busy := false
 		for s in core.fs_model.status do if s.loading do busy = true
 		if !busy do return
-		time.sleep(10 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
+}
+
+@(private = "file")
+age_fs_timers :: proc(by: time.Duration) {
+	for &s in core.fs_model.status do if s.started != {} do s.started = time.tick_add(s.started, -by)
+	for _, &fl in core.fs_model.files do if fl.last != {} do fl.last = time.tick_add(fl.last, -by)
 }
 
 @(test)
@@ -161,7 +167,7 @@ files_tree_git_ignored_and_changes :: proc(t: ^testing.T) {
 	rows = core.files_rows(dir)
 	code(rows, "src") // drawing a row asks for a fresh status (a worker; runs are FS_STATUS_GAP apart)
 	wait_git()
-	time.sleep(core.FS_STATUS_GAP)
+	age_fs_timers(core.FS_STATUS_GAP + time.Millisecond)
 	core.fs_model_tick()
 	wait_git()
 	testing.expect_value(t, code(rows, "src"), "•")
@@ -414,12 +420,12 @@ files_burst_git_status_is_rate_limited :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, core.fs_stats.status_runs - base <= 1, "git status ran %d times for 30 quick changes", core.fs_stats.status_runs - base)
 	// later, the held-back run happens: the codes catch up
-	time.sleep(1600 * time.Millisecond)
+	age_fs_timers(core.FS_STATUS_GAP + time.Millisecond)
 	core.fs_model_tick()
 	wait_git()
 	testing.expect_value(t, core.fs_git_code_cached(a, false), " M")
 	// changes under .git/objects or in an ignored folder do not make the status stale
-	time.sleep(1600 * time.Millisecond)
+	age_fs_timers(core.FS_STATUS_GAP + time.Millisecond)
 	core.fs_model_tick()
 	wait_git()
 	runs := core.fs_stats.status_runs
@@ -448,13 +454,13 @@ files_burst_file_list_refreshes_off_the_main_thread :: proc(t: ^testing.T) {
 	testing.expectf(t, core.fs_stats.list_runs_sync == base, "git ls-files ran %d times on the main thread", core.fs_stats.list_runs_sync - base)
 	testing.expect(t, len(core.fs_project_files(dir)) > 0, "the old list stays meanwhile")
 	// at most about once a second, on a worker: then the new files show
-	time.sleep(1100 * time.Millisecond)
+	age_fs_timers(core.FS_LIST_GAP + time.Millisecond)
 	async := core.fs_stats.list_runs_async
 	core.fs_model_tick()
-	for _ in 0 ..< 500 {
+	for _ in 0 ..< 1000 {
 		core.inbox_drain()
 		if !core.fs_list_loading(dir) do break
-		time.sleep(10 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
 	testing.expect_value(t, core.fs_stats.list_runs_async, async + 1)
 	testing.expect(t, strings.contains(core.files_rows_text(core.files_rows(dir)), "src/f19.c"), core.files_rows_text(core.files_rows(dir)))

@@ -983,13 +983,16 @@ sp_switch_on :: proc(s: ^core.Setting) -> bool {
 }
 
 // A Button setting's button and live hint.
-@(private = "file")
+@(private = "package")
 sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	hint = s.hint
 	switch s.id {
 	case "chats_dir":          return "Change…", action_detail("chats_dir")
 	case "atlas_model":        return "Change…", action_detail("agent_model")
-	case "review_model":       return "Change…", state.settings.review_model != "" ? state.settings.review_model : "Not set (reviews paused)"
+	case "review_model":
+		if state.settings.review_model == "" do return "Change…", "Not set (reviews paused)"
+		if state.review_provider_error != "" do return "Change…", fmt.tprintf("%s — %s", state.settings.review_model, state.review_provider_error)
+		return "Change…", state.settings.review_model
 	case "machine_add":        return "Add…", s.hint
 	case "web_listen":         return "Change…", fmt.tprintf("%s · %s", core.web_listen_address(), s.hint)
 	case "claude_default_flags": return "Change…", flags_default_hint(.Claude)

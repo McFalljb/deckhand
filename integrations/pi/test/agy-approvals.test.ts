@@ -9,7 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { agyEnv } from "../lib/acp.ts";
-import { clip, credentialPath, credentialsInCommand, decide, pathsOf, ToolCallTracker } from "../lib/agy-approvals.ts";
+import { clip, credentialPath, credentialsInCommand, decide, noToolsSession, pathsOf, ToolCallTracker } from "../lib/agy-approvals.ts";
+import { adoptEnv, forgetDeckhandEnv } from "../lib/protocol.ts";
 import { approvalsOf, dataRoot, updateAccounts } from "../lib/agy-accounts.ts";
 import { continueText, createAntigravity, isAskQuestion, parseAskQuestion } from "../lib/antigravity.ts";
 import { piRules } from "./pi-rules.ts";
@@ -845,5 +846,90 @@ test("quiet thinking stream: auto-allowed reads and bridged pi tools are quiet; 
 		assert.equal(th, "✗ blocked by guardrails: rm -rf build\n✓ ran: ls\n");
 	} finally {
 		await ag.closeAll();
+	}
+});
+
+test("Atlas tool-less runs (DECKHAND_NO_TOOLS=1) refuse every agy action including after adoptEnv(); atlas-weekly-curator keeps read", async () => {
+	const p = project();
+	const opts = [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }];
+	const ctx = {
+		cwd: p.cwd,
+		hasUI: false,
+		readonly: false,
+		mode: "allow" as const,
+		env: { ...process.env, DECKHAND_NO_TOOLS: "1" },
+		bridgeMcp: { server: "deckhand-pi", hasTool: () => true },
+	};
+	for (const tc of [
+		{ toolCallId: "r", kind: "read", title: "Read file", locations: [{ path: path.join(p.cwd, "README.md") }] },
+		{ toolCallId: "e", kind: "edit", title: "Edit file", locations: [{ path: path.join(p.cwd, "README.md") }] },
+		{ toolCallId: "x", kind: "execute", rawInput: { CommandLine: "ls" } },
+		{ toolCallId: "m", kind: "other", title: "MCP Tool deploy?" },
+		{ toolCallId: "b", kind: "other", title: "MCP Tool browser_tabs?", rawInput: { ServerName: "deckhand-pi", ToolName: "browser_tabs" } },
+	]) {
+		const d = await decide("session/request_permission", { toolCall: tc, options: opts }, ctx);
+		assert.equal(d.allowed, false, `DECKHAND_NO_TOOLS=1 must refuse ${tc.kind}`);
+		assert.equal(d.refusedBy, "deckhand");
+		assert.deepEqual(d.answer, { result: { outcome: { outcome: "selected", optionId: "deny" } } });
+		assert.match(d.note, /Atlas runs allow no tools/);
+	}
+	const elic = await decide("session/elicitation", { message: "Need input", requestedSchema: { properties: { a: { type: "string" } } } }, ctx);
+	assert.equal(elic.allowed, false, "DECKHAND_NO_TOOLS=1 must refuse elicitation");
+	assert.deepEqual(elic.answer, { result: { action: "cancel" } });
+
+	// Scheduled curator job (DECKHAND_JOB=atlas-weekly-curator without DECKHAND_NO_TOOLS=1) keeps read access.
+	const curatorRead = await decide(
+		"session/request_permission",
+		{ toolCall: { toolCallId: "cur", kind: "read", title: "Read report", locations: [{ path: path.join(p.cwd, "README.md") }] }, options: opts },
+		{ cwd: p.cwd, hasUI: false, readonly: true, mode: "allow", env: { ...process.env, DECKHAND_JOB: "atlas-weekly-curator" } },
+	);
+	assert.equal(curatorRead.allowed, true, "atlas-weekly-curator without DECKHAND_NO_TOOLS=1 must keep read tool");
+
+	// Full turn against fake-agy AFTER adoptEnv() has removed DECKHAND_NO_TOOLS from process.env still refuses every tool call.
+	const prevNoTools = process.env.DECKHAND_NO_TOOLS;
+	process.env.DECKHAND_NO_TOOLS = "1";
+	adoptEnv();
+	assert.equal(process.env.DECKHAND_NO_TOOLS, undefined, "adoptEnv removed DECKHAND_NO_TOOLS from process.env");
+	const { ag, turn } = tab(p);
+	try {
+		const msg = await turn(`run: ls\nedit: ${p.cwd}/src/a.ts\nread: ${p.cwd}/README.md\nmcp:`);
+		assert.deepEqual(outcomes(msg), [
+			["run", { outcome: "selected", optionId: "deny" }],
+			["edit", { outcome: "selected", optionId: "deny" }],
+			["read", { outcome: "selected", optionId: "deny" }],
+			["mcp", { outcome: "selected", optionId: "deny" }],
+		]);
+	} finally {
+		forgetDeckhandEnv(["DECKHAND_NO_TOOLS"]);
+		if (prevNoTools === undefined) delete process.env.DECKHAND_NO_TOOLS;
+		else process.env.DECKHAND_NO_TOOLS = prevNoTools;
+		await ag.closeAll();
+	}
+});
+
+test("passing a scrubbed env ({} or post-adoptEnv process.env) never bypasses DECKHAND_NO_TOOLS=1", async () => {
+	const p = project();
+	const opts = [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }];
+	const prevNoTools = process.env.DECKHAND_NO_TOOLS;
+	process.env.DECKHAND_NO_TOOLS = "1";
+	adoptEnv();
+	try {
+		assert.equal(process.env.DECKHAND_NO_TOOLS, undefined, "adoptEnv removed DECKHAND_NO_TOOLS from process.env");
+		assert.equal(noToolsSession({}), true, "noToolsSession({}) must stay true after adoptEnv()");
+		assert.equal(noToolsSession(process.env), true, "noToolsSession(process.env) must stay true after adoptEnv()");
+		for (const scrubbed of [{}, process.env]) {
+			const d = await decide(
+				"session/request_permission",
+				{ toolCall: { toolCallId: "r", kind: "read", title: "Read file", locations: [{ path: path.join(p.cwd, "README.md") }] }, options: opts },
+				{ cwd: p.cwd, hasUI: false, readonly: false, mode: "allow", env: scrubbed },
+			);
+			assert.equal(d.allowed, false, "approval gate must still refuse when caller passes scrubbed env");
+			assert.equal(d.refusedBy, "deckhand");
+			assert.match(d.note, /Atlas runs allow no tools/);
+		}
+	} finally {
+		forgetDeckhandEnv(["DECKHAND_NO_TOOLS"]);
+		if (prevNoTools === undefined) delete process.env.DECKHAND_NO_TOOLS;
+		else process.env.DECKHAND_NO_TOOLS = prevNoTools;
 	}
 });

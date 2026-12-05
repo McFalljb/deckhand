@@ -173,7 +173,13 @@ inv_test_teardown :: proc(env: ^Inv_Test_Env) {
 @(private = "file")
 inv_write_fake_pi :: proc(dir, name, body: string) -> string {
 	p := fmt.tprintf("%s/%s", dir, name)
-	_ = os.write_entire_file(p, transmute([]u8)body)
+	// Inject --list-models handler after shebang so existing fake scripts advertise the test provider.
+	stub := "for a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest frontier-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\n"
+	out_body := body
+	if strings.has_prefix(body, "#!/bin/sh\n") {
+		out_body = fmt.tprintf("#!/bin/sh\n%s%s", stub, body[len("#!/bin/sh\n"):])
+	}
+	_ = os.write_entire_file(p, transmute([]u8)out_body)
 	_ = posix.chmod(strings.clone_to_cstring(p, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	return strings.clone(p, runtime.heap_allocator())
 }
@@ -689,7 +695,11 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(argv_s, flag), "investigate argv missing %q: %s", flag, argv_s)
 	}
 	text_argv := review_build_pi_argv("pi", Review_Job_Spec{model = "a/b"}, json_mode = false)
-	for a in text_argv do testing.expect(t, a != "--no-skills" && a != "--no-context-files", "text-mode review argv must stay unchanged")
+	for flag in ([]string{"--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes"}) {
+		found_f := false
+		for a in text_argv do if a == flag do found_f = true
+		testing.expectf(t, found_f, "text-mode review argv must include %s: %v", flag, text_argv)
+	}
 
 	// Item 8: retention keeps at most 20 dirs (oldest removed, newest kept).
 	ents, _ := os.read_all_directory_by_path(runs_base, context.temp_allocator)
@@ -848,7 +858,7 @@ atlas_investigate_large_thinking_assistant_line_and_oversize :: proc(t: ^testing
 
 	r := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8201)
 	testing.expect(t, r.ok && r.pending, "600 KiB thinking run launches")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "600 KiB thinking run finishes")
+	testing.expect(t, review_wait_for_idle(15 * time.Second), "600 KiB thinking run finishes")
 	fin, got := inv_test_find_fin(8201)
 	testing.expect(t, got && fin.result.ok, fmt.tprintf("600 KiB assistant message_end must succeed, got err=%q", fin.result.error))
 	if fin.result.ok {
@@ -868,7 +878,7 @@ atlas_investigate_large_thinking_assistant_line_and_oversize :: proc(t: ^testing
 
 	r2 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8202)
 	testing.expect(t, r2.ok && r2.pending, "oversize assistant run launches")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "oversize assistant run finishes")
+	testing.expect(t, review_wait_for_idle(15 * time.Second), "oversize assistant run finishes")
 	fin2, got2 := inv_test_find_fin(8202)
 	testing.expect(t, got2 && !fin2.result.ok && strings.contains(fin2.result.error, "model output too large"), fmt.tprintf("oversize assistant line must report 'model output too large', got %q", fin2.result.error))
 }

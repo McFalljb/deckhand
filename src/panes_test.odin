@@ -42,7 +42,8 @@ pt_on_heap :: proc(a: runtime.Allocator) -> bool {
 	return a.procedure == runtime.heap_allocator_proc
 }
 
-// One session in State with a pane: its pi tab and n shells (not started). Current.
+// One session in State with a pane: its pi tab and n shells (stand-in .Running tabs so
+// focus_session -> start_restored_tabs never spawns real pi or login shells on PTYs). Current.
 pt_one :: proc(n: int) -> ^core.Open_Session {
 	context.allocator = runtime.heap_allocator()
 	core.inbox_drain()
@@ -51,8 +52,8 @@ pt_one :: proc(n: int) -> ^core.Open_Session {
 	core.platform, win_os = {}, {}
 	win_os = {}
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("pi-pt"), cwd = "/tmp/pt"}
-	append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Not_Started})
-	for i in 0 ..< n do append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = fmt.aprintf("shell %d", i + 1), status = .Not_Started})
+	append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running})
+	for i in 0 ..< n do append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = fmt.aprintf("shell %d", i + 1), status = .Running})
 	s.active_tab = s.tabs[0].id
 	core.session_panes_init(&s)
 	append(&state.open_sessions, s)
@@ -748,14 +749,14 @@ panes_orphan_tab_adopted :: proc(t: ^testing.T) {
 	saved := core.after_command_check
 	core.after_command_check = nil // the orphan breaks the check until adopted
 	defer core.after_command_check = saved
-	orphan := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = "orphan", status = .Not_Started}
+	orphan := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = "orphan", status = .Running}
 	append(&s.tabs, orphan)
 	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = orphan.id}, {kind = .UI}).ok, "focus")
 	testing.expect_value(t, s.active_tab, orphan.id)
 	testing.expect_value(t, s.panes[0].active, orphan.id)
 	testing.expect_value(t, core.session_check(s), "")
 	// another orphan named by s.active_tab (written around session_show_tab), then closed
-	o2 := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = "o2", status = .Not_Started}
+	o2 := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = "o2", status = .Running}
 	append(&s.tabs, o2)
 	s.active_tab = o2.id
 	testing.expect(t, core.run_command(core.Close_Tab{tab_id = o2.id}, {kind = .UI}).ok, "close")
@@ -1361,14 +1362,19 @@ panes_room_and_ratio_keep_minimums :: proc(t: ^testing.T) {
 @(test)
 panes_keys_fall_through_when_they_do_not_apply :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
+	defer centre_reset()
 	x := pt_two()
 	defer pt_two_done(x)
 	w := sapp.Event{type = .KEY_DOWN, key_code = .W, modifiers = sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT}
 	core.run_command(core.Close_Pane{pane = x.b}, PT_UI)
 	testing.expect(t, !pane_key(&w), "one pane: not taken")
 	d := sapp.Event{type = .KEY_DOWN, key_code = .D, modifiers = sapp.MODIFIER_SUPER}
+	// Hold the queued Split_Pane at the room check when draining the inbox so ⌘D does not
+	// spawn a real login shell PTY in unit tests.
+	core.pane_centre_set(300, 300, 1)
 	testing.expect(t, pane_key(&d), "⌘D splits")
 	core.inbox_drain()
+	testing.expect_value(t, len(core.terms), 1)
 }
 
 // A hidden terminal is sized to its pane's content without any tab's bars (the pane less its
@@ -1765,4 +1771,16 @@ pane_ratio_from_the_sent_centre :: proc(t: ^testing.T) {
 	r = core.run_command(core.Set_Split{split = inner, ratio = 0.05}) // 599 px down: at least 140 / 599
 	testing.expect(t, r.ok)
 	for n in s.nodes do if n.id == inner do testing.expectf(t, abs(n.ratio - 140.0 / 599) < 1e-3, "inner kept: %v", n.ratio)
+}
+
+// Pane unit fixtures must never spawn real pi/shell PTYs (which leak reader threads and child
+// processes across tests and can hang in macOS openpty/grantpt).
+@(test)
+panes_fixtures_spawn_no_ptys :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	s := pt_one(2)
+	r := core.run_command(core.Split_Pane{pane = s.panes[0].id, direction = .Right, tab_id = s.tabs[1].id}, PT_UI)
+	testing.expectf(t, r.ok, "split: %s", r.error)
+	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = s.tabs[0].id}, PT_UI).ok, "focus pi")
+	testing.expect_value(t, len(core.terms), 0)
 }

@@ -188,7 +188,15 @@ pane_zoom_layout :: proc(t: ^testing.T) {
 	if !testing.expectf(t, r.ok, "split: %s", r.error) do return
 	b := r.created_id
 	a := s.tabs[0].pane
-	for &tab in s.tabs do tab.has_term = true // sized like terminals (no process: term_fits only)
+	stand_ins := make([]core.Term, len(s.tabs))
+	for &tab, i in s.tabs {
+		tab.has_term = true // sized like terminals (no process: stand-in terms so tab_term_facts_tick keeps has_term)
+		core.terms[tab.id] = &stand_ins[i]
+	}
+	defer {
+		for tab in s.tabs do delete_key(&core.terms, tab.id)
+		delete(stand_ins)
+	}
 	ta, tb := s.tabs[1].id, s.tabs[2].id // A's shell (hidden behind the pi tab) and B's
 	clear(&term_fits)
 	defer clear(&term_fits)
@@ -562,7 +570,15 @@ pane_zoom_restore_clamped :: proc(t: ^testing.T) {
 	r := core.run_command(core.Split_Pane{direction = .Right, tab_id = s.tabs[2].id}, PT_UI)
 	if !testing.expectf(t, r.ok, "split: %s", r.error) do return
 	b := r.created_id
-	for &tab in s.tabs do tab.has_term = true
+	stand_ins := make([]core.Term, len(s.tabs))
+	for &tab, i in s.tabs {
+		tab.has_term = true // stand-in terms (no process) so tab_term_facts_tick keeps has_term
+		core.terms[tab.id] = &stand_ins[i]
+	}
+	defer {
+		for tab in s.tabs do delete_key(&core.terms, tab.id)
+		delete(stand_ins)
+	}
 	lay :: proc(s: ^core.Open_Session, w: f32) {
 		_ = ui_layout(w, 860)
 		ui_pane_rects(s)

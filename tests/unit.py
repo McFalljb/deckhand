@@ -192,32 +192,133 @@ def kill_process_group(p, grace=KILL_GRACE):
     kill_process_groups([p], grace=grace)
 
 
-def group_alive(pgid):
-    """True when at least one process still belongs to process group pgid."""
+def pid_alive(pid):
     try:
-        os.killpg(pgid, 0)
+        os.kill(pid, 0)
         return True
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
 
 
-def list_group_procs(pgid):
-    """Returns [(pid, cmd)] for processes currently in process group pgid."""
+def safe_getsid(pid):
     try:
-        p = subprocess.run(
-            ["ps", "-eo", "pid=,pgid=,command="],
-            capture_output=True, text=True, timeout=5,
-        )
+        return os.getsid(pid)
+    except OSError:
+        return -1
+
+
+def safe_getpgid(pid):
+    try:
+        return os.getpgid(pid)
+    except OSError:
+        return -1
+
+
+def cmd_for_pid(pid):
+    if sys.platform != "darwin" and os.path.isdir("/proc"):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+            if cmd:
+                return cmd
+        except OSError:
+            pass
+    try:
+        p = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+        cmd = p.stdout.strip()
+        if cmd:
+            return cmd
     except (OSError, subprocess.TimeoutExpired):
-        return []
-    out = []
-    for ln in p.stdout.splitlines():
-        parts = ln.strip().split(None, 2)
-        if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
-            continue
-        if int(parts[1]) == pgid:
-            out.append((int(parts[0]), parts[2] if len(parts) > 2 else "?"))
-    return out
+        pass
+    return "?"
+
+
+def find_chunk_leaks(leader_pid, token):
+    """Returns [(pid, cmd)] for surviving children of a finished chunk.
+
+    Catches (a) processes still in leader_pid's process group or session (plain spawns and
+    POSIX_SPAWN_SETPGROUP; skipped if leader_pid was already reused after wait()), and
+    (b) processes in a new session (forkpty / POSIX_SPAWN_SETSID) carrying DECKHAND_UNIT_CHUNK=<token>.
+    """
+    me = os.getpid()
+    marker = f"DECKHAND_UNIT_CHUNK={token}"
+    marker_pat = re.compile(r"(?:^|\s)" + re.escape(marker) + r"(?:\s|$)")
+    leader_reused = pid_alive(leader_pid)
+    matched = []
+    seen = set()
+    if sys.platform == "darwin":
+        try:
+            p = subprocess.run(
+                ["ps", "-E", "-ww", "-eo", "pid=,pgid=,command="],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        for ln in p.stdout.splitlines():
+            parts = ln.strip().split(None, 2)
+            if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+                continue
+            pid, pgid = int(parts[0]), int(parts[1])
+            if pid == me or pid == leader_pid or pid in seen:
+                continue
+            rest = parts[2] if len(parts) > 2 else ""
+            hit = bool(marker_pat.search(rest))
+            if not hit and not leader_reused:
+                hit = (pgid == leader_pid) or (safe_getsid(pid) == leader_pid)
+            if hit:
+                seen.add(pid)
+                matched.append((pid, cmd_for_pid(pid)))
+    elif os.path.isdir("/proc"):
+        marker_b = marker.encode("utf-8")
+        for ent in os.listdir("/proc"):
+            if not ent.isdigit():
+                continue
+            pid = int(ent)
+            if pid == me or pid == leader_pid or pid in seen:
+                continue
+            hit = False
+            try:
+                with open(f"/proc/{pid}/environ", "rb") as fh:
+                    if marker_b in fh.read().split(b"\x00"):
+                        hit = True
+            except OSError:
+                pass
+            if not hit and not leader_reused:
+                hit = (safe_getpgid(pid) == leader_pid) or (safe_getsid(pid) == leader_pid)
+            if hit:
+                seen.add(pid)
+                matched.append((pid, cmd_for_pid(pid)))
+    return matched
+
+
+def kill_pids(pids, grace=KILL_GRACE):
+    """SIGTERM matched pids only (never a whole group id), wait up to grace, then SIGKILL survivors."""
+    if not pids:
+        return
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    deadline = time.monotonic() + grace
+    while True:
+        alive = [pid for pid in pids if pid_alive(pid)]
+        if not alive:
+            return
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            break
+        time.sleep(min(0.05, rem))
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    wait_end = time.monotonic() + 0.5
+    while any(pid_alive(pid) for pid in pids) and time.monotonic() < wait_end:
+        time.sleep(0.02)
 
 
 def cleanup_live_procs(grace=KILL_GRACE):
@@ -250,7 +351,8 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
     # a short folder: the control socket's path in it must fit in sun_path (104 bytes)
     tmp = os.path.join(tmp_root, "c%d" % index)
     os.makedirs(tmp)
-    env = dict(os.environ, TMPDIR=tmp + "/")
+    token = f"{os.path.basename(tmp_root)}-c{index}"
+    env = dict(os.environ, TMPDIR=tmp + "/", DECKHAND_UNIT_CHUNK=token)
     log = os.path.join(LOGS, name.replace("/", "-") + ".log")
     t0 = time.monotonic()
     timed_out = False
@@ -275,16 +377,17 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
         try:
             rc = p.wait(timeout=timeout)
             secs = time.monotonic() - t0
-            if not _shutting_down and group_alive(p.pid):
-                deadline = time.monotonic() + 0.2
-                while group_alive(p.pid) and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                if not _shutting_down and group_alive(p.pid):
-                    left = list_group_procs(p.pid)
-                    if left or group_alive(p.pid):
-                        leaked = ", ".join(f"{pid} ({cmd})" for pid, cmd in left) or f"pgid {p.pid}"
-                        print(f"unit: LEAK: {name}: {leaked}", flush=True)
-                        kill_process_group(p)
+            if not _shutting_down:
+                left = find_chunk_leaks(p.pid, token)
+                if left:
+                    deadline = time.monotonic() + 0.2
+                    while left and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                        left = find_chunk_leaks(p.pid, token)
+                if left and not _shutting_down:
+                    leaked = ", ".join(f"{pid} ({cmd})" for pid, cmd in left)
+                    print(f"unit: LEAK: {name}: {leaked}", flush=True)
+                    kill_pids([pid for pid, _ in left])
         except subprocess.TimeoutExpired:
             secs = time.monotonic() - t0
             if _shutting_down:
@@ -294,7 +397,7 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
             kill_process_group(p)
             print(f"unit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}", flush=True)
         finally:
-            if p is not None and p.poll() is not None and not group_alive(p.pid):
+            if p is not None and p.poll() is not None:
                 with _live_lock:
                     _live_procs.discard(p)
     if _shutting_down:

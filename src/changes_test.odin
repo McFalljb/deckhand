@@ -23,6 +23,8 @@ import "core"
 Ch_Fixture :: struct {
 	root, repo, trash: string,
 	old_home:          string,
+	old_shell:         string,
+	had_shell:         bool,
 	tab:               u64,
 }
 
@@ -62,6 +64,9 @@ ch_setup :: proc() -> (f: Ch_Fixture, ok: bool) {
 	f.root = core.fs_real(made, context.allocator)
 	ensure(strings.contains(f.root, "/deckhand-changes-test-") && os.is_directory(f.root), "changes tests: no temp folder")
 	f.old_home = strings.clone(os.get_env("HOME", context.temp_allocator))
+	old_shell, had_shell := os.lookup_env("SHELL", context.temp_allocator)
+	f.old_shell, f.had_shell = strings.clone(old_shell), had_shell
+	os.set_env("SHELL", "/bin/sh")
 	os.make_directory_all(fmt.tprintf("%s/home", f.root))
 	os.set_env("HOME", fmt.tprintf("%s/home", f.root))
 	os.set_env("GIT_CONFIG_NOSYSTEM", "1")
@@ -124,6 +129,8 @@ ch_teardown :: proc(f: Ch_Fixture) {
 	}
 	clear(&core.changes_repos) // (leaked per test: small)
 	os.set_env("HOME", f.old_home)
+	if f.had_shell do os.set_env("SHELL", f.old_shell)
+	else do os.unset_env("SHELL")
 	os.unset_env("GIT_CONFIG_NOSYSTEM")
 	core.fs_trash_fn = saved_trash_fn
 	os.remove_all(f.root)

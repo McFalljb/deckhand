@@ -1074,7 +1074,8 @@ pipe_drain :: proc(fd: posix.FD, keep: []u8, kept: ^int, budget: int) -> (read: 
 
 // Starts argv in its own process group: stdin in_fd (-1: /dev/null), stdout and stderr one pipe.
 @(private = "file")
-child_start :: proc(c: ^Inst_Child, argv: []string, in_fd: posix.FD, wait: time.Duration) -> bool {
+child_start :: proc(c: ^Inst_Child, argv: []string, in_fd: posix.FD, wait: time.Duration, loc := #caller_location) -> bool {
+	when ODIN_TEST do test_guard_argv("machine_install_child_start", argv, loc)
 	child_reap_now(c)
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)

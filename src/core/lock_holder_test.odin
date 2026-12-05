@@ -23,9 +23,7 @@ lock_holder_names_spawned_child :: proc(t: ^testing.T) {
 	path := filepath.join({dir, INSTANCE_LOCK_FILE}, context.temp_allocator) or_else ""
 	r := Job_Run{dir = dir, lock_fd = run_lock(path)}
 	if !testing.expect(t, r.lock_fd >= 0, "the lock") do return
-	sleep_link := filepath.join({dir, "sleep"}, context.temp_allocator) or_else ""
-	if !testing.expect(t, posix.symlink("/bin/sleep", strings.clone_to_cstring(sleep_link, context.temp_allocator)) == .OK, "sleep link") do return
-	ok := run_spawn(&r, {sleep_link, "30"}, []string{"PATH=/usr/bin:/bin"}, dir, filepath.join({dir, "stderr.log"}, context.temp_allocator) or_else "")
+	ok := run_spawn(&r, {"/bin/sleep", "30"}, []string{"PATH=/usr/bin:/bin"}, dir, filepath.join({dir, "stderr.log"}, context.temp_allocator) or_else "")
 	posix.close(posix.FD(r.lock_fd))
 	if !testing.expect(t, ok, "run_spawn") do return
 	defer {
